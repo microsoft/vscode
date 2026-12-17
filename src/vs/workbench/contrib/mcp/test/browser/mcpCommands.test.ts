@@ -47,7 +47,7 @@ function agentHostServer(id: string, name: string): AgentHostMcpServer {
 		enabled: true,
 		status: McpServerStatus.Ready,
 		state: { kind: McpServerStatus.Ready },
-		setEnabled() { },
+		async setEnabled() { },
 		start: async () => { },
 		stop: async () => { },
 	};

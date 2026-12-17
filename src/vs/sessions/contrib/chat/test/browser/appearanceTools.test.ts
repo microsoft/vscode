@@ -24,6 +24,7 @@ import { ContextKeyService } from '../../../../../platform/contextkey/browser/co
 import { FileService } from '../../../../../platform/files/common/fileService.js';
 import { InMemoryFileSystemProvider } from '../../../../../platform/files/common/inMemoryFilesystemProvider.js';
 import { NullLogService } from '../../../../../platform/log/common/log.js';
+import { IAllowedMcpServersService } from '../../../../../platform/mcp/common/mcpManagement.js';
 import { IQuickInputService, IQuickPickItem, QuickPickInput } from '../../../../../platform/quickinput/common/quickInput.js';
 import { Registry } from '../../../../../platform/registry/common/platform.js';
 import { IsSessionsWindowContext } from '../../../../../workbench/common/contextkeys.js';
@@ -34,6 +35,8 @@ import { ChatContextKeys } from '../../../../../workbench/contrib/chat/common/ac
 import { CHAT_AUTOMATIONS_ENABLED_SETTING } from '../../../../../workbench/contrib/chat/common/automations/automationsEnabled.js';
 import { ChatConfiguration } from '../../../../../workbench/contrib/chat/common/constants.js';
 import { IChatNativeComponentsRenderer, registerChatNativeComponentsRenderer } from '../../../../../workbench/contrib/chat/browser/widget/chatContentParts/chatNativeComponents.js';
+import { IChatWorkPresentationRenderer, registerChatWorkPresentationRenderer } from '../../../../../workbench/contrib/chat/browser/widget/chatContentParts/chatWorkPresentation.js';
+import { WorkPresentationSettingId } from '../../../../../platform/agentHost/common/workPresentationConfiguration.js';
 import { ICustomizationSyncProvider } from '../../../../../workbench/contrib/chat/common/customizationHarnessService.js';
 import { IAgentPluginService } from '../../../../../workbench/contrib/chat/common/plugins/agentPluginService.js';
 import { PromptsConfig } from '../../../../../workbench/contrib/chat/common/promptSyntax/config/config.js';
@@ -103,7 +106,7 @@ suite('Sessions - Appearance tools', () => {
 			findAgentSkills: async () => localSkills,
 		});
 		await Promise.all([
-			...['automate', 'commit', 'dev-container-handoff', 'generate-chat-background', 'html-preview', 'vscode-ui'].map(name => ({ name, uri: joinPath(BUILTIN_SKILLS_URI, name, 'SKILL.md') })),
+			...['automate', 'commit', 'dev-container-handoff', 'generate-chat-background', 'html-preview', 'present-work', 'vscode-ui'].map(name => ({ name, uri: joinPath(BUILTIN_SKILLS_URI, name, 'SKILL.md') })),
 			...localSkills.map(skill => ({ name: skill.name, uri: skill.uri })),
 		].map(({ name, uri }) => files.writeFile(uri, VSBuffer.fromString(`---\nname: ${name}\ndescription: A test skill.\n---\nTest instructions.`))));
 
@@ -115,6 +118,15 @@ suite('Sessions - Appearance tools', () => {
 		instantiationService.stub(IPromptsService, service);
 		instantiationService.stub(IMcpService, upcastPartial<IMcpService>({ servers: constObservable([]) }));
 		instantiationService.stub(IConfigurationResolverService, upcastPartial<IConfigurationResolverService>({}));
+		instantiationService.stub(IAllowedMcpServersService, {
+			_serviceBrand: undefined,
+			onDidChangeAllowedMcpServers: Event.None,
+			hasManagedAllowlist: false,
+			isAllowed: () => true,
+			isServerAllowedBeforeResolution: () => true,
+			isServerAllowed: () => true,
+			getServerPolicyVariableValues: () => [],
+		});
 		const clientCustomizations = instantiationService.createInstance(AgentHostClientCustomizationsService);
 		const setSetting = async (key: string, value: boolean) => {
 			const skillsChanged = Event.toPromise(service.onDidChangeSkills);
@@ -175,6 +187,28 @@ suite('Sessions - Appearance tools', () => {
 			snapshots.push(await visible());
 		}
 		assert.deepStrictEqual(snapshots, [false, false, true, true, false, true].map(offered => ({
+			skills: offered, slashCommands: offered, allFiles: offered, builtinFiles: offered, forwarded: offered,
+		})));
+	});
+
+	test('the present-work skill reaches agents only while presentations render, following their setting and AI enablement', async () => {
+		const fixture = await setup(false);
+		const visible = async () => Object.fromEntries(Object.entries(await fixture.snapshot()).map(([key, names]) => [key, names?.includes('present-work') === true]));
+		// Off by default, and an entry without the renderer, such as an editor window, would show the presentations as source.
+		const snapshots = [await visible()];
+		await fixture.setSetting(WorkPresentationSettingId, true);
+		snapshots.push(await visible());
+		disposables.add(registerChatWorkPresentationRenderer(upcastPartial<IChatWorkPresentationRenderer>({})));
+		for (const [setting, value] of [
+			[WorkPresentationSettingId, false],
+			[WorkPresentationSettingId, true],
+			[ChatAIDisabledSettingId, true],
+			[ChatAIDisabledSettingId, false],
+		] as const) {
+			await fixture.setSetting(setting, value);
+			snapshots.push(await visible());
+		}
+		assert.deepStrictEqual(snapshots, [false, false, false, true, false, true].map(offered => ({
 			skills: offered, slashCommands: offered, allFiles: offered, builtinFiles: offered, forwarded: offered,
 		})));
 	});

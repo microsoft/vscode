@@ -133,6 +133,23 @@ suite('Editor Model - Model Decorations', () => {
 		]);
 	});
 
+	test('injected text class names are cleaned', () => {
+		const [id] = thisModel.deltaDecorations([], [{
+			range: new Range(1, 1, 1, 1),
+			options: {
+				description: 'test',
+				before: { content: 'x', inlineClassName: 'a"><b c="d' },
+				after: { content: 'y', inlineClassName: 'my-class other_class' }
+			}
+		}]);
+
+		const options = thisModel.getDecorationOptions(id);
+		assert.deepStrictEqual([options?.before?.inlineClassName, options?.after?.inlineClassName], [
+			'a   b c  d',
+			'my-class other_class'
+		]);
+	});
+
 	test('line decoration', () => {
 		addDecoration(thisModel, 1, 1, 1, 14, 'myType');
 		lineHasDecoration(thisModel, 1, 1, 14, 'myType');

@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { Raw } from '@vscode/prompt-tsx';
-import { describe, expect, test } from 'vitest';
+import { describe, expect, test, vi } from 'vitest';
 import type * as vscode from 'vscode';
 import { IChatHookService, type IPreToolUseHookResult } from '../../../../../platform/chat/common/chatHookService';
 import { ConfigKey, IConfigurationService } from '../../../../../platform/configuration/common/configurationService';
@@ -811,20 +811,38 @@ describe('ChatToolCalls (toolCalling.tsx)', () => {
 			);
 		}).not.toThrow();
 
-		// Give async rendering a moment to complete without unhandled rejection
-		await new Promise(resolve => setTimeout(resolve, 100));
+		await vi.waitFor(() => {
+			const telemetryEvent = spyingTelemetryService.getEvents().telemetryServiceEvents.find(event => event.eventName === 'agent.tool.responseLength');
+			expect(telemetryEvent).toMatchObject({
+				properties: {
+					conversationId: 'conversation-id',
+					requestId: 'request-id',
+					model: endpoint.model,
+					toolName: 'sha256:d74733881f91036fcf8deed09485f16fe48e5dc5e7d2e94f14493662b75b274f',
+				},
+				measurements: {
+					tokenCount: expect.any(Number),
+				},
+			});
+		});
 
-		const telemetryEvent = spyingTelemetryService.getEvents().telemetryServiceEvents.find(event => event.eventName === 'agent.tool.responseLength');
-		expect(telemetryEvent).toMatchObject({
-			properties: {
-				conversationId: 'conversation-id',
-				requestId: 'request-id',
-				model: endpoint.model,
-				toolName: 'testTool',
-			},
-			measurements: {
-				tokenCount: expect.any(Number),
-			},
+		sendInvokedToolTelemetry(
+			instantiationService,
+			endpoint as IChatEndpoint,
+			telemetryService,
+			ToolName.ReadFile,
+			new LanguageModelToolResult([new LanguageModelTextPart('ok')]),
+			{ conversationId: 'conversation-id', requestId: 'request-id' },
+		);
+
+		await vi.waitFor(() => {
+			const events = spyingTelemetryService.getEvents().telemetryServiceEvents.filter(event => event.eventName === 'agent.tool.responseLength');
+			expect(events).toHaveLength(2);
+			expect(events[1]).toMatchObject({
+				properties: {
+					toolName: ToolName.ReadFile,
+				},
+			});
 		});
 	});
 });

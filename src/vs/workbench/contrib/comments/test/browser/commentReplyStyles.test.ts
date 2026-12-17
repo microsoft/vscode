@@ -5,11 +5,13 @@
 
 import assert from 'assert';
 import * as dom from '../../../../../base/browser/dom.js';
+import { Button, unthemedButtonStyles } from '../../../../../base/browser/ui/button/button.js';
 import { mainWindow } from '../../../../../base/browser/window.js';
 import { toDisposable } from '../../../../../base/common/lifecycle.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import '../../../../../base/browser/ui/inputbox/inputBox.css';
 import '../../../../../editor/contrib/placeholderText/browser/placeholderText.css';
+import '../../../../browser/media/style.css';
 import '../../browser/media/review.css';
 
 suite('Floating comment reply styles', () => {
@@ -119,5 +121,43 @@ suite('Floating comment reply styles', () => {
 			paddingTop: '0px',
 			focus: ['rgb(0, 120, 200)', 'solid', '1px'],
 		});
+	});
+
+	test('shows the focus outline of a form button in full for keyboard focus, and not for pointer focus', function () {
+		// Hidden Electron windows do not match focus pseudo-classes; run this check in a browser.
+		if (!mainWindow.document.hasFocus()) {
+			this.skip();
+		}
+		const workbench = dom.append(mainWindow.document.body, dom.$('.monaco-workbench'));
+		store.add(toDisposable(() => workbench.remove()));
+		const floating = dom.append(dom.append(workbench, dom.$('.monaco-editor')), dom.$('.comment-thread-floating-widget'));
+		const body = dom.append(dom.append(floating, dom.$('.review-widget')), dom.$('.body'));
+		const forms = [
+			dom.append(dom.append(body, dom.$('.comment-form-container.expand')), dom.$('.form-actions')),
+			dom.append(dom.append(dom.append(body, dom.$('.review-comment')), dom.$('.edit-container')), dom.$('.form-actions')),
+		];
+
+		const results = forms.map(formActions => {
+			const button = store.add(new Button(formActions, { secondary: true, small: true, ...unthemedButtonStyles }));
+			button.label = 'Add PR Comment';
+			const focus = (focusVisible: boolean) => {
+				button.element.blur();
+				button.element.focus({ focusVisible });
+				return { focusVisible: button.element.matches(':focus-visible'), outline: mainWindow.getComputedStyle(button.element).outlineStyle };
+			};
+			return {
+				pointer: focus(false),
+				keyboard: focus(true),
+				clipsOutline: mainWindow.getComputedStyle(formActions).overflow !== 'visible',
+				holdsButton: formActions.getBoundingClientRect().height === button.element.getBoundingClientRect().height,
+			};
+		});
+
+		assert.deepStrictEqual(results, forms.map(() => ({
+			pointer: { focusVisible: false, outline: 'none' },
+			keyboard: { focusVisible: true, outline: 'solid' },
+			clipsOutline: false,
+			holdsButton: true,
+		})));
 	});
 });

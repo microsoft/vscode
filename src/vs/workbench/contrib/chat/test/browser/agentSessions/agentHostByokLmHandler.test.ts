@@ -17,7 +17,7 @@ import { ContextKeyService } from '../../../../../../platform/contextkey/browser
 import { IContextKey, IContextKeyService } from '../../../../../../platform/contextkey/common/contextkey.js';
 import { ChatEntitlementContextKeys, IChatEntitlementService } from '../../../../../services/chat/common/chatEntitlementService.js';
 import { AgentHostByokLmHandler } from '../../../browser/agentSessions/agentHost/agentHostByokLmHandler.js';
-import { AgentHostModelSourceStatusService } from '../../../browser/agentSessions/agentHost/agentHostModelSourceRegistrar.js';
+import { AgentHostModelSourceStatusService } from '../../../browser/agentSessions/agentHost/agentHostModelSourceStatusService.js';
 import { SessionType } from '../../../common/chatSessionsService.js';
 import { ChatMessageRole, IChatMessage, IChatResponsePart, ILanguageModelChatMetadata, ILanguageModelChatRequestOptions, ILanguageModelChatResponse, ILanguageModelsService } from '../../../common/languageModels.js';
 
@@ -192,7 +192,7 @@ suite('AgentHostByokLmHandler', () => {
 		const listed = async () => (await handler.listModels(CancellationToken.None)).map(model => model.modelIdentifier);
 
 		const before = await listed();
-		status.setServedModels(new Set(['customendpoint/Example/gpt-x']), new Set());
+		status.setServedModels(new Set(['customendpoint/Example/gpt-x']), new Set(), new Set());
 		assert.deepStrictEqual({ before, served: await listed(), modelChangeCount }, {
 			before: ['customendpoint/Example/gpt-x', 'acme/claude'],
 			served: ['acme/claude'],

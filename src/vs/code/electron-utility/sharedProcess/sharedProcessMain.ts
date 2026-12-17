@@ -96,12 +96,16 @@ import { SSHRemoteAgentHostMainService } from '../../../platform/agentHost/node/
 import { DEV_CONTAINER_AGENT_HOST_CHANNEL, IDevContainerAgentHostMainService } from '../../../platform/agentHost/common/devContainerAgentHost.js';
 import { createDevContainerAgentHostChannel } from '../../../platform/agentHost/common/devContainerAgentHostIpc.js';
 import { DevContainerAgentHostMainService } from '../../../platform/agentHost/node/devContainerAgentHostService.js';
+import { APPLE_CONTAINER_INSTALLER_CHANNEL, IAppleContainerInstallerService } from '../../../platform/agentHost/common/appleContainerInstaller.js';
+import { AppleContainerInstallerService } from '../../../platform/agentHost/node/appleContainerInstaller.js';
 import { AGENT_HOST_CLIENT_FORWARDING_CHANNEL, IAgentHostClientForwardingMainService } from '../../../platform/agentHost/common/agentHostClientForwardingMainService.js';
 import { AgentHostClientForwardingMainService } from '../../../platform/agentHost/node/agentHostClientForwardingMainService.js';
 import { IWSLRemoteAgentHostMainService, WSL_REMOTE_AGENT_HOST_CHANNEL } from '../../../platform/agentHost/common/wslRemoteAgentHost.js';
 import { WSLRemoteAgentHostMainService } from '../../../platform/agentHost/node/wslRemoteAgentHostService.js';
 import { ITunnelAgentHostMainService, TUNNEL_AGENT_HOST_CHANNEL } from '../../../platform/agentHost/common/tunnelAgentHost.js';
 import { TunnelAgentHostMainService } from '../../../platform/agentHost/node/tunnelAgentHostService.js';
+import { CLOUD_SANDBOX_PORT_RELAY_CHANNEL, ICloudSandboxPortRelayService } from '../../../platform/agentHost/common/cloudSandboxPortRelay.js';
+import { CloudSandboxPortRelayService } from '../../../platform/agentHost/node/cloudSandboxPortRelayService.js';
 import { IUserDataProfilesService } from '../../../platform/userDataProfile/common/userDataProfile.js';
 import { IExtensionsProfileScannerService } from '../../../platform/extensionManagement/common/extensionsProfileScannerService.js';
 import { PolicyChannelClient } from '../../../platform/policy/common/policyIpc.js';
@@ -437,6 +441,9 @@ class SharedProcessMain extends Disposable implements IClientConnectionFilter {
 		// Dev Container Agent Host
 		services.set(IDevContainerAgentHostMainService, new SyncDescriptor(DevContainerAgentHostMainService, undefined, true));
 
+		// Installing Apple's container, an engine for Dev Containers
+		services.set(IAppleContainerInstallerService, new SyncDescriptor(AppleContainerInstallerService, undefined, true));
+
 		// Forwarding this machine's agents and Git credentials to agent hosts
 		services.set(IAgentHostClientForwardingMainService, new SyncDescriptor(AgentHostClientForwardingMainService, undefined, true));
 
@@ -445,6 +452,9 @@ class SharedProcessMain extends Disposable implements IClientConnectionFilter {
 
 		// Tunnel Agent Host
 		services.set(ITunnelAgentHostMainService, new SyncDescriptor(TunnelAgentHostMainService, undefined, true));
+
+		// Cloud Sandbox Port Relay
+		services.set(ICloudSandboxPortRelayService, new SyncDescriptor(CloudSandboxPortRelayService, undefined, true));
 
 		return new InstantiationService(services);
 	}
@@ -535,6 +545,10 @@ class SharedProcessMain extends Disposable implements IClientConnectionFilter {
 		const devContainerAgentHostChannel = createDevContainerAgentHostChannel(accessor.get(IDevContainerAgentHostMainService), this._store);
 		this.server.registerChannel(DEV_CONTAINER_AGENT_HOST_CHANNEL, devContainerAgentHostChannel);
 
+		// Installing Apple's container, an engine for Dev Containers
+		const appleContainerInstallerChannel = ProxyChannel.fromService(accessor.get(IAppleContainerInstallerService), this._store);
+		this.server.registerChannel(APPLE_CONTAINER_INSTALLER_CHANNEL, appleContainerInstallerChannel);
+
 		// Forwarding this machine's agents and Git credentials to agent hosts
 		const agentHostClientForwardingChannel = ProxyChannel.fromService(accessor.get(IAgentHostClientForwardingMainService), this._store);
 		this.server.registerChannel(AGENT_HOST_CLIENT_FORWARDING_CHANNEL, agentHostClientForwardingChannel);
@@ -546,6 +560,10 @@ class SharedProcessMain extends Disposable implements IClientConnectionFilter {
 		// Tunnel Agent Host
 		const tunnelAgentHostChannel = ProxyChannel.fromService(accessor.get(ITunnelAgentHostMainService), this._store);
 		this.server.registerChannel(TUNNEL_AGENT_HOST_CHANNEL, tunnelAgentHostChannel);
+
+		// Cloud Sandbox Port Relay
+		const cloudSandboxPortRelayChannel = ProxyChannel.fromService(accessor.get(ICloudSandboxPortRelayService), this._store);
+		this.server.registerChannel(CLOUD_SANDBOX_PORT_RELAY_CHANNEL, cloudSandboxPortRelayChannel);
 
 	}
 

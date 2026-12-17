@@ -19,8 +19,9 @@ import { buildBranchChangesetUri, buildUncommittedChangesetUri, buildFolderChang
 import { buildNonPtyShellTerminalUri } from '../../common/nonPtyShellTerminalUri.js';
 import { ActionType } from '../../common/state/sessionActions.js';
 import { chatTurnComplete, chatTurnStarted } from '../common/chatActionBuilders.js';
-import { MessageKind, PendingMessageKind, SessionStatus, buildChatUri, buildDefaultChatUri, buildSubagentSessionUri, type SessionSummary } from '../../common/state/sessionState.js';
-import { AgentHostStateManager } from '../../node/agentHostStateManager.js';
+import { ChatOriginKind, MessageKind, PendingMessageKind, SessionStatus, buildChatUri, buildDefaultChatUri, buildSubagentSessionUri, isSessionStatusArchived, type SessionSummary } from '../../common/state/sessionState.js';
+import { AgentHostStateManager, creationTimeChatStorageResource } from '../../node/agentHostStateManager.js';
+import { IAgentHostChatOwnershipService } from '../../node/agentHostChatOwnershipService.js';
 import { AgentHostSubscriptionService } from '../../node/agentHostSubscriptionService.js';
 import { AgentSessionResidency, type IAgentSessionReleaseDelegate } from '../../node/agentSessionResidency.js';
 import { createTestChatOwnershipService } from './chatOwnershipTestUtils.js';
@@ -52,6 +53,8 @@ suite('AgentSessionResidency', () => {
 				canRelease: async () => true,
 				release: async () => { released.push(session.toString()); },
 			}),
+			createChatRelease: () => undefined,
+			isPassiveArchive: () => false,
 			evictSessionState: session => {
 				evicted.push(session.toString());
 				stateManager.removeSession(session.toString());
@@ -63,10 +66,11 @@ suite('AgentSessionResidency', () => {
 	});
 
 
-	function createResidency(limit: number, releaseRetryMs = 30_000, idleReleaseMs = 10_000): AgentSessionResidency {
+	function createResidency(limit: number, releaseRetryMs = 30_000, idleReleaseMs = 10_000, holdsSession: (session: string) => boolean = () => false): AgentSessionResidency {
 		const instantiationService = disposables.add(new InstantiationService(new ServiceCollection(
 			[ILogService, logService],
 			[IAgentHostSubscriptionService, subscriptions],
+			[IAgentHostChatOwnershipService, createTestChatOwnershipService(stateManager)],
 		)));
 		return disposables.add(instantiationService.createInstance(
 			AgentSessionResidency,
@@ -76,7 +80,7 @@ suite('AgentSessionResidency', () => {
 				limit,
 				releaseRetryMs,
 				idleReleaseMs,
-				holdsSession: () => false,
+				holdsSession,
 				onDidReleaseHold: releaseHold.event,
 			},
 		));
@@ -617,5 +621,266 @@ suite('AgentSessionResidency', () => {
 			evicted: [moved.toString()],
 		});
 		subscriptions.removeSubscriber(moved, 'client');
+	});
+
+	suite('archived chats', () => {
+		let chatReleases: { readonly session: string; readonly chats: readonly string[] }[];
+		let canReleaseChat: () => Promise<boolean>;
+		let releaseChat: (canContinue: () => boolean) => Promise<boolean>;
+		let releasesIndividualChats: boolean;
+		let onDidReleaseChats: Emitter<void>;
+		let clientSeq: number;
+
+		setup(() => {
+			chatReleases = [];
+			canReleaseChat = async () => true;
+			releaseChat = async () => true;
+			releasesIndividualChats = true;
+			onDidReleaseChats = disposables.add(new Emitter<void>());
+			clientSeq = 0;
+			delegate.getSessionChats = session => [URI.parse(buildDefaultChatUri(session)), URI.parse(buildChatUri(session, 'peer'))];
+			delegate.createChatRelease = session => releasesIndividualChats ? {
+				canRelease: () => canReleaseChat(),
+				// Like a provider, the fake checks whether to continue before it releases anything.
+				release: async (chats, canContinue = () => true) => {
+					if (await releaseChat(canContinue) && canContinue()) {
+						chatReleases.push({ session: session.toString(), chats: chats.map(chat => chat.toString()) });
+						onDidReleaseChats.fire();
+					}
+				},
+			} : undefined;
+		});
+
+		/** A used session with a peer chat; a client showing it keeps it loaded, whatever the residency limit. */
+		function createSessionWithPeer(id: string, shown = true): { readonly session: URI; readonly peer: string } {
+			const session = createUsedSession(id);
+			const peer = buildChatUri(session, 'peer');
+			stateManager.addChat(session.toString(), peer, creationTimeChatStorageResource(session.toString(), peer, buildDefaultChatUri(session)));
+			if (shown) {
+				subscriptions.addSubscriber(session, 'client');
+				subscriptions.setSubscriptionOwner(session, session.toString());
+			}
+			return { session, peer };
+		}
+
+		/** Archives `chat` as a client (or a tool acting as one) requests it. */
+		function archive(chat: string, isArchived = true): void {
+			stateManager.dispatchClientAction(chat, { type: ActionType.ChatIsArchivedChanged, isArchived }, { clientId: 'client', clientSeq: ++clientSeq });
+		}
+
+		function startTurn(chat: string, turnId: string): void {
+			stateManager.dispatchServerAction(chat, chatTurnStarted(turnId, turnId, '2025-01-01T00:00:00.000Z'));
+		}
+
+		function nextChatRelease(): Promise<void> {
+			return Event.toPromise(onDidReleaseChats.event);
+		}
+
+		test('releases the runtime of a peer chat archived in a session that stays loaded, by a client or the host, once, whatever holds the session', async () => {
+			residency.dispose();
+			// Neither a client showing the session nor an Agent Merge hold on it keeps an archived chat's runtime.
+			residency = createResidency(0, 30_000, 10_000, () => true);
+			const { session, peer } = createSessionWithPeer('archived-peer');
+			// Such as an archive an older build recorded, which the host imports.
+			const imported = buildChatUri(session, 'imported');
+			stateManager.addChat(session.toString(), imported, creationTimeChatStorageResource(session.toString(), imported, buildDefaultChatUri(session)));
+
+			archive(peer);
+			stateManager.dispatchServerAction(imported, { type: ActionType.ChatIsArchivedChanged, isArchived: true });
+			await residency.reconcile();
+			await residency.reconcile();
+
+			assert.deepStrictEqual({
+				chatReleases,
+				loaded: stateManager.getSessionState(session.toString()) !== undefined,
+				peerArchived: isSessionStatusArchived(stateManager.getChatState(peer)?.status),
+				evicted,
+			}, {
+				chatReleases: [{ session: session.toString(), chats: [peer] }, { session: session.toString(), chats: [imported] }],
+				loaded: true,
+				peerArchived: true,
+				evicted: [],
+			});
+		});
+
+		test('releases nothing for a default chat, a rejected or passive archive, a peer unarchived before its release, or a provider that releases chats only with their session', async () => {
+			const { session, peer } = createSessionWithPeer('not-released');
+			const peerOf = (name: string) => {
+				const chat = buildChatUri(session, name);
+				stateManager.addChat(session.toString(), chat, creationTimeChatStorageResource(session.toString(), chat, buildDefaultChatUri(session)));
+				return chat;
+			};
+			const rejected = peerOf('rejected');
+			// Such as a saved chat's continuation, which archives its source without releasing it.
+			const published = peerOf('published');
+			const preflight = new DeferredPromise<void>();
+			const resume = new DeferredPromise<void>();
+			canReleaseChat = async () => {
+				preflight.complete();
+				await resume.p;
+				return true;
+			};
+
+			archive(buildDefaultChatUri(session));
+			stateManager.rejectClientAction(rejected, { type: ActionType.ChatIsArchivedChanged, isArchived: true }, { clientId: 'client', clientSeq: ++clientSeq }, 'Rejected');
+			const passiveArchive = { type: ActionType.ChatIsArchivedChanged, isArchived: true } as const;
+			delegate.isPassiveArchive = action => action === passiveArchive;
+			stateManager.dispatchServerAction(published, passiveArchive);
+			archive(peer);
+			await preflight.p;
+			archive(peer, false);
+			resume.complete();
+			await residency.reconcile();
+			const withIndividualRelease = [...chatReleases];
+
+			releasesIndividualChats = false;
+			archive(peer);
+			await residency.reconcile();
+
+			assert.deepStrictEqual({ withIndividualRelease, chatReleases }, { withIndividualRelease: [], chatReleases: [] });
+		});
+
+		test('waits until no chat of its session works, such as a subagent the archived chat started', async () => {
+			const { session, peer } = createSessionWithPeer('archived-while-working');
+			const subagent = buildChatUri(session, 'subagent');
+			stateManager.addChat(session.toString(), subagent, creationTimeChatStorageResource(session.toString(), subagent, buildDefaultChatUri(session)));
+			startTurn(peer, 'peer-turn');
+			startTurn(subagent, 'subagent-turn');
+
+			archive(peer);
+			stateManager.dispatchServerAction(peer, chatTurnComplete('peer-turn', 1));
+			await residency.reconcile();
+			const whileSubagentWorks = [...chatReleases];
+			const release = nextChatRelease();
+			stateManager.dispatchServerAction(subagent, chatTurnComplete('subagent-turn', 1));
+			await release;
+
+			assert.deepStrictEqual({ whileSubagentWorks, chatReleases }, {
+				whileSubagentWorks: [],
+				chatReleases: [{ session: session.toString(), chats: [peer] }],
+			});
+		});
+
+		test('releases an archived chat whose history is read again later, such as after a restart', async () => {
+			const { session } = createSessionWithPeer('restored-archived');
+			const restored = buildChatUri(session, 'restored');
+			stateManager.registerRestoredChatSummary(session.toString(), restored, {
+				storageResource: creationTimeChatStorageResource(session.toString(), restored, buildDefaultChatUri(session)),
+				archived: true,
+				resolver: async () => ({ turns: [] }),
+			});
+			await residency.reconcile();
+			const beforeRead = [...chatReleases];
+
+			const release = nextChatRelease();
+			await stateManager.resolveChatState(restored);
+			await release;
+
+			assert.deepStrictEqual({ beforeRead, chatReleases }, {
+				beforeRead: [],
+				chatReleases: [{ session: session.toString(), chats: [restored] }],
+			});
+		});
+
+		test('releases an archived chat again when reading the transcript of a subagent it spawned starts its runtime again', async () => {
+			const { session, peer } = createSessionWithPeer('archived-subagent-parent');
+			archive(peer);
+			await residency.reconcile();
+			const subagent = buildChatUri(session, 'subagent');
+			stateManager.registerRestoredChatSummary(session.toString(), subagent, {
+				storageResource: creationTimeChatStorageResource(session.toString(), subagent, buildDefaultChatUri(session)),
+				origin: { kind: ChatOriginKind.Tool, chat: peer, toolCallId: 'tool-call' },
+				resolver: async () => ({ turns: [] }),
+			});
+
+			const release = nextChatRelease();
+			await stateManager.resolveChatState(subagent);
+			await release;
+
+			assert.deepStrictEqual(chatReleases, [
+				{ session: session.toString(), chats: [peer] },
+				{ session: session.toString(), chats: [peer] },
+			]);
+		});
+
+		test('retries an archived chat its provider refuses or fails to release, and one whose session got busy while its provider released it', async () => {
+			residency.dispose();
+			residency = createResidency(10, 1);
+			const { session, peer } = createSessionWithPeer('archived-retry');
+			const defaultChat = buildDefaultChatUri(session);
+			let preflights = 0;
+			let attempts = 0;
+			canReleaseChat = async () => ++preflights > 1;
+			releaseChat = async canContinue => {
+				attempts++;
+				if (attempts === 1) {
+					throw new Error('transient');
+				}
+				if (attempts === 2) {
+					// The session gets busy while the provider releases, and is idle again before it returns.
+					startTurn(defaultChat, 'default-turn');
+					const vetoed = !canContinue();
+					stateManager.dispatchServerAction(defaultChat, chatTurnComplete('default-turn', 1));
+					return !vetoed;
+				}
+				return true;
+			};
+
+			const release = nextChatRelease();
+			archive(peer);
+			await release;
+
+			assert.deepStrictEqual({ preflights, attempts, chatReleases }, {
+				preflights: 4,
+				attempts: 3,
+				chatReleases: [{ session: session.toString(), chats: [peer] }],
+			});
+		});
+
+		test('checks an archived chat again once its session stops being busy with anything else, such as a restore', async () => {
+			residency.dispose();
+			let blocked = true;
+			delegate.isReleaseBlocked = () => blocked;
+			residency = createResidency(10, 1);
+			const { session, peer } = createSessionWithPeer('archived-blocked');
+
+			archive(peer);
+			await residency.reconcile();
+			await timeout(10);
+			const whileBlocked = [...chatReleases];
+			const release = nextChatRelease();
+			blocked = false;
+			await release;
+
+			assert.deepStrictEqual({ whileBlocked, chatReleases }, {
+				whileBlocked: [],
+				chatReleases: [{ session: session.toString(), chats: [peer] }],
+			});
+		});
+
+		test('leaves an archived chat to the release of its archived session, and to its session\'s disposal', async () => {
+			const archivedSession = createSessionWithPeer('archived-with-session', false);
+			archive(archivedSession.peer);
+			stateManager.dispatchServerAction(archivedSession.session.toString(), { type: ActionType.SessionIsArchivedChanged, isArchived: true });
+			await residency.reconcile();
+
+			const disposedSession = createSessionWithPeer('disposed-with-chat');
+			const disposing = new DeferredPromise<void>();
+			const disposal = residency.runDisposal(disposedSession.session, async () => {
+				await disposing.p;
+				stateManager.removeSession(disposedSession.session.toString());
+			});
+			archive(disposedSession.peer);
+			await residency.reconcile();
+			disposing.complete();
+			await disposal;
+			await residency.reconcile();
+
+			assert.deepStrictEqual({ chatReleases, released, evicted }, {
+				chatReleases: [],
+				released: [archivedSession.session.toString()],
+				evicted: [archivedSession.session.toString()],
+			});
+		});
 	});
 });

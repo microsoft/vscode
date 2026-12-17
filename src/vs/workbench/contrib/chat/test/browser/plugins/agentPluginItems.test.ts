@@ -8,7 +8,7 @@ import { observableValue } from '../../../../../../base/common/observable.js';
 import { URI } from '../../../../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
 import { PluginFormat } from '../../../../../../platform/agentPlugins/common/pluginParsers.js';
-import { findInstalledPlugin } from '../../../browser/agentPluginEditor/agentPluginItems.js';
+import { findInstalledMarketplacePlugin, findInstalledPlugin } from '../../../browser/agentPluginEditor/agentPluginItems.js';
 import { ContributionEnablementState } from '../../../common/enablement.js';
 import { IAgentPlugin } from '../../../common/plugins/agentPluginService.js';
 import { IMarketplacePlugin, MarketplaceType, parseMarketplaceReference, PluginSourceKind } from '../../../common/plugins/pluginMarketplaceService.js';
@@ -73,5 +73,24 @@ suite('AgentPlugin items', () => {
 		const uri = URI.file('/plugins/direct');
 		const plugin = installed(uri);
 		assert.strictEqual(findInstalledPlugin([plugin], uri), plugin);
+	});
+
+	test('keeps archive marketplace entries visible without resolving an install URI', () => {
+		const archive: IMarketplacePlugin = { ...marketplace('archive-plugin'), sourceDescriptor: { kind: PluginSourceKind.Archive } };
+		const gitPlugin = marketplace('git-plugin');
+		const gitUri = URI.file('/plugins/git-plugin');
+		const installedGitPlugin = installed(gitUri, gitPlugin);
+		let resolvedInstallUri = false;
+
+		const visible = [archive, gitPlugin].filter(plugin => !findInstalledMarketplacePlugin([installedGitPlugin], plugin, candidate => {
+			resolvedInstallUri = true;
+			assert.strictEqual(candidate, gitPlugin);
+			return gitUri;
+		}));
+
+		assert.deepStrictEqual({ visible: visible.map(plugin => plugin.name), resolvedInstallUri }, {
+			visible: ['archive-plugin'],
+			resolvedInstallUri: true,
+		});
 	});
 });

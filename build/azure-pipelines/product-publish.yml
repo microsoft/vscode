@@ -33,10 +33,19 @@ jobs:
           condition: always()
     steps:
       - template: ./common/checkout.yml@self
+        parameters:
+          persistCredentials: ${{ startsWith(variables['Build.SourceBranch'], 'refs/heads/release/') }}
 
       - template: ./common/setup-node.yml@self
 
       - template: ./distro/download-distro.yml@self
+        parameters:
+          captureBranchHead: true
+
+      - template: ./common/check-distro-commit.yml@self
+        parameters:
+          condition: "and(succeeded(), startsWith(variables['Build.SourceBranch'], 'refs/heads/'))"
+          clearCheckoutCredentials: ${{ startsWith(variables['Build.SourceBranch'], 'refs/heads/release/') }}
 
       - script: node build/azure-pipelines/distro/mixin-quality.ts
         displayName: Mixin distro quality

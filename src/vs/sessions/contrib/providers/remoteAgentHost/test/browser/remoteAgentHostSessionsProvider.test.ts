@@ -9,12 +9,14 @@ import sinon from 'sinon';
 import { AgentHostProtocolClient } from '../../../../../../platform/agentHost/browser/agentHostProtocolClient.js';
 import { withSessionInitiator } from '../../../../../../platform/agentHost/common/meta/agentSessionInitiatorMeta.js';
 import { DeferredPromise, timeout } from '../../../../../../base/common/async.js';
+import { VSBuffer } from '../../../../../../base/common/buffer.js';
 import { CancellationToken, CancellationTokenSource } from '../../../../../../base/common/cancellation.js';
 import { Codicon } from '../../../../../../base/common/codicons.js';
 import { ThemeIcon } from '../../../../../../base/common/themables.js';
 import { Emitter, Event } from '../../../../../../base/common/event.js';
 import { CancellationError } from '../../../../../../base/common/errors.js';
 import { Disposable, DisposableStore, ImmortalReference, toDisposable, type IReference } from '../../../../../../base/common/lifecycle.js';
+import { Schemas } from '../../../../../../base/common/network.js';
 import { URI } from '../../../../../../base/common/uri.js';
 import { ResourceMap } from '../../../../../../base/common/map.js';
 import { mock, upcastPartial } from '../../../../../../base/test/common/mock.js';
@@ -49,6 +51,9 @@ import { ConfigurationTarget, IConfigurationService, IConfigurationValue } from 
 import { TestConfigurationService } from '../../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { ChatConfiguration } from '../../../../../../workbench/contrib/chat/common/constants.js';
 import { IDialogService, IFileDialogService, type IOpenDialogOptions } from '../../../../../../platform/dialogs/common/dialogs.js';
+import { FileService } from '../../../../../../platform/files/common/fileService.js';
+import { IFileService } from '../../../../../../platform/files/common/files.js';
+import { InMemoryFileSystemProvider } from '../../../../../../platform/files/common/inMemoryFilesystemProvider.js';
 import { TestInstantiationService } from '../../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { INotificationService } from '../../../../../../platform/notification/common/notification.js';
 import { ITelemetryService } from '../../../../../../platform/telemetry/common/telemetry.js';
@@ -60,13 +65,16 @@ import { IWorkspaceTrustManagementService, IWorkspaceTrustRequestService } from 
 import { IChatWidget, IChatWidgetService } from '../../../../../../workbench/contrib/chat/browser/chat.js';
 import { IChatService, type ChatSendResult, type IChatSendRequestData, type IChatSendRequestOptions, type IChatRequestAcceptedEvent } from '../../../../../../workbench/contrib/chat/common/chatService/chatService.js';
 import type { IChatModel, IChatResponseModel } from '../../../../../../workbench/contrib/chat/common/model/chatModel.js';
+import type { IChatViewModel } from '../../../../../../workbench/contrib/chat/common/model/chatViewModel.js';
+import type { ICodeEditor } from '../../../../../../editor/browser/editorBrowser.js';
+import type { IModelContentChangedEvent } from '../../../../../../editor/common/textModelEvents.js';
 import { IChatSessionsService } from '../../../../../../workbench/contrib/chat/common/chatSessionsService.js';
 import { ILanguageModelsService } from '../../../../../../workbench/contrib/chat/common/languageModels.js';
 import { ISessionChangeEvent, ISessionsProvider, ISessionsProviderCreateSessionOptions } from '../../../../../../workbench/contrib/sessions/common/sessionsProvider.js';
 import { IAgentHostSessionsProvider } from '../../../../../../workbench/contrib/sessions/common/agentHostSessionsProvider.js';
 import { DevContainerIdleTimeoutSettingId, DevContainerWorktreeEnabledSettingId, IDevContainerAgentHostService } from '../../../../../../workbench/contrib/sessions/common/devContainerAgentHostService.js';
 import { ISessionsProvidersService } from '../../../../../../workbench/contrib/sessions/browser/sessionsProvidersService.js';
-import { BRANCH_CHANGES_CHANGESET_ID, ChatInteractivity, ChatModelSource, getChatCapabilities, getGitHubPullRequestRefs, getSessionOwnedGitHubPullRequestRefs, SessionRemoteConnectionFailureReason, SessionStatus, type IChat, type IChatCheckpoints, type ISession, type ISessionFileChange } from '../../../../../../workbench/services/sessions/common/session.js';
+import { BRANCH_CHANGES_CHANGESET_ID, ChatInteractivity, ChatModelSource, getChatCapabilities, getGitHubPullRequestRefs, getSessionOwnedGitHubPullRequestRefs, SessionRemoteConnectionFailureReason, SessionStatus, UNCOMMITTED_CHANGES_CHANGESET_ID, type IChat, type IChatCheckpoints, type ISession, type ISessionFileChange } from '../../../../../../workbench/services/sessions/common/session.js';
 import { VisibleSessions } from '../../../../../../workbench/services/sessions/browser/visibleSessions.js';
 import { SessionPullRequestPresentationModel } from '../../../../../../workbench/contrib/sessions/browser/github/pullRequestIconStatus.js';
 import { buildSessionPullRequestSections } from '../../../../../../workbench/contrib/sessions/browser/chat/sessionChatInputToolbar.js';
@@ -80,7 +88,7 @@ import { getSessionCreationEnvironments } from '../../../../../../workbench/cont
 import { CloudSandboxSessionsProvider } from '../../../../../../workbench/contrib/sessions/providers/remoteAgentHost/browser/cloudSandboxSessionsProvider.js';
 import { CloudSandboxTaskSessionsProvider, CLOUD_SANDBOX_TASK_PROVIDER_ID, createCloudSandboxTaskSession } from '../../../../../../workbench/contrib/sessions/providers/remoteAgentHost/browser/cloudSandboxTaskSessionsProvider.js';
 import { CLOUD_SANDBOX_CREATION_PROVIDER_ID, COPILOT_PROVIDER_ID } from '../../../../../../workbench/contrib/sessions/providers/copilotChatSessions/common/copilotChatSessions.js';
-import { ProviderAutomationService } from '../../../../automations/browser/providerAutomationService.js';
+import { ProviderAutomationService } from '../../../../../../workbench/contrib/sessions/browser/automations/providerAutomationService.js';
 import { ILabelService } from '../../../../../../platform/label/common/label.js';
 import { ILogService, NullLogService } from '../../../../../../platform/log/common/log.js';
 import { IGitHubService } from '../../../../../../workbench/contrib/sessions/browser/github/githubService.js';
@@ -91,6 +99,7 @@ import { IAgentHostMcpAppToolsService } from '../../../../../../workbench/contri
 import { IAgentHostSessionWorkingDirectoryResolver } from '../../../../../../workbench/contrib/chat/browser/agentSessions/agentHost/agentHostSessionWorkingDirectoryResolver.js';
 import { IRemoteAgentHostAuthenticationService, RemoteAgentHostAuthenticationService } from '../../../../../../workbench/contrib/chat/browser/remoteAgentHost/remoteAgentHostAuthentication.js';
 import { AgentHostSessionAdapter, CopilotCLISessionType } from '../../../../../../workbench/contrib/sessions/providers/agentHost/browser/baseAgentHostSessionsProvider.js';
+import { AgentHostArtifactIntegrations } from '../../../../../../workbench/contrib/sessions/providers/agentHost/browser/agentHostArtifactIntegrations.js';
 import { IObservable, autorun, constObservable, observableValue } from '../../../../../../base/common/observable.js';
 import { ISessionsManagementService, WorkspaceNotTrustedError } from '../../../../../../workbench/contrib/sessions/common/sessionsManagement.js';
 import { ISessionsService } from '../../../../../../workbench/contrib/sessions/browser/sessionsService.js';
@@ -350,15 +359,17 @@ function createSession(id: string, opts?: { session?: URI; provider?: string; su
 	};
 }
 
-function createProvider(disposables: DisposableStore, connection: MockAgentConnection, overrides?: { fileDialogService?: IFileDialogService; address?: string; preferenceKey?: string; connectionName?: string | undefined; chatService?: IChatService; sendRequest?: (resource: URI, message: string, options?: IChatSendRequestOptions) => Promise<ChatSendResult>; onDidAcceptRequest?: Event<IChatRequestAcceptedEvent>; openSession?: boolean; storageService?: IStorageService; localAgentHostService?: IAgentHostService; remoteAgentHostService?: IRemoteAgentHostService; noConnection?: boolean; connectOnDemand?: () => Promise<void>; isWebPlatform?: boolean; workspaceTrusted?: boolean; setUrisTrust?: (uris: URI[], trusted: boolean) => Promise<void>; configurationService?: IConfigurationService; composerService?: INewSessionComposerService; omitHostFromWorkspaceLabel?: boolean; workspaceTypeIcon?: ThemeIcon; sessionSchemeAlias?: IAgentHostSessionSchemeAlias; defaultChangesetKind?: IRemoteAgentHostSessionsProviderConfig['defaultChangesetKind']; sessionResolutionPolicies?: Array<{ authority: string; policy: IAgentHostSessionResolutionPolicy }>; devContainerWorktreeScope?: string; devContainerLifecycle?: IRemoteAgentHostSessionsProviderConfig['devContainerLifecycle']; devContainerSourceWorkspace?: URI; resolveDevContainerWorktreeConnection?: IRemoteAgentHostSessionsProviderConfig['resolveDevContainerWorktreeConnection']; readOnlyWhenDisconnected?: boolean; ctor?: typeof RemoteAgentHostSessionsProvider; labelService?: ILabelService; logService?: ILogService; defaultDirectory?: string; activeSession?: IObservable<ITestSessionWithChat | undefined>; deleteSessionsOnDemand?: IRemoteAgentHostSessionsProviderConfig['deleteSessionsOnDemand']; telemetryService?: ITelemetryService; workingDirectoryResolver?: IAgentHostSessionWorkingDirectoryResolver; notificationService?: Pick<INotificationService, 'error' | 'info'> }, configOverrides: Partial<IRemoteAgentHostSessionsProviderConfig> = {}): RemoteAgentHostSessionsProvider {
+function createProvider(disposables: DisposableStore, connection: MockAgentConnection, overrides?: { fileService?: IFileService; fileDialogService?: IFileDialogService; address?: string; preferenceKey?: string; connectionName?: string | undefined; chatService?: IChatService; sendRequest?: (resource: URI, message: string, options?: IChatSendRequestOptions) => Promise<ChatSendResult>; onDidAcceptRequest?: Event<IChatRequestAcceptedEvent>; openSession?: boolean; storageService?: IStorageService; localAgentHostService?: IAgentHostService; remoteAgentHostService?: IRemoteAgentHostService; noConnection?: boolean; connectOnDemand?: () => Promise<void>; isWebPlatform?: boolean; workspaceTrusted?: boolean; setUrisTrust?: (uris: URI[], trusted: boolean) => Promise<void>; configurationService?: IConfigurationService; composerService?: INewSessionComposerService; omitHostFromWorkspaceLabel?: boolean; workspaceTypeIcon?: ThemeIcon; sessionSchemeAlias?: IAgentHostSessionSchemeAlias; defaultChangesetKind?: IRemoteAgentHostSessionsProviderConfig['defaultChangesetKind']; sessionResolutionPolicies?: Array<{ authority: string; policy: IAgentHostSessionResolutionPolicy }>; devContainerWorktreeScope?: string; devContainerLifecycle?: IRemoteAgentHostSessionsProviderConfig['devContainerLifecycle']; devContainerSourceWorkspace?: URI; resolveDevContainerWorktreeConnection?: IRemoteAgentHostSessionsProviderConfig['resolveDevContainerWorktreeConnection']; readOnlyWhenDisconnected?: boolean; ctor?: typeof RemoteAgentHostSessionsProvider; labelService?: ILabelService; logService?: ILogService; defaultDirectory?: string; activeSession?: IObservable<ITestSessionWithChat | undefined>; deleteSessionsOnDemand?: IRemoteAgentHostSessionsProviderConfig['deleteSessionsOnDemand']; telemetryService?: ITelemetryService; workingDirectoryResolver?: IAgentHostSessionWorkingDirectoryResolver; notificationService?: Pick<INotificationService, 'error' | 'info'>; chatWidgetService?: Pick<IChatWidgetService, 'lastFocusedWidget' | 'onDidChangeFocusedWidget'> }, configOverrides: Partial<IRemoteAgentHostSessionsProviderConfig> = {}): RemoteAgentHostSessionsProvider {
 	const instantiationService = disposables.add(new TestInstantiationService());
 
 	instantiationService.stub(IRemoteAgentHostAuthenticationService, new RemoteAgentHostAuthenticationService());
+	instantiationService.stubInstance(AgentHostArtifactIntegrations, { setConnection: () => { }, dispose: () => { } });
 	instantiationService.stub(INewSessionComposerService, overrides?.composerService ?? disposables.add(new NewSessionComposerService()));
 	instantiationService.stub(IAgentHostSessionWorkingDirectoryResolver, overrides?.workingDirectoryResolver ?? new class extends mock<IAgentHostSessionWorkingDirectoryResolver>() {
 		override registerResolver() { return Disposable.None; }
 	}());
 	instantiationService.stub(IFileDialogService, overrides?.fileDialogService ?? {});
+	instantiationService.stub(IFileService, overrides?.fileService ?? {});
 	instantiationService.stub(IDialogService, { confirm: async () => ({ confirmed: true }) });
 	instantiationService.stub(IConfigurationService, overrides?.configurationService ?? new TestConfigurationService({
 		[DevContainerIdleTimeoutSettingId]: 300, [ENVIRONMENT_PICKER_MANAGE_REMOTES_SETTING]: true,
@@ -381,6 +392,8 @@ function createProvider(disposables: DisposableStore, connection: MockAgentConne
 	});
 	instantiationService.stub(IChatWidgetService, {
 		openSession: async () => overrides?.openSession ? new class extends mock<IChatWidget>() { }() : undefined,
+		lastFocusedWidget: overrides?.chatWidgetService?.lastFocusedWidget,
+		onDidChangeFocusedWidget: overrides?.chatWidgetService?.onDidChangeFocusedWidget ?? Event.None,
 	});
 	instantiationService.stub(ILanguageModelsService, {
 		onDidChangeLanguageModels: Event.None,
@@ -501,6 +514,15 @@ function createProvider(disposables: DisposableStore, connection: MockAgentConne
 	return provider;
 }
 
+/** A chat widget whose input reports user edits through `onDidChangeDraft` and every edit through `onDidChangeModelContent`. */
+function createTypingChatWidget(onDidChangeDraft: Event<void>, sessionResource: URI, onDidChangeModelContent: Event<IModelContentChangedEvent> = Event.None): IChatWidget {
+	return upcastPartial<IChatWidget>({
+		onDidChangeDraft,
+		inputEditor: upcastPartial<ICodeEditor>({ onDidChangeModelContent }),
+		viewModel: upcastPartial<IChatViewModel>({ sessionResource }),
+	});
+}
+
 /** Waits until the config of `session`'s main chat satisfies `predicate`. */
 async function waitForSessionConfig(provider: RemoteAgentHostSessionsProvider, session: Pick<ISession, 'sessionId' | 'mainChat'>, predicate: (config: ResolveSessionConfigResult | undefined) => boolean): Promise<void> {
 	const { sessionId } = session;
@@ -573,6 +595,118 @@ suite('RemoteAgentHostSessionsProvider', () => {
 
 	ensureNoDisposablesAreLeakedInTestSuite();
 
+	test('preserves a failed protocol handshake as incompatible automation availability', () => {
+		const provider = createProvider(disposables, connection, { noConnection: true });
+		const snapshot = () => ({
+			state: provider.automations!.catalogueState.get(),
+			reason: provider.automations!.unavailableReasonCode!.get(),
+			canCreate: provider.automations!.canCreateAutomation.get(),
+		});
+		provider.setConnectionStatus(RemoteAgentHostConnectionStatus.incompatible('Protocol version mismatch', ['1']));
+		const failedHandshake = snapshot();
+		provider.clearConnection();
+		const cleared = snapshot();
+		provider.setConnectionStatus(RemoteAgentHostConnectionStatus.connecting);
+		const retrying = snapshot();
+		provider.setConnectionStatus(RemoteAgentHostConnectionStatus.disconnected);
+		assert.deepStrictEqual({ failedHandshake, cleared, retrying, disconnected: snapshot() }, {
+			failedHandshake: { state: 'unavailable', reason: 'incompatible', canCreate: false },
+			cleared: { state: 'unavailable', reason: 'incompatible', canCreate: false },
+			retrying: { state: 'unavailable', reason: 'disconnected', canCreate: false },
+			disconnected: { state: 'unavailable', reason: 'disconnected', canCreate: false },
+		});
+	});
+
+	for (const enabled of [undefined, false, true]) {
+		test(`GitHub environment Automation opt-in ${enabled} preserves negotiated host support`, () => {
+			const setting = 'chat.automations.githubEnvironments.enabled';
+			const configurationService = new TestConfigurationService({
+				'chat.automations.enabled': true,
+				[setting]: enabled,
+			});
+			connection.handshakeState.set({
+				...connection.handshakeState.get(),
+				_meta: getAgentHostExtensionInitializeResultMeta(),
+			}, undefined);
+			const config = { name: 'GitHub environment', automationEnablementSetting: setting };
+			const provider = createProvider(disposables, connection, { configurationService }, config);
+			const optIn = {
+				state: provider.automations?.catalogueState.get(),
+				create: provider.automations?.canCreateAutomation.get(),
+			};
+			connection.handshakeState.set({ ...connection.handshakeState.get(), automations: undefined }, undefined);
+			assert.deepStrictEqual({
+				optIn,
+				withoutHostSupport: provider.automations?.canCreateAutomation.get(),
+			}, {
+				optIn: { state: enabled === true ? 'ready' : 'unavailable', create: enabled === true },
+				withoutHostSupport: false,
+			});
+		});
+	}
+
+	test('GitHub environment Automation opt-in changes revoke access without disabling direct hosts', async () => {
+		const setting = 'chat.automations.githubEnvironments.enabled';
+		const parent = 'chat.automations.enabled';
+		const configurationService = new TestConfigurationService({ [parent]: true, [setting]: true });
+		connection.handshakeState.set({ ...connection.handshakeState.get(), _meta: getAgentHostExtensionInitializeResultMeta() }, undefined);
+		const config = { name: 'GitHub environment', automationEnablementSetting: setting };
+		const environment = createProvider(disposables, connection, { configurationService }, config);
+		const direct = createProvider(disposables, connection, { configurationService });
+		const states: { environment: boolean | undefined; environmentEnabled: boolean | undefined; direct: boolean | undefined; directEnabled: boolean | undefined }[] = [];
+		const snapshot = () => states.push({
+			environment: environment.automations?.canCreateAutomation.get(),
+			environmentEnabled: environment.automations?.enabled?.get(),
+			direct: direct.automations?.canCreateAutomation.get(),
+			directEnabled: direct.automations?.enabled?.get(),
+		});
+		snapshot();
+		for (const [key, value] of [[setting, false], [setting, true], [parent, false]] as const) {
+			await configurationService.setUserConfiguration(key, value);
+			configurationService.onDidChangeConfigurationEmitter.fire({
+				source: ConfigurationTarget.USER,
+				affectedKeys: new Set([key]),
+				change: { keys: [key], overrides: [] },
+				affectsConfiguration: section => section === key,
+			});
+			snapshot();
+		}
+		// An opted-out GitHub environment is left out of aggregates; direct hosts keep their unavailable state.
+		assert.deepStrictEqual(states, [
+			{ environment: true, environmentEnabled: true, direct: true, directEnabled: true },
+			{ environment: false, environmentEnabled: false, direct: true, directEnabled: true },
+			{ environment: true, environmentEnabled: true, direct: true, directEnabled: true },
+			{ environment: false, environmentEnabled: false, direct: false, directEnabled: true },
+		]);
+	});
+
+	test('only GitHub environment Automation drafts convert Copilot-vocabulary config to native keys', async () => {
+		connection.resolveSessionConfigResult = {
+			schema: {
+				type: 'object', properties: {
+					approvalMode: { type: 'string', title: 'Approvals', enum: ['manual', 'assisted', 'allow-all'], default: 'manual', sessionMutable: true },
+					target: { type: 'string', title: 'Target', enum: ['workspace', 'worktree'], default: 'workspace', sessionMutable: false },
+					baseBranch: { type: 'string', title: 'Base branch', enumDynamic: true, sessionMutable: false },
+				}
+			},
+			values: { approvalMode: 'allow-all', target: 'worktree', baseBranch: 'main' },
+		};
+		const capture = async (config?: Partial<IRemoteAgentHostSessionsProviderConfig>) => {
+			const provider = createProvider(disposables, connection, undefined, config);
+			const session = provider.createNewSession(URI.parse('vscode-agent-host://localhost__4321/home/user/project'), provider.sessionTypes[0].id);
+			await waitForSessionConfig(provider, session, value => value?.values.approvalMode === 'allow-all');
+			const draft = provider.getDraftSessionConfiguration(session.sessionId);
+			return { config: draft?.sessionTemplate?.config, permissionLevel: draft?.permissionLevel };
+		};
+		assert.deepStrictEqual({
+			direct: await capture(),
+			environment: await capture({ name: 'GitHub environment', automationEnablementSetting: 'chat.automations.githubEnvironments.enabled' }),
+		}, {
+			direct: { config: { approvalMode: 'allow-all', target: 'worktree', baseBranch: 'main' }, permissionLevel: undefined },
+			environment: { config: { autoApprove: 'autoApprove' }, permissionLevel: 'autoApprove' },
+		});
+	});
+
 	/** The sessions management service over `provider` alone, as a window registers it. */
 	function createManagementService(provider: ISessionsProvider): ISessionsManagementService {
 		const instantiationService = disposables.add(new TestInstantiationService());
@@ -596,7 +730,7 @@ suite('RemoteAgentHostSessionsProvider', () => {
 		return disposables.add(instantiationService.createInstance(SessionsManagementService));
 	}
 
-	function createTaskCatalog(tasks: readonly ICloudSandboxTask[]) {
+	function createTaskCatalog(tasks: readonly ICloudSandboxTask[], discover: (taskId: string) => Promise<void> = async () => { }) {
 		class Runtime extends CloudSandboxSessionsProvider {
 			createCatalog(): CloudSandboxTaskSessionsProvider {
 				return this._instantiationService.createInstance(CloudSandboxTaskSessionsProvider);
@@ -613,7 +747,7 @@ suite('RemoteAgentHostSessionsProvider', () => {
 		catalog.initialize({
 			accountKey: () => 'account',
 			resolve: async () => { throw new Error('Read-state changes must not acquire an execution.'); },
-			rename: async () => { }, archive: async () => { }, delete: async () => { },
+			rename: async () => { }, archive: async () => { }, delete: async () => { }, discover,
 		});
 		return { runtime, catalog, storage };
 	}
@@ -631,8 +765,8 @@ suite('RemoteAgentHostSessionsProvider', () => {
 		const folders = session.workspace.get()?.folders.map(folder => folder.workingDirectory) ?? [];
 		assert.deepStrictEqual({
 			folders: folders.length,
-			changesets: folders.map(folder => session.getRepositoryChangeset?.(folder, BRANCH_CHANGES_CHANGESET_ID)),
-		}, { folders: 2, changesets: [undefined, undefined] });
+			changesets: folders.flatMap(folder => [BRANCH_CHANGES_CHANGESET_ID, UNCOMMITTED_CHANGES_CHANGESET_ID].map(changesetId => session.getRepositoryChangeset?.(folder, changesetId))),
+		}, { folders: 2, changesets: [undefined, undefined, undefined, undefined] });
 	});
 
 	test('matches a folder to the Git state the host recorded for a case-differing folder only when the host folds case', () => {
@@ -725,6 +859,30 @@ suite('RemoteAgentHostSessionsProvider', () => {
 			observed: [rebound],
 			after: rebound,
 			secondAlias: secondAlias.toString(),
+		});
+	});
+
+	test('a Cloud task catalog looks up a task it does not list as the task is opened, but not as it is restored', async () => {
+		const older: ICloudSandboxTask = { taskId: 'older', name: 'Older', environmentId: 'env', sessionId: 'older-session' };
+		const discovered: string[] = [];
+		const { catalog } = createTaskCatalog([], async taskId => {
+			discovered.push(taskId);
+			if (taskId === older.taskId) {
+				catalog.setTasks([older]);
+			}
+		});
+		const resource = cloudSandboxTaskResource(older.taskId);
+
+		const resolved = {
+			restored: (await catalog.resolveSessionResource(resource, 'restore'))?.toString(),
+			missing: (await catalog.resolveSessionResource(cloudSandboxTaskResource('missing'), 'open'))?.toString(),
+			opened: (await catalog.resolveSessionResource(resource, 'open'))?.toString(),
+			openedAgain: (await catalog.resolveSessionResource(resource, 'open'))?.toString(),
+		};
+
+		assert.deepStrictEqual({ resolved, discovered }, {
+			resolved: { restored: undefined, missing: undefined, opened: resource.toString(), openedAgain: resource.toString() },
+			discovered: ['missing', 'older'],
 		});
 	});
 
@@ -890,6 +1048,22 @@ suite('RemoteAgentHostSessionsProvider', () => {
 		});
 	});
 
+	test('suggests repository targets from cached Cloud tasks in activity order without discovery', () => {
+		const { catalog } = createTaskCatalog([], async () => assert.fail('Must not discover tasks to suggest a repository'));
+		catalog.setTasks([
+			{ taskId: 'older', name: 'Older', repoName: 'owner/older', updatedAt: '2026-01-01T00:00:00Z' },
+			{ taskId: 'archived', name: 'Archived', repoName: 'owner/archived', isArchived: true },
+			{ taskId: 'no-repo', name: 'No repository' },
+			{ taskId: 'latest', name: 'Latest', repoName: 'owner/latest', updatedAt: '2026-02-01T00:00:00Z' },
+			{ taskId: 'another-session', name: 'Another session', repoName: 'Owner/Latest', updatedAt: '2026-01-15T00:00:00Z' },
+		]);
+		const beforeAccountChange = catalog.getRecentSessionTargets().map(target => target.folderUri.path);
+		catalog.clear();
+		assert.deepStrictEqual({ beforeAccountChange, afterAccountChange: catalog.getRecentSessionTargets() }, {
+			beforeAccountChange: ['/owner/latest/HEAD', '/owner/older/HEAD'], afterAccountChange: [],
+		});
+	});
+
 	test('indexes shared-environment legacy read state once and skips it when task read state is saved', () => {
 		const tasks = Array.from({ length: 1750 }, (_, index) => ({ taskId: `task-${index}`, sessionId: `session-${index}`, environmentId: 'environment', name: 'Task' }));
 		const { catalog, storage } = createTaskCatalog(tasks);
@@ -946,7 +1120,7 @@ suite('RemoteAgentHostSessionsProvider', () => {
 		}, { read: [[false, false], [true, true]], subscriptions: [] });
 	});
 
-	test('rebinds a host-discovered session after its task binding is learned, preserving state and model targets', async () => {
+	test('rebinds a host-discovered session after its task binding is learned, preserving state and model targets, and links it to the task page', async () => {
 		const tasks = new Map<string, URI>();
 		const first = cloudSandboxTaskResource('first-task');
 		const second = cloudSandboxTaskResource('second-task');
@@ -971,6 +1145,7 @@ suite('RemoteAgentHostSessionsProvider', () => {
 			resources: runtime.getSessions().map(session => session.resource.toString()),
 			replacements,
 			state: [rebound.title.get(), rebound.status.get(), rebound.isRead.get()],
+			webUrls: [previous.webUrl?.get()?.toString(), rebound.webUrl?.get()?.toString()],
 			backend: runtime.getBackendSessionResource(rebound.sessionId)?.toString(),
 			modelTarget: runtime.getModelsSnapshot(rebound.sessionId).modelTarget,
 			subscribed: [...connection.sessionSubscribeCounts],
@@ -978,6 +1153,7 @@ suite('RemoteAgentHostSessionsProvider', () => {
 			resources: [first.toString(), second.toString()],
 			replacements: [[previous.resource.toString(), second.toString()]],
 			state: ['Host title', SessionStatus.NeedsInput, true],
+			webUrls: [undefined, 'https://github.com/copilot/tasks/second-task'],
 			backend: 'ahp-session:/second-session',
 			modelTarget: scheme,
 			subscribed: [],
@@ -1000,7 +1176,7 @@ suite('RemoteAgentHostSessionsProvider', () => {
 		const catalog = disposables.add(runtime.createCatalog());
 		catalog.initialize({
 			accountKey: () => 'account', resolve: async () => runtime,
-			rename: async () => { }, archive: async () => { }, delete: async () => { },
+			rename: async () => { }, archive: async () => { }, delete: async () => { }, discover: async () => { },
 		});
 		const resources = (sessions: readonly ISession[]) => sessions.map(session => session.resource.toString());
 		const events: { added: string[]; removed: string[]; changed: string[] }[] = [];
@@ -1077,7 +1253,7 @@ suite('RemoteAgentHostSessionsProvider', () => {
 		const catalog = disposables.add(runtime.createCatalog());
 		catalog.initialize({
 			accountKey: () => 'account', resolve: async () => runtime,
-			rename: async () => { }, archive: async () => { }, delete: async () => { },
+			rename: async () => { }, archive: async () => { }, delete: async () => { }, discover: async () => { },
 		});
 		// The host discovers the session before its task binding is known: a legacy row
 		runtime.seedSessions([createSession('task-session', { provider: 'copilot', session: AgentSession.uri('ahp-session', 'task-session'), summary: 'Task' })]);
@@ -1123,7 +1299,7 @@ suite('RemoteAgentHostSessionsProvider', () => {
 		const catalog = disposables.add(runtime.createCatalog());
 		catalog.initialize({
 			accountKey: () => 'account', resolve: async () => runtime,
-			rename: async () => { }, archive: async () => { }, delete: async () => { },
+			rename: async () => { }, archive: async () => { }, delete: async () => { }, discover: async () => { },
 		});
 		catalog.setTasks(tasks);
 		catalog.attach(tasks[0].taskId, runtime, tasks[0]);
@@ -1176,7 +1352,7 @@ suite('RemoteAgentHostSessionsProvider', () => {
 			const catalog = disposables.add(runtime.createCatalog());
 			catalog.initialize({
 				accountKey: () => 'account', resolve: async () => runtime,
-				rename: async () => { }, archive: async () => { }, delete: async () => { },
+				rename: async () => { }, archive: async () => { }, delete: async () => { }, discover: async () => { },
 			});
 			catalog.attach(task.taskId, runtime, task);
 			const events: { added: number; changed: number; removed: number }[] = [];
@@ -2032,6 +2208,27 @@ suite('RemoteAgentHostSessionsProvider', () => {
 		});
 	});
 
+	test('setLabel updates the workspaces of every session together', () => {
+		const provider = createProvider(disposables, connection, { noConnection: true, isWebPlatform: false });
+		provider.seedSessions(['api', 'web', 'docs'].map(name => createSession(name, {
+			project: { uri: URI.parse(`https://github.com/owner/${name}`), displayName: `owner/${name}` },
+		})));
+		const sessions = provider.getSessions();
+		let runs = 0;
+		disposables.add(autorun(reader => {
+			sessions.forEach(session => session.workspace.read(reader));
+			runs++;
+		}));
+
+		provider.setLabel('Renamed Host');
+
+		// Observers of all sessions, such as the sessions list, run once for the rename, not once per session
+		assert.deepStrictEqual({ runs, labels: sessions.map(session => session.workspace.get()?.label).sort() }, {
+			runs: 2,
+			labels: ['owner/api [Renamed Host]', 'owner/docs [Renamed Host]', 'owner/web [Renamed Host]'],
+		});
+	});
+
 	for (const noConnection of [false, true]) {
 		test(`client-local names update ${noConnection ? 'offline' : 'connected'} provider labels without replacing sessions`, () => {
 			const address = 'tunnel:my-host';
@@ -2443,6 +2640,44 @@ suite('RemoteAgentHostSessionsProvider', () => {
 		assert.deepStrictEqual(statuses, [SessionStatus.InProgress, SessionStatus.Error, SessionStatus.InProgress]);
 	});
 
+	test('marks disconnected sessions done and restores them across reloads until the host lists them again', async () => {
+		const storageService = disposables.add(new InMemoryStorageService());
+		const options = { storageService, noConnection: true, connectOnDemand: async () => assert.fail('unexpected connect') };
+		const provider = createProvider(disposables, connection, options);
+		const first = createSession('one', { session: URI.parse('ahp-session:/one'), provider: 'codex', status: ProtocolSessionStatus.Idle });
+		const second = createSession('two', { status: ProtocolSessionStatus.Idle });
+		provider.seedSessions([first, second]);
+		const ids = provider.getSessions().map(session => session.sessionId);
+		await provider.archiveSessions(ids);
+		await storageService.flush();
+		provider.dispose();
+
+		const restored = createProvider(disposables, connection, options);
+		const archived = () => restored.getSessions().filter(session => session.isArchived.get()).map(session => session.sessionId).sort();
+		const afterReload = archived();
+		await restored.unarchiveSession(ids[0]);
+		const afterRestore = archived();
+		connection.addSession(first);
+		connection.addSession(second);
+		restored.setConnection(connection);
+		await timeout(0);
+		assert.deepStrictEqual({ afterReload, afterRestore, afterReconnect: archived(), dispatched: connection.dispatchedActions }, {
+			afterReload: [...ids].sort(), afterRestore: [ids[1]], afterReconnect: [], dispatched: [],
+		});
+	});
+
+	test('updates the cached archive flag without dispatching to an unavailable transport', async () => {
+		const unavailable = disposables.add(new class extends MockAgentConnection {
+			override readonly connectionAvailable = constObservable(false);
+		}());
+		unavailable.addSession(createSession('offline'));
+		const provider = createProvider(disposables, unavailable);
+		await timeout(0);
+		const session = provider.getSessions()[0];
+		await provider.archiveSession(session.sessionId);
+		assert.deepStrictEqual({ archived: session.isArchived.get(), dispatched: unavailable.dispatchedActions }, { archived: true, dispatched: [] });
+	});
+
 	test('resolves a cached session without connecting during restore and prepares it on demand', async () => {
 		let connectCalls = 0;
 		const connectionHolder: { provider?: RemoteAgentHostSessionsProvider } = {};
@@ -2480,6 +2715,118 @@ suite('RemoteAgentHostSessionsProvider', () => {
 			resolvedWhileConnected: sessionResource.toString(),
 			connectCallsAfterResolve: 0,
 			connectCalls: 1,
+		});
+	});
+
+	test('restoring does not connect a host the user disconnected, while opening does', async () => {
+		let connectCalls = 0;
+		let userDisconnected = true;
+		const provider = createProvider(disposables, connection, {
+			noConnection: true,
+			connectOnDemand: async () => { connectCalls++; },
+		}, { isUserDisconnected: () => userDisconnected });
+		provider.seedSessions([createSession('cached-session')]);
+		const session = provider.getSessions()[0];
+
+		const steps: string[] = [];
+		for (const { reason, disconnected } of [
+			{ reason: 'restore', disconnected: true },
+			{ reason: 'open', disconnected: true },
+			{ reason: 'restore', disconnected: false },
+		] as const) {
+			userDisconnected = disconnected;
+			const before = connectCalls;
+			await provider.prepareSessionForOpen(session, reason);
+			steps.push(`${reason}${disconnected ? ' after disconnect' : ''}: ${connectCalls > before ? 'connects' : 'stays disconnected'}`);
+		}
+
+		assert.deepStrictEqual(steps, [
+			'restore after disconnect: stays disconnected',
+			'open after disconnect: connects',
+			'restore: connects',
+		]);
+	});
+
+	test('neither restoring nor opening starts a Dev Container stopped after inactivity', async () => {
+		let connectCalls = 0;
+		const idleStopped = observableValue('idleStopped', true);
+		const provider = createProvider(disposables, connection, {
+			noConnection: true,
+			connectOnDemand: async () => { connectCalls++; },
+			devContainerLifecycle: {
+				connect: async () => { },
+				stop: async () => true,
+				remove: async () => true,
+				idleStopped,
+			},
+		});
+		provider.seedSessions([createSession('cached-session')]);
+		const session = provider.getSessions()[0];
+
+		const steps: string[] = [];
+		for (const { reason, stopped } of [
+			{ reason: 'restore', stopped: true },
+			{ reason: 'open', stopped: true },
+			{ reason: 'open', stopped: false },
+		] as const) {
+			idleStopped.set(stopped, undefined);
+			const before = connectCalls;
+			await provider.prepareSessionForOpen(session, reason);
+			steps.push(`${reason}${stopped ? ' after idle stop' : ''}: ${connectCalls > before ? 'connects' : 'stays stopped'}`);
+		}
+
+		assert.deepStrictEqual(steps, [
+			'restore after idle stop: stays stopped',
+			'open after idle stop: stays stopped',
+			'open: connects',
+		]);
+	});
+
+	test('starts a Dev Container stopped after inactivity once per stop when input is typed in one of its sessions', async () => {
+		const idleStopped = observableValue('idleStopped', true);
+		const typedElsewhere = disposables.add(new Emitter<void>());
+		const typedInSession = disposables.add(new Emitter<void>());
+		const inputChangedInSession = disposables.add(new Emitter<IModelContentChangedEvent>());
+		const focusedWidget = disposables.add(new Emitter<IChatWidget | undefined>());
+		let connectCalls = 0;
+		const provider = createProvider(disposables, connection, {
+			noConnection: true,
+			chatWidgetService: {
+				lastFocusedWidget: createTypingChatWidget(typedElsewhere.event, URI.parse('other:///session')),
+				onDidChangeFocusedWidget: focusedWidget.event,
+			},
+			devContainerLifecycle: {
+				// The container stays stopped, so the next send retries.
+				connect: async () => { connectCalls++; throw new Error('Container did not start'); },
+				stop: async () => true,
+				remove: async () => true,
+				idleStopped,
+			},
+		});
+		provider.seedSessions([createSession('cached-session')]);
+
+		typedElsewhere.fire();
+		await timeout(0);
+		const afterTypingElsewhere = connectCalls;
+		focusedWidget.fire(createTypingChatWidget(typedInSession.event, provider.getSessions()[0].mainChat.get().resource, inputChangedInSession.event));
+		// Restoring the draft changes the input without the user typing.
+		inputChangedInSession.fire(upcastPartial<IModelContentChangedEvent>({}));
+		await timeout(0);
+		const afterRestoringInput = connectCalls;
+		typedInSession.fire();
+		typedInSession.fire();
+		await timeout(0);
+		const afterTypingInSession = connectCalls;
+		idleStopped.set(false, undefined);
+		idleStopped.set(true, undefined);
+		typedInSession.fire();
+		await timeout(0);
+
+		assert.deepStrictEqual({ afterTypingElsewhere, afterRestoringInput, afterTypingInSession, afterNextStop: connectCalls }, {
+			afterTypingElsewhere: 0,
+			afterRestoringInput: 0,
+			afterTypingInSession: 1,
+			afterNextStop: 2,
 		});
 	});
 
@@ -4051,6 +4398,7 @@ suite('RemoteAgentHostSessionsProvider', () => {
 		const archiveState: { provider?: RemoteAgentHostSessionsProvider } = {};
 		const archiveProvider = createProvider(disposables, archiveConnection, {
 			localAgentHostService,
+			devContainerSourceWorkspace: URI.file('/worktree'),
 			devContainerLifecycle: {
 				connect: async () => {
 					delegated.push('connect-container');
@@ -4212,8 +4560,8 @@ suite('RemoteAgentHostSessionsProvider', () => {
 				configurationService: new TestConfigurationService({ [DevContainerIdleTimeoutSettingId]: 0 }),
 				devContainerLifecycle: {
 					connect: async () => { },
-					stop: async () => { operations.push('stop'); return true; },
-					remove: async () => { operations.push('remove'); return true; },
+					stop: async reason => { operations.push(`stop:${reason}`); return true; },
+					remove: async reason => { operations.push(`remove:${reason}`); return true; },
 				},
 			});
 			await timeout(10 * 60 * 1000);
@@ -4224,7 +4572,7 @@ suite('RemoteAgentHostSessionsProvider', () => {
 			} else {
 				await provider.deleteSession(session.sessionId);
 			}
-			assert.deepStrictEqual({ operationsWhileIdle, operations }, { operationsWhileIdle: [], operations: [action === 'archive' ? 'stop' : 'remove'] });
+			assert.deepStrictEqual({ operationsWhileIdle, operations }, { operationsWhileIdle: [], operations: [action === 'archive' ? 'stop:archive' : 'remove:delete'] });
 		}));
 	}
 
@@ -4333,14 +4681,20 @@ suite('RemoteAgentHostSessionsProvider', () => {
 
 	test('stops a Dev Container after all sessions have been idle for five minutes', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
 		const lifecycleCalls: string[] = [];
+		const logs: string[] = [];
+		const logService = new class extends NullLogService {
+			override trace(message: string): void { logs.push(`trace: ${message}`); }
+			override info(message: string): void { logs.push(`info: ${message}`); }
+		}();
 		const provider = createProvider(disposables, connection, {
+			logService,
 			devContainerLifecycle: {
 				connect: async () => { lifecycleCalls.push('connect'); },
-				stop: async () => {
-					lifecycleCalls.push('stop');
+				stop: async reason => {
+					lifecycleCalls.push(`stop:${reason}`);
 					return true;
 				},
-				remove: async () => { lifecycleCalls.push('remove'); return true; },
+				remove: async reason => { lifecycleCalls.push(`remove:${reason}`); return true; },
 			},
 		});
 		await timeout(0);
@@ -4368,11 +4722,45 @@ suite('RemoteAgentHostSessionsProvider', () => {
 			lifecycleCalls,
 			status: session.status.get(),
 			statuses: provider.getSessions().map(candidate => candidate.status.get()),
+			logs: logs.filter(line => line.includes('Dev Container')),
 		}, {
 			callsBeforeDeadline: [],
-			lifecycleCalls: ['stop'],
+			lifecycleCalls: ['stop:idle'],
 			status: SessionStatus.Completed,
 			statuses: [SessionStatus.Completed, SessionStatus.Completed],
+			logs: [
+				`trace: [${provider.id}] Dev Container is idle; stopping it after 300s without an active session.`,
+				`trace: [${provider.id}] Dev Container is idle; stopping it after 300s without an active session.`,
+				`info: [${provider.id}] Stopping the Dev Container after 300s without an active session (idle timeout 300s).`,
+			],
+		});
+	}));
+
+	test('postpones the Dev Container idle stop while input is typed in one of its sessions', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
+		connection.addSession(createSession('typed-container', { status: ProtocolSessionStatus.Idle }));
+		const typedInSession = disposables.add(new Emitter<void>());
+		const focusedWidget = disposables.add(new Emitter<IChatWidget | undefined>());
+		const start = Date.now();
+		const stopSeconds: number[] = [];
+		const provider = createProvider(disposables, connection, {
+			chatWidgetService: { lastFocusedWidget: undefined, onDidChangeFocusedWidget: focusedWidget.event },
+			devContainerLifecycle: {
+				connect: async () => { },
+				stop: async () => { stopSeconds.push((Date.now() - start) / 1000); return true; },
+				remove: async () => true,
+			},
+		});
+		await timeout(0);
+		focusedWidget.fire(createTypingChatWidget(typedInSession.event, provider.getSessions()[0].mainChat.get().resource));
+		await timeout(270 * 1000);
+		typedInSession.fire();
+		await timeout(300 * 1000 - 1);
+		const stopsBeforeDeadline = [...stopSeconds];
+		await timeout(1);
+
+		assert.deepStrictEqual({ stopsBeforeDeadline, stopSeconds }, {
+			stopsBeforeDeadline: [],
+			stopSeconds: [570],
 		});
 	}));
 
@@ -4517,6 +4905,82 @@ suite('RemoteAgentHostSessionsProvider', () => {
 			lifecycleCalls: ['stop', 'connect', 'stop'],
 		});
 	}));
+
+	test('persists and restores a missing local Dev Container session without starting the container', async () => {
+		const storageService = disposables.add(new InMemoryStorageService());
+		const fileService = disposables.add(new FileService(new NullLogService()));
+		disposables.add(fileService.registerProvider(Schemas.file, disposables.add(new InMemoryFileSystemProvider())));
+		const options = {
+			storageService, fileService, devContainerSourceWorkspace: URI.file('/removed'),
+			devContainerLifecycle: {
+				connect: async () => assert.fail('unexpected connect'),
+				stop: async () => assert.fail('unexpected stop'),
+				remove: async () => assert.fail('unexpected remove'),
+			},
+		};
+		connection.addSession(createSession('missing', { summary: 'Missing', status: ProtocolSessionStatus.Idle }));
+		connection.addSession(createSession('sibling', { summary: 'Sibling', status: ProtocolSessionStatus.Idle }));
+		const provider = createProvider(disposables, connection, options);
+		await timeout(0);
+		provider.clearConnection();
+		const sessionId = provider.getSessions().find(s => s.title.get() === 'Missing')!.sessionId;
+		await provider.archiveSession(sessionId);
+		await storageService.flush();
+		provider.dispose();
+
+		const restored = createProvider(disposables, connection, { ...options, noConnection: true });
+		const states = () => Object.fromEntries(restored.getSessions().map(s => [s.title.get(), s.isArchived.get()]));
+		const afterReload = states();
+		await restored.unarchiveSession(sessionId);
+		const afterRestore = states();
+		await restored.archiveSession(sessionId);
+		restored.setConnection(connection);
+		await timeout(0);
+
+		assert.deepStrictEqual({ afterReload, afterRestore, afterReconnect: states() }, {
+			afterReload: { Missing: true, Sibling: false },
+			afterRestore: { Missing: false, Sibling: false },
+			afterReconnect: { Missing: false, Sibling: false },
+		});
+	});
+
+	for (const config of ['.devcontainer/devcontainer.json', '.devcontainer.json']) {
+		test(`does not archive locally when ${config} exists but the Dev Container cannot start`, async () => {
+			const fileService = disposables.add(new FileService(new NullLogService()));
+			disposables.add(fileService.registerProvider(Schemas.file, disposables.add(new InMemoryFileSystemProvider())));
+			await fileService.writeFile(URI.file(`/project/${config}`), VSBuffer.fromString('{}'));
+			const provider = createProvider(disposables, connection, {
+				fileService, devContainerSourceWorkspace: URI.file('/project'),
+				devContainerLifecycle: {
+					connect: async () => { throw new Error('Docker unavailable'); },
+					stop: async () => assert.fail('unexpected stop'),
+					remove: async () => assert.fail('unexpected remove'),
+				},
+			});
+			fireSessionAdded(connection, 'offline');
+			provider.clearConnection();
+			const session = provider.getSessions()[0];
+			await assert.rejects(provider.archiveSession(session.sessionId), /Docker unavailable/);
+			assert.strictEqual(session.isArchived.get(), false);
+		});
+	}
+
+	test('does not mistake an inaccessible Dev Container configuration for a missing one', async () => {
+		const provider = createProvider(disposables, connection, {
+			fileService: upcastPartial<IFileService>({ stat: async () => { throw new Error('Access denied'); } }),
+			devContainerSourceWorkspace: URI.file('/project'),
+			devContainerLifecycle: {
+				connect: async () => assert.fail('unexpected connect'),
+				stop: async () => assert.fail('unexpected stop'),
+				remove: async () => assert.fail('unexpected remove'),
+			},
+		});
+		fireSessionAdded(connection, 'inaccessible');
+		provider.clearConnection();
+		const session = provider.getSessions()[0];
+		await assert.rejects(provider.archiveSession(session.sessionId), /Access denied/);
+		assert.strictEqual(session.isArchived.get(), false);
+	});
 
 	test('keeps archived session state by stopping instead of removing the Dev Container', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
 		connection.echoDispatchedActions = true;
@@ -7800,7 +8264,7 @@ suite('CloudSandboxSessionsProvider archiving', () => {
 			const task = provider.getSessions().find(session => session instanceof AgentHostSessionAdapter && session.agentProvider === 'copilot');
 			assert.ok(other && task);
 
-			await assert.rejects(provider.archiveSession(other.sessionId), /Connect to the environment/);
+			await provider.archiveSession(other.sessionId);
 			await provider.archiveSession(task.sessionId);
 			const archived = task.isArchived.get();
 			provider.setSessionArchived('sandbox-session', false);
@@ -7811,7 +8275,7 @@ suite('CloudSandboxSessionsProvider archiving', () => {
 				unarchived: task.isArchived.get(),
 				otherArchived: other.isArchived.get(),
 				hostActions: connection.dispatchedActions,
-			}, { taskArchives: [true], archived: true, unarchived: false, otherArchived: false, hostActions: [] });
+			}, { taskArchives: [true], archived: true, unarchived: false, otherArchived: true, hostActions: [] });
 		});
 	}
 
@@ -8016,12 +8480,14 @@ suite('CloudSandboxSessionsProvider archiving', () => {
 		assert.deepStrictEqual({ archived, unarchived: session.isArchived.get() }, { archived: true, unarchived: false });
 	}));
 
-	test('rejects offline mutations for sessions without an owning task', async () => {
+	test('uses the remote session cache offline for sessions without an owning task', async () => {
 		const provider = createSandboxProvider();
 		provider.seedSessions([createSession('additional-session')]);
 		const session = provider.getSessions()[0];
-		await assert.rejects(provider.archiveSession(session.sessionId), /Connect to the environment/);
-		assert.strictEqual(session.isArchived.get(), false);
+		await provider.archiveSession(session.sessionId);
+		const archived = session.isArchived.get();
+		await provider.unarchiveSession(session.sessionId);
+		assert.deepStrictEqual({ archived, restored: !session.isArchived.get() }, { archived: true, restored: true });
 	});
 
 	test('routes a live conversation through AHP after discovery removes its task ownership', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {

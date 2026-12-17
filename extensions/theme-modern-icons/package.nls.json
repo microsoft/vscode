@@ -1,5 +1,6 @@
 {
 	"displayName": "VS Code Modern File Icons",
-	"description": "A modern file icon theme for Visual Studio Code",
-	"themeLabel": "VS Code Modern Icons"
+	"description": "Modern monochrome and color file icon themes for Visual Studio Code",
+	"themeLabel": "VS Code Modern Icons",
+	"colorThemeLabel": "VS Code Modern Color Icons"
 }

@@ -77,7 +77,7 @@ export class SessionCanvasContextService extends Disposable implements ICanvasCo
 				const openRequests = supportsCanvases ? chatService.getSession(chat.resource)?.canvasContext?.read(reader)?.openRequests : undefined;
 				const canvases = supportsCanvases ? chat.canvases ?? constObservable(undefined) : constObservable([]);
 				const definitionProvider = supportsCanvases ? {
-					onDidChangeDefinitions: Event.fromObservableLight(canvases),
+					onDidChangeDefinitions: chat.onDidChangeCanvasDefinitions ?? Event.None,
 					listCanvases: () => this.sessionsManagementService.listCanvases(session, chat),
 					openCanvas: (canvas: ICanvasDefinition, instanceId: string, options?: ICanvasOpenOptions) => this.sessionsManagementService.openCanvas(session, chat, canvas, instanceId, options),
 				} : undefined;
@@ -301,10 +301,11 @@ export class SessionCanvasRegistryService extends Disposable implements ISession
 		this.availableCanvases = this._register(new CanvasDefinitionStore(reader => {
 			const session = focusedSessionHostService.focusedHost.read(reader).session.read(reader);
 			const chat = focusedSessionHostService.focusedHost.read(reader).chat.read(reader);
-			// Hosts republish canvas membership when their registry changes, so refresh on every emission.
-			chat?.canvases?.read(reader);
 			if (!session || !chat || !this.supportsCanvases.read(reader)) {
 				return undefined;
+			}
+			if (chat.onDidChangeCanvasDefinitions) {
+				observableSignalFromEvent(reader.store, chat.onDidChangeCanvasDefinitions).read(reader);
 			}
 			return {
 				owner: { providerId: session.providerId, session: session.resource, chat: chat.resource },

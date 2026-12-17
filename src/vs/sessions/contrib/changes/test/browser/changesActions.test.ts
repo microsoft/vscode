@@ -497,7 +497,7 @@ suite('Changes Actions', () => {
 		});
 	});
 
-	test('the desktop main window shows the Commit of a new session in the header row of the Changes editor', () => {
+	test('the desktop Agents window shows the Commit in the header row of the Changes editor, for new and existing sessions', () => {
 		const operations = constObservable<readonly ISessionChangesetOperation[]>([{
 			id: AGENT_HOST_COMMIT_CHANGESET_OPERATION_ID,
 			label: 'Commit',
@@ -546,8 +546,8 @@ suite('Changes Actions', () => {
 		assert.deepStrictEqual({ mobileLayout, newSession, chatWindow, existingSession }, {
 			mobileLayout: { tabRow: 'navigation:0', headerRow: undefined },
 			newSession: { tabRow: undefined, headerRow: 'navigation:0' },
-			chatWindow: { tabRow: 'navigation:0', headerRow: undefined },
-			existingSession: { tabRow: 'navigation:0', headerRow: undefined },
+			chatWindow: { tabRow: undefined, headerRow: 'navigation:0' },
+			existingSession: { tabRow: undefined, headerRow: 'navigation:0' },
 		});
 	});
 });
