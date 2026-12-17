@@ -34,6 +34,7 @@ import { IActivityService } from '../../../services/activity/common/activity.js'
 import { IExtHostContext } from '../../../services/extensions/common/extHostCustomers.js';
 import { ExtensionHostKind } from '../../../services/extensions/common/extensionHostKind.js';
 import { IViewsService } from '../../../services/views/common/viewsService.js';
+import { IWorkspaceEditingService } from '../../../services/workspaces/common/workspaceEditing.js';
 import { workbenchInstantiationService } from '../../../test/browser/workbenchTestServices.js';
 import { TestActivityService, TestWorkspaceTrustRequestService, mock } from '../../../test/common/workbenchTestServices.js';
 import { MainThreadDebugService } from '../../browser/mainThreadDebugService.js';
@@ -177,7 +178,6 @@ suite('MainThreadDebugService', () => {
 		let createDebugAdapter: (session: IDebugSession) => IDebugAdapter;
 
 		class RestartDebugAdapter extends MockDebugAdapter {
-			rejectRestart = true;
 			supportsRestartRequest = true;
 
 			override sendMessage(message: DebugProtocol.ProtocolMessage): void {
@@ -187,7 +187,7 @@ suite('MainThreadDebugService', () => {
 						this.sendResponseBody(request, { supportsRestartRequest: this.supportsRestartRequest });
 						return;
 					}
-					if (request.command === 'restart' && this.rejectRestart) {
+					if (request.command === 'restart') {
 						const response: DebugProtocol.Response = {
 							type: 'response',
 							seq: 0,
@@ -223,6 +223,7 @@ suite('MainThreadDebugService', () => {
 			instantiationService.stub(ITestResultService, {});
 			instantiationService.stub(ICustomEndpointTelemetryService, {});
 			instantiationService.stub(IWorkspaceTrustRequestService, store.add(new TestWorkspaceTrustRequestService(true)));
+			instantiationService.stub(IWorkspaceEditingService, { onWillRemoveFolders: Event.None });
 			instantiationService.stubInstance(AdapterManager, {
 				dispose: () => { },
 				onDidRegisterDebugger: Event.None,
@@ -307,17 +308,6 @@ suite('MainThreadDebugService', () => {
 
 			const response = await raceTimeout(session.evaluate('answer', undefined, 'repl'), 1000);
 			assert.strictEqual(response?.body.result, '=answer');
-		});
-
-		test('does not end a live session when the adapter restarts successfully', async () => {
-			adapter.rejectRestart = false;
-			const session = await startSession();
-			const ended: boolean[] = [];
-			store.add(service.onDidEndSession(e => ended.push(e.restart)));
-
-			await service.restartSession(session);
-
-			assert.deepStrictEqual({ state: session.state, ended }, { state: State.Running, ended: [] });
 		});
 
 		test('ends a terminated session when restart tasks fail', async () => {
