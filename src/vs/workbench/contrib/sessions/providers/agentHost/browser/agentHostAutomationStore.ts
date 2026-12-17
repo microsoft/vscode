@@ -1429,6 +1429,9 @@ function projectOneTimeDelivery(run: AutomationRunSummary | undefined, conversat
 	if (lifecycle?.status === AutomationRunStatus.Completed && (conversation || run!.primarySession)) {
 		return { oneTimeDispatchedAt: lifecycle.completedAt };
 	}
+	if (lifecycle?.status === AutomationRunStatus.Cancelled && !conversation && run!.primarySession) {
+		return { oneTimeDispatchedAt: lifecycle.startedAt ?? lifecycle.completedAt };
+	}
 	if (lifecycle?.status === AutomationRunStatus.Running && !conversation && run!.primarySession) {
 		return { oneTimeDispatchedAt: lifecycle.startedAt };
 	}
