@@ -3678,7 +3678,7 @@ export class ChatInputPart extends Disposable implements IHistoryNavigationWidge
 		if (!this._goalBannerWidget.value) {
 			// The `_goalBannerWidget` MutableDisposable owns and disposes the widget;
 			// do not also `_register` it here to avoid a double-dispose.
-			const widget = new ChatGoalBannerWidget();
+			const widget = this.instantiationService.createInstance(ChatGoalBannerWidget);
 			this._register(widget.onDismiss(() => this._onDidDismissGoalBanner.fire()));
 			this._goalBannerWidget.value = widget;
 			widget.attachTo(this.chatGoalBannerContainer);
