@@ -119,7 +119,7 @@ suite('Files - OpenEditorsView', () => {
 			group.editors = [file];
 			group.count = 1;
 			group.activeEditor = file;
-			const clock = sinon.useFakeTimers();
+			const clock = sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
 			try {
 				const { view, decorations } = createView([group], configurationService);
 				view.setVisible(true);
@@ -211,7 +211,7 @@ suite('Files - OpenEditorsView', () => {
 						emptyGroup.count = 0;
 						groups.push(emptyGroup);
 					}
-					const clock = sinon.useFakeTimers();
+					const clock = sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
 					try {
 						const { view } = createView(groups, configurationService);
 						view.setVisible(true);

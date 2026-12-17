@@ -119,7 +119,7 @@ suite('Workbench - TerminalService', () => {
 		instantiationService.stub(ITerminalProfileService, 'refreshAvailableProfiles', () => { });
 		instantiationService.stub(IDecorationsService, 'clearCachedDecorations', (resource: URI) => clearedResources.push(resource));
 
-		const clock = sinon.useFakeTimers();
+		const clock = sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
 		try {
 			terminalService = store.add(instantiationService.createInstance(TerminalService));
 			instantiationService.stub(ITerminalService, terminalService);
@@ -214,7 +214,7 @@ suite('Workbench - TerminalService', () => {
 				instantiationService.stub(IDecorationsService, 'clearCachedDecorations', (resource: URI) => decorations.clearCachedDecorations(resource));
 				instantiationService.stub(IDecorationsService, decorations);
 				store.add(registerTestEditor(terminalEditorId, [new SyncDescriptor(TerminalEditorInput), new SyncDescriptor(TestEditorInput)]));
-				const clock = sinon.useFakeTimers();
+				const clock = sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
 				try {
 					const part = await createEditorPart(instantiationService, store.add(new DisposableStore()));
 					instantiationService.stub(IEditorGroupsService, part);

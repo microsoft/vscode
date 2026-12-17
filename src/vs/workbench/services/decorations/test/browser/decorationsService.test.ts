@@ -63,7 +63,7 @@ suite('DecorationsService', function () {
 	});
 
 	test('Cancels cleared requests and ignores their late results', async () => {
-		const clock = sinon.useFakeTimers();
+		const clock = sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
 		try {
 			const resource = URI.parse('vscode-terminal:/test/1');
 			const pending = new DeferredPromise<IDecorationData>();
@@ -93,7 +93,7 @@ suite('DecorationsService', function () {
 	});
 
 	test('Notifies parents when cleared decorations no longer bubble', async () => {
-		const clock = sinon.useFakeTimers();
+		const clock = sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
 		try {
 			const resource = URI.parse('test:/parent/child');
 			const parent = URI.parse('test:/parent');
