@@ -119,7 +119,7 @@ import type { IAgentHostSavedChat, IAgentHostSavedChatContinuation, IAgentHostSa
 import { hasSingleUserChat, ISessionWorkspaceConversionService } from './chatContributions/sessionWorkspaceConversion/sessionWorkspaceConversionService.js';
 import { persistSideChatSourceContext } from './chatContributions/sideChat/sideChatContext.js';
 import type { IAgentHostResumeAfterRestart } from './chatContributions/resumeAfterRestart/resumeAfterRestartService.js';
-import { AgentSessionResidency, type IAgentSessionRelease } from './agentSessionResidency.js';
+import { AgentSessionResidency } from './agentSessionResidency.js';
 import { IAgentHostResourceProviders } from './agentHostResourceProviders.js';
 import { GIT_BLOB_SCHEME } from './gitDiffContent.js';
 import { EditAttributionResourceProvider } from './resourceProviders/editAttributionResourceProvider.js';
@@ -1224,7 +1224,7 @@ export class AgentService extends Disposable implements IAgentService {
 	 */
 	private readonly _restoreSessionInFlight = new Map<string, Promise<void>>();
 	private readonly _savedChatContinuations = new Map<string, Promise<IAgentHostSavedChatContinuationResult>>();
-	private readonly _savedChatArchivePublications = new WeakSet<IIsArchivedChangedAction | ChatIsArchivedChangedAction>();
+	private readonly _savedChatArchivePublications = new WeakSet<IIsArchivedChangedAction>();
 	/** Sequence of the actions session server tools dispatch under {@link SESSION_SERVER_TOOLS_CLIENT_ID}. */
 	private _serverToolActionSequence = 0;
 	private readonly _restoreSubagentInFlight = new Map<string, Promise<void>>();
@@ -1541,12 +1541,10 @@ export class AgentService extends Disposable implements IAgentService {
 				getSessionChats: session => this._getSessionChatsInTeardownOrder(session),
 				createRelease: session => {
 					const provider = this._providerService.getProviderForSession(session);
-					return provider ? this._createSessionRelease(provider, session) : undefined;
-				},
-				isPassiveArchive: action => this._savedChatArchivePublications.has(action),
-				createChatRelease: (session, chat) => {
-					const provider = this._providerService.getProviderForSession(session);
-					return provider && this._chatAgentOf(provider, chat)?.chats.releasesIndividualChats ? this._createSessionRelease(provider, session) : undefined;
+					return provider ? {
+						canRelease: chats => this._canReleaseSession(provider, session, chats),
+						release: (chats, canContinue) => this._releaseSession(provider, session, chats, canContinue),
+					} : undefined;
 				},
 				evictSessionState: (session, chats) => this._evictSessionState(session, session.toString(), session.toString(), chats.map(chat => chat.toString())),
 				isHeldInUse: session => {
@@ -3031,13 +3029,7 @@ export class AgentService extends Disposable implements IAgentService {
 			const chat = target.chat.toString();
 			if (this._stateManager.getChatState(chat) || this._stateManager.getSessionState(key)?.chats.some(candidate => candidate.resource === chat)) {
 				// Also a chat whose history isn't loaded: its archiving advances its own and its session's modified time.
-				const action: ChatIsArchivedChangedAction = { type: ActionType.ChatIsArchivedChanged, isArchived: true };
-				this._savedChatArchivePublications.add(action);
-				try {
-					this._stateManager.dispatchServerAction(chat, action);
-				} finally {
-					this._savedChatArchivePublications.delete(action);
-				}
+				this._stateManager.dispatchServerAction(chat, { type: ActionType.ChatIsArchivedChanged, isArchived: true });
 			} else {
 				const chatSummary = summary?.chats?.find(candidate => candidate.resource === chat);
 				const chatProvider = chatSummary?.provider
@@ -11414,13 +11406,6 @@ export class AgentService extends Disposable implements IAgentService {
 	 * Idle eviction must use {@link IAgentChats.releaseChat}, not destructive
 	 * session finalization, so the session remains resumable.
 	 */
-	private _createSessionRelease(sessionProvider: IAgent, session: URI): IAgentSessionRelease {
-		return {
-			canRelease: chats => this._canReleaseSession(sessionProvider, session, chats),
-			release: (chats, canContinue) => this._releaseSession(sessionProvider, session, chats, canContinue),
-		};
-	}
-
 	private async _canReleaseSession(sessionProvider: IAgent, session: URI, chats: readonly URI[]): Promise<boolean> {
 		for (const chat of chats) {
 			const provider = this._chatAgentOf(sessionProvider, chat);
