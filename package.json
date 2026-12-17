@@ -2,12 +2,12 @@
   "name": "code-oss-dev",
   "version": "1.152.0",
   "packageManager": "pnpm@12.26.0",
-  "distro": "19d861c2e93dd08b1cdf328892e6966b532117d9",
+  "distro": "c33176e84770ec4d615b32406e4bb5b5eac31680",
   "nativeBuild": {
     "runtime": "electron",
     "target": "45.7.0",
     "disturl": "https://electronjs.org/headers",
-    "msBuildId": "16278217",
+    "msBuildId": "16349625",
     "buildFromSource": true
   },
   "author": {
