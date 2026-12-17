@@ -49,7 +49,10 @@ function paintSun(frame: IPondFrame, x: number, radius: number, rise: number): v
  * A moon in ordered dither, lit from the right by `fullness`, from new to full, as in A year of moons. The dark side
  * keeps a faint texture so a new moon still reads as a moon.
  */
-function paintMoon(pixels: PondPixels, cx: number, cy: number, radius: number, fullness: number, warm: boolean): void {
+function paintMoon(pixels: PondPixels, cx: number, cy: number, radius: number, fullness: number, warm: boolean, light = false): void {
+	// On a light sky the moon is a daytime moon: soft grays rather than ink, so it doesn't read as a dark disc.
+	const bright = light ? PondTone.mid : PondTone.bright;
+	const mid = light ? PondTone.dim : PondTone.mid;
 	const angle = Math.acos(1 - 2 * pondClamp(fullness));
 	const lx = Math.sin(angle);
 	const lz = -Math.cos(angle);
@@ -66,10 +69,10 @@ function paintMoon(pixels: PondPixels, cx: number, cy: number, radius: number, f
 				continue;
 			}
 			const z = Math.sqrt(1 - rr);
-			const light = (nx * lx + z * lz) * (0.62 + 0.38 * z);
+			const lit = (nx * lx + z * lz) * (0.62 + 0.38 * z);
 			const threshold = pondBayer(col, row);
-			if (light > threshold * 0.92) {
-				pixels.put(col, row, light > 0.62 ? (warm ? PondTone.warm : PondTone.bright) : light > 0.36 ? (warm ? PondTone.rim : PondTone.mid) : PondTone.dim);
+			if (lit > threshold * 0.92) {
+				pixels.put(col, row, lit > 0.62 ? (warm ? PondTone.warm : bright) : lit > 0.36 ? (warm ? PondTone.rim : mid) : PondTone.dim);
 			} else if (threshold < 0.2 || (rr > 0.86 && threshold < 0.5)) {
 				pixels.put(col, row, PondTone.faint);
 			}
@@ -80,6 +83,7 @@ function paintMoon(pixels: PondPixels, cx: number, cy: number, radius: number, f
 /** A full moon with a few darker seas and a faint halo, as in Cold moon. */
 function paintFullMoon(frame: IPondFrame, cx: number, cy: number, radius: number, appear: number): void {
 	const { pixels } = frame;
+	const light = frame.palette.light;
 	const reach = radius * 1.7;
 	const c0 = pixels.col(cx - reach);
 	const c1 = pixels.col(cx + reach);
@@ -95,7 +99,7 @@ function paintFullMoon(frame: IPondFrame, cx: number, cy: number, radius: number
 				const seas = 0.22 * (Math.sin(nx * 4.1 + 1.3) * Math.sin(ny * 3.7 - 0.4) + 0.6 * Math.sin(nx * 7.3 - ny * 5.1));
 				const level = (1.05 - Math.pow(d, 5) * 0.45 - Math.max(0, seas)) * appear;
 				if (level > threshold) {
-					pixels.put(col, row, level > 0.78 ? PondTone.bright : level > 0.5 ? PondTone.mid : PondTone.dim);
+					pixels.put(col, row, level > 0.78 ? (light ? PondTone.dim : PondTone.bright) : level > 0.5 ? (light ? PondTone.faint : PondTone.mid) : light ? PondTone.faint : PondTone.dim);
 				} else if (threshold < 0.25 * appear) {
 					pixels.put(col, row, PondTone.faint);
 				}
@@ -198,7 +202,7 @@ export function pondMoonsScene(months: readonly IPondMonth[], busiest: number): 
 			months.forEach((month, i) => {
 				const arrive = frame.reduced ? 1 : pondEaseOut((frame.t - 0.2 - i * 0.08) / 1.2);
 				const { x, y, radius } = positions[i];
-				paintMoon(frame.pixels, x, y, radius, month.fullness * arrive, i === busiest && arrive > 0.6);
+				paintMoon(frame.pixels, x, y, radius, month.fullness * arrive, i === busiest && arrive > 0.6, frame.palette.light);
 			});
 		},
 		describe(frame, x, y) {
@@ -886,7 +890,8 @@ export function pondVerdictScene(kind: 'moon' | 'sun'): IPondScene {
 			const x = art.x + art.width / 2;
 			const y = art.y + art.height * 0.5 + (1 - appear) * 6 * u;
 			paintFullMoon(frame, x, y, radius, appear);
-			frame.light(x, radius * 0.9 * appear, PondTone.bright, PondTone.mid, 0.85);
+			const light = frame.palette.light;
+			frame.light(x, radius * 0.9 * appear, light ? PondTone.mid : PondTone.bright, light ? PondTone.dim : PondTone.mid, 0.85);
 		},
 	};
 }

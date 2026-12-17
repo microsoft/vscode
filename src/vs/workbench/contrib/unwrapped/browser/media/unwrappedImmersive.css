@@ -443,22 +443,22 @@
 }
 
 /* Composed: each page puts its words where its picture leaves room, or inside it. */
-.unwrapped-immersive[data-layout="composed"]:is([data-page="year"], [data-page="longest"], [data-page="verdict"], [data-page="finale"]) .unwrapped-pond-words {
+.unwrapped-immersive[data-layout="composed"] .unwrapped-pond-page:is([data-page="year"], [data-page="longest"], [data-page="verdict"], [data-page="finale"]) .unwrapped-pond-words {
 	position: static;
 }
 
-.unwrapped-immersive[data-layout="composed"][data-page="year"] .unwrapped-pond-text {
+.unwrapped-immersive[data-layout="composed"] .unwrapped-pond-page[data-page="year"] .unwrapped-pond-text {
 	position: absolute;
 	left: 22px;
 	right: 22px;
 	bottom: calc(var(--pond-horizon-bottom) + 1px);
 }
 
-.unwrapped-immersive[data-layout="composed"]:is([data-page="year"], [data-page="longest"]) .unwrapped-pond-value {
+.unwrapped-immersive[data-layout="composed"] .unwrapped-pond-page:is([data-page="year"], [data-page="longest"]) .unwrapped-pond-value {
 	order: 10;
 }
 
-.unwrapped-immersive[data-layout="composed"]:is([data-page="year"], [data-page="longest"], [data-page="verdict"], [data-page="finale"]) .unwrapped-pond-extra {
+.unwrapped-immersive[data-layout="composed"] .unwrapped-pond-page:is([data-page="year"], [data-page="longest"], [data-page="verdict"], [data-page="finale"]) .unwrapped-pond-extra {
 	position: absolute;
 	left: 22px;
 	right: 22px;
@@ -466,7 +466,7 @@
 }
 
 /* The busiest hour stands at the center of the day, and the busiest year's pull requests where the streams meet. */
-.unwrapped-immersive[data-layout="composed"]:is([data-page="rhythm"], [data-page="github"]) .unwrapped-pond-value {
+.unwrapped-immersive[data-layout="composed"] .unwrapped-pond-page:is([data-page="rhythm"], [data-page="github"]) .unwrapped-pond-value {
 	--pond-inset: 1;
 	position: absolute;
 	left: 0;
@@ -476,19 +476,19 @@
 	text-align: center;
 }
 
-.unwrapped-immersive[data-layout="composed"][data-page="longest"] .unwrapped-pond-text {
+.unwrapped-immersive[data-layout="composed"] .unwrapped-pond-page[data-page="longest"] .unwrapped-pond-text {
 	position: absolute;
 	left: 22px;
 	width: 176px;
 	bottom: calc(var(--pond-horizon-bottom) + 1px);
 }
 
-.unwrapped-immersive[data-layout="composed"][data-page="longest"] .unwrapped-pond-value {
+.unwrapped-immersive[data-layout="composed"] .unwrapped-pond-page[data-page="longest"] .unwrapped-pond-value {
 	font-size: 42px;
 }
 
 /* The koi circle the names of the languages they are drawn in. */
-.unwrapped-immersive[data-layout="composed"][data-page="languages"] .unwrapped-pond-legend {
+.unwrapped-immersive[data-layout="composed"] .unwrapped-pond-page[data-page="languages"] .unwrapped-pond-legend {
 	--pond-inset: 1;
 	position: absolute;
 	left: 0;
@@ -502,16 +502,16 @@
 	font-weight: var(--vscode-fontWeight-semiBold);
 }
 
-.unwrapped-immersive[data-layout="composed"][data-page="languages"] .unwrapped-pond-legend li:not(:first-child) {
+.unwrapped-immersive[data-layout="composed"] .unwrapped-pond-page[data-page="languages"] .unwrapped-pond-legend li:not(:first-child) {
 	font-size: 12px;
 	font-weight: var(--vscode-fontWeight-regular);
 }
 
-.unwrapped-immersive[data-layout="composed"][data-page="languages"] .unwrapped-pond-legend li {
+.unwrapped-immersive[data-layout="composed"] .unwrapped-pond-page[data-page="languages"] .unwrapped-pond-legend li {
 	align-items: center;
 }
 
-.unwrapped-immersive[data-layout="composed"]:is([data-page="verdict"]) .unwrapped-pond-text {
+.unwrapped-immersive[data-layout="composed"] .unwrapped-pond-page:is([data-page="verdict"]) .unwrapped-pond-text {
 	position: absolute;
 	left: 22px;
 	right: 22px;
@@ -520,7 +520,7 @@
 	text-align: center;
 }
 
-.unwrapped-immersive[data-layout="composed"][data-page="verdict"] .unwrapped-pond-caption {
+.unwrapped-immersive[data-layout="composed"] .unwrapped-pond-page[data-page="verdict"] .unwrapped-pond-caption {
 	position: absolute;
 	left: 0;
 	right: 0;
@@ -529,11 +529,11 @@
 	text-align: center;
 }
 
-.unwrapped-immersive[data-layout="composed"][data-page="verdict"] .unwrapped-pond-eyebrow {
+.unwrapped-immersive[data-layout="composed"] .unwrapped-pond-page[data-page="verdict"] .unwrapped-pond-eyebrow {
 	order: -1;
 }
 
-.unwrapped-immersive[data-layout="composed"][data-page="finale"] .unwrapped-pond-text {
+.unwrapped-immersive[data-layout="composed"] .unwrapped-pond-page[data-page="finale"] .unwrapped-pond-text {
 	position: absolute;
 	left: 22px;
 	right: 22px;

@@ -445,6 +445,10 @@ interface IPondPage {
 	readonly cover: PondPixels;
 	/** The page's words, so the water can reflect them. */
 	readonly words: PondPixels;
+	/** Where the page's words are, kept with the page so it keeps its look while the next one ripples in. */
+	layout: IPondLayout | undefined;
+	calm: readonly IPondRect[];
+	safeTop: number;
 	readonly born: number;
 	readonly lights: ILight[];
 }
@@ -500,6 +504,16 @@ function paintShore(frame: IPondFrame, shore: PondShore): void {
 	}
 }
 
+/** Whether a point is behind words or controls, so texture can stay off it. */
+function isCalm(rects: readonly IPondRect[], x: number, y: number, margin: number): boolean {
+	for (const rect of rects) {
+		if (x >= rect.x - margin && x <= rect.x + rect.width + margin && y >= rect.y - margin && y <= rect.y + rect.height + margin) {
+			return true;
+		}
+	}
+	return false;
+}
+
 /** How fast a page turn spreads, in CSS pixels per second. */
 export const pondWipeSpeed = 1100;
 const loop = 12;
@@ -525,10 +539,8 @@ export class UnwrappedPond extends Disposable {
 	private wipe: IWipe | undefined;
 	private ripples: IRipple[] = [];
 	private rows = new Map<number, IWaterRow[]>();
-	private calm: readonly IPondRect[] = [];
-	private safeTop = 0;
-	private layoutInfo: IPondLayout | undefined;
 	private horizonCap = 1;
+	private disposed = false;
 	private visible = true;
 	private started: number;
 	private hiddenAt = -1;
@@ -655,17 +667,23 @@ export class UnwrappedPond extends Disposable {
 
 	/** Keeps texture off these areas, such as the words and the note from the team. */
 	setCalm(rects: readonly IPondRect[]): void {
-		this.calm = rects;
+		if (this.page) {
+			this.page.calm = rects;
+		}
 	}
 
 	/** Where the words end, so subjects stay in the open sky below them. */
 	setSafeTop(y: number): void {
-		this.safeTop = y;
+		if (this.page) {
+			this.page.safeTop = y;
+		}
 	}
 
 	/** Where the words are, and the room they leave for the picture. */
 	setLayout(layout: IPondLayout | undefined): void {
-		this.layoutInfo = layout;
+		if (this.page) {
+			this.page.layout = layout;
+		}
 		this.requestDraw();
 	}
 
@@ -724,7 +742,7 @@ export class UnwrappedPond extends Disposable {
 	 */
 	show(scene: IPondScene, from?: { x: number; y: number }): number {
 		const time = this.now();
-		const page: IPondPage = { scene, pixels: new PondPixels(), mirror: new PondPixels(), cover: new PondPixels(), words: new PondPixels(), born: time, lights: [] };
+		const page: IPondPage = { scene, pixels: new PondPixels(), mirror: new PondPixels(), cover: new PondPixels(), words: new PondPixels(), layout: undefined, calm: [], safeTop: 0, born: time, lights: [] };
 		this.sizePixels(page);
 		const old = this.page;
 		this.page = page;
@@ -753,8 +771,13 @@ export class UnwrappedPond extends Disposable {
 		this.requestDraw();
 	}
 
+	override dispose(): void {
+		this.disposed = true;
+		super.dispose();
+	}
+
 	requestDraw(): void {
-		if (!this.visible || this.frameHandle.value || !this.width) {
+		if (this.disposed || !this.visible || this.frameHandle.value || !this.width) {
 			return;
 		}
 		this.frameHandle.value = DOM.scheduleAtNextAnimationFrame(DOM.getWindow(this.canvas), () => {
@@ -828,9 +851,9 @@ export class UnwrappedPond extends Disposable {
 		const height = this.height;
 		const horizon = this.horizonOf(page.scene);
 		const palette = this.palette!;
-		const quiet = (x: number, y: number, margin = 0) => this.isCalm(x, y, margin);
-		const top = Math.min(horizon - height * 0.2, Math.max(this.safeTop, height * 0.16));
-		const layout: IPondLayout = this.layoutInfo ?? {
+		const quiet = (x: number, y: number, margin = 0) => isCalm(page.calm, x, y, margin);
+		const top = Math.min(horizon - height * 0.2, Math.max(page.safeTop, height * 0.16));
+		const layout: IPondLayout = page.layout ?? {
 			art: { x: 0, y: top, width, height: horizon - top - 4 },
 			anchorX: width / 2,
 			anchorSpan: width / 2 - 12,
@@ -888,14 +911,6 @@ export class UnwrappedPond extends Disposable {
 		};
 	}
 
-	private isCalm(x: number, y: number, margin: number): boolean {
-		for (const rect of this.calm) {
-			if (x >= rect.x - margin && x <= rect.x + rect.width + margin && y >= rect.y - margin && y <= rect.y + rect.height + margin) {
-				return true;
-			}
-		}
-		return false;
-	}
 
 	/**
 	 * The sky and the water behind everything: a little lighter toward the horizon, in the color of the page's light,
@@ -1026,7 +1041,7 @@ export class UnwrappedPond extends Disposable {
 			const shimmer = 0.85 + 0.15 * Math.sin(phase * 2 + row.index * 1.7);
 			for (let n = -1; n < count; n++) {
 				const cx = n * step + drift + step / 2;
-				if (cx < -step || cx > width + step || this.isCalm(cx, row.y, 2)) {
+				if (cx < -step || cx > width + step || isCalm(page.calm, cx, row.y, 2)) {
 					continue;
 				}
 				if (pixels.sample(cx, row.y) || page.cover.sample(cx, row.y)) {
@@ -1116,7 +1131,7 @@ export class UnwrappedPond extends Disposable {
 				const angle = i / count * TAU;
 				const x = ripple.x + Math.cos(angle) * radius;
 				const y = ripple.y + Math.sin(angle) * radius * squash;
-				if (y < horizon + 2 || x < 0 || x > width || y > height || this.isCalm(x, y, 2)) {
+				if (y < horizon + 2 || x < 0 || x > width || y > height || frame.quiet(x, y, 2)) {
 					continue;
 				}
 				frame.glyph(fade > 0.5 ? '~' : '-', x, y, glyphSize * (0.75 + 0.5 * pondClamp((y - horizon) / Math.max(1, height - horizon))), fade > 0.45 ? ripple.tone : PondTone.dim);

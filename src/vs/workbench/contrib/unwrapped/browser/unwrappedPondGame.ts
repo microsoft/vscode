@@ -263,6 +263,9 @@ export class PondGame {
 			this.flash = now;
 			this.length = this.length / decay * cleanDecay;
 			this.hop = this.makeHop(hop.fromDepth, hop.fromX, hop.start);
+			// That tap was for the bounce that just happened, so the next bounce still gets its own.
+			this.tapsThisHop = 0;
+			this.tapTime = Number.NEGATIVE_INFINITY;
 		}
 	}
 

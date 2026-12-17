@@ -122,6 +122,10 @@ export class UnwrappedImmersive extends Disposable {
 	private roundPage = -1;
 	/** How the reader asked for the next page, while the computer plays the round that turns it. */
 	private pendingTurn: UnwrappedTurn | undefined;
+	/** The turn that follows a round, after a moment to see how it went. Asking for the next page takes it right away. */
+	private readonly scheduledTurn = this._register(new MutableDisposable<{ dispose(): void; run(): void }>());
+	/** Numbers counting up and titles decoding on this page, so they can settle at once, such as before a shared image. */
+	private settlers: (() => void)[] = [];
 	private best = 0;
 	private scale = 1;
 	private layoutName: UnwrappedLayout;
@@ -166,7 +170,11 @@ export class UnwrappedImmersive extends Disposable {
 		this.nextButton = this.navButton(stage, 'next', Codicon.chevronRight, localize('unwrapped.nextPage', "Next Page"), () => this.go(this.index + 1, 'button'));
 
 		this.pond = this._register(new UnwrappedPond(DOM.append(card, DOM.$('.unwrapped-pond-art', { 'aria-hidden': 'true' })), () => this.isReduced()));
-		this.game = new PondGame(this.pond, skips => this.onSkip(skips), round => this.onRoundDone(round));
+		this.game = new PondGame(this.pond, (skips, auto) => {
+			if (!auto) {
+				this.onSkip(skips);
+			}
+		}, round => this.onRoundDone(round));
 		this.pond.onWillDraw = () => this.game.tick();
 		this.pond.overlay = frame => this.game.paint(frame);
 		this.pond.onDidDraw = frame => this.onDidDraw(frame);
@@ -231,6 +239,12 @@ export class UnwrappedImmersive extends Disposable {
 			run();
 		}));
 		return button;
+	}
+
+	override dispose(): void {
+		// A scan that finishes after the story closes must not draw again.
+		this.scan.value?.cancel();
+		super.dispose();
 	}
 
 	private async load(refresh = false): Promise<void> {
@@ -402,6 +416,11 @@ export class UnwrappedImmersive extends Disposable {
 		if (!this.pages.length || index < 0 || index >= this.pages.length || index === this.index) {
 			return;
 		}
+		const scheduled = this.scheduledTurn.value;
+		if (scheduled && index === this.index + 1) {
+			scheduled.run();
+			return;
+		}
 		if (index === this.index + 1 && how !== 'game' && !this.isReduced()) {
 			if (this.game.flying) {
 				this.game.finish();
@@ -418,6 +437,11 @@ export class UnwrappedImmersive extends Disposable {
 	}
 
 	private turn(index: number, how: UnwrappedTurn, from?: { x: number; y: number }): void {
+		this.scheduledTurn.clear();
+		this.game.reset();
+		this.roundPage = -1;
+		this.pendingTurn = undefined;
+		this.root.classList.remove('playing');
 		this.index = index;
 		this.toast.classList.remove('shown');
 		this.renderPage(this.pages[index], how, from ?? this.waterCenter());
@@ -436,6 +460,7 @@ export class UnwrappedImmersive extends Disposable {
 	private renderPage(page: IUnwrappedPondPage, how: UnwrappedTurn, from?: { x: number; y: number }): void {
 		const hadFocus = DOM.isAncestorOfActiveElement(this.pageHost);
 		this.pageStore.clear();
+		this.settlers = [];
 		this.swatches = [];
 		this.avatars = [];
 		this.images = [];
@@ -444,6 +469,7 @@ export class UnwrappedImmersive extends Disposable {
 		const element = DOM.append(this.pageHost, DOM.$('.unwrapped-pond-page'));
 		element.setAttribute('role', 'group');
 		element.setAttribute('aria-label', page.label);
+		element.dataset.page = page.id;
 		this.root.dataset.page = page.id;
 		const words = DOM.append(element, DOM.$('.unwrapped-pond-words'));
 		const text = DOM.append(words, DOM.$('.unwrapped-pond-text'));
@@ -858,10 +884,12 @@ export class UnwrappedImmersive extends Disposable {
 			const at = point(e);
 			// While a stone is skipping, a press times the next bounce, or skips ahead when the computer is playing.
 			if (this.game.flying) {
-				if (this.game.autoPlaying) {
-					this.game.finish();
-				} else {
+				if (!this.game.autoPlaying) {
 					this.game.tap();
+				} else if (at.x < unwrappedCardWidth * backZone && this.index > 0) {
+					this.go(this.index - 1, 'pointer', at);
+				} else {
+					this.game.finish();
 				}
 				return;
 			}
@@ -968,12 +996,13 @@ export class UnwrappedImmersive extends Disposable {
 			const from = { x: round.x, y: round.y };
 			const next = this.index + 1;
 			const targetWindow = DOM.getWindow(this.root);
-			const handle = targetWindow.setTimeout(() => {
+			const run = () => {
 				if (this.index === next - 1) {
 					this.turn(next, how, from);
 				}
-			}, round.auto ? 60 : 1100);
-			this.pageStore.add({ dispose: () => targetWindow.clearTimeout(handle) });
+			};
+			const handle = targetWindow.setTimeout(run, round.auto ? 60 : 1100);
+			this.scheduledTurn.value = { dispose: () => targetWindow.clearTimeout(handle), run };
 		}
 		this.roundPage = -1;
 	}
@@ -1035,12 +1064,23 @@ export class UnwrappedImmersive extends Disposable {
 		const targetWindow = DOM.getWindow(target);
 		const frame = this.pageStore.add(new MutableDisposable());
 		const start = Date.now();
+		const settle = () => {
+			frame.clear();
+			if (target.textContent !== value) {
+				target.textContent = value;
+				// The words now take their final room, so the picture and the reflection follow them.
+				this.updateGeometry();
+			}
+		};
+		this.settlers.push(settle);
 		const step = () => {
 			const progress = Math.min(1, (Date.now() - start) / 1300);
-			target.textContent = progress < 1 ? format(Math.round(amount * (1 - Math.pow(1 - progress, 4)))) : value;
-			if (progress < 1) {
-				frame.value = DOM.scheduleAtNextAnimationFrame(targetWindow, step);
+			if (progress >= 1) {
+				settle();
+				return;
 			}
+			target.textContent = format(Math.round(amount * (1 - Math.pow(1 - progress, 4))));
+			frame.value = DOM.scheduleAtNextAnimationFrame(targetWindow, step);
 		};
 		step();
 	}
@@ -1051,10 +1091,18 @@ export class UnwrappedImmersive extends Disposable {
 		const frame = this.pageStore.add(new MutableDisposable());
 		const start = Date.now();
 		const duration = 900;
+		const settle = () => {
+			frame.clear();
+			if (target.textContent !== title) {
+				target.textContent = title;
+				this.updateGeometry();
+			}
+		};
+		this.settlers.push(settle);
 		const step = () => {
 			const progress = Math.min(1, (Date.now() - start) / duration);
 			if (progress >= 1) {
-				target.textContent = title;
+				settle();
 				return;
 			}
 			const settled = Math.floor(progress * title.length);
@@ -1116,6 +1164,9 @@ export class UnwrappedImmersive extends Disposable {
 
 	/** The card exactly as it looks: the picture, the brand, the words and the note from the team, without the controls. */
 	private async renderImage(): Promise<HTMLCanvasElement> {
+		for (const settle of this.settlers) {
+			settle();
+		}
 		const page = this.current?.page;
 		const logo = this.shareLogo();
 		await logo.decode().catch(() => undefined);
@@ -1181,7 +1232,7 @@ export class UnwrappedImmersive extends Disposable {
 			const upper = (text: string) => style.textTransform === 'uppercase' ? text.toLocaleUpperCase() : text;
 			// A number that counts up, or a title that decodes, is drawn as it ends.
 			const settled = parent.parentElement?.classList.contains('unwrapped-pond-value') ? page?.value : parent.classList.contains('unwrapped-pond-decode') ? page?.title : undefined;
-			if (settled !== undefined) {
+			if (settled !== undefined && settled !== shown) {
 				range.selectNodeContents(node);
 				const rect = range.getClientRects()[0] ?? range.getBoundingClientRect();
 				ctx.fillText(settled, x(rect.left), y(rect.top + rect.height / 2));
