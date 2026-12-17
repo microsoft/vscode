@@ -5259,11 +5259,11 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 		for (const sessionId of this._newSessions.keys()) {
 			this._onNewSessionAbandoned(sessionId, 'providerDisposed');
 		}
-		const deleted = [...this._newSessions.values()].map(newSession => newSession.session);
+		const deleted = [...this._newSessions.values()];
 		this._newSessions.clearAndDisposeAll();
 		this._onDidChangeDraftSessions.fire();
-		for (const session of deleted) {
-			this._onDidDeleteNewSession.fire(session);
+		for (const newSession of deleted) {
+			this._reportDeletedNewSession(newSession);
 		}
 	}
 
@@ -5272,11 +5272,9 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 	}
 
 	override dispose(): void {
-		if (!this._store.isDisposed) {
-			// Drafts go away with the provider: report them while the emitter is still alive.
-			for (const newSession of this._newSessions.values()) {
-				this._onDidDeleteNewSession.fire(newSession.session);
-			}
+		// Drafts go away with the provider: report them while the emitter is still alive.
+		for (const newSession of this._newSessions.values()) {
+			this._reportDeletedNewSession(newSession);
 		}
 		super.dispose();
 	}
@@ -5289,7 +5287,14 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 		this._onNewSessionAbandoned(sessionId, reason);
 		this._newSessions.deleteAndDispose(sessionId);
 		this._onDidChangeDraftSessions.fire();
-		this._onDidDeleteNewSession.fire(newSession.session);
+		this._reportDeletedNewSession(newSession);
+	}
+
+	private _reportDeletedNewSession(newSession: NewSession): void {
+		// A draft another client used stays listed as that session.
+		if (!newSession.hasBeenUsed) {
+			this._onDidDeleteNewSession.fire(newSession.session);
+		}
 	}
 
 	protected _onNewSessionAbandoned(_sessionId: string, _reason: 'discarded' | 'sendFailed' | 'providerDisposed'): void { }

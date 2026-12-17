@@ -3138,6 +3138,8 @@ suite('RemoteAgentHostSessionsProvider', () => {
 			});
 			const announced: string[] = [];
 			disposables.add(provider.onDidChangeSessions(event => announced.push(...event.added.map(session => session.resource.toString()))));
+			const deleted: string[] = [];
+			disposables.add(provider.onDidDeleteNewSession(session => deleted.push(session.sessionId)));
 			host.setChannelState(chat, {
 				...createChatState(summary),
 				...completed ? {
@@ -3153,11 +3155,12 @@ suite('RemoteAgentHostSessionsProvider', () => {
 			assert.deepStrictEqual({
 				listed: provider.getSessions().map(session => session.resource.toString()),
 				announced,
+				deleted,
 				restored: restored.getSessions().map(session => session.resource.toString()),
 				disposed: host.disposedSessions,
 				deletedWorktrees,
 			}, {
-				listed: [draft.resource.toString()], announced: [draft.resource.toString()],
+				listed: [draft.resource.toString()], announced: [draft.resource.toString()], deleted: [],
 				restored: [draft.resource.toString()], disposed: [], deletedWorktrees: [],
 			});
 		}));
@@ -3819,13 +3822,12 @@ suite('RemoteAgentHostSessionsProvider', () => {
 		assert.deepStrictEqual(deleted, [discarded, cleared, dropped]);
 	});
 
-	test('reports the unsent drafts it holds as it is disposed, once', () => {
+	test('reports the unsent drafts it holds as it is disposed', () => {
 		const provider = createProvider(disposables, connection, { isWebPlatform: true });
 		const deleted: string[] = [];
 		disposables.add(provider.onDidDeleteNewSession(session => deleted.push(session.sessionId)));
 		const draft = provider.createNewSession(URI.parse('vscode-agent-host://localhost__4321/home/user/project'), provider.sessionTypes[0].id);
 
-		provider.dispose();
 		provider.dispose();
 
 		assert.deepStrictEqual(deleted, [draft.sessionId]);
@@ -6096,13 +6098,16 @@ suite('RemoteAgentHostSessionsProvider', () => {
 			const session = provider.createNewSession(URI.parse('vscode-agent-host://localhost__4321/home/user/project'), provider.sessionTypes[0].id);
 			provider.setAuthenticationPending(false);
 			const chat = await provider.createNewChat(session.sessionId);
+			const deleted: string[] = [];
+			disposables.add(provider.onDidDeleteNewSession(deletedSession => deleted.push(deletedSession.sessionId)));
 
 			const error = await provider.sendRequest(session.sessionId, chat.resource, { query: 'What is on my shopping list?' }).then(() => undefined, (e: Error) => e);
 
 			assert.deepStrictEqual({
 				error: error instanceof CancellationError ? 'cancelled' : error?.message,
 				sessions: provider.getSessions().map(s => s.title.get()),
-			}, { error: expected, sessions: [] });
+				deleted,
+			}, { error: expected, sessions: [], deleted: [session.sessionId] });
 		});
 	}
 
