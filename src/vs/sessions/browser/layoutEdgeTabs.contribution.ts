@@ -22,7 +22,7 @@ import { IInstantiationService } from '../../platform/instantiation/common/insta
 import { IKeybindingService } from '../../platform/keybinding/common/keybinding.js';
 import { registerIcon } from '../../platform/theme/common/iconRegistry.js';
 import { IWorkbenchContribution, registerWorkbenchContribution2, WorkbenchPhase } from '../../workbench/common/contributions.js';
-import { MAXIMIZE_EDITOR_AREA_COMMAND_ID, RESTORE_EDITOR_AREA_COMMAND_ID, TOGGLE_SIDE_PANEL_COMMAND_ID } from '../../workbench/contrib/sessions/common/sessionCommands.js';
+import { RESTORE_EDITOR_AREA_COMMAND_ID, TOGGLE_SIDE_PANEL_COMMAND_ID } from '../../workbench/contrib/sessions/common/sessionCommands.js';
 import { LayoutEdgeTabsPosition, SESSIONS_LAYOUT_EDGE_TABS_POSITION_SETTING, SESSIONS_LAYOUT_EDGE_TABS_SETTING, SESSIONS_SIDE_PANE_AUTO_HIDE_SESSIONS_LIST_SETTING } from '../../workbench/contrib/sessions/common/sessionConfig.js';
 import { Parts } from '../../workbench/services/layout/browser/layoutService.js';
 import { AgentWorkbenchLayout } from '../../workbench/services/sessions/browser/sessionsHostLayoutService.js';
@@ -30,31 +30,29 @@ import { SWAP_CHAT_AND_SIDE_PANEL_WIDTHS_COMMAND_ID, TOGGLE_SESSIONS_LIST_COMMAN
 import { ILayoutEdgeTabsService } from './layoutEdgeTabsService.js';
 import { IAgentWorkbenchLayoutService, ISidePaneToggleOptions, SidePaneWidth } from './workbench.js';
 
-const edgeTabLeftIcon = registerIcon('sessions-layout-edge-tab-left', Codicon.chevronLeftCompact, localize('layoutEdgeTabLeftIcon', "Icon of the layout tabs of the Agents window that move a boundary of the chat one step to the left."));
-const edgeTabRightIcon = registerIcon('sessions-layout-edge-tab-right', Codicon.chevronRightCompact, localize('layoutEdgeTabRightIcon', "Icon of the layout tabs of the Agents window that move a boundary of the chat one step to the right."));
-const edgeTabToLeftEdgeIcon = registerIcon('sessions-layout-edge-tab-to-left-edge', Codicon.arrowSmallLeft, localize('layoutEdgeTabToLeftEdgeIcon', "Icon of the layout tabs of the Agents window that move the boundary of the side panel to the left edge of the window, maximizing the side panel."));
-const edgeTabToRightEdgeIcon = registerIcon('sessions-layout-edge-tab-to-right-edge', Codicon.arrowSmallRight, localize('layoutEdgeTabToRightEdgeIcon', "Icon of the layout tabs of the Agents window that move the boundary of the side panel to the right edge of the window, closing the side panel."));
+const edgeTabLeftIcon = registerIcon('sessions-layout-edge-tab-left', Codicon.chevronLeftCompact, localize('layoutEdgeTabLeftIcon', "Icon of the layout tabs of the Agents window that move a boundary of the chat to the left. Doubled, it moves the boundary to its last stop."));
+const edgeTabRightIcon = registerIcon('sessions-layout-edge-tab-right', Codicon.chevronRightCompact, localize('layoutEdgeTabRightIcon', "Icon of the layout tabs of the Agents window that move a boundary of the chat to the right. Doubled, it moves the boundary to its last stop."));
 
 /** What a segment of a layout edge tab does. */
 export const enum LayoutEdgeTabAction {
 	HideSessionsList = 'hideSessionsList',
 	ShowSessionsList = 'showSessionsList',
-	MaximizeSidePanel = 'maximizeSidePanel',
 	RestoreSidePanel = 'restoreSidePanel',
 	WidenChat = 'widenChat',
 	WidenSidePanel = 'widenSidePanel',
 	CloseSidePanel = 'closeSidePanel',
 	OpenSidePanel = 'openSidePanel',
-	OpenSidePanelMaximized = 'openSidePanelMaximized',
+	OpenNarrowSidePanel = 'openNarrowSidePanel',
+	OpenWideSidePanel = 'openWideSidePanel',
 }
 
 export interface ILayoutEdgeTabsState {
 	readonly sessionsListVisible: boolean;
 	readonly sidePaneVisible: boolean;
-	/** Whether the side pane shows editor content, which it can maximize. */
-	readonly sidePaneShowsEditor: boolean;
 	readonly sidePaneMaximized: boolean;
 	readonly sidePaneWidth: SidePaneWidth | undefined;
+	/** Whether opening the closed side pane can give it either of the two widths, as it reopens with editor content that fits them. */
+	readonly sidePaneOpensAtEitherWidth: boolean;
 	/** Whether opening the side pane hides the Sessions list, as `sessions.sidePane.autoHideSessionsList` sets. */
 	readonly linked: boolean;
 	/** Whether the Sessions list is hidden only because the side pane opened, so closing the side pane shows it again. */
@@ -65,6 +63,8 @@ export interface ILayoutEdgeTabsState {
 
 export interface ILayoutEdgeTabSegment {
 	readonly action: LayoutEdgeTabAction;
+	/** Whether the segment moves the boundary past the next stop to the last one in its direction, shown as a double chevron. */
+	readonly double: boolean;
 	/** Whether the action also shows or hides the part beyond the other boundary of the chat. */
 	readonly linked: boolean;
 }
@@ -85,50 +85,50 @@ export interface ILayoutEdgeTabs {
 }
 
 /**
- * The tabs on the boundaries of the chat, whose segments all move a boundary: a chevron moves it one step in its
- * direction, which hides or shows the Sessions list, swaps the widths of the chat and the side pane, restores a
- * maximized side pane or opens the side pane as it was left. An arrow to a bar moves the side pane's boundary to that
- * edge of the window: the left edge maximizes the side pane, the right edge closes it.
+ * The tabs on the boundaries of the chat, whose segments move a boundary in the direction of their chevron. The
+ * boundary of the Sessions list hides or shows it. The boundary of the side pane has three stops: the left one, where
+ * the side pane is wide, the right one, where it is narrow, and the right edge of the window, where it is closed. Its
+ * tab offers the two stops that the boundary is not at: a chevron moves it to the next stop and a double chevron to
+ * the last one. While the side pane shows no editor content or the two widths do not fit, the boundary can only move
+ * to the edge, and back from it: a closed side pane that would reopen that way only opens. The title of the side
+ * pane's editor area maximizes it; while it is maximized, a tab at its left edge restores it or closes it.
  */
 export function getLayoutEdgeTabs(state: ILayoutEdgeTabsState): ILayoutEdgeTabs {
+	const close = (double: boolean): ILayoutEdgeTabSegment => ({ action: LayoutEdgeTabAction.CloseSidePanel, double, linked: state.sessionsListHiddenForSidePane });
 	if (state.sidePaneMaximized) {
 		return {
 			left: undefined,
-			right: {
-				edge: true,
-				segments: [
-					{ action: LayoutEdgeTabAction.RestoreSidePanel, linked: false },
-					{ action: LayoutEdgeTabAction.CloseSidePanel, linked: state.sessionsListHiddenForSidePane },
-				],
-			},
+			right: { edge: true, segments: [{ action: LayoutEdgeTabAction.RestoreSidePanel, double: false, linked: false }, close(true)] },
 		};
 	}
 	const left: ILayoutEdgeTab = state.sessionsListVisible
-		? { edge: false, segments: [{ action: LayoutEdgeTabAction.HideSessionsList, linked: state.sidePaneHiddenForSessionsList && !state.sidePaneVisible }] }
-		: { edge: true, segments: [{ action: LayoutEdgeTabAction.ShowSessionsList, linked: state.linked && state.sidePaneVisible }] };
-	const right: ILayoutEdgeTab = state.sidePaneVisible
-		? {
-			edge: false,
-			segments: [
-				...(state.sidePaneShowsEditor ? [{ action: LayoutEdgeTabAction.MaximizeSidePanel, linked: false }] : []),
-				...(state.sidePaneWidth ? [{ action: state.sidePaneWidth === 'wide' ? LayoutEdgeTabAction.WidenChat : LayoutEdgeTabAction.WidenSidePanel, linked: false }] : []),
-				{ action: LayoutEdgeTabAction.CloseSidePanel, linked: state.sessionsListHiddenForSidePane },
-			],
-		}
-		: {
-			edge: true,
-			segments: [
-				{ action: LayoutEdgeTabAction.OpenSidePanel, linked: state.linked && state.sessionsListVisible },
-				{ action: LayoutEdgeTabAction.OpenSidePanelMaximized, linked: false },
-			],
+		? { edge: false, segments: [{ action: LayoutEdgeTabAction.HideSessionsList, double: false, linked: state.sidePaneHiddenForSessionsList && !state.sidePaneVisible }] }
+		: { edge: true, segments: [{ action: LayoutEdgeTabAction.ShowSessionsList, double: false, linked: state.linked && state.sidePaneVisible }] };
+	if (!state.sidePaneVisible) {
+		const linked = state.linked && state.sessionsListVisible;
+		return {
+			left,
+			right: {
+				edge: true,
+				segments: state.sidePaneOpensAtEitherWidth
+					? [
+						{ action: LayoutEdgeTabAction.OpenNarrowSidePanel, double: false, linked },
+						{ action: LayoutEdgeTabAction.OpenWideSidePanel, double: true, linked },
+					]
+					: [{ action: LayoutEdgeTabAction.OpenSidePanel, double: false, linked }],
+			},
 		};
-	return { left, right };
+	}
+	// The segment below the swap closes the side pane at either stop.
+	const segments = state.sidePaneWidth === 'wide' ? [{ action: LayoutEdgeTabAction.WidenChat, double: false, linked: false }, close(true)]
+		: state.sidePaneWidth === 'narrow' ? [{ action: LayoutEdgeTabAction.WidenSidePanel, double: false, linked: false }, close(false)]
+			: [close(false)];
+	return { left, right: { edge: false, segments } };
 }
 
 interface ILayoutEdgeTabActionPresentation {
-	readonly icon: ThemeIcon;
-	/** The window edge that the icon's arrow points to, drawn as a bar beside it. */
-	readonly toEdge?: 'left' | 'right';
+	/** The direction in which the action moves a boundary, which its chevron points to. */
+	readonly direction: 'left' | 'right';
 	readonly label: string;
 	/** The command that the segment runs, whose keybinding the tooltip shows and the context menu configures. */
 	readonly commandId?: string;
@@ -138,23 +138,23 @@ interface ILayoutEdgeTabActionPresentation {
 function getActionPresentation(action: LayoutEdgeTabAction): ILayoutEdgeTabActionPresentation {
 	switch (action) {
 		case LayoutEdgeTabAction.HideSessionsList:
-			return { icon: edgeTabLeftIcon, label: localize('layoutEdgeTab.hideSessionsList', "Hide Sessions List"), commandId: TOGGLE_SESSIONS_LIST_COMMAND_ID, linkDescription: localize('layoutEdgeTab.hideSessionsListLinked', "Linked to the side panel: hiding the Sessions list reopens the side panel that it took the place of.") };
+			return { direction: 'left', label: localize('layoutEdgeTab.hideSessionsList', "Hide Sessions List"), commandId: TOGGLE_SESSIONS_LIST_COMMAND_ID, linkDescription: localize('layoutEdgeTab.hideSessionsListLinked', "Linked to the side panel: hiding the Sessions list reopens the side panel that it took the place of.") };
 		case LayoutEdgeTabAction.ShowSessionsList:
-			return { icon: edgeTabRightIcon, label: localize('layoutEdgeTab.showSessionsList', "Show Sessions List"), commandId: TOGGLE_SESSIONS_LIST_COMMAND_ID, linkDescription: localize('layoutEdgeTab.showSessionsListLinked', "Linked to the side panel: showing the Sessions list closes the side panel.") };
-		case LayoutEdgeTabAction.MaximizeSidePanel:
-			return { icon: edgeTabToLeftEdgeIcon, toEdge: 'left', label: localize('layoutEdgeTab.maximizeSidePanel', "Maximize Side Panel"), commandId: MAXIMIZE_EDITOR_AREA_COMMAND_ID };
+			return { direction: 'right', label: localize('layoutEdgeTab.showSessionsList', "Show Sessions List"), commandId: TOGGLE_SESSIONS_LIST_COMMAND_ID, linkDescription: localize('layoutEdgeTab.showSessionsListLinked', "Linked to the side panel: showing the Sessions list closes the side panel.") };
 		case LayoutEdgeTabAction.RestoreSidePanel:
-			return { icon: edgeTabRightIcon, label: localize('layoutEdgeTab.restoreSidePanel', "Restore Side Panel"), commandId: RESTORE_EDITOR_AREA_COMMAND_ID };
+			return { direction: 'right', label: localize('layoutEdgeTab.restoreSidePanel', "Restore Side Panel"), commandId: RESTORE_EDITOR_AREA_COMMAND_ID };
 		case LayoutEdgeTabAction.WidenChat:
-			return { icon: edgeTabRightIcon, label: localize('layoutEdgeTab.widenChat', "Widen Chat"), commandId: SWAP_CHAT_AND_SIDE_PANEL_WIDTHS_COMMAND_ID };
+			return { direction: 'right', label: localize('layoutEdgeTab.widenChat', "Widen Chat"), commandId: SWAP_CHAT_AND_SIDE_PANEL_WIDTHS_COMMAND_ID };
 		case LayoutEdgeTabAction.WidenSidePanel:
-			return { icon: edgeTabLeftIcon, label: localize('layoutEdgeTab.widenSidePanel', "Widen Side Panel"), commandId: SWAP_CHAT_AND_SIDE_PANEL_WIDTHS_COMMAND_ID };
+			return { direction: 'left', label: localize('layoutEdgeTab.widenSidePanel', "Widen Side Panel"), commandId: SWAP_CHAT_AND_SIDE_PANEL_WIDTHS_COMMAND_ID };
 		case LayoutEdgeTabAction.CloseSidePanel:
-			return { icon: edgeTabToRightEdgeIcon, toEdge: 'right', label: localize('layoutEdgeTab.closeSidePanel', "Close Side Panel"), commandId: TOGGLE_SIDE_PANEL_COMMAND_ID, linkDescription: localize('layoutEdgeTab.closeSidePanelLinked', "Linked to the Sessions list: closing the side panel shows the Sessions list that opening it hid.") };
+			return { direction: 'right', label: localize('layoutEdgeTab.closeSidePanel', "Close Side Panel"), commandId: TOGGLE_SIDE_PANEL_COMMAND_ID, linkDescription: localize('layoutEdgeTab.closeSidePanelLinked', "Linked to the Sessions list: closing the side panel shows the Sessions list that opening it hid.") };
 		case LayoutEdgeTabAction.OpenSidePanel:
-			return { icon: edgeTabLeftIcon, label: localize('layoutEdgeTab.openSidePanel', "Open Side Panel"), commandId: TOGGLE_SIDE_PANEL_COMMAND_ID, linkDescription: localize('layoutEdgeTab.openSidePanelLinked', "Linked to the Sessions list: opening the side panel hides the Sessions list.") };
-		case LayoutEdgeTabAction.OpenSidePanelMaximized:
-			return { icon: edgeTabToLeftEdgeIcon, toEdge: 'left', label: localize('layoutEdgeTab.openSidePanelMaximized', "Open Side Panel Maximized") };
+			return { direction: 'left', label: localize('layoutEdgeTab.openSidePanel', "Open Side Panel"), commandId: TOGGLE_SIDE_PANEL_COMMAND_ID, linkDescription: localize('layoutEdgeTab.openSidePanelLinked', "Linked to the Sessions list: opening the side panel hides the Sessions list.") };
+		case LayoutEdgeTabAction.OpenNarrowSidePanel:
+			return { direction: 'left', label: localize('layoutEdgeTab.openNarrowSidePanel', "Open Narrow Side Panel"), linkDescription: localize('layoutEdgeTab.openSidePanelLinked', "Linked to the Sessions list: opening the side panel hides the Sessions list.") };
+		case LayoutEdgeTabAction.OpenWideSidePanel:
+			return { direction: 'left', label: localize('layoutEdgeTab.openWideSidePanel', "Open Wide Side Panel"), linkDescription: localize('layoutEdgeTab.openSidePanelLinked', "Linked to the Sessions list: opening the side panel hides the Sessions list.") };
 	}
 }
 
@@ -193,7 +193,7 @@ function keepClear(top: number, height: number, left: number, right: number, ext
 
 /**
  * Tabs on the boundaries of the chat in the desktop Agents window that hide and show the Sessions list and the side
- * pane, swap the widths of the chat and the side pane, and maximize and restore the side pane. They are pointer
+ * pane, move the boundary of the side pane between its stops, and restore a maximized side pane. They are pointer
  * shortcuts for commands, so their toolbars stay out of the Tab order and keep the focus where it is. They keep clear of
  * the controls at the edges of the chat that {@link ILayoutEdgeTabsService} names, such as its turn switcher.
  */
@@ -341,9 +341,9 @@ export class LayoutEdgeTabs extends Disposable {
 		return getLayoutEdgeTabs({
 			sessionsListVisible: layoutService.isVisible(Parts.SIDEBAR_PART),
 			sidePaneVisible: layoutService.isSidePaneVisible(),
-			sidePaneShowsEditor: layoutService.isVisible(Parts.EDITOR_PART, mainWindow),
 			sidePaneMaximized,
 			sidePaneWidth: layoutService.getSidePaneWidth(),
+			sidePaneOpensAtEitherWidth: layoutService.canOpenSidePaneAtEitherWidth(),
 			linked: this.configurationService.getValue(SESSIONS_SIDE_PANE_AUTO_HIDE_SESSIONS_LIST_SETTING) === true,
 			sessionsListHiddenForSidePane: layoutService.isSessionsListHiddenForSidePane(),
 			sidePaneHiddenForSessionsList: layoutService.isSidePaneHiddenForSessionsList(),
@@ -370,11 +370,12 @@ export class LayoutEdgeTabs extends Disposable {
 		const actions: IAction[] = [];
 		for (const segment of tab?.segments ?? []) {
 			const presentation = getActionPresentation(segment.action);
+			const icon = presentation.direction === 'left' ? edgeTabLeftIcon : edgeTabRightIcon;
 			actions.push(toAction({
 				id: presentation.commandId ?? `sessions.layoutEdgeTab.${segment.action}`,
 				label: presentation.label,
 				tooltip: this.getTooltip(presentation, segment.linked ? presentation.linkDescription : undefined),
-				class: presentation.toEdge ? `${ThemeIcon.asClassName(presentation.icon)} to-edge ${presentation.toEdge}` : ThemeIcon.asClassName(presentation.icon),
+				class: segment.double ? `${ThemeIcon.asClassName(icon)} double ${presentation.direction}` : ThemeIcon.asClassName(icon),
 				run: () => this.run(segment.action),
 			}));
 		}
@@ -421,9 +422,6 @@ export class LayoutEdgeTabs extends Disposable {
 			case LayoutEdgeTabAction.ShowSessionsList:
 				await this.commandService.executeCommand(TOGGLE_SESSIONS_LIST_COMMAND_ID);
 				break;
-			case LayoutEdgeTabAction.MaximizeSidePanel:
-				await this.commandService.executeCommand(MAXIMIZE_EDITOR_AREA_COMMAND_ID);
-				break;
 			case LayoutEdgeTabAction.RestoreSidePanel:
 				await this.commandService.executeCommand(RESTORE_EDITOR_AREA_COMMAND_ID);
 				break;
@@ -437,19 +435,17 @@ export class LayoutEdgeTabs extends Disposable {
 				}
 				break;
 			case LayoutEdgeTabAction.OpenSidePanel:
-				// One step from the edge opens the side pane at its width; the arrow to the edge maximizes it.
 				if (!this.layoutService.isSidePaneVisible()) {
 					await this.commandService.executeCommand(TOGGLE_SIDE_PANEL_COMMAND_ID, { restoreMaximized: false } satisfies ISidePaneToggleOptions);
 				}
 				break;
-			case LayoutEdgeTabAction.OpenSidePanelMaximized:
+			case LayoutEdgeTabAction.OpenNarrowSidePanel:
+			case LayoutEdgeTabAction.OpenWideSidePanel:
+				// The stop that the boundary moves to decides the width, even for a side pane that closed while maximized.
 				if (!this.layoutService.isSidePaneVisible()) {
-					await this.commandService.executeCommand(TOGGLE_SIDE_PANEL_COMMAND_ID);
+					await this.commandService.executeCommand(TOGGLE_SIDE_PANEL_COMMAND_ID, { restoreMaximized: false } satisfies ISidePaneToggleOptions);
 				}
-				// Reopening a side pane that was closed while maximized maximizes it again.
-				if (!this.layoutService.isEditorMaximized()) {
-					await this.commandService.executeCommand(MAXIMIZE_EDITOR_AREA_COMMAND_ID);
-				}
+				this.layoutService.setSidePaneWidth(action === LayoutEdgeTabAction.OpenWideSidePanel ? 'wide' : 'narrow');
 				break;
 		}
 	}

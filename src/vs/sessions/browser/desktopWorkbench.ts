@@ -338,12 +338,30 @@ export class DesktopWorkbench extends Workbench {
 			return undefined;
 		}
 		const total = this.workbenchGrid.getViewSize(this.sessionsPartView).width + this.workbenchGrid.getViewSize(this.editorPartView).width;
+		return this._sidePaneWidthsFor(total, this._minimumPartWidthForActivation(this.editorPartView));
+	}
+
+	override canOpenSidePaneAtEitherWidth(): boolean {
+		const reopen = this._getSidePaneReopenState();
+		if (!this.workbenchGrid || this.isSidePaneVisible() || !reopen.editor || !this.partVisibility.sessions || this.partVisibility.customViewGrid) {
+			return false;
+		}
+		// The side pane takes its width from the chat, and from the Sessions list when that hides for it.
+		let total = this.workbenchGrid.getViewSize(this.sessionsPartView).width;
+		if (this.partVisibility.sidebar && this._isSessionsListLinkedToSidePane()) {
+			total += this.workbenchGrid.getViewSize(this.sideBarPartView).width;
+		}
+		const minimumEditorWidth = this.editorPartView.minimumWidth + (reopen.auxiliaryBar ? this._reservedDetailWidth() : 0);
+		return !!this._sidePaneWidthsFor(total, minimumEditorWidth);
+	}
+
+	private _sidePaneWidthsFor(total: number, minimumEditorWidth: number): { readonly total: number; readonly wide: number; readonly narrow: number } | undefined {
 		const userChatShare = this._getUserSidePaneChatShare();
 		const userNarrowWidth = userChatShare !== undefined ? Math.round(total * Math.min(userChatShare, 1 - userChatShare)) : undefined;
 		const narrow = userNarrowWidth !== undefined && userNarrowWidth * 2 < total
 			? userNarrowWidth
 			: Math.max(DesktopWorkbench._REVEALED_SIDE_PANE_MIN_CHAT_WIDTH, Math.round(total * DesktopWorkbench._REVEALED_SIDE_PANE_CHAT_SHARE));
-		if (narrow * 2 >= total || narrow < this._minimumPartWidthForActivation(this.editorPartView) || narrow < this._minimumPartWidthForActivation(this.sessionsPartView)) {
+		if (narrow * 2 >= total || narrow < minimumEditorWidth || narrow < this._minimumPartWidthForActivation(this.sessionsPartView)) {
 			return undefined;
 		}
 		return { total, wide: total - narrow, narrow };
