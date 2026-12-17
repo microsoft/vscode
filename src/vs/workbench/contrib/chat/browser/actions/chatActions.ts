@@ -56,7 +56,7 @@ import { ChatContextKeys } from '../../common/actions/chatContextKeys.js';
 import { IChatInputNoticeHubService } from '../widget/input/chatInputNoticeHub.js';
 import { ModifiedFileEntryState } from '../../common/editing/chatEditingService.js';
 import { IChatModel, IChatResponseModel } from '../../common/model/chatModel.js';
-import { ChatMode, IChatMode, IChatModes, IChatModeService } from '../../common/chatModes.js';
+import { ChatMode, IChatMode, IChatModes, IChatModeService, isBuiltinChatMode } from '../../common/chatModes.js';
 import { agentReg } from '../../common/requestParser/chatRequestParser.js';
 import { ElicitationState, IChatService, IChatToolInvocation } from '../../common/chatService/chatService.js';
 import { IChatRequestVariableEntry, ISCMHistoryItemChangeRangeVariableEntry, ISCMHistoryItemChangeVariableEntry } from '../../common/attachments/chatVariableEntries.js';
@@ -392,7 +392,16 @@ abstract class OpenChatGlobalAction extends Action2 {
 			return;
 		}
 
-		const switchToMode = opts?.mode ? chatWidget.input.currentChatModesObs.get().findModeByName(opts.mode) : this.mode;
+		let switchToMode = this.mode;
+		if (opts?.mode) {
+			switchToMode = chatWidget.input.currentChatModesObs.get().findModeByName(opts.mode);
+		} else if (switchToMode && !isBuiltinChatMode(switchToMode) && !chatWidget.input.currentChatModesObs.get().custom.includes(switchToMode)) {
+			// A newly revealed widget may still be loading its own custom modes.
+			switchToMode = await waitForChatMode(chatWidget, widgetService, switchToMode.name.get(), 5000);
+			if (!switchToMode) {
+				return;
+			}
+		}
 		if (switchToMode) {
 			await this.handleSwitchToMode(switchToMode, chatWidget, instaService, commandService);
 		}

@@ -4,8 +4,8 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
-import { DeferredPromise } from '../../../../../../base/common/async.js';
-import { Emitter } from '../../../../../../base/common/event.js';
+import { DeferredPromise, timeout } from '../../../../../../base/common/async.js';
+import { Emitter, Event } from '../../../../../../base/common/event.js';
 import { constObservable, observableValue } from '../../../../../../base/common/observable.js';
 import { runWithFakedTimers } from '../../../../../../base/test/common/virtualScheduling/runWithFakedTimers.js';
 import { upcastPartial } from '../../../../../../base/test/common/mock.js';
@@ -119,6 +119,40 @@ suite('Open Chat', () => {
 
 		assert.deepStrictEqual(calls, ['notification', 'notification', 'revealWidget']);
 	});
+
+	test('opening Plan waits for the destination widget to load its own mode', () => runWithFakedTimers({}, async () => {
+		const name = constObservable('Plan');
+		const plan = upcastPartial<IChatMode>({ id: 'local-plan', name, label: name, kind: ChatModeKind.Agent });
+		const custom: IChatMode[] = [];
+		const session = new MockChatModeService({ builtin: [ChatMode.Agent], custom });
+		const selected: string[] = [];
+		const widget = upcastPartial<IChatWidget>({
+			input: upcastPartial<IChatWidget['input']>({
+				currentModeKind: ChatModeKind.Agent,
+				currentChatModesObs: constObservable(await session.getLocalModes()),
+				setChatMode: id => selected.push(id),
+			}),
+			focusInput: () => { },
+		});
+		const instantiationService = disposables.add(new TestInstantiationService());
+		instantiationService.stub(IContextKeyService, new MockContextKeyService());
+		instantiationService.stub(IChatWidgetService, upcastPartial<IChatWidgetService>({
+			onDidRemoveWidget: Event.None,
+			revealWidget: async () => widget,
+		}));
+		const unrelatedServices: ServiceIdentifier<unknown>[] = [IChatService, ILanguageModelToolsService, IHostService, IChatAgentService, ICommandService, IFileService, ILanguageModelsService, ISCMService, ILogService, IConfigurationService];
+		for (const service of unrelatedServices) {
+			instantiationService.stub(service, {});
+		}
+		const opening = instantiationService.invokeFunction(accessor => new class extends ModeOpenChatGlobalAction {
+			constructor() { super(plan); }
+		}().run(accessor));
+		await timeout(10);
+		custom.push(upcastPartial<IChatMode>({ id: 'session-plan', name, label: name, kind: ChatModeKind.Agent }));
+		session.fireDidChange();
+		await opening;
+		assert.deepStrictEqual(selected, ['session-plan']);
+	}));
 
 	test('a partial query waits until the chat it opens is shown, or that chat\'s input would replace it, but sets it after 5 seconds if the chat is never shown', () => runWithFakedTimers({}, async () => {
 		const calls: string[] = [];
