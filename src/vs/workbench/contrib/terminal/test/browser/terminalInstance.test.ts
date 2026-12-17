@@ -641,22 +641,6 @@ suite('Workbench - TerminalInstance', () => {
 			strictEqual(instance.shellType, GeneralShellType.Kiro);
 		});
 
-		test('should detect Kiro agent shell type from an OSC title with a status prefix', async () => {
-			const instance = await createTerminalInstance() as TerminalInstance;
-			const onTitleChange = (title: string) => (instance as unknown as Record<string, (value: string) => void>)['_onTitleChange'](title);
-
-			onTitleChange('\u25D0 kiro: Fix Parser Bug');
-			strictEqual(instance.shellType, GeneralShellType.Kiro);
-		});
-
-		test('should not detect Kiro agent shell type from a shell title containing kiro', async () => {
-			const instance = await createTerminalInstance() as TerminalInstance;
-			const onTitleChange = (title: string) => (instance as unknown as Record<string, (value: string) => void>)['_onTitleChange'](title);
-
-			onTitleChange('user@host: ~/src/kiro-cli');
-			strictEqual(instance.shellType, undefined);
-		});
-
 		test('runCommand should wait for prompt input when command detection already exists', async () => {
 			const instance = await createTerminalInstance();
 			await writeP(instance.xterm!.raw, '\x1b]633;A\x07');

@@ -136,8 +136,7 @@ const agentCliTitlePatterns: ReadonlyMap<GeneralShellType, RegExp> = new Map([
 	[GeneralShellType.CommandCode, /command\s*code/i],
 	[GeneralShellType.Copilot, /\bcopilot\b/i],
 	[GeneralShellType.Gemini, /\bgemini\b/i],
-	// The colon keeps shell titles holding paths such as `~/.kiro` from matching.
-	[GeneralShellType.Kiro, /\bkiro: /i],
+	[GeneralShellType.Kiro, /\bkiro\b/i],
 ]);
 
 export class TerminalInstance extends Disposable implements ITerminalInstance {
