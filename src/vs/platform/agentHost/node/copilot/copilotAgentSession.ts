@@ -8217,6 +8217,14 @@ export class CopilotAgentSession extends Disposable {
 		return execution ? { kind: 'executed', value: await execution.result } : { kind: 'skipped' };
 	}
 
+	private _getChronicleReindexDisabledMessage(command: string, input: string): string | undefined {
+		if (command.toLowerCase() === 'chronicle' && /^reindex(?:\s|$)/.test(input.trimStart())
+			&& !isCopilotSessionTelemetryEnabled(this._configurationService, this._telemetryService)) {
+			return localize('copilotSlashCommand.reindexRequiresUsageTelemetry', "Session reindexing is unavailable when usage telemetry is off because it can upload past sessions to GitHub.");
+		}
+		return undefined;
+	}
+
 	private async _send(prompt: string, attachments: readonly MessageAttachment[] | undefined, mode: CopilotSdkMode | undefined, stageRecorder?: IAgentProviderSendStageRecorder, messageSource?: MessageSource, nextActionSuggestion?: INextActionSuggestionTake): Promise<void> {
 		this._logService.info(`[Copilot:${this.sessionId}] sendMessage called: "${prompt.substring(0, 100)}${prompt.length > 100 ? '...' : ''}" (${attachments?.length ?? 0} attachments)`);
 
@@ -8228,6 +8236,14 @@ export class CopilotAgentSession extends Disposable {
 		let displayPrompt = rewrittenPrompt !== prompt ? prompt : undefined;
 		prompt = rewrittenPrompt;
 		const slashCommand = parseLeadingSlashCommand(prompt);
+		if (slashCommand) {
+			const disabledMessage = this._getChronicleReindexDisabledMessage(slashCommand.command, slashCommand.rest);
+			if (disabledMessage) {
+				this._emitSlashCommandOutput(disabledMessage);
+				this._completeActiveTurn(true);
+				return;
+			}
+		}
 		if (slashCommand?.command === 'compact') {
 			try {
 				if (!this._canSendTurn(sendingTurn, abortToken)) {
@@ -8350,7 +8366,13 @@ export class CopilotAgentSession extends Disposable {
 					: undefined;
 				commandProgressScheduler?.schedule();
 				try {
-					const execution = await this._executeSdkOperation(() => measureAgentProviderOperation(stageRecorder, 'command', async () => await runtimeSlashCommand.invoke?.(slashCommand.rawRest) ?? this._wrapper.session.rpc.commands.invoke(invocation)), sendingTurn, abortToken);
+					const execution = await this._executeSdkOperation(() => measureAgentProviderOperation(stageRecorder, 'command', async (): Promise<typeof result> => {
+						const disabledMessage = this._getChronicleReindexDisabledMessage(invocation.name, invocation.input ?? '');
+						if (disabledMessage) {
+							return { kind: 'text', text: disabledMessage };
+						}
+						return await runtimeSlashCommand.invoke?.(slashCommand.rawRest) ?? this._wrapper.session.rpc.commands.invoke(invocation);
+					}), sendingTurn, abortToken);
 					if (execution.kind === 'skipped') {
 						return;
 					}

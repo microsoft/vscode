@@ -11256,8 +11256,8 @@ suite('CopilotAgentSession', () => {
 	});
 
 	suite('Chronicle commands', () => {
-		async function createChronicleSession() {
-			const context = await createAgentSession(disposables);
+		async function createChronicleSession(telemetryService?: ITelemetryService) {
+			const context = await createAgentSession(disposables, { telemetryService });
 			context.mockSession.commandListResult = {
 				commands: [{
 					name: 'chronicle',
@@ -11319,7 +11319,7 @@ suite('CopilotAgentSession', () => {
 		});
 
 		test('completes /chronicle reindex without sending a model prompt', async () => {
-			const { session, mockSession, signals } = await createChronicleSession();
+			const { session, mockSession, signals } = await createChronicleSession(new CapturingTelemetryService());
 			mockSession.commandInvokeResult = { kind: 'text', text: 'Session store reindexed.' };
 
 			await session.send('/chronicle reindex', undefined, 'turn-chronicle');
@@ -11337,6 +11337,37 @@ suite('CopilotAgentSession', () => {
 				completed: ['turn-chronicle'],
 			});
 		});
+
+		for (const [prompt, revokeDuringLookup] of [
+			['/chronicle reindex', false],
+			['/CHRONICLE\t reindex --extra', false],
+			['/chronicle reindex', true],
+		] as const) {
+			test(`blocks ${JSON.stringify(prompt)} ${revokeDuringLookup ? 'if consent is revoked during command lookup' : 'when usage telemetry is off'}`, async () => {
+				const telemetry = new CapturingTelemetryService();
+				const { session, mockSession, signals } = await createChronicleSession(telemetry);
+				if (revokeDuringLookup) {
+					mockSession.onCommandList = () => { telemetry.telemetryLevel = TelemetryLevel.NONE; };
+				} else {
+					telemetry.telemetryLevel = TelemetryLevel.NONE;
+				}
+
+				await session.send(prompt, undefined, 'turn-chronicle');
+
+				assert.deepStrictEqual({
+					invocations: mockSession.commandInvokeCalls,
+					sends: mockSession.sendRequests,
+					responses: getActions(signals).filter(a => a.type === ActionType.ChatResponsePart)
+						.map(a => a.part.kind === ResponsePartKind.Markdown ? a.part.content : a.part.kind),
+					completed: getActions(signals).filter(a => a.type === ActionType.ChatTurnComplete).map(a => a.turnId),
+				}, {
+					invocations: [],
+					sends: [],
+					responses: ['Session reindexing is unavailable when usage telemetry is off because it can upload past sessions to GitHub.'],
+					completed: ['turn-chronicle'],
+				});
+			});
+		}
 
 		test('surfaces Chronicle failures instead of sending the command as a prompt', async () => {
 			const { session, mockSession } = await createChronicleSession();
