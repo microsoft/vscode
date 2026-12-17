@@ -19,6 +19,29 @@ export function getPartsSplashLayoutMetrics(layoutInfo: NonNullable<IPartsSplash
 	};
 }
 
+export function getPartsSplashFallbackColumns(layoutInfo: Pick<NonNullable<IPartsSplash['layoutInfo']>, 'sideBarSide' | 'auxiliaryBarSide' | 'activityBarWidth' | 'sideBarWidth' | 'auxiliaryBarWidth'>) {
+	const primarySide = layoutInfo.sideBarSide === 'left' ? 'left' : 'right';
+	const auxiliarySide = layoutInfo.auxiliaryBarSide ?? (primarySide === 'left' ? 'right' : 'left');
+	const widths = {
+		activityBar: layoutInfo.activityBarWidth,
+		sideBar: layoutInfo.sideBarWidth,
+		auxiliaryBar: layoutInfo.auxiliaryBarWidth,
+	};
+	const left: (keyof typeof widths)[] = [];
+	const right: (keyof typeof widths)[] = [];
+	(primarySide === 'left' ? left : right).push('activityBar', 'sideBar');
+	(auxiliarySide === 'left' ? left : right).push('auxiliaryBar');
+
+	const occupiedWidth = (parts: (keyof typeof widths)[]) => parts.reduce((width, part) => width + widths[part], 0);
+	const isVisible = (part: keyof typeof widths) => widths[part] > 0;
+	return {
+		auxiliarySide,
+		auxiliaryOffset: primarySide === auxiliarySide ? widths.activityBar + widths.sideBar : 0,
+		editorOffsets: { left: occupiedWidth(left), right: occupiedWidth(right) },
+		order: [...left.filter(isVisible), 'editor', ...right.filter(isVisible).reverse()] as const,
+	};
+}
+
 export function getPartsSplashColors(splash: IPartsSplash, hasFocus: boolean, hasWorkspace: boolean) {
 	const { colorInfo } = splash;
 	const titleBarBackground = (hasFocus ? colorInfo.titleBarBackground : colorInfo.titleBarInactiveBackground ?? colorInfo.titleBarBackground) ?? colorInfo.background;

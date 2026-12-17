@@ -8,10 +8,41 @@ import { mock } from '../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../base/test/common/utils.js';
 import { IPartsSplash } from '../../../platform/theme/common/themeService.js';
 import { ThemeTypeSelector } from '../../../platform/theme/common/theme.js';
-import { getPartsSplashColors, getPartsSplashLayoutMetrics, getPartsSplashPartRadius } from '../../electron-browser/workbench/partsSplash.js';
+import { getPartsSplashColors, getPartsSplashFallbackColumns, getPartsSplashLayoutMetrics, getPartsSplashPartRadius } from '../../electron-browser/workbench/partsSplash.js';
 
 suite('Parts splash layout', () => {
 	ensureNoDisposablesAreLeakedInTestSuite();
+
+	test('stacks fallback columns on either saved side with the secondary bar next to the editor', () => {
+		const widths = { activityBarWidth: 48, sideBarWidth: 200, auxiliaryBarWidth: 300 };
+		assert.deepStrictEqual(getPartsSplashFallbackColumns({ ...widths, sideBarSide: 'left', auxiliaryBarSide: 'left' }), {
+			auxiliarySide: 'left',
+			auxiliaryOffset: 248,
+			editorOffsets: { left: 548, right: 0 },
+			order: ['activityBar', 'sideBar', 'auxiliaryBar', 'editor'],
+		});
+		assert.deepStrictEqual(getPartsSplashFallbackColumns({ ...widths, sideBarSide: 'right', auxiliaryBarSide: 'right' }), {
+			auxiliarySide: 'right',
+			auxiliaryOffset: 248,
+			editorOffsets: { left: 0, right: 548 },
+			order: ['editor', 'auxiliaryBar', 'sideBar', 'activityBar'],
+		});
+	});
+
+	test('keeps bars opposite for older splash data and skips hidden columns when assigning outer edges', () => {
+		assert.deepStrictEqual(getPartsSplashFallbackColumns({ sideBarSide: 'right', activityBarWidth: 48, sideBarWidth: 200, auxiliaryBarWidth: 300 }), {
+			auxiliarySide: 'left',
+			auxiliaryOffset: 0,
+			editorOffsets: { left: 300, right: 248 },
+			order: ['auxiliaryBar', 'editor', 'sideBar', 'activityBar'],
+		});
+		assert.deepStrictEqual(getPartsSplashFallbackColumns({ sideBarSide: 'left', auxiliaryBarSide: 'left', activityBarWidth: 0, sideBarWidth: 0, auxiliaryBarWidth: 300 }), {
+			auxiliarySide: 'left',
+			auxiliaryOffset: 0,
+			editorOffsets: { left: 300, right: 0 },
+			order: ['auxiliaryBar', 'editor'],
+		});
+	});
 
 	test('restores independent semantic component radii and retains compact geometry', () => {
 		const layout = new class extends mock<NonNullable<IPartsSplash['layoutInfo']>>() {

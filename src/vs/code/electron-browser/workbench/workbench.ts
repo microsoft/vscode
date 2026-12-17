@@ -5,7 +5,7 @@
 
 /* eslint-disable no-restricted-globals */
 
-import { getPartsSplashColors, getPartsSplashLayoutMetrics, getPartsSplashPartRadius } from './partsSplash.js';
+import { getPartsSplashColors, getPartsSplashFallbackColumns, getPartsSplashLayoutMetrics, getPartsSplashPartRadius } from './partsSplash.js';
 
 (async function () {
 
@@ -174,21 +174,18 @@ import { getPartsSplashColors, getPartsSplashLayoutMetrics, getPartsSplashPartRa
 				bottom: Math.max(...compactPartBounds.map(bounds => bounds.top + bounds.height)),
 			} : undefined;
 
-			// Without saved `partBounds` (they are cleared whenever the resolved bar widths differ
-			// from the ones stored for the workspace) the cluster edges cannot be measured, so
-			// derive ownership from the fallback order instead: the outermost visible card on each
-			// side owns that edge, and every card spans the content region vertically.
-			const fallbackClusterOrder: readonly ('activityBar' | 'sideBar' | 'editor' | 'auxiliaryBar')[] = layoutInfo.sideBarSide === 'left'
-				? ['activityBar', 'sideBar', 'editor', 'auxiliaryBar']
-				: ['auxiliaryBar', 'editor', 'sideBar', 'activityBar'];
-			const fallbackClusterVisible = {
-				activityBar: layoutInfo.activityBarWidth > 0,
-				sideBar: layoutInfo.sideBarWidth > 0,
-				editor: true,
-				auxiliaryBar: layoutInfo.auxiliaryBarWidth > 0,
-			};
-			const fallbackLeftOwner = fallbackClusterOrder.find(part => fallbackClusterVisible[part]);
-			const fallbackRightOwner = [...fallbackClusterOrder].reverse().find(part => fallbackClusterVisible[part]);
+			if (layoutInfo.auxiliaryBarWidth === Number.MAX_SAFE_INTEGER) {
+				// The maximized secondary bar fills the window except for the activity bar.
+				layoutInfo.auxiliaryBarWidth = Math.max(0, window.innerWidth - layoutInfo.activityBarWidth);
+			} else {
+				layoutInfo.auxiliaryBarWidth = Math.max(0, Math.min(layoutInfo.auxiliaryBarWidth, window.innerWidth - (layoutInfo.activityBarWidth + layoutInfo.editorPartMinWidth + layoutInfo.sideBarWidth)));
+			}
+			layoutInfo.sideBarWidth = Math.max(0, Math.min(layoutInfo.sideBarWidth, window.innerWidth - (layoutInfo.activityBarWidth + layoutInfo.editorPartMinWidth + layoutInfo.auxiliaryBarWidth)));
+
+			// Without saved part bounds, the outermost visible card on each side owns that edge.
+			const { auxiliarySide, auxiliaryOffset, editorOffsets, order: fallbackClusterOrder } = getPartsSplashFallbackColumns(layoutInfo);
+			const fallbackLeftOwner = fallbackClusterOrder[0];
+			const fallbackRightOwner = fallbackClusterOrder.at(-1);
 			const fallbackOuterEdgesFor = (part: 'activityBar' | 'sideBar' | 'editor' | 'auxiliaryBar') => ({
 				left: fallbackLeftOwner === part,
 				right: fallbackRightOwner === part,
@@ -239,16 +236,6 @@ import { getPartsSplashColors, getPartsSplashLayoutMetrics, getPartsSplashPartRa
 				? colorInfo.modernActivityBarBackground
 				: colorInfo.modernActivityBarInactiveBackground ?? colorInfo.modernActivityBarBackground)
 				?? colorInfo.activityBarBackground;
-
-			if (layoutInfo.auxiliaryBarWidth === Number.MAX_SAFE_INTEGER) {
-				// if auxiliary bar is maximized, it goes as wide as the
-				// window width but leaving room for activity bar
-				layoutInfo.auxiliaryBarWidth = window.innerWidth - layoutInfo.activityBarWidth;
-			} else {
-				// otherwise adjust for other parts sizes if not maximized
-				layoutInfo.auxiliaryBarWidth = Math.min(layoutInfo.auxiliaryBarWidth, window.innerWidth - (layoutInfo.activityBarWidth + layoutInfo.editorPartMinWidth + layoutInfo.sideBarWidth));
-			}
-			layoutInfo.sideBarWidth = Math.min(layoutInfo.sideBarWidth, window.innerWidth - (layoutInfo.activityBarWidth + layoutInfo.editorPartMinWidth + layoutInfo.auxiliaryBarWidth));
 
 			// part: title
 			if (layoutInfo.titleBarHeight > 0) {
@@ -386,19 +373,13 @@ import { getPartsSplashColors, getPartsSplashLayoutMetrics, getPartsSplashPartRa
 				const auxSideDiv = document.createElement('div');
 				if (modernUI && layoutInfo.partBounds?.auxiliaryBar) {
 					setPartBounds(auxSideDiv, layoutInfo.partBounds.auxiliaryBar);
-				} else if (layoutInfo.sideBarSide === 'left') {
-					setBounds(auxSideDiv, {
-						top: contentTop + (contentTop === 0 ? fallbackInsetFor('auxiliaryBar', 'top') : 0),
-						bottom: contentBottom + fallbackInsetFor('auxiliaryBar', 'bottom'),
-						right: fallbackInsetFor('auxiliaryBar', 'right'),
-						width: modernUI ? Math.max(0, layoutInfo.auxiliaryBarWidth - fallbackInsetFor('auxiliaryBar', 'right') - floatingMargin - floatingBorderWidth * 2) : layoutInfo.auxiliaryBarWidth
-					});
 				} else {
+					const inset = fallbackInsetFor('auxiliaryBar', auxiliarySide);
 					setBounds(auxSideDiv, {
 						top: contentTop + (contentTop === 0 ? fallbackInsetFor('auxiliaryBar', 'top') : 0),
 						bottom: contentBottom + fallbackInsetFor('auxiliaryBar', 'bottom'),
-						left: fallbackInsetFor('auxiliaryBar', 'left'),
-						width: modernUI ? Math.max(0, layoutInfo.auxiliaryBarWidth - fallbackInsetFor('auxiliaryBar', 'left') - floatingMargin - floatingBorderWidth * 2) : layoutInfo.auxiliaryBarWidth
+						[auxiliarySide]: auxiliaryOffset + inset,
+						width: modernUI ? Math.max(0, layoutInfo.auxiliaryBarWidth - inset - floatingMargin - floatingBorderWidth * 2) : layoutInfo.auxiliaryBarWidth
 					});
 				}
 				if (modernUI) {
@@ -414,7 +395,7 @@ import { getPartsSplashColors, getPartsSplashLayoutMetrics, getPartsSplashPartRa
 					auxSideBorderDiv.style.width = '1px';
 					auxSideBorderDiv.style.height = '100%';
 					auxSideBorderDiv.style.top = '0';
-					if (layoutInfo.sideBarSide === 'left') {
+					if (auxiliarySide === 'right') {
 						auxSideBorderDiv.style.left = '0';
 						auxSideBorderDiv.style.borderLeft = `1px solid ${colorInfo.sideBarBorder}`;
 					} else {
@@ -431,13 +412,11 @@ import { getPartsSplashColors, getPartsSplashLayoutMetrics, getPartsSplashPartRa
 				if (layoutInfo.partBounds?.editor) {
 					setPartBounds(editorDiv, layoutInfo.partBounds.editor);
 				} else {
-					const editorLeft = (layoutInfo.sideBarSide === 'left' ? layoutInfo.activityBarWidth + layoutInfo.sideBarWidth : layoutInfo.auxiliaryBarWidth) + fallbackInsetFor('editor', 'left');
-					const editorRight = (layoutInfo.sideBarSide === 'left' ? layoutInfo.auxiliaryBarWidth : layoutInfo.activityBarWidth + layoutInfo.sideBarWidth) + fallbackInsetFor('editor', 'right');
 					setBounds(editorDiv, {
 						top: contentTop + (contentTop === 0 ? fallbackInsetFor('editor', 'top') : 0),
 						bottom: contentBottom + fallbackInsetFor('editor', 'bottom'),
-						left: editorLeft,
-						right: editorRight
+						left: editorOffsets.left + fallbackInsetFor('editor', 'left'),
+						right: editorOffsets.right + fallbackInsetFor('editor', 'right')
 					});
 				}
 				applyFloatingCardStyles(editorDiv, colorInfo.editorBackground, layoutInfo.partBounds?.editor, editorFallbackOuterEdges, colorInfo.editorBorder ?? colorInfo.surfaceBorder ?? colorInfo.editorGroupBorder ?? 'transparent');

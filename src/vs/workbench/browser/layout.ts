@@ -56,6 +56,8 @@ import { IAuxiliaryWindowService } from '../services/auxiliaryWindow/browser/aux
 import { CodeWindow, mainWindow } from '../../base/browser/window.js';
 import { localize } from '../../nls.js';
 
+const SHARED_SIDE_BAR_SASH = 'workbench-shared-side-bar-sash';
+
 //#region Layout Implementation
 
 interface ILayoutRuntimeState {
@@ -327,6 +329,7 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
 	private sideBarPartView!: ISerializableView;
 	private panelPartView!: ISerializableView;
 	private auxiliaryBarPartView!: ISerializableView;
+	private sharedSideBarSash: Element | undefined;
 	private editorPartView!: ISerializableView;
 	private statusBarPartView!: ISerializableView;
 
@@ -551,7 +554,6 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
 			// Secondary side bar side. The grid is created from this setting; once it exists, lay the parts out again.
 			if (e.affectsConfiguration(LayoutSettings.SECONDARY_SIDE_BAR_LOCATION) && this.workbenchGrid) {
 				this.setSideBarPosition(this.getSideBarPosition());
-				this.updateSashEndpoints();
 			}
 
 			// Auxiliary Sidebar
@@ -653,8 +655,38 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
 
 	private updateSashEndpoints(): void {
 		if (this.workbenchGrid) {
-			updateSashEndpoints(this.workbenchGrid.element, this.isFloatingPanelsEnabled() && !this.isModernUICompact());
+			const floatingPanels = this.isFloatingPanelsEnabled();
+			updateSashEndpoints(this.workbenchGrid.element, floatingPanels && !this.isModernUICompact());
+			const sash = floatingPanels ? undefined : this.findSharedSideBarSash();
+			if (sash !== this.sharedSideBarSash) {
+				this.sharedSideBarSash?.classList.remove(SHARED_SIDE_BAR_SASH);
+				sash?.classList.add(SHARED_SIDE_BAR_SASH);
+				this.sharedSideBarSash = sash;
+			}
 		}
+	}
+
+	private findSharedSideBarSash(): Element | undefined {
+		const primaryView = this.sideBarPartView.element.parentElement;
+		const secondaryView = this.auxiliaryBarPartView.element.parentElement;
+		const views = primaryView?.parentElement;
+		if (!views?.classList.contains('split-view-container') || !primaryView?.classList.contains('visible')
+			|| !secondaryView?.classList.contains('visible') || secondaryView.parentElement !== views
+			|| this.getSideBarPosition() !== this.getAuxiliaryBarPosition()) {
+			return undefined;
+		}
+
+		const splitView = views.parentElement?.parentElement;
+		const sashContainer = splitView && Array.from(splitView.children).find(child => child.classList.contains('sash-container'));
+		const children = Array.from(views.children);
+		const primaryIndex = children.indexOf(primaryView);
+		const secondaryIndex = children.indexOf(secondaryView);
+		// SplitView sashes are indexed by the preceding view, including hidden views.
+		if (Math.abs(primaryIndex - secondaryIndex) === 1) {
+			const sash = sashContainer?.children[Math.min(primaryIndex, secondaryIndex)];
+			return sash?.classList.contains('vertical') ? sash : undefined;
+		}
+		return undefined;
 	}
 
 	private onFullscreenChanged(windowId: number): void {
@@ -762,6 +794,7 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
 		this.mainContainer.classList.toggle(LayoutClasses.FLOATING_PANELS, this.isFloatingPanelsEnabled());
 		this.mainContainer.classList.toggle(LayoutClasses.MODERN_UI_COMPACT, this.isModernUICompact());
 		this.updateWindowBorder();
+		this.updateSashEndpoints();
 	}
 
 	private setSideBarPosition(position: Position): void {

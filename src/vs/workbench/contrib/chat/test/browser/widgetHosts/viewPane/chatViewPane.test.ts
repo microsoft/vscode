@@ -10,6 +10,7 @@ import { DeferredPromise, RunOnceScheduler, timeout } from '../../../../../../..
 import { Emitter, Event } from '../../../../../../../base/common/event.js';
 import { autorun, constObservable, IObservable, observableValue, transaction } from '../../../../../../../base/common/observable.js';
 import { TestInstantiationService } from '../../../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
+import { IConfigurationChangeEvent } from '../../../../../../../platform/configuration/common/configuration.js';
 import { IProgressService } from '../../../../../../../platform/progress/common/progress.js';
 import { IViewsService } from '../../../../../../services/views/common/viewsService.js';
 import { stubChatViewHostServiceDependencies } from '../../../common/chatViewSessionsListServiceTestUtils.js';
@@ -42,8 +43,8 @@ import { AgentSessionsControl } from '../../../../browser/agentSessions/agentSes
 import { AgentSessionsFilter } from '../../../../browser/agentSessions/agentSessionsFilter.js';
 import { MenuWorkbenchToolBar } from '../../../../../../../platform/actions/browser/toolbar.js';
 import { ChatConfiguration } from '../../../../common/constants.js';
-import { AgentSessionsViewerOrientation } from '../../../../browser/agentSessions/agentSessions.js';
-import { IPartVisibilityChangeEvent, IWorkbenchLayoutService, Parts, Position } from '../../../../../../services/layout/browser/layoutService.js';
+import { AgentSessionsViewerOrientation, AgentSessionsViewerPosition } from '../../../../browser/agentSessions/agentSessions.js';
+import { IPartVisibilityChangeEvent, IWorkbenchLayoutService, LayoutSettings, Parts, Position, resolveAuxiliaryBarPosition } from '../../../../../../services/layout/browser/layoutService.js';
 import { IViewDescriptorService, ViewContainerLocation } from '../../../../../../common/views.js';
 
 function createChatViewHost(instantiationService: TestInstantiationService): ChatViewHostService {
@@ -536,6 +537,9 @@ suite('ChatViewPane layout and title actions', () => {
 		let location = ViewContainerLocation.AuxiliaryBar;
 		const rendered: string[] = [];
 		const layouts: ViewContainerLocation[] = [];
+		const configurationService = new TestConfigurationService();
+		const viewPaneContainer = document.createElement('div');
+		const positions: AgentSessionsViewerPosition[] = [];
 		const host: ChatViewPane & { updateActions(): void } = Object.assign(Object.create(ChatViewPane.prototype), {
 			id: 'chat',
 			_headerVisible: false,
@@ -545,11 +549,13 @@ suite('ChatViewPane layout and title actions', () => {
 			_register: <T extends IDisposable>(disposable: T) => store.add(disposable),
 			chatAgentService: { onDidChangeAgents: Event.None },
 			chatSessionsService: { onDidCommitSession: Event.None },
-			configurationService: new TestConfigurationService(),
+			configurationService,
+			viewPaneContainer,
 			layoutService: {
 				onDidChangePanelPosition: Event.None,
 				onDidChangePartVisibility: partVisibilityChanged.event,
 				getSideBarPosition: () => Position.LEFT,
+				getAuxiliaryBarPosition: () => resolveAuxiliaryBarPosition(Position.LEFT, configurationService.getValue<string>(LayoutSettings.SECONDARY_SIDE_BAR_LOCATION)),
 				getPanelPosition: () => Position.BOTTOM,
 			},
 			paneCompositeService: {
@@ -564,7 +570,9 @@ suite('ChatViewPane layout and title actions', () => {
 				getViewContainerByViewId: () => container,
 				getViewLocationById: () => location,
 			},
-			updateContextKeys: () => { },
+			chatViewLocationContext: { set: () => { } },
+			sessionsViewerOrientationContext: { set: () => { } },
+			sessionsViewerPositionContext: { set: (position: AgentSessionsViewerPosition) => positions.push(position) },
 			relayout: () => layouts.push(location),
 			registerSessionsListTitle: () => { },
 			sessionsControl: { createActionViewItem: (_action: IAction, _options: unknown, titleFitsWidths: boolean) => ({ titleFitsWidths }) },
@@ -576,8 +584,22 @@ suite('ChatViewPane layout and title actions', () => {
 			containerLocationChanged.fire({ viewContainer: container });
 		};
 		(Reflect.get(ChatViewPane.prototype, 'registerListeners') as (this: ChatViewPane) => void).call(host);
-		return { host, rendered, setHeaderVisible, move, partVisibilityChanged, layouts };
+		return { host, rendered, setHeaderVisible, move, partVisibilityChanged, layouts, configurationService, viewPaneContainer, positions };
 	}
+
+	test('changing the secondary side bar setting updates the Chat sessions position and relayouts', async () => {
+		const { configurationService, viewPaneContainer, positions, layouts } = createHost();
+		for (const [setting, side] of [['left', AgentSessionsViewerPosition.Left], ['right', AgentSessionsViewerPosition.Right], ['opposite', AgentSessionsViewerPosition.Right]] as const) {
+			await configurationService.setUserConfiguration(LayoutSettings.SECONDARY_SIDE_BAR_LOCATION, setting);
+			configurationService.onDidChangeConfigurationEmitter.fire(upcastPartial<IConfigurationChangeEvent>({
+				affectsConfiguration: key => key === LayoutSettings.SECONDARY_SIDE_BAR_LOCATION,
+			}));
+			assert.strictEqual(positions.at(-1), side);
+			assert.strictEqual(viewPaneContainer.classList.contains('chat-view-position-left'), side === AgentSessionsViewerPosition.Left);
+			assert.strictEqual(viewPaneContainer.classList.contains('chat-view-position-right'), side === AgentSessionsViewerPosition.Right);
+		}
+		assert.deepStrictEqual(layouts, Array(3).fill(ViewContainerLocation.AuxiliaryBar));
+	});
 
 	test('only visibility changes of the part currently hosting Chat request a relayout', () => {
 		const { move, partVisibilityChanged, layouts } = createHost();

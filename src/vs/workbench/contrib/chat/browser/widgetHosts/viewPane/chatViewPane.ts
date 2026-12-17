@@ -296,7 +296,7 @@ export class ChatViewPane extends ViewPane implements IViewWelcomeDelegate {
 				sideSessionsOnRightPosition = panelPosition !== Position.LEFT;
 				break;
 			default:
-				sideSessionsOnRightPosition = sideBarPosition === Position.LEFT;
+				sideSessionsOnRightPosition = this.layoutService.getAuxiliaryBarPosition() === Position.RIGHT;
 				break;
 		}
 
@@ -363,7 +363,8 @@ export class ChatViewPane extends ViewPane implements IViewWelcomeDelegate {
 
 		// Layout changes
 		this._register(Event.any(
-			Event.filter(this.configurationService.onDidChangeConfiguration, e => e.affectsConfiguration('workbench.sideBar.location')),
+			Event.filter(this.configurationService.onDidChangeConfiguration, e =>
+				e.affectsConfiguration('workbench.sideBar.location') || e.affectsConfiguration(LayoutSettings.SECONDARY_SIDE_BAR_LOCATION)),
 			this.layoutService.onDidChangePanelPosition,
 			// Other parts can resize Chat, but the grid already calls layoutBody when that happens.
 			Event.filter(this.layoutService.onDidChangePartVisibility, e => {

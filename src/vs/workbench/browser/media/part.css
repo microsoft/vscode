@@ -26,6 +26,12 @@
 	width: calc(100% - var(--workbench-sash-start, 0px) - var(--workbench-sash-end, 0px));
 }
 
+.monaco-workbench .monaco-sash.vertical.workbench-shared-side-bar-sash:not(.hover, .active)::before {
+	width: var(--vscode-strokeThickness);
+	left: calc(50% - var(--vscode-strokeThickness) / 2);
+	background-color: var(--vscode-sideBar-border, var(--vscode-contrastBorder, var(--vscode-menu-separatorBackground)));
+}
+
 .monaco-workbench .part > .drop-block-overlay.visible {
 	visibility: visible;
 }

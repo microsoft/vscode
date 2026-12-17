@@ -41,6 +41,7 @@ suite('Workbench layout sash endpoints', () => {
 	function createLayout() {
 		const parts = new Map<Parts, Part>();
 		const view = (id: Parts) => {
+			const visibility = store.add(new Emitter<boolean>());
 			const part = new class extends mock<Part>() {
 				override readonly element = $(`.part.${id.split('.').pop()}`);
 				override readonly minimumWidth = 0;
@@ -48,8 +49,11 @@ suite('Workbench layout sash endpoints', () => {
 				override readonly minimumHeight = 0;
 				override readonly maximumHeight = Number.POSITIVE_INFINITY;
 				override get onDidChange() { return Event.None; }
+				override readonly onDidVisibilityChange = visibility.event;
+				override setVisible(visible: boolean) { visibility.fire(visible); }
 				override layout() { }
 				override getContainer() { return this.element; }
+				override getId() { return id; }
 				override updateStyles() { }
 				override toJSON() { return { type: id }; }
 			}();
@@ -67,13 +71,15 @@ suite('Workbench layout sash endpoints', () => {
 		const chatPartView = view(Parts.CHAT_PART);
 		const layout = store.add(new class extends Layout {
 			compact = false;
-			override isFloatingPanelsEnabled() { return true; }
+			floating = true;
+			override isFloatingPanelsEnabled() { return this.floating; }
 			override isModernUICompact() { return this.compact; }
 			override isPanelMaximized() { return false; }
 			override setAuxiliaryBarMaximized() { return false; }
 			override isVisible() { return true; }
 			override hasFocus() { return false; }
 			protected override getPart(id: Parts) { return parts.get(id)!; }
+			listenToVisibilityChanges() { this.listenToGridPartVisibility(); }
 		}(mainWindow.document.body));
 		const root = append(mainWindow.document.body, layout.mainContainer);
 		store.add(toDisposable(() => root.remove()));
@@ -98,6 +104,8 @@ suite('Workbench layout sash endpoints', () => {
 			workbenchGrid: grid, titleBarPartView, bannerPartView, activityBarPartView, sideBarPartView,
 			editorPartView, panelPartView, auxiliaryBarPartView, statusBarPartView, chatPartView, chatPartHidden: false,
 			configurationService: new TestConfigurationService(settings),
+			paneCompositeService: { getActivePaneComposite: () => undefined, getLastActivePaneCompositeId: () => undefined },
+			viewDescriptorService: { getViewContainersByLocation: () => [] },
 			stateModel: {
 				getRuntimeValue: (key: { name: string; defaultValue: number | string }) => values.get(key.name) ?? key.defaultValue,
 				setRuntimeValue: (key: { name: string }, value: number | string) => values.set(key.name, value),
@@ -115,12 +123,52 @@ suite('Workbench layout sash endpoints', () => {
 		});
 		updateSashEndpoints(grid.element, true);
 		assert.ok(endpoints().some(sash => sash.start || sash.end));
-		const moveSideBars = (position: Position.LEFT | Position.RIGHT) => {
-			settings[LayoutSettings.SECONDARY_SIDE_BAR_LOCATION] = positionToString(position);
+		const moveSideBars = (position: Position.LEFT | Position.RIGHT, auxiliaryLocation = positionToString(position)) => {
+			settings[LayoutSettings.SECONDARY_SIDE_BAR_LOCATION] = auxiliaryLocation;
 			(Reflect.get(layout, 'setSideBarPosition') as (position: Position) => void).call(layout, position);
 		};
 		return { layout, root, grid, endpoints, moveSideBars };
 	}
+
+	test('classic layout marks only the shared sash and preserves its hover and drag highlight', () => {
+		const { layout, root, grid, moveSideBars } = createLayout();
+		layout.floating = false;
+		root.classList.remove('floating-panels');
+		root.style.setProperty('--vscode-strokeThickness', '1px');
+		root.style.setProperty('--vscode-menu-separatorBackground', 'rgb(20, 40, 60)');
+		root.style.setProperty('--vscode-sash-hoverBorder', 'rgb(70, 90, 110)');
+		const sharedSashes = () => [...grid.element.querySelectorAll('.workbench-shared-side-bar-sash')];
+		layout.setPanelAlignment('justify');
+		layout.listenToVisibilityChanges();
+
+		for (const position of [Position.LEFT, Position.RIGHT] as const) {
+			moveSideBars(position);
+			const sashes = sharedSashes();
+			assert.strictEqual(sashes.length, 1);
+			const [sash] = sashes;
+			const style = () => mainWindow.getComputedStyle(sash, '::before');
+			assert.strictEqual(style().backgroundColor, 'rgb(20, 40, 60)');
+			assert.strictEqual(style().width, '1px');
+			for (const state of ['hover', 'active']) {
+				sash.classList.add(state);
+				assert.strictEqual(style().backgroundColor, 'rgb(70, 90, 110)');
+				assert.strictEqual(style().width, '4px');
+				sash.classList.remove(state);
+			}
+			for (const part of [Parts.SIDEBAR_PART, Parts.AUXILIARYBAR_PART]) {
+				layout.setPartHidden(true, part);
+				assert.strictEqual(sharedSashes().length, 0);
+				layout.setPartHidden(false, part);
+				assert.strictEqual(sharedSashes().length, 1);
+			}
+			layout.setPanelAlignment('center');
+			assert.strictEqual(sharedSashes().length, 1);
+			layout.setPanelAlignment('justify');
+			assert.strictEqual(sharedSashes().length, 1);
+			moveSideBars(position, 'opposite');
+			assert.strictEqual(sharedSashes().length, 0);
+		}
+	});
 
 	for (const compact of [false, true]) {
 		test(`refreshes sash endpoints immediately after panel alignment changes, compact=${compact}`, () => {
@@ -145,6 +193,7 @@ suite('Workbench layout sash endpoints', () => {
 				moveSideBars(position);
 				const towardEditor = position === Position.LEFT ? Direction.Right : Direction.Left;
 				assert.strictEqual(layout.getVisibleNeighborPart(Parts.SIDEBAR_PART, towardEditor), Parts.AUXILIARYBAR_PART);
+				assert.strictEqual(grid.element.querySelector('.workbench-shared-side-bar-sash'), null);
 				const actual = endpoints();
 				updateSashEndpoints(grid.element, !compact);
 				assert.deepStrictEqual(actual, endpoints(), positionToString(position));
