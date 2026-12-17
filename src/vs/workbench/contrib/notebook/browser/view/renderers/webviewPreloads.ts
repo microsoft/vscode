@@ -2491,8 +2491,9 @@ async function webviewPreloads(ctx: PreloadContext) {
 			for (const el of root.querySelectorAll('.vscode-code-block')) {
 				const lang = el.getAttribute('data-vscode-code-block-lang');
 				if (el.textContent && lang) {
-					// Unique across calls: cells rendered in the same millisecond must not share ids
-					const id = `${MarkdownCodeBlock.nextCodeBlockId++}`;
+					// The counter keeps ids unique across cells rendered in the same millisecond, and the
+					// timestamp keeps them unique across webview reloads, where the counter restarts
+					const id = `${Date.now()}-${MarkdownCodeBlock.nextCodeBlockId++}`;
 					codeBlocks.push({ value: el.textContent, lang: lang, id });
 					MarkdownCodeBlock.pendingCodeBlocksToHighlight.set(id, el as HTMLElement);
 				}
