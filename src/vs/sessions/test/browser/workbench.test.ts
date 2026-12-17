@@ -1729,20 +1729,27 @@ suite('Sessions - Workbench', () => {
 		});
 	});
 
-	test('the editor stop uses a remembered share only while it leaves the chat less than half', () => {
+	test('the editor stop uses a remembered share only while it leaves the chat less than half and the stops apart', () => {
 		const host = keepSharedWidth(createAutoHideSessionsListHost({ editor: true, auxiliaryBar: false }));
 		toggleSidePane.call(host);
 		toggleSidePane.call(host);
 		// The chat and the side pane share 1900px without the Sessions list.
-		const editorStopWith = (share: number) => {
+		const stopWith = (share: number, width: SidePaneWidth) => {
 			host._savedPartSizes = { ...host._savedPartSizes, sidePaneChatShare: share };
-			setSidePaneWidth.call(host, 'wide');
+			setSidePaneWidth.call(host, width);
 			return host.workbenchGrid.getViewSize(host.editorPartView).width;
 		};
+		const editorStopWith = (share: number) => stopWith(share, 'wide');
+		const quarter = editorStopWith(0.25);
+		const rememberedAtPanelStop = editorStopWith(1600 / 1900);
+		// Beside an editor that needs 900px, the share would leave the editor stop within 100px of the panel stop.
+		Object.assign(host.editorPartView, { minimumWidth: 900 });
+		const besideAWiderEditor = [stopWith(0.49, 'narrow'), stopWith(0.49, 'wide')];
 
-		assert.deepStrictEqual({ quarter: editorStopWith(0.25), rememberedAtPanelStop: editorStopWith(1600 / 1900) }, {
+		assert.deepStrictEqual({ quarter, rememberedAtPanelStop, besideAWiderEditor }, {
 			quarter: 1425,
 			rememberedAtPanelStop: 1330,
+			besideAWiderEditor: [900, 1330],
 		});
 	});
 

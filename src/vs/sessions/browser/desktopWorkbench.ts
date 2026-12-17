@@ -350,7 +350,8 @@ export class DesktopWorkbench extends Workbench {
 	/**
 	 * The two stops of the side pane, named by what they suit. At the panel stop, the side pane is as wide as its Details
 	 * when it shows only Details, or as narrow as its editor content allows. At the editor stop, the chat keeps the share
-	 * of their width that the user last set while it is less than half, else 30% of it and at least 420px.
+	 * of their width that the user last set while it is less than half and leaves the stops apart, else 30% of it and at
+	 * least 420px.
 	 */
 	private _sidePaneStops(): ISidePaneStops | undefined {
 		if (!this.workbenchGrid || !this.isSidePaneVisible() || !this.partVisibility.sessions || this.partVisibility.customViewGrid || this.isEditorMaximized()) {
@@ -380,15 +381,17 @@ export class DesktopWorkbench extends Workbench {
 			? Math.max(EDITOR_PART_MINIMUM_WIDTH, this.editorPartView.minimumWidth) + (details ? this._reservedDetailWidth() : 0)
 			: this._dockedAuxiliaryBarWidth;
 		const userChatShare = this._getUserSidePaneChatShare();
-		// A share that leaves the chat more than half, such as one remembered at the panel stop, does not move the editor stop.
-		const chat = userChatShare !== undefined && userChatShare < 0.5
-			? Math.round(total * userChatShare)
-			: Math.max(DesktopWorkbench._REVEALED_SIDE_PANE_MIN_CHAT_WIDTH, Math.round(total * DesktopWorkbench._REVEALED_SIDE_PANE_CHAT_SHARE));
-		const editorStop = total - chat;
-		if (editorStop - panel < DesktopWorkbench._MINIMUM_SIDE_PANE_STOP_DISTANCE || chat < this._minimumPartWidthForActivation(this.sessionsPartView)) {
-			return undefined;
+		const defaultChat = Math.max(DesktopWorkbench._REVEALED_SIDE_PANE_MIN_CHAT_WIDTH, Math.round(total * DesktopWorkbench._REVEALED_SIDE_PANE_CHAT_SHARE));
+		// A share that leaves the chat more than half, such as one remembered at the panel stop, does not move the editor
+		// stop, nor does one that would leave it too close to the panel stop.
+		const chats = userChatShare !== undefined && userChatShare < 0.5 ? [Math.round(total * userChatShare), defaultChat] : [defaultChat];
+		for (const chat of chats) {
+			const editorStop = total - chat;
+			if (editorStop - panel >= DesktopWorkbench._MINIMUM_SIDE_PANE_STOP_DISTANCE && chat >= this._minimumPartWidthForActivation(this.sessionsPartView)) {
+				return { total, panel, editor: editorStop };
+			}
 		}
-		return { total, panel, editor: editorStop };
+		return undefined;
 	}
 
 	/** Whether the side pane shows editor content beside the chat without the Sessions list, as sized when it opens. */
