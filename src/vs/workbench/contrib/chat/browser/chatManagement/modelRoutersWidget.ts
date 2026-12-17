@@ -9,6 +9,8 @@ import { IContextMenuDelegate, IContextMenuProvider } from '../../../../../base/
 import { ActionBar } from '../../../../../base/browser/ui/actionbar/actionbar.js';
 import { status } from '../../../../../base/browser/ui/aria/aria.js';
 import { Button, ButtonWithDropdown } from '../../../../../base/browser/ui/button/button.js';
+import { IHoverDelegate } from '../../../../../base/browser/ui/hover/hoverDelegate.js';
+import { createInstantHoverDelegate } from '../../../../../base/browser/ui/hover/hoverDelegateFactory.js';
 import { InputBox } from '../../../../../base/browser/ui/inputbox/inputBox.js';
 import { IListVirtualDelegate } from '../../../../../base/browser/ui/list/list.js';
 import { DomScrollableElement } from '../../../../../base/browser/ui/scrollbar/scrollableElement.js';
@@ -407,7 +409,6 @@ export class ModelRoutersWidget extends Disposable {
 	private readonly syncListScrollbar: () => void;
 	/** The ways to start a new router, which lead the page whether or not it lists any. */
 	private readonly startButtons: Button[] = [];
-	private readonly startHint: HTMLElement;
 	/** The routers, under their heading. Hidden while there are none to list. */
 	private readonly routersSection: HTMLElement;
 	private readonly searchRow: HTMLElement;
@@ -453,15 +454,16 @@ export class ModelRoutersWidget extends Disposable {
 		const createTitle = DOM.append(this.listPage, $('h3.model-routers-section-title', undefined, localize('modelRouters.createTitle', "Create a Router")));
 		createTitle.id = `model-routers-create-${ModelRoutersWidget.ids++}`;
 		const starts = DOM.append(this.listPage, $('.model-routers-starts', { role: 'group', 'aria-labelledby': createTitle.id }));
+		// One delegate for the buttons, so that moving from one to the next shows its hover at once.
+		const startHoverDelegate = this._register(createInstantHoverDelegate());
 		// The first two start a chat with the model router skill, which writes the router with the user.
-		this.appendStart(starts, {
+		this.appendStart(starts, startHoverDelegate, {
 			title: localize('modelRouters.startFromChats', "From Your Recent Chats"),
 			description: localize('modelRouters.startFromChatsDescription', "The agent reads your recent requests and suggests routes for the work you do."),
-			badge: localize('modelRouters.startRecommended', "Recommended"),
 			withSkill: true,
 			run: () => this.runModelRouterSkill(localize('modelRouters.createFromChatsRequest', "Create a router. Look at my recent chats to see what kinds of work I do, and suggest routes for them.")),
 		});
-		this.appendStart(starts, {
+		this.appendStart(starts, startHoverDelegate, {
 			title: localize('modelRouters.startDescribe', "Describe It"),
 			description: localize('modelRouters.startDescribeDescription', "Say which model to use for which kind of work, in your own words."),
 			withSkill: true,
@@ -469,16 +471,12 @@ export class ModelRoutersWidget extends Disposable {
 		});
 		// The routers of a remote agent are files on its machine, which only a chat with the skill can write.
 		if (this.viewModel.canWriteFiles) {
-			this.appendStart(starts, {
+			this.appendStart(starts, startHoverDelegate, {
 				title: localize('modelRouters.startBlank', "Start Blank"),
 				description: localize('modelRouters.startBlankDescription', "Write the name and routes yourself."),
 				run: async () => this.showForm(undefined),
 			});
 		}
-		this.startHint = DOM.append(this.listPage, $('p.model-routers-start-hint', undefined, this.viewModel.canWriteFiles
-			? localize({ key: 'modelRouters.startHint', comment: ['{0} is the name of a skill, which follows a slash as a chat command does'] }, "The first two open a new chat with /{0} filled in. Nothing is sent until you press Enter.", ModelRouterSkillName)
-			: localize({ key: 'modelRouters.startHintRemote', comment: ['{0} is the name of a skill, which follows a slash as a chat command does'] }, "Both open a new chat with /{0} filled in. Nothing is sent until you press Enter.", ModelRouterSkillName)));
-
 		this.routersSection = DOM.append(this.listPage, $('.model-routers-section'));
 		DOM.append(this.routersSection, $('h3.model-routers-section-title', undefined, localize('modelRouters.routersTitle', "Your Routers")));
 		this.searchRow = DOM.append(this.routersSection, $('.model-routers-search-container'));
@@ -584,19 +582,24 @@ export class ModelRoutersWidget extends Disposable {
 	}
 
 	/** A way to start a new router: a button with what it does under its name. */
-	private appendStart(parent: HTMLElement, start: { readonly title: string; readonly description: string; readonly badge?: string; readonly withSkill?: boolean; run(): Promise<void> }): void {
+	private appendStart(parent: HTMLElement, hoverDelegate: IHoverDelegate, start: { readonly title: string; readonly description: string; readonly withSkill?: boolean; run(): Promise<void> }): void {
+		// What starts a chat says so when it is hovered, and to a screen reader, so that a click is known not to send anything.
+		const opensChat = start.withSkill
+			? localize({ key: 'modelRouters.startOpensChat', comment: ['{0} is the name of a skill, which follows a slash as a chat command does'] }, "Opens a new chat with /{0} filled in. Nothing is sent until you press Enter.", ModelRouterSkillName)
+			: undefined;
 		const button = this._register(new Button(parent, {
 			...defaultButtonStyles,
 			secondary: true,
 			supportIcons: true,
-			ariaLabel: localize({ key: 'modelRouters.startAriaLabel', comment: ['{0} is what a button is named, and {1} says what it does'] }, "{0}. {1}", start.title, start.description),
+			hoverDelegate,
+			...(opensChat ? { title: opensChat } : {}),
+			ariaLabel: opensChat
+				? localize({ key: 'modelRouters.startChatAriaLabel', comment: ['{0} is what a button is named, {1} says what it does, and {2} what a click on it does. {1} and {2} are sentences.'] }, "{0}. {1} {2}", start.title, start.description, opensChat)
+				: localize({ key: 'modelRouters.startAriaLabel', comment: ['{0} is what a button is named, and {1} says what it does'] }, "{0}. {1}", start.title, start.description),
 		}));
 		// The sparkle marks what starts a chat, as it does where customizations are generated.
 		button.label = start.withSkill ? `$(${Codicon.sparkle.id}) ${start.title}` : start.title;
 		button.element.classList.add('model-routers-start');
-		if (start.badge) {
-			DOM.append(button.element, $('span.model-routers-start-badge', undefined, start.badge));
-		}
 		DOM.append(button.element, $('span.model-routers-start-description', undefined, start.description));
 		this._register(button.onDidClick(() => start.run().catch(onUnexpectedError)));
 		this.startButtons.push(button);
@@ -635,7 +638,6 @@ export class ModelRoutersWidget extends Disposable {
 		// What is hidden can't keep the keyboard focus, as when the last router the tree lists is deleted.
 		const hidesFocus = isEmpty && DOM.isAncestorOfActiveElement(this.treeContainer) || !showSearch && this.searchInput.hasFocus();
 		this.routersSection.style.display = hasRouters ? '' : 'none';
-		this.startHint.style.display = hasRouters ? 'none' : '';
 		this.searchRow.style.display = showSearch ? '' : 'none';
 		this.emptyState.style.display = isEmpty ? '' : 'none';
 		this.treeContainer.style.display = isEmpty ? 'none' : '';
