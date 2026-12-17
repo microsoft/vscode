@@ -290,8 +290,9 @@ export function pondRhythmScene(hours: readonly number[], describe: (hour: numbe
 	const peak = hours.indexOf(Math.max(...hours));
 	const geometry = (frame: IPondFrame) => {
 		const { layout, u } = frame;
-		const radius = Math.max(12 * u, Math.min(34 * u, frame.horizon - Math.max(frame.top, layout.ceiling) - 4 * u, (layout.waterBottom - frame.horizon) * 0.82, layout.anchorSpan - 9 * u));
-		return { cx: layout.anchorX, radius };
+		const radius = Math.max(12 * u, Math.min(34 * u, frame.horizon - Math.max(frame.top, layout.ceiling) - 4 * u, (layout.waterBottom - frame.horizon) * 0.82, layout.anchorSpan - 12.5 * u));
+		// The hour labels sit outside the circle, so keep room for them at the edge of the card.
+		return { cx: Math.max(radius + 12.5 * u, Math.min(layout.anchorX, frame.width - radius - 12.5 * u)), radius };
 	};
 	const at = (frame: IPondFrame, hour: number) => {
 		const { cx, radius } = geometry(frame);
