@@ -25,7 +25,7 @@ import { IConfigurationService } from '../../../../platform/configuration/common
 import { IContextKey, IContextKeyService } from '../../../../platform/contextkey/common/contextkey.js';
 import { IExtensionHostDebugService } from '../../../../platform/debug/common/extensionHostDebug.js';
 import { IDialogService } from '../../../../platform/dialogs/common/dialogs.js';
-import { FileChangeType, FileChangesEvent, IFileService } from '../../../../platform/files/common/files.js';
+import { FileChangeType, FileChangesEvent, FileOperation, IFileService } from '../../../../platform/files/common/files.js';
 import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
 import { INotificationService } from '../../../../platform/notification/common/notification.js';
 import { IQuickInputService } from '../../../../platform/quickinput/common/quickInput.js';
@@ -143,6 +143,20 @@ export class DebugService implements IDebugService {
 		this.taskRunner = this.instantiationService.createInstance(DebugTaskRunner);
 
 		this.disposables.add(this.fileService.onDidFilesChange(e => this.onFileChanges(e)));
+		this.disposables.add(this.fileService.onDidRunOperation(async e => {
+			if (e.isOperation(FileOperation.MOVE) && !this.uriIdentityService.extUri.isEqual(e.resource, e.target.resource)) {
+				const sourceUris = distinct(
+					this.model.getBreakpoints()
+						.filter(bp => this.uriIdentityService.extUri.isEqualOrParent(bp.originalUri, e.resource))
+						.map(bp => bp.originalUri),
+					uri => uri.toString()
+				);
+				this.model.moveBreakpoints(e.resource, e.target.resource);
+				this.debugStorage.storeBreakpoints(this.model);
+				await Promise.all(sourceUris.map(uri => this.sendBreakpoints(uri)));
+				await this.sendAllBreakpoints();
+			}
+		}));
 		this.disposables.add(this.lifecycleService.onWillShutdown(this.dispose, this));
 
 		this.disposables.add(this.extensionHostDebugService.onAttachSession(event => {
@@ -1127,14 +1141,15 @@ export class DebugService implements IDebugService {
 
 	async addBreakpoints(uri: uri, rawBreakpoints: IBreakpointData[], ariaAnnounce = true): Promise<IBreakpoint[]> {
 		const breakpoints = this.model.addBreakpoints(uri, rawBreakpoints);
+		const breakpointUri = breakpoints[0]?.originalUri ?? uri;
 		if (ariaAnnounce) {
-			breakpoints.forEach(bp => aria.status(nls.localize('breakpointAdded', "Added breakpoint, line {0}, file {1}", bp.lineNumber, uri.fsPath)));
+			breakpoints.forEach(bp => aria.status(nls.localize('breakpointAdded', "Added breakpoint, line {0}, file {1}", bp.lineNumber, bp.originalUri.fsPath)));
 		}
 
 		// In some cases we need to store breakpoints before we send them because sending them can take a long time
 		// And after sending them because the debug adapter can attach adapter data to a breakpoint
 		this.debugStorage.storeBreakpoints(this.model);
-		await this.sendBreakpoints(uri);
+		await this.sendBreakpoints(breakpointUri);
 		this.debugStorage.storeBreakpoints(this.model);
 		return breakpoints;
 	}

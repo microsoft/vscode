@@ -8,6 +8,7 @@ import { $, Dimension, addStandardDisposableListener, append } from '../../../..
 import { IListAccessibilityProvider } from '../../../../base/browser/ui/list/listWidget.js';
 import { ITableContextMenuEvent, ITableRenderer, ITableVirtualDelegate } from '../../../../base/browser/ui/table/table.js';
 import { binarySearch2 } from '../../../../base/common/arrays.js';
+import { CancellationToken } from '../../../../base/common/cancellation.js';
 import { Color } from '../../../../base/common/color.js';
 import { Emitter } from '../../../../base/common/event.js';
 import { Disposable, IDisposable, MutableDisposable, dispose } from '../../../../base/common/lifecycle.js';
@@ -366,16 +367,25 @@ export class DisassemblyView extends EditorPane {
 		this._disassembledInstructions?.layout(dimension.height);
 	}
 
-	async goToInstructionAndOffset(instructionReference: string, offset: number, focus?: boolean) {
+	async goToInstructionAndOffset(instructionReference: string, offset: number, focus?: boolean, token: CancellationToken = CancellationToken.None): Promise<boolean> {
+		if (token.isCancellationRequested) {
+			return false;
+		}
+
 		let addr = this._referenceToMemoryAddress.get(instructionReference);
 		if (addr === undefined) {
 			await this.loadDisassembledInstructions(instructionReference, 0, -DisassemblyView.NUM_INSTRUCTIONS_TO_LOAD, DisassemblyView.NUM_INSTRUCTIONS_TO_LOAD * 2);
+			if (token.isCancellationRequested) {
+				return false;
+			}
 			addr = this._referenceToMemoryAddress.get(instructionReference);
 		}
 
-		if (addr) {
-			this.goToAddress(addr + BigInt(offset), focus);
+		if (addr !== undefined && !token.isCancellationRequested) {
+			return this.goToAddress(addr + BigInt(offset), focus);
 		}
+
+		return false;
 	}
 
 	/** Gets the address associated with the instruction reference. */
@@ -391,12 +401,16 @@ export class DisassemblyView extends EditorPane {
 			return false;
 		}
 
-		if (!address) {
+		if (address < 0n) {
 			return false;
 		}
 
 		const index = this.getIndexFromAddress(address);
 		if (index >= 0) {
+			if (this._disassembledInstructions.row(index).instruction.presentationHint === 'invalid') {
+				return false;
+			}
+
 			this._disassembledInstructions.reveal(index);
 
 			if (focus) {

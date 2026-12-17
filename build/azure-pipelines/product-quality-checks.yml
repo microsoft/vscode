@@ -73,9 +73,6 @@ jobs:
 
       - template: ./common/install-pnpm.yml@self
 
-      - task: NuGetAuthenticate@1
-        displayName: Setup NuGet Authentication
-
       - script: |
           set -e
 
@@ -102,6 +99,9 @@ jobs:
         displayName: Download vscode sysroots
 
       - template: ./linux/steps/restore-chromium-build-files.yml@self
+
+      - task: NuGetAuthenticate@1
+        displayName: Setup NuGet Authentication
 
       - script: |
           set -e

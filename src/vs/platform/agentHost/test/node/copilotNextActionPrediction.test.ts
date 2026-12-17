@@ -17,7 +17,7 @@ import type { IAgent, IAgentNextActionPrediction, IAgentNextActionPredictionChan
 import { NextActionPredictionActionType, nextActionPredictionChannel, type IAgentHostNextActionPredictionSnapshot, type IAgentHostNextActionReportedSession } from '../../common/agentHostNextActionPrediction.js';
 import { ActionType } from '../../common/state/sessionActions.js';
 import { ChatInputAnswerState, ChatInputAnswerValueKind, MessageKind, PendingMessageKind, ResponsePartKind, TurnState, withSessionGitState, type Turn } from '../../common/state/sessionState.js';
-import { readNextActionSuggestion, withNextActionSuggestion } from '../../common/meta/agentNextActionPredictionMeta.js';
+import { NextActionSuggestionIdenticalMetaKey, NextActionSuggestionIdMetaKey, readNextActionSuggestion, withNextActionSuggestion } from '../../common/meta/agentNextActionPredictionMeta.js';
 import { AgentHostClientType } from '../../common/agentHostClientInfo.js';
 import type { IAgentHostChatContributionContext, IOutgoingTurn } from '../../common/agentHostChatContributionsService.js';
 import type { IAgentHostSessionStateStore } from '../../common/agentHostSessionStateStore.js';
@@ -750,17 +750,16 @@ suite('CopilotNextActionPrediction', () => {
 		]);
 	});
 
-	test('a send that is exactly a suggestion\'s words, untaken, applies it without accepting it', () => {
+	test('a send an older window marks as exactly a suggestion\'s words, untaken, applies nothing', () => {
 		const session = new FakeSession();
 		const { bridge, changed } = createBridge(session);
 		bridge.start();
 		changed.fire({ epoch: 1, revision: 1, suggestions: [suggestion('r')] });
-		// As the message's metadata carries the take from the window.
-		const take = readNextActionSuggestion(withNextActionSuggestion(undefined, { id: 'r', identical: true }));
+		const take = readNextActionSuggestion({ [NextActionSuggestionIdMetaKey]: 'r', [NextActionSuggestionIdenticalMetaKey]: true });
 		bridge.beforeSend(take);
 		bridge.sent(take, 'm1');
 		bridge.messageRecorded('m1');
-		assert.deepStrictEqual({ take, reports: session.reports }, { take: { id: 'r', identical: true }, reports: [{ suggestionId: 'r', action: 'applied', messageId: 'm1', suggestedText: 'text r' }] });
+		assert.deepStrictEqual({ take, reports: session.reports }, { take: undefined, reports: [] });
 	});
 
 	test('a kept reply the user dismisses is no longer offered, whether its session is released or resumed', () => {

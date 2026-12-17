@@ -2810,7 +2810,7 @@ export class ChatWidget extends Disposable implements IChatWidget {
 			|| this.viewModel?.editing || this._scheduledRequestEdit || this.getInput() || this.input.attachmentModel.attachments.length) {
 			return;
 		}
-		if (drafts.takeForEditing(id, this.input.inputUri)) {
+		if (drafts.takeForEditing(id)) {
 			this.input.setValue(draft.text, false);
 			this.refreshParsedInput();
 			this.focusInput();
@@ -3345,11 +3345,7 @@ export class ChatWidget extends Disposable implements IChatWidget {
 			input.layout(this.bodyDimension.width);
 		}
 
-		store.add(toDisposable(() => this.suggestedRequests?.releaseInput(input.inputUri)));
-		store.add(input.onDidLoadInputState(() => {
-			this.clearEditedSuggestedRequest(input);
-			this.refreshParsedInput();
-		}));
+		store.add(input.onDidLoadInputState(() => this.refreshParsedInput()));
 		store.add(input.onDidChangeDraft(() => this._onDidChangeDraft.fire()));
 		store.add(input.onDidFocus(() => this._onDidFocus.fire()));
 		store.add(input.onDidAcceptFollowup(e => {
@@ -3395,9 +3391,6 @@ export class ChatWidget extends Disposable implements IChatWidget {
 			});
 		}));
 		store.add(input.inputEditor.onDidChangeModelContent(() => {
-			if (this.suggestedRequests && input.inputEditor.getModel()?.getValueLength() === 0) {
-				this.clearEditedSuggestedRequest(input);
-			}
 			this.parsedChatRequest = undefined;
 			this.updateChatInputContext();
 		}));
@@ -3975,6 +3968,8 @@ export class ChatWidget extends Disposable implements IChatWidget {
 	 */
 	private _trackOptimisticInput(optimisticInput: IChatOptimisticInput): IDisposable {
 		optimisticInput.acknowledge();
+		// The input goes to another chat, such as a fork's, where nothing links it to what this chat's input took.
+		this.suggestedRequests?.endTakes(optimisticInput.sessionResource);
 		// A queued submission can start once this widget shows another chat.
 		if (this._store.isDisposed || !isEqual(this.viewModel?.sessionResource, optimisticInput.sessionResource)) {
 			return Disposable.None;
@@ -4008,17 +4003,9 @@ export class ChatWidget extends Disposable implements IChatWidget {
 		this.inputEditor?.updateOptions({ placeholder: hinted && getSandboxPlaceholder(hinted, this.input.sandboxToggleChecked.get()) });
 	}
 
-	private clearEditedSuggestedRequest(input: ChatInputPart): void {
-		const draft = input.boundSessionResource && this.suggestedRequests?.editingSuggestedRequest(input.boundSessionResource, input.inputUri);
-		if (draft) {
-			this.suggestedRequests?.resolveSuggestedRequest(draft.id, 'expired', { reason: 'cleared' });
-		}
-	}
-
 	setInput(value = '', options?: { undoable: boolean }): void {
 		const input = this.input;
 		const model = options?.undoable ? input.inputEditor.getModel() : undefined;
-		this.clearEditedSuggestedRequest(input);
 		if (model?.getValueLength()) {
 			const editor = input.inputEditor;
 			const text = value.replace(/\r\n|\r|\n/g, model.getEOL());
@@ -4532,8 +4519,10 @@ export class ChatWidget extends Disposable implements IChatWidget {
 
 		const isUserQuery = !query;
 		const inputValue = isUserQuery ? this.getInput() : query.query;
-		const draft = options.suggestedRequestId ? this.suggestedRequests?.getSuggestedRequest(options.suggestedRequestId)
-			: isUserQuery && !this.viewModel.editing && !options.preserveInput ? this.suggestedRequests?.editingSuggestedRequest(this.viewModel.sessionResource, this.input.inputUri) : undefined;
+		// A command VS Code runs itself sends nothing to the agent, so it isn't the input's next submit and leaves its takes.
+		const runsHere = isUserQuery && this.parsedInput.parts.some(part => part instanceof ChatRequestSlashCommandPart);
+		let draft = options.suggestedRequestId ? this.suggestedRequests?.getSuggestedRequest(options.suggestedRequestId)
+			: isUserQuery && !runsHere && !this.viewModel.editing && !options.preserveInput ? this.suggestedRequests?.editingSuggestedRequest(this.viewModel.sessionResource) : undefined;
 		if (options.suggestedRequestId && (!draft || !isEqual(draft.session, this.viewModel.sessionResource) || draft.text !== inputValue)) {
 			return;
 		}
@@ -4787,6 +4776,10 @@ export class ChatWidget extends Disposable implements IChatWidget {
 		const modeInfo = resolveEditedRequestSelection(editedModeInfo, this.input.currentModeInfo);
 		const selectedModelRequestOptions = resolveEditedRequestSelection(editedModelRequestOptions, this.getSelectedModelRequestOptions());
 
+		// The input's own send goes out without a steer it no longer holds, as when Next Action Prediction turned off meanwhile.
+		if (draft && !options.suggestedRequestId && this.suggestedRequests?.editingSuggestedRequest(draft.session) !== draft) {
+			draft = undefined;
+		}
 		// A suggested request goes out once, also when the user sends it again while it is on its way, and only while it is
 		// still on offer or in the input: a discard, a withdrawal or another send of it in the meantime stops this one.
 		if (draft && (this._sendingSuggestedRequests?.has(draft.id) || (this.suggestedRequests?.getSuggestedRequest(draft.id) !== draft && this.suggestedRequests?.editingSuggestedRequest(draft.session) !== draft))) {
@@ -4821,7 +4814,7 @@ export class ChatWidget extends Disposable implements IChatWidget {
 				modeInfo,
 				agentIdSilent: this._lockedAgent?.id,
 				queue: options?.queue,
-				fromInput: isUserQuery && !options.preserveInput,
+				fromInput: isUserQuery && !options.preserveInput && !runsHere,
 				instructionContext: autoAttachEnabled ? {
 					modeKind,
 					...resolveEditedRequestSelection(editedInstructionRouting, this._getInstructionRouting()),

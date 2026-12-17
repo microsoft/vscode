@@ -49,9 +49,6 @@ steps:
 
   - template: ../common/install-pnpm.yml@self
 
-  - task: NuGetAuthenticate@1
-    displayName: Setup NuGet Authentication
-
   - pwsh: |
       $includes = @'
         {

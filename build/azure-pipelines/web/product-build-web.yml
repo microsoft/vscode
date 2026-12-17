@@ -99,9 +99,6 @@ jobs:
 
       - template: ../common/install-pnpm.yml@self
 
-      - task: NuGetAuthenticate@1
-        displayName: Setup NuGet Authentication
-
       - script: |
           set -e
           ./build/azure-pipelines/linux/apt-retry.sh sudo apt-get update
@@ -110,6 +107,9 @@ jobs:
 
       - script: pnpm run preinstall
         displayName: Install Electron headers
+
+      - task: NuGetAuthenticate@1
+        displayName: Setup NuGet Authentication
 
       - script: |
           set -e

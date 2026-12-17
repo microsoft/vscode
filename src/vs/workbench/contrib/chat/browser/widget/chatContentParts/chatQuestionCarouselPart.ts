@@ -1433,6 +1433,13 @@ export class ChatQuestionCarouselPart extends Disposable implements IChatContent
 		return words !== undefined && words === this.suggestedOwnWords(question) ? undefined : words;
 	}
 
+	/** Choosing the option the suggestion stars takes the suggestion, in place of anything taken before. */
+	private takeSuggestedOption(question: IChatQuestion, label: string | undefined): void {
+		if (label !== undefined && this.isSuggestedOption(question, label)) {
+			this._answerClaim.value?.reportInteraction('accepted');
+		}
+	}
+
 	private isSuggestedOption(question: IChatQuestion, label: string): boolean {
 		return suggestedOptionLabels(this.suggestionFor(question)?.selectedOptions, question.options ?? []).includes(label);
 	}
@@ -1614,10 +1621,6 @@ export class ChatQuestionCarouselPart extends Disposable implements IChatContent
 		const updateSelection = (newIndex: number, byUser = true) => {
 			if (byUser) {
 				this._touched.add(question.id);
-				if (newIndex >= 0) {
-					// A pick replaces the custom answer: the words saved for the question are none.
-					this._answerClaim.value?.noteWords('', this.carousel.questions.indexOf(question));
-				}
 			}
 			paintSelection(newIndex);
 			// Update tracked state
@@ -1679,6 +1682,7 @@ export class ChatQuestionCarouselPart extends Disposable implements IChatContent
 				e.preventDefault();
 				e.stopPropagation();
 				updateSelection(index);
+				this.takeSuggestedOption(question, option.label);
 				if (question.submitOnOptionSelection !== false) {
 					this.handleNextOrSubmit();
 				}
@@ -1771,6 +1775,7 @@ export class ChatQuestionCarouselPart extends Disposable implements IChatContent
 			} else if ((event.keyCode === KeyCode.Enter || event.keyCode === KeyCode.Space) && !event.metaKey && !event.ctrlKey) {
 				e.preventDefault();
 				e.stopPropagation();
+				this.takeSuggestedOption(question, orderedOptions[data.selectedIndex]?.option.label);
 				if (question.submitOnOptionSelection !== false) {
 					this.handleNextOrSubmit();
 				}
@@ -1781,6 +1786,7 @@ export class ChatQuestionCarouselPart extends Disposable implements IChatContent
 				if (numberIndex < listItems.length) {
 					e.preventDefault();
 					selectFromKeyboard(numberIndex);
+					this.takeSuggestedOption(question, orderedOptions[numberIndex].option.label);
 				} else if (freeformEditor && numberIndex === listItems.length) {
 					e.preventDefault();
 					updateSelection(-1);
@@ -1904,6 +1910,9 @@ export class ChatQuestionCarouselPart extends Disposable implements IChatContent
 				this._touched.add(question.id);
 				listItem.classList.toggle('checked', checkbox.checked);
 				listItem.setAttribute('aria-selected', String(checkbox.checked));
+				if (checkbox.checked) {
+					this.takeSuggestedOption(question, option.label);
+				}
 				this.saveCurrentAnswer();
 			}));
 

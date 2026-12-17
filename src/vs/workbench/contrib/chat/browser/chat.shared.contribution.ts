@@ -291,7 +291,7 @@ import { ChatWidget } from './widget/chatWidget.js';
 import { ChatWidgetService } from './widget/chatWidgetService.js';
 import { IChatSuggestedRequestService, IChatInputSuggestionService, IChatSessionAttentionService } from '../common/sessionObserver/chatSessionObserver.js';
 import { ChatSuggestedRequestService } from './sessionObserver/chatSuggestedRequestService.js';
-import { ChatInputSuggestionService } from './sessionObserver/chatInputSuggestionService.js';
+import { ChatInputSuggestionService, ChatInputSuggestionTakeContrib } from './sessionObserver/chatInputSuggestionService.js';
 import { ChatSessionAttentionService } from './sessionObserver/chatSessionAttentionService.js';
 import { IChatViewHostService } from './chatViewHost.js';
 import { ChatViewHostService } from './widgetHosts/viewPane/chatViewHostService.js';
@@ -3688,5 +3688,6 @@ registerSingleton(ISessionSummaryHoverService, SessionSummaryHoverService, Insta
 registerSingleton(IChatMicrosoftSignInProbeService, ChatMicrosoftSignInProbeService, InstantiationType.Delayed);
 
 ChatWidget.CONTRIBS.push(ChatDynamicVariableModel);
+ChatWidget.CONTRIBS.push(ChatInputSuggestionTakeContrib);
 ChatWidget.CONTRIBS.push(EditorResponseSelectionSideChatContribution);
 registerAction2(AskSelectionInSideChatAction);
