@@ -271,11 +271,11 @@ function hasBraceExpansion(unquoted: string): boolean {
  * or escape, and any element whose value PowerShell computes at runtime makes
  * the arguments unclassifiable.
  */
-export function getPowerShellEffectiveCommand(command: SyntaxNode, noSpaceRedirectRegex: RegExp): IEffectiveShellCommand {
-	return withoutLineTerminatorArgs(computePowerShellEffectiveCommand(command, noSpaceRedirectRegex));
+export function getPowerShellEffectiveCommand(command: SyntaxNode, noSpaceRedirectRegex: RegExp, maskedEqualsOffsets?: ReadonlyMap<number, boolean>): IEffectiveShellCommand {
+	return withoutLineTerminatorArgs(computePowerShellEffectiveCommand(command, noSpaceRedirectRegex, maskedEqualsOffsets));
 }
 
-function computePowerShellEffectiveCommand(command: SyntaxNode, noSpaceRedirectRegex: RegExp): IEffectiveShellCommand {
+function computePowerShellEffectiveCommand(command: SyntaxNode, noSpaceRedirectRegex: RegExp, maskedEqualsOffsets?: ReadonlyMap<number, boolean>): IEffectiveShellCommand {
 	if (command.hasError || command.children.some(child => child?.type === 'command_invokation_operator')) {
 		return unclassifiable;
 	}
@@ -291,11 +291,27 @@ function computePowerShellEffectiveCommand(command: SyntaxNode, noSpaceRedirectR
 		return { name, args: [] };
 	}
 	const args: string[] = [];
+	let appendNextArgument = false;
 	for (const element of elements.children) {
 		if (!element) {
 			continue;
 		}
 		if (element.type === 'command_argument_sep') {
+			let equalsOffset: number | undefined;
+			for (const offset of maskedEqualsOffsets?.keys() ?? []) {
+				if (offset >= element.startIndex && offset < element.endIndex) {
+					equalsOffset = offset;
+					break;
+				}
+			}
+			if (equalsOffset !== undefined) {
+				if (args.length === 0) {
+					return unclassifiable;
+				}
+				args[args.length - 1] += '=';
+				appendNextArgument = maskedEqualsOffsets?.get(equalsOffset) ?? false;
+				continue;
+			}
 			// A `:` separator binds a value to a parameter (`-Flag:value`).
 			if (element.text.trim().length > 0) {
 				return { name, args: undefined };
@@ -309,7 +325,12 @@ function computePowerShellEffectiveCommand(command: SyntaxNode, noSpaceRedirectR
 		if (arg === undefined) {
 			return { name, args: undefined };
 		}
-		args.push(arg);
+		if (appendNextArgument) {
+			args[args.length - 1] += arg;
+			appendNextArgument = false;
+		} else {
+			args.push(arg);
+		}
 	}
 	return { name, args };
 }

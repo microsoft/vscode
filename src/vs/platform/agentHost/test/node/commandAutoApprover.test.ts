@@ -499,6 +499,18 @@ suite('CommandAutoApprover', () => {
 			]);
 		});
 
+		test('history expansion uncertainty only affects implicit decisions', () => {
+			const explicitCommandAllow = { classify: (command: string) => command.startsWith('echo ') ? 'allow' as const : undefined };
+			const explicitLineAllow = { classifyCommandLine: () => 'allow' as const };
+			assert.deepStrictEqual([
+				approver.shouldAutoApprove('echo "Done!"'),
+				approver.shouldAutoApprove('echo "Done!"', { defaultRules: {}, allowUnmatchedCommands: true }),
+				approver.shouldAutoApprove('echo "Done!"', explicitCommandAllow),
+				approver.shouldAutoApprove('echo "Done!"', explicitLineAllow),
+				approver.shouldAutoApprove('sed -i "s/foo/bar/" file.txt', explicitLineAllow),
+			], ['noMatch', 'noMatch', 'approved', 'approved', 'denied']);
+		});
+
 		test('keeps benign shared default approvals', () => {
 			assert.deepStrictEqual([
 				'rg "TODO" src',
@@ -986,6 +998,16 @@ suite('CommandAutoApprover', () => {
 				'denied',
 				'denied',
 			]);
+		});
+
+		test('preserves PowerShell equals boundaries and command identities', () => {
+			assert.deepStrictEqual([
+				approver.shouldAutoApprove('rg --glob=--pre needle .', pwsh),
+				approver.shouldAutoApprove('rg --glob="--pre" needle .', pwsh),
+				approver.shouldAutoApprove('rg --pre=program needle .', pwsh),
+				approver.shouldAutoApprove('Sort-Object -Property $property', pwsh),
+				approver.shouldAutoApprove('sort.exe -o output.txt input.txt'),
+			], ['approved', 'approved', 'denied', 'approved', 'denied']);
 		});
 
 		// The grammar parses `--flag=value` as an assignment expression that

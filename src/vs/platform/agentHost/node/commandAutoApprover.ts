@@ -112,8 +112,13 @@ function classifyFileRedirect(redirectText: string, isPowerShell?: boolean): Fil
 const pwshFlagEqualsRegex = /(^|\s)(-{1,2}[\w-]+)=/g;
 
 // TODO: Remove once upstream tree-sitter PowerShell grammar is updated.
-function maskPwshFlagEquals(commandLine: string): string {
-	return commandLine.replace(pwshFlagEqualsRegex, (_, pre, flag) => `${pre}${flag} `);
+function maskPwshFlagEquals(commandLine: string): { commandLine: string; equalsOffsets: ReadonlySet<number> } {
+	const equalsOffsets = new Set<number>();
+	const maskedCommandLine = commandLine.replace(pwshFlagEqualsRegex, (_match: string, pre: string, flag: string, offset: number) => {
+		equalsOffsets.add(offset + pre.length + flag.length);
+		return `${pre}${flag} `;
+	});
+	return { commandLine: maskedCommandLine, equalsOffsets };
 }
 
 /**
@@ -254,8 +259,7 @@ function ruleAppliesToCommand(rule: IAutoApproveRule, commandName: string, isPow
 	const caseInsensitive = ignoreCase || isPowerShell || rule.regex.flags.includes('i');
 	const name = caseInsensitive ? commandName.toLowerCase() : commandName;
 	const prefix = caseInsensitive ? rule.commandName.toLowerCase() : rule.commandName;
-	// Mirrors the `\b` after the name, so `rg` also covers `rg.exe`.
-	return name.startsWith(prefix) && !/\w/.test(name.charAt(prefix.length));
+	return name === prefix || name === `${prefix}.exe`;
 }
 
 interface IAutoApproveRules {
@@ -387,7 +391,9 @@ export class CommandAutoApprover extends Disposable {
 				result = 'approved';
 			} else {
 				result = defaultCommandLineDenied ? 'denied' : this._matchSingleCommand(subCommand, rules, isPowerShell);
-				if (result !== 'denied') {
+				if (result !== 'denied' && parsed.hasBashHistoryExpansion) {
+					result = 'noMatch';
+				} else if (result !== 'denied') {
 					result = this._checkEffectiveCommand(subCommand, parsed.effectiveCommands[index], result, rules, isPowerShell);
 				}
 				// The runtime's read-only claim does not see the implicit deny rules, so it is not
@@ -395,7 +401,7 @@ export class CommandAutoApprover extends Disposable {
 				if (result === 'noMatch' && options?.allowUnmatchedCommands && !defaultCommandLineAllowed && this._argumentsMayRunDeniedCommand(parsed.effectiveCommands[index], rules, isPowerShell)) {
 					result = 'denied';
 				}
-				if (result !== 'denied' && (defaultCommandLineAllowed || options?.allowUnmatchedCommands)) {
+				if (result !== 'denied' && !parsed.hasBashHistoryExpansion && (defaultCommandLineAllowed || options?.allowUnmatchedCommands)) {
 					result = 'approved';
 				}
 			}
@@ -525,7 +531,7 @@ export class CommandAutoApprover extends Disposable {
 
 	// ---- Tree-sitter --------------------------------------------------------
 
-	private _extractSubCommands(commandLine: string, isPowerShell: boolean): { subCommands: string[]; effectiveCommands: IEffectiveShellCommand[]; unsafeWriteDests: (string | undefined)[] } | undefined {
+	private _extractSubCommands(commandLine: string, isPowerShell: boolean): { subCommands: string[]; effectiveCommands: IEffectiveShellCommand[]; unsafeWriteDests: (string | undefined)[]; hasBashHistoryExpansion: boolean } | undefined {
 		const language = isPowerShell ? this._powershellLanguage : this._bashLanguage;
 		if (!this._parser || !language || !this._queryClass) {
 			return undefined;
@@ -536,7 +542,8 @@ export class CommandAutoApprover extends Disposable {
 			// The PowerShell grammar truncates commands around `--flag=value`
 			// arguments, so they are masked before parsing (positions are
 			// preserved) and capture text is sliced from the original.
-			const masked = isPowerShell ? maskPwshFlagEquals(commandLine) : commandLine;
+			const maskedPowerShell = isPowerShell ? maskPwshFlagEquals(commandLine) : undefined;
+			const masked = maskedPowerShell?.commandLine ?? commandLine;
 			const tree = this._parser.parse(masked);
 			if (!tree) {
 				return undefined;
@@ -548,9 +555,9 @@ export class CommandAutoApprover extends Disposable {
 					return undefined;
 				}
 				// Agent terminals are interactive, so bash may rewrite the line before parsing it.
-				if (!isPowerShell && mayUseBashHistoryExpansion(commandLine)) {
-					this._logService.trace('[CommandAutoApprover] Command line may use history expansion, requiring confirmation');
-					return undefined;
+				const hasBashHistoryExpansion = !isPowerShell && mayUseBashHistoryExpansion(commandLine);
+				if (hasBashHistoryExpansion) {
+					this._logService.trace('[CommandAutoApprover] Command line may use history expansion; implicit approval requires confirmation');
 				}
 				// No-space PowerShell redirects (`2>$null`) parse as generic_token
 				// command arguments rather than redirection nodes, so both are
@@ -569,7 +576,7 @@ export class CommandAutoApprover extends Disposable {
 					const text = masked === commandLine ? capture.node.text : commandLine.substring(capture.node.startIndex, capture.node.endIndex);
 					if (capture.name === 'command') {
 						subCommands.push(text);
-						effectiveCommands.push(isPowerShell ? getPowerShellEffectiveCommand(capture.node, pwshNoSpaceRedirectRegex) : getBashEffectiveCommand(capture.node, commandLine));
+						effectiveCommands.push(isPowerShell ? getPowerShellEffectiveCommand(capture.node, pwshNoSpaceRedirectRegex, maskedPowerShell?.equalsOffsets) : getBashEffectiveCommand(capture.node, commandLine));
 					} else if (capture.name === 'unanalyzable' && (capture.node.type !== 'variable_assignment' || capture.node.parent?.type !== 'command')) {
 						unanalyzableType ??= capture.node.type;
 					} else if (capture.name === 'file_redirect' || capture.name === 'redirection' || (capture.name === 'generic_token' && pwshNoSpaceRedirectRegex.test(text))) {
@@ -590,7 +597,7 @@ export class CommandAutoApprover extends Disposable {
 					this._logService.trace(`[CommandAutoApprover] Command line contains an unanalyzable ${unanalyzableType}, requiring confirmation`);
 					return undefined;
 				}
-				return subCommands.length > 0 || unsafeWriteDests.length > 0 ? { subCommands, effectiveCommands, unsafeWriteDests } : undefined;
+				return subCommands.length > 0 || unsafeWriteDests.length > 0 ? { subCommands, effectiveCommands, unsafeWriteDests, hasBashHistoryExpansion } : undefined;
 			} finally {
 				tree.delete();
 			}
