@@ -27,23 +27,24 @@ suite('Sessions - Layout telemetry', () => {
 	}
 
 	function createLayout() {
-		// A 1000x600 window: the Sessions list, the chat above the bottom panel, and the side pane with Details on its right.
+		// A 1000x600 window: the Sessions list, the chat above a tall bottom panel, and the side pane with Details on its right.
 		const container = append(mainWindow.document.body, $('.monaco-workbench'));
 		container.style.cssText = 'position: fixed; left: 0; top: 0; width: 1000px; height: 600px;';
 		disposables.add(toDisposable(() => container.remove()));
 		const sessionsList = place(append(container, $('div')), 0, 40, 280, 560);
-		const chat = place(append(container, $('div')), 284, 40, 416, 400);
-		const panel = place(append(container, $('div')), 284, 444, 416, 156);
+		const chat = place(append(container, $('div')), 284, 40, 416, 200);
+		const panel = place(append(container, $('div')), 284, 244, 416, 356);
 		const sidePane = place(append(container, $('div')), 704, 40, 296, 560);
 		const details = place(append(sidePane, $('div')), 150, 0, 146, 560);
 		const sash = (parent: HTMLElement, orientation: 'vertical' | 'horizontal', left: number, top: number, width: number, height: number) => place(append(parent, $(`.monaco-sash.${orientation}`)), left, top, width, height);
 		const sashes = {
+			// Full height, so its middle lies beside the bottom panel rather than the chat.
 			sessionsList: sash(container, 'vertical', 280, 40, 4, 560),
 			sidePane: sash(container, 'vertical', 700, 40, 4, 560),
-			panel: sash(container, 'horizontal', 284, 440, 416, 4),
+			panel: sash(container, 'horizontal', 284, 240, 416, 4),
 			details: sash(sidePane, 'vertical', 146, 0, 4, 560),
 			// Between two chats of the session grid, within the chat area.
-			chatGroups: sash(chat, 'vertical', 206, 0, 4, 400),
+			chatGroups: sash(chat, 'vertical', 206, 0, 4, 200),
 		};
 		const parts = new Map([
 			[Parts.SIDEBAR_PART, sessionsList],
@@ -52,6 +53,7 @@ suite('Sessions - Layout telemetry', () => {
 			[Parts.EDITOR_PART, sidePane],
 			[Parts.AUXILIARYBAR_PART, details],
 		]);
+		const hidden = new Set<Parts>();
 
 		let dimension: IDimension = { width: 1000, height: 600 };
 		const onDidLayoutMainContainer = disposables.add(new Emitter<IDimension>());
@@ -65,8 +67,8 @@ suite('Sessions - Layout telemetry', () => {
 			override getContainer(_targetWindow: Window, part?: Parts): HTMLElement | undefined {
 				return part === undefined ? container : parts.get(part);
 			}
-			override isVisible(): boolean { return true; }
-			override isSidePaneVisible(): boolean { return true; }
+			override isVisible(part: Parts): boolean { return !hidden.has(part); }
+			override isSidePaneVisible(): boolean { return !hidden.has(Parts.EDITOR_PART); }
 			override isEditorMaximized(): boolean { return false; }
 		};
 		const events: { name: string; data: unknown }[] = [];
@@ -78,30 +80,33 @@ suite('Sessions - Layout telemetry', () => {
 			dimension = size;
 			onDidLayoutMainContainer.fire(size);
 		};
-		return { parts: { sessionsList, chat, panel, sidePane, details }, sashes, events, resizeWindow };
+		return { parts: { sessionsList, chat, panel, sidePane, details }, sashes, sash, hidden, events, resizeWindow };
 	}
 
 	const nextFrame = () => new Promise<void>(resolve => mainWindow.requestAnimationFrame(() => resolve()));
 
+	async function gesture(sash: HTMLElement, layout: () => void, options?: { readonly doubleClick?: boolean }): Promise<void> {
+		sash.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
+		layout();
+		sash.dispatchEvent(new PointerEvent('pointerup', { bubbles: true }));
+		if (options?.doubleClick) {
+			sash.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
+		}
+		await nextFrame();
+		await nextFrame();
+	}
+
+	const boundariesMoved = (events: readonly { name: string; data: unknown }[]) => events.map(event => event.name === 'vscodeAgents.layout/boundaryMoved' ? event.data : event);
+
 	test('reports each sash gesture that moves a boundary between parts, with the sizes it leaves', async () => {
 		const { parts, sashes, events } = createLayout();
-		const gesture = async (sash: HTMLElement, layout: () => void, options?: { readonly doubleClick?: boolean }) => {
-			sash.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
-			layout();
-			sash.dispatchEvent(new PointerEvent('pointerup', { bubbles: true }));
-			if (options?.doubleClick) {
-				sash.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
-			}
-			await nextFrame();
-			await nextFrame();
-		};
 
 		await gesture(sashes.sessionsList, () => {
 			parts.sessionsList.style.width = '300px';
 			Object.assign(parts.chat.style, { left: '304px', width: '396px' });
 		});
 		// A sash within the chat area moves no boundary, whatever the layout does meanwhile.
-		await gesture(sashes.chatGroups, () => parts.chat.style.width = '390px');
+		await gesture(sashes.chatGroups, () => parts.chat.style.width = '394px');
 		// A click that leaves the boundary in place.
 		await gesture(sashes.sidePane, () => { });
 		// The second click of a double-click resets the boundary.
@@ -110,14 +115,49 @@ suite('Sessions - Layout telemetry', () => {
 			Object.assign(parts.sidePane.style, { left: '654px', width: '346px' });
 		}, { doubleClick: true });
 		await gesture(sashes.details, () => Object.assign(parts.details.style, { left: '100px', width: '246px' }));
-		await gesture(sashes.panel, () => Object.assign(parts.panel.style, { top: '344px', height: '256px' }));
+		await gesture(sashes.panel, () => Object.assign(parts.panel.style, { top: '194px', height: '406px' }));
 
-		const sizes = { windowWidth: 1000, windowHeight: 600, sessionsListWidth: 300, panelHeight: 156, editorMaximized: false };
-		assert.deepStrictEqual(events.map(event => event.name === 'vscodeAgents.layout/boundaryMoved' ? event.data : event), [
+		const sizes = { windowWidth: 1000, windowHeight: 600, sessionsListWidth: 300, detailsHeight: 560, panelHeight: 356, editorMaximized: false };
+		assert.deepStrictEqual(boundariesMoved(events), [
 			{ ...sizes, chatWidth: 396, sidePaneWidth: 296, detailsWidth: 146, boundary: 'sessionsList', reset: false },
 			{ ...sizes, chatWidth: 346, sidePaneWidth: 346, detailsWidth: 146, boundary: 'sidePane', reset: true },
 			{ ...sizes, chatWidth: 346, sidePaneWidth: 346, detailsWidth: 246, boundary: 'details', reset: false },
-			{ ...sizes, chatWidth: 346, sidePaneWidth: 346, detailsWidth: 246, panelHeight: 256, boundary: 'panel', reset: false },
+			{ ...sizes, chatWidth: 346, sidePaneWidth: 346, detailsWidth: 246, panelHeight: 406, boundary: 'panel', reset: false },
+		]);
+	});
+
+	test('reports reopening a collapsed Sessions list or side pane, and moving Details docked below the editor', async () => {
+		const { parts, sashes, sash, hidden, events } = createLayout();
+
+		// The Sessions list collapsed: its sash lies at the left edge of the window, beside the chat.
+		hidden.add(Parts.SIDEBAR_PART);
+		parts.sessionsList.style.width = '0px';
+		Object.assign(parts.chat.style, { left: '4px', width: '696px' });
+		sashes.sessionsList.style.left = '0px';
+		await gesture(sashes.sessionsList, () => {
+			hidden.delete(Parts.SIDEBAR_PART);
+			parts.sessionsList.style.width = '280px';
+			Object.assign(parts.chat.style, { left: '284px', width: '416px' });
+		});
+		// The side pane collapsed: its sash lies at the right edge of the window, beside the chat.
+		hidden.add(Parts.EDITOR_PART).add(Parts.AUXILIARYBAR_PART);
+		parts.chat.style.width = '712px';
+		sashes.sidePane.style.left = '996px';
+		await gesture(sashes.sidePane, () => {
+			hidden.delete(Parts.EDITOR_PART);
+			hidden.delete(Parts.AUXILIARYBAR_PART);
+			parts.chat.style.width = '416px';
+		});
+		// Details below the editor, with a sash on their top edge that sets their height.
+		place(parts.details, 0, 360, 296, 200);
+		const detailsBelow = sash(parts.sidePane, 'horizontal', 0, 356, 296, 4);
+		await gesture(detailsBelow, () => place(parts.details, 0, 260, 296, 300));
+
+		const sizes = { windowWidth: 1000, windowHeight: 600, sessionsListWidth: 280, chatWidth: 416, sidePaneWidth: 296, panelHeight: 356, editorMaximized: false, reset: false };
+		assert.deepStrictEqual(boundariesMoved(events), [
+			{ ...sizes, detailsWidth: 146, detailsHeight: 560, boundary: 'sessionsList' },
+			{ ...sizes, detailsWidth: 146, detailsHeight: 560, boundary: 'sidePane' },
+			{ ...sizes, detailsWidth: 296, detailsHeight: 300, boundary: 'details' },
 		]);
 	});
 
@@ -144,7 +184,7 @@ suite('Sessions - Layout telemetry', () => {
 			whileResizing: 0,
 			events: [{
 				name: 'vscodeAgents.layout/windowSizeAdjusted',
-				data: { windowWidth: 1000, windowHeight: 600, sessionsListWidth: 280, chatWidth: 416, sidePaneWidth: 296, detailsWidth: 146, panelHeight: 156, editorMaximized: false, fullScreen: false },
+				data: { windowWidth: 1000, windowHeight: 600, sessionsListWidth: 280, chatWidth: 416, sidePaneWidth: 296, detailsWidth: 146, detailsHeight: 560, panelHeight: 356, editorMaximized: false, fullScreen: false },
 			}],
 		});
 	}));

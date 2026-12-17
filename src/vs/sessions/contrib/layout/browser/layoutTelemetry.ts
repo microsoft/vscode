@@ -29,6 +29,7 @@ interface ILayoutSizes {
 	readonly chatWidth: number;
 	readonly sidePaneWidth: number;
 	readonly detailsWidth: number;
+	readonly detailsHeight: number;
 	readonly panelHeight: number;
 	readonly editorMaximized: boolean;
 }
@@ -40,6 +41,7 @@ type LayoutSizesClassification = {
 	chatWidth: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'The width of the chat area, with all chats of the session grid, or 0 while it is hidden.' };
 	sidePaneWidth: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'The width of the side pane, including docked Details, or 0 while it is closed.' };
 	detailsWidth: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'The width of Details (the Changes and Files views), or 0 while hidden.' };
+	detailsHeight: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'The height of Details, which a sash sets while Details are docked above or below the editor, or 0 while hidden.' };
 	panelHeight: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'The height of the bottom panel, or 0 while it is hidden.' };
 	editorMaximized: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'Whether the editor area of the side pane is maximized over the Sessions list and the chat.' };
 };
@@ -85,7 +87,7 @@ export class LayoutTelemetryContribution extends Disposable implements IWorkbenc
 	/** How long an adjusted window keeps its size before that size is reported. */
 	static readonly WINDOW_SIZE_SETTLE_DELAY = 5000;
 
-	/** How far from a boundary between two parts the center of its sash may lie, across the gap between the parts. */
+	/** How far from the edge of a part the center of the sash on that edge may lie, across the gap between the parts. */
 	private static readonly SASH_TOLERANCE = 8;
 
 	private readonly windowSize = this._register(new DisposableStore());
@@ -166,43 +168,45 @@ export class LayoutTelemetryContribution extends Disposable implements IWorkbenc
 	}
 
 	/**
-	 * The boundary that a sash lies on. Sashes of the window's grid lie between its parts, the sash of docked Details lies
-	 * on an edge of Details within the side pane, and sashes within the content of a part, such as between the chats of the
-	 * session grid, move no boundary.
+	 * The boundary that a sash lies on. Sashes of the window's grid lie on an edge of the chat, also while the part beyond
+	 * that edge is collapsed: the Sessions list is to its left, the side pane to its right and the bottom panel below it.
+	 * The sash of docked Details lies on an edge of Details within the side pane. Sashes within the content of a part,
+	 * such as between the chats of the session grid, move no boundary.
 	 */
 	private getBoundary(sash: HTMLElement): LayoutBoundary | undefined {
-		const sessionsList = this.getPartRect(Parts.SIDEBAR_PART);
 		const chat = this.getPartRect(Parts.SESSIONS_PART);
-		const sidePane = this.getPartRect(Parts.EDITOR_PART);
 		const details = this.getPartRect(Parts.AUXILIARYBAR_PART);
-		const panel = this.getPartRect(Parts.PANEL_PART);
 		const rect = sash.getBoundingClientRect();
 		const x = rect.left + rect.width / 2;
 		const y = rect.top + rect.height / 2;
 		const vertical = sash.classList.contains('vertical');
 		const tolerance = LayoutTelemetryContribution.SASH_TOLERANCE;
 		const near = (value: number, edge: number) => Math.abs(value - edge) <= tolerance;
-		const within = (value: number, start: number, end: number) => value >= start - tolerance && value <= end + tolerance;
-		const between = (first: DOMRect | undefined, second: DOMRect | undefined) => !!first && !!second
-			&& within(x, first.right, second.left) && within(y, Math.max(first.top, second.top), Math.min(first.bottom, second.bottom));
+		const overlapsVertically = (part: DOMRect) => rect.top <= part.bottom && part.top <= rect.bottom;
+		const overlapsHorizontally = (part: DOMRect) => rect.left <= part.right && part.left <= rect.right;
 
 		const inPart = (part: LayoutPart) => !!this.layoutService.getContainer(mainWindow, part)?.contains(sash);
 		if (!LAYOUT_PARTS.some(inPart)) {
-			if (vertical && between(sessionsList, chat)) {
-				return 'sessionsList';
+			if (!chat) {
+				return undefined;
 			}
-			if (vertical && between(chat, sidePane)) {
-				return 'sidePane';
+			if (vertical && overlapsVertically(chat)) {
+				if (near(x, chat.left)) {
+					return 'sessionsList';
+				}
+				if (near(x, chat.right)) {
+					return 'sidePane';
+				}
 			}
-			if (!vertical && panel && near(y, panel.top) && within(x, panel.left, panel.right)) {
+			if (!vertical && overlapsHorizontally(chat) && near(y, chat.bottom)) {
 				return 'panel';
 			}
 			return undefined;
 		}
 		if (details && inPart(Parts.EDITOR_PART) && !inPart(Parts.AUXILIARYBAR_PART)) {
 			const onEdge = vertical
-				? (near(x, details.left) || near(x, details.right)) && within(y, details.top, details.bottom)
-				: (near(y, details.top) || near(y, details.bottom)) && within(x, details.left, details.right);
+				? (near(x, details.left) || near(x, details.right)) && overlapsVertically(details)
+				: (near(y, details.top) || near(y, details.bottom)) && overlapsHorizontally(details);
 			if (onEdge) {
 				return 'details';
 			}
@@ -212,13 +216,15 @@ export class LayoutTelemetryContribution extends Disposable implements IWorkbenc
 
 	private getSizes(): ILayoutSizes {
 		const { width, height } = this.layoutService.mainContainerDimension;
+		const details = this.getPartRect(Parts.AUXILIARYBAR_PART);
 		return {
 			windowWidth: Math.round(width),
 			windowHeight: Math.round(height),
 			sessionsListWidth: Math.round(this.getPartRect(Parts.SIDEBAR_PART)?.width ?? 0),
 			chatWidth: Math.round(this.getPartRect(Parts.SESSIONS_PART)?.width ?? 0),
 			sidePaneWidth: Math.round(this.getPartRect(Parts.EDITOR_PART)?.width ?? 0),
-			detailsWidth: Math.round(this.getPartRect(Parts.AUXILIARYBAR_PART)?.width ?? 0),
+			detailsWidth: Math.round(details?.width ?? 0),
+			detailsHeight: Math.round(details?.height ?? 0),
 			panelHeight: Math.round(this.getPartRect(Parts.PANEL_PART)?.height ?? 0),
 			editorMaximized: this.layoutService.isEditorMaximized(),
 		};
@@ -237,5 +243,6 @@ function isSameLayout(a: ILayoutSizes, b: ILayoutSizes): boolean {
 		&& a.chatWidth === b.chatWidth
 		&& a.sidePaneWidth === b.sidePaneWidth
 		&& a.detailsWidth === b.detailsWidth
+		&& a.detailsHeight === b.detailsHeight
 		&& a.panelHeight === b.panelHeight;
 }
