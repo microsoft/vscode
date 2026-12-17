@@ -11,6 +11,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { GitExtension, API, Repository, Status } from '../api/git';
 import { eventToPromise } from '../util';
+import { toGitUri } from '../uri';
 
 suite('git smoke test', function () {
 	const cwd = workspace.workspaceFolders![0].uri.fsPath;
@@ -64,6 +65,59 @@ suite('git smoke test', function () {
 		assert.strictEqual(git.repositories[0].rootUri.fsPath, cwd);
 
 		repository = git.repositories[0];
+	});
+
+	suite('diff original resources', function () {
+		const newFilePath = file('newfile.diff-test');
+		const newFileOriginalUri = toGitUri(Uri.file(newFilePath), '~');
+		const newFileContent = 'staged new file';
+
+		suiteSetup(async function () {
+			fs.writeFileSync(newFilePath, newFileContent, 'utf8');
+			await repository.add([newFilePath]);
+		});
+
+		suiteTeardown(async function () {
+			try {
+				await repository.revert([newFilePath]);
+			} finally {
+				if (fs.existsSync(newFilePath)) {
+					fs.unlinkSync(newFilePath);
+				}
+			}
+		});
+
+		test('returns index content when file is staged', async function () {
+			assert.strictEqual(new TextDecoder().decode(await workspace.fs.readFile(newFileOriginalUri)), newFileContent);
+			assert.strictEqual((await workspace.fs.stat(newFileOriginalUri)).size, newFileContent.length);
+		});
+
+		test('returns empty content for a new file after unstage', async function () {
+			await repository.revert([newFilePath]);
+
+			assert.strictEqual((await workspace.fs.readFile(newFileOriginalUri)).byteLength, 0);
+			assert.strictEqual((await workspace.fs.stat(newFileOriginalUri)).size, 0);
+		});
+	});
+
+	test('falls back to HEAD for a diff original resource', async function () {
+		const appjs = file('app.js');
+		const appjsContent = fs.readFileSync(appjs, 'utf8');
+		fs.unlinkSync(appjs);
+
+		try {
+			await repository.add([appjs]);
+
+			const appjsOriginalUri = toGitUri(Uri.file(appjs), '~');
+			assert.strictEqual(new TextDecoder().decode(await workspace.fs.readFile(appjsOriginalUri)), appjsContent);
+			assert.strictEqual((await workspace.fs.stat(appjsOriginalUri)).size, appjsContent.length);
+		} finally {
+			try {
+				await repository.revert([appjs]);
+			} finally {
+				fs.writeFileSync(appjs, appjsContent, 'utf8');
+			}
+		}
 	});
 
 	test('reflects working tree changes', async function () {
