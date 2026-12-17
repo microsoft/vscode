@@ -32,8 +32,25 @@ export const SESSIONS_SPLIT_SIZING_SETTING = 'sessions.splitSizing';
 export const SESSIONS_DETAILS_POSITION_SETTING = 'sessions.experimental.detailsPosition';
 export const SESSIONS_FLOATING_DETAILS_SETTING = 'sessions.experimental.floatingDetails';
 
-/** Whether opening the side pane of the desktop Agents window hides the Sessions list until it closes, and widens the side pane. */
+/**
+ * How opening the side pane of the desktop Agents window and showing the Sessions list make room for each other, as
+ * {@link SessionsListAutoHide} describes. Earlier a boolean, which {@link toSessionsListAutoHide} still reads.
+ */
 export const SESSIONS_SIDE_PANE_AUTO_HIDE_SESSIONS_LIST_SETTING = 'sessions.sidePane.autoHideSessionsList';
+
+/**
+ * - `never`: the Sessions list and the side pane leave each other alone.
+ * - `adaptive`: opening the side pane hides the Sessions list only where the chat or the side pane's editor content
+ *   would otherwise lack the width, and showing the Sessions list narrows the side pane, or closes it where that is not
+ *   enough.
+ * - `always`: opening the side pane hides the Sessions list, and showing the Sessions list closes the side pane.
+ */
+export type SessionsListAutoHide = 'never' | 'adaptive' | 'always';
+
+/** Reads a value of {@link SESSIONS_SIDE_PANE_AUTO_HIDE_SESSIONS_LIST_SETTING}, which earlier was `true` for `always`. */
+export function toSessionsListAutoHide(value: unknown): SessionsListAutoHide {
+	return value === 'adaptive' || value === 'always' ? value : value === true ? 'always' : 'never';
+}
 
 /** Whether the desktop Agents window shows tabs on the boundaries of the chat that show, hide and resize the Sessions list and the side pane. */
 export const SESSIONS_LAYOUT_EDGE_TABS_SETTING = 'sessions.layoutEdgeTabs.enabled';
