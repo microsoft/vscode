@@ -14,6 +14,7 @@ import { INativeHostService } from '../../../../../platform/native/common/native
 import { RemoteNameContext } from '../../../../common/contextkeys.js';
 import { IPathService } from '../../../../services/path/common/pathService.js';
 import { CHAT_CATEGORY } from '../../browser/actions/chatActions.js';
+import { ModelRoutersMoreActionsMenu } from '../../browser/chatManagement/modelRoutersActions.js';
 import { ChatContextKeys } from '../../common/actions/chatContextKeys.js';
 
 /**
@@ -35,6 +36,8 @@ export class OpenModelRoutersFolderAction extends Action2 {
 				ContextKeyExpr.equals(`config.${ModelRouterEnabledSettingId}`, true),
 				RemoteNameContext.isEqualTo(''),
 			),
+			// Beside the routers it holds, in a window that has them on this machine.
+			menu: { id: ModelRoutersMoreActionsMenu, group: '1_folder', when: RemoteNameContext.isEqualTo('') },
 		});
 	}
 

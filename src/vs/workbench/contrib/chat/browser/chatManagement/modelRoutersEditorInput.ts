@@ -45,7 +45,7 @@ export class ModelRoutersEditorInput extends EditorInput implements IModalEditor
 	}
 
 	override getName(): string {
-		return localize('modelRoutersEditorInputName', "Model Routers");
+		return localize('modelRoutersEditorInputName', "Custom Copilot Fusion");
 	}
 
 	override getIcon(): ThemeIcon {
