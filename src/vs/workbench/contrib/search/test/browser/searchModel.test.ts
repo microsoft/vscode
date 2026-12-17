@@ -305,6 +305,24 @@ suite('SearchModel', () => {
 		assert.deepStrictEqual(disposals.map(dispose => dispose.callCount), [1, 1, 1]);
 	});
 
+	test('Search Model: AI file matches without results are released when the folder is cleared', () => {
+		const model = store.add(instantiationService.createInstance(SearchModelImpl));
+		const heading = model.searchResult.aiTextSearchResult;
+		heading.query = { contentPattern: 'sample', type: QueryType.aiText, folderQueries };
+		heading.add([aRawMatch('/removed', new TextSearchMatch('sample', lineOneRange))], 'search', true);
+		const folder = heading.folderMatches()[0];
+		const removed = folder.fileMatchesIterator().next().value!;
+		const dispose = sinon.spy(removed, 'dispose');
+
+		removed.remove(removed.matches());
+		heading.add([aRawMatch('/other', new TextSearchMatch('sample', lineOneRange))], 'search', true);
+		folder.clear();
+		heading.add([aRawMatch('/other', new TextSearchMatch('sample', lineOneRange))], 'search', true);
+		folder.clear();
+
+		assert.strictEqual(dispose.callCount, 1);
+	});
+
 	for (const ai of [false, true]) {
 		for (const cleanup of ['add', 'clear', 'dispose']) {
 			test(`Search Model: ${ai ? 'AI' : 'text'} query replacements retain all roots until ${cleanup}`, () => {
