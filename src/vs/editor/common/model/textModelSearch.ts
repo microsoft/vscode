@@ -200,7 +200,7 @@ export class TextModelSearch {
 		return new Range(startPosition.lineNumber, startPosition.column, endPosition.lineNumber, endPosition.column);
 	}
 
-	private static _doFindMatchesMultiline(model: TextModel, searchRange: Range, searcher: Searcher, captureMatches: boolean, limitResultCount: number): FindMatch[] {
+	private static _doFindMatchesMultiline(model: TextModel, searchRange: Range, searcher: Searcher, captureMatches: boolean, limitResultCount: number, searchEnd?: Position): FindMatch[] {
 		const deltaOffset = model.getOffsetAt(searchRange.getStartPosition());
 		// We always execute multiline search over the lines joined with \n
 		// This makes it that \n will match the EOL for both CRLF and LF models
@@ -214,7 +214,11 @@ export class TextModelSearch {
 		let m: RegExpExecArray | null;
 		searcher.reset(0);
 		while ((m = searcher.next(text))) {
-			result[counter++] = createFindMatch(this._getMultilineMatchRange(model, deltaOffset, text, lfCounter, m.index, m[0]), m, captureMatches);
+			const matchRange = this._getMultilineMatchRange(model, deltaOffset, text, lfCounter, m.index, m[0]);
+			if (searchEnd && !matchRange.getEndPosition().isBeforeOrEqual(searchEnd)) {
+				break;
+			}
+			result[counter++] = createFindMatch(matchRange, m, captureMatches);
 			if (counter >= limitResultCount) {
 				return result;
 			}
@@ -380,7 +384,7 @@ export class TextModelSearch {
 	}
 
 	private static _doFindPreviousMatchMultiline(model: TextModel, searchStart: Position, searcher: Searcher, captureMatches: boolean): FindMatch | null {
-		const matches = this._doFindMatchesMultiline(model, new Range(1, 1, searchStart.lineNumber, searchStart.column), searcher, captureMatches, 10 * LIMIT_FIND_COUNT);
+		const matches = this._doFindMatchesMultiline(model, model.getFullModelRange(), searcher, captureMatches, 10 * LIMIT_FIND_COUNT, searchStart);
 		if (matches.length > 0) {
 			return matches[matches.length - 1];
 		}
@@ -399,8 +403,8 @@ export class TextModelSearch {
 		const startLineNumber = searchStart.lineNumber;
 
 		// Look in first line
-		const text = model.getLineContent(startLineNumber).substring(0, searchStart.column - 1);
-		const r = this._findLastMatchInLine(searcher, text, startLineNumber, captureMatches);
+		const text = model.getLineContent(startLineNumber);
+		const r = this._findLastMatchInLine(searcher, text, startLineNumber, captureMatches, searchStart.column);
 		if (r) {
 			return r;
 		}
@@ -417,11 +421,14 @@ export class TextModelSearch {
 		return null;
 	}
 
-	private static _findLastMatchInLine(searcher: Searcher, text: string, lineNumber: number, captureMatches: boolean): FindMatch | null {
+	private static _findLastMatchInLine(searcher: Searcher, text: string, lineNumber: number, captureMatches: boolean, endColumn = text.length + 1): FindMatch | null {
 		let bestResult: FindMatch | null = null;
 		let m: RegExpExecArray | null;
 		searcher.reset(0);
 		while ((m = searcher.next(text))) {
+			if (m.index + m[0].length >= endColumn) {
+				break;
+			}
 			bestResult = createFindMatch(new Range(lineNumber, m.index + 1, lineNumber, m.index + 1 + m[0].length), m, captureMatches);
 		}
 		return bestResult;
