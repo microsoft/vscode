@@ -553,6 +553,11 @@ export class NotebookTextModel extends Disposable implements INotebookTextModel 
 				if (!isExecuting(cell) || !cell.fastEqual(cells[i], true)) {
 					continue;
 				}
+				const oldId = cell.metadata.id;
+				const newId = cells[i].metadata?.id;
+				if (typeof oldId === 'string' && typeof newId === 'string' && oldId !== newId) {
+					continue;
+				}
 				if (start < i) {
 					edits.push({ editType: CellEditType.Replace, index: start, count: i - start, cells: cells.slice(start, i) });
 				}

@@ -1334,6 +1334,24 @@ suite('NotebookTextModel', () => {
 		});
 	});
 
+	test('reload replaces a running cell when the same code belongs to a different cell ID', async () => {
+		await withTestNotebook([
+			['before', 'python', CellKind.Code],
+			['run()', 'python', CellKind.Code, [], { id: 'original' }],
+			['after', 'python', CellKind.Code]
+		], editor => {
+			const model = editor.textModel;
+			const running = model.cells[1];
+			const cells = ['changed before', 'run()', 'changed after'].map(source => ({
+				source, language: 'python', cellKind: CellKind.Code, mime: undefined, outputs: [],
+				metadata: source === 'run()' ? { id: 'replacement' } : {}
+			}));
+			const edits = NotebookTextModel.computeEdits(model, cells, [running.handle]);
+			model.applyEdits(edits, true, undefined, () => undefined, undefined, false);
+			assert.deepStrictEqual({ index: model.cells.indexOf(running), id: model.cells[1].metadata.id }, { index: -1, id: 'replacement' });
+		});
+	});
+
 	test('computeEdits cell internal metadata changed while executing', async function () {
 		await withTestNotebook([
 			['var a = 1;', 'javascript', CellKind.Code, [], {}],
