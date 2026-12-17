@@ -187,8 +187,18 @@ export interface INewChatWindowOptions {
  * Resolves the named mode once the widget offers it, or `undefined` after the timeout or when the widget goes away.
  * Custom agents may still be loading in a new window: they arrive by replacing the modes or by changing them in place.
  */
-function waitForChatMode(widget: IChatWidget, widgetService: IChatWidgetService, name: string, timeoutMs: number): Promise<IChatMode | undefined> {
-	const initial = widget.input.currentChatModesObs.get().findModeByName(name);
+function waitForChatMode(widget: IChatWidget, widgetService: IChatWidgetService, requested: string | IChatMode, timeoutMs: number): Promise<IChatMode | undefined> {
+	function findMode(modes: IChatModes): IChatMode | undefined {
+		if (typeof requested === 'string') {
+			return modes.findModeByName(requested);
+		}
+		// Match the registered agent across widgets, then use the same name precedence as registration.
+		const custom = modes.custom;
+		return custom.find(mode => mode.id === requested.id)
+			?? custom.findLast(mode => mode.name.get() === requested.name.get());
+	}
+
+	const initial = findMode(widget.input.currentChatModesObs.get());
 	if (initial) {
 		return Promise.resolve(initial);
 	}
@@ -202,12 +212,12 @@ function waitForChatMode(widget: IChatWidget, widgetService: IChatWidgetService,
 		store.add(autorun(reader => {
 			const modes = widget.input.currentChatModesObs.read(reader);
 			modesListener.value = modes.onDidChange(() => {
-				const mode = modes.findModeByName(name);
+				const mode = findMode(modes);
 				if (mode) {
 					settle(mode);
 				}
 			});
-			const mode = modes.findModeByName(name);
+			const mode = findMode(modes);
 			if (mode) {
 				settle(mode);
 			}
@@ -395,9 +405,9 @@ abstract class OpenChatGlobalAction extends Action2 {
 		let switchToMode = this.mode;
 		if (opts?.mode) {
 			switchToMode = chatWidget.input.currentChatModesObs.get().findModeByName(opts.mode);
-		} else if (switchToMode && !isBuiltinChatMode(switchToMode) && !chatWidget.input.currentChatModesObs.get().custom.includes(switchToMode)) {
+		} else if (switchToMode && !isBuiltinChatMode(switchToMode)) {
 			// A newly revealed widget may still be loading its own custom modes.
-			switchToMode = await waitForChatMode(chatWidget, widgetService, switchToMode.name.get(), 5000);
+			switchToMode = await waitForChatMode(chatWidget, widgetService, switchToMode, 5000);
 			if (!switchToMode) {
 				return;
 			}

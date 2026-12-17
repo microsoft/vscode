@@ -120,7 +120,7 @@ suite('Open Chat', () => {
 		assert.deepStrictEqual(calls, ['notification', 'notification', 'revealWidget']);
 	});
 
-	test('opening Plan waits for the destination widget to load its own mode', () => runWithFakedTimers({}, async () => {
+	test('opening Plan prefers the same ID, then the last matching name as destination modes load', () => runWithFakedTimers({}, async () => {
 		const name = constObservable('Plan');
 		const plan = upcastPartial<IChatMode>({ id: 'local-plan', name, label: name, kind: ChatModeKind.Agent });
 		const custom: IChatMode[] = [];
@@ -144,14 +144,18 @@ suite('Open Chat', () => {
 		for (const service of unrelatedServices) {
 			instantiationService.stub(service, {});
 		}
-		const opening = instantiationService.invokeFunction(accessor => new class extends ModeOpenChatGlobalAction {
+		const open = () => instantiationService.invokeFunction(accessor => new class extends ModeOpenChatGlobalAction {
 			constructor() { super(plan); }
 		}().run(accessor));
+		const opening = open();
 		await timeout(10);
+		custom.push(upcastPartial<IChatMode>({ id: 'other-plan', name, label: name, kind: ChatModeKind.Agent }));
 		custom.push(upcastPartial<IChatMode>({ id: 'session-plan', name, label: name, kind: ChatModeKind.Agent }));
 		session.fireDidChange();
 		await opening;
-		assert.deepStrictEqual(selected, ['session-plan']);
+		custom.unshift(upcastPartial<IChatMode>({ id: plan.id, name, label: name, kind: ChatModeKind.Agent }));
+		await open();
+		assert.deepStrictEqual(selected, ['session-plan', 'local-plan']);
 	}));
 
 	test('a partial query waits until the chat it opens is shown, or that chat\'s input would replace it, but sets it after 5 seconds if the chat is never shown', () => runWithFakedTimers({}, async () => {
