@@ -412,6 +412,8 @@ export class ManagementModalWidget<T> extends Disposable implements IVerticalSas
 	private panelWidth: number | undefined;
 	private sashStartWidth = 0;
 	private narrow = false;
+	/** Whether there is more than one destination, so that the navigation shows. */
+	private readonly hasNavigation: boolean;
 	/** The main column's size at the last layout, so placing the sash doesn't measure it again after writes. */
 	private mainSize: { readonly width: number; readonly height: number } | undefined;
 	private readonly panelOpenContext: IContextKey<boolean>;
@@ -489,6 +491,9 @@ export class ManagementModalWidget<T> extends Disposable implements IVerticalSas
 			this.navigationItems.set(entry.id, { item: entry, element, count });
 			this._register(dom.addDisposableListener(element, dom.EventType.CLICK, () => this.chooseNavigation(entry.id)));
 		}
+		// One destination is nowhere to navigate to: its space goes to the collection.
+		this.hasNavigation = this.navigationItems.size > 1;
+		navigation.hidden = !this.hasNavigation;
 
 		// Main column: the filter bar, the page and the details over it.
 		this.main = dom.append(this.domNode, dom.$('.management-modal-main'));
@@ -1594,12 +1599,24 @@ export class ManagementModalWidget<T> extends Disposable implements IVerticalSas
 		this.selectNavigation(this.navigationItems.has(state.navigation) ? state.navigation : this.navigation);
 	}
 
-	/** Focuses the search on the collection, or the current destination in the navigation on a page. */
+	/**
+	 * Focuses the search on the collection, or the current destination in the navigation on a page. Without navigation
+	 * to focus, as with a single destination, the table or the page takes it.
+	 */
 	focus(): void {
 		if (this.showsCollection && this.search) {
 			this.search.focus();
-		} else {
+		} else if (this.hasNavigation) {
 			this.navigationItems.get(this.navigation)?.element.focus();
+		} else if (this.showsCollection) {
+			this.table.domFocus();
+		} else {
+			const page = this.pages.get(this.navigation);
+			if (page) {
+				// A page is not in the tab order, as what it holds is.
+				page.tabIndex = -1;
+				page.focus();
+			}
 		}
 	}
 

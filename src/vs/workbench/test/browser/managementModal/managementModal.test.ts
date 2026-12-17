@@ -264,6 +264,29 @@ suite('ManagementModalWidget', () => {
 		});
 	});
 
+	test('a single destination has no navigation to show, and focus goes to the search, or to the table or the page without one', () => {
+		const single = (kind: 'collection' | 'page') => ({ navigation: { ariaLabel: 'Sections', initial: 'all', items: [{ kind, id: 'all', label: 'All items', icon: Codicon.listFlat }] } });
+		const withoutSearch = { filterBar: { ariaLabel: 'Item filters', items: [] } };
+		const focused = (overrides: Partial<IManagementModalOptions<IItem>>) => {
+			const { container, widget } = create(overrides);
+			widget.focus();
+			const active = dom.getActiveElement();
+			return {
+				navigation: container.querySelector<HTMLElement>('.management-modal-nav')!.hidden,
+				focus: active === widget.searchInputElement ? 'search' : active && widget.table.getHTMLElement().contains(active) ? 'table' : active?.classList.contains('management-modal-page') ? 'page' : 'elsewhere',
+			};
+		};
+		assert.deepStrictEqual({
+			collection: focused(single('collection')),
+			withoutSearch: focused({ ...single('collection'), ...withoutSearch }),
+			page: focused({ ...single('page'), ...withoutSearch }),
+		}, {
+			collection: { navigation: true, focus: 'search' },
+			withoutSearch: { navigation: true, focus: 'table' },
+			page: { navigation: true, focus: 'page' },
+		});
+	});
+
 	test('sorts by a column in its natural direction first, then reverses, and marks the sorted header', () => {
 		const { names, sortButton, header } = create();
 		sortButton('Size').click();

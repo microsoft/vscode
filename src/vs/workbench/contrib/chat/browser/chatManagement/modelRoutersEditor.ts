@@ -3,7 +3,6 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import './media/chatManagementEditor.css';
 import * as DOM from '../../../../../base/browser/dom.js';
 import { Dimension } from '../../../../../base/browser/dom.js';
 import { CancellationToken } from '../../../../../base/common/cancellation.js';
@@ -23,7 +22,7 @@ import { ModelRoutersWidget } from './modelRoutersWidget.js';
 
 const $ = DOM.$;
 
-/** Shows the model routers, in the frame of the Language Models editor it opens beside. */
+/** Shows the model routers, beside the Language Models editor it opens with. */
 export class ModelRoutersEditor extends EditorPane {
 
 	static readonly ID: string = MODEL_ROUTERS_EDITOR_ID;
@@ -44,7 +43,7 @@ export class ModelRoutersEditor extends EditorPane {
 	}
 
 	protected override createEditor(parent: HTMLElement): void {
-		this.bodyContainer = DOM.append(parent, $('.ai-models-management-editor'));
+		this.bodyContainer = DOM.append(parent, $('.model-routers-editor'));
 		this.widget = this._register(this.instantiationService.createInstance(ModelRoutersWidget, {
 			beforeNavigate: () => this.closeModal(),
 			openFile: file => this.openFile(file),
@@ -90,9 +89,7 @@ export class ModelRoutersEditor extends EditorPane {
 	}
 
 	override layout(dimension: Dimension): void {
-		if (this.bodyContainer) {
-			this.widget?.layout(dimension.height - 15, this.bodyContainer.clientWidth - 24);
-		}
+		this.widget?.layout(dimension.height, dimension.width);
 	}
 
 	override focus(): void {

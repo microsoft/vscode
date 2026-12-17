@@ -31,8 +31,10 @@ export interface IModelRouterItem {
 	readonly name: string;
 	/** The name chats know the router by, which its file can set apart from the file's own name. */
 	readonly routerName: string | undefined;
-	/** What the router is for, or what is wrong with its file. */
+	/** What the router is for. */
 	readonly description: string;
+	/** What the agent warns about: what is wrong with the router's file, or the routes it leaves out. */
+	readonly warning: string | undefined;
 	/** Whether the agent warns about the router: its file has errors, or some of its routes are left out. */
 	readonly hasWarning: boolean;
 	readonly file: URI | undefined;
@@ -169,8 +171,8 @@ export class ModelRoutersViewModel extends Disposable {
 				id,
 				name: metadata.name,
 				routerName: modelRouterNameFromModelId(metadata.id),
-				// A router keeps its description beside what the agent warns about, such as the routes it leaves out.
-				description: [metadata.tooltip, metadata.warningText?.modelRouter].filter(Boolean).join(' '),
+				description: metadata.tooltip ?? '',
+				warning: metadata.warningText?.modelRouter,
 				hasWarning: metadata.statusIcon?.id === Codicon.warning.id,
 				file: metadata.detailsResource ? URI.revive(metadata.detailsResource) : undefined,
 				routes: metadata.modelRouterRoutes,
@@ -184,6 +186,7 @@ export class ModelRoutersViewModel extends Disposable {
 		return this._routers.filter(router => customizationSearchMatchesAny(query, [
 			router.name,
 			router.description,
+			router.warning,
 			router.file ? basename(router.file) : undefined,
 			...router.routes.flatMap(route => [route.name, route.model, route.when]),
 		]));

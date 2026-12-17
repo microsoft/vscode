@@ -20,6 +20,7 @@ import { IInstantiationService, ServicesAccessor } from '../../../../../platform
 import { KeybindingWeight } from '../../../../../platform/keybinding/common/keybindingsRegistry.js';
 import { Registry } from '../../../../../platform/registry/common/platform.js';
 import { EditorPaneDescriptor, IEditorPaneRegistry } from '../../../../browser/editor.js';
+import { getManagementModalAccessibilityHelp } from '../../../../browser/managementModal/managementModal.js';
 import { ActiveEditorContext } from '../../../../common/contextkeys.js';
 import { IWorkbenchContribution, registerWorkbenchContribution2, WorkbenchPhase } from '../../../../common/contributions.js';
 import { EditorExtensions, EditorsOrder, IEditorFactoryRegistry, IEditorSerializer } from '../../../../common/editor.js';
@@ -138,9 +139,9 @@ class ModelRoutersAccessibility implements IAccessibleViewImplementation {
 			return undefined;
 		}
 		const content = this.type === AccessibleViewType.Help ? [
-			localize('modelRouters.help.overview', "A model router sends each chat to the route that best matches your request. The tree lists each router with its routes as children: a route's name, its model and settings, and when it is used. The first route is used when no route clearly fits."),
-			localize('modelRouters.help.navigation', "Use Tab and Shift+Tab to move between the buttons that start a router, search when there are routers to search, the tree, and the actions of the focused router. Use the Up Arrow, Down Arrow, Home, and End keys to navigate, and the Left Arrow and Right Arrow keys to collapse or expand a router. Press Enter on a router or a route to edit the router in a form."),
-			localize('modelRouters.help.actions', "On a router, Tab to Edit to change the router in a form, where Route Switching says whether a chat can move to another route and model after its first message, to the arrow beside it to edit the router with AI, or to More Actions for those and to open its file or delete it. Under Create a Router, From Your Recent Chats and Describe It open a new chat with the model router skill filled in for you to send, and Start Blank, for routers on this machine, enters a new router in a form."),
+			localize('modelRouters.help.overview', "A Custom Copilot Fusion sends each chat to the route that best matches your request. The table lists each one with the models its routes run on and how many routes it has. Its details list each route: its name, its model and settings, and when it is used. The first route is used when no route clearly fits."),
+			...getManagementModalAccessibilityHelp(),
+			localize('modelRouters.help.actions', "In the page actions, Create with Agent opens a new chat with the model router skill filled in for you to send, Create Manually, for routers on this machine, enters a new one in a form, and More Actions offers to create one from your recent chats. A row's context menu, and the buttons at the top of its details, edit it in a form, where Route Switching says whether a chat can move to another route and model after its first message, edit it with AI, open its file or delete it."),
 		].join('\n\n') : routers;
 		return this.provide(editor, content);
 	}
