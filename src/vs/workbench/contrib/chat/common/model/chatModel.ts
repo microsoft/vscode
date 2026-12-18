@@ -304,6 +304,8 @@ export type IChatProgressRenderableResponseContent = Exclude<IChatProgressRespon
 
 export interface IResponse {
 	readonly value: ReadonlyArray<IChatProgressResponseContent>;
+	/** Image tools in transcript order, when indexed. Views such as undo slices can use their visible parts instead. */
+	readonly imageGenerationTools?: readonly (IChatToolInvocation | IChatToolInvocationSerialized)[];
 	getMarkdown(): string;
 	getFinalResponse(): string;
 	toString(): string;
@@ -958,6 +960,7 @@ export class Response extends AbstractResponse implements IDisposable {
 	private readonly _store = new DisposableStore();
 	private readonly _toolInvocationDisposables = this._store.add(new DisposableStore());
 	private readonly _pendingConfirmationCandidates = new Set<ChatResponseConfirmationPart>();
+	private _imageGenerationTools?: (IChatToolInvocation | IChatToolInvocationSerialized)[];
 	private _onDidChangeValue = this._store.add(new Emitter<void>());
 	public get onDidChangeValue() {
 		return this._onDidChangeValue.event;
@@ -981,6 +984,21 @@ export class Response extends AbstractResponse implements IDisposable {
 
 	dispose(): void {
 		this._store.dispose();
+	}
+
+	get imageGenerationTools(): readonly (IChatToolInvocation | IChatToolInvocationSerialized)[] {
+		return this._imageGenerationTools ??= this._responseParts.filter((part): part is IChatToolInvocation | IChatToolInvocationSerialized =>
+			(part.kind === 'toolInvocation' || part.kind === 'toolInvocationSerialized') && IChatToolInvocation.isImageGeneration(part));
+	}
+
+	private _appendToolInvocation(tool: IChatToolInvocation | IChatToolInvocationSerialized): void {
+		this._responseParts.push(tool);
+		if (tool.kind === 'toolInvocation') {
+			this._pendingConfirmationCandidates.add(tool);
+		}
+		if (this._imageGenerationTools && IChatToolInvocation.isImageGeneration(tool)) {
+			this._imageGenerationTools.push(tool);
+		}
 	}
 
 	/** Revisit only unsettled confirmation-capable parts, not the streamed response history. */
@@ -1014,6 +1032,7 @@ export class Response extends AbstractResponse implements IDisposable {
 	clear(): void {
 		this._toolInvocationDisposables.clear();
 		this._pendingConfirmationCandidates.clear();
+		this._imageGenerationTools = undefined;
 		this._responseParts = [];
 		this._contentChanged(true);
 	}
@@ -1190,16 +1209,25 @@ export class Response extends AbstractResponse implements IDisposable {
 			if (restored && progress instanceof ChatToolInvocation) {
 				progress.forgetTiming();
 			}
+			let wasImageGeneration = IChatToolInvocation.isImageGeneration(progress);
 			this._toolInvocationDisposables.add(autorun(reader => {
 				if (!IChatToolInvocation.isComplete(progress)) {
 					progress.state.read(reader);
 				}
 				// A completed launch can still be reclassified when its child is discovered.
 				progress.toolSpecificDataKind.read(reader);
+				const isImageGeneration = IChatToolInvocation.isImageGeneration(progress);
+				if (wasImageGeneration !== isImageGeneration) {
+					// Late metadata can classify a tool before images already in the index.
+					this._imageGenerationTools = undefined;
+					wasImageGeneration = isImageGeneration;
+				}
 				this._contentChanged(false);
 			}));
-			this._responseParts.push(progress);
-			this._pendingConfirmationCandidates.add(progress);
+			this._appendToolInvocation(progress);
+			this._contentChanged(quiet);
+		} else if (progress.kind === 'toolInvocationSerialized') {
+			this._appendToolInvocation(progress);
 			this._contentChanged(quiet);
 		} else if (progress.kind === 'mcpAuthenticationRequired') {
 			this._responseParts.push(progress);
@@ -1320,7 +1348,11 @@ export class Response extends AbstractResponse implements IDisposable {
 
 		if (existingInvocation) {
 			if (progress.toolSpecificData !== undefined) {
+				const wasImageGeneration = IChatToolInvocation.isImageGeneration(existingInvocation);
 				existingInvocation.toolSpecificData = progress.toolSpecificData;
+				if (wasImageGeneration !== IChatToolInvocation.isImageGeneration(existingInvocation)) {
+					this._imageGenerationTools = undefined;
+				}
 			}
 			if (progress.isComplete) {
 				existingInvocation.didExecuteTool({
@@ -1371,8 +1403,7 @@ export class Response extends AbstractResponse implements IDisposable {
 			});
 		}
 
-		this._responseParts.push(invocation);
-		this._pendingConfirmationCandidates.add(invocation);
+		this._appendToolInvocation(invocation);
 	}
 
 	protected override computeRepr(): string {
