@@ -1100,25 +1100,32 @@ class ExtHostTreeView<T> extends Disposable {
 	}
 
 	private _addChildrenToClear(parentElement?: T): void {
-		if (parentElement) {
-			const node = this._nodes.get(parentElement);
-			if (node) {
-				if (node.children) {
-					for (const child of node.children) {
-						this._nodesToClear.add(child);
-						const childElement = this._elements.get(child.item.handle);
-						if (childElement) {
-							this._addChildrenToClear(childElement);
-							this._nodes.delete(childElement);
-							this._elements.delete(child.item.handle);
-						}
-					}
-				}
-				node.children = undefined;
-			}
-		} else {
+		if (!parentElement) {
 			this._addAllToClear();
+			return;
 		}
+
+		const parent = this._nodes.get(parentElement);
+		if (parent?.children) {
+			this._addTreeToClear(parent.children, true);
+			parent.children = undefined;
+		}
+	}
+
+	private _removeNodeFromCache(node: TreeNode): TreeNode[] | undefined {
+		const element = this._elements.get(node.item.handle);
+		if (!element) {
+			return undefined;
+		}
+
+		const cached = this._nodes.get(element);
+		this._nodes.delete(element);
+		this._elements.delete(node.item.handle);
+		const children = cached?.children;
+		if (cached) {
+			cached.children = undefined;
+		}
+		return children;
 	}
 
 	private _addAllToClear(): void {
@@ -1136,10 +1143,21 @@ class ExtHostTreeView<T> extends Disposable {
 	 * Adds the given nodes and all their descendants to the nodes to clear. A node replaced in `_nodes` by a node
 	 * for the same element under another parent is only reachable through its parent's children.
 	 */
-	private _addTreeToClear(nodes: readonly TreeNode[] | undefined): void {
-		for (const node of nodes ?? []) {
+	private _addTreeToClear(nodes: readonly TreeNode[] | undefined, removeFromCache = false): void {
+		if (!nodes?.length) {
+			return;
+		}
+
+		const stack = nodes.slice().reverse();
+		while (stack.length) {
+			const node = stack.pop()!;
 			this._nodesToClear.add(node);
-			this._addTreeToClear(node.children);
+			const children = removeFromCache ? this._removeNodeFromCache(node) : node.children;
+			if (children) {
+				for (let i = children.length - 1; i >= 0; i--) {
+					stack.push(children[i]);
+				}
+			}
 		}
 	}
 
