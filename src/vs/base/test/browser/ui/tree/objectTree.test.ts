@@ -1062,6 +1062,55 @@ suite('ObjectTree', function () {
 			},
 		});
 	});
+
+	test('reads a virtualized user selection', function () {
+		const container = document.body.appendChild(document.createElement('div'));
+		const delegate: IListVirtualDelegate<number> = {
+			getHeight: () => 20,
+			getTemplateId: () => 'default'
+		};
+		const renderer: ITreeRenderer<number, void, HTMLElement> = {
+			templateId: 'default',
+			renderTemplate: container => {
+				container.style.userSelect = 'text';
+				return container;
+			},
+			renderElement: (node, _index, templateData) => { templateData.textContent = String(node.element); },
+			disposeTemplate: () => { }
+		};
+		const tree = new ObjectTree<number>('test', container, delegate, [renderer], { userSelection: true });
+		const selection = document.getSelection()!;
+		const row = (index: number) => container.querySelector<HTMLElement>(`.monaco-list-row[data-index="${index}"]`)!;
+		const contents = (index: number) => row(index).querySelector<HTMLElement>('.monaco-tl-contents')!;
+		const text = (index: number) => {
+			let node: Node = contents(index);
+			while (node.firstChild) {
+				node = node.firstChild;
+			}
+			return node;
+		};
+
+		try {
+			tree.layout(60);
+			tree.setChildren(null, Array.from({ length: 1000 }, (_, element) => ({ element })));
+			row(0).dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+			selection.setBaseAndExtent(text(0), 0, text(0), text(0).textContent!.length);
+			document.dispatchEvent(new globalThis.Event('selectionchange'));
+
+			tree.scrollTop = 900 * 20;
+			selection.extend(text(900), text(900).textContent!.length);
+			document.dispatchEvent(new globalThis.Event('selectionchange'));
+			document.dispatchEvent(new MouseEvent('mouseup'));
+			tree.scrollTop = 500 * 20;
+
+			assert.strictEqual(tree.getUserSelectionText().replace(/\s/g, ''), Array.from({ length: 901 }, (_, index) => String(index)).join(''));
+		} finally {
+			selection.removeAllRanges();
+			document.dispatchEvent(new globalThis.Event('selectionchange'));
+			tree.dispose();
+			container.remove();
+		}
+	});
 });
 
 suite('CompressibleObjectTree', function () {

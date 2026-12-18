@@ -1259,13 +1259,23 @@ suite('ListView', function () {
 			const selectRows = (anchor: number, focus: number) => {
 				listView.setScrollTop(anchor * rowHeight);
 				const anchorRow = listView.domElement(anchor)!;
+				const getTextNode = (node: Node): Node => {
+					while (node.firstChild) {
+						node = node.firstChild;
+					}
+					return node;
+				};
+				const anchorText = getTextNode(anchorRow);
+				const forward = anchor <= focus;
+				const anchorTextLength = anchorText.textContent!.length;
 				anchorRow.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
-				selection.setBaseAndExtent(anchorRow.firstChild!, 0, anchorRow.firstChild!, anchorRow.textContent!.length);
+				selection.setBaseAndExtent(anchorText, forward ? 0 : anchorTextLength, anchorText, forward ? anchorTextLength : 0);
 				document.dispatchEvent(new Event('selectionchange'));
 
 				listView.setScrollTop(focus * rowHeight);
 				const focusRow = listView.domElement(focus)!;
-				selection.extend(focusRow.firstChild!, focusRow.textContent!.length);
+				const focusText = getTextNode(focusRow);
+				selection.extend(focusText, forward ? focusText.textContent!.length : 0);
 				document.dispatchEvent(new Event('selectionchange'));
 				document.dispatchEvent(new MouseEvent('mouseup'));
 			};
@@ -1310,6 +1320,56 @@ suite('ListView', function () {
 			assert.deepStrictEqual({ copiedText, rendered: renderedIndexes() }, {
 				copiedText: range(27).join(''),
 				rendered: [0, 10, 11, 12, 26]
+			});
+		});
+
+		test('copies a selection when every selected row is offscreen', async () => {
+			const { listView, selection, selectRows, renderedIndexes } = createSelectableList(1000);
+			selectRows(0, 26);
+			listView.setScrollTop(500 * rowHeight);
+
+			listView.domElement(500)!.dispatchEvent(new ClipboardEvent('copy', { bubbles: true }));
+			const copiedText = selection.toString().replace(/\s/g, '');
+			const renderedDuringCopy = renderedIndexes();
+			await timeout(0);
+
+			assert.deepStrictEqual({ copiedText, renderedDuringCopy, renderedAfterCopy: renderedIndexes() }, {
+				copiedText: range(27).join(''),
+				renderedDuringCopy: [...range(27), 500, 501, 502],
+				renderedAfterCopy: [0, 26, 500, 501, 502]
+			});
+		});
+
+		test('copies a reversed selection through the last row', async () => {
+			const { listView, selectRows, renderedIndexes } = createSelectableList(1000);
+			selectRows(999, 970);
+			listView.setScrollTop(500 * rowHeight);
+
+			const selectedText = listView.getUserSelectionText().replace(/\s/g, '');
+			let renderedDuringCopy: number[] = [];
+			listView.domNode.addEventListener('copy', () => renderedDuringCopy = renderedIndexes(), { once: true });
+			listView.domElement(500)!.dispatchEvent(new ClipboardEvent('copy', { bubbles: true }));
+			await timeout(0);
+
+			assert.deepStrictEqual({ selectedText, renderedDuringCopy, renderedAfterCopy: renderedIndexes() }, {
+				selectedText: Array.from({ length: 30 }, (_, index) => String(index + 970)).join(''),
+				renderedDuringCopy: [500, 501, 502, ...range(970, 1000)],
+				renderedAfterCopy: [500, 501, 502, 970, 999]
+			});
+		});
+
+		test('copies a single offscreen row selection', async () => {
+			const { listView, selection, selectRows, renderedIndexes } = createSelectableList(100);
+			selectRows(25, 25);
+			listView.setScrollTop(50 * rowHeight);
+
+			listView.domElement(50)!.dispatchEvent(new ClipboardEvent('copy', { bubbles: true }));
+			const copiedText = selection.toString();
+			await timeout(0);
+
+			assert.deepStrictEqual({ copiedText, rendered: renderedIndexes() }, {
+				copiedText: '25',
+				rendered: [25, 50, 51, 52]
 			});
 		});
 
@@ -1364,11 +1424,15 @@ suite('ListView', function () {
 			listView.setScrollTop(50 * rowHeight);
 
 			listView.splice(0, 5);
-			const afterShift = { rendered: renderedIndexes(), edgeText: listView.domElement(5)!.textContent };
+			const afterShift = {
+				rendered: renderedIndexes(),
+				edgeText: listView.domElement(5)!.textContent,
+				selectedText: listView.getUserSelectionText().replace(/\s/g, '')
+			};
 			listView.splice(5, 1);
 
 			assert.deepStrictEqual({ afterShift, afterEdgeDeleted: renderedIndexes() }, {
-				afterShift: { rendered: [5, 6, 50, 51, 52], edgeText: '10' },
+				afterShift: { rendered: [5, 6, 50, 51, 52], edgeText: '10', selectedText: '1011' },
 				afterEdgeDeleted: [50, 51, 52]
 			});
 		});
