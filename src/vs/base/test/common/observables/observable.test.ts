@@ -1684,7 +1684,14 @@ suite('observables', () => {
 				throw error;
 			});
 
-			assert.throws(() => computed.get(), e => e === error);
+			let caughtError: unknown;
+			try {
+				computed.get();
+			} catch (e) {
+				caughtError = e;
+			}
+
+			assert.strictEqual(caughtError, error);
 			assert.deepStrictEqual({ hasListeners: emitter.hasListeners(), ...disposed }, { hasListeners: false, store: 1, delayedStore: 1 });
 		});
 
