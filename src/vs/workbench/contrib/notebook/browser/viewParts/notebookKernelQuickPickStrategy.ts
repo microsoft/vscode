@@ -16,6 +16,7 @@ import { Command } from '../../../../../editor/common/languages.js';
 import { localize } from '../../../../../nls.js';
 import { ICommandService } from '../../../../../platform/commands/common/commands.js';
 import { IContextKeyService } from '../../../../../platform/contextkey/common/contextkey.js';
+import { ExtensionGalleryManifestStatus, IExtensionGalleryManifestService } from '../../../../../platform/extensionManagement/common/extensionGalleryManifest.js';
 import { ILabelService } from '../../../../../platform/label/common/label.js';
 import { ILogService } from '../../../../../platform/log/common/log.js';
 import { IProductService } from '../../../../../platform/product/common/productService.js';
@@ -52,9 +53,9 @@ type InstallExtensionPick = IQuickPickItem & { extensionIds: string[] };
 function isInstallExtensionPick(item: QuickPickInput<IQuickPickItem>): item is InstallExtensionPick {
 	return item.id === 'installSuggested' && 'extensionIds' in item;
 }
-type SearchMarketplacePick = IQuickPickItem & { id: 'install' };
+type SearchMarketplacePick = IQuickPickItem & { id: 'install'; searchMarketplace: true };
 function isSearchMarketplacePick(item: QuickPickInput<IQuickPickItem>): item is SearchMarketplacePick {
-	return item.id === 'install';
+	return 'searchMarketplace' in item;
 }
 
 type KernelSourceQuickPickItem = IQuickPickItem & { command: Command; documentation?: string };
@@ -107,7 +108,8 @@ abstract class KernelPickerStrategyBase implements IKernelPickerStrategy {
 		protected readonly _extensionWorkbenchService: IExtensionsWorkbenchService,
 		protected readonly _extensionService: IExtensionService,
 		protected readonly _commandService: ICommandService,
-		protected readonly _extensionManagementServerService: IExtensionManagementServerService
+		protected readonly _extensionManagementServerService: IExtensionManagementServerService,
+		protected readonly _extensionGalleryManifestService: IExtensionGalleryManifestService
 	) { }
 
 	async showQuickPick(editor: IActiveNotebookEditor, wantedId?: string, skipAutoRun?: boolean): Promise<boolean> {
@@ -253,16 +255,15 @@ abstract class KernelPickerStrategyBase implements IKernelPickerStrategy {
 
 		// actions
 		if (isSearchMarketplacePick(pick)) {
-			await this._showKernelExtension(
+			return this._showKernelExtension(
 				this._extensionWorkbenchService,
 				this._extensionService,
 				this._extensionManagementServerService,
 				editor.textModel.viewType,
 				[]
 			);
-			// suggestedExtension must be defined for this option to be shown, but still check to make TS happy
 		} else if (isInstallExtensionPick(pick)) {
-			await this._showKernelExtension(
+			return this._showKernelExtension(
 				this._extensionWorkbenchService,
 				this._extensionService,
 				this._extensionManagementServerService,
@@ -282,6 +283,10 @@ abstract class KernelPickerStrategyBase implements IKernelPickerStrategy {
 		this._notebookKernelService.selectKernelForNotebook(kernel, notebook);
 	}
 
+	protected _isGalleryAvailable(): boolean {
+		return this._extensionGalleryManifestService.extensionGalleryManifestStatus === ExtensionGalleryManifestStatus.Available;
+	}
+
 	protected async _showKernelExtension(
 		extensionWorkbenchService: IExtensionsWorkbenchService,
 		extensionService: IExtensionService,
@@ -289,7 +294,11 @@ abstract class KernelPickerStrategyBase implements IKernelPickerStrategy {
 		viewType: string,
 		extIds: string[],
 		isInsiders?: boolean
-	) {
+	): Promise<boolean> {
+		if (!this._isGalleryAvailable()) {
+			return false;
+		}
+
 		// If extension id is provided attempt to install the extension as the user has requested the suggested ones be installed
 		const extensionsToInstall: IExtension[] = [];
 		const extensionsToInstallOnRemote: IExtension[] = [];
@@ -349,11 +358,12 @@ abstract class KernelPickerStrategyBase implements IKernelPickerStrategy {
 			})]);
 
 			await extensionService.activateByEvent(`onNotebook:${viewType}`);
-			return;
+			return true;
 		}
 
 		const pascalCased = viewType.split(/[^a-z0-9]/ig).map(uppercaseFirstLetter).join('');
 		await extensionWorkbenchService.openSearch(`@tag:notebookKernel${pascalCased}`);
+		return true;
 	}
 
 	private async _showInstallKernelExtensionRecommendation(
@@ -380,12 +390,19 @@ abstract class KernelPickerStrategyBase implements IKernelPickerStrategy {
 		notebookTextModel: NotebookTextModel,
 		extensionWorkbenchService: IExtensionsWorkbenchService,
 	): Promise<QuickPickInput<SearchMarketplacePick | InstallExtensionPick>[] | undefined> {
+		if (!this._isGalleryAvailable()) {
+			return undefined;
+		}
+
 		const quickPickItems: QuickPickInput<SearchMarketplacePick | InstallExtensionPick>[] = [];
 
 		const language = this.getSuggestedLanguage(notebookTextModel);
 		const suggestedExtension: INotebookExtensionRecommendation | undefined = language ? this.getSuggestedKernelFromLanguage(notebookTextModel.viewType, language) : undefined;
 		if (suggestedExtension) {
 			await extensionWorkbenchService.queryLocal();
+			if (!this._isGalleryAvailable()) {
+				return undefined;
+			}
 
 			const extensions = extensionWorkbenchService.installed.filter(e =>
 				(e.enablementState === EnablementState.EnabledByEnvironment || e.enablementState === EnablementState.EnabledGlobally || e.enablementState === EnablementState.EnabledWorkspace)
@@ -408,6 +425,7 @@ abstract class KernelPickerStrategyBase implements IKernelPickerStrategy {
 		// there is no kernel, show the install from marketplace
 		quickPickItems.push({
 			id: 'install',
+			searchMarketplace: true,
 			label: localize('searchForKernels', "Browse marketplace for kernel extensions"),
 		} satisfies SearchMarketplacePick);
 
@@ -460,7 +478,8 @@ export class KernelPickerMRUStrategy extends KernelPickerStrategyBase {
 		@IExtensionManagementServerService _extensionManagementServerService: IExtensionManagementServerService,
 		@ICommandService _commandService: ICommandService,
 		@INotebookKernelHistoryService private readonly _notebookKernelHistoryService: INotebookKernelHistoryService,
-		@IOpenerService private readonly _openerService: IOpenerService
+		@IOpenerService private readonly _openerService: IOpenerService,
+		@IExtensionGalleryManifestService _extensionGalleryManifestService: IExtensionGalleryManifestService
 
 	) {
 		super(
@@ -473,6 +492,7 @@ export class KernelPickerMRUStrategy extends KernelPickerStrategyBase {
 			_extensionService,
 			_commandService,
 			_extensionManagementServerService,
+			_extensionGalleryManifestService,
 		);
 	}
 
@@ -558,7 +578,7 @@ export class KernelPickerMRUStrategy extends KernelPickerStrategyBase {
 				return;
 			}
 			quickPick.items = items;
-			if (!isInitial || items.length > 0) {
+			if (!isInitial || items.length > 0 || !this._isGalleryAvailable()) {
 				quickPick.busy = false;
 			}
 		};
@@ -590,6 +610,16 @@ export class KernelPickerMRUStrategy extends KernelPickerStrategyBase {
 			finish(undefined);
 		}));
 
+		disposables.add(this._extensionGalleryManifestService.onDidChangeExtensionGalleryManifestStatus(() => {
+			if (!this._isGalleryAvailable()) {
+				// Remove unavailable actions without waiting for kernel providers to refresh.
+				const items = quickPick.items.filter(item => !isInstallExtensionPick(item) && !isSearchMarketplacePick(item));
+				if (items.length !== quickPick.items.length) {
+					quickPick.items = items;
+				}
+			}
+			void updateItems();
+		}));
 		void updateItems(true);
 
 		disposables.add(Event.debounce<void, void>(
@@ -645,16 +675,15 @@ export class KernelPickerMRUStrategy extends KernelPickerStrategyBase {
 					return false;
 				}
 			} else if (isSearchMarketplacePick(selectedKernelPickItem)) {
-				await this._showKernelExtension(
+				return this._showKernelExtension(
 					this._extensionWorkbenchService,
 					this._extensionService,
 					this._extensionManagementServerService,
 					editor.textModel.viewType,
 					[]
 				);
-				return true;
 			} else if (isInstallExtensionPick(selectedKernelPickItem)) {
-				await this._showKernelExtension(
+				const didShow = await this._showKernelExtension(
 					this._extensionWorkbenchService,
 					this._extensionService,
 					this._extensionManagementServerService,
@@ -662,7 +691,7 @@ export class KernelPickerMRUStrategy extends KernelPickerStrategyBase {
 					selectedKernelPickItem.extensionIds,
 					this._productService.quality !== 'stable'
 				);
-				return this.displaySelectAnotherQuickPick(editor, false);
+				return didShow && this.displaySelectAnotherQuickPick(editor, false);
 			}
 		}
 
