@@ -917,6 +917,7 @@ export class Repository implements Disposable {
 	private commitCommandCenter: CommitCommandsCenter;
 	private resourceCommandResolver = new ResourceCommandResolver(this);
 	private updateModelStateCancellationTokenSource: CancellationTokenSource | undefined;
+	private pendingStatus?: { source: CancellationTokenSource; promise: Promise<GitResourceGroups>; invalidated: boolean };
 	private disposables: Disposable[] = [];
 
 	constructor(
@@ -985,7 +986,10 @@ export class Repository implements Disposable {
 		const onRepositoryWorkingTreeFileChange = filterEvent(onRepositoryFileChange, uri => !/\.git($|\\|\/)/.test(relativePath(this.repository.root, uri.fsPath)));
 
 		// Include .git/info/exclude, which is neither a working tree file nor a top-level .git file.
-		filterEvent(onRepositoryFileChange, isGitIgnoreFile)(() => this._onDidChangeIgnoreRules.fire(), undefined, sourceControlDisposables);
+		filterEvent(onRepositoryFileChange, isGitIgnoreFile)(() => {
+			this.invalidatePendingStatus();
+			this._onDidChangeIgnoreRules.fire();
+		}, undefined, sourceControlDisposables);
 
 		let onRepositoryDotGitFileChange: Event<Uri>;
 
@@ -1027,6 +1031,8 @@ export class Repository implements Disposable {
 			e.affectsConfiguration('git.branchSortOrder', root)
 			|| e.affectsConfiguration('git.untrackedChanges', root)
 			|| e.affectsConfiguration('git.ignoreSubmodules', root)
+			|| e.affectsConfiguration('git.statusLimit', root)
+			|| e.affectsConfiguration('git.decorations.enabled', root)
 			|| e.affectsConfiguration('git.openDiffOnClick', root)
 			|| e.affectsConfiguration('git.showActionButton', root)
 			|| e.affectsConfiguration('git.similarityThreshold', root)
@@ -1061,6 +1067,7 @@ export class Repository implements Disposable {
 		}
 
 		this.commitMessage = this._sourceControl.inputBox.value;
+		this.invalidatePendingStatus();
 		dispose(this.sourceControlDisposables);
 		this.sourceControlDisposables = undefined;
 		this.didDetach = true;
@@ -2397,7 +2404,9 @@ export class Repository implements Disposable {
 			options.prune = prune;
 		}
 
-		await this.run(Operation.Fetch(options.silent !== true), async () => this.repository.fetch(options));
+		// An explicit refspec can update a local branch, as in the fast-forward fetch.
+		const canReuseStatus = options.ref === undefined && options.depth === undefined;
+		await this.run(Operation.Fetch(options.silent !== true, canReuseStatus), async () => this.repository.fetch(options));
 	}
 
 	@throttle
@@ -2841,7 +2850,8 @@ export class Repository implements Disposable {
 			const result = await this.retryRun(operation, runOperation);
 
 			if (!operation.readOnly) {
-				await this.updateModelState(this.optimisticUpdateEnabled() ? getOptimisticResourceGroups() : undefined);
+				const canReuseStatus = operation.kind === OperationKind.Fetch && operation.canReuseStatus;
+				await this.updateModelState(this.optimisticUpdateEnabled() ? getOptimisticResourceGroups() : undefined, canReuseStatus);
 			}
 
 			return result;
@@ -2987,14 +2997,28 @@ export class Repository implements Disposable {
 		return folderPaths.filter(p => !ignored.has(p));
 	}
 
-	private async updateModelState(optimisticResourcesGroups?: GitResourceGroups) {
-		this.updateModelStateCancellationTokenSource?.cancel();
-
-		this.updateModelStateCancellationTokenSource = new CancellationTokenSource();
-		await this._updateModelState(optimisticResourcesGroups, this.updateModelStateCancellationTokenSource.token);
+	private invalidatePendingStatus(): void {
+		if (this.pendingStatus) {
+			this.pendingStatus.invalidated = true;
+		}
 	}
 
-	private async _updateModelState(optimisticResourcesGroups?: GitResourceGroups, cancellationToken?: CancellationToken): Promise<void> {
+	private cancelPendingStatus(): void {
+		this.pendingStatus?.source.cancel();
+		this.pendingStatus?.source.dispose();
+		this.pendingStatus = undefined;
+	}
+
+	private async updateModelState(optimisticResourcesGroups?: GitResourceGroups, canReuseStatus = false): Promise<void> {
+		this.updateModelStateCancellationTokenSource?.cancel();
+		if (!canReuseStatus || !this.isAttached || this.pendingStatus?.invalidated) {
+			this.cancelPendingStatus();
+		}
+
+		const source = new CancellationTokenSource();
+		this.updateModelStateCancellationTokenSource = source;
+		const cancellationToken = source.token;
+
 		try {
 			// Optimistically update resource groups
 			if (optimisticResourcesGroups) {
@@ -3013,12 +3037,20 @@ export class Repository implements Disposable {
 					this.getInputTemplate(),
 					this.initIsUsingVirtualFileSystem()]);
 
+			if (cancellationToken.isCancellationRequested) {
+				return;
+			}
+
+			const headChanged = this.HEAD?.name !== HEAD?.name || this.HEAD?.commit !== HEAD?.commit;
+			if (this.pendingStatus && (this.pendingStatus.invalidated || !HEAD?.commit || headChanged)) {
+				this.cancelPendingStatus();
+			}
+
 			// Reset the list of unpublished commits if HEAD has
 			// changed (ex: checkout, fetch, pull, push, publish, etc.).
 			// The list of unpublished commits will be computed lazily
 			// on demand.
-			if (this.HEAD?.name !== HEAD?.name ||
-				this.HEAD?.commit !== HEAD?.commit ||
+			if (headChanged ||
 				this.HEAD?.ahead !== HEAD?.ahead ||
 				this.HEAD?.upstream !== HEAD?.upstream) {
 				this.unpublishedCommits = undefined;
@@ -3037,23 +3069,45 @@ export class Repository implements Disposable {
 				this._onDidChangeCommitTemplate.fire();
 			}
 
-			// Execute cancellable long-running operation
+			// Fetch replaces the metadata request, not an unchanged local scan. Only the latest request publishes both.
+			const reused = this.pendingStatus;
+			if (!this.pendingStatus) {
+				const statusSource = new CancellationTokenSource();
+				this.pendingStatus = { source: statusSource, promise: this.getStatus(statusSource.token), invalidated: !this.isAttached };
+			}
 			const [resourceGroups, refs] =
 				await Promise.all([
-					this.getStatus(cancellationToken),
+					this.pendingStatus.promise,
 					this.getRefs({}, cancellationToken)]);
+
+			if (cancellationToken.isCancellationRequested) {
+				return;
+			}
+			if (reused?.invalidated) {
+				return this.updateModelState();
+			}
 
 			this._refs = refs;
 			this._updateResourceGroupsState(resourceGroups);
 
 			this._onDidChangeStatus.fire();
-		}
-		catch (err) {
+		} catch (err) {
+			if (cancellationToken.isCancellationRequested) {
+				return;
+			}
+			this.cancelPendingStatus();
 			if (err instanceof CancellationError) {
 				return;
 			}
 
 			throw err;
+		} finally {
+			source.dispose();
+			if (this.updateModelStateCancellationTokenSource === source) {
+				this.updateModelStateCancellationTokenSource = undefined;
+				this.pendingStatus?.source.dispose();
+				this.pendingStatus = undefined;
+			}
 		}
 	}
 
@@ -3092,6 +3146,9 @@ export class Repository implements Disposable {
 		// until it writes the index, every file shows up as changed. Such a result neither warns nor marks the repository
 		// as huge, which would ignore the file changes that refresh it once the operation is done.
 		const isLimitTransient = didHitLimit && (isIndexLockedAtStart || await this.isIndexLocked());
+		if (cancellationToken?.isCancellationRequested) {
+			throw new CancellationError();
+		}
 		if (isLimitTransient) {
 			this.logger.info('[Repository][getStatus] Ignoring the status limit because another git operation held the index lock');
 		}
@@ -3287,6 +3344,12 @@ export class Repository implements Disposable {
 	}
 
 	private onFileChange(uri: Uri): void {
+		// Even events suppressed while an operation is running can make its status unsafe to reuse.
+		if (this.pendingStatus && !pathEquals(uri.fsPath, path.join(this.dotGit.path, 'FETCH_HEAD')) &&
+			!isDescendant(path.join(this.dotGit.commonPath ?? this.dotGit.path, 'refs', 'remotes'), uri.fsPath)) {
+			this.invalidatePendingStatus();
+		}
+
 		const config = workspace.getConfiguration('git');
 		const autorefresh = config.get<boolean>('autorefresh');
 
@@ -3609,6 +3672,8 @@ export class Repository implements Disposable {
 	}
 
 	dispose(): void {
+		this.updateModelStateCancellationTokenSource?.cancel();
+		this.cancelPendingStatus();
 		this.detach();
 		this.disposables = dispose(this.disposables);
 	}

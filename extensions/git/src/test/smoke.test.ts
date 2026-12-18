@@ -12,7 +12,8 @@ import * as path from 'path';
 import * as sinon from 'sinon';
 import type { GitExtension, API, Repository } from '../api/git';
 import { Status } from '../api/git.constants';
-import { eventToPromise } from '../util';
+import { eventToPromise, filterEvent } from '../util';
+import { OperationKind } from '../operation';
 import { Git, findGit } from '../git';
 import { GitIgnoreDecorationProvider } from '../decorationProvider';
 import type { GitExtensionImpl } from '../api/extension';
@@ -118,6 +119,87 @@ suite('git smoke test', function () {
 			provider.dispose();
 		}
 	});
+
+	async function overlapStatus(operation: 'fetch' | 'edit' | 'head' | 'refspec' | 'refresh' | 'failure' | 'dispose') {
+		// Keep delayed file events from other tests out of the scan.
+		const model = getModel();
+		const root = await fs.promises.realpath(await fs.promises.mkdtemp(path.join(os.tmpdir(), 'git-overlap-')));
+		const sandbox = sinon.createSandbox();
+		const release = Promise.withResolvers<void>();
+		try {
+			cp.execFileSync('git', ['clone', '-q', cwd, root]);
+			// Do not let history discovery write a merge base to .git/config during the overlap.
+			cp.execFileSync('git', ['remote', 'remove', 'origin'], { cwd: root });
+			const open = sandbox.spy(model.git, 'open');
+			const apiRepository = (await git.openRepository(Uri.file(root)))!;
+			const repo = model.getRepository(root)!;
+			const local = open.firstCall.returnValue;
+			await repo.status();
+			const head = repo.HEAD!;
+			const upstream = { remote: 'origin', name: 'topic', commit: head.commit };
+			sandbox.stub(local, 'fetch').callsFake(async () => {
+				if (operation === 'edit') {
+					Reflect.get(repo, 'onFileChange').call(repo, Uri.file(path.join(root, 'app.js')));
+				}
+				sandbox.stub(local, 'getHEADRef').resolves({ ...head, commit: operation === 'head' ? 'changed' : head.commit, upstream, behind: 1 });
+				sandbox.stub(local, 'getRefs').resolves([{ ...head, name: 'origin/topic' }]);
+			});
+
+			const started = Promise.withResolvers<void>();
+			const failure = new Error('status failed');
+			const scans = sandbox.stub(local, 'getStatus').resolves({ status: [], statusLength: 0, didHitLimit: false });
+			scans.onFirstCall().callsFake(async () => {
+				started.resolve();
+				await release.promise;
+				if (operation === 'failure') {
+					throw failure;
+				}
+				return { status: [{ x: ' ', y: 'M', path: 'app.js' }], statusLength: 1, didHitLimit: false };
+			});
+			const refsRead = () => eventToPromise(filterEvent(repo.onDidRunOperation, e => e.operation.kind === OperationKind.GetRefs));
+			const initialRefs = refsRead();
+			const status = repo.status();
+			await Promise.all([started.promise, initialRefs]);
+			const nextRefs = refsRead();
+			const next = operation === 'refresh' ? repo.refresh() :
+				operation === 'refspec' ? repo.fetch({ remote: 'origin', ref: 'main:topic' }) : repo.fetchDefault({ silent: true });
+			await nextRefs;
+			if (operation === 'dispose') {
+				model.disposeRepository(repo);
+			}
+			release.resolve();
+			await Promise.all([status, operation === 'failure' ? assert.rejects(next, err => err === failure) : next]);
+			return {
+				scans: scans.callCount,
+				cancelled: scans.firstCall.args[0]?.cancellationToken?.isCancellationRequested,
+				changes: apiRepository.state.workingTreeChanges.map(change => path.basename(change.uri.fsPath)),
+				upstream: repo.HEAD?.upstream?.name,
+				behind: repo.HEAD?.behind,
+				refs: repo.refs.map(ref => ref.name)
+			};
+		} finally {
+			release.resolve();
+			sandbox.restore();
+			const repo = model.getRepository(root);
+			if (repo) {
+				model.disposeRepository(repo);
+			}
+			await fs.promises.rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+		}
+	}
+
+	test('a fetch refreshes refs without restarting an unchanged status scan', async function () {
+		assert.deepStrictEqual(await overlapStatus('fetch'), {
+			scans: 1, cancelled: false, changes: ['app.js'], upstream: 'topic', behind: 1, refs: ['origin/topic']
+		});
+	});
+
+	for (const operation of ['edit', 'head', 'refspec', 'refresh', 'failure', 'dispose'] as const) {
+		test(`does not reuse stale status after ${operation}`, async function () {
+			const { scans, cancelled, changes } = await overlapStatus(operation);
+			assert.deepStrictEqual({ scans, cancelled, changes }, { scans: operation === 'dispose' ? 1 : 2, cancelled: true, changes: [] });
+		});
+	}
 
 	test('reflects working tree changes', async function () {
 		await commands.executeCommand('workbench.view.scm');

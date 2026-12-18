@@ -94,7 +94,7 @@ export type DeleteRefOperation = BaseOperation & { kind: OperationKind.DeleteRef
 export type DeleteRemoteRefOperation = BaseOperation & { kind: OperationKind.DeleteRemoteRef };
 export type DeleteTagOperation = BaseOperation & { kind: OperationKind.DeleteTag };
 export type DiffOperation = BaseOperation & { kind: OperationKind.Diff };
-export type FetchOperation = BaseOperation & { kind: OperationKind.Fetch };
+export type FetchOperation = BaseOperation & { kind: OperationKind.Fetch; canReuseStatus: boolean };
 export type FindTrackingBranchesOperation = BaseOperation & { kind: OperationKind.FindTrackingBranches };
 export type GetBranchOperation = BaseOperation & { kind: OperationKind.GetBranch };
 export type GetBranchesOperation = BaseOperation & { kind: OperationKind.GetBranches };
@@ -153,7 +153,7 @@ export const Operation = {
 	DeleteRemoteRef: { kind: OperationKind.DeleteRemoteRef, blocking: false, readOnly: false, remote: true, retry: false, showProgress: true } as DeleteRemoteRefOperation,
 	DeleteTag: { kind: OperationKind.DeleteTag, blocking: false, readOnly: false, remote: false, retry: false, showProgress: true } as DeleteTagOperation,
 	Diff: { kind: OperationKind.Diff, blocking: false, readOnly: true, remote: false, retry: false, showProgress: false } as DiffOperation,
-	Fetch: (showProgress: boolean) => ({ kind: OperationKind.Fetch, blocking: false, readOnly: false, remote: true, retry: true, showProgress } as FetchOperation),
+	Fetch: (showProgress: boolean, canReuseStatus = false): FetchOperation => ({ kind: OperationKind.Fetch, blocking: false, readOnly: false, remote: true, retry: true, showProgress, canReuseStatus }),
 	FindTrackingBranches: { kind: OperationKind.FindTrackingBranches, blocking: false, readOnly: true, remote: false, retry: false, showProgress: true } as FindTrackingBranchesOperation,
 	GetBranch: { kind: OperationKind.GetBranch, blocking: false, readOnly: true, remote: false, retry: false, showProgress: false } as GetBranchOperation,
 	GetBranches: { kind: OperationKind.GetBranches, blocking: false, readOnly: true, remote: false, retry: false, showProgress: true } as GetBranchesOperation,
