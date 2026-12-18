@@ -51,9 +51,13 @@ export class CategoryElement implements ICheckable {
 		return this.getCheckState() === true;
 	}
 
-	getCheckState(): boolean | 'mixed' {
+	/** Undefined when every file in the category depends on an unchecked file operation. */
+	getCheckState(): boolean | 'mixed' | undefined {
 		let checked: boolean | undefined;
 		for (const file of this.category.fileOperations) {
+			if (file.isDisabled()) {
+				continue;
+			}
 			for (const edit of file.originalEdits.values()) {
 				const value = this.parent.checked.isChecked(edit);
 				if (checked !== undefined && checked !== value) {
@@ -62,14 +66,13 @@ export class CategoryElement implements ICheckable {
 				checked = value;
 			}
 		}
-		return checked ?? true;
+		return checked;
 	}
 
 	setChecked(value: boolean): void {
-		const model = this.parent;
 		for (const file of this.category.fileOperations) {
-			for (const edit of file.originalEdits.values()) {
-				model.checked.updateChecked(edit, value);
+			if (!file.isDisabled()) {
+				file.setChecked(value);
 			}
 		}
 	}
@@ -83,78 +86,20 @@ export class FileElement implements ICheckable {
 	) { }
 
 	isChecked(): boolean {
-		const model = this.parent instanceof CategoryElement ? this.parent.parent : this.parent;
-
-		let checked = true;
-
-		// only text edit children -> reflect children state
 		if (this.edit.type === BulkFileOperationType.TextEdit) {
-			checked = !this.edit.textEdits.every(edit => !model.checked.isChecked(edit.textEdit));
+			return !this.isDisabled() && this.edit.textEdits.some(edit => this.edit.parent.checked.isChecked(edit.textEdit));
 		}
-
-		// multiple file edits -> reflect single state
-		for (const edit of this.edit.originalEdits.values()) {
-			if (edit instanceof ResourceFileEdit) {
-				checked = checked && model.checked.isChecked(edit);
-			}
-		}
-
-		// multiple categories and text change -> read all elements
-		if (this.parent instanceof CategoryElement && this.edit.type === BulkFileOperationType.TextEdit) {
-			for (const category of model.categories) {
-				for (const file of category.fileOperations) {
-					if (file.uri.toString() === this.edit.uri.toString()) {
-						for (const edit of file.originalEdits.values()) {
-							if (edit instanceof ResourceFileEdit) {
-								checked = checked && model.checked.isChecked(edit);
-							}
-						}
-					}
-				}
-			}
-		}
-
-		return checked;
+		return this.edit.areFileEditsChecked();
 	}
 
 	setChecked(value: boolean): void {
-		const model = this.parent instanceof CategoryElement ? this.parent.parent : this.parent;
-		for (const edit of this.edit.originalEdits.values()) {
-			model.checked.updateChecked(edit, value);
-		}
-
-		// multiple categories and file change -> update all elements
-		if (this.parent instanceof CategoryElement && this.edit.type !== BulkFileOperationType.TextEdit) {
-			for (const category of model.categories) {
-				for (const file of category.fileOperations) {
-					if (file.uri.toString() === this.edit.uri.toString()) {
-						for (const edit of file.originalEdits.values()) {
-							model.checked.updateChecked(edit, value);
-						}
-					}
-				}
-			}
-		}
+		// Unlike a category, a file operation toggles the whole file across categories.
+		const file = this.edit.type === BulkFileOperationType.TextEdit ? this.edit : this.edit.parent.getFileOperation(this.edit.uri);
+		file.setChecked(value);
 	}
 
 	isDisabled(): boolean {
-		if (this.parent instanceof CategoryElement && this.edit.type === BulkFileOperationType.TextEdit) {
-			const model = this.parent.parent;
-			let checked = true;
-			for (const category of model.categories) {
-				for (const file of category.fileOperations) {
-					if (file.uri.toString() === this.edit.uri.toString()) {
-						for (const edit of file.originalEdits.values()) {
-							if (edit instanceof ResourceFileEdit) {
-								checked = checked && model.checked.isChecked(edit);
-							}
-						}
-					}
-				}
-			}
-			return !checked;
-		}
-		return false;
+		return this.edit.isDisabled();
 	}
 }
 
@@ -320,9 +265,14 @@ export class BulkEditAccessibilityProvider implements IListAccessibilityProvider
 		return 'checkbox';
 	}
 
+	isChecked(element: BulkEditElement): boolean | 'mixed' {
+		return element instanceof CategoryElement ? element.getCheckState() ?? false : element.isChecked();
+	}
+
 	getAriaLabel(element: BulkEditElement): string | null {
 		if (element instanceof CategoryElement) {
-			return element.category.metadata.label;
+			const { label } = element.category.metadata;
+			return element.getCheckState() === undefined ? localize('aria.disabledCategory', "{0}, unavailable", label) : label;
 		}
 
 		if (element instanceof FileElement) {
@@ -418,7 +368,7 @@ class CategoryElementTemplate extends Disposable {
 		super();
 		container.classList.add('category');
 		this.checkbox.domNode.classList.add('edit-checkbox');
-		this.checkbox.domNode.tabIndex = -1;
+		this.checkbox.domNode.setAttribute('aria-hidden', 'true');
 		container.appendChild(this.checkbox.domNode);
 		this._register(this.checkbox.onChange(() => this.element?.setChecked(this.checkbox.checked === true)));
 		this.icon = document.createElement('div');
@@ -449,9 +399,13 @@ export class CategoryElementRenderer implements ITreeRenderer<CategoryElement, F
 		const { metadata } = element.category;
 		const state = element.getCheckState();
 		template.element = element;
-		template.checkbox.checked = state;
-		template.checkbox.domNode.setAttribute('aria-label', metadata.label);
-		template.checkbox.domNode.setAttribute('aria-checked', String(state));
+		template.checkbox.checked = state ?? false;
+		if (state === undefined) {
+			template.checkbox.disable();
+		} else {
+			template.checkbox.enable();
+		}
+		template.checkbox.domNode.removeAttribute('tabindex');
 
 		if (ThemeIcon.isThemeIcon(metadata.iconPath)) {
 			// css
