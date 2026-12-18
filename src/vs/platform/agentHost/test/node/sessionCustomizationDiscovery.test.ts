@@ -5,11 +5,13 @@
 
 import assert from 'assert';
 import { CopilotClient } from '@microsoft/copilot-sdk';
+import { spy } from 'sinon';
 import { DeferredPromise, raceTimeout, timeout } from '../../../../base/common/async.js';
 import { VSBuffer } from '../../../../base/common/buffer.js';
 import { CancellationToken, CancellationTokenSource } from '../../../../base/common/cancellation.js';
 import { CancellationError } from '../../../../base/common/errors.js';
 import { Event } from '../../../../base/common/event.js';
+import { toDisposable } from '../../../../base/common/lifecycle.js';
 import { Schemas } from '../../../../base/common/network.js';
 import { URI } from '../../../../base/common/uri.js';
 import { basename } from '../../../../base/common/resources.js';
@@ -435,6 +437,48 @@ suite('SessionCustomizationDiscovery', () => {
 				{ uri: '/workspace/.github/hooks', name: '.github' },
 			],
 			changed: true,
+		});
+	});
+
+	test('watches fixed hook settings without recursively watching worktrees', async () => {
+		const seeded = Event.toPromise(fileService.onDidFilesChange);
+		await seed('/workspace/.claude/worktrees/topic/file.txt');
+		await seed('/workspace/.claude/agents/group/agent.md');
+		await seed('/workspace/.claude/commands/test.md');
+		await seed('/workspace/.github/copilot/settings.json', '{}');
+		await seed('/workspace/.github/hooks/nested/hook.json', '{}');
+		await seeded;
+
+		const watch = spy(fileService, 'watch');
+		disposables.add(toDisposable(() => watch.restore()));
+		const discovery = disposables.add(instantiationService.createInstance(SessionCustomizationDiscovery, [workspace], userHome, inMemoryPathToUri));
+		const client = hookDiscoveryClient(async () => ({ hooks: [], warnings: [], errors: [] }));
+		client.rpc.agents.getDiscoveryPaths = async () => ({
+			paths: [{ path: '/workspace/.claude/agents', scope: 'project', preferredForCreation: false, projectPath: workspace.fsPath }],
+		});
+		await discovery.discover(client, CancellationToken.None);
+
+		let changed = false;
+		disposables.add(discovery.onDidChange(() => changed = true));
+		const triggersRefresh = async (path: string) => {
+			changed = false;
+			const written = Event.toPromise(fileService.onDidFilesChange);
+			await seed(path, '{"hooks":{}}');
+			await written;
+			return changed;
+		};
+
+		assert.deepStrictEqual({
+			recursive: watch.args.filter(([, options]) => options?.recursive).map(([uri]) => uri.path).sort(),
+			worktree: await triggersRefresh('/workspace/.claude/worktrees/topic/file.txt'),
+			agent: await triggersRefresh('/workspace/.claude/agents/group/agent.md'),
+			command: await triggersRefresh('/workspace/.claude/commands/test.md'),
+			claude: await triggersRefresh('/workspace/.claude/settings.local.json'),
+			copilot: await triggersRefresh('/workspace/.github/copilot/settings.json'),
+			hooks: await triggersRefresh('/workspace/.github/hooks/nested/hook.json'),
+		}, {
+			recursive: ['/workspace/.claude/agents', '/workspace/.github/hooks'],
+			worktree: false, agent: true, command: true, claude: true, copilot: true, hooks: true,
 		});
 	});
 

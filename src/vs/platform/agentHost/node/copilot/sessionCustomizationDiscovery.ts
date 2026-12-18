@@ -500,9 +500,10 @@ export class SessionCustomizationDiscovery extends Disposable {
 
 	private getHooksDiscoveryPaths(): IDiscoveredDirectory[] {
 		const byUri = new ResourceMap<IDiscoveredDirectory>();
-		const add = (uri: URI, name: string): void => {
+		const add = (uri: URI, name: string, filenames: readonly string[] = []): void => {
 			if (!byUri.has(uri)) {
-				byUri.set(uri, { uri, type: DiscoveredType.Hook, files: [], name, writable: true });
+				const files = filenames.map(filename => ({ uri: joinPath(uri, filename), etag: '' }));
+				byUri.set(uri, { uri, type: DiscoveredType.Hook, files, name, writable: true });
 			}
 		};
 
@@ -524,7 +525,8 @@ export class SessionCustomizationDiscovery extends Disposable {
 		for (const root of workspaceFixedDiscoveryFiles) {
 			if (root.type === DiscoveredType.Hook) {
 				for (const workingDirectory of this._hookWorkingDirectories) {
-					add(joinPath(workingDirectory, ...root.path), basename(joinPath(workingDirectory, ...root.path).path));
+					const directory = joinPath(workingDirectory, ...root.path);
+					add(directory, basename(directory.path), root.filenames);
 				}
 			}
 		}
@@ -534,18 +536,34 @@ export class SessionCustomizationDiscovery extends Disposable {
 	private async _updateWatchers(discoveredDirectories: readonly IDiscoveredDirectory[], token: CancellationToken): Promise<void> {
 		const nextWatchRootUris = new ResourceMap<IWatchSpec>();
 		const toResolve = new ResourceSet();
-		const recursiveByDirectory = new ResourceMap<boolean>();
+		const directoriesToWatch = new ResourceMap<boolean>();
 		// Settings and MCP configuration are watch targets, not discovery directories.
 		const filesToWatch = [joinPath(this._userHome, 'settings.json'), joinPath(this._userHome, 'mcp-config.json')];
 
 		for (const discoveredDir of discoveredDirectories) {
 			throwIfCancelled(token);
 
-			const dirUri = discoveredDir.uri;
+			// Fixed hook settings and agent instructions only need their named files, not the entire subtree.
+			if (discoveredDir.files.length > 0) {
+				for (const file of discoveredDir.files) {
+					filesToWatch.push(file.uri);
+				}
+				continue;
+			}
+
 			const recursive = discoveredDir.type === DiscoveredType.Skill ||
 				discoveredDir.type === DiscoveredType.Instruction ||
 				discoveredDir.type === DiscoveredType.Hook;
-			recursiveByDirectory.set(dirUri, recursive);
+			directoriesToWatch.set(discoveredDir.uri, recursive);
+		}
+
+		// The SDK discovers nested Claude agents and flat commands, but omits commands from skills.getDiscoveryPaths().
+		for (const root of this._workingDirectories) {
+			directoriesToWatch.set(joinPath(root, '.claude', 'agents'), true);
+			directoriesToWatch.set(joinPath(root, '.claude', 'commands'), false);
+		}
+
+		for (const dirUri of directoriesToWatch.keys()) {
 			toResolve.add(dirUri);
 
 			let current = dirUri;
@@ -556,10 +574,6 @@ export class SessionCustomizationDiscovery extends Disposable {
 				}
 				toResolve.add(parent);
 				current = parent;
-			}
-
-			for (const file of discoveredDir.files) {
-				filesToWatch.push(file.uri);
 			}
 		}
 
@@ -589,14 +603,10 @@ export class SessionCustomizationDiscovery extends Disposable {
 			}
 		}
 
-		for (const discoveredDir of discoveredDirectories) {
+		for (const [dirUri, recursive] of directoriesToWatch) {
 			throwIfCancelled(token);
 
-			const dirUri = discoveredDir.uri;
-			const recursive = recursiveByDirectory.get(dirUri) ?? false;
-			// Agent-instruction entries only group their files under a root (the
-			// workspace folder or user home); watch the files, not the root itself.
-			if (discoveredDir.type !== DiscoveredType.AgentInstruction && existingDirectories.has(dirUri)) {
+			if (existingDirectories.has(dirUri)) {
 				addWatch(nextWatchRootUris, dirUri, recursive, dirUri, WatchTrigger.Subtree);
 			}
 

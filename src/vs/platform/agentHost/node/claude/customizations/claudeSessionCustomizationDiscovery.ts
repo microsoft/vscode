@@ -4,10 +4,12 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { URI } from '../../../../../base/common/uri.js';
-import { isEqualOrParent } from '../../../../../base/common/resources.js';
-import { Event } from '../../../../../base/common/event.js';
-import { Disposable } from '../../../../../base/common/lifecycle.js';
-import { IFileService } from '../../../../files/common/files.js';
+import { extUriBiasedIgnorePathCase, isEqual, isEqualOrParent } from '../../../../../base/common/resources.js';
+import { Emitter, Event } from '../../../../../base/common/event.js';
+import { RunOnceScheduler } from '../../../../../base/common/async.js';
+import { Disposable, DisposableResourceMap, IDisposable } from '../../../../../base/common/lifecycle.js';
+import { ResourceMap } from '../../../../../base/common/map.js';
+import { FileChangeType, FileOperationResult, IFileService, IFileStat, toFileOperationResult } from '../../../../files/common/files.js';
 import { ILogService } from '../../../../log/common/log.js';
 import { makeMcpServerCustomization, parseAgentFile, toParsedAgent, type IParsedAgent, type IParsedRule, type IParsedSkill } from '../../../../agentPlugins/common/pluginParsers.js';
 import { CustomizationType, type AgentSelection, type McpServerCustomization } from '../../../common/state/protocol/channels-session/state.js';
@@ -431,125 +433,111 @@ export function buildDiscoveredCustomizations(
 	return withBuiltinSkills(mapDiscoveredCustomizations(entries, servers, hooks, visiblePlugins, workingDirectories, userHome));
 }
 
-/**
- * The customization-source subpaths under a `.claude` directory. Only edits
- * to these should force a re-scan. Everything else under `.claude` is Claude
- * SDK runtime churn — `history.jsonl`, `projects/` (per-message transcripts),
- * `tasks/`, `file-history/`, `sessions/`, `shell-snapshots/`, `backups/`,
- * `session-env/`, `statsig`, and assorted `*-cache.json` files — all of which
- * the SDK rewrites constantly during a turn. Triggering on those produced a
- * storm of `SessionCustomizationsChanged` envelopes (thousands per session),
- * so the watcher deliberately triggers on this allowlist only.
- */
-const CLAUDE_CUSTOMIZATION_SUBPATHS: readonly string[] = Object.freeze([
-	'agents',
-	'skills',
-	'commands',
-	'rules',
-	'plugins',
-	'CLAUDE.md',
-	'settings.json',
-	'settings.local.json',
-]);
+const additionalRootDirectories = ['agents', 'skills'] as const;
+const customizationDirectories = [...additionalRootDirectories, 'commands', 'rules', 'plugins'] as const;
 
-/**
- * Watches a session's on-disk Claude customization sources and fires
- * {@link onDidChange} (debounced) whenever any of them is created, edited,
- * or removed, so the workbench re-fetches `getSessionCustomizations`.
- *
- * Watched roots:
- *  - `<cwd>/.claude` and `<userHome>/.claude` (recursive) — cover the
- *    agents / skills / commands trees, the `.claude/rules` + `.claude/CLAUDE.md`
- *    instruction sources, plus the inline `settings.json` MCP config.
- *  - `<cwd>` (non-recursive) — watched to catch the sibling `.mcp.json` and
- *    the root `CLAUDE.md` / `CLAUDE.local.md` memory files.
- *
- * The recursive `.claude` watches keep OS-level watcher count low, but the
- * change *triggers* are narrowed to {@link CLAUDE_CUSTOMIZATION_SUBPATHS} (and
- * the specific memory / `.mcp.json` files) so the SDK's high-frequency runtime
- * writes elsewhere under `.claude` (and unrelated edits in the workspace root)
- * don't force a re-scan.
- */
+interface IClaudeWatchScope {
+	readonly base: URI;
+	readonly directories: readonly URI[];
+	revision: number;
+}
+
+/** Debounces changes to the session's on-disk Claude customization sources. */
 export class ClaudeCustomizationWatcher extends Disposable {
 
 	private static readonly DEBOUNCE_MS = 300;
 
-	readonly onDidChange: Event<void>;
+	private readonly _files: URI[];
+	private readonly _recursiveWatches = this._register(new DisposableResourceMap());
+	private readonly _scheduler: RunOnceScheduler;
+
+	private readonly _onDidChange = this._register(new Emitter<void>());
+	readonly onDidChange: Event<void> = this._onDidChange.event;
 
 	constructor(
 		workingDirectories: readonly URI[] | URI | undefined,
 		userHome: URI,
-		fileService: IFileService,
-		logService: ILogService,
+		private readonly _fileService: IFileService,
+		private readonly _logService: ILogService,
 		debounceMs: number = ClaudeCustomizationWatcher.DEBOUNCE_MS,
 	) {
 		super();
 
-		const roots = distinctClaudeWorkingDirectories(Array.isArray(workingDirectories) ? workingDirectories : workingDirectories ? [workingDirectories] : []);
-		// URIs whose subtree (or exact file, for `.mcp.json`) signals a re-scan.
-		const triggers: URI[] = [];
-		const watched = new Set<string>();
-		const watch = (uri: URI, recursive: boolean) => {
-			const key = `${recursive}:${uri.toString()}`;
-			if (watched.has(key)) {
+		this._scheduler = this._register(new RunOnceScheduler(() => this._onDidChange.fire(), debounceMs));
+		const roots = URI.isUri(workingDirectories) ? [workingDirectories] : workingDirectories ?? [];
+		const primary = roots[0];
+		this._files = claudeMemoryFiles(primary, userHome);
+		if (primary) {
+			this._register(this._watch(primary, false));
+			this._files.push(URI.joinPath(primary, '.mcp.json'));
+		}
+
+		const scopes: IClaudeWatchScope[] = [];
+		for (const root of distinctClaudeWorkingDirectories([...roots, userHome])) {
+			const base = URI.joinPath(root, '.claude');
+			const names = isEqual(root, primary) || isEqual(root, userHome) ? customizationDirectories : additionalRootDirectories;
+			const scope = { base, directories: names.map(name => URI.joinPath(base, name)), revision: 0 };
+			scopes.push(scope);
+
+			// Recursing from .claude would allocate a Linux watch per directory under worktrees/.
+			this._register(this._watch(base, false));
+			this._files.push(URI.joinPath(base, 'settings.json'), URI.joinPath(base, 'settings.local.json'));
+			void this._refreshWatches(scope);
+		}
+
+		this._register(this._fileService.onDidFilesChange(event => {
+			let changed = this._files.some(file => event.contains(file));
+			for (const scope of scopes) {
+				const baseCreated = event.contains(scope.base, FileChangeType.ADDED);
+				if (baseCreated || scope.directories.some(dir => event.contains(dir))) {
+					void this._refreshWatches(scope, baseCreated);
+				}
+				changed ||= scope.directories.some(dir => event.affects(dir));
+			}
+			if (changed) {
+				this._scheduler.schedule();
+			}
+		}));
+	}
+
+	private _watch(uri: URI, recursive: boolean): IDisposable {
+		try {
+			return this._fileService.watch(uri, { recursive, excludes: [] });
+		} catch (error) {
+			this._logService.warn(`[ClaudeCustomizationWatcher] failed to watch '${uri.toString()}': ${error instanceof Error ? error.message : String(error)}`);
+			return Disposable.None;
+		}
+	}
+
+	/** Only watch existing directories: missing watch targets would be polled individually. */
+	private async _refreshWatches(scope: IClaudeWatchScope, baseCreated = false): Promise<void> {
+		const revision = ++scope.revision;
+		const children = new ResourceMap<IFileStat>(uri => extUriBiasedIgnorePathCase.getComparisonKey(uri));
+		try {
+			for (const child of (await this._fileService.resolve(scope.base)).children ?? []) {
+				children.set(child.resource, child);
+			}
+		} catch (error) {
+			if (toFileOperationResult(error) !== FileOperationResult.FILE_NOT_FOUND) {
+				this._logService.warn(`[ClaudeCustomizationWatcher] failed to resolve '${scope.base.toString()}'`, error);
 				return;
 			}
-			watched.add(key);
-			try {
-				this._register(fileService.watch(uri, { recursive, excludes: [] }));
-			} catch (err) {
-				logService.warn(`[ClaudeCustomizationWatcher] failed to watch '${uri.toString()}': ${err instanceof Error ? err.message : String(err)}`);
-			}
-		};
-
-		// Trigger only on the customization sources under a `.claude` root, not
-		// on the root itself — that would fire on every SDK runtime write (see
-		// CLAUDE_CUSTOMIZATION_SUBPATHS).
-		const addClaudeTriggers = (base: URI) => {
-			for (const sub of CLAUDE_CUSTOMIZATION_SUBPATHS) {
-				triggers.push(URI.joinPath(base, sub));
-			}
-		};
-
-		const primary = roots[0];
-		if (primary) {
-			const projectClaude = URI.joinPath(primary, '.claude');
-			watch(projectClaude, true);
-			addClaudeTriggers(projectClaude);
-			watch(primary, false);
-			triggers.push(URI.joinPath(primary, '.mcp.json'));
 		}
-		for (const additional of roots.slice(1)) {
-			const projectClaude = URI.joinPath(additional, '.claude');
-			watch(projectClaude, true);
-			triggers.push(
-				URI.joinPath(projectClaude, 'agents'),
-				URI.joinPath(projectClaude, 'skills'),
-				URI.joinPath(projectClaude, 'settings.json'),
-				URI.joinPath(projectClaude, 'settings.local.json'),
-			);
+		if (this._store.isDisposed || revision !== scope.revision) {
+			return;
 		}
-		const userClaude = URI.joinPath(userHome, '.claude');
-		watch(userClaude, true);
-		addClaudeTriggers(userClaude);
 
-		// Memory files (CLAUDE.md / CLAUDE.local.md) — reuse the scanner's
-		// canonical list so the watcher never drifts from what it actually
-		// reads. Entries already under a recursively-watched `.claude` root
-		// (e.g. `.claude/CLAUDE.md`) are harmless duplicate triggers.
-		triggers.push(...claudeMemoryFiles(primary, userHome));
+		for (const uri of scope.directories) {
+			if (!children.get(uri)?.isDirectory) {
+				this._recursiveWatches.deleteAndDispose(uri);
+			} else if (!this._recursiveWatches.has(uri)) {
+				this._recursiveWatches.set(uri, this._watch(uri, true));
+			}
+		}
 
-		// Collapse the raw file-change stream into a single debounced signal.
-		// The `DisposableStore` argument is required because `onDidChange` is a
-		// public property (see the `Event.debounce` leak-safety note).
-		this.onDidChange = Event.signal(Event.debounce(
-			Event.filter(fileService.onDidFilesChange, e => triggers.some(t => e.affects(t)), this._store),
-			(_last, e) => e,
-			debounceMs,
-			undefined,
-			undefined,
-			undefined,
-			this._store,
-		));
+		// A new .claude may already contain customizations, or only SDK runtime files.
+		if (baseCreated && (this._files.some(file => children.has(file)) || scope.directories.some(dir => this._recursiveWatches.has(dir)))) {
+			this._scheduler.schedule();
+		}
 	}
 }

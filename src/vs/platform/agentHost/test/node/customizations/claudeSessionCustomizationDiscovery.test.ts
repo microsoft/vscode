@@ -4,8 +4,10 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import { spy } from 'sinon';
 import { timeout } from '../../../../../base/common/async.js';
-import { DisposableStore } from '../../../../../base/common/lifecycle.js';
+import { Event } from '../../../../../base/common/event.js';
+import { DisposableStore, toDisposable } from '../../../../../base/common/lifecycle.js';
 import { Schemas } from '../../../../../base/common/network.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
@@ -451,6 +453,33 @@ suite('claudeSessionCustomizationDiscovery', () => {
 		// cluster inside one window rather than racing the debounce.
 		const debounceMs = 20;
 		const settle = () => timeout(debounceMs * 6);
+
+		test('only watches existing customization directories recursively and picks up new ones', async () => {
+			const seeded = Event.toPromise(fileService.onDidFilesChange);
+			await seed('/workspace/.claude/worktrees/topic/file.txt');
+			await seed('/workspace/.claude/rules/test.md');
+			await seed('/other/.claude/skills/demo/SKILL.md');
+			await seed('/other/.claude/commands/ignored.md');
+			await seed('/home/.claude/plugins/plugin.json');
+			await seeded;
+
+			const watch = spy(fileService, 'watch');
+			disposables.add(toDisposable(() => watch.restore()));
+			const additional = URI.from({ scheme: Schemas.inMemory, path: '/other' });
+			const watcher = disposables.add(new ClaudeCustomizationWatcher([workspace, additional], userHome, fileService, new NullLogService(), debounceMs));
+
+			const changed = Event.toPromise(watcher.onDidChange);
+			await seed('/workspace/.claude/commands/new.md');
+			await changed;
+
+			const paths = (recursive: boolean) => watch.args.filter(([, options]) => options?.recursive === recursive).map(([uri]) => uri.path).sort();
+			assert.deepStrictEqual({ shallow: paths(false), recursive: paths(true) }, {
+				shallow: ['/home/.claude', '/other/.claude', '/workspace', '/workspace/.claude'],
+				recursive: [
+					'/home/.claude/plugins', '/other/.claude/skills', '/workspace/.claude/commands', '/workspace/.claude/rules',
+				],
+			});
+		});
 
 		test('fires once (debounced) for changes under watched roots and ignores unrelated edits', async () => {
 			const watcher = disposables.add(new ClaudeCustomizationWatcher(workspace, userHome, fileService, new NullLogService(), debounceMs));
