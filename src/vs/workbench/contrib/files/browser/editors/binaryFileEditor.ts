@@ -8,18 +8,21 @@ import { $, addDisposableListener, EventType } from '../../../../../base/browser
 import { Button } from '../../../../../base/browser/ui/button/button.js';
 import { HoverStyle } from '../../../../../base/browser/ui/hover/hover.js';
 import { renderIcon } from '../../../../../base/browser/ui/iconLabel/iconLabels.js';
+import { WeakCachedFunction } from '../../../../../base/common/cache.js';
 import { cancelOnDispose, CancellationToken } from '../../../../../base/common/cancellation.js';
+import { toErrorMessage } from '../../../../../base/common/errorMessage.js';
 import { isCancellationError } from '../../../../../base/common/errors.js';
 import { DisposableStore } from '../../../../../base/common/lifecycle.js';
-import { PagedModel } from '../../../../../base/common/paging.js';
+import { LRUCache } from '../../../../../base/common/map.js';
 import { language } from '../../../../../base/common/platform.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { localize } from '../../../../../nls.js';
 import { SortBy, SortOrder } from '../../../../../platform/extensionManagement/common/extensionManagement.js';
+import { areSameExtensions } from '../../../../../platform/extensionManagement/common/extensionManagementUtil.js';
 import { IExtensionRecommendationNotificationService } from '../../../../../platform/extensionRecommendations/common/extensionRecommendations.js';
 import { IHoverService } from '../../../../../platform/hover/browser/hover.js';
 import { ILogService } from '../../../../../platform/log/common/log.js';
-import { INotificationService } from '../../../../../platform/notification/common/notification.js';
+import { INotificationService, Severity } from '../../../../../platform/notification/common/notification.js';
 import { Link } from '../../../../../platform/opener/browser/link.js';
 import { defaultButtonStyles } from '../../../../../platform/theme/browser/defaultStyles.js';
 import { BaseBinaryResourceEditor } from '../../../../browser/parts/editor/binaryEditor.js';
@@ -37,6 +40,7 @@ import { isEditorInputWithOptions } from '../../../../common/editor.js';
 import { DiffEditorInput } from '../../../../common/editor/diffEditorInput.js';
 import { IEditorGroup } from '../../../../services/editor/common/editorGroupsService.js';
 import { IEditorService } from '../../../../services/editor/common/editorService.js';
+import { EnablementState } from '../../../../services/extensionManagement/common/extensionManagement.js';
 import { getExtensionRatingStars, verifiedPublisherIcon } from '../../../../services/extensionManagement/common/extensionsIcons.js';
 import { IExtensionIgnoredRecommendationsService } from '../../../../services/extensionRecommendations/common/extensionRecommendations.js';
 import { ExtensionState, IExtension, IExtensionsWorkbenchService } from '../../../extensions/common/extensions.js';
@@ -47,6 +51,8 @@ import { ExtensionState, IExtension, IExtensionsWorkbenchService } from '../../.
 export class BinaryFileEditor extends BaseBinaryResourceEditor {
 
 	static readonly ID = BINARY_FILE_EDITOR_ID;
+
+	private static readonly viewerQueries = new WeakCachedFunction((_: IExtensionsWorkbenchService) => new LRUCache<string, { expires: number; candidates: IExtension[] }>(5));
 
 	constructor(
 		group: IEditorGroup,
@@ -105,9 +111,10 @@ export class BinaryFileEditor extends BaseBinaryResourceEditor {
 			icon.src = extension.iconUrl;
 		}
 		const details = row.appendChild($('.viewer-details'));
+		const showExtension = () => this.extensionsWorkbenchService.open(extension).catch(error => this.notificationService.error(error));
 		disposables.add(this.instantiationService.createInstance(Link, details, {
 			label: extension.displayName, href: extension.url ?? ''
-		}, { opener: () => this.extensionsWorkbenchService.open(extension).catch(error => this.notificationService.error(error)) }));
+		}, { opener: showExtension }));
 		const publisher = details.appendChild($('.viewer-publisher'));
 		if (extension.publisherDomain?.verified) {
 			const verified = publisher.appendChild(renderIcon(verifiedPublisherIcon));
@@ -134,34 +141,54 @@ export class BinaryFileEditor extends BaseBinaryResourceEditor {
 			install.label = label;
 			install.setAriaLabel(ariaLabel);
 		};
-		const resetInstall = () => {
-			install.enabled = true;
-			setInstallLabel(localize('installAndOpen', "Install and Open"), localize('installViewer', "Install {0} and Open File", extension.displayName));
+		let installing = false;
+		const updateInstall = () => {
+			const state = extension.state;
+			install.enabled = !installing && (state === ExtensionState.Installed || state === ExtensionState.Uninstalled);
+			if (installing || state === ExtensionState.Installing) {
+				setInstallLabel(localize('installing', "Installing..."));
+			} else if (state === ExtensionState.Installed) {
+				setInstallLabel(localize('open', "Open"), localize('openViewer', "Open File with {0}", extension.displayName));
+			} else {
+				setInstallLabel(localize('installAndOpen', "Install and Open"), localize('installViewer', "Install {0} and Open File", extension.displayName));
+			}
 		};
-		resetInstall();
+		updateInstall();
+		disposables.add(this.extensionsWorkbenchService.onChange(changed => {
+			if (!changed || areSameExtensions(changed.identifier, extension.identifier)) {
+				updateInstall();
+			}
+		}));
 		disposables.add(install.onDidClick(async () => {
-			install.enabled = false;
-			setInstallLabel(localize('installing', "Installing..."));
-			try {
-				await this.extensionsWorkbenchService.install(extension, { enable: true });
-			} catch (error) {
-				if (!isCancellationError(error)) {
-					this.notificationService.error(error);
+			let installed = extension;
+			if (extension.state === ExtensionState.Uninstalled) {
+				installing = true;
+				updateInstall();
+				try {
+					installed = await this.extensionsWorkbenchService.install(extension, { enable: true });
+				} catch (error) {
+					if (!isCancellationError(error)) {
+						this.notificationService.prompt(Severity.Error, toErrorMessage(error), [{ label: localize('showExtension', "Show Extension"), run: showExtension }]);
+					}
+					return;
+				} finally {
+					installing = false;
+					if (!token.isCancellationRequested) {
+						updateInstall();
+					}
 				}
-				if (!token.isCancellationRequested) {
-					resetInstall();
-				}
-				return;
 			}
 			if (token.isCancellationRequested || this.group.activeEditor !== input || !input.resource) {
 				return;
 			}
-			setInstallLabel(localize('installed', "Installed"));
 			if (this.editorResolverService.getEditors(input.resource).some(editor => editor.id === viewType)) {
-				await this.editorService.replaceEditors([{ editor: input, replacement: { resource: input.resource, options: { override: viewType } } }], this.group)
+				const options = { override: viewType, pinned: this.group.isPinned(input) };
+				await this.editorService.replaceEditors([{ editor: input, replacement: { resource: input.resource, options } }], this.group)
 					.catch(error => this.notificationService.error(error));
+			} else if (installed.enablementState === EnablementState.DisabledByTrustRequirement) {
+				this.notificationService.info(localize('viewerRestricted', "{0} is disabled in Restricted Mode.", extension.displayName));
 			} else {
-				this.notificationService.info(localize('viewerUnavailable', "{0} is installed but its editor is not available for this file.", extension.displayName));
+				this.notificationService.info(installed.runtimeState?.reason ?? localize('viewerUnavailable', "{0} is installed but its editor is not available for this file.", extension.displayName));
 			}
 		}));
 
@@ -171,26 +198,55 @@ export class BinaryFileEditor extends BaseBinaryResourceEditor {
 		return container;
 	}
 
+	private async getViewerCandidates(query: string, token: CancellationToken): Promise<IExtension[]> {
+		// Share gallery results (including their manifest caches) across groups, not the match for a particular file.
+		const cache = BinaryFileEditor.viewerQueries.get(this.extensionsWorkbenchService);
+		const cached = cache.get(query);
+		if (cached && cached.expires > Date.now()) {
+			return cached.candidates;
+		}
+
+		const limit = 25;
+		const results = await this.extensionsWorkbenchService.queryGallery({
+			text: query, source: 'binaryFileEditor', sortBy: SortBy.InstallCount, sortOrder: SortOrder.Descending, pageSize: limit
+		}, token);
+		const candidates = results.firstPage.slice(0, limit);
+		for (let page = 1; candidates.length < Math.min(limit, results.total) && !token.isCancellationRequested; page++) {
+			const next = await results.getPage(page, token);
+			if (!next.length) {
+				break;
+			}
+			candidates.push(...next.slice(0, limit - candidates.length));
+		}
+		candidates.sort((a, b) => (b.installCount ?? 0) - (a.installCount ?? 0));
+		if (!token.isCancellationRequested) {
+			cache.set(query, { expires: Date.now() + 5 * 60_000, candidates });
+		}
+		return candidates;
+	}
+
 	private async findViewer(resource: URI, query: string, token: CancellationToken): Promise<{ extension: IExtension; viewType: string; installCount: number } | undefined> {
-		const results = new PagedModel(await this.extensionsWorkbenchService.queryGallery({ text: query, sortBy: SortBy.InstallCount, sortOrder: SortOrder.Descending, pageSize: 10 }, token));
+		const candidates = await this.getViewerCandidates(query, token);
 		const ignored = this.ignoredRecommendationsService.ignoredRecommendations;
-		for (let i = 0; i < results.length; i++) {
-			const extension = await results.resolve(i, token);
-			if (!extension || token.isCancellationRequested) {
-				break;
-			}
+		for (const extension of candidates) {
 			const installCount = extension.installCount;
-			if (installCount !== undefined && installCount <= 50_000) {
+			if (token.isCancellationRequested || !installCount || installCount <= 50_000) {
 				break;
 			}
-			if (!installCount || extension.state !== ExtensionState.Uninstalled || extension.deprecationInfo || ignored.includes(extension.identifier.id.toLowerCase())) {
+			if (extension.state !== ExtensionState.Uninstalled || extension.deprecationInfo || ignored.includes(extension.identifier.id.toLowerCase())) {
 				continue;
 			}
 
 			try {
-				const manifest = await extension.getManifest(token);
+				const manifest = await extension.getManifest(token).catch(error => {
+					// A shared manifest request may have been cancelled by another editor.
+					if (isCancellationError(error) && !token.isCancellationRequested) {
+						return extension.getManifest(token);
+					}
+					throw error;
+				});
 				const editor = manifest?.contributes?.customEditors?.find(editor => editor.viewType && editor.selector?.some(selector =>
-					selector.filenamePattern && selector.filenamePattern !== '*' && selector.filenamePattern !== '**/*' && globMatchesResource(selector.filenamePattern, resource)
+					selector.filenamePattern && /[a-z0-9]/i.test(selector.filenamePattern) && globMatchesResource(selector.filenamePattern, resource)
 				));
 				if (editor && !token.isCancellationRequested && await this.extensionsWorkbenchService.canInstall(extension) === true) {
 					return { extension, viewType: editor.viewType, installCount };
