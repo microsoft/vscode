@@ -43,20 +43,16 @@ export interface IAgentSdkSetupStateInputs {
  * The whole decision, as one pure function: what the banner renders and what the
  * funnel records are two readings of this one state.
  *
- * The download is offered before any other check, because it applies to
- * everyone: we fetch a large SDK onto the user's machine, and that is worth
- * saying whether or not they have models already.
+ * Offer the download before checking accounts. Remembered consent lets a
+ * turn fetch the SDK, but a user without models needs a way to start the
+ * download before they can send a turn.
  */
 export function getAgentSdkSetupState(inputs: IAgentSdkSetupStateInputs): AgentSdkSetupState | undefined {
-	if (inputs.download === 'notDownloaded') {
-		// A request we sent covers the gap before the host answers it, so standing
-		// consent (or a click) never flashes the offer it has already satisfied.
+	if (inputs.download === 'notDownloaded' || (inputs.download === 'downloadOnUse' && !inputs.hasModels)) {
+		// Hide the offer while waiting for the host to acknowledge a click.
 		return inputs.downloadRequested ? undefined : 'downloadOffered';
 	}
-	if (inputs.download === 'downloadOnUse' || inputs.download === 'downloading') {
-		return undefined;
-	}
-	if (!inputs.entitlementResolved) {
+	if (inputs.download !== 'ready' || !inputs.entitlementResolved) {
 		return undefined;
 	}
 	if (inputs.hasModels) {

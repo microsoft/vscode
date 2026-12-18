@@ -31,8 +31,8 @@ export function agentSdkSetupStatusKey(agent: string): string {
 /**
  * Whether the agent's SDK can be loaded without a network fetch.
  *
- * `downloadOnUse` means the SDK is absent, but this host remembers consent and
- * will fetch it only when an agent turn needs it.
+ * `downloadOnUse` means the SDK is absent and remembered consent allows a
+ * turn to fetch it on demand. An explicit download can also be requested.
  *
  * Deliberately the *only* thing on the wire: account state is derivable from the
  * model list, which already flows over AHP — `ready` plus zero models means "no
