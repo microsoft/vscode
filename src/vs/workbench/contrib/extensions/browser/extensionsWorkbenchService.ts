@@ -1875,6 +1875,11 @@ export class ExtensionsWorkbenchService extends Disposable implements IExtension
 
 	async restartExtensions(message?: string): Promise<void> {
 		await this.whenInitialized;
+		// Unlike queryLocal, reconciliation must not treat a failed inventory query as an empty installation.
+		const productVersion = this.getProductVersion();
+		for (const extensions of this.extensionsServers) {
+			await extensions.queryInstalled(productVersion);
+		}
 		await this.updateRunningExtensions(message, false, true);
 	}
 

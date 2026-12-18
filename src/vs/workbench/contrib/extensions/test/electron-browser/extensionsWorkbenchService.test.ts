@@ -1797,6 +1797,50 @@ suite('ExtensionsWorkbenchServiceTest', () => {
 		return { stop, start };
 	}
 
+	test('restart extensions keeps the current hosts when inventory queries fail', async () => {
+		stubConfiguration(false, false);
+		const healthy = aLocalExtension('healthy');
+		const error = new Error('inventory query failed');
+		const { stop, start } = stubExtensionRestart([toExtensionDescription(healthy)]);
+		instantiationService.stub(IExtensionManagementService, 'getInstalled', async () => { throw error; });
+		testObject = disposableStore.add(instantiationService.createInstance(ExtensionsWorkbenchService));
+		await testObject.whenInitialized;
+
+		await assert.rejects(testObject.restartExtensions(), err => err === error);
+		assert.deepStrictEqual({ stop: stop.callCount, start: start.callCount }, { stop: 0, start: 0 });
+	});
+
+	test('restart extensions retries a failed initial inventory before reconciling running extensions', async () => {
+		stubConfiguration(false, false);
+		const installed = aLocalExtension('a', { version: '2.0.0' }, { location: URI.file('/extensions/pub.a-2.0.0') });
+		const running = toExtensionDescription(aLocalExtension('a', { version: '1.0.0' }, { location: URI.file('/extensions/pub.a-1.0.0') }));
+		const healthy = aLocalExtension('healthy');
+		const getInstalled = sinon.stub<[], Promise<ILocalExtension[]>>().resolves([installed, healthy]);
+		getInstalled.onFirstCall().rejects(new Error('initial inventory query failed'));
+		const { stop, start } = stubExtensionRestart([running, toExtensionDescription(healthy)]);
+		instantiationService.stub(IExtensionManagementService, 'getInstalled', getInstalled);
+		testObject = disposableStore.add(instantiationService.createInstance(ExtensionsWorkbenchService));
+		await testObject.whenInitialized;
+
+		await testObject.restartExtensions();
+
+		assert.deepStrictEqual({
+			queries: getInstalled.callCount,
+			updates: start.firstCall.args[0],
+			stoppedFirst: stop.calledBefore(start),
+		}, { queries: 2, updates: { toAdd: [installed], toRemove: [running.identifier.value] }, stoppedFirst: true });
+	});
+
+	test('restart extensions removes an uninstalled extension after a successful empty inventory query', async () => {
+		const running = toExtensionDescription(aLocalExtension('removed'));
+		const { start } = stubExtensionRestart([running]);
+		testObject = await aWorkbenchService();
+
+		await testObject.restartExtensions();
+
+		assert.deepStrictEqual(start.firstCall.args[0], { toAdd: [], toRemove: [running.identifier.value] });
+	});
+
 	test('restart extensions waits for the initial inventory before reconciling running extensions', async () => {
 		const installed = aLocalExtension('a', { version: '2.0.0' }, { location: URI.file('/extensions/pub.a-2.0.0') });
 		const running = toExtensionDescription(aLocalExtension('a', { version: '1.0.0' }, { location: URI.file('/extensions/pub.a-1.0.0') }));
