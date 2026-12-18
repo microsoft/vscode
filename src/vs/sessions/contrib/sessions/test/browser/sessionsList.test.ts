@@ -91,6 +91,7 @@ import { AgentMergeSessionState } from '../../../../../platform/agentHost/common
 import { MessageKind } from '../../../../../platform/agentHost/common/state/protocol/state.js';
 import { getSessionChatDragData, isSessionChatDrag, SessionsDataTransfers } from '../../../../../workbench/contrib/sessions/browser/dnd.js';
 import { IsPhoneLayoutContext, SessionIsArchivedContext, SessionSupportsMultipleChatsContext } from '../../../../../workbench/contrib/sessions/common/contextkeys.js';
+import { ICanvas } from '../../../../../workbench/common/canvasReference.js';
 import { IsSessionsWindowContext, WorkbenchModeContext, WorkbenchScopeContext } from '../../../../../workbench/common/contextkeys.js';
 import { ACKNOWLEDGE_INBOX_SESSION_COMMAND_ID, ARCHIVE_CHAT_COMMAND_ID, ARCHIVE_SESSION_COMMAND_ID, ARCHIVE_SESSION_GROUP_COMMAND_ID, ARCHIVE_SESSIONS_WITH_UNDO_COMMAND_ID, SHOW_SESSION_APPLICATION_FILTERS_COMMAND_ID, UNARCHIVE_CHAT_COMMAND_ID } from '../../../../../workbench/contrib/sessions/common/sessionCommands.js';
 import { getSessionApplication } from '../../../../../workbench/services/sessions/common/sessionApplication.js';
@@ -3606,6 +3607,42 @@ suite('Sessions - SessionsList', () => {
 				navigationRows: 0,
 				afterUnpin: ['Automations', 'Canvases', 'No canvases'],
 			});
+		});
+
+		test('updates the pinned canvas icon in both sidebar layouts when the canvas supplies an image', () => {
+			const image = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+			for (const separateNavigation of [false, true]) {
+				const canvas = observableValue<ICanvas | undefined>(disposables, upcastPartial<ICanvas>({ title: 'Agent Plan' }));
+				const state = observableValue(disposables, PinnedCanvasState.Live);
+				const pin = upcastPartial<IPinnedCanvas>({
+					id: 'plan', title: constObservable('Agent Plan'), chatTitle: constObservable(undefined), state, canvas,
+				});
+				const harness = createListHarness(disposables, [], instantiationService => {
+					ChatContextKeys.enabled.bindTo(instantiationService.get(IContextKeyService)).set(true);
+				});
+				const navigationContainer = harness.createContainer();
+				const listContainer = harness.createContainer();
+				const list = harness.store.add(harness.instantiationService.createInstance(SessionsList, listContainer, {
+					grouping: () => SessionsGrouping.Date,
+					sorting: () => SessionsSorting.Created,
+					showNavigationShortcuts: () => separateNavigation,
+					navigationContainer,
+					pinnedCanvases: upcastPartial<IPinnedCanvasService>({ enabled: constObservable(true), entries: constObservable([pin]), selected: constObservable(undefined) }),
+					onSessionOpen: () => { },
+				}));
+				list.layout(300, 400);
+				const icon = (separateNavigation ? navigationContainer : listContainer).querySelector('.session-section-pinned-canvas .session-section-icon');
+				assert.ok(icon);
+				const fallback = icon.classList.contains('codicon-preview');
+				canvas.set(upcastPartial<ICanvas>({ title: 'Agent Plan', icon: URI.parse(image) }), undefined);
+				const supplied = mainWindow.getComputedStyle(icon).backgroundImage.includes(image);
+				transaction(tx => {
+					canvas.set(undefined, tx);
+					state.set(PinnedCanvasState.Unavailable, tx);
+				});
+				const unavailable = icon.classList.contains('codicon-circle-slash') && mainWindow.getComputedStyle(icon).backgroundImage === 'none';
+				assert.deepStrictEqual({ fallback, supplied, unavailable }, { fallback: true, supplied: true, unavailable: true });
+			}
 		});
 
 		test('runs a pinned canvas row toolbar action for its pin in both sidebar layouts without opening the canvas', async () => {

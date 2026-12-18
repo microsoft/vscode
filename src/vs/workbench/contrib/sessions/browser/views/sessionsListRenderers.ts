@@ -66,6 +66,7 @@ import { IOpenerService } from '../../../../../platform/opener/common/opener.js'
 import { ILabelService } from '../../../../../platform/label/common/label.js';
 import { BRANCH_CHANGES_CHANGESET_ID, getChatCapabilities, getGitHubRepositoryOfRemoteFile, getSessionPresentationWorkspace, getSessionStatusMessage, getSessionWorkspaceKind, GITHUB_REMOTE_FILE_SCHEME, IChat, ISession, ISessionWorkspace, SessionStatus, SessionWorkspaceKind, hasMixedChatHarnesses } from '../../../../services/sessions/common/session.js';
 import { ISessionChangesStats, readChatChangesStats } from '../../../../services/sessions/common/sessionChangesStatsCache.js';
+import { acquireCanvasIconClasses } from '../../../canvases/browser/canvasIcons.js';
 import { AgentSessionApprovalModel, agentSessionApprovalId, IAgentSessionApprovalInfo } from '../../../chat/browser/agentSessions/agentSessionApprovalModel.js';
 import { getTerminalExecutionTargetDescription, getTerminalExecutionTargetMessage } from '../../../chat/common/chat.js';
 import { IVoicePlaybackService } from '../../../chat/common/voicePlaybackService.js';
@@ -3418,7 +3419,10 @@ export class SessionSectionRenderer implements ITreeRenderer<SessionListItem, Fu
 		template.icon.style.display = '';
 		template.elementDisposables.add(autorun(reader => {
 			const state = entry.state.read(reader);
-			template.icon.className = `session-section-icon ${ThemeIcon.asClassName(state === PinnedCanvasState.Unavailable ? Codicon.circleSlash : Codicon.preview)}`;
+			const iconClasses = state === PinnedCanvasState.Unavailable
+				? ThemeIcon.asClassNameArray(Codicon.circleSlash)
+				: reader.delayedStore.add(acquireCanvasIconClasses(entry.canvas.read(reader)?.icon)).classes;
+			template.icon.className = ['session-section-icon', ...iconClasses].join(' ');
 			template.container.classList.toggle('pending', state === PinnedCanvasState.Pending);
 			template.container.classList.toggle('unavailable', state === PinnedCanvasState.Unavailable);
 			template.label.textContent = entry.title.read(reader);
