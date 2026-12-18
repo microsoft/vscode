@@ -150,6 +150,10 @@ A session groups one or more chats and exposes a main chat. Providers advertise 
 
 Chat origin and interactivity describe whether a chat is user-created, tool-created, interactive, read-only, or hidden. Presentation code uses those contracts instead of inferring behavior from resource shape.
 
+Providers may expose the last measured size of a chat's saved history through `IChat.historySize`. A bound chat requests a refresh independently of loading the conversation. List rows read only the known size of the chat they represent, never a sum across the session.
+
+When opening a fresh chat in a session, both window types run `onWillOpen` after creation and before binding the composer, only if the navigation is still current. This lets a continuation prefill an editable draft with the source chat's provider-owned link without copying the transcript or sending a request.
+
 Draft-only interactivity allows local composition without permitting sends or transcript mutations. Providers may use it for recoverable offline sessions. User composition can request a connection through the owning chat group's connection controller; restored drafts and focus changes do not request a connection.
 
 `ISessionsManagementService.sendRequestInBackground` sends to an explicit existing session/chat through its provider without navigating or discarding an unrelated new-session draft. Unlike the composer's fire-and-forget background option, it waits for provider acceptance and propagates errors so callers can acknowledge submission accurately.

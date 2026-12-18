@@ -967,6 +967,7 @@ export interface IAgentHostAdapterOptions {
 	 * for operations that name a chat to the host.
 	 */
 	readonly getBackendChatResource?: (chat: URI) => URI | undefined;
+	readonly createHistorySize?: (provider: string, session: URI, chat?: URI) => IChat['historySize'];
 	/** Agent capability lookup shared by every adapter owned by this provider. */
 	readonly agentCapabilities: IObservable<ReadonlyMap<string, AgentCapabilities | undefined> | undefined>;
 	/**
@@ -1130,6 +1131,7 @@ function applyConnectionInteractivity(interactivity: ChatInteractivity, readOnly
 
 /** Per-chat views derived from the session's parsed output stream and metadata. */
 interface IChatOutputObs {
+	readonly historySize?: IChat['historySize'];
 	readonly lastTurnChanges: IObservable<readonly ISessionTurnFileChange[]>;
 	readonly customizations: IObservable<readonly ISessionChatCustomization[]>;
 	readonly canvases: IObservable<readonly ISessionCanvas[] | undefined>;
@@ -1289,6 +1291,7 @@ class AdditionalChat extends Disposable {
 			changesets,
 			// Catalog-backed, so session lists can read it without acquiring chat details.
 			changesSummary: this._changesSummary,
+			historySize: output?.historySize,
 			lastTurnChanges: output?.lastTurnChanges,
 			customizations: output?.customizations,
 			canvases: output?.canvases,
@@ -1988,6 +1991,7 @@ export class AgentHostSessionAdapter extends Disposable implements ISession {
 			changes: defaultChatChanges,
 			changesets: defaultChatChangesets,
 			changesSummary: this._defaultChatChangesSummary,
+			historySize: this._options.createHistorySize?.(this.agentProvider, this.backendUri),
 			lastTurnChanges: derived(reader => {
 				const chatUri = defaultChatUriObs.read(reader);
 				return chatUri ? sessionOutput.getLastTurnChanges(chatUri).read(reader) : [];
@@ -2464,6 +2468,7 @@ export class AgentHostSessionAdapter extends Disposable implements ISession {
 		const backendUri = URI.parse(summary.resource);
 		const changesGate = this._createObservedSubscriptionGate(true);
 		const output: IChatOutputObs = {
+			historySize: this._options.createHistorySize?.(summary.provider ?? this.agentProvider, this.backendUri, backendUri),
 			lastTurnChanges: this._sessionOutput.getLastTurnChanges(backendUri),
 			customizations: this._sessionOutput.getChatCustomizations(backendUri),
 			...this._createChatCanvases(backendUri),
@@ -5635,7 +5640,7 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 	 * the bits that are uniform across hosts (`icon`, `loading`,
 	 * `mapDiffUri`) from the corresponding hooks.
 	 */
-	protected abstract _adapterOptions(agentProvider: string): Pick<IAgentHostAdapterOptions, 'buildWorkspace' | 'readOnly' | 'defaultChangesetKind' | 'preserveStatusWhenDisconnected' | 'externalSessionState' | 'useSessionTitleForDefaultChat' | 'isSessionTitlePlaceholder' | 'supportsCanvasPresentation' | 'supportsChatFolders' | 'servesFolderScopes'>;
+	protected abstract _adapterOptions(agentProvider: string): Pick<IAgentHostAdapterOptions, 'buildWorkspace' | 'readOnly' | 'defaultChangesetKind' | 'preserveStatusWhenDisconnected' | 'externalSessionState' | 'useSessionTitleForDefaultChat' | 'isSessionTitlePlaceholder' | 'supportsCanvasPresentation' | 'supportsChatFolders' | 'servesFolderScopes' | 'createHistorySize'>;
 
 	/**
 	 * Hook to normalize a session's metadata before it is cached, keyed, or

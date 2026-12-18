@@ -766,7 +766,7 @@ suite('EditorWindowSessionsService', () => {
 
 		// A's provider still creates its new chat, as switching the harness of A's composer does, when the user opens B
 		creating = new DeferredPromise<IChat | undefined>();
-		const creatingInA = service.openNewChatInSession(a, { harness: 'other' });
+		const creatingInA = service.openNewChatInSession(a, { harness: 'other', onWillOpen: () => assert.fail('superseded chat must not be prefilled') });
 		await service.openSession(b.resource);
 		creating.complete(a.mainChat.get());
 		await creatingInA;
@@ -776,12 +776,12 @@ suite('EditorWindowSessionsService', () => {
 		// A's open still prepares its session when the user starts a new chat in B
 		const openingA = service.openSession(a.resource);
 		await timeout(0);
-		await service.openNewChatInSession(b);
+		await service.openNewChatInSession(b, { forceNew: true, onWillOpen: () => shown.push('prefill') });
 		preparingA.complete();
 		await openingA;
 		const openOverLaterNewChat = shown.splice(0);
 		registration.dispose();
 
-		assert.deepStrictEqual({ newChatOverLaterOpen, openOverLaterNewChat }, { newChatOverLaterOpen: ['b'], openOverLaterNewChat: ['b chat'] });
+		assert.deepStrictEqual({ newChatOverLaterOpen, openOverLaterNewChat }, { newChatOverLaterOpen: ['b'], openOverLaterNewChat: ['prefill', 'b chat'] });
 	});
 });

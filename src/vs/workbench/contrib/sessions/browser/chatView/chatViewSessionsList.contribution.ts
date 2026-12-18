@@ -25,11 +25,14 @@ import { AgentSessionsViewerOrientation, AgentSessionsViewerPosition } from '../
 import { HideAgentSessionsSidebar, ShowAgentSessionsSidebar } from '../../../chat/browser/agentSessions/agentSessionsActions.js';
 import { ChatViewId } from '../../../chat/browser/chat.js';
 import { IChatViewHostService } from '../../../chat/browser/chatViewHost.js';
+import { IChatInputNotificationService } from '../../../chat/browser/widget/input/chatInputNotificationService.js';
+import type { ChatViewPane } from '../../../chat/browser/widgetHosts/viewPane/chatViewPane.js';
 import { ChatContextKeys } from '../../../chat/common/actions/chatContextKeys.js';
 import { ChatConfiguration } from '../../../chat/common/constants.js';
 import { ISessionsManagementService } from '../../common/sessionsManagement.js';
 import { registerAgentsViewNewSessionActions } from '../agentsView/agentsChatPartActions.js';
 import { ChatViewSessionsListProvider } from '../agentsView/chatViewSessionsList.js';
+import { watchChatHistorySize } from '../chat/chatWidgetUtils.js';
 import { IEditorWindowShownChatService } from '../agentsView/editorWindowMainSessionHost.js';
 import { ChatViewSessionsGroupingState, EditorWindowSessionsList } from '../agentsView/editorWindowSessionsList.js';
 import { ChatViewSessionsListTitleContext } from '../views/sessionsView.js';
@@ -129,6 +132,7 @@ class ChatViewSessionsListFeature extends Disposable {
 		@IContextKeyService contextKeyService: IContextKeyService,
 		@IWorkbenchEnvironmentService private readonly _environmentService: IWorkbenchEnvironmentService,
 		@IEditorWindowShownChatService private readonly _shownChatService: IEditorWindowShownChatService,
+		@IChatInputNotificationService private readonly _inputNotifications: IChatInputNotificationService,
 		@ISessionsManagementService private readonly _sessionsManagementService: ISessionsManagementService,
 		@IViewsService private readonly _viewsService: IViewsService,
 		@IUriIdentityService private readonly _uriIdentityService: IUriIdentityService,
@@ -198,6 +202,15 @@ class ChatViewSessionsListFeature extends Disposable {
 		}));
 
 		const chatViewVisible = observableFromEvent(this, Event.filter(viewsService.onDidChangeViewVisibility, e => e.id === ChatViewId), () => viewsService.isViewVisible(ChatViewId));
+		const boundChat = shown.map(target => target?.chat);
+		const boundSession = shown.map(target => target?.session);
+		this._register(autorun(reader => {
+			const chat = sessionsOnly.read(reader) ? undefined : boundChat.read(reader);
+			const widget = chat?.historySize && viewsService.getViewWithId<ChatViewPane>(ChatViewId)?.widget;
+			if (widget) {
+				watchChatHistorySize(boundSession.read(reader), chat, widget.viewModel?.model, widget.inputPart.inputUri, this._inputNotifications, reader.store);
+			}
+		}));
 		const readMarker = new ShownChatReadMarker(sessionsManagementService, this._uriIdentityService.extUri);
 		this._register(autorun(reader => {
 			const visible = !sessionsOnly.read(reader) && chatViewVisible.read(reader) ? shown.read(reader) : undefined;
