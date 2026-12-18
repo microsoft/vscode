@@ -128,25 +128,31 @@ suite('File Watcher (parcel) request deduplication', () => {
 		assert.deepStrictEqual(await watcher.deduplicateRequests([first, second]), [first, second]);
 	});
 
-	test('uncorrelated requests keep a child folder only when Parcel skips it in its parent request', async () => {
+	test('uncorrelated requests keep a child folder only when Parcel skips its contents in its parent request', async () => {
 		const watcher = store.add(new TestParcelWatcher());
 		const root = isWindows ? 'C:\\workspace' : '/workspace';
-		const dependency = join(root, 'node_modules', 'pkg');
-		const watch = async (...requests: [string, ...string[]][]) => (await watcher.deduplicateRequests(requests.map(([path, ...excludes]) => ({ path, excludes, recursive: true })))).map(request => request.path);
+		const otherCaseRoot = isWindows ? 'C:\\Workspace' : '/Workspace';
+		const dependencies = join(root, 'node_modules');
+		const dependency = join(dependencies, 'pkg');
+		const watch = async (...requests: [string, ...string[]][]) => (await watcher.deduplicateRequests(requests.map(([path, ...excludes]) => ({ path, excludes, recursive: true })))).map(request => request.path).sort();
 
 		assert.deepStrictEqual({
 			excludedFolder: await watch([join(root, '.claude', 'worktrees', 'topic', '.claude'), 'worktrees'], [join(root, '.claude', 'agents')], [join(root, '.claude'), 'worktrees']),
 			excludedGlob: await watch([join(root, 'src')], [dependency], [root, '**/node_modules/**']),
-			globAboveWatchedFolder: await watch([dependency], [join(root, 'node_modules'), '**/node_modules/**']),
+			globAboveWatchedFolder: await watch([dependency], [dependencies, '**/node_modules/**']),
 			absoluteGlob: await watch([join(root, 'cache', 'data')], [root, `${root}/cache/*`]),
 			globOnParentFolder: await watch([dependency], [root, '**/node_modules']),
+			globOnChildFolder: await watch([dependencies], [root, '**/node_modules']),
+			otherCase: await watch([join(otherCaseRoot, 'cache', 'data')], [root, 'cache/**']),
 		}, {
 			excludedFolder: [join(root, '.claude'), join(root, '.claude', 'worktrees', 'topic', '.claude')],
-			excludedGlob: [root, dependency],
-			globAboveWatchedFolder: [join(root, 'node_modules')],
+			excludedGlob: [dependency, root].sort(),
+			globAboveWatchedFolder: [dependencies],
 			absoluteGlob: [root],
 			// Only Linux skips the contents of a folder that a glob excludes
-			globOnParentFolder: isLinux ? [root, dependency] : [root],
+			globOnParentFolder: isLinux ? [dependency, root].sort() : [root],
+			globOnChildFolder: isLinux ? [dependencies, root].sort() : [root],
+			otherCase: [join(otherCaseRoot, 'cache', 'data'), root].sort(),
 		});
 	});
 
@@ -857,6 +863,30 @@ suite.skip('File Watcher (parcel)', function () {
 
 		assert.strictEqual(Array.from(watcher.watchers).length, 2);
 		await basicCrudTest(join(excludedPath, 'newFile.txt'));
+	});
+
+	test('watching a folder that an overlapping uncorrelated request excludes with a glob reports each change once', async function () {
+		const folder = join(testDir, 'deep');
+		await watcher.watch([
+			{ path: testDir, excludes: ['**/deep'], recursive: true },
+			{ path: folder, excludes: [], recursive: true }
+		]);
+
+		const filePath = join(folder, 'newFile.txt');
+		let added = 0;
+		const listener = watcher.onDidChangeFile(events => {
+			added += events.filter(event => event.type === FileChangeType.ADDED && extUriBiasedIgnorePathCase.isEqual(event.resource, URI.file(filePath))).length;
+		});
+		try {
+			const changeFuture = awaitEvent(watcher, filePath, FileChangeType.ADDED);
+			await Promises.writeFile(filePath, 'Hello World');
+			await changeFuture;
+			await timeout(500);
+		} finally {
+			listener.dispose();
+		}
+
+		assert.strictEqual(added, 1);
 	});
 
 	test('watching same or overlapping paths supported when correlation is applied', async () => {

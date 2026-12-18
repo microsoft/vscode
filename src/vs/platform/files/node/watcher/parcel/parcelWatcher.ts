@@ -16,7 +16,8 @@ import { GLOBSTAR, ParsedPattern, parse, patternsEquals } from '../../../../../b
 import { BaseWatcher } from '../baseWatcher.js';
 import { TernarySearchTree } from '../../../../../base/common/ternarySearchTree.js';
 import { normalizeNFC } from '../../../../../base/common/normalization.js';
-import { normalize, join, relative, resolve, sep } from '../../../../../base/common/path.js';
+import { ltrim } from '../../../../../base/common/strings.js';
+import { normalize, join, resolve, sep } from '../../../../../base/common/path.js';
 import { isLinux, isMacintosh, isWindows } from '../../../../../base/common/platform.js';
 import { Promises, realcase } from '../../../../../base/node/pfs.js';
 import { FileChangeType, IFileChange } from '../../../common/files.js';
@@ -45,34 +46,59 @@ function normalizeParcelExclude(exclude: string): string {
 }
 
 /**
- * Matches the paths inside the folder of `request` that Parcel does not report.
+ * The paths inside the folder of a watch request that Parcel skips.
+ */
+interface IParcelExcludes {
+
+	/**
+	 * Whether Parcel does not report changes to `path` itself.
+	 */
+	excludesPath(path: string): boolean;
+
+	/**
+	 * Whether Parcel does not report any change inside the folder `path`.
+	 */
+	excludesContents(path: string): boolean;
+}
+
+/**
  * Like Parcel, an exclude that is not a glob is a folder whose contents are
  * excluded too, and glob excludes match the path relative to the watched folder.
- * On Linux, Parcel also never watches the contents of a folder that a glob excludes.
+ * On Linux, Parcel never watches the contents of a folder that a glob excludes.
+ * On Windows and macOS, it matches every path on its own, so only a glob ending
+ * in `/**` excludes the contents of the folders that the rest of it matches.
  */
-function parseExcludes(request: IRecursiveWatchRequest): (path: string) => boolean {
+function parseExcludes(request: IRecursiveWatchRequest): IParcelExcludes {
 	const ignoreCase = !isLinux;
 	const excludes = request.excludes.map(normalizeParcelExclude);
 	const folders = excludes.map(exclude => resolve(request.path, exclude));
 	const globs = excludes.map(exclude => parse(exclude, { ignoreCase }));
+	const contentGlobs = excludes.filter(exclude => exclude.endsWith('/**')).map(exclude => parse(exclude.slice(0, -'/**'.length), { ignoreCase }));
+	const folderContentGlobs = isLinux ? [...globs, ...contentGlobs] : contentGlobs;
 
-	return path => {
+	const matches = (path: string, patterns: readonly ParsedPattern[], parents: boolean): boolean => {
 		if (folders.some(folder => isEqualOrParent(path, folder, ignoreCase))) {
 			return true;
 		}
 
-		const relativePath = relative(request.path, path);
-		if (!relativePath) {
+		if (!isEqualOrParent(path, request.path, ignoreCase)) {
 			return false;
 		}
 
-		for (let end = isLinux ? relativePath.indexOf(sep) : -1; end !== -1; end = relativePath.indexOf(sep, end + 1)) {
-			if (globs.some(glob => glob(relativePath.substring(0, end)))) {
+		// Strip the watched folder by length, because its case can differ in `path`
+		const relativePath = ltrim(path.substring(request.path.length), sep);
+		for (let end = parents ? relativePath.indexOf(sep) : -1; end !== -1; end = relativePath.indexOf(sep, end + 1)) {
+			if (patterns.some(pattern => pattern(relativePath.substring(0, end)))) {
 				return true;
 			}
 		}
 
-		return globs.some(glob => glob(relativePath));
+		return !!relativePath && patterns.some(pattern => pattern(relativePath));
+	};
+
+	return {
+		excludesPath: path => matches(path, globs, isLinux),
+		excludesContents: path => matches(path, folderContentGlobs, true),
 	};
 }
 
@@ -91,7 +117,7 @@ export class ParcelWatcherInstance extends Disposable {
 	get stopped(): boolean { return this.didStop; }
 
 	private readonly includes: ParsedPattern[] | undefined;
-	private readonly isExcluded: (path: string) => boolean;
+	private readonly excludes: IParcelExcludes;
 
 	private readonly subscriptions = new Map<string, Set<(change: IFileChange) => void>>();
 
@@ -120,7 +146,7 @@ export class ParcelWatcherInstance extends Disposable {
 
 		const ignoreCase = !isLinux;
 		this.includes = this.request.includes ? parseWatcherPatterns(this.request.path, this.request.includes, ignoreCase) : undefined;
-		this.isExcluded = parseExcludes(this.request);
+		this.excludes = parseExcludes(this.request);
 
 		this._register(toDisposable(() => this.subscriptions.clear()));
 	}
@@ -176,7 +202,7 @@ export class ParcelWatcherInstance extends Disposable {
 	}
 
 	exclude(path: string): boolean {
-		return this.isExcluded(path);
+		return this.excludes.excludesPath(path);
 	}
 
 	async stop(joinRestart: Promise<void> | undefined): Promise<void> {
@@ -774,7 +800,7 @@ export class ParcelWatcher extends BaseWatcher implements IRecursiveWatcherWithS
 
 				// Check for overlapping request paths (but preserve symbolic links and excluded folders)
 				const parentRequest = requestTrie.findSubstr(request.path);
-				if (parentRequest && !parseExcludes(parentRequest)(request.path)) {
+				if (parentRequest && !parseExcludes(parentRequest).excludesContents(request.path)) {
 					if (requestTrie.has(request.path)) {
 						this.trace(`ignoring a request for watching who's path is already watched: ${this.requestToString(request)}`);
 					} else {
