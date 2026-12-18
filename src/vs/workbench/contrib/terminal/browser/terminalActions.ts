@@ -115,7 +115,7 @@ export interface ITerminalAppearanceCustomization {
 	readonly _serviceBrand: undefined;
 	/** Whether terminal tabs offer the appearance items; otherwise they keep the Change Color... and Change Icon... quick picks. */
 	readonly enabled: boolean;
-	/** The Edit Tab action replacing the independent appearance pickers. The caller disposes it when the menu hides. */
+	/** The Edit Appearance action replacing the independent appearance pickers. The caller disposes it when the menu hides. */
 	createMenuActions(instances: readonly ITerminalInstance[], focusTarget: HTMLElement, entryPoint: 'pointerContext' | 'keyboardContext'): Action[];
 	show(instances: readonly ITerminalInstance[], initialControl?: AppearanceCustomizationControl, fromMenu?: boolean): void;
 }
@@ -136,7 +136,7 @@ export class TerminalAppearanceCustomization extends Disposable implements ITerm
 	}
 
 	createMenuActions(instances: readonly ITerminalInstance[], focusTarget: HTMLElement, entryPoint: 'pointerContext' | 'keyboardContext'): Action[] {
-		return [new Action('appearanceCustomization.appearance', localize('editTerminalTab', "Edit Tab..."), undefined, true, () =>
+		return [new Action('appearanceCustomization.appearance', localize('editTerminalAppearance', "Edit Appearance..."), undefined, true, () =>
 			this._open(instances, focusTarget, entryPoint))];
 	}
 
@@ -170,7 +170,7 @@ export class TerminalAppearanceCustomization extends Disposable implements ITerm
 		const sameName = instances.every(instance => instance.title === instances[0].title);
 		const initialName = sameName ? instances[0].title : '';
 		await this._editorService.openEditor(new AppearanceEditorInput({
-			title: localize('editTerminalTabTitle', "Edit Terminal Tab"),
+			title: localize('editTerminalAppearanceTitle', "Edit Appearance"),
 			namePlaceholder: sameName ? localize('terminalNamePlaceholder', "Terminal name") : localize('terminalMixedNames', "Multiple names"),
 			nameAriaLabel: localize('terminalNameAria', "Terminal Name"),
 			defaultIcon: ThemeIcon.fromId(defaultIcon),
@@ -226,8 +226,8 @@ export function getTerminalAppearanceOptions(instances: readonly ITerminalInstan
 			icon: commonValue(instances.map(iconValue)),
 			color: commonValue(instances.map(terminal => terminal.color || undefined)),
 		},
-		// Names are edited with Rename... (F2); terminals take theme colors and codicons only
-		capabilities: { name: false, customColor: false, emoji: false },
+		// Names are edited with Rename... (F2); terminals take theme or custom colors and codicons only
+		capabilities: { name: false, customColor: true, emoji: false },
 		// The same presets as session groups; the normal ANSI colors, which the Change Color... quick pick also offers, only name a stored color
 		palette: APPEARANCE_PRESET_COLORS,
 		otherColors: APPEARANCE_OTHER_COLORS,
@@ -484,7 +484,7 @@ export function registerTerminalAppearanceActions(): IDisposable {
 	const disabledPrecondition = ContextKeyExpr.and(sharedWhenClause.terminalAvailable, AppearanceCustomizationEnabledContext.negate());
 	store.add(registerTerminalAction({
 		id: TerminalCommandId.EditTab,
-		title: localize2('editTerminalTabCommand', "Edit Tab..."),
+		title: localize2('editTerminalAppearanceCommand', "Edit Appearance"),
 		f1: false,
 		precondition: enabledPrecondition,
 		menu: { id: MenuId.CommandPalette, when: enabledPrecondition },
