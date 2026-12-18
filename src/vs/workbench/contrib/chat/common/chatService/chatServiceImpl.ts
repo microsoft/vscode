@@ -1528,7 +1528,7 @@ export class ChatService extends Disposable implements IChatService {
 		}
 	}
 
-	async resendRequest(request: IChatRequestModel, options?: IChatSendRequestOptions, preserveRequestId = false, onlyIfLastAndIdle = false): Promise<void> {
+	async resendRequest(request: IChatRequestModel, options?: IChatSendRequestOptions, preserveRequestId = false, canRetry?: () => boolean): Promise<void> {
 		if (isLocalChatSessionSubjectToManagedPolicy(request.session.sessionResource, request.session.initialLocation) && !this.policyInitialized) {
 			await whenAccountPolicySettled(this.accountPolicyGateService);
 		}
@@ -1537,7 +1537,7 @@ export class ChatService extends Disposable implements IChatService {
 			await remoteSessionMutation;
 		}
 		const model = this._sessionModels.get(request.session.sessionResource);
-		if (onlyIfLastAndIdle && model !== request.session) {
+		if (canRetry && model !== request.session) {
 			return;
 		}
 		if (!model && model !== request.session) {
@@ -1553,9 +1553,8 @@ export class ChatService extends Disposable implements IChatService {
 		}
 
 		const cts = this._pendingRequests.get(request.session.sessionResource);
-		// Policy, history and migration waits can invalidate the shortcut's target.
-		if (onlyIfLastAndIdle && (cts || this._sessionModels.get(model.sessionResource) !== model || model.lastRequest !== request
-			|| model.hasActiveRequest.get() || model.checkpoint || model.getRequests().some(candidate => candidate.shouldBeRemovedOnSend))) {
+		// Policy, history and migration waits can invalidate the retry target.
+		if (canRetry && (cts || this._sessionModels.get(model.sessionResource) !== model || model.lastRequest !== request || model.hasActiveRequest.get() || !canRetry())) {
 			return;
 		}
 		if (cts) {

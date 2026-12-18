@@ -4,11 +4,10 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { isAncestorOfActiveElement } from '../../../../../base/browser/dom.js';
-import { Event } from '../../../../../base/common/event.js';
 import { DisposableStore } from '../../../../../base/common/lifecycle.js';
 import { Codicon } from '../../../../../base/common/codicons.js';
 import { marked } from '../../../../../base/common/marked/marked.js';
-import { basename, isEqual } from '../../../../../base/common/resources.js';
+import { basename } from '../../../../../base/common/resources.js';
 import { ServicesAccessor } from '../../../../../editor/browser/editorExtensions.js';
 import { IBulkEditService } from '../../../../../editor/browser/services/bulkEditService.js';
 import { localize, localize2 } from '../../../../../nls.js';
@@ -28,7 +27,7 @@ import { applyingChatEditsFailedContextKey, isChatEditingActionContext } from '.
 import { ChatAgentVoteDirection, IChatService } from '../../common/chatService/chatService.js';
 import { isResponseVM } from '../../common/model/chatViewModel.js';
 import { ChatModeKind } from '../../common/constants.js';
-import { IChatAccessibilityService, IChatWidgetService, showsResponseToolbar } from '../chat.js';
+import { IChatAccessibilityService, IChatWidgetService } from '../chat.js';
 import { CHAT_CATEGORY } from './chatActions.js';
 
 export const MarkHelpfulActionId = 'workbench.action.chat.markHelpful';
@@ -199,74 +198,54 @@ export function registerChatTitleActions(): DisposableStore {
 
 		async run(accessor: ServicesAccessor, ...args: unknown[]) {
 			const chatWidgetService = accessor.get(IChatWidgetService);
+			if (args.length === 0) {
+				if (accessor.get(IHostService).hasFocus) {
+					const widget = chatWidgetService.getAllWidgets().find(widget => isAncestorOfActiveElement(widget.domNode));
+					await widget?.rerunLastRequest();
+				}
+				return;
+			}
 			const chatAccessibilityService = accessor.get(IChatAccessibilityService);
 			const chatService = accessor.get(IChatService);
 			const configurationService = accessor.get(IConfigurationService);
 			const dialogService = accessor.get(IDialogService);
 
 			let item = args[0];
-			const focusedWidget = args.length === 0 && accessor.get(IHostService).hasFocus
-				? chatWidgetService.getAllWidgets().find(widget => isAncestorOfActiveElement(widget.domNode))
-				: undefined;
-			if (focusedWidget) {
-				item = focusedWidget.viewModel?.getItems().at(-1);
-			} else if (!isResponseVM(item) && isChatEditingActionContext(item)) {
-				item = chatWidgetService.getWidgetBySessionResource(item.sessionResource)?.viewModel?.getItems().at(-1);
+			if (isChatEditingActionContext(item)) {
+				// Resolve chat editing action context to the last response VM
+				const lastItem = chatWidgetService.getWidgetBySessionResource(item.sessionResource)?.viewModel?.getItems().at(-1);
+				if (isResponseVM(item) && (!isResponseVM(lastItem) || item.requestId !== lastItem.requestId)) {
+					return;
+				}
+				item = lastItem;
 			}
-			if (!isResponseVM(item) || !showsResponseToolbar(item)) {
+			if (!isResponseVM(item)) {
 				return;
 			}
 
-			const widget = focusedWidget ?? chatWidgetService.getWidgetBySessionResource(item.sessionResource);
-			if (!widget?.viewModel || !isEqual(item.sessionResource, widget.viewModel.sessionResource)) {
-				return;
-			}
 			const chatModel = chatService.getSession(item.sessionResource);
-			if (!chatModel || chatModel !== widget.viewModel.model) {
+			const chatRequests = chatModel?.getRequests();
+			if (!chatRequests) {
 				return;
 			}
-			const canRetry = () => widget.viewModel?.model === chatModel
-				&& !widget.isLockedToCodingAgent && !widget.isReadOnly && !widget.isTranscriptProgressActive
-				&& !widget.input.isManagedSettingsRefreshBlocked
-				&& !chatModel.isReadOnly.get() && !chatModel.isInputBlocked.get() && !chatModel.hasActiveRequest.get();
-			const chatRequests = chatModel.getRequests();
-			const request = chatRequests.find(candidate => candidate.id === item.requestId);
-			const hasPendingEdits = () => chatModel.checkpoint || chatModel.getRequests().some(candidate => candidate.shouldBeRemovedOnSend);
-			if (!request || !canRetry() || hasPendingEdits()) {
-				return;
-			}
-			const mode = widget.input.currentModeKind;
-			if ((focusedWidget || mode !== ChatModeKind.Ask) && request !== chatRequests.at(-1)) {
-				return;
-			}
-			if (focusedWidget) {
-				// A resend can be declined before the replacement request is created.
-				const accepted = Event.once(Event.filter(chatModel.onDidChange, e => e.kind === 'addRequest' && e.request.message === request.message))(() => {
-					chatAccessibilityService.acceptRequest(item.sessionResource, false, chatModel);
-				});
-				try {
-					await focusedWidget.rerunLastRequest();
-				} finally {
-					accepted.dispose();
-				}
-				return;
-			}
-			if (mode === ChatModeKind.Edit || mode === ChatModeKind.Agent) {
-				const currentEditingSession = chatModel.editingSession;
+			const itemIndex = chatRequests?.findIndex(request => request.id === item.requestId);
+			const widget = chatWidgetService.getWidgetBySessionResource(item.sessionResource);
+			const mode = widget?.input.currentModeKind;
+			if (chatModel && (mode === ChatModeKind.Edit || mode === ChatModeKind.Agent)) {
+				const currentEditingSession = widget?.viewModel?.model.editingSession;
 				if (!currentEditingSession) {
 					return;
 				}
 
-				const affectedEntries = currentEditingSession.entries.get().filter(entry => entry.lastModifyingRequestId === item.requestId);
-				const shouldPrompt = configurationService.getValue('chat.editing.confirmEditRequestRetry') === true && (affectedEntries.length > 0 || currentEditingSession.hasEditsInRequest(request.id));
+				// Prompt if the last request modified the working set and the user hasn't already disabled the dialog
+				const entriesModifiedInLastRequest = currentEditingSession.entries.get().filter((entry) => entry.lastModifyingRequestId === item.requestId);
+				const shouldPrompt = entriesModifiedInLastRequest.length > 0 && configurationService.getValue('chat.editing.confirmEditRequestRetry') === true;
 				const confirmation = shouldPrompt
 					? await dialogService.confirm({
 						title: localize('chat.retryLast.confirmation.title2', "Do you want to retry your last request?"),
-						message: affectedEntries.length === 0
-							? localize('chat.retry.confirmation.edits', "This will undo file edits made since this request.")
-							: affectedEntries.length === 1
-								? localize('chat.retry.confirmation.message2', "This will undo edits made to {0} since this request.", basename(affectedEntries[0].modifiedURI))
-								: localize('chat.retryLast.confirmation.message2', "This will undo edits made to {0} files in your working set since this request. Do you want to proceed?", affectedEntries.length),
+						message: entriesModifiedInLastRequest.length === 1
+							? localize('chat.retry.confirmation.message2', "This will undo edits made to {0} since this request.", basename(entriesModifiedInLastRequest[0].modifiedURI))
+							: localize('chat.retryLast.confirmation.message2', "This will undo edits made to {0} files in your working set since this request. Do you want to proceed?", entriesModifiedInLastRequest.length),
 						primaryButton: localize('chat.retry.confirmation.primaryButton', "Yes"),
 						checkbox: { label: localize('chat.retry.confirmation.checkbox', "Don't ask again"), checked: false },
 						type: 'info'
@@ -281,20 +260,19 @@ export function registerChatTitleActions(): DisposableStore {
 					await configurationService.updateValue('chat.editing.confirmEditRequestRetry', false);
 				}
 
-				if (!canRetry() || hasPendingEdits() || chatModel.getRequests().at(-1) !== request) {
-					return;
-				}
-				await currentEditingSession.restoreSnapshot(item.requestId, undefined);
-				if (!canRetry() || chatModel.getRequests().at(-1) !== request) {
-					return;
+				// Reset the snapshot to the first stop (undefined undo index)
+				const snapshotRequest = chatRequests[itemIndex];
+				if (snapshotRequest) {
+					await currentEditingSession.restoreSnapshot(snapshotRequest.id, undefined);
 				}
 			}
+			const request = chatModel?.getRequests().find(candidate => candidate.id === item.requestId);
 
 			chatAccessibilityService.acceptRequest(item.sessionResource);
-			chatService.resendRequest(request, {
-				...widget.getSelectedModelRequestOptions(),
-				attempt: (request.attempt ?? -1) + 1,
-				...widget.getModeRequestOptions(),
+			chatService.resendRequest(request!, {
+				...widget?.getSelectedModelRequestOptions(),
+				attempt: (request?.attempt ?? -1) + 1,
+				...widget?.getModeRequestOptions(),
 			});
 		}
 	}));

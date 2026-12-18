@@ -201,7 +201,7 @@ suite('ChatService', () => {
 		ChatSendResult.assertSent(initial);
 		await initial.data.responseCompletePromise;
 		prompt = true;
-		const retry = service.resendRequest(model.getRequests()[0], undefined, false, true);
+		const retry = service.resendRequest(model.getRequests()[0], undefined, false, () => true);
 		prompt = false;
 		const next = await service.sendRequest(model.sessionResource, 'next');
 		ChatSendResult.assertSent(next);
@@ -209,7 +209,9 @@ suite('ChatService', () => {
 		await confirmation.complete(true);
 		await retry;
 		const latest = model.getRequests()[1];
-		await service.resendRequest(latest, { attempt: 1 }, false, true);
+		await service.resendRequest(latest, undefined, false, () => false);
+		assert.strictEqual(model.lastRequest, latest);
+		await service.resendRequest(latest, { attempt: 1 }, false, () => true);
 		assert.deepStrictEqual(model.getRequests().map(request => [request.message.text, request.attempt]), [['first', 0], ['next', 1]]);
 	});
 
