@@ -397,15 +397,23 @@ async function categorizeResourceByResolution(resources: Resource[]): Promise<{ 
 	const selection = resources.filter(s => s instanceof Resource) as Resource[];
 	const merge = selection.filter(s => s.resourceGroupType === ResourceGroupType.Merge);
 	const isBothAddedOrModified = (s: Resource) => s.type === Status.BOTH_MODIFIED || s.type === Status.BOTH_ADDED;
+	// Files "added by us/them" (AU/UA) can be unmerged without any conflict markers, for example when
+	// git moves a file because its directory was renamed on the other branch ("CONFLICT (file location)").
+	const isAddedByOneSide = (s: Resource) => s.type === Status.ADDED_BY_US || s.type === Status.ADDED_BY_THEM;
+	const mayHaveConflictMarkers = (s: Resource) => isBothAddedOrModified(s) || isAddedByOneSide(s);
 	const isAnyDeleted = (s: Resource) => s.type === Status.DELETED_BY_THEM || s.type === Status.DELETED_BY_US;
-	const possibleUnresolved = merge.filter(isBothAddedOrModified);
-	const promises = possibleUnresolved.map(s => grep(s.resourceUri.fsPath, /^<{7}\s|^={7}$|^>{7}\s/));
-	const unresolvedBothModified = await Promise.all<boolean>(promises);
-	const resolved = possibleUnresolved.filter((_s, i) => !unresolvedBothModified[i]);
+	const conflictMarkers = /^<{7}\s|^={7}$|^>{7}\s/;
+	const possibleUnresolved = merge.filter(mayHaveConflictMarkers);
+	const promises = possibleUnresolved.map(s => isAddedByOneSide(s)
+		// Keep treating an added-by-one-side file as unresolved if it can't be read.
+		? grep(s.resourceUri.fsPath, conflictMarkers).catch(() => true)
+		: grep(s.resourceUri.fsPath, conflictMarkers));
+	const hasConflictMarkers = await Promise.all<boolean>(promises);
+	const resolved = possibleUnresolved.filter((_s, i) => !hasConflictMarkers[i]);
 	const deletionConflicts = merge.filter(s => isAnyDeleted(s));
 	const unresolved = [
-		...merge.filter(s => !isBothAddedOrModified(s) && !isAnyDeleted(s)),
-		...possibleUnresolved.filter((_s, i) => unresolvedBothModified[i])
+		...merge.filter(s => !mayHaveConflictMarkers(s) && !isAnyDeleted(s)),
+		...possibleUnresolved.filter((_s, i) => hasConflictMarkers[i])
 	];
 
 	return { merge, resolved, unresolved, deletionConflicts };
@@ -1681,7 +1689,7 @@ export class CommandCenter {
 	@command('git.stageAllMerge', { repository: true })
 	async stageAllMerge(repository: Repository): Promise<void> {
 		const resources = repository.mergeChanges.filter(s => s instanceof Resource) as Resource[];
-		const { merge, unresolved, deletionConflicts } = await categorizeResourceByResolution(resources);
+		const { unresolved, deletionConflicts } = await categorizeResourceByResolution(resources);
 
 		try {
 			for (const deletionConflict of deletionConflicts) {
@@ -1697,8 +1705,8 @@ export class CommandCenter {
 
 		if (unresolved.length > 0) {
 			const message = unresolved.length > 1
-				? l10n.t('Are you sure you want to stage {0} files with merge conflicts?', merge.length)
-				: l10n.t('Are you sure you want to stage {0} with merge conflicts?', path.basename(merge[0].resourceUri.fsPath));
+				? l10n.t('Are you sure you want to stage {0} files with merge conflicts?', unresolved.length)
+				: l10n.t('Are you sure you want to stage {0} with merge conflicts?', path.basename(unresolved[0].resourceUri.fsPath));
 
 			const yes = l10n.t('Yes');
 			const pick = await window.showWarningMessage(message, { modal: true }, yes);
