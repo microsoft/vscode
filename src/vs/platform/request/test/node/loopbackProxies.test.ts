@@ -6,7 +6,7 @@
 import assert from 'assert';
 import * as net from 'net';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
-import { NullLogService } from '../../../../platform/log/common/log.js';
+import { NullLogService } from '../../../log/common/log.js';
 import { dropUnreachableLoopbackProxies } from '../../node/loopbackProxies.js';
 
 class RecordingLogService extends NullLogService {
@@ -75,6 +75,25 @@ suite('dropUnreachableLoopbackProxies', () => {
 		} finally {
 			await close(server);
 		}
+	});
+
+	test('caches a direct connection per origin', async () => {
+		const port = await getClosedPort();
+		const resolved: string[] = [];
+		const resolveProxy = dropUnreachableLoopbackProxies(async url => {
+			resolved.push(url);
+			return `PROXY 127.0.0.1:${port}`;
+		}, new RecordingLogService());
+
+		const results: (string | undefined)[] = [];
+		for (const url of ['https://a.example/1', 'https://a.example/2', 'wss://a.example/', 'https://b.example/']) {
+			results.push(await resolveProxy(url));
+		}
+
+		assert.deepStrictEqual({ results, resolved }, {
+			results: [undefined, undefined, undefined, undefined],
+			resolved: ['https://a.example/1', 'wss://a.example/', 'https://b.example/'],
+		});
 	});
 
 	test('keeps loopback proxies the remote can reach', async () => {

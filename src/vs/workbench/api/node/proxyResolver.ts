@@ -19,7 +19,7 @@ import type * as undiciType from 'undici';
 import type * as tlsType from 'tls';
 import { lookupKerberosAuthorization } from '../../../platform/request/node/requestService.js';
 import * as proxyAgent from '@vscode/proxy-agent';
-import { dropUnreachableLoopbackProxies } from './loopbackProxies.js';
+import { dropUnreachableLoopbackProxies } from '../../../platform/request/node/loopbackProxies.js';
 
 const require = createRequire(import.meta.url);
 const http = require('http');
