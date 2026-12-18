@@ -3561,6 +3561,7 @@ export function toolCallConfirmationMessages(tc: ToolCallPendingConfirmationStat
 		approvalReason,
 		...(assistedApprovalNotice ? { disclaimer: assistedApprovalNotice } : {}),
 		...(tc.options ? { customOptions: tc.options } : {}),
+		...(meta['vscode.requiresExplicitApproval'] ? { requiresExplicitApproval: true, allowAutoConfirm: false } : {}),
 		...(meta['vscode.assistedApprovalFeedbackAccepted'] ? {
 			feedback: {
 				label: localize('agentHost.assistedApprovalFeedback.label', "Help improve Assisted permissions (optional)"),

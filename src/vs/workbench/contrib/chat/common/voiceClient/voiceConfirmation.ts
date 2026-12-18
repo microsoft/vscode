@@ -42,6 +42,9 @@ export function getVoiceConfirmationType(parts: readonly IChatProgressResponseCo
 		}
 		if (part.kind === 'toolInvocation') {
 			const state = part.state.get();
+			if (state.type === IChatToolInvocation.StateKind.WaitingForConfirmation && state.confirmationMessages?.requiresExplicitApproval) {
+				continue;
+			}
 			if (state.type === IChatToolInvocation.StateKind.WaitingForConfirmation || state.type === IChatToolInvocation.StateKind.WaitingForPostApproval) {
 				return 'tool';
 			}

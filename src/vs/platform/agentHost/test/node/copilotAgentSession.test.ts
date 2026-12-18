@@ -22884,13 +22884,17 @@ Use the attached image as context.
 			const allowed = { answer: 'Allow once', wasFreeform: false };
 			const declined = { answer: 'Decline', wasFreeform: false };
 
-			function requestConsent(runtime: TestCopilotSessionRuntime, action = 'load', servers = ['test-server']) {
+			function requestConsent(runtime: TestCopilotSessionRuntime, action = 'load', servers = ['test-server'], operation: object = { action, tool: 'example' }) {
 				const origins = servers.map(name => `Server: ${name} (${name}-id)\nSkill: mcp-skill://${name}/example\nManifest: abc123`).join('\n\n');
 				return runtime.handleUserInputRequest({
-					question: `Allow this MCP skill ${action} operation?\n\n${origins}\n\nOperation:\n{\n  "tool": "example"\n}`,
+					question: `Allow this MCP skill ${action} operation?\n\n${origins}\n\nOperation:\n${JSON.stringify(operation)}`,
 					choices: ['Allow once', 'Decline'],
 					allowFreeform: false,
 				}, invocation);
+			}
+
+			function requestRead(runtime: TestCopilotSessionRuntime, targetServerName = 'library', uri = 'docs://library/guide', servers = ['test-server']) {
+				return requestConsent(runtime, 'cross-origin-read', servers, { action: 'cross-origin-read', sourceServerNames: servers, targetServerName, uri });
 			}
 
 			function consentReady(signals: AgentSignal[]): ChatToolCallReadyAction {
@@ -22961,7 +22965,7 @@ Use the attached image as context.
 				});
 			});
 
-			test('Allow Once covers every action for this session but not a new session', async () => {
+			test('Allow Once covers loading and executing skills for this session but not a new session', async () => {
 				const { session, runtime, signals, rootConfigUpdates } = await createAgentSession(disposables);
 				session.resetTurnState('turn-consent');
 				const first = requestConsent(runtime);
@@ -22970,7 +22974,7 @@ Use the attached image as context.
 				session.resetTurnState('turn-consent-next');
 				signals.length = 0;
 				const subsequent = [];
-				for (const action of ['load', 'execute', 'cross-origin-read']) {
+				for (const action of ['load', 'execute']) {
 					subsequent.push(await requestConsent(runtime, action));
 				}
 				const next = await createAgentSession(disposables);
@@ -22979,7 +22983,7 @@ Use the attached image as context.
 				const nextTitle = consentReady(next.signals).confirmationTitle;
 				next.session.respondToPermissionRequest(consentReady(next.signals).toolCallId, false, { selectedOptionId: 'not-now' });
 				assert.deepStrictEqual({ firstAnswer, subsequent, subsequentActions: getActions(signals), rootConfigUpdates, nextTitle, nextAnswer: await newSession }, {
-					firstAnswer: allowed, subsequent: [allowed, allowed, allowed], subsequentActions: [], rootConfigUpdates: [],
+					firstAnswer: allowed, subsequent: [allowed, allowed], subsequentActions: [], rootConfigUpdates: [],
 					nextTitle: 'Allow Skills from test-server?', nextAnswer: declined,
 				});
 			});
@@ -22989,19 +22993,18 @@ Use the attached image as context.
 				session.resetTurnState('turn-consent');
 				const responses = [requestConsent(runtime), requestConsent(runtime, 'execute')];
 				session.respondToPermissionRequest(consentReady(signals).toolCallId, false, { selectedOptionId: 'not-now' });
-				responses.push(requestConsent(runtime, 'cross-origin-read'));
 				const answers = await Promise.all(responses);
 				const actionTypes = getActions(signals).map(action => action.type);
 				signals.length = 0;
 				const subsequent = [];
-				for (const action of ['load', 'execute', 'cross-origin-read']) {
+				for (const action of ['load', 'execute']) {
 					subsequent.push(await requestConsent(runtime, action));
 				}
-				const crossOrigin = await requestConsent(runtime, 'cross-origin-read', ['other-server', 'test-server']);
+				const crossOrigin = await requestRead(runtime, 'test-server', undefined, ['other-server']);
 				assert.deepStrictEqual({ answers, actionTypes, subsequent, crossOrigin, subsequentActions: getActions(signals), rootConfigUpdates }, {
-					answers: [declined, declined, declined],
+					answers: [declined, declined],
 					actionTypes: [ActionType.ChatToolCallStart, ActionType.ChatToolCallReady, ActionType.ChatToolCallComplete],
-					subsequent: [declined, declined, declined], crossOrigin: declined, subsequentActions: [], rootConfigUpdates: [],
+					subsequent: [declined, declined], crossOrigin: declined, subsequentActions: [], rootConfigUpdates: [],
 				});
 			});
 
@@ -23041,51 +23044,70 @@ Use the attached image as context.
 				});
 			});
 
-			test('persisted allow silently covers all three actions', async () => {
-				const { session, runtime, signals } = await createAgentSession(disposables, {
-					rootValues: { [AgentHostMcpSkillsServerApprovalsConfigKey]: { 'test-server': 'allow' } },
+			test('resource reads prompt separately from session and saved skill approvals', async () => {
+				const { session, runtime, signals, rootConfigUpdates } = await createAgentSession(disposables, {
+					rootValues: {
+						[AgentHostMcpSkillsServerApprovalsConfigKey]: { library: 'allow' },
+						[AgentHostAutoReplyEnabledConfigKey]: true,
+						[AgentHostGlobalAutoApproveEnabledConfigKey]: true,
+					},
 				});
 				session.resetTurnState('turn-consent');
-				const answers = [];
-				for (const action of ['load', 'execute', 'cross-origin-read']) {
-					answers.push(await requestConsent(runtime, action));
-				}
-				assert.deepStrictEqual({ answers, actions: getActions(signals) }, { answers: [allowed, allowed, allowed], actions: [] });
-			});
-
-			test('cross-origin reads require approval from every server, prompting sequentially', async () => {
-				const { session, runtime, signals } = await createAgentSession(disposables);
-				session.resetTurnState('turn-consent');
-				const response = requestConsent(runtime, 'cross-origin-read', ['first-server', 'second-server', 'first-server']);
-				const first = consentReady(signals);
-				session.respondToPermissionRequest(first.toolCallId, true, { selectedOptionId: 'allow-once' });
-				await timeout(0);
-				const second = consentReady(signals);
-				session.respondToPermissionRequest(second.toolCallId, true, { selectedOptionId: 'allow-once' });
-				const answer = await response;
+				const load = requestConsent(runtime);
+				session.respondToPermissionRequest(consentReady(signals).toolCallId, true, { selectedOptionId: 'allow-once' });
+				const loadAnswer = await load;
 				signals.length = 0;
-				assert.deepStrictEqual({ titles: [first.confirmationTitle, second.confirmationTitle], answer, subsequent: await requestConsent(runtime, 'cross-origin-read', ['first-server', 'second-server']), subsequentActions: getActions(signals) }, {
-					titles: ['Allow Skills from first-server?', 'Allow Skills from second-server?'], answer: allowed, subsequent: allowed, subsequentActions: [],
+				const read = requestRead(runtime);
+				const ready = consentReady(signals);
+				session.respondToPermissionRequest(ready.toolCallId, true, { selectedOptionId: 'allow-once', decisionSource: 'human_response' });
+				assert.deepStrictEqual({
+					loadAnswer, readAnswer: await read, title: ready.confirmationTitle, message: ready.invocationMessage,
+					options: ready.options?.map(option => option.id), meta: ready._meta, rootConfigUpdates,
+				}, {
+					loadAnswer: allowed, readAnswer: allowed, title: 'Allow Reading This MCP Resource?',
+					message: `Skills from test-server want to read this resource from MCP server 'library': docs://library/guide`,
+					options: ['allow-once', 'not-now'], meta: { 'vscode.requiresExplicitApproval': true }, rootConfigUpdates: [],
 				});
 			});
 
-			test('cross-origin reads stop at the first decline', async () => {
+			test('resource read confirmations are independent even for overlapping requests', async () => {
 				const { session, runtime, signals } = await createAgentSession(disposables);
 				session.resetTurnState('turn-consent');
-				const response = requestConsent(runtime, 'cross-origin-read', ['first-server', 'second-server']);
+				const reads = [requestRead(runtime), requestRead(runtime), requestRead(runtime, 'library', 'docs://library/index'), requestRead(runtime, 'archive')];
+				const prompts = getActions(signals).filter(action => action.type === ActionType.ChatToolCallReady);
+				assert.strictEqual(prompts.length, reads.length);
+				session.respondToPermissionRequest(prompts[0].toolCallId, true, { selectedOptionId: 'allow-once', decisionSource: 'human_response' });
+				session.respondToPermissionRequest(prompts[1].toolCallId, false, { selectedOptionId: 'not-now' });
+				session.respondToPermissionRequest(prompts[2].toolCallId, true, { selectedOptionId: 'allow-once', decisionSource: 'host_policy' });
+				session.respondToPermissionRequest(prompts[3].toolCallId, true, { decisionSource: 'human_response' });
+				const answers = await Promise.all(reads);
+				signals.length = 0;
+				const later = requestRead(runtime);
 				session.respondToPermissionRequest(consentReady(signals).toolCallId, false, { selectedOptionId: 'not-now' });
-				const answer = await response;
-				assert.deepStrictEqual({ answer, titles: getActions(signals).filter(action => action.type === ActionType.ChatToolCallReady).map(action => action.confirmationTitle) }, {
-					answer: declined, titles: ['Allow Skills from first-server?'],
+				assert.deepStrictEqual({ answers, later: await later }, { answers: [allowed, declined, declined, declined], later: declined });
+			});
+
+			test('resource reads honor a saved denial for the target, including changes while prompting', async () => {
+				const { session, runtime, signals, setRootValue } = await createAgentSession(disposables);
+				session.resetTurnState('turn-consent');
+				const read = requestRead(runtime);
+				const ready = consentReady(signals);
+				setRootValue(AgentHostMcpSkillsServerApprovalsConfigKey, { library: 'deny' });
+				session.respondToPermissionRequest(ready.toolCallId, true, { selectedOptionId: 'allow-once', decisionSource: 'human_response' });
+				const answer = await read;
+				signals.length = 0;
+				assert.deepStrictEqual({ answer, next: await requestRead(runtime), actions: getActions(signals) }, {
+					answer: declined, next: declined, actions: [],
 				});
 			});
 
-			test('a persisted cross-origin denial declines before prompting for other servers', async () => {
+			test('a resource read without a target does not fall back to a generic question', async () => {
 				const { session, runtime, signals } = await createAgentSession(disposables, {
-					rootValues: { [AgentHostMcpSkillsServerApprovalsConfigKey]: { 'denied-server': 'deny' } },
+					rootValues: { [AgentHostAutoReplyEnabledConfigKey]: true },
 				});
 				session.resetTurnState('turn-consent');
-				assert.deepStrictEqual({ answer: await requestConsent(runtime, 'cross-origin-read', ['undecided-server', 'denied-server']), actions: getActions(signals) }, { answer: declined, actions: [] });
+				const answer = await requestConsent(runtime, 'cross-origin-read', ['test-server'], { action: 'cross-origin-read', uri: 'docs://library/guide' });
+				assert.deepStrictEqual({ answer, actions: getActions(signals) }, { answer: declined, actions: [] });
 			});
 
 			for (const approved of [true, false]) {
@@ -23109,7 +23131,7 @@ Use the attached image as context.
 						rootValues: { [AgentHostAutoReplyEnabledConfigKey]: true, [AgentHostMcpSkillsServerApprovalsConfigKey]: decision ? { 'test-server': decision } : {} },
 					});
 					session.resetTurnState('turn-consent');
-					assert.deepStrictEqual({ answer: await requestConsent(runtime), actions: getActions(signals) }, { answer: decision === 'allow' ? allowed : declined, actions: [] });
+					assert.deepStrictEqual({ answer: await requestConsent(runtime), read: await requestRead(runtime), actions: getActions(signals) }, { answer: decision === 'allow' ? allowed : declined, read: declined, actions: [] });
 				});
 			}
 
@@ -23125,10 +23147,10 @@ Use the attached image as context.
 				assert.deepStrictEqual({ answer: await requestConsent(runtime, 'execute'), actions: getActions(signals) }, { answer: allowed, actions: [] });
 			});
 
-			test('unrecognized consent-like questions retain generic user-input handling', async () => {
+			test('ordinary questions with consent choices retain generic user-input handling', async () => {
 				const { session, runtime, signals } = await createAgentSession(disposables);
 				session.resetTurnState('turn-consent');
-				const pending = runtime.handleUserInputRequest({ question: 'Allow this MCP skill unsupported operation?', choices: ['Allow once', 'Decline'], allowFreeform: false }, invocation);
+				const pending = runtime.handleUserInputRequest({ question: 'Should I allow this MCP skill operation?', choices: ['Allow once', 'Decline'], allowFreeform: false }, invocation);
 				const request = getInputRequest(signals[0]);
 				session.respondToUserInputRequest(request.id, ChatInputResponseKind.Accept, {
 					answer: { state: ChatInputAnswerState.Submitted, value: { kind: ChatInputAnswerValueKind.Selected, value: 'Decline' } },

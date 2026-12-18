@@ -4788,6 +4788,22 @@ suite('VoiceSessionController', () => {
 		assert.strictEqual(controller.pendingToolConfirmations.get().length, 0);
 	});
 
+	test('voice shortcuts leave explicit approvals in chat', () => {
+		const chatService = new ControllableChatService();
+		const controller = createController(new TestVoiceClientService(), undefined, undefined, undefined, undefined, undefined, chatService);
+		const individual = waitingTerminalTool('individual');
+		const state = individual.state.get();
+		assert.ok(state.type === IChatToolInvocation.StateKind.WaitingForConfirmation);
+		individual.state.set({ ...state, confirmationMessages: { ...state.confirmationMessages, requiresExplicitApproval: true } }, undefined);
+		const ordinary = URI.parse('agent-host-copilot:/ordinary');
+		chatService.setModels([
+			pendingResponsePartModel(URI.parse('agent-host-copilot:/individual'), individual),
+			pendingResponsePartModel(ordinary, waitingTerminalTool('ordinary')),
+		]);
+
+		assert.deepStrictEqual(controller.pendingToolConfirmations.get().map(confirmation => confirmation.sessionResource.toString()), [ordinary.toString()]);
+	});
+
 	test('switching through a draft keeps voice in its original session until the user returns', async () => {
 		const voiceClientService = new TestVoiceClientService();
 		const ttsPlaybackService = new TestTtsPlaybackService();

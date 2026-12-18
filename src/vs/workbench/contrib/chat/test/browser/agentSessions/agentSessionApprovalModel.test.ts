@@ -644,6 +644,25 @@ suite('AgentSessionApprovalModel', () => {
 		});
 	});
 
+	test('leaves explicit approvals in chat without hiding other approvals', () => {
+		const approvalModel = createModel();
+		const chatModel = addLiveChatModel();
+		const response = chatModel.addRequest({ text: 'Read the guide', parts: [] }, { variables: [] }, 0).response!;
+		const individual = new ChatToolInvocation({
+			confirmationMessages: { title: 'Read the guide?', message: 'Read the guide from the library', requiresExplicitApproval: true },
+		}, { id: 'read_resource', displayName: 'Read Resource', modelDescription: 'Read a guide', source: ToolDataSource.Internal }, 'individual', undefined, {});
+		response.updateContent(individual);
+		const shortcut = getApproval(approvalModel, chatModel);
+		response.updateContent(pendingSubagentTool('ordinary'));
+		assert.deepStrictEqual({
+			shortcut: shortcut?.approvalId,
+			pending: getApproval(approvalModel, chatModel)?.approvalId,
+			state: individual.state.get().type,
+		}, {
+			shortcut: undefined, pending: 'ordinary', state: IChatToolInvocation.StateKind.WaitingForConfirmation,
+		});
+	});
+
 	test('skips hidden tools while a non-tool confirmation is the first pending part', () => {
 		const approvalModel = createModel();
 		const chatModel = addLiveChatModel();

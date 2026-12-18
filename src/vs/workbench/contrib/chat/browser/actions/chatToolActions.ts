@@ -75,10 +75,13 @@ abstract class ToolConfirmationAction extends Action2 {
 			return;
 		}
 
+		const reason = this.getReason();
 		for (const item of lastItem.model.response.value) {
 			const state = item.kind === 'toolInvocation' ? item.state.get() : undefined;
 			if (state?.type === IChatToolInvocation.StateKind.WaitingForConfirmation || state?.type === IChatToolInvocation.StateKind.WaitingForPostApproval) {
-				state.confirm(this.getReason());
+				if (reason.type !== ToolConfirmKind.UserAction || !state.confirmationMessages?.requiresExplicitApproval) {
+					state.confirm(reason);
+				}
 				break;
 			}
 		}

@@ -41,6 +41,8 @@ export interface IToolCallMeta {
 	readonly 'vscode.assistedApprovalNotice'?: string;
 	/** The host accepts optional feedback about this Assisted permissions prompt with the user's decision. */
 	readonly 'vscode.assistedApprovalFeedbackAccepted'?: true;
+	/** Show the confirmation with its options rather than offering shortcut approval. */
+	readonly 'vscode.requiresExplicitApproval'?: true;
 	/** A user's hook denied this failed call, as correlated by the host. Absent for any other failure, including the host's own denials. */
 	readonly 'vscode.deniedByHook'?: IToolCallHookDenialMeta;
 	/**
@@ -113,6 +115,7 @@ const toolCallMetaKeys = [
 	'vscode.sandboxPathGrant',
 	'vscode.assistedApprovalNotice',
 	'vscode.assistedApprovalFeedbackAccepted',
+	'vscode.requiresExplicitApproval',
 	'vscode.deniedByHook',
 	'vscode.terminalWorkingDirectory',
 	'vscode.terminalEnvironment',
@@ -264,6 +267,7 @@ export function readToolCallMeta(source: IHasToolCallMeta): IToolCallMeta {
 	const assistedApprovalNotice = meta['vscode.assistedApprovalNotice'];
 	if (typeof assistedApprovalNotice === 'string' && assistedApprovalNotice.trim()) { result['vscode.assistedApprovalNotice'] = assistedApprovalNotice; }
 	if (meta['vscode.assistedApprovalFeedbackAccepted'] === true) { result['vscode.assistedApprovalFeedbackAccepted'] = true; }
+	if (meta['vscode.requiresExplicitApproval'] === true) { result['vscode.requiresExplicitApproval'] = true; }
 	const deniedByHook = readHookDenial(meta['vscode.deniedByHook']);
 	if (deniedByHook) { result['vscode.deniedByHook'] = deniedByHook; }
 	if (isToolKind(meta.toolKind)) { result.toolKind = meta.toolKind; }

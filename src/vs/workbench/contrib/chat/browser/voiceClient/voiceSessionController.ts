@@ -992,7 +992,8 @@ export class VoiceSessionController extends Disposable implements IVoiceSessionC
 				const lastReq = model.lastRequestObs.read(reader);
 				if (lastReq?.response) {
 					const pending = lastReq.response.isPendingConfirmation.read(reader);
-					if (pending && !this._autoApprovedSessions.has(resource.toString())) {
+					if (pending && !this._autoApprovedSessions.has(resource.toString())
+						&& !lastReq.response.response.value.some(part => part.kind === 'toolInvocation' && IChatToolInvocation.requiresExplicitApproval(part, reader))) {
 						const confirmType = this._classifyPendingType(lastReq.response);
 						const desc = this._getConfirmationDescription(lastReq.response);
 						toolConfirmations.push({
@@ -1003,7 +1004,7 @@ export class VoiceSessionController extends Disposable implements IVoiceSessionC
 							approve: () => {
 								if (lastReq.response) {
 									for (const part of lastReq.response.response.value) {
-										if (part.kind === 'toolInvocation') {
+										if (part.kind === 'toolInvocation' && !IChatToolInvocation.requiresExplicitApproval(part)) {
 											IChatToolInvocation.confirmWith(part as IChatToolInvocation, { type: ToolConfirmKind.UserAction });
 										}
 									}
@@ -1028,7 +1029,7 @@ export class VoiceSessionController extends Disposable implements IVoiceSessionC
 						for (const part of lastReq.response.response.value) {
 							if (part.kind === 'toolInvocation') {
 								const toolState = (part as IChatToolInvocation).state.read(reader);
-								if (toolState.type === IChatToolInvocation.StateKind.WaitingForConfirmation) {
+								if (toolState.type === IChatToolInvocation.StateKind.WaitingForConfirmation && !toolState.confirmationMessages?.requiresExplicitApproval) {
 									const params = toolState.parameters as Record<string, unknown> | undefined;
 									const questions = params?.['questions'];
 									let desc = '';
@@ -1494,7 +1495,7 @@ export class VoiceSessionController extends Disposable implements IVoiceSessionC
 							const confirmationType = getVoiceConfirmationType(lastReq.response.response.value);
 							if (pending && confirmationType === 'tool' && this._autoApprovedSessions.has(sessionId)) {
 								for (const part of lastReq.response.response.value) {
-									if (part.kind === 'toolInvocation') {
+									if (part.kind === 'toolInvocation' && !IChatToolInvocation.requiresExplicitApproval(part, reader)) {
 										if (IChatToolInvocation.confirmWith(part as IChatToolInvocation, voiceAutoApprovalReason)) {
 											needsRecheck = true;
 										}
@@ -7595,7 +7596,7 @@ export class VoiceSessionController extends Disposable implements IVoiceSessionC
 				continue;
 			}
 			for (const part of response.response.value) {
-				if (part.kind === 'toolInvocation') {
+				if (part.kind === 'toolInvocation' && !IChatToolInvocation.requiresExplicitApproval(part)) {
 					IChatToolInvocation.confirmWith(part, reason);
 				}
 			}

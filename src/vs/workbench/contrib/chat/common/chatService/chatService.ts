@@ -1335,6 +1335,11 @@ export namespace IChatToolInvocation {
 
 		return state.confirmationMessages;
 	}
+
+	export function requiresExplicitApproval(invocation: IChatToolInvocation, reader?: IReader): boolean {
+		const state = invocation.state.read(reader);
+		return state.type === StateKind.WaitingForConfirmation && state.confirmationMessages?.requiresExplicitApproval === true;
+	}
 }
 
 
