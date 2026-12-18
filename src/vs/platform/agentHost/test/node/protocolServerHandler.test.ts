@@ -891,6 +891,7 @@ suite('ProtocolServerHandler', () => {
 				'vscode.agentHost': true,
 				'vscode.ahpSessionUris': true,
 				'vscode.ahpChatUris': true,
+				'vscode.windowedChatHistory': true,
 				'vscode.askDecisions': true,
 				'vscode.detachedWorktrees': true,
 				'vscode.createChatWorkspace': true,
@@ -5380,6 +5381,10 @@ suite('ProtocolServerHandler', () => {
 		assert.strictEqual(result.snapshot.resource.toString(), sessionUri.toString());
 	});
 
+	function receive(transport: MockProtocolTransport, method: string, params: object): void {
+		transport.simulateMessage(parseProtocolMessage(JSON.stringify(notification(method, params))));
+	}
+
 	suite('paged chat history', () => {
 		const channel = defaultChatUri;
 		let id = 100;
@@ -5404,6 +5409,140 @@ suite('ProtocolServerHandler', () => {
 
 		function actions(transport: MockProtocolTransport) {
 			return findNotifications(transport.sent, 'action').map(message => message.params as ActionEnvelope).filter(e => e.channel === channel);
+		}
+
+		function windowSnapshot(transport: MockProtocolTransport): ChatState {
+			const message = findNotifications(transport.sent, 'channel/snapshot')[0];
+			assert.ok(message);
+			return (message.params as { snapshot: Snapshot }).snapshot.state as ChatState;
+		}
+
+		function returnCredit(client: MockProtocolTransport): void {
+			const consumedBytes = client.sent.filter(isJsonRpcNotification)
+				.filter(message => (message.params as { channel: string }).channel === channel)
+				.reduce((bytes, message) => bytes + JSON.stringify(message).length * 2, 0);
+			receive(client, 'channel/credit', { channel, consumedBytes });
+		}
+
+		test('paces older pages and live actions on the chat window and sends the page before acknowledging fetchTurns', async () => {
+			const turns = seed(['oldest', 'b'.repeat(1600), 'recent']);
+			const client = connectClient('windowed-pager');
+			const receive = { windowBytes: 4096, maxFrameBytes: 4096 };
+			const response = await call(client, 'subscribe', { channel, view: { turns: 1 }, flowControl: { receive } });
+			assert.deepStrictEqual(hasKey(response, { result: true }) && response.result, {
+				flowControl: { clientReceive: { ...receive, maximumFrameBytes: receive.maxFrameBytes }, hostReceive: agentHostStateReceiveLimits },
+			});
+			await timeout(0);
+			const tail = windowSnapshot(client);
+			assert.deepStrictEqual(tail.turns, turns.slice(-1));
+			assert.ok(tail.turnsNextCursor);
+
+			const fetching = call(client, 'fetchTurns', { channel, cursor: tail.turnsNextCursor });
+			const fetchId = id;
+			const start = chatTurnStarted('live', 'next', '2026-01-02T00:00:00Z');
+			stateManager.dispatchServerAction(channel, start);
+			await timeout(0);
+			const data = client.sent.filter(isJsonRpcNotification);
+			assert.deepStrictEqual([data.map(message => message.method), findResponse(client.sent, fetchId)], [['channel/snapshot', 'channel/frame'], undefined]);
+			returnCredit(client);
+			const ack = await fetching;
+			await timeout(0);
+			const frames = findNotifications(client.sent, 'channel/frame');
+			const page = parseProtocolMessage(frames.map(frame => (frame.params as { data: string }).data).join(''));
+			assert.ok(isJsonRpcNotification(page) && page.method === 'action');
+			const loaded = (page.params as ActionEnvelope).action;
+			assert.ok(loaded.type === ActionType.ChatTurnsLoaded && loaded.turnsNextCursor);
+			assert.deepStrictEqual({
+				page: loaded.turns.map(turn => turn.id), live: actions(client).map(e => e.action),
+				beforeAck: client.sent.indexOf(frames.at(-1)!) < client.sent.findIndex(message => message === ack), success: hasKey(ack, { result: true }),
+			}, { page: [turns[1].id], live: [start], beforeAck: true, success: true });
+		});
+
+		for (const interrupt of [false, true]) {
+			test(interrupt ? 'rejects an attached prompt when the source window closes' : 'keeps Stop behind a prompt waiting for source history credit', async () => {
+				const turns = seed(['a'.repeat(1600), 'recent']);
+				const target = buildChatUri(sessionUri, 'target');
+				stateManager.addChat(sessionUri, target, creationTimeChatStorageResource(sessionUri, target, channel));
+				const client = connectClient('attachment-pager', [target]);
+				await call(client, 'subscribe', { channel, view: { turns: 1 }, flowControl: { receive: { windowBytes: 4096, maxFrameBytes: 4096 } } });
+				const start = chatTurnStarted('prompt', 'Continue');
+				start.message.attachments = [{ type: MessageAttachmentKind.Chat, label: 'source', resource: channel, endTurn: turns[0].id }];
+				receive(client, 'dispatchAction', { channel: target, clientSeq: 1, action: start });
+				const cancel = { type: ActionType.ChatTurnCancelled, turnId: start.turnId, duration: 1 };
+				if (!interrupt) {
+					receive(client, 'dispatchAction', { channel: target, clientSeq: 2, action: cancel });
+				}
+				await timeout(0);
+				assert.deepStrictEqual([findNotifications(client.sent, 'channel/frame').length, agentService.handledActions], [1, []]);
+				if (interrupt) {
+					receive(client, 'unsubscribe', { channel });
+				} else {
+					returnCredit(client);
+				}
+				await handler.whenIdle();
+				const replies = findNotifications(client.sent, 'action').map(message => message.params as ActionEnvelope).filter(e => e.channel === target);
+				assert.deepStrictEqual({
+					connected: !client.isDisposed,
+					handled: agentService.handledActions,
+					replies: replies.map(e => [e.origin?.clientSeq, !!e.rejectionReason]),
+				}, { connected: true, handled: interrupt ? [] : [start, cancel], replies: interrupt ? [[1, true]] : [[1, false], [2, false]] });
+			});
+		}
+
+		test('drops only the unavailable chat when preparing a paged reconnect window', async () => {
+			seed(['first', 'last']);
+			const clientId = 'missing-pager';
+			const previous = connectClient(clientId);
+			const offer = { channel, flowControl: { receive: agentHostStateReceiveLimits } };
+			await call(previous, 'subscribe', { ...offer, view: { turns: 1 } });
+			previous.simulateClose();
+			const client = new MockProtocolTransport();
+			server.simulateConnection(client);
+			agentService.getSnapshot = resource => resource === channel ? undefined : stateManager.getSnapshot(resource);
+			const response = await call(client, 'reconnect', {
+				channel: ROOT_STATE_URI, clientId, subscriptions: [channel], lastSeenServerSeq: stateManager.serverSeq, windows: { items: [offer] },
+			});
+			assert.ok(hasKey(response, { result: true }) && !client.isDisposed);
+			const result = response.result as ReconnectResult;
+			assert.deepStrictEqual([result.windows?.items, result.type === 'replay' && result.missing, hasKey(await call(client, 'ping', {}), { result: true })], [[], [channel], true]);
+		});
+
+		for (const replay of [true, false]) {
+			test(`reconnect sends a fresh paged window alongside ${replay ? 'replay' : 'snapshot'} recovery`, async () => {
+				const turns = seed(['a', 'b', 'c']);
+				const clientId = 'windowed-pager';
+				const previous = connectClient(clientId);
+				const offer = { channel, flowControl: { receive: agentHostStateReceiveLimits } };
+				await call(previous, 'subscribe', { ...offer, view: { turns: 1 } });
+				await timeout(0);
+				const old = windowSnapshot(previous);
+				stateManager.dispatchServerAction(sessionUri, { type: ActionType.SessionActiveClientSet, activeClient: { clientId, tools: [] } });
+				const lastSeenServerSeq = stateManager.serverSeq;
+				await call(previous, 'fetchTurns', { channel, cursor: old.turnsNextCursor });
+				previous.simulateClose();
+				stateManager.dispatchServerAction(channel, chatTurnStarted('live', 'next', '2026-01-02T00:00:00Z'));
+				const client = new MockProtocolTransport();
+				server.simulateConnection(client);
+				const response = await call(client, 'reconnect', {
+					channel: ROOT_STATE_URI, clientId, subscriptions: [channel], lastSeenServerSeq: replay ? lastSeenServerSeq : -1, windows: { items: [offer] },
+				});
+				assert.ok(hasKey(response, { result: true }));
+				const result = response.result as ReconnectResult;
+				await timeout(0);
+				const fresh = windowSnapshot(client);
+				assert.deepStrictEqual(stateManager.getSessionState(sessionUri)?.activeClients.map(c => c.clientId), [clientId]);
+				assert.ok(fresh.turnsNextCursor && fresh.turnsNextCursor !== old.turnsNextCursor);
+				await call(client, 'fetchTurns', { channel, cursor: fresh.turnsNextCursor });
+				const page = actions(client)[0].action;
+				assert.deepStrictEqual({
+					type: result.type, ordinary: result.type === 'replay' ? result.actions : result.snapshots,
+					windows: result.windows?.items.map(item => [item.channel, item.recovery]),
+					tail: fresh.turns, active: fresh.activeTurn?.id, older: page.type === ActionType.ChatTurnsLoaded && page.turns,
+				}, {
+					type: replay ? 'replay' : 'snapshot', ordinary: [], windows: [[channel, 'snapshot']],
+					tail: turns.slice(-1), active: 'live', older: [turns[1]],
+				});
+			});
 		}
 
 		test('pages the requesting subscription before acknowledging, without changing another view or shared history', async () => {
@@ -5453,22 +5592,24 @@ suite('ProtocolServerHandler', () => {
 			assert.deepStrictEqual(refreshed.turns, turns.slice(-1));
 		});
 
-		test('loads an undisplayed fork source for its observer before creation', async () => {
-			const turns = seed(['a', 'b', 'c', 'd']);
-			const client = connectClient('fork-pager');
-			const other = connectClient('other-pager');
-			await subscribe(client, 1);
-			await subscribe(other, 1);
-			let beforeCreate: string[][] = [];
-			agentService.createChat = async () => {
-				beforeCreate = actions(client).map(e => e.action.type === ActionType.ChatTurnsLoaded ? e.action.turns.map(t => t.id) : []);
-			};
-			const result = await call(client, 'createChat', {
-				channel: sessionUri, chat: buildChatUri(sessionUri, 'fork'),
-				source: { kind: 'fork', chat: channel, turnId: turns[1].id },
+		for (const windowed of [false, true]) {
+			test(`loads an undisplayed fork source for its observer before creation with ${windowed ? 'windowed' : 'ordinary'} delivery`, async () => {
+				const turns = seed(['a', 'b', 'c', 'd']);
+				const client = connectClient('fork-pager');
+				const other = connectClient('other-pager');
+				await call(client, 'subscribe', { channel, view: { turns: 1 }, ...(windowed && { flowControl: { receive: agentHostStateReceiveLimits } }) });
+				await subscribe(other, 1);
+				let beforeCreate: string[][] = [];
+				agentService.createChat = async () => {
+					beforeCreate = actions(client).map(e => e.action.type === ActionType.ChatTurnsLoaded ? e.action.turns.map(t => t.id) : []);
+				};
+				const result = await call(client, 'createChat', {
+					channel: sessionUri, chat: buildChatUri(sessionUri, 'fork'),
+					source: { kind: 'fork', chat: channel, turnId: turns[1].id },
+				});
+				assert.deepStrictEqual([hasKey(result, { result: true }), beforeCreate, actions(other)], [true, [[turns[2].id], [turns[1].id]], []]);
 			});
-			assert.deepStrictEqual([hasKey(result, { result: true }), beforeCreate, actions(other)], [true, [[turns[2].id], [turns[1].id]], []]);
-		});
+		}
 
 		test('requires a new subscription after relay authorization expires', async () => {
 			seed(['a', 'b']);
@@ -5505,7 +5646,18 @@ suite('ProtocolServerHandler', () => {
 			assert.ok(state.turnsNextCursor);
 		});
 
-		test('uses UTF-8 bytes, retains one large turn, and fails oversized fetch and active baseline without disconnect', async () => {
+		test('keeps an oversized newest turn behind a cursor instead of failing the windowed baseline', async () => {
+			seed(['x'.repeat(64 * 1024 * 1024)]);
+			const client = connectClient('oversized-turn');
+			await call(client, 'subscribe', { channel, view: { turns: 10 }, flowControl: { receive: agentHostStateReceiveLimits } });
+			await timeout(0);
+			const tail = windowSnapshot(client);
+			assert.ok(tail.turnsNextCursor && !tail.turns.length);
+			const failed = await call(client, 'fetchTurns', { channel, cursor: tail.turnsNextCursor });
+			assert.ok(hasKey(failed, { error: true }) && /size limit/.test(failed.error.message));
+		});
+
+		test('uses UTF-8 bytes and applies the relay limit only to ordinary pages and baselines', async () => {
 			const large = '界'.repeat(800_000);
 			const huge = 'x'.repeat(32 * 1024 * 1024);
 			const turns = seed([huge, large + large, large, large]);
@@ -5522,6 +5674,9 @@ suite('ProtocolServerHandler', () => {
 			stateManager.dispatchServerAction(channel, chatTurnStarted('active', huge, '2026-01-01T00:00:00Z'));
 			const oversized = await call(client, 'subscribe', { channel, view: { turns: 1 } });
 			assert.ok(hasKey(oversized, { error: true }) && /without history/.test(oversized.error.message));
+			const windowed = await call(client, 'subscribe', { channel, view: { turns: 1 }, flowControl: { receive: agentHostStateReceiveLimits } });
+			assert.ok(hasKey(windowed, { result: true }) && (windowed.result as SubscribeResult).flowControl);
+			receive(client, 'unsubscribe', { channel });
 			assert.deepStrictEqual([client.isDisposed, hasKey(await call(client, 'ping', {}), { result: true })], [false, true]);
 		});
 
@@ -5568,10 +5723,6 @@ suite('ProtocolServerHandler', () => {
 	});
 
 	suite('windowed state delivery', () => {
-		function receive(transport: MockProtocolTransport, method: string, params: object): void {
-			transport.simulateMessage(parseProtocolMessage(JSON.stringify(notification(method, params))));
-		}
-
 		test('responds before a fresh snapshot, applies client actions and stops on unsubscribe', async () => {
 			stateManager.createSession(makeSessionSummary());
 			const transport = connectClient('window-client');

@@ -28,7 +28,7 @@ import { newAgentHostSessionUri } from '../common/agentHostSessionIdentity.js';
 import { AgentHostChatUrisCapabilityMetaKey, AgentHostSessionUrisCapabilityMetaKey } from '../common/meta/agentHostSessionUrisMeta.js';
 import { readRelayKeepAliveTimeout } from '../common/meta/relayConnectionMeta.js';
 import { supportsAgentHostWorktreeDiskUsage } from '../common/meta/agentHostWorktreeDiskUsageMeta.js';
-import { servesAgentHostConnectionChannel } from '../common/meta/agentHostConnectionChannelsMeta.js';
+import { servesAgentHostConnectionChannel, supportsWindowedChatHistory } from '../common/meta/agentHostConnectionChannelsMeta.js';
 import { supportsAgentHostManagedWorktrees, supportsAgentHostWorktreeCleanup, supportsForceWorktreeCleanup, supportsPrepareSessionWorktreeCleanup } from '../common/meta/agentHostWorktreeCleanupMeta.js';
 import { CleanupManagedWorktreeExtensionMethod, ListManagedWorktreesExtensionMethod, managedWorktreesValidator, PrepareSessionWorktreeCleanupExtensionMethod, SessionWorktreeCleanupExtensionMethod, sessionWorktreeCleanupStatusValidator, type IAgentHostManagedWorktree, type IAgentHostWorktreeCleanupStatus } from '../common/agentHostWorktreeCleanup.js';
 import { serializeChatWorkspace, withCreateChatWorkspaceMeta } from '../common/meta/agentHostCreateChatWorkspaceMeta.js';
@@ -165,7 +165,7 @@ function toAgentExtensionStatus(value: unknown): AgentExtensionStatus | undefine
  */
 const PING_INTERVAL_MS = 5_000;
 
-const relayChatPageTurns = 10;
+const chatPageTurns = 10;
 
 /**
  * Total inbound silence (ping interval + this) before the watchdog force-closes
@@ -1338,7 +1338,7 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 				this._subscriptionManager.markSubscriptionsMissing(lostModelResponses);
 			}
 			const resources = allResources.filter(resource => !isAhpModelResponseChannel(resource.toString()));
-			// An older host can return full snapshots. Never combine several relay chat histories in a handshake.
+			// An older host can return full snapshots. Never combine several paged chat histories in a handshake.
 			const chats = resources.filter(resource => this._usesPagedChatHistory(resource) && !this._subscriptionsAwaitingRestore.has(resource.toString())
 				&& this._subscriptionManager.getSubscriptionUnmanaged(resource)?.verifiedValue);
 			const resumeChat = chats.find(resource => this._subscriptionManager.getSubscriptionUnmanaged(resource)?.hasPendingActions) ?? chats[0];
@@ -1607,12 +1607,7 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 				try {
 					const windowSnapshot = windowSnapshots.get(resource);
 					const snapshot = windowSnapshot ? this._withOlderHostSnapshot(await windowSnapshot) : await this._requestSnapshot(subscription.resource, true);
-					this._subscriptionManager.applyReconnectSnapshot(
-						snapshot.resource,
-						snapshot.state,
-						snapshot.fromSeq,
-						this._usesPagedChatHistory(subscription.resource) ? 'turnStarts' : !windowSnapshot,
-					);
+					this._applyReconnectSnapshot(snapshot, !windowSnapshot);
 					this._serverSeq = Math.max(this._serverSeq, snapshot.fromSeq);
 					if (this._usesPagedChatHistory(subscription.resource)) {
 						await this._verifyPendingPagedTurns(subscription.resource);
@@ -2050,8 +2045,7 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 			let maxSeq = this._serverSeq;
 			for (const hostSnapshot of result.snapshots) {
 				const snapshot = this._withOlderHostSnapshot(hostSnapshot);
-				this._subscriptionManager.applyReconnectSnapshot(snapshot.resource, snapshot.state, snapshot.fromSeq,
-					this._usesPagedChatHistory(URI.parse(snapshot.resource)) ? 'turnStarts' : preservePending);
+				this._applyReconnectSnapshot(snapshot, preservePending);
 				// This snapshot came from the current host, so it settles any
 				// restore still owed for the channel.
 				this._subscriptionsAwaitingRestore.delete(snapshot.resource);
@@ -2061,6 +2055,15 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 			}
 			this._serverSeq = maxSeq;
 		}
+	}
+
+	private _applyReconnectSnapshot(snapshot: IStateSnapshot, preservePending: boolean): void {
+		const paged = this._usesPagedChatHistory(URI.parse(snapshot.resource));
+		if (paged) {
+			// A gated subscribe retry would replace the host cursor after reconnect has taken ownership.
+			this._cancelPendingSubscribe(snapshot.resource);
+		}
+		this._subscriptionManager.applyReconnectSnapshot(snapshot.resource, snapshot.state, snapshot.fromSeq, paged ? 'turns' : preservePending);
 	}
 
 	/**
@@ -2397,7 +2400,8 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 	}
 
 	private _usesPagedChatHistory(resource: URI): boolean {
-		return this._isWebPubSubRelay() && this._subscriptionManager.getSubscriptionKind(resource) === StateComponents.Chat;
+		return (this._isWebPubSubRelay() || (this._transport.clientConnectionKind === AgentHostClientConnectionKind.DevTunnel && supportsWindowedChatHistory(this._initializeResult.get())))
+			&& this._subscriptionManager.getSubscriptionKind(resource) === StateComponents.Chat;
 	}
 
 	private async _requestSnapshot(resource: URI, bypassReconnectGate = false): Promise<IStateSnapshot> {
@@ -2406,7 +2410,7 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 		let pending: Promise<IStateSnapshot> | undefined;
 		const result = await this._subscribeWindowedChannel(channel, receive, flowControl => {
 			pending = this._acceptStateChannel(channel, flowControl);
-		}, { bypassReconnectGate, view: this._usesPagedChatHistory(resource) ? { turns: relayChatPageTurns } : undefined });
+		}, { bypassReconnectGate, view: this._usesPagedChatHistory(resource) ? { turns: chatPageTurns } : undefined });
 		const snapshot = pending ? await pending : result.snapshot;
 		if (!snapshot) {
 			throw new Error(`subscribe to ${channel} returned no snapshot`);
@@ -2461,16 +2465,20 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 		await this._sendRequest('subscribe', { channel: resource.toString() });
 	}
 
-	/**
-	 * Unsubscribe from state at a URI.
-	 */
-	unsubscribe(resource: URI): void {
-		const channel = resource.toString();
+	private _cancelPendingSubscribe(channel: string): void {
 		const pending = this._pendingChannelSubscriptions.get(channel);
 		if (pending) {
 			pending.cancellation.dispose(true);
 			pending.cancellation = new CancellationTokenSource();
 		}
+	}
+
+	/**
+	 * Unsubscribe from state at a URI.
+	 */
+	unsubscribe(resource: URI): void {
+		const channel = resource.toString();
+		this._cancelPendingSubscribe(channel);
 		this._sendNotification('unsubscribe', { channel });
 		this._windowedChannels.deleteAndDispose(channel);
 		this._windowedStateChannels.delete(channel);
