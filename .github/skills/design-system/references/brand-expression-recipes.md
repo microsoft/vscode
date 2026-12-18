@@ -20,6 +20,8 @@ Each recipe comes from a shipped example. Read the example's source before adapt
 
 These treatments come from a seasonal year-in-review experience and are still being evaluated. Don't use them as product defaults; try each independently and [evaluate](#evaluate-a-recipe) it before promotion.
 
+The [Reflections prototype](https://github.com/microsoft/vscode/pull/354112) shows how the layers can work together. A pixel hourglass gives a duration a recognizable shape, while sparse glyphs carry the water and its reflections across scenes. Blobby joins the pond in a game, and plain typography keeps the story readable apart from the artwork.
+
 | Recipe | When to try it | Build it with | Check |
 | --- | --- | --- | --- |
 | Dithered cell artwork | A recognizable shape, chart, or background supports the message. | [Modular pattern construction](#build-the-modular-pattern) | The subject reads at a glance, and fades still look like discrete cells. Cells that encode data keep their meaning and have a text equivalent. |
