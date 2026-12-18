@@ -612,6 +612,8 @@ export abstract class Workbench extends Disposable implements IAgentWorkbenchLay
 	 * it had before (`from`), which hiding the list again restores. Only the adaptive link narrows the side pane.
 	 */
 	protected _sidePaneNarrowedForSidebar: { readonly from: number; readonly to: number } | undefined;
+	/** While Details hide, editor content that their hiding reveals waits to fit the side pane until they are gone. */
+	private _deferringSidePaneEditorContentFit = false;
 	private _togglingSessionsList = false;
 	/** The Sessions list width when the side pane last started to open from closed, before revealing it could squeeze the list. */
 	private _sidebarWidthBeforeSidePaneReveal: number | undefined;
@@ -2909,7 +2911,14 @@ export abstract class Workbench extends Disposable implements IAgentWorkbenchLay
 			this._restoreAttachedEditorMaximizedOnShow = false;
 		}
 
-		this._onWillHideAuxiliaryBar(hidden);
+		// Hiding Details can reveal editor content in their place, which fits the side pane once only it remains.
+		const editorHiddenBefore = !this.partVisibility.editor;
+		this._deferringSidePaneEditorContentFit = hidden;
+		try {
+			this._onWillHideAuxiliaryBar(hidden);
+		} finally {
+			this._deferringSidePaneEditorContentFit = false;
+		}
 
 		this.partVisibility.auxiliaryBar = !hidden;
 		this.mainContainer.classList.toggle(LayoutClasses.AUXILIARYBAR_HIDDEN, !this._effectiveVisible(Parts.AUXILIARYBAR_PART));
@@ -2940,6 +2949,9 @@ export abstract class Workbench extends Disposable implements IAgentWorkbenchLay
 		}
 		if (hidden) {
 			this._showSidebarIfSidePaneClosed();
+			if (editorHiddenBefore && this.partVisibility.editor) {
+				this._fitSidePaneEditorContent();
+			}
 		}
 	}
 
@@ -3173,7 +3185,7 @@ export abstract class Workbench extends Disposable implements IAgentWorkbenchLay
 	 * the Files view beside it, as if the side pane opened with it.
 	 */
 	private _fitSidePaneEditorContent(): void {
-		if (this._sessionsListAutoHide !== 'adaptive' || !this.partVisibility.editor) {
+		if (this._sessionsListAutoHide !== 'adaptive' || !this.partVisibility.editor || this._deferringSidePaneEditorContentFit) {
 			return;
 		}
 		this._sidePaneNarrowedForSidebar = undefined;

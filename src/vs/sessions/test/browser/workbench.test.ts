@@ -1875,12 +1875,12 @@ suite('Sessions - Workbench', () => {
 		: { sessionsList: host.partVisibility.sidebar, sidePane: 'closed' };
 
 	test('the adaptive link opens the side pane beside the Sessions list where the chat and the editor keep their widths', () => {
-		const opened = (sessionsWidth: number, editorWidth: number, partVisibility: Partial<ITestWorkbench['partVisibility']>, mode: SessionsListAutoHide = 'adaptive', sidePaneChatShare?: number) => {
+		const opened = (sessionsWidth: number, editorWidth: number, partVisibility: Partial<ITestWorkbench['partVisibility']>, mode: SessionsListAutoHide = 'adaptive', remembered?: { sidePaneChatShare?: number; sidePanePanelStop?: boolean }) => {
 			const host = createAdaptiveHost(sessionsWidth, editorWidth, partVisibility);
 			setAutoHideSessionsList.call(host, mode);
 			toggleSidePane.call(host);
-			if (sidePaneChatShare !== undefined) {
-				host._savedPartSizes = { ...host._savedPartSizes, sidePaneChatShare };
+			if (remembered) {
+				host._savedPartSizes = { ...host._savedPartSizes, ...remembered };
 			}
 			toggleSidePane.call(host);
 			return describeLayout(host);
@@ -1894,7 +1894,8 @@ suite('Sessions - Workbench', () => {
 			editorInPlaceOfSessionsList: opened(900, 300, editor),
 			detailsBesideSessionsList: opened(700, 300, detailsOnly),
 			detailsInPlaceOfSessionsList: opened(400, 300, detailsOnly),
-			rememberedAtThePanelStop: opened(900, 300, editor, 'adaptive', 0.75),
+			rememberedAtThePanelStop: opened(900, 300, editor, 'adaptive', { sidePaneChatShare: 0.75 }),
+			chosePanelStop: opened(900, 300, editor, 'adaptive', { sidePanePanelStop: true }),
 			always: opened(1300, 300, editor, 'always'),
 		}, {
 			// At the editor stop beside the Sessions list, the chat keeps 30% and the editor gets 1120px of the 900px it needs.
@@ -1906,6 +1907,8 @@ suite('Sessions - Workbench', () => {
 			detailsInPlaceOfSessionsList: { sessionsList: false, chat: 680, sidePane: 300 },
 			// The remembered share leaves the chat 75% of the 1200px, more than the 420px it needs.
 			rememberedAtThePanelStop: { sessionsList: true, chat: 900, sidePane: 300 },
+			// The panel stop that the user chose leaves the chat 900px.
+			chosePanelStop: { sessionsList: true, chat: 900, sidePane: 300 },
 			always: { sessionsList: false, chat: 564, sidePane: 1316 },
 		});
 	});
@@ -2018,6 +2021,20 @@ suite('Sessions - Workbench', () => {
 		assert.deepStrictEqual({ wide: revealed(1900), narrow: revealed(900) }, {
 			wide: { sessionsList: true, chat: 660, sidePane: 1540 },
 			narrow: { sessionsList: false, chat: 444, sidePane: 1036 },
+		});
+	});
+
+	test('hiding Details of a side pane that shows only them fits the editor content that takes their place in the adaptive link', () => {
+		const hidden = (sessionsWidth: number) => {
+			const host = Object.assign(createAdaptiveHost(sessionsWidth, 300, { editor: false, auxiliaryBar: true }), { _detailsPosition: 'right' });
+			setAuxiliaryBarHidden.call(host, true);
+			return describeLayout(host);
+		};
+
+		// At the editor stop of the 1600px, the editor gets 1120px without the Details that it replaces, not 820px beside them.
+		assert.deepStrictEqual({ fits: hidden(1300), tooNarrow: hidden(900) }, {
+			fits: { sessionsList: true, chat: 480, sidePane: 1120 },
+			tooNarrow: { sessionsList: false, chat: 444, sidePane: 1036 },
 		});
 	});
 
