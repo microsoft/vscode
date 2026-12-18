@@ -1056,46 +1056,46 @@ describe('makeUriConfirmationChecker', async () => {
 
 		test('folder pattern marks JSON files inside as sensitive', async () => {
 			await configService.setNonExtensionConfig('chat.hookFilesLocations', {
-				'.github/hooks': true,
+				'custom-hooks': true,
 			});
 
 			const checker = makeUriConfirmationChecker(configService, workspaceService.getWorkspaceFolder.bind(workspaceService), workspaceService.getWorkspaceFolders());
 
-			const hookFile = URI.file('/workspace/.github/hooks/pre-commit.json');
+			const hookFile = URI.file('/workspace/custom-hooks/pre-commit.json');
 			expect(await checker(hookFile)).toBe(ConfirmationCheckResult.Sensitive);
 		});
 
 		test('folder pattern marks the folder itself as sensitive', async () => {
 			await configService.setNonExtensionConfig('chat.hookFilesLocations', {
-				'.github/hooks': true,
+				'custom-hooks': true,
 			});
 
 			const checker = makeUriConfirmationChecker(configService, workspaceService.getWorkspaceFolder.bind(workspaceService), workspaceService.getWorkspaceFolders());
 
-			const folderUri = URI.file('/workspace/.github/hooks');
+			const folderUri = URI.file('/workspace/custom-hooks');
 			expect(await checker(folderUri)).toBe(ConfirmationCheckResult.Sensitive);
 		});
 
 		test('folder pattern does not match non-JSON files', async () => {
 			await configService.setNonExtensionConfig('chat.hookFilesLocations', {
-				'.github/hooks': true,
+				'custom-hooks': true,
 			});
 
 			const checker = makeUriConfirmationChecker(configService, workspaceService.getWorkspaceFolder.bind(workspaceService), workspaceService.getWorkspaceFolders());
 
-			const txtFile = URI.file('/workspace/.github/hooks/readme.txt');
+			const txtFile = URI.file('/workspace/custom-hooks/readme.txt');
 			expect(await checker(txtFile)).toBe(ConfirmationCheckResult.NoConfirmation);
 		});
 
 		test('direct JSON file path marks only that file as sensitive', async () => {
 			await configService.setNonExtensionConfig('chat.hookFilesLocations', {
-				'.github/hooks/hook.json': true,
+				'custom-hooks/hook.json': true,
 			});
 
 			const checker = makeUriConfirmationChecker(configService, workspaceService.getWorkspaceFolder.bind(workspaceService), workspaceService.getWorkspaceFolders());
 
-			const hookFile = URI.file('/workspace/.github/hooks/hook.json');
-			const otherFile = URI.file('/workspace/.github/hooks/other.json');
+			const hookFile = URI.file('/workspace/custom-hooks/hook.json');
+			const otherFile = URI.file('/workspace/custom-hooks/other.json');
 			expect(await checker(hookFile)).toBe(ConfirmationCheckResult.Sensitive);
 			expect(await checker(otherFile)).toBe(ConfirmationCheckResult.NoConfirmation);
 		});
@@ -1339,6 +1339,41 @@ describe('makeUriConfirmationChecker', async () => {
 			const target = URI.file(path.join(workspaceDir, 'assets', 'newdir', 'pwned.desktop'));
 			expect(await checker(target)).toBe(ConfirmationCheckResult.OutsideWorkspace);
 		});
+	});
+});
+
+describe('createEditConfirmation - working directory', () => {
+	test('requires confirmation for protected customization files in a worktree', async () => {
+		const worktree = URI.file('/worktrees/task');
+		const services = createPlatformServices();
+		const configService = new InMemoryConfigurationService(new DefaultsOnlyConfigurationService());
+		services.define(IConfigurationService, configService);
+		services.define(IWorkspaceService, new TestWorkspaceService([URI.file('/repo')], []));
+		services.define(IPromptsService, new MockPromptsService());
+		const accessor = services.createTestingAccessor();
+		onTestFinished(() => accessor.dispose());
+		await configService.setNonExtensionConfig('chat.hookFilesLocations', {});
+		await configService.setNonExtensionConfig('chat.tools.edits.autoApprove', { '**/*': true });
+
+		const confirmation = 'Allow edits to sensitive files?';
+		const expected = {
+			'.github/hooks/checks.json': confirmation,
+			'.github/hooks/nested/checks.json': confirmation,
+			'.github/hooks/scripts/check.sh': confirmation,
+			'.claude/settings.json': confirmation,
+			'.claude/settings.local.json': confirmation,
+			'.codex/agents/reviewer.md': confirmation,
+			'.codex/config.toml': confirmation,
+			'.codex/hooks.json': confirmation,
+			'src/file.ts': undefined,
+		};
+		const results = await Promise.all(Object.keys(expected).map(async relativePath => {
+			const uri = URI.joinPath(worktree, relativePath);
+			const result = await createEditConfirmation(accessor, [uri], undefined, undefined, undefined, undefined, worktree);
+			return [relativePath, result.confirmationMessages?.title] as const;
+		}));
+
+		expect(Object.fromEntries(results)).toEqual(expected);
 	});
 });
 
