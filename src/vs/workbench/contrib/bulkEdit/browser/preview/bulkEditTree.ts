@@ -10,9 +10,9 @@ import { IResourceLabel, ResourceLabels } from '../../../../browser/labels.js';
 import { HighlightedLabel, IHighlight } from '../../../../../base/browser/ui/highlightedlabel/highlightedLabel.js';
 import { IIdentityProvider, IListVirtualDelegate, IKeyboardNavigationLabelProvider } from '../../../../../base/browser/ui/list/list.js';
 import { Range } from '../../../../../editor/common/core/range.js';
-import { Checkbox } from '../../../../../base/browser/ui/toggle/toggle.js';
+import { Checkbox, TriStateCheckbox } from '../../../../../base/browser/ui/toggle/toggle.js';
 import { ITextModel } from '../../../../../editor/common/model.js';
-import { IDisposable, DisposableStore } from '../../../../../base/common/lifecycle.js';
+import { Disposable, IDisposable, DisposableStore } from '../../../../../base/common/lifecycle.js';
 import { TextModel } from '../../../../../editor/common/model/textModel.js';
 import { BulkFileOperations, BulkFileOperation, BulkFileOperationType, BulkTextEdit, BulkCategory } from './bulkEditPreview.js';
 import { FileKind } from '../../../../../platform/files/common/files.js';
@@ -48,14 +48,21 @@ export class CategoryElement implements ICheckable {
 	) { }
 
 	isChecked(): boolean {
-		const model = this.parent;
-		let checked = true;
+		return this.getCheckState() === true;
+	}
+
+	getCheckState(): boolean | 'mixed' {
+		let checked: boolean | undefined;
 		for (const file of this.category.fileOperations) {
 			for (const edit of file.originalEdits.values()) {
-				checked = checked && model.checked.isChecked(edit);
+				const value = this.parent.checked.isChecked(edit);
+				if (checked !== undefined && checked !== value) {
+					return 'mixed';
+				}
+				checked = value;
 			}
 		}
-		return checked;
+		return checked ?? true;
 	}
 
 	setChecked(value: boolean): void {
@@ -314,6 +321,10 @@ export class BulkEditAccessibilityProvider implements IListAccessibilityProvider
 	}
 
 	getAriaLabel(element: BulkEditElement): string | null {
+		if (element instanceof CategoryElement) {
+			return element.category.metadata.label;
+		}
+
 		if (element instanceof FileElement) {
 			if (element.edit.textEdits.length > 0) {
 				if (element.edit.type & BulkFileOperationType.Rename && element.edit.newUri) {
@@ -396,16 +407,23 @@ export class BulkEditIdentityProvider implements IIdentityProvider<BulkEditEleme
 
 // --- RENDERER
 
-class CategoryElementTemplate {
+class CategoryElementTemplate extends Disposable {
 
+	readonly checkbox = this._register(new TriStateCheckbox('', false, defaultCheckboxStyles));
+	element?: CategoryElement;
 	readonly icon: HTMLDivElement;
 	readonly label: IconLabel;
 
 	constructor(container: HTMLElement) {
+		super();
 		container.classList.add('category');
+		this.checkbox.domNode.classList.add('edit-checkbox');
+		this.checkbox.domNode.tabIndex = -1;
+		container.appendChild(this.checkbox.domNode);
+		this._register(this.checkbox.onChange(() => this.element?.setChecked(this.checkbox.checked === true)));
 		this.icon = document.createElement('div');
 		container.appendChild(this.icon);
-		this.label = new IconLabel(container);
+		this.label = this._register(new IconLabel(container));
 	}
 }
 
@@ -427,7 +445,14 @@ export class CategoryElementRenderer implements ITreeRenderer<CategoryElement, F
 		template.icon.style.setProperty('--background-light', null);
 		template.icon.style.color = '';
 
-		const { metadata } = node.element.category;
+		const { element } = node;
+		const { metadata } = element.category;
+		const state = element.getCheckState();
+		template.element = element;
+		template.checkbox.checked = state;
+		template.checkbox.domNode.setAttribute('aria-label', metadata.label);
+		template.checkbox.domNode.setAttribute('aria-checked', String(state));
+
 		if (ThemeIcon.isThemeIcon(metadata.iconPath)) {
 			// css
 			const className = ThemeIcon.asClassName(metadata.iconPath);
@@ -453,8 +478,12 @@ export class CategoryElementRenderer implements ITreeRenderer<CategoryElement, F
 		});
 	}
 
+	disposeElement(_node: ITreeNode<CategoryElement, FuzzyScore>, _index: number, template: CategoryElementTemplate): void {
+		template.element = undefined;
+	}
+
 	disposeTemplate(template: CategoryElementTemplate): void {
-		template.label.dispose();
+		template.dispose();
 	}
 }
 

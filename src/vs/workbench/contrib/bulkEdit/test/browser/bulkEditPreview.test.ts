@@ -4,7 +4,10 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import { ITreeNode } from '../../../../../base/browser/ui/tree/tree.js';
 import { Event } from '../../../../../base/common/event.js';
+import { FuzzyScore } from '../../../../../base/common/filters.js';
+import { TestThemeService } from '../../../../../platform/theme/test/common/testThemeService.js';
 import { IFileService } from '../../../../../platform/files/common/files.js';
 import { mock } from '../../../../test/common/workbenchTestServices.js';
 import { InstantiationService } from '../../../../../platform/instantiation/common/instantiationService.js';
@@ -13,6 +16,7 @@ import { IInstantiationService } from '../../../../../platform/instantiation/com
 import { IModelService } from '../../../../../editor/common/services/model.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { BulkFileOperations } from '../../browser/preview/bulkEditPreview.js';
+import { CategoryElement, CategoryElementRenderer } from '../../browser/preview/bulkEditTree.js';
 import { Range } from '../../../../../editor/common/core/range.js';
 import { ResourceFileEdit, ResourceTextEdit } from '../../../../../editor/browser/services/bulkEditService.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
@@ -73,6 +77,33 @@ suite('BulkEditPreview', function () {
 		assert.strictEqual(ops.categories.length, 2);
 		assert.strictEqual(ops.categories[0].metadata.label, 'uri1'); // unconfirmed!
 		assert.strictEqual(ops.categories[1].metadata.label, 'uri2');
+	});
+
+	test('clicking a collapsed category completes partial selection and only toggles its own edits', async () => {
+		const edit = (file: string, label: string) => new ResourceTextEdit(URI.parse(`some:///${file}`), { text: label, range: new Range(1, 1, 1, 1) }, undefined, { label, needsConfirmation: true });
+		const edits = [edit('one', 'Imports'), edit('two', 'Imports'), edit('one', 'References')];
+		const ops = store.add(await instaService.invokeFunction(BulkFileOperations.create, edits));
+		ops.checked.updateChecked(edits[0], true);
+		const renderer = new CategoryElementRenderer(new TestThemeService());
+		const container = document.createElement('div');
+		const template = store.add(renderer.renderTemplate(container));
+		const render = (index: number) => renderer.renderElement(new class extends mock<ITreeNode<CategoryElement, FuzzyScore>>() {
+			override element = new CategoryElement(ops, ops.categories[index]);
+			override collapsed = true;
+			override filterData = undefined;
+		}(), index, template);
+
+		render(0);
+		const checkbox = container.querySelector<HTMLElement>('[role="checkbox"]')!;
+		assert.strictEqual(checkbox.ariaChecked, 'mixed');
+		checkbox.click();
+		render(0);
+		assert.deepStrictEqual([checkbox.ariaChecked, ops.getWorkspaceEdit()], ['true', edits.slice(0, 2)]);
+		render(1);
+		checkbox.click();
+		render(0);
+		checkbox.click();
+		assert.deepStrictEqual(ops.getWorkspaceEdit(), [edits[2]]);
 	});
 
 	test('has not categories', async function () {
