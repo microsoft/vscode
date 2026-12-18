@@ -2890,6 +2890,7 @@ suite('ChatQuestionCarouselPart', () => {
 			const questions: unknown[] = [];
 			const interactions: string[] = [];
 			const boxes: string[] = [];
+			const boxOptions: unknown[] = [];
 			let claims = 0;
 			let answer = initial;
 			const changed = store.add(new Emitter<void>());
@@ -2902,8 +2903,9 @@ suite('ChatQuestionCarouselPart', () => {
 						dispose: () => { claims--; },
 						submit: (selected, text, byQuestion) => { reported.push({ kind, selected, text }); questions.push(byQuestion); },
 						reportInteraction: state => interactions.push(state),
-						bindAnswerBox: (_model, index, count) => {
+						bindAnswerBox: (_model, index, count, options) => {
 							boxes.push(`bound ${index} of ${count}`);
+							boxOptions.push(options);
 							return toDisposable(() => boxes.push(`unbound ${index}`));
 						},
 						focusAnswer: (index, focused = true) => boxes.push(`${focused ? 'focus' : 'blur'} ${index}`),
@@ -2914,7 +2916,7 @@ suite('ChatQuestionCarouselPart', () => {
 				answer = next;
 				changed.fire();
 			};
-			return { service, reported, questions, interactions, boxes, claims: () => claims, suggest };
+			return { service, reported, questions, interactions, boxes, boxOptions, claims: () => claims, suggest };
 		}
 		const runner = (): IChatQuestionCarousel['questions'][number] => ({
 			id: 'q1', type: 'singleSelect', title: 'Which runner?',
@@ -3059,7 +3061,8 @@ suite('ChatQuestionCarouselPart', () => {
 			});
 			submit();
 			assert.deepStrictEqual(submittedAnswers?.get('q1'), { selectedValue: 'mocha', freeformValue: undefined });
-			assert.deepStrictEqual(s.questions, [[{ selected: ['mocha'], words: '', options: [{ id: 'a', label: 'mocha', value: 'mocha', recommended: true }, { id: 'b', label: 'vitest', value: 'vitest' }] }]], 'credit sees the agent\'s recommendation the question showed');
+			const options = [{ id: 'a', label: 'mocha', value: 'mocha', recommended: true }, { id: 'b', label: 'vitest', value: 'vitest' }];
+			assert.deepStrictEqual({ boxOptions: s.boxOptions.at(-1), questions: s.questions }, { boxOptions: options, questions: [[{ selected: ['mocha'], words: '', options }]] }, 'the answer box and credit see the agent\'s recommendation the question showed');
 		});
 
 		test('beside a suggestion that differs from it, the option the agent labels as recommended is selected; with no suggestion, the selection is as before', () => {

@@ -381,7 +381,7 @@ export class ChatInputSuggestionService extends Disposable implements IChatInput
 
 	private readonly answerSurfaces = new ResourceMap<Set<IAnswerSurface>>();
 	/** The carousel question each answer box answers, as its carousel bound it to its surface. */
-	private readonly answerBoxes = new WeakMap<ITextModel, { readonly session: URI; readonly requestId: string; readonly index: number; readonly count: number }>();
+	private readonly answerBoxes = new WeakMap<ITextModel, { readonly session: URI; readonly requestId: string; readonly index: number; readonly count: number; readonly options?: readonly IChatSuggestedOption[] }>();
 	private readonly focusedAnswers = new ResourceMap<{ readonly requestId: string; readonly question: number }>();
 	private readonly _onDidChangeFocusedAnswer = this._register(new Emitter<URI>());
 	readonly onDidChangeFocusedAnswer = this._onDidChangeFocusedAnswer.event;
@@ -487,11 +487,11 @@ export class ChatInputSuggestionService extends Disposable implements IChatInput
 					this._onDidChangeSuggestions.fire(session);
 				}
 			},
-			bindAnswerBox: (model, index, count) => {
+			bindAnswerBox: (model, index, count, options) => {
 				if (kind !== 'answer' || requestId === undefined) {
 					return Disposable.None;
 				}
-				const box = { session, requestId, index, count };
+				const box = { session, requestId, index, count, options };
 				this.answerBoxes.set(model, box);
 				return toDisposable(() => {
 					if (this.answerBoxes.get(model) === box) {
@@ -531,7 +531,7 @@ export class ChatInputSuggestionService extends Disposable implements IChatInput
 			}
 			session = question.session;
 			entry = this.answerBoxEntry(session, question.requestId);
-			text = suggestedAnswerForQuestion(entry?.suggestion.answer, question.index, question.count)?.freeform;
+			text = shownSuggestedAnswer(suggestedAnswerForQuestion(entry?.suggestion.answer, question.index, question.count), question.options ?? [])?.freeform;
 		} else {
 			const widget = this.chatWidgetService.getAllWidgets().find(w => w.inputEditor.getModel() === model);
 			session = widget?.viewModel?.sessionResource;

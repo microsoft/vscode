@@ -1520,7 +1520,7 @@ export class ChatQuestionCarouselPart extends Disposable implements IChatContent
 		const claim = this._answerClaim.value;
 		const model = editor.editor.getModel();
 		if (claim && model) {
-			this._inputBoxes.add(claim.bindAnswerBox(model, index, this.carousel.questions.length));
+			this._inputBoxes.add(claim.bindAnswerBox(model, index, this.carousel.questions.length, this.suggestedOptions(question)));
 			this._inputBoxes.add(editor.editor.onDidFocusEditorText(() => claim.focusAnswer(index)));
 			this._inputBoxes.add(editor.editor.onDidBlurEditorText(() => claim.focusAnswer(index, false)));
 			// A focused box that goes away, as the carousel moves to another question, may not blur first.

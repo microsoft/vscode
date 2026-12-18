@@ -7,7 +7,7 @@ import assert from 'assert';
 import { URI } from '../../../../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
 import { ChatSuggestedRequestService } from '../../../browser/sessionObserver/chatSuggestedRequestService.js';
-import { IChatSuggestedRequestResolution, IChatInputAnswerSurface, IChatInputSuggestionEvent, IChatInputSuggestionService, IChatRequestSubmission, NextActionPredictionEnabledSettingId, NextActionPredictionSuggestCommandId, NextActionPredictionSuggestOnRequestSettingId } from '../../../common/sessionObserver/chatSessionObserver.js';
+import { IChatSuggestedRequestResolution, IChatInputAnswerSurface, IChatSuggestedOption, IChatInputSuggestionEvent, IChatInputSuggestionService, IChatRequestSubmission, NextActionPredictionEnabledSettingId, NextActionPredictionSuggestCommandId, NextActionPredictionSuggestOnRequestSettingId } from '../../../common/sessionObserver/chatSessionObserver.js';
 import { Emitter, Event } from '../../../../../../base/common/event.js';
 import { CancellationToken } from '../../../../../../base/common/cancellation.js';
 import { Schemas } from '../../../../../../base/common/network.js';
@@ -266,9 +266,9 @@ suite('chatSessionObserver', () => {
 			get: () => ({ getFocusedCodeEditor: () => ({ getContribution: () => ({ model: { get: () => ({ stop: () => provider.handleEndOfLifetime?.({ items: [item] }, item, { kind: InlineCompletionEndOfLifeReasonKind.Rejected }, undefined as never) }) } }) }) }),
 		} as unknown as ServicesAccessor);
 		/** An answer box of a carousel, bound to its surface as the carousel binds it. */
-		const answerBox = (claim: IChatInputAnswerSurface, index = 0, count = 1) => {
+		const answerBox = (claim: IChatInputAnswerSurface, index = 0, count = 1, options?: readonly IChatSuggestedOption[]) => {
 			const model = store.add(createTextModel('', null, undefined, URI.from({ scheme: CHAT_QUESTION_ANSWER_SCHEME, path: `/box-${index}`, query: session.toString() })));
-			store.add(claim.bindAnswerBox(model, index, count));
+			store.add(claim.bindAnswerBox(model, index, count, options));
 			return model;
 		};
 		return { service, states, submissions, provide, provider, escape, input, accepted, answerBox, configuration, drafts, chatService };
@@ -295,6 +295,15 @@ suite('chatSessionObserver', () => {
 		service.setSuggestion(session, { id: 'a2', answer: { questionId: 'q2', selectedOptions: ['vitest'], freeform: 'with coverage' } });
 		store.add(service.claimAnswerSurface(session, 'answer', 'q2')).submit(['mocha'], 'no coverage');
 		assert.strictEqual(submissions[1].fromSuggestion, undefined, 'an answer that takes nothing of the suggestion is the user\'s own');
+	});
+
+	test('answer surfaces: an answer box offers none of the words the agent\'s recommendation hides in its question, even when asked for them', async () => {
+		const session = URI.parse('agent-host-copilotcli:/agent-first-words');
+		const { service, provide, answerBox } = suggestionHarness(session);
+		service.setSuggestion(session, { id: 'w', answer: { questionId: 'q1', freeform: 'jest' } });
+		const claim = store.add(service.claimAnswerSurface(session, 'answer', 'q1'));
+		const box = answerBox(claim, 0, 1, [{ label: 'mocha', recommended: true }, { label: 'vitest' }]);
+		assert.strictEqual(await provide(box), undefined);
 	});
 
 	test('answer surfaces: an answer box that loses focus or goes away clears the focus only while it is still its question\'s', () => {
