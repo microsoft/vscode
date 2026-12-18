@@ -62,6 +62,8 @@ export interface IChatSuggestedOption {
 	readonly label: string;
 	readonly id?: string;
 	readonly value?: string;
+	/** Whether the agent recommends it, which comes before any suggestion. */
+	readonly recommended?: boolean;
 }
 
 /**
@@ -76,6 +78,12 @@ export function suggestedOptionLabels(picks: readonly string[] | undefined, opti
 			?? options.find(o => (truth === 'true' || truth === 'false') && o.id === truth)
 			?? options.find(o => o.label.startsWith(`${p} - `)))?.label ?? [];
 	});
+}
+
+/** What a question shows of its suggested answer: beside the agent's recommendation, which comes first, only the picks it shares. */
+export function shownSuggestedAnswer(answer: IChatInputSuggestionQuestionAnswer | undefined, options: readonly IChatSuggestedOption[]): IChatInputSuggestionQuestionAnswer | undefined {
+	const recommended = options.filter(o => o.recommended).map(o => o.label);
+	return answer && recommended.length ? { selectedOptions: suggestedOptionLabels(answer.selectedOptions, options).filter(label => recommended.includes(label)) } : answer;
 }
 
 export type ChatInputSuggestionState = 'shown' | 'accepted' | 'rejected';

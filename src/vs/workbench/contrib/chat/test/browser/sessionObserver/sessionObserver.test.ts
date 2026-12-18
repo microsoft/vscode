@@ -423,6 +423,22 @@ suite('chatSessionObserver', () => {
 		assert.deepStrictEqual(submissions.map(s => s.fromSuggestion?.id), ['yes', 'false', undefined, 'value']);
 	});
 
+	test('answer surfaces: a pick the agent\'s recommendation hides on one question of a carousel never goes with the suggestion, also while another question shows its pick', () => {
+		const session = URI.parse('agent-host-copilotcli:/agent-first');
+		const { service, submissions } = suggestionHarness(session);
+		const runners = [{ label: 'mocha', recommended: true }, { label: 'vitest' }];
+		const features = [{ label: 'Subtasks' }, { label: 'Reminders' }];
+		const answer = (id: string, feature: string) => {
+			service.setSuggestion(session, { id, answer: { questionId: id, questions: [{ selectedOptions: ['vitest'] }, { selectedOptions: ['Reminders'] }] } });
+			const claim = store.add(service.claimAnswerSurface(session, 'answer', id));
+			claim.reportInteraction('shown');
+			claim.submit(['vitest', feature], '', [{ selected: ['vitest'], words: '', options: runners }, { selected: [feature], words: '', options: features }]);
+		};
+		answer('hidden', 'Subtasks');
+		answer('shown', 'Reminders');
+		assert.deepStrictEqual(submissions.map(s => s.fromSuggestion?.id), [undefined, 'shown']);
+	});
+
 	test('answer surfaces: a carousel answer goes with the suggestion whose words any question took, whatever they became', async () => {
 		const session = URI.parse('agent-host-copilotcli:/s12');
 		const { service, submissions, provide, provider, answerBox } = suggestionHarness(session);
