@@ -413,8 +413,9 @@ blockquote.markdown-alert-important { --markdown-alert-color: var(--vscode-chart
 blockquote.markdown-alert-warning { --markdown-alert-color: var(--vscode-charts-yellow); }
 blockquote.markdown-alert-caution { --markdown-alert-color: var(--vscode-charts-red); }
 
+/* The type color is only used for the border: the chart colors do not have enough contrast as text on the blockquote background. */
 blockquote.markdown-alert > .markdown-alert-title {
-	color: var(--markdown-alert-color);
+	color: var(--vscode-editor-foreground);
 	font-weight: 600;
 }
 

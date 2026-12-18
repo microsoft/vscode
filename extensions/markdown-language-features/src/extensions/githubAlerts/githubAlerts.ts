@@ -70,9 +70,16 @@ export const pluginGithubAlerts: MarkdownIt.PluginSimple = (md): void => {
 			// The marker is replaced by a title. What is left of the paragraph is the alert's body.
 			inline.content = inline.content.slice(match[0].length);
 
+			const markerLine = paragraphOpen.map?.[0];
+			const markerLineCount = match[0].split('\n').length - 1;
+
 			const titleOpen = new state.Token('paragraph_open', 'p', 1);
 			titleOpen.attrSet('class', 'markdown-alert-title');
 			titleOpen.block = true;
+			if (markerLine !== undefined) {
+				// Points at the marker line so that scroll sync and navigation keep working on the title
+				titleOpen.map = [markerLine, markerLine + 1];
+			}
 
 			const title = new state.Token('inline', '', 0);
 			title.content = getAlertTitle(type);
@@ -83,6 +90,12 @@ export const pluginGithubAlerts: MarkdownIt.PluginSimple = (md): void => {
 			titleClose.block = true;
 
 			if (inline.content.length > 0) {
+				// The body starts after the marker, so its source map has to skip the marker lines
+				for (const token of [paragraphOpen, inline]) {
+					if (token.map) {
+						token.map = [token.map[0] + markerLineCount, token.map[1]];
+					}
+				}
 				tokens.splice(i + 1, 0, titleOpen, title, titleClose);
 			} else {
 				// `> [!NOTE]` with nothing after it: the title replaces the emptied paragraph.

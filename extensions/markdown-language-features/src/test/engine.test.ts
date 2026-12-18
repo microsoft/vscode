@@ -148,7 +148,7 @@ suite('markdown.engine', () => {
 				await setEnabled(true);
 				const html = (await createNewMarkdownEngine().render(`> [!${type.toUpperCase()}]\n> Hello`)).html;
 				assert.ok(html.includes(`class="markdown-alert markdown-alert-${type} code-line"`), `Expected a ${type} alert. Got: ${html}`);
-				assert.ok(html.includes('class="markdown-alert-title"'), `Expected a title. Got: ${html}`);
+				assert.ok(html.includes('markdown-alert-title'), `Expected a title. Got: ${html}`);
 				assert.ok(html.includes('Hello'), `Expected the body. Got: ${html}`);
 				assert.ok(!html.includes('[!'), `Expected the marker to be removed. Got: ${html}`);
 			});
@@ -158,6 +158,14 @@ suite('markdown.engine', () => {
 			await setEnabled(true);
 			const html = (await createNewMarkdownEngine().render('> [!Note]\n> Hello')).html;
 			assert.ok(html.includes('markdown-alert-note'), `Expected a note alert. Got: ${html}`);
+		});
+
+		test('Body source map skips the marker line', async () => {
+			await setEnabled(true);
+			const html = (await createNewMarkdownEngine().render('intro\n\n> [!NOTE]\n> Hello')).html;
+			assert.ok(/<blockquote[^>]*data-line="2"/.test(html), `Expected the blockquote at line 2. Got: ${html}`);
+			assert.ok(/<p class="markdown-alert-title[^"]*" data-line="2"/.test(html), `Expected the title at line 2. Got: ${html}`);
+			assert.ok(/<p data-line="3"[^>]*>Hello<\/p>/.test(html), `Expected the body at line 3. Got: ${html}`);
 		});
 
 		test('Renders markdown in the body', async () => {
@@ -171,7 +179,7 @@ suite('markdown.engine', () => {
 			await setEnabled(true);
 			const html = (await createNewMarkdownEngine().render('> [!NOTE]')).html;
 			assert.ok(html.includes('markdown-alert-note'), `Expected a note alert. Got: ${html}`);
-			assert.ok(html.includes('class="markdown-alert-title"'), `Expected a title. Got: ${html}`);
+			assert.ok(html.includes('markdown-alert-title'), `Expected a title. Got: ${html}`);
 		});
 
 		test('Ignores unknown types', async () => {
