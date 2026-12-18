@@ -393,7 +393,7 @@ suite('SessionPermissionManager', () => {
 	test('mirrored wildcard URL approvals do not auto-approve non-web requests', async () => {
 		const rules = urlApprovalsToWebFetchRules({ '*': true });
 		configService.updateRootConfig({ [SessionConfigKey.Permissions]: { allow: rules.allow, deny: [], ask: rules.ask } });
-		const urls = ['https://fixture.invalid/page', 'http://fixture.invalid/page', 'file:///project/notes', 'FiLe:///project/notes', 'vscode-remote://fixture.invalid/project/notes', undefined];
+		const urls = ['https://fixture.invalid/page', 'HTTPS://fixture.invalid/page', 'http://fixture.invalid/page', 'HTTP://fixture.invalid/page', 'file:///project/notes', 'FiLe:///project/notes', 'vscode-remote://fixture.invalid/project/notes', undefined];
 		const results = await Promise.all(urls.map(permissionUrl => permissions.getAutoApproval({
 			toolCallId: 'tc-url',
 			session: URI.parse(sessionUri),
@@ -401,7 +401,7 @@ suite('SessionPermissionManager', () => {
 			permissionUrl,
 		}, sessionUri)));
 		assert.deepStrictEqual(results, [
-			ToolCallConfirmationReason.Setting, ToolCallConfirmationReason.Setting,
+			ToolCallConfirmationReason.Setting, ToolCallConfirmationReason.Setting, ToolCallConfirmationReason.Setting, ToolCallConfirmationReason.Setting,
 			undefined, undefined, undefined, undefined,
 		]);
 	});
@@ -833,6 +833,13 @@ suite('SessionPermissionManager', () => {
 			[['allow-once', 'Allow Once'], ['allow-session-rules:["WebFetch(http://[::1])"]', 'Allow Fetching http://[::1] in this Session'], ['allow-always-rules:["WebFetch(http://[::1])"]', 'Always Allow Fetching http://[::1]'], ['skip', 'Skip']],
 			[['allow-once', 'Allow Once'], ['skip', 'Skip']],
 		]);
+	});
+
+	test('file URL confirmations only offer one-time approval', () => {
+		const urls = ['file://files.example.test/share/notes', 'FiLe://files.example.test/share/notes', 'FILE://files.example.test/share/notes'];
+		assert.deepStrictEqual(urls.map(permissionUrl => permissions.createToolReadyAction(
+			confirmationSignal({ permissionKind: AgentPermissionKind.Url, permissionUrl }), sessionUri, 'turn'
+		).options?.map(option => option.id)), urls.map(() => ['allow-once', 'skip']));
 	});
 
 	for (const scope of ['session', 'always']) {

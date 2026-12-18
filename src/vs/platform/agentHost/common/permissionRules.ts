@@ -294,7 +294,10 @@ function matchesWebFetch(specifier: string, url: string | undefined): boolean {
 		return false;
 	}
 	try {
-		return isUrlApproved(URI.parse(url), { [normalizeWebFetchPattern(specifier)]: true }, true);
+		const uri = URI.parse(url);
+		const webUri = matchesSomeScheme(uri, Schemas.http, Schemas.https) ? uri.with({ scheme: uri.scheme.toLowerCase() }) : uri;
+		const pattern = normalizeWebFetchPattern(specifier).replace(/^https?:\/\//i, scheme => scheme.toLowerCase());
+		return isUrlApproved(webUri, { [pattern]: true }, true);
 	} catch {
 		return false;
 	}

@@ -104,7 +104,9 @@ suite('Permission rules', () => {
 		const rules = urlApprovalsToWebFetchRules({ '*': true }).allow;
 		const cases: [string | undefined, boolean][] = [
 			['http://fixture.invalid/page', true],
+			['HTTP://fixture.invalid/page', true],
 			['https://fixture.invalid/page', true],
+			['HTTPS://fixture.invalid/page', true],
 			['file:///project/notes', false],
 			['FiLe:///project/notes', false],
 			['vscode-remote://fixture.invalid/project/notes', false],
@@ -337,6 +339,7 @@ suite('Permission rules', () => {
 	test('WebFetch patterns default to HTTPS and use shared hostname and path matching', () => {
 		const cases: [string, string | undefined, boolean][] = [
 			['WebFetch(peet.io)', 'https://peet.io/x', true],
+			['WebFetch(peet.io)', 'HTTPS://peet.io/x', true],
 			['WebFetch(peet.io)', 'http://peet.io/x', false],
 			['WebFetch(peet.io)', 'https://sub.peet.io', false],
 			['WebFetch(peet.io)', 'https://peet.io.evil.test', false],
@@ -350,6 +353,8 @@ suite('Permission rules', () => {
 			['WebFetch(*.peet.io)', 'http://sub.peet.io/path', false],
 			['WebFetch(http://example.com)', 'http://example.com/path', true],
 			['WebFetch(http://example.com)', 'https://example.com/path', false],
+			['WebFetch(HTTPS://peet.io)', 'https://peet.io/x', true],
+			['WebFetch(HTTPS://peet.io)', 'HTTP://peet.io/x', false],
 			['WebFetch(github.com/microsoft/vscode/wiki/*)', 'https://github.com/microsoft/vscode/wiki/Home', true],
 			['WebFetch(github.com/microsoft/vscode/wiki/*)', 'https://github.com/microsoft/vscode/issues/1', false],
 			['WebFetch(peet.io)', 'not a URL', false],
