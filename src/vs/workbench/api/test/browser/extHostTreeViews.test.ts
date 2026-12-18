@@ -753,6 +753,34 @@ suite('ExtHostTreeView', function () {
 		await refreshed;
 	}
 
+	test('refreshing a deep subtree or the entire view clears descendants without overflowing (#233056)', () => runWithFakedTimers({}, async () => {
+		const depth = 12000;
+		const onDidChange = store.add(new Emitter<number | undefined>());
+		const viewId = 'deepTreeProvider';
+		const view = testObject.createTreeView<number>(viewId, {
+			treeDataProvider: {
+				onDidChangeTreeData: onDidChange.event,
+				getChildren: parent => parent === depth ? [] : [(parent ?? 0) + 1],
+				getTreeItem: element => ({ id: String(element), label: String(element), collapsibleState: TreeItemCollapsibleState.Expanded })
+			}
+		}, extensionsDescription);
+
+		for (const element of [1, undefined]) {
+			let handles: string[] | undefined;
+			for (let i = 1; i < depth; i++) {
+				const [child] = unBatchChildren(await testObject.$getChildren(viewId, handles))!;
+				handles = [child.handle];
+			}
+			const before = unBatchChildren(await testObject.$getChildren(viewId, handles));
+			const refreshed = Event.toPromise(target.onRefresh.event);
+			onDidChange.fire(element);
+			await refreshed;
+			const after = unBatchChildren(await testObject.$getChildren(viewId, handles));
+			assert.deepStrictEqual({ before: before?.map(item => item.label?.label), after }, { before: [String(depth)], after: [] });
+		}
+		await view.dispose();
+	}));
+
 	test('repeated root refreshes do not grow the tree view store (#346620)', () => runWithFakedTimers({}, async () => {
 		const onDidChange = store.add(new Emitter<{ key: string } | undefined>());
 		const treeView = testObject.createTreeView('leakTestProvider', { treeDataProvider: { ...aNodeTreeDataProvider(), onDidChangeTreeData: onDidChange.event } }, extensionsDescription);
