@@ -477,7 +477,7 @@ configurationRegistry.registerConfiguration({
 		'explorer.focusEditorOnSingleClick': {
 			'type': 'boolean',
 			'default': false,
-			'markdownDescription': nls.localize('focusEditorOnSingleClick', "Controls whether opening a file with a single click in the Explorer moves focus to the editor. Only applies when `#workbench.list.openMode#` is set to `singleClick`. This does not change whether the file opens in preview mode.")
+			'markdownDescription': nls.localize('focusEditorOnSingleClick', "Controls whether a single click moves focus to the editor in the Explorer file tree and the Open Editors view. The file tree only opens files on a single click when `#workbench.list.openMode#` is set to `singleClick`. This setting does not change preview mode.")
 		},
 		'explorer.autoReveal': {
 			'type': ['boolean', 'string'],
