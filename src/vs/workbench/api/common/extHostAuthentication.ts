@@ -1161,10 +1161,18 @@ export type IAuthorizationToken = IAuthorizationTokenResponse & {
 };
 
 /**
- * @returns Whether the token has expired, or expires within the next five minutes.
+ * @returns Whether the token has expired, or is about to: it expires within the next five minutes,
+ * or it is past half of its lifetime, whichever comes later. So a token that was just issued is
+ * never about to expire, however short its lifetime is.
  */
 function isTokenExpiring(token: IAuthorizationToken, now: number): boolean {
-	return !!token.expires_in && now > token.created_at + token.expires_in * 1000 - (5 * 60 * 1000);
+	if (!token.expires_in) {
+		return false;
+	}
+	const expiresInMS = token.expires_in * 1000;
+	// Cap the refresh window at half the lifetime so fresh short-lived tokens remain usable.
+	const refreshWindow = Math.min(5 * 60 * 1000, expiresInMS / 2);
+	return now > token.created_at + expiresInMS - refreshWindow;
 }
 
 function isTokenExpired(token: IAuthorizationToken, now: number): boolean {

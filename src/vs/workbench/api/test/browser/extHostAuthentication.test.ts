@@ -306,6 +306,46 @@ suite('DynamicAuthProvider', () => {
 		});
 	});
 
+	test('limits the refresh window for short-lived tokens', async () => {
+		const cases = [
+			{ lifetime: 60, age: 1, expectedRefreshes: 0 },
+			{ lifetime: 300, age: 1, expectedRefreshes: 0 },
+			{ lifetime: 300, age: 180, expectedRefreshes: 1 },
+			{ lifetime: 3600, age: 3240, expectedRefreshes: 0 },
+			{ lifetime: 3600, age: 3301, expectedRefreshes: 1 },
+		];
+		const results: { refreshes: number; sessions: number }[] = [];
+		for (const { lifetime, age } of cases) {
+			let refreshes = 0;
+			const provider = createProvider({
+				...servers.nonMicrosoft,
+				resource,
+				initialTokens: [{
+					access_token: jwt({ sub: 'account' }),
+					token_type: 'Bearer',
+					scope: '',
+					expires_in: lifetime,
+					refresh_token: 'refresh-token',
+					created_at: Date.now() - age * 1000,
+				}],
+				fetcher: async () => {
+					refreshes++;
+					return Response.json({
+						access_token: jwt({ sub: 'account', jti: 'new' }),
+						token_type: 'Bearer',
+						expires_in: lifetime,
+						refresh_token: 'new-refresh',
+					});
+				},
+			});
+
+			const sessions = await provider.getSessions([], { silent: true } satisfies IAuthenticationProviderSessionOptions);
+			results.push({ refreshes, sessions: sessions.length });
+		}
+
+		assert.deepStrictEqual(results, cases.map(({ expectedRefreshes }) => ({ refreshes: expectedRefreshes, sessions: 1 })));
+	});
+
 	test('refresh sends scope without resource for Microsoft auth, and resource without scope otherwise', async () => {
 		const results: Record<string, { body: Record<string, string>; scopes: (readonly string[])[] }> = {};
 		for (const [name, server] of Object.entries(servers)) {
@@ -452,7 +492,7 @@ suite('DynamicAuthProvider', () => {
 		// A server may let a refresh token work many times. It then answers a refresh with the same
 		// refresh token, or without a refresh token.
 		for (const answersWithRefreshToken of [true, false]) {
-			test(`a refresh token that works many times is used for every refresh (the server ${answersWithRefreshToken ? 'answers with the same refresh token' : 'answers without a refresh token'})`, () => runWithFakedTimers({}, async () => {
+			test(`a refresh token that works many times is used for every refresh (the server ${answersWithRefreshToken ? 'answers with the same refresh token' : 'answers without a refresh token'})`, () => runWithFakedTimers({ startTime: 60 * 1000 }, async () => {
 				const application = createApplication([expiredToken]);
 				let refreshes = 0;
 				const fetcher: typeof fetch = async (_input, init) => {
@@ -667,7 +707,7 @@ suite('DynamicAuthProvider', () => {
 			});
 		});
 
-		test('a window gives up a refresh request that gets no answer after 30 seconds, and the next window gets the lock', () => runWithFakedTimers({}, async () => {
+		test('a window gives up a refresh request that gets no answer after 30 seconds, and the next window gets the lock', () => runWithFakedTimers({ startTime: 60 * 1000 }, async () => {
 			const application = createApplication([expiredToken, { access_token: accessToken(10), token_type: 'Bearer', scope: 'write', created_at: 0 }]);
 			// The server never answers. The request only ends when it is aborted.
 			const unanswered: typeof fetch = (_input, init) => new Promise((_resolve, reject) => init?.signal?.addEventListener('abort', () => reject(init.signal?.reason)));
@@ -796,6 +836,71 @@ suite('DynamicAuthProvider', () => {
 				refreshTokensUsed: ['refresh-0', 'refresh-write'],
 			});
 		});
+
+		/**
+		 * A server whose refresh tokens work many times, and whose access tokens are valid for a short time.
+		 */
+		class ShortLivedServer {
+
+			refreshes = 0;
+
+			constructor(private readonly _expiresIn: number) { }
+
+			readonly fetcher: typeof fetch = async () => {
+				const body = { access_token: accessToken(++this.refreshes), token_type: 'Bearer', expires_in: this._expiresIn, refresh_token: 'refresh-0' };
+				// Reading a real `Response` is not under the faked clock: the clock would run on to the
+				// next timer meanwhile, and a refresh would seem to take 30 seconds.
+				return new class extends mock<Response>() {
+					override json = async () => body;
+				}();
+			};
+		}
+
+		for (const expiresIn of [60, 300]) {
+			test(`a token that is valid for ${expiresIn} seconds is not refreshed right after it was issued`, () => runWithFakedTimers({ startTime: 3600 * 1000, maxTaskCount: 10000 }, async () => {
+				const token: IAuthorizationToken = { access_token: accessToken(0), token_type: 'Bearer', scope: 'read', expires_in: expiresIn, refresh_token: 'refresh-0', created_at: Date.now() };
+				const application = createApplication([token]);
+				const server = new ShortLivedServer(expiresIn);
+				const window = createProvider({ ...servers.nonMicrosoft, resource, application, fetcher: server.fetcher });
+				// Like the code that runs an MCP server: when the sessions change, it asks for the session
+				// again. It runs in another process, so it asks a moment later.
+				const lookups: Promise<unknown>[] = [];
+				disposables.add(window.onDidChangeSessions(() => {
+					if (lookups.length < 20) {
+						lookups.push(timeout(1).then(() => window.getSessions(['read'], silent)));
+					}
+				}));
+
+				await timeout(1000);
+				const sessions = await window.getSessions(['read'], silent);
+				for (const lookup of lookups) { // a lookup can add another one
+					await lookup;
+				}
+
+				assert.deepStrictEqual({ refreshes: server.refreshes, accessTokens: sessions.map(session => session.accessToken), stored: application.tokens.length }, {
+					refreshes: 0,
+					accessTokens: [accessToken(0)],
+					stored: 1,
+				});
+			}));
+		}
+
+		test('five windows that keep asking for a session that is valid for 300 seconds have one stored session', () => runWithFakedTimers({ startTime: 3600 * 1000, maxTaskCount: 10000 }, async () => {
+			const token: IAuthorizationToken = { access_token: accessToken(0), token_type: 'Bearer', scope: 'read', expires_in: 300, refresh_token: 'refresh-0', created_at: Date.now() };
+			const application = createApplication([token]);
+			const server = new ShortLivedServer(300);
+			const windows = [1, 2, 3, 4, 5].map(() => createProvider({ ...servers.nonMicrosoft, resource, application, fetcher: server.fetcher }));
+
+			// Every window asks every 20 seconds, for 20 minutes
+			const sessionCounts = new Set<number>();
+			for (let round = 0; round < 60; round++) {
+				const sessions = await Promise.all(windows.map(window => window.getSessions(['read'], silent)));
+				sessions.forEach(sessionsOfWindow => sessionCounts.add(sessionsOfWindow.length));
+				await timeout(20 * 1000);
+			}
+
+			assert.deepStrictEqual({ sessionCounts: [...sessionCounts], stored: application.tokens.length, refreshes: server.refreshes }, { sessionCounts: [1], stored: 1, refreshes: 7 });
+		}));
 
 		test('a sign-in replaces the expired session of the same account with the same scopes', async () => {
 			const application = createApplication([
