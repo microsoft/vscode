@@ -75,6 +75,8 @@ const generalShellTypeMap = new Map<string, GeneralShellType>([
 	['commandcode', GeneralShellType.CommandCode],
 	['copilot', GeneralShellType.Copilot],
 	['gemini', GeneralShellType.Gemini],
+	['vibe', GeneralShellType.Vibe],
+	['vibe-rs', GeneralShellType.Vibe],
 	['pwsh', GeneralShellType.PowerShell],
 	['powershell', GeneralShellType.PowerShell],
 	['python', GeneralShellType.Python],
