@@ -38,8 +38,7 @@ import { CopilotChatAttr, GenAiAttr, GenAiOperationName, IOTelService } from '..
 import { ICustomInstructionsService } from '../../customInstructions/common/customInstructionsService';
 // eslint-disable-next-line local/code-no-restricted-zone-imports -- Pre-existing layering violation found when the zone check started resolving extensionless imports.
 import { IPromptVariablesService } from '../../../extension/prompt/node/promptVariablesService';
-import { arrayEqual } from 'diff/lib/util/array.js';
-import { structuralEquals } from '../../../util/vs/base/common/equals';
+import { arrayEquals, structuralEquals } from '../../../util/vs/base/common/equals';
 import { INativeEnvService } from '../../env/common/envService';
 
 /**
@@ -950,7 +949,7 @@ namespace ICustomInstructionsDebugInfo {
 
 	export function formatDiff(a: ICustomInstructionsDebugInfo, b: ICustomInstructionsDebugInfo, verbose: boolean): string {
 		const result = [];
-		if (!arrayEqual(a.instructions, b.instructions)) {
+		if (!arrayEquals(a.instructions, b.instructions)) {
 			result.push('-' + formatFileNames(a.instructions));
 			result.push('+' + formatFileNames(b.instructions));
 		}
@@ -962,15 +961,15 @@ namespace ICustomInstructionsDebugInfo {
 		} else if (aIndex !== undefined && bIndex === undefined) {
 			result.push('index: -defined +undefined');
 		} else if (aIndex !== undefined && bIndex !== undefined) {
-			if (!arrayEqual(aIndex.agents, bIndex.agents)) {
+			if (!arrayEquals(aIndex.agents, bIndex.agents)) {
 				result.push('agents: -' +formatNames(aIndex.agents));
 				result.push('agents: +' + formatNames(bIndex.agents));
 			}
-			if (!arrayEqual(aIndex.instructions, bIndex.instructions)) {
+			if (!arrayEquals(aIndex.instructions, bIndex.instructions)) {
 				result.push('index.instructions: -' + formatFileNames(aIndex.instructions));
 				result.push('index.instructions: +' + formatFileNames(bIndex.instructions));
 			}
-			if (!arrayEqual(aIndex.skills, bIndex.skills)) {
+			if (!arrayEquals(aIndex.skills, bIndex.skills)) {
 				result.push('skills: -' + formatSkillNames(aIndex.skills));
 				result.push('skills: +' + formatSkillNames(bIndex.skills));
 			}

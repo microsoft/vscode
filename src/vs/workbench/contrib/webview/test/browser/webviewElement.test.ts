@@ -183,7 +183,7 @@ suite('WebviewElement', () => {
 	}
 
 	const mouseMove: FromWebviewMessage['did-mouse-move'] = {
-		screenX: 120, screenY: 80,
+		screenX: 120, screenY: 80, buttons: 0,
 	};
 
 	async function sendWebviewMessage<K extends keyof FromWebviewMessage>(webview: WebviewElement, port: MessagePort, channel: K, data: FromWebviewMessage[K]): Promise<void> {

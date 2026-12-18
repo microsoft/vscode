@@ -67,7 +67,8 @@ steps:
   - ${{ if ne(parameters.VSCODE_CIBUILD, true) }}:
     - script: pnpm exec deemon --detach --wait -- node build/azure-pipelines/common/downloadNotice.ts
       env:
-        SYSTEM_ACCESSTOKEN: $(System.AccessToken)
+        ${{ if ne(variables.VSCODE_OVERWRITE_TPN, 'false') }}:
+          SYSTEM_ACCESSTOKEN: $(System.AccessToken)
         VSCODE_OVERWRITE_TPN: $(VSCODE_OVERWRITE_TPN)
       displayName: Pull CG NOTICE (background)
 
@@ -129,7 +130,8 @@ steps:
           node build/azure-pipelines/common/downloadNotice.ts
         }
       env:
-        SYSTEM_ACCESSTOKEN: $(System.AccessToken)
+        ${{ if ne(variables.VSCODE_OVERWRITE_TPN, 'false') }}:
+          SYSTEM_ACCESSTOKEN: $(System.AccessToken)
         VSCODE_OVERWRITE_TPN: $(VSCODE_OVERWRITE_TPN)
       displayName: Apply CG NOTICE
       # downloadNotice.ts never fails; keep the step non-fatal for any other problem.
@@ -140,7 +142,6 @@ steps:
         set -e
         pnpm run gulp vscode-linux-$(VSCODE_ARCH)-min-ci
       env:
-        GITHUB_TOKEN: "$(github-token-code-oss)"
         AZURE_DEVOPS_EXT_PAT: $(System.AccessToken)
       displayName: Build client
 
@@ -151,7 +152,6 @@ steps:
         mv ../vscode-reh-linux-$(VSCODE_ARCH) ../vscode-server-linux-$(VSCODE_ARCH) # TODO@joaomoreno
         echo "##vso[task.setvariable variable=SERVER_UNARCHIVE_PATH]`pwd`/../vscode-server-linux-$(VSCODE_ARCH)"
       env:
-        GITHUB_TOKEN: "$(github-token-code-oss)"
         AZURE_DEVOPS_EXT_PAT: $(System.AccessToken)
       displayName: Build server
 
@@ -165,9 +165,10 @@ steps:
         set -e
         pnpm run gulp vscode-reh-web-linux-$(VSCODE_ARCH)-min-ci
         mv ../vscode-reh-web-linux-$(VSCODE_ARCH) ../vscode-server-linux-$(VSCODE_ARCH)-web # TODO@joaomoreno
-      env:
-        GITHUB_TOKEN: "$(github-token-code-oss)"
-        AZURE_DEVOPS_EXT_PAT: $(System.AccessToken)
+      # Both server packages use the same Node.js download.
+      ${{ if not(parameters.VSCODE_BUILD_SERVER) }}:
+        env:
+          AZURE_DEVOPS_EXT_PAT: $(System.AccessToken)
       displayName: Build server (web)
 
   - ${{ if and(or(eq(parameters.VSCODE_ARCH, 'x64'), eq(parameters.VSCODE_ARCH, 'arm64')), eq(parameters.VSCODE_BUILD_SERVER, true)) }}:

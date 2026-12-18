@@ -19,6 +19,7 @@ import './media/paneviewlet.css';
 import * as nls from '../../../../nls.js';
 import { createActionViewItem } from '../../../../platform/actions/browser/menuEntryActionViewItem.js';
 import { Action2, IAction2Options, ISubmenuItem, MenuId, MenuRegistry, registerAction2 } from '../../../../platform/actions/common/actions.js';
+import { CommandsRegistry } from '../../../../platform/commands/common/commands.js';
 import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
 import { IContextKeyService } from '../../../../platform/contextkey/common/contextkey.js';
 import { IContextMenuService } from '../../../../platform/contextview/browser/contextView.js';
@@ -1386,6 +1387,33 @@ registerAction2(
 	}
 );
 
+
+for (const { id, description, expanded } of [
+	{ id: 'vscode.collapseView', description: nls.localize2('collapseView', "Collapse a visible view without hiding its header."), expanded: false },
+	{ id: 'vscode.expandView', description: nls.localize2('expandView', "Expand a collapsed view without moving focus."), expanded: true },
+	{ id: 'vscode.toggleViewExpansion', description: nls.localize2('toggleViewExpansion', "Toggle the expansion of a visible view."), expanded: undefined }
+]) {
+	CommandsRegistry.registerCommand({
+		id,
+		metadata: { description, args: [{ name: 'viewId', schema: { type: 'string' } }] },
+		handler: (accessor, viewId: string) => {
+			if (typeof viewId !== 'string' || !viewId) {
+				throw new Error('Expected a view ID');
+			}
+
+			const view = accessor.get(IViewsService).getActiveViewWithId<ViewPane>(viewId);
+			if (view?.isVisible() && view.headerVisible) {
+				const shouldExpand = expanded ?? !view.isExpanded();
+				const active = shouldExpand ? null : getActiveElement();
+				const header = view.draggableElement;
+				const bodyHadFocus = header && isAncestor(active, view.element) && !isAncestor(active, header);
+				if (view.setExpanded(shouldExpand) && bodyHadFocus) {
+					header.focus();
+				}
+			}
+		}
+	});
+}
 
 registerAction2(class MoveViews extends Action2 {
 	constructor() {

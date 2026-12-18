@@ -9,11 +9,13 @@ import { basename } from '../../../../base/common/path.js';
 import type * as vscode from 'vscode';
 import { timeout } from '../../../../base/common/async.js';
 import { URI, UriComponents } from '../../../../base/common/uri.js';
+import { ConfigurationModel } from '../../../../platform/configuration/common/configurationModels.js';
 import { ExtensionIdentifier } from '../../../../platform/extensions/common/extensions.js';
 import { ILogService, NullLogService } from '../../../../platform/log/common/log.js';
 import { IWorkspaceFolderData, WorkbenchMode } from '../../../../platform/workspace/common/workspace.js';
 import { MainThreadWorkspace } from '../../browser/mainThreadWorkspace.js';
 import { IMainContext, IWorkspaceData, MainContext, ITextSearchComplete, MainThreadTelemetryShape, MainThreadWorkspaceShape } from '../../common/extHost.protocol.js';
+import { ExtHostConfiguration } from '../../common/extHostConfiguration.js';
 import { RelativePattern } from '../../common/extHostTypes.js';
 import { ExtHostWorkspace } from '../../common/extHostWorkspace.js';
 import { mock } from '../../../../base/test/common/mock.js';
@@ -738,6 +740,45 @@ suite('ExtHostWorkspace', function () {
 	}
 
 	suite('findFiles -', function () {
+		test('honors the findFiles opt-in before and after migration unless the extension explicitly passes null', async () => {
+			const rpcProtocol = new TestRPCProtocol();
+			const disregardIgnoreFiles: (boolean | undefined)[] = [];
+			rpcProtocol.set(MainContext.MainThreadWorkspace, new class extends mock<MainThreadWorkspaceShape>() {
+				override async $startFileSearch(_folder: UriComponents | null, options: IFileQueryBuilderOptions) {
+					disregardIgnoreFiles.push(options.disregardIgnoreFiles);
+					return [];
+				}
+			});
+			const logService = new NullLogService();
+			const ws = createExtHostWorkspace(rpcProtocol, { id: 'foo', folders: [], name: 'Test' }, logService);
+			const extensionId = new ExtensionIdentifier('test');
+			await ws.findFiles('**/*', undefined, 10, extensionId);
+
+			const empty = ConfigurationModel.createEmptyModel(logService);
+			const defaults = ConfigurationModel.createEmptyModel(logService);
+			defaults.setValue('search.useIgnoreFilesInFindFiles', false);
+			const userLocal = ConfigurationModel.createEmptyModel(logService);
+			userLocal.setValue('search.experimental.useIgnoreFilesInFindFiles', true);
+			const data = { defaults, policy: empty, application: empty, userLocal, userRemote: empty, workspace: empty, folders: [], configurationScopes: [] };
+			const configuration = new ExtHostConfiguration(rpcProtocol, ws, logService);
+			configuration.$initializeConfiguration(data);
+			await ws.findFiles('**/*', undefined, 10, extensionId);
+
+			const provider = await configuration.getConfigProvider();
+			const change = { keys: ['search.useIgnoreFilesInFindFiles', 'search.experimental.useIgnoreFilesInFindFiles'], overrides: [] };
+			userLocal.setValue('search.useIgnoreFilesInFindFiles', false);
+			provider.$acceptConfigurationChanged(data, change);
+			await ws.findFiles('**/*', undefined, 10, extensionId);
+
+			userLocal.removeValue('search.experimental.useIgnoreFilesInFindFiles');
+			userLocal.setValue('search.useIgnoreFilesInFindFiles', true);
+			provider.$acceptConfigurationChanged(data, change);
+			await ws.findFiles('**/*', undefined, 10, extensionId);
+			await ws.findFiles('**/*', null, 10, extensionId);
+
+			assert.deepStrictEqual(disregardIgnoreFiles, [true, undefined, true, undefined, true]);
+		});
+
 		test('string include', () => {
 			const root = '/project/foo';
 			const rpcProtocol = new TestRPCProtocol();

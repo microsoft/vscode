@@ -76,7 +76,7 @@ import { SAVE_SANDBOX_PATH, SAVE_SESSION_SANDBOX_PATH, SAVE_WORKSPACE_SANDBOX_PA
 import { readAgentPermissionResponseMeta } from '../../../../../../platform/agentHost/common/meta/agentPermissionResponseMeta.js';
 import { withMcpServerConnectorNameMeta } from '../../../../../../platform/agentHost/common/meta/mcpCustomizationMeta.js';
 import { AgentSandboxSettingId } from '../../../../../../platform/sandbox/common/settings.js';
-import { ChatHookFilesLocationsSettingId, type IChatSensitiveEditLocation } from '../../../../../../platform/chat/common/chatSettings.js';
+import { ChatAgentSkillsLocationsSettingId, ChatHookFilesLocationsSettingId, type IChatSensitiveEditLocation } from '../../../../../../platform/chat/common/chatSettings.js';
 import { AgentHostProtocolClient } from '../../../../../../platform/agentHost/browser/agentHostProtocolClient.js';
 import { IAgentHostResourceService } from '../../../../../../platform/agentHost/common/agentHostResourceService.js';
 import { type IProtocolTransport } from '../../../../../../platform/agentHost/common/state/sessionTransport.js';
@@ -2015,6 +2015,67 @@ suite('AgentHostChatContribution', () => {
 			const provided = await sessionHandler.provideChatSessionContent(URI.parse('agent-host-copilot:/no-membership'), CancellationToken.None);
 			disposables.add(provided);
 			assert.deepStrictEqual(provided.canvasContext?.get()?.canvases.get(), []);
+		});
+
+		test('does not re-emit canvases for unchanged membership updates while still invalidating definitions and emitting state or membership changes', async () => {
+			const { sessionHandler, agentHostService } = createContribution(disposables, { provider: 'copilotcli' });
+			const backend = AgentSession.uri('copilotcli', 'stable-canvases');
+			const defaultChat = buildDefaultChatUri(backend.toString());
+			const summary: SessionSummary = {
+				resource: backend.toString(), provider: 'copilotcli', title: 'Stable Canvases', status: SessionStatus.Idle,
+				createdAt: new Date().toISOString(), modifiedAt: new Date().toISOString(),
+			};
+			const chatSummary = createDefaultChatSummary(summary, defaultChat);
+			agentHostService.sessionStates.set(backend.toString(), {
+				...createSessionState(summary), lifecycle: SessionLifecycle.Ready, defaultChat,
+				chats: [chatSummary],
+			});
+			agentHostService.chatStates.set(defaultChat, createChatState(chatSummary));
+			const canvasResource = URI.parse('ahp-canvas:/stable-canvas-resource');
+			const state: CanvasState = {
+				instanceId: 'preview', extensionId: 'project:preview', canvasId: 'preview', uri: 'https://example.test/canvas',
+			};
+			agentHostService.listSessionCanvases = async () => [];
+			agentHostService.openSessionCanvas = async () => ({ kind: 'opened' });
+			agentHostService.setCanvasState(canvasResource, state);
+
+			const provided = await sessionHandler.provideChatSessionContent(URI.parse('agent-host-copilot:/stable-canvases'), CancellationToken.None);
+			disposables.add(provided);
+			const context = provided.canvasContext?.get();
+			assert.ok(context?.definitionProvider);
+			const emissions: (readonly string[] | undefined)[] = [];
+			disposables.add(autorun(reader => {
+				emissions.push(context.canvases.read(reader)?.map(canvas => `${canvas.resource.toString()}@${canvas.source?.toString() ?? 'none'}`));
+			}));
+			let definitionChanges = 0;
+			disposables.add(context.definitionProvider.onDidChangeDefinitions(() => definitionChanges++));
+
+			// Fresh empty array and registry-only invalidations do not recompute or re-emit canvases.
+			const initialEmpty = context.canvases.get();
+			agentHostService.fireAction({ channel: defaultChat, action: { type: ActionType.ChatCanvasesChanged, canvases: [] }, serverSeq: 1, origin: undefined });
+			agentHostService.fireAction({ channel: defaultChat, action: { type: ActionType.ChatCanvasesChanged, canvases: undefined }, serverSeq: 2, origin: undefined });
+			const retainedEmpty = context.canvases.get() === initialEmpty;
+			// Membership addition emits; re-publishing the same resource or unrelated chat updates do not recompute or re-emit.
+			agentHostService.fireAction({ channel: defaultChat, action: { type: ActionType.ChatCanvasesChanged, canvases: [{ resource: canvasResource.toString() }] }, serverSeq: 3, origin: undefined });
+			const initialPopulated = context.canvases.get();
+			agentHostService.fireAction({ channel: defaultChat, action: { type: ActionType.ChatCanvasesChanged, canvases: [{ resource: canvasResource.toString() }] }, serverSeq: 4, origin: undefined });
+			agentHostService.fireAction({ channel: defaultChat, action: { type: ActionType.ChatDraftChanged, draft: { text: 'hello', origin: { kind: MessageKind.User } } }, serverSeq: 5, origin: undefined });
+			const retainedPopulated = context.canvases.get() === initialPopulated;
+			// Canvas state update and membership removal both emit.
+			agentHostService.setCanvasState(canvasResource, { ...state, uri: 'https://example.test/updated' });
+			agentHostService.fireAction({ channel: defaultChat, action: { type: ActionType.ChatCanvasesChanged, canvases: [] }, serverSeq: 6, origin: undefined });
+
+			assert.deepStrictEqual({ retainedEmpty, retainedPopulated, emissions, definitionChanges }, {
+				retainedEmpty: true,
+				retainedPopulated: true,
+				emissions: [
+					[],
+					[`${canvasResource.toString()}@https://example.test/canvas`],
+					[`${canvasResource.toString()}@https://example.test/updated`],
+					[],
+				],
+				definitionChanges: 5,
+			});
 		});
 	});
 
@@ -15997,6 +16058,7 @@ suite('AgentHostChatContribution', () => {
 									feedbackItems: [{
 										id: 'feedback-1',
 										text: 'Please simplify this.',
+										replies: ['Keep the guard.\nExplain why.'],
 										resourceUri: feedbackFile.toString(),
 										range: {
 											start: { line: 1, character: 2 },
@@ -16040,6 +16102,7 @@ suite('AgentHostChatContribution', () => {
 					feedbackItems: [{
 						id: 'feedback-1',
 						text: 'Please simplify this.',
+						replies: ['Keep the guard.\nExplain why.'],
 						resourceUri: feedbackFile.toString(),
 						range: { startLineNumber: 2, startColumn: 3, endLineNumber: 4, endColumn: 5 },
 					}],
@@ -16049,6 +16112,7 @@ suite('AgentHostChatContribution', () => {
 							feedbackItems: [{
 								id: 'feedback-1',
 								text: 'Please simplify this.',
+								replies: ['Keep the guard.\nExplain why.'],
 								resourceUri: feedbackFile.toString(),
 								range: {
 									start: { line: 1, character: 2 },
@@ -21898,6 +21962,10 @@ suite('AgentHostChatContribution', () => {
 						'disabled-hooks': false,
 						'~/personal-hooks': true,
 					},
+					[ChatAgentSkillsLocationsSettingId]: {
+						'custom-skills': true,
+						'disabled-skills': false,
+					},
 				},
 			});
 
@@ -21910,6 +21978,7 @@ suite('AgentHostChatContribution', () => {
 
 			assert.deepStrictEqual(agentHostService.createSessionCalls.at(-1)?.config?.[SessionConfigKey.SensitiveEditLocations], [
 				{ path: 'custom-hooks/hooks.json', isDirectory: true },
+				{ path: 'custom-skills', isDirectory: true },
 			]);
 		});
 

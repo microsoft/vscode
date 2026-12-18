@@ -2984,6 +2984,23 @@ suite('LocalAgentHostSessionsProvider', () => {
 		});
 	}));
 
+	test('resending equal session metadata does not recompute metadata-derived state', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
+		agentHost.addSession(createSession('equal-meta', { summary: 'Equal Meta Session' }));
+
+		const provider = createProvider(disposables, agentHost);
+		provider.getSessions();
+		await timeout(0);
+		const session = provider.getSessions()[0]!;
+		const createMeta = () => withSessionSourceControlState(undefined, { merge: { commit: 'abc123' }, latestOutcome: SessionSourceControlOutcome.Merge });
+
+		fireSessionMetaChanged(agentHost, 'equal-meta', createMeta());
+		const icons: unknown[] = [];
+		disposables.add(autorun(reader => { icons.push(session.completedStateIcon?.read(reader)); }));
+		fireSessionMetaChanged(agentHost, 'equal-meta', createMeta());
+
+		assert.deepStrictEqual({ runs: icons.length, iconId: session.completedStateIcon?.get()?.id }, { runs: 1, iconId: Codicon.gitMerge.id });
+	}));
+
 	test('session metadata marks a folder workspace as a repository', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
 		agentHost.addSession(createSession('git-folder-meta', {
 			summary: 'Git Folder Session',
@@ -18414,11 +18431,13 @@ suite('LocalAgentHostSessionsProvider', () => {
 		// Providers such as Codex reject those calls with AuthRequired before the
 		// first auth pass settles.
 		assert.deepStrictEqual({
+			draftConfigPending: provider.isDraftSessionConfigurationPending(session.sessionId),
 			loading: session.loading.get(),
 			createdSessions: agentHost.createdSessionUris.length,
 			resolveRequests: agentHost.resolveSessionConfigRequests.length,
 			config: provider.getSessionConfig(session.sessionId, session.mainChat.get().resource),
 		}, {
+			draftConfigPending: true,
 			loading: true,
 			createdSessions: 0,
 			resolveRequests: 0,
@@ -18429,11 +18448,13 @@ suite('LocalAgentHostSessionsProvider', () => {
 		await waitForSessionConfig(provider, session, () => !provider.isSessionConfigResolving(session.sessionId, session.mainChat.get().resource).get());
 
 		assert.deepStrictEqual({
+			draftConfigPending: provider.isDraftSessionConfigurationPending(session.sessionId),
 			loading: session.loading.get(),
 			createdSessions: agentHost.createdSessionUris.length,
 			resolveRequests: agentHost.resolveSessionConfigRequests.length,
 			config: provider.getSessionConfig(session.sessionId, session.mainChat.get().resource),
 		}, {
+			draftConfigPending: false,
 			loading: false,
 			createdSessions: 1,
 			resolveRequests: 1,

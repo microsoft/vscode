@@ -185,7 +185,7 @@ suite('SessionsList - focused row styles', () => {
 			canvas: constObservable(undefined),
 		});
 		const results = [];
-		for (const separateNavigation of [true, false]) {
+		for (const navigationRowsShown of [true, false]) {
 			const harness = createListHarness(disposables, [], instantiationService => {
 				ChatContextKeys.enabled.bindTo(instantiationService.get(IContextKeyService)).set(true);
 				(instantiationService.get(IConfigurationService) as TestConfigurationService).setUserConfiguration(SESSIONS_LIST_CANVASES_SECTION_SETTING, true);
@@ -197,7 +197,7 @@ suite('SessionsList - focused row styles', () => {
 			const list = harness.store.add(harness.instantiationService.createInstance(SessionsList, listContainer, {
 				grouping: () => SessionsGrouping.Date,
 				sorting: () => SessionsSorting.Created,
-				showNavigationShortcuts: () => separateNavigation,
+				showNavigationShortcuts: () => navigationRowsShown,
 				navigationContainer,
 				pinnedCanvases: upcastPartial<IPinnedCanvasService>({
 					enabled: constObservable(true),
@@ -242,12 +242,12 @@ suite('SessionsList - focused row styles', () => {
 			const section = header().matches('.session-section') ? header() : header().querySelector<HTMLElement>('.session-section')!;
 			section.classList.add('dropdown-active');
 			const dropdown = appearance();
-			results.push({ separateNavigation, resting, hoveredPin, expandedHover, pointerFocus, collapsedHover, keyboardFocus, focusedHover, afterBlur, dropdown });
+			results.push({ navigationRowsShown, resting, hoveredPin, expandedHover, pointerFocus, collapsedHover, keyboardFocus, focusedHover, afterBlur, dropdown });
 		}
 		const icon = { chevron: 'none', icon: 'flex' };
 		const chevron = { chevron: 'flex', icon: 'none' };
-		assert.deepStrictEqual(results, [true, false].map(separateNavigation => ({
-			separateNavigation,
+		assert.deepStrictEqual(results, [true, false].map(navigationRowsShown => ({
+			navigationRowsShown,
 			resting: icon,
 			hoveredPin: icon,
 			expandedHover: chevron,
@@ -269,7 +269,7 @@ suite('SessionsList - focused row styles', () => {
 			canvas: constObservable(undefined),
 		});
 		const results = [];
-		for (const separateNavigation of [true, false]) {
+		for (const navigationRowsShown of [true, false]) {
 			const activeCustomView = observableValue<ICustomViewDescriptor | undefined>(disposables, undefined);
 			const harness = createListHarness(disposables, [], instantiationService => {
 				ChatContextKeys.enabled.bindTo(instantiationService.get(IContextKeyService)).set(true);
@@ -286,7 +286,7 @@ suite('SessionsList - focused row styles', () => {
 			const list = harness.store.add(harness.instantiationService.createInstance(SessionsList, listContainer, {
 				grouping: () => SessionsGrouping.Date,
 				sorting: () => SessionsSorting.Created,
-				showNavigationShortcuts: () => separateNavigation,
+				showNavigationShortcuts: () => navigationRowsShown,
 				navigationContainer,
 				pinnedCanvases: upcastPartial<IPinnedCanvasService>({
 					enabled: constObservable(true),
@@ -297,8 +297,8 @@ suite('SessionsList - focused row styles', () => {
 				onSessionOpen: () => { },
 			}));
 			list.layout(300, 400);
-			const pressTarget = separateNavigation ? navigationContainer : listContainer.querySelector<HTMLElement>('.sessions-list-control');
-			const row = (separateNavigation ? navigationContainer : listContainer).querySelector('.session-section-pinned-canvas')?.closest<HTMLElement>('.monaco-list-row');
+			const pressTarget = navigationRowsShown ? navigationContainer : listContainer.querySelector<HTMLElement>('.sessions-list-control');
+			const row = (navigationRowsShown ? navigationContainer : listContainer).querySelector('.session-section-pinned-canvas')?.closest<HTMLElement>('.monaco-list-row');
 			const listElement = row?.closest<HTMLElement>('.monaco-list');
 			assert.ok(pressTarget && row && listElement);
 			// The user chose the pin, so its list focuses its row, and the page shows it.
@@ -314,11 +314,11 @@ suite('SessionsList - focused row styles', () => {
 			mainWindow.document.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
 			const withKeyboardFocus = ring();
 			listElement.blur();
-			results.push({ separateNavigation, focused: row.classList.contains('focused'), whilePressed, withKeyboardFocus });
+			results.push({ navigationRowsShown, focused: row.classList.contains('focused'), whilePressed, withKeyboardFocus });
 		}
 
-		assert.deepStrictEqual(results, [true, false].map(separateNavigation => ({
-			separateNavigation,
+		assert.deepStrictEqual(results, [true, false].map(navigationRowsShown => ({
+			navigationRowsShown,
 			focused: true,
 			whilePressed: 'none',
 			withKeyboardFocus: 'solid',

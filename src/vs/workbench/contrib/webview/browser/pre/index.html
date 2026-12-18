@@ -5,7 +5,7 @@
 	<meta charset="UTF-8">
 
 	<meta http-equiv="Content-Security-Policy"
-		content="default-src 'none'; script-src 'sha256-oEcqbZP+dKu4tos++MnToUo7/+xDtjdKLmde2eOmVhA=' 'self'; frame-src 'self'; style-src 'unsafe-inline';">
+		content="default-src 'none'; script-src 'sha256-k0X0s1w2/Nw0lzRO0oC4BNv0srcGSN3XKQ8hvPj6RJo=' 'self'; frame-src 'self'; style-src 'unsafe-inline';">
 
 	<!-- Disable pinch zooming -->
 	<meta name="viewport"
@@ -748,19 +748,20 @@
 		}
 
 		// #region Mouse activity forwarding
-		const handleMouseMove = (() => {
-			/** @type {{ x: number; y: number } | undefined} */
-			let lastPosition;
+		// Presses and releases are forwarded as well, so that the host knows which buttons are held.
+		const handleMouseActivity = (() => {
+			/** @type {import('../webviewMessages').FromWebviewMessage['did-mouse-move'] | undefined} */
+			let lastActivity;
 			/** @type {import('../webviewMessages').FromWebviewMessage['did-mouse-move'] | undefined} */
 			let pendingEvent;
 			let scheduled = false;
 
 			return (/** @type {MouseEvent} */ event) => {
-				if (!event.isTrusted || (lastPosition?.x === event.screenX && lastPosition.y === event.screenY)) {
+				if (!event.isTrusted || (lastActivity?.screenX === event.screenX && lastActivity.screenY === event.screenY && lastActivity.buttons === event.buttons)) {
 					return;
 				}
-				lastPosition = { x: event.screenX, y: event.screenY };
-				pendingEvent = { screenX: event.screenX, screenY: event.screenY };
+				lastActivity = { screenX: event.screenX, screenY: event.screenY, buttons: event.buttons };
+				pendingEvent = lastActivity;
 				if (scheduled) {
 					return;
 				}
@@ -775,6 +776,7 @@
 					hostMessaging.postMessage('did-mouse-move', {
 						screenX: event.screenX,
 						screenY: event.screenY,
+						buttons: event.buttons,
 					});
 				});
 			};
@@ -968,7 +970,9 @@
 		// Also forward events before the contents of the webview have loaded
 		window.addEventListener('keydown', handleInnerKeydown);
 		window.addEventListener('keyup', handleInnerKeyup);
-		window.addEventListener('mousemove', handleMouseMove, true);
+		window.addEventListener('mousemove', handleMouseActivity, true);
+		window.addEventListener('mousedown', handleMouseActivity, true);
+		window.addEventListener('mouseup', handleMouseActivity, true);
 		window.addEventListener('dragenter', handleInnerDragStartEvent);
 		window.addEventListener('dragover', handleInnerDragEvent);
 		window.addEventListener('drag', handleInnerDragEvent);
@@ -1005,6 +1009,11 @@
 
 			// propagate focus
 			hostMessaging.onMessage('focus', () => {
+				// Focus may have moved elsewhere since the workbench sent this message.
+				if (!document.hasFocus()) {
+					return;
+				}
+
 				const activeFrame = getActiveFrame();
 				if (!activeFrame || !activeFrame.contentWindow) {
 					// Focus the top level webview instead
@@ -1272,7 +1281,9 @@
 					contentWindow.addEventListener('auxclick', handleAuxClick);
 					contentWindow.addEventListener('keydown', handleInnerKeydown);
 					contentWindow.addEventListener('keyup', handleInnerKeyup);
-					contentWindow.addEventListener('mousemove', handleMouseMove, true);
+					contentWindow.addEventListener('mousemove', handleMouseActivity, true);
+					contentWindow.addEventListener('mousedown', handleMouseActivity, true);
+					contentWindow.addEventListener('mouseup', handleMouseActivity, true);
 					contentWindow.addEventListener('contextmenu', e => {
 						if (e.defaultPrevented) {
 							// Extension code has already handled this event

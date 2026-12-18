@@ -37,7 +37,7 @@ import { isPhoneLayout } from '../../../../workbench/browser/parts/sessions/mobi
 import { AgentWorkbenchLayout, ISessionsHostLayoutService } from '../../../../workbench/services/sessions/browser/sessionsHostLayoutService.js';
 import { ISessionComparisonService } from '../../../../workbench/contrib/sessions/common/sessionComparison.js';
 import { buildSessionComparisonAccessibleContent, isJudgeSession, SessionComparisonResultFocused } from '../../../../workbench/contrib/sessions/browser/chat/sessionComparisonResult.js';
-import { SESSION_ACTIVITY_BAR_SETTING, SESSIONS_CHAT_TABS_DEFAULT, SESSIONS_CHAT_TABS_SETTING, SESSIONS_DRAFTS_ENABLED_SETTING, SESSIONS_LAYOUT_EDGE_TABS_SETTING, SESSIONS_SEND_LATER_ENABLED_SETTING, SESSIONS_LIST_GROUP_EXTERNAL_SESSIONS_SETTING, SESSIONS_LIST_INBOX_AUTO_ADVANCE_SETTING, SESSIONS_LIST_INBOX_ENABLED_SETTING, SESSIONS_LIST_INBOX_TABS_SETTING, SESSIONS_LIST_INBOX_WORKSPACES_FILTER_SETTING, SESSIONS_LIST_SHOW_AUTOMATION_SESSIONS_SETTING, SESSIONS_SIDEBAR_CUSTOMIZATIONS_CATEGORIES_SETTING, SessionsChatTabsMode } from '../../../../workbench/contrib/sessions/common/sessionConfig.js';
+import { isSidePaneStopSwapEnabled, SESSION_ACTIVITY_BAR_SETTING, SESSIONS_CHAT_TABS_DEFAULT, SESSIONS_CHAT_TABS_SETTING, SESSIONS_DRAFTS_ENABLED_SETTING, SESSIONS_SEND_LATER_ENABLED_SETTING, SESSIONS_LIST_GROUP_EXTERNAL_SESSIONS_SETTING, SESSIONS_LIST_INBOX_AUTO_ADVANCE_SETTING, SESSIONS_LIST_INBOX_ENABLED_SETTING, SESSIONS_LIST_INBOX_TABS_SETTING, SESSIONS_LIST_INBOX_WORKSPACES_FILTER_SETTING, SESSIONS_LIST_SHOW_AUTOMATION_SESSIONS_SETTING, SessionsChatTabsMode } from '../../../../workbench/contrib/sessions/common/sessionConfig.js';
 import { CHAT_AUTOMATIONS_ENABLED_SETTING } from '../../../../workbench/contrib/chat/common/automations/automationsEnabled.js';
 import { AGENT_SESSIONS_RESPONSE_SELECTION_MENU_SETTING, AGENTS_PICKER_IN_ATTACH_CONTEXT_MENU_SETTING, COMPARE_AGENTS_ENABLED_SETTING, COMPARE_AGENTS_TOOLS_ENABLED_SETTING, ENVIRONMENT_PICKER_MANAGE_REMOTES_SETTING, ENVIRONMENT_PICKER_SETTING, NEW_SESSION_CONNECTOR_RECOMMENDATIONS_SETTING, NEW_SESSION_WELCOME_PHRASES_SETTING, WORKSPACE_OPT_OUT_SETTING } from '../../../../workbench/contrib/sessions/common/chatConstants.js';
 import { logSettingExperimentTrigger } from '../../../../platform/telemetry/common/experimentTrigger.js';
@@ -264,7 +264,6 @@ export class SessionsChatAccessibilityHelp implements IAccessibleViewImplementat
 			content.push(localize('sessionsChat.phoneCustomizations', "Use a desktop window to manage customizations. Phone sessions still use their configured customizations."));
 		} else {
 			content.push(localize('sessionsChat.customizationsLocation', "Activate Customizations with Enter or Space to open its editor. To reach links in its hover, including MCP sign-in and customization management, use Show or Focus Hover while the button is focused, then Tab or Shift+Tab and Enter."));
-			content.push(localize('sessionsChat.customizationsMore', "Activate More with Enter or Space to show the other customization categories and focus the first one. Activate Less to hide them again and return focus to More. Set {0} to all to always show every category.", SESSIONS_SIDEBAR_CUSTOMIZATIONS_CATEGORIES_SETTING));
 		}
 		content.push(localize('sessionsChat.removeWorkspace', "Use arrow keys to focus a workspace row, then Tab to reach Remove. This hides the workspace without deleting its sessions or files."));
 		if (!isWeb) {
@@ -405,8 +404,8 @@ export class SessionsChatAccessibilityHelp implements IAccessibleViewImplementat
 			content.push(localize('sessionsChat.floatingDetails', "Tab to the floating details widget to open its preview and focus Keep Expanded. Activate Keep Expanded to pin it open, or Unpin to return to preview mode. Escape collapses it and returns focus to the editor. Toggle Details{0} shows or hides the widget. Tab to the Move grip and use Arrow keys to reposition it; Shift makes larger steps and Home resets it. Tab to a width or height resize handle and use its indicated arrow keys, Shift for larger steps, or Home to reset that dimension.", '<keybinding:workbench.action.agentSessions.toggleDetails>'));
 		}
 		content.push(localize('sessionsChat.toggleSidePanel', "Toggle the side panel (the editor area together with the auxiliary bar) open or closed{0}.", '<keybinding:workbench.action.agentToggleSidePanel>'));
-		if (!isPhoneLayout(accessor.get(IWorkbenchLayoutService)) && configurationService.getValue(SESSIONS_LAYOUT_EDGE_TABS_SETTING) === true) {
-			content.push(localize('sessionsChat.swapChatAndSidePanelWidths', "While the side panel shows editor content, swap the widths of the chat and the side panel{0}.", '<keybinding:workbench.action.agentSessions.swapChatAndSidePanelWidths>'));
+		if (!isPhoneLayout(accessor.get(IWorkbenchLayoutService)) && isSidePaneStopSwapEnabled(configurationService)) {
+			content.push(localize('sessionsChat.swapChatAndSidePanelWidths', "Move the side panel between its narrow and wide widths{0}.", '<keybinding:workbench.action.agentSessions.swapChatAndSidePanelWidths>'));
 		}
 
 		return new AccessibleContentProvider(

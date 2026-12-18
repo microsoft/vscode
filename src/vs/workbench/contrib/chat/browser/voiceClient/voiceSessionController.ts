@@ -1021,50 +1021,47 @@ export class VoiceSessionController extends Disposable implements IVoiceSessionC
 						});
 					}
 
-					// Fallback: detect WaitingForConfirmation without confirmationMessages
-					// (e.g. askQuestions). Read tool states reactively so the autorun
-					// re-fires when a tool enters WaitingForConfirmation.
+					// A tool can be waiting for input without a confirmation title (e.g. askQuestions).
 					if (!pending && !this._autoApprovedSessions.has(resource.toString())) {
-						for (const part of lastReq.response.response.value) {
-							if (part.kind === 'toolInvocation') {
-								const toolState = (part as IChatToolInvocation).state.read(reader);
-								if (toolState.type === IChatToolInvocation.StateKind.WaitingForConfirmation) {
-									const params = toolState.parameters as Record<string, unknown> | undefined;
-									const questions = params?.['questions'];
-									let desc = '';
-									if (Array.isArray(questions) && questions.length > 0) {
-										desc = questions.map((q: Record<string, unknown>) => {
-											const title = q['header'] || q['question'];
-											if (!title) {
-												return '';
-											}
-											const options = q['options'];
-											if (Array.isArray(options) && options.length > 0) {
-												const labels = options
-													.map((o: Record<string, unknown>) => o['label'])
-													.filter(Boolean);
-												if (labels.length > 0) {
-													return `${title}: ${labels.join(', ')}`;
-												}
-											}
-											return title;
-										}).filter(Boolean).join('; ');
-									}
-									toolConfirmations.push({
-										type: 'input',
-										sessionLabel: label,
-										sessionResource: resource,
-										description: desc || 'Needs your input',
-										approve: () => {
-											IChatToolInvocation.confirmWith(part as IChatToolInvocation, { type: ToolConfirmKind.UserAction });
-										},
-										deny: () => {
-											IChatToolInvocation.confirmWith(part as IChatToolInvocation, { type: ToolConfirmKind.Denied, source: 'user' });
-										},
-									});
-									break;
-								}
+						for (const part of lastReq.response.pendingToolInvocations.read(reader)) {
+							const toolState = part.state.read(reader);
+							if (toolState.type !== IChatToolInvocation.StateKind.WaitingForConfirmation) {
+								continue;
 							}
+							const params = toolState.parameters as Record<string, unknown> | undefined;
+							const questions = params?.['questions'];
+							let desc = '';
+							if (Array.isArray(questions) && questions.length > 0) {
+								desc = questions.map((q: Record<string, unknown>) => {
+									const title = q['header'] || q['question'];
+									if (!title) {
+										return '';
+									}
+									const options = q['options'];
+									if (Array.isArray(options) && options.length > 0) {
+										const labels = options
+											.map((o: Record<string, unknown>) => o['label'])
+											.filter(Boolean);
+										if (labels.length > 0) {
+											return `${title}: ${labels.join(', ')}`;
+										}
+									}
+									return title;
+								}).filter(Boolean).join('; ');
+							}
+							toolConfirmations.push({
+								type: 'input',
+								sessionLabel: label,
+								sessionResource: resource,
+								description: desc || 'Needs your input',
+								approve: () => {
+									IChatToolInvocation.confirmWith(part, { type: ToolConfirmKind.UserAction });
+								},
+								deny: () => {
+									IChatToolInvocation.confirmWith(part, { type: ToolConfirmKind.Denied, source: 'user' });
+								},
+							});
+							break;
 						}
 					}
 				}

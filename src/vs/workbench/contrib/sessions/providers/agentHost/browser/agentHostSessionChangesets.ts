@@ -23,7 +23,7 @@ import { ChangesetOperation, ChangesetOperationScope, type ChangesetFile, Change
 import { ActionType } from '../../../../../../platform/agentHost/common/state/sessionActions.js';
 import { ChangesetStatus, Changeset, isHostNoticeTurn, lastAttributableTurnId, MessageKind, StateComponents, TurnState, type ChangesetState, type ChatState, type ChatSummary, type SessionState } from '../../../../../../platform/agentHost/common/state/sessionState.js';
 import { IDialogService } from '../../../../../../platform/dialogs/common/dialogs.js';
-import { ISessionChangeset, ISessionChangesetBaseBranchSelection, ISessionChangesetCapabilities, ISessionChangesetFolderFailure, ISessionChangesetOperation, ISessionChangesetOperationTarget, ISessionFileChange, ISessionTurnFileChange, SessionChangesetOperationScope, SessionChangesetOperationStatus, sessionFileChangesEqual } from '../../../../../services/sessions/common/session.js';
+import { ISessionChangeset, ISessionChangesetBaseBranchSelection, ISessionChangesetCapabilities, ISessionChangesetFolderFailure, ISessionChangesetOperation, ISessionChangesetOperationTarget, ISessionFileChange, ISessionTurnFileChange, SessionChangesetOperationScope, SessionChangesetOperationStatus, sessionFileChangesEqual, sessionTurnFileChangesEqual } from '../../../../../services/sessions/common/session.js';
 import { AgentHostBaseBranchSelection } from './agentHostBaseBranchSelection.js';
 import { readSessionChangesetFolderFailures } from './agentHostSessionFolders.js';
 import { changesetFileToChange } from './agentHostDiffs.js';
@@ -47,6 +47,54 @@ export interface IAgentHostChangeset extends Changeset {
 export interface IAgentHostCurrentTurnChanges {
 	readonly id: string;
 	readonly changes: readonly ISessionTurnFileChange[];
+}
+
+function currentTurnChangesEqual(a: IAgentHostCurrentTurnChanges | undefined, b: IAgentHostCurrentTurnChanges | undefined): boolean {
+	if (a === b) {
+		return true;
+	}
+	if (!a || !b) {
+		return false;
+	}
+	return a.id === b.id && sessionTurnFileChangesEqual(a.changes, b.changes);
+}
+
+/**
+ * Live active-turn workspace file changes for a chat while the session is active,
+ * or `undefined` when no turn is active. Stabilized so streaming chat deltas
+ * without turn-change or turn-id mutations do not re-emit downstream.
+ */
+export function createChatCurrentTurnChangesObservable(
+	options: IAgentHostAdapterOptions,
+	isActiveSessionObs: IObservable<boolean>,
+	chatUriObs: IObservable<URI | undefined>,
+	getLastTurnChanges: (chatUri: URI) => IObservable<readonly ISessionTurnFileChange[]>,
+	owner?: object,
+): IObservable<IAgentHostCurrentTurnChanges | undefined> {
+	const chatStateObs = createActiveSessionSubscriptionObs<ChatState>(
+		options,
+		isActiveSessionObs,
+		StateComponents.Chat,
+		chatUriObs,
+	);
+	const activeTurnIdObs = derivedOpts<string | undefined>({ owner }, reader => {
+		const chatState = chatStateObs.read(reader).read(reader);
+		return !chatState || chatState instanceof Error ? undefined : chatState.activeTurn?.id;
+	});
+	return derivedOpts<IAgentHostCurrentTurnChanges | undefined>({ owner, equalsFn: currentTurnChangesEqual }, reader => {
+		const chatUri = chatUriObs.read(reader);
+		if (!chatUri) {
+			return undefined;
+		}
+		const activeTurnId = activeTurnIdObs.read(reader);
+		if (activeTurnId === undefined) {
+			return undefined;
+		}
+		return {
+			id: activeTurnId,
+			changes: getLastTurnChanges(chatUri).read(reader).filter(change => !change.isOutsideWorkspace),
+		};
+	});
 }
 
 /**

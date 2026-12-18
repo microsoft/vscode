@@ -680,7 +680,7 @@ export class DebugService implements IDebugService {
 		// Open debug viewlet based on the visibility of the side bar and openDebug setting. Do not open for 'run without debug'.
 		// Note: 'openOnDebugBreak' is intentionally excluded here - that case is handled in debugSession when a breakpoint is hit.
 		if (!configuration.resolved.noDebug && (openDebug === 'openOnSessionStart' || (openDebug === 'openOnFirstSessionStart' && this.viewModel.firstSessionStart)) && !session.suppressDebugView) {
-			await this.paneCompositeService.openPaneComposite(VIEWLET_ID, ViewContainerLocation.Sidebar);
+			await this.viewsService.openViewContainer(VIEWLET_ID);
 		}
 
 		try {
@@ -924,7 +924,7 @@ export class DebugService implements IDebugService {
 				// we previously may have issued an onDidEndSession with restart: true,
 				// assuming the adapter exited (in `registerSessionListeners`). But the
 				// restart failed, so emit the final termination now.
-				if (!didRestart) {
+				if (!didRestart && session.state === State.Inactive) {
 					this._onDidEndSession.fire({ session, restart: false });
 				}
 			}
@@ -1054,7 +1054,8 @@ export class DebugService implements IDebugService {
 	//---- focus management
 
 	async focusStackFrame(_stackFrame: IStackFrame | undefined, _thread?: IThread, _session?: IDebugSession, options?: { explicit?: boolean; preserveFocus?: boolean; sideBySide?: boolean; pinned?: boolean }): Promise<void> {
-		const { stackFrame, thread, session } = getStackFrameThreadAndSessionToFocus(this.model, _stackFrame, _thread, _session);
+		const preferDisassembly = this.editorService.activeEditor instanceof DisassemblyViewInput;
+		const { stackFrame, thread, session } = getStackFrameThreadAndSessionToFocus(this.model, _stackFrame, _thread, _session, undefined, preferDisassembly);
 
 		if (stackFrame) {
 			const editor = await stackFrame.openInEditor(this.editorService, options?.preserveFocus ?? true, options?.sideBySide, options?.pinned);
@@ -1523,7 +1524,7 @@ export class DebugService implements IDebugService {
 	}
 }
 
-export function getStackFrameThreadAndSessionToFocus(model: IDebugModel, stackFrame: IStackFrame | undefined, thread?: IThread, session?: IDebugSession, avoidSession?: IDebugSession): { stackFrame: IStackFrame | undefined; thread: IThread | undefined; session: IDebugSession | undefined } {
+export function getStackFrameThreadAndSessionToFocus(model: IDebugModel, stackFrame: IStackFrame | undefined, thread?: IThread, session?: IDebugSession, avoidSession?: IDebugSession, preferDisassembly = false): { stackFrame: IStackFrame | undefined; thread: IThread | undefined; session: IDebugSession | undefined } {
 	if (!session) {
 		if (stackFrame || thread) {
 			session = stackFrame ? stackFrame.thread.session : thread!.session;
@@ -1546,7 +1547,7 @@ export function getStackFrameThreadAndSessionToFocus(model: IDebugModel, stackFr
 	}
 
 	if (!stackFrame && thread) {
-		stackFrame = thread.getTopStackFrame();
+		stackFrame = thread.getTopStackFrame(preferDisassembly);
 	}
 
 	return { session, thread, stackFrame };

@@ -10,9 +10,52 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { LogOutputChannel, window } from 'vscode';
+import { getGitErrorHint } from '../notification';
 import { fromNow, isDescendant, pathEquals, relativePathWithNoFallback, splitInChunks } from '../util';
 
 suite('git', () => {
+	suite('getGitErrorHint', () => {
+		test('reports the failing check even when Git options precede the commit command', () => {
+			const error = { gitCommand: '-c', stdout: '', stderr: 'Passed: lint\nFailed: tests\n' };
+			assert.strictEqual(getGitErrorHint('git.commit', error), 'Failed: tests');
+		});
+
+		test('prefers a colored failure over a wrapper or an earlier exit code', () => {
+			const stderr = '> husky - pre-commit (exit code: 1)\nPassed: lint\n- exit code: 1\n\x1b[31mFailed: tests\x1b[0m\n';
+			assert.strictEqual(getGitErrorHint('git.commit', { stderr }), 'Failed: tests');
+		});
+
+		test('finds failures between hook noise and trailing summaries', () => {
+			const outputs = [
+				'> husky - pre-commit\r\nSkipped: docs\r\nno files to check\r\nFailed: tests\r\n2 checks run\r\n',
+				'Lint........Passed\nTests.......Failed\n- hook id: tests\n- exit code: 1\n',
+				'Running checks\nerror: invalid commit message\nDone',
+				'Running checks\n- exit code: 0\n- exit code: 2\nDone',
+			];
+			assert.deepStrictEqual(outputs.map(stderr => getGitErrorHint('git.commitStaged', { stderr })), [
+				'Failed: tests', 'Tests.......Failed', 'invalid commit message', '- exit code: 2'
+			]);
+		});
+
+		test('keeps the existing hint for unrelated commands and other Git errors', () => {
+			const error = { stderr: 'cannot update refs\nFailed: tests\n' };
+			assert.deepStrictEqual([
+				getGitErrorHint('git.push', error),
+				getGitErrorHint('git.commitMessageAccept', error),
+				getGitErrorHint('git.commit', { stderr: 'gpg: signing failed: No secret key\nfatal: failed to write commit object\n' }),
+			], ['cannot update refs', 'cannot update refs', 'gpg: signing failed: No secret key']);
+		});
+
+		test('preserves the fallback for unrecognized hook output, stdout and empty hints', () => {
+			assert.deepStrictEqual([
+				getGitErrorHint('git.commit', { stderr: '> husky - pre-commit (exit code: 1)\nCheck the logs\n0 failed\n' }),
+				getGitErrorHint('git.commit', { stdout: 'First line\nLast line\n' }),
+				getGitErrorHint('git.commit', { stdout: 'Details', stderr: 'error: cannot update index\nLast diagnostic\n' }),
+				getGitErrorHint('git.commit', { stderr: '> husky - pre-commit\n' }),
+			], ['Check the logs', 'Last line', 'Last diagnostic', undefined]);
+		});
+	});
+
 	suite('Git process input', () => {
 		let git: Git;
 		let logger: LogOutputChannel;
