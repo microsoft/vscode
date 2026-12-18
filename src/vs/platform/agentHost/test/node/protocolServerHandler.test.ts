@@ -5387,6 +5387,7 @@ suite('ProtocolServerHandler', () => {
 
 	suite('paged chat history', () => {
 		const channel = defaultChatUri;
+		const windowedView = { channel, view: { turns: 1 }, flowControl: { receive: { windowBytes: 4096, maxFrameBytes: 4096 } } };
 		let id = 100;
 		function seed(texts: string[]): Turn[] {
 			const turns = texts.map((text, i): Turn => ({ id: `turn-${i}`, message: { text, origin: { kind: MessageKind.User } }, responseParts: [], state: TurnState.Complete, usage: undefined }));
@@ -5427,8 +5428,8 @@ suite('ProtocolServerHandler', () => {
 		test('paces older pages and live actions on the chat window and sends the page before acknowledging fetchTurns', async () => {
 			const turns = seed(['oldest', 'b'.repeat(1600), 'recent']);
 			const client = connectClient('windowed-pager');
-			const receive = { windowBytes: 4096, maxFrameBytes: 4096 };
-			const response = await call(client, 'subscribe', { channel, view: { turns: 1 }, flowControl: { receive } });
+			const { receive } = windowedView.flowControl;
+			const response = await call(client, 'subscribe', windowedView);
 			assert.deepStrictEqual(hasKey(response, { result: true }) && response.result, {
 				flowControl: { clientReceive: { ...receive, maximumFrameBytes: receive.maxFrameBytes }, hostReceive: agentHostStateReceiveLimits },
 			});
@@ -5458,13 +5459,59 @@ suite('ProtocolServerHandler', () => {
 			}, { page: [turns[1].id], live: [start], beforeAck: true, success: true });
 		});
 
+		test('prompts on different chats wait for the same source page to finish sending', async () => {
+			const turns = seed(['a'.repeat(1600), 'recent']);
+			const targets = ['first', 'second'].map(id => buildChatUri(sessionUri, id));
+			for (const target of targets) {
+				stateManager.addChat(sessionUri, target, creationTimeChatStorageResource(sessionUri, target, channel));
+			}
+			const client = connectClient('shared-source', targets);
+			await call(client, 'subscribe', windowedView);
+			const prompts = targets.map((target, i) => {
+				const action = chatTurnStarted(`prompt-${i}`, 'Continue');
+				action.message.attachments = [{ type: MessageAttachmentKind.Chat, label: 'source', resource: channel, endTurn: turns[0].id }];
+				receive(client, 'dispatchAction', { channel: target, clientSeq: i + 1, action });
+				return action;
+			});
+			await timeout(0);
+			const handledBeforeCredit = agentService.handledActions.length;
+			returnCredit(client);
+			await handler.whenIdle();
+			const frames = findNotifications(client.sent, 'channel/frame');
+			assert.deepStrictEqual({
+				handledBeforeCredit,
+				handled: new Set(agentService.handledActions),
+				pages: frames.filter(frame => (frame.params as { final?: boolean }).final).length,
+			}, { handledBeforeCredit: 0, handled: new Set(prompts), pages: 1 });
+		});
+
+		test('a fork waits for a source page already being sent by fetchTurns', async () => {
+			const turns = seed(['a'.repeat(1600), 'recent']);
+			const client = connectClient('fetch-before-fork');
+			await call(client, 'subscribe', windowedView);
+			await timeout(0);
+			const fetching = call(client, 'fetchTurns', { channel, cursor: windowSnapshot(client).turnsNextCursor });
+			await timeout(0);
+			const fork = call(client, 'createChat', {
+				channel: sessionUri, chat: buildChatUri(sessionUri, 'fork'),
+				source: { kind: 'fork', chat: channel, turnId: turns[0].id },
+			});
+			await timeout(0);
+			const beforeCredit = agentService.createdChats.length;
+			returnCredit(client);
+			const results = await Promise.all([fetching, fork]);
+			assert.deepStrictEqual({
+				beforeCredit, created: agentService.createdChats.length, success: results.map(result => hasKey(result, { result: true })),
+			}, { beforeCredit: 0, created: 1, success: [true, true] });
+		});
+
 		for (const interrupt of [false, true]) {
 			test(interrupt ? 'rejects an attached prompt when the source window closes' : 'keeps Stop behind a prompt waiting for source history credit', async () => {
 				const turns = seed(['a'.repeat(1600), 'recent']);
 				const target = buildChatUri(sessionUri, 'target');
 				stateManager.addChat(sessionUri, target, creationTimeChatStorageResource(sessionUri, target, channel));
 				const client = connectClient('attachment-pager', [target]);
-				await call(client, 'subscribe', { channel, view: { turns: 1 }, flowControl: { receive: { windowBytes: 4096, maxFrameBytes: 4096 } } });
+				await call(client, 'subscribe', windowedView);
 				const start = chatTurnStarted('prompt', 'Continue');
 				start.message.attachments = [{ type: MessageAttachmentKind.Chat, label: 'source', resource: channel, endTurn: turns[0].id }];
 				receive(client, 'dispatchAction', { channel: target, clientSeq: 1, action: start });

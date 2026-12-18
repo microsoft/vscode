@@ -22,6 +22,7 @@ export class ChatHistoryView {
 	private _length = 0;
 	private _lastTurn: WeakRef<Turn> | undefined;
 	private _lastPrivateSeq = Infinity;
+	private _pendingPage: Promise<void> | undefined;
 	private readonly _maximumBytes: number;
 	readonly count: number;
 
@@ -35,9 +36,21 @@ export class ChatHistoryView {
 	}
 
 	get hiddenCount(): number { return this._hidden; }
+	get pendingPage(): Promise<void> | undefined { return this._pendingPage; }
 
 	recordPrivateDelivery(serverSeq: number): void {
 		this._lastPrivateSeq = serverSeq;
+	}
+
+	/** Pages share a FIFO channel, so the latest send covers all earlier pages. */
+	trackPageDelivery(sent: Promise<void>): void {
+		this._pendingPage = sent;
+		const clear = () => {
+			if (this._pendingPage === sent) {
+				this._pendingPage = undefined;
+			}
+		};
+		sent.then(clear, clear);
 	}
 
 	resume(previous: ChatHistoryView, turns: readonly Turn[], lastSeen: number): boolean {

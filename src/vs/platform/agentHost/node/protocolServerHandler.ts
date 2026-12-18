@@ -5685,14 +5685,15 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 	}
 
 	private _sendAction(client: IConnectedClient, envelope: ActionEnvelope): void | Promise<void> {
-		if (envelope.action.type === ActionType.ChatTurnsLoaded) {
-			const sub = client.subscriptions.get(envelope.channel);
-			if (sub?.kind === ChannelKind.State) {
-				sub.history?.recordPrivateDelivery(envelope.serverSeq);
-			}
-		}
+		const sub = envelope.action.type === ActionType.ChatTurnsLoaded ? client.subscriptions.get(envelope.channel) : undefined;
+		const history = sub?.kind === ChannelKind.State ? sub.history : undefined;
+		history?.recordPrivateDelivery(envelope.serverSeq);
 		const msg: AhpServerNotification<'action'> = { jsonrpc: '2.0', method: 'action', params: envelope };
-		return client.channels.send(msg);
+		const sent = client.channels.send(msg);
+		if (sent && history) {
+			history.trackPageDelivery(sent);
+		}
+		return sent;
 	}
 
 	private _loadChatAttachmentTurns(client: IConnectedClient, message: Message | undefined): Promise<void> | undefined {
@@ -5709,7 +5710,7 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 
 	private _loadReferencedTurn(client: IConnectedClient, channel: string, turnId: string): Promise<void> | undefined {
 		const sub = client.subscriptions.get(channel);
-		if (sub?.kind !== ChannelKind.State || !sub.active || !sub.history?.hiddenCount) {
+		if (sub?.kind !== ChannelKind.State || !sub.active || !sub.history || (!sub.history.hiddenCount && !sub.history.pendingPage)) {
 			return;
 		}
 		const checkAuthorization = this._captureRelayAuthorization(client);
@@ -5719,6 +5720,14 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 				throw new SubscriptionCancelledError(channel);
 			}
 		};
+		const resume = () => {
+			checkSubscription();
+			return this._loadReferencedTurn(client, channel, turnId);
+		};
+		// The cursor advances before the page's last frame has been sent.
+		if (sub.history.pendingPage) {
+			return sub.history.pendingPage.then(resume);
+		}
 		const snapshot = this._stateManager.getSnapshot(channel);
 		if (!snapshot || !hasKey(snapshot.state, { turns: true }) || !this._isChannelVisible(client, channel)) {
 			return;
@@ -5730,11 +5739,7 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 			const page = sub.history.fetch(turns, undefined, Buffer.byteLength(JSON.stringify(channel)));
 			const sent = this._sendAction(client, this._stateManager.createServerActionEnvelope(channel, page));
 			if (sent) {
-				// Wait for credit before reading the next page; history may change while the window drains.
-				return sent.then(() => {
-					checkSubscription();
-					return this._loadReferencedTurn(client, channel, turnId);
-				});
+				return sent.then(resume);
 			}
 		}
 		return undefined;
