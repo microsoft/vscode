@@ -8,7 +8,6 @@ import { homedir } from 'os';
 import { promisify } from 'util';
 import { firstParallel } from '../../../base/common/async.js';
 import { match as globMatch } from '../../../base/common/glob.js';
-import { untildify } from '../../../base/common/labels.js';
 import { Disposable } from '../../../base/common/lifecycle.js';
 import { Schemas } from '../../../base/common/network.js';
 import * as path from '../../../base/common/path.js';
@@ -732,14 +731,8 @@ export class SessionPermissionManager extends Disposable {
 	}
 
 	/**
-	 * Checks whether a shell write-redirection destination (e.g. the `out.txt`
-	 * in `echo hi > out.txt`) should be auto-approved by reusing the same
-	 * rules that govern write tool calls: the destination must resolve to a
-	 * path inside the working directory and must not match a denied glob.
-	 *
-	 * With `explicitRulesOnly`, saved rules must cover every sub-command and
-	 * such a destination requires confirmation, since only that implicit
-	 * workspace default could approve it.
+	 * Applies workspace write policy to each independently resolvable filesystem redirect.
+	 * With `explicitRulesOnly`, workspace write defaults cannot approve redirects.
 	 */
 	private async _evaluateShellAutoApproval(e: IToolApprovalEvent, workingDirectories: readonly URI[] | undefined, sessionKey: ProtocolURI, explicitRulesOnly = false): Promise<CommandApprovalResult> {
 		const writeDestinations: string[] = [];
@@ -758,7 +751,7 @@ export class SessionPermissionManager extends Disposable {
 		if (explicitRulesOnly) {
 			return 'noMatch';
 		}
-		const approvals = await Promise.all(writeDestinations.map(dest => this._isShellWriteDestApproved(dest, workingDirectories, sessionKey)));
+		const approvals = await Promise.all(writeDestinations.map(dest => this._isShellWriteDestApproved(dest, e.shellLanguage, workingDirectories, sessionKey)));
 		return approvals.every(approved => approved) ? 'approved' : 'noMatch';
 	}
 
@@ -775,11 +768,10 @@ export class SessionPermissionManager extends Disposable {
 		};
 	}
 
-	private async _isShellWriteDestApproved(dest: string, workingDirectories: readonly URI[] | undefined, sessionKey: ProtocolURI): Promise<boolean> {
-		// A shell command runs in exactly one process cwd = the primary root
-		// (index 0), so a *relative* redirect can only resolve against that cwd.
-		const resource = this._resolveShellRedirectResource(dest, workingDirectories?.[0]);
+	private async _isShellWriteDestApproved(dest: string, language: IToolApprovalEvent['shellLanguage'], workingDirectories: readonly URI[] | undefined, sessionKey: ProtocolURI): Promise<boolean> {
+		const resource = this._resolveShellRedirectResource(dest, language);
 		if (!resource) {
+			this._logService.trace('[SessionPermissionManager] Shell redirect does not have a known absolute filesystem destination, requiring confirmation');
 			return false;
 		}
 		const resources = await this._resolveResourcesForApproval(resource);
@@ -788,46 +780,32 @@ export class SessionPermissionManager extends Disposable {
 			&& this._isEditAutoApproved(resources, workingDirectories);
 	}
 
-	/**
-	 * Matches redirect destinations whose final path is decided by the shell
-	 * rather than by the text: variable expansions (`$HOME/x`, `$env:TEMP/x`,
-	 * `%APPDATA%\x`, `!APPDATA!\x`), command substitutions (`$(pwd)/x`,
-	 * `` `pwd`/x ``), brace expansions, and `~` in a position {@link untildify}
-	 * does not handle.
-	 * Mirrors the workbench's file-write analyzer guard.
-	 *
-	 * See https://github.com/microsoft/vscode/issues/274166 and
-	 * https://github.com/microsoft/vscode/issues/274167
-	 */
-	private static readonly _dynamicRedirectDestRegex = /[$(){}`~%]/;
-
-	/**
-	 * Resolves the raw text of a shell redirect destination to an absolute
-	 * filesystem path. `~` is expanded to the user's home directory; the
-	 * downstream working-directory check rejects paths that end up outside
-	 * the workspace. Returns `undefined` when resolution would require a
-	 * working directory that isn't configured, or when the destination expands
-	 * at runtime and therefore cannot be resolved from its text alone.
-	 */
-	private _resolveShellRedirectResource(dest: string, workingDirectory: URI | undefined): URI | undefined {
-		const trimmed = untildify(dest.trim(), homedir());
-		if (!trimmed) {
+	/** Only resolves literal filesystem paths independent of runtime location. */
+	private _resolveShellRedirectResource(dest: string, language: IToolApprovalEvent['shellLanguage']): URI | undefined {
+		if (language === 'powershell') {
+			// PowerShell also resolves paths relative to the active provider and its drives.
+			const fileSystemPrefix = /^FileSystem::/i.exec(dest);
+			if (!fileSystemPrefix) {
+				return undefined;
+			}
+			dest = dest.slice(fileSystemPrefix[0].length);
+		} else if (language !== 'bash' || isWindows) {
+			// On Windows, the Bash dialect alone cannot distinguish native drive paths from POSIX paths.
 			return undefined;
 		}
-		// A destination the shell expands (e.g. `$HOME/x.txt`) would otherwise be
-		// treated as a literal relative path and resolve *inside* the working
-		// directory, auto-approving a write that actually lands elsewhere.
-		if (SessionPermissionManager._dynamicRedirectDestRegex.test(trimmed) || containsCmdDelayedExpansion(trimmed)) {
-			this._logService.trace(`[SessionPermissionManager] Redirect destination expands at runtime, requiring confirmation: ${dest}`);
+		if (/[$(){}`~%'"]/.test(dest) || containsCmdDelayedExpansion(dest) || dest.trim() !== dest) {
 			return undefined;
 		}
-		if (path.isAbsolute(trimmed)) {
-			return URI.file(trimmed);
-		}
-		if (!workingDirectory) {
+		if (!isWindows && dest.includes('\\')) {
 			return undefined;
 		}
-		return URI.file(path.resolve(workingDirectory.fsPath, trimmed));
+		// A workspace root is not a shell cwd: it may have changed before or during this invocation.
+		// On Windows, a leading separator alone is also location-dependent.
+		const isFullyQualified = isWindows ? /^[a-z]:[/\\][^:]*$/i.test(dest) : dest.startsWith('/') && !dest.startsWith('//');
+		if (!isFullyQualified || dest.split(isWindows ? /[/\\]/ : '/').includes('..')) {
+			return undefined;
+		}
+		return URI.file(dest);
 	}
 
 	/** Checks implicit write defaults for literal and resolved paths after protected-write checks have passed. */

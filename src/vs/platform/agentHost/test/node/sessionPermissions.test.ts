@@ -8,7 +8,7 @@ import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, 
 import { homedir, tmpdir } from 'os';
 import { DisposableStore } from '../../../../base/common/lifecycle.js';
 import { Schemas } from '../../../../base/common/network.js';
-import { join } from '../../../../base/common/path.js';
+import { basename, join } from '../../../../base/common/path.js';
 import { isLinux, isWindows } from '../../../../base/common/platform.js';
 import { URI } from '../../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
@@ -74,6 +74,11 @@ suite('SessionPermissionManager', () => {
 
 	function powershellEvent(commandLine: string): IToolApprovalEvent {
 		return shellEvent(commandLine, 'powershell');
+	}
+
+	function absoluteRedirectEvent(destination: string): IToolApprovalEvent {
+		const path = destination.replaceAll('\\', '/');
+		return isWindows ? powershellEvent(`Write-Host hi > 'FileSystem::${path}'`) : shellEvent(`echo hi > '${path}'`, 'bash');
 	}
 
 	function reviewed<T extends IToolApprovalEvent>(event: T): T {
@@ -264,21 +269,23 @@ suite('SessionPermissionManager', () => {
 
 	test('saved shell, URL and tool rules approve reviewer-required requests without implicit defaults', async () => {
 		const url = (permissionUrl: string): IToolApprovalEvent => ({ toolCallId: 'url', session: URI.parse(sessionUri), permissionKind: AgentPermissionKind.Url, permissionUrl });
+		const destination = join(workDir, 'out.txt').replaceAll('\\', '/');
+		const redirect = isWindows ? powershellEvent(`my-command --flag > 'FileSystem::${destination}'`) : shellEvent(`my-command --flag > '${destination}'`, 'bash');
 		setPermissionRules(['Shell(my-command *)', 'Shell(commandLine:custom-command && rm file.txt)', 'WebFetch(example.com)', 'custom'], [], ['Shell(asked *)']);
 		const results = await Promise.all([
 			shellEvent('my-command --flag', 'bash'),
 			shellEvent('custom-command && rm file.txt', 'bash'),
 			shellEvent('my-command --flag && git status', 'bash'),
 			shellEvent('my-command --flag && asked now', 'bash'),
-			shellEvent('my-command --flag > out.txt', 'bash'),
+			redirect,
 			shellEvent('my-command --flag', undefined),
 			url('https://example.com/page'),
 			url('https://other.test/page'),
 			{ toolCallId: 'custom', toolName: 'custom', session: URI.parse(sessionUri) },
 			{ toolCallId: 'other', toolName: 'other', session: URI.parse(sessionUri) },
 		].map(event => permissions.getAutoApproval(reviewed(event), sessionUri)));
-		const withDefaults = await Promise.all(['my-command --flag && git status', 'my-command --flag > out.txt']
-			.map(command => permissions.getAutoApproval(shellEvent(command, 'bash'), sessionUri)));
+		const withDefaults = await Promise.all([shellEvent('my-command --flag && git status', 'bash'), redirect]
+			.map(event => permissions.getAutoApproval(event, sessionUri)));
 		configService.updateRootConfig({ [AgentHostTerminalAutoApproveEnabledConfigKey]: false });
 		const disabled = await permissions.getAutoApproval(reviewed(shellEvent('my-command --flag', 'bash')), sessionUri);
 
@@ -1853,8 +1860,8 @@ suite('SessionPermissionManager', () => {
 		symlinkSync(join(workDir, 'shell-real'), join(workDir, 'shell-link-in'), directoryLinkType);
 		symlinkSync(outsideDir, join(workDir, 'shell-link-out'), directoryLinkType);
 
-		const inside = await permissions.getAutoApproval(shellEvent('echo hi > shell-link-in/note.txt', 'bash'), sessionUri);
-		const outside = await permissions.getAutoApproval(shellEvent('echo hi > shell-link-out/note.txt', 'bash'), sessionUri);
+		const inside = await permissions.getAutoApproval(absoluteRedirectEvent(join(workDir, 'shell-link-in', 'note.txt')), sessionUri);
+		const outside = await permissions.getAutoApproval(absoluteRedirectEvent(join(workDir, 'shell-link-out', 'note.txt')), sessionUri);
 
 		assert.deepStrictEqual([inside, outside], [ToolCallConfirmationReason.NotNeeded, undefined]);
 	});
@@ -1977,8 +1984,8 @@ suite('SessionPermissionManager', () => {
 		});
 
 		const results = await Promise.all([
-			permissions.getAutoApproval(shellEvent('echo hook > custom-hooks/hooks.json', 'bash'), sessionUri),
-			permissions.getAutoApproval(shellEvent('echo code > src/app.ts', 'bash'), sessionUri),
+			permissions.getAutoApproval(absoluteRedirectEvent(join(workDir, 'custom-hooks', 'hooks.json')), sessionUri),
+			permissions.getAutoApproval(absoluteRedirectEvent(join(workDir, 'src', 'app.ts')), sessionUri),
 		]);
 
 		assert.deepStrictEqual(results, [undefined, ToolCallConfirmationReason.NotNeeded]);
@@ -2047,30 +2054,31 @@ suite('SessionPermissionManager', () => {
 		], [undefined, undefined, undefined, undefined]);
 	});
 
-	test('PowerShell redirects require a literal approved destination', async () => {
-		const dynamicResults = [];
-		for (const dest of ['$HOME/outside.txt', '$env:TEMP/x.txt', '$(Get-Location)/x.txt', '`pwd`/x.txt', '${HOME}/x.txt', '%APPDATA%/x.txt']) {
-			dynamicResults.push(await permissions.getAutoApproval(powershellEvent(`Write-Host hi >${dest}`), sessionUri));
-		}
+	test('PowerShell redirects require a literal absolute filesystem destination', async () => {
+		const directory = workDir.replaceAll('\\', '/');
+		const absolute = `${directory}/out.txt`;
 		assert.deepStrictEqual({
-			dynamicResults,
-			literalWorkspaceDestination: await permissions.getAutoApproval(powershellEvent('Write-Host hi >out.txt'), sessionUri),
+			relativeDestination: await permissions.getAutoApproval(powershellEvent('Write-Host hi >out.txt'), sessionUri),
+			filesystemRelativeDestination: await permissions.getAutoApproval(powershellEvent(`Write-Host hi > 'FileSystem::out.txt'`), sessionUri),
+			dynamicDestination: await permissions.getAutoApproval(powershellEvent(`Write-Host hi > "FileSystem::${directory}/$name.txt"`), sessionUri),
+			unqualifiedDestination: await permissions.getAutoApproval(powershellEvent(`Write-Host hi > '${absolute}'`), sessionUri),
+			filesystemDestination: await permissions.getAutoApproval(powershellEvent(`Write-Host hi > 'FileSystem::${absolute}'`), sessionUri),
 			nullSink: await permissions.getAutoApproval(powershellEvent('Write-Host hi >$null'), sessionUri),
 		}, {
-			dynamicResults: [undefined, undefined, undefined, undefined, undefined, undefined],
-			literalWorkspaceDestination: ToolCallConfirmationReason.NotNeeded,
+			relativeDestination: undefined,
+			filesystemRelativeDestination: undefined,
+			dynamicDestination: undefined,
+			unqualifiedDestination: undefined,
+			filesystemDestination: ToolCallConfirmationReason.NotNeeded,
 			nullSink: ToolCallConfirmationReason.NotNeeded,
 		});
 	});
 
 	test('redirect pathname globs require confirmation', async () => {
+		const directory = workDir.replaceAll('\\', '/');
 		const events = [
-			shellEvent('echo hi > .[g]it/config', 'bash'),
-			shellEvent('echo hi > .[e]nv', 'bash'),
-			shellEvent('echo hi > packag?.json', 'bash'),
-			shellEvent('echo hi > "packag"[e]".json"', 'bash'),
-			powershellEvent(`Write-Host hi >'.[m]cp.json'`),
-			powershellEvent(`Write-Host hi >".[c]odex/hooks.json"`),
+			powershellEvent(`Write-Host hi > 'FileSystem::${directory}/[r]eport.txt'`),
+			powershellEvent(`Write-Host hi > "FileSystem::${directory}/report?.txt"`),
 		];
 		assert.deepStrictEqual(
 			await Promise.all(events.map(event => permissions.getAutoApproval(event, sessionUri))),
@@ -2078,12 +2086,11 @@ suite('SessionPermissionManager', () => {
 		);
 	});
 
-	test('quoted non-glob redirects outside the working directory require confirmation', async () => {
+	test('ambiguous quoting in absolute redirect targets requires confirmation', async () => {
+		const directory = workDir.replaceAll('\\', '/');
 		const events = [
-			shellEvent(`echo hi > "${outsideDir}/"report".txt"`, 'bash'),
-			shellEvent(`echo hi >> '${outsideDir}/'report'.txt'`, 'bash'),
-			powershellEvent(`Write-Host hi > '${outsideDir}/report''s.txt'`),
-			powershellEvent(`Write-Host hi >>'${outsideDir}/report''s.txt'`),
+			...(!isWindows ? [shellEvent(`echo hi > "${directory}/"report".txt"`, 'bash')] : []),
+			powershellEvent(`Write-Host hi >> 'FileSystem::${directory}/report''s.txt'`),
 		];
 		assert.deepStrictEqual({
 			approvals: await Promise.all(events.map(event => permissions.getAutoApproval(event, sessionUri))),
@@ -2092,9 +2099,26 @@ suite('SessionPermissionManager', () => {
 		});
 	});
 
+	test('redirect paths that depend on platform-specific interpretation require confirmation', async () => {
+		const directory = workDir.replaceAll('\\', '/');
+		const events = [
+			absoluteRedirectEvent(`${directory}/../${basename(workDir)}/out.txt`),
+			...(isWindows ? [
+				shellEvent(`echo hi > '${directory}/out.txt'`, 'bash'),
+				powershellEvent(`Write-Host hi > 'FileSystem::${directory.slice(2)}/out.txt'`),
+				powershellEvent(`Write-Host hi > 'FileSystem::${directory.replace(/^(?<drive>[a-z]:)\//i, '$<drive>')}/out.txt'`),
+			] : [
+				shellEvent(`echo hi > '/${directory}/out.txt'`, 'bash'),
+				shellEvent(`echo hi > '${directory}/report\\draft.txt'`, 'bash'),
+				powershellEvent(`Write-Host hi > 'FileSystem::${directory}/report\\draft.txt'`),
+			]),
+		];
+		assert.deepStrictEqual(await Promise.all(events.map(event => permissions.getAutoApproval(event, sessionUri))), events.map(() => undefined));
+	});
+
 	test('CMD delayed-expansion redirect destinations require confirmation', async () => {
-		const delayedExpansion = shellEvent('echo hi >!APPDATA!\\outside.txt', 'bash');
-		const literalExclamation = shellEvent('echo hi >important!.txt', 'bash');
+		const delayedExpansion = absoluteRedirectEvent(join(workDir, 'log-!DATE!.txt'));
+		const literalExclamation = absoluteRedirectEvent(join(workDir, 'important!.txt'));
 		assert.deepStrictEqual({
 			delayedApproval: await permissions.getAutoApproval(delayedExpansion, sessionUri),
 			literalApproval: await permissions.getAutoApproval(literalExclamation, sessionUri),
@@ -2529,19 +2553,20 @@ suite('SessionPermissionManager', () => {
 			]);
 		});
 
-		test('a relative shell redirect resolves against the primary root (index 0)', async () => {
-			// `out.txt` resolves against the single process cwd = `workDir`, so it
-			// is contained by the primary root and auto-approves.
-			const result = await permissions.getAutoApproval(shellEvent('echo hi > out.txt', 'bash'), multiUri);
-			assert.strictEqual(result, ToolCallConfirmationReason.NotNeeded);
+		test('a workspace root does not establish the cwd for relative shell redirects', async () => {
+			const absolute = join(workDir, 'out.txt').replaceAll('\\', '/');
+			const readOnly = isWindows ? powershellEvent(`Print-Report > 'FileSystem::${absolute}'`) : shellEvent(`print-report > '${absolute}'`, 'bash');
+			const events: IToolApprovalEvent[] = [
+				shellEvent('echo hi > out.txt', 'bash'),
+				{ ...readOnly, shellReadOnly: true },
+				{ ...readOnly, toolInput: `${readOnly.toolInput} 2> err.txt`, shellReadOnly: true },
+			];
+			assert.deepStrictEqual(await Promise.all(events.map(event => permissions.getAutoApproval(event, multiUri))), [undefined, ToolCallConfirmationReason.NotNeeded, undefined]);
 		});
 
-		(isWindows ? test.skip : test)('an absolute shell redirect auto-approves under a non-primary root but confirms outside', async () => {
-			// POSIX-only: embedding absolute paths in the command string avoids
-			// Windows backslash/drive-colon parsing pitfalls. The containment rule
-			// itself is platform-agnostic and covered by the read/write test above.
-			const intoPeer = await permissions.getAutoApproval(shellEvent(`echo hi > ${join(workDir2, 'out.txt')}`, 'bash'), multiUri);
-			const outside = await permissions.getAutoApproval(shellEvent(`echo hi > ${join(outsideDir, 'out.txt')}`, 'bash'), multiUri);
+		test('an absolute shell redirect auto-approves under a non-primary root but confirms outside', async () => {
+			const intoPeer = await permissions.getAutoApproval(absoluteRedirectEvent(join(workDir2, 'out.txt')), multiUri);
+			const outside = await permissions.getAutoApproval(absoluteRedirectEvent(join(outsideDir, 'out.txt')), multiUri);
 			assert.deepStrictEqual([intoPeer, outside], [ToolCallConfirmationReason.NotNeeded, undefined]);
 		});
 
@@ -2553,7 +2578,7 @@ suite('SessionPermissionManager', () => {
 			symlinkSync(workDir2, join(workDir, 'cross-link'), directoryLinkType);
 			const read = await permissions.getAutoApproval(readEvent(join(workDir, 'cross-link', 'note.txt'), multiUri), multiUri);
 			const write = await permissions.getAutoApproval(writeEvent(join(workDir, 'cross-link', 'note.txt')), multiUri);
-			const shellWrite = await permissions.getAutoApproval(shellEvent('echo hi > cross-link/note.txt', 'bash'), multiUri);
+			const shellWrite = await permissions.getAutoApproval(absoluteRedirectEvent(join(workDir, 'cross-link', 'note.txt')), multiUri);
 			assert.deepStrictEqual([read, write, shellWrite], [undefined, undefined, undefined]);
 		});
 	});
