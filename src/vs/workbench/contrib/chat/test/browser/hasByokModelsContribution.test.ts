@@ -4,7 +4,8 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
-import { Emitter } from '../../../../../base/common/event.js';
+import { Emitter, Event } from '../../../../../base/common/event.js';
+import { upcastPartial } from '../../../../../base/test/common/mock.js';
 import { DisposableStore } from '../../../../../base/common/lifecycle.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
@@ -19,7 +20,8 @@ import { TestExtensionService } from '../../../../test/common/workbenchTestServi
 import { HasByokModelsContribution } from '../../browser/hasByokModelsContribution.js';
 import { ChatContextKeys } from '../../common/actions/chatContextKeys.js';
 import { ChatAIDisabledSettingId } from '../../common/constants.js';
-import { COPILOT_VENDOR_ID } from '../../common/languageModels.js';
+import { COPILOT_VENDOR_ID, ILanguageModelChatMetadata, ILanguageModelsService } from '../../common/languageModels.js';
+import { MODEL_GATEWAY_VENDOR } from '../../common/modelGateway.js';
 import { ILanguageModelsConfigurationService, ILanguageModelsProviderGroup } from '../../common/languageModelsConfiguration.js';
 
 suite('HasByokModelsContribution', () => {
@@ -83,6 +85,7 @@ suite('HasByokModelsContribution', () => {
 	}
 
 	interface IScenario {
+		setGatewayVisible(visible: boolean): void;
 		readonly storage: InMemoryStorageService;
 		readonly configService: FakeLanguageModelsConfigurationService;
 		readonly hasByokModels: IContextKey<boolean>;
@@ -117,12 +120,22 @@ suite('HasByokModelsContribution', () => {
 		instantiation.stub(IExtensionService, new TestExtensionService());
 		instantiation.stub(IContextKeyService, contextKeyService);
 		instantiation.stub(IConfigurationService, configurationService);
+		const visibility = store.add(new Emitter<void>());
+		let hidden = true;
+		instantiation.stub(ILanguageModelsService, upcastPartial<ILanguageModelsService>({
+			onDidChangeLanguageModels: Event.None,
+			onDidChangeModelVisibility: visibility.event,
+			getLanguageModelIds: () => ['gateway/chat'],
+			lookupLanguageModel: () => upcastPartial<ILanguageModelChatMetadata>({ isBYOK: true, modelGroup: { id: MODEL_GATEWAY_VENDOR } }),
+			hasResolvedVendor: () => true,
+			isModelHidden: () => hidden,
+		}));
 		instantiation.stub(ILanguageModelsConfigurationService, configService as unknown as ILanguageModelsConfigurationService);
 
 		const hasByokModels = ChatEntitlementContextKeys.hasByokModels.bindTo(contextKeyService);
 		store.add(instantiation.createInstance(HasByokModelsContribution));
 
-		return { storage, configService, hasByokModels, nonCopilotUserSelectable, clientByokEnabled };
+		return { storage, configService, hasByokModels, nonCopilotUserSelectable, clientByokEnabled, setGatewayVisible: visible => { hidden = !visible; visibility.fire(); } };
 	}
 
 	/** Allow the `whenInstalledExtensionsRegistered()` continuation to run. */
@@ -138,6 +151,15 @@ suite('HasByokModelsContribution', () => {
 			persistedLastKnown: scenario.storage.getBoolean('chat.hasByokModels.lastKnown', StorageScope.APPLICATION, persistedDefault),
 		};
 	}
+
+	test('gateway-only availability follows visibility without persisting a window approval', async () => {
+		const scenario = createScenario(disposables.add(new DisposableStore()));
+		await flush();
+		scenario.setGatewayVisible(true);
+		const visible = snapshot(scenario);
+		scenario.setGatewayVisible(false);
+		assert.deepStrictEqual([visible, scenario.hasByokModels.get()], [{ hasByokModels: true, persistedLastKnown: false }, false]);
+	});
 
 	test('feature disabled (clientByokEnabled=false) → result is false', async () => {
 		const store = disposables.add(new DisposableStore());

@@ -91,7 +91,7 @@ suite('ChatThinkingTitleService', () => {
 	});
 
 	test('loads once, debounces writes, and reuses titles when host part IDs change', async () => {
-		const clock = sinon.useFakeTimers();
+		const clock = sinon.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
 		store.add(toDisposable(() => clock.restore()));
 		const reads = sinon.spy(storage, 'getObject');
 		const writes = sinon.spy(storage, 'store');
@@ -128,7 +128,7 @@ suite('ChatThinkingTitleService', () => {
 
 	for (const lookupBeforeFlush of [false, true]) {
 		test(`merges two windows' pending titles and reuses external entries (lookupBeforeFlush=${lookupBeforeFlush})`, async () => {
-			const clock = sinon.useFakeTimers();
+			const clock = sinon.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
 			store.add(toDisposable(() => clock.restore()));
 			const peerStorage = createPeerStorage();
 			const first = createService();
@@ -153,7 +153,7 @@ suite('ChatThinkingTitleService', () => {
 	}
 
 	test('lazily reloads external changes without reviving removed entries or dropping pending titles', async () => {
-		const clock = sinon.useFakeTimers();
+		const clock = sinon.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
 		store.add(toDisposable(() => clock.restore()));
 		const legacyKey = `${chatSessionResourceToId(sessionResource)}:thinking`;
 		storage.store(cacheStorageKey, JSON.stringify({ [legacyKey]: { title: 'Old title', storedAt: Date.now() } }), StorageScope.PROFILE, StorageTarget.MACHINE);
@@ -181,7 +181,7 @@ suite('ChatThinkingTitleService', () => {
 	});
 
 	test('does not overwrite a newer external title with an older pending title', async () => {
-		const clock = sinon.useFakeTimers();
+		const clock = sinon.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
 		store.add(toDisposable(() => clock.restore()));
 		const peerStorage = createPeerStorage();
 		const first = createService();
@@ -199,7 +199,7 @@ suite('ChatThinkingTitleService', () => {
 	});
 
 	test('preserves the seven-day and thousand-entry bounds after merging external titles', async () => {
-		const clock = sinon.useFakeTimers();
+		const clock = sinon.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
 		store.add(toDisposable(() => clock.restore()));
 		const service = createService();
 		await service.generateTitle(request('Pending local'), () => true, CancellationToken.None);

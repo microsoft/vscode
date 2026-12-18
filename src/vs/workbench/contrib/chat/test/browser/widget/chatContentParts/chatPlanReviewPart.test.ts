@@ -137,8 +137,11 @@ suite('ChatPlanReviewPart', () => {
 				onSubmit?.();
 			}
 		};
-		widget = store.add(instantiationService.createInstance(ChatPlanReviewPart, review, createMockContext(), options));
-		mainWindow.document.body.appendChild(widget.domNode);
+		const created = store.add(instantiationService.createInstance(ChatPlanReviewPart, review, createMockContext(), options));
+		mainWindow.document.body.appendChild(created.domNode);
+		// A test can create several widgets, and teardown only removes the last one from the page.
+		store.add(toDisposable(() => created.domNode.remove()));
+		widget = created;
 		return widget;
 	}
 
@@ -1341,19 +1344,20 @@ suite('ChatPlanReviewPart', () => {
 	suite('Suggested decision (Next Action Prediction)', () => {
 		function suggesting(decision: 'approve' | 'reject' | undefined, freeform?: string) {
 			const interactions: string[] = [];
+			const focus: [number, boolean][] = [];
+			const submits: (readonly string[])[] = [];
 			const service = {
 				claimAnswerSurface: (_session, kind, requestId) => ({
 					answer: kind === 'planDecision' && requestId === 'r1' ? { reviewId: 'r1', decision, ...(decision === 'approve' ? { approveInstead: { exit_only: 'interactive' } } : {}), freeform } : undefined,
 					onDidChangeAnswer: VSCodeEvent.None,
 					dispose() { },
-					submit() { },
+					submit: selected => submits.push(selected),
 					reportInteraction: state => interactions.push(state),
 					bindAnswerBox: () => toDisposable(() => { }),
-					noteWords() { },
-					focusAnswer() { },
+					focusAnswer: (index, focused) => focus.push([index, focused !== false]),
 				}),
 			} satisfies Pick<IChatInputSuggestionService, 'claimAnswerSurface'>;
-			return { interactions, setup: (inst: TestInstantiationService) => inst.stub(IChatInputSuggestionService, service) };
+			return { interactions, focus, submits, setup: (inst: TestInstantiationService) => inst.stub(IChatInputSuggestionService, service) };
 		}
 		const starred = () => [...widget.domNode.querySelectorAll('.chat-plan-review-footer .chat-plan-review-suggested-action')].map(b => b.textContent?.trim());
 
@@ -1373,6 +1377,34 @@ suite('ChatPlanReviewPart', () => {
 			getFooterButtons(widget).find(b => b.textContent?.trim() === 'Implement Plan')!.click();
 			assert.deepStrictEqual(lastSubmitResult, { action: 'Implement Plan', actionId: 'interactive', rejected: false });
 			assert.strictEqual(s.interactions.at(-1), 'accepted');
+		});
+
+		test('another action than the one an approving suggestion stars takes nothing of it, also one that runs the plan', async () => {
+			const actions = [{ id: 'exit_only', label: 'Approve Plan Only', default: true }, { id: 'autopilot', label: 'Implement with Autopilot' }, { id: 'interactive', label: 'Implement Plan' }];
+			const chosen: { submits: unknown[]; accepted: boolean }[] = [];
+			for (const label of ['Implement with Autopilot', 'Approve Plan Only']) {
+				const s = suggesting('approve');
+				createWidget(createMockReview({ resolveId: 'r1', actions }), undefined, undefined, s.setup);
+				const showContextMenu = sinon.stub(lastContextMenuService!, 'showContextMenu');
+				(widget.domNode.querySelector('.chat-plan-review-footer .monaco-dropdown-button') as HTMLElement).click();
+				await showContextMenu.firstCall.args[0].getActions!().find(action => action.id === label)!.run();
+				await tick();
+				chosen.push({ submits: s.submits, accepted: s.interactions.includes('accepted') });
+			}
+			assert.deepStrictEqual(chosen, [
+				{ submits: [['Implement with Autopilot']], accepted: false },
+				{ submits: [['Approve Plan Only']], accepted: false },
+			]);
+		});
+
+		test('the starred action picked with feedback asks for changes, so it takes nothing of a suggested approval', () => {
+			const s = suggesting('approve');
+			createWidget(createMockReview({ resolveId: 'r1', canProvideFeedback: true, actions: [{ id: 'interactive', label: 'Implement Plan', default: true }, { id: 'autopilot', label: 'Implement with Autopilot' }] }), undefined, undefined, s.setup);
+			const textarea = widget.domNode.querySelector<HTMLTextAreaElement>('.chat-plan-review-feedback-textarea')!;
+			textarea.value = 'Split step two';
+			textarea.dispatchEvent(new Event('input'));
+			getFooterButtons(widget).find(b => b.textContent?.trim() === 'Implement Plan')!.click();
+			assert.deepStrictEqual({ accepted: s.interactions.includes('accepted'), submits: s.submits, feedback: lastSubmitResult?.feedback }, { accepted: false, submits: [['Implement Plan']], feedback: 'Split step two' });
 		});
 
 		test('without a suggestion to approve, the agent\'s recommendation stays the primary action', () => {
@@ -1419,6 +1451,20 @@ suite('ChatPlanReviewPart', () => {
 			widget.domNode.style.width = '240px';
 			await new Promise(resolve => mainWindow.requestAnimationFrame(() => setTimeout(resolve, 0)));
 			assert.ok(textarea.offsetHeight > wide && textarea.scrollHeight <= textarea.offsetHeight, `${textarea.scrollHeight}px of placeholder in a ${textarea.offsetHeight}px box, ${wide}px wide`);
+		});
+
+		test('the feedback box tells its review the words the user types, and its surface while it has focus', () => {
+			const s = suggesting(undefined);
+			const review = createReviewDataWithPlan();
+			const typed: string[] = [];
+			review.onDidChangeDraftFeedback = text => typed.push(text);
+			createWidget(review, undefined, undefined, s.setup);
+			const textarea = widget.domNode.querySelector<HTMLTextAreaElement>('.chat-plan-review-feedback-textarea')!;
+			textarea.dispatchEvent(new FocusEvent('focus'));
+			textarea.value = 'Split step two';
+			textarea.dispatchEvent(new Event('input'));
+			textarea.dispatchEvent(new FocusEvent('blur'));
+			assert.deepStrictEqual([typed, s.focus], [['Split step two'], [[0, true], [0, false]]]);
 		});
 
 		test('a different review cannot show or insert the suggested decision and feedback', () => {

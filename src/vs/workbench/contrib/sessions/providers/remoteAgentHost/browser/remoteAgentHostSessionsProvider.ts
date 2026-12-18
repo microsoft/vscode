@@ -462,6 +462,7 @@ export class RemoteAgentHostSessionsProvider extends DevContainerAgentHostSessio
 		this._register(this._onDidChangeResourceLabelHomes(() => this.updateResourceLabelHomes()));
 		if (this._devContainerLifecycle) {
 			this._register(Event.any(this._onDidChangeSessionsImmediately, this._onDidChangeDraftSessions.event)(() => this._scheduleDevContainerStopIfIdle()));
+			this._register(runOnChange(this._environmentIsConnected, () => this._scheduleDevContainerStopIfIdle()));
 		}
 		this.updateResourceLabelHomes();
 		this._defaultLabel = config.name || config.address;
@@ -841,7 +842,9 @@ export class RemoteAgentHostSessionsProvider extends DevContainerAgentHostSessio
 
 	private _isDevContainerIdle(): boolean {
 		const sessions = this.getKnownSessions();
-		return !!this.connection && this._devContainerArchiveOperations === 0 && !sessions.some(session => {
+		// Stopping needs the container's host, so idle time only counts while connected. Otherwise a lost
+		// connection to an unreachable host fails every idle stop and its reconnect, without end.
+		return !!this.connection && this._environmentIsConnected.get() && this._devContainerArchiveOperations === 0 && !sessions.some(session => {
 			const status = session.status.get();
 			return (status === SessionStatus.Untitled && !this._isEmptyDevContainerDraft(session)) || isActiveSessionStatus(status);
 		});

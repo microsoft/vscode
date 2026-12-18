@@ -5,6 +5,7 @@
 
 import { IDisposable } from '../../../../base/common/lifecycle.js';
 import { IContentClient } from '../content/content.js';
+import { IOrganizationsClient } from '../core/organizations.js';
 import { ISearchClient } from '../core/search.js';
 import { IGistsClient } from '../gists/gists.js';
 
@@ -16,4 +17,6 @@ export interface IGitHubAnonymousClient extends IDisposable {
 	readonly gist: Pick<IGistsClient, 'get'>;
 	/** Issue search, excluding pull requests. */
 	readonly search: Pick<ISearchClient, 'issues'>;
+	/** Public organization profiles. */
+	readonly organizations: Pick<IOrganizationsClient, 'get'>;
 }

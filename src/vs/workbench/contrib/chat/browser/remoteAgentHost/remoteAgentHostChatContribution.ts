@@ -411,15 +411,15 @@ export class RemoteAgentHostContribution extends Disposable implements IWorkbenc
 		// Register new agents, push model updates to existing ones
 		for (const agent of rootState.agents) {
 			if (!connState.agents.has(agent.provider)) {
-				this._registerAgent(address, connection, agent, connState.name);
+				this._registerAgent(address, connection, agent, connState.name, rootState.modelSources);
 			} else {
 				const modelProvider = connState.modelProviders.get(agent.provider);
-				modelProvider?.updateModels(agent.models);
+				modelProvider?.updateModels(agent.models, rootState.modelSources);
 			}
 		}
 	}
 
-	private _registerAgent(address: string, connection: IAgentConnection, agent: AgentInfo, configuredName: string | undefined): void {
+	private _registerAgent(address: string, connection: IAgentConnection, agent: AgentInfo, configuredName: string | undefined, sources: RootState['modelSources']): void {
 		const connState = this._connections.get(address);
 		if (!connState) {
 			return;
@@ -603,7 +603,7 @@ export class RemoteAgentHostContribution extends Disposable implements IWorkbenc
 		connState.modelProviders.set(agent.provider, modelProvider);
 		agentStore.add(toDisposable(() => connState.modelProviders.delete(agent.provider)));
 		agentStore.add(this._languageModelsService.registerLanguageModelProvider(vendor, modelProvider));
-		modelProvider.updateModels(agent.models);
+		modelProvider.updateModels(agent.models, sources);
 		if (isCloudSandboxConnectionAddress(address) && agent.provider === CLOUD_SANDBOX_AGENT_PROVIDER) {
 			// Sandbox runtimes can accept cloud-service models omitted from their AHP catalog.
 			const cloudModels = agentStore.add(this._instantiationService.createInstance(CloudSandboxModels, sessionType, vendor, modelProvider));

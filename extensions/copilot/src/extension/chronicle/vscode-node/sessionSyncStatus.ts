@@ -88,6 +88,12 @@ export class SessionSyncStatus extends Disposable {
 				this._statusItem.tooltip = l10n.t('Session sync is disabled by your organization\'s policy.');
 				break;
 
+			case 'disabled-by-telemetry':
+				this._statusItem.description = l10n.t('Usage telemetry is off');
+				this._statusItem.detail = l10n.t('Session sync requires usage telemetry.');
+				this._statusItem.tooltip = '';
+				break;
+
 			case 'on':
 				this._statusItem.description = `$(check) ${l10n.t('Enabled')}`;
 				this._statusItem.detail = `[${l10n.t('Show insights?')}](command:workbench.action.chat.open?%7B%22query%22%3A%22%2Fchronicle%20tips%22%7D)`;

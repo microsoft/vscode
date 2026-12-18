@@ -2634,9 +2634,11 @@ export class AgentHostChangesetService extends Disposable implements IAgentHostC
 				}
 			}
 
-			if (kind === ChangesetKind.Branch && !summaryInvalidated && summaryKind === ChangesetKind.Branch && summaryKind === getSummaryChangesetKind(this._stateManager.getSessionState(summarySession)?.config?.values)) {
+			// Isolation can resolve during the Git read, and a later refresh may reuse this diff without publishing again.
+			const currentSummaryKind = getSummaryChangesetKind(this._stateManager.getSessionState(summarySession)?.config?.values);
+			if (kind === ChangesetKind.Branch && currentSummaryKind === ChangesetKind.Branch) {
 				this._updateBranchSummary(summarySession);
-			} else if (!isAhpChatChannel(session) && !summaryInvalidated && kind === summaryKind && kind === getSummaryChangesetKind(this._stateManager.getSessionState(session)?.config?.values)) {
+			} else if (!isAhpChatChannel(session) && !summaryInvalidated && kind === summaryKind && kind === currentSummaryKind) {
 				const changesSummary = computeChangesSummaryFromLiveState(this._stateManager.getChangesetState(changesetUri));
 				if (changesSummary) {
 					this.persistChangesSummary(session, changesSummary);

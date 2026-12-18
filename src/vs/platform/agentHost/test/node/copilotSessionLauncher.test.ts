@@ -14,7 +14,7 @@ import { join } from '../../../../base/common/path.js';
 import { hasKey } from '../../../../base/common/types.js';
 import { isDeepStrictEqual } from 'util';
 import { useFakeTimers } from 'sinon';
-import { DeferredPromise } from '../../../../base/common/async.js';
+import { DeferredPromise, timeout } from '../../../../base/common/async.js';
 import { VSBuffer } from '../../../../base/common/buffer.js';
 import { isCancellationError } from '../../../../base/common/errors.js';
 import { Emitter, Event } from '../../../../base/common/event.js';
@@ -36,7 +36,7 @@ import { McpServerType } from '../../../mcp/common/mcpPlatformTypes.js';
 import type { TerminalSandboxEngine } from '../../../sandbox/common/terminalSandboxEngine.js';
 import { type ITelemetryService, TelemetryConfiguration, TelemetryLevel } from '../../../telemetry/common/telemetry.js';
 import type { IByokLmBridgeConnection, IByokLmChatRequest, IByokLmChatResult, IByokLmModelInfo } from '../../common/agentHostByokLm.js';
-import { AgentHostAutoApprovePolicyRestrictedConfigKey, AgentHostByokModelsEnabledConfigKey, AgentHostCanvasesEnabledConfigKey, AgentHostHandoffsEnabledConfigKey, AgentHostNextActionPredictionEnabledConfigKey, AgentHostNextActionPredictionHarnessApplySteersConfigKey, AgentHostNextActionPredictionWorkIqConfigKey, AgentHostHooksEnabledConfigKey, AgentHostMcpConnectorsEnabledConfigKey, AgentHostMcpSkillsEnabledConfigKey, AgentHostTelemetryLevelConfigKey, AgentHostWorkspaceTrustConfigKey, platformSessionSchema, type IAgentHostWorkspaceTrust, type SchemaValues } from '../../common/agentHostSchema.js';
+import { AgentHostAutoApprovePolicyRestrictedConfigKey, AgentHostByokModelsEnabledConfigKey, AgentHostCanvasesEnabledConfigKey, AgentHostHandoffsEnabledConfigKey, AgentHostNextActionPredictionEnabledConfigKey, AgentHostHooksEnabledConfigKey, AgentHostMcpConnectorsEnabledConfigKey, AgentHostMcpSkillsEnabledConfigKey, AgentHostTelemetryLevelConfigKey, AgentHostWorkspaceTrustConfigKey, platformSessionSchema, type IAgentHostWorkspaceTrust, type SchemaValues } from '../../common/agentHostSchema.js';
 import type { IAgentHostManagedSettingsPermissions } from '../../common/agentHostManagedSettings.js';
 import { toClientPluginMcpDefaultCwdsMeta } from '../../common/meta/clientPluginCustomizationMeta.js';
 import { withAgentToolFullReferenceName, withAgentToolOrigin } from '../../common/meta/agentToolDefinitionMeta.js';
@@ -506,8 +506,8 @@ suite('CopilotSessionLauncher agent catalog readiness', () => {
 						catalog.complete({ agents: [] });
 					}
 					await outcome;
-					// Then the sandbox, and Next Action Prediction's options.
-					assert.deepStrictEqual(calls, fail ? ['catalog', 'disconnect'] : ['catalog', 'options', 'options']);
+					// Then the sandbox.
+					assert.deepStrictEqual(calls, fail ? ['catalog', 'disconnect'] : ['catalog', 'options']);
 				} finally {
 					if (!catalog.isSettled) {
 						catalog.complete({ agents: [] });
@@ -1177,20 +1177,24 @@ suite('CopilotSessionLauncher sandbox policy', () => {
 			}
 		});
 
-		test(`${kind} sends default-off and explicitly configured Next Action Prediction options`, async () => {
-			const sent = [];
-			for (const configured of [{}, { [AgentHostNextActionPredictionEnabledConfigKey]: false }, { [AgentHostNextActionPredictionEnabledConfigKey]: true }, { [AgentHostNextActionPredictionWorkIqConfigKey]: true, [AgentHostNextActionPredictionHarnessApplySteersConfigKey]: true }]) {
+		test(`${kind} sends no Next Action Prediction options, and holds only an ordinary static GitHub token`, async () => {
+			const launched = [];
+			for (const githubCredentials of [
+				CopilotGitHubSessionCredentials.fromToken('static'),
+				CopilotGitHubSessionCredentials.fromToken(undefined),
+				CopilotGitHubSessionCredentials.fromClientAuthentication('enterprise', 'enterprise'),
+				CopilotGitHubSessionCredentials.fromCredential({ resource: 'https://api.github.com', token: 'scoped', expiresAt: undefined, revision: 1 }),
+			]) {
 				const fixture = setup(kind);
-				fixture.configuration.updateRootConfig(configured);
-				const wrapper = store.add(await fixture.launcher.launch(fixture.plan, fixture.runtime));
-				sent.push({ opened: fixture.captured?.execution, updated: fixture.nextActionPrediction, launched: wrapper.launchNextActionPrediction });
+				fixture.configuration.updateRootConfig({ [AgentHostNextActionPredictionEnabledConfigKey]: true });
+				const wrapper = store.add(await fixture.launcher.launch({ ...fixture.plan, githubCredentials }, fixture.runtime));
+				launched.push({ opened: fixture.captured?.execution, updated: fixture.nextActionPrediction, token: wrapper.githubToken });
 			}
-			const off = { enabled: false, workIq: false, answerQuestions: false, applySteers: false, suggestReplies: true, suggestSteers: true, suggestRedrafts: true, suggestAnswers: true, suggestPlanReviews: true };
-			assert.deepStrictEqual(sent, [
-				{ opened: undefined, updated: [off], launched: off },
-				{ opened: undefined, updated: [off], launched: off },
-				{ opened: undefined, updated: [{ ...off, enabled: true }], launched: { ...off, enabled: true } },
-				{ opened: undefined, updated: [{ ...off, workIq: true, applySteers: true }], launched: { ...off, workIq: true, applySteers: true } },
+			assert.deepStrictEqual(launched, [
+				{ opened: undefined, updated: [], token: 'static' },
+				{ opened: undefined, updated: [], token: undefined },
+				{ opened: undefined, updated: [], token: undefined },
+				{ opened: undefined, updated: [], token: undefined },
 			]);
 		});
 
@@ -3375,6 +3379,13 @@ suite('CopilotSessionLauncher ExP assignment context', () => {
 
 	/** Creates and then resumes a session, and returns the ExP assignment each launch supplied. */
 	async function launchAssignments(rootValues: Record<string, unknown>): Promise<unknown[]> {
+		return (await launchConfigs(rootValues)).map(config => {
+			const experiments: (NonNullable<typeof config.experiments> & { readonly assignments?: unknown }) | undefined = config.experiments;
+			return experiments?.assignments;
+		});
+	}
+
+	async function launchConfigs(rootValues: Record<string, unknown>, internalAccount?: () => Promise<boolean>): Promise<(CreateSessionOptions | ResumeSessionOptions)[]> {
 		const configs: (CreateSessionOptions | ResumeSessionOptions)[] = [];
 		const session = {
 			sessionId: 'session-1',
@@ -3406,16 +3417,41 @@ suite('CopilotSessionLauncher ExP assignment context', () => {
 			activeClientToolSet: new ActiveClientToolSet(),
 			shellManager: undefined,
 			githubCredentials: CopilotGitHubSessionCredentials.fromToken(undefined),
+			...(internalAccount !== undefined ? { internalAccount } : {}),
 		};
 
 		store.add(await launcher.launch({ ...basePlan, kind: 'create', model: undefined }, testRuntime));
 		store.add(await launcher.launch({ ...basePlan, kind: 'resume', fallback: { model: undefined } }, testRuntime));
-
-		return configs.map(config => {
-			const experiments: (NonNullable<typeof config.experiments> & { readonly assignments?: unknown }) | undefined = config.experiments;
-			return experiments?.assignments;
-		});
+		return configs;
 	}
+
+	test('turns on Next Action Prediction\'s staff-only runtime flag only for an internal account with the setting on, and otherwise leaves it out', async () => {
+		const flag = async (enabled: boolean, internal?: boolean) => (await launchConfigs({ [AgentHostNextActionPredictionEnabledConfigKey]: enabled }, internal === undefined ? undefined : async () => internal)).map(config => Object.hasOwn(config.experiments?.flags ?? {}, 'NEXT_ACTION_PREDICTION') ? config.experiments?.flags?.NEXT_ACTION_PREDICTION : 'absent');
+		assert.deepStrictEqual({
+			internal: await flag(true, true),
+			external: await flag(true, false),
+			unknown: await flag(true),
+			off: await flag(false, true),
+		}, {
+			internal: [true, true],
+			external: ['absent', 'absent'],
+			unknown: ['absent', 'absent'],
+			off: ['absent', 'absent'],
+		});
+	});
+
+	test('a session launched before the internal account lookup answers waits for it and gets the staff-only flag, and never waits with the setting off', async () => {
+		const lookup = new DeferredPromise<boolean>();
+		let asked = 0;
+		const launching = launchConfigs({ [AgentHostNextActionPredictionEnabledConfigKey]: true }, () => { asked++; return lookup.p; });
+		await timeout(0);
+		const askedBeforeAnswer = asked;
+		await lookup.complete(true);
+		const flags = (await launching).map(config => config.experiments?.flags?.NEXT_ACTION_PREDICTION);
+		let askedWhileOff = 0;
+		await launchConfigs({ [AgentHostNextActionPredictionEnabledConfigKey]: false }, () => { askedWhileOff++; return new Promise<boolean>(() => { }); });
+		assert.deepStrictEqual({ askedBeforeAnswer, flags, askedWhileOff }, { askedBeforeAnswer: 1, flags: [true, true], askedWhileOff: 0 });
+	});
 
 	for (const assignmentContext of [undefined, '', 'vscode-flight-a:1;vscode-flight-b:2;']) {
 		test(`forwards the VS Code assignment context on create and resume (${JSON.stringify(assignmentContext)})`, async () => {
@@ -3458,6 +3494,19 @@ suite('CopilotSessionLauncher ExP assignment context', () => {
 				{ Features: [], Flights: {}, Configs: [{ Id: 'default', Parameters: { copilot_cli_anthropic_adaptive_prompt_cache_ttl: 'ttl_select_refresh', copilot_cli_mai_code_2_rollover_threshold: 'control' } }], AssignmentContext: '' },
 			],
 			empty: [undefined, undefined],
+		});
+	});
+
+	test('assigns the Next Action Prediction rollout only when VS Code\'s experiment has a value, off as well as on', async () => {
+		const assigned = (value: boolean) => ({ Features: [], Flights: {}, Configs: [{ Id: 'default', Parameters: { copilot_cli_next_action_prediction: value } }], AssignmentContext: '' });
+		assert.deepStrictEqual({
+			off: await launchAssignments({ [CopilotCliConfigKey.NextActionPredictionRollout]: 'off' }),
+			on: await launchAssignments({ [CopilotCliConfigKey.NextActionPredictionRollout]: 'on' }),
+			unset: await launchAssignments({ [CopilotCliConfigKey.NextActionPredictionRollout]: '' }),
+		}, {
+			off: [assigned(false), assigned(false)],
+			on: [assigned(true), assigned(true)],
+			unset: [undefined, undefined],
 		});
 	});
 
@@ -4057,7 +4106,7 @@ suite('CopilotSessionLauncher GPT-5.6 customizations', () => {
 
 		const wrapper = await launcher.launch(plan, testRuntime);
 		try {
-			assert.deepStrictEqual(updates, [{ permissions: { sandbox: { enabled: false } } }, { execution: { nextActionPrediction: { enabled: false, workIq: false, answerQuestions: false, applySteers: false, suggestReplies: true, suggestSteers: true, suggestRedrafts: true, suggestAnswers: true, suggestPlanReviews: true } } }]);
+			assert.deepStrictEqual(updates, [{ permissions: { sandbox: { enabled: false } } }]);
 		} finally {
 			wrapper.dispose();
 			await launcher.disposeByokProxyHandle();
@@ -4124,7 +4173,6 @@ suite('CopilotSessionLauncher GPT-5.6 customizations', () => {
 				assert.deepStrictEqual(updates, [
 					{ permissions: { sandbox: { enabled: false } } },
 					{ inference: { verbosity: 'medium' } },
-					{ execution: { nextActionPrediction: { enabled: false, workIq: false, answerQuestions: false, applySteers: false, suggestReplies: true, suggestSteers: true, suggestRedrafts: true, suggestAnswers: true, suggestPlanReviews: true } } },
 				]);
 			} finally {
 				wrapper.dispose();

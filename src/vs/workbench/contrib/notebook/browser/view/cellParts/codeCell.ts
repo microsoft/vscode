@@ -17,6 +17,7 @@ import * as strings from '../../../../../../base/common/strings.js';
 import { ThemeIcon } from '../../../../../../base/common/themables.js';
 import { EditorOption } from '../../../../../../editor/common/config/editorOptions.js';
 import { IDimension } from '../../../../../../editor/common/core/2d/dimension.js';
+import { IScrollEvent } from '../../../../../../editor/common/editorCommon.js';
 import { ILanguageService } from '../../../../../../editor/common/languages/language.js';
 import { tokenizeToStringSync } from '../../../../../../editor/common/languages/textToHtmlTokenizer.js';
 import { IReadonlyTextBuffer, ITextModel } from '../../../../../../editor/common/model.js';
@@ -352,27 +353,7 @@ export class CodeCell extends Disposable {
 				if (this._cellLayout.editorVisibility === 'Invisible' || !this.templateData.editor.hasTextFocus()) {
 					return;
 				}
-				if (this._cellLayout._lastChangedEditorScrolltop === e.scrollTop || this._cellLayout.isUpdatingLayout) {
-					return;
-				}
-				const scrollTop = this.notebookEditor.scrollTop;
-				const diff = e.scrollTop - (this._cellLayout._lastChangedEditorScrolltop ?? 0);
-				if (this._cellLayout.editorVisibility === 'Full (Small Viewport)' && typeof this._cellLayout._lastChangedEditorScrolltop === 'number') {
-					this._debug(`Scroll Change (1) = ${e.scrollTop} changed by ${diff} (notebook scrollTop: ${scrollTop}, setEditorScrollTop: ${e.scrollTop})`);
-					// this.templateData.editor.setScrollTop(e.scrollTop);
-				} else if (this._cellLayout.editorVisibility === 'Bottom Clipped' && typeof this._cellLayout._lastChangedEditorScrolltop === 'number') {
-					this._debug(`Scroll Change (2) = ${e.scrollTop} changed by ${diff} (notebook scrollTop: ${scrollTop}, setNotebookScrollTop: ${scrollTop + e.scrollTop})`);
-					this.notebookEditor.setScrollTop(scrollTop + e.scrollTop);
-				} else if (this._cellLayout.editorVisibility === 'Top Clipped' && typeof this._cellLayout._lastChangedEditorScrolltop === 'number') {
-					const newScrollTop = scrollTop + diff - 1;
-					this._debug(`Scroll Change (3) = ${e.scrollTop} changed by ${diff} (notebook scrollTop: ${scrollTop}, setNotebookScrollTop?: ${newScrollTop})`);
-					if (scrollTop !== newScrollTop) {
-						this.notebookEditor.setScrollTop(newScrollTop);
-					}
-				} else {
-					this._debug(`Scroll Change (4) = ${e.scrollTop} changed by ${diff} (notebook scrollTop: ${scrollTop})`);
-					this._cellLayout._lastChangedEditorScrolltop = undefined;
-				}
+				this._cellLayout.onEditorScrollChanged(e);
 			}));
 		}
 
@@ -746,11 +727,8 @@ export class CodeCellLayout {
 		return this._editorVisibility;
 	}
 	private _isUpdatingLayout?: boolean;
-	public get isUpdatingLayout() {
-		return this._isUpdatingLayout;
-	}
 	public _previousScrollBottom?: number;
-	public _lastChangedEditorScrolltop?: number;
+	private _lastChangedEditorScrolltop?: number;
 	private _initialized: boolean = false;
 	private _pointerDown: boolean = false;
 	private _establishedContentHeight?: number;
@@ -767,6 +745,34 @@ export class CodeCellLayout {
 	public setPointerDown(isDown: boolean) {
 		this._pointerDown = isDown;
 	}
+
+	public onEditorScrollChanged(e: IScrollEvent): void {
+		if (!e.scrollTopChanged || this._lastChangedEditorScrolltop === e.scrollTop || this._isUpdatingLayout) {
+			return;
+		}
+		const scrollTop = this.notebookEditor.scrollTop;
+		const diff = e.scrollTop - (this._lastChangedEditorScrolltop ?? 0);
+		if (this._editorVisibility === 'Full (Small Viewport)' && typeof this._lastChangedEditorScrolltop === 'number') {
+			this._logService.debug(`Scroll Change (1) = ${e.scrollTop} changed by ${diff} (notebook scrollTop: ${scrollTop}, setEditorScrollTop: ${e.scrollTop})`);
+		} else if (this._editorVisibility === 'Bottom Clipped' && typeof this._lastChangedEditorScrolltop === 'number') {
+			this._logService.debug(`Scroll Change (2) = ${e.scrollTop} changed by ${diff} (notebook scrollTop: ${scrollTop}, setNotebookScrollTop: ${scrollTop + e.scrollTop})`);
+			this.notebookEditor.setScrollTop(scrollTop + e.scrollTop);
+		} else if (this._editorVisibility === 'Top Clipped' && typeof this._lastChangedEditorScrolltop === 'number') {
+			// Losing the horizontal scrollbar can clamp the editor's scrollTop without a request to scroll the notebook.
+			if (e.scrollHeightChanged && e.scrollTop + this.templateData.editor.getLayoutInfo().height === e.scrollHeight) {
+				return;
+			}
+			const newScrollTop = scrollTop + diff - 1;
+			this._logService.debug(`Scroll Change (3) = ${e.scrollTop} changed by ${diff} (notebook scrollTop: ${scrollTop}, setNotebookScrollTop?: ${newScrollTop})`);
+			if (scrollTop !== newScrollTop) {
+				this.notebookEditor.setScrollTop(newScrollTop);
+			}
+		} else {
+			this._logService.debug(`Scroll Change (4) = ${e.scrollTop} changed by ${diff} (notebook scrollTop: ${scrollTop})`);
+			this._lastChangedEditorScrolltop = undefined;
+		}
+	}
+
 	/**
 	 * Dynamically lays out the code cell's Monaco editor to simulate a "sticky" run/exec area while
 	 * constraining the visible editor height to the notebook viewport. It adjusts two things:
