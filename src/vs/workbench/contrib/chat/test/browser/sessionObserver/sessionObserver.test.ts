@@ -14,7 +14,10 @@ import { Schemas } from '../../../../../../base/common/network.js';
 import { CoreNavigationCommands } from '../../../../../../editor/browser/coreCommands.js';
 import { InlineCompletionEndOfLifeReasonKind, InlineCompletionTriggerKind } from '../../../../../../editor/common/languages.js';
 import { LanguageFeaturesService } from '../../../../../../editor/common/services/languageFeaturesService.js';
-import { withAsyncTestCodeEditorAndInlineCompletionsModel } from '../../../../../../editor/contrib/inlineCompletions/test/browser/utils.js';
+import { ILanguageFeaturesService } from '../../../../../../editor/common/services/languageFeatures.js';
+import { EditorOption, IEditorOptions } from '../../../../../../editor/common/config/editorOptions.js';
+import { Range } from '../../../../../../editor/common/core/range.js';
+import { MockInlineCompletionsProvider, withAsyncTestCodeEditorAndInlineCompletionsModel } from '../../../../../../editor/contrib/inlineCompletions/test/browser/utils.js';
 import { createTextModel } from '../../../../../../editor/test/common/testTextModel.js';
 import { TestConfigurationService } from '../../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { ConfigurationTarget } from '../../../../../../platform/configuration/common/configuration.js';
@@ -26,7 +29,7 @@ import { CHAT_QUESTION_ANSWER_SCHEME } from '../../../browser/widget/chatContent
 import { ChatSessionAttentionService } from '../../../browser/sessionObserver/chatSessionAttentionService.js';
 import { ChatNotificationKind, getChatNotificationDedupeKey } from '../../../common/chatNotification.js';
 import { IHostService } from '../../../../../services/host/browser/host.js';
-import { observableValue } from '../../../../../../base/common/observable.js';
+import { constObservable, observableValue } from '../../../../../../base/common/observable.js';
 import { ChatAgentLocation, ChatConfiguration } from '../../../common/constants.js';
 import { ChatSessionObserver } from '../../../browser/sessionObserver/chatSessionObserver.js';
 import { upcastPartial } from '../../../../../../base/test/common/mock.js';
@@ -194,6 +197,48 @@ suite('chatSessionObserver', () => {
 		accepted.fire({ chatSessionResource: session, isNewSession: false, text: 'Follow the release prompt: Run the full suite, then commit.', queue: ChatRequestQueueKind.Steering, fromInput: true });
 		assert.deepStrictEqual(submissions.map(s => [s.kind, s.fromSuggestion?.id]), [['steer', 'r1']]);
 		assert.strictEqual(service.getSuggestion(session), undefined);
+	});
+
+	test('input suggestions: Next Action Prediction\'s draft shows no toolbar on hover, while word accept and Tab still take it; another provider\'s ghost text keeps its toolbar', async () => {
+		const session = URI.parse('copilotcli:/toolbar');
+		const input = store.add(createTextModel('', null, undefined, URI.from({ scheme: Schemas.vscodeChatInput, path: '/input-toolbar' })));
+		const other = new MockInlineCompletionsProvider();
+		await withAsyncTestCodeEditorAndInlineCompletionsModel(input, { fakeClock: true, provider: other }, async ({ editor, model, instantiationService }) => {
+			const widget = {
+				viewModel: { sessionResource: session, model: { hasRequests: true } }, visible: true, onDidShow: Event.None, onDidChangeViewModel: Event.None,
+				inputEditor: { getModel: () => input, onDidFocusEditorText: Event.None, updateOptions: (o: IEditorOptions) => editor.updateOptions(o), getContribution: () => ({ model: constObservable(model) }) },
+			} as unknown as IChatWidget;
+			const widgets = { getAllWidgets: () => [widget], onDidAddWidget: Event.None, onDidRemoveWidget: Event.None } as unknown as IChatWidgetService;
+			const service = new ChatInputSuggestionService(instantiationService.get(ILanguageFeaturesService), widgets, { onDidAcceptRequest: Event.None } as unknown as IChatService, new TestConfigurationService(), store.add(new ChatSuggestedRequestService()));
+			try {
+				const states: string[] = [];
+				store.add(service.onDidChangeSuggestionState(e => states.push(e.state)));
+				const shown = () => [editor.getValue(), model.primaryGhostText.get()?.renderForScreenReader(editor.getValue()) ?? '', editor.getOption(EditorOption.inlineSuggest).showToolbar];
+
+				other.setReturnValue({ insertText: 'fix the bug', range: new Range(1, 1, 1, 1) });
+				model.triggerExplicitly();
+				await timeout(1000);
+				const ofOther = shown();
+				model.stop();
+				other.setReturnValue(undefined);
+
+				service.setSuggestion(session, { id: 'r1', text: 'Run the full suite' });
+				await timeout(1000);
+				const ofDraft = shown();
+				await model.acceptNextWord();
+				const afterWord = shown();
+				await model.accept(editor);
+				assert.deepStrictEqual({ ofOther, ofDraft, afterWord, afterTab: editor.getValue(), states }, {
+					ofOther: ['', 'fix the bug', 'onHover'],
+					ofDraft: ['', 'Run the full suite', 'never'],
+					afterWord: ['Run', ' the full suite', 'never'],
+					afterTab: 'Run the full suite',
+					states: ['accepted', 'accepted'],
+				});
+			} finally {
+				service.dispose();
+			}
+		});
 	});
 
 	function suggestionHarness(session: URI, model?: Pick<IChatModel, 'onDidChange' | 'lastRequest'>) {

@@ -181,6 +181,8 @@ export class ChatInputSuggestionService extends Disposable implements IChatInput
 					if (!state && this.fits(w)) {
 						reshow.value = disposableTimeout(() => this.showIn(w), 0);
 					}
+					// No toolbar on hover over Next Action Prediction's draft; the option touches no key or command.
+					w.inputEditor.updateOptions({ inlineSuggest: { showToolbar: state?.inlineSuggestion?.source.provider === provider ? 'never' : 'onHover' } });
 				}));
 			}
 			this.widgetListeners.set(w, store);
