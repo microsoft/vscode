@@ -252,14 +252,14 @@ suite('debugConfigurationManager', () => {
 			});
 		}
 
-		test('openConfigFile selects the named configuration, not a matching string value', async () => {
+		test('openConfigFile selects the whole named configuration, not a matching string value', async () => {
 			const content = JSON.stringify({ configurations: [{ name: 'CPU', args: ['GPU'] }, { name: 'GPU' }] }, null, '\t');
 			sinon.stub(instantiationService.invokeFunction(accessor => accessor.get(IFileService)), 'readFile').resolves({ value: VSBuffer.fromString(content) } as IFileContent);
 			const openEditor = sinon.stub(instantiationService.invokeFunction(accessor => accessor.get(IEditorService)), 'openEditor').resolves(undefined);
 
 			await _debugConfigurationManager.getLaunch(folderUri)!.openConfigFile({ preserveFocus: true, name: 'GPU' });
 
-			assert.deepStrictEqual((openEditor.firstCall.args[0] as ITextResourceEditorInput).options?.selection, { startLineNumber: 10, startColumn: 13, endLineNumber: 10, endColumn: 16 });
+			assert.deepStrictEqual((openEditor.firstCall.args[0] as ITextResourceEditorInput).options?.selection, { startLineNumber: 9, startColumn: 3, endLineNumber: 11, endColumn: 4 });
 		});
 
 		for (const { scope, name, key, target } of [

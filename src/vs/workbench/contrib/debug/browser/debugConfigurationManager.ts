@@ -652,21 +652,29 @@ function distinguishConfigsByName<T extends { name: string }>(things: readonly T
 }
 
 /**
- * Selects the `name` value of the configuration or compound called `name` in the launch
- * object at `path`. Uses the JSON tree so that other string values cannot match.
+ * Selects the configuration or compound called `name` in the launch object at `path`.
  */
-function findConfigurationNameSelection(content: string, name: string | undefined, path: json.JSONPath): ITextEditorSelection | undefined {
-	const tree = json.parseTree(content);
-	const node = tree && ['configurations', 'compounds']
-		.flatMap(key => json.findNodeAtLocation(tree, [...path, key])?.children ?? [])
-		.map(item => json.findNodeAtLocation(item, ['name']))
-		.find(nameNode => nameNode?.value === name);
-	if (!node) {
+function findConfigurationSelection(content: string, name: string | undefined, path: json.JSONPath): ITextEditorSelection | undefined {
+	if (typeof name !== 'string') {
 		return undefined;
 	}
-	const lines = content.substring(0, node.offset + 1).split('\n');
-	const startColumn = lines[lines.length - 1].length + 1;
-	return { startLineNumber: lines.length, startColumn, endLineNumber: lines.length, endColumn: startColumn + node.length - 2 };
+
+	const tree = json.parseTree(content);
+	const configuration = tree && ['configurations', 'compounds']
+		.flatMap(key => json.findNodeAtLocation(tree, [...path, key])?.children ?? [])
+		.find(item => json.findNodeAtLocation(item, ['name'])?.value === name);
+	if (!configuration) {
+		return undefined;
+	}
+
+	const startLines = content.substring(0, configuration.offset).split('\n');
+	const endLines = content.substring(0, configuration.offset + configuration.length).split('\n');
+	return {
+		startLineNumber: startLines.length,
+		startColumn: startLines[startLines.length - 1].length + 1,
+		endLineNumber: endLines.length,
+		endColumn: endLines[endLines.length - 1].length + 1
+	};
 }
 
 class Launch extends AbstractLaunch implements ILaunch {
@@ -718,7 +726,7 @@ class Launch extends AbstractLaunch implements ILaunch {
 			}
 		}
 
-		const selection = findConfigurationNameSelection(content, name ?? this.configurationManager.selectedConfiguration.name, []);
+		const selection = findConfigurationSelection(content, name ?? this.configurationManager.selectedConfiguration.name, []);
 
 		const editor = await this.editorService.openEditor({
 			resource,
@@ -788,7 +796,7 @@ class WorkspaceLaunch extends AbstractLaunch implements ILaunch {
 		const content = await this.fileService.readFile(resource).then(file => file.value.toString(), () => '');
 		const editor = await this.editorService.openEditor({
 			resource,
-			options: { preserveFocus, selection: findConfigurationNameSelection(content, name ?? this.configurationManager.selectedConfiguration.name, ['launch']) }
+			options: { preserveFocus, selection: findConfigurationSelection(content, name ?? this.configurationManager.selectedConfiguration.name, ['launch']) }
 		}, ACTIVE_GROUP);
 
 		return ({
