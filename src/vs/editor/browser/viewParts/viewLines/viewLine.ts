@@ -389,8 +389,14 @@ class FastRenderedViewLine implements IRenderedViewLine {
 			return Math.round(this._charWidth * horizontalOffset);
 		}
 		if (this._cachedWidth === -1) {
-			this._cachedWidth = this._getReadingTarget(this.domNode).offsetWidth;
+			const target = this._getReadingTarget(this.domNode);
+			const width = target.offsetWidth;
 			context?.markDidDomLayout();
+			// An element without a layout box must be remeasured when it becomes visible.
+			if (width === 0 && target.getClientRects().length === 0) {
+				return 0;
+			}
+			this._cachedWidth = width;
 		}
 		return this._cachedWidth;
 	}
@@ -527,8 +533,14 @@ class RenderedViewLine implements IRenderedViewLine {
 			return 0;
 		}
 		if (this._cachedWidth === -1) {
-			this._cachedWidth = this._getReadingTarget(this.domNode).offsetWidth;
+			const target = this._getReadingTarget(this.domNode);
+			const width = target.offsetWidth;
 			context?.markDidDomLayout();
+			// An element without a layout box must be remeasured when it becomes visible.
+			if (width === 0 && target.getClientRects().length === 0) {
+				return 0;
+			}
+			this._cachedWidth = width;
 		}
 		return this._cachedWidth;
 	}
