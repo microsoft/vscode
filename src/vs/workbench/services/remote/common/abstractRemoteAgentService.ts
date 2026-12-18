@@ -59,7 +59,7 @@ export abstract class AbstractRemoteAgentService extends Disposable implements I
 			this._environment = this._withChannel(
 				async (channel, connection) => {
 					const env = await RemoteExtensionEnvironmentChannelClient.getEnvironmentData(channel, connection.remoteAuthority, this.userDataProfileService.currentProfile.isDefault ? undefined : this.userDataProfileService.currentProfile.id);
-					this._remoteAuthorityResolverService._setAuthorityConnectionToken(connection.remoteAuthority, env.connectionToken);
+					await this._remoteAuthorityResolverService._setAuthorityConnectionToken(connection.remoteAuthority, env.connectionToken);
 					if (typeof env.reconnectionGraceTime === 'number') {
 						this._logService.info(`[reconnection-grace-time] Client received grace time from server: ${env.reconnectionGraceTime}ms (${Math.floor(env.reconnectionGraceTime / 1000)}s)`);
 						connection.updateGraceTime(env.reconnectionGraceTime);
