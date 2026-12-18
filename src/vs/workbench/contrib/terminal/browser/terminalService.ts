@@ -32,7 +32,7 @@ import { VirtualWorkspaceContext } from '../../../common/contextkeys.js';
 import { ICreateTerminalOptions, IDetachedTerminalInstance, IDetachedXTermOptions, IRequestAddInstanceToGroupEvent, ITerminalConfigurationService, ITerminalEditorService, ITerminalGroup, ITerminalGroupService, ITerminalInstance, ITerminalInstanceHost, ITerminalInstanceService, ITerminalLocationOptions, ITerminalService, ITerminalServiceNativeDelegate, TerminalConnectionState, TerminalEditorLocation } from './terminal.js';
 import { getCwdForSplit } from './terminalActions.js';
 import { TerminalEditorInput } from './terminalEditorInput.js';
-import { getColorStyleContent, getUriClasses } from './terminalIcon.js';
+import { getColorStyleContent, getCustomColorStyleContent, getUriClasses } from './terminalIcon.js';
 import { TerminalProfileQuickpick } from './terminalProfileQuickpick.js';
 import { getInstanceFromResource, getTerminalUri, parseTerminalUri } from './terminalUri.js';
 import { IRemoteTerminalAttachTarget, IStartExtensionTerminalRequest, ITerminalProcessExtHostProxy, ITerminalProfileService } from '../common/terminal.js';
@@ -1481,6 +1481,7 @@ class TerminalEditorStyle extends Themable {
 		}
 
 		css += getColorStyleContent(colorTheme, true);
+		css += getCustomColorStyleContent(this._terminalService.instances.map(instance => instance.color), colorTheme);
 		this._styleElement.textContent = css;
 	}
 }

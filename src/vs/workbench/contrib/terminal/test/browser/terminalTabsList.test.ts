@@ -6,12 +6,13 @@
 import assert from 'assert';
 import { spy } from 'sinon';
 import { IContextMenuDelegate } from '../../../../../base/browser/contextmenu.js';
-import { $, append, isHTMLElement } from '../../../../../base/browser/dom.js';
+import { $, append, getWindow, isHTMLElement } from '../../../../../base/browser/dom.js';
 import { StandardMouseEvent } from '../../../../../base/browser/mouseEvent.js';
 import { IAnchor } from '../../../../../base/browser/ui/contextview/contextview.js';
 import { MenuContentAction } from '../../../../../base/browser/ui/menu/menu.js';
 import { SplitView } from '../../../../../base/browser/ui/splitview/splitview.js';
 import { Codicon } from '../../../../../base/common/codicons.js';
+import { Color } from '../../../../../base/common/color.js';
 import { Emitter, Event } from '../../../../../base/common/event.js';
 import { DisposableStore, isDisposable, toDisposable } from '../../../../../base/common/lifecycle.js';
 import { Schemas } from '../../../../../base/common/network.js';
@@ -22,13 +23,14 @@ import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/tes
 import { IContextMenuMenuDelegate, IContextMenuService } from '../../../../../platform/contextview/browser/contextView.js';
 import { TestInstantiationService } from '../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { IShellLaunchConfig } from '../../../../../platform/terminal/common/terminal.js';
+import { ColorScheme } from '../../../../../platform/theme/common/theme.js';
 import { TestColorTheme } from '../../../../../platform/theme/test/common/testThemeService.js';
 import { ResourceLabels } from '../../../../browser/labels.js';
 import { TestTerminalGroupService, workbenchInstantiationService } from '../../../../test/browser/workbenchTestServices.js';
 import { ITerminalChatService, ITerminalConfigurationService, ITerminalEditingService, ITerminalGroup, ITerminalGroupService, ITerminalInstance, ITerminalService } from '../../browser/terminal.js';
 import { ITerminalAppearanceCustomization } from '../../browser/terminalActions.js';
 import { TerminalTabbedView } from '../../browser/terminalTabbedView.js';
-import { getColorClass, getColorStyleContent, getStandardColors } from '../../browser/terminalIcon.js';
+import { getColorClass, getColorStyleContent, getCustomColorStyleContent, getStandardColors } from '../../browser/terminalIcon.js';
 import { TerminalTabList, TerminalTabsAccessibilityProvider } from '../../browser/terminalTabsList.js';
 import { ITerminalConfiguration } from '../../common/terminal.js';
 import '../../browser/media/terminal.css';
@@ -82,10 +84,24 @@ suite('TerminalTabbedView', () => {
 		}, { palette: expected, quickPickPalette: expected.filter(id => !id.includes('Bright')), tabStyles: expected, editorStyles: expected });
 	});
 
-	function createTab(instanceId: number): ITerminalInstance {
+	test('generates tab icon styles for the custom hex colors terminals use, once each, and for no other value', () => {
+		const css = getCustomColorStyleContent(['#12AB34', '#12AB34', 'terminal.ansiRed', '#12345g', 'red;}body{color:red', undefined], new TestColorTheme({}, ColorScheme.HIGH_CONTRAST_DARK));
+		assert.deepStrictEqual({
+			classes: ['#12AB34', 'terminal.ansiRed'].map(color => getColorClass(color)),
+			rules: css.match(/\{ color: [^}]+\}/g),
+			tab: css.includes('.file-icon.terminal-tab.terminal-icon-hex-12ab34::before'),
+		}, {
+			classes: ['terminal-icon-hex-12ab34', 'terminal-icon-terminal_ansiRed'],
+			rules: ['{ color: #12AB34 !important; }', '{ color: #12AB34 !important; }'],
+			tab: true,
+		});
+	});
+
+	function createTab(instanceId: number, color?: string): ITerminalInstance {
 		return new class extends mock<ITerminalInstance>() {
 			override readonly instanceId = instanceId;
 			override readonly title = `Terminal ${instanceId}`;
+			override readonly color = color;
 			override readonly resource = URI.from({ scheme: Schemas.vscodeTerminal, path: `/${instanceId}` });
 			override readonly icon = Codicon.terminal;
 			override readonly shellLaunchConfig: IShellLaunchConfig = {};
@@ -161,6 +177,45 @@ suite('TerminalTabbedView', () => {
 		view.layout(500, 200);
 		return { view, container, groupService, list, hiddenTerminals, registeredTerminal };
 	}
+
+	test('colors terminal tab names with readable ANSI and custom colors, leaving high contrast to the list', () => {
+		const { container, groupService, list } = createTabbedView();
+		const instances = [createTab(1, 'terminal.ansiMagenta'), createTab(2, '#fff0f0'), createTab(3)];
+		groupService.instances = instances;
+		list.refresh();
+		const style = append(container, $('style'));
+		container.style.color = 'rgb(12, 34, 56)';
+		const names = [...container.querySelectorAll<HTMLElement>('.terminal-tabs-entry .label-name')];
+		const measure = (type: ColorScheme, background: string, selectedBackground: string) => {
+			const theme = new TestColorTheme({
+				'panel.background': background,
+				'terminal.ansiMagenta': '#a020a0',
+				'list.inactiveSelectionBackground': selectedBackground,
+			}, type);
+			style.textContent = getColorStyleContent(theme, true) + getCustomColorStyleContent(instances.map(instance => instance.color), theme);
+			names[1].closest('.monaco-list-row')!.classList.add('selected');
+			const [ansi, custom, uncolored] = names.map(name => getWindow(name).getComputedStyle(name).color);
+			const customColor = Color.Format.CSS.parse(custom)!;
+			return {
+				tintedAnsi: ansi !== uncolored,
+				readableAnsi: Color.Format.CSS.parse(ansi)!.getContrastRatio(Color.fromHex(background)) >= 4.5,
+				tintedCustom: custom !== uncolored,
+				readableCustom: customColor.getContrastRatio(Color.fromHex(selectedBackground)) >= 4.5,
+			};
+		};
+		const light = measure(ColorScheme.LIGHT, '#ffffff', '#e4e6f1');
+		const dark = measure(ColorScheme.DARK, '#181818', '#37373d');
+		const highContrast = [ColorScheme.HIGH_CONTRAST_DARK, ColorScheme.HIGH_CONTRAST_LIGHT].map(type => {
+			const { tintedAnsi, tintedCustom } = measure(type, '#ffffff', '#ffffff');
+			return { tintedAnsi, tintedCustom };
+		});
+		const colored = { tintedAnsi: true, readableAnsi: true, tintedCustom: true, readableCustom: true };
+		assert.deepStrictEqual({ light, dark, highContrast }, {
+			light: colored,
+			dark: colored,
+			highContrast: [{ tintedAnsi: false, tintedCustom: false }, { tintedAnsi: false, tintedCustom: false }],
+		});
+	});
 
 	(isLinux ? test : test.skip)('routes a middle press on an inactive split background to the clicked terminal', () => {
 		const { container, groupService } = createTabbedView();
@@ -245,7 +300,7 @@ suite('TerminalTabbedView', () => {
 			});
 			instantiationService.stub(ITerminalAppearanceCustomization, customization);
 		});
-		groupService.instances = [1, 2, 3].map(createTab);
+		groupService.instances = [1, 2, 3].map(id => createTab(id));
 		list.refresh();
 		list.setSelection([0, 1]);
 		list.setFocus([1]);

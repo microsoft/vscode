@@ -265,7 +265,7 @@ suite('terminalActions', () => {
 				name: undefined,
 				appearance: { icon: mixedAppearanceValue, color: mixedAppearanceValue },
 				count: 2,
-				capabilities: { name: false, customColor: false, emoji: false },
+				capabilities: { name: false, customColor: true, emoji: false },
 			});
 		});
 
@@ -435,7 +435,7 @@ suite('terminalActions', () => {
 			const beforeRun = [...opened];
 			await keyboard.run();
 			deepStrictEqual({ beforeRun, opened, labels: [pointer.label, keyboard.label], flyout: keyboard instanceof MenuContentAction, events }, {
-				beforeRun: [], opened: ['keyboard-tab'], labels: ['Edit Tab...', 'Edit Tab...'], flyout: false,
+				beforeRun: [], opened: ['keyboard-tab'], labels: ['Edit Appearance...', 'Edit Appearance...'], flyout: false,
 				events: [{
 					name: 'appearanceCustomizationDismissed',
 					data: { surface: 'terminalPanel', entryPoint: 'keyboardContext', durationMs: 100, hadChanges: false },
