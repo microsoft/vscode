@@ -224,6 +224,12 @@ export async function grep(filename: string, pattern: RegExp): Promise<boolean> 
 			}
 		});
 
+		// Piping does not forward errors, so listen on the source stream as well
+		// (e.g. the file was deleted or can't be read).
+		fileStream.on('error', err => {
+			stream.destroy();
+			e(err);
+		});
 		stream.on('error', e);
 		stream.on('end', () => c(false));
 	});

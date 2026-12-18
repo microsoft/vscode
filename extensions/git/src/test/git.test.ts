@@ -10,7 +10,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { LogOutputChannel, window } from 'vscode';
-import { fromNow, isDescendant, pathEquals, relativePathWithNoFallback, splitInChunks } from '../util';
+import { fromNow, grep, isDescendant, pathEquals, relativePathWithNoFallback, splitInChunks } from '../util';
 
 suite('git', () => {
 	suite('Git process input', () => {
@@ -1029,6 +1029,35 @@ suite('git', () => {
 			const ages = [hour + 15 * minute, hour + 55 * minute, 20 * day + 21 * hour];
 
 			assert.deepStrictEqual(ages.map(age => fromNow(now - age, true, true)), ['1 hour ago', '2 hours ago', '3 weeks ago']);
+		});
+	});
+
+	suite('grep', () => {
+		const conflictMarkers = /^<{7}\s|^={7}$|^>{7}\s/;
+		let directory: string;
+
+		suiteSetup(async () => {
+			directory = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'vscode-git-grep-'));
+		});
+
+		suiteTeardown(async () => {
+			await fs.promises.rm(directory, { recursive: true, force: true });
+		});
+
+		test('finds a matching line', async () => {
+			const file = path.join(directory, 'conflicted.txt');
+			await fs.promises.writeFile(file, 'a\n<<<<<<< HEAD\nb\n=======\nc\n>>>>>>> main\n');
+			assert.strictEqual(await grep(file, conflictMarkers), true);
+		});
+
+		test('returns false when no line matches', async () => {
+			const file = path.join(directory, 'clean.txt');
+			await fs.promises.writeFile(file, 'a\nb\n');
+			assert.strictEqual(await grep(file, conflictMarkers), false);
+		});
+
+		test('rejects when the file cannot be read', async () => {
+			await assert.rejects(grep(path.join(directory, 'missing.txt'), conflictMarkers));
 		});
 	});
 
