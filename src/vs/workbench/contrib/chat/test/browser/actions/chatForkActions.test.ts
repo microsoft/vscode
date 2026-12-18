@@ -631,6 +631,7 @@ suite('ForkConversationAction', () => {
 		};
 		let forkCall: { source: URI; request: IChatSessionRequestHistoryItem | undefined } | undefined;
 		const forkedAt: (string | undefined)[] = [];
+		let sentMeanwhile: string | undefined;
 		let opened: URI | undefined;
 		instantiationService.stub(IChatService, upcastPartial<IChatService>({
 			getSession: resource => resource.toString() === source.toString()
@@ -646,20 +647,27 @@ suite('ForkConversationAction', () => {
 		}));
 		instantiationService.stub(IChatSessionsService, upcastPartial<IChatSessionsService>({
 			getContentProviderSchemes: () => [source.scheme],
-			getOrCreateChatSession: async () => upcastPartial<IChatSession>({
-				history: [{ type: 'request', id: 'completed-request', prompt: 'first', participant: '' }],
-			}),
+			getOrCreateChatSession: async () => {
+				if (sentMeanwhile) {
+					serializedData.requests.push({ requestId: sentMeanwhile, message: 'sent meanwhile', variableData: { variables: [] }, response: [] });
+					sentMeanwhile = undefined;
+				}
+				return upcastPartial<IChatSession>({ history: [{ type: 'request', id: 'completed-request', prompt: 'first', participant: '' }] });
+			},
 			forkChatSession: async (resource, request) => {
 				forkCall = { source: resource, request };
 				forkedAt.push(request?.id);
 				return { resource: fork, label: 'Fork', timing: { created: 0, lastRequestStarted: undefined, lastRequestEnded: undefined } };
 			},
 		}));
+		const forkResponse = (requestId: string) => instantiationService.invokeFunction(accessor => new ForkConversationAction().run(accessor, upcastPartial<IChatResponseViewModel>({ requestId, sessionResource: source, setVote: () => { } })));
 
 		// A response forks at the request after it, or the whole conversation when none follows.
-		for (const requestId of ['completed-request', checkpoint.id]) {
-			await instantiationService.invokeFunction(accessor => new ForkConversationAction().run(accessor, upcastPartial<IChatResponseViewModel>({ requestId, sessionResource: source, setVote: () => { } })));
-		}
+		await forkResponse('completed-request');
+		await forkResponse(checkpoint.id);
+		// A request sent while the history loads still follows the response, so the fork stops before it.
+		sentMeanwhile = 'sent-meanwhile';
+		await forkResponse(checkpoint.id);
 		await instantiationService.invokeFunction(accessor => new ForkConversationAction().run(accessor, checkpoint));
 
 		assert.deepStrictEqual({
@@ -671,9 +679,9 @@ suite('ForkConversationAction', () => {
 		}, {
 			source,
 			requestId: checkpoint.id,
-			forkedAt: [checkpoint.id, undefined, checkpoint.id],
+			forkedAt: [checkpoint.id, undefined, 'sent-meanwhile', checkpoint.id],
 			opened: fork,
-			sourceRequests: ['completed-request', 'active-request'],
+			sourceRequests: ['completed-request', 'active-request', 'sent-meanwhile'],
 		});
 	});
 

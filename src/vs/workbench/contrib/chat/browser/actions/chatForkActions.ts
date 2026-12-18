@@ -197,13 +197,14 @@ export class ForkConversationAction extends Action2 {
 		const contentProviderSchemes = chatSessionsService.getContentProviderSchemes();
 		if (contentProviderSchemes.includes(getChatSessionType(sessionResource))) {
 			// A contributed fork excludes the request it starts at, so a response forks at the next request, or the whole conversation when none follows.
+			// Look up the next request after loading the history, so a request sent meanwhile is not forked as well.
+			const contributedSession = await chatSessionsService.getOrCreateChatSession(sessionResource, CancellationToken.None);
 			const requests = isResponseVM(item) ? chatService.getSession(sessionResource)?.getRequests() ?? [] : [];
 			const requestIndex = requests.findIndex(r => r.id === targetRequestId);
 			if (isResponseVM(item) && requestIndex < 0) {
 				return;
 			}
 			const forkRequestId = isResponseVM(item) ? requests[requestIndex + 1]?.id : targetRequestId;
-			const contributedSession = await chatSessionsService.getOrCreateChatSession(sessionResource, CancellationToken.None);
 			let request = forkRequestId ? contributedSession.history.find((entry): entry is IChatSessionRequestHistoryItem => entry.type === 'request' && entry.id === forkRequestId) : undefined;
 			if (!request && forkRequestId) {
 				const chatModel = chatService.getSession(sessionResource);
