@@ -16,7 +16,6 @@ import { upcastPartial } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { IGalleryExtension, SortBy, SortOrder } from '../../../../../platform/extensionManagement/common/extensionManagement.js';
 import { IExtensionRecommendationNotificationService } from '../../../../../platform/extensionRecommendations/common/extensionRecommendations.js';
-import { INotificationService } from '../../../../../platform/notification/common/notification.js';
 import { IOpenerService } from '../../../../../platform/opener/common/opener.js';
 import { BinaryEditorModel } from '../../../../common/editor/binaryEditorModel.js';
 import { IEditorResolverService, RegisteredEditorInfo } from '../../../../services/editor/common/editorResolverService.js';
@@ -51,33 +50,37 @@ suite('BinaryFileEditor', () => {
 		const queryGallery = sinon.stub().resolves(singlePagePager(extensions));
 		const install = sinon.stub().callsFake(async (extension: IExtension) => extension);
 		const onChange = store.add(new Emitter<IExtension | undefined>());
-		const prompt = sinon.stub();
-		const showExtension = sinon.stub().resolves();
+		const promptInstallFailure = sinon.stub().resolves();
+		const local: IExtension[] = [];
 		const openSearch = sinon.stub().resolves();
 		const replaceEditors = sinon.stub().resolves();
-		services.stub(IExtensionsWorkbenchService, { queryGallery, install, open: showExtension, openSearch, onChange: onChange.event, canInstall: async extension => extension.identifier.id === 'blocked' ? { value: 'Blocked' } : true });
-		services.stub(INotificationService, { prompt });
+		services.stub(IExtensionsWorkbenchService, { queryGallery, install, promptInstallFailure, local, openSearch, onChange: onChange.event, canInstall: async extension => extension.identifier.id === 'blocked' ? { value: 'Blocked' } : true });
 		services.stub(IExtensionRecommendationNotificationService, { hasToIgnoreRecommendationNotifications: () => ignore });
 		services.stub(IExtensionIgnoredRecommendationsService, { ignoredRecommendations: ['ignored'] });
 		services.stub(IOpenerService, {});
 		services.stub(IEditorService, { replaceEditors });
 		services.stub(IEditorResolverService, { getEditors: () => [upcastPartial<RegisteredEditorInfo>({ id: 'viewer.editor' })] });
-		const group = new TestEditorGroupView(1);
-		const editor = store.add(services.createInstance(BinaryFileEditor, group));
-		const container = $('div');
-		editor.create(container);
-		editor.setVisible(true);
 
-		async function open(name: string) {
-			const resource = URI.file(`/private/${name}`).with({ query: 'secret.zip', fragment: 'private.pdf' });
-			const input = group.activeEditor = store.add(new TestEditorInput(resource, 'test.file'));
-			input.resolve = async () => store.add(new BinaryEditorModel(resource, input.getName(), store.add(new TestFileService())));
-			await editor.setInput(input, {}, {}, CancellationToken.None);
-			await timeout(0);
-			return input;
+		function createEditor(groupId: number) {
+			const group = new TestEditorGroupView(groupId);
+			const editor = store.add(services.createInstance(BinaryFileEditor, group));
+			const container = $('div');
+			editor.create(container);
+			editor.setVisible(true);
+
+			async function open(name: string) {
+				const resource = URI.file(`/private/${name}`).with({ query: 'secret.zip', fragment: 'private.pdf' });
+				const input = group.activeEditor = store.add(new TestEditorInput(resource, 'test.file'));
+				input.resolve = async () => store.add(new BinaryEditorModel(resource, input.getName(), store.add(new TestFileService())));
+				await editor.setInput(input, {}, {}, CancellationToken.None);
+				await timeout(0);
+				return input;
+			}
+
+			return { editor, container, open, group };
 		}
 
-		return { editor, container, open, group, queryGallery, install, openSearch, replaceEditors, onChange, prompt, showExtension };
+		return { ...createEditor(1), createEditor, queryGallery, install, openSearch, replaceEditors, onChange, promptInstallFailure, local };
 	}
 
 	test('offers the most installed matching, installable viewer and reopens the original file', async () => {
@@ -164,6 +167,35 @@ suite('BinaryFileEditor', () => {
 		assert.deepStrictEqual([queryGallery.firstCall.args[0].pageSize, getManifest.callCount], [25, 25]);
 	});
 
+	test('shares an in-flight search across groups without cancelling it when one closes', async () => {
+		const first = setupEditor([]);
+		const second = first.createEditor(2);
+		const pending = new DeferredPromise<IExtension[]>();
+		first.queryGallery.returns(pending.p.then(singlePagePager));
+		await Promise.all([first.open('Budget.xlsx'), second.open('Other.xlsx')]);
+		first.editor.clearInput();
+		const token: CancellationToken = first.queryGallery.firstCall.args[1];
+		await pending.complete([viewer('budget', 100_000, 'Budget.xlsx'), viewer('viewer', 80_000)]);
+		await timeout(0);
+		assert.deepStrictEqual([
+			first.queryGallery.callCount, token.isCancellationRequested, first.container.querySelector('.binary-editor-recommendation'),
+			second.container.querySelector('.viewer-details .monaco-link')?.textContent
+		], [1, false, null, 'viewer']);
+	});
+
+	test('retries a cancelled or failed search without evicting its replacement', async () => {
+		const { open, container, queryGallery } = setupEditor([viewer('viewer', 80_000)]);
+		const pending = new DeferredPromise<IExtension[]>();
+		queryGallery.onFirstCall().returns(pending.p.then(singlePagePager));
+		queryGallery.onSecondCall().rejects(new Error('Gallery unavailable'));
+		await open('First.xlsx');
+		await open('Second.xlsx');
+		await open('Third.xlsx');
+		await pending.error(new CancellationError());
+		await open('Fourth.xlsx');
+		assert.deepStrictEqual([queryGallery.callCount, container.querySelector('.viewer-details .monaco-link')?.textContent], [3, 'viewer']);
+	});
+
 	test('recovers when a previous input cancels a shared manifest request', async () => {
 		const extension = viewer('viewer', 80_000);
 		const pending = new DeferredPromise<null>();
@@ -178,16 +210,25 @@ suite('BinaryFileEditor', () => {
 		assert.deepStrictEqual([queryGallery.callCount, getManifest.callCount, container.querySelector('.viewer-details .monaco-link')?.textContent], [1, 3, 'viewer']);
 	});
 
-	test('offers extension details and allows retry after an install failure', async () => {
+	test('offers standard recovery on failure, stays quiet on cancellation and opens after a successful retry', async () => {
 		const extension = viewer('viewer', 80_000);
-		const { open, container, install, prompt, showExtension, replaceEditors } = setupEditor([extension]);
-		install.rejects(new Error('Install failed'));
+		const { open, container, install, promptInstallFailure, local, replaceEditors } = setupEditor([extension]);
+		const error = new Error('Install failed');
+		install.rejects(error);
+		install.onSecondCall().rejects(new CancellationError());
+		promptInstallFailure.onSecondCall().callsFake(async () => {
+			local.push({ ...extension, state: ExtensionState.Installed });
+		});
 		await open('Budget.xlsx');
 		const button = container.querySelector<HTMLElement>('.viewer-extension .monaco-button')!;
-		button.click();
-		await timeout(0);
-		await prompt.firstCall.args[2][0].run();
-		assert.deepStrictEqual([button.textContent, button.getAttribute('aria-disabled'), showExtension.firstCall.args, replaceEditors.callCount], ['Install and Open', 'false', [extension], 0]);
+		const click = async () => {
+			button.click();
+			await timeout(0);
+			return [button.getAttribute('aria-disabled'), promptInstallFailure.callCount, replaceEditors.callCount];
+		};
+		assert.deepStrictEqual([await click(), await click(), await click(), promptInstallFailure.firstCall.args], [
+			['false', 1, 0], ['false', 1, 0], ['false', 2, 1], [extension, { enable: true }, error]
+		]);
 	});
 
 	test('only demotes Open Anyway when a viewer appears and shows its verified publisher and rating', async () => {

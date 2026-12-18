@@ -2814,6 +2814,22 @@ export class ExtensionsWorkbenchService extends Disposable implements IExtension
 		return extension;
 	}
 
+	async promptInstallFailure(extension: IExtension, options: InstallExtensionOptions, error: Error): Promise<void> {
+		const { PromptExtensionInstallFailureAction } = await import('./extensionsActions.js');
+		const prompt = this.instantiationService.createInstance(PromptExtensionInstallFailureAction, extension, options, extension.latestVersion, InstallOperation.Install, error);
+		try {
+			prompt.opensExtensionEditor = false;
+			prompt.enablesExtension = !!options.enable;
+			await prompt.run();
+		} catch (promptError) {
+			// Looking up the manual download can fail on the same network error as the install.
+			this.logService.error(promptError);
+			this.notificationService.error(error);
+		} finally {
+			prompt.dispose();
+		}
+	}
+
 	private async _install(arg: string | URI | IExtension, installOptions: InstallExtensionOptions = {}, progressLocation?: ProgressLocation | string): Promise<IExtension | undefined> {
 		let installable: URI | IGalleryExtension | IResourceExtension | undefined;
 		let extension: IExtension | undefined;

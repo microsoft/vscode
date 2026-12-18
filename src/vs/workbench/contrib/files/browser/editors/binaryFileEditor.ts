@@ -9,8 +9,7 @@ import { Button } from '../../../../../base/browser/ui/button/button.js';
 import { HoverStyle } from '../../../../../base/browser/ui/hover/hover.js';
 import { renderIcon } from '../../../../../base/browser/ui/iconLabel/iconLabels.js';
 import { WeakCachedFunction } from '../../../../../base/common/cache.js';
-import { cancelOnDispose, CancellationToken } from '../../../../../base/common/cancellation.js';
-import { toErrorMessage } from '../../../../../base/common/errorMessage.js';
+import { cancelOnDispose, CancellationToken, CancellationTokenPool } from '../../../../../base/common/cancellation.js';
 import { isCancellationError } from '../../../../../base/common/errors.js';
 import { DisposableStore } from '../../../../../base/common/lifecycle.js';
 import { LRUCache } from '../../../../../base/common/map.js';
@@ -22,7 +21,7 @@ import { areSameExtensions } from '../../../../../platform/extensionManagement/c
 import { IExtensionRecommendationNotificationService } from '../../../../../platform/extensionRecommendations/common/extensionRecommendations.js';
 import { IHoverService } from '../../../../../platform/hover/browser/hover.js';
 import { ILogService } from '../../../../../platform/log/common/log.js';
-import { INotificationService, Severity } from '../../../../../platform/notification/common/notification.js';
+import { INotificationService } from '../../../../../platform/notification/common/notification.js';
 import { Link } from '../../../../../platform/opener/browser/link.js';
 import { defaultButtonStyles } from '../../../../../platform/theme/browser/defaultStyles.js';
 import { BaseBinaryResourceEditor } from '../../../../browser/parts/editor/binaryEditor.js';
@@ -51,6 +50,12 @@ interface IFileViewer {
 	readonly installCount: number;
 }
 
+interface IViewerQuery {
+	readonly candidates: Promise<IExtension[]>;
+	readonly expires: number;
+	pool?: CancellationTokenPool;
+}
+
 function getViewerRating(extension: IExtension): number {
 	const { rating, ratingCount } = extension;
 	return ratingCount && rating !== undefined && rating > 0 && rating <= 5 ? rating : 0;
@@ -71,7 +76,7 @@ export class BinaryFileEditor extends BaseBinaryResourceEditor {
 
 	static readonly ID = BINARY_FILE_EDITOR_ID;
 
-	private static readonly viewerQueries = new WeakCachedFunction((_: IExtensionsWorkbenchService) => new LRUCache<string, { expires: number; candidates: IExtension[] }>(5));
+	private static readonly viewerQueries = new WeakCachedFunction((_: IExtensionsWorkbenchService) => new LRUCache<string, IViewerQuery>(5));
 
 	constructor(
 		group: IEditorGroup,
@@ -184,13 +189,19 @@ export class BinaryFileEditor extends BaseBinaryResourceEditor {
 			if (extension.state === ExtensionState.Uninstalled) {
 				installing = true;
 				updateInstall();
+				const options = { enable: true };
 				try {
-					installed = await this.extensionsWorkbenchService.install(extension, { enable: true });
+					installed = await this.extensionsWorkbenchService.install(extension, options);
 				} catch (error) {
-					if (!isCancellationError(error)) {
-						this.notificationService.prompt(Severity.Error, toErrorMessage(error), [{ label: localize('showExtension', "Show Extension"), run: showExtension }]);
+					if (isCancellationError(error)) {
+						return;
 					}
-					return;
+					await this.extensionsWorkbenchService.promptInstallFailure(extension, options, error);
+					const retried = this.extensionsWorkbenchService.local.find(local => local.state === ExtensionState.Installed && areSameExtensions(local.identifier, extension.identifier));
+					if (!retried) {
+						return;
+					}
+					installed = retried;
 				} finally {
 					installing = false;
 					if (!token.isCancellationRequested) {
@@ -222,10 +233,31 @@ export class BinaryFileEditor extends BaseBinaryResourceEditor {
 		// Share gallery results (including their manifest caches) across groups, not the match for a particular file.
 		const cache = BinaryFileEditor.viewerQueries.get(this.extensionsWorkbenchService);
 		const cached = cache.get(query);
-		if (cached && cached.expires > Date.now()) {
+		if (cached && cached.expires > Date.now() && !cached.pool?.token.isCancellationRequested) {
+			cached.pool?.add(token);
 			return cached.candidates;
 		}
 
+		const pool = new CancellationTokenPool();
+		pool.add(token);
+		const entry: IViewerQuery = { pool, candidates: this.queryViewerCandidates(query, pool.token), expires: Date.now() + 5 * 60_000 };
+		cache.set(query, entry);
+		try {
+			const candidates = await entry.candidates;
+			CancellationToken.throwIfCanceled(pool.token);
+			return candidates;
+		} catch (error) {
+			if (cache.peek(query) === entry) {
+				cache.delete(query);
+			}
+			throw error;
+		} finally {
+			entry.pool = undefined;
+			pool.dispose();
+		}
+	}
+
+	private async queryViewerCandidates(query: string, token: CancellationToken): Promise<IExtension[]> {
 		const limit = 25;
 		const results = await this.extensionsWorkbenchService.queryGallery({
 			text: query, source: 'binaryFileEditor', sortBy: SortBy.InstallCount, sortOrder: SortOrder.Descending, pageSize: limit
@@ -238,11 +270,7 @@ export class BinaryFileEditor extends BaseBinaryResourceEditor {
 			}
 			candidates.push(...next.slice(0, limit - candidates.length));
 		}
-		candidates.sort((a, b) => (b.installCount ?? 0) - (a.installCount ?? 0));
-		if (!token.isCancellationRequested) {
-			cache.set(query, { expires: Date.now() + 5 * 60_000, candidates });
-		}
-		return candidates;
+		return candidates.sort((a, b) => (b.installCount ?? 0) - (a.installCount ?? 0));
 	}
 
 	private async findViewer(resource: URI, query: string, token: CancellationToken): Promise<IFileViewer | undefined> {
