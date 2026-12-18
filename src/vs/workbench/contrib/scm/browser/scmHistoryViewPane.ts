@@ -154,9 +154,9 @@ function getHistoryItemChangeEditorInput(element: SCMHistoryItemChangeViewModelT
 	return undefined;
 }
 
-class SCMRepositoryActionViewItem extends ActionViewItem {
+export class SCMRepositoryActionViewItem extends ActionViewItem {
 	constructor(private readonly _repository: ISCMRepository, action: IAction, options?: IDropdownMenuActionViewItemOptions) {
-		super(null, action, { ...options, icon: false, label: true });
+		super(null, action, { ...options, icon: false, label: true, keybindingNotRenderedWithLabel: true });
 	}
 
 	protected override updateLabel(): void {
@@ -182,14 +182,14 @@ class SCMRepositoryActionViewItem extends ActionViewItem {
 	}
 }
 
-class SCMHistoryItemRefsActionViewItem extends ActionViewItem {
+export class SCMHistoryItemRefsActionViewItem extends ActionViewItem {
 	constructor(
 		private readonly _repository: ISCMRepository,
 		private readonly _historyItemsFilter: 'all' | 'auto' | ISCMHistoryItemRef[],
 		action: IAction,
 		options?: IDropdownMenuActionViewItemOptions
 	) {
-		super(null, action, { ...options, icon: false, label: true });
+		super(null, action, { ...options, icon: false, label: true, keybindingNotRenderedWithLabel: true });
 	}
 
 	protected override updateLabel(): void {
