@@ -1903,7 +1903,7 @@ suite('ChatWidget', () => {
 		}]);
 	});
 
-	test('sticky request click survives synchronous template disposal during reveal', () => {
+	test('sticky request click only reveals the request even when reveal disposes the template synchronously', () => {
 		const request = upcastPartial<IChatRequestViewModel>({
 			id: 'request',
 			message: upcastPartial<IParsedChatRequest>({}),
@@ -1913,40 +1913,33 @@ suite('ChatWidget', () => {
 		const rowContainer = mainWindow.document.createElement('div');
 		stickyRow.appendChild(rowContainer);
 		const stickyTemplate = upcastPartial<IChatListItemTemplate>({ currentElement: request, rowContainer });
-		const realTemplate = upcastPartial<IChatListItemTemplate>({});
-		let revealedRequest: IChatRequestViewModel | undefined;
-		let requestedTemplateId: string | undefined;
-		let clickedTemplate: IChatListItemTemplate | undefined;
-		const widget = Object.create(ChatWidget.prototype) as unknown as {
+		const realTemplate = upcastPartial<IChatListItemTemplate>({ currentElement: request, rowContainer: mainWindow.document.createElement('div') });
+		const revealed: [IChatRequestViewModel, number][] = [];
+		const clicked: IChatListItemTemplate[] = [];
+		const widget: {
 			handleRequestClick(item: IChatListItemTemplate): void;
-		};
+			startEditing(requestId: string): void;
+		} = Object.create(ChatWidget.prototype);
 		Object.defineProperties(widget, {
 			listWidget: {
 				value: {
-					reveal: (element: IChatRequestViewModel) => {
-						revealedRequest = element;
+					reveal: (element: IChatRequestViewModel, relativeTop: number) => {
+						revealed.push([element, relativeTop]);
 						stickyTemplate.currentElement = undefined;
 					},
-					getTemplateDataForRequestId: (requestId: string) => {
-						requestedTemplateId = requestId;
-						return realTemplate;
-					},
+					getTemplateDataForRequestId: (requestId: string) => requestId === request.id ? realTemplate : undefined,
 				},
 			},
-			clickedRequest: { value: (item: IChatListItemTemplate) => clickedTemplate = item },
+			clickedRequest: { value: (item: IChatListItemTemplate) => clicked.push(item) },
 		});
 
 		widget.handleRequestClick(stickyTemplate);
 
-		assert.deepStrictEqual({
-			revealedRequest,
-			requestedTemplateId,
-			clickedTemplate,
-		}, {
-			revealedRequest: request,
-			requestedTemplateId: request.id,
-			clickedTemplate: realTemplate,
-		});
+		assert.deepStrictEqual({ revealed, clicked }, { revealed: [[request, 0]], clicked: [] });
+
+		widget.handleRequestClick(realTemplate);
+		widget.startEditing(request.id);
+		assert.deepStrictEqual(clicked, [realTemplate, realTemplate]);
 	});
 
 	test('only unlocks request revision for edited user submissions', () => {
