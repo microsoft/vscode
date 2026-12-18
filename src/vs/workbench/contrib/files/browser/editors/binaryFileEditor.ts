@@ -167,10 +167,18 @@ export class BinaryFileEditor extends BaseBinaryResourceEditor {
 		const { extension, viewType } = viewer;
 		const container = $('.binary-editor-recommendation', { role: 'group', 'aria-label': localize('viewer', "Recommended extension for {0} files", suffix) });
 		const row = container.appendChild($('.viewer-extension'));
-		if (extension.iconUrl) {
+		const iconUrl = extension.iconUrl || extension.iconUrlFallback;
+		if (iconUrl) {
 			const icon = row.appendChild($<HTMLImageElement>('img', { alt: '' }));
-			disposables.add(addDisposableListener(icon, EventType.ERROR, () => icon.remove()));
-			icon.src = extension.iconUrl;
+			disposables.add(addDisposableListener(icon, EventType.ERROR, () => {
+				const { iconUrlFallback } = extension;
+				if (iconUrlFallback && icon.getAttribute('src') !== iconUrlFallback) {
+					icon.src = iconUrlFallback;
+				} else {
+					icon.remove();
+				}
+			}));
+			icon.src = iconUrl;
 		}
 		const details = row.appendChild($('.viewer-details'));
 		const showExtension = () => this.extensionsWorkbenchService.open(extension).catch(error => this.notificationService.error(error));

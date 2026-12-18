@@ -348,6 +348,19 @@ suite('BinaryFileEditor', () => {
 		});
 	});
 
+	test('tries the alternate Marketplace URL before dropping a viewer logo that failed to load', async () => {
+		const iconUrl = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==';
+		const iconUrlFallback = `${iconUrl}#fallback`;
+		const { container, open } = setupEditor([{ ...viewer('viewer', 80_000), iconUrl, iconUrlFallback }]);
+		await open('Budget.xlsx');
+		const image = container.querySelector<HTMLImageElement>('.viewer-extension img')!;
+		const primary = image.src;
+		image.dispatchEvent(new Event('error'));
+		const fallback = image.src;
+		image.dispatchEvent(new Event('error'));
+		assert.deepStrictEqual([primary, fallback, container.contains(image)], [iconUrl, iconUrlFallback, false]);
+	});
+
 	test('omits verification and stars for an unverified publisher with no reviews', async () => {
 		const { container, open } = setupEditor([{
 			...viewer('viewer', 80_000), publisherDomain: { verified: false, link: 'https://example.com' }, rating: 0, ratingCount: 0
