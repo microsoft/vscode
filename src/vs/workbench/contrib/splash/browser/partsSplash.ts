@@ -63,7 +63,8 @@ export class PartsSplash {
 		_configService.onDidChangeConfiguration(e => {
 			if (e.affectsConfiguration(TitleBarSetting.TITLE_BAR_STYLE)) {
 				this._didChangeTitleBarStyle = true;
-				this._savePartsSplash();
+				// Invalidate once, even in Agents. Later Agents saves must preserve any layout saved by a newly opened editor.
+				this._savePartsSplash(false /* preserveLayoutInfo */);
 			}
 		}, this, this._disposables);
 	}
@@ -72,14 +73,10 @@ export class PartsSplash {
 		this._disposables.dispose();
 	}
 
-	private _savePartsSplash() {
+	private _savePartsSplash(preserveLayoutInfo = this._environmentService.isSessionsWindow) {
 		const theme = this._themeService.getBaseColorTheme();
 		const modernUIShellBackground = theme.getColor(themes.MODERN_UI_SHELL_BACKGROUND);
 		const modernUIInactiveShellBackground = theme.getColor(themes.MODERN_UI_INACTIVE_SHELL_BACKGROUND);
-
-		// The splash draws the layout of the editor window, so the Agents
-		// window keeps the layout info that the editor window stored
-		const preserveLayoutInfo = this._environmentService.isSessionsWindow;
 
 		this._partSplashService.saveWindowSplash({
 			zoomLevel: this._configService.getValue<undefined>('window.zoomLevel'),
