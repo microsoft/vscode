@@ -45,6 +45,25 @@ import { getExtensionRatingStars, verifiedPublisherIcon } from '../../../../serv
 import { IExtensionIgnoredRecommendationsService } from '../../../../services/extensionRecommendations/common/extensionRecommendations.js';
 import { ExtensionState, IExtension, IExtensionsWorkbenchService } from '../../../extensions/common/extensions.js';
 
+interface IFileViewer {
+	readonly extension: IExtension;
+	readonly viewType: string;
+	readonly installCount: number;
+}
+
+function getViewerRating(extension: IExtension): number {
+	const { rating, ratingCount } = extension;
+	return ratingCount && rating !== undefined && rating > 0 && rating <= 5 ? rating : 0;
+}
+
+function isPreferredViewer(candidate: IExtension, current: IExtension): boolean {
+	const verified = !!candidate.publisherDomain?.verified;
+	if (verified !== !!current.publisherDomain?.verified) {
+		return verified;
+	}
+	return getViewerRating(candidate) > getViewerRating(current);
+}
+
 /**
  * An implementation of editor for binary files that cannot be displayed.
  */
@@ -126,10 +145,11 @@ export class BinaryFileEditor extends BaseBinaryResourceEditor {
 		publisher.append(extension.publisherDisplayName);
 
 		const stats = details.appendChild($('.viewer-stats'));
-		if (extension.ratingCount && extension.rating !== undefined && extension.rating > 0 && extension.rating <= 5) {
-			const label = localize('viewerRating', "Average rating: {0} out of 5", extension.rating.toLocaleString(language, { maximumFractionDigits: 1 }));
+		const rating = getViewerRating(extension);
+		if (rating) {
+			const label = localize('viewerRating', "Average rating: {0} out of 5", rating.toLocaleString(language, { maximumFractionDigits: 1 }));
 			const stars = stats.appendChild($('span.extension-ratings', { role: 'img', 'aria-label': label }));
-			for (const icon of getExtensionRatingStars(extension.rating)) {
+			for (const icon of getExtensionRatingStars(rating)) {
 				stars.appendChild(renderIcon(icon));
 			}
 			disposables.add(this.hoverService.setupDelayedHover(stars, { content: label, style: HoverStyle.Pointer }, { groupId: BinaryFileEditor.ID }));
@@ -225,15 +245,20 @@ export class BinaryFileEditor extends BaseBinaryResourceEditor {
 		return candidates;
 	}
 
-	private async findViewer(resource: URI, query: string, token: CancellationToken): Promise<{ extension: IExtension; viewType: string; installCount: number } | undefined> {
+	private async findViewer(resource: URI, query: string, token: CancellationToken): Promise<IFileViewer | undefined> {
 		const candidates = await this.getViewerCandidates(query, token);
 		const ignored = this.ignoredRecommendationsService.ignoredRecommendations;
+		let best: IFileViewer | undefined;
+		let minimumInstalls = 50_000;
 		for (const extension of candidates) {
 			const installCount = extension.installCount;
-			if (token.isCancellationRequested || !installCount || installCount <= 50_000) {
+			if (token.isCancellationRequested || !installCount || installCount <= minimumInstalls) {
 				break;
 			}
-			if (extension.state !== ExtensionState.Uninstalled || extension.deprecationInfo || ignored.includes(extension.identifier.id.toLowerCase())) {
+			if (extension.state !== ExtensionState.Uninstalled || extension.deprecationInfo || extension.gallery?.deprecationInfo || ignored.includes(extension.identifier.id.toLowerCase())) {
+				continue;
+			}
+			if (best && !isPreferredViewer(extension, best.extension)) {
 				continue;
 			}
 
@@ -249,7 +274,11 @@ export class BinaryFileEditor extends BaseBinaryResourceEditor {
 					selector.filenamePattern && /[a-z0-9]/i.test(selector.filenamePattern) && globMatchesResource(selector.filenamePattern, resource)
 				));
 				if (editor && !token.isCancellationRequested && await this.extensionsWorkbenchService.canInstall(extension) === true) {
-					return { extension, viewType: editor.viewType, installCount };
+					// Candidates are sorted by installs. Keep the cutoff anchored to the first eligible viewer.
+					if (!best) {
+						minimumInstalls = Math.max(minimumInstalls, installCount * 70 / 100);
+					}
+					best = { extension, viewType: editor.viewType, installCount };
 				}
 			} catch (error) {
 				if (isCancellationError(error)) {
@@ -258,7 +287,7 @@ export class BinaryFileEditor extends BaseBinaryResourceEditor {
 				this.logService.warn('Could not check a binary file viewer', error);
 			}
 		}
-		return undefined;
+		return best;
 	}
 
 	private async openInternal(input: EditorInput, options: IEditorOptions | undefined): Promise<void> {

@@ -14,7 +14,7 @@ import { singlePagePager } from '../../../../../base/common/paging.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { upcastPartial } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
-import { SortBy, SortOrder } from '../../../../../platform/extensionManagement/common/extensionManagement.js';
+import { IGalleryExtension, SortBy, SortOrder } from '../../../../../platform/extensionManagement/common/extensionManagement.js';
 import { IExtensionRecommendationNotificationService } from '../../../../../platform/extensionRecommendations/common/extensionRecommendations.js';
 import { INotificationService } from '../../../../../platform/notification/common/notification.js';
 import { IOpenerService } from '../../../../../platform/opener/common/opener.js';
@@ -40,6 +40,10 @@ suite('BinaryFileEditor', () => {
 				contributes: { customEditors: [{ viewType: `${id}.editor`, priority: 'option', selector: [{ filenamePattern }] }] }
 			})
 		});
+	}
+
+	function ratedViewer(id: string, installCount: number, rating: number, verified: boolean): IExtension {
+		return { ...viewer(id, installCount), publisherDomain: { verified, link: 'https://example.com' }, rating, ratingCount: 10 };
 	}
 
 	function setupEditor(extensions: IExtension[], ignore = false) {
@@ -102,6 +106,38 @@ suite('BinaryFileEditor', () => {
 			install: [best, { enable: true }],
 			replace: [[{ editor: input, replacement: { resource: input.resource, options: { override: 'viewer.editor', pinned: false } } }], group]
 		});
+	});
+
+	test('excludes deprecated viewers from both the recommendation and the install cutoff', async () => {
+		const { container, open } = setupEditor([
+			{ ...ratedViewer('deprecated', 400_000, 5, true), deprecationInfo: {} },
+			{ ...ratedViewer('marketplace-deprecated', 300_000, 5, true), gallery: upcastPartial<IGalleryExtension>({ deprecationInfo: { source: 'marketplace' } }) },
+			viewer('popular', 100_000), ratedViewer('verified', 80_000, 4, true)
+		]);
+		await open('Budget.xlsx');
+		assert.strictEqual(container.querySelector('.viewer-details .monaco-link')?.textContent, 'verified');
+	});
+
+	test('prefers verified publishers then rating within strictly 30% of the most installed eligible viewer', async () => {
+		const preferred = ratedViewer('viewer', 70_001, 4.2, true);
+		const { container, open, install } = setupEditor([
+			viewer('other-format', 250_000, '*.xls'), ratedViewer('blocked', 200_000, 5, true),
+			ratedViewer('popular', 100_000, 5, false), ratedViewer('verified', 90_000, 4.1, true),
+			preferred, ratedViewer('exactly-30-percent-less', 70_000, 5, true)
+		]);
+		await open('Budget.xlsx');
+		container.querySelector<HTMLElement>('.viewer-extension .monaco-button')!.click();
+		assert.strictEqual(install.firstCall.args[0], preferred);
+	});
+
+	test('uses rating among unverified viewers and keeps the more installed viewer on a tie', async () => {
+		const { container, open } = setupEditor([
+			viewer('unrated', 70_000), ratedViewer('runner-up', 65_000, 4, false),
+			ratedViewer('best', 60_000, 4.5, false), ratedViewer('tied', 55_000, 4.5, false),
+			ratedViewer('below-minimum', 50_000, 5, true)
+		]);
+		await open('Budget.xlsx');
+		assert.strictEqual(container.querySelector('.viewer-details .monaco-link')?.textContent, 'best');
 	});
 
 	test('reuses gallery results but checks selectors and install state for each file', async () => {
