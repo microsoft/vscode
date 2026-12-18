@@ -128,6 +128,25 @@ suite('File Watcher (parcel) request deduplication', () => {
 		assert.deepStrictEqual(await watcher.deduplicateRequests([first, second]), [first, second]);
 	});
 
+	test('uncorrelated requests keep a child folder that its parent request excludes', async () => {
+		const watcher = store.add(new TestParcelWatcher());
+		const root = isWindows ? 'C:\\workspace' : '/workspace';
+		const claude: IRecursiveWatchRequest = { path: join(root, '.claude'), excludes: ['worktrees'], recursive: true };
+		const worktree: IRecursiveWatchRequest = { path: join(root, '.claude', 'worktrees', 'topic', '.claude'), excludes: ['worktrees'], recursive: true };
+		const agents: IRecursiveWatchRequest = { path: join(root, '.claude', 'agents'), excludes: [], recursive: true };
+		const workspace: IRecursiveWatchRequest = { path: root, excludes: ['**/node_modules'], recursive: true };
+		const dependency: IRecursiveWatchRequest = { path: join(root, 'node_modules', 'pkg'), excludes: [], recursive: true };
+		const source: IRecursiveWatchRequest = { path: join(root, 'src'), excludes: [], recursive: true };
+
+		assert.deepStrictEqual({
+			excludedFolder: await watcher.deduplicateRequests([worktree, agents, claude]),
+			excludedGlob: await watcher.deduplicateRequests([source, dependency, workspace]),
+		}, {
+			excludedFolder: [claude, worktree],
+			excludedGlob: [workspace, dependency],
+		});
+	});
+
 	(!isWindows ? test.skip : test)('normalizes Windows backslash excludes while preserving glob escapes and literal bracket paths', () => {
 		const watcher = store.add(new TestParcelWatcher());
 		const excludes = watcher.testAddPredefinedExcludes([
@@ -824,6 +843,17 @@ suite.skip('File Watcher (parcel)', function () {
 
 	test('should ignore when everything excluded', async () => {
 		assert.deepStrictEqual(await watcher.testRemoveDuplicateRequests(['/foo/bar', '/bar'], ['**', 'something']), []);
+	});
+
+	test('watching a folder that an overlapping uncorrelated request excludes', async function () {
+		const excludedPath = join(testDir, 'deep');
+		await watcher.watch([
+			{ path: testDir, excludes: ['deep'], recursive: true },
+			{ path: excludedPath, excludes: [], recursive: true }
+		]);
+
+		assert.strictEqual(Array.from(watcher.watchers).length, 2);
+		await basicCrudTest(join(excludedPath, 'newFile.txt'));
 	});
 
 	test('watching same or overlapping paths supported when correlation is applied', async () => {
