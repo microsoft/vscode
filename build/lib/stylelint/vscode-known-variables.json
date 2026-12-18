@@ -1034,6 +1034,7 @@
 		"--agents-session-frame-inset",
 		"--agents-side-pane-frame-inset",
 		"--agents-window-corner-radius",
+		"--appearance-editor-avatar-color",
 		"--chat-window-controls-width",
 		"--chat-window-frame-inset",
 		"--session-chat-base-height",

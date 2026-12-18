@@ -33,12 +33,16 @@ export interface IIconSelectBoxOptions {
 	readonly iconSize?: number;
 	/** Minimum spacing between icon options, with half that space at the grid edges. Defaults to zero. */
 	readonly iconGap?: number;
+	/** Keeps the gap exact and left-aligns icons instead of distributing spare space across the row. */
+	readonly fixedIconGap?: boolean;
 	/**
 	 * Returns text options, such as an emoji typed in the search, to show before the icons that match `filter`.
 	 * `current` is the identifier passed to {@link IconSelectBox.setCurrent}. Selecting a text option fires
 	 * {@link IconSelectBox.onDidSelectText} rather than {@link IconSelectBox.onDidSelect}.
 	 */
 	readonly getTextItems?: (filter: string, current: string | undefined) => readonly IIconSelectBoxTextItem[];
+	/** The identifier of an icon, such as a default, that shows first, before the text options, when it matches. */
+	readonly leadingIconId?: string;
 	/** Additional searchable terms for an icon. */
 	readonly getIconSearchTerms?: (icon: ThemeIcon) => readonly string[] | undefined;
 }
@@ -87,7 +91,7 @@ export class IconSelectBox extends Disposable {
 	protected inputBox: InputBox | undefined;
 	/** The row that holds the search input, so that subclasses can add controls after it. */
 	protected inputContainer: HTMLElement | undefined;
-	private scrollableElement: DomScrollableElement | undefined;
+	protected scrollableElement: DomScrollableElement | undefined;
 	private iconsContainer: HTMLElement | undefined;
 	private readonly iconContainerWidth: number;
 	private readonly iconContainerHeight: number;
@@ -188,7 +192,10 @@ export class IconSelectBox extends Disposable {
 				icons.push(alias);
 			}
 		}
+		const leading = icons.findIndex(icon => icon.id === this.options.leadingIconId);
+		const leadingIcons = leading < 0 ? [] : icons.splice(leading, 1);
 		const items: IconSelectBoxItem[] = [
+			...leadingIcons.map(icon => ({ icon })),
 			...this.getTextItems(filter).map(text => ({ text })),
 			...icons.map(icon => ({ icon })),
 		];
@@ -345,7 +352,7 @@ export class IconSelectBox extends Disposable {
 			throw new Error('Insufficient width');
 		}
 
-		const extraSpace = iconsContainerWidth - this.numberOfElementsPerRow * this.iconContainerWidth - (this.numberOfElementsPerRow - 1) * gap;
+		const extraSpace = this.options.fixedIconGap ? 0 : iconsContainerWidth - this.numberOfElementsPerRow * this.iconContainerWidth - (this.numberOfElementsPerRow - 1) * gap;
 		const iconElementMargin = Math.floor(extraSpace / this.numberOfElementsPerRow);
 		for (const { element } of this.renderedIcons) {
 			element.style.marginRight = `${iconElementMargin}px`;

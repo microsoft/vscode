@@ -15,7 +15,10 @@ export interface IAppearanceColor {
 	readonly label: string;
 }
 
-/** The preset colors of session groups, workspaces and terminals, in order: the bright ANSI colors. */
+/**
+ * The preset colors of session groups, workspaces and terminals, in order: the bright ANSI colors, except gray, which
+ * the neutral default color already stands for.
+ */
 export const APPEARANCE_PRESET_COLORS: readonly IAppearanceColor[] = [
 	{ id: 'terminal.ansiBrightRed', label: localize('appearanceColor.red', "Red") },
 	{ id: 'terminal.ansiBrightYellow', label: localize('appearanceColor.yellow', "Yellow") },
@@ -23,16 +26,16 @@ export const APPEARANCE_PRESET_COLORS: readonly IAppearanceColor[] = [
 	{ id: 'terminal.ansiBrightCyan', label: localize('appearanceColor.cyan', "Cyan") },
 	{ id: 'terminal.ansiBrightBlue', label: localize('appearanceColor.blue', "Blue") },
 	{ id: 'terminal.ansiBrightMagenta', label: localize('appearanceColor.magenta', "Magenta") },
-	{ id: 'terminal.ansiBrightBlack', label: localize('appearanceColor.gray', "Gray") },
 	{ id: 'terminal.ansiBrightWhite', label: localize('appearanceColor.white', "White") },
 ];
 
 /**
- * The normal ANSI colors, which are not presets but which a target can already have, for example from before the
- * presets. They only name the current color, for example in the accessible view.
+ * The normal ANSI colors and bright gray, which are not presets but which a target can already have, for example from
+ * before the presets. They only name the current color, for example in the accessible view.
  */
 export const APPEARANCE_OTHER_COLORS: readonly IAppearanceColor[] = [
 	{ id: 'terminal.ansiBlack', label: localize('appearanceColor.black', "Black") },
+	{ id: 'terminal.ansiBrightBlack', label: localize('appearanceColor.gray', "Gray") },
 	{ id: 'terminal.ansiRed', label: localize('appearanceColor.darkRed', "Dark Red") },
 	{ id: 'terminal.ansiGreen', label: localize('appearanceColor.darkGreen', "Dark Green") },
 	{ id: 'terminal.ansiYellow', label: localize('appearanceColor.darkYellow', "Dark Yellow") },

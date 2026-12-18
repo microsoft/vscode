@@ -216,8 +216,10 @@ export class ModalEditorPart {
 			if (e.target === modalElement) {
 				EventHelper.stop(e, true);
 
-				// Close modal when clicking outside the dialog
-				void editorPart.close();
+				// Close modal when clicking outside the dialog, unless its editor asks to be closed explicitly
+				if (editorPart.closesOnClickOutside) {
+					void editorPart.close();
+				}
 			}
 		}));
 
@@ -1191,6 +1193,9 @@ class ModalEditorPartImpl extends EditorPart implements IModalEditorPart {
 
 	/** The size the modal fits, as the active editor pane prefers it, when the modal fits its content. */
 	get contentSize(): IDimension | undefined { return this.fitsContent ? this.activeGroup.activeEditorPane?.preferredContentSize : undefined; }
+
+	/** Whether a press outside the modal closes it (see `IModalEditorOptions.closeOnClickOutside`). */
+	get closesOnClickOutside(): boolean { return resolveModalEditorOptions(this.activeGroup.activeEditor)?.closeOnClickOutside !== false; }
 
 	/** Whether the active editor allows maximizing the modal. */
 	get canMaximize(): boolean { return resolveModalEditorOptions(this.activeGroup.activeEditor)?.canMaximize !== false; }

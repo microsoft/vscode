@@ -462,6 +462,12 @@ export interface IModalEditorOptions {
 	readonly fitToContent?: boolean;
 
 	/**
+	 * Whether a press outside the modal closes it. Escape and the modal's
+	 * own close controls still close it. Defaults to `true`.
+	 */
+	readonly closeOnClickOutside?: boolean;
+
+	/**
 	 * When true and the modal holds more than one editor, its header
 	 * lists the editors as tabs to switch between, in place of the
 	 * title of the active editor. One editor asking is enough, whether

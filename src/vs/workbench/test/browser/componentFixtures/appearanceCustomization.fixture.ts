@@ -22,8 +22,8 @@ import { IEditorGroup } from '../../../services/editor/common/editorGroupsServic
 import { IHostService } from '../../../services/host/browser/host.js';
 import { ComponentFixtureContext, createEditorServices, defineComponentFixture, defineThemedFixtureGroup, registerFixtureHoverService, registerWorkbenchServices, waitForFixtureCondition } from './fixtureUtils.js';
 
-type Scene = 'group' | 'color' | 'hexEdit' | 'storedOther' | 'icons' | 'emojiSearch' | 'emojiColor' | 'terminal' | 'terminalColor' | 'terminalDefaultColor' | 'mixed';
-type Focus = 'selected' | 'other' | 'grid' | 'reset';
+type Scene = 'group' | 'color' | 'hexEdit' | 'storedOther' | 'icons' | 'emojiSearch' | 'emojiColor' | 'terminalColor' | 'terminalDefaultColor' | 'mixed';
+type Focus = 'selected' | 'other' | 'grid';
 
 function keyDown(element: HTMLElement, key: string, keyCode: number): void {
 	element.dispatchEvent(new (dom.getWindow(element).KeyboardEvent)(dom.EventType.KEY_DOWN, { key, keyCode, bubbles: true, cancelable: true }));
@@ -31,7 +31,7 @@ function keyDown(element: HTMLElement, key: string, keyCode: number): void {
 
 async function render(ctx: ComponentFixtureContext, scene: Scene, focus?: Focus, short = false): Promise<void> {
 	const { container, disposableStore, theme } = ctx;
-	const terminal = scene === 'terminal' || scene === 'terminalColor' || scene === 'terminalDefaultColor' || scene === 'mixed';
+	const terminal = scene === 'terminalColor' || scene === 'terminalDefaultColor' || scene === 'mixed';
 	container.style.width = '396px';
 	const services = createEditorServices(disposableStore, {
 		colorTheme: theme,
@@ -64,7 +64,7 @@ async function render(ctx: ComponentFixtureContext, scene: Scene, focus?: Focus,
 			icon: emoji ? '\u{1f680}' : scene === 'mixed' ? mixedAppearanceValue : scene === 'group' || scene === 'icons' ? 'beaker' : terminal ? 'terminal' : undefined,
 			color: scene === 'mixed' ? mixedAppearanceValue : scene === 'color' || scene === 'hexEdit' ? '#60a5fa' : scene === 'storedOther' ? 'terminal.ansiCyan' : scene === 'terminalColor' ? 'terminal.ansiBrightCyan' : scene === 'group' || emoji ? 'terminal.ansiBrightGreen' : undefined,
 		},
-		capabilities: { name: true, customColor: !terminal, emoji: !terminal },
+		capabilities: { name: true, customColor: true, emoji: !terminal },
 		palette: APPEARANCE_PRESET_COLORS,
 		otherColors: APPEARANCE_OTHER_COLORS,
 		apply: () => { },
@@ -76,7 +76,7 @@ async function render(ctx: ComponentFixtureContext, scene: Scene, focus?: Focus,
 	}();
 	const editor = disposableStore.add(services.createInstance(AppearanceEditor, group));
 	const input = disposableStore.add(new AppearanceEditorInput({
-		title: terminal ? 'Edit Terminal Tab' : 'Edit Group',
+		title: 'Edit Appearance',
 		namePlaceholder: terminal ? 'Terminal name' : 'Group name',
 		nameAriaLabel: terminal ? 'Terminal Name' : 'Group Name',
 		defaultIcon: terminal ? Codicon.terminal : Codicon.folder,
@@ -91,10 +91,10 @@ async function render(ctx: ComponentFixtureContext, scene: Scene, focus?: Focus,
 	}
 	await container.ownerDocument.fonts.load('16px codicon');
 	await container.ownerDocument.fonts.ready;
-	const iconPanel = scene === 'icons' || scene === 'emojiSearch' || scene === 'terminal';
+	// The icon search shows by default; Custom Color swaps the color picker into its place
 	const colorPanel = scene === 'color' || scene === 'hexEdit';
-	if (iconPanel || colorPanel) {
-		container.querySelector<HTMLElement>(`${iconPanel ? '.appearance-icon-presets' : '.appearance-swatches'} .appearance-more`)!.click();
+	if (colorPanel) {
+		container.querySelector<HTMLElement>('.appearance-custom-color')!.click();
 	}
 	if (scene === 'hexEdit') {
 		keyDown(container.querySelector<HTMLElement>('.appearance-hex-header')!, 'Enter', 13);
@@ -113,10 +113,10 @@ async function render(ctx: ComponentFixtureContext, scene: Scene, focus?: Focus,
 		const panel = container.querySelector<HTMLElement>('.appearance-panel');
 		const grid = container.querySelector<HTMLElement>('.icon-select-icons-container');
 		return !!panel?.getClientRects().length
-			&& container.querySelectorAll('.appearance-swatches .appearance-swatch').length === 8
-			&& container.querySelectorAll('.appearance-icon-presets .appearance-icon-preset').length === 8
-			&& container.querySelectorAll('.appearance-editor-footer .monaco-button').length === 3
-			&& (!iconPanel || (grid?.clientHeight ?? 0) > 0)
+			&& container.querySelectorAll('.appearance-swatches .appearance-swatch').length >= APPEARANCE_PRESET_COLORS.length
+			&& (terminal || container.querySelector('.appearance-custom-color')?.getAttribute('aria-expanded') === String(colorPanel))
+			&& container.querySelectorAll('.appearance-editor-footer .monaco-button').length === 2
+			&& (colorPanel || (grid?.clientHeight ?? 0) > 0)
 			&& (scene !== 'hexEdit' || !!container.querySelector('.appearance-color-editor.editing'))
 			&& (scene !== 'emojiSearch' || !!grid?.querySelector('.icon-select-text'));
 	}, 'Appearance editor did not finish rendering');
@@ -129,15 +129,7 @@ async function render(ctx: ComponentFixtureContext, scene: Scene, focus?: Focus,
 			return content.scrollTop > 0 && picker.getBoundingClientRect().bottom <= content.getBoundingClientRect().bottom + 1;
 		}, 'The short Appearance editor did not reveal its color picker');
 	}
-	if (focus === 'reset') {
-		const reset = [...container.querySelectorAll<HTMLElement>('.appearance-editor-footer .monaco-button')].find(button => button.textContent === 'Reset to Default')!;
-		ctx.focus(reset);
-		reset.click();
-		const name = container.querySelector<HTMLInputElement>('.appearance-editor-name-field input')!;
-		if (!name.matches(':focus-visible') || !reset.classList.contains('disabled')) {
-			throw new Error('Reset to Default did not clear the appearance and return focus to the name');
-		}
-	} else if (focus === 'grid') {
+	if (focus === 'grid') {
 		const search = container.querySelector<HTMLInputElement>('.icon-select-input-container input')!;
 		ctx.focus(search);
 		keyDown(search, 'ArrowDown', 40);
@@ -178,22 +170,15 @@ export default defineThemedFixtureGroup({ path: 'appearanceCustomization/' }, {
 	EmojiColor: fixture('emojiColor'),
 	TerminalColor: fixture('terminalColor'),
 	TerminalDefaultColor: fixture('terminalDefaultColor'),
-	TerminalResetToDefault: defineComponentFixture({
-		themes: ['dark'],
-		additionalThemes: ['light2026', 'darkHighContrast', 'lightHighContrast'],
-		render: ctx => render(ctx, 'terminalColor', 'reset'),
-	}),
 	SelectedColorFocused: fixture('group', 'selected'),
 	KeyboardSelectsColor: fixture('group', 'other'),
-	MoreColors: fixture('color'),
-	ShortMoreColors: defineComponentFixture({
+	CustomColor: fixture('color'),
+	ShortCustomColor: defineComponentFixture({
 		themes: ['dark'],
 		additionalThemes: ['light2026', 'darkHighContrast', 'lightHighContrast'],
 		render: ctx => render(ctx, 'color', undefined, true),
 	}),
 	HexEdit: fixture('hexEdit'),
-	MoreIcons: fixture('icons'),
 	IconGridFocus: fixture('icons', 'grid'),
 	TypedEmojiSearch: fixture('emojiSearch'),
-	TerminalMoreIcons: fixture('terminal'),
 });

@@ -50,7 +50,7 @@ import { IStorageService, StorageScope, StorageTarget } from '../../../../../pla
 import { ITelemetryService } from '../../../../../platform/telemetry/common/telemetry.js';
 import { defaultButtonStyles, defaultInputBoxStyles, getListStyles } from '../../../../../platform/theme/browser/defaultStyles.js';
 import { asCssVariable } from '../../../../../platform/theme/common/colorUtils.js';
-import { editorBackground, foreground } from '../../../../../platform/theme/common/colorRegistry.js';
+import { descriptionForeground, editorBackground, foreground } from '../../../../../platform/theme/common/colorRegistry.js';
 import { IThemeService } from '../../../../../platform/theme/common/themeService.js';
 import { IUriIdentityService } from '../../../../../platform/uriIdentity/common/uriIdentity.js';
 import { EditorPane } from '../../../../browser/parts/editor/editorPane.js';
@@ -297,6 +297,7 @@ export class SessionWorkspaceEditorWidget extends Disposable {
 	private readonly scrollable: DomScrollableElement;
 	/** The fields' viewport, which scrolls them when the modal, capped at the window's height, has less room than they need. */
 	private readonly content: HTMLElement;
+	private readonly editor: HTMLElement;
 	private readonly body: HTMLElement;
 	/** The buttons under the fields, which stay in view while the fields scroll: Cancel, and Create or Save. */
 	private readonly footer: HTMLElement;
@@ -387,7 +388,7 @@ export class SessionWorkspaceEditorWidget extends Disposable {
 		this.scrollable = this._register(new DomScrollableElement(content, { horizontal: ScrollbarVisibility.Hidden, vertical: ScrollbarVisibility.Auto }));
 		// Moving the keyboard to a field out of view scrolls the viewport, which the scrollbar follows
 		this._register(DOM.addDisposableListener(content, DOM.EventType.SCROLL, () => this.scrollable.setScrollPosition({ scrollTop: content.scrollTop })));
-		const editor = DOM.append(container, DOM.$('.session-workspace-editor'));
+		const editor = this.editor = DOM.append(container, DOM.$('.session-workspace-editor'));
 		DOM.append(editor, this.scrollable.getDomNode());
 
 		// A workspace whose file is missing, which the workspace picker opens here to repair or remove
@@ -989,9 +990,12 @@ export class SessionWorkspaceEditorWidget extends Disposable {
 				nameAriaLabel: this.withHelpHint(localize('workspaceEditor.groupName', "Group Name")),
 				defaultIcon: Codicon.folderLibrary,
 				submitLabel: this.submitLabel,
+				keyboardScope: this.editor,
 				resolveColor: color => getSessionWorkspaceCssColor(color, this.themeService.getColorTheme()),
 				appearance: {
 					targetLabel: this.model.name,
+					// Sessions list headers draw an icon without a color in the description foreground
+					defaultColor: descriptionForeground,
 					appearance: { icon: this.model.icon, color: this.model.color },
 					capabilities: { name: true, customColor: true, emoji: true },
 					palette: APPEARANCE_PRESET_COLORS,
@@ -1010,16 +1014,18 @@ export class SessionWorkspaceEditorWidget extends Disposable {
 						this.model.setIcon(undefined);
 						changed();
 					},
+					resetProperty: property => {
+						if (property === 'color') {
+							this.model.setColor(undefined);
+						} else {
+							this.model.setIcon(undefined);
+						}
+						changed();
+					},
 				},
 				onNameChange: name => {
 					this.model.setName(name);
 					this.nameInput.value = name;
-					changed();
-				},
-				onReset: () => {
-					this.model.setColor(undefined);
-					this.model.setIcon(undefined);
-					this.appearance.value?.layout();
 					changed();
 				},
 				onSubmit: () => void this.submit(),

@@ -15,6 +15,7 @@ import { KeyCodeUtils } from '../../../base/common/keyCodes.js';
 import { Disposable, toDisposable } from '../../../base/common/lifecycle.js';
 import { isMacintosh, isWeb, isWindows } from '../../../base/common/platform.js';
 import { mock } from '../../../base/test/common/mock.js';
+import { IContextViewService } from '../../../platform/contextview/browser/contextView.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../base/test/common/utils.js';
 import { AccessibleContentProvider, AccessibleViewType, AccesibleViewContentProvider, IAccessibleViewService } from '../../../platform/accessibility/browser/accessibleView.js';
 import { IConfigurationService } from '../../../platform/configuration/common/configuration.js';
@@ -83,16 +84,37 @@ suite('AppearanceCustomization', () => {
 		await editor.setInput(input, undefined, {}, CancellationToken.None);
 		editor.layout(new dom.Dimension(396, 600));
 		const name = host.querySelector<HTMLInputElement>('.appearance-editor-name-field input')!;
+		// Without a request for the name, the editor opens on the selected color, which leaves the name as a title
+		editor.focus();
+		const opensOnColor = dom.getActiveElement()?.closest('.appearance-swatches') !== null && dom.getActiveElement()?.getAttribute('aria-checked') === 'true';
 		name.focus();
 		press(name, 'F1', 112, { altKey: true });
 		const help = providers[0];
-		assert.ok(help.provideContent().includes('Reset to Default clears both color and icon'));
+		const helpNamesDefaults = help.provideContent().includes('The first color and the first icon are the defaults.');
 		help.onClose();
 		await Promise.resolve();
 		help.dispose();
 		name.value = 'Updated';
 		name.dispatchEvent(new Event('input'));
 		host.querySelector<HTMLElement>('.appearance-swatch[aria-label="Red"]')!.click();
+		const resetColor = host.querySelector<HTMLElement>('.appearance-swatch[aria-label="Default"]')!;
+		resetColor.focus();
+		movingFocus(() => press(resetColor, 'Enter', 13));
+		const afterColorReset = {
+			iconRetained: host.querySelector('[aria-current="true"]')?.ariaLabel === 'beaker',
+			defaultColorSelected: resetColor.getAttribute('aria-checked') === 'true',
+			redundantResetButtons: host.querySelectorAll('.appearance-reset-property').length,
+			focusOnColorPreset: dom.getActiveElement()?.classList.contains('appearance-swatch') ?? false,
+		};
+		host.querySelector<HTMLElement>('.appearance-swatch[aria-label="Red"]')!.click();
+		// The icon catalog marks the default icon; choosing it resets only the icon
+		type(host.querySelector<HTMLInputElement>('.icon-select-input-container input')!, 'terminal');
+		click(host.querySelector<HTMLElement>('[role="option"][aria-label="terminal"]')!);
+		const afterIconReset = {
+			defaultIconSelected: host.querySelector('[aria-current="true"]')?.ariaLabel === 'terminal',
+			helpMentionsIndividualResets: help.provideContent().includes('Reset Color and Reset Icon'),
+			colorRetained: host.querySelector('.appearance-swatch[aria-label="Red"]')?.getAttribute('aria-checked') === 'true',
+		};
 		theme.setTheme(new TestColorTheme({ 'input.background': '#ffffff', 'terminal.ansiRed': '#ff0000' }, ColorScheme.LIGHT));
 		const lightNameColor = Color.Format.CSS.parse(name.style.color)!;
 		theme.setTheme(new TestColorTheme({ 'input.background': '#000000', 'terminal.ansiRed': '#ff0000' }, ColorScheme.DARK));
@@ -100,23 +122,36 @@ suite('AppearanceCustomization', () => {
 		name.focus();
 		press(name, 'ArrowDown', 40);
 		const enteredColors = dom.getActiveElement()?.getAttribute('role') === 'radio';
-		const resetActions = Array.from(host.querySelectorAll<HTMLElement>('.monaco-button'))
-			.filter(button => button.textContent?.startsWith('Reset'));
-		const resetLabels = resetActions.map(button => button.textContent);
-		resetActions.find(button => button.textContent === 'Reset to Default')!.click();
+		const resetLabels = Array.from(host.querySelectorAll<HTMLElement>('.monaco-button'), button => button.textContent).filter(label => label?.startsWith('Reset'));
+		// Choosing the default color, first among the colors, resets the color too
+		host.querySelector<HTMLElement>('.appearance-swatch[aria-label="Default"]')!.click();
 		const save = () => Array.from(host.querySelectorAll<HTMLElement>('.appearance-editor-footer .monaco-button')).find(button => button.textContent === 'Save')!;
-		save().click();
+		press(name, 'Enter', 13, { metaKey: isMacintosh, ctrlKey: !isMacintosh, isComposing: true });
+		press(name, 'Enter', 13, { metaKey: isMacintosh, ctrlKey: !isMacintosh });
 		await timeout(0);
 		const afterFailure = { name: name.value, open: !!editor.input, errors: [...errors] };
 		save().click();
 		await timeout(0);
 		assert.deepStrictEqual({
-			resetLabels,
+			opensOnColor, helpNamesDefaults, resetLabels, afterColorReset, afterIconReset,
 			lightNameReadable: lightNameColor.getContrastRatio(Color.white) >= 4.5,
 			lightNameStillRed: lightNameColor.rgba.r > 0 && lightNameColor.rgba.g === 0 && lightNameColor.rgba.b === 0,
 			darkNameColor, enteredColors, afterFailure, saved, closed: !editor.input, changedParts: summaries[0]?.changedParts,
 		}, {
-			resetLabels: ['Reset to Default'],
+			opensOnColor: true,
+			helpNamesDefaults: true,
+			resetLabels: [],
+			afterColorReset: {
+				iconRetained: true,
+				defaultColorSelected: true,
+				redundantResetButtons: 0,
+				focusOnColorPreset: true,
+			},
+			afterIconReset: {
+				defaultIconSelected: true,
+				helpMentionsIndividualResets: false,
+				colorRetained: true,
+			},
 			lightNameReadable: true,
 			lightNameStillRed: true,
 			darkNameColor: 'var(--vscode-terminal-ansiRed)',
@@ -158,7 +193,9 @@ suite('AppearanceCustomization', () => {
 		const button = (label: string) => Array.from(host.querySelectorAll<HTMLElement>('.appearance-editor-footer .monaco-button')).find(element => element.textContent === label)!;
 		await editor.setInput(input, undefined, {}, CancellationToken.None);
 		const name = host.querySelector<HTMLInputElement>('.appearance-editor-name-field input')!;
-		const nameState = { value: name.value, readOnly: name.readOnly, disabled: name.disabled };
+		editor.focus();
+		// A read-only title is plain text: not a Tab stop, and focus starts on the colors
+		const nameState = { value: name.value, readOnly: name.readOnly, disabled: name.disabled, tabStop: name.tabIndex >= 0, plain: !!name.closest('.appearance-editor-name.read-only'), focusedColor: !!dom.getActiveElement()?.closest('.appearance-swatches') };
 		host.querySelector<HTMLElement>('.appearance-swatch[aria-label="Red"]')!.click();
 		button('Cancel').click();
 		const canceled = summaries.map(summary => summary.hadChanges);
@@ -170,7 +207,7 @@ suite('AppearanceCustomization', () => {
 		await pending.complete();
 		await timeout(0);
 		assert.deepStrictEqual({ nameState, canceled, beforeCompletion, completed: summaries.map(summary => summary.hadChanges) }, {
-			nameState: { value: 'vscode', readOnly: true, disabled: false },
+			nameState: { value: 'vscode', readOnly: true, disabled: false, tabStop: false, plain: true, focusedColor: true },
 			canceled: [false],
 			beforeCompletion: 1,
 			completed: [false, true],
@@ -194,6 +231,7 @@ suite('AppearanceCustomization', () => {
 			otherColors,
 			apply: patch => patches.push(patch),
 			reset: () => resets.push('all'),
+			resetProperty: property => resets.push(property),
 			onClose: summary => summaries.push(summary),
 			...overrides,
 		};
@@ -226,13 +264,15 @@ suite('AppearanceCustomization', () => {
 			[IThemeService, theme],
 			[IConfigurationService, new TestConfigurationService()],
 			[IContextKeyService, store.add(new MockContextKeyService())],
+			[IContextViewService, new class extends mock<IContextViewService>() { }()],
 		), true));
 		const controller = store.add(services.createInstance(AppearanceCustomization));
-		const mount = () => store.add(controller.embed(host, options, () => { }, options.onClose));
+		const mount = () => store.add(controller.embed(host, options, options.onClose));
 		const query = <T extends HTMLElement = HTMLElement>(selector: string) => host.querySelector<T>(selector);
 		const queryAll = <T extends HTMLElement = HTMLElement>(selector: string) => Array.from(host.querySelectorAll<T>(selector));
 		const swatches = () => queryAll('.appearance-swatches .appearance-swatch');
-		const expand = (property: AppearanceCustomizationProperty) => click(query(`${property === 'color' ? '.appearance-swatches' : '.appearance-icon-presets'} .appearance-more`)!, true);
+		// The icon search shows by default; Custom Color swaps the color picker into its place
+		const expand = (property: AppearanceCustomizationProperty) => property === 'color' ? click(query('.appearance-custom-color')!, true) : query('.icon-select-input-container input')!.focus();
 		return { expand, host, target, options, patches, resets, summaries, providers, keybindings, theme, services, controller, mount, query, queryAll, swatches };
 	}
 
@@ -266,41 +306,62 @@ suite('AppearanceCustomization', () => {
 		return elements.flatMap((element, index) => element.getAttribute('aria-checked') === 'true' ? [index] : []);
 	}
 
-	test('embedded pickers expand under their own labels, replace icon presets without hidden keyboard stops, and leave dismissal to the form', () => {
-		const { controller, host, options, query, queryAll } = setup();
-		const embedded = store.add(controller.embed(host, options, () => { }));
-		const colorMore = query('.appearance-swatches .appearance-more')!;
-		const iconMore = query('.appearance-icon-presets .appearance-more')!;
-		const swatchGroup = query('.appearance-swatches .appearance-preset-group')!;
-		const alignedPresets = swatchGroup.lastElementChild!.getBoundingClientRect().right === swatchGroup.getBoundingClientRect().right;
-		click(colorMore);
-		const colorSection = query('.appearance-color-section')!;
-		const colorOrder = colorSection.previousElementSibling === query('.appearance-swatches') && colorSection.nextElementSibling === query('.appearance-icon-presets');
-		const colorPreset = query<HTMLElement>('.appearance-swatch')!;
-		colorPreset.focus();
-		press(colorPreset, 'ArrowDown', 40);
-		const downToHex = dom.getActiveElement() === query('.appearance-hex-header');
-		click(iconMore);
-		embedded.layout();
-		press(iconMore, 'Home', 36);
-		const visibleStop = dom.getActiveElement() === iconMore;
-		press(iconMore, 'ArrowDown', 40);
-		const downToSearch = dom.getActiveElement() === query('.appearance-icon-search input');
-		press(query('.appearance-icon-search input')!, 'ArrowUp', 38);
-		const upToDisclosure = dom.getActiveElement() === iconMore;
-		const escape = press(iconMore, 'Escape', 27);
-		assert.deepStrictEqual({
-			alignedPresets, colorOrder, downToHex, visibleStop, downToSearch, upToDisclosure,
-			presetsHidden: query<HTMLElement>('.appearance-icon-presets .appearance-preset-group')!.style.display === 'none',
-			gridHeight: query<HTMLElement>('.appearance-icons .icon-select-box-container > .monaco-scrollable-element')?.style.height,
-			resets: queryAll('.appearance-reset').length,
-			disclosureChecked: iconMore.hasAttribute('aria-checked'),
-			escapePrevented: escape.defaultPrevented,
-			connected: embedded.domNode.isConnected,
-		}, {
-			alignedPresets: true, colorOrder: true, downToHex: true, visibleStop: true, downToSearch: true, upToDisclosure: true,
-			presetsHidden: true, gridHeight: '216px', resets: 0, disclosureChecked: false, escapePrevented: false, connected: true,
+	test('Custom Color swaps in the color picker and offers Back to Icons only while it is open', () => {
+		const { mount, query, queryAll, patches } = setup();
+		const embedded = mount();
+		const custom = query<HTMLButtonElement>('.appearance-custom-color')!;
+		const back = query<HTMLButtonElement>('button[aria-label="Back to Icons"]')!;
+		const detail = query('.appearance-detail-views')!;
+		const height = () => detail.getBoundingClientRect().height;
+		const state = () => ({
+			search: !!query('.icon-select-input-container input')?.checkVisibility({ visibilityProperty: true }),
+			color: !!query('.appearance-color-editor')?.checkVisibility({ visibilityProperty: true }),
+			expanded: custom.ariaExpanded,
+			back: back.checkVisibility({ visibilityProperty: true }),
 		});
+		const icons = { ...state(), backFollowsCustomColor: custom.nextElementSibling === back, presets: queryAll('.appearance-icon-presets, .appearance-more').length, headings: queryAll('.appearance-row-header, .appearance-row-label').length };
+		const iconHeight = height();
+		movingFocus(() => click(custom, true));
+		const colors = state();
+		const colorHeight = height();
+		back.firstElementChild!.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
+		const pressBack = state();
+		movingFocus(() => click(back, true));
+		const returned = { ...state(), focused: dom.getActiveElement() === custom };
+		movingFocus(() => click(custom, true));
+		movingFocus(() => press(query('.appearance-hex-header')!, 'Escape', 27));
+		const escaped = { ...state(), focused: dom.getActiveElement() === custom };
+		movingFocus(() => click(custom, true));
+		query('.appearance-hex-header')!.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
+		const pressInside = state();
+		query('.appearance-swatch')!.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
+		const pressOutside = state();
+		movingFocus(() => custom.focus());
+		movingFocus(() => press(custom, 'ArrowDown', 40));
+		const down = { ...state(), focusedInEditor: !!query('.appearance-color-section')?.contains(dom.getActiveElement()) };
+		embedded.showIcons();
+		const iconView = { search: true, color: false, expanded: 'false', back: false };
+		const colorView = { search: false, color: true, expanded: 'true', back: true };
+		assert.deepStrictEqual({ icons, colors, pressBack, returned, escaped, pressInside, pressOutside, down, focusMovedOut: !!query('.appearance-icon-section')?.contains(dom.getActiveElement()) || dom.getActiveElement() === custom, sameHeight: colorHeight === iconHeight && height() === iconHeight, patches }, {
+			icons: { ...iconView, backFollowsCustomColor: true, presets: 0, headings: 0 },
+			colors: colorView,
+			pressBack: colorView,
+			returned: { ...iconView, focused: true },
+			escaped: { ...iconView, focused: true },
+			pressInside: colorView,
+			pressOutside: iconView,
+			down: { ...colorView, focusedInEditor: true },
+			focusMovedOut: true, sameHeight: true, patches: [],
+		});
+	});
+
+	test('Custom Color is marked for any single color outside the presets', () => {
+		const marked = (color: string | undefined) => {
+			const { mount, query } = setup({ appearance: { icon: undefined, color } });
+			mount();
+			return query('.appearance-custom-color')!.classList.contains('checked');
+		};
+		assert.deepStrictEqual([undefined, 'terminal.ansiRed', 'terminal.ansiBrightBlue', '#123456', mixedAppearanceValue].map(color => marked(color as string | undefined)), [false, false, true, true, false]);
 	});
 
 	test('a clicked swatch takes focus, so Enter repeats it rather than the previous swatch', () => {
@@ -318,7 +379,7 @@ suite('AppearanceCustomization', () => {
 		const { mount, query, patches } = setup({ appearance: { icon: mixedAppearanceValue, color: mixedAppearanceValue } });
 		mount();
 		const first = query<HTMLElement>('.appearance-swatch')!;
-		const more = query<HTMLElement>('.appearance-swatches .appearance-more')!;
+		const more = query<HTMLElement>('.appearance-custom-color')!;
 		movingFocus(() => first.focus());
 		const afterPassiveFocus = {
 			patches: [...patches],
@@ -346,71 +407,98 @@ suite('AppearanceCustomization', () => {
 	test('embedded icon grid selects the focused icon, while search results are only focused', () => {
 		const { mount, query, patches } = setup();
 		mount();
-		query<HTMLElement>('.appearance-icon-presets .appearance-more')!.click();
 		const input = query<HTMLInputElement>('.icon-select-input-container input')!;
 		press(input, 'ArrowDown', 40);
 		const fromSearch = patches.length;
 		const grid = query('.icon-select-icons-container')!;
 		grid.focus();
 		press(grid, 'ArrowRight', 39);
-		assert.deepStrictEqual({ fromSearch, fromGrid: patches.length - fromSearch > 0 }, { fromSearch: 0, fromGrid: true });
-	});
-
-	test('arrow navigation enters preset choices without selecting them', () => {
-		const { mount, query, patches } = setup();
-		mount();
-		const colorMore = query('.appearance-swatches .appearance-more')!;
-		const iconMore = query('.appearance-icon-presets .appearance-more')!;
-		movingFocus(() => colorMore.focus());
-		movingFocus(() => press(colorMore, 'ArrowLeft', 37));
-		const color = dom.getActiveElement() as HTMLElement;
-		const enteredColors = color.matches('.appearance-swatch');
-		movingFocus(() => press(color, 'ArrowDown', 40));
-		const icon = dom.getActiveElement() as HTMLElement;
-		const enteredIcons = icon.matches('.appearance-icon-preset');
-		movingFocus(() => iconMore.focus());
-		movingFocus(() => press(iconMore, 'ArrowRight', 39));
-		const returnedToIcon = dom.getActiveElement() === icon;
-		press(iconMore, 'Enter', 13);
-		movingFocus(() => iconMore.focus());
-		movingFocus(() => press(iconMore, 'ArrowLeft', 37));
-		const enteredSearch = dom.getActiveElement() === query('.appearance-icon-search input');
-		assert.deepStrictEqual({ enteredColors, enteredIcons, returnedToIcon, enteredSearch, patches }, {
-			enteredColors: true, enteredIcons: true, returnedToIcon: true, enteredSearch: true,
-			patches: [],
+		const previous = query('.icon-container.focused')!.getBoundingClientRect();
+		press(grid, 'ArrowDown', 40);
+		const next = query('.icon-container.focused')!.getBoundingClientRect();
+		assert.deepStrictEqual({ fromSearch, fromGrid: patches.length - fromSearch > 0, rowMove: [next.left - previous.left, next.top - previous.top] }, {
+			fromSearch: 0, fromGrid: true, rowMove: [0, 36],
 		});
 	});
 
-	test('the color field and hue strip are keyboard-operable sliders that update the draft', () => {
+	test('arrow navigation moves between the colors and the icon search without selecting', () => {
+		const { mount, query, patches } = setup();
+		mount();
+		const custom = query('.appearance-custom-color')!;
+		const input = query<HTMLInputElement>('.icon-select-input-container input')!;
+		movingFocus(() => custom.focus());
+		movingFocus(() => press(custom, 'ArrowLeft', 37));
+		const color = dom.getActiveElement() as HTMLElement;
+		const enteredColors = color.matches('.appearance-swatch');
+		movingFocus(() => press(color, 'ArrowDown', 40));
+		const enteredSearch = dom.getActiveElement() === input;
+		movingFocus(() => press(input, 'ArrowUp', 38));
+		const returnedToColors = dom.getActiveElement() === color;
+		assert.deepStrictEqual({ enteredColors, enteredSearch, returnedToColors, patches }, {
+			enteredColors: true, enteredSearch: true, returnedToColors: true, patches: [],
+		});
+	});
+
+	test('the custom picker tab stops follow the visual order, and Down from hex reaches the color field', () => {
+		const { mount, expand, query, queryAll, swatches, patches } = setup({ appearance: { icon: undefined, color: '#808080' } });
+		mount();
+		expand('color');
+		const hex = query('.appearance-hex-header')!;
+		const field = query('[aria-label="Saturation and brightness"]')!;
+		const hue = query('[aria-label="Hue"]')!;
+		const tabStops = queryAll('.appearance-color-section [tabindex="0"]').filter(element => element.getClientRects().length > 0);
+		hex.focus();
+		press(hex, 'ArrowDown', 40);
+		const downToField = dom.getActiveElement() === field;
+		press(field, 'ArrowRight', 39);
+		const afterColorChange = patches.length;
+		movingFocus(() => hue.focus());
+		movingFocus(() => swatches()[1].focus());
+		assert.deepStrictEqual({
+			tabOrder: tabStops.map(element => element === hex ? 'hex' : element.ariaLabel),
+			visualOrder: hex.getBoundingClientRect().bottom <= field.getBoundingClientRect().top && field.getBoundingClientRect().right <= hue.getBoundingClientRect().left,
+			downToField,
+			focusChangedColor: patches.length !== afterColorChange,
+		}, {
+			tabOrder: ['hex', 'Saturation and brightness', 'Hue'],
+			visualOrder: true,
+			downToField: true,
+			focusChangedColor: false,
+		});
+	});
+
+	test('the color field adjusts saturation and brightness with the arrow keys', () => {
 		const { mount, expand, query, patches } = setup({ appearance: { icon: undefined, color: '#808080' } });
 		mount();
 		expand('color');
 		const field = query('[aria-label="Saturation and brightness"]')!;
-		const hue = query('[aria-label="Hue"]')!;
 		field.focus();
 		press(field, 'ArrowRight', 39);
 		press(field, 'ArrowDown', 40);
-		hue.focus();
-		const dial = hue.querySelector<HTMLElement>('.slider')!;
-		const top = () => parseFloat(dial.style.top);
-		const initialTop = top();
-		press(hue, 'ArrowDown', 40);
-		const lowerTop = top();
-		const lowerHue = hue.getAttribute('aria-valuenow');
-		press(hue, 'ArrowUp', 38);
 		assert.deepStrictEqual({
-			tabStops: [field.tabIndex, hue.tabIndex],
-			hidden: field.closest('[aria-hidden="true"]') !== null,
 			changed: patches.length,
 			saturation: field.getAttribute('aria-valuenow'),
 			brightness: field.getAttribute('aria-valuetext'),
-			hue: [lowerHue, hue.getAttribute('aria-valuenow')],
-			dial: [lowerTop > initialTop, top() < lowerTop],
-		}, {
-			tabStops: [0, 0], hidden: false, changed: 2,
-			saturation: '1', brightness: '1% saturation, 49% brightness', hue: ['1', '0'],
-			dial: [true, true],
-		});
+		}, { changed: 2, saturation: '1', brightness: '1% saturation, 49% brightness' });
+	});
+
+	test('the hue dial moves in the direction of the vertical arrow keys', () => {
+		const { mount, expand, query } = setup({ appearance: { icon: undefined, color: '#408040' } });
+		mount();
+		expand('color');
+		const hue = query('[aria-label="Hue"]')!;
+		const dial = hue.querySelector<HTMLElement>('.slider')!;
+		const position = () => parseFloat(dial.style.top);
+		const initial = position();
+		hue.focus();
+		press(hue, 'ArrowUp', 38);
+		const up = position();
+		press(hue, 'ArrowDown', 40, { shiftKey: true });
+		assert.deepStrictEqual({
+			movedUp: up < initial,
+			movedDown: position() > initial,
+			hue: hue.getAttribute('aria-valuenow'),
+		}, { movedUp: true, movedDown: true, hue: '129' });
 	});
 
 	test('embedded color controls use a standard focus stroke separated from their fill', function () {
@@ -480,7 +568,7 @@ suite('AppearanceCustomization', () => {
 	test('embedded presets and icon cells leave room for their separated focus outlines', () => {
 		const { mount, expand, query, queryAll } = setup();
 		mount();
-		const presets = queryAll('.appearance-icon-presets .appearance-preset-group .appearance-choice').map(element => element.getBoundingClientRect());
+		const presets = queryAll('.appearance-swatches .appearance-choice:not([hidden])').map(element => element.getBoundingClientRect());
 		expand('icon');
 		const grid = query('.icon-select-icons-container')!;
 		const icons = queryAll('.icon-container').map(element => element.getBoundingClientRect());
@@ -491,11 +579,11 @@ suite('AppearanceCustomization', () => {
 			targets: presets.map(rect => [rect.width, rect.height]),
 			gridGap: icons[firstRow.length].top - icons[0].bottom,
 			edgeGutters: [icons[0].left - gridBox.left, icons[0].top - gridBox.top, gridBox.right - firstRow.at(-1)!.right].every(gap => gap >= 2),
-		}, { presetGaps: true, targets: Array.from({ length: 8 }, () => [32, 32]), gridGap: 4, edgeGutters: true });
+		}, { presetGaps: true, targets: Array.from({ length: 9 }, () => [28, 28]), gridGap: 4, edgeGutters: true });
 	});
 
-	test('selection markers stay flush with the target bottom and clear the centered glyph', () => {
-		const { mount, expand, host, query, queryAll } = setup({ appearance: { icon: 'beaker', color: 'terminal.ansiRed' } });
+	test('a chosen color and icon keep their bottom marker, and glyphs stay centered', () => {
+		const { mount, expand, host, query, queryAll } = setup({ appearance: { icon: 'rocket', color: 'terminal.ansiRed' } });
 		host.style.setProperty('--vscode-foreground', 'rgb(255, 255, 255)');
 		mount();
 		const geometry = (elements: HTMLElement[]) => elements.every(element => {
@@ -575,12 +663,53 @@ suite('AppearanceCustomization', () => {
 		});
 	});
 
-	test('only the icon grid scrolls while the search and disclosure stay in place', () => {
+	test('the hex color shows the default color\'s value without writing it', () => {
+		const { mount, expand, theme, query, patches } = setup({ defaultColor: 'descriptionForeground' });
+		theme.setTheme(new TestColorTheme({ 'descriptionForeground': '#717171' }));
+		mount();
+		expand('color');
+		const header = query('.appearance-hex-header')!;
+		press(header, 'Enter', 13);
+		const input = query<HTMLInputElement>('.appearance-hex-input')!;
+		const shown = { hex: query('.appearance-hex-value')?.textContent, label: header.getAttribute('aria-label'), input: input.value };
+		// Committing the unchanged value keeps Default rather than storing the theme's color
+		press(input, 'Enter', 13);
+		assert.deepStrictEqual({ shown, patches }, {
+			shown: { hex: '#717171', label: 'Hex color #717171, default', input: '#717171' }, patches: [],
+		});
+	});
+
+	test('with a custom color, Custom Color says so and Left moves to the color before it', () => {
+		const { mount, query } = setup({ appearance: { icon: undefined, color: '#123456' } });
+		mount();
+		const custom = query('.appearance-custom-color')!;
+		movingFocus(() => custom.focus());
+		movingFocus(() => press(custom, 'ArrowLeft', 37));
+		const swatches = [...custom.parentElement!.querySelectorAll('.appearance-swatch')];
+		assert.deepStrictEqual({ description: custom.getAttribute('aria-description'), focusedLast: dom.getActiveElement() === swatches.at(-1) }, {
+			description: 'Selected: #123456', focusedLast: true,
+		});
+	});
+
+	test('the colors focus the selected one, including a non-preset color that Custom Color holds', () => {
+		const focused = (color: string) => {
+			const { mount } = setup({ appearance: { icon: undefined, color } });
+			const embedded = mount();
+			embedded.focus('color');
+			const active = dom.getActiveElement();
+			const result = active?.getAttribute('aria-label');
+			embedded.dispose();
+			return result;
+		};
+		assert.deepStrictEqual([focused('terminal.ansiBlue'), focused('#123456')], ['Blue', 'Custom Color']);
+	});
+
+	test('only the icon grid scrolls while the colors and search stay in place', () => {
 		const { mount, expand, query } = setup();
 		const embedded = mount();
 		expand('icon');
 		const grid = query('.icon-select-icons-container')!;
-		const fixed = () => ['.appearance-icon-presets', '.icon-select-input-container'].map(selector => Math.round(query(selector)!.getBoundingClientRect().top));
+		const fixed = () => ['.appearance-custom-color', '.icon-select-input-container input'].map(selector => Math.round(query(selector)!.getBoundingClientRect().top));
 		const before = fixed();
 		grid.scrollTop = 200;
 		grid.dispatchEvent(new WheelEvent('wheel', { deltaY: 200, bubbles: true }));
@@ -588,9 +717,20 @@ suite('AppearanceCustomization', () => {
 		assert.deepStrictEqual({
 			panelScrolls: embedded.domNode.scrollHeight > embedded.domNode.clientHeight + 1,
 			gridScrolls: grid.scrollHeight > grid.clientHeight,
-			gridBounded: grid.clientHeight > 0 && grid.clientHeight <= 216,
+			gridBounded: grid.clientHeight > 0 && grid.clientHeight <= 144,
 			cell: [option.offsetWidth, option.offsetHeight], fixedUnchanged: fixed().every((top, index) => top === before[index]),
 		}, { panelScrolls: false, gridScrolls: true, gridBounded: true, cell: [32, 32], fixedUnchanged: true });
+	});
+
+	test('the icon grid fills the room its host gives it with whole rows only', () => {
+		const { mount, expand, query } = setup();
+		const embedded = mount();
+		expand('icon');
+		const viewport = query('.icon-select-icons-container')!.closest<HTMLElement>('.monaco-scrollable-element')!;
+		const searchBottom = query('.icon-select-input-container')!.getBoundingClientRect().bottom;
+		// Room for five rows of 36px and part of a sixth
+		embedded.layout(searchBottom + 200);
+		assert.strictEqual(Math.round(viewport.getBoundingClientRect().height), 180);
 	});
 
 	test('one emoji entered in the search applies without rewriting native text or selection', () => {
@@ -705,17 +845,15 @@ suite('AppearanceCustomization', () => {
 		store.add(toDisposable(() => model.close()));
 		const panel = store.add(services.invokeFunction(accessor => new AppearanceCombinedPanel(host, model, {
 			showAccessibleView: () => { }, getAccessibleViewType: () => undefined, emojiPicker,
-		}, () => { }, { hoverService: accessor.get(IHoverService), themeService: accessor.get(IThemeService), contextKeyService: accessor.get(IContextKeyService) })));
-		click(panel.domNode.querySelector<HTMLElement>('.appearance-icon-presets .appearance-more')!, true);
+		}, { hoverService: accessor.get(IHoverService), themeService: accessor.get(IThemeService), contextKeyService: accessor.get(IContextKeyService) })));
 		const input = panel.domNode.querySelector<HTMLInputElement>('.icon-select-input-container input')!;
-		const hint = panel.domNode.querySelector<HTMLElement>('.appearance-emoji-hint');
 		return {
-			placeholder: input.placeholder, ariaLabel: input.ariaLabel, hint: hint?.textContent,
-			describedByHint: !!hint && input.getAttribute('aria-describedby') === hint.id, hintFocusable: !!hint && hint.tabIndex >= 0,
+			placeholder: input.placeholder, ariaLabel: input.ariaLabel, description: input.getAttribute('aria-description'),
+			hintElement: !!panel.domNode.querySelector('.appearance-emoji-hint'),
 		};
 	}
 
-	test('the icon search names the emoji shortcut only where emoji insertion is supported', () => {
+	test('the icon search describes the emoji shortcut, without a visible hint, only where emoji insertion is supported', () => {
 		const { services, host, options } = setup();
 		const picker = { shortcut: 'Shortcut' };
 		assert.deepStrictEqual({
@@ -723,9 +861,9 @@ suite('AppearanceCustomization', () => {
 			noEmojiPicker: renderIconPanel(services, host, options, undefined),
 			codicons: renderIconPanel(services, host, { ...options, capabilities: { name: false, customColor: false, emoji: false } }, picker),
 		}, {
-			emojiPicker: { placeholder: 'Search icons or enter an emoji', ariaLabel: 'Search icons', hint: 'Emoji picker: Shortcut', describedByHint: true, hintFocusable: false },
-			noEmojiPicker: { placeholder: 'Search icons or enter an emoji', ariaLabel: 'Search icons', hint: undefined, describedByHint: false, hintFocusable: false },
-			codicons: { placeholder: 'Search icons', ariaLabel: 'Search icons', hint: undefined, describedByHint: false, hintFocusable: false },
+			emojiPicker: { placeholder: 'Search icons or enter an emoji', ariaLabel: 'Search icons', description: 'Emoji picker: Shortcut', hintElement: false },
+			noEmojiPicker: { placeholder: 'Search icons or enter an emoji', ariaLabel: 'Search icons', description: null, hintElement: false },
+			codicons: { placeholder: 'Search icons', ariaLabel: 'Search icons', description: null, hintElement: false },
 		});
 	});
 
@@ -734,7 +872,7 @@ suite('AppearanceCustomization', () => {
 		mount();
 		expand('icon');
 		const desktop = !isWeb && (isWindows || isMacintosh);
-		assert.strictEqual(query('.appearance-emoji-hint')?.textContent, !desktop ? undefined : isMacintosh ? 'Emoji picker: \u2303\u2318Space' : 'Emoji picker: Windows+.');
+		assert.strictEqual(query('.icon-select-input-container input')?.getAttribute('aria-description') ?? undefined, !desktop ? undefined : isMacintosh ? 'Emoji picker: \u2303\u2318Space' : 'Emoji picker: Windows+.');
 	});
 
 	test('the icon catalog retains exact aliases and searches metadata without writing on open', () => {
@@ -752,6 +890,20 @@ suite('AppearanceCustomization', () => {
 		type(input, '');
 		assert.deepStrictEqual({ catalog: original, current, searched, before, patches, changed: query('[aria-current="true"]')?.ariaLabel }, {
 			catalog: [...getPickableIcons().map(icon => icon.id), 'plus'], current: 'plus', searched: ['add', 'repo-create'], before: [], patches: [{ icon: 'repo-create' }], changed: 'repo-create',
+		});
+	});
+
+	test('the expanded catalog marks the default icon and choosing it clears only the icon', () => {
+		const { mount, expand, query, patches, resets } = setup({ defaultIcon: Codicon.folder, appearance: { icon: undefined, color: 'terminal.ansiRed' } });
+		mount();
+		expand('icon');
+		const initial = { current: query('[aria-current="true"]')?.ariaLabel, patches: [...patches] };
+		type(query<HTMLInputElement>('.icon-select-input-container input')!, 'rocket');
+		click(query('[role="option"][aria-label="rocket"]')!);
+		type(query<HTMLInputElement>('.icon-select-input-container input')!, 'folder');
+		click(query('[role="option"][aria-label="folder"]')!);
+		assert.deepStrictEqual({ initial, patches, resets, current: query('[aria-current="true"]')?.ariaLabel, color: query('.appearance-swatch[aria-checked="true"]')?.ariaLabel }, {
+			initial: { current: 'folder', patches: [] }, patches: [{ icon: 'rocket' }], resets: ['icon'], current: 'folder', color: 'Red',
 		});
 	});
 
@@ -839,7 +991,7 @@ suite('AppearanceCustomization', () => {
 	test('disposing an embedded form while help is open cannot resurrect it or steal focus', async () => {
 		const { mount, query, target, providers, summaries } = setup();
 		const embedded = mount();
-		const more = query('.appearance-swatches .appearance-more')!;
+		const more = query('.appearance-custom-color')!;
 		more.focus();
 		press(more, 'F1', 112, { altKey: true });
 		embedded.dispose();
@@ -855,7 +1007,7 @@ suite('AppearanceCustomization', () => {
 		mount();
 		keybindings.delete('alt+F1');
 		keybindings.set('shift+alt+F1', 'editor.action.accessibilityHelp');
-		const more = query('.appearance-swatches .appearance-more')!;
+		const more = query('.appearance-custom-color')!;
 		more.focus();
 		const unbound = press(more, 'F1', 112, { altKey: true });
 		const help = press(more, 'F1', 112, { altKey: true, shiftKey: true });
@@ -887,7 +1039,7 @@ suite('AppearanceCustomization', () => {
 		const embedded = mount();
 		const initial = { checked: checked(swatches()), description: query('.appearance-swatches [role="radiogroup"]')?.getAttribute('aria-description') };
 		embedded.update({ icon: 'bell', color: 'terminal.ansiRed' });
-		assert.deepStrictEqual({ initial, synced: checked(swatches()), icon: query('.appearance-icon-preset[aria-checked="true"]')?.ariaLabel, patches }, {
+		assert.deepStrictEqual({ initial, synced: checked(swatches()), icon: query('[aria-current="true"]')?.ariaLabel, patches }, {
 			initial: { checked: [], description: 'The selected items use different colors.' }, synced: [1], icon: 'bell', patches: [],
 		});
 	});
