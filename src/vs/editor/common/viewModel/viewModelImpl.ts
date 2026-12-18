@@ -10,7 +10,7 @@ import { Event } from '../../../base/common/event.js';
 import { Disposable, IDisposable } from '../../../base/common/lifecycle.js';
 import * as platform from '../../../base/common/platform.js';
 import * as strings from '../../../base/common/strings.js';
-import { ConfigurationChangedEvent, EditorOption, filterValidationDecorations, filterFontDecorations, FindComputedEditorOptionValueById } from '../config/editorOptions.js';
+import { ConfigurationChangedEvent, EditorOption, EditorWrappingStrategy, filterValidationDecorations, filterFontDecorations, FindComputedEditorOptionValueById } from '../config/editorOptions.js';
 import { EDITOR_FONT_DEFAULTS } from '../config/fontInfo.js';
 import { CursorsController } from '../cursor/cursor.js';
 import { CursorConfiguration, CursorState, EditOperationType, IColumnSelectData, PartialCursorState } from '../cursorCommon.js';
@@ -98,7 +98,7 @@ export class ViewModel extends Disposable implements IViewModel {
 		} else {
 			const options = this._configuration.options;
 			const fontInfo = options.get(EditorOption.fontInfo);
-			const wrappingStrategy = options.get(EditorOption.wrappingStrategy);
+			const wrappingStrategy = this._getWrappingStrategy();
 			const wrappingInfo = options.get(EditorOption.wrappingInfo);
 			const wrappingIndent = options.get(EditorOption.wrappingIndent);
 			const wordBreak = options.get(EditorOption.wordBreak);
@@ -273,24 +273,40 @@ export class ViewModel extends Disposable implements IViewModel {
 		return new StableViewport(null, 0);
 	}
 
+	private _getWrappingStrategy(): EditorWrappingStrategy {
+		const options = this._configuration.options;
+		const strategy = options.get(EditorOption.wrappingStrategy);
+		if (strategy !== 'auto') {
+			return strategy;
+		}
+		if (!options.get(EditorOption.wrappingInfo).isViewportWrapping || options.get(EditorOption.fontInfo).isMonospace || options.get(EditorOption.wrapOnEscapedLineFeeds)) {
+			return 'simple';
+		}
+		return 'auto';
+	}
+
+	private _onWrappingChanged(eventsCollector: ViewModelEventsCollector): void {
+		eventsCollector.emitViewEvent(new viewEvents.ViewFlushedEvent());
+		eventsCollector.emitViewEvent(new viewEvents.ViewLineMappingChangedEvent());
+		eventsCollector.emitViewEvent(new viewEvents.ViewDecorationsChangedEvent(null));
+		this._cursor.onLineMappingChanged(eventsCollector);
+		this._decorations.onLineMappingChanged();
+		this.viewLayout.onFlushed(this.getLineCount(), this._getCustomLineHeights());
+	}
+
 	private _onConfigurationChanged(eventsCollector: ViewModelEventsCollector, e: ConfigurationChangedEvent): void {
 		const stableViewport = this._captureStableViewport();
 		const options = this._configuration.options;
 		const fontInfo = options.get(EditorOption.fontInfo);
-		const wrappingStrategy = options.get(EditorOption.wrappingStrategy);
+		const wrappingStrategy = this._getWrappingStrategy();
 		const wrappingInfo = options.get(EditorOption.wrappingInfo);
 		const wrappingIndent = options.get(EditorOption.wrappingIndent);
 		const wordBreak = options.get(EditorOption.wordBreak);
+		const wrapOnEscapedLineFeeds = options.get(EditorOption.wrapOnEscapedLineFeeds);
 		const useTwoCellFullwidthCharacters = options.get(EditorOption.effectiveFullwidthCharacterWidth) === 'twoCells';
 
-		if (this._lines.setWrappingSettings(fontInfo, wrappingStrategy, wrappingInfo.wrappingColumn, wrappingIndent, wordBreak, useTwoCellFullwidthCharacters)) {
-			eventsCollector.emitViewEvent(new viewEvents.ViewFlushedEvent());
-			eventsCollector.emitViewEvent(new viewEvents.ViewLineMappingChangedEvent());
-			eventsCollector.emitViewEvent(new viewEvents.ViewDecorationsChangedEvent(null));
-			this._cursor.onLineMappingChanged(eventsCollector);
-			this._decorations.onLineMappingChanged();
-			this.viewLayout.onFlushed(this.getLineCount(), this._getCustomLineHeights());
-
+		if (this._lines.setWrappingSettings(fontInfo, wrappingStrategy, wrappingInfo.wrappingColumn, wrappingIndent, wordBreak, wrapOnEscapedLineFeeds, useTwoCellFullwidthCharacters)) {
+			this._onWrappingChanged(eventsCollector);
 			this._updateConfigurationViewLineCount.schedule();
 		}
 
@@ -321,8 +337,12 @@ export class ViewModel extends Disposable implements IViewModel {
 	 */
 	onDidChangeContentOrInjectedText(e: textModelEvents.InternalModelContentChangeEvent | textModelEvents.ModelInjectedTextChangedEvent): void {
 
-		try {
-			const eventsCollector = this._eventDispatcher.beginEmitViewEvents();
+		this._emitViewEvent(eventsCollector => {
+			if (e instanceof textModelEvents.InternalModelContentChangeEvent && !e.contentChangedEvent.isFlush && this._lines.updateWrappingStrategy()) {
+				this._onWrappingChanged(eventsCollector);
+				this.viewLayout.onHeightMaybeChanged();
+				return;
+			}
 
 			let hadOtherModelChange = false;
 			let hadModelLineChangeThatChangedLineMapping = false;
@@ -436,9 +456,7 @@ export class ViewModel extends Disposable implements IViewModel {
 				this._cursor.onLineMappingChanged(eventsCollector);
 				this._decorations.onLineMappingChanged();
 			}
-		} finally {
-			this._eventDispatcher.endEmitViewEvents();
-		}
+		});
 
 		// Update the configuration and reset the centered view line
 		const viewportStartWasValid = this._viewportStart.isValid;

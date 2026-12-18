@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { IDisposable } from '../../../base/common/lifecycle.js';
-import { WrappingIndent } from '../config/editorOptions.js';
+import { EditorWrappingStrategy, WrappingIndent } from '../config/editorOptions.js';
 import { FontInfo } from '../config/fontInfo.js';
 import { IPosition, Position } from '../core/position.js';
 import { Range } from '../core/range.js';
@@ -22,7 +22,8 @@ import { LineInjectedText } from '../textModelEvents.js';
 export interface IViewModelLines extends IDisposable {
 	createCoordinatesConverter(): ICoordinatesConverter;
 
-	setWrappingSettings(fontInfo: FontInfo, wrappingStrategy: 'simple' | 'advanced', wrappingColumn: number, wrappingIndent: WrappingIndent, wordBreak: 'normal' | 'keepAll', useTwoCellFullwidthCharacters: boolean): boolean;
+	setWrappingSettings(fontInfo: FontInfo, wrappingStrategy: EditorWrappingStrategy, wrappingColumn: number, wrappingIndent: WrappingIndent, wordBreak: 'normal' | 'keepAll', wrapOnEscapedLineFeeds: boolean, useTwoCellFullwidthCharacters: boolean): boolean;
+	updateWrappingStrategy(): boolean;
 	setTabSize(newTabSize: number): boolean;
 	getHiddenAreas(): Range[];
 	setHiddenAreas(_ranges: readonly Range[]): boolean;
@@ -76,7 +77,8 @@ export class ViewModelLinesFromProjectedModel implements IViewModelLines {
 	private wrappingColumn: number;
 	private wrappingIndent: WrappingIndent;
 	private wordBreak: 'normal' | 'keepAll';
-	private wrappingStrategy: 'simple' | 'advanced';
+	private wrappingStrategy: EditorWrappingStrategy;
+	private useDOMLineBreaks!: boolean;
 	private wrapOnEscapedLineFeeds: boolean;
 	private useTwoCellFullwidthCharacters: boolean;
 
@@ -96,7 +98,7 @@ export class ViewModelLinesFromProjectedModel implements IViewModelLines {
 		monospaceLineBreaksComputerFactory: ILineBreaksComputerFactory,
 		fontInfo: FontInfo,
 		tabSize: number,
-		wrappingStrategy: 'simple' | 'advanced',
+		wrappingStrategy: EditorWrappingStrategy,
 		wrappingColumn: number,
 		wrappingIndent: WrappingIndent,
 		wordBreak: 'normal' | 'keepAll',
@@ -130,6 +132,7 @@ export class ViewModelLinesFromProjectedModel implements IViewModelLines {
 
 	private _constructLines(resetHiddenAreas: boolean, previousLineBreaks: ((ModelLineProjectionData | null)[]) | null): void {
 		this.modelLineProjections = [];
+		this.useDOMLineBreaks = this._shouldUseDOMLineBreaks();
 
 		if (resetHiddenAreas) {
 			this.hiddenAreasDecorationIds = this.model.deltaDecorations(this.hiddenAreasDecorationIds, []);
@@ -283,28 +286,28 @@ export class ViewModelLinesFromProjectedModel implements IViewModelLines {
 		return true;
 	}
 
-	public setWrappingSettings(fontInfo: FontInfo, wrappingStrategy: 'simple' | 'advanced', wrappingColumn: number, wrappingIndent: WrappingIndent, wordBreak: 'normal' | 'keepAll', useTwoCellFullwidthCharacters: boolean): boolean {
+	public setWrappingSettings(fontInfo: FontInfo, wrappingStrategy: EditorWrappingStrategy, wrappingColumn: number, wrappingIndent: WrappingIndent, wordBreak: 'normal' | 'keepAll', wrapOnEscapedLineFeeds: boolean, useTwoCellFullwidthCharacters: boolean): boolean {
 		const equalFontInfo = this.fontInfo.equals(fontInfo);
 		const equalWrappingStrategy = (this.wrappingStrategy === wrappingStrategy);
-		const equalWrappingColumn = (this.wrappingColumn === wrappingColumn);
 		const equalWrappingIndent = (this.wrappingIndent === wrappingIndent);
 		const equalWordBreak = (this.wordBreak === wordBreak);
+		const equalWrapOnEscapedLineFeeds = (this.wrapOnEscapedLineFeeds === wrapOnEscapedLineFeeds);
 		const equalUseTwoCellFullwidthCharacters = (this.useTwoCellFullwidthCharacters === useTwoCellFullwidthCharacters);
-		if (equalFontInfo && equalWrappingStrategy && equalWrappingColumn && equalWrappingIndent && equalWordBreak && equalUseTwoCellFullwidthCharacters) {
+		const sameWrappingOptions = equalFontInfo && equalWrappingStrategy && equalWrappingIndent && equalWordBreak && equalWrapOnEscapedLineFeeds && equalUseTwoCellFullwidthCharacters;
+		if (sameWrappingOptions && this.wrappingColumn === wrappingColumn) {
 			return false;
 		}
-
-		const onlyWrappingColumnChanged = (equalFontInfo && equalWrappingStrategy && !equalWrappingColumn && equalWrappingIndent && equalWordBreak && equalUseTwoCellFullwidthCharacters);
 
 		this.fontInfo = fontInfo;
 		this.wrappingStrategy = wrappingStrategy;
 		this.wrappingColumn = wrappingColumn;
 		this.wrappingIndent = wrappingIndent;
 		this.wordBreak = wordBreak;
+		this.wrapOnEscapedLineFeeds = wrapOnEscapedLineFeeds;
 		this.useTwoCellFullwidthCharacters = useTwoCellFullwidthCharacters;
 
 		let previousLineBreaks: ((ModelLineProjectionData | null)[]) | null = null;
-		if (onlyWrappingColumnChanged) {
+		if (sameWrappingOptions && !this.useDOMLineBreaks) {
 			previousLineBreaks = [];
 			for (let i = 0, len = this.modelLineProjections.length; i < len; i++) {
 				previousLineBreaks[i] = this.modelLineProjections[i].getProjectionData();
@@ -316,12 +319,26 @@ export class ViewModelLinesFromProjectedModel implements IViewModelLines {
 		return true;
 	}
 
-	public createLineBreaksComputer(_context?: ILineBreaksComputerContext): ILineBreaksComputer {
-		const lineBreaksComputerFactory = (
-			this.wrappingStrategy === 'advanced'
-				? this._domLineBreaksComputerFactory
-				: this._monospaceLineBreaksComputerFactory
+	private _shouldUseDOMLineBreaks(): boolean {
+		// Bound synchronous browser layout for both many short lines and a single long line.
+		return this.wrappingStrategy === 'advanced' || (
+			this.wrappingStrategy === 'auto' && this.model.getLineCount() <= 1_000 && this.model.getValueLength() <= 10_000
 		);
+	}
+
+	public updateWrappingStrategy(): boolean {
+		if (this.useDOMLineBreaks === this._shouldUseDOMLineBreaks()) {
+			return false;
+		}
+		// Crossing the size limit changes the wrapping of untouched lines too.
+		this._constructLines(/*resetHiddenAreas*/false, null);
+		return true;
+	}
+
+	public createLineBreaksComputer(_context?: ILineBreaksComputerContext): ILineBreaksComputer {
+		// An external context (e.g. deleted lines in a diff) can exceed the model size.
+		const useDOM = _context ? this.wrappingStrategy === 'advanced' : this.useDOMLineBreaks;
+		const lineBreaksComputerFactory = useDOM ? this._domLineBreaksComputerFactory : this._monospaceLineBreaksComputerFactory;
 		const context: ILineBreaksComputerContext = _context ?? {
 			getLineContent: (lineNumber: number): string => {
 				return this.model.getLineContent(lineNumber);
@@ -1176,7 +1193,11 @@ export class ViewModelLinesFromModelAsIs implements IViewModelLines {
 		return false;
 	}
 
-	public setWrappingSettings(_fontInfo: FontInfo, _wrappingStrategy: 'simple' | 'advanced', _wrappingColumn: number, _wrappingIndent: WrappingIndent): boolean {
+	public setWrappingSettings(_fontInfo: FontInfo, _wrappingStrategy: EditorWrappingStrategy, _wrappingColumn: number, _wrappingIndent: WrappingIndent): boolean {
+		return false;
+	}
+
+	public updateWrappingStrategy(): boolean {
 		return false;
 	}
 
