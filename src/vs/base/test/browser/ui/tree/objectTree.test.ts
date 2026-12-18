@@ -174,6 +174,23 @@ suite('ObjectTree', function () {
 			});
 		});
 
+		test('Alt+Left preserves expanded descendants when recursive collapse is enabled', () => {
+			tree.updateOptions({ collapseRecursive: true });
+			tree.setChildren(null, [{ element: 1, children: [{ element: 2, children: [{ element: 3 }] }] }]);
+			tree.setFocus([1]);
+
+			dispatchKeydown(tree.getHTMLElement(), 'ArrowLeft', 'ArrowLeft', 37, true);
+			const collapsed = tree.getListRenderCount(null);
+			tree.expand(1);
+			const reopened = tree.getListRenderCount(null);
+			dispatchKeydown(tree.getHTMLElement(), 'ArrowLeft', 'ArrowLeft', 37);
+			tree.expand(1);
+
+			assert.deepStrictEqual({ collapsed, reopened, reopenedWithoutAlt: tree.getListRenderCount(null) }, {
+				collapsed: 1, reopened: 3, reopenedWithoutAlt: 2,
+			});
+		});
+
 		test('should skip filtered elements', () => {
 			filter = el => el % 2 === 0;
 
