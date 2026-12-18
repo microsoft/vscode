@@ -59,7 +59,7 @@ import { IChatModel, IChatResponseModel } from '../../common/model/chatModel.js'
 import { ChatMode, IChatMode } from '../../common/chatModes.js';
 import { agentReg } from '../../common/requestParser/chatRequestParser.js';
 import { ElicitationState, IChatService, IChatToolInvocation } from '../../common/chatService/chatService.js';
-import { IChatRequestVariableEntry, ISCMHistoryItemChangeRangeVariableEntry, ISCMHistoryItemChangeVariableEntry } from '../../common/attachments/chatVariableEntries.js';
+import { formatAgentFeedbackPrompt, IChatRequestVariableEntry, isAgentFeedbackVariableEntry, ISCMHistoryItemChangeRangeVariableEntry, ISCMHistoryItemChangeVariableEntry } from '../../common/attachments/chatVariableEntries.js';
 import { IChatRequestViewModel, IChatResponseViewModel, isRequestVM } from '../../common/model/chatViewModel.js';
 import { IChatViewHostService } from '../chatViewHost.js';
 import { IChatWidgetHistoryService } from '../../common/widget/chatWidgetHistoryService.js';
@@ -1738,11 +1738,16 @@ export function registerChatActions() {
 }
 
 export function stringifyItem(item: IChatRequestViewModel | IChatResponseViewModel, includeName = true): string {
-	if (isRequestVM(item)) {
-		return (includeName ? `${item.username}: ` : '') + item.messageText;
-	} else {
-		return (includeName ? `${item.username}: ` : '') + item.response.toString();
+	const prefix = includeName ? `${item.username}: ` : '';
+	if (!isRequestVM(item)) {
+		return prefix + item.response.toString();
 	}
+
+	const feedbackItems = item.variables
+		.filter(isAgentFeedbackVariableEntry)
+		.flatMap(entry => entry.feedbackItems);
+
+	return prefix + formatAgentFeedbackPrompt(item.messageText, feedbackItems);
 }
 
 export interface IToolFilteringOptions {

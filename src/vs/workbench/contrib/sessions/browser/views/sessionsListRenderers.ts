@@ -66,6 +66,7 @@ import { IOpenerService } from '../../../../../platform/opener/common/opener.js'
 import { ILabelService } from '../../../../../platform/label/common/label.js';
 import { BRANCH_CHANGES_CHANGESET_ID, getChatCapabilities, getGitHubRepositoryOfRemoteFile, getSessionPresentationWorkspace, getSessionStatusMessage, getSessionWorkspaceKind, GITHUB_REMOTE_FILE_SCHEME, IChat, ISession, ISessionWorkspace, SessionStatus, SessionWorkspaceKind, hasMixedChatHarnesses } from '../../../../services/sessions/common/session.js';
 import { ISessionChangesStats, readChatChangesStats } from '../../../../services/sessions/common/sessionChangesStatsCache.js';
+import { acquireCanvasIconClasses } from '../../../canvases/browser/canvasIcons.js';
 import { AgentSessionApprovalModel, agentSessionApprovalId, IAgentSessionApprovalInfo } from '../../../chat/browser/agentSessions/agentSessionApprovalModel.js';
 import { getTerminalExecutionTargetDescription, getTerminalExecutionTargetMessage } from '../../../chat/common/chat.js';
 import { IVoicePlaybackService } from '../../../chat/common/voicePlaybackService.js';
@@ -1711,7 +1712,6 @@ export class SessionItemRenderer implements ITreeRenderer<SessionListItem, Fuzzy
 		if (!isSessionItem(element)) {
 			return;
 		}
-		template.container.closest('.monaco-list-row')?.classList.toggle('sessions-disclosure-row', node.collapsible);
 		this.renderSession(element, template, node.collapsible, node.filterData && createMatches(node.filterData));
 		this.options.onDidRenderElement?.(element, template.container, template.elementDisposables);
 	}
@@ -1724,6 +1724,8 @@ export class SessionItemRenderer implements ITreeRenderer<SessionListItem, Fuzzy
 
 	private renderSession(element: ISession, template: ISessionItemTemplate, collapsible: boolean, matches?: IMatch[]): void {
 		template.elementDisposables.clear();
+		const row = template.container.closest('.monaco-list-row');
+		row?.classList.toggle('sessions-disclosure-row', collapsible);
 		const scheduledSessionResources = this.rowConfig.scheduledSessionResources;
 		this.scheduledIndicatorRenderer.render(reader => element.mainChat.read(reader).resource, template, () => this.options.focusSession?.(element),
 			scheduledSessionResources ? reader => scheduledSessionResources.read(reader).has(element.resource.toString()) : undefined);
@@ -2057,7 +2059,9 @@ export class SessionItemRenderer implements ITreeRenderer<SessionListItem, Fuzzy
 			template.container.classList.toggle('in-progress', sessionStatus === SessionStatus.InProgress);
 			template.container.classList.toggle('needs-input', sessionStatus === SessionStatus.NeedsInput);
 			template.container.classList.toggle('unread', !isRead && !isArchived);
-			template.container.classList.toggle('quick-chat', isQuickChat && this.rowConfig.useCompactQuickChatRows && isTitleOnlySession(element, reader, this.rowConfig));
+			const compactQuickChat = isQuickChat && this.rowConfig.useCompactQuickChatRows && isTitleOnlySession(element, reader, this.rowConfig);
+			template.container.classList.toggle('quick-chat', compactQuickChat);
+			row?.classList.toggle('session-quick-chat-row', compactQuickChat);
 			const titleOnlyAttempt = isTitleOnlyComparisonAttempt(element, reader, this.rowConfig);
 			template.container.classList.toggle('title-only', titleOnlyAttempt);
 			let showComparisonAttemptStatus = titleOnlyAttempt && !inline && (this.options.shouldShowComparisonAttemptStatus?.(element, reader) ?? true);
@@ -3418,7 +3422,10 @@ export class SessionSectionRenderer implements ITreeRenderer<SessionListItem, Fu
 		template.icon.style.display = '';
 		template.elementDisposables.add(autorun(reader => {
 			const state = entry.state.read(reader);
-			template.icon.className = `session-section-icon ${ThemeIcon.asClassName(state === PinnedCanvasState.Unavailable ? Codicon.circleSlash : Codicon.preview)}`;
+			const iconClasses = state === PinnedCanvasState.Unavailable
+				? ThemeIcon.asClassNameArray(Codicon.circleSlash)
+				: reader.delayedStore.add(acquireCanvasIconClasses(entry.canvas.read(reader)?.icon)).classes;
+			template.icon.className = ['session-section-icon', ...iconClasses].join(' ');
 			template.container.classList.toggle('pending', state === PinnedCanvasState.Pending);
 			template.container.classList.toggle('unavailable', state === PinnedCanvasState.Unavailable);
 			template.label.textContent = entry.title.read(reader);

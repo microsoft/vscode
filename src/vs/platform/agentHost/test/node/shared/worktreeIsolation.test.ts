@@ -2003,6 +2003,22 @@ suite('WorktreeIsolation', () => {
 		});
 	});
 
+	test('resolveWorkingDirectoryForResume shares a single checkout repair with a co-owner', async () => {
+		const isolation = createIsolation(disposables);
+		const worktree = URI.joinPath(worktreesRoot, 'shared-missing');
+		await isolation.recordAdoptedWorktreeMetadata(sessionUri, { branchName, baseBranch: 'main', worktreePath: worktree, repositoryRoot: repoRoot });
+
+		const [resolved] = await Promise.all([
+			isolation.resolveWorkingDirectoryForResume(sessionUri, sessionId, worktree),
+			isolation.recreateSharedWorktree({ worktree, repositoryRoot: repoRoot, branchName }),
+		]);
+
+		assert.deepStrictEqual({
+			resolved: resolved.toString(),
+			recreated: addExistingCalls.map(call => ({ worktree: call.worktree.toString(), branchName: call.branchName })),
+		}, { resolved: worktree.toString(), recreated: [{ worktree: worktree.toString(), branchName }] });
+	});
+
 	test('resolveWorkingDirectoryForResume recreates a missing shared worktree for a chat working in a subfolder of it, and resumes it in that subfolder (PR review)', async () => {
 		const central = disposables.add(new AgentHostDatabase(':memory:'));
 		const isolation = createIsolation(disposables, { centralDatabase: central });

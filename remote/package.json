@@ -4,9 +4,9 @@
   "packageManager": "pnpm@12.26.0",
   "nativeBuild": {
     "runtime": "node",
-    "target": "24.22.3",
+    "target": "24.23.0",
     "disturl": "https://nodejs.org/dist",
-    "msBuildId": "504318",
+    "msBuildId": "509537",
     "buildFromSource": true,
     "forceProcessConfig": true
   },

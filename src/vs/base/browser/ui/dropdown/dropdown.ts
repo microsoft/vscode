@@ -224,11 +224,19 @@ export class DropdownMenu extends BaseDropdown {
 
 		super.show();
 
+		// Resolved after showing, so that visibility listeners can still provide the actions
+		const actions = this.actions;
+		if (actions.length === 0) {
+			// Context menu services neither show an empty menu nor call `onHide` for it
+			this.hide();
+			return;
+		}
+
 		this.element.classList.add('active');
 
 		this._options.contextMenuProvider.showContextMenu({
 			getAnchor: () => this._options.getAnchor?.() ?? this.element,
-			getActions: () => this.actions,
+			getActions: () => actions,
 			getActionsContext: () => this.menuOptions ? this.menuOptions.context : null,
 			getActionViewItem: (action, options) => this.menuOptions && this.menuOptions.actionViewItemProvider ? this.menuOptions.actionViewItemProvider(action, options) : undefined,
 			getKeyBinding: action => this.menuOptions && this.menuOptions.getKeyBinding ? this.menuOptions.getKeyBinding(action) : undefined,

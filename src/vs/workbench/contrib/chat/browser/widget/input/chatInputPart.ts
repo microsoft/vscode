@@ -922,8 +922,8 @@ export class ChatInputPart extends Disposable implements IHistoryNavigationWidge
 		return this._inlineAttachments?.project()?.text ?? this._inputEditor.getValue();
 	}
 
-	setHistoryKey(historyKey: string | undefined): void {
-		this.history.setHistoryKey(historyKey);
+	setHistoryKey(historyKey: string | undefined, additionalHistoryKey?: string): void {
+		this.history.setHistoryKey(historyKey, additionalHistoryKey);
 	}
 
 	readonly dnd: ChatDragAndDrop;
@@ -3059,6 +3059,11 @@ export class ChatInputPart extends Disposable implements IHistoryNavigationWidge
 		return this._chatInputTodoListWidget.value?.hasTodos() ?? false;
 	}
 
+	/** Capture the input before it is cleared so a host can commit it to history after accepting the send. */
+	prepareHistoryEntry(): () => void {
+		return this.history.prepareAppend(this._getFilteredEntry(this.getCurrentInputState()));
+	}
+
 	/**
 	 * Reset the input and update history.
 	 * @param userQuery If provided, this will be added to the history. Followups and programmatic queries should not be passed.
@@ -3997,7 +4002,11 @@ export class ChatInputPart extends Disposable implements IHistoryNavigationWidge
 		this.chatInputOverlay = dom.$('.chat-input-overlay');
 		this.chatCustomizationMigrationNoticeContainer = elements.chatCustomizationMigrationNoticeContainer;
 		container.append(this.container);
-		this._pickerFocusListeners.value = trackChatInputPickerFocus(this.container);
+		this._pickerFocusListeners.value = trackChatInputPickerFocus(this.container, {
+			container: elements.inputContainer,
+			editor: elements.editorContainer,
+			focus: () => this.focus(),
+		});
 		this.container.append(this.chatInputOverlay);
 		this.container.classList.toggle('compact', this.options.renderStyle === 'compact');
 
@@ -4525,7 +4534,7 @@ export class ChatInputPart extends Disposable implements IHistoryNavigationWidge
 			hiddenItemStrategy: HiddenItemStrategy.NoHide,
 			actionViewItemProvider: (action, options) => {
 				if (action.id === AICustomizationManagementCommands.OpenEditor && action instanceof MenuItemAction) {
-					return this.instantiationService.createInstance(ChatCustomizationsActionViewItem, action, options, this.instantiationService.createInstance(ChatCustomizationsHover), 'chatInput', undefined, false, undefined);
+					return this.instantiationService.createInstance(ChatCustomizationsActionViewItem, action, options, this.instantiationService.createInstance(ChatCustomizationsHover), 'chatInput', undefined, undefined);
 				}
 				if (action.id === CHAT_ATTACH_CONTEXT_ACTION_ID && action instanceof MenuItemAction) {
 					return this.attachContextActionViewItem = this.instantiationService.createInstance(MenuEntryActionViewItem, action, options);

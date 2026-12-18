@@ -4,14 +4,15 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { generateUuid } from '../../../base/common/uuid.js';
+import { agentHostStateChannelPolicy } from '../common/agentHostChannel.js';
 import { ActionType } from '../common/state/sessionActions.js';
 import { JsonRpcErrorCodes, ProtocolError } from '../common/state/sessionProtocol.js';
 import type { Turn } from '../common/state/sessionState.js';
 import { DEFAULT_MAX_REASSEMBLY_BYTES } from '../common/webPubSub/chunking.js';
 
 const pageBytes = 4 * 1024 * 1024;
-// Includes room for the JSON-RPC envelope, sequence, and cursor.
-const maximumBytes = DEFAULT_MAX_REASSEMBLY_BYTES - 1024;
+// A windowed page costs at most two UTF-16 bytes per byte of UTF-8 JSON.
+const windowedPageBytes = agentHostStateChannelPolicy.maximumBufferedBytes / 2;
 
 /** A connection's boundary between retained and displayed turns. Never stored in authoritative state. */
 export class ChatHistoryView {
@@ -21,19 +22,35 @@ export class ChatHistoryView {
 	private _length = 0;
 	private _lastTurn: WeakRef<Turn> | undefined;
 	private _lastPrivateSeq = Infinity;
+	private _pendingPage: Promise<void> | undefined;
+	private readonly _maximumBytes: number;
 	readonly count: number;
 
-	constructor(count: number, private readonly _project: (turn: Turn) => Turn) {
+	constructor(count: number, private readonly _project: (turn: Turn) => Turn, readonly windowed: boolean) {
 		if (!Number.isSafeInteger(count) || count < 0) {
 			throw new ProtocolError(JsonRpcErrorCodes.InvalidParams, 'Invalid chat view turn count');
 		}
 		this.count = Math.min(100, Math.max(1, count));
+		// Reserve room for the JSON-RPC envelope, sequence, and cursor.
+		this._maximumBytes = (windowed ? windowedPageBytes : DEFAULT_MAX_REASSEMBLY_BYTES) - 1024;
 	}
 
 	get hiddenCount(): number { return this._hidden; }
+	get pendingPage(): Promise<void> | undefined { return this._pendingPage; }
 
 	recordPrivateDelivery(serverSeq: number): void {
 		this._lastPrivateSeq = serverSeq;
+	}
+
+	/** Pages share a FIFO channel, so the latest send covers all earlier pages. */
+	trackPageDelivery(sent: Promise<void>): void {
+		this._pendingPage = sent;
+		const clear = () => {
+			if (this._pendingPage === sent) {
+				this._pendingPage = undefined;
+			}
+		};
+		sent.then(clear, clear);
 	}
 
 	resume(previous: ChatHistoryView, turns: readonly Turn[], lastSeen: number): boolean {
@@ -93,7 +110,7 @@ export class ChatHistoryView {
 	}
 
 	private _page(turns: readonly Turn[], end: number, bytes: number, kind: 'fetch' | 'snapshot' | 'notification' = 'fetch') {
-		if (bytes > maximumBytes) {
+		if (bytes > this._maximumBytes) {
 			throw new ProtocolError(JsonRpcErrorCodes.InternalError, 'Chat snapshot exceeds the transport message size limit without history');
 		}
 		const page: Turn[] = [];
@@ -104,8 +121,8 @@ export class ChatHistoryView {
 			if (page.length && bytes + turnBytes > pageBytes) {
 				break;
 			}
-			if (bytes + turnBytes > maximumBytes) {
-				if (kind === 'notification' || (kind === 'snapshot' && turnBytes <= maximumBytes)) {
+			if (bytes + turnBytes > this._maximumBytes) {
+				if (kind !== 'fetch') {
 					break;
 				}
 				throw new ProtocolError(JsonRpcErrorCodes.InternalError, 'Chat turn exceeds the transport message size limit');

@@ -5936,7 +5936,6 @@ suite('CopilotAgent', () => {
 		interface IAnchorInternalsAnchor { readonly directory: URI; readonly _workspaceDirectories: readonly URI[]; readonly _discovered: { readonly value: { readonly _discovery: { readonly _onDidChange: Emitter<void> } } | undefined } }
 		interface IAnchorInternalsController {
 			liveAnchorKeys(): readonly string[];
-			refreshDiscovery(): Promise<void>;
 			acquireAnchor(directory: URI, additionalDirectories: readonly URI[], workspaceless: boolean): IReference<IAnchorInternalsAnchor>;
 			getCustomizationsSettled(): Promise<readonly Customization[]>;
 			readonly _anchors: ReadonlyMap<string, { readonly anchor: IAnchorInternalsAnchor }>;
@@ -6057,8 +6056,6 @@ suite('CopilotAgent', () => {
 					await agent.materializeChat(main, exactChatContext(session, main, session), JSON.stringify({ sdkSessionId: mainSdkSessionId }));
 				},
 				context: (chat: URI) => exactChatContext(session, chat, isEqual(chat, main) ? session : chat),
-				/** The fake SDK session backing the chat's runtime. */
-				sdkSession: (chat: URI) => sdkSessions.get(getPeerChatStub(agent, chat)!.sessionId)!,
 				/** What the chat's SDK session was launched with. */
 				applied: (chat: URI) => summarize(getPeerChatStub(agent, chat)!.appliedSnapshot),
 				/** The session's published customizations (`SessionState.customizations`). */
@@ -6374,134 +6371,6 @@ suite('CopilotAgent', () => {
 				afterSession: [],
 				finalized: undefined,
 			});
-		});
-
-		test('a peer is released once no subagent runs, and stops scanning its folder until it resumes, so an archived peer\'s removed worktree is not scanned', async () => {
-			const fixture = await createAnchorFixture(false);
-			afterTest(() => fixture.dispose());
-			const { agent, client, session, f1, f2 } = fixture;
-			const peer = await fixture.createPeer('peer-f2', f2);
-			await agent.chats.sendMessage(peer, 'Work in the second folder', [f2], undefined, undefined, undefined, fixture.context(peer));
-			const controller = (agent as unknown as AnchorInternals)._activeClients.get(session)!.pluginController;
-			// The folders the runtime is asked to scan for hooks and MCP servers, which fail for a folder that is gone.
-			const scanned = new Set<string>();
-			const discoverHooks = client.discoverHooks;
-			client.discoverHooks = async params => {
-				params.projectPaths?.forEach(path => scanned.add(path));
-				return discoverHooks(params);
-			};
-			const discoverMcp = client.discoverMcp;
-			client.discoverMcp = async params => {
-				if (params.workingDirectory) {
-					scanned.add(params.workingDirectory);
-				}
-				return discoverMcp(params);
-			};
-			const rescan = async () => {
-				scanned.clear();
-				await controller.refreshDiscovery();
-				return [...scanned].sort();
-			};
-			const whileLive = { anchors: [...controller.liveAnchorKeys()].sort(), scanned: await rescan() };
-			// Like a running turn or detached shell, a running subagent keeps the chat from being released.
-			const peerRuntime = getPeerChatStub(agent, peer)!;
-			const shells = stub(peerRuntime, 'hasRunningDetachedShells').resolves(false);
-			const subagent = stub(peerRuntime, 'hasActiveSubagents').get(() => true);
-			const releasableWithSubagent = await agent.chats.canReleaseChat!(peer, fixture.context(peer));
-			subagent.restore();
-			const releasable = await agent.chats.canReleaseChat!(peer, fixture.context(peer));
-			shells.restore();
-
-			await agent.chats.releaseChat(peer, fixture.context(peer), { reason: () => 'archived', canContinue: () => true });
-			const afterRelease = { anchors: [...controller.liveAnchorKeys()], scanned: await rescan() };
-
-			await agent.chats.sendMessage(peer, 'Continue in the second folder', [f2], undefined, undefined, undefined, fixture.context(peer));
-			const afterResume = { anchors: [...controller.liveAnchorKeys()].sort(), scanned: await rescan(), agents: fixture.applied(peer).agents };
-
-			assert.deepStrictEqual({ whileLive, releasableWithSubagent, releasable, afterRelease, afterResume }, {
-				whileLive: { anchors: [f1.toString(), f2.toString()].sort(), scanned: [f1.fsPath, f2.fsPath].sort() },
-				releasableWithSubagent: false,
-				releasable: true,
-				afterRelease: { anchors: [f1.toString()], scanned: [f1.fsPath] },
-				afterResume: { anchors: [f1.toString(), f2.toString()].sort(), scanned: [f1.fsPath, f2.fsPath].sort(), agents: ['f2-agent'] },
-			});
-		});
-
-		/** Starts releasing `peer`'s runtime and holds the release while its SDK session disconnects. */
-		async function startBlockedRelease(fixture: Awaited<ReturnType<typeof createAnchorFixture>>, peer: URI) {
-			const sdk = fixture.sdkSession(peer);
-			const disconnectStarted = new DeferredPromise<void>();
-			const disconnecting = new DeferredPromise<void>();
-			const disconnect = stub(sdk, 'disconnect').callsFake(async () => {
-				disconnectStarted.complete();
-				await disconnecting.p;
-			});
-			disposables.add(toDisposable(() => disconnect.restore()));
-			const release = fixture.agent.chats.releaseChat(peer, fixture.context(peer), { reason: () => 'archived', canContinue: () => true });
-			await disconnectStarted.p;
-			return { sdk, release, finishDisconnect: () => disconnecting.complete() };
-		}
-
-		test('a send arriving while a peer\'s runtime is released waits for the release, then resumes the peer', async () => {
-			const fixture = await createAnchorFixture(false);
-			afterTest(() => fixture.dispose());
-			const { agent, f2 } = fixture;
-			const peer = await fixture.createPeer('peer-f2', f2);
-			await agent.chats.sendMessage(peer, 'Work in the second folder', [f2], undefined, undefined, undefined, fixture.context(peer));
-			const launchesBefore = fixture.launches.length;
-			const { sdk, release, finishDisconnect } = await startBlockedRelease(fixture, peer);
-			const send = agent.chats.sendMessage(peer, 'Restored and sent', [f2], undefined, undefined, undefined, fixture.context(peer));
-			await timeout(10);
-			const sendsWhileDisconnecting = sdk.sendCalls;
-			finishDisconnect();
-			await release;
-			await send;
-
-			assert.deepStrictEqual({
-				sendsWhileDisconnecting,
-				sends: sdk.sendCalls,
-				resumed: fixture.launches.slice(launchesBefore).map(launch => launch.sdkSessionId),
-				live: getPeerChatStub(agent, peer) !== undefined,
-			}, { sendsWhileDisconnecting: 1, sends: 2, resumed: [sdk.sessionId], live: true });
-		});
-
-		test('deleting a peer while a send waits for its runtime\'s release runs the send first instead of deadlocking', async () => {
-			const fixture = await createAnchorFixture(false);
-			afterTest(() => fixture.dispose());
-			const { agent, client, f2 } = fixture;
-			const peer = await fixture.createPeer('peer-f2', f2);
-			await agent.chats.sendMessage(peer, 'Work in the second folder', [f2], undefined, undefined, undefined, fixture.context(peer));
-			const { sdk, release, finishDisconnect } = await startBlockedRelease(fixture, peer);
-			const send = agent.chats.sendMessage(peer, 'Restored and sent', [f2], undefined, undefined, undefined, fixture.context(peer));
-			await timeout(10);
-			const dispose = agent.chats.disposeChat(peer, fixture.context(peer));
-			await timeout(10);
-			finishDisconnect();
-			await Promise.all([release, send, dispose]);
-
-			assert.deepStrictEqual({ sends: sdk.sendCalls, deleted: client.deletedSessionIds, live: getPeerChatStub(agent, peer) !== undefined }, { sends: 2, deleted: [sdk.sessionId], live: false });
-		});
-
-		test('stopping a send that waits for its peer\'s runtime release drops it without waiting for the disconnect', async () => {
-			const fixture = await createAnchorFixture(false);
-			afterTest(() => fixture.dispose());
-			const { agent, f2 } = fixture;
-			const peer = await fixture.createPeer('peer-f2', f2);
-			await agent.chats.sendMessage(peer, 'Work in the second folder', [f2], undefined, undefined, undefined, fixture.context(peer));
-			const launchesBefore = fixture.launches.length;
-			const { sdk, release, finishDisconnect } = await startBlockedRelease(fixture, peer);
-			const send = agent.chats.sendMessage(peer, 'Restored and sent', [f2], undefined, undefined, undefined, fixture.context(peer));
-			await timeout(10);
-			await agent.chats.abort(peer, fixture.context(peer));
-			await send;
-			finishDisconnect();
-			await release;
-
-			assert.deepStrictEqual({
-				sends: sdk.sendCalls,
-				resumed: fixture.launches.slice(launchesBefore).map(launch => launch.sdkSessionId),
-				live: getPeerChatStub(agent, peer) !== undefined,
-			}, { sends: 1, resumed: [], live: false });
 		});
 
 		test('a peer\'s folder-only MCP server still appears in the session\'s list (MCP runtime state is published by every chat)', async () => {
@@ -10914,6 +10783,62 @@ suite('CopilotAgent', () => {
 			});
 		}
 
+		test('a virtual workspace on its own runtime gets the GitHub token it missed while launching, across a shared runtime restart', async () => {
+			const launching = new DeferredPromise<void>();
+			const launch = new DeferredPromise<void>();
+			const { agent, clients, options, launches } = setup(undefined, [], [], undefined, {
+				beforeCreateSession: async () => {
+					launching.complete();
+					await launch.p;
+				},
+			});
+			afterTest(() => disposeAgent(agent));
+			const session = AgentSession.uri('copilotcli', 'virtual-sign-in');
+			const chat = defaultChatUri(session);
+			const directory = URI.parse('vscode-vfs://github/microsoft/vscode');
+			await provisionSession(agent, { session, workingDirectories: [directory] });
+			const registered = agent.chats.prepareTurn!(chat, 'turn', [directory], exactChatContext(session, chat, session));
+			await launching.p;
+			await agent.authenticate('https://api.github.com', 'host-token');
+			await agent.refreshModels();
+			await (agent as unknown as { _requestClientRestart(reason: string): Promise<boolean> })._requestClientRestart('test');
+			launch.complete();
+			await registered;
+			await agent.authenticate('https://api.github.com', 'host-token');
+			assert.deepStrictEqual({
+				updates: launches.map(launch => launch.runtime.gitHubCredentialUpdates.map(update => update.credentials.token)),
+				sharedStops: clients.filter((_, index) => !options[index].sessionFs).reduce((stops, client) => stops + client.stopCallCount, 0),
+			}, { updates: [['host-token']], sharedStops: 1 });
+		});
+
+		test('a chat with its own GitHub credential sends its first turn while a host sign-in is still running', async () => {
+			const copilotApiService = new TestCopilotApiService();
+			const signInRunning = new DeferredPromise<void>();
+			const signInDone = new DeferredPromise<void>();
+			const { agent, launches } = setup(undefined, [], [], undefined, { copilotApiService });
+			afterTest(() => disposeAgent(agent));
+			await agent.authenticate('https://api.github.com', 'host');
+			await agent.refreshModels();
+			copilotApiService.resolveCopilotSkuHandler = async () => {
+				signInRunning.complete();
+				await signInDone.p;
+				return undefined;
+			};
+			const signIn = agent.authenticate('https://api.github.com', 'host-rotated');
+			await signInRunning.p;
+			const session = AgentSession.uri('copilotcli', 'scoped-first-turn');
+			const chat = defaultChatUri(session);
+			const directory = URI.file(process.cwd());
+			const credentials = { getCredential: () => ({ resource: 'https://api.github.com', token: 'sponsor', expiresAt: undefined, revision: 1 }) };
+			const context = { ...exactChatContext(session, chat, session), credentials };
+			await provisionSession(agent, { session, credentials, model: { id: 'gpt-4o' }, workingDirectories: [directory] });
+			const sent = await raceTimeout(agent.chats.sendMessage(chat, 'first', [directory], undefined, 'turn', undefined, context).then(() => true), 1_000);
+			signInDone.complete();
+			await signIn;
+			chatEntriesBySdkId(agent).get(launches[0].sessionId)?.chatSession.discardActiveTurn();
+			assert.deepStrictEqual({ sent, sends: launches.map(launch => launch.runtime.sendCalls) }, { sent: true, sends: [1] });
+		});
+
 		test('Microsoft shared-context rollout leaves explicitly scoped conversation credentials unchanged', async () => {
 			const { agent, options, launches, authenticationService } = setup(undefined, [], [], { [CopilotCliConfigKey.M365Enabled]: true });
 			afterTest(() => disposeAgent(agent));
@@ -13144,6 +13069,151 @@ suite('CopilotAgent', () => {
 		await timeout(0);
 		assert.deepStrictEqual(duringTurn, { stops: 0, disposed: false });
 		assert.deepStrictEqual({ stops: client.stopCallCount, disposed: session.disposed }, { stops: 1, disposed: true });
+	});
+
+	for (const order of ['before', 'after'] as const) {
+		test(`a session that registers while a sign-in runs gets the token it missed, in order with a sign-in queued ${order} its registration`, async () => {
+			const client = new TestCopilotClient([]);
+			const runtime = new MockCopilotSession('launching');
+			const launching = new DeferredPromise<void>();
+			const launch = new DeferredPromise<void>();
+			client.createSession = async () => {
+				launching.complete();
+				await launch.p;
+				return runtime as unknown as CopilotSession;
+			};
+			const agent = createTestAgent(disposables, { copilotClient: client, sessionDataService: disposables.add(new TestSessionDataService()) });
+			const signInStarted = new DeferredPromise<void>();
+			const signInGate = new DeferredPromise<void>();
+			const live = {
+				hasActiveTurn: false,
+				async updateGitHubCredentials() {
+					signInStarted.complete();
+					await signInGate.p;
+					return { success: true };
+				},
+				dispose() { },
+			} satisfies ICredentialUpdateSession;
+			afterTest(() => disposeAgent(agent));
+			await agent.listChatsToMigrate();
+			setDefaultSessionStub(agent, 'live', live);
+			const session = AgentSession.uri('copilotcli', 'launching');
+			const chat = defaultChatUri(session);
+			const directory = URI.file('/workspace');
+			await provisionSession(agent, { session, workingDirectories: [directory] });
+			const registered = agent.chats.prepareTurn!(chat, 'turn', [directory], exactChatContext(session, chat, session));
+			await launching.p;
+			const signIn = agent.authenticate('https://api.github.com', 'T');
+			await signInStarted.p;
+			const queuedFirst = order === 'after' ? agent.authenticate('https://api.github.com', 'T2') : undefined;
+			launch.complete();
+			await registered;
+			const later = queuedFirst ?? agent.authenticate('https://api.github.com', 'T2');
+			signInGate.complete();
+			await Promise.all([signIn, later]);
+			await agent.authenticate('https://api.github.com', 'T2');
+			assert.deepStrictEqual(runtime.gitHubCredentialUpdates.map(update => update.credentials.token), order === 'before' ? ['T', 'T2'] : ['T2']);
+		});
+	}
+
+	for (const failure of ['rejected', 'throws'] as const) {
+		test(`the first turn of a session whose GitHub token update during sign-in is ${failure} runs on the session the runtime restart resumes`, async () => {
+			const client = new TestCopilotClient([]);
+			const runtime = new MockCopilotSession('launching');
+			const resumed = new MockCopilotSession('launching');
+			const sends: string[] = [];
+			runtime.rpc.gitHubAuth.setCredentials = async () => {
+				if (failure === 'throws') {
+					throw new Error('runtime unavailable');
+				}
+				return { success: false, copilotUserResolved: false };
+			};
+			runtime.send = async () => { sends.push('replaced runtime'); return ''; };
+			resumed.send = async () => { sends.push('resumed runtime'); return ''; };
+			const launching = new DeferredPromise<void>();
+			const launch = new DeferredPromise<void>();
+			client.createSession = async () => {
+				launching.complete();
+				await launch.p;
+				return runtime as unknown as CopilotSession;
+			};
+			client.resumeSession = async () => resumed as unknown as CopilotSession;
+			const copilotApiService = new TestCopilotApiService();
+			const signInRunning = new DeferredPromise<void>();
+			const signInDone = new DeferredPromise<void>();
+			copilotApiService.resolveCopilotSkuHandler = async () => {
+				signInRunning.complete();
+				await signInDone.p;
+				return undefined;
+			};
+			const agent = createTestAgent(disposables, { copilotClient: client, copilotApiService, sessionDataService: disposables.add(new TestSessionDataService()) });
+			afterTest(() => disposeAgent(agent));
+			const session = AgentSession.uri('copilotcli', 'launching');
+			const chat = defaultChatUri(session);
+			const directory = URI.file('/workspace');
+			const context = exactChatContext(session, chat, session);
+			await provisionSession(agent, { session, workingDirectories: [directory] });
+			const prepared = agent.chats.prepareTurn!(chat, 'turn', [directory], context);
+			await launching.p;
+			const signIn = agent.authenticate('https://api.github.com', 'T');
+			await signInRunning.p;
+			launch.complete();
+			await prepared;
+			const sent = agent.chats.sendMessage(chat, 'hello', [directory], undefined, 'turn', undefined, context);
+			signInDone.complete();
+			await Promise.all([signIn, sent]);
+			assert.deepStrictEqual({ sends, stops: client.stopCallCount }, { sends: ['resumed runtime'], stops: 1 });
+		});
+	}
+
+	test('the first turn of a session that registers while a sign-in is still running waits for its GitHub token', async () => {
+		const client = new TestCopilotClient([]);
+		const runtime = new MockCopilotSession('launching');
+		const calls: unknown[] = [];
+		const sendStarted = new DeferredPromise<void>();
+		(runtime.rpc.options as { update(params: { execution?: { nextActionPrediction?: unknown } }): Promise<{ success: boolean }> }).update = async params => {
+			if (params.execution?.nextActionPrediction) {
+				calls.push('options');
+			}
+			return { success: true };
+		};
+		const setCredentials = runtime.rpc.gitHubAuth.setCredentials;
+		runtime.rpc.gitHubAuth.setCredentials = async params => { calls.push(`credential ${params.credentials.token}`); return setCredentials(params); };
+		const send = runtime.send.bind(runtime);
+		runtime.send = async () => { calls.push('send'); sendStarted.complete(); return send(); };
+		const launching = new DeferredPromise<void>();
+		const launch = new DeferredPromise<void>();
+		client.createSession = async () => {
+			launching.complete();
+			await launch.p;
+			return runtime as unknown as CopilotSession;
+		};
+		const copilotApiService = new TestCopilotApiService();
+		const signInRunning = new DeferredPromise<void>();
+		const signInDone = new DeferredPromise<void>();
+		copilotApiService.resolveCopilotSkuHandler = async () => {
+			signInRunning.complete();
+			await signInDone.p;
+			return undefined;
+		};
+		const agent = createTestAgent(disposables, { copilotClient: client, copilotApiService, sessionDataService: disposables.add(new TestSessionDataService()) });
+		afterTest(() => disposeAgent(agent));
+		const session = AgentSession.uri('copilotcli', 'launching');
+		const chat = defaultChatUri(session);
+		const directory = URI.file('/workspace');
+		const context = exactChatContext(session, chat, session);
+		await provisionSession(agent, { session, workingDirectories: [directory] });
+		const prepared = agent.chats.prepareTurn!(chat, 'turn', [directory], context);
+		await launching.p;
+		const signIn = agent.authenticate('https://api.github.com', 'T');
+		await signInRunning.p;
+		launch.complete();
+		await prepared;
+		const sent = agent.chats.sendMessage(chat, 'hello', [directory], undefined, 'turn', undefined, context);
+		await raceTimeout(sendStarted.p, 200);
+		signInDone.complete();
+		await Promise.all([signIn, sent]);
+		assert.deepStrictEqual(calls, ['credential T', 'options', 'send']);
 	});
 
 	test('serializes concurrent changed auth tokens so the final session credentials use the latest token', async () => {
@@ -15993,6 +16063,47 @@ suite('CopilotAgent', () => {
 					}
 					await fixture.dispose();
 				}
+			});
+
+			test('changes the working directory after resuming a chat that shares its standard session ID with the SDK', async () => {
+				const fixture = await createFixture(false, false, AgentSession.uri('ahp-session', 'session-wide'));
+				afterTest(() => fixture.dispose());
+				const { agent, session, chats, resources, next, sdkSessions } = fixture;
+				for (const index of [1, 2]) {
+					await agent.chats.disposeChat(chats[index], exactChatContext(session, chats[index], resources[index]));
+				}
+				const context = exactChatContext(session, chats[0], session);
+				await agent.chats.getMessages(chats[0], context);
+				await agent.setWorkingDirectory(chats[0], context, next);
+
+				assert.deepStrictEqual(sdkSessions[0].workingDirectoryCalls, [next.fsPath]);
+			});
+
+			test('resumes a moved chat from its original storage with the worktree transferred to its new owner', async () => {
+				const fixture = await createFixture(false, false, AgentSession.uri('ahp-session', 'session-wide'));
+				afterTest(() => fixture.dispose());
+				const { agent, client, session: storage, chats: [chat], sessionDataService, previous, secondary, worktreeIsolation } = fixture;
+				client.getSessionMetadata = async id => sdkSession(id, secondary.fsPath);
+				const owner = AgentSession.uri('ahp-session', 'destination');
+				const handle = 'c9373c68-e1ee-47c8-9466-cab0e4791f8d';
+				await seedSessionAdditionalWorktrees(sessionDataService, owner, [{
+					handle, chat: chat.toString(), workingDirectory: previous.toString(), repositoryRoot: secondary.toString(),
+				}]);
+				const context = exactChatContext(owner, chat, storage);
+				await agent.materializeChat(chat, context, JSON.stringify({ sdkSessionId: AgentSession.id(storage) }));
+				const resolve = spy(worktreeIsolation, 'resolveWorkingDirectoryForResume');
+				disposables.add(toDisposable(() => resolve.restore()));
+				await agent.chats.getMessages(chat, context);
+
+				assert.deepStrictEqual({
+					storage: getPeerChatStub(agent, chat)?.resourceUri.toString(),
+					directory: fixture.resumed.find(resume => resume.id === AgentSession.id(storage))?.directory,
+					worktrees: resolve.getCalls().map(call => call.args[0].toString()),
+				}, {
+					storage: storage.toString(),
+					directory: previous.fsPath,
+					worktrees: [detachedWorktreeRecordUri(handle).toString()],
+				});
 			});
 
 			for (const exclusive of [false, true]) {
@@ -31528,6 +31639,46 @@ suite('CopilotAgent', () => {
 			});
 		});
 
+		test('a send queued on a cold peer before its deletion runs first instead of deadlocking the deletion', async () => {
+			const client = new TestCopilotClient([]);
+			const agent = createTestAgent(disposables, { sessionDataService: disposables.add(new TestSessionDataService()), copilotClient: client });
+			afterTest(() => disposeAgent(agent));
+			await agent.authenticate('https://api.github.com', 'token');
+			const session = AgentSession.uri('copilotcli', 'dispose-during-cold-peer-send');
+			const chatUri = URI.parse(buildChatUri(session, 'peer-a'));
+			await provisionSession(agent, { session, workingDirectories: [URI.file('/workspace')] });
+			await agent.materializeChat(chatUri, session, JSON.stringify({ sdkSessionId: 'peer-sdk-id' }));
+			const sends: string[] = [];
+			(agent as unknown as ChatInternals)._createAgentSession = (launchPlan, _dir, _ac, identity) => {
+				const built = makeFakeChatSession(session, launchPlan.sessionId, undefined, launchPlan.shellManager);
+				(built.fake as { chatChannelUri?: URI }).chatChannelUri = identity?.chatChannelUri;
+				const send = built.fake.send.bind(built.fake);
+				built.fake.send = async (prompt, ...rest) => {
+					sends.push(prompt);
+					return send(prompt, ...rest);
+				};
+				return built.fake;
+			};
+			// A send to a peer without a runtime waits for the session's customization sync before it resumes the peer.
+			const activeClient = (agent as unknown as { _getOrCreateActiveClient(session: URI, directory: URI | undefined): { readonly pluginController: { retryFailedClientSyncIfNeeded(): Promise<void> } } })._getOrCreateActiveClient(session, undefined);
+			const syncStarted = new DeferredPromise<void>();
+			const syncing = new DeferredPromise<void>();
+			const sync = stub(activeClient.pluginController, 'retryFailedClientSyncIfNeeded').callsFake(async () => {
+				syncStarted.complete();
+				await syncing.p;
+			});
+			disposables.add(toDisposable(() => sync.restore()));
+
+			const send = agent.chats.sendMessage(chatUri, 'hello peer', undefined, undefined, undefined, undefined, exactChatContext(session, chatUri));
+			await syncStarted.p;
+			const dispose = agent.chats.disposeChat(chatUri, exactChatContext(session, chatUri));
+			await timeout(0);
+			syncing.complete();
+			await Promise.all([send, dispose]);
+
+			assert.deepStrictEqual({ sends, deleted: client.deletedSessionIds, live: hasLiveChat(agent, chatUri) }, { sends: ['hello peer'], deleted: ['peer-sdk-id'], live: false });
+		});
+
 		test('createChat returns the existing backing without inferring a chat role from the resource', async () => {
 			const sessionDataService = disposables.add(new TestSessionDataService());
 			const agent = createTestAgent(disposables, { sessionDataService, copilotClient: new TestCopilotClient([]) });
@@ -33107,9 +33258,10 @@ suite('CopilotAgent', () => {
 			const userHome = URI.file(await fs.mkdtemp(`${os.tmpdir()}/copilot-sync-scratch-`));
 			afterTest(() => fs.rm(userHome.fsPath, { recursive: true, force: true }));
 			const sharedIdentity: boolean[] = [];
-			for (const { enabled, workspace, workingDirectories } of [
+			for (const { enabled, workspace, workingDirectories, telemetryLevel = TelemetryLevel.USAGE } of [
 				{ enabled: false, workspace: undefined, workingDirectories: [URI.file('/workspace')] },
 				{ enabled: true, workspace: undefined, workingDirectories: [URI.file('/workspace')] },
+				{ enabled: true, workspace: undefined, workingDirectories: [URI.file('/workspace')], telemetryLevel: TelemetryLevel.NONE },
 				{ enabled: true, workspace: null, workingDirectories: [URI.file('/workspace')] },
 				{ enabled: false, workspace: { kind: 'workspaceless' } as const, workingDirectories: undefined },
 				{ enabled: true, workspace: { kind: 'workspaceless' } as const, workingDirectories: undefined },
@@ -33119,6 +33271,7 @@ suite('CopilotAgent', () => {
 					copilotClient: new TestCopilotClient([]),
 					userHome,
 					sessionDataService: disposables.add(new TestSessionDataService()),
+					telemetryService: disposables.add(TelemetryService.createWithLevel({ telemetryLevel, appenders: [] }, TEST_PRODUCT_SERVICE)),
 					rootConfig: { [CopilotCliConfigKey.SessionSyncEnabled]: enabled },
 				});
 				afterTest(() => disposeAgent(agent));
@@ -33128,7 +33281,7 @@ suite('CopilotAgent', () => {
 				});
 				sharedIdentity.push(JSON.parse(result!.providerData!).sdkSessionId === sdkId);
 			}
-			assert.deepStrictEqual(sharedIdentity, [false, true, false, false, true, false]);
+			assert.deepStrictEqual(sharedIdentity, [false, true, false, false, false, true, false]);
 		});
 
 		test('one createChat entry serves both a deferred first backing and an eager additional backing', async () => {

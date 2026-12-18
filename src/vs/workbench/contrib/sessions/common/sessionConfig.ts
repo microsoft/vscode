@@ -38,10 +38,6 @@ export const SESSIONS_SIDE_PANE_AUTO_HIDE_SESSIONS_LIST_SETTING = 'sessions.side
 /** Whether the desktop Agents window shows tabs on the boundaries of the chat that show, hide and resize the Sessions list and the side pane. */
 export const SESSIONS_LAYOUT_EDGE_TABS_SETTING = 'sessions.layoutEdgeTabs.enabled';
 
-/** Where along the boundaries of the chat the layout edge tabs sit. */
-export const SESSIONS_LAYOUT_EDGE_TABS_POSITION_SETTING = 'sessions.layoutEdgeTabs.position';
-export type LayoutEdgeTabsPosition = 'top' | 'middle' | 'bottom';
-
 /** Whether side chats (`/btw`) show as tabs of the desktop Agents window's side pane instead of as chat tabs and sessions list rows. */
 export const SESSIONS_SIDE_CHATS_IN_SIDE_PANE_SETTING = 'sessions.experimental.sideChatsInSidePane';
 
@@ -128,28 +124,6 @@ export const enum ExternalSessionApplicationBadgeMode {
 	Title = 'title',
 	Details = 'details',
 }
-
-export const SESSIONS_SIDEBAR_SEPARATE_NAVIGATION_SETTING = 'sessions.sidebar.separateNavigation';
-
-/**
- * Whether Customizations keeps its own section below the Sessions list rather than joining the separate navigation
- * list. Only applies when {@link SESSIONS_SIDEBAR_SEPARATE_NAVIGATION_SETTING} is enabled. Not nested under it: a
- * setting cannot also be the parent of another setting.
- */
-export const SESSIONS_SIDEBAR_CUSTOMIZATIONS_AT_BOTTOM_SETTING = 'sessions.sidebar.customizationsAtBottom';
-
-/**
- * Which customization categories the Customizations section below the Sessions list shows.
- */
-export const SESSIONS_SIDEBAR_CUSTOMIZATIONS_CATEGORIES_SETTING = 'sessions.sidebar.customizationsCategories';
-
-export const enum SessionsSidebarCustomizationsCategories {
-	All = 'all',
-	/** Only the categories that are shown when reduced, and a More menu with the others. */
-	Reduced = 'reduced',
-}
-
-export const SESSIONS_LIST_REARRANGE_TREATMENT = 'sessions.list.rearrage';
 
 export const enum SessionsChatTabsMode {
 	Multiple = 'multiple',

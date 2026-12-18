@@ -12,6 +12,7 @@ import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/tes
 import { IHoverService } from '../../../../../platform/hover/browser/hover.js';
 import { NullHoverService } from '../../../../../platform/hover/test/browser/nullHoverService.js';
 import { TestInstantiationService } from '../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
+import { ITunnelService } from '../../../../../platform/tunnel/common/tunnel.js';
 import { workbenchInstantiationService } from '../../../../test/browser/workbenchTestServices.js';
 import { getExpressionHoverText, MAX_LINE_RENDER_LENGTH, renderViewTree } from '../../browser/baseDebugView.js';
 import { DebugExpressionRenderer } from '../../browser/debugExpressionRenderer.js';
@@ -98,6 +99,7 @@ suite('Debug - Base Debug View', () => {
 		const instantiationService: TestInstantiationService = workbenchInstantiationService(undefined, disposables);
 		configurationService = instantiationService.createInstance(TestConfigurationService);
 		instantiationService.stub(IConfigurationService, configurationService);
+		instantiationService.stub(ITunnelService, { canTunnel: () => false });
 		instantiationService.stub(IHoverService, NullHoverService);
 		renderer = instantiationService.createInstance(DebugExpressionRenderer);
 	});
