@@ -13,12 +13,12 @@ import { TernarySearchTree } from '../../../base/common/ternarySearchTree.js';
 import { URI, UriComponents } from '../../../base/common/uri.js';
 import { ILogService } from '../../../platform/log/common/log.js';
 import { ExtHostExtensionServiceShape, MainContext, MainThreadExtensionServiceShape, MainThreadTelemetryShape, MainThreadWorkspaceShape } from './extHost.protocol.js';
-import { IExtensionDescriptionDelta, IExtensionHostInitData } from '../../services/extensions/common/extensionHostProtocol.js';
+import { extensionHostTerminationBudgetMs, IExtensionDescriptionDelta, IExtensionHostInitData } from '../../services/extensions/common/extensionHostProtocol.js';
 import { ExtHostConfiguration, IExtHostConfiguration } from './extHostConfiguration.js';
 import { ActivatedExtension, EmptyExtension, ExtensionActivationTimes, ExtensionActivationTimesBuilder, ExtensionsActivator, IExtensionAPI, IExtensionModule, HostExtension, ExtensionActivationTimesFragment } from './extHostExtensionActivator.js';
 import { ExtHostStorage, IExtHostStorage } from './extHostStorage.js';
 import { ExtHostWorkspace, IExtHostWorkspace } from './extHostWorkspace.js';
-import { MissingExtensionDependency, ActivationKind, checkProposedApiEnabled, isProposedApiEnabled, ExtensionActivationReason, IProposedApiUsage, setProposedApiUsageReporter, setEnabledApiProposalsFallbackExperiment } from '../../services/extensions/common/extensions.js';
+import { MissingExtensionDependency, ActivationKind, checkProposedApiEnabled, isProposedApiEnabled, ExtensionActivationReason } from '../../services/extensions/common/extensions.js';
 import { ExtensionDescriptionRegistry, IActivationEventsReader } from '../../services/extensions/common/extensionDescriptionRegistry.js';
 import * as errors from '../../../base/common/errors.js';
 import type * as vscode from 'vscode';
@@ -39,6 +39,7 @@ import { Emitter, Event } from '../../../base/common/event.js';
 import { IExtensionActivationHost, checkActivateWorkspaceContainsExtension } from '../../services/extensions/common/workspaceContains.js';
 import { ExtHostSecretState, IExtHostSecretState } from './extHostSecretState.js';
 import { ExtensionSecrets } from './extHostSecrets.js';
+import { IExtHostExtensionLocks } from './extHostExtensionLock.js';
 import { Schemas } from '../../../base/common/network.js';
 import { IResolveAuthorityResult } from '../../services/extensions/common/extensionHostProxy.js';
 import { IExtHostLocalizationService } from './extHostLocalizationService.js';
@@ -63,6 +64,11 @@ export interface IHostUtils {
 	readonly _serviceBrand: undefined;
 	readonly pid: number | undefined;
 	exit(code: number): void;
+	/**
+	 * Fires when the connection to the main thread is lost while this extension host keeps
+	 * running. Only a remote extension host can be in that situation.
+	 */
+	readonly onDidLoseConnection?: Event<void>;
 	fsExists?(path: string): Promise<boolean>;
 	fsRealpath?(path: string): Promise<string>;
 }
@@ -121,6 +127,7 @@ export abstract class AbstractExtHostExtensionService extends Disposable impleme
 
 	private _started: boolean;
 	private _isTerminating: boolean = false;
+	private _terminationBudget: Promise<void> | undefined;
 	private _remoteConnectionData: IRemoteConnectionData | null;
 
 	constructor(
@@ -137,6 +144,7 @@ export abstract class AbstractExtHostExtensionService extends Disposable impleme
 		@IExtHostLocalizationService extHostLocalizationService: IExtHostLocalizationService,
 		@IExtHostManagedSockets private readonly _extHostManagedSockets: IExtHostManagedSockets,
 		@IExtHostLanguageModels private readonly _extHostLanguageModels: IExtHostLanguageModels,
+		@IExtHostExtensionLocks private readonly _extensionLocks: IExtHostExtensionLocks,
 	) {
 		super();
 		this._hostUtils = hostUtils;
@@ -203,30 +211,6 @@ export abstract class AbstractExtHostExtensionService extends Disposable impleme
 		this._resolvers = Object.create(null);
 		this._started = false;
 		this._remoteConnectionData = this._initData.remote.connectionData;
-
-		// report telemetry when an extension attempts to use a proposed API it is not entitled to use
-		this._register(setProposedApiUsageReporter(usage => this._reportProposedApiUsage(usage)));
-
-		// experiment: grant proposed API access to extension/proposal combinations that have not
-		// declared the proposal themselves (only takes effect on `stable`)
-		this._register(setEnabledApiProposalsFallbackExperiment(this._initData.enabledApiProposalsFallback, this._initData.quality));
-	}
-
-	private _reportProposedApiUsage(usage: IProposedApiUsage): void {
-		type ProposedApiUsageClassification = {
-			owner: 'alexr00';
-			comment: 'An extension attempted to use a proposed API it has not been allowlisted to use.';
-			extensionId: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'The identifier of the extension attempting to use the proposed API.' };
-			proposalName: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'The name of the proposed API the extension is not entitled to use.' };
-		};
-		type ProposedApiUsageEvent = {
-			extensionId: string;
-			proposalName: string;
-		};
-		this._mainThreadTelemetryProxy.$publicLog2<ProposedApiUsageEvent, ProposedApiUsageClassification>('extensionProposedApiNotEnabled', {
-			extensionId: usage.extensionId,
-			proposalName: usage.proposalName
-		});
 	}
 
 	public getRemoteConnectionData(): IRemoteConnectionData | null {
@@ -285,13 +269,17 @@ export abstract class AbstractExtHostExtensionService extends Disposable impleme
 			this._logService.error(err);
 		});
 
-		// Invalidate all proxies
-		this._extHostContext.dispose();
+		// The tasks that hold an extension lock finish first: they still use the proxies, and an
+		// extension is only told to deactivate once its tasks have settled.
+		const extensionsDeactivated = this.$drainExtensionLocks().then(() => {
+			// Invalidate all proxies
+			this._extHostContext.dispose();
 
-		const extensionsDeactivated = this._deactivateAll();
+			return this._deactivateAll();
+		});
 
-		// Give extensions at most 5 seconds to wrap up any async deactivate, then exit
-		Promise.race([timeout(5000), extensionsDeactivated]).finally(() => {
+		// Give extensions at most 5 seconds to wrap up their lock tasks and any async deactivate, then exit
+		Promise.race([this._getTerminationBudget(), extensionsDeactivated]).finally(() => {
 			if (this._hostUtils.pid) {
 				this._logService.info(`Extension host with pid ${this._hostUtils.pid} exiting with code ${code}`);
 			} else {
@@ -301,6 +289,24 @@ export abstract class AbstractExtHostExtensionService extends Disposable impleme
 			this._logService.dispose();
 			this._hostUtils.exit(code);
 		});
+	}
+
+	/**
+	 * The time extensions get to wrap up. It starts with the first sign of the termination: the
+	 * main thread asks to drain the extension locks before it tells this extension host to
+	 * terminate.
+	 */
+	private _getTerminationBudget(): Promise<void> {
+		this._terminationBudget ??= timeout(extensionHostTerminationBudgetMs);
+		return this._terminationBudget;
+	}
+
+	/**
+	 * Closes the extension locks and waits for the tasks that hold one, for as long as the
+	 * termination budget allows. This extension host is expected to terminate afterwards.
+	 */
+	public $drainExtensionLocks(): Promise<void> {
+		return Promise.race([this._getTerminationBudget(), this._extensionLocks.closeAll()]);
 	}
 
 	public isActivated(extensionId: ExtensionIdentifier): boolean {
@@ -400,7 +406,7 @@ export abstract class AbstractExtHostExtensionService extends Disposable impleme
 		return tst;
 	}
 
-	private _deactivate(extensionId: ExtensionIdentifier): Promise<void> {
+	private async _deactivate(extensionId: ExtensionIdentifier): Promise<void> {
 		let result = Promise.resolve(undefined);
 
 		if (!this._readyToRunExtensions.isOpen()) {
@@ -415,6 +421,9 @@ export abstract class AbstractExtHostExtensionService extends Disposable impleme
 		if (!extension) {
 			return result;
 		}
+
+		// The task that holds the extension's lock gets to finish before the extension is told to deactivate
+		await this._extensionLocks.close(extensionId);
 
 		// call deactivate if available
 		try {
@@ -528,6 +537,7 @@ export abstract class AbstractExtHostExtensionService extends Disposable impleme
 		const globalState = extensionInternalStore.add(new ExtensionGlobalMemento(extensionDescription, this._storage));
 		const workspaceState = extensionInternalStore.add(new ExtensionMemento(extensionDescription.identifier.value, false, this._storage));
 		const secrets = extensionInternalStore.add(new ExtensionSecrets(extensionDescription, this._secretState));
+		const lock = this._extensionLocks.createLock(extensionDescription.identifier);
 		const extensionMode = extensionDescription.isUnderDevelopment
 			? (this._initData.environment.extensionTestsLocationURI ? ExtensionMode.Test : ExtensionMode.Development)
 			: ExtensionMode.Production;
@@ -575,6 +585,10 @@ export abstract class AbstractExtHostExtensionService extends Disposable impleme
 					return that.extensionRuntime;
 				},
 				get environmentVariableCollection() { return that._extHostTerminalService.getEnvironmentVariableCollection(extensionDescription); },
+				withLock<R>(task: (token: vscode.CancellationToken) => Thenable<R>): Thenable<R> {
+					checkProposedApiEnabled(extensionDescription, 'extensionLock');
+					return lock.withLock(task);
+				},
 				get messagePassingProtocol() {
 					if (!messagePassingProtocol) {
 						if (!messagePort) {
@@ -840,8 +854,11 @@ export abstract class AbstractExtHostExtensionService extends Disposable impleme
 			.then(() => {
 				this._eagerExtensionsActivated.open();
 				this._logService.info(`Eager extensions activated`);
+				this._onEagerExtensionsActivated();
 			});
 	}
+
+	protected _onEagerExtensionsActivated(): void { }
 
 	// -- called by extensions
 

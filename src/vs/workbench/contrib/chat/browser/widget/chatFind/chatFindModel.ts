@@ -11,9 +11,10 @@ import { getChatFindTextParts } from './chatFindContent.js';
 import { isRequestVM, isResponseVM } from '../../../common/model/chatViewModel.js';
 import { annotateSpecialMarkdownContentWithSource } from '../../../common/widget/annotations.js';
 import { moveResponseOutcomeToolsAfterFinalResponse } from '../chatListRenderer.js';
+import { getChatRequestText } from '../../chatRequestText.js';
 
 /** Upper bound on tracked matches, mirroring `LIMIT_FIND_COUNT` in `textModelSearch.ts`, so a pathological regex can't pin the UI. */
-const MAX_FIND_MATCHES = 9999;
+export const MAX_FIND_MATCHES = 9999;
 
 export interface IChatFindOptions {
 	readonly isRegex: boolean;
@@ -56,21 +57,31 @@ interface IChatFindAnchor {
 	readonly occurrenceIndex: number;
 }
 
+function isSameOccurrence(match: IChatFindMatch, anchor: IChatFindAnchor): boolean {
+	return match.itemId === anchor.itemId && match.partIndex === anchor.partIndex && match.occurrenceIndex === anchor.occurrenceIndex;
+}
+
 function buildSegments(items: readonly ChatTreeItem[]): IChatFindSegment[] {
 	const segments: IChatFindSegment[] = [];
 	for (const item of items) {
 		if (isRequestVM(item)) {
-			if (item.messageText && item.messageText.trim().length > 0) {
-				segments.push({ itemId: item.id, itemKind: 'request', partIndex: -1, text: item.messageText });
+			// Index the text the row actually displays: a request rendered as a
+			// widget (an Agent Merge summary) keeps its own text out of the DOM,
+			// where a match could not be revealed.
+			const text = getChatRequestText(item);
+			if (text && text.trim().length > 0) {
+				segments.push({ itemId: item.id, itemKind: 'request', partIndex: -1, text });
 			}
 		} else if (isResponseVM(item)) {
-			const annotated = annotateSpecialMarkdownContentWithSource(item.response.value);
+			// A filtered response renders no content at all, so row-level text starts at 0.
+			const isFiltered = !!item.errorDetails?.responseIsFiltered;
+			const annotated = isFiltered ? [] : annotateSpecialMarkdownContentWithSource(item.response.value);
 			const renderedContent = item.isComplete
 				? moveResponseOutcomeToolsAfterFinalResponse(annotated.map(entry => entry.content))
 				: annotated.map(entry => entry.content);
 			// Mirrors the renderer, which puts the references slot first and code citations
 			// between the response content and the trailing parts that hold row-level text.
-			const trailingPartIndex = renderedContent.length + 1 + (item.codeCitations?.length ? 1 : 0);
+			const trailingPartIndex = isFiltered ? 0 : renderedContent.length + 1 + (item.codeCitations?.length ? 1 : 0);
 			// Indexes only what the response renders: `getChatFindTextParts` deliberately omits
 			// reasoning and tool result payloads, whose text does not exist in the DOM until
 			// their container is expanded, so a match there could never be revealed.
@@ -106,13 +117,22 @@ function buildSegments(items: readonly ChatTreeItem[]): IChatFindSegment[] {
 	return segments;
 }
 
+/**
+ * Bounds a single segment's scan. Higher than {@link MAX_FIND_MATCHES} because a segment has to be
+ * scanned past the cap to know which of its occurrences are the newest, but still finite so a
+ * pathological regex over a huge response cannot pin the UI.
+ */
+const MAX_SEGMENT_SCAN = 100_000;
+
+/** The segment's last `limit` matches, since navigation visits a segment's newest occurrence first. */
 function findMatchesInSegment(segment: IChatFindSegment, regex: RegExp, limit: number): IChatFindMatch[] {
+	if (limit <= 0) {
+		return [];
+	}
 	const matches: IChatFindMatch[] = [];
 	regex.lastIndex = 0;
 	let occurrenceIndex = 0;
 	let match: RegExpExecArray | null;
-	// Guard against catastrophic/zero-length-match regexes looping forever.
-	let safety = 0;
 	while ((match = regex.exec(segment.text))) {
 		matches.push({
 			itemId: segment.itemId,
@@ -128,11 +148,15 @@ function findMatchesInSegment(segment: IChatFindSegment, regex: RegExp, limit: n
 		if (match[0].length === 0) {
 			regex.lastIndex++;
 		}
-		if (++safety > MAX_FIND_MATCHES || matches.length >= limit) {
+		// Trimming at twice the limit bounds the window without shifting on every match.
+		if (matches.length >= limit * 2) {
+			matches.splice(0, matches.length - limit);
+		}
+		if (occurrenceIndex >= MAX_SEGMENT_SCAN) {
 			break;
 		}
 	}
-	return matches;
+	return matches.length > limit ? matches.slice(-limit) : matches;
 }
 
 /** Searches the logical chat transcript independently of rendered rows. */
@@ -144,12 +168,14 @@ export class ChatFindModel extends Disposable {
 	private _query = '';
 	private _options: IChatFindOptions = { isRegex: false, matchCase: false, wholeWord: false };
 	private _matches: IChatFindMatch[] = [];
+	private _completedRows = new WeakMap<ChatTreeItem, { dataId: string; limit: number; matches: IChatFindMatch[] }>();
 	private _activeIndex = -1;
 	private _activeAnchor: IChatFindAnchor | undefined;
 	private _invalidRegex = false;
 
 	constructor(
-		private readonly getItems: () => readonly ChatTreeItem[]
+		private readonly getItems: () => readonly ChatTreeItem[],
+		private readonly getViewportAnchorItemId: () => string | undefined = () => undefined
 	) {
 		super();
 	}
@@ -180,8 +206,17 @@ export class ChatFindModel extends Disposable {
 	}
 
 	setQuery(query: string, options: IChatFindOptions): void {
+		const changed = query !== this._query
+			|| options.isRegex !== this._options.isRegex
+			|| options.matchCase !== this._options.matchCase
+			|| options.wholeWord !== this._options.wholeWord;
 		this._query = query;
 		this._options = options;
+		if (changed) {
+			this._completedRows = new WeakMap();
+			this._activeAnchor = undefined;
+			this._activeIndex = -1;
+		}
 		this.recompute();
 	}
 
@@ -215,28 +250,55 @@ export class ChatFindModel extends Disposable {
 			return;
 		}
 
-		const segments = buildSegments(this.getItems());
+		const items = this.getItems();
 		const matches: IChatFindMatch[] = [];
-		for (const segment of segments) {
-			if (matches.length >= MAX_FIND_MATCHES) {
-				break;
-			}
-			matches.push(...findMatchesInSegment(segment, regex, MAX_FIND_MATCHES - matches.length));
+		for (let index = items.length - 1; index >= 0 && matches.length < MAX_FIND_MATCHES; index--) {
+			matches.push(...this._matchesInRow(items[index], regex, MAX_FIND_MATCHES - matches.length));
 		}
 
 		this._matches = matches;
 
 		if (previousAnchor) {
-			this._activeIndex = matches.findIndex(m => m.itemId === previousAnchor.itemId && m.partIndex === previousAnchor.partIndex && m.occurrenceIndex === previousAnchor.occurrenceIndex);
+			this._activeIndex = matches.findIndex(m => isSameOccurrence(m, previousAnchor));
 		}
 		if (this._activeIndex < 0) {
-			this._activeIndex = matches.length > 0 ? 0 : -1;
+			this._activeIndex = this._seedActiveIndex(matches, items);
 		}
 		this._updateAnchor();
 
 		this._onDidChangeMatches.fire();
 	}
 
+	private _matchesInRow(item: ChatTreeItem, regex: RegExp, limit: number): readonly IChatFindMatch[] {
+		if (!isRequestVM(item) && !isResponseVM(item)) {
+			return [];
+		}
+		const cached = this._completedRows.get(item);
+		if (item.isComplete && cached && cached.dataId === item.dataId && (cached.matches.length < cached.limit || limit <= cached.limit)) {
+			return cached.matches.length > limit ? cached.matches.slice(0, limit) : cached.matches;
+		}
+		const matches: IChatFindMatch[] = [];
+		const segments = buildSegments([item]);
+		for (let index = segments.length - 1; index >= 0 && matches.length < limit; index--) {
+			matches.push(...findMatchesInSegment(segments[index], regex, limit - matches.length).reverse());
+		}
+		if (item.isComplete) {
+			this._completedRows.set(item, { dataId: item.dataId, limit, matches });
+		} else {
+			this._completedRows.delete(item);
+		}
+		return matches;
+	}
+
+	invalidateRenderedRow(item: ChatTreeItem): boolean {
+		return this._completedRows.delete(item);
+	}
+
+	isActiveOccurrence(match: IChatFindMatch): boolean {
+		return !!this._activeAnchor && isSameOccurrence(match, this._activeAnchor);
+	}
+
+	/** Moves to the next match in navigation order, which is the next one *back* in the transcript. */
 	next(): IChatFindMatch | undefined {
 		if (this._matches.length === 0) {
 			return undefined;
@@ -247,6 +309,7 @@ export class ChatFindModel extends Disposable {
 		return this.activeMatch;
 	}
 
+	/** Moves to the previous match in navigation order, which is the next one *forward* in the transcript. */
 	previous(): IChatFindMatch | undefined {
 		if (this._matches.length === 0) {
 			return undefined;
@@ -257,7 +320,20 @@ export class ChatFindModel extends Disposable {
 		return this.activeMatch;
 	}
 
+	/** When a page adds matches, enter it at the end appropriate to the navigation direction. */
+	selectOlderThan(boundary: IChatFindMatch, wrapToOldest: boolean): boolean {
+		const index = this._matches.findIndex(match => isSameOccurrence(match, boundary));
+		if (index < 0 || index + 1 >= this._matches.length) {
+			return false;
+		}
+		this._activeIndex = wrapToOldest ? this._matches.length - 1 : index + 1;
+		this._updateAnchor();
+		this._onDidChangeMatches.fire();
+		return true;
+	}
+
 	clear(): void {
+		this._completedRows = new WeakMap();
 		this._query = '';
 		this._matches = [];
 		this._activeIndex = -1;
@@ -268,5 +344,33 @@ export class ChatFindModel extends Disposable {
 	private _updateAnchor(): void {
 		const active = this.activeMatch;
 		this._activeAnchor = active ? { itemId: active.itemId, partIndex: active.partIndex, occurrenceIndex: active.occurrenceIndex } : undefined;
+	}
+
+	/**
+	 * Picks where to start when no previous active match survived: the newest match that is not
+	 * below the viewport, so Find begins at what the user is looking at rather than at the end of
+	 * the transcript. Falls back to the newest match overall when everything on screen is older
+	 * than every match.
+	 */
+	private _seedActiveIndex(matches: readonly IChatFindMatch[], items: readonly ChatTreeItem[]): number {
+		if (matches.length === 0) {
+			return -1;
+		}
+		const anchorItemId = this.getViewportAnchorItemId();
+		if (anchorItemId === undefined) {
+			return 0;
+		}
+		const positions = new Map<string, number>();
+		items.forEach((item, position) => positions.set(item.id, position));
+		const anchorPosition = positions.get(anchorItemId);
+		if (anchorPosition === undefined) {
+			return 0;
+		}
+		// Newest first, so the first match at or above the anchor is the nearest one.
+		const seeded = matches.findIndex(match => {
+			const position = positions.get(match.itemId);
+			return position !== undefined && position <= anchorPosition;
+		});
+		return seeded >= 0 ? seeded : 0;
 	}
 }

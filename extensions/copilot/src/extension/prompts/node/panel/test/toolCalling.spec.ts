@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { Raw } from '@vscode/prompt-tsx';
-import { describe, expect, test } from 'vitest';
+import { describe, expect, test, vi } from 'vitest';
 import type * as vscode from 'vscode';
 import { IChatHookService, type IPreToolUseHookResult } from '../../../../../platform/chat/common/chatHookService';
 import { ConfigKey, IConfigurationService } from '../../../../../platform/configuration/common/configurationService';
@@ -25,7 +25,10 @@ import { createExtensionUnitTestingServices } from '../../../../test/node/servic
 import { ToolName } from '../../../../tools/common/toolNames';
 import { IToolsService, type IToolValidationResult } from '../../../../tools/common/toolsService';
 import { renderPromptElement } from '../../base/promptRenderer';
-import { ChatToolCalls } from '../toolCalling';
+import { ChatToolCalls, getInvalidImagePlaceholder } from '../toolCalling';
+import { ChatImageMimeType } from '../../../../conversation/common/languageModelChatMessageHelpers';
+import { nonImages, realImages } from '../../../../../util/common/test/imageFixtures';
+import { URI } from '../../../../../util/vs/base/common/uri';
 
 class CapturingChatHookService implements IChatHookService {
 	declare readonly _serviceBrand: undefined;
@@ -327,12 +330,13 @@ describe('ChatToolCalls (toolCalling.tsx)', () => {
 		};
 
 		const conversation = { sessionId: 'session-123' } as unknown as Conversation;
+		const sessionResource = URI.parse('vscode-chat://session/session-123');
 		const promptContext: IBuildPromptContext = {
 			query: 'test',
 			history: [],
 			chatVariables: new ChatVariablesCollection(),
 			conversation,
-			request: { hooks } as unknown as vscode.ChatRequest,
+			request: { hooks, sessionResource } as unknown as vscode.ChatRequest,
 			tools: {
 				toolReferences: [],
 				toolInvocationToken: {} as vscode.ChatParticipantToolToken,
@@ -360,6 +364,7 @@ describe('ChatToolCalls (toolCalling.tsx)', () => {
 		// Tool invoked with updatedInput from hook
 		expect(toolsService.lastInvocation?.name).toBe(toolName);
 		expect(toolsService.lastInvocation?.options.input).toEqual(updatedInput);
+		expect(toolsService.lastInvocation?.options.chatSessionResource?.toString()).toBe(sessionResource.toString());
 		expect(toolsService.lastInvocation?.options.subAgentInvocationId).toBe('execution-parent-call');
 		expect(toolsService.lastInvocation?.options.preToolUseResult).toEqual({
 			permissionDecision: 'ask',
@@ -691,6 +696,78 @@ describe('ChatToolCalls (toolCalling.tsx)', () => {
 		expect(serialized).not.toContain('image_url');
 	});
 
+	test('labels tool result images by their bytes and omits data that is not an image', async () => {
+		const toolName = 'viewImage';
+		const toolInfo: vscode.LanguageModelToolInformation = {
+			name: toolName,
+			description: 'view image tool',
+			source: undefined,
+			inputSchema: undefined,
+			tags: [],
+		};
+
+		const testingServiceCollection = createExtensionUnitTestingServices();
+		testingServiceCollection.define(IToolsService, new CapturingToolsService(toolInfo));
+
+		const accessor = testingServiceCollection.createTestingAccessor();
+		const instantiationService = accessor.get(IInstantiationService);
+		const endpoint = await accessor.get(IEndpointProvider).getChatEndpoint('copilot-utility');
+		await accessor.get(IConfigurationService).setConfig(ConfigKey.EnableChatImageUpload, false);
+
+		// Every real image declared as every image type (correctly or not), plus every
+		// non-image file declared as each image type.
+		const declaredMimeTypes = Object.values(ChatImageMimeType);
+		const cases = [
+			...Object.entries(realImages).flatMap(([actualMimeType, data]) => declaredMimeTypes.map(declaredMimeType => ({ name: actualMimeType, data, declaredMimeType, actualMimeType }))),
+			...Object.entries(nonImages).flatMap(([name, data]) => declaredMimeTypes.map(declaredMimeType => ({ name, data, declaredMimeType, actualMimeType: undefined }))),
+		].map((c, index) => ({ ...c, callId: `call-${index}` }));
+
+		const toolCallResults: Record<string, vscode.LanguageModelToolResult> = Object.fromEntries(
+			cases.map(c => [c.callId, new LanguageModelToolResult([LanguageModelDataPart.image(c.data, c.declaredMimeType)])])
+		);
+		const round: IToolCallRound = {
+			id: 'round-1',
+			response: 'viewing images',
+			toolInputRetry: 0,
+			toolCalls: cases.map(c => ({ name: toolName, arguments: '{}', id: c.callId })),
+		};
+		const promptContext: IBuildPromptContext = {
+			query: 'test',
+			history: [],
+			chatVariables: new ChatVariablesCollection(),
+			conversation: { sessionId: 'session-sniff' } as unknown as Conversation,
+			request: {} as vscode.ChatRequest,
+			tools: {
+				toolReferences: [],
+				toolInvocationToken: {} as vscode.ChatParticipantToolToken,
+				availableTools: [toolInfo],
+			},
+		};
+
+		const { messages } = await renderPromptElement(instantiationService, endpoint, ChatToolCalls, {
+			promptContext,
+			toolCallRounds: [round],
+			toolCallResults,
+		});
+
+		const describeToolResult = (callId: string) => {
+			const message = messages.find(m => m.role === Raw.ChatRole.Tool && m.toolCallId === callId);
+			return message?.content.map(part => part.type === Raw.ChatCompletionContentPartKind.Image
+				? { image: part.imageUrl.url, mediaType: part.imageUrl.mediaType }
+				: part.type === Raw.ChatCompletionContentPartKind.Text ? { text: part.text } : { other: part.type });
+		};
+
+		const actual = cases.map(c => ({ name: c.name, declaredMimeType: c.declaredMimeType, content: describeToolResult(c.callId) }));
+		const expected = cases.map(c => ({
+			name: c.name,
+			declaredMimeType: c.declaredMimeType,
+			content: c.actualMimeType
+				? [{ image: `data:${c.actualMimeType};base64,${Buffer.from(c.data).toString('base64')}`, mediaType: c.actualMimeType }]
+				: [{ text: getInvalidImagePlaceholder(c.declaredMimeType) }],
+		}));
+		expect(actual).toEqual(expected);
+	});
+
 	test('sendInvokedToolTelemetry handles tool results with images without crashing', async () => {
 		// Regression test for issue #312813: ensure sendInvokedToolTelemetry uses DI to instantiate
 		// PrimitiveToolResult so that @IPromptEndpoint is properly injected when rendering images.
@@ -734,20 +811,38 @@ describe('ChatToolCalls (toolCalling.tsx)', () => {
 			);
 		}).not.toThrow();
 
-		// Give async rendering a moment to complete without unhandled rejection
-		await new Promise(resolve => setTimeout(resolve, 100));
+		await vi.waitFor(() => {
+			const telemetryEvent = spyingTelemetryService.getEvents().telemetryServiceEvents.find(event => event.eventName === 'agent.tool.responseLength');
+			expect(telemetryEvent).toMatchObject({
+				properties: {
+					conversationId: 'conversation-id',
+					requestId: 'request-id',
+					model: endpoint.model,
+					toolName: 'sha256:d74733881f91036fcf8deed09485f16fe48e5dc5e7d2e94f14493662b75b274f',
+				},
+				measurements: {
+					tokenCount: expect.any(Number),
+				},
+			});
+		});
 
-		const telemetryEvent = spyingTelemetryService.getEvents().telemetryServiceEvents.find(event => event.eventName === 'agent.tool.responseLength');
-		expect(telemetryEvent).toMatchObject({
-			properties: {
-				conversationId: 'conversation-id',
-				requestId: 'request-id',
-				model: endpoint.model,
-				toolName: 'testTool',
-			},
-			measurements: {
-				tokenCount: expect.any(Number),
-			},
+		sendInvokedToolTelemetry(
+			instantiationService,
+			endpoint as IChatEndpoint,
+			telemetryService,
+			ToolName.ReadFile,
+			new LanguageModelToolResult([new LanguageModelTextPart('ok')]),
+			{ conversationId: 'conversation-id', requestId: 'request-id' },
+		);
+
+		await vi.waitFor(() => {
+			const events = spyingTelemetryService.getEvents().telemetryServiceEvents.filter(event => event.eventName === 'agent.tool.responseLength');
+			expect(events).toHaveLength(2);
+			expect(events[1]).toMatchObject({
+				properties: {
+					toolName: ToolName.ReadFile,
+				},
+			});
 		});
 	});
 });

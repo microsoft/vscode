@@ -7,6 +7,7 @@ import path from 'path';
 import fs from 'fs';
 import minimatch from 'minimatch';
 import { makeUniversalApp } from 'vscode-universal-bundler';
+import type { IAgentSdkResults } from '../agent-sdk/common.ts';
 
 const root = path.dirname(path.dirname(import.meta.dirname));
 
@@ -14,6 +15,57 @@ const nodeModulesBases = [
 	path.join('Contents', 'Resources', 'app', 'node_modules'),
 	path.join('Contents', 'Resources', 'app', 'node_modules.asar.unpacked')
 ];
+
+/**
+ * ASAR-internal paths allowed to exist in only one architecture's archive.
+ * The merger's globs do not match dotfiles implicitly, so SDK plugin metadata
+ * and their hidden directory need explicit patterns.
+ */
+export const singleArchFiles = `{${[
+	'**/@github/copilot-darwin-*',
+	'**/@github/copilot-darwin-*/**',
+	'**/@microsoft/copilot-sdk-darwin-*',
+	'**/@microsoft/copilot-sdk-darwin-*/**',
+	'**/@microsoft/copilot-sdk-darwin-*/plugins/*/.*',
+	'**/@microsoft/copilot-sdk-darwin-*/plugins/*/.plugin/**',
+	'**/@github/copilot/prebuilds/darwin-*',
+	'**/@github/copilot/prebuilds/darwin-*/**',
+	'**/@github/copilot/tgrep/bin/darwin-*',
+	'**/@github/copilot/tgrep/bin/darwin-*/**',
+	'**/@github/copilot/sdk/tgrep/bin/darwin-*',
+	'**/@github/copilot/sdk/tgrep/bin/darwin-*/**',
+	'**/@github/copilot/sdk/prebuilds/darwin-*',
+	'**/@github/copilot/sdk/prebuilds/darwin-*/**',
+	'**/@github/copilot/sdk/ripgrep/bin/darwin-*',
+	'**/@github/copilot/sdk/ripgrep/bin/darwin-*/**',
+	'**/@vscode/ripgrep-universal/bin/darwin-*',
+	'**/@vscode/ripgrep-universal/bin/darwin-*/**',
+	'**/@vscode/os-proxy-resolver-darwin-*',
+	'**/@vscode/os-proxy-resolver-darwin-*/**',
+	'**/foundry-local-sdk/prebuilds',
+	'**/foundry-local-sdk/prebuilds/darwin-arm64',
+	'**/foundry-local-sdk/prebuilds/darwin-arm64/**',
+].join(',')}}`;
+
+const x64ArchFiles = `{${[
+	'*/kerberos.node',
+	'**/extensions/microsoft-authentication/dist/libmsalruntime.dylib',
+	'**/extensions/microsoft-authentication/dist/msal-node-runtime.node',
+	'**/node_modules/@github/copilot-darwin-*/**',
+	'**/node_modules/@microsoft/copilot-sdk-darwin-*/**',
+	'**/node_modules/@github/copilot/prebuilds/darwin-*/*',
+	'**/node_modules/@github/copilot/tgrep/bin/darwin-*/*',
+	'**/node_modules/@github/copilot/sdk/tgrep/bin/darwin-*/*',
+	'**/node_modules.asar.unpacked/@github/copilot-darwin-*/**',
+	'**/node_modules.asar.unpacked/@microsoft/copilot-sdk-darwin-*/**',
+	'**/node_modules.asar.unpacked/@github/copilot/prebuilds/darwin-*/*',
+	'**/node_modules.asar.unpacked/@github/copilot/tgrep/bin/darwin-*/*',
+	'**/node_modules.asar.unpacked/@github/copilot/sdk/tgrep/bin/darwin-*/*',
+	'**/node_modules/@vscode/ripgrep-universal/bin/darwin-*/*',
+	'**/node_modules.asar.unpacked/@vscode/ripgrep-universal/bin/darwin-*/*',
+	'**/node_modules/@vscode/os-proxy-resolver-darwin-*/**',
+	'**/node_modules.asar.unpacked/@vscode/os-proxy-resolver-darwin-*/**',
+].join(',')}}`;
 
 /**
  * Ensures a directory exists in both the x64 and arm64 app bundles by copying
@@ -34,6 +86,38 @@ function crossCopyPlatformDir(x64AppPath: string, arm64AppPath: string, relative
 	}
 }
 
+export function reconcileAgentSdkIntegrity(x64ProductPath: string, arm64ProductPath: string): void {
+	type Product = { agentSdks?: IAgentSdkResults };
+	const x64Product = JSON.parse(fs.readFileSync(x64ProductPath, 'utf8')) as Product;
+	const arm64Product = JSON.parse(fs.readFileSync(arm64ProductPath, 'utf8')) as Product;
+	const x64Sdks = x64Product.agentSdks;
+	const arm64Sdks = arm64Product.agentSdks;
+	if (!x64Sdks && !arm64Sdks) {
+		return;
+	}
+	if (!x64Sdks || !arm64Sdks || Object.keys(x64Sdks).sort().join(',') !== Object.keys(arm64Sdks).sort().join(',')) {
+		throw new Error('The macOS builds have different agent SDK configurations.');
+	}
+	for (const [sdk, x64] of Object.entries(x64Sdks)) {
+		const arm64 = arm64Sdks[sdk];
+		const x64Integrity = x64.integrityByTarget?.['darwin-x64'];
+		const arm64Integrity = arm64.integrityByTarget?.['darwin-arm64'];
+		if (x64.version !== arm64.version || x64.urlTemplate !== arm64.urlTemplate
+			|| ![x64Integrity, arm64Integrity].every(hash => typeof hash === 'string' && /^[a-f0-9]{64}$/.test(hash))) {
+			throw new Error(`The macOS builds have incompatible integrity data for the ${sdk} SDK.`);
+		}
+		const merged: IAgentSdkResults[string] = {
+			version: x64.version,
+			urlTemplate: x64.urlTemplate,
+			integrityByTarget: { 'darwin-x64': x64Integrity, 'darwin-arm64': arm64Integrity },
+		};
+		x64Sdks[sdk] = merged;
+		arm64Sdks[sdk] = merged;
+	}
+	fs.writeFileSync(x64ProductPath, JSON.stringify(x64Product, null, '\t'));
+	fs.writeFileSync(arm64ProductPath, JSON.stringify(arm64Product, null, '\t'));
+}
+
 async function main(buildDir?: string) {
 	const arch = process.env['VSCODE_ARCH'];
 
@@ -48,6 +132,11 @@ async function main(buildDir?: string) {
 	const asarRelativePath = path.join('Contents', 'Resources', 'app', 'node_modules.asar');
 	const outAppPath = path.join(buildDir, `VSCode-darwin-${arch}`, appName);
 	const productJsonPath = path.resolve(outAppPath, 'Contents', 'Resources', 'app', 'product.json');
+	reconcileAgentSdkIntegrity(
+		path.join(x64AppPath, 'Contents', 'Resources', 'app', 'product.json'),
+		path.join(arm64AppPath, 'Contents', 'Resources', 'app', 'product.json'),
+	);
+	crossCopyPlatformDir(x64AppPath, arm64AppPath, path.join('Contents', 'Resources', 'app', 'node-compile-cache'));
 
 	// Copilot SDK ships platform-specific native binaries that npm only installs
 	// for the host architecture. The universal app merger requires both builds to
@@ -59,6 +148,8 @@ async function main(buildDir?: string) {
 		for (const base of nodeModulesBases) {
 			// @github/copilot-{platform} packages (e.g. copilot-darwin-x64)
 			crossCopyPlatformDir(x64AppPath, arm64AppPath, path.join(base, '@github', `copilot-${plat}`));
+			// @microsoft/copilot-sdk-{platform} packages
+			crossCopyPlatformDir(x64AppPath, arm64AppPath, path.join(base, '@microsoft', `copilot-sdk-${plat}`));
 			// @vscode/os-proxy-resolver-{platform} packages
 			crossCopyPlatformDir(x64AppPath, arm64AppPath, path.join(base, '@vscode', `os-proxy-resolver-${plat}`));
 			// @github/copilot/prebuilds/{platform} (pty.node, spawn-helper)
@@ -70,22 +161,6 @@ async function main(buildDir?: string) {
 			// @vscode/ripgrep-universal/bin/{platform} (rg binary)
 			crossCopyPlatformDir(x64AppPath, arm64AppPath, path.join(base, '@vscode', 'ripgrep-universal', 'bin', plat));
 		}
-
-		const copilotExtensionNodeModules = path.join('Contents', 'Resources', 'app', 'extensions', 'copilot', 'node_modules');
-		// @github/copilot/sdk/prebuilds/{platform} (pty.node, spawn-helper)
-		crossCopyPlatformDir(x64AppPath, arm64AppPath, path.join(copilotExtensionNodeModules, '@github', 'copilot', 'sdk', 'prebuilds', plat));
-		// @github/copilot/sdk/ripgrep/bin/{platform} (ripgrep shim)
-		crossCopyPlatformDir(x64AppPath, arm64AppPath, path.join(copilotExtensionNodeModules, '@github', 'copilot', 'sdk', 'ripgrep', 'bin', plat));
-		// @github/copilot/sdk/tgrep/bin/{platform} (tgrep binary)
-		crossCopyPlatformDir(x64AppPath, arm64AppPath, path.join(copilotExtensionNodeModules, '@github', 'copilot', 'sdk', 'tgrep', 'bin', plat));
-		// @github/copilot/tgrep/bin/{platform} (tgrep binary)
-		crossCopyPlatformDir(x64AppPath, arm64AppPath, path.join(copilotExtensionNodeModules, '@github', 'copilot', 'tgrep', 'bin', plat));
-	}
-
-	for (const base of nodeModulesBases) {
-		for (const mxcArch of ['x64', 'arm64']) {
-			crossCopyPlatformDir(x64AppPath, arm64AppPath, path.join(base, '@microsoft', 'mxc-sdk', 'bin', mxcArch));
-		}
 	}
 
 	const filesToSkip = [
@@ -96,6 +171,10 @@ async function main(buildDir?: string) {
 		'**/node_modules/@github/copilot-darwin-arm64/**',
 		'**/node_modules.asar.unpacked/@github/copilot-darwin-x64/**',
 		'**/node_modules.asar.unpacked/@github/copilot-darwin-arm64/**',
+		'**/node_modules/@microsoft/copilot-sdk-darwin-x64/**',
+		'**/node_modules/@microsoft/copilot-sdk-darwin-arm64/**',
+		'**/node_modules.asar.unpacked/@microsoft/copilot-sdk-darwin-x64/**',
+		'**/node_modules.asar.unpacked/@microsoft/copilot-sdk-darwin-arm64/**',
 		'**/node_modules/@vscode/os-proxy-resolver-darwin-x64/**',
 		'**/node_modules/@vscode/os-proxy-resolver-darwin-arm64/**',
 		'**/node_modules.asar.unpacked/@vscode/os-proxy-resolver-darwin-x64/**',
@@ -120,10 +199,6 @@ async function main(buildDir?: string) {
 		'**/node_modules/@vscode/ripgrep-universal/bin/darwin-arm64/**',
 		'**/node_modules.asar.unpacked/@vscode/ripgrep-universal/bin/darwin-x64/**',
 		'**/node_modules.asar.unpacked/@vscode/ripgrep-universal/bin/darwin-arm64/**',
-		// @microsoft/mxc-sdk ships per-arch native binaries under bin/<arch>;
-		// the package includes both arm64 and x64 trees regardless of host arch.
-		'**/node_modules/@microsoft/mxc-sdk/bin/**',
-		'**/node_modules.asar.unpacked/@microsoft/mxc-sdk/bin/**',
 	];
 
 	await makeUniversalApp({
@@ -139,8 +214,8 @@ async function main(buildDir?: string) {
 		// them as arch-unique. Paths here are ASAR-internal (top level, no `node_modules`
 		// prefix). Over-covering is harmless: the allowlist is only consulted for files
 		// that are actually unique to one arch.
-		singleArchFiles: '{**/@github/copilot-darwin-*,**/@github/copilot-darwin-*/**,**/@github/copilot/prebuilds/darwin-*,**/@github/copilot/prebuilds/darwin-*/**,**/@github/copilot/tgrep/bin/darwin-*,**/@github/copilot/tgrep/bin/darwin-*/**,**/@github/copilot/sdk/tgrep/bin/darwin-*,**/@github/copilot/sdk/tgrep/bin/darwin-*/**,**/@github/copilot/sdk/prebuilds/darwin-*,**/@github/copilot/sdk/prebuilds/darwin-*/**,**/@github/copilot/sdk/ripgrep/bin/darwin-*,**/@github/copilot/sdk/ripgrep/bin/darwin-*/**,**/@vscode/ripgrep-universal/bin/darwin-*,**/@vscode/ripgrep-universal/bin/darwin-*/**,**/@vscode/os-proxy-resolver-darwin-*,**/@vscode/os-proxy-resolver-darwin-*/**,**/@microsoft/mxc-sdk/bin/*,**/@microsoft/mxc-sdk/bin/*/**}',
-		x64ArchFiles: '{*/kerberos.node,**/extensions/microsoft-authentication/dist/libmsalruntime.dylib,**/extensions/microsoft-authentication/dist/msal-node-runtime.node,**/node_modules/@github/copilot-darwin-*/**,**/node_modules/@github/copilot/prebuilds/darwin-*/*,**/node_modules/@github/copilot/tgrep/bin/darwin-*/*,**/node_modules/@github/copilot/sdk/tgrep/bin/darwin-*/*,**/node_modules.asar.unpacked/@github/copilot-darwin-*/**,**/node_modules.asar.unpacked/@github/copilot/prebuilds/darwin-*/*,**/node_modules.asar.unpacked/@github/copilot/tgrep/bin/darwin-*/*,**/node_modules.asar.unpacked/@github/copilot/sdk/tgrep/bin/darwin-*/*,**/extensions/copilot/node_modules/@github/copilot/sdk/prebuilds/darwin-*/*,**/extensions/copilot/node_modules/@github/copilot/sdk/ripgrep/bin/darwin-*/*,**/extensions/copilot/node_modules/@github/copilot/sdk/tgrep/bin/darwin-*/*,**/extensions/copilot/node_modules/@github/copilot/tgrep/bin/darwin-*/*,**/node_modules/@vscode/ripgrep-universal/bin/darwin-*/*,**/node_modules.asar.unpacked/@vscode/ripgrep-universal/bin/darwin-*/*,**/node_modules/@vscode/os-proxy-resolver-darwin-*/**,**/node_modules.asar.unpacked/@vscode/os-proxy-resolver-darwin-*/**,**/node_modules/@microsoft/mxc-sdk/bin/**,**/node_modules.asar.unpacked/@microsoft/mxc-sdk/bin/**}',
+		singleArchFiles,
+		x64ArchFiles,
 		filesToSkipComparison: (file: string) => {
 			for (const expected of filesToSkip) {
 				if (minimatch(file, expected)) {

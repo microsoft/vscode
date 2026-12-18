@@ -8,10 +8,13 @@ import { Event } from '../../../../../base/common/event.js';
 import { ResourceMap, ResourceSet } from '../../../../../base/common/map.js';
 import { OS } from '../../../../../base/common/platform.js';
 import { URI } from '../../../../../base/common/uri.js';
-import { basename, dirname } from '../../../../../base/common/resources.js';
+import { basename, dirname, extname, isEqual, joinPath } from '../../../../../base/common/resources.js';
 import { localize } from '../../../../../nls.js';
+import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { ExtensionIdentifier } from '../../../../../platform/extensions/common/extensions.js';
+import { FileOperationEvent, IFileService } from '../../../../../platform/files/common/files.js';
 import { IProductService } from '../../../../../platform/product/common/productService.js';
+import { IWorkspaceContextService } from '../../../../../platform/workspace/common/workspace.js';
 import { IAICustomizationWorkspaceService, AICustomizationSources } from '../../common/aiCustomizationWorkspaceService.js';
 import { HookType, HOOK_METADATA } from '../../common/promptSyntax/hookTypes.js';
 import { formatHookCommandLabel } from '../../common/promptSyntax/hookSchema.js';
@@ -21,6 +24,11 @@ import { ICustomizationItem, ICustomizationItemProvider, ICustomizationSourceFol
 import { BUILTIN_STORAGE } from './aiCustomizationManagement.js';
 import { getFriendlyName, isChatExtensionItem } from './aiCustomizationItemSource.js';
 import { getChatSessionType } from '../../common/model/chatUri.js';
+import { PromptsConfig } from '../../common/promptSyntax/config/config.js';
+import { HOOKS_SOURCE_FOLDER } from '../../common/promptSyntax/config/promptFileLocations.js';
+import { findRepositoryRoot } from '../../common/promptSyntax/utils/repositoryRoot.js';
+import { listHookFiles } from '../promptSyntax/hookUtils.js';
+import { IPathService } from '../../../../services/path/common/pathService.js';
 
 /**
  * Adapts the rich promptsService model to the same provider-shaped items
@@ -34,8 +42,15 @@ export class PromptsServiceCustomizationItemProvider implements ICustomizationIt
 		@IPromptsService private readonly promptsService: IPromptsService,
 		@IAICustomizationWorkspaceService private readonly workspaceService: IAICustomizationWorkspaceService,
 		@IProductService private readonly productService: IProductService,
+		@IWorkspaceContextService private readonly workspaceContextService: IWorkspaceContextService,
+		@IConfigurationService private readonly configurationService: IConfigurationService,
+		@IFileService private readonly fileService: IFileService,
+		@IPathService private readonly pathService: IPathService,
 	) {
 		this.onDidChange = Event.any(
+			// Hook files at the repository root aren't watched by the prompts service when Local
+			// doesn't read parent repositories, so refresh when one is written through VS Code.
+			Event.filter(this.fileService.onDidRunOperation, e => isRepositoryHookFileOperation(e)),
 			this.promptsService.onDidChangeCustomAgents,
 			this.promptsService.onDidChangeSlashCommands,
 			this.promptsService.onDidChangeSkills,
@@ -71,8 +86,14 @@ export class PromptsServiceCustomizationItemProvider implements ICustomizationIt
 			// folders like ~/.copilot/skills read naturally. Only folders that
 			// carry a source (currently skills) use this; others fall back.
 			label: (folder.source !== undefined ? getSourceDescription(folder.source) : undefined) ?? this.promptsService.getPromptLocationLabel(folder),
-			source: folder.storage
+			source: folder.storage,
+			destinationGroupId: dirname(folder.uri).toString(),
+			workspaceGroupId: this.getWorkspaceGroupId(_sessionResource, folder.uri),
 		}));
+	}
+
+	getWorkspaceGroupId(_sessionResource: URI, resource: URI): string | undefined {
+		return this.workspaceContextService.getWorkspaceFolder(resource)?.uri.toString();
 	}
 
 	private async provideCustomizations(promptType: PromptsType, token: CancellationToken = CancellationToken.None): Promise<readonly ICustomizationItem[]> {
@@ -112,13 +133,10 @@ export class PromptsServiceCustomizationItemProvider implements ICustomizationIt
 					extensionInfoByUri.set(file.uri, { id: file.extension.identifier, displayName: file.extension.displayName });
 				}
 			}
-			const uiIntegrations = this.workspaceService.getSkillUIIntegrations();
 			const seenUris = new ResourceSet();
 			for (const skill of skills || []) {
 				const skillName = skill.name || basename(dirname(skill.uri)) || basename(skill.uri);
 				seenUris.add(skill.uri);
-				const skillFolderName = basename(dirname(skill.uri));
-				const uiTooltip = uiIntegrations.get(skillFolderName);
 				items.push({
 					uri: skill.uri,
 					type: promptType,
@@ -126,8 +144,6 @@ export class PromptsServiceCustomizationItemProvider implements ICustomizationIt
 					description: skill.description,
 					source: skill.storage,
 					enabled: true,
-					badge: uiTooltip ? localize('uiIntegrationBadge', "UI Integration") : undefined,
-					badgeTooltip: uiTooltip,
 					extensionId: skill.extension?.identifier.value,
 					pluginUri: skill.pluginUri,
 					pluginLabel: skill.pluginLabel,
@@ -138,8 +154,6 @@ export class PromptsServiceCustomizationItemProvider implements ICustomizationIt
 				for (const file of allSkillFiles) {
 					if (!seenUris.has(file.uri) && disabledUris.has(file.uri)) {
 						const disabledName = file.name || basename(dirname(file.uri)) || basename(file.uri);
-						const disabledFolderName = basename(dirname(file.uri));
-						const uiTooltip = uiIntegrations.get(disabledFolderName);
 						items.push({
 							uri: file.uri,
 							type: promptType,
@@ -147,8 +161,6 @@ export class PromptsServiceCustomizationItemProvider implements ICustomizationIt
 							description: file.description,
 							source: file.storage,
 							enabled: false,
-							badge: uiTooltip ? localize('uiIntegrationBadge', "UI Integration") : undefined,
-							badgeTooltip: uiTooltip,
 							extensionId: file.extension?.identifier.value,
 							pluginUri: file.pluginUri,
 							pluginLabel: file.pluginLabel,
@@ -190,6 +202,7 @@ export class PromptsServiceCustomizationItemProvider implements ICustomizationIt
 
 	private async fetchPromptServiceHooks(items: ICustomizationItem[], disabledUris: ResourceSet, promptType: PromptsType): Promise<void> {
 		const hookFiles = await this.promptsService.listPromptFiles(PromptsType.hook, CancellationToken.None);
+		const listedHookFiles = new ResourceSet(hookFiles.map(f => f.uri));
 
 		// Non-plugin hooks: return raw file items — expansion into individual
 		// hook entries is handled by ItemProviderItemSource.fetchItems().
@@ -207,6 +220,8 @@ export class PromptsServiceCustomizationItemProvider implements ICustomizationIt
 				userInvocable: undefined
 			});
 		}
+
+		await this.fetchRepositoryRootHooks(items, listedHookFiles, promptType);
 
 		// Agent-embedded hooks (not in sessions window).
 		const agents = !this.workspaceService.isSessionsWindow ? await this.promptsService.getCustomAgents(CancellationToken.None) : [];
@@ -237,6 +252,47 @@ export class PromptsServiceCustomizationItemProvider implements ICustomizationIt
 						userInvocable: undefined
 					});
 				}
+			}
+		}
+	}
+
+	/**
+	 * Lists hook files in `.github/hooks` at the root of the git repository that contains a
+	 * workspace folder, when Local doesn't read hooks from there. New Hook creates hooks at the
+	 * repository root for Copilot, so they must stay manageable here even though Local won't run them.
+	 */
+	private async fetchRepositoryRootHooks(items: ICustomizationItem[], listedHookFiles: ResourceSet, promptType: PromptsType): Promise<void> {
+		if (this.configurationService.getValue<boolean>(PromptsConfig.USE_CUSTOMIZATIONS_IN_PARENT_REPOS)) {
+			return;
+		}
+		const message = localize('hookRepositoryRootNotRunning', "Local agents only run hooks from the open folder. Turn on the {0} setting to run hooks from the repository root.", PromptsConfig.USE_CUSTOMIZATIONS_IN_PARENT_REPOS);
+		const visitedRoots = new ResourceSet();
+		const userHome = await this.pathService.userHome();
+		for (const folder of this.workspaceContextService.getWorkspace().folders) {
+			const gitRoot = await findRepositoryRoot(this.fileService, folder.uri, userHome);
+			if (!gitRoot || isEqual(gitRoot, folder.uri) || this.workspaceContextService.getWorkspaceFolder(gitRoot) || visitedRoots.has(gitRoot)) {
+				continue;
+			}
+			visitedRoots.add(gitRoot);
+			for (const uri of await listHookFiles(this.fileService, joinPath(gitRoot, HOOKS_SOURCE_FOLDER))) {
+				if (listedHookFiles.has(uri)) {
+					continue;
+				}
+				listedHookFiles.add(uri);
+				items.push({
+					uri,
+					type: promptType,
+					name: getFriendlyName(basename(uri)),
+					source: PromptsStorage.local,
+					enabled: false,
+					status: 'degraded',
+					statusMessage: message,
+					badge: localize('customizationWontRun', "Won't run"),
+					badgeTooltip: message,
+					extensionId: undefined,
+					pluginUri: undefined,
+					userInvocable: undefined
+				});
 			}
 		}
 	}
@@ -334,4 +390,10 @@ export class PromptsServiceCustomizationItemProvider implements ICustomizationIt
 		});
 	}
 
+}
+
+function isRepositoryHookFileOperation(e: FileOperationEvent): boolean {
+	const resource = e.target?.resource ?? e.resource;
+	const hooksFolder = dirname(resource);
+	return extname(resource).toLowerCase() === '.json' && basename(hooksFolder) === 'hooks' && basename(dirname(hooksFolder)) === '.github';
 }

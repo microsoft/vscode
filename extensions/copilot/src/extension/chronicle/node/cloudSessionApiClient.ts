@@ -9,7 +9,8 @@ import { INTEGRATION_ID } from '../../../platform/endpoint/common/licenseAgreeme
 import { IFetcherService, type Response } from '../../../platform/networking/common/fetcherService';
 import { FetchBlockedError, type HttpFetchFn, type HttpResponse } from '../../../shared-fetch-utils/common/fetchTypes';
 import { rateLimitBackoffMiddleware } from '../../../shared-fetch-utils/common/middleware/rateLimitBackoffMiddleware';
-import type { CreateSessionFailureReason, CreateSessionResult, CloudSession, SessionEvent, SubmitSessionEventsResult } from '../common/cloudSessionTypes';
+import { CancellationToken } from '../../../util/vs/base/common/cancellation';
+import type { CreateSessionFailureReason, CreateSessionResult, SessionEvent, SubmitSessionEventsResult } from '../common/cloudSessionTypes';
 
 /** Timeout for individual cloud API requests (ms). */
 const REQUEST_TIMEOUT_MS = 10_000;
@@ -121,14 +122,17 @@ export class CloudSessionApiClient {
 	 * The middleware decides how long to wait; this only mirrors that window so
 	 * {@link isRateLimited} can be polled synchronously by the exporter.
 	 */
-	private async _fetch(path: string, init: CloudRequestInit): Promise<CloudFetchOutcome> {
+	private async _fetch(path: string, init: CloudRequestInit, token = CancellationToken.None): Promise<CloudFetchOutcome> {
+		if (token.isCancellationRequested) {
+			return { kind: 'error' };
+		}
 		// Checked before building the request so a blocked call costs no token lookup, and so the
 		// telemetry callback only fires for newly reported limits.
 		if (this.isRateLimited()) {
 			return { kind: 'rateLimited' };
 		}
 		const { url, headers } = await this._buildRequest(path);
-		if (!url) {
+		if (!url || token.isCancellationRequested) {
 			return { kind: 'error' };
 		}
 		try {
@@ -154,6 +158,7 @@ export class CloudSessionApiClient {
 		repoId: number,
 		sessionId: string,
 		indexingLevel: 'user' | 'repo_and_user' = 'user',
+		token = CancellationToken.None,
 	): Promise<CreateSessionResult> {
 		const outcome = await this._fetch(SESSIONS_PATH, {
 			method: 'POST',
@@ -165,7 +170,7 @@ export class CloudSessionApiClient {
 				agent_task_id: sessionId,
 				indexing_level: indexingLevel,
 			},
-		});
+		}, token);
 		if (outcome.kind !== 'response') {
 			return { ok: false, reason: outcome.kind === 'rateLimited' ? 'rate_limited' : 'error' };
 		}
@@ -192,13 +197,14 @@ export class CloudSessionApiClient {
 	async submitSessionEvents(
 		sessionId: string,
 		events: SessionEvent[],
+		token = CancellationToken.None,
 	): Promise<SubmitSessionEventsResult> {
 		const outcome = await this._fetch(`${SESSIONS_PATH}/${sessionId}/events`, {
 			method: 'POST',
 			callSite: 'chronicle.cloudSubmitEvents',
 			operation: 'submitEvents',
 			json: { events },
-		});
+		}, token);
 		if (outcome.kind !== 'response') {
 			return { ok: false, reason: outcome.kind === 'rateLimited' ? 'rate_limited' : 'error' };
 		}
@@ -210,26 +216,6 @@ export class CloudSessionApiClient {
 		}
 
 		return { ok: true };
-	}
-
-	/**
-	 * Get a session by ID (used for reattach verification).
-	 */
-	async getSession(sessionId: string): Promise<CloudSession | undefined> {
-		const outcome = await this._fetch(`${SESSIONS_PATH}/${sessionId}`, {
-			method: 'GET',
-			callSite: 'chronicle.cloudGetSession',
-			operation: 'getSession',
-		});
-		if (outcome.kind !== 'response' || !outcome.response.ok) {
-			return undefined;
-		}
-
-		try {
-			return (await outcome.response.json()) as CloudSession;
-		} catch {
-			return undefined;
-		}
 	}
 
 	/**
@@ -304,13 +290,13 @@ export class CloudSessionApiClient {
 	 * Trigger bulk analytics backfill for all remote sessions at the given indexing level.
 	 * Single API call that queues all eligible sessions for reindexing.
 	 */
-	async backfillAnalytics(indexingLevel: 'user' | 'repo_and_user'): Promise<{ ok: true; sessionsQueued: number } | { ok: false }> {
+	async backfillAnalytics(indexingLevel: 'user' | 'repo_and_user', token = CancellationToken.None): Promise<{ ok: true; sessionsQueued: number } | { ok: false }> {
 		const outcome = await this._fetch('/agents/analytics/backfill', {
 			method: 'POST',
 			callSite: 'chronicle.cloudBackfillAnalytics',
 			operation: 'backfillAnalytics',
 			json: { indexing_level: indexingLevel },
-		});
+		}, token);
 		if (outcome.kind !== 'response' || !outcome.response.ok) {
 			return { ok: false };
 		}

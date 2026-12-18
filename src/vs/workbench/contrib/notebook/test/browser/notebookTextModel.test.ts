@@ -524,6 +524,49 @@ suite('NotebookTextModel', () => {
 		);
 	});
 
+	test('appends a batch of carriage-return progress lines without changing output events or version tracking', async () => {
+		await withTestNotebook(
+			[['var a = 1;', 'javascript', CellKind.Code, [], {}]],
+			(editor, _viewModel, store) => {
+				const textModel = editor.textModel;
+				textModel.applyEdits([{
+					index: 0,
+					editType: CellEditType.Output,
+					append: true,
+					outputs: [{
+						outputId: 'progress',
+						outputs: [{ mime: stdOutMime, data: valueBytesFromString('Log start\n') }]
+					}]
+				}], true, undefined, () => undefined, undefined, true);
+				const output = textModel.cells[0].outputs[0];
+				let changes = 0;
+				store.add(output.onDidChangeData(() => changes++));
+				const prefixes = Array.from({ length: 4000 }, (_, index) => `Task ${String(index).padStart(5, '0')}: `);
+				const progress = prefixes.map(prefix => `${prefix}running\r${prefix}complete\n`).join('');
+				textModel.applyEdits([{
+					editType: CellEditType.OutputItems,
+					append: true,
+					outputId: 'progress',
+					items: [{ mime: stdOutMime, data: valueBytesFromString(progress) }]
+				}], true, undefined, () => undefined, undefined, true);
+
+				assert.deepStrictEqual({
+					outputCount: output.outputs.length,
+					text: output.outputs[0].data.toString(),
+					version: output.versionId,
+					changes,
+					appended: output.appendedSinceVersion(0, stdOutMime),
+				}, {
+					outputCount: 1,
+					text: `Log start\n${prefixes.map(prefix => `${prefix}complete\n`).join('')}`,
+					version: 1,
+					changes: 1,
+					appended: undefined,
+				});
+			}
+		);
+	});
+
 	test('appending multiple different mime streaming outputs', async function () {
 		await withTestNotebook(
 			[
@@ -1291,6 +1334,24 @@ suite('NotebookTextModel', () => {
 		});
 	});
 
+	test('reload replaces a running cell when the same code belongs to a different cell ID', async () => {
+		await withTestNotebook([
+			['before', 'python', CellKind.Code],
+			['run()', 'python', CellKind.Code, [], { id: 'original' }],
+			['after', 'python', CellKind.Code]
+		], editor => {
+			const model = editor.textModel;
+			const running = model.cells[1];
+			const cells = ['changed before', 'run()', 'changed after'].map(source => ({
+				source, language: 'python', cellKind: CellKind.Code, mime: undefined, outputs: [],
+				metadata: source === 'run()' ? { id: 'replacement' } : {}
+			}));
+			const edits = NotebookTextModel.computeEdits(model, cells, [running.handle]);
+			model.applyEdits(edits, true, undefined, () => undefined, undefined, false);
+			assert.deepStrictEqual({ index: model.cells.indexOf(running), id: model.cells[1].metadata.id }, { index: -1, id: 'replacement' });
+		});
+	});
+
 	test('computeEdits cell internal metadata changed while executing', async function () {
 		await withTestNotebook([
 			['var a = 1;', 'javascript', CellKind.Code, [], {}],
@@ -1370,6 +1431,21 @@ suite('NotebookTextModel', () => {
 			assert.strictEqual(model.cells[0].outputs.length, 1);
 			assert.equal(model.cells[0].outputs[0].outputId, 'someId');
 			assert.equal(model.cells[0].outputs[0].outputs[0].data.toString(), '_World_');
+		});
+	});
+
+	test('reload applies metadata-only changes to one of multiple outputs', async function () {
+		const outputs = ['first', 'second'].map(outputId => ({
+			outputId, outputs: [{ mime: Mimes.text, data: valueBytesFromString(outputId) }], metadata: { scrollable: false }
+		}));
+		await withTestNotebook([['print()', 'python', CellKind.Code, outputs, {}]], editor => {
+			const model = editor.textModel;
+			const cell = model.cells[0];
+			model.reset([{
+				source: cell.getValue(), language: cell.language, cellKind: cell.cellKind, mime: cell.mime,
+				outputs: [outputs[0], { ...outputs[1], metadata: { scrollable: true } }]
+			}], {}, model.transientOptions);
+			assert.deepStrictEqual(cell.outputs.map(output => output.metadata), [{ scrollable: false }, { scrollable: true }]);
 		});
 	});
 

@@ -181,10 +181,6 @@ class WorkbenchHostService extends Disposable implements IHostService {
 		return this.nativeHostService.getCursorScreenPoint();
 	}
 
-	getWindowPosition(targetWindow: Window): Promise<IRectangle | undefined> {
-		return this.nativeHostService.getWindowPosition({ targetWindowId: getWindowId(targetWindow) });
-	}
-
 	getWindows(options: { includeAuxiliaryWindows: true }): Promise<Array<IOpenedMainWindow | IOpenedAuxiliaryWindow>>;
 	getWindows(options: { includeAuxiliaryWindows: false }): Promise<Array<IOpenedMainWindow>>;
 	getWindows(options: { includeAuxiliaryWindows: boolean }): Promise<Array<IOpenedMainWindow | IOpenedAuxiliaryWindow>> {
@@ -230,8 +226,8 @@ class WorkbenchHostService extends Disposable implements IHostService {
 
 	//#region Screenshots
 
-	getScreenshot(rect?: IRectangle): Promise<VSBuffer | undefined> {
-		return this.nativeHostService.getScreenshot(rect);
+	getScreenshot(rect?: IRectangle, targetWindow?: Window): Promise<VSBuffer | undefined> {
+		return this.nativeHostService.getScreenshot(rect, targetWindow ? { targetWindowId: getWindowId(targetWindow) } : undefined);
 	}
 
 	//#endregion

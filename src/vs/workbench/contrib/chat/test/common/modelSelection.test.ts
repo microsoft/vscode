@@ -6,8 +6,12 @@
 import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { ExtensionIdentifier } from '../../../../../platform/extensions/common/extensions.js';
+import { TestConfigurationService, TestExperimentConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
+import { IConfigurationValue } from '../../../../../platform/configuration/common/configuration.js';
+import { COPILOT_MODEL_DEFAULT_MODE_KEY, COPILOT_TOP_LEVEL_MODEL_KEY, ManagedSettingsData } from '../../../../../platform/policy/common/copilotManagedSettings.js';
+import { ChatConfiguration } from '../../common/constants.js';
 import { ILanguageModelChatMetadataAndIdentifier } from '../../common/languageModels.js';
-import { IModelSelectionMemory, IModelSelectionModelsContext, IModelSelectionSessionContext, ModelSelectionReason, resolveConfiguredModel, resolveInitialModelSelection, resolveModelIdentifier, resolveModelIdentifierFromCatalog, resolveModelIdentifierFromLanguageModels, transitionModelSelection } from '../../common/modelSelection.js';
+import { getConfiguredModelDisplayName, getDefaultModelManagedDefaultDescription, getDefaultModelPolicyDescription, getDefaultModelPreference, getVisibleLanguageModelsForTarget, ModelSelectionReason, resolveConfiguredModel, resolveInitialModelSelection, resolveModelIdentifier, resolveModelIdentifierFromCatalog, resolveModelIdentifierFromLanguageModels } from '../../common/modelSelection.js';
 
 function model(identifier: string, metadataId = identifier, family = identifier, version = '1.0'): ILanguageModelChatMetadataAndIdentifier {
 	return {
@@ -29,53 +33,64 @@ function model(identifier: string, metadataId = identifier, family = identifier,
 const first = model('target:first', 'first', 'first');
 const second = model('target:second', 'second', 'second');
 
-interface ITransitionOverrides {
-	readonly session?: Partial<Extract<IModelSelectionSessionContext, { kind: 'untitled' | 'existing' }>>;
-	readonly models?: Partial<IModelSelectionModelsContext>;
-	readonly previous?: Partial<IModelSelectionMemory>;
-}
-
-function transition(overrides: ITransitionOverrides = {}) {
-	return transitionModelSelection({
-		session: {
-			kind: 'untitled',
-			key: 'provider/type',
-			chatKey: 'chat:one',
-			modelId: undefined,
-			...overrides.session,
-		},
-		models: {
-			available: [first, second],
-			configuredModel: undefined,
-			rememberedModelId: undefined,
-			desiredModelResolution: { kind: 'notRequested' },
-			fallbackModel: first,
-			...overrides.models,
-		},
-		previous: {
-			sessionKey: 'provider/type',
-			lastPushedChatKey: 'chat:one',
-			currentModel: undefined,
-			currentReason: undefined,
-			...overrides.previous,
-		},
-	});
-}
-
-function summarize(result: ReturnType<typeof transitionModelSelection>) {
-	return {
-		current: result.currentModel?.identifier,
-		pending: result.pendingSelection,
-		effect: result.effect.kind,
-		applied: result.effect.kind === 'apply' ? result.effect.model.identifier : undefined,
-		reason: result.effect.kind === 'none' ? undefined : result.effect.reason,
-		lastPushedChatKey: result.lastPushedChatKey,
-	};
-}
-
 suite('ModelSelection', () => {
 
 	ensureNoDisposablesAreLeakedInTestSuite();
+
+	test('explains an organization default by the model it selects, without mentioning a saved preference', () => {
+		const nameModel = (value: string) => value === 'auto' ? 'Copilot Fusion' : undefined;
+		assert.deepStrictEqual({
+			unnamed: getDefaultModelPolicyDescription(' opus '),
+			named: getDefaultModelPolicyDescription('auto', nameModel),
+			unpublished: getDefaultModelPolicyDescription('opus', nameModel),
+		}, {
+			unnamed: 'Your organization sets "opus" as the default for new conversations. You can choose another model for each conversation.',
+			named: 'Your organization sets "Copilot Fusion" as the default for new conversations. You can choose another model for each conversation.',
+			unpublished: 'Your organization sets "opus" as the default for new conversations. You can choose another model for each conversation.',
+		});
+	});
+
+	test('names a configured value by the model it selects in each harness, presenting Auto as Copilot Fusion', () => {
+		const named = (base: ILanguageModelChatMetadataAndIdentifier, name: string, metadata: Partial<ILanguageModelChatMetadataAndIdentifier['metadata']> = {}): ILanguageModelChatMetadataAndIdentifier => {
+			return { ...base, metadata: { ...base.metadata, name, ...metadata } };
+		};
+		const models = [
+			named(model('general:auto', 'auto'), 'Auto'),
+			named(model('host:auto', 'auto'), 'Copilot Fusion', { targetChatSessionType: 'host', autoModelFusion: true }),
+			named(model('general:opus-4.5', 'claude-opus-4.5', 'opus', '4.5'), 'Claude Opus 4.5'),
+			named(model('general:opus-4.6', 'claude-opus-4.6', 'opus', '4.6'), 'Claude Opus 4.6'),
+			named(model('host:opus-4.6', 'claude-opus-4.6', 'opus', '4.6'), 'Claude Opus 4.6 (host)', { targetChatSessionType: 'host' }),
+			named(model('host:sol', 'gpt-sol'), 'GPT Sol', { targetChatSessionType: 'host' }),
+		];
+		assert.deepStrictEqual(['auto', 'OPUS', 'claude-opus-4.5', 'gpt-sol', 'missing'].map(value => getConfiguredModelDisplayName(value, models)), [
+			'Copilot Fusion', 'Claude Opus 4.6', 'Claude Opus 4.5', 'GPT Sol', undefined,
+		]);
+	});
+
+	test('filters model targets and respects host-specific and underlying BYOK visibility', () => {
+		const target = 'remote-host-copilot';
+		const models = [
+			{ id: 'visible', target },
+			{ id: 'hidden', target },
+			{ id: 'byok-visible', target, byokModelIdentifier: 'openrouter/visible' },
+			{ id: 'byok-hidden-copy', target, byokModelIdentifier: 'openrouter/hidden-copy' },
+			{ id: 'byok-hidden-source', target, byokModelIdentifier: 'openrouter/hidden-source' },
+			{ id: 'other-target', target: 'remote-other-copilot' },
+		].map(({ id, target, byokModelIdentifier }) => {
+			const entry = model(`${target}:${id}`, id);
+			return { ...entry, metadata: { ...entry.metadata, targetChatSessionType: target, byokModelIdentifier } };
+		});
+		const hidden = new Set([`${target}:hidden`, `${target}:byok-hidden-copy`, 'openrouter/hidden-source']);
+		const languageModelsService = { isModelHidden: (identifier: string) => hidden.has(identifier) };
+		const visible = getVisibleLanguageModelsForTarget(models, target, languageModelsService).map(model => model.metadata.id);
+		hidden.clear();
+		const unhidden = getVisibleLanguageModelsForTarget(models, target, languageModelsService).map(model => model.metadata.id);
+
+		assert.deepStrictEqual({ visible, unhidden }, {
+			visible: ['visible', 'byok-visible'],
+			unhidden: ['visible', 'hidden', 'byok-visible', 'byok-hidden-copy', 'byok-hidden-source'],
+		});
+	});
 
 	test('resolves identifier availability states', () => {
 		assert.deepStrictEqual([
@@ -201,237 +216,58 @@ suite('ModelSelection', () => {
 		]);
 	});
 
-	test('restores, waits for, and repairs existing-session models', () => {
-		assert.deepStrictEqual([
-			summarize(transition({ session: { kind: 'existing', modelId: second.identifier }, models: { desiredModelResolution: { kind: 'available', model: second } }, previous: { currentModel: first } })),
-			summarize(transition({ session: { kind: 'existing', modelId: 'target:missing' }, models: { desiredModelResolution: { kind: 'pending', identifier: 'target:missing' } }, previous: { currentModel: first } })),
-			summarize(transition({ session: { kind: 'existing', modelId: 'target:missing' }, models: { rememberedModelId: second.identifier, desiredModelResolution: { kind: 'unavailable', identifier: 'target:missing' } } })),
-			summarize(transition({ session: { kind: 'existing', modelId: undefined } })),
-		], [{
-			current: second.identifier, pending: undefined, effect: 'none', applied: undefined, reason: undefined, lastPushedChatKey: 'chat:one',
+	test('lets a saved user default outrank the organization model unless it is enforced', () => {
+		const organization = { [COPILOT_TOP_LEVEL_MODEL_KEY]: 'org' };
+		const soft = { ...organization, [COPILOT_MODEL_DEFAULT_MODE_KEY]: 'soft' };
+		const lastUsed = { ...organization, [COPILOT_MODEL_DEFAULT_MODE_KEY]: 'last-used' };
+		const preference = (managedSettings: ManagedSettingsData, assigned: Record<string, unknown>, user: Record<string, unknown> = {}) =>
+			getDefaultModelPreference(new TestExperimentConfigurationService(assigned, user), managedSettings);
+		assert.deepStrictEqual({
+			softWithSaved: preference(soft, {}, { [ChatConfiguration.DefaultModel]: ' personal ' }),
+			// Only user settings hold a personal default, not an experiment-assigned one.
+			softWithAssigned: preference(soft, { [ChatConfiguration.DefaultModel]: 'auto' }),
+			lastUsedWithSaved: preference(lastUsed, {}, { [ChatConfiguration.DefaultModel]: 'personal' }),
+			lastUsedWithAssigned: preference(lastUsed, { [ChatConfiguration.DefaultModel]: 'auto' }),
+			// Settings files are not validated, so a value of another type is unset rather than read.
+			softWithInvalidSaved: preference(soft, {}, { [ChatConfiguration.DefaultModel]: false }),
+			invalidWithoutOrganization: preference({}, {}, { [ChatConfiguration.DefaultModel]: 42 }),
+			// The mode alone changes nothing.
+			lastUsedWithoutOrganization: preference({ [COPILOT_MODEL_DEFAULT_MODE_KEY]: 'last-used' }, {}, { [ChatConfiguration.DefaultModel]: 'personal' }),
+			// Stands in for the policy-forced organization model.
+			enforced: preference(organization, { [ChatConfiguration.DefaultModel]: 'org' }),
+			// A system policy locks the setting whatever the managed mode says.
+			systemPolicy: getDefaultModelPreference(new class extends TestConfigurationService {
+				override inspect<T>(key: string): IConfigurationValue<T> {
+					return { ...super.inspect<T>(key), policyValue: super.getValue<T>(key) };
+				}
+			}({ [ChatConfiguration.DefaultModel]: 'system' }), lastUsed),
 		}, {
-			current: undefined, pending: { reference: 'target:missing' }, effect: 'clear', applied: undefined, reason: ModelSelectionReason.SessionRestore, lastPushedChatKey: 'chat:one',
-		}, {
-			current: second.identifier, pending: undefined, effect: 'apply', applied: second.identifier, reason: ModelSelectionReason.RemovedModelFallback, lastPushedChatKey: 'chat:one',
-		}, {
-			current: first.identifier, pending: undefined, effect: 'apply', applied: first.identifier, reason: ModelSelectionReason.FirstAvailable, lastPushedChatKey: 'chat:one',
-		}]);
-	});
-
-	test('uses the same new-conversation policy for configured, remembered, pending, and fallback models', () => {
-		assert.deepStrictEqual([
-			summarize(transition({ models: { configuredModel: second.metadata.id }, previous: { currentModel: first, lastPushedChatKey: 'chat:previous' } })),
-			summarize(transition({ models: { rememberedModelId: second.identifier, desiredModelResolution: { kind: 'available', model: second } } })),
-			summarize(transition({ models: { available: [first], rememberedModelId: second.identifier, desiredModelResolution: { kind: 'pending', identifier: second.identifier } }, previous: { lastPushedChatKey: 'chat:previous' } })),
-			summarize(transition()),
-		], [{
-			current: second.identifier, pending: undefined, effect: 'apply', applied: second.identifier, reason: ModelSelectionReason.ConfiguredDefault, lastPushedChatKey: 'chat:one',
-		}, {
-			current: second.identifier, pending: undefined, effect: 'apply', applied: second.identifier, reason: ModelSelectionReason.Remembered, lastPushedChatKey: 'chat:one',
-		}, {
-			current: undefined, pending: { reference: second.identifier }, effect: 'none', applied: undefined, reason: undefined, lastPushedChatKey: 'chat:previous',
-		}, {
-			current: first.identifier, pending: undefined, effect: 'apply', applied: first.identifier, reason: ModelSelectionReason.FirstAvailable, lastPushedChatKey: 'chat:one',
-		}]);
-	});
-
-	test('configured default applies to fresh conversations but not restored drafts or existing sessions', () => {
-		assert.deepStrictEqual([
-			summarize(transition({
-				session: { modelId: undefined },
-				models: { configuredModel: second.metadata.id },
-				previous: { currentModel: undefined, currentReason: undefined, lastPushedChatKey: 'chat:one' },
-			})),
-			summarize(transition({
-				session: { modelId: first.identifier },
-				models: { configuredModel: second.metadata.id, desiredModelResolution: { kind: 'available', model: first } },
-				previous: { currentModel: undefined, currentReason: undefined, lastPushedChatKey: 'chat:one' },
-			})),
-			summarize(transition({
-				session: { kind: 'existing', modelId: first.identifier },
-				models: { configuredModel: second.metadata.id, desiredModelResolution: { kind: 'available', model: first } },
-			})),
-		], [{
-			current: second.identifier, pending: undefined, effect: 'apply', applied: second.identifier, reason: ModelSelectionReason.ConfiguredDefault, lastPushedChatKey: 'chat:one',
-		}, {
-			current: first.identifier, pending: undefined, effect: 'none', applied: undefined, reason: undefined, lastPushedChatKey: 'chat:one',
-		}, {
-			current: first.identifier, pending: undefined, effect: 'none', applied: undefined, reason: undefined, lastPushedChatKey: 'chat:one',
-		}]);
-	});
-
-	test('a new conversation preserves an explicit selection', () => {
-		assert.deepStrictEqual(summarize(transition({
-			session: { modelId: first.identifier },
-			models: { configuredModel: second.metadata.id },
-			previous: {
-				currentModel: first,
-				currentReason: ModelSelectionReason.UserSelection,
-				lastPushedChatKey: 'chat:previous',
-			},
-		})), {
-			current: first.identifier,
-			pending: undefined,
-			effect: 'apply',
-			applied: first.identifier,
-			reason: ModelSelectionReason.NewChatRepush,
-			lastPushedChatKey: 'chat:one',
+			softWithSaved: { personal: 'personal', configured: 'org', organizationFallback: undefined },
+			softWithAssigned: { personal: undefined, configured: 'org', organizationFallback: undefined },
+			lastUsedWithSaved: { personal: 'personal', configured: undefined, organizationFallback: 'org' },
+			lastUsedWithAssigned: { personal: undefined, configured: undefined, organizationFallback: 'org' },
+			softWithInvalidSaved: { personal: undefined, configured: 'org', organizationFallback: undefined },
+			invalidWithoutOrganization: { personal: undefined, configured: undefined, organizationFallback: undefined },
+			lastUsedWithoutOrganization: { personal: undefined, configured: 'personal', organizationFallback: undefined },
+			enforced: { personal: undefined, configured: 'org', organizationFallback: undefined },
+			systemPolicy: { personal: undefined, configured: 'system', organizationFallback: undefined },
 		});
 	});
 
-	test('a new conversation reapplies the configured default after a restored selection', () => {
-		assert.deepStrictEqual(summarize(transition({
-			session: { modelId: first.identifier },
-			models: { configuredModel: second.metadata.id },
-			previous: {
-				currentModel: first,
-				currentReason: ModelSelectionReason.SessionRestore,
-				lastPushedChatKey: 'chat:previous',
-			},
-		})), {
-			current: second.identifier,
-			pending: undefined,
-			effect: 'apply',
-			applied: second.identifier,
-			reason: ModelSelectionReason.ConfiguredDefault,
-			lastPushedChatKey: 'chat:one',
-		});
-	});
-
-	test('switching untitled drafts for the same provider restores the incoming draft model', () => {
-		assert.deepStrictEqual(summarize(transition({
-			session: { key: 'provider/other-session', modelId: first.identifier },
-			models: {
-				configuredModel: second.metadata.id,
-				desiredModelResolution: { kind: 'available', model: first },
-			},
-			previous: {
-				currentModel: second,
-				currentReason: ModelSelectionReason.ConfiguredDefault,
-				lastPushedChatKey: 'chat:previous',
-			},
-		})), {
-			current: first.identifier,
-			pending: undefined,
-			effect: 'none',
-			applied: undefined,
-			reason: undefined,
-			lastPushedChatKey: 'chat:one',
-		});
-	});
-
-	test('same-chat automatic selection still upgrades to the configured default', () => {
-		assert.deepStrictEqual(summarize(transition({
-			session: { modelId: first.identifier },
-			models: { configuredModel: second.metadata.id },
-			previous: {
-				currentModel: first,
-				currentReason: ModelSelectionReason.FirstAvailable,
-			},
-		})), {
-			current: second.identifier,
-			pending: undefined,
-			effect: 'apply',
-			applied: second.identifier,
-			reason: ModelSelectionReason.ConfiguredDefault,
-			lastPushedChatKey: 'chat:one',
-		});
-	});
-
-	test('does not reapply an unchanged configured model for the same chat', () => {
-		assert.deepStrictEqual([
-			summarize(transition({
-				models: { configuredModel: first.metadata.id },
-				previous: { currentModel: first, currentReason: ModelSelectionReason.ConfiguredDefault },
-			})),
-			summarize(transition({
-				models: { configuredModel: second.metadata.id },
-				previous: { currentModel: first, currentReason: ModelSelectionReason.ConfiguredDefault },
-			})),
-			summarize(transition({
-				models: { configuredModel: second.metadata.id },
-				previous: { currentModel: first, currentReason: ModelSelectionReason.UserSelection },
-			})),
-		], [{
-			current: first.identifier, pending: undefined, effect: 'none', applied: undefined, reason: undefined, lastPushedChatKey: 'chat:one',
+	test('describes an organization default for Settings only when the user can override it', () => {
+		const describe = (mode?: string) => getDefaultModelManagedDefaultDescription({ [COPILOT_TOP_LEVEL_MODEL_KEY]: 'opus', ...(mode ? { [COPILOT_MODEL_DEFAULT_MODE_KEY]: mode } : {}) });
+		assert.deepStrictEqual({
+			enforced: describe(),
+			soft: describe('soft'),
+			lastUsed: describe('last-used'),
+			named: getDefaultModelManagedDefaultDescription({ [COPILOT_TOP_LEVEL_MODEL_KEY]: 'opus', [COPILOT_MODEL_DEFAULT_MODE_KEY]: 'soft' }, value => value === 'opus' ? 'Claude Opus 5.5' : undefined),
+			withoutOrganization: getDefaultModelManagedDefaultDescription({ [COPILOT_MODEL_DEFAULT_MODE_KEY]: 'soft' }),
 		}, {
-			current: second.identifier, pending: undefined, effect: 'apply', applied: second.identifier, reason: ModelSelectionReason.ConfiguredDefault, lastPushedChatKey: 'chat:one',
-		}, {
-			current: first.identifier, pending: undefined, effect: 'none', applied: undefined, reason: undefined, lastPushedChatKey: 'chat:one',
-		}]);
-	});
-
-	test('falls back when a configured model is inapplicable to an authoritative provider pool', () => {
-		assert.deepStrictEqual(summarize(transition({
-			models: {
-				configuredModel: 'missing-family',
-				available: [first],
-				fallbackModel: first,
-				desiredModelResolution: { kind: 'notRequested' },
-			},
-			previous: { lastPushedChatKey: 'chat:previous' },
-		})), {
-			current: first.identifier,
-			pending: undefined,
-			effect: 'apply',
-			applied: first.identifier,
-			reason: ModelSelectionReason.FirstAvailable,
-			lastPushedChatKey: 'chat:one',
+			enforced: undefined,
+			soft: 'Your organization sets "opus" as the default for new chats. If you set a model here, new chats start on it instead.',
+			lastUsed: 'Your organization sets "opus" as the default for new chats. If you set a model here, new chats start on it instead. Otherwise, they start on the model you last chose, if you have one.',
+			named: 'Your organization sets "Claude Opus 5.5" as the default for new chats. If you set a model here, new chats start on it instead.',
+			withoutOrganization: undefined,
 		});
-	});
-
-	test('preserves pending restoration for an empty existing-session catalog', () => {
-		assert.deepStrictEqual(summarize(transition({
-			session: { kind: 'existing', modelId: second.identifier },
-			models: {
-				available: [],
-				desiredModelResolution: { kind: 'pending', identifier: second.identifier },
-				fallbackModel: undefined,
-			},
-			previous: { currentModel: first },
-		})), {
-			current: undefined,
-			pending: { reference: second.identifier },
-			effect: 'clear',
-			applied: undefined,
-			reason: ModelSelectionReason.SessionRestore,
-			lastPushedChatKey: 'chat:one',
-		});
-	});
-
-	test('repairs a stale current model while other models remain available', () => {
-		const removed = model('target:removed');
-		assert.deepStrictEqual(summarize(transition({
-			models: {
-				available: [first],
-				desiredModelResolution: { kind: 'unavailable', identifier: removed.identifier },
-				fallbackModel: first,
-			},
-			previous: { currentModel: removed },
-		})), {
-			current: first.identifier,
-			pending: undefined,
-			effect: 'apply',
-			applied: first.identifier,
-			reason: ModelSelectionReason.RemovedModelFallback,
-			lastPushedChatKey: 'chat:one',
-		});
-	});
-
-	test('resets on scope change, clears empty pools, and re-pushes reused chats', () => {
-		assert.deepStrictEqual([
-			summarize(transition({ previous: { sessionKey: 'other/type', currentModel: second } })),
-			summarize(transition({ models: { available: [] }, previous: { currentModel: first } })),
-			summarize(transition({ previous: { currentModel: second } })),
-			summarize(transition({ previous: { currentModel: second, lastPushedChatKey: 'chat:previous' } })),
-		], [{
-			current: first.identifier, pending: undefined, effect: 'apply', applied: first.identifier, reason: ModelSelectionReason.FirstAvailable, lastPushedChatKey: 'chat:one',
-		}, {
-			current: undefined, pending: undefined, effect: 'clear', applied: undefined, reason: ModelSelectionReason.NoModels, lastPushedChatKey: 'chat:one',
-		}, {
-			current: second.identifier, pending: undefined, effect: 'none', applied: undefined, reason: undefined, lastPushedChatKey: 'chat:one',
-		}, {
-			current: second.identifier, pending: undefined, effect: 'apply', applied: second.identifier, reason: ModelSelectionReason.NewChatRepush, lastPushedChatKey: 'chat:one',
-		}]);
 	});
 });

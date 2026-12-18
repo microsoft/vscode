@@ -13,18 +13,6 @@
 	height: 100%;
 }
 
-.monaco-workbench .debug-action.notification:after {
-	content: '';
-	width: 6px;
-	height: 6px;
-	background-color: #CC6633;
-	position: absolute;
-	top: 10px;
-	right: 6px;
-	border-radius: 10px;
-	border: 1px solid white;
-}
-
 .monaco-workbench .part > .title.has-start-debug-action-item > .title-actions {
 	min-width: 0;
 	overflow: hidden;
@@ -57,7 +45,8 @@
 	flex-shrink: 0;
 }
 
-.monaco-workbench .part > .title > .title-actions .start-debug-action-item .codicon-debug-start {
+.monaco-workbench .part > .title > .title-actions .start-debug-action-item .codicon-debug-start,
+.monaco-workbench .part > .title > .title-actions .start-debug-action-item .codicon-debug-continue {
 	width: 18px;
 	height: 22px;
 	padding-left: 2px;
@@ -253,6 +242,19 @@
 	text-align: center;
 }
 
+/* Center rows within the visible width rather than the horizontally scrollable content width (#225594) */
+.debug-pane .debug-call-stack .monaco-list {
+	container-type: inline-size;
+}
+
+.debug-pane .debug-call-stack .stack-frame.label,
+.debug-pane .debug-call-stack .load-all,
+.debug-pane .debug-call-stack .show-more {
+	max-width: 100cqw;
+	position: relative;
+	left: var(--list-scroll-left-offset, 0px);
+}
+
 .debug-pane .debug-call-stack .show-more {
 	opacity: 0.5;
 	text-align: center;
@@ -307,14 +309,6 @@
 .debug-pane .monaco-inputbox > .ibwrapper > .input {
 	padding: 0px;
 	color: initial;
-}
-
-.debug-pane .watch-expression {
-	display: flex;
-}
-
-.debug-pane .watch-expression .expression {
-	flex : 1;
 }
 
 .debug-pane .debug-variables .scope .error {

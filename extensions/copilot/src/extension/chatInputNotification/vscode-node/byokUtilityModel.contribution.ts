@@ -7,13 +7,13 @@ import * as vscode from 'vscode';
 import { IAuthenticationService } from '../../../platform/authentication/common/authentication';
 import { IConfigurationService } from '../../../platform/configuration/common/configurationService';
 import { ILogService } from '../../../platform/log/common/logService';
+import { isCancellationError } from '../../../util/vs/base/common/errors';
 import { Disposable } from '../../../util/vs/base/common/lifecycle';
 
 const NOTIFICATION_ID = 'copilot.byokUtilityModelHint';
 const UTILITY_MODEL_SETTING = 'chat.utilityModel';
 const UTILITY_SMALL_MODEL_SETTING = 'chat.utilitySmallModel';
 const BYOK_UTILITY_MODEL_DEFAULT_SETTING = 'chat.byokUtilityModelDefault';
-const ALLOW_SIGNED_OUT_WHEN_USABLE_SETTING = 'chat.agentHost.allowSignedOutWhenUsable';
 const MAIN_AGENT_BYOK_UTILITY_MODEL_DEFAULT = 'mainAgent';
 const LOCAL_CHAT_SESSION_TYPE = 'local';
 
@@ -39,7 +39,7 @@ export class ByokUtilityModelNotificationContribution extends Disposable {
 	) {
 		super();
 
-		if (vscode.workspace.isAgentSessionsWorkspace) {
+		if (vscode.workspace.isAgentManaged) {
 			return;
 		}
 
@@ -50,7 +50,6 @@ export class ByokUtilityModelNotificationContribution extends Disposable {
 				e.affectsConfiguration(UTILITY_MODEL_SETTING)
 				|| e.affectsConfiguration(UTILITY_SMALL_MODEL_SETTING)
 				|| e.affectsConfiguration(BYOK_UTILITY_MODEL_DEFAULT_SETTING)
-				|| e.affectsConfiguration(ALLOW_SIGNED_OUT_WHEN_USABLE_SETTING)
 			) {
 				this._update();
 			}
@@ -68,7 +67,9 @@ export class ByokUtilityModelNotificationContribution extends Disposable {
 			const models = await vscode.lm.selectChatModels({});
 			this._hasByokModels = models.some(m => m.vendor !== 'copilot');
 		} catch (err) {
-			this._logService.warn(`[ByokUtilityModelNotification] Failed to query language models: ${err}`);
+			if (!isCancellationError(err)) {
+				this._logService.warn(`[ByokUtilityModelNotification] Failed to query language models: ${err}`);
+			}
 		} finally {
 			this._refreshing = false;
 		}
@@ -100,9 +101,7 @@ export class ByokUtilityModelNotificationContribution extends Disposable {
 		notification.severity = vscode.ChatInputNotificationSeverity.Info;
 		notification.dismissible = true;
 		notification.autoDismissOnMessage = false;
-		notification.sessionTypes = this._configService.getNonExtensionConfig<boolean>(ALLOW_SIGNED_OUT_WHEN_USABLE_SETTING)
-			? [LOCAL_CHAT_SESSION_TYPE]
-			: undefined;
+		notification.sessionTypes = [LOCAL_CHAT_SESSION_TYPE];
 
 		if (utilityUnset && utilitySmallUnset) {
 			notification.message = vscode.l10n.t('Set BYOK utility models');
