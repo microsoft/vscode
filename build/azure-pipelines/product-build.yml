@@ -29,7 +29,8 @@ parameters:
   - name: VSCODE_QUALITY
     displayName: Quality
     type: string
-    default: insider
+    # Holiday schedule: scheduled builds use this default. Restore to insider after the holiday.
+    default: exploration
     values:
       - exploration
       - insider
