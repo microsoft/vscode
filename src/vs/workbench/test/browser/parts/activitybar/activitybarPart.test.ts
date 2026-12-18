@@ -1433,6 +1433,29 @@ suite('ActivitybarPart', () => {
 		]);
 	});
 
+	for (const empty of [false, true]) {
+		test(`a bar that ${empty ? 'an empty' : 'a'} view container moves to after extensions are registered ${empty ? 'hides' : 'shows'} it, also when it learns about the pinned view containers saved with the move only later`, async () => {
+			const viewContainer = { ...createViewContainer('test'), hideIfEmpty: empty };
+			const { createBar, storageService, storePinned, moveViewContainer } = createPaneCompositeBar([{ id: 'explorer', pinned: true, visible: true }], [createViewContainer('explorer'), viewContainer], { test: ViewContainerLocation.Panel }, true);
+
+			// Another window moves the view container here. Storage applies all its changes before it reports them, so the view container
+			// moves here before the bar learns about the pinned view containers saved with the move. What the other window saved about
+			// whether the bar shows the view container is not what this window shows, as a window keeps what was saved before
+			let moved = false;
+			disposables.add(storageService.onDidChangeValue(StorageScope.PROFILE, ActivitybarPart.pinnedViewContainersKey, disposables)(() => {
+				if (!moved) {
+					moved = true;
+					moveViewContainer(viewContainer, ViewContainerLocation.Sidebar);
+				}
+			}));
+			const bar = createBar();
+			await timeout(0);
+			storePinned([{ id: 'explorer', pinned: true, visible: true }, { id: 'test', pinned: true, visible: empty }]);
+
+			assert.deepStrictEqual(bar.getPaneCompositeIds(), empty ? ['explorer'] : ['explorer', 'test']);
+		});
+	}
+
 	test('a bar follows the pinned view containers of the window while it has its own, and not those of the profile, until it shares those of the profile again', () => {
 		const { createBar, storageService, storePinned } = createPaneCompositeBar([{ id: 'explorer', pinned: true, visible: true }, { id: 'search', pinned: true, visible: true }], [createViewContainer('explorer'), createViewContainer('search')]);
 		const bar = createBar();

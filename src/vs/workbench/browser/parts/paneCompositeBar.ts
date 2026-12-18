@@ -374,8 +374,8 @@ export class PaneCompositeBar extends Disposable {
 		const viewContainer = this.getViewContainer(id);
 		if (viewContainer) {
 
-			// Update the composite bar by adding
-			this.addComposite(viewContainer);
+			// Update the composite bar by showing
+			this.showComposite(viewContainer);
 			this.compositeBar.activateComposite(viewContainer.id);
 
 			if (this.shouldBeHidden(viewContainer)) {
@@ -423,10 +423,9 @@ export class PaneCompositeBar extends Disposable {
 
 	private onDidRegisterViewContainers(viewContainers: readonly ViewContainer[]): void {
 		for (const viewContainer of viewContainers) {
-			// Add a view container that the bar hides without showing it, so that a rendered bar does not create its actions only to
-			// dispose them. The active one is shown, so that hiding it deactivates it and opens the default view container
-			const isActive = this.paneCompositePart.getActivePaneComposite()?.getId() === viewContainer.id;
-			this.addComposite(viewContainer, isActive || !this.shouldBeHidden(viewContainer));
+			// Add it without showing it, and then show it only if the bar does not hide it: a rendered bar creates the actions of the
+			// view containers that it shows, so showing one that it hides right away would create actions only to dispose them
+			this.addComposite(viewContainer);
 
 			// Pin it by default if it is new
 			const cachedViewContainer = this.cachedViewContainers.filter(({ id }) => id === viewContainer.id)[0];
@@ -434,14 +433,17 @@ export class PaneCompositeBar extends Disposable {
 				this.compositeBar.pin(viewContainer.id);
 			}
 
-			// Active
-			if (isActive) {
-				this.compositeBar.activateComposite(viewContainer.id);
+			// Read the pinned view containers that another window stored before showing or hiding the view container, as storage can report
+			// them after the view container moved here, and reading them sets whether the bar shows it. The bar then saves what it shows
+			this.updateCompositeBarItemsFromStorage(false);
+			if (this.paneCompositePart.getActivePaneComposite()?.getId() === viewContainer.id) {
+				this.onDidViewContainerVisible(viewContainer.id);
+			} else {
+				this.showOrHideViewContainer(viewContainer);
 			}
 
 			const viewContainerModel = this.viewDescriptorService.getViewContainerModel(viewContainer);
 			this.updateCompositeBarActionItem(viewContainer, viewContainerModel);
-			this.showOrHideViewContainer(viewContainer);
 
 			const disposables = new DisposableStore();
 			disposables.add(viewContainerModel.onDidChangeContainerInfo(() => this.updateCompositeBarActionItem(viewContainer, viewContainerModel)));
@@ -512,7 +514,7 @@ export class PaneCompositeBar extends Disposable {
 		if (this.shouldBeHidden(viewContainer)) {
 			this.hideComposite(viewContainer.id);
 		} else {
-			this.addComposite(viewContainer);
+			this.showComposite(viewContainer);
 
 			// Activate if this is the active pane composite
 			const activePaneComposite = this.paneCompositePart.getActivePaneComposite();
@@ -553,8 +555,13 @@ export class PaneCompositeBar extends Disposable {
 		return true;
 	}
 
-	private addComposite(viewContainer: ViewContainer, visible = true): void {
-		this.compositeBar.addComposite({ id: viewContainer.id, name: typeof viewContainer.title === 'string' ? viewContainer.title : viewContainer.title.value, order: viewContainer.order, requestedIndex: viewContainer.requestedIndex, visible });
+	private addComposite(viewContainer: ViewContainer): void {
+		this.compositeBar.addComposite({ id: viewContainer.id, name: typeof viewContainer.title === 'string' ? viewContainer.title : viewContainer.title.value, order: viewContainer.order, requestedIndex: viewContainer.requestedIndex });
+	}
+
+	private showComposite(viewContainer: ViewContainer): void {
+		this.addComposite(viewContainer);
+		this.compositeBar.showComposite(viewContainer.id);
 	}
 
 	private hideComposite(compositeId: string): void {
