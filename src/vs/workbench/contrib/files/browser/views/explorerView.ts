@@ -774,9 +774,9 @@ export class ExplorerView extends ViewPane implements IExplorerView {
 		let arg: URI | {};
 		if (stat instanceof ExplorerItem) {
 			const compressedControllers = this.renderer.getCompressedNavigationController(stat);
-			arg = compressedControllers?.length ? compressedControllers[0].current.resource : stat.resource;
+			arg = (compressedControllers?.length ? compressedControllers[0].current : stat).workspaceFolderUri;
 		} else {
-			arg = roots.length === 1 ? roots[0].resource : {};
+			arg = roots.length === 1 ? roots[0].workspaceFolderUri : {};
 		}
 
 		this.contextMenuService.showContextMenu({
@@ -790,8 +790,8 @@ export class ExplorerView extends ViewPane implements IExplorerView {
 				}
 			},
 			getActionsContext: () => stat && selection && selection.indexOf(stat) >= 0
-				? selection.map((fs: ExplorerItem) => fs.resource)
-				: stat instanceof ExplorerItem ? [stat.resource] : []
+				? selection.map(item => item.workspaceFolderUri)
+				: stat instanceof ExplorerItem ? [stat.workspaceFolderUri] : []
 		});
 	}
 

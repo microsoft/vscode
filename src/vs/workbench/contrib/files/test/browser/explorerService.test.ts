@@ -354,6 +354,24 @@ suite('Files - ExplorerService', () => {
 			});
 		});
 
+		for (const moveDirectory of [false, true]) {
+			test(`moving a ${moveDirectory ? 'directory' : 'nest parent'} clears stale nested command targets`, () => {
+				const parent = add(source, 'a.ts');
+				const sibling = add(source, 'a.js');
+				parent.nestedChildren = [sibling];
+				sibling.nestedParent = parent;
+				service.registerView(new class extends mock<IExplorerView>() {
+					override getContext() { return [parent]; }
+					override isItemCollapsed() { return true; }
+				});
+				const project = new ExplorerItem(URI.file('/other'), fileService, configuration, NullFilesConfigurationService, undefined, true);
+				(moveDirectory ? source : parent).move(project);
+				assert.deepStrictEqual({ targets: service.getContext(true).map(item => item.name), nested: !!sibling.nestedParent }, {
+					targets: ['a.ts'], nested: false
+				});
+			});
+		}
+
 		test('does not delay file operation completion while Explorer refreshes moved parents', async () => {
 			const nestedParent = add(source, 'nest.ts');
 			const child = add(source, 'child.ts');

@@ -58,7 +58,7 @@ export class ExplorerDecorationsProvider implements IDecorationsProvider {
 	constructor(private readonly model: ExplorerModel) {
 		this.toDispose.add(this._onDidChange);
 		this.toDispose.add(model.onDidChangeRoots(() => {
-			this._onDidChange.fire(model.roots.flatMap(root => Array.from(root.searchFolders, folder => folder.uri)));
+			this._onDidChange.fire(model.roots.flatMap(root => Array.from(root.searchFolders, folder => folder.directory)));
 		}));
 		this.toDispose.add(explorerRootErrorEmitter.event((resource => {
 			this._onDidChange.fire([resource]);

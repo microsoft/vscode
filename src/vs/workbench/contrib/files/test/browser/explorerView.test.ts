@@ -28,6 +28,7 @@ import { IConfigurationChangeEvent } from '../../../../../platform/configuration
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { createFileStat, NullFilesConfigurationService, TestContextService, TestFileService } from '../../../../test/common/workbenchTestServices.js';
 import { TestEnvironmentService, TestPathService, workbenchInstantiationService } from '../../../../test/browser/workbenchTestServices.js';
+import { FileOperationResult } from '../../../../../platform/files/common/files.js';
 import { InMemoryFileSystemProvider } from '../../../../../platform/files/common/inMemoryFilesystemProvider.js';
 import { ILabelService } from '../../../../../platform/label/common/label.js';
 import { IWorkspaceFolderLocationService } from '../../../../../platform/workspace/common/folderLocations.js';
@@ -170,7 +171,7 @@ suite('Files - ExplorerView', () => {
 			await setLayout('nested');
 			const app = add(add(model.roots[1], 'packages'), 'app');
 			const file = add(add(app, 'example'), 'main.ts', false);
-			const resolved = model.findClosest(file.resource);
+			const resolved = model.findClosest(file.resource.with({ fragment: 'L12' }));
 			const removed = context.getWorkspace().folders[3];
 			context.setWorkspace(testWorkspace(example, other, project));
 			context.foldersChange.fire({ removed: [removed], added: [], changed: [] });
@@ -196,11 +197,16 @@ suite('Files - ExplorerView', () => {
 			const displayed = model.roots.map(root => root.resource);
 			const exact = roots.map(uri => model.getWorkspaceFolder(uri, 'exact')?.uri);
 			const owner = model.findClosestRoot(joinPath(two, 'file'))?.resource;
-			context.setWorkspace(testWorkspace(trailing, one, one.with({ path: '/' })));
+			const child = joinPath(one, 'app');
+			context.setWorkspace(testWorkspace(trailing, one, child, child.with({ path: '/home/app/' }), two));
 			await setLayout('nested');
-			const row = add(model.roots[0], 'home');
-			assert.deepStrictEqual({ displayed, exact, owner, label: row.workspaceFolderInfo?.uri, removal: model.getWorkspaceFolder(row.resource, 'exact')?.uri }, {
-				displayed: roots, exact: roots, owner: two, label: one, removal: one
+			const row = add(model.roots[0], 'app');
+			const unrelated = model.findAll(one.with({ query: 'ref=three' }));
+			const nested = model.roots.map(root => root.resource);
+			const removal = model.getWorkspaceFolder(row.resource, 'exact')?.uri;
+			await setLayout('topLevel');
+			assert.deepStrictEqual({ displayed, exact, owner, nested, unrelated, label: row.workspaceFolderInfo?.uri, removal, topLevel: model.roots.map(root => root.resource) }, {
+				displayed: roots, exact: roots, owner: two, nested: [one, two], unrelated: [], label: child, removal: child, topLevel: [one, child, two]
 			});
 		});
 
@@ -220,10 +226,15 @@ suite('Files - ExplorerView', () => {
 			const topLevel = visible();
 			const replacement = add(model.roots[3].getChild('packages')!, 'app', false);
 			const sources = model.findAll(project).map(item => item === replacement);
+			const promoted = model.roots[2];
+			fileService.resolve = async resource => createFileStat(resource);
+			await assert.rejects(async () => promoted.fetchChildren(SortOrder.Default), { fileOperationResult: FileOperationResult.FILE_NOT_DIRECTORY });
+			promoted.forgetChildren();
+			const expandable = promoted.hasChildren(() => true);
 			await setLayout('default');
 			const defaults = { visible: [true, true, true, true], destinations: [project, repo] };
-			assert.deepStrictEqual({ before, topLevel, sources, after: visible() }, {
-				before: defaults, topLevel: { visible: [true, false, true, true], destinations: [project] }, sources: [true], after: defaults
+			assert.deepStrictEqual({ before, topLevel, sources, expandable, after: visible() }, {
+				before: defaults, topLevel: { visible: [true, false, true, true], destinations: [project] }, sources: [true], expandable: true, after: defaults
 			});
 		});
 
@@ -231,7 +242,7 @@ suite('Files - ExplorerView', () => {
 			const { context, configuration, model, createFilter, setLayout, add, fileService } = createExplorer('default', ds.add(new class extends TestFileService {
 				override hasCapability() { return false; }
 			}));
-			const registered = URI.parse('file:///Repo/packages/App/');
+			const registered = URI.parse('file:///Repo/./packages/App/');
 			context.setWorkspace(new Workspace('test', [repo, registered].map(toWorkspaceFolder), null, () => true));
 			await configuration.setUserConfiguration('files', { exclude: { 'local.txt': true } }, registered);
 			await configuration.setUserConfiguration('explorer', { excludeGitIgnore: true }, registered);
@@ -247,8 +258,8 @@ suite('Files - ExplorerView', () => {
 			await setLayout('topLevel');
 			const duplicate = add(add(model.roots[0], 'packages'), 'app');
 			assert.deepStrictEqual({
-				visible, registered: app.isWorkspaceFolder, children, duplicate: filter.filter(duplicate, TreeVisibility.Visible)
-			}, { visible: ['main.txt'], registered: true, children: [], duplicate: false });
+				visible, registered: app.workspaceFolderInfo?.uri, children, duplicate: filter.filter(duplicate, TreeVisibility.Visible)
+			}, { visible: ['main.txt'], registered, children: [], duplicate: false });
 		});
 
 		test('nested projects remain reachable when ancestors omit children or reject enumeration', async () => {
@@ -269,8 +280,8 @@ suite('Files - ExplorerView', () => {
 			const [link] = await source.getChildren(packages);
 			const newItem = new NewExplorerItem(fileService, configuration, NullFilesConfigurationService, packages, true);
 			const validation = validateFileName(new TestPathService(), newItem, 'app', OS);
-			const changes: URI[] = [];
-			ds.add(explorerRootErrorEmitter.event(uri => changes.push(uri)));
+			const changes: string[] = [];
+			ds.add(explorerRootErrorEmitter.event(uri => changes.push(uri.toString())));
 			await source.getChildren(link);
 			missing = false;
 			packages.forgetChildren();
@@ -278,10 +289,13 @@ suite('Files - ExplorerView', () => {
 			const initiallyReadonly = !!app.isReadonly;
 			const items = await source.getChildren(app);
 			assert.deepStrictEqual({
-				validation, changes, error: packages.error, project: app.resource, registered: app.isWorkspaceFolder,
+				validation, changes, error: packages.error, project: app.resource.toString(), registered: app.isWorkspaceFolder,
 				initiallyReadonly, resolvedReadonly: !!app.isReadonly,
-				children: items.map(item => item.name).sort(), owner: model.findClosest(joinPath(project, 'main.ts'))?.workspaceFolder.resource
-			}, { validation: null, changes: [project, project], error: failure, project, registered: true, initiallyReadonly: true, resolvedReadonly: false, children: ['example', 'main.ts'], owner: project });
+				children: items.map(item => item.name).sort(), owner: model.findClosest(joinPath(project, 'main.ts'))?.workspaceFolder === app
+			}, {
+				validation: null, changes: [project.toString(), project.toString()], error: failure, project: project.toString(), registered: true,
+				initiallyReadonly: true, resolvedReadonly: false, children: ['example', 'main.ts'], owner: true
+			});
 		});
 
 		test('nested folders stay accessible through excluded ancestors and use their own exclusions', async () => {
@@ -884,6 +898,19 @@ suite('Files - ExplorerView', () => {
 				opened: [],
 			});
 		}
+
+		test('passes the registered project URI to folder settings from an in-place row', async () => {
+			const registered = URI.parse('file:///workspace/./folder/');
+			contextService.setWorkspace(testWorkspace(root.resource, registered));
+			const config = new TestConfigurationService({ explorer: { workspaceFolderLayout: 'nested' } });
+			const model = ds.add(new ExplorerModel(contextService, uriIdentityService, fileService, config, NullFilesConfigurationService));
+			const [project] = model.roots[0].ensureWorkspaceFolderChildren();
+			await tree.setInput(model.roots[0]);
+			await showContextMenu(project);
+			assert.deepStrictEqual({ target: menu?.menuActionOptions?.arg, selection: menu?.getActionsContext?.() }, {
+				target: registered, selection: [registered]
+			});
+		});
 
 		for (const selectionSize of [0, 1, 2]) {
 			test(`selects an unselected item with ${selectionSize} previously selected items`, async () => {

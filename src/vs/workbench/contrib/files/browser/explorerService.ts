@@ -143,10 +143,16 @@ export class ExplorerService implements IExplorerService {
 							break;
 						}
 
-						const parent = this.model.findClosest(dirname(resource));
-						// Parent of the added resource is resolved and the explorer model is not aware of the added resource - we need to refresh
-						const child = parent?.getChild(basename(resource));
-						if (parent && (!child || child.isWorkspaceFolderLink)) {
+						// Unlike file commands, native events can affect multiple roots sharing a path.
+						const parentResource = dirname(resource);
+						if (this.roots.some(root => {
+							const parent = root.find(parentResource);
+							if (!parent || (root.layout && this.model.getWorkspaceFolder(parent.resource)?.root !== root)) {
+								return false;
+							}
+							const child = parent.getChild(basename(resource));
+							return !child || child.isWorkspaceFolderLink;
+						})) {
 							shouldRefresh = true;
 							break;
 						}
@@ -442,6 +448,7 @@ export class ExplorerService implements IExplorerService {
 		}
 
 		// Don't reapply the limit to already expanded ancestors on the way to the target.
+		resource = resource.with({ query: root.resource.query, fragment: root.resource.fragment });
 		let parent = root;
 		for (const name of this.uriIdentityService.extUri.relativePath(root.resource, resource)?.split('/') ?? []) {
 			const child = parent.getChild(name);

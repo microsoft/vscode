@@ -197,8 +197,8 @@ flakySuite('FileSearch-integration', function () {
 
 		const withSeparateSearch = await getRelativePaths({
 			type: QueryType.File,
-			folderQueries: [{ folder: URI.file(TEST_FIXTURES), nestedFolders: ['examples'] }],
-			excludePattern: { 'examples': true, 'more': true, '!examples/small.js': true, '!more/file.txt': true },
+			folderQueries: [{ folder: URI.file(TEST_FIXTURES), nestedFolders: ['examples', 'more/file.txt'] }],
+			excludePattern: { 'examples/**/*': true, 'more': true, '!examples/small.js': true, '!more/file.txt': true },
 			includePattern: { 'examples/**': true, 'more/**': true },
 			maxResults: 1
 		}, TEST_FIXTURES);
@@ -209,7 +209,7 @@ flakySuite('FileSearch-integration', function () {
 			filePattern: '**/FILE.TXT',
 			shouldGlobMatchFilePattern: true,
 			ignoreFilePatternCase: true,
-			excludePattern: { 'MORE': true, [escapeGlobPattern('more/{file,other}.txt')]: true },
+			excludePattern: { 'MORE': true, [escapeGlobPattern('more/{file,other}.txt')]: true, 'more/file.txt/**/*': true },
 		}, TEST_FIXTURES);
 
 		assert.deepStrictEqual({ withFolderInclude, withNestedRoot, withSeparateSearch, literalExcludes }, {

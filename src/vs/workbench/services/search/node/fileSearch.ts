@@ -113,7 +113,7 @@ export class FileWalker {
 
 			// Add excludes for other root folders
 			const fqPath = folderQuery.folder.fsPath;
-			const nestedRootFolders = folderQuery.nestedFolders?.map(folder => path.normalize(folder)) ?? [];
+			const nestedRootFolders = folderQuery.nestedFolders?.map(folder => path.normalize(folder) + path.sep) ?? [];
 			config.folderQueries
 				.map(rootFolderQuery => rootFolderQuery.folder.fsPath)
 				.filter(rootFolder => rootFolder !== fqPath)
