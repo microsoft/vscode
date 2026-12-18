@@ -2740,6 +2740,22 @@ suite('ChatListRenderer', () => {
 		return { disposables, instantiationService, configurationService, model, viewModel, request, response, container, renderer, template, node, createRenderer };
 	}
 
+	test('rerendering a long response shares one content array across comparisons', () => {
+		const { disposables, request, renderer, template, node } = createPersistentProgressRenderer();
+		for (let i = 0; i < 100; i++) {
+			request.response!.addUndoStop({ kind: 'undoStop', id: `edit-${i}` });
+		}
+		request.response!.complete();
+		renderer.renderElement(node, 0, template);
+		disposables.add(toDisposable(() => sinon.restore()));
+		const comparisons = template.renderedParts!.map(part => sinon.spy(part, 'hasSameContent'));
+		renderer.renderElement(node, 0, template);
+		const arrays = comparisons.flatMap(spy => spy.getCalls().map(call => call.args[1]));
+		assert.deepStrictEqual({ comparedHistory: arrays.length >= 100, arrays: new Set(arrays).size }, {
+			comparedHistory: true, arrays: 1,
+		});
+	});
+
 	test('transcript notice precedes the first Agent Host response without duplicating on rerender or later turns', () => {
 		const chatWidgetService = new class extends MockChatWidgetService {
 			override getWidgetBySessionResource() { return widget; }
@@ -7146,7 +7162,10 @@ suite('ChatListRenderer', () => {
 	 * widget service makes the first widget it registers the last focused one.
 	 */
 	function createInputRequestWidgets(session: URI, names: readonly string[]) {
-		type Docked<T> = { readonly submit: T; readonly store: DisposableStore; readonly part: IChatContentPart };
+		const createDockedPart = (partStore: DisposableStore) => ({
+			domNode: dom.$('div'), dispose: () => partStore.dispose(), hasSameContent: () => false, addDisposable: disposable => partStore.add(disposable),
+		} satisfies IChatContentPart);
+		type Docked<T> = { readonly submit: T; readonly store: DisposableStore; readonly part: ReturnType<typeof createDockedPart> };
 		const questions = new Map<string, Map<string, Docked<IChatQuestionCarouselOptions['onSubmit']>>>();
 		const plans = new Map<string, Map<string, Docked<IChatPlanReviewPartOptions['onSubmit']>>>();
 		const sessions = new Map<string, URI>();
@@ -7162,13 +7181,13 @@ suite('ChatListRenderer', () => {
 		const onDidFocus = new Map<string, Emitter<void>>();
 		const onDidChangeViewModel = new Map<string, Emitter<IChatWidgetViewModelChangeEvent>>();
 		const onDidShow = new Map<string, Emitter<void>>();
-		const dock = <T>(docked: Map<string, Docked<T>>, key: string, submit: T): IChatContentPart => {
+		const dock = <T>(docked: Map<string, Docked<T>>, key: string, submit: T) => {
 			const existing = docked.get(key);
 			if (existing) {
 				return existing.part;
 			}
 			const partStore = store.add(new DisposableStore());
-			const part: IChatContentPart = { domNode: dom.$('div'), dispose: () => partStore.dispose(), hasSameContent: () => false, addDisposable: disposable => partStore.add(disposable) };
+			const part = createDockedPart(partStore);
 			docked.set(key, { submit, store: partStore, part });
 			return part;
 		};
