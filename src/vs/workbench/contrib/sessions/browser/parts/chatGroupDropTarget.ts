@@ -33,6 +33,9 @@ export interface IChatGroupDropTargetDelegate {
 	/** Whether chats may be combined in the same group. */
 	canMerge?(): boolean;
 
+	/** Whether the drag is of the only chat of the given group, which a drop onto that group would leave where it is. */
+	isOnlyChatOfGroup?(groupId: number, event: DragEvent): boolean;
+
 	/** Resolve a child element to its owning chat group id + root element. */
 	findTargetGroup(child: HTMLElement): { readonly id: number; readonly element: HTMLElement; readonly tabsElement?: HTMLElement } | undefined;
 
@@ -66,6 +69,7 @@ class ChatGroupDropOverlay extends Themable {
 		private readonly _isChatDrag: (event: DragEvent) => boolean,
 		private readonly _getChatDragData: (event: DragEvent) => IDraggedSessionChat | undefined,
 		private readonly _canMerge: () => boolean,
+		private readonly _isOnlyChatOfGroup: (groupId: number, event: DragEvent) => boolean,
 		event: DragEvent,
 		@IThemeService themeService: IThemeService,
 	) {
@@ -118,7 +122,8 @@ class ChatGroupDropOverlay extends Themable {
 					return;
 				}
 
-				if (!this._isChatDrag(e)) {
+				// Like the editor grid, offer no drop for the only chat of this group: it would stay where it is
+				if (!this._isChatDrag(e) || this._isOnlyChatOfGroup(this.targetGroupId, e)) {
 					this._hideOverlay();
 					return;
 				}
@@ -337,6 +342,7 @@ export class ChatGroupDropTarget extends Themable {
 			event => this._delegate.isChatDrag(event),
 			event => this._delegate.getChatDragData(event),
 			() => this._delegate.canMerge?.() ?? true,
+			(groupId, event) => this._delegate.isOnlyChatOfGroup?.(groupId, event) ?? false,
 			event,
 		);
 	}

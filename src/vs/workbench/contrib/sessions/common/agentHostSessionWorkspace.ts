@@ -4,14 +4,12 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { Codicon } from '../../../../base/common/codicons.js';
-import { match as matchGlob } from '../../../../base/common/glob.js';
 import { constObservable, derived, IObservable } from '../../../../base/common/observable.js';
 import { extUri, basename } from '../../../../base/common/resources.js';
 import { ThemeIcon } from '../../../../base/common/themables.js';
 import { URI } from '../../../../base/common/uri.js';
 import type { ISessionGitState } from '../../../../platform/agentHost/common/state/sessionState.js';
 import { getRepositoryRootFromWorktree } from '../../../../platform/agentHost/common/worktreePaths.js';
-import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
 import { IGitHubInfo, ISessionFolder, ISessionGitRepository, ISessionRepository, ISessionWorkspace, SessionRepositoryKind } from '../../../services/sessions/common/session.js';
 
 export interface IAgentHostSessionProjectSummary {
@@ -29,48 +27,8 @@ export interface IAgentHostSessionWorkspaceOptions {
 	 * workspace into a top-level tab (e.g. `"Local"`, `"Remote"`).
 	 */
 	readonly group?: string;
-	/**
-	 * Configured `git.branchProtection` glob patterns. Used to compute
-	 * `baseBranchProtected` on the resulting repository.
-	 */
-	readonly branchProtectionPatterns?: readonly string[];
 	/** Overrides the inferred folder/worktree type icon. See {@link ISessionWorkspace.typeIcon}. */
 	readonly typeIcon?: ThemeIcon;
-}
-
-/**
- * Returns true when `branchName` matches any of the configured
- * `git.branchProtection` glob patterns.
- */
-export function matchesAnyBranchProtectionPattern(branchName: string, patterns: readonly string[] | undefined): boolean {
-	if (!patterns) {
-		return false;
-	}
-	for (const pattern of patterns) {
-		const trimmed = pattern.trim();
-		if (trimmed && matchGlob(trimmed, branchName)) {
-			return true;
-		}
-	}
-	return false;
-}
-
-/**
- * Reads `git.branchProtection` from configuration and normalizes the result
- * into an array of trimmed, non-empty pattern strings.
- *
- * The `git.branchProtection` setting is `resource`-scoped, so the value can
- * differ between workspace folders. Pass the session's working directory (or
- * project URI as a fallback) as `resource` so we read the setting in the
- * scope of the folder VS Code actually has loaded rather than the host
- * window's active workspace.
- */
-export function readBranchProtectionPatterns(configurationService: IConfigurationService, resource?: URI): readonly string[] {
-	const raw = configurationService.getValue<unknown>('git.branchProtection', { resource }) ?? [];
-	const list = Array.isArray(raw) ? raw : [raw];
-	return list
-		.map(p => typeof p === 'string' ? p.trim() : '')
-		.filter(p => p !== '');
 }
 
 export function agentHostSessionWorkspaceKey(workspace: ISessionWorkspace | undefined): string | undefined {
@@ -84,7 +42,6 @@ export function agentHostSessionWorkspaceKey(workspace: ISessionWorkspace | unde
 		repo?.branchName ?? '',
 		repo?.baseBranchName ?? '',
 		repo?.baseBranchRef ?? '',
-		String(repo?.baseBranchProtected ?? ''),
 		String(repo?.hasGitRemote ?? ''),
 		String(repo?.hasGitHubRemote ?? ''),
 		repo?.upstreamBranchName ?? '',
@@ -262,9 +219,6 @@ function withFolderGitHubInfo(folder: ISessionFolder, gitHubInfo: IObservable<IG
 export function buildAgentHostSessionWorkspace(project: IAgentHostSessionProjectSummary | undefined, workingDirectories: readonly URI[] | undefined, options: IAgentHostSessionWorkspaceOptions, gitHubInfo: IObservable<IGitHubInfo | undefined>, gitState?: ISessionGitState): ISessionWorkspace | undefined {
 	const baseBranchName = gitState?.baseBranchName;
 	const baseBranchRef = gitState?.baseBranchRef;
-	const baseBranchProtected = baseBranchName !== undefined
-		? matchesAnyBranchProtectionPattern(baseBranchName, options.branchProtectionPatterns)
-		: undefined;
 	const hasGitRemote = gitState?.hasGitRemote;
 	const hasGitHubRemote = gitState?.hasGitHubRemote;
 	const upstreamBranchName = gitState?.upstreamBranchName;
@@ -274,7 +228,7 @@ export function buildAgentHostSessionWorkspace(project: IAgentHostSessionProject
 	const outgoingChanges = gitState?.outgoingChanges;
 	const uncommittedChanges = gitState?.uncommittedChanges;
 	const branchName = gitState?.branchName;
-	const gitFields = { branchName, baseBranchName, baseBranchRef, baseBranchProtected, hasGitRemote, hasGitHubRemote, upstreamBranchName, defaultBranchName, defaultRemoteBranchName, incomingChanges, outgoingChanges, uncommittedChanges };
+	const gitFields = { branchName, baseBranchName, baseBranchRef, hasGitRemote, hasGitHubRemote, upstreamBranchName, defaultBranchName, defaultRemoteBranchName, incomingChanges, outgoingChanges, uncommittedChanges };
 
 	// The primary (index 0) is the session's process root; it carries the git
 	// state / project association. Additional directories carry no per-folder

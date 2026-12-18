@@ -8,7 +8,7 @@ import { AGENT_HOST_SCHEME, toAgentHostUri } from '../../../agentHost/common/age
 import { URI } from '../../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import { extUri, extUriIgnorePathCase } from '../../../../base/common/resources.js';
-import { BrowserViewPresentation, getBrowserViewRemoteFile, BrowserViewStorageScope, getAgentBrowserViewCreationDefaults, getBrowserViewPopupAction, remoteUrlToFileUrl, isBrowserViewAssociatedResourceNavigation, isBrowserViewStorageScopeShareableWithAgent, isInMemoryStorageScope, matchesBrowserViewAudience, getBrowserViewAuthenticationOrigin } from '../../common/browserView.js';
+import { BrowserViewPresentation, getBrowserViewRemoteFile, BrowserViewStorageScope, getAgentBrowserViewCreationDefaults, getBrowserViewPopupAction, remoteUrlToFileUrl, isBrowserViewAssociatedResourceNavigation, isBrowserViewStorageScopeShareableWithAgent, isInMemoryStorageScope, matchesBrowserViewAudience, getBrowserViewAuthenticationOrigin, resolveBrowserViewColorScheme } from '../../common/browserView.js';
 
 suite('BrowserView', () => {
 	ensureNoDisposablesAreLeakedInTestSuite();
@@ -228,6 +228,17 @@ suite('BrowserView', () => {
 			fileAuthority: undefined,
 			local: undefined,
 		});
+	});
+
+	test('resolves a color scheme against the color theme', () => {
+		const schemes = [undefined, 'system', 'theme', 'light', 'dark'] as const;
+		assert.deepStrictEqual(
+			[false, true].map(isDark => schemes.map(scheme => resolveBrowserViewColorScheme(scheme, isDark))),
+			[
+				[undefined, undefined, 'light', 'light', 'dark'],
+				[undefined, undefined, 'dark', 'light', 'dark'],
+			]
+		);
 	});
 
 	test('normalizes leading slashes in remote file paths', () => {

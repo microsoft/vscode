@@ -19,10 +19,10 @@ import { cancelOnDispose } from '../../../../base/common/cancellation.js';
 import { RunOnceScheduler } from '../../../../base/common/async.js';
 import { Emitter, Event } from '../../../../base/common/event.js';
 import { isCancellationError } from '../../../../base/common/errors.js';
-import { autorun, constObservable, derived, derivedObservableWithCache, IObservable, IReader, observableFromEvent, observableSignalFromEvent, observableValue } from '../../../../base/common/observable.js';
+import { autorun, constObservable, derived, derivedObservableWithCache, IObservable, IReader, keepObserved, observableFromEvent, observableSignalFromEvent, observableValue } from '../../../../base/common/observable.js';
 import { CountBadge } from '../../../../base/browser/ui/countBadge/countBadge.js';
 import { ProgressBar } from '../../../../base/browser/ui/progressbar/progressbar.js';
-import { basename, isEqual } from '../../../../base/common/resources.js';
+import { basename, dirname, isEqual, relativePath } from '../../../../base/common/resources.js';
 import { URI } from '../../../../base/common/uri.js';
 import { localize, localize2 } from '../../../../nls.js';
 import { IButtonConfig, MenuWorkbenchButtonBar, WorkbenchButtonBar } from '../../../../platform/actions/browser/buttonbar.js';
@@ -41,7 +41,7 @@ import { IKeybindingService } from '../../../../platform/keybinding/common/keybi
 import { ILabelService } from '../../../../platform/label/common/label.js';
 import { WorkbenchCompressibleObjectTree } from '../../../../platform/list/browser/listService.js';
 import type { ICompressedTreeElement } from '../../../../base/browser/ui/tree/compressedObjectTreeModel.js';
-import { ResourceMap } from '../../../../base/common/map.js';
+import { ResourceMap, ResourceSet } from '../../../../base/common/map.js';
 import { ILogService } from '../../../../platform/log/common/log.js';
 import { INotificationService } from '../../../../platform/notification/common/notification.js';
 import { bindContextKey } from '../../../../platform/observable/common/platformObservableUtils.js';
@@ -93,7 +93,7 @@ import { AGENT_HOST_SKILL_BUTTON_UPDATE_PR_ID, isAgentHostSkillButtonId } from '
 import { AGENT_HOST_AUTO_MERGE_OPERATION_IDS, AGENT_HOST_COMMIT_CHANGESET_OPERATION_ID, AGENT_HOST_PULL_REQUEST_OPERATION_IDS } from '../../../../platform/agentHost/common/agentHostChangesetOperationService.js';
 import { getBaseBranchLabel } from '../../../../platform/agentHost/common/agentHostGitService.js';
 import { ActiveSessionContextKeys, CHANGES_VIEW_CONTAINER_ID, CHANGES_VIEW_ID, ChangesContextKeys, ChangesViewMode, IsolationMode, SESSIONS_CHANGES_OPEN_SINGLE_FILE_DIFF_SETTING } from '../../sessions/common/changes.js';
-import { buildTreeChildren, ChangesTreeElement, ChangesTreeRenderer, IChangesFileItem, IChangesRootItem, IChangesTreeRootInfo, isChangesFileItem, isChangesRootItem, isChangesFileResource, toIChangesFileItem } from './changesViewRenderer.js';
+import { buildChangesTreeChildren, ChangesSectionRenderer, ChangesTreeElement, ChangesTreeRenderer, getChangesSectionAriaLabel, getChangesTreeElementId, IChangesFileItem, IChangesRootItem, IChangesTreeRootInfo, isChangesFileItem, isChangesRootItem, isChangesFileResource, isChangesSectionItem, toIChangesFileItem } from './changesViewRenderer.js';
 import type { IChangesRepositoryGroup } from '../../sessions/common/changesRepositories.js';
 import { ResourceTree } from '../../../../base/common/resourceTree.js';
 import { compareFileNames, comparePaths } from '../../../../base/common/comparers.js';
@@ -105,10 +105,11 @@ import { ChangesSummaryWidget } from './changesSummaryWidget.js';
 import { ChangesStatsWidget, IChangesStats } from '../../../browser/changesStatsWidget.js';
 import { Menus } from '../../sessions/browser/menus.js';
 import { ISessionsHostLayoutService } from '../../../services/sessions/browser/sessionsHostLayoutService.js';
-import { CreatePullRequestContextView } from './createPullRequestContextView.js';
+import { CreatePullRequestContextView, CreatePullRequestFormOpeners, ICreatePullRequestFormSnapshot } from './createPullRequestContextView.js';
 import { CreatePullRequestChatRequest } from './createPullRequestChatRequest.js';
-import { isSessionPullRequestOperation } from '../../sessions/common/pullRequestCreation.js';
+import { isSessionPullRequestOperation, ISessionPullRequestOperation } from '../../sessions/common/pullRequestCreation.js';
 import { BaseBranchCandidatesState, getBaseBranchSubmenuActions, getBaseBranchSubmenuOptions } from './changesBaseBranchPicker.js';
+import { getChangesetWorkingDirectories, ISessionChangesByKind, SessionChangesTestFileSeparator } from './sessionChangesTestFiles.js';
 
 const $ = dom.$;
 
@@ -116,7 +117,8 @@ const $ = dom.$;
 
 const RUN_SESSION_CODE_REVIEW_ACTION_ID = 'sessions.codeReview.run';
 export const VERSIONS_PICKER_ACTION_ID = 'chatEditing.versionsPicker';
-const desktopChangesEditorHeader = ContextKeyExpr.and(
+/** The header of the Changes editor in the desktop layout, as the editor part draws it. */
+export const desktopChangesEditorHeader = ContextKeyExpr.and(
 	DesktopLayoutContext,
 	ContextKeyExpr.or(ActiveEditorContext.isEqualTo(SessionChangesEditorInput.EDITOR_ID), DesktopChangesEditorTransitionContext)
 );
@@ -406,6 +408,7 @@ class ChangesWorkbenchButtonBarWidget extends Disposable implements IChangesButt
 		container: HTMLElement,
 		source: IChangesSessionScope,
 		excludedOperationIds: ReadonlySet<string>,
+		formOpeners: CreatePullRequestFormOpeners | undefined,
 		@IMenuService menuService: IMenuService,
 		@IContextKeyService contextKeyService: IContextKeyService,
 		@IInstantiationService instantiationService: IInstantiationService,
@@ -425,7 +428,6 @@ class ChangesWorkbenchButtonBarWidget extends Disposable implements IChangesButt
 			changes.resourceObs.read(reader);
 			createPullRequestContextView.close();
 		}));
-
 		// Whether the primary button's work is in flight. Read by the button
 		// config provider below, which `buttonBar.update` calls synchronously
 		// from the same autorun that computes it.
@@ -486,6 +488,39 @@ class ChangesWorkbenchButtonBarWidget extends Disposable implements IChangesButt
 			DesktopChangesEditorTransitionContext.getValue(contextKeyService) === true);
 		const workspaceFoldersObs = observableFromEvent(workspaceContextService.onDidChangeWorkspaceFolders, () =>
 			workspaceContextService.getWorkspace().folders);
+
+		const openPullRequestForm = (op: ISessionPullRequestOperation, restore?: ICreatePullRequestFormSnapshot) => {
+			const state = changes.stateObs.read(undefined);
+			const session = sessionObs.read(undefined);
+			// The chat whose changes the form was opened from, even if the user switches chats meanwhile.
+			const chat = chatObs.read(undefined);
+			// The button is shown by now, so this is its window rather than the one it was rendered in.
+			const windowId = dom.getWindowId(dom.getWindow(container));
+			createPullRequestContextView.show(container, op.pullRequestCreation, {
+				chat: chat?.resource,
+				branchName: state?.branchName,
+				baseBranchName: state?.baseBranchName,
+				artifactIntegrations: artifactIntegrationsEnabledObs.read(undefined),
+				restore,
+				sendToChat: session ? options => createPullRequestChatRequest.send(session, options, op.pullRequestCreation, chat) : undefined,
+				onRestoreFocus: () => buttonBar.buttons[0]?.focus(),
+				reopen: formOpeners ? snapshot => formOpeners.open(op.pullRequestCreation, windowId, snapshot) : undefined,
+			}, options => {
+				if (!options.draft) {
+					unlockChatPetCreatePullRequestAchievement(op.id, chatPetService);
+				}
+			});
+		};
+		if (formOpeners) {
+			// Lets a form that this bar's predecessor opened open again from this bar's button.
+			this._register(autorun(reader => {
+				const op = changes.changesetOperationsObs.read(reader).find((op): op is ISessionPullRequestOperation =>
+					op.scopes.includes(SessionChangesetOperationScope.Changeset) && !excludedOperationIds.has(op.id) && isSessionPullRequestOperation(op));
+				if (op) {
+					reader.store.add(formOpeners.register(op.pullRequestCreation, container, snapshot => openPullRequestForm(op, snapshot)));
+				}
+			}));
+		}
 
 		// Client-side entries that belong *inside* the operations dropdown rather
 		// than beside it. The `primary` group is special: an action contributed
@@ -556,22 +591,7 @@ class ChangesWorkbenchButtonBarWidget extends Disposable implements IChangesButt
 				enabled: op.status !== SessionChangesetOperationStatus.Disabled && op.status !== SessionChangesetOperationStatus.Running,
 				run: () => {
 					if (isSessionPullRequestOperation(op)) {
-						const state = changes.stateObs.read(undefined);
-						const session = sessionObs.read(undefined);
-						// The chat whose changes the form was opened from, even if the user switches chats meanwhile.
-						const chat = chatObs.read(undefined);
-						createPullRequestContextView.show(container, op.pullRequestCreation, {
-							chat: chat?.resource,
-							branchName: state?.branchName,
-							baseBranchName: state?.baseBranchName,
-							artifactIntegrations: artifactIntegrationsEnabledObs.read(undefined),
-							sendToChat: session ? options => createPullRequestChatRequest.send(session, options, op.pullRequestCreation, chat) : undefined,
-							onRestoreFocus: () => buttonBar.buttons[0]?.focus(),
-						}, options => {
-							if (!options.draft) {
-								unlockChatPetCreatePullRequestAchievement(op.id, chatPetService);
-							}
-						});
+						openPullRequestForm(op);
 						return;
 					}
 					this.logService.info(`[ChangesWorkbenchButtonBarWidget] Invoking changeset operation from the title bar: operation=${op.id}`);
@@ -738,6 +758,7 @@ export class ChangesActionsBar extends Disposable {
 		container: HTMLElement,
 		source: IChangesSessionScope,
 		excludedOperationIds: ReadonlySet<string>,
+		formOpeners: CreatePullRequestFormOpeners | undefined,
 		@IInstantiationService instantiationService: IInstantiationService,
 		@IContextKeyService contextKeyService: IContextKeyService,
 	) {
@@ -770,7 +791,7 @@ export class ChangesActionsBar extends Disposable {
 			dom.clearNode(container);
 
 			const widget = isAgentHostSessionObs.read(reader)
-				? instantiationService.createInstance(ChangesWorkbenchButtonBarWidget, container, source, excludedOperationIds)
+				? instantiationService.createInstance(ChangesWorkbenchButtonBarWidget, container, source, excludedOperationIds, formOpeners)
 				: instantiationService.createInstance(ChangesMenuWorkbenchButtonBarWidget, container, source.changes, hasGitOperationInProgressObs);
 			reader.store.add(widget);
 			currentWidget = widget;
@@ -816,6 +837,8 @@ export class ChangesActionsBarActionViewItem extends BaseActionViewItem {
 	constructor(
 		action: IAction,
 		options: IActionViewItemOptions,
+		/** Shared by the title bar's items over time, so a Create PR form survives its button being rendered again. */
+		private readonly formOpeners: CreatePullRequestFormOpeners | undefined,
 		@IInstantiationService private readonly instantiationService: IInstantiationService,
 		@IChangesViewService private readonly changesViewService: IChangesViewService,
 		@ISessionHost private readonly sessionHost: ISessionHost,
@@ -833,7 +856,7 @@ export class ChangesActionsBarActionViewItem extends BaseActionViewItem {
 			this._register(host.store);
 			instantiationService = host.instantiationService;
 		}
-		this._register(instantiationService.createInstance(ChangesActionsBar, container, scope, TITLE_BAR_EXCLUDED_OPERATION_IDS));
+		this._register(instantiationService.createInstance(ChangesActionsBar, container, scope, TITLE_BAR_EXCLUDED_OPERATION_IDS, this.formOpeners));
 	}
 }
 
@@ -903,7 +926,6 @@ export class ChangesViewPane extends ViewPane {
 	private rebalanceSectionPanes: (() => void) | undefined;
 	private sectionPanesUserResized = false;
 
-	private readonly isMergeBaseBranchProtectedContextKey: IContextKey<boolean>;
 	private readonly isolationModeContextKey: IContextKey<IsolationMode>;
 	private readonly hasGitRepositoryContextKey: IContextKey<boolean>;
 	private readonly hasUpstreamContextKey: IContextKey<boolean>;
@@ -918,6 +940,8 @@ export class ChangesViewPane extends ViewPane {
 
 	private readonly hasGitOperationInProgressObs: IObservable<boolean>;
 	private readonly scopedInstantiationService: IInstantiationService;
+	private readonly testFileSeparator: SessionChangesTestFileSeparator;
+	private readonly changesByKindObs: IObservable<ISessionChangesByKind<IChangesFileItem>>;
 
 	private readonly renderDisposables = this._register(new DisposableStore());
 
@@ -946,13 +970,24 @@ export class ChangesViewPane extends ViewPane {
 		@ISessionsHostLayoutService private readonly hostLayoutService: ISessionsHostLayoutService,
 		@IWorkspaceFolderLabelService private readonly workspaceFolderLabelService: IWorkspaceFolderLabelService,
 		@ISessionHost private readonly sessionHost: ISessionHost,
+		@IStorageService storageService: IStorageService,
 	) {
 		super({ ...options, titleMenuId: MenuId.ChatEditingSessionTitleToolbar }, keybindingService, contextMenuService, configurationService, contextKeyService, viewDescriptorService, instantiationService, openerService, themeService, hoverService);
 
 		this.scope = createChangesSessionScope(this.changesViewService, this.sessionHost);
+		this.testFileSeparator = this._register(new SessionChangesTestFileSeparator(configurationService, storageService));
+		const workingDirectoriesObs = derived(this, reader => getChangesetWorkingDirectories(
+			this.scope.session.read(reader),
+			this.scope.chat.read(reader),
+			this.scope.changes.changesetObs.read(reader),
+			reader,
+		));
+		this.changesByKindObs = derived(this, reader => {
+			const { files, testFiles } = this.testFileSeparator.separate(this.scope.changes.changesObs.read(reader), workingDirectoriesObs, reader);
+			return { files: toIChangesFileItem(files), testFiles: toIChangesFileItem(testFiles) };
+		});
 
 		// Context keys
-		this.isMergeBaseBranchProtectedContextKey = ActiveSessionContextKeys.IsMergeBaseBranchProtected.bindTo(this.scopedContextKeyService);
 		this.isolationModeContextKey = ActiveSessionContextKeys.IsolationMode.bindTo(this.scopedContextKeyService);
 		this.hasGitRepositoryContextKey = ActiveSessionContextKeys.HasGitRepository.bindTo(this.scopedContextKeyService);
 		this.hasUpstreamContextKey = ActiveSessionContextKeys.HasUpstream.bindTo(this.scopedContextKeyService);
@@ -1172,10 +1207,10 @@ export class ChangesViewPane extends ViewPane {
 			}
 		}));
 
-		// Changes
+		// Changes, with separated test files after the others
 		const changesObs = derived(reader => {
-			const changes = this.scope.changes.changesObs.read(reader);
-			return toIChangesFileItem(changes);
+			const { files, testFiles } = this.changesByKindObs.read(reader);
+			return [...files, ...testFiles];
 		});
 
 		// Changes statistics
@@ -1236,7 +1271,7 @@ export class ChangesViewPane extends ViewPane {
 			// Files header visibility (original layout only; absent in desktop redesign).
 			if (this.filesHeaderNode) {
 				const hasGitRepository = this.scope.changes.hasGitRepositoryObs.read(reader);
-				dom.setVisibility(!isUntitled && (hasGitRepository || hasEntries), this.filesHeaderNode);
+				dom.setVisibility(this.isFilesHeaderVisible({ isUntitled, hasGitRepository, hasEntries, showsRepository: !!picked }), this.filesHeaderNode);
 			}
 			if (this.fileHeaderToolbarContainer) {
 				dom.setVisibility(hasEntries, this.fileHeaderToolbarContainer);
@@ -1272,8 +1307,9 @@ export class ChangesViewPane extends ViewPane {
 				logChangesViewFileSelect(this.telemetryService, e.element.changeType);
 
 				if (this.shouldOpenModalDiff()) {
-					const items = changesObs.get();
-					this._openFileItem(e.element, items, e.sideBySide, !!e.editorOptions?.preserveFocus, !!e.editorOptions?.pinned, items.length > 1);
+					const changesByKind = this.changesByKindObs.get();
+					const itemCount = changesByKind.files.length + changesByKind.testFiles.length;
+					this._openFileItem(e.element, changesByKind, e.sideBySide, !!e.editorOptions?.preserveFocus, !!e.editorOptions?.pinned, itemCount > 1);
 					return;
 				}
 
@@ -1302,6 +1338,7 @@ export class ChangesViewPane extends ViewPane {
 
 		// Update tree data with combined entries
 		this.renderDisposables.add(autorun(reader => {
+			const changesByKind = this.changesByKindObs.read(reader);
 			const changes = changesObs.read(reader);
 			const viewMode = this.changesViewService.viewModeObs.read(reader);
 			const activeSessionChangesetLoading = this.scope.changes.changesetLoadingObs.read(reader);
@@ -1342,21 +1379,12 @@ export class ChangesViewPane extends ViewPane {
 			// Toggle list-mode class to remove tree indentation in list mode
 			this.listContainer?.classList.toggle('list-mode', viewMode === ChangesViewMode.List);
 
-			const repositoryChildren = this.getRepositoryChildren(changes, viewMode, reader);
+			const repositoryChildren = this.getRepositoryChildren(changesByKind, viewMode, reader);
 			if (repositoryChildren) {
 				this.setDetailsTreeChildren(sessionResource, viewMode, detailsViewState, repositoryChildren);
-			} else if (viewMode === ChangesViewMode.Tree) {
-				// Tree mode: build hierarchical tree from file entries
-				const treeRootInfo = this.getTreeRootInfo(changes, folder);
-				const treeChildren = buildTreeChildren(changes, treeRootInfo);
-				this.setDetailsTreeChildren(sessionResource, viewMode, detailsViewState, treeChildren);
 			} else {
-				// List mode: flat list of file items
-				const listChildren = changes.map(item => ({
-					element: item,
-					collapsible: false,
-				} satisfies IObjectTreeElement<ChangesTreeElement>));
-				this.setDetailsTreeChildren(sessionResource, viewMode, detailsViewState, listChildren);
+				const treeRootInfo = viewMode === ChangesViewMode.Tree ? this.getTreeRootInfo(changes, folder) : undefined;
+				this.setDetailsTreeChildren(sessionResource, viewMode, detailsViewState, buildChangesTreeChildren(changesByKind, viewMode, treeRootInfo));
 			}
 			// Rows kept across updates render file descriptions relative to the previous folder.
 			if (!isEqual(this.renderedTreeFolder, folder?.workingDirectory)) {
@@ -1409,7 +1437,7 @@ export class ChangesViewPane extends ViewPane {
 		elementsById: Map<string, ChangesTreeElement>,
 	): IObjectTreeElement<ChangesTreeElement>[] {
 		return children.map(child => {
-			const id = child.element.uri.toString();
+			const id = getChangesTreeElementId(child.element);
 			elementsById.set(id, child.element);
 			const restoredChildren = child.children
 				? this.applyDetailsViewState(Array.from(child.children), state, elementsById)
@@ -1448,7 +1476,6 @@ export class ChangesViewPane extends ViewPane {
 			this.scopedContextKeyService.bufferChangeEvents(() => {
 				this.isolationModeContextKey.set(state.isolationMode);
 				this.hasGitRepositoryContextKey.set(state.hasGitRepository);
-				this.isMergeBaseBranchProtectedContextKey.set(state.isMergeBaseBranchProtected === true);
 				this.hasGitHubRemoteContextKey.set(state.hasGitHubRemote === true);
 				this.hasPullRequestContextKey.set(state.hasPullRequest === true);
 				this.hasOpenPullRequestContextKey.set(state.hasOpenPullRequest === true);
@@ -1631,44 +1658,63 @@ export class ChangesViewPane extends ViewPane {
 	 * The rows of the changes of a chat in several repositories: grouped under a row for each repository, or, for one
 	 * repository shown on its own, under its row. `undefined` for a chat in one repository, whose rows are as before.
 	 */
-	private getRepositoryChildren(items: IChangesFileItem[], viewMode: ChangesViewMode, reader: IReader | undefined): ICompressedTreeElement<ChangesTreeElement>[] | undefined {
+	private getRepositoryChildren(changesByKind: ISessionChangesByKind<IChangesFileItem>, viewMode: ChangesViewMode, reader: IReader | undefined): ICompressedTreeElement<ChangesTreeElement>[] | undefined {
 		const repositories = this.scope.changes.repositoriesObs.read(reader);
 		if (!repositories.length) {
 			return undefined;
 		}
+		const items = [...changesByKind.files, ...changesByKind.testFiles];
+		const testFileUris = new ResourceSet(changesByKind.testFiles.map(item => item.uri));
 		const failures = this.scope.changes.changesetObs.read(reader)?.folderFailures?.read(reader) ?? [];
 		const repository = this.scope.changes.repositoryObs.read(reader);
 		if (repository) {
 			// The changes are of that repository already; one that failed shows why, also without changes
 			const failure = this.changesViewService.findRepositoryFailure(repository, failures);
-			return items.length || failure ? this.buildRepositoryChildren([{ repository, items, failure }], viewMode) : [];
+			if (!items.length && !failure) {
+				return [];
+			}
+			const children = this.buildRepositoryChildren([{ repository, items, failure }], testFileUris, viewMode);
+			// A list of one repository's files needs no row for its root, which only a tree or a failure needs
+			return viewMode === ChangesViewMode.List && !failure ? Array.from(children[0]?.children ?? []) : children;
 		}
-		return this.buildRepositoryChildren(this.changesViewService.groupByRepository(items, item => item.uri, repositories, failures), viewMode);
+		return this.buildRepositoryChildren(this.changesViewService.groupByRepository(items, item => item.uri, repositories, failures), testFileUris, viewMode);
 	}
 
 	/**
 	 * The rows of changes grouped by repository: a root row for each repository, then one for the changes outside every
 	 * repository, with the files of each in a tree or flat.
 	 */
-	private buildRepositoryChildren(groups: readonly IChangesRepositoryGroup<IChangesFileItem>[], viewMode: ChangesViewMode): ICompressedTreeElement<ChangesTreeElement>[] {
+	private buildRepositoryChildren(groups: readonly IChangesRepositoryGroup<IChangesFileItem>[], testFileUris: ResourceSet, viewMode: ChangesViewMode): ICompressedTreeElement<ChangesTreeElement>[] {
 		return groups.map(group => {
 			const root: IChangesRootItem = group.repository
 				? {
 					type: 'root',
 					uri: group.repository.root,
 					name: group.repository.description ?? group.repository.name,
-					description: group.repository.gitRepository?.branchName,
 					...(group.failure ? { failure: group.failure } : {}),
 				}
 				: { type: 'root', uri: ChangesViewPane.OUTSIDE_REPOSITORIES_ROOT, name: localize('changesOutsideRepositories', "Other Changes") };
 			// With the repository's root, which their rows show their paths relative to; navigation finds them by their URI
 			const items = group.repository ? group.items.map(item => ({ ...item, root: group.repository!.root })) : group.items;
+			const groupChanges: ISessionChangesByKind<IChangesFileItem> = testFileUris.size > 0
+				? { files: items.filter(item => !testFileUris.has(item.uri)), testFiles: items.filter(item => testFileUris.has(item.uri)) }
+				: { files: items, testFiles: [] };
 			// The tree of a repository's files under its own root row, which takes the place of the one the tree builds
 			const children: ICompressedTreeElement<ChangesTreeElement>[] = viewMode === ChangesViewMode.Tree && group.repository
-				? Array.from(buildTreeChildren(items, { root, resourceTreeRootUri: group.repository.root })[0]?.children ?? [])
-				: items.map(item => ({ element: item, collapsible: false, incompressible: true }));
+				? Array.from(buildChangesTreeChildren(groupChanges, ChangesViewMode.Tree, { root, resourceTreeRootUri: group.repository.root }, root.uri)[0]?.children ?? [])
+				: buildChangesTreeChildren(groupChanges, ChangesViewMode.List, undefined, root.uri);
 			return { element: root, children, collapsible: true, collapsed: false, incompressible: true };
 		});
+	}
+
+	/**
+	 * The accessible name of a changed file: its name, and, among the changes of the one repository several folders are in,
+	 * which are not grouped by folder, its folder relative to that repository, which tells files of the same name apart.
+	 */
+	private getChangesFileAriaLabel(element: IChangesFileItem, labelRoot: { readonly uri: URI | undefined; readonly isSharedRepository: boolean }): string {
+		const name = basename(element.uri);
+		const folder = !element.root && labelRoot.isSharedRepository && labelRoot.uri ? relativePath(labelRoot.uri, dirname(element.uri)) : undefined;
+		return folder ? localize('changesFileInFolderAria', "{0}, {1}", name, folder) : name;
 	}
 
 	private getTreeRootFolder(workspace: ISessionWorkspace | undefined): ISessionFolder | undefined {
@@ -1731,10 +1777,11 @@ export class ChangesViewPane extends ViewPane {
 		container: HTMLElement,
 		onDidLayout: Event<{ readonly height: number; readonly width: number }>,
 		contextKeyService: IContextKeyService,
-		items: IChangesFileItem[],
-		openFileItem: (item: IChangesFileItem, items: IChangesFileItem[], sideBySide: boolean, preserveFocus: boolean, pinned: boolean, includeSidebar: boolean) => void,
+		changesByKind: ISessionChangesByKind<IChangesFileItem>,
+		openFileItem: (item: IChangesFileItem, changesByKind: ISessionChangesByKind<IChangesFileItem>, sideBySide: boolean, preserveFocus: boolean, pinned: boolean, includeSidebar: boolean) => void,
 	): IDisposable {
 		const disposables = new DisposableStore();
+		const items = [...changesByKind.files, ...changesByKind.testFiles];
 
 		container.classList.add('changes-file-list');
 
@@ -1750,13 +1797,13 @@ export class ChangesViewPane extends ViewPane {
 
 		const tree = this.createChangesTree(container, Event.None, disposables, () => tree.getSelection().filter(item => !!item && isChangesFileItem(item)), contextKeyService);
 
-		const repositoryChildren = this.getRepositoryChildren(items, viewMode, undefined);
-		const children: ICompressedTreeElement<ChangesTreeElement>[] = repositoryChildren
-			?? (viewMode === ChangesViewMode.Tree
-				? buildTreeChildren(items, this.getTreeRootInfo(items, this.getTreeRootFolder(this.getActiveChangesetWorkspace(undefined))))
-				: items.map(item => ({ element: item as ChangesTreeElement, collapsible: false })));
+		const repositoryChildren = this.getRepositoryChildren(changesByKind, viewMode, undefined);
+		const treeRootInfo = !repositoryChildren && viewMode === ChangesViewMode.Tree
+			? this.getTreeRootInfo(items, this.getTreeRootFolder(this.getActiveChangesetWorkspace(undefined)))
+			: undefined;
+		const children = repositoryChildren ?? buildChangesTreeChildren(changesByKind, viewMode, treeRootInfo);
 		tree.setChildren(null, children);
-		// The rows' own items by URI: those of a repository's files are copies of the items, with its root
+		// The rows' own items by URI: those of a repository's or section's files are copies of the items
 		const rowItems = new ResourceMap<IChangesFileItem>();
 		const collectRowItems = (elements: Iterable<ICompressedTreeElement<ChangesTreeElement>>) => {
 			for (const element of elements) {
@@ -1775,7 +1822,7 @@ export class ChangesViewPane extends ViewPane {
 		let updatingSelection = false;
 		disposables.add(tree.onDidOpen(e => {
 			if (e.element && isChangesFileItem(e.element) && !updatingSelection) {
-				openFileItem(e.element, items, e.sideBySide, !!e.editorOptions.preserveFocus, !!e.editorOptions.pinned, false /* preserve existing sidebar */);
+				openFileItem(e.element, changesByKind, e.sideBySide, !!e.editorOptions.preserveFocus, !!e.editorOptions.pinned, false /* preserve existing sidebar */);
 			}
 		}));
 
@@ -1830,6 +1877,8 @@ export class ChangesViewPane extends ViewPane {
 		const treeInstantiationService = contextKeyService
 			? disposables.add(this.instantiationService.createChild(new ServiceCollection([IContextKeyService, contextKeyService])))
 			: this.instantiationService;
+		// Scope row toolbars to the sidebar or view so each row doesn't add a listener to the window context.
+		const rendererInstantiationService = contextKeyService ? treeInstantiationService : this.scopedInstantiationService;
 
 		const resourceLabels = disposables.add(this.instantiationService.createInstance(ResourceLabels, { onDidChangeVisibility }));
 		const actionRunner = disposables.add(new ChangesViewActionRunner(
@@ -1837,31 +1886,38 @@ export class ChangesViewPane extends ViewPane {
 			() => this.getSessionDiscardRef(),
 			getSelection ?? (() => this.getTreeSelection()),
 		));
+		// The root the changes' labels are relative to: the one folder, or the one repository several folders are in, whose
+		// changes are not grouped; computed once for the workspace, not for each row
+		const labelRoot = derived(reader => {
+			const workspace = this.getActiveChangesetWorkspace(reader);
+			const folder = this.getTreeRootFolder(workspace);
+			return folder?.root.scheme === GITHUB_REMOTE_FILE_SCHEME
+				? { uri: URI.from({ scheme: Schemas.copilotPr, path: '/' }), isSharedRepository: false }
+				: folder ? { uri: folder.workingDirectory, isSharedRepository: false } : { uri: this.changesViewService.getSharedRepositoryRoot(workspace), isSharedRepository: true };
+		});
+		disposables.add(keepObserved(labelRoot));
 		return disposables.add(treeInstantiationService.createInstance(
 			WorkbenchCompressibleObjectTree<ChangesTreeElement>,
 			'ChangesViewTree',
 			container,
 			new ChangesTreeDelegate(),
-			[this.instantiationService.createInstance(ChangesTreeRenderer, resourceLabels, actionRunner,
-				() => {
-					// Pass in the tree root to be used to compute the label description
-					const folder = this.getTreeRootFolder(this.getActiveChangesetWorkspace(undefined));
-					return folder?.root.scheme === GITHUB_REMOTE_FILE_SCHEME
-						? URI.from({ scheme: Schemas.copilotPr, path: '/' })
-						: folder?.workingDirectory;
-				}, this.scope)],
+			[rendererInstantiationService.createInstance(ChangesTreeRenderer, resourceLabels, actionRunner,
+				// Pass in the tree root to be used to compute the label description
+				() => labelRoot.get().uri, this.scope), new ChangesSectionRenderer()],
 			{
 				alwaysConsumeMouseWheel: false,
 				accessibilityProvider: {
 					getAriaLabel: (element: ChangesTreeElement) => isChangesFileItem(element)
-						? basename(element.uri)
-						: isChangesRootItem(element) && element.failure
-							? localize('changesRepositoryFailedAria', "{0}, its changes could not be loaded: {1}", element.name, element.failure.message)
-							: isChangesRootItem(element) && element.description ? `${element.name}, ${element.description}` : element.name,
+						? this.getChangesFileAriaLabel(element, labelRoot.get())
+						: isChangesSectionItem(element)
+							? getChangesSectionAriaLabel(element)
+							: isChangesRootItem(element) && element.failure
+								? localize('changesRepositoryFailedAria', "{0}, its changes could not be loaded: {1}", element.name, element.failure.message)
+								: element.name,
 					getWidgetAriaLabel: () => localize('changesViewTree', "Changes Tree")
 				},
 				dnd: {
-					getDragURI: (element: ChangesTreeElement) => element.uri.toString(),
+					getDragURI: (element: ChangesTreeElement) => isChangesSectionItem(element) ? null : element.uri.toString(),
 					getDragLabel: (elements) => {
 						const uris = elements.map(e => e.uri);
 						if (uris.length === 1) {
@@ -1883,12 +1939,15 @@ export class ChangesViewPane extends ViewPane {
 					},
 				},
 				identityProvider: {
-					getId: (element: ChangesTreeElement) => element.uri.toString()
+					getId: getChangesTreeElementId
 				},
 				indent: this.changesViewService.viewModeObs.get() === ChangesViewMode.List ? 0 : 8,
 				compressionEnabled: true,
 				sorter: new ChangesTreeSorter(() => this.changesViewService.viewModeObs.get()),
 				twistieAdditionalCssClass: (e: unknown) => {
+					if (isChangesSectionItem(e as ChangesTreeElement)) {
+						return 'force-twistie';
+					}
 					return this.changesViewService.viewModeObs.get() === ChangesViewMode.List
 						? 'force-no-twistie'
 						: undefined;
@@ -1898,15 +1957,15 @@ export class ChangesViewPane extends ViewPane {
 	}
 
 	async openChanges(resource?: URI): Promise<void> {
-		const items = this.scope.changes.changesObs.get();
-		if (items.length === 0) {
+		const changesByKind = this.changesByKindObs.get();
+		const changes = [...changesByKind.files, ...changesByKind.testFiles];
+		if (changes.length === 0) {
 			return;
 		}
 
 		if (this.shouldOpenModalDiff()) {
-			const changes = toIChangesFileItem(items);
 			const changeToOpen = resource ? changes.find(c => isEqual(c.uri, resource)) : undefined;
-			await this._openFileItem(changeToOpen ?? changes[0], changes, false, false, false, changes.length > 1);
+			await this._openFileItem(changeToOpen ?? changes[0], changesByKind, false, false, false, changes.length > 1);
 			return;
 		}
 
@@ -1967,7 +2026,7 @@ export class ChangesViewPane extends ViewPane {
 			const isAgentHostSession = isAgentHostSessionObs.read(reader);
 
 			const widget = isAgentHostSession
-				? this.scopedInstantiationService.createInstance(ChangesWorkbenchButtonBarWidget, this.actionsContainer!, source, new Set<string>())
+				? this.scopedInstantiationService.createInstance(ChangesWorkbenchButtonBarWidget, this.actionsContainer!, source, new Set<string>(), undefined)
 				: this.scopedInstantiationService.createInstance(ChangesMenuWorkbenchButtonBarWidget, this.actionsContainer!, source.changes, this.hasGitOperationInProgressObs);
 			reader.store.add(widget);
 		}));
@@ -1980,6 +2039,14 @@ export class ChangesViewPane extends ViewPane {
 	 */
 	protected isActionsContainerVisible(isUntitled: boolean): boolean {
 		return !isUntitled;
+	}
+
+	/**
+	 * Whether the files header shows, with the Repository picker in it: for a session with a Git repository or changes, and
+	 * while one of several repositories is shown, also one without changes, so that the user can switch to another.
+	 */
+	protected isFilesHeaderVisible({ isUntitled, hasGitRepository, hasEntries, showsRepository }: { readonly isUntitled: boolean; readonly hasGitRepository: boolean; readonly hasEntries: boolean; readonly showsRepository: boolean }): boolean {
+		return !isUntitled && (hasGitRepository || hasEntries || showsRepository);
 	}
 
 	/**
@@ -2010,14 +2077,16 @@ export class ChangesViewPane extends ViewPane {
 		this.ciStatusWidget.focus();
 	}
 
-	private async _openFileItem(item: IChangesFileItem, items: IChangesFileItem[], sideBySide: boolean, preserveFocus: boolean, pinned: boolean, includeSidebar: boolean): Promise<void> {
+	private async _openFileItem(item: IChangesFileItem, changesByKind: ISessionChangesByKind<IChangesFileItem>, sideBySide: boolean, preserveFocus: boolean, pinned: boolean, includeSidebar: boolean): Promise<void> {
+		const items = [...changesByKind.files, ...changesByKind.testFiles];
 		const { uri: modifiedFileUri, originalUri, isDeletion } = item;
 		// By URI: the rows of a repository's files are copies of the items, with its root
 		const currentIndex = items.findIndex(candidate => isEqual(candidate.uri, item.uri));
 
 		const sidebar = includeSidebar ? {
 			render: (container: unknown, onDidLayout: Event<{ readonly height: number; readonly width: number }>, contextKeyService: IContextKeyService) => {
-				return this.renderSidebarList(container as HTMLElement, onDidLayout, contextKeyService, items, this._openFileItem.bind(this));
+				return this.renderSidebarList(container as HTMLElement, onDidLayout, contextKeyService, changesByKind, (file, nextChangesByKind, nextSideBySide, nextPreserveFocus, nextPinned, nextIncludeSidebar) =>
+					this._openFileItem(file, nextChangesByKind, nextSideBySide, nextPreserveFocus, nextPinned, nextIncludeSidebar));
 			}
 		} : undefined;
 
@@ -2027,7 +2096,7 @@ export class ChangesViewPane extends ViewPane {
 			navigate: (index: number) => {
 				const target = items[index];
 				if (target) {
-					this._openFileItem(target, items, false, false, false, includeSidebar);
+					this._openFileItem(target, changesByKind, false, false, false, includeSidebar);
 				}
 			}
 		};
@@ -2235,8 +2304,8 @@ class ChangesTreeDelegate implements IListVirtualDelegate<ChangesTreeElement> {
 		return ChangesTreeDelegate.ROW_HEIGHT;
 	}
 
-	getTemplateId(_element: ChangesTreeElement): string {
-		return ChangesTreeRenderer.TEMPLATE_ID;
+	getTemplateId(element: ChangesTreeElement): string {
+		return isChangesSectionItem(element) ? ChangesSectionRenderer.TEMPLATE_ID : ChangesTreeRenderer.TEMPLATE_ID;
 	}
 }
 
@@ -2247,6 +2316,11 @@ class ChangesTreeSorter implements ITreeSorter<ChangesTreeElement> {
 		// Repository rows keep their order: the folders', with changes outside every repository last
 		if (isChangesRootItem(a) && isChangesRootItem(b)) {
 			return 0;
+		}
+		const aIsSection = isChangesSectionItem(a);
+		const bIsSection = isChangesSectionItem(b);
+		if (aIsSection !== bIsSection) {
+			return aIsSection ? 1 : -1;
 		}
 		if (this.viewMode() === ChangesViewMode.List) {
 			// List
@@ -2565,7 +2639,8 @@ export class ChangesPickerActionItem extends ActionWidgetDropdownActionViewItem 
 		super.render(container);
 
 		container.classList.add('changes-picker-action-rich');
-		container.classList.toggle('changes-picker-action-with-summary', !!this._summary);
+		// Only the pickers of a Changes editor's header have a summary
+		container.classList.toggle('changes-picker-action-filled', !!this._summary);
 		container.classList.toggle('changes-pending', this._changesPendingObs.get());
 		this.updateAvailability(this._pickerEnabledObs.get());
 	}

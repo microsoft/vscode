@@ -3,10 +3,36 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { Application, Logger } from '../../../../automation';
+import * as assert from 'assert';
+import * as fs from 'fs';
+import * as path from 'path';
+import { Application, ApplicationOptions, Logger } from '../../../../automation';
 import { installAllHandlers } from '../../utils';
 
 export function setup(logger: Logger) {
+	describe('Chat Disabled at Startup', () => {
+
+		installAllHandlers(logger, disableAIFeaturesBeforeStart);
+
+		it('does not start the agent host', async function () {
+			const app = this.app as Application;
+
+			// Startup work that could start the agent host (plugin and MCP discovery, prewarm)
+			// runs on timers and after the extension host is ready. Give it time to happen.
+			await app.workbench.quickaccess.getVisibleCommandNames('chat');
+			await new Promise(resolve => setTimeout(resolve, 10_000));
+
+			const mainLog = fs.readFileSync(path.join(app.logsPath, 'main.log'), 'utf8');
+			assert.deepStrictEqual({
+				startedByMain: mainLog.includes('agent host started'),
+				agentHostLog: fs.existsSync(path.join(app.logsPath, 'agenthost.log')),
+			}, {
+				startedByMain: false,
+				agentHostLog: false,
+			});
+		});
+	});
+
 	describe('Chat Disabled', () => {
 
 		// Shared before/after handling
@@ -46,4 +72,12 @@ export function setup(logger: Logger) {
 			}
 		});
 	});
+}
+
+function disableAIFeaturesBeforeStart(options: ApplicationOptions): ApplicationOptions {
+	assert.ok(options.userDataDir);
+	const settingsPath = path.join(options.userDataDir, 'User', 'settings.json');
+	fs.mkdirSync(path.dirname(settingsPath), { recursive: true });
+	fs.writeFileSync(settingsPath, JSON.stringify({ 'chat.disableAIFeatures': true }));
+	return options;
 }

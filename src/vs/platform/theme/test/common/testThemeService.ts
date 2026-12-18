@@ -28,7 +28,7 @@ export class TestColorTheme implements IColorTheme {
 	}
 
 	defines(color: string): boolean {
-		throw new Error('Method not implemented.');
+		return this.colors[color] !== undefined;
 	}
 
 	getTokenStyleMetadata(type: string, modifiers: string[], modelLanguage: string): ITokenStyle | undefined {

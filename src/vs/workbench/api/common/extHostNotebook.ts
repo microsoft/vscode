@@ -17,6 +17,7 @@ import { URI, UriComponents } from '../../../base/common/uri.js';
 import { CancellationError } from '../../../base/common/errors.js';
 import { IExtensionDescription } from '../../../platform/extensions/common/extensions.js';
 import * as files from '../../../platform/files/common/files.js';
+import { getRemoteName } from '../../../platform/remote/common/remoteHosts.js';
 import { Cache } from './cache.js';
 import { ExtHostNotebookShape, IMainContext, IModelAddedData, INotebookCellStatusBarListDto, INotebookDocumentsAndEditorsDelta, INotebookDocumentShowOptions, INotebookEditorAddData, INotebookPartialFileStatsWithMetadata, MainContext, MainThreadNotebookDocumentsShape, MainThreadNotebookEditorsShape, MainThreadNotebookShape, NotebookDataDto } from './extHost.protocol.js';
 import { ApiCommand, ApiCommandArgument, ApiCommandResult, CommandsConverter, ExtHostCommands } from './extHostCommands.js';
@@ -194,7 +195,11 @@ export class ExtHostNotebookController implements ExtHostNotebookShape {
 		return URI.revive(canonicalUri);
 	}
 
-	async openNotebookDocument(uri: URI): Promise<vscode.NotebookDocument> {
+	async openNotebookDocument(uri: URI, remoteAuthority: string | undefined): Promise<vscode.NotebookDocument> {
+		// A URI built with env.remoteName would otherwise create a second model for the same remote file.
+		if (uri.scheme === Schemas.vscodeRemote && remoteAuthority && uri.authority === getRemoteName(remoteAuthority)) {
+			uri = uri.with({ authority: remoteAuthority });
+		}
 		const cached = this._documents.get(uri);
 		if (cached) {
 			return cached.apiNotebook;

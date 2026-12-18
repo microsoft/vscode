@@ -223,6 +223,33 @@
 	padding-left: 0 !important;
 }
 
+/* Section header rows, such as Test Files */
+.changes-file-list .changes-section {
+	display: flex;
+	align-items: center;
+	gap: var(--vscode-spacing-size60);
+	height: 100%;
+	padding-right: var(--vscode-spacing-size80);
+}
+
+.changes-file-list .changes-section-name {
+	flex: 1;
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+/* Align section twisties with flat file icons in list mode, and indent files inside a section */
+.changes-file-list.list-mode .monaco-tl-twistie.force-twistie {
+	padding-left: 0 !important;
+	transform: none;
+}
+
+.changes-file-list.list-mode .changes-section-item {
+	padding-left: var(--vscode-spacing-size200);
+}
+
 /* Modal sidebar "Changes" header */
 .changes-file-list .changes-sidebar-header {
 	display: flex;

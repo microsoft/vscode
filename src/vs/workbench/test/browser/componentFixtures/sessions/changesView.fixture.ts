@@ -12,11 +12,16 @@ import { constObservable, derived, IObservable, observableValue } from '../../..
 import { ThemeIcon } from '../../../../../base/common/themables.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { mock } from '../../../../../base/test/common/mock.js';
+import { extUriBiasedIgnorePathCase } from '../../../../../base/common/resources.js';
+import { IUriIdentityService } from '../../../../../platform/uriIdentity/common/uriIdentity.js';
 import { localize2 } from '../../../../../nls.js';
 import { IMenuService } from '../../../../../platform/actions/common/actions.js';
+import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
+import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { IFileContent, IFileService } from '../../../../../platform/files/common/files.js';
 import { SyncDescriptor } from '../../../../../platform/instantiation/common/descriptors.js';
 import { IListService, ListService } from '../../../../../platform/list/browser/listService.js';
+import { InMemoryStorageService, IStorageService } from '../../../../../platform/storage/common/storage.js';
 import { IWorkspace, IWorkspaceContextService } from '../../../../../platform/workspace/common/workspace.js';
 import { IViewPaneOptions } from '../../../../browser/parts/views/viewPane.js';
 import { IViewContainerModel, IViewDescriptor, IViewDescriptorService, IViewPaneContainer, ViewContainer, ViewContainerLocation } from '../../../../common/views.js';
@@ -32,7 +37,7 @@ import { FixtureMenuService } from '../chat/chatFixtureUtils.js';
 import { ComponentFixtureContext, createEditorServices, defineComponentFixture, defineThemedFixtureGroup, registerWorkbenchServices } from '../fixtureUtils.js';
 
 import { ActiveSessionState, ChangesViewSection, IChangesDetailsViewState, IChangesSessionObservables, IChangesViewSectionCollapseState, IChangesViewService } from '../../../../contrib/sessions/common/changesViewService.js';
-import { CHANGES_VIEW_CONTAINER_ID, CHANGES_VIEW_ID, ChangesViewMode, IsolationMode } from '../../../../contrib/sessions/common/changes.js';
+import { CHANGES_VIEW_CONTAINER_ID, CHANGES_VIEW_ID, ChangesViewMode, IsolationMode, toggleSessionChangesTestFilesSeparated } from '../../../../contrib/sessions/common/changes.js';
 import { DesktopChangesViewPane } from '../../../../contrib/sessionChanges/browser/changesView.js';
 import '../../../../../sessions/contrib/changes/browser/changesView.contribution.js';
 import { ISessionChangesService, SessionChangesService } from '../../../../contrib/sessionChanges/browser/sessionChangesService.js';
@@ -42,7 +47,7 @@ import { GitHubCheckConclusion, GitHubCheckStatus, GitHubCIOverallStatus, IGitHu
 import { IFocusedSessionHostService } from '../../../../services/sessions/browser/sessionHost.js';
 import { focusedSessionHostServiceOf, ITestSessionWithChat, sessionHostServiceOf, stubSessionHosts, testGridPanes } from '../../../../contrib/sessions/test/browser/sessionHostTestUtils.js';
 import { ISessionsService } from '../../../../contrib/sessions/browser/sessionsService.js';
-import { BRANCH_CHANGES_CHANGESET_ID, IChat, IGitHubInfo, ISession, ISessionCapabilities, ISessionChangesetFolderFailure, ISessionChangeset, ISessionChangesetOperation, ISessionChangesSummary, ISessionFileChange, ISessionGitRepository, ISessionWorkspace, SessionRepositoryKind, SessionStatus } from '../../../../services/sessions/common/session.js';
+import { BRANCH_CHANGES_CHANGESET_ID, IChat, IGitHubInfo, ISession, ISessionCapabilities, ISessionChangesetFolderFailure, ISessionChangeset, ISessionChangesetOperation, ISessionChangesSummary, ISessionFileChange, ISessionGitRepository, ISessionWorkspace, SESSION_CHANGES_CHANGESET_ID, SessionRepositoryKind, SessionStatus } from '../../../../services/sessions/common/session.js';
 import type { IChangesRepository, IChangesRepositoryGroup } from '../../../../contrib/sessions/common/changesRepositories.js';
 import { ChangesViewService } from '../../../../contrib/sessionChanges/browser/changesViewService.js';
 import { IAgentFeedbackService } from '../../../../contrib/sessions/browser/agentFeedback.js';
@@ -70,7 +75,12 @@ interface IChangesViewFixtureOptions {
 		readonly selected?: URI;
 		/** The root of a repository whose changes could not be computed. */
 		readonly failed?: URI;
+		/** Instead, two folders of one repository, mono, and the vscode-docs folder. */
+		readonly sharedRoot?: boolean;
+		/** With {@link sharedRoot}, only the two folders of mono. */
+		readonly withoutDocs?: boolean;
 	};
+	readonly separateTestFiles?: boolean;
 }
 
 const WORKSPACE_URI = URI.file('/workspace/vscode');
@@ -132,7 +142,7 @@ class FixtureChangesViewService extends Disposable implements IChangesViewServic
 	constructor(session: ITestSessionWithChat, options: IChangesViewFixtureOptions) {
 		super();
 
-		const changeset = createChangeset(options.changes, options.repositories?.failed);
+		const changeset = createChangeset(options.changes, options.repositories?.failed, !!options.repositories);
 		this.viewModeObs.set(options.viewMode, undefined);
 		// The repositories, their grouping and the changes of the shown one are the real service's
 		this._repositories = this._register(new ChangesViewService(
@@ -154,6 +164,7 @@ class FixtureChangesViewService extends Disposable implements IChangesViewServic
 				override readonly onDidDiscardNewSession = Event.None;
 				override readonly onDidReplaceNewDraftSession = Event.None;
 			}(),
+			new class extends mock<IUriIdentityService>() { override readonly extUri = extUriBiasedIgnorePathCase; }(),
 		));
 		this._repositories.setRepository(options.repositories?.selected);
 		const repositories = this._repositories.activeSessionRepositoriesObs.get();
@@ -188,7 +199,6 @@ class FixtureChangesViewService extends Disposable implements IChangesViewServic
 			branchName: 'feature/changes-view-fixtures',
 			baseBranchName: 'main',
 			upstreamBranchName: 'origin/feature/changes-view-fixtures',
-			isMergeBaseBranchProtected: true,
 			incomingChanges: 0,
 			outgoingChanges: 2,
 			uncommittedChanges: 0,
@@ -209,6 +219,10 @@ class FixtureChangesViewService extends Disposable implements IChangesViewServic
 
 	setChangesetId(_changesetId: string | undefined): void { }
 	setRepository(_repositoryRoot: URI | undefined): void { }
+
+	getSharedRepositoryRoot(workspace: ISessionWorkspace | undefined): URI | undefined {
+		return this._repositories.getSharedRepositoryRoot(workspace);
+	}
 
 	findRepositoryFailure(repository: IChangesRepository, failures: readonly ISessionChangesetFolderFailure[]): ISessionChangesetFolderFailure | undefined {
 		return this._repositories.findRepositoryFailure(repository, failures);
@@ -255,6 +269,7 @@ class FixtureViewContainerModel extends mock<IViewContainerModel>() {
 	override readonly onDidAddVisibleViewDescriptors = Event.None;
 	override readonly onDidRemoveVisibleViewDescriptors = Event.None;
 	override readonly onDidMoveVisibleViewDescriptors = Event.None;
+	override readonly onDidChangeVisibleViewDescriptorStates = Event.None;
 
 	override isVisible(): boolean { return true; }
 	override setVisible(): void { }
@@ -294,11 +309,12 @@ class FixtureViewDescriptorService extends mock<IViewDescriptorService>() {
 	override reset(): void { }
 }
 
-function createChangeset(changes: readonly ISessionFileChange[], failedRepository?: URI): ISessionChangeset {
+/** @param ofAllRepositories Whether it is Session Changes, which show those of all repositories, else Branch Changes, which show one. */
+function createChangeset(changes: readonly ISessionFileChange[], failedRepository?: URI, ofAllRepositories = false): ISessionChangeset {
 	return new class extends mock<ISessionChangeset>() {
 		override readonly folderFailures = constObservable(failedRepository ? [{ workingDirectory: failedRepository, message: 'Git is not available in this folder' }] : []);
-		override readonly id = BRANCH_CHANGES_CHANGESET_ID;
-		override readonly label = 'Branch Changes';
+		override readonly id = ofAllRepositories ? SESSION_CHANGES_CHANGESET_ID : BRANCH_CHANGES_CHANGESET_ID;
+		override readonly label = ofAllRepositories ? 'Session Changes' : 'Branch Changes';
 		override readonly isEnabled = constObservable(true);
 		override readonly isDefault = constObservable(true);
 		override readonly isLoadingChanges = constObservable(false);
@@ -327,13 +343,41 @@ function createRepositoriesWorkspace(): ISessionWorkspace {
 	};
 }
 
+const MONO_URI = URI.file('/workspace/mono');
+const MONO_APP_URI = URI.file('/workspace/mono/app');
+const MONO_LIB_URI = URI.file('/workspace/mono/lib');
+
+/** Two folders of the mono repository, which the host lists once under the first, and the vscode-docs folder. */
+function createSharedRootWorkspace(withDocs: boolean): ISessionWorkspace {
+	const gitRepository = (uri: URI, branchName: string): ISessionGitRepository => ({ uri, workTreeUri: undefined, branchName, baseBranchName: 'main', gitHubInfo: constObservable<IGitHubInfo | undefined>(undefined) });
+	const folder = (uri: URI, name: string, branchName: string) => ({ root: uri, workingDirectory: uri, name, description: undefined, gitRepository: gitRepository(uri, branchName) });
+	return {
+		uri: MONO_APP_URI,
+		label: 'mono',
+		icon: Codicon.folder,
+		folders: [folder(MONO_APP_URI, 'app', 'feature/shared'), folder(MONO_LIB_URI, 'lib', 'feature/shared'), ...(withDocs ? [folder(DOCS_URI, 'vscode-docs', 'docs/projects')] : [])],
+		repositories: [
+			{ root: MONO_URI, folder: MONO_APP_URI, kind: SessionRepositoryKind.Folder },
+			...(withDocs ? [{ root: DOCS_URI, folder: DOCS_URI, kind: SessionRepositoryKind.Folder }] : []),
+		],
+		requiresWorkspaceTrust: false,
+		isVirtualWorkspace: false,
+	};
+}
+
+function createFixtureWorkspace(options: IChangesViewFixtureOptions): ISessionWorkspace {
+	if (options.repositories?.sharedRoot) {
+		return createSharedRootWorkspace(!options.repositories.withoutDocs);
+	}
+	return options.repositories ? createRepositoriesWorkspace() : createWorkspace();
+}
+
 function createWorkspace(): ISessionWorkspace {
 	const gitRepository: ISessionGitRepository = {
 		uri: WORKSPACE_URI,
 		workTreeUri: URI.file('/workspace/.worktrees/changes-view-fixtures'),
 		branchName: 'feature/changes-view-fixtures',
 		baseBranchName: 'main',
-		baseBranchProtected: true,
 		hasGitHubRemote: true,
 		upstreamBranchName: 'origin/feature/changes-view-fixtures',
 		outgoingChanges: 2,
@@ -370,9 +414,9 @@ function createSession(options: IChangesViewFixtureOptions): ITestSessionWithCha
 		supportsMultipleChats: false,
 		supportsRename: true,
 	};
-	const changesets = [createChangeset(options.changes)];
+	const changesets = [createChangeset(options.changes, options.repositories?.failed, !!options.repositories)];
 	// A chat without its own folders shares the session's workspace.
-	const workspace = constObservable(options.repositories ? createRepositoriesWorkspace() : createWorkspace());
+	const workspace = constObservable(createFixtureWorkspace(options));
 	const chat = new class extends mock<IChat>() {
 		// Whose repository selection the Changes keep
 		override readonly resource = URI.parse('fixture-chat://changes-view');
@@ -490,6 +534,11 @@ function renderChangesView(ctx: ComponentFixtureContext, options: IChangesViewFi
 	const height = options.height ?? VIEW_HEIGHT;
 	const session = createSession(options);
 	const changesViewService = disposableStore.add(new FixtureChangesViewService(session, options));
+	const configurationService = new TestConfigurationService();
+	const storageService = disposableStore.add(new InMemoryStorageService());
+	if (options.separateTestFiles) {
+		toggleSessionChangesTestFilesSeparated(storageService);
+	}
 
 	container.style.width = `${VIEW_WIDTH}px`;
 	container.style.height = `${height}px`;
@@ -508,6 +557,8 @@ function renderChangesView(ctx: ComponentFixtureContext, options: IChangesViewFi
 		colorTheme: theme,
 		additionalServices: reg => {
 			registerWorkbenchServices(reg);
+			reg.defineInstance(IConfigurationService, configurationService);
+			reg.defineInstance(IStorageService, storageService);
 			reg.define(IMenuService, FixtureMenuService);
 			reg.define(IListService, ListService);
 			reg.define(ISessionChangesService, SessionChangesService);
@@ -623,6 +674,26 @@ export default defineThemedFixtureGroup({ path: 'sessions/changes/' }, {
 		}),
 	}),
 
+	TestFilesSeparated_List: defineComponentFixture({
+		labels: { kind: 'screenshot' },
+		expectedVisualDescriptions: ['The Changes list shows the four non-test files first, followed by an expanded "Test Files" section header with a count of 2 that contains the test-directory fixture file and widget.test.tsx.'],
+		render: ctx => renderChangesView(ctx, {
+			viewMode: ChangesViewMode.List,
+			changes: [...SAMPLE_CHANGES, createFileChange('src/feature/widget.test.tsx', 'added', 12, 0)],
+			separateTestFiles: true,
+		}),
+	}),
+
+	TestFilesSeparated_Tree: defineComponentFixture({
+		labels: { kind: 'screenshot' },
+		expectedVisualDescriptions: ['The Changes tree shows the workspace root containing the four non-test files followed by an expanded "Test Files" section header with a count of 2 whose folders contain the test-directory fixture file and widget.test.tsx.'],
+		render: ctx => renderChangesView(ctx, {
+			viewMode: ChangesViewMode.Tree,
+			changes: [...SAMPLE_CHANGES, createFileChange('src/feature/widget.test.tsx', 'added', 12, 0)],
+			separateTestFiles: true,
+		}),
+	}),
+
 	TreeMode: defineComponentFixture({
 		labels: { kind: 'screenshot' },
 		render: ctx => renderChangesView(ctx, {
@@ -675,12 +746,52 @@ export default defineThemedFixtureGroup({ path: 'sessions/changes/' }, {
 
 	Repositories_List: defineComponentFixture({
 		labels: { kind: 'screenshot' },
-		expectedVisualDescriptions: ['The changed files are grouped under three root rows, vscode, extensions/copilot and vscode-docs, each with its branch beside its name and its files listed below it with paths relative to that repository.'],
+		expectedVisualDescriptions: ['The changed files are grouped under three root rows, vscode, extensions/copilot and vscode-docs, each with its files listed below it with paths relative to that repository.'],
 		render: ctx => renderChangesView(ctx, {
 			viewMode: ChangesViewMode.List,
 			changes: REPOSITORY_CHANGES,
 			repositories: {},
 			height: 440,
+		}),
+	}),
+
+	Repositories_SharedRoot: defineComponentFixture({
+		labels: { kind: 'screenshot' },
+		expectedVisualDescriptions: ['Two root rows, mono and vscode-docs: the files of both the app and lib folders of the mono repository are listed together under the one mono row.'],
+		render: ctx => renderChangesView(ctx, {
+			viewMode: ChangesViewMode.List,
+			changes: [
+				createFileChange('src/main.ts', 'modified', 12, 4, MONO_APP_URI.path),
+				createFileChange('src/index.ts', 'added', 30, 0, MONO_LIB_URI.path),
+				createFileChange('docs/agents/projects.md', 'added', 96, 0, DOCS_URI.path),
+			],
+			repositories: { sharedRoot: true },
+			height: 320,
+		}),
+	}),
+
+	Repositories_SharedRootOnly: defineComponentFixture({
+		labels: { kind: 'screenshot' },
+		expectedVisualDescriptions: ['The changes of the app and lib folders of the one mono repository are listed without a repository row; two files both named index.ts are told apart by their folders relative to mono, app/src and lib/src.'],
+		render: ctx => renderChangesView(ctx, {
+			viewMode: ChangesViewMode.List,
+			changes: [
+				createFileChange('src/index.ts', 'modified', 12, 4, MONO_APP_URI.path),
+				createFileChange('src/index.ts', 'added', 30, 0, MONO_LIB_URI.path),
+			],
+			repositories: { sharedRoot: true, withoutDocs: true },
+			height: 160,
+		}),
+	}),
+
+	Repositories_SharedRootFailed: defineComponentFixture({
+		labels: { kind: 'screenshot' },
+		expectedVisualDescriptions: ['One root row, mono, shows "Git is not available in this folder" in the error color beside its name, with the changed file of its app folder below it: the lib folder of the same repository failed.'],
+		render: ctx => renderChangesView(ctx, {
+			viewMode: ChangesViewMode.List,
+			changes: [createFileChange('src/main.ts', 'modified', 12, 4, MONO_APP_URI.path)],
+			repositories: { sharedRoot: true, withoutDocs: true, failed: MONO_LIB_URI },
+			height: 200,
 		}),
 	}),
 
@@ -696,7 +807,7 @@ export default defineThemedFixtureGroup({ path: 'sessions/changes/' }, {
 
 	Repositories_OneShown: defineComponentFixture({
 		labels: { kind: 'screenshot' },
-		expectedVisualDescriptions: ['Only the vscode-docs root row and its two files show, the changes of the repository picked on its own.'],
+		expectedVisualDescriptions: ['Only the two files of vscode-docs show, without a root row, the changes of the repository picked on its own in a list.'],
 		render: ctx => renderChangesView(ctx, {
 			viewMode: ChangesViewMode.List,
 			changes: REPOSITORY_CHANGES,
@@ -707,7 +818,7 @@ export default defineThemedFixtureGroup({ path: 'sessions/changes/' }, {
 
 	Repositories_Failed: defineComponentFixture({
 		labels: { kind: 'screenshot' },
-		expectedVisualDescriptions: ['The vscode-docs root row shows "Git is not available in this folder" in the error color instead of its branch, with no files under it; the other repositories show their files.'],
+		expectedVisualDescriptions: ['The vscode-docs root row shows "Git is not available in this folder" in the error color beside its name, with no files under it; the other repositories show their files.'],
 		render: ctx => renderChangesView(ctx, {
 			viewMode: ChangesViewMode.List,
 			changes: REPOSITORY_CHANGES.slice(0, 3),
@@ -753,7 +864,7 @@ export default defineThemedFixtureGroup({ path: 'sessions/changes/' }, {
 
 	Repositories_ChecksOneShown: defineComponentFixture({
 		labels: { kind: 'screenshot' },
-		expectedVisualDescriptions: ['With vscode-docs picked, its root row and files show, and the Checks list only the vscode-docs pull request\'s checks: Docs / Markdown Lint failing and Docs / Link Check in progress.'],
+		expectedVisualDescriptions: ['With vscode-docs picked, its files show without a root row, and the Checks list only the vscode-docs pull request\'s checks: Docs / Markdown Lint failing and Docs / Link Check in progress.'],
 		render: ctx => renderChangesView(ctx, {
 			viewMode: ChangesViewMode.List,
 			changes: REPOSITORY_CHANGES,

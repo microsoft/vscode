@@ -228,6 +228,7 @@ export class ChatViewHostService extends Disposable implements IChatViewHostServ
 	readonly dropTarget: IObservable<IChatViewDropTargetProvider | undefined>;
 	readonly sessionsOnly: IObservable<boolean>;
 	readonly chatsOpenElsewhere: IObservable<boolean>;
+	readonly newChatsOpenInEditor: IObservable<boolean>;
 	readonly sessionsListExpected: IObservable<boolean>;
 
 	constructor(
@@ -251,7 +252,11 @@ export class ChatViewHostService extends Disposable implements IChatViewHostServ
 		const providable = !environmentService.isSessionsWindow && !environmentService.remoteAuthority;
 		this.sessionsListExpected = derived(this, reader => providable && chatViewSessionsListService.enabled.read(reader) && !this.sessionsList.read(reader));
 		this.chatsOpenElsewhere = derived(this, reader => this.contributions.read(reader).some(contribution => contribution.chatsOpenElsewhere));
+		this.newChatsOpenInEditor = derived(this, reader => this.contributions.read(reader).some(contribution => contribution.newChatsOpenInEditor));
 		this.sessionsOnly = derived(this, reader => {
+			if (this.newChatsOpenInEditor.read(reader)) {
+				return true;
+			}
 			const contributions = this.contributions.read(reader);
 			const replaced = this._replaced.read(reader);
 			const chatViewHosts = this.chatViewHosts.read(reader);

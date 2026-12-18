@@ -10,6 +10,22 @@ import { ApiRequestOptions } from '../client/request.js';
 /** OAuth permission requested by VS Code for explicit Connector management actions. */
 export const copilotConnectorsScope = 'write:plugin_gateway_connections';
 
+/** Public catalog names that do not use the `githubcopilot` prefix but may still be reported in telemetry. */
+const copilotConnectorTelemetryNames = new Set([
+	'kusto',
+	'microsoftlearndocsmcpserver',
+	'slack',
+	'workiqmcp',
+]);
+
+/**
+ * The Connector catalog name to report in telemetry: names with the public `githubcopilot` prefix or on the
+ * explicit allowlist, and `other` for every other name, which may identify a private Connector.
+ */
+export function toCopilotConnectorTelemetryName(name: string | undefined): string {
+	return name && (name.startsWith('githubcopilot') || copilotConnectorTelemetryNames.has(name)) ? name : 'other';
+}
+
 /**
  * The scopes of the account's GitHub Copilot credential without Copilot Connector authorization: those of its
  * narrowest sessions that grant every Copilot scope but not the Connector scope. Any of those sessions can be the

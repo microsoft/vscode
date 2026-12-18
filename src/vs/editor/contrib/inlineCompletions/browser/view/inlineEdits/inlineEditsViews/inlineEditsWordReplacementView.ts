@@ -21,7 +21,6 @@ import { IThemeService } from '../../../../../../../platform/theme/common/themeS
 import { ObservableCodeEditor } from '../../../../../../browser/observableCodeEditor.js';
 import { LineSource, renderLines, RenderOptions } from '../../../../../../browser/widget/diffEditor/components/diffEditorViewZones/renderLines.js';
 import { EditorOption } from '../../../../../../common/config/editorOptions.js';
-import { Point } from '../../../../../../common/core/2d/point.js';
 import { Rect } from '../../../../../../common/core/2d/rect.js';
 import { StringReplacement } from '../../../../../../common/core/edits/stringEdit.js';
 import { TextReplacement } from '../../../../../../common/core/edits/textEdit.js';
@@ -94,7 +93,10 @@ export class InlineEditsWordReplacementView extends Disposable implements IInlin
 			if (!elem) { return false; }
 			return this._userInteractionService.createHoverTracker(elem.element, reader.store).read(reader);
 		});
-		this._renderTextEffect = derived(this, _reader => {
+		const fontInfo = this._editor.getOption(EditorOption.fontInfo);
+		this._renderTextEffect = derived(this, reader => {
+			fontInfo.read(reader);
+			this._editor.getOption(EditorOption.effectiveFullwidthCharacterWidth).read(reader);
 			const tm = this._editor.model.read(undefined);
 			if (!tm) { return; }
 			const origLine = tm.getLineContent(this._viewData.edit.range.startLineNumber);
@@ -108,8 +110,7 @@ export class InlineEditsWordReplacementView extends Disposable implements IInlin
 			} else {
 				tokens = LineTokens.createEmpty(this._viewData.edit.text, this._languageService.languageIdCodec);
 			}
-			const res = renderLines(new LineSource([tokens]), RenderOptions.fromEditor(this._editor.editor).withSetWidth(false).withScrollBeyondLastColumn(0), [], this._line, true);
-			this._line.style.width = `${res.minWidthInPx}px`;
+			renderLines(new LineSource([tokens]), RenderOptions.fromEditor(this._editor.editor).withSetWidth(false), [], this._line, true);
 		});
 		const modifiedLineHeight = this._editor.observeLineHeightForPosition(this._viewData.edit.range.getStartPosition());
 		const altCount = observableFromPromise(this._viewData.alternativeAction?.count ?? new Promise<undefined>(resolve => resolve(undefined))).map(c => c.value);
@@ -129,11 +130,8 @@ export class InlineEditsWordReplacementView extends Disposable implements IInlin
 				return undefined;
 			}
 			const scrollLeft = this._editor.scrollLeft.read(reader);
-			const w = this._editor.getOption(EditorOption.fontInfo).read(reader).typicalHalfwidthCharacterWidth;
-
-			const modifiedLeftOffset = 3 * w;
+			const modifiedLeftOffset = 3 * fontInfo.read(reader).typicalHalfwidthCharacterWidth;
 			const modifiedTopOffset = 4;
-			const modifiedOffset = new Point(modifiedLeftOffset, modifiedTopOffset);
 
 			let alternativeAction = undefined;
 			if (this._viewData.alternativeAction) {
@@ -156,19 +154,12 @@ export class InlineEditsWordReplacementView extends Disposable implements IInlin
 			}
 
 			const originalLine = Rect.fromPoints(widgetStart, widgetEnd).withHeight(lineHeight).translateX(-scrollLeft);
-			const codeLine = Rect.fromPointSize(originalLine.getLeftBottom().add(modifiedOffset), new Point(this._viewData.edit.text.length * w, originalLine.height));
-			const modifiedLine = codeLine.withWidth(codeLine.width + (alternativeAction ? alternativeAction.label.length * w + 8 + 4 + 12 : 0));
-			const lowerBackground = modifiedLine.withLeft(originalLine.left);
-
-			// debugView(debugLogRects({ lowerBackground }, this._editor.editor.getContainerDomNode()), reader);
+			const arrow = originalLine.translateY(lineHeight + modifiedTopOffset).withWidth(modifiedLeftOffset).withMargin(BORDER_WIDTH, 0);
 
 			return {
 				alternativeAction,
 				originalLine,
-				codeLine,
-				modifiedLine,
-				lowerBackground,
-				lineHeight,
+				arrow,
 			};
 		});
 		this.minEditorScrollHeight = derived(this, reader => {
@@ -176,7 +167,7 @@ export class InlineEditsWordReplacementView extends Disposable implements IInlin
 			if (!layout) {
 				return 0;
 			}
-			return layout.read(reader).modifiedLine.bottom + BORDER_WIDTH + this._editor.editor.getScrollTop();
+			return layout.read(reader).arrow.bottom + this._editor.editor.getScrollTop();
 		});
 		this._root = n.div({
 			class: 'word-replacement',
@@ -189,7 +180,7 @@ export class InlineEditsWordReplacementView extends Disposable implements IInlin
 
 				const originalBorderColor = getOriginalBorderColor(this._tabAction).map(c => asCssVariable(c)).read(reader);
 				const modifiedBorderColor = getModifiedBorderColor(this._tabAction).map(c => asCssVariable(c)).read(reader);
-				this._line.style.lineHeight = `${layout.read(reader).modifiedLine.height + 2 * BORDER_WIDTH}px`;
+				this._line.style.lineHeight = `${layout.read(reader).arrow.height}px`;
 
 				const secondaryElementHovered = constObservable(false);//this._secondaryElement.map((e, r) => e?.isHovered.read(r) ?? false);
 				const alternativeAction = layout.map(l => l.alternativeAction);
@@ -239,7 +230,7 @@ export class InlineEditsWordReplacementView extends Disposable implements IInlin
 						n.div({
 							style: {
 								position: 'absolute',
-								...rectToProps(reader => layout.read(reader).lowerBackground.withMargin(BORDER_WIDTH, 2 * BORDER_WIDTH, BORDER_WIDTH, 0)),
+								...rectToProps(reader => layout.read(reader).arrow),
 								background: editorBackground,
 								cursor: 'pointer',
 								pointerEvents: 'auto',
@@ -250,8 +241,10 @@ export class InlineEditsWordReplacementView extends Disposable implements IInlin
 							id: DOM_ID_WIDGET,
 							style: {
 								position: 'absolute',
-								...rectToProps(reader => layout.read(reader).modifiedLine.withMargin(BORDER_WIDTH, 2 * BORDER_WIDTH)),
-								width: undefined,
+								left: layout.map(l => l.arrow.right - 2 * BORDER_WIDTH),
+								top: layout.map(l => l.arrow.top),
+								height: layout.map(l => l.arrow.height),
+								width: 'max-content',
 								pointerEvents: 'auto',
 								boxSizing: 'border-box',
 								borderRadius: `${INLINE_EDITS_BORDER_RADIUS}px`,
@@ -270,7 +263,6 @@ export class InlineEditsWordReplacementView extends Disposable implements IInlin
 									fontFamily: this._editor.getOption(EditorOption.fontFamily),
 									fontSize: this._editor.getOption(EditorOption.fontSize),
 									fontWeight: this._editor.getOption(EditorOption.fontWeight),
-									width: rectToProps(reader => layout.read(reader).codeLine.withMargin(BORDER_WIDTH, 2 * BORDER_WIDTH)).width,
 									borderRadius: `${INLINE_EDITS_BORDER_RADIUS}px`,
 									border: primaryActionStyles.map(s => `${BORDER_WIDTH}px solid ${s.borderColor}`),
 									boxSizing: 'border-box',
@@ -353,8 +345,8 @@ export class InlineEditsWordReplacementView extends Disposable implements IInlin
 							fill: 'none',
 							style: {
 								position: 'absolute',
-								left: layout.map(l => l.modifiedLine.left - 16),
-								top: layout.map(l => l.modifiedLine.top + Math.round((l.lineHeight - 14 - 5) / 2)),
+								left: layout.map(l => l.arrow.right - 16),
+								top: layout.map(l => l.arrow.top + Math.round((l.arrow.height - 14 - 5) / 2)),
 								pointerEvents: 'none',
 							},
 							onmousedown: (e) => this._mouseDown(e),

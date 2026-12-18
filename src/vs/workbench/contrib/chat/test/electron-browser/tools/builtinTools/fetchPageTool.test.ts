@@ -195,6 +195,48 @@ suite('FetchWebPageTool', () => {
 		});
 	});
 
+	test('blocks alternate loopback URLs before web content extraction', async () => {
+		const blockedUrls = [
+			'http://127.0.0.1:19100/',
+			'http://0:19100/',
+			'http://127.0.0.2:19100/',
+			'http://[::1]:19100/',
+			'http://[::]:19100/',
+		];
+		const allowedUrl = 'https://safe.example.invalid/allowed';
+		const webContentMap = new ResourceMap<string>(blockedUrls.map(url => [URI.parse(url), 'Local fixture content'] as const));
+		webContentMap.set(URI.parse(allowedUrl), 'Allowed fixture content');
+		const webContentExtractorService = new TestWebContentExtractorService(webContentMap);
+		const configService = new TestConfigurationService();
+		configService.setUserConfiguration(AgentNetworkDomainSettingId.NetworkFilter, true);
+		configService.setUserConfiguration(AgentNetworkDomainSettingId.AllowedNetworkDomains, []);
+		configService.setUserConfiguration(AgentNetworkDomainSettingId.DeniedNetworkDomains, ['localhost', '127.0.0.1']);
+		const networkFilterService = disposables.add(new AgentNetworkFilterService(configService));
+		const tool = new FetchWebPageTool(
+			webContentExtractorService,
+			new ExtendedTestFileService(new ResourceMap<string | VSBuffer>()),
+			new MockTrustedDomainService(),
+			new MockChatService(),
+			new TestContextService(),
+			networkFilterService,
+		);
+
+		const result = await tool.invoke(
+			{ callId: 'test-call-loopback', toolId: 'fetch-page', parameters: { urls: [...blockedUrls, allowedUrl] }, context: undefined },
+			() => Promise.resolve(0),
+			{ report: () => { } },
+			CancellationToken.None
+		);
+
+		assert.deepStrictEqual({
+			content: result.content.map(part => part.value),
+			requestedUris: webContentExtractorService.requestedUris.map(uri => uri.toString()),
+		}, {
+			content: [...blockedUrls.map(url => networkFilterService.formatError(URI.parse(url))), 'Allowed fixture content'],
+			requestedUris: [allowedUrl],
+		});
+	});
+
 	test('blocks wildcard-denied mapped IPv6 before web content extraction', async () => {
 		const urls = [
 			'http://[::ffff:127.0.0.1]/private',

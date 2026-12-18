@@ -295,7 +295,7 @@ export interface ICustomAgent {
 	readonly description?: string;
 
 	/**
-	 * Tools metadata in the prompt header.
+	 * Tools metadata in the prompt header. Omitted tools or `['*']` enable all available tools; `[]` enables none.
 	 */
 	readonly tools?: readonly string[];
 
@@ -359,6 +359,12 @@ export interface ICustomAgent {
 	 * but should not be offered to users or used in automated flows.
 	 */
 	readonly enabled: boolean;
+}
+
+export function isAgentAllowedAsSubagent(agent: ICustomAgent, allowedSubagents: readonly string[] | undefined): boolean {
+	return !allowedSubagents || allowedSubagents.includes('*')
+		? agent.visibility.agentInvocable
+		: allowedSubagents.includes(agent.name);
 }
 
 export interface IAgentInstructions {

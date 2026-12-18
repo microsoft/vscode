@@ -38,6 +38,7 @@ const MODES = ['interactive', 'plan', 'autopilot'] as const;
  */
 const KNOWN_LEFT_OFF: Readonly<Record<string, string>> = {
 	dynamic_workflows_manage: 'dynamic workflows are excluded by CopilotSessionLauncher until Agent Host support is validated',
+	lexical_code_search: 'new in SDK 2.0.9, not reviewed',
 	run_dynamic_workflow: 'dynamic workflows are excluded by CopilotSessionLauncher until Agent Host support is validated',
 	semantic_code_search: 'replaced by the semantic_search client tool; excluded by CopilotSessionLauncher',
 };

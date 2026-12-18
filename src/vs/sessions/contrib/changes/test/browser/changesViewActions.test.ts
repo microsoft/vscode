@@ -38,7 +38,7 @@ import { ICommandActionToggleInfo } from '../../../../../platform/action/common/
 import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { IDiffEditorOptionsService, SESSIONS_DIFF_EDITOR_WORD_WRAP_SETTING, SESSIONS_EDITOR_WORD_WRAP_SETTING, SessionsDiffViewModeContext, SessionsWordWrap } from '../../../../../workbench/services/editor/common/diffEditorOptionsService.js';
-import { ActiveEditorContext, AuxiliaryBarVisibleContext, IsAuxiliaryWindowContext, IsSessionsWindowContext, IsTopRightEditorGroupContext, MainEditorAreaVisibleContext, TextCompareEditorActiveContext } from '../../../../../workbench/common/contextkeys.js';
+import { ActiveEditorContext, AuxiliaryBarVisibleContext, IsAuxiliaryWindowContext, IsSessionsWindowContext, IsTopRightEditorGroupContext, LayoutModeContext, MainEditorAreaVisibleContext, TextCompareEditorActiveContext } from '../../../../../workbench/common/contextkeys.js';
 import { ChatPetAchievementId, ChatPetAchievementIds } from '../../../../../workbench/contrib/chat/browser/chatPetAchievements.js';
 import { IChatPetService } from '../../../../../workbench/contrib/chat/browser/chatPetService.js';
 import { TEXT_FILE_EDITOR_ID } from '../../../../../workbench/contrib/files/common/files.js';
@@ -58,7 +58,7 @@ import { ITestSessionWithChat, stubSessionHosts, stubSessionHostsFromSessionsSer
 import { ISessionsService } from '../../../../../workbench/contrib/sessions/browser/sessionsService.js';
 import { IChat, ISessionChangeset, ISessionChangesetBaseBranchCandidates, ISessionChangesetBaseBranchSelection, ISessionChangesSummary, ISessionFolder, ISessionWorkspace } from '../../../../../workbench/services/sessions/common/session.js';
 import { ISessionsManagementService } from '../../../../../workbench/contrib/sessions/common/sessionsManagement.js';
-import { ActiveSessionContextKeys, ChangesContextKeys, ChangesViewMode } from '../../../../../workbench/contrib/sessions/common/changes.js';
+import { ActiveSessionContextKeys, ChangesContextKeys, ChangesViewMode, SessionChangesTestFilesSeparatedContext } from '../../../../../workbench/contrib/sessions/common/changes.js';
 import { IChangesSessionObservables, IChangesSessionScope, IChangesViewService, NoChangesEditorScope } from '../../../../../workbench/contrib/sessions/common/changesViewService.js';
 import { IsPhoneLayoutContext, SessionArtifactIntegrationsEnabledContext, SessionHasChangesContext, SessionHasWorkspaceContext, SessionIsCreatedContext, SessionWorkspaceIsVirtualContext, DesktopChangesEditorTransitionContext, DesktopDiffEditorInputActiveContext, DesktopLayoutContext, SessionChangesEditorDrawsHeaderContext } from '../../../../../workbench/contrib/sessions/common/contextkeys.js';
 import { activeSessionCIFixRequested, hasActiveSessionFailedCIChecks } from '../../../../../workbench/contrib/sessions/browser/fixCIChecks.js';
@@ -1470,6 +1470,10 @@ suite('Changes View Actions', () => {
 		assert.strictEqual(getChangesAccessibilityHelp().includes('The floating Files widget remains available alongside Markdown Editor and Markdown previews.'), true);
 	});
 
+	test('Changes accessibility help describes separating test files and its setting', () => {
+		assert.strictEqual(getChangesAccessibilityHelp().includes('The dropdown beside Toggle Details in the Changes editor, Files View in the More Actions menu of the editor title area, and the Changes view title menu also contain Separate Test Files. When it is selected, files whose paths match the glob patterns of the `sessions.changes.testFilePatterns` setting appear in a collapsible Test Files section at the end of the Changes view'), true);
+	});
+
 	test('Changes accessibility help describes where to switch the view mode and its selection state', () => {
 		const content = getChangesAccessibilityHelp();
 		assert.deepStrictEqual({
@@ -1586,6 +1590,7 @@ suite('Changes View Actions', () => {
 	test('Files View shows both modes and selects only the active mode', () => {
 		const items = MenuRegistry.getMenuItems(Menus.ChangesFilesView)
 			.filter(isIMenuItem)
+			.filter(item => item.group === '1_viewMode')
 			.map(item => {
 				const getState = (mode: ChangesViewMode) => {
 					const context = new Context(1, null);
@@ -1626,6 +1631,36 @@ suite('Changes View Actions', () => {
 		}]);
 	});
 
+	test('Toggle Details, Files View, and the Changes view title menu offer Separate Test Files as a checkable option after the view modes', () => {
+		const menuService = disposables.add(new MenuService(NullCommandService, new MockKeybindingService(), disposables.add(new TestStorageService())));
+		const render = (menuId: MenuId, separated: boolean, activeEditor: string = SessionChangesEditor.ID) => {
+			const contextKeyService = disposables.add(new ContextKeyService(new TestConfigurationService()));
+			contextKeyService.createKey(IsSessionsWindowContext.key, true);
+			contextKeyService.createKey(ActiveEditorContext.key, activeEditor);
+			contextKeyService.createKey(SessionChangesTestFilesSeparatedContext.key, separated);
+			return menuService.getMenuActions(menuId, contextKeyService)
+				.map(([group, actions]) => [group, actions.map(action => `${action.label}${action.checked ? ' ✓' : ''}`)] as const);
+		};
+		const groupOf = (menuId: MenuId, groupName: string, separated: boolean, activeEditor?: string) =>
+			render(menuId, separated, activeEditor).filter(([group]) => group === groupName);
+
+		assert.deepStrictEqual({
+			filesView: render(Menus.ChangesFilesView, false),
+			filesViewSeparated: groupOf(Menus.ChangesFilesView, '2_organize', true),
+			toggleDetailsForChanges: render(Menus.DetailsToggle, false).filter(([group]) => group.startsWith('1_')),
+			toggleDetailsSeparated: groupOf(Menus.DetailsToggle, '1_viewOptions', true),
+			toggleDetailsForTextEditor: groupOf(Menus.DetailsToggle, '1_viewOptions', true, TEXT_FILE_EDITOR_ID),
+			changesViewTitleSeparated: groupOf(MenuId.ChatEditingSessionTitleToolbar, '2_organize', true),
+		}, {
+			filesView: [['1_viewMode', ['View as List', 'View as Tree']], ['2_organize', ['Separate Test Files']]],
+			filesViewSeparated: [['2_organize', ['Separate Test Files ✓']]],
+			toggleDetailsForChanges: [['1_viewMode', ['View as List', 'View as Tree']], ['1_viewOptions', ['Separate Test Files']]],
+			toggleDetailsSeparated: [['1_viewOptions', ['Separate Test Files ✓']]],
+			toggleDetailsForTextEditor: [],
+			changesViewTitleSeparated: [['2_organize', ['Separate Test Files ✓']]],
+		});
+	});
+
 	test('Files View & Position is in the editor title overflow for multi diff editors with a file list in a chat window', () => {
 		const items = MenuRegistry.getMenuItems(Menus.SessionsEditorTitle)
 			.filter(isISubmenuItem)
@@ -1661,7 +1696,7 @@ suite('Changes View Actions', () => {
 		});
 	});
 
-	test('Create Pull Request anchor shows in the title bar of each window for the session it shows, by the keys of that window: in a chat window for its session, and not in an editor window, which shows none', () => {
+	test('Create Pull Request anchor shows in the title bar of each window for the session it shows, by the keys of that window: in a chat window for its session, and not in an editor window, such as the Process Explorer, which shows none but inherits the keys of the main window', () => {
 		const item = MenuRegistry.getMenuItems(AgentsWindowMenus.TitleBarSessionMenu).filter(isIMenuItem).find(item => item.command.id === CHANGES_HEADER_ACTIONS_ID)!;
 		// The main window's context: its session is not created yet, and it shows a custom view.
 		const mainContextKeyService = disposables.add(new ContextKeyService(new TestConfigurationService()));
@@ -1670,17 +1705,17 @@ suite('Changes View Actions', () => {
 		SessionIsCreatedContext.bindTo(mainContextKeyService).set(false);
 		const customView = CustomViewVisibleContext.bindTo(mainContextKeyService);
 		customView.set(true);
-		// A chat window's context, an auxiliary window's, which binds the keys of the created session it shows.
+		// A chat window's context, an auxiliary window's with layout modes, which binds the keys of the created session it shows.
 		const chatWindowContextKeyService = disposables.add(mainContextKeyService.createScoped(document.createElement('div')));
 		IsAuxiliaryWindowContext.bindTo(chatWindowContextKeyService).set(true);
+		LayoutModeContext.bindTo(chatWindowContextKeyService).set('sideBySide');
 		// As the chat window's provider binds them for the session it shows.
 		CustomViewVisibleContext.bindTo(chatWindowContextKeyService).set(false);
 		const chatWindowSession = createTestActiveSession('chat');
 		setHostSessionContextKeys(chatWindowSession, chatWindowSession.activeChat.get(), testPaneContentOf(chatWindowSession, () => { }).state, chatWindowContextKeyService, undefined);
-		// An editor window's title bar, an auxiliary window's, which binds no session.
+		// An editor window's context, an auxiliary window's, which binds no session keys of its own.
 		const editorWindowContextKeyService = disposables.add(mainContextKeyService.createScoped(document.createElement('div')));
 		IsAuxiliaryWindowContext.bindTo(editorWindowContextKeyService).set(true);
-		setHostSessionContextKeys(undefined, undefined, undefined, editorWindowContextKeyService, undefined);
 		const visible = () => [mainContextKeyService, chatWindowContextKeyService, editorWindowContextKeyService].map(contextKeyService => contextKeyService.contextMatchesRules(item.when));
 		const whileMainShowsCustomView = visible();
 		customView.set(false);
@@ -1749,8 +1784,8 @@ suite('Changes View Actions', () => {
 			group: 'navigation',
 			order: 5,
 			hasSessionsWindowGate: true,
-			// Each window binds the keys of the session it shows, an editor window's title bar none.
-			hasAuxiliaryWindowGate: false,
+			// Only in the main window and windows with layout modes: an editor window inherits the main window's session keys.
+			hasAuxiliaryWindowGate: true,
 			hasDesktopLayoutGate: true,
 			hasCreatedSessionGate: true,
 			visibleWhileChangesResolve: true,

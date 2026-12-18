@@ -36,6 +36,15 @@ export function getSessionInboxActivity(session: ISession, reader?: IReader): st
 	return `${session.status.read(reader)}:${session.updatedAt.read(reader).getTime()}:${session.lastTurnEnd.read(reader)?.getTime() ?? 0}`;
 }
 
+/** Whether two {@link getSessionInboxActivity activities} are the same activity of a session. */
+export function isSameSessionInboxActivity(previous: string, current: string): boolean {
+	const [previousStatus, previousUpdatedAt, previousLastTurnEnd] = previous.split(':');
+	const [status, updatedAt, lastTurnEnd] = current.split(':');
+	// Loading last-turn timing does not add activity newer than the catalog's modified time.
+	return previousStatus === status && previousUpdatedAt === updatedAt
+		&& Math.max(Number(previousUpdatedAt), Number(previousLastTurnEnd)) === Math.max(Number(updatedAt), Number(lastTurnEnd));
+}
+
 export function isSessionInboxStateCurrent(state: SessionInboxState, session: ISession | undefined, now: number, reader?: IReader, attention?: IInboxSessionAttention): boolean {
 	if (state.kind === 'hold') {
 		return true;
@@ -47,11 +56,7 @@ export function isSessionInboxStateCurrent(state: SessionInboxState, session: IS
 	if (!session || session.loading.read(reader)) {
 		return true;
 	}
-	const [previousStatus, previousUpdatedAt, previousLastTurnEnd] = state.activity.split(':');
-	const [status, updatedAt, lastTurnEnd] = getSessionInboxActivity(session, reader).split(':');
-	// Loading last-turn timing does not add activity newer than the catalog's modified time.
-	if (previousStatus !== status || previousUpdatedAt !== updatedAt
-		|| Math.max(Number(previousUpdatedAt), Number(previousLastTurnEnd)) !== Math.max(Number(updatedAt), Number(lastTurnEnd))) {
+	if (!isSameSessionInboxActivity(state.activity, getSessionInboxActivity(session, reader))) {
 		return false;
 	}
 	const acknowledged = state.notificationIds;

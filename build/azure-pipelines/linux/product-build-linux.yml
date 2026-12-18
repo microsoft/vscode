@@ -24,6 +24,11 @@ parameters:
   - name: VSCODE_PACKAGE_UNSIGNED
     type: boolean
     default: false
+  # Whether to add a job that checks the deb and rpm package dependencies
+  # without packaging. Needs a LinuxCLI job for the same architecture.
+  - name: VSCODE_CHECK_PACKAGE_DEPENDENCIES
+    type: boolean
+    default: false
 
 # The product is built by Compile and Package jobs in addition to the parallel
 # CLI job. With the privileged connections, the package job signs the deb and
@@ -45,10 +50,7 @@ jobs:
     templateContext:
       sdl:
         binskim:
-          ${{ if eq(parameters.VSCODE_ARCH, 'armhf') }}:
-            analyzeTargetGlob: '$(Agent.BuildDirectory)/VSCode-linux-$(VSCODE_ARCH)/**/*.node'
-          ${{ else }}:
-            analyzeTargetGlob: '$(Agent.BuildDirectory)/VSCode-linux-$(VSCODE_ARCH)/**/*.node;$(Agent.BuildDirectory)/vscode-server-linux-$(VSCODE_ARCH)/**/*.node;$(Agent.BuildDirectory)/vscode-server-linux-$(VSCODE_ARCH)-web/**/*.node'
+          analyzeTargetGlob: '$(Agent.BuildDirectory)/VSCode-linux-$(VSCODE_ARCH)/**/*.node;$(Agent.BuildDirectory)/vscode-server-linux-$(VSCODE_ARCH)/**/*.node;$(Agent.BuildDirectory)/vscode-server-linux-$(VSCODE_ARCH)-web/**/*.node'
           preReleaseVersion: '4.3.1'
         antimalwareScan:
           scanTimeoutInMinutes: '10'
@@ -75,24 +77,15 @@ jobs:
           VSCODE_BUILD_ONLY: true
           VSCODE_PRIVILEGED_CONNECTIONS: ${{ parameters.VSCODE_PRIVILEGED_CONNECTIONS }}
 
-      - ${{ if eq(parameters.VSCODE_ARCH, 'armhf') }}:
-        - script: |
-            set -e
-            mkdir -p $(Build.ArtifactStagingDirectory)/compilation
-            tar -czf $(Build.ArtifactStagingDirectory)/compilation/builds.tar.gz \
-              -C $(Agent.BuildDirectory) \
-              VSCode-linux-$(VSCODE_ARCH)
-          displayName: Archive client build
-      - ${{ else }}:
-        - script: |
-            set -e
-            mkdir -p $(Build.ArtifactStagingDirectory)/compilation
-            tar -czf $(Build.ArtifactStagingDirectory)/compilation/builds.tar.gz \
-              -C $(Agent.BuildDirectory) \
-              VSCode-linux-$(VSCODE_ARCH) \
-              vscode-server-linux-$(VSCODE_ARCH) \
-              vscode-server-linux-$(VSCODE_ARCH)-web
-          displayName: Archive client, server and web server builds
+      - script: |
+          set -e
+          mkdir -p $(Build.ArtifactStagingDirectory)/compilation
+          tar -czf $(Build.ArtifactStagingDirectory)/compilation/builds.tar.gz \
+            -C $(Agent.BuildDirectory) \
+            VSCode-linux-$(VSCODE_ARCH) \
+            vscode-server-linux-$(VSCODE_ARCH) \
+            vscode-server-linux-$(VSCODE_ARCH)-web
+        displayName: Archive client, server and web server builds
 
       - ${{ if eq(parameters.VSCODE_RUN_TESTS, true) }}:
         - script: |
@@ -114,6 +107,42 @@ jobs:
         condition: succeededOrFailed()
         continueOnError: true
         displayName: Check for artifacts published by an earlier attempt
+
+  # Runs the deb and rpm package dependency checks (see build/linux/dependencies-generator.ts)
+  # without building, signing or publishing packages. The package job below runs these checks
+  # when it prepares the packages.
+  - ${{ if eq(parameters.VSCODE_CHECK_PACKAGE_DEPENDENCIES, true) }}:
+    - job: Linux_${{ parameters.VSCODE_ARCH }}_PackageDependencies
+      displayName: Linux (${{ upper(parameters.VSCODE_ARCH) }}) - Package Dependencies
+      dependsOn:
+        - Linux_${{ parameters.VSCODE_ARCH }}_Compile
+        - LinuxCLI_${{ parameters.VSCODE_ARCH }}
+      timeoutInMinutes: 30
+      cancelTimeoutInMinutes: 10
+      variables:
+        NPM_ARCH: ${{ parameters.NPM_ARCH }}
+        VSCODE_ARCH: ${{ parameters.VSCODE_ARCH }}
+      steps:
+        - template: ./steps/product-build-linux-setup.yml@self
+          parameters:
+            VSCODE_CIBUILD: false
+
+        - template: ./steps/product-build-linux-download-compilation.yml@self
+
+        # The dependency checks include the CLI, so it must be in the build like in the packages
+        - template: ./steps/product-build-linux-mixin-cli.yml@self
+
+        - script: |
+            set -e
+            pnpm run gulp "vscode-linux-$(VSCODE_ARCH)-prepare-deb"
+          env:
+            GITHUB_TOKEN: "$(github-token-code-oss)"
+          displayName: Check deb package dependencies
+
+        - script: |
+            set -e
+            pnpm run gulp "vscode-linux-$(VSCODE_ARCH)-prepare-rpm"
+          displayName: Check rpm package dependencies
 
   # Signing needs the ESRP connection, which only builds with the privileged
   # connections may reference. The others package the product unsigned.
@@ -150,29 +179,28 @@ jobs:
             ${{ if ne(parameters.VSCODE_PRIVILEGED_CONNECTIONS, true) }}:
               sbomEnabled: false
               isProduction: false
-          - ${{ if ne(parameters.VSCODE_ARCH, 'armhf') }}:
-            - output: pipelineArtifact
-              targetPath: $(Build.ArtifactStagingDirectory)/out/server/vscode-server-linux-$(VSCODE_ARCH).tar.gz
-              artifactName: vscode_server_linux_$(VSCODE_ARCH)_archive-unsigned
-              condition: and(succeeded(), ne(variables['SERVER_ARCHIVE_PUBLISHED'], 'true'))
-              displayName: Publish server archive
-              sbomBuildDropPath: $(Agent.BuildDirectory)/vscode-server-linux-$(VSCODE_ARCH)
-              sbomPackageName: "VS Code Linux $(VSCODE_ARCH) Server"
-              sbomPackageVersion: $(Build.SourceVersion)
-              ${{ if ne(parameters.VSCODE_PRIVILEGED_CONNECTIONS, true) }}:
-                sbomEnabled: false
-                isProduction: false
-            - output: pipelineArtifact
-              targetPath: $(Build.ArtifactStagingDirectory)/out/web/vscode-server-linux-$(VSCODE_ARCH)-web.tar.gz
-              artifactName: vscode_web_linux_$(VSCODE_ARCH)_archive-unsigned
-              condition: and(succeeded(), ne(variables['WEB_ARCHIVE_PUBLISHED'], 'true'))
-              displayName: Publish web server archive
-              sbomBuildDropPath: $(Agent.BuildDirectory)/vscode-server-linux-$(VSCODE_ARCH)-web
-              sbomPackageName: "VS Code Linux $(VSCODE_ARCH) Web"
-              sbomPackageVersion: $(Build.SourceVersion)
-              ${{ if ne(parameters.VSCODE_PRIVILEGED_CONNECTIONS, true) }}:
-                sbomEnabled: false
-                isProduction: false
+          - output: pipelineArtifact
+            targetPath: $(Build.ArtifactStagingDirectory)/out/server/vscode-server-linux-$(VSCODE_ARCH).tar.gz
+            artifactName: vscode_server_linux_$(VSCODE_ARCH)_archive-unsigned
+            condition: and(succeeded(), ne(variables['SERVER_ARCHIVE_PUBLISHED'], 'true'))
+            displayName: Publish server archive
+            sbomBuildDropPath: $(Agent.BuildDirectory)/vscode-server-linux-$(VSCODE_ARCH)
+            sbomPackageName: "VS Code Linux $(VSCODE_ARCH) Server"
+            sbomPackageVersion: $(Build.SourceVersion)
+            ${{ if ne(parameters.VSCODE_PRIVILEGED_CONNECTIONS, true) }}:
+              sbomEnabled: false
+              isProduction: false
+          - output: pipelineArtifact
+            targetPath: $(Build.ArtifactStagingDirectory)/out/web/vscode-server-linux-$(VSCODE_ARCH)-web.tar.gz
+            artifactName: vscode_web_linux_$(VSCODE_ARCH)_archive-unsigned
+            condition: and(succeeded(), ne(variables['WEB_ARCHIVE_PUBLISHED'], 'true'))
+            displayName: Publish web server archive
+            sbomBuildDropPath: $(Agent.BuildDirectory)/vscode-server-linux-$(VSCODE_ARCH)-web
+            sbomPackageName: "VS Code Linux $(VSCODE_ARCH) Web"
+            sbomPackageVersion: $(Build.SourceVersion)
+            ${{ if ne(parameters.VSCODE_PRIVILEGED_CONNECTIONS, true) }}:
+              sbomEnabled: false
+              isProduction: false
           - output: pipelineArtifact
             targetPath: $(Build.ArtifactStagingDirectory)/out/deb/$(DEB_PACKAGE_NAME)
             artifactName: ${{ iif(parameters.VSCODE_PRIVILEGED_CONNECTIONS, '', 'unsigned_') }}vscode_client_linux_$(VSCODE_ARCH)_deb-package

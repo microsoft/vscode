@@ -12,12 +12,14 @@ import { MobileLayoutController } from './mobileSessionLayoutController.js';
 import { IAgentWorkbenchLayoutService } from '../../../browser/workbench.js';
 import { AgentWorkbenchLayout } from '../../../../workbench/services/sessions/browser/sessionsHostLayoutService.js';
 import { DesktopLayoutController } from './desktopLayoutController.js';
+import { LayoutEdgeTabsWebviewPointerContribution } from './layoutEdgeTabsWebviewPointer.js';
+import { LayoutTelemetryContribution } from './layoutTelemetry.js';
 import { localize } from '../../../../nls.js';
 import { ConfigurationScope, Extensions, IConfigurationRegistry } from '../../../../platform/configuration/common/configurationRegistry.js';
 import product from '../../../../platform/product/common/product.js';
 import { Registry } from '../../../../platform/registry/common/platform.js';
 import { SESSIONS_LAYOUT_SCOPE_SETTING } from '../../../common/chatLayout.js';
-import { LEGACY_SESSION_TOOLBAR_SETTING, SESSION_ACTIVITY_BAR_FIXED_COLUMN_SETTING, SESSION_ACTIVITY_BAR_LAYOUT_ACTIONS_SETTING, SESSION_ACTIVITY_BAR_SETTING, SESSIONS_FLOATING_DETAILS_SETTING, SESSIONS_DETAILS_POSITION_SETTING, DetailsPosition, SESSIONS_SIDE_CHATS_IN_SIDE_PANE_SETTING, SESSIONS_SPLIT_SIZING_SETTING } from '../../../../workbench/contrib/sessions/common/sessionConfig.js';
+import { LEGACY_SESSION_TOOLBAR_SETTING, SESSION_ACTIVITY_BAR_FIXED_COLUMN_SETTING, SESSION_ACTIVITY_BAR_LAYOUT_ACTIONS_SETTING, SESSION_ACTIVITY_BAR_SETTING, SESSIONS_FLOATING_DETAILS_SETTING, SESSIONS_DETAILS_POSITION_SETTING, DetailsPosition, SESSIONS_SIDE_CHATS_IN_SIDE_PANE_SETTING, SESSIONS_SPLIT_SIZING_SETTING, SESSIONS_SIDE_PANE_AUTO_HIDE_SESSIONS_LIST_SETTING, SESSIONS_LAYOUT_EDGE_TABS_SETTING } from '../../../../workbench/contrib/sessions/common/sessionConfig.js';
 import { ConfigurationKeyValuePairs, Extensions as WorkbenchConfigurationExtensions, IConfigurationMigrationRegistry } from '../../../../workbench/common/configuration.js';
 import { ISessionEditorWorkingSetService, SessionEditorWorkingSetService } from '../common/sessionEditorWorkingSet.js';
 
@@ -60,10 +62,11 @@ export class SessionsSidePaneLayoutContribution extends Disposable implements IW
 			const position = configurationService.getValue<DetailsPosition>(SESSIONS_DETAILS_POSITION_SETTING);
 			layoutService.setDetailsPosition(position === 'left' || position === 'top' || position === 'bottom' ? position : 'right');
 			layoutService.setAuxiliaryBarFloating(configurationService.getValue(SESSIONS_FLOATING_DETAILS_SETTING) === true);
+			layoutService.setAutoHideSessionsList(configurationService.getValue(SESSIONS_SIDE_PANE_AUTO_HIDE_SESSIONS_LIST_SETTING) === true);
 		};
 		update();
 		this._register(configurationService.onDidChangeConfiguration(event => {
-			if (event.affectsConfiguration(SESSIONS_DETAILS_POSITION_SETTING) || event.affectsConfiguration(SESSIONS_FLOATING_DETAILS_SETTING)) {
+			if (event.affectsConfiguration(SESSIONS_DETAILS_POSITION_SETTING) || event.affectsConfiguration(SESSIONS_FLOATING_DETAILS_SETTING) || event.affectsConfiguration(SESSIONS_SIDE_PANE_AUTO_HIDE_SESSIONS_LIST_SETTING)) {
 				update();
 			}
 		}));
@@ -71,6 +74,8 @@ export class SessionsSidePaneLayoutContribution extends Disposable implements IW
 }
 
 registerWorkbenchContribution2(SessionsSidePaneLayoutContribution.ID, SessionsSidePaneLayoutContribution, WorkbenchPhase.BlockRestore);
+registerWorkbenchContribution2(LayoutEdgeTabsWebviewPointerContribution.ID, LayoutEdgeTabsWebviewPointerContribution, WorkbenchPhase.AfterRestored);
+registerWorkbenchContribution2(LayoutTelemetryContribution.ID, LayoutTelemetryContribution, WorkbenchPhase.AfterRestored);
 
 Registry.as<IConfigurationRegistry>(Extensions.Configuration).registerConfiguration({
 	id: 'sessions',
@@ -96,6 +101,20 @@ Registry.as<IConfigurationRegistry>(Extensions.Configuration).registerConfigurat
 			scope: ConfigurationScope.WINDOW,
 			tags: ['experimental'],
 			description: localize('floatingDetails.description', "Show file trees and other details as a compact floating widget instead of reserving editor space in the desktop Agents window. Hover or focus the widget to preview details, and activate its control to pin it open. Toggle Details shows or hides the widget."),
+		},
+		[SESSIONS_SIDE_PANE_AUTO_HIDE_SESSIONS_LIST_SETTING]: {
+			type: 'boolean',
+			default: false,
+			scope: ConfigurationScope.WINDOW,
+			tags: ['experimental'],
+			description: localize('sidePaneAutoHideSessionsList.description', "Controls whether opening the side panel of the desktop Agents window, for example to view Changes, hides the Sessions list and gives the side panel most of the width, keeping the chat readable. Resizing the side panel while the Sessions list is hidden this way is remembered for the next time. The Sessions list shows again when the side panel closes. Likewise, showing the Sessions list closes the side panel, and hiding it again reopens the side panel."),
+		},
+		[SESSIONS_LAYOUT_EDGE_TABS_SETTING]: {
+			type: 'boolean',
+			default: false,
+			scope: ConfigurationScope.WINDOW,
+			tags: ['experimental'],
+			markdownDescription: localize('layoutEdgeTabs.description', "Controls whether the desktop Agents window shows tabs on the boundaries of the chat that hide and show the Sessions list and the side panel, and swap the widths of the chat and the side panel. A tab shows while the pointer rests near the sash of its boundary or near the tab, after the delay of {0}. The same actions are available as commands.", '`#workbench.sash.hoverDelay#`'),
 		},
 		[SESSIONS_SPLIT_SIZING_SETTING]: {
 			type: 'string',

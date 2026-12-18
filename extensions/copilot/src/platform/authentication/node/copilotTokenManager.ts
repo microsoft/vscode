@@ -226,6 +226,7 @@ export abstract class BaseCopilotTokenManager extends Disposable implements ICop
 			quota_reset_date: userInfo?.quota_reset_date,
 			codex_agent_enabled: userInfo?.codex_agent_enabled,
 			token_based_billing: userInfo?.token_based_billing,
+			restricted_telemetry: userInfo?.restricted_telemetry,
 			organization_login_list: userInfo?.organization_login_list ?? [],
 			billable_owner: userInfo?.billable_owner,
 			username: login,
@@ -338,7 +339,7 @@ export abstract class BaseCopilotTokenManager extends Disposable implements ICop
 		});
 	}
 
-	private async fetchCopilotUserInfo(githubToken: string): Promise<CopilotUserInfo> {
+	private async fetchCopilotUserInfo(githubToken: string): Promise<CopilotUserInfo | undefined> {
 		const options: FetchOptions = {
 			callSite: 'copilot-token-user-info',
 			headers: {
@@ -349,6 +350,10 @@ export abstract class BaseCopilotTokenManager extends Disposable implements ICop
 			expectJSON: true,
 		};
 		const response = await this._capiClientService.makeRequest<Response>(options, { type: RequestType.CopilotUserInfo });
+		if (!response.ok) {
+			this._logService.warn(`Failed to get Copilot user info: HTTP ${response.status}`);
+			return undefined;
+		}
 		const data = await response.json();
 		return data;
 	}

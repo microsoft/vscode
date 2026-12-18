@@ -1066,6 +1066,10 @@ export class EditorParts extends MultiWindowParts<EditorPart, IEditorPartsMement
 		return this.getPart(group).getSize(group);
 	}
 
+	resizeGroup(group: IEditorGroupView | GroupIdentifier, direction: GroupDirection, amount: number): void {
+		this.getPart(group).resizeGroup(group, direction, amount);
+	}
+
 	setSize(group: IEditorGroupView | GroupIdentifier, size: { width: number; height: number }): void {
 		this.getPart(group).setSize(group, size);
 	}
@@ -1086,8 +1090,8 @@ export class EditorParts extends MultiWindowParts<EditorPart, IEditorPartsMement
 		return this.getPart(group).restoreGroup(group);
 	}
 
-	applyLayout(layout: EditorGroupLayout): void {
-		this.activePart.applyLayout(layout);
+	applyLayout(layout: EditorGroupLayout): boolean {
+		return this.activePart.applyLayout(layout);
 	}
 
 	getLayout(): EditorGroupLayout {
