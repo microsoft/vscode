@@ -5,17 +5,19 @@
 
 import assert from 'assert';
 import { $ } from '../../../../../base/browser/dom.js';
+import { IActionViewItemOptions } from '../../../../../base/browser/ui/actionbar/actionViewItems.js';
 import { AsyncDataTree } from '../../../../../base/browser/ui/tree/asyncDataTree.js';
 import { ITreeNode } from '../../../../../base/browser/ui/tree/tree.js';
+import { Action } from '../../../../../base/common/actions.js';
 import { constObservable } from '../../../../../base/common/observable.js';
 import { basename } from '../../../../../base/common/path.js';
 import { IResourceNode, ResourceTree } from '../../../../../base/common/resourceTree.js';
 import { URI } from '../../../../../base/common/uri.js';
-import { mock } from '../../../../../base/test/common/mock.js';
+import { mock, upcastPartial } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { Range } from '../../../../../editor/common/core/range.js';
 import { SymbolKind } from '../../../../../editor/common/languages.js';
-import { SCMHistoryTreeDataSource, SCMHistoryTreeIdentityProvider, SCMHistoryTreeSorter } from '../../browser/scmHistoryViewPane.js';
+import { SCMHistoryItemRefsActionViewItem, SCMHistoryTreeDataSource, SCMHistoryTreeIdentityProvider, SCMHistoryTreeSorter, SCMRepositoryActionViewItem } from '../../browser/scmHistoryViewPane.js';
 import { isSCMHistoryItemChangeViewModelTreeElement } from '../../browser/util.js';
 import { ISCMHistoryItemChange, ISCMHistoryItemViewModel, ISCMHistoryProvider, SCMHistoryItemChangeViewModelTreeElement, SCMHistoryItemLoadMoreTreeElement, SCMHistoryItemViewModelTreeElement } from '../../common/history.js';
 import { ISCMProvider, ISCMRepository, ViewMode } from '../../common/scm.js';
@@ -387,5 +389,45 @@ suite('SCMHistoryTreeDataSource', () => {
 			shown: { file: { hasChildren: true, children: [cls] }, class: { hasChildren: true, children: [method] } },
 			hidden: { file: { hasChildren: false, children: [] }, class: { hasChildren: false, children: [] } },
 		});
+	});
+});
+
+suite('SCMHistoryViewPane - title action view items', () => {
+
+	const store = ensureNoDisposablesAreLeakedInTestSuite();
+
+	function createRepository(): ISCMRepository {
+		const provider = upcastPartial<ISCMProvider>({
+			name: 'repo-a',
+			historyProvider: constObservable(undefined)
+		});
+
+		return upcastPartial<ISCMRepository>({ provider });
+	}
+
+	function render(viewItem: SCMRepositoryActionViewItem | SCMHistoryItemRefsActionViewItem) {
+		const container = $('div');
+		viewItem.render(container);
+
+		return {
+			label: container.querySelector('.name')?.textContent,
+			keybinding: container.querySelector('.keybinding')?.textContent
+		};
+	}
+
+	test('repository picker does not render its keybinding next to the label', () => {
+		const action = store.add(new Action('workbench.scm.action.graph.pickRepository', 'Select Repository'));
+		const options: IActionViewItemOptions = { keybinding: 'Shift+Alt+J' };
+		const viewItem = store.add(new SCMRepositoryActionViewItem(createRepository(), action, options));
+
+		assert.deepStrictEqual(render(viewItem), { label: 'repo-a', keybinding: undefined });
+	});
+
+	test('history item reference picker does not render its keybinding next to the label', () => {
+		const action = store.add(new Action('workbench.scm.action.graph.pickHistoryItemRefs', 'Select History Item References'));
+		const options: IActionViewItemOptions = { keybinding: 'Shift+Alt+K' };
+		const viewItem = store.add(new SCMHistoryItemRefsActionViewItem(createRepository(), 'all', action, options));
+
+		assert.deepStrictEqual(render(viewItem), { label: 'All', keybinding: undefined });
 	});
 });
