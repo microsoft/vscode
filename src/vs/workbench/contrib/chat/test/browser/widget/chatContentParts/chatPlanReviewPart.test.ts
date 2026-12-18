@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import { addDisposableListener } from '../../../../../../../base/browser/dom.js';
 import { mainWindow } from '../../../../../../../base/browser/window.js';
 import { toDisposable } from '../../../../../../../base/common/lifecycle.js';
 import { URI } from '../../../../../../../base/common/uri.js';
@@ -543,6 +544,54 @@ suite('ChatPlanReviewPart', () => {
 				approveDisabled: false,
 				submitDisabled: true,
 			});
+		});
+
+		for (const target of ['textarea', '.chat-plan-review-feedback-close']) {
+			test(`Escape on ${target} closes feedback and restores focus without submitting or losing the draft`, async () => {
+				const review = createReviewDataWithPlan();
+				createWidget(review);
+				const open = getReviewButton(widget)!;
+				open.click();
+				await tick();
+
+				const section = getFeedbackSection(widget);
+				const textarea = section.querySelector('textarea')!;
+				textarea.value = 'Please revise';
+				textarea.dispatchEvent(new Event('input'));
+				const control = section.querySelector<HTMLElement>(target)!;
+				control.focus();
+				const bubbled = sinon.spy();
+				store.add(addDisposableListener(widget.domNode, 'keydown', bubbled));
+				const escape = new KeyboardEvent('keydown', { key: 'Escape', keyCode: 27, bubbles: true, cancelable: true });
+				control.dispatchEvent(escape);
+				await tick();
+
+				assert.deepStrictEqual({
+					hidden: section.style.display,
+					focused: mainWindow.document.activeElement === open,
+					prevented: escape.defaultPrevented,
+					bubbled: bubbled.called,
+					submitCount,
+					draft: review.draftFeedback,
+				}, {
+					hidden: 'none', focused: true, prevented: true, bubbled: false, submitCount: 0, draft: 'Please revise',
+				});
+			});
+		}
+
+		test('Escape leaves the always-visible feedback input alone without a plan file', () => {
+			createWidget(createMockReview({ canProvideFeedback: true }));
+			const section = getFeedbackSection(widget);
+			const textarea = section.querySelector('textarea')!;
+			textarea.focus();
+			const escape = new KeyboardEvent('keydown', { key: 'Escape', keyCode: 27, bubbles: true, cancelable: true });
+			textarea.dispatchEvent(escape);
+			assert.deepStrictEqual({
+				hidden: section.style.display === 'none',
+				focused: mainWindow.document.activeElement === textarea,
+				prevented: escape.defaultPrevented,
+				submitCount,
+			}, { hidden: false, focused: true, prevented: false, submitCount: 0 });
 		});
 
 		test('closing feedback mode keeps approval disabled while feedback is pending', async () => {
