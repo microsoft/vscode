@@ -468,7 +468,7 @@ suite('Sessions - SessionsList workspaces', () => {
 			]);
 		});
 
-		test('edits a known workspace on a double-click on its row, but not on one on the row\'s inline actions, nor where the window has no Workspace editor', () => {
+		test('edits a known workspace on a double-click on its row only in legacy mode, not with appearance customization, nor on the row\'s inline actions, nor where the window has no Workspace editor', () => {
 			const doubleClickAgents = (editorAvailable: boolean, appearanceEnabled: boolean) => {
 				const { container, harness } = render(harness => {
 					const configurationService = harness.instantiationService.get(IConfigurationService) as TestConfigurationService;
@@ -495,7 +495,7 @@ suite('Sessions - SessionsList workspaces', () => {
 				disabledWithEditor: doubleClickAgents(true, false),
 				disabledWithoutEditor: doubleClickAgents(false, false),
 			}, {
-				enabledWithEditor: { onActions: 0, onRow: [`sessions.workspaces.edit ${agents.uri.toString()}`] },
+				enabledWithEditor: { onActions: 0, onRow: [] },
 				enabledWithoutEditor: { onActions: 0, onRow: [] },
 				disabledWithEditor: { onActions: 0, onRow: [`sessions.workspaces.edit ${agents.uri.toString()}`] },
 				disabledWithoutEditor: { onActions: 0, onRow: [] },

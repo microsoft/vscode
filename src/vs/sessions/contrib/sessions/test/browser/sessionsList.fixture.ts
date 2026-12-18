@@ -407,7 +407,7 @@ export default defineThemedFixtureGroup({ path: 'sessions/' }, {
 		settings: { [AppearanceCustomizationSettings.ENABLED]: false },
 		interaction: { contextMenu: { group: 'release' } },
 	}),
-	// With Appearance enabled, the same group keeps a single Edit Group entry point.
+	// With Appearance enabled, the same group offers a single Edit Appearance... entry point.
 	SessionsList_SeparateGroupsAndWorkspaces_GroupAppearanceContextMenu: defineSessionsListFixture({
 		...SEPARATE_GROUPS_AND_WORKSPACES_STATE,
 		frame: { ...CONTEXT_MENU_FRAME, height: 820 },
@@ -1032,7 +1032,7 @@ export default defineThemedFixtureGroup({ path: 'sessions/' }, {
 		settings: { [AppearanceCustomizationSettings.ENABLED]: true },
 	}, {
 		labels: { kind: 'screenshot' },
-		expectedVisualDescriptions: ['The context menu of the Hotfixes subgroup is open, offering New Session, then Mark All as Read and Archive All, then Create Subgroup, then Edit Group... and Delete Group.'],
+		expectedVisualDescriptions: ['The context menu of the Hotfixes subgroup is open, offering New Session, then Mark All as Read and Archive All, then Create Subgroup, then Edit Appearance... and Delete Group.'],
 	}),
 	SessionsList_NestedGroups_DragIntoGroup: defineSessionsListFixture({
 		sessions: NESTED_GROUP_SESSIONS,
@@ -1108,7 +1108,7 @@ export default defineThemedFixtureGroup({ path: 'sessions/' }, {
 		interaction: { contextMenu: { section: 'repository:microsoft/vscode' } },
 	}, {
 		labels: { kind: 'screenshot' },
-		expectedVisualDescriptions: ['The microsoft/vscode repository header context menu offers one Edit Group... entry, without an Appearance flyout or a separate Rename entry.'],
+		expectedVisualDescriptions: ['The microsoft/vscode repository header context menu offers one Edit Appearance... entry, without an Appearance flyout or a separate Rename entry.'],
 	}),
 
 	//#endregion

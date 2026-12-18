@@ -28,7 +28,7 @@ import { IMarkdownString, MarkdownString } from '../../../../../base/common/html
 import { escapeControlAndFormatCharacters } from '../../../../../base/common/strings.js';
 import { constObservable, IObservable, IReader, ISettableObservable, autorun, derived, observableSignalFromEvent, observableValue } from '../../../../../base/common/observable.js';
 import { Color } from '../../../../../base/common/color.js';
-import { getSessionWorkspaceCssColor, getSessionWorkspaceIcon, isCustomSessionWorkspaceColor } from '../../../../services/sessions/common/sessionWorkspaceAppearance.js';
+import { DEFAULT_SESSION_WORKSPACE_ICON, getSessionWorkspaceCssColor, isCustomSessionWorkspaceColor } from '../../../../services/sessions/common/sessionWorkspaceAppearance.js';
 import { getAppearanceIconKind } from '../../../../common/appearanceCustomization/appearanceValue.js';
 import { ThemeIcon, themeColorFromId } from '../../../../../base/common/themables.js';
 import { fromNow } from '../../../../../base/common/date.js';
@@ -3319,10 +3319,11 @@ export class SessionSectionRenderer implements ITreeRenderer<SessionListItem, Fu
 		} else if (element.workspace) {
 			// A workspace's section: the icon and color of its workspace file; a folder that is no workspace shows as a folder
 			const isFolder = !element.workspace.known && !!element.workspace.folder;
+			const { icon, emoji } = getSessionHeaderIcon(isFolder ? undefined : element.workspace.icon, isFolder ? Codicon.folder : DEFAULT_SESSION_WORKSPACE_ICON);
 			renderSessionHeaderIcon(
 				template,
 				element.sessions,
-				isFolder ? Codicon.folder : getSessionWorkspaceIcon(element.workspace.icon),
+				icon,
 				this.showUnreadInCollapsedSections,
 				this.sessionsWithFailingCI,
 				this.headerStatusTrigger,
@@ -3330,6 +3331,7 @@ export class SessionSectionRenderer implements ITreeRenderer<SessionListItem, Fu
 				undefined,
 				element.workspace.color,
 				this.rowConfig,
+				emoji,
 			);
 		} else if (!element.pinnedCanvas) {
 			const defaultIcon = getSessionSectionIcon(element.id);
