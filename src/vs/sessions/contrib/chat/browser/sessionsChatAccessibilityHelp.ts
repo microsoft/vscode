@@ -37,7 +37,7 @@ import { isPhoneLayout } from '../../../../workbench/browser/parts/sessions/mobi
 import { AgentWorkbenchLayout, ISessionsHostLayoutService } from '../../../../workbench/services/sessions/browser/sessionsHostLayoutService.js';
 import { ISessionComparisonService } from '../../../../workbench/contrib/sessions/common/sessionComparison.js';
 import { buildSessionComparisonAccessibleContent, isJudgeSession, SessionComparisonResultFocused } from '../../../../workbench/contrib/sessions/browser/chat/sessionComparisonResult.js';
-import { SESSION_ACTIVITY_BAR_SETTING, SESSIONS_CHAT_TABS_DEFAULT, SESSIONS_CHAT_TABS_SETTING, SESSIONS_DRAFTS_ENABLED_SETTING, SESSIONS_LAYOUT_EDGE_TABS_SETTING, SESSIONS_SEND_LATER_ENABLED_SETTING, SESSIONS_LIST_GROUP_EXTERNAL_SESSIONS_SETTING, SESSIONS_LIST_INBOX_AUTO_ADVANCE_SETTING, SESSIONS_LIST_INBOX_ENABLED_SETTING, SESSIONS_LIST_INBOX_TABS_SETTING, SESSIONS_LIST_INBOX_WORKSPACES_FILTER_SETTING, SESSIONS_LIST_SHOW_AUTOMATION_SESSIONS_SETTING, SESSIONS_SIDEBAR_CUSTOMIZATIONS_CATEGORIES_SETTING, SessionsChatTabsMode } from '../../../../workbench/contrib/sessions/common/sessionConfig.js';
+import { SESSION_ACTIVITY_BAR_SETTING, SESSIONS_CHAT_TABS_DEFAULT, SESSIONS_CHAT_TABS_SETTING, SESSIONS_DRAFTS_ENABLED_SETTING, SESSIONS_LAYOUT_EDGE_TABS_SETTING, SESSIONS_SEND_LATER_ENABLED_SETTING, SESSIONS_LIST_GROUP_EXTERNAL_SESSIONS_SETTING, SESSIONS_LIST_INBOX_AUTO_ADVANCE_SETTING, SESSIONS_LIST_INBOX_ENABLED_SETTING, SESSIONS_LIST_INBOX_TABS_SETTING, SESSIONS_LIST_INBOX_WORKSPACES_FILTER_SETTING, SESSIONS_LIST_SHOW_AUTOMATION_SESSIONS_SETTING, SessionsChatTabsMode } from '../../../../workbench/contrib/sessions/common/sessionConfig.js';
 import { CHAT_AUTOMATIONS_ENABLED_SETTING } from '../../../../workbench/contrib/chat/common/automations/automationsEnabled.js';
 import { AGENT_SESSIONS_RESPONSE_SELECTION_MENU_SETTING, AGENTS_PICKER_IN_ATTACH_CONTEXT_MENU_SETTING, COMPARE_AGENTS_ENABLED_SETTING, COMPARE_AGENTS_TOOLS_ENABLED_SETTING, ENVIRONMENT_PICKER_MANAGE_REMOTES_SETTING, ENVIRONMENT_PICKER_SETTING, NEW_SESSION_CONNECTOR_RECOMMENDATIONS_SETTING, NEW_SESSION_WELCOME_PHRASES_SETTING, WORKSPACE_OPT_OUT_SETTING } from '../../../../workbench/contrib/sessions/common/chatConstants.js';
 import { logSettingExperimentTrigger } from '../../../../platform/telemetry/common/experimentTrigger.js';
@@ -264,7 +264,6 @@ export class SessionsChatAccessibilityHelp implements IAccessibleViewImplementat
 			content.push(localize('sessionsChat.phoneCustomizations', "Use a desktop window to manage customizations. Phone sessions still use their configured customizations."));
 		} else {
 			content.push(localize('sessionsChat.customizationsLocation', "Activate Customizations with Enter or Space to open its editor. To reach links in its hover, including MCP sign-in and customization management, use Show or Focus Hover while the button is focused, then Tab or Shift+Tab and Enter."));
-			content.push(localize('sessionsChat.customizationsMore', "Activate More with Enter or Space to show the other customization categories and focus the first one. Activate Less to hide them again and return focus to More. Set {0} to all to always show every category.", SESSIONS_SIDEBAR_CUSTOMIZATIONS_CATEGORIES_SETTING));
 		}
 		content.push(localize('sessionsChat.removeWorkspace', "Use arrow keys to focus a workspace row, then Tab to reach Remove. This hides the workspace without deleting its sessions or files."));
 		if (!isWeb) {
@@ -276,7 +275,7 @@ export class SessionsChatAccessibilityHelp implements IAccessibleViewImplementat
 			content.push(localize('sessionsChat.worktreeForAllFolders', "When a new session's folders are in several Git repositories, the isolation picker also offers New Worktree for All Folders, which creates a worktree of each repository. New Worktree then creates a worktree of the default folder only."));
 		}
 		if (contextKeyService.contextMatchesRules(SESSION_WORKSPACE_EDITOR_WHEN)) {
-			content.push(localize('sessionsChat.newWorkspace', "To create a workspace, run New Workspace... from the Command Palette. When New Session in the Sessions header is a split button, you can also focus it, press Right Arrow to reach More Actions, and choose New Workspace... there. In the Workspace editor, open accessibility help{0} for its fields.", '<keybinding:editor.action.accessibilityHelp>'));
+			content.push(localize('sessionsChat.newWorkspace', "To create a workspace, run New Workspace... from the Command Palette. In the Workspace editor, open accessibility help{0} for its fields.", '<keybinding:editor.action.accessibilityHelp>'));
 		}
 		if (isWeb) {
 			content.push(localize('sessionsChat.repositorySelection', "When choosing a GitHub repository in the browser, search or enter a GitHub URL or owner/repository. Use the arrow keys to navigate results, Enter to select, and Escape to cancel. Sign in to GitHub if prompted."));
