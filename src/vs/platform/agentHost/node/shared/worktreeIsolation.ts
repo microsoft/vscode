@@ -434,6 +434,7 @@ export const enum WorktreeCreationPhase {
 	NamingBranch,
 	/** Resolving a pull request and fetching its head branch. */
 	FetchingPullRequest,
+	FetchingBranch,
 	/** `git worktree add` — the phase that reports file-level progress. */
 	CheckingOut,
 	/** Symlinking the git-ignored folders the client asked to share. */
@@ -455,6 +456,8 @@ export function buildWorktreeProgressText(phase: WorktreeCreationPhase, percent?
 			return localize('agentHost.worktreeNamingBranch', "Creating isolated worktree (naming branch)");
 		case WorktreeCreationPhase.FetchingPullRequest:
 			return localize('agentHost.worktreeFetchingPullRequest', "Creating isolated worktree (fetching pull request)");
+		case WorktreeCreationPhase.FetchingBranch:
+			return localize('agentHost.worktreeFetchingBranch', "Creating isolated worktree (fetching remote branch)");
 		case WorktreeCreationPhase.CheckingOut:
 			return percent === undefined
 				? localize('agentHost.worktreeCheckingOut', "Creating isolated worktree (checking out files)")
@@ -1363,24 +1366,22 @@ export class WorktreeIsolation extends Disposable implements IAgentHostWorktreeI
 				branchNameCollides: candidate => this._branchNameCollides(repositoryRoot, candidate, worktreeBranchPrefix),
 			});
 
-			// Git suppresses progress for the first couple of seconds, so name
-			// the phase up front rather than leaving the label stale until the
-			// first percentage arrives.
-			onProgress?.(buildWorktreeProgressText(WorktreeCreationPhase.CheckingOut));
-
 			const worktreePath = URI.joinPath(worktreesRoot, getWorktreeName(newBranchName, worktreeBranchPrefix));
 			await request.onWillCreate?.({ repositoryRoot, worktreePath, baseBranch, branchName: newBranchName });
 			await fs.mkdir(worktreesRoot.fsPath, { recursive: true });
 
 			const branch = await this._gitService.getBranch(repositoryRoot, selectedBranch);
 			if (branch?.kind === GitRefType.RemoteHead) {
+				onProgress?.(buildWorktreeProgressText(WorktreeCreationPhase.FetchingBranch));
 				try {
-					await this._gitService.fetch(repositoryRoot, branch);
+					// A cached remote ref is usable; don't hold the repository queue for the full Git timeout.
+					await this._gitService.fetch(repositoryRoot, branch, { timeout: 5_000 });
 				} catch (error) {
 					this._logService.warn(`[${this._logLabel}:${sessionId}] Failed to fetch remote '${branch.remote}' before creating worktree: ${errorMessage(error)}`);
 				}
 			}
 
+			onProgress?.(buildWorktreeProgressText(WorktreeCreationPhase.CheckingOut));
 			let commitish = selectedBranch;
 			if (!branch) {
 				const [head, currentBranch] = await Promise.all([

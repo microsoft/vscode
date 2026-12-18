@@ -2998,6 +2998,32 @@ suite('AgentHostGitService - worktree helpers (real git)', () => {
 		}
 	});
 
+	(hasGit ? test : test.skip)('copyWorktreeIncludeFiles limits rooted lookups without copying siblings from ignored directories', async () => {
+		const dir = initRepo();
+		const logService = new TestLogService();
+		const service = createGitService(disposables, logService);
+		const target = join(dir, 'target');
+		mkdirSync(target);
+		cp.execFileSync('git', ['init', '-q'], { cwd: target, env });
+		cp.execFileSync('git', ['config', 'core.ignorecase', 'true'], { cwd: dir, env });
+		writeFileSync(join(dir, '.gitignore'), 'build/\n*.local\n');
+		mkdirSync(join(dir, 'build'));
+		const files = ['root.local', 'build/root.local', 'build/keep.txt', 'build/skip.txt', 'unignored.txt'];
+		for (const file of files) {
+			writeFileSync(join(dir, file), file);
+		}
+
+		await service.copyWorktreeIncludeFiles(URI.file(dir), URI.file(target), ['/ROOT.local', 'build/keep.txt', '/unignored.txt'], 'rooted-includes');
+
+		assert.deepStrictEqual({
+			copied: files.filter(file => existsSync(join(target, file))),
+			unboundedScans: logService.commands.filter(command => command.includes('ls-files --others') && !command.includes(' -- ')),
+		}, {
+			copied: ['root.local', 'build/keep.txt'],
+			unboundedScans: [],
+		});
+	});
+
 	(hasGit ? test : test.skip)('copyWorktreeIncludeFiles matches patterns with .gitignore semantics', async () => {
 		const dir = initRepo();
 		const logService = new TestLogService();

@@ -1379,10 +1379,12 @@ export class AgentHostGitService implements IAgentHostGitService {
 			// matching `git.worktreeIncludeFiles`. Passing both sources to a single
 			// invocation would yield their union, hence the separate call.
 			const baseArgs = ['ls-files', '--others', '--ignored', '--exclude-standard', '-z'];
+			const scope = getWorktreeIncludeScope(includePatterns);
+			const pathspecs = scope ? ['--', ...scope.pathspecs] : [];
 			const [filesOutput, directoryOutput, includedOutput, worktreeOutput] = await Promise.all([
-				this._runGit(repositoryRoot, baseArgs, { timeout: 60_000 }),
-				this._runGit(repositoryRoot, [...baseArgs, '--directory', '--no-empty-directory'], { timeout: 60_000 }),
-				this._runGit(repositoryRoot, ['ls-files', '--others', '--ignored', `--exclude-from=${includePatternsFile.fsPath}`, '-z'], { timeout: 60_000 }),
+				this._runGit(repositoryRoot, [...baseArgs, ...pathspecs], { timeout: 60_000 }),
+				this._runGit(repositoryRoot, [...baseArgs, '--directory', '--no-empty-directory', ...pathspecs], { timeout: 60_000 }),
+				this._runGit(repositoryRoot, ['ls-files', '--others', '--ignored', `--exclude-from=${includePatternsFile.fsPath}`, '-z', ...pathspecs], { timeout: 60_000 }),
 				this._runGit(worktreeRoot, ['ls-files', '-z'], { timeout: 60_000 }),
 			]);
 			if (!filesOutput || !includedOutput) {
@@ -1390,12 +1392,16 @@ export class AgentHostGitService implements IAgentHostGitService {
 			}
 
 			// git emits repository-relative, forward-slash paths.
-			const ignoredFiles = filesOutput.split('\x00').filter(entry => entry.length > 0);
+			const ignoredFiles = splitNulSeparated(filesOutput);
 			if (ignoredFiles.length === 0) {
 				return [];
 			}
 
-			return resolveWorktreeIncludeEntries(repositoryRoot, ignoredFiles, includedOutput, directoryOutput, worktreeOutput, excludedFolders);
+			// With a pathspec, --directory can report an ancestor whose other children we never enumerated.
+			const wholeDirectories = new Set(splitNulSeparated(directoryOutput ?? '').filter(dir =>
+				dir.endsWith('/') && (!scope || findContainingDirectory(dir, scope.rootFolders) !== undefined)
+			));
+			return resolveWorktreeIncludeEntries(repositoryRoot, ignoredFiles, includedOutput, wholeDirectories, worktreeOutput, excludedFolders);
 		} finally {
 			try { await this._fileService.del(tempDir, { recursive: true, useTrash: false }); } catch { /* best-effort */ }
 		}
@@ -2141,6 +2147,32 @@ function sanitizeWorktreePatterns(patterns: readonly string[]): string[] {
 	return patterns.filter(pattern => !/[\r\n]/.test(pattern));
 }
 
+/** Restrict traversal only for literal patterns anchored by a leading or interior slash. */
+function getWorktreeIncludeScope(patterns: readonly string[]): { pathspecs: string[]; rootFolders: Set<string> } | undefined {
+	const pathspecs: string[] = [];
+	const rootFolders = new Set<string>();
+	let argumentLength = 0;
+	for (const pattern of patterns) {
+		if (!pattern.includes('/') || !/^[\w./-]+$/.test(pattern)) {
+			return undefined;
+		}
+		const root = pattern.startsWith('/') ? pattern.slice(1) : pattern;
+		if (root.split('/').some(part => !part || part === '.' || part === '..')) {
+			return undefined;
+		}
+		// Allow either case during traversal; Git's exclude files still decide matches using core.ignoreCase.
+		const pathspec = `:(icase,literal)${root}`;
+		argumentLength += pathspec.length + 1;
+		// Leave space for the other Git arguments on Windows.
+		if (argumentLength > 16_000) {
+			return undefined;
+		}
+		pathspecs.push(pathspec);
+		rootFolders.add(`${root}/`);
+	}
+	return { pathspecs, rootFolders };
+}
+
 function getWorktreeSymlinkFolderCandidates(ignoredOutput: string, matchedOutput: string): string[] {
 	const matchedFiles = new Set(splitNulSeparated(matchedOutput));
 	const candidates = new Set<string>();
@@ -2197,7 +2229,7 @@ function hasContainingFolder(folder: string, folders: ReadonlySet<string>, inclu
  * `git ls-files` outputs, collapsing wholly-ignored directories whose every
  * ignored file is included into a single recursive entry.
  */
-function resolveWorktreeIncludeEntries(repositoryRoot: URI, ignoredFiles: readonly string[], includedOutput: string, directoryOutput: string | undefined, worktreeOutput: string | undefined, excludedFolders: readonly string[] = []): IWorktreeIncludeEntry[] {
+function resolveWorktreeIncludeEntries(repositoryRoot: URI, ignoredFiles: readonly string[], includedOutput: string, wholeDirectories: ReadonlySet<string>, worktreeOutput: string | undefined, excludedFolders: readonly string[] = []): IWorktreeIncludeEntry[] {
 	// Keep only the ignored files that also match one of the configured
 	// `git.worktreeIncludeFiles` patterns, and — in the same pass — tally
 	// which wholly-ignored directories contain an ignored file that cannot
@@ -2208,8 +2240,6 @@ function resolveWorktreeIncludeEntries(repositoryRoot: URI, ignoredFiles: readon
 	// directory and no de-duplication of the directory set is required.
 	const includedFiles = new Set(includedOutput
 		.split('\x00').filter(entry => entry.length > 0));
-	const wholeDirectories = new Set((directoryOutput ?? '')
-		.split('\x00').filter(entry => entry.endsWith('/')));
 	const worktreeFiles = new Set((worktreeOutput ?? '')
 		.split('\x00').filter(entry => entry.length > 0));
 	const excludedDirectories = new Set(excludedFolders.map(folder => folder.endsWith('/') ? folder : `${folder}/`));
