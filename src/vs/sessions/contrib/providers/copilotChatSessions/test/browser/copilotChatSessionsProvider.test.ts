@@ -4478,6 +4478,7 @@ suite('CopilotChatSessionsProvider', () => {
 				const chat = await provider.createNewChat(draft.sessionId);
 				provider.setModel(draft.sessionId, chat.resource, cloudModel.identifier, ChatModelSource.Chosen);
 				await provider.setSessionConfigValue(draft.sessionId, draft.mainChat.get().resource, 'mode', 'plan');
+				await provider.setSessionConfigValue(draft.sessionId, draft.mainChat.get().resource, 'approvalMode', 'manual');
 				const replacements: { from: string; to: string; quickChat: boolean | undefined }[] = [];
 				disposables.add(provider.onDidReplaceSession(({ from, to }) => replacements.push({ from: from.sessionId, to: to.sessionId, quickChat: from.isQuickChat?.get() })));
 
@@ -4496,7 +4497,7 @@ suite('CopilotChatSessionsProvider', () => {
 					committed: provisioned.session.sessionId,
 					provisionRequests: [{ prompt: 'hello' }],
 					cloudSends: [],
-					sent: [{ resource: provisioned.session.mainChat.get().resource.toString(), options: { query: 'hello', sessionConfig: { mode: 'plan', approvalMode: 'assisted' } } }],
+					sent: [{ resource: provisioned.session.mainChat.get().resource.toString(), options: { query: 'hello', sessionConfig: { mode: 'plan', approvalMode: 'manual' } } }],
 					metadataUpdates: [{ resource: provisioned.session.mainChat.get().resource.toString(), metadata: { workspaceless: true } }],
 					modelSelections: [{ modelId: cloudModel.identifier, source: ChatModelSource.CarriedOver }],
 					published: ['sess-new'],

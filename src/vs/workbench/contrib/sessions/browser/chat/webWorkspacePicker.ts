@@ -128,7 +128,13 @@ export class WebWorkspacePicker extends WorkspacePicker {
 			const nextHost = this._agentHostFilterService.selectedHost;
 			// Connection status updates must not reset the workspace and steal
 			// focus from an open host picker through onDidSelectWorkspace.
-			if (nextHost?.id === scopedHost?.id && equals(nextHost?.providerIds ?? [], scopedHost?.providerIds ?? [])) {
+			const creationProviderId = nextHost?.sessionCreationProviderId;
+			// A new member of the same Cloud group does not change where a phone draft will be created.
+			const sameProviders = options.searchWorkspaceTargetDirectly && creationProviderId && scopedHost?.sessionCreationProviderId === creationProviderId
+				? nextHost.providerIds.includes(creationProviderId) === scopedHost.providerIds.includes(creationProviderId)
+				: equals(nextHost?.providerIds ?? [], scopedHost?.providerIds ?? []);
+			if (nextHost?.id === scopedHost?.id && creationProviderId === scopedHost?.sessionCreationProviderId && sameProviders) {
+				scopedHost = nextHost;
 				return;
 			}
 			scopedHost = nextHost;

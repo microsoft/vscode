@@ -6539,6 +6539,30 @@ suite('WorkspacePicker - Category Triggers', () => {
 		});
 	});
 
+	test('marks only an empty, optional repository trigger and updates its accessible name', () => {
+		const providers = disposables.add(new MockSessionsProvidersService());
+		providers.setProviders([createMockProvider('local-1')]);
+		const picker = createTestPicker(disposables, providers);
+		const optional = observableValue('optional', false);
+		const container = document.createElement('div');
+		picker.renderCategoryTriggers(container, [{ label: 'Select Repository', ariaLabel: 'Choose a repository', reflectsWorkspace: true, optional }]);
+		const trigger = container.querySelector<HTMLElement>('.action-label')!;
+		const snapshot = () => [trigger.textContent, trigger.getAttribute('aria-label'), trigger.classList.contains('workspace-optional')];
+		const required = snapshot();
+		optional.set(true, undefined);
+		const empty = snapshot();
+		picker.setSelectedWorkspace(URI.file('/local/project'));
+		const selected = snapshot();
+		picker.clearSelection();
+		optional.set(false, undefined);
+		assert.deepStrictEqual([required, empty, selected, snapshot()], [
+			['Select Repository', 'Choose a repository', false],
+			['Select Repository', 'Select Repository (optional)', true],
+			['local/project', 'Select Repository: local/project', false],
+			['Select Repository', 'Choose a repository', false],
+		]);
+	});
+
 	test('updates category icon and label nodes in place when a workspace is selected', () => {
 		const providersService = disposables.add(new MockSessionsProvidersService());
 		const baseProvider = createMockProvider('local-1');
@@ -9597,6 +9621,18 @@ suite('WebWorkspacePicker - Host scope updates', () => {
 			selectionEvents: 0,
 			items: ['microsoft/vscode', 'Choose Repository...'],
 		});
+	});
+
+	test('discovering existing Cloud environments does not reset a phone creation draft', () => {
+		const creation = 'cloud-creation';
+		const cloud = { ...hostEntry('cloud'), grouped: true, sessionCreationProviderId: creation, providerIds: [creation] };
+		const { picker, changeHost } = createPhoneTargetPicker([createMockProvider(creation)], cloud, []);
+		let resets = 0;
+		disposables.add(picker.onDidSelectWorkspace(() => resets++));
+		changeHost({ ...cloud, providerIds: [creation, 'existing-environment'] });
+		const afterDiscovery = resets;
+		changeHost(hostEntry('computer'));
+		assert.deepStrictEqual([afterDiscovery, resets], [0, 1]);
 	});
 
 	test('only host selection and provider membership changes reset an empty workspace', () => {
