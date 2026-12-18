@@ -209,9 +209,23 @@ export function getMimeType(base64String: string): string | undefined {
 	}
 }
 
-export function extractImageAttributes(line: string, refineExisting?: boolean): string | undefined {
+export function extractImageAttributes(line: string, character: number): { imagePath: string; hasAltText: boolean; altTextRange?: { start: number; end: number } } | undefined {
 	// Regex to match markdown image syntax ![alt text](<?image_path>?)
-	const markdownImageRegex = /!\[([^\]]*)\]\(<?([^)<>]+?)>?\)/;
+	const markdownImageRegex = /!\[([^\]]*)\]\(<?([^)<>]+?)>?\)/g;
+	const images = Array.from(line.matchAll(markdownImageRegex));
+	if (images.length) {
+		const image = images.length === 1 ? images[0] : images.find(match => character >= match.index && character < match.index + match[0].length);
+		if (!image) {
+			return undefined;
+		}
+		const start = image.index + 2; // Skip ![
+		return {
+			imagePath: image[2],
+			hasAltText: !!image[1],
+			altTextRange: image[1] ? { start, end: start + image[1].length } : undefined,
+		};
+	}
+
 	// Updated regex to match HTML image syntax with alt and src in any order
 	const htmlImageRegex = /<img\s+(?:alt=["']([^"']*)["']\s*)?src=["']([^"']+)["'](?:\s*alt=["']([^"']*)["'])?/;
 
@@ -219,10 +233,7 @@ export function extractImageAttributes(line: string, refineExisting?: boolean): 
 	let imagePath = '';
 	let altText = '';
 
-	if ((match = markdownImageRegex.exec(line)) !== null) {
-		imagePath = match[2];
-		altText = match[1];
-	} else if ((match = htmlImageRegex.exec(line)) !== null) {
+	if ((match = htmlImageRegex.exec(line)) !== null) {
 		imagePath = match[2]; // src is always the second group
 		altText = match[1] || match[3] || ''; // alt is sometimes first or third
 	} else {
@@ -240,9 +251,5 @@ export function extractImageAttributes(line: string, refineExisting?: boolean): 
 		}
 	}
 
-	if (refineExisting ? !altText : !!altText) {
-		return undefined;
-	}
-
-	return imagePath;
+	return { imagePath, hasAltText: !!altText };
 }
