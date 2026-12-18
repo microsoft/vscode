@@ -60,6 +60,7 @@ export const forkPromptOptimisticInput: IChatSlashCommandOptimisticInput = {
 
 export class ForkConversationAction extends Action2 {
 	constructor() {
+		const forkSupported = ContextKeyExpr.and(ContextKeyExpr.or(ChatContextKeys.lockedToCodingAgent.negate(), ChatContextKeyExprs.isAgentHostSession, ChatContextKeys.chatSessionSupportsFork), ChatContextKeys.readOnly.negate());
 		super({
 			id: ForkConversationActionId,
 			title: localize2('chat.forkConversation.label', "Fork Conversation"),
@@ -76,12 +77,14 @@ export class ForkConversationAction extends Action2 {
 					when: ContextKeyExpr.and(
 						ChatContextKeys.isRequest,
 						ChatContextKeys.isFirstRequest.negate(),
-						ContextKeyExpr.or(
-							ContextKeyExpr.or(ChatContextKeys.lockedToCodingAgent.negate(), ChatContextKeyExprs.isAgentHostSession),
-							ChatContextKeys.chatSessionSupportsFork
-						),
-						ChatContextKeys.readOnly.negate()
+						forkSupported
 					)
+				},
+				{
+					id: MenuId.ChatMessageFooter,
+					group: 'navigation',
+					order: 1.6,
+					when: ContextKeyExpr.and(ChatContextKeys.isResponse, ContextKeyExpr.in(ChatContextKeys.itemId.key, ChatContextKeys.lastCompleteResponseId.key), forkSupported)
 				}
 			]
 		});
@@ -193,13 +196,20 @@ export class ForkConversationAction extends Action2 {
 		// Check if this is a contributed session that supports forking
 		const contentProviderSchemes = chatSessionsService.getContentProviderSchemes();
 		if (contentProviderSchemes.includes(getChatSessionType(sessionResource))) {
+			// A contributed fork excludes the request it starts at, so a response forks at the next request, or the whole conversation when none follows.
+			const requests = isResponseVM(item) ? chatService.getSession(sessionResource)?.getRequests() ?? [] : [];
+			const requestIndex = requests.findIndex(r => r.id === targetRequestId);
+			if (isResponseVM(item) && requestIndex < 0) {
+				return;
+			}
+			const forkRequestId = isResponseVM(item) ? requests[requestIndex + 1]?.id : targetRequestId;
 			const contributedSession = await chatSessionsService.getOrCreateChatSession(sessionResource, CancellationToken.None);
-			let request = contributedSession.history.find((entry): entry is IChatSessionRequestHistoryItem => entry.type === 'request' && entry.id === targetRequestId);
-			if (!request) {
+			let request = forkRequestId ? contributedSession.history.find((entry): entry is IChatSessionRequestHistoryItem => entry.type === 'request' && entry.id === forkRequestId) : undefined;
+			if (!request && forkRequestId) {
 				const chatModel = chatService.getSession(sessionResource);
 				const serializedData = chatModel?.toJSON();
 				for (const [, entry] of serializedData?.requests.entries() ?? []) {
-					if (entry.requestId === targetRequestId) {
+					if (entry.requestId === forkRequestId) {
 						request = {
 							id: entry.requestId,
 							type: 'request',

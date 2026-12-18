@@ -410,6 +410,7 @@ export function getAccessibilityHelpText(type: 'panelChat' | 'inlineChat' | 'qui
 	}
 	if (type === 'panelChat' || type === 'editsView' || type === 'agentView') {
 		content.push(localize('chat.forkSession', "In an Agent Host chat that supports forking, type /fork to create a forked chat beside the current one. Type a prompt after /fork to also send that prompt in the new chat."));
+		content.push(localize('chat.forkLastResponse', "The toolbar of the last response also offers Fork Conversation, which forks the conversation after that response. Hold Alt while clicking it to open the fork to the side."));
 	}
 	if (type !== 'inlineChat') {
 		content.push(localize('chat.linkContextMenu', "Focus a link in the chat transcript and press Shift+F10 to open its context menu. Use Copy Link to copy its target. File links with additional editor choices also provide Open With."));
