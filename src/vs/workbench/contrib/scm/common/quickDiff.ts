@@ -19,30 +19,31 @@ import {
 	editorErrorForeground, registerColor, transparent,
 	lighten
 } from '../../../../platform/theme/common/colorRegistry.js';
+import { compatibilityColor, primitive } from '../../../../platform/theme/common/colors/primitiveColors.js';
 
 export const IQuickDiffService = createDecorator<IQuickDiffService>('quickDiff');
 
 const editorGutterModifiedBackground = registerColor('editorGutter.modifiedBackground', {
-	dark: '#1B81A8', light: '#2090D3', hcDark: '#1B81A8', hcLight: '#2090D3'
+	dark: '#1B81A8', light: '#2090D3', hcDark: compatibilityColor('1B81A8'), hcLight: compatibilityColor('2090D3')
 }, nls.localize('editorGutterModifiedBackground', "Editor gutter background color for lines that are modified."));
 
 registerColor('editorGutter.modifiedSecondaryBackground',
-	{ dark: darken(editorGutterModifiedBackground, 0.5), light: lighten(editorGutterModifiedBackground, 0.7), hcDark: '#1B81A8', hcLight: '#2090D3' },
+	{ dark: darken(editorGutterModifiedBackground, 0.5), light: lighten(editorGutterModifiedBackground, 0.7), hcDark: compatibilityColor('1B81A8'), hcLight: compatibilityColor('2090D3') },
 	nls.localize('editorGutterModifiedSecondaryBackground', "Editor gutter secondary background color for lines that are modified."));
 
 const editorGutterAddedBackground = registerColor('editorGutter.addedBackground', {
-	dark: '#487E02', light: '#48985D', hcDark: '#487E02', hcLight: '#48985D'
+	dark: '#487E02', light: compatibilityColor('48985D'), hcDark: compatibilityColor('487E02'), hcLight: compatibilityColor('48985D')
 }, nls.localize('editorGutterAddedBackground', "Editor gutter background color for lines that are added."));
 
 registerColor('editorGutter.addedSecondaryBackground',
-	{ dark: darken(editorGutterAddedBackground, 0.5), light: lighten(editorGutterAddedBackground, 0.7), hcDark: '#487E02', hcLight: '#48985D' },
+	{ dark: darken(editorGutterAddedBackground, 0.5), light: lighten(editorGutterAddedBackground, 0.7), hcDark: compatibilityColor('487E02'), hcLight: compatibilityColor('48985D') },
 	nls.localize('editorGutterAddedSecondaryBackground', "Editor gutter secondary background color for lines that are added."));
 
 const editorGutterDeletedBackground = registerColor('editorGutter.deletedBackground',
 	editorErrorForeground, nls.localize('editorGutterDeletedBackground', "Editor gutter background color for lines that are deleted."));
 
 registerColor('editorGutter.deletedSecondaryBackground',
-	{ dark: darken(editorGutterDeletedBackground, 0.4), light: lighten(editorGutterDeletedBackground, 0.3), hcDark: '#F48771', hcLight: '#B5200D' },
+	{ dark: darken(editorGutterDeletedBackground, 0.4), light: lighten(editorGutterDeletedBackground, 0.3), hcDark: compatibilityColor('F48771'), hcLight: compatibilityColor('B5200D') },
 	nls.localize('editorGutterDeletedSecondaryBackground', "Editor gutter secondary background color for lines that are deleted."));
 export const minimapGutterModifiedBackground = registerColor('minimapGutter.modifiedBackground',
 	editorGutterModifiedBackground, nls.localize('minimapGutterModifiedBackground', "Minimap gutter background color for lines that are modified."));
@@ -61,10 +62,10 @@ export const overviewRulerDeletedForeground = registerColor('editorOverviewRuler
 	transparent(editorGutterDeletedBackground, 0.6), nls.localize('overviewRulerDeletedForeground', 'Overview ruler marker color for deleted content.'));
 
 export const editorGutterItemGlyphForeground = registerColor('editorGutter.itemGlyphForeground',
-	{ dark: editorForeground, light: editorForeground, hcDark: Color.black, hcLight: Color.white },
+	{ dark: editorForeground, light: editorForeground, hcDark: primitive('base.black', 'hcDark'), hcLight: primitive('base.white', 'hcLight') },
 	nls.localize('editorGutterItemGlyphForeground', 'Editor gutter decoration color for gutter item glyphs.')
 );
-export const editorGutterItemBackground = registerColor('editorGutter.itemBackground', { dark: opaque(listInactiveSelectionBackground, editorBackground), light: darken(opaque(listInactiveSelectionBackground, editorBackground), .05), hcDark: Color.white, hcLight: Color.black }, nls.localize('editorGutterItemBackground', 'Editor gutter decoration color for gutter item background. This color should be opaque.'));
+export const editorGutterItemBackground = registerColor('editorGutter.itemBackground', { dark: opaque(listInactiveSelectionBackground, editorBackground), light: darken(opaque(listInactiveSelectionBackground, editorBackground), .05), hcDark: primitive('base.white', 'hcDark'), hcLight: primitive('base.black', 'hcLight') }, nls.localize('editorGutterItemBackground', 'Editor gutter decoration color for gutter item background. This color should be opaque.'));
 
 type QuickDiffProviderKind = 'primary' | 'secondary' | 'contributed';
 

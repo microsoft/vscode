@@ -12,6 +12,7 @@ import { registerColor, oneOf } from '../colorUtils.js';
 // Import the colors we need
 import { editorWidgetBackground, editorWidgetForeground } from './editorColors.js';
 import { listActiveSelectionBackground, listActiveSelectionForeground, listActiveSelectionIconForeground, listFocusHighlightForeground } from './listColors.js';
+import { compatibilityColor, primitive } from './primitiveColors.js';
 
 
 export const quickInputBackground = registerColor('quickInput.background',
@@ -23,15 +24,15 @@ export const quickInputForeground = registerColor('quickInput.foreground',
 	nls.localize('pickerForeground', "Quick picker foreground color. The quick picker widget is the container for pickers like the command palette."));
 
 export const quickInputTitleBackground = registerColor('quickInputTitle.background',
-	{ dark: new Color(new RGBA(255, 255, 255, 0.105)), light: new Color(new RGBA(0, 0, 0, 0.06)), hcDark: '#000000', hcLight: Color.white },
+	{ dark: new Color(new RGBA(255, 255, 255, 0.105)), light: new Color(new RGBA(0, 0, 0, 0.06)), hcDark: primitive('base.black', 'hcDark'), hcLight: primitive('base.white', 'hcLight') },
 	nls.localize('pickerTitleBackground', "Quick picker title background color. The quick picker widget is the container for pickers like the command palette."));
 
 export const pickerGroupForeground = registerColor('pickerGroup.foreground',
-	{ dark: '#3794FF', light: '#0066BF', hcDark: Color.white, hcLight: '#0F4A85' },
+	{ dark: compatibilityColor('3794FF'), light: compatibilityColor('0066BF'), hcDark: primitive('base.white', 'hcDark'), hcLight: compatibilityColor('0F4A85') },
 	nls.localize('pickerGroupForeground', "Quick picker color for grouping labels."));
 
 export const pickerGroupBorder = registerColor('pickerGroup.border',
-	{ dark: '#3F3F46', light: '#CCCEDB', hcDark: Color.white, hcLight: '#0F4A85' },
+	{ dark: compatibilityColor('3F3F46'), light: '#CCCEDB', hcDark: primitive('base.white', 'hcDark'), hcLight: compatibilityColor('0F4A85') },
 	nls.localize('pickerGroupBorder', "Quick picker color for grouping borders."));
 
 export const _deprecatedQuickInputListFocusBackground = registerColor('quickInput.list.focusBackground',

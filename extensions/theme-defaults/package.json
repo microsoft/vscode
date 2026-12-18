@@ -26,6 +26,18 @@
         "path": "./themes/2026-dark.json"
       },
       {
+        "id": "Light 2027",
+        "label": "%light2027ThemeLabel%",
+        "uiTheme": "vs",
+        "path": "./themes/2027-light.json"
+      },
+      {
+        "id": "Dark 2027",
+        "label": "%dark2027ThemeLabel%",
+        "uiTheme": "vs-dark",
+        "path": "./themes/2027-dark.json"
+      },
+      {
         "id": "Dark+",
         "label": "%darkPlusColorThemeLabel%",
         "uiTheme": "vs-dark",

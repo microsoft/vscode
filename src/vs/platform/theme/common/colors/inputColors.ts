@@ -13,12 +13,14 @@ import { registerColor, transparent, lighten, darken, ColorTransformType } from 
 import { foreground, contrastBorder, focusBorder, iconForeground } from './baseColors.js';
 import { editorWidgetBackground } from './editorColors.js';
 import { listHoverBackground } from './listColors.js';
+import { compatibilityColor, primitive } from './primitiveColors.js';
+import { validationStatusDefaults } from './semanticColors.js';
 
 
 // ----- input
 
 export const inputBackground = registerColor('input.background',
-	{ dark: '#3C3C3C', light: Color.white, hcDark: Color.black, hcLight: Color.white },
+	{ dark: compatibilityColor('3C3C3C'), light: primitive('base.white', 'light'), hcDark: primitive('base.black', 'hcDark'), hcLight: primitive('base.white', 'hcLight') },
 	nls.localize('inputBoxBackground', "Input box background."));
 
 export const inputForeground = registerColor('input.foreground',
@@ -30,11 +32,11 @@ export const inputBorder = registerColor('input.border',
 	nls.localize('inputBoxBorder', "Input box border."));
 
 export const inputActiveOptionBorder = registerColor('inputOption.activeBorder',
-	{ dark: '#007ACC', light: '#007ACC', hcDark: contrastBorder, hcLight: contrastBorder },
+	{ dark: '#007ACC', light: compatibilityColor('007ACC'), hcDark: contrastBorder, hcLight: contrastBorder },
 	nls.localize('inputBoxActiveOptionBorder', "Border color of activated options in input fields."));
 
 export const inputActiveOptionHoverBackground = registerColor('inputOption.hoverBackground',
-	{ dark: '#5a5d5e80', light: '#b8b8b850', hcDark: null, hcLight: null },
+	{ dark: compatibilityColor('5A5D5E', '80'), light: compatibilityColor('B8B8B8', '50'), hcDark: null, hcLight: null },
 	nls.localize('inputOption.hoverBackground', "Background color of activated options in input fields."));
 
 export const inputActiveOptionBackground = registerColor('inputOption.activeBackground',
@@ -42,7 +44,7 @@ export const inputActiveOptionBackground = registerColor('inputOption.activeBack
 	nls.localize('inputOption.activeBackground', "Background hover color of options in input fields."));
 
 export const inputActiveOptionForeground = registerColor('inputOption.activeForeground',
-	{ dark: Color.white, light: Color.black, hcDark: foreground, hcLight: foreground },
+	{ dark: primitive('base.white', 'dark'), light: primitive('base.black', 'light'), hcDark: foreground, hcLight: foreground },
 	nls.localize('inputOption.activeForeground', "Foreground color of activated options in input fields."));
 
 export const inputPlaceholderForeground = registerColor('input.placeholderForeground',
@@ -53,7 +55,7 @@ export const inputPlaceholderForeground = registerColor('input.placeholderForegr
 // ----- input validation
 
 export const inputValidationInfoBackground = registerColor('inputValidation.infoBackground',
-	{ dark: '#063B49', light: '#D6ECF2', hcDark: Color.black, hcLight: Color.white },
+	validationStatusDefaults.info.surface,
 	nls.localize('inputValidationInfoBackground', "Input validation background color for information severity."));
 
 export const inputValidationInfoForeground = registerColor('inputValidation.infoForeground',
@@ -61,11 +63,11 @@ export const inputValidationInfoForeground = registerColor('inputValidation.info
 	nls.localize('inputValidationInfoForeground', "Input validation foreground color for information severity."));
 
 export const inputValidationInfoBorder = registerColor('inputValidation.infoBorder',
-	{ dark: '#007acc', light: '#007acc', hcDark: contrastBorder, hcLight: contrastBorder },
+	{ dark: validationStatusDefaults.info.indicator, light: validationStatusDefaults.info.indicator, hcDark: contrastBorder, hcLight: contrastBorder },
 	nls.localize('inputValidationInfoBorder', "Input validation border color for information severity."));
 
 export const inputValidationWarningBackground = registerColor('inputValidation.warningBackground',
-	{ dark: '#352A05', light: '#F6F5D2', hcDark: Color.black, hcLight: Color.white },
+	validationStatusDefaults.warning.surface,
 	nls.localize('inputValidationWarningBackground', "Input validation background color for warning severity."));
 
 export const inputValidationWarningForeground = registerColor('inputValidation.warningForeground',
@@ -73,11 +75,11 @@ export const inputValidationWarningForeground = registerColor('inputValidation.w
 	nls.localize('inputValidationWarningForeground', "Input validation foreground color for warning severity."));
 
 export const inputValidationWarningBorder = registerColor('inputValidation.warningBorder',
-	{ dark: '#B89500', light: '#B89500', hcDark: contrastBorder, hcLight: contrastBorder },
+	{ dark: validationStatusDefaults.warning.indicator, light: validationStatusDefaults.warning.indicator, hcDark: contrastBorder, hcLight: contrastBorder },
 	nls.localize('inputValidationWarningBorder', "Input validation border color for warning severity."));
 
 export const inputValidationErrorBackground = registerColor('inputValidation.errorBackground',
-	{ dark: '#5A1D1D', light: '#F2DEDE', hcDark: Color.black, hcLight: Color.white },
+	validationStatusDefaults.error.surface,
 	nls.localize('inputValidationErrorBackground', "Input validation background color for error severity."));
 
 export const inputValidationErrorForeground = registerColor('inputValidation.errorForeground',
@@ -85,22 +87,22 @@ export const inputValidationErrorForeground = registerColor('inputValidation.err
 	nls.localize('inputValidationErrorForeground', "Input validation foreground color for error severity."));
 
 export const inputValidationErrorBorder = registerColor('inputValidation.errorBorder',
-	{ dark: '#BE1100', light: '#BE1100', hcDark: contrastBorder, hcLight: contrastBorder },
+	{ dark: validationStatusDefaults.error.indicator, light: validationStatusDefaults.error.indicator, hcDark: contrastBorder, hcLight: contrastBorder },
 	nls.localize('inputValidationErrorBorder', "Input validation border color for error severity."));
 
 
 // ----- select
 
 export const selectBackground = registerColor('dropdown.background',
-	{ dark: '#3C3C3C', light: Color.white, hcDark: Color.black, hcLight: Color.white },
+	{ dark: compatibilityColor('3C3C3C'), light: primitive('base.white', 'light'), hcDark: primitive('base.black', 'hcDark'), hcLight: primitive('base.white', 'hcLight') },
 	nls.localize('dropdownBackground', "Dropdown background."));
 
 export const selectListBackground = registerColor('dropdown.listBackground',
-	{ dark: null, light: null, hcDark: Color.black, hcLight: Color.white },
+	{ dark: null, light: null, hcDark: primitive('base.black', 'hcDark'), hcLight: primitive('base.white', 'hcLight') },
 	nls.localize('dropdownListBackground', "Dropdown list background."));
 
 export const selectForeground = registerColor('dropdown.foreground',
-	{ dark: '#F0F0F0', light: foreground, hcDark: Color.white, hcLight: foreground },
+	{ dark: compatibilityColor('F0F0F0'), light: foreground, hcDark: primitive('base.white', 'hcDark'), hcLight: foreground },
 	nls.localize('dropdownForeground', "Dropdown foreground."));
 
 export const selectBorder = registerColor('dropdown.border',
@@ -119,7 +121,7 @@ export const buttonSeparator = registerColor('button.separator',
 	nls.localize('buttonSeparator', "Button separator color."));
 
 export const buttonBackground = registerColor('button.background',
-	{ dark: '#0E639C', light: '#007ACC', hcDark: Color.black, hcLight: '#0F4A85' },
+	{ dark: compatibilityColor('0E639C'), light: compatibilityColor('007ACC'), hcDark: primitive('base.black', 'hcDark'), hcLight: compatibilityColor('0F4A85') },
 	nls.localize('buttonBackground', "Button background color."));
 
 export const buttonHoverBackground = registerColor('button.hoverBackground',
@@ -131,11 +133,11 @@ export const buttonBorder = registerColor('button.border',
 	nls.localize('buttonBorder', "Button border color."));
 
 export const buttonSecondaryForeground = registerColor('button.secondaryForeground',
-	{ dark: foreground, light: foreground, hcDark: Color.white, hcLight: foreground },
+	{ dark: foreground, light: foreground, hcDark: primitive('base.white', 'hcDark'), hcLight: foreground },
 	nls.localize('buttonSecondaryForeground', "Secondary button foreground color."));
 
 export const buttonSecondaryBackground = registerColor('button.secondaryBackground',
-	{ dark: listHoverBackground, light: listHoverBackground, hcDark: null, hcLight: Color.white },
+	{ dark: listHoverBackground, light: listHoverBackground, hcDark: null, hcLight: primitive('base.white', 'hcLight') },
 	nls.localize('buttonSecondaryBackground', "Secondary button background color."));
 
 export const buttonSecondaryBorder = registerColor('button.secondaryBorder',
@@ -214,7 +216,7 @@ export const keybindingLabelBackground = registerColor('keybindingLabel.backgrou
 	nls.localize('keybindingLabelBackground', "Keybinding label background color. The keybinding label is used to represent a keyboard shortcut."));
 
 export const keybindingLabelForeground = registerColor('keybindingLabel.foreground',
-	{ dark: Color.fromHex('#CCCCCC'), light: Color.fromHex('#555555'), hcDark: Color.white, hcLight: foreground },
+	{ dark: Color.fromHex('#CCCCCC'), light: Color.fromHex('#555555'), hcDark: primitive('base.white', 'hcDark'), hcLight: foreground },
 	nls.localize('keybindingLabelForeground', "Keybinding label foreground color. The keybinding label is used to represent a keyboard shortcut."));
 
 export const keybindingLabelBorder = registerColor('keybindingLabel.border',

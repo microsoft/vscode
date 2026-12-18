@@ -10,6 +10,7 @@ import { editorFindMatchHighlight } from '../../../../../platform/theme/common/c
 import { buttonBackground } from '../../../../../platform/theme/common/colors/inputColors.js';
 import { darken, lighten } from '../../../../../platform/theme/common/colorUtils.js';
 import { COMMAND_CENTER_BACKGROUND } from '../../../../common/theme.js';
+import { compatibilityColor, primitive } from '../../../../../platform/theme/common/colors/primitiveColors.js';
 
 // This color inherits its default value from commandCenter.background but is registered
 // separately so that it doesn't get overridden when debugging (the debug toolbar overrides
@@ -35,7 +36,7 @@ export const chatRequestBackground = registerColor(
 
 export const chatStatusBackground = registerColor(
 	'chat.statusBackground',
-	{ dark: transparent(foreground, 0.08), light: transparent(foreground, 0.08), hcDark: Color.black, hcLight: Color.white },
+	{ dark: transparent(foreground, 0.08), light: transparent(foreground, 0.08), hcDark: primitive('base.black', 'hcDark'), hcLight: primitive('base.white', 'hcLight') },
 	localize('chat.statusBackground', 'The background color of status elements in chat.')
 );
 
@@ -59,19 +60,19 @@ export const chatSessionNeedsInputBorder = registerColor(
 
 export const chatSlashCommandBackground = registerColor(
 	'chat.slashCommandBackground',
-	{ dark: '#26477866', light: '#adceff7a', hcDark: Color.white, hcLight: badgeBackground },
+	{ dark: compatibilityColor('264778', '66'), light: '#adceff7a', hcDark: primitive('base.white', 'hcDark'), hcLight: badgeBackground },
 	localize('chat.slashCommandBackground', 'The background color of a chat slash command.')
 );
 
 export const chatSlashCommandForeground = registerColor(
 	'chat.slashCommandForeground',
-	{ dark: '#85b6ff', light: '#26569e', hcDark: Color.black, hcLight: badgeForeground },
+	{ dark: '#85b6ff', light: compatibilityColor('26569E'), hcDark: primitive('base.black', 'hcDark'), hcLight: badgeForeground },
 	localize('chat.slashCommandForeground', 'The foreground color of a chat slash command.')
 );
 
 export const chatAvatarBackground = registerColor(
 	'chat.avatarBackground',
-	{ dark: '#1f1f1f', light: '#f2f2f2', hcDark: Color.black, hcLight: Color.white, },
+	{ dark: compatibilityColor('1F1F1F'), light: compatibilityColor('F2F2F2'), hcDark: primitive('base.black', 'hcDark'), hcLight: primitive('base.white', 'hcLight'), },
 	localize('chat.avatarBackground', 'The background color of a chat avatar.')
 );
 
@@ -84,10 +85,10 @@ export const chatAvatarForeground = registerColor(
 export const chatEditedFileForeground = registerColor(
 	'chat.editedFileForeground',
 	{
-		light: '#895503',
+		light: compatibilityColor('895503'),
 		dark: '#E2C08D',
-		hcDark: '#E2C08D',
-		hcLight: '#895503'
+		hcDark: compatibilityColor('E2C08D'),
+		hcLight: compatibilityColor('895503')
 	},
 	localize('chat.editedFileForeground', 'The foreground color of a chat edited file in the edited file list.')
 );
@@ -99,32 +100,32 @@ export const chatRequestBubbleBackground = registerColor('chat.requestBubbleBack
 export const chatRequestBubbleHoverBackground = registerColor('chat.requestBubbleHoverBackground', { dark: transparent(editorSelectionBackground, 0.6), light: transparent(editorSelectionBackground, 0.6), hcDark: null, hcLight: null }, localize('chat.requestBubbleHoverBackground', 'Background color of the chat request bubble on hover.'), true);
 
 export const chatCheckpointSeparator = registerColor('chat.checkpointSeparator',
-	{ dark: '#585858', light: '#a9a9a9', hcDark: '#a9a9a9', hcLight: '#a5a5a5' },
+	{ dark: compatibilityColor('585858'), light: '#a9a9a9', hcDark: primitive('base.neutral.600', 'hcDark'), hcLight: primitive('base.neutral.200', 'hcLight') },
 	localize('chatCheckpointSeparator', "Chat checkpoint separator color."));
 
 export const chatLinesAddedForeground = registerColor(
 	'chat.linesAddedForeground',
-	{ dark: '#54B054', light: '#107C10', hcDark: '#54B054', hcLight: '#107C10' },
+	{ dark: compatibilityColor('54B054'), light: '#107C10', hcDark: compatibilityColor('54B054'), hcLight: compatibilityColor('107C10') },
 	localize('chat.linesAddedForeground', 'Foreground color of lines added in chat code block pill.'), true);
 
 export const chatLinesRemovedForeground = registerColor(
 	'chat.linesRemovedForeground',
-	{ dark: '#FC6A6A', light: '#BC2F32', hcDark: '#F48771', hcLight: '#B5200D' },
+	{ dark: compatibilityColor('FC6A6A'), light: '#BC2F32', hcDark: compatibilityColor('F48771'), hcLight: compatibilityColor('B5200D') },
 	localize('chat.linesRemovedForeground', 'Foreground color of lines removed in chat code block pill.'), true);
 
 export const chatFindMatchHighlightBackground = registerColor(
 	'chat.findMatchHighlightBackground',
-	{ dark: editorFindMatchHighlight, light: editorFindMatchHighlight, hcDark: '#EA5C0055', hcLight: '#EA5C0055' },
+	{ dark: editorFindMatchHighlight, light: editorFindMatchHighlight, hcDark: compatibilityColor('EA5C00', '55'), hcLight: compatibilityColor('EA5C00', '55') },
 	localize('chat.findMatchHighlightBackground', 'Background color of the other search matches in a chat transcript. The color must not be opaque so as not to hide underlying content.'), true);
 
 export const chatFindMatchBackground = registerColor(
 	'chat.findMatchBackground',
-	{ dark: transparent(chatFindMatchHighlightBackground, 2), light: transparent(chatFindMatchHighlightBackground, 2), hcDark: '#EA5C00AA', hcLight: '#EA5C00AA' },
+	{ dark: transparent(chatFindMatchHighlightBackground, 2), light: transparent(chatFindMatchHighlightBackground, 2), hcDark: compatibilityColor('EA5C00', 'AA'), hcLight: compatibilityColor('EA5C00', 'AA') },
 	localize('chat.findMatchBackground', 'Background color of the current search match in a chat transcript.'), true);
 
 export const chatThinkingShimmer = registerColor(
 	'chat.thinkingShimmer',
-	{ dark: '#ffffff', light: '#000000', hcDark: '#ffffff', hcLight: '#000000' },
+	{ dark: primitive('base.white', 'dark'), light: primitive('base.black', 'light'), hcDark: primitive('base.white', 'hcDark'), hcLight: primitive('base.black', 'hcLight') },
 	localize('chat.thinkingShimmer', 'Shimmer highlight for thinking/working labels.'));
 
 export const chatWorkingProgressStableIconForeground = registerColor(
@@ -139,18 +140,18 @@ export const chatWorkingProgressInsidersIconForeground = registerColor(
 
 export const chatInputWorkingBorderColor1 = registerColor(
 	'chat.inputWorkingBorderColor1',
-	{ dark: buttonBackground, light: buttonBackground, hcDark: '#FFFFFF', hcLight: '#000000' },
+	{ dark: buttonBackground, light: buttonBackground, hcDark: primitive('base.white', 'hcDark'), hcLight: primitive('base.black', 'hcLight') },
 	localize('chat.inputWorkingBorderColor1', 'Accent color of the animated chat input border shown while a request is in flight.'));
 
 export const chatInputWorkingBorderColor2 = registerColor(
 	'chat.inputWorkingBorderColor2',
-	{ dark: darken(buttonBackground, 0.5), light: darken(buttonBackground, 0.3), hcDark: '#A0A0A0', hcLight: '#555555' },
+	{ dark: darken(buttonBackground, 0.5), light: darken(buttonBackground, 0.3), hcDark: primitive('base.neutral.550', 'hcDark'), hcLight: primitive('base.neutral.550', 'hcLight') },
 	localize('chat.inputWorkingBorderColor2', 'Unused secondary chat input accent color.'), false,
 	localize('chat.inputWorkingBorderColor2.deprecated', "This color is no longer used. Use 'chat.inputWorkingBorderColor1' to customize the animated chat input border."));
 
 export const chatInputWorkingBorderColor3 = registerColor(
 	'chat.inputWorkingBorderColor3',
-	{ dark: lighten(buttonBackground, 0.5), light: lighten(buttonBackground, 0.3), hcDark: '#000000', hcLight: '#000000' },
+	{ dark: lighten(buttonBackground, 0.5), light: lighten(buttonBackground, 0.3), hcDark: primitive('base.black', 'hcDark'), hcLight: primitive('base.black', 'hcLight') },
 	localize('chat.inputWorkingBorderColor3', 'Unused tertiary chat input accent color.'), false,
 	localize('chat.inputWorkingBorderColor3.deprecated', "This color is no longer used. Use 'chat.inputWorkingBorderColor1' to customize the animated chat input border."));
 

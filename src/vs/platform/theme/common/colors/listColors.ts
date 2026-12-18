@@ -12,6 +12,7 @@ import { registerColor, darken, lighten, transparent, ifDefinedThenElse } from '
 // Import the colors we need
 import { foreground, contrastBorder, activeContrastBorder, focusBorder, iconForeground } from './baseColors.js';
 import { editorWidgetBackground, editorFindMatchHighlightBorder, editorFindMatchHighlight, widgetShadow, editorWidgetForeground } from './editorColors.js';
+import { compatibilityColor, primitive } from './primitiveColors.js';
 
 
 export const listFocusBackground = registerColor('list.focusBackground',
@@ -31,11 +32,11 @@ export const listFocusAndSelectionOutline = registerColor('list.focusAndSelectio
 	nls.localize('listFocusAndSelectionOutline', "List/Tree outline color for the focused item when the list/tree is active and selected. An active list/tree has keyboard focus, an inactive does not."));
 
 export const listActiveSelectionBackground = registerColor('list.activeSelectionBackground',
-	{ dark: '#04395E', light: '#0060C0', hcDark: null, hcLight: Color.fromHex('#0F4A85').transparent(0.1) },
+	{ dark: compatibilityColor('04395E'), light: compatibilityColor('0060C0'), hcDark: null, hcLight: Color.fromHex('#0F4A85').transparent(0.1) },
 	nls.localize('listActiveSelectionBackground', "List/Tree background color for the selected item when the list/tree is active. An active list/tree has keyboard focus, an inactive does not."));
 
 export const listActiveSelectionForeground = registerColor('list.activeSelectionForeground',
-	{ dark: Color.white, light: Color.white, hcDark: null, hcLight: null },
+	{ dark: primitive('base.white', 'dark'), light: primitive('base.white', 'light'), hcDark: null, hcLight: null },
 	nls.localize('listActiveSelectionForeground', "List/Tree foreground color for the selected item when the list/tree is active. An active list/tree has keyboard focus, an inactive does not."));
 
 export const listActiveSelectionIconForeground = registerColor('list.activeSelectionIconForeground',
@@ -43,7 +44,7 @@ export const listActiveSelectionIconForeground = registerColor('list.activeSelec
 	nls.localize('listActiveSelectionIconForeground', "List/Tree icon foreground color for the selected item when the list/tree is active. An active list/tree has keyboard focus, an inactive does not."));
 
 export const listInactiveSelectionBackground = registerColor('list.inactiveSelectionBackground',
-	{ dark: '#37373D', light: '#E4E6F1', hcDark: null, hcLight: Color.fromHex('#0F4A85').transparent(0.1) },
+	{ dark: compatibilityColor('37373D'), light: compatibilityColor('E4E6F1'), hcDark: null, hcLight: Color.fromHex('#0F4A85').transparent(0.1) },
 	nls.localize('listInactiveSelectionBackground', "List/Tree background color for the selected item when the list/tree is inactive. An active list/tree has keyboard focus, an inactive does not."));
 
 export const listInactiveSelectionForeground = registerColor('list.inactiveSelectionForeground',
@@ -63,7 +64,7 @@ export const listInactiveFocusOutline = registerColor('list.inactiveFocusOutline
 	nls.localize('listInactiveFocusOutline', "List/Tree outline color for the focused item when the list/tree is inactive. An active list/tree has keyboard focus, an inactive does not."));
 
 export const listHoverBackground = registerColor('list.hoverBackground',
-	{ dark: '#2A2D2E', light: '#F0F0F0', hcDark: Color.white.transparent(0.1), hcLight: Color.fromHex('#0F4A85').transparent(0.1) },
+	{ dark: compatibilityColor('2A2D2E'), light: compatibilityColor('F0F0F0'), hcDark: Color.white.transparent(0.1), hcLight: Color.fromHex('#0F4A85').transparent(0.1) },
 	nls.localize('listHoverBackground', "List/Tree background when hovering over items using the mouse."));
 
 export const listHoverForeground = registerColor('list.hoverForeground',
@@ -71,7 +72,7 @@ export const listHoverForeground = registerColor('list.hoverForeground',
 	nls.localize('listHoverForeground', "List/Tree foreground when hovering over items using the mouse."));
 
 export const listDropOverBackground = registerColor('list.dropBackground',
-	{ dark: '#062F4A', light: '#D6EBFF', hcDark: listHoverBackground, hcLight: listHoverBackground },
+	{ dark: compatibilityColor('062F4A'), light: '#D6EBFF', hcDark: listHoverBackground, hcLight: listHoverBackground },
 	nls.localize('listDropBackground', "List/Tree drag and drop background when moving items over other items when using the mouse."));
 
 export const listDropBetweenBackground = registerColor('list.dropBetweenBackground',
@@ -79,7 +80,7 @@ export const listDropBetweenBackground = registerColor('list.dropBetweenBackgrou
 	nls.localize('listDropBetweenBackground', "List/Tree drag and drop border color when moving items between items when using the mouse."));
 
 export const listHighlightForeground = registerColor('list.highlightForeground',
-	{ dark: '#2AAAFF', light: '#0066BF', hcDark: focusBorder, hcLight: focusBorder },
+	{ dark: '#2AAAFF', light: compatibilityColor('0066BF'), hcDark: focusBorder, hcLight: focusBorder },
 	nls.localize('highlight', 'List/Tree foreground color of the match highlights when searching inside the list/tree.'));
 
 export const listFocusHighlightForeground = registerColor('list.focusHighlightForeground',
@@ -87,21 +88,21 @@ export const listFocusHighlightForeground = registerColor('list.focusHighlightFo
 	nls.localize('listFocusHighlightForeground', 'List/Tree foreground color of the match highlights on actively focused items when searching inside the list/tree.'));
 
 export const listInvalidItemForeground = registerColor('list.invalidItemForeground',
-	{ dark: '#B89500', light: '#B89500', hcDark: '#B89500', hcLight: '#B5200D' },
+	{ dark: compatibilityColor('B89500'), light: '#B89500', hcDark: compatibilityColor('B89500'), hcLight: compatibilityColor('B5200D') },
 	nls.localize('invalidItemForeground', 'List/Tree foreground color for invalid items, for example an unresolved root in explorer.'));
 
 export const listErrorForeground = registerColor('list.errorForeground',
-	{ dark: '#F88070', light: '#B01011', hcDark: null, hcLight: null }, nls.localize('listErrorForeground', 'Foreground color of list items containing errors.'));
+	{ dark: '#F88070', light: compatibilityColor('B01011'), hcDark: null, hcLight: null }, nls.localize('listErrorForeground', 'Foreground color of list items containing errors.'));
 
 export const listWarningForeground = registerColor('list.warningForeground',
-	{ dark: '#CCA700', light: '#855F00', hcDark: null, hcLight: null }, nls.localize('listWarningForeground', 'Foreground color of list items containing warnings.'));
+	{ dark: compatibilityColor('CCA700'), light: compatibilityColor('855F00'), hcDark: null, hcLight: null }, nls.localize('listWarningForeground', 'Foreground color of list items containing warnings.'));
 
 export const listFilterWidgetBackground = registerColor('listFilterWidget.background',
 	{ light: darken(editorWidgetBackground, 0), dark: lighten(editorWidgetBackground, 0), hcDark: editorWidgetBackground, hcLight: editorWidgetBackground },
 	nls.localize('listFilterWidgetBackground', 'Background color of the type filter widget in lists and trees.'));
 
 export const listFilterWidgetOutline = registerColor('listFilterWidget.outline',
-	{ dark: Color.transparent, light: Color.transparent, hcDark: '#f38518', hcLight: '#007ACC' },
+	{ dark: Color.transparent, light: Color.transparent, hcDark: compatibilityColor('F38518'), hcLight: compatibilityColor('007ACC') },
 	nls.localize('listFilterWidgetOutline', 'Outline color of the type filter widget in lists and trees.'));
 
 export const listFilterWidgetNoMatchesOutline = registerColor('listFilterWidget.noMatchesOutline',
@@ -121,14 +122,14 @@ export const listFilterMatchHighlightBorder = registerColor('list.filterMatchBor
 	nls.localize('listFilterMatchHighlightBorder', 'Border color of the filtered match.'));
 
 export const listDeemphasizedForeground = registerColor('list.deemphasizedForeground',
-	{ dark: '#8C8C8C', light: '#8E8E90', hcDark: '#A7A8A9', hcLight: '#666666' },
+	{ dark: primitive('base.neutral.600', 'dark'), light: primitive('base.neutral.400', 'light'), hcDark: compatibilityColor('A7A8A9'), hcLight: primitive('base.neutral.450', 'hcLight') },
 	nls.localize('listDeemphasizedForeground', "List/Tree foreground color for items that are deemphasized."));
 
 
 // ------ tree
 
 export const treeIndentGuidesStroke = registerColor('tree.indentGuidesStroke',
-	{ dark: '#585858', light: '#a9a9a9', hcDark: '#a9a9a9', hcLight: '#a5a5a5' },
+	{ dark: compatibilityColor('585858'), light: '#a9a9a9', hcDark: primitive('base.neutral.600', 'hcDark'), hcLight: primitive('base.neutral.200', 'hcLight') },
 	nls.localize('treeIndentGuidesStroke', "Tree stroke color for the indentation guides."));
 
 export const treeInactiveIndentGuidesStroke = registerColor('tree.inactiveIndentGuidesStroke',
@@ -139,7 +140,7 @@ export const treeInactiveIndentGuidesStroke = registerColor('tree.inactiveIndent
 // ------ table
 
 export const tableColumnsBorder = registerColor('tree.tableColumnsBorder',
-	{ dark: '#CCCCCC20', light: '#61616120', hcDark: null, hcLight: null },
+	{ dark: primitive('base.neutral.850', 'dark', '20'), light: compatibilityColor('616161', '20'), hcDark: null, hcLight: null },
 	nls.localize('tableColumnsBorder', "Table border color between columns."));
 
 export const tableOddRowsBackgroundColor = registerColor('tree.tableOddRowsBackground',

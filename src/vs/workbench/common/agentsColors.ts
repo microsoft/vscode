@@ -14,10 +14,11 @@ import { foreground } from '../../platform/theme/common/colors/baseColors.js';
 import { buttonBackground, buttonSecondaryBorder, inputBackground, inputBorder, inputForeground, inputPlaceholderForeground } from '../../platform/theme/common/colors/inputColors.js';
 import { listWarningForeground } from '../../platform/theme/common/colors/listColors.js';
 import { ACTIVITY_BAR_BADGE_BACKGROUND, ACTIVITY_BAR_BADGE_FOREGROUND, SIDE_BAR_BACKGROUND, SIDE_BAR_FOREGROUND } from './theme.js';
+import { compatibilityColor, primitive } from '../../platform/theme/common/colors/primitiveColors.js';
 
 export const agentSessionNeedsInputForeground = registerColor(
 	'agentSessionNeedsInput.foreground',
-	{ dark: listWarningForeground, light: '#B36B00', hcDark: editorWarningForeground, hcLight: '#806600' },
+	{ dark: listWarningForeground, light: '#B36B00', hcDark: editorWarningForeground, hcLight: compatibilityColor('806600') },
 	localize('agentSessionNeedsInput.foreground', 'Foreground color of agent session indicators that need input, including row markers in high contrast themes.')
 );
 
@@ -92,7 +93,7 @@ export const agentsGradientTintColor = registerColor(
 
 export const agentFeedbackEditorWidgetBackground = registerColor(
 	'agentFeedbackEditorWidget.background',
-	{ dark: lighten(editorWidgetBackground, 0.08), light: darken(editorWidgetBackground, 0.04), hcDark: Color.black, hcLight: Color.white },
+	{ dark: lighten(editorWidgetBackground, 0.08), light: darken(editorWidgetBackground, 0.04), hcDark: primitive('base.black', 'hcDark'), hcLight: primitive('base.white', 'hcLight') },
 	localize('agentFeedbackEditorWidget.background', 'Background color of the agent feedback widget shown in the editor.')
 );
 
@@ -229,7 +230,7 @@ export const inactiveSessionViewForeground = registerColor(
 
 export const agentsCIBannerBorder = registerColor(
 	'agentsCIBanner.border',
-	{ dark: '#D18616', light: '#B35900', hcDark: '#FFB86C', hcLight: '#8F3F00' },
+	{ dark: '#D18616', light: compatibilityColor('B35900'), hcDark: compatibilityColor('FFB86C'), hcLight: compatibilityColor('8F3F00') },
 	localize('agentsCIBanner.border', 'Border color of the banner shown above the chat input when a pull request has failing checks. Its background is a tint of this color.')
 );
 
@@ -240,19 +241,19 @@ export const agentsCIBannerIconForeground = registerColor(
 
 export const agentsCIBannerButtonBackground = registerColor(
 	'agentsCIBanner.buttonBackground',
-	{ dark: '#B35900', light: '#B35900', hcDark: '#FFB86C', hcLight: '#8F3F00' },
+	{ dark: '#B35900', light: compatibilityColor('B35900'), hcDark: compatibilityColor('FFB86C'), hcLight: compatibilityColor('8F3F00') },
 	localize('agentsCIBanner.buttonBackground', 'Background color of the primary action, such as Fix Checks, in the banner shown when a pull request has failing checks.')
 );
 
 export const agentsCIBannerButtonForeground = registerColor(
 	'agentsCIBanner.buttonForeground',
-	{ dark: Color.white, light: Color.white, hcDark: Color.black, hcLight: Color.white },
+	{ dark: primitive('base.white', 'dark'), light: primitive('base.white', 'light'), hcDark: primitive('base.black', 'hcDark'), hcLight: primitive('base.white', 'hcLight') },
 	localize('agentsCIBanner.buttonForeground', 'Foreground color of the primary action, such as Fix Checks, in the banner shown when a pull request has failing checks.')
 );
 
 export const agentsCIBannerButtonHoverBackground = registerColor(
 	'agentsCIBanner.buttonHoverBackground',
-	{ dark: '#9E4A00', light: '#9E4A00', hcDark: '#F0A050', hcLight: '#A04A00' },
+	{ dark: '#9E4A00', light: compatibilityColor('9E4A00'), hcDark: compatibilityColor('F0A050'), hcLight: compatibilityColor('A04A00') },
 	localize('agentsCIBanner.buttonHoverBackground', 'Background color of the primary action, such as Fix Checks, when hovered in the banner shown when a pull request has failing checks.')
 );
 
@@ -263,6 +264,6 @@ export const agentsCIBannerButtonHoverBackground = registerColor(
 // `charts.orange` falls back to the translucent find match highlight, which disappears in high contrast.
 export const agentsWindowGraphicOrange = registerColor(
 	'agentsWindowGraphic.orange',
-	{ dark: '#D18616', light: '#C26E00', hcDark: '#FFB04D', hcLight: '#A34D00' },
+	{ dark: '#D18616', light: '#C26E00', hcDark: compatibilityColor('FFB04D'), hcLight: compatibilityColor('A34D00') },
 	localize('agentsWindowGraphic.orange', 'Orange used for a project and for code in the graphic that explains the Agents window on the Welcome page.')
 );

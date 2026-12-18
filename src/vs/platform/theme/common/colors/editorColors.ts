@@ -12,16 +12,17 @@ import { registerColor, transparent, opaque, lessProminent, darken, lighten } fr
 // Import the colors we need
 import { foreground, contrastBorder, activeContrastBorder } from './baseColors.js';
 import { scrollbarShadow, badgeBackground } from './miscColors.js';
+import { compatibilityColor, primitive } from './primitiveColors.js';
 
 
 // ----- editor
 
 export const editorBackground = registerColor('editor.background',
-	{ light: '#ffffff', dark: '#1E1E1E', hcDark: Color.black, hcLight: Color.white },
+	{ light: primitive('base.white', 'light'), dark: compatibilityColor('1E1E1E'), hcDark: primitive('base.black', 'hcDark'), hcLight: primitive('base.white', 'hcLight') },
 	nls.localize('editorBackground', "Editor background color."));
 
 export const editorForeground = registerColor('editor.foreground',
-	{ light: '#333333', dark: '#BBBBBB', hcDark: Color.white, hcLight: foreground },
+	{ light: compatibilityColor('333333'), dark: compatibilityColor('BBBBBB'), hcDark: primitive('base.white', 'hcDark'), hcLight: foreground },
 	nls.localize('editorForeground', "Editor default foreground color."));
 
 
@@ -34,7 +35,7 @@ export const editorStickyScrollGutterBackground = registerColor('editorStickyScr
 	nls.localize('editorStickyScrollGutterBackground', "Background color of the gutter part of sticky scroll in the editor"));
 
 export const editorStickyScrollHoverBackground = registerColor('editorStickyScrollHover.background',
-	{ dark: '#2A2D2E', light: '#F0F0F0', hcDark: null, hcLight: Color.fromHex('#0F4A85').transparent(0.1) },
+	{ dark: compatibilityColor('2A2D2E'), light: compatibilityColor('F0F0F0'), hcDark: null, hcLight: Color.fromHex('#0F4A85').transparent(0.1) },
 	nls.localize('editorStickyScrollHoverBackground', "Background color of sticky scroll on hover in the editor"));
 
 export const editorStickyScrollBorder = registerColor('editorStickyScroll.border',
@@ -47,7 +48,7 @@ export const editorStickyScrollShadow = registerColor('editorStickyScroll.shadow
 
 
 export const editorWidgetBackground = registerColor('editorWidget.background',
-	{ dark: '#252526', light: '#F3F3F3', hcDark: '#0C141F', hcLight: Color.white },
+	{ dark: compatibilityColor('252526'), light: compatibilityColor('F3F3F3'), hcDark: compatibilityColor('0C141F'), hcLight: primitive('base.white', 'hcLight') },
 	nls.localize('editorWidgetBackground', 'Background color of editor widgets, such as find/replace.'));
 
 export const editorWidgetForeground = registerColor('editorWidget.foreground',
@@ -68,11 +69,11 @@ export const editorErrorBackground = registerColor('editorError.background',
 	nls.localize('editorError.background', 'Background color of error text in the editor. The color must not be opaque so as not to hide underlying decorations.'), true);
 
 export const editorErrorForeground = registerColor('editorError.foreground',
-	{ dark: '#F14C4C', light: '#E51400', hcDark: '#F48771', hcLight: '#B5200D' },
+	{ dark: compatibilityColor('F14C4C'), light: '#E51400', hcDark: compatibilityColor('F48771'), hcLight: compatibilityColor('B5200D') },
 	nls.localize('editorError.foreground', 'Foreground color of error squigglies in the editor.'));
 
 export const editorErrorBorder = registerColor('editorError.border',
-	{ dark: null, light: null, hcDark: Color.fromHex('#E47777').transparent(0.8), hcLight: '#B5200D' },
+	{ dark: null, light: null, hcDark: Color.fromHex('#E47777').transparent(0.8), hcLight: compatibilityColor('B5200D') },
 	nls.localize('errorBorder', 'If set, color of double underlines for errors in the editor.'));
 
 
@@ -81,7 +82,7 @@ export const editorWarningBackground = registerColor('editorWarning.background',
 	nls.localize('editorWarning.background', 'Background color of warning text in the editor. The color must not be opaque so as not to hide underlying decorations.'), true);
 
 export const editorWarningForeground = registerColor('editorWarning.foreground',
-	{ dark: '#CCA700', light: '#BF8803', hcDark: '#FFD370', hcLight: '#895503' },
+	{ dark: compatibilityColor('CCA700'), light: '#BF8803', hcDark: compatibilityColor('FFD370'), hcLight: compatibilityColor('895503') },
 	nls.localize('editorWarning.foreground', 'Foreground color of warning squigglies in the editor.'));
 
 export const editorWarningBorder = registerColor('editorWarning.border',
@@ -94,36 +95,36 @@ export const editorInfoBackground = registerColor('editorInfo.background',
 	nls.localize('editorInfo.background', 'Background color of info text in the editor. The color must not be opaque so as not to hide underlying decorations.'), true);
 
 export const editorInfoForeground = registerColor('editorInfo.foreground',
-	{ dark: '#59a4f9', light: '#0063d3', hcDark: '#59a4f9', hcLight: '#0063d3' },
+	{ dark: '#59a4f9', light: compatibilityColor('0063D3'), hcDark: compatibilityColor('59A4F9'), hcLight: compatibilityColor('0063D3') },
 	nls.localize('editorInfo.foreground', 'Foreground color of info squigglies in the editor.'));
 
 export const editorInfoBorder = registerColor('editorInfo.border',
-	{ dark: null, light: null, hcDark: Color.fromHex('#59a4f9').transparent(0.8), hcLight: '#292929' },
+	{ dark: null, light: null, hcDark: Color.fromHex('#59a4f9').transparent(0.8), hcLight: primitive('base.neutral.700', 'hcLight') },
 	nls.localize('infoBorder', 'If set, color of double underlines for infos in the editor.'));
 
 
 export const editorHintForeground = registerColor('editorHint.foreground',
-	{ dark: Color.fromHex('#eeeeee').transparent(0.7), light: '#6c6c6c', hcDark: null, hcLight: null },
+	{ dark: Color.fromHex('#eeeeee').transparent(0.7), light: compatibilityColor('6C6C6C'), hcDark: null, hcLight: null },
 	nls.localize('editorHint.foreground', 'Foreground color of hint squigglies in the editor.'));
 
 export const editorHintBorder = registerColor('editorHint.border',
-	{ dark: null, light: null, hcDark: Color.fromHex('#eeeeee').transparent(0.8), hcLight: '#292929' },
+	{ dark: null, light: null, hcDark: Color.fromHex('#eeeeee').transparent(0.8), hcLight: primitive('base.neutral.700', 'hcLight') },
 	nls.localize('hintBorder', 'If set, color of double underlines for hints in the editor.'));
 
 
 export const editorActiveLinkForeground = registerColor('editorLink.activeForeground',
-	{ dark: '#4E94CE', light: Color.blue, hcDark: Color.cyan, hcLight: '#292929' },
+	{ dark: '#4E94CE', light: Color.blue, hcDark: Color.cyan, hcLight: primitive('base.neutral.700', 'hcLight') },
 	nls.localize('activeLinkForeground', 'Color of active links.'));
 
 
 // ----- editor selection
 
 export const editorSelectionBackground = registerColor('editor.selectionBackground',
-	{ light: '#ADD6FF', dark: '#264F78', hcDark: '#f3f518', hcLight: '#0F4A85' },
+	{ light: '#ADD6FF', dark: compatibilityColor('264F78'), hcDark: compatibilityColor('F3F518'), hcLight: compatibilityColor('0F4A85') },
 	nls.localize('editorSelectionBackground', "Color of the editor selection."));
 
 export const editorSelectionForeground = registerColor('editor.selectionForeground',
-	{ light: null, dark: null, hcDark: '#000000', hcLight: Color.white },
+	{ light: null, dark: null, hcDark: primitive('base.black', 'hcDark'), hcLight: primitive('base.white', 'hcLight') },
 	nls.localize('editorSelectionForeground', "Color of the selected text for high contrast."));
 
 export const editorInactiveSelection = registerColor('editor.inactiveSelectionBackground',
@@ -139,7 +140,7 @@ export const editorSelectionHighlightBorder = registerColor('editor.selectionHig
 	nls.localize('editorSelectionHighlightBorder', "Border color for regions with the same content as the selection."));
 
 export const editorCompositionBorder = registerColor('editor.compositionBorder',
-	{ light: '#000000', dark: '#ffffff', hcLight: '#000000', hcDark: '#ffffff' },
+	{ light: primitive('base.black', 'light'), dark: primitive('base.white', 'dark'), hcLight: primitive('base.black', 'hcLight'), hcDark: primitive('base.white', 'hcDark') },
 	nls.localize('editorCompositionBorder', "The border color for an IME composition."));
 
 
@@ -150,7 +151,7 @@ export const editorFindMatch = registerColor('editor.findMatchBackground',
 	nls.localize('editorFindMatch', "Color of the current search match."));
 
 export const editorFindMatchForeground = registerColor('editor.findMatchForeground',
-	{ light: null, dark: null, hcDark: Color.white, hcLight: Color.black },
+	{ light: null, dark: null, hcDark: primitive('base.white', 'hcDark'), hcLight: primitive('base.black', 'hcLight') },
 	nls.localize('editorFindMatchForeground', "Text color of the current search match."));
 
 export const editorFindMatchHighlight = registerColor('editor.findMatchHighlightBackground',
@@ -158,11 +159,11 @@ export const editorFindMatchHighlight = registerColor('editor.findMatchHighlight
 	nls.localize('findMatchHighlight', "Color of the other search matches. The color must not be opaque so as not to hide underlying decorations."), true);
 
 export const editorFindMatchHighlightForeground = registerColor('editor.findMatchHighlightForeground',
-	{ light: null, dark: null, hcDark: Color.white, hcLight: Color.black },
+	{ light: null, dark: null, hcDark: primitive('base.white', 'hcDark'), hcLight: primitive('base.black', 'hcLight') },
 	nls.localize('findMatchHighlightForeground', "Foreground color of the other search matches."));
 
 export const editorFindRangeHighlight = registerColor('editor.findRangeHighlightBackground',
-	{ dark: '#3a3d4166', light: '#b4b4b44d', hcDark: null, hcLight: null },
+	{ dark: compatibilityColor('3A3D41', '66'), light: compatibilityColor('B4B4B4', '4D'), hcDark: null, hcLight: null },
 	nls.localize('findRangeHighlight', "Color of the range limiting the search. The color must not be opaque so as not to hide underlying decorations."), true);
 
 export const editorFindMatchBorder = registerColor('editor.findMatchBorder',
@@ -181,7 +182,7 @@ export const editorFindRangeHighlightBorder = registerColor('editor.findRangeHig
 // ----- editor hover
 
 export const editorHoverHighlight = registerColor('editor.hoverHighlightBackground',
-	{ light: '#ADD6FF26', dark: '#264f7840', hcDark: '#ADD6FF26', hcLight: null },
+	{ light: '#ADD6FF26', dark: compatibilityColor('264F78', '40'), hcDark: compatibilityColor('ADD6FF', '26'), hcLight: null },
 	nls.localize('hoverHighlight', 'Highlight below the word for which a hover is shown. The color must not be opaque so as not to hide underlying decorations.'), true);
 
 export const editorHoverBackground = registerColor('editorHoverWidget.background',
@@ -208,7 +209,7 @@ export const editorHoverStatusBarBackground = registerColor('editorHoverWidget.s
 // ----- editor inlay hint
 
 export const editorInlayHintForeground = registerColor('editorInlayHint.foreground',
-	{ dark: '#969696', light: '#969696', hcDark: Color.white, hcLight: Color.black },
+	{ dark: '#969696', light: primitive('base.neutral.350', 'light'), hcDark: primitive('base.white', 'hcDark'), hcLight: primitive('base.black', 'hcLight') },
 	nls.localize('editorInlayHintForeground', 'Foreground color of inline hints'));
 
 export const editorInlayHintBackground = registerColor('editorInlayHint.background',
@@ -235,11 +236,11 @@ export const editorInlayHintParameterBackground = registerColor('editorInlayHint
 // ----- editor lightbulb
 
 export const editorLightBulbForeground = registerColor('editorLightBulb.foreground',
-	{ dark: '#FFCC00', light: '#DDB100', hcDark: '#FFCC00', hcLight: '#007ACC' },
+	{ dark: '#FFCC00', light: '#DDB100', hcDark: compatibilityColor('FFCC00'), hcLight: compatibilityColor('007ACC') },
 	nls.localize('editorLightBulbForeground', "The color used for the lightbulb actions icon."));
 
 export const editorLightBulbAutoFixForeground = registerColor('editorLightBulbAutoFix.foreground',
-	{ dark: '#75BEFF', light: '#007ACC', hcDark: '#75BEFF', hcLight: '#007ACC' },
+	{ dark: compatibilityColor('75BEFF'), light: compatibilityColor('007ACC'), hcDark: compatibilityColor('75BEFF'), hcLight: compatibilityColor('007ACC') },
 	nls.localize('editorLightBulbAutoFixForeground', "The color used for the lightbulb auto fix actions icon."));
 
 export const editorLightBulbAiForeground = registerColor('editorLightBulbAi.foreground',
@@ -262,7 +263,7 @@ export const snippetFinalTabstopHighlightBackground = registerColor('editor.snip
 	nls.localize('snippetFinalTabstopHighlightBackground', "Highlight background color of the final tabstop of a snippet."));
 
 export const snippetFinalTabstopHighlightBorder = registerColor('editor.snippetFinalTabstopHighlightBorder',
-	{ dark: '#525252', light: new Color(new RGBA(10, 50, 100, 0.5)), hcDark: '#525252', hcLight: '#292929' },
+	{ dark: compatibilityColor('525252'), light: new Color(new RGBA(10, 50, 100, 0.5)), hcDark: primitive('base.neutral.250', 'hcDark'), hcLight: primitive('base.neutral.700', 'hcLight') },
 	nls.localize('snippetFinalTabstopHighlightBorder', "Highlight border color of the final tabstop of a snippet."));
 
 
@@ -308,11 +309,11 @@ export const diffOverviewRulerRemoved = registerColor('diffEditorOverview.remove
 
 
 export const diffInsertedOutline = registerColor('diffEditor.insertedTextBorder',
-	{ dark: null, light: null, hcDark: '#33ff2eff', hcLight: '#374E06' },
+	{ dark: null, light: null, hcDark: compatibilityColor('33FF2E', 'FF'), hcLight: compatibilityColor('374E06') },
 	nls.localize('diffEditorInsertedOutline', 'Outline color for the text that got inserted.'));
 
 export const diffRemovedOutline = registerColor('diffEditor.removedTextBorder',
-	{ dark: null, light: null, hcDark: '#FF008F', hcLight: '#AD0707' },
+	{ dark: null, light: null, hcDark: compatibilityColor('FF008F'), hcLight: compatibilityColor('AD0707') },
 	nls.localize('diffEditorRemovedOutline', 'Outline color for text that got removed.'));
 
 
@@ -321,7 +322,7 @@ export const diffBorder = registerColor('diffEditor.border',
 	nls.localize('diffEditorBorder', 'Border color between the two text editors.'));
 
 export const diffDiagonalFill = registerColor('diffEditor.diagonalFill',
-	{ dark: '#cccccc33', light: '#22222233', hcDark: null, hcLight: null },
+	{ dark: primitive('base.neutral.850', 'dark', '33'), light: compatibilityColor('222222', '33'), hcDark: null, hcLight: null },
 	nls.localize('diffDiagonalFill', "Color of the diff editor's diagonal fill. The diagonal fill is used in side-by-side diff views."));
 
 
@@ -334,7 +335,7 @@ export const diffUnchangedRegionForeground = registerColor('diffEditor.unchanged
 	nls.localize('diffEditor.unchangedRegionForeground', "The foreground color of unchanged blocks in the diff editor."));
 
 export const diffUnchangedTextBackground = registerColor('diffEditor.unchangedCodeBackground',
-	{ dark: '#74747429', light: '#b8b8b829', hcDark: null, hcLight: null },
+	{ dark: compatibilityColor('747474', '29'), light: compatibilityColor('B8B8B8', '29'), hcDark: null, hcLight: null },
 	nls.localize('diffEditor.unchangedCodeBackground', "The background color of unchanged code in the diff editor."));
 
 
@@ -352,7 +353,7 @@ export const widgetBorder = registerColor('widget.border',
 // ----- toolbar
 
 export const toolbarHoverBackground = registerColor('toolbar.hoverBackground',
-	{ dark: '#5a5d5e50', light: '#b8b8b850', hcDark: null, hcLight: null },
+	{ dark: compatibilityColor('5A5D5E', '50'), light: compatibilityColor('B8B8B8', '50'), hcDark: null, hcLight: null },
 	nls.localize('toolbarHoverBackground', "Toolbar background when hovering over actions using the mouse"));
 
 export const toolbarHoverOutline = registerColor('toolbar.hoverOutline',
@@ -421,7 +422,7 @@ export const mergeCommonContentBackground = registerColor('merge.commonContentBa
 	nls.localize('mergeCommonContentBackground', 'Common ancestor content background in inline merge-conflicts. The color must not be opaque so as not to hide underlying decorations.'), true);
 
 export const mergeBorder = registerColor('merge.border',
-	{ dark: null, light: null, hcDark: '#C3DF6F', hcLight: '#007ACC' },
+	{ dark: null, light: null, hcDark: compatibilityColor('C3DF6F'), hcLight: compatibilityColor('007ACC') },
 	nls.localize('mergeBorder', 'Border color on headers and the splitter in inline merge-conflicts.'));
 
 
@@ -438,7 +439,7 @@ export const overviewRulerCommonContentForeground = registerColor('editorOvervie
 	nls.localize('overviewRulerCommonContentForeground', 'Common ancestor overview ruler foreground for inline merge-conflicts.'));
 
 export const overviewRulerFindMatchForeground = registerColor('editorOverviewRuler.findMatchForeground',
-	{ dark: '#d186167e', light: '#d186167e', hcDark: '#AB5A00', hcLight: '#AB5A00' },
+	{ dark: '#d186167e', light: '#d186167e', hcDark: compatibilityColor('AB5A00'), hcLight: compatibilityColor('AB5A00') },
 	nls.localize('overviewRulerFindMatchForeground', 'Overview ruler marker color for find matches. The color must not be opaque so as not to hide underlying decorations.'), true);
 
 export const overviewRulerSelectionHighlightForeground = registerColor('editorOverviewRuler.selectionHighlightForeground',

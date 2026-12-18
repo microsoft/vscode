@@ -9,6 +9,7 @@ import { foreground } from '../../platform/theme/common/colors/baseColors.js';
 import { IColorTheme } from '../../platform/theme/common/themeService.js';
 import { Color } from '../../base/common/color.js';
 import { ColorScheme, isDark } from '../../platform/theme/common/theme.js';
+import { compatibilityColor, primitive } from '../../platform/theme/common/colors/primitiveColors.js';
 
 // < --- Workbench (not customizable) --- >
 
@@ -34,8 +35,8 @@ export const TAB_ACTIVE_BACKGROUND = registerColor('tab.activeBackground', edito
 export const TAB_UNFOCUSED_ACTIVE_BACKGROUND = registerColor('tab.unfocusedActiveBackground', TAB_ACTIVE_BACKGROUND, localize('tabUnfocusedActiveBackground', "Active tab background color in an unfocused group. Tabs are the containers for editors in the editor area. Multiple tabs can be opened in one editor group. There can be multiple editor groups."));
 
 export const TAB_INACTIVE_BACKGROUND = registerColor('tab.inactiveBackground', {
-	dark: '#2D2D2D',
-	light: '#ECECEC',
+	dark: compatibilityColor('2D2D2D'),
+	light: compatibilityColor('ECECEC'),
 	hcDark: null,
 	hcLight: null,
 }, localize('tabInactiveBackground', "Inactive tab background color in an active group. Tabs are the containers for editors in the editor area. Multiple tabs can be opened in one editor group. There can be multiple editor groups."));
@@ -47,31 +48,31 @@ export const TAB_UNFOCUSED_INACTIVE_BACKGROUND = registerColor('tab.unfocusedIna
 //#region Tab Foreground
 
 export const TAB_ACTIVE_FOREGROUND = registerColor('tab.activeForeground', {
-	dark: Color.white,
-	light: '#333333',
-	hcDark: Color.white,
-	hcLight: '#292929'
+	dark: primitive('base.white', 'dark'),
+	light: compatibilityColor('333333'),
+	hcDark: primitive('base.white', 'hcDark'),
+	hcLight: primitive('base.neutral.700', 'hcLight')
 }, localize('tabActiveForeground', "Active tab foreground color in an active group. Tabs are the containers for editors in the editor area. Multiple tabs can be opened in one editor group. There can be multiple editor groups."));
 
 export const TAB_INACTIVE_FOREGROUND = registerColor('tab.inactiveForeground', {
 	dark: transparent(TAB_ACTIVE_FOREGROUND, 0.5),
 	light: transparent(TAB_ACTIVE_FOREGROUND, 0.7),
-	hcDark: Color.white,
-	hcLight: '#292929'
+	hcDark: primitive('base.white', 'hcDark'),
+	hcLight: primitive('base.neutral.700', 'hcLight')
 }, localize('tabInactiveForeground', "Inactive tab foreground color in an active group. Tabs are the containers for editors in the editor area. Multiple tabs can be opened in one editor group. There can be multiple editor groups."));
 
 export const TAB_UNFOCUSED_ACTIVE_FOREGROUND = registerColor('tab.unfocusedActiveForeground', {
 	dark: transparent(TAB_ACTIVE_FOREGROUND, 0.5),
 	light: transparent(TAB_ACTIVE_FOREGROUND, 0.7),
-	hcDark: Color.white,
-	hcLight: '#292929'
+	hcDark: primitive('base.white', 'hcDark'),
+	hcLight: primitive('base.neutral.700', 'hcLight')
 }, localize('tabUnfocusedActiveForeground', "Active tab foreground color in an unfocused group. Tabs are the containers for editors in the editor area. Multiple tabs can be opened in one editor group. There can be multiple editor groups."));
 
 export const TAB_UNFOCUSED_INACTIVE_FOREGROUND = registerColor('tab.unfocusedInactiveForeground', {
 	dark: transparent(TAB_INACTIVE_FOREGROUND, 0.5),
 	light: transparent(TAB_INACTIVE_FOREGROUND, 0.5),
-	hcDark: Color.white,
-	hcLight: '#292929'
+	hcDark: primitive('base.white', 'hcDark'),
+	hcLight: primitive('base.neutral.700', 'hcLight')
 }, localize('tabUnfocusedInactiveForeground', "Inactive tab foreground color in an unfocused group. Tabs are the containers for editors in the editor area. Multiple tabs can be opened in one editor group. There can be multiple editor groups."));
 
 //#endregion
@@ -101,8 +102,8 @@ export const TAB_UNFOCUSED_HOVER_FOREGROUND = registerColor('tab.unfocusedHoverF
 //#region Tab Borders
 
 export const TAB_BORDER = registerColor('tab.border', {
-	dark: '#252526',
-	light: '#F3F3F3',
+	dark: compatibilityColor('252526'),
+	light: compatibilityColor('F3F3F3'),
 	hcDark: contrastBorder,
 	hcLight: contrastBorder,
 }, localize('tabBorder', "Border around tabs. Tabs are the containers for editors in the editor area. Multiple tabs can be opened in one editor group. There can be multiple editor groups."));
@@ -129,14 +130,14 @@ export const TAB_ACTIVE_BORDER_TOP = registerColor('tab.activeBorderTop', {
 	dark: null,
 	light: null,
 	hcDark: null,
-	hcLight: '#B5200D'
+	hcLight: compatibilityColor('B5200D')
 }, localize('tabActiveBorderTop', "Border to the top of an active tab. Tabs are the containers for editors in the editor area. Multiple tabs can be opened in one editor group. There can be multiple editor groups."));
 
 export const TAB_UNFOCUSED_ACTIVE_BORDER_TOP = registerColor('tab.unfocusedActiveBorderTop', {
 	dark: transparent(TAB_ACTIVE_BORDER_TOP, 0.5),
 	light: transparent(TAB_ACTIVE_BORDER_TOP, 0.7),
 	hcDark: null,
-	hcLight: '#B5200D'
+	hcLight: compatibilityColor('B5200D')
 }, localize('tabActiveUnfocusedBorderTop', "Border to the top of an active tab in an unfocused group. Tabs are the containers for editors in the editor area. Multiple tabs can be opened in one editor group. There can be multiple editor groups."));
 
 export const TAB_SELECTED_BORDER_TOP = registerColor('tab.selectedBorderTop', {
@@ -185,21 +186,21 @@ export const TAB_ACTIVE_MODIFIED_BORDER = registerColor('tab.activeModifiedBorde
 export const TAB_INACTIVE_MODIFIED_BORDER = registerColor('tab.inactiveModifiedBorder', {
 	dark: transparent(TAB_ACTIVE_MODIFIED_BORDER, 0.5),
 	light: transparent(TAB_ACTIVE_MODIFIED_BORDER, 0.5),
-	hcDark: Color.white,
+	hcDark: primitive('base.white', 'hcDark'),
 	hcLight: contrastBorder
 }, localize('tabInactiveModifiedBorder', "Border on the top of modified inactive tabs in an active group. Tabs are the containers for editors in the editor area. Multiple tabs can be opened in one editor group. There can be multiple editor groups."));
 
 export const TAB_UNFOCUSED_ACTIVE_MODIFIED_BORDER = registerColor('tab.unfocusedActiveModifiedBorder', {
 	dark: transparent(TAB_ACTIVE_MODIFIED_BORDER, 0.5),
 	light: transparent(TAB_ACTIVE_MODIFIED_BORDER, 0.7),
-	hcDark: Color.white,
+	hcDark: primitive('base.white', 'hcDark'),
 	hcLight: contrastBorder
 }, localize('unfocusedActiveModifiedBorder', "Border on the top of modified active tabs in an unfocused group. Tabs are the containers for editors in the editor area. Multiple tabs can be opened in one editor group. There can be multiple editor groups."));
 
 export const TAB_UNFOCUSED_INACTIVE_MODIFIED_BORDER = registerColor('tab.unfocusedInactiveModifiedBorder', {
 	dark: transparent(TAB_INACTIVE_MODIFIED_BORDER, 0.5),
 	light: transparent(TAB_INACTIVE_MODIFIED_BORDER, 0.5),
-	hcDark: Color.white,
+	hcDark: primitive('base.white', 'hcDark'),
 	hcLight: contrastBorder
 }, localize('unfocusedINactiveModifiedBorder', "Border on the top of modified inactive tabs in an unfocused group. Tabs are the containers for editors in the editor area. Multiple tabs can be opened in one editor group. There can be multiple editor groups."));
 
@@ -219,8 +220,8 @@ export const EDITOR_GROUP_FOCUSED_EMPTY_BORDER = registerColor('editorGroup.focu
 }, localize('editorGroupFocusedEmptyBorder', "Border color of an empty editor group that is focused. Editor groups are the containers of editors."));
 
 export const EDITOR_GROUP_HEADER_TABS_BACKGROUND = registerColor('editorGroupHeader.tabsBackground', {
-	dark: '#252526',
-	light: '#F3F3F3',
+	dark: compatibilityColor('252526'),
+	light: compatibilityColor('F3F3F3'),
 	hcDark: null,
 	hcLight: null
 }, localize('tabsContainerBackground', "Background color of the editor group title header when tabs are enabled. Editor groups are the containers of editors."));
@@ -239,8 +240,8 @@ export const EDITOR_GROUP_HEADER_BORDER = registerColor('editorGroupHeader.borde
 }, localize('editorTitleContainerBorder', "Border color of the editor group title header. Editor groups are the containers of editors."));
 
 export const EDITOR_GROUP_BORDER = registerColor('editorGroup.border', {
-	dark: '#444444',
-	light: '#E7E7E7',
+	dark: primitive('base.neutral.200', 'dark'),
+	light: compatibilityColor('E7E7E7'),
 	hcDark: contrastBorder,
 	hcLight: contrastBorder
 }, localize('editorGroupBorder', "Color to separate multiple editor groups from each other. Editor groups are the containers of editors."));
@@ -292,9 +293,9 @@ export const BANNER_ICON_FOREGROUND = registerColor('banner.iconForeground', edi
 // < --- Status --- >
 
 export const STATUS_BAR_FOREGROUND = registerColor('statusBar.foreground', {
-	dark: '#FFFFFF',
-	light: '#FFFFFF',
-	hcDark: '#FFFFFF',
+	dark: primitive('base.white', 'dark'),
+	light: primitive('base.white', 'light'),
+	hcDark: primitive('base.white', 'hcDark'),
 	hcLight: editorForeground
 }, localize('statusBarForeground', "Status bar foreground color when a workspace or folder is opened. The status bar is shown in the bottom of the window."));
 
@@ -302,7 +303,7 @@ export const STATUS_BAR_NO_FOLDER_FOREGROUND = registerColor('statusBar.noFolder
 
 export const STATUS_BAR_BACKGROUND = registerColor('statusBar.background', {
 	dark: '#007ACC',
-	light: '#007ACC',
+	light: compatibilityColor('007ACC'),
 	hcDark: null,
 	hcLight: null,
 }, localize('statusBarBackground', "Status bar background color when a workspace or folder is opened. The status bar is shown in the bottom of the window."));
@@ -354,8 +355,8 @@ export const STATUS_BAR_ITEM_FOCUS_BORDER = registerColor('statusBarItem.focusBo
 export const STATUS_BAR_ITEM_HOVER_BACKGROUND = registerColor('statusBarItem.hoverBackground', {
 	dark: Color.white.transparent(0.12),
 	light: Color.black.transparent(0.12),
-	hcDark: Color.black,
-	hcLight: Color.white
+	hcDark: primitive('base.black', 'hcDark'),
+	hcLight: primitive('base.white', 'hcLight')
 }, localize('statusBarItemHoverBackground', "Status bar item background color when hovering. The status bar is shown in the bottom of the window."));
 
 export const STATUS_BAR_ITEM_HOVER_FOREGROUND = registerColor('statusBarItem.hoverForeground', STATUS_BAR_FOREGROUND, localize('statusBarItemHoverForeground', "Status bar item foreground color when hovering. The status bar is shown in the bottom of the window."));
@@ -363,8 +364,8 @@ export const STATUS_BAR_ITEM_HOVER_FOREGROUND = registerColor('statusBarItem.hov
 export const STATUS_BAR_ITEM_COMPACT_HOVER_BACKGROUND = registerColor('statusBarItem.compactHoverBackground', {
 	dark: Color.white.transparent(0.12),
 	light: Color.black.transparent(0.12),
-	hcDark: Color.black,
-	hcLight: Color.white
+	hcDark: primitive('base.black', 'hcDark'),
+	hcLight: primitive('base.white', 'hcLight')
 }, localize('statusBarItemCompactHoverBackground', "Status bar item background color when hovering an item that contains two hovers. The status bar is shown in the bottom of the window."));
 
 export const STATUS_BAR_PROMINENT_ITEM_FOREGROUND = registerColor('statusBarItem.prominentForeground', STATUS_BAR_FOREGROUND, localize('statusBarProminentItemForeground', "Status bar prominent items foreground color. Prominent items stand out from other status bar entries to indicate importance. The status bar is shown in the bottom of the window."));
@@ -379,7 +380,7 @@ export const STATUS_BAR_ERROR_ITEM_BACKGROUND = registerColor('statusBarItem.err
 	dark: darken(errorForeground, .4),
 	light: darken(errorForeground, .4),
 	hcDark: null,
-	hcLight: '#B5200D'
+	hcLight: compatibilityColor('B5200D')
 }, localize('statusBarErrorItemBackground', "Status bar error items background color. Error items stand out from other status bar entries to indicate error conditions. The status bar is shown in the bottom of the window."));
 
 export const STATUS_BAR_ERROR_ITEM_FOREGROUND = registerColor('statusBarItem.errorForeground', Color.white, localize('statusBarErrorItemForeground', "Status bar error items foreground color. Error items stand out from other status bar entries to indicate error conditions. The status bar is shown in the bottom of the window."));
@@ -392,7 +393,7 @@ export const STATUS_BAR_WARNING_ITEM_BACKGROUND = registerColor('statusBarItem.w
 	dark: darken(editorWarningForeground, .4),
 	light: darken(editorWarningForeground, .4),
 	hcDark: null,
-	hcLight: '#895503'
+	hcLight: compatibilityColor('895503')
 }, localize('statusBarWarningItemBackground', "Status bar warning items background color. Warning items stand out from other status bar entries to indicate warning conditions. The status bar is shown in the bottom of the window."));
 
 export const STATUS_BAR_WARNING_ITEM_FOREGROUND = registerColor('statusBarItem.warningForeground', Color.white, localize('statusBarWarningItemForeground', "Status bar warning items foreground color. Warning items stand out from other status bar entries to indicate warning conditions. The status bar is shown in the bottom of the window."));
@@ -405,23 +406,23 @@ export const STATUS_BAR_WARNING_ITEM_HOVER_BACKGROUND = registerColor('statusBar
 // < --- Activity Bar --- >
 
 export const ACTIVITY_BAR_BACKGROUND = registerColor('activityBar.background', {
-	dark: '#333333',
+	dark: compatibilityColor('333333'),
 	light: '#2C2C2C',
-	hcDark: '#000000',
-	hcLight: '#FFFFFF'
+	hcDark: primitive('base.black', 'hcDark'),
+	hcLight: primitive('base.white', 'hcLight')
 }, localize('activityBarBackground', "Activity bar background color. The activity bar is showing on the far left or right and allows to switch between views of the side bar."));
 
 export const ACTIVITY_BAR_FOREGROUND = registerColor('activityBar.foreground', {
-	dark: Color.white,
-	light: Color.white,
-	hcDark: Color.white,
+	dark: primitive('base.white', 'dark'),
+	light: primitive('base.white', 'light'),
+	hcDark: primitive('base.white', 'hcDark'),
 	hcLight: editorForeground
 }, localize('activityBarForeground', "Activity bar item foreground color when it is active. The activity bar is showing on the far left or right and allows to switch between views of the side bar."));
 
 export const ACTIVITY_BAR_INACTIVE_FOREGROUND = registerColor('activityBar.inactiveForeground', {
 	dark: transparent(ACTIVITY_BAR_FOREGROUND, 0.4),
 	light: transparent(ACTIVITY_BAR_FOREGROUND, 0.4),
-	hcDark: Color.white,
+	hcDark: primitive('base.white', 'hcDark'),
 	hcLight: editorForeground
 }, localize('activityBarInActiveForeground', "Activity bar item foreground color when it is inactive. The activity bar is showing on the far left or right and allows to switch between views of the side bar."));
 
@@ -443,7 +444,7 @@ export const ACTIVITY_BAR_ACTIVE_FOCUS_BORDER = registerColor('activityBar.activ
 	dark: null,
 	light: null,
 	hcDark: null,
-	hcLight: '#B5200D'
+	hcLight: compatibilityColor('B5200D')
 }, localize('activityBarActiveFocusBorder', "Activity bar focus border color for the active item. The activity bar is showing on the far left or right and allows to switch between views of the side bar."));
 
 export const ACTIVITY_BAR_ACTIVE_BACKGROUND = registerColor('activityBar.activeBackground', null, localize('activityBarActiveBackground', "Activity bar background color for the active item. The activity bar is showing on the far left or right and allows to switch between views of the side bar."));
@@ -457,17 +458,17 @@ export const ACTIVITY_BAR_DRAG_AND_DROP_BORDER = registerColor('activityBar.drop
 
 export const ACTIVITY_BAR_BADGE_BACKGROUND = registerColor('activityBarBadge.background', {
 	dark: '#007ACC',
-	light: '#007ACC',
-	hcDark: '#000000',
-	hcLight: '#0F4A85'
+	light: compatibilityColor('007ACC'),
+	hcDark: primitive('base.black', 'hcDark'),
+	hcLight: compatibilityColor('0F4A85')
 }, localize('activityBarBadgeBackground', "Activity notification badge background color. The activity bar is showing on the far left or right and allows to switch between views of the side bar."));
 
 export const ACTIVITY_BAR_BADGE_FOREGROUND = registerColor('activityBarBadge.foreground', Color.white, localize('activityBarBadgeForeground', "Activity notification badge foreground color. The activity bar is showing on the far left or right and allows to switch between views of the side bar."));
 
 export const ACTIVITY_BAR_TOP_FOREGROUND = registerColor('activityBarTop.foreground', {
-	dark: '#E7E7E7',
-	light: '#424242',
-	hcDark: Color.white,
+	dark: compatibilityColor('E7E7E7'),
+	light: compatibilityColor('424242'),
+	hcDark: primitive('base.white', 'hcDark'),
 	hcLight: editorForeground
 }, localize('activityBarTop', "Active foreground color of the item in the Activity bar when it is on top / bottom. The activity allows to switch between views of the side bar."));
 
@@ -475,7 +476,7 @@ export const ACTIVITY_BAR_TOP_ACTIVE_BORDER = registerColor('activityBarTop.acti
 	dark: ACTIVITY_BAR_TOP_FOREGROUND,
 	light: ACTIVITY_BAR_TOP_FOREGROUND,
 	hcDark: contrastBorder,
-	hcLight: '#B5200D'
+	hcLight: compatibilityColor('B5200D')
 }, localize('activityBarTopActiveFocusBorder', "Focus border color for the active item in the Activity bar when it is on top / bottom. The activity allows to switch between views of the side bar."));
 
 export const ACTIVITY_BAR_TOP_ACTIVE_BACKGROUND = registerColor('activityBarTop.activeBackground', null, localize('activityBarTopActiveBackground', "Background color for the active item in the Activity bar when it is on top / bottom. The activity allows to switch between views of the side bar."));
@@ -483,7 +484,7 @@ export const ACTIVITY_BAR_TOP_ACTIVE_BACKGROUND = registerColor('activityBarTop.
 export const ACTIVITY_BAR_TOP_INACTIVE_FOREGROUND = registerColor('activityBarTop.inactiveForeground', {
 	dark: transparent(ACTIVITY_BAR_TOP_FOREGROUND, 0.6),
 	light: transparent(ACTIVITY_BAR_TOP_FOREGROUND, 0.75),
-	hcDark: Color.white,
+	hcDark: primitive('base.white', 'hcDark'),
 	hcLight: editorForeground
 }, localize('activityBarTopInActiveForeground', "Inactive foreground color of the item in the Activity bar when it is on top / bottom. The activity allows to switch between views of the side bar."));
 
@@ -515,16 +516,16 @@ export const PANEL_TITLE_BORDER = registerColor('panelTitle.border', {
 export const PANEL_TITLE_CONNECTED_TABS_BORDER = registerColor('panelTitle.connectedTabsBorder', null, localize('panelTitleConnectedTabsBorder', "Border color of connected panel tabs when the modern UI is enabled."));
 
 export const PANEL_ACTIVE_TITLE_FOREGROUND = registerColor('panelTitle.activeForeground', {
-	dark: '#E7E7E7',
-	light: '#424242',
-	hcDark: Color.white,
+	dark: compatibilityColor('E7E7E7'),
+	light: compatibilityColor('424242'),
+	hcDark: primitive('base.white', 'hcDark'),
 	hcLight: editorForeground
 }, localize('panelActiveTitleForeground', "Title color for the active panel. Panels are shown below the editor area and contain views like output and integrated terminal."));
 
 export const PANEL_INACTIVE_TITLE_FOREGROUND = registerColor('panelTitle.inactiveForeground', {
 	dark: transparent(PANEL_ACTIVE_TITLE_FOREGROUND, 0.6),
 	light: transparent(PANEL_ACTIVE_TITLE_FOREGROUND, 0.75),
-	hcDark: Color.white,
+	hcDark: primitive('base.white', 'hcDark'),
 	hcLight: editorForeground
 }, localize('panelInactiveTitleForeground', "Title color for the inactive panel. Panels are shown below the editor area and contain views like output and integrated terminal."));
 
@@ -532,7 +533,7 @@ export const PANEL_ACTIVE_TITLE_BORDER = registerColor('panelTitle.activeBorder'
 	dark: PANEL_ACTIVE_TITLE_FOREGROUND,
 	light: PANEL_ACTIVE_TITLE_FOREGROUND,
 	hcDark: contrastBorder,
-	hcLight: '#B5200D'
+	hcLight: compatibilityColor('B5200D')
 }, localize('panelActiveTitleBorder', "Border color for the active panel title. Panels are shown below the editor area and contain views like output and integrated terminal."));
 
 export const PANEL_TITLE_BADGE_BACKGROUND = registerColor('panelTitleBadge.background', ACTIVITY_BAR_BADGE_BACKGROUND, localize('panelTitleBadgeBackground', "Panel title badge background color. Panels are shown below the editor area and contain views like output and integrated terminal."));
@@ -578,15 +579,15 @@ export const BROWSER_BORDER = registerColor('browser.border', TAB_BORDER, locali
 // < --- Profiles --- >
 
 export const PROFILE_BADGE_BACKGROUND = registerColor('profileBadge.background', {
-	dark: '#4D4D4D',
-	light: '#C4C4C4',
+	dark: compatibilityColor('4D4D4D'),
+	light: primitive('base.neutral.175', 'light'),
 	hcDark: ACTIVITY_BAR_BADGE_BACKGROUND,
 	hcLight: ACTIVITY_BAR_BADGE_BACKGROUND
 }, localize('profileBadgeBackground', "Profile badge background color. The profile badge shows on top of the settings gear icon in the activity bar."));
 
 export const PROFILE_BADGE_FOREGROUND = registerColor('profileBadge.foreground', {
-	dark: Color.white,
-	light: '#333333',
+	dark: primitive('base.white', 'dark'),
+	light: compatibilityColor('333333'),
 	hcDark: ACTIVITY_BAR_BADGE_FOREGROUND,
 	hcLight: ACTIVITY_BAR_BADGE_FOREGROUND
 }, localize('profileBadgeForeground', "Profile badge foreground color. The profile badge shows on top of the settings gear icon in the activity bar."));
@@ -627,10 +628,10 @@ export const EXTENSION_BADGE_FOREGROUND = registerColor('extensionBadge.remoteFo
 // < --- Side Bar --- >
 
 export const SIDE_BAR_BACKGROUND = registerColor('sideBar.background', {
-	dark: '#252526',
-	light: '#F3F3F3',
-	hcDark: '#000000',
-	hcLight: '#FFFFFF'
+	dark: compatibilityColor('252526'),
+	light: compatibilityColor('F3F3F3'),
+	hcDark: primitive('base.black', 'hcDark'),
+	hcLight: primitive('base.white', 'hcLight')
 }, localize('sideBarBackground', "Side bar background color. The side bar is the container for views like explorer and search."));
 
 export const SIDE_BAR_FOREGROUND = registerColor('sideBar.foreground', null, localize('sideBarForeground', "Side bar foreground color. The side bar is the container for views like explorer and search."));
@@ -803,24 +804,24 @@ export const MODERN_ACTIVITY_BAR_BORDER = registerColor('modernActivityBar.borde
 // < --- Title Bar --- >
 
 export const TITLE_BAR_ACTIVE_FOREGROUND = registerColor('titleBar.activeForeground', {
-	dark: '#CCCCCC',
-	light: '#333333',
-	hcDark: '#FFFFFF',
-	hcLight: '#292929'
+	dark: primitive('base.neutral.850', 'dark'),
+	light: compatibilityColor('333333'),
+	hcDark: primitive('base.white', 'hcDark'),
+	hcLight: primitive('base.neutral.700', 'hcLight')
 }, localize('titleBarActiveForeground', "Title bar foreground when the window is active."));
 
 export const TITLE_BAR_INACTIVE_FOREGROUND = registerColor('titleBar.inactiveForeground', {
 	dark: transparent(TITLE_BAR_ACTIVE_FOREGROUND, 0.6),
 	light: transparent(TITLE_BAR_ACTIVE_FOREGROUND, 0.6),
 	hcDark: null,
-	hcLight: '#292929'
+	hcLight: primitive('base.neutral.700', 'hcLight')
 }, localize('titleBarInactiveForeground', "Title bar foreground when the window is inactive."));
 
 export const TITLE_BAR_ACTIVE_BACKGROUND = registerColor('titleBar.activeBackground', {
-	dark: '#3C3C3C',
-	light: '#DDDDDD',
-	hcDark: '#000000',
-	hcLight: '#FFFFFF'
+	dark: compatibilityColor('3C3C3C'),
+	light: compatibilityColor('DDDDDD'),
+	hcDark: primitive('base.black', 'hcDark'),
+	hcLight: primitive('base.white', 'hcLight')
 }, localize('titleBarActiveBackground', "Title bar background when the window is active."));
 
 export const TITLE_BAR_INACTIVE_BACKGROUND = registerColor('titleBar.inactiveBackground', {

@@ -10,7 +10,7 @@ import { mock } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { IExtensionResourceLoaderService } from '../../../../../platform/extensionResourceLoader/common/extensionResourceLoader.js';
 import { InMemoryStorageService, StorageScope } from '../../../../../platform/storage/common/storage.js';
-import { editorBackground, editorHoverLinkForeground, foreground, inputBackground, inputForeground } from '../../../../../platform/theme/common/colorRegistry.js';
+import { editorBackground, editorHoverLinkForeground, foreground, inputBackground, inputForeground, textLinkActiveForeground, textLinkForeground } from '../../../../../platform/theme/common/colorRegistry.js';
 import { ColorThemeData } from '../../common/colorThemeData.js';
 
 suite('ColorThemeData - loading', () => {
@@ -50,6 +50,37 @@ suite('ColorThemeData - hover link color', () => {
 		});
 
 		assert.deepStrictEqual(results, Array(4).fill({ fallback: undefined, customized: '#abcdef', restored: undefined }));
+	});
+});
+
+suite('ColorThemeData - pool defaults', () => {
+	ensureNoDisposablesAreLeakedInTestSuite();
+
+	test('theme values and customizations win over link defaults from the pool', () => {
+		const modes = ['vs', 'vs-dark', 'hc-black', 'hc-light'] as const;
+		const results = modes.map(mode => {
+			const fallback = ColorThemeData.createUnloadedTheme(mode);
+			const theme = ColorThemeData.createUnloadedTheme(mode, { [textLinkForeground]: '#123456' });
+			const explicit = theme.getColor(textLinkForeground);
+			theme.setCustomColors({ [textLinkForeground]: '#abcdef' });
+			return [
+				fallback.getColor(textLinkForeground),
+				explicit,
+				theme.getColor(textLinkForeground),
+				theme.getColor(textLinkActiveForeground),
+			];
+		});
+		assert.deepStrictEqual(results, ['#006AB1', '#3794FF', '#21A6FF', '#0F4A85'].map(hex =>
+			[hex, '#123456', '#abcdef', hex].map(value => Color.fromHex(value))));
+	});
+
+	test('high contrast validation borders still follow the customizable contrast border', () => {
+		const results = (['hc-black', 'hc-light'] as const).map(mode => {
+			const theme = ColorThemeData.createUnloadedTheme(mode, { 'inputValidation.warningBorder': '#123456' });
+			theme.setCustomColors({ contrastBorder: '#abcdef' });
+			return ['inputValidation.infoBorder', 'inputValidation.warningBorder', 'inputValidation.errorBorder'].map(id => theme.getColor(id)?.toString());
+		});
+		assert.deepStrictEqual(results, Array(2).fill(['#abcdef', '#123456', '#abcdef']));
 	});
 });
 

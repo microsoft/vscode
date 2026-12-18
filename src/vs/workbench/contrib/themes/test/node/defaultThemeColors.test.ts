@@ -12,10 +12,13 @@ import { mock } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { editorRuler, ghostTextForeground } from '../../../../../editor/common/core/editorColorRegistry.js';
 import { IExtensionResourceLoaderService } from '../../../../../platform/extensionResourceLoader/common/extensionResourceLoader.js';
-import { editorBackground, editorFindMatch, editorFindMatchForeground, editorFindMatchHighlight, editorFindMatchHighlightBorder, editorFindMatchHighlightForeground, listHoverBackground, minimapFindMatch, overviewRulerFindMatchForeground, quickInputBackground, quickInputListFocusBackground, quickInputListFocusForeground, quickInputListFocusHighlightForeground, quickInputListFocusIconForeground } from '../../../../../platform/theme/common/colorRegistry.js';
-import { ACTIVITY_BAR_BADGE_BACKGROUND, BANNER_BACKGROUND, BANNER_FOREGROUND, BANNER_ICON_FOREGROUND, EDITOR_GROUP_HEADER_CONNECTED_TABS_BACKGROUND, STATUS_BAR_ERROR_ITEM_BACKGROUND, STATUS_BAR_ERROR_ITEM_FOREGROUND, STATUS_BAR_ERROR_ITEM_HOVER_BACKGROUND, STATUS_BAR_ERROR_ITEM_HOVER_FOREGROUND, STATUS_BAR_ITEM_COMPACT_HOVER_BACKGROUND, STATUS_BAR_REMOTE_ITEM_BACKGROUND, STATUS_BAR_REMOTE_ITEM_FOREGROUND, STATUS_BAR_REMOTE_ITEM_HOVER_BACKGROUND, STATUS_BAR_REMOTE_ITEM_HOVER_FOREGROUND, TAB_BORDER, TAB_DIVIDER, TAB_INACTIVE_FOREGROUND } from '../../../../common/theme.js';
+import { editorBackground, editorFindMatch, editorFindMatchForeground, editorFindMatchHighlight, editorFindMatchHighlightBorder, editorFindMatchHighlightForeground, getColorRegistry, listHoverBackground, minimapFindMatch, overviewRulerFindMatchForeground, quickInputBackground, quickInputListFocusBackground, quickInputListFocusForeground, quickInputListFocusHighlightForeground, quickInputListFocusIconForeground } from '../../../../../platform/theme/common/colorRegistry.js';
+import { PrimitiveColor, primitiveColors } from '../../../../../platform/theme/common/colors/primitiveColors.js';
+import { statusPalette } from '../../../../../platform/theme/common/colors/semanticColors.js';
+import { ACTIVITY_BAR_BADGE_BACKGROUND, BANNER_BACKGROUND, BANNER_FOREGROUND, BANNER_ICON_FOREGROUND, EDITOR_GROUP_HEADER_CONNECTED_TABS_BACKGROUND, PANEL_BACKGROUND, STATUS_BAR_ERROR_ITEM_BACKGROUND, STATUS_BAR_ERROR_ITEM_FOREGROUND, STATUS_BAR_ERROR_ITEM_HOVER_BACKGROUND, STATUS_BAR_ERROR_ITEM_HOVER_FOREGROUND, STATUS_BAR_ITEM_COMPACT_HOVER_BACKGROUND, STATUS_BAR_REMOTE_ITEM_BACKGROUND, STATUS_BAR_REMOTE_ITEM_FOREGROUND, STATUS_BAR_REMOTE_ITEM_HOVER_BACKGROUND, STATUS_BAR_REMOTE_ITEM_HOVER_FOREGROUND, TAB_BORDER, TAB_DIVIDER, TAB_INACTIVE_FOREGROUND } from '../../../../common/theme.js';
 import { ColorThemeData } from '../../../../services/themes/common/colorThemeData.js';
 import { resolveTabDividerBorderCustomization } from '../../../../services/themes/common/tabDividerColor.js';
+import { ansiColorMap, TERMINAL_BACKGROUND_COLOR } from '../../../terminal/common/terminalColorRegistry.js';
 
 suite('Default theme colors', () => {
 	ensureNoDisposablesAreLeakedInTestSuite();
@@ -31,10 +34,194 @@ suite('Default theme colors', () => {
 		return theme;
 	}
 
+	function poolColor(kind: 'light' | 'dark', selection: PrimitiveColor | { readonly light: PrimitiveColor; readonly dark: PrimitiveColor }): Color {
+		return Color.fromHex(primitiveColors[typeof selection === 'string' ? selection : selection[kind]][kind]);
+	}
+
 	function getTokenForeground(theme: ColorThemeData, scope: string): string | undefined {
 		return theme.tokenColors.findLast(rule => {
 			return Array.isArray(rule.scope) ? rule.scope.includes(scope) : rule.scope === scope;
 		})?.settings.foreground?.toLowerCase();
+	}
+
+	for (const { kind, selector } of [{ kind: 'light', selector: 'vs' }, { kind: 'dark', selector: 'vs-dark' }] as const) {
+		test(`2027 ${kind} ANSI colors use the private palette and remain readable`, async () => {
+			const theme = await loadDefaultTheme(`2027-${kind}.json`, selector);
+			const backgrounds = [PANEL_BACKGROUND, editorBackground].map(surface => theme.getColor(TERMINAL_BACKGROUND_COLOR) ?? theme.getColor(surface)!);
+			const colors = Object.keys(ansiColorMap).map(id => {
+				const color = theme.getColor(id, false);
+				const minimumContrast = kind === 'light' && id === 'terminal.ansiBrightWhite' ? 3 : 4.5;
+				assert.ok(color && color.isOpaque(), `${id} must be an explicit, opaque theme color`);
+				for (const background of backgrounds) {
+					const contrast = color.getContrastRatio(background);
+					assert.ok(contrast >= minimumContrast, `${id} has ${contrast.toFixed(2)}:1 contrast on ${background}; expected at least ${minimumContrast}:1`);
+				}
+				return color.toString();
+			});
+			const palette = new Set(Object.entries(primitiveColors)
+				.filter(([id]) => id.startsWith('base.neutral.') || id.startsWith('decorative.'))
+				.map(([, primitive]) => Color.fromHex(primitive[kind]).toString()));
+			assert.deepStrictEqual({
+				distinct: new Set(colors).size,
+				outsidePalette: colors.filter(color => !palette.has(color)),
+			}, {
+				distinct: colors.length,
+				outsidePalette: [],
+			});
+		});
+
+		test(`2027 ${kind} uses the workbench palette without exposing private customization keys`, async () => {
+			const [base, pilot] = await Promise.all([
+				loadDefaultTheme(`2026-${kind}.json`, selector),
+				loadDefaultTheme(`2027-${kind}.json`, selector),
+			]);
+			const ids = getColorRegistry().getColors().map(color => color.id);
+			const link = 'textLink.foreground';
+			pilot.setCustomColors({ [link]: '#123456' });
+			assert.deepStrictEqual({
+				backgrounds: ['editor.background', 'sideBar.background', 'panel.background', 'input.background'].map(id => pilot.getColor(id)),
+				publicPrimitives: ids.filter(id => Object.hasOwn(primitiveColors, id) || Object.hasOwn(statusPalette, id)),
+				overridden: pilot.getColor(link),
+				focus: pilot.getColor('focusBorder', false),
+				linkOriginal: pilot.getColor(link, false, true),
+				warning: pilot.getColor('problemsWarningIcon.foreground', false),
+				gitAdded: pilot.getColor('gitDecoration.addedResourceForeground', false),
+				remote: [STATUS_BAR_REMOTE_ITEM_BACKGROUND, ACTIVITY_BAR_BADGE_BACKGROUND].map(id => pilot.getColor(id, false)),
+				editorError: pilot.getColor('editorError.foreground', false),
+			}, {
+				backgrounds: (['base.neutral.0', { light: 'base.neutral.10', dark: 'base.neutral.20' }, { light: 'base.neutral.10', dark: 'base.neutral.20' }, { light: 'base.neutral.10', dark: 'base.neutral.20' }] as const).map(selection => poolColor(kind, selection)),
+				publicPrimitives: [],
+				overridden: Color.fromHex('#123456'),
+				focus: poolColor(kind, 'accent.primary.750'),
+				linkOriginal: poolColor(kind, 'accent.primary.750'),
+				warning: poolColor(kind, { light: 'decorative.yellow.550', dark: 'decorative.yellow.800' }),
+				gitAdded: poolColor(kind, { light: 'decorative.green.700', dark: 'decorative.green.800' }),
+				remote: [0, 1].map(() => poolColor(kind, { light: 'accent.primary.600', dark: 'accent.primary.400' })),
+				editorError: poolColor(kind, { light: 'decorative.red.550', dark: 'decorative.red.600' }),
+			});
+			assert.deepStrictEqual(pilot.getColor('editor.foreground'), base.getColor('editor.foreground'));
+		});
+
+		test(`2027 ${kind} overrides only selected syntax foregrounds and user rules still win`, async () => {
+			const [base, pilot] = await Promise.all([
+				loadDefaultTheme(`2026-${kind}.json`, selector),
+				loadDefaultTheme(`2027-${kind}.json`, selector),
+			]);
+			const expected = {
+				'keyword': poolColor(kind, 'decorative.red.800'),
+				'entity.name.function': poolColor(kind, { light: 'decorative.purple.650', dark: 'decorative.purple.800' }),
+				'string': poolColor(kind, 'decorative.blue.850'),
+			};
+			const background = pilot.getColor(editorBackground)!;
+			for (const [scope, color] of Object.entries(expected)) {
+				assert.strictEqual(getTokenForeground(pilot, scope), color.toString());
+				assert.ok(color.getContrastRatio(background) >= 4.5, `${scope} must remain readable on the editor background`);
+			}
+			assert.strictEqual(getTokenForeground(pilot, 'comment'), getTokenForeground(base, 'comment'));
+			pilot.setCustomTokenColors({ textMateRules: [{ scope: 'keyword', settings: { foreground: '#123456' } }] });
+			assert.strictEqual(getTokenForeground(pilot, 'keyword'), '#123456');
+		});
+
+		test(`2027 ${kind} uses the warning role without coupling independent public keys`, async () => {
+			const pilot = await loadDefaultTheme(`2027-${kind}.json`, selector);
+			const warning = poolColor(kind, statusPalette['status.warning.indicator']).toString();
+			pilot.setCustomColors({ 'inputValidation.warningBorder': '#123456' });
+			assert.deepStrictEqual(
+				['inputValidation.warningBorder', 'problemsWarningIcon.foreground', 'notificationsWarningIcon.foreground'].map(id => pilot.getColor(id)?.toString()),
+				['#123456', warning, warning],
+			);
+		});
+
+		test(`2027 ${kind} workbench accents and status colors remain readable`, async () => {
+			const theme = await loadDefaultTheme(`2027-${kind}.json`, selector);
+			const textSurface = theme.getColor(editorBackground)!;
+			const sidebar = theme.getColor('sideBar.background')!;
+			const selected = theme.getColor('list.activeSelectionBackground')!.makeOpaque(sidebar);
+			const pairs: (readonly [foreground: string, background: Color, minimum: number])[] = [
+				['textLink.foreground', textSurface, 4.5],
+				['textLink.activeForeground', textSurface, 4.5],
+				['button.foreground', theme.getColor('button.background')!, 4.5],
+				['button.foreground', theme.getColor('button.hoverBackground')!, 4.5],
+				['focusBorder', theme.getColor('input.background')!, 3],
+				['input.border', theme.getColor('input.background')!, 3],
+				...(['Error', 'Warning', 'Info'].map(role => [`problems${role}Icon.foreground`, theme.getColor(PANEL_BACKGROUND)!, 3] as const)),
+				...(['Error', 'Warning', 'Info'].map(role => [`editor${role}.foreground`, textSurface, 3] as const)),
+				['statusBar.debuggingForeground', theme.getColor('statusBar.debuggingBackground')!, 4.5],
+				['statusBarItem.remoteForeground', theme.getColor(STATUS_BAR_REMOTE_ITEM_BACKGROUND)!, 4.5],
+				['statusBarItem.remoteHoverForeground', theme.getColor(STATUS_BAR_REMOTE_ITEM_HOVER_BACKGROUND)!, 4.5],
+				['statusBarItem.prominentForeground', theme.getColor('statusBarItem.prominentBackground')!, 4.5],
+				['statusBarItem.prominentHoverForeground', theme.getColor('statusBarItem.prominentHoverBackground')!, 4.5],
+				['statusBarItem.focusBorder', theme.getColor('statusBar.background')!, 3],
+				...(['added', 'modified', 'deleted', 'renamed'].map(role => [`gitDecoration.${role}ResourceForeground`, selected, 4.5] as const)),
+				...(['foreground', 'descriptionForeground', 'sideBar.foreground', 'activityBar.inactiveForeground', 'statusBar.foreground', 'tab.inactiveForeground'].map(id => [id, sidebar, 4.5] as const)),
+				...(['editor.foreground', 'editorLineNumber.foreground', 'editor.placeholder.foreground', 'breadcrumb.foreground'].map(id => [id, textSurface, 4.5] as const)),
+				['list.activeSelectionForeground', selected, 4.5],
+				['list.inactiveSelectionForeground', theme.getColor('list.inactiveSelectionBackground')!.makeOpaque(sidebar), 4.5],
+				['tab.activeForeground', theme.getColor('tab.activeBackground')!, 4.5],
+				['badge.foreground', theme.getColor('badge.background')!, 4.5],
+				['quickInputList.focusForeground', theme.getColor(quickInputListFocusBackground)!, 4.5],
+				['menu.selectionForeground', theme.getColor('menu.selectionBackground')!.makeOpaque(theme.getColor('menu.background')!), 4.5],
+				['notifications.foreground', theme.getColor('notifications.background')!, 4.5],
+				['input.placeholderForeground', theme.getColor('input.background')!, 4.5],
+				['checkbox.border', theme.getColor('checkbox.background')!, 3],
+				...(['info', 'warning', 'error'].map(role => [`inputValidation.${role}Foreground`, theme.getColor(`inputValidation.${role}Background`)!, 4.5] as const)),
+				...(['info', 'warning', 'error'].map(role => [`inputValidation.${role}Border`, theme.getColor(`inputValidation.${role}Background`)!, 3] as const)),
+			];
+			for (const [id, background, minimum] of pairs) {
+				const foreground = theme.getColor(id);
+				assert.ok(foreground, `${id} must resolve to a color`);
+				const contrast = foreground.getContrastRatio(background);
+				assert.ok(contrast >= minimum, `${id} has ${contrast.toFixed(2)}:1 contrast on ${background}; expected at least ${minimum}:1`);
+			}
+		});
+
+		test(`2027 ${kind} change and check indicators share colors without sharing customization keys`, async () => {
+			const theme = await loadDefaultTheme(`2027-${kind}.json`, selector);
+			theme.setCustomColors({ 'chat.linesAddedForeground': '#123456' });
+			const colors = (ids: string[]) => ids.map(id => theme.getColor(id, false)?.toString());
+			assert.deepStrictEqual({
+				customizedAddedCount: theme.getColor('chat.linesAddedForeground')?.toString(),
+				addedLabel: colors(['gitDecoration.addedResourceForeground']),
+				removedLabels: colors(['chat.linesRemovedForeground', 'gitDecoration.deletedResourceForeground']),
+				addedMarks: colors(['editorGutter.addedBackground', 'testing.iconPassed', 'charts.green']),
+				removedMarks: colors(['editorGutter.deletedBackground', 'testing.iconFailed', 'charts.red']),
+				attentionMarks: colors(['agentSessionNeedsInput.foreground', 'testing.iconQueued', 'editorLightBulb.foreground']),
+			}, {
+				customizedAddedCount: '#123456',
+				addedLabel: Array(1).fill(poolColor(kind, { light: 'decorative.green.700', dark: 'decorative.green.800' }).toString()),
+				removedLabels: Array(2).fill(poolColor(kind, 'decorative.red.800').toString()),
+				addedMarks: Array(3).fill(poolColor(kind, { light: 'decorative.green.550', dark: 'decorative.green.700' }).toString()),
+				removedMarks: Array(3).fill(poolColor(kind, { light: 'decorative.red.550', dark: 'decorative.red.600' }).toString()),
+				attentionMarks: Array(3).fill(poolColor(kind, { light: 'decorative.yellow.550', dark: 'decorative.yellow.800' }).toString()),
+			});
+		});
+
+		test(`2027 ${kind} change counts, status icons and diff text remain readable`, async () => {
+			const theme = await loadDefaultTheme(`2027-${kind}.json`, selector);
+			const editor = theme.getColor(editorBackground)!;
+			const sidebar = theme.getColor('sideBar.background')!;
+			const panel = theme.getColor(PANEL_BACKGROUND)!;
+			const selection = theme.getColor('list.activeSelectionBackground')!;
+			const pairs = [
+				...['chat.linesAddedForeground', 'chat.linesRemovedForeground'].flatMap(id =>
+					[sidebar, panel].flatMap(surface => [surface, selection.makeOpaque(surface)]).map(surface => [id, surface, 4.5] as const)),
+				...['agentSessionNeedsInput.foreground', 'testing.iconPassed', 'testing.iconFailed', 'testing.iconQueued', 'charts.green', 'charts.red', 'charts.purple'].flatMap(id =>
+					[sidebar, panel].flatMap(surface => [surface, selection.makeOpaque(surface)]).map(surface => [id, surface, 3] as const)),
+				...['editorGutter.addedBackground', 'editorGutter.deletedBackground', 'editorGutter.modifiedBackground', 'editorLightBulb.foreground'].map(id => [id, editor, 3] as const),
+			];
+			for (const [id, surface, minimum] of pairs) {
+				const ratio = theme.getColor(id, false)!.getContrastRatio(surface);
+				assert.ok(ratio >= minimum, `${id} has ${ratio.toFixed(2)}:1 contrast on ${surface}; expected at least ${minimum}:1`);
+			}
+			for (const change of ['inserted', 'removed']) {
+				const line = theme.getColor(`diffEditor.${change}LineBackground`, false)!;
+				const text = theme.getColor(`diffEditor.${change}TextBackground`, false)!;
+				assert.ok(line.rgba.a > 0 && line.rgba.a < text.rgba.a && text.rgba.a < 1, `${change} text must be emphasized without hiding the underlying line`);
+				const surface = text.makeOpaque(line.makeOpaque(editor));
+				const ratio = theme.getColor('editor.foreground')!.getContrastRatio(surface);
+				assert.ok(ratio >= 4.5, `${change} text has ${ratio.toFixed(2)}:1 contrast on ${surface}; expected at least 4.5:1`);
+			}
+		});
 	}
 
 	test('Light Modern Quick Pick focus is distinct from idle and hovered rows with readable content', async () => {
