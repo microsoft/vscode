@@ -16,7 +16,7 @@ import { IStickyScrollNodeSourceRange } from '../../../../../base/browser/ui/tre
 import { ITreeNode, ITreeRenderer } from '../../../../../base/browser/ui/tree/tree.js';
 import { ActionRunner, IAction, toAction } from '../../../../../base/common/actions.js';
 import { coalesce, distinct } from '../../../../../base/common/arrays.js';
-import { findLast } from '../../../../../base/common/arraysFind.js';
+import { findFirst, findLast } from '../../../../../base/common/arraysFind.js';
 import { Codicon } from '../../../../../base/common/codicons.js';
 import { renderScheduledRequestAbsoluteTime, renderScheduledRequestTime } from './chatScheduledRequestTime.js';
 import { toErrorMessage } from '../../../../../base/common/errorMessage.js';
@@ -962,8 +962,8 @@ class ChatWorkingProgressAnchor implements IChatContentPart {
 		return this._part;
 	}
 
-	hasSameContent(other: IChatRendererContent, followingContent: IChatRendererContent[], element: ChatTreeItem): boolean {
-		return this._part?.hasSameContent(other, followingContent, element) ?? false;
+	hasSameContent(other: IChatRendererContent): boolean {
+		return this._part?.hasSameContent(other) ?? false;
 	}
 
 	dispose(): void {
@@ -4194,6 +4194,7 @@ export class ChatListItemRenderer extends Disposable implements ITreeRenderer<Ch
 		let codeBlockStartIndex = 0;
 		let treeStartIndex = 0;
 		let displacedWorkingPart: IChatContentPart | undefined;
+		const lastNonProgressIndex = contentForThisTurn.findLastIndex(part => part.kind !== 'progressMessage');
 		const thinkingRenderPass: { endIndex: number; active: ChatThinkingContentPart[] } = { endIndex: 0, active: [] };
 		const renderParts = () => partsToRender.forEach((partToRender, contentIndex) => {
 			// Accumulate counts from the part that ended up at the previous index
@@ -4213,7 +4214,7 @@ export class ChatListItemRenderer extends Disposable implements ITreeRenderer<Ch
 
 			const alreadyRenderedPart = templateData.renderedParts?.[contentIndex];
 			if (partToRender?.kind === 'progressMessage' && alreadyRenderedPart instanceof ChatProgressContentPart
-				&& alreadyRenderedPart.tryUpdateProgress(partToRender, contentForThisTurn.slice(contentIndex + 1), element)) {
+				&& alreadyRenderedPart.tryUpdateProgress(partToRender, contentForThisTurn, element, contentIndex, lastNonProgressIndex)) {
 				renderedParts[contentIndex] = alreadyRenderedPart;
 				return;
 			}
@@ -4255,7 +4256,7 @@ export class ChatListItemRenderer extends Disposable implements ITreeRenderer<Ch
 				}
 			}
 
-			if (partToRender.kind === 'working' && displacedWorkingPart?.hasSameContent(partToRender, contentForThisTurn.slice(contentIndex + 1), element)) {
+			if (partToRender.kind === 'working' && displacedWorkingPart?.hasSameContent(partToRender, contentForThisTurn, element, contentIndex, lastNonProgressIndex)) {
 				renderedParts[contentIndex] = displacedWorkingPart;
 				displacedWorkingPart = undefined;
 				return;
@@ -4264,7 +4265,7 @@ export class ChatListItemRenderer extends Disposable implements ITreeRenderer<Ch
 			// keep existing thinking part instance during streaming and update it in place
 			const workingPartToPreserve = this.asWorkingProgressPart(alreadyRenderedPart)
 				&& partToRender.kind !== 'working'
-				&& contentForThisTurn.slice(contentIndex + 1).some(part => part.kind === 'working')
+				&& findFirst(contentForThisTurn, part => part.kind === 'working', contentIndex + 1)
 				? alreadyRenderedPart : undefined;
 			if (alreadyRenderedPart) {
 				if (!rebuildThinkingGroup && partToRender.kind === 'thinking' && alreadyRenderedPart instanceof ChatThinkingContentPart && !alreadyRenderedPart.isToolChain) {
@@ -4328,6 +4329,7 @@ export class ChatListItemRenderer extends Disposable implements ITreeRenderer<Ch
 				elementIndex: elementIndex,
 				content: contentForThisTurn,
 				contentIndex: contentIndex,
+				lastNonProgressIndex,
 				suppressProgressShimmer: this.isPersistentProgressEnabled() && this.rendererOptions.renderStyle !== 'minimal',
 				registerThinkingTitle: (header, getRequest, acceptTitle, newlyCompleted) => this._thinkingTitles.register(header, getRequest, acceptTitle, newlyCompleted),
 				isConversation: this.isConversationProgress(),
@@ -4506,8 +4508,7 @@ export class ChatListItemRenderer extends Disposable implements ITreeRenderer<Ch
 	}
 
 	private insertRebuiltContentPart(node: HTMLElement, contentIndex: number, templateData: IChatListItemTemplate, retainedProgress?: HTMLElement): void {
-		const followingPart = templateData.renderedParts?.slice(contentIndex + 1)
-			.find(part => part?.domNode && templateData.value.contains(part.domNode));
+		const followingPart = templateData.renderedParts && findFirst(templateData.renderedParts, part => part?.domNode && templateData.value.contains(part.domNode), contentIndex + 1);
 		let anchor = followingPart?.domNode;
 		while (anchor?.parentElement && anchor.parentElement !== templateData.value) {
 			anchor = anchor.parentElement;
@@ -4816,13 +4817,9 @@ export class ChatListItemRenderer extends Disposable implements ITreeRenderer<Ch
 					partsToRender.push(part);
 
 					// Consumed full markdown chunk- need to ensure that all following non-markdown parts are rendered
-					for (const nextPart of renderableResponse.slice(i + 1)) {
-						if (nextPart.kind !== 'markdownContent') {
-							i++;
-							partsToRender.push(nextPart);
-						} else {
-							break;
-						}
+					while (i + 1 < renderableResponse.length && renderableResponse[i + 1].kind !== 'markdownContent') {
+						i++;
+						partsToRender.push(renderableResponse[i]);
 					}
 				} else {
 					// Only taking part of this markdown part
@@ -4839,7 +4836,7 @@ export class ChatListItemRenderer extends Disposable implements ITreeRenderer<Ch
 
 				if (numNeededWords <= 0) {
 					// Collected all words and following non-markdown parts if needed, done
-					if (renderableResponse.slice(i + 1).some(part => part.kind === 'markdownContent')) {
+					if (findFirst(renderableResponse, part => part.kind === 'markdownContent', i + 1)) {
 						moreContentAvailable = true;
 					}
 					break;
@@ -4925,6 +4922,7 @@ export class ChatListItemRenderer extends Disposable implements ITreeRenderer<Ch
 	private diff(renderedParts: ReadonlyArray<IChatContentPart>, contentToRender: ReadonlyArray<IChatRendererContent>, element: ChatTreeItem): ReadonlyArray<IChatRendererContent | null> {
 		const diff: (IChatRendererContent | null)[] = [];
 		const imageContent = isResponseVM(element) ? element.response.value : contentToRender;
+		const lastNonProgressIndex = contentToRender.findLastIndex(part => part.kind !== 'progressMessage');
 		for (let i = 0; i < contentToRender.length; i++) {
 			const content = contentToRender[i];
 			const renderedPart = renderedParts[i];
@@ -4942,7 +4940,7 @@ export class ChatListItemRenderer extends Disposable implements ITreeRenderer<Ch
 				&& isImageGenerationToolInvocation(content)
 				&& getImageGenerationBatch(imageContent, content.toolCallId).length > 1;
 
-			if (promotesStandaloneTool || groupsStandaloneTool || groupsImageTool || !renderedPart || !renderedPart.hasSameContent(content, contentToRender.slice(i + 1), element)) {
+			if (promotesStandaloneTool || groupsStandaloneTool || groupsImageTool || !renderedPart || !renderedPart.hasSameContent(content, contentToRender, element, i, lastNonProgressIndex)) {
 				diff.push(content);
 			} else {
 				// null -> no change
@@ -5724,7 +5722,7 @@ export class ChatListItemRenderer extends Disposable implements ITreeRenderer<Ch
 		return this.renderNoContent(other => other.kind === content.kind && other.id === content.id);
 	}
 
-	private renderNoContent(equals: (other: IChatRendererContent, followingContent: IChatRendererContent[], element: ChatTreeItem) => boolean, thinkingPartOwner?: ChatThinkingContentPart): IChatContentPart {
+	private renderNoContent(equals: IChatContentPart['hasSameContent'], thinkingPartOwner?: ChatThinkingContentPart): IChatContentPart {
 		const part: IChatContentPart = {
 			dispose: () => { },
 			domNode: undefined,
@@ -5953,8 +5951,8 @@ export class ChatListItemRenderer extends Disposable implements ITreeRenderer<Ch
 					lastThinking.appendItem(createToolPart, toolInvocation.toolId, toolInvocation, templateData.value, undefined, partToReuse);
 					retainedToolParts?.deleteAndLeak(toolInvocation.toolCallId);
 					this.setupConfirmationTransitionWatcher(toolInvocation, lastThinking, () => lazilyCreatedPart, createToolPart, context, templateData);
-					return this.renderNoContent((other, followingContent, element) => lazilyCreatedPart ?
-						lazilyCreatedPart.hasSameContent(other, followingContent, element) :
+					return this.renderNoContent((other, content, element, contentIndex) => lazilyCreatedPart ?
+						lazilyCreatedPart.hasSameContent(other, content, element, contentIndex) :
 						toolInvocation.kind === other.kind, lastThinking);
 				}
 			} else {
@@ -6610,8 +6608,8 @@ export class ChatListItemRenderer extends Disposable implements ITreeRenderer<Ch
 			const subagentPart = this.getSubagentPart(templateData.renderedParts, content.subAgentInvocationId);
 			if (subagentPart) {
 				subagentPart.appendEditItem(() => ({ domNode: editPart.domNode, disposable: editPart }), partId, editPart, editPart);
-				const shim = this.renderNoContent((other, followingContent, element) =>
-					other.kind === 'externalEdit' && other.undoStopId === content.undoStopId && editPart.hasSameContent(other, followingContent, element));
+				const shim = this.renderNoContent((other, parts, element) =>
+					other.kind === 'externalEdit' && other.undoStopId === content.undoStopId && editPart.hasSameContent(other, parts, element));
 				this.subagentEditItems.set(shim, { subagentPart, partId });
 				return shim;
 			}
