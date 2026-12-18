@@ -89,8 +89,9 @@ export class SessionWorkspaceEditorInput extends EditorInput implements IModalEd
 
 	/**
 	 * @param extUri compares workspace files as the workspaces service does, such as without case where paths ignore it
+	 * @param sharedAppearance whether the editor shows the shared appearance form, which keeps its draft on a press beside it
 	 */
-	constructor(target: SessionWorkspaceEditorTarget, private readonly extUri: IExtUri) {
+	constructor(target: SessionWorkspaceEditorTarget, private readonly extUri: IExtUri, private readonly sharedAppearance = false) {
 		super();
 		this._target = target;
 	}
@@ -197,6 +198,8 @@ export class SessionWorkspaceEditorInput extends EditorInput implements IModalEd
 			canMaximize: false,
 			compactHeader: true,
 			fitToContent: true,
+			// With the shared appearance form, a press beside the dialog would discard its draft; Escape, Close and Cancel dismiss it
+			...(this.sharedAppearance ? { closeOnClickOutside: false } : {}),
 		};
 	}
 }

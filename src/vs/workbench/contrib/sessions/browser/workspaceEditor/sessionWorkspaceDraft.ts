@@ -42,7 +42,7 @@ export class SessionWorkspaceDraftModel {
 		this._color = initial.color;
 	}
 
-	get name(): string { return this._nameEdited ? this._name : this._folders.length ? basename(this._folders[0]) : ''; }
+	get name(): string { return this._nameEdited ? this._name : this._folders.length ? basename(this._folders[0]) : this._name; }
 	get nameEdited(): boolean { return this._nameEdited; }
 	get folders(): readonly URI[] { return this._folders; }
 	get icon(): string | undefined { return this._icon; }
