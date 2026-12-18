@@ -5696,9 +5696,10 @@ suite('CopilotSessionLauncher working directory trust', () => {
 	const trusted = (...uris: URI[]): IAgentHostWorkspaceTrust => ({ enabled: true, trustedUris: uris.map(uri => uri.toString()) });
 
 	/**
-	 * Records open-time options, any post-resume folder grant, and the grant the wrapper recorded.
+	 * Records open-time options and the grant the wrapper recorded, or the launch error. With `resumeTrustError`, the
+	 * runtime fails a resume that declares working-directory trust with that message.
 	 */
-	async function trustFor(kind: 'create' | 'resume' | 'fallback', trust: IAgentHostWorkspaceTrust | undefined, plan?: Partial<Pick<CopilotSessionLaunchPlan, 'workingDirectory' | 'workspaceless' | 'worktreeRepository' | 'workspace'>>, capture: 'trust' | 'repositoryHooks' | 'hostHooks' = 'trust', hooksEnabled?: boolean, grantAccepted = true): Promise<{ calls: string[]; recorded: string | undefined }> {
+	async function trustFor(kind: 'create' | 'resume' | 'fallback', trust: IAgentHostWorkspaceTrust | undefined, plan?: Partial<Pick<CopilotSessionLaunchPlan, 'workingDirectory' | 'workspaceless' | 'worktreeRepository' | 'workspace'>>, capture: 'trust' | 'repositoryHooks' | 'hostHooks' = 'trust', hooksEnabled?: boolean, resumeTrustError?: string): Promise<{ calls: string[]; recorded: string | undefined } | { calls: string[]; error: string }> {
 		const calls: string[] = [];
 		const record = (config: CreateSessionOptions | undefined) => calls.push({
 			hostHooks: () => String(config?.hooks?.enableHostHooks),
@@ -5712,16 +5713,6 @@ suite('CopilotSessionLauncher working directory trust', () => {
 			rpc: {
 				agent: emptyAgentCatalog,
 				options: { update: async () => ({ success: true }) },
-				permissions: {
-					folderTrust: {
-						addSessionTrusted: async ({ path }: { path: string }) => {
-							if (capture === 'trust') {
-								calls.push(`grant ${path}`);
-							}
-							return { success: grantAccepted };
-						},
-					},
-				},
 			},
 		} as unknown as CopilotSession;
 		const client: CopilotSessionLaunchPlan['client'] = {
@@ -5733,6 +5724,9 @@ suite('CopilotSessionLauncher working directory trust', () => {
 			deleteSession: async () => { assert.fail('Unexpected deletion'); },
 			resumeSession: async (_sessionId, config) => {
 				record(config);
+				if (resumeTrustError && config?.filesystem?.trustWorkingDirectory) {
+					throw Object.assign(new Error(resumeTrustError), { code: -32603 });
+				}
 				if (kind === 'fallback') {
 					throw Object.assign(new Error('Session has no events'), { code: -32603 });
 				}
@@ -5760,6 +5754,8 @@ suite('CopilotSessionLauncher working directory trust', () => {
 		try {
 			const wrapper = sessions.add(await launcher.launch(launchPlan, testRuntime));
 			return { calls, recorded: wrapper.launchWorkingDirectoryTrust };
+		} catch (error) {
+			return { calls, error: error instanceof Error ? error.message : String(error) };
 		} finally {
 			sessions.dispose();
 			await launcher.disposeByokProxyHandle();
@@ -5784,20 +5780,37 @@ suite('CopilotSessionLauncher working directory trust', () => {
 		});
 	});
 
-	test('grants only session trust after resuming a trusted folder, without blocking untrusted or refused resumes', async () => {
-		assert.deepStrictEqual({
-			resumeTrusted: await trustFor('resume', trusted(folder)),
-			resumeUntrusted: await trustFor('resume', trusted(URI.file('/repos/other'))),
-			resumeScratch: await trustFor('resume', trusted(folder), { workspaceless: true }),
-			resumeRefused: await trustFor('resume', trusted(folder), undefined, 'trust', undefined, false),
-			fallback: await trustFor('fallback', trusted(folder)),
-		}, {
-			resumeTrusted: { calls: ['absent', `grant ${folder.fsPath}`], recorded: 'session' },
-			resumeUntrusted: { calls: ['absent'], recorded: undefined },
-			resumeScratch: { calls: ['absent'], recorded: undefined },
-			resumeRefused: { calls: ['absent', `grant ${folder.fsPath}`], recorded: undefined },
-			fallback: { calls: ['absent', 'session'], recorded: 'session' },
-		});
+	test('declares session trust when resuming a trusted existing folder, without blocking ineligible or rejected resumes', async () => {
+		const root = await realpath(await mkdtemp(join(tmpdir(), 'copilot-resume-trust-')));
+		try {
+			const existing = URI.file(join(root, 'project'));
+			const worktree = URI.file(join(root, 'project.worktrees', 'agents-task'));
+			await mkdir(worktree.fsPath, { recursive: true });
+			await mkdir(existing.fsPath, { recursive: true });
+			assert.deepStrictEqual({
+				resumeTrusted: await trustFor('resume', trusted(existing), { workingDirectory: existing }),
+				resumeWorktree: await trustFor('resume', trusted(existing), { workingDirectory: worktree, worktreeRepository: existing }),
+				resumeUntrusted: await trustFor('resume', trusted(URI.file('/repos/other')), { workingDirectory: existing }),
+				resumeScratch: await trustFor('resume', trusted(existing), { workingDirectory: existing, workspaceless: true }),
+				resumeVirtual: await trustFor('resume', { enabled: false, trustedUris: [] }, { workingDirectory: URI.from({ scheme: 'vscode-vfs', path: '/repos/project' }) }),
+				resumeMissingDirectory: await trustFor('resume', trusted(URI.file(root)), { workingDirectory: URI.file(join(root, 'missing')) }),
+				resumeRejected: await trustFor('resume', trusted(existing), { workingDirectory: existing }, 'trust', undefined, 'trustWorkingDirectory requires an existing workingDirectory that is a directory: not found'),
+				resumeUnrelatedFailure: await trustFor('resume', trusted(existing), { workingDirectory: existing }, 'trust', undefined, 'Custom agent \'trustWorkingDirectory\' not found'),
+				fallback: await trustFor('fallback', trusted(existing), { workingDirectory: existing }),
+			}, {
+				resumeTrusted: { calls: ['session'], recorded: 'session' },
+				resumeWorktree: { calls: ['session'], recorded: 'session' },
+				resumeUntrusted: { calls: ['absent'], recorded: undefined },
+				resumeScratch: { calls: ['absent'], recorded: undefined },
+				resumeVirtual: { calls: ['absent'], recorded: undefined },
+				resumeMissingDirectory: { calls: ['absent'], recorded: undefined },
+				resumeRejected: { calls: ['session', 'absent'], recorded: undefined },
+				resumeUnrelatedFailure: { calls: ['session'], error: 'Custom agent \'trustWorkingDirectory\' not found' },
+				fallback: { calls: ['session', 'session'], recorded: 'session' },
+			});
+		} finally {
+			await rm(root, { recursive: true, force: true });
+		}
 	});
 
 	test('loads repository hooks only for a trusted working directory', async () => {

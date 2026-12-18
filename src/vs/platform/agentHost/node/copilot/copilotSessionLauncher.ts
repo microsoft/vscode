@@ -30,7 +30,7 @@ import { getByokLmSelectionModelId, isByokLmAgentModelId, resolveByokLmEnablemen
 import { LOCAL_MODEL_SENTINEL_PROVIDER_NAME } from '../../common/localModel.js';
 import { AgentHostAutoApprovePolicyRestrictedConfigKey, AgentHostByokModelsEnabledConfigKey, AgentHostCanvasesEnabledConfigKey, AgentHostHandoffsEnabledConfigKey, AgentHostHooksEnabledConfigKey, AgentHostMcpConnectorsEnabledConfigKey, AgentHostMcpSkillsEnabledConfigKey, AgentHostNextActionPredictionEnabledConfigKey, AgentHostTelemetryLevelConfigKey, AgentHostWorkspaceTrustConfigKey, agentHostConfigValueToTelemetryLevel, platformRootSchema, type AgentHostMcpServers, type IAgentHostWorkspaceTrust } from '../../common/agentHostSchema.js';
 import { isAgentHostWorkspaceTrusted } from '../../common/agentHostWorkspaceTrust.js';
-import { Promises } from '../../../../base/node/pfs.js';
+import { Promises, SymlinkSupport } from '../../../../base/node/pfs.js';
 import { isWorktreeUnderRepository } from '../../common/worktreePaths.js';
 import { getCopilotApprovalPolicy, isManagedWorkspaceRetrievalWithheld, isWithheldClientTool, MANAGED_WORKSPACE_RETRIEVAL_CLIENT_TOOLS } from './copilotApprovalPolicy.js';
 import { AGENT_HOST_COPILOT_CLIENT_NAME, COPILOT_MANAGED_SETTINGS_TIMEOUT_MS, type CopilotManagedSettingsActivityReporter, type CopilotManagedSettingsResolver, resolveCopilotManagedSettings } from './copilotManagedSettings.js';
@@ -728,6 +728,17 @@ function isCustomAgentNotFoundError(err: unknown): boolean {
 }
 
 /**
+ * The runtime's rejections of a `trustWorkingDirectory` declaration for a working directory it cannot validate as an
+ * existing local directory; resuming without the declaration keeps the session's previous behavior.
+ */
+const RECOVERABLE_WORKING_DIRECTORY_TRUST_ERROR = /\btrustWorkingDirectory (?:requires an? (?:nonblank|absolute|existing) workingDirectory\b|is not supported (?:with an RPC session filesystem provider|for remote sessions)\b|does not match the created session's workingDirectory\b)/;
+
+/** Whether the runtime rejected a session open because it could not validate its `trustWorkingDirectory` declaration. */
+function isWorkingDirectoryTrustError(err: unknown): boolean {
+	return !isCustomAgentNotFoundError(err) && RECOVERABLE_WORKING_DIRECTORY_TRUST_ERROR.test(getErrorMessage(err));
+}
+
+/**
  * Resolves the reasoning effort: a recognized override level wins over the
  * model picker's thinking level; an unrecognized override is ignored (degrades
  * to the picker). Validation is against the known effort levels only — the
@@ -1365,9 +1376,10 @@ export class CopilotSessionLauncher implements ICopilotSessionLauncher {
 		let fallbackPlan = plan;
 		let fallbackConfig: ICopilotSessionConfig = config;
 		const session = AgentSession.uri('copilotcli', plan.sessionId);
+		const resumeTrust = await this._getResumeWorkingDirectoryTrust(plan, config);
 		try {
-			const raw = await this._resumeSession(session, plan, config);
-			return this._finalizeSession(raw, sandboxConfig, plan, plan.fallback.model?.id, config, runtime, built.customAgentHooksEnabled, built.hooksEnabled, undefined, built.resumeAutoTier);
+			const { raw, trustWorkingDirectory } = await this._resumeSession(session, plan, config, resumeTrust);
+			return this._finalizeSession(raw, sandboxConfig, plan, plan.fallback.model?.id, config, runtime, built.customAgentHooksEnabled, built.hooksEnabled, trustWorkingDirectory, built.resumeAutoTier);
 		} catch (err) {
 			let resumeError = err;
 			const errCode = getCopilotSdkErrorCode(resumeError);
@@ -1378,8 +1390,8 @@ export class CopilotSessionLauncher implements ICopilotSessionLauncher {
 				fallbackConfig = { ...config, agents: { ...config.agents, selected: undefined } };
 				this._logService.warn(`[Copilot:${plan.sessionId}] Stored custom agent '${plan.resolvedAgentName}' was not found; retrying resume without a custom agent`);
 				try {
-					const raw = await this._resumeSession(session, fallbackPlan, fallbackConfig);
-					return this._finalizeSession(raw, sandboxConfig, fallbackPlan, fallbackPlan.fallback.model?.id, fallbackConfig, runtime, built.customAgentHooksEnabled, built.hooksEnabled, undefined, built.resumeAutoTier);
+					const { raw, trustWorkingDirectory } = await this._resumeSession(session, fallbackPlan, fallbackConfig, resumeTrust);
+					return this._finalizeSession(raw, sandboxConfig, fallbackPlan, fallbackPlan.fallback.model?.id, fallbackConfig, runtime, built.customAgentHooksEnabled, built.hooksEnabled, trustWorkingDirectory, built.resumeAutoTier);
 				} catch (retryErr) {
 					resumeError = retryErr;
 					this._logService.warn(`[Copilot:${plan.sessionId}] SDK resumeSession without custom agent failed: code=${getCopilotSdkErrorCode(retryErr)}, message=${getErrorMessage(retryErr)}`);
@@ -1407,7 +1419,43 @@ export class CopilotSessionLauncher implements ICopilotSessionLauncher {
 		}
 	}
 
-	private async _resumeSession(session: URI, plan: ICopilotResumeSessionLaunchPlan, config: ICopilotSessionConfig): Promise<CopilotSessionWrapper['session']> {
+	/**
+	 * The session trust a resumed session declares for its working directory, so the runtime applies it before
+	 * resumed configuration and extensions load. The runtime rejects the declaration for a virtual (RPC-backed)
+	 * filesystem or a working directory that is not an existing local directory, so those resume without it.
+	 */
+	private async _getResumeWorkingDirectoryTrust(plan: ICopilotResumeSessionLaunchPlan, config: ICopilotSessionConfig): Promise<'session' | undefined> {
+		if (plan.virtualSessionFs || !config.workingDirectory) {
+			return undefined;
+		}
+		const workspaceTrust = this._configurationService.getRootValue(platformRootSchema, AgentHostWorkspaceTrustConfigKey);
+		if (!getCopilotWorkingDirectoryTrust(plan, workspaceTrust)) {
+			return undefined;
+		}
+		if (!await SymlinkSupport.existsDirectory(config.workingDirectory)) {
+			this._logService.warn(`[Copilot:${plan.sessionId}] Resuming without session folder trust: working directory ${config.workingDirectory} is not an existing directory`);
+			return undefined;
+		}
+		this._logService.info(`[Copilot:${plan.sessionId}] Granting the runtime 'session' trust on resume for trusted working directory ${config.workingDirectory}`);
+		return 'session';
+	}
+
+	/** Resumes the SDK session, retrying without working-directory trust when the runtime rejects that declaration. */
+	private async _resumeSession(session: URI, plan: ICopilotResumeSessionLaunchPlan, config: ICopilotSessionConfig, trustWorkingDirectory: 'session' | undefined): Promise<{ raw: CopilotSessionWrapper['session']; trustWorkingDirectory: 'session' | undefined }> {
+		if (trustWorkingDirectory) {
+			try {
+				return { raw: await this._resumeSessionAttempt(session, plan, { ...config, filesystem: { ...config.filesystem, trustWorkingDirectory } }), trustWorkingDirectory };
+			} catch (err) {
+				if (!isWorkingDirectoryTrustError(err)) {
+					throw err;
+				}
+				this._logService.warn(`[Copilot:${plan.sessionId}] Runtime rejected session folder trust on resume; resuming without it: ${getErrorMessage(err)}`);
+			}
+		}
+		return { raw: await this._resumeSessionAttempt(session, plan, config), trustWorkingDirectory: undefined };
+	}
+
+	private async _resumeSessionAttempt(session: URI, plan: ICopilotResumeSessionLaunchPlan, config: ICopilotSessionConfig): Promise<CopilotSessionWrapper['session']> {
 		const attemptId = generateUuid();
 		const stopWatch = new StopWatch();
 		let outcome = 'error';
@@ -1498,22 +1546,6 @@ export class CopilotSessionLauncher implements ICopilotSessionLauncher {
 	private async _finalizeSession(raw: CopilotSessionWrapper['session'], sandboxConfig: (session: CopilotSessionWrapper['session']) => Promise<void>, plan: CopilotSessionLaunchPlan, modelId: string | undefined, config: ICopilotSessionConfig, runtime: ICopilotSessionRuntime, customAgentHooksEnabled: boolean, hooksEnabled: boolean, trustWorkingDirectory?: NonNullable<CreateSessionOptions['filesystem']>['trustWorkingDirectory'], resumeAutoTier?: string | null): Promise<CopilotSessionWrapper> {
 		plan.stageRecorder?.mark('finalize');
 		try {
-			if (plan.kind === 'resume' && config.workingDirectory && !plan.virtualSessionFs) {
-				const workspaceTrust = this._configurationService.getRootValue(platformRootSchema, AgentHostWorkspaceTrustConfigKey);
-				if (getCopilotWorkingDirectoryTrust(plan, workspaceTrust)) {
-					// Resume has no trust option; apply session trust before restoring canvases.
-					try {
-						const { success } = await raw.rpc.permissions.folderTrust.addSessionTrusted({ path: config.workingDirectory });
-						if (success) {
-							trustWorkingDirectory = 'session';
-						} else {
-							this._logService.warn(`[Copilot:${plan.sessionId}] Runtime declined session folder trust on resume`);
-						}
-					} catch (error) {
-						this._logService.warn(`[Copilot:${plan.sessionId}] Failed to apply session folder trust on resume`, error);
-					}
-				}
-			}
 			if (plan.kind === 'resume' && plan.accountContext) {
 				// TODO: Remove once the SDK takes the Microsoft account when opening a session: github/copilot-agent-runtime#40998. The runtime keeps the sign-in only with the open session, so a reopened one has none. Its history is kept if this fails.
 				await this._signIn(raw, plan.client, plan.accountContext, runtime, modelId, resumeAutoTier);
