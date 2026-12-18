@@ -19,7 +19,7 @@ import { IFileService } from '../../../files/common/files.js';
 import { createInMemoryFileService } from '../../../files/test/common/inMemoryFileService.js';
 import { TestInstantiationService } from '../../../instantiation/test/common/instantiationServiceMock.js';
 import { ILogService, NullLogService } from '../../../log/common/log.js';
-import { CustomizationLoadStatus, CustomizationType, type SkillCustomization } from '../../common/state/sessionState.js';
+import { AgentCustomization, CustomizationLoadStatus, CustomizationType, DirectoryCustomization, type SkillCustomization } from '../../common/state/sessionState.js';
 import { McpServerStatus } from '../../common/state/protocol/state.js';
 import { DEFAULT_MCP_APP } from '../../common/state/protocol/mcpAppDefaults.js';
 import { readCustomizationDiscoveryMeta } from '../../common/meta/customizationDiscoveryMeta.js';
@@ -255,6 +255,56 @@ suite('SessionCustomizationDiscovery', () => {
 				],
 			}],
 		});
+	});
+
+	test('publishes remote agents without local files as selectable native agents', async () => {
+		const localAgent = await seed('/workspace/.github/agents/local.agent.md', '---\nname: local\n---\n');
+		const discovery = disposables.add(instantiationService.createInstance(SessionCustomizationDiscovery, [workspace], userHome, inMemoryPathToUri));
+		const client = {
+			rpc: {
+				plugins: { list: async () => ({ plugins: [] }) },
+				hooks: { discover: async () => ({ hooks: [], warnings: [], errors: [] }) },
+				mcp: { discover: async () => ({ servers: [] }) },
+				agents: {
+					getDiscoveryPaths: async () => ({ paths: [{ path: '/workspace/.github/agents' }] }),
+					discover: async () => ({
+						agents: [
+							{ id: 'local', name: 'local', displayName: 'local', description: '', path: localAgent.path, source: 'project' },
+							{ id: 'security-reviewer', name: 'security-reviewer', displayName: 'Security Reviewer', description: 'From org B', source: 'remote', model: 'test-model', tools: ['read'], userInvocable: true },
+							{ id: 'docs-writer', name: 'docs-writer', displayName: 'Docs Writer', description: 'From org A', source: 'remote' },
+						],
+					}),
+				},
+				instructions: {
+					getDiscoveryPaths: async () => ({ paths: [] }),
+					discover: async () => ({ sources: [] }),
+				},
+				skills: {
+					getDiscoveryPaths: async () => ({ paths: [] }),
+					discover: async () => ({ skills: [] }),
+				},
+			},
+		} as unknown as CopilotClient;
+
+		const customizations = await discovery.discover(client, CancellationToken.None);
+		const directories = customizations.filter((customization): customization is DirectoryCustomization => customization.type === CustomizationType.Directory && customization.contents === CustomizationType.Agent);
+
+		assert.deepStrictEqual(directories.map(directory => ({
+			uri: directory.uri,
+			enabled: directory.enabled,
+			children: directory.children?.filter((child): child is AgentCustomization => child.type === CustomizationType.Agent).map(child => ({ id: child.id, uri: child.uri, name: child.name, description: child.description, model: child.model, tools: child.tools })),
+		})), [{
+			uri: URI.from({ scheme: Schemas.inMemory, path: '/workspace/.github/agents' }).toString(),
+			enabled: true,
+			children: [{ id: 'local', uri: localAgent.toString(), name: 'local', description: '', model: undefined, tools: undefined }],
+		}, {
+			uri: 'agent-discovery://copilot/agents/remote',
+			enabled: true,
+			children: [
+				{ id: 'docs-writer', uri: 'agent-discovery://copilot/agents/remote#docs-writer', name: 'Docs Writer', description: 'From org A', model: undefined, tools: undefined },
+				{ id: 'security-reviewer', uri: 'agent-discovery://copilot/agents/remote#security-reviewer', name: 'Security Reviewer', description: 'From org B', model: 'test-model', tools: ['read'] },
+			],
+		}]);
 	});
 
 	test('does not infer native plugin roots from contribution paths when inventory has no resolved root', async () => {

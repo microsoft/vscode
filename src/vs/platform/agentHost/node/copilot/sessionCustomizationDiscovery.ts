@@ -54,6 +54,8 @@ export type SessionDiscoveredCustomization = DirectoryCustomization | ((PluginCu
  * user and plugin hooks through `enableHostHooks`. Policy hooks keep running.
  */
 const turnedOffHookSources: ReadonlySet<string> = new Set(['repository', 'user', 'plugin']);
+/** Container for organization and enterprise agents, which `agents.discover` reports without a local file. */
+const REMOTE_AGENTS_URI = URI.from({ scheme: AGENT_DISCOVERY_CUSTOMIZATION_SCHEME, authority: 'copilot', path: '/agents/remote' });
 
 /**
  * The kinds of customizations the agent host discovers from disk.
@@ -669,7 +671,7 @@ export class SessionCustomizationDiscovery extends Disposable {
 		throwIfCancelled(token);
 
 		try {
-			const [agents, rules, skills, hooks, mcpDiscovery] = await Promise.all([
+			const [{ agents, remoteAgents }, rules, skills, hooks, mcpDiscovery] = await Promise.all([
 				this.discoverAgents(p, client, token),
 				this.discoverRules(p, client, discoveryPaths, token),
 				this.discoverSkills(p, client, token),
@@ -699,8 +701,10 @@ export class SessionCustomizationDiscovery extends Disposable {
 			await this.toDirectoryCustomizations(CustomizationType.Rule, rules.filter(rule => !isPluginChild(rule)), discoveredDirectories, result);
 			await this.toDirectoryCustomizations(CustomizationType.Skill, skills.filter(skill => !isPluginChild(skill)), discoveredDirectories, result);
 			await this.toDirectoryCustomizations(CustomizationType.Hook, [], discoveredDirectories, result);
+			const remoteAgentsDirectory = this.toRemoteAgentsDirectory(remoteAgents);
 			const sortedResult: SessionDiscoveredCustomization[] = [
 				...result.sort(compareDirectoryCustomization),
+				...(remoteAgentsDirectory ? [remoteAgentsDirectory] : []),
 				...(remainingHooks && (remainingHooks.children?.length || remainingHooks.load?.kind !== CustomizationLoadStatus.Loaded) ? [remainingHooks] : []),
 				...(hooks.diagnostics ? [hooks.diagnostics] : []),
 				...(notRunningHooks ? [notRunningHooks] : []),
@@ -728,11 +732,31 @@ export class SessionCustomizationDiscovery extends Disposable {
 		}
 	}
 
-	private async discoverAgents(discoveryRequest: AgentsDiscoverRequest, client: CopilotClient, token: CancellationToken): Promise<AgentCustomization[]> {
+	private async discoverAgents(discoveryRequest: AgentsDiscoverRequest, client: CopilotClient, token: CancellationToken): Promise<{ readonly agents: AgentCustomization[]; readonly remoteAgents: AgentCustomization[] }> {
 		const agents: AgentCustomization[] = [];
+		const remoteAgents: AgentCustomization[] = [];
 
 		const agentDiscovery = await raceCancellationError(client.rpc.agents.discover(discoveryRequest), token);
 		for (const agent of agentDiscovery.agents) {
+			if (!agent.path && agent.source === 'remote') {
+				// Organization and enterprise agents have no local file; the session selects them by ID.
+				remoteAgents.push({
+					type: CustomizationType.Agent,
+					uri: REMOTE_AGENTS_URI.with({ fragment: agent.id }).toString(),
+					id: agent.id,
+					name: agent.displayName || agent.name,
+					description: agent.description,
+					...(agent.model ? { model: agent.model } : {}),
+					...toSkillInvocationFlags(agent.userInvocable, agent.disableModelInvocation),
+					...(agent.tools?.length ? { tools: [...agent.tools] } : {}),
+					_meta: withCustomizationDiscoveryMeta(toAgentCustomizationMeta({
+						userInvocable: agent.userInvocable,
+						'vscode.models': agent.models,
+						'vscode.reasoningEffort': agent.reasoningEffort,
+					}), { source: 'remote' }),
+				});
+				continue;
+			}
 			if (agent.path) {
 				const uri = this._pathToUri(agent.path);
 				if (agent.source === 'builtin') {
@@ -763,7 +787,21 @@ export class SessionCustomizationDiscovery extends Disposable {
 				});
 			}
 		}
-		return agents;
+		return { agents, remoteAgents };
+	}
+
+	private toRemoteAgentsDirectory(remoteAgents: readonly AgentCustomization[]): DirectoryCustomization | undefined {
+		if (remoteAgents.length === 0) {
+			return undefined;
+		}
+		const uri = REMOTE_AGENTS_URI.toString();
+		return {
+			type: CustomizationType.Directory, id: customizationId(uri), uri,
+			name: localize('copilot.remoteAgents', "Organization agents"), contents: CustomizationType.Agent,
+			enabled: true, writable: false,
+			load: { kind: CustomizationLoadStatus.Loaded },
+			children: [...remoteAgents].sort((a, b) => compareStrings(a.name, b.name) || compareStrings(a.id, b.id)),
+		};
 	}
 
 	private async discoverRules(discoveryRequest: AgentsDiscoverRequest, client: CopilotClient, discoveryPaths: IDiscoveryPaths, token: CancellationToken): Promise<RuleCustomization[]> {
