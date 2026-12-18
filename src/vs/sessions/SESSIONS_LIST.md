@@ -17,6 +17,11 @@ The Agents window and editor windows share the Sessions list. Providers own sess
 
 List changes go through the owning service. Never write another component's storage keys or change provider timestamps to reorder rows.
 
+Grouping-section appearance is persisted by the section's stable identity, independently of its nesting and grouping mode. Temporary absence of a workspace or remote host does not discard its appearance; custom groups and their subgroups keep independent overrides.
+
+Group and section appearance use optional `icon` and `color` strings in `sessionsListControl.localGroups`. An icon is a registered icon ID or a single literal emoji. A color is an ANSI theme ID (normal or bright) or a lowercase opaque `#rrggbb` value. With an emoji icon the color still applies: it tints the label text while the emoji keeps its own colors. Missing fields use the header defaults. Unrecognized values are retained without migration. An appearance update changes only the supplied fields; resetting both leaves the name and identity intact. A tinted header's icon uses the same contrast-corrected color as its label in every state; where the label is not tinted (high contrast or a translucent shell), the icon keeps the raw tint.
+While the experimental `workbench.appearanceCustomization.enabled` setting is `true` (default `false`), custom groups and eligible grouping sections offer one Edit Group... action that opens the shared name, color and icon editor. Changes stay in a draft until Save; derived section names are read-only. Double-clicking a group header does not open the appearance editor. With the setting disabled, the existing Group editor and separate icon and color picker flows remain in their current surfaces. Workspace-file rows retain Edit Workspace... for managing the workspace. Stored appearance values render the same in either mode, and comparison groups have no appearance actions.
+
 ## Inputs
 
 Listing comes before grouping. A pin or group membership does not by itself make an excluded session eligible.

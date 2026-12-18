@@ -6,6 +6,7 @@
 import { Registry } from '../../../../platform/registry/common/platform.js';
 import { localize, localize2 } from '../../../../nls.js';
 import { IEditorPaneRegistry, EditorPaneDescriptor } from '../../editor.js';
+import { AppearanceEditor, AppearanceEditorInput } from '../../appearanceCustomization/appearanceEditor.js';
 import { IEditorFactoryRegistry, EditorExtensions } from '../../../common/editor.js';
 import {
 	TextCompareEditorActiveContext, ActiveEditorPinnedContext, EditorGroupEditorsCountContext, ActiveEditorStickyContext, ActiveEditorAvailableEditorIdsContext,
@@ -81,6 +82,11 @@ import { MoveEditorIntoNewPartAboveAction, MoveEditorIntoNewPartBelowAction, Mov
 import { registerEditorFontConfigurations } from '../../../../editor/common/config/editorConfigurationSchema.js';
 
 //#region Editor Registrations
+
+Registry.as<IEditorPaneRegistry>(EditorExtensions.EditorPane).registerEditorPane(
+	EditorPaneDescriptor.create(AppearanceEditor, AppearanceEditor.ID, localize('appearanceEditor', "Appearance Editor")),
+	[new SyncDescriptor(AppearanceEditorInput)],
+);
 
 Registry.as<IEditorPaneRegistry>(EditorExtensions.EditorPane).registerEditorPane(
 	EditorPaneDescriptor.create(

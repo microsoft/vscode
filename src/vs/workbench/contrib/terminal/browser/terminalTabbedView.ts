@@ -500,7 +500,7 @@ export class TerminalTabbedView extends Disposable {
 			}
 		}
 
-		const appearanceActions = emptyList || !this._appearanceCustomization.enabled ? undefined : this._appearanceCustomization.createMenuActions(selectedInstances, this._tabListDomElement, entryPoint, dom.isHTMLElement(anchor) ? anchor : { x: anchor.clientX, y: anchor.clientY });
+		const appearanceActions = emptyList || !this._appearanceCustomization.enabled ? undefined : this._appearanceCustomization.createMenuActions(selectedInstances, this._tabListDomElement, entryPoint);
 		openContextMenu(dom.getWindow(this._tabContainer), anchor, selectedInstances, emptyList ? this._tabsListEmptyMenu : this._tabsListMenu, this._contextMenuService, emptyList ? this._getTabActions() : undefined, appearanceActions);
 	}
 

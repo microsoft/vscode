@@ -231,8 +231,8 @@ suite('TerminalTabbedView', () => {
 		const describeAnchor = (anchor: HTMLElement | StandardMouseEvent | IAnchor | undefined) => isHTMLElement(anchor) ? `row ${anchor.dataset.index}` : anchor instanceof StandardMouseEvent ? 'pointer' : JSON.stringify(anchor);
 		const customization = new class extends mock<ITerminalAppearanceCustomization>() {
 			override enabled = true;
-			override createMenuActions(instances: readonly ITerminalInstance[], _focusTarget: HTMLElement, entryPoint: 'pointerContext' | 'keyboardContext', anchor?: HTMLElement | IAnchor): MenuContentAction[] {
-				events.push(`${entryPoint} rows at ${describeAnchor(anchor)} for ${instances.map(instance => instance.instanceId).join()}`);
+			override createMenuActions(instances: readonly ITerminalInstance[], _focusTarget: HTMLElement, entryPoint: 'pointerContext' | 'keyboardContext'): MenuContentAction[] {
+				events.push(`${entryPoint} for ${instances.map(instance => instance.instanceId).join()}`);
 				return [];
 			}
 		};
@@ -274,12 +274,12 @@ suite('TerminalTabbedView', () => {
 
 		assert.deepStrictEqual({ events, selection }, {
 			events: [
-				'keyboardContext rows at row 1 for 2,1', 'menu at row 1',
-				'keyboardContext rows at row 1 for 2,1', 'menu at row 1',
-				'pointerContext rows at {"x":10,"y":20} for 2,1', 'menu at pointer',
-				'pointerContext rows at {"x":10,"y":20} for 3', 'menu at pointer',
-				'keyboardContext rows at row 2 for 3', 'menu at row 2',
-				'keyboardContext rows at row 2 for 3', 'menu at row 2',
+				'keyboardContext for 2,1', 'menu at row 1',
+				'keyboardContext for 2,1', 'menu at row 1',
+				'pointerContext for 2,1', 'menu at pointer',
+				'pointerContext for 3', 'menu at pointer',
+				'keyboardContext for 3', 'menu at row 2',
+				'keyboardContext for 3', 'menu at row 2',
 				'menu at pointer',
 			],
 			selection: [0, 1],
