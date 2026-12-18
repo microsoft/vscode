@@ -171,6 +171,60 @@ export class ToggleSidebarPositionAction extends Action2 {
 
 registerAction2(ToggleSidebarPositionAction);
 
+// --- Set Secondary Side Bar Position
+const auxiliaryBarPositionConfigurationKey = LayoutSettings.SECONDARY_SIDE_BAR_LOCATION;
+const auxiliaryBarPositionContextKey = `config.${LayoutSettings.SECONDARY_SIDE_BAR_LOCATION}`;
+const secondarySideBarPositionTitle = localize('secondarySideBarPosition', "Secondary Side Bar Position");
+
+/** Moves the secondary side bar to one side, or back across from the primary side bar. */
+class MoveSecondarySideBarPositionAction extends Action2 {
+	constructor(id: string, title: ICommandActionTitle, private readonly location: 'left' | 'right' | 'opposite') {
+		super({
+			id,
+			title,
+			category: Categories.View,
+			f1: true,
+			precondition: IsSessionsWindowContext.negate()
+		});
+	}
+
+	run(accessor: ServicesAccessor): Promise<void> {
+		const configurationService = accessor.get(IConfigurationService);
+		if (configurationService.getValue<string>(auxiliaryBarPositionConfigurationKey) === this.location) {
+			return Promise.resolve();
+		}
+		return configurationService.updateValue(auxiliaryBarPositionConfigurationKey, this.location);
+	}
+}
+
+class MoveSecondarySideBarLeftAction extends MoveSecondarySideBarPositionAction {
+	static readonly ID = 'workbench.action.moveSecondarySideBarLeft';
+
+	constructor() {
+		super(MoveSecondarySideBarLeftAction.ID, localize2('moveSecondarySideBarLeft', "Move Secondary Side Bar Left"), 'left');
+	}
+}
+
+class MoveSecondarySideBarRightAction extends MoveSecondarySideBarPositionAction {
+	static readonly ID = 'workbench.action.moveSecondarySideBarRight';
+
+	constructor() {
+		super(MoveSecondarySideBarRightAction.ID, localize2('moveSecondarySideBarRight', "Move Secondary Side Bar Right"), 'right');
+	}
+}
+
+class MoveSecondarySideBarOppositeAction extends MoveSecondarySideBarPositionAction {
+	static readonly ID = 'workbench.action.moveSecondarySideBarOpposite';
+
+	constructor() {
+		super(MoveSecondarySideBarOppositeAction.ID, localize2('moveSecondarySideBarOpposite', "Move Secondary Side Bar to Opposite Side"), 'opposite');
+	}
+}
+
+registerAction2(MoveSecondarySideBarLeftAction);
+registerAction2(MoveSecondarySideBarRightAction);
+registerAction2(MoveSecondarySideBarOppositeAction);
+
 const configureLayoutIcon = registerIcon('configure-layout-icon', Codicon.layout, localize('cofigureLayoutIcon', 'Icon represents workbench layout configuration.'));
 MenuRegistry.appendMenuItem(MenuId.LayoutControlMenu, {
 	submenu: MenuId.LayoutControlMenuSubmenu,
@@ -210,24 +264,11 @@ MenuRegistry.appendMenuItems([{
 }, {
 	id: MenuId.ViewContainerTitleContext,
 	item: {
+		submenu: MenuId.SecondarySideBarPositionMenu,
+		title: secondarySideBarPositionTitle,
 		group: '3_workbench_layout_move',
-		command: {
-			id: ToggleSidebarPositionAction.ID,
-			title: localize('move second sidebar left', "Move Secondary Side Bar Left")
-		},
-		when: ContextKeyExpr.and(ContextKeyExpr.notEquals('config.workbench.sideBar.location', 'right'), ContextKeyExpr.equals('viewContainerLocation', ViewContainerLocationToString(ViewContainerLocation.AuxiliaryBar))),
-		order: 1
-	}
-}, {
-	id: MenuId.ViewContainerTitleContext,
-	item: {
-		group: '3_workbench_layout_move',
-		command: {
-			id: ToggleSidebarPositionAction.ID,
-			title: localize('move second sidebar right', "Move Secondary Side Bar Right")
-		},
-		when: ContextKeyExpr.and(ContextKeyExpr.equals('config.workbench.sideBar.location', 'right'), ContextKeyExpr.equals('viewContainerLocation', ViewContainerLocationToString(ViewContainerLocation.AuxiliaryBar))),
-		order: 1
+		when: ContextKeyExpr.and(IsSessionsWindowContext.negate(), ContextKeyExpr.equals('viewContainerLocation', ViewContainerLocationToString(ViewContainerLocation.AuxiliaryBar))),
+		order: 2
 	}
 }]);
 
@@ -249,6 +290,14 @@ MenuRegistry.appendMenuItem(MenuId.MenubarAppearanceMenu, {
 	},
 	when: ContextKeyExpr.and(ContextKeyExpr.equals('config.workbench.sideBar.location', 'right'), IsSessionsWindowContext.negate()),
 	order: 2
+});
+
+MenuRegistry.appendMenuItem(MenuId.MenubarAppearanceMenu, {
+	submenu: MenuId.SecondarySideBarPositionMenu,
+	title: secondarySideBarPositionTitle,
+	group: '3_workbench_layout_move',
+	when: IsSessionsWindowContext.negate(),
+	order: 3
 });
 
 // --- Toggle Editor Visibility
@@ -1464,7 +1513,17 @@ if (!isMacintosh || !isNative) {
 ToggleVisibilityActions.push(...[
 	CreateToggleLayoutItem(ToggleActivityBarVisibilityActionId, ContextKeyExpr.notEquals('config.workbench.activityBar.location', 'hidden'), localize('activityBar', "Activity Bar"), { whenA: ContextKeyExpr.equals('config.workbench.sideBar.location', 'left'), iconA: activityBarLeftIcon, iconB: activityBarRightIcon }),
 	CreateToggleLayoutItem(ToggleSidebarVisibilityAction.ID, SideBarVisibleContext, localize('sideBar', "Primary Side Bar"), { whenA: ContextKeyExpr.equals('config.workbench.sideBar.location', 'left'), iconA: panelLeftIcon, iconB: panelRightIcon }),
-	CreateToggleLayoutItem(ToggleAuxiliaryBarAction.ID, AuxiliaryBarVisibleContext, localize('secondarySideBar', "Secondary Side Bar"), { whenA: ContextKeyExpr.equals('config.workbench.sideBar.location', 'left'), iconA: panelRightIcon, iconB: panelLeftIcon }),
+	CreateToggleLayoutItem(ToggleAuxiliaryBarAction.ID, AuxiliaryBarVisibleContext, localize('secondarySideBar', "Secondary Side Bar"), {
+		whenA: ContextKeyExpr.or(
+			ContextKeyExpr.equals(auxiliaryBarPositionContextKey, 'right'),
+			ContextKeyExpr.and(
+				ContextKeyExpr.notEquals(auxiliaryBarPositionContextKey, 'left'),
+				ContextKeyExpr.equals('config.workbench.sideBar.location', 'left')
+			)
+		)!,
+		iconA: panelRightIcon,
+		iconB: panelLeftIcon
+	}),
 	CreateToggleLayoutItem(TogglePanelAction.ID, PanelVisibleContext, localize('panel', "Panel"), panelIcon),
 	CreateToggleLayoutItem(ToggleStatusbarVisibilityAction.ID, ContextKeyExpr.equals('config.workbench.statusBar.visible', true), localize('statusBar', "Status Bar"), statusBarIcon),
 ]);
@@ -1473,6 +1532,22 @@ const MoveSideBarActions: CustomizeLayoutItem[] = [
 	CreateOptionLayoutItem(MoveSidebarLeftAction.ID, ContextKeyExpr.equals('config.workbench.sideBar.location', 'left'), localize('leftSideBar', "Left"), panelLeftIcon),
 	CreateOptionLayoutItem(MoveSidebarRightAction.ID, ContextKeyExpr.equals('config.workbench.sideBar.location', 'right'), localize('rightSideBar', "Right"), panelRightIcon),
 ];
+
+const secondarySideBarOnOpposite = ContextKeyExpr.and(
+	ContextKeyExpr.notEquals(auxiliaryBarPositionContextKey, 'left'),
+	ContextKeyExpr.notEquals(auxiliaryBarPositionContextKey, 'right')
+)!;
+
+const MoveSecondarySideBarActions: CustomizeLayoutItem[] = [
+	CreateOptionLayoutItem(MoveSecondarySideBarOppositeAction.ID, secondarySideBarOnOpposite, localize('oppositeSecondarySideBar', "Opposite")),
+	CreateOptionLayoutItem(MoveSecondarySideBarLeftAction.ID, ContextKeyExpr.equals(auxiliaryBarPositionContextKey, 'left'), localize('leftSecondarySideBar', "Left"), panelLeftIcon),
+	CreateOptionLayoutItem(MoveSecondarySideBarRightAction.ID, ContextKeyExpr.equals(auxiliaryBarPositionContextKey, 'right'), localize('rightSecondarySideBar', "Right"), panelRightIcon),
+];
+
+MenuRegistry.appendMenuItems(MoveSecondarySideBarActions.map(({ id, label, active }, order) => ({
+	id: MenuId.SecondarySideBarPositionMenu,
+	item: { command: { id, title: label, toggled: active }, order }
+})));
 
 const AlignPanelActions: CustomizeLayoutItem[] = [
 	CreateOptionLayoutItem('workbench.action.alignPanelLeft', PanelAlignmentContext.isEqualTo('left'), localize('leftPanel', "Left"), panelAlignmentLeftIcon),
@@ -1500,7 +1575,7 @@ const MiscLayoutOptions: CustomizeLayoutItem[] = [
 ];
 
 const LayoutContextKeySet = new Set<string>();
-for (const { active } of [...ToggleVisibilityActions, ...MoveSideBarActions, ...AlignPanelActions, ...QuickInputActions, ...LayoutDensityActions, ...MiscLayoutOptions]) {
+for (const { active } of [...ToggleVisibilityActions, ...MoveSideBarActions, ...MoveSecondarySideBarActions, ...AlignPanelActions, ...QuickInputActions, ...LayoutDensityActions, ...MiscLayoutOptions]) {
 	for (const key of active.keys()) {
 		LayoutContextKeySet.add(key);
 	}
@@ -1621,6 +1696,11 @@ registerAction2(class CustomizeLayoutAction extends Action2 {
 			...MoveSideBarActions.map(toQuickPickItem),
 			{
 				type: 'separator',
+				label: secondarySideBarPositionTitle
+			},
+			...MoveSecondarySideBarActions.map(toQuickPickItem),
+			{
+				type: 'separator',
 				label: localize('panelAlignment', "Panel Alignment")
 			},
 			...AlignPanelActions.map(toQuickPickItem),
@@ -1716,6 +1796,7 @@ registerAction2(class CustomizeLayoutAction extends Action2 {
 				// Reset all layout options
 				resetSetting('workbench.activityBar.location');
 				resetSetting('workbench.sideBar.location');
+				resetSetting(LayoutSettings.SECONDARY_SIDE_BAR_LOCATION);
 				resetSetting('workbench.statusBar.visible');
 				resetSetting('workbench.panel.defaultLocation');
 				resetSetting(LayoutSettings.MODERN_UI_DENSITY);

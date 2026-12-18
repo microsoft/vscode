@@ -254,6 +254,7 @@ export interface IPartsSplash {
 	};
 	layoutInfo: {
 		sideBarSide: string;
+		auxiliaryBarSide?: 'left' | 'right';
 		editorPartMinWidth: number;
 		titleBarHeight: number;
 		activityBarWidth: number;

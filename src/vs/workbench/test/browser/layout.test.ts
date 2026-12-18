@@ -16,7 +16,7 @@ import { mock, upcastPartial } from '../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../base/test/common/utils.js';
 import { Layout } from '../../browser/layout.js';
 import { Part, updateSashEndpoints } from '../../browser/part.js';
-import { IPartsLayoutState, PanelAlignment, Parts, Position, positionToString, ZenModeSettings } from '../../services/layout/browser/layoutService.js';
+import { IPartsLayoutState, LayoutSettings, PanelAlignment, Parts, Position, positionToString, ZenModeSettings } from '../../services/layout/browser/layoutService.js';
 import { NullExtensionService } from '../../services/extensions/common/extensions.js';
 import { NullTelemetryService } from '../../../platform/telemetry/common/telemetryUtils.js';
 import { Registry } from '../../../platform/registry/common/platform.js';
@@ -41,6 +41,7 @@ suite('Workbench layout sash endpoints', () => {
 	function createLayout() {
 		const parts = new Map<Parts, Part>();
 		const view = (id: Parts) => {
+			const visibility = store.add(new Emitter<boolean>());
 			const part = new class extends mock<Part>() {
 				override readonly element = $(`.part.${id.split('.').pop()}`);
 				override readonly minimumWidth = 0;
@@ -48,8 +49,11 @@ suite('Workbench layout sash endpoints', () => {
 				override readonly minimumHeight = 0;
 				override readonly maximumHeight = Number.POSITIVE_INFINITY;
 				override get onDidChange() { return Event.None; }
+				override readonly onDidVisibilityChange = visibility.event;
+				override setVisible(visible: boolean) { visibility.fire(visible); }
 				override layout() { }
 				override getContainer() { return this.element; }
+				override getId() { return id; }
 				override updateStyles() { }
 				override toJSON() { return { type: id }; }
 			}();
@@ -67,13 +71,15 @@ suite('Workbench layout sash endpoints', () => {
 		const chatPartView = view(Parts.CHAT_PART);
 		const layout = store.add(new class extends Layout {
 			compact = false;
-			override isFloatingPanelsEnabled() { return true; }
+			floating = true;
+			override isFloatingPanelsEnabled() { return this.floating; }
 			override isModernUICompact() { return this.compact; }
 			override isPanelMaximized() { return false; }
 			override setAuxiliaryBarMaximized() { return false; }
 			override isVisible() { return true; }
 			override hasFocus() { return false; }
 			protected override getPart(id: Parts) { return parts.get(id)!; }
+			listenToVisibilityChanges() { this.listenToGridPartVisibility(); }
 		}(mainWindow.document.body));
 		const root = append(mainWindow.document.body, layout.mainContainer);
 		store.add(toDisposable(() => root.remove()));
@@ -93,9 +99,13 @@ suite('Workbench layout sash endpoints', () => {
 		// Beside the editor, above the panel: its sash meets the panel's
 		grid.addView(chatPartView, 120, editorPartView, Direction.Left);
 		const values = new Map<string, number | string>();
+		const settings: Record<string, string> = {};
 		Object.assign(layout, {
 			workbenchGrid: grid, titleBarPartView, bannerPartView, activityBarPartView, sideBarPartView,
 			editorPartView, panelPartView, auxiliaryBarPartView, statusBarPartView, chatPartView, chatPartHidden: false,
+			configurationService: new TestConfigurationService(settings),
+			paneCompositeService: { getActivePaneComposite: () => undefined, getLastActivePaneCompositeId: () => undefined },
+			viewDescriptorService: { getViewContainersByLocation: () => [] },
 			stateModel: {
 				getRuntimeValue: (key: { name: string; defaultValue: number | string }) => values.get(key.name) ?? key.defaultValue,
 				setRuntimeValue: (key: { name: string }, value: number | string) => values.set(key.name, value),
@@ -113,8 +123,52 @@ suite('Workbench layout sash endpoints', () => {
 		});
 		updateSashEndpoints(grid.element, true);
 		assert.ok(endpoints().some(sash => sash.start || sash.end));
-		return { layout, root, grid, endpoints };
+		const moveSideBars = (position: Position.LEFT | Position.RIGHT, auxiliaryLocation = positionToString(position)) => {
+			settings[LayoutSettings.SECONDARY_SIDE_BAR_LOCATION] = auxiliaryLocation;
+			(Reflect.get(layout, 'setSideBarPosition') as (position: Position) => void).call(layout, position);
+		};
+		return { layout, root, grid, endpoints, moveSideBars };
 	}
+
+	test('classic layout marks only the shared sash and preserves its hover and drag highlight', () => {
+		const { layout, root, grid, moveSideBars } = createLayout();
+		layout.floating = false;
+		root.classList.remove('floating-panels');
+		root.style.setProperty('--vscode-strokeThickness', '1px');
+		root.style.setProperty('--vscode-menu-separatorBackground', 'rgb(20, 40, 60)');
+		root.style.setProperty('--vscode-sash-hoverBorder', 'rgb(70, 90, 110)');
+		const sharedSashes = () => [...grid.element.querySelectorAll('.workbench-shared-side-bar-sash')];
+		layout.setPanelAlignment('justify');
+		layout.listenToVisibilityChanges();
+
+		for (const position of [Position.LEFT, Position.RIGHT] as const) {
+			moveSideBars(position);
+			const sashes = sharedSashes();
+			assert.strictEqual(sashes.length, 1);
+			const [sash] = sashes;
+			const style = () => mainWindow.getComputedStyle(sash, '::before');
+			assert.strictEqual(style().backgroundColor, 'rgb(20, 40, 60)');
+			assert.strictEqual(style().width, '1px');
+			for (const state of ['hover', 'active']) {
+				sash.classList.add(state);
+				assert.strictEqual(style().backgroundColor, 'rgb(70, 90, 110)');
+				assert.strictEqual(style().width, '4px');
+				sash.classList.remove(state);
+			}
+			for (const part of [Parts.SIDEBAR_PART, Parts.AUXILIARYBAR_PART]) {
+				layout.setPartHidden(true, part);
+				assert.strictEqual(sharedSashes().length, 0);
+				layout.setPartHidden(false, part);
+				assert.strictEqual(sharedSashes().length, 1);
+			}
+			layout.setPanelAlignment('center');
+			assert.strictEqual(sharedSashes().length, 1);
+			layout.setPanelAlignment('justify');
+			assert.strictEqual(sharedSashes().length, 1);
+			moveSideBars(position, 'opposite');
+			assert.strictEqual(sharedSashes().length, 0);
+		}
+	});
 
 	for (const compact of [false, true]) {
 		test(`refreshes sash endpoints immediately after panel alignment changes, compact=${compact}`, () => {
@@ -126,6 +180,23 @@ suite('Workbench layout sash endpoints', () => {
 				const actual = endpoints();
 				updateSashEndpoints(grid.element, !compact);
 				assert.deepStrictEqual(actual, endpoints(), alignment);
+			}
+		});
+
+		test(`refreshes sash endpoints when both side bars move to the same side, compact=${compact}`, () => {
+			const { layout, root, grid, endpoints, moveSideBars } = createLayout();
+			layout.compact = compact;
+			root.classList.toggle('modern-ui-compact', compact);
+			layout.setPanelAlignment('justify');
+
+			for (const position of [Position.LEFT, Position.RIGHT] as const) {
+				moveSideBars(position);
+				const towardEditor = position === Position.LEFT ? Direction.Right : Direction.Left;
+				assert.strictEqual(layout.getVisibleNeighborPart(Parts.SIDEBAR_PART, towardEditor), Parts.AUXILIARYBAR_PART);
+				assert.strictEqual(grid.element.querySelector('.workbench-shared-side-bar-sash'), null);
+				const actual = endpoints();
+				updateSashEndpoints(grid.element, !compact);
+				assert.deepStrictEqual(actual, endpoints(), positionToString(position));
 			}
 		});
 
@@ -195,6 +266,7 @@ suite('Workbench layout chat part', () => {
 
 	interface ILayoutConfiguration {
 		readonly sideBar: Position;
+		readonly auxiliaryBarLocation?: 'left' | 'right';
 		readonly panel: Position;
 		readonly alignment: PanelAlignment;
 		/** The chat part, with the layout it was left in; none without a chat part. */
@@ -296,7 +368,7 @@ suite('Workbench layout chat part', () => {
 				onDidChangeContainerLocation: viewEvents.containerLocation.event,
 				onDidChangeViewContainers: viewEvents.containers.event,
 			},
-			configurationService: { getValue: () => undefined },
+			configurationService: new TestConfigurationService({ [LayoutSettings.SECONDARY_SIDE_BAR_LOCATION]: configuration.auxiliaryBarLocation }),
 			storageService: { get: () => stored, store: (_key: string, value: string) => stored = value },
 			stateModel: {
 				getRuntimeValue: (key: { name: string; defaultValue: unknown }) => runtime.has(key.name) ? runtime.get(key.name) : key.defaultValue,
@@ -1301,6 +1373,32 @@ suite('Workbench layout chat part', () => {
 		assert.deepStrictEqual({ ...widthsAcross(layout, grid, views, 1200), auxiliaryBarShrank: grid.getViewSize(views.get(Parts.AUXILIARYBAR_PART)!).width < auxiliaryBarBefore, chatAtItsSavedWidth: grid.getViewSize(views.get(Parts.CHAT_PART)!).width === 400 }, {
 			fits: true, chatAtLeastItsMinimum: true, editorAtLeastItsMinimum: true, auxiliaryBarShrank: true, chatAtItsSavedWidth: true,
 		});
+	});
+
+	test('chat takes width from the nearer secondary side bar first when both bars share a side', () => {
+		for (const sideBar of [Position.LEFT, Position.RIGHT] as const) {
+			const { layout, grid, views } = createGridLayout({
+				sideBar,
+				auxiliaryBarLocation: sideBar === Position.LEFT ? 'left' : 'right',
+				panel: Position.BOTTOM,
+				alignment: 'center',
+				chat: { visible: false, size: 400 },
+				anchor: ViewContainerLocation.AuxiliaryBar,
+				// Leave room for chat's minimum width, but not its saved width, to exercise the explicit resize.
+				widths: { window: 1200, sideBar: 272, auxiliaryBar: 360 },
+			});
+			const width = (part: Parts) => grid.getViewSize(views.get(part)!).width;
+			const sideBarBefore = width(Parts.SIDEBAR_PART);
+			const auxiliaryBarBefore = width(Parts.AUXILIARYBAR_PART);
+			layout.setPartHidden(false, Parts.CHAT_PART);
+
+			assert.deepStrictEqual({
+				...widthsAcross(layout, grid, views, 1200),
+				sideBarUnchanged: width(Parts.SIDEBAR_PART) === sideBarBefore,
+				auxiliaryBarShrank: width(Parts.AUXILIARYBAR_PART) < auxiliaryBarBefore,
+				chatWidth: width(Parts.CHAT_PART),
+			}, { fits: true, chatAtLeastItsMinimum: true, editorAtLeastItsMinimum: true, sideBarUnchanged: true, auxiliaryBarShrank: true, chatWidth: 400 }, positionToString(sideBar));
+		}
 	});
 
 	test('the chat part shown beside a wide secondary side bar while the editor area is hidden, not for the chat part, takes no room for the hidden editor area', () => {

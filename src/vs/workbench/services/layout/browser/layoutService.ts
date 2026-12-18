@@ -58,7 +58,8 @@ export const enum LayoutSettings {
 	MODERN_UI_FROSTED_GLASS = 'workbench.modernUIFrostedGlass',
 	MODERN_UI_FROSTED_GLASS_OPACITY = 'workbench.modernUIFrostedGlassOpacity',
 	MODERN_UI_EDITOR_TAB_STYLE = 'workbench.experimental.modernUIEditorTabStyle',
-	MODERN_UI_UPPERCASE_VIEW_HEADERS = 'workbench.experimental.modernUIUppercaseViewHeaders'
+	MODERN_UI_UPPERCASE_VIEW_HEADERS = 'workbench.experimental.modernUIUppercaseViewHeaders',
+	SECONDARY_SIDE_BAR_LOCATION = 'workbench.secondarySideBar.location'
 }
 
 export const enum ModernUIFrostedGlassOpacity {
@@ -194,9 +195,10 @@ export function isFloatingTopEdgeExposed(layoutService: IWorkbenchLayoutService,
  *
  * The horizontal order of the parts is reconstructed from the same inputs the grid
  * layout uses (mirrors `Layout.adjustPartPositions` in `src/vs/workbench/browser/layout.ts`): the activity bar and primary side bar sit
- * on `getSideBarPosition()`, the secondary side bar on the opposite side, the editor in
- * the middle, and a vertical (left/right) panel immediately next to the editor on its
- * placement side. The outermost *visible* part on each edge wins; a visible Activity Bar is the
+ * on `getSideBarPosition()` (activity bar outermost), the secondary side bar on `getAuxiliaryBarPosition()`,
+ * the editor in the middle, and a vertical (left/right) panel immediately next to the editor on its
+ * placement side. When both side bars share a side, the primary side bar stays beside the activity bar
+ * and the secondary side bar sits on the editor side of it. The outermost *visible* part on each edge wins; a visible Activity Bar is the
  * outermost card of the side bar cluster. A hidden editor is skipped, so a maximized side bar
  * (which spans the full content width) is correctly detected as the owner on both edges.
  *
@@ -208,7 +210,8 @@ export function getFloatingOuterEdgeOwners(layoutService: IWorkbenchLayoutServic
 		return { left: undefined, right: undefined };
 	}
 
-	const sideBarLeft = layoutService.getSideBarPosition() === Position.LEFT;
+	const sideBarOnLeft = layoutService.getSideBarPosition() === Position.LEFT;
+	const auxiliaryBarOnLeft = layoutService.getAuxiliaryBarPosition() === Position.LEFT;
 	const panelPosition = layoutService.getPanelPosition();
 	const verticalPanelVisible = !isHorizontal(panelPosition) && layoutService.isVisible(Parts.PANEL_PART);
 
@@ -217,26 +220,38 @@ export function getFloatingOuterEdgeOwners(layoutService: IWorkbenchLayoutServic
 	const panelInLeftSequence = verticalPanelVisible && panelPosition === Position.LEFT;
 	const panelInRightSequence = verticalPanelVisible && panelPosition === Position.RIGHT;
 
-	// The full window order of the floatable parts, left -> right: the activity bar and
-	// primary side bar sit together on `getSideBarPosition()` (activity bar outermost), the
-	// secondary side bar on the opposite side, a vertical panel immediately beside the editor
-	// on its placement side, and the editor in the middle. Each edge is resolved by walking
+	// The full window order of the floatable parts, left -> right. The activity bar and
+	// primary side bar stay together on `getSideBarPosition()` (activity bar outermost). The
+	// secondary side bar is on `getAuxiliaryBarPosition()`, on the editor side of the primary
+	// side bar when they share a side. A vertical panel sits immediately beside the editor
+	// on its placement side, and the editor is in the middle. Each edge is resolved by walking
 	// this order inward to the first *visible* card, so a hidden editor (e.g. a maximized side
 	// bar that spans the full content width) is skipped and the spanning card is detected on
 	// both edges.
 	// A chat part, where a window has one, sits immediately beside the editor on `getChatPartPosition()`, inside a
 	// vertical panel on that side.
 	const chatPartLeft = layoutService.getChatPartPosition() === Position.LEFT;
-	const sideBarGroup: Parts[] = [Parts.ACTIVITYBAR_PART, Parts.SIDEBAR_PART];
+	const leftGroup: Parts[] = [];
+	const rightGroup: Parts[] = [];
+	if (sideBarOnLeft) {
+		leftGroup.push(Parts.ACTIVITYBAR_PART, Parts.SIDEBAR_PART);
+	} else {
+		rightGroup.push(Parts.SIDEBAR_PART, Parts.ACTIVITYBAR_PART);
+	}
+	if (auxiliaryBarOnLeft) {
+		leftGroup.push(Parts.AUXILIARYBAR_PART);
+	} else {
+		rightGroup.unshift(Parts.AUXILIARYBAR_PART);
+	}
 	const panelGroup: Parts[] = [Parts.PANEL_PART];
 	const fullOrder: Parts[] = [
-		...(sideBarLeft ? sideBarGroup : [Parts.AUXILIARYBAR_PART]),
+		...leftGroup,
 		...(panelInLeftSequence ? panelGroup : []),
 		...(chatPartLeft ? [Parts.CHAT_PART] : []),
 		Parts.EDITOR_PART,
 		...(chatPartLeft ? [] : [Parts.CHAT_PART]),
 		...(panelInRightSequence ? panelGroup : []),
-		...(sideBarLeft ? [Parts.AUXILIARYBAR_PART] : [...sideBarGroup].reverse()) // activity bar is outermost on the right edge
+		...rightGroup
 	];
 
 	return {
@@ -324,20 +339,45 @@ export function getFloatingPaneCompositeHorizontalMargins(layoutService: IWorkbe
 }
 
 /**
- * Whether the primary sidebar and auxiliary bar are each in the same grid row as the
- * editor (sibling to the editor) for a horizontal panel. A bar that is a sibling is not
- * full-height; it sits above or below the panel row rather than spanning the full height.
- * Mirrors the sideBarSiblingToEditor / auxiliaryBarSiblingToEditor formula used in
- * adjustPartPositions() in layout.ts.
+ * Whether a side bar on `onLeft` shares the editor's row for a horizontal panel.
+ * `center` keeps both bars full height. `justify` puts both above the panel, so the
+ * panel spans the window. `left` / `right` do that only for the bars on that side.
+ * A vertical panel is handled by the caller: every bar is then in the editor's row.
+ * Mirrors `Layout.adjustPartPositions`.
  */
+export function isHorizontalBarNextToEditor(onLeft: boolean, alignment: PanelAlignment): boolean {
+	switch (alignment) {
+		case 'center': return false;
+		case 'justify': return true;
+		case 'left': return onLeft;
+		case 'right': return !onLeft;
+		default: return false;
+	}
+}
+
+/**
+ * Side of the secondary side bar for `workbench.secondarySideBar.location`.
+ * Anything other than `left` or `right`, including `opposite` and unset, stays
+ * across from the primary side bar.
+ */
+export function resolveAuxiliaryBarPosition(sideBarPosition: Position, location: string | undefined): Position {
+	if (location === 'left') {
+		return Position.LEFT;
+	}
+	if (location === 'right') {
+		return Position.RIGHT;
+	}
+	return sideBarPosition === Position.LEFT ? Position.RIGHT : Position.LEFT;
+}
+
+/** Whether each side bar shares the editor's row, from that bar's own side and the panel alignment. */
 export function getFloatingSidebarSiblingToEditorStatus(
 	layoutService: IWorkbenchLayoutService
 ): { sideBar: boolean; auxBar: boolean } {
 	const alignment = layoutService.getPanelAlignment();
-	const sideBarOnLeft = layoutService.getSideBarPosition() === Position.LEFT;
 	return {
-		sideBar: !(alignment === 'center' || (sideBarOnLeft && alignment === 'right') || (!sideBarOnLeft && alignment === 'left')),
-		auxBar: !(alignment === 'center' || (!sideBarOnLeft && alignment === 'right') || (sideBarOnLeft && alignment === 'left')),
+		sideBar: isHorizontalBarNextToEditor(layoutService.getSideBarPosition() === Position.LEFT, alignment),
+		auxBar: isHorizontalBarNextToEditor(layoutService.getAuxiliaryBarPosition() === Position.LEFT, alignment),
 	};
 }
 
@@ -445,25 +485,32 @@ export function getFloatingEditorVerticalOuterEdges(layoutService: IWorkbenchLay
 /**
  * Whether a visible horizontal (bottom/top) panel reaches each horizontal cluster edge and
  * should therefore receive the density-specific outer gutter so it aligns with the editor above.
- * The panel spans underneath a bar that is not full-height, and reaches an edge whenever
- * the bar on that side is hidden or not full-height (and, on the side bar side, the
- * activity bar is absent). The full-height/sibling computation mirrors `Layout.adjustPartPositions`.
+ * An edge is reached when every side bar on that side is hidden or in the editor's row, and
+ * the activity bar is absent when the primary side bar is on that side. The full-height
+ * computation mirrors `Layout.adjustPartPositions`.
  */
 function getFloatingHorizontalPanelOuterEdges(layoutService: IWorkbenchLayoutService): { left: boolean; right: boolean } {
 	if (!layoutService.isVisible(Parts.PANEL_PART)) {
 		return { left: false, right: false };
 	}
 
-	const sideBarLeft = layoutService.getSideBarPosition() === Position.LEFT;
+	const sideBarOnLeft = layoutService.getSideBarPosition() === Position.LEFT;
+	const auxiliaryBarOnLeft = layoutService.getAuxiliaryBarPosition() === Position.LEFT;
 	const { sideBar: sideBarSiblingToEditor, auxBar: auxSiblingToEditor } = getFloatingSidebarSiblingToEditorStatus(layoutService);
 
-	const sideBarSideReached = !layoutService.isVisible(Parts.ACTIVITYBAR_PART)
-		&& (!layoutService.isVisible(Parts.SIDEBAR_PART) || sideBarSiblingToEditor);
-	const auxSideReached = !layoutService.isVisible(Parts.AUXILIARYBAR_PART) || auxSiblingToEditor;
+	/**
+	 * A side is reached when every bar on it is hidden or sitting in the editor's row,
+	 * so the panel runs underneath it. The activity bar blocks the primary side bar's edge.
+	 */
+	function sideReached(onLeft: boolean): boolean {
+		const primaryHere = sideBarOnLeft === onLeft;
+		const auxiliaryHere = auxiliaryBarOnLeft === onLeft;
+		const primaryClear = !primaryHere || (!layoutService.isVisible(Parts.ACTIVITYBAR_PART) && (!layoutService.isVisible(Parts.SIDEBAR_PART) || sideBarSiblingToEditor));
+		const auxiliaryClear = !auxiliaryHere || !layoutService.isVisible(Parts.AUXILIARYBAR_PART) || auxSiblingToEditor;
+		return primaryClear && auxiliaryClear;
+	}
 
-	return sideBarLeft
-		? { left: sideBarSideReached, right: auxSideReached }
-		: { left: auxSideReached, right: sideBarSideReached };
+	return { left: sideReached(true), right: sideReached(false) };
 }
 
 const positionsByString: { [key: string]: Position } = {
@@ -731,6 +778,12 @@ export interface IWorkbenchLayoutService extends ILayoutService {
 	 * Gets the current side bar position. Note that the sidebar can be hidden too.
 	 */
 	getSideBarPosition(): Position;
+
+	/**
+	 * Gets the secondary side bar position. This is the opposite of {@link getSideBarPosition}
+	 * unless `workbench.secondarySideBar.location` pins it to the left or right.
+	 */
+	getAuxiliaryBarPosition(): Position;
 
 	/**
 	 * Docks the chat part beside the view with the given id: it sits immediately beside the editor, on the side of the

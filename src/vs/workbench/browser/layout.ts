@@ -14,7 +14,7 @@ import { EditorInputCapabilities, GroupIdentifier, isResourceEditorInput, IUntyp
 import { SidebarPart } from './parts/sidebar/sidebarPart.js';
 import type { ChatHostPart } from './parts/chat/chatHostPart.js';
 import { PanelPart } from './parts/panel/panelPart.js';
-import { Position, Parts, PartOpensMaximizedOptions, IWorkbenchLayoutService, positionFromString, positionToString, partOpensMaximizedFromString, PanelAlignment, ActivityBarPosition, LayoutSettings, MULTI_WINDOW_PARTS, SINGLE_WINDOW_PARTS, ZenModeSettings, EditorTabsMode, EditorActionsLocation, shouldShowCustomTitleBar, isHorizontal, isMultiWindowPart, IPartVisibilityChangeEvent, isFloatingTopEdgeExposed, ModernUIDensity, IPartsLayoutState } from '../services/layout/browser/layoutService.js';
+import { Position, Parts, PartOpensMaximizedOptions, IWorkbenchLayoutService, positionFromString, positionToString, partOpensMaximizedFromString, PanelAlignment, ActivityBarPosition, LayoutSettings, MULTI_WINDOW_PARTS, SINGLE_WINDOW_PARTS, ZenModeSettings, EditorTabsMode, EditorActionsLocation, shouldShowCustomTitleBar, isHorizontal, isHorizontalBarNextToEditor, isMultiWindowPart, IPartVisibilityChangeEvent, isFloatingTopEdgeExposed, ModernUIDensity, IPartsLayoutState, resolveAuxiliaryBarPosition } from '../services/layout/browser/layoutService.js';
 import { isTemporaryWorkspace, IWorkspaceContextService, WorkbenchState } from '../../platform/workspace/common/workspace.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../platform/storage/common/storage.js';
 import { IConfigurationChangeEvent, IConfigurationService, isConfigured } from '../../platform/configuration/common/configuration.js';
@@ -55,6 +55,8 @@ import { ITelemetryService } from '../../platform/telemetry/common/telemetry.js'
 import { IAuxiliaryWindowService } from '../services/auxiliaryWindow/browser/auxiliaryWindowService.js';
 import { CodeWindow, mainWindow } from '../../base/browser/window.js';
 import { localize } from '../../nls.js';
+
+const SHARED_SIDE_BAR_SASH = 'workbench-shared-side-bar-sash';
 
 //#region Layout Implementation
 
@@ -327,6 +329,7 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
 	private sideBarPartView!: ISerializableView;
 	private panelPartView!: ISerializableView;
 	private auxiliaryBarPartView!: ISerializableView;
+	private sharedSideBarSash: Element | undefined;
 	private editorPartView!: ISerializableView;
 	private statusBarPartView!: ISerializableView;
 
@@ -548,6 +551,11 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
 				this.updateFloatingPanels();
 			}
 
+			// Secondary side bar side. The grid is created from this setting; once it exists, lay the parts out again.
+			if (e.affectsConfiguration(LayoutSettings.SECONDARY_SIDE_BAR_LOCATION) && this.workbenchGrid) {
+				this.setSideBarPosition(this.getSideBarPosition());
+			}
+
 			// Auxiliary Sidebar
 			if (e.affectsConfiguration(WorkbenchLayoutSettings.AUXILIARYBAR_FORCE_MAXIMIZED)) {
 				const forceMaximized = this.configurationService.getValue(WorkbenchLayoutSettings.AUXILIARYBAR_FORCE_MAXIMIZED);
@@ -647,8 +655,38 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
 
 	private updateSashEndpoints(): void {
 		if (this.workbenchGrid) {
-			updateSashEndpoints(this.workbenchGrid.element, this.isFloatingPanelsEnabled() && !this.isModernUICompact());
+			const floatingPanels = this.isFloatingPanelsEnabled();
+			updateSashEndpoints(this.workbenchGrid.element, floatingPanels && !this.isModernUICompact());
+			const sash = floatingPanels ? undefined : this.findSharedSideBarSash();
+			if (sash !== this.sharedSideBarSash) {
+				this.sharedSideBarSash?.classList.remove(SHARED_SIDE_BAR_SASH);
+				sash?.classList.add(SHARED_SIDE_BAR_SASH);
+				this.sharedSideBarSash = sash;
+			}
 		}
+	}
+
+	private findSharedSideBarSash(): Element | undefined {
+		const primaryView = this.sideBarPartView.element.parentElement;
+		const secondaryView = this.auxiliaryBarPartView.element.parentElement;
+		const views = primaryView?.parentElement;
+		if (!views?.classList.contains('split-view-container') || !primaryView?.classList.contains('visible')
+			|| !secondaryView?.classList.contains('visible') || secondaryView.parentElement !== views
+			|| this.getSideBarPosition() !== this.getAuxiliaryBarPosition()) {
+			return undefined;
+		}
+
+		const splitView = views.parentElement?.parentElement;
+		const sashContainer = splitView && Array.from(splitView.children).find(child => child.classList.contains('sash-container'));
+		const children = Array.from(views.children);
+		const primaryIndex = children.indexOf(primaryView);
+		const secondaryIndex = children.indexOf(secondaryView);
+		// SplitView sashes are indexed by the preceding view, including hidden views.
+		if (Math.abs(primaryIndex - secondaryIndex) === 1) {
+			const sash = sashContainer?.children[Math.min(primaryIndex, secondaryIndex)];
+			return sash?.classList.contains('vertical') ? sash : undefined;
+		}
+		return undefined;
 	}
 
 	private onFullscreenChanged(windowId: number): void {
@@ -756,6 +794,7 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
 		this.mainContainer.classList.toggle(LayoutClasses.FLOATING_PANELS, this.isFloatingPanelsEnabled());
 		this.mainContainer.classList.toggle(LayoutClasses.MODERN_UI_COMPACT, this.isModernUICompact());
 		this.updateWindowBorder();
+		this.updateSashEndpoints();
 	}
 
 	private setSideBarPosition(position: Position): void {
@@ -778,9 +817,9 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
 		activityBarContainer.classList.add(newPositionValue);
 		sideBarContainer.classList.add(newPositionValue);
 
-		// Auxiliary Bar has opposite values
-		auxiliaryBarContainer.classList.remove(newPositionValue);
-		auxiliaryBarContainer.classList.add(oldPositionValue);
+		// Secondary side bar follows its own side, which is not always the opposite one
+		auxiliaryBarContainer.classList.remove('left', 'right');
+		auxiliaryBarContainer.classList.add(this.getAuxiliaryBarPosition() === Position.LEFT ? 'left' : 'right');
 
 		// Update Styles
 		activityBar.updateStyles();
@@ -789,6 +828,7 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
 
 		// Move activity bar and side bars
 		this.adjustPartPositions(position, panelAlignment, panelPosition);
+		this.updateSashEndpoints();
 	}
 
 	private updateWindowBorder(skipLayout = false) {
@@ -2555,8 +2595,6 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
 
 		// Move activity bar and side bars
 		const isPanelVertical = !isHorizontal(panelPosition);
-		const sideBarSiblingToEditor = isPanelVertical || !(panelAlignment === 'center' || (sideBarPosition === Position.LEFT && panelAlignment === 'right') || (sideBarPosition === Position.RIGHT && panelAlignment === 'left'));
-		const auxiliaryBarSiblingToEditor = isPanelVertical || !(panelAlignment === 'center' || (sideBarPosition === Position.RIGHT && panelAlignment === 'right') || (sideBarPosition === Position.LEFT && panelAlignment === 'left'));
 		const preMovePanelWidth = !this.isVisible(Parts.PANEL_PART) ? Sizing.Invisible(this.workbenchGrid.getViewCachedVisibleSize(this.panelPartView) ?? this.panelPartView.minimumWidth) : this.workbenchGrid.getViewSize(this.panelPartView).width;
 		const preMovePanelHeight = !this.isVisible(Parts.PANEL_PART) ? Sizing.Invisible(this.workbenchGrid.getViewCachedVisibleSize(this.panelPartView) ?? this.panelPartView.minimumHeight) : this.workbenchGrid.getViewSize(this.panelPartView).height;
 		const preMoveSideBarSize = !this.isVisible(Parts.SIDEBAR_PART) ? Sizing.Invisible(this.workbenchGrid.getViewCachedVisibleSize(this.sideBarPartView) ?? this.sideBarPartView.minimumWidth) : this.workbenchGrid.getViewSize(this.sideBarPartView).width;
@@ -2564,23 +2602,7 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
 
 		const focusedPart = [Parts.PANEL_PART, Parts.SIDEBAR_PART, Parts.AUXILIARYBAR_PART].find(part => this.hasFocus(part)) as SINGLE_WINDOW_PARTS | undefined;
 
-		if (sideBarPosition === Position.LEFT) {
-			this.workbenchGrid.moveViewTo(this.activityBarPartView, [2, 0]);
-			this.workbenchGrid.moveView(this.sideBarPartView, preMoveSideBarSize, sideBarSiblingToEditor ? this.editorPartView : this.activityBarPartView, sideBarSiblingToEditor ? Direction.Left : Direction.Right);
-			if (auxiliaryBarSiblingToEditor) {
-				this.workbenchGrid.moveView(this.auxiliaryBarPartView, preMoveAuxiliaryBarSize, this.editorPartView, Direction.Right);
-			} else {
-				this.workbenchGrid.moveViewTo(this.auxiliaryBarPartView, [2, -1]);
-			}
-		} else {
-			this.workbenchGrid.moveViewTo(this.activityBarPartView, [2, -1]);
-			this.workbenchGrid.moveView(this.sideBarPartView, preMoveSideBarSize, sideBarSiblingToEditor ? this.editorPartView : this.activityBarPartView, sideBarSiblingToEditor ? Direction.Right : Direction.Left);
-			if (auxiliaryBarSiblingToEditor) {
-				this.workbenchGrid.moveView(this.auxiliaryBarPartView, preMoveAuxiliaryBarSize, this.editorPartView, Direction.Left);
-			} else {
-				this.workbenchGrid.moveViewTo(this.auxiliaryBarPartView, [2, 0]);
-			}
-		}
+		this.positionSideBars(sideBarPosition, panelAlignment, isPanelVertical, preMoveSideBarSize, preMoveAuxiliaryBarSize);
 
 		// Maintain focus after moving parts
 		if (focusedPart) {
@@ -2615,6 +2637,48 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
 				height: this.workbenchGrid.getViewSize(this.auxiliaryBarPartView).height,
 				width: preMoveAuxiliaryBarSize as number
 			});
+		}
+	}
+
+	/**
+	 * Moves the activity bar and both side bars. The activity bar stays with the primary
+	 * side bar, on the outside. The secondary side bar uses its own side: across from the
+	 * primary, or on the editor side of the primary when they share a side. Moving both to
+	 * the right keeps that order on the right: editor, secondary, primary, activity bar.
+	 */
+	private positionSideBars(sideBarPosition: Position, panelAlignment: PanelAlignment, isPanelVertical: boolean, sideBarSize: number | Sizing, auxiliaryBarSize: number | Sizing): void {
+		const auxiliaryBarPosition = this.getAuxiliaryBarPosition();
+		const sideBarOnLeft = sideBarPosition === Position.LEFT;
+		const auxiliaryBarOnLeft = auxiliaryBarPosition === Position.LEFT;
+		const sideBarNextToEditor = isPanelVertical || isHorizontalBarNextToEditor(sideBarOnLeft, panelAlignment);
+		const auxiliaryBarNextToEditor = isPanelVertical || isHorizontalBarNextToEditor(auxiliaryBarOnLeft, panelAlignment);
+
+		// The primary side bar is placed first, so a same-side secondary bar can sit on its editor side.
+		this.workbenchGrid.moveViewTo(this.activityBarPartView, sideBarOnLeft ? [2, 0] : [2, -1]);
+		this.workbenchGrid.moveView(
+			this.sideBarPartView,
+			sideBarSize,
+			sideBarNextToEditor ? this.editorPartView : this.activityBarPartView,
+			sideBarNextToEditor
+				? (sideBarOnLeft ? Direction.Left : Direction.Right)
+				: (sideBarOnLeft ? Direction.Right : Direction.Left)
+		);
+		this.positionAuxiliaryBar(sideBarOnLeft === auxiliaryBarOnLeft, auxiliaryBarOnLeft, auxiliaryBarNextToEditor, auxiliaryBarSize);
+	}
+
+	/**
+	 * Places the secondary side bar. Next to the editor, it is inserted on that side of the
+	 * editor, which puts it between the primary side bar and the editor when they share a
+	 * side. Full height and across from the primary, it takes that edge. Full height on the
+	 * primary's side, it sits on the editor side of the primary side bar.
+	 */
+	private positionAuxiliaryBar(sameSide: boolean, onLeft: boolean, nextToEditor: boolean, size: number | Sizing): void {
+		if (nextToEditor) {
+			this.workbenchGrid.moveView(this.auxiliaryBarPartView, size, this.editorPartView, onLeft ? Direction.Left : Direction.Right);
+		} else if (!sameSide) {
+			this.workbenchGrid.moveViewTo(this.auxiliaryBarPartView, onLeft ? [2, 0] : [2, -1]);
+		} else {
+			this.workbenchGrid.moveView(this.auxiliaryBarPartView, size, this.sideBarPartView, onLeft ? Direction.Right : Direction.Left);
 		}
 	}
 
@@ -3187,7 +3251,7 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
 		const location = this.chatPartAnchor && this.viewDescriptorService.getViewDescriptorById(this.chatPartAnchor.viewId) ? this.viewDescriptorService.getViewLocationById(this.chatPartAnchor.viewId) : null;
 		switch (location) {
 			case ViewContainerLocation.AuxiliaryBar:
-				return sideBarPosition === Position.LEFT ? Position.RIGHT : Position.LEFT;
+				return this.getAuxiliaryBarPosition() === Position.RIGHT ? Position.RIGHT : Position.LEFT;
 			case ViewContainerLocation.Panel: {
 				const panelPosition = this.getPanelPosition();
 				return panelPosition === Position.LEFT || panelPosition === Position.RIGHT ? panelPosition : sideBarPosition;
@@ -3293,8 +3357,7 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
 		if (panelPosition === side && this.isVisible(Parts.PANEL_PART)) {
 			neighbours.push(this.panelPartView);
 		}
-		const auxiliaryBarSide = sideBarSide === Position.LEFT ? Position.RIGHT : Position.LEFT;
-		if (auxiliaryBarSide === side && this.isVisible(Parts.AUXILIARYBAR_PART)) {
+		if (this.getAuxiliaryBarPosition() === side && this.isVisible(Parts.AUXILIARYBAR_PART)) {
 			neighbours.push(this.auxiliaryBarPartView);
 		}
 		if (sideBarSide === side && this.isVisible(Parts.SIDEBAR_PART)) {
@@ -3397,6 +3460,10 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
 
 	getSideBarPosition(): Position {
 		return this.stateModel.getRuntimeValue(LayoutStateKeys.SIDEBAR_POSITON);
+	}
+
+	getAuxiliaryBarPosition(): Position {
+		return resolveAuxiliaryBarPosition(this.getSideBarPosition(), this.configurationService.getValue<string>(LayoutSettings.SECONDARY_SIDE_BAR_LOCATION));
 	}
 
 	getPanelAlignment(): PanelAlignment {
@@ -3605,24 +3672,15 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
 			this.insertChatNodeBesideEditor(result, nodes.editor, nodes.chat);
 		}
 
-		if (nodes.sideBar) {
-			if (this.stateModel.getRuntimeValue(LayoutStateKeys.SIDEBAR_POSITON) === Position.LEFT) {
-				result.splice(0, 0, nodes.sideBar);
-			} else {
-				result.push(nodes.sideBar);
-			}
-
-			nodes.editor.size -= this.stateModel.getRuntimeValue(LayoutStateKeys.SIDEBAR_HIDDEN) ? 0 : nodes.sideBar.size;
+		// Secondary first, then primary, so a shared side keeps the primary on the outside.
+		if (nodes.auxiliaryBar) {
+			this.placeOnSide(result, nodes.auxiliaryBar, this.getAuxiliaryBarPosition());
+			nodes.editor.size -= this.stateModel.getRuntimeValue(LayoutStateKeys.AUXILIARYBAR_HIDDEN) ? 0 : nodes.auxiliaryBar.size;
 		}
 
-		if (nodes.auxiliaryBar) {
-			if (this.stateModel.getRuntimeValue(LayoutStateKeys.SIDEBAR_POSITON) === Position.RIGHT) {
-				result.splice(0, 0, nodes.auxiliaryBar);
-			} else {
-				result.push(nodes.auxiliaryBar);
-			}
-
-			nodes.editor.size -= this.stateModel.getRuntimeValue(LayoutStateKeys.AUXILIARYBAR_HIDDEN) ? 0 : nodes.auxiliaryBar.size;
+		if (nodes.sideBar) {
+			this.placeOnSide(result, nodes.sideBar, this.stateModel.getRuntimeValue(LayoutStateKeys.SIDEBAR_POSITON));
+			nodes.editor.size -= this.stateModel.getRuntimeValue(LayoutStateKeys.SIDEBAR_HIDDEN) ? 0 : nodes.sideBar.size;
 		}
 
 		return {
@@ -3676,19 +3734,15 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
 				result.splice(0, 0, nodes.panel);
 			}
 
-			if (sideBarPosition === Position.LEFT) {
-				result.push(nodes.auxiliaryBar);
-				result.splice(0, 0, nodes.sideBar);
-				result.splice(0, 0, nodes.activityBar);
-			} else {
-				result.splice(0, 0, nodes.auxiliaryBar);
-				result.push(nodes.sideBar);
-				result.push(nodes.activityBar);
-			}
+			const auxiliaryBarPosition = this.getAuxiliaryBarPosition();
+			this.placeOnSide(result, nodes.auxiliaryBar, auxiliaryBarPosition);
+			this.placeOnSide(result, nodes.sideBar, sideBarPosition);
+			this.placeOnSide(result, nodes.activityBar, sideBarPosition);
 		} else {
 			const panelAlignment = this.stateModel.getRuntimeValue(LayoutStateKeys.PANEL_ALIGNMENT);
-			const sideBarNextToEditor = !(panelAlignment === 'center' || (sideBarPosition === Position.LEFT && panelAlignment === 'right') || (sideBarPosition === Position.RIGHT && panelAlignment === 'left'));
-			const auxiliaryBarNextToEditor = !(panelAlignment === 'center' || (sideBarPosition === Position.RIGHT && panelAlignment === 'right') || (sideBarPosition === Position.LEFT && panelAlignment === 'left'));
+			const auxiliaryBarPosition = this.getAuxiliaryBarPosition();
+			const sideBarNextToEditor = isHorizontalBarNextToEditor(sideBarPosition === Position.LEFT, panelAlignment);
+			const auxiliaryBarNextToEditor = isHorizontalBarNextToEditor(auxiliaryBarPosition === Position.LEFT, panelAlignment);
 
 			const editorSectionWidth = availableWidth - activityBarSize - (sideBarNextToEditor ? 0 : sideBarSize) - (auxiliaryBarNextToEditor ? 0 : auxiliaryBarSize);
 
@@ -3707,30 +3761,28 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
 				visible: data.some(node => node.visible)
 			});
 
-			if (!sideBarNextToEditor) {
-				if (sideBarPosition === Position.LEFT) {
-					result.splice(0, 0, nodes.sideBar);
-				} else {
-					result.push(nodes.sideBar);
-				}
-			}
-
+			// Secondary before primary, then the activity bar, so each shared side is activity, primary, secondary toward the editor.
 			if (!auxiliaryBarNextToEditor) {
-				if (sideBarPosition === Position.RIGHT) {
-					result.splice(0, 0, nodes.auxiliaryBar);
-				} else {
-					result.push(nodes.auxiliaryBar);
-				}
+				this.placeOnSide(result, nodes.auxiliaryBar, auxiliaryBarPosition);
 			}
 
-			if (sideBarPosition === Position.LEFT) {
-				result.splice(0, 0, nodes.activityBar);
-			} else {
-				result.push(nodes.activityBar);
+			if (!sideBarNextToEditor) {
+				this.placeOnSide(result, nodes.sideBar, sideBarPosition);
 			}
+
+			this.placeOnSide(result, nodes.activityBar, sideBarPosition);
 		}
 
 		return result;
+	}
+
+	/** Inserts `node` at the left edge or the right edge of `nodes`. */
+	private placeOnSide(nodes: ISerializedNode[], node: ISerializedNode, position: Position): void {
+		if (position === Position.LEFT) {
+			nodes.splice(0, 0, node);
+		} else {
+			nodes.push(node);
+		}
 	}
 
 	private createGridDescriptor(): ISerializedGrid {

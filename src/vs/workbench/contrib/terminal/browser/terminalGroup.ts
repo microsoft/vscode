@@ -290,7 +290,7 @@ export class TerminalGroup extends Disposable implements ITerminalGroup {
 		if (this._container) {
 			this.attachToElement(this._container);
 		}
-		this._onPanelOrientationChanged.fire(this._terminalLocation === ViewContainerLocation.Panel && isHorizontal(this._panelPosition) ? Orientation.HORIZONTAL : Orientation.VERTICAL);
+		this._onPanelOrientationChanged.fire(this._getOrientation());
 		this._register(toDisposable(() => {
 			if (this._container && this._groupElement) {
 				this._groupElement.remove();
@@ -480,8 +480,7 @@ export class TerminalGroup extends Disposable implements ITerminalGroup {
 		if (!this._splitPaneContainer) {
 			this._panelPosition = this._layoutService.getPanelPosition();
 			this._terminalLocation = this._viewDescriptorService.getViewLocationById(TERMINAL_VIEW_ID)!;
-			const orientation = this._terminalLocation === ViewContainerLocation.Panel && isHorizontal(this._panelPosition) ? Orientation.HORIZONTAL : Orientation.VERTICAL;
-			this._splitPaneContainer = this._instantiationService.createInstance(SplitPaneContainer, this._groupElement, orientation);
+			this._splitPaneContainer = this._instantiationService.createInstance(SplitPaneContainer, this._groupElement, this._getOrientation());
 			this.terminalInstances.forEach(instance => this._splitPaneContainer!.split(instance, this._activeInstanceIndex + 1));
 		}
 	}
@@ -536,15 +535,15 @@ export class TerminalGroup extends Disposable implements ITerminalGroup {
 
 	layout(width: number, height: number): void {
 		if (this._splitPaneContainer) {
-			// Check if the panel position changed and rotate panes if so
+			// Follow the host's orientation, including when the Agents Details pane docks above or below the editor.
 			const newPanelPosition = this._layoutService.getPanelPosition();
 			const newTerminalLocation = this._viewDescriptorService.getViewLocationById(TERMINAL_VIEW_ID)!;
 			const terminalPositionChanged = newPanelPosition !== this._panelPosition || newTerminalLocation !== this._terminalLocation;
-			if (terminalPositionChanged) {
-				const newOrientation = newTerminalLocation === ViewContainerLocation.Panel && isHorizontal(newPanelPosition) ? Orientation.HORIZONTAL : Orientation.VERTICAL;
+			this._panelPosition = newPanelPosition;
+			this._terminalLocation = newTerminalLocation;
+			const newOrientation = this._getOrientation();
+			if (terminalPositionChanged || newOrientation !== this._splitPaneContainer.orientation) {
 				this._splitPaneContainer.setOrientation(newOrientation);
-				this._panelPosition = newPanelPosition;
-				this._terminalLocation = newTerminalLocation;
 				this._onPanelOrientationChanged.fire(this._splitPaneContainer.orientation);
 			}
 			this._splitPaneContainer.layout(width, height);
@@ -572,7 +571,7 @@ export class TerminalGroup extends Disposable implements ITerminalGroup {
 			case ViewContainerLocation.Sidebar:
 				return this._layoutService.getSideBarPosition();
 			case ViewContainerLocation.AuxiliaryBar:
-				return this._layoutService.getSideBarPosition() === Position.LEFT ? Position.RIGHT : Position.LEFT;
+				return this._layoutService.getAuxiliaryBarPosition();
 			default:
 				return this._panelPosition;
 		}
