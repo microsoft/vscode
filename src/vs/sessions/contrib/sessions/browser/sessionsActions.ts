@@ -84,15 +84,13 @@ import { ISessionsProvidersService } from '../../../../workbench/contrib/session
 import { SessionSearchModel } from '../../../../workbench/contrib/sessions/common/sessionSearch.js';
 import { getSessionConversationActionId, SESSION_CONVERSATION_SIDE_CHATS_GROUP } from '../../../../workbench/contrib/sessions/browser/sessionConversationGroups.js';
 import { SessionsList } from '../../../../workbench/contrib/sessions/browser/views/sessionsList.js';
-import { ISessionChatItem, SessionChatItemCanDeleteContext, SessionChatItemCanMoveContext, SessionChatItemCanRenameContext, SessionChatItemHasMoveDestinationContext, SessionChatItemIsArchivedContext, SessionChatItemIsUntitledContext, SessionItemHasMoveDestinationContext, SessionItemInExternalSectionContext, SessionItemIsCloudContext, SessionsGrouping, SessionsListFocusedChatItemContext } from '../../../../workbench/contrib/sessions/browser/views/sessionsListCommon.js';
+import { ISessionChatItem, SessionChatItemCanDeleteContext, SessionChatItemCanMoveContext, SessionChatItemCanRenameContext, SessionChatItemHasMoveDestinationContext, SessionChatItemIsUntitledContext, SessionItemHasMoveDestinationContext, SessionItemInExternalSectionContext, SessionItemIsCloudContext, SessionsGrouping, SessionsListFocusedChatItemContext } from '../../../../workbench/contrib/sessions/browser/views/sessionsListCommon.js';
 import { SessionsView, SessionsViewGroupingContext, SessionsViewId } from '../../../../workbench/contrib/sessions/browser/views/sessionsView.js';
 import './media/newSessionActionViewItem.css';
 import { INewSessionComposerService } from '../../../../workbench/contrib/sessions/browser/newSessionComposerService.js';
 import { SESSIONS_CHAT_TABS_SETTING, SessionsChatTabsMode } from '../../../../workbench/contrib/sessions/common/sessionConfig.js';
 import { Direction } from '../../../../base/browser/ui/grid/grid.js';
 import { ChatContextKeys } from '../../../../workbench/contrib/chat/common/actions/chatContextKeys.js';
-import { IChatService } from '../../../../workbench/contrib/chat/common/chatService/chatService.js';
-import { ChatAgentLocation } from '../../../../workbench/contrib/chat/common/constants.js';
 import { ForkConversationActionId } from '../../../../workbench/contrib/chat/browser/actions/chatForkActions.js';
 import { ChatMoveSettingId } from '../../../../platform/agentHost/common/agentHostChatMove.js';
 import { ChatEntitlementContextKeys, IChatEntitlementService } from '../../../../workbench/services/chat/common/chatEntitlementService.js';
@@ -1140,32 +1138,18 @@ registerAction2(class ForkSessionAction extends Action2 {
 			title: localize2('forkSession', "Fork Session"),
 			icon: Codicon.repoForked,
 			precondition: ContextKeyExpr.and(ChatContextKeys.enabled, SessionItemIsMultiSelectionContext.negate()),
-			menu: [{
+			menu: {
 				id: Menus.SessionItemContextMenu,
 				group: 'navigation',
 				order: 2.5,
 				when: ContextKeyExpr.and(ChatContextKeys.enabled, SessionSupportsForkContext, SessionIsArchivedContext.negate(), SessionItemInExternalSectionContext.negate()),
-			}, {
-				id: Menus.SessionChatItemContext,
-				group: 'navigation',
-				order: 2,
-				when: ContextKeyExpr.and(ChatContextKeys.enabled, SessionSupportsForkContext, SessionChatItemIsArchivedContext.negate(), SessionChatItemIsUntitledContext.negate()),
-			}],
+			},
 		});
 	}
 
-	override async run(accessor: ServicesAccessor, context?: ISession[] | ISessionChatItem): Promise<void> {
-		const chat = Array.isArray(context) ? (context.length === 1 ? context[0].mainChat.get() : undefined) : context?.chat;
-		if (!chat) {
-			return;
-		}
-		const commandService = accessor.get(ICommandService);
-		// The fork starts after the chat's last turn, which is known once its history is loaded.
-		const reference = await accessor.get(IChatService).acquireOrLoadSession(chat.resource, ChatAgentLocation.Chat, CancellationToken.None, 'ForkSessionAction');
-		try {
-			await commandService.executeCommand(ForkConversationActionId, chat.resource);
-		} finally {
-			reference?.dispose();
+	override async run(accessor: ServicesAccessor, context?: ISession[]): Promise<void> {
+		if (context?.length === 1) {
+			await accessor.get(ICommandService).executeCommand(ForkConversationActionId, context[0].mainChat.get().resource);
 		}
 	}
 });
