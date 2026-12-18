@@ -8,13 +8,13 @@ import { alert } from '../../../../../base/browser/ui/aria/aria.js';
 import { WorkbenchActionExecutedClassification, WorkbenchActionExecutedEvent } from '../../../../../base/common/actions.js';
 import { coalesce } from '../../../../../base/common/arrays.js';
 import { disposableTimeout, raceTimeout, timeout } from '../../../../../base/common/async.js';
-import { autorun } from '../../../../../base/common/observable.js';
+import { autorun, observableFromEvent, ObservablePromise } from '../../../../../base/common/observable.js';
 import { Codicon } from '../../../../../base/common/codicons.js';
 import { safeIntl } from '../../../../../base/common/date.js';
 import { Event } from '../../../../../base/common/event.js';
 import { MarkdownString } from '../../../../../base/common/htmlContent.js';
 import { KeyCode, KeyMod } from '../../../../../base/common/keyCodes.js';
-import { DisposableStore, IDisposable, MutableDisposable } from '../../../../../base/common/lifecycle.js';
+import { DisposableMap, DisposableStore, IDisposable } from '../../../../../base/common/lifecycle.js';
 import { language } from '../../../../../base/common/platform.js';
 import { basename } from '../../../../../base/common/resources.js';
 import { ThemeIcon } from '../../../../../base/common/themables.js';
@@ -56,7 +56,7 @@ import { ChatContextKeys } from '../../common/actions/chatContextKeys.js';
 import { IChatInputNoticeHubService } from '../widget/input/chatInputNoticeHub.js';
 import { ModifiedFileEntryState } from '../../common/editing/chatEditingService.js';
 import { IChatModel, IChatResponseModel } from '../../common/model/chatModel.js';
-import { ChatMode, IChatMode } from '../../common/chatModes.js';
+import { ChatMode, IChatMode, IChatModes, IChatModeService, isBuiltinChatMode } from '../../common/chatModes.js';
 import { agentReg } from '../../common/requestParser/chatRequestParser.js';
 import { ElicitationState, IChatService, IChatToolInvocation } from '../../common/chatService/chatService.js';
 import { formatAgentFeedbackPrompt, IChatRequestVariableEntry, isAgentFeedbackVariableEntry, ISCMHistoryItemChangeRangeVariableEntry, ISCMHistoryItemChangeVariableEntry } from '../../common/attachments/chatVariableEntries.js';
@@ -187,8 +187,20 @@ export interface INewChatWindowOptions {
  * Resolves the named mode once the widget offers it, or `undefined` after the timeout or when the widget goes away.
  * Custom agents may still be loading in a new window: they arrive by replacing the modes or by changing them in place.
  */
-function waitForChatMode(widget: IChatWidget, widgetService: IChatWidgetService, name: string, timeoutMs: number): Promise<IChatMode | undefined> {
-	const initial = widget.input.currentChatModesObs.get().findModeByName(name);
+function waitForChatMode(widget: IChatWidget, widgetService: IChatWidgetService, requested: string | IChatMode, timeoutMs: number): Promise<IChatMode | undefined> {
+	function findMode(modes: IChatModes): IChatMode | undefined {
+		if (typeof requested === 'string') {
+			return modes.findModeByName(requested);
+		}
+		// Match the registered agent across widgets, then use the same name precedence as registration.
+		const custom = modes.custom;
+		return custom.find(mode => mode.id === requested.id)
+			?? custom.findLast(mode => mode.name.get() === requested.name.get());
+	}
+
+	// Before model binding the input can still offer cached local modes, not the destination's modes.
+	const waitForModel = typeof requested !== 'string' && !widget.viewModel;
+	const initial = waitForModel ? undefined : findMode(widget.input.currentChatModesObs.get());
 	if (initial) {
 		return Promise.resolve(initial);
 	}
@@ -198,16 +210,19 @@ function waitForChatMode(widget: IChatWidget, widgetService: IChatWidgetService,
 			store.dispose();
 			resolve(mode);
 		};
-		const modesListener = store.add(new MutableDisposable());
+		const viewModel = waitForModel ? observableFromEvent(widget, widget.onDidChangeViewModel, () => widget.viewModel) : undefined;
 		store.add(autorun(reader => {
+			if (viewModel && !viewModel.read(reader)) {
+				return;
+			}
 			const modes = widget.input.currentChatModesObs.read(reader);
-			modesListener.value = modes.onDidChange(() => {
-				const mode = modes.findModeByName(name);
+			reader.store.add(modes.onDidChange(() => {
+				const mode = findMode(modes);
 				if (mode) {
 					settle(mode);
 				}
-			});
-			const mode = modes.findModeByName(name);
+			}));
+			const mode = findMode(modes);
 			if (mode) {
 				settle(mode);
 			}
@@ -392,7 +407,16 @@ abstract class OpenChatGlobalAction extends Action2 {
 			return;
 		}
 
-		const switchToMode = opts?.mode ? chatWidget.input.currentChatModesObs.get().findModeByName(opts.mode) : this.mode;
+		let switchToMode = this.mode;
+		if (opts?.mode) {
+			switchToMode = chatWidget.input.currentChatModesObs.get().findModeByName(opts.mode);
+		} else if (switchToMode && !isBuiltinChatMode(switchToMode)) {
+			// A newly revealed widget may still be loading its own custom modes.
+			switchToMode = await waitForChatMode(chatWidget, widgetService, switchToMode, 5000);
+			if (!switchToMode) {
+				return;
+			}
+		}
 		if (switchToMode) {
 			await this.handleSwitchToMode(switchToMode, chatWidget, instaService, commandService);
 		}
@@ -745,6 +769,46 @@ class PrimaryOpenChatGlobalAction extends OpenChatGlobalAction {
 
 export function getOpenChatActionIdForMode(mode: IChatMode): string {
 	return `workbench.action.chat.open${mode.name.get()}`;
+}
+
+export function registerCustomModeActions(chatWidgetService: IChatWidgetService, chatModeService: IChatModeService): IDisposable {
+	const store = new DisposableStore();
+	const actions = store.add(new DisposableMap<string, IDisposable & { mode: IChatMode }>());
+
+	function sync(modes: IChatModes): void {
+		// The last custom mode with a given name wins, but never shadows a builtin.
+		const byName = new Map(modes.custom.map(mode => [mode.name.get(), mode]));
+		for (const mode of modes.builtin) {
+			byName.delete(mode.name.get());
+		}
+		for (const [name, action] of actions) {
+			if (byName.get(name) !== action.mode) {
+				actions.deleteAndDispose(name);
+			}
+		}
+		for (const [name, mode] of byName) {
+			if (!actions.has(name)) {
+				const registration = registerAction2(class extends ModeOpenChatGlobalAction {
+					constructor() { super(mode); }
+				});
+				actions.set(name, { mode, dispose: () => registration.dispose() });
+			}
+		}
+	}
+
+	const focusedWidget = observableFromEvent(chatWidgetService, chatWidgetService.onDidChangeFocusedSession, () => chatWidgetService.lastFocusedWidget);
+	let localModes: ObservablePromise<IChatModes> | undefined;
+	store.add(autorun(reader => {
+		const chatModes = focusedWidget.read(reader)?.input.currentChatModesObs.read(reader)
+			?? (localModes ??= new ObservablePromise(chatModeService.getLocalModes())).resolvedValue.read(reader);
+		if (!chatModes) {
+			actions.clearAndDisposeAll();
+			return;
+		}
+		reader.store.add(chatModes.onDidChange(() => sync(chatModes)));
+		sync(chatModes);
+	}));
+	return store;
 }
 
 export abstract class ModeOpenChatGlobalAction extends OpenChatGlobalAction {
