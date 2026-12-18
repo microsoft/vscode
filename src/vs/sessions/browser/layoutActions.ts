@@ -399,9 +399,15 @@ registerAction2(class SwapChatAndSidePanelWidthsAction extends Action2 {
 			title: localize2('swapChatAndSidePanelWidths', "Swap Chat and Side Panel Widths"),
 			category: Categories.View,
 			f1: true,
-			// Part of the experimental layout edge tabs, whose swap chevron runs it. The side pane has its stops also while it
-			// shows only Details.
-			precondition: ContextKeyExpr.and(ContextKeyExpr.equals(`config.${SESSIONS_LAYOUT_EDGE_TABS_SETTING}`, true), DesktopLayoutContext, IsPhoneLayoutContext.negate(), LayoutModeContext.negate(), ContextKeyExpr.or(MainEditorAreaVisibleContext, AuxiliaryBarVisibleContext), CustomViewVisibleContext.negate()),
+			// Mirrors `isSidePaneStopSwapEnabled`: with the experimental layout edge tabs, whose swap chevron runs it, or while the
+			// Sessions list auto-hides for the side pane. The setting was a boolean, and context keys compare `true` by
+			// truthiness. The side pane has its stops also while it shows only Details.
+			precondition: ContextKeyExpr.and(
+				ContextKeyExpr.or(
+					ContextKeyExpr.equals(`config.${SESSIONS_LAYOUT_EDGE_TABS_SETTING}`, true),
+					ContextKeyExpr.and(ContextKeyExpr.has(`config.${SESSIONS_SIDE_PANE_AUTO_HIDE_SESSIONS_LIST_SETTING}`), ContextKeyExpr.notEquals(`config.${SESSIONS_SIDE_PANE_AUTO_HIDE_SESSIONS_LIST_SETTING}`, 'never')),
+				),
+				DesktopLayoutContext, IsPhoneLayoutContext.negate(), LayoutModeContext.negate(), ContextKeyExpr.or(MainEditorAreaVisibleContext, AuxiliaryBarVisibleContext), CustomViewVisibleContext.negate()),
 		});
 	}
 

@@ -55,6 +55,16 @@ export function toSessionsListAutoHide(value: unknown): SessionsListAutoHide {
 /** Whether the desktop Agents window shows tabs on the boundaries of the chat that show, hide and resize the Sessions list and the side pane. */
 export const SESSIONS_LAYOUT_EDGE_TABS_SETTING = 'sessions.layoutEdgeTabs.enabled';
 
+/**
+ * Whether the side pane of the desktop Agents window moves between its two stops with Swap Chat and Side Panel Widths
+ * and by double-clicking its boundary with the chat: with the layout edge tabs, or while the Sessions list auto-hides
+ * for the side pane.
+ */
+export function isSidePaneStopSwapEnabled(configurationService: IConfigurationService): boolean {
+	return configurationService.getValue(SESSIONS_LAYOUT_EDGE_TABS_SETTING) === true
+		|| toSessionsListAutoHide(configurationService.getValue(SESSIONS_SIDE_PANE_AUTO_HIDE_SESSIONS_LIST_SETTING)) !== 'never';
+}
+
 /** Whether side chats (`/btw`) show as tabs of the desktop Agents window's side pane instead of as chat tabs and sessions list rows. */
 export const SESSIONS_SIDE_CHATS_IN_SIDE_PANE_SETTING = 'sessions.experimental.sideChatsInSidePane';
 

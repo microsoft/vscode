@@ -11,7 +11,7 @@ import { Parts } from '../../workbench/services/layout/browser/layoutService.js'
 import { DockedEditorInput } from '../../workbench/browser/parts/editor/dockedEditorInput.js';
 import { getActiveElement } from '../../base/browser/dom.js';
 import { clamp } from '../../base/common/numbers.js';
-import { DetailsPosition } from '../../workbench/contrib/sessions/common/sessionConfig.js';
+import { DetailsPosition, isSidePaneStopSwapEnabled } from '../../workbench/contrib/sessions/common/sessionConfig.js';
 import { DockedAuxiliaryBarController } from './dockedAuxiliaryBarController.js';
 import { DesktopMainEditorPart } from './parts/desktopEditorPart.js';
 import { EDITOR_PART_DEFAULT_WIDTH, EDITOR_PART_MINIMUM_WIDTH } from '../../workbench/browser/parts/sessions/editorPartSizing.js';
@@ -153,6 +153,11 @@ export class DesktopWorkbench extends Workbench {
 	}
 
 	override getPreferredEditorPartWidth(): number | undefined {
+		const stop = isSidePaneStopSwapEnabled(this.configurationService) ? this.getSidePaneWidth() : undefined;
+		if (stop) {
+			this.setSidePaneWidth(stop === 'wide' ? 'narrow' : 'wide');
+			return this.workbenchGrid.getViewSize(this.editorPartView).width;
+		}
 		if (!this.partVisibility.editor) {
 			return DockedAuxiliaryBarController.DEFAULT_WIDTH;
 		}
@@ -420,10 +425,16 @@ export class DesktopWorkbench extends Workbench {
 	/**
 	 * Whether a side pane with `editor` content and/or `details` that shares `shared` with the chat while the Sessions
 	 * list shows needs the list's width. At the editor stop, where editor content goes when the side pane opens, the editor
-	 * content must get {@link _ADAPTIVE_EDITOR_CONTENT_WIDTH}; at the panel stop, or with only Details at `detailsWidth`,
-	 * the chat must keep {@link _readableChatWidth}.
+	 * content must get {@link _ADAPTIVE_EDITOR_CONTENT_WIDTH}; at the panel stop, with only Details at `detailsWidth`, or
+	 * where a remembered share that leaves the chat more than half opens editor content narrower, the chat must keep
+	 * {@link _readableChatWidth}.
 	 */
 	private _needsSessionsListWidth(shared: number, editor: boolean, details: boolean, stop: SidePaneWidth | undefined, detailsWidth: number): boolean {
+		const userChatShare = this._getUserSidePaneChatShare();
+		if (stop === undefined && editor && userChatShare !== undefined && userChatShare >= 0.5) {
+			const sidePane = Math.max(this._panelStopWidth(editor, details), shared - Math.round(shared * userChatShare));
+			return shared - sidePane < this._readableChatWidth();
+		}
 		if (stop === 'narrow' || (!editor && stop === undefined)) {
 			const sidePane = editor || stop === 'narrow' ? this._panelStopWidth(editor, details) : detailsWidth;
 			return shared - sidePane < this._readableChatWidth();
@@ -571,6 +582,11 @@ export class DesktopWorkbench extends Workbench {
 			return view.minimumWidth + this._reservedDetailWidth();
 		}
 		return super._minimumPartWidthForActivation(view);
+	}
+
+	// The panel stop is the side pane's minimum width.
+	protected override _isSidePaneMinimumWidthAStop(): boolean {
+		return isSidePaneStopSwapEnabled(this.configurationService);
 	}
 
 	protected override _topRightSectionChildren(sessionsNode: ISerializedNode, editorNode: ISerializedNode, _auxiliaryBarNode: ISerializedNode, customViewGridNode: ISerializedNode): ISerializedNode[] {

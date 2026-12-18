@@ -359,7 +359,11 @@ export interface IDockedEditorLayout {
 	setDockedAuxiliaryBarWidth(width: number): void;
 	getDockedAuxiliaryBarHeight(): number;
 	setDockedAuxiliaryBarHeight(height: number): void;
-	/** Returns the preferred editor-part width for an outer sash reset. */
+	/**
+	 * Resets the side pane's boundary with the chat, as double-clicking it does: where Swap Chat and Side Panel Widths is
+	 * available and the side pane has its two stops, moves it to the other stop, as the command does. Returns the
+	 * editor-part width that the grid resizes it to.
+	 */
 	getPreferredEditorPartWidth(): number | undefined;
 }
 
@@ -640,7 +644,7 @@ export abstract class Workbench extends Disposable implements IAgentWorkbenchLay
 	private customViewGridPartService!: ICustomViewGridPartService;
 	private instantiationService!: IInstantiationService;
 	private storageService!: IStorageService;
-	private configurationService!: IConfigurationService;
+	protected configurationService!: IConfigurationService;
 	private telemetryService!: ITelemetryService;
 
 	//#endregion
@@ -1339,11 +1343,16 @@ export abstract class Workbench extends Disposable implements IAgentWorkbenchLay
 			return;
 		}
 
-		if (this._isEditorPartAtDefaultWidth) {
+		if (this._isEditorPartAtDefaultWidth || this._isSidePaneMinimumWidthAStop()) {
 			return;
 		}
 
 		this._restoreMinimizedPartOnActivation(this.editorPartView, this.sessionsPartView);
+	}
+
+	/** Whether the side pane rests at its minimum width as a stop, which activating it there keeps instead of widening it. */
+	protected _isSidePaneMinimumWidthAStop(): boolean {
+		return false;
 	}
 
 	private _restoreMinimizedPartOnActivation(target: ISerializableView, sibling: ISerializableView): void {
@@ -2989,6 +2998,7 @@ export abstract class Workbench extends Disposable implements IAgentWorkbenchLay
 		}
 		if (hidden) {
 			this._showSidebarIfSidePaneClosed();
+			this._fitSidePaneWithoutEditorContent();
 		}
 	}
 
@@ -3162,6 +3172,21 @@ export abstract class Workbench extends Disposable implements IAgentWorkbenchLay
 		}
 		this._sidePaneNarrowedForSidebar = undefined;
 		this._hideSidebarForRevealedSidePane();
+	}
+
+	/**
+	 * In the adaptive link, shows the Sessions list that the side pane hid once editor content closes in it and the
+	 * remaining Details leave the chat its width beside the list. Session-switch restores leave the list alone.
+	 */
+	private _fitSidePaneWithoutEditorContent(): void {
+		if (this._sessionsListAutoHide !== 'adaptive' || this.partVisibility.editor || !this.partVisibility.auxiliaryBar || this._isEditorPartAutoVisibilitySuppressed || !this._isSessionsListLinkedToSidePane()) {
+			return;
+		}
+		// A width that the Sessions list narrowed the side pane from was for its editor content.
+		this._sidePaneNarrowedForSidebar = undefined;
+		if (this._sidebarHiddenForSidePane && this._sessionsListFitsBesidePanelStop()) {
+			this._showSidebarHiddenForSidePane();
+		}
 	}
 
 	/** Hides the Sessions list to make room for the side pane, until the side pane closes or leaves it the width. */
