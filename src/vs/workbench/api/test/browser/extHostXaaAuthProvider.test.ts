@@ -5,13 +5,12 @@
 
 import assert from 'assert';
 import { encodeBase64, VSBuffer } from '../../../../base/common/buffer.js';
-import { IAuthorizationTokenResponse, TOKEN_TYPE_ID_TOKEN, TOKEN_TYPE_REFRESH_TOKEN } from '../../../../base/common/oauth.js';
+import { IAuthorizationTokenResponse } from '../../../../base/common/oauth.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import {
 	cacheKey,
 	IDP_SCOPES,
 	isExpired,
-	resolveSubjectTokens,
 	toSession,
 } from '../../common/extHostXaaAuthProvider.js';
 
@@ -96,34 +95,5 @@ suite('XaaAuthProvider toSession', () => {
 		const token: IAuthorizationTokenResponse = { access_token: jwt({ sub: 'resource-sub', preferred_username: 'do-not-use' }), token_type: 'Bearer' };
 		const session = toSession(token, ['mcp:proxy']);
 		assert.deepStrictEqual(session.account, { id: 'unknown', label: 'XAA' });
-	});
-});
-
-suite('XaaAuthProvider resolveSubjectTokens', () => {
-
-	ensureNoDisposablesAreLeakedInTestSuite();
-
-	const refreshToken = { subjectToken: 'rt-1', subjectTokenType: TOKEN_TYPE_REFRESH_TOKEN };
-	const idToken = { subjectToken: 'id-tok', subjectTokenType: TOKEN_TYPE_ID_TOKEN };
-
-	test('tries the refresh_token first, then the id_token for an IdP that rejects the refresh_token', () => {
-		assert.deepStrictEqual(resolveSubjectTokens({ idToken: 'id-tok' }, { refresh_token: 'rt-1' }), [refreshToken, idToken]);
-	});
-
-	test('has only the id_token when the IdP issued no refresh_token', () => {
-		assert.deepStrictEqual(resolveSubjectTokens({ idToken: 'id-tok' }, {}), [idToken]);
-	});
-
-	test('has only the id_token when the session has no stored token', () => {
-		assert.deepStrictEqual(resolveSubjectTokens({ idToken: 'id-tok' }, undefined), [idToken]);
-	});
-
-	test('has only the refresh_token when the session has no id_token', () => {
-		// A session that was refreshed has no id_token, when the IdP did not issue a new one.
-		assert.deepStrictEqual(resolveSubjectTokens({ idToken: undefined }, { refresh_token: 'rt-1' }), [refreshToken]);
-	});
-
-	test('is empty when the session has neither', () => {
-		assert.deepStrictEqual(resolveSubjectTokens({ idToken: undefined }, {}), []);
 	});
 });

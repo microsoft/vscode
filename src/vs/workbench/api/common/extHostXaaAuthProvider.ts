@@ -72,7 +72,7 @@ export function isExpired(entry: { token: { expires_in?: number }; created_at: n
  *
  * @param storedToken the stored token of `idpSession`, which carries its `refresh_token`.
  */
-export function resolveSubjectTokens(
+function resolveSubjectTokens(
 	idpSession: Pick<vscode.AuthenticationSession, 'idToken'>,
 	storedToken: Pick<IAuthorizationToken, 'refresh_token'> | undefined,
 ): { subjectToken: string; subjectTokenType: string }[] {
@@ -197,9 +197,6 @@ export function XaaifyAuthProvider<TBase extends Ctor<DynamicAuthProvider>>(Base
 			// the IdP login leg is unrelated to the resource/audience, and the base provider would
 			// otherwise look for cached tokens scoped by a foreign audience.
 			const idpSession = await this._ensureIdpSession();
-			if (!this._hasSubjectToken(idpSession)) {
-				throw new Error('IdP session has neither a refresh_token nor an id_token; cannot perform subject token exchange.');
-			}
 
 			const minted = await this._mintResourceToken(idpSession, scopes, audience, resource, options, /* silent */ false);
 			if (!minted) {
@@ -349,7 +346,7 @@ export function XaaifyAuthProvider<TBase extends Ctor<DynamicAuthProvider>>(Base
 		 * subject token, the next one is tried, see {@link resolveSubjectTokens}.
 		 */
 		private async _mintIdJag(idpSession: vscode.AuthenticationSession, audience: string, resource: string, scopes: string[]): Promise<string> {
-			let lastError: unknown = new Error('IdP session has neither a refresh_token nor an id_token for subject token exchange.');
+			let lastError: unknown = new Error('IdP session has neither a refresh_token nor an id_token; cannot perform subject token exchange.');
 			for (const { subjectToken, subjectTokenType } of resolveSubjectTokens(idpSession, this._tokenStore.getToken(idpSession))) {
 				try {
 					return await this._exchangeForIdJag(subjectToken, subjectTokenType, audience, resource, scopes);
@@ -368,7 +365,7 @@ export function XaaifyAuthProvider<TBase extends Ctor<DynamicAuthProvider>>(Base
 			}
 			const body = buildIdJagExchangeBody(this._clientId, this._clientSecret, subjectToken, subjectTokenType, audience, resource, scopes);
 			this._logger.trace(`[XAA] POST ${tokenEndpoint} (ID-JAG exchange) audience=${audience} resource=${resource} scope=${scopes.join(' ')}`);
-			const response = await fetch(tokenEndpoint, {
+			const response = await this._fetch(tokenEndpoint, {
 				method: 'POST',
 				headers: {
 					'Content-Type': 'application/x-www-form-urlencoded',
@@ -390,7 +387,7 @@ export function XaaifyAuthProvider<TBase extends Ctor<DynamicAuthProvider>>(Base
 		}
 
 		private async _discoverResourceTokenEndpoint(audience: string): Promise<string> {
-			const { metadata, errors } = await fetchAuthorizationServerMetadata(audience);
+			const { metadata, errors } = await fetchAuthorizationServerMetadata(audience, { fetch: this._fetch });
 			if (!metadata?.token_endpoint) {
 				throw new Error(`Failed to discover resource authorization server metadata for '${audience}': ${errors.map(e => e.message).join('; ') || 'no token_endpoint in metadata'}`);
 			}
@@ -400,7 +397,7 @@ export function XaaifyAuthProvider<TBase extends Ctor<DynamicAuthProvider>>(Base
 		private async _redeemAtResource(tokenEndpoint: string, idJag: string, resource: string, scopes: string[], resourceClientId: string, resourceClientSecret: string | undefined): Promise<IAuthorizationTokenResponse> {
 			const body = buildResourceRedemptionBody(resourceClientId, resourceClientSecret, idJag, resource, scopes);
 			this._logger.trace(`[XAA] POST ${tokenEndpoint} (ID-JAG redemption) client_id=${resourceClientId} resource=${resource} scope=${scopes.join(' ')}`);
-			const response = await fetch(tokenEndpoint, {
+			const response = await this._fetch(tokenEndpoint, {
 				method: 'POST',
 				headers: {
 					'Content-Type': 'application/x-www-form-urlencoded',

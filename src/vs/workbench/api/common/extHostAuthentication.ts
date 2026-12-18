@@ -563,7 +563,8 @@ export class DynamicAuthProvider implements vscode.AuthenticationProvider {
 		onDidDynamicAuthProviderTokensChange: Emitter<{ authProviderId: string; clientId: string; tokens: IAuthorizationToken[] }>,
 		initialTokens: IAuthorizationToken[],
 		providerId?: string,
-		private readonly _fetch: typeof fetch = fetch,
+		// Not `fetch` itself: a browser only lets `fetch` be called as a function, not as a method of this provider.
+		protected readonly _fetch: typeof fetch = (input, init) => fetch(input, init),
 	) {
 		const stringifiedServer = authorizationServer.toString(true);
 		// The default provider ID combines the authorization server and the resource, if provided.
