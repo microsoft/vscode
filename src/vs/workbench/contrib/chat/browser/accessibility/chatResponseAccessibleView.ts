@@ -404,11 +404,15 @@ export interface IChatResponsePlaintextPart {
 
 /**
  * Renders a chat message (markdown or plain string) as plaintext, stripping
- * icons. Shared by the accessible view and chat transcript Find so both
+ * icons only when enabled. Shared by the accessible view and chat transcript Find so both
  * present the exact same text for a given message.
  */
 export function renderChatMessageAsPlaintext(message: string | IMarkdownString): string {
-	return typeof message === 'string' ? message : stripIcons(renderAsPlaintext(message, { useLinkFormatter: true }));
+	if (typeof message === 'string') {
+		return message;
+	}
+	const text = renderAsPlaintext(message, { useLinkFormatter: true });
+	return message.supportThemeIcons ? stripIcons(text) : text;
 }
 
 /** Renders the Markdown of a response as text, and counts the code blocks in it that were described. */

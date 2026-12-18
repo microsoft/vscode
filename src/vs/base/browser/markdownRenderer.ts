@@ -994,9 +994,7 @@ function createPlainTextRenderer(): marked.Renderer {
 	renderer.text = ({ text }: marked.Tokens.Text): string => {
 		return text;
 	};
-	renderer.link = ({ text }: marked.Tokens.Link): string => {
-		return text;
-	};
+	renderer.link = plainLinkText;
 	return renderer;
 }
 
@@ -1008,7 +1006,14 @@ const codeBlockFences = ({ text }: marked.Tokens.Code): string => {
 	return `\n\`\`\`\n${escape(text)}\n\`\`\`\n`;
 };
 
-const linkFormatter = ({ text, href }: marked.Tokens.Link): string => {
+function plainLinkText({ text, tokens }: marked.Tokens.Link): string {
+	// Decode only Markdown escapes, preserving the existing source text for other inline syntax.
+	return text.includes('\\') ? tokens.map(token => token.type === 'escape' ? token.text : token.raw).join('') : text;
+}
+
+function linkFormatter(link: marked.Tokens.Link): string {
+	const text = plainLinkText(link);
+	const { href } = link;
 	try {
 		if (href) {
 			const uri = URI.parse(href);
@@ -1018,7 +1023,7 @@ const linkFormatter = ({ text, href }: marked.Tokens.Link): string => {
 		return text.trim() || pathBasename(href);
 	}
 	return text;
-};
+}
 
 /**
  * Returns the source of the given tokens in which the code blocks that `describe` has a text for

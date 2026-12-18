@@ -905,6 +905,14 @@ suite('MarkdownRenderer', () => {
 
 	suite('PlaintextMarkdownRender', () => {
 
+		test('unescapes literal link labels without changing code spans or empty link formatting', () => {
+			const markdown = new MarkdownString().appendLink('https://example.com/', escapeMarkdownLinkText('a[b] &amp;')).appendMarkdown(' [ `a\\*b` ](https://example.com/) [](file:///path/file.txt)');
+			assert.deepStrictEqual([renderAsPlaintext(markdown), renderAsPlaintext(markdown, { useLinkFormatter: true })], [
+				'a[b] &amp;  `a\\*b`',
+				'a[b] &amp; `a\\*b` file.txt',
+			]);
+		});
+
 		test('test code, blockquote, heading, list, listitem, paragraph, table, tablerow, tablecell, strong, em, br, del, text are rendered plaintext', () => {
 			const markdown = { value: '`code`\n>quote\n# heading\n- list\n\ntable | table2\n--- | --- \none | two\n\n\nbo**ld**\n_italic_\n~~del~~\nsome text' };
 			const expected = 'code\nquote\nheading\nlist\n\ntable table2\none two\nbold\nitalic\ndel\nsome text';
