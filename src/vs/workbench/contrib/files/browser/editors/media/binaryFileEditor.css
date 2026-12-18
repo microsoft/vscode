@@ -39,10 +39,27 @@
 	font-weight: var(--vscode-fontWeight-semiBold);
 }
 
-.binary-editor-recommendation .viewer-publisher {
+.binary-editor-recommendation .viewer-publisher,
+.binary-editor-recommendation .viewer-stats {
+	display: flex;
+	align-items: center;
+	gap: var(--vscode-spacing-size40);
 	margin-top: var(--vscode-spacing-size40);
 	font-size: var(--vscode-fontSize-label1);
 	color: var(--vscode-descriptionForeground);
+}
+
+.binary-editor-recommendation .viewer-stats {
+	flex-wrap: wrap;
+	column-gap: var(--vscode-spacing-size80);
+}
+
+.binary-editor-recommendation .extension-ratings {
+	display: flex;
+}
+
+.binary-editor-recommendation .viewer-details .codicon {
+	font-size: var(--vscode-codiconFontSize-compact);
 }
 
 .binary-editor-recommendation .monaco-button {

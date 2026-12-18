@@ -24,7 +24,7 @@ import { ICommandService } from '../../../../platform/commands/common/commands.j
 import { IWorkspaceContextService, isSingleFolderWorkspaceIdentifier, toWorkspaceIdentifier } from '../../../../platform/workspace/common/workspace.js';
 import { EditorOpenSource, IEditorOptions } from '../../../../platform/editor/common/editor.js';
 import { computeEditorAriaLabel, EditorPaneDescriptor } from '../../editor.js';
-import { ButtonBar } from '../../../../base/browser/ui/button/button.js';
+import { Button, ButtonBar } from '../../../../base/browser/ui/button/button.js';
 import { defaultButtonStyles } from '../../../../platform/theme/browser/defaultStyles.js';
 import { SimpleIconLabel } from '../../../../base/browser/ui/iconLabel/simpleIconLabel.js';
 import { FileChangeType, FileOperationError, FileOperationResult, IFileService } from '../../../../platform/files/common/files.js';
@@ -115,9 +115,10 @@ export abstract class EditorPlaceholder extends EditorPane {
 		container.setAttribute('aria-label', `${computeEditorAriaLabel(input, undefined, this.group, undefined)}, ${truncatedLabel}`);
 
 		// Buttons
+		let buttons: ButtonBar | undefined;
 		if (actions.length) {
 			const actionsContainer = container.appendChild($('.editor-placeholder-buttons-container'));
-			const buttons = disposables.add(new ButtonBar(actionsContainer));
+			buttons = disposables.add(new ButtonBar(actionsContainer));
 
 			for (let i = 0; i < actions.length; i++) {
 				const button = disposables.add(buttons.addButton({
@@ -139,8 +140,12 @@ export abstract class EditorPlaceholder extends EditorPane {
 		// Adjust scrollbar
 		scrollbar.scanDomNode();
 
-		this.getAdditionalContent?.(input, disposables).then(content => {
+		this.getPrimaryActionContent?.(input, disposables).then(content => {
 			if (content && !disposables.isDisposed) {
+				const firstButton = buttons?.buttons[0];
+				if (firstButton instanceof Button) {
+					firstButton.secondary = true;
+				}
 				container.appendChild(content);
 				scrollbar.scanDomNode();
 			}
@@ -149,7 +154,8 @@ export abstract class EditorPlaceholder extends EditorPane {
 
 	protected abstract getContents(input: EditorInput, options: IEditorOptions | undefined, disposables: DisposableStore): Promise<IEditorPlaceholderContents>;
 
-	protected getAdditionalContent?(input: EditorInput, disposables: DisposableStore): Promise<HTMLElement | undefined>;
+	/** Optional content that takes over the primary action once available. */
+	protected getPrimaryActionContent?(input: EditorInput, disposables: DisposableStore): Promise<HTMLElement | undefined>;
 
 	override clearInput(): void {
 		if (this.container) {

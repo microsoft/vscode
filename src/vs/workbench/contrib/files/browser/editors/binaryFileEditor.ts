@@ -6,6 +6,8 @@
 import './media/binaryFileEditor.css';
 import { $, addDisposableListener, EventType } from '../../../../../base/browser/dom.js';
 import { Button } from '../../../../../base/browser/ui/button/button.js';
+import { HoverStyle } from '../../../../../base/browser/ui/hover/hover.js';
+import { renderIcon } from '../../../../../base/browser/ui/iconLabel/iconLabels.js';
 import { cancelOnDispose, CancellationToken } from '../../../../../base/common/cancellation.js';
 import { isCancellationError } from '../../../../../base/common/errors.js';
 import { DisposableStore } from '../../../../../base/common/lifecycle.js';
@@ -15,6 +17,7 @@ import { URI } from '../../../../../base/common/uri.js';
 import { localize } from '../../../../../nls.js';
 import { SortBy, SortOrder } from '../../../../../platform/extensionManagement/common/extensionManagement.js';
 import { IExtensionRecommendationNotificationService } from '../../../../../platform/extensionRecommendations/common/extensionRecommendations.js';
+import { IHoverService } from '../../../../../platform/hover/browser/hover.js';
 import { ILogService } from '../../../../../platform/log/common/log.js';
 import { INotificationService } from '../../../../../platform/notification/common/notification.js';
 import { Link } from '../../../../../platform/opener/browser/link.js';
@@ -34,6 +37,7 @@ import { isEditorInputWithOptions } from '../../../../common/editor.js';
 import { DiffEditorInput } from '../../../../common/editor/diffEditorInput.js';
 import { IEditorGroup } from '../../../../services/editor/common/editorGroupsService.js';
 import { IEditorService } from '../../../../services/editor/common/editorService.js';
+import { getExtensionRatingStars, verifiedPublisherIcon } from '../../../../services/extensionManagement/common/extensionsIcons.js';
 import { IExtensionIgnoredRecommendationsService } from '../../../../services/extensionRecommendations/common/extensionRecommendations.js';
 import { ExtensionState, IExtension, IExtensionsWorkbenchService } from '../../../extensions/common/extensions.js';
 
@@ -55,6 +59,7 @@ export class BinaryFileEditor extends BaseBinaryResourceEditor {
 		@IExtensionRecommendationNotificationService private readonly recommendationService: IExtensionRecommendationNotificationService,
 		@IExtensionIgnoredRecommendationsService private readonly ignoredRecommendationsService: IExtensionIgnoredRecommendationsService,
 		@IEditorService private readonly editorService: IEditorService,
+		@IHoverService private readonly hoverService: IHoverService,
 		@INotificationService private readonly notificationService: INotificationService,
 		@ILogService private readonly logService: ILogService
 	) {
@@ -70,7 +75,7 @@ export class BinaryFileEditor extends BaseBinaryResourceEditor {
 		);
 	}
 
-	protected override async getAdditionalContent(input: EditorInput, disposables: DisposableStore): Promise<HTMLElement | undefined> {
+	protected override async getPrimaryActionContent(input: EditorInput, disposables: DisposableStore): Promise<HTMLElement | undefined> {
 		const suffix = this.getBinaryFileExtension(input);
 		if (!input.resource || !suffix || this.group.activeEditor !== input || this.recommendationService.hasToIgnoreRecommendationNotifications()) {
 			return undefined;
@@ -103,7 +108,26 @@ export class BinaryFileEditor extends BaseBinaryResourceEditor {
 		disposables.add(this.instantiationService.createInstance(Link, details, {
 			label: extension.displayName, href: extension.url ?? ''
 		}, { opener: () => this.extensionsWorkbenchService.open(extension).catch(error => this.notificationService.error(error)) }));
-		details.appendChild($('.viewer-publisher', undefined, localize('publisher', "{0} · {1} installs", extension.publisherDisplayName, installCount.toLocaleString(language))));
+		const publisher = details.appendChild($('.viewer-publisher'));
+		if (extension.publisherDomain?.verified) {
+			const verified = publisher.appendChild(renderIcon(verifiedPublisherIcon));
+			const label = localize('verifiedPublisher', "Verified Publisher");
+			verified.setAttribute('role', 'img');
+			verified.setAttribute('aria-label', label);
+			disposables.add(this.hoverService.setupDelayedHover(verified, { content: label, style: HoverStyle.Pointer }, { groupId: BinaryFileEditor.ID }));
+		}
+		publisher.append(extension.publisherDisplayName);
+
+		const stats = details.appendChild($('.viewer-stats'));
+		if (extension.ratingCount && extension.rating !== undefined && extension.rating > 0 && extension.rating <= 5) {
+			const label = localize('viewerRating', "Average rating: {0} out of 5", extension.rating.toLocaleString(language, { maximumFractionDigits: 1 }));
+			const stars = stats.appendChild($('span.extension-ratings', { role: 'img', 'aria-label': label }));
+			for (const icon of getExtensionRatingStars(extension.rating)) {
+				stars.appendChild(renderIcon(icon));
+			}
+			disposables.add(this.hoverService.setupDelayedHover(stars, { content: label, style: HoverStyle.Pointer }, { groupId: BinaryFileEditor.ID }));
+		}
+		stats.appendChild($('span', undefined, localize('viewerInstalls', "{0} installs", installCount.toLocaleString(language))));
 
 		const install = disposables.add(new Button(row, defaultButtonStyles));
 		const setInstallLabel = (label: string, ariaLabel = label) => {

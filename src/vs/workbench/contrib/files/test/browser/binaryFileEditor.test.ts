@@ -97,6 +97,36 @@ suite('BinaryFileEditor', () => {
 		});
 	});
 
+	test('only demotes Open Anyway when a viewer appears and shows its verified publisher and rating', async () => {
+		const { container, open, queryGallery } = setupEditor([]);
+		const pending = new DeferredPromise<IExtension[]>();
+		queryGallery.returns(pending.p.then(singlePagePager));
+		await open('Budget.xlsx');
+		const primary = () => container.querySelector('.monaco-button:not(.secondary)')?.textContent;
+		const before = primary();
+		await pending.complete([{
+			...viewer('viewer', 80_000), publisherDomain: { verified: true, link: 'https://example.com' }, rating: 3.4, ratingCount: 12
+		}]);
+		await timeout(0);
+		const after = primary();
+		const verified = container.querySelector('.codicon-extensions-verified-publisher')?.getAttribute('aria-label');
+		const stars = Array.from(container.querySelectorAll('.extension-ratings .codicon'), star => star.classList[1]);
+		await open('other.private');
+		assert.deepStrictEqual({ before, after, verified, stars, reset: primary() }, {
+			before: 'Open Anyway', after: 'Install and Open', verified: 'Verified Publisher',
+			stars: ['codicon-extensions-star-full', 'codicon-extensions-star-full', 'codicon-extensions-star-full', 'codicon-extensions-star-half', 'codicon-extensions-star-empty'],
+			reset: 'Open Anyway'
+		});
+	});
+
+	test('omits verification and stars for an unverified publisher with no reviews', async () => {
+		const { container, open } = setupEditor([{
+			...viewer('viewer', 80_000), publisherDomain: { verified: false, link: 'https://example.com' }, rating: 0, ratingCount: 0
+		}]);
+		await open('Budget.xlsx');
+		assert.deepStrictEqual(Array.from(container.querySelectorAll('.viewer-details [role=img], .monaco-button.secondary'), element => element.textContent), ['Open Anyway']);
+	});
+
 	test('requires more than 50,000 installs and preserves Open Anyway without a match', async () => {
 		const { container, open } = setupEditor([viewer('viewer', 50_000)]);
 		await open('Budget.xlsx');
