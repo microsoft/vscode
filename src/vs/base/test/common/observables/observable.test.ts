@@ -1672,6 +1672,29 @@ suite('observables', () => {
 	});
 
 	suite('disposableStores', () => {
+		test('unobserved derived releases dependencies and both stores when computation throws', () => {
+			const emitter = ds.add(new Emitter<void>());
+			const source = observableFromEvent(emitter.event, () => 1);
+			const error = new Error('Computation failed');
+			const disposed = { store: 0, delayedStore: 0 };
+			const computed = derived(reader => {
+				source.read(reader);
+				reader.store.add(toDisposable(() => disposed.store++));
+				reader.delayedStore.add(toDisposable(() => disposed.delayedStore++));
+				throw error;
+			});
+
+			let caughtError: unknown;
+			try {
+				computed.get();
+			} catch (e) {
+				caughtError = e;
+			}
+
+			assert.strictEqual(caughtError, error);
+			assert.deepStrictEqual({ hasListeners: emitter.hasListeners(), ...disposed }, { hasListeners: false, store: 1, delayedStore: 1 });
+		});
+
 		test('derived with store', () => {
 			const log = new Log();
 			const observable1 = observableValue('myObservableValue1', 0);
