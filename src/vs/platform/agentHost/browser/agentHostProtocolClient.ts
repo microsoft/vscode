@@ -28,7 +28,7 @@ import { newAgentHostSessionUri } from '../common/agentHostSessionIdentity.js';
 import { AgentHostChatUrisCapabilityMetaKey, AgentHostSessionUrisCapabilityMetaKey } from '../common/meta/agentHostSessionUrisMeta.js';
 import { readRelayKeepAliveTimeout } from '../common/meta/relayConnectionMeta.js';
 import { supportsAgentHostWorktreeDiskUsage } from '../common/meta/agentHostWorktreeDiskUsageMeta.js';
-import { servesAgentHostConnectionChannel } from '../common/meta/agentHostConnectionChannelsMeta.js';
+import { servesAgentHostConnectionChannel, supportsWindowedChatHistory } from '../common/meta/agentHostConnectionChannelsMeta.js';
 import { supportsAgentHostManagedWorktrees, supportsAgentHostWorktreeCleanup, supportsForceWorktreeCleanup, supportsPrepareSessionWorktreeCleanup } from '../common/meta/agentHostWorktreeCleanupMeta.js';
 import { CleanupManagedWorktreeExtensionMethod, ListManagedWorktreesExtensionMethod, managedWorktreesValidator, PrepareSessionWorktreeCleanupExtensionMethod, SessionWorktreeCleanupExtensionMethod, sessionWorktreeCleanupStatusValidator, type IAgentHostManagedWorktree, type IAgentHostWorktreeCleanupStatus } from '../common/agentHostWorktreeCleanup.js';
 import { serializeChatWorkspace, withCreateChatWorkspaceMeta } from '../common/meta/agentHostCreateChatWorkspaceMeta.js';
@@ -48,6 +48,7 @@ import { AgentHostClientProxyCapabilityMetaKey, servesAgentHostClientProxy } fro
 import { AgentHostClientForwardingCapabilityMetaKey } from '../common/meta/agentHostClientForwardingMeta.js';
 import { AgentHostClientRecentFoldersCapabilityMetaKey } from '../common/meta/agentHostClientRecentFoldersMeta.js';
 import { ClientAssignmentContextChangedNotification, servesAgentHostClientAssignmentContext, type IClientAssignmentContextChangedParams } from '../common/meta/agentHostClientAssignmentContextMeta.js';
+import { readAgentHostSecondaryAssignmentContext, readSecondaryAssignmentContextChangedParams, SECONDARY_ASSIGNMENT_CONTEXT_PROPERTY, SecondaryAssignmentContextChangedNotification } from '../common/meta/agentHostSecondaryAssignmentContextMeta.js';
 import { ClientForwardingCloseNotification, clientForwardingCloseParamsValidator, ClientForwardingDataNotification, clientForwardingDataParamsValidator, ClientGitConfigExtensionMethod, ClientGitCredentialExtensionMethod, clientGitCredentialParamsValidator, ClientGpgKeysExtensionMethod, DescribeClientForwardingExtensionMethod, OpenClientForwardingExtensionMethod, openClientForwardingParamsValidator, type IAgentHostClientForwardingProvider, type IClientForwardingConnection } from '../common/clientForwardingProtocol.js';
 import { AgentHostMultipleChatProvidersMetaKey } from '../common/meta/agentHostMultipleChatProvidersMeta.js';
 import { localize } from '../../../nls.js';
@@ -164,7 +165,7 @@ function toAgentExtensionStatus(value: unknown): AgentExtensionStatus | undefine
  */
 const PING_INTERVAL_MS = 5_000;
 
-const relayChatPageTurns = 10;
+const chatPageTurns = 10;
 
 /**
  * Total inbound silence (ping interval + this) before the watchdog force-closes
@@ -309,6 +310,12 @@ export interface IAgentHostProtocolClientOptions {
 	readonly clientCertificates?: IAgentHostClientCertificatesProvider;
 	/** Serves proxy resolution and proxy Kerberos tickets only for remotes sharing the client's network. */
 	readonly clientProxy?: IAgentHostClientProxyProvider;
+	/**
+	 * Whether a remote extension host's server uses the client's proxy configuration by default
+	 * (`--use-host-proxy`). Otherwise, like its extension host, the remote's agent host only gets
+	 * the client's proxy settings when the remote's `http.useLocalProxyConfiguration` is enabled.
+	 */
+	readonly useHostProxy?: () => boolean;
 	/** Forwards the client's Git configuration and identity, Git credentials and agents, e.g., to a Dev Container's agent host. */
 	readonly clientForwarding?: IAgentHostClientForwardingProvider;
 	/**
@@ -391,7 +398,8 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 	private readonly _windowedStateChannels = new Map<string, number>();
 	private _channelSubscriptionGeneration = 0;
 	private readonly _pendingChannelSubscriptions = new Map<string, {
-		generation: number;
+		/** Cancelled by {@link unsubscribe}: a subscribe not yet sent is dropped, and one already sent has its result discarded. */
+		cancellation: CancellationTokenSource;
 		requests: number;
 		windowed: boolean;
 		readonly messages: { readonly message: ProtocolMessage; readonly bytes: number }[];
@@ -598,7 +606,9 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 	private readonly _resolveAdvertisedAuthentication: IAgentHostProtocolClientOptions['resolveAdvertisedAuthentication'];
 	private readonly _clientCertificates: IAgentHostProtocolClientOptions['clientCertificates'];
 	private readonly _clientProxy: IAgentHostProtocolClientOptions['clientProxy'];
+	private readonly _useHostProxy: IAgentHostProtocolClientOptions['useHostProxy'];
 	private readonly _clientForwarding: IAgentHostProtocolClientOptions['clientForwarding'];
+	private _lastSecondaryAssignmentContext: string | undefined;
 	/** Connections the host opened to the client's agents, which end with the transport they were opened on. */
 	private readonly _forwardedConnections = new Map<number, { readonly connection: IClientForwardingConnection; readonly store: DisposableStore }>();
 	/** Changes when the forwarded connections close with their transport, so ones still opening are dropped. */
@@ -710,6 +720,7 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 		this._resolveAdvertisedAuthentication = options?.resolveAdvertisedAuthentication;
 		this._clientCertificates = options?.clientCertificates;
 		this._clientProxy = options?.clientProxy;
+		this._useHostProxy = options?.useHostProxy;
 		if (this._clientProxy) {
 			this._register(this._clientProxy.onDidChange(() => this._notifyClientProxyChanged()));
 		}
@@ -757,11 +768,13 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 			const mirrored: string[] = [];
 			// Mirrored values exclude workspace, folder, and memory layers, so changes from those layers cannot affect them.
 			if (e.source !== ConfigurationTarget.WORKSPACE && e.source !== ConfigurationTarget.WORKSPACE_FOLDER && e.source !== ConfigurationTarget.MEMORY) {
-				for (const entry of getAgentHostConfigurationSyncEntries(getAgentHostConfigurationSyncTarget(this._resourceIdentity))) {
+				const target = getAgentHostConfigurationSyncTarget(this._resourceIdentity);
+				const useHostProxy = this._useHostProxy?.() === true;
+				for (const entry of getAgentHostConfigurationSyncEntries(target)) {
 					if (!affectsAgentHostConfigurationSyncValue(e, entry)) {
 						continue;
 					}
-					const value = resolveAgentHostConfigurationSyncValue(this._configurationService, entry);
+					const value = resolveAgentHostConfigurationSyncValue(this._configurationService, entry, target, useHostProxy);
 					if (value !== undefined) {
 						for (const key of addAgentHostConfigurationSyncValue(this._configurationService, patch, entry, value)) {
 							mirrored.push(`${key}=${formatAgentHostConfigurationSyncValueForLog(entry.settingId, patch[key])} (${entry.settingId})`);
@@ -1045,7 +1058,10 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 				clientInfo: this._clientInfo,
 				_meta: this._clientMeta(),
 				initialSubscriptions: [ROOT_STATE_URI],
-			}, { bypassInitializeQueue: true }));
+			}, {
+				bypassInitializeQueue: true,
+				acceptResult: value => this._applySecondaryAssignmentContext(readAgentHostSecondaryAssignmentContext(value)),
+			}));
 			this._logService.info(`[RemoteAgentHostProtocol] Initialized: address=${this._address} clientId=${this._clientId} durationMs=${watch.elapsed()}`);
 			this._canSendHandshakeConfig = true;
 			const workspaceTrustReady = this._applyInitializeResult(result);
@@ -1322,7 +1338,7 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 				this._subscriptionManager.markSubscriptionsMissing(lostModelResponses);
 			}
 			const resources = allResources.filter(resource => !isAhpModelResponseChannel(resource.toString()));
-			// An older host can return full snapshots. Never combine several relay chat histories in a handshake.
+			// An older host can return full snapshots. Never combine several paged chat histories in a handshake.
 			const chats = resources.filter(resource => this._usesPagedChatHistory(resource) && !this._subscriptionsAwaitingRestore.has(resource.toString())
 				&& this._subscriptionManager.getSubscriptionUnmanaged(resource)?.verifiedValue);
 			const resumeChat = chats.find(resource => this._subscriptionManager.getSubscriptionUnmanaged(resource)?.hasPendingActions) ?? chats[0];
@@ -1492,6 +1508,7 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 							windowSnapshots.set(item.channel, snapshot);
 						}
 					}
+					this._applySecondaryAssignmentContext(readAgentHostSecondaryAssignmentContext(value));
 				},
 			});
 			for (const channel of windowed) {
@@ -1531,7 +1548,10 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 			clientInfo: this._clientInfo,
 			_meta: this._clientMeta(),
 			initialSubscriptions: subscriptions.filter(channel => !this._usesPagedChatHistory(URI.parse(channel))),
-		}, { bypassReconnectGate: true });
+		}, {
+			bypassReconnectGate: true,
+			acceptResult: value => this._applySecondaryAssignmentContext(readAgentHostSecondaryAssignmentContext(value)),
+		});
 		this._windowedStateChannels.clear();
 		this._applyInitializeResult(initializeResult, false);
 		return {
@@ -1587,12 +1607,7 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 				try {
 					const windowSnapshot = windowSnapshots.get(resource);
 					const snapshot = windowSnapshot ? this._withOlderHostSnapshot(await windowSnapshot) : await this._requestSnapshot(subscription.resource, true);
-					this._subscriptionManager.applyReconnectSnapshot(
-						snapshot.resource,
-						snapshot.state,
-						snapshot.fromSeq,
-						this._usesPagedChatHistory(subscription.resource) ? 'turnStarts' : !windowSnapshot,
-					);
+					this._applyReconnectSnapshot(snapshot, !windowSnapshot);
 					this._serverSeq = Math.max(this._serverSeq, snapshot.fromSeq);
 					if (this._usesPagedChatHistory(subscription.resource)) {
 						await this._verifyPendingPagedTurns(subscription.resource);
@@ -1748,8 +1763,8 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 					scopes: params.scopes ? [...params.scopes] : undefined,
 					...(expiresIn === undefined ? {} : { expiresIn }),
 				}, this._state.kind === AgentHostClientState.Connecting
-					? { bypassInitializeQueue: true, bypassReconnectGate: true, authenticationToken }
-					: { bypassReconnectGate: true, authenticationToken });
+					? { bypassInitializeQueue: true, bypassReconnectGate: true, token: authenticationToken }
+					: { bypassReconnectGate: true, token: authenticationToken });
 			} catch (error) {
 				if (error instanceof CancellationError && authenticationToken.isCancellationRequested) {
 					return;
@@ -1849,6 +1864,14 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 		this._sendExtensionNotification(ClientAssignmentContextChangedNotification, { assignmentContext }, this._canSendHandshakeConfig);
 	}
 
+	private _applySecondaryAssignmentContext(assignmentContext: string | undefined): void {
+		if (!assignmentContext || assignmentContext === this._lastSecondaryAssignmentContext) {
+			return;
+		}
+		this._lastSecondaryAssignmentContext = assignmentContext;
+		this._telemetryService.setExperimentProperty(SECONDARY_ASSIGNMENT_CONTEXT_PROPERTY, assignmentContext);
+	}
+
 	private _applyInitializeResult(result: IAgentHostExtensionInitializeResult, forwardClientConfig = true): Promise<void> | undefined {
 		this._authenticationHandshake = result;
 		transaction(tx => {
@@ -1895,7 +1918,7 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 		if (this._isWebPubSubRelay()) {
 			return undefined;
 		}
-		this._dispatchRootConfig(resolveAgentHostConfigurationSyncPatch(this._configurationService, getAgentHostConfigurationSyncTarget(this._resourceIdentity)));
+		this._dispatchRootConfig(resolveAgentHostConfigurationSyncPatch(this._configurationService, getAgentHostConfigurationSyncTarget(this._resourceIdentity), this._useHostProxy?.() === true));
 		this._dispatchRootConfig({ [LegacyDynamicAutoTiersConfigKey]: true });
 		this._updateTelemetryLevel();
 		this._updateTerminalAutoApproveEnabled();
@@ -2022,8 +2045,7 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 			let maxSeq = this._serverSeq;
 			for (const hostSnapshot of result.snapshots) {
 				const snapshot = this._withOlderHostSnapshot(hostSnapshot);
-				this._subscriptionManager.applyReconnectSnapshot(snapshot.resource, snapshot.state, snapshot.fromSeq,
-					this._usesPagedChatHistory(URI.parse(snapshot.resource)) ? 'turnStarts' : preservePending);
+				this._applyReconnectSnapshot(snapshot, preservePending);
 				// This snapshot came from the current host, so it settles any
 				// restore still owed for the channel.
 				this._subscriptionsAwaitingRestore.delete(snapshot.resource);
@@ -2033,6 +2055,15 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 			}
 			this._serverSeq = maxSeq;
 		}
+	}
+
+	private _applyReconnectSnapshot(snapshot: IStateSnapshot, preservePending: boolean): void {
+		const paged = this._usesPagedChatHistory(URI.parse(snapshot.resource));
+		if (paged) {
+			// A gated subscribe retry would replace the host cursor after reconnect has taken ownership.
+			this._cancelPendingSubscribe(snapshot.resource);
+		}
+		this._subscriptionManager.applyReconnectSnapshot(snapshot.resource, snapshot.state, snapshot.fromSeq, paged ? 'turns' : preservePending);
 	}
 
 	/**
@@ -2296,11 +2327,11 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 	}
 
 	private async _subscribeWindowedChannel(channel: string, receive: ChannelReceiveLimits | undefined, acceptWindow: (flowControl: ChannelFlowControl) => void, options: { readonly bypassReconnectGate?: boolean; readonly timeoutMs?: number; readonly view?: CommandMap['subscribe']['params']['view'] } = {}): Promise<SubscribeResult> {
-		const pending = this._pendingChannelSubscriptions.get(channel) ?? { generation: 0, requests: 0, windowed: false, messages: [], bufferedBytes: 0 };
+		const pending = this._pendingChannelSubscriptions.get(channel) ?? { cancellation: new CancellationTokenSource(), requests: 0, windowed: false, messages: [], bufferedBytes: 0 };
 		this._pendingChannelSubscriptions.set(channel, pending);
 		pending.requests++;
 		pending.windowed ||= receive !== undefined;
-		const generation = pending.generation;
+		const token = pending.cancellation.token;
 		let finished = false;
 		const finish = () => {
 			if (finished) {
@@ -2317,6 +2348,7 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 				} finally {
 					if (pending.requests === 0) {
 						this._pendingChannelSubscriptions.delete(channel);
+						pending.cancellation.dispose();
 					}
 				}
 			}
@@ -2329,8 +2361,9 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 				...(receive ? { flowControl: { receive } } : {}),
 			}, {
 				...requestOptions,
+				token,
 				acceptResult: value => {
-					if (pending.generation !== generation) {
+					if (token.isCancellationRequested) {
 						throw new CancellationError();
 					}
 					const result = vObj({ flowControl: vOptionalProp(vUnknown()), snapshot: vOptionalProp(vUnknown()) }).validateOrThrow(value);
@@ -2348,7 +2381,7 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 				},
 			});
 		} catch (error) {
-			throw pending.generation !== generation ? new CancellationError() : error;
+			throw token.isCancellationRequested ? new CancellationError() : error;
 		} finally {
 			finish();
 		}
@@ -2367,7 +2400,8 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 	}
 
 	private _usesPagedChatHistory(resource: URI): boolean {
-		return this._isWebPubSubRelay() && this._subscriptionManager.getSubscriptionKind(resource) === StateComponents.Chat;
+		return (this._isWebPubSubRelay() || (this._transport.clientConnectionKind === AgentHostClientConnectionKind.DevTunnel && supportsWindowedChatHistory(this._initializeResult.get())))
+			&& this._subscriptionManager.getSubscriptionKind(resource) === StateComponents.Chat;
 	}
 
 	private async _requestSnapshot(resource: URI, bypassReconnectGate = false): Promise<IStateSnapshot> {
@@ -2376,7 +2410,7 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 		let pending: Promise<IStateSnapshot> | undefined;
 		const result = await this._subscribeWindowedChannel(channel, receive, flowControl => {
 			pending = this._acceptStateChannel(channel, flowControl);
-		}, { bypassReconnectGate, view: this._usesPagedChatHistory(resource) ? { turns: relayChatPageTurns } : undefined });
+		}, { bypassReconnectGate, view: this._usesPagedChatHistory(resource) ? { turns: chatPageTurns } : undefined });
 		const snapshot = pending ? await pending : result.snapshot;
 		if (!snapshot) {
 			throw new Error(`subscribe to ${channel} returned no snapshot`);
@@ -2431,15 +2465,20 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 		await this._sendRequest('subscribe', { channel: resource.toString() });
 	}
 
+	private _cancelPendingSubscribe(channel: string): void {
+		const pending = this._pendingChannelSubscriptions.get(channel);
+		if (pending) {
+			pending.cancellation.dispose(true);
+			pending.cancellation = new CancellationTokenSource();
+		}
+	}
+
 	/**
 	 * Unsubscribe from state at a URI.
 	 */
 	unsubscribe(resource: URI): void {
 		const channel = resource.toString();
-		const pending = this._pendingChannelSubscriptions.get(channel);
-		if (pending) {
-			pending.generation++;
-		}
+		this._cancelPendingSubscribe(channel);
 		this._sendNotification('unsubscribe', { channel });
 		this._windowedChannels.deleteAndDispose(channel);
 		this._windowedStateChannels.delete(channel);
@@ -3123,6 +3162,7 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 			config: params.config,
 			property: params.property,
 			query: params.query,
+			...(params._meta ? { _meta: params._meta } : {}),
 		});
 	}
 
@@ -3342,7 +3382,7 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 			channel: ROOT_STATE_URI,
 			...normalizedParams,
 			scopes: normalizedParams.scopes ? [...normalizedParams.scopes] : undefined,
-		}, { authenticationToken: operation.token, modelSource });
+		}, { token: operation.token, modelSource });
 		if (operation.token.isCancellationRequested) {
 			throw new CancellationError();
 		}
@@ -3968,6 +4008,15 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 				this._devTunnel.set(content, undefined);
 			} else {
 				this._logService.error(`[RemoteAgentHostProtocol] Invalid Dev Tunnel status from ${this._address}: ${error?.message}`);
+			}
+			return;
+		}
+		if (notification.method === SecondaryAssignmentContextChangedNotification) {
+			const assignmentContext = readSecondaryAssignmentContextChangedParams(notification.params);
+			if (assignmentContext) {
+				this._applySecondaryAssignmentContext(assignmentContext);
+			} else {
+				this._logService.warn(`[AgentHostProtocolClient] Ignoring invalid secondary assignment context from ${this._address}`);
 			}
 			return;
 		}
@@ -4651,9 +4700,9 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 	private async _dispatchRequest<TResult>(
 		method: string,
 		params: unknown,
-		options: { readonly bypassInitializeQueue?: boolean; readonly allowIncompatibleUpgrade?: boolean; readonly bypassReconnectGate?: boolean; readonly timeoutMs?: number; readonly acceptResult?: (result: unknown) => void; readonly authenticationToken?: CancellationToken; readonly modelSource?: IAgentHostModelSourceRegistration } = {},
+		options: { readonly bypassInitializeQueue?: boolean; readonly allowIncompatibleUpgrade?: boolean; readonly bypassReconnectGate?: boolean; readonly timeoutMs?: number; readonly acceptResult?: (result: unknown) => void; readonly token?: CancellationToken; readonly modelSource?: IAgentHostModelSourceRegistration } = {},
 	): Promise<TResult> {
-		if (options.authenticationToken?.isCancellationRequested) {
+		if (options.token?.isCancellationRequested) {
 			throw new CancellationError();
 		}
 		if (this._state.kind === AgentHostClientState.Closed) {
@@ -4671,7 +4720,7 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 			if (method === 'authenticate') {
 				const ready = Event.toPromise(Event.filter(this.onDidChangeConnectionState, state => state !== AgentHostClientState.Connecting));
 				try {
-					await raceCancellationError(ready, options.authenticationToken ?? CancellationToken.None);
+					await raceCancellationError(ready, options.token ?? CancellationToken.None);
 				} finally {
 					ready.cancel();
 				}
@@ -4695,9 +4744,9 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 				break;
 			}
 			try {
-				await raceCancellationError(current.reconnect.gate.p, options.authenticationToken ?? CancellationToken.None);
+				await raceCancellationError(current.reconnect.gate.p, options.token ?? CancellationToken.None);
 			} catch (error) {
-				if (options.authenticationToken?.isCancellationRequested) {
+				if (options.token?.isCancellationRequested) {
 					throw error;
 				}
 				// Transient attempt failure — swallow and re-check state on the
@@ -4716,7 +4765,7 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 			const handshake = this._authenticationHandshake;
 			const encryption = this._encryptAuthentication(params as CommandMap['authenticate']['params'], options.modelSource);
 			if (encryption instanceof Promise) {
-				const encrypted = await this._raceClose(raceCancellationError(encryption, options.authenticationToken ?? CancellationToken.None), transport);
+				const encrypted = await this._raceClose(raceCancellationError(encryption, options.token ?? CancellationToken.None), transport);
 				if (transport !== this._transport || handshake !== this._authenticationHandshake || current !== this._state
 					|| (current.kind === AgentHostClientState.Reconnecting && !current.reconnect.transportConnected)) {
 					if (options.bypassReconnectGate) {
@@ -4730,7 +4779,7 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 			}
 		}
 
-		if (options.authenticationToken?.isCancellationRequested) {
+		if (options.token?.isCancellationRequested) {
 			throw new CancellationError();
 		}
 		const { request, result } = this._createRequest<TResult>(method, params, options.timeoutMs, options.acceptResult);

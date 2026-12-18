@@ -93,7 +93,7 @@ const wrapper = readTemplate('common/run-test-with-checkpoint.yml');
 suite('Product test checkpoint templates', () => {
 	test('only the product test steps use checkpoints', () => {
 		const users: string[] = [];
-		for (const file of globSync('**/*.yml', { cwd: pipelineRoot }).sort()) {
+		for (const file of globSync('**/*.yml', { cwd: pipelineRoot }).map(file => file.replaceAll('\\', '/')).sort()) {
 			for (const record of records(readTemplate(file))) {
 				if (typeof record.template === 'string' && /\/(restore-test-checkpoints|run-test-with-checkpoint|publish-test-checkpoint)\.yml@self$/.test(record.template)) {
 					users.push(`${file} -> ${path.basename(record.template.replace(/@self$/, ''))}`);
@@ -151,14 +151,20 @@ suite('Product test checkpoint templates', () => {
 		}, { conditions: [], record: true });
 	});
 
-	test('restore never resets an already initialized job', () => {
+	test('restore only gets a token on retries and never resets an already initialized job', () => {
 		const restore = readTemplate('common/restore-test-checkpoints.yml');
+		const script = 'node "$(Build.SourcesDirectory)/build/azure-pipelines/common/testCheckpoint.ts" restore';
 		assert.deepStrictEqual({ parameters: restore.parameters, steps: restore.steps }, {
 			parameters: undefined,
 			steps: [{
-				script: 'node "$(Build.SourcesDirectory)/build/azure-pipelines/common/testCheckpoint.ts" restore',
+				script,
+				condition: 'and(succeeded(), ne(variables[\'TEST_CHECKPOINTS_RESTORED\'], \'true\'), eq(variables[\'System.JobAttempt\'], \'1\'))',
+				displayName: 'Initialize test checkpoints',
+				timeoutInMinutes: 3,
+			}, {
+				script,
 				env: { SYSTEM_ACCESSTOKEN: '$(System.AccessToken)' },
-				condition: 'and(succeeded(), ne(variables[\'TEST_CHECKPOINTS_RESTORED\'], \'true\'))',
+				condition: 'and(succeeded(), ne(variables[\'TEST_CHECKPOINTS_RESTORED\'], \'true\'), ne(variables[\'System.JobAttempt\'], \'1\'))',
 				displayName: 'Restore test checkpoints',
 				timeoutInMinutes: 3,
 			}],

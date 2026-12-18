@@ -3,14 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import type { ReasoningEffort } from './protocol/generated/ReasoningEffort.js';
-import type { ReasoningSummary } from './protocol/generated/ReasoningSummary.js';
-import type { Personality } from './protocol/generated/Personality.js';
-import type { WebSearchMode } from './protocol/generated/WebSearchMode.js';
-import type { ModeKind } from './protocol/generated/ModeKind.js';
-import type { AskForApproval } from './protocol/generated/v2/AskForApproval.js';
-import type { ApprovalsReviewer } from './protocol/generated/v2/ApprovalsReviewer.js';
-import type { SandboxMode } from './protocol/generated/v2/SandboxMode.js';
+import type { ApprovalsReviewer, AskForApproval, ModeKind, Personality, ReasoningEffort, ReasoningSummary, SandboxMode, WebSearchMode } from './protocol/generated/codexProtocol.js';
 import { CodexSessionConfigKey, CODEX_DEFAULT_PERMISSIONS_PRESET, CODEX_PERMISSIONS_PRESETS, narrowCodexPermissionsPreset, type CodexPermissionsPreset } from '../../common/codexSessionConfigKeys.js';
 
 // Re-export the shared, protocol-free config-key surface so node callers can

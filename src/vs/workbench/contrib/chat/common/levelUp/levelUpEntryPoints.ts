@@ -10,6 +10,12 @@
  */
 export const LEVEL_UP_ENABLED_SETTING_ID = 'chat.levelUp.enabled';
 
+/**
+ * Controls how Level Up with Copilot groups its topics, such as by level or by goal. An experiment controls its default,
+ * so every place where its value changes what users see logs the experiment trigger first, in every arm.
+ */
+export const LEVEL_UP_GROUPING_SETTING_ID = 'chat.levelUp.grouping';
+
 /** Opens the Level Up with Copilot editor. Takes an {@link ILevelUpOpenOptions} that says where it was opened from. */
 export const OPEN_LEVEL_UP_COMMAND_ID = 'workbench.action.chat.openLevelUp';
 

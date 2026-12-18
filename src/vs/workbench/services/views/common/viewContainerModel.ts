@@ -3,7 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { ViewContainer, IViewsRegistry, IViewDescriptor, Extensions as ViewExtensions, IViewContainerModel, IAddedViewDescriptorRef, IViewDescriptorRef, IAddedViewDescriptorState, defaultViewIcon, VIEWS_LOG_ID, VIEWS_LOG_NAME } from '../../../common/views.js';
+import { ViewContainer, IViewsRegistry, IViewDescriptor, Extensions as ViewExtensions, IViewContainerModel, IAddedViewDescriptorRef, IViewDescriptorRef, IAddedViewDescriptorState, defaultViewIcon, VIEWS_LOG_ID, VIEWS_LOG_NAME, IViewStates, IViewContainerViewStates } from '../../../common/views.js';
 import { IContextKeyService } from '../../../../platform/contextkey/common/contextkey.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../platform/storage/common/storage.js';
 import { Registry } from '../../../../platform/registry/common/platform.js';
@@ -22,6 +22,58 @@ import { Lazy } from '../../../../base/common/lazy.js';
 import { windowLogGroup } from '../../log/common/logConstants.js';
 
 export function getViewsStateStorageId(viewContainerStorageId: string): string { return `${viewContainerStorageId}.hidden`; }
+
+/**
+ * The key under which a window keeps its own state of the views of the view containers in its workspace (see {@link IViewStates}).
+ */
+export const WINDOW_VIEW_STATES_STORAGE_KEY = 'views.windowViewStates';
+
+/**
+ * Returns the state of the views of view containers in a stored value, with only the view containers whose state is valid.
+ */
+export function parseViewStates(value: string): IViewStates {
+	let parsed: unknown;
+	try {
+		parsed = JSON.parse(value);
+	} catch {
+		return {};
+	}
+	if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+		return {};
+	}
+	const viewStates: Record<string, IViewContainerViewStates> = {};
+	for (const [viewContainerId, viewContainerViewStates] of Object.entries(parsed)) {
+		if (isViewContainerViewStates(viewContainerViewStates)) {
+			viewStates[viewContainerId] = viewContainerViewStates;
+		}
+	}
+	return viewStates;
+}
+
+let lastWindowViewStates: { readonly value: string; readonly viewStates: IViewStates } | undefined;
+
+/**
+ * Returns the window's own state of the views of view containers in a stored value, which is parsed once while it does not change, as all
+ * view containers read it whenever one of them stores its state.
+ */
+export function parseWindowViewStates(value: string): IViewStates {
+	if (lastWindowViewStates?.value !== value) {
+		lastWindowViewStates = { value, viewStates: parseViewStates(value) };
+	}
+	return lastWindowViewStates.viewStates;
+}
+
+function isViewContainerViewStates(value: unknown): value is IViewContainerViewStates {
+	if (typeof value !== 'object' || value === null) {
+		return false;
+	}
+	const { global, workspace } = value as Partial<IViewContainerViewStates>;
+	return Array.isArray(global) && typeof workspace === 'object' && workspace !== null && !Array.isArray(workspace);
+}
+
+function getViewContainerViewStates(viewStates: IViewStates | undefined, viewContainerId: string): IViewContainerViewStates | undefined {
+	return viewStates && Object.hasOwn(viewStates, viewContainerId) ? viewStates[viewContainerId] : undefined;
+}
 
 interface IStoredWorkspaceViewState {
 	collapsed: boolean;
@@ -54,10 +106,20 @@ class ViewDescriptorsState extends Disposable {
 	private _onDidChangeStoredState = this._register(new Emitter<{ id: string; visible: boolean }[]>());
 	readonly onDidChangeStoredState = this._onDidChangeStoredState.event;
 
+	private readonly _onDidChangeWindowStoredState = this._register(new Emitter<ReadonlyMap<string, IViewDescriptorState>>());
+	readonly onDidChangeWindowStoredState = this._onDidChangeWindowStoredState.event;
+
+	/**
+	 * The window's own state of the views of this view container as this view container saw it last, as JSON, `null` while the window has
+	 * none for this view container, and `undefined` while the window shares the state of the profile and of its workspace.
+	 */
+	private windowViewStatesValue: string | undefined;
+
 	private readonly logger: Lazy<ILogger>;
 
 	constructor(
 		viewContainerStorageId: string,
+		private readonly viewContainerId: string,
 		private readonly viewContainerName: string,
 		@IStorageService private readonly storageService: IStorageService,
 		@ILoggerService loggerService: ILoggerService,
@@ -69,13 +131,33 @@ class ViewDescriptorsState extends Disposable {
 		this.globalViewsStateStorageId = getViewsStateStorageId(viewContainerStorageId);
 		this.workspaceViewsStateStorageId = viewContainerStorageId;
 		this._register(this.storageService.onDidChangeValue(StorageScope.PROFILE, this.globalViewsStateStorageId, this._store)(() => this.onDidStorageChange()));
+		this._register(this.storageService.onDidChangeValue(StorageScope.WORKSPACE, WINDOW_VIEW_STATES_STORAGE_KEY, this._store)(() => this.onDidChangeWindowViewStates()));
 
+		this.windowViewStatesValue = this.getWindowViewStatesValue();
 		this.state = this.initialize();
 
 	}
 
 	set(id: string, state: IViewDescriptorState): void {
 		this.state.set(id, state);
+	}
+
+	/**
+	 * Sets the states of views that the view container does not have, such as views that are not registered, to those of a stored state,
+	 * and forgets those that it does not have, so that such a view gets the stored state, or else its defaults, once the view container
+	 * has it.
+	 */
+	setOtherStates(states: ReadonlyMap<string, IViewDescriptorState>, has: (id: string) => boolean): void {
+		for (const id of [...this.state.keys()]) {
+			if (!has(id) && !states.has(id)) {
+				this.state.delete(id);
+			}
+		}
+		for (const [id, state] of states) {
+			if (!has(id)) {
+				this.state.set(id, state);
+			}
+		}
 	}
 
 	get(id: string): IViewDescriptorState | undefined {
@@ -102,8 +184,10 @@ class ViewDescriptorsState extends Disposable {
 		}
 
 		if (Object.keys(storedViewsStates).length > 0) {
-			this.storageService.store(this.workspaceViewsStateStorageId, JSON.stringify(storedViewsStates), StorageScope.WORKSPACE, StorageTarget.MACHINE);
-		} else {
+			if (!this.updateWindowViewStates(viewStates => ({ ...viewStates, workspace: storedViewsStates }))) {
+				this.storageService.store(this.workspaceViewsStateStorageId, JSON.stringify(storedViewsStates), StorageScope.WORKSPACE, StorageTarget.MACHINE);
+			}
+		} else if (!this.updateWindowViewStates(viewStates => ({ ...viewStates, workspace: {} }))) {
 			this.storageService.remove(this.workspaceViewsStateStorageId, StorageScope.WORKSPACE);
 		}
 	}
@@ -162,20 +246,46 @@ class ViewDescriptorsState extends Disposable {
 		}
 	}
 
+	/**
+	 * Applies the state of the views as the window's own state of them changes, such as when it switches named layouts, or gives up its own
+	 * state, which makes it share the state of the profile and of its workspace again. Not as this view container stores its state, nor as
+	 * another view container stores its own.
+	 */
+	private onDidChangeWindowViewStates(): void {
+		const windowViewStatesValue = this.getWindowViewStatesValue();
+		if (windowViewStatesValue === this.windowViewStatesValue) {
+			return;
+		}
+		this.windowViewStatesValue = windowViewStatesValue;
+		this._globalViewsStatesValue = undefined;
+		const viewStates = new Map<string, IViewDescriptorState>();
+		this.addStoredWorkspaceStates(viewStates, this.getStoredWorkspaceState());
+		this.addStoredGlobalStates(viewStates, this.getStoredGlobalState());
+		this.addSharedStatesOfMissingViews(viewStates);
+		this._onDidChangeWindowStoredState.fire(viewStates);
+	}
+
+	/**
+	 * Adds the state that the window shares of each view that the window's own state of this view container does not have, as the view was
+	 * registered after the state was stored, while the window has its own state of this view container.
+	 */
+	private addSharedStatesOfMissingViews(viewStates: Map<string, IViewDescriptorState>): void {
+		if (!getViewContainerViewStates(this.readWindowViewStates(), this.viewContainerId)) {
+			return;
+		}
+		const sharedViewStates = new Map<string, IViewDescriptorState>();
+		this.addStoredWorkspaceStates(sharedViewStates, JSON.parse(this.storageService.get(this.workspaceViewsStateStorageId, StorageScope.WORKSPACE, '{}')));
+		this.addStoredGlobalStates(sharedViewStates, this.parseStoredGlobalState(this.storageService.get(this.globalViewsStateStorageId, StorageScope.PROFILE, '[]')).state);
+		for (const [id, state] of sharedViewStates) {
+			if (!viewStates.has(id)) {
+				viewStates.set(id, state);
+			}
+		}
+	}
+
 	private initialize(): Map<string, IViewDescriptorState> {
 		const viewStates = new Map<string, IViewDescriptorState>();
-		const workspaceViewsStates = this.getStoredWorkspaceState();
-		for (const id of Object.keys(workspaceViewsStates)) {
-			const workspaceViewState = workspaceViewsStates[id];
-			viewStates.set(id, {
-				active: false,
-				visibleGlobal: undefined,
-				visibleWorkspace: isUndefined(workspaceViewState.isHidden) ? undefined : !workspaceViewState.isHidden,
-				collapsed: workspaceViewState.collapsed,
-				order: workspaceViewState.order,
-				size: workspaceViewState.size,
-			});
-		}
+		this.addStoredWorkspaceStates(viewStates, this.getStoredWorkspaceState());
 
 		// Migrate to `viewletStateStorageId`
 		const value = this.storageService.get(this.globalViewsStateStorageId, StorageScope.WORKSPACE, '[]');
@@ -204,6 +314,27 @@ class ViewDescriptorsState extends Disposable {
 		if (hasDuplicates) {
 			this.setStoredGlobalState(state);
 		}
+		this.addStoredGlobalStates(viewStates, state);
+		// As the window's own state applies when it switches to it
+		this.addSharedStatesOfMissingViews(viewStates);
+		return viewStates;
+	}
+
+	private addStoredWorkspaceStates(viewStates: Map<string, IViewDescriptorState>, workspaceViewsStates: IStringDictionary<IStoredWorkspaceViewState>): void {
+		for (const id of Object.keys(workspaceViewsStates)) {
+			const workspaceViewState = workspaceViewsStates[id];
+			viewStates.set(id, {
+				active: false,
+				visibleGlobal: undefined,
+				visibleWorkspace: isUndefined(workspaceViewState.isHidden) ? undefined : !workspaceViewState.isHidden,
+				collapsed: workspaceViewState.collapsed,
+				order: workspaceViewState.order,
+				size: workspaceViewState.size,
+			});
+		}
+	}
+
+	private addStoredGlobalStates(viewStates: Map<string, IViewDescriptorState>, state: Map<string, IStoredGlobalViewState>): void {
 		for (const { id, isHidden, order } of state.values()) {
 			const viewState = viewStates.get(id);
 			if (viewState) {
@@ -221,10 +352,21 @@ class ViewDescriptorsState extends Disposable {
 				});
 			}
 		}
-		return viewStates;
+	}
+
+	/**
+	 * Returns the state of the views of this view container as stored: the window's own while it has it for this view container, else the
+	 * state of the profile and of the workspace.
+	 */
+	getStoredViewStates(): IViewContainerViewStates {
+		return { global: [...this.getStoredGlobalState().values()], workspace: this.getStoredWorkspaceState() };
 	}
 
 	private getStoredWorkspaceState(): IStringDictionary<IStoredWorkspaceViewState> {
+		const windowViewStates = getViewContainerViewStates(this.readWindowViewStates(), this.viewContainerId);
+		if (windowViewStates) {
+			return { ...windowViewStates.workspace };
+		}
 		return JSON.parse(this.storageService.get(this.workspaceViewsStateStorageId, StorageScope.WORKSPACE, '{}'));
 	}
 
@@ -269,11 +411,50 @@ class ViewDescriptorsState extends Disposable {
 	}
 
 	private getStoredGlobalViewsStatesValue(): string {
+		const windowViewStates = getViewContainerViewStates(this.readWindowViewStates(), this.viewContainerId);
+		if (windowViewStates) {
+			return JSON.stringify(windowViewStates.global);
+		}
 		return this.storageService.get(this.globalViewsStateStorageId, StorageScope.PROFILE, '[]');
 	}
 
 	private setStoredGlobalViewsStatesValue(value: string): void {
-		this.storageService.store(this.globalViewsStateStorageId, value, StorageScope.PROFILE, StorageTarget.USER);
+		if (!this.updateWindowViewStates(viewStates => ({ ...viewStates, global: JSON.parse(value) }))) {
+			this.storageService.store(this.globalViewsStateStorageId, value, StorageScope.PROFILE, StorageTarget.USER);
+		}
+	}
+
+	/**
+	 * Returns the window's own state of the views of the view containers, or `undefined` while it shares the state of the profile and
+	 * of its workspace.
+	 */
+	private readWindowViewStates(): IViewStates | undefined {
+		const value = this.storageService.get(WINDOW_VIEW_STATES_STORAGE_KEY, StorageScope.WORKSPACE);
+		return value === undefined ? undefined : parseWindowViewStates(value);
+	}
+
+	private getWindowViewStatesValue(): string | undefined {
+		const windowViewStates = this.readWindowViewStates();
+		return windowViewStates ? JSON.stringify(getViewContainerViewStates(windowViewStates, this.viewContainerId) ?? null) : undefined;
+	}
+
+	/**
+	 * Stores the state of the views of this view container into the window's own state, starting from the state that the window shared
+	 * while it has none for this view container.
+	 * @returns whether the window has its own state.
+	 */
+	private updateWindowViewStates(update: (viewStates: IViewContainerViewStates) => IViewContainerViewStates): boolean {
+		const windowViewStates = this.readWindowViewStates();
+		if (!windowViewStates) {
+			return false;
+		}
+		const viewStates = update(getViewContainerViewStates(windowViewStates, this.viewContainerId) ?? {
+			global: [...this.parseStoredGlobalState(this.storageService.get(this.globalViewsStateStorageId, StorageScope.PROFILE, '[]')).state.values()],
+			workspace: JSON.parse(this.storageService.get(this.workspaceViewsStateStorageId, StorageScope.WORKSPACE, '{}')),
+		});
+		this.windowViewStatesValue = JSON.stringify(viewStates);
+		this.storageService.store(WINDOW_VIEW_STATES_STORAGE_KEY, JSON.stringify({ ...windowViewStates, [this.viewContainerId]: viewStates }), StorageScope.WORKSPACE, StorageTarget.MACHINE);
+		return true;
 	}
 
 }
@@ -281,6 +462,8 @@ class ViewDescriptorsState extends Disposable {
 interface IViewDescriptorItem {
 	viewDescriptor: IViewDescriptor;
 	state: IViewDescriptorState;
+	/** When the model added the view, which orders views that have no order otherwise, as they are registered. */
+	added: number;
 }
 
 export class ViewContainerModel extends Disposable implements IViewContainerModel {
@@ -324,6 +507,15 @@ export class ViewContainerModel extends Disposable implements IViewContainerMode
 	private _onDidMoveVisibleViewDescriptors = this._register(new Emitter<{ from: IViewDescriptorRef; to: IViewDescriptorRef }>());
 	readonly onDidMoveVisibleViewDescriptors: Event<{ from: IViewDescriptorRef; to: IViewDescriptorRef }> = this._onDidMoveVisibleViewDescriptors.event;
 
+	private readonly _onDidChangeVisibleViewDescriptorStates = this._register(new Emitter<void>());
+	readonly onDidChangeVisibleViewDescriptorStates = this._onDidChangeVisibleViewDescriptorStates.event;
+
+	/** Whether the model applies the stored state of the views, which it does not store again (see {@link applyStoredStates}). */
+	private applyingStoredStates = false;
+
+	/** How many views the model added, which orders views that have no order otherwise. */
+	private addedViewDescriptors = 0;
+
 	private readonly logger: Lazy<ILogger>;
 
 	constructor(
@@ -337,10 +529,19 @@ export class ViewContainerModel extends Disposable implements IViewContainerMode
 		this.logger = new Lazy(() => loggerService.createLogger(VIEWS_LOG_ID, { name: VIEWS_LOG_NAME, group: windowLogGroup }));
 
 		this._register(Event.filter(contextKeyService.onDidChangeContext, e => e.affectsSome(this.contextKeys))(() => this.onDidChangeContext()));
-		this.viewDescriptorsState = this._register(instantiationService.createInstance(ViewDescriptorsState, viewContainer.storageId || `${viewContainer.id}.state`, typeof viewContainer.title === 'string' ? viewContainer.title : viewContainer.title.original));
+		this.viewDescriptorsState = this._register(instantiationService.createInstance(ViewDescriptorsState, viewContainer.storageId || `${viewContainer.id}.state`, viewContainer.id, typeof viewContainer.title === 'string' ? viewContainer.title : viewContainer.title.original));
 		this._register(this.viewDescriptorsState.onDidChangeStoredState(items => this.updateVisibility(items)));
+		this._register(this.viewDescriptorsState.onDidChangeWindowStoredState(states => this.applyStoredStates(states)));
 
 		this.updateContainerInfo();
+	}
+
+	/**
+	 * Returns the state of the views as stored: the window's own while it has it for this view container, else the state of the profile
+	 * and of the workspace.
+	 */
+	getStoredViewStates(): IViewContainerViewStates {
+		return this.viewDescriptorsState.getStoredViewStates();
 	}
 
 	private updateContainerInfo(): void {
@@ -389,6 +590,13 @@ export class ViewContainerModel extends Disposable implements IViewContainerMode
 		return this.isViewDescriptorVisible(viewDescriptorItem);
 	}
 
+	/**
+	 * Whether the view is visible once its `when` clause is satisfied, i.e. whether the user has not hidden it.
+	 */
+	isVisibleWhenActive(id: string): boolean {
+		return this.isViewDescriptorVisibleWhenActive(this.find(id).viewDescriptorItem);
+	}
+
 	setVisible(id: string, visible: boolean): void {
 		this.updateVisibility([{ id, visible }]);
 	}
@@ -398,13 +606,20 @@ export class ViewContainerModel extends Disposable implements IViewContainerMode
 		const viewDescriptorItemsToHide = coalesce(viewDescriptors.filter(({ visible }) => !visible)
 			.map(({ id }) => this.findAndIgnoreIfNotFound(id)));
 		const removed: IViewDescriptorRef[] = [];
+		// A view that is not active, as its `when` clause is not satisfied, hides without being removed, and its state is stored here
+		let hidInactive = false;
 		for (const { viewDescriptorItem, visibleIndex } of viewDescriptorItemsToHide) {
+			const wasVisibleWhenActive = this.isViewDescriptorVisibleWhenActive(viewDescriptorItem);
 			if (this.updateViewDescriptorItemVisibility(viewDescriptorItem, false)) {
 				removed.push({ viewDescriptor: viewDescriptorItem.viewDescriptor, index: visibleIndex });
+			} else if (wasVisibleWhenActive && !this.isViewDescriptorVisibleWhenActive(viewDescriptorItem)) {
+				hidInactive = true;
 			}
 		}
 		if (removed.length) {
 			this.broadCastRemovedVisibleViewDescriptors(removed);
+		} else if (hidInactive) {
+			this.updateState(`Hid views that are not active in ${this.viewContainer.id}`);
 		}
 
 		// Second: Update and add the view descriptors which are asked to be shown
@@ -434,6 +649,7 @@ export class ViewContainerModel extends Disposable implements IViewContainerMode
 		if (this.isViewDescriptorVisibleWhenActive(viewDescriptorItem) === visible) {
 			return false;
 		}
+		const wasVisible = this.isViewDescriptorVisible(viewDescriptorItem);
 
 		// update visibility
 		if (viewDescriptorItem.viewDescriptor.workspace) {
@@ -445,8 +661,8 @@ export class ViewContainerModel extends Disposable implements IViewContainerMode
 			}
 		}
 
-		// return `true` only if visibility is changed
-		return this.isViewDescriptorVisible(viewDescriptorItem) === visible;
+		// return `true` only if visibility is changed, which it is not for a view that is not active, as its `when` clause is not satisfied
+		return this.isViewDescriptorVisible(viewDescriptorItem) !== wasVisible;
 	}
 
 	isCollapsed(id: string): boolean {
@@ -458,7 +674,9 @@ export class ViewContainerModel extends Disposable implements IViewContainerMode
 		if (viewDescriptorItem.state.collapsed !== collapsed) {
 			viewDescriptorItem.state.collapsed = collapsed;
 		}
-		this.viewDescriptorsState.updateState(this.allViewDescriptors);
+		if (!this.applyingStoredStates) {
+			this.viewDescriptorsState.updateState(this.allViewDescriptors);
+		}
 	}
 
 	getSize(id: string): number | undefined {
@@ -525,7 +743,7 @@ export class ViewContainerModel extends Disposable implements IViewContainerMode
 			}
 			this.viewDescriptorsState.set(viewDescriptor.id, state);
 			state.active = this.contextKeyService.contextMatchesRules(viewDescriptor.when);
-			addedItems.push({ viewDescriptor, state });
+			addedItems.push({ viewDescriptor, state, added: this.addedViewDescriptors++ });
 		}
 		this.viewDescriptorItems.push(...addedItems);
 		this.viewDescriptorItems.sort(this.compareViewDescriptors.bind(this));
@@ -549,6 +767,11 @@ export class ViewContainerModel extends Disposable implements IViewContainerMode
 			}
 		}
 		this.broadCastAddedVisibleViewDescriptors(addedVisibleDescriptors);
+
+		// Views added hidden on purpose, such as moved views the user hid, are not broadcast, so store their state here
+		if (!addedVisibleDescriptors.length && addedViewDescriptorStates.some(({ visible }) => visible === false)) {
+			this.updateState(`Added hidden views:${addedItems.map(({ viewDescriptor }) => viewDescriptor.id).join(',')} in ${this.viewContainer.id}`);
+		}
 	}
 
 	remove(viewDescriptors: IViewDescriptor[]): void {
@@ -655,8 +878,58 @@ export class ViewContainerModel extends Disposable implements IViewContainerMode
 
 	private updateState(reason: string): void {
 		this.logger.value.trace(reason);
-		this.viewDescriptorsState.updateState(this.allViewDescriptors);
+		if (!this.applyingStoredStates) {
+			this.viewDescriptorsState.updateState(this.allViewDescriptors);
+		}
 		this.updateContainerInfo();
+	}
+
+	/**
+	 * Applies the state of the views as the window's own state changes, such as when it switches named layouts: whether each view is
+	 * visible, also the order of the views, unlike as another window changes the state that the window shares, and whether each view is
+	 * collapsed and its size. A view that the state does not have gets its defaults. The state is not stored again, as it is what is stored.
+	 */
+	private applyStoredStates(states: ReadonlyMap<string, IViewDescriptorState>): void {
+		this.applyingStoredStates = true;
+		try {
+			this.viewDescriptorsState.setOtherStates(states, id => this.viewDescriptorItems.some(({ viewDescriptor }) => viewDescriptor.id === id));
+			const getStoredState = (viewDescriptor: IViewDescriptor): IViewDescriptorState => states.get(viewDescriptor.id)
+				?? { active: false, visibleGlobal: !viewDescriptor.hideByDefault, visibleWorkspace: !viewDescriptor.hideByDefault, collapsed: !!viewDescriptor.collapsed };
+			// A view whose stored state does not have whether it is visible, as it has the state of the other scope only, such as a view per
+			// workspace that the workspace never stored, gets its default, as when it is registered
+			const isStoredVisible = (viewDescriptor: IViewDescriptor): boolean => {
+				const storedState = getStoredState(viewDescriptor);
+				return (viewDescriptor.workspace ? storedState.visibleWorkspace : storedState.visibleGlobal) ?? !viewDescriptor.hideByDefault;
+			};
+			const applyCollapsedAndSize = () => {
+				for (const { viewDescriptor, state } of this.viewDescriptorItems) {
+					const storedState = getStoredState(viewDescriptor);
+					state.size = storedState.size;
+					state.collapsed = isUndefinedOrNull(storedState.collapsed) ? !!viewDescriptor.collapsed : storedState.collapsed;
+				}
+			};
+
+			// Views hide at their index in the order that the view container shows
+			this.updateVisibility(this.viewDescriptorItems.filter(({ viewDescriptor }) => isStoredVisible(viewDescriptor) === false).map(({ viewDescriptor }) => ({ id: viewDescriptor.id, visible: false })));
+
+			for (const { viewDescriptor, state } of this.viewDescriptorItems) {
+				state.order = getStoredState(viewDescriptor).order;
+			}
+			applyCollapsedAndSize();
+			this.viewDescriptorItems.sort(this.compareViewDescriptors.bind(this));
+
+			// Views show in the new order, at their index in it
+			this.updateVisibility(this.viewDescriptorItems.filter(({ viewDescriptor }) => isStoredVisible(viewDescriptor) === true).map(({ viewDescriptor }) => ({ id: viewDescriptor.id, visible: true })));
+
+			// What a view pane container restores of views as others hide and show, such as the collapsed state of a view that it merged, yields to the stored state
+			applyCollapsedAndSize();
+			this.updateContainerInfo();
+			// Also when the views have the state that applies: what a view pane container shows of them can differ, such as a pane that it
+			// merged, which it shows expanded, and collapses again as other views show, unless the state that applies has its view expanded
+			this._onDidChangeVisibleViewDescriptorStates.fire();
+		} finally {
+			this.applyingStoredStates = false;
+		}
 	}
 
 	private isViewDescriptorVisible(viewDescriptorItem: IViewDescriptorItem): boolean {
@@ -699,7 +972,7 @@ export class ViewContainerModel extends Disposable implements IViewContainerMode
 			return 0;
 		}
 
-		return (this.getViewOrder(a) - this.getViewOrder(b)) || this.getGroupOrderResult(a.viewDescriptor, b.viewDescriptor);
+		return (this.getViewOrder(a) - this.getViewOrder(b)) || this.getGroupOrderResult(a.viewDescriptor, b.viewDescriptor) || (a.added - b.added);
 	}
 
 	private getViewOrder(viewDescriptorItem: IViewDescriptorItem): number {

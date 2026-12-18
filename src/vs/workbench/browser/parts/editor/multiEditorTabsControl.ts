@@ -2105,6 +2105,9 @@ export class MultiEditorTabsControl extends EditorTabsControl {
 
 	private doLayout(dimensions: IEditorTitleControlDimensions, options?: IMultiEditorTabsControlLayoutOptions): void {
 
+		// Layout editor actions first since the tabs depend on their width
+		this.layoutEditorActionsToolbar(dimensions.container.width);
+
 		// Layout tabs
 		if (dimensions.container !== Dimension.None && dimensions.available !== Dimension.None) {
 			this.doLayoutTabs(dimensions, options);
