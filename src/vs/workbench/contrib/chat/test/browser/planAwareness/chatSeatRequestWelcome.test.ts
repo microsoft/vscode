@@ -33,7 +33,7 @@ import { InMemoryStorageService, IStorageService } from '../../../../../../platf
 import { ITelemetryService } from '../../../../../../platform/telemetry/common/telemetry.js';
 import { TestExperimentTriggerTelemetryService } from '../../../../../../platform/telemetry/test/common/experimentTriggerTestUtils.js';
 import { IWorkbenchAssignmentService } from '../../../../../services/assignment/common/assignmentService.js';
-import { IAuthenticationService } from '../../../../../services/authentication/common/authentication.js';
+import { AuthenticationSession, IAuthenticationService } from '../../../../../services/authentication/common/authentication.js';
 import { ChatEntitlement, IChatEntitlementService, SimulatedChatEntitlement, simulateEntitlementsData } from '../../../../../services/chat/common/chatEntitlementService.js';
 import { IWorkbenchGitHubService } from '../../../../../services/github/common/githubService.js';
 import { IHostService } from '../../../../../services/host/browser/host.js';
@@ -97,7 +97,9 @@ suite('ChatSeatRequestWelcome', () => {
 		const github = mockObject<IWorkbenchGitHubService>()({ _serviceBrand: undefined, onDidChangeDefaultClient: changed.event });
 		github.acquireAccountApiClient.resolves(client);
 		const selected = { id: 'session', account: { id: accountId, label: 'octocat' }, scopes: ['repo'], accessToken: 'test-token' };
-		const account: IDefaultAccount = { authenticationProvider: { id: 'github', name: 'GitHub', enterprise: false }, enterprise: false, accountName: 'octocat', sessionId: selected.id, entitlementsData: simulateEntitlementsData(ChatEntitlement.Free, undefined) };
+		const account: IDefaultAccount = { authenticationProvider: { id: 'github', name: 'GitHub', enterprise: false }, enterprise: false, accountId, accountName: 'octocat', sessionId: selected.id, entitlementsData: simulateEntitlementsData(ChatEntitlement.Free, undefined) };
+		const auth = mockObject<IAuthenticationService>()({ _serviceBrand: undefined });
+		auth.getSessions.resolves([selected]);
 		const accountChanged = store.add(new Emitter<IDefaultAccount | null>());
 		const accounts: Pick<IDefaultAccountService, 'getDefaultAccount' | 'onDidChangeDefaultAccount' | 'resolveGitHubUrl'> & { currentDefaultAccount: IDefaultAccount | null } = {
 			currentDefaultAccount: account,
@@ -114,7 +116,7 @@ suite('ChatSeatRequestWelcome', () => {
 		instantiation.stub(IChatEntitlementService, entitlement);
 		instantiation.stub(IContextKeyService, context);
 		instantiation.stub(IDefaultAccountService, accounts);
-		instantiation.stub(IAuthenticationService, { getSessions: async () => [selected] });
+		instantiation.stub(IAuthenticationService, { getSessions: auth.getSessions });
 		instantiation.stub(IWorkbenchGitHubService, github);
 		instantiation.stub(IWorkbenchAssignmentService, assignments);
 		instantiation.stub(ITelemetryService, telemetry);
@@ -160,7 +162,7 @@ suite('ChatSeatRequestWelcome', () => {
 		};
 		const button = () => container.querySelector<HTMLElement>('.monaco-text-button');
 		const send = () => accepted.fire({ chatSessionResource: URI.parse('local:/session'), isNewSession: false });
-		return { entitlement, visible, changed, assignments, refetched, telemetry, api, menu, storage, container, button, show, send, plan, picker, configuration, opener, log, accounts, accountChanged, setPlan, setFocus, invalidated, disposeClient, github, client, planContainer, actions, models };
+		return { entitlement, visible, changed, assignments, refetched, telemetry, auth, selected, api, menu, storage, container, button, show, send, plan, picker, configuration, opener, log, accounts, accountChanged, setPlan, setFocus, invalidated, disposeClient, github, client, planContainer, actions, models };
 	}
 
 	test('waits for the initial account even when the cached entitlement stays Free', async () => {
@@ -198,6 +200,53 @@ suite('ChatSeatRequestWelcome', () => {
 		await menu[0].run();
 		assert.deepStrictEqual([stale, simulated, button(), api.requestCopilotSeat.callCount], [0, 0, null, 0]);
 	});
+
+	test('session failures share one delayed retry across reopenings, windows and client changes', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+		const first = setupWelcome();
+		const second = setupWelcome([], first.storage);
+		first.auth.getSessions.rejects(new Error('offline'));
+		second.auth.getSessions.rejects(new Error('offline'));
+		await Promise.all([first.show(), second.show()]);
+		first.visible.set(false, undefined);
+		await first.show();
+		first.changed.fire();
+		await timeout(5 * minute - 1);
+		const calls = () => first.auth.getSessions.callCount + second.auth.getSessions.callCount;
+		const beforeRetry = calls();
+		await timeout(2);
+		second.changed.fire();
+		const restored = setupWelcome([], first.storage);
+		await restored.show();
+		await timeout(23 * 60 * minute);
+		assert.deepStrictEqual([beforeRetry, calls(), restored.auth.getSessions.callCount, first.api.listCopilotSeatRequests.callCount, second.api.listCopilotSeatRequests.callCount], [1, 2, 0, 0, 0]);
+	}));
+
+	test('a session timeout and a failed status check exhaust the same retry', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+		const view = setupWelcome();
+		const sessions = new DeferredPromise<readonly AuthenticationSession[]>();
+		view.auth.getSessions.onFirstCall().returns(sessions.p);
+		view.api.listCopilotSeatRequests.rejects(new Error('offline'));
+		await view.show();
+		await timeout(5_001);
+		await sessions.complete([view.selected]);
+		await timeout(5 * minute - 2);
+		const beforeRetry = view.api.listCopilotSeatRequests.callCount;
+		await timeout(6 * minute);
+		view.visible.set(false, undefined);
+		await view.show();
+		assert.deepStrictEqual([beforeRetry, view.auth.getSessions.callCount, view.api.listCopilotSeatRequests.callCount], [0, 2, 1]);
+	}));
+
+	test('a mismatched session waits for a client change instead of retrying or checking another account', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+		const view = setupWelcome();
+		view.auth.getSessions.onFirstCall().resolves([{ ...view.selected, account: { id: '2', label: 'other' } }]);
+		await view.show();
+		await timeout(6 * minute);
+		const before = [view.auth.getSessions.callCount, view.api.listCopilotSeatRequests.callCount];
+		view.changed.fire();
+		await timeout(0);
+		assert.deepStrictEqual([before, view.api.listCopilotSeatRequests.callCount, view.button()?.textContent], [[1, 0], 1, 'Request']);
+	}));
 
 	test('delays acquisition retries across reopenings and drops an invalidated client without replaying a write', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
 		const { api, button, show, visible, github, invalidated, disposeClient } = setupWelcome();
@@ -434,6 +483,19 @@ suite('ChatSeatRequestWelcome', () => {
 		assert.deepStrictEqual([second.api.listCopilotSeatRequests.callCount, second.container.querySelector('.chat-seat-request-status')?.textContent], [1, 'Pending']);
 	}));
 
+	test('a successful submission and paid transition do not restart failed status checks', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+		const view = setupWelcome([pending, other]);
+		await view.show();
+		view.api.listCopilotSeatRequests.rejects(new Error('offline'));
+		await timeout(35 * minute + 1);
+		view.button()!.click();
+		await timeout(0);
+		const pendingCount = view.container.querySelectorAll('.chat-seat-request-status').length;
+		await view.show(ChatEntitlement.Business);
+		await timeout(31 * minute);
+		assert.deepStrictEqual([pendingCount, view.api.requestCopilotSeat.callCount, view.api.listCopilotSeatRequests.callCount], [2, 1, 3]);
+	}));
+
 	test('a failed POST resumes a pending check that came due during submission', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
 		const { api, show, button, container } = setupWelcome([pending, other]);
 		await show();
@@ -509,7 +571,18 @@ suite('ChatSeatRequestWelcome', () => {
 		const differentOrganization = setupWelcome([pending, { ...other, copilot_seat_status: 'has_seat' }], first.storage);
 		await Promise.all([differentAccount.show(), differentOrganization.show(ChatEntitlement.Business)]);
 		assert.deepStrictEqual([first.container.querySelector('.chat-seat-request-status')?.textContent, differentAccount.container.textContent,
-			differentOrganization.api.listCopilotSeatRequests.callCount, differentOrganization.container.textContent], ['Pending', '', 1, '']);
+		differentOrganization.api.listCopilotSeatRequests.callCount, differentOrganization.container.textContent], ['Pending', '', 1, '']);
+	});
+
+	test('an already paid window reconciles a newly shared request without checking before it exists', async () => {
+		const paid = setupWelcome([assigned]);
+		await paid.show(ChatEntitlement.Business);
+		const first = setupWelcome([org], paid.storage);
+		await first.show();
+		const before = paid.auth.getSessions.callCount;
+		first.button()!.click();
+		await timeout(0);
+		assert.deepStrictEqual([before, paid.api.listCopilotSeatRequests.callCount, paid.container.querySelector('.chat-seat-request-status')?.textContent], [0, 1, 'Seat approved']);
 	});
 
 	test('a hidden paid transition supersedes an in-flight unpaid check without spending the retry', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
@@ -584,7 +657,7 @@ suite('ChatSeatRequestWelcome', () => {
 		first.api.listCopilotSeatRequests.resolves({ total_count: 1, organizations: [assigned] });
 		await timeout(30 * minute + 1);
 		assert.deepStrictEqual([first.entitlement.entitlementObs.get(), first.container.querySelector('.chat-seat-request-status')?.textContent,
-			first.container.querySelector('.chat-plan-welcome-facts')?.textContent, first.button()],
+		first.container.querySelector('.chat-plan-welcome-facts')?.textContent, first.button()],
 			[ChatEntitlement.Business, 'Seat approved', 'You now have access to Copilot through Octo Org.', null]);
 
 		const restored = setupWelcome([], first.storage);
@@ -685,7 +758,7 @@ suite('ChatSeatRequestWelcome', () => {
 			choices[1].click();
 			const link = () => container.querySelector<HTMLAnchorElement>('a');
 			assert.deepStrictEqual([Array.from(container.querySelectorAll('.chat-plan-welcome-facts li'), item => item.textContent),
-				Array.from(choices, button => button.getAttribute('aria-label')), picker, link()?.textContent, telemetry.triggers], [
+			Array.from(choices, button => button.getAttribute('aria-label')), picker, link()?.textContent, telemetry.triggers], [
 				['You now have access to Copilot Business through Octo Org.', 'Claude Opus 5.5, GPT, …'],
 				['Use Claude Opus 5.5', 'Use GPT'], ['select copilot/gpt', 'open copilot/gpt'],
 				enabled ? 'Level Up with Copilot' : undefined, ['config.chat.levelUp.enabled'],
@@ -700,6 +773,18 @@ suite('ChatSeatRequestWelcome', () => {
 				[enabled ? [[`command:${OPEN_LEVEL_UP_COMMAND_ID}`, { allowCommands: true }]] : [], enabled ? 0 : 1, 'Seat approved']);
 		});
 	}
+
+	test('approval names the plan only when it belongs to the approving organization', async () => {
+		const first = setupWelcome([pending]);
+		await first.show();
+		const { plan, show, container } = setupWelcome([assigned], first.storage);
+		await show(ChatEntitlement.Business);
+		const descriptions = [other.login, undefined, org.login.toUpperCase()].map(organization => {
+			plan.set({ ...paidPlan, organization }, undefined);
+			return container.querySelector('.chat-plan-welcome-facts li')?.textContent;
+		});
+		assert.deepStrictEqual(descriptions, ['You now have access to Copilot through Octo Org.', 'You now have access to Copilot through Octo Org.', 'You now have access to Copilot Business through Octo Org.']);
+	});
 
 	test('approval only offers models the chat can select and never substitutes a same-name BYOK model', async () => {
 		const first = setupWelcome([pending]);

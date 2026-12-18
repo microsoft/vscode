@@ -17,15 +17,15 @@ import { AuthenticationSession, IAuthenticationService } from '../../../../servi
 import { ChatEntitlement, getChatEntitlement } from '../../../../services/chat/common/chatEntitlementService.js';
 import { IWorkbenchGitHubService } from '../../../../services/github/common/githubService.js';
 
-export const seatRequestStoragePrefix = 'chat.planAwareness.seatRequests.';
+const seatRequestStoragePrefix = 'chat.planAwareness.seatRequests.';
 const pendingCheckInterval = 30 * 60_000;
 const eligibilityInterval = 24 * 60 * 60_000;
 const retryDelay = 5 * 60_000;
 const lookupTimeout = 5_000;
 
-export function getSeatRequestPrefix(account: IGitHubDefaultAccount, accounts: IDefaultAccountService): string | undefined {
+export function getSeatRequestKey(account: IGitHubDefaultAccount, accounts: IDefaultAccountService): string | undefined {
 	const host = account.enterprise ? accounts.resolveGitHubUrl('') : 'github.com';
-	return host ? `${seatRequestStoragePrefix}${host}/` : undefined;
+	return host && account.accountId ? `${seatRequestStoragePrefix}${host}/${account.accountId}` : undefined;
 }
 
 export function isUnpaidCopilotUser(entitlement: ChatEntitlement): boolean {
@@ -36,13 +36,12 @@ export function getAccountEntitlement(account: IDefaultAccount | null): ChatEnti
 	return account?.entitlementsData ? getChatEntitlement(account.entitlementsData) : undefined;
 }
 
+class MissingSeatGrantError extends Error { }
+
 /** Only use an existing grant for the selected account on the same GitHub server. */
-export async function getSeatRequestSession(authenticationService: IAuthenticationService, account: IGitHubDefaultAccount, token: CancellationToken): Promise<AuthenticationSession | undefined> {
-	const sessions = await raceTimeout(raceCancellationError(authenticationService.getSessions(account.authenticationProvider.id, undefined, { silent: true }, true), token), lookupTimeout);
-	if (!sessions) {
-		throw new Error('Timed out resolving the GitHub account for Copilot seat requests');
-	}
-	const selected = sessions.find(session => session.id === account.sessionId);
+async function getSeatRequestSession(authenticationService: IAuthenticationService, account: IGitHubDefaultAccount): Promise<AuthenticationSession | undefined> {
+	const sessions = await authenticationService.getSessions(account.authenticationProvider.id, undefined, { silent: true }, true);
+	const selected = sessions.find(session => session.id === account.sessionId && session.account.id === account.accountId);
 	return selected && sessions.find(session => session.account.id === selected.account.id
 		&& isEqual(session.authorizationServer, selected.authorizationServer)
 		&& session.scopes.some(scope => ['read:org', 'write:org', 'admin:org', 'repo', 'user'].includes(scope)));
@@ -50,18 +49,22 @@ export async function getSeatRequestSession(authenticationService: IAuthenticati
 
 export interface ISeatAccount {
 	readonly storageKey: string;
-	readonly providerId: string;
-	readonly grant: AuthenticationSession;
+	readonly github: IGitHubDefaultAccount;
 	readonly token: CancellationToken;
 	readonly deadline?: number;
 }
 
 /** Acquire only for a real API call, not for cache hits. Dispose late arrivals even if acquisition ignores cancellation. */
-export async function withSeatClient<T>(gitHubService: IWorkbenchGitHubService, account: ISeatAccount, operation: (client: IOrganizationsClient, token: CancellationToken) => Promise<T>, timeout = lookupTimeout): Promise<T> {
+export async function withSeatClient<T>(authenticationService: IAuthenticationService, gitHubService: IWorkbenchGitHubService, account: ISeatAccount, operation: (client: IOrganizationsClient, token: CancellationToken) => Promise<T>, timeout = lookupTimeout): Promise<T> {
 	const source = new CancellationTokenSource(account.token);
 	const token = source.token;
 	const run = async () => {
-		const client = await gitHubService.acquireAccountApiClient(account.providerId, account.grant, token);
+		const grant = await getSeatRequestSession(authenticationService, account.github);
+		CancellationToken.throwIfCanceled(token);
+		if (!grant) {
+			throw new MissingSeatGrantError('No GitHub grant for Copilot seat requests');
+		}
+		const client = await gitHubService.acquireAccountApiClient(account.github.authenticationProvider.id, grant, token);
 		try {
 			CancellationToken.throwIfCanceled(token);
 			const invalidated = client.onDidInvalidate(() => source.cancel());
@@ -97,7 +100,7 @@ export interface ISeatCheck {
 	readonly paid: boolean;
 	readonly organizations: readonly CopilotSeatOrganization[];
 	readonly hasSeat?: boolean;
-	readonly failure?: 'retry' | 'stop' | 'cancelled';
+	readonly failure?: 'retry' | 'stop' | 'cancelled' | 'noGrant';
 	readonly loading?: boolean;
 }
 
@@ -127,7 +130,7 @@ export async function readSeatCheck(storage: IStorageService, logService: ILogSe
 export function seatCheckSchedule(check: ISeatCheck, daily = false): { at: number; automatic: boolean } {
 	const pending = !daily && check.organizations.some(org => org.copilot_seat_status === 'requested');
 	if (check.failure) {
-		const retry = check.failure !== 'stop';
+		const retry = check.failure === 'retry' || check.failure === 'cancelled';
 		return { at: check.at + (retry ? retryDelay : eligibilityInterval), automatic: retry };
 	}
 	return { at: check.at + (pending ? pendingCheckInterval : eligibilityInterval), automatic: pending };
@@ -163,8 +166,8 @@ function reconcile(previous: ISeatCheck | undefined, result: readonly CopilotSea
 	return { at: Date.now(), paid, organizations, hasSeat };
 }
 
-/** Claim a check before dispatch so Chat, telemetry and other windows share a single retry budget. */
-export async function checkSeatRequests(storage: IStorageService, logService: ILogService, gitHubService: IWorkbenchGitHubService, account: ISeatAccount, reason: 'chat' | 'paid' | 'daily'): Promise<ISeatCheck> {
+/** Claim before resolving the session so all stages, windows and daily reporting share one retry. */
+export async function checkSeatRequests(storage: IStorageService, logService: ILogService, authenticationService: IAuthenticationService, gitHubService: IWorkbenchGitHubService, account: ISeatAccount, reason: 'chat' | 'paid' | 'daily'): Promise<ISeatCheck> {
 	const { storageKey: key, token } = account;
 	const paid = reason === 'paid';
 	const lifetime = new DisposableStore();
@@ -181,7 +184,7 @@ export async function checkSeatRequests(storage: IStorageService, logService: IL
 				continue;
 			}
 			const paidTransition = paid && previous && !previous.paid && (!previous.failure || previous.failure === 'cancelled');
-			if (previous && !paidTransition && now < seatCheckSchedule(previous, reason === 'daily').at) {
+			if (previous && previous.failure !== 'noGrant' && !paidTransition && now < seatCheckSchedule(previous, reason === 'daily').at) {
 				return previous;
 			}
 			const failure = previous?.failure === 'retry' && now < previous.at + eligibilityInterval ? 'stop' : 'retry';
@@ -193,11 +196,14 @@ export async function checkSeatRequests(storage: IStorageService, logService: IL
 			let result: ISeatCheck;
 			try {
 				CancellationToken.throwIfCanceled(token);
-				result = reconcile(previous, await withSeatClient(gitHubService, account, listSeatRequests), paid);
+				result = reconcile(previous, await withSeatClient(authenticationService, gitHubService, account, listSeatRequests), paid);
 			} catch (error) {
 				if (token.isCancellationRequested && (account.deadline === undefined || Date.now() < account.deadline)) {
 					// Changing account or plan is not an endpoint failure.
 					result = { ...attempt, at: Date.now(), failure: previous?.failure === 'retry' ? 'retry' : 'cancelled' };
+				} else if (error instanceof MissingSeatGrantError && failure !== 'stop') {
+					// Wait for a new client rather than scheduling a retry for missing permissions.
+					result = { ...attempt, at: Date.now(), failure: 'noGrant' };
 				} else {
 					logService.debug('[chatSeatRequest] Could not check Copilot seat eligibility', error);
 					result = { ...attempt, at: Date.now() };
@@ -230,13 +236,7 @@ export async function updateSeatRequests(storage: IStorageService, logService: I
 	}
 }
 
-export async function canRequestCopilotSeat(authenticationService: IAuthenticationService, gitHubService: IWorkbenchGitHubService, storage: IStorageService, logService: ILogService, account: IGitHubDefaultAccount, prefix: string, token: CancellationToken, deadline: number): Promise<boolean | undefined> {
-	const grant = await getSeatRequestSession(authenticationService, account, token);
-	if (!grant || token.isCancellationRequested) {
-		return undefined;
-	}
-	const check = await checkSeatRequests(storage, logService, gitHubService, {
-		storageKey: prefix + grant.account.id, providerId: account.authenticationProvider.id, grant, token, deadline,
-	}, 'daily');
+export async function canRequestCopilotSeat(authenticationService: IAuthenticationService, gitHubService: IWorkbenchGitHubService, storage: IStorageService, logService: ILogService, account: ISeatAccount): Promise<boolean | undefined> {
+	const check = await checkSeatRequests(storage, logService, authenticationService, gitHubService, account, 'daily');
 	return check.failure || check.hasSeat ? undefined : check.organizations.some(org => org.copilot_seat_status === 'requestable');
 }

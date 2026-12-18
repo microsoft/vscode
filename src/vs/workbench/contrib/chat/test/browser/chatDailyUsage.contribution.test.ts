@@ -32,7 +32,7 @@ suite('ChatDailyUsageContribution', () => {
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
 	const hour = 60 * 60 * 1000;
 	const day = 24 * hour;
-	const account: IDefaultAccount = { authenticationProvider: { id: 'github', name: 'GitHub', enterprise: false }, enterprise: false, accountName: 'octocat', sessionId: 'selected' };
+	const account: IDefaultAccount = { authenticationProvider: { id: 'github', name: 'GitHub', enterprise: false }, enterprise: false, accountId: '1', accountName: 'octocat', sessionId: 'selected' };
 	const session = { id: account.sessionId, account: { id: '1', label: account.accountName }, scopes: ['read:org'], accessToken: 'test-token' };
 	const requestable: CopilotSeatOrganization = { id: 1, login: 'org', name: 'Organization', copilot_seat_status: 'requestable', requested_at: null };
 
@@ -46,10 +46,12 @@ suite('ChatDailyUsageContribution', () => {
 		lifecycle.usePhases = true;
 		const state: { hasFocus: boolean; account: IDefaultAccount | null; entitlement: ChatEntitlement; aiHidden: boolean; quotas: IChatEntitlementService['quotas'] } = {
 			hasFocus: true,
-			account: { ...account, entitlementsData: {
-				...simulateEntitlementsData(ChatEntitlement.Pro, undefined), token_based_billing: true,
-				quota_snapshots: { premium_interactions: { unlimited: false, percent_remaining: 75, entitlement: '1000', quota_remaining: 750, overage_count: 0, overage_entitlement: 0, overage_permitted: false } },
-			} },
+			account: {
+				...account, entitlementsData: {
+					...simulateEntitlementsData(ChatEntitlement.Pro, undefined), analytics_tracking_id: 'first', token_based_billing: true,
+					quota_snapshots: { premium_interactions: { unlimited: false, percent_remaining: 75, entitlement: '1000', quota_remaining: 750, overage_count: 0, overage_entitlement: 0, overage_permitted: false } },
+				}
+			},
 			entitlement: ChatEntitlement.Pro,
 			aiHidden: false,
 			quotas: { usageBasedBilling: true, premiumChat: { percentRemaining: 75, unlimited: false, entitlement: 1000, quotaRemaining: 750 } },
@@ -66,7 +68,7 @@ suite('ChatDailyUsageContribution', () => {
 			upcastPartial<ITelemetryService>({ telemetryLevel, publicLog2: (eventName: string, data?: object) => { events.push({ eventName, ...data }); } }),
 			upcastPartial<IHostService>({ get hasFocus() { return state.hasFocus; }, onDidChangeFocus: focus.event }),
 			lifecycle,
-			upcastPartial<IChatEntitlementService>({ get entitlement() { return state.entitlement; }, get sentiment() { return { hidden: state.aiHidden }; }, get quotas() { return state.quotas; }, onDidChangeEntitlement: entitlementChanged.event }),
+			upcastPartial<IChatEntitlementService>({ get entitlement() { return state.entitlement; }, get sentiment() { return { hidden: state.aiHidden }; }, get quotas() { return state.quotas; }, quotaCopilotTrackingId: 'first', onDidChangeEntitlement: entitlementChanged.event }),
 			upcastPartial<IDefaultAccountService>({ get currentDefaultAccount() { return state.account; }, getDefaultAccount: async () => state.account, onDidChangeDefaultAccount: accountChanged.event }),
 			upcastPartial<IAuthenticationService>({ getSessions: auth.getSessions }),
 			upcastPartial<IWorkbenchGitHubService>({ acquireAccountApiClient: async () => client }),
@@ -147,12 +149,34 @@ suite('ChatDailyUsageContribution', () => {
 		});
 	}));
 
+	test('reports live credit changes for the same account on the next UTC day', () => runWithFakedTimers({ useFakeTimers: true, startTime: 10 * day + 23 * hour }, async () => {
+		const { state, lifecycle, events, contribution } = createContribution();
+		lifecycle.phase = LifecyclePhase.Eventually;
+		await timeout(0);
+		state.quotas = { usageBasedBilling: true, premiumChat: { percentRemaining: 60, unlimited: false, entitlement: 1000, quotaRemaining: 600 } };
+		await timeout(hour + 1);
+		contribution.dispose();
+		assert.deepStrictEqual(events.map(event => [event.creditsUsed, event.creditsTotal]), [[250, 1000], [400, 1000]]);
+	}));
+
+	test('a new UTC day cannot bypass the session lookup retry delay', () => runWithFakedTimers({ useFakeTimers: true, startTime: 11 * day - 60_000 }, async () => {
+		const { lifecycle, focus, events, contribution, auth, setPlan } = createContribution();
+		setPlan(ChatEntitlement.Free);
+		auth.getSessions.rejects(new Error('offline'));
+		lifecycle.phase = LifecyclePhase.Eventually;
+		await timeout(60_001);
+		focus.fire(true);
+		await timeout(0);
+		contribution.dispose();
+		assert.deepStrictEqual([auth.getSessions.callCount, events.map(event => event.canRequestCopilotSeat)], [1, [undefined, undefined]]);
+	}));
+
 	test('uses the new account quota even if the previous account had the same plan', async () => {
 		const { state, lifecycle, accountChanged, events } = createContribution();
 		state.account = null;
 		lifecycle.phase = LifecyclePhase.Eventually;
 		await timeout(0);
-		state.account = { ...account, sessionId: 'new', entitlementsData: simulateEntitlementsData(ChatEntitlement.Pro, undefined) };
+		state.account = { ...account, accountId: '2', sessionId: 'new', entitlementsData: { ...simulateEntitlementsData(ChatEntitlement.Pro, undefined), analytics_tracking_id: 'second' } };
 		accountChanged.fire(state.account);
 		await timeout(0);
 		assert.deepStrictEqual(events.map(event => [event.plan, event.creditsUsed, event.creditsTotal]), [['Pro', undefined, undefined]]);

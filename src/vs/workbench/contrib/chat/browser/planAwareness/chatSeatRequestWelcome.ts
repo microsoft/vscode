@@ -16,7 +16,7 @@ import { safeIntl } from '../../../../../base/common/date.js';
 import { asGitHubAccount } from '../../../../../base/common/defaultAccount.js';
 import { structuralEquals } from '../../../../../base/common/equals.js';
 import { Disposable, DisposableStore, IDisposable, toDisposable } from '../../../../../base/common/lifecycle.js';
-import { autorun, derived, IObservable, ISettableObservable, ObservableLazyPromise, observableFromEvent, observableSignal, observableSignalFromEvent, observableValue, observableValueOpts, runOnChange, transaction } from '../../../../../base/common/observable.js';
+import { autorun, derived, IObservable, ISettableObservable, ObservableLazyPromise, observableFromEvent, observableSignalFromEvent, observableValue, observableValueOpts, runOnChange, transaction } from '../../../../../base/common/observable.js';
 import { language } from '../../../../../base/common/platform.js';
 import { ScrollbarVisibility } from '../../../../../base/common/scrollable.js';
 import { localize } from '../../../../../nls.js';
@@ -31,7 +31,7 @@ import { IInstantiationService } from '../../../../../platform/instantiation/com
 import { ILogService } from '../../../../../platform/log/common/log.js';
 import { observableConfigValue, observableContextKey } from '../../../../../platform/observable/common/platformObservableUtils.js';
 import { Link } from '../../../../../platform/opener/browser/link.js';
-import { IStorageService, StorageScope, StorageTarget } from '../../../../../platform/storage/common/storage.js';
+import { IStorageService, StorageScope } from '../../../../../platform/storage/common/storage.js';
 import { logExperimentTrigger, logSettingExperimentTrigger } from '../../../../../platform/telemetry/common/experimentTrigger.js';
 import { ITelemetryService } from '../../../../../platform/telemetry/common/telemetry.js';
 import { defaultButtonStyles } from '../../../../../platform/theme/browser/defaultStyles.js';
@@ -52,7 +52,7 @@ import { IChatWelcomeContentContext, IChatWelcomeContentContribution } from '../
 import { registerChatContentKeyboardScrolling } from '../widget/chatContentParts/chatContentParts.js';
 import { IChatPlanAwarenessService } from './chatPlanAwarenessService.js';
 import { appendPlanFact, appendPlanFactRow, createPlanWelcome, getChatPlanModelFact, getPlanOrganizationName, usePlanModel } from './chatPlanWelcomeContent.js';
-import { checkSeatRequests, getAccountEntitlement, getSeatRequestPrefix, getSeatRequestSession, ISeatAccount, ISeatCheck, isUnpaidCopilotUser, listSeatRequests, readSeatCheck, seatCheckSchedule, seatRequestStoragePrefix, updateSeatRequests, withSeatClient } from './chatSeatRequests.js';
+import { checkSeatRequests, getAccountEntitlement, getSeatRequestKey, ISeatAccount, ISeatCheck, isUnpaidCopilotUser, listSeatRequests, readSeatCheck, seatCheckSchedule, updateSeatRequests, withSeatClient } from './chatSeatRequests.js';
 
 const treatments = ['chatSeatRequestTitle', 'chatSeatRequestMessage', 'chatSeatRequestAction'];
 const dateFormat = safeIntl.DateTimeFormat(language, { dateStyle: 'medium' });
@@ -91,7 +91,6 @@ function renderRequestStatus(list: HTMLElement, org: CopilotSeatOrganization, na
 }
 
 export class ChatSeatRequestWelcome extends Disposable implements IChatWelcomeContentContribution {
-	private readonly resetLookup = observableSignal(this);
 	private readonly lookup: IObservable<ObservableLazyPromise<ISeatState | undefined> | undefined>;
 	private readonly audience: IObservable<'organization' | 'unpaid' | undefined>;
 	private readonly approved: IObservable<CopilotSeatOrganization | undefined>;
@@ -133,12 +132,11 @@ export class ChatSeatRequestWelcome extends Disposable implements IChatWelcomeCo
 		const accountEntitlement = observableFromEvent(this, defaultAccountService.onDidChangeDefaultAccount, () => getAccountEntitlement(defaultAccountService.currentDefaultAccount));
 		this.lookup = derived(this, reader => {
 			const audience = this.audience.read(reader);
-			if (!audience || (audience === 'organization' && !storageService.keys(StorageScope.APPLICATION_SHARED, StorageTarget.MACHINE).some(key => key.startsWith(seatRequestStoragePrefix)))) {
+			if (!audience) {
 				return undefined;
 			}
 			clientChanged.read(reader);
 			accountEntitlement.read(reader);
-			this.resetLookup.read(reader);
 			const entitlement = entitlementService.entitlementObs.read(reader);
 			const lifetime = reader.store.add(new DisposableStore());
 			return new ObservableLazyPromise(() => this.createState(entitlement, audience === 'organization', lifetime));
@@ -213,25 +211,17 @@ export class ChatSeatRequestWelcome extends Disposable implements IChatWelcomeCo
 			if (!current || !account || token.isCancellationRequested || getAccountEntitlement(current) !== entitlement) {
 				return undefined;
 			}
-			const prefix = getSeatRequestPrefix(account, this.defaultAccountService);
-			if (!prefix) {
-				this.logService.debug('[chatSeatRequest] No GitHub host for the current account');
+			const storageKey = getSeatRequestKey(account, this.defaultAccountService);
+			if (!storageKey) {
+				this.logService.debug('[chatSeatRequest] No GitHub host or account ID for the current account');
 				return undefined;
 			}
-			if (organizationPlan && !this.storageService.keys(StorageScope.APPLICATION_SHARED, StorageTarget.MACHINE).some(key => key.startsWith(prefix))) {
-				return undefined;
-			}
-			const grant = await getSeatRequestSession(this.authenticationService, account, token);
-			if (!grant || token.isCancellationRequested) {
-				return undefined;
-			}
-			const storageKey = prefix + grant.account.id;
 			const cached = await readSeatCheck(this.storageService, this.logService, storageKey);
-			if (token.isCancellationRequested || (organizationPlan && !cached?.organizations.some(org => org.copilot_seat_status === 'requested' || org.copilot_seat_status === 'has_seat'))) {
+			if (token.isCancellationRequested) {
 				return undefined;
 			}
 			const state: ISeatState = {
-				storageKey, providerId: account.authenticationProvider.id, grant, token,
+				storageKey, github: account, token,
 				organizations: observableValueOpts({ owner: this, equalsFn: structuralEquals }, cached?.organizations ?? []),
 				submission: observableValue(this, undefined),
 				checkingApproval: observableValue(this, organizationPlan && !!cached?.organizations.some(org => org.copilot_seat_status === 'requested')),
@@ -242,6 +232,9 @@ export class ChatSeatRequestWelcome extends Disposable implements IChatWelcomeCo
 					const result = await readSeatCheck(this.storageService, this.logService, storageKey);
 					if (result && !result.loading && !state.check) {
 						this.applyCheck(state, result);
+						if (organizationPlan && !result.paid && !result.failure && result.organizations.some(org => org.copilot_seat_status === 'requested')) {
+							await this.refresh(state);
+						}
 					}
 				} catch (error) {
 					this.logService.warn('[chatSeatRequest] Could not refresh shared seat requests', error);
@@ -250,7 +243,7 @@ export class ChatSeatRequestWelcome extends Disposable implements IChatWelcomeCo
 			return state;
 		} catch (error) {
 			if (!token.isCancellationRequested) {
-				this.logService.debug('[chatSeatRequest] Could not acquire the GitHub client', error);
+				this.logService.debug('[chatSeatRequest] Could not load seat request state', error);
 			}
 			return undefined;
 		}
@@ -304,7 +297,7 @@ export class ChatSeatRequestWelcome extends Disposable implements IChatWelcomeCo
 
 	private async doRefresh(state: ISeatState): Promise<void> {
 		try {
-			const result = await checkSeatRequests(this.storageService, this.logService, this.gitHubService, state, this.audience.get() === 'organization' ? 'paid' : 'chat');
+			const result = await checkSeatRequests(this.storageService, this.logService, this.authenticationService, this.gitHubService, state, this.audience.get() === 'organization' ? 'paid' : 'chat');
 			this.applyCheck(state, result);
 		} catch (error) {
 			if (!state.token.isCancellationRequested) {
@@ -318,15 +311,6 @@ export class ChatSeatRequestWelcome extends Disposable implements IChatWelcomeCo
 			return Disposable.None;
 		}
 		const store = new DisposableStore();
-		store.add(autorun(reader => {
-			if (context.visible.read(reader)) {
-				// Retry only on a new exposure, never in response to the failure itself.
-				const result = this.lookup.read(undefined)?.cachedPromiseResult.read(undefined);
-				if (result && !result.data) {
-					this.resetLookup.trigger(undefined);
-				}
-			}
-		}));
 		store.add(autorun(reader => {
 			// Share one lookup across new chats, starting only when an empty Chat is visible.
 			const lookup = this.lookup.read(reader);
@@ -497,7 +481,7 @@ export class ChatSeatRequestWelcome extends Disposable implements IChatWelcomeCo
 			const plan = this.planAwarenessService.plan.read(reader);
 			const focused = dom.isAncestorOfActiveElement(list) ? dom.getActiveElement()?.textContent : undefined;
 			dom.clearNode(list);
-			appendPlanFactRow(list).textContent = plan?.paidByOrganization
+			appendPlanFactRow(list).textContent = plan?.paidByOrganization && plan.organization?.toLowerCase() === org.login.toLowerCase()
 				? localize('seatRequest.accessPlan', "You now have access to {0} through {1}.", plan.planName, name)
 				: localize('seatRequest.access', "You now have access to Copilot through {0}.", name);
 			const fact = plan?.paidByOrganization ? getChatPlanModelFact(widget, plan) : undefined;
@@ -540,14 +524,15 @@ export class ChatSeatRequestWelcome extends Disposable implements IChatWelcomeCo
 		submission.set('submitting', undefined);
 		let failure: ISeatRequestError | undefined;
 		try {
-			const requestedAt = await withSeatClient(this.gitHubService, state, (client, token) => this.submitRequest(client, token, org), 30_000);
+			const requestedAt = await withSeatClient(this.authenticationService, this.gitHubService, state, (client, token) => this.submitRequest(client, token, org), 30_000);
 			if (!token.isCancellationRequested) {
 				const result = await updateSeatRequests(this.storageService, this.logService, state.storageKey, current => {
 					const request: CopilotSeatOrganization = { ...org, copilot_seat_status: 'requested', requested_at: requestedAt };
 					const organizations = current.organizations.some(item => item.id === org.id)
 						? current.organizations.map(item => item.id === org.id && item.copilot_seat_status === 'requestable' ? request : item)
 						: [...current.organizations, request];
-					return { at: Date.now(), paid: current.paid, hasSeat: current.hasSeat, organizations };
+					// Submitting a request is not a successful status check and must not reset its backoff.
+					return { at: current.failure ? current.at : Date.now(), paid: current.paid, hasSeat: current.hasSeat, failure: current.failure, organizations };
 				});
 				this.applyCheck(state, result);
 				status(localize('seatRequest.submitted', "Your Copilot seat request is pending with {0}.", getPlanOrganizationName(org)));

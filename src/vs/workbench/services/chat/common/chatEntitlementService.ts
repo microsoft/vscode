@@ -223,6 +223,8 @@ export interface IChatEntitlementService {
 	readonly onDidChangeUsageBasedBilling: Event<void>;
 
 	readonly quotas: IQuotas;
+	/** Account that supplied the current quotas, which may lag behind an account switch. */
+	readonly quotaCopilotTrackingId?: string;
 
 	readonly onDidChangeSentiment: Event<void>;
 
@@ -548,7 +550,8 @@ export class ChatEntitlementService extends Disposable implements IChatEntitleme
 	readonly onDidChangeUsageBasedBilling = this._onDidChangeUsageBasedBilling.event;
 
 	private _quotas: IQuotas;
-	private quotaCopilotTrackingId: string | undefined;
+	private _quotaCopilotTrackingId: string | undefined;
+	get quotaCopilotTrackingId() { return this._quotaCopilotTrackingId; }
 	get quotas() { return this._quotas; }
 
 	private readonly chatQuotaExceededContextKey: IContextKey<boolean>;
@@ -619,7 +622,7 @@ export class ChatEntitlementService extends Disposable implements IChatEntitleme
 			sessionRateLimit: incomingQuotas.sessionRateLimit ? mergeDefinedSnapshot(cachedQuota.sessionRateLimit, incomingQuotas.sessionRateLimit) : undefined,
 			weeklyRateLimit: incomingQuotas.weeklyRateLimit ? mergeDefinedSnapshot(cachedQuota.weeklyRateLimit, incomingQuotas.weeklyRateLimit) : undefined,
 		};
-		this.quotaCopilotTrackingId = this.copilotTrackingId;
+		this._quotaCopilotTrackingId = this.copilotTrackingId;
 		this._quotas = quotas;
 		this.updateContextKeys();
 

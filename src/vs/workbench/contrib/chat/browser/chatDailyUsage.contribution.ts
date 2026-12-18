@@ -21,7 +21,7 @@ import { IHostService } from '../../../services/host/browser/host.js';
 import { ILifecycleService, LifecyclePhase } from '../../../services/lifecycle/common/lifecycle.js';
 import { IChatService } from '../common/chatService/chatService.js';
 import { ChatDailyUsage, IChatDailyUsageTelemetry } from '../common/chatDailyUsage.js';
-import { canRequestCopilotSeat, getAccountEntitlement, getSeatRequestPrefix, isUnpaidCopilotUser } from './planAwareness/chatSeatRequests.js';
+import { canRequestCopilotSeat, getAccountEntitlement, getSeatRequestKey, isUnpaidCopilotUser } from './planAwareness/chatSeatRequests.js';
 
 interface ICreditUsage {
 	readonly creditsUsed: number | undefined;
@@ -122,7 +122,9 @@ export class ChatDailyUsageContribution extends Disposable implements IWorkbench
 				return;
 			}
 			const aiFeaturesDisabled = chatEntitlementService.sentiment.hidden === true;
-			const credits = getCreditUsage(entitlement, parseQuotas(account.entitlementsData));
+			const trackingId = account.entitlementsData.analytics_tracking_id;
+			const quotas = trackingId && trackingId === chatEntitlementService.quotaCopilotTrackingId ? chatEntitlementService.quotas : parseQuotas(account.entitlementsData);
+			const credits = getCreditUsage(entitlement, quotas);
 			const telemetry = await usage.takeDailyReport();
 			if (!telemetry || this.disposed.isCancellationRequested) {
 				return;
@@ -153,9 +155,9 @@ export class ChatDailyUsageContribution extends Disposable implements IWorkbench
 
 	private async checkSeatEligibility(account: IDefaultAccount, entitlement: ChatEntitlement): Promise<boolean | undefined> {
 		const github = asGitHubAccount(account);
-		const prefix = github && getSeatRequestPrefix(github, this.defaultAccountService);
+		const storageKey = github && getSeatRequestKey(github, this.defaultAccountService);
 		const sentiment = this.chatEntitlementService.sentiment;
-		if (!github || !prefix || sentiment.hidden || sentiment.disabled || sentiment.disabledInWorkspace
+		if (!github || !storageKey || sentiment.hidden || sentiment.disabled || sentiment.disabledInWorkspace
 			|| account !== this.defaultAccountService.currentDefaultAccount || entitlement !== this.chatEntitlementService.entitlement) {
 			return undefined;
 		}
@@ -168,7 +170,7 @@ export class ChatDailyUsageContribution extends Disposable implements IWorkbench
 		const deadline = Date.now() + seatLookupTimeout;
 		disposableTimeout(() => lifetime.dispose(), seatLookupTimeout, lifetime);
 		try {
-			const result = await raceCancellation(canRequestCopilotSeat(this.authenticationService, this.gitHubService, this.storageService, this.logService, github, prefix, token, deadline), token);
+			const result = await raceCancellation(canRequestCopilotSeat(this.authenticationService, this.gitHubService, this.storageService, this.logService, { github, storageKey, token, deadline }), token);
 			return this.chatEntitlementService.entitlement === entitlement ? result : undefined;
 		} catch (error) {
 			if (!isCancellationError(error)) {

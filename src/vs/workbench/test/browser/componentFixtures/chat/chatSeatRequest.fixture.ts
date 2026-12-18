@@ -81,7 +81,7 @@ async function renderSeatRequest({ container, disposableStore, theme, fileIconTh
 	const item = dom.append(content, dom.$('.chat-welcome-content-item'));
 	const entitlement = observableValue<SimulatedChatEntitlement>(container, ChatEntitlement.Free);
 	const account = {
-		accountName: 'octocat', authenticationProvider: { id: 'github', name: 'GitHub', enterprise: false }, enterprise: false, sessionId: 'fixture',
+		accountId: '1', accountName: 'octocat', authenticationProvider: { id: 'github', name: 'GitHub', enterprise: false }, enterprise: false, sessionId: 'fixture',
 		get entitlementsData() { return simulateEntitlementsData(entitlement.get(), undefined); },
 	};
 	const approval = scenario.contoso === 'has_seat';
