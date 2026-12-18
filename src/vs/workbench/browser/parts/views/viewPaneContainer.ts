@@ -1403,7 +1403,13 @@ for (const { id, description, expanded } of [
 
 			const view = accessor.get(IViewsService).getActiveViewWithId<ViewPane>(viewId);
 			if (view?.isVisible() && view.headerVisible) {
-				view.setExpanded(expanded ?? !view.isExpanded());
+				const shouldExpand = expanded ?? !view.isExpanded();
+				const active = shouldExpand ? null : getActiveElement();
+				const header = view.draggableElement;
+				const bodyHadFocus = header && isAncestor(active, view.element) && !isAncestor(active, header);
+				if (view.setExpanded(shouldExpand) && bodyHadFocus) {
+					header.focus();
+				}
 			}
 		}
 	});

@@ -368,6 +368,32 @@ suite('ViewPaneContainer', () => {
 		});
 	});
 
+	for (const command of ['vscode.collapseView', 'vscode.toggleViewExpansion']) {
+		test(`${command} moves focus to the header only when collapsing a focused body`, () => {
+			const { instantiationService, pane } = createViewPane();
+			const container = append(mainWindow.document.body, $('.view-pane-container-test'));
+			store.add(toDisposable(() => container.remove()));
+			append(container, pane.element);
+			pane.setVisible(true);
+			const input = append(pane.element.querySelector<HTMLElement>('.pane-body')!, $('input'));
+			const outside = append(container, $('input'));
+			const collapse = () => instantiationService.invokeFunction(CommandsRegistry.getCommand(command)!.handler, pane.id);
+
+			pane.collapsible = false;
+			input.focus();
+			collapse();
+			const blocked = getActiveElement() === input;
+			pane.collapsible = true;
+			collapse();
+			const collapsed = getActiveElement() === pane.draggableElement;
+
+			pane.setExpanded(true);
+			outside.focus();
+			collapse();
+			assert.deepStrictEqual({ blocked, collapsed, outside: getActiveElement() === outside }, { blocked: true, collapsed: true, outside: true });
+		});
+	}
+
 	test('a collapsed view can reopen after its last sibling is hidden', () => {
 		const { instantiationService, pane } = createViewPane();
 		pane.setVisible(true);
