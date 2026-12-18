@@ -217,7 +217,7 @@
 ![screenshot](https://hediet-screenshots.azurewebsites.net/images/c48b6d52df48347f297b2d285bd522546f6c6c184e237d3d5342ff946fa31169)
 
 #### sessions/sessionsList/SessionsList_NestedChatHierarchyGuides/Light
-![screenshot](https://hediet-screenshots.azurewebsites.net/images/565498cbf2358805e3708b02a426469f95ab9470b02b4828a8ccc18005374355)
+![screenshot](https://hediet-screenshots.azurewebsites.net/images/a004bb81f536bc487bd4687fff53d4f10d8ea62e5b8ca3caca78ae75cdde37c3)
 
 #### sessions/sessionsList/SessionsList_PeerChatInProgress/Light
 ![screenshot](https://hediet-screenshots.azurewebsites.net/images/e0ef65e7852826f6afc964a56ccc5f47a51d4789187d8fce9a50101d9db0770a)

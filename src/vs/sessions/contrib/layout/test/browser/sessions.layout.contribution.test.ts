@@ -50,8 +50,28 @@ suite('Sessions chat layout configuration', () => {
 		}), [
 			{ type: 'string', default: 'right', scope: ConfigurationScope.WINDOW, tags: ['experimental'] },
 			{ type: 'boolean', default: false, scope: ConfigurationScope.WINDOW, tags: ['experimental'] },
-			{ type: 'boolean', default: false, scope: ConfigurationScope.WINDOW, tags: ['experimental'] },
+			{ type: 'string', default: 'never', scope: ConfigurationScope.WINDOW, tags: ['experimental'] },
 		]);
+	});
+
+	test('migrates the earlier boolean of hiding the Sessions list when the side panel opens to its modes', async () => {
+		const migration = Registry.as<IConfigurationMigrationRegistry & { readonly migrations: readonly ConfigurationMigration[] }>(WorkbenchConfigurationExtensions.ConfigurationMigration).migrations
+			.find(migration => migration.key === SESSIONS_SIDE_PANE_AUTO_HIDE_SESSIONS_LIST_SETTING);
+		const migrate = async (value: unknown) => await migration?.migrateFn(value, () => undefined);
+
+		assert.deepStrictEqual({
+			modes: registeredProperties[SESSIONS_SIDE_PANE_AUTO_HIDE_SESSIONS_LIST_SETTING].enum,
+			descriptions: registeredProperties[SESSIONS_SIDE_PANE_AUTO_HIDE_SESSIONS_LIST_SETTING].enumDescriptions?.length,
+			true: await migrate(true),
+			false: await migrate(false),
+			adaptive: await migrate('adaptive'),
+		}, {
+			modes: ['never', 'adaptive', 'always'],
+			descriptions: 3,
+			true: [[SESSIONS_SIDE_PANE_AUTO_HIDE_SESSIONS_LIST_SETTING, { value: 'always' }]],
+			false: [[SESSIONS_SIDE_PANE_AUTO_HIDE_SESSIONS_LIST_SETTING, { value: 'never' }]],
+			adaptive: [],
+		});
 	});
 
 	test('applies side-pane settings at startup and on change only to the desktop workbench', async () => {
@@ -62,13 +82,16 @@ suite('Sessions chat layout configuration', () => {
 			agentWorkbenchLayout: AgentWorkbenchLayout.Desktop,
 			setDetailsPosition: position => calls.push(position),
 			setAuxiliaryBarFloating: floating => calls.push(floating),
-			setAutoHideSessionsList: enabled => calls.push(`autoHide:${enabled}`),
+			setAutoHideSessionsList: mode => calls.push(`autoHide:${mode}`),
 		});
 		const contribution = store.add(new SessionsSidePaneLayoutContribution(configuration, layout));
 		await configuration.setUserConfiguration(SESSIONS_DETAILS_POSITION_SETTING, 'left');
 		configuration.onDidChangeConfigurationEmitter.fire(upcastPartial<IConfigurationChangeEvent>({ affectsConfiguration: () => true }));
 		await configuration.setUserConfiguration(SESSIONS_DETAILS_POSITION_SETTING, 'bottom');
 		await configuration.setUserConfiguration(SESSIONS_FLOATING_DETAILS_SETTING, true);
+		await configuration.setUserConfiguration(SESSIONS_SIDE_PANE_AUTO_HIDE_SESSIONS_LIST_SETTING, 'adaptive');
+		configuration.onDidChangeConfigurationEmitter.fire(upcastPartial<IConfigurationChangeEvent>({ affectsConfiguration: () => true }));
+		// A boolean of the earlier setting that is not migrated yet.
 		await configuration.setUserConfiguration(SESSIONS_SIDE_PANE_AUTO_HIDE_SESSIONS_LIST_SETTING, true);
 		configuration.onDidChangeConfigurationEmitter.fire(upcastPartial<IConfigurationChangeEvent>({ affectsConfiguration: () => true }));
 		contribution.dispose();
@@ -76,7 +99,7 @@ suite('Sessions chat layout configuration', () => {
 		store.add(new SessionsSidePaneLayoutContribution(configuration, upcastPartial<IAgentWorkbenchLayoutService>({
 			...layout, agentWorkbenchLayout: AgentWorkbenchLayout.Mobile,
 		})));
-		assert.deepStrictEqual(calls, ['right', false, 'autoHide:false', 'left', false, 'autoHide:false', 'bottom', true, 'autoHide:true']);
+		assert.deepStrictEqual(calls, ['right', false, 'autoHide:never', 'left', false, 'autoHide:never', 'bottom', true, 'autoHide:adaptive', 'bottom', true, 'autoHide:always']);
 	});
 
 	test('forwards the pointer that webviews report to the layout edge tabs only while they are enabled, on the desktop', async () => {

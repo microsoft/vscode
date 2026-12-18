@@ -251,29 +251,30 @@ export class TreeError extends Error {
 export function forEachNodeInSubtree<TNode extends { readonly children: readonly TNode[] }>(node: TNode, fn: (node: TNode) => void): void {
 	fn(node);
 
-	if (node.children.length === 0) {
+	let children = node.children;
+	if (children.length === 0) {
 		return;
 	}
 
-	// Only nodes with children are put on the stack, so that visiting leaves, which most nodes are, doesn't allocate
-	const parents: TNode[] = [];
+	// Compressed nodes wrap every child on each read of `children`, so keep the lists rather than the parents.
+	const childLists: (readonly TNode[])[] = [];
 	const indexes: number[] = [];
-	let parent = node;
 	let index = 0;
 
 	while (true) {
-		if (index < parent.children.length) {
-			const child = parent.children[index++];
+		if (index < children.length) {
+			const child = children[index++];
 			fn(child);
 
-			if (child.children.length > 0) {
-				parents.push(parent);
+			const grandchildren = child.children;
+			if (grandchildren.length > 0) {
+				childLists.push(children);
 				indexes.push(index);
-				parent = child;
+				children = grandchildren;
 				index = 0;
 			}
-		} else if (parents.length > 0) {
-			parent = parents.pop()!;
+		} else if (childLists.length > 0) {
+			children = childLists.pop()!;
 			index = indexes.pop()!;
 		} else {
 			return;
