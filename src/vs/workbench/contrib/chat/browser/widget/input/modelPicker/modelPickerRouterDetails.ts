@@ -85,19 +85,17 @@ export class ModelRouterDetails extends Disposable {
 			const row = dom.append(list, dom.$('.chat-model-card-route', { role: 'listitem' }));
 			const settings = getRouteSettingsLabel(route);
 			let label: HTMLElement;
+			let value = row;
 			if (route.name) {
 				label = dom.append(row, dom.$('span.chat-model-card-route-name', undefined, route.name));
-				const value = dom.append(row, dom.$('span.chat-model-card-route-value'));
+				value = dom.append(row, dom.$('span.chat-model-card-route-value'));
 				dom.append(value, dom.$('span.chat-model-card-route-model', undefined, route.model));
-				if (settings) {
-					dom.append(value, dom.$('span.chat-model-card-route-settings', undefined, settings));
-				}
 			} else {
 				// A route without a name is known by its model.
 				label = dom.append(row, dom.$('span.chat-model-card-route-model', undefined, route.model));
-				if (settings) {
-					dom.append(row, dom.$('span.chat-model-card-route-settings', undefined, settings));
-				}
+			}
+			if (settings) {
+				dom.append(value, dom.$('span.chat-model-card-route-settings', undefined, settings));
 			}
 			if (index === 0 && routes.length > 1) {
 				label.textContent = localize({ key: 'chat.modelPicker.routeDefault', comment: ['{0} is the name of a route or of a model'] }, "{0} (default)", label.textContent);
@@ -127,11 +125,12 @@ export class ModelRouterDetails extends Disposable {
 	}
 }
 
-/** The settings a router gives a route, such as "High · 1M", written as the picker's list writes a model's. */
+/**
+ * The settings a router gives a route, such as "High · 1M", written as the picker's list writes a model's.
+ * A route whose effort the router picks with the route has none to say, as a route that sets none has.
+ */
 export function getRouteSettingsLabel(route: IAgentModelRouterRoute): string | undefined {
-	const effort = route.effort === 'auto'
-		? localize('chat.modelPicker.routeEffortAuto', "Auto")
-		: route.effort ? getReasoningEffortLabel(route.effort) : undefined;
+	const effort = route.effort && route.effort !== 'auto' ? getReasoningEffortLabel(route.effort) : undefined;
 	const parts = [effort, route.contextTokens ? formatTokenCount(route.contextTokens) : undefined].filter(isDefined);
 	return parts.length ? parts.join(' \u00b7 ') : undefined;
 }

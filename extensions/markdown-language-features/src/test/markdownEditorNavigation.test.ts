@@ -4,7 +4,6 @@
  *--------------------------------------------------------------------------------------------*/
 
 import * as assert from 'assert';
-import 'mocha';
 import * as vscode from 'vscode';
 import { MarkdownEditorNavigation } from '../preview/markdownEditorNavigation';
 import type { MarkdownEditorRenderer, MarkdownNavigationState } from '../preview/markdownEditorProtocol';

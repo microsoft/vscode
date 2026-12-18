@@ -339,6 +339,10 @@
 	align-items: center;
 }
 
+.viewpane-filter.debug-console-filter > .viewpane-filter-controls {
+	right: 2px;
+}
+
 .viewpane-filter-container > .viewpane-filter > .viewpane-filter-controls > .viewpane-filter-badge {
 	margin: 4px 2px 4px 0px;
 	padding: 0px 8px;
@@ -357,7 +361,7 @@
 }
 
 .panel > .title .monaco-action-bar .action-item.viewpane-filter-container:has(.monaco-inputbox .input:focus, .viewpane-filter-controls :focus) {
-	max-width: 400px;
+	max-width: 550px; /* Allow for the 150px reserved for the filter badge and controls. */
 }
 
 .pane-body .viewpane-filter-container:not(:empty) {

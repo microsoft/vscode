@@ -31,7 +31,7 @@ import { buildBranchChangesetUri, buildFolderChangesetOwnerUri, buildSessionChan
 import { PREPARE_PULL_REQUEST_OPERATION_ID, createPullRequestConversationMeta, createPullRequestOperationMeta, createPullRequestValidationMeta, readPullRequestDetailsResult, type IPullRequestAutopilotOptions, type IPullRequestCreateOptions } from '../../common/meta/agentPullRequestOperationMeta.js';
 import { IAgentHostPullRequestAutopilotService, type IPullRequestAutopilotResult } from '../../node/agentHostPullRequestAutopilot.js';
 import { SessionConfigKey } from '../../common/sessionConfigKeys.js';
-import { JsonRpcErrorCodes, ProtocolError } from '../../common/state/sessionProtocol.js';
+import { AhpErrorCodes, JsonRpcErrorCodes, ProtocolError } from '../../common/state/sessionProtocol.js';
 import { ActionType } from '../../common/state/sessionActions.js';
 import { MessageKind, ResponsePartKind, SessionStatus, TurnState, buildChatUri, buildDefaultChatUri, withFolderScopeGitState, withSessionGitHubState, withSessionGitState, type ISessionFileDiff, type ISessionGitState, type Turn } from '../../common/state/sessionState.js';
 import type { IAgentConfigurationService } from '../../node/agentConfigurationService.js';
@@ -425,6 +425,18 @@ suite('AgentHostPullRequestOperationHandler', () => {
 				{ resource: GITHUB_COPILOT_PROTECTED_RESOURCE.resource, session: session.toString() },
 			],
 			utilityTokens: ['requester-token'],
+		});
+	});
+
+	test('preparation without repository access names the resource to sign in to', async () => {
+		const authenticationService = disposables.add(new class extends AgentHostAuthenticationService {
+			override getAuthToken() { return undefined; }
+		}(new NullLogService()));
+		const { handler, session } = setup(disposables, new TestGitService(), new TestGitHubClient(), { authenticationService });
+		const error = await handler.prepare({ channel: buildSessionChangesetUri(session.toString()), operationId: PREPARE_PULL_REQUEST_OPERATION_ID }, CancellationToken.None).then(() => undefined, error => error);
+		assert.deepStrictEqual(error instanceof ProtocolError ? { code: error.code, data: error.data } : error, {
+			code: AhpErrorCodes.AuthRequired,
+			data: { resources: [createTestGitHubEndpointService().getRepoResource()] },
 		});
 	});
 

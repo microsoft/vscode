@@ -18,6 +18,9 @@ import { ChatEntitlement } from '../../../../services/chat/common/chatEntitlemen
 import { ILanguageModelChatRequestOptions, ILanguageModelChatResponse, ILanguageModelChatSelector, ILanguageModelsService } from '../../common/languageModels.js';
 import { ChatUtilityModelService, IChatUtilityModelService } from '../../common/chatUtilityModelService.js';
 import { NullLogService } from '../../../../../platform/log/common/log.js';
+import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
+import { mock } from '../../../../../base/test/common/mock.js';
+import { IAgentHostService } from '../../../../../platform/agentHost/common/agentService.js';
 import { AccessibilitySignal } from '../../../../../platform/accessibilitySignal/browser/accessibilitySignalService.js';
 import { IVoiceCodeTranscriptionClient, IVoiceCodeTranscriptionError } from '../../browser/speechToText/voiceCodeTranscriptionClient.js';
 import { ILocalTranscriptionModelStatus, LocalTranscriptionModelState } from '../../../../../platform/localTranscription/common/localTranscription.js';
@@ -236,7 +239,7 @@ suite('ChatSpeechToTextService', () => {
 	});
 
 	test('returns the streamed transcript when on-device finalization times out', async () => {
-		const clock = sinon.useFakeTimers();
+		const clock = sinon.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
 		const warnings: string[] = [];
 		const stop = new DeferredPromise<string>();
 		let cancellations = 0;
@@ -271,7 +274,7 @@ suite('ChatSpeechToTextService', () => {
 	});
 
 	test('waits for the dedicated MAI final until the backend deadline', async () => {
-		const clock = sinon.useFakeTimers();
+		const clock = sinon.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
 		const warnings: string[] = [];
 		const sentTurns: string[] = [];
 		const service = Object.create(ChatSpeechToTextService.prototype) as FinalizationTestService;
@@ -307,7 +310,7 @@ suite('ChatSpeechToTextService', () => {
 	});
 
 	test('teardown releases a pending MAI final wait immediately', async () => {
-		const clock = sinon.useFakeTimers();
+		const clock = sinon.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
 		const warnings: string[] = [];
 		let disconnects = 0;
 		const service = Object.create(ChatSpeechToTextService.prototype) as MaiTeardownTestService;
@@ -925,7 +928,7 @@ suite('ChatSpeechToTextService', () => {
 	});
 
 	test('bounds stalled language model cleanup and falls back to the raw transcript', async () => {
-		const clock = sinon.useFakeTimers();
+		const clock = sinon.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
 		store.add(toDisposable(() => clock.restore()));
 		const logs: string[] = [];
 		const service = Object.create(ChatSpeechToTextService.prototype) as CleanupTestService;
@@ -937,7 +940,7 @@ suite('ChatSpeechToTextService', () => {
 			selectLanguageModels: async () => ['test-model'],
 			sendChatRequest: () => new Promise<ILanguageModelChatResponse>(() => { }),
 		};
-		service._chatUtilityModelService = store.add(new ChatUtilityModelService(service._languageModelsService as ILanguageModelsService, new NullLogService()));
+		service._chatUtilityModelService = store.add(new ChatUtilityModelService(service._languageModelsService as ILanguageModelsService, new NullLogService(), new TestConfigurationService(), new class extends mock<IAgentHostService>() { }()));
 		service._promptsService = {
 			getDictationInstructions: async () => undefined,
 		};
@@ -968,7 +971,7 @@ suite('ChatSpeechToTextService', () => {
 	});
 
 	test('reports a timeout during model selection instead of no model', async () => {
-		const clock = sinon.useFakeTimers();
+		const clock = sinon.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
 		store.add(toDisposable(() => clock.restore()));
 		const logs: string[] = [];
 		const service = Object.create(ChatSpeechToTextService.prototype) as CleanupTestService;
@@ -980,7 +983,7 @@ suite('ChatSpeechToTextService', () => {
 			selectLanguageModels: () => new Promise<string[]>(() => { }),
 			sendChatRequest: async () => { throw new Error('Unexpected request'); },
 		};
-		service._chatUtilityModelService = store.add(new ChatUtilityModelService(service._languageModelsService as ILanguageModelsService, new NullLogService()));
+		service._chatUtilityModelService = store.add(new ChatUtilityModelService(service._languageModelsService as ILanguageModelsService, new NullLogService(), new TestConfigurationService(), new class extends mock<IAgentHostService>() { }()));
 		service._promptsService = {
 			getDictationInstructions: async () => undefined,
 		};
@@ -1005,7 +1008,7 @@ suite('ChatSpeechToTextService', () => {
 	});
 
 	test('allows language model cleanup to complete after 1.5 seconds', async () => {
-		const clock = sinon.useFakeTimers();
+		const clock = sinon.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
 		store.add(toDisposable(() => clock.restore()));
 		const logs: string[] = [];
 		const service = Object.create(ChatSpeechToTextService.prototype) as CleanupTestService;
@@ -1023,7 +1026,7 @@ suite('ChatSpeechToTextService', () => {
 				result: Promise.resolve(undefined),
 			}),
 		};
-		service._chatUtilityModelService = store.add(new ChatUtilityModelService(service._languageModelsService as ILanguageModelsService, new NullLogService()));
+		service._chatUtilityModelService = store.add(new ChatUtilityModelService(service._languageModelsService as ILanguageModelsService, new NullLogService(), new TestConfigurationService(), new class extends mock<IAgentHostService>() { }()));
 		service._promptsService = {
 			getDictationInstructions: async () => undefined,
 		};
@@ -1067,7 +1070,7 @@ suite('ChatSpeechToTextService', () => {
 				},
 				sendChatRequest: () => Promise.reject(new Error('Unexpected request')),
 			};
-			service._chatUtilityModelService = store.add(new ChatUtilityModelService(service._languageModelsService as ILanguageModelsService, new NullLogService()));
+			service._chatUtilityModelService = store.add(new ChatUtilityModelService(service._languageModelsService as ILanguageModelsService, new NullLogService(), new TestConfigurationService(), new class extends mock<IAgentHostService>() { }()));
 			service._promptsService = {
 				getDictationInstructions: async () => undefined,
 			};
@@ -1116,7 +1119,7 @@ suite('ChatSpeechToTextService', () => {
 					};
 				},
 			};
-			service._chatUtilityModelService = store.add(new ChatUtilityModelService(service._languageModelsService as ILanguageModelsService, new NullLogService()));
+			service._chatUtilityModelService = store.add(new ChatUtilityModelService(service._languageModelsService as ILanguageModelsService, new NullLogService(), new TestConfigurationService(), new class extends mock<IAgentHostService>() { }()));
 			service._promptsService = {
 				getDictationInstructions: async () => undefined,
 			};

@@ -5,8 +5,6 @@
 
 import './media/chatCustomizations.css';
 import { IManagedHoverContent, IManagedHoverOptions, IManagedHoverTooltipMarkdownString } from '../../../../../base/browser/ui/hover/hover.js';
-import { reset } from '../../../../../base/browser/dom.js';
-import { renderLabelWithIcons } from '../../../../../base/browser/ui/iconLabel/iconLabels.js';
 import { Codicon } from '../../../../../base/common/codicons.js';
 import { CancellationToken } from '../../../../../base/common/cancellation.js';
 import { raceCancellation } from '../../../../../base/common/async.js';
@@ -274,14 +272,14 @@ export class ChatCustomizationsHover {
 export class ChatCustomizationsActionViewItem extends MenuEntryActionViewItem {
 	private readonly contextChanged = observableSignal(this);
 	private readonly migrationAvailable: IObservable<boolean>;
+	private readonly disabledReason: string | undefined;
 
 	constructor(
 		action: MenuItemAction,
-		options: IMenuEntryActionViewItemOptions | undefined,
+		options: (IMenuEntryActionViewItemOptions & { readonly disabledReason?: string }) | undefined,
 		private readonly hover: ChatCustomizationsHover,
 		private readonly location: ChatCustomizationsLocation,
 		migrationAvailable: IObservable<boolean> | undefined,
-		private readonly showLabel = false,
 		private readonly badge: IObservable<string | undefined> = constObservable(undefined),
 		@IKeybindingService keybindingService: IKeybindingService,
 		@INotificationService notificationService: INotificationService,
@@ -292,7 +290,8 @@ export class ChatCustomizationsActionViewItem extends MenuEntryActionViewItem {
 		@IInstantiationService instantiationService: IInstantiationService,
 	) {
 		super(action, options, keybindingService, notificationService, contextKeyService, themeService, contextMenuService, accessibilityService);
-		this.options.label = showLabel;
+		this.disabledReason = options?.disabledReason;
+		this.options.label = false;
 		this.migrationAvailable = migrationAvailable ?? this._register(instantiationService.createInstance(CustomizationMigrationState, derived(this, reader => {
 			this.contextChanged.read(reader);
 			const sessionResource = this.hover.getSessionResource(this._context, reader);
@@ -313,25 +312,16 @@ export class ChatCustomizationsActionViewItem extends MenuEntryActionViewItem {
 			}
 		}));
 		container.classList.add('chat-customizations-action-item');
-		if (this.showLabel) {
-			container.classList.add('customization-link-widget');
-			this.label?.classList.add('monaco-button', 'monaco-text-button', 'sidebar-action-button');
-		}
 		this._register(autorun(reader => {
 			container.classList.toggle('migration-available', this.migrationAvailable.read(reader) || this.badge.read(reader) !== undefined);
 			this.updateTooltip();
 		}));
 	}
 
-	protected override updateLabel(): void {
-		if (this.showLabel && this.label) {
-			reset(this.label, ...renderLabelWithIcons(`$(${Codicon.extensions.id}) ${this._commandAction.label}`));
-		} else {
-			super.updateLabel();
-		}
-	}
-
 	protected override getTooltip(): string {
+		if (!this.action.enabled && this.disabledReason) {
+			return localize('customizationsHover.disabledLabel', "{0}. {1}", super.getTooltip(), this.disabledReason);
+		}
 		if (this.migrationAvailable.get()) {
 			return localize('customizationsHover.migrationsLabel', "{0} (Migrations Available)", super.getTooltip());
 		}
@@ -342,6 +332,9 @@ export class ChatCustomizationsActionViewItem extends MenuEntryActionViewItem {
 	}
 
 	protected override getHoverContents(): IManagedHoverContent {
+		if (!this.action.enabled && this.disabledReason) {
+			return this.getTooltip();
+		}
 		return this.hover.getManagedContent(this.migrationAvailable.get()
 			? localize('customizationsHover.migrations', "Some customizations need an update to keep working.")
 			: this.badge.get(), () => this._context);

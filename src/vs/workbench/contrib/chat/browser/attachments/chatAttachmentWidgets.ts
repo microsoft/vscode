@@ -66,6 +66,11 @@ import { IFileLabelOptions, IResourceLabel, ResourceLabels } from '../../../../b
 import { StaticResourceContextKey } from '../../../../common/contextkeys.js';
 import { IEditorService, SIDE_GROUP } from '../../../../services/editor/common/editorService.js';
 import { IPreferencesService } from '../../../../services/preferences/common/preferences.js';
+import { IViewsService } from '../../../../services/views/common/viewsService.js';
+import { IDebugService, IDebugSession, REPL_VIEW_ID, State } from '../../../debug/common/debug.js';
+import { Testing } from '../../../testing/common/constants.js';
+import { ITestResultService } from '../../../testing/common/testResultService.js';
+import { TestMessageType } from '../../../testing/common/testTypes.js';
 import { revealInSideBarCommand } from '../../../files/browser/fileActions.contribution.js';
 import { CellUri } from '../../../notebook/common/notebookCommon.js';
 import { INotebookService } from '../../../notebook/common/notebookService.js';
@@ -80,7 +85,7 @@ import { IAgentHostConnectionsService } from '../../../../../platform/agentHost/
 import { AGENT_HOST_CHAT_OWNER_TIMEOUT_MS, resolveAgentHostChatOwner } from '../agentSessions/agentHost/agentHostChatOwner.js';
 import { coerceImageBuffer } from '../../common/chatImageExtraction.js';
 import { ChatConfiguration } from '../../common/constants.js';
-import { getImageAttachmentLimit, isPastedTextArtifact, IChatRequestPasteVariableEntry, IChatRequestVariableEntry, IBrowserViewVariableEntry, IChatRequestChatReferenceVariableEntry, IChatRequestTranscriptContextVariableEntry, IElementVariableEntry, INotebookOutputVariableEntry, IPromptFileVariableEntry, IPromptTextVariableEntry, ISCMHistoryItemVariableEntry, OmittedState, PromptFileVariableKind, ChatRequestToolReferenceEntry, ISCMHistoryItemChangeVariableEntry, ISCMHistoryItemChangeRangeVariableEntry, ITerminalVariableEntry, isStringVariableEntry, resolveChatContextIcon, ChatContextIconPath } from '../../common/attachments/chatVariableEntries.js';
+import { getImageAttachmentLimit, isPastedTextArtifact, IChatRequestPasteVariableEntry, IChatRequestVariableEntry, IBrowserViewVariableEntry, IChatRequestChatReferenceVariableEntry, IChatRequestTranscriptContextVariableEntry, IDebugSessionVariableEntry, IElementVariableEntry, INotebookOutputVariableEntry, IPromptFileVariableEntry, IPromptTextVariableEntry, ISCMHistoryItemVariableEntry, ITestResultVariableEntry, OmittedState, PromptFileVariableKind, ChatRequestToolReferenceEntry, ISCMHistoryItemChangeVariableEntry, ISCMHistoryItemChangeRangeVariableEntry, ITerminalVariableEntry, isStringVariableEntry, resolveChatContextIcon, ChatContextIconPath } from '../../common/attachments/chatVariableEntries.js';
 import { ILanguageModelChatMetadataAndIdentifier, ILanguageModelsService, isAutoLanguageModel } from '../../common/languageModels.js';
 import { ILanguageModelToolsService, isToolSet } from '../../common/tools/languageModelToolsService.js';
 import { getCleanPromptName } from '../../common/promptSyntax/config/promptFileLocations.js';
@@ -117,9 +122,64 @@ const KEY_ELEMENT_HOVER_COMPUTED_STYLE_PROPERTIES = [
 	'background-color'
 ];
 
+/**
+ * Appends the container for an attachment pill's actions, which show while the pill is hovered or focused,
+ * or while its host marks it with `chat-attachment-pin-actions`, see {@link updateChatAttachmentActions}.
+ */
+export function appendChatAttachmentActions(element: HTMLElement, store: DisposableStore): HTMLElement {
+	element.classList.add('chat-attachment-has-actions');
+	const actions = dom.append(element, $('span.chat-attachment-actions'));
+	store.add(dom.addDisposableListener(element, dom.EventType.MOUSE_ENTER, () => updateChatAttachmentActions(element, true)));
+	store.add(dom.addDisposableListener(element, dom.EventType.FOCUS_IN, () => updateChatAttachmentActions(element, true)));
+	store.add(dom.addDisposableListener(element, dom.EventType.MOUSE_LEAVE, () => updateChatAttachmentActions(element)));
+	store.add(dom.addDisposableListener(element, dom.EventType.FOCUS_OUT, () => updateChatAttachmentActions(element)));
+	return actions;
+}
+
+/**
+ * Shows the actions of an attachment pill while it is hovered, focused or pinned, and hides them otherwise.
+ */
+export function updateChatAttachmentActions(element: HTMLElement, show = false): void {
+	show ||= element.matches(':hover') || dom.isAncestorOfActiveElement(element) || element.classList.contains('chat-attachment-pin-actions');
+	if (show === element.classList.contains('chat-attachment-show-actions')) {
+		return;
+	}
+	if (show) {
+		// The pill keeps its width while it shows its actions, so it doesn't wrap to the next row away from the pointer.
+		// Its label is shortened to make room for them instead.
+		element.style.setProperty('--chat-attachment-width', dom.getWindow(element).getComputedStyle(element).width);
+		element.classList.add('chat-attachment-show-actions');
+	} else {
+		element.classList.remove('chat-attachment-show-actions');
+		element.style.removeProperty('--chat-attachment-width');
+	}
+}
+
+/**
+ * Adds an action button before the actions that the container already has. Actions are not tab stops.
+ */
+export function addChatAttachmentAction(actions: HTMLElement, store: DisposableStore, className: string, title: string, icon: ThemeIcon): Button {
+	const button = store.add(new Button(actions, {
+		supportIcons: true,
+		hoverDelegate: store.add(createInstantHoverDelegate()),
+		title,
+	}));
+	actions.prepend(button.element);
+	button.element.classList.add('chat-attachment-action', className);
+	button.element.tabIndex = -1;
+	button.icon = icon;
+	return button;
+}
+
 abstract class AbstractChatAttachmentWidget extends Disposable {
 	public readonly element: HTMLElement;
 	public readonly label: IResourceLabel;
+
+	private _actions: HTMLElement | undefined;
+	protected get actions(): HTMLElement {
+		this._actions ??= appendChatAttachmentActions(this.element, this._store);
+		return this._actions;
+	}
 
 	private readonly _onDidDelete: event.Emitter<Event> = this._register(new event.Emitter<Event>());
 	get onDidDelete(): event.Event<Event> {
@@ -185,14 +245,7 @@ abstract class AbstractChatAttachmentWidget extends Disposable {
 
 		this._hasClearButton = true;
 
-		const clearButton = new Button(this.element, {
-			supportIcons: true,
-			hoverDelegate: createInstantHoverDelegate(),
-			title: localize('chat.attachment.clearButton', "Remove from context")
-		});
-		clearButton.element.tabIndex = -1;
-		clearButton.icon = Codicon.closeCompact;
-		this._register(clearButton);
+		const clearButton = addChatAttachmentAction(this.actions, this._store, 'chat-attachment-remove', localize('chat.attachment.clearButton', "Remove from context"), Codicon.closeCompact);
 		this._register(event.Event.once(clearButton.onDidClick)((e) => {
 			this._onDidDelete.fire(e);
 		}));
@@ -520,6 +573,7 @@ export interface IChatImageBase64Data {
 }
 
 export class ImageAttachmentWidget extends AbstractChatAttachmentWidget {
+	readonly canOpen: boolean;
 
 	constructor(
 		resource: URI | undefined,
@@ -552,6 +606,7 @@ export class ImageAttachmentWidget extends AbstractChatAttachmentWidget {
 		const canPreview = (!!resource || !!imageData) && configurationService.getValue<boolean>(ChatConfiguration.ImageCarouselEnabled);
 		const clickMarksUp = !canPreview && !resource && !!options.markUp;
 		const clickOffersMarkUp = canPreview && !!options.markUp;
+		this.canOpen = canPreview || !!resource || clickMarksUp;
 		let ariaLabel: string;
 		if (omittedState === OmittedState.Full && modelName && !modelSupportsVision(currentLanguageModel)) {
 			ariaLabel = localize('chat.unsupportedImageAttachment', "Image not sent because {0} does not support images: {1}", modelName, attachment.name);
@@ -616,8 +671,7 @@ export class ImageAttachmentWidget extends AbstractChatAttachmentWidget {
 		}
 
 		// Wire up click + keyboard (Enter/Space) open handlers
-		const canOpenCarousel = !!imageData && configurationService.getValue<boolean>(ChatConfiguration.ImageCarouselEnabled);
-		if (clickMarksUp || canOpenCarousel || resource) {
+		if (this.canOpen) {
 			this.element.style.cursor = 'pointer';
 			this._register(registerOpenEditorListeners(this.element, async () => {
 				await clickHandler();
@@ -785,19 +839,11 @@ export class ImageAttachmentWidget extends AbstractChatAttachmentWidget {
 	}
 
 	/**
-	 * Ends the pill with a Mark Up button, as the remove button starts it, which marks up the image right away. Like the
-	 * remove button, it is no tab stop: Enter on the pill opens the Images Preview, where the image can be marked up too.
+	 * Adds a direct Mark Up action. Like Remove, it is not a tab stop:
+	 * Enter on the pill opens Images Preview, which has its own Mark Up action.
 	 */
 	private attachMarkUpButton(markUp: () => Promise<void>): void {
-		const markUpButton = this._register(new Button(this.element, {
-			supportIcons: true,
-			hoverDelegate: this._register(createInstantHoverDelegate()),
-			title: localize('chat.attachment.markUpButton', "Mark Up")
-		}));
-		this.element.classList.add('can-mark-up');
-		markUpButton.element.classList.add('chat-attached-context-mark-up-button');
-		markUpButton.element.tabIndex = -1;
-		markUpButton.icon = Codicon.editCompact;
+		const markUpButton = addChatAttachmentAction(this.actions, this._store, 'chat-attached-context-mark-up-button', localize('chat.attachment.markUpButton', "Mark Up"), Codicon.editCompact);
 		let markingUp = false;
 		this._register(markUpButton.onDidClick(async e => {
 			e.preventDefault();
@@ -906,7 +952,7 @@ function createImageElements(resource: URI | undefined, name: string, fullName: 
 				hoverImage.tabIndex = 0;
 				disposable.add(imageContextMenu(hoverImage));
 			}
-		}, '', showImageInHover);
+		}, '', showImageInHover, undefined, element);
 		disposable.add(hoverContent.disposable);
 		const hoverElement = hoverContent.element;
 		if (hoverHint) {
@@ -2152,6 +2198,7 @@ export class BrowserViewAttachmentWidget extends AbstractChatAttachmentWidget {
 	private _resolveInput(): void {
 		const input = this._browserViewService.getKnownBrowserViews().get(this._attachment.browserId);
 		if (this._input === input) {
+			this._updateLabel();
 			return;
 		}
 
@@ -2211,6 +2258,269 @@ export class BrowserViewAttachmentWidget extends AbstractChatAttachmentWidget {
 		if (this._input) {
 			await this._editorService.openEditor(this._input, options.editorOptions, options.openToSide ? SIDE_GROUP : undefined);
 		}
+	}
+}
+
+export class DebugSessionAttachmentWidget extends AbstractChatAttachmentWidget {
+
+	private readonly _sessionListeners = this._register(new DisposableStore());
+	private _session: IDebugSession | undefined;
+
+	constructor(
+		private readonly _attachment: IDebugSessionVariableEntry,
+		currentLanguageModel: ILanguageModelChatMetadataAndIdentifier | undefined,
+		private readonly _options: { shouldFocusClearButton: boolean; supportsDeletion: boolean },
+		container: HTMLElement,
+		contextResourceLabels: ResourceLabels,
+		@ICommandService commandService: ICommandService,
+		@IOpenerService openerService: IOpenerService,
+		@IConfigurationService configurationService: IConfigurationService,
+		@IDebugService private readonly _debugService: IDebugService,
+		@IViewsService private readonly _viewsService: IViewsService,
+		@IHoverService private readonly _hoverService: IHoverService,
+	) {
+		super(_attachment, _options, container, contextResourceLabels, currentLanguageModel, commandService, openerService, configurationService);
+
+		this._resolveSession();
+		this._register(this._debugService.onDidNewSession(() => this._resolveSession()));
+		this._register(this._debugService.onDidEndSession(() => this._resolveSession()));
+
+		this._register(this._hoverService.setupDelayedHover(this.element, () => ({
+			...commonHoverOptions,
+			content: this._getHoverContent(),
+		}), commonHoverLifecycleOptions));
+
+		const focusSession = async () => {
+			if (!this._session) {
+				return;
+			}
+			await this._debugService.focusStackFrame(undefined, undefined, this._session, { explicit: true });
+			await this._viewsService.openView(REPL_VIEW_ID, true);
+		};
+
+		this._register(dom.addDisposableListener(this.element, dom.EventType.CLICK, e => {
+			if (!this._session) {
+				return;
+			}
+			e.preventDefault();
+			e.stopPropagation();
+			void focusSession();
+		}));
+
+		this._register(dom.addDisposableListener(this.element, dom.EventType.KEY_DOWN, e => {
+			if (!this._session) {
+				return;
+			}
+			const event = new StandardKeyboardEvent(e);
+			if (event.equals(KeyCode.Enter) || event.equals(KeyCode.Space)) {
+				dom.EventHelper.stop(e, true);
+				void focusSession();
+			}
+		}));
+	}
+
+	private _resolveSession(): void {
+		const session = this._attachment.debugSessionId
+			? this._debugService.getModel().getSession(this._attachment.debugSessionId, false)
+			: undefined;
+		if (this._session === session) {
+			this._updateLabel();
+			return;
+		}
+
+		this._sessionListeners.clear();
+		this._session = session;
+
+		if (session) {
+			this._sessionListeners.add(session.onDidChangeState(() => this._updateLabel()));
+			if (this._options.supportsDeletion) {
+				this._sessionListeners.add(session.onDidChangeName(() => this._updateLabel()));
+			}
+		}
+
+		this._updateLabel();
+	}
+
+	private _getLiveStateLabel(session: IDebugSession): string {
+		switch (session.state) {
+			case State.Stopped:
+				return localize('chat.debugSessionState.paused', "Paused");
+			case State.Running:
+				return localize('chat.debugSessionState.running', "Running");
+			case State.Initializing:
+				return localize('chat.debugSessionState.initializing', "Initializing");
+			default:
+				return localize('chat.debugSessionState.inactive', "Inactive");
+		}
+	}
+
+	private _getHoverContent(): string {
+		const name = this._session?.getLabel() ?? this._attachment.name;
+		const type = this._session?.configuration.type || this._attachment.sessionType;
+		if (this._session) {
+			const stateLabel = this._getLiveStateLabel(this._session);
+			return localize('chat.debugSessionAttachment.hoverLive', "Debug session snapshot: {0} ({1}). Current session state: {2}", name, type, stateLabel);
+		}
+		if (this._options.supportsDeletion) {
+			return localize('chat.debugSessionAttachment.hoverEnded', "Debug session \"{0}\" has ended. The captured snapshot will still be attached.", name);
+		}
+		return localize('chat.debugSessionAttachment.hoverSnapshot', "Debug session snapshot: {0} ({1})", name, type);
+	}
+
+	private _updateLabel(): void {
+		const name = this._session?.getLabel() ?? this._attachment.name;
+		this.element.style.cursor = this._session ? 'pointer' : '';
+		this.label.setLabel(name, undefined, {
+			iconPath: Codicon.debug,
+		});
+		const ariaLabel = this._session
+			? localize('chat.debugSessionAttachment.ariaLive', "Attached debug session snapshot, {0}. Current session state: {1}", name, this._getLiveStateLabel(this._session))
+			: localize('chat.debugSessionAttachment.ariaSnapshot', "Attached debug session snapshot, {0}", name);
+		this.element.ariaLabel = this.appendDeletionHint(ariaLabel);
+	}
+}
+
+export class TestResultAttachmentWidget extends AbstractChatAttachmentWidget {
+	constructor(
+		private readonly _attachment: ITestResultVariableEntry,
+		currentLanguageModel: ILanguageModelChatMetadataAndIdentifier | undefined,
+		options: { shouldFocusClearButton: boolean; supportsDeletion: boolean },
+		container: HTMLElement,
+		contextResourceLabels: ResourceLabels,
+		@ICommandService commandService: ICommandService,
+		@IOpenerService openerService: IOpenerService,
+		@IConfigurationService configurationService: IConfigurationService,
+		@IEditorService private readonly _editorService: IEditorService,
+		@IViewsService private readonly _viewsService: IViewsService,
+		@IHoverService private readonly _hoverService: IHoverService,
+		@ITestResultService private readonly _testResultService: ITestResultService,
+	) {
+		super(_attachment, options, container, contextResourceLabels, currentLanguageModel, commandService, openerService, configurationService);
+
+		const isFailed = _attachment.state === 'failed' || _attachment.state === 'errored' || (_attachment.failedCount !== undefined && _attachment.failedCount > 0);
+		this.element.style.cursor = 'pointer';
+		this.label.setLabel(_attachment.name, undefined, {
+			iconPath: isFailed ? Codicon.error : Codicon.beaker,
+		});
+		const ariaLabel = localize('chat.testResultAttachment.aria', "Attached test result snapshot, {0}", _attachment.name);
+		this.element.ariaLabel = this.appendDeletionHint(ariaLabel);
+
+		this._register(this._hoverService.setupDelayedHover(this.element, () => ({
+			...commonHoverOptions,
+			content: this._getHoverContent(),
+		}), commonHoverLifecycleOptions));
+
+		const openTarget = async () => {
+			const location = this._resolveLocation();
+			if (location) {
+				await this._editorService.openEditor({
+					resource: location.uri,
+					options: {
+						selection: location.range,
+						preserveFocus: false,
+					},
+				});
+			} else {
+				await this._viewsService.openView(Testing.ResultsViewId, true);
+			}
+		};
+
+		this._register(dom.addDisposableListener(this.element, dom.EventType.CLICK, e => {
+			e.preventDefault();
+			e.stopPropagation();
+			void openTarget();
+		}));
+
+		this._register(dom.addDisposableListener(this.element, dom.EventType.KEY_DOWN, e => {
+			const event = new StandardKeyboardEvent(e);
+			if (event.equals(KeyCode.Enter) || event.equals(KeyCode.Space)) {
+				dom.EventHelper.stop(e, true);
+				void openTarget();
+			}
+		}));
+	}
+
+	private _resolveLiveTestItem() {
+		if (!this._attachment.testExtId) {
+			return undefined;
+		}
+		if (this._attachment.resultId) {
+			const fromResult = this._testResultService.getResult(this._attachment.resultId)?.getStateById(this._attachment.testExtId);
+			if (fromResult) {
+				return fromResult;
+			}
+		}
+		return this._testResultService.getStateById(this._attachment.testExtId)?.[1];
+	}
+
+	private _resolveLocation(): { readonly uri: URI; readonly range?: IRange } | undefined {
+		if (this._attachment.uri) {
+			return { uri: this._attachment.uri, range: this._attachment.testRange };
+		}
+		const live = this._resolveLiveTestItem();
+		if (!live) {
+			return undefined;
+		}
+		for (const task of live.tasks) {
+			for (const message of task.messages) {
+				if (message.type === TestMessageType.Error && message.location) {
+					return { uri: message.location.uri, range: message.location.range };
+				}
+			}
+		}
+		return live.item.uri ? { uri: live.item.uri, range: live.item.range ?? undefined } : undefined;
+	}
+
+	private _getErrorPreview(): string | undefined {
+		const firstMessage = this._attachment.failures?.[0]?.messages[0];
+		if (firstMessage) {
+			return firstMessage.message
+				?? (firstMessage.expected !== undefined && firstMessage.actual !== undefined
+					? localize('chat.testResultAttachment.hoverDiff', "Expected {0}, actual {1}", firstMessage.expected, firstMessage.actual)
+					: undefined);
+		}
+		const live = this._resolveLiveTestItem();
+		if (live) {
+			for (const task of live.tasks) {
+				for (const message of task.messages) {
+					if (message.type !== TestMessageType.Error) {
+						continue;
+					}
+					return message.expected !== undefined && message.actual !== undefined
+						? localize('chat.testResultAttachment.hoverDiff', "Expected {0}, actual {1}", message.expected, message.actual)
+						: (typeof message.message === 'string' ? message.message : message.message.value);
+				}
+			}
+		}
+		return undefined;
+	}
+
+	private _getHoverContent(): string {
+		const parts: string[] = [];
+		const counts: string[] = [];
+		if (this._attachment.failedCount !== undefined && this._attachment.failedCount > 0) {
+			counts.push(localize('chat.testResultAttachment.failedCount', "{0} failed", this._attachment.failedCount));
+		}
+		if (this._attachment.passedCount !== undefined && this._attachment.passedCount > 0) {
+			counts.push(localize('chat.testResultAttachment.passedCount', "{0} passed", this._attachment.passedCount));
+		}
+		if (this._attachment.skippedCount !== undefined && this._attachment.skippedCount > 0) {
+			counts.push(localize('chat.testResultAttachment.skippedCount', "{0} skipped", this._attachment.skippedCount));
+		}
+		if (counts.length > 0) {
+			parts.push(localize('chat.testResultAttachment.hoverCounts', "Test result snapshot: {0} ({1})", this._attachment.testLabel, counts.join(', ')));
+		} else if (this._attachment.state) {
+			parts.push(localize('chat.testResultAttachment.hoverState', "Test result snapshot: {0} ({1})", this._attachment.testLabel, this._attachment.state));
+		} else {
+			parts.push(localize('chat.testResultAttachment.hover', "Test result snapshot: {0}", this._attachment.testLabel));
+		}
+
+		const preview = this._getErrorPreview();
+		if (preview) {
+			const singleLine = preview.replace(/\s+/g, ' ').trim();
+			parts.push(singleLine.length > 160 ? `${singleLine.slice(0, 159)}…` : singleLine);
+		}
+		return parts.join('\n');
 	}
 }
 

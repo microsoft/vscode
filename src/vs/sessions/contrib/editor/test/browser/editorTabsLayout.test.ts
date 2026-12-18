@@ -520,7 +520,7 @@ suite('Sessions - Editor tabs trailing layout', () => {
 		});
 	});
 
-	test('oversized fit labels wrap and ellipsize in Modern UI while legacy tabs retain scrolling', async () => {
+	test('oversized fit labels are capped so every tab style wraps instead of scrolling', async () => {
 		const wide = store.add(new class extends TestFileEditorInput {
 			override getName(): string { return `${'long-'.repeat(20)}file.ts`; }
 		}(URI.file('/path/wide.ts'), 'testEditorInput'));
@@ -553,13 +553,14 @@ suite('Sessions - Editor tabs trailing layout', () => {
 			results.push({
 				style, width,
 				earlierTabOversized: tabs.querySelector<HTMLElement>('.tab.active')!.offsetWidth > width,
-				finalTabAloneFits: last.offsetWidth < width,
+				finalTabAloneFits: last.offsetWidth <= width,
 				finalTabWithToolbarDoesNotFit: last.offsetWidth + toolbar.offsetWidth > width,
 				wrapping: strip.classList.contains('wrapping'),
 				scrolling: tabs.scrollWidth > tabs.clientWidth,
 			});
 		}
-		assert.deepStrictEqual(results, results.map(result => ({ ...result, earlierTabOversized: result.style === 'legacy', finalTabAloneFits: true, finalTabWithToolbarDoesNotFit: result.style === 'legacy', wrapping: result.style !== 'legacy', scrolling: result.style === 'legacy' })));
+		// Legacy row-ending tabs grow to fill their row, so the final tab still meets the toolbar there.
+		assert.deepStrictEqual(results, results.map(result => ({ ...result, earlierTabOversized: false, finalTabAloneFits: true, finalTabWithToolbarDoesNotFit: result.style === 'legacy', wrapping: true, scrolling: false })));
 	});
 
 	test('separate pinned rows reserve actions only in the final bar', async () => {

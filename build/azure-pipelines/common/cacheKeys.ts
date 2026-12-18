@@ -97,29 +97,23 @@ export function computePnpmStoreCacheKey(readFile: ReadRepositoryFile = readRepo
 }
 
 /**
- * Computes the built-in extensions cache key from the built-in extensions in `product.json`.
+ * Computes the built-in extensions cache key from the extension definitions and gallery in `product.json`.
  *
  * @param getTarget Returns the marketplace target platform of the build.
  */
 export function computeBuiltInDepsCacheKey(getTarget: () => string | undefined = getCurrentExtensionTarget, readFile: ReadRepositoryFile = readRepositoryFile): string {
 	const productjson = JSON.parse(readFile('product.json').toString());
 	const shasum = crypto.createHash('sha256');
+	// Do not reuse caches populated from unverified latest releases before built-in extensions were pinned.
+	shasum.update('pinned-vsix-releases');
 
 	// Only fold the build target into the key when at least one built-in extension is platform-specific.
 	// Otherwise the cache stays shared across platforms (as before), so a single platform populates it
 	// and the rest reuse it instead of each re-downloading.
-	const hasPlatformSpecific = (productjson.builtInExtensions as { platformSpecific?: unknown }[]).some(ext => ext.platformSpecific);
+	const extensions = [...(productjson.builtInExtensions ?? []), ...(productjson.webBuiltInExtensions ?? [])];
+	const hasPlatformSpecific = extensions.some((ext: { platformSpecific?: unknown }) => ext.platformSpecific);
 	const target = hasPlatformSpecific ? getTarget() : undefined;
-	if (target) {
-		shasum.update(`target:${target}`);
-	}
-
-	for (const ext of productjson.builtInExtensions) {
-		shasum.update(`${ext.name}@${ext.version}`);
-		if (ext.platformSpecific && target && ext.platformSpecific[target]) {
-			shasum.update(`:${ext.platformSpecific[target]}`);
-		}
-	}
+	shasum.update(JSON.stringify({ extensions, galleryServiceUrl: productjson.extensionsGallery?.serviceUrl, target }));
 
 	return shasum.digest('hex');
 }

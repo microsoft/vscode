@@ -3,12 +3,15 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import { StandardKeyboardEvent } from '../../../base/browser/keyboardEvent.js';
 import { IRenderedMarkdown, MarkdownRenderOptions, renderMarkdown } from '../../../base/browser/markdownRenderer.js';
+import { StandardMouseEvent } from '../../../base/browser/mouseEvent.js';
 import { onUnexpectedError } from '../../../base/common/errors.js';
 import { IMarkdownString, MarkdownStringTrustedOptions } from '../../../base/common/htmlContent.js';
+import { IConfigurationService } from '../../configuration/common/configuration.js';
 import { InstantiationType, registerSingleton } from '../../instantiation/common/extensions.js';
 import { createDecorator } from '../../instantiation/common/instantiation.js';
-import { IOpenerService } from '../../opener/common/opener.js';
+import { IOpenerService, OPEN_LINKS_IN_MODAL_ON_MIDDLE_CLICK_SETTING } from '../../opener/common/opener.js';
 
 /**
  * Renders markdown to HTML.
@@ -59,6 +62,7 @@ export class MarkdownRendererService implements IMarkdownRendererService {
 
 	constructor(
 		@IOpenerService private readonly _openerService: IOpenerService,
+		@IConfigurationService private readonly _configurationService: IConfigurationService,
 	) { }
 
 	render(markdown: IMarkdownString, options?: MarkdownRenderOptions & IMarkdownRendererExtraOptions, outElement?: HTMLElement): IRenderedMarkdown {
@@ -66,7 +70,8 @@ export class MarkdownRendererService implements IMarkdownRendererService {
 
 		if (!resolvedOptions.actionHandler) {
 			resolvedOptions.actionHandler = (link, mdStr, event) => {
-				return openLinkFromMarkdown(this._openerService, link, mdStr.isTrusted, undefined, event?.altKey);
+				const { openToSide, openInModal } = getMarkdownLinkOpenOptions(event, this._configurationService);
+				return openLinkFromMarkdown(this._openerService, link, mdStr.isTrusted, undefined, openToSide, openInModal);
 			};
 		}
 
@@ -86,7 +91,17 @@ export class MarkdownRendererService implements IMarkdownRendererService {
 	}
 }
 
-export async function openLinkFromMarkdown(openerService: IOpenerService, link: string, isTrusted: boolean | MarkdownStringTrustedOptions | undefined, skipValidation?: boolean, openToSide?: boolean): Promise<boolean> {
+export function getMarkdownLinkOpenOptions(event?: StandardMouseEvent | StandardKeyboardEvent, configurationService?: IConfigurationService): { openToSide?: boolean; openInModal?: boolean } {
+	if (event instanceof StandardMouseEvent && event.middleButton && configurationService?.getValue<boolean>(OPEN_LINKS_IN_MODAL_ON_MIDDLE_CLICK_SETTING)) {
+		return { openInModal: true };
+	}
+	if (event?.altKey) {
+		return { openToSide: true };
+	}
+	return {};
+}
+
+export async function openLinkFromMarkdown(openerService: IOpenerService, link: string, isTrusted: boolean | MarkdownStringTrustedOptions | undefined, skipValidation?: boolean, openToSide?: boolean, openInModal?: boolean): Promise<boolean> {
 	try {
 		return await openerService.open(link, {
 			fromUserGesture: true,
@@ -94,6 +109,7 @@ export async function openLinkFromMarkdown(openerService: IOpenerService, link: 
 			allowCommands: toAllowCommandsOption(isTrusted),
 			skipValidation,
 			...(openToSide ? { openToSide: true } : undefined),
+			...(openInModal ? { openInModal: true } : undefined),
 		});
 	} catch (e) {
 		onUnexpectedError(e);

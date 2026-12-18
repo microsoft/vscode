@@ -131,6 +131,42 @@ suite('byokResponsesTranslation', () => {
 		]);
 	});
 
+	test('offers client-executed tool search as a function, with the tools its searches loaded', () => {
+		const readFile = { type: 'function', name: 'readFile', description: 'read', parameters: { type: 'object' } };
+		const getWeather = { type: 'function', name: 'getWeather', description: 'weather', parameters: { type: 'object' } };
+		// As the runtime sends it for a model it serves with native tool search, replaying a search the model ran.
+		const request = responsesRequestToBridge('acme', {
+			model: 'gpt-5.4',
+			input: [
+				{ type: 'message', role: 'user', content: 'hello' },
+				{ type: 'tool_search_call', call_id: 'call_search', arguments: { query: 'weather' } },
+				{ type: 'tool_search_output', call_id: 'call_search', tools: [getWeather, readFile] },
+				{ type: 'function_call', call_id: 'call_weather', name: 'getWeather', arguments: '{}' },
+				{ type: 'function_call_output', call_id: 'call_weather', output: 'sunny' },
+			],
+			tools: [{ type: 'tool_search', execution: 'client', description: 'Search for tools.', parameters: { type: 'object' } }, readFile],
+		});
+		// Hosted search runs at the provider, and the request also carries the tools it defers.
+		const hosted = responsesRequestToBridge('acme', { model: 'gpt-5.4', input: [], tools: [readFile, { type: 'tool_search' }] });
+
+		assert.deepStrictEqual({ tools: request.tools, input: request.input, hostedTools: hosted.tools }, {
+			tools: [
+				{ type: 'function', name: 'tool_search_tool', description: 'Search for tools.', parametersSchema: { type: 'object' } },
+				{ type: 'function', name: 'readFile', description: 'read', parametersSchema: { type: 'object' } },
+				// Listed only in the search's output.
+				{ type: 'function', name: 'getWeather', description: 'weather', parametersSchema: { type: 'object' } },
+			],
+			input: [
+				{ type: 'message', role: 'user', content: [{ type: 'text', text: 'hello' }] },
+				{ type: 'function_call', callId: 'call_search', name: 'tool_search_tool', argumentsJson: '{"query":"weather"}' },
+				{ type: 'function_call_output', callId: 'call_search', output: 'Loaded tools: getWeather, readFile' },
+				{ type: 'function_call', callId: 'call_weather', name: 'getWeather', argumentsJson: '{}' },
+				{ type: 'function_call_output', callId: 'call_weather', output: 'sunny' },
+			],
+			hostedTools: [{ type: 'function', name: 'readFile', description: 'read', parametersSchema: { type: 'object' } }],
+		});
+	});
+
 	suite('capBridgeTools', () => {
 		const toolNames = (request: IByokLmChatRequest) => request.tools?.map(tool => tool.name);
 		const requestWithTools = (count: number, input: IByokLmChatRequest['input'] = []): IByokLmChatRequest => ({

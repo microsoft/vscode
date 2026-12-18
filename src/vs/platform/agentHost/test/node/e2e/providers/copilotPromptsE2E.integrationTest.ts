@@ -103,7 +103,7 @@ const RUNTIME_PATCH_PROFILE_TOOL_NAMES = ['bash', 'read_bash', 'stop_bash', 'lis
 const HOST_SERVER_TOOL_NAMES = [
 	'addComment', 'listComments', 'replyToComment', 'deleteComments', 'resolveComments', 'viewUnreviewedComments',
 	'list_sessions', 'get_current_session', 'set_workspace', 'create_session', 'archive_chat', 'send_message', 'get_session_context', 'delete_session',
-	'isolate_session',
+	'isolate_session', 'checkout_pr_session',
 ] as const;
 
 function expectedModelFacingToolNames(model: typeof SNAPSHOT_MODELS[number]): readonly string[] {

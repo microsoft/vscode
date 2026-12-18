@@ -7,29 +7,92 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { readdir, readFile } from 'node:fs/promises';
 import { posix } from 'node:path';
-import { test } from 'node:test';
+import { before, test } from 'node:test';
 import { load } from 'js-yaml';
 
 type YamlObject = { [key: string]: YamlNode };
 type YamlNode = string | number | boolean | null | YamlNode[] | YamlObject;
 
 const parameter = 'VSCODE_PRIVILEGED_CONNECTIONS';
+const files = new Map<string, YamlNode>();
 
-test('only builds of main and release/* branches get the privileged service connections', async () => {
+before(async () => {
 	const root = new URL('../../azure-pipelines/', import.meta.url);
-	const files = new Map<string, YamlNode>();
 	for (const file of (await readdir(root, { recursive: true })).map(file => file.replaceAll('\\', '/')).filter(file => file.endsWith('.yml')).sort()) {
 		files.set(file, load(await readFile(new URL(file, root), 'utf8')) as YamlNode);
 	}
-	const visit = (node: YamlNode, callback: (node: YamlObject) => void): void => {
-		if (Array.isArray(node)) {
-			node.forEach(child => visit(child, callback));
-		} else if (node && typeof node === 'object') {
-			callback(node);
-			Object.values(node).forEach(child => visit(child, callback));
-		}
-	};
+});
 
+function visit(node: YamlNode, callback: (node: YamlObject) => void): void {
+	if (Array.isArray(node)) {
+		node.forEach(child => visit(child, callback));
+	} else if (node && typeof node === 'object') {
+		callback(node);
+		Object.values(node).forEach(child => visit(child, callback));
+	}
+}
+
+test('artifact waiters authenticate the background process, not the local attach client', () => {
+	const launches: string[] = [];
+	const attachments: string[] = [];
+	for (const [file, document] of files) {
+		visit(document, step => {
+			const command = step.script ?? step.pwsh ?? step.powershell;
+			if (typeof command !== 'string' || !command.includes('deemon ') || !command.includes('waitForArtifacts.ts')) {
+				return;
+			}
+			const attach = command.includes('--attach');
+			const token = (step.env as YamlObject | undefined)?.SYSTEM_ACCESSTOKEN;
+			assert.equal(token, attach ? undefined : '$(System.AccessToken)', `${file}: ${step.displayName}`);
+			const commands = attach ? attachments : launches;
+			commands.push(`${file}: ${command.split(' -- ')[1]}`);
+		});
+	}
+	assert.ok(launches.length > 0);
+	assert.deepStrictEqual(attachments, launches);
+});
+
+test('build installs, native packaging and runtime downloads only receive the required feed credentials', () => {
+	const violations: string[] = [];
+	for (const [file, document] of files) {
+		visit(document, step => {
+			const command = step.script ?? step.pwsh ?? step.powershell;
+			if (typeof command !== 'string') {
+				return;
+			}
+			const install = step.workingDirectory === 'build' && command.includes('pnpm install');
+			const playwright = command.includes('playwright-install');
+			const packaging = /gulp "?vscode-(?:reh-|symbols-|(?:win32|linux|darwin)-.*-min-ci)/.test(command);
+			const env = step.env as YamlObject | undefined;
+			if ((install || playwright || packaging || command.includes('pnpm run electron ')) && env?.GITHUB_TOKEN) {
+				violations.push(`${file}: ${step.displayName} receives GITHUB_TOKEN`);
+			}
+			if ((install || playwright || step.displayName === 'Build server (web)') && env?.AZURE_DEVOPS_EXT_PAT) {
+				violations.push(`${file}: ${step.displayName} always receives AZURE_DEVOPS_EXT_PAT`);
+			}
+		});
+	}
+	assert.deepStrictEqual(violations, []);
+});
+
+test('only the artifact publisher receives staging storage access, not scheduled or manual releases', () => {
+	const consumers: Record<string, YamlNode> = {};
+	for (const [file, document] of files) {
+		visit(document, step => {
+			const env = step.env as YamlObject | undefined;
+			if (env?.PUBLISH_AUTH_TOKENS || env?.COSMOSDB_ACCESS_TOKEN) {
+				consumers[`${file}: ${step.displayName}`] = env.PUBLISH_AUTH_TOKENS ?? env.COSMOSDB_ACCESS_TOKEN;
+			}
+		});
+	}
+	assert.deepStrictEqual(consumers, {
+		'product-publish.yml: Process artifacts': '$(PUBLISH_AUTH_TOKENS)',
+		'product-publish.yml: Release build': '$(COSMOSDB_ACCESS_TOKEN)',
+		'product-release.yml: Release build': '$(COSMOSDB_ACCESS_TOKEN)',
+	});
+});
+
+test('only builds of main and release/* branches get the privileged service connections', () => {
 	// A template that declares the parameter without a default fails every caller that doesn't pass it at queue time.
 	const violations: string[] = [];
 	const declaring = new Set<string>();
@@ -109,6 +172,20 @@ test('only builds of main and release/* branches get the privileged service conn
 			'product-build-TSA.yml': branches,
 			'product-build.yml': branches,
 		},
+	});
+});
+
+test('web and mobile jobs fetch CDN credentials only when publishing', async () => {
+	const document = load(await readFile(new URL('../../azure-pipelines/web/product-build-web.yml', import.meta.url), 'utf8')) as { jobs: { steps: YamlObject[] }[] };
+	const steps = document.jobs[0].steps.flatMap(step => (step[`\${{ if eq(parameters.${parameter}, true) }}`] as YamlObject[] | undefined) ?? []);
+	const credentials = steps.find(step => step.task === 'AzureCLI@2' && (step.inputs as YamlObject).addSpnToEnvironment === true);
+
+	assert.deepStrictEqual({
+		connection: (credentials?.inputs as YamlObject | undefined)?.azureSubscription,
+		condition: credentials?.condition,
+	}, {
+		connection: 'vscode',
+		condition: 'and(succeeded(), eq(lower(variables[\'VSCODE_PUBLISH\']), \'true\'))',
 	});
 });
 

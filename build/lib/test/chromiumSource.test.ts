@@ -12,6 +12,7 @@ import { suite, test } from 'node:test';
 import { CHROMIUM_BUILD_FILES, downloadChromiumFile, getChromiumVersion, prefetchChromiumBuildFiles, type HttpGetResult } from '../chromiumSource.ts';
 
 const script = '#!/usr/bin/env python3\nprint("hello")\n';
+const testOptions = { version: '1.2.3.4', checksumSha256: createHash('sha256').update(script).digest('hex') };
 const rateLimited: HttpGetResult = { ok: false, error: 'curl failed (status 22): The requested URL returned error: 429' };
 
 function withTempFile(fn: (destination: string) => void): void {
@@ -31,7 +32,7 @@ suite('chromiumSource', () => {
 	test('downloads from the GitHub API with the token first', () => withTempFile(destination => {
 		const requests: string[] = [];
 		downloadChromiumFile('tools/clang/scripts/update.py', destination, {
-			version: '1.2.3.4',
+			...testOptions,
 			cacheDir: false,
 			token: 'secret',
 			retryDelaysMs: [],
@@ -47,7 +48,7 @@ suite('chromiumSource', () => {
 	test('falls back to raw GitHub, then Gitiles, decoding its base64 body', () => withTempFile(destination => {
 		const requests: string[] = [];
 		downloadChromiumFile('a/b.pl', destination, {
-			version: '1.2.3.4',
+			...testOptions,
 			cacheDir: false,
 			token: 'secret',
 			retryDelaysMs: [],
@@ -68,7 +69,7 @@ suite('chromiumSource', () => {
 	test('skips the GitHub API without a token and rejects error pages served with a success status', () => withTempFile(destination => {
 		const requests: string[] = [];
 		downloadChromiumFile('a/b.pl', destination, {
-			version: '1.2.3.4',
+			...testOptions,
 			cacheDir: false,
 			token: '',
 			retryDelaysMs: [0],
@@ -87,7 +88,7 @@ suite('chromiumSource', () => {
 	test('throws with every attempt once all rounds fail, and writes nothing', () => withTempFile(destination => {
 		let calls = 0;
 		assert.throws(() => downloadChromiumFile('a/b.pl', destination, {
-			version: '1.2.3.4',
+			...testOptions,
 			cacheDir: false,
 			token: 'secret',
 			retryDelaysMs: [0, 0],
@@ -100,13 +101,37 @@ suite('chromiumSource', () => {
 		assert.strictEqual(fs.existsSync(destination), false);
 	}));
 
+	test('finds each build script pin and rejects a script with a valid header but the wrong checksum', () => withTempFile(destination => {
+		for (const file of CHROMIUM_BUILD_FILES) {
+			assert.throws(() => downloadChromiumFile(file, destination, {
+				cacheDir: false,
+				token: '',
+				retryDelaysMs: [],
+				httpGet: url => ({
+					ok: true,
+					body: Buffer.from(url.includes('googlesource') ? Buffer.from(script).toString('base64') : script),
+				}),
+			}), /does not match its pinned SHA-256/);
+		}
+		assert.strictEqual(fs.existsSync(destination), false);
+	}));
+
+	test('does not reuse a pin for another version or a different source with the same basename', () => withTempFile(destination => {
+		const options = {
+			cacheDir: false,
+			httpGet: () => assert.fail('downloads a script without a pinned checksum'),
+		} as const;
+		assert.throws(() => downloadChromiumFile('tools/clang/scripts/update.py', destination, { ...options, version: '1.2.3.4' }), /No pinned SHA-256/);
+		assert.throws(() => downloadChromiumFile('other/update.py', destination, options), /No pinned SHA-256/);
+	}));
+
 	test('uses a cached file of the same version without downloading', () => withTempFile(destination => {
 		const cacheDir = path.join(path.dirname(destination), 'cache');
 		fs.mkdirSync(path.join(cacheDir, '1.2.3.4', 'a'), { recursive: true });
 		fs.writeFileSync(path.join(cacheDir, '1.2.3.4', 'a', 'b.pl'), script);
 		fs.writeFileSync(path.join(cacheDir, '1.2.3.4', 'a', 'b.pl.sha256'), createHash('sha256').update(script).digest('hex'));
 		downloadChromiumFile('a/b.pl', destination, {
-			version: '1.2.3.4',
+			...testOptions,
 			cacheDir,
 			retryDelaysMs: [],
 			httpGet: () => assert.fail('downloads despite the cache'),
@@ -122,7 +147,7 @@ suite('chromiumSource', () => {
 		fs.writeFileSync(path.join(cacheDir, '1.2.3.4', CHROMIUM_BUILD_FILES[1]), '429: Too Many Requests');
 		const requested: string[] = [];
 		downloadChromiumFile(CHROMIUM_BUILD_FILES[1], destination, {
-			version: '1.2.3.4',
+			...testOptions,
 			token: 'secret',
 			cacheDir,
 			retryDelaysMs: [],
@@ -142,7 +167,7 @@ suite('chromiumSource', () => {
 		fs.mkdirSync(path.join(cacheDir, '1.2.3.4', 'a', 'b.pl'), { recursive: true });
 		fs.mkdirSync(path.join(cacheDir, '1.2.3.4', 'a', 'b.pl.sha256'), { recursive: true });
 		downloadChromiumFile('a/b.pl', destination, {
-			version: '1.2.3.4',
+			...testOptions,
 			cacheDir,
 			retryDelaysMs: [],
 			httpGet: () => ({ ok: true, body: Buffer.from(script) }),
@@ -161,7 +186,7 @@ suite('chromiumSource', () => {
 			}
 			let calls = 0;
 			downloadChromiumFile(file, destination, {
-				version: '1.2.3.4',
+				...testOptions,
 				token: 'secret',
 				cacheDir,
 				retryDelaysMs: [],
@@ -176,19 +201,38 @@ suite('chromiumSource', () => {
 		}
 	}));
 
+	test('ignores a self-consistent cache entry that does not match the pinned checksum', () => withTempFile(destination => {
+		const cacheDir = path.join(path.dirname(destination), 'cache');
+		const cacheFile = path.join(cacheDir, '1.2.3.4', 'a', 'b.pl');
+		const wrongScript = '#!/usr/bin/env python3\nprint("other")\n';
+		fs.mkdirSync(path.dirname(cacheFile), { recursive: true });
+		fs.writeFileSync(cacheFile, wrongScript);
+		fs.writeFileSync(`${cacheFile}.sha256`, createHash('sha256').update(wrongScript).digest('hex'));
+		let downloads = 0;
+		downloadChromiumFile('a/b.pl', destination, {
+			...testOptions,
+			cacheDir,
+			httpGet: () => {
+				downloads++;
+				return { ok: true, body: Buffer.from(script) };
+			},
+		});
+		assert.deepStrictEqual({ downloads, contents: fs.readFileSync(destination, 'utf8') }, { downloads: 1, contents: script });
+	}));
+
 	test('prefetching fills the cache with every build script or none, and never throws', () => withTempFile(destination => {
 		const cacheDir = path.join(path.dirname(destination), 'cache');
 		let calls = 0;
-		prefetchChromiumBuildFiles({ version: '1.2.3.4', token: 'secret', cacheDir, httpGet: () => { calls++; return rateLimited; } });
+		prefetchChromiumBuildFiles({ ...testOptions, token: 'secret', cacheDir, httpGet: () => { calls++; return rateLimited; } });
 		// one attempt per source, and none for the other script once one failed
 		assert.strictEqual(calls, 4);
 		assert.strictEqual(fs.existsSync(cacheDir), false);
 
-		prefetchChromiumBuildFiles({ version: '1.2.3.4', token: 'secret', cacheDir, httpGet: url => url.includes('update.py') ? { ok: true, body: Buffer.from(script) } : rateLimited });
+		prefetchChromiumBuildFiles({ ...testOptions, token: 'secret', cacheDir, httpGet: url => url.includes('update.py') ? { ok: true, body: Buffer.from(script) } : rateLimited });
 		assert.strictEqual(fs.existsSync(cacheDir), false);
 
 		calls = 0;
-		const options = { version: '1.2.3.4', token: 'secret', cacheDir, httpGet: () => { calls++; return { ok: true, body: Buffer.from(script) } as HttpGetResult; } };
+		const options = { ...testOptions, token: 'secret', cacheDir, httpGet: () => { calls++; return { ok: true, body: Buffer.from(script) } as HttpGetResult; } };
 		prefetchChromiumBuildFiles(options);
 		prefetchChromiumBuildFiles(options);
 		assert.strictEqual(calls, CHROMIUM_BUILD_FILES.length);
@@ -202,7 +246,7 @@ suite('chromiumSource', () => {
 		const cacheDir = path.join(path.dirname(destination), 'cache');
 		fs.mkdirSync(path.join(cacheDir, '1.2.3.4', 'third_party'), { recursive: true });
 		fs.writeFileSync(path.join(cacheDir, '1.2.3.4', 'third_party', 'dpkg-shlibdeps'), 'not a folder');
-		prefetchChromiumBuildFiles({ version: '1.2.3.4', token: 'secret', cacheDir, httpGet: () => ({ ok: true, body: Buffer.from(script) }) });
+		prefetchChromiumBuildFiles({ ...testOptions, token: 'secret', cacheDir, httpGet: () => ({ ok: true, body: Buffer.from(script) }) });
 		assert.strictEqual(fs.existsSync(cacheDir), false);
 	}));
 });

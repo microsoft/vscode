@@ -47,7 +47,9 @@ import { TestFileService } from '../../../../test/common/workbenchTestServices.j
 import { SASH_GRIPPERS_HIDDEN_ATTRIBUTE, SashGrippersController } from '../../../sash/browser/sash.js';
 import { WebviewThemeDataProvider } from '../../browser/themeing.js';
 import { WebviewElement } from '../../browser/webviewElement.js';
-import { WebviewOptions } from '../../browser/webview.js';
+import { IWebviewService, WebviewOptions } from '../../browser/webview.js';
+import { WebviewUnattendedRestartParticipant } from '../../browser/webviewUnattendedRestart.js';
+import { UnattendedRestartService } from '../../../../services/lifecycle/common/unattendedRestart.js';
 import { FromWebviewMessage, ToWebviewMessage } from '../../browser/webviewMessages.js';
 import { asWebviewUri, WebviewMouseActivity, webviewMouseActivityEvent, webviewRootResourceAuthority } from '../../common/webview.js';
 
@@ -64,6 +66,25 @@ suite('WebviewElement', () => {
 			standard: standard.frame.allow.includes('fullscreen'),
 			delegated: delegated.frame.allow.includes('fullscreen'),
 		}, { standard: false, delegated: true });
+	});
+
+	test('restorable retained editors do not block unattended restarts but other retained webviews do', async () => {
+		const restorable = await createWebview(undefined, 'browser', true, mainWindow, undefined, { retainContextWhenHidden: true, canRestoreOnRestart: true });
+		const retained = await createWebview(undefined, 'browser', true, mainWindow, undefined, { retainContextWhenHidden: true });
+		const regular = await createWebview();
+		const webviews = new Set([restorable.webview, regular.webview]);
+		const service = new UnattendedRestartService(store.add(new NullLogService()));
+		store.add(new WebviewUnattendedRestartParticipant(service, upcastPartial<IWebviewService>({ webviews })));
+		const results = [await service.canRestartUnattended()];
+		webviews.add(retained.webview);
+		results.push(await service.canRestartUnattended());
+		webviews.delete(retained.webview);
+		results.push(await service.canRestartUnattended());
+		assert.deepStrictEqual(results, [
+			{ blockers: [] },
+			{ blockers: ['webview.retainedContext'] },
+			{ blockers: [] },
+		]);
 	});
 
 	async function createWebview(extensionId?: string, platform = 'browser', connect = true, targetWindow = mainWindow, hashParentOrigin?: (parentOrigin: string, defaultHash: () => Promise<string>) => Promise<string>, options: WebviewOptions = {}) {
@@ -162,7 +183,7 @@ suite('WebviewElement', () => {
 	}
 
 	const mouseMove: FromWebviewMessage['did-mouse-move'] = {
-		screenX: 120, screenY: 80,
+		screenX: 120, screenY: 80, buttons: 0,
 	};
 
 	async function sendWebviewMessage<K extends keyof FromWebviewMessage>(webview: WebviewElement, port: MessagePort, channel: K, data: FromWebviewMessage[K]): Promise<void> {
@@ -535,12 +556,14 @@ suite('WebviewElement', () => {
 				}
 			}));
 			const url = new URL(asWebviewUri(resource).toString());
+			const isRawAuthority = !url.hostname.endsWith(`.${webviewRootResourceAuthority}`);
 			port.postMessage({
 				channel: 'load-resource',
 				data: {
 					id: 1,
 					scheme: resource.scheme,
-					authority: url.hostname.slice(resource.scheme.length + 1, -(webviewRootResourceAuthority.length + 1)),
+					authority: isRawAuthority ? url.host : url.hostname.slice(resource.scheme.length + 1, -(webviewRootResourceAuthority.length + 1)),
+					isRawAuthority,
 					path: url.pathname,
 					query: url.search.slice(1),
 				},
@@ -555,6 +578,17 @@ suite('WebviewElement', () => {
 				readResources: readFileStream.getCalls().map(call => call.args[0].toString()),
 			};
 		}
+
+		test('preserves a raw HTTPS authority containing a hyphen followed by four hex digits', async () => {
+			const root = URI.parse('https://tf-0f55.example.com:8443/media');
+			const resource = URI.joinPath(root, 'welcome.svg');
+
+			assert.deepStrictEqual(await loadRemoteResource(root.authority, null, root, resource), {
+				status: 200,
+				environmentRequests: 0,
+				readResources: [resource.toString()],
+			});
+		});
 
 		for (const { authority, os } of [
 			{ authority: 'wsl+Ubuntu', os: OperatingSystem.Linux },
