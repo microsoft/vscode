@@ -13461,8 +13461,7 @@ interface IResolvedCustomization {
 	readonly input?: ClientPluginCustomization;
 }
 
-// A shallow Node.js watch can report a file creation twice, 100 ms apart, while checking for atomic saves.
-export const REFRESH_DEBOUNCE_MS = 150;
+export const REFRESH_DEBOUNCE_MS = 100;
 
 /**
  * A per-working-directory bundle of customizations the agent host

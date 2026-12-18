@@ -5,19 +5,19 @@
 
 import assert from 'assert';
 import { CopilotClient } from '@microsoft/copilot-sdk';
-import { spy, stub } from 'sinon';
+import { spy } from 'sinon';
 import { DeferredPromise, raceTimeout, timeout } from '../../../../base/common/async.js';
 import { VSBuffer } from '../../../../base/common/buffer.js';
 import { CancellationToken, CancellationTokenSource } from '../../../../base/common/cancellation.js';
 import { CancellationError } from '../../../../base/common/errors.js';
-import { Emitter, Event } from '../../../../base/common/event.js';
+import { Event } from '../../../../base/common/event.js';
 import { toDisposable } from '../../../../base/common/lifecycle.js';
 import { Schemas } from '../../../../base/common/network.js';
 import { URI } from '../../../../base/common/uri.js';
 import { basename } from '../../../../base/common/resources.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import { FileService } from '../../../files/common/fileService.js';
-import { FileChangesEvent, FileChangeType, IFileService } from '../../../files/common/files.js';
+import { IFileService } from '../../../files/common/files.js';
 import { createInMemoryFileService } from '../../../files/test/common/inMemoryFileService.js';
 import { TestInstantiationService } from '../../../instantiation/test/common/instantiationServiceMock.js';
 import { ILogService, NullLogService } from '../../../log/common/log.js';
@@ -440,90 +440,22 @@ suite('SessionCustomizationDiscovery', () => {
 		});
 	});
 
-	test('watches fixed hook settings without recursively watching worktrees', async () => {
-		const seeded = Event.toPromise(fileService.onDidFilesChange);
-		await seed('/workspace/.claude/worktrees/topic/file.txt');
-		await seed('/workspace/.claude/agents/group/agent.md');
-		await seed('/workspace/.claude/commands/test.md');
-		await seed('/workspace/.github/copilot/settings.json', '{}');
-		await seed('/workspace/.github/hooks/nested/hook.json', '{}');
-		await seeded;
-
+	test('excludes Claude Code worktrees only from the recursive `.claude` watch', async () => {
+		await fileService.createFolder(inMemoryPathToUri('/workspace/.claude/worktrees/topic'));
+		await fileService.createFolder(inMemoryPathToUri('/workspace/.github/hooks'));
 		const watch = spy(fileService, 'watch');
 		disposables.add(toDisposable(() => watch.restore()));
 		const discovery = disposables.add(instantiationService.createInstance(SessionCustomizationDiscovery, [workspace], userHome, inMemoryPathToUri));
-		const client = hookDiscoveryClient(async () => ({ hooks: [], warnings: [], errors: [] }));
-		client.rpc.agents.getDiscoveryPaths = async () => ({
-			paths: [{ path: '/workspace/.claude/agents', scope: 'project', preferredForCreation: false, projectPath: workspace.fsPath }],
-		});
-		await discovery.discover(client, CancellationToken.None);
+		await discovery.discover(hookDiscoveryClient(async () => ({ hooks: [], warnings: [], errors: [] })), CancellationToken.None);
 
-		let changed = false;
-		disposables.add(discovery.onDidChange(() => changed = true));
-		const triggersRefresh = async (path: string) => {
-			changed = false;
-			const written = Event.toPromise(fileService.onDidFilesChange);
-			await seed(path, '{"hooks":{}}');
-			await written;
-			return changed;
-		};
-
-		assert.deepStrictEqual({
-			recursive: watch.args.filter(([, options]) => options?.recursive).map(([uri]) => uri.path).sort(),
-			worktree: await triggersRefresh('/workspace/.claude/worktrees/topic/file.txt'),
-			agent: await triggersRefresh('/workspace/.claude/agents/group/agent.md'),
-			command: await triggersRefresh('/workspace/.claude/commands/test.md'),
-			claude: await triggersRefresh('/workspace/.claude/settings.local.json'),
-			copilot: await triggersRefresh('/workspace/.github/copilot/settings.json'),
-			hooks: await triggersRefresh('/workspace/.github/hooks/nested/hook.json'),
-		}, {
-			recursive: ['/workspace/.claude/agents', '/workspace/.github/hooks'],
-			worktree: false, agent: true, command: true, claude: true, copilot: true, hooks: true,
-		});
-	});
-
-	test('reattaches shallow watches when only the containing directory is updated', async () => {
-		const changes = disposables.add(new Emitter<FileChangesEvent>());
-		const events = stub(fileService, 'onDidFilesChange').value(changes.event);
-		disposables.add(toDisposable(() => events.restore()));
-		const watch = spy(fileService, 'createWatcher');
-		disposables.add(toDisposable(() => watch.restore()));
-		const directories = ['/workspace/.claude', '/workspace/.github/copilot', '/workspace/.claude/commands'];
-		for (const directory of directories) {
-			await fileService.createFolder(inMemoryPathToUri(directory));
-		}
-		const client = hookDiscoveryClient(async () => ({ hooks: [], warnings: [], errors: [] }));
-		const discovery = disposables.add(instantiationService.createInstance(SessionCustomizationDiscovery, [workspace], userHome, inMemoryPathToUri));
-		await discovery.discover(client, CancellationToken.None);
-
-		let refreshes = 0;
-		disposables.add(discovery.onDidChange(() => refreshes++));
-		const reattached: string[] = [];
-		for (const directory of directories) {
-			watch.resetHistory();
-			changes.fire(new FileChangesEvent([{ resource: inMemoryPathToUri(directory), type: FileChangeType.UPDATED }], false));
-			await discovery.discover(client, CancellationToken.None);
-			reattached.push(...watch.args.map(([uri]) => uri.path));
-		}
-		assert.deepStrictEqual({ refreshes, reattached: reattached.sort() }, {
-			refreshes: 3,
-			reattached: ['/workspace/.claude', '/workspace/.claude/commands', '/workspace/.claude/commands', '/workspace/.github/copilot'],
-		});
-	});
-
-	test('keeps the recursive SDK skill watch when commands is a skill root', async () => {
-		const commands = '/workspace/.claude/commands';
-		await seed(`${commands}/nested/SKILL.md`);
-		const watch = spy(fileService, 'watch');
-		disposables.add(toDisposable(() => watch.restore()));
-		const client = hookDiscoveryClient(async () => ({ hooks: [], warnings: [], errors: [] }));
-		client.rpc.skills.getDiscoveryPaths = async () => ({
-			paths: [{ path: commands, scope: 'project', preferredForCreation: false, projectPath: workspace.fsPath }],
-		});
-		const discovery = disposables.add(instantiationService.createInstance(SessionCustomizationDiscovery, [workspace], userHome, inMemoryPathToUri));
-		await discovery.discover(client, CancellationToken.None);
-
-		assert.deepStrictEqual(watch.args.filter(([uri]) => uri.path === commands).map(([, options]) => options?.recursive), [true]);
+		const recursiveWatches = watch.args
+			.filter(([, options]) => options?.recursive)
+			.map(([uri, options]) => ({ path: uri.path, excludes: options?.excludes }))
+			.sort((a, b) => a.path.localeCompare(b.path));
+		assert.deepStrictEqual(recursiveWatches, [
+			{ path: '/workspace/.claude', excludes: ['worktrees'] },
+			{ path: '/workspace/.github/hooks', excludes: [] },
+		]);
 	});
 
 	test('watches COPILOT_HOME settings for hook changes without offering the home as a hook directory', async () => {

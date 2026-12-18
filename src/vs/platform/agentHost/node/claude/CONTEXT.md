@@ -829,7 +829,10 @@ item's real editable `file:` `uri`:
 - **Projection is inlined** in `ClaudeAgentSession.getSessionCustomizations`
   (no separate projector function): client-pushed entries (with the per-id
   enablement overlay) first, then the discovered + built-in tier appended.
-- **Watcher** (`ClaudeCustomizationWatcher`): watches the `.claude` entry from each parent and its immediate children for settings, memory files and directory changes. On mounted macOS volumes, where Node.js directory watching is disabled, it polls just the named entries. It checks customization directories with `stat` before adding or removing recursive watches (agents and skills in every root, plus commands, rules and plugins in the primary root and user home). Replacing a directory reattaches its watches without traversing worktrees. The primary workspace watch also covers `.mcp.json` and root memory files. Changes are debounced before `onDidCustomizationsChange` fires.
+- **Watcher** (`ClaudeCustomizationWatcher`): correlated watch on both
+  `.claude` roots (recursive, excluding `.claude/worktrees`) + `<cwd>` narrowed
+  to `.mcp.json`, debounced; fires `onDidCustomizationsChange` so the list
+  updates live.
 - The synthetic-stub `ClaudeSdkCustomizationBundler` (Phase 11) is **deleted**.
 
 **Phase 17 — hooks + native plugins (surface only).** Phase 17 extends the
