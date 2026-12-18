@@ -222,16 +222,18 @@ suite('WebviewElement', () => {
 		]);
 	});
 
-	test('only retains webview focus for a context menu that actually opens', async () => {
+	test('only retains webview focus while a context menu is open, including overlapping menus', async () => {
 		const { webview, port, contextMenus } = await createWebview();
 		webview.setContextKeyService(store.add(new MockContextKeyService()));
-		const visibility: boolean[] = [];
+		const visibility: (boolean | 'still open')[] = [];
 		const drained = new DeferredPromise<void>();
 		store.add(addDisposableListener(port, 'message', (event: MessageEvent<WebviewMessage>) => {
 			const message = event.data;
 			if (message.channel === 'set-context-menu-visible') {
 				visibility.push(message.args.visible);
-			} else if (message.channel === 'message') {
+			} else if (message.channel === 'message' && message.args.message === 'still open') {
+				visibility.push('still open');
+			} else if (message.channel === 'message' && message.args.message === 'done') {
 				drained.complete();
 			}
 		}));
@@ -239,11 +241,15 @@ suite('WebviewElement', () => {
 		await sendWebviewMessage(webview, port, 'did-context-menu', { clientX: 20, clientY: 30, context: { preventDefaultContextMenuItems: true } });
 		await sendWebviewMessage(webview, port, 'did-context-menu', { clientX: 20, clientY: 30, context: {} });
 		contextMenus[1].onShow?.();
+		await sendWebviewMessage(webview, port, 'did-context-menu', { clientX: 40, clientY: 50, context: {} });
+		contextMenus[2].onShow?.();
 		contextMenus[1].onHide?.(true);
+		await webview.postMessage('still open');
+		contextMenus[2].onHide?.(true);
 		await webview.postMessage('done');
 		await drained.p;
 
-		assert.deepStrictEqual(visibility, [true, false]);
+		assert.deepStrictEqual(visibility, [true, 'still open', false]);
 	});
 
 	test('assigns the isolated shell URL before attaching or remounting its iframe', async () => {
