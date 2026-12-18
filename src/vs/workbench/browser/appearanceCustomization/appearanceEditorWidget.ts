@@ -13,6 +13,7 @@ import { KeyCode, KeyMod } from '../../../base/common/keyCodes.js';
 import { Disposable } from '../../../base/common/lifecycle.js';
 import { isMacintosh, isWindows } from '../../../base/common/platform.js';
 import { ThemeIcon } from '../../../base/common/themables.js';
+import { isDefined } from '../../../base/common/types.js';
 import { localize } from '../../../nls.js';
 import { IContextKeyService, RawContextKey } from '../../../platform/contextkey/common/contextkey.js';
 import { IHoverService } from '../../../platform/hover/browser/hover.js';
@@ -21,7 +22,7 @@ import { ServiceCollection } from '../../../platform/instantiation/common/servic
 import { KeybindingsRegistry, KeybindingWeight } from '../../../platform/keybinding/common/keybindingsRegistry.js';
 import { defaultButtonStyles, defaultInputBoxStyles } from '../../../platform/theme/browser/defaultStyles.js';
 import { asCssVariable } from '../../../platform/theme/common/colorUtils.js';
-import { editorBackground } from '../../../platform/theme/common/colors/editorColors.js';
+import { editorBackground, toolbarHoverBackground } from '../../../platform/theme/common/colors/editorColors.js';
 import { inputBackground } from '../../../platform/theme/common/colors/inputColors.js';
 import { isHighContrast } from '../../../platform/theme/common/theme.js';
 import { IThemeService } from '../../../platform/theme/common/themeService.js';
@@ -289,13 +290,20 @@ export class AppearanceEditorWidget extends Disposable {
 		const theme = this.themeService.getColorTheme();
 		const value = typeof state.color === 'string' ? normalizeHexColor(state.color) : undefined;
 		const foreground = value ? Color.fromHex(value) : typeof state.color === 'string' ? theme.getColor(state.color) : undefined;
-		let background = theme.getColor(inputBackground);
 		const editor = theme.getColor(editorBackground);
-		if (background && editor && !background.isOpaque()) {
-			background = background.makeOpaque(editor);
+		const onEditor = (surface: Color | undefined) => surface && editor && !surface.isOpaque() ? surface.makeOpaque(editor) : surface;
+		// A title has no field chrome, so it sits on the editor background, or on the hover background over it
+		const surfaces = (this.options.titleStyle ? [editor, onEditor(theme.getColor(toolbarHoverBackground))] : [onEditor(theme.getColor(inputBackground))]).filter(isDefined);
+		let nameColor = color;
+		if (foreground && surfaces.length) {
+			let textColor = foreground.makeOpaque(surfaces[0]);
+			for (const surface of surfaces) {
+				if (textColor.getContrastRatio(surface) < 4.5) {
+					textColor = surface.ensureConstrast(textColor, 4.5);
+					nameColor = textColor.toString();
+				}
+			}
 		}
-		const textColor = foreground && background ? foreground.makeOpaque(background) : undefined;
-		const nameColor = textColor && background && textColor.getContrastRatio(background) < 4.5 ? background.ensureConstrast(textColor, 4.5).toString() : color;
 		const previewColor = isHighContrast(theme.type) && typeof state.color === 'string' && this.options.resolveColor ? this.options.resolveColor(state.color) ?? '' : nameColor;
 		const defaultColor = this.options.appearance.defaultColor;
 		glyph.style.color = kind === 'emoji' ? '' : previewColor || (defaultColor ? asCssVariable(defaultColor) : '');

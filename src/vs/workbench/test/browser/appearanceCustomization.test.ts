@@ -115,9 +115,11 @@ suite('AppearanceCustomization', () => {
 			helpMentionsIndividualResets: help.provideContent().includes('Reset Color and Reset Icon'),
 			colorRetained: host.querySelector('.appearance-swatch[aria-label="Red"]')?.getAttribute('aria-checked') === 'true',
 		};
-		theme.setTheme(new TestColorTheme({ 'input.background': '#ffffff', 'terminal.ansiRed': '#ff0000' }, ColorScheme.LIGHT));
-		const lightNameColor = Color.Format.CSS.parse(name.style.color)!;
-		theme.setTheme(new TestColorTheme({ 'input.background': '#000000', 'terminal.ansiRed': '#ff0000' }, ColorScheme.DARK));
+		// The title has no field chrome, so its text must read on the editor background and its hover, not the input background
+		const lightHover = Color.fromHex('#e5e5e5');
+		theme.setTheme(new TestColorTheme({ 'input.background': '#000000', 'editor.background': '#ffffff', 'toolbar.hoverBackground': '#e5e5e5', 'terminal.ansiRed': '#ffffff' }, ColorScheme.LIGHT));
+		const lightNameColor = Color.Format.CSS.parse(name.style.color);
+		theme.setTheme(new TestColorTheme({ 'input.background': '#ffffff', 'editor.background': '#000000', 'terminal.ansiRed': '#ff0000' }, ColorScheme.DARK));
 		const darkNameColor = name.style.color;
 		name.focus();
 		press(name, 'ArrowDown', 40);
@@ -134,8 +136,7 @@ suite('AppearanceCustomization', () => {
 		await timeout(0);
 		assert.deepStrictEqual({
 			opensOnColor, helpNamesDefaults, resetLabels, afterColorReset, afterIconReset,
-			lightNameReadable: lightNameColor.getContrastRatio(Color.white) >= 4.5,
-			lightNameStillRed: lightNameColor.rgba.r > 0 && lightNameColor.rgba.g === 0 && lightNameColor.rgba.b === 0,
+			lightNameReadable: !!lightNameColor && lightNameColor.getContrastRatio(Color.white) >= 4.5 && lightNameColor.getContrastRatio(lightHover) >= 4.5,
 			darkNameColor, enteredColors, afterFailure, saved, closed: !editor.input, changedParts: summaries[0]?.changedParts,
 		}, {
 			opensOnColor: true,
@@ -153,7 +154,6 @@ suite('AppearanceCustomization', () => {
 				colorRetained: true,
 			},
 			lightNameReadable: true,
-			lightNameStillRed: true,
 			darkNameColor: 'var(--vscode-terminal-ansiRed)',
 			enteredColors: true,
 			afterFailure: { name: 'Updated', open: true, errors: ['Error: Save failed'] },
