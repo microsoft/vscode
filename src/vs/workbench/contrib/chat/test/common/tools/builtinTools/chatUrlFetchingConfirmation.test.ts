@@ -16,6 +16,7 @@ import { extractUrlPatterns, IUrlApprovalSettings } from '../../../../../../../p
 import { IWorkspaceContextService } from '../../../../../../../platform/workspace/common/workspace.js';
 import { IPreferencesService } from '../../../../../../services/preferences/common/preferences.js';
 import { TestContextService } from '../../../../../../test/common/workbenchTestServices.js';
+import { ToolConfirmKind } from '../../../../common/chatService/chatService.js';
 import { ChatConfiguration } from '../../../../common/constants.js';
 import { ToolDataSource } from '../../../../common/tools/languageModelToolsService.js';
 import { ChatUrlFetchingConfirmationContribution } from '../../../../common/tools/builtinTools/chatUrlFetchingConfirmation.js';
@@ -345,6 +346,49 @@ suite('ChatUrlFetchingConfirmationContribution', () => {
 		}, {
 			request: ['Allow requests to example.test/docs', 'Allow requests to example.test', 'Allow requests to...'],
 			response: ['Allow responses from example.test/docs', 'Allow responses from example.test', 'Allow requests to...'],
+		});
+	});
+
+	test('non-web file resources never receive URL approval actions outside the working directory', () => {
+		const webUrl = 'https://example.test/docs';
+		const workspaceFile = URI.parse('vscode-remote://fixture.invalid/workspace/notes.txt');
+		const outsideFile = URI.parse('vscode-remote://fixture.invalid/outside/notes.txt');
+		const fileAlias = URI.parse('vscode-userdata:/outside/notes.txt');
+		const configurationService = new TestConfigurationService({
+			[ChatConfiguration.AutoApprovedUrls]: { '*': true, [outsideFile.toString()]: true },
+		});
+		store.add(configurationService.onDidChangeConfigurationEmitter);
+		const instantiationService = store.add(new TestInstantiationService());
+		instantiationService.stub(IConfigurationService, configurationService);
+		instantiationService.stub(IWorkspaceContextService, new TestContextService());
+		instantiationService.stub(IQuickInputService, {});
+		instantiationService.stub(IPreferencesService, {});
+		const contribution = instantiationService.createInstance(ChatUrlFetchingConfirmationContribution, parameters => (parameters as { urls: string[] }).urls);
+		const workingDirectory = URI.parse('vscode-remote://fixture.invalid/workspace');
+		const ref = (file: URI) => ({
+			toolId: 'fetch',
+			source: ToolDataSource.Internal,
+			parameters: { urls: [file.toString(), webUrl] },
+			workingDirectory,
+		});
+		const workspaceRef = ref(workspaceFile);
+		const outsideRef = ref(outsideFile);
+		const aliasRef = ref(fileAlias);
+
+		assert.deepStrictEqual({
+			workspaceApproval: contribution.getPreConfirmAction(workspaceRef),
+			workspaceActions: contribution.getPreConfirmActions(workspaceRef).map(action => action.label),
+			outsideApproval: contribution.getPreConfirmAction(outsideRef),
+			outsideActions: contribution.getPreConfirmActions(outsideRef).map(action => action.label),
+			outsideResponseActions: contribution.getPostConfirmActions(outsideRef).map(action => action.label),
+			aliasActions: contribution.getPreConfirmActions(aliasRef).map(action => action.label),
+		}, {
+			workspaceApproval: { type: ToolConfirmKind.Setting, id: ChatConfiguration.AutoApprovedUrls },
+			workspaceActions: ['Allow requests to example.test/docs', 'Allow requests to example.test', 'Allow requests to...'],
+			outsideApproval: undefined,
+			outsideActions: [],
+			outsideResponseActions: [],
+			aliasActions: [],
 		});
 	});
 

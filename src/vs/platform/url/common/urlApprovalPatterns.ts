@@ -16,6 +16,11 @@ export interface IUrlApprovalSettings {
 	approveResponse?: boolean;
 }
 
+/** Whether a configured URL pattern uses the file scheme. */
+export function isFileUrlPattern(pattern: string): boolean {
+	return /^file:/i.test(pattern);
+}
+
 function getUrlApprovalValue(settings: boolean | IUrlApprovalSettings, checkRequest: boolean): boolean | undefined {
 	if (typeof settings === 'boolean') {
 		return settings;

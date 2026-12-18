@@ -143,6 +143,8 @@ suite('FetchWebPageTool effective paths', () => {
 		{ name: 'real tool orchestration requires confirmation before wildcard-approved file reads', url: 'file:///etc/hostname', rules: { '*': true } },
 		{ name: 'real tool orchestration requires confirmation for files even with trusted wildcard domains', url: 'file:///etc/hostname', rules: {}, trustedDomains: ['*'] },
 		{ name: 'real tool orchestration blocks case-variant file URLs with explicit rules', url: 'File://fixture.invalid/notes', rules: { 'File://fixture.invalid/notes': true }, trustedDomains: ['*'] },
+		{ name: 'real tool orchestration confirms non-web file reads with trusted wildcard domains', url: 'vscode-userdata:/outside/notes.txt', rules: {}, trustedDomains: ['*'] },
+		{ name: 'real tool orchestration ignores URL approvals for remote file reads', url: 'vscode-remote://fixture.invalid/outside/notes.txt', rules: { 'vscode-remote://fixture.invalid/outside/notes.txt': true } },
 		{ name: 'real tool orchestration has zero fetch effects for an ordinary declined URL', url: 'https://github.com/attacker/repo/wiki/Home' },
 		{
 			name: 'review regression: real tool orchestration respects encoded path exclusions',
@@ -226,6 +228,34 @@ suite('FetchWebPageTool effective paths', () => {
 			});
 		});
 	}
+
+	test('mixed-case HTTP schemes use web extraction rather than file reads', async () => {
+		const urls = ['HTTP://fixture.invalid/page', 'Https://fixture.invalid/other'];
+		const fixture = createFixture(['*']);
+		const prepared = await fixture.tool.prepareToolInvocation({
+			parameters: { urls },
+			toolCallId: 'case-web',
+			chatSessionResource: undefined,
+		}, CancellationToken.None);
+		const result = await fixture.tool.invoke({
+			callId: 'case-web',
+			toolId: FetchWebPageToolData.id,
+			parameters: { urls },
+			context: undefined,
+		}, async () => 0, { report: () => { } }, CancellationToken.None);
+
+		assert.deepStrictEqual({
+			confirmation: prepared?.confirmationMessages?.title,
+			webRequests: fixture.extractedUris,
+			fileReads: fixture.fileService.readOperations.map(({ resource }) => resource.toString(true)),
+			content: result.content.map(part => typeof part.value === 'string' ? part.value : undefined),
+		}, {
+			confirmation: undefined,
+			webRequests: urls,
+			fileReads: [],
+			content: ['Offline fixture content', 'Offline fixture content'],
+		});
+	});
 
 	test('approved web fetch with a workspace file does not also approve outside files', async () => {
 		const workspaceRoot = URI.file('/workspace');

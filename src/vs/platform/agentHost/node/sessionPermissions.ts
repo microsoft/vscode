@@ -29,7 +29,7 @@ import { ISessionDataService, isSessionAttachmentPath } from '../common/sessionD
 import { SessionConfigKey } from '../common/sessionConfigKeys.js';
 import type { SessionConfigSchema } from '../common/state/protocol/commands.js';
 import { getAvailableSessionApprovalValues, getEffectiveSessionApprovalValue, getSessionApprovalProperty, readSessionApprovalLevel } from '../common/sessionConfigProperties.js';
-import { isExactAbsolutePathRule, matchesPermissionRule, matchesShellCommandLine, matchesShellSubCommand, parsePermissionGrantOptionId, pathRule, permissionGrantOptionId, PermissionGrantScope, shellExactRule, shellPrefixRule, webFetchRule, type IPermissionRequest, type IPermissionRuleContext } from '../common/permissionRules.js';
+import { isExactAbsolutePathRule, matchesPermissionRestrictionRule, matchesPermissionRule, matchesShellCommandLine, matchesShellSubCommand, parsePermissionGrantOptionId, pathRule, permissionGrantOptionId, PermissionGrantScope, shellExactRule, shellPrefixRule, webFetchRule, type IPermissionRequest, type IPermissionRuleContext } from '../common/permissionRules.js';
 import { readToolCallMeta } from '../common/meta/agentToolCallMeta.js';
 import { ConfirmationOptionKind, type ConfirmationOption } from '../common/state/protocol/state.js';
 import { ActionType, type IToolCallReadyAction } from '../common/state/sessionActions.js';
@@ -326,7 +326,7 @@ export class SessionPermissionManager extends Disposable {
 			const requests = writeResources
 				? writeResources.map(resource => ({ ...request, path: resource.fsPath }))
 				: await this._resolvePermissionRequests(request);
-			if (!requests || permissions.ask?.some(rule => requests.some(candidate => matchesPermissionRule(rule, candidate, context)))) {
+			if (!requests || permissions.ask?.some(rule => requests.some(candidate => matchesPermissionRestrictionRule(rule, candidate, context)))) {
 				return undefined;
 			}
 			if (e.permissionKind !== AgentPermissionKind.Shell) {
@@ -438,7 +438,7 @@ export class SessionPermissionManager extends Disposable {
 		}
 		const request = this._permissionRequest(e, sessionKey);
 		const context = this._permissionContext(sessionKey);
-		if (rules.some(rule => matchesPermissionRule(rule, request, context))) {
+		if (rules.some(rule => matchesPermissionRestrictionRule(rule, request, context))) {
 			return true;
 		}
 		if (e.permissionKind === AgentPermissionKind.Shell && e.toolInput) {

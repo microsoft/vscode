@@ -4,12 +4,14 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { match } from '../../../base/common/glob.js';
-import { Schemas } from '../../../base/common/network.js';
+import { matchesSomeScheme, Schemas } from '../../../base/common/network.js';
 import { posix } from '../../../base/common/path.js';
 import { escapeRegExpCharacters, regExpLeadsToEndlessLoop } from '../../../base/common/strings.js';
 import { isStringArray } from '../../../base/common/types.js';
 import { URI } from '../../../base/common/uri.js';
-import { isUrlApproved, type IUrlApprovalSettings } from '../../url/common/urlApprovalPatterns.js';
+import { isFileUrlPattern, isUrlApproved, type IUrlApprovalSettings } from '../../url/common/urlApprovalPatterns.js';
+import { normalizeURLPattern } from '../../url/common/trustedDomains.js';
+import { testUrlMatchesGlob } from '../../url/common/urlGlob.js';
 import { AgentPermissionKind } from './agent.js';
 
 /** Where a host-issued permission grant is recorded when its confirmation option is selected. */
@@ -55,13 +57,16 @@ export function webFetchRuleToUrlPattern(rule: string): string | undefined {
 }
 
 /**
- * Converts request decisions into sorted, deduplicated WebFetch permissions.
+ * Converts request decisions into sorted, deduplicated WebFetch permissions, omitting file URL patterns.
  * Wildcard allows cover HTTP(S) only; host ask rules override allows when VS Code's first-match ordering would differ.
  */
 export function urlApprovalsToWebFetchRules(approvals: Record<string, boolean | IUrlApprovalSettings>): { readonly allow: string[]; readonly ask: string[] } {
 	const allow = new Set<string>();
 	const ask = new Set<string>();
 	for (const [pattern, settings] of Object.entries(approvals)) {
+		if (isFileUrlPattern(pattern)) {
+			continue;
+		}
 		const approved = typeof settings === 'boolean' ? settings : settings?.approveRequest;
 		if (approved !== true && approved !== false) {
 			continue;
@@ -135,6 +140,23 @@ export function matchesPermissionRule(rule: string, request: IPermissionRequest,
 		default:
 			return parsed.specifier === undefined && parsed.tool === request.toolName;
 	}
+}
+
+/** Matches ask and deny rules without allowing URL approval settings to authorize file reads. */
+export function matchesPermissionRestrictionRule(rule: string, request: IPermissionRequest, context: IPermissionRuleContext): boolean {
+	const parsed = parsePermissionRule(rule);
+	if (parsed?.tool === 'WebFetch' && parsed.specifier !== undefined && request.kind === AgentPermissionKind.Url && request.url) {
+		try {
+			const uri = URI.parse(request.url);
+			if (matchesSomeScheme(uri, Schemas.file)) {
+				const pattern = normalizeWebFetchPattern(parsed.specifier).replace(/^file:/i, `${Schemas.file}:`);
+				return testUrlMatchesGlob(uri.with({ scheme: Schemas.file }), normalizeURLPattern(pattern));
+			}
+		} catch {
+			return false;
+		}
+	}
+	return matchesPermissionRule(rule, request, context);
 }
 
 /** Matches a trimmed sub-command using exact text, wildcards, or /regex/flags; PowerShell ignores case. */

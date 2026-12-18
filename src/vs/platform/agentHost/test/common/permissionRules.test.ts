@@ -92,6 +92,14 @@ suite('Permission rules', () => {
 		assert.deepStrictEqual(cases.map(({ approvals }) => urlApprovalsToWebFetchRules(approvals)), cases.map(({ allow, ask }) => ({ allow, ask })));
 	});
 
+	test('file URL settings do not produce Agent Host permission rules', () => {
+		assert.deepStrictEqual(urlApprovalsToWebFetchRules({
+			'file://fixture.invalid/share': true,
+			'FILE://fixture.invalid/review': false,
+			'https://example.test': true,
+		}), { allow: ['WebFetch(example.test)'], ask: [] });
+	});
+
 	test('mirrored wildcard URL approvals match only HTTP(S) requests', () => {
 		const rules = urlApprovalsToWebFetchRules({ '*': true }).allow;
 		const cases: [string | undefined, boolean][] = [

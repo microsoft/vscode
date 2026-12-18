@@ -8,7 +8,7 @@ import { CancellationToken } from '../../../../../base/common/cancellation.js';
 import { MarkdownString } from '../../../../../base/common/htmlContent.js';
 import { Iterable } from '../../../../../base/common/iterator.js';
 import { ResourceSet } from '../../../../../base/common/map.js';
-import { matchesScheme, Schemas } from '../../../../../base/common/network.js';
+import { matchesSomeScheme, Schemas } from '../../../../../base/common/network.js';
 import { extname } from '../../../../../base/common/path.js';
 import { normalizePath } from '../../../../../base/common/resources.js';
 import { URI } from '../../../../../base/common/uri.js';
@@ -260,7 +260,7 @@ export class FetchWebPageTool implements IToolImpl {
 		}
 
 		const result: IPreparedToolInvocation = { invocationMessage, pastTenseMessage };
-		const allDomainsTrusted = Iterable.every(urlsNeedingConfirmation, u => !matchesScheme(u, Schemas.file) && this._trustedDomainService.isValid(u));
+		const allDomainsTrusted = Iterable.every(urlsNeedingConfirmation, u => matchesSomeScheme(u, Schemas.http, Schemas.https) && this._trustedDomainService.isValid(u));
 		let confirmationTitle: string | undefined;
 		let confirmationMessage: string | MarkdownString | undefined;
 
@@ -300,7 +300,7 @@ export class FetchWebPageTool implements IToolImpl {
 		urls?.forEach(url => {
 			try {
 				const uriObj = URI.parse(url);
-				if (uriObj.scheme === 'http' || uriObj.scheme === 'https') {
+				if (matchesSomeScheme(uriObj, Schemas.http, Schemas.https)) {
 					const webUri = isURLSafeForTrust(uriObj) ? normalizeURLPathSeparators(uriObj) : uriObj;
 					if (!this._agentNetworkFilterService.isUriAllowed(webUri)) {
 						blockedUris.add(url);

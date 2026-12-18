@@ -323,6 +323,29 @@ suite('SessionPermissionManager', () => {
 		].map(event => permissions.getAutoApproval(event, sessionUri))), [undefined, undefined, undefined, undefined]);
 	});
 
+	test('explicit file URL deny and ask rules restrict bare WebFetch grants', async () => {
+		setPermissionRules(['WebFetch'], ['WebFetch(file://fixture.invalid/share/blocked.txt)'], ['WebFetch(file://fixture.invalid/share/review.txt)']);
+		const event = (permissionUrl: string): IToolApprovalEvent => ({
+			toolCallId: 'tc-url',
+			session: URI.parse(sessionUri),
+			permissionKind: AgentPermissionKind.Url,
+			permissionUrl,
+		});
+		assert.deepStrictEqual({
+			denied: await permissions.isDeniedByPermissions(event('file://fixture.invalid/share/blocked.txt'), sessionUri),
+			deniedCaseVariant: await permissions.isDeniedByPermissions(event('FiLe://fixture.invalid/share/blocked.txt'), sessionUri),
+			asked: await permissions.getAutoApproval(event('file://fixture.invalid/share/review.txt'), sessionUri),
+			askedCaseVariant: await permissions.getAutoApproval(event('FiLe://fixture.invalid/share/review.txt'), sessionUri),
+			web: await permissions.getAutoApproval(event('https://fixture.invalid/page'), sessionUri),
+		}, {
+			denied: true,
+			deniedCaseVariant: true,
+			asked: undefined,
+			askedCaseVariant: undefined,
+			web: ToolCallConfirmationReason.Setting,
+		});
+	});
+
 	test('ignoring defaults preserves explicit shell decisions and never writes implicit rules into permissions', async () => {
 		configService.updateRootConfig({ [AgentHostTerminalIgnoreDefaultAutoApproveRulesConfigKey]: true });
 		setPermissionRules(['Shell(custom-command *)'], [], ['Shell(echo *)']);

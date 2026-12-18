@@ -6,7 +6,7 @@
 import { Codicon } from '../../../../../../base/common/codicons.js';
 import { DisposableStore } from '../../../../../../base/common/lifecycle.js';
 import { ResourceMap } from '../../../../../../base/common/map.js';
-import { matchesScheme, Schemas } from '../../../../../../base/common/network.js';
+import { matchesSomeScheme, Schemas } from '../../../../../../base/common/network.js';
 import { equals } from '../../../../../../base/common/objects.js';
 import { normalizePath } from '../../../../../../base/common/resources.js';
 import { ThemeIcon } from '../../../../../../base/common/themables.js';
@@ -14,7 +14,7 @@ import { URI } from '../../../../../../base/common/uri.js';
 import { localize } from '../../../../../../nls.js';
 import { ConfigurationTarget, IConfigurationService, IConfigurationValue } from '../../../../../../platform/configuration/common/configuration.js';
 import { IQuickInputButton, IQuickInputService, IQuickTreeItem } from '../../../../../../platform/quickinput/common/quickInput.js';
-import { extractUrlPatterns, getPatternLabel, isUrlApproved, IUrlApprovalSettings } from '../../../../../../platform/url/common/urlApprovalPatterns.js';
+import { extractUrlPatterns, getPatternLabel, isFileUrlPattern, isUrlApproved, IUrlApprovalSettings } from '../../../../../../platform/url/common/urlApprovalPatterns.js';
 import { IWorkspaceContextService } from '../../../../../../platform/workspace/common/workspace.js';
 import { IPreferencesService } from '../../../../../services/preferences/common/preferences.js';
 import { ConfirmedReason, ToolConfirmKind } from '../../chatService/chatService.js';
@@ -64,8 +64,8 @@ export class ChatUrlFetchingConfirmationContribution implements ILanguageModelTo
 		const allApproved = urls.every(url => {
 			try {
 				const uri = URI.parse(url);
-				if (matchesScheme(uri, Schemas.file) && workingDir.getFolder(normalizePath(uri))) {
-					return true;
+				if (!matchesSomeScheme(uri, Schemas.http, Schemas.https)) {
+					return !!workingDir.getFolder(normalizePath(uri));
 				}
 				hasUrlApproval = true;
 				return isUrlApproved(uri, approvedUrls, checkRequest);
@@ -104,10 +104,10 @@ export class ChatUrlFetchingConfirmationContribution implements ILanguageModelTo
 		// Get unique URLs (may have duplicates)
 		const uniqueUrls = Array.from(new Set(urlsWithoutQuery)).map(u => URI.parse(u));
 		const workingDir = new WorkingDirectory(this._workspaceContextService, ref.workingDirectory);
-		if (uniqueUrls.some(uri => matchesScheme(uri, Schemas.file) && !workingDir.getFolder(normalizePath(uri)))) {
+		if (uniqueUrls.some(uri => !matchesSomeScheme(uri, Schemas.http, Schemas.https) && !workingDir.getFolder(normalizePath(uri)))) {
 			return [];
 		}
-		const approvableUrls = uniqueUrls.filter(uri => !matchesScheme(uri, Schemas.file));
+		const approvableUrls = uniqueUrls.filter(uri => matchesSomeScheme(uri, Schemas.http, Schemas.https));
 		if (approvableUrls.length === 0) {
 			return [];
 		}
@@ -447,10 +447,6 @@ export class ChatUrlFetchingConfirmationContribution implements ILanguageModelTo
 		update(approvals, target);
 		return this._configurationService.updateValue(ChatConfiguration.AutoApprovedUrls, approvals, target);
 	}
-}
-
-function isFileUrlPattern(pattern: string): boolean {
-	return /^file:/i.test(pattern);
 }
 
 function getUrlApproval(settings: boolean | IUrlApprovalSettings): { readonly request: boolean; readonly response: boolean } {
