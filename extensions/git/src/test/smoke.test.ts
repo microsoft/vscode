@@ -119,6 +119,46 @@ suite('git smoke test', function () {
 		}
 	});
 
+	for (const untrackedChanges of ['mixed', 'separate']) {
+		test(`updates the resource group menu contexts when staging and unstaging a file (untrackedChanges: ${untrackedChanges})`, async function () {
+			const config = workspace.getConfiguration('git');
+			const previous = config.inspect<string>('untrackedChanges')?.globalValue;
+			const { indexGroup, workingTreeGroup, untrackedGroup } = getModel().getRepository(repository.rootUri)!.sourceControl;
+			const read = () => ({
+				index: indexGroup.contextValue,
+				workingTree: workingTreeGroup.contextValue,
+				untracked: untrackedGroup.resourceStates.length
+			});
+			const newFile = file('group-context.txt');
+
+			try {
+				await config.update('untrackedChanges', untrackedChanges, ConfigurationTarget.Global);
+				await repository.status();
+				const initial = read();
+				await fs.promises.writeFile(newFile, 'new file');
+				await repository.status();
+				const created = read();
+				await repository.add([newFile]);
+				const staged = read();
+				await repository.revert([newFile]);
+				const unstaged = read();
+
+				const empty = { index: 'gitEmpty', workingTree: 'gitEmpty', untracked: 0 };
+				const pending = untrackedChanges === 'mixed' ? { ...empty, workingTree: 'gitNonEmpty' } : { ...empty, untracked: 1 };
+				assert.deepStrictEqual({ initial, created, staged, unstaged }, {
+					initial: empty,
+					created: pending,
+					staged: { ...empty, index: 'gitNonEmpty' },
+					unstaged: pending
+				});
+			} finally {
+				await config.update('untrackedChanges', previous, ConfigurationTarget.Global);
+				await fs.promises.rm(newFile, { force: true });
+				await repository.status();
+			}
+		});
+	}
+
 	test('reflects working tree changes', async function () {
 		await commands.executeCommand('workbench.view.scm');
 

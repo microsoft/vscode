@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { asArray, equals as arraysEqual } from '../../../../../base/common/arrays.js';
+import { findFirstIdx } from '../../../../../base/common/arraysFind.js';
 import { softAssertNever } from '../../../../../base/common/assert.js';
 import { VSBuffer, decodeHex, encodeHex } from '../../../../../base/common/buffer.js';
 import { IStringDictionary } from '../../../../../base/common/collections.js';
@@ -304,6 +305,8 @@ export type IChatProgressRenderableResponseContent = Exclude<IChatProgressRespon
 
 export interface IResponse {
 	readonly value: ReadonlyArray<IChatProgressResponseContent>;
+	/** Image tools in transcript order, when indexed. Views such as undo slices can use their visible parts instead. */
+	readonly imageGenerationTools?: readonly (IChatToolInvocation | IChatToolInvocationSerialized)[];
 	getMarkdown(): string;
 	getFinalResponse(): string;
 	toString(): string;
@@ -958,6 +961,7 @@ export class Response extends AbstractResponse implements IDisposable {
 	private readonly _store = new DisposableStore();
 	private readonly _toolInvocationDisposables = this._store.add(new DisposableStore());
 	private readonly _pendingConfirmationCandidates = new Set<ChatResponseConfirmationPart>();
+	private _imageGenerationTools?: (IChatToolInvocation | IChatToolInvocationSerialized)[];
 	private _onDidChangeValue = this._store.add(new Emitter<void>());
 	public get onDidChangeValue() {
 		return this._onDidChangeValue.event;
@@ -981,6 +985,21 @@ export class Response extends AbstractResponse implements IDisposable {
 
 	dispose(): void {
 		this._store.dispose();
+	}
+
+	get imageGenerationTools(): readonly (IChatToolInvocation | IChatToolInvocationSerialized)[] {
+		return this._imageGenerationTools ??= this._responseParts.filter((part): part is IChatToolInvocation | IChatToolInvocationSerialized =>
+			(part.kind === 'toolInvocation' || part.kind === 'toolInvocationSerialized') && IChatToolInvocation.isImageGeneration(part));
+	}
+
+	private _appendToolInvocation(tool: IChatToolInvocation | IChatToolInvocationSerialized): void {
+		this._responseParts.push(tool);
+		if (tool.kind === 'toolInvocation') {
+			this._pendingConfirmationCandidates.add(tool);
+		}
+		if (this._imageGenerationTools && IChatToolInvocation.isImageGeneration(tool)) {
+			this._imageGenerationTools.push(tool);
+		}
 	}
 
 	/** Revisit only unsettled confirmation-capable parts, not the streamed response history. */
@@ -1014,6 +1033,7 @@ export class Response extends AbstractResponse implements IDisposable {
 	clear(): void {
 		this._toolInvocationDisposables.clear();
 		this._pendingConfirmationCandidates.clear();
+		this._imageGenerationTools = undefined;
 		this._responseParts = [];
 		this._contentChanged(true);
 	}
@@ -1058,17 +1078,15 @@ export class Response extends AbstractResponse implements IDisposable {
 		} else if (progress.kind === 'markdownContent') {
 
 			// Nested subagent parts render inside their parent card and must not split parent markdown.
-			const lastResponsePart = this._responseParts
-				.filter(p => p.kind !== 'textEditGroup' && ((p.kind === 'codeblockUri' && !p.isStandalone) || !isNestedSubagentResponsePart(p)))
-				.at(-1);
+			const index = this._responseParts.findLastIndex(p => p.kind !== 'textEditGroup' && ((p.kind === 'codeblockUri' && !p.isStandalone) || !isNestedSubagentResponsePart(p)));
+			const lastResponsePart = this._responseParts[index];
 
 			if (!lastResponsePart || lastResponsePart.kind !== 'markdownContent' || !canMergeMarkdownStrings(lastResponsePart.content, progress.content)) {
 				// The last part can't be merged with- not markdown, or markdown with different permissions
 				this._responseParts.push(progress);
 			} else {
 				// Don't modify the current object, since it's being diffed by the renderer
-				const idx = this._responseParts.indexOf(lastResponsePart);
-				this._responseParts[idx] = { ...lastResponsePart, content: appendMarkdownString(lastResponsePart.content, progress.content) };
+				this._responseParts[index] = { ...lastResponsePart, content: appendMarkdownString(lastResponsePart.content, progress.content) };
 			}
 			this._contentChanged(quiet);
 		} else if (progress.kind === 'systemNotification') {
@@ -1091,8 +1109,8 @@ export class Response extends AbstractResponse implements IDisposable {
 			if ((hasTiming || hasProviderTiming) && progress.id !== undefined) {
 				const index = this._responseParts.findLastIndex(part => part.kind === 'thinking' && part.id === progress.id);
 				const part = this._responseParts[index];
-				const crossedBoundary = this._responseParts.slice(index + 1).some(part => !isNestedSubagentResponsePart(part)
-					&& (part.kind === 'markdownContent' || part.kind === 'toolInvocation' || part.kind === 'toolInvocationSerialized'));
+				const crossedBoundary = index >= 0 && currText.length > 0 && findFirstIdx(this._responseParts, part => !isNestedSubagentResponsePart(part)
+					&& (part.kind === 'markdownContent' || part.kind === 'toolInvocation' || part.kind === 'toolInvocationSerialized'), index + 1) !== -1;
 				if (part?.kind === 'thinking' && (!currText || !crossedBoundary)) {
 					if (currText) {
 						const previous = Array.isArray(part.value) ? part.value.join('') : (part.value ?? '');
@@ -1114,9 +1132,8 @@ export class Response extends AbstractResponse implements IDisposable {
 
 			// tries to split thinking chunks if it is an array. only while certain models give us array chunks.
 			// Nested subagent parts render inside their parent card and must not split parent reasoning.
-			const lastResponsePart = this._responseParts
-				.filter(p => p.kind !== 'textEditGroup' && !isNestedSubagentResponsePart(p))
-				.at(-1);
+			const index = this._responseParts.findLastIndex(p => p.kind !== 'textEditGroup' && !isNestedSubagentResponsePart(p));
+			const lastResponsePart = this._responseParts[index];
 
 			const lastText = lastResponsePart && lastResponsePart.kind === 'thinking'
 				? (Array.isArray(lastResponsePart.value) ? lastResponsePart.value.join('') : (lastResponsePart.value || ''))
@@ -1137,13 +1154,12 @@ export class Response extends AbstractResponse implements IDisposable {
 				|| !canMergeMarkdownStrings(new MarkdownString(lastText), new MarkdownString(currText))) {
 				this._responseParts.push(progress);
 			} else {
-				const idx = this._responseParts.indexOf(lastResponsePart);
 				const mergedPart: IChatThinkingPart = {
 					...lastResponsePart,
 					...timing,
 					value: appendMarkdownString(new MarkdownString(lastText), new MarkdownString(currText)).value
 				};
-				this._responseParts[idx] = mergedPart;
+				this._responseParts[index] = mergedPart;
 			}
 			this._contentChanged(quiet);
 		} else if (progress.kind === 'textEdit' || progress.kind === 'notebookEdit') {
@@ -1190,16 +1206,25 @@ export class Response extends AbstractResponse implements IDisposable {
 			if (restored && progress instanceof ChatToolInvocation) {
 				progress.forgetTiming();
 			}
+			let wasImageGeneration = IChatToolInvocation.isImageGeneration(progress);
 			this._toolInvocationDisposables.add(autorun(reader => {
 				if (!IChatToolInvocation.isComplete(progress)) {
 					progress.state.read(reader);
 				}
 				// A completed launch can still be reclassified when its child is discovered.
 				progress.toolSpecificDataKind.read(reader);
+				const isImageGeneration = IChatToolInvocation.isImageGeneration(progress);
+				if (wasImageGeneration !== isImageGeneration) {
+					// Late metadata can classify a tool before images already in the index.
+					this._imageGenerationTools = undefined;
+					wasImageGeneration = isImageGeneration;
+				}
 				this._contentChanged(false);
 			}));
-			this._responseParts.push(progress);
-			this._pendingConfirmationCandidates.add(progress);
+			this._appendToolInvocation(progress);
+			this._contentChanged(quiet);
+		} else if (progress.kind === 'toolInvocationSerialized') {
+			this._appendToolInvocation(progress);
 			this._contentChanged(quiet);
 		} else if (progress.kind === 'mcpAuthenticationRequired') {
 			this._responseParts.push(progress);
@@ -1320,7 +1345,11 @@ export class Response extends AbstractResponse implements IDisposable {
 
 		if (existingInvocation) {
 			if (progress.toolSpecificData !== undefined) {
+				const wasImageGeneration = IChatToolInvocation.isImageGeneration(existingInvocation);
 				existingInvocation.toolSpecificData = progress.toolSpecificData;
+				if (wasImageGeneration !== IChatToolInvocation.isImageGeneration(existingInvocation)) {
+					this._imageGenerationTools = undefined;
+				}
 			}
 			if (progress.isComplete) {
 				existingInvocation.didExecuteTool({
@@ -1371,8 +1400,7 @@ export class Response extends AbstractResponse implements IDisposable {
 			});
 		}
 
-		this._responseParts.push(invocation);
-		this._pendingConfirmationCandidates.add(invocation);
+		this._appendToolInvocation(invocation);
 	}
 
 	protected override computeRepr(): string {

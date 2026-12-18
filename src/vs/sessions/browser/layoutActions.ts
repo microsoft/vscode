@@ -3,7 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { alert } from '../../base/browser/ui/aria/aria.js';
+import { alert, status } from '../../base/browser/ui/aria/aria.js';
 import { Codicon } from '../../base/common/codicons.js';
 import { KeyCode, KeyMod } from '../../base/common/keyCodes.js';
 import { assertReturnsDefined } from '../../base/common/types.js';
@@ -19,7 +19,7 @@ import { registerIcon } from '../../platform/theme/common/iconRegistry.js';
 import { CONTEXT_ACCESSIBILITY_MODE_ENABLED } from '../../platform/accessibility/common/accessibility.js';
 import { TogglePanelAction } from '../../workbench/browser/parts/panel/panelActions.js';
 import { LayoutDensityMenu } from '../../workbench/browser/actions/layoutDensityActions.js';
-import { IsAuxiliaryWindowContext, IsWindowAlwaysOnTopContext, LayoutModeContext, PanelVisibleContext, SideBarVisibleContext } from '../../workbench/common/contextkeys.js';
+import { AuxiliaryBarVisibleContext, IsAuxiliaryWindowContext, IsWindowAlwaysOnTopContext, LayoutModeContext, MainEditorAreaVisibleContext, PanelVisibleContext, SideBarVisibleContext } from '../../workbench/common/contextkeys.js';
 import { IAgentWorkbenchLayoutService } from './workbench.js';
 import { SessionsWelcomeVisibleContext, DesktopLayoutContext, IsPhoneLayoutContext, SessionActivityBarSizeContext } from '../../workbench/contrib/sessions/common/contextkeys.js';
 import { MenuActivityBarSize } from '../../workbench/browser/parts/activitybar/menuActivityBar.js';
@@ -27,7 +27,7 @@ import { setSessionActivityBarSize } from '../../workbench/browser/parts/session
 import { IStorageService } from '../../platform/storage/common/storage.js';
 import { CustomViewAllowsPanelContext, CustomViewVisibleContext, SessionActivityBarLayoutActionsContext } from '../common/agentsWindowContextKeys.js';
 import { IConfigurationService } from '../../platform/configuration/common/configuration.js';
-import { SESSION_ACTIVITY_BAR_FIXED_COLUMN_SETTING, SESSION_ACTIVITY_BAR_LAYOUT_ACTIONS_SETTING, SESSION_ACTIVITY_BAR_SETTING, SESSIONS_FLOATING_DETAILS_SETTING, SESSIONS_DETAILS_POSITION_SETTING, SESSIONS_SIDE_PANE_AUTO_HIDE_SESSIONS_LIST_SETTING } from '../../workbench/contrib/sessions/common/sessionConfig.js';
+import { SESSION_ACTIVITY_BAR_FIXED_COLUMN_SETTING, SESSION_ACTIVITY_BAR_LAYOUT_ACTIONS_SETTING, SESSION_ACTIVITY_BAR_SETTING, SESSIONS_FLOATING_DETAILS_SETTING, SESSIONS_DETAILS_POSITION_SETTING, SESSIONS_LAYOUT_EDGE_TABS_SETTING, SESSIONS_SIDE_PANE_AUTO_HIDE_SESSIONS_LIST_SETTING, SessionsListAutoHide } from '../../workbench/contrib/sessions/common/sessionConfig.js';
 
 MenuRegistry.appendMenuItem(MenuId.MenubarAppearanceMenu, {
 	title: localize('detailsPosition', "Details Position"),
@@ -341,53 +341,87 @@ class ToggleSidebarVisibilityAction extends Action2 {
 
 registerAction2(ToggleSidebarVisibilityAction);
 
-export const TOGGLE_AUTO_HIDE_SESSIONS_LIST_COMMAND_ID = 'workbench.action.agentSessions.toggleAutoHideSessionsList';
+const autoHideSessionsListTitle = localize('autoHideSessionsList', "Hide Sessions List When Side Panel Opens");
 
-const autoHideSessionsListEnabled = ContextKeyExpr.equals(`config.${SESSIONS_SIDE_PANE_AUTO_HIDE_SESSIONS_LIST_SETTING}`, true);
+MenuRegistry.appendMenuItems([
+	{ id: MenuId.MenubarAppearanceMenu, item: { title: autoHideSessionsListTitle, submenu: Menus.SessionsListAutoHide, group: '2_workbench_layout', order: 2.5, when: DesktopLayoutContext } },
+	{
+		// The context menu of the title bar, which also holds the Sessions list and side panel toggles.
+		id: AgentsWindowMenus.TitleBarContext,
+		item: { title: autoHideSessionsListTitle, submenu: Menus.SessionsListAutoHide, group: '2_configuration', order: 7, when: ContextKeyExpr.and(DesktopLayoutContext, IsPhoneLayoutContext.negate(), IsAuxiliaryWindowContext.toNegated()) },
+	},
+	{
+		// While the Session Activity Bar holds the side panel toggle.
+		id: Menus.SessionActivityBarContext,
+		item: { title: autoHideSessionsListTitle, submenu: Menus.SessionsListAutoHide, group: '1_layoutActions', order: 1, when: ContextKeyExpr.and(SessionActivityBarLayoutActionsContext, IsAuxiliaryWindowContext.toNegated()) },
+	},
+]);
 
-registerAction2(class ToggleAutoHideSessionsListAction extends Action2 {
+for (const [mode, title, menuTitle, order] of [
+	['never', localize2('autoHideSessionsListNever', "Hide Sessions List When Side Panel Opens: Never"), localize('autoHideSessionsListNeverItem', "Never"), 1],
+	['adaptive', localize2('autoHideSessionsListAdaptive', "Hide Sessions List When Side Panel Opens: When Space Is Needed"), localize('autoHideSessionsListAdaptiveItem', "When Space Is Needed"), 2],
+	['always', localize2('autoHideSessionsListAlways', "Hide Sessions List When Side Panel Opens: Always"), localize('autoHideSessionsListAlwaysItem', "Always"), 3],
+] as const) {
+	const id = `workbench.action.agentSessions.autoHideSessionsList.${mode}`;
+	const setting = `config.${SESSIONS_SIDE_PANE_AUTO_HIDE_SESSIONS_LIST_SETTING}`;
+	// The setting was a boolean, whose `true` and `false` check `always` and `never`. Context keys compare `true` by truthiness.
+	const toggled = mode === 'never' ? ContextKeyExpr.or(ContextKeyExpr.equals(setting, 'never'), ContextKeyExpr.not(setting))
+		: mode === 'adaptive' ? ContextKeyExpr.equals(setting, 'adaptive')
+			: ContextKeyExpr.and(ContextKeyExpr.has(setting), ContextKeyExpr.notEquals(setting, 'never'), ContextKeyExpr.notEquals(setting, 'adaptive'));
+	registerAction2(class extends Action2 {
+		constructor() {
+			super({
+				id,
+				title,
+				category: Categories.View,
+				f1: true,
+				precondition: ContextKeyExpr.and(DesktopLayoutContext, IsPhoneLayoutContext.negate()),
+				toggled,
+			});
+		}
+
+		override run(accessor: ServicesAccessor): Promise<void> {
+			return accessor.get(IConfigurationService).updateValue(SESSIONS_SIDE_PANE_AUTO_HIDE_SESSIONS_LIST_SETTING, mode satisfies SessionsListAutoHide);
+		}
+	});
+	MenuRegistry.appendMenuItem(Menus.SessionsListAutoHide, {
+		command: { ...assertReturnsDefined(MenuRegistry.getCommand(id)), title: menuTitle },
+		order,
+	});
+}
+
+export const SWAP_CHAT_AND_SIDE_PANEL_WIDTHS_COMMAND_ID = 'workbench.action.agentSessions.swapChatAndSidePanelWidths';
+
+registerAction2(class SwapChatAndSidePanelWidthsAction extends Action2 {
 	constructor() {
 		super({
-			id: TOGGLE_AUTO_HIDE_SESSIONS_LIST_COMMAND_ID,
-			title: localize2('toggleAutoHideSessionsList', "Hide Sessions List When Side Panel Opens"),
+			id: SWAP_CHAT_AND_SIDE_PANEL_WIDTHS_COMMAND_ID,
+			title: localize2('swapChatAndSidePanelWidths', "Swap Chat and Side Panel Widths"),
 			category: Categories.View,
 			f1: true,
-			precondition: ContextKeyExpr.and(DesktopLayoutContext, IsPhoneLayoutContext.negate()),
-			toggled: autoHideSessionsListEnabled,
-			menu: [
-				{
-					id: MenuId.MenubarAppearanceMenu,
-					group: '2_workbench_layout',
-					order: 2.5,
-					when: DesktopLayoutContext,
-				},
-				{
-					// The context menu of the title bar, which also holds the Sessions list and side panel toggles.
-					id: AgentsWindowMenus.TitleBarContext,
-					group: '2_configuration',
-					order: 7,
-					when: ContextKeyExpr.and(DesktopLayoutContext, IsPhoneLayoutContext.negate(), IsAuxiliaryWindowContext.toNegated()),
-				},
-			],
+			// Mirrors `isSidePaneStopSwapEnabled`: with the experimental layout edge tabs, whose swap chevron runs it, or while the
+			// Sessions list auto-hides for the side pane. The setting was a boolean, and context keys compare `true` by
+			// truthiness. The side pane has its stops also while it shows only Details.
+			precondition: ContextKeyExpr.and(
+				ContextKeyExpr.or(
+					ContextKeyExpr.equals(`config.${SESSIONS_LAYOUT_EDGE_TABS_SETTING}`, true),
+					ContextKeyExpr.and(ContextKeyExpr.has(`config.${SESSIONS_SIDE_PANE_AUTO_HIDE_SESSIONS_LIST_SETTING}`), ContextKeyExpr.notEquals(`config.${SESSIONS_SIDE_PANE_AUTO_HIDE_SESSIONS_LIST_SETTING}`, 'never')),
+				),
+				DesktopLayoutContext, IsPhoneLayoutContext.negate(), LayoutModeContext.negate(), ContextKeyExpr.or(MainEditorAreaVisibleContext, AuxiliaryBarVisibleContext), CustomViewVisibleContext.negate()),
 		});
 	}
 
-	override run(accessor: ServicesAccessor): Promise<void> {
-		const configurationService = accessor.get(IConfigurationService);
-		return configurationService.updateValue(SESSIONS_SIDE_PANE_AUTO_HIDE_SESSIONS_LIST_SETTING, configurationService.getValue(SESSIONS_SIDE_PANE_AUTO_HIDE_SESSIONS_LIST_SETTING) !== true);
+	override run(accessor: ServicesAccessor): void {
+		const layoutService = accessor.get(IAgentWorkbenchLayoutService);
+		const width = layoutService.getSidePaneWidth();
+		if (!width) {
+			status(localize('chatAndSidePanelWidthsNotSwapped', "The chat and side panel widths cannot be swapped at this size"));
+			return;
+		}
+		const newWidth = width === 'wide' ? 'narrow' : 'wide';
+		layoutService.setSidePaneWidth(newWidth);
+		status(newWidth === 'wide' ? localize('sidePanelWidened', "Side panel widened") : localize('chatWidened', "Chat widened"));
 	}
-});
-
-// While the Session Activity Bar holds the side panel toggle.
-MenuRegistry.appendMenuItem(Menus.SessionActivityBarContext, {
-	command: {
-		id: TOGGLE_AUTO_HIDE_SESSIONS_LIST_COMMAND_ID,
-		title: localize('autoHideSessionsList', "Hide Sessions List When Side Panel Opens"),
-		toggled: autoHideSessionsListEnabled,
-	},
-	group: '1_layoutActions',
-	order: 1,
-	when: ContextKeyExpr.and(SessionActivityBarLayoutActionsContext, IsAuxiliaryWindowContext.toNegated()),
 });
 
 MenuRegistry.appendMenuItem(AgentsWindowMenus.TitleBarAccessibility, {

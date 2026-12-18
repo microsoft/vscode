@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import * as sinon from 'sinon';
 import { addDisposableListener } from '../../../../browser/dom.js';
 import { IContextViewProvider } from '../../../../browser/ui/contextview/contextview.js';
 import { IIdentityProvider, IListVirtualDelegate } from '../../../../browser/ui/list/list.js';
@@ -171,6 +172,23 @@ suite('ObjectTree', function () {
 				expandedSubtree: 3,
 				collapsedRoot: 3,
 				collapsedSubtree: 1,
+			});
+		});
+
+		test('Alt+Left preserves expanded descendants when recursive collapse is enabled', () => {
+			tree.updateOptions({ collapseRecursive: true });
+			tree.setChildren(null, [{ element: 1, children: [{ element: 2, children: [{ element: 3 }] }] }]);
+			tree.setFocus([1]);
+
+			dispatchKeydown(tree.getHTMLElement(), 'ArrowLeft', 'ArrowLeft', 37, true);
+			const collapsed = tree.getListRenderCount(null);
+			tree.expand(1);
+			const reopened = tree.getListRenderCount(null);
+			dispatchKeydown(tree.getHTMLElement(), 'ArrowLeft', 'ArrowLeft', 37);
+			tree.expand(1);
+
+			assert.deepStrictEqual({ collapsed, reopened, reopenedWithoutAlt: tree.getListRenderCount(null) }, {
+				collapsed: 1, reopened: 3, reopenedWithoutAlt: 2,
 			});
 		});
 
@@ -1119,6 +1137,26 @@ suite('CompressibleObjectTree', function () {
 		]);
 
 		assert.deepStrictEqual(getRowsTextContent(container), ['0', '10', '11', '12', '1', '2']);
+	});
+
+	test('reads the children of a compressed folder once when preserving selection across a refresh', () => {
+		const tree = ds.add(new CompressibleObjectTree<number>('test', document.createElement('div'), new Delegate(), [new Renderer()], {
+			identityProvider: { getId: String }
+		}));
+		tree.layout(200);
+		const files = Array.from({ length: 100 }, (_, i) => ({ element: i + 2 }));
+		const folders = [{ element: 0, children: [{ element: 1, children: files }] }];
+		tree.setChildren(null, folders);
+		const selected = files.at(-1)!.element;
+		tree.setSelection([selected]);
+
+		const reads = sinon.spy(tree.getNode(1), 'children', ['get']).get;
+		try {
+			tree.setChildren(null, folders);
+			assert.deepStrictEqual({ selection: tree.getSelection(), reads: reads.callCount }, { selection: [selected], reads: 1 });
+		} finally {
+			reads.restore();
+		}
 	});
 
 	test('drops sticky nodes that do not fit in a short tree', function () {

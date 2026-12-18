@@ -33,7 +33,7 @@ import { ICommandService } from '../../../../../platform/commands/common/command
 import { ConfigurationTarget, IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { ContextKeyService } from '../../../../../platform/contextkey/browser/contextKeyService.js';
-import { IContextKeyService } from '../../../../../platform/contextkey/common/contextkey.js';
+import { IContextKeyService, RawContextKey } from '../../../../../platform/contextkey/common/contextkey.js';
 import { ContextMenuMenuDelegate } from '../../../../../platform/contextview/browser/contextMenuService.js';
 import { IContextMenuMenuDelegate, IContextMenuService } from '../../../../../platform/contextview/browser/contextView.js';
 import { createDecorator } from '../../../../../platform/instantiation/common/instantiation.js';
@@ -72,7 +72,7 @@ import { ComponentFixtureContext, ComponentFixtureOptions, createEditorServices,
 import { TestProductService } from '../../../../../workbench/test/common/workbenchTestServices.js';
 import { TestQuickInputService } from '../../../../../workbench/test/browser/workbenchTestServices.js';
 import { Menus } from '../../../../../workbench/contrib/sessions/browser/menus.js';
-import { IsPhoneLayoutContext, SessionsListRearrangeContext, SessionWorkspacesEnabledContext } from '../../../../../workbench/contrib/sessions/common/contextkeys.js';
+import { IsPhoneLayoutContext, SessionWorkspacesEnabledContext } from '../../../../../workbench/contrib/sessions/common/contextkeys.js';
 import { IAgentHostFilterService } from '../../../../../workbench/contrib/sessions/common/agentHostFilter.js';
 import { ISessionsListPresentation } from '../../../../../workbench/contrib/sessions/browser/sessionsListPresentation.js';
 import { DefaultSessionsListPresentation } from '../../../../../workbench/contrib/sessions/browser/defaultSessionsListPresentation.js';
@@ -423,6 +423,12 @@ export class FixtureContextMenuService extends Disposable implements IContextMen
 const REGISTERED_ARCHIVE_WORDING = ChatSessionArchiveActionWording.Archive;
 
 /**
+ * Whether the Sessions header shows its New menu, which the Agents window shows where the sidebar shows no New Session row
+ * above the header.
+ */
+const FixtureHeaderNewContext = new RawContextKey<boolean>('sessionsListFixtureHeaderNew', false);
+
+/**
  * Production menus, plus the header's New Session action, which the fixture
  * bundle does not register. Archive actions show in this fixture's wording.
  */
@@ -464,7 +470,7 @@ class SessionsListFixtureMenuService extends MenuService {
 			return {
 				onDidChange: menu.onDidChange,
 				getActions: actionOptions => {
-					const actions: SubmenuItemAction[] = SessionsListRearrangeContext.getValue(contextKeyService) ? [] : [newMenu];
+					const actions: SubmenuItemAction[] = FixtureHeaderNewContext.getValue(contextKeyService) ? [newMenu] : [];
 					for (const [, entries] of menu.getActions(actionOptions)) {
 						for (const entry of entries) {
 							if (entry instanceof SubmenuItemAction && entry.item.submenu === Menus.SessionsViewGrouping) {
@@ -903,7 +909,7 @@ async function createSessionsListFixtureServices(context: ComponentFixtureContex
 	if (view.separateGroupsAndWorkspaces !== undefined) {
 		SessionsViewSeparateGroupsAndWorkspacesContext.bindTo(contextKeyService).set(view.separateGroupsAndWorkspaces);
 	}
-	SessionsListRearrangeContext.bindTo(contextKeyService).set(header?.navigationShortcuts ?? false);
+	FixtureHeaderNewContext.bindTo(contextKeyService).set(!header?.navigationShortcuts);
 	// Phone layout drives both the visual CSS class and the tree delegate's row heights.
 	if (view.phone) {
 		IsPhoneLayoutContext.bindTo(contextKeyService).set(true);
@@ -1126,7 +1132,7 @@ async function renderHeaderState(container: HTMLElement, instantiationService: T
 	}
 	const newSessionButton = container.querySelector('.agent-sessions-header-row .action-item.new-split-button, .agent-sessions-header-row.inbox-layout .action-label.codicon-add');
 	if (header.navigationShortcuts && newSessionButton) {
-		throw new Error('Expected the experimental navigation to replace the Sessions header New Session action.');
+		throw new Error('Expected the New Session navigation row to replace the Sessions header New Session action.');
 	}
 	if (!header.navigationShortcuts && !newSessionButton) {
 		throw new Error('Expected the production New Session action in the Sessions header.');
@@ -1421,7 +1427,7 @@ export async function renderSessionsViewFixture(context: ComponentFixtureContext
 		id: SessionsViewId,
 		title: 'Sessions',
 		headerInTitle: true,
-		showCustomizations: false,
+		showNavigation: false,
 		minimumBodySize: 0,
 		maximumBodySize: Number.POSITIVE_INFINITY,
 		scoped: scopeWorkspaces && constObservable(true),

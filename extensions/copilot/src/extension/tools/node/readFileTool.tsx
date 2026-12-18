@@ -21,7 +21,7 @@ import { ITelemetryService } from '../../../platform/telemetry/common/telemetry'
 import { IWorkspaceService } from '../../../platform/workspace/common/workspaceService';
 import { getCachedSha256Hash } from '../../../util/common/crypto';
 import { clamp } from '../../../util/vs/base/common/numbers';
-import { dirname, extUriBiasedIgnorePathCase } from '../../../util/vs/base/common/resources';
+import { dirname, extUriBiasedIgnorePathCase, isEqual } from '../../../util/vs/base/common/resources';
 import { isHighSurrogate, isLowSurrogate } from '../../../util/vs/base/common/strings';
 import { sendSkillContentReadTelemetry } from '../common/skillTelemetry';
 import { URI } from '../../../util/vs/base/common/uri';
@@ -36,7 +36,7 @@ import { ToolName } from '../common/toolNames';
 import { ICopilotTool, ToolRegistry } from '../common/toolsRegistry';
 import { formatUriForFileWidget } from '../common/toolUtils';
 import { getImageMimeType } from './imageToolUtils';
-import { assertFileNotContentExcluded, isFileExternalAndNeedsConfirmation, resolveToolInputPath } from './toolUtils';
+import { assertFileNotContentExcluded, getApprovedReadPath, isFileExternalAndNeedsConfirmation, resolveExternalReadTarget, resolveToolInputPath } from './toolUtils';
 import { IGrepResultService } from './grepResultService';
 import { IRegionContextProviderService, type PathInfo, type RegionResult } from '../../../platform/languageContextProvider/common/regionContextProvider';
 import { Disposable } from '../../../util/vs/base/common/lifecycle';
@@ -247,7 +247,9 @@ export class ReadFileTool extends Disposable implements ICopilotTool<ReadFilePar
 		let ranges: IParamRanges | undefined;
 		let uri: URI | undefined;
 		try {
-			uri = resolveToolInputPath(options.input.filePath, this.promptPathRepresentationService);
+			uri = options.resolvedReadPath
+				? await getApprovedReadPath(this.fileSystemService, options.resolvedReadPath)
+				: resolveToolInputPath(options.input.filePath, this.promptPathRepresentationService);
 
 			if (getImageMimeType(uri)) {
 				throw new Error(`Cannot read image files with ${ToolName.ReadFile}. Use ${ToolName.ViewImage} instead.`);
@@ -404,19 +406,17 @@ export class ReadFileTool extends Disposable implements ICopilotTool<ReadFilePar
 			const { needsConfirmation, realPath } = await this.instantiationService.invokeFunction(
 				accessor => isFileExternalAndNeedsConfirmation(accessor, uri!, this._promptContext, { readOnly: true, workingDirectory: options.workingDirectory })
 			);
-			if (realPath) {
-				await this.instantiationService.invokeFunction(
-					accessor => assertFileNotContentExcluded(accessor, realPath)
-				);
+			const externalReadTarget = needsConfirmation ? await resolveExternalReadTarget(this.fileSystemService, uri, false) : undefined;
+			const resolved = externalReadTarget?.resolved ?? realPath;
+			if (resolved && !isEqual(resolved, uri)) {
+				await this.instantiationService.invokeFunction(accessor => assertFileNotContentExcluded(accessor, resolved));
 			}
 
 			if (needsConfirmation) {
 				const folderUri = dirname(uri);
 
-				const message = realPath
-					? this.workspaceService.getWorkspaceFolders().length === 1
-						? new MarkdownString(l10n.t`${formatUriForFileWidget(uri)} links to ${formatUriForFileWidget(realPath)}, which is outside the current folder.`)
-						: new MarkdownString(l10n.t`${formatUriForFileWidget(uri)} links to ${formatUriForFileWidget(realPath)}, which is outside the current workspace.`)
+				const message = resolved && !isEqual(resolved, uri)
+					? new MarkdownString(l10n.t`${formatUriForFileWidget(uri)} resolves to ${formatUriForFileWidget(resolved)}.`)
 					: this.workspaceService.getWorkspaceFolders().length === 1
 						? new MarkdownString(l10n.t`${formatUriForFileWidget(uri)} is outside of the current folder in ${formatUriForFileWidget(folderUri)}.`)
 						: new MarkdownString(l10n.t`${formatUriForFileWidget(uri)} is outside of the current workspace in ${formatUriForFileWidget(folderUri)}.`);
@@ -424,6 +424,7 @@ export class ReadFileTool extends Disposable implements ICopilotTool<ReadFilePar
 				// Return confirmation request for external file
 				// The folder-based "allow this session" option is provided by the core confirmation contribution
 				return {
+					externalReadTarget,
 					invocationMessage: new MarkdownString(l10n.t`Reading ${formatUriForFileWidget(uri)}`),
 					pastTenseMessage: new MarkdownString(l10n.t`Read ${formatUriForFileWidget(uri)}`),
 					confirmationMessages: {

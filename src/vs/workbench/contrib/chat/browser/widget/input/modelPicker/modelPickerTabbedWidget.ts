@@ -1306,7 +1306,7 @@ export class TabbedModelPicker extends Disposable {
 		}
 		const create = this._createModelRouter(context);
 		if (create) {
-			const label = localize('chat.modelPicker.customizeFusion', "Customize Fusion (Experimental)...");
+			const label = localize('chat.modelPicker.customizeFusion', "Customize Copilot Fusion (Experimental)...");
 			items.push({
 				item: { id: NEW_MODEL_ROUTER_ACTION_ID, enabled: true, checked: false, class: undefined, tooltip: label, label, run: create },
 				kind: ActionListItemKind.Action,
@@ -1582,11 +1582,12 @@ export class TabbedModelPicker extends Disposable {
 			&& !getModelConfigProperty(model, context.configurationAccess, MODEL_CONFIG_GROUP_EFFORT, useModelConfigurationSchema)
 			&& !getModelConfigProperty(model, context.configurationAccess, MODEL_CONFIG_GROUP_CONTEXT, useModelConfigurationSchema);
 		const hasDetails = (!isHydraFusionModel(model) || !!ownTierLabel) && !fusionWithoutConfiguration;
-		// A router's warning, or else its description, is shown on the row as well as in its details: as a
-		// second line in its tab, and in the tooltip of a search result, which stays on one line.
+		// A router's row says what is wrong with it on a second line. What it is for stays out of the list:
+		// its tooltip and its details say so, as does the row to a screen reader.
 		const fileDescription = isModelRouter(model) ? model.metadata.tooltip : undefined;
-		const fileLine = getModelRouterWarning(model) ?? fileDescription;
-		const descriptionLine = providerLabel ? undefined : fileLine;
+		const routerWarning = getModelRouterWarning(model);
+		const fileLine = routerWarning ?? fileDescription;
+		const descriptionLine = providerLabel ? undefined : routerWarning;
 		return {
 			item: {
 				...action,
