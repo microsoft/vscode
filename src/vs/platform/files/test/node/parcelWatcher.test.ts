@@ -134,7 +134,7 @@ suite('File Watcher (parcel) request deduplication', () => {
 		const claude: IRecursiveWatchRequest = { path: join(root, '.claude'), excludes: ['worktrees'], recursive: true };
 		const worktree: IRecursiveWatchRequest = { path: join(root, '.claude', 'worktrees', 'topic', '.claude'), excludes: ['worktrees'], recursive: true };
 		const agents: IRecursiveWatchRequest = { path: join(root, '.claude', 'agents'), excludes: [], recursive: true };
-		const workspace: IRecursiveWatchRequest = { path: root, excludes: ['**/node_modules'], recursive: true };
+		const workspace: IRecursiveWatchRequest = { path: root, excludes: ['**/node_modules/**'], recursive: true };
 		const dependency: IRecursiveWatchRequest = { path: join(root, 'node_modules', 'pkg'), excludes: [], recursive: true };
 		const source: IRecursiveWatchRequest = { path: join(root, 'src'), excludes: [], recursive: true };
 

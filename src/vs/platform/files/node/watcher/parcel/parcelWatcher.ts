@@ -16,7 +16,7 @@ import { GLOBSTAR, ParsedPattern, patternsEquals } from '../../../../../base/com
 import { BaseWatcher } from '../baseWatcher.js';
 import { TernarySearchTree } from '../../../../../base/common/ternarySearchTree.js';
 import { normalizeNFC } from '../../../../../base/common/normalization.js';
-import { normalize, join, resolve, dirname } from '../../../../../base/common/path.js';
+import { normalize, join, resolve } from '../../../../../base/common/path.js';
 import { isLinux, isMacintosh, isWindows } from '../../../../../base/common/platform.js';
 import { Promises, realcase } from '../../../../../base/node/pfs.js';
 import { FileChangeType, IFileChange } from '../../../common/files.js';
@@ -54,28 +54,6 @@ function parseExcludes(request: IRecursiveWatchRequest): (path: string) => boole
 	const paths = request.excludes.map(exclude => resolve(request.path, exclude));
 
 	return path => patterns.some(pattern => pattern(path)) || paths.some(excludePath => isEqualOrParent(path, excludePath, ignoreCase));
-}
-
-/**
- * Whether a watcher for `request` misses `path`, a descendant of its path.
- * Parcel does not descend into an excluded folder, so this is also the case
- * when a parent of `path` below the watched folder is excluded.
- */
-function isExcludedFromWatch(request: IRecursiveWatchRequest, path: string): boolean {
-	const exclude = parseExcludes(request);
-	for (let current = path; !isEqual(current, request.path, !isLinux);) {
-		if (exclude(current)) {
-			return true;
-		}
-
-		const parent = dirname(current);
-		if (parent === current) {
-			break;
-		}
-		current = parent;
-	}
-
-	return false;
 }
 
 export class ParcelWatcherInstance extends Disposable {
@@ -776,7 +754,7 @@ export class ParcelWatcher extends BaseWatcher implements IRecursiveWatcherWithS
 
 				// Check for overlapping request paths (but preserve symbolic links and excluded folders)
 				const parentRequest = requestTrie.findSubstr(request.path);
-				if (parentRequest && !isExcludedFromWatch(parentRequest, request.path)) {
+				if (parentRequest && !parseExcludes(parentRequest)(request.path)) {
 					if (requestTrie.has(request.path)) {
 						this.trace(`ignoring a request for watching who's path is already watched: ${this.requestToString(request)}`);
 					} else {
