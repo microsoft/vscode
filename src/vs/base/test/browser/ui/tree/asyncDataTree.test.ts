@@ -5,11 +5,13 @@
 
 import assert from 'assert';
 import { IIdentityProvider, IListVirtualDelegate } from '../../../../browser/ui/list/list.js';
-import { AsyncDataTree, CompressibleAsyncDataTree, ITreeCompressionDelegate } from '../../../../browser/ui/tree/asyncDataTree.js';
+import { TreeFindMatchType, TreeFindMode } from '../../../../browser/ui/tree/abstractTree.js';
+import { AsyncDataTree, CompressibleAsyncDataTree, IAsyncFindProvider, IAsyncFindResult, ITreeCompressionDelegate } from '../../../../browser/ui/tree/asyncDataTree.js';
 import { ICompressedTreeNode } from '../../../../browser/ui/tree/compressedObjectTreeModel.js';
 import { ICompressibleTreeRenderer } from '../../../../browser/ui/tree/objectTree.js';
 import { IAsyncDataSource, ITreeNode } from '../../../../browser/ui/tree/tree.js';
-import { timeout } from '../../../../common/async.js';
+import { DeferredPromise, timeout } from '../../../../common/async.js';
+import { errorHandler, setUnexpectedErrorHandler } from '../../../../common/errors.js';
 import { Iterable } from '../../../../common/iterator.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../common/utils.js';
 import { runWithFakedTimers } from '../../../common/timeTravelScheduler.js';
@@ -101,6 +103,159 @@ class Model {
 suite('AsyncDataTree', function () {
 
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
+
+	async function openFind(findProvider: IAsyncFindProvider<Element>) {
+		const container = document.createElement('div');
+		const tree = store.add(new AsyncDataTree<Element, Element>('test', container, new VirtualDelegate(), [new Renderer()], new DataSource(), {
+			keyboardNavigationLabelProvider: { getKeyboardNavigationLabel: element => element.id },
+			contextViewProvider: { showContextView() { }, hideContextView() { }, layout() { } },
+			findProvider
+		}));
+		tree.layout(200);
+		await tree.setInput({ id: 'root', children: [{ id: 'folder' }] });
+		tree.openFind();
+
+		const input = container.querySelector<HTMLInputElement>('.monaco-tree-type-filter input')!;
+		const setQuery = (value: string) => {
+			input.value = value;
+			input.dispatchEvent(new Event('input'));
+		};
+		const status = () => {
+			const element = container.querySelector('.monaco-tree-type-filter-status')!;
+			return element.querySelector('[role="status"]') ? 'searching' : element.textContent;
+		};
+		const hasWarning = () => !!container.querySelector('.monaco-inputbox.warning');
+		return { tree, container, setQuery, status, hasWarning };
+	}
+
+	test('Find keeps progress for a replacement query and shows its count including unloaded matches', () => {
+		return runWithFakedTimers({ useFakeTimers: true }, async () => {
+			const first = new DeferredPromise<IAsyncFindResult<Element>>();
+			const second = new DeferredPromise<IAsyncFindResult<Element>>();
+			const { tree, setQuery, status } = await openFind({ find: pattern => pattern === 'a' ? first.p : second.p });
+
+			const states = [status()];
+			setQuery('a');
+			await timeout(300);
+			states.push(status());
+			setQuery('ab');
+			await first.complete({ matchCount: 10, isMatch: () => false });
+			states.push(status());
+			await timeout(300);
+			states.push(status());
+			await second.complete({ matchCount: 3, isMatch: () => false });
+			states.push(status());
+			tree.closeFind();
+			await timeout(300);
+
+			assert.deepStrictEqual(states, ['', 'searching', 'searching', 'searching', '3']);
+		});
+	});
+
+	test('Find replaces the count when toggling fuzzy match and clears progress on empty input or no response', () => {
+		return runWithFakedTimers({ useFakeTimers: true }, async () => {
+			const late = new DeferredPromise<IAsyncFindResult<Element>>();
+			const { tree, setQuery, status } = await openFind({
+				async find(pattern, { matchType }) {
+					if (pattern === 'late') {
+						return late.p;
+					}
+					return pattern === 'fc' ? { matchCount: matchType === TreeFindMatchType.Fuzzy ? 2 : 0, isMatch: () => false } : undefined;
+				}
+			});
+
+			setQuery('fc');
+			await timeout(300);
+			const states = [status()];
+			tree.findMatchType = TreeFindMatchType.Contiguous;
+			states.push(status());
+			await timeout(300);
+			states.push(status());
+			setQuery('unavailable');
+			await timeout(300);
+			states.push(status());
+			setQuery('late');
+			await timeout(300);
+			setQuery('');
+			states.push(status());
+			await late.complete({ matchCount: 1, isMatch: () => false });
+			await timeout(300);
+			states.push(status());
+			tree.closeFind();
+			await timeout(300);
+
+			assert.deepStrictEqual(states, ['2', 'searching', '0', '', '', '']);
+		});
+	});
+
+	test('Find reruns on a filter click and keeps limited results and their warning across model changes', () => {
+		return runWithFakedTimers({ useFakeTimers: true }, async () => {
+			const { tree, container, setQuery, status, hasWarning } = await openFind({
+				async find(pattern, { findMode }) {
+					const limitHit = findMode === TreeFindMode.Filter;
+					return { matchCount: 3, limitHit, warningMessage: limitHit ? 'Partial results' : undefined, isMatch: () => false };
+				}
+			});
+			const modes: TreeFindMode[] = [];
+			store.add(tree.onDidChangeFindMode(mode => modes.push(mode)));
+			setQuery('f');
+			await timeout(300);
+			const states = [status()];
+			container.querySelector<HTMLElement>('.codicon-list-filter')!.click();
+			states.push(status());
+			await timeout(300);
+			states.push(status());
+			await tree.updateChildren();
+			const warning = hasWarning();
+			tree.closeFind();
+			await timeout(300);
+
+			assert.deepStrictEqual({ modes, states, warning }, { modes: [TreeFindMode.Filter], states: ['3', 'searching', '3+'], warning: true });
+		});
+	});
+
+	test('Find reports only the current failure once and recovers on the next query', () => {
+		return runWithFakedTimers({ useFakeTimers: true }, async () => {
+			const first = new DeferredPromise<IAsyncFindResult<Element>>();
+			const failure = new Error('Search failed');
+			const { tree, setQuery, status, hasWarning } = await openFind({
+				async find(pattern) {
+					if (pattern === 'a') {
+						return first.p;
+					}
+					if (pattern === 'abc') {
+						throw failure;
+					}
+					return { matchCount: 1, isMatch: () => false };
+				}
+			});
+			const errors: Error[] = [];
+			const previousHandler = errorHandler.getUnexpectedErrorHandler();
+			setUnexpectedErrorHandler(error => errors.push(error));
+			try {
+				setQuery('a');
+				await timeout(300);
+				setQuery('ab');
+				setQuery('abc');
+				await first.error(new Error('Superseded search'));
+				await timeout(300);
+				const failed = { status: status(), warning: hasWarning() };
+				setQuery('abcd');
+				await timeout(300);
+				const recovered = { status: status(), warning: hasWarning() };
+				tree.closeFind();
+				await timeout(300);
+
+				assert.deepStrictEqual({ errors, failed, recovered }, {
+					errors: [failure],
+					failed: { status: '', warning: true },
+					recovered: { status: '1', warning: false }
+				});
+			} finally {
+				setUnexpectedErrorHandler(previousHandler);
+			}
+		});
+	});
 
 	test('Collapse state should be preserved across refresh calls', async () => {
 		const container = document.createElement('div');
