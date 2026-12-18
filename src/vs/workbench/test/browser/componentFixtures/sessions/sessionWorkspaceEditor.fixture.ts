@@ -58,7 +58,7 @@ const docs = URI.file('/Users/me/work/vscode-docs');
 const remote = URI.from({ scheme: 'vscode-remote', authority: 'ssh-remote+devbox', path: '/home/me/vscode-copilot-chat' });
 const AGENTS: IRecentSessionWorkspace = { uri: URI.file('/Users/me/AgentsWorkspaces/Agents.code-workspace'), name: 'VS Code Agents', folders: [vscode, docs, remote], owned: true, icon: 'rocket', color: 'terminal.ansiGreen' };
 
-type Interaction = 'rest' | 'focusName' | 'focusIcon' | 'openColors' | 'enableAppearanceColors' | 'focusFolderRow' | 'remotePathHover' | 'newReady' | 'clearName' | 'appearance' | 'appearanceReady' | 'appearanceDuplicate' | 'appearanceOpen' | 'appearanceCustomColor';
+type Interaction = 'rest' | 'focusName' | 'focusIcon' | 'openColors' | 'enableAppearanceColors' | 'focusFolderRow' | 'remotePathHover' | 'newReady' | 'clearName' | 'appearance' | 'appearanceReady' | 'appearanceDuplicate' | 'appearanceOpen' | 'appearanceCustomColor' | 'appearanceEmojiSearch';
 
 /** The window the modal shows over, and the modal part's compact header and border, which it fits the content with. */
 const WINDOW_WIDTH = 1000;
@@ -203,6 +203,12 @@ export default defineThemedFixtureGroup({ path: 'sessions/workspaceEditor/' }, {
 		additionalThemes: ['light2026'],
 		render: context => renderWorkspaceEditor(context, { kind: 'group', group: { id: 'release', name: 'Release work', createdAt: 0, icon: 'rocket', color: '#ff8800' } }, 'appearanceCustomColor'),
 	}),
+	// The icon search also finds emoji
+	EditGroupAppearanceEmojiSearch: defineComponentFixture({
+		labels: { kind: 'screenshot' },
+		additionalThemes: ['light2026', 'darkHighContrast'],
+		render: context => renderWorkspaceEditor(context, { kind: 'group', group: { id: 'release', name: 'Release work', createdAt: 0, icon: '\u{1F680}', color: 'terminal.ansiMagenta' } }, 'appearanceEmojiSearch'),
+	}),
 	EditGroupEmoji: defineComponentFixture({
 		labels: { kind: 'screenshot' },
 		additionalThemes: ['light2026', 'darkHighContrast', 'lightHighContrast'],
@@ -337,7 +343,7 @@ async function renderWorkspaceEditor(context: ComponentFixtureContext, target: S
 			}());
 		},
 	});
-	if (interaction === 'appearance' || interaction === 'appearanceReady' || interaction === 'appearanceDuplicate' || interaction === 'appearanceOpen' || interaction === 'appearanceCustomColor') {
+	if (interaction === 'appearance' || interaction === 'appearanceReady' || interaction === 'appearanceDuplicate' || interaction === 'appearanceOpen' || interaction === 'appearanceCustomColor' || interaction === 'appearanceEmojiSearch') {
 		await (instantiationService.get(IConfigurationService) as TestConfigurationService).setUserConfiguration(AppearanceCustomizationSettings.ENABLED, true);
 	}
 	const widget = disposableStore.add(instantiationService.createInstance(SessionWorkspaceEditorWidget, editorHost, target));
@@ -385,6 +391,17 @@ async function renderWorkspaceEditor(context: ComponentFixtureContext, target: S
 			throw new Error('Expected Custom Color after the colors.');
 		}
 		custom.click();
+	}
+	if (interaction === 'appearanceEmojiSearch') {
+		const search = container.querySelector<HTMLInputElement>('.icon-select-input-container input');
+		if (!search) {
+			throw new Error('Expected the icon search.');
+		}
+		search.value = '\u{1F680}';
+		search.dispatchEvent(new (DOM.getWindow(search).Event)('input', { bubbles: true }));
+		if (!container.querySelector('.icon-select-text')) {
+			throw new Error('Expected the icon search to find the emoji.');
+		}
 	}
 
 	if (interaction === 'remotePathHover') {
