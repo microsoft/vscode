@@ -107,9 +107,7 @@ steps:
         fi
         echo "Startup timers:"
         cat "$TIMERS_FILE"
-      # The x64 app runs under Rosetta on the Apple silicon agents, where it starts
-      # far slower than natively (several minutes since Electron 45).
-      timeoutInMinutes: 15
+      timeoutInMinutes: 5
       displayName: Verify signature
 
   - script: |
