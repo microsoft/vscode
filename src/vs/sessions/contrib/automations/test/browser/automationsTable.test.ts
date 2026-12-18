@@ -342,12 +342,26 @@ suite('Automations modal table', () => {
 		automations.automations.set(automations.automations.get().filter(automation => automation.id !== 'bravo'), undefined);
 		assert.deepStrictEqual({
 			firstScope, secondScope, openedRuns,
-			accessibleSelected: accessible.includes('Alpha run'),
-			accessibleOther: accessible.includes('Bravo run'),
+			accessibleSelected: accessible.split('\n').some(line => line.startsWith('Alpha manual. Completed. ')),
+			accessibleOther: accessible.split('\n').some(line => line.startsWith('Bravo daily. Completed. ')),
 			globalMarkAllRead,
 			historyRemoved: container.querySelector('.automations-modal-history') === null,
 			focusRestored: dom.getActiveElement() === container.querySelector('input'),
-		}, { firstScope: ['Alpha run'], secondScope: ['Bravo run'], openedRuns: [other.resource.toString()], accessibleSelected: true, accessibleOther: false, globalMarkAllRead: null, historyRemoved: true, focusRestored: true });
+		}, { firstScope: ['Alpha manual'], secondScope: ['Bravo daily'], openedRuns: [other.resource.toString()], accessibleSelected: true, accessibleOther: false, globalMarkAllRead: null, historyRemoved: true, focusRestored: true });
+	});
+
+	test('session history names a run of a removed automation the same way in rows and Accessible View', async () => {
+		const { container, automations, historyServices, widget } = setup();
+		const session = createTestSession('Chat renamed by the agent', { resourceId: 'local/removed', status: SessionStatus.Completed }).session;
+		historyServices.sessions.sessions = [session];
+		automations.runs.set([{ id: 'removed-run', automationId: 'removed', sessionResource: session.resource, status: 'completed', trigger: 'manual', startedAt: '2026-02-01T10:00:00Z' }], undefined);
+		container.querySelector<HTMLElement>('.management-modal-nav-item[data-id="runs"]')!.click();
+		await timeout(0);
+		const accessible = widget.getAccessibilityContent().split('\n');
+		assert.deepStrictEqual({
+			rows: [...container.querySelectorAll('.automations-modal-runs-page .session-title')].map(element => element.textContent),
+			accessibleRun: accessible.filter(line => line.includes('Completed.')).map(line => line.split('. ')[0]),
+		}, { rows: ['Unknown'], accessibleRun: ['Unknown'] });
 	});
 
 	test('selected history reveals pages reactively and resets when switching or reopening details', () => {
@@ -364,7 +378,7 @@ suite('Automations modal table', () => {
 		const rows = () => container.querySelectorAll('.automations-modal-history .session-title').length;
 		open();
 		const initial = rows();
-		const includesOlderAccessibleHistory = widget.getAccessibilityContent().includes('Alpha 30');
+		const accessibleHistory = widget.getAccessibilityContent().split('\n').filter(line => line.startsWith('Alpha manual. Completed. ')).length;
 		const more = container.querySelector<HTMLElement>('.automations-modal-history .automations-history-show-more')!;
 		const moreLabel = more.getAttribute('aria-label');
 		more.click();
@@ -378,8 +392,8 @@ suite('Automations modal table', () => {
 		const lastPage = { count: rows(), moreHidden: currentMore.style.display === 'none' };
 		click('Close Details');
 		open();
-		assert.deepStrictEqual({ initial, moreLabel, secondPage, afterSwitch, lastPage, reopened: rows(), includesOlderAccessibleHistory }, {
-			initial: 10, moreLabel: 'Show more sessions, 21 remaining', secondPage: 30, afterSwitch: 10, lastPage: { count: 31, moreHidden: true }, reopened: 10, includesOlderAccessibleHistory: true,
+		assert.deepStrictEqual({ initial, moreLabel, secondPage, afterSwitch, lastPage, reopened: rows(), accessibleHistory }, {
+			initial: 10, moreLabel: 'Show more sessions, 21 remaining', secondPage: 30, afterSwitch: 10, lastPage: { count: 31, moreHidden: true }, reopened: 10, accessibleHistory: 31,
 		});
 	});
 
@@ -547,7 +561,7 @@ suite('Automations modal table', () => {
 		automations.runs.set([], undefined);
 		historyServices.sessionsChanged.fire({ added: [], removed: [session], changed: [] });
 		assert.deepStrictEqual({ before, hydrated, historyAfterClose: container.querySelector('.automations-modal-history') }, {
-			before: 'These sessions aren\'t available yet.', hydrated: 'Hydrated run', historyAfterClose: null,
+			before: 'These sessions aren\'t available yet.', hydrated: 'Alpha manual', historyAfterClose: null,
 		});
 	});
 
@@ -1039,7 +1053,7 @@ suite('Automations modal table', () => {
 		await action().run();
 		assert.deepStrictEqual({ hidden, shown, hiddenAgain: snapshot() }, {
 			hidden: { names: ['Alpha manual', 'Bravo daily', 'Charlie shared'], sessions: [], checked: false },
-			shown: { names: ['Alpha manual', 'Bravo daily', 'Charlie shared', 'Other shared'], sessions: ['Other run'], checked: true },
+			shown: { names: ['Alpha manual', 'Bravo daily', 'Charlie shared', 'Other shared'], sessions: ['Other shared'], checked: true },
 			hiddenAgain: { names: ['Alpha manual', 'Bravo daily', 'Charlie shared'], sessions: [], checked: false },
 		});
 	});
@@ -1220,7 +1234,7 @@ suite('Automations modal table', () => {
 		container.querySelector<HTMLElement>('.management-modal-nav-item[data-id="runs"]')!.click();
 		await timeout(100);
 		const onceRunAgain = () => [...container.querySelectorAll<HTMLElement>('.automations-modal-runs-page .monaco-list-row')]
-			.find(row => row.querySelector('.session-title')?.textContent === 'Once failed')?.querySelector<HTMLElement>('.action-label.codicon-refresh');
+			.find(row => row.querySelector('.session-title')?.textContent === 'Ran once')?.querySelector<HTMLElement>('.action-label.codicon-refresh');
 		const oneTime = { disabled: onceRunAgain()?.classList.contains('disabled'), reason: widget.getAccessibilityContent().includes('One-time automations run only once, so this one can\'t run again.') };
 		onceRunAgain()?.click();
 		await pending.complete({ kind: 'accepted' });

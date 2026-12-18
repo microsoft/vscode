@@ -112,7 +112,9 @@ function describeDecisionOutcome({ action, reason, route }: IModelRouterDecision
 	switch (reason) {
 		case 'carriedOn': return localize('modelRouterDecision.tune.continues', "In {0}, {1} stayed on the {2} route because it continues earlier work, which no route's wording decides.", fileName, message, route);
 		case 'wentBack': return localize('modelRouterDecision.tune.wentBack', "In {0}, {1} went back to the {2} route because it continues earlier work there, which no route's wording decides.", fileName, message, route);
+		case 'movedUp': return localize('modelRouterDecision.tune.movedUp', "In {0}, {1} continues earlier work on a low-cost model, and moved up to the {2} route because it clearly matched it.", fileName, message, route);
 		case 'routeUnavailable': return localize('modelRouterDecision.tune.cannotUse', "In {0}, {1} matched a route that can't be used, so the chat stayed on the {2} route.", fileName, message, route);
+		case 'chatTooLong': return localize('modelRouterDecision.tune.tooLong', "In {0}, {1} matched a route whose model the chat was too long for, so the chat stayed on the {2} route, which no route's wording decides.", fileName, message, route);
 		case 'noClearFit':
 		case 'noRouteWon':
 		case 'noAnswer': return action === 'usedFirst'

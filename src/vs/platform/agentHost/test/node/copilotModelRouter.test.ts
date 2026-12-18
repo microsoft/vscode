@@ -349,6 +349,45 @@ suite('CopilotModelRouter', () => {
 		], ['carriesOn', 'returns', 'switch', 'switch', 'switch', 'samePick', 'lowScore']);
 	});
 
+	test('a chat on a low-cost model moves up for a message that carries on with its work and clearly fits a route on a costlier model', async () => {
+		const call: IModelRouterPickCall = { decisionModel: 'decider', durationMs: 1, text: 'hi', input: 'hi', inputKind: 'text', routes: [], questions: [] };
+		const priced = (haiku: string | undefined, opus: string | undefined) => [{ ...model('haiku'), ...(haiku ? { _meta: { priceCategory: haiku } } : {}) }, { ...model('opus'), ...(opus ? { _meta: { priceCategory: opus } } : {}) }];
+		const route = async (available: readonly IAgentModelInfo[], fit: number, current = 'haiku', conversationTokens?: number) => {
+			const other = current === 'haiku' ? 'opus' : 'haiku';
+			const picker = new FakePicker({ model: other, confidence: fit, probabilities: { [other]: fit, [current]: 1 - fit }, carriesOn: { route: current, probability: 0.9 }, call });
+			const resolution = await resolve({ file: routerFile('switching: auto\neffort: off\n'), models: available, previousTurns: [routedTurn({ router: 'daily', chosenModel: current }, conversationTokens)], picker, text: 'this needs a deeper look and a fix' });
+			const reply = resolution.decisions?.[0].turn.responseParts[0];
+			const marker = resolution.decisions?.[0].turn.responseParts.at(-1);
+			// Whether the routes' scores decided the turn, which a client's card says.
+			const decided = marker?.kind === ResponsePartKind.SystemNotification ? readAgentSystemNotificationMeta(marker).modelRouterDecision?.card?.matchDecided : undefined;
+			return { selection: resolution.selection?.id, kept: resolution.routed?.kept, decided, why: reply?.kind === ResponsePartKind.Markdown ? reply.content.split('\n')[2] : undefined };
+		};
+		const [lowHaiku, highOpus] = priced('low', 'high');
+		const stays = 'This message continues the **haiku** work, so the chat stayed on that route. On its own it fits **opus** best, but a message that continues earlier work doesn\'t move.';
+		assert.deepStrictEqual({
+			clearFit: await route(priced('low', 'high'), 0.8),
+			weakerFit: await route(priced('low', 'high'), 0.79),
+			// Only a low-cost model is one a chat has outgrown, and only a costlier model is a move up.
+			fromMediumCost: await route(priced('medium', 'high'), 0.9),
+			toSameCost: await route(priced('low', 'low'), 0.9),
+			down: await route(priced('low', 'high'), 0.9, 'opus'),
+			// A host that reports no price category moves nothing.
+			costNotKnown: await route(priced(undefined, undefined), 0.9),
+			targetCostNotKnown: await route(priced('low', undefined), 0.9),
+			// The chat stays for its length, and it is the costlier model that it is too long for.
+			tooLong: await route([lowHaiku, { ...highOpus, maxPromptTokens: 100_000 }], 0.9, 'haiku', 150_000),
+		}, {
+			clearFit: { selection: 'opus', kept: undefined, decided: true, why: 'This message continues the **haiku** work, but it clearly matches the **opus** route, which runs on a costlier model, so the chat moved up to it.' },
+			weakerFit: { selection: 'haiku', kept: true, decided: false, why: stays },
+			fromMediumCost: { selection: 'haiku', kept: true, decided: false, why: stays },
+			toSameCost: { selection: 'haiku', kept: true, decided: false, why: stays },
+			down: { selection: 'opus', kept: true, decided: false, why: 'This message continues the **opus** work, so the chat stayed on that route. On its own it fits **haiku** best, but a message that continues earlier work doesn\'t move.' },
+			costNotKnown: { selection: 'haiku', kept: true, decided: false, why: stays },
+			targetCostNotKnown: { selection: 'haiku', kept: true, decided: false, why: stays },
+			tooLong: { selection: 'haiku', kept: true, decided: true, why: 'This message fits the **opus** route, but this chat is too long for OPUS, so it stayed on **haiku** rather than compact the conversation.' },
+		});
+	});
+
 	test('a chat that left its work for a question on the side goes back to that work\'s route', async () => {
 		// The message reads as quick work on its own, but it carries on with the turn that ran on opus.
 		const picker = new FakePicker({ model: 'haiku', confidence: 0.9, probabilities: { haiku: 0.9, opus: 0.1 }, carriesOn: { route: 'opus', probability: 0.9 } });
@@ -363,6 +402,43 @@ suite('CopilotModelRouter', () => {
 		const picker = new FakePicker({ model: 'haiku', confidence: 0.9, probabilities: { haiku: 0.9, opus: 0.1 } });
 		const resolution = await resolve({ file: routerFile('switching: auto\n'), previousTurns: [routedTurn({ router: 'daily', chosenModel: 'opus', switchedFrom: 'haiku' })], picker, text: 'rename this variable' });
 		assert.deepStrictEqual({ selection: resolution.selection?.id, switchedFrom: resolution.routed?.switchedFrom }, { selection: 'haiku', switchedFrom: 'opus' });
+	});
+
+	test('a follow-up moves to a model only on a context window its conversation fits, and otherwise stays', async () => {
+		const call: IModelRouterPickCall = { decisionModel: 'decider', durationMs: 1, text: 'hi', input: 'hi', inputKind: 'text', routes: [], questions: [] };
+		const picker = new FakePicker({ model: 'haiku', confidence: 0.9, probabilities: { haiku: 0.9, opus: 0.1 }, call });
+		const tiered: IAgentModelInfo = { ...model('haiku'), configSchema: { type: 'object', properties: { [ContextSizeConfigKey]: createContextSizeConfigSchemaPropertyFromLimits(100_000, 936_000)! } } };
+		const untiered: IAgentModelInfo = { ...model('haiku'), maxPromptTokens: 100_000 };
+		// A message that carries on with earlier work on another route goes back to it by the same rule.
+		const goesBack = new FakePicker({ model: 'opus', confidence: 0.9, probabilities: { opus: 0.9, haiku: 0.1 }, carriesOn: { route: 'haiku', probability: 0.9 }, call });
+		const route = async (haiku: IAgentModelInfo, conversationTokens: number, asked: IModelRouterPicker = picker) => {
+			const resolution = await resolve({ file: routerFile('switching: auto\neffort: off\n'), models: [haiku, model('opus')], previousTurns: [routedTurn({ router: 'daily', chosenModel: 'opus' }, conversationTokens)], picker: asked, text: 'rename this variable' });
+			const reply = resolution.decisions?.[0].turn.responseParts[0];
+			const marker = resolution.decisions?.[0].turn.responseParts.at(-1);
+			// Whether the routes' scores decided the turn, which a client's card says.
+			const decided = marker?.kind === ResponsePartKind.SystemNotification ? readAgentSystemNotificationMeta(marker).modelRouterDecision?.card?.matchDecided : undefined;
+			return { selection: resolution.selection, kept: resolution.routed?.kept, decided, why: reply?.kind === ResponsePartKind.Markdown ? reply.content.split('\n')[2] : undefined };
+		};
+		assert.deepStrictEqual([
+			await route(tiered, 50_000),
+			await route(tiered, 150_000),
+			await route(untiered, 150_000),
+			await route(untiered, 150_000, goesBack),
+		], [
+			{ selection: { id: 'haiku' }, kept: undefined, decided: true, why: 'This message starts new work, and it matches the **haiku** route: "Small edits."' },
+			{ selection: { id: 'haiku', config: { [ContextSizeConfigKey]: 936_000 } }, kept: undefined, decided: true, why: 'This message starts new work, and it matches the **haiku** route: "Small edits."' },
+			{ selection: { id: 'opus' }, kept: true, decided: true, why: 'This message fits the **haiku** route, but this chat is too long for HAIKU, so it stayed on **opus** rather than compact the conversation.' },
+			// The earlier work named the route to go back to, not the routes' scores, which say opus.
+			{ selection: { id: 'opus' }, kept: true, decided: false, why: 'This message continues the **haiku** work, but this chat is too long for HAIKU, so it stayed on **opus** rather than compact the conversation.' },
+		]);
+	});
+
+	test('a follow-up moves between routes on one model however long the chat is, as that moves no conversation', async () => {
+		const content = 'version: 1\ndescription: Test.\neffort: off\nswitching: auto\nroutes:\n  - name: feature\n    model: opus\n    when: Building.\n  - name: bug-fix\n    model: opus\n    when: Fixing.\n';
+		const file: IModelRouterFile = { ...routerFile(), router: parseModelRouter(content, 'daily.model-router.yaml').router };
+		const picker = new FakePicker({ model: 'bug-fix', confidence: 0.9, probabilities: { 'bug-fix': 0.9, feature: 0.1 } });
+		const moved = await engine.resolve({ chat: 'chat-1', modelId: 'model-router:daily', file, text: 'fix the crash', models: [{ ...model('opus'), maxPromptTokens: 100_000 }, model('haiku')], previousTurns: [routedTurn({ router: 'daily', chosenModel: 'opus', routeName: 'feature' }, 150_000)], picker });
+		assert.deepStrictEqual(moved.routed, { router: 'daily', chosenModel: 'opus', routeName: 'bug-fix', switchedFrom: 'opus', preference: 'Fixing.' });
 	});
 
 	test('switching to this router, from another router or a hand-picked model, routes afresh', async () => {
@@ -528,6 +604,23 @@ suite('CopilotModelRouter', () => {
 			nothingLater: true,
 			continueAlone: true,
 		});
+	});
+
+	test('keeps the model without asking for a follow-up that only tells the agent to carry on', async () => {
+		const picker = new FakePicker({ model: 'opus', confidence: 0.9, probabilities: { opus: 0.9, haiku: 0.1 } });
+		const asks = async (text: string) => {
+			const before = picker.requests.length;
+			await engine.resolve({ chat: 'chat-1', modelId: 'model-router:daily', file: routerFile('switching: auto\n'), text, models, previousTurns: [routedTurn({ router: 'daily', chosenModel: 'haiku' })], picker });
+			return picker.requests.length > before;
+		};
+		const messages = ['ok', 'Try now.', 'try again', 'confirm', 'keep going', 'ok, keep going', 'cool do it', 'yes please', 'OK try again please!', 'try now with the new token', 'confirm the fix works', 'ok so what is next?', 'please'];
+		const asked: string[] = [];
+		for (const message of messages) {
+			if (await asks(message)) {
+				asked.push(message);
+			}
+		}
+		assert.deepStrictEqual(asked, ['try now with the new token', 'confirm the fix works', 'ok so what is next?', 'please']);
 	});
 
 	test('picks a named route by name, even when two run on the same model, and keeps it for the chat', async () => {

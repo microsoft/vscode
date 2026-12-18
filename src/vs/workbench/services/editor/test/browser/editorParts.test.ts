@@ -26,7 +26,7 @@ import { IStorageService } from '../../../../../platform/storage/common/storage.
 import { IThemeService } from '../../../../../platform/theme/common/themeService.js';
 import { IEditorGroupView, IEditorGroupViewOptions, IEditorPartsView } from '../../../../browser/parts/editor/editor.js';
 import { EditorPart } from '../../../../browser/parts/editor/editorPart.js';
-import { AuxiliaryEditorPartImpl } from '../../../../browser/parts/editor/auxiliaryEditorPart.js';
+import { AuxiliaryEditorPartImpl, IAuxiliaryEditorPartOpenOptions, withConfiguredWindowMode } from '../../../../browser/parts/editor/auxiliaryEditorPart.js';
 import { PART_GRID_CLASS } from '../../../../browser/parts/editor/partGridClass.js';
 import { EditorGroupLockActionsHiddenContext } from '../../../../common/contextkeys.js';
 import { EditorCloseContext, EditorExtensions, EditorsOrder, IEditorFactoryRegistry, IEditorOpenContext, IEditorSerializer } from '../../../../common/editor.js';
@@ -38,7 +38,7 @@ import { createEditorParts, registerTestEditor, TestEditorParts, TestFileEditorI
 import { EditorInput } from '../../../../common/editor/editorInput.js';
 import { UntitledTextEditorInput } from '../../../untitled/common/untitledTextEditorInput.js';
 import { IUntitledTextEditorService } from '../../../untitled/common/untitledTextEditorService.js';
-import { IAuxiliaryWindowService } from '../../../auxiliaryWindow/browser/auxiliaryWindowService.js';
+import { AuxiliaryWindowMode, IAuxiliaryWindowService } from '../../../auxiliaryWindow/browser/auxiliaryWindowService.js';
 import { IHostService } from '../../../host/browser/host.js';
 import { IWorkbenchLayoutService } from '../../../layout/browser/layoutService.js';
 import { GroupDirection, GroupsOrder, IEditorGroup, IEditorGroupsService, IEditorPart, IEditorWorkingSet, IEditorWorkingSetOptions } from '../../common/editorGroupsService.js';
@@ -419,6 +419,24 @@ suite('Editor Parts', () => {
 			{ path: '/clean.txt', context: EditorCloseContext.SWITCH },
 			{ path: '/saved.txt', context: EditorCloseContext.SWITCH }
 		]);
+	});
+
+	test('resizing a group towards a direction resizes it within its own part', async () => {
+		const { instantiationService, parts } = await createServices();
+		const container = mainWindow.document.body.appendChild(mainWindow.document.createElement('div'));
+		disposables.add({ dispose: () => container.remove() });
+		const auxiliary = disposables.add(instantiationService.createInstance(AuxiliaryEditorPartImpl, mainWindow.vscodeWindowId, parts, undefined, 'Auxiliary'));
+		disposables.add(parts.registerPart(auxiliary));
+		auxiliary.create(container);
+		auxiliary.layout(800, 600, 0, 0);
+		parts.testMainPart.layout(800, 600, 0, 0);
+
+		const groups = [auxiliary, parts.testMainPart].flatMap(part => [part.activeGroup, part.addGroup(part.activeGroup, GroupDirection.RIGHT)]);
+		const widths = () => groups.map(group => parts.getSize(group).width);
+		const initial = widths();
+
+		parts.resizeGroup(groups[1].id, GroupDirection.LEFT, 60);
+		assert.deepStrictEqual(widths(), [initial[0] - 60, initial[1] + 60, initial[2], initial[3]]);
 	});
 
 	test('applying a working set with preserved focus moves the focus of an editor to the new active editor and leaves other focus alone', async () => {
@@ -819,5 +837,16 @@ suite('Editor Parts', () => {
 		await part.activeGroup.closeAllEditors({ force: true });
 
 		assert.deepStrictEqual({ confirmations, editors: part.activeGroup.editors.length }, { confirmations: 1, editors: 1 });
+	});
+
+	test('a new editor window opens in the mode of workbench.editor.newWindowDimensions, unless it has bounds, a mode or is compact', () => {
+		const configurationService = new TestConfigurationService({ workbench: { editor: { newWindowDimensions: 'maximized' } } });
+		const modeOf = (options?: IAuxiliaryEditorPartOpenOptions) => withConfiguredWindowMode(options, configurationService)?.mode;
+
+		const modes = [modeOf(), modeOf({ bounds: { x: 10, y: 10 } }), modeOf({ mode: AuxiliaryWindowMode.Normal }), modeOf({ compact: true })];
+		configurationService.setUserConfiguration('workbench.editor.newWindowDimensions', 'default');
+		modes.push(modeOf());
+
+		assert.deepStrictEqual(modes, [AuxiliaryWindowMode.Maximized, undefined, AuxiliaryWindowMode.Normal, undefined, undefined]);
 	});
 });

@@ -396,6 +396,13 @@ export const platformSessionSchema = createSchema({
 		sessionMutable: true,
 		chatMutable: true,
 	}),
+	[SessionConfigKey.SandboxSource]: schemaProperty<string>({
+		type: 'string',
+		title: localize('agentHost.sessionConfig.sandboxSource', "Sandbox Source"),
+		description: localize('agentHost.sessionConfig.sandboxSourceDescription', "Identifies which client profile's sandbox settings apply to this chat."),
+		sessionMutable: true,
+		chatMutable: true,
+	}),
 	[SessionConfigKey.AutoApprove]: schemaProperty<AutoApproveLevel>({
 		type: 'string',
 		title: localize('agentHost.sessionConfig.autoApprove', "Approvals"),
@@ -576,6 +583,11 @@ export const AgentHostNextActionPredictionEnabledDefault = false;
 export const AgentHostNextActionPredictionWorkIqConfigKey = 'nextActionPredictionWorkIq';
 export const AgentHostNextActionPredictionHarnessAnswerQuestionsConfigKey = 'nextActionPredictionHarnessAnswerQuestions';
 export const AgentHostNextActionPredictionHarnessApplySteersConfigKey = 'nextActionPredictionHarnessApplySteers';
+export const AgentHostNextActionPredictionSuggestRepliesConfigKey = 'nextActionPredictionSuggestReplies';
+export const AgentHostNextActionPredictionSuggestSteersConfigKey = 'nextActionPredictionSuggestSteers';
+export const AgentHostNextActionPredictionSuggestRedraftsConfigKey = 'nextActionPredictionSuggestRedrafts';
+export const AgentHostNextActionPredictionSuggestAnswersConfigKey = 'nextActionPredictionSuggestAnswers';
+export const AgentHostNextActionPredictionSuggestPlanReviewsConfigKey = 'nextActionPredictionSuggestPlanReviews';
 
 export const AgentHostWorkspaceTrustConfigKey = 'workspaceTrust';
 
@@ -717,6 +729,9 @@ export type AgentHostAgentOrchestrationLimits = 'on' | 'off';
 export const AgentHostSessionModelOptionsConfigKey = 'sessionModelOptions';
 export const agentHostSessionModelOptionsValues = ['off', 'inline', 'tool'] as const;
 export type AgentHostSessionModelOptions = typeof agentHostSessionModelOptionsValues[number];
+
+/** Root config key controlling the host-provided `request_agent_handoff` tool. */
+export const AgentHostHandoffsEnabledConfigKey = 'handoffsEnabled';
 
 /** Root config key forwarded from the renderer for the artifact tools and their instruction. */
 export const AgentHostArtifactToolsConfigKey = 'artifactTools';
@@ -1083,6 +1098,36 @@ export const platformRootSchema = createSchema({
 		description: localize('agentHost.config.nextActionPredictionHarnessApplySteers.description', "VS Code's `chat.nextActionPrediction.harness.applySteers` setting: whether, in autopilot, Next Action Prediction sends its steers to the running agent itself."),
 		default: false,
 	}),
+	[AgentHostNextActionPredictionSuggestRepliesConfigKey]: schemaProperty<boolean>({
+		type: 'boolean',
+		title: localize('agentHost.config.nextActionPredictionSuggestReplies.title', "Next Action Prediction: Suggest Replies"),
+		description: localize('agentHost.config.nextActionPredictionSuggestReplies.description', "Whether Next Action Prediction suggests a reply when the agent hands back on its own. A suggestion the user asks for is unaffected."),
+		default: true,
+	}),
+	[AgentHostNextActionPredictionSuggestSteersConfigKey]: schemaProperty<boolean>({
+		type: 'boolean',
+		title: localize('agentHost.config.nextActionPredictionSuggestSteers.title', "Next Action Prediction: Suggest Steers"),
+		description: localize('agentHost.config.nextActionPredictionSuggestSteers.description', "Whether Next Action Prediction suggests steers while the agent works on its own. A suggestion the user asks for is unaffected."),
+		default: true,
+	}),
+	[AgentHostNextActionPredictionSuggestRedraftsConfigKey]: schemaProperty<boolean>({
+		type: 'boolean',
+		title: localize('agentHost.config.nextActionPredictionSuggestRedrafts.title', "Next Action Prediction: Suggest Redrafts"),
+		description: localize('agentHost.config.nextActionPredictionSuggestRedrafts.description', "Whether Next Action Prediction suggests a redraft of the reply the user is typing on its own. A suggestion the user asks for is unaffected."),
+		default: true,
+	}),
+	[AgentHostNextActionPredictionSuggestAnswersConfigKey]: schemaProperty<boolean>({
+		type: 'boolean',
+		title: localize('agentHost.config.nextActionPredictionSuggestAnswers.title', "Next Action Prediction: Suggest Answers"),
+		description: localize('agentHost.config.nextActionPredictionSuggestAnswers.description', "Whether Next Action Prediction suggests answers to the agent's questions on its own. A suggestion the user asks for is unaffected."),
+		default: true,
+	}),
+	[AgentHostNextActionPredictionSuggestPlanReviewsConfigKey]: schemaProperty<boolean>({
+		type: 'boolean',
+		title: localize('agentHost.config.nextActionPredictionSuggestPlanReviews.title', "Next Action Prediction: Suggest Plan Reviews"),
+		description: localize('agentHost.config.nextActionPredictionSuggestPlanReviews.description', "Whether Next Action Prediction suggests a response to the agent's plan on its own. A suggestion the user asks for is unaffected."),
+		default: true,
+	}),
 	[AgentHostSystemProxyEnabledConfigKey]: schemaProperty<boolean>({
 		type: 'boolean',
 		title: localize('agentHost.config.systemProxyEnabled.title', "System Proxy Discovery"),
@@ -1098,7 +1143,7 @@ export const platformRootSchema = createSchema({
 	[AgentHostComputerUseEnabledConfigKey]: schemaProperty<boolean>({
 		type: 'boolean',
 		title: localize('agentHost.config.computerUseEnabled.title', "Computer Use"),
-		description: localize('agentHost.config.computerUseEnabled.description', "Whether Copilot agent sessions on macOS and Windows offer GitHub's Computer Use plugin to operate desktop applications on the machine running the agent host."),
+		description: localize('agentHost.config.computerUseEnabled.description', "Whether Copilot agent sessions on macOS, Windows, and Linux offer GitHub's Computer Use plugin to operate desktop applications on the machine running the agent host."),
 		default: false,
 	}),
 	[AgentHostBrowserUseEnabledConfigKey]: schemaProperty<boolean>({
@@ -1210,6 +1255,12 @@ export const platformRootSchema = createSchema({
 			localize('agentHost.config.sessionModelOptions.tool', "Agents can also choose a reasoning effort and context size, and list the models and their options with `list_models`."),
 		],
 		default: 'off',
+	}),
+	[AgentHostHandoffsEnabledConfigKey]: schemaProperty<boolean>({
+		type: 'boolean',
+		title: localize('agentHost.config.handoffs.title', "Agent Handoffs"),
+		description: localize('agentHost.config.handoffs.description', "Whether agents can offer user-confirmed handoffs to another agent with a follow-up prompt."),
+		default: false,
 	}),
 	[AgentHostArtifactToolsConfigKey]: schemaProperty<boolean>({
 		type: 'boolean',

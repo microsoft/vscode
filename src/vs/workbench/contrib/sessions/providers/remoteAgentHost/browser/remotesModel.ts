@@ -373,7 +373,7 @@ export class RemotesModel extends Disposable implements IRemotesModel {
 		this._register(autorun(reader => {
 			providersChanged.read(reader);
 			sessionsChanged.read(reader);
-			environmentAvailabilityService.available.read(reader);
+			environmentAvailabilityService.hostPolicy.read(reader);
 			// Read unconditionally: `update` only reads them while GitHub environments are enabled.
 			remoteSharing.shareable.read(reader);
 			remoteSharing.shares.read(reader);
@@ -927,6 +927,7 @@ export class RemotesModel extends Disposable implements IRemotesModel {
 		if (this._store.isDisposed || !this.enabled) {
 			throw new CancellationError();
 		}
+		await this.unshareBeforeRemoval(id);
 		await this.devContainerService.deleteEnvironment(id);
 	}
 

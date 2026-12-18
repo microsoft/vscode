@@ -116,6 +116,11 @@ export interface IMaterializeContext {
 	readonly serverToolHost?: IAgentServerToolHost;
 }
 
+interface IClaudeLaunchTelemetry {
+	readonly telemetry: IAgentHostNativeOTelConfig | undefined;
+	readonly traceContext: IAgentHostTraceContext | undefined;
+}
+
 function resolveCurrentPermissionMode(
 	configurationService: IAgentConfigurationService,
 	resource: URI,
@@ -155,11 +160,7 @@ export class ClaudeAgentSession extends Disposable implements IRematerializer {
 	private _hostInstructions: readonly string[] | undefined;
 
 	private _pipeline: ClaudeSdkPipeline | undefined;
-	private _rebuildContext: {
-		readonly context: IMaterializeContext;
-		readonly telemetry: IAgentHostNativeOTelConfig | undefined;
-		readonly traceContext: IAgentHostTraceContext | undefined;
-	} | undefined;
+	private _rebuildContext: { readonly context: IMaterializeContext; readonly telemetryContext: IClaudeLaunchTelemetry } | undefined;
 	private _chatChannelUri: URI;
 	private readonly _mcpEnablementSequencer = new Sequencer();
 	private _lastReconciledMcpEnablement: ReadonlyMap<string, boolean> | undefined;
@@ -651,39 +652,7 @@ export class ClaudeAgentSession extends Disposable implements IRematerializer {
 
 		const permissionMode = resolveCurrentPermissionMode(this._configurationService, launchOwner, this._chatChannelUri, this._inheritedPermissionMode, this._permissionModeFallback);
 		const launchPolicyRestricted = this._isAutoApprovePolicyRestricted();
-		const plugins = this._desiredClientPluginConfigs(launchOwner);
-		this.clientCustomizationsDiff.consume(plugins.map(plugin => plugin.uri));
-		const mcpLaunchEnablementRevision = this._mcpLaunchEnablementRevision;
-		const { mcpServers, deniedMcpServers, allowedTools, agentMergeRestrictedMcpServerNames } = await this._buildStartupToolWiring(launchOwner, ctx.serverToolHost);
-		const agentName = await resolveClaudeAgentName(this._provisionalAgent, this._fileService, this._logService, this.sessionId);
-		const telemetry = await this._otelService.getNativeSdkTelemetryConfig();
-		const traceContext = this._otelService.getSessionTraceContext(this.sessionId, ctx.resource.toString());
-
-		const options = await buildOptions(
-			{
-				sessionId: this.sessionId,
-				workingDirectory: this.workingDirectory,
-				additionalDirectories: this._appliedAdditionalDirectories,
-				model: this._provisionalModel,
-				abortController: this.abortController,
-				permissionMode,
-				canUseTool: ctx.canUseTool,
-				onElicitation: ctx.onElicitation,
-				isResume: ctx.isResume,
-				resumeSessionAt: this._pendingResumeSessionAt,
-				mcpServers,
-				deniedMcpServers,
-				allowedTools,
-				plugins,
-				agent: agentName,
-				telemetry,
-				traceContext,
-				getUserPromptAdditionalContext: () => this._hostInstructions?.join('\n\n'),
-				onPreToolUse: (toolName, input) => this._restrictAgentMergeGitHubTool(toolName, input, agentMergeRestrictedMcpServerNames),
-			},
-			ctx.transport,
-			data => this._logService.error(`[Claude SDK stderr] ${data}`),
-		);
+		const { options, mcpLaunchEnablementRevision, telemetryContext } = await this._prepareLaunch(ctx, launchOwner, ctx.transport, permissionMode, this.abortController);
 
 		this._logService.info(`[Claude] session ${this.sessionId}: enableFileCheckpointing=${options.enableFileCheckpointing} isResume=${ctx.isResume}`);
 
@@ -771,7 +740,7 @@ export class ClaudeAgentSession extends Disposable implements IRematerializer {
 			throw new CancellationError();
 		}
 
-		this._rebuildContext = { context: ctx, telemetry, traceContext };
+		this._rebuildContext = { context: ctx, telemetryContext };
 		pipeline.attachRematerializer(this);
 		await this._reconcileMcpServerEnablement();
 
@@ -792,7 +761,7 @@ export class ClaudeAgentSession extends Disposable implements IRematerializer {
 		if (!this._rebuildContext) {
 			throw new Error(`Cannot rebuild Claude session ${this.sessionId}: not materialized`);
 		}
-		const { context: ctx, telemetry, traceContext } = this._rebuildContext;
+		const { context: ctx, telemetryContext } = this._rebuildContext;
 		const pipeline = this._requirePipeline();
 		const launchOwner = ctx.owner.get();
 		const liveMode = resolveCurrentPermissionMode(this._configurationService, launchOwner, this._chatChannelUri, this._inheritedPermissionMode, this._permissionModeFallback);
@@ -800,48 +769,22 @@ export class ClaudeAgentSession extends Disposable implements IRematerializer {
 		let rebuildWarm: WarmQuery | undefined;
 		try {
 			// Only a staged provider switch may replace the materialized transport.
-			const rebuildTransport = this._pendingSwitchTransport ?? this._materializedTransport;
-			if (!rebuildTransport) {
+			const transport = this._pendingSwitchTransport ?? this._materializedTransport;
+			if (!transport) {
 				throw new Error(`Cannot rebuild Claude session ${this.sessionId}: no transport resolved`);
 			}
 			this._watchCustomizations(this.workingDirectories);
-			const rebuildPlugins = this._desiredClientPluginConfigs(launchOwner);
-			this.clientCustomizationsDiff.consume(rebuildPlugins.map(plugin => plugin.uri));
-			const rebuildMcpLaunchEnablementRevision = this._mcpLaunchEnablementRevision;
-			const { mcpServers: rebuildMcp, deniedMcpServers: rebuildDeniedMcpServers, allowedTools: rebuildAllowedTools, agentMergeRestrictedMcpServerNames: rebuildAgentMergeRestrictedMcpServerNames } = await this._buildStartupToolWiring(launchOwner, ctx.serverToolHost);
-			const rebuildAgentName = await resolveClaudeAgentName(this._provisionalAgent, this._fileService, this._logService, this.sessionId);
-			const rebuildOptions = await buildOptions(
-				{
-					sessionId: this.sessionId,
-					workingDirectory: this.workingDirectory!,
-					additionalDirectories: this._desiredAdditionalDirectories,
-					model: this._provisionalModel,
-					abortController: rebuildAbort,
-					permissionMode: liveMode,
-					canUseTool: ctx.canUseTool,
-					onElicitation: ctx.onElicitation,
-					isResume: ctx.isResume || pipeline.isResumed,
-					resumeSessionAt: this._pendingResumeSessionAt,
-					mcpServers: rebuildMcp,
-					deniedMcpServers: rebuildDeniedMcpServers,
-					allowedTools: rebuildAllowedTools,
-					plugins: rebuildPlugins,
-					agent: rebuildAgentName,
-					telemetry,
-					traceContext,
-					getUserPromptAdditionalContext: () => this._hostInstructions?.join('\n\n'),
-					onPreToolUse: (toolName, input) => this._restrictAgentMergeGitHubTool(toolName, input, rebuildAgentMergeRestrictedMcpServerNames),
-				},
-				rebuildTransport,
-				data => this._logService.error(`[Claude SDK stderr] ${data}`),
-			);
-			this._logService.info(`[Claude] session ${this.sessionId}: rebuild isResume=${!!rebuildOptions.resume} agent=${rebuildOptions.agent ?? '(none)'}`);
-			rebuildWarm = await this._sdkService.startup({ options: rebuildOptions });
+			const { options, mcpLaunchEnablementRevision } = await this._prepareLaunch(ctx, launchOwner, transport, liveMode, rebuildAbort, {
+				pipeline,
+				telemetryContext,
+			});
+			this._logService.info(`[Claude] session ${this.sessionId}: rebuild isResume=${!!options.resume} agent=${options.agent ?? '(none)'}`);
+			rebuildWarm = await this._sdkService.startup({ options });
 			this._pendingResumeSessionAt = undefined;
-			this._appliedMcpLaunchEnablementRevision = rebuildMcpLaunchEnablementRevision;
+			this._appliedMcpLaunchEnablementRevision = mcpLaunchEnablementRevision;
 			this._appliedAdditionalDirectories = this._desiredAdditionalDirectories;
-			this._transportKind = rebuildTransport.kind;
-			this._materializedTransport = rebuildTransport;
+			this._transportKind = transport.kind;
+			this._materializedTransport = transport;
 			if (this._pendingSwitchTransport) {
 				this._pendingTransportSwitch = false;
 				this._pendingSwitchTransport = undefined;
@@ -856,6 +799,56 @@ export class ClaudeAgentSession extends Disposable implements IRematerializer {
 			this.clientCustomizationsDiff.markDirty();
 			throw err;
 		}
+	}
+
+	private async _prepareLaunch(
+		ctx: IMaterializeContext,
+		launchOwner: URI,
+		transport: ClaudeTransport,
+		permissionMode: ClaudePermissionMode,
+		abortController: AbortController,
+		rebuild?: { readonly pipeline: ClaudeSdkPipeline; readonly telemetryContext: IClaudeLaunchTelemetry },
+	): Promise<{
+		options: Options;
+		mcpLaunchEnablementRevision: number;
+		telemetryContext: IClaudeLaunchTelemetry;
+	}> {
+		const plugins = this._desiredClientPluginConfigs(launchOwner);
+		this.clientCustomizationsDiff.consume(plugins.map(plugin => plugin.uri));
+		const mcpLaunchEnablementRevision = this._mcpLaunchEnablementRevision;
+		const { mcpServers, deniedMcpServers, allowedTools, agentMergeRestrictedMcpServerNames } = await this._buildStartupToolWiring(launchOwner, ctx.serverToolHost);
+		const agentName = await resolveClaudeAgentName(this._provisionalAgent, this._fileService, this._logService, this.sessionId);
+		const telemetryContext = rebuild
+			? rebuild.telemetryContext
+			: {
+				telemetry: await this._otelService.getNativeSdkTelemetryConfig(),
+				traceContext: this._otelService.getSessionTraceContext(this.sessionId, ctx.resource.toString()),
+			};
+		const options = await buildOptions(
+			{
+				sessionId: this.sessionId,
+				workingDirectory: this.workingDirectory!,
+				additionalDirectories: this._desiredAdditionalDirectories,
+				model: this._provisionalModel,
+				abortController,
+				permissionMode,
+				canUseTool: ctx.canUseTool,
+				onElicitation: ctx.onElicitation,
+				isResume: ctx.isResume || !!rebuild?.pipeline.isResumed,
+				resumeSessionAt: this._pendingResumeSessionAt,
+				mcpServers,
+				deniedMcpServers,
+				allowedTools,
+				plugins,
+				agent: agentName,
+				...telemetryContext,
+				getUserPromptAdditionalContext: () => this._hostInstructions?.join('\n\n'),
+				onPreToolUse: (toolName, input) => this._restrictAgentMergeGitHubTool(toolName, input, agentMergeRestrictedMcpServerNames),
+			},
+			transport,
+			data => this._logService.error(`[Claude SDK stderr] ${data}`),
+		);
+		return { options, mcpLaunchEnablementRevision, telemetryContext };
 	}
 
 	/**
@@ -1116,6 +1109,9 @@ export class ClaudeAgentSession extends Disposable implements IRematerializer {
 		} finally {
 			this._hostInstructions = undefined;
 			this._agentMergeTurn = false;
+			// MCP handlers run before the turn's `result`, so a client tool
+			// result still buffered here can no longer be consumed.
+			this._pendingClientToolCalls.clearBufferedResults();
 		}
 	}
 
@@ -1210,6 +1206,7 @@ export class ClaudeAgentSession extends Disposable implements IRematerializer {
 			this._pendingPermissions.denyAll(false);
 			this._skippedServerToolResults.clear();
 			this._pendingUserInputs.denyAll({ response: ChatInputResponseKind.Cancel });
+			this._pendingClientToolCalls.clearBufferedResults();
 		}
 	}
 
@@ -1378,6 +1375,12 @@ export class ClaudeAgentSession extends Disposable implements IRematerializer {
 		if (!pipeline || pipeline.isAborted) {
 			return Promise.resolve(false);
 		}
+		// The workbench confirms and runs a client tool when its call is ready, which can be before
+		// the SDK asks for permission; that confirmation found nothing parked, so honor the result
+		if (this._pendingClientToolCalls.hasBufferedResult(args.toolUseID)) {
+			this._logService.info(`[Claude:${this.sessionId}] Auto-approving client tool ${args.state.toolName} because its result arrived before the permission request`);
+			return Promise.resolve(true);
+		}
 		const fire = async () => {
 			let mcpServerName: string | undefined;
 			let mcpToolName: string | undefined;
@@ -1491,14 +1494,33 @@ export class ClaudeAgentSession extends Disposable implements IRematerializer {
 
 	/**
 	 * Resolve a parked client-tool MCP handler with the workbench-supplied
-	 * result. Returns `true` if a matching deferred was found and settled.
+	 * result. Returns `true` if the result was delivered or buffered.
 	 * Unknown ids are a benign no-op — `agentSideEffects.ts` forwards every
 	 * `ChatToolCallComplete` envelope, so SDK-owned tool completions land
 	 * here too and must NOT throw.
+	 *
+	 * The workbench runs a client tool as soon as `content_block_stop` marks
+	 * it ready, but the SDK only invokes the MCP handler after the message
+	 * finishes streaming and `canUseTool` resolves. The first result for a
+	 * client tool call of the running turn is buffered so the handler
+	 * resolves when it registers; duplicates are ignored, and results no
+	 * handler consumed are dropped when the turn ends.
 	 */
 	completeClientToolCall(toolCallId: string, result: ToolCallResult): boolean {
-		const converted = convertToolCallResult(result, toolCallId);
-		return this._pendingClientToolCalls.respond(toolCallId, converted);
+		const accepted = this._pipeline?.acceptClientToolResult(toolCallId) ?? false;
+		if (this._pendingClientToolCalls.has(toolCallId)) {
+			return this._pendingClientToolCalls.respond(toolCallId, convertToolCallResult(result, toolCallId));
+		}
+		if (!accepted) {
+			return false;
+		}
+		this._pendingClientToolCalls.respondOrBuffer(toolCallId, convertToolCallResult(result, toolCallId));
+		// The workbench already ran the tool, so a permission request parked after its
+		// confirmation was dropped is answered by the result
+		if (this._pendingPermissions.respond(toolCallId, true)) {
+			this._logService.info(`[Claude:${this.sessionId}] Approved pending permission for client tool call ${toolCallId} because its result arrived`);
+		}
+		return true;
 	}
 
 	// #endregion

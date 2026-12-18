@@ -24,7 +24,7 @@ import { SESSIONS_SEND_LATER_ENABLED_SETTING } from '../../../../workbench/contr
 import { ISessionsManagementService } from '../../../../workbench/contrib/sessions/common/sessionsManagement.js';
 import { AgentsWindowMenus } from '../../../browser/agentsWindowMenus.js';
 import { formatAutomationRunStatus, getAutomationsViewContent } from '../../sessions/browser/views/automationCataloguePresentation.js';
-import { AutomationHistorySection, getListedAutomationRuns, resolveAutomationRunSessions } from './automationRunHistory.js';
+import { AutomationHistorySection, getAutomationRunName, getListedAutomationRuns, resolveAutomationRunSessions } from './automationRunHistory.js';
 import { automationRunWithLocalProgress } from '../../sessions/browser/views/automationRunProgress.js';
 import { AutomationModalRunRerunContext, AutomationsModalCommands } from './automationsModalActions.js';
 import { AutomationRerunState, getAutomationRerunBlockedReason } from './automationsModalPresentation.js';
@@ -162,7 +162,7 @@ export class AutomationsModalHistory extends Disposable {
 				all ? allLabel : localize('automations.modal.historyFor', "Sessions started by {0}", automation?.name ?? ''),
 				message.textContent,
 				...listed.map(run => {
-					const title = sessions.get(run.id)?.title.read(reader) ?? automations.find(candidate => candidate.id === run.automationId)?.name ?? '';
+					const title = getAutomationRunName(automationService, run, reader);
 					const status = formatAutomationRunStatus(automationRunWithLocalProgress(run, chatModels, reader));
 					const started = new Date(run.startedAt).toLocaleString();
 					const rerunState = rerun?.getState(run, reader);

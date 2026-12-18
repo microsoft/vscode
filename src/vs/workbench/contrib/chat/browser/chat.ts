@@ -414,6 +414,8 @@ export interface IChatWidgetViewOptions {
 	inputPartHorizontalPadding?: number;
 	/** Model selection owned by the host instead of the input; see {@link IChatInputHostModelSelection}. */
 	hostModelSelection?: IChatInputHostModelSelection;
+	/** Attachment kinds accepted by a composer that sends to its own target rather than the widget's model. */
+	readonly draftAttachmentCapabilities?: IObservable<IChatAgentAttachmentCapabilities | undefined>;
 	/** Whether deferred notifications, such as promotions, may show in the input. Defaults to the input's own rule. */
 	deferredNotificationsEnabled?: IObservable<boolean>;
 	/**
@@ -560,6 +562,8 @@ export interface IChatWidget {
 	readonly onDidChangeParsedInput: Event<void>;
 	readonly onDidChangeActiveInputEditor: Event<void>;
 	readonly onDidFocus: Event<void>;
+	/** Fires when the user types or pastes into the main input or attaches context, but not when the input is restored or set programmatically. */
+	readonly onDidChangeDraft: Event<void>;
 	readonly onDidScroll: Event<void>;
 	readonly location: ChatAgentLocation;
 	readonly viewContext: IChatWidgetViewContext;
@@ -600,7 +604,8 @@ export interface IChatWidget {
 	focus(item: ChatTreeItem): void;
 	getSibling(item: ChatTreeItem, type: 'next' | 'previous'): ChatTreeItem | undefined;
 	getFocus(): ChatTreeItem | undefined;
-	setInput(query?: string): void;
+	/** Replaces the input, optionally keeping the existing draft in the undo history. */
+	setInput(query?: string, options?: { undoable: boolean }): void;
 	getInput(): string;
 	refreshParsedInput(): void;
 	/** Floats persistent input content and reserves matching space below the transcript. */

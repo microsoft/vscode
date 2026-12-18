@@ -26,6 +26,7 @@ import { IAutostartResult } from '../../../mcp/common/mcpTypes.js';
 import { ICellEditOperation } from '../../../notebook/common/notebookCommon.js';
 import { IWorkspaceSymbol } from '../../../search/common/search.js';
 import { IChatRequestVariableEntry } from '../attachments/chatVariableEntries.js';
+import type { IChatSession, IChatSessionDraftState } from '../chatSessionsService.js';
 import { ChatAgentLocation, SessionTypeSelectionReason, ChatModeKind } from '../constants.js';
 import { IChatEditingSession } from '../editing/chatEditingService.js';
 import type { getAutoModelTier } from '../languageModels.js';
@@ -613,9 +614,13 @@ export interface IChatQuestion {
 	title: string;
 	message?: string | IMarkdownString;
 	description?: string;
-	options?: { id: string; label: string; value: string }[];
+	options?: { id: string; label: string; value: string; description?: string }[];
 	defaultValue?: string | string[];
 	allowFreeformInput?: boolean;
+	/** Whether selecting an option also advances the question. Defaults to true. */
+	submitOnOptionSelection?: boolean;
+	/** Whether to include the question's detailed message in its conversational summary. */
+	showDetailedMessageInSummary?: boolean;
 	required?: boolean;
 	validation?: IChatQuestionValidation;
 	detailedMessage?: string | IMarkdownString;
@@ -992,6 +997,11 @@ export interface IChatToolInputInvocationData {
 	 * edit and then running the original is worse than showing none.
 	 */
 	editable?: boolean;
+	/**
+	 * Whether the user changed {@link rawInput} in the confirmation. What the
+	 * confirmation says was prepared for the input it had before.
+	 */
+	userEdited?: boolean;
 }
 
 export const enum ToolConfirmKind {
@@ -2321,6 +2331,9 @@ export interface IChatService {
 	 * @returns A reference to the session's model or undefined if there is no active session for the given resource.
 	 */
 	acquireExistingSession(sessionResource: URI, debugOwner?: string): IChatModelReference | undefined;
+
+	/** Hands an untitled draft to the workbench model that will open the committed session. */
+	setSessionCommitState(session: IChatSession, draft: IChatSessionDraftState): void;
 
 	/**
 	 * Tries to acquire an existing a chat session for the resource. If no session exists, tries to load one for the given

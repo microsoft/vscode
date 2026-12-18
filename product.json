@@ -56,8 +56,8 @@
 		},
 		{
 			"name": "ms-vscode.js-debug",
-			"version": "1.140.1",
-			"sha256": "7accf7857ea4f4717b6211a2b75f5b434faf477033203a8919b6d26b6abc1897",
+			"version": "1.151.0",
+			"sha256": "d2192e1dc0475330b306f637e286189981f54ab498655e746a4d81aa3758a4a1",
 			"repo": "https://github.com/microsoft/vscode-js-debug",
 			"metadata": {
 				"id": "25629058-ddac-4e17-abba-74678e126c5d",

@@ -161,12 +161,15 @@ interface IMcpSessionServerItemEntry {
 interface IMcpBuiltinItemEntry {
 	readonly type: 'builtin-item';
 	readonly id: string;
+	/** The server's configuration key. */
 	readonly label: string;
 	readonly description: string;
 	readonly collectionId?: string;
 	readonly extensionId?: ExtensionIdentifier;
 	readonly activeSessionServer?: AgentHostMcpServer;
 	readonly localServer?: IMcpServer;
+	/** The marketplace installation the row represents, which names it and provides its icon. */
+	readonly marketplaceRecord?: IRecordedCustomizationMarketplaceResource;
 }
 
 interface IMcpConnectorItemEntry {
@@ -212,12 +215,13 @@ function hasMcpInstalledEntryIcon(entry: IMcpInstalledEntry): boolean {
 	return getMcpInstalledEntryIcon(entry) !== undefined;
 }
 
-function getMcpInstalledEntryIcon(entry: IMcpInstalledEntry): CustomizationMarketplaceIcon | undefined {
+/** Returns the icon the MCP Servers page shows for an installed entry, if it has one. */
+export function getMcpInstalledEntryIcon(entry: IMcpInstalledEntry): CustomizationMarketplaceIcon | undefined {
 	if (entry.type === 'connector-item') {
 		return entry.connector.connector.icon;
 	}
-	if (entry.type === 'provider-item') {
-		return entry.marketplaceRecord.resource.icon;
+	if (entry.type === 'provider-item' || entry.type === 'builtin-item') {
+		return entry.marketplaceRecord?.resource.icon;
 	}
 	if (entry.type !== 'server-item') {
 		return undefined;
@@ -534,9 +538,10 @@ export class McpServerItemRenderer extends Disposable implements IListRenderer<I
 		}
 
 		if (element.type === 'builtin-item') {
+			const label = getMcpEntryLabel(element);
 			templateData.container.classList.add('builtin');
 			templateData.container.classList.toggle('has-detail', false);
-			templateData.name.textContent = formatDisplayName(element.label);
+			templateData.name.textContent = formatDisplayName(label);
 			this.updateKnownServerStatus(templateData, element);
 
 			// Add hover with plugin provenance for plugin-sourced builtin items
@@ -546,11 +551,11 @@ export class McpServerItemRenderer extends Disposable implements IListRenderer<I
 					const plugin = this.agentPluginService.plugins.get().find(p => p.uri.toString() === pluginUriStr);
 					if (plugin) {
 						return {
-							content: `${element.label}\n${localize('fromPlugin', "Plugin: {0}", plugin.label)}`,
+							content: `${label}\n${localize('fromPlugin', "Plugin: {0}", plugin.label)}`,
 							appearance: { compact: true, skipFadeInAnimation: true },
 						};
 					}
-					return { content: element.label, appearance: { compact: true, skipFadeInAnimation: true } };
+					return { content: label, appearance: { compact: true, skipFadeInAnimation: true } };
 				}));
 			}
 			return;
@@ -1188,7 +1193,7 @@ export function getAgentHostMcpServerGroup(server: AgentHostMcpServer): McpEntry
  * is an internal delivery plugin, so the server is presented by the VS Code configuration or
  * extension it came from instead. Matches like the MCP Servers page: configured servers first.
  */
-export function getClientBundledMcpServerEntry(server: AgentHostMcpServer, localServers: readonly IWorkbenchMcpServer[], runtimeServers: readonly IMcpServer[], collections: readonly Pick<McpCollectionDefinition, 'id' | 'source'>[]): IMcpInstalledEntry | undefined {
+export function getClientBundledMcpServerEntry(server: AgentHostMcpServer, localServers: readonly IWorkbenchMcpServer[], runtimeServers: readonly IMcpServer[], collections: readonly Pick<McpCollectionDefinition, 'id' | 'source'>[]): IMcpServerItemEntry | IMcpBuiltinItemEntry | undefined {
 	if (!server.isClientBundled) {
 		return undefined;
 	}
@@ -1306,6 +1311,9 @@ function getMcpEntryLabel(element: IMcpInstalledEntry): string {
 		case 'session-server-item':
 			return element.label ?? getMcpServerDisplayLabel(element.server);
 		case 'builtin-item':
+			return element.activeSessionServer?.displayName === undefined
+				? element.marketplaceRecord?.resource.displayName ?? element.label
+				: getMcpServerDisplayLabel(element.activeSessionServer);
 		case 'connector-item':
 		case 'provider-item':
 			return element.label;
@@ -1314,11 +1322,16 @@ function getMcpEntryLabel(element: IMcpInstalledEntry): string {
 
 /** The server's configuration key, which a managed catalog's display name can differ from. */
 function getMcpEntryName(element: IMcpInstalledEntry): string {
-	return element.type === 'session-server-item'
-		? element.server.name
-		: element.type === 'provider-item'
-			? element.name
-			: getMcpEntryLabel(element);
+	switch (element.type) {
+		case 'session-server-item':
+			return element.server.name;
+		case 'provider-item':
+			return element.name;
+		case 'builtin-item':
+			return element.label;
+		default:
+			return getMcpEntryLabel(element);
+	}
 }
 
 export function getMcpEntrySourceUri(element: IMcpInstalledEntry): URI | undefined {
@@ -3346,11 +3359,16 @@ export class McpListWidget extends Disposable {
 				.map(server => createConnectorMcpEntry(server, activeSessionMatcher.takeConnector([server.serverName], [server.connector.name, server.connector.displayName])))
 			: [];
 		const activeSessionBuiltinEntries = createBuiltinActiveSessionMcpEntries(activeSessionMatcher.unmatched(''), marketplaceInstallations, query);
+		const createInstalledBuiltinEntry = (server: IMcpServer, activeSessionServer?: AgentHostMcpServer, extensionId?: ExtensionIdentifier): IMcpBuiltinItemEntry => {
+			const entry = createBuiltinEntry(server, activeSessionServer, extensionId);
+			const marketplaceRecord = getProviderMcpInstallation(entry, marketplaceInstallations);
+			return marketplaceRecord ? { ...entry, marketplaceRecord } : entry;
+		};
 		this.installedEntries = [
 			...groups.flatMap(group => group.entries.map(entry => ({ entry }))),
-			...pluginServers.map(({ server, activeSessionServer }) => ({ entry: createBuiltinEntry(server, activeSessionServer) })),
-			...extensionServers.map(({ server, activeSessionServer, extensionId }) => ({ entry: createBuiltinEntry(server, activeSessionServer, extensionId) })),
-			...otherBuiltinServers.map(({ server, activeSessionServer, extensionId }) => ({ entry: createBuiltinEntry(server, activeSessionServer, extensionId) })),
+			...pluginServers.map(({ server, activeSessionServer }) => ({ entry: createInstalledBuiltinEntry(server, activeSessionServer) })),
+			...extensionServers.map(({ server, activeSessionServer, extensionId }) => ({ entry: createInstalledBuiltinEntry(server, activeSessionServer, extensionId) })),
+			...otherBuiltinServers.map(({ server, activeSessionServer, extensionId }) => ({ entry: createInstalledBuiltinEntry(server, activeSessionServer, extensionId) })),
 			...connectorMcpEntries.map(entry => ({ entry })),
 			...activeSessionBuiltinEntries.map(entry => ({ entry })),
 		];

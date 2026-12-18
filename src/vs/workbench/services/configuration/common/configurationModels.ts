@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { equals } from '../../../../base/common/objects.js';
-import { toValuesTree, IConfigurationModel, IConfigurationOverrides, IConfigurationValue, IConfigurationChange } from '../../../../platform/configuration/common/configuration.js';
+import { toValuesTree, IConfigurationModel, IConfigurationOverrides, IConfigurationValue, IConfigurationChange, IConfigurationInspectOverrides } from '../../../../platform/configuration/common/configuration.js';
 import { Configuration as BaseConfiguration, ConfigurationModelParser, ConfigurationModel, ConfigurationParseOptions } from '../../../../platform/configuration/common/configurationModels.js';
 import { IStoredWorkspaceFolder } from '../../../../platform/workspaces/common/workspaces.js';
 import { Workspace } from '../../../../platform/workspace/common/workspace.js';
@@ -124,7 +124,7 @@ export class Configuration extends BaseConfiguration {
 		return super.getValue(key, overrides, workspace);
 	}
 
-	override inspect<C>(key: string, overrides: IConfigurationOverrides = {}): IConfigurationValue<C> {
+	override inspect<C>(key: string, overrides: IConfigurationInspectOverrides = {}): IConfigurationValue<C> {
 		return super.inspect(key, overrides, this._workspace);
 	}
 

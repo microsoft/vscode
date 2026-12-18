@@ -15,7 +15,7 @@ import { chatReducer } from '../../../common/state/protocol/reducers.js';
 import { ChatOriginKind, ResponsePartKind, SessionStatus, ToolCallConfirmationReason, ToolCallContributorKind, ToolResultContentType, TurnState, type ChatState } from '../../../common/state/sessionState.js';
 import { ActiveClientToolSet } from '../../../node/activeClientState.js';
 import { CODEX_COMMAND_OUTPUT_INLINE_CHAR_LIMIT } from '../../../node/codex/codexTerminalOutput.js';
-import type { ThreadItem } from '../../../node/codex/protocol/generated/v2/ThreadItem.js';
+import type { ThreadItem } from '../../../node/codex/protocol/generated/codexProtocol.js';
 
 /** Extracts the content of a Markdown response part emitted by a mapper action. */
 function markdownPartContent(action: SessionAction | ChatAction | undefined): string | undefined {
@@ -357,6 +357,37 @@ suite('codexMapAppServerEvents', () => {
 			threadId: 'thr_1', turnId: 'turn_a', completedAtMs: 0,
 		});
 		assert.strictEqual(state.itemToPartId.size, 0);
+	});
+
+	test('item/completed for plan emits the proposed plan as markdown after the agent message', () => {
+		const state = createCodexSessionMapState();
+		const message = mapItemStarted(state, {
+			item: { type: 'agentMessage', id: 'm1', text: 'Here is my plan.', phase: null, memoryCitation: null, delivery: null, questions: null, moderation: null },
+			threadId: 'thr_1', turnId: 'turn_a', startedAtMs: 0,
+		});
+		const planStarted = mapItemStarted(state, {
+			item: { type: 'plan', id: 'p1', text: '' },
+			threadId: 'thr_1', turnId: 'turn_a', startedAtMs: 0,
+		});
+		const planCompleted = mapItemCompleted(state, {
+			item: { type: 'plan', id: 'p1', text: '# Plan\n\n1. Read the code\n2. Fix it' },
+			threadId: 'thr_1', turnId: 'turn_a', completedAtMs: 0,
+		});
+		const emptyPlanCompleted = mapItemCompleted(state, {
+			item: { type: 'plan', id: 'p2', text: '  ' },
+			threadId: 'thr_1', turnId: 'turn_a', completedAtMs: 0,
+		});
+		assert.deepStrictEqual({
+			message: markdownPartContent(message[0]),
+			planStarted,
+			planCompleted: planCompleted.map(a => ({ type: a.type, turnId: (a as { turnId?: string }).turnId, content: markdownPartContent(a) })),
+			emptyPlanCompleted,
+		}, {
+			message: 'Here is my plan.',
+			planStarted: [],
+			planCompleted: [{ type: ActionType.ChatResponsePart, turnId: 'turn_a', content: '\n\n# Plan\n\n1. Read the code\n2. Fix it' }],
+			emptyPlanCompleted: [],
+		});
 	});
 
 	test('second agentMessage in a turn is seeded with a leading block separator', () => {

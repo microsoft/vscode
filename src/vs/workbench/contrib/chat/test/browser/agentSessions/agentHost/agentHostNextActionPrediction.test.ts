@@ -15,8 +15,9 @@ import { upcastPartial } from '../../../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../../base/test/common/utils.js';
 import { runWithFakedTimers } from '../../../../../../../base/test/common/virtualScheduling/index.js';
 import { NextActionPredictionActionType, NextActionPredictionChannelScheme, nextActionPredictionChannel, parseNextActionPredictionChannel, type IAgentHostNextActionPredictionPresence, type IAgentHostNextActionPredictionReport, type IAgentHostNextActionPredictionSnapshot, type IAgentHostNextActionSuggestion } from '../../../../../../../platform/agentHost/common/agentHostNextActionPrediction.js';
-import type { IAgentHostCustomChannelAction, IAgentHostCustomChannelSubscription } from '../../../../../../../platform/agentHost/common/agentHostCustomChannel.js';
-import { AgentHostCustomChannelsMetaKey } from '../../../../../../../platform/agentHost/common/meta/agentHostCustomChannelsMeta.js';
+import type { IAgentHostConnectionChannelAction, IAgentHostConnectionChannelSubscription } from '../../../../../../../platform/agentHost/common/agentHostConnectionChannel.js';
+import { AgentHostConnectionChannelsMetaKey } from '../../../../../../../platform/agentHost/common/meta/agentHostConnectionChannelsMeta.js';
+import { NextActionPredictionSuggestCapability } from '../../../../../../../platform/agentHost/common/meta/agentNextActionPredictionMeta.js';
 import type { IAgentSessionMetadata } from '../../../../../../../platform/agentHost/common/agent.js';
 import type { IAgentConnection } from '../../../../../../../platform/agentHost/common/agentService.js';
 import { identityAgentHostResourceUriMapper } from '../../../../../../../platform/agentHost/common/agentHostUri.js';
@@ -80,8 +81,8 @@ suite('AgentHostNextActionPrediction', () => {
 			assert.deepStrictEqual(resolved('discarded', 'too_pushy'), { suggestionId: 's', action: 'dismissed', reason: 'too_pushy' });
 			assert.deepStrictEqual(resolved('discarded'), { suggestionId: 's', action: 'dismissed' });
 			assert.deepStrictEqual(resolved('discarded', 'unknown'), { suggestionId: 's', action: 'dismissed' });
-			// A steer the user took and cleared is dismissed.
-			assert.deepStrictEqual(resolved('expired', 'cleared'), { suggestionId: 's', action: 'dismissed' });
+			// Clearing a steer the user took is no dismissal.
+			assert.strictEqual(resolved('expired', 'cleared'), undefined);
 			for (const outcome of ['steered', 'queued', 'sent', 'expired'] as const) {
 				assert.strictEqual(resolved(outcome), undefined, outcome);
 			}
@@ -113,6 +114,8 @@ suite('AgentHostNextActionPrediction', () => {
 			}
 			getSuggestion(session: URI) { return this.current.get(session); }
 			getTakenSuggestion(session: URI) { return this.taken.get(session); }
+			readonly requestedShows: string[] = [];
+			showRequested(_session: URI, id: string) { this.requestedShows.push(id); return false; }
 			dispose() { this.state.dispose(); this.submit.dispose(); this.focusChanged.dispose(); }
 		}
 
@@ -130,6 +133,8 @@ suite('AgentHostNextActionPrediction', () => {
 			readonly storage?: IStorageService;
 			/** The chat session resource, as a reloaded window shows it again. */
 			readonly resource?: URI;
+			/** A host from before requested suggestions: it serves the channel but never settles a request. */
+			readonly ignoresRequests?: boolean;
 		}
 
 		function createHost(store: DisposableStore, chat: string, options: ISetupOptions) {
@@ -139,10 +144,11 @@ suite('AgentHostNextActionPrediction', () => {
 			const notificationsEmitter = store.add(new Emitter<INotification>());
 			// What the host holds: the last snapshot it published for each chat, which a subscription starts from.
 			const last = new Map<string, IAgentHostNextActionPredictionSnapshot>();
-			const channels = new Map<string, Emitter<IAgentHostCustomChannelAction>>();
+			const channels = new Map<string, Emitter<IAgentHostConnectionChannelAction>>();
 			const snapshots = new Map<string, () => void>();
 			const subscribed: string[] = [];
-			const initialized = () => ({ protocolVersion: '1', serverSeq: 0, snapshots: [], _meta: { [AgentHostCustomChannelsMetaKey]: [NextActionPredictionChannelScheme] } }) as never;
+			const requested: string[] = [];
+			const initialized = () => ({ protocolVersion: '1', serverSeq: 0, snapshots: [], _meta: { [AgentHostConnectionChannelsMetaKey]: [NextActionPredictionChannelScheme], ...(options.ignoresRequests ? {} : { [NextActionPredictionSuggestCapability]: true }) } }) as never;
 			const initializeResult = observableValue('init', initialized());
 			const state = ({ chat: _chat, ...snapshot }: IAgentHostNextActionPredictionSnapshot) => snapshot;
 			const connection = upcastPartial<IAgentConnection>({
@@ -154,14 +160,14 @@ suite('AgentHostNextActionPrediction', () => {
 					session: URI.parse('ahp-session:/s'), status: SessionStatus.InProgress,
 					chats: (options.running === true ? [chat] : options.running).map(running => ({ chat: URI.parse(running), kind: 'default' as const, status: SessionStatus.InProgress })),
 				})] : [],
-				subscribeCustomChannel: channel => {
+				subscribeConnectionChannel: channel => {
 					const subscribedChat = parseNextActionPredictionChannel(channel)!;
 					const snapshot = new Emitter<unknown>();
-					const action = new Emitter<IAgentHostCustomChannelAction>();
+					const action = new Emitter<IAgentHostConnectionChannelAction>();
 					channels.set(channel, action);
 					subscribed.push(subscribedChat);
 					// A host that answers at once: the snapshot comes as the window listens for it.
-					const subscription: IAgentHostCustomChannelSubscription = {
+					const subscription: IAgentHostConnectionChannelSubscription = {
 						onDidSnapshot: (listener, thisArgs, disposables) => {
 							const listening = snapshot.event(listener, thisArgs, disposables);
 							const fire = () => {
@@ -179,6 +185,8 @@ suite('AgentHostNextActionPrediction', () => {
 								presence.push(p ? [{ chat: subscribedChat, ...p }] : []);
 							} else if (sent.type === NextActionPredictionActionType.InteractionReported) {
 								reports.push(sent.report as IAgentHostNextActionPredictionReport);
+							} else if (sent.type === NextActionPredictionActionType.SuggestionRequested) {
+								requested.push(sent.id as string);
 							}
 						},
 						dispose: () => {
@@ -205,7 +213,9 @@ suite('AgentHostNextActionPrediction', () => {
 			// The protocol client subscribes each channel again after a reconnect: the host sends its state afresh.
 			const resubscribe = () => [...snapshots.values()].forEach(fire => fire());
 			const isSubscribed = (subscribedChat = chat) => channels.has(nextActionPredictionChannel(subscribedChat));
-			return { connection, reports, presence, push, pushSnapshot, reinitialize, resubscribe, notificationsEmitter, isSubscribed, subscribed };
+			// The host settles the latest request the window sent, to that window only.
+			const settleRequest = (outcome: object) => channels.get(nextActionPredictionChannel(chat))?.fire({ type: NextActionPredictionActionType.SuggestionRequestSettled, id: requested.at(-1), ...outcome });
+			return { connection, reports, presence, push, pushSnapshot, reinitialize, resubscribe, notificationsEmitter, isSubscribed, subscribed, requested, settleRequest };
 		}
 
 		function setup(options: ISetupOptions = {}) {
@@ -342,7 +352,7 @@ suite('AgentHostNextActionPrediction', () => {
 			await timeout(80);
 			assert.strictEqual(host.presence.at(-1)?.[0]?.shareClientData, true);
 			const [draft] = host.drafts.getSuggestedRequests(host.resource);
-			host.drafts.takeForEditing(draft.id, URI.parse('vscode-chat-input:composer'));
+			host.drafts.takeForEditing(draft.id);
 			assert.strictEqual(host.feeder.isServed(host.resource), true);
 
 			await host.setAIDisabled(true);
@@ -366,6 +376,14 @@ suite('AgentHostNextActionPrediction', () => {
 			assert.strictEqual(host.drafts.getSuggestedRequests(host.resource)[0]?.text, 'text new-steer');
 			assert.strictEqual(host.presence.at(-1)?.[0]?.shareClientData, true);
 		}));
+
+		test('turning Next Action Prediction off ends the steer the user took to edit', async () => {
+			const host = setup();
+			host.push([suggestion('steer', { kind: 'steer' })]);
+			host.drafts.takeForEditing(host.drafts.getSuggestedRequests(host.resource)[0].id);
+			await host.setEnabled(false);
+			assert.strictEqual(host.drafts.editingSuggestedRequest(host.resource), undefined);
+		});
 
 		test('an answer from the suggestion is reported accepted, then applied, before it completes the request', () => {
 			const { resource, feeder, reports, suggestions, push, fire } = setup();
@@ -392,19 +410,33 @@ suite('AgentHostNextActionPrediction', () => {
 			const { resource, feeder, reports, suggestions, push, fire } = setup();
 			push([suggestion('r', { text: 'Run the tests' })]);
 			const local = suggestions.getSuggestion(resource)!.id;
-			assert.strictEqual(feeder.attributionFor(resource, 'Run the tests'), undefined);
+			assert.strictEqual(feeder.attributionFor(resource, 'Run the tests'), undefined, 'exactly its words, untaken, are the user\'s own');
 			fire({ state: 'accepted' });
 			assert.deepStrictEqual(reports, [{ suggestionId: 'r', action: 'accepted' }]);
 			suggestions.submit.fire({ session: resource, requestId: 'other-question', text: 'Blue', kind: 'answer' });
 			// A queued message is built before the chat service accepts it: from the services' state. The runtime decides.
-			assert.deepStrictEqual(feeder.attributionFor(resource, 'run the tests please'), { id: 'r' });
+			assert.deepStrictEqual(feeder.attributionFor(resource, 'run the tests please', true), { id: 'r' });
+			assert.strictEqual(feeder.attributionFor(resource, 'Sent by a command'), undefined, 'a send not from the composer takes nothing');
 			push([]);
-			assert.deepStrictEqual(feeder.attributionFor(resource, 'Run the tests again'), { id: 'r' });
+			assert.deepStrictEqual(feeder.attributionFor(resource, 'Run the tests again', true), { id: 'r' });
 			suggestions.submit.fire({ session: resource, requestId: 'x', text: 'Run the tests again', kind: 'send', fromSuggestion: { id: local } });
 			suggestions.taken.delete(resource);
-			assert.deepStrictEqual(feeder.attributionFor(resource, 'Run the tests again'), { id: 'r' });
-			assert.strictEqual(feeder.attributionFor(resource, 'Run the tests again'), undefined);
+			assert.deepStrictEqual(feeder.attributionFor(resource, 'x'), { id: 'r' });
+			assert.strictEqual(feeder.attributionFor(resource, 'x'), undefined);
 		});
+
+		test('a composer send\'s take goes with the turn of the chat request it became, however late it starts and whatever its words, and no other turn takes it', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+			const { resource, feeder, suggestions, push, fire } = setup();
+			push([suggestion('r', { text: 'Run the tests' })]);
+			fire({ state: 'accepted' });
+			const id = suggestions.getSuggestion(resource)!.id;
+			suggestions.submit.fire({ session: resource, requestId: 'request-1', text: 'Run the tests', kind: 'send', fromSuggestion: { id } });
+			// A queued or steering one carries its take on its pending message instead: a command that queues the same words later takes nothing.
+			suggestions.submit.fire({ session: resource, text: 'Run the tests', kind: 'queue', fromSuggestion: { id } });
+			suggestions.submit.fire({ session: resource, text: 'Run the tests', kind: 'steer', fromSuggestion: { id } });
+			await timeout(11_000);
+			assert.deepStrictEqual([feeder.attributionFor(resource, 'sent-by-a-command'), feeder.attributionFor(resource, 'queued-by-a-command'), feeder.attributionFor(resource, 'request-1'), feeder.attributionFor(resource, 'request-1')], [undefined, undefined, { id: 'r' }, undefined]);
+		}));
 
 		test('renders the steer and marks the session with its text, notifies of it, and reports each outcome', async () => {
 			const { resource, feeder, reports, drafts, notifications, push, attention } = setup();
@@ -417,7 +449,7 @@ suite('AgentHostNextActionPrediction', () => {
 			assert.deepStrictEqual(notifications, [{ body: 'text s1' }]);
 
 			drafts.reportSuggestedRequestShown(draft.id);
-			drafts.takeForEditing(draft.id, URI.parse('vscode-chat-input:composer'));
+			drafts.takeForEditing(draft.id);
 			assert.deepStrictEqual(reports.slice(-2), [{ suggestionId: 's1', action: 'shown' }, { suggestionId: 's1', action: 'accepted' }]);
 			// The runtime withdraws an edited steer from every client; here it stays the input's, with its id.
 			push([]);
@@ -491,11 +523,51 @@ suite('AgentHostNextActionPrediction', () => {
 			assert.deepStrictEqual(presence.at(-1)?.find(p => p.chat === chat)?.focusedAnswer, { requestId: 'ahp-1', question: 1 });
 		});
 
+		test('a suggestion the user asks for is requested on the chat\'s channel, and settles with what the host made of it', async () => {
+			const { feeder, resource, push, requested, settleRequest, resubscribe } = setup();
+			push([]);
+			const produced = feeder.suggest(resource);
+			settleRequest({ suggestionId: 'r' });
+			// A reconnect loses a request the host hasn't settled.
+			const lost = feeder.suggest(resource);
+			resubscribe();
+			assert.deepStrictEqual({ requested: requested.length, produced: await produced, lost: await lost, elsewhere: feeder.suggest(URI.parse('agent-host-copilot:/other')) }, {
+				requested: 2, produced: { suggestionId: 'r' }, lost: { reason: 'cancelled' }, elsewhere: undefined,
+			});
+		});
+
+		test('a suggestion the user asks for goes after the answer box they just focused, without the presence debounce', async () => {
+			const { feeder, resource, chat, presence, push, focusAnswer, requested } = setup();
+			push([]);
+			await timeout(80);
+			focusAnswer(resource, { requestId: 'ahp-1', question: 1 });
+			const sent = presence.length;
+			void feeder.suggest(resource);
+			assert.deepStrictEqual({ focused: presence.slice(sent).at(-1)?.find(p => p.chat === chat)?.focusedAnswer, requested: requested.length }, { focused: { requestId: 'ahp-1', question: 1 }, requested: 1 });
+		});
+
+		test('a host that never settles a requested suggestion is never asked for one', () => {
+			const { feeder, resource, push, requested } = setup({ ignoresRequests: true });
+			push([]);
+			assert.deepStrictEqual({ suggested: feeder.suggest(resource), requested }, { suggested: undefined, requested: [] });
+		});
+
+		test('a reply the user asks for shows in the composer, also one they took, and a steer or an answer shows where it goes', () => {
+			const { feeder, resource, push, suggestions } = setup();
+			push([suggestion('r'), suggestion('s', { kind: 'steer' })]);
+			const local = suggestions.getSuggestion(resource)!.id;
+			const reply = feeder.showRequested(resource, 'r');
+			const steer = feeder.showRequested(resource, 's');
+			push([suggestion('a', { text: '', answers: { request: 'user_input', requestId: 'ahp-1', fields: [{ selectedOptions: ['Blue'] }] } })]);
+			const answer = feeder.showRequested(resource, 'a');
+			assert.deepStrictEqual({ reply, steer, answer, asked: suggestions.requestedShows }, { reply: false, steer: true, answer: true, asked: [local] });
+		});
+
 		test('another host\'s draft changes leave a session\'s steer mark alone', () => {
 			const local = setup();
 			local.addHost('remote');
 			local.push([suggestion('s1', { kind: 'steer' })]);
-			local.drafts.takeForEditing(local.drafts.getSuggestedRequests(local.resource)[0].id, URI.parse('vscode-chat-input:composer'));
+			local.drafts.takeForEditing(local.drafts.getSuggestedRequests(local.resource)[0].id);
 			// The host moves on to another steer while the user edits the first.
 			local.push([suggestion('s2', { kind: 'steer' })]);
 			const offered = local.attention.getAttention(local.resource)?.tooltip;
@@ -527,13 +599,13 @@ suite('AgentHostNextActionPrediction', () => {
 				local.fire({ state: 'shown', session: host.resource });
 			}
 			local.fire({ state: 'accepted' });
-			local.drafts.takeForEditing(local.drafts.getSuggestedRequests(remote.resource)[0].id, URI.parse('vscode-chat-input:composer'));
+			local.drafts.takeForEditing(local.drafts.getSuggestedRequests(remote.resource)[0].id);
 			assert.deepStrictEqual(hosts.map(host => host.reports.map(r => [r.suggestionId, r.action])), [
 				[['reply', 'shown'], ['reply', 'accepted']],
 				[['reply', 'shown'], ['steer', 'accepted']],
 			]);
-			assert.deepStrictEqual(hosts.map(host => host.feeder.attributionFor(host.resource, 'edited')), [{ id: 'reply' }, undefined]);
-			assert.strictEqual(remote.feeder.attributionFor(local.resource, 'edited'), undefined);
+			assert.deepStrictEqual(hosts.map(host => host.feeder.attributionFor(host.resource, 'edited', true)), [{ id: 'reply' }, undefined]);
+			assert.strictEqual(remote.feeder.attributionFor(local.resource, 'edited', true), undefined);
 			remote.push([]);
 			assert.deepStrictEqual(hosts.map(host => [local.suggestions.getSuggestion(host.resource)?.text, local.drafts.getSuggestedRequests(host.resource).length]), [['reply 0', 1], [undefined, 0]]);
 		}));
@@ -741,11 +813,11 @@ suite('AgentHostNextActionPrediction', () => {
 suite('Next Action Prediction settings command', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
 
-	test('opens the settings with the enable switch, which is advanced, named by its id', async () => {
+	test('opens the settings with the enable switch and every sub-setting, all advanced', async () => {
 		const opened: unknown[] = [];
 		const instantiationService = store.add(new TestInstantiationService());
 		instantiationService.stub(ICommandService, upcastPartial<ICommandService>({ executeCommand: async (...args: unknown[]) => { opened.push(args); return undefined; } }));
 		await instantiationService.invokeFunction(accessor => CommandsRegistry.getCommand('chat.nextActionPrediction.openSettings')!.handler(accessor));
-		assert.deepStrictEqual(opened, [['workbench.action.openSettings', `@id:${NextActionPredictionEnabledSettingId},chat.nextActionPrediction.*`]]);
+		assert.deepStrictEqual(opened, [['workbench.action.openSettings', `@tag:advanced @id:${NextActionPredictionEnabledSettingId},chat.nextActionPrediction.*`]]);
 	});
 });

@@ -825,6 +825,7 @@ export type NotebookEditorModelCreationOptions = {
 	limits?: IFileReadLimits;
 	scratchpad?: boolean;
 	viewType?: string;
+	referenceOwner?: 'editor' | 'extension' | 'extensionSave';
 };
 
 export interface IResolvedNotebookEditorModel extends INotebookEditorModel {
