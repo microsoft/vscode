@@ -643,7 +643,7 @@ export class InlineCompletionsModel extends Disposable {
 		const item = this._inlineSuggestionItems.read(reader);
 		const inlineEditResult = item?.inlineEdit;
 		if (inlineEditResult) {
-			if (this._hasVisiblePeekWidgets.read(reader)) {
+			if (this._hasVisiblePeekWidgets.read(reader) || this._editorObs.isRenameInputVisible.read(reader)) {
 				return undefined;
 			}
 			const cursorAtInlineEdit = this.primaryPosition.map(cursorPos => LineRange.fromRangeInclusive(inlineEditResult.targetRange).addMargin(1, 1).contains(cursorPos.lineNumber));

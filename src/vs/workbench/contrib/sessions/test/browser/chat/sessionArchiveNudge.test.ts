@@ -14,7 +14,7 @@ import { URI } from '../../../../../../base/common/uri.js';
 import { mock, upcastPartial } from '../../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
 import { runWithFakedTimers } from '../../../../../../base/test/common/virtualScheduling/index.js';
-import { ICommandService } from '../../../../../../platform/commands/common/commands.js';
+import { CommandsRegistry, ICommandService } from '../../../../../../platform/commands/common/commands.js';
 import { IConfigurationChangeEvent } from '../../../../../../platform/configuration/common/configuration.js';
 import { TestConfigurationService } from '../../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { ChatSessionArchiveActionWordingSettingId } from '../../../../../../platform/chat/common/sessionArchiveActions.js';
@@ -27,7 +27,7 @@ import { NullTelemetryService } from '../../../../../../platform/telemetry/commo
 import { TestExperimentTriggerTelemetryService } from '../../../../../../platform/telemetry/test/common/experimentTriggerTestUtils.js';
 import { Memento } from '../../../../../common/memento.js';
 import { NullWorkbenchAssignmentService } from '../../../../../services/assignment/test/common/nullAssignmentService.js';
-import { TestHostService, TestLayoutService } from '../../../../../test/browser/workbenchTestServices.js';
+import { TestHostService, TestLayoutService, TestQuickInputService } from '../../../../../test/browser/workbenchTestServices.js';
 import { TestChatEntitlementService, TestLifecycleService, TestStorageService } from '../../../../../test/common/workbenchTestServices.js';
 import { IViewsService } from '../../../../../services/views/common/viewsService.js';
 import { IChatService } from '../../../../chat/common/chatService/chatService.js';
@@ -51,7 +51,8 @@ import { getPullRequestKey } from '../../../common/github/utils.js';
 import { AUTOMATIC_MERGED_SESSION_CLEANUP_SETTINGS_QUERY } from '../../../common/github/sessionLifecycleSettings.js';
 import { SESSION_ARCHIVE_TOUR_ID } from '../../../browser/tours/sessionArchiveTour.js';
 import { SESSION_ARCHIVE_NUDGE_SETTING, SessionArchiveNudge, SessionArchiveNudgeService } from '../../../browser/chat/sessionArchiveNudge.js';
-import { getSessionArchiveOnboardingTargetId, SessionsList } from '../../../browser/views/sessionsList.js';
+import { SessionsList } from '../../../browser/views/sessionsList.js';
+import { getSessionArchiveOnboardingTargetId } from '../../../browser/views/sessionsListRenderers.js';
 import { SessionsView, SessionsViewId } from '../../../browser/views/sessionsView.js';
 import { ITestSessionWithChat } from '../sessionHostTestUtils.js';
 
@@ -284,6 +285,7 @@ suite('SessionArchiveNudge', () => {
 			new NullWorkbenchAssignmentService(),
 			NullTelemetryService,
 			new TestDialogService(),
+			new TestQuickInputService(),
 		));
 		let service = store.add(new SessionArchiveNudgeService(storage, management, telemetry, configuration, viewsService, onboardingService, chatService));
 		const current = observableValue<ISession | undefined>('current', sessions[0]);
@@ -1079,16 +1081,20 @@ suite('SessionArchiveNudge', () => {
 		});
 	});
 
-	test('opens both automatic cleanup settings from the nudge', async () => {
+	test('opens both automatic cleanup settings from the nudge when the settings editor exists', async () => {
 		const context = setup();
 		context.setPullRequest(1, GitHubPullRequestState.Merged);
-		const nudge = context.createNudge();
-		await nudge.options.get()!.onOpenCleanupSettings();
+		const withoutSettingsEditor = context.createNudge().options.get()!.onOpenCleanupSettings;
+		store.add(CommandsRegistry.registerCommand('workbench.action.openSettings', () => { }));
+		await context.createNudge().options.get()!.onOpenCleanupSettings?.();
 
-		assert.deepStrictEqual(context.commands, [{
-			id: 'workbench.action.openSettings',
-			args: [AUTOMATIC_MERGED_SESSION_CLEANUP_SETTINGS_QUERY],
-		}]);
+		assert.deepStrictEqual({ withoutSettingsEditor, commands: context.commands }, {
+			withoutSettingsEditor: undefined,
+			commands: [{
+				id: 'workbench.action.openSettings',
+				args: [AUTOMATIC_MERGED_SESSION_CLEANUP_SETTINGS_QUERY],
+			}],
+		});
 	});
 
 	test('shows the compact nudge only after three successful uses and remembers across reloads', async () => {
@@ -1269,6 +1275,8 @@ suite('SessionArchiveNudge', () => {
 			store.add(new ContextKeyService(context.configuration)),
 			context.configuration,
 			NullTelemetryService,
+			new TestDialogService(),
+			new TestQuickInputService(),
 		));
 		context.onboarding.setPresentation({
 			kind: presentation.kind,

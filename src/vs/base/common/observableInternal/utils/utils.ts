@@ -294,7 +294,7 @@ export function mapObservableArrayCached<TIn, TOut, TKey = TIn>(owner: DebugOwne
 		owner,
 		onLastObserverRemoved: () => {
 			m.dispose();
-			m = new ArrayMap(map);
+			m = new ArrayMap(map, keySelector);
 		}
 	}, (reader) => {
 		const i = items.read(reader);
@@ -321,8 +321,10 @@ class ArrayMap<TIn, TOut, TKey> implements IDisposable {
 	public setItems(items: readonly TIn[]): void {
 		const newItems: TOut[] = [];
 		const itemsToRemove = new Set(this._cache.keys());
+		let changed = items.length !== this._items.length;
 
-		for (const item of items) {
+		for (let i = 0; i < items.length; i++) {
+			const item = items[i];
 			const key = this._keySelector ? this._keySelector(item) : item as unknown as TKey;
 
 			let entry = this._cache.get(key);
@@ -334,6 +336,9 @@ class ArrayMap<TIn, TOut, TKey> implements IDisposable {
 			} else {
 				itemsToRemove.delete(key);
 			}
+			if (!changed && entry.out !== this._items[i]) {
+				changed = true;
+			}
 			newItems.push(entry.out);
 		}
 
@@ -343,7 +348,9 @@ class ArrayMap<TIn, TOut, TKey> implements IDisposable {
 			this._cache.delete(item);
 		}
 
-		this._items = newItems;
+		if (changed) {
+			this._items = newItems;
+		}
 	}
 
 	public getItems(): TOut[] {

@@ -11,6 +11,9 @@
  * so results produced before activation are not dropped. Command ids are first come first
  * served, so this routes the payload rather than securing it. Keep the shape in sync with
  * `chatModelFeedbackSurveyForwardingContrib.ts` in the extension.
+ *
+ * Events that carry no `comment` are also mirrored to VS Code telemetry by the survey service, so
+ * the multiple choice funnel is available without restricted access. Free text never is.
  */
 export const CHAT_MODEL_FEEDBACK_SURVEY_TELEMETRY_COMMAND_ID = '_github.copilot.chat.reportModelFeedbackSurvey';
 

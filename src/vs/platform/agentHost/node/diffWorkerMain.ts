@@ -5,34 +5,26 @@
 
 import { parentPort } from 'worker_threads';
 import { IArcTextReplacement } from '../../../base/common/editArcTracker.js';
-import { StopWatch } from '../../../base/common/stopwatch.js';
+import { DateTimeout, InfiniteTimeout, type ITimeout } from '../../../editor/common/diff/defaultLinesDiffComputer/algorithms/diffAlgorithm.js';
 import { DefaultLinesDiffComputer } from '../../../editor/common/diff/defaultLinesDiffComputer/defaultLinesDiffComputer.js';
-import type { ILinesDiffComputerOptions } from '../../../editor/common/diff/linesDiffComputer.js';
 import type { RangeMapping } from '../../../editor/common/diff/rangeMapping.js';
 import type { IDetailedDiffResult, IDiffCountResult, IDiffHunk, IDiffHunksResult } from '../common/diffComputeService.js';
 
 export function computeDiffCounts(originalText: string, modifiedText: string, timeoutMs: number): IDiffCountResult {
-	const stopwatch = StopWatch.create();
+	const startTime = Date.now();
+	const { added, removed, hitTimeout } = countLineChanges(originalText, modifiedText, timeoutMs === 0 ? InfiniteTimeout.instance : new DateTimeout(timeoutMs));
 	const originalLines = originalText.split(/\r\n|\r|\n/);
 	const modifiedLines = modifiedText.split(/\r\n|\r|\n/);
-	const diffComputer = new DefaultLinesDiffComputer();
-	const options: ILinesDiffComputerOptions = {
-		ignoreTrimWhitespace: true,
-		maxComputationTimeMs: timeoutMs,
+	const result = new DefaultLinesDiffComputer().computeDiffWithRawChanges(originalLines, modifiedLines, {
+		ignoreTrimWhitespace: false,
+		// The line counts and the character edits share the time budget.
+		maxComputationTimeMs: timeoutMs === 0 ? 0 : Math.max(1, timeoutMs - (Date.now() - startTime)),
 		computeMoves: false,
-	};
-	const result = diffComputer.computeDiffWithRawChanges(originalLines, modifiedLines, options);
-
-	let added = 0;
-	let removed = 0;
-	for (const change of result.diff.changes) {
-		removed += change.original.length;
-		added += change.modified.length;
-	}
+	});
 
 	const originalLineStarts = getLineStarts(originalText);
 	const modifiedLineStarts = getLineStarts(modifiedText);
-	const toChanges = (diff: typeof result) => diff.rawChanges.map(mapping => ({
+	const changes = result.rawChanges.map(mapping => ({
 		startOffset: getOffset(mapping.originalRange, originalLineStarts, false),
 		endOffsetExclusive: getOffset(mapping.originalRange, originalLineStarts, true),
 		newText: modifiedText.substring(
@@ -40,26 +32,69 @@ export function computeDiffCounts(originalText: string, modifiedText: string, ti
 			getOffset(mapping.modifiedRange, modifiedLineStarts, true),
 		),
 	}));
-	let changes = toChanges(result);
-	let hitTimeout = result.diff.hitTimeout;
-	let offset = 0;
-	const reconstructed: string[] = [];
-	for (const change of changes) {
-		reconstructed.push(originalText.substring(offset, change.startOffset), change.newText);
-		offset = change.endOffsetExclusive;
+	return { added, removed, changes, hitTimeout: hitTimeout || result.diff.hitTimeout };
+}
+
+/**
+ * Counts the lines added and removed between two texts as `git diff --numstat` counts them. A line ends after
+ * its line feed, so a line that gains or loses its final line break changes, and an empty text has no lines.
+ * A CRLF line break counts as a line feed, as git counts it with `core.autocrlf` or `text=auto`. The counts are
+ * those of a minimal diff, which git also finds, unless its heuristics cut the search short in a large or
+ * repetitive text.
+ */
+function countLineChanges(originalText: string, modifiedText: string, timeout: ITimeout): { added: number; removed: number; hitTimeout: boolean } {
+	const lineIds = new Map<string, number>();
+	const getLineIds = (text: string) => (text.replace(/\r\n/g, '\n').match(/[^\n]*\n|[^\n]+$/g) ?? []).map(line => {
+		let id = lineIds.get(line);
+		if (id === undefined) {
+			id = lineIds.size;
+			lineIds.set(line, id);
+		}
+		return id;
+	});
+	const original = getLineIds(originalText);
+	const modified = getLineIds(modifiedText);
+
+	// Only the lines between the lines that start and end both texts are searched.
+	let start = 0;
+	while (start < original.length && start < modified.length && original[start] === modified[start]) {
+		start++;
 	}
-	reconstructed.push(originalText.substring(offset));
-	if (reconstructed.join('') !== modifiedText) {
-		// Only repeat the diff when whitespace ignored by the line counts is needed for attribution.
-		const characterResult = diffComputer.computeDiffWithRawChanges(originalLines, modifiedLines, {
-			...options,
-			ignoreTrimWhitespace: false,
-			maxComputationTimeMs: timeoutMs === 0 ? 0 : Math.max(1, timeoutMs - stopwatch.elapsed()),
-		});
-		changes = toChanges(characterResult);
-		hitTimeout = characterResult.diff.hitTimeout;
+	let originalEnd = original.length;
+	let modifiedEnd = modified.length;
+	while (originalEnd > start && modifiedEnd > start && original[originalEnd - 1] === modified[modifiedEnd - 1]) {
+		originalEnd--;
+		modifiedEnd--;
 	}
-	return { added, removed, changes, hitTimeout };
+	const n = originalEnd - start;
+	const m = modifiedEnd - start;
+	if (n === 0 || m === 0) {
+		return { added: m, removed: n, hitTimeout: false };
+	}
+
+	// Myers' greedy search for the fewest removed and added lines, see "An O(ND) Difference Algorithm and Its
+	// Variations": after d of them, `furthest[max + k]` is the furthest original line x reached on the diagonal
+	// k = x - y, where y is the modified line.
+	const max = n + m;
+	const furthest = new Int32Array(2 * max + 2);
+	for (let d = 0; ; d++) {
+		if (!timeout.isValid()) {
+			return { added: m, removed: n, hitTimeout: true };
+		}
+		for (let k = -d; k <= d; k += 2) {
+			let x = k === -d || (k !== d && furthest[max + k - 1] < furthest[max + k + 1]) ? furthest[max + k + 1] : furthest[max + k - 1] + 1;
+			let y = x - k;
+			while (x < n && y < m && original[start + x] === modified[start + y]) {
+				x++;
+				y++;
+			}
+			furthest[max + k] = x;
+			if (x >= n && y >= m) {
+				const common = (n + m - d) / 2;
+				return { added: m - common, removed: n - common, hitTimeout: false };
+			}
+		}
+	}
 }
 
 function getLineStarts(content: string): number[] {

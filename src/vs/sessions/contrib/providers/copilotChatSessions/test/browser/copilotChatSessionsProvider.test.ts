@@ -7,7 +7,7 @@ import assert from 'assert';
 import { spy } from 'sinon';
 import * as dom from '../../../../../../base/browser/dom.js';
 import { mainWindow } from '../../../../../../base/browser/window.js';
-import { VSBuffer } from '../../../../../../base/common/buffer.js';
+import { decodeBase64, VSBuffer } from '../../../../../../base/common/buffer.js';
 import { Codicon } from '../../../../../../base/common/codicons.js';
 import { Emitter, Event } from '../../../../../../base/common/event.js';
 import { DeferredPromise, timeout } from '../../../../../../base/common/async.js';
@@ -32,6 +32,7 @@ import { TestInstantiationService } from '../../../../../../platform/instantiati
 import { IInstantiationService } from '../../../../../../platform/instantiation/common/instantiation.js';
 import { ILayoutService } from '../../../../../../platform/layout/browser/layoutService.js';
 import { IQuickInputService } from '../../../../../../platform/quickinput/common/quickInput.js';
+import { AnythingQuickAccessProviderRunOptions, IQuickAccessController } from '../../../../../../platform/quickinput/common/quickAccess.js';
 import { ExtensionIdentifier } from '../../../../../../platform/extensions/common/extensions.js';
 import { TestStorageService } from '../../../../../../workbench/test/common/workbenchTestServices.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../../../platform/storage/common/storage.js';
@@ -46,7 +47,7 @@ import { IChatModel, IChatRequestModel, IChatResponseModel } from '../../../../.
 import { IChatAgentData } from '../../../../../../workbench/contrib/chat/common/participants/chatAgents.js';
 import { IAutomationSessionConfiguration, ISendRequestOptions, ISessionChangeEvent, ISessionsProvider } from '../../../../../../workbench/contrib/sessions/common/sessionsProvider.js';
 import { ChatModelSource, GITHUB_REMOTE_FILE_SCHEME, IChat, ISession, ISessionChangesSummary, ISessionCreationReference, ISessionFileChange, ISessionWorkspace, SESSION_WORKSPACE_GROUP_GITHUB, SESSION_WORKSPACE_GROUP_LOCAL, SessionArtifactKind, SessionStatus } from '../../../../../../workbench/services/sessions/common/session.js';
-import { CloudSandboxEarlyPreparationSettingId, CloudSandboxEnabledSettingId, CloudSandboxRequestError, ICloudSandboxApiService, ICloudSandboxDraftPreparationService, type ICloudSandboxCreateSessionRequest, type ICloudSandboxReserveSessionRequest } from '../../../../../../platform/agentHost/common/cloudSandboxAgentHost.js';
+import { CloudSandboxRequestError, ICloudSandboxApiService, ICloudSandboxDraftPreparationService, type ICloudSandboxCreateSessionRequest, type ICloudSandboxReserveSessionRequest } from '../../../../../../platform/agentHost/common/cloudSandboxAgentHost.js';
 import { IAgentConnection } from '../../../../../../platform/agentHost/common/agentService.js';
 import { ConfigPropertySchema, SessionModelInfo } from '../../../../../../platform/agentHost/common/state/protocol/state.js';
 import { RemoteAgentHostsEnabledSettingId } from '../../../../../../platform/agentHost/common/remoteAgentHostService.js';
@@ -57,6 +58,7 @@ import { ChatConfiguration, ChatDefaultPermissionLevel, ChatModeKind, ChatPermis
 import { CopilotChatSessionsProvider, CopilotCloudSessionType, CopilotSandboxSessionType, RemoteNewSession } from '../../../../../../workbench/contrib/sessions/providers/copilotChatSessions/browser/copilotChatSessionsProvider.js';
 import { ChatAIDisabledSettingId } from '../../../../../../platform/chat/common/chatSettings.js';
 import { ILogService, NullLogService } from '../../../../../../platform/log/common/log.js';
+import { NullManagedSettingsService } from '../../../../../../platform/policy/common/copilotManagedSettings.js';
 import { INotificationService } from '../../../../../../platform/notification/common/notification.js';
 import { IProgress } from '../../../../../../platform/progress/common/progress.js';
 import { ITelemetryService } from '../../../../../../platform/telemetry/common/telemetry.js';
@@ -67,7 +69,7 @@ import { createSessionViewTestServices, createTestActiveSession, testPaneOf } fr
 import { ILabelService } from '../../../../../../platform/label/common/label.js';
 import { IPathService } from '../../../../../../workbench/services/path/common/pathService.js';
 import { MockLabelService } from '../../../../../../workbench/services/label/test/common/mockLabelService.js';
-import { TestPathService } from '../../../../../../workbench/test/browser/workbenchTestServices.js';
+import { TestPathService, workbenchInstantiationService } from '../../../../../../workbench/test/browser/workbenchTestServices.js';
 import { IUriIdentityService } from '../../../../../../platform/uriIdentity/common/uriIdentity.js';
 import { extUri } from '../../../../../../base/common/resources.js';
 import { MockContextKeyService } from '../../../../../../platform/keybinding/test/common/mockKeybindingService.js';
@@ -88,12 +90,20 @@ import { ListModelsResponse } from '../../../../../../platform/github/common/mis
 import { IChatEntitlementService } from '../../../../../../workbench/services/chat/common/chatEntitlementService.js';
 import { IWorkbenchGitHubService } from '../../../../../../workbench/services/github/common/githubService.js';
 import { SessionModelSelection } from '../../../../../../workbench/contrib/sessions/browser/chat/sessionModelSelection.js';
-import { ISessionsProvidersService } from '../../../../../../workbench/contrib/sessions/browser/sessionsProvidersService.js';
+import { ISessionsProvidersService, observeDraftAttachmentCapabilities, SessionsProvidersService } from '../../../../../../workbench/contrib/sessions/browser/sessionsProvidersService.js';
 import { ISessionsRecentWorkspacesService } from '../../../../../../workbench/contrib/sessions/browser/sessionsRecentWorkspacesService.js';
 import { stubSessionsHostLayout } from '../../../../../test/browser/sessionsHostLayoutTestUtils.js';
 import { ITestShownChat, testChatSourceOf } from '../../../../../../workbench/contrib/sessions/test/browser/sessionHostTestUtils.js';
 import { getSessionCreationEnvironments } from '../../../../../../workbench/contrib/sessions/browser/chat/sessionEnvironmentPicker.js';
 import { MobileRepositoryPicker } from '../../../../mobile/browser/mobileRepositoryPicker.js';
+import { MobileFileContextValuePick } from '../../../../mobile/browser/mobileFileContext.js';
+import { AttachContextAction } from '../../../../../../workbench/contrib/chat/browser/actions/chatContextActions.js';
+import { ChatContextContributions } from '../../../../../../workbench/contrib/chat/browser/actions/chatContext.js';
+import { ChatContextPickService, IChatContextPickService } from '../../../../../../workbench/contrib/chat/browser/attachments/chatContextPickService.js';
+import { IQuickChatService } from '../../../../../../workbench/contrib/chat/browser/chat.js';
+import { ChatWidget } from '../../../../../../workbench/contrib/chat/browser/widget/chatWidget.js';
+import { ChatAttachmentResolveService, IChatAttachmentResolveService } from '../../../../../../workbench/contrib/chat/browser/attachments/chatAttachmentResolveService.js';
+import { IBrowserViewWorkbenchService } from '../../../../../../workbench/contrib/browserView/common/browserView.js';
 
 // ---- Helpers ----------------------------------------------------------------
 
@@ -179,7 +189,8 @@ class MockAgentSessionsModel {
 	readonly onDidChangeSessionArchivedState = Event.None;
 	readonly resolved = true;
 
-	get sessions(): IAgentSession[] { return [...this._sessions]; }
+	get sessions(): IAgentSession[] { return this._sessions.filter(session => session.metadata?.isAutomation !== true); }
+	get sessionsIncludingAutomationRuns(): IAgentSession[] { return [...this._sessions]; }
 
 	getSession(resource: URI): IAgentSession | undefined {
 		return this._sessions.find(s => s.resource.toString() === resource.toString());
@@ -338,6 +349,7 @@ function createPullRequest(state: GitHubPullRequestState, isDraft = false): IGit
 		headRef: 'feature',
 		headSha: 'head',
 		baseRef: 'main',
+		baseSha: 'base',
 		isDraft,
 		createdAt: '',
 		updatedAt: '',
@@ -754,6 +766,7 @@ suite('CopilotChatSessionsProvider', () => {
 	for (const providerMode of ['default', 'sandbox'] as const) {
 		(isWeb ? test : test.skip)(`uses the entry-selected repository picker after authentication (${providerMode})`, async () => {
 			const steps: string[] = [];
+			let recentFolders = ['example/recent', 'EXAMPLE/Recent'].map(repo => URI.from({ scheme: GITHUB_REMOTE_FILE_SCHEME, authority: 'github', path: `/${repo}/HEAD` }));
 			const gitHubService = new class extends TestGitHubService {
 				override async authenticateForRepositoryAccess(): Promise<void> {
 					steps.push('authenticate');
@@ -768,6 +781,8 @@ suite('CopilotChatSessionsProvider', () => {
 					steps.push('presentation');
 					if (providerMode === 'sandbox') {
 						steps.push(`recent:${(await getRepositories('', token)).join(',')}`);
+						recentFolders = [];
+						steps.push(`fallback:${(await getRepositories('', token)).join(',')}`);
 					}
 					const repositories = await getRepositories('https://github.com/microsoft/vscode.git', token);
 					return repositories[0];
@@ -778,11 +793,11 @@ suite('CopilotChatSessionsProvider', () => {
 				repositoryPicker: { pickRepository: async () => assert.fail('Must not open the default picker'), dispose: () => { } },
 			});
 			const workspace = await provider.browseActions[0].run(undefined, providerMode === 'sandbox' ? {
-				recentFolders: [URI.from({ scheme: GITHUB_REMOTE_FILE_SCHEME, authority: 'github', path: '/example/recent/HEAD' })],
+				getRecentFolders: () => { steps.push('history'); return recentFolders; },
 				token: CancellationToken.None,
 			} : undefined);
 			assert.deepStrictEqual({ steps, uri: workspace?.uri.toString() }, {
-				steps: ['authenticate', 'presentation', ...(providerMode === 'sandbox' ? ['recent:example/recent'] : []), 'search:microsoft/vscode'],
+				steps: ['authenticate', 'presentation', ...(providerMode === 'sandbox' ? ['history', 'recent:example/recent', 'history', 'search:', 'fallback:microsoft/vscode'] : []), 'search:microsoft/vscode'],
 				uri: 'https://github.com/microsoft/vscode',
 			});
 		});
@@ -952,6 +967,31 @@ suite('CopilotChatSessionsProvider', () => {
 			});
 		});
 	}
+
+	(isWeb ? test : test.skip)('does not use a separate GitHub account for the repository picker when the default account is not a GitHub account', async () => {
+		const microsoft = upcastPartial<IDefaultAccount>({ sessionId: 'microsoft', authenticationProvider: { id: 'microsoft', name: 'Microsoft', enterprise: false } });
+		const results: { workspace: ISessionWorkspace | undefined; gitHubCalls: number; pickerCalls: number; errors: string[] }[] = [];
+		for (const resolvedLater of [false, true]) {
+			let gitHubCalls = 0;
+			const gitHubService = new class extends TestGitHubService {
+				override async authenticateForRepositoryAccess(): Promise<void> { gitHubCalls++; }
+			}();
+			const errors: string[] = [];
+			let pickerCalls = 0;
+			const defaultAccountService = new class extends mock<IDefaultAccountService>() {
+				override readonly currentDefaultAccount = resolvedLater ? null : microsoft;
+				override readonly onDidChangeDefaultAccount = Event.None;
+				override async getDefaultAccount() { return microsoft; }
+			}();
+			const provider = createProvider(disposables, model, {
+				providerMode: 'sandbox', gitHubService, defaultAccountService, notificationErrors: errors,
+				repositoryPicker: { pickRepository: async () => { pickerCalls++; return undefined; }, dispose: () => { } },
+			});
+			results.push({ workspace: await provider.browseActions[0].run(), gitHubCalls, pickerCalls, errors });
+		}
+		const expected = { workspace: undefined, gitHubCalls: 0, pickerCalls: 0, errors: ['Error: Sign in to Copilot with a GitHub account to use Copilot cloud sessions.'] };
+		assert.deepStrictEqual(results, [expected, expected]);
+	});
 
 	(isWeb ? test : test.skip)('provider disposal cancels sign-in without opening the repository picker', async () => {
 		const authentication = new DeferredPromise<void>();
@@ -1369,6 +1409,7 @@ suite('CopilotChatSessionsProvider', () => {
 				override readonly onDidChangeDefaultAccount = accountChanged.event;
 				override get currentDefaultAccount(): IDefaultAccount {
 					return upcastPartial<IDefaultAccount>({
+						authenticationProvider: { id: 'github', name: 'GitHub', enterprise: false },
 						entitlementsData: upcastPartial<IEntitlementsData>({ cloud_sessions_enabled: cloudSessionsEnabled }),
 					});
 				}
@@ -1376,7 +1417,6 @@ suite('CopilotChatSessionsProvider', () => {
 			}();
 			model.addSession(createMockAgentSession(URI.from({ scheme: AgentSessionProviders.Cloud, path: '/existing' })));
 			const { provider, configService } = createProviderWithConfig(disposables, model, { providerMode, defaultAccountService });
-			await configService.setUserConfiguration(CloudSandboxEnabledSettingId, true);
 			await configService.setUserConfiguration(RemoteAgentHostsEnabledSettingId, true);
 			const existing = provider.getSessions();
 			let sessionTypeChanges = 0;
@@ -1430,6 +1470,7 @@ suite('CopilotChatSessionsProvider', () => {
 			disposables.add(provider.onDidChangeSessionTypes(() => changes.push(getSessionCreationEnvironments([provider]).map(environment => environment.id))));
 			disposables.add(provider.onDidChangeCapabilities(() => capabilityChanges++));
 			account = upcastPartial<IDefaultAccount>({
+				authenticationProvider: { id: 'github', name: 'GitHub', enterprise: false },
 				entitlementsData: upcastPartial<IEntitlementsData>({ cloud_sessions_enabled: false }),
 			});
 			await initialization.complete(account);
@@ -1446,6 +1487,7 @@ suite('CopilotChatSessionsProvider', () => {
 				override readonly onDidChangeDefaultAccount = Event.None;
 				override get currentDefaultAccount(): IDefaultAccount {
 					return upcastPartial<IDefaultAccount>({
+						authenticationProvider: { id: 'github', name: 'GitHub', enterprise: false },
 						entitlementsData: upcastPartial<IEntitlementsData>({ cloud_sessions_enabled: cloudSessionsEnabled }),
 					});
 				}
@@ -1454,7 +1496,6 @@ suite('CopilotChatSessionsProvider', () => {
 			const draftPreparation = createDraftPreparationStub();
 			const prepare = spy(draftPreparation, 'prepare');
 			const { provider, configService } = createProviderWithConfig(disposables, model, { providerMode, defaultAccountService, draftPreparation });
-			await configService.setUserConfiguration(CloudSandboxEnabledSettingId, true);
 			await configService.setUserConfiguration(RemoteAgentHostsEnabledSettingId, true);
 			const workspace = URI.from({ scheme: GITHUB_REMOTE_FILE_SCHEME, authority: 'github', path: '/owner/repo/HEAD' });
 			const sessionType = providerMode === 'sandbox' ? CopilotSandboxSessionType.id : CopilotCloudSessionType.id;
@@ -1466,7 +1507,7 @@ suite('CopilotChatSessionsProvider', () => {
 			provider.prepareNewSessionWhileComposing(draft.sessionId);
 			await assert.rejects(provider.prepareNewSession(draft.sessionId, CancellationToken.None, 'hello'), /Cloud session creation is not available for your account/);
 			await assert.rejects(provider.sendRequest(draft.sessionId, draft.mainChat.get().resource, { query: 'hello' }), /Cloud session creation is not available for your account/);
-			assert.deepStrictEqual({ preparations: prepare.callCount, draftRetained: provider.getSession(draft.sessionId) !== undefined }, { preparations: 0, draftRetained: true });
+			assert.deepStrictEqual({ preparations: prepare.callCount, draftRetained: provider.getSessionById(draft.sessionId) !== undefined }, { preparations: 0, draftRetained: true });
 		});
 	}
 
@@ -1646,6 +1687,30 @@ suite('CopilotChatSessionsProvider', () => {
 			unscoped: 'another,elsewhere,here',
 			changes: ['added=another,elsewhere removed= changed='],
 		});
+	});
+
+	test('looks a session up by its resource, also outside its listing scope, without listing every session', () => {
+		const repository = (name: string) => URI.from({ scheme: GITHUB_REMOTE_FILE_SCHEME, authority: 'github', path: `/owner/${name}` });
+		const resource = (name: string) => URI.from({ scheme: AgentSessionProviders.Cloud, path: `/${name}` });
+		model.addSession(createMockAgentSession(resource('here'), { title: 'here', metadata: { owner: 'owner', name: 'here' } }));
+		model.addSession(createMockAgentSession(resource('elsewhere'), { title: 'elsewhere', metadata: { owner: 'owner', name: 'elsewhere' } }));
+		model.addSession(createMockAgentSession(URI.from({ scheme: AgentSessionProviders.Background, path: '/cli' }), { providerType: AgentSessionProviders.Background, metadata: { repositoryPath: '/test/repo' } }));
+		const provider = createProvider(disposables, model);
+		provider.setListingScope({ folders: observableValue<readonly URI[]>('folders', [repository('here')]) });
+		const listed = provider.getAllSessions().find(session => session.title.get() === 'elsewhere');
+		let enumerations = 0;
+		const getAllSessions = provider.getAllSessions;
+		provider.getAllSessions = () => { enumerations++; return getAllSessions.call(provider); };
+		provider.getSessions = () => { enumerations++; return []; };
+
+		const lookups = ['here', 'elsewhere', 'missing'].map(name => provider.getSession(resource(name))?.title.get());
+
+		assert.deepStrictEqual({
+			lookups,
+			sameAsListed: provider.getSession(resource('elsewhere')) === listed,
+			otherProvider: provider.getSession(URI.from({ scheme: AgentSessionProviders.Background, path: '/cli' })),
+			enumerations,
+		}, { lookups: ['here', 'elsewhere', undefined], sameAsListed: true, otherProvider: undefined, enumerations: 0 });
 	});
 
 	test('tells who listens already how its listing changes as a listing scope is set', () => {
@@ -1862,10 +1927,11 @@ suite('CopilotChatSessionsProvider', () => {
 		const malformed = await provider.resolveSessionResource(resource.with({ query: 'other=true' }));
 		assert.deepStrictEqual({
 			resolved: resolved?.toString(), malformed, commands,
-			automation: provider.getSessions()[0].isAutomation?.get(),
+			listedByAgentModel: model.sessions.map(session => session.resource.toString()),
+			automation: provider.getAllSessions().find(session => session.resource.toString() === resource.toString())?.isAutomation?.get(),
 		}, {
 			resolved: resource.toString(), malformed: undefined,
-			commands: ['github.copilot.chat.cloudSessions.resolveTask:/task/exact'], automation: true,
+			commands: ['github.copilot.chat.cloudSessions.resolveTask:/task/exact'], listedByAgentModel: [], automation: true,
 		});
 	});
 
@@ -1990,7 +2056,7 @@ suite('CopilotChatSessionsProvider', () => {
 	test('new session config captures cloud provider options', async () => {
 		const provider = createProvider(disposables, model);
 		const session = provider.createNewSession(URI.from({ scheme: GITHUB_REMOTE_FILE_SCHEME, path: '/owner/repository' }), CopilotCloudSessionType.id);
-		const providerSession = provider.getSession(session.sessionId) as RemoteNewSession;
+		const providerSession = provider.getSessionById(session.sessionId) as RemoteNewSession;
 		providerSession.setOption('customOption', { id: 'selected', name: 'Selected' });
 		const config = await provider.getNewSessionConfig(session.sessionId);
 		providerSession.setOption('customOption', { id: 'changed', name: 'Changed' });
@@ -2968,7 +3034,6 @@ suite('CopilotChatSessionsProvider', () => {
 		async function createAutomationProvider(chatSessionsService?: Partial<IChatSessionsService>) {
 			const configurationService = new TestConfigurationService({ chat: { automations: { enabled: true, cloud: { enabled: true } } } });
 			disposables.add(configurationService.onDidChangeConfigurationEmitter);
-			await configurationService.setUserConfiguration(CloudSandboxEnabledSettingId, true);
 			await configurationService.setUserConfiguration(RemoteAgentHostsEnabledSettingId, true);
 			const rawModel = 'claude-opus-5.5';
 			const sandboxModel: ILanguageModelChatMetadataAndIdentifier = {
@@ -3019,7 +3084,7 @@ suite('CopilotChatSessionsProvider', () => {
 			const ordinary = provider.createNewSession(workspace, CopilotCloudSessionType.id);
 			const quickChat = provider.createQuickChat(CopilotCloudSessionType.id);
 			for (const enabled of [true, false, true]) {
-				await configurationService.setUserConfiguration(CloudSandboxEnabledSettingId, enabled);
+				await configurationService.setUserConfiguration(RemoteAgentHostsEnabledSettingId, enabled);
 				const fresh = provider.createNewSession(workspace, CopilotCloudSessionType.id, { isAutomationDraft: true });
 				assert.deepStrictEqual({
 					restoredModels: provider.getModelsSnapshot(restored.sessionId).models.map(model => model.identifier),
@@ -3057,7 +3122,7 @@ suite('CopilotChatSessionsProvider', () => {
 			});
 			const selection = disposables.add(new SessionModelSelection(
 				testChatSourceOf(constObservable(session)), { modelConfiguration: true }, providers,
-				disposables.add(new TestStorageService()), configurationService, disposables.add(new NullLogService()),
+				disposables.add(new TestStorageService()), configurationService, disposables.add(new NullLogService()), new NullManagedSettingsService(),
 			));
 			const selected = selection.selectModel(rawModel);
 			assert.deepStrictEqual({
@@ -3073,7 +3138,7 @@ suite('CopilotChatSessionsProvider', () => {
 				setSessionOption: () => assert.fail('Automation drafts must not write extension options'),
 				supportsAutoModelForSessionType: () => assert.fail('Automation drafts must not require extension contributions'),
 			});
-			await configurationService.setUserConfiguration(CloudSandboxEnabledSettingId, false);
+			await configurationService.setUserConfiguration(RemoteAgentHostsEnabledSettingId, false);
 			const sessionTemplate = { modelId: 'unavailable-model', config: { tools: ['read', 'future-tool'], reasoningEffort: 'future-effort' } };
 			const draft = provider.createNewSession(workspace, CopilotCloudSessionType.id, { isAutomationDraft: true, automationConfiguration: { sessionTemplate } });
 			const providers = upcastPartial<ISessionsProvidersService>({
@@ -3082,7 +3147,7 @@ suite('CopilotChatSessionsProvider', () => {
 			});
 			const selection = disposables.add(new SessionModelSelection(
 				testChatSourceOf(constObservable<ITestShownChat>({ session: draft, chat: draft.mainChat.get() })), { modelConfiguration: true }, providers,
-				disposables.add(new TestStorageService()), configurationService, disposables.add(new NullLogService()),
+				disposables.add(new TestStorageService()), configurationService, disposables.add(new NullLogService()), new NullManagedSettingsService(),
 			));
 			const restored = await provider.getAutomationSessionConfiguration(draft.sessionId);
 			const selected = selection.selectModel(rawModel);
@@ -3115,7 +3180,6 @@ suite('CopilotChatSessionsProvider', () => {
 		test('sandbox-only providers reject fresh automation purpose without requiring configuration', async () => {
 			const configurationService = new TestConfigurationService();
 			disposables.add(configurationService.onDidChangeConfigurationEmitter);
-			await configurationService.setUserConfiguration(CloudSandboxEnabledSettingId, true);
 			await configurationService.setUserConfiguration(RemoteAgentHostsEnabledSettingId, true);
 			const provider = createProviderForSendTests(disposables, model, async () => { throw new Error('Must not send.'); }, {
 				configurationService, providerMode: 'sandbox',
@@ -3128,7 +3192,6 @@ suite('CopilotChatSessionsProvider', () => {
 			test(`${providerMode} restores ordinary draft configuration with Automations disabled`, async () => {
 				const configurationService = new TestConfigurationService();
 				disposables.add(configurationService.onDidChangeConfigurationEmitter);
-				await configurationService.setUserConfiguration(CloudSandboxEnabledSettingId, true);
 				await configurationService.setUserConfiguration(RemoteAgentHostsEnabledSettingId, true);
 				const provider = createProviderForSendTests(disposables, model, async () => { throw new Error('Must not send.'); }, {
 					configurationService, providerMode,
@@ -3175,7 +3238,7 @@ suite('CopilotChatSessionsProvider', () => {
 			};
 
 			const sessionInfo = provider.createNewSession(workspace, CopilotCloudSessionType.id, { automationConfiguration });
-			const session = provider.getSession(sessionInfo.sessionId);
+			const session = provider.getSessionById(sessionInfo.sessionId);
 			const captured = await provider.getAutomationSessionConfiguration(sessionInfo.sessionId);
 
 			assert.deepStrictEqual({
@@ -3422,10 +3485,9 @@ suite('CopilotChatSessionsProvider', () => {
 			});
 		});
 
-		function createSandboxProvider(opts: { enabled?: boolean; remoteHostsEnabled?: boolean; provision?: CloudSandboxAgentHostContribution['provisionSession']; prepare?: CloudSandboxAgentHostContribution['prepareSession']; trackProgress?: CloudSandboxAgentHostContribution['trackSessionCreationProgress']; getOptionGroups?: () => IChatSessionProviderOptionGroup[] | undefined; providerMode?: 'default' | 'sandbox'; onGetChatSession?: () => void; updateChatSessionMetadata?: IChatSessionsService['updateChatSessionMetadata']; sandboxModels?: readonly ILanguageModelChatMetadataAndIdentifier[]; storageService?: IStorageService; draftPreparation?: ICloudSandboxDraftPreparationService } = {}) {
+		function createSandboxProvider(opts: { remoteHostsEnabled?: boolean; provision?: CloudSandboxAgentHostContribution['provisionSession']; prepare?: CloudSandboxAgentHostContribution['prepareSession']; trackProgress?: CloudSandboxAgentHostContribution['trackSessionCreationProgress']; getOptionGroups?: () => IChatSessionProviderOptionGroup[] | undefined; providerMode?: 'default' | 'sandbox'; onGetChatSession?: () => void; updateChatSessionMetadata?: IChatSessionsService['updateChatSessionMetadata']; sandboxModels?: readonly ILanguageModelChatMetadataAndIdentifier[]; storageService?: IStorageService; draftPreparation?: ICloudSandboxDraftPreparationService } = {}) {
 			const configurationService = new TestConfigurationService();
 			disposables.add(configurationService.onDidChangeConfigurationEmitter);
-			configurationService.setUserConfiguration(CloudSandboxEnabledSettingId, opts.enabled ?? true);
 			configurationService.setUserConfiguration(RemoteAgentHostsEnabledSettingId, opts.remoteHostsEnabled ?? true);
 
 			const cloudSends: string[] = [];
@@ -3454,6 +3516,18 @@ suite('CopilotChatSessionsProvider', () => {
 			return { provider, provisionRequests, provisionDrafts, cloudSends, notifications, configurationService, chatContentProviders };
 		}
 
+		test('keeps the chat agent attachment rules for legacy Cloud, automation, and committed sessions', () => {
+			const legacy = createSandboxProvider({ remoteHostsEnabled: false }).provider;
+			const legacyDraft = legacy.createNewSession(repoWorkspace, CopilotCloudSessionType.id);
+			const cloud = createSandboxProvider().provider;
+			const automation = cloud.createNewSession(repoWorkspace, CopilotCloudSessionType.id, { isAutomationDraft: true });
+			assert.deepStrictEqual([
+				legacy.getDraftAttachmentCapabilities(legacyDraft.sessionId),
+				cloud.getDraftAttachmentCapabilities(automation.sessionId),
+				cloud.getDraftAttachmentCapabilities('existing-session'),
+			], [undefined, undefined, undefined]);
+		});
+
 		function createDraftPreparationFixture() {
 			const allocation = new DeferredPromise<string>();
 			const allocationStarted = new DeferredPromise<void>();
@@ -3463,9 +3537,7 @@ suite('CopilotChatSessionsProvider', () => {
 			let allocationToken: CancellationToken | undefined;
 			const instantiationService = disposables.add(new TestInstantiationService());
 			const configuration = new TestConfigurationService({
-				[CloudSandboxEnabledSettingId]: true,
 				[RemoteAgentHostsEnabledSettingId]: true,
-				[CloudSandboxEarlyPreparationSettingId]: true,
 				[ChatAIDisabledSettingId]: false,
 			});
 			disposables.add(configuration.onDidChangeConfigurationEmitter);
@@ -3509,7 +3581,7 @@ suite('CopilotChatSessionsProvider', () => {
 				const fixture = createDraftPreparationFixture();
 				const { provider, provisionRequests } = createSandboxProvider({ providerMode: 'sandbox', draftPreparation: fixture.preparation });
 				const draft = provider.createQuickChat(CopilotSandboxSessionType.id);
-				const session = provider.getSession(draft.sessionId);
+				const session = provider.getSessionById(draft.sessionId);
 				assert.ok(session instanceof RemoteNewSession);
 				provider.prepareNewSessionWhileComposing(draft.sessionId);
 				await fixture.allocationStarted;
@@ -3555,7 +3627,7 @@ suite('CopilotChatSessionsProvider', () => {
 					},
 				});
 				const draft = provider.createQuickChat(CopilotSandboxSessionType.id);
-				const session = provider.getSession(draft.sessionId);
+				const session = provider.getSessionById(draft.sessionId);
 				assert.ok(session instanceof RemoteNewSession);
 				provider.prepareNewSessionWhileComposing(draft.sessionId);
 				await fixture.allocationStarted;
@@ -3694,7 +3766,7 @@ suite('CopilotChatSessionsProvider', () => {
 					},
 				});
 				const draft = provider.createQuickChat(sessionTypeId);
-				const original = provider.getSession(draft.sessionId);
+				const original = provider.getSessionById(draft.sessionId);
 				provider.prepareNewSessionWhileComposing(draft.sessionId);
 				await fixture.allocationStarted;
 				const preparing = provider.prepareNewSession(draft.sessionId, cancellation.token, 'final prompt');
@@ -3706,7 +3778,7 @@ suite('CopilotChatSessionsProvider', () => {
 				await fixture.deleted;
 
 				assert.deepStrictEqual({
-					calls: fixture.calls, sameDraft: provider.getSession(draft.sessionId) === original,
+					calls: fixture.calls, sameDraft: provider.getSessionById(draft.sessionId) === original,
 					status: draft.status.get(), active: draft.isNewSessionRequestInProgress?.get(), published: provisioned.published,
 				}, {
 					calls: ['reserve', 'delete:task-new:account-a'], sameDraft: true,
@@ -3727,7 +3799,7 @@ suite('CopilotChatSessionsProvider', () => {
 					},
 				});
 				const draft = provider.createQuickChat(sessionTypeId);
-				const original = provider.getSession(draft.sessionId);
+				const original = provider.getSessionById(draft.sessionId);
 				provider.prepareNewSessionWhileComposing(draft.sessionId);
 				await fixture.allocationStarted;
 				await fixture.allocation.complete('env-new');
@@ -3736,7 +3808,7 @@ suite('CopilotChatSessionsProvider', () => {
 				await assert.rejects(provider.prepareNewSession(draft.sessionId, CancellationToken.None, 'retry prompt'), /already been claimed/);
 
 				assert.deepStrictEqual({
-					calls: fixture.calls, submissions, sameDraft: provider.getSession(draft.sessionId) === original,
+					calls: fixture.calls, submissions, sameDraft: provider.getSessionById(draft.sessionId) === original,
 					status: draft.status.get(), active: draft.isNewSessionRequestInProgress?.get(),
 				}, {
 					calls: ['reserve'], submissions: 1, sameDraft: true, status: SessionStatus.Untitled, active: false,
@@ -3750,7 +3822,7 @@ suite('CopilotChatSessionsProvider', () => {
 				const preparation = createDraftPreparationStub();
 				preparation.prepare = resource => { prepared.push(resource); };
 				const { provider } = createSandboxProvider({
-					enabled: context !== 'legacy backend', draftPreparation: preparation,
+					remoteHostsEnabled: context !== 'legacy backend', draftPreparation: preparation,
 				});
 				const draft = provider.createNewSession(
 					context === 'missing repository' ? repoWorkspace.with({ path: '/' }) : repoWorkspace,
@@ -3900,6 +3972,59 @@ suite('CopilotChatSessionsProvider', () => {
 		for (const providerMode of ['default', 'sandbox'] as const) {
 			const sessionTypeId = providerMode === 'sandbox' ? CopilotSandboxSessionType.id : CopilotCloudSessionType.id;
 
+			test(`${providerMode} Add Context offers photos, not tools, before the first sandbox send`, async () => {
+				const sent: ISendRequestOptions[] = [];
+				const sandbox = provisionedSession(async (_sessionId, _chat, request) => { sent.push(request); return sandbox.session; });
+				const { provider } = createSandboxProvider({ providerMode, provision: async () => sandbox });
+				const current = observableValue<ISession | undefined>('draft', undefined);
+				const services = workbenchInstantiationService(undefined, disposables);
+				const providers = disposables.add(services.createInstance(SessionsProvidersService));
+				disposables.add(providers.registerProvider(provider));
+				const picks = new ChatContextPickService();
+				disposables.add(new ChatContextContributions(services, picks));
+				const tools = [...picks.items].find(item => item.icon === Codicon.tools);
+				assert.ok(tools);
+				const png = Uint8Array.from(decodeBase64('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a0u8AAAAASUVORK5CYII=').buffer);
+				const upload = new DataTransfer();
+				upload.items.add(new File([png], 'photo.png', { type: 'image/png' }));
+				services.stub(IBrowserViewWorkbenchService, {});
+				services.stub(IChatAttachmentResolveService, services.createInstance(ChatAttachmentResolveService));
+				const photos = services.createInstance(MobileFileContextValuePick, 'photos', async () => upload.files);
+				services.stub(IChatContextPickService, { items: [photos, tools] });
+				services.stub(IQuickChatService, {});
+				const menus: string[][] = [];
+				services.stub(IQuickInputService, {
+					quickAccess: upcastPartial<IQuickAccessController>({
+						show: (_value, options) => {
+							const pickerOptions: AnythingQuickAccessProviderRunOptions | undefined = options?.providerOptions;
+							menus.push(pickerOptions?.additionPicks?.map(item => item.label ?? '') ?? []);
+						},
+					})
+				});
+				const target = observableValue<string | undefined>('creation target', undefined);
+				const draftAttachmentCapabilities = observeDraftAttachmentCapabilities(current, target, providers);
+				const widget: ChatWidget = Object.create(ChatWidget.prototype, {
+					viewOptions: { value: { draftAttachmentCapabilities } },
+					_attachmentCapabilities: { value: { supportsToolAttachments: true } },
+					inputPart: { value: {} },
+					focusInput: { value: () => { } },
+				});
+				const openPicker = () => services.invokeFunction(accessor => new AttachContextAction().run(accessor, { widget }));
+				await openPicker();
+				target.set(provider.id, undefined);
+				await openPicker();
+				const draft = provider.createNewSession(repoWorkspace, sessionTypeId);
+				current.set(draft, undefined);
+				await openPicker();
+				const attachments = await photos.asAttachment(widget);
+				assert.ok(attachments?.length);
+				const chat = await provider.createNewChat(draft.sessionId);
+				await provider.sendRequest(draft.sessionId, chat.resource, { query: 'Describe this photo', attachedContext: attachments });
+				assert.deepStrictEqual({ menus, sent: sent.map(request => request.attachedContext?.map(entry => [entry.kind, entry.name, entry.value])) }, {
+					menus: [[tools.label], [photos.label], [photos.label]], sent: [[['image', 'photo.png', png]]],
+				});
+			});
+
 			for (const quickChat of [false, true]) {
 				for (const { name, query, expectedTitle, title } of [
 					{ name: 'first prompt line', query: '  Review this file  \nMore context', expectedTitle: 'Review this file' },
@@ -3942,7 +4067,7 @@ suite('CopilotChatSessionsProvider', () => {
 					preparation.discard = async resource => { discarded.push(resource); };
 					const { provider, provisionRequests } = createSandboxProvider({ providerMode, draftPreparation: preparation });
 					const draft = provider.createQuickChat(sessionTypeId);
-					const session = provider.getSession(draft.sessionId);
+					const session = provider.getSessionById(draft.sessionId);
 					assert.ok(session instanceof RemoteNewSession);
 					provider.prepareNewSessionWhileComposing(draft.sessionId);
 
@@ -3977,7 +4102,7 @@ suite('CopilotChatSessionsProvider', () => {
 					},
 				});
 				const draft = provider.createNewSession(repoWorkspace, sessionTypeId);
-				const original = provider.getSession(draft.sessionId);
+				const original = provider.getSessionById(draft.sessionId);
 				assert.ok(original instanceof RemoteNewSession);
 				const workspace = draft.workspace.get();
 				const chatResource = draft.mainChat.get().resource;
@@ -4021,7 +4146,7 @@ suite('CopilotChatSessionsProvider', () => {
 
 				assert.deepStrictEqual({
 					duringPreparation,
-					sameDraft: provider.getSession(draft.sessionId) === original,
+					sameDraft: provider.getSessionById(draft.sessionId) === original,
 					sameWorkspace: draft.workspace.get() === workspace,
 					sameChat: extUri.isEqual(draft.mainChat.get().resource, chatResource),
 					composerRestored: !composer.disposed && view.element.contains(composer.element),
@@ -4164,7 +4289,7 @@ suite('CopilotChatSessionsProvider', () => {
 						},
 					});
 					const draft = provider.createNewSession(repoWorkspace, sessionTypeId);
-					const original = provider.getSession(draft.sessionId);
+					const original = provider.getSessionById(draft.sessionId);
 					const cancellation = disposables.add(new CancellationTokenSource());
 					const preparation = provider.prepareNewSession(draft.sessionId, cancellation.token, 'Review this file');
 					const rejected = assert.rejects(preparation, /Canceled/);
@@ -4183,7 +4308,7 @@ suite('CopilotChatSessionsProvider', () => {
 					assert.deepStrictEqual({
 						requests: provisionRequests.length,
 						cancelled: requestToken?.isCancellationRequested,
-						retained: provider.getSession(draft.sessionId) === original,
+						retained: provider.getSessionById(draft.sessionId) === original,
 						status: draft.status.get(),
 						progress: draft.preparationProgress?.get(),
 						published: provisioned.published,
@@ -4301,7 +4426,7 @@ suite('CopilotChatSessionsProvider', () => {
 			test(`${providerMode} creates a repo-less quick-chat draft without provisioning a sandbox`, () => {
 				const { provider, provisionRequests } = createSandboxProvider({ providerMode });
 				const draft = provider.createQuickChat(sessionTypeId);
-				const session = provider.getSession(draft.sessionId);
+				const session = provider.getSessionById(draft.sessionId);
 				assert.ok(session instanceof RemoteNewSession);
 
 				assert.deepStrictEqual({
@@ -4379,7 +4504,7 @@ suite('CopilotChatSessionsProvider', () => {
 				});
 			});
 
-			for (const [setting, disabledValue] of [[CloudSandboxEnabledSettingId, false], [RemoteAgentHostsEnabledSettingId, false], [ChatAIDisabledSettingId, true]] as const) {
+			for (const [setting, disabledValue] of [[RemoteAgentHostsEnabledSettingId, false], [ChatAIDisabledSettingId, true]] as const) {
 				test(`${providerMode} withdraws quick chats and never falls back to legacy Cloud when ${setting} changes`, async () => {
 					const { provider, provisionRequests, cloudSends, configurationService } = createSandboxProvider({
 						providerMode,
@@ -4638,7 +4763,7 @@ suite('CopilotChatSessionsProvider', () => {
 		}
 
 		test('before-send preparation leaves the legacy cloud backend unchanged', async () => {
-			const { provider, provisionRequests } = createSandboxProvider({ enabled: false });
+			const { provider, provisionRequests } = createSandboxProvider({ remoteHostsEnabled: false });
 			const draft = provider.createNewSession(repoWorkspace, CopilotCloudSessionType.id);
 
 			const prepared = await provider.prepareNewSession(draft.sessionId, CancellationToken.None, 'Review this file');
@@ -4651,18 +4776,14 @@ suite('CopilotChatSessionsProvider', () => {
 			}, { sameDraft: true, provisionRequests: [], status: SessionStatus.Untitled, active: false });
 		});
 
-		test('does not start sandbox preparation when either required setting is disabled', () => {
-			const results = [];
-			for (const [enabled, remoteHostsEnabled] of [[false, true], [true, false]] as const) {
-				const { provider } = createSandboxProvider({ enabled, remoteHostsEnabled });
-				const draft = provider.createNewSession(repoWorkspace, CopilotCloudSessionType.id);
-				results.push({
-					activity: provider.startNewSessionRequest(draft.sessionId),
-					progress: draft.preparationProgress?.get(),
-					active: draft.isNewSessionRequestInProgress?.get(),
-				});
-			}
-			assert.deepStrictEqual(results, [{ activity: undefined, progress: undefined, active: false }, { activity: undefined, progress: undefined, active: false }]);
+		test('does not start sandbox preparation when remote hosts are disabled', () => {
+			const { provider } = createSandboxProvider({ remoteHostsEnabled: false });
+			const draft = provider.createNewSession(repoWorkspace, CopilotCloudSessionType.id);
+			assert.deepStrictEqual({
+				activity: provider.startNewSessionRequest(draft.sessionId),
+				progress: draft.preparationProgress?.get(),
+				active: draft.isNewSessionRequestInProgress?.get(),
+			}, { activity: undefined, progress: undefined, active: false });
 		});
 
 		for (const enabled of [false, true]) {
@@ -4672,7 +4793,7 @@ suite('CopilotChatSessionsProvider', () => {
 					storageService.store('sessions.cloudSandboxPicker.useSandbox', rememberedChoice, StorageScope.PROFILE, StorageTarget.MACHINE);
 					let extensionChatLoaded = false;
 					const { provider, provisionRequests, cloudSends } = createSandboxProvider({
-						enabled,
+						remoteHostsEnabled: enabled,
 						storageService,
 						provision: async () => provisionedSession(),
 						onGetChatSession: () => { extensionChatLoaded = true; },
@@ -4695,7 +4816,7 @@ suite('CopilotChatSessionsProvider', () => {
 			}
 		}
 
-		for (const setting of [CloudSandboxEnabledSettingId, RemoteAgentHostsEnabledSettingId]) {
+		for (const setting of [RemoteAgentHostsEnabledSettingId]) {
 			test(`updates Cloud draft models and controls when ${setting} changes`, async () => {
 				const cloudModel = sandboxModel('github-cloud');
 				const { provider, configurationService } = createSandboxProvider({
@@ -5021,7 +5142,7 @@ suite('CopilotChatSessionsProvider', () => {
 				}, { initial: 'Setting up cloud container', progress: undefined, active: false, contentProviders: 0 });
 			});
 
-			for (const [setting, disabledValue] of [[CloudSandboxEnabledSettingId, false], [RemoteAgentHostsEnabledSettingId, false], [ChatAIDisabledSettingId, true]] as const) {
+			for (const [setting, disabledValue] of [[RemoteAgentHostsEnabledSettingId, false], [ChatAIDisabledSettingId, true]] as const) {
 				test(`does not fall back to Cloud when ${setting} disables a draft`, async () => {
 					const { provider, provisionRequests, cloudSends, configurationService } = createSandboxProvider({ providerMode: 'sandbox' });
 					const draft = provider.createNewSession(repoWorkspace, CopilotSandboxSessionType.id);
@@ -5033,7 +5154,7 @@ suite('CopilotChatSessionsProvider', () => {
 			}
 
 			test('rejects new drafts when sandbox creation is disabled', () => {
-				const { provider } = createSandboxProvider({ providerMode: 'sandbox', enabled: false });
+				const { provider } = createSandboxProvider({ providerMode: 'sandbox', remoteHostsEnabled: false });
 				assert.throws(() => provider.createNewSession(repoWorkspace, CopilotSandboxSessionType.id), /not enabled/);
 			});
 
@@ -5084,7 +5205,7 @@ suite('CopilotChatSessionsProvider', () => {
 				getOptionGroups: () => cloudModelOptionGroup('synthetic-cloud-model', 'claude-sonnet-4.6'),
 			});
 			const sessionInfo = provider.createNewSession(repoWorkspace, CopilotCloudSessionType.id);
-			const session = provider.getSession(sessionInfo.sessionId)!;
+			const session = provider.getSessionById(sessionInfo.sessionId)!;
 			provider.setModel(sessionInfo.sessionId, session.mainChat.get().resource, 'synthetic-cloud-model', ChatModelSource.Chosen);
 
 			await provider.sendRequest(sessionInfo.sessionId, session.mainChat.get().resource, { query: 'fix it' });
@@ -5108,7 +5229,7 @@ suite('CopilotChatSessionsProvider', () => {
 				getOptionGroups: () => cloudModelOptionGroup('synthetic-cloud-model', 'claude-sonnet-4.6'),
 			});
 			const sessionInfo = provider.createNewSession(repoWorkspace, CopilotCloudSessionType.id);
-			const session = provider.getSession(sessionInfo.sessionId)!;
+			const session = provider.getSessionById(sessionInfo.sessionId)!;
 			provider.setModel(sessionInfo.sessionId, session.mainChat.get().resource, 'synthetic-cloud-model', ChatModelSource.Chosen);
 
 			const sent = provider.sendRequest(sessionInfo.sessionId, session.mainChat.get().resource, { query: 'fix it' });
@@ -5135,7 +5256,7 @@ suite('CopilotChatSessionsProvider', () => {
 				getOptionGroups: () => cloudModelOptionGroup('synthetic-cloud-model', 'claude-sonnet-4.6'),
 			});
 			const sessionInfo = provider.createNewSession(repoWorkspace, CopilotCloudSessionType.id);
-			const session = provider.getSession(sessionInfo.sessionId)!;
+			const session = provider.getSessionById(sessionInfo.sessionId)!;
 			provider.setModel(sessionInfo.sessionId, session.mainChat.get().resource, 'synthetic-cloud-model', ChatModelSource.Chosen);
 
 			await provider.sendRequest(sessionInfo.sessionId, session.mainChat.get().resource, { query: 'fix it' });
@@ -5156,7 +5277,7 @@ suite('CopilotChatSessionsProvider', () => {
 			});
 			provider.sandboxModelWaitMs = 1;
 			const sessionInfo = provider.createNewSession(repoWorkspace, CopilotCloudSessionType.id);
-			const session = provider.getSession(sessionInfo.sessionId)!;
+			const session = provider.getSessionById(sessionInfo.sessionId)!;
 			provider.setModel(sessionInfo.sessionId, session.mainChat.get().resource, 'synthetic-cloud-model', ChatModelSource.Chosen);
 
 			await provider.sendRequest(sessionInfo.sessionId, session.mainChat.get().resource, { query: 'fix it' });
@@ -5170,7 +5291,7 @@ suite('CopilotChatSessionsProvider', () => {
 		test('provisions a sandbox and replaces the draft with the committed session', async () => {
 			const { provider, provisionRequests, cloudSends } = createSandboxProvider({ provision: async () => provisionedSession() });
 			const sessionInfo = provider.createNewSession(repoWorkspace, CopilotCloudSessionType.id);
-			const session = provider.getSession(sessionInfo.sessionId)!;
+			const session = provider.getSessionById(sessionInfo.sessionId)!;
 
 			const replacements: { from: string; to: string }[] = [];
 			disposables.add(provider.onDidReplaceSession(e => replacements.push({ from: e.from.sessionId, to: e.to.sessionId })));
@@ -5192,7 +5313,7 @@ suite('CopilotChatSessionsProvider', () => {
 			});
 		});
 
-		for (const setting of [CloudSandboxEnabledSettingId, RemoteAgentHostsEnabledSettingId]) {
+		for (const setting of [RemoteAgentHostsEnabledSettingId]) {
 			test(`uses the legacy backend when ${setting} is disabled after draft creation`, async () => {
 				const { provider, provisionRequests, cloudSends, configurationService } = createSandboxProvider();
 				const draft = provider.createNewSession(repoWorkspace, CopilotCloudSessionType.id);
@@ -5209,7 +5330,7 @@ suite('CopilotChatSessionsProvider', () => {
 			const provisioned = provisionedSession();
 			const { provider } = createSandboxProvider({ provision: async () => provisioned });
 			const sessionInfo = provider.createNewSession(repoWorkspace, CopilotCloudSessionType.id);
-			const session = provider.getSession(sessionInfo.sessionId)!;
+			const session = provider.getSessionById(sessionInfo.sessionId)!;
 
 			// The sandbox session is seeded before connecting so a discovery pass reconciles
 			// against it, but it must stay out of the list until the placeholder goes away —
@@ -5223,7 +5344,7 @@ suite('CopilotChatSessionsProvider', () => {
 			const provisioned = provisionedSession(async () => { throw new Error('send failed'); });
 			const { provider } = createSandboxProvider({ provision: async () => provisioned });
 			const sessionInfo = provider.createNewSession(repoWorkspace, CopilotCloudSessionType.id);
-			const session = provider.getSession(sessionInfo.sessionId)!;
+			const session = provider.getSessionById(sessionInfo.sessionId)!;
 
 			await assert.rejects(() => provider.sendRequest(sessionInfo.sessionId, session.mainChat.get().resource, { query: 'fix it' }));
 
@@ -5235,7 +5356,7 @@ suite('CopilotChatSessionsProvider', () => {
 		test('a failed provision removes the placeholder instead of stranding it in the list', async () => {
 			const { provider } = createSandboxProvider();
 			const sessionInfo = provider.createNewSession(repoWorkspace, CopilotCloudSessionType.id);
-			const session = provider.getSession(sessionInfo.sessionId)!;
+			const session = provider.getSessionById(sessionInfo.sessionId)!;
 
 			const removed: string[] = [];
 			disposables.add(provider.onDidChangeSessions(e => removed.push(...e.removed.map(s => s.sessionId))));

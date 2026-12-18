@@ -179,7 +179,8 @@
 	font-size: var(--vscode-fontSize-label1);
 }
 
-.changes-picker-action-with-summary .action-label {
+/* The look of the pickers of a Changes editor's header, such as the changeset and repository pickers. */
+.changes-picker-action-filled .action-label {
 	box-sizing: border-box;
 	padding: var(--vscode-spacing-size20) var(--vscode-spacing-size60);
 	background-color: var(--vscode-commandCenter-background);
@@ -187,15 +188,15 @@
 	border-radius: var(--vscode-cornerRadius-small);
 }
 
-.changes-picker-action-with-summary .action-label > .codicon {
+.changes-picker-action-filled .action-label .codicon {
 	color: var(--vscode-commandCenter-foreground);
 }
 
-:is(.hc-black, .hc-light) .changes-picker-action-with-summary .action-label {
+:is(.hc-black, .hc-light) .changes-picker-action-filled .action-label {
 	border: var(--vscode-strokeThickness) solid var(--vscode-contrastBorder);
 }
 
-.changes-picker-action-with-summary .action-label:focus-visible {
+.changes-picker-action-filled .action-label:focus-visible {
 	outline: var(--vscode-strokeThickness) solid var(--vscode-focusBorder);
 	outline-offset: calc(-1 * var(--vscode-strokeThickness));
 }
@@ -266,13 +267,22 @@
 	white-space: nowrap;
 }
 
+/* Its operations lay out in the header row as they would without their own container. */
+.session-changes-editor-header-operations {
+	display: contents;
+}
+
 .session-changes-editor-header-right > .monaco-button,
-.session-changes-editor-header-right > .monaco-button-dropdown {
+.session-changes-editor-header-right > .monaco-button-dropdown,
+.session-changes-editor-header-operations > .monaco-button,
+.session-changes-editor-header-operations > .monaco-button-dropdown {
 	flex: 0 1 auto;
 }
 
 .session-changes-editor-header-right > .monaco-button.secondary,
-.session-changes-editor-header-right > .monaco-button-dropdown > .monaco-button.secondary.monaco-text-button {
+.session-changes-editor-header-right > .monaco-button-dropdown > .monaco-button.secondary.monaco-text-button,
+.session-changes-editor-header-operations > .monaco-button.secondary,
+.session-changes-editor-header-operations > .monaco-button-dropdown > .monaco-button.secondary.monaco-text-button {
 	flex: 0 0 auto;
 }
 

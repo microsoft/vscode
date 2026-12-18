@@ -74,10 +74,18 @@ suite('built-in skills', () => {
 			'Keep the extension eager',
 			'`icon` is an optional PNG path relative to the entry point',
 			'Call `await joinSession(...)` and set up its listeners at the module\'s top level',
+			'## Optional VS Code commands',
+			'@vscode/agent-host',
+			'ERR_MODULE_NOT_FOUND',
+			'commands.list()',
+			'commands.execute(',
+			'getSessionUri()',
+			'never expose an arbitrary command-execution endpoint',
 		];
 
 		expect(required.filter(anchor => !skill.includes(anchor))).toEqual([]);
-		expect(skill).not.toMatch(/vs ?code|visual studio code/i);
+		expect(skill).not.toContain('VSCODE_CANVAS_DATA_DIR');
+		expect(skill).not.toContain('VSCODE_AGENT_HOST_API');
 		expect(skill).not.toContain('disable-model-invocation: true');
 		expect(skill).not.toContain('extensions_manage({');
 		expect(skill).not.toContain('run `/extensions`');

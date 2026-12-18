@@ -82,7 +82,10 @@ export class PseudoStopStartResponseProcessor implements IResponseProcessor {
 				progress.thinkingProgress(delta.thinking);
 				this.thinkingActive = true;
 			}
-		} else if (this.thinkingActive) {
+		}
+		// Text ends the reasoning run even when it shares a delta with the last reasoning chunk.
+		// Marking the end on a later delta would put the marker between two chunks of that text.
+		if (this.thinkingActive && (!delta.thinking || delta.text)) {
 			progress.thinkingProgress({ id: '', text: '', metadata: { vscodeReasoningDone: true, stopReason: delta.text ? 'text' : 'other' } });
 			this.thinkingActive = false;
 		}

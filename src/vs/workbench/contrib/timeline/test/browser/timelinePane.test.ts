@@ -10,14 +10,17 @@ import { mock, upcastPartial } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { IConfigurationChangeEvent } from '../../../../../platform/configuration/common/configuration.js';
-import { MockContextKeyService } from '../../../../../platform/keybinding/test/common/mockKeybindingService.js';
+import { MockContextKeyService, MockKeybindingService } from '../../../../../platform/keybinding/test/common/mockKeybindingService.js';
 import { ILabelService } from '../../../../../platform/label/common/label.js';
 import { IProgressService, Progress } from '../../../../../platform/progress/common/progress.js';
 import { TimelineActionRunner, TimelineKeyboardNavigationLabelProvider, TimelinePane, TimelinePaneCommands, TimelineTreeRenderer } from '../../browser/timelinePane.js';
 import { Event } from '../../../../../base/common/event.js';
-import { IStorageService } from '../../../../../platform/storage/common/storage.js';
+import { InMemoryStorageService, StorageScope, StorageTarget } from '../../../../../platform/storage/common/storage.js';
+import { ContextKeyService } from '../../../../../platform/contextkey/browser/contextKeyService.js';
 import { IContextKeyService } from '../../../../../platform/contextkey/common/contextkey.js';
-import { IMenuService } from '../../../../../platform/actions/common/actions.js';
+import { IMenuService, MenuId } from '../../../../../platform/actions/common/actions.js';
+import { MenuService } from '../../../../../platform/actions/common/menuService.js';
+import { NullCommandService } from '../../../../../platform/commands/test/common/nullCommandService.js';
 import { ITimelineService, Timeline, TimelineEditable, TimelineItem, TimelineRequest, TimelineTriggerKind } from '../../common/timeline.js';
 import { IUriIdentityService } from '../../../../../platform/uriIdentity/common/uriIdentity.js';
 import { extUri, isEqual } from '../../../../../base/common/resources.js';
@@ -33,6 +36,7 @@ import { TestDecorationsService, workbenchInstantiationService } from '../../../
 
 interface TestTimelinePane {
 	clear: TimelinePane['clear'];
+	loadTimeline: TimelinePane['loadTimeline'];
 	loadTimelineForSource: TimelinePane['loadTimelineForSource'];
 	onProvidersChanged: TimelinePane['onProvidersChanged'];
 	onEditableChanged: TimelinePane['onEditableChanged'];
@@ -110,6 +114,7 @@ suite('TimelinePane', () => {
 			pane, results, requests, treeCalls,
 			setEditable: (value: TimelineEditable | undefined) => { editable = value; },
 			setSelection: (value: TimelineItem[]) => { selection = value; },
+			getLabels: () => [...children ?? []].map(child => child.element.label),
 			getLoadMore: () => {
 				const element = [...children ?? []].find(child => child.element.handle === 'vscode-command:loadMore')!.element;
 				return element as Parameters<TimelinePane['loadMore']>[0];
@@ -181,6 +186,39 @@ suite('TimelinePane', () => {
 			assert.strictEqual(getLoadMore().loading, false);
 		});
 	}
+
+	test('stops loading when the last provider to answer provides no timeline', async () => {
+		const load = async (items: TimelineItem[]) => {
+			const { pane, results, getLabels } = createPane();
+			const noTimeline = new DeferredPromise<Timeline | undefined>();
+			results.set('B', Promise.resolve({ source: 'B', items }));
+			results.set('A', noTimeline.p);
+			await pane.loadTimeline(true);
+			await timeout(0);
+			await noTimeline.complete(undefined);
+			await timeout(0);
+			return { labels: getLabels(), message: pane.message };
+		};
+
+		assert.deepStrictEqual({
+			withoutItems: await load([]),
+			withItems: await load([{ handle: 'B|first', source: 'B', label: 'First item', timestamp: 1 }]),
+		}, {
+			withoutItems: { labels: [], message: 'No timeline information was provided. Source Control has not been configured.' },
+			withItems: { labels: ['First item'], message: undefined },
+		});
+	});
+
+	test('removes the items of a provider that provides no timeline after a change', async () => {
+		const { pane, results, getLabels } = createPane();
+		await addPageableProvider(pane, results);
+		results.set('B', Promise.resolve(undefined));
+
+		pane.onTimelineChanged({ id: 'B', workspace: false, uris: [uri] });
+		await timeout(0);
+
+		assert.deepStrictEqual(getLabels(), []);
+	});
 
 	test('re-renders the edited item and defers refreshing until editing ends', async () => {
 		const { pane, results, treeCalls, setEditable } = createPane();
@@ -291,12 +329,34 @@ suite('TimelinePane', () => {
 		});
 	});
 
+	test('the filter menu unchecks only exact source ids', () => {
+		const storageService = store.add(new InMemoryStorageService());
+		const contextKeyService = store.add(new ContextKeyService(new TestConfigurationService()));
+		const menuService = store.add(new MenuService(NullCommandService, new MockKeybindingService(), storageService));
+		const sources = ['timelineDemo', 'timelineDemo.failure', 'failure', 'other"timelineDemo', '[', 'other', ','].map(id => ({ id, label: id }));
+		storageService.store('timeline.excludeSources', ['timelineDemo.failure', 'other"timelineDemo'], StorageScope.PROFILE, StorageTarget.USER);
+		store.add(new TimelinePaneCommands(
+			upcastPartial<TimelinePane>({ id: 'timeline' }),
+			upcastPartial<ITimelineService>({ onDidChangeProviders: Event.None, getSources: () => sources }),
+			storageService, contextKeyService, menuService,
+		));
+
+		const unchecked = () => menuService.getMenuActions(MenuId.TimelineFilterSubMenu, contextKeyService)
+			.flatMap(([, actions]) => actions.filter(action => !action.checked).map(action => action.label)).sort();
+		const initial = unchecked();
+		storageService.store('timeline.excludeSources', ['[', 'other'], StorageScope.PROFILE, StorageTarget.USER);
+		assert.deepStrictEqual({ initial, updated: unchecked() }, {
+			initial: ['other"timelineDemo', 'timelineDemo.failure'],
+			updated: ['[', 'other'],
+		});
+	});
+
 	test('inline and context menus of an item get the same selection context', () => {
 		const overlays: Record<string, unknown>[] = [];
 		const commands = store.add(new TimelinePaneCommands(
 			upcastPartial<TimelinePane>({ id: 'timeline' }),
 			upcastPartial<ITimelineService>({ onDidChangeProviders: Event.None, getSources: () => [] }),
-			upcastPartial<IStorageService>({ get: () => '[]' }),
+			store.add(new InMemoryStorageService()),
 			upcastPartial<IContextKeyService>({ createOverlay: overlay => { overlays.push(Object.fromEntries(overlay)); return upcastPartial<IContextKeyService>({}); } }),
 			upcastPartial<IMenuService>({ getMenuActions: () => [] }),
 		));

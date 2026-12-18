@@ -18,6 +18,8 @@ export interface ICopilotModelCallCorrelationTelemetry {
 	readonly ahSessionDisposedDuringWait?: boolean;
 	readonly originalTurnId?: string;
 	readonly steeredFromTurn?: string;
+	readonly agentSessionId?: string;
+	readonly chatSessionId?: string;
 }
 
 type ModelCallTurnCorrelatedEvent = {
@@ -71,6 +73,8 @@ type ModelCallTurnCorrelatedClassification = {
 
 /* __GDPR__FRAGMENT__
 	"CopilotModelCallCorrelation": {
+		"agentSessionId": { "classification": "SystemMetaData", "purpose": "FeatureInsight", "comment": "Owning Agent Host session identifier, matching agentHost.turnCompleted.agentSessionId; absent when the owning session cannot be resolved." },
+		"chatSessionId": { "classification": "SystemMetaData", "purpose": "FeatureInsight", "comment": "Telemetry-safe hashed chat identifier within the owning Agent Host session, matching agentHost.turnCompleted.chatSessionId; absent when the executing chat cannot be resolved without guessing or when a subagent compaction is attributed to its owning root turn." },
 		"originalTurnId": { "classification": "SystemMetaData", "purpose": "PerformanceAndHealth", "comment": "Known original execution in the steering chain, attached to exactly correlated responses." },
 		"steeredFromTurn": { "classification": "SystemMetaData", "purpose": "PerformanceAndHealth", "comment": "Observed host steering predecessor. Runtime continuity is reported by turnSteered.attributionStatus." },
 		"ahCorrelationOutcome": { "classification": "SystemMetaData", "purpose": "PerformanceAndHealth", "comment": "Host correlation decision: mappingAvailable, mappingWaited, waitExpired, responseAlreadyForwarded, sessionNotFound, activeTurnFallback, or noActiveTurn. A conversation-compaction response is correlated through its compaction attempt instead and may also report noOwningTurn (the compaction ran between turns) or missingAttemptId. A wait expiry does not establish that a completion was produced." },
@@ -375,6 +379,9 @@ type ModelCallTurnCorrelatedClassification = {
 		"arguments": { "classification": "SystemMetaData", "purpose": "FeatureInsight", "comment": "Telemetry-safe tool arguments; unsafe values are hashed by the runtime." },
 		"result_type": { "classification": "SystemMetaData", "purpose": "PerformanceAndHealth", "comment": "Coarse tool result outcome, either SUCCESS or FAILURE." },
 		"invoke_outcome": { "classification": "SystemMetaData", "purpose": "FeatureInsight", "comment": "Fine-grained invocation outcome: success, error, cancelled, or disabledByUser." },
+		"failure_reason": { "classification": "SystemMetaData", "purpose": "PerformanceAndHealth", "comment": "Bounded reason a call failed before the tool ran: not_found (the session does not offer the tool), retained_unavailable, retained_redefined, or unknown_agent." },
+		"tool_in_catalog": { "classification": "SystemMetaData", "purpose": "FeatureInsight", "comment": "Whether the session's tool catalog declared the called tool, encoded as a string boolean." },
+		"tool_name_hashed": { "classification": "SystemMetaData", "purpose": "FeatureInsight", "comment": "Whether tool_name is a hash rather than the plain name, encoded as a string boolean." },
 		"search_engine": { "classification": "SystemMetaData", "purpose": "FeatureInsight", "comment": "Search implementation used by the grep tool, either ripgrep or tgrep." },
 		"model": { "classification": "SystemMetaData", "purpose": "FeatureInsight", "comment": "Model that requested the tool call." },
 		"tool_call_id": { "classification": "SystemMetaData", "purpose": "FeatureInsight", "comment": "Identifier for this tool call, stable across correlated events." },
@@ -851,6 +858,12 @@ export class CopilotGitHubTelemetryForwarder {
 						data.ahSessionDisposedDuringWait = correlation.ahSessionDisposedDuringWait;
 					}
 				}
+				if (correlation.agentSessionId) {
+					data.agentSessionId = correlation.agentSessionId;
+					if (correlation.chatSessionId) {
+						data.chatSessionId = correlation.chatSessionId;
+					}
+				}
 			}
 			const knownCounters = [data.promptTokenCount, data.completionTokens, data.promptCacheTokenCount]
 				.filter(value => typeof value === 'number' && Number.isFinite(value) && value >= 0).length;
@@ -912,6 +925,8 @@ export class CopilotGitHubTelemetryForwarder {
 			initiatorClientType: clientType,
 		};
 		delete data.secondary_assignment_context;
+		delete data.agentSessionId;
+		delete data.chatSessionId;
 		delete data.originalTurnId;
 		delete data.steeredFromTurn;
 		delete data.ahCorrelationOutcome;

@@ -5,6 +5,7 @@
 
 import assert from 'assert';
 import { COPILOT_TEMPORARY_DEFAULT_TO_LOCAL_HARNESS_KEY, COPILOT_TEMPORARY_ALLOW_LOCAL_HARNESS_KEY, IManagedSettingsService, NullManagedSettingsService, TemporaryDefaultToLocalHarnessSettingId } from '../../../../../../platform/policy/common/copilotManagedSettings.js';
+import { IAgentsModeService, NullAgentsModeService } from '../../../../../services/agentsMode/common/agentsMode.js';
 import { AccountPolicyGateState, IAccountPolicyGateService } from '../../../../../services/policies/common/accountPolicyService.js';
 import { spy, stub, useFakeTimers } from 'sinon';
 import { DeferredPromise, disposableTimeout, installFakeRunWhenIdle, raceTimeout, timeout } from '../../../../../../base/common/async.js';
@@ -188,6 +189,24 @@ suite('ChatService', () => {
 		return service;
 	}
 
+	test('canceling sandbox migration prevents send, queue and retry without removing history', async () => {
+		let cancel = false;
+		instantiationService.stub(IChatSessionsService, new class extends MockChatSessionsService {
+			override confirmLegacySandboxMigration() { return cancel ? Promise.resolve(false) : undefined; }
+		}());
+		const service = createChatService();
+		const model = startSessionModel(service).object;
+		const initial = await service.sendRequest(model.sessionResource, 'history');
+		ChatSendResult.assertSent(initial);
+		await initial.data.responseCompletePromise;
+		const original = model.getRequests()[0];
+		cancel = true;
+		const send = await service.sendRequest(model.sessionResource, 'follow-up');
+		const queue = await service.sendRequest(model.sessionResource, 'queued', { queue: ChatRequestQueueKind.Queued });
+		await service.resendRequest(original);
+		assert.deepStrictEqual([send.kind, queue.kind, model.getPendingRequests().length, model.getRequests().map(r => r.id)], ['rejected', 'rejected', 0, [original.id]]);
+	});
+
 	function startSessionModel(service: IChatService, location: ChatAgentLocation = ChatAgentLocation.Chat): IChatModelReference {
 		const ref = testDisposables.add(service.startNewLocalSession(location));
 		return ref;
@@ -221,6 +240,7 @@ suite('ChatService', () => {
 		instantiationService.stub(IContextKeyService, contextKeyService);
 		instantiationService.stub(IViewsService, new TestExtensionService());
 		instantiationService.stub(IWorkspaceContextService, new TestContextService());
+		instantiationService.stub(IAgentsModeService, new NullAgentsModeService());
 		slashCommandService = testDisposables.add(instantiationService.createInstance(ChatSlashCommandService));
 		instantiationService.stub(IChatSlashCommandService, slashCommandService);
 		instantiationService.stub(IConfigurationService, new TestConfigurationService());
@@ -669,6 +689,21 @@ suite('ChatService', () => {
 		]);
 	});
 
+	test('a direct submission has added its request, of the sent words, by the time it is accepted', async () => {
+		// Next Action Prediction links a composer send to its turn by this request.
+		const service = createChatService();
+		const model = startSessionModel(service).object;
+		const atAccept: { readonly text?: string; readonly lastRequest?: string; readonly id?: string }[] = [];
+		testDisposables.add(service.onDidAcceptRequest(event => {
+			const lastRequest = service.getSession(event.chatSessionResource)?.lastRequest;
+			atAccept.push({ text: event.text, lastRequest: lastRequest?.message.text, id: lastRequest?.id });
+		}));
+		const sent = await service.sendRequest(model.sessionResource, 'Run the tests', { fromInput: true });
+		ChatSendResult.assertSent(sent);
+		await sent.data.responseCompletePromise;
+		assert.deepStrictEqual(atAccept, [{ text: 'Run the tests', lastRequest: 'Run the tests', id: model.getRequests()[0].id }]);
+	});
+
 	test('acceptance exposes the Agent Host origin of delegated submissions', async () => {
 		const service = createChatService();
 		const model = startSessionModel(service).object;
@@ -903,7 +938,7 @@ suite('ChatService', () => {
 			await gate.p;
 		}));
 
-		const sending = service.sendRequest(model.sessionResource, '/fork prompt source draft', {
+		const sending = service.sendRequest(model.sessionResource, '/fork source draft', {
 			onDidExecuteSlashCommand: () => completed++,
 		});
 		await started.p;
@@ -932,7 +967,7 @@ suite('ChatService', () => {
 			await gate.p;
 		}));
 
-		const sending = service.sendRequest(model.sessionResource, '/fork prompt source draft', {
+		const sending = service.sendRequest(model.sessionResource, '/fork source draft', {
 			onDidExecuteSlashCommand: () => completed++,
 		});
 		await started.p;
@@ -3637,16 +3672,23 @@ suite('ChatService', () => {
 			});
 			testDisposables.add((await service.acquireOrLoadSession(untitledResource, ChatAgentLocation.Chat, CancellationToken.None))!);
 
+			const pending = () => ({ sessionTypes: service.getPendingRequestSessionTypes(), requests: service.getInFlightRequests() });
 			const send = service.sendRequest(untitledResource, 'hello', { agentId: remoteScheme });
-			assert.deepStrictEqual(service.getPendingRequestSessionTypes(), [remoteScheme]);
+			const whileMaterializing = pending();
 
 			materialization.complete(realItem(realResource));
 			const result = await send;
-
-			assert.deepStrictEqual(service.getPendingRequestSessionTypes(), [remoteScheme]);
+			const inProgress = pending();
+			const requestId = service.getSession(realResource)?.getRequests().at(-1)?.id;
 			ChatSendResult.assertSent(result);
 			await result.data.responseCompletePromise;
-			assert.deepStrictEqual(service.getPendingRequestSessionTypes(), []);
+
+			assert.deepStrictEqual({ hasRequest: requestId !== undefined, whileMaterializing, inProgress, completed: pending() }, {
+				hasRequest: true,
+				whileMaterializing: { sessionTypes: [remoteScheme], requests: [{ sessionType: remoteScheme, requestId: undefined }] },
+				inProgress: { sessionTypes: [remoteScheme], requests: [{ sessionType: remoteScheme, requestId }] },
+				completed: { sessionTypes: [], requests: [] },
+			});
 		});
 
 		test('materialization rejects a send when the real session is read-only', async () => {
@@ -5640,6 +5682,111 @@ suite('ChatService', () => {
 			});
 		});
 
+		test('reopening a kept-alive model after its provided session is disposed loads a live session', async () => {
+			// Like an Agent Host session, each provided session is read-only once disposed
+			// (e.g. because its remote connection was replaced).
+			const resource = URI.from({ scheme: remoteScheme, path: '/session-' + generateId() });
+			const mockSessionsService = new MockChatSessionsService();
+			instantiationService.stub(IChatSessionsService, mockSessionsService);
+			testDisposables.add(chatAgentService.registerAgent(remoteScheme, { ...getAgentData(remoteScheme), isDefault: true }));
+			testDisposables.add(chatAgentService.registerAgentImplementation(remoteScheme, { async invoke() { return {}; } }));
+			const providedSessions: IChatSession[] = [];
+			testDisposables.add(mockSessionsService.registerChatSessionContentProvider(remoteScheme, {
+				provideChatSessionContent: async () => {
+					const disposed = observableValue('disposed', false);
+					const onWillDispose = testDisposables.add(new Emitter<void>());
+					const provided: IChatSession = {
+						sessionResource: resource,
+						history: [{ type: 'request', prompt: 'hello', participant: remoteScheme }],
+						onWillDispose: onWillDispose.event,
+						isReadOnly: disposed,
+						// The turn never completes, so the model keeps itself alive.
+						progressObs: observableValue<IChatProgress[]>('progress', []),
+						isCompleteObs: observableValue('isComplete', false),
+						interruptActiveResponseCallback: async () => true,
+						dispose: () => {
+							disposed.set(true, undefined);
+							onWillDispose.fire();
+						},
+					};
+					providedSessions.push(provided);
+					return provided;
+				},
+			}));
+			const service = createChatService();
+			// The model's in-progress keep-alive acquires through IChatService.
+			instantiationService.stub(IChatService, service);
+
+			const first = await service.acquireOrLoadSession(resource, ChatAgentLocation.Chat, CancellationToken.None);
+			assert.ok(first);
+			const firstModel = first.object;
+			first.dispose();
+			providedSessions[0].dispose();
+			await service.waitForModelDisposals();
+
+			const reopened = await service.acquireOrLoadSession(resource, ChatAgentLocation.Chat, CancellationToken.None);
+			assert.ok(reopened);
+			testDisposables.add(reopened);
+
+			assert.deepStrictEqual({
+				reusedDisposedSessionModel: reopened.object === firstModel,
+				isReadOnly: reopened.object.isReadOnly.get(),
+				resolutions: providedSessions.length,
+			}, {
+				reusedDisposedSessionModel: false,
+				isReadOnly: false,
+				resolutions: 2,
+			});
+		});
+
+		test('a session disposed mid-turn does not block sends after its idle session is reopened', async () => {
+			const resource = URI.from({ scheme: remoteScheme, path: '/session-' + generateId() });
+			const mockSessionsService = new MockChatSessionsService();
+			instantiationService.stub(IChatSessionsService, mockSessionsService);
+			testDisposables.add(chatAgentService.registerAgent(remoteScheme, { ...getAgentData(remoteScheme), isDefault: true }));
+			testDisposables.add(chatAgentService.registerAgentImplementation(remoteScheme, { async invoke() { return {}; } }));
+			const providedSessions: IChatSession[] = [];
+			testDisposables.add(mockSessionsService.registerChatSessionContentProvider(remoteScheme, {
+				provideChatSessionContent: async () => {
+					// The first session is disposed with its turn still running. The reopened one
+					// is idle and streams nothing, so it has no turn of its own to complete.
+					const onWillDispose = testDisposables.add(new Emitter<void>());
+					const provided: IChatSession = providedSessions.length === 0 ? {
+						sessionResource: resource,
+						history: [{ type: 'request', prompt: 'hello', participant: remoteScheme }],
+						onWillDispose: onWillDispose.event,
+						progressObs: observableValue<IChatProgress[]>('progress', []),
+						isCompleteObs: observableValue('isComplete', false),
+						interruptActiveResponseCallback: async () => true,
+						dispose: () => onWillDispose.fire(),
+					} : {
+						sessionResource: resource,
+						history: [{ type: 'request', prompt: 'hello', participant: remoteScheme }],
+						onWillDispose: onWillDispose.event,
+						dispose: () => onWillDispose.fire(),
+					};
+					providedSessions.push(provided);
+					return provided;
+				},
+			}));
+			const service = createChatService();
+			// The model's in-progress keep-alive acquires through IChatService.
+			instantiationService.stub(IChatService, service);
+
+			const first = await service.acquireOrLoadSession(resource, ChatAgentLocation.Chat, CancellationToken.None);
+			assert.ok(first);
+			first.dispose();
+			providedSessions[0].dispose();
+			await service.waitForModelDisposals();
+
+			const reopened = await service.acquireOrLoadSession(resource, ChatAgentLocation.Chat, CancellationToken.None);
+			assert.ok(reopened);
+			testDisposables.add(reopened);
+			const result = await service.sendRequest(resource, 'follow up');
+
+			assert.deepStrictEqual({ result: result.kind, resolutions: providedSessions.length }, { result: 'sent', resolutions: 2 });
+		});
+
 		test('cached history refreshes append new turns and clear status without replacing the model, input or unchanged requests', async () => {
 			const changes = testDisposables.add(new Emitter<readonly IChatSessionHistoryItem[]>());
 			const historyStatus = observableValue<IChatSessionHistoryStatus | undefined>('historyStatus', undefined);
@@ -6875,6 +7022,41 @@ suite('ChatService', () => {
 				selected: undefined,
 			});
 		});
+
+		const providerConfiguration = { thinkingLevel: 'high' };
+		for (const [description, draftModelId, expectedId, expectedConfiguration] of [
+			['retains the provider model while the catalog is cold', undefined, 'provider-model', providerConfiguration],
+			['keeps the provider settings for the same model', 'provider-model', 'provider-model', providerConfiguration],
+			['does not apply the provider settings to a different model', 'draft-model', 'draft-model', undefined],
+		] as const) {
+			test(`a committed draft ${description}`, async () => {
+				const { resource, provided } = setupRemoteProvider({
+					transferredState: { editingSession: undefined, inputState: undefined, selectedModelId: 'provider-model', selectedModelConfiguration: providerConfiguration },
+				});
+				const service = createChatService();
+				const draft = startSessionModel(service).object;
+				draft.inputModel.setState({
+					inputText: 'unsent follow-up',
+					selectedModel: draftModelId ? { identifier: draftModelId, metadata: upcastPartial<ILanguageModelChatMetadata>({ id: draftModelId }) } : undefined,
+				});
+				service.setSessionCommitState(provided, { editingSession: undefined, inputState: draft.inputModel.toJSON() });
+
+				const model = await getOrRestoreModel(service, resource);
+				assert.deepStrictEqual({
+					text: model?.inputModel.state.get()?.inputText,
+					selected: model?.inputModel.state.get()?.selectedModel?.identifier,
+					configuration: model?.inputModel.state.get()?.modelConfiguration,
+					intended: model?.inputModel.intendedModel?.modelId,
+					intendedConfiguration: model?.inputModel.intendedModel?.configuration,
+				}, {
+					text: 'unsent follow-up',
+					selected: draftModelId,
+					configuration: draftModelId ? expectedConfiguration : undefined,
+					intended: expectedId,
+					intendedConfiguration: expectedConfiguration,
+				});
+			});
+		}
 
 		test('stamps the display time when a streamed remote turn finishes while watched', async () => {
 			const before = Date.now();

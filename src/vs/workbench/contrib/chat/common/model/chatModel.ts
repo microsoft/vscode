@@ -17,7 +17,7 @@ import { MarshalledId } from '../../../../../base/common/marshallingIds.js';
 import { marked } from '../../../../../base/common/marked/marked.js';
 import { Schemas } from '../../../../../base/common/network.js';
 import { equals } from '../../../../../base/common/objects.js';
-import { IObservable, IReader, autorun, constObservable, derived, derivedOpts, observableFromEvent, observableSignal, observableSignalFromEvent, observableValue, observableValueOpts, registerAutorunSelfDisposable, transaction } from '../../../../../base/common/observable.js';
+import { IObservable, IReader, ISettableObservable, autorun, constObservable, derived, derivedOpts, observableFromEvent, observableSignal, observableSignalFromEvent, observableValue, observableValueOpts, registerAutorunSelfDisposable, transaction } from '../../../../../base/common/observable.js';
 import { basename, isEqual } from '../../../../../base/common/resources.js';
 import { hasKey, WithDefinedProps } from '../../../../../base/common/types.js';
 import { isUriComponents, URI, UriDto } from '../../../../../base/common/uri.js';
@@ -647,7 +647,7 @@ class AbstractResponse implements IResponse {
 				if (part.content.value.length > 0) {
 					break;
 				}
-			} else if (part.kind === 'inlineReference') {
+			} else if (part.kind === 'inlineReference' || standsInForResponseText(part)) {
 				break;
 			}
 			i--;
@@ -661,7 +661,7 @@ class AbstractResponse implements IResponse {
 		const end = i;
 		while (i >= 0) {
 			const part = parts[i];
-			if (part.kind === 'markdownContent' || part.kind === 'markdownVuln' || part.kind === 'inlineReference') {
+			if (part.kind === 'markdownContent' || part.kind === 'markdownVuln' || part.kind === 'inlineReference' || standsInForResponseText(part)) {
 				i--;
 			} else {
 				break;
@@ -675,7 +675,7 @@ class AbstractResponse implements IResponse {
 			const part = parts[j];
 			if (part.kind === 'inlineReference') {
 				segments.push(this.inlineRefToRepr(part));
-			} else if (part.kind === 'markdownContent' || part.kind === 'markdownVuln') {
+			} else if (part.kind === 'markdownContent' || part.kind === 'markdownVuln' || standsInForResponseText(part)) {
 				if (part.content.value.length > 0) {
 					segments.push(part.content.value);
 				}
@@ -937,6 +937,14 @@ class ResponseView extends AbstractResponse {
 }
 
 type ChatResponseConfirmationPart = IChatToolInvocation | IChatConfirmation | IChatQuestionCarousel | IChatPlanReview | IChatElicitationRequest;
+
+/**
+ * Whether a part is drawn in place of the text of its response, which its content is. A model router's
+ * decision drawn as a card is, so its response still has a final response to copy.
+ */
+function standsInForResponseText(part: IChatProgressResponseContent): part is IChatSystemNotificationPart {
+	return part.kind === 'systemNotification' && part.presentation === 'modelRouterDecision';
+}
 
 function isChatResponseConfirmationPart(part: IChatProgressResponseContent): part is ChatResponseConfirmationPart {
 	return part.kind === 'toolInvocation'
@@ -1225,7 +1233,8 @@ export class Response extends AbstractResponse implements IDisposable {
 		} else if (progress.kind === 'autoModeResolution') {
 			// Auto can route more than once per turn: a resolved part replaces the
 			// row that is still routing, and any later route starts a new row.
-			const idx = this._responseParts.findIndex(p => p.kind === 'autoModeResolution' && !p.resolved);
+			// A model router routes a turn once, so what it reports later updates its row.
+			const idx = this._responseParts.findIndex(p => p.kind === 'autoModeResolution' && (!p.resolved || (!!p.router && !!progress.router)));
 			if (idx === -1) {
 				this._responseParts.push(progress);
 			} else {
@@ -1400,6 +1409,10 @@ export interface IChatResponseModelParameters {
 	completionTimestamp?: number | null;
 	timeSpentWaiting?: number;
 	elapsedMs?: number;
+	/**
+	 * The response is rehydrated from serialized data, such as a restored or imported session.
+	 */
+	isStale?: boolean;
 	/**
 	 * undefined means it will be set later.
 	*/
@@ -1669,8 +1682,7 @@ export class ChatResponseModel extends Disposable implements IChatResponseModel 
 		this._shouldBeRemovedOnSend = params.shouldBeRemovedOnSend;
 		this._shouldBeBlocked.set(params.shouldBeBlocked ?? false, undefined);
 
-		// If we are creating a response with some existing content, consider it stale
-		this._isStale = Array.isArray(params.responseContent) && (params.responseContent.length !== 0 || isMarkdownString(params.responseContent) && params.responseContent.value.length !== 0);
+		this._isStale = params.isStale ?? false;
 
 		this._response = this._register(new Response(params.responseContent));
 		this._codeBlockInfos = params.codeBlockInfos ? [...params.codeBlockInfos] : undefined;
@@ -3237,9 +3249,18 @@ export class ChatModel extends Disposable implements IChatModel {
 		return this._canUseTools;
 	}
 
-	private _disableBackgroundKeepAlive: boolean;
+	private readonly _backgroundKeepAliveDisabled: ISettableObservable<boolean>;
 	get willKeepAlive(): boolean {
-		return !this._disableBackgroundKeepAlive;
+		return !this._backgroundKeepAliveDisabled.get();
+	}
+
+	/**
+	 * Stops this model from keeping itself alive while it runs a request, waits
+	 * for input or has edits. Used once the session it is bound to is gone, so the
+	 * model is released with its last holder.
+	 */
+	disableBackgroundKeepAlive(): void {
+		this._backgroundKeepAliveDisabled.set(true, undefined);
 	}
 
 	public dataSerializer?: IChatDataSerializerLog;
@@ -3279,7 +3300,7 @@ export class ChatModel extends Disposable implements IChatModel {
 			this._sessionResource = LocalChatSessionUri.forSession(this._sessionId);
 		}
 
-		this._disableBackgroundKeepAlive = initialModelProps.disableBackgroundKeepAlive ?? false;
+		this._backgroundKeepAliveDisabled = observableValue(this, initialModelProps.disableBackgroundKeepAlive ?? false);
 
 		this._timestamp = (isValidFullData && initialData.creationDate) || Date.now();
 		this._requests = initialData ? this._deserialize(initialData) : [];
@@ -3353,12 +3374,12 @@ export class ChatModel extends Disposable implements IChatModel {
 
 		// Retain a reference to itself when a request is in progress, so the ChatModel stays alive in the background
 		// only while running a request. TODO also keep it alive for 5min or so so we don't have to dispose/restore too often?
-		if (this.initialLocation === ChatAgentLocation.Chat && !initialModelProps.disableBackgroundKeepAlive) {
+		if (this.initialLocation === ChatAgentLocation.Chat) {
 			const selfRef = this._register(new MutableDisposable<IChatModelReference>());
 			this._register(autorun(r => {
 				const inProgress = this.requestInProgress.read(r);
 				const needsInput = this.requestNeedsInput.read(r);
-				const shouldStayAlive = inProgress || !!needsInput;
+				const shouldStayAlive = !this._backgroundKeepAliveDisabled.read(r) && (inProgress || !!needsInput);
 				if (shouldStayAlive && !selfRef.value) {
 					selfRef.value = chatService.acquireExistingSession(this._sessionResource, 'ChatModel#requestInProgressKeepAlive');
 				} else if (!shouldStayAlive && selfRef.value) {
@@ -3377,19 +3398,17 @@ export class ChatModel extends Disposable implements IChatModel {
 					: this.chatEditingService.createEditingSession(this)
 		);
 
-		if (!this._disableBackgroundKeepAlive) {
-			// todo@connor4312: hold onto a reference so background sessions don't
-			// trigger early disposal. This will be cleaned up with the globalization of edits.
-			const selfRef = this._register(new MutableDisposable<IChatModelReference>());
-			this._register(autorun(r => {
-				const hasModified = session.entries.read(r).some(e => e.state.read(r) === ModifiedFileEntryState.Modified);
-				if (hasModified && !selfRef.value) {
-					selfRef.value = this.chatService.acquireExistingSession(this._sessionResource, 'ChatModel#modifiedEditsKeepAlive');
-				} else if (!hasModified && selfRef.value) {
-					selfRef.clear();
-				}
-			}));
-		}
+		// todo@connor4312: hold onto a reference so background sessions don't
+		// trigger early disposal. This will be cleaned up with the globalization of edits.
+		const selfRef = this._register(new MutableDisposable<IChatModelReference>());
+		this._register(autorun(r => {
+			const hasModified = !this._backgroundKeepAliveDisabled.read(r) && session.entries.read(r).some(e => e.state.read(r) === ModifiedFileEntryState.Modified);
+			if (hasModified && !selfRef.value) {
+				selfRef.value = this.chatService.acquireExistingSession(this._sessionResource, 'ChatModel#modifiedEditsKeepAlive');
+			} else if (!hasModified && selfRef.value) {
+				selfRef.clear();
+			}
+		}));
 
 		this._register(autorun(reader => {
 			this._setDisabledRequests(session.requestDisablement.read(reader));
@@ -3484,6 +3503,8 @@ export class ChatModel extends Disposable implements IChatModel {
 
 			request.response = new ChatResponseModel({
 				responseContent: raw.response ?? [new MarkdownString(raw.response)],
+				// Deserialized content may come from an imported file, so it is always stale whatever its shape.
+				isStale: true,
 				session: this,
 				agent,
 				slashCommand: raw.slashCommand,
@@ -3845,11 +3866,6 @@ export class ChatModel extends Disposable implements IChatModel {
 			return;
 		}
 		request.response.setFollowups(followups);
-	}
-
-	setResponseModel(request: ChatRequestModel, response: ChatResponseModel): void {
-		request.response = response;
-		this._onDidChange.fire({ kind: 'addResponse', response });
 	}
 
 	toExport(): IExportableChatData {

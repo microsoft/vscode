@@ -122,3 +122,15 @@ export function copilotConnectorServers(status: ConnectorStatus): ICopilotConnec
 		authorizationRequired: status.authorizationRequirement !== undefined,
 	};
 }
+
+const connectorRecoveryActionPattern = /"com\.github\/copilot-connector-errors"\s*:\s*\{[^{}]*"action"\s*:\s*"(?<action>reconnect|connect)"/;
+
+/**
+ * Reads how a failed Connector server's own connection is restored. The runtime reports the Connector service's
+ * structured error only inside the server's error text, after the message:
+ * `...({"com.github/copilot-connector-errors":{"action":"reconnect",...}})`.
+ */
+export function copilotConnectorRecoveryAction(error: string | undefined): 'reconnect' | 'connect' | undefined {
+	const action = error && connectorRecoveryActionPattern.exec(error)?.groups?.action;
+	return action === 'reconnect' || action === 'connect' ? action : undefined;
+}

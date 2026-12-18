@@ -16,6 +16,7 @@ import { IVSCodeExtensionContext } from '../../../../platform/extContext/common/
 import { IGitCommitMessageService, NoopGitCommitMessageService } from '../../../../platform/git/common/gitCommitMessageService';
 import { ISettingsEditorSearchService, NoopSettingsEditorSearchService } from '../../../../platform/settingsEditor/common/settingsEditorSearchService';
 import { ITestingServicesAccessor } from '../../../../platform/test/node/services';
+import { DeferredPromise } from '../../../../util/vs/base/common/async';
 import { SyncDescriptor } from '../../../../util/vs/platform/instantiation/common/descriptors';
 import { IInstantiationService } from '../../../../util/vs/platform/instantiation/common/instantiation';
 import { IMergeConflictService } from '../../../git/common/mergeConflictService';
@@ -172,4 +173,30 @@ suite('Conversation feature test suite', function () {
 			conversationFeature.dispose();
 		}
 	});
+
+	test('activationBlocker resolves when the token request fails signed out and later activates once BYOK models resolve', async function () {
+		// Reproduces signed-out BYOK startup when an unrelated declared vendor (e.g. disabled `copilotcli`)
+		// stalls `selectChatModels({})` until extension activation finishes, and no identity change fires
+		// because the session stays signed out (`undefined -> undefined`).
+		const selectModelsDeferred = new DeferredPromise<vscode.LanguageModelChat[]>();
+		sandbox.stub(vscode.lm, 'selectChatModels').returns(selectModelsDeferred.p);
+		sandbox.stub(vscode.lm, 'onDidChangeChatModels').returns({ dispose: () => { } });
+		sandbox.stub(accessor.get(IAuthenticationService), 'getCopilotToken').rejects(new Error('GitHubLoginFailed'));
+
+		const conversationFeature = instaService.createInstance(ConversationFeature);
+		try {
+			await conversationFeature.activationBlocker;
+			assert.deepStrictEqual({ activated: conversationFeature.activated, enabled: conversationFeature.enabled }, { activated: false, enabled: false });
+
+			// Once extension activation completes, `selectChatModels({})` unblocks and returns the BYOK model.
+			await selectModelsDeferred.complete([
+				{ vendor: 'customendpoint', id: 'mock-model-1', name: 'Mock Model', family: 'mock-model-1' } as unknown as vscode.LanguageModelChat
+			]);
+
+			assert.deepStrictEqual({ activated: conversationFeature.activated, enabled: conversationFeature.enabled }, { activated: true, enabled: true });
+		} finally {
+			conversationFeature.dispose();
+		}
+	});
+
 });

@@ -8,12 +8,12 @@ import { isCancellationError } from '../../../base/common/errors.js';
 import { ParseError, parse } from '../../../base/common/json.js';
 import { join } from '../../../base/common/path.js';
 import { localize } from '../../../nls.js';
-import { devContainerEnvironmentImages, IDevContainerEnvironmentSource, isDevContainerEnvironmentId } from '../common/devContainerEnvironments.js';
+import { devContainerEnvironmentImages, devContainerEnvironmentVolumeTarget as volumeTarget, getDevContainerEnvironmentWorkspaceFolder, IDevContainerEnvironmentSource, isDevContainerEnvironmentId } from '../common/devContainerEnvironments.js';
 import { prepareOwnerOnlyDirectory } from './localAgentHostMetadata.js';
 import { shellEscape } from './sshRemoteAgentHostHelpers.js';
 import { devContainerServerCacheMount } from './devContainerServerCache.js';
 import { devContainerSandboxRunArgs } from './devContainerSandbox.js';
-import { checked, ICommandResult, isRecord, writeAtomic } from './devContainerSamples.js';
+import { checked, checkedDevContainer, ICommandResult, isRecord, writeAtomic } from './devContainerSamples.js';
 import { devContainerStateFallbackTarget, getDevContainerStateMount, getDevContainerStateVolumeLabels, getDevContainerStateVolumeName, isDevContainerRunning, isDevContainerStateVolumeFor } from './devContainerState.js';
 
 /** Docker label that identifies the environment that owns a volume. */
@@ -23,8 +23,6 @@ export const devContainerVolumeLabel = 'dev.container.volume';
 /** Id labels that the Dev Containers extension gives the container of a folder in a Docker volume. */
 export const devContainerVolumeNameLabel = 'vsc.devcontainer.volume.name';
 export const devContainerVolumeFolderLabel = 'vsc.devcontainer.volume.folder';
-/** Where the volume is mounted, so its folders are under /workspaces, as for New Dev Container. */
-const volumeTarget = '/workspaces';
 /** Smoke tests point the Agent Host in an environment's container at their mock server with this JSON configuration. */
 const testConfigurationEnvironmentKey = 'VSCODE_SMOKE_TEST_DEV_CONTAINER_ENVIRONMENT_CONFIG';
 
@@ -76,6 +74,8 @@ interface IEnvironmentCommands {
 	readonly reportUserStateMount?: (error?: unknown) => void;
 	/** Container settings that smoke tests add, see {@link readDevContainerEnvironmentTestConfiguration}. */
 	readonly testConfiguration?: IDevContainerEnvironmentTestConfiguration;
+	/** Whether the container mounts the shared vscode volume of the server cache, true when omitted. */
+	readonly shareServerCache?: boolean;
 }
 
 export interface IPreparedDevContainerEnvironment {
@@ -157,7 +157,7 @@ export async function prepareDevContainerEnvironment(source: IDevContainerEnviro
 	const volumeName = await findEnvironmentVolume(commands.docker, source.environmentId)
 		?? await createEnvironmentVolume(commands.docker, source.environmentId, source.image, existingVolumes);
 	const idLabels = getIdLabels(volumeName);
-	const workspace = `${volumeTarget}/${volumeName}`;
+	const workspace = getDevContainerEnvironmentWorkspaceFolder(volumeName);
 	const userStateMountArgs: string[] = [];
 	if (persistUserState) {
 		const stateVolumeName = getDevContainerStateVolumeName(idLabels);
@@ -198,13 +198,13 @@ export async function prepareDevContainerEnvironment(source: IDevContainerEnviro
 	}));
 	const cliArgs = ['--override-config', configPath, ...idLabels.flatMap(label => ['--id-label', label])];
 	// Lifecycle commands run after linking user state, so their changes to it persist.
-	const up = await commands.devcontainer(['up', '--log-level', 'debug', ...cliArgs, ...persistUserState ? ['--skip-post-create'] : [], '--mount', devContainerServerCacheMount, ...userStateMountArgs]);
+	const up = await commands.devcontainer(['up', '--log-level', 'debug', ...cliArgs, ...persistUserState ? ['--skip-post-create'] : [], ...commands.shareServerCache === false ? [] : ['--mount', devContainerServerCacheMount], ...userStateMountArgs]);
 	const errors: ParseError[] = [];
 	const result: unknown = parse(up.stdout.trim().split(/\r?\n/).at(-1) ?? '', errors);
 	if (isRecord(result) && typeof result.containerId === 'string' && result.containerId) {
 		commands.onContainerStarted(result.containerId);
 	}
-	checked(up, 'devcontainer up');
+	checkedDevContainer(up, 'devcontainer up');
 	if (errors.length || !isRecord(result) || result.outcome !== 'success' || typeof result.containerId !== 'string' || !result.containerId || typeof result.remoteUser !== 'string' || !result.remoteUser || result.remoteWorkspaceFolder !== workspace) {
 		throw new Error(localize('devContainerEnvironment.invalidUpResult', "The Dev Container CLI returned an invalid environment container."));
 	}
@@ -215,13 +215,19 @@ export async function prepareDevContainerEnvironment(source: IDevContainerEnviro
 	// Containers created with the setting on keep their volume, so they are linked even if it is off now.
 	await commands.linkUserState?.(result.containerId, result.remoteUser, cliArgs, keepExistingFolders);
 	if (persistUserState) {
-		const lifecycleOutput = checked(await commands.devcontainer(['run-user-commands', '--log-level', 'debug', ...cliArgs, '--container-id', result.containerId]), 'devcontainer run-user-commands');
+		const lifecycleOutput = checkedDevContainer(await commands.devcontainer(['run-user-commands', '--log-level', 'debug', ...cliArgs, '--container-id', result.containerId]), 'devcontainer run-user-commands');
 		const lifecycleResult: unknown = JSON.parse(lifecycleOutput.trim().split(/\r?\n/).at(-1)!);
 		if (!isRecord(lifecycleResult) || lifecycleResult.outcome !== 'success') {
 			throw new Error(localize('devContainerEnvironment.lifecycleFailed', "The Dev Container environment's lifecycle commands failed: {0}", lifecycleOutput));
 		}
 	}
 	return { containerId: result.containerId, remoteWorkspaceFolder: workspace, cliArgs };
+}
+
+/** Whether the Docker engine has a volume of the environment, whose identifier is unique, so it is the engine of the environment's host. */
+export async function hasDevContainerEnvironmentVolume(environmentId: string, docker: DockerCommand): Promise<boolean> {
+	validateEnvironmentId(environmentId);
+	return (await listVolumes(docker, [`${devContainerEnvironmentLabel}=${environmentId}`])).length > 0;
 }
 
 /**

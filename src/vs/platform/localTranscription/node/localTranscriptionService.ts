@@ -8,7 +8,7 @@ import { Disposable, toDisposable } from '../../../base/common/lifecycle.js';
 import { CancellationTokenSource } from '../../../base/common/cancellation.js';
 import { VSBuffer } from '../../../base/common/buffer.js';
 import { dirname, join } from '../../../base/common/path.js';
-import { ensureFoundryLocalRuntime } from './foundryLocalRuntime.js';
+import { ensureFoundryLocalRuntime, type IFoundryLocalRuntimeDownload } from './foundryLocalRuntime.js';
 import {
 	ILocalTranscriptionModelStatus,
 	ILocalTranscriptionResult,
@@ -267,7 +267,7 @@ export class LocalTranscriptionService extends Disposable implements ILocalTrans
 	 * Where to download the native runtime from (product.dictationRuntime), or
 	 * `undefined` in dev builds where the SDK's own node_modules payload is used.
 	 */
-	private _runtimeDownload: { urlTemplate: string; version: string } | undefined;
+	private _runtimeDownload: IFoundryLocalRuntimeDownload | undefined;
 
 	/** The active streaming session, once `start()` has opened it. */
 	private _session: LiveAudioTranscriptionSession | undefined;
@@ -338,7 +338,7 @@ export class LocalTranscriptionService extends Disposable implements ILocalTrans
 		this._onDidChangeModelStatus.fire(status);
 	}
 
-	async start(options: { cacheDir: string; model?: string; language?: string; proxyUrl?: string; noProxy?: string; proxyStrictSSL?: boolean; proxyAuthorization?: string; runtimeUrlTemplate?: string; runtimeVersion?: string }): Promise<void> {
+	async start(options: Parameters<ILocalTranscriptionService['start']>[0]): Promise<void> {
 		// Bridge VS Code's proxy settings into this process's environment before any
 		// first-use download, so both our own fetches and the native Foundry Local
 		// model download route through the configured proxy (they read the OS/env
@@ -347,9 +347,7 @@ export class LocalTranscriptionService extends Disposable implements ILocalTrans
 
 		// Record where the native runtime is published (from product.json). When
 		// unset (dev builds), the SDK's own node_modules payload is used instead.
-		this._runtimeDownload = options.runtimeUrlTemplate && options.runtimeVersion
-			? { urlTemplate: options.runtimeUrlTemplate, version: options.runtimeVersion }
-			: undefined;
+		this._runtimeDownload = options.runtimeDownload;
 
 		// Reset any prior session before starting a new one.
 		await this._disposeSession();

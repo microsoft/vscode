@@ -8,7 +8,7 @@ import { IChatQuestion, IChatQuestionValidation } from './chatService.js';
 
 /** An option paired with its position in the question's declared order. */
 export interface IOrderedQuestionOption {
-	readonly option: { id: string; label: string; value: string };
+	readonly option: NonNullable<IChatQuestion['options']>[number];
 	readonly originalIndex: number;
 }
 

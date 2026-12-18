@@ -11,6 +11,7 @@ import type { ISessionStore } from '../../../../platform/chronicle/common/sessio
 import type { ICopilotTokenManager } from '../../../../platform/authentication/common/copilotTokenManager';
 import type { IAuthenticationService } from '../../../../platform/authentication/common/authentication';
 import type { IConfigurationService } from '../../../../platform/configuration/common/configurationService';
+import { NullEnvService } from '../../../../platform/env/common/nullEnvService';
 import type { ITelemetryService } from '../../../../platform/telemetry/common/telemetry';
 import type { IFetcherService } from '../../../../platform/networking/common/fetcherService';
 import type { IChatDebugFileLoggerService } from '../../../../platform/chat/common/chatDebugFileLoggerService';
@@ -93,7 +94,10 @@ function createMockServices() {
 		executeCommand: vi.fn(async () => undefined),
 	} as any;
 
-	return { store, tokenManager, authService, configService, telemetryService, fetcherService, debugLogService, runCommandService };
+	const envService = new class extends NullEnvService {
+		override readonly isUsageTelemetryEnabled: boolean = true;
+	}();
+	return { store, tokenManager, authService, configService, telemetryService, fetcherService, debugLogService, runCommandService, envService };
 }
 
 function createToolInstance(overrides: Partial<ReturnType<typeof createMockServices>> = {}) {
@@ -109,6 +113,7 @@ function createToolInstance(overrides: Partial<ReturnType<typeof createMockServi
 		services.fetcherService,
 		services.debugLogService,
 		services.runCommandService,
+		services.envService,
 	);
 
 	return { tool, ...services };
@@ -354,6 +359,20 @@ describe('SessionStoreSqlTool', () => {
 	});
 
 	describe('alternativeDefinition', () => {
+		it('keeps queries and the SQL dialect local when usage telemetry is off', async () => {
+			const { tool, configService, store, fetcherService } = createToolInstance({ envService: new NullEnvService() });
+			vi.mocked(configService.getNonExtensionConfig).mockImplementation(key => key === 'chat.sessionSync.enabled' ? true : undefined);
+			const base = makeToolInfo();
+
+			await tool.invoke(makeOptions({ query: 'SELECT * FROM sessions', description: 'test' }), CancellationToken.None);
+
+			expect({
+				definition: tool.alternativeDefinition(base),
+				localQueries: vi.mocked(store.executeReadOnly).mock.calls.length,
+				fetches: vi.mocked(fetcherService.fetch).mock.calls.length,
+			}).toEqual({ definition: base, localQueries: 1, fetches: 0 });
+		});
+
 		it('returns tool unchanged when cloud is not enabled', () => {
 			const { tool } = createToolInstance();
 			const base = makeToolInfo();

@@ -62,7 +62,8 @@ export class CustomizationMigrationService extends Disposable implements ICustom
 			promptsService.onDidChangeAgentInstructions,
 			promptsService.onDidChangeSkills,
 			promptsService.onDidChangeHooks,
-			customizationHarnessService.onDidChangeCustomAgents,
+			// Agent Host item providers also raise this for runtime customization bursts.
+			Event.debounce(customizationHarnessService.onDidChangeCustomAgents, () => undefined, 100, false, false, undefined, this._store),
 			Event.fromObservableLight(customizationHarnessService.availableHarnesses),
 			Event.fromObservableLight(mcpService.servers),
 			Event.filter(configurationService.onDidChangeConfiguration, event => event.affectsConfiguration(ChatConfiguration.PluginMarketplaces)),

@@ -3,7 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import type { CopilotSession, NamedProviderConfig, ProviderModelConfig, CreateSessionOptions, SessionEvent, SessionEventPayload, SessionEventType } from '@microsoft/copilot-sdk';
+import type { CopilotSession, NamedProviderConfig, NextActionPredictionOptions, NextActionPredictionSnapshot, ProviderModelConfig, CreateSessionOptions, SessionEvent, SessionEventPayload, SessionEventType } from '@microsoft/copilot-sdk';
 import { DeferredPromise } from '../../../../base/common/async.js';
 import { Emitter, Event } from '../../../../base/common/event.js';
 import { Disposable, toDisposable } from '../../../../base/common/lifecycle.js';
@@ -15,8 +15,11 @@ import { copilotFusionEventTypes, isProvisionalFusionConversationEvent, type Cop
 
 export type CopilotModelCallFinishedOutcome = 'success' | 'error' | 'cancelled' | 'rejected';
 
+/** Streamed model output of a provisional (not yet committed) Fusion phase. */
+export type CopilotProvisionalFusionStreamEvent = SessionEventPayload<'assistant.message_delta'> | SessionEventPayload<'assistant.reasoning_delta'>;
+
 /** Conversation events emitted by a provisional (not yet committed) Fusion phase. */
-export type CopilotProvisionalFusionEvent = SessionEventPayload<'tool.execution_start'> | SessionEventPayload<'tool.execution_complete'> | SessionEventPayload<'assistant.message'>;
+export type CopilotProvisionalFusionEvent = SessionEventPayload<'tool.execution_start'> | SessionEventPayload<'tool.execution_complete'> | SessionEventPayload<'assistant.message'> | CopilotProvisionalFusionStreamEvent;
 
 const mcpServerToolsLoadedEventType = 'session.mcp_server_tools_loaded' as SessionEventType;
 
@@ -78,6 +81,7 @@ export class CopilotSessionWrapper extends Disposable {
 	private readonly _instanceId = generateUuid();
 	private readonly _lifetime = new StopWatch();
 	private _beforeDisconnect: (() => Promise<void>) | undefined;
+	launchNextActionPrediction: NextActionPredictionOptions | undefined;
 
 	constructor(
 		readonly session: CopilotSession,
@@ -95,6 +99,8 @@ export class CopilotSessionWrapper extends Disposable {
 		/** Whether the SDK session was created with session telemetry, which carries its restricted telemetry. */
 		readonly launchSessionTelemetryEnabled: boolean,
 		readonly launchMcpSkillsEnabled: boolean,
+		/** Whether the SDK session was launched with Copilot Connectors, which the runtime decides when a session opens. */
+		readonly launchConnectorsEnabled: boolean,
 		@ILogService private readonly _logService: ILogService,
 	) {
 		super();
@@ -102,8 +108,14 @@ export class CopilotSessionWrapper extends Disposable {
 		const unsubscribeAll = session.on(event => {
 			this._onEvent.fire(event);
 			if (isProvisionalFusionConversationEvent(event)) {
-				if (event.type === 'tool.execution_start' || event.type === 'tool.execution_complete' || event.type === 'assistant.message') {
-					this._onProvisionalFusionEvent.fire(event);
+				// A phase's message start and whole reasoning add nothing to its deltas and complete message.
+				switch (event.type) {
+					case 'tool.execution_start':
+					case 'tool.execution_complete':
+					case 'assistant.message':
+					case 'assistant.message_delta':
+					case 'assistant.reasoning_delta':
+						this._onProvisionalFusionEvent.fire(event);
 				}
 				return;
 			}
@@ -276,6 +288,11 @@ export class CopilotSessionWrapper extends Disposable {
 	private _onSessionModelChange: Event<SessionEventPayload<'session.model_change'>> | undefined;
 	get onSessionModelChange(): Event<SessionEventPayload<'session.model_change'>> {
 		return this._onSessionModelChange ??= this._sdkEvent('session.model_change');
+	}
+
+	private _onSessionModelDeselected: Event<SessionEventPayload<'session.model_deselected'>> | undefined;
+	get onSessionModelDeselected(): Event<SessionEventPayload<'session.model_deselected'>> {
+		return this._onSessionModelDeselected ??= this._sdkEvent('session.model_deselected');
 	}
 
 	private _onAutoModeResolved: Event<SessionEventPayload<'session.auto_mode_resolved'>> | undefined;
@@ -528,6 +545,16 @@ export class CopilotSessionWrapper extends Disposable {
 	private _onCommandsChanged: Event<SessionEventPayload<'commands.changed'>> | undefined;
 	get onCommandsChanged(): Event<SessionEventPayload<'commands.changed'>> {
 		return this._onCommandsChanged ??= this._sdkEvent('commands.changed');
+	}
+
+	private _onNextActionPredictionChanged: Event<NextActionPredictionSnapshot> | undefined;
+	get onNextActionPredictionChanged(): Event<NextActionPredictionSnapshot> {
+		return this._onNextActionPredictionChanged ??= Event.map(this._sdkEvent('next_action_prediction.changed'), e => e.data);
+	}
+
+	private _onHumanResponseRecorded: Event<SessionEventPayload<'human_response.recorded'>> | undefined;
+	get onHumanResponseRecorded(): Event<SessionEventPayload<'human_response.recorded'>> {
+		return this._onHumanResponseRecorded ??= this._sdkEvent('human_response.recorded');
 	}
 
 	private _sdkEvent<K extends SessionEventType>(eventType: K): Event<SessionEventPayload<K>> {

@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import * as assert from 'assert';
+import { importAMDNodeModule } from '../../../../../amdX.js';
 import { DeferredPromise, Sequencer, timeout } from '../../../../../base/common/async.js';
 import { Emitter, Event } from '../../../../../base/common/event.js';
 import { mock } from '../../../../../base/test/common/mock.js';
@@ -15,11 +16,35 @@ import { MarkerService } from '../../../../../platform/markers/common/markerServ
 import { NullLogService } from '../../../../../platform/log/common/log.js';
 import { ITerminalInstance } from '../../../terminal/browser/terminal.js';
 import { IShellLaunchConfig } from '../../../../../platform/terminal/common/terminal.js';
+import { TerminalCapability } from '../../../../../platform/terminal/common/capabilities/capabilities.js';
+import { ShellIntegrationAddon } from '../../../../../platform/terminal/common/xterm/shellIntegrationAddon.js';
+import { TestXtermLogger } from '../../../../../platform/terminal/test/common/terminalTestHelpers.js';
+import { writeP } from '../../../terminal/browser/terminalTestHelpers.js';
 import { TestWorkspaceTrustManagementService } from '../../../../test/common/workbenchTestServices.js';
 import { TerminalTaskSystem } from '../../browser/terminalTaskSystem.js';
 import { assertTaskWorkspaceTrust, ITaskResolver, ITaskSummary } from '../../common/taskSystem.js';
 import { ContributedTask, DependsOrder, ITaskEvent, PanelKind, PresentationOptions, RuntimeType, Task, TaskEvent, TaskEventKind, TaskScope, TaskSourceKind } from '../../common/tasks.js';
 import { ApplyToKind, FileLocationKind, ProblemMatcher } from '../../common/problemMatcher.js';
+
+suite('TerminalTaskSystem shell integration', () => {
+	const store = ensureNoDisposablesAreLeakedInTestSuite();
+
+	test('preserves task working directories in shell integration', async () => {
+		const { Terminal } = await importAMDNodeModule<typeof import('@xterm/xterm')>('@xterm/xterm', 'lib/xterm.js');
+		const xterm = store.add(new Terminal({ allowProposedApi: true, logger: TestXtermLogger }));
+		const integration = store.add(new ShellIntegrationAddon('', true, undefined, undefined, new NullLogService()));
+		xterm.loadAddon(integration);
+
+		const unc = String.raw`\\wsl.localhost\Ubuntu\home\project`;
+		const folder = URI.file('/workspace/task;directory');
+		const detected = [];
+		for (const cwd of [unc, folder]) {
+			await writeP(xterm, TerminalTaskSystem.prototype.taskShellIntegrationStartSequence(cwd));
+			detected.push(integration.capabilities.get(TerminalCapability.CwdDetection)?.getCwd());
+		}
+		assert.deepStrictEqual(detected, [unc, folder.fsPath]);
+	});
+});
 
 suite('TerminalTaskSystem workspace trust', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
@@ -314,5 +339,39 @@ suite('TerminalTaskSystem workspace trust', () => {
 		await trust.setWorkspaceTrust(true);
 		await system._createTerminal(createTask('next'), { taskSystemInfo: undefined }, folder);
 		assert.deepStrictEqual(launches, ['create']);
+	});
+});
+
+suite('TerminalTaskSystem terminate', () => {
+	ensureNoDisposablesAreLeakedInTestSuite();
+	const folder = new WorkspaceFolder({ uri: URI.file('/workspace'), name: 'workspace', index: 0 });
+
+	test('stops a task whose terminate was requested before its terminal was attached', async () => {
+		const task = new ContributedTask('early', {
+			kind: TaskSourceKind.Extension, label: 'test', extension: 'test', scope: TaskScope.Folder, workspaceFolder: folder
+		}, 'early', 'test', { type: 'test', _key: 'early' }, {
+			runtime: RuntimeType.Process, name: 'recorder', presentation: PresentationOptions.defaults
+		}, false, {}, {});
+		const onExit = new Emitter<number | undefined>();
+		const log: string[] = [];
+		const terminal = new class extends mock<ITerminalInstance>() {
+			override instanceId = 1;
+			override onExit = onExit.event;
+			override dispose() {
+				log.push('dispose');
+				onExit.fire(undefined);
+			}
+		};
+		const activeTask = { task, promise: new Promise<ITaskSummary>(() => { }), count: { count: 1 } };
+		const system = Object.assign(Object.create(TerminalTaskSystem.prototype), {
+			_activeTasks: { [task.getMapKey()]: activeTask },
+			_fireTaskEvent: (event: ITaskEvent) => log.push(event.kind),
+		}) as { terminate(task: Task): Promise<{ success: boolean; task: Task | undefined }>; _attachTerminal(activeTask: object, terminal: ITerminalInstance): void };
+
+		const response = system.terminate(task);
+		system._attachTerminal(activeTask, terminal);
+
+		assert.deepStrictEqual({ response: await response, log }, { response: { success: true, task }, log: ['dispose', TaskEventKind.Terminated] });
+		onExit.dispose();
 	});
 });

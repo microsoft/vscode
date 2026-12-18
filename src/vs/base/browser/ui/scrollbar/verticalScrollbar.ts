@@ -6,14 +6,23 @@
 import { StandardWheelEvent } from '../../mouseEvent.js';
 import { AbstractScrollbar, ISimplifiedPointerEvent, ScrollbarHost } from './abstractScrollbar.js';
 import { ScrollableElementResolvedOptions } from './scrollableElementOptions.js';
-import { ARROW_IMG_SIZE } from './scrollbarArrow.js';
+import { ARROW_IMG_SIZE, ScrollbarArrow } from './scrollbarArrow.js';
 import { ScrollbarState } from './scrollbarState.js';
 import { Codicon } from '../../../common/codicons.js';
 import { INewScrollPosition, Scrollable, ScrollbarVisibility, ScrollEvent } from '../../../common/scrollable.js';
+import { toDisposable } from '../../../common/lifecycle.js';
 
+const verticalScrollbars = new WeakMap<HTMLElement, VerticalScrollbar>();
 
+export function getVerticalScrollbar(element: HTMLElement): VerticalScrollbar | undefined {
+	return verticalScrollbars.get(element);
+}
 
 export class VerticalScrollbar extends AbstractScrollbar {
+
+	private visibility: ScrollbarVisibility;
+	private readonly topArrow: ScrollbarArrow | undefined;
+	private readonly bottomArrow: ScrollbarArrow | undefined;
 
 	constructor(scrollable: Scrollable, options: ScrollableElementResolvedOptions, host: ScrollbarHost) {
 		const scrollDimensions = scrollable.getScrollDimensions();
@@ -36,11 +45,15 @@ export class VerticalScrollbar extends AbstractScrollbar {
 			scrollByPage: options.scrollByPage
 		});
 
+		this.visibility = options.vertical;
+		verticalScrollbars.set(this.domNode.domNode, this);
+		this._register(toDisposable(() => verticalScrollbars.delete(this.domNode.domNode)));
+
 		if (options.verticalHasArrows) {
 			const arrowDelta = (options.arrowSize - ARROW_IMG_SIZE) / 2;
 			const scrollbarDelta = (options.verticalScrollbarSize - ARROW_IMG_SIZE) / 2;
 
-			this._createArrow({
+			this.topArrow = this._createArrow({
 				className: 'scra',
 				icon: Codicon.scrollbarButtonUp,
 				top: arrowDelta,
@@ -52,7 +65,7 @@ export class VerticalScrollbar extends AbstractScrollbar {
 				onActivate: () => this._host.onMouseWheel(new StandardWheelEvent(null, 0, 1)),
 			});
 
-			this._createArrow({
+			this.bottomArrow = this._createArrow({
 				className: 'scra',
 				icon: Codicon.scrollbarButtonDown,
 				top: undefined,
@@ -108,6 +121,7 @@ export class VerticalScrollbar extends AbstractScrollbar {
 	}
 
 	public updateOptions(options: ScrollableElementResolvedOptions): void {
+		this.visibility = options.vertical;
 		this.updateScrollbarSize(options.vertical === ScrollbarVisibility.Hidden ? 0 : options.verticalScrollbarSize);
 		// give priority to vertical scroll bar over horizontal and let it scroll all the way to the bottom
 		this._scrollbarState.setOppositeScrollbarSize(0);
@@ -115,4 +129,24 @@ export class VerticalScrollbar extends AbstractScrollbar {
 		this._scrollByPage = options.scrollByPage;
 	}
 
+	public canDelegatePointerDown(): boolean {
+		return this.visibility !== ScrollbarVisibility.Hidden && this.isNeeded();
+	}
+
+	public delegateEdgePointerDown(event: PointerEvent): void {
+		for (const arrow of [this.topArrow, this.bottomArrow]) {
+			if (arrow) {
+				const bounds = arrow.bgDomNode.getBoundingClientRect();
+				if (event.clientY >= bounds.top && event.clientY < bounds.bottom) {
+					arrow.delegatePointerDown(event);
+					return;
+				}
+			}
+		}
+		this.delegatePointerDown(event);
+	}
+
+	public setEdgeHover(hovered: boolean): void {
+		this._host.onEdgeHover(hovered);
+	}
 }

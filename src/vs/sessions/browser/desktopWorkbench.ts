@@ -3,18 +3,19 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { ISerializableView, ISerializedNode, IViewSize, Sizing } from '../../base/browser/ui/grid/grid.js';
+import { ISerializableView, ISerializedNode, IViewSize } from '../../base/browser/ui/grid/grid.js';
 import { alert } from '../../base/browser/ui/aria/aria.js';
 import { localize } from '../../nls.js';
 import { IEditorWillOpenEvent } from '../../workbench/common/editor.js';
 import { Parts } from '../../workbench/services/layout/browser/layoutService.js';
 import { DockedEditorInput } from '../../workbench/browser/parts/editor/dockedEditorInput.js';
 import { getActiveElement } from '../../base/browser/dom.js';
+import { clamp } from '../../base/common/numbers.js';
 import { DetailsPosition } from '../../workbench/contrib/sessions/common/sessionConfig.js';
 import { DockedAuxiliaryBarController } from './dockedAuxiliaryBarController.js';
 import { DesktopMainEditorPart } from './parts/desktopEditorPart.js';
 import { EDITOR_PART_DEFAULT_WIDTH, EDITOR_PART_MINIMUM_WIDTH } from '../../workbench/browser/parts/sessions/editorPartSizing.js';
-import { Workbench } from './workbench.js';
+import { Workbench, ISideBarResizeContext, SidePaneWidth } from './workbench.js';
 import { AgentWorkbenchLayout } from '../../workbench/services/sessions/browser/sessionsHostLayoutService.js';
 
 /**
@@ -23,6 +24,13 @@ import { AgentWorkbenchLayout } from '../../workbench/services/sessions/browser/
 export class DockedEditorSizeMemento {
 	/** Editor node size captured when the editor is hidden with the detail still visible. */
 	dockedEditorSizeBeforeHide: IViewSize | undefined;
+}
+
+/** Widths of the side pane at its two stops, as the panel and editor stops of {@link SidePaneWidth}, and the width that it shares with the chat. */
+interface ISidePaneStops {
+	readonly total: number;
+	readonly panel: number;
+	readonly editor: number;
 }
 
 /**
@@ -40,10 +48,22 @@ export class DesktopWorkbench extends Workbench {
 
 	/** Node width past the detail width at which editor content counts as visible. */
 	private static readonly _EDITOR_CONTENT_VISIBLE_THRESHOLD = 4;
+	/** Share of the Sessions part and side pane width that the chat keeps when the Sessions list auto-hides for a side pane, until the user sets one. */
+	private static readonly _REVEALED_SIDE_PANE_CHAT_SHARE = 0.3;
+	/** Width the default share leaves the chat at least when the Sessions list auto-hides for a side pane. */
+	private static readonly _REVEALED_SIDE_PANE_MIN_CHAT_WIDTH = 420;
+	/** Below this difference between the panel and editor stops, the side pane has no stops. */
+	private static readonly _MINIMUM_SIDE_PANE_STOP_DISTANCE = 100;
 
 	private _dockedAuxiliaryBarWidth = DockedAuxiliaryBarController.DEFAULT_WIDTH;
+	/** Width of a side pane showing only Details when the user moved it to the editor stop, which they fill. */
+	private _detailsOnlyWidth: number | undefined;
 	private _dockedAuxiliaryBarHeight = DockedAuxiliaryBarController.DEFAULT_HEIGHT;
 	private _syncingEditorVisibility = false;
+	private _layingOutGrid = false;
+	/** The editor node width last seen while the side pane is sized without the Sessions list; a user resize changes it. */
+	private _revealedSidePaneWidth: number | undefined;
+	private _editorDefaultSize: { readonly width: number; readonly editorVisible: boolean } | undefined;
 	private readonly _memento = new DockedEditorSizeMemento();
 
 	override isEditorPaneVisible(): boolean {
@@ -101,7 +121,7 @@ export class DesktopWorkbench extends Workbench {
 		if (this.workbenchGrid && this.partVisibility.auxiliaryBar && !this.partVisibility.editor && this._isHorizontalDetailsPosition()) {
 			this._runWithEditorVisibilitySyncSuspended(() => {
 				this.workbenchGrid.resizeView(this.editorPartView, {
-					width: this._dockedAuxiliaryBarWidth,
+					width: this._detailsOnlyWidth ?? this._dockedAuxiliaryBarWidth,
 					height: this.workbenchGrid.getViewSize(this.editorPartView).height,
 				});
 			});
@@ -242,13 +262,202 @@ export class DesktopWorkbench extends Workbench {
 		return Math.min(policySideBarSize, 280);
 	}
 
+	protected override get _defaultEditorPartWidth(): number {
+		return clamp(Math.floor(this.mainContainerDimension.width / 3), EDITOR_PART_MINIMUM_WIDTH, EDITOR_PART_DEFAULT_WIDTH);
+	}
+
+	protected override get _isEditorPartAtDefaultWidth(): boolean {
+		return this._editorDefaultSize !== undefined && !!this.workbenchGrid && this._editorDefaultSize.width === this.workbenchGrid.getViewSize(this.editorPartView).width;
+	}
+
+	protected override _applyEditorSplitSize(): void {
+		const detailWidth = this.partVisibility.auxiliaryBar ? this._reservedDetailWidth() : 0;
+		this.workbenchGrid.resizeView(this.editorPartView, {
+			width: this._defaultEditorPartWidth + detailWidth,
+			height: this.workbenchGrid.getViewSize(this.editorPartView).height,
+		});
+		this._editorDefaultSize = {
+			width: this.workbenchGrid.getViewSize(this.editorPartView).width,
+			editorVisible: this.partVisibility.editor,
+		};
+	}
+
+	protected override _sizeRevealedSidePane(): void {
+		// A Details-only pane keeps the detail width.
+		if (!this.partVisibility.editor) {
+			return;
+		}
+		const editorSize = this.workbenchGrid.getViewSize(this.editorPartView);
+		const totalWidth = this.workbenchGrid.getViewSize(this.sessionsPartView).width + editorSize.width;
+		const minimumEditorWidth = this._minimumPartWidthForActivation(this.editorPartView);
+		const maximumEditorWidth = totalWidth - this._minimumPartWidthForActivation(this.sessionsPartView);
+		if (maximumEditorWidth < minimumEditorWidth) {
+			this._trackRevealedSidePaneWidth();
+			return;
+		}
+		const userChatShare = this._getUserSidePaneChatShare();
+		const chatWidth = userChatShare !== undefined
+			? Math.round(totalWidth * userChatShare)
+			: Math.max(DesktopWorkbench._REVEALED_SIDE_PANE_MIN_CHAT_WIDTH, Math.round(totalWidth * DesktopWorkbench._REVEALED_SIDE_PANE_CHAT_SHARE));
+		const editorWidth = clamp(totalWidth - chatWidth, minimumEditorWidth, maximumEditorWidth);
+		this._runWithEditorVisibilitySyncSuspended(() => {
+			this.workbenchGrid.resizeView(this.editorPartView, { width: editorWidth, height: editorSize.height });
+		});
+		this._editorDefaultSize = undefined;
+		this._trackRevealedSidePaneWidth();
+		this._layoutDockedAuxBar();
+	}
+
+	private _getUserSidePaneChatShare(): number | undefined {
+		const share = this._savedPartSizes.sidePaneChatShare;
+		return typeof share === 'number' && share > 0 && share < 1 ? share : undefined;
+	}
+
+	override getSidePaneWidth(): SidePaneWidth | undefined {
+		const stops = this._sidePaneStops();
+		if (!stops) {
+			return undefined;
+		}
+		const width = this.workbenchGrid.getViewSize(this.editorPartView).width;
+		return Math.abs(width - stops.editor) < Math.abs(width - stops.panel) ? 'wide' : 'narrow';
+	}
+
+	override setSidePaneWidth(width: SidePaneWidth): void {
+		const stops = this._sidePaneStops();
+		if (!stops) {
+			return;
+		}
+		const sidePaneWidth = width === 'wide' ? stops.editor : stops.panel;
+		this._resizeSidePaneTo(sidePaneWidth);
+		if (this._isRevealedSidePaneSized()) {
+			// Like dragging the boundary, choosing a stop is remembered for later openings.
+			this._savedPartSizes = { ...this._savedPartSizes, sidePaneChatShare: (stops.total - sidePaneWidth) / stops.total };
+		}
+	}
+
+	private _resizeSidePaneTo(width: number): void {
+		// Details showing without editor content fill the side pane, which keeps a width other than theirs.
+		this._detailsOnlyWidth = this.partVisibility.editor || width === this._dockedAuxiliaryBarWidth ? undefined : width;
+		const height = this.workbenchGrid.getViewSize(this.editorPartView).height;
+		this._runWithEditorVisibilitySyncSuspended(() => {
+			this.workbenchGrid.resizeView(this.editorPartView, { width, height });
+		});
+		this._editorDefaultSize = undefined;
+		this._trackRevealedSidePaneWidth();
+		this._layoutDockedAuxBar();
+	}
+
+	/**
+	 * The two stops of the side pane, named by what they suit. At the panel stop, the side pane is as wide as its Details
+	 * when it shows only Details, or as narrow as its editor content allows. At the editor stop, the chat keeps the share
+	 * of their width that the user last set while it is less than half and leaves the stops apart, else 30% of it and at
+	 * least 420px.
+	 */
+	private _sidePaneStops(): ISidePaneStops | undefined {
+		if (!this.workbenchGrid || !this.isSidePaneVisible() || !this.partVisibility.sessions || this.partVisibility.customViewGrid || this.isEditorMaximized()) {
+			return undefined;
+		}
+		const total = this.workbenchGrid.getViewSize(this.sessionsPartView).width + this.workbenchGrid.getViewSize(this.editorPartView).width;
+		return this._sidePaneStopsFor(total, this.partVisibility.editor, this.partVisibility.auxiliaryBar);
+	}
+
+	override canOpenSidePaneAtEitherWidth(): boolean {
+		const reopen = this._getSidePaneReopenState();
+		if (!this.workbenchGrid || this.isSidePaneVisible() || !(reopen.editor || reopen.auxiliaryBar) || !this.partVisibility.sessions || this.partVisibility.customViewGrid) {
+			return false;
+		}
+		// The side pane takes its width from the chat, and from the Sessions list when that hides for it.
+		let total = this.workbenchGrid.getViewSize(this.sessionsPartView).width;
+		if (this.partVisibility.sidebar && this._isSessionsListLinkedToSidePane()) {
+			total += this.workbenchGrid.getViewSize(this.sideBarPartView).width;
+		}
+		return !!this._sidePaneStopsFor(total, reopen.editor, reopen.auxiliaryBar);
+	}
+
+	private _sidePaneStopsFor(total: number, editor: boolean, details: boolean): ISidePaneStops | undefined {
+		// The active editor can need more than the editor part's minimum, such as the Settings editor; while the side pane
+		// is closed, its minimum is not known.
+		const panel = editor
+			? Math.max(EDITOR_PART_MINIMUM_WIDTH, this.editorPartView.minimumWidth) + (details ? this._reservedDetailWidth() : 0)
+			: this._dockedAuxiliaryBarWidth;
+		const userChatShare = this._getUserSidePaneChatShare();
+		const defaultChat = Math.max(DesktopWorkbench._REVEALED_SIDE_PANE_MIN_CHAT_WIDTH, Math.round(total * DesktopWorkbench._REVEALED_SIDE_PANE_CHAT_SHARE));
+		// A share that leaves the chat more than half, such as one remembered at the panel stop, does not move the editor
+		// stop, nor does one that would leave it too close to the panel stop.
+		const chats = userChatShare !== undefined && userChatShare < 0.5 ? [Math.round(total * userChatShare), defaultChat] : [defaultChat];
+		for (const chat of chats) {
+			const editorStop = total - chat;
+			if (editorStop - panel >= DesktopWorkbench._MINIMUM_SIDE_PANE_STOP_DISTANCE && chat >= this._minimumPartWidthForActivation(this.sessionsPartView)) {
+				return { total, panel, editor: editorStop };
+			}
+		}
+		return undefined;
+	}
+
+	/** Whether the side pane shows editor content beside the chat without the Sessions list, as sized when it opens. */
+	private _isRevealedSidePaneSized(): boolean {
+		return this._autoHideSessionsList
+			&& !!this.workbenchGrid
+			&& !this.partVisibility.sidebar
+			&& this.partVisibility.editor
+			&& this.partVisibility.sessions
+			&& !this.partVisibility.customViewGrid
+			&& !this.isEditorMaximized();
+	}
+
+	/** Starts following the editor node width from its current size, which no user resize set. */
+	private _trackRevealedSidePaneWidth(): void {
+		this._revealedSidePaneWidth = this._isRevealedSidePaneSized() ? this.workbenchGrid.getViewSize(this.editorPartView).width : undefined;
+	}
+
+	/**
+	 * Remembers the chat's share of the width when the user resizes the side pane while it is sized without the Sessions list.
+	 * Layout-driven resizes, such as window resizes, and resizes that collapse editor content into Details are not remembered.
+	 */
+	private _rememberUserSidePaneChatShare(nodeWidth: number): void {
+		if (this._syncingEditorVisibility || this._layingOutGrid) {
+			return;
+		}
+		if (!this._isRevealedSidePaneSized()) {
+			this._revealedSidePaneWidth = undefined;
+			return;
+		}
+		const previousWidth = this._revealedSidePaneWidth;
+		this._revealedSidePaneWidth = nodeWidth;
+		if (previousWidth === undefined || previousWidth === nodeWidth) {
+			return;
+		}
+		const chatWidth = this.workbenchGrid.getViewSize(this.sessionsPartView).width;
+		if (nodeWidth < this._minimumPartWidthForActivation(this.editorPartView) || chatWidth < this._minimumPartWidthForActivation(this.sessionsPartView)) {
+			return;
+		}
+		this._savedPartSizes = { ...this._savedPartSizes, sidePaneChatShare: chatWidth / (chatWidth + nodeWidth) };
+	}
+
+	protected override _prepareSideBarResize(hidden: boolean): ISideBarResizeContext {
+		// Showing or hiding the Sessions list changes the chat width without the user resizing the side pane.
+		this._revealedSidePaneWidth = undefined;
+		return super._prepareSideBarResize(hidden);
+	}
+
+	protected override _applySideBarResize(hidden: boolean, context: ISideBarResizeContext): void {
+		super._applySideBarResize(hidden, context);
+		this._trackRevealedSidePaneWidth();
+	}
+
 	protected override _editorNodeSize(effectiveEditorWidth: number, effectiveAuxBarWidth: number): number {
 		// The editor part spans the editor + auxiliary bar width (the aux bar is
 		// docked inside it, not a grid column) so the editor tab bar spans the full width.
-		if (!this.partVisibility.editor && this.partVisibility.auxiliaryBar) {
-			return this._isHorizontalDetailsPosition() ? this._dockedAuxiliaryBarWidth : this._savedPartSizes.editor ?? EDITOR_PART_DEFAULT_WIDTH;
-		}
-		return effectiveEditorWidth + (this._reservedDetailWidth() > 0 ? effectiveAuxBarWidth : 0);
+		const detailOnly = !this.partVisibility.editor && this.partVisibility.auxiliaryBar;
+		const savedWidth = this._getSavedEditorWidth();
+		const nodeWidth = detailOnly
+			? this._isHorizontalDetailsPosition() ? this._dockedAuxiliaryBarWidth : savedWidth ?? this._defaultEditorPartWidth
+			: effectiveEditorWidth + (this._reservedDetailWidth() > 0 ? effectiveAuxBarWidth : 0);
+		this._editorDefaultSize = (this.partVisibility.editor || (detailOnly && !this._isHorizontalDetailsPosition()))
+			&& savedWidth === undefined
+			? { width: nodeWidth, editorVisible: this.partVisibility.editor }
+			: undefined;
+		return nodeWidth;
 	}
 
 	protected override _editorNodeVisible(editorVisible: boolean, auxBarVisible: boolean): boolean {
@@ -288,16 +497,31 @@ export class DesktopWorkbench extends Workbench {
 	protected override _layoutGrid(): void {
 		const sessionsSize = this.workbenchGrid.getViewSize(this.sessionsPartView);
 		const editorSize = this.workbenchGrid.getViewSize(this.editorPartView);
+		const defaultState = this._isEditorPartAtDefaultWidth ? this._editorDefaultSize : undefined;
 		const preserveRatio = this.partVisibility.editor
 			&& this.workbenchGrid.isViewVisible(this.sessionsPartView)
 			&& this.workbenchGrid.isViewVisible(this.editorPartView)
 			&& sessionsSize.width > 0
 			&& editorSize.width > 0;
 
-		super._layoutGrid();
+		const wasLayingOutGrid = this._layingOutGrid;
+		this._layingOutGrid = true;
+		try {
+			super._layoutGrid();
 
-		if (preserveRatio) {
-			this._preserveSessionsEditorRatio(sessionsSize.width, editorSize.width);
+			if (preserveRatio) {
+				this._preserveSessionsEditorRatio(sessionsSize.width, editorSize.width);
+			}
+		} finally {
+			this._layingOutGrid = wasLayingOutGrid;
+		}
+		this._trackRevealedSidePaneWidth();
+
+		if (defaultState && this.workbenchGrid.isViewVisible(this.editorPartView) && this.partVisibility.editor === defaultState.editorVisible) {
+			this._editorDefaultSize = {
+				width: this.workbenchGrid.getViewSize(this.editorPartView).width,
+				editorVisible: defaultState.editorVisible,
+			};
 		}
 	}
 
@@ -346,7 +570,11 @@ export class DesktopWorkbench extends Workbench {
 	}
 
 	protected override _onEditorNodeResized(nodeWidth: number): void {
+		if (!this._syncingEditorVisibility && this._editorDefaultSize?.width !== nodeWidth) {
+			this._editorDefaultSize = undefined;
+		}
 		this._syncEditorVisibility(nodeWidth);
+		this._rememberUserSidePaneChatShare(nodeWidth);
 	}
 
 	private _syncEditorVisibility(nodeWidth: number): void {
@@ -399,22 +627,28 @@ export class DesktopWorkbench extends Workbench {
 	private _applyStackedEditorNodeVisibility(): void {
 		const visible = this._editorNodeShouldBeVisible();
 		const revealing = visible && !this.workbenchGrid.isViewVisible(this.editorPartView);
-		const savedWidth = this._savedPartSizes.editor;
-		const hasSavedWidth = savedWidth !== undefined && savedWidth >= EDITOR_PART_MINIMUM_WIDTH;
-		this.workbenchGrid.setViewVisible(this.editorPartView, visible, revealing && !hasSavedWidth ? Sizing.Distribute : undefined);
-		if (revealing) {
-			if (hasSavedWidth) {
-				this.workbenchGrid.resizeView(this.editorPartView, {
-					width: savedWidth,
-					height: this.workbenchGrid.getViewSize(this.editorPartView).height,
-				});
-			} else {
-				this._hasAppliedInitialEditorSplit = true;
-			}
+		const refreshDefault = this.partVisibility.editor && this._editorDefaultSize?.editorVisible === false && this._isEditorPartAtDefaultWidth;
+		const savedWidth = this._getSavedEditorWidth();
+		this.workbenchGrid.setViewVisible(this.editorPartView, visible);
+		if (!visible) {
+			this._editorDefaultSize = undefined;
+		} else if (refreshDefault || (revealing && savedWidth === undefined)) {
+			this._applyEditorSplitSize();
+			this._hasAppliedInitialEditorSplit = true;
+		} else if (revealing && savedWidth !== undefined) {
+			this.workbenchGrid.resizeView(this.editorPartView, {
+				width: savedWidth,
+				height: this.workbenchGrid.getViewSize(this.editorPartView).height,
+			});
+		} else if (!this.partVisibility.editor && this._isEditorPartAtDefaultWidth) {
+			this._editorDefaultSize = { width: this._editorDefaultSize!.width, editorVisible: false };
 		}
 	}
 
 	private _rememberEditorWidth(): void {
+		if (this._isEditorPartAtDefaultWidth) {
+			return;
+		}
 		const contentWidth = this._persistedEditorWidth(this.workbenchGrid.getViewSize(this.editorPartView).width);
 		if (contentWidth !== undefined && contentWidth >= EDITOR_PART_MINIMUM_WIDTH) {
 			this._savedPartSizes = { ...this._savedPartSizes, editor: contentWidth };
@@ -422,6 +656,9 @@ export class DesktopWorkbench extends Workbench {
 	}
 
 	protected override _applyEditorVisibility(hidden: boolean): void {
+		// Revealing or hiding editor content is not a user resize of the side pane.
+		this._revealedSidePaneWidth = undefined;
+		const wasAtDefaultWidth = hidden && this._isEditorPartAtDefaultWidth;
 		if (hidden) {
 			this._rememberEditorWidth();
 		}
@@ -432,33 +669,30 @@ export class DesktopWorkbench extends Workbench {
 			this._notifyContainerDidLayout();
 			return;
 		}
-		// When revealing without a captured "Hide Editor" size to restore, prefer the
-		// remembered global editor width and only fall back to the equal split
-		// when there is no known good width (a genuine first open).
 		const dockedEditorSizeBeforeHide = this._memento.dockedEditorSizeBeforeHide;
-		const savedEditorWidth = this._savedPartSizes.editor;
-		const canRestoreSavedWidth = savedEditorWidth !== undefined && savedEditorWidth >= EDITOR_PART_MINIMUM_WIDTH;
+		const savedEditorWidth = this._getSavedEditorWidth();
 		const shouldRestoreDockedEditorSize = !hidden && !!dockedEditorSizeBeforeHide;
-		const shouldRestoreSavedWidth = !hidden && !shouldRestoreDockedEditorSize && canRestoreSavedWidth;
-		const shouldApplyEvenSplit = !hidden && !shouldRestoreDockedEditorSize && !shouldRestoreSavedWidth;
+		const shouldRestoreSavedWidth = !hidden && !shouldRestoreDockedEditorSize && savedEditorWidth !== undefined;
+		const shouldApplyDefaultWidth = !hidden && !shouldRestoreDockedEditorSize && !shouldRestoreSavedWidth;
 
 		this.workbenchGrid.setViewVisible(
 			this.editorPartView,
-			this._editorNodeShouldBeVisible(),
-			shouldApplyEvenSplit ? Sizing.Distribute : undefined
+			this._editorNodeShouldBeVisible()
 		);
 
 		if (hidden) {
 			// Preserve the combined width before shrinking the shared node to Details-only.
 			if (this.partVisibility.auxiliaryBar) {
-				this._memento.dockedEditorSizeBeforeHide = this.workbenchGrid.getViewSize(this.editorPartView);
+				const sizeBeforeHide = this.workbenchGrid.getViewSize(this.editorPartView);
+				this._memento.dockedEditorSizeBeforeHide = wasAtDefaultWidth ? undefined : sizeBeforeHide;
 				this.workbenchGrid.resizeView(this.editorPartView, {
 					width: this._dockedAuxiliaryBarWidth,
-					height: this._memento.dockedEditorSizeBeforeHide.height
+					height: sizeBeforeHide.height
 				});
 			} else {
 				this._memento.dockedEditorSizeBeforeHide = undefined;
 			}
+			this._editorDefaultSize = undefined;
 		} else if (shouldRestoreDockedEditorSize && dockedEditorSizeBeforeHide) {
 			this.workbenchGrid.resizeView(this.editorPartView, dockedEditorSizeBeforeHide);
 			this._memento.dockedEditorSizeBeforeHide = undefined;
@@ -471,16 +705,20 @@ export class DesktopWorkbench extends Workbench {
 			this._memento.dockedEditorSizeBeforeHide = undefined;
 		}
 
-		if (shouldApplyEvenSplit) {
+		if (shouldApplyDefaultWidth) {
+			this._applyEditorSplitSize();
 			this._hasAppliedInitialEditorSplit = true;
 		}
+		this._detailsOnlyWidth = undefined;
 		this._layoutDockedAuxBar();
 		this._fireDidChangePartVisibility(Parts.EDITOR_PART, !hidden);
 		this._notifyContainerDidLayout();
 	}
 
 	protected override _onWillHideAuxiliaryBar(hidden: boolean): void {
-		if (hidden && !this.partVisibility.editor && !this._isEditorPartAutoVisibilitySuppressed) {
+		// In `chat`, a maximized pane keeps its side pane window-global, so the phone layout hiding Details as it starts does not reveal its Editor.
+		if (hidden && !this.partVisibility.editor && !this._isEditorPartAutoVisibilitySuppressed
+			&& !(this.layoutPolicy.viewportClass.get() === 'phone' && this._previousViewportClass !== 'phone' && this.sessionsPartService.isPaneMaximized.get() && this.chatLayoutPresentation.configured === 'chat')) {
 			this.setEditorHidden(false, /* explicit */ true);
 		}
 	}
@@ -511,6 +749,9 @@ export class DesktopWorkbench extends Workbench {
 		// event the grid path would otherwise raise (the layout controller listens
 		// for it to capture per-session state).
 		if (this.workbenchGrid) {
+			if (hidden) {
+				this._detailsOnlyWidth = undefined;
+			}
 			if (hidden && !this._isHorizontalDetailsPosition() && !this.partVisibility.editor && this.workbenchGrid.isViewVisible(this.editorPartView)) {
 				this._rememberEditorWidth();
 			}
@@ -522,7 +763,7 @@ export class DesktopWorkbench extends Workbench {
 			if (!hidden && !this.partVisibility.editor && this._isHorizontalDetailsPosition()) {
 				this._runWithEditorVisibilitySyncSuspended(() => {
 					this.workbenchGrid.resizeView(this.editorPartView, {
-						width: this._dockedAuxiliaryBarWidth,
+						width: this._detailsOnlyWidth ?? this._dockedAuxiliaryBarWidth,
 						height: this.workbenchGrid.getViewSize(this.editorPartView).height
 					});
 				});
