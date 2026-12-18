@@ -28,7 +28,7 @@ import { getAttachedLocalPaths } from '../common/attachedLocalPaths.js';
 import { ISessionDataService, isSessionAttachmentPath } from '../common/sessionDataService.js';
 import { SessionConfigKey } from '../common/sessionConfigKeys.js';
 import type { SessionConfigSchema } from '../common/state/protocol/commands.js';
-import { getAvailableSessionApprovalValues, getEffectiveSessionApprovalValue, getSessionApprovalProperty, readSessionApprovalLevel } from '../common/sessionConfigProperties.js';
+import { getReportedSessionApprovalLevel } from '../common/sessionConfigProperties.js';
 import { isExactAbsolutePathRule, matchesPermissionRule, matchesShellCommandLine, matchesShellSubCommand, parsePermissionGrantOptionId, pathRule, permissionGrantOptionId, PermissionGrantScope, shellExactRule, shellPrefixRule, webFetchRule, type IPermissionRequest, type IPermissionRuleContext } from '../common/permissionRules.js';
 import { readToolCallMeta } from '../common/meta/agentToolCallMeta.js';
 import { ConfirmationOptionKind, type ConfirmationOption } from '../common/state/protocol/state.js';
@@ -569,16 +569,11 @@ export class SessionPermissionManager extends Disposable {
 	}
 
 	getEffectiveApprovalLevel(sessionKey: ProtocolURI): string {
-		const config = this._effectiveConfigOf(sessionKey);
-		const policyOwned = config?.schema.properties.availableApprovalModes?.readOnly === true;
-		if (policyOwned) {
-			const approval = getSessionApprovalProperty(config.schema);
-			// A chat that chose its own approvals has them until its runtime reports the mode it applies.
-			const effective = approval && getEffectiveSessionApprovalValue(approval, config.schema, config.values);
-			return approval && typeof effective === 'string' && Array.isArray(config.values.availableApprovalModes) && getAvailableSessionApprovalValues(approval, config.schema, config.values).includes(effective)
-				? readSessionApprovalLevel(approval, effective) ?? 'default' : 'default';
+		const reported = getReportedSessionApprovalLevel(this._effectiveConfigOf(sessionKey));
+		if (reported !== undefined) {
+			return reported;
 		}
-		if (!policyOwned && this._configService.getRootValue(platformRootSchema, AgentHostAutoApprovePolicyRestrictedConfigKey) === true) {
+		if (this._configService.getRootValue(platformRootSchema, AgentHostAutoApprovePolicyRestrictedConfigKey) === true) {
 			return 'default';
 		}
 		return this._effectiveValue(sessionKey, SessionConfigKey.AutoApprove) ?? 'default';
