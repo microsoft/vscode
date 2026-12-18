@@ -29,6 +29,8 @@ import { ContextKeyExpr, ContextKeyExpression, IContextKeyService } from '../../
 import { TestInstantiationService } from '../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { ServiceIdentifier } from '../../../../../platform/instantiation/common/instantiation.js';
 import { IChatWidget, IChatWidgetService } from '../../../../../workbench/contrib/chat/browser/chat.js';
+import { ForkConversationActionId } from '../../../../../workbench/contrib/chat/browser/actions/chatForkActions.js';
+import { IChatModelReference, IChatService } from '../../../../../workbench/contrib/chat/common/chatService/chatService.js';
 import { KeybindingsRegistry } from '../../../../../platform/keybinding/common/keybindingsRegistry.js';
 import { KeybindingResolver, ResultKind } from '../../../../../platform/keybinding/common/keybindingResolver.js';
 import { ResolvedKeybindingItem } from '../../../../../platform/keybinding/common/resolvedKeybindingItem.js';
@@ -347,6 +349,7 @@ suite('Sessions - Actions', () => {
 		disposables.add(registerAction2(ArchiveChatAction));
 		const actionIds = new Set([
 			'sessions.list.openParentSession',
+			'sessions.list.forkSession',
 			MARK_SESSION_READ_COMMAND_ID,
 			ARCHIVE_CHAT_COMMAND_ID,
 			'sessionsViewPane.moveChatUp',
@@ -365,6 +368,7 @@ suite('Sessions - Actions', () => {
 
 		assert.deepStrictEqual(actions, [
 			{ id: 'sessions.list.openParentSession', group: 'navigation', order: 1 },
+			{ id: 'sessions.list.forkSession', group: 'navigation', order: 2 },
 			{ id: MARK_SESSION_READ_COMMAND_ID, group: '1_state', order: 1 },
 			{ id: ARCHIVE_CHAT_COMMAND_ID, group: '1_state', order: 2 },
 			{ id: 'sessionsViewPane.moveChatUp', group: '2_organize', order: 1 },
@@ -740,6 +744,7 @@ suite('Sessions - Actions', () => {
 	test('disables single-session context menu actions for multiselection', () => {
 		const actionIds = new Set([
 			'sessions.chatCompositeBar.addChat',
+			'sessions.list.forkSession',
 			RENAME_SESSION_COMMAND_ID,
 		]);
 		const actions = MenuRegistry.getMenuItems(Menus.SessionItemContextMenu)
@@ -755,9 +760,37 @@ suite('Sessions - Actions', () => {
 			id: 'sessions.chatCompositeBar.addChat',
 			precondition: '!sessionItem.isMultiSelection',
 		}, {
+			id: 'sessions.list.forkSession',
+			precondition: 'chatIsEnabled && !sessionItem.isMultiSelection',
+		}, {
 			id: RENAME_SESSION_COMMAND_ID,
 			precondition: '!sessionItem.isMultiSelection',
 		}]);
+	});
+
+	test('Fork Session forks the chat of the clicked row once its history is loaded', async () => {
+		const instantiationService = disposables.add(new TestInstantiationService());
+		const { session } = createTestSession('Session');
+		const nested = upcastPartial<IChat>({ resource: URI.parse('test-chat://nested') });
+		const events: string[] = [];
+		instantiationService.stub(IChatService, upcastPartial<IChatService>({
+			acquireOrLoadSession: async resource => {
+				events.push(`load ${resource}`);
+				return upcastPartial<IChatModelReference>({ dispose: () => events.push(`release ${resource}`) });
+			},
+		}));
+		instantiationService.stub(ICommandService, upcastPartial<ICommandService>({
+			executeCommand: async (commandId: string, resource: URI) => {
+				events.push(`${commandId} ${resource}`);
+				return undefined;
+			},
+		}));
+
+		for (const context of [[session], { session, chat: nested }]) {
+			await CommandsRegistry.getCommand('sessions.list.forkSession')!.handler(instantiationService, context);
+		}
+
+		assert.deepStrictEqual(events, [session.mainChat.get().resource, nested.resource].flatMap(resource => [`load ${resource}`, `${ForkConversationActionId} ${resource}`, `release ${resource}`]));
 	});
 
 	test('groups the session pane actions before the session management actions', () => {
