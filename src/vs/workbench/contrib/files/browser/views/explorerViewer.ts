@@ -19,7 +19,7 @@ import { ITreeNode, ITreeFilter, TreeVisibility, IAsyncDataSource, ITreeSorter, 
 import { IThemeService } from '../../../../../platform/theme/common/themeService.js';
 import { IConfigurationChangeEvent, IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { ExplorerFindProviderActive, IFilesConfiguration, UndoConfirmLevel } from '../../common/files.js';
-import { dirname, joinPath, distinctParents, relativePath } from '../../../../../base/common/resources.js';
+import { dirname, joinPath, distinctParents, IExtUri } from '../../../../../base/common/resources.js';
 import { localize } from '../../../../../nls.js';
 import { IKeyboardEvent } from '../../../../../base/browser/keyboardEvent.js';
 import { equals, deepClone } from '../../../../../base/common/objects.js';
@@ -67,6 +67,7 @@ import { mainWindow } from '../../../../../base/browser/window.js';
 import { IExplorerFileContribution, explorerFileContribRegistry } from '../explorerFileContrib.js';
 import { WorkbenchCompressibleAsyncDataTree } from '../../../../../platform/list/browser/listService.js';
 import { ISearchService, QueryType, getExcludes, ISearchConfiguration, ISearchComplete, IFileQuery } from '../../../../services/search/common/search.js';
+import { escapeGlobPattern } from '../../../../services/search/common/queryBuilder.js';
 import { CancellationToken } from '../../../../../base/common/cancellation.js';
 import { TreeFindMatchType, TreeFindMode } from '../../../../../base/browser/ui/tree/abstractTree.js';
 import { isCancellationError, onUnexpectedError } from '../../../../../base/common/errors.js';
@@ -136,14 +137,14 @@ export class ExplorerDataSource implements IAsyncDataSource<ExplorerItem | Explo
 		const promise = children.then(
 			children => {
 				// Clear previous error decoration on root folder
-				if (element instanceof ExplorerItem && element.isRoot && !element.error && hasError && this.contextService.getWorkbenchState() !== WorkbenchState.FOLDER) {
+				if (element.isWorkspaceFolder && !element.error && hasError && this.contextService.getWorkbenchState() !== WorkbenchState.FOLDER) {
 					explorerRootErrorEmitter.fire(element.resource);
 				}
 				return children;
 			}
 			, e => {
 
-				if (element instanceof ExplorerItem && element.isRoot) {
+				if (element.isWorkspaceFolder) {
 					if (this.contextService.getWorkbenchState() === WorkbenchState.FOLDER) {
 						// Single folder create a dummy explorer item to show error
 						const placeholder = new ExplorerItem(element.resource, this.fileService, this.configService, this.filesConfigService, undefined, undefined, false);
@@ -157,7 +158,7 @@ export class ExplorerDataSource implements IAsyncDataSource<ExplorerItem | Explo
 					this.notificationService.error(e);
 				}
 
-				return []; // we could not resolve any children because of an error
+				return element.ensureWorkspaceFolderChildren();
 			});
 
 		this.progressService.withProgress({
@@ -188,6 +189,8 @@ interface IExplorerFindHighlightTree {
 
 class ExplorerFindHighlightTree implements IExplorerFindHighlightTree {
 
+	constructor(private readonly extUri: IExtUri) { }
+
 	private readonly _tree = new Map<string, FindHighlightLayer>();
 	private readonly _highlightedItems = new Map<string, ExplorerItem>();
 	get highlightedItems(): ExplorerItem[] {
@@ -212,10 +215,7 @@ class ExplorerFindHighlightTree implements IExplorerFindHighlightTree {
 			return undefined;
 		}
 
-		const relPath = relativePath(item.root.resource, item.resource);
-		if (relPath === undefined || relPath.startsWith('..')) {
-			throw new Error('Resource is not a child of the root');
-		}
+		const relPath = this.getPathKey(item.root.resource, item.resource);
 
 		if (relPath === '') {
 			return { treeLayer: rootLayer, relPath };
@@ -233,12 +233,13 @@ class ExplorerFindHighlightTree implements IExplorerFindHighlightTree {
 		return { treeLayer, relPath };
 	}
 
-	add(resource: URI, root: ExplorerItem): void {
-		const relPath = relativePath(root.resource, resource);
-		if (relPath === undefined || relPath.startsWith('..')) {
-			throw new Error('Resource is not a child of the root');
-		}
+	private getPathKey(root: URI, resource: URI): string {
+		const path = getFindRelativePath(this.extUri, root, resource);
+		return this.extUri.ignorePathCasing(root) ? path.toLowerCase() : path;
+	}
 
+	add(resource: URI, root: ExplorerItem): void {
+		const relPath = this.getPathKey(root.resource, resource);
 		let rootLayer = this._tree.get(root.name);
 		if (!rootLayer) {
 			rootLayer = { childMatches: 0, stats: {}, isMatch: false };
@@ -272,6 +273,7 @@ class ExplorerFindHighlightTree implements IExplorerFindHighlightTree {
 
 	clear(): void {
 		this._tree.clear();
+		this._highlightedItems.clear();
 	}
 
 }
@@ -283,7 +285,7 @@ export class ExplorerFindProvider implements IAsyncFindProvider<ExplorerItem> {
 	private highlightSessionStartState: { rootsWithProviders: Set<ExplorerItem> } | undefined;
 	private explorerFindActiveContextKey: IContextKey<boolean>;
 	private phantomParents = new Set<ExplorerItem>();
-	private findHighlightTree = new ExplorerFindHighlightTree();
+	private readonly findHighlightTree: ExplorerFindHighlightTree;
 	get highlightTree(): IExplorerFindHighlightTree {
 		return this.findHighlightTree;
 	}
@@ -297,8 +299,11 @@ export class ExplorerFindProvider implements IAsyncFindProvider<ExplorerItem> {
 		@IFilesConfigurationService private readonly filesConfigService: IFilesConfigurationService,
 		@IProgressService private readonly progressService: IProgressService,
 		@IExplorerService private readonly explorerService: IExplorerService,
+		@IWorkspaceContextService private readonly contextService: IWorkspaceContextService,
+		@IUriIdentityService private readonly uriIdentityService: IUriIdentityService,
 		@IContextKeyService contextKeyService: IContextKeyService
 	) {
+		this.findHighlightTree = new ExplorerFindHighlightTree(uriIdentityService.extUri);
 		this.explorerFindActiveContextKey = ExplorerFindProviderActive.bindTo(contextKeyService);
 	}
 
@@ -320,6 +325,17 @@ export class ExplorerFindProvider implements IAsyncFindProvider<ExplorerItem> {
 
 	startSession(): void {
 		this.sessionId++;
+	}
+
+	onDidChangeInput(): void {
+		this.sessionId++;
+		if (this.filterSessionStartState) {
+			this.clearPhantomElements();
+			this.startFilterSession(this.filterSessionStartState.viewState);
+		} else if (this.highlightSessionStartState) {
+			this.clearHighlights();
+			this.startHighlightSession();
+		}
 	}
 
 	async endSession(): Promise<void> {
@@ -346,6 +362,9 @@ export class ExplorerFindProvider implements IAsyncFindProvider<ExplorerItem> {
 		if (toggles.findMode === TreeFindMode.Highlight) {
 			if (this.filterSessionStartState) {
 				await this.endFilterSession();
+				if (token.isCancellationRequested) {
+					return undefined;
+				}
 			}
 
 			if (!this.highlightSessionStartState) {
@@ -368,7 +387,7 @@ export class ExplorerFindProvider implements IAsyncFindProvider<ExplorerItem> {
 
 	// Filter
 
-	private startFilterSession(): void {
+	private startFilterSession(viewState?: IAsyncDataTreeViewState): void {
 		const tree = this.treeProvider();
 		const input = tree.getInput();
 		if (!input) {
@@ -376,7 +395,7 @@ export class ExplorerFindProvider implements IAsyncFindProvider<ExplorerItem> {
 		}
 
 		const roots = this.explorerService.roots.filter(root => this.searchSupportsScheme(root.resource.scheme));
-		this.filterSessionStartState = { viewState: tree.getViewState(), input, rootsWithProviders: new Set(roots) };
+		this.filterSessionStartState = { viewState: viewState ?? tree.getViewState(), input, rootsWithProviders: new Set(roots) };
 
 		this.explorerFindActiveContextKey.set(true);
 	}
@@ -441,7 +460,7 @@ export class ExplorerFindProvider implements IAsyncFindProvider<ExplorerItem> {
 	}
 
 	private createPhantomItems(resource: URI, root: ExplorerItem, resourceIsDirectory: boolean): PhantomExplorerItem[] {
-		const relativePathToRoot = relativePath(root.resource, resource);
+		const relativePathToRoot = getFindRelativePath(this.uriIdentityService.extUri, root.resource, resource);
 		if (!relativePathToRoot) {
 			throw new Error('Resource is not a child of the root');
 		}
@@ -491,7 +510,7 @@ export class ExplorerFindProvider implements IAsyncFindProvider<ExplorerItem> {
 			phantomParent.forgetChildren();
 		}
 		this.phantomParents.clear();
-		this.explorerService.roots.forEach(root => root.unmarkItemAndChildren());
+		this.filterSessionStartState?.rootsWithProviders.forEach(root => root.unmarkItemAndChildren());
 	}
 
 	// Highlight
@@ -544,7 +563,7 @@ export class ExplorerFindProvider implements IAsyncFindProvider<ExplorerItem> {
 				continue;
 			}
 
-			const firstParent = findFirstParent(resource, root);
+			const firstParent = findFirstParent(resource, root, this.uriIdentityService.extUri);
 			if (firstParent) {
 				this.findHighlightTree.add(resource, root);
 				storeDirectories(firstParent.parent);
@@ -585,25 +604,29 @@ export class ExplorerFindProvider implements IAsyncFindProvider<ExplorerItem> {
 	}
 
 	private async getSearchResults(pattern: string, roots: ExplorerItem[], matchType: TreeFindMatchType, token: CancellationToken): Promise<{ explorerRoot: ExplorerItem; files: URI[]; directories: URI[]; hitMaxResults: boolean }[]> {
-		const patternLowercase = pattern.toLowerCase();
-		const isFuzzyMatch = matchType === TreeFindMatchType.Fuzzy;
-		return await Promise.all(roots.map((root, index) => this.searchInWorkspace(patternLowercase, root, index, isFuzzyMatch, token)));
+		const segment = matchType === TreeFindMatchType.Fuzzy ? fuzzyMatchingGlobPattern(pattern.toLowerCase()) : continousMatchingGlobPattern(pattern.toLowerCase());
+		return Promise.all(roots.flatMap(root => Array.from(root.searchFolders, ({ uri, subfolders }) =>
+			this.searchInWorkspace(segment, root, uri, subfolders, token))));
 	}
 
-	private async searchInWorkspace(patternLowercase: string, root: ExplorerItem, rootIndex: number, isFuzzyMatch: boolean, token: CancellationToken): Promise<{ explorerRoot: ExplorerItem; files: URI[]; directories: URI[]; hitMaxResults: boolean }> {
-		const segmentMatchPattern = isFuzzyMatch ? fuzzyMatchingGlobPattern(patternLowercase) : continousMatchingGlobPattern(patternLowercase);
-
-		const searchExcludePattern = getExcludes(this.configurationService.getValue<ISearchConfiguration>({ resource: root.resource })) || {};
+	private async searchInWorkspace(segmentMatchPattern: string, root: ExplorerItem, resource: URI, subfolders: readonly string[], token: CancellationToken): Promise<{ explorerRoot: ExplorerItem; files: URI[]; directories: URI[]; hitMaxResults: boolean }> {
+		const { extUri } = this.uriIdentityService;
+		const excludePattern = { ...getExcludes(this.configurationService.getValue<ISearchConfiguration>({ resource })) };
+		// Prune nested scopes before the per-folder result limit, not after search has filled it.
+		for (const path of subfolders) {
+			excludePattern[glob.escapeExcludeException(escapeGlobPattern(path))] = true;
+		}
 		const searchOptions: IFileQuery = {
 			folderQueries: [{
-				folder: root.resource,
-				disregardIgnoreFiles: !this.configurationService.getValue<boolean>('explorer.excludeGitIgnore'),
+				folder: resource,
+				disregardIgnoreFiles: !this.configurationService.getValue<boolean>('explorer.excludeGitIgnore', { resource }),
 			}],
 			type: QueryType.File,
 			shouldGlobMatchFilePattern: true,
-			cacheKey: `explorerfindprovider:${root.name}:${rootIndex}:${this.sessionId}`,
-			excludePattern: searchExcludePattern,
-			ignoreGlobCase: true,
+			cacheKey: `explorerfindprovider:${extUri.getComparisonKey(resource)}:${this.sessionId}`,
+			excludePattern,
+			ignoreGlobCase: !subfolders.length || extUri.ignorePathCasing(resource),
+			ignoreFilePatternCase: true,
 		};
 
 		let fileResults: ISearchComplete | undefined;
@@ -624,24 +647,38 @@ export class ExplorerFindProvider implements IAsyncFindProvider<ExplorerItem> {
 		}
 
 		const fileResultResources = fileResults.results.map(result => result.resource);
-		const directoryResources = getMatchingDirectoriesFromFiles(folderResults.results.map(result => result.resource), root, segmentMatchPattern);
+		const directoryResources = getMatchingDirectoriesFromFiles(folderResults.results.map(result => result.resource), root, segmentMatchPattern, resource, extUri);
 
-		const filteredFileResources = fileResultResources.filter(resource => !this.filesFilter.isIgnored(resource, root.resource, false));
-		const filteredDirectoryResources = directoryResources.filter(resource => !this.filesFilter.isIgnored(resource, root.resource, true));
+		// Providers can re-include excluded matches through glob exceptions.
+		const belongsToFolder = (uri: URI) => !subfolders.length || extUri.isEqual(this.contextService.getWorkspaceFolder(uri)?.uri, resource);
+		const filteredFileResources = fileResultResources.filter(file => belongsToFolder(file) && !this.filesFilter.isIgnored(file, resource, false));
+		const filteredDirectoryResources = directoryResources.filter(dir => belongsToFolder(dir) && !this.filesFilter.isIgnored(dir, resource, true));
 
 		return { explorerRoot: root, files: filteredFileResources, directories: filteredDirectoryResources, hitMaxResults: !!fileResults.limitHit || !!folderResults.limitHit };
 	}
 }
 
-function getMatchingDirectoriesFromFiles(resources: URI[], root: ExplorerItem, segmentMatchPattern: string): URI[] {
-	const uniqueDirectories = new ResourceSet();
+function getFindRelativePath(extUri: IExtUri, root: URI, resource: URI): string {
+	if (!extUri.isEqualOrParent(resource, root)) {
+		throw new Error('Resource is not a child of the root');
+	}
+	// Native file relative paths can produce ".." when the registered and displayed paths differ only in case.
+	return resource.path.slice(root.path.length).replace(/^\/+/, '');
+}
+
+function getMatchingDirectoriesFromFiles(resources: URI[], root: ExplorerItem, segmentMatchPattern: string, folder: URI, extUri: IExtUri): URI[] {
+	const uniqueDirectories = new ResourceSet(uri => extUri.getComparisonKey(uri));
+	// The folder query only matches paths below its base, not the nested folder's own name.
+	if (!extUri.isEqual(folder, root.resource)) {
+		uniqueDirectories.add(folder);
+	}
 	for (const resource of resources) {
-		const relativePathToRoot = relativePath(root.resource, resource);
+		const relativePathToRoot = getFindRelativePath(extUri, folder, resource);
 		if (!relativePathToRoot) {
 			throw new Error('Resource is not a child of the root');
 		}
 
-		let dirResource = root.resource;
+		let dirResource = folder;
 		const stats = relativePathToRoot.split('/').slice(0, -1);
 		for (const stat of stats) {
 			dirResource = dirResource.with({ path: `${dirResource.path}/${stat}` });
@@ -663,17 +700,15 @@ function getMatchingDirectoriesFromFiles(resources: URI[], root: ExplorerItem, s
 	return matchingDirectories;
 }
 
-function findFirstParent(resource: URI, root: ExplorerItem): ExplorerItem | undefined {
-	const relativePathToRoot = relativePath(root.resource, resource);
+function findFirstParent(resource: URI, root: ExplorerItem, extUri: IExtUri): ExplorerItem | undefined {
+	const relativePathToRoot = getFindRelativePath(extUri, root.resource, resource);
 	if (!relativePathToRoot) {
 		throw new Error('Resource is not a child of the root');
 	}
 
 	let currentItem = root;
-	let currentResource = root.resource;
 	const pathSegments = relativePathToRoot.split('/');
 	for (const stat of pathSegments) {
-		currentResource = currentResource.with({ path: `${currentResource.path}/${stat}` });
 		const child = currentItem.getChild(stat);
 		if (!child) {
 			return currentItem;
@@ -1022,8 +1057,8 @@ export class FilesRenderer implements ICompressibleTreeRenderer<ExplorerItem, Fu
 		const themeIsUnhappyWithNesting = theme.hasFileIcons && (theme.hidesExplorerArrows || !theme.hasFolderIcons);
 		const realignNestedChildren = stat.nestedParent && themeIsUnhappyWithNesting;
 		templateData.contribs.forEach(c => c.setResource(stat.resource));
-		templateData.label.setResource({ resource: stat.resource, name: label }, {
-			fileKind: stat.isRoot ? FileKind.ROOT_FOLDER : stat.isDirectory ? FileKind.FOLDER : FileKind.FILE,
+		templateData.label.setResource({ resource: stat.resource, name: label, description: this.getNestedFolderDescription(stat) }, {
+			fileKind: stat.isWorkspaceFolder ? FileKind.ROOT_FOLDER : stat.isDirectory ? FileKind.FOLDER : FileKind.FILE,
 			extraClasses: realignNestedChildren ? [...extraClasses, 'align-nest-icon-with-parent-icon'] : extraClasses,
 			fileDecorations: this.config.explorer.decorations,
 			matches: createMatches(filterData),
@@ -1137,8 +1172,17 @@ export class FilesRenderer implements ICompressibleTreeRenderer<ExplorerItem, Fu
 			return constObservable(localize('largeFolderAriaLabel', "{0}. {1}", element.name, element.warning));
 		}
 
-		const name = element.isRoot ? this.getRootLabel(element) : element.name;
+		const description = this.getNestedFolderDescription(element);
+		const name = description ? localize('nestedWorkspaceFolderLabel', "{0}, {1}", element.name, description) : this.getRootLabel(element);
 		return this.decorationAriaLabels.get(element).map(decoration => getDecoratedAriaLabel(name, decoration));
+	}
+
+	private getNestedFolderDescription(stat: ExplorerItem): string | undefined {
+		if (stat.isRoot || !stat.isWorkspaceFolder) {
+			return undefined;
+		}
+		const name = stat.workspaceFolderInfo?.name;
+		return name && name !== stat.name ? localize('namedWorkspaceFolder', "Workspace Folder: {0}", name) : localize('nestedWorkspaceFolder', "Workspace Folder");
 	}
 
 	private getRootLabel(stat: ExplorerItem): string {
@@ -1391,44 +1435,49 @@ export class FilesFilter implements ITreeFilter<ExplorerItem, FuzzyScore> {
 	}
 
 	filter(stat: ExplorerItem, parentVisibility: TreeVisibility): boolean {
-		if (stat instanceof LargeFolderExplorerItem) {
+		if (stat instanceof LargeFolderExplorerItem || stat instanceof NewExplorerItem) {
 			return true;
 		}
+
+		if (stat.isHiddenWorkspaceFolder) {
+			return false;
+		}
+
+		const folder = stat.workspaceFolder;
+		const registration = folder.workspaceFolderInfo;
+		const folderUri = registration?.uri ?? folder.resource;
 
 		// Add newly visited .gitignore files to the ignore tree
-		if (stat.name === '.gitignore' && this.ignoreTreesPerRoot.has(stat.root.resource.toString())) {
-			this.processIgnoreFile(stat.root.resource.toString(), stat.resource).catch(onUnexpectedError);
+		if (stat.name === '.gitignore' && this.ignoreTreesPerRoot.has(folderUri.toString())) {
+			this.processIgnoreFile(folderUri.toString(), stat.resource).catch(onUnexpectedError);
 			return true;
 		}
 
-		return this.isVisible(stat, parentVisibility);
-	}
-
-	private isVisible(stat: ExplorerItem, parentVisibility: TreeVisibility): boolean {
 		stat.isExcluded = false;
 		this.foldersLeadingToExceptions.delete(stat);
 		if (parentVisibility === TreeVisibility.Hidden) {
 			stat.isExcluded = true;
 			return false;
 		}
-		if (this.explorerService.getEditableData(stat)) {
+		if ((stat === folder && registration) || this.explorerService.getEditableData(stat)) {
 			return true; // always visible
 		}
 
 		const parent = stat.parent;
-		const { isExcluded, isVisited } = glob.evaluateExcludeTreeEntry(this.hiddenExpressionPerRoot.get(stat.root.resource.toString())?.parsed ?? NO_EXCLUDES, {
-			path: getRootRelativePath(stat.root.resource, stat.resource),
+		const { isExcluded, isVisited } = glob.evaluateExcludeTreeEntry(this.hiddenExpressionPerRoot.get(folderUri.toString())?.parsed ?? NO_EXCLUDES, {
+			path: getRootRelativePath(folder.resource, stat.resource),
 			basename: stat.name,
 			isDirectory: stat.isDirectory,
 			isParentExcluded: !!parent && (parent.isExcluded || this.foldersLeadingToExceptions.has(parent)),
-			isHidden: () => this.isGitIgnored(stat.resource, stat.root.resource, stat.isDirectory),
+			isHidden: () => this.isGitIgnored(stat.resource, folderUri, stat.isDirectory),
 			hasSibling: name => !!parent?.getChild(name),
 		});
 		if (!isExcluded) {
 			return true;
 		}
 
-		if (isVisited) {
+		// Keep only the path to an explicitly included workspace folder, not its excluded siblings.
+		if (isVisited || (stat.isDirectory && stat.containsWorkspaceFolder)) {
 			this.foldersLeadingToExceptions.add(stat);
 			return true;
 		}
@@ -1694,6 +1743,9 @@ export class FileDragAndDrop implements ITreeDragAndDrop<ExplorerItem> {
 		// In-Explorer DND
 		else {
 			const items = FileDragAndDrop.getStatsFromDragAndDropData(data as ElementsDragAndDropData<ExplorerItem, ExplorerItem[]>);
+			if (items.some(item => !item.isRoot && item.isWorkspaceFolder)) {
+				return false;
+			}
 			const isRootsReorder = items.every(item => item.isRoot);
 
 			if (!target) {
@@ -1918,7 +1970,7 @@ export class FileDragAndDrop implements ITreeDragAndDrop<ExplorerItem> {
 
 		await this.doHandleRootDrop(items.filter(s => s.isRoot), target, targetSector);
 
-		const sources = items.filter(s => !s.isRoot);
+		const sources = items.filter(s => !s.isWorkspaceFolder);
 		if (isCopy) {
 			return this.doHandleExplorerDropOnCopy(sources, target);
 		}
@@ -2146,7 +2198,7 @@ export function isCompressedFolderName(target: HTMLElement | EventTarget | Eleme
 export class ExplorerCompressionDelegate implements ITreeCompressionDelegate<ExplorerItem> {
 
 	isIncompressible(stat: ExplorerItem): boolean {
-		return stat.isRoot || !stat.isDirectory || stat instanceof NewExplorerItem || (!stat.parent || stat.parent.isRoot);
+		return stat.isWorkspaceFolder || !stat.isDirectory || stat instanceof NewExplorerItem || !!stat.parent?.isWorkspaceFolder;
 	}
 }
 

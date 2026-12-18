@@ -120,6 +120,8 @@ export interface IFileQueryProps<U extends UriComponents> extends ICommonQueryPr
 	// when walking through the tree to find the result, don't use the filePattern to fuzzy match.
 	// Instead, should use glob matching.
 	shouldGlobMatchFilePattern?: boolean;
+	/** Override ignoreGlobCase for the file pattern without changing include and exclude matching. */
+	ignoreFilePatternCase?: boolean;
 
 	/**
 	 * If true no results will be returned. Instead `limitHit` will indicate if at least one result exists or not.

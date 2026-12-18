@@ -23,12 +23,14 @@ import { IUriIdentityService } from '../../../../../platform/uriIdentity/common/
 import { WorkbenchCompressibleAsyncDataTree } from '../../../../../platform/list/browser/listService.js';
 import { Progress } from '../../../../../platform/progress/common/progress.js';
 import { UndoRedoGroup } from '../../../../../platform/undoRedo/common/undoRedo.js';
+import { IWorkspaceContextService } from '../../../../../platform/workspace/common/workspace.js';
+import { testWorkspace } from '../../../../../platform/workspace/test/common/testWorkspace.js';
 import { IEditableData } from '../../../../common/views.js';
 import { IHostService } from '../../../../services/host/browser/host.js';
 import { IWorkbenchEnvironmentService } from '../../../../services/environment/common/environmentService.js';
 import { IWorkingCopyFileService, WorkingCopyFileEvent } from '../../../../services/workingCopy/common/workingCopyFileService.js';
 import { workbenchInstantiationService } from '../../../../test/browser/workbenchTestServices.js';
-import { createFileStat, NullFilesConfigurationService, TestFileService } from '../../../../test/common/workbenchTestServices.js';
+import { createFileStat, NullFilesConfigurationService, TestContextService, TestFileService } from '../../../../test/common/workbenchTestServices.js';
 import { ExplorerService } from '../../browser/explorerService.js';
 import { IExplorerView } from '../../browser/files.js';
 import { ExplorerItem, LargeFolderExplorerItem, NewExplorerItem } from '../../common/explorerModel.js';
@@ -751,6 +753,36 @@ suite('Files - ExplorerService', () => {
 			editing: false,
 			children: [],
 		});
+	});
+
+	test('auto reveal respects exclusions only inside the owning nested workspace folder', async () => {
+		const repo = URI.file('/repo');
+		const dependencies = joinPath(repo, 'node_modules');
+		const project = joinPath(dependencies, 'app');
+		const target = joinPath(project, 'main.ts');
+		const excluded = joinPath(project, 'node_modules', 'library.ts');
+		const configuration = new TestConfigurationService({ explorer: { workspaceFolderLayout: 'nested', autoRevealExclude: { '**/node_modules': true } } });
+		const instantiation = workbenchInstantiationService({ configurationService: () => configuration, fileService: () => fileService }, store);
+		instantiation.stub(IWorkspaceContextService, new TestContextService(testWorkspace(repo, project)));
+		instantiation.stub(IHostService, { onDidChangeFocus: focusChanged.event });
+		instantiation.stub(IBulkEditService, {});
+		const service = store.add(instantiation.createInstance(ExplorerService));
+		const selected: URI[] = [];
+		service.registerView(new class extends mock<IExplorerView>() {
+			override async refresh(): Promise<void> { }
+			override async selectResource(resource: URI | undefined): Promise<void> {
+				if (resource) {
+					selected.push(resource);
+				}
+			}
+		});
+		const inner = createFileStat(dirname(excluded), false, false, true, false, [{ resource: excluded }]);
+		const app = { ...createFileStat(project, false, false, true), children: [createFileStat(target), inner] };
+		const outer = { ...createFileStat(dependencies, false, false, true), children: [app] };
+		fileService.resolve = async () => ({ ...createFileStat(repo, false, false, true), children: [outer] });
+		await service.select(target, true);
+		await service.select(excluded, true);
+		assert.deepStrictEqual(selected, [target]);
 	});
 
 	test('reveals files below an explicitly expanded large folder without bypassing limits on its children', async () => {

@@ -21,9 +21,28 @@ import { IViewsService } from '../../../../services/views/common/viewsService.js
 import { workbenchInstantiationService } from '../../../../test/browser/workbenchTestServices.js';
 import { NullFilesConfigurationService } from '../../../../test/common/workbenchTestServices.js';
 import { ExplorerService } from '../../browser/explorerService.js';
-import { cutFileHandler, incrementFileName, NEW_FILE_COMMAND_ID, pasteFileHandler } from '../../browser/fileActions.js';
+import { cutFileHandler, deleteFileHandler, incrementFileName, moveFileToTrashHandler, NEW_FILE_COMMAND_ID, pasteFileHandler } from '../../browser/fileActions.js';
 import { IExplorerService, IExplorerView } from '../../browser/files.js';
 import { ExplorerItem } from '../../common/explorerModel.js';
+
+suite('Files - Delete', () => {
+	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
+
+	test('an unresolved root cannot be trashed or permanently deleted', async () => {
+		const configuration = new TestConfigurationService({ explorer: { confirmDelete: false } });
+		const instantiation = workbenchInstantiationService({ configurationService: () => configuration }, disposables);
+		const root = new ExplorerItem(URI.file('/workspace'), instantiation.get(IFileService), configuration, NullFilesConfigurationService, undefined);
+		root.error = new Error('Unable to resolve workspace folder');
+		let edits = 0;
+		instantiation.stub(IExplorerService, {
+			getContext: () => [root],
+			applyBulkEdit: async changes => { edits += changes.length; }
+		});
+		await instantiation.invokeFunction(moveFileToTrashHandler);
+		await instantiation.invokeFunction(deleteFileHandler);
+		assert.strictEqual(edits, 0);
+	});
+});
 
 suite('Files - Paste', () => {
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
@@ -36,8 +55,9 @@ suite('Files - Paste', () => {
 		instantiationService.stub(IClipboardService, clipboardService);
 		const notification = instantiationService.spy(INotificationService, 'error');
 
-		const source = new ExplorerItem(URI.file('/workspace/some-file'), fileService, configurationService, NullFilesConfigurationService, undefined, false);
-		const destination = new ExplorerItem(URI.file('/workspace/some-folder'), fileService, configurationService, NullFilesConfigurationService, undefined, true);
+		const root = new ExplorerItem(URI.file('/workspace'), fileService, configurationService, NullFilesConfigurationService, undefined, true);
+		const source = new ExplorerItem(joinPath(root.resource, 'some-file'), fileService, configurationService, NullFilesConfigurationService, root, false);
+		const destination = new ExplorerItem(joinPath(root.resource, 'some-folder'), fileService, configurationService, NullFilesConfigurationService, root, true);
 		const error = new FileOperationError('The target already exists at the destination.', FileOperationResult.FILE_MOVE_CONFLICT);
 		let context = [source];
 		instantiationService.stub(IExplorerService, {

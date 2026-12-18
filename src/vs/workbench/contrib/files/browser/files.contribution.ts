@@ -555,6 +555,18 @@ configurationRegistry.registerConfiguration({
 			'description': nls.localize('expandSingleFolderWorkspaces', "Controls whether the Explorer should expand multi-root workspaces containing only one folder during initialization"),
 			'default': true
 		},
+		'explorer.workspaceFolderLayout': {
+			'type': 'string',
+			'enum': ['default', 'nested', 'topLevel'],
+			'default': 'default',
+			'tags': ['experimental'],
+			'description': nls.localize('workspaceFolderLayout', "Controls how the Explorer displays workspace folders that are inside other workspace folders. This does not change which folders belong to the workspace."),
+			'enumDescriptions': [
+				nls.localize('workspaceFolderLayout.default', "Show each workspace folder at the top level and in its parent folder."),
+				nls.localize('workspaceFolderLayout.nested', "Show nested workspace folders only in their location on disk. Keep the path to them visible even if a parent folder excludes it."),
+				nls.localize('workspaceFolderLayout.topLevel', "Show each workspace folder only at the top level.")
+			]
+		},
 		'explorer.sortOrder': {
 			'type': 'string',
 			'enum': [SortOrder.Default, SortOrder.Mixed, SortOrder.FilesFirst, SortOrder.Type, SortOrder.Modified, SortOrder.FoldersNestsFiles],

@@ -16,7 +16,7 @@ import { IExplorerService } from '../files.js';
 import { toErrorMessage } from '../../../../../base/common/errorMessage.js';
 
 export function provideDecorations(fileStat: ExplorerItem): IDecorationData | undefined {
-	if (fileStat.isRoot && fileStat.error) {
+	if (fileStat.isWorkspaceFolder && fileStat.error) {
 		return {
 			tooltip: localize('canNotResolve', "Unable to resolve workspace folder ({0})", toErrorMessage(fileStat.error)),
 			letter: '!',

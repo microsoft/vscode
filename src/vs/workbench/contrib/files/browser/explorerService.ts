@@ -323,9 +323,7 @@ export class ExplorerService implements IExplorerService {
 	}
 
 	findClosestRoot(resource: URI): ExplorerItem | null {
-		const parentRoots = this.model.roots.filter(r => this.uriIdentityService.extUri.isEqualOrParent(resource, r.resource))
-			.sort((first, second) => second.resource.path.length - first.resource.path.length);
-		return parentRoots.length ? parentRoots[0] : null;
+		return this.model.findClosestRoot(resource);
 	}
 
 	async setEditable(stat: ExplorerItem, data: IEditableData | null): Promise<void> {
@@ -681,16 +679,11 @@ export class ExplorerService implements IExplorerService {
 		if (this.revealExcludeMatcher.matches(item.resource, name => !!(item.parent?.getChild(name)))) {
 			return false;
 		}
-		const root = item.root;
-		let currentItem = item.parent;
-		while (currentItem !== root) {
-			if (currentItem === undefined) {
-				return true;
-			}
-			if (this.revealExcludeMatcher.matches(currentItem.resource)) {
+		const folder = item.workspaceFolder;
+		for (let parent = item === folder ? undefined : item.parent; parent && parent !== folder; parent = parent.parent) {
+			if (this.revealExcludeMatcher.matches(parent.resource)) {
 				return false;
 			}
-			currentItem = currentItem.parent;
 		}
 		return true;
 	}

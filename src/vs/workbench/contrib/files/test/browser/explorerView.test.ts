@@ -6,11 +6,12 @@
 import assert from 'assert';
 import { spy } from 'sinon';
 import { DeferredPromise, timeout } from '../../../../../base/common/async.js';
-import { ITreeNode } from '../../../../../base/browser/ui/tree/tree.js';
+import { ITreeNode, TreeVisibility } from '../../../../../base/browser/ui/tree/tree.js';
 import { mainWindow } from '../../../../../base/browser/window.js';
 import { Emitter, Event } from '../../../../../base/common/event.js';
 import { ensureNoDisposablesAreLeakedInTestSuite, toResource } from '../../../../../base/test/common/utils.js';
-import { ExplorerItem, LargeFolderExplorerItem } from '../../common/explorerModel.js';
+import { ExplorerItem, ExplorerModel, LargeFolderExplorerItem, NewExplorerItem } from '../../common/explorerModel.js';
+import { LexicographicOptions, SortOrder, WorkspaceFolderLayout } from '../../common/files.js';
 import { ExplorerView, getContext, shouldPreserveWorkspaceNameCase } from '../../browser/views/explorerView.js';
 import { listInvalidItemForeground } from '../../../../../platform/theme/common/colorRegistry.js';
 import { Registry } from '../../../../../platform/registry/common/platform.js';
@@ -21,15 +22,16 @@ import { CompressedNavigationController, ExplorerCompressionDelegate, ExplorerDa
 import * as dom from '../../../../../base/browser/dom.js';
 import { DisposableStore, toDisposable } from '../../../../../base/common/lifecycle.js';
 import { provideDecorations } from '../../browser/views/explorerDecorationsProvider.js';
+import { IConfigurationChangeEvent } from '../../../../../platform/configuration/common/configuration.js';
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
-import { NullFilesConfigurationService, TestContextService, TestFileService } from '../../../../test/common/workbenchTestServices.js';
+import { createFileStat, NullFilesConfigurationService, TestContextService, TestFileService } from '../../../../test/common/workbenchTestServices.js';
 import { TestEnvironmentService, workbenchInstantiationService } from '../../../../test/browser/workbenchTestServices.js';
 import { ILabelService } from '../../../../../platform/label/common/label.js';
 import { IWorkspaceFolderLocationService } from '../../../../../platform/workspace/common/folderLocations.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { IWorkspace, IWorkspaceContextService, IWorkspaceFoldersChangeEvent, toWorkspaceFolder, WorkbenchMode, WorkbenchState } from '../../../../../platform/workspace/common/workspace.js';
 import { isEqual, joinPath } from '../../../../../base/common/resources.js';
-import { mock } from '../../../../../base/test/common/mock.js';
+import { mock, upcastPartial } from '../../../../../base/test/common/mock.js';
 import { FuzzyScore } from '../../../../../base/common/filters.js';
 import { IClipboardService } from '../../../../../platform/clipboard/common/clipboardService.js';
 import { TestClipboardService } from '../../../../../platform/clipboard/test/common/testClipboardService.js';
@@ -45,8 +47,9 @@ import { DEFAULT_LABELS_CONTAINER, ResourceLabels } from '../../../../browser/la
 import { DecorationsService } from '../../../../services/decorations/browser/decorationsService.js';
 import { IDecorationData, IDecorationsService } from '../../../../services/decorations/common/decorations.js';
 import { hasKey } from '../../../../../base/common/types.js';
-import { testIWorkspace, Workspace } from '../../../../../platform/workspace/test/common/testWorkspace.js';
+import { testIWorkspace, testWorkspace, Workspace } from '../../../../../platform/workspace/test/common/testWorkspace.js';
 import { LabelService } from '../../../../services/label/common/labelService.js';
+import { IFilesConfigurationService } from '../../../../services/filesConfiguration/common/filesConfigurationService.js';
 import { AgentsWorkspaceContextService } from '../../../../services/configuration/browser/agents/agentsWorkspaceContextService.js';
 import { IUriIdentityService } from '../../../../../platform/uriIdentity/common/uriIdentity.js';
 import '../../browser/media/explorerviewlet.css';
@@ -125,6 +128,143 @@ suite('Files - ExplorerView', () => {
 	function createStat(this: any, path: string, name: string, isFolder: boolean, hasChildren: boolean, size: number, mtime: number, isSymLink = false, isUnknown = false): ExplorerItem {
 		return new ExplorerItem(toResource.call(this, path), fileService, configService, NullFilesConfigurationService, undefined, isFolder, isSymLink, false, false, name, mtime, isUnknown);
 	}
+
+	suite('Workspace folder layout', () => {
+		const repo = URI.file('/repo');
+		const project = joinPath(repo, 'packages', 'app');
+		const example = joinPath(project, 'example');
+		const other = URI.file('/repo-other');
+
+		function createExplorer(layout: WorkspaceFolderLayout = 'default', fileService = ds.add(new TestFileService())) {
+			const context = new SwitchingContextService(ds.add(new Emitter<WorkbenchState>()), ds.add(new Emitter<IWorkspaceFoldersChangeEvent>()));
+			context.setWorkspace(testWorkspace(example, other, project, repo));
+			const configuration = new TestConfigurationService({ explorer: { workspaceFolderLayout: layout, fileNesting: { enabled: false } } });
+			const instantiation = workbenchInstantiationService({ configurationService: () => configuration, fileService: () => fileService }, ds);
+			instantiation.stub(IWorkspaceContextService, context);
+			instantiation.stub(IExplorerService, {
+				getEditableData: () => undefined,
+				sortOrderConfiguration: { sortOrder: SortOrder.Default, lexicographicOptions: LexicographicOptions.Default, reverse: false }
+			});
+			const model = ds.add(new ExplorerModel(context, instantiation.get(IUriIdentityService), fileService, configuration, instantiation.get(IFilesConfigurationService)));
+			const setLayout = async (layout: WorkspaceFolderLayout) => {
+				await configuration.setUserConfiguration('explorer.workspaceFolderLayout', layout);
+				configuration.onDidChangeConfigurationEmitter.fire(upcastPartial<IConfigurationChangeEvent>({ affectsConfiguration: key => key === 'explorer.workspaceFolderLayout' }));
+			};
+			const add = (parent: ExplorerItem, name: string, directory = true) => {
+				const item = new ExplorerItem(joinPath(parent.resource, name), fileService, configuration, NullFilesConfigurationService, parent, directory);
+				parent.addChild(item);
+				return item;
+			};
+			return { model, context, configuration, instantiation, setLayout, add, fileService, createFilter: () => ds.add(instantiation.createInstance(FilesFilter)) };
+		}
+
+		test('resolves through the displayed root and promotes children when a parent is removed', async () => {
+			const { model, context, setLayout, add } = createExplorer();
+			const roots = () => model.roots.map(root => root.resource);
+			const changes: URI[][] = [roots()];
+			ds.add(model.onDidChangeRoots(() => changes.push(roots())));
+			await setLayout('nested');
+			const app = add(add(model.roots[1], 'packages'), 'app');
+			const file = add(add(app, 'example'), 'main.ts', false);
+			const resolved = model.findClosest(file.resource);
+			const removed = context.getWorkspace().folders[3];
+			context.setWorkspace(testWorkspace(example, other, project));
+			context.foldersChange.fire({ removed: [removed], added: [], changed: [] });
+			await setLayout('topLevel');
+			assert.deepStrictEqual({
+				changes, found: resolved === file, displayed: resolved?.root.resource, owner: resolved?.workspaceFolder.resource,
+				logical: context.getWorkspaceFolder(file.resource)?.uri
+			}, {
+				changes: [[example, other, project, repo], [other, repo], [other, project], [example, other, project]],
+				found: true, displayed: repo, owner: example, logical: example
+			});
+		});
+
+		test('top level suppresses only the duplicate, including when switching layouts', async () => {
+			const { model, createFilter, setLayout, add } = createExplorer();
+			const filter = createFilter();
+			const visible = () => {
+				const packages = add(model.roots[3], 'packages');
+				return [model.roots[2], add(packages, 'app'), add(packages, 'app-other')].map(item => filter.filter(item, TreeVisibility.Visible));
+			};
+			const before = visible();
+			await setLayout('topLevel');
+			const topLevel = visible();
+			await setLayout('default');
+			assert.deepStrictEqual({ before, topLevel, after: visible() }, {
+				before: [true, true, true], topLevel: [true, false, true], after: [true, true, true]
+			});
+		});
+
+		test('top level keeps the New Folder input visible directly inside a root', () => {
+			const { model, configuration, createFilter, fileService } = createExplorer('topLevel');
+			const root = model.roots[0];
+			const placeholder = new NewExplorerItem(fileService, configuration, NullFilesConfigurationService, root, true);
+			root.addChild(placeholder);
+			assert.strictEqual(createFilter().filter(placeholder, TreeVisibility.Visible), true);
+		});
+
+		test('nested folders retain excludes and ignore files when their registered casing differs', async () => {
+			const { context, configuration, model, createFilter, setLayout, add, fileService } = createExplorer('default', ds.add(new class extends TestFileService {
+				override hasCapability() { return false; }
+			}));
+			const registered = URI.file('/Repo/packages/App');
+			context.setWorkspace(new Workspace('test', [repo, registered].map(toWorkspaceFolder), null, () => true));
+			await configuration.setUserConfiguration('files', { exclude: { 'local.txt': true } }, registered);
+			await configuration.setUserConfiguration('explorer', { excludeGitIgnore: true }, registered);
+			await setLayout('nested');
+			const filter = createFilter();
+			const app = add(add(model.roots[0], 'packages'), 'app');
+			fileService.setContent('ignored.txt');
+			const loaded = Event.toPromise(filter.onDidChange);
+			filter.filter(add(app, '.gitignore', false), TreeVisibility.Visible);
+			await loaded;
+			const visible = ['local.txt', 'ignored.txt', 'main.txt'].filter(name => filter.filter(add(app, name, false), TreeVisibility.Visible));
+			assert.deepStrictEqual(visible, ['main.txt']);
+		});
+
+		test('nested projects remain reachable when ancestors omit children or reject enumeration', async () => {
+			const { model, instantiation, createFilter, fileService } = createExplorer('nested');
+			const failure = new Error('Cannot list packages');
+			fileService.resolve = async resource => {
+				if (isEqual(resource, joinPath(repo, 'packages'))) {
+					throw failure;
+				}
+				const children = isEqual(resource, project) ? [{ resource: joinPath(project, 'main.ts') }] : [];
+				return createFileStat(resource, false, false, true, false, children);
+			};
+			const filter = createFilter();
+			const find = instantiation.createInstance(ExplorerFindProvider, filter, () => assert.fail('Not searching'));
+			const source = instantiation.createInstance(ExplorerDataSource, filter, find);
+			const [packages] = await source.getChildren(model.roots[1]);
+			const [app] = await source.getChildren(packages);
+			const initiallyReadonly = !!app.isReadonly;
+			const items = await source.getChildren(app);
+			assert.deepStrictEqual({
+				error: packages.error, project: app.resource, registered: app.isWorkspaceFolder,
+				initiallyReadonly, resolvedReadonly: !!app.isReadonly,
+				children: items.map(item => item.name).sort(), owner: model.findClosest(joinPath(project, 'main.ts'))?.workspaceFolder.resource
+			}, { error: failure, project, registered: true, initiallyReadonly: true, resolvedReadonly: false, children: ['example', 'main.ts'], owner: project });
+		});
+
+		test('nested folders stay accessible through excluded ancestors and use their own exclusions', async () => {
+			const { model, configuration, instantiation, createFilter, add } = createExplorer('nested');
+			await configuration.setUserConfiguration('files', { exclude: { packages: true } });
+			await configuration.setUserConfiguration('files', { exclude: { 'local.txt': true } }, project);
+			await configuration.setUserConfiguration('explorer', {}, project);
+			const filter = createFilter();
+			const packages = add(model.roots[1], 'packages');
+			const app = add(packages, 'app');
+			const items = [packages, add(packages, 'other'), app, add(app, 'local.txt', false), add(app, 'main.ts', false)];
+			const labels = ds.add(instantiation.createInstance(ResourceLabels, DEFAULT_LABELS_CONTAINER));
+			const renderer = ds.add(instantiation.createInstance(FilesRenderer, $('div'), labels, { get: () => 0, isMatch: () => false }, () => { }));
+			assert.deepStrictEqual({
+				visible: items.map(item => filter.filter(item, TreeVisibility.Visible)),
+				label: renderer.getAriaLabel(app).get(),
+				compressible: !new ExplorerCompressionDelegate().isIncompressible(app)
+			}, { visible: [true, false, true, false, true], label: 'app, Workspace Folder', compressible: false });
+		});
+	});
 
 	test('explorer root aria label follows the presented label while switched', () => {
 		const primary = URI.file('/work/project');

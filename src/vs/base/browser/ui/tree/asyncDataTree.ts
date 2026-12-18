@@ -240,6 +240,9 @@ export interface IAsyncFindProvider<T> {
 	 */
 	startSession?(): void;
 
+	/** Rebind an active session to a replacement tree input before rerunning the current query. */
+	onDidChangeInput?(): void;
+
 	/**
 	 * `find` is called when the user types one or more character into the find input.
 	 */
@@ -293,7 +296,7 @@ class AsyncFindController<TInput, T, TFilterData> extends FindController<T, TFil
 	private activeFindMetadata: IAsyncFindResult<T> | undefined;
 	private activeSession = false;
 	private asyncWorkInProgress = false;
-	private taskQueue = new ThrottledDelayer(250);
+	private readonly taskQueue = this.disposables.add(new ThrottledDelayer<void>(250));
 
 	constructor(
 		tree: ObjectTree<IAsyncDataTreeNode<TInput, T>, TFilterData>,
@@ -303,10 +306,11 @@ class AsyncFindController<TInput, T, TFilterData> extends FindController<T, TFil
 		options: IAbstractTreeOptions<IAsyncDataTreeNode<TInput, T>, TFilterData>,
 	) {
 		super(tree as unknown as AbstractTree<T, TFilterData, unknown>, filter, contextViewProvider, options);
-		// Always make sure to end the session before disposing
-		this.disposables.add(toDisposable(async () => {
+		this.disposables.add(toDisposable(() => {
+			this.activeTokenSource?.dispose(true);
+			this.activeTokenSource = undefined;
 			if (this.activeSession) {
-				await this.findProvider.endSession?.();
+				this.deactivateFindSession().catch(onUnexpectedError);
 			}
 		}));
 	}
@@ -314,10 +318,18 @@ class AsyncFindController<TInput, T, TFilterData> extends FindController<T, TFil
 	protected override applyPattern(_pattern: string): void {
 		this.renderMessage(false);
 
-		this.activeTokenSource?.cancel();
+		this.activeTokenSource?.dispose(true);
 		this.activeTokenSource = new CancellationTokenSource();
 
-		this.taskQueue.trigger(() => this.applyPatternAsync());
+		this.taskQueue.trigger(() => this.applyPatternAsync()).catch(onUnexpectedError);
+	}
+
+	onDidChangeInput(): void {
+		if (this.activeSession && this.findProvider.onDidChangeInput) {
+			this.activeFindMetadata = undefined;
+			this.applyPattern(this.pattern);
+			this.findProvider.onDidChangeInput();
+		}
 	}
 
 	private async applyPatternAsync(): Promise<void> {
@@ -609,7 +621,7 @@ export class AsyncDataTree<TInput, T, TFilterData = void> implements IDisposable
 		let findFilter: AsyncFindFilter<T> | undefined;
 		if (options.findProvider && (options.findWidgetEnabled ?? true) && options.keyboardNavigationLabelProvider && options.contextViewProvider) {
 			asyncFindEnabled = true;
-			findFilter = new AsyncFindFilter<T>(options.findProvider, options.keyboardNavigationLabelProvider, options.filter as ITreeFilter<T, FuzzyScore>);
+			findFilter = this.disposables.add(new AsyncFindFilter<T>(options.findProvider, options.keyboardNavigationLabelProvider, options.filter as ITreeFilter<T, FuzzyScore>));
 		}
 
 		this.tree = this.createTree(user, container, delegate, renderers, { ...options, findWidgetEnabled: !asyncFindEnabled, filter: findFilter as ITreeFilter<T, TFilterData> ?? options.filter });
@@ -780,7 +792,11 @@ export class AsyncDataTree<TInput, T, TFilterData = void> implements IDisposable
 	async setInput(input: TInput, viewState?: IAsyncDataTreeViewState): Promise<void> {
 		this.cancelAllRefreshPromises();
 
-		this.root.element = input!;
+		// Find providers can set the same input again to render their results.
+		if (this.root.element !== input) {
+			this.root.element = input!;
+			this.findController?.onDidChangeInput();
+		}
 
 		const viewStateContext: IAsyncDataTreeViewStateContext<TInput, T> | undefined = viewState && { viewState, focus: [], selection: [] };
 

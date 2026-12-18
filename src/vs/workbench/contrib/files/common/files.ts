@@ -88,6 +88,8 @@ export const BINARY_FILE_EDITOR_ID = 'workbench.editors.files.binaryFileEditor';
  */
 export const BINARY_TEXT_FILE_MODE = 'code-text-binary';
 
+export type WorkspaceFolderLayout = 'default' | 'nested' | 'topLevel';
+
 export interface IFilesConfiguration extends PlatformIFilesConfiguration, IWorkbenchEditorConfiguration {
 	explorer: {
 		openEditors: {
@@ -101,6 +103,7 @@ export interface IFilesConfiguration extends PlatformIFilesConfiguration, IWorkb
 		enableUndo: boolean;
 		confirmUndo: UndoConfirmLevel;
 		expandSingleFolderWorkspaces: boolean;
+		workspaceFolderLayout: WorkspaceFolderLayout;
 		sortOrder: SortOrder;
 		sortOrderLexicographicOptions: LexicographicOptions;
 		sortOrderReverse: boolean;

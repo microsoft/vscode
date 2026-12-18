@@ -536,7 +536,7 @@ export class ExplorerView extends ViewPane implements IExplorerView {
 			return configValue;
 		};
 
-		const getFileNestingSettings = (item?: ExplorerItem) => this.configurationService.getValue<IFilesConfiguration>({ resource: item?.root.resource }).explorer.fileNesting;
+		const getFileNestingSettings = (item?: ExplorerItem) => this.configurationService.getValue<IFilesConfiguration>({ resource: item?.workspaceFolder.resource }).explorer.fileNesting;
 
 		this.tree = this.instantiationService.createInstance(WorkbenchCompressibleAsyncDataTree<ExplorerItem | ExplorerItem[], ExplorerItem, FuzzyScore>, 'FileExplorer', container, new ExplorerDelegate(), new ExplorerCompressionDelegate(), [this.renderer],
 			this.instantiationService.createInstance(ExplorerDataSource, this.filter, this.findProvider), {
@@ -720,14 +720,13 @@ export class ExplorerView extends ViewPane implements IExplorerView {
 	}
 
 	private setContextKeys(stat: ExplorerItem | null | undefined): void {
-		const folders = this.contextService.getWorkspace().folders;
-		const resource = stat ? stat.resource : folders[folders.length - 1].uri;
-		stat = stat || this.explorerService.findClosest(resource);
+		stat ??= this.explorerService.roots.at(-1);
+		const resource = stat?.resource;
 		this.resourceContext.set(stat instanceof LargeFolderExplorerItem ? undefined : resource);
 		this.folderContext.set(!!stat && stat.isDirectory);
 		this.readonlyContext.set(!!stat && !!stat.isReadonly);
 		this.parentReadonlyContext.set(Boolean(stat?.parent?.isReadonly));
-		this.rootContext.set(!!stat && stat.isRoot);
+		this.rootContext.set(!!stat && stat.isWorkspaceFolder);
 
 		if (resource && !(stat instanceof LargeFolderExplorerItem)) {
 			const overrides = resource ? this.editorResolverService.getEditors(resource).map(editor => editor.id) : [];
@@ -971,7 +970,7 @@ export class ExplorerView extends ViewPane implements IExplorerView {
 		// Expand all stats in the parent chain.
 		let item: ExplorerItem | null = this.explorerService.findClosestRoot(resource);
 
-		while (item && item.resource.toString() !== resource.toString()) {
+		while (item && !this.uriIdentityService.extUri.isEqual(item.resource, resource)) {
 			try {
 				await this.tree.expand(item);
 			} catch (e) {
