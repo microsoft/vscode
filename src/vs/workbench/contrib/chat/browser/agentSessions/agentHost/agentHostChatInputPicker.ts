@@ -248,7 +248,7 @@ function getAutoApproveHover(value: unknown | undefined, fallback: string | unde
 		case ChatPermissionLevel.Default:
 			return localize('agentHostChatInputPicker.defaultApprovalsHover', "Copilot asks before running tools unless your configured settings allow the tool.");
 		case ChatPermissionLevel.Assisted:
-			return localize('agentHostChatInputPicker.assistedApprovalsHover', "An LLM judge evaluates each tool call. Tools it doesn't approve require your approval.");
+			return localize('agentHostChatInputPicker.assistedApprovalsHover', "An LLM judge evaluates each tool call. If it doesn't approve the call, you decide whether to run it.");
 		case ChatPermissionLevel.AutoApprove:
 			return localize('agentHostChatInputPicker.autoApproveHover', "Copilot runs all tools without asking for approval.");
 		case ChatPermissionLevel.Autopilot:

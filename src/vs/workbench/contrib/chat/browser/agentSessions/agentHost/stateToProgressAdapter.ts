@@ -1953,6 +1953,7 @@ function messageAttachmentToVariableEntry(attachment: MessageAttachment, resourc
 					text: item.text,
 					resourceUri: resourceUris.fromAgentHost(URI.parse(item.resourceUri)),
 					range: textRangeToIRange(item.range),
+					...(item.replies?.length ? { replies: item.replies } : {}),
 				})),
 				_meta: attachment._meta,
 			};

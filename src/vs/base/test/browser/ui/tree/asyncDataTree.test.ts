@@ -987,6 +987,24 @@ suite('AsyncDataTree', function () {
 		});
 	});
 
+	test('autoExpandSingleChildren loads a deep chain on expansion (#233056)', async () => {
+		const depth = 10000;
+		const leaf: Element = { id: 'leaf' };
+		let branch = leaf;
+		for (let i = depth - 1; i > 0; i--) {
+			branch = { id: String(i), children: [branch] };
+		}
+
+		const tree = store.add(new AsyncDataTree<Element, Element>('test', document.createElement('div'), new VirtualDelegate(), [new Renderer()], new DataSource(), {
+			identityProvider: new IdentityProvider(),
+			autoExpandSingleChildren: true
+		}));
+		tree.layout(200);
+		await tree.setInput({ id: 'root', children: [branch] });
+		await tree.expand(branch);
+		assert.strictEqual(tree.getNode(leaf).depth, depth);
+	});
+
 	test('autoExpandSingleChildren expands single children that are not compressed', async () => {
 		const container = document.createElement('div');
 
@@ -1114,6 +1132,57 @@ suite('AsyncDataTree', function () {
 				selection: [],
 				focus: ['b'],
 			},
+		});
+	});
+
+	test('deeply nested elements do not overflow the call stack (#233056)', async () => {
+		const container = document.createElement('div');
+		const depth = 20000;
+		const other: Element = { id: 'other' };
+		const root: Element = { id: 'root', children: [other] };
+		const chain: Element[] = [];
+
+		for (let i = 0, parent = root; i < depth; i++) {
+			const child: Element = { id: `${i}`, children: [] };
+			parent.children!.unshift(child);
+			chain.push(child);
+			parent = child;
+		}
+
+		const deepest = chain[depth - 1];
+		const tree = store.add(new AsyncDataTree<Element, Element>('test', container, new VirtualDelegate(), [new Renderer()], new DataSource(), {
+			identityProvider: new IdentityProvider(),
+			accessibilityProvider: { getAriaLabel: element => element.id, getWidgetAriaLabel: () => 'test' },
+			collapseByDefault: () => false,
+		}));
+		const describeRow = (element: Element) => {
+			const row = container.querySelector<HTMLElement>(`.monaco-list-row[aria-label="${element.id}"]`);
+			return row && { level: row.getAttribute('aria-level'), position: `${row.getAttribute('aria-posinset')}/${row.getAttribute('aria-setsize')}`, focused: row.classList.contains('focused') };
+		};
+		tree.layout(200);
+
+		await tree.setInput(root);
+		tree.setFocus([deepest]);
+		tree.reveal(deepest);
+		const loaded = { deepestDepth: tree.getNode(deepest).depth, focus: tree.getFocus().map(e => e.id), deepestRow: describeRow(deepest) };
+
+		dispatchKeydown(tree.getHTMLElement(), 'ArrowLeft', 'ArrowLeft', 37);
+		const leftArrowFocusedParent = { focus: tree.getFocus().map(e => e.id), parentRow: describeRow(chain[depth - 2]) };
+		tree.setFocus([deepest]);
+
+		// Refreshing `other` while the parent of `deepest` refreshes walks all the ancestors of that parent, to check whether the two refreshes overlap
+		await Promise.all([tree.updateChildren(chain[depth - 2]), tree.updateChildren(other)]);
+		const refreshed = { deepestDepth: tree.getNode(deepest).depth, focus: tree.getFocus().map(e => e.id) };
+
+		root.children = [other];
+		await tree.updateChildren(root);
+		const removed = { hasDeepest: tree.hasNode(deepest), focus: tree.getFocus().map(e => e.id) };
+
+		assert.deepStrictEqual({ loaded, leftArrowFocusedParent, refreshed, removed }, {
+			loaded: { deepestDepth: depth, focus: [`${depth - 1}`], deepestRow: { level: `${depth}`, position: '1/1', focused: true } },
+			leftArrowFocusedParent: { focus: [`${depth - 2}`], parentRow: { level: `${depth - 1}`, position: '1/1', focused: true } },
+			refreshed: { deepestDepth: depth, focus: [`${depth - 1}`] },
+			removed: { hasDeepest: false, focus: [] },
 		});
 	});
 

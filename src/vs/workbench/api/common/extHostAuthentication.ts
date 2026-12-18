@@ -494,9 +494,21 @@ const DYNAMIC_AUTH_PROVIDER_LOCK_PREFIX = 'vscode.dynamicAuthProvider/';
 const REFRESH_REQUEST_TIMEOUT = 30 * 1000;
 
 /**
- * The authorization server does not know the client id of a request.
+ * How long a window waits after the refresh of a token failed before it refreshes that token
+ * again. The wait doubles with every failure in a row, up to {@link REFRESH_RETRY_MAX_DELAY}.
  */
-class InvalidClientError extends Error { }
+const REFRESH_RETRY_DELAY = 30 * 1000;
+const REFRESH_RETRY_MAX_DELAY = 5 * 60 * 1000;
+
+/**
+ * The authorization server refuses to refresh a token, and it will refuse again: it does not
+ * accept the refresh token, or it does not know the client id.
+ */
+class RefreshRejectedError extends Error {
+	constructor(readonly error: AuthorizationErrorType.InvalidGrant | AuthorizationErrorType.InvalidClient, message: string) {
+		super(message);
+	}
+}
 
 export class DynamicAuthProvider implements vscode.AuthenticationProvider {
 	/**
@@ -518,6 +530,13 @@ export class DynamicAuthProvider implements vscode.AuthenticationProvider {
 	 * changes it holds this lock meanwhile, so that no two windows change it at the same time.
 	 */
 	private readonly _lock: ExtensionLock;
+
+	/**
+	 * The access tokens whose last refresh failed without the server rejecting it: how many times
+	 * in a row, and when this window refreshes the token again. A failure can be about one session
+	 * only, so the other sessions of this provider are still refreshed.
+	 */
+	private readonly _failedRefreshes = new Map<string, { readonly failures: number; readonly retryAt: number }>();
 
 	protected readonly _createFlows: Array<{
 		label: string;
@@ -617,7 +636,7 @@ export class DynamicAuthProvider implements vscode.AuthenticationProvider {
 		// TODO@TylerLeonhardt: Do this for all scope handling in the auth APIs
 		const sortedScopes = [...scopes].sort();
 		const scopeStr = scopes.join(' ');
-		if (this._getExpiringSessions(sortedScopes).length) {
+		if (this._getSessionsToRefresh(sortedScopes).length) {
 			const isClientInvalid = await this._lock.withLock(token => this._refreshExpiringSessions(sortedScopes, scopeStr, token));
 			if (isClientInvalid) {
 				// Not while the lock is held: getting a new client id can mean asking the user, and
@@ -625,7 +644,12 @@ export class DynamicAuthProvider implements vscode.AuthenticationProvider {
 				await this._recoverFromInvalidClient(options.silent !== true);
 			}
 		}
-		const sessions = this._getSessionsWithScopes(sortedScopes);
+		// A token that has expired and could not be refreshed stays stored for a later refresh, but it is of no use now
+		const now = Date.now();
+		const sessions = this._getSessionsWithScopes(sortedScopes).filter(session => {
+			const token = this._tokenStore.getToken(session);
+			return !token || !isTokenExpired(token, now);
+		});
 		this._logger.info(`Found ${sessions.length} sessions for scopes: ${scopeStr}`);
 		return sessions;
 	}
@@ -635,14 +659,15 @@ export class DynamicAuthProvider implements vscode.AuthenticationProvider {
 	}
 
 	/**
-	 * @returns The sessions with the given scopes whose token has expired or is about to, each with that token.
+	 * @returns The sessions with the given scopes whose token has expired or is about to, each with
+	 * that token. Not the ones whose last refresh failed, until it is time to refresh them again.
 	 */
-	private _getExpiringSessions(sortedScopes: readonly string[]): { readonly session: vscode.AuthenticationSession; readonly token: IAuthorizationToken }[] {
+	private _getSessionsToRefresh(sortedScopes: readonly string[]): { readonly session: vscode.AuthenticationSession; readonly token: IAuthorizationToken }[] {
 		const now = Date.now();
 		const expiring: { readonly session: vscode.AuthenticationSession; readonly token: IAuthorizationToken }[] = [];
 		for (const session of this._getSessionsWithScopes(sortedScopes)) {
 			const token = this._tokenStore.getToken(session);
-			if (token && isTokenExpiring(token, now)) {
+			if (token && isTokenExpiring(token, now) && !this._isRefreshDelayed(token, now)) {
 				expiring.push({ session, token });
 			}
 		}
@@ -650,7 +675,20 @@ export class DynamicAuthProvider implements vscode.AuthenticationProvider {
 	}
 
 	/**
+	 * @returns Whether the last refresh of the token failed, and it is not time for the next one yet.
+	 */
+	private _isRefreshDelayed(token: IAuthorizationToken, now: number): boolean {
+		const retryIn = (this._failedRefreshes.get(token.access_token)?.retryAt ?? now) - now;
+		// A wait that is longer than the longest delay: the clock was set back, and the wait cannot be measured
+		return retryIn > 0 && retryIn <= REFRESH_RETRY_MAX_DELAY;
+	}
+
+	/**
 	 * Runs while this window holds the lock of this provider.
+	 *
+	 * A session ends when it has no refresh token, or when the server rejects the refresh for good.
+	 * After any other failure, for example when the server cannot be reached, nothing is stored: the
+	 * token stays as it is, and is refreshed again later.
 	 *
 	 * @param lockToken Is cancelled when this window loses the lock, or when its extension host shuts down.
 	 * @returns Whether a session could not be refreshed because the server does not know the client id.
@@ -665,17 +703,19 @@ export class DynamicAuthProvider implements vscode.AuthenticationProvider {
 		const removedTokens: IAuthorizationToken[] = [];
 		let isClientInvalid = false;
 		let isLockLost = false;
-		for (const { session, token } of this._getExpiringSessions(sortedScopes)) {
+		for (const { session, token } of this._getSessionsToRefresh(sortedScopes)) {
 			if (lockToken.isCancellationRequested) {
 				// Another window may hold the lock now and use the same refresh token
 				isLockLost = true;
 				break;
 			}
 			this._logger.info(`Token for session ${session.id} is about to expire, refreshing...`);
-			removedTokens.push(token);
+			const failures = this._failedRefreshes.get(token.access_token)?.failures ?? 0;
+			this._failedRefreshes.delete(token.access_token);
 			if (!token.refresh_token) {
 				// No refresh token available, cannot refresh
 				this._logger.warn(`No refresh token available for scopes ${session.scopes.join(' ')}. Throwing away token.`);
+				removedTokens.push(token);
 				continue;
 			}
 			try {
@@ -688,9 +728,17 @@ export class DynamicAuthProvider implements vscode.AuthenticationProvider {
 				}
 				this._logger.info(`Successfully created a new token for scopes ${session.scopes.join(' ')}.`);
 				newTokens.push(newToken);
+				removedTokens.push(token);
 			} catch (err) {
-				isClientInvalid ||= err instanceof InvalidClientError;
 				this._logger.error(`Failed to refresh token: ${err}`);
+				if (err instanceof RefreshRejectedError) {
+					isClientInvalid ||= err.error === AuthorizationErrorType.InvalidClient;
+					removedTokens.push(token);
+				} else {
+					// The refresh token may still work
+					const delay = Math.min(REFRESH_RETRY_DELAY * 2 ** failures, REFRESH_RETRY_MAX_DELAY);
+					this._failedRefreshes.set(token.access_token, { failures: failures + 1, retryAt: Date.now() + delay });
+				}
 			}
 		}
 		// The lock is only given up once the new tokens are stored: the next window to hold it reads them first.
@@ -760,7 +808,16 @@ export class DynamicAuthProvider implements vscode.AuthenticationProvider {
 
 		// Store session for later retrieval
 		const newToken: IAuthorizationToken = { ...token, created_at: Date.now() };
-		await this._lock.withLock(() => this._tokenStore.update(this._clientId, { added: [newToken], removed: [] }));
+		await this._lock.withLock(async () => {
+			await this._tokenStore.reload(this._clientId);
+			// A session that expired and could not be refreshed is still stored. This sign-in takes its place.
+			const now = Date.now();
+			const replaced = this._getSessionsOfSameAccountAndScopes(this._tokenStore.getSession(newToken))
+				.map(session => this._tokenStore.getToken(session))
+				.filter(isDefined)
+				.filter(token => isTokenExpired(token, now));
+			await this._tokenStore.update(this._clientId, { added: [newToken], removed: replaced });
+		});
 		const session = this._tokenStore.sessions.find(t => t.accessToken === token.access_token)!;
 		this._logger.info(`Created ${token.refresh_token ? 'refreshable' : 'non-refreshable'} session for scopes: ${token.scope}${token.expires_in ? ` that expires in ${token.expires_in} seconds` : ''}`);
 		return session;
@@ -797,8 +854,12 @@ export class DynamicAuthProvider implements vscode.AuthenticationProvider {
 		if (sameSession.length) {
 			return sameSession;
 		}
+		return this._getSessionsOfSameAccountAndScopes(session);
+	}
+
+	private _getSessionsOfSameAccountAndScopes(session: vscode.AuthenticationSession): vscode.AuthenticationSession[] {
 		const sortedScopes = [...session.scopes].sort();
-		return sessions.filter(stored => stored.account.id === session.account.id && arraysEqual([...stored.scopes].sort(), sortedScopes));
+		return this._tokenStore.sessions.filter(stored => stored.account.id === session.account.id && arraysEqual([...stored.scopes].sort(), sortedScopes));
 	}
 
 	dispose(): void {
@@ -975,7 +1036,7 @@ export class DynamicAuthProvider implements vscode.AuthenticationProvider {
 	}
 
 	/**
-	 * @throws An {@link InvalidClientError} when the server does not know the client id.
+	 * @throws A {@link RefreshRejectedError} when the server does not accept the refresh token, or does not know the client id.
 	 * @throws An error when the server does not answer within {@link REFRESH_REQUEST_TIMEOUT}.
 	 */
 	protected async exchangeRefreshTokenForToken(refreshToken: string, scopes: readonly string[]): Promise<IAuthorizationToken> {
@@ -1022,8 +1083,8 @@ export class DynamicAuthProvider implements vscode.AuthenticationProvider {
 				refresh_token: result.refresh_token ?? refreshToken,
 				created_at: Date.now(),
 			};
-		} else if (isAuthorizationErrorResponse(result) && result.error === AuthorizationErrorType.InvalidClient) {
-			throw new InvalidClientError(`Client ID (${this._clientId}) was invalid.`);
+		} else if (isAuthorizationErrorResponse(result) && (result.error === AuthorizationErrorType.InvalidGrant || result.error === AuthorizationErrorType.InvalidClient)) {
+			throw new RefreshRejectedError(result.error, `The authorization server rejected the refresh for client ID (${this._clientId}): ${JSON.stringify(result)}`);
 		}
 		throw new Error(`Invalid authorization token response: ${JSON.stringify(result)}`);
 	}
@@ -1105,6 +1166,10 @@ function isTokenExpiring(token: IAuthorizationToken, now: number): boolean {
 	return !!token.expires_in && now > token.created_at + token.expires_in * 1000 - (5 * 60 * 1000);
 }
 
+function isTokenExpired(token: IAuthorizationToken, now: number): boolean {
+	return !!token.expires_in && now >= token.created_at + token.expires_in * 1000;
+}
+
 /**
  * The tokens of one provider, as this window knows them. The tokens are stored per client id,
  * and every window of the application reads and writes the same stored tokens.
@@ -1128,7 +1193,7 @@ export class TokenStore implements Disposable {
 		this._tokensObservable = observableValue<IAuthorizationToken[]>('tokens', initialTokens);
 		this._sessionsObservable = derivedOpts(
 			{ equalsFn: (a, b) => arraysEqual(a, b, (a, b) => a.accessToken === b.accessToken) },
-			(reader) => this._tokensObservable.read(reader).map(t => this._getSessionFromToken(t))
+			(reader) => this._tokensObservable.read(reader).map(t => this.getSession(t))
 		);
 		this._disposable.add(this._registerChangeEventAutorun());
 	}
@@ -1261,7 +1326,10 @@ export class TokenStore implements Disposable {
 		});
 	}
 
-	private _getSessionFromToken(token: IAuthorizationTokenResponse): vscode.AuthenticationSession {
+	/**
+	 * @returns The session of the token, whether this store has the token or not.
+	 */
+	getSession(token: IAuthorizationTokenResponse): vscode.AuthenticationSession {
 		let claims: IAuthorizationJWTClaims | undefined;
 		if (token.id_token) {
 			try {

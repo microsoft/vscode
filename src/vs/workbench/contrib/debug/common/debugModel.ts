@@ -42,7 +42,10 @@ export class ExpressionContainer implements IExpressionContainer {
 
 	public type: string | undefined;
 	public valueChanged = false;
+	/** Whether the value is the error message of a failed lazy evaluation. */
+	public lazyEvaluationFailed = false;
 	private _value: string = '';
+	private lazyEvaluationId = 0;
 	protected children?: Promise<IExpression[]>;
 
 	constructor(
@@ -72,14 +75,25 @@ export class ExpressionContainer implements IExpressionContainer {
 			return;
 		}
 
-		const response = await this.session!.variables(this.reference, this.threadId, undefined, undefined, undefined);
-		if (!response || !response.body || !response.body.variables || response.body.variables.length !== 1) {
+		const evaluationId = ++this.lazyEvaluationId;
+		let response: DebugProtocol.VariablesResponse | undefined;
+		try {
+			response = await this.session!.variables(this.reference, this.threadId, undefined, undefined, undefined);
+		} catch (e) {
+			if (evaluationId === this.lazyEvaluationId) {
+				this._value = e.message;
+				this.lazyEvaluationFailed = true;
+			}
+			return;
+		}
+		if (evaluationId !== this.lazyEvaluationId || !response || !response.body || !response.body.variables || response.body.variables.length !== 1) {
 			return;
 		}
 
 		const dummyVar = response.body.variables[0];
 		this.reference = dummyVar.variablesReference;
 		this._value = dummyVar.value;
+		this.lazyEvaluationFailed = false;
 		this.namedVariables = dummyVar.namedVariables;
 		this.indexedVariables = dummyVar.indexedVariables;
 		this.memoryReference = dummyVar.memoryReference;
@@ -186,6 +200,7 @@ export class ExpressionContainer implements IExpressionContainer {
 
 	set value(value: string) {
 		this._value = value;
+		this.lazyEvaluationFailed = false;
 		this.valueChanged = !!ExpressionContainer.allValues.get(this.getId()) &&
 			ExpressionContainer.allValues.get(this.getId()) !== Expression.DEFAULT_VALUE && ExpressionContainer.allValues.get(this.getId()) !== value;
 		ExpressionContainer.allValues.set(this.getId(), value);
@@ -579,7 +594,8 @@ export class StackFrame implements IStackFrame {
 		if (this.instructionPointerReference &&
 			((threadStopReason === 'instruction breakpoint' && !preserveFocus) ||
 				(threadStopReason === 'step' && this.thread.lastSteppingGranularity === 'instruction' && !preserveFocus) ||
-				editorService.activeEditor instanceof DisassemblyViewInput)) {
+				editorService.activeEditor instanceof DisassemblyViewInput ||
+				(!this.source.available && this.thread.session.capabilities.supportsDisassembleRequest))) {
 			return editorService.openEditor(DisassemblyViewInput.instance, { pinned: true, revealIfOpened: true, preserveFocus });
 		}
 
@@ -632,14 +648,22 @@ export class Thread implements IThread {
 		return this.staleCallStack;
 	}
 
-	getTopStackFrame(): IStackFrame | undefined {
+	getTopStackFrame(preferDisassembly = false): IStackFrame | undefined {
 		const callStack = this.getCallStack();
+		if (preferDisassembly && this.session.capabilities.supportsDisassembleRequest) {
+			return callStack.find(frame => !!frame.instructionPointerReference) ?? this.getTopStackFrame();
+		}
+
 		const stopReason = this.stoppedDetails?.reason;
 		// Allow stack frame without source and with instructionReferencePointer as top stack frame when using disassembly view.
 		const firstAvailableStackFrame = callStack.find(sf => !!(
 			((stopReason === 'instruction breakpoint' || (stopReason === 'step' && this.lastSteppingGranularity === 'instruction')) && sf.instructionPointerReference) ||
 			(sf.source && sf.source.available && (KEEP_SUBTLE_FRAME_AT_TOP_REASONS.includes(stopReason!) || !isFrameDeemphasized(sf)))));
-		return firstAvailableStackFrame;
+		// Keep a usable debug context when a stopped thread has disassembly but
+		// none of its loaded frames has source that can be selected.
+		return firstAvailableStackFrame ?? (this.session.capabilities.supportsDisassembleRequest
+			? callStack.find(frame => !!frame.instructionPointerReference)
+			: undefined);
 	}
 
 	get stateLabel(): string {
@@ -1826,10 +1850,10 @@ export class DebugModel extends Disposable implements IDebugModel {
 		});
 		this.breakpoints = this.breakpoints.concat(newBreakpoints);
 		this.breakpointsActivated = true;
-		this.sortAndDeDup();
+		const removed = this.sortAndDeDup();
 
 		if (fireEvent) {
-			this._onDidChangeBreakpoints.fire({ added: newBreakpoints, sessionOnly: false });
+			this._onDidChangeBreakpoints.fire({ added: newBreakpoints.filter(bp => !removed.includes(bp)), removed: removed.length ? removed : undefined, sessionOnly: false });
 		}
 
 		return newBreakpoints;
@@ -1865,14 +1889,12 @@ export class DebugModel extends Disposable implements IDebugModel {
 			const relativePath = extUri.relativePath(relativeSource, breakpoint.originalUri)!;
 			breakpoint.move(extUri.joinPath(target, relativePath));
 		}
-		this.sortAndDeDup();
-		const changed = moved.filter(bp => this.breakpoints.includes(bp));
-		const removed = before.filter(bp => !this.breakpoints.includes(bp));
-		this._onDidChangeBreakpoints.fire({ changed, removed: removed.length ? removed : undefined, sessionOnly: false });
+		const removed = this.sortAndDeDup();
+		this._onDidChangeBreakpoints.fire({ changed: moved.filter(bp => !removed.includes(bp)), removed: removed.length ? removed : undefined, sessionOnly: false });
 	}
 
 	updateBreakpoints(data: Map<string, IBreakpointUpdateData>): void {
-		const updated: IBreakpoint[] = [];
+		const updated: Breakpoint[] = [];
 		this.breakpoints.forEach(bp => {
 			const bpData = data.get(bp.getId());
 			if (bpData) {
@@ -1880,8 +1902,8 @@ export class DebugModel extends Disposable implements IDebugModel {
 				updated.push(bp);
 			}
 		});
-		this.sortAndDeDup();
-		this._onDidChangeBreakpoints.fire({ changed: updated, sessionOnly: false });
+		const removed = this.sortAndDeDup();
+		this._onDidChangeBreakpoints.fire({ changed: updated.filter(bp => !removed.includes(bp)), removed: removed.length ? removed : undefined, sessionOnly: false });
 	}
 
 	setBreakpointSessionData(sessionId: string, capabilites: DebugProtocol.Capabilities, data: Map<string, DebugProtocol.Breakpoint> | undefined): void {
@@ -1980,8 +2002,12 @@ export class DebugModel extends Disposable implements IDebugModel {
 		}
 	}
 
-	private sortAndDeDup(): void {
-		this.breakpoints = this.breakpoints.sort((first, second) => {
+	/**
+	 * Sorts breakpoints and removes duplicates at the same location.
+	 * @returns the breakpoints that were removed as duplicates
+	 */
+	private sortAndDeDup(): Breakpoint[] {
+		const before = this.breakpoints.sort((first, second) => {
 			if (first.uri.toString() !== second.uri.toString()) {
 				return resources.basenameOrAuthority(first.uri).localeCompare(resources.basenameOrAuthority(second.uri));
 			}
@@ -1994,7 +2020,9 @@ export class DebugModel extends Disposable implements IDebugModel {
 
 			return first.lineNumber - second.lineNumber;
 		});
-		this.breakpoints = distinct(this.breakpoints, bp => `${bp.uri.toString()}:${bp.lineNumber}:${bp.column}`);
+		this.breakpoints = distinct(before, bp => `${bp.uri.toString()}:${bp.lineNumber}:${bp.column}`);
+		const kept = new Set(this.breakpoints);
+		return before.filter(bp => !kept.has(bp));
 	}
 
 	setEnablement(element: IEnablement, enable: boolean): void {

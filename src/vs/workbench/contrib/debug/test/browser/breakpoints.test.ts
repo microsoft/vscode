@@ -85,6 +85,21 @@ suite('Debug - Breakpoints', () => {
 		assert.strictEqual(model.getBreakpoints().length, 0);
 	});
 
+	test('breakpoints removed by deduplication are reported as removed', () => {
+		const modelUri = uri.file('/myfolder/myfile.js');
+		const [existing] = addBreakpointsAndCheckEvents(model, modelUri, [{ lineNumber: 20, enabled: true }]);
+		const duplicateId = 'duplicate';
+		const tracked = new Set([existing.getId(), duplicateId]);
+		disposables.add(model.onDidChangeBreakpoints(e => {
+			e?.added?.forEach(bp => tracked.add(bp.getId()));
+			e?.removed?.forEach(bp => tracked.delete(bp.getId()));
+		}));
+
+		model.addBreakpoints(modelUri, [{ id: duplicateId, lineNumber: 20, enabled: true }]);
+
+		assert.deepStrictEqual([...tracked], [existing.getId()]);
+	});
+
 	test('toggling', () => {
 		const modelUri = uri.file('/myfolder/myfile.js');
 

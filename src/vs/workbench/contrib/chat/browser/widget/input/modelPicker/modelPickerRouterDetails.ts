@@ -95,10 +95,7 @@ export class ModelRouterDetails extends Disposable {
 				label = dom.append(row, dom.$('span.chat-model-card-route-model', undefined, route.model));
 			}
 			if (settings) {
-				const settingsElement = dom.append(value, dom.$('span.chat-model-card-route-settings', undefined, settings));
-				if (route.effort === 'auto') {
-					this._explain(settingsElement, localize('chat.modelPicker.routeEffortAutoHover', "The router picks the reasoning effort when it picks this route."));
-				}
+				dom.append(value, dom.$('span.chat-model-card-route-settings', undefined, settings));
 			}
 			if (index === 0 && routes.length > 1) {
 				label.textContent = localize({ key: 'chat.modelPicker.routeDefault', comment: ['{0} is the name of a route or of a model'] }, "{0} (default)", label.textContent);
@@ -128,11 +125,12 @@ export class ModelRouterDetails extends Disposable {
 	}
 }
 
-/** The settings a router gives a route, such as "High · 1M" or "Auto effort", written as the picker's list writes a model's. */
+/**
+ * The settings a router gives a route, such as "High · 1M", written as the picker's list writes a model's.
+ * A route whose effort the router picks with the route has none to say, as a route that sets none has.
+ */
 export function getRouteSettingsLabel(route: IAgentModelRouterRoute): string | undefined {
-	const effort = route.effort === 'auto'
-		? localize('chat.modelPicker.routeEffortAuto', "Auto effort")
-		: route.effort ? getReasoningEffortLabel(route.effort) : undefined;
+	const effort = route.effort && route.effort !== 'auto' ? getReasoningEffortLabel(route.effort) : undefined;
 	const parts = [effort, route.contextTokens ? formatTokenCount(route.contextTokens) : undefined].filter(isDefined);
 	return parts.length ? parts.join(' \u00b7 ') : undefined;
 }

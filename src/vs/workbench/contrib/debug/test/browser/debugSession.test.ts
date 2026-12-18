@@ -4,13 +4,17 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import { DeferredPromise } from '../../../../../base/common/async.js';
 import { Emitter, Event } from '../../../../../base/common/event.js';
+import { upcastPartial } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { DebugSession, ThreadStatusScheduler } from '../../browser/debugSession.js';
 import { RawDebugSession } from '../../browser/rawDebugSession.js';
 import { MockDebugAdapter } from '../common/mockDebug.js';
 import { DebugCompoundRoot } from '../../common/debugCompoundRoot.js';
 import { ExceptionBreakpoint } from '../../common/debugModel.js';
+import { IDebugService, IStackFrame, IThread, IViewModel } from '../../common/debug.js';
+import { Source } from '../../common/debugSource.js';
 import { createTestSession } from './callStack.test.js';
 import { createMockDebugModel } from './mockDebugModel.js';
 
@@ -182,6 +186,84 @@ suite('DebugSession - continued events', () => {
 		session = testSession;
 		return { session: testSession, model, adapter, nextRequest, threads: { threads: [{ id: 1, name: 'first' }, { id: 2, name: 'second' }] } };
 	}
+
+	test('does not refocus after an explicit source-less frame selection during delayed stack loading', async () => {
+		const model = createMockDebugModel(ds);
+		let focusedStackFrame: IStackFrame | undefined;
+		let focusedThread: IThread | undefined;
+		let focusCalls = 0;
+		const initialFocus = new DeferredPromise<void>();
+		const viewModel = upcastPartial<IViewModel>({
+			get focusedStackFrame() { return focusedStackFrame; },
+			get focusedThread() { return focusedThread; },
+		});
+		const debugService = upcastPartial<IDebugService>({
+			getViewModel: () => viewModel,
+			focusStackFrame: async (_stackFrame, thread) => {
+				focusCalls++;
+				focusedThread = thread;
+				focusedStackFrame = thread?.getTopStackFrame();
+				if (focusCalls === 1) {
+					initialFocus.complete();
+				}
+			},
+		});
+		session = ds.add(createTestSession(model, 'mockSession', undefined, undefined, debugService));
+		model.addSession(session);
+		const stackTraceRequests: DebugProtocol.Request[] = [];
+		const onStackTraceRequest = ds.add(new Emitter<void>());
+		const adapter = ds.add(new class extends MockDebugAdapter {
+			override sendMessage(message: DebugProtocol.ProtocolMessage): void {
+				if (message.type === 'request') {
+					const request = message as DebugProtocol.Request;
+					if (request.command === 'threads') {
+						this.sendResponseBody(request, { threads: [{ id: 1, name: 'first' }, { id: 2, name: 'second' }] });
+						return;
+					}
+					if (request.command === 'stackTrace') {
+						stackTraceRequests.push(request);
+						onStackTraceRequest.fire();
+						return;
+					}
+				}
+				super.sendMessage(message);
+			}
+		});
+		const raw = ds.add(new RawDebugSession(adapter, undefined!, '', '', undefined!, undefined!, undefined!, undefined!));
+		session.initializeForTest(raw);
+		adapter.sendEventBody('capabilities', { capabilities: { supportsDelayedStackTraceLoading: true, supportsDisassembleRequest: true } });
+		adapter.sendEventBody('stopped', { reason: 'pause', threadId: 1, allThreadsStopped: true });
+
+		const nextStackTraceRequest = async () => {
+			while (!stackTraceRequests.length) {
+				await Event.toPromise(onStackTraceRequest.event);
+			}
+			return stackTraceRequests.shift()!;
+		};
+		adapter.sendResponseBody(await nextStackTraceRequest(), {
+			stackFrames: [{ id: 1, name: 'address', line: 1, column: 1, instructionPointerReference: '0x1000' }],
+			totalFrames: 2,
+		});
+		await initialFocus.p;
+		await Promise.resolve();
+
+		const selectedThread = session.getThread(2)!;
+		const explicitStackFrame = upcastPartial<IStackFrame>({
+			thread: selectedThread,
+			source: upcastPartial<Source>({ available: false }),
+		});
+		focusedThread = selectedThread;
+		focusedStackFrame = explicitStackFrame;
+
+		const stopped = Event.toPromise(session.onDidChangeState);
+		adapter.sendResponseBody(await nextStackTraceRequest(), {
+			stackFrames: [{ id: 2, name: 'caller', line: 2, column: 1, source: { name: 'main.c', path: '/workspace/main.c' } }],
+			totalFrames: 2,
+		});
+		await stopped;
+
+		assert.deepStrictEqual([focusCalls, focusedStackFrame], [1, explicitStackFrame]);
+	});
 
 	for (const allThreadsContinued of [false, true]) {
 		test(`preserves a newer stop during ${allThreadsContinued ? 'all-thread' : 'single-thread'} continued cleanup`, async () => {
