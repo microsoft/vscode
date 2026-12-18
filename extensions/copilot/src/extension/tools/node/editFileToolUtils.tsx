@@ -712,6 +712,7 @@ export async function applyEdit(
 	}
 }
 
+// Keep in sync with ALWAYS_CHECKED_EDIT_PATTERNS in src/vs/platform/chat/common/chatSettings.ts.
 const ALWAYS_CHECKED_EDIT_PATTERNS: Readonly<Record<string, boolean>> = {
 	'**/.mcp.json': false,
 	'**/.npmrc': false,
@@ -728,6 +729,11 @@ const ALWAYS_CHECKED_EDIT_PATTERNS: Readonly<Record<string, boolean>> = {
 	// the agent lifecycle, so writing them must always be confirmed.
 	'**/.github/agents/**': false,
 	'**/.claude/agents/**': false,
+	'**/.claude/settings.json': false,
+	'**/.claude/settings.local.json': false,
+	'**/.codex/agents/**': false,
+	'**/.codex/config.toml': false,
+	'**/.codex/hooks.json': false,
 	// Skill folders can carry hook frontmatter and scripts that agents run.
 	'**/.agents/skills/**': false,
 	'**/.github/skills/**': false,

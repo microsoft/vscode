@@ -1343,7 +1343,7 @@ describe('makeUriConfirmationChecker', async () => {
 });
 
 describe('createEditConfirmation - working directory', () => {
-	test('requires confirmation for edits inside the repository hooks folder in a worktree', async () => {
+	test('requires confirmation for protected customization files in a worktree', async () => {
 		const worktree = URI.file('/worktrees/task');
 		const services = createPlatformServices();
 		const configService = new InMemoryConfigurationService(new DefaultsOnlyConfigurationService());
@@ -1355,16 +1355,25 @@ describe('createEditConfirmation - working directory', () => {
 		await configService.setNonExtensionConfig('chat.hookFilesLocations', {});
 		await configService.setNonExtensionConfig('chat.tools.edits.autoApprove', { '**/*': true });
 
-		const results = await Promise.all([
-			URI.joinPath(worktree, '.github', 'hooks', 'checks.json'),
-			URI.joinPath(worktree, '.github', 'hooks', 'nested', 'checks.json'),
-			URI.joinPath(worktree, '.github', 'hooks', 'scripts', 'check.sh'),
-			URI.joinPath(worktree, 'src', 'file.ts'),
-		].map(uri => createEditConfirmation(accessor, [uri], undefined, undefined, undefined, undefined, worktree)));
+		const confirmation = 'Allow edits to sensitive files?';
+		const expected = {
+			'.github/hooks/checks.json': confirmation,
+			'.github/hooks/nested/checks.json': confirmation,
+			'.github/hooks/scripts/check.sh': confirmation,
+			'.claude/settings.json': confirmation,
+			'.claude/settings.local.json': confirmation,
+			'.codex/agents/reviewer.md': confirmation,
+			'.codex/config.toml': confirmation,
+			'.codex/hooks.json': confirmation,
+			'src/file.ts': undefined,
+		};
+		const results = await Promise.all(Object.keys(expected).map(async relativePath => {
+			const uri = URI.joinPath(worktree, relativePath);
+			const result = await createEditConfirmation(accessor, [uri], undefined, undefined, undefined, undefined, worktree);
+			return [relativePath, result.confirmationMessages?.title] as const;
+		}));
 
-		expect(results.map(result => result.confirmationMessages?.title)).toEqual([
-			'Allow edits to sensitive files?', 'Allow edits to sensitive files?', 'Allow edits to sensitive files?', undefined,
-		]);
+		expect(Object.fromEntries(results)).toEqual(expected);
 	});
 });
 
