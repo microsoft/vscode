@@ -529,6 +529,31 @@ suite('ChatViewPane sessions refresh', () => {
 suite('ChatViewPane layout and title actions', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
 
+	test('an empty stacked sessions list leaves room for the welcome and its action', () => {
+		const welcomeContentHeight = observableValue('welcomeContentHeight', 0);
+		const host = {
+			sessionsContainer: document.createElement('div'),
+			sessionsControlContainer: document.createElement('div'),
+			sessionsTitleContainer: document.createElement('div'),
+			sessionsTitle: document.createElement('span'),
+			viewPaneContainer: document.createElement('div'),
+			sessionsControl: { layout: () => { } },
+			agentSessionsControl: { contentHeight: 0 },
+			chatViewHostService: { sessionsOnly: constObservable(false) },
+			sessionsViewerOrientation: AgentSessionsViewerOrientation.Stacked,
+			sessionsViewerOrientationConfiguration: 'stacked',
+			sessionsViewerOrientationContext: { set: () => { } },
+			sessionsViewerSashDisposables: store.add(new MutableDisposable()),
+			updateSessionsControlVisibility: () => ({ visible: true }),
+			_widget: { welcomeContentHeight },
+		};
+		const layout = Reflect.get(ChatViewPane.prototype, 'layoutSessionsControl') as (this: typeof host, height: number, width: number) => { heightReduction: number };
+		const withoutWelcome = layout.call(host, 800, 300).heightReduction;
+		welcomeContentHeight.set(140, undefined);
+		const withWelcome = layout.call(host, 800, 300).heightReduction;
+		assert.ok(withWelcome > 0 && withoutWelcome - withWelcome >= welcomeContentHeight.get());
+	});
+
 	function createHost() {
 		const containerLocationChanged = store.add(new Emitter<{ viewContainer: object }>());
 		const partVisibilityChanged = store.add(new Emitter<IPartVisibilityChangeEvent>());
