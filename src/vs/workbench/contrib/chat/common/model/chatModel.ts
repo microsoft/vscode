@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { asArray, equals as arraysEqual } from '../../../../../base/common/arrays.js';
+import { findFirstIdx } from '../../../../../base/common/arraysFind.js';
 import { softAssertNever } from '../../../../../base/common/assert.js';
 import { VSBuffer, decodeHex, encodeHex } from '../../../../../base/common/buffer.js';
 import { IStringDictionary } from '../../../../../base/common/collections.js';
@@ -1058,17 +1059,15 @@ export class Response extends AbstractResponse implements IDisposable {
 		} else if (progress.kind === 'markdownContent') {
 
 			// Nested subagent parts render inside their parent card and must not split parent markdown.
-			const lastResponsePart = this._responseParts
-				.filter(p => p.kind !== 'textEditGroup' && ((p.kind === 'codeblockUri' && !p.isStandalone) || !isNestedSubagentResponsePart(p)))
-				.at(-1);
+			const index = this._responseParts.findLastIndex(p => p.kind !== 'textEditGroup' && ((p.kind === 'codeblockUri' && !p.isStandalone) || !isNestedSubagentResponsePart(p)));
+			const lastResponsePart = this._responseParts[index];
 
 			if (!lastResponsePart || lastResponsePart.kind !== 'markdownContent' || !canMergeMarkdownStrings(lastResponsePart.content, progress.content)) {
 				// The last part can't be merged with- not markdown, or markdown with different permissions
 				this._responseParts.push(progress);
 			} else {
 				// Don't modify the current object, since it's being diffed by the renderer
-				const idx = this._responseParts.indexOf(lastResponsePart);
-				this._responseParts[idx] = { ...lastResponsePart, content: appendMarkdownString(lastResponsePart.content, progress.content) };
+				this._responseParts[index] = { ...lastResponsePart, content: appendMarkdownString(lastResponsePart.content, progress.content) };
 			}
 			this._contentChanged(quiet);
 		} else if (progress.kind === 'systemNotification') {
@@ -1091,8 +1090,8 @@ export class Response extends AbstractResponse implements IDisposable {
 			if ((hasTiming || hasProviderTiming) && progress.id !== undefined) {
 				const index = this._responseParts.findLastIndex(part => part.kind === 'thinking' && part.id === progress.id);
 				const part = this._responseParts[index];
-				const crossedBoundary = this._responseParts.slice(index + 1).some(part => !isNestedSubagentResponsePart(part)
-					&& (part.kind === 'markdownContent' || part.kind === 'toolInvocation' || part.kind === 'toolInvocationSerialized'));
+				const crossedBoundary = index >= 0 && currText.length > 0 && findFirstIdx(this._responseParts, part => !isNestedSubagentResponsePart(part)
+					&& (part.kind === 'markdownContent' || part.kind === 'toolInvocation' || part.kind === 'toolInvocationSerialized'), index + 1) !== -1;
 				if (part?.kind === 'thinking' && (!currText || !crossedBoundary)) {
 					if (currText) {
 						const previous = Array.isArray(part.value) ? part.value.join('') : (part.value ?? '');
@@ -1114,9 +1113,8 @@ export class Response extends AbstractResponse implements IDisposable {
 
 			// tries to split thinking chunks if it is an array. only while certain models give us array chunks.
 			// Nested subagent parts render inside their parent card and must not split parent reasoning.
-			const lastResponsePart = this._responseParts
-				.filter(p => p.kind !== 'textEditGroup' && !isNestedSubagentResponsePart(p))
-				.at(-1);
+			const index = this._responseParts.findLastIndex(p => p.kind !== 'textEditGroup' && !isNestedSubagentResponsePart(p));
+			const lastResponsePart = this._responseParts[index];
 
 			const lastText = lastResponsePart && lastResponsePart.kind === 'thinking'
 				? (Array.isArray(lastResponsePart.value) ? lastResponsePart.value.join('') : (lastResponsePart.value || ''))
@@ -1137,13 +1135,12 @@ export class Response extends AbstractResponse implements IDisposable {
 				|| !canMergeMarkdownStrings(new MarkdownString(lastText), new MarkdownString(currText))) {
 				this._responseParts.push(progress);
 			} else {
-				const idx = this._responseParts.indexOf(lastResponsePart);
 				const mergedPart: IChatThinkingPart = {
 					...lastResponsePart,
 					...timing,
 					value: appendMarkdownString(new MarkdownString(lastText), new MarkdownString(currText)).value
 				};
-				this._responseParts[idx] = mergedPart;
+				this._responseParts[index] = mergedPart;
 			}
 			this._contentChanged(quiet);
 		} else if (progress.kind === 'textEdit' || progress.kind === 'notebookEdit') {
