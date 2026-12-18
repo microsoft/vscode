@@ -115,7 +115,6 @@ export class Derived<T, TChangeSummary = any, TChange = void> extends BaseObserv
 		}
 
 		if (this._observers.size === 0) {
-			let result;
 			// Without observers, we don't know when to clean up stuff.
 			// Thus, we don't cache anything to prevent memory leaks.
 			try {
@@ -125,14 +124,11 @@ export class Derived<T, TChangeSummary = any, TChange = void> extends BaseObserv
 					changeSummary = this._changeTracker.createChangeSummary(undefined);
 					this._changeTracker.beforeUpdate?.(this, changeSummary);
 				}
-				result = this._computeFn(this, changeSummary!);
+				return this._computeFn(this, changeSummary!);
 			} finally {
 				this._isReaderValid = false;
+				this.onLastObserverRemoved();
 			}
-			// Clear new dependencies
-			this.onLastObserverRemoved();
-			return result;
-
 		} else {
 			do {
 				// We might not get a notification for a dependency that changed while it is updating,
