@@ -1202,6 +1202,7 @@ suite('HoverService', () => {
 			const cancels = {
 				hidden: (hover: IManagedHover) => hover.hide(),
 				disposed: (hover: IManagedHover) => hover.dispose(),
+				pressed: (_hover: IManagedHover, target: HTMLElement) => target.dispatchEvent(new MouseEvent('mousedown')),
 				// The pointer leaving the target must not drop a hover shown by command.
 				left: (_hover: IManagedHover, target: HTMLElement) => target.dispatchEvent(new MouseEvent('mouseleave')),
 			};
@@ -1213,6 +1214,17 @@ suite('HoverService', () => {
 			}
 			await timeout(0);
 			assert.deepStrictEqual({ shown, hovers: fixture.querySelectorAll('.monaco-hover').length }, { shown: ['left'], hovers: 1 });
+		}));
+
+		test('a second show() replaces a pending one', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+			const target = createTarget();
+			const delegate = store.add(instantiationService.createInstance(WorkbenchHoverDelegate, 'element', undefined, {}));
+			const hover = store.add(hoverService.setupManagedHover(delegate, target, 'Test'));
+			hover.show(false);
+			hover.show(true);
+			await timeout(0);
+			const hovers = fixture.querySelectorAll<HTMLElement>('.monaco-hover');
+			assert.deepStrictEqual({ hovers: hovers.length, focused: hovers[0]?.contains(document.activeElement) }, { hovers: 1, focused: true });
 		}));
 
 		test('should use native title attribute when showNativeHover is true', () => {
