@@ -318,6 +318,19 @@ abstract class AbstractResourceContextKey {
 			return;
 		}
 		this._value = value;
+		this._update(value);
+	}
+
+	/**
+	 * Sets the keys to the values of no resource. Unlike after `reset`, the
+	 * keys then do not inherit the values of a parent context.
+	 */
+	clear(): void {
+		this._value = undefined;
+		this._update(undefined);
+	}
+
+	private _update(value: URI | undefined): void {
 		this._contextKeyService.bufferChangeEvents(() => {
 			this._resourceKey.set(value ? value.toString() : null);
 			this._schemeKey.set(value ? value.scheme : null);

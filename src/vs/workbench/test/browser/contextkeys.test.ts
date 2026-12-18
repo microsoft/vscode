@@ -14,6 +14,7 @@ import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../base/test/comm
 import { CommandsRegistry } from '../../../platform/commands/common/commands.js';
 import { isIMenuItem, MenuId, MenuRegistry } from '../../../platform/actions/common/actions.js';
 import { ServicesAccessor } from '../../../platform/instantiation/common/instantiation.js';
+import { ServiceCollection } from '../../../platform/instantiation/common/serviceCollection.js';
 import { ContextKeyService } from '../../../platform/contextkey/browser/contextKeyService.js';
 import { IContextKeyService } from '../../../platform/contextkey/common/contextkey.js';
 import { TestConfigurationService } from '../../../platform/configuration/test/common/testConfigurationService.js';
@@ -23,7 +24,7 @@ import '../../browser/actions/layoutActions.js';
 import '../../browser/parts/auxiliarybar/auxiliaryBarActions.js';
 import { DEFAULT_EDITOR_PART_OPTIONS } from '../../browser/parts/editor/editor.js';
 import { WorkbenchContextKeysHandler } from '../../browser/contextkeys.js';
-import { canSwitchUntitledEditor, VirtualWorkspaceContext, WorkbenchModeContext, WorkbenchScopeContext, WorkspaceHasVirtualContentContext } from '../../common/contextkeys.js';
+import { canSwitchUntitledEditor, ResourceContextKey, VirtualWorkspaceContext, WorkbenchModeContext, WorkbenchScopeContext, WorkspaceHasVirtualContentContext } from '../../common/contextkeys.js';
 import { DEFAULT_EDITOR_ASSOCIATION, EditorInputCapabilities } from '../../common/editor.js';
 import { EditorInput } from '../../common/editor/editorInput.js';
 import { SideBySideEditorInput } from '../../common/editor/sideBySideEditorInput.js';
@@ -272,6 +273,41 @@ suite('Workbench Context Keys', () => {
 			textCustomWithoutModel: false,
 			binaryCustomWithStaleModel: false,
 			binaryCustomFile: true,
+		});
+	});
+
+	test('ResourceContextKey.clear sets the values of no resource, which hide the resource of a parent context', () => {
+		const contextKeyService = disposables.add(new ContextKeyService(new TestConfigurationService()));
+		const instantiationService = workbenchInstantiationService({ contextKeyService: () => contextKeyService }, disposables);
+		const parentResource = URI.file('/workspace/parent.txt');
+		const childResource = URI.file('/workspace/child.txt');
+		disposables.add(instantiationService.createInstance(ResourceContextKey)).set(parentResource);
+
+		const childContextKeyService = disposables.add(contextKeyService.createScoped(document.createElement('div')));
+		const childInstantiationService = disposables.add(instantiationService.createChild(new ServiceCollection([IContextKeyService, childContextKeyService])));
+		const resourceContext = disposables.add(childInstantiationService.createInstance(ResourceContextKey));
+		const read = () => ({
+			resource: childContextKeyService.getContextKeyValue(ResourceContextKey.Resource.key),
+			isFileSystemResource: childContextKeyService.getContextKeyValue(ResourceContextKey.IsFileSystemResource.key),
+		});
+
+		resourceContext.set(childResource);
+		const afterSet = read();
+		resourceContext.clear();
+		const afterClear = read();
+		resourceContext.set(childResource);
+		const afterSetAgain = read();
+		resourceContext.reset();
+		const afterReset = read();
+		resourceContext.clear();
+		const afterResetAndClear = read();
+
+		assert.deepStrictEqual({ afterSet, afterClear, afterSetAgain, afterReset, afterResetAndClear }, {
+			afterSet: { resource: childResource.toString(), isFileSystemResource: true },
+			afterClear: { resource: null, isFileSystemResource: false },
+			afterSetAgain: { resource: childResource.toString(), isFileSystemResource: true },
+			afterReset: { resource: parentResource.toString(), isFileSystemResource: true },
+			afterResetAndClear: { resource: null, isFileSystemResource: false },
 		});
 	});
 });

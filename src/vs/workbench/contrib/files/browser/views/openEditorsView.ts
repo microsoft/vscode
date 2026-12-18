@@ -10,6 +10,7 @@ import { IAction, ActionRunner, WorkbenchActionExecutedEvent, WorkbenchActionExe
 import * as dom from '../../../../../base/browser/dom.js';
 import { IContextMenuService } from '../../../../../platform/contextview/browser/contextView.js';
 import { IInstantiationService, ServicesAccessor } from '../../../../../platform/instantiation/common/instantiation.js';
+import { ServiceCollection } from '../../../../../platform/instantiation/common/serviceCollection.js';
 import { IEditorGroupsService, IEditorGroup, GroupsOrder, GroupOrientation } from '../../../../services/editor/common/editorGroupsService.js';
 import { IConfigurationService, IConfigurationChangeEvent } from '../../../../../platform/configuration/common/configuration.js';
 import { IKeybindingService } from '../../../../../platform/keybinding/common/keybinding.js';
@@ -26,7 +27,7 @@ import { IListVirtualDelegate, IListRenderer, IListContextMenuEvent, IListDragAn
 import { ResourceLabels, IResourceLabel } from '../../../../browser/labels.js';
 import { ActionBar } from '../../../../../base/browser/ui/actionbar/actionbar.js';
 import { ITelemetryService } from '../../../../../platform/telemetry/common/telemetry.js';
-import { DisposableMap, IDisposable, dispose } from '../../../../../base/common/lifecycle.js';
+import { Disposable, DisposableMap, IDisposable, dispose } from '../../../../../base/common/lifecycle.js';
 import { MenuId, Action2, registerAction2, MenuRegistry } from '../../../../../platform/actions/common/actions.js';
 import { OpenEditorsDirtyEditorContext, OpenEditorsGroupContext, OpenEditorsReadonlyEditorContext, SAVE_ALL_LABEL, SAVE_ALL_COMMAND_ID, NEW_UNTITLED_FILE_COMMAND_ID, OpenEditorsSelectedFileOrUntitledContext } from '../fileConstants.js';
 import { ResourceContextKey, MultipleEditorGroupsContext } from '../../../../common/contextkeys.js';
@@ -259,7 +260,7 @@ export class OpenEditorsView extends ViewPane {
 		this.listLabels = this.instantiationService.createInstance(ResourceLabels, { onDidChangeVisibility: this.onDidChangeBodyVisibility });
 		this.list = this.instantiationService.createInstance(WorkbenchList, 'OpenEditors', container, delegate, [
 			new EditorGroupRenderer(this.keybindingService, this.instantiationService),
-			new OpenEditorRenderer(this.listLabels, this.instantiationService, this.keybindingService, this.configurationService)
+			this._register(new OpenEditorRenderer(this.listLabels, this.instantiationService, this.keybindingService, this.configurationService))
 		], {
 			identityProvider: { getId: (element: OpenEditor | IEditorGroup) => this.getElementId(element) },
 			dnd: this.dnd,
@@ -365,11 +366,14 @@ export class OpenEditorsView extends ViewPane {
 		const readonlyEditorFocusedContext = OpenEditorsReadonlyEditorContext.bindTo(this.contextKeyService);
 		const openEditorsSelectedFileOrUntitledContext = OpenEditorsSelectedFileOrUntitledContext.bindTo(this.contextKeyService);
 
-		const resourceContext = this.instantiationService.createInstance(ResourceContextKey);
-		this._register(resourceContext);
+		// Scope to the list: the view's context key service is shared with the explorer,
+		// and clear instead of reset so that the list does not inherit the explorer's resource
+		const listInstantiationService = this._register(this.instantiationService.createChild(new ServiceCollection([IContextKeyService, this.list.contextKeyService])));
+		const resourceContext = this._register(listInstantiationService.createInstance(ResourceContextKey));
+		resourceContext.clear();
 
 		this._register(this.list.onDidChangeFocus(e => {
-			resourceContext.reset();
+			resourceContext.clear();
 			groupFocusedContext.reset();
 			dirtyEditorFocusedContext.reset();
 			readonlyEditorFocusedContext.reset();
@@ -725,7 +729,7 @@ class EditorGroupRenderer implements IListRenderer<IEditorGroup, IEditorGroupTem
 	}
 }
 
-class OpenEditorRenderer implements IListRenderer<OpenEditor, IOpenEditorTemplateData> {
+class OpenEditorRenderer extends Disposable implements IListRenderer<OpenEditor, IOpenEditorTemplateData> {
 	static readonly ID = 'openeditor';
 
 	private readonly closeEditorAction;
@@ -737,9 +741,9 @@ class OpenEditorRenderer implements IListRenderer<OpenEditor, IOpenEditorTemplat
 		private keybindingService: IKeybindingService,
 		private configurationService: IConfigurationService
 	) {
-		this.closeEditorAction = this.instantiationService.createInstance(CloseEditorAction, CloseEditorAction.ID, CloseEditorAction.LABEL);
-		this.unpinEditorAction = this.instantiationService.createInstance(UnpinEditorAction, UnpinEditorAction.ID, UnpinEditorAction.LABEL);
-		// noop
+		super();
+		this.closeEditorAction = this._register(this.instantiationService.createInstance(CloseEditorAction, CloseEditorAction.ID, CloseEditorAction.LABEL));
+		this.unpinEditorAction = this._register(this.instantiationService.createInstance(UnpinEditorAction, UnpinEditorAction.ID, UnpinEditorAction.LABEL));
 	}
 
 	get templateId() {
