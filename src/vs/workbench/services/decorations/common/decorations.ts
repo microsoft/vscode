@@ -78,4 +78,11 @@ export interface IDecorationsService {
 	registerDecorationsProvider(provider: IDecorationsProvider): IDisposable;
 
 	getDecoration(uri: URI, includeChildren: boolean): IDecoration | undefined;
+
+	/**
+	 * Remove cached decorations and pending requests for a resource that no longer exists.
+	 * Fires `onDidChangeDecorations` for the resource, so labels that still show it query it
+	 * again and recreate its entry: release them before or right after calling this.
+	 */
+	clearCachedDecorations(uri: URI): void;
 }

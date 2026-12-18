@@ -13,7 +13,7 @@ import { IInstantiationService, ServicesAccessor } from '../../../../../platform
 import { IEditorGroupsService, IEditorGroup, GroupsOrder, GroupOrientation } from '../../../../services/editor/common/editorGroupsService.js';
 import { IConfigurationService, IConfigurationChangeEvent } from '../../../../../platform/configuration/common/configuration.js';
 import { IKeybindingService } from '../../../../../platform/keybinding/common/keybinding.js';
-import { Verbosity, EditorResourceAccessor, SideBySideEditor, IEditorIdentifier, GroupModelChangeKind, preventEditorClose, EditorCloseMethod } from '../../../../common/editor.js';
+import { Verbosity, EditorResourceAccessor, SideBySideEditor, IEditorIdentifier, GroupModelChangeKind, preventEditorClose, EditorCloseMethod, GroupIdentifier } from '../../../../common/editor.js';
 import { EditorInput } from '../../../../common/editor/editorInput.js';
 import { SaveAllInGroupAction, CloseGroupAction } from '../fileActions.js';
 import { OpenEditorsFocusedContext, ExplorerFocusedContext, IFilesConfiguration, OpenEditor } from '../../common/files.js';
@@ -23,7 +23,7 @@ import { IThemeService } from '../../../../../platform/theme/common/themeService
 import { asCssVariable, badgeBackground, badgeForeground, contrastBorder } from '../../../../../platform/theme/common/colorRegistry.js';
 import { WorkbenchList } from '../../../../../platform/list/browser/listService.js';
 import { IListVirtualDelegate, IListRenderer, IListContextMenuEvent, IListDragAndDrop, IListDragOverReaction, ListDragOverEffectPosition, ListDragOverEffectType } from '../../../../../base/browser/ui/list/list.js';
-import { ResourceLabels, IResourceLabel } from '../../../../browser/labels.js';
+import { ResourceLabels, IResourceLabel, IResourceLabelOptions, IResourceLabelProps } from '../../../../browser/labels.js';
 import { ActionBar } from '../../../../../base/browser/ui/actionbar/actionbar.js';
 import { ITelemetryService } from '../../../../../platform/telemetry/common/telemetry.js';
 import { DisposableMap, IDisposable, dispose } from '../../../../../base/common/lifecycle.js';
@@ -91,6 +91,7 @@ export class OpenEditorsView extends ViewPane {
 	private dnd: OpenEditorsDragAndDrop | undefined;
 	private list: WorkbenchList<OpenEditor | IEditorGroup> | undefined;
 	private listLabels: ResourceLabels | undefined;
+	private editorRenderer: OpenEditorRenderer | undefined;
 	private needsRefresh = false;
 	private elements: (OpenEditor | IEditorGroup)[] = [];
 	private sortOrder: 'editorOrder' | 'alphabetical' | 'fullPath';
@@ -143,6 +144,10 @@ export class OpenEditorsView extends ViewPane {
 		const groupDisposables = this._register(new DisposableMap<number>());
 		const addGroupListener = (group: IEditorGroup) => {
 			const groupModelChangeListener = group.onDidModelChange(e => {
+				// Closed labels must stop querying decorations even while a list refresh is delayed.
+				if (e.kind === GroupModelChangeKind.EDITOR_CLOSE && e.editor) {
+					this.editorRenderer?.markEditorClosed(e.editor, group);
+				}
 				if (this.listRefreshScheduler?.isScheduled()) {
 					switch (e.kind) {
 						case GroupModelChangeKind.EDITOR_ACTIVE:
@@ -192,9 +197,19 @@ export class OpenEditorsView extends ViewPane {
 			addGroupListener(group);
 			updateWholeList();
 		}));
+		// A floating window restored from state only announces its active group.
+		this._register(this.editorGroupService.onDidCreateAuxiliaryEditorPart(part => {
+			const unknownGroups = part.groups.filter(group => !groupDisposables.has(group.id));
+			if (unknownGroups.length) {
+				unknownGroups.forEach(group => addGroupListener(group));
+				updateWholeList();
+			}
+		}));
 		this._register(this.editorGroupService.onDidMoveGroup(() => updateWholeList()));
 		this._register(this.editorGroupService.onDidChangeActiveGroup(() => this.focusActiveEditor()));
 		this._register(this.editorGroupService.onDidRemoveGroup(group => {
+			// A removed group's rows may not have received a close event for each editor.
+			this.editorRenderer?.markGroupRemoved(group.id);
 			groupDisposables.deleteAndDispose(group.id);
 			updateWholeList();
 		}));
@@ -257,9 +272,10 @@ export class OpenEditorsView extends ViewPane {
 		this.dnd = new OpenEditorsDragAndDrop(this.sortOrder, this.instantiationService, this.editorGroupService);
 
 		this.listLabels = this.instantiationService.createInstance(ResourceLabels, { onDidChangeVisibility: this.onDidChangeBodyVisibility });
+		this.editorRenderer = new OpenEditorRenderer(this.listLabels, this.instantiationService, this.keybindingService, this.configurationService, group => this.editorGroupService.parts.some(part => part.getGroup(group.id) === group));
 		this.list = this.instantiationService.createInstance(WorkbenchList, 'OpenEditors', container, delegate, [
 			new EditorGroupRenderer(this.keybindingService, this.instantiationService),
-			new OpenEditorRenderer(this.listLabels, this.instantiationService, this.keybindingService, this.configurationService)
+			this.editorRenderer
 		], {
 			identityProvider: { getId: (element: OpenEditor | IEditorGroup) => this.getElementId(element) },
 			dnd: this.dnd,
@@ -645,6 +661,8 @@ interface IOpenEditorTemplateData {
 	root: IResourceLabel;
 	actionBar: ActionBar;
 	actionRunner: OpenEditorActionRunner;
+	/** What the label shows, kept without the editor so a closed row can be shown unchanged without retaining it. */
+	rendered?: { label: IResourceLabelProps; options: IResourceLabelOptions };
 }
 
 interface IEditorGroupTemplateData {
@@ -730,12 +748,15 @@ class OpenEditorRenderer implements IListRenderer<OpenEditor, IOpenEditorTemplat
 
 	private readonly closeEditorAction;
 	private readonly unpinEditorAction;
+	private readonly renderedTemplates = new Set<IOpenEditorTemplateData>();
 
 	constructor(
 		private labels: ResourceLabels,
 		private instantiationService: IInstantiationService,
 		private keybindingService: IKeybindingService,
-		private configurationService: IConfigurationService
+		private configurationService: IConfigurationService,
+		/** A removed group keeps its editors, so containment alone does not tell that a row is still open. */
+		private readonly isGroupOpen: (group: IEditorGroup) => boolean
 	) {
 		this.closeEditorAction = this.instantiationService.createInstance(CloseEditorAction, CloseEditorAction.ID, CloseEditorAction.LABEL);
 		this.unpinEditorAction = this.instantiationService.createInstance(UnpinEditorAction, UnpinEditorAction.ID, UnpinEditorAction.LABEL);
@@ -758,20 +779,30 @@ class OpenEditorRenderer implements IListRenderer<OpenEditor, IOpenEditorTemplat
 
 	renderElement(openedEditor: OpenEditor, _index: number, templateData: IOpenEditorTemplateData): void {
 		const editor = openedEditor.editor;
+		if (!this.isGroupOpen(openedEditor.group) || !openedEditor.group.contains(editor, { strictEquals: true })) {
+			templateData.container.classList.remove('dirty', 'sticky');
+			this.renderClosedEditor(editor, templateData, false);
+			return;
+		}
+		this.renderedTemplates.add(templateData);
 		templateData.actionRunner.editor = openedEditor;
 		templateData.container.classList.toggle('dirty', editor.isDirty() && !editor.isSaving());
 		templateData.container.classList.toggle('sticky', openedEditor.isSticky());
-		templateData.root.setResource({
+		const label: IResourceLabelProps = {
 			resource: EditorResourceAccessor.getOriginalUri(editor, { supportSideBySide: SideBySideEditor.BOTH }),
 			name: editor.getName(),
 			description: editor.getDescription(Verbosity.MEDIUM)
-		}, {
+		};
+		const options: IResourceLabelOptions = {
 			italic: openedEditor.isPreview(),
 			extraClasses: ['open-editor'].concat(openedEditor.editor.getLabelExtraClasses()),
 			fileDecorations: this.configurationService.getValue<IFilesConfiguration>().explorer.decorations,
 			title: editor.getTitle(Verbosity.LONG),
 			icon: editor.getIcon()
-		});
+		};
+		// Store copies: setResource can rewrite the label it is given.
+		templateData.rendered = { label: { ...label }, options: { ...options } };
+		templateData.root.setResource(label, options);
 		const editorAction = openedEditor.isSticky() ? this.unpinEditorAction : this.closeEditorAction;
 		if (!templateData.actionBar.hasAction(editorAction)) {
 			if (!templateData.actionBar.isEmpty()) {
@@ -781,7 +812,63 @@ class OpenEditorRenderer implements IListRenderer<OpenEditor, IOpenEditorTemplat
 		}
 	}
 
+	markEditorClosed(editor: EditorInput, group: IEditorGroup): void {
+		for (const templateData of this.renderedTemplates) {
+			const openedEditor = templateData.actionRunner.editor;
+			if (openedEditor?.editor === editor && openedEditor.groupId === group.id) {
+				this.renderClosedEditor(editor, templateData, true);
+			}
+		}
+	}
+
+	markGroupRemoved(groupId: GroupIdentifier): void {
+		for (const templateData of this.renderedTemplates) {
+			const openedEditor = templateData.actionRunner.editor;
+			if (openedEditor?.groupId === groupId) {
+				this.renderClosedEditor(openedEditor.editor, templateData, true);
+			}
+		}
+	}
+
+	/**
+	 * A closed editor keeps its row until the delayed list refresh replaces it. Keep showing the row as it was,
+	 * but stop querying decorations, which would recreate evicted cache entries, and running actions on it.
+	 */
+	private renderClosedEditor(editor: EditorInput, templateData: IOpenEditorTemplateData, showsEditor: boolean): void {
+		this.renderedTemplates.delete(templateData);
+		templateData.actionRunner.editor = undefined;
+		// A recycled row no longer has what it showed, so it is rebuilt from the editor.
+		const reuse = showsEditor ? templateData.rendered : undefined;
+		const label: IResourceLabelProps = reuse ? { ...reuse.label } : {
+			resource: EditorResourceAccessor.getOriginalUri(editor, { supportSideBySide: SideBySideEditor.BOTH }),
+			name: editor.getName(),
+			description: editor.getDescription(Verbosity.MEDIUM)
+		};
+		const options: IResourceLabelOptions = {
+			...(reuse?.options ?? {
+				extraClasses: ['open-editor'].concat(editor.getLabelExtraClasses()),
+				title: editor.getTitle(Verbosity.LONG),
+				icon: editor.getIcon()
+			}),
+			fileDecorations: undefined
+		};
+		templateData.rendered = { label: { ...label }, options: { ...options } };
+		templateData.root.setResource(label, options);
+	}
+
+	disposeElement(_element: OpenEditor, _index: number, templateData: IOpenEditorTemplateData): void {
+		this.clearTemplate(templateData);
+	}
+
+	private clearTemplate(templateData: IOpenEditorTemplateData): void {
+		this.renderedTemplates.delete(templateData);
+		templateData.root.clear();
+		templateData.actionRunner.editor = undefined;
+		templateData.rendered = undefined;
+	}
+
 	disposeTemplate(templateData: IOpenEditorTemplateData): void {
+		this.renderedTemplates.delete(templateData);
 		templateData.actionBar.dispose();
 		templateData.root.dispose();
 		templateData.actionRunner.dispose();

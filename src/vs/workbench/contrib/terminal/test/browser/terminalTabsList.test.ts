@@ -4,7 +4,6 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
-import { spy } from 'sinon';
 import { IContextMenuDelegate } from '../../../../../base/browser/contextmenu.js';
 import { $, append, isHTMLElement } from '../../../../../base/browser/dom.js';
 import { StandardMouseEvent } from '../../../../../base/browser/mouseEvent.js';
@@ -23,7 +22,6 @@ import { IContextMenuMenuDelegate, IContextMenuService } from '../../../../../pl
 import { TestInstantiationService } from '../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { IShellLaunchConfig } from '../../../../../platform/terminal/common/terminal.js';
 import { TestColorTheme } from '../../../../../platform/theme/test/common/testThemeService.js';
-import { ResourceLabels } from '../../../../browser/labels.js';
 import { TestTerminalGroupService, workbenchInstantiationService } from '../../../../test/browser/workbenchTestServices.js';
 import { ITerminalChatService, ITerminalConfigurationService, ITerminalEditingService, ITerminalGroup, ITerminalGroupService, ITerminalInstance, ITerminalService } from '../../browser/terminal.js';
 import { ITerminalAppearanceCustomization } from '../../browser/terminalActions.js';
@@ -136,15 +134,8 @@ suite('TerminalTabbedView', () => {
 		const container = append(root, $('.pane-body.integrated-terminal'));
 		container.style.width = '500px';
 		container.style.height = '200px';
-		const createInstanceSpy = spy(instantiationService, 'createInstance');
-		store.add(toDisposable(() => createInstanceSpy.restore()));
 		const view = store.add(instantiationService.createInstance(TerminalTabbedView, container));
-		// Clean up existing unowned list and sash disposables without changing their production lifecycle.
-		for (const result of createInstanceSpy.returnValues) {
-			if (isDisposable(result) && (result instanceof ResourceLabels || result.constructor.name === 'TerminalTabsDragAndDrop')) {
-				store.add(result);
-			}
-		}
+		// Clean up existing unowned sash disposables without changing their production lifecycle.
 		const sashDisposables = Reflect.get(view, '_sashDisposables');
 		if (Array.isArray(sashDisposables)) {
 			for (const disposable of sashDisposables) {
