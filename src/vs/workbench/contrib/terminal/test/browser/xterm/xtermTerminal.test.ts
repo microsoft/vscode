@@ -123,6 +123,134 @@ suite('XtermTerminal', () => {
 		strictEqual(xterm.raw.rows, 30);
 	});
 
+	suite('ConPTY cursor line reflow', () => {
+		setup(() => {
+			xterm.raw.options.windowsPty = { backend: 'conpty', buildNumber: 26300 };
+			xterm.raw.options.reflowCursorLine = true;
+		});
+
+		test('processes a queued cursor query and echo before reflowing the prediction', async () => {
+			await write(`PS> $test\x1b[2m${'1'.repeat(200)}\x1b[0m\x1b[1;10H`);
+			const reports: string[] = [];
+			store.add(xterm.raw.onData(data => reports.push(data)));
+
+			xterm.write('\x1b[6nX');
+			xterm.resize(40, 30);
+			await write('\x1b[6n');
+
+			deepStrictEqual({
+				reports,
+				input: xterm.raw.buffer.active.getLine(0)?.translateToString(true, 0, 11)
+			}, {
+				reports: ['\x1b[1;10R', '\x1b[1;11R'],
+				input: 'PS> $testX1'
+			});
+		});
+
+		test('tracks the end of a command without a prediction, including a pending wrap', async () => {
+			const command = `PS> ${'a'.repeat(100)}`;
+			await write(command);
+			const buffer = xterm.raw.buffer.active;
+			xterm.resize(60, 30);
+			const narrow = [buffer.cursorX, buffer.cursorY];
+			xterm.resize(120, 30);
+			const wide = [buffer.cursorX, buffer.cursorY];
+			xterm.resize(52, 30);
+			await write('X');
+
+			deepStrictEqual({
+				narrow,
+				wide,
+				text: [0, 1, 2].map(i => buffer.getLine(i)?.translateToString(true)).join('')
+			}, {
+				narrow: [44, 1],
+				wide: [104, 0],
+				text: `${command}X`
+			});
+		});
+
+		test('reports the cursor after the typed prefix when history and an inline prediction both wrap', async () => {
+			const prefix = 'PS> $test';
+			const prediction = `bug='${'1'.repeat(240)}'`;
+			await write(`${prefix}${prediction}\r\n${prefix}\x1b[97;2;3m${prediction}\x1b[0m\x1b[5;10H`);
+			const reports: string[] = [];
+			store.add(xterm.raw.onData(data => reports.push(data)));
+
+			xterm.resize(40, 30);
+			await write('\x1b[6nX');
+			xterm.resize(80, 30);
+			await write('\x1b[6n');
+
+			deepStrictEqual({
+				reports,
+				input: xterm.raw.buffer.active.getLine(4)?.translateToString(true, 0, 13)
+			}, {
+				reports: ['\x1b[8;10R', '\x1b[5;11R'],
+				input: 'PS> $testXug='
+			});
+		});
+
+		test('keeps a prediction at the bottom of the viewport when the prefix wraps at a wide character', async () => {
+			const prediction = '1'.repeat(71);
+			await write(`\x1b[29;1HPS> $test界\x1b[2m${prediction}\x1b[0m\x1b[29;12H`);
+			const buffer = xterm.raw.buffer.active;
+
+			xterm.resize(10, 30);
+			const narrow = [buffer.cursorX, buffer.cursorY];
+			xterm.resize(80, 30);
+
+			deepStrictEqual({
+				narrow,
+				wide: [buffer.cursorX, buffer.cursorY],
+				text: buffer.getLine(28)!.translateToString(true) + buffer.getLine(29)!.translateToString(true)
+			}, {
+				narrow: [2, 22],
+				wide: [11, 28],
+				text: `PS> $test界${prediction}`
+			});
+		});
+
+		test('keeps the prompt visible when the prediction would overflow a buffer without scrollback', async () => {
+			xterm.raw.options.scrollback = 0;
+			xterm.resize(80, 4);
+			const commandDetection = store.add(instantiationService.createInstance(CommandDetectionCapability, xterm.raw));
+			capabilityStore.add(TerminalCapability.CommandDetection, commandDetection);
+			commandDetection.handlePromptStart();
+			await write('PS> ');
+			commandDetection.handleCommandStart();
+			await write('$tes');
+			await write(`t\x1b[97;2;3m${'1'.repeat(110)}\x1b[0m\x1b[1;10H`);
+			xterm.resize(30, 4);
+			xterm.resize(8, 4);
+			const buffer = xterm.raw.buffer.active;
+			const visible = Array.from({ length: 4 }, (_, i) => buffer.getLine(i)?.translateToString(true)).join('');
+			await write('X');
+			xterm.resize(80, 4);
+
+			deepStrictEqual({
+				visible,
+				scrollback: xterm.raw.options.scrollback,
+				cursor: [buffer.cursorX, buffer.cursorY],
+				input: buffer.getLine(buffer.baseY)?.translateToString(true, 0, 10)
+			}, {
+				visible: `PS> $test${'1'.repeat(23)}`,
+				scrollback: 0,
+				cursor: [10, 0],
+				input: 'PS> $testX'
+			});
+		});
+
+		test('does not clip wrapped output styled like a prediction', async () => {
+			xterm.resize(80, 4);
+			const output = '1'.repeat(110);
+			await write(`Output: \x1b[97;2;3m${output}\x1b[0m\x1b[1;9H`);
+			xterm.resize(24, 4);
+
+			const buffer = xterm.raw.buffer.active;
+			strictEqual(Array.from({ length: buffer.length }, (_, i) => buffer.getLine(i)?.translateToString(true)).join(''), `Output: ${output}`);
+		});
+	});
+
 	for (const buffer of ['normal', 'alternate'] as const) {
 		test(`setBufferLineWrapped updates the active ${buffer} buffer`, async () => {
 			xterm.raw.resize(5, 3);
