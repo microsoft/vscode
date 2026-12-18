@@ -1623,7 +1623,16 @@ export class SessionWorkspaceEditorWidget extends Disposable {
 		this.pickingFolders = true;
 		let folders: URI[] | undefined;
 		try {
-			folders = await this.pickFolders();
+			folders = this.configurationService.getValue(AppearanceCustomizationSettings.ENABLED) === true
+				? await this.pickFolders()
+				// Without the shared appearance form, Add Folder keeps its folder dialog, as configured
+				: await this.fileDialogService.showOpenDialog({
+					title: localize('workspaceEditor.addFolderTitle', "Add Folder to Workspace"),
+					openLabel: mnemonicButtonLabel(localize({ key: 'workspaceEditor.select', comment: ['&& denotes a mnemonic'] }, "&&Select")),
+					canSelectFiles: false,
+					canSelectFolders: true,
+					canSelectMany: true,
+				});
 		} finally {
 			this.pickingFolders = false;
 		}

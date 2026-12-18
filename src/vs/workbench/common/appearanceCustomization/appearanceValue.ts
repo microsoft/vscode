@@ -134,6 +134,11 @@ export function suggestRandomAppearance(): IRandomAppearance {
 	return lastSuggestedAppearance = getRandomAppearance(lastSuggestedAppearance);
 }
 
+/** Forgets the previous suggestion, so that tests and fixtures suggest the same appearance whatever ran before them. */
+export function resetSuggestedAppearance(): void {
+	lastSuggestedAppearance = undefined;
+}
+
 /**
  * The hue of a theme color, where the bright and normal ANSI variants are alike, and black, gray, light gray and white
  * are one neutral family, so that successive suggestions do not look the same.

@@ -373,13 +373,19 @@ suite('SessionWorkspaceEditor', () => {
 		assert.deepStrictEqual({ workspace: await run({ kind: 'new' }), group: await run({ kind: 'newGroup' }) }, { workspace: nothing, group: nothing });
 	});
 
-	test('Add Folder asks for folders with a Select button that shows no mnemonic marker', async () => {
-		const { widget, addFolder, dialogs } = createWidget({ kind: 'new' }, [vscode]);
+	test('Add Folder asks for folders with a Select button that shows no mnemonic marker, in the configured dialog without the recent folders checklist', async () => {
+		const { widget, addFolder, dialogs, instantiationService } = createWidget({ kind: 'new' }, [vscode]);
+		let checklists = 0;
+		Object.assign(instantiationService.get(IWorkspacesService), { getRecentlyOpened: async () => ({ workspaces: [{ folderUri: docs }], files: [] }) });
+		Object.assign(instantiationService.get(IQuickInputService), { createQuickPick: () => { checklists++; throw new Error('no checklist without the shared appearance form'); } });
 		addFolder();
 		await widget.flush();
 
 		// As the simple file dialog shows the label; the system's dialog takes the label with its mnemonic
-		assert.deepStrictEqual(dialogs.map(options => typeof options.openLabel === 'string' ? options.openLabel : options.openLabel?.withoutMnemonic), ['Select']);
+		assert.deepStrictEqual({
+			checklists,
+			dialogs: dialogs.map(options => [typeof options.openLabel === 'string' ? options.openLabel : options.openLabel?.withoutMnemonic, options.preferNative]),
+		}, { checklists: 0, dialogs: [['Select', undefined]] });
 	});
 
 	test('a new workspace\'s name follows its first folder until the user types a name, and Add Folder follows the table', async () => {
@@ -2604,7 +2610,7 @@ suite('SessionWorkspaceEditor', () => {
 			mainWindow.document.body.appendChild(part.element);
 			disposables.add(toDisposable(() => part.element.remove()));
 			const group = part.activeGroup;
-			const input = disposables.add(new SessionWorkspaceEditorInput(target, extUriIgnorePathCase));
+			const input = disposables.add(new SessionWorkspaceEditorInput(target, extUriIgnorePathCase, appearanceEnabled));
 			await group.openEditor(input, { pinned: true });
 			const container = (group.activeEditorPane as SessionWorkspaceEditor).getContainer()!;
 			const nameInput = container.querySelector<HTMLInputElement>(appearanceEnabled ? '.appearance-editor-name-field input' : '.session-workspace-editor-name-field input')!;
@@ -2943,7 +2949,7 @@ suite('SessionWorkspaceEditor', () => {
 		});
 	});
 
-	test('the input is a modal fitted to its content, which a click outside does not close, titled Edit Workspace once it created its workspace, and matches its workspace across renames', () => {
+	test('the input is a modal fitted to its content, which a click outside does not close with the shared appearance form, titled Edit Workspace once it created its workspace, and matches its workspace across renames', () => {
 		const renamed: IRecentSessionWorkspace = { ...agents, uri: URI.file('/user/AgentsWorkspaces/Agents 2.code-workspace'), name: 'Agents 2', previousUris: [agents.uri] };
 		const input = disposables.add(new SessionWorkspaceEditorInput({ kind: 'new' }, extUriIgnorePathCase));
 		const newName = input.getName();
@@ -2954,12 +2960,15 @@ suite('SessionWorkspaceEditor', () => {
 
 		assert.deepStrictEqual({
 			newName, name: input.getName(), modal: !!(input.capabilities & EditorInputCapabilities.RequiresModal), options: input.getModalEditorOptions(),
+			// Only the shared appearance form keeps its draft on a press beside the dialog
+			sharedAppearanceOptions: disposables.add(new SessionWorkspaceEditorInput({ kind: 'new' }, extUriIgnorePathCase, true)).getModalEditorOptions(),
 			matchesRenamed: edit.matches(input), matchesOther: other.matches(input),
 			// Workspace files compare as the workspaces service compares them, here without case
 			matchesOtherCase: disposables.add(new SessionWorkspaceEditorInput({ kind: 'edit', workspace: { ...agents, uri: URI.file('/USER/AgentsWorkspaces/Agents.code-workspace') } }, extUriIgnorePathCase)).matches(input), newMatchesNew: fresh.matches(disposables.add(new SessionWorkspaceEditorInput({ kind: 'new' }, extUriIgnorePathCase))),
 		}, {
 			newName: 'New Workspace', name: 'Edit Workspace', modal: true,
-			options: { alwaysModal: true, canMoveToEditorArea: false, canMaximize: false, compactHeader: true, fitToContent: true, closeOnClickOutside: false },
+			options: { alwaysModal: true, canMoveToEditorArea: false, canMaximize: false, compactHeader: true, fitToContent: true },
+			sharedAppearanceOptions: { alwaysModal: true, canMoveToEditorArea: false, canMaximize: false, compactHeader: true, fitToContent: true, closeOnClickOutside: false },
 			matchesRenamed: true, matchesOther: false, matchesOtherCase: true, newMatchesNew: false,
 		});
 	});

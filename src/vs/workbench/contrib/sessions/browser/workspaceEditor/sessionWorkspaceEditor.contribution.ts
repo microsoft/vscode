@@ -18,6 +18,8 @@ import { INotificationService } from '../../../../../platform/notification/commo
 import { IQuickInputService, IQuickPickItem } from '../../../../../platform/quickinput/common/quickInput.js';
 import { Registry } from '../../../../../platform/registry/common/platform.js';
 import { IUriIdentityService } from '../../../../../platform/uriIdentity/common/uriIdentity.js';
+import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
+import { AppearanceCustomizationSettings } from '../../../../browser/appearanceCustomization/appearanceCustomizationModel.js';
 import { EditorPaneDescriptor, IEditorPaneRegistry } from '../../../../browser/editor.js';
 import { EditorExtensions, EditorsOrder } from '../../../../common/editor.js';
 import { IEditorService } from '../../../../services/editor/common/editorService.js';
@@ -83,6 +85,10 @@ AccessibleViewRegistry.register(new SessionWorkspaceEditorAccessibilityHelp());
 AccessibleViewRegistry.register(new SessionGroupEditorAccessibilityHelp());
 
 /** Whether a command's argument is the sessions list's section of the id, which the section header's toolbar forwards. */
+function isSharedAppearanceEnabled(accessor: ServicesAccessor): boolean {
+	return accessor.get(IConfigurationService).getValue(AppearanceCustomizationSettings.ENABLED) === true;
+}
+
 function isSessionsListSection(arg: unknown, sectionId: string): boolean {
 	const section = typeof arg === 'object' && arg !== null ? arg as Partial<ISessionSection> : undefined;
 	return section?.id === sectionId && Array.isArray(section.sessions);
@@ -148,7 +154,7 @@ registerAction2(class NewSessionWorkspaceAction extends Action2 {
 		const navigationService = accessor.get(ISessionsNavigationService);
 		const getSessionsView = getSessionsViewResolver(accessor);
 		const source = isSessionsListSection(options, WORKSPACES_SECTION_ID) ? 'sessionsList' : isSessionWorkspaceActionSource(options?.source) ? options.source : 'newMenuOrCommandPalette';
-		const input = new SessionWorkspaceEditorInput({ kind: 'new', source }, accessor.get(IUriIdentityService).extUri);
+		const input = new SessionWorkspaceEditorInput({ kind: 'new', source }, accessor.get(IUriIdentityService).extUri, isSharedAppearanceEnabled(accessor));
 		await accessor.get(IEditorService).openEditor(input, { pinned: true });
 		const workspace = await input.whenClosed();
 		if (!workspace || workspace.folders.length === 0) {
@@ -180,13 +186,14 @@ registerAction2(class EditSessionWorkspaceAction extends SessionWorkspacePickAct
 		const editorService = accessor.get(IEditorService);
 		const telemetryService = accessor.get(ITelemetryService);
 		const extUri = accessor.get(IUriIdentityService).extUri;
+		const sharedAppearance = isSharedAppearanceEnabled(accessor);
 		const actionSource = getWorkspaceCommandSource(uri, source);
 		const workspace = await this.resolveWorkspace(uri, localize('editWorkspace.pick', "Select a workspace to edit"), accessor.get(ISessionWorkspacesService), accessor.get(ILabelService), accessor.get(IQuickInputService));
 		if (!workspace) {
 			logSessionWorkspaceAction(telemetryService, { action: 'edit', kind: 'workspace', source: actionSource, ...getUnresolvedOutcome(uri), folderCount: 0 });
 			return;
 		}
-		await editorService.openEditor(new SessionWorkspaceEditorInput({ kind: 'edit', workspace, source: actionSource }, extUri), { pinned: true });
+		await editorService.openEditor(new SessionWorkspaceEditorInput({ kind: 'edit', workspace, source: actionSource }, extUri, sharedAppearance), { pinned: true });
 	}
 });
 
@@ -433,7 +440,7 @@ registerAction2(class NewSessionGroupAction extends Action2 {
 		const sessionIds = Array.isArray(options?.sessionIds) ? options.sessionIds.filter(id => typeof id === 'string') : undefined;
 		const parentId = typeof options?.parentId === 'string' ? options.parentId : undefined;
 		const source = isSessionsListSection(options, GROUPS_SECTION_ID) ? 'sessionsList' : isSessionWorkspaceActionSource(options?.source) ? options.source : 'newMenuOrCommandPalette';
-		const input = new SessionWorkspaceEditorInput({ kind: 'newGroup', sessionIds, parentId, source }, accessor.get(IUriIdentityService).extUri);
+		const input = new SessionWorkspaceEditorInput({ kind: 'newGroup', sessionIds, parentId, source }, accessor.get(IUriIdentityService).extUri, isSharedAppearanceEnabled(accessor));
 		await accessor.get(IEditorService).openEditor(input, { pinned: true });
 		await input.whenClosed();
 		return input.group;
@@ -455,7 +462,7 @@ registerAction2(class EditSessionGroupAction extends Action2 {
 		const extUri = accessor.get(IUriIdentityService).extUri;
 		const group = typeof groupId === 'string' ? accessor.get(ISessionGroupsService).getGroup(groupId) : undefined;
 		if (group) {
-			await editorService.openEditor(new SessionWorkspaceEditorInput({ kind: 'group', group, source: isSessionWorkspaceActionSource(source) ? source : undefined }, extUri), { pinned: true });
+			await editorService.openEditor(new SessionWorkspaceEditorInput({ kind: 'group', group, source: isSessionWorkspaceActionSource(source) ? source : undefined }, extUri, isSharedAppearanceEnabled(accessor)), { pinned: true });
 		}
 	}
 });

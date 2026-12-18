@@ -28,6 +28,7 @@ import { ContextViewService } from '../../../../../platform/contextview/browser/
 import { IConfigurationChangeEvent, IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { AppearanceCustomizationSettings } from '../../../../browser/appearanceCustomization/appearanceCustomizationModel.js';
+import { resetSuggestedAppearance } from '../../../../common/appearanceCustomization/appearanceValue.js';
 import { IRecentSessionWorkspace, ISessionWorkspacesService } from '../../../../services/sessions/common/sessionWorkspaces.js';
 import { TestSessionWorkspacesService } from '../../../../contrib/sessions/test/browser/testSessionWorkspacesService.js';
 import { SessionWorkspaceEditorWidget } from '../../../../contrib/sessions/browser/workspaceEditor/sessionWorkspaceEditor.js';
@@ -346,9 +347,11 @@ async function renderWorkspaceEditor(context: ComponentFixtureContext, target: S
 	if (interaction === 'appearance' || interaction === 'appearanceReady' || interaction === 'appearanceDuplicate' || interaction === 'appearanceOpen' || interaction === 'appearanceCustomColor' || interaction === 'appearanceEmojiSearch') {
 		await (instantiationService.get(IConfigurationService) as TestConfigurationService).setUserConfiguration(AppearanceCustomizationSettings.ENABLED, true);
 	}
+	// A new workspace or group's suggested look comes from the seeded random alone, not from fixtures rendered before it
+	resetSuggestedAppearance();
 	const widget = disposableStore.add(instantiationService.createInstance(SessionWorkspaceEditorWidget, editorHost, target));
 	// Titled by its input, as the modal is
-	const input = disposableStore.add(new SessionWorkspaceEditorInput(target, extUri));
+	const input = disposableStore.add(new SessionWorkspaceEditorInput(target, extUri, instantiationService.get(IConfigurationService).getValue(AppearanceCustomizationSettings.ENABLED) === true));
 	titleLabel.textContent = input.getName();
 	if (interaction === 'newReady' || interaction === 'appearanceReady' || interaction === 'appearanceDuplicate') {
 		editorHost.querySelector<HTMLElement>('.session-workspace-editor-add-folder .monaco-button')?.click();
@@ -381,9 +384,13 @@ async function renderWorkspaceEditor(context: ComponentFixtureContext, target: S
 	disposableStore.add(widget.onDidChangeContentHeight(layout));
 	layout();
 
-	// Only a new workspace starts with the appearance choices hidden.
+	// Only a new workspace starts with the appearance choices hidden, which its avatar opens
 	if ((interaction === 'appearanceOpen' || interaction === 'appearanceCustomColor') && target.kind === 'new') {
-		editorHost.querySelector<HTMLElement>('.session-workspace-editor-edit-appearance .monaco-button')?.click();
+		const avatar = editorHost.querySelector<HTMLElement>('.appearance-editor-avatar.trigger');
+		if (!avatar) {
+			throw new Error('Expected the avatar that opens the appearance choices.');
+		}
+		avatar.click();
 	}
 	if (interaction === 'appearanceCustomColor') {
 		const custom = container.querySelector<HTMLElement>('.appearance-custom-color');
