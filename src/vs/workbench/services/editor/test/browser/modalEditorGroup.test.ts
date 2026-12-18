@@ -1621,6 +1621,32 @@ suite('Modal Editor Group', () => {
 			await modalPart.close();
 		});
 
+		test('a compact modal fits the phone viewport and restores desktop sizing after rotation', async () => {
+			const { instantiationService, parts } = await createParts('some');
+			const layout = instantiationService.get(IWorkbenchLayoutService) as TestLayoutService;
+			layout.mainContainer = document.body.appendChild(document.createElement('div'));
+			disposables.add(toDisposable(() => layout.mainContainer.remove()));
+			layout.mainContainer.className = 'monaco-workbench phone-layout';
+			const onLayout = disposables.add(new Emitter<{ width: number; height: number }>());
+			layout.onDidLayoutMainContainer = onLayout.event;
+			layout.mainContainerDimension = { width: 350, height: 290 };
+			layout.mainContainerOffset = { top: 50, quickPickTop: 50 };
+			const modalPart = await parts.createModalEditorPart();
+			await modalPart.activeGroup.openEditor(createInput({ compactHeader: true }), { pinned: true });
+			const phone = getModalBounds(modalPart);
+
+			layout.mainContainer.classList.remove('phone-layout');
+			layout.mainContainerDimension = { width: 800, height: 600 };
+			layout.mainContainerOffset = { top: 0, quickPickTop: 0 };
+			onLayout.fire(layout.mainContainerDimension);
+
+			assert.deepStrictEqual({ phone, desktop: getModalBounds(modalPart) }, {
+				phone: { left: '0px', top: '50px', width: '350px', height: '240px' },
+				desktop: { left: '80px', top: '60px', width: '640px', height: '480px' },
+			});
+			await modalPart.close();
+		});
+
 		test('an editor that fits its content shows the modal at its minimum width at the left of a window narrower than that, and as tall as the content allows', async () => {
 			const { instantiationService, parts } = await createParts('some');
 			(instantiationService.get(IWorkbenchLayoutService) as TestLayoutService).mainContainerDimension = { width: 350, height: 250 };

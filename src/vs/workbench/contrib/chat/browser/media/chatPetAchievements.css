@@ -148,6 +148,9 @@
 	box-sizing: border-box;
 	min-width: 0;
 	padding: var(--vscode-spacing-size240);
+	overflow: hidden auto;
+	scrollbar-width: none;
+	touch-action: pan-y;
 }
 
 .chat-pet-achievements-inner {
