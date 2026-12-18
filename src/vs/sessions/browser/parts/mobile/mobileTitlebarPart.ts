@@ -182,8 +182,7 @@ export class MobileTitlebarPart extends Disposable {
 		const changesRemovedEl = append(changesPill, $('span.mobile-changes-pill-removed'));
 		this._register(addDisposableListener(changesPill, EventType.CLICK, () => this.showChangesPicker()));
 
-		// New session button (+) — shown anywhere except the new session
-		// view itself, including custom views such as Automations.
+		// Only hide New Session on the unobstructed composer, not in the drawer or a custom view.
 		const newSessionButton = append(this.element, $('button.mobile-top-bar-button.mobile-new-session-button'));
 		newSessionButton.setAttribute('aria-label', localize('mobileTopBar.newSessionAria', "New session"));
 		const newSessionIcon = append(newSessionButton, $('span'));
@@ -277,7 +276,7 @@ export class MobileTitlebarPart extends Disposable {
 			const hasActions = toolbar.getItemsLength() > 0;
 			this.element.classList.toggle('show-actions', isNewChat && hasActions);
 
-			newSessionButton.style.display = isNewChat ? 'none' : '';
+			newSessionButton.style.display = isNewChat && !SideBarVisibleContext.getValue(contextKeyService) ? 'none' : '';
 
 			// Changes pill follows the in-chat state — hidden on welcome.
 			isNewChatRef.value = isNewChat;
@@ -285,7 +284,7 @@ export class MobileTitlebarPart extends Disposable {
 		};
 		updateCenterMode();
 		this._register(contextKeyService.onDidChangeContext(e => {
-			if (e.affectsSome(newChatKeySet)) {
+			if (e.affectsSome(newChatKeySet) || e.affectsSome(sidebarVisibleKeySet)) {
 				updateCenterMode();
 			}
 			if (e.affectsSome(sidebarVisibleKeySet)) {
