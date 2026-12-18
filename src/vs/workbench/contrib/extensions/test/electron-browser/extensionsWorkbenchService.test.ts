@@ -1797,6 +1797,39 @@ suite('ExtensionsWorkbenchServiceTest', () => {
 		return { stop, start };
 	}
 
+	test('restart extensions waits for the initial inventory before reconciling running extensions', async () => {
+		const installed = aLocalExtension('a', { version: '2.0.0' }, { location: URI.file('/extensions/pub.a-2.0.0') });
+		const running = toExtensionDescription(aLocalExtension('a', { version: '1.0.0' }, { location: URI.file('/extensions/pub.a-1.0.0') }));
+		const healthy = aLocalExtension('healthy');
+		const inventory = new DeferredPromise<ILocalExtension[]>();
+		const inventoryRequested = new DeferredPromise<void>();
+		const { stop, start } = stubExtensionRestart([running, toExtensionDescription(healthy)]);
+		instantiationService.stub(IExtensionManagementService, 'getInstalled', async () => {
+			await inventoryRequested.complete();
+			return [...await inventory.p];
+		});
+		testObject = disposableStore.add(instantiationService.createInstance(ExtensionsWorkbenchService));
+		await inventoryRequested.p;
+
+		const pending = testObject.restartExtensions('Changing workspace folders');
+		const beforeInventoryLoaded = { stop: stop.callCount, start: start.callCount };
+		await inventory.complete([installed, healthy]);
+		await pending;
+		await testObject.whenInitialized;
+
+		assert.deepStrictEqual({
+			beforeInventoryLoaded,
+			stop: stop.callCount,
+			start: start.callCount,
+			updates: start.firstCall.args[0],
+		}, {
+			beforeInventoryLoaded: { stop: 0, start: 0 },
+			stop: 1,
+			start: 1,
+			updates: { toAdd: [installed], toRemove: [running.identifier.value] },
+		});
+	});
+
 	test('restart extensions captures the installed update before stopping the active version', async () => {
 		const installed = aLocalExtension('a', { version: '2.0.0' }, { location: URI.file('/extensions/pub.a-2.0.0') });
 		const running = toExtensionDescription(aLocalExtension('a', { version: '1.0.0' }, { location: URI.file('/extensions/pub.a-1.0.0') }));

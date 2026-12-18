@@ -1874,6 +1874,7 @@ export class ExtensionsWorkbenchService extends Disposable implements IExtension
 	}
 
 	async restartExtensions(message?: string): Promise<void> {
+		await this.whenInitialized;
 		await this.updateRunningExtensions(message, false, true);
 	}
 
