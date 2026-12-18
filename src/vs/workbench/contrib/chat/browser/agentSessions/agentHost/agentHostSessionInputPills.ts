@@ -762,7 +762,7 @@ export class AgentHostSessionInputPills extends Disposable {
 			const authority = getAgentHostResourceAuthority(currentResolution);
 			return files
 				.map(file => {
-					const diff = agentHostChangesetFileToEntryDiff(file, authority);
+					const diff = agentHostChangesetFileToEntryDiff(file, authority, currentResolution.connection.resourceUris);
 					if (diff && file.nonce !== undefined) {
 						this._fileChangeNonces.set(diff, file.nonce);
 					}
@@ -1511,10 +1511,10 @@ export class AgentHostSessionInputPills extends Disposable {
 					break;
 				}
 				const currentFile = state.files.find(file => {
-					const candidate = agentHostChangesetFileToEntryDiff(file, authority);
+					const candidate = agentHostChangesetFileToEntryDiff(file, authority, connection.resourceUris);
 					return candidate && isEqual(candidate.modifiedURI, diff.modifiedURI);
 				});
-				const current = currentFile && agentHostChangesetFileToEntryDiff(currentFile, authority);
+				const current = currentFile && agentHostChangesetFileToEntryDiff(currentFile, authority, connection.resourceUris);
 				if (!current) {
 					// The file's changes are already gone.
 					continue;

@@ -14,7 +14,7 @@ import { IAgentHostSessionResolution } from '../../../../../../platform/agentHos
 import { IAgentConnection } from '../../../../../../platform/agentHost/common/agentService.js';
 import { buildBranchChangesetUri, ChangesetKind, resolveChangesetUriTemplate, resolveChatChangesetCatalogue } from '../../../../../../platform/agentHost/common/changesetUri.js';
 import { normalizeFileEdit } from '../../../../../../platform/agentHost/common/fileEditDiff.js';
-import { AGENT_HOST_SCHEME, toAgentHostContentUri, toAgentHostUri } from '../../../../../../platform/agentHost/common/agentHostUri.js';
+import { AGENT_HOST_SCHEME, createAgentHostResourceUriMapper, IAgentHostResourceUriMapper, toAgentHostContentUri } from '../../../../../../platform/agentHost/common/agentHostUri.js';
 import { IAgentSubscription } from '../../../../../../platform/agentHost/common/state/agentSubscription.js';
 import {
 	ChangesetStatus,
@@ -138,8 +138,7 @@ function changesetEditToEntryDiff(edit: ISessionFileDiff, connectionAuthority: s
 		return undefined;
 	}
 
-	// eslint-disable-next-line local/code-agent-host-uri-mapping -- TODO(agent-host-uri): changeset file identity needs the owning mapper available on the calling resolver
-	const modifiedURI = toAgentHostUri(normalized.resource, connectionAuthority);
+	const modifiedURI = resourceUris.fromAgentHost(normalized.resource);
 	const originalURI = normalized.beforeContentUri
 		? toAgentHostContentUri(normalized.beforeContentUri, connectionAuthority, normalized.beforeUri)
 		: modifiedURI;
@@ -555,10 +554,9 @@ export class AgentHostResponseFileChangesProvider extends Disposable implements 
 		if (!normalized) {
 			return undefined;
 		}
-		const resource = this._connection.resourceUris.fromAgentHost(normalized.resource);
+		const resource = normalized.resource;
 
-		// eslint-disable-next-line local/code-agent-host-uri-mapping -- TODO(agent-host-uri): response file identity bypasses this._connection.resourceUris.fromAgentHost
-		const modifiedURI = toAgentHostUri(resource, this._connectionAuthority);
+		const modifiedURI = this._connection.resourceUris.fromAgentHost(normalized.resource);
 		const originalURI = normalized.kind === FileEditKind.Create || !normalized.beforeContentUri
 			? modifiedURI
 			: toAgentHostContentUri(normalized.beforeContentUri, this._connectionAuthority, normalized.beforeUri);
