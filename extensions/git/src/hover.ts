@@ -6,6 +6,7 @@
 import { Command, l10n, MarkdownString, Uri } from 'vscode';
 import { fromNow, getCommitShortHash } from './util';
 import { emojify } from './emoji';
+import type { AvatarQueryCommit } from './api/git';
 import { CoAuthor, CommitShortStat } from './git';
 
 export const AVATAR_SIZE = 20;
@@ -32,12 +33,34 @@ export function getCommitHover(authorAvatar: string | undefined, authorName: str
 	return markdownString;
 }
 
-export function getHistoryItemHover(authorAvatar: string | undefined, authorName: string | undefined, authorEmail: string | undefined, authorDate: Date | number | undefined, message: string, shortStats: CommitShortStat | undefined, commands: Command[][] | undefined, coAuthors?: CoAuthor[]): MarkdownString[] {
+export function getCoAuthorAvatars(commits: readonly AvatarQueryCommit[], commitAvatars: ReadonlyMap<string, string | undefined> | undefined): ReadonlyMap<string, string | undefined> | undefined {
+	if (!commitAvatars?.size) {
+		return undefined;
+	}
+
+	const avatarsByEmail = new Map<string, string | undefined>();
+	for (const { hash, authorEmail } of commits) {
+		const avatar = commitAvatars.get(hash);
+		if (!authorEmail || !avatar) {
+			continue;
+		}
+
+		if (!avatarsByEmail.has(authorEmail)) {
+			avatarsByEmail.set(authorEmail, avatar);
+		} else if (avatarsByEmail.get(authorEmail) !== avatar) {
+			// Keep conflicting emails ambiguous even if a later commit repeats one of the avatars.
+			avatarsByEmail.set(authorEmail, undefined);
+		}
+	}
+	return avatarsByEmail;
+}
+
+export function getHistoryItemHover(authorAvatar: string | undefined, authorName: string | undefined, authorEmail: string | undefined, authorDate: Date | number | undefined, message: string, shortStats: CommitShortStat | undefined, commands: Command[][] | undefined, coAuthors?: CoAuthor[], coAuthorAvatars?: ReadonlyMap<string, string | undefined>): MarkdownString[] {
 	const hoverContent: MarkdownString[] = [];
 
 	// Author, Subject | Message (escape image syntax)
 	const authorMarkdownString = new MarkdownString('', true);
-	appendContent(authorMarkdownString, authorAvatar, authorName, authorEmail, authorDate, message, coAuthors);
+	appendContent(authorMarkdownString, authorAvatar, authorName, authorEmail, authorDate, message, coAuthors, coAuthorAvatars);
 	hoverContent.push(authorMarkdownString);
 
 	// Short stats
@@ -61,32 +84,34 @@ export function getHistoryItemHover(authorAvatar: string | undefined, authorName
 	return hoverContent;
 }
 
-function appendContent(markdownString: MarkdownString, authorAvatar: string | undefined, authorName: string | undefined, authorEmail: string | undefined, authorDate: Date | number | undefined, message: string, coAuthors?: CoAuthor[]): void {
+function appendAuthor(markdownString: MarkdownString, name: string, email: string | undefined, avatar: string | undefined): void {
+	if (avatar) {
+		markdownString.appendMarkdown('![');
+		markdownString.appendText(name);
+		markdownString.appendMarkdown('](');
+		markdownString.appendText(avatar);
+		markdownString.appendMarkdown(`|width=${AVATAR_SIZE},height=${AVATAR_SIZE})`);
+	} else {
+		markdownString.appendMarkdown('$(account)');
+	}
+
+	if (email) {
+		markdownString.appendMarkdown(' [**');
+		markdownString.appendText(name);
+		markdownString.appendMarkdown('**](mailto:');
+		markdownString.appendText(email);
+		markdownString.appendMarkdown(')');
+	} else {
+		markdownString.appendMarkdown(' **');
+		markdownString.appendText(name);
+		markdownString.appendMarkdown('**');
+	}
+}
+
+function appendContent(markdownString: MarkdownString, authorAvatar: string | undefined, authorName: string | undefined, authorEmail: string | undefined, authorDate: Date | number | undefined, message: string, coAuthors?: CoAuthor[], coAuthorAvatars?: ReadonlyMap<string, string | undefined>): void {
 	// Author
 	if (authorName) {
-		// Avatar
-		if (authorAvatar) {
-			markdownString.appendMarkdown('![');
-			markdownString.appendText(authorName);
-			markdownString.appendMarkdown('](');
-			markdownString.appendText(authorAvatar);
-			markdownString.appendMarkdown(`|width=${AVATAR_SIZE},height=${AVATAR_SIZE})`);
-		} else {
-			markdownString.appendMarkdown('$(account)');
-		}
-
-		// Email
-		if (authorEmail) {
-			markdownString.appendMarkdown(' [**');
-			markdownString.appendText(authorName);
-			markdownString.appendMarkdown('**](mailto:');
-			markdownString.appendText(authorEmail);
-			markdownString.appendMarkdown(')');
-		} else {
-			markdownString.appendMarkdown(' **');
-			markdownString.appendText(authorName);
-			markdownString.appendMarkdown('**');
-		}
+		appendAuthor(markdownString, authorName, authorEmail, authorAvatar);
 
 		// Date
 		if (authorDate && !isNaN(new Date(authorDate).getTime())) {
@@ -104,18 +129,7 @@ function appendContent(markdownString: MarkdownString, authorAvatar: string | un
 	// Co-authors
 	if (coAuthors && coAuthors.length > 0) {
 		for (const coAuthor of coAuthors) {
-			markdownString.appendMarkdown('$(account) ');
-			if (coAuthor.email) {
-				markdownString.appendMarkdown('[**');
-				markdownString.appendText(coAuthor.name);
-				markdownString.appendMarkdown('**](mailto:');
-				markdownString.appendText(coAuthor.email);
-				markdownString.appendMarkdown(')');
-			} else {
-				markdownString.appendMarkdown('**');
-				markdownString.appendText(coAuthor.name);
-				markdownString.appendMarkdown('**');
-			}
+			appendAuthor(markdownString, coAuthor.name, coAuthor.email, coAuthorAvatars?.get(coAuthor.email));
 			markdownString.appendMarkdown(` _(${l10n.t('Co-author')})_`);
 			markdownString.appendMarkdown('\n\n');
 		}
