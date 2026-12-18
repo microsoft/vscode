@@ -30,8 +30,8 @@ function clickElement(element: HTMLElement, ctrlKey = false): void {
 	element.dispatchEvent(new MouseEvent('click', { bubbles: true, ctrlKey, button: 0 }));
 }
 
-function dispatchKeydown(element: HTMLElement, key: string, code: string, keyCode: number): void {
-	const keyboardEvent = new KeyboardEvent('keydown', { bubbles: true, key, code });
+function dispatchKeydown(element: HTMLElement, key: string, code: string, keyCode: number, altKey = false): void {
+	const keyboardEvent = new KeyboardEvent('keydown', { bubbles: true, key, code, altKey });
 	Object.defineProperty(keyboardEvent, 'keyCode', { get: () => keyCode });
 	element.dispatchEvent(keyboardEvent);
 }
@@ -180,6 +180,23 @@ suite('ObjectTree', function () {
 				expandedSubtree: 3,
 				collapsedRoot: 3,
 				collapsedSubtree: 1,
+			});
+		});
+
+		test('Alt+Left preserves expanded descendants when recursive collapse is enabled', () => {
+			tree.updateOptions({ collapseRecursive: true });
+			tree.setChildren(null, [{ element: 1, children: [{ element: 2, children: [{ element: 3 }] }] }]);
+			tree.setFocus([1]);
+
+			dispatchKeydown(tree.getHTMLElement(), 'ArrowLeft', 'ArrowLeft', 37, true);
+			const collapsed = tree.getListRenderCount(null);
+			tree.expand(1);
+			const reopened = tree.getListRenderCount(null);
+			dispatchKeydown(tree.getHTMLElement(), 'ArrowLeft', 'ArrowLeft', 37);
+			tree.expand(1);
+
+			assert.deepStrictEqual({ collapsed, reopened, reopenedWithoutAlt: tree.getListRenderCount(null) }, {
+				collapsed: 1, reopened: 3, reopenedWithoutAlt: 2,
 			});
 		});
 

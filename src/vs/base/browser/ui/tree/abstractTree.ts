@@ -3452,7 +3452,8 @@ export abstract class AbstractTree<T, TFilterData, TRef> implements IDisposable 
 
 		const node = nodes[0];
 		const location = this.model.getNodeLocation(node);
-		const didChange = this.model.setCollapsed(location, true, this.options.collapseRecursive && !node.collapsed);
+		const recursive = this.options.collapseRecursive && !node.collapsed && !e.altKey;
+		const didChange = this.model.setCollapsed(location, true, recursive);
 
 		if (!didChange) {
 			const parentLocation = this.model.getParentNodeLocation(location);
