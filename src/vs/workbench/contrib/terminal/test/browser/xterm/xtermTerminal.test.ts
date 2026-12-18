@@ -237,6 +237,29 @@ suite('XtermTerminal', () => {
 			});
 		});
 
+		test('preserves the prompt and prediction when widening and reducing rows without scrollback', async () => {
+			xterm.raw.options.scrollback = 0;
+			xterm.resize(20, 16);
+			const prefix = 'PS> $test';
+			const prediction = '1'.repeat(250 - prefix.length);
+			await write(`${prefix}\x1b[2m${prediction}\x1b[0m\x1b[1;10H`);
+
+			xterm.resize(80, 4);
+			const buffer = xterm.raw.buffer.active;
+			const cursor = [buffer.cursorX, buffer.cursorY];
+			await write('X');
+
+			deepStrictEqual({
+				cursor,
+				scrollback: xterm.raw.options.scrollback,
+				text: Array.from({ length: buffer.length }, (_, i) => buffer.getLine(i)?.translateToString(true)).join('')
+			}, {
+				cursor: [prefix.length, 0],
+				scrollback: 0,
+				text: `${prefix}X${prediction.slice(1)}`
+			});
+		});
+
 		test('keeps the prompt visible when the prediction would overflow a buffer without scrollback', async () => {
 			xterm.raw.options.scrollback = 0;
 			xterm.resize(80, 4);

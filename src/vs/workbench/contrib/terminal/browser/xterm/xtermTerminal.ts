@@ -631,8 +631,11 @@ export class XtermTerminal extends Disposable implements IXtermTerminal, IDetach
 		for (let row = first; row < cursorLine; row++) {
 			offset += getWrappedRowWidth(buffer, row, this.raw.cols);
 		}
+		const originalHeight = last - first + 1;
 		// Allow for a padding cell per row when a wide character wraps.
-		const maxHeight = Math.ceil((last - first + 1) * this.raw.cols / Math.max(1, columns - 1));
+		const reflowedHeight = Math.ceil(originalHeight * this.raw.cols / Math.max(1, columns - 1));
+		// xterm trims rows before reflow, even when the wider line will fit in the new viewport.
+		const maxHeight = Math.max(originalHeight, reflowedHeight);
 		const overflow = Math.max(0, Math.max(0, first - buffer.baseY) + maxHeight - rows);
 		const input = this._capabilities.get(TerminalCapability.CommandDetection)?.promptInputModel;
 		const canClipPrediction = overflow > 0 && !!input && input.ghostTextIndex >= 0 && input.ghostTextIndex === input.cursorIndex;
