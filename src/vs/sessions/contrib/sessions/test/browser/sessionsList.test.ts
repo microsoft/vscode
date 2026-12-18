@@ -237,6 +237,16 @@ suite('Sessions - SessionsList', () => {
 		return harness;
 	}
 
+	function centerX(element: Element): number {
+		const { left, width } = element.getBoundingClientRect();
+		return left + width / 2;
+	}
+
+	function guideCenter(item: Element, pseudo?: '::before' | '::after'): number {
+		const style = mainWindow.getComputedStyle(item, pseudo);
+		return item.getBoundingClientRect().left + (pseudo ? parseFloat(style.left) : 0) + parseFloat(style.borderLeftWidth) / 2;
+	}
+
 	suite('nested status rendering', () => {
 		class NestedStatusRendererTestList extends TestSessionsList {
 			get statusConfig() { return this.nestedStatus; }
@@ -360,6 +370,18 @@ suite('Sessions - SessionsList', () => {
 					belowParent: compact ? chatStep === 12 : chatStep > 0,
 					extraTitleInset: start('.session-chat-title-row') - start('.session-chat-item') - parseFloat(mainWindow.getComputedStyle(chatItem).paddingLeft),
 				}, { belowWorkspace: true, siblingsAligned: true, belowParent: true, extraTitleInset: compact ? 10 : 0 });
+			});
+
+			test(`centers the chat guide below the session chevron (compact: ${compact})`, () => {
+				const { container } = renderWorkspaceList();
+				container.style.setProperty('--vscode-spacing-size200', '20px');
+				container.style.setProperty('--vscode-strokeThickness', '1px');
+				container.style.setProperty('--vscode-tree-inactiveIndentGuidesStroke', 'gray');
+				const twistie = container.querySelector('.session-chat-twistie.collapsible')!;
+				const session = twistie.closest('.monaco-list-row')!.querySelector('.session-item')!;
+				const chat = container.querySelector('.session-chat-item')!;
+				const center = centerX(twistie);
+				assert.deepStrictEqual([guideCenter(session, '::after'), guideCenter(chat, '::after')], [center, center]);
 			});
 
 			test(`grows each step with workbench.tree.indent, as tree levels do, without padding the tree (compact: ${compact})`, () => {
@@ -11693,6 +11715,20 @@ suite('Sessions - SessionsList', () => {
 			});
 		});
 
+		test('centers each indent guide below its own group icon', () => {
+			const { container } = render(SessionsGrouping.Workspace, new Map(), false, {
+				'workbench.tree.renderIndentGuides': 'always',
+				[SESSIONS_LIST_INDENT_ITEMS_SETTING]: true,
+			});
+			for (const size of [2, 4, 6, 10, 16]) {
+				container.style.setProperty(`--vscode-spacing-size${size * 10}`, `${size}px`);
+			}
+			container.style.setProperty('--vscode-strokeThickness', '1px');
+			const guides = rowOf(container, 'Patch CVE').querySelectorAll('.monaco-tl-indent > .indent-guide');
+			const icons = ['Release work', 'Hotfixes', 'Urgent'].map(label => rowOf(container, label).querySelector('.session-section-icon')!);
+			assert.deepStrictEqual([...guides].map(guide => guideCenter(guide)), icons.map(centerX));
+		});
+
 		test('draws the indent guide of a custom group with a color in that color, at the group\'s level', () => {
 			const { harness, container } = render(SessionsGrouping.Workspace, new Map(), false, {
 				'workbench.tree.renderIndentGuides': 'onHover',
@@ -13269,6 +13305,7 @@ suite('Sessions - SessionsList', () => {
 			}
 			container.style.setProperty('--vscode-descriptionForeground', 'rgb(128, 128, 128)');
 			container.style.setProperty('--vscode-tree-indentGuidesStroke', 'rgb(128, 128, 128)');
+			container.style.setProperty('--vscode-tree-inactiveIndentGuidesStroke', 'rgb(128, 128, 128)');
 			container.style.setProperty('--vscode-cornerRadius-small', '4px');
 			container.style.setProperty('--vscode-strokeThickness', '1px');
 			const list = harness.store.add(harness.instantiationService.createInstance(TestSessionsList, container, {
@@ -13993,7 +14030,7 @@ suite('Sessions - SessionsList', () => {
 					const style = trunk && mainWindow.getComputedStyle(trunk);
 					return {
 						title: chat.querySelector('.session-chat-title')?.textContent,
-						left: style?.left,
+						center: trunk && guideCenter(trunk) - chat.getBoundingClientRect().left,
 						top: style?.top,
 						bottom: style?.bottom,
 						border: style?.borderLeftWidth,
@@ -14001,7 +14038,7 @@ suite('Sessions - SessionsList', () => {
 						decorative: trunk?.getAttribute('aria-hidden'),
 					};
 				}), ['First chat', 'Last chat'].map(title => ({
-					title, left: '20px', top: '0px', bottom: '-2px', border: '1px', pointerEvents: 'none', decorative: 'true',
+					title, center: 20, top: '0px', bottom: '-2px', border: '1px', pointerEvents: 'none', decorative: 'true',
 				})));
 			});
 
@@ -14038,29 +14075,30 @@ suite('Sessions - SessionsList', () => {
 				const chatIcon = chat.querySelector<HTMLElement>('.session-chat-icon')!;
 				const elbow = mainWindow.getComputedStyle(chat, '::after');
 				const chatIconLeft = chatIcon.getBoundingClientRect().left - chat.getBoundingClientRect().left;
+				const row = participant.closest<HTMLElement>('.monaco-list-row')!;
+				const twistie = row.querySelector<HTMLElement>('.session-comparison-attempt-twistie')!;
+				const center = centerX(twistie);
 				assert.deepStrictEqual({
-					outgoingGuide: mainWindow.getComputedStyle(participant, '::after').left,
-					chatTrunk: mainWindow.getComputedStyle(chat, '::before').left,
-					chatElbow: elbow.left,
+					outgoingGuide: guideCenter(participant, '::after'),
+					chatTrunk: guideCenter(chat, '::before'),
+					chatElbow: guideCenter(chat, '::after'),
 					guideBeforeIcon: parseFloat(elbow.left) + parseFloat(elbow.width) <= chatIconLeft,
 					outerTrunk: chat.querySelector('.session-comparison-chat-connector'),
 				}, {
-					outgoingGuide: presentation.phone ? '20px' : '44px',
-					chatTrunk: presentation.phone ? '20px' : '44px',
-					chatElbow: presentation.phone ? '20px' : '44px',
+					outgoingGuide: center,
+					chatTrunk: center,
+					chatElbow: center,
 					guideBeforeIcon: true,
 					outerTrunk: null,
 				});
 
 				if (!presentation.phone) {
-					const row = participant.closest<HTMLElement>('.monaco-list-row')!;
-					const twistie = row.querySelector<HTMLElement>('.session-comparison-attempt-twistie')!;
 					const icon = participant.querySelector<HTMLElement>('.session-icon')!;
 					row.classList.add('hovered');
 					assert.deepStrictEqual({
-						outgoingGuide: mainWindow.getComputedStyle(participant, '::after').left,
-						chatTrunk: mainWindow.getComputedStyle(chat, '::before').left,
-						chatElbow: mainWindow.getComputedStyle(chat, '::after').left,
+						outgoingGuide: guideCenter(participant, '::after'),
+						chatTrunk: guideCenter(chat, '::before'),
+						chatElbow: guideCenter(chat, '::after'),
 						chatIndent: mainWindow.getComputedStyle(chat).paddingLeft,
 						twistieLeft: twistie.getBoundingClientRect().left,
 						twistieTop: twistie.getBoundingClientRect().top,
@@ -14068,9 +14106,9 @@ suite('Sessions - SessionsList', () => {
 						twistiePointerEvents: mainWindow.getComputedStyle(twistie).pointerEvents,
 						iconVisibility: mainWindow.getComputedStyle(icon).visibility,
 					}, {
-						outgoingGuide: '44px',
-						chatTrunk: '44px',
-						chatElbow: '44px',
+						outgoingGuide: center,
+						chatTrunk: center,
+						chatElbow: center,
 						chatIndent: '60px',
 						twistieLeft: icon.getBoundingClientRect().left,
 						twistieTop: icon.getBoundingClientRect().top,
