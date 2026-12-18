@@ -431,6 +431,72 @@ suite('observables', () => {
 		]);
 	});
 
+	suite('dependency reads', () => {
+		test('a throwing getter releases the derived subscription', () => {
+			const emitter = ds.add(new Emitter<void>());
+			const error = new Error('Failed to read');
+			const source = observableFromEvent(emitter.event, () => { throw error; });
+			const computed = derived(reader => source.read(reader));
+
+			assert.throws(() => computed.get(), e => e === error);
+			assert.strictEqual(emitter.hasListeners(), false);
+		});
+
+		test('a throwing getter releases the autorun subscription', () => {
+			const emitter = ds.add(new Emitter<void>());
+			const error = new Error('Failed to read');
+			const source = observableFromEvent(emitter.event, () => { throw error; });
+
+			ds.add(autorun(reader => {
+				assert.throws(() => source.read(reader), e => e === error);
+			}));
+			assert.strictEqual(emitter.hasListeners(), false);
+		});
+
+		test('a getter that disposes its autorun releases the subscription', () => {
+			const emitter = ds.add(new Emitter<void>());
+			const active = observableValue('active', false);
+			const source = observableFromEvent(emitter.event, () => {
+				const subscribed = emitter.hasListeners();
+				run.dispose();
+				return subscribed;
+			});
+			const values: boolean[] = [];
+			const run = ds.add(autorun(reader => {
+				if (active.read(reader)) {
+					values.push(source.read(reader));
+				}
+			}));
+
+			active.set(true, undefined);
+			assert.deepStrictEqual({ values, subscribed: emitter.hasListeners() }, { values: [true], subscribed: false });
+		});
+
+		test('a failed repeat read preserves an earlier successful dependency', () => {
+			const error = new Error('Failed to read');
+			const source = new class extends LoggingObservableValue<number> {
+				private reads = 0;
+
+				override get(): number {
+					if (++this.reads === 2) {
+						throw error;
+					}
+					return super.get();
+				}
+			}('source', 0, new Log());
+			const values: number[] = [];
+			ds.add(autorun(reader => {
+				values.push(source.read(reader));
+				if (values.length === 1) {
+					assert.throws(() => source.read(reader), e => e === error);
+				}
+			}));
+
+			source.set(1, undefined);
+			assert.deepStrictEqual(values, [0, 1]);
+		});
+	});
+
 	suite('from event', () => {
 
 		function init(): { log: Log; setValue: (value: number | undefined) => void; observable: IObservable<number | undefined> } {
