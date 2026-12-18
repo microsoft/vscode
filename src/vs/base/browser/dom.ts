@@ -454,6 +454,18 @@ class AnimationFrameQueueItem implements IDisposable {
 	 */
 	const animFrameRequested = new Map<number /* window ID */, boolean>();
 	/**
+	 * The requestAnimationFrame function that made the pending request. A test that fakes
+	 * requestAnimationFrame and restores it before the frame fires leaves that request pending forever.
+	 * Held weakly, so a removed iframe's realm is not kept alive by a request that never fires.
+	 */
+	const animFrameRequestedWith = new Map<number /* window ID */, WeakRef<Window['requestAnimationFrame']>>();
+	/**
+	 * The token of the pending queue. Every request made for it carries this token: the first callback that fires runs the
+	 * queue, and callbacks of other requests for it, which can fire later or in the same frame, do nothing.
+	 */
+	const animFrameRequestToken = new Map<number /* window ID */, number>();
+	let lastAnimFrameRequestToken = 0;
+	/**
 	 * A flag to indicate if currently handling a native requestAnimationFrame callback
 	 */
 	const inAnimationFrameRunner = new Map<number /* window ID */, boolean>();
@@ -467,14 +479,18 @@ class AnimationFrameQueueItem implements IDisposable {
 		NEXT_QUEUE.delete(vscodeWindowId);
 		CURRENT_QUEUE.delete(vscodeWindowId);
 		animFrameRequested.delete(vscodeWindowId);
+		animFrameRequestedWith.delete(vscodeWindowId);
+		animFrameRequestToken.delete(vscodeWindowId);
 		inAnimationFrameRunner.delete(vscodeWindowId);
 	}));
 
-	const animationFrameRunner = (targetWindowId: number) => {
-		if (!animFrameRequested.has(targetWindowId)) {
+	const animationFrameRunner = (targetWindowId: number, token: number) => {
+		if (!animFrameRequested.get(targetWindowId) || animFrameRequestToken.get(targetWindowId) !== token) {
 			return;
 		}
 		animFrameRequested.set(targetWindowId, false);
+		// Only needed while a request is pending. Holding it longer would keep a removed iframe's realm alive.
+		animFrameRequestedWith.delete(targetWindowId);
 
 		const currentQueue = NEXT_QUEUE.get(targetWindowId) ?? [];
 		CURRENT_QUEUE.set(targetWindowId, currentQueue);
@@ -502,10 +518,17 @@ class AnimationFrameQueueItem implements IDisposable {
 		}
 		nextQueue.push(item);
 
+		// Request again, for the same queue, when requestAnimationFrame was replaced since the pending request: that request's
+		// callback may never run.
 		if (!animFrameRequested.get(targetWindowId)) {
 			animFrameRequested.set(targetWindowId, true);
-			targetWindow.requestAnimationFrame(() => animationFrameRunner(targetWindowId));
+			animFrameRequestToken.set(targetWindowId, ++lastAnimFrameRequestToken);
+		} else if (animFrameRequestedWith.get(targetWindowId)?.deref() === targetWindow.requestAnimationFrame) {
+			return item;
 		}
+		const token = animFrameRequestToken.get(targetWindowId)!;
+		animFrameRequestedWith.set(targetWindowId, new WeakRef(targetWindow.requestAnimationFrame));
+		targetWindow.requestAnimationFrame(() => animationFrameRunner(targetWindowId, token));
 
 		return item;
 	};
