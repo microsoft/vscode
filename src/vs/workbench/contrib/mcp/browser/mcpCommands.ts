@@ -25,7 +25,7 @@ import { URI, UriComponents } from '../../../../base/common/uri.js';
 import { Range } from '../../../../editor/common/core/range.js';
 import { SuggestController } from '../../../../editor/contrib/suggest/browser/suggestController.js';
 import { ILocalizedString, localize, localize2 } from '../../../../nls.js';
-import { IActionViewItemService } from '../../../../platform/actions/browser/actionViewItemService.js';
+import { IActionViewItemFactory, IActionViewItemService } from '../../../../platform/actions/browser/actionViewItemService.js';
 import { MenuEntryActionViewItem } from '../../../../platform/actions/browser/menuEntryActionViewItem.js';
 import { Action2, MenuId, MenuItemAction, MenuRegistry } from '../../../../platform/actions/common/actions.js';
 import { getCustomizationScopeEnablement } from '../../../../platform/agentHost/common/customizationEnablement.js';
@@ -89,6 +89,15 @@ const category: ILocalizedString = {
 
 export class ListMcpServerCommand extends Action2 {
 	constructor() {
+		const when = ContextKeyExpr.and(
+			ContextKeyExpr.or(
+				ContextKeyExpr.and(ContextKeyExpr.equals(`config.${mcpAutoStartConfig}`, McpAutoStartValue.Never), McpContextKeys.hasUnknownTools),
+				McpContextKeys.hasServersWithErrors,
+			),
+			ChatContextKeys.chatModeKind.isEqualTo(ChatModeKind.Agent),
+			ChatContextKeys.lockedToCodingAgent.negate(),
+			ContextKeyExpr.and(ChatContextKeys.Setup.hidden.negate(), ChatContextKeys.Setup.disabledInWorkspace.negate()),
+		);
 		super({
 			id: McpCommandIds.ListServer,
 			title: localize2('mcp.list', 'List Servers'),
@@ -97,18 +106,16 @@ export class ListMcpServerCommand extends Action2 {
 			f1: true,
 			precondition: ContextKeyExpr.and(ChatContextKeys.Setup.hidden.negate(), ChatContextKeys.Setup.disabledInWorkspace.negate()),
 			menu: [{
-				when: ContextKeyExpr.and(
-					ContextKeyExpr.or(
-						ContextKeyExpr.and(ContextKeyExpr.equals(`config.${mcpAutoStartConfig}`, McpAutoStartValue.Never), McpContextKeys.hasUnknownTools),
-						McpContextKeys.hasServersWithErrors,
-					),
-					ChatContextKeys.chatModeKind.isEqualTo(ChatModeKind.Agent),
-					ChatContextKeys.lockedToCodingAgent.negate(),
-					ContextKeyExpr.and(ChatContextKeys.Setup.hidden.negate(), ChatContextKeys.Setup.disabledInWorkspace.negate()),
-				),
+				when: ContextKeyExpr.and(ChatContextKeys.inputToolbarsInline.negate(), when),
 				id: MenuId.ChatInput,
 				group: 'navigation',
 				order: 101,
+			}, {
+				// Below the input, beside Configure Tools
+				when: ContextKeyExpr.and(ChatContextKeys.inputToolbarsInline, when),
+				id: MenuId.ChatInputSecondary,
+				group: 'navigation',
+				order: 102,
 			}],
 		});
 	}
@@ -949,7 +956,7 @@ export class MCPServerActionRendering extends Disposable implements IWorkbenchCo
 
 		const actionItemState = displayedState.map(s => s.state);
 
-		this._store.add(actionViewItemService.register(MenuId.ChatInput, McpCommandIds.ListServer, (action, options) => {
+		const createActionViewItem: IActionViewItemFactory = (action, options) => {
 			if (!(action instanceof MenuItemAction)) {
 				return undefined;
 			}
@@ -1114,7 +1121,10 @@ export class MCPServerActionRendering extends Disposable implements IWorkbenchCo
 				}
 			}, action, { ...options, keybindingNotRenderedWithLabel: true });
 
-		}, Event.fromObservableLight(actionItemState)));
+		};
+		for (const menuId of [MenuId.ChatInput, MenuId.ChatInputSecondary]) {
+			this._store.add(actionViewItemService.register(menuId, McpCommandIds.ListServer, createActionViewItem, Event.fromObservableLight(actionItemState)));
+		}
 	}
 }
 

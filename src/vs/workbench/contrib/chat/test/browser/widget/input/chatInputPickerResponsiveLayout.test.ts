@@ -87,6 +87,20 @@ suite('ChatInputPickerResponsiveLayout', () => {
 		});
 	});
 
+	test('compacts a picker that compacts last only once the pickers before it are compact', () => {
+		const { lane, items, layout } = createPickerLane(260, [80, 80, 80]);
+		Object.assign(items[2], { compactsLast: true });
+		lane.style.width = '200px';
+		layout.layout();
+		const narrow = items.map(item => item.isCompact());
+		lane.style.width = '80px';
+		layout.layout();
+		assert.deepStrictEqual({ narrow, narrowest: items.map(item => item.isCompact()) }, {
+			narrow: [false, true, false],
+			narrowest: [true, true, true],
+		});
+	});
+
 	test('uses the rendered picker width instead of a viewport threshold', () => {
 		const lane = dom.append(host, dom.$('.picker-lane'));
 		lane.style.display = 'flex';
@@ -751,55 +765,59 @@ suite('ChatInputPickerResponsiveLayout', () => {
 		});
 	});
 
-	test('keeps icon-only model pickers at the toolbar control size regardless of stylesheet order', async () => {
-		host.classList.add('monaco-workbench', 'interactive-session');
-		host.style.setProperty('--vscode-spacing-size60', '6px');
-		host.style.setProperty('--vscode-codiconFontSize-compact', '12px');
+	for (const secondary of [false, true]) {
+		test(`keeps icon-only model pickers at the toolbar control size regardless of stylesheet order (${secondary ? 'secondary' : 'input'} toolbar)`, async () => {
+			host.classList.add('monaco-workbench', 'interactive-session');
+			host.style.setProperty('--vscode-spacing-size60', '6px');
+			host.style.setProperty('--vscode-codiconFontSize-compact', '12px');
 
-		await timeout(0);
-		const splitPickerRule = [...document.styleSheets, ...document.adoptedStyleSheets]
-			.flatMap(sheet => Array.from(sheet.cssRules))
-			.flatMap(rule => rule instanceof CSSImportRule && rule.styleSheet ? Array.from(rule.styleSheet.cssRules) : [rule])
-			.find(rule => rule instanceof CSSStyleRule && rule.selectorText === '.interactive-session .chat-input-toolbar .chat-input-picker-item .action-label.model-picker-split');
-		assert.ok(splitPickerRule);
-		// Load the real split-picker rule last to exercise the conflicting stylesheet order.
-		dom.append(host, dom.$('style')).textContent = splitPickerRule.cssText;
+			await timeout(0);
+			const splitPickerRule = [...document.styleSheets, ...document.adoptedStyleSheets]
+				.flatMap(sheet => Array.from(sheet.cssRules))
+				.flatMap(rule => rule instanceof CSSImportRule && rule.styleSheet ? Array.from(rule.styleSheet.cssRules) : [rule])
+				.find(rule => rule instanceof CSSStyleRule && rule.selectorText === '.interactive-session :is(.chat-input-toolbar, .chat-secondary-input-toolbar) .chat-input-picker-item .action-label.model-picker-split');
+			assert.ok(splitPickerRule);
+			// Load the real split-picker rule last to exercise the conflicting stylesheet order.
+			dom.append(host, dom.$('style')).textContent = splitPickerRule.cssText;
 
-		const toolbar = dom.append(host, dom.$('.chat-input-toolbar'));
-		const item = dom.append(toolbar, dom.$('.chat-input-picker-item.model-picker-item.compact-picker'));
-		item.style.width = '22px';
-		const actionLabel = dom.append(item, dom.$('div.action-label.model-picker-split.compact.icon-only'));
-		const { primaryButton: button, secondaryButton } = renderChatInputPickerSplit(actionLabel);
-		button.classList.add('model-picker-section', 'model-picker-name');
-		secondaryButton.style.display = 'none';
-		button.style.minWidth = '22px';
-		const icon = dom.append(button, dom.$('span.codicon'));
+			const toolbar = secondary
+				? dom.append(dom.append(host, dom.$('.chat-secondary-toolbar')), dom.$('.chat-secondary-input-toolbar'))
+				: dom.append(host, dom.$('.chat-input-toolbar'));
+			const item = dom.append(toolbar, dom.$('.chat-input-picker-item.model-picker-item.compact-picker'));
+			item.style.width = '22px';
+			const actionLabel = dom.append(item, dom.$('div.action-label.model-picker-split.compact.icon-only'));
+			const { primaryButton: button, secondaryButton } = renderChatInputPickerSplit(actionLabel);
+			button.classList.add('model-picker-section', 'model-picker-name');
+			secondaryButton.style.display = 'none';
+			button.style.minWidth = '22px';
+			const icon = dom.append(button, dom.$('span.codicon'));
 
-		const measure = () => {
-			const actionBounds = actionLabel.getBoundingClientRect();
-			const buttonBounds = button.getBoundingClientRect();
-			const iconBounds = icon.getBoundingClientRect();
-			return {
-				action: { width: actionBounds.width, height: actionBounds.height },
-				button: { width: buttonBounds.width, height: buttonBounds.height },
-				icon: {
-					width: iconBounds.width,
-					height: iconBounds.height,
-					x: iconBounds.left - buttonBounds.left,
-					y: iconBounds.top - buttonBounds.top,
-				},
+			const measure = () => {
+				const actionBounds = actionLabel.getBoundingClientRect();
+				const buttonBounds = button.getBoundingClientRect();
+				const iconBounds = icon.getBoundingClientRect();
+				return {
+					action: { width: actionBounds.width, height: actionBounds.height },
+					button: { width: buttonBounds.width, height: buttonBounds.height },
+					icon: {
+						width: iconBounds.width,
+						height: iconBounds.height,
+						x: iconBounds.left - buttonBounds.left,
+						y: iconBounds.top - buttonBounds.top,
+					},
+				};
 			};
-		};
 
-		const compact = measure();
-		actionLabel.classList.add('minimal');
-		const minimal = measure();
-		const expected = {
-			action: { width: 22, height: 22 },
-			button: { width: 22, height: 22 },
-			icon: { width: 12, height: 12, x: 5, y: 5 },
-		};
-		assert.deepStrictEqual({ compact, minimal }, { compact: expected, minimal: expected });
-	});
+			const compact = measure();
+			actionLabel.classList.add('minimal');
+			const minimal = measure();
+			const expected = {
+				action: { width: 22, height: 22 },
+				button: { width: 22, height: 22 },
+				icon: { width: 12, height: 12, x: 5, y: 5 },
+			};
+			assert.deepStrictEqual({ compact, minimal }, { compact: expected, minimal: expected });
+		});
+	}
 
 });

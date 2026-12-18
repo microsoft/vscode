@@ -7,7 +7,7 @@
 	overflow: visible;
 }
 
-.interactive-session .chat-input-toolbar .chat-input-picker-item.model-picker-item .action-label.model-picker-split {
+.interactive-session :is(.chat-input-toolbar, .chat-secondary-input-toolbar) .chat-input-picker-item.model-picker-item .action-label.model-picker-split {
 	box-sizing: border-box;
 	width: 100%;
 	min-width: 0;
@@ -17,14 +17,14 @@
 	flex-shrink: 1;
 }
 
-.interactive-session .chat-input-toolbar .chat-input-picker-item .action-label.model-picker-split {
+.interactive-session :is(.chat-input-toolbar, .chat-secondary-input-toolbar) .chat-input-picker-item .action-label.model-picker-split {
 	padding: 0;
 	overflow: visible;
 	position: relative;
 	cursor: default;
 }
 
-.interactive-session .chat-input-toolbar .chat-input-picker-item .action-label.model-picker-split.icon-only .model-picker-section {
+.interactive-session :is(.chat-input-toolbar, .chat-secondary-input-toolbar) .chat-input-picker-item .action-label.model-picker-split.icon-only .model-picker-section {
 	width: 100%;
 	height: 100%;
 	padding: 0;
@@ -47,7 +47,7 @@
 	overflow: hidden;
 }
 
-.interactive-session .chat-input-toolbar .chat-input-picker-item.compact-picker .action-label.model-picker-split.compact {
+.interactive-session :is(.chat-input-toolbar, .chat-secondary-input-toolbar) .chat-input-picker-item.compact-picker .action-label.model-picker-split.compact {
 	justify-content: flex-start;
 }
 
@@ -59,7 +59,8 @@
 	white-space: nowrap;
 }
 
-.interactive-session .chat-input-toolbars > .chat-input-toolbar .chat-input-picker-item.model-picker-item .action-label.model-picker-split .model-picker-name .chat-input-picker-label {
+.interactive-session .chat-input-toolbars > .chat-input-toolbar .chat-input-picker-item.model-picker-item .action-label.model-picker-split .model-picker-name .chat-input-picker-label,
+.interactive-session .chat-secondary-toolbar .chat-secondary-input-toolbar .chat-input-picker-item.model-picker-item .action-label.model-picker-split .model-picker-name .chat-input-picker-label {
 	flex-shrink: 1;
 	overflow: hidden;
 	text-overflow: ellipsis;
@@ -79,7 +80,7 @@
 	line-height: var(--vscode-codiconFontSize-compact);
 }
 
-.interactive-session .chat-input-toolbar .chat-input-picker-item .action-label.model-picker-split.icon-only.minimal .model-picker-name {
+.interactive-session :is(.chat-input-toolbar, .chat-secondary-input-toolbar) .chat-input-picker-item .action-label.model-picker-split.icon-only.minimal .model-picker-name {
 	width: 22px;
 	height: 22px;
 	padding: 0;

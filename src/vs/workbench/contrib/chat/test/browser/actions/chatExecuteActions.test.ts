@@ -16,7 +16,7 @@ import { upcastPartial } from '../../../../../../base/test/common/mock.js';
 import { pasteWidgetVisibleCtx } from '../../../../../../editor/contrib/dropOrPasteInto/browser/copyPasteController.js';
 import { dropWidgetVisibleCtx } from '../../../../../../editor/contrib/dropOrPasteInto/browser/dropIntoEditorController.js';
 import { CommandsRegistry } from '../../../../../../platform/commands/common/commands.js';
-import { MenuId, registerAction2 } from '../../../../../../platform/actions/common/actions.js';
+import { Action2, MenuId, registerAction2 } from '../../../../../../platform/actions/common/actions.js';
 import { ContextKeyValue } from '../../../../../../platform/contextkey/common/contextkey.js';
 import { TestInstantiationService } from '../../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { KeybindingResolver, ResultKind } from '../../../../../../platform/keybinding/common/keybindingResolver.js';
@@ -29,7 +29,8 @@ import { ILogService, NullLogService } from '../../../../../../platform/log/comm
 import { IsSessionsWindowContext } from '../../../../../common/contextkeys.js';
 import { AGENT_HOST_EXISTING_SESSION_HARNESS_PICKER_ENABLED_CONTEXT_KEY } from '../../../../../../platform/agentHost/common/agentHostEnablementService.js';
 import { type IChatAcceptInputOptions, IChatWidget, IChatWidgetService } from '../../../browser/chat.js';
-import { CancelAction, ChatEditingSessionSubmitAction, ChatSubmitAction, createChatInputToolbarContext, ExecuteHandoffActionId, GetHandoffsActionId, OpenDelegationPickerAction, OpenModePickerAction, OpenSessionTargetPickerAction, registerChatExecuteActions } from '../../../browser/actions/chatExecuteActions.js';
+import { CancelAction, ChatEditingSessionSubmitAction, ChatSessionPrimaryPickerAction, ChatSubmitAction, createChatInputToolbarContext, ExecuteHandoffActionId, GetHandoffsActionId, OpenDelegationPickerAction, OpenModelPickerAction, OpenModePickerAction, OpenSessionTargetPickerAction, registerChatExecuteActions } from '../../../browser/actions/chatExecuteActions.js';
+import { ConfigureToolsAction } from '../../../browser/actions/chatToolActions.js';
 import { ChatQueueMessageAction, ChatSteerWithMessageAction } from '../../../browser/actions/chatQueueActions.js';
 import { AgentSessionProviders } from '../../../browser/agentSessions/agentSessions.js';
 import { isChatViewTitleActionContext } from '../../../common/actions/chatActions.js';
@@ -256,6 +257,46 @@ suite('OpenDelegationPickerAction', () => {
 		assert.strictEqual(action.desc.precondition.evaluate({
 			getValue: <T extends ContextKeyValue = ContextKeyValue>(key: string) => values[key] as T,
 		}), true);
+	});
+});
+
+suite('Chat input picker placement', () => {
+	ensureNoDisposablesAreLeakedInTestSuite();
+
+	function getMenus(action: Action2, values: Record<string, ContextKeyValue>): string[] {
+		const context = {
+			getValue: <T extends ContextKeyValue = ContextKeyValue>(key: string) => values[key] as T,
+		};
+		const menus = Array.isArray(action.desc.menu) ? action.desc.menu : action.desc.menu ? [action.desc.menu] : [];
+		return menus
+			.filter(menu => !menu.when || menu.when.evaluate(context))
+			.map(menu => menu.id === MenuId.ChatInput ? 'input' : menu.id === MenuId.ChatInputSecondary ? 'belowInput' : menu.id.id);
+	}
+
+	test('shows the pickers below the input while its toolbars are in line with its text', () => {
+		const values = {
+			[ChatContextKeys.enabled.key]: true,
+			[ChatContextKeys.location.key]: ChatAgentLocation.Chat,
+			[ChatContextKeys.chatModeKind.key]: ChatModeKind.Agent,
+		};
+		const cloudSession = {
+			[ChatContextKeys.chatSessionHasModels.key]: true,
+			[ChatContextKeys.chatSessionType.key]: AgentSessionProviders.Cloud,
+			[ChatContextKeys.lockedToCodingAgent.key]: true,
+		};
+		const getPlacement = (values: Record<string, ContextKeyValue>) => ({
+			mode: getMenus(new OpenModePickerAction(), values),
+			model: getMenus(new OpenModelPickerAction(), values),
+			tools: getMenus(new ConfigureToolsAction(), values),
+			cloudSessionOptions: getMenus(new ChatSessionPrimaryPickerAction(), { ...values, ...cloudSession }),
+		});
+		assert.deepStrictEqual({
+			default: getPlacement(values),
+			inlineToolbars: getPlacement({ ...values, [ChatContextKeys.inputToolbarsInline.key]: true }),
+		}, {
+			default: { mode: ['input'], model: ['input'], tools: ['input'], cloudSessionOptions: ['input'] },
+			inlineToolbars: { mode: ['belowInput'], model: ['belowInput'], tools: ['belowInput'], cloudSessionOptions: ['belowInput'] },
+		});
 	});
 });
 

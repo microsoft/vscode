@@ -397,6 +397,18 @@ export class OpenModelPickerAction extends Action2 {
 	static readonly ID = 'workbench.action.chat.openModelPicker';
 
 	constructor() {
+		const when = ContextKeyExpr.and(
+			// Hide the model picker while a delegation (continue in) target is pending
+			ChatContextKeys.hasPendingDelegationTarget.negate(),
+			ContextKeyExpr.or(
+				ChatContextKeys.lockedToCodingAgent.negate(),
+				ChatContextKeys.chatSessionHasTargetedModels),
+			ContextKeyExpr.or(
+				ContextKeyExpr.equals(ChatContextKeys.location.key, ChatAgentLocation.Chat),
+				ContextKeyExpr.equals(ChatContextKeys.location.key, ChatAgentLocation.EditorInline),
+				ContextKeyExpr.equals(ChatContextKeys.location.key, ChatAgentLocation.Notebook),
+				ContextKeyExpr.equals(ChatContextKeys.location.key, ChatAgentLocation.Terminal))
+		);
 		super({
 			id: OpenModelPickerAction.ID,
 			title: localize2('interactive.openModelPicker.label', "Open Model Picker"),
@@ -408,24 +420,18 @@ export class OpenModelPickerAction extends Action2 {
 				when: ChatContextKeys.inChatInput
 			},
 			precondition: ChatContextKeys.enabled,
-			menu: {
+			menu: [{
 				id: MenuId.ChatInput,
 				order: 3,
 				group: 'navigation',
-				when:
-					ContextKeyExpr.and(
-						// Hide the model picker while a delegation (continue in) target is pending
-						ChatContextKeys.hasPendingDelegationTarget.negate(),
-						ContextKeyExpr.or(
-							ChatContextKeys.lockedToCodingAgent.negate(),
-							ChatContextKeys.chatSessionHasTargetedModels),
-						ContextKeyExpr.or(
-							ContextKeyExpr.equals(ChatContextKeys.location.key, ChatAgentLocation.Chat),
-							ContextKeyExpr.equals(ChatContextKeys.location.key, ChatAgentLocation.EditorInline),
-							ContextKeyExpr.equals(ChatContextKeys.location.key, ChatAgentLocation.Notebook),
-							ContextKeyExpr.equals(ChatContextKeys.location.key, ChatAgentLocation.Terminal))
-					)
-			}
+				when: ContextKeyExpr.and(ChatContextKeys.inputToolbarsInline.negate(), when)
+			}, {
+				// Below the input, after the other pickers, where it aligns to the end of the row
+				id: MenuId.ChatInputSecondary,
+				order: 100,
+				group: 'navigation',
+				when: ContextKeyExpr.and(ChatContextKeys.inputToolbarsInline, when)
+			}]
 		});
 	}
 
@@ -483,6 +489,16 @@ export class OpenModePickerAction extends Action2 {
 	static readonly ID = 'workbench.action.chat.openModePicker';
 
 	constructor() {
+		const when = ContextKeyExpr.and(
+			ChatContextKeys.enabled,
+			ChatContextKeys.agentPickerInAttachContext.negate(),
+			ChatContextKeys.location.isEqualTo(ChatAgentLocation.Chat),
+			ChatContextKeys.inQuickChat.negate(),
+			// Hide the agent picker while a delegation (continue in) target is pending
+			ChatContextKeys.hasPendingDelegationTarget.negate(),
+			ContextKeyExpr.or(
+				ChatContextKeys.lockedToCodingAgent.negate(),
+				ChatContextKeys.chatSessionHasCustomAgentTarget));
 		super({
 			id: OpenModePickerAction.ID,
 			title: localize2('interactive.openModePicker.label', "Open Agent Picker"),
@@ -503,16 +519,14 @@ export class OpenModePickerAction extends Action2 {
 				{
 					id: MenuId.ChatInput,
 					order: 1,
-					when: ContextKeyExpr.and(
-						ChatContextKeys.enabled,
-						ChatContextKeys.agentPickerInAttachContext.negate(),
-						ChatContextKeys.location.isEqualTo(ChatAgentLocation.Chat),
-						ChatContextKeys.inQuickChat.negate(),
-						// Hide the agent picker while a delegation (continue in) target is pending
-						ChatContextKeys.hasPendingDelegationTarget.negate(),
-						ContextKeyExpr.or(
-							ChatContextKeys.lockedToCodingAgent.negate(),
-							ChatContextKeys.chatSessionHasCustomAgentTarget)),
+					when: ContextKeyExpr.and(ChatContextKeys.inputToolbarsInline.negate(), when),
+					group: 'navigation',
+				},
+				{
+					// Below the input, ahead of the permission picker
+					id: MenuId.ChatInputSecondary,
+					order: 0.6,
+					when: ContextKeyExpr.and(ChatContextKeys.inputToolbarsInline, when),
 					group: 'navigation',
 				},
 			]
@@ -640,7 +654,7 @@ export class ChatSessionPrimaryPickerAction extends Action2 {
 			precondition: ChatContextKeys.enabled,
 			menu: [
 				{
-					// Cloud sessions: keep on the primary chat input toolbar
+					// Cloud sessions: keep on the primary chat input toolbar, unless that holds only what is in line with the text
 					id: MenuId.ChatInput,
 					order: 4,
 					group: 'navigation',
@@ -648,6 +662,7 @@ export class ChatSessionPrimaryPickerAction extends Action2 {
 						ContextKeyExpr.and(
 							ChatContextKeys.chatSessionHasModels,
 							ChatContextKeys.chatSessionType.isEqualTo(AgentSessionProviders.Cloud),
+							ChatContextKeys.inputToolbarsInline.negate(),
 							ChatContextKeys.lockedToCodingAgent
 						)
 				},
@@ -662,7 +677,10 @@ export class ChatSessionPrimaryPickerAction extends Action2 {
 					when:
 						ContextKeyExpr.and(
 							ChatContextKeys.chatSessionHasModels,
-							ChatContextKeys.chatSessionType.notEqualsTo(AgentSessionProviders.Cloud),
+							ContextKeyExpr.or(
+								ChatContextKeys.chatSessionType.notEqualsTo(AgentSessionProviders.Cloud),
+								ChatContextKeys.inputToolbarsInline
+							),
 							ContextKeyExpr.or(
 								IsSessionsWindowContext.negate(),
 								ChatContextKeys.chatSessionType.notEqualsTo(AgentSessionProviders.Background)

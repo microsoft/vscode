@@ -624,6 +624,11 @@
 	pointer-events: auto;
 }
 
+/* With inline toolbars, the model picker ends the row of pickers below the input, which leaves the timestamp no room there. */
+.interactive-item-container.interactive-request.editing .chat-edit-input-container.inline-toolbars + .chat-request-timestamp-container {
+	margin-top: 0;
+}
+
 /* Not in session chats, which pad it themselves, whatever window shows them. */
 .monaco-workbench:not(.agent-sessions-workbench) .interactive-item-container.interactive-request.editing .chat-request-timestamp-container:where(:not(.sessions-chat *)) {
 	box-sizing: border-box;
@@ -2090,6 +2095,63 @@ have to be updated for changes to the rules above, or to support more deeply nes
 	margin-top: 4px;
 }
 
+/* Inline toolbars: Add Context leads the text and the execute toolbar trails it
+	while the text fits on one line beside them. Once it does not (`.multiline`),
+	both show below the text. `ChatInputPart` sizes the editor for either. */
+.interactive-session .interactive-input-part.inline-toolbars .chat-input-container {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	column-gap: var(--vscode-spacing-size40);
+}
+
+.interactive-session .interactive-input-part.inline-toolbars .chat-input-container:not(.multiline) {
+	padding-bottom: 0;
+}
+
+.interactive-session .interactive-input-part.inline-toolbars .chat-input-container > .chat-attachments-container {
+	order: -2;
+	flex: 0 0 100%;
+}
+
+.interactive-session .interactive-input-part.inline-toolbars .chat-input-container > .chat-editor-container {
+	flex: 1 1 0;
+	min-width: 0;
+}
+
+.interactive-session .interactive-input-part.inline-toolbars .chat-input-container.multiline > .chat-editor-container {
+	order: -1;
+	flex-basis: 100%;
+}
+
+/* The editor ends at the execute toolbar rather than at the input's edge. */
+.monaco-workbench .interactive-session .interactive-input-part.inline-toolbars .chat-input-container.working:not(.multiline) > .chat-editor-container {
+	margin-right: 0;
+	padding-right: 0;
+}
+
+.interactive-session .interactive-input-part.inline-toolbars .chat-input-container > .chat-input-toolbars {
+	flex: 0 0 auto;
+}
+
+.interactive-session .interactive-input-part.inline-toolbars .chat-input-container:not(.multiline) > .chat-input-toolbars {
+	margin-top: 0;
+}
+
+.interactive-session .interactive-input-part.inline-toolbars .chat-input-leading-toolbars.has-no-actions {
+	display: none;
+}
+
+.interactive-session .interactive-input-part.inline-toolbars .chat-input-leading-toolbars > .chat-input-toolbar {
+	flex: 0 0 auto;
+}
+
+/* Below the text, the execute toolbar keeps to the end of the row. */
+.interactive-session .interactive-input-part.inline-toolbars .chat-input-container.multiline > .chat-input-toolbars:not(.chat-input-leading-toolbars) {
+	flex: 1 1 auto;
+	justify-content: flex-end;
+}
+
 .interactive-session .chat-secondary-toolbar {
 	display: flex;
 	align-items: center;
@@ -2157,6 +2219,22 @@ have to be updated for changes to the rules above, or to support more deeply nes
 				white-space: nowrap;
 			}
 
+			.model-picker-badge {
+				display: inline-flex;
+				align-items: center;
+				margin-left: 4px;
+				flex-shrink: 0;
+				font-size: var(--vscode-codiconFontSize-compact);
+
+				.codicon.codicon-info {
+					color: var(--vscode-problemsInfoIcon-foreground);
+				}
+
+				.codicon.codicon-warning-compact {
+					color: var(--vscode-problemsWarningIcon-foreground);
+				}
+			}
+
 			.codicon + .chat-input-picker-label {
 				margin-left: 6px;
 			}
@@ -2170,6 +2248,21 @@ have to be updated for changes to the rules above, or to support more deeply nes
 			flex-shrink: 0;
 		}
 	}
+}
+
+/* With inline toolbars, the secondary toolbar holds the input's pickers: the
+	model picker and what follows it keep to the end of the row. */
+.interactive-session .interactive-input-part.inline-toolbars .chat-secondary-toolbar .chat-secondary-input-toolbar {
+	flex: 1 1 auto;
+}
+
+.interactive-session .interactive-input-part.inline-toolbars .chat-secondary-toolbar .chat-secondary-input-toolbar .action-item.model-picker-item {
+	margin-left: auto;
+}
+
+/* Only the model picker gives up width, truncating its name, before the pickers compact. */
+.interactive-session .interactive-input-part.inline-toolbars .chat-secondary-toolbar .chat-secondary-input-toolbar .monaco-action-bar > .actions-container > .action-item:not(.model-picker-item) {
+	flex-shrink: 0;
 }
 
 .interactive-session .chat-secondary-toolbar .chat-input-picker-item .action-label {

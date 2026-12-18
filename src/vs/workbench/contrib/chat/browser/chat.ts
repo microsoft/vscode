@@ -324,6 +324,8 @@ export interface IChatWidgetViewOptions {
 	renderArtifactsWidget?: boolean;
 	renderStyle?: 'compact' | 'minimal';
 	renderInputToolbarBelowInput?: boolean;
+	/** Shows the input's toolbars in line with its text and its pickers below it; see {@link IChatInputPartOptions.inlineInputToolbars}. */
+	inlineInputToolbars?: boolean;
 	/** Whether to create the toolbar backed by {@link MenuId.ChatInputSecondary}. */
 	renderSecondaryToolbar?: boolean;
 	/** Whether to create the toolbar backed by {@link MenuId.ChatInputStatus}. A host can render its own. */

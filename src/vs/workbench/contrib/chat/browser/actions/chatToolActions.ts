@@ -134,6 +134,10 @@ export class ConfigureToolsAction extends Action2 {
 	public static ID = 'workbench.action.chat.configureTools';
 
 	constructor() {
+		const when = ContextKeyExpr.and(
+			ChatContextKeys.chatModeKind.isEqualTo(ChatModeKind.Agent),
+			ChatContextKeys.lockedToCodingAgent.negate(),
+		);
 		super({
 			id: ConfigureToolsAction.ID,
 			title: localize('label', "Configure Tools..."),
@@ -142,13 +146,16 @@ export class ConfigureToolsAction extends Action2 {
 			category: CHAT_CATEGORY,
 			precondition: ChatContextKeys.chatModeKind.isEqualTo(ChatModeKind.Agent),
 			menu: [{
-				when: ContextKeyExpr.and(
-					ChatContextKeys.chatModeKind.isEqualTo(ChatModeKind.Agent),
-					ChatContextKeys.lockedToCodingAgent.negate(),
-				),
+				when: ContextKeyExpr.and(ChatContextKeys.inputToolbarsInline.negate(), when),
 				id: MenuId.ChatInput,
 				group: 'navigation',
 				order: 100,
+			}, {
+				// Below the input, beside the model picker
+				when: ContextKeyExpr.and(ChatContextKeys.inputToolbarsInline, when),
+				id: MenuId.ChatInputSecondary,
+				group: 'navigation',
+				order: 101,
 			}]
 		});
 	}

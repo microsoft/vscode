@@ -3029,6 +3029,9 @@ export class ChatWidget extends Disposable implements IChatWidget {
 		this.inputContainer = dom.$('.chat-edit-input-container');
 		item.requestTimestampContainer.before(this.inputContainer);
 		this.createInput(this.inputContainer, undefined, store);
+		if (this.input.inlineInputToolbars) {
+			this.inputContainer.classList.add('inline-toolbars');
+		}
 		if (this._respondent) {
 			this.input.setModelSessionTypeOverride({ sessionType: this._respondent.respondent.modelSessionType }, this._respondent.resource);
 		}
@@ -3221,6 +3224,7 @@ export class ChatWidget extends Disposable implements IChatWidget {
 			renderInputRequests: this.viewOptions.rendererOptions?.renderInputRequests,
 			renderStyle: options?.renderStyle === 'minimal' ? 'compact' : options?.renderStyle,
 			renderInputToolbarBelowInput: options?.renderInputToolbarBelowInput ?? false,
+			inlineInputToolbars: this.viewOptions.inlineInputToolbars,
 			renderSecondaryToolbar: this.viewOptions.renderSecondaryToolbar ?? true,
 			renderStatusToolbar: this.viewOptions.renderStatusToolbar,
 			menus: {
