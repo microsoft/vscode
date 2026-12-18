@@ -614,7 +614,7 @@ export class ExplorerView extends ViewPane implements IExplorerView {
 			this.onFocusChanged(e.elements);
 		}));
 		this.onFocusChanged([]);
-		// Open when selecting via keyboard
+		// Open files from the tree
 		this._register(this.tree.onDidOpen(async e => {
 			const element = e.element;
 			if (!element) {
@@ -654,7 +654,12 @@ export class ExplorerView extends ViewPane implements IExplorerView {
 				this.telemetryService.publicLog2<WorkbenchActionExecutedEvent, WorkbenchActionExecutedClassification>('workbenchActionExecuted', { id: 'workbench.files.openFile', from: 'explorer' });
 				try {
 					this.delegate?.willOpenElement(e.browserEvent);
-					await this.editorService.openEditor({ resource: element.resource, options: { preserveFocus: e.editorOptions.preserveFocus, pinned: e.editorOptions.pinned, source: EditorOpenSource.USER } }, e.sideBySide ? SIDE_GROUP : ACTIVE_GROUP);
+					const focusEditor = !e.sideBySide && DOM.isMouseEvent(e.browserEvent) && e.browserEvent.button === 0 && e.browserEvent.detail === 1
+						&& this.configurationService.getValue<boolean>('explorer.focusEditorOnSingleClick');
+					await this.editorService.openEditor({
+						resource: element.resource,
+						options: { preserveFocus: focusEditor ? false : e.editorOptions.preserveFocus, pinned: e.editorOptions.pinned, source: EditorOpenSource.USER }
+					}, e.sideBySide ? SIDE_GROUP : ACTIVE_GROUP);
 				} finally {
 					this.delegate?.didOpenElement();
 				}
