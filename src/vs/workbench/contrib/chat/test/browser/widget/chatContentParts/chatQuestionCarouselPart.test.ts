@@ -3062,6 +3062,25 @@ suite('ChatQuestionCarouselPart', () => {
 			assert.deepStrictEqual(s.questions, [[{ selected: ['mocha'], words: '', options: [{ id: 'a', label: 'mocha', value: 'mocha', recommended: true }, { id: 'b', label: 'vitest', value: 'vitest' }] }]], 'credit sees the agent\'s recommendation the question showed');
 		});
 
+		test('beside a suggestion that differs from it, the option the agent labels as recommended is selected; with no suggestion, the selection is as before', () => {
+			const s = stubSuggestions({});
+			const { configure, marks } = withHovers(s);
+			createWidget(createPendingCarousel([{
+				id: 'q1', type: 'singleSelect', title: 'Which one?',
+				options: [{ id: 'a', label: 'Other', value: 'other' }, { id: 'b', label: 'Preferred (recommended)', value: 'preferred' }],
+			}]), undefined, mainWindow.document.body, configure);
+			const before = items().map(i => i.getAttribute('aria-selected'));
+
+			s.suggest({ selectedOptions: ['Other'] });
+			assert.deepStrictEqual({ before, marks: marks(), interactions: s.interactions }, {
+				before: ['true', 'false'],
+				marks: [{ checked: false, by: undefined }, { checked: true, by: 'Recommended by the agent' }],
+				interactions: [],
+			});
+			submit();
+			assert.deepStrictEqual(submittedAnswers?.get('q1'), { selectedValue: 'preferred', freeformValue: undefined });
+		});
+
 		test('a suggestion that agrees with the agent shows one checkmark for both, and is reported shown', () => {
 			const s = stubSuggestions({ selectedOptions: ['vitest (Recommended)'] });
 			const { configure, marks } = withHovers(s);
@@ -3072,12 +3091,12 @@ suite('ChatQuestionCarouselPart', () => {
 			});
 		});
 
-		test('a multi-select question keeps every option the agent recommends checked, and of a suggestion shows only the picks it shares', () => {
+		test('a multi-select question keeps every option the agent recommends, by default or by label, checked, and of a suggestion shows only the picks it shares', () => {
 			const s = stubSuggestions({ selectedOptions: ['Recurring tasks', 'Reminders'], freeform: 'a weekly review view' });
 			const { configure, marks } = withHovers(s);
 			createWidget(createPendingCarousel([{
-				id: 'q1', type: 'multiSelect', title: 'Which features?', defaultValue: ['a', 'b'],
-				options: [{ id: 'a', label: 'Recurring tasks', value: 'recurring' }, { id: 'b', label: 'Subtasks', value: 'subtasks' }, { id: 'c', label: 'Reminders', value: 'reminders' }],
+				id: 'q1', type: 'multiSelect', title: 'Which features?', defaultValue: ['a'],
+				options: [{ id: 'a', label: 'Recurring tasks', value: 'recurring' }, { id: 'b', label: 'Subtasks (recommended)', value: 'subtasks' }, { id: 'c', label: 'Reminders', value: 'reminders' }],
 			}]), undefined, mainWindow.document.body, configure);
 			assert.deepStrictEqual(marks(), [
 				{ checked: true, by: 'Recommended by the agent and Next Action Prediction' },

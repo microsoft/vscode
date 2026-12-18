@@ -1426,6 +1426,16 @@ export class ChatQuestionCarouselPart extends Disposable implements IChatContent
 		return (question.options ?? []).map(option => this.isRecommendedByAgent(question, option) ? { ...option, recommended: true } : option);
 	}
 
+	/** While a suggestion is for an untouched question, what the question selects: the suggestion's picks it shows, then the agent's recommendation. */
+	private suggestedSelection(question: IChatQuestion): string[] {
+		const suggestion = suggestedAnswerForQuestion(this._answerClaim.value?.answer, this.carousel.questions.indexOf(question), this.carousel.questions.length);
+		if (this._touched.has(question.id) || (!suggestion?.selectedOptions?.length && !suggestion?.freeform)) {
+			return [];
+		}
+		const recommended = getOptionsWithDefaultsFirst(question).filter(({ option }) => this.isRecommendedByAgent(question, option)).map(({ option }) => option.label);
+		return [...suggestedOptionLabels(this.suggestionFor(question)?.selectedOptions, question.options ?? []), ...recommended];
+	}
+
 	/** Whether the agent recommends the option: one of its defaults, or one it labels as recommended. */
 	private isRecommendedByAgent(question: IChatQuestion, option: { readonly id: string; readonly label: string }): boolean {
 		return (Array.isArray(question.defaultValue) ? question.defaultValue : [question.defaultValue]).includes(option.id) || /\(recommended\)/i.test(option.label);
@@ -1608,14 +1618,14 @@ export class ChatQuestionCarouselPart extends Disposable implements IChatContent
 				selectedIndex = index;
 			}
 		});
-		// Until the user answers it, a suggested pick is the selection, so submitting as is sends it.
-		const suggestedIndex = this._touched.has(question.id) ? -1 : orderedOptions.findIndex(({ option }) => this.isSuggestedOption(question, option.label));
+		// Until the user answers it, a suggestion selects its pick, or else the agent's recommendation, so submitting as is sends it.
+		const suggested = this.suggestedSelection(question)[0];
+		const suggestedIndex = orderedOptions.findIndex(({ option }) => option.label === suggested);
 		if (suggestedIndex !== -1) {
 			selectedIndex = suggestedIndex;
 		} else if (this.suggestedOwnWords(question)) {
-			// A suggested answer in the user's own words selects no option, so it isn't mistaken for the agent's default
-			// or for the option the carousel selected before the suggestion came. A user's own pick marks the question
-			// answered, so it never gets here.
+			// A suggested answer in the user's own words selects no option, so it isn't mistaken for the option the
+			// carousel selected before the suggestion came. A user's own pick marks the question answered, so it never gets here.
 			selectedIndex = -1;
 		}
 
@@ -1859,15 +1869,15 @@ export class ChatQuestionCarouselPart extends Disposable implements IChatContent
 		this._focusAnswer = () => listItems[focusedIndex]?.focus();
 		let firstCheckedIndex = -1;
 
-		// Until the user answers it, the suggested picks are the selection, so submitting as is sends them.
-		const suggestedPicks = !this._touched.has(question.id) && orderedOptions.some(({ option }) => this.isSuggestedOption(question, option.label));
-		// A suggested answer only in the user's own words checks no option, not even the agent's defaults.
-		const ownWordsOnly = !suggestedPicks && !!this.suggestedOwnWords(question);
+		// Until the user answers it, a suggestion checks its picks and the agent's recommendation, so submitting as is sends them.
+		const suggestedPicks = this.suggestedSelection(question);
+		// A suggested answer only in the user's own words checks no option.
+		const ownWordsOnly = !suggestedPicks.length && !!this.suggestedOwnWords(question);
 		orderedOptions.forEach(({ option }, index) => {
 			// Determine initial checked state
 			let isChecked = false;
-			if (suggestedPicks) {
-				isChecked = this.isSuggestedOption(question, option.label) || defaultOptionIds.includes(option.id);
+			if (suggestedPicks.length) {
+				isChecked = suggestedPicks.includes(option.label);
 			} else if (ownWordsOnly) {
 				isChecked = false;
 			} else if (previousSelectedValues && previousSelectedValues.length > 0) {
