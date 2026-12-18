@@ -4,15 +4,18 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
-import { spy } from 'sinon';
+import { mkdir, mkdtemp, rm, writeFile } from 'fs/promises';
+import { tmpdir } from 'os';
+import { spy, stub } from 'sinon';
 import { timeout } from '../../../../../base/common/async.js';
-import { Event } from '../../../../../base/common/event.js';
+import { Emitter, Event } from '../../../../../base/common/event.js';
 import { DisposableStore, toDisposable } from '../../../../../base/common/lifecycle.js';
 import { Schemas } from '../../../../../base/common/network.js';
+import { join } from '../../../../../base/common/path.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { PluginFormat, toParsedAgent, toParsedSkill, type IParsedRule } from '../../../../agentPlugins/common/pluginParsers.js';
-import { IFileService } from '../../../../files/common/files.js';
+import { FileChangesEvent, FileChangeType, IFileService } from '../../../../files/common/files.js';
 import { createInMemoryFileService } from '../../../../files/test/common/inMemoryFileService.js';
 import { NullLogService } from '../../../../log/common/log.js';
 import { CustomizationType, McpServerStatus, type AgentSelection, type DirectoryCustomization, type HookCustomization, type McpServerCustomization } from '../../../common/state/protocol/state.js';
@@ -21,6 +24,7 @@ import type { ISdkResolvedCustomizations } from '../../../node/claude/claudeSdkP
 import { ClaudeCustomizationWatcher, buildDiscoveredCustomizations, mapDiscoveredCustomizations, resolveClaudeAgentName } from '../../../node/claude/customizations/claudeSessionCustomizationDiscovery.js';
 import { CLAUDE_BUILTIN_AGENTS } from '../../../node/claude/customizations/claudeBuiltinCommands.js';
 import type { IResolvedNativePlugin } from '../../../node/claude/customizations/scan/claudeNativePluginScan.js';
+import { watchCustomizationDirectory } from '../../../node/shared/customizationWatcher.js';
 import { claudeTestUserHome as userHome, claudeTestWorkspace as workspace, seedFile } from './claudeCustomizationTestUtils.js';
 
 suite('claudeSessionCustomizationDiscovery', () => {
@@ -472,13 +476,77 @@ suite('claudeSessionCustomizationDiscovery', () => {
 			await seed('/workspace/.claude/commands/new.md');
 			await changed;
 
-			const paths = (recursive: boolean) => watch.args.filter(([, options]) => options?.recursive === recursive).map(([uri]) => uri.path).sort();
+			const paths = (recursive: boolean) => [...new Set(watch.args.filter(([, options]) => options?.recursive === recursive).map(([uri]) => uri.path))].sort();
 			assert.deepStrictEqual({ shallow: paths(false), recursive: paths(true) }, {
-				shallow: ['/home/.claude', '/other/.claude', '/workspace', '/workspace/.claude'],
+				shallow: ['/home', '/home/.claude', '/other', '/other/.claude', '/workspace', '/workspace/.claude'],
 				recursive: [
 					'/home/.claude/plugins', '/other/.claude/skills', '/workspace/.claude/commands', '/workspace/.claude/rules',
 				],
 			});
+		});
+
+		test('replaces a home settings watch on a directory update and notices removal from an additional root', async () => {
+			const changes = disposables.add(new Emitter<FileChangesEvent>());
+			const events = stub(fileService, 'onDidFilesChange').value(changes.event);
+			disposables.add(toDisposable(() => events.restore()));
+			const watch = spy(fileService, 'createWatcher');
+			disposables.add(toDisposable(() => watch.restore()));
+			const additional = URI.joinPath(workspace, 'other');
+			await seed('/home/.claude/settings.json', '{}');
+			await seed('/workspace/other/.claude/settings.json', '{}');
+			const watcher = disposables.add(new ClaudeCustomizationWatcher([workspace, additional], userHome, fileService, new NullLogService(), debounceMs));
+			watch.resetHistory();
+
+			const replaced = Event.toPromise(watcher.onDidChange);
+			changes.fire(new FileChangesEvent([{ resource: URI.joinPath(userHome, '.claude'), type: FileChangeType.UPDATED }], false));
+			await replaced;
+			const removed = Event.toPromise(watcher.onDidChange);
+			changes.fire(new FileChangesEvent([{ resource: URI.joinPath(additional, '.claude'), type: FileChangeType.DELETED }], false));
+			await removed;
+			assert.deepStrictEqual(watch.args.map(([uri]) => uri.path), ['/home/.claude']);
+		});
+
+		test('still watches known customization directories when listing .claude fails', async () => {
+			const seeded = Event.toPromise(fileService.onDidFilesChange);
+			await seed('/workspace/.claude/agents/a.md');
+			await seeded;
+			const provider = fileService.getProvider(Schemas.inMemory)!;
+			const readdir = stub(provider, 'readdir').rejects(new Error('temporarily unavailable'));
+			disposables.add(toDisposable(() => readdir.restore()));
+			const watch = spy(fileService, 'watch');
+			disposables.add(toDisposable(() => watch.restore()));
+			const watcher = disposables.add(new ClaudeCustomizationWatcher(workspace, userHome, fileService, new NullLogService(), debounceMs));
+			const changed = Event.toPromise(watcher.onDidChange);
+			await seed('/workspace/.claude/settings.json', '{}');
+			await changed;
+			assert.deepStrictEqual(watch.args.filter(([, options]) => options?.recursive).map(([uri]) => uri.path), ['/workspace/.claude/agents']);
+		});
+
+		test('watches named settings on a resolved macOS volume without traversing worktrees', async function () {
+			this.timeout(10_000);
+			const directory = URI.file(await mkdtemp(join(tmpdir(), 'claude-mounted-')));
+			const settings = URI.joinPath(directory, 'settings.json');
+			const realpath = stub(fileService, 'realpath').resolves(URI.file('/Volumes/team/project/.claude'));
+			disposables.add(toDisposable(() => realpath.restore()));
+			const watch = spy(fileService, 'watch');
+			disposables.add(toDisposable(() => watch.restore()));
+			const watches = disposables.add(new DisposableStore());
+			try {
+				await writeFile(settings.fsPath, '{}');
+				let changed = false;
+				watches.add(watchCustomizationDirectory(fileService, new NullLogService(), directory, [settings], event => {
+					changed ||= event.contains(settings, FileChangeType.UPDATED);
+				}, true));
+				await mkdir(join(directory.fsPath, 'worktrees'));
+				for (let i = 0; i < 50 && !changed; i++) {
+					await writeFile(settings.fsPath, JSON.stringify({ i }));
+					await timeout(100);
+				}
+				assert.deepStrictEqual({ changed, directoryWatches: watch.callCount }, { changed: true, directoryWatches: 0 });
+			} finally {
+				watches.dispose();
+				await rm(directory.fsPath, { recursive: true, force: true });
+			}
 		});
 
 		test('fires once (debounced) for changes under watched roots and ignores unrelated edits', async () => {

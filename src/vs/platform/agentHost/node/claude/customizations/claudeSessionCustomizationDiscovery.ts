@@ -4,12 +4,12 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { URI } from '../../../../../base/common/uri.js';
-import { extUriBiasedIgnorePathCase, isEqual, isEqualOrParent } from '../../../../../base/common/resources.js';
+import { dirname, isEqual, isEqualOrParent } from '../../../../../base/common/resources.js';
 import { Emitter, Event } from '../../../../../base/common/event.js';
 import { RunOnceScheduler } from '../../../../../base/common/async.js';
-import { Disposable, DisposableResourceMap, IDisposable } from '../../../../../base/common/lifecycle.js';
-import { ResourceMap } from '../../../../../base/common/map.js';
-import { FileChangeType, FileOperationResult, IFileService, IFileStat, toFileOperationResult } from '../../../../files/common/files.js';
+import { Disposable, DisposableResourceMap } from '../../../../../base/common/lifecycle.js';
+import { ResourceSet } from '../../../../../base/common/map.js';
+import { FileChangesEvent, FileChangeType, FileOperationResult, IFileService, toFileOperationResult } from '../../../../files/common/files.js';
 import { ILogService } from '../../../../log/common/log.js';
 import { makeMcpServerCustomization, parseAgentFile, toParsedAgent, type IParsedAgent, type IParsedRule, type IParsedSkill } from '../../../../agentPlugins/common/pluginParsers.js';
 import { CustomizationType, type AgentSelection, type McpServerCustomization } from '../../../common/state/protocol/channels-session/state.js';
@@ -22,6 +22,7 @@ import type { IResolvedNativePlugin } from './scan/claudeNativePluginScan.js';
 import { CLAUDE_BUILTIN_AGENTS, buildClaudeBuiltinSkillsContainer, buildSdkBuiltinSkillsContainer } from './claudeBuiltinCommands.js';
 import { distinctClaudeWorkingDirectories } from './claudeMultiRootCustomizationDiscovery.js';
 import { findMostSpecificClaudeWorkspaceRoot } from './claudeCustomizationPolicy.js';
+import { watchCustomizationDirectory } from '../../shared/customizationWatcher.js';
 
 /**
  * The Claude SDK's built-in default agent. Hidden from the picker:
@@ -438,6 +439,7 @@ const customizationDirectories = [...additionalRootDirectories, 'commands', 'rul
 
 interface IClaudeWatchScope {
 	readonly base: URI;
+	readonly files: readonly URI[];
 	readonly directories: readonly URI[];
 	revision: number;
 }
@@ -448,7 +450,10 @@ export class ClaudeCustomizationWatcher extends Disposable {
 	private static readonly DEBOUNCE_MS = 300;
 
 	private readonly _files: URI[];
+	private readonly _scopes: IClaudeWatchScope[] = [];
+	private readonly _baseWatches = this._register(new DisposableResourceMap());
 	private readonly _recursiveWatches = this._register(new DisposableResourceMap());
+	private readonly _pendingRestarts = new ResourceSet();
 	private readonly _scheduler: RunOnceScheduler;
 
 	private readonly _onDidChange = this._register(new Emitter<void>());
@@ -463,81 +468,106 @@ export class ClaudeCustomizationWatcher extends Disposable {
 	) {
 		super();
 
-		this._scheduler = this._register(new RunOnceScheduler(() => this._onDidChange.fire(), debounceMs));
+		this._scheduler = this._register(new RunOnceScheduler(() => {
+			for (const uri of this._pendingRestarts) {
+				this._watchDirectory(uri);
+			}
+			this._pendingRestarts.clear();
+			this._onDidChange.fire();
+		}, debounceMs));
 		const roots = URI.isUri(workingDirectories) ? [workingDirectories] : workingDirectories ?? [];
 		const primary = roots[0];
 		this._files = claudeMemoryFiles(primary, userHome);
 		if (primary) {
-			this._register(this._watch(primary, false));
 			this._files.push(URI.joinPath(primary, '.mcp.json'));
 		}
 
-		const scopes: IClaudeWatchScope[] = [];
 		for (const root of distinctClaudeWorkingDirectories([...roots, userHome])) {
 			const base = URI.joinPath(root, '.claude');
 			const names = isEqual(root, primary) || isEqual(root, userHome) ? customizationDirectories : additionalRootDirectories;
-			const scope = { base, directories: names.map(name => URI.joinPath(base, name)), revision: 0 };
-			scopes.push(scope);
+			const files = this._files.filter(file => isEqual(dirname(file), base));
+			files.push(URI.joinPath(base, 'settings.json'), URI.joinPath(base, 'settings.local.json'));
+			const scope = { base, files, directories: names.map(name => URI.joinPath(base, name)), revision: 0 };
+			this._scopes.push(scope);
 
-			// Recursing from .claude would allocate a Linux watch per directory under worktrees/.
-			this._register(this._watch(base, false));
-			this._files.push(URI.joinPath(base, 'settings.json'), URI.joinPath(base, 'settings.local.json'));
+			const targets = [base, ...this._files.filter(file => isEqual(dirname(file), root))];
+			this._register(watchCustomizationDirectory(_fileService, _logService, root, targets, this._onFilesChanged));
+			this._watchBase(scope);
 			void this._refreshWatches(scope);
 		}
 
-		this._register(this._fileService.onDidFilesChange(event => {
-			let changed = this._files.some(file => event.contains(file));
-			for (const scope of scopes) {
-				const baseCreated = event.contains(scope.base, FileChangeType.ADDED);
-				if (baseCreated || scope.directories.some(dir => event.contains(dir))) {
-					void this._refreshWatches(scope, baseCreated);
+		this._register(this._fileService.onDidFilesChange(this._onFilesChanged));
+	}
+
+	private _watchBase(scope: IClaudeWatchScope): void {
+		// Recursing from .claude would allocate a Linux watch per directory under worktrees/.
+		this._baseWatches.set(scope.base, watchCustomizationDirectory(this._fileService, this._logService, scope.base, [...scope.files, ...scope.directories], this._onFilesChanged));
+	}
+
+	private _watchDirectory(uri: URI): void {
+		try {
+			this._recursiveWatches.set(uri, this._fileService.watch(uri, { recursive: true, excludes: [] }));
+		} catch (error) {
+			this._logService.warn(`[ClaudeCustomizationWatcher] failed to watch '${uri.toString()}'`, error);
+		}
+	}
+
+	private readonly _onFilesChanged = (event: FileChangesEvent): void => {
+		let changed = this._files.some(file => event.contains(file));
+		for (const scope of this._scopes) {
+			const baseChanged = event.contains(scope.base);
+			if (baseChanged) {
+				this._baseWatches.deleteAndDispose(scope.base);
+				if (event.contains(scope.base, FileChangeType.ADDED, FileChangeType.UPDATED)) {
+					this._watchBase(scope);
 				}
-				changed ||= scope.directories.some(dir => event.affects(dir));
+				changed ||= !event.contains(scope.base, FileChangeType.ADDED);
 			}
-			if (changed) {
+			if (baseChanged || scope.directories.some(dir => event.contains(dir))) {
+				void this._refreshWatches(scope, event);
+			}
+			changed ||= scope.files.some(file => event.contains(file)) || scope.directories.some(dir => event.affects(dir));
+		}
+		if (changed) {
+			this._scheduler.schedule();
+		}
+	};
+
+	/** Only watch existing directories: missing watch targets would be polled individually. */
+	private async _refreshWatches(scope: IClaudeWatchScope, event?: FileChangesEvent): Promise<void> {
+		const revision = ++scope.revision;
+		const baseCreated = event?.contains(scope.base, FileChangeType.ADDED);
+		const targets = baseCreated ? [...scope.directories, ...scope.files] : scope.directories;
+		await Promise.all(targets.map(async uri => {
+			let stat;
+			try {
+				stat = await this._fileService.stat(uri);
+			} catch (error) {
+				if (toFileOperationResult(error) !== FileOperationResult.FILE_NOT_FOUND) {
+					this._logService.warn(`[ClaudeCustomizationWatcher] failed to stat '${uri.toString()}'`, error);
+					return;
+				}
+			}
+			if (this._store.isDisposed || revision !== scope.revision) {
+				return;
+			}
+
+			if (scope.directories.includes(uri)) {
+				if (!stat?.isDirectory) {
+					this._pendingRestarts.delete(uri);
+					this._recursiveWatches.deleteAndDispose(uri);
+				} else if (!this._recursiveWatches.has(uri) && !this._pendingRestarts.has(uri)) {
+					this._watchDirectory(uri);
+				} else if (event?.contains(scope.base) || event?.contains(uri)) {
+					// Reacquiring in the same batch would reuse Parcel's watch on the old inode.
+					this._recursiveWatches.deleteAndDispose(uri);
+					this._pendingRestarts.add(uri);
+					this._scheduler.schedule();
+				}
+			}
+			if (baseCreated && stat) {
 				this._scheduler.schedule();
 			}
 		}));
-	}
-
-	private _watch(uri: URI, recursive: boolean): IDisposable {
-		try {
-			return this._fileService.watch(uri, { recursive, excludes: [] });
-		} catch (error) {
-			this._logService.warn(`[ClaudeCustomizationWatcher] failed to watch '${uri.toString()}': ${error instanceof Error ? error.message : String(error)}`);
-			return Disposable.None;
-		}
-	}
-
-	/** Only watch existing directories: missing watch targets would be polled individually. */
-	private async _refreshWatches(scope: IClaudeWatchScope, baseCreated = false): Promise<void> {
-		const revision = ++scope.revision;
-		const children = new ResourceMap<IFileStat>(uri => extUriBiasedIgnorePathCase.getComparisonKey(uri));
-		try {
-			for (const child of (await this._fileService.resolve(scope.base)).children ?? []) {
-				children.set(child.resource, child);
-			}
-		} catch (error) {
-			if (toFileOperationResult(error) !== FileOperationResult.FILE_NOT_FOUND) {
-				this._logService.warn(`[ClaudeCustomizationWatcher] failed to resolve '${scope.base.toString()}'`, error);
-				return;
-			}
-		}
-		if (this._store.isDisposed || revision !== scope.revision) {
-			return;
-		}
-
-		for (const uri of scope.directories) {
-			if (!children.get(uri)?.isDirectory) {
-				this._recursiveWatches.deleteAndDispose(uri);
-			} else if (!this._recursiveWatches.has(uri)) {
-				this._recursiveWatches.set(uri, this._watch(uri, true));
-			}
-		}
-
-		// A new .claude may already contain customizations, or only SDK runtime files.
-		if (baseCreated && (this._files.some(file => children.has(file)) || scope.directories.some(dir => this._recursiveWatches.has(dir)))) {
-			this._scheduler.schedule();
-		}
 	}
 }

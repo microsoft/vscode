@@ -33,6 +33,7 @@ import { withMcpServerSourceMeta, withMcpServerSourcePluginMeta } from '../../co
 import { AgentHostHooksEnabledConfigKey, AgentHostWorkspaceTrustConfigKey, platformRootSchema } from '../../common/agentHostSchema.js';
 import { isAgentHostWorkspaceTrusted } from '../../common/agentHostWorkspaceTrust.js';
 import { IAgentConfigurationService } from '../agentConfigurationService.js';
+import { watchCustomizationDirectory } from '../shared/customizationWatcher.js';
 import { ICopilotHomeService } from '../../../environment/common/copilotHome.js';
 import { Promises } from '../../../../base/node/pfs.js';
 
@@ -235,7 +236,7 @@ export class SessionCustomizationDiscovery extends Disposable {
 	private _instructionCacheStale = false;
 
 	private readonly _userHome: URI;
-	private readonly _watchers = new ResourceMap<IWatchSpec & { readonly disposable: IDisposable }>();
+	private readonly _watchers = new ResourceMap<IWatchSpec & { readonly disposable: IDisposable; stale?: boolean }>();
 
 	/** Working directories opened through a symbolic link, with the real path the runtime reports files under. */
 	private _linkedWorkingDirectories: readonly { readonly opened: URI; readonly real: URI }[] = [];
@@ -264,20 +265,33 @@ export class SessionCustomizationDiscovery extends Disposable {
 		}));
 		// The working directories are fixed, so their links are resolved once, alongside the first discovery.
 		this._linkedWorkingDirectoriesResolved = this._resolveLinkedWorkingDirectories().then(linked => { this._linkedWorkingDirectories = linked; });
-		this._register(this._fileService.onDidFilesChange(e => {
-			for (const watcher of this._watchers.values()) {
-				for (const [uri, trigger] of watcher.resourcesToWatch) {
-					if (isTriggered(e, uri, trigger)) {
-						// Recompute the discovered locations on the next discover() so that
-						// added or removed customization locations are picked up.
-						this._discoveryPaths = undefined;
-						this._instructionCacheStale = true;
-						this._scheduleRefresh();
-						return;
-					}
+		this._register(this._fileService.onDidFilesChange(this._onFilesChanged));
+	}
+
+	private readonly _onFilesChanged = (event: FileChangesEvent): void => {
+		for (const watcher of this._watchers.values()) {
+			for (const [uri, trigger] of watcher.resourcesToWatch) {
+				if (isTriggered(event, uri, trigger)) {
+					this._invalidateDiscovery(event);
+					return;
 				}
 			}
-		}));
+		}
+	};
+
+	private _invalidateDiscovery(event: FileChangesEvent): void {
+		// Release replaced recursive roots before rediscovery so Parcel doesn't reuse the old inode.
+		for (const [root, watcher] of this._watchers) {
+			if (event.contains(root) || event.contains(uriDirname(root))) {
+				watcher.stale = true;
+				if (watcher.recursive) {
+					watcher.disposable.dispose();
+				}
+			}
+		}
+		this._discoveryPaths = undefined;
+		this._instructionCacheStale = true;
+		this._scheduleRefresh();
 	}
 
 	private _scheduleRefresh(): void {
@@ -545,6 +559,9 @@ export class SessionCustomizationDiscovery extends Disposable {
 
 			// Fixed hook settings and agent instructions only need their named files, not the entire subtree.
 			if (discoveredDir.files.length > 0) {
+				if (discoveredDir.type === DiscoveredType.Hook) {
+					filesToWatch.push(discoveredDir.uri);
+				}
 				for (const file of discoveredDir.files) {
 					filesToWatch.push(file.uri);
 				}
@@ -560,7 +577,10 @@ export class SessionCustomizationDiscovery extends Disposable {
 		// The SDK discovers nested Claude agents and flat commands, but omits commands from skills.getDiscoveryPaths().
 		for (const root of this._workingDirectories) {
 			directoriesToWatch.set(joinPath(root, '.claude', 'agents'), true);
-			directoriesToWatch.set(joinPath(root, '.claude', 'commands'), false);
+			const commands = joinPath(root, '.claude', 'commands');
+			if (!directoriesToWatch.has(commands)) {
+				directoriesToWatch.set(commands, false);
+			}
 		}
 
 		for (const dirUri of directoriesToWatch.keys()) {
@@ -1405,10 +1425,10 @@ export class SessionCustomizationDiscovery extends Disposable {
 
 
 	private _reconcileWatchers(nextWatchRootUris: ResourceMap<IWatchSpec>): void {
-		// Dispose watchers that are gone or whose recursive flag changed.
 		for (const [rootUri, watcher] of this._watchers.entries()) {
 			const next = nextWatchRootUris.get(rootUri);
-			if (!next || next.recursive !== watcher.recursive) {
+			const targetsChanged = next && !next.recursive && (watcher.resourcesToWatch.size !== next.resourcesToWatch.size || [...next.resourcesToWatch.keys()].some(uri => !watcher.resourcesToWatch.has(uri)));
+			if (!next || watcher.stale || targetsChanged || next.recursive !== watcher.recursive) {
 				watcher.disposable.dispose();
 				this._watchers.delete(rootUri);
 			}
@@ -1425,7 +1445,9 @@ export class SessionCustomizationDiscovery extends Disposable {
 				continue;
 			}
 			try {
-				const disposable = this._fileService.watch(rootUri, { recursive: next.recursive, excludes: [] });
+				const disposable = next.recursive
+					? this._fileService.watch(rootUri, { recursive: true, excludes: [] })
+					: watchCustomizationDirectory(this._fileService, this._logService, rootUri, [...next.resourcesToWatch.keys()], this._onFilesChanged);
 				this._watchers.set(rootUri, { recursive: next.recursive, resourcesToWatch: next.resourcesToWatch, disposable });
 			} catch (err) {
 				this._logService.warn(`[SessionCustomizationDiscovery] Failed to watch '${rootUri.toString()}': ${err instanceof Error ? err.message : String(err)}`);

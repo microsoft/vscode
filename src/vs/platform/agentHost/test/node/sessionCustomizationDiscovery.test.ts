@@ -5,19 +5,19 @@
 
 import assert from 'assert';
 import { CopilotClient } from '@microsoft/copilot-sdk';
-import { spy } from 'sinon';
+import { spy, stub } from 'sinon';
 import { DeferredPromise, raceTimeout, timeout } from '../../../../base/common/async.js';
 import { VSBuffer } from '../../../../base/common/buffer.js';
 import { CancellationToken, CancellationTokenSource } from '../../../../base/common/cancellation.js';
 import { CancellationError } from '../../../../base/common/errors.js';
-import { Event } from '../../../../base/common/event.js';
+import { Emitter, Event } from '../../../../base/common/event.js';
 import { toDisposable } from '../../../../base/common/lifecycle.js';
 import { Schemas } from '../../../../base/common/network.js';
 import { URI } from '../../../../base/common/uri.js';
 import { basename } from '../../../../base/common/resources.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import { FileService } from '../../../files/common/fileService.js';
-import { IFileService } from '../../../files/common/files.js';
+import { FileChangesEvent, FileChangeType, IFileService } from '../../../files/common/files.js';
 import { createInMemoryFileService } from '../../../files/test/common/inMemoryFileService.js';
 import { TestInstantiationService } from '../../../instantiation/test/common/instantiationServiceMock.js';
 import { ILogService, NullLogService } from '../../../log/common/log.js';
@@ -480,6 +480,50 @@ suite('SessionCustomizationDiscovery', () => {
 			recursive: ['/workspace/.claude/agents', '/workspace/.github/hooks'],
 			worktree: false, agent: true, command: true, claude: true, copilot: true, hooks: true,
 		});
+	});
+
+	test('reattaches shallow watches when only the containing directory is updated', async () => {
+		const changes = disposables.add(new Emitter<FileChangesEvent>());
+		const events = stub(fileService, 'onDidFilesChange').value(changes.event);
+		disposables.add(toDisposable(() => events.restore()));
+		const watch = spy(fileService, 'createWatcher');
+		disposables.add(toDisposable(() => watch.restore()));
+		const directories = ['/workspace/.claude', '/workspace/.github/copilot', '/workspace/.claude/commands'];
+		for (const directory of directories) {
+			await fileService.createFolder(inMemoryPathToUri(directory));
+		}
+		const client = hookDiscoveryClient(async () => ({ hooks: [], warnings: [], errors: [] }));
+		const discovery = disposables.add(instantiationService.createInstance(SessionCustomizationDiscovery, [workspace], userHome, inMemoryPathToUri));
+		await discovery.discover(client, CancellationToken.None);
+
+		let refreshes = 0;
+		disposables.add(discovery.onDidChange(() => refreshes++));
+		const reattached: string[] = [];
+		for (const directory of directories) {
+			watch.resetHistory();
+			changes.fire(new FileChangesEvent([{ resource: inMemoryPathToUri(directory), type: FileChangeType.UPDATED }], false));
+			await discovery.discover(client, CancellationToken.None);
+			reattached.push(...watch.args.map(([uri]) => uri.path));
+		}
+		assert.deepStrictEqual({ refreshes, reattached: reattached.sort() }, {
+			refreshes: 3,
+			reattached: ['/workspace/.claude', '/workspace/.claude/commands', '/workspace/.claude/commands', '/workspace/.github/copilot'],
+		});
+	});
+
+	test('keeps the recursive SDK skill watch when commands is a skill root', async () => {
+		const commands = '/workspace/.claude/commands';
+		await seed(`${commands}/nested/SKILL.md`);
+		const watch = spy(fileService, 'watch');
+		disposables.add(toDisposable(() => watch.restore()));
+		const client = hookDiscoveryClient(async () => ({ hooks: [], warnings: [], errors: [] }));
+		client.rpc.skills.getDiscoveryPaths = async () => ({
+			paths: [{ path: commands, scope: 'project', preferredForCreation: false, projectPath: workspace.fsPath }],
+		});
+		const discovery = disposables.add(instantiationService.createInstance(SessionCustomizationDiscovery, [workspace], userHome, inMemoryPathToUri));
+		await discovery.discover(client, CancellationToken.None);
+
+		assert.deepStrictEqual(watch.args.filter(([uri]) => uri.path === commands).map(([, options]) => options?.recursive), [true]);
 	});
 
 	test('watches COPILOT_HOME settings for hook changes without offering the home as a hook directory', async () => {
