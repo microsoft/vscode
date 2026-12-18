@@ -201,7 +201,9 @@ suite('ChatService', () => {
 		ChatSendResult.assertSent(initial);
 		await initial.data.responseCompletePromise;
 		prompt = true;
-		const retry = service.resendRequest(model.getRequests()[0], undefined, false, () => true);
+		let created = 0;
+		const options = { attempt: 1, onDidCreateResponse: () => { created++; } };
+		const retry = service.resendRequest(model.getRequests()[0], options, false, () => true);
 		prompt = false;
 		const next = await service.sendRequest(model.sessionResource, 'next');
 		ChatSendResult.assertSent(next);
@@ -209,10 +211,27 @@ suite('ChatService', () => {
 		await confirmation.complete(true);
 		await retry;
 		const latest = model.getRequests()[1];
-		await service.resendRequest(latest, undefined, false, () => false);
+		await service.resendRequest(latest, options, false, () => false);
 		assert.strictEqual(model.lastRequest, latest);
-		await service.resendRequest(latest, { attempt: 1 }, false, () => true);
+		await service.resendRequest(latest, options, false, () => true);
+		assert.strictEqual(created, 1);
 		assert.deepStrictEqual(model.getRequests().map(request => [request.message.text, request.attempt]), [['first', 0], ['next', 1]]);
+	});
+
+	test('a guarded retry keeps the original turn when the required model is unavailable', async () => {
+		const uri = URI.file('/workspace/required.agent.md');
+		const prompts = new MockPromptsService();
+		prompts.setCustomModes([upcastPartial<ICustomAgent>({ uri, enabled: true, model: ['sonnet'], modelPolicy: 'required' })]);
+		instantiationService.stub(IPromptsService, prompts);
+		const service = createChatService();
+		const model = startSessionModel(service).object;
+		const initial = await service.sendRequest(model.sessionResource, 'first');
+		ChatSendResult.assertSent(initial);
+		await initial.data.responseCompletePromise;
+		const original = model.getRequests()[0];
+		model.inputModel.setState({ mode: { id: uri.toString(), kind: ChatModeKind.Agent } });
+		await assert.rejects(service.resendRequest(original, undefined, false, () => true), /No model required by the selected agent is currently available/);
+		assert.strictEqual(model.lastRequest, original);
 	});
 
 	test('canceling sandbox migration prevents send, queue and retry without removing history', async () => {

@@ -5,7 +5,6 @@
 
 import assert from 'assert';
 import { mainWindow } from '../../../../../../base/browser/window.js';
-import { Emitter } from '../../../../../../base/common/event.js';
 import { MarkdownString } from '../../../../../../base/common/htmlContent.js';
 import { IDisposable, toDisposable } from '../../../../../../base/common/lifecycle.js';
 import { observableValue } from '../../../../../../base/common/observable.js';
@@ -22,7 +21,7 @@ import { IChatWidgetService, IChatWidget, IChatAccessibilityService } from '../.
 import { ChatWidget } from '../../../browser/widget/chatWidget.js';
 import { IChatEditingSession, IModifiedFileEntry } from '../../../common/editing/chatEditingService.js';
 import { type IChatSendRequestOptions, IChatService } from '../../../common/chatService/chatService.js';
-import { IChatChangeEvent, IChatModel, IChatRequestModel } from '../../../common/model/chatModel.js';
+import { IChatModel, IChatRequestModel, IChatResponseModel } from '../../../common/model/chatModel.js';
 import { IChatResponseViewModel } from '../../../common/model/chatViewModel.js';
 import { ChatAgentLocation, ChatModeKind } from '../../../common/constants.js';
 import { CommandsRegistry } from '../../../../../../platform/commands/common/commands.js';
@@ -90,12 +89,11 @@ suite('RetryChatAction', () => {
 		const sessionResource = URI.parse('test://session');
 		const request = createMockRequest('last');
 		const response = { ...createMockResponseVM(sessionResource, request.id), isComplete: true, response: { value: [] } };
-		const changes = store.add(new Emitter<IChatChangeEvent>());
 		const active = observableValue('active', false);
 		const blocked = observableValue('blocked', false);
 		const readOnly = observableValue('readOnly', false);
 		const model = upcastPartial<IChatModel>({
-			lastRequest: request, getRequests: () => [request], onDidChange: changes.event,
+			lastRequest: request, getRequests: () => [request],
 			hasActiveRequest: active, isInputBlocked: blocked, isReadOnly: readOnly,
 		});
 		const items = [response];
@@ -106,13 +104,13 @@ suite('RetryChatAction', () => {
 		const sent: string[] = [];
 		const chatService = new class extends MockChatService {
 			override getSession() { return model; }
-			override async resendRequest(target: IChatRequestModel, _options?: IChatSendRequestOptions, _preserveId?: boolean, canRetry?: () => boolean) {
+			override async resendRequest(target: IChatRequestModel, options?: IChatSendRequestOptions, _preserveId?: boolean, canRetry?: () => boolean) {
 				await Promise.resolve();
 				if (canRetry && !canRetry()) {
 					return;
 				}
 				sent.push(target.id);
-				changes.fire({ kind: 'addRequest', request: target });
+				options?.onDidCreateResponse?.(upcastPartial<IChatResponseModel>({}));
 			}
 		};
 		const accessibility = upcastPartial<IChatAccessibilityService>({ acceptRequest: () => { sent.push('announced'); } });

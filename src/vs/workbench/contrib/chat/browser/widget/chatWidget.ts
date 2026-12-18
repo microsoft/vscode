@@ -4365,16 +4365,13 @@ export class ChatWidget extends Disposable implements IChatWidget {
 			location: this.location,
 			...this.getSelectedModelRequestOptions(),
 			...this.getModeRequestOptions(),
+			onDidCreateResponse: response => {
+				if (response) {
+					this.chatAccessibilityService.acceptRequest(sessionResource, false, model);
+				}
+			},
 		};
-		// A resend can be declined before the replacement request is created.
-		const accepted = Event.once(Event.filter(model.onDidChange, e => e.kind === 'addRequest' && e.request.message === lastRequest.message))(() => {
-			this.chatAccessibilityService.acceptRequest(sessionResource, false, model);
-		});
-		try {
-			await this.chatService.resendRequest(lastRequest, options, false, canRetry);
-		} finally {
-			accepted.dispose();
-		}
+		await this.chatService.resendRequest(lastRequest, options, false, canRetry);
 	}
 
 	private _cancelGoalSummary(): void {
