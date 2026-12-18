@@ -1347,7 +1347,8 @@ export class KebabCaseAction extends AbstractCaseAction {
 
 	private static caseBoundary = new BackwardsCompatibleRegExp('(\\p{Ll})(\\p{Lu})', 'gmu');
 	private static singleLetters = new BackwardsCompatibleRegExp('(\\p{Lu}|\\p{N})(\\p{Lu}\\p{Ll})', 'gmu');
-	private static underscoreBoundary = new BackwardsCompatibleRegExp('(\\S)(_)(\\S)', 'gm');
+	// The lookahead leaves the character after `_` unconsumed, so it can start the next match (`a_b_c`).
+	private static underscoreBoundary = new BackwardsCompatibleRegExp('(\\S)_(?=\\S)', 'gm');
 
 	constructor() {
 		super({
@@ -1369,7 +1370,7 @@ export class KebabCaseAction extends AbstractCaseAction {
 		}
 
 		return text
-			.replace(underscoreBoundary, '$1-$3')
+			.replace(underscoreBoundary, '$1-')
 			.replace(caseBoundary, '$1-$2')
 			.replace(singleLetters, '$1-$2')
 			.toLocaleLowerCase();
