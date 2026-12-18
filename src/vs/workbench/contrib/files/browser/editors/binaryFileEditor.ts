@@ -3,7 +3,22 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import './media/binaryFileEditor.css';
+import { $, addDisposableListener, EventType } from '../../../../../base/browser/dom.js';
+import { Button } from '../../../../../base/browser/ui/button/button.js';
+import { cancelOnDispose, CancellationToken } from '../../../../../base/common/cancellation.js';
+import { isCancellationError } from '../../../../../base/common/errors.js';
+import { DisposableStore } from '../../../../../base/common/lifecycle.js';
+import { PagedModel } from '../../../../../base/common/paging.js';
+import { language } from '../../../../../base/common/platform.js';
+import { URI } from '../../../../../base/common/uri.js';
 import { localize } from '../../../../../nls.js';
+import { SortBy, SortOrder } from '../../../../../platform/extensionManagement/common/extensionManagement.js';
+import { IExtensionRecommendationNotificationService } from '../../../../../platform/extensionRecommendations/common/extensionRecommendations.js';
+import { ILogService } from '../../../../../platform/log/common/log.js';
+import { INotificationService } from '../../../../../platform/notification/common/notification.js';
+import { Link } from '../../../../../platform/opener/browser/link.js';
+import { defaultButtonStyles } from '../../../../../platform/theme/browser/defaultStyles.js';
 import { BaseBinaryResourceEditor } from '../../../../browser/parts/editor/binaryEditor.js';
 import { ITelemetryService } from '../../../../../platform/telemetry/common/telemetry.js';
 import { IThemeService } from '../../../../../platform/theme/common/themeService.js';
@@ -13,11 +28,14 @@ import { BINARY_FILE_EDITOR_ID, BINARY_TEXT_FILE_MODE } from '../../common/files
 import { IStorageService } from '../../../../../platform/storage/common/storage.js';
 import { IEditorOptions } from '../../../../../platform/editor/common/editor.js';
 import { IInstantiationService } from '../../../../../platform/instantiation/common/instantiation.js';
-import { IEditorResolverService, ResolvedStatus, ResolvedEditor } from '../../../../services/editor/common/editorResolverService.js';
+import { globMatchesResource, IEditorResolverService, ResolvedStatus, ResolvedEditor } from '../../../../services/editor/common/editorResolverService.js';
 import { OpenWithEditorPicker } from '../../../../services/editor/browser/openWithEditorPicker.js';
 import { isEditorInputWithOptions } from '../../../../common/editor.js';
 import { DiffEditorInput } from '../../../../common/editor/diffEditorInput.js';
 import { IEditorGroup } from '../../../../services/editor/common/editorGroupsService.js';
+import { IEditorService } from '../../../../services/editor/common/editorService.js';
+import { IExtensionIgnoredRecommendationsService } from '../../../../services/extensionRecommendations/common/extensionRecommendations.js';
+import { ExtensionState, IExtension, IExtensionsWorkbenchService } from '../../../extensions/common/extensions.js';
 
 /**
  * An implementation of editor for binary files that cannot be displayed.
@@ -32,7 +50,13 @@ export class BinaryFileEditor extends BaseBinaryResourceEditor {
 		@IThemeService themeService: IThemeService,
 		@IEditorResolverService private readonly editorResolverService: IEditorResolverService,
 		@IStorageService storageService: IStorageService,
-		@IInstantiationService private readonly instantiationService: IInstantiationService
+		@IInstantiationService private readonly instantiationService: IInstantiationService,
+		@IExtensionsWorkbenchService private readonly extensionsWorkbenchService: IExtensionsWorkbenchService,
+		@IExtensionRecommendationNotificationService private readonly recommendationService: IExtensionRecommendationNotificationService,
+		@IExtensionIgnoredRecommendationsService private readonly ignoredRecommendationsService: IExtensionIgnoredRecommendationsService,
+		@IEditorService private readonly editorService: IEditorService,
+		@INotificationService private readonly notificationService: INotificationService,
+		@ILogService private readonly logService: ILogService
 	) {
 		super(
 			BinaryFileEditor.ID,
@@ -44,6 +68,117 @@ export class BinaryFileEditor extends BaseBinaryResourceEditor {
 			themeService,
 			storageService
 		);
+	}
+
+	protected override async getAdditionalContent(input: EditorInput, disposables: DisposableStore): Promise<HTMLElement | undefined> {
+		const suffix = this.getBinaryFileExtension(input);
+		if (!input.resource || !suffix || this.group.activeEditor !== input || this.recommendationService.hasToIgnoreRecommendationNotifications()) {
+			return undefined;
+		}
+
+		const query = `ext:${suffix.slice(1)}`;
+		const token = cancelOnDispose(disposables);
+		let viewer;
+		try {
+			viewer = await this.findViewer(input.resource, query, token);
+		} catch (error) {
+			if (!isCancellationError(error)) {
+				this.logService.warn('Could not look up a binary file viewer', error);
+			}
+			return undefined;
+		}
+		if (!viewer || token.isCancellationRequested) {
+			return undefined;
+		}
+
+		const { extension, viewType, installCount } = viewer;
+		const container = $('.binary-editor-recommendation', { role: 'group', 'aria-label': localize('viewer', "Recommended extension for {0} files", suffix) });
+		const row = container.appendChild($('.viewer-extension'));
+		if (extension.iconUrl) {
+			const icon = row.appendChild($<HTMLImageElement>('img', { alt: '' }));
+			disposables.add(addDisposableListener(icon, EventType.ERROR, () => icon.remove()));
+			icon.src = extension.iconUrl;
+		}
+		const details = row.appendChild($('.viewer-details'));
+		disposables.add(this.instantiationService.createInstance(Link, details, {
+			label: extension.displayName, href: extension.url ?? ''
+		}, { opener: () => this.extensionsWorkbenchService.open(extension).catch(error => this.notificationService.error(error)) }));
+		details.appendChild($('.viewer-publisher', undefined, localize('publisher', "{0} · {1} installs", extension.publisherDisplayName, installCount.toLocaleString(language))));
+
+		const install = disposables.add(new Button(row, defaultButtonStyles));
+		const setInstallLabel = (label: string, ariaLabel = label) => {
+			install.label = label;
+			install.setAriaLabel(ariaLabel);
+		};
+		const resetInstall = () => {
+			install.enabled = true;
+			setInstallLabel(localize('installAndOpen', "Install and Open"), localize('installViewer', "Install {0} and Open File", extension.displayName));
+		};
+		resetInstall();
+		disposables.add(install.onDidClick(async () => {
+			install.enabled = false;
+			setInstallLabel(localize('installing', "Installing..."));
+			try {
+				await this.extensionsWorkbenchService.install(extension, { enable: true });
+			} catch (error) {
+				if (!isCancellationError(error)) {
+					this.notificationService.error(error);
+				}
+				if (!token.isCancellationRequested) {
+					resetInstall();
+				}
+				return;
+			}
+			if (token.isCancellationRequested || this.group.activeEditor !== input || !input.resource) {
+				return;
+			}
+			setInstallLabel(localize('installed', "Installed"));
+			if (this.editorResolverService.getEditors(input.resource).some(editor => editor.id === viewType)) {
+				await this.editorService.replaceEditors([{ editor: input, replacement: { resource: input.resource, options: { override: viewType } } }], this.group)
+					.catch(error => this.notificationService.error(error));
+			} else {
+				this.notificationService.info(localize('viewerUnavailable', "{0} is installed but its editor is not available for this file.", extension.displayName));
+			}
+		}));
+
+		disposables.add(this.instantiationService.createInstance(Link, container, {
+			label: localize('findMoreViewers', "Find More Extensions for {0} Files", suffix), href: ''
+		}, { opener: () => this.extensionsWorkbenchService.openSearch(query).catch(error => this.notificationService.error(error)) }));
+		return container;
+	}
+
+	private async findViewer(resource: URI, query: string, token: CancellationToken): Promise<{ extension: IExtension; viewType: string; installCount: number } | undefined> {
+		const results = new PagedModel(await this.extensionsWorkbenchService.queryGallery({ text: query, sortBy: SortBy.InstallCount, sortOrder: SortOrder.Descending, pageSize: 10 }, token));
+		const ignored = this.ignoredRecommendationsService.ignoredRecommendations;
+		for (let i = 0; i < results.length; i++) {
+			const extension = await results.resolve(i, token);
+			if (!extension || token.isCancellationRequested) {
+				break;
+			}
+			const installCount = extension.installCount;
+			if (installCount !== undefined && installCount <= 50_000) {
+				break;
+			}
+			if (!installCount || extension.state !== ExtensionState.Uninstalled || extension.deprecationInfo || ignored.includes(extension.identifier.id.toLowerCase())) {
+				continue;
+			}
+
+			try {
+				const manifest = await extension.getManifest(token);
+				const editor = manifest?.contributes?.customEditors?.find(editor => editor.viewType && editor.selector?.some(selector =>
+					selector.filenamePattern && selector.filenamePattern !== '*' && selector.filenamePattern !== '**/*' && globMatchesResource(selector.filenamePattern, resource)
+				));
+				if (editor && !token.isCancellationRequested && await this.extensionsWorkbenchService.canInstall(extension) === true) {
+					return { extension, viewType: editor.viewType, installCount };
+				}
+			} catch (error) {
+				if (isCancellationError(error)) {
+					throw error;
+				}
+				this.logService.warn('Could not check a binary file viewer', error);
+			}
+		}
+		return undefined;
 	}
 
 	private async openInternal(input: EditorInput, options: IEditorOptions | undefined): Promise<void> {

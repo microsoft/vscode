@@ -20,7 +20,7 @@ import { EditorPlaceholder, IEditorPlaceholderContents } from './editorPlacehold
 import { IEditorGroup } from '../../../services/editor/common/editorGroupsService.js';
 
 // Arbitrary file extensions can contain personal information.
-const knownFileExtensions = [
+const knownBinaryFileExtensions = [
 	'.doc', '.docx', '.pdf', '.ppt', '.pptx', '.xls', '.xlsm', '.xlsx',
 	'.7z', '.apk', '.gz', '.jar', '.rar', '.tar', '.tgz', '.vsix', '.whl', '.zip',
 	'.a', '.bin', '.class', '.dll', '.elf', '.exe', '.lib', '.lnk', '.o', '.obj', '.pdb', '.pyc', '.so', '.wasm',
@@ -28,6 +28,10 @@ const knownFileExtensions = [
 	'.h5', '.joblib', '.mat', '.nc', '.npy', '.npz', '.onnx', '.pkl', '.pt', '.pth', '.safetensors',
 	'.blend', '.glb', '.heic', '.jpeg', '.jpg', '.m4a', '.mov', '.mp4', '.png', '.psd', '.stl', '.tif', '.tiff',
 	'.otf', '.ttf', '.woff', '.woff2',
+] as const;
+
+const knownFileExtensions = [
+	...knownBinaryFileExtensions,
 	'.c', '.cpp', '.csv', '.html', '.ipynb', '.java', '.js', '.json', '.log', '.md', '.py', '.sql', '.ts', '.tsv', '.txt', '.xml', '.yaml', '.yml',
 ] as const;
 
@@ -95,10 +99,20 @@ export abstract class BaseBinaryResourceEditor extends EditorPlaceholder {
 		}
 
 		this.pendingWarningTelemetry = false;
-		const extension = this.input.resource && extname(this.input.resource).toLowerCase();
 		this.telemetryService.publicLog2<BinaryFileWarningShownEvent, BinaryFileWarningShownClassification>('binaryFileWarningShown', {
-			fileExtension: !extension || extension === '.' ? 'none' : isOneOf(extension, knownFileExtensions) ? extension : 'other'
+			fileExtension: this.getFileExtension(this.input)
 		});
+	}
+
+	protected getBinaryFileExtension(input: EditorInput) {
+		// Avoid automatic Marketplace searches for text formats with broad language tags.
+		const extension = this.getFileExtension(input);
+		return isOneOf(extension, knownBinaryFileExtensions) ? extension : undefined;
+	}
+
+	private getFileExtension(input: EditorInput): BinaryFileWarningShownEvent['fileExtension'] {
+		const extension = input.resource && extname(input.resource).toLowerCase();
+		return !extension || extension === '.' ? 'none' : isOneOf(extension, knownFileExtensions) ? extension : 'other';
 	}
 
 	protected async getContents(input: EditorInput, options: IEditorOptions): Promise<IEditorPlaceholderContents> {

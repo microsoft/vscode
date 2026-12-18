@@ -16,7 +16,8 @@ import { ScrollbarVisibility } from '../../../../base/common/scrollable.js';
 import { IThemeService } from '../../../../platform/theme/common/themeService.js';
 import { Dimension, size, clearNode, $, EventHelper } from '../../../../base/browser/dom.js';
 import { CancellationToken } from '../../../../base/common/cancellation.js';
-import { DisposableStore, IDisposable, MutableDisposable } from '../../../../base/common/lifecycle.js';
+import { onUnexpectedError } from '../../../../base/common/errors.js';
+import { DisposableStore, MutableDisposable } from '../../../../base/common/lifecycle.js';
 import { IStorageService } from '../../../../platform/storage/common/storage.js';
 import { assertReturnsAllDefined } from '../../../../base/common/types.js';
 import { ICommandService } from '../../../../platform/commands/common/commands.js';
@@ -53,7 +54,7 @@ export abstract class EditorPlaceholder extends EditorPane {
 
 	private container: HTMLElement | undefined;
 	private scrollbar: DomScrollableElement | undefined;
-	private readonly inputDisposable = this._register(new MutableDisposable());
+	private readonly inputDisposable = this._register(new MutableDisposable<DisposableStore>());
 
 	constructor(
 		id: string,
@@ -86,19 +87,17 @@ export abstract class EditorPlaceholder extends EditorPane {
 			return;
 		}
 
-		// Render Input
-		this.inputDisposable.value = await this.renderInput(input, options);
-	}
-
-	private async renderInput(input: EditorInput, options: IEditorOptions | undefined): Promise<IDisposable> {
 		const [container, scrollbar] = assertReturnsAllDefined(this.container, this.scrollbar);
 
 		// Reset any previous contents
+		const disposables = this.inputDisposable.value = new DisposableStore();
 		clearNode(container);
 
 		// Delegate to implementation for contents
-		const disposables = new DisposableStore();
 		const { icon, label, actions } = await this.getContents(input, options, disposables);
+		if (disposables.isDisposed || token.isCancellationRequested) {
+			return;
+		}
 		const truncatedLabel = truncate(label, EditorPlaceholder.PLACEHOLDER_LABEL_MAX_LENGTH);
 
 		// Icon
@@ -140,10 +139,17 @@ export abstract class EditorPlaceholder extends EditorPane {
 		// Adjust scrollbar
 		scrollbar.scanDomNode();
 
-		return disposables;
+		this.getAdditionalContent?.(input, disposables).then(content => {
+			if (content && !disposables.isDisposed) {
+				container.appendChild(content);
+				scrollbar.scanDomNode();
+			}
+		}, onUnexpectedError);
 	}
 
 	protected abstract getContents(input: EditorInput, options: IEditorOptions | undefined, disposables: DisposableStore): Promise<IEditorPlaceholderContents>;
+
+	protected getAdditionalContent?(input: EditorInput, disposables: DisposableStore): Promise<HTMLElement | undefined>;
 
 	override clearInput(): void {
 		if (this.container) {
