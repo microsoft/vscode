@@ -783,7 +783,8 @@ export class Model implements IRepositoryResolver, IBranchProtectionProviderRegi
 			const gitRepository = this.git.open(repositoryRoot, repositoryRootRealPath, dotGit, this.logger);
 			const repository = new Repository(gitRepository, this, this, this, this, this, this, this.globalState, this.logger, this.telemetryReporter, this._repositoryCache);
 
-			this.open(repository, isFolderLocation);
+			const initialStatus = Promise.withResolvers<void>();
+			this.open(repository, isFolderLocation, initialStatus.promise);
 			this._closedRepositoriesManager.deleteRepository(repository.root);
 
 			this.logger.info(`[Model][openRepository] Opened repository (path): ${repository.root}`);
@@ -793,7 +794,7 @@ export class Model implements IRepositoryResolver, IBranchProtectionProviderRegi
 			// Do not await this, we want SCM to know about the repo asap.
 			this._initialStatusLimiter.queue(() => repository.status()).then(() => {
 				this._repositoryCache.update(repository.remotes, [], repository.root);
-			});
+			}, err => this.logger.warn(`[Model][openRepository] Initial status failed: ${err}`)).finally(initialStatus.resolve);
 
 			return repository;
 		} catch (err) {
@@ -860,9 +861,9 @@ export class Model implements IRepositoryResolver, IBranchProtectionProviderRegi
 	/**
 	 * @param isFolderLocation Whether the repository is the one of a workspace folder location, see `Repository.attach`.
 	 */
-	private open(repository: Repository, isFolderLocation = false): void {
+	private open(repository: Repository, isFolderLocation = false, initialStatus?: Promise<void>): void {
 		this.logger.trace(`[Model][open] Repository: ${repository.root}`);
-		repository.attach(isFolderLocation);
+		repository.attach(isFolderLocation, initialStatus);
 
 		const onDidDisappearRepository = filterEvent(repository.onDidChangeState, state => state === RepositoryState.Disposed);
 		const disappearListener = onDidDisappearRepository(() => openRepository.dispose());

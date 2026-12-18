@@ -712,9 +712,6 @@ export class Repository implements Disposable {
 	// What attach created, undefined while the repository is detached
 	private sourceControlDisposables: IDisposable[] | undefined;
 
-	// Whether the model can miss changes since the repository was detached
-	private didDetach = false;
-
 	// The commit message in the input box when the repository was detached, which a source control loses when it is disposed
 	private commitMessage: string | undefined;
 
@@ -968,8 +965,9 @@ export class Repository implements Disposable {
 	 *
 	 * @param isFolderLocation Whether the repository is the one of a workspace folder location that a switch of the
 	 * folder shows, which is not shown under another repository.
+	 * @param initialStatus The model queues the first status after opening the repository. On reattach we run it here.
 	 */
-	attach(isFolderLocation = false): void {
+	attach(isFolderLocation = false, initialStatus?: Promise<void>): void {
 		if (this.sourceControlDisposables) {
 			return;
 		}
@@ -1032,22 +1030,18 @@ export class Repository implements Disposable {
 			|| e.affectsConfiguration('git.similarityThreshold', root)
 		)(() => this.updateModelState(), this, sourceControlDisposables);
 
+		this._onDidAttach.fire();
+		const status = initialStatus ?? this.status().catch(err => this.logger.warn(`[Repository][attach] Status failed: ${err}`));
+
 		// Don't allow auto-fetch in untrusted workspaces
 		if (workspace.isTrusted) {
-			sourceControlDisposables.push(new AutoFetcher(this, this.globalState));
+			sourceControlDisposables.push(new AutoFetcher(this, this.globalState, status));
 		} else {
 			const trustDisposable = workspace.onDidGrantWorkspaceTrust(() => {
 				trustDisposable.dispose();
-				sourceControlDisposables.push(new AutoFetcher(this, this.globalState));
+				sourceControlDisposables.push(new AutoFetcher(this, this.globalState, status));
 			});
 			sourceControlDisposables.push(trustDisposable);
-		}
-
-		this._onDidAttach.fire();
-
-		if (this.didDetach) {
-			this.didDetach = false;
-			this.status();
 		}
 	}
 
@@ -1063,7 +1057,6 @@ export class Repository implements Disposable {
 		this.commitMessage = this._sourceControl.inputBox.value;
 		dispose(this.sourceControlDisposables);
 		this.sourceControlDisposables = undefined;
-		this.didDetach = true;
 	}
 
 	validateInput(text: string, _: number): SourceControlInputBoxValidation | undefined {

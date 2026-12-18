@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
-import { workspace, commands, window, Uri, ConfigurationTarget, WorkspaceEdit, Range, TextDocument, extensions, TabInputTextDiff, TabInputCustom, TabInputNotebook, TabInputNotebookDiff } from 'vscode';
+import { workspace, commands, window, Uri, ConfigurationTarget, WorkspaceEdit, Range, TextDocument, extensions, env, TabInputTextDiff, TabInputCustom, TabInputNotebook, TabInputNotebookDiff } from 'vscode';
 import * as cp from 'child_process';
 import * as fs from 'fs';
 import * as os from 'os';
@@ -688,6 +688,39 @@ suite('git smoke test', function () {
 			}
 			// On Windows, the closed repository's watchers can hold the folder for a moment
 			await fs.promises.rm(repositoryPath, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+		}
+	});
+
+	test('autofetch sees local changes from the first status after attaching', async function () {
+		if (env.isMeteredConnection) {
+			this.skip();
+		}
+
+		const repo = getModel().getRepository(cwd)!;
+		await repo.status();
+		repo.detach();
+		const config = workspace.getConfiguration('git');
+		const previous = config.inspect<boolean | 'all'>('autofetch')?.globalValue;
+		const sandbox = sinon.createSandbox();
+		const changed = file('autofetch.txt');
+		try {
+			fs.writeFileSync(changed, 'new');
+			await config.update('autofetch', true, ConfigurationTarget.Global);
+			// Model an idle, focused window even when the test host is in the background.
+			sandbox.stub(repo, 'whenIdleAndFocused').resolves();
+			const atFetch = new Promise<boolean>(resolve => {
+				sandbox.stub(repo, 'fetchDefault').callsFake(async () => {
+					resolve(repo.workingTreeChanges.some(r => path.basename(r.resourceUri.fsPath) === 'autofetch.txt'));
+				});
+			});
+			repo.attach();
+			assert.strictEqual(await atFetch, true);
+		} finally {
+			await config.update('autofetch', previous, ConfigurationTarget.Global);
+			sandbox.restore();
+			repo.attach();
+			fs.unlinkSync(changed);
+			await repo.status();
 		}
 	});
 

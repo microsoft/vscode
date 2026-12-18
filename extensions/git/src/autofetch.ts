@@ -17,14 +17,21 @@ export class AutoFetcher {
 
 	private _enabled: boolean = false;
 	private _fetchAll: boolean = false;
+	private initialStatusDone = false;
 	get enabled(): boolean { return this._enabled; }
 	set enabled(enabled: boolean) { this._enabled = enabled; this._onDidChange.fire(enabled); }
 
 	private disposables: Disposable[] = [];
 
-	constructor(private repository: Repository, private globalState: Memento) {
+	constructor(private repository: Repository, private globalState: Memento, initialStatus: Promise<void>) {
 		workspace.onDidChangeConfiguration(this.onConfiguration, this, this.disposables);
 		this.onConfiguration();
+
+		// The repository can look idle before its initial status even enters the queue.
+		initialStatus.then(() => {
+			this.initialStatusDone = true;
+			this.run();
+		});
 
 		const onGoodRemoteOperation = filterEvent(repository.onDidRunOperation, ({ operation, error }) => !error && operation.remote);
 		const onFirstGoodRemoteOperation = onceEvent(onGoodRemoteOperation);
@@ -97,7 +104,9 @@ export class AutoFetcher {
 		}
 
 		this.enabled = true;
-		this.run();
+		if (this.initialStatusDone) {
+			this.run();
+		}
 	}
 
 	disable(): void {
