@@ -271,7 +271,7 @@ suite('debugConfigurationManager', () => {
 
 			await _debugConfigurationManager.getLaunch(folderUri)!.openConfigFile({ preserveFocus: true, name: 'GPU (1)' });
 
-			assert.deepStrictEqual((openEditor.firstCall.args[0] as ITextResourceEditorInput).options?.selection, { startLineNumber: 7, startColumn: 3, endLineNumber: 9, endColumn: 4 });
+			assert.deepStrictEqual((openEditor.firstCall.args[0] as ITextResourceEditorInput).options?.selection, { startLineNumber: 6, startColumn: 3, endLineNumber: 8, endColumn: 4 });
 		});
 
 		test('openConfigFile selects a workspace configuration using the current text model', async () => {
@@ -283,7 +283,8 @@ suite('debugConfigurationManager', () => {
 			model.textEditorModel.setValue(unsavedContent);
 			const openEditor = sinon.stub(instantiationService.invokeFunction(accessor => accessor.get(IEditorService)), 'openEditor').resolves(undefined);
 
-			await _debugConfigurationManager.getWorkspaceLaunch()!.openConfigFile({ preserveFocus: true, name: 'Workspace' });
+			const workspaceLaunch = _debugConfigurationManager.getLaunches().find(launch => launch.uri.toString() === workspaceUri.toString())!;
+			await workspaceLaunch.openConfigFile({ preserveFocus: true, name: 'Workspace' });
 
 			assert.deepStrictEqual((openEditor.firstCall.args[0] as ITextResourceEditorInput).options?.selection, { startLineNumber: 5, startColumn: 4, endLineNumber: 7, endColumn: 5 });
 		});
