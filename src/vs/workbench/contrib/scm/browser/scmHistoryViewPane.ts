@@ -264,7 +264,7 @@ registerAction2(class extends ViewAction<SCMHistoryViewPane> {
 			title: localize('referencePicker', "History Item Reference Picker"),
 			icon: Codicon.gitBranch,
 			viewId: HISTORY_VIEW_PANE_ID,
-			precondition: ContextKeys.SCMHistoryItemCount.notEqualsTo(0),
+			precondition: ContextKeys.SCMHistoryViewHasProvider.isEqualTo(true),
 			f1: false,
 			menu: {
 				id: MenuId.SCMHistoryTitle,
@@ -1961,11 +1961,13 @@ export class SCMHistoryViewPane extends ViewPane {
 
 		this._createTree(this._treeContainer);
 
+		const hasHistoryProvider = ContextKeys.SCMHistoryViewHasProvider.bindTo(this.scopedContextKeyService);
 		this.onDidChangeBodyVisibility(async visible => {
 			this._structuralDiff.setVisible(visible);
 
 			if (!visible) {
 				this._visibilityDisposables.clear();
+				hasHistoryProvider.reset();
 				return;
 			}
 
@@ -2028,6 +2030,7 @@ export class SCMHistoryViewPane extends ViewPane {
 			store.add(autorun(reader => {
 				const repository = this._treeViewModel.repository.read(reader);
 				const historyProvider = repository?.provider.historyProvider.read(reader);
+				hasHistoryProvider.set(!!historyProvider);
 				if (!repository || !historyProvider) {
 					return;
 				}

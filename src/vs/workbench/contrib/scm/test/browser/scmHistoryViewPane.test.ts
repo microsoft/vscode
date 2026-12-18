@@ -15,13 +15,52 @@ import { mock } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { Range } from '../../../../../editor/common/core/range.js';
 import { SymbolKind } from '../../../../../editor/common/languages.js';
+import { isIMenuItem, MenuId, MenuRegistry } from '../../../../../platform/actions/common/actions.js';
+import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
+import { ContextKeyService } from '../../../../../platform/contextkey/browser/contextKeyService.js';
 import { SCMHistoryTreeDataSource, SCMHistoryTreeIdentityProvider, SCMHistoryTreeSorter } from '../../browser/scmHistoryViewPane.js';
+import { ContextKeys } from '../../browser/scmViewPane.js';
 import { isSCMHistoryItemChangeViewModelTreeElement } from '../../browser/util.js';
 import { ISCMHistoryItemChange, ISCMHistoryItemViewModel, ISCMHistoryProvider, SCMHistoryItemChangeViewModelTreeElement, SCMHistoryItemLoadMoreTreeElement, SCMHistoryItemViewModelTreeElement } from '../../common/history.js';
 import { ISCMProvider, ISCMRepository, ViewMode } from '../../common/scm.js';
 import { isSCMStructuralDiffElement, SCMStructuralDiffElement, SCMStructuralDiffNode, StructuralDiffModel } from '../../common/scmStructuralDiff.js';
 
 type TreeElement = SCMHistoryItemViewModelTreeElement | SCMHistoryItemLoadMoreTreeElement | SCMHistoryItemChangeViewModelTreeElement | IResourceNode<SCMHistoryItemChangeViewModelTreeElement, SCMHistoryItemViewModelTreeElement>;
+
+suite('SCMHistoryViewPane', () => {
+	const store = ensureNoDisposablesAreLeakedInTestSuite();
+
+	test('keeps the reference picker enabled when All returns no history items', () => {
+		const context = store.add(new ContextKeyService(new TestConfigurationService()));
+		const actions = MenuRegistry.getMenuItems(MenuId.SCMHistoryTitle).filter(isIMenuItem);
+		const picker = actions.find(item => item.command.id === 'workbench.scm.action.graph.pickHistoryItemRefs');
+		const reveal = actions.find(item => item.command.id === 'workbench.scm.action.graph.revealCurrentHistoryItem');
+		assert.ok(picker && reveal);
+
+		const hasProvider = ContextKeys.SCMHistoryViewHasProvider.bindTo(context);
+		const count = ContextKeys.SCMHistoryItemCount.bindTo(context);
+		ContextKeys.SCMCurrentHistoryItemRefInFilter.bindTo(context).set(true);
+		const enabled = (rows: number) => {
+			count.set(rows);
+			return {
+				picker: context.contextMatchesRules(picker.command.precondition),
+				reveal: context.contextMatchesRules(reveal.command.precondition)
+			};
+		};
+
+		hasProvider.set(true);
+		const auto = enabled(1);
+		const all = enabled(0);
+		const restored = enabled(1);
+		hasProvider.reset();
+		assert.deepStrictEqual({ auto, all, restored, withoutProvider: enabled(0) }, {
+			auto: { picker: true, reveal: true },
+			all: { picker: true, reveal: false },
+			restored: { picker: true, reveal: true },
+			withoutProvider: { picker: false, reveal: false }
+		});
+	});
+});
 
 suite('SCMHistoryTreeSorter', () => {
 
