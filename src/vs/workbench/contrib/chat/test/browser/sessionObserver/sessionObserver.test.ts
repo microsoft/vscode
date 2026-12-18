@@ -148,6 +148,16 @@ suite('chatSessionObserver', () => {
 		assert.strictEqual(drafts.editingSuggestedRequest(session), undefined);
 	});
 
+	test('drafts: a draft an input holds to edit never shows again as a row beside it', () => {
+		const drafts = store.add(new ChatSuggestedRequestService());
+		const session = URI.parse('copilotcli:/s1');
+		const draft = { id: 'd1', session, text: 'Stop retrying the same test', label: 'Suggested', createdAt: 1 };
+		drafts.setSuggestedRequest(draft);
+		drafts.takeForEditing('d1');
+		drafts.setSuggestedRequest({ ...draft, createdAt: 2 });
+		assert.deepStrictEqual([drafts.getSuggestedRequests(session), drafts.editingSuggestedRequest(session)?.id], [[], 'd1']);
+	});
+
 	test('input suggestions: ghost text on an empty input or a prefix, and a submission tied to the accept', async () => {
 		const session = URI.parse('copilotcli:/s1');
 		const model = store.add(createTextModel('', null, undefined, URI.from({ scheme: Schemas.vscodeChatInput, path: '/input-1' })));
