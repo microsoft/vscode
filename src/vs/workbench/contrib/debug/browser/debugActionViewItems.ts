@@ -342,7 +342,10 @@ export class StartDebugActionViewItem extends BaseActionViewItem {
 					id: 'debug.openLaunchConfiguration',
 					label: nls.localize('customizeLaunchConfig', "Configure Launch Configuration"),
 					class: ThemeIcon.asClassName(debugConfigure),
-					run: () => launch.openConfigFile({ preserveFocus: false, name }),
+					run: async () => {
+						this.dropdown.hide();
+						await launch.openConfigFile({ preserveFocus: false, name });
+					},
 				})],
 			}, { label: `configurations-${groupOrder}`, order: groupOrder });
 		});

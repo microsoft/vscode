@@ -661,8 +661,15 @@ function findConfigurationSelection(content: string, name: string | undefined, p
 
 	const tree = json.parseTree(content);
 	const configuration = tree && ['configurations', 'compounds']
-		.flatMap(key => json.findNodeAtLocation(tree, [...path, key])?.children ?? [])
-		.find(item => json.findNodeAtLocation(item, ['name'])?.value === name);
+		.flatMap(key => {
+			const nodes = json.findNodeAtLocation(tree, [...path, key])?.children ?? [];
+			const configurations = nodes.flatMap(node => {
+				const nodeName = json.findNodeAtLocation(node, ['name'])?.value;
+				return typeof nodeName === 'string' ? [{ node, name: nodeName }] : [];
+			});
+			return distinguishConfigsByName(configurations);
+		})
+		.find(item => item.name === name)?.node;
 	if (!configuration) {
 		return undefined;
 	}
@@ -759,7 +766,8 @@ class WorkspaceLaunch extends AbstractLaunch implements ILaunch {
 		@IEditorService private readonly editorService: IEditorService,
 		@IConfigurationService private readonly configurationService: IConfigurationService,
 		@IWorkspaceContextService private readonly contextService: IWorkspaceContextService,
-		@IFileService private readonly fileService: IFileService
+		@IFileService private readonly fileService: IFileService,
+		@ITextFileService private readonly textFileService: ITextFileService
 	) {
 		super(configurationManager, adapterManager);
 	}
@@ -793,7 +801,10 @@ class WorkspaceLaunch extends AbstractLaunch implements ILaunch {
 		}
 
 		const resource = this.contextService.getWorkspace().configuration!;
-		const content = await this.fileService.readFile(resource).then(file => file.value.toString(), () => '');
+		const model = this.textFileService.files.get(resource);
+		const content = model?.isResolved()
+			? model.textEditorModel.getValue()
+			: await this.fileService.readFile(resource).then(file => file.value.toString(), () => '');
 		const editor = await this.editorService.openEditor({
 			resource,
 			options: { preserveFocus, selection: findConfigurationSelection(content, name ?? this.configurationManager.selectedConfiguration.name, ['launch']) }
