@@ -412,7 +412,6 @@ name = "code-cli"
 version = "0.1.0"
 dependencies = [
  "ahp",
- "ahp-types",
  "base64",
  "bytes",
  "cfg-if",

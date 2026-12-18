@@ -1405,9 +1405,6 @@ importers:
       vscode-languageserver:
         specifier: ^11.0.0
         version: 11.0.0
-      vscode-languageserver-textdocument:
-        specifier: ^1.0.16
-        version: 1.0.16
       vscode-uri:
         specifier: ^3.2.0
         version: 3.2.0

@@ -13,9 +13,9 @@
 //! live entry a candidate host, not just one arbitrarily selected one —
 //! that's what this module coordinates.
 
+use ahp::ahp_types::commands::{ListSessionsParams, ListSessionsResult};
+use ahp::ahp_types::ROOT_RESOURCE_URI;
 use ahp::Client;
-use ahp_types::commands::{ListSessionsParams, ListSessionsResult};
-use ahp_types::ROOT_RESOURCE_URI;
 use futures::stream::FuturesUnordered;
 use futures::StreamExt;
 

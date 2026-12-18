@@ -5,7 +5,7 @@
 
 import { getCSSLanguageService } from 'vscode-css-languageservice';
 import {
-	DocumentContext, IHTMLDataProvider, ClientCapabilities as HtmlClientCapabilities, getLanguageService as getHTMLLanguageService, ClientCapabilities, TokenType
+	DocumentContext, DocumentUri, IHTMLDataProvider, ClientCapabilities as HtmlClientCapabilities, getLanguageService as getHTMLLanguageService, ClientCapabilities, TextDocument, TokenType
 } from 'vscode-html-languageservice';
 
 import {
@@ -15,7 +15,6 @@ import {
 	Color, ColorInformation, ColorPresentation, WorkspaceEdit,
 	WorkspaceFolder
 } from 'vscode-languageserver';
-import { DocumentUri, TextDocument } from 'vscode-languageserver-textdocument';
 
 import { getLanguageModelCache, LanguageModelCache } from '../languageModelCache.js';
 import { getCSSMode } from './cssMode.js';
@@ -34,9 +33,7 @@ export {
 } from 'vscode-languageserver';
 
 export type { DocumentContext, LanguageService, HTMLDocument, HTMLFormatConfiguration } from 'vscode-html-languageservice';
-export { ClientCapabilities, TokenType };
-
-export { TextDocument, type DocumentUri } from 'vscode-languageserver-textdocument';
+export { ClientCapabilities, type DocumentUri, TextDocument, TokenType };
 
 export interface Settings {
 	readonly css?: any;

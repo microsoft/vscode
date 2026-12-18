@@ -14,7 +14,6 @@
     "vscode-css-languageservice": "^7.0.0-next.4",
     "vscode-html-languageservice": "^6.0.0-next.3",
     "vscode-languageserver": "^11.0.0",
-    "vscode-languageserver-textdocument": "^1.0.16",
     "vscode-uri": "^3.2.0"
   },
   "devDependencies": {

@@ -53,7 +53,6 @@ bytes = "1.11.1"
 tar = { version = "0.4.46", default-features = false }
 local-ip-address = "0.6"
 ahp = "1.0.0"
-ahp-types = "1.0.0"
 
 [build-dependencies]
 serde = { version="1.0.163", features = ["derive"] }
