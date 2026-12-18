@@ -140,7 +140,8 @@ body {
 }
 
 
-.monaco-workbench p > a {
+/* Rich links render as bordered pills, so they don't take the link underline. */
+.monaco-workbench p > a:where(:not(.chat-rich-link)) {
 	text-decoration: var(--text-link-decoration);
 }
 
@@ -148,8 +149,8 @@ body {
 	--text-link-decoration: underline;
 }
 
-.monaco-workbench.hc-black p > a,
-.monaco-workbench.hc-light p > a {
+.monaco-workbench.hc-black p > a:where(:not(.chat-rich-link)),
+.monaco-workbench.hc-light p > a:where(:not(.chat-rich-link)) {
 	text-decoration: underline !important;
 }
 

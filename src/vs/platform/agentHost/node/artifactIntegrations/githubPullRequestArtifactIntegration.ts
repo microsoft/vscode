@@ -1772,7 +1772,8 @@ function getMergeQueueRemovalPresentation(removal: PullRequestMergeQueueRemoval)
 /** The compact label, icon and plain-text status of a queued pull request's merge queue entry. */
 function getMergeQueuePresentation(mergeability: PullRequestMergeability): { readonly icon: ArtifactIcon; readonly label: string; readonly description: string } {
 	const position = mergeability.mergeQueuePosition;
-	const minutes = mergeability.mergeQueueEstimatedTimeToMerge === undefined ? undefined : Math.max(1, Math.round(mergeability.mergeQueueEstimatedTimeToMerge / 60));
+	const estimate = mergeability.mergeQueueEntryState === 'UNMERGEABLE' ? undefined : mergeability.mergeQueueEstimatedTimeToMerge;
+	const minutes = estimate === undefined ? undefined : Math.max(1, Math.round(estimate / 60));
 	const progress = position !== undefined && minutes !== undefined ? localize('prArtifact.queuePositionEstimate', "Position {0} in the queue; GitHub estimates that it merges in about {1} min.", position, minutes)
 		: position !== undefined ? localize('prArtifact.queuePosition', "Position {0} in the queue.", position)
 			: minutes !== undefined ? localize('prArtifact.queueEstimate', "GitHub estimates that it merges in about {0} min.", minutes)
@@ -1781,9 +1782,9 @@ function getMergeQueuePresentation(mergeability: PullRequestMergeability): { rea
 	switch (mergeability.mergeQueueEntryState) {
 		case 'UNMERGEABLE':
 			return {
-				icon: { id: 'error-compact', colorId: 'errorForeground' },
-				label: localize('prArtifact.queueUnmergeable', "Unmergeable"),
-				description: describe(localize('prArtifact.queueUnmergeableDescription', "In the merge queue, but GitHub currently can't merge it, for example because checks failed or it conflicts with the pull requests ahead of it. GitHub may remove it from the queue.")),
+				icon: { id: 'warning', colorId: 'editorWarning.foreground' },
+				label: localize('prArtifact.queueBlocked', "Blocked in queue"),
+				description: describe(localize('prArtifact.queueBlockedDescription', "Blocked in queue. This pull request may conflict with changes ahead of it or fail checks when combined with them. The block may clear as the queue moves.")),
 			};
 		case 'MERGEABLE':
 		case 'LOCKED':

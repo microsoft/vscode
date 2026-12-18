@@ -752,6 +752,9 @@ export interface ISessionsProvider {
 	/** Capture ordinary draft choices and support restoring them through `draftConfiguration` at creation. */
 	getDraftSessionConfiguration?(sessionId: string): ISessionDraftConfiguration | undefined;
 
+	/** Whether the draft still awaits its initial provider defaults, including during authentication. */
+	isDraftSessionConfigurationPending?(sessionId: string): boolean;
+
 	/** Model preferences scoped to a session rather than the ordinary New Session defaults. */
 	getAutomationModelConfiguration?(sessionId: string): IModelConfigurationAccess | undefined;
 

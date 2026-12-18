@@ -23,7 +23,7 @@ import { Codicon } from '../../../../../../base/common/codicons.js';
 import { CancellationError, errorHandler } from '../../../../../../base/common/errors.js';
 import { Emitter, Event } from '../../../../../../base/common/event.js';
 import { DisposableMap, DisposableStore, ImmortalReference, MutableDisposable, toDisposable, type IReference } from '../../../../../../base/common/lifecycle.js';
-import { autorun, constObservable, derived, ISettableObservable, observableFromEvent, observableValue, runOnChange, type IObservable } from '../../../../../../base/common/observable.js';
+import { autorun, constObservable, derived, ISettableObservable, observableFromEvent, observableSignalFromEvent, observableValue, runOnChange, type IObservable } from '../../../../../../base/common/observable.js';
 import { URI } from '../../../../../../base/common/uri.js';
 import { ResourceMap, ResourceSet } from '../../../../../../base/common/map.js';
 import { basename, ExtUri, extUriIgnorePathCase, IExtUri, isEqual } from '../../../../../../base/common/resources.js';
@@ -39,7 +39,8 @@ import { getAgentHostExtensionInitializeResultMeta } from '../../../../../../pla
 import { AgentHostAutonomousAutomationsCapabilityMetaKey, agentHostAutomationSessionOrigin } from '../../../../../../platform/agentHost/common/meta/agentHostAutomationsMeta.js';
 import { AgentHostCreateChatWorkspaceCapabilityMetaKey } from '../../../../../../platform/agentHost/common/meta/agentHostCreateChatWorkspaceMeta.js';
 import { CODEX_ACCOUNT_META_KEY } from '../../../../../../platform/agentHost/common/codexAccount.js';
-import type { IAgentSubscription } from '../../../../../../platform/agentHost/common/state/agentSubscription.js';
+import { ChatStateSubscription, type IAgentSubscription } from '../../../../../../platform/agentHost/common/state/agentSubscription.js';
+import { CanvasDefinitionStore } from '../../../../../../workbench/contrib/canvases/common/canvasDefinitionStore.js';
 import type { InitializeResult } from '../../../../../../platform/agentHost/common/state/protocol/common/commands.js';
 import { BackgroundWorkKind, type BackgroundShellWork, type BackgroundSubagentWork, type BackgroundWork } from '../../../../../../platform/agentHost/common/state/protocol/channels-chat/state.js';
 import { toCopilotBackgroundShellMeta } from '../../../../../../platform/agentHost/common/meta/copilotBackgroundWorkMeta.js';
@@ -470,8 +471,13 @@ class MockAgentHostService extends mock<IAgentHostService>() {
 	private readonly _sessionStateErrorEmitters = new Map<string, Emitter<Error>>();
 	private readonly _sessionStateValues = new Map<string, SubscriptionState | Error>();
 	private readonly _optimisticSessionStateValues = new Map<string, SubscriptionState>();
+	private readonly _customSubscriptions = new Map<string, IAgentSubscription<unknown>>();
 	public sessionSubscribeCounts = new Map<string, number>();
 	public sessionUnsubscribeCounts = new Map<string, number>();
+
+	setSubscription<T>(key: string, subscription: IAgentSubscription<T>): void {
+		this._customSubscriptions.set(key, subscription as IAgentSubscription<unknown>);
+	}
 
 	override getSubscription<T>(_kind: StateComponents, resource: URI): IReference<IAgentSubscription<T>> {
 		const key = resource.toString();
@@ -505,6 +511,15 @@ class MockAgentHostService extends mock<IAgentHostService>() {
 	private _getSubscription<T>(key: string): IReference<IAgentSubscription<T>> {
 		this.wireOps.push(`subscribe:${key}`);
 		this.sessionSubscribeCounts.set(key, (this.sessionSubscribeCounts.get(key) ?? 0) + 1);
+		const custom = this._customSubscriptions.get(key);
+		if (custom) {
+			return {
+				object: custom as IAgentSubscription<T>,
+				dispose: () => {
+					this.sessionUnsubscribeCounts.set(key, (this.sessionUnsubscribeCounts.get(key) ?? 0) + 1);
+				},
+			};
+		}
 		if (this._sessionStateValues.get(key) instanceof Error) {
 			this._sessionStateValues.delete(key);
 		}
@@ -1565,7 +1580,7 @@ suite('LocalAgentHostSessionsProvider', () => {
 			activeSession: undefined,
 			supportsCanvases: true,
 			pending: [{ resource, instanceId: undefined, source: undefined }],
-			registryRepublishCount: 1,
+			registryRepublishCount: 0,
 			ready: [{ resource, instanceId: 'preview', source: canvas.uri }],
 			updated: [{ resource, instanceId: 'preview', source: 'https://example.test/replaced' }],
 			unavailable: [{ resource, instanceId: undefined, source: undefined }],
@@ -1579,6 +1594,165 @@ suite('LocalAgentHostSessionsProvider', () => {
 		activeSession.set(undefined, undefined);
 		assert.deepStrictEqual({ active, inactive: read() }, {
 			active: [{ resource, instanceId: 'preview', source: canvas.uri }], inactive: undefined,
+		});
+	});
+
+	test('decouples canvas definition refreshes from streaming chat and canvas state updates while preserving registry, membership, and snapshot signals', async () => {
+		const activeSession = observableValue<ITestSessionWithChat | undefined>('activeSession', undefined);
+		agentHost.setAgents([{ provider: 'copilotcli', displayName: 'Copilot', description: '', models: [], capabilities: {} }]);
+		const rawId = 'streaming-canvases';
+		const chatUri = 'ahp-chat:/streaming-canvases';
+		const peerUri = 'ahp-chat:/streaming-canvases/peer';
+		agentHost.addSession(createSession(rawId, { chats: [{ chat: URI.parse(chatUri), kind: 'default' }, { chat: URI.parse(peerUri), kind: 'peer' }] }));
+		const provider = createProvider(disposables, agentHost, undefined, { activeSession });
+		await timeout(0);
+		const session = provider.getSessions()[0];
+		const summary: ChatSummary = { resource: chatUri, title: 'Main', status: ProtocolSessionStatus.Idle, modifiedAt: new Date(0).toISOString() };
+		const peerSummary: ChatSummary = { resource: peerUri, title: 'Peer', status: ProtocolSessionStatus.Idle, modifiedAt: new Date(0).toISOString() };
+		provider.getSessionConfig(session.sessionId, session.mainChat.get().resource);
+		agentHost.setSessionState(rawId, 'copilotcli', {
+			provider: 'copilotcli', title: 'Streaming canvases', status: ProtocolSessionStatus.Idle, lifecycle: SessionLifecycle.Ready,
+			activeClients: [], chats: [summary, peerSummary], defaultChat: chatUri,
+		});
+		const chatSub = disposables.add(new ChatStateSubscription(chatUri, 'client', () => 1, () => { }));
+		chatSub.handleSnapshot({ ...summary, turns: [] }, 1);
+		agentHost.setSubscription(chatUri, chatSub);
+		const peerSub = disposables.add(new ChatStateSubscription(peerUri, 'client', () => 1, () => { }));
+		peerSub.handleSnapshot({ ...peerSummary, turns: [] }, 1);
+		agentHost.setSubscription(peerUri, peerSub);
+		activeSession.set(upcastPartial<ITestSessionWithChat>({ ...session, activeChat: session.mainChat }), undefined);
+
+		const mainChat = session.mainChat.get();
+		const peerChat = session.chats.get().find(chat => chat !== mainChat)!;
+		assert.ok(mainChat.onDidChangeCanvasDefinitions);
+		assert.ok(peerChat.onDidChangeCanvasDefinitions);
+
+		let canvasEmissions = 0;
+		disposables.add(autorun(reader => {
+			mainChat.canvases?.read(reader);
+			canvasEmissions++;
+		}));
+		let definitionSignals = 0;
+		disposables.add(mainChat.onDidChangeCanvasDefinitions(() => definitionSignals++));
+		const definitionStore = disposables.add(new CanvasDefinitionStore(reader => {
+			observableSignalFromEvent(reader.store, mainChat.onDidChangeCanvasDefinitions!).read(reader);
+			return {
+				owner: { providerId: session.providerId, session: session.resource, chat: mainChat.resource },
+				listCanvases: () => provider.listCanvases(session.sessionId, mainChat.resource),
+			};
+		}, '[StreamingTest]', new NullLogService()));
+		disposables.add(autorun(reader => definitionStore.definitions.read(reader)));
+		await timeout(0);
+
+		const measure = async (action: () => Promise<void> | void) => {
+			const before = { canvasEmissions, definitionSignals, listCalls: agentHost.canvasListRequests.length };
+			await action();
+			await timeout(0);
+			return {
+				canvasEmissions: canvasEmissions - before.canvasEmissions,
+				definitionSignals: definitionSignals - before.definitionSignals,
+				listCalls: agentHost.canvasListRequests.length - before.listCalls,
+			};
+		};
+
+		let seq = 2;
+		const send = (action: ChatAction) => chatSub.receiveEnvelope({ channel: chatUri, action, serverSeq: seq++, origin: undefined });
+		const streamTurn = async (turnId: string, partId: string) => {
+			send({ type: ActionType.ChatTurnStarted, turnId, startedAt: new Date(0).toISOString(), message: { text: 'hi', origin: { kind: MessageKind.User } } });
+			await timeout(0);
+			send({ type: ActionType.ChatResponsePart, turnId, part: { kind: ResponsePartKind.Markdown, id: partId, content: '' } });
+			await timeout(0);
+			for (let i = 0; i < 5; i++) {
+				send({ type: ActionType.ChatDelta, turnId, partId, content: `chunk-${i} ` });
+				await timeout(0);
+			}
+			send(chatTurnComplete(turnId, 10));
+		};
+
+		// 1. Streaming updates with absent membership (chatState.canvases === undefined).
+		const emptyStream = await measure(() => streamTurn('t1', 'p1'));
+
+		// 2. Registry-only change while no canvases are open (canvases: undefined).
+		const registryOnlyEmpty = await measure(() => {
+			send({ type: ActionType.ChatCanvasesChanged, canvases: undefined });
+		});
+
+		// 3. Actual membership change adding a canvas.
+		const resource = 'ahp-canvas:/streaming-canvases/board';
+		const canvasState: CanvasState = { instanceId: 'board', extensionId: 'user:board', canvasId: 'board', title: 'Board', uri: 'https://example.test/board' };
+		agentHost.setCanvasState(resource, canvasState);
+		const membershipAdded = await measure(() => {
+			send({ type: ActionType.ChatCanvasesChanged, canvases: [{ resource }] });
+		});
+
+		// 4. Control: streaming updates with stable non-empty membership.
+		const nonEmptyStream = await measure(() => streamTurn('t2', 'p2'));
+
+		// 5. Individual canvas state update on canvas channel (title/status change).
+		const canvasStateUpdate = await measure(() => {
+			agentHost.setCanvasState(resource, { ...canvasState, title: 'Board Updated' });
+		});
+
+		// 6. Registry-only change with unchanged non-empty membership.
+		const registryOnlyNonEmpty = await measure(() => {
+			send({ type: ActionType.ChatCanvasesChanged, canvases: [{ resource }] });
+		});
+
+		// 7. Reconnect / snapshot refresh.
+		const snapshotRefresh = await measure(() => {
+			chatSub.handleSnapshot({ ...chatSub.verifiedValue!, canvases: [{ resource }] }, seq++);
+		});
+
+		// 8. Cancelled snapshot refresh with only ChatDelta vs buffered ChatCanvasesChanged.
+		const cancelledWithoutCanvases = await measure(() => {
+			chatSub.beginSnapshotRefresh();
+			send({ type: ActionType.ChatTurnStarted, turnId: 't3', startedAt: new Date(0).toISOString(), message: { text: 'hi', origin: { kind: MessageKind.User } } });
+			send({ type: ActionType.ChatResponsePart, turnId: 't3', part: { kind: ResponsePartKind.Markdown, id: 'p3', content: '' } });
+			send({ type: ActionType.ChatDelta, turnId: 't3', partId: 'p3', content: 'buffered' });
+			chatSub.cancelSnapshotRefresh();
+		});
+		const cancelledWithCanvases = await measure(() => {
+			chatSub.beginSnapshotRefresh();
+			send({ type: ActionType.ChatCanvasesChanged, canvases: undefined });
+			chatSub.cancelSnapshotRefresh();
+		});
+
+		// 9. Peer chat exposes the same decoupled definition signal.
+		let peerSignals = 0;
+		disposables.add(peerChat.onDidChangeCanvasDefinitions(() => peerSignals++));
+		let peerSeq = 2;
+		const sendPeer = (action: ChatAction) => peerSub.receiveEnvelope({ channel: peerUri, action, serverSeq: peerSeq++, origin: undefined });
+		sendPeer({ type: ActionType.ChatTurnStarted, turnId: 'pt1', startedAt: new Date(0).toISOString(), message: { text: 'hi', origin: { kind: MessageKind.User } } });
+		sendPeer({ type: ActionType.ChatResponsePart, turnId: 'pt1', part: { kind: ResponsePartKind.Markdown, id: 'pp1', content: '' } });
+		sendPeer({ type: ActionType.ChatDelta, turnId: 'pt1', partId: 'pp1', content: 'peer chunk' });
+		const peerAfterStream = peerSignals;
+		sendPeer({ type: ActionType.ChatCanvasesChanged, canvases: undefined });
+		const peerAfterRegistry = peerSignals;
+
+		assert.deepStrictEqual({
+			emptyStream,
+			registryOnlyEmpty,
+			membershipAdded,
+			nonEmptyStream,
+			canvasStateUpdate,
+			registryOnlyNonEmpty,
+			snapshotRefresh,
+			cancelledWithoutCanvases,
+			cancelledWithCanvases,
+			peerAfterStream,
+			peerAfterRegistry,
+		}, {
+			emptyStream: { canvasEmissions: 0, definitionSignals: 0, listCalls: 0 },
+			registryOnlyEmpty: { canvasEmissions: 0, definitionSignals: 1, listCalls: 1 },
+			membershipAdded: { canvasEmissions: 1, definitionSignals: 1, listCalls: 1 },
+			nonEmptyStream: { canvasEmissions: 0, definitionSignals: 0, listCalls: 0 },
+			canvasStateUpdate: { canvasEmissions: 1, definitionSignals: 0, listCalls: 0 },
+			registryOnlyNonEmpty: { canvasEmissions: 0, definitionSignals: 1, listCalls: 1 },
+			snapshotRefresh: { canvasEmissions: 0, definitionSignals: 1, listCalls: 1 },
+			cancelledWithoutCanvases: { canvasEmissions: 0, definitionSignals: 0, listCalls: 0 },
+			cancelledWithCanvases: { canvasEmissions: 1, definitionSignals: 1, listCalls: 1 },
+			peerAfterStream: 0,
+			peerAfterRegistry: 1,
 		});
 	});
 
@@ -2808,6 +2982,23 @@ suite('LocalAgentHostSessionsProvider', () => {
 			uncommittedChanges: 4,
 			changedEvents: [[true]],
 		});
+	}));
+
+	test('resending equal session metadata does not recompute metadata-derived state', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
+		agentHost.addSession(createSession('equal-meta', { summary: 'Equal Meta Session' }));
+
+		const provider = createProvider(disposables, agentHost);
+		provider.getSessions();
+		await timeout(0);
+		const session = provider.getSessions()[0]!;
+		const createMeta = () => withSessionSourceControlState(undefined, { merge: { commit: 'abc123' }, latestOutcome: SessionSourceControlOutcome.Merge });
+
+		fireSessionMetaChanged(agentHost, 'equal-meta', createMeta());
+		const icons: unknown[] = [];
+		disposables.add(autorun(reader => { icons.push(session.completedStateIcon?.read(reader)); }));
+		fireSessionMetaChanged(agentHost, 'equal-meta', createMeta());
+
+		assert.deepStrictEqual({ runs: icons.length, iconId: session.completedStateIcon?.get()?.id }, { runs: 1, iconId: Codicon.gitMerge.id });
 	}));
 
 	test('session metadata marks a folder workspace as a repository', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
@@ -9002,15 +9193,16 @@ suite('LocalAgentHostSessionsProvider', () => {
 		}, { remembered: undefined, nextDraft: 'worktree' });
 	});
 
-	test('loads branches once per selected workspace draft, not on configuration changes', async () => {
+	test('refreshes branches on picker opens, not on configuration changes', async () => {
 		const provider = createProvider(disposables, agentHost);
 		agentHost.branchCompletionItems = Array.from({ length: 30 }, (_, index) => ({
 			value: `branch-${index}`,
 			label: `branch-${index}`,
 		}));
 		const first = provider.createNewSession(URI.file('/project-one'), provider.sessionTypes[0].id);
-		const firstBranches = await provider.getSessionConfigCompletions(first.sessionId, SessionConfigKey.Branch);
 		await waitForSessionConfig(provider, first, () => !provider.isSessionConfigResolving(first.sessionId, first.mainChat.get().resource).get());
+		const requestsBeforeFirstPicker = agentHost.branchCompletionRequests.length;
+		const firstBranches = await provider.getSessionConfigCompletions(first.sessionId, SessionConfigKey.Branch);
 		await provider.setSessionConfigValue(first.sessionId, first.mainChat.get().resource, SessionConfigKey.Isolation, 'folder');
 		await provider.getSessionConfigCompletions(first.sessionId, SessionConfigKey.Branch);
 
@@ -9019,42 +9211,82 @@ suite('LocalAgentHostSessionsProvider', () => {
 		const secondBranches = await provider.getSessionConfigCompletions(second.sessionId, SessionConfigKey.Branch);
 
 		assert.deepStrictEqual({
+			requestsBeforeFirstPicker,
 			firstBranches: firstBranches.length,
 			disposedBranches: await provider.getSessionConfigCompletions(first.sessionId, SessionConfigKey.Branch),
 			secondBranches: secondBranches.length,
 			requests: agentHost.branchCompletionRequests.map(request => ({ workingDirectory: request.workingDirectory?.toString(), property: request.property, query: request.query })),
 		}, {
+			requestsBeforeFirstPicker: 0,
 			firstBranches: 30,
 			disposedBranches: [],
 			secondBranches: 30,
 			requests: [
+				{ workingDirectory: URI.file('/project-one').toString(), property: SessionConfigKey.Branch, query: undefined },
 				{ workingDirectory: URI.file('/project-one').toString(), property: SessionConfigKey.Branch, query: undefined },
 				{ workingDirectory: URI.file('/project-two').toString(), property: SessionConfigKey.Branch, query: undefined },
 			],
 		});
 	});
 
-	test('an empty branch list is requested again on the next picker open, then cached', async () => {
+	test('requests branch creation details using optional metadata without losing completion descriptions', async () => {
 		const provider = createProvider(disposables, agentHost);
-		agentHost.branchCompletionItems = [];
+		const workspace = URI.file('/project');
+		const session = provider.createNewSession(workspace, provider.sessionTypes[0].id);
+		await provider.whenSessionConfigResolved(session.sessionId, CancellationToken.None);
+		agentHost.branchCompletionRequests.length = 0;
+		agentHost.branchCompletionItems = [{ value: 'HEAD', label: 'HEAD (main, abc1234)', description: 'Author, abc1234, commit subject' }];
+		const sources = await provider.getBranchCreationSources(session.sessionId);
+		assert.deepStrictEqual({
+			sources,
+			requests: agentHost.branchCompletionRequests.map(request => ({
+				provider: request.provider, directory: request.workingDirectory?.toString(), property: request.property, _meta: request._meta,
+			})),
+		}, {
+			sources: agentHost.branchCompletionItems,
+			requests: [{
+				provider: session.sessionType, directory: workspace.toString(), property: SessionConfigKey.Branch, _meta: { 'vscode.branchCreationSources': true },
+			}],
+		});
+	});
+
+	test('branch additions and deletions are reflected on subsequent picker opens', async () => {
+		const provider = createProvider(disposables, agentHost);
+		agentHost.branchCompletionItems = [{ value: 'main', label: 'main' }, { value: 'old', label: 'old' }];
 		const session = provider.createNewSession(URI.file('/project'), provider.sessionTypes[0].id);
 		const first = await provider.getSessionConfigCompletions(session.sessionId, SessionConfigKey.Branch);
 		agentHost.branchCompletionItems = [{ value: 'main', label: 'main' }, { value: 'feature', label: 'feature' }];
 		const second = await provider.getSessionConfigCompletions(session.sessionId, SessionConfigKey.Branch);
 		const requestsAfterSecond = agentHost.branchCompletionRequests.length;
+		agentHost.branchCompletionItems = [{ value: 'main', label: 'main' }];
 		const third = await provider.getSessionConfigCompletions(session.sessionId, SessionConfigKey.Branch);
 
 		assert.deepStrictEqual({
-			first,
+			first: first.map(item => item.value),
 			second: second.map(item => item.value),
 			third: third.map(item => item.value),
 			requestsAfterThird: agentHost.branchCompletionRequests.length - requestsAfterSecond,
 		}, {
-			first: [],
+			first: ['main', 'old'],
 			second: ['main', 'feature'],
-			third: ['main', 'feature'],
-			requestsAfterThird: 0,
+			third: ['main'],
+			requestsAfterThird: 1,
 		});
+	});
+
+	test('concurrent branch requests share an in-flight load', async () => {
+		const provider = createProvider(disposables, agentHost);
+		const barrier = agentHost.branchCompletionBarrier = new DeferredPromise<void>();
+		const session = provider.createNewSession(URI.file('/project'), provider.sessionTypes[0].id);
+		const first = provider.getSessionConfigCompletions(session.sessionId, SessionConfigKey.Branch);
+		const second = provider.getSessionConfigCompletions(session.sessionId, SessionConfigKey.Branch);
+		await provider.whenSessionConfigResolved(session.sessionId, CancellationToken.None);
+		barrier.complete();
+		const results = await Promise.all([first, second]);
+		assert.deepStrictEqual({
+			results: results.map(items => items.map(item => item.value)),
+			requestCount: agentHost.branchCompletionRequests.length,
+		}, { results: [['main'], ['main']], requestCount: 1 });
 	});
 
 	test('failed branch loading reports the error and is requested again on the next picker open', async () => {
@@ -9084,18 +9316,25 @@ suite('LocalAgentHostSessionsProvider', () => {
 		const barrier = agentHost.branchCompletionBarrier = new DeferredPromise<void>();
 		const first = provider.createNewSession(URI.file('/project-one'), provider.sessionTypes[0].id);
 		await provider.whenSessionConfigResolved(first.sessionId, CancellationToken.None);
+		const inFlight = provider.getSessionConfigCompletions(first.sessionId, SessionConfigKey.Branch);
+		await timeout(0);
+		const requestsBeforeDiscard = agentHost.branchCompletionRequests.length;
 		provider.deleteNewSession(first.sessionId);
 		const second = provider.createNewSession(URI.file('/project-two'), provider.sessionTypes[0].id);
 		barrier.complete();
+		await inFlight;
+		agentHost.branchCompletionItems = [{ value: 'new-branch', label: 'new-branch' }];
 		const secondBranches = await provider.getSessionConfigCompletions(second.sessionId, SessionConfigKey.Branch);
 
 		assert.deepStrictEqual({
+			requestsBeforeDiscard,
 			first: await provider.getSessionConfigCompletions(first.sessionId, SessionConfigKey.Branch),
 			second: secondBranches,
 			requestCount: agentHost.branchCompletionRequests.length,
 		}, {
+			requestsBeforeDiscard: 1,
 			first: [],
-			second: [{ value: 'main', label: 'main' }],
+			second: [{ value: 'new-branch', label: 'new-branch' }],
 			requestCount: 2,
 		});
 	});
@@ -18192,11 +18431,13 @@ suite('LocalAgentHostSessionsProvider', () => {
 		// Providers such as Codex reject those calls with AuthRequired before the
 		// first auth pass settles.
 		assert.deepStrictEqual({
+			draftConfigPending: provider.isDraftSessionConfigurationPending(session.sessionId),
 			loading: session.loading.get(),
 			createdSessions: agentHost.createdSessionUris.length,
 			resolveRequests: agentHost.resolveSessionConfigRequests.length,
 			config: provider.getSessionConfig(session.sessionId, session.mainChat.get().resource),
 		}, {
+			draftConfigPending: true,
 			loading: true,
 			createdSessions: 0,
 			resolveRequests: 0,
@@ -18207,11 +18448,13 @@ suite('LocalAgentHostSessionsProvider', () => {
 		await waitForSessionConfig(provider, session, () => !provider.isSessionConfigResolving(session.sessionId, session.mainChat.get().resource).get());
 
 		assert.deepStrictEqual({
+			draftConfigPending: provider.isDraftSessionConfigurationPending(session.sessionId),
 			loading: session.loading.get(),
 			createdSessions: agentHost.createdSessionUris.length,
 			resolveRequests: agentHost.resolveSessionConfigRequests.length,
 			config: provider.getSessionConfig(session.sessionId, session.mainChat.get().resource),
 		}, {
+			draftConfigPending: false,
 			loading: false,
 			createdSessions: 1,
 			resolveRequests: 1,

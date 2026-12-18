@@ -249,8 +249,8 @@ export class WebviewElement extends Disposable implements IWebviewElement, Webvi
 			this._onDidWheel.fire(event);
 		}));
 
-		this._register(this.on('did-mouse-move', ({ screenX, screenY }) => {
-			this.window?.dispatchEvent(new CustomEvent(webviewMouseActivityEvent, { detail: { screenX, screenY } }));
+		this._register(this.on('did-mouse-move', ({ screenX, screenY, buttons }) => {
+			this.window?.dispatchEvent(new CustomEvent(webviewMouseActivityEvent, { detail: { screenX, screenY, buttons } }));
 		}));
 
 		this._register(this.on('did-find', ({ didFind }) => {

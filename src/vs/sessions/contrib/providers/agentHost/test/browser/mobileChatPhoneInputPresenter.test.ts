@@ -781,6 +781,37 @@ suite('Mobile workbench - MobileChatPhoneInputPresenter', () => {
 		});
 	});
 
+	test('the mobile factory and model command wait for the restored session', async () => {
+		const harness = createHarness();
+		const isSessionLoading = observableValue('isSessionLoading', false);
+		const modelDelegate = { ...harness.delegates.modelDelegate, isSessionLoading };
+		const action = store.add(new Action('test.config', 'Configure'));
+		const item = harness.presenter.createActionViewItem?.(action, harness.delegates.modeDelegate, modelDelegate);
+		assert.ok(item);
+		store.add(item);
+		item.render(dom.append(harness.container, dom.$('div')));
+		const trigger = harness.container.querySelector<HTMLElement>('.chat-phone-input-chip')!;
+		const read = () => ({
+			label: trigger.textContent, aria: trigger.ariaLabel, disabled: trigger.ariaDisabled,
+			expanded: trigger.ariaExpanded, sheet: !!harness.currentSheet(),
+		});
+
+		isSessionLoading.set(true, undefined);
+		trigger.click();
+		const loading = read();
+		const closed = harness.open({ ...harness.delegates, modelDelegate, initialSection: 'model' });
+		const commandOpened = !!harness.currentSheet();
+		harness.close();
+		await closed;
+		harness.currentModel.set(harness.models[1], undefined);
+		isSessionLoading.set(false, undefined);
+		assert.deepStrictEqual({ loading, commandOpened, restored: read() }, {
+			loading: { label: 'Models', aria: 'Pick Mode and Model, Agent, Models', disabled: 'true', expanded: 'false', sheet: false },
+			commandOpened: false,
+			restored: { label: 'Model 1', aria: 'Pick Mode and Model, Agent, Model 1', disabled: null, expanded: 'false', sheet: false },
+		});
+	});
+
 	test('the original full-workbench button keeps its mode icon and needs no custom factory', () => {
 		const harness = createHarness();
 		harness.contribution.dispose();

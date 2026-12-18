@@ -48,6 +48,7 @@ import { AgentHostClientProxyCapabilityMetaKey, servesAgentHostClientProxy } fro
 import { AgentHostClientForwardingCapabilityMetaKey } from '../common/meta/agentHostClientForwardingMeta.js';
 import { AgentHostClientRecentFoldersCapabilityMetaKey } from '../common/meta/agentHostClientRecentFoldersMeta.js';
 import { ClientAssignmentContextChangedNotification, servesAgentHostClientAssignmentContext, type IClientAssignmentContextChangedParams } from '../common/meta/agentHostClientAssignmentContextMeta.js';
+import { readAgentHostSecondaryAssignmentContext, readSecondaryAssignmentContextChangedParams, SECONDARY_ASSIGNMENT_CONTEXT_PROPERTY, SecondaryAssignmentContextChangedNotification } from '../common/meta/agentHostSecondaryAssignmentContextMeta.js';
 import { ClientForwardingCloseNotification, clientForwardingCloseParamsValidator, ClientForwardingDataNotification, clientForwardingDataParamsValidator, ClientGitConfigExtensionMethod, ClientGitCredentialExtensionMethod, clientGitCredentialParamsValidator, ClientGpgKeysExtensionMethod, DescribeClientForwardingExtensionMethod, OpenClientForwardingExtensionMethod, openClientForwardingParamsValidator, type IAgentHostClientForwardingProvider, type IClientForwardingConnection } from '../common/clientForwardingProtocol.js';
 import { AgentHostMultipleChatProvidersMetaKey } from '../common/meta/agentHostMultipleChatProvidersMeta.js';
 import { localize } from '../../../nls.js';
@@ -607,6 +608,7 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 	private readonly _clientProxy: IAgentHostProtocolClientOptions['clientProxy'];
 	private readonly _useHostProxy: IAgentHostProtocolClientOptions['useHostProxy'];
 	private readonly _clientForwarding: IAgentHostProtocolClientOptions['clientForwarding'];
+	private _lastSecondaryAssignmentContext: string | undefined;
 	/** Connections the host opened to the client's agents, which end with the transport they were opened on. */
 	private readonly _forwardedConnections = new Map<number, { readonly connection: IClientForwardingConnection; readonly store: DisposableStore }>();
 	/** Changes when the forwarded connections close with their transport, so ones still opening are dropped. */
@@ -1056,7 +1058,10 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 				clientInfo: this._clientInfo,
 				_meta: this._clientMeta(),
 				initialSubscriptions: [ROOT_STATE_URI],
-			}, { bypassInitializeQueue: true }));
+			}, {
+				bypassInitializeQueue: true,
+				acceptResult: value => this._applySecondaryAssignmentContext(readAgentHostSecondaryAssignmentContext(value)),
+			}));
 			this._logService.info(`[RemoteAgentHostProtocol] Initialized: address=${this._address} clientId=${this._clientId} durationMs=${watch.elapsed()}`);
 			this._canSendHandshakeConfig = true;
 			const workspaceTrustReady = this._applyInitializeResult(result);
@@ -1503,6 +1508,7 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 							windowSnapshots.set(item.channel, snapshot);
 						}
 					}
+					this._applySecondaryAssignmentContext(readAgentHostSecondaryAssignmentContext(value));
 				},
 			});
 			for (const channel of windowed) {
@@ -1542,7 +1548,10 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 			clientInfo: this._clientInfo,
 			_meta: this._clientMeta(),
 			initialSubscriptions: subscriptions.filter(channel => !this._usesPagedChatHistory(URI.parse(channel))),
-		}, { bypassReconnectGate: true });
+		}, {
+			bypassReconnectGate: true,
+			acceptResult: value => this._applySecondaryAssignmentContext(readAgentHostSecondaryAssignmentContext(value)),
+		});
 		this._windowedStateChannels.clear();
 		this._applyInitializeResult(initializeResult, false);
 		return {
@@ -1858,6 +1867,14 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 		this._hostAssignmentContext = assignmentContext;
 		// Right after a handshake, this goes ahead of queued traffic, so queued turns are attributed too.
 		this._sendExtensionNotification(ClientAssignmentContextChangedNotification, { assignmentContext }, this._canSendHandshakeConfig);
+	}
+
+	private _applySecondaryAssignmentContext(assignmentContext: string | undefined): void {
+		if (!assignmentContext || assignmentContext === this._lastSecondaryAssignmentContext) {
+			return;
+		}
+		this._lastSecondaryAssignmentContext = assignmentContext;
+		this._telemetryService.setExperimentProperty(SECONDARY_ASSIGNMENT_CONTEXT_PROPERTY, assignmentContext);
 	}
 
 	private _applyInitializeResult(result: IAgentHostExtensionInitializeResult, forwardClientConfig = true): Promise<void> | undefined {
@@ -3137,6 +3154,7 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 			config: params.config,
 			property: params.property,
 			query: params.query,
+			...(params._meta ? { _meta: params._meta } : {}),
 		});
 	}
 
@@ -3982,6 +4000,15 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 				this._devTunnel.set(content, undefined);
 			} else {
 				this._logService.error(`[RemoteAgentHostProtocol] Invalid Dev Tunnel status from ${this._address}: ${error?.message}`);
+			}
+			return;
+		}
+		if (notification.method === SecondaryAssignmentContextChangedNotification) {
+			const assignmentContext = readSecondaryAssignmentContextChangedParams(notification.params);
+			if (assignmentContext) {
+				this._applySecondaryAssignmentContext(assignmentContext);
+			} else {
+				this._logService.warn(`[AgentHostProtocolClient] Ignoring invalid secondary assignment context from ${this._address}`);
 			}
 			return;
 		}

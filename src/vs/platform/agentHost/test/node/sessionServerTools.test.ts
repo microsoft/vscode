@@ -3911,6 +3911,29 @@ suite('SessionServerTools', () => {
 			assert.deepStrictEqual({ turns: limited.transcript.map((t: { turn: number }) => t.turn), truncated: limited.truncated }, { turns: [2], truncated: true });
 		});
 
+		test('the active turn counts toward transcriptLimit without reading dropped turns', () => {
+			const context: IChatContextSnapshot = {
+				turns: [{
+					...snapshot.turns[0],
+					get responseParts() { return assert.fail('Dropped turn should not be read'); },
+				}, snapshot.turns[1]],
+				activeTurn: {
+					message: { text: 'one more thing', origin: { kind: MessageKind.User } },
+					responseParts: [md('In progress.')],
+				},
+				hasMoreHistory: false,
+			};
+			const { transcript, truncated, hasMoreHistory } = JSON.parse(serializeSessionContext(URI.parse('copilot:/s1'), undefined, context, 'summary', 2));
+			assert.deepStrictEqual({ transcript, truncated, hasMoreHistory }, {
+				transcript: [
+					{ turn: 2, state: 'complete', user: 'now finish it', assistant: 'Here is the result.' },
+					{ turn: 3, state: 'inProgress', user: 'one more thing', assistant: 'In progress.' },
+				],
+				truncated: true,
+				hasMoreHistory: false,
+			});
+		});
+
 		test('pages complete replies with identical introductions and different conclusions', async () => {
 			const prefix = 'Shared introduction. '.repeat(1000);
 			const answers = [`${prefix}First conclusion.`, `${prefix}Different conclusion.`];

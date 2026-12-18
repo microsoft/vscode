@@ -27,7 +27,7 @@ import { IWorkingCopyService } from '../../../services/workingCopy/common/workin
 import { IWorkingCopy, IWorkingCopyBackup, IWorkingCopySaveEvent, WorkingCopyCapabilities } from '../../../services/workingCopy/common/workingCopy.js';
 import { CancellationToken } from '../../../../base/common/cancellation.js';
 import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
-import { ISearchComplete, ISearchConfigurationProperties } from '../../../services/search/common/search.js';
+import { ISearchConfigurationProperties } from '../../../services/search/common/search.js';
 import { bufferToReadable, VSBuffer } from '../../../../base/common/buffer.js';
 import { EditorInput } from '../../../common/editor/editorInput.js';
 import { IResourceEditorInput } from '../../../../platform/editor/common/editor.js';
@@ -81,8 +81,6 @@ export class SearchEditorInput extends EditorInput {
 	get resource() {
 		return this.backingUri || this.modelUri;
 	}
-
-	public ongoingSearchOperation: Promise<ISearchComplete> | undefined;
 
 	public model: SearchEditorModel;
 	private _cachedResultsModel: ITextModel | undefined;

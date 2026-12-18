@@ -98,6 +98,7 @@ import { IOpenerService } from '../../../../platform/opener/common/opener.js';
 import { NullOpenerService } from '../../../../platform/opener/test/common/nullOpenerService.js';
 import { IManagedSettingsService, NullManagedSettingsService } from '../../../../platform/policy/common/copilotManagedSettings.js';
 import { AccountPolicyGateState, IAccountPolicyGateService } from '../../../services/policies/common/accountPolicyService.js';
+import { StorageValue } from '../../../../base/parts/storage/common/storage.js';
 import { IApplicationSharedStorageValueChangeEvent, IApplicationStorageValueChangeEvent, IProfileStorageValueChangeEvent, IStorageEntry, IStorageService, IStorageTargetChangeEvent, IStorageValueChangeEvent, IWillSaveStateEvent, IWorkspaceStorageValueChangeEvent, StorageScope, StorageTarget, WillSaveStateReason } from '../../../../platform/storage/common/storage.js';
 import { ITelemetryService } from '../../../../platform/telemetry/common/telemetry.js';
 import { NullTelemetryServiceShape } from '../../../../platform/telemetry/common/telemetryUtils.js';
@@ -262,6 +263,10 @@ class NullStorageService implements IStorageService {
 	}
 
 	flush(_reason?: WillSaveStateReason): Promise<void> {
+		return Promise.resolve();
+	}
+
+	storeImmediately(_key: string, _value: StorageValue, _scope: StorageScope, _target: StorageTarget): Promise<void> {
 		return Promise.resolve();
 	}
 

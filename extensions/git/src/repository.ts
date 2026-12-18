@@ -42,6 +42,10 @@ function getIconUri(iconName: string, theme: string): Uri {
 	return Uri.file(path.join(iconsRootPath, theme, `${iconName}.svg`));
 }
 
+export function isGitIgnoreFile(uri: Uri): boolean {
+	return uri.path.endsWith('/.gitignore') || uri.path.endsWith('/.git/info/exclude');
+}
+
 export const enum RepositoryState {
 	Idle,
 	Disposed
@@ -659,6 +663,9 @@ export class Repository implements Disposable {
 	private _onDidChangeRepository = new EventEmitter<Uri>();
 	readonly onDidChangeRepository: Event<Uri> = this._onDidChangeRepository.event;
 
+	private readonly _onDidChangeIgnoreRules = new EventEmitter<void>();
+	readonly onDidChangeIgnoreRules = this._onDidChangeIgnoreRules.event;
+
 	private _onDidChangeState = new EventEmitter<RepositoryState>();
 	readonly onDidChangeState: Event<RepositoryState> = this._onDidChangeState.event;
 
@@ -926,7 +933,7 @@ export class Repository implements Disposable {
 		private readonly repositoryCache: RepositoryCache
 	) {
 		this._operations = new OperationManager(this.logger);
-		this.disposables.push(this._onDidAttach, this._onDidChangeSourceControlSelection);
+		this.disposables.push(this._onDidAttach, this._onDidChangeSourceControlSelection, this._onDidChangeIgnoreRules);
 
 		const root = Uri.file(repository.root);
 
@@ -976,6 +983,9 @@ export class Repository implements Disposable {
 
 		const onRepositoryFileChange = anyEvent(repositoryWatcher.onDidChange, repositoryWatcher.onDidCreate, repositoryWatcher.onDidDelete);
 		const onRepositoryWorkingTreeFileChange = filterEvent(onRepositoryFileChange, uri => !/\.git($|\\|\/)/.test(relativePath(this.repository.root, uri.fsPath)));
+
+		// Include .git/info/exclude, which is neither a working tree file nor a top-level .git file.
+		filterEvent(onRepositoryFileChange, isGitIgnoreFile)(() => this._onDidChangeIgnoreRules.fire(), undefined, sourceControlDisposables);
 
 		let onRepositoryDotGitFileChange: Event<Uri>;
 
@@ -1124,6 +1134,7 @@ export class Repository implements Disposable {
 	@throttle
 	async refresh(): Promise<void> {
 		await this.run(Operation.Refresh);
+		this._onDidChangeIgnoreRules.fire();
 	}
 
 	diff(cached?: boolean): Promise<string> {

@@ -481,6 +481,8 @@ export function revealCommentThread(commentService: ICommentService, editorServi
 			if (threadToReveal && isCodeEditor(control)) {
 				const controller = CommentController.get(control);
 				controller?.revealCommentThread(threadToReveal, commentToReveal, true, focus);
+			} else if (threadToReveal) {
+				commentService.requestRevealThread({ resource, threadId: threadToReveal });
 			}
 		}
 	});

@@ -18,6 +18,7 @@ import { IChatModel } from '../../../../../workbench/contrib/chat/common/model/c
 import { IChatService } from '../../../../../workbench/contrib/chat/common/chatService/chatService.js';
 import { IChatWidgetService } from '../../../../../workbench/contrib/chat/browser/chat.js';
 import { ChatWindowNotifier } from '../../../../../workbench/contrib/chat/browser/chatWindowNotifier.js';
+import { IChatSessionAttentionService } from '../../../../../workbench/contrib/chat/common/sessionObserver/chatSessionObserver.js';
 import { setChatNotificationResource } from '../../../../../workbench/contrib/chat/common/chatNotification.js';
 import { IHostService, IToastOptions, IToastResult } from '../../../../../workbench/services/host/browser/host.js';
 import { ISessionsService } from '../../../../../workbench/contrib/sessions/browser/sessionsService.js';
@@ -647,9 +648,7 @@ suite('SessionsWindowNotifier', () => {
 		}();
 		chatService.chatModels.set([model], undefined);
 		const opened: string[] = [];
-		const widgets = new class extends TestChatWidgetService {
-			override async openSession(resource: URI) { opened.push(resource.toString()); return undefined; }
-		}();
+		const widgets = new TestChatWidgetService();
 		const host = new TestHostService();
 		host.toastResult = { supported: true, clicked: true };
 		const configuration = new TestConfigurationService({ [ChatConfiguration.NotifyWindowOnConfirmation]: ChatNotificationMode.Always });
@@ -664,7 +663,9 @@ suite('SessionsWindowNotifier', () => {
 		));
 		store.add(new class extends ChatWindowNotifier {
 			protected override _getBackgroundNotificationDelay(): number { return 0; }
-		}(chatService, widgets, host, configuration));
+		}(chatService, widgets, host, configuration, new class extends mock<IChatSessionAttentionService>() {
+			override async openSession(resource: URI) { opened.push(resource.toString()); }
+		}()));
 		needsInput.set({ title: 'Question' }, undefined);
 		base.status.set(SessionStatus.NeedsInput, undefined);
 		await flushNotifications();

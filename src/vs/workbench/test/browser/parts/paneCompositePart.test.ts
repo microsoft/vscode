@@ -9,7 +9,7 @@ import { $, append } from '../../../../base/browser/dom.js';
 import { ActionsOrientation } from '../../../../base/browser/ui/actionbar/actionbar.js';
 import { HoverPosition } from '../../../../base/browser/ui/hover/hoverWidget.js';
 import { mainWindow } from '../../../../base/browser/window.js';
-import { Separator, toAction } from '../../../../base/common/actions.js';
+import { ActionRunner, Separator, toAction } from '../../../../base/common/actions.js';
 import { Event } from '../../../../base/common/event.js';
 import { toDisposable } from '../../../../base/common/lifecycle.js';
 import { assertReturnsDefined } from '../../../../base/common/types.js';
@@ -105,6 +105,14 @@ class TestPanelPart extends PanelPart {
 
 	updateTitleForTesting(id: string, title: string): void {
 		this.titleLabel!.updateTitle(id, title);
+	}
+
+	showCompositeForTesting(composite: Composite): void {
+		this.showComposite(composite);
+	}
+
+	hideActiveCompositeForTesting(): void {
+		this.hideActiveComposite();
 	}
 }
 
@@ -316,7 +324,7 @@ suite('Pane composite part layout', () => {
 				outerEdges: { left: true, right: true, top: false, bottom: true },
 			},
 			floatingCompact: {
-				height: 'calc(100% + 0px)',
+				height: '100%',
 				contentDimension: { width: 298.4, height: 198.4 },
 				outerEdges: { left: true, right: true, top: false, bottom: true },
 			},
@@ -383,6 +391,54 @@ suite('Pane composite part layout', () => {
 			defaultHidden: { opened: ['test.other'], hidden: [] },
 			allHidden: { opened: [], hidden: [Parts.PANEL_PART] },
 		});
+	});
+
+	test('hides the empty pane message before the shown composite becomes visible and lays out', () => {
+		const root = append(mainWindow.document.body, $('.monaco-workbench'));
+		store.add(toDisposable(() => root.remove()));
+		const container = append(root, $('.part.panel'));
+		const instantiationService = workbenchInstantiationService(undefined, store);
+		instantiationService.stub(IWorkbenchLayoutService, new TestPaneCompositeLayoutService(root));
+		instantiationService.stub(IViewDescriptorService, new TestViewDescriptorService());
+		const part = store.add(instantiationService.createInstance(TestPanelPart));
+		part.create(container);
+		part.layout(300, 200, 0, 0);
+
+		const isEmpty = () => part.element.classList.contains('empty');
+		const events: string[] = [];
+		const actionRunner = store.add(new ActionRunner());
+		const composite = new class extends mock<Composite>() {
+			override getId() { return 'test.composite'; }
+			override getTitle() { return 'Test'; }
+			override create() { }
+			override updateStyles() { }
+			override getActionRunner() { return actionRunner; }
+			override getActions() { return []; }
+			override getSecondaryActions() { return []; }
+			override getMenuIds() { return []; }
+			override getActionsContext() { return undefined; }
+			override setBoundarySashes() { }
+			override setVisible(visible: boolean) {
+				if (visible) {
+					events.push(`setVisible(true) empty=${isEmpty()}`);
+				}
+			}
+			override layout() { events.push(`layout empty=${isEmpty()}`); }
+		};
+
+		events.push(`initial empty=${isEmpty()}`);
+		part.showCompositeForTesting(composite);
+		events.push(`shown empty=${isEmpty()}`);
+		part.hideActiveCompositeForTesting();
+		events.push(`hidden empty=${isEmpty()}`);
+
+		assert.deepStrictEqual(events, [
+			'initial empty=true',
+			'setVisible(true) empty=false',
+			'layout empty=false',
+			'shown empty=false',
+			'hidden empty=true',
+		]);
 	});
 
 	test('the title shows the badge of the only view of the active composite while that view is merged with it, and follows the badge', () => {
