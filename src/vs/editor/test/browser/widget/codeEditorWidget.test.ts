@@ -495,6 +495,35 @@ suite('CodeEditorWidget', () => {
 		});
 	});
 
+	test('automatic wrapping includes injected text and rewraps untouched lines when decorations change', () => {
+		const { editor } = createProportionalFontEditor('W'.repeat(100) + '\nx');
+		const viewModel = editor._getViewModel()!;
+		const firstLineLength = () => viewModel.getLineLength(1);
+		const measured = firstLineLength();
+		editor.updateOptions({ wrappingStrategy: 'simple' });
+		const simple = firstLineLength();
+		assert.ok(measured < simple);
+		editor.updateOptions({ wrappingStrategy: 'auto' });
+
+		const range = new Range(2, 1, 2, 2);
+		const remaining = 10_000 - viewModel.model.getValueLength();
+		editor.createDecorationsCollection([{ range, options: { description: 'test', before: { content: 'W'.repeat(remaining) } } }]);
+		const atLimit = firstLineLength();
+		const after = editor.createDecorationsCollection([{ range, options: { description: 'test', after: { content: 'W' } } }]);
+		const aboveLimit = firstLineLength();
+		after.clear();
+		const restored = firstLineLength();
+
+		editor.setValue('W');
+		editor.createDecorationsCollection([{
+			range: new Range(1, 1, 1, 2),
+			options: { description: 'test', after: { content: 'W'.repeat(100_000) } }
+		}]);
+		assert.deepStrictEqual({ atLimit, aboveLimit, restored, largeInjection: firstLineLength() }, {
+			atLimit: measured, aboveLimit: simple, restored: measured, largeInjection: simple
+		});
+	});
+
 	test('issue #146841: widgets do not keep the DOM of a detached view alive', () => {
 		const disposables = new DisposableStore();
 		const container = document.createElement('div');

@@ -338,7 +338,8 @@ export class ViewModel extends Disposable implements IViewModel {
 	onDidChangeContentOrInjectedText(e: textModelEvents.InternalModelContentChangeEvent | textModelEvents.ModelInjectedTextChangedEvent): void {
 
 		this._emitViewEvent(eventsCollector => {
-			if (e instanceof textModelEvents.InternalModelContentChangeEvent && !e.contentChangedEvent.isFlush && this._lines.updateWrappingStrategy()) {
+			const isFlush = e instanceof textModelEvents.InternalModelContentChangeEvent && e.contentChangedEvent.isFlush;
+			if (!isFlush && this._lines.updateWrappingStrategy()) {
 				this._onWrappingChanged(eventsCollector);
 				this.viewLayout.onHeightMaybeChanged();
 				return;

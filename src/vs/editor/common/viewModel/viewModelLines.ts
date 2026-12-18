@@ -320,10 +320,25 @@ export class ViewModelLinesFromProjectedModel implements IViewModelLines {
 	}
 
 	private _shouldUseDOMLineBreaks(): boolean {
-		// Bound synchronous browser layout for both many short lines and a single long line.
-		return this.wrappingStrategy === 'advanced' || (
-			this.wrappingStrategy === 'auto' && this.model.getLineCount() <= 1_000 && this.model.getValueLength() <= 10_000
-		);
+		if (this.wrappingStrategy !== 'auto') {
+			return this.wrappingStrategy === 'advanced';
+		}
+		if (this.model.getLineCount() > 1_000) {
+			return false;
+		}
+
+		// Bound synchronous layout by the text the browser measures, including this editor's injections.
+		let remaining = 10_000 - this.model.getValueLength();
+		if (remaining < 0) {
+			return false;
+		}
+		for (const { options } of this.model.getInjectedTextDecorations(this._editorId)) {
+			remaining -= (options.before?.content.length ?? 0) + (options.after?.content.length ?? 0);
+			if (remaining < 0) {
+				return false;
+			}
+		}
+		return true;
 	}
 
 	public updateWrappingStrategy(): boolean {
