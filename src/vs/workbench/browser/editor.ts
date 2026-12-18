@@ -4,6 +4,8 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { localize } from '../../nls.js';
+import { IManagedHoverTooltipMarkdownString } from '../../base/browser/ui/hover/hover.js';
+import { MarkdownString } from '../../base/common/htmlContent.js';
 import { EditorResourceAccessor, EditorExtensions, SideBySideEditor, IEditorDescriptor as ICommonEditorDescriptor, EditorCloseContext, IWillInstantiateEditorPaneEvent } from '../common/editor.js';
 import { EditorInput } from '../common/editor/editorInput.js';
 import { SyncDescriptor } from '../../platform/instantiation/common/descriptors.js';
@@ -270,7 +272,19 @@ export function whenEditorClosed(accessor: ServicesAccessor, resources: URI[]): 
 
 //#endregion
 
-//#region ARIA
+//#region Editor Labels
+
+export function computeEditorHoverTitle(title: string, isPreview: boolean): string | IManagedHoverTooltipMarkdownString {
+	if (isPreview) {
+		return {
+			markdown: new MarkdownString('', { supportThemeIcons: true, isTrusted: true }).
+				appendText(title).
+				appendMarkdown(' (_preview_ [$(gear)](command:workbench.action.openSettings?%5B%22workbench.editor.enablePreview%22%5D "Configure Preview Mode"))'),
+			markdownNotSupportedFallback: title + ' (preview)'
+		};
+	}
+	return title;
+}
 
 export function computeEditorAriaLabel(input: EditorInput, index: number | undefined, group: IEditorGroup | undefined, groupCount: number | undefined): string {
 	let ariaLabel = input.getAriaLabel();

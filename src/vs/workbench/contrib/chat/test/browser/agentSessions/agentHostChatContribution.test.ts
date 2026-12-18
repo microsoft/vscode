@@ -222,7 +222,7 @@ import { ChatToolInvocation } from '../../../common/model/chatProgressTypes/chat
 import { ChatModel, ChatResponseModel, IntendedModelSlot, Response, reviveSerializableInputState, type ChatRequestModel, type IChatModel, type IChatModelInputState, type IChatPendingRequest, type IChatRequestModeInfo, type IChatRequestModel, type IChatResponseModel, type IInputModel } from '../../../common/model/chatModel.js';
 import { ModelSelectionReason } from '../../../common/modelSelection.js';
 import { convertBufferToScreenshotVariable } from '../../../browser/attachments/chatScreenshotContext.js';
-import { AgentHostCompletionReferenceKind, ChatPasteAttachmentMetadata, createChatReferenceVariableEntry, isChatReferenceVariableEntry, MAX_INLINE_TEST_RESULT_OUTPUT_CHARS, toAgentHostCompletionVariableEntry, type IDebugSessionVariableEntry, type IChatRequestVariableEntry, type ITestResultVariableEntry } from '../../../common/attachments/chatVariableEntries.js';
+import { AgentHostCompletionReferenceKind, ChatPasteAttachmentMetadata, createChatReferenceVariableEntry, isChatReferenceVariableEntry, MAX_INLINE_TEST_RESULT_OUTPUT_CHARS, toAgentHostCompletionVariableEntry, toPasteVariableEntry, type IDebugSessionVariableEntry, type IChatRequestVariableEntry, type ITestResultVariableEntry } from '../../../common/attachments/chatVariableEntries.js';
 import { INLINE_ATTACHMENT_ANCHOR, projectInlineAttachments } from '../../../common/attachments/chatInlineAttachments.js';
 import { messageAttachmentsToVariableData, SHELL_AUTHENTICATION_QUESTION_ID } from '../../../browser/agentSessions/agentHost/stateToProgressAdapter.js';
 import { AgentHostSessionReferenceAttachmentDisplayKind, AgentHostSessionReferenceAttachmentMetadataKey, AgentHostSessionReferenceTrajectoryAttachmentDisplayKind, toSessionReferenceModelRepresentation } from '../../../browser/agentSessions/agentHost/agentHostSessionReferenceAttachment.js';
@@ -3765,6 +3765,11 @@ suite('AgentHostChatContribution', () => {
 
 		test('sends paste variables as embedded text attachments', async () => {
 			const { sessionHandler, agentHostService, chatAgentService } = createContribution(disposables);
+			const diff = toPasteVariableEntry('a.ts ↔ b.ts', 'patch', {
+				language: 'diff',
+				fileName: 'a.ts-to-b.ts.diff',
+				_meta: { [ChatPasteAttachmentMetadata.FileSnapshot]: true },
+			});
 			const { turnPromise, session, turnId, fire } = await startTurn(sessionHandler, agentHostService, chatAgentService, disposables, {
 				message: 'continue',
 				variables: {
@@ -3778,7 +3783,7 @@ suite('AgentHostChatContribution', () => {
 						pastedLines: 'Previous conversation',
 						fileName: 'Previous conversation',
 						copiedFrom: undefined,
-					}],
+					}, diff],
 				},
 			});
 
@@ -3788,6 +3793,12 @@ suite('AgentHostChatContribution', () => {
 				label: 'Previous conversation',
 				data: encodeBase64(VSBuffer.fromString('Transcript text')),
 				contentType: 'text/plain',
+			}, {
+				type: MessageAttachmentKind.EmbeddedResource,
+				label: 'a.ts ↔ b.ts',
+				data: encodeBase64(VSBuffer.fromString('patch')),
+				contentType: 'text/plain',
+				_meta: diff._meta,
 			}]);
 
 			fire({ type: 'chat/turnComplete', endedAt: '2025-01-01T00:00:00.000Z', session: session!, turnId: turnId! } as ChatAction);

@@ -84,7 +84,7 @@ import { chatToolCallReady, chatToolCallStart, chatTurnComplete, chatTurnStarted
 import { AH_META_AUTO_ARCHIVED_AT_DB_KEY, AH_META_CREATED_BY_SESSION_DB_KEY, AH_META_DEFAULT_CHAT_IS_READ_DB_KEY, AH_META_IS_READ_DB_KEY, AH_META_EHCLI_ADOPTED_DB_KEY, readSessionEhcliAdopted, AH_META_IS_ARCHIVED_DB_KEY, AH_META_WORKSPACE_CONVERSION_QUARANTINED_DB_KEY, AH_META_WORKSPACELESS_DB_KEY, ChangesetStatus, CustomizationType, MessageAttachmentKind, MessageKind, SessionActiveClient, ResponsePartKind, ROOT_STATE_URI, SESSION_META_EHCLI_ADOPTABLE_KEY, SESSION_META_FOLDER_PICKER_KEY, SESSION_META_MULTI_ROOT_KEY, SessionLifecycle, SessionSourceControlOutcome, SessionStatus, ToolCallCancellationReason, ToolCallConfirmationReason, ToolCallStatus, ToolResultContentType, TurnState, buildChatUri, buildDefaultChatUri, buildSubagentChatUri, buildSubagentSessionUri, createErrorResponsePart, customizationId, isMessageRequestHiddenFromTranscript, getAgentHostChatId, isSessionStatusArchived, isSessionStatusRead, isSubagentSession, parseChatUri, parseSubagentSessionUri, readSessionCreationReference, readSessionEhcliAdoptable, readSessionExternal, readSessionGitHubData, readSessionGitHubState, readSessionGitState, readWorkingDirectoryKeys, readWorkingDirectoryScopeIds, SESSION_META_GITHUB_DATA_KEY, SESSION_META_GITHUB_KEY, readSessionMultiRootMetadata, readSessionFolderPickerDecision, readSessionSourceControlState, readSessionWorkspaceless, withSessionEhcliAdoptable, withSessionExternal, withSessionGitHubState, withSessionGitState, withSessionMultiRootMetadata, withSessionWorkspaceless, withWorkingDirectoryKey, withWorkingDirectoryScopeId, ChatOriginKind, type ChangesetState, type ISessionFolderPickerDecision, type ISessionGitHubState, type ISessionWithDefaultChat, type MarkdownResponsePart, type SessionState, type SessionSummary, type SessionSummaryMeta, type ChatState, type ToolCallCompletedState, type ToolCallResponsePart, type Turn, readSessionScratchFolders, withSessionScratchFolders, withFolderScopeGitState } from '../../common/state/sessionState.js';
 import { VSCODE_WORKING_DIRECTORY_KEY_POLICY_META_KEY } from '../../common/meta/vscode/agentWorkingDirectoryKeyPolicyMeta.js';
 import { BackgroundWorkKind, ChatInteractivity, McpServerStatus, PendingMessageKind, SessionOriginKind, type BackgroundWork, type Message, type MessageAttachment, TerminalClaimKind, type TerminalClaim, type SystemNotificationResponsePart } from '../../common/state/protocol/state.js';
-import { isHostSnapshotAttachment, toHostSnapshotAttachmentMeta } from '../../common/meta/agentSnapshotAttachmentMeta.js';
+import { ChatFileSnapshotMetadata, isHostSnapshotAttachment, toHostSnapshotAttachmentMeta } from '../../common/meta/agentSnapshotAttachmentMeta.js';
 import { readAgentMessageDelegationMeta } from '../../common/meta/agentMessageDelegationMeta.js';
 import { readRemoteSessionDepth, readRemoteSessionOrigin, REMOTE_SESSION_ORIGIN_METADATA_KEY, withRemoteSessionOrigin } from '../../common/meta/agentRemoteSessionMeta.js';
 import { AH_META_DEV_CONTAINER_WORKTREE_DB_KEY } from '../../common/meta/agentDevContainerWorktreeMeta.js';
@@ -9866,6 +9866,30 @@ suite('AgentService (node dispatcher)', () => {
 				fileName: 'Pasted text #1.txt',
 				contents: 'large pasted text',
 			});
+		});
+
+		test('uses a valid snapshot basename for a diff without changing its display label', async () => {
+			const { svc, agent, session } = await setup();
+			const label = 'forecast.ts (Working Tree)';
+			const patch = '--- forecast.ts\n+++ forecast.ts\n@@ -1 +1 @@\n-old\n+new\n';
+			await dispatchTurnAndWait(svc, agent, session, ['forecast.ts.diff', '../other.diff', 42].map(fileName => ({
+				type: MessageAttachmentKind.EmbeddedResource,
+				label,
+				data: encodeBase64(VSBuffer.fromString(patch)),
+				contentType: 'text/plain',
+				_meta: { [ChatFileSnapshotMetadata.FileSnapshot]: true, [ChatFileSnapshotMetadata.FileName]: fileName },
+			})));
+
+			const snapshots = await Promise.all(agent.sendMessageCalls[0].attachments!.map(async attachment => {
+				assert.ok(attachment.type === MessageAttachmentKind.Resource);
+				const resource = URI.parse(attachment.uri);
+				return [attachment.label, resource.path.split('/').at(-1), isHostSnapshotAttachment(attachment), (await fileService.readFile(resource)).value.toString()];
+			}));
+			assert.deepStrictEqual(snapshots, [
+				[label, 'forecast.ts.diff', true, patch],
+				[label, label, true, patch],
+				[label, label, true, patch],
+			]);
 		});
 
 		test('preserves existing displayKind / range / selection / _meta on rewrite', async () => {

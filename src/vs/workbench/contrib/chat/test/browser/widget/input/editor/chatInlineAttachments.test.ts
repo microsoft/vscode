@@ -6,12 +6,14 @@
 import assert from 'assert';
 import sinon from 'sinon';
 import * as dom from '../../../../../../../../base/browser/dom.js';
-import { timeout } from '../../../../../../../../base/common/async.js';
+import { DeferredPromise, timeout } from '../../../../../../../../base/common/async.js';
 import { Emitter, Event } from '../../../../../../../../base/common/event.js';
 import { OS } from '../../../../../../../../base/common/platform.js';
 import { DisposableStore, toDisposable } from '../../../../../../../../base/common/lifecycle.js';
+import { Schemas } from '../../../../../../../../base/common/network.js';
+import { basename } from '../../../../../../../../base/common/resources.js';
 import { URI } from '../../../../../../../../base/common/uri.js';
-import { mock, upcastPartial } from '../../../../../../../../base/test/common/mock.js';
+import { mock, upcastDeepPartial, upcastPartial } from '../../../../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../../../base/test/common/utils.js';
 import { ICodeEditor, IMouseTarget, MouseTargetType } from '../../../../../../../../editor/browser/editorBrowser.js';
 import { CodeEditorWidget } from '../../../../../../../../editor/browser/widget/codeEditor/codeEditorWidget.js';
@@ -71,12 +73,13 @@ import { IWorkbenchGitHubService } from '../../../../../../../services/github/co
 import { ChatWidget, IChatWidgetContrib } from '../../../../../browser/widget/chatWidget.js';
 import { ChatDragAndDrop } from '../../../../../browser/widget/chatDragAndDrop.js';
 import { ChatContextKeys } from '../../../../../common/actions/chatContextKeys.js';
-import { IChatRequestVariableEntry } from '../../../../../common/attachments/chatVariableEntries.js';
+import { IChatRequestVariableEntry, toPasteVariableEntry } from '../../../../../common/attachments/chatVariableEntries.js';
 import { IDynamicVariable, toAttachedContextDynamicVariable } from '../../../../../common/attachments/chatVariables.js';
 import { ChatMode } from '../../../../../common/chatModes.js';
 import { IChatService } from '../../../../../common/chatService/chatService.js';
 import { ChatConfiguration, ChatModeKind } from '../../../../../common/constants.js';
 import { ILanguageModelsService } from '../../../../../common/languageModels.js';
+import { IChatViewModel } from '../../../../../common/model/chatViewModel.js';
 import { IChatAgentService } from '../../../../../common/participants/chatAgents.js';
 import { IParsedChatRequest } from '../../../../../common/requestParser/chatParserTypes.js';
 import { ILanguageModelToolsService } from '../../../../../common/tools/languageModelToolsService.js';
@@ -123,7 +126,12 @@ suite('ChatInlineAttachments', () => {
 			override createWatcher(): IFileSystemWatcher { return { onDidChange: Event.None, dispose: () => { } }; }
 		});
 		instantiationService.stub(ISharedWebContentExtractorService, new class extends mock<ISharedWebContentExtractorService>() { });
-		instantiationService.stub(IChatAttachmentResolveService, new class extends mock<IChatAttachmentResolveService>() { });
+		instantiationService.stub(IChatAttachmentResolveService, upcastPartial<IChatAttachmentResolveService>({
+			resolveEditorAttachContext: async ({ resource }) => resource && {
+				kind: 'file', id: resource.toString(), name: basename(resource), value: resource,
+			},
+			resolveDiffEditorAttachContext: async ({ label }) => label ? toPasteVariableEntry(label, 'patch') : undefined,
+		}));
 		instantiationService.stub(IWorkbenchGitHubService, upcastPartial<IWorkbenchGitHubService>({ onDidChangeDefaultClient: Event.None }));
 		instantiationService.stub(IMarkerDecorationsService, upcastPartial<IMarkerDecorationsService>({ getMarker: () => null }));
 		instantiationService.stub(IContextMenuService, upcastPartial<IContextMenuService>({
@@ -174,7 +182,9 @@ suite('ChatInlineAttachments', () => {
 				onDidChangeReferences.fire();
 			},
 		});
+		const createViewModel = (sessionResource: URI) => upcastDeepPartial<IChatViewModel>({ sessionResource, model: { sessionResource } });
 		const widget = new class extends mock<IChatWidget>() {
+			override viewModel = createViewModel(URI.parse('chat-session:test-1'));
 			override readonly inputEditor = editor;
 			override readonly parsedInput: IParsedChatRequest = { text: '', parts: [] };
 			override readonly onDidChangeParsedInput = onDidChangeParsedInput.event;
@@ -185,8 +195,7 @@ suite('ChatInlineAttachments', () => {
 		};
 		instantiationService.stub(IChatWidgetService, upcastPartial<IChatWidgetService>({ getWidgetByInputUri: () => widget }));
 		const attachmentResolvers: (GitHubResourceDetailsResolver | undefined)[] = [];
-		let sessionResource = URI.parse('chat-session:test-1');
-		const dnd = renderEditor ? disposables.add(instantiationService.createInstance(ChatDragAndDrop, () => widget, {
+		const dnd = renderEditor ? disposables.add(instantiationService.createInstance(ChatDragAndDrop, () => showsPills ? widget : undefined, {
 			get attachments() { return attachments.attachments; },
 			addAttachments: entries => attachments.addContext(...entries),
 		}, { overlayBackground: 'editor.background', listForeground: 'editor.foreground', listBackground: 'editor.background' })) : undefined;
@@ -197,7 +206,7 @@ suite('ChatInlineAttachments', () => {
 		const rendered: IChatRequestVariableEntry[] = [];
 		const controller = disposables.add(instantiationService.createInstance(ChatInlineAttachments, editor, attachments, {
 			widget: showsPills ? widget : undefined,
-			get sessionResource() { return sessionResource; },
+			get sessionResource() { return widget.viewModel.sessionResource; },
 			createAttachmentWidget: (attachment, container, options) => {
 				attachmentResolvers.push(options.gitHubResourceDetailsResolver);
 				rendered.push(attachment);
@@ -219,7 +228,7 @@ suite('ChatInlineAttachments', () => {
 			controller,
 			instantiationService,
 			attachmentResolvers,
-			setSessionResource: resource => { sessionResource = resource; },
+			setSessionResource: resource => { widget.viewModel = createViewModel(resource); },
 			addReference: reference => dynamicVariableModel.addReference(reference),
 			isActive: () => !!editor.invokeWithinContext(accessor => accessor.get(IContextKeyService).getContextKeyValue<boolean>(ChatContextKeys.inputInlineAttachmentActive.key)),
 			state: () => ({
@@ -555,6 +564,66 @@ suite('ChatInlineAttachments', () => {
 	function dropTarget(position: Position): IMouseTarget {
 		return upcastPartial<IMouseTarget>({ type: MouseTargetType.CONTENT_TEXT, position });
 	}
+
+	async function dropEditors(input: ITestInput, editors: object[]): Promise<void> {
+		const target = input.editor.getContainerDomNode().parentElement!;
+		const transfer = new DataTransfer();
+		transfer.setData(CodeDataTransfers.EDITORS, JSON.stringify(editors));
+		dispatchDrag(target, dom.EventType.DRAG_ENTER, transfer);
+		dispatchDrag(target, dom.EventType.DRAG_OVER, transfer);
+		dispatchDrag(target, dom.EventType.DROP, transfer);
+		await settle();
+	}
+
+	test('dropping editor tabs preserves each diff as one attachment alongside ordinary files', async () => {
+		const input = createInput('', true, true);
+		const original = URI.file('/metric.ts');
+		const modified = URI.file('/imperial.ts');
+		const regular = URI.file('/weather.ts');
+		const workingTree = URI.file('/forecast.ts');
+		await dropEditors(input, [
+			{ label: 'metric.ts ↔ imperial.ts', original: { resource: original }, modified: { resource: modified } },
+			{ resource: regular },
+			{ label: 'forecast.ts (Working Tree)', original: { resource: workingTree.with({ scheme: Schemas.git }) }, modified: { resource: workingTree } },
+		]);
+
+		assert.deepStrictEqual(input.attachments.attachments.map(entry => [entry.name, entry.value?.toString()]), [
+			['metric.ts ↔ imperial.ts', 'patch'], ['weather.ts', regular.toString()], ['forecast.ts (Working Tree)', 'patch'],
+		]);
+	});
+
+	test('a diff resolved after switching chats is not added to the new chat', async () => {
+		const input = createInput('', true, true);
+		const result = new DeferredPromise<IChatRequestVariableEntry>();
+		const resolve = sinon.stub(input.instantiationService.get(IChatAttachmentResolveService), 'resolveDiffEditorAttachContext').returns(result.p);
+		await dropEditors(input, [{ original: { resource: URI.file('/a.ts') }, modified: { resource: URI.file('/b.ts') } }]);
+		input.setSessionResource(URI.parse('chat-session:test-2'));
+		await result.complete(toPasteVariableEntry('a.ts ↔ b.ts', 'patch'));
+		await settle();
+		assert.deepStrictEqual({ resolved: resolve.calledOnce, attachments: input.state().attachments }, { resolved: true, attachments: [] });
+	});
+
+	test('a drop target without a chat widget still accepts a comparison', async () => {
+		const input = createInput('', false, true);
+		await dropEditors(input, [{ label: 'a.ts ↔ b.ts', original: { resource: URI.file('/a.ts') }, modified: { resource: URI.file('/b.ts') } }]);
+		assert.deepStrictEqual(input.attachments.attachments.map(entry => entry.name), ['a.ts ↔ b.ts']);
+	});
+
+	test('invalid and unreadable diff sides do not prevent attaching the other sides and adjacent tabs', async () => {
+		const input = createInput('', true, true);
+		const resolver = sinon.stub(input.instantiationService.get(IChatAttachmentResolveService), 'resolveEditorAttachContext').callThrough();
+		resolver.withArgs(sinon.match.hasNested('resource.path', '/bad.png')).rejects(new Error('Image read failed'));
+		const modified = URI.file('/imperial.ts');
+		const original = URI.file('/metric.ts');
+		const regular = URI.file('/weather.ts');
+		await dropEditors(input, [
+			{ original: { resource: URI.file('/bad.png') }, modified: { resource: modified } },
+			{ original: { resource: original }, modified: { resource: null } },
+			{ resource: regular },
+		]);
+
+		assert.deepStrictEqual(input.state().attachments, [modified, original, regular].map(uri => uri.toString()));
+	});
 
 	for (const endEvent of [dom.EventType.DROP, dom.EventType.DRAG_END]) {
 		test(`external drag feedback and enter/leave tracking recover after an internal pill ${endEvent}`, async () => {
