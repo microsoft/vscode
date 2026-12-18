@@ -425,11 +425,9 @@ suite('Sessions - Layout edge tabs', () => {
 			// Close Side Panel
 			TOGGLE_SIDE_PANEL_COMMAND_ID,
 			// Open Narrow Side Panel opens it at the right stop, even if it closed while maximized.
-			`${TOGGLE_SIDE_PANEL_COMMAND_ID} [{"restoreMaximized":false}]`,
-			'setSidePaneWidth narrow',
+			`${TOGGLE_SIDE_PANEL_COMMAND_ID} [{"restoreMaximized":false,"stop":"narrow"}]`,
 			// Open Wide Side Panel
-			`${TOGGLE_SIDE_PANEL_COMMAND_ID} [{"restoreMaximized":false}]`,
-			'setSidePaneWidth wide',
+			`${TOGGLE_SIDE_PANEL_COMMAND_ID} [{"restoreMaximized":false,"stop":"wide"}]`,
 			// Open Side Panel, which reopens without stops
 			`${TOGGLE_SIDE_PANEL_COMMAND_ID} [{"restoreMaximized":false}]`,
 		]);

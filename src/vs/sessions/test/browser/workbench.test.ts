@@ -1727,6 +1727,23 @@ suite('Sessions - Workbench', () => {
 		});
 	});
 
+	test('moves the side pane to its panel stop also where only a dragged width leaves its editor stop apart from it', () => {
+		// The chat and the side pane share 1000px without the Sessions list, beside 300px Details.
+		const host = keepSharedWidth(Object.assign(createHost({ single: true, sessionsWidth: 300, editorWidth: 700, dockedWidth: 300, partVisibility: { sidebar: false, editor: true, auxiliaryBar: true } }), { _detailsPosition: 'right', restored: true }));
+		setAutoHideSessionsList.call(host, 'always');
+		host._savedPartSizes = { ...host._savedPartSizes, sidePaneChatShare: 0.3 };
+		const before = getSidePaneWidth.call(host);
+		setSidePaneWidth.call(host, 'narrow');
+
+		assert.deepStrictEqual({ before, editorWidth: host.workbenchGrid.getViewSize(host.editorPartView).width, after: getSidePaneWidth.call(host) }, {
+			// The dragged share leaves the chat 300px, 100px apart from the 600px panel stop; 420px would not.
+			before: 'wide',
+			editorWidth: 600,
+			// The panel stop replaces the dragged width, so the window leaves no stops apart.
+			after: undefined,
+		});
+	});
+
 	test('choosing a stop returns later openings to it, the panel stop as chosen and the editor stop at its automatic width instead of a width that the user dragged', () => {
 		const host = keepSharedWidth(createAutoHideSessionsListHost({ editor: true, auxiliaryBar: false }));
 		toggleSidePane.call(host);
@@ -1911,6 +1928,43 @@ suite('Sessions - Workbench', () => {
 			chosePanelStop: { sessionsList: true, chat: 900, sidePane: 300 },
 			always: { sessionsList: false, chat: 564, sidePane: 1316 },
 		});
+	});
+
+	test('opening the side pane at a stop makes room for it at that stop in the adaptive link', () => {
+		const opened = (stop: SidePaneWidth) => {
+			const host = createAdaptiveHost(900, 300, { editor: true, auxiliaryBar: false });
+			toggleSidePane.call(host);
+			const sessionsListHides: boolean[] = [];
+			const setSideBarHiddenForSidePane = Reflect.get(Workbench.prototype, '_setSideBarHiddenForSidePane') as (this: ITestWorkbench, hidden: boolean) => void;
+			Object.assign(host, {
+				_setSideBarHiddenForSidePane(this: ITestWorkbench, hidden: boolean) {
+					sessionsListHides.push(hidden);
+					setSideBarHiddenForSidePane.call(this, hidden);
+				},
+			});
+			toggleSidePane.call(host, { stop });
+			return { ...describeLayout(host), sessionsListHides };
+		};
+
+		// The chat and the side pane share 1200px beside the Sessions list.
+		assert.deepStrictEqual({ narrow: opened('narrow'), wide: opened('wide') }, {
+			// The chat keeps 900px beside the 300px panel stop, so the Sessions list stays throughout.
+			narrow: { sessionsList: true, chat: 900, sidePane: 300, sessionsListHides: [] },
+			// At the editor stop, the editor would get only 780px beside it.
+			wide: { sessionsList: false, chat: 444, sidePane: 1036, sessionsListHides: [true] },
+		});
+	});
+
+	test('the adaptive link checks editor content at the width that a dragged share opens it at, also where the editor stop falls back to its automatic width', () => {
+		// The chat and the side pane share 2720px beside the Sessions list and 1000px Details.
+		const host = keepSharedWidth(Object.assign(createHost({ single: true, sideBarWidth: 280, sessionsWidth: 1420, editorWidth: 1300, dockedWidth: 1000, partVisibility: { sidebar: true, editor: true, auxiliaryBar: true } }), { _detailsPosition: 'right', restored: true }));
+		setAutoHideSessionsList.call(host, 'adaptive');
+		toggleSidePane.call(host);
+		host._savedPartSizes = { ...host._savedPartSizes, sidePaneChatShare: 0.49 };
+		toggleSidePane.call(host);
+
+		// At the share, the editor would get 387px beside the list, so the list hides and the share applies to 3000px.
+		assert.deepStrictEqual(describeLayout(host), { sessionsList: false, chat: 1470, sidePane: 1530 });
 	});
 
 	test('showing the Sessions list in the adaptive link leaves the side pane where the chat keeps its width, else narrows it to its panel stop, else closes it, and hiding the list again undoes that', () => {

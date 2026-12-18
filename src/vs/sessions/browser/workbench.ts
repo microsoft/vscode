@@ -200,6 +200,11 @@ export type SidePaneWidth = 'wide' | 'narrow';
 export interface ISidePaneToggleOptions {
 	/** Whether reopening a side pane that closed while its editor area was maximized maximizes it again. Defaults to true. */
 	readonly restoreMaximized?: boolean;
+	/**
+	 * The stop that a closed side pane opens at, as {@link IAgentWorkbenchLayoutService.setSidePaneWidth} moves it there.
+	 * The Sessions list makes room for the side pane at that stop.
+	 */
+	readonly stop?: SidePaneWidth;
 }
 
 /** A change of the Sessions list or the side pane that the other can follow, as `sessions.sidePane.autoHideSessionsList` links them. */
@@ -614,6 +619,8 @@ export abstract class Workbench extends Disposable implements IAgentWorkbenchLay
 	protected _sidePaneNarrowedForSidebar: { readonly from: number; readonly to: number } | undefined;
 	/** While Details hide, editor content that their hiding reveals waits to fit the side pane until they are gone. */
 	private _deferringSidePaneEditorContentFit = false;
+	/** The stop that the side pane that is opening goes to, which the Sessions list makes room for. */
+	private _sidePaneOpeningStop: SidePaneWidth | undefined;
 	private _togglingSessionsList = false;
 	/** The Sessions list width when the side pane last started to open from closed, before revealing it could squeeze the list. */
 	private _sidebarWidthBeforeSidePaneReveal: number | undefined;
@@ -2737,6 +2744,21 @@ export abstract class Workbench extends Disposable implements IAgentWorkbenchLay
 	}
 
 	toggleSidePane(options?: ISidePaneToggleOptions): boolean {
+		const stop = options?.stop && !this.isSidePaneVisible() ? options.stop : undefined;
+		this._sidePaneOpeningStop = stop;
+		let visible: boolean;
+		try {
+			visible = this._toggleSidePaneComposition(options);
+		} finally {
+			this._sidePaneOpeningStop = undefined;
+		}
+		if (stop && visible) {
+			this.setSidePaneWidth(stop);
+		}
+		return visible;
+	}
+
+	private _toggleSidePaneComposition(options: ISidePaneToggleOptions | undefined): boolean {
 		const sidePaneHadFocus = this.hasFocus(Parts.EDITOR_PART) || this.hasFocus(Parts.AUXILIARYBAR_PART);
 		const stateBeforeToggle = this._getSidePaneState();
 		const editorWasMaximized = this.isEditorMaximized();
@@ -3176,7 +3198,7 @@ export abstract class Workbench extends Disposable implements IAgentWorkbenchLay
 		}
 		// The side pane that the user opens, or opens editor content in, is sized afresh.
 		this._sidePaneNarrowedForSidebar = undefined;
-		if (this.partVisibility.sidebar && (this._sessionsListAutoHide !== 'adaptive' || this._sidePaneNeedsSessionsListWidth())) {
+		if (this.partVisibility.sidebar && (this._sessionsListAutoHide !== 'adaptive' || this._sidePaneNeedsSessionsListWidth(this._sidePaneOpeningStop))) {
 			this._hideSidebarForSidePane();
 		}
 		this._sizeRevealedSidePane();

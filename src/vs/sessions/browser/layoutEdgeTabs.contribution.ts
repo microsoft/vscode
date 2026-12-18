@@ -621,13 +621,17 @@ export class LayoutEdgeTabs extends Disposable {
 				}
 				break;
 			case LayoutEdgeTabAction.OpenNarrowSidePanel:
-			case LayoutEdgeTabAction.OpenWideSidePanel:
-				// The stop that the boundary moves to decides the width, even for a side pane that closed while maximized.
+			case LayoutEdgeTabAction.OpenWideSidePanel: {
+				// The stop that the boundary moves to decides the width, even for a side pane that closed while maximized, and
+				// what the Sessions list makes room for.
+				const stop = action === LayoutEdgeTabAction.OpenWideSidePanel ? 'wide' : 'narrow';
 				if (!this.layoutService.isSidePaneVisible()) {
-					await this.commandService.executeCommand(TOGGLE_SIDE_PANEL_COMMAND_ID, { restoreMaximized: false } satisfies ISidePaneToggleOptions);
+					await this.commandService.executeCommand(TOGGLE_SIDE_PANEL_COMMAND_ID, { restoreMaximized: false, stop } satisfies ISidePaneToggleOptions);
+				} else {
+					this.layoutService.setSidePaneWidth(stop);
 				}
-				this.layoutService.setSidePaneWidth(action === LayoutEdgeTabAction.OpenWideSidePanel ? 'wide' : 'narrow');
 				break;
+			}
 		}
 	}
 }
