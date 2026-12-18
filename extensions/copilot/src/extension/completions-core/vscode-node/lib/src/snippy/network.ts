@@ -49,9 +49,15 @@ export async function call<Res, Req = unknown>(
 		return createErrorResponse(601, 'The public code matching service is offline.');
 	}
 
+	// Sanitize the endpoint to prevent code injection
+	const sanitizedEndpoint = endpoint.replace(/[^a-zA-Z0-9\/\-_.]/g, '');
+	if (sanitizedEndpoint !== endpoint) {
+		return createErrorResponse(400, 'Invalid endpoint format');
+	}
+
 	let res: InstanceType<typeof Response>;
 	try {
-		res = await instantiationService.invokeFunction(acc => acc.get(ICompletionsFetcherService).fetch(getEndpointUrl(acc, token, 'origin-tracker', endpoint), {
+		res = await instantiationService.invokeFunction(acc => acc.get(ICompletionsFetcherService).fetch(getEndpointUrl(acc, token, 'origin-tracker', sanitizedEndpoint), {
 			callSite: 'snippy-network',
 			method: config.method,
 			body: config.method === 'POST' ? JSON.stringify(config.body) : undefined,
