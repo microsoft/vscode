@@ -40,8 +40,6 @@ export const Menus = {
 	SessionsViewExternalFilter: new MenuId('SessionsViewExternalFilter'),
 	/** When automation sessions also appear in the Sessions list, a submenu of {@link SessionsViewShow}. */
 	SessionsViewAutomations: new MenuId('SessionsViewAutomations'),
-	SidebarCustomizations: new MenuId('SessionsSidebarCustomizations'),
-	SidebarCustomizationsEntryPoint: new MenuId('SessionsSidebarCustomizationsEntryPoint'),
 	SidebarAgentHost: new MenuId('SessionsSidebarAgentHost'),
 	AgentFeedbackEditorContent: new MenuId('AgentFeedbackEditorContent'),
 	/** Context menu of a pinned canvas row in the sidebar. */

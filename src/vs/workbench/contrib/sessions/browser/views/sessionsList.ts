@@ -210,7 +210,6 @@ interface ISessionsListControlOptions {
 	 */
 	readonly separateGroupsAndWorkspaces?: () => boolean;
 	readonly showNavigationShortcuts?: () => boolean;
-	readonly showCustomizations?: () => boolean;
 	readonly customizationsCount?: IObservable<number>;
 	readonly customizationMigrationsAvailable?: IObservable<boolean>;
 	/** Describes why the Customizations navigation entry shows a badge, if it does. */
@@ -2211,7 +2210,6 @@ export class SessionsList extends Disposable implements ISessionsList {
 			...(scheduledOnly ? [] : draftsSection?.items ?? []),
 		].filter(item => matchesPendingSession(item, this.filters, pendingFilters)
 			&& (this.options.pendingSessionScope?.get()?.(item) ?? true));
-		const showNavigationShortcuts = this.options.showNavigationShortcuts?.() === true;
 
 		const modelInput: ISessionsListModelInput = {
 			now: Date.now(),
@@ -2257,9 +2255,8 @@ export class SessionsList extends Disposable implements ISessionsList {
 			draftsLabel: draftsSection?.label ?? localize('drafts', "Drafts"),
 			pendingDraftItems,
 			pendingSessionMoves: this.pendingSessionMoves,
-			showNavigationShortcuts,
+			showNavigationShortcuts: this.options.showNavigationShortcuts?.() === true,
 			showAutomations: this.contextKeyService.getContextKeyValue<boolean>(ChatAutomationsEnabledContext.key) === true,
-			showCustomizations: this.options.showCustomizations?.() ?? showNavigationShortcuts,
 			showsCanvasesSection: this.showsCanvasesSection(),
 			canvasesSection: this.getCanvasesSection(),
 			pinnedCanvasSections: this.getPinnedCanvasSections(),
