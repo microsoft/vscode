@@ -3314,7 +3314,7 @@ export class ExtensionsWorkbenchService extends Disposable implements IExtension
 		if (this.extensionService.extensions.find(e => ExtensionIdentifier.equals(e.identifier, extension.identifier.id))) {
 			return;
 		}
-		if (!extension.local || !this.extensionService.canAddExtension(toExtensionDescription(extension.local))) {
+		if (!extension.local || !this.extensionEnablementService.isEnabled(extension.local) || !this.extensionService.canAddExtension(toExtensionDescription(extension.local))) {
 			return;
 		}
 		await new Promise<void>((c, e) => {

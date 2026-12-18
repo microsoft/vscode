@@ -345,6 +345,8 @@ export interface IQueryOptions {
 	sortOrder?: SortOrder;
 	source?: string;
 	includePreRelease?: boolean;
+	/** Resolve compatible versions only. Pages can contain fewer results than requested. */
+	compatible?: boolean;
 	productVersion?: IProductVersion;
 }
 

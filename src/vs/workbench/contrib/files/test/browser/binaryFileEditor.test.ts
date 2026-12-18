@@ -67,7 +67,7 @@ suite('BinaryFileEditor', () => {
 		services.stub(IWorkbenchAssignmentService, { getTreatment, onDidRefetchAssignments: refetch.event });
 		services.stub(ITelemetryService, telemetry);
 		services.stub(IExtensionsWorkbenchService, { queryGallery, getExtensions, install, promptInstallFailure, local, openSearch, onChange: onChange.event, canInstall: async extension => extension.identifier.id === 'blocked' ? { value: 'Blocked' } : true });
-		services.stub(IExtensionRecommendationNotificationService, { hasToIgnoreRecommendationNotifications: () => ignore });
+		services.stub(IExtensionRecommendationNotificationService, { hasToIgnoreRecommendationNotifications: () => ignore, ignoredRecommendations: ['publisher.dismissed'] });
 		services.stub(IExtensionIgnoredRecommendationsService, { ignoredRecommendations: ['ignored'] });
 		services.stub(IOpenerService, {});
 		services.stub(IEditorService, { replaceEditors });
@@ -105,18 +105,46 @@ suite('BinaryFileEditor', () => {
 		await open('Other.zip');
 
 		assert.deepStrictEqual({
-			requests: getExtensions.getCalls().map(call => call.args[0]),
+			requests: getExtensions.getCalls().map(call => [call.args[0], call.args[1].compatible]),
 			name: card.querySelector('.viewer-details .monaco-link')?.textContent,
 			more: openSearch.firstCall.args,
 			ranked: queryGallery.getCalls().map(call => call.args[0].text),
 			triggers: telemetry.triggers
 		}, {
-			requests: [[{ id: 'Publisher.Viewer' }]],
+			requests: [[[{ id: 'Publisher.Viewer' }], true]],
 			name: 'publisher.viewer',
 			more: ['ext:xlsx'],
 			ranked: ['ext:zip'],
 			triggers: ['binaryFileViewerRecommendations.xlsx', 'binaryFileViewerRecommendations.zip']
 		});
+	});
+
+	test('only looks up viewers when the warning becomes visible and skips cleared inputs', async () => {
+		const { editor, open, getTreatment, telemetry, queryGallery } = setupEditor([]);
+		editor.setVisible(false);
+		await open('Cleared.zip');
+		editor.clearInput();
+		editor.setVisible(true);
+		editor.setVisible(false);
+		await open('Budget.xlsx');
+		const hidden = [getTreatment.callCount, queryGallery.callCount, telemetry.triggers.length];
+		editor.setVisible(true);
+		editor.setVisible(false);
+		editor.setVisible(true);
+		await timeout(0);
+		assert.deepStrictEqual([hidden, getTreatment.callCount, queryGallery.callCount, telemetry.triggers], [
+			[0, 0, 0], 1, 1, ['binaryFileViewerRecommendations.xlsx']
+		]);
+	});
+
+	test('respects dismissed extension notifications for ranked and pinned viewers', async () => {
+		const dismissed = viewer('Publisher.Dismissed', 150_000);
+		const ranked = setupEditor([dismissed, viewer('other', 80_000)]);
+		const pinned = setupEditor([], { xlsx: dismissed.identifier.id });
+		pinned.getExtensions.resolves([dismissed]);
+		await ranked.open('Budget.xlsx');
+		await pinned.open('Budget.xlsx');
+		assert.deepStrictEqual([ranked, pinned].map(({ container }) => container.querySelector('.viewer-details .monaco-link')?.textContent), ['other', undefined]);
 	});
 
 	test('a per-format treatment overrides product suppression and can be removed or disabled on refetch', async () => {
@@ -192,13 +220,13 @@ suite('BinaryFileEditor', () => {
 		await timeout(0);
 
 		assert.deepStrictEqual({
-			query: [query.text, query.sortBy, query.sortOrder],
+			query: [query.text, query.sortBy, query.sortOrder, query.compatible],
 			name: card.querySelector('.viewer-details .monaco-link')?.textContent,
 			search: openSearch.firstCall.args,
 			install: install.firstCall.args,
 			replace: replaceEditors.firstCall.args
 		}, {
-			query: ['ext:xlsx', SortBy.InstallCount, SortOrder.Descending],
+			query: ['ext:xlsx', SortBy.InstallCount, SortOrder.Descending, true],
 			name: 'viewer',
 			search: ['ext:xlsx'],
 			install: [best, { enable: true }],
@@ -375,14 +403,15 @@ suite('BinaryFileEditor', () => {
 		assert.deepStrictEqual(Array.from(container.querySelectorAll('.monaco-button'), button => button.textContent), ['Open Anyway']);
 	});
 
-	test('checks later pages when the most popular results do not provide an editor', async () => {
+	test('checks later pages within the search limit even when compatibility filters out a page', async () => {
 		const { container, open, queryGallery } = setupEditor([]);
+		const getPage = sinon.stub().resolves([]);
+		getPage.withArgs(2).resolves([viewer('viewer', 50_001)]);
 		queryGallery.resolves({
-			firstPage: [viewer('other-format', 100_000, '*.xls')], total: 2, pageSize: 1,
-			getPage: async () => [viewer('viewer', 50_001)]
+			firstPage: [viewer('other-format', 100_000, '*.xls')], total: 100, pageSize: 10, getPage
 		});
 		await open('Budget.xlsx');
-		assert.strictEqual(container.querySelector('.viewer-details .monaco-link')?.textContent, 'viewer');
+		assert.deepStrictEqual([getPage.callCount, container.querySelector('.viewer-details .monaco-link')?.textContent], [2, 'viewer']);
 	});
 
 	test('does not query for private suffixes, missing extensions, text formats or opted-out recommendations', async () => {

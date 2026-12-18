@@ -11,7 +11,7 @@ import { renderIcon } from '../../../../../base/browser/ui/iconLabel/iconLabels.
 import { WeakCachedFunction } from '../../../../../base/common/cache.js';
 import { cancelOnDispose, CancellationToken, CancellationTokenPool } from '../../../../../base/common/cancellation.js';
 import { isCancellationError, onUnexpectedError } from '../../../../../base/common/errors.js';
-import { DisposableStore, MutableDisposable } from '../../../../../base/common/lifecycle.js';
+import { DisposableStore, MutableDisposable, toDisposable } from '../../../../../base/common/lifecycle.js';
 import { LRUCache } from '../../../../../base/common/map.js';
 import { language } from '../../../../../base/common/platform.js';
 import { URI } from '../../../../../base/common/uri.js';
@@ -84,6 +84,7 @@ export class BinaryFileEditor extends BaseBinaryResourceEditor {
 	static readonly ID = BINARY_FILE_EDITOR_ID;
 
 	private static readonly viewerQueries = new WeakCachedFunction((_: IExtensionsWorkbenchService) => new LRUCache<string, IViewerQuery>(5));
+	private pendingViewerLookup: (() => void) | undefined;
 
 	constructor(
 		group: IEditorGroup,
@@ -114,7 +115,22 @@ export class BinaryFileEditor extends BaseBinaryResourceEditor {
 		);
 	}
 
+	protected override setEditorVisible(visible: boolean): void {
+		super.setEditorVisible(visible);
+		if (visible && this.pendingViewerLookup) {
+			const lookup = this.pendingViewerLookup;
+			this.pendingViewerLookup = undefined;
+			lookup();
+		}
+	}
+
 	protected override providePrimaryActionContent(input: EditorInput, disposables: DisposableStore, setContent: (content: HTMLElement | undefined) => void): void {
+		if (!this.isVisible()) {
+			this.pendingViewerLookup = () => this.providePrimaryActionContent(input, disposables, setContent);
+			disposables.add(toDisposable(() => this.pendingViewerLookup = undefined));
+			return;
+		}
+
 		const suffix = this.getBinaryFileExtension(input);
 		if (!input.resource || !suffix || this.group.activeEditor !== input || this.recommendationService.hasToIgnoreRecommendationNotifications()) {
 			return;
@@ -290,7 +306,7 @@ export class BinaryFileEditor extends BaseBinaryResourceEditor {
 		const pool = new CancellationTokenPool();
 		pool.add(token);
 		const candidates = extensionId
-			? this.extensionsWorkbenchService.getExtensions([{ id: extensionId }], { source: 'binaryFileEditor' }, pool.token)
+			? this.extensionsWorkbenchService.getExtensions([{ id: extensionId }], { source: 'binaryFileEditor', compatible: true }, pool.token)
 			: this.queryViewerCandidates(query, pool.token);
 		const entry: IViewerQuery = { pool, candidates, expires: Date.now() + 5 * 60_000 };
 		cache.set(key, entry);
@@ -312,22 +328,19 @@ export class BinaryFileEditor extends BaseBinaryResourceEditor {
 	private async queryViewerCandidates(query: string, token: CancellationToken): Promise<IExtension[]> {
 		const limit = 25;
 		const results = await this.extensionsWorkbenchService.queryGallery({
-			text: query, source: 'binaryFileEditor', sortBy: SortBy.InstallCount, sortOrder: SortOrder.Descending, pageSize: limit
+			text: query, source: 'binaryFileEditor', compatible: true, sortBy: SortBy.InstallCount, sortOrder: SortOrder.Descending, pageSize: limit
 		}, token);
 		const candidates = results.firstPage.slice(0, limit);
-		for (let page = 1; candidates.length < Math.min(limit, results.total) && !token.isCancellationRequested; page++) {
+		for (let page = 1; page * results.pageSize < Math.min(limit, results.total) && !token.isCancellationRequested; page++) {
 			const next = await results.getPage(page, token);
-			if (!next.length) {
-				break;
-			}
-			candidates.push(...next.slice(0, limit - candidates.length));
+			candidates.push(...next.slice(0, limit - page * results.pageSize));
 		}
 		return candidates.sort((a, b) => (b.installCount ?? 0) - (a.installCount ?? 0));
 	}
 
 	private async findViewer(resource: URI, query: string, extensionId: string | undefined, token: CancellationToken): Promise<IFileViewer | undefined> {
 		const candidates = await this.getViewerCandidates(query, extensionId, token);
-		const ignored = this.ignoredRecommendationsService.ignoredRecommendations;
+		const ignored = new Set([...this.ignoredRecommendationsService.ignoredRecommendations, ...this.recommendationService.ignoredRecommendations]);
 		let best: IFileViewer | undefined;
 		let minimumInstalls = 50_000;
 		for (const extension of candidates) {
@@ -338,7 +351,7 @@ export class BinaryFileEditor extends BaseBinaryResourceEditor {
 			if (extensionId && !areSameExtensions(extension.identifier, { id: extensionId })) {
 				continue;
 			}
-			if (extension.state !== ExtensionState.Uninstalled || extension.deprecationInfo || extension.gallery?.deprecationInfo || ignored.includes(extension.identifier.id.toLowerCase())) {
+			if (extension.state !== ExtensionState.Uninstalled || extension.deprecationInfo || extension.gallery?.deprecationInfo || ignored.has(extension.identifier.id.toLowerCase())) {
 				continue;
 			}
 			if (best && !isPreferredViewer(extension, best.extension)) {
