@@ -22,6 +22,7 @@ import { IMarkdownRendererService, MarkdownRendererService } from '../../../../.
 import { IListService, ListService } from '../../../../../platform/list/browser/listService.js';
 import { IUriIdentityService } from '../../../../../platform/uriIdentity/common/uriIdentity.js';
 import { IQuickInputService } from '../../../../../platform/quickinput/common/quickInput.js';
+import { IWorkspacesService } from '../../../../../platform/workspaces/common/workspaces.js';
 import { IContextViewService } from '../../../../../platform/contextview/browser/contextView.js';
 import { ContextViewService } from '../../../../../platform/contextview/browser/contextViewService.js';
 import { IConfigurationChangeEvent, IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
@@ -57,7 +58,7 @@ const docs = URI.file('/Users/me/work/vscode-docs');
 const remote = URI.from({ scheme: 'vscode-remote', authority: 'ssh-remote+devbox', path: '/home/me/vscode-copilot-chat' });
 const AGENTS: IRecentSessionWorkspace = { uri: URI.file('/Users/me/AgentsWorkspaces/Agents.code-workspace'), name: 'VS Code Agents', folders: [vscode, docs, remote], owned: true, icon: 'rocket', color: 'terminal.ansiGreen' };
 
-type Interaction = 'rest' | 'focusName' | 'focusIcon' | 'openColors' | 'enableAppearanceColors' | 'focusFolderRow' | 'remotePathHover' | 'newReady' | 'clearName' | 'appearance' | 'appearanceMoreColors' | 'appearanceMoreIcons';
+type Interaction = 'rest' | 'focusName' | 'focusIcon' | 'openColors' | 'enableAppearanceColors' | 'focusFolderRow' | 'remotePathHover' | 'newReady' | 'clearName' | 'appearance' | 'appearanceReady' | 'appearanceDuplicate' | 'appearanceOpen' | 'appearanceCustomColor';
 
 /** The window the modal shows over, and the modal part's compact header and border, which it fits the content with. */
 const WINDOW_WIDTH = 1000;
@@ -75,6 +76,42 @@ export default defineThemedFixtureGroup({ path: 'sessions/workspaceEditor/' }, {
 	NewReady: defineComponentFixture({
 		labels: { kind: 'screenshot' },
 		render: context => renderWorkspaceEditor(context, { kind: 'new' }, 'newReady'),
+	}),
+	NewWorkspaceAppearance: defineComponentFixture({
+		labels: { kind: 'screenshot' },
+		additionalThemes: ['light2026', 'darkHighContrast', 'lightHighContrast'],
+		render: context => renderWorkspaceEditor(context, { kind: 'new' }, 'appearance'),
+	}),
+	// Two folders added: the table keeps the room of six rows, and Make Default shows at the end of the other row
+	NewWorkspaceAppearanceReady: defineComponentFixture({
+		labels: { kind: 'screenshot' },
+		additionalThemes: ['light2026', 'darkHighContrast', 'lightHighContrast'],
+		render: context => renderWorkspaceEditor(context, { kind: 'new' }, 'appearanceReady'),
+	}),
+	NewWorkspaceAppearanceDuplicate: defineComponentFixture({
+		labels: { kind: 'screenshot' },
+		render: context => renderWorkspaceEditor(context, { kind: 'new' }, 'appearanceDuplicate'),
+	}),
+	// Edit Appearance shows the colors and icons in place of the folders, at the dialog's size
+	NewWorkspaceAppearanceSwapped: defineComponentFixture({
+		labels: { kind: 'screenshot' },
+		additionalThemes: ['light2026', 'darkHighContrast', 'lightHighContrast'],
+		render: context => renderWorkspaceEditor(context, { kind: 'new' }, 'appearanceOpen'),
+	}),
+	NewWorkspaceAppearanceCustomColor: defineComponentFixture({
+		labels: { kind: 'screenshot' },
+		additionalThemes: ['light2026', 'darkHighContrast', 'lightHighContrast'],
+		render: context => renderWorkspaceEditor(context, { kind: 'new' }, 'appearanceCustomColor'),
+	}),
+	NewGroupAppearance: defineComponentFixture({
+		labels: { kind: 'screenshot' },
+		additionalThemes: ['light2026'],
+		render: context => renderWorkspaceEditor(context, { kind: 'newGroup', sessionIds: [] }, 'appearance'),
+	}),
+	NewSubgroupAppearance: defineComponentFixture({
+		labels: { kind: 'screenshot' },
+		additionalThemes: ['light2026'],
+		render: context => renderWorkspaceEditor(context, { kind: 'newGroup', sessionIds: [], parentId: 'release' }, 'appearance'),
 	}),
 	Edit: defineComponentFixture({
 		labels: { kind: 'screenshot' },
@@ -104,7 +141,7 @@ export default defineThemedFixtureGroup({ path: 'sessions/workspaceEditor/' }, {
 		additionalThemes: ['light2026', 'darkHighContrast', 'lightHighContrast'],
 		render: context => renderWorkspaceEditor(context, { kind: 'edit', workspace: AGENTS }, 'enableAppearanceColors'),
 	}),
-	// The keyboard on the second folder row: its focus outline, and its actions, Set as Default and Remove Folder
+	// The keyboard on the second folder row: its focus outline, and its actions, Make Default and Remove Folder
 	EditFolderRowFocused: defineComponentFixture({
 		labels: { kind: 'screenshot' },
 		additionalThemes: ['darkHighContrast', 'lightHighContrast'],
@@ -160,17 +197,11 @@ export default defineThemedFixtureGroup({ path: 'sessions/workspaceEditor/' }, {
 		additionalThemes: ['light2026', 'darkHighContrast', 'lightHighContrast'],
 		render: context => renderWorkspaceEditor(context, { kind: 'group', group: { id: 'release', name: 'Release work', createdAt: 0, icon: 'beaker', color: 'terminal.ansiBrightMagenta' } }, 'appearance'),
 	}),
-	// More colors open in place: the custom color, its hex value and the color picker
-	EditGroupAppearanceMoreColors: defineComponentFixture({
+	// Custom Color swaps the hex value and the color picker into the icon search's place
+	EditGroupAppearanceCustomColor: defineComponentFixture({
 		labels: { kind: 'screenshot' },
 		additionalThemes: ['light2026'],
-		render: context => renderWorkspaceEditor(context, { kind: 'group', group: { id: 'release', name: 'Release work', createdAt: 0, icon: 'rocket', color: '#ff8800' } }, 'appearanceMoreColors'),
-	}),
-	// More icons open in place: the search, which also finds emoji, and every icon
-	EditGroupAppearanceMoreIcons: defineComponentFixture({
-		labels: { kind: 'screenshot' },
-		additionalThemes: ['light2026', 'darkHighContrast'],
-		render: context => renderWorkspaceEditor(context, { kind: 'group', group: { id: 'release', name: 'Release work', createdAt: 0, icon: '\u{1F680}', color: 'terminal.ansiMagenta' } }, 'appearanceMoreIcons'),
+		render: context => renderWorkspaceEditor(context, { kind: 'group', group: { id: 'release', name: 'Release work', createdAt: 0, icon: 'rocket', color: '#ff8800' } }, 'appearanceCustomColor'),
 	}),
 	EditGroupEmoji: defineComponentFixture({
 		labels: { kind: 'screenshot' },
@@ -201,6 +232,8 @@ function renderRemoveDialog(context: ComponentFixtureContext, workspace: IRecent
 				override readonly extUri = extUri;
 			}());
 			registration.definePartialInstance(IQuickInputService, {});
+			// No recently opened folders: Add Folders... opens the folder dialog
+			registration.definePartialInstance(IWorkspacesService, { getRecentlyOpened: async () => ({ workspaces: [], files: [] }) });
 			registration.definePartialInstance(IEditorService, {});
 			registration.definePartialInstance(ISessionsManagementService, {});
 			registration.defineInstance(IDialogService, new class extends mock<IDialogService>() {
@@ -277,17 +310,21 @@ async function renderWorkspaceEditor(context: ComponentFixtureContext, target: S
 			});
 			registration.defineInstance(ISessionGroupsService, new class extends mock<ISessionGroupsService>() {
 				declare readonly _serviceBrand: undefined;
+				override getGroups() { return []; }
 				override renameGroup(): void { }
 				override setGroupIcon(): void { }
 				override setGroupColor(): void { }
 			}());
-			registration.defineInstance(ISessionWorkspacesService, new TestSessionWorkspacesService(target.kind === 'edit' ? [target.workspace] : [], true, {
+			const workspaces = target.kind === 'edit' ? [target.workspace] : interaction === 'appearanceDuplicate' ? [{ ...AGENTS, folders: [vscode, docs] }] : [];
+			registration.defineInstance(ISessionWorkspacesService, new TestSessionWorkspacesService(workspaces, true, {
 				updateWorkspace: async () => target.kind === 'edit' ? target.workspace : AGENTS,
 				createWorkspace: async () => AGENTS,
 			}));
 			registration.define(IListService, ListService);
 			// The icon picker is a quick pick, which the fixtures do not open
 			registration.definePartialInstance(IQuickInputService, {});
+			// No recently opened folders: Add Folders... opens the folder dialog
+			registration.definePartialInstance(IWorkspacesService, { getRecentlyOpened: async () => ({ workspaces: [], files: [] }) });
 			// The colors open in a context view under the color button
 			registration.define(IContextViewService, ContextViewService);
 			registration.defineInstance(IUriIdentityService, new class extends mock<IUriIdentityService>() {
@@ -296,27 +333,19 @@ async function renderWorkspaceEditor(context: ComponentFixtureContext, target: S
 			}());
 			registration.defineInstance(IFileDialogService, new class extends mock<IFileDialogService>() {
 				declare readonly _serviceBrand: undefined;
-				override async showOpenDialog(): Promise<URI[] | undefined> { return interaction === 'newReady' ? [vscode, docs] : undefined; }
+				override async showOpenDialog(): Promise<URI[] | undefined> { return [vscode, docs]; }
 			}());
 		},
 	});
-	if (interaction === 'appearance' || interaction === 'appearanceMoreColors' || interaction === 'appearanceMoreIcons') {
+	if (interaction === 'appearance' || interaction === 'appearanceReady' || interaction === 'appearanceDuplicate' || interaction === 'appearanceOpen' || interaction === 'appearanceCustomColor') {
 		await (instantiationService.get(IConfigurationService) as TestConfigurationService).setUserConfiguration(AppearanceCustomizationSettings.ENABLED, true);
 	}
 	const widget = disposableStore.add(instantiationService.createInstance(SessionWorkspaceEditorWidget, editorHost, target));
-	if (interaction === 'appearanceMoreColors' || interaction === 'appearanceMoreIcons') {
-		const more = editorHost.querySelectorAll<HTMLElement>('.session-workspace-editor-appearance .appearance-more');
-		const button = more[interaction === 'appearanceMoreColors' ? 0 : 1];
-		if (!button) {
-			throw new Error('Expected More in the colors and the icons.');
-		}
-		button.click();
-	}
 	// Titled by its input, as the modal is
 	const input = disposableStore.add(new SessionWorkspaceEditorInput(target, extUri));
 	titleLabel.textContent = input.getName();
-	if (interaction === 'newReady') {
-		editorHost.querySelector<HTMLElement>('.session-workspace-editor-add-folder .action-label')?.click();
+	if (interaction === 'newReady' || interaction === 'appearanceReady' || interaction === 'appearanceDuplicate') {
+		editorHost.querySelector<HTMLElement>('.session-workspace-editor-add-folder .monaco-button')?.click();
 		await new Promise(resolve => setTimeout(resolve, 0));
 		await widget.flush();
 	} else if (interaction === 'clearName') {
@@ -328,19 +357,35 @@ async function renderWorkspaceEditor(context: ComponentFixtureContext, target: S
 	}
 
 	// As the modal part fits a modal to its content, within the window, centered
-	const contentWidth = widget.contentWidth;
-	editorHost.style.width = `${contentWidth}px`;
-	widget.layout(new DOM.Dimension(contentWidth, WINDOW_HEIGHT));
-	const width = contentWidth + 2 * MODAL_BORDER;
-	const height = Math.min(widget.contentHeight + MODAL_HEADER_HEIGHT + 2 * MODAL_BORDER, WINDOW_HEIGHT);
-	box.style.width = `${width}px`;
-	box.style.height = `${height}px`;
-	box.style.left = `${(WINDOW_WIDTH - width) / 2}px`;
-	box.style.top = `${(WINDOW_HEIGHT - height) / 2}px`;
-	widget.layout(new DOM.Dimension(contentWidth, height - MODAL_HEADER_HEIGHT - 2 * MODAL_BORDER));
 	const caption = DOM.append(container, DOM.$('div'));
 	caption.style.cssText = 'position: absolute; left: 8px; bottom: 4px; font-size: 11px; color: var(--vscode-descriptionForeground);';
-	caption.textContent = `Modal ${width} × ${height} (content ${contentWidth} × ${widget.contentHeight})`;
+	const layout = () => {
+		const contentWidth = widget.contentWidth;
+		editorHost.style.width = `${contentWidth}px`;
+		widget.layout(new DOM.Dimension(contentWidth, WINDOW_HEIGHT));
+		const width = contentWidth + 2 * MODAL_BORDER;
+		const height = Math.min(widget.contentHeight + MODAL_HEADER_HEIGHT + 2 * MODAL_BORDER, WINDOW_HEIGHT);
+		box.style.width = `${width}px`;
+		box.style.height = `${height}px`;
+		box.style.left = `${(WINDOW_WIDTH - width) / 2}px`;
+		box.style.top = `${(WINDOW_HEIGHT - height) / 2}px`;
+		widget.layout(new DOM.Dimension(contentWidth, height - MODAL_HEADER_HEIGHT - 2 * MODAL_BORDER));
+		caption.textContent = `Modal ${width} × ${height} (content ${contentWidth} × ${widget.contentHeight})`;
+	};
+	disposableStore.add(widget.onDidChangeContentHeight(layout));
+	layout();
+
+	// Only a new workspace starts with the appearance choices hidden.
+	if ((interaction === 'appearanceOpen' || interaction === 'appearanceCustomColor') && target.kind === 'new') {
+		editorHost.querySelector<HTMLElement>('.session-workspace-editor-edit-appearance .monaco-button')?.click();
+	}
+	if (interaction === 'appearanceCustomColor') {
+		const custom = container.querySelector<HTMLElement>('.appearance-custom-color');
+		if (!custom) {
+			throw new Error('Expected Custom Color after the colors.');
+		}
+		custom.click();
+	}
 
 	if (interaction === 'remotePathHover') {
 		const remoteLabel = Array.from(editorHost.querySelectorAll<HTMLElement>('.session-workspace-editor-path-label')).find(label => label.textContent?.includes('vscode-copilot-chat'));

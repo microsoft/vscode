@@ -197,6 +197,8 @@ export class SessionWorkspaceEditorInput extends EditorInput implements IModalEd
 			canMaximize: false,
 			compactHeader: true,
 			fitToContent: true,
+			// A press beside the dialog would discard its draft; Escape, Close and Cancel dismiss it
+			closeOnClickOutside: false,
 		};
 	}
 }

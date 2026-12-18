@@ -31,6 +31,79 @@
 	.session-workspace-editor-appearance {
 		padding-top: 0;
 	}
+
+	> .session-workspace-editor-row,
+	> .session-workspace-editor-folders-actions,
+	> .session-workspace-editor-swap,
+	> .appearance-editor-choices.placed {
+		margin-inline: var(--vscode-spacing-size160);
+	}
+
+	> .appearance-editor-choices.placed {
+		margin-top: 0;
+		padding-block: var(--vscode-spacing-size120);
+	}
+
+	> .session-workspace-editor-row > .session-workspace-editor-row-header,
+	> .session-workspace-editor-swap > .session-workspace-editor-row > .session-workspace-editor-row-header {
+		display: none;
+	}
+}
+
+.session-workspace-editor-body.shared-appearance {
+	position: relative;
+}
+
+.session-workspace-editor:has(> .session-workspace-editor-appearance-popover) {
+	position: relative;
+}
+
+/* Edit Appearance, under the avatar: a popover over the editor, as the Profiles editor shows its icons */
+.session-workspace-editor-appearance-popover {
+	position: absolute;
+	z-index: 40;
+	display: flex;
+	flex-direction: column;
+	box-sizing: border-box;
+	padding: var(--vscode-spacing-size80);
+	color: var(--vscode-editorHoverWidget-foreground);
+	background-color: var(--vscode-editorHoverWidget-background);
+	border: var(--vscode-strokeThickness) solid var(--vscode-editorHoverWidget-border);
+	border-radius: var(--vscode-cornerRadius-large);
+	box-shadow: var(--vscode-shadow-lg);
+
+	&[hidden] {
+		display: none;
+	}
+}
+
+.session-workspace-editor-appearance-popover-content {
+	flex: 1;
+	min-height: 0;
+	overflow: hidden auto;
+	/* Leave room for focus outlines at the popover's edges */
+	padding: var(--vscode-spacing-size40);
+
+	> .appearance-editor-choices.placed {
+		margin: 0;
+	}
+}
+
+.session-workspace-editor-body:not(.shared-appearance) .session-workspace-editor-description {
+	display: none;
+}
+
+.shared-appearance .session-workspace-editor-folders-frame {
+	display: flex;
+	flex-direction: column;
+	overflow: clip;
+	/* Leave room for focus outlines outside the frame. */
+	overflow-clip-margin: var(--vscode-spacing-size40);
+
+	> .session-workspace-editor-folders-table {
+		flex: none;
+		margin-top: 0;
+	}
 }
 
 /* A row's label */
@@ -53,9 +126,8 @@
 	color: var(--vscode-errorForeground);
 }
 
-/* A workspace whose file is missing: what is wrong, and how to repair it; and another workspace with the same folders */
-.session-workspace-editor-missing,
-.session-workspace-editor-duplicate {
+/* A workspace whose file is missing: what is wrong, and how to repair it */
+.session-workspace-editor-missing {
 	display: flex;
 	flex-wrap: wrap;
 	align-items: center;
@@ -76,25 +148,77 @@
 	}
 }
 
-.session-workspace-editor-missing-message,
-.session-workspace-editor-duplicate-message {
+.session-workspace-editor-missing-message {
 	flex: 1;
 	min-width: 0;
 }
 
-/* The message wraps, also inside a long workspace name, with the icon on its first line */
 .session-workspace-editor-duplicate {
+	display: flex;
 	align-items: flex-start;
+	gap: var(--vscode-spacing-size60);
+	margin-top: var(--vscode-spacing-size60);
+	color: var(--vscode-descriptionForeground);
 	line-height: 18px;
 
-	> .codicon {
-		height: 18px;
-		line-height: 18px;
+	> .codicon.codicon-info {
+		line-height: inherit;
+		min-block-size: 1lh;
+	}
+
+	&[hidden] {
+		display: none;
 	}
 }
 
 .session-workspace-editor-duplicate-message {
 	overflow-wrap: anywhere;
+}
+
+.shared-appearance .session-workspace-editor-folder-notices {
+	flex: none;
+	overflow: hidden auto;
+
+	> .session-workspace-editor-missing:not([hidden]) {
+		display: grid;
+		grid-template-columns: auto minmax(0, 1fr);
+		align-items: start;
+		margin-top: var(--vscode-spacing-size60);
+	}
+
+	.session-workspace-editor-missing-message {
+		overflow-wrap: anywhere;
+	}
+
+	.session-workspace-editor-missing-actions {
+		grid-column: 2;
+		flex-wrap: wrap;
+	}
+
+	.session-workspace-editor-missing-actions > .monaco-button {
+		max-width: 100%;
+		white-space: normal;
+		overflow-wrap: anywhere;
+	}
+}
+
+/* Add Folders stays above the folders. */
+.shared-appearance > .session-workspace-editor-folders-actions {
+	display: flex;
+	flex-direction: column;
+	align-items: flex-start;
+	gap: var(--vscode-spacing-size80);
+	margin-top: var(--vscode-spacing-size120);
+	padding-bottom: var(--vscode-spacing-size80);
+
+	> .session-workspace-editor-add-folder {
+		margin-top: 0;
+	}
+}
+
+.session-workspace-editor-description {
+	margin: 0;
+	color: var(--vscode-descriptionForeground);
 }
 
 .session-workspace-editor-missing-actions {
@@ -321,25 +445,25 @@
 	}
 }
 
-/* What a field is for, such as the default folder, under its label: a narrow dialog or a longer translation wraps a line without leaving a word alone on the next */
-.session-workspace-editor-description {
-	color: var(--vscode-descriptionForeground);
-	text-wrap: pretty;
-}
-
-/* Folders: what the default folder is for, a table of their Name and Path, as the Profiles editor's Folders & Workspaces, then Add Folder */
+/* The folders, as the Automations window lists its templates: each folder's name over its path */
 .session-workspace-editor-folders-table {
 	position: relative;
 	margin-top: var(--vscode-spacing-size40);
 
-	.monaco-table-th {
-		background-color: var(--vscode-keybindingTable-headerBackground);
+	/* The enclosing form scrolls; keep the list's laid-out rows at their full height, even when empty. */
+	> .monaco-table {
+		flex: none;
 	}
 
-	/* No folders yet: in place of the rows, under the headers */
+	> .monaco-table > .monaco-split-view2 {
+		display: none;
+	}
+
+	/* No folders yet: in place of the rows */
 	.session-workspace-editor-folders-empty {
 		display: none;
 		position: absolute;
+		bottom: 0;
 		left: 0;
 		right: 0;
 		align-items: center;
@@ -347,56 +471,60 @@
 		color: var(--vscode-descriptionForeground);
 	}
 
-	/* An empty table keeps a row's height (24px) for it */
 	&.empty {
-		padding-bottom: var(--vscode-spacing-size240);
+		/* The placeholder uses the reserved row; the empty list is not a keyboard stop. */
+		> .monaco-table {
+			visibility: hidden;
+		}
 
-		.session-workspace-editor-folders-empty {
+		.session-workspace-editor-folders-empty:not([hidden]) {
 			display: flex;
 		}
 	}
 
-	.monaco-table-th,
-	.monaco-table-td {
-		padding: 0 var(--vscode-spacing-size40);
-	}
-
-	.monaco-table-td {
-		display: flex;
+	.session-workspace-editor-folder {
+		display: grid;
+		grid-template-columns: auto minmax(0, 1fr) auto auto;
 		align-items: center;
-		overflow: hidden;
+		gap: var(--vscode-spacing-size80);
+		height: 100%;
+		padding-inline: var(--vscode-spacing-size80);
+		box-sizing: border-box;
 	}
 
-	.session-workspace-editor-name-label,
-	.session-workspace-editor-path-label {
+	.session-workspace-editor-folder-text {
+		display: flex;
+		flex-direction: column;
 		min-width: 0;
+		line-height: 18px;
+	}
+
+	:is(.session-workspace-editor-name-label, .session-workspace-editor-path-label) {
 		overflow: hidden;
 		white-space: nowrap;
 		text-overflow: ellipsis;
 	}
 
-	:is(.session-workspace-editor-name, .session-workspace-editor-path) {
+	.session-workspace-editor-path-label {
+		color: var(--vscode-descriptionForeground);
+		font-size: var(--vscode-fontSize-label1);
+	}
+
+	/* The Default badge, or Make Default on another folder, in one place before Remove Folder */
+	.session-workspace-editor-default-slot {
 		display: flex;
+		justify-content: flex-end;
 		align-items: center;
-		gap: var(--vscode-spacing-size80);
-		min-width: 0;
 	}
 
-	/* The path fills its cell, before the row's actions, which shorten it only while they show */
-	.session-workspace-editor-path {
-		flex: 1;
-
-		.session-workspace-editor-path-label {
-			flex: 1;
-		}
-	}
-
-	/* The default folder's tag, right after the name: a badge, as the Call Stack view shows a session's state */
 	.session-workspace-editor-default-tag {
-		flex-shrink: 0;
+		white-space: nowrap;
+		padding: var(--vscode-spacing-size20) var(--vscode-spacing-size40);
 		font-size: var(--vscode-fontSize-label3);
-		text-transform: uppercase;
+		line-height: normal;
 		color: var(--vscode-foreground);
+		border: var(--vscode-strokeThickness) solid transparent;
+		border-radius: var(--vscode-cornerRadius-small);
 		background-color: color-mix(in srgb, var(--vscode-foreground) 15%, transparent);
 
 		&[hidden] {
@@ -404,43 +532,36 @@
 		}
 	}
 
-	/* A row's actions, at the end of its path, as the Profiles editor's: shown on hover, and while the row or one of its actions has the keyboard */
-	.session-workspace-editor-folder-actions {
-		display: none;
-		flex-shrink: 0;
+	.session-workspace-editor-make-default {
+		white-space: nowrap;
 
-		.actions-container {
-			gap: var(--vscode-spacing-size40);
+		&[hidden] {
+			display: none;
 		}
 	}
 
-	.monaco-list-row:is(:hover, .focused, :focus-within) .session-workspace-editor-folder-actions {
-		display: flex;
+	/* Make Default and Remove Folder show on hover, and while the row or one of its actions has the keyboard; they keep their room meanwhile, so the path does not move */
+	:is(.session-workspace-editor-make-default, .session-workspace-editor-folder-actions) {
+		visibility: hidden;
+	}
+
+	.monaco-list-row:is(:hover, .focused, :focus-within) :is(.session-workspace-editor-make-default, .session-workspace-editor-folder-actions) {
+		visibility: visible;
 	}
 }
 
-.monaco-workbench:is(.hc-black, .hc-light) .session-workspace-editor-default-tag {
-	border: var(--vscode-strokeThickness) solid var(--vscode-contrastBorder);
+.monaco-workbench:is(.hc-black, .hc-light) .session-workspace-editor-folders-table .session-workspace-editor-default-tag {
+	border-color: var(--vscode-contrastBorder);
 }
 
-/* Add Folder, under the table: the New Folder icon, then its label, which line up with the folders' names */
 .session-workspace-editor-add-folder {
 	display: flex;
 	margin-top: var(--vscode-spacing-size40);
 
-	.monaco-action-bar .action-label {
-		align-items: center;
-		gap: var(--vscode-spacing-size40);
-		padding: var(--vscode-spacing-size20) var(--vscode-spacing-size40);
-		font-size: inherit;
-		color: var(--vscode-foreground);
+	> .monaco-button {
+		width: auto;
+		padding: var(--vscode-spacing-size40) var(--vscode-spacing-size80);
 	}
-}
-
-/* Add Folder keeps its keyboard focus ring while the pointer is over it: this outranks the toolbars' hover outline, which would replace it */
-.monaco-workbench .session-workspace-editor .session-workspace-editor-add-folder .monaco-action-bar:not(.vertical) .action-item .action-label:focus-visible {
-	outline: var(--vscode-strokeThickness) solid var(--vscode-focusBorder);
-	outline-offset: calc(-1 * var(--vscode-strokeThickness));
 }
 
 /* The buttons under the fields, in view while the fields scroll: Cancel, and Create for a new workspace or group or Save for an existing one. The fields' bottom padding is the space above them */
