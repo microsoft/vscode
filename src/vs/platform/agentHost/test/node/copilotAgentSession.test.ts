@@ -16415,6 +16415,72 @@ suite('CopilotAgentSession', () => {
 			});
 		});
 
+		for (const kind of ['mcp', 'custom-tool'] as const) {
+			test(`SDK approval policy permits one-shot Assisted ${kind} approval without legacy prompt context`, async () => {
+				const { session, runtime, signals, waitForSignal } = await createAgentSession(disposables, {
+					configValues: { [SessionConfigKey.AutoApprove]: 'assisted' },
+				});
+				await session.syncPermissionMode('turn-start');
+				const request = kind === 'mcp'
+					? { kind, toolCallId: 'tc-policy-assisted', serverName: 'example', toolName: 'lookup', toolTitle: 'Lookup', readOnly: true, args: {}, managedApprovalRequired: true } satisfies PermissionRequest
+					: { kind, toolCallId: 'tc-policy-assisted', toolName: 'example_lookup', toolDescription: 'Look up an example', args: {}, managedApprovalRequired: true } satisfies PermissionRequest;
+				const result = await runtime.handleAttributedPermissionRequest(request, {
+					sessionId: session.sessionId,
+					hostAutoApprovalAllowed: false,
+					canAcceptAssistedApproval: true,
+					requiresHumanApproval: false,
+				});
+				assert.deepStrictEqual({ result, signals }, {
+					result: { kind: 'attributed', result: { kind: 'approve-once' }, decisionContext: { source: 'assisted_approval', surface: 'sdk', outcome: 'auto_approved' } },
+					signals: [],
+				});
+
+				const repeated = runtime.handlePermissionRequest(request, {
+					sessionId: session.sessionId,
+					hostAutoApprovalAllowed: false,
+					canAcceptAssistedApproval: false,
+					requiresHumanApproval: true,
+				});
+				await waitForSignal(signal => signal.kind === 'pending_confirmation');
+				const responded = session.respondToPermissionRequest(request.toolCallId, false);
+				assert.deepStrictEqual({ responded, result: await repeated }, {
+					responded: true,
+					result: { kind: 'reject', feedback: 'The user denied permission.' },
+				});
+			});
+		}
+
+		for (const policy of [
+			{ hostAutoApprovalAllowed: false, canAcceptAssistedApproval: false },
+			{ hostAutoApprovalAllowed: false, canAcceptAssistedApproval: false, requiresHumanApproval: true },
+			{ hostAutoApprovalAllowed: true, canAcceptAssistedApproval: false, requiresHumanApproval: true },
+			{ hostAutoApprovalAllowed: false, canAcceptAssistedApproval: true, requiresHumanApproval: true },
+		] as const) {
+			test(`SDK human approval requirement overrides legacy approval (${JSON.stringify(policy)})`, async () => {
+				const { session, runtime, signals, waitForSignal } = await createAgentSession(disposables, {
+					configValues: { [SessionConfigKey.AutoApprove]: 'assisted' },
+				});
+				await session.syncPermissionMode('turn-start');
+				const request = { kind: 'read', path: '/outside/file.ts', intention: 'Read a file', toolCallId: 'tc-policy-human' } satisfies PermissionRequest;
+				const pending = runtime.handlePermissionRequest(request, {
+					sessionId: session.sessionId,
+					...policy,
+					promptRequest: { ...request, assistedApproval: { recommendation: 'approve', reason: 'Low risk' } },
+				});
+				await waitForSignal(signal => signal.kind === 'pending_confirmation');
+				const responded = session.respondToPermissionRequest('tc-policy-human', false);
+				assert.deepStrictEqual({
+					approvalRequirement: signals[0].kind === 'pending_confirmation' ? signals[0].approvalRequirement : undefined,
+					responded,
+					result: await pending,
+				}, {
+					approvalRequirement: AgentApprovalRequirement.Managed,
+					responded: true,
+					result: { kind: 'reject', feedback: 'The user denied permission.' },
+				});
+			});
+		}
+
 		for (const kind of ['read', 'write', 'shell'] as const) {
 			test(`managed Assisted ${kind} approval uses the derived callback once without prompting`, async () => {
 				const { session, runtime, signals, waitForSignal } = await createAgentSession(disposables, {

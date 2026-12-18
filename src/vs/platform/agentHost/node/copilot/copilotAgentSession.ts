@@ -10412,6 +10412,7 @@ export class CopilotAgentSession extends Disposable {
 		try {
 			const abortToken = this._abortToken;
 			const toolCallId = request.toolCallId;
+			const managedApprovalRequired = request.managedApprovalRequired === true || invocation?.hostAutoApprovalAllowed === false || invocation?.requiresHumanApproval === true;
 			if (!toolCallId) {
 				// TODO: handle permission requests without a toolCallId by creating a synthetic tool call
 				this._logService.warn(`[Copilot:${this.sessionId}] Permission request without toolCallId, auto-denying: kind=${request.kind}`);
@@ -10427,7 +10428,7 @@ export class CopilotAgentSession extends Disposable {
 					return attributePermissionResult({ kind: 'reject' }, 'host_policy');
 				}
 				if (typeof request.toolName === 'string' && this._sandbox.playwright.blocksCall(request.toolName, toolCallId)) {
-					return attributePermissionResult(this._sandbox.playwright.blockedPermissionDecision(request.managedApprovalRequired), 'host_policy');
+					return attributePermissionResult(this._sandbox.playwright.blockedPermissionDecision(managedApprovalRequired), 'host_policy');
 				}
 			}
 			if (this._unroutableSubagentToolCallIds.delete(toolCallId)) {
@@ -10435,7 +10436,6 @@ export class CopilotAgentSession extends Disposable {
 				return attributePermissionResult({ kind: 'reject' }, 'unattended_fallback');
 			}
 
-			const managedApprovalRequired = request.managedApprovalRequired === true;
 			const shellReadOnly = request.kind === 'shell' && request.readOnly === true;
 			const requestSandboxBypass = request.kind === 'shell' || request.kind === 'write' || request.kind === 'read' || request.kind === 'url'
 				? request.requestSandboxBypass
@@ -10445,10 +10445,11 @@ export class CopilotAgentSession extends Disposable {
 				: false;
 			sandboxPathGrant = this._sandbox.beginPathGrant(toolCallId, request);
 			const promptRequest = invocation?.promptRequest;
-			const canUseAssistedApproval = !managedApprovalRequired || (promptRequest !== undefined
+			const legacyAssistedApprovalAllowed = !managedApprovalRequired || (promptRequest !== undefined
 				&& (promptRequest.kind === 'commands' || promptRequest.kind === 'read' || promptRequest.kind === 'write' || promptRequest.kind === 'url' || promptRequest.kind === 'workflow')
 				&& promptRequest.managedApprovalRequired !== true);
-			const autoApproval = canUseAssistedApproval && this._lastAppliedPermissionMode === 'assisted'
+			const canUseAssistedApproval = invocation?.requiresHumanApproval !== true && (invocation?.canAcceptAssistedApproval ?? legacyAssistedApprovalAllowed);
+			const autoApproval = this._lastAppliedPermissionMode === 'assisted'
 				? promptRequest?.assistedApproval
 				: undefined;
 			const recommendation = autoApproval?.recommendation;
@@ -10463,7 +10464,7 @@ export class CopilotAgentSession extends Disposable {
 				this._logService.info(`[Copilot:${this.sessionId}] Auto-approving MCP routing proxy ${request.toolName}`);
 				return attributePermissionResult({ kind: 'approve-once' }, 'host_policy');
 			}
-			if (recommendation === 'approve' && !reviewerRequiresConfirmation && !requestSandboxBypass) {
+			if (canUseAssistedApproval && this._lastAppliedPermissionMode === 'assisted' && (invocation?.canAcceptAssistedApproval === true || recommendation === 'approve') && !reviewerRequiresConfirmation && !requestSandboxBypass) {
 				if (request.kind === 'custom-tool'
 					&& typeof request.toolName === 'string'
 					&& this._clientToolNames.has(this._clientToolName(request.toolName))
@@ -10550,7 +10551,7 @@ export class CopilotAgentSession extends Disposable {
 				// A tool that normally confirms but has nothing to confirm right
 				// now poses no question to the user, so it runs without prompting
 				// even under managed approval.
-				if (canRequireConfirmation
+				if (invocation?.hostAutoApprovalAllowed !== false && invocation?.requiresHumanApproval !== true && canRequireConfirmation
 					&& !serverToolHost.requiresConfirmation(this._chatChannelUri.toString(), serverToolName)
 				) {
 					this._logService.info(`[Copilot:${this.sessionId}] Auto-approving server tool ${serverToolName} because it has nothing to confirm`);
