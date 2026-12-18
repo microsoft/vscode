@@ -6,9 +6,9 @@
 import assert from 'assert';
 import { IStringDictionary } from '../../../../base/common/collections.js';
 import { IPolicyData } from '../../../../base/common/defaultAccount.js';
-import { ManagedSettingsData } from '../../../../base/common/policy.js';
+import { ManagedSettingsData, ManagedSettingValue } from '../../../../base/common/policy.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
-import { collectManagedSettingsDefinitions, COPILOT_FORCE_REMOTE_SETTINGS_REFRESH_KEY, COPILOT_MODEL_KEY, COPILOT_OTEL_CAPTURE_IDENTITY_KEY, COPILOT_PERMISSION_RULES_KEYS, COPILOT_SANDBOX_ALLOWED_HOSTS_KEY, COPILOT_SANDBOX_ALLOW_BYPASS_KEY, COPILOT_SANDBOX_ALLOW_DEV_TOOL_ACCESS_KEY, COPILOT_SANDBOX_ALLOW_LOCAL_NETWORK_KEY, COPILOT_SANDBOX_ALLOW_OUTBOUND_KEY, COPILOT_SANDBOX_AUTH_GH_KEY, COPILOT_SANDBOX_AUTH_GIT_KEY, COPILOT_SANDBOX_DENIED_PATHS_KEY, COPILOT_SANDBOX_ENABLED_KEY, COPILOT_SANDBOX_LSP_SERVERS_KEY, COPILOT_SANDBOX_MCP_SERVERS_KEY, COPILOT_SANDBOX_READONLY_PATHS_KEY, COPILOT_SANDBOX_READWRITE_PATHS_KEY, COPILOT_TEMPORARY_DEFAULT_TO_LOCAL_HARNESS_KEY, COPILOT_TEMPORARY_ALLOW_LOCAL_HARNESS_KEY, COPILOT_TOP_LEVEL_MODEL_KEY, MANAGED_SETTINGS_CONTROL_DEFINITIONS, hasManagedPermissions, hasManagedSettingsDefinitions, IManagedSettingsService, NullManagedSettingsService, managedModelValue, managedSettingsDisabledValue, managedSettingValue, normalizeManagedSettings, projectManagedSettings, pickManagedSettings, requiresCopilotAgentHost, resolveForceRemoteSettingsRefresh } from '../../common/copilotManagedSettings.js';
+import { collectManagedSettingsDefinitions, COPILOT_ALLOWED_HARNESSES_KEY, COPILOT_COMMUNICATION_SUPPORT_URL_KEY, COPILOT_DEFAULT_PERMISSIONS_MODE_KEY, COPILOT_DISABLE_ASSISTED_PERMISSIONS_MODE_KEY, COPILOT_DISABLE_BYPASS_PERMISSIONS_MODE_KEY, managedDefaultConfigurationValue, managedDefaultModelPolicyValue, COPILOT_FORCE_REMOTE_SETTINGS_REFRESH_KEY, COPILOT_MODEL_DEFAULT_MODE_KEY, COPILOT_MODEL_KEY, COPILOT_OTEL_CAPTURE_IDENTITY_KEY, COPILOT_PERMISSION_RULES_KEYS, COPILOT_SANDBOX_ALLOWED_HOSTS_KEY, COPILOT_SANDBOX_ALLOW_BYPASS_KEY, COPILOT_SANDBOX_ALLOW_DEV_TOOL_ACCESS_KEY, COPILOT_SANDBOX_ALLOW_LOCAL_NETWORK_KEY, COPILOT_SANDBOX_ALLOW_OUTBOUND_KEY, COPILOT_SANDBOX_AUTH_GH_KEY, COPILOT_SANDBOX_AUTH_GIT_KEY, COPILOT_SANDBOX_DENIED_PATHS_KEY, COPILOT_SANDBOX_ENABLED_KEY, COPILOT_SANDBOX_LSP_SERVERS_KEY, COPILOT_SANDBOX_MCP_SERVERS_KEY, COPILOT_SANDBOX_READONLY_PATHS_KEY, COPILOT_SANDBOX_READWRITE_PATHS_KEY, COPILOT_TEMPORARY_DEFAULT_TO_LOCAL_HARNESS_KEY, COPILOT_TEMPORARY_ALLOW_LOCAL_HARNESS_KEY, COPILOT_TOP_LEVEL_MODEL_KEY, MANAGED_SETTINGS_CONTROL_DEFINITIONS, getManagedSupportUrl, hasManagedPermissionDenials, hasManagedSettingsDefinitions, hasRawManagedSettings, IManagedSettingsService, isManagedGovernanceActiveInLayers, isManagedSettingGovernanceActive, isThirdPartyHarnessDeniedByManagedSettings, NullManagedSettingsService, managedModelValue, managedSettingsDisabledValue, managedSettingValue, normalizeManagedSettings, projectManagedSettings, pickManagedSettings, requiresCopilotAgentHost, resolveForceRemoteSettingsRefresh } from '../../common/copilotManagedSettings.js';
 import { PolicyDefinition } from '../../common/policy.js';
 import { TestConfigurationService } from '../../../configuration/test/common/testConfigurationService.js';
 
@@ -16,7 +16,7 @@ suite('Copilot managed settings projection', () => {
 
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
 
-	test('permission rules including empty lists require Agent Host', () => {
+	test('only non-empty deny rules require Agent Host across delivery channels', () => {
 		const read = (values: ManagedSettingsData): IManagedSettingsService => new class extends NullManagedSettingsService {
 			override getManagedSettingValue(key: string) { return values[key]; }
 			override getManagedSettings() { return values; }
@@ -28,21 +28,21 @@ suite('Copilot managed settings projection', () => {
 			return {
 				empty, rules,
 				watched: MANAGED_SETTINGS_CONTROL_DEFINITIONS[key],
-				absent: hasManagedPermissions(read({})),
-				emptyGate: hasManagedPermissions(read(empty)),
-				rulesGate: hasManagedPermissions(read(rules)),
-				overridden: hasManagedPermissions(read(pickManagedSettings(empty, rules, rules).values)),
-				server: hasManagedPermissions(read(pickManagedSettings({}, rules, {}).values)),
-				file: hasManagedPermissions(read(pickManagedSettings({}, {}, rules).values)),
+				absent: hasManagedPermissionDenials(read({})),
+				emptyGate: hasManagedPermissionDenials(read(empty)),
+				rulesGate: hasManagedPermissionDenials(read(rules)),
+				overridden: hasManagedPermissionDenials(read(pickManagedSettings(empty, rules, rules).values)),
+				server: hasManagedPermissionDenials(read(pickManagedSettings({}, rules, {}).values)),
+				file: hasManagedPermissionDenials(read(pickManagedSettings({}, {}, rules).values)),
 			};
 		});
 		assert.deepStrictEqual(results, COPILOT_PERMISSION_RULES_KEYS.map(key => ({
 			empty: { [key]: '[]' }, rules: { [key]: '["Shell"]' }, watched: { type: 'string' },
-			absent: false, emptyGate: true, rulesGate: true, overridden: true, server: true, file: true,
+			absent: false, emptyGate: false, rulesGate: key === 'permissions.deny', overridden: false, server: key === 'permissions.deny', file: key === 'permissions.deny',
 		})));
 	});
 
-	test('all permission settings select Agent Host by presence rather than their value', () => {
+	test('permission settings other than deny do not require Agent Host', () => {
 		const values: ManagedSettingsData[] = [
 			normalizeManagedSettings({ permissions: {} }),
 			normalizeManagedSettings({ telemetry: { enabled: true }, sandbox: { enabled: false } }),
@@ -50,18 +50,26 @@ suite('Copilot managed settings projection', () => {
 			normalizeManagedSettings({ permissions: { disableAssistedPermissionsMode: false } }),
 			normalizeManagedSettings({ permissions: { disableBypassPermissionsMode: 'enable' } }),
 			normalizeManagedSettings({ permissions: { limitTo: [] } }),
+			normalizeManagedSettings({ permissions: { allow: ['Shell'], ask: ['Read'] } }),
 			normalizeManagedSettings({ permissions: { future: {} } }),
 			normalizeManagedSettings({ permissions: { future: null } }),
 			normalizeManagedSettings({ permissions: { defaultMode: 'manual', disableBypassPermissionsMode: 'disable' } }),
 			{ 'permissions.ask': 'not json' }, { 'permissions.allow': '{}' }, { 'permissions.deny': false },
 		];
-		assert.deepStrictEqual(values.map(bag => hasManagedPermissions(new class extends NullManagedSettingsService {
+		assert.deepStrictEqual(values.map(bag => hasManagedPermissionDenials(new class extends NullManagedSettingsService {
 			override getManagedSettingValue(key: string) { return bag[key]; }
 			override getManagedSettings() { return bag; }
-		}())), [false, false, true, true, true, true, true, true, true, true, true, true]);
+		}())), [false, false, false, false, false, false, false, false, false, false, false, false, true]);
 	});
 
-	test('managed sandbox enablement or rules require Copilot, but other sandbox keys and false do not', () => {
+	test('deny lists are empty only when they are valid empty JSON arrays', () => {
+		const values = ['[]', ' [ \n\t ] ', '["Shell"]', '[""]', '[null]', '[{}]', '{}', 'null', 'false', '""', '', 'not json', '[', '[] trailing', '[/*comment*/]', false, 0, undefined];
+		assert.deepStrictEqual(values.map(value => hasManagedPermissionDenials(new class extends NullManagedSettingsService {
+			override getManagedSettingValue(key: string) { return key === 'permissions.deny' ? value : undefined; }
+		}())), [false, false, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, false]);
+	});
+
+	test('only managed sandbox true or non-empty deny rules require Copilot', () => {
 		const configurationService = new TestConfigurationService();
 		disposables.add(configurationService.onDidChangeConfigurationEmitter);
 		const values: ManagedSettingsData[] = [
@@ -74,11 +82,15 @@ suite('Copilot managed settings projection', () => {
 			{ [COPILOT_SANDBOX_ENABLED_KEY]: false, 'permissions.ask': '[]' },
 			{ [COPILOT_TEMPORARY_ALLOW_LOCAL_HARNESS_KEY]: true, [COPILOT_SANDBOX_ENABLED_KEY]: true },
 			{ [COPILOT_TEMPORARY_ALLOW_LOCAL_HARNESS_KEY]: true, 'permissions.allow': '[]' },
+			{ [COPILOT_SANDBOX_ENABLED_KEY]: false, 'permissions.deny': '["Shell"]' },
+			{ [COPILOT_SANDBOX_ENABLED_KEY]: false, 'permissions.deny': '[]' },
+			{ [COPILOT_SANDBOX_ENABLED_KEY]: 'true' },
+			{ [COPILOT_SANDBOX_MCP_SERVERS_KEY]: true, [COPILOT_SANDBOX_ALLOWED_HOSTS_KEY]: '[]' },
 		];
 		assert.deepStrictEqual(values.map(bag => requiresCopilotAgentHost(new class extends NullManagedSettingsService {
 			override getManagedSettingValue(key: string) { return bag[key]; }
 			override getManagedSettings() { return bag; }
-		}(), configurationService)), [false, true, false, false, true, true, true, true, true]);
+		}(), configurationService)), [false, true, false, false, true, false, false, true, false, true, false, false, false]);
 	});
 
 	test('only a managed true Local escape hatch overrides required sandbox and permission routing', () => {
@@ -91,7 +103,7 @@ suite('Copilot managed settings projection', () => {
 		const results = [undefined, false, true, 'true'].map(value => {
 			const normalized = normalizeManagedSettings({ vscode: { temporaryDefaultToLocalHarness: value } });
 			const projected = projectManagedSettings(normalized, declarations);
-			const bag: ManagedSettingsData = { ...projected, [COPILOT_SANDBOX_ENABLED_KEY]: true, 'permissions.allow': '[]' };
+			const bag: ManagedSettingsData = { ...projected, [COPILOT_SANDBOX_ENABLED_KEY]: true, 'permissions.deny': '["Shell"]' };
 			return {
 				projected,
 				required: requiresCopilotAgentHost(new class extends NullManagedSettingsService {
@@ -142,6 +154,104 @@ suite('Copilot managed settings projection', () => {
 			pickManagedSettings({}, { [key]: false }, { [key]: true }).values,
 			pickManagedSettings({}, {}, { [key]: true }).values,
 		], [{ [key]: false }, { [key]: false }, { [key]: true }]);
+	});
+
+	test('an allowed harnesses list permits the third-party harnesses it names and ignores other entries', () => {
+		const key = COPILOT_ALLOWED_HARNESSES_KEY;
+		const lists: readonly unknown[] = [undefined, ['claude', 'codex'], ['claude'], ['codex', 'codex'], ['future', 'claude', 7], [], ['Claude'], [['claude']], 'claude', null, { claude: true }];
+		const results = lists.map(allowedHarnesses => {
+			const raw = { vscode: { allowedHarnesses } };
+			const managedSettings = normalizeManagedSettings(raw);
+			const denied = (active: boolean) => (['claude', 'codex'] as const).map(harness => isThirdPartyHarnessDeniedByManagedSettings(harness, managedSettings, active));
+			return {
+				carried: managedSettings[key],
+				governance: hasRawManagedSettings(raw) || hasRawManagedSettings(managedSettings),
+				governed: denied(true),
+				ungoverned: denied(false),
+			};
+		});
+		assert.deepStrictEqual({
+			results,
+			malformedJson: ['not json', '["claude"] trailing', '["claude",]', ''].map(value => isThirdPartyHarnessDeniedByManagedSettings('claude', { [key]: value }, false)),
+		}, {
+			results: [
+				{ carried: undefined, governance: false, governed: [true, true], ungoverned: [false, false] },
+				{ carried: '["claude","codex"]', governance: false, governed: [false, false], ungoverned: [false, false] },
+				{ carried: '["claude"]', governance: false, governed: [false, true], ungoverned: [false, true] },
+				{ carried: '["codex","codex"]', governance: false, governed: [true, false], ungoverned: [true, false] },
+				{ carried: '["future","claude",7]', governance: false, governed: [false, true], ungoverned: [false, true] },
+				...['[]', '["Claude"]', '[["claude"]]', '"claude"', 'null', '{"claude":true}'].map(carried => (
+					{ carried, governance: false, governed: [true, true], ungoverned: [true, true] }
+				)),
+			],
+			malformedJson: [true, true, true, true],
+		});
+	});
+
+	test('third-party harness denial uses both represented and raw-only governance', () => {
+		const cases = [
+			{},
+			{ permissions: { defaultMode: 'manual' } },
+			{ futureSetting: [] },
+			{ vscode: { allowedHarnesses: ['claude'] } },
+			{ vscode: { allowedHarnesses: ['codex'], temporaryAllowLocalHarness: false } },
+		];
+		assert.deepStrictEqual(cases.map(raw => {
+			const settings = normalizeManagedSettings(raw);
+			const active = isManagedGovernanceActiveInLayers([{ source: 'server', settings: raw }]);
+			return [isThirdPartyHarnessDeniedByManagedSettings('claude', settings, active), isThirdPartyHarnessDeniedByManagedSettings('codex', settings, active)];
+		}), [
+			[false, false],
+			[true, true],
+			[true, true],
+			[false, true],
+			[true, true],
+		]);
+	});
+
+	test('harness governance counts only device keys VS Code reads', () => {
+		const layer = (source: string, settings: object) => [{ source, settings }];
+		assert.deepStrictEqual({
+			none: isManagedGovernanceActiveInLayers([]),
+			serverPermissions: isManagedGovernanceActiveInLayers(layer('server', { permissions: { deny: ['shell(rm)'] } })),
+			serverUnknownKey: isManagedGovernanceActiveInLayers(layer('server', { futureSetting: true })),
+			serverHarnessListOnly: isManagedGovernanceActiveInLayers(layer('server', { vscode: { allowedHarnesses: ['claude'] } })),
+			devicePermissions: isManagedGovernanceActiveInLayers(layer('device', { permissions: { deny: ['shell(rm)'] } })),
+			deviceRemoteControl: isManagedGovernanceActiveInLayers(layer('device', { remoteControl: { mode: 'disabled' } })),
+			deviceRuntimeOnlyKey: isManagedGovernanceActiveInLayers(layer('device', { features: { computerUse: false } })),
+			deviceHarnessListOnly: isManagedGovernanceActiveInLayers(layer('device', { vscode: { allowedHarnesses: ['claude'] } })),
+		}, {
+			none: false,
+			serverPermissions: true,
+			serverUnknownKey: true,
+			serverHarnessListOnly: false,
+			devicePermissions: true,
+			deviceRemoteControl: false,
+			deviceRuntimeOnlyKey: false,
+			deviceHarnessListOnly: false,
+		});
+	});
+
+	test('model defaults and remote control alone do not restrict third-party harnesses', () => {
+		const defaults = { model: 'fusion', fusionTier: 'high', permissions: { model: 'fusion' } };
+		const remote = { remoteControl: { mode: 'requireSSO', githubDotComOrganizations: ['example'] } };
+		const active = (source: string, settings: object) => isManagedGovernanceActiveInLayers([{ source, settings }]);
+		assert.deepStrictEqual({
+			serverDefaults: active('server', defaults),
+			deviceDefaults: active('device', defaults),
+			serverRemote: active('server', remote),
+			flat: active('server', { 'permissions.model': 'auto', 'remoteControl.mode': 'disabled' }),
+			withPermissions: active('server', { ...defaults, permissions: { model: 'fusion', disableBypassPermissionsMode: 'disable' } }),
+			withUnknownPermission: active('server', { permissions: { model: 'fusion', future: {} } }),
+			withSandbox: active('device', { ...remote, sandbox: { enabled: true } }),
+			withUnknown: active('server', { ...remote, futureSetting: [] }),
+			lookalike: active('server', { 'remoteControlExtra.mode': 'disabled' }),
+			generalGovernance: [hasRawManagedSettings(defaults), hasRawManagedSettings(remote)],
+		}, {
+			serverDefaults: false, deviceDefaults: false, serverRemote: false, flat: false,
+			withPermissions: true, withUnknownPermission: true, withSandbox: true, withUnknown: true, lookalike: true,
+			generalGovernance: [true, true],
+		});
 	});
 
 	const definitions: IStringDictionary<PolicyDefinition> = {
@@ -317,6 +427,55 @@ suite('Copilot managed settings projection', () => {
 
 	test('managedModelValue returns the same memoized callback (stable reference identity)', () => {
 		assert.strictEqual(managedModelValue(), managedModelValue());
+	});
+
+	test('managedModelValue reads the Copilot Fusion name as Auto', () => {
+		const value = managedModelValue();
+		assert.deepStrictEqual(
+			{
+				topLevel: value({ managedSettings: { [COPILOT_TOP_LEVEL_MODEL_KEY]: ' Fusion ' } } as IPolicyData),
+				legacy: value({ managedSettings: { [COPILOT_MODEL_KEY]: 'fusion' } } as IPolicyData),
+				otherModel: value({ managedSettings: { [COPILOT_TOP_LEVEL_MODEL_KEY]: 'fusion-preview' } } as IPolicyData),
+			},
+			{ topLevel: 'auto', legacy: 'auto', otherModel: 'fusion-preview' },
+		);
+	});
+
+	test('managedDefaultModelPolicyValue locks chat.defaultModel only in enforced mode', () => {
+		const value = (mode?: string) => managedDefaultModelPolicyValue({ managedSettings: { [COPILOT_TOP_LEVEL_MODEL_KEY]: 'opus', ...(mode !== undefined ? { [COPILOT_MODEL_DEFAULT_MODE_KEY]: mode } : {}) } } as IPolicyData);
+		assert.deepStrictEqual(
+			{
+				absent: value(),
+				enforced: value('enforced'),
+				soft: value('soft'),
+				lastUsed: value('last-used'),
+				unrecognized: value('Soft'),
+			},
+			{ absent: 'opus', enforced: 'opus', soft: undefined, lastUsed: undefined, unrecognized: 'opus' },
+		);
+	});
+
+	test('managedDefaultConfigurationValue projects the managed permission mode onto approvals, clamped by its restrictions', () => {
+		const value = (settings: Record<string, string | boolean>) => managedDefaultConfigurationValue({ managedSettings: settings } as IPolicyData);
+		assert.deepStrictEqual({
+			unset: value({}),
+			manual: value({ [COPILOT_DEFAULT_PERMISSIONS_MODE_KEY]: 'manual' }),
+			assisted: value({ [COPILOT_DEFAULT_PERMISSIONS_MODE_KEY]: 'assisted' }),
+			allowAll: value({ [COPILOT_DEFAULT_PERMISSIONS_MODE_KEY]: 'allow-all' }),
+			unrecognized: value({ [COPILOT_DEFAULT_PERMISSIONS_MODE_KEY]: 'yolo' }),
+			assistedDisabled: value({ [COPILOT_DEFAULT_PERMISSIONS_MODE_KEY]: 'assisted', [COPILOT_DISABLE_ASSISTED_PERMISSIONS_MODE_KEY]: true }),
+			allowAllDisabled: value({ [COPILOT_DEFAULT_PERMISSIONS_MODE_KEY]: 'allow-all', [COPILOT_DISABLE_BYPASS_PERMISSIONS_MODE_KEY]: 'disable' }),
+			restrictionsOnly: value({ [COPILOT_DISABLE_ASSISTED_PERMISSIONS_MODE_KEY]: true, [COPILOT_DISABLE_BYPASS_PERMISSIONS_MODE_KEY]: 'disable' }),
+		}, {
+			unset: undefined,
+			manual: '{"approvals":"manual"}',
+			assisted: '{"approvals":"assisted"}',
+			allowAll: '{"approvals":"allowAll"}',
+			unrecognized: '{"approvals":"manual"}',
+			assistedDisabled: '{"approvals":"manual"}',
+			allowAllDisabled: '{"approvals":"manual"}',
+			restrictionsOnly: undefined,
+		});
 	});
 
 	test('managedSettingsDisabledValue forces false only while managed settings are active', () => {
@@ -505,7 +664,7 @@ suite('Copilot managed settings precedence (pickManagedSettings)', () => {
 				value: false, source: 'nativeMdm',
 				contributions: [{ channel: 'nativeMdm', value: false }, { channel: 'server', value: true }],
 			}]]),
-			suppressedTelemetry: new Map([['telemetry.enabled', [{ channel: 'server', value: true }]]]),
+			excludedBlockContributions: new Map([['telemetry.enabled', [{ channel: 'server', value: true }]]]),
 			activeSources: ['nativeMdm'],
 		});
 	});
@@ -531,7 +690,7 @@ suite('Copilot managed settings precedence (pickManagedSettings)', () => {
 		assert.deepStrictEqual({
 			values: pick.values,
 			resolvedKeys: [...pick.resolutions.keys()],
-			suppressed: [...pick.suppressedTelemetry],
+			suppressed: [...pick.excludedBlockContributions],
 			activeSources: pick.activeSources,
 		}, {
 			values: { 'telemetry.capture.prompts': false },
@@ -551,7 +710,7 @@ suite('Copilot managed settings precedence (pickManagedSettings)', () => {
 			values: pick.values,
 			projected: projectManagedSettings(pick.values, { [key]: { type: 'boolean' } }),
 			marker: pick.resolutions.get('telemetry'),
-			suppressed: [...pick.suppressedTelemetry],
+			suppressed: [...pick.excludedBlockContributions],
 		}, {
 			values: { telemetry: '{}' },
 			projected: {},
@@ -582,7 +741,7 @@ suite('Copilot managed settings precedence (pickManagedSettings)', () => {
 			assert.deepStrictEqual({
 				values: pick.values,
 				resolutionValues: Object.fromEntries([...pick.resolutions].map(([key, resolution]) => [key, resolution.value])),
-				suppressed: [...pick.suppressedTelemetry.keys()].sort(),
+				suppressed: [...pick.excludedBlockContributions.keys()].sort(),
 				activeSources: pick.activeSources,
 				sharedSource: pick.resolutions.get('shared')?.source,
 				sandboxSource: pick.resolutions.get(sandbox)?.source,
@@ -608,6 +767,54 @@ suite('Copilot managed settings precedence (pickManagedSettings)', () => {
 			empty: { telemetry: '{}' },
 			withdrawn: lower,
 		});
+	});
+
+	test('organization communication is selected as a whole block and never counts as governance', () => {
+		const key = COPILOT_COMMUNICATION_SUPPORT_URL_KEY;
+		const file = normalizeManagedSettings({ communication: { support: { url: 'https://file.example/help' } } });
+		assert.deepStrictEqual({
+			file,
+			server: pickManagedSettings(undefined, normalizeManagedSettings({ communication: { support: { url: 'https://server.example/help' } } }), file).values,
+			native: pickManagedSettings({ [key]: 'https://mdm.example/help' }, undefined, file).values,
+			emptyBlock: pickManagedSettings(undefined, normalizeManagedSettings({ communication: {} }), file).values,
+			excludedForDiagnostics: [...pickManagedSettings(undefined, normalizeManagedSettings({ communication: {} }), file).excludedBlockContributions],
+			emptySupport: pickManagedSettings(undefined, normalizeManagedSettings({ communication: { support: {} } }), file).values,
+			scalar: normalizeManagedSettings({ communication: 'https://scalar.example' }),
+			withdrawn: pickManagedSettings(undefined, normalizeManagedSettings({}), file).values,
+			watched: MANAGED_SETTINGS_CONTROL_DEFINITIONS[key],
+			governance: {
+				communicationOnly: hasRawManagedSettings({ communication: { support: { url: 'https://example.com' } } }),
+				withRestriction: hasRawManagedSettings({ communication: {}, allowManagedHooksOnly: true }),
+				key: isManagedSettingGovernanceActive(key),
+				anchor: isManagedSettingGovernanceActive('communication'),
+				lookalike: isManagedSettingGovernanceActive('communications'),
+			},
+		}, {
+			file: { [key]: 'https://file.example/help' },
+			server: { [key]: 'https://server.example/help' },
+			native: { [key]: 'https://mdm.example/help' },
+			emptyBlock: { communication: '{}' },
+			excludedForDiagnostics: [[key, [{ channel: 'file', value: 'https://file.example/help' }]]],
+			emptySupport: { communication: '{}' },
+			scalar: {},
+			withdrawn: file,
+			watched: { type: 'string' },
+			governance: { communicationOnly: false, withRestriction: true, key: false, anchor: false, lookalike: true },
+		});
+	});
+
+	test('the organization support URL must be an absolute http or https URL with a host', () => {
+		const read = (value: ManagedSettingValue | undefined) => getManagedSupportUrl({ getManagedSettingValue: key => key === COPILOT_COMMUNICATION_SUPPORT_URL_KEY ? value : undefined });
+		const values: (ManagedSettingValue | undefined)[] = [
+			'https://example.com/copilot-help', 'http://intranet.example/help?team=ai#contact', 'HTTPS://Example.COM',
+			' https://example.com', 'https://example.com\n', 'javascript:alert(1)', 'file:///etc/passwd', 'mailto:admin@example.com',
+			'/help', 'example.com/help', 'https://', '{}', '', 42, true, undefined,
+		];
+		assert.deepStrictEqual(values.map(read), [
+			'https://example.com/copilot-help', 'http://intranet.example/help?team=ai#contact', 'https://example.com/',
+			undefined, undefined, undefined, undefined, undefined,
+			undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined,
+		]);
 	});
 
 	test('managed sandbox enablement is force-on-wins across every channel combination', () => {
@@ -642,7 +849,7 @@ suite('Copilot managed settings precedence (pickManagedSettings)', () => {
 					{ channel: 'file', value: true },
 				],
 			}]]),
-			suppressedTelemetry: new Map(),
+			excludedBlockContributions: new Map(),
 			activeSources: ['server'],
 		});
 	});
@@ -870,10 +1077,10 @@ suite('Copilot managed settings precedence (pickManagedSettings)', () => {
 				allEmpty: pickManagedSettings({}, {}, {}),
 			},
 			{
-				partial: { values: { 'b': 'server' }, resolutions: new Map([['b', { value: 'server', source: 'server', contributions: [{ channel: 'server', value: 'server' }] }]]), suppressedTelemetry: new Map(), activeSources: ['server'] },
+				partial: { values: { 'b': 'server' }, resolutions: new Map([['b', { value: 'server', source: 'server', contributions: [{ channel: 'server', value: 'server' }] }]]), excludedBlockContributions: new Map(), activeSources: ['server'] },
 				gap: ['nativeMdm', 'file'],
-				allUndefined: { values: {}, resolutions: new Map(), suppressedTelemetry: new Map(), activeSources: [] },
-				allEmpty: { values: {}, resolutions: new Map(), suppressedTelemetry: new Map(), activeSources: [] },
+				allUndefined: { values: {}, resolutions: new Map(), excludedBlockContributions: new Map(), activeSources: [] },
+				allEmpty: { values: {}, resolutions: new Map(), excludedBlockContributions: new Map(), activeSources: [] },
 			},
 		);
 	});

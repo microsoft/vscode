@@ -13,7 +13,7 @@ import { IContextMenuService, IContextViewService } from '../../../../platform/c
 import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
 import { IThemeService, Themable } from '../../../../platform/theme/common/themeService.js';
 import { ThemeIcon } from '../../../../base/common/themables.js';
-import { switchTerminalShowTabsTitle } from './terminalActions.js';
+import { ITerminalAppearanceCustomization, switchTerminalShowTabsTitle } from './terminalActions.js';
 import { INotificationService, IPromptChoice, Severity } from '../../../../platform/notification/common/notification.js';
 import { ICreateTerminalOptions, ITerminalConfigurationService, ITerminalGroupService, ITerminalInstance, ITerminalService, TerminalConnectionState, TerminalDataTransfers } from './terminal.js';
 import { ViewPane, IViewPaneOptions } from '../../../browser/parts/views/viewPane.js';
@@ -48,7 +48,7 @@ import { Event } from '../../../../base/common/event.js';
 import { IHoverDelegate, IHoverDelegateOptions } from '../../../../base/browser/ui/hover/hoverDelegate.js';
 import { IHoverService } from '../../../../platform/hover/browser/hover.js';
 import { IAccessibilityService } from '../../../../platform/accessibility/common/accessibility.js';
-import { InstanceContext, TerminalContextActionRunner } from './terminalContextMenu.js';
+import { InstanceContext, TerminalContextActionRunner, withTerminalAppearanceActions } from './terminalContextMenu.js';
 import { MicrotaskDelay } from '../../../../base/common/symbols.js';
 import { IStorageService } from '../../../../platform/storage/common/storage.js';
 import { hasNativeContextMenu } from '../../../../platform/window/common/window.js';
@@ -185,7 +185,7 @@ export class TerminalViewPane extends ViewPane {
 		}
 	}
 
-	// eslint-disable-next-line @typescript-eslint/naming-convention
+	// eslint-disable-next-line ts-eslint-js/naming-convention
 	protected override renderBody(container: HTMLElement): void {
 		super.renderBody(container);
 
@@ -241,7 +241,7 @@ export class TerminalViewPane extends ViewPane {
 		this._terminalTabbedView = this._register(this.instantiationService.createInstance(TerminalTabbedView, this._parentDomElement));
 	}
 
-	// eslint-disable-next-line @typescript-eslint/naming-convention
+	// eslint-disable-next-line ts-eslint-js/naming-convention
 	protected override layoutBody(height: number, width: number): void {
 		super.layoutBody(height, width);
 		this._terminalTabbedView?.layout(width, height);
@@ -402,7 +402,7 @@ function getTerminalSelectOpenItems(terminalService: ITerminalService, terminalG
 	return items;
 }
 
-class SingleTerminalTabActionViewItem extends MenuEntryActionViewItem {
+export class SingleTerminalTabActionViewItem extends MenuEntryActionViewItem {
 	private _color: string | undefined;
 	private _altCommand: string | undefined;
 	private _class: string | undefined;
@@ -421,7 +421,8 @@ class SingleTerminalTabActionViewItem extends MenuEntryActionViewItem {
 		@IContextMenuService contextMenuService: IContextMenuService,
 		@ICommandService private readonly _commandService: ICommandService,
 		@IInstantiationService private readonly _instantiationService: IInstantiationService,
-		@IAccessibilityService _accessibilityService: IAccessibilityService
+		@IAccessibilityService _accessibilityService: IAccessibilityService,
+		@ITerminalAppearanceCustomization private readonly _appearanceCustomization: ITerminalAppearanceCustomization,
 	) {
 		super(action, {
 			draggable: true,
@@ -458,11 +459,11 @@ class SingleTerminalTabActionViewItem extends MenuEntryActionViewItem {
 		if (event.altKey && this._menuItemAction.alt) {
 			this._commandService.executeCommand(this._menuItemAction.alt.id, { location: TerminalLocation.Panel } satisfies ICreateTerminalOptions);
 		} else {
-			this._openContextMenu();
+			this._openContextMenu('pointerContext');
 		}
 	}
 
-	// eslint-disable-next-line @typescript-eslint/naming-convention
+	// eslint-disable-next-line ts-eslint-js/naming-convention
 	protected override updateLabel(e?: ITerminalInstance): void {
 		// Only update if it's the active instance
 		if (e && e !== this._terminalGroupService.activeInstance) {
@@ -470,10 +471,11 @@ class SingleTerminalTabActionViewItem extends MenuEntryActionViewItem {
 		}
 
 		if (this._elementDisposables.length === 0 && this.element && this.label) {
+			this.element.classList.add('single-terminal-tab-container');
 			// Right click opens context menu
 			this._elementDisposables.push(dom.addDisposableListener(this.element, dom.EventType.CONTEXT_MENU, e => {
 				if (e.button === 2) {
-					this._openContextMenu();
+					this._openContextMenu('pointerContext');
 					e.stopPropagation();
 					e.preventDefault();
 				}
@@ -516,7 +518,7 @@ class SingleTerminalTabActionViewItem extends MenuEntryActionViewItem {
 			}
 			label.style.color = colorStyle;
 			const primaryActionIcon = this._menuItemAction.item.icon;
-			dom.reset(label, ...renderLabelWithIcons(this._instantiationService.invokeFunction(getSingleTabLabel, instance, this._terminaConfigurationService.config.tabs.separator, ThemeIcon.isThemeIcon(primaryActionIcon) ? primaryActionIcon : undefined)));
+			dom.reset(label, ...this._instantiationService.invokeFunction(getSingleTabLabel, instance, this._terminaConfigurationService.config.tabs.separator, ThemeIcon.isThemeIcon(primaryActionIcon) ? primaryActionIcon : undefined));
 
 			if (this._altCommand) {
 				label.classList.remove(this._altCommand);
@@ -549,36 +551,48 @@ class SingleTerminalTabActionViewItem extends MenuEntryActionViewItem {
 		}
 	}
 
-	private _openContextMenu() {
+	private _openContextMenu(entryPoint: 'pointerContext' | 'keyboardContext' = 'keyboardContext') {
+		const instance = this._terminalGroupService.activeInstance;
+		let appearanceActions: Action[] | undefined;
+		if (this._appearanceCustomization.enabled) {
+			// The appearance items act on the menu's terminal even when the menu opened by right-click
+			this._terminalGroupService.lastAccessedMenu = 'inline-tab';
+			appearanceActions = instance && this.element ? this._appearanceCustomization.createMenuActions([instance], this.element, entryPoint) : undefined;
+		}
 		const actionRunner = new TerminalContextActionRunner();
 		this._contextMenuService.showContextMenu({
 			actionRunner,
 			getAnchor: () => this.element!,
-			getActions: () => this._actions,
+			getActions: () => appearanceActions ? withTerminalAppearanceActions(this._actions, appearanceActions) : this._actions,
 			// The context is always the active instance in the terminal view
 			getActionsContext: () => {
 				const instance = this._terminalGroupService.activeInstance;
 				return instance ? [new InstanceContext(instance)] : [];
 			},
-			onHide: () => actionRunner.dispose()
+			onHide: () => {
+				actionRunner.dispose();
+				dispose(appearanceActions ?? []);
+			}
 		});
 	}
 }
 
-function getSingleTabLabel(accessor: ServicesAccessor, instance: ITerminalInstance | undefined, separator: string, icon?: ThemeIcon) {
+function getSingleTabLabel(accessor: ServicesAccessor, instance: ITerminalInstance | undefined, separator: string, icon?: ThemeIcon): Array<HTMLSpanElement | string> {
 	// Don't even show the icon if there is no title as the icon would shift around when the title
 	// is added
 	if (!instance || !instance.title) {
-		return '';
+		return [];
 	}
 	const iconId = ThemeIcon.isThemeIcon(instance.icon) ? instance.icon.id : accessor.get(ITerminalProfileResolverService).getDefaultIcon().id;
-	const label = `$(${icon?.id || iconId}) ${getSingleTabTitle(instance, separator)}`;
+	const title = dom.$('span.single-terminal-tab-text');
+	dom.reset(title, ...renderLabelWithIcons(getSingleTabTitle(instance, separator)));
+	const label = [...renderLabelWithIcons(`$(${icon?.id || iconId})`), title];
 
 	const primaryStatus = instance.statusList.primary;
 	if (!primaryStatus?.icon) {
 		return label;
 	}
-	return `${label} $(${primaryStatus.icon.id})`;
+	return [...label, ...renderLabelWithIcons(`$(${primaryStatus.icon.id})`)];
 }
 
 function getSingleTabTitle(instance: ITerminalInstance | undefined, separator: string): string {

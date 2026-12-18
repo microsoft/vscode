@@ -17,7 +17,7 @@ import { TestConfigurationService } from '../../../../../platform/configuration/
 import { IDefaultAccountProvider, IDefaultAccountService, MANAGED_SETTINGS_FRESHNESS_NOT_REQUIRED } from '../../../../../platform/defaultAccount/common/defaultAccount.js';
 import { NullLogService } from '../../../../../platform/log/common/log.js';
 import { MockContextKeyService } from '../../../../../platform/keybinding/test/common/mockKeybindingService.js';
-import { COPILOT_AUTO_TIER_KEY, COPILOT_DISABLE_BYPASS_PERMISSIONS_MODE_KEY, COPILOT_ENABLED_PLUGINS_KEY, COPILOT_OTEL_CAPTURE_IDENTITY_KEY, COPILOT_PERMISSION_RULES_KEYS, COPILOT_SANDBOX_ENABLED_KEY, COPILOT_TEMPORARY_DEFAULT_TO_LOCAL_HARNESS_KEY, COPILOT_TEMPORARY_ALLOW_LOCAL_HARNESS_KEY, hasManagedPermissions, INativeManagedSettingsService, IFileManagedSettingsService, RawManagedSettingsData, managedSettingsDisabledValue, managedSettingValue, normalizeManagedSettings, requiresCopilotAgentHost, TemporaryDefaultToLocalHarnessSettingId, thirdPartyAgentEnabledValue } from '../../../../../platform/policy/common/copilotManagedSettings.js';
+import { COPILOT_ALLOWED_HARNESSES_KEY, COPILOT_AUTO_TIER_KEY, COPILOT_DEFAULT_PERMISSIONS_MODE_KEY, COPILOT_DISABLE_ASSISTED_PERMISSIONS_MODE_KEY, COPILOT_DISABLE_BYPASS_PERMISSIONS_MODE_KEY, COPILOT_ENABLED_PLUGINS_KEY, COPILOT_OTEL_CAPTURE_IDENTITY_KEY, COPILOT_PERMISSION_RULES_KEYS, COPILOT_SANDBOX_ENABLED_KEY, COPILOT_TEMPORARY_DEFAULT_TO_LOCAL_HARNESS_KEY, COPILOT_TEMPORARY_ALLOW_LOCAL_HARNESS_KEY, hasManagedPermissionDenials, INativeManagedSettingsService, IFileManagedSettingsService, RawManagedSettingsData, managedDefaultConfigurationValue, managedSettingsDisabledValue, managedSettingValue, normalizeManagedSettings, requiresCopilotAgentHost, TemporaryDefaultToLocalHarnessSettingId, NATIVE_MDM_HARNESS_PERMISSION_DEFINITIONS, thirdPartyAgentEnabledValue } from '../../../../../platform/policy/common/copilotManagedSettings.js';
 import { IManagedSettingsFreshness, ManagedSettingsFreshnessFailure, ManagedSettingsFreshnessState } from '../../../../../platform/policy/common/managedSettingsFreshness.js';
 import { AbstractPolicyService, IPolicyService, PolicyDefinition, PolicyValue, PolicyValueSource } from '../../../../../platform/policy/common/policy.js';
 import { Registry } from '../../../../../platform/registry/common/platform.js';
@@ -76,6 +76,8 @@ class DefaultAccountProvider implements IDefaultAccountProvider {
 	}
 
 	async signOut(): Promise<void> { }
+	async rememberMicrosoftAccount(): Promise<void> { }
+	async forgetMicrosoftAccount(): Promise<void> { }
 }
 
 suite('AccountPolicyService', () => {
@@ -332,16 +334,14 @@ suite('AccountPolicyService', () => {
 			policy: policyService.getPolicyValue('PolicySettingF'),
 			source: policyService.getPolicyValueSource('PolicySettingF'),
 			configuration: policyConfiguration.configurationModel.getValue('setting.F'),
-			registeredManagedSettings: nativeManagedSettingsService.registeredManagedSettings,
+			watchedBypassPermissionsMode: nativeManagedSettingsService.registeredManagedSettings[COPILOT_DISABLE_BYPASS_PERMISSIONS_MODE_KEY],
+			watchedEnabledPlugins: nativeManagedSettingsService.registeredManagedSettings[COPILOT_ENABLED_PLUGINS_KEY],
 		}, {
 			policy: false,
 			source: PolicyValueSource.NativeMdm,
 			configuration: false,
-			registeredManagedSettings: {
-				[COPILOT_DISABLE_BYPASS_PERMISSIONS_MODE_KEY]: { type: 'string' },
-				[COPILOT_ENABLED_PLUGINS_KEY]: { type: 'string' },
-				[COPILOT_TEMPORARY_DEFAULT_TO_LOCAL_HARNESS_KEY]: { type: 'boolean' },
-			},
+			watchedBypassPermissionsMode: { type: 'string' },
+			watchedEnabledPlugins: { type: 'string' },
 		});
 	});
 
@@ -469,6 +469,31 @@ suite('AccountPolicyService', () => {
 		});
 	});
 
+	test('a managed default permission mode in the managed-settings file projects onto the default configuration policy', async () => {
+		const raw = { model: 'auto', fusionTier: 'max', permissions: { disableBypassPermissionsMode: 'disable', disableAssistedPermissionsMode: false, defaultMode: 'assisted' } };
+		const file = disposables.add(new FakeFileManagedSettingsService(normalizeManagedSettings(raw), raw));
+		const native = disposables.add(new FakeNativeManagedSettingsService({}));
+		policyService = disposables.add(new AccountPolicyService(logService, defaultAccountService, undefined, native, file));
+		await policyService.updatePolicyDefinitions({
+			ChatDefaultConfiguration: {
+				type: 'string',
+				value: managedDefaultConfigurationValue,
+				managedSettings: {
+					[COPILOT_DEFAULT_PERMISSIONS_MODE_KEY]: { type: 'string' },
+					[COPILOT_DISABLE_ASSISTED_PERMISSIONS_MODE_KEY]: { type: 'boolean' },
+					[COPILOT_DISABLE_BYPASS_PERMISSIONS_MODE_KEY]: { type: 'string' },
+				},
+			},
+		});
+		assert.deepStrictEqual({
+			value: policyService.getPolicyValue('ChatDefaultConfiguration'),
+			source: policyService.getPolicyValueSource('ChatDefaultConfiguration'),
+		}, {
+			value: '{"approvals":"assisted"}',
+			source: PolicyValueSource.FileManagedSettings,
+		});
+	});
+
 	test('Auto defaults discard the previous account value while new policy is unresolved and when removed', async () => {
 		const changed = disposables.add(new Emitter<IPolicyData | null>());
 		const accountChanged = disposables.add(new Emitter<IDefaultAccount | null>());
@@ -588,7 +613,7 @@ suite('AccountPolicyService', () => {
 			assert.deepStrictEqual(results, ['[{"source":"github","repo":"enterprise/catalog"}]', '[]', undefined]);
 		});
 
-		test(`temporary Local permission from ${channel} affects only Local across updates and removal`, async () => {
+		test(`temporary Local permission from ${channel} requires Agent Host across updates and removal`, async () => {
 			const configuration = new TestConfigurationService();
 			disposables.add(configuration.onDidChangeConfigurationEmitter);
 			const native = disposables.add(new FakeNativeManagedSettingsService());
@@ -601,12 +626,6 @@ suite('AccountPolicyService', () => {
 			defaultAccountService.setDefaultAccountProvider(provider);
 			await defaultAccountService.refresh();
 			policyService = disposables.add(new AccountPolicyService(logService, defaultAccountService, undefined, native, file));
-			const definitions: Record<string, PolicyDefinition> = {
-				Claude: { type: 'boolean', value: thirdPartyAgentEnabledValue },
-				Codex: { type: 'boolean', value: thirdPartyAgentEnabledValue },
-				Presence: { type: 'boolean', value: managedSettingsDisabledValue },
-			};
-			await policyService.updatePolicyDefinitions(definitions);
 			const results = [];
 			const valuesToTest = [undefined, false, true, 'false', 0, null, {}, [], { future: true }, undefined];
 			for (const value of valuesToTest) {
@@ -620,20 +639,17 @@ suite('AccountPolicyService', () => {
 					provider.policyData = adaptManagedSettings(raw);
 					changed.fire(provider.policyData);
 				}
-				await policyService.updatePolicyDefinitions(definitions);
+				await policyService.updatePolicyDefinitions({ Presence: { type: 'boolean', value: managedSettingsDisabledValue } });
 				results.push({
 					required: requiresCopilotAgentHost(policyService, configuration),
-					permissions: hasManagedPermissions(policyService),
+					permissions: hasManagedPermissionDenials(policyService),
 					sandbox: policyService.getManagedSettingValue(COPILOT_SANDBOX_ENABLED_KEY),
-					claude: policyService.getPolicyValue('Claude'),
-					codex: policyService.getPolicyValue('Codex'),
 					presence: policyService.getPolicyValue('Presence'),
-					source: policyService.getPolicyValueSource('Claude'),
 				});
 			}
 			assert.deepStrictEqual(results, valuesToTest.map(value => ({
 				required: value === false, permissions: false, sandbox: undefined,
-				claude: undefined, codex: undefined, presence: undefined, source: undefined,
+				presence: undefined,
 			})));
 		});
 
@@ -691,7 +707,7 @@ suite('AccountPolicyService', () => {
 			});
 		});
 
-		test(`permission presence requires Agent Host across ${channel} refresh and removal without enabling sandbox`, async () => {
+		test(`only permission denials require Agent Host across ${channel} refresh and removal without clearing governance`, async () => {
 			const native = disposables.add(new FakeNativeManagedSettingsService());
 			const file = disposables.add(new FakeFileManagedSettingsService());
 			const changed = disposables.add(new Emitter<IPolicyData | null>());
@@ -702,11 +718,6 @@ suite('AccountPolicyService', () => {
 			defaultAccountService.setDefaultAccountProvider(provider);
 			await defaultAccountService.refresh();
 			policyService = disposables.add(new AccountPolicyService(logService, defaultAccountService, undefined, native, file));
-			const definitions: Record<string, PolicyDefinition> = {
-				Claude: { type: 'boolean', value: thirdPartyAgentEnabledValue },
-				Codex: { type: 'boolean', value: thirdPartyAgentEnabledValue },
-			};
-			await policyService.updatePolicyDefinitions(definitions);
 			const results = [];
 			const keys = [...COPILOT_PERMISSION_RULES_KEYS, 'permissions.defaultMode', 'permissions.disableBypassPermissionsMode', 'permissions.disableAssistedPermissionsMode', 'permissions.limitTo'];
 			for (const key of keys) {
@@ -720,20 +731,20 @@ suite('AccountPolicyService', () => {
 						provider.policyData = { managedSettings: values };
 						changed.fire(provider.policyData);
 					}
-					await policyService.updatePolicyDefinitions(definitions);
+					await policyService.updatePolicyDefinitions({ Presence: { type: 'boolean', value: managedSettingsDisabledValue } });
 					results.push({
-						required: hasManagedPermissions(policyService),
+						required: hasManagedPermissionDenials(policyService),
 						sandbox: policyService.getManagedSettingValue(COPILOT_SANDBOX_ENABLED_KEY),
-						claude: policyService.getPolicyValue('Claude'), codex: policyService.getPolicyValue('Codex'),
+						presence: policyService.getPolicyValue('Presence'),
 					});
 				}
 			}
-			assert.deepStrictEqual(results, keys.flatMap(() => [
-				{ required: true, sandbox: undefined, claude: false, codex: false },
-				{ required: true, sandbox: undefined, claude: false, codex: false },
-				{ required: true, sandbox: undefined, claude: false, codex: false },
-				{ required: true, sandbox: undefined, claude: false, codex: false },
-				{ required: false, sandbox: undefined, claude: undefined, codex: undefined },
+			assert.deepStrictEqual(results, keys.flatMap(key => [
+				{ required: key === 'permissions.deny', sandbox: undefined, presence: false },
+				{ required: false, sandbox: undefined, presence: false },
+				{ required: key === 'permissions.deny', sandbox: undefined, presence: false },
+				{ required: key === 'permissions.deny', sandbox: undefined, presence: false },
+				{ required: false, sandbox: undefined, presence: undefined },
 			]));
 		});
 	}
@@ -750,11 +761,6 @@ suite('AccountPolicyService', () => {
 		defaultAccountService.setDefaultAccountProvider(provider);
 		await defaultAccountService.refresh();
 		policyService = disposables.add(new AccountPolicyService(logService, defaultAccountService, undefined, native, file));
-		const definitions: Record<string, PolicyDefinition> = {
-			Claude: { type: 'boolean', value: thirdPartyAgentEnabledValue },
-			Codex: { type: 'boolean', value: thirdPartyAgentEnabledValue },
-			Presence: { type: 'boolean', value: managedSettingsDisabledValue },
-		};
 		const configuration = new TestConfigurationService();
 		disposables.add(configuration.onDidChangeConfigurationEmitter);
 		const otherSettings: RawManagedSettingsData[] = [
@@ -774,12 +780,11 @@ suite('AccountPolicyService', () => {
 					file.setManagedSettings(channel === 'file' ? normalizeManagedSettings(values) : {}, channel === 'file' ? values : {});
 					provider.policyData = channel === 'server' ? adaptManagedSettings(values) : {};
 					changed.fire(provider.policyData);
-					await policyService.updatePolicyDefinitions(definitions);
+					await policyService.updatePolicyDefinitions({ Presence: { type: 'boolean', value: managedSettingsDisabledValue } });
 					snapshots.push({
 						required: requiresCopilotAgentHost(policyService, configuration),
-						claude: policyService.getPolicyValue('Claude'), codex: policyService.getPolicyValue('Codex'),
 						presence: policyService.getPolicyValue('Presence'),
-						source: policyService.getPolicyValueSource('Claude'),
+						source: policyService.getPolicyValueSource('Presence'),
 					});
 				}
 				results.push({ channel, other, before: snapshots[0], after: snapshots[1] });
@@ -789,36 +794,134 @@ suite('AccountPolicyService', () => {
 			results.map(({ channel, other, before }) => ({ channel, other, state: before })));
 	});
 
-	test('temporary Local permission does not contribute governance at either effective value', async () => {
+	test('temporary Local permission resolves by channel precedence without counting as governance', async () => {
 		const key = COPILOT_TEMPORARY_ALLOW_LOCAL_HARNESS_KEY;
-		const native = disposables.add(new FakeNativeManagedSettingsService({ [key]: false }));
-		const file = disposables.add(new FakeFileManagedSettingsService({ [key]: true }, { vscode: { temporaryAllowLocalHarness: true } }));
-		defaultAccountService.setDefaultAccountProvider(new DefaultAccountProvider(BASE_DEFAULT_ACCOUNT, adaptManagedSettings({ vscode: { temporaryAllowLocalHarness: true } })));
+		const native = disposables.add(new FakeNativeManagedSettingsService());
+		const file = disposables.add(new FakeFileManagedSettingsService());
+		const changed = disposables.add(new Emitter<IPolicyData | null>());
+		const provider = new class extends DefaultAccountProvider {
+			override readonly onDidChangePolicyData = changed.event;
+			override policyData: IPolicyData = {};
+		}(BASE_DEFAULT_ACCOUNT);
+		defaultAccountService.setDefaultAccountProvider(provider);
 		await defaultAccountService.refresh();
 		policyService = disposables.add(new AccountPolicyService(logService, defaultAccountService, undefined, native, file));
-		const definitions: Record<string, PolicyDefinition> = {
-			Claude: { type: 'boolean', value: thirdPartyAgentEnabledValue },
-			Codex: { type: 'boolean', value: thirdPartyAgentEnabledValue },
-			Presence: { type: 'boolean', value: managedSettingsDisabledValue },
-		};
 		const results = [];
-		const nativeValues: ManagedSettingsData[] = [{ [key]: false }, {}, { [key]: false }];
-		for (const values of nativeValues) {
-			native.setManagedSettings(values);
-			await policyService.updatePolicyDefinitions(definitions);
+		const values: readonly (readonly (boolean | undefined)[])[] = [
+			[false, true, true],
+			[undefined, true, true],
+			[true, false, false],
+			[undefined, false, false],
+			[undefined, true, false],
+			[undefined, undefined, false],
+			[undefined, undefined, undefined],
+		];
+		for (const [nativeValue, serverValue, fileValue] of values) {
+			native.setManagedSettings(nativeValue === undefined ? {} : { [key]: nativeValue });
+			file.setManagedSettings(fileValue === undefined ? {} : { [key]: fileValue });
+			provider.policyData = adaptManagedSettings(serverValue === undefined ? {} : { [key]: serverValue });
+			changed.fire(provider.policyData);
+			await policyService.updatePolicyDefinitions({ Presence: { type: 'boolean', value: managedSettingsDisabledValue } });
+			results.push({
+				effective: policyService.getManagedSettingValue(key),
+				presence: policyService.getPolicyValue('Presence'),
+			});
+		}
+		assert.deepStrictEqual(results, [
+			{ effective: false, presence: undefined },
+			{ effective: true, presence: undefined },
+			{ effective: true, presence: undefined },
+			{ effective: false, presence: undefined },
+			{ effective: true, presence: undefined },
+			{ effective: false, presence: undefined },
+			{ effective: undefined, presence: undefined },
+		]);
+	});
+
+	test('harness permissions deny on the client only when native MDM delivers them', async () => {
+		const key = COPILOT_ALLOWED_HARNESSES_KEY;
+		const warnings: string[] = [];
+		const logger = new class extends NullLogService {
+			override warn(message: string): void {
+				warnings.push(message);
+			}
+		}();
+		const native = disposables.add(new FakeNativeManagedSettingsService());
+		const file = disposables.add(new FakeFileManagedSettingsService());
+		const changed = disposables.add(new Emitter<IPolicyData | null>());
+		const provider = new class extends DefaultAccountProvider {
+			override readonly onDidChangePolicyData = changed.event;
+			override policyData: IPolicyData = {};
+		}(BASE_DEFAULT_ACCOUNT);
+		defaultAccountService.setDefaultAccountProvider(provider);
+		await defaultAccountService.refresh();
+		policyService = disposables.add(new AccountPolicyService(logger, defaultAccountService, undefined, native, file));
+		const list = (allowedHarnesses: unknown): RawManagedSettingsData => allowedHarnesses === undefined ? {} : { vscode: { allowedHarnesses } };
+		const steps: readonly { native?: unknown; server?: unknown; file?: unknown; governed: boolean; previewDisabled?: boolean; localDenied?: boolean }[] = [
+			{ governed: true },
+			{ file: ['claude'], governed: true },
+			{ server: ['codex'], file: ['claude'], governed: true },
+			{ native: [], server: ['codex'], file: ['claude'], governed: true },
+			{ native: 'private-value', server: ['codex'], file: ['claude'], governed: true },
+			{ native: ['private-value', 'codex'], file: ['claude'], governed: true },
+			{ server: ['claude', 'codex'], governed: true, previewDisabled: true },
+			{ server: ['claude'], governed: false },
+			{ governed: false, localDenied: true },
+			{ governed: false },
+		];
+		const results = [];
+		for (const step of steps) {
+			const fileSettings = list(step.file);
+			native.setManagedSettings(step.localDenied ? { [COPILOT_TEMPORARY_ALLOW_LOCAL_HARNESS_KEY]: false } : normalizeManagedSettings(list(step.native)));
+			file.setManagedSettings(normalizeManagedSettings(fileSettings), fileSettings);
+			provider.policyData = {
+				...adaptManagedSettings({ ...list(step.server), ...(step.governed ? { permissions: { allow: [] } } : {}) }),
+				chat_preview_features_enabled: step.previewDisabled ? false : undefined,
+			};
+			changed.fire(provider.policyData);
+			await policyService.updatePolicyDefinitions({
+				Claude: { type: 'boolean', value: thirdPartyAgentEnabledValue('claude'), managedSettings: NATIVE_MDM_HARNESS_PERMISSION_DEFINITIONS },
+				Codex: { type: 'boolean', value: thirdPartyAgentEnabledValue('codex'), managedSettings: NATIVE_MDM_HARNESS_PERMISSION_DEFINITIONS },
+				Presence: { type: 'boolean', value: managedSettingsDisabledValue },
+			});
 			results.push({
 				effective: policyService.getManagedSettingValue(key),
 				claude: policyService.getPolicyValue('Claude'), codex: policyService.getPolicyValue('Codex'),
 				presence: policyService.getPolicyValue('Presence'),
-				source: policyService.getPolicyValueSource('Claude'),
 			});
 		}
-		assert.deepStrictEqual(results, [
-			{ effective: false, claude: undefined, codex: undefined, presence: undefined, source: undefined },
-			{ effective: true, claude: undefined, codex: undefined, presence: undefined, source: undefined },
-			{ effective: false, claude: undefined, codex: undefined, presence: undefined, source: undefined },
-		]);
+		assert.deepStrictEqual({ results, warnings }, {
+			results: [
+				{ effective: undefined, claude: undefined, codex: undefined, presence: false },
+				{ effective: '["claude"]', claude: undefined, codex: undefined, presence: false },
+				{ effective: '["codex"]', claude: undefined, codex: undefined, presence: false },
+				{ effective: '[]', claude: false, codex: false, presence: false },
+				{ effective: '"private-value"', claude: false, codex: false, presence: false },
+				{ effective: '["private-value","codex"]', claude: false, codex: undefined, presence: false },
+				{ effective: '["claude","codex"]', claude: false, codex: false, presence: false },
+				{ effective: '["claude"]', claude: undefined, codex: undefined, presence: undefined },
+				{ effective: undefined, claude: false, codex: false, presence: undefined },
+				{ effective: undefined, claude: undefined, codex: undefined, presence: undefined },
+			],
+			warnings: [
+				'[AccountPolicy] Invalid managed setting "vscode.allowedHarnesses": expected an array of "claude" or "codex". It permits no third-party harness.',
+				'[AccountPolicy] Ignoring entries of managed setting "vscode.allowedHarnesses" other than "claude" or "codex".',
+			],
+		});
 	});
+
+	for (const channel of ['nativeMdm', 'file'] as const) {
+		test(`temporary Local permission from ${channel} requires Agent Host without an account`, async () => {
+			const key = COPILOT_TEMPORARY_ALLOW_LOCAL_HARNESS_KEY;
+			const native = disposables.add(new FakeNativeManagedSettingsService(channel === 'nativeMdm' ? { [key]: false } : {}));
+			const file = disposables.add(new FakeFileManagedSettingsService(channel === 'file' ? { [key]: false } : {}));
+			policyService = disposables.add(new AccountPolicyService(logService, defaultAccountService, undefined, native, file));
+			await policyService.updatePolicyDefinitions({ Presence: { type: 'boolean', value: managedSettingsDisabledValue } });
+			const configuration = new TestConfigurationService();
+			disposables.add(configuration.onDidChangeConfigurationEmitter);
+			assert.strictEqual(requiresCopilotAgentHost(policyService, configuration), true);
+		});
+	}
 
 	test('Local-only permission preserves unrepresentable server governance', async () => {
 		const key = COPILOT_TEMPORARY_ALLOW_LOCAL_HARNESS_KEY;
@@ -827,12 +930,12 @@ suite('AccountPolicyService', () => {
 			adaptManagedSettings({ vscode: { temporaryAllowLocalHarness: true }, futureControl: {} })));
 		await defaultAccountService.refresh();
 		policyService = disposables.add(new AccountPolicyService(logService, defaultAccountService, undefined, native));
-		await policyService.updatePolicyDefinitions({ Claude: { type: 'boolean', value: thirdPartyAgentEnabledValue } });
+		await policyService.updatePolicyDefinitions({ Presence: { type: 'boolean', value: managedSettingsDisabledValue } });
 		assert.deepStrictEqual({
 			effective: policyService.getManagedSettingValue(key),
-			claude: policyService.getPolicyValue('Claude'),
-			source: policyService.getPolicyValueSource('Claude'),
-		}, { effective: false, claude: false, source: PolicyValueSource.ServerManagedSettings });
+			presence: policyService.getPolicyValue('Presence'),
+			source: policyService.getPolicyValueSource('Presence'),
+		}, { effective: false, presence: false, source: PolicyValueSource.ServerManagedSettings });
 	});
 
 	test('managed settings: file-based settings apply when server and MDM are empty', async () => {
@@ -1439,6 +1542,40 @@ suite('AccountPolicyService', () => {
 
 		assert.strictEqual(service.gateInfo.state, AccountPolicyGateState.Restricted);
 		assert.strictEqual(service.gateInfo.reason, AccountPolicyGateUnsatisfiedReason.WrongProvider);
+	});
+
+	test('gate active, signed in with a Microsoft account linked to a GitHub account: the linked account\'s organizations decide', async () => {
+		class GitHubConfiguredProvider extends DefaultAccountProvider {
+			override getDefaultAccountAuthenticationProvider(): IDefaultAccountAuthenticationProvider {
+				return { id: 'github', name: 'GitHub', enterprise: false };
+			}
+		}
+		const gateFor = async (linkedFrom: IDefaultAccount) => {
+			const account: IDefaultAccount = {
+				...linkedFrom,
+				authenticationProvider: { id: 'microsoft', name: 'Microsoft', enterprise: false },
+				linkedGitHubAccount: BASE_DEFAULT_ACCOUNT,
+			};
+			const managed = disposables.add(new FakeManagedPolicyService());
+			managed.setPolicy(APPROVED_ACCOUNT_ORGANIZATIONS_POLICY_NAME, JSON.stringify(['ApprovedOrg']));
+			const accountService = disposables.add(new DefaultAccountService(TestProductService));
+			accountService.setDefaultAccountProvider(new GitHubConfiguredProvider(account, {}));
+			await accountService.refresh();
+			const service = disposables.add(new AccountPolicyService(logService, accountService, managed));
+			const defaultConfiguration = disposables.add(new DefaultConfiguration(new NullLogService()));
+			await defaultConfiguration.initialize();
+			const config = disposables.add(new PolicyConfiguration(defaultConfiguration, service, new NullLogService()));
+			await config.initialize();
+			return { state: service.gateInfo.state, reason: service.gateInfo.reason };
+		};
+
+		assert.deepStrictEqual({
+			approved: await gateFor(APPROVED_ORG_ACCOUNT),
+			notApproved: await gateFor(UNAPPROVED_ORG_ACCOUNT),
+		}, {
+			approved: { state: AccountPolicyGateState.Satisfied, reason: undefined },
+			notApproved: { state: AccountPolicyGateState.Restricted, reason: AccountPolicyGateUnsatisfiedReason.OrgNotApproved },
+		});
 	});
 
 	test('explicit `restrictedValue` is honored when gate is restricted', async () => {

@@ -878,15 +878,11 @@ export class SuggestAddon extends Disposable implements ITerminalAddon, ISuggest
 
 			}));
 
-			// eslint-disable-next-line no-restricted-syntax
-			const element = this._terminal?.element?.querySelector('.xterm-helper-textarea');
-			if (element) {
-				this._register(dom.addDisposableListener(dom.getActiveDocument(), 'click', (event) => {
-					const target = event.target as HTMLElement;
-					if (this._terminal?.element?.contains(target)) {
-						this._suggestWidget?.hide();
-					}
-				}));
+			// Listen on the terminal element rather than a document: the element moves
+			// with the terminal between windows, so no closed window's document is kept.
+			const terminalElement = this._terminal?.element;
+			if (terminalElement) {
+				this._register(dom.addDisposableListener(terminalElement, dom.EventType.CLICK, () => this._suggestWidget?.hide()));
 			}
 
 			this._register(this._suggestWidget.onDidShow(() => this._updateDiscoverabilityState()));

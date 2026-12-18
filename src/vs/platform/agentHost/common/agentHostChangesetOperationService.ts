@@ -18,6 +18,7 @@ export const AGENT_HOST_CHECKOUT_CHANGESET_OPERATION_ID = 'checkout';
 export const AGENT_HOST_COMMIT_CHANGESET_OPERATION_ID = 'commit';
 export const AGENT_HOST_SYNC_CHANGESET_OPERATION_ID = 'sync';
 export const AGENT_HOST_DISCARD_CHANGES_OPERATION_ID = 'discard-changes';
+export const AGENT_HOST_ACCEPT_CHANGES_OPERATION_ID = 'accept-changes';
 
 /**
  * Changeset operations advertised for a branch that already has a pull
@@ -33,6 +34,22 @@ export const AgentHostPullRequestOperationId = {
 } as const;
 
 export const AGENT_HOST_PULL_REQUEST_OPERATION_IDS: ReadonlySet<string> = new Set(Object.values(AgentHostPullRequestOperationId));
+
+/**
+ * Changeset operations that create a pull request for the session's branch.
+ * Declared here for the same reason as {@link AgentHostPullRequestOperationId}.
+ * Current hosts advertise only `Create` (configured through request metadata);
+ * the other variants are still handled and may be advertised by older hosts.
+ */
+export const AgentHostCreatePullRequestOperationId = {
+	Create: 'create-pr',
+	CreateDraft: 'create-draft-pr',
+	CreateAutoMerge: 'create-pr-auto-merge',
+	CreateAutoSquash: 'create-pr-auto-squash',
+	CreateAutoRebase: 'create-pr-auto-rebase',
+	CreateAgentMerge: 'create-pr-agent-merge',
+	CreateDraftAgentMerge: 'create-draft-pr-agent-merge',
+} as const;
 
 /**
  * The subset that hands the merge off to GitHub's own auto-merge. Agent Merge
@@ -56,6 +73,13 @@ export const AGENT_HOST_AUTO_MERGE_OPERATION_IDS: ReadonlySet<string> = new Set(
  * responsible for executing the operation.
  */
 export interface IChangesetOperationHandler {
+	/**
+	 * Whether the operation can change the Git state of its changeset's owner: its files, index, branch, commits or upstream.
+	 * After such an operation succeeds, the operation service republishes the owner's operations and refreshes its Git state,
+	 * without waiting out the refresh cooldown and with the operation's credentials, before the operation returns.
+	 * A failed operation is always followed by a refresh, since it may have changed the checkout part way.
+	 */
+	readonly changesGitState: boolean;
 	/** Captures credentials at admission, before the operation waits for another operation to finish. */
 	captureCredentialSource?(params: InvokeChangesetOperationParams, source?: IAgentHostCredentialSource): IAgentHostCredentialSource | undefined;
 	/**
@@ -99,8 +123,8 @@ export interface IChangesetOperationContext {
 /**
  * Registration surface handed to changeset operation contributions.
  *
- * Contributions use this object to install operation handlers and request a
- * refresh when external state changes which operations should be advertised.
+ * Contributions use this object to install operation handlers and to report
+ * when external state changes which operations should be advertised.
  */
 export interface IChangesetOperationRegistry {
 	/**
@@ -113,11 +137,6 @@ export interface IChangesetOperationRegistry {
 	 * changesets in `sessionKey` should be recomputed from current session state.
 	 */
 	onDidChangeOperations(sessionKey: string): void;
-	/**
-	 * Recomputes the session's git metadata and then refreshes advertised
-	 * operations if that metadata can be resolved.
-	 */
-	refreshSessionGitState(sessionKey: string, source?: IAgentHostCredentialSource): Promise<void>;
 }
 
 /**

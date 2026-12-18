@@ -64,6 +64,13 @@ export interface IQuickInputOptions {
 	 */
 	hoverDelegate: IHoverDelegate;
 	styles: IQuickInputStyles;
+	/** Minimum row height for lists and trees. Omitted values preserve compact rows. */
+	minimumItemHeight?: number;
+	/**
+	 * Docks every quick input to the bottom edge of its container at full width, like a touch
+	 * bottom sheet. Anchors and drag-and-drop placement are ignored.
+	 */
+	dockToBottom?: boolean;
 }
 
 export interface IQuickInputStyles {
@@ -1061,16 +1068,14 @@ export class QuickPick<T extends IQuickPickItem, O extends { useSeparators: bool
 		}
 
 		let ariaLabel = this.ariaLabel;
-		// Only set aria label to the input box placeholder if we actually have an input box.
-		if (!ariaLabel && visibilities.inputBox) {
-			ariaLabel = this.placeholder;
-			// If we have a title, include it in the aria label.
+		if (!ariaLabel) {
+			ariaLabel = visibilities.inputBox ? this.placeholder : undefined;
 			if (this.title) {
 				ariaLabel = ariaLabel
 					? `${ariaLabel} - ${this.title}`
 					: this.title;
 			}
-			if (!ariaLabel) {
+			if (!ariaLabel && visibilities.inputBox) {
 				ariaLabel = QuickPick.DEFAULT_ARIA_LABEL;
 			}
 		}
@@ -1328,18 +1333,25 @@ export class QuickWidget extends QuickInput implements IQuickWidget {
 	readonly type = QuickInputType.QuickWidget;
 
 	private _widget: HTMLElement | undefined;
-	private _widgetUpdated = false;
+	private widgetUpdated = false;
 
-	get widget() {
+	get widget(): HTMLElement | undefined {
 		return this._widget;
 	}
 
 	set widget(widget: HTMLElement | undefined) {
 		if (this._widget !== widget) {
 			this._widget = widget;
-			this._widgetUpdated = true;
+			this.widgetUpdated = true;
 			this.update();
 		}
+	}
+
+	override show(): void {
+		if (!this.visible) {
+			this.widgetUpdated = true;
+		}
+		super.show();
 	}
 
 	protected override update() {
@@ -1350,13 +1362,9 @@ export class QuickWidget extends QuickInput implements IQuickWidget {
 			title: !!this.title || !!this.step || !!this.titleButtons.length,
 			description: !!this.description || !!this.step
 		});
-		if (this._widgetUpdated) {
-			this._widgetUpdated = false;
-			if (this._widget) {
-				dom.reset(this.ui.widget, this._widget);
-			} else {
-				dom.reset(this.ui.widget);
-			}
+		if (this.widgetUpdated) {
+			this.widgetUpdated = false;
+			dom.reset(this.ui.widget, ...(this._widget ? [this._widget] : []));
 		}
 		super.update();
 	}

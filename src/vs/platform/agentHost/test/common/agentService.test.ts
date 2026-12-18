@@ -183,21 +183,17 @@ suite('shouldSurfaceLocalAgentHostProvider', () => {
 		});
 	});
 
-	test('managed-settings and preview-feature denials suppress both harnesses on every surface', () => {
-		for (const policyData of [
-			{ managedSettingsActive: true },
-			{ chat_preview_features_enabled: false },
-		]) {
-			const configurationService = new TestConfigurationService({
-				[AgentHostClaudeAgentEnabledSettingId]: thirdPartyAgentEnabledValue(policyData) ?? true,
-				[AgentHostCodexAgentEnabledSettingId]: thirdPartyAgentEnabledValue(policyData) ?? true,
-				[CodexPreferAgentHostEditorSettingId]: true,
-			});
-			assert.deepStrictEqual({
-				editor: ['claude', 'codex', 'copilot'].map(provider => shouldSurfaceLocalAgentHostProvider(provider, configurationService, false)),
-				agents: ['claude', 'codex', 'copilot'].map(provider => shouldSurfaceLocalAgentHostProvider(provider, configurationService, true)),
-			}, { editor: [false, false, true], agents: [false, false, true] });
-		}
+	test('preview-feature denial suppresses both harnesses on every surface', () => {
+		const enabled = thirdPartyAgentEnabledValue('claude')({ chat_preview_features_enabled: false }) ?? true;
+		const configurationService = new TestConfigurationService({
+			[AgentHostClaudeAgentEnabledSettingId]: enabled,
+			[AgentHostCodexAgentEnabledSettingId]: enabled,
+			[CodexPreferAgentHostEditorSettingId]: true,
+		});
+		assert.deepStrictEqual({
+			editor: ['claude', 'codex', 'copilot'].map(provider => shouldSurfaceLocalAgentHostProvider(provider, configurationService, false)),
+			agents: ['claude', 'codex', 'copilot'].map(provider => shouldSurfaceLocalAgentHostProvider(provider, configurationService, true)),
+		}, { editor: [false, false, true], agents: [false, false, true] });
 	});
 });
 

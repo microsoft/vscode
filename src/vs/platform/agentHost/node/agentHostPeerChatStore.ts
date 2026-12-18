@@ -576,6 +576,7 @@ export class AgentHostPeerChatStore implements IAgentHostPeerChatPersistenceServ
 					const pending = patches.get(chatUri);
 					const chat = pending?.chat ?? snapshot.chats.find(row => row.chat === chatUri);
 					if (!chat) {
+						this._logService.warn(`[AgentHostPeerChatStore] Missing normalized chat: catalogSession=${snapshot.session}, chat=${chatUri}, defaultChat=${snapshot.header?.defaultChatUri}, revision=${snapshot.header?.revision}, provisional=${snapshot.provisional}, chatCount=${snapshot.chats.length}`);
 						throw new Error(`Cannot persist metadata for missing normalized chat ${chatUri}`);
 					}
 					const patch = this._metadataPatch({ ...chat, metadata: pending?.patch.metadata ?? chat.metadata }, key, value);
@@ -1482,7 +1483,8 @@ export class AgentHostPeerChatStore implements IAgentHostPeerChatPersistenceServ
 		});
 	}
 
-	updateWorkingDirectories(session: URI, chat: URI, workingDirectories: readonly string[]): Promise<void> {
+	/** Records the folders `chat` works in; `undefined` records that it has none of its own and works in its session's. */
+	updateWorkingDirectories(session: URI, chat: URI, workingDirectories: readonly string[] | undefined): Promise<void> {
 		const chatUri = chat.toString();
 		const mutate = (entries: IPersistedPeerChat[]) => {
 			const existing = entries.find(entry => entry.uri === chatUri);
@@ -1494,17 +1496,17 @@ export class AgentHostPeerChatStore implements IAgentHostPeerChatPersistenceServ
 				...(existing?.providerData !== undefined ? { providerData: existing.providerData } : {}),
 				...(existing?.origin !== undefined ? { origin: existing.origin } : {}),
 				...(existing?.inheritedTurnId !== undefined ? { inheritedTurnId: existing.inheritedTurnId } : {}),
-				workingDirectories: [...workingDirectories],
+				...(workingDirectories !== undefined ? { workingDirectories: [...workingDirectories] } : {}),
 			});
 			return next;
 		};
 		return this._trackMetadataWrite(session, async () => {
-			const values = { [CHAT_WORKING_DIRECTORIES_METADATA_KEY]: JSON.stringify(workingDirectories) };
+			const values = { [CHAT_WORKING_DIRECTORIES_METADATA_KEY]: workingDirectories !== undefined ? JSON.stringify(workingDirectories) : '' };
 			if (this._metadataMigration && !Object.keys(await this._metadataMigration(session, chat, values)).length) {
 				return;
 			}
 			await this._enqueue(session, async () => {
-				if (!await this._patchNormalized(session, chat, { workingDirectories })) {
+				if (!await this._patchNormalized(session, chat, { workingDirectories: workingDirectories ?? null })) {
 					await this._applyWrite(session, mutate);
 				}
 			});
