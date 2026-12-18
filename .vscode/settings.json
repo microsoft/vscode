@@ -148,7 +148,7 @@
 	},
 	"git.worktreeIncludeFiles": [
 		".build/typings/electron.d.ts",
-		"product.overrides.json"
+		"/product.overrides.json"
 	],
 	// --- GitHub ---
 	"githubPullRequests.experimental.createView": true,
