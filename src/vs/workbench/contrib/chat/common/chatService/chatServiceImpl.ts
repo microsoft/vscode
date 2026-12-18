@@ -1528,7 +1528,7 @@ export class ChatService extends Disposable implements IChatService {
 		}
 	}
 
-	async resendRequest(request: IChatRequestModel, options?: IChatSendRequestOptions, preserveRequestId = false): Promise<void> {
+	async resendRequest(request: IChatRequestModel, options?: IChatSendRequestOptions, preserveRequestId = false, onlyIfLastAndIdle = false): Promise<void> {
 		if (isLocalChatSessionSubjectToManagedPolicy(request.session.sessionResource, request.session.initialLocation) && !this.policyInitialized) {
 			await whenAccountPolicySettled(this.accountPolicyGateService);
 		}
@@ -1537,6 +1537,9 @@ export class ChatService extends Disposable implements IChatService {
 			await remoteSessionMutation;
 		}
 		const model = this._sessionModels.get(request.session.sessionResource);
+		if (onlyIfLastAndIdle && model !== request.session) {
+			return;
+		}
 		if (!model && model !== request.session) {
 			throw new Error(`Unknown session: ${request.session.sessionResource}`);
 		}
@@ -1550,6 +1553,11 @@ export class ChatService extends Disposable implements IChatService {
 		}
 
 		const cts = this._pendingRequests.get(request.session.sessionResource);
+		// Policy, history and migration waits can invalidate the shortcut's target.
+		if (onlyIfLastAndIdle && (cts || this._sessionModels.get(model.sessionResource) !== model || model.lastRequest !== request
+			|| model.hasActiveRequest.get() || model.checkpoint || model.getRequests().some(candidate => candidate.shouldBeRemovedOnSend))) {
+			return;
+		}
 		if (cts) {
 			this.trace('resendRequest', `Session ${request.session.sessionResource} already has a pending request, cancelling...`);
 			cts.cancel();

@@ -189,6 +189,30 @@ suite('ChatService', () => {
 		return service;
 	}
 
+	test('a guarded retry cannot replace a newer turn after migration confirmation', async () => {
+		const confirmation = new DeferredPromise<boolean>();
+		let prompt = false;
+		instantiationService.stub(IChatSessionsService, new class extends MockChatSessionsService {
+			override confirmLegacySandboxMigration() { return prompt ? confirmation.p : undefined; }
+		}());
+		const service = createChatService();
+		const model = startSessionModel(service).object;
+		const initial = await service.sendRequest(model.sessionResource, 'first');
+		ChatSendResult.assertSent(initial);
+		await initial.data.responseCompletePromise;
+		prompt = true;
+		const retry = service.resendRequest(model.getRequests()[0], undefined, false, true);
+		prompt = false;
+		const next = await service.sendRequest(model.sessionResource, 'next');
+		ChatSendResult.assertSent(next);
+		await next.data.responseCompletePromise;
+		await confirmation.complete(true);
+		await retry;
+		const latest = model.getRequests()[1];
+		await service.resendRequest(latest, { attempt: 1 }, false, true);
+		assert.deepStrictEqual(model.getRequests().map(request => [request.message.text, request.attempt]), [['first', 0], ['next', 1]]);
+	});
+
 	test('canceling sandbox migration prevents send, queue and retry without removing history', async () => {
 		let cancel = false;
 		instantiationService.stub(IChatSessionsService, new class extends MockChatSessionsService {

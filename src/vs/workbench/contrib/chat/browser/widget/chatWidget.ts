@@ -4360,7 +4360,7 @@ export class ChatWidget extends Disposable implements IChatWidget {
 			...this.getSelectedModelRequestOptions(),
 			...this.getModeRequestOptions(),
 		};
-		await this.chatService.resendRequest(lastRequest, options);
+		await this.chatService.resendRequest(lastRequest, options, false, /* onlyIfLastAndIdle */ true);
 	}
 
 	private _cancelGoalSummary(): void {
