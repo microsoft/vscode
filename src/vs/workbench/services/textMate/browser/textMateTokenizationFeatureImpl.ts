@@ -33,6 +33,7 @@ import { ITextMateTokenizationService } from './textMateTokenizationFeature.js';
 import { TextMateTokenizationSupport } from './tokenizationSupport/textMateTokenizationSupport.js';
 import { TokenizationSupportWithLineLimit } from './tokenizationSupport/tokenizationSupportWithLineLimit.js';
 import { ThreadedBackgroundTokenizerFactory } from './backgroundTokenization/threadedBackgroundTokenizerFactory.js';
+import { createTextMateWasmOnigLib, getTextMateWasm } from './textMateWasm.js';
 import { TMGrammarFactory, missingTMGrammarErrorMessage } from '../common/TMGrammarFactory.js';
 import { ITMSyntaxExtensionPoint, grammarsExtPoint } from '../common/TMGrammars.js';
 import { IValidEmbeddedLanguagesMap, IValidGrammarDefinition, IValidTokenTypeMap } from '../common/TMScopeRegistry.js';
@@ -58,6 +59,7 @@ export class TextMateTokenizationFeature extends Disposable implements ITextMate
 	private _currentTokenColorMap: string[] | null;
 	private _currentTokenFontMap: IFontTokenOptions[] | null;
 	private readonly _threadedBackgroundTokenizerFactory;
+	private readonly _useTextMateWasm: boolean;
 
 	constructor(
 		@ILanguageService private readonly _languageService: ILanguageService,
@@ -82,10 +84,12 @@ export class TextMateTokenizationFeature extends Disposable implements ITextMate
 		this._currentTheme = null;
 		this._currentTokenColorMap = null;
 		this._currentTokenFontMap = null;
+		this._useTextMateWasm = this._configurationService.getValue<boolean>('editor.textMateWebAssembly') === true;
 		this._threadedBackgroundTokenizerFactory = this._instantiationService.createInstance(
 			ThreadedBackgroundTokenizerFactory,
 			(timeMs, languageId, sourceExtensionId, lineLength, isRandomSample) => this._reportTokenizationTime(timeMs, languageId, sourceExtensionId, lineLength, true, isRandomSample),
 			() => this.getAsyncTokenizationEnabled(),
+			this._useTextMateWasm,
 		);
 		this._vscodeOniguruma = null;
 
@@ -262,11 +266,20 @@ export class TextMateTokenizationFeature extends Disposable implements ITextMate
 			return this._grammarFactory;
 		}
 
-		const [vscodeTextmate, vscodeOniguruma] = await Promise.all([importAMDNodeModule<typeof import('vscode-textmate')>('vscode-textmate', 'release/main.js'), this._getVSCodeOniguruma()]);
-		const onigLib: Promise<IOnigLib> = Promise.resolve({
-			createOnigScanner: (sources: string[]) => vscodeOniguruma.createOnigScanner(sources),
-			createOnigString: (str: string) => vscodeOniguruma.createOnigString(str)
-		});
+		let vscodeTextmate: typeof import('vscode-textmate');
+		let onigLib: Promise<IOnigLib>;
+		if (this._useTextMateWasm) {
+			this._logService.info('[TextMate] using the WebAssembly build of vscode-textmate');
+			vscodeTextmate = await getTextMateWasm(this._environmentService.isBuilt);
+			onigLib = createTextMateWasmOnigLib();
+		} else {
+			const [jsTextmate, vscodeOniguruma] = await Promise.all([importAMDNodeModule<typeof import('vscode-textmate')>('vscode-textmate', 'release/main.js'), this._getVSCodeOniguruma()]);
+			vscodeTextmate = jsTextmate;
+			onigLib = Promise.resolve({
+				createOnigScanner: (sources: string[]) => vscodeOniguruma.createOnigScanner(sources),
+				createOnigString: (str: string) => vscodeOniguruma.createOnigString(str)
+			});
+		}
 
 		// Avoid duplicate instantiations
 		if (this._grammarFactory) {

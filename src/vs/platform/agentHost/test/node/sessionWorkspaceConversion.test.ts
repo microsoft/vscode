@@ -9,6 +9,7 @@ import { tmpdir } from 'os';
 import { join } from '../../../../base/common/path.js';
 import { isLinux } from '../../../../base/common/platform.js';
 import { DeferredPromise, timeout } from '../../../../base/common/async.js';
+import { isEqual } from '../../../../base/common/resources.js';
 import { generateUuid } from '../../../../base/common/uuid.js';
 import { URI } from '../../../../base/common/uri.js';
 import { mock } from '../../../../base/test/common/mock.js';
@@ -27,7 +28,7 @@ import { ActionType } from '../../common/state/sessionActions.js';
 import { chatTurnComplete, chatTurnStarted } from '../common/chatActionBuilders.js';
 import type { IAgentHostCredentialSource } from '../../common/agentHostCredentials.js';
 import { sessionReducer } from '../../common/state/protocol/channels-session/reducer.js';
-import { AH_META_HAS_WORKSPACE_TRANSITIONS_DB_KEY, AH_META_WORKSPACE_CONVERSION_QUARANTINED_DB_KEY, AH_META_WORKSPACELESS_DB_KEY, buildChatUri, buildDefaultChatUri, ChatInteractivity, ChatOriginKind, createErrorResponsePart, customizationId, CustomizationLoadStatus, CustomizationType, isHostNoticeTurn, isMessageHiddenFromTranscript, isMessageRequestHiddenFromTranscript, MessageKind, readMessageSystemInitiatedLabel, readSessionGitState, readSessionHasWorkspaceTransitions, readSessionWorkspaceless, ResponsePartKind, SessionStatus, TurnState, withSessionGitState, withSessionWorkspaceless, type ErrorInfo, type Message, type SessionState, type Turn } from '../../common/state/sessionState.js';
+import { AH_META_HAS_WORKSPACE_TRANSITIONS_DB_KEY, AH_META_WORKSPACE_CONVERSION_QUARANTINED_DB_KEY, AH_META_WORKSPACELESS_DB_KEY, buildChatUri, buildDefaultChatUri, ChatInteractivity, ChatOriginKind, createErrorResponsePart, customizationId, CustomizationLoadStatus, CustomizationType, isHostNoticeTurn, isMessageHiddenFromTranscript, isMessageRequestHiddenFromTranscript, MessageKind, readMessageSystemInitiatedLabel, readSessionGitState, readSessionHasWorkspaceTransitions, readSessionIsolatedChatWorktrees, readSessionWorkspaceless, ResponsePartKind, SessionStatus, TurnState, withSessionGitState, withSessionWorkspaceless, type ErrorInfo, type Message, type SessionState, type Turn } from '../../common/state/sessionState.js';
 import { AgentHostStateManager, creationTimeChatStorageResource } from '../../node/agentHostStateManager.js';
 import type { IAgentHostClientConnectionService } from '../../node/agentHostClientConnectionService.js';
 import type { IAgentHostTurnService, IDeferredAgentHostTurn } from '../../node/agentHostTurnService.js';
@@ -113,7 +114,7 @@ class TestWorktreeIsolation extends NullAgentHostWorktreeIsolation {
 
 	override async resolveExternalWorktreeProject(workingDirectory: URI) {
 		this.externalProjectRequests.push(workingDirectory);
-		return workingDirectory.toString() === this.worktree.toString()
+		return isEqual(workingDirectory, this.worktree)
 			? {
 				project: { uri: this.repository, displayName: 'project' },
 				metadata: {
@@ -265,10 +266,11 @@ suite('SessionWorkspaceConversionService', () => {
 			override getMaterializedWorktreeMeta(session: string, branchName: string) {
 				return withSessionGitState(stateManager.getSessionState(session)?._meta, { branchName });
 			}
-			override async refreshSessionGitState(_session: string, directory?: URI): Promise<void> {
-				gitRefreshes.push(directory!.toString());
+			override async refreshSessionGitState(session: string): Promise<void> {
+				gitRefreshes.push(session);
 			}
 		}();
+		const pullRequestLinks: string[] = [];
 		const service = disposables.add(new SessionWorkspaceConversionService(chatIsolationHost ?? {
 			runWithChatCatalogLock: (_session, operation) => operation(),
 			prepareChatWorkingDirectory: async () => { throw new Error('Single-chat isolation must not require multi-root preparation'); },
@@ -284,6 +286,7 @@ suite('SessionWorkspaceConversionService', () => {
 					type: ActionType.SessionChatUpdated, chat: chat.toString(), changes: { workingDirectories: [directory.toString()] },
 				});
 			},
+			linkChatPullRequest: async (_session, _chat, url, _credentials, baseBranch) => { pullRequestLinks.push(`link ${url} against ${baseBranch}`); },
 		}, stateManager, providerService, sessionDataService, worktreeIsolation, configurationService, clientConnections, turnService, serverToolHost, logService, gitStateService, createTestChatOwnershipService(stateManager), stateStore, disposables.add(new AgentHostAuthenticationService(logService))));
 		const session = URI.from({ scheme: providerId, path: '/workspace-less' });
 		const chat = URI.parse(buildDefaultChatUri(session));
@@ -299,7 +302,7 @@ suite('SessionWorkspaceConversionService', () => {
 			_meta: withSessionWorkspaceless(undefined, true),
 			defaultChat: buildDefaultChatUri(session.toString()),
 		});
-		return { service, stateStore, stateManager, configurationService, sessionDataService, database, agent, session, chat, scratch, continuations, outcomeKindsAtContinuation, deferredContinuations, continuationCredentials, failedContinuations, trustRequests, connectedClientIds, refreshedServerTools, serverToolHost, gitRefreshes };
+		return { service, stateStore, stateManager, configurationService, sessionDataService, database, agent, session, chat, scratch, continuations, outcomeKindsAtContinuation, deferredContinuations, continuationCredentials, failedContinuations, trustRequests, connectedClientIds, refreshedServerTools, serverToolHost, gitRefreshes, pullRequestLinks };
 	}
 
 	function setSessionConfig(harness: ReturnType<typeof createHarness>, values: Record<string, unknown>): void {
@@ -343,6 +346,23 @@ suite('SessionWorkspaceConversionService', () => {
 		completeTurn(harness.stateManager, chat, turnId);
 		await harness.service.updateSessionWorkspace(chat.toString(), turnId);
 		return scheduled;
+	}
+
+	/** The session works in the folder of `repository` as its project, as the host resolves it with git. */
+	function setProject(harness: ReturnType<typeof createHarness>, repository = URI.file('/workspace/project')): void {
+		harness.stateManager.setSessionProject(harness.session.toString(), { uri: repository.toString(), displayName: 'project' });
+	}
+
+	/** The folder a chat that can move passes to `isolate_session`: the conversion service moves the chat whatever its folder. */
+	const chatFolder = URI.file('/workspace/chat-folder');
+	const isolateArgs = { folders: [chatFolder.fsPath] };
+
+	function createIsolationTools(service: SessionWorkspaceConversionService) {
+		return createSessionIsolationToolGroup({
+			supportsChatIsolation: resource => service.supportsChatIsolation(resource),
+			requestChatIsolation: (chat, turnId, primary, additionalFolders) => service.requestChatIsolation(chat, turnId, 'client-1', { isolateFolders: additionalFolders }),
+			getIsolatableFolders: async (_session, chat) => service.canIsolateChat(chat) ? { folders: [chatFolder], primary: chatFolder } : { folders: [] },
+		});
 	}
 
 	function makeFolderSession(harness: ReturnType<typeof createHarness>): void {
@@ -495,11 +515,13 @@ suite('SessionWorkspaceConversionService', () => {
 				completePriorTurn(harness.stateManager, callingChat);
 				startTurn(harness.stateManager, callingChat);
 				startTurn(harness.stateManager, otherChat, 'other-turn');
+				setProject(harness);
 				const previous = harness.stateManager.getSessionState(harness.session.toString())!;
 				harness.service.requestChatIsolation(callingChat, 'turn-1', 'client-1');
 				assert.deepStrictEqual([harness.service.isPending(callingChat.toString()), harness.service.isPending(otherChat.toString()), harness.service.isPending(callingChat.toString(), true)], [true, false, false]);
 				completeTurn(harness.stateManager, callingChat);
 				await harness.service.updateSessionWorkspace(callingChat.toString(), 'turn-1');
+				await timeout(0);
 				assert.match(harness.continuations[0]?.message.text ?? '', /Only this chat now uses the worktree/);
 				const state = harness.stateManager.getSessionState(harness.session.toString())!;
 				assert.deepStrictEqual({
@@ -509,15 +531,163 @@ suite('SessionWorkspaceConversionService', () => {
 					continuations: harness.continuations.map(entry => entry.chat),
 					available: harness.service.canIsolateChat(callingChat),
 					persisted: await harness.database.getMetadata('agentHost.chatIsolationDirectory'),
+					isolatedWorktrees: readSessionIsolatedChatWorktrees(harness.stateManager.getSessionSummary(harness.session.toString())?._meta),
 				}, {
 					calls: [{ chat: callingChat.toString(), owner: harness.session.toString(), storage: (target === 'main' ? harness.session : peer).toString(), directory: worktree.toString() }],
 					sessionRoots: [harness.scratch.toString(), ...sharedFolder ? [] : [otherFolder.toString()], worktree.toString()], config: previous.config,
 					roots: previous.chats.map(chat => [chat.resource, chat.resource === callingChat.toString() ? [worktree.toString()] : chat.workingDirectories]),
 					otherTurn: 'other-turn', continuations: [callingChat.toString()], available: false, persisted: worktree.toString(),
+					isolatedWorktrees: [worktree.toString()],
 				});
 			});
 		}
 	}
+
+	for (const withExtraFolder of [false, true]) {
+		test(`moves a chat of several folders to a worktree of its main folder, keeping its other folders${withExtraFolder ? ', and moves the extra folder it names before its one continuation' : ''}`, async () => {
+			const worktree = URI.file('/workspace/project.worktrees/chat');
+			const lib = URI.file('/workspace/lib');
+			const docs = URI.file('/workspace/docs');
+			const docsWorktree = URI.file('/workspace/docs.worktrees/chat');
+			const moves: { directory: string; replaceSessionWorkspace: boolean; additional: string[] | undefined }[] = [];
+			const isolatedFolders: { folder: string; sponsor: string | undefined }[] = [];
+			const preparedSponsors: (string | undefined)[] = [];
+			const sponsorOf = (source: IAgentHostCredentialSource | undefined) => source?.getCredential({ resource: 'https://api.github.com' })?.token;
+			const credentials: IAgentHostCredentialSource = {
+				getCredential: request => ({ resource: request.resource, token: 'calling-turn', revision: 1, expiresAt: undefined }),
+			};
+			const chatFolders = () => harness.stateManager.getSessionState(harness.session.toString())!.chats.find(chat => chat.resource === harness.chat.toString())?.workingDirectories;
+			const host: IChatIsolationHost = {
+				runWithChatCatalogLock: (_session, operation) => operation(),
+				prepareChatWorkingDirectory: async (session, _folder, options) => {
+					preparedSponsors.push(sponsorOf(options.credentialSource));
+					harness.stateManager.dispatchServerAction(session.toString(), { type: ActionType.SessionWorkingDirectorySet, directory: worktree.toString() });
+					return { directory: worktree, release: async () => { throw new Error('Successful isolation must retain its worktree'); } };
+				},
+				setChatWorkingDirectory: async (session, chat, directory, replaceSessionWorkspace, _expected, additional) => {
+					moves.push({ directory: directory.toString(), replaceSessionWorkspace, additional: additional?.map(folder => folder.toString()) });
+					harness.stateManager.dispatchServerAction(session.toString(), {
+						type: ActionType.SessionChatUpdated, chat: chat.toString(), changes: { workingDirectories: [directory, ...additional ?? []].map(folder => folder.toString()) },
+					});
+				},
+				isolateChatFolder: async (session, chat, folder, sponsor) => {
+					isolatedFolders.push({ folder: folder.toString(), sponsor: sponsorOf(sponsor) });
+					harness.stateManager.dispatchServerAction(session.toString(), {
+						type: ActionType.SessionChatUpdated, chat: chat.toString(), changes: { workingDirectories: chatFolders()!.map(candidate => candidate === folder.toString() ? docsWorktree.toString() : candidate) },
+					});
+					return docsWorktree;
+				},
+			};
+			const harness = createHarness(new TestWorktreeIsolation(worktree), async () => true, new TestSessionDatabase(), 'copilot', host);
+			makeFolderSession(harness);
+			for (const folder of [lib, docs]) {
+				harness.stateManager.dispatchServerAction(harness.session.toString(), { type: ActionType.SessionWorkingDirectorySet, directory: folder.toString() });
+			}
+			harness.stateManager.dispatchServerAction(harness.session.toString(), {
+				type: ActionType.SessionChatUpdated, chat: harness.chat.toString(), changes: { workingDirectories: [harness.scratch, lib, docs].map(folder => folder.toString()) },
+			});
+			const providerMoves: { directory: string; additional: string[] | undefined }[] = [];
+			const provider: IAgent = harness.agent;
+			provider.setChatWorkingDirectory = async (_chat, _context, directory, options) => {
+				providerMoves.push({ directory: directory.toString(), additional: options?.additionalDirectories?.map(folder => folder.toString()) });
+			};
+			setProject(harness);
+			const canIsolate = harness.service.canIsolateChat(harness.chat);
+			startTurn(harness.stateManager, harness.chat);
+			harness.service.requestChatIsolation(harness.chat, 'turn-1', 'client-1', { primary: harness.scratch, isolateFolders: withExtraFolder ? [docs] : [], credentials });
+			completeTurn(harness.stateManager, harness.chat);
+			await updateSessionWorkspace(harness);
+
+			const kept = [lib, docs].map(folder => folder.toString());
+			assert.deepStrictEqual({
+				canIsolate,
+				providerMoves,
+				moves,
+				isolatedFolders,
+				chatFolders: chatFolders(),
+				continuations: harness.continuations.length,
+				// The calling turn's source sponsors every worktree and the continuation
+				preparedSponsors,
+				continuationSponsors: harness.continuationCredentials.map(sponsorOf),
+			}, {
+				canIsolate: true,
+				// Its other folders stay; the session's folders are never replaced by the new one
+				providerMoves: [{ directory: worktree.toString(), additional: kept }],
+				moves: [{ directory: worktree.toString(), replaceSessionWorkspace: false, additional: kept }],
+				isolatedFolders: withExtraFolder ? [{ folder: docs.toString(), sponsor: 'calling-turn' }] : [],
+				chatFolders: [worktree.toString(), lib.toString(), (withExtraFolder ? docsWorktree : docs).toString()],
+				continuations: 1,
+				preparedSponsors: ['calling-turn'],
+				continuationSponsors: ['calling-turn'],
+			});
+			assert.match(harness.continuations[0].message.text, /Only this chat now uses the worktree at .* instead of /);
+			if (withExtraFolder) {
+				assert.ok(harness.continuations[0].message.text.includes(`${JSON.stringify(docs.fsPath)} is now ${JSON.stringify(docsWorktree.fsPath)}`));
+			}
+		});
+	}
+
+	test('does not move the main folder of a chat of several folders that is already the session\'s worktree', () => {
+		const harness = createHarness(new TestWorktreeIsolation(URI.file('/workspace/project.worktrees/chat')));
+		makeFolderSession(harness);
+		setSessionConfig(harness, { [SessionConfigKey.Isolation]: 'worktree' });
+		const lib = URI.file('/workspace/lib');
+		harness.stateManager.dispatchServerAction(harness.session.toString(), { type: ActionType.SessionWorkingDirectorySet, directory: lib.toString() });
+		harness.stateManager.dispatchServerAction(harness.session.toString(), {
+			type: ActionType.SessionChatUpdated, chat: harness.chat.toString(), changes: { workingDirectories: [harness.scratch, lib].map(folder => folder.toString()) },
+		});
+		startTurn(harness.stateManager, harness.chat);
+		assert.deepStrictEqual({
+			canIsolate: harness.service.canIsolateChat(harness.chat),
+			request: (() => {
+				try {
+					harness.service.requestChatIsolation(harness.chat, 'turn-1', 'client-1');
+					return 'scheduled';
+				} catch (error) {
+					return /cannot be changed to a new worktree/.test(String(error)) ? 'rejected' : String(error);
+				}
+			})(),
+		}, { canIsolate: false, request: 'rejected' });
+	});
+
+	test('schedules a chat move only for the main folder the user confirmed, and not while its other folders are already moving', () => {
+		let foldersPending = false;
+		const host: IChatIsolationHost = {
+			runWithChatCatalogLock: (_session, operation) => operation(),
+			prepareChatWorkingDirectory: async () => { throw new Error('Nothing is prepared'); },
+			setChatWorkingDirectory: async () => { throw new Error('Nothing moves'); },
+			hasPendingFolderIsolation: () => foldersPending,
+		};
+		const harness = createHarness(new TestWorktreeIsolation(URI.file('/workspace/project.worktrees/chat')), async () => true, new TestSessionDatabase(), 'copilot', host);
+		makeFolderSession(harness);
+		const lib = URI.file('/workspace/lib');
+		harness.stateManager.dispatchServerAction(harness.session.toString(), { type: ActionType.SessionWorkingDirectorySet, directory: lib.toString() });
+		harness.stateManager.dispatchServerAction(harness.session.toString(), {
+			type: ActionType.SessionChatUpdated, chat: harness.chat.toString(), changes: { workingDirectories: [harness.scratch, lib].map(folder => folder.toString()) },
+		});
+		startTurn(harness.stateManager, harness.chat);
+		const request = (options: Parameters<typeof harness.service.requestChatIsolation>[3]) => {
+			try {
+				harness.service.requestChatIsolation(harness.chat, 'turn-1', 'client-1', options);
+				return 'scheduled';
+			} catch (error) {
+				return String(error instanceof Error ? error.message : error);
+			}
+		};
+		const changedPrimary = request({ primary: lib });
+		foldersPending = true;
+		const whileFoldersMove = request({ primary: harness.scratch });
+		const pendingAfterRejections = harness.service.isPending(harness.chat.toString());
+		foldersPending = false;
+		const confirmed = request({ primary: harness.scratch, isolateFolders: [lib] });
+		assert.deepStrictEqual({ changedPrimary, whileFoldersMove, pendingAfterRejections, confirmed, pending: harness.service.isPending(harness.chat.toString()) }, {
+			changedPrimary: `This chat's main folder changed to ${harness.scratch.fsPath}; ask again to move it.`,
+			whileFoldersMove: 'Other folders of this chat are already moving into worktrees in this turn; name all the folders to move in one request.',
+			pendingAfterRejections: false,
+			confirmed: 'scheduled',
+			pending: true,
+		});
+	});
 
 	test('pending workspace preparation is cleared with the session that owns the chat, not the session named by its URI', async () => {
 		const worktree = URI.file('/workspace/project.worktrees/chat');
@@ -595,6 +765,36 @@ suite('SessionWorkspaceConversionService', () => {
 		}, { peerCanIsolate: true, defaultCanIsolate: false, peerScheduled: true });
 	});
 
+	test('a peer sharing the default chat\'s scratch folder in a workspace-less session changes its workspace alone', () => {
+		const harness = createHarness(new TestWorktreeIsolation(URI.file('/workspace/project.worktrees/chat')));
+		makeFolderSession(harness);
+		harness.stateManager.setSessionMeta(harness.session.toString(), withSessionWorkspaceless(undefined, true));
+		harness.stateManager.setScratchFolder(harness.scratch.toString(), true);
+		const peer = URI.parse(buildChatUri(harness.session, 'peer'));
+		harness.stateManager.addChat(harness.session.toString(), peer.toString(), creationTimeChatStorageResource(harness.session.toString(), peer.toString(), buildDefaultChatUri(harness.session.toString())));
+		const chatEntry = (isDefault: boolean) => ({
+			isDefault, storage: undefined, title: undefined, titleSource: undefined, isRead: undefined, workingDirectories: undefined, launchWorkingDirectories: [harness.scratch.toString()], changes: undefined,
+		});
+		harness.stateStore.peek = () => ({
+			session: harness.session.toString(),
+			authority: 2 as const,
+			revision: 1,
+			values: new Map([[AH_META_WORKSPACELESS_DB_KEY, 'true']]),
+			folders: new Map(),
+			chats: new Map([[harness.chat.toString(), chatEntry(true)], [peer.toString(), chatEntry(false)]]),
+		});
+		startTurn(harness.stateManager, peer);
+
+		const scheduled = harness.service.requestSessionWorkspaceUpdate(peer, 'turn-1', URI.file('/workspace/chosen'), false, 'client');
+
+		assert.deepStrictEqual({
+			scheduled,
+			peerPending: harness.service.isPending(peer.toString()),
+			wholeSessionBlocked: harness.service.isPending(peer.toString(), true),
+			defaultChatPending: harness.service.isPending(harness.chat.toString()),
+		}, { scheduled: true, peerPending: true, wholeSessionBlocked: false, defaultChatPending: false });
+	});
+
 	for (const target of ['nested', 'default', 'single'] as const) {
 		test(`set_workspace from the ${target} chat of a workspace-less session ${target === 'single' ? 'converts the session' : 'changes only that chat'}`, async () => {
 			const harness = createHarness(new TestWorktreeIsolation(URI.file('/workspace/project.worktrees/chat')));
@@ -633,6 +833,62 @@ suite('SessionWorkspaceConversionService', () => {
 		});
 	}
 
+	test('lists a restored isolated chat\'s worktree in its session\'s summary once the session works in it again, not before, as the session names it', async () => {
+		const worktree = URI.file('/workspace/project.worktrees/my chat');
+		const host: IChatIsolationHost = {
+			runWithChatCatalogLock: (_session, operation) => operation(),
+			prepareChatWorkingDirectory: async () => { throw new Error('No worktree should be prepared'); },
+			setChatWorkingDirectory: async () => { throw new Error('No workspace should change'); },
+		};
+		const harness = createHarness(new TestWorktreeIsolation(worktree), async () => true, new TestSessionDatabase(), 'copilot', host);
+		makeFolderSession(harness);
+		const peer = URI.parse(buildChatUri(harness.session, 'peer'));
+		harness.stateManager.addChat(harness.session.toString(), peer.toString(), creationTimeChatStorageResource(harness.session.toString(), peer.toString(), buildDefaultChatUri(harness.session.toString())), { workingDirectories: [worktree.toString()] });
+		setProject(harness);
+		// Recorded in another form of the folder than the one the session works in
+		await harness.database.setMetadata('agentHost.chatIsolationDirectory', worktree.toString(true));
+		await harness.service.restoreChatIsolation(harness.session.toString(), peer.toString(), creationTimeChatStorageResource(harness.session.toString(), peer.toString(), buildDefaultChatUri(harness.session.toString())));
+		await timeout(0);
+		const isolatedWorktrees = () => readSessionIsolatedChatWorktrees(harness.stateManager.getSessionSummary(harness.session.toString())?._meta);
+		const beforeKnown = isolatedWorktrees();
+		harness.stateManager.dispatchServerAction(harness.session.toString(), { type: ActionType.SessionWorkingDirectorySet, directory: worktree.toString() });
+
+		assert.deepStrictEqual({ beforeKnown, afterKnown: isolatedWorktrees() }, { beforeKnown: [], afterKnown: [worktree.toString()] });
+	});
+
+	test('lists an isolated chat\'s worktree only while it is of its session\'s project, and as the chat moves to another session, there', async () => {
+		const worktree = URI.file('/workspace/project.worktrees/chat');
+		const host: IChatIsolationHost = {
+			runWithChatCatalogLock: (_session, operation) => operation(),
+			prepareChatWorkingDirectory: async () => { throw new Error('No worktree should be prepared'); },
+			setChatWorkingDirectory: async () => { throw new Error('No workspace should change'); },
+		};
+		const harness = createHarness(new TestWorktreeIsolation(worktree), async () => true, new TestSessionDatabase(), 'copilot', host);
+		makeFolderSession(harness);
+		const peer = URI.parse(buildChatUri(harness.session, 'peer'));
+		harness.stateManager.addChat(harness.session.toString(), peer.toString(), creationTimeChatStorageResource(harness.session.toString(), peer.toString(), buildDefaultChatUri(harness.session.toString())), { workingDirectories: [worktree.toString()] });
+		harness.stateManager.dispatchServerAction(harness.session.toString(), { type: ActionType.SessionWorkingDirectorySet, directory: worktree.toString() });
+		await harness.database.setMetadata('agentHost.chatIsolationDirectory', worktree.toString());
+		// The worktree is of /workspace/project, which is not the project of a session in another repository
+		setProject(harness, URI.file('/workspace/other'));
+		await harness.service.restoreChatIsolation(harness.session.toString(), peer.toString(), creationTimeChatStorageResource(harness.session.toString(), peer.toString(), buildDefaultChatUri(harness.session.toString())));
+		await timeout(0);
+		const listed = (session: string) => readSessionIsolatedChatWorktrees(harness.stateManager.getSessionSummary(session)?._meta);
+		const ofAnotherRepository = listed(harness.session.toString());
+		setProject(harness);
+		// The session's summary tells of its new project once it flushes
+		await timeout(120);
+		const ofItsProject = listed(harness.session.toString());
+		// Moved to another session of the project, which works in the worktree already
+		const target = URI.from({ scheme: 'copilot', path: '/target' }).toString();
+		harness.stateManager.createSession({ resource: target, provider: 'copilot', title: 'Target', status: SessionStatus.Idle, createdAt: new Date(1).toISOString(), modifiedAt: new Date(1).toISOString(), defaultChat: buildDefaultChatUri(target), project: { uri: URI.file('/workspace/project').toString(), displayName: 'project' }, workingDirectories: [URI.file('/workspace/project').toString(), worktree.toString()] });
+		harness.stateManager.reassignChatOwner(peer.toString(), target);
+
+		assert.deepStrictEqual({ ofAnotherRepository, ofItsProject, source: listed(harness.session.toString()), target: listed(target) }, {
+			ofAnotherRepository: [], ofItsProject: [worktree.toString()], source: [], target: [worktree.toString()],
+		});
+	});
+
 	for (const restoredState of ['isolated', 'quarantined', 'cancelled'] as const) {
 		test(`restores or cancels ${restoredState} chat isolation without blocking another chat`, async () => {
 			const worktree = URI.file('/workspace/project.worktrees/chat');
@@ -648,6 +904,10 @@ suite('SessionWorkspaceConversionService', () => {
 			const provider: IAgent = harness.agent;
 			provider.setChatWorkingDirectory = async () => { throw new Error('No provider directory should change'); };
 			assert.deepStrictEqual([harness.service.canIsolateChat(peer), harness.service.canIsolateChat(harness.chat)], [true, true]);
+			setProject(harness);
+			// The session still works in the worktree it created for the chat before a restart; the main chat keeps its own folder
+			harness.stateManager.dispatchServerAction(harness.session.toString(), { type: ActionType.SessionWorkingDirectorySet, directory: worktree.toString() });
+			harness.stateManager.dispatchServerAction(harness.session.toString(), { type: ActionType.SessionChatUpdated, chat: harness.chat.toString(), changes: { workingDirectories: [harness.scratch.toString()] } });
 			if (restoredState === 'cancelled') {
 				startTurn(harness.stateManager, peer);
 				harness.service.requestChatIsolation(peer, 'turn-1', 'client-1');
@@ -661,15 +921,18 @@ suite('SessionWorkspaceConversionService', () => {
 				);
 				await harness.service.restoreChatIsolation(harness.session.toString(), peer.toString(), creationTimeChatStorageResource(harness.session.toString(), peer.toString(), buildDefaultChatUri(harness.session.toString())));
 			}
+			await timeout(0);
 			assert.deepStrictEqual({
 				peerAvailable: harness.service.canIsolateChat(peer),
 				mainAvailable: harness.service.canIsolateChat(harness.chat),
 				blocked: harness.service.isPending(peer.toString()),
 				sessionBlocked: harness.service.isPending(peer.toString(), true),
 				continuations: harness.continuations,
+				isolatedWorktrees: readSessionIsolatedChatWorktrees(harness.stateManager.getSessionSummary(harness.session.toString())?._meta),
 			}, {
 				peerAvailable: restoredState === 'cancelled', mainAvailable: true,
 				blocked: restoredState === 'quarantined', sessionBlocked: false, continuations: [],
+				isolatedWorktrees: restoredState === 'isolated' ? [worktree.toString()] : [],
 			});
 		});
 	}
@@ -834,6 +1097,29 @@ suite('SessionWorkspaceConversionService', () => {
 			assert.strictEqual(harness.service.canIsolateChat(harness.chat), true);
 		});
 	}
+
+	test('workspace tool marks the transition to an existing worktree as a worktree', async () => {
+		const worktree = URI.file('/repo.worktrees/agent-created');
+		const worktrees = new TestWorktreeIsolation(worktree);
+		const harness = createHarness(worktrees);
+		makeFolderSession(harness);
+		harness.agent.getDescriptor = () => ({ provider: 'copilot', displayName: 'Copilot', description: '' });
+		completePriorTurn(harness.stateManager, harness.chat);
+		const provider: IAgent = harness.agent;
+		provider.setChatWorkingDirectory = async () => { };
+		await changeWorkspaceViaTool(harness, harness.chat, worktree);
+		assert.deepStrictEqual({
+			transition: (await harness.database.getTurnWorkspaceTransitions()).get('continuation-1'),
+			created: worktrees.createdWorktrees,
+		}, {
+			transition: serializeAgentWorkspaceTransition({
+				content: 'Workspace changed to agent-created',
+				workspaceKind: AgentSystemNotificationWorkspaceKind.Worktree,
+				workspaceName: 'agent-created',
+			}),
+			created: [],
+		});
+	});
 
 	test('synchronizes removed branch configuration with clients during a folder switch', async () => {
 		const harness = createHarness(new TestWorktreeIsolation(URI.file('/worktree')));
@@ -1283,21 +1569,18 @@ suite('SessionWorkspaceConversionService', () => {
 			const provider: IAgent = agent;
 			provider.setChatWorkingDirectory = async () => { };
 			setSessionConfig(harness, { [SessionConfigKey.Isolation]: 'folder' });
-			const host = new AgentServerToolHost(stateManager, [createSessionIsolationToolGroup({
-				supportsChatIsolation: resource => service.supportsChatIsolation(resource),
-				requestChatIsolation: (chat, turnId) => service.requestChatIsolation(chat, turnId, 'client-1'),
-			})]);
+			const host = new AgentServerToolHost(stateManager, [createIsolationTools(service)]);
 			const chat = target === 'peer' ? peer : harness.chat;
 			const toolsAtInitialization = host.getDefinitionsForSession(session.toString()).map(tool => tool.name);
 			host.advertise(chat.toString());
 			startTurn(stateManager, chat);
-			assert.throws(() => host.executeTool(chat.toString(), SessionServerToolName.IsolateSession, {}), /workspace cannot be changed to a new worktree/);
+			await assert.rejects(Promise.resolve(host.executeTool(chat.toString(), SessionServerToolName.IsolateSession, isolateArgs)), /no folder to move into a worktree/);
 			const before = {
 				canIsolate: service.canIsolateChat(chat),
 				pending: service.isPending(chat.toString()),
 			};
 			stateManager.dispatchServerAction(session.toString(), { type: ActionType.SessionReady });
-			host.executeTool(chat.toString(), SessionServerToolName.IsolateSession, {});
+			await host.executeTool(chat.toString(), SessionServerToolName.IsolateSession, isolateArgs);
 			assert.deepStrictEqual({
 				toolsAtInitialization, before,
 				pendingAfterReady: service.isPending(chat.toString()),
@@ -1310,7 +1593,7 @@ suite('SessionWorkspaceConversionService', () => {
 	}
 
 	for (const target of ['main', 'peer'] as const) {
-		test(`refreshes isolation tools when a restored multi-chat session becomes ready for its ${target} chat`, () => {
+		test(`refreshes isolation tools when a restored multi-chat session becomes ready for its ${target} chat`, async () => {
 			const harness = createHarness(new TestWorktreeIsolation(URI.file('/worktree')));
 			const { stateManager, session, service } = harness;
 			const peer = URI.parse(buildChatUri(session, 'peer'));
@@ -1319,10 +1602,7 @@ suite('SessionWorkspaceConversionService', () => {
 			const provider: IAgent = harness.agent;
 			provider.setChatWorkingDirectory = async () => { };
 			setSessionConfig(harness, { [SessionConfigKey.Isolation]: 'folder' });
-			const host = new AgentServerToolHost(stateManager, [createSessionIsolationToolGroup({
-				supportsChatIsolation: resource => service.supportsChatIsolation(resource),
-				requestChatIsolation: (chat, turnId) => service.requestChatIsolation(chat, turnId, 'client-1'),
-			})]);
+			const host = new AgentServerToolHost(stateManager, [createIsolationTools(service)]);
 			harness.serverToolHost.advertise = resource => host.advertise(resource);
 			stateManager.dispatchServerAction(session.toString(), { type: ActionType.SessionServerToolsChanged, tools: [] });
 			const before = stateManager.getSessionState(session.toString())?.serverTools?.map(tool => tool.name);
@@ -1330,7 +1610,7 @@ suite('SessionWorkspaceConversionService', () => {
 			const after = stateManager.getSessionState(session.toString())?.serverTools?.map(tool => tool.name);
 			const chat = target === 'main' ? harness.chat : peer;
 			startTurn(stateManager, chat);
-			host.executeTool(chat.toString(), SessionServerToolName.IsolateSession, {});
+			await host.executeTool(chat.toString(), SessionServerToolName.IsolateSession, isolateArgs);
 			assert.deepStrictEqual({
 				before, after, requested: service.isPending(chat.toString()),
 				otherPending: service.isPending((target === 'main' ? peer : harness.chat).toString()),
@@ -1338,17 +1618,14 @@ suite('SessionWorkspaceConversionService', () => {
 		});
 	}
 
-	test('peer tool advertisement updates the owning session before isolation execution', () => {
+	test('peer tool advertisement updates the owning session before isolation execution', async () => {
 		const harness = createHarness(new TestWorktreeIsolation(URI.file('/worktree')));
 		makeFolderSession(harness);
 		const { stateManager, service, session } = harness;
 		const peer = URI.parse(buildChatUri(session, 'peer'));
 		stateManager.addChat(session.toString(), peer.toString(), creationTimeChatStorageResource(session.toString(), peer.toString(), buildDefaultChatUri(session.toString())), { title: 'Peer' });
 		stateManager.dispatchServerAction(session.toString(), { type: ActionType.SessionServerToolsChanged, tools: [] });
-		const host = new AgentServerToolHost(stateManager, [createSessionIsolationToolGroup({
-			supportsChatIsolation: resource => service.supportsChatIsolation(resource),
-			requestChatIsolation: (chat, turnId) => service.requestChatIsolation(chat, turnId, 'client-1'),
-		})]);
+		const host = new AgentServerToolHost(stateManager, [createIsolationTools(service)]);
 		const advertisedChannels: string[] = [];
 		disposables.add(stateManager.onDidEmitEnvelope(envelope => {
 			if (envelope.action.type === ActionType.SessionServerToolsChanged) {
@@ -1357,7 +1634,7 @@ suite('SessionWorkspaceConversionService', () => {
 		}));
 		host.advertise(peer.toString());
 		startTurn(stateManager, peer);
-		host.executeTool(peer.toString(), SessionServerToolName.IsolateSession, {});
+		await host.executeTool(peer.toString(), SessionServerToolName.IsolateSession, isolateArgs);
 		assert.deepStrictEqual({
 			advertisedChannels,
 			tools: stateManager.getSessionState(session.toString())?.serverTools?.map(tool => tool.name),
@@ -1369,10 +1646,7 @@ suite('SessionWorkspaceConversionService', () => {
 		const isolation = new TestWorktreeIsolation(URI.file('/worktree'));
 		const harness = createHarness(isolation, async () => true, new TestSessionDatabase(), 'codex');
 		makeFolderSession(harness);
-		const host = new AgentServerToolHost(harness.stateManager, [createSessionIsolationToolGroup({
-			supportsChatIsolation: resource => harness.service.supportsChatIsolation(resource),
-			requestChatIsolation: (chat, turnId) => harness.service.requestChatIsolation(chat, turnId, 'client-1'),
-		})]);
+		const host = new AgentServerToolHost(harness.stateManager, [createIsolationTools(harness.service)]);
 		const session = harness.session.toString();
 		const main = harness.chat.toString();
 		harness.agent.getDescriptor = () => ({ provider: 'codex', displayName: 'Codex', description: '' });
@@ -1384,7 +1658,7 @@ suite('SessionWorkspaceConversionService', () => {
 		const provider: IAgent = harness.agent;
 		provider.setChatWorkingDirectory = async resource => { calls.push(resource.toString()); };
 		startTurn(harness.stateManager, harness.chat);
-		host.executeTool(main, SessionServerToolName.IsolateSession, {});
+		await host.executeTool(main, SessionServerToolName.IsolateSession, isolateArgs);
 		completeTurn(harness.stateManager, harness.chat);
 		await updateSessionWorkspace(harness);
 		assert.deepStrictEqual({
@@ -1393,7 +1667,7 @@ suite('SessionWorkspaceConversionService', () => {
 			continuations: harness.continuations.map(entry => entry.chat),
 			toolsAfter: host.getDefinitionsForSession(session).map(tool => tool.name),
 		}, { calls: [main], directories: ['file:///worktree'], continuations: [main], toolsAfter: [SessionServerToolName.IsolateSession] });
-		assert.throws(() => host.executeTool(main, SessionServerToolName.IsolateSession, {}), /workspace cannot be changed to a new worktree/);
+		await assert.rejects(Promise.resolve(host.executeTool(main, SessionServerToolName.IsolateSession, isolateArgs)), /no folder to move into a worktree/);
 	});
 
 	test('tool-driven conversion blocks its chat and protects its continuation turn only while converting', async () => {
@@ -1571,6 +1845,345 @@ suite('SessionWorkspaceConversionService', () => {
 			});
 		}
 	}
+
+	for (const target of ['single', 'peer'] as const) {
+		test(`a workspace change for a pull request checks it out in the ${target} chat's new worktree and links it once the chat moved`, async () => {
+			const destination = URI.file('/workspace/destination');
+			const worktree = URI.file('/workspace/destination.worktrees/pr-42');
+			const pullRequestUrl = 'https://github.com/microsoft/vscode/pull/42';
+			const isolation = new TestWorktreeIsolation(worktree);
+			const prepared: (string | undefined)[] = [];
+			const links: string[] = [];
+			const host: IChatIsolationHost = {
+				runWithChatCatalogLock: (_session, operation) => operation(),
+				prepareChatWorkingDirectory: async (_session, _directory, options) => {
+					prepared.push(options.isolation === 'worktree' ? options.pullRequestUrl : undefined);
+					return { directory: worktree, release: async () => assert.fail('Must retain successful destination') };
+				},
+				setChatWorkingDirectory: async (session, chat, directory, replaceSessionWorkspace) => {
+					if (replaceSessionWorkspace) {
+						harness.stateManager.dispatchServerAction(session.toString(), {
+							type: ActionType.SessionWorkingDirectoryReplaced,
+							directory: harness.stateManager.getSessionSummary(session.toString())!.workingDirectories![0],
+							replacement: directory.toString(),
+						});
+						harness.stateManager.dispatchServerAction(chat.toString(), { type: ActionType.ChatWorkingDirectorySet, directory: directory.toString() });
+					}
+					harness.stateManager.dispatchServerAction(session.toString(), {
+						type: ActionType.SessionChatUpdated, chat: chat.toString(), changes: { workingDirectories: [directory.toString()] },
+					});
+				},
+				linkChatPullRequest: async (session, chat, url) => { links.push(`${url} to ${chat.toString()} of ${session.toString()}`); },
+			};
+			const harness = createHarness(isolation, async () => true, new TestSessionDatabase(), 'copilot', host);
+			makeFolderSession(harness);
+			const peer = URI.parse(buildChatUri(harness.session, 'peer'));
+			if (target === 'single') {
+				harness.agent.getDescriptor = () => ({ provider: 'copilot', displayName: 'Copilot', description: '' });
+			} else {
+				harness.stateManager.addChat(harness.session.toString(), peer.toString(), creationTimeChatStorageResource(harness.session.toString(), peer.toString(), buildDefaultChatUri(harness.session.toString())), { workingDirectories: [harness.scratch.toString()] });
+			}
+			const chat = target === 'peer' ? peer : harness.chat;
+			const provider: IAgent = harness.agent;
+			provider.setChatWorkingDirectory = async () => { };
+			provider.getChatCustomizations = async () => [];
+			startTurn(harness.stateManager, chat);
+			harness.service.requestSessionWorkspaceUpdate(chat, 'turn-1', destination, true, 'client-1', undefined, { pullRequestUrl });
+			completeTurn(harness.stateManager, chat);
+			await harness.service.updateSessionWorkspace(chat.toString(), 'turn-1');
+			assert.deepStrictEqual({
+				worktreeConfigPullRequest: isolation.requests.map(request => request.config?.[SessionConfigKey.PullRequestUrl]),
+				prepared,
+				links,
+				directory: harness.stateManager.getSessionState(harness.session.toString())?.chats.find(candidate => candidate.resource === chat.toString())?.workingDirectories,
+				persistedPullRequest: harness.stateManager.getSessionState(harness.session.toString())?.config?.values[SessionConfigKey.PullRequestUrl],
+			}, {
+				worktreeConfigPullRequest: target === 'single' ? [pullRequestUrl] : [],
+				prepared: target === 'single' ? [] : [pullRequestUrl],
+				links: [`${pullRequestUrl} to ${chat.toString()} of ${harness.session.toString()}`],
+				directory: [worktree.toString()],
+				persistedPullRequest: undefined,
+			});
+			assert.match(harness.continuations[0].message.text, /Only this chat now uses the worktree at .*\. It has pull request https:\/\/github\.com\/microsoft\/vscode\/pull\/42 checked out\./);
+		});
+	}
+
+	test('prepares the folder only once the user trusts it, and restores the preparation when the chat then does not move into it', async () => {
+		const destination = URI.file('/workspace/destination');
+		const pullRequestUrl = 'https://github.com/microsoft/vscode/pull/42';
+		const events: Record<string, string[]> = {};
+		for (const [outcome, trusted] of [['cancelled', true], ['trustDeclined', false], ['providerFailed', true], ['moved', true]] as const) {
+			const log: string[] = events[outcome] = [];
+			const harness = createHarness(new TestWorktreeIsolation(URI.file('/workspace/destination.worktrees/unused')), async (_clientId, { workspace }) => {
+				log.push(`trust ${URI.parse(workspace).fsPath}`);
+				return trusted;
+			});
+			makeFolderSession(harness);
+			harness.agent.getDescriptor = () => ({ provider: 'copilot', displayName: 'Copilot', description: '' });
+			harness.agent.getChatCustomizations = async () => [];
+			if (outcome === 'providerFailed') {
+				const provider: IAgent = harness.agent;
+				provider.setChatWorkingDirectory = async () => { throw new Error('The provider cannot change its folder.'); };
+			}
+			startTurn(harness.stateManager, harness.chat);
+			harness.service.requestSessionWorkspaceUpdate(harness.chat, 'turn-1', destination, false, 'client-1', undefined, {
+				pullRequestUrl,
+				prepareFolder: async () => {
+					log.push('prepare');
+					return { baseBranch: 'refs/remotes/origin/release', restore: async () => { log.push('restore'); } };
+				},
+			});
+			if (outcome === 'cancelled') {
+				harness.service.cancel(harness.chat.toString(), 'turn-1');
+			} else {
+				completeTurn(harness.stateManager, harness.chat);
+				await harness.service.updateSessionWorkspace(harness.chat.toString(), 'turn-1');
+			}
+			log.push(...harness.pullRequestLinks);
+		}
+		const trust = `trust ${destination.fsPath}`;
+		assert.deepStrictEqual(events, {
+			cancelled: [],
+			trustDeclined: [trust],
+			providerFailed: [trust, 'prepare', 'restore'],
+			moved: [trust, 'prepare', `link ${pullRequestUrl} against refs/remotes/origin/release`],
+		});
+	});
+
+	test('prepares the folder of a workspace-less session only while it is unchanged after trust, and restores it when the provider works elsewhere', async () => {
+		const destination = URI.file('/workspace/requested');
+		const authoritative = URI.file('/workspace/authoritative');
+		const pullRequestUrl = 'https://github.com/microsoft/vscode/pull/42';
+		const events: Record<string, string[]> = {};
+		for (const outcome of ['archivedDuringTrust', 'providerFailed', 'redirected', 'moved'] as const) {
+			const log: string[] = events[outcome] = [];
+			const harness = createHarness(undefined, async (_clientId, { workspace }) => {
+				log.push(`trust ${URI.parse(workspace).fsPath}`);
+				if (outcome === 'archivedDuringTrust') {
+					harness.stateManager.dispatchServerAction(harness.session.toString(), { type: ActionType.SessionIsArchivedChanged, isArchived: true });
+				}
+				return true;
+			});
+			// The mock agent's own change of working directory fails, as `providerFailed` expects.
+			const provider: IAgent = harness.agent;
+			if (outcome === 'redirected') {
+				provider.setWorkingDirectory = async () => { throw new AgentWorkingDirectoryChangedError(authoritative, 'SDK returned a different directory'); };
+			} else if (outcome === 'moved') {
+				provider.setWorkingDirectory = async () => { };
+			}
+			startTurn(harness.stateManager, harness.chat);
+			harness.service.requestSessionWorkspaceUpdate(harness.chat, 'turn-1', destination, false, 'client-1', undefined, {
+				pullRequestUrl,
+				prepareFolder: async () => {
+					log.push('prepare');
+					return { baseBranch: 'refs/remotes/origin/release', restore: async () => { log.push('restore'); } };
+				},
+			});
+			completeTurn(harness.stateManager, harness.chat);
+			await updateSessionWorkspace(harness);
+			log.push(...harness.pullRequestLinks);
+		}
+		const trust = `trust ${destination.fsPath}`;
+		assert.deepStrictEqual(events, {
+			archivedDuringTrust: [trust],
+			providerFailed: [trust, 'prepare', 'restore'],
+			redirected: [trust, 'prepare', 'restore', `trust ${authoritative.fsPath}`],
+			moved: [trust, 'prepare', `link ${pullRequestUrl} against refs/remotes/origin/release`],
+		});
+	});
+
+	test('a new worktree checks out only the pull request it is requested for, not the one its session was created from', async () => {
+		const pullRequestUrl = 'https://github.com/microsoft/vscode/pull/42';
+		const requested: (string | undefined)[] = [];
+		for (const requestedPullRequestUrl of [undefined, pullRequestUrl]) {
+			const isolation = new TestWorktreeIsolation(URI.file('/workspace/project.worktrees/task'));
+			const harness = createHarness(isolation);
+			setSessionConfig(harness, { [SessionConfigKey.PullRequestUrl]: 'https://github.com/microsoft/vscode/pull/1' });
+			startTurn(harness.stateManager, harness.chat);
+			harness.service.requestSessionWorkspaceUpdate(harness.chat, 'turn-1', URI.file('/workspace/project'), true, 'client-1', undefined, requestedPullRequestUrl ? { pullRequestUrl: requestedPullRequestUrl } : undefined);
+			completeTurn(harness.stateManager, harness.chat);
+			await updateSessionWorkspace(harness);
+			requested.push(...isolation.requests.map(request => request.config?.[SessionConfigKey.PullRequestUrl] as string | undefined));
+		}
+		assert.deepStrictEqual(requested, [undefined, pullRequestUrl]);
+	});
+
+	for (const peerFolder of ['shared', 'own'] as const) {
+		test(`workspace tool moves a peer with a ${peerFolder} scratch folder of a workspace-less session to a new worktree`, async () => {
+			const destination = URI.file('/workspace/destination');
+			const worktree = URI.file('/workspace/destination.worktrees/task');
+			const peerScratch = URI.file('/tmp/copilot-scratch/peer');
+			const host: IChatIsolationHost = {
+				runWithChatCatalogLock: (_session, operation) => operation(),
+				prepareChatWorkingDirectory: async (_session, directory, options) => {
+					assert.deepStrictEqual([directory.toString(), options], [destination.toString(), { isolation: 'worktree', forceNewWorktree: true, prompt: 'Implement the feature' }]);
+					return { directory: worktree, release: async () => assert.fail('Must retain successful destination') };
+				},
+				setChatWorkingDirectory: async (session, chat, directory) => {
+					harness.stateManager.dispatchServerAction(session.toString(), {
+						type: ActionType.SessionChatUpdated, chat: chat.toString(), changes: { workingDirectories: [directory.toString()] },
+					});
+				},
+			};
+			const harness = createHarness(new TestWorktreeIsolation(worktree), async () => true, new TestSessionDatabase(), 'copilot', host);
+			makeFolderSession(harness);
+			harness.stateManager.setSessionMeta(harness.session.toString(), withSessionWorkspaceless(undefined, true));
+			harness.stateManager.setScratchFolder(harness.scratch.toString(), true);
+			const peer = URI.parse(buildChatUri(harness.session, 'peer'));
+			if (peerFolder === 'own') {
+				harness.stateManager.setScratchFolder(peerScratch.toString(), true);
+			}
+			harness.stateManager.addChat(harness.session.toString(), peer.toString(), creationTimeChatStorageResource(harness.session.toString(), peer.toString(), buildDefaultChatUri(harness.session.toString())), peerFolder === 'own' ? { workingDirectories: [peerScratch.toString()] } : undefined);
+			const chatEntry = (isDefault: boolean, folder: URI) => ({
+				isDefault, storage: undefined, title: undefined, titleSource: undefined, isRead: undefined, workingDirectories: undefined, launchWorkingDirectories: [folder.toString()], changes: undefined,
+			});
+			harness.stateStore.peek = () => ({
+				session: harness.session.toString(),
+				authority: 2 as const,
+				revision: 1,
+				values: new Map([[AH_META_WORKSPACELESS_DB_KEY, 'true']]),
+				folders: new Map(),
+				chats: new Map([[harness.chat.toString(), chatEntry(true, harness.scratch)], [peer.toString(), chatEntry(false, peerFolder === 'own' ? peerScratch : harness.scratch)]]),
+			});
+			const calls: { chat: string; directory: string; replaceSessionWorkspace: boolean | undefined }[] = [];
+			const provider: IAgent = harness.agent;
+			provider.setChatWorkingDirectory = async (resource, _context, directory, options) => {
+				calls.push({ chat: resource.toString(), directory: directory.toString(), replaceSessionWorkspace: options?.replaceSessionWorkspace });
+			};
+			startTurn(harness.stateManager, peer);
+
+			const canIsolate = harness.service.canIsolateChat(peer, destination);
+			harness.service.requestSessionWorkspaceUpdate(peer, 'turn-1', destination, true, 'client-1');
+			completeTurn(harness.stateManager, peer);
+			await harness.service.updateSessionWorkspace(peer.toString(), 'turn-1');
+			const state = harness.stateManager.getSessionState(harness.session.toString())!;
+
+			assert.deepStrictEqual({
+				canIsolate,
+				calls,
+				peerDirectory: state.chats.find(candidate => candidate.resource === peer.toString())?.workingDirectories,
+				defaultChatDirectory: state.chats.find(candidate => candidate.resource === harness.chat.toString())?.workingDirectories ?? harness.stateManager.getSessionSummary(harness.session.toString())?.workingDirectories?.slice(0, 1),
+				sessionWorkspaceless: readSessionWorkspaceless(state._meta),
+				continuations: harness.continuations.map(entry => entry.chat),
+				pending: harness.service.isPending(peer.toString()),
+			}, {
+				canIsolate: true,
+				calls: [{ chat: peer.toString(), directory: worktree.toString(), replaceSessionWorkspace: undefined }],
+				peerDirectory: [worktree.toString()],
+				defaultChatDirectory: [harness.scratch.toString()],
+				sessionWorkspaceless: true,
+				continuations: [peer.toString()],
+				pending: false,
+			});
+			assert.match(harness.continuations[0].message.text, /Only this chat now uses the worktree/);
+		});
+	}
+
+	test('workspace tool moves an inheriting peer of a workspace-less session with another chat\'s folder to a new worktree', async () => {
+		const destination = URI.file('/workspace/destination');
+		const worktree = URI.file('/workspace/destination.worktrees/task');
+		const otherFolder = URI.file('/workspace/other');
+		const host: IChatIsolationHost = {
+			runWithChatCatalogLock: (_session, operation) => operation(),
+			prepareChatWorkingDirectory: async (session, _directory, options) => {
+				assert.strictEqual(options.isolation, 'worktree');
+				// As agentService: attaching a folder first pins every inheriting chat to the folders it inherits.
+				harness.stateManager.dispatchServerAction(session.toString(), { type: ActionType.SessionChatUpdated, chat: peer.toString(), changes: { workingDirectories: [harness.scratch.toString()] } });
+				harness.stateManager.dispatchServerAction(session.toString(), { type: ActionType.SessionWorkingDirectorySet, directory: worktree.toString() });
+				return { directory: worktree, release: async () => assert.fail('Must retain successful destination') };
+			},
+			setChatWorkingDirectory: async (session, chat, directory) => {
+				harness.stateManager.dispatchServerAction(session.toString(), {
+					type: ActionType.SessionChatUpdated, chat: chat.toString(), changes: { workingDirectories: [directory.toString()] },
+				});
+			},
+		};
+		const harness = createHarness(new TestWorktreeIsolation(worktree), async () => true, new TestSessionDatabase(), 'copilot', host);
+		makeFolderSession(harness);
+		harness.stateManager.setSessionMeta(harness.session.toString(), withSessionWorkspaceless(undefined, true));
+		harness.stateManager.setScratchFolder(harness.scratch.toString(), true);
+		const peer = URI.parse(buildChatUri(harness.session, 'peer'));
+		const other = URI.parse(buildChatUri(harness.session, 'other'));
+		const storage = (chat: URI) => creationTimeChatStorageResource(harness.session.toString(), chat.toString(), buildDefaultChatUri(harness.session.toString()));
+		harness.stateManager.addChat(harness.session.toString(), peer.toString(), storage(peer));
+		harness.stateManager.addChat(harness.session.toString(), other.toString(), storage(other), { workingDirectories: [otherFolder.toString()] });
+		harness.stateManager.dispatchServerAction(harness.session.toString(), { type: ActionType.SessionWorkingDirectorySet, directory: otherFolder.toString() });
+		const calls: string[] = [];
+		const provider: IAgent = harness.agent;
+		provider.setChatWorkingDirectory = async (resource, _context, directory) => {
+			calls.push(`${resource.toString()} -> ${directory.toString()}`);
+		};
+		startTurn(harness.stateManager, peer);
+
+		harness.service.requestSessionWorkspaceUpdate(peer, 'turn-1', destination, true, 'client-1');
+		completeTurn(harness.stateManager, peer);
+		await harness.service.updateSessionWorkspace(peer.toString(), 'turn-1');
+		const state = harness.stateManager.getSessionState(harness.session.toString())!;
+
+		assert.deepStrictEqual({
+			calls,
+			peerDirectory: state.chats.find(candidate => candidate.resource === peer.toString())?.workingDirectories,
+			otherDirectory: state.chats.find(candidate => candidate.resource === other.toString())?.workingDirectories,
+			continuations: harness.continuations.map(entry => entry.chat),
+			pending: harness.service.isPending(peer.toString()),
+		}, {
+			calls: [`${peer.toString()} -> ${worktree.toString()}`],
+			peerDirectory: [worktree.toString()],
+			otherDirectory: [otherFolder.toString()],
+			continuations: [peer.toString()],
+			pending: false,
+		});
+		assert.match(harness.continuations[0].message.text, /Only this chat now uses the worktree/);
+	});
+
+	test('workspace tool moves a default chat that records its own scratch folder, as one moved out of another session, with the session', async () => {
+		const destination = URI.file('/workspace/destination');
+		const hostCalls: { chat: string; directory: string; replaceSessionWorkspace: boolean }[] = [];
+		const host: IChatIsolationHost = {
+			runWithChatCatalogLock: (_session, operation) => operation(),
+			prepareChatWorkingDirectory: async () => assert.fail('A session-wide change resolves its workspace itself'),
+			setChatWorkingDirectory: async (session, chat, directory, replaceSessionWorkspace) => {
+				hostCalls.push({ chat: chat.toString(), directory: directory.toString(), replaceSessionWorkspace });
+				harness.stateManager.dispatchServerAction(session.toString(), {
+					type: ActionType.SessionChatUpdated, chat: chat.toString(), changes: { workingDirectories: [directory.toString()] },
+				});
+			},
+		};
+		const harness = createHarness(new TestWorktreeIsolation(URI.file('/workspace/destination.worktrees/task')), async () => true, new TestSessionDatabase(), 'copilot', host);
+		makeFolderSession(harness);
+		harness.stateManager.setSessionMeta(harness.session.toString(), withSessionWorkspaceless(undefined, true));
+		harness.stateManager.setScratchFolder(harness.scratch.toString(), true);
+		harness.stateManager.dispatchServerAction(harness.session.toString(), {
+			type: ActionType.SessionChatUpdated, chat: harness.chat.toString(), changes: { workingDirectories: [harness.scratch.toString()] },
+		});
+		const providerCalls: { directory: string; replaceSessionWorkspace: boolean | undefined }[] = [];
+		const provider: IAgent = harness.agent;
+		provider.setWorkingDirectory = async () => assert.fail('A chat recording its own folders must not take the session-only conversion');
+		provider.setChatWorkingDirectory = async (_resource, _context, directory, options) => {
+			providerCalls.push({ directory: directory.toString(), replaceSessionWorkspace: options?.replaceSessionWorkspace });
+		};
+		provider.getChatCustomizations = async () => [];
+		startTurn(harness.stateManager, harness.chat);
+
+		harness.service.requestSessionWorkspaceUpdate(harness.chat, 'turn-1', destination, false, 'client-1');
+		completeTurn(harness.stateManager, harness.chat);
+		await harness.service.updateSessionWorkspace(harness.chat.toString(), 'turn-1');
+		const state = harness.stateManager.getSessionState(harness.session.toString())!;
+
+		assert.deepStrictEqual({
+			providerCalls,
+			hostCalls,
+			chatDirectory: state.chats.find(candidate => candidate.resource === harness.chat.toString())?.workingDirectories,
+			sessionWorkspaceless: readSessionWorkspaceless(state._meta),
+			pending: harness.service.isPending(harness.chat.toString()),
+		}, {
+			providerCalls: [{ directory: destination.toString(), replaceSessionWorkspace: true }],
+			hostCalls: [{ chat: harness.chat.toString(), directory: destination.toString(), replaceSessionWorkspace: true }],
+			chatDirectory: [destination.toString()],
+			sessionWorkspaceless: false,
+			pending: false,
+		});
+	});
 
 	for (const target of ['single', 'main', 'peer', 'worktree'] as const) {
 		test(`workspace tool uses host path casing for the ${target} chat's no-op detection`, () => {
@@ -1765,6 +2378,48 @@ suite('SessionWorkspaceConversionService', () => {
 			directory: harness.stateManager.getSessionSummary(harness.session.toString())?.workingDirectories,
 			continuations: harness.continuations,
 		}, { pending: false, directory: [harness.scratch.toString()], continuations: [] });
+	});
+
+	test('checks whether a chat can change its workspace and requires trust in a folder as moving the chat does', async () => {
+		const trustRequests: string[] = [];
+		const harness = createHarness(undefined, async (clientId, { workspace }) => {
+			trustRequests.push(`${clientId} ${URI.parse(workspace).fsPath}`);
+			return !workspace.endsWith('untrusted');
+		});
+		makeFolderSession(harness);
+		startTurn(harness.stateManager, harness.chat);
+		const outcome = async (operation: () => unknown) => {
+			try {
+				await operation();
+				return 'ok';
+			} catch (error) {
+				return (error as Error).message;
+			}
+		};
+		const results = {
+			active: await outcome(() => harness.service.assertCanUpdateSessionWorkspace(harness.chat, 'turn-1', 'client-1')),
+			otherTurn: await outcome(() => harness.service.assertCanUpdateSessionWorkspace(harness.chat, 'other-turn', 'client-1')),
+			noClient: await outcome(() => harness.service.assertCanUpdateSessionWorkspace(harness.chat, 'turn-1', undefined)),
+			// Worktrees are not available to this harness's host.
+			toWorktree: await outcome(() => harness.service.assertCanUpdateSessionWorkspace(harness.chat, 'turn-1', 'client-1', URI.file('/clone'))),
+			trusted: await outcome(() => harness.service.requireWorkspaceTrust(harness.chat, URI.file('/trusted'), 'client-1')),
+			untrusted: await outcome(() => harness.service.requireWorkspaceTrust(harness.chat, URI.file('/untrusted'), 'client-1')),
+		};
+		harness.configurationService.updateChatConfig({ session: harness.session.toString(), chat: harness.chat.toString() }, { [SessionConfigKey.AutoApprove]: 'autoApprove' });
+		const autoApproved = await outcome(() => harness.service.requireWorkspaceTrust(harness.chat, URI.file('/untrusted'), 'client-1'));
+		harness.service.requestSessionWorkspaceUpdate(harness.chat, 'turn-1', URI.file('/destination'), false, 'client-1');
+		const pending = await outcome(() => harness.service.assertCanUpdateSessionWorkspace(harness.chat, 'turn-1', 'client-1'));
+		assert.deepStrictEqual({ ...results, autoApproved, pending, trustRequests }, {
+			active: 'ok',
+			otherTurn: 'Session workspace conversion must be requested from the active turn.',
+			noClient: 'Session workspace conversion requires a turn initiated by a connected VS Code client.',
+			toWorktree: `This chat's workspace cannot be changed to a new worktree of ${URI.file('/clone').fsPath}. The chat already uses a worktree of it, or worktrees are not available for it.`,
+			trusted: 'ok',
+			untrusted: `Workspace trust was not granted for '${URI.file('/untrusted').fsPath}'`,
+			autoApproved: 'ok',
+			pending: 'This chat\'s workspace cannot be changed.',
+			trustRequests: [`client-1 ${URI.file('/trusted').fsPath}`, `client-1 ${URI.file('/untrusted').fsPath}`],
+		});
 	});
 
 	for (const failure of ['trust', 'provider', 'uncertain'] as const) {
@@ -2337,7 +2992,10 @@ suite('SessionWorkspaceConversionService', () => {
 		completePriorTurn(harness.stateManager, harness.chat);
 		startTurn(harness.stateManager, harness.chat);
 		await harness.database.setMetadata(AH_META_WORKSPACELESS_DB_KEY, 'true');
-		harness.service.requestSessionWorkspaceUpdate(harness.chat, 'turn-1', workspaceFolder, true, 'client-1');
+		const credentials: IAgentHostCredentialSource = {
+			getCredential: request => ({ resource: request.resource, token: 'turn-sponsor', revision: 1, expiresAt: undefined }),
+		};
+		harness.service.requestSessionWorkspaceUpdate(harness.chat, 'turn-1', workspaceFolder, true, 'client-1', credentials);
 		completeTurn(harness.stateManager, harness.chat);
 
 		await updateSessionWorkspace(harness);
@@ -2353,6 +3011,7 @@ suite('SessionWorkspaceConversionService', () => {
 				prompt: request.prompt,
 				isolation: request.config?.[SessionConfigKey.Isolation],
 				branch: request.config?.[SessionConfigKey.Branch],
+				sponsor: request.credentialSource?.getCredential({ resource: 'https://api.github.com' })?.token,
 			})),
 			trustRequests: harness.trustRequests,
 			providerCalls,
@@ -2375,6 +3034,7 @@ suite('SessionWorkspaceConversionService', () => {
 				prompt: 'Implement the feature',
 				isolation: 'worktree',
 				branch: 'main',
+				sponsor: 'turn-sponsor',
 			}],
 			trustRequests: [{
 				clientId: 'client-1',

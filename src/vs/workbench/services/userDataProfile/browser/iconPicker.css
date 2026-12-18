@@ -1,0 +1,9 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) Microsoft Corporation. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
+
+/* The icon picker is an overlay over dialogs and editors, so its frame takes the overlay radius even where other quick inputs keep a larger one. */
+.icon-picker-visible .quick-input-widget {
+	border-radius: var(--vscode-cornerRadius-large);
+}

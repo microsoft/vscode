@@ -25,6 +25,7 @@ import { memoize } from '../../../base/common/decorators.js';
 import { isCancellationError } from '../../../base/common/errors.js';
 import { Emitter, Event, EventBufferer, IValueWithChangeEvent } from '../../../base/common/event.js';
 import { IMatch } from '../../../base/common/filters.js';
+import { KeyCode } from '../../../base/common/keyCodes.js';
 import { IMarkdownString } from '../../../base/common/htmlContent.js';
 import { IParsedLabelWithIcons, getCodiconAriaLabel, matchesFuzzyIconAware, parseLabelWithIcons } from '../../../base/common/iconLabels.js';
 import { Lazy } from '../../../base/common/lazy.js';
@@ -273,12 +274,14 @@ class QuickPickSeparatorElement extends BaseQuickPickItemElement {
 }
 
 class QuickInputItemDelegate implements IListVirtualDelegate<IQuickPickElement> {
+	constructor(private readonly minimumItemHeight: number) { }
+
 	getHeight(element: IQuickPickElement): number {
 
 		if (element instanceof QuickPickSeparatorElement) {
-			return 30;
+			return Math.max(30, this.minimumItemHeight);
 		}
-		return element.saneDetail ? 44 : 22;
+		return Math.max(element.saneDetail ? 44 : 22, this.minimumItemHeight);
 	}
 
 	getTemplateId(element: IQuickPickElement): string {
@@ -776,6 +779,7 @@ export class QuickInputList extends Disposable {
 		private linkOpenerDelegate: (content: string) => void,
 		id: string,
 		private styles: IQuickInputStyles,
+		minimumItemHeight = 0,
 		@IInstantiationService instantiationService: IInstantiationService,
 		@IAccessibilityService private readonly accessibilityService: IAccessibilityService
 	) {
@@ -787,7 +791,7 @@ export class QuickInputList extends Disposable {
 			WorkbenchObjectTree<IQuickPickElement, void>,
 			'QuickInput',
 			this._container,
-			new QuickInputItemDelegate(),
+			new QuickInputItemDelegate(minimumItemHeight),
 			[this._itemRenderer, this._separatorRenderer],
 			{
 				filter: {
@@ -1181,7 +1185,7 @@ export class QuickInputList extends Disposable {
 		// https://github.com/microsoft/vscode/issues/211976
 		if (this.accessibilityService.isScreenReaderOptimized()) {
 			disposableTimeout(() => {
-				// eslint-disable-next-line no-restricted-syntax
+				// eslint-disable-next-line eslint-js/no-restricted-syntax
 				const focusedElement = this._tree.getHTMLElement().querySelector(`.monaco-list-row.focused`);
 				const parent = focusedElement?.parentNode;
 				if (focusedElement && parent) {
@@ -1288,13 +1292,7 @@ export class QuickInputList extends Disposable {
 					if (!(e.element instanceof QuickPickItemElement)) {
 						return false;
 					}
-					const parent = this._tree.getParentElement(e.element);
-					if (parent === null || this._getFirstVisibleItem(parent) !== e.element) {
-						this._tree.reveal(e.element);
-					} else {
-						// Only if we are the first child of a separator do we reveal the separator
-						this._tree.reveal(parent);
-					}
+					this._revealItemOnBackwardNavigation(e.element);
 					return true;
 				});
 				const currentFocus = this._tree.getFocus();
@@ -1317,12 +1315,7 @@ export class QuickInputList extends Disposable {
 					if (!(e.element instanceof QuickPickItemElement)) {
 						return false;
 					}
-					const parent = this._tree.getParentElement(e.element);
-					if (parent === null || this._getFirstVisibleItem(parent) !== e.element) {
-						this._tree.reveal(e.element);
-					} else {
-						this._tree.reveal(parent);
-					}
+					this._revealItemOnBackwardNavigation(e.element);
 					return true;
 				});
 				break;
@@ -1377,6 +1370,15 @@ export class QuickInputList extends Disposable {
 		}
 	}
 
+	private _revealItemOnBackwardNavigation(item: QuickPickItemElement): void {
+		const parent = this._tree.getParentElement(item);
+		if (parent !== null && this._getFirstVisibleItem(parent) === item) {
+			this._tree.reveal(parent);
+		}
+		// A separator can itself be visible at the bottom of the viewport while its item is offscreen.
+		this._tree.reveal(item);
+	}
+
 	clearFocus() {
 		this._tree.setFocus([]);
 	}
@@ -1411,13 +1413,33 @@ export class QuickInputList extends Disposable {
 			this.hoverDelegate.onDidHideHover?.();
 			this._lastHover.dispose();
 			if (hoverHadFocus) {
-				if (this._hoverFocusReturn?.isConnected) {
-					this._hoverFocusReturn.focus();
-				} else {
-					this._tree.domFocus();
-				}
+				this.returnFocusFromHover();
 			}
 		}
+	}
+
+	private returnFocusFromHover(): void {
+		if (this._hoverFocusReturn?.isConnected) {
+			this._hoverFocusReturn.focus();
+		} else {
+			this._tree.domFocus();
+		}
+	}
+
+	private getOrCreateHoverHost(): HTMLElement {
+		if (!this._hoverHost) {
+			const hoverHost = this._hoverHost = dom.append(this._container, $('.quick-input-list-hover-host'));
+			// The hover disposes itself on Escape, which would move focus to the body and hide the
+			// picker without restoring focus. Move focus back into the picker first and let the
+			// event continue so Escape still closes the hover and the picker. Match the hover's
+			// own unmodified Escape check so other combinations leave focus in the hover.
+			this._register(dom.addDisposableListener(hoverHost, dom.EventType.KEY_DOWN, e => {
+				if (new StandardKeyboardEvent(e).equals(KeyCode.Escape) && dom.isAncestorOfActiveElement(hoverHost)) {
+					this.returnFocusFromHover();
+				}
+			}, true));
+		}
+		return this._hoverHost;
 	}
 
 	filter(query: string): boolean {
@@ -1632,7 +1654,7 @@ export class QuickInputList extends Disposable {
 			},
 			// Render inside the list so that focusing the hover does not hide the picker, but in
 			// a viewport-sized host so that the quick input widget neither clips nor sizes it
-			container: this._hoverHost ??= dom.append(this._container, $('.quick-input-list-hover-host')),
+			container: this.getOrCreateHoverHost(),
 			position: {
 				hoverPosition: HoverPosition.RIGHT
 			}

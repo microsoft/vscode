@@ -11,7 +11,7 @@ import { parse } from '../../../../base/common/jsonc.js';
 import { URI } from '../../../../base/common/uri.js';
 import { createDecorator } from '../../../../platform/instantiation/common/instantiation.js';
 import { IFileService } from '../../../../platform/files/common/files.js';
-import { IChat, ISession } from '../../../services/sessions/common/session.js';
+import { IChat, ISession } from '../../../../workbench/services/sessions/common/session.js';
 import { IJSONEditingService } from '../../../../workbench/services/configuration/common/jsonEditing.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../platform/storage/common/storage.js';
 import { IPreferencesService } from '../../../../workbench/services/preferences/common/preferences.js';
@@ -56,6 +56,11 @@ export interface INonSessionTaskEntry {
  */
 export interface ISessionTaskWithTarget {
 	readonly task: ITaskEntry;
+	readonly target: TaskStorageTarget;
+}
+
+export interface ISessionTaskIdentity {
+	readonly label: string;
 	readonly target: TaskStorageTarget;
 }
 
@@ -148,10 +153,12 @@ export interface ISessionsTasksService {
 	 * Runs a task via the task service, looking it up by label in the active
 	 * chat's workspace folder when provided.
 	 *
-	 * May resolve to an {@link IDisposable} that stops the launched task; see
-	 * {@link ISessionTaskRunner.runTask}.
+	 * Returns a stop handle, or undefined if the task was not launched.
 	 */
-	runTask(task: ITaskEntry, session: ISession, chat?: IChat): Promise<IDisposable | undefined>;
+	runTask(entry: ISessionTaskWithTarget, session: ISession, chat?: IChat): Promise<IDisposable | undefined>;
+
+	/** Last regular task run for this repository in the current window. */
+	getLastRunTask(repository: URI | undefined): IObservable<ISessionTaskIdentity | undefined>;
 
 	/**
 	 * Observable label of the pinned task for the given repository.
@@ -205,6 +212,8 @@ export class SessionsTasksService extends Disposable implements ISessionsTasksSe
 	private readonly _userTasksWatcher = this._register(new MutableDisposable<DisposableStore>());
 	private static readonly MaxWatchedFolders = 16;
 	private readonly _noTasks = constObservable<readonly ISessionTaskWithTarget[]>([]);
+	private readonly _lastRunTasks = new Map<string, { identity: ISettableObservable<ISessionTaskIdentity | undefined>; order: number }>();
+	private _runOrder = 0;
 	private readonly _pinnedTaskLabels: Map<string, string>;
 	private readonly _pinnedTaskObservables = new Map<string, ReturnType<typeof observableValue<string | undefined>>>();
 	private readonly _browserUrls: Map<string, string>;
@@ -409,14 +418,41 @@ export class SessionsTasksService extends Disposable implements ISessionsTasksSe
 		}
 	}
 
-	async runTask(task: ITaskEntry, session: ISession, chat?: IChat): Promise<IDisposable | undefined> {
+	async runTask({ task, target }: ISessionTaskWithTarget, session: ISession, chat?: IChat): Promise<IDisposable | undefined> {
 		const runner = this._taskRunnerRegistry.getRunner(session, chat);
 		if (!runner) {
 			return undefined;
 		}
-		const handle = await runner.runTask(task, session, chat);
+		const repository = this._getSessionRepo(chat ?? session)?.root;
+		const order = ++this._runOrder;
+		const handle = await runner.runTask(task, session, chat, target);
+		if (!handle) {
+			return undefined;
+		}
+		if (repository && task.runOptions?.runOn !== 'worktreeCreated') {
+			const lastRun = this._getLastRunTask(repository);
+			// A slower launch must not replace a more recent choice.
+			if (order > lastRun.order) {
+				lastRun.order = order;
+				lastRun.identity.set({ label: task.label, target }, undefined);
+			}
+		}
 		this._onDidRunTask.fire({ task, session });
 		return handle;
+	}
+
+	getLastRunTask(repository: URI | undefined): IObservable<ISessionTaskIdentity | undefined> {
+		return repository ? this._getLastRunTask(repository).identity : constObservable(undefined);
+	}
+
+	private _getLastRunTask(repository: URI) {
+		const key = repository.toString();
+		let lastRun = this._lastRunTasks.get(key);
+		if (!lastRun) {
+			lastRun = { identity: observableValue<ISessionTaskIdentity | undefined>(this, undefined), order: 0 };
+			this._lastRunTasks.set(key, lastRun);
+		}
+		return lastRun;
 	}
 
 	getPinnedTaskLabel(repository: URI | undefined): IObservable<string | undefined> {

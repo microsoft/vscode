@@ -50,6 +50,7 @@ import '../platform/customizationMarketplace/electron-browser/customizationMarke
 import './services/clipboard/electron-browser/clipboardService.js';
 import './services/contextmenu/electron-browser/contextmenuService.js';
 import './services/workspaces/electron-browser/workspaceEditingService.js';
+import './services/agentsMode/electron-browser/agentsMode.contribution.js';
 import './services/configurationResolver/electron-browser/configurationResolverService.js';
 import './services/accessibility/electron-browser/accessibilityService.js';
 import './services/keybinding/electron-browser/nativeKeyboardLayout.js';
@@ -65,6 +66,7 @@ import './services/secrets/electron-browser/secretStorageService.js';
 import './services/localization/electron-browser/languagePackService.js';
 import './services/telemetry/electron-browser/telemetryService.js';
 import './services/extensions/electron-browser/extensionHostStarter.js';
+import './services/extensions/electron-browser/extensionLockService.js';
 import '../platform/extensionResourceLoader/common/extensionResourceLoaderService.js';
 import './services/localization/electron-browser/localeService.js';
 import './services/extensions/electron-browser/extensionsScannerService.js';
@@ -106,8 +108,11 @@ import './services/power/electron-browser/powerService.js';
 import { registerSingleton } from '../platform/instantiation/common/extensions.js';
 import { IUserDataInitializationService, UserDataInitializationService } from './services/userData/browser/userDataInit.js';
 import { SyncDescriptor } from '../platform/instantiation/common/descriptors.js';
+import { registerSharedProcessRemoteService } from '../platform/ipc/electron-browser/services.js';
+import { CLOUD_SANDBOX_PORT_RELAY_CHANNEL, ICloudSandboxPortRelayService } from '../platform/agentHost/common/cloudSandboxPortRelay.js';
 
 registerSingleton(IUserDataInitializationService, new SyncDescriptor(UserDataInitializationService, [[]], true));
+registerSharedProcessRemoteService(ICloudSandboxPortRelayService, CLOUD_SANDBOX_PORT_RELAY_CHANNEL);
 
 
 //#endregion
@@ -115,11 +120,16 @@ registerSingleton(IUserDataInitializationService, new SyncDescriptor(UserDataIni
 
 //#region --- workbench contributions
 
+import './contrib/sessions/browser/sessionPorts/sessionDesktop.contribution.js';
+
 // Onboarding
 import './contrib/onboarding/electron-browser/onboardingTryout.contribution.js';
 
 // Logs
 import './contrib/logs/electron-browser/logs.contribution.js';
+
+// Telemetry
+import './contrib/telemetry/electron-browser/telemetry.contribution.js';
 
 // Localizations
 import './contrib/localization/electron-browser/localization.contribution.js';
@@ -140,6 +150,9 @@ import './contrib/extensions/electron-browser/devtoolsExtensionHost.contribution
 // Issues
 import './contrib/issue/electron-browser/issue.contribution.js';
 
+// Screenshot Tool
+import './contrib/screenshotTool/electron-browser/screenshotTool.contribution.js';
+
 // Surveys
 import './contrib/surveys/browser/survey.contribution.js';
 
@@ -148,6 +161,9 @@ import './contrib/processExplorer/electron-browser/processExplorer.contribution.
 
 // Remote
 import './contrib/remote/electron-browser/remote.contribution.js';
+
+// Workspaces
+import './contrib/workspaces/electron-browser/workspaces.contribution.js';
 
 // Terminal
 import './contrib/terminal/electron-browser/terminal.contribution.js';
@@ -161,6 +177,8 @@ import './contrib/userDataSync/electron-browser/userDataSync.contribution.js';
 // Tags
 import './contrib/tags/electron-browser/workspaceTagsService.js';
 import './contrib/tags/electron-browser/tags.contribution.js';
+// AI Tool Usage
+import './contrib/aiToolUsage/electron-browser/aiToolUsage.contribution.js';
 // Performance
 import './contrib/performance/electron-browser/performance.contribution.js';
 
@@ -196,8 +214,8 @@ import './contrib/remoteTunnel/electron-browser/remoteTunnel.contribution.js';
 import './contrib/chat/electron-browser/chat.contribution.js';
 import './contrib/chat/electron-browser/tunnelHost.contribution.js';
 
-// Copilot Voice
-import './contrib/agentsVoice/electron-browser/agentsVoiceNativeCommands.js';
+// Sessions
+import './contrib/sessions/electron-browser/shareThisComputer.contribution.js';
 
 // Encryption
 import './contrib/encryption/electron-browser/encryption.contribution.js';

@@ -108,11 +108,16 @@
 .profiles-editor .contents-container .profile-header .profile-title-container {
 	display: flex;
 	align-items: baseline;
+	min-width: 0;
+	white-space: nowrap;
 }
 
-.profiles-editor .contents-container .profile-header .profile-title-container .profile-title  {
+.profiles-editor .contents-container .profile-header .profile-title-container .profile-title {
 	font-size: 26px;
 	font-weight: 600;
+	line-height: normal;
+	overflow: hidden;
+	text-overflow: ellipsis;
 }
 
 .profiles-editor .contents-container .profile-header .profile-title-container .profile-built-in-label {

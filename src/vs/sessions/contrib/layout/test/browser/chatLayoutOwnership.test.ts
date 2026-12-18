@@ -7,7 +7,7 @@ import assert from 'assert';
 import { timeout } from '../../../../../base/common/async.js';
 import { DisposableStore } from '../../../../../base/common/lifecycle.js';
 import { Schemas } from '../../../../../base/common/network.js';
-import { observableValue, transaction } from '../../../../../base/common/observable.js';
+import { ISettableObservable, observableValue, transaction } from '../../../../../base/common/observable.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { mainWindow } from '../../../../../base/browser/window.js';
@@ -16,12 +16,14 @@ import { IStorageService, StorageScope, StorageTarget, WillSaveStateReason } fro
 import { ILogService, NullLogService } from '../../../../../platform/log/common/log.js';
 import { TestStorageService } from '../../../../../workbench/test/common/workbenchTestServices.js';
 import { ViewContainerLocation } from '../../../../../workbench/common/views.js';
-import { IActiveSession, IChatDeletedEvent } from '../../../../services/sessions/common/sessionsManagement.js';
-import { IChat, SessionStatus } from '../../../../services/sessions/common/session.js';
+import { IChatDeletedEvent } from '../../../../../workbench/contrib/sessions/common/sessionsManagement.js';
+import { IChat, ISessionWorkspace, SessionStatus } from '../../../../../workbench/services/sessions/common/session.js';
 import { DesktopLayoutController } from '../../browser/desktopLayoutController.js';
-import { EmptyFileEditorInput } from '../../../editor/browser/emptyFileEditorInput.js';
+import { EmptyFileEditorInput } from '../../../../../workbench/contrib/sessions/browser/emptyFileEditorInput.js';
+import { SessionChangesEditorInput } from '../../../../../workbench/contrib/sessionChanges/browser/sessionChangesEditorInput.js';
 import { ChatLayoutOwnerKeyRegistry } from '../../browser/chatLayoutOwnerKeys.js';
-import { addPeerChat, createTestHarness, ICreateOptions, ITestLayoutHarness, makePaneComposite, makeSession, setActiveChat, TestStubEditorInput } from './layoutControllerTestUtils.js';
+import { addPeerChat, createTestHarness, ICreateOptions, ITestLayoutHarness, makePaneComposite, makeQuickChatWithWorkspaceChild, makeSession, makeTestWorkspace, setActiveChat, TestStubEditorInput } from './layoutControllerTestUtils.js';
+import { ITestSessionWithChat, withCreatedStatus } from '../../../../../workbench/contrib/sessions/test/browser/sessionHostTestUtils.js';
 
 const SIDE_PANE_COMPOSITION_STORAGE_KEY = 'sessions.chatLayout.sidePaneComposition';
 const SIDE_PANE_PRE_HIDE_COMPOSITION_STORAGE_KEY = 'sessions.chatLayout.sidePanePreHideComposition';
@@ -40,8 +42,8 @@ suite('Chat-owned layout (R1/R5/R8/R13)', () => {
 	}
 
 	class TestDesktopController extends DesktopLayoutController {
-		ownerKeyFor(session: IActiveSession): URI {
-			const key = this._ownerKeyFor(session);
+		ownerKeyFor(session: ITestSessionWithChat): URI {
+			const key = this._ownerKeyFor({ session, chat: session.activeChat.get() });
 			assert.ok(key, 'expected an owner key while chat layout is active');
 			return key;
 		}
@@ -62,7 +64,7 @@ suite('Chat-owned layout (R1/R5/R8/R13)', () => {
 		}
 	}
 
-	function createDesktopController(options: ICreateOptions = {}, initialSession?: IActiveSession): TestDesktopController {
+	function createDesktopController(options: ICreateOptions = {}, initialSession?: ITestSessionWithChat): TestDesktopController {
 		harness = createTestHarness(store, { desktopLayout: true, workspaceFolders: [{ uri: URI.file('/repo') }], ...options });
 		if (initialSession) {
 			harness.activeSessionObs.set(initialSession, undefined);
@@ -616,7 +618,7 @@ suite('Chat-owned layout (R1/R5/R8/R13)', () => {
 				await settle();
 				const isCreated = observableValue('created', quick);
 				const isQuickChat = observableValue('quick', quick);
-				const transient = { ...makeSession(URI.parse('session:conversion-transient')), isCreated, isQuickChat };
+				const transient = { ...makeSession(URI.parse('session:conversion-transient'), { isQuickChat: quick }), ...withCreatedStatus(isCreated), isQuickChat };
 				harness.visibleSessionsObs.set(multiple ? [existing, transient] : [transient], undefined);
 				harness.activeSessionObs.set(transient, undefined);
 				await settle();
@@ -624,7 +626,10 @@ suite('Chat-owned layout (R1/R5/R8/R13)', () => {
 				harness.layoutService.setPartHidden(true, Parts.PANEL_PART);
 				await settle();
 				if (quick) {
-					isQuickChat.set(false, undefined);
+					transaction(tx => {
+						(transient.workspace as ISettableObservable<ISessionWorkspace | undefined>).set(makeTestWorkspace(), tx);
+						isQuickChat.set(false, tx);
+					});
 				} else {
 					isCreated.set(true, undefined);
 				}
@@ -634,6 +639,31 @@ suite('Chat-owned layout (R1/R5/R8/R13)', () => {
 				});
 			});
 		}
+	}
+
+	for (const mode of ['chat', 'chat-shared'] as const) {
+		test(`${mode}: switching between a workspace child of a quick chat and the quick chat swaps their own compositions`, async () => {
+			createDesktopController({ chatLayoutMode: mode });
+			harness.onApplyWorkingSet = () => harness.editorGroupsHaveContent = harness.activeGroupEditors.length > 0;
+			const { session, parent, child } = makeQuickChatWithWorkspaceChild();
+			setActiveChat(session, child);
+			harness.activeSessionObs.set(session, undefined);
+			await settle();
+			openOrdinaryEditors('child');
+			setVisible(true, false);
+			await settle();
+
+			setActiveChat(session, parent);
+			await settle();
+			const parentShown = editorState();
+			setActiveChat(session, child);
+			await settle();
+
+			assert.deepStrictEqual({ parentShown, childShownAgain: editorState() }, {
+				parentShown: { resources: [], active: undefined, composition: { editor: false, auxiliaryBar: false }, panel: false },
+				childShownAgain: { resources: ['/child-one.txt', '/child-two.txt'], active: '/child-two.txt', composition: { editor: mode === 'chat', auxiliaryBar: false }, panel: false },
+			});
+		});
 	}
 
 	test('per-chat same-session switching captures ordinary editor resources and active tab without a shutdown save', async () => {
@@ -1197,7 +1227,7 @@ suite('Chat-owned layout (R1/R5/R8/R13)', () => {
 			test(`chat: docked-only draft submission preserves only the active transition (sameResource=${sameResource}, active=${activeAtSubmit})`, async () => {
 				createDesktopController({ chatLayoutMode: 'chat', activateAux: true });
 				const isCreated = observableValue('isCreated', false);
-				const draft = { ...makeSession(URI.parse('session:docked-draft'), { isCreated: false }), isCreated };
+				const draft = { ...makeSession(URI.parse('session:docked-draft'), { isCreated: false }), ...withCreatedStatus(isCreated) };
 				const other = makeSession(URI.parse('session:docked-other'));
 				harness.activeSessionObs.set(draft, undefined);
 				await settle();
@@ -1238,7 +1268,7 @@ suite('Chat-owned layout (R1/R5/R8/R13)', () => {
 		test(`chat: a session submitted with a closed pane explicitly reopens both areas (sameResource=${sameResource})`, async () => {
 			createDesktopController({ chatLayoutMode: 'chat', activateAux: true });
 			const isCreated = observableValue('isCreated', false);
-			const draft = { ...makeSession(URI.parse('session:closed-submit'), { isCreated: false }), isCreated };
+			const draft = { ...makeSession(URI.parse('session:closed-submit'), { isCreated: false }), ...withCreatedStatus(isCreated) };
 			harness.activeSessionObs.set(draft, undefined);
 			await settle();
 			setVisible(false, true);
@@ -1636,6 +1666,95 @@ suite('Chat-owned layout (R1/R5/R8/R13)', () => {
 			peerComposition: { editor: true, auxiliaryBar: false },
 		});
 	});
+
+	/** Maximizes the focused pane as the grid does: it is maximized before the pane it hides stops showing its chat. */
+	function maximizePane(): void {
+		harness.paneMaximizedObs.set(true, undefined);
+		harness.additionalShownChatsObs.set(harness.additionalShownChatsObs.get() - 1, undefined);
+	}
+
+	function paneState() {
+		return { sidePane: visible(), panel: harness.layoutService.isVisible(Parts.PANEL_PART) };
+	}
+
+	/** Shows `session` alone, saving its side pane and bottom panel closed, then beside another session. */
+	async function showBesideOtherSession(session: ITestSessionWithChat): Promise<void> {
+		harness.activeSessionObs.set(session, undefined);
+		harness.visibleSessionsObs.set([session], undefined);
+		await settle();
+		setVisible(true, true);
+		harness.layoutService.setPartHidden(true, Parts.PANEL_PART);
+		harness.layoutService.toggleSidePane();
+		await settle();
+		harness.visibleSessionsObs.set([session, makeSession(URI.parse('session:other'))], undefined);
+		await settle();
+	}
+
+	for (const [tab, besideDetachedChat] of [['Changes', false], ['Browser', false], ['Changes', true]] as const) {
+		test(`[R5] enabled: maximizing a session pane, returning to it from the phone layout and restoring it keep a side pane with ${tab} and the bottom panel as they were${besideDetachedChat ? ', beside a detached chat shown since the window opened' : ''}`, async () => {
+			createDesktopController({ chatLayoutMode: 'chat' });
+			await settle();
+			const sessionA = makeSession(URI.parse('session:a'));
+			if (besideDetachedChat) {
+				transaction(tx => {
+					harness.activeSessionObs.set(sessionA, tx);
+					harness.visibleSessionsObs.set([sessionA], tx);
+					harness.additionalShownChatsObs.set(1, tx);
+				});
+				await settle();
+			} else {
+				await showBesideOtherSession(sessionA);
+			}
+			// Its side pane shows only `tab`, with the bottom panel open.
+			const editor = store.add(tab === 'Changes'
+				? harness.instaService.createInstance(SessionChangesEditorInput, harness.sessionChangesService.getChangesEditorResource(sessionA.resource))
+				: new TestStubEditorInput(URI.parse('browser://a')));
+			harness.activeGroupEditors = [editor];
+			harness.activeEditorInput = editor;
+			harness.onDidEditorsChange.fire();
+			harness.onDidActiveEditorChange.fire();
+			setVisible(true, true);
+			harness.layoutService.setPartHidden(false, Parts.PANEL_PART);
+			await settle();
+			const before = paneState();
+
+			maximizePane();
+			await settle();
+			harness.chatLayoutIsPhoneObs.set(true, undefined);
+			await settle();
+			harness.chatLayoutIsPhoneObs.set(false, undefined);
+			await settle();
+			const maximized = paneState();
+			// The pane it hid shows its chat before it stops being maximized.
+			harness.additionalShownChatsObs.set(harness.additionalShownChatsObs.get() + 1, undefined);
+			harness.paneMaximizedObs.set(false, undefined);
+			await settle();
+
+			assert.deepStrictEqual({ maximized, restored: paneState() }, { maximized: before, restored: before });
+		});
+	}
+
+	for (const splitChats of [false, true]) {
+		test(`[R5] enabled: dismissing a custom view over a maximized pane ${splitChats ? 'that shows two chats restores the saved bottom panel, as on main' : 'keeps the bottom panel opened there'}`, async () => {
+			createDesktopController({ chatLayoutMode: 'chat' });
+			await settle();
+			const sessionA = makeSession(URI.parse('session:a'));
+			await showBesideOtherSession(sessionA);
+			maximizePane();
+			harness.additionalShownChatsObs.set(harness.additionalShownChatsObs.get() + (splitChats ? 1 : 0), undefined);
+			await settle();
+			harness.layoutService.setPartHidden(false, Parts.PANEL_PART);
+			await settle();
+
+			for (const visible of [true, false]) {
+				harness.partVisibility.set(Parts.CUSTOM_VIEW_GRID_PART, visible);
+				harness.onDidChangePartVisibility.fire({ partId: Parts.CUSTOM_VIEW_GRID_PART, visible });
+				await settle();
+			}
+
+			assert.strictEqual(harness.layoutService.isVisible(Parts.PANEL_PART), !splitChats);
+		});
+	}
 
 	test('[R5] enabled: focused owner editor working set round-trips while two sessions are simultaneously visible', async () => {
 		createDesktopController({ chatLayoutMode: 'chat' });

@@ -31,9 +31,10 @@ import { renderFileWidgets } from '../chatInlineAnchorWidget.js';
 import { IChatMarkdownAnchorService } from '../chatMarkdownAnchorService.js';
 import { CollapsibleListPool, IChatCollapsibleListItem } from '../chatReferencesContentPart.js';
 import { IUntypedEditorInput } from '../../../../../../common/editor.js';
-import { IEditorService } from '../../../../../../services/editor/common/editorService.js';
+import { IEditorService, MODAL_GROUP, SIDE_GROUP } from '../../../../../../services/editor/common/editorService.js';
 import { AbstractToolConfirmationSubPart, buildCustomOptionButtons } from './abstractToolConfirmationSubPart.js';
 import { createApprovalReasonBadge } from './toolRiskBadgeHelper.js';
+import { renderToolConfirmationFeedback } from './toolConfirmationFeedback.js';
 
 type ModifiedFileConfirmationEntry = IChatModifiedFilesConfirmationData['modifiedFiles'][number];
 
@@ -126,9 +127,10 @@ export class ChatModifiedFilesConfirmationSubPart extends AbstractToolConfirmati
 						this.confirmWith(toolInvocation, { type: ToolConfirmKind.UserAction, selectedButton: option.id, selectedButtonKind: option.kind });
 					})
 					: this.createButtons(data.options),
-				message: this.createWidgetContentElement(state.confirmationMessages.message, data),
+				message: this.createWidgetContentElement(state.confirmationMessages.message, state.confirmationMessages.disclaimer, data),
 				footerBanner: createApprovalReasonBadge(this._store, this.instantiationService, state.confirmationMessages.approvalReason)?.domNode
 					?? this.createRiskBadgeDomNode(state.parameters),
+				additionalContent: state.confirmationMessages.feedback ? renderToolConfirmationFeedback(this._store, toolInvocation, state.confirmationMessages.feedback) : undefined,
 			}
 		));
 
@@ -139,7 +141,7 @@ export class ChatModifiedFilesConfirmationSubPart extends AbstractToolConfirmati
 		this._register(confirmWidget.onDidClick(({ button, isTouchClick }) => {
 			button.data();
 			if (!isTouchClick) {
-				this.chatWidgetService.getWidgetBySessionResource(this.context.element.sessionResource)?.focusInput();
+				this.focusChatInput();
 			}
 		}));
 
@@ -161,17 +163,22 @@ export class ChatModifiedFilesConfirmationSubPart extends AbstractToolConfirmati
 		];
 	}
 
-	private createWidgetContentElement(message: string | IMarkdownString | undefined, data: IChatModifiedFilesConfirmationData): HTMLElement {
+	private createWidgetContentElement(message: string | IMarkdownString | undefined, disclaimer: string | IMarkdownString | undefined, data: IChatModifiedFilesConfirmationData): HTMLElement {
 		const container = dom.$('.chat-modified-files-confirmation');
+		const renderer = this.instantiationService.createInstance(ChatContentMarkdownRenderer);
 
 		if (message) {
-			const renderer = this.instantiationService.createInstance(ChatContentMarkdownRenderer);
 			const renderedMessage = this._register(renderer.render(typeof message === 'string' ? new MarkdownString(message) : message));
 			renderFileWidgets(renderedMessage.element, this.instantiationService, this.chatMarkdownAnchorService, this._store, {
 				...this.openedEditors.fileWidgetOptions,
-				openResource: (resource, editorOptions) => this.openModifiedFilePreview(data, resource, editorOptions),
+				openResource: (resource, editorOptions, openToSide, openInModal) => this.openModifiedFilePreview(data, resource, editorOptions, openToSide, openInModal),
 			});
 			container.append(renderedMessage.element);
+		}
+
+		if (disclaimer) {
+			const renderedDisclaimer = this._register(renderer.render(typeof disclaimer === 'string' ? new MarkdownString(disclaimer) : disclaimer));
+			container.append(dom.$('.disclaimer', undefined, renderedDisclaimer.element));
 		}
 
 		container.append(this.createModifiedFilesElement(data));
@@ -317,19 +324,26 @@ export class ChatModifiedFilesConfirmationSubPart extends AbstractToolConfirmati
 		return container;
 	}
 
-	private async openModifiedFilePreview(data: IChatModifiedFilesConfirmationData, resource: URI, editorOptions: IEditorOptions): Promise<boolean> {
+	private async openModifiedFilePreview(data: IChatModifiedFilesConfirmationData, resource: URI, editorOptions: IEditorOptions, openToSide?: boolean, openInModal?: boolean): Promise<boolean> {
 		const file = findModifiedFileConfirmationEntry(data.modifiedFiles, resource);
 		if (!file) {
 			return false;
 		}
 
-		await this.editorService.openEditor(createModifiedFilePreviewEditorInput(
+		const input = createModifiedFilePreviewEditorInput(
 			resource,
 			file.originalContentUri ? URI.revive(file.originalContentUri) : file.originalUri ? URI.revive(file.originalUri) : undefined,
 			file.modifiedContentUri ? URI.revive(file.modifiedContentUri) : undefined,
 			file.title,
 			editorOptions,
-		));
+		);
+		if (openInModal) {
+			await this.editorService.openEditor(input, MODAL_GROUP);
+		} else if (openToSide) {
+			await this.editorService.openEditor(input, SIDE_GROUP);
+		} else {
+			await this.editorService.openEditor(input);
+		}
 		return true;
 	}
 

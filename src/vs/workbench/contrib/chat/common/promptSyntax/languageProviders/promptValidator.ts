@@ -11,7 +11,7 @@ import { IMarkerData, MarkerSeverity, MarkerTag } from '../../../../../../platfo
 import { ChatMode, IChatMode, IChatModeService } from '../../chatModes.js';
 import { ChatModeKind } from '../../constants.js';
 import { ILanguageModelChatMetadata, ILanguageModelsService } from '../../languageModels.js';
-import { ILanguageModelToolsService, isToolSet, SpecedToolAliases } from '../../tools/languageModelToolsService.js';
+import { ILanguageModelToolsService, isToolSet, SpecedToolAliases, VSCodeToolReference } from '../../tools/languageModelToolsService.js';
 import { PromptsType, Target } from '../promptTypes.js';
 import { IMapValue, ISequenceValue, IHeaderAttribute, IScalarValue, isPromptFileTildePath, parseCommaSeparatedList, ParsedPromptFile, PromptHeader, IValue, PromptHeaderAttributes } from '../promptFileParser.js';
 import { IFileService } from '../../../../../../platform/files/common/files.js';
@@ -814,7 +814,7 @@ export class PromptValidator {
 			for (const item of valueItem.items) {
 				if (item.type !== 'scalar') {
 					report(toMarker(localize('promptValidator.eachToolMustBeString', "Each tool name in the 'tools' attribute must be a string."), item.range, MarkerSeverity.Error));
-				} else if (item.value) {
+				} else if (item.value && item.value !== '*') {
 					if (!available.has(item.value)) {
 						const currentNames = deprecatedNames.get(item.value);
 						if (currentNames) {
@@ -1049,6 +1049,10 @@ export class PromptValidator {
 					report(toMarker(localize('promptValidator.unknownMatcherProperty', "Unknown property '{0}' in hook matcher.", prop.key.value), prop.key.range, MarkerSeverity.Warning));
 				}
 			}
+			const matcherProperty = item.properties.find(p => p.key.value === 'matcher');
+			if (matcherProperty) {
+				this.validateHookMatcher(matcherProperty.value, target, eventName, report);
+			}
 			if (hooksProperty.value.type !== 'sequence') {
 				report(toMarker(localize('promptValidator.nestedHooksMustBeArray', "The 'hooks' property in a matcher must be an array of command objects."), hooksProperty.value.range, MarkerSeverity.Error));
 				return;
@@ -1122,10 +1126,10 @@ export class PromptValidator {
 		const actionType = typeProperty?.value.type === 'scalar' ? typeProperty.value.value : 'command';
 		switch (actionType) {
 			case 'command':
-				this.validateCopilotCommandHook(item, report);
+				this.validateCopilotCommandHook(item, eventName, report);
 				break;
 			case 'http':
-				this.validateCopilotHttpHook(item, report);
+				this.validateCopilotHttpHook(item, eventName, report);
 				break;
 			case 'prompt':
 				this.validateCopilotPromptHook(item, eventName, report);
@@ -1135,7 +1139,7 @@ export class PromptValidator {
 		}
 	}
 
-	private validateCopilotCommandHook(item: IMapValue, report: (markers: IMarkerData) => void): void {
+	private validateCopilotCommandHook(item: IMapValue, eventName: string, report: (markers: IMarkerData) => void): void {
 		const shellFields = new Set(['bash', 'powershell', 'command', 'windows', 'linux', 'osx']);
 		const validProperties = new Set(['type', ...shellFields, 'exec', 'args', 'cwd', 'env', 'timeoutSec', 'timeout', 'matcher']);
 		let hasShellCommand = false;
@@ -1154,8 +1158,10 @@ export class PromptValidator {
 				this.validateNonEmptyHookString(name, property.value, report);
 			} else if (name === 'args') {
 				this.validateHookStringArray(name, property.value, report);
-			} else if (name === 'cwd' || name === 'matcher') {
+			} else if (name === 'cwd') {
 				this.validateHookString(name, property.value, report);
+			} else if (name === 'matcher') {
+				this.validateHookMatcher(property.value, Target.GitHubCopilot, eventName, report);
 			} else if (name === 'env') {
 				this.validateHookStringMap(name, property.value, report);
 			} else if (name === 'timeout' || name === 'timeoutSec') {
@@ -1170,7 +1176,7 @@ export class PromptValidator {
 		}
 	}
 
-	private validateCopilotHttpHook(item: IMapValue, report: (markers: IMarkerData) => void): void {
+	private validateCopilotHttpHook(item: IMapValue, eventName: string, report: (markers: IMarkerData) => void): void {
 		const validProperties = new Set(['type', 'url', 'headers', 'allowedEnvVars', 'timeoutSec', 'timeout', 'matcher']);
 		const url = item.properties.find(property => property.key.value === 'url');
 		if (!url) {
@@ -1183,7 +1189,7 @@ export class PromptValidator {
 				continue;
 			}
 			if (name === 'url') {
-				if (property.value.type !== 'scalar' || !/^https?:\/\//i.test(property.value.value)) {
+				if (property.value.type !== 'scalar' || !isHttpUrl(property.value.value)) {
 					report(toMarker(localize('promptValidator.httpHookUrlInvalid', "The 'url' property in an HTTP hook action must be an HTTP or HTTPS URL."), property.value.range, MarkerSeverity.Error));
 				}
 			} else if (name === 'headers') {
@@ -1191,7 +1197,7 @@ export class PromptValidator {
 			} else if (name === 'allowedEnvVars') {
 				this.validateHookStringArray(name, property.value, report);
 			} else if (name === 'matcher') {
-				this.validateHookString(name, property.value, report);
+				this.validateHookMatcher(property.value, Target.GitHubCopilot, eventName, report);
 			} else if (name === 'timeout' || name === 'timeoutSec') {
 				this.validateHookTimeout(name, property.value, report);
 			}
@@ -1225,6 +1231,32 @@ export class PromptValidator {
 	private validateHookString(name: string, value: IValue, report: (markers: IMarkerData) => void): void {
 		if (value.type !== 'scalar') {
 			report(toMarker(localize('promptValidator.hookPropertyMustBeString', "The '{0}' property in a hook action must be a string.", name), value.range, MarkerSeverity.Error));
+		}
+	}
+
+	private validateHookMatcher(value: IValue, target: Target, eventName: string, report: (markers: IMarkerData) => void): void {
+		const canonicalEventName = getCanonicalAgentHookName(Target.GitHubCopilot, eventName);
+		if (target === Target.GitHubCopilot && !['preToolUse', 'postToolUse', 'preMcpToolCall', 'permissionRequest', 'subagentStart', 'preCompact', 'notification'].includes(canonicalEventName ?? '')) {
+			return;
+		}
+		if (value.type !== 'scalar') {
+			report(toMarker(localize('promptValidator.hookMatcherMustBeString', "The 'matcher' property in a hook must be a string."), value.range, MarkerSeverity.Error));
+			return;
+		}
+		if (target === Target.GitHubCopilot && value.value.length === 0) {
+			report(toMarker(localize('promptValidator.hookMatcherMustNotBeEmpty', "The 'matcher' property in a hook must not be empty."), value.range, MarkerSeverity.Error));
+			return;
+		}
+		// PascalCase aliases use Claude-compatible matchers, including trimmed match-all patterns.
+		const isCompatibleMatcher = canonicalEventName !== undefined && canonicalEventName !== eventName;
+		const matcher = isCompatibleMatcher ? value.value.trim() : value.value;
+		if (isCompatibleMatcher && (matcher.length === 0 || matcher === '*' || matcher === '**')) {
+			return;
+		}
+		try {
+			new RegExp(`^(?:${matcher})$`);
+		} catch {
+			report(toMarker(localize('promptValidator.hookMatcherMustBeValidRegex', "The 'matcher' property in a hook must be a valid regular expression."), value.range, MarkerSeverity.Error));
 		}
 	}
 
@@ -1413,10 +1445,19 @@ export class PromptValidator {
 		// If not wildcard and not empty, check that 'agent' tool is available
 		if (agentNames.length > 0) {
 			const tools = header.tools;
-			if (tools && !tools.includes(SpecedToolAliases.agent)) {
+			if (tools && !this.isRunSubagentToolEnabled(tools)) {
 				report(toMarker(localize('promptValidator.agentsRequiresAgentTool', "When 'agents' and 'tools' are specified, the 'agent' tool must be included in the 'tools' attribute."), attribute.value.range, MarkerSeverity.Warning));
 			}
 		}
+	}
+
+	private isRunSubagentToolEnabled(tools: readonly string[]): boolean {
+		if (tools.includes(SpecedToolAliases.agent) || tools.includes('*')) {
+			return true;
+		}
+		// The tool can also be listed by its full name (`agent/runSubagent`) or a legacy name
+		const runSubagentTool = this.languageModelToolsService.getToolByName(VSCodeToolReference.runSubagent);
+		return !!runSubagentTool && this.languageModelToolsService.toToolAndToolSetEnablementMap(tools, undefined).get(runSubagentTool) === true;
 	}
 
 	private validateGithubPermissions(attributes: IHeaderAttribute[], report: (markers: IMarkerData) => void, validateAttributeType = true): void {
@@ -1516,9 +1557,15 @@ export class PromptValidator {
 				}
 				case 'command':
 				case 'cwd':
+					if (property.value.type !== 'scalar') {
+						report(toMarker(localize('promptValidator.mcpServerPropertyMustBeString', "The '{0}' property for MCP server '{1}' must be a string.", propertyName, name), property.value.range, MarkerSeverity.Error));
+					}
+					break;
 				case 'url':
 					if (property.value.type !== 'scalar') {
 						report(toMarker(localize('promptValidator.mcpServerPropertyMustBeString', "The '{0}' property for MCP server '{1}' must be a string.", propertyName, name), property.value.range, MarkerSeverity.Error));
+					} else if (!isHttpUrl(property.value.value)) {
+						report(toMarker(localize('promptValidator.mcpServerUrlInvalid', "The 'url' property for MCP server '{0}' must be an HTTP or HTTPS URL.", name), property.value.range, MarkerSeverity.Error));
 					}
 					break;
 				case 'args':
@@ -1591,6 +1638,14 @@ function isNullScalar(value: IValue): boolean {
 	return value.type === 'scalar' && value.value === 'null' && value.format === 'none';
 }
 
+function isHttpUrl(value: string): boolean {
+	if (!URL.canParse(value)) {
+		return false;
+	}
+	const url = new URL(value);
+	return (url.protocol === 'http:' || url.protocol === 'https:') && !!url.hostname;
+}
+
 function formatAttributeTypes(types: readonly IValue['type'][], allowNull = false): string {
 	const labels: string[] = types.map(type => {
 		switch (type) {
@@ -1608,7 +1663,7 @@ function formatAttributeTypes(types: readonly IValue['type'][], allowNull = fals
 const allAttributeNames: Record<PromptsType, string[]> = {
 	[PromptsType.prompt]: [PromptHeaderAttributes.name, PromptHeaderAttributes.description, PromptHeaderAttributes.model, PromptHeaderAttributes.tools, PromptHeaderAttributes.mode, PromptHeaderAttributes.agent, PromptHeaderAttributes.argumentHint],
 	[PromptsType.instructions]: [PromptHeaderAttributes.name, PromptHeaderAttributes.description, PromptHeaderAttributes.applyTo, PromptHeaderAttributes.excludeAgent],
-	[PromptsType.agent]: [PromptHeaderAttributes.name, PromptHeaderAttributes.description, PromptHeaderAttributes.model, PromptHeaderAttributes.reasoningEffort, PromptHeaderAttributes.tools, PromptHeaderAttributes.advancedOptions, PromptHeaderAttributes.handOffs, PromptHeaderAttributes.argumentHint, PromptHeaderAttributes.target, PromptHeaderAttributes.infer, PromptHeaderAttributes.agents, PromptHeaderAttributes.hooks, PromptHeaderAttributes.userInvocable, PromptHeaderAttributes.disableModelInvocation, GithubPromptHeaderAttributes.github],
+	[PromptsType.agent]: [PromptHeaderAttributes.name, PromptHeaderAttributes.description, PromptHeaderAttributes.model, PromptHeaderAttributes.modelPolicy, PromptHeaderAttributes.reasoningEffort, PromptHeaderAttributes.tools, PromptHeaderAttributes.advancedOptions, PromptHeaderAttributes.handOffs, PromptHeaderAttributes.argumentHint, PromptHeaderAttributes.target, PromptHeaderAttributes.infer, PromptHeaderAttributes.agents, PromptHeaderAttributes.hooks, PromptHeaderAttributes.userInvocable, PromptHeaderAttributes.disableModelInvocation, PromptHeaderAttributes.vscode, GithubPromptHeaderAttributes.github],
 	[PromptsType.skill]: [PromptHeaderAttributes.name, PromptHeaderAttributes.description, PromptHeaderAttributes.license, PromptHeaderAttributes.compatibility, PromptHeaderAttributes.metadata, PromptHeaderAttributes.argumentHint, PromptHeaderAttributes.userInvocable, PromptHeaderAttributes.disableModelInvocation, PromptHeaderAttributes.context],
 	[PromptsType.hook]: [], // hooks are JSON files, not markdown with YAML frontmatter
 };
@@ -1639,91 +1694,6 @@ export function isNonRecommendedAttribute(attributeName: string): boolean {
 	return attributeName === PromptHeaderAttributes.advancedOptions || attributeName === PromptHeaderAttributes.excludeAgent || attributeName === PromptHeaderAttributes.mode || attributeName === PromptHeaderAttributes.infer;
 }
 
-export function getAttributeDescription(attributeName: string, promptType: PromptsType, target: Target): string | undefined {
-	if (target === Target.Claude) {
-		if (promptType === PromptsType.agent) {
-			return claudeAgentAttributes[attributeName]?.description;
-		}
-		if (promptType === PromptsType.instructions) {
-			return claudeRulesAttributes[attributeName]?.description;
-		}
-	}
-	switch (promptType) {
-		case PromptsType.instructions:
-			switch (attributeName) {
-				case PromptHeaderAttributes.name:
-					return localize('promptHeader.instructions.name', 'The name of the instruction file as shown in the UI. If not set, the name is derived from the file name.');
-				case PromptHeaderAttributes.description:
-					return localize('promptHeader.instructions.description', 'The description of the instruction file. It can be used to provide additional context or information about the instructions and is passed to the language model as part of the prompt.');
-				case PromptHeaderAttributes.applyTo:
-					return localize('promptHeader.instructions.applyToRange', 'One or more glob pattern (separated by comma) that describe for which files the instructions apply to. Based on these patterns, the file is automatically included in the prompt, when the context contains a file that matches one or more of these patterns. Use `**` when you want this file to always be added.\nExample: `**/*.ts`, `**/*.js`, `client/**`');
-			}
-			break;
-		case PromptsType.skill:
-			switch (attributeName) {
-				case PromptHeaderAttributes.name:
-					return localize('promptHeader.skill.name', 'The name of the skill.');
-				case PromptHeaderAttributes.description:
-					return localize('promptHeader.skill.description', 'The description of the skill. The description is added to every request and will be used by the agent to decide when to load the skill.');
-				case PromptHeaderAttributes.argumentHint:
-					return localize('promptHeader.skill.argumentHint', 'Hint shown during autocomplete to indicate expected arguments. Example: [issue-number] or [filename] [format]');
-				case PromptHeaderAttributes.userInvocable:
-					return localize('promptHeader.skill.userInvocable', 'Set to false to hide from the / menu. Use for background knowledge users should not invoke directly. Default: true.');
-				case PromptHeaderAttributes.disableModelInvocation:
-					return localize('promptHeader.skill.disableModelInvocation', 'Set to true to prevent the agent from automatically loading this skill. Use for workflows you want to trigger manually with /name. Default: false.');
-			}
-			break;
-		case PromptsType.agent:
-			switch (attributeName) {
-				case PromptHeaderAttributes.name:
-					return localize('promptHeader.agent.name', 'The name of the agent as shown in the UI.');
-				case PromptHeaderAttributes.description:
-					return localize('promptHeader.agent.description', 'The description of the custom agent, what it does and when to use it.');
-				case PromptHeaderAttributes.argumentHint:
-					return localize('promptHeader.agent.argumentHint', 'The argument-hint describes what inputs the custom agent expects or supports.');
-				case PromptHeaderAttributes.model:
-					return localize('promptHeader.agent.model', 'Specify the model that runs this custom agent. Can also be a list of models. The first available model will be used.');
-				case PromptHeaderAttributes.tools:
-					return localize('promptHeader.agent.tools', 'The set of tools that the custom agent has access to.');
-				case PromptHeaderAttributes.handOffs:
-					return localize('promptHeader.agent.handoffs', 'Possible handoff actions when the agent has completed its task.');
-				case PromptHeaderAttributes.target:
-					return localize('promptHeader.agent.target', 'The target to which the header attributes like tools apply to. Possible values are `github-copilot` and `vscode`.');
-				case PromptHeaderAttributes.infer:
-					return localize('promptHeader.agent.infer', 'Controls visibility of the agent.');
-				case PromptHeaderAttributes.agents:
-					return localize('promptHeader.agent.agents', 'One or more agents that this agent can use as subagents. Use \'*\' to specify all available agents.');
-				case PromptHeaderAttributes.hooks:
-					return localize('promptHeader.agent.hooks', 'Lifecycle hooks scoped to this agent. Define hooks that run only while this agent is active.');
-				case PromptHeaderAttributes.userInvocable:
-					return localize('promptHeader.agent.userInvocable', 'Whether the agent can be selected and invoked by users in the UI.');
-				case PromptHeaderAttributes.disableModelInvocation:
-					return localize('promptHeader.agent.disableModelInvocation', 'If true, prevents the agent from being invoked as a subagent.');
-				case GithubPromptHeaderAttributes.github:
-					return localize('promptHeader.agent.github', 'GitHub-specific configuration for the agent, such as token permissions.');
-			}
-			break;
-		case PromptsType.prompt:
-			switch (attributeName) {
-				case PromptHeaderAttributes.name:
-					return localize('promptHeader.prompt.name', 'The name of the prompt. This is also the name of the slash command that will run this prompt.');
-				case PromptHeaderAttributes.description:
-					return localize('promptHeader.prompt.description', 'The description of the reusable prompt, what it does and when to use it.');
-				case PromptHeaderAttributes.argumentHint:
-					return localize('promptHeader.prompt.argumentHint', 'The argument-hint describes what inputs the prompt expects or supports.');
-				case PromptHeaderAttributes.model:
-					return localize('promptHeader.prompt.model', 'The model to use in this prompt. Can also be a list of models. The first available model will be used.');
-				case PromptHeaderAttributes.tools:
-					return localize('promptHeader.prompt.tools', 'The tools to use in this prompt.');
-				case PromptHeaderAttributes.agent:
-				case PromptHeaderAttributes.mode:
-					return localize('promptHeader.prompt.agent.description', 'The agent to use when running this prompt.');
-			}
-			break;
-	}
-	return undefined;
-}
-
 export interface IValueEntry {
 	readonly name: string;
 	readonly description?: string;
@@ -1752,31 +1722,6 @@ export const knownClaudeModels = [
 	{ name: 'haiku', description: localize('claude.haiku', 'Latest Claude Haiku, fast for simple tasks'), modelEquivalent: 'Claude Haiku 4.5 (copilot)' },
 	{ name: 'inherit', description: localize('claude.inherit', 'Inherit model from parent agent or prompt'), modelEquivalent: undefined },
 ];
-
-export function mapClaudeModels(claudeModelNames: readonly string[]): readonly string[] {
-	const result = [];
-	for (const name of claudeModelNames) {
-		const claudeModel = knownClaudeModels.find(model => model.name === name);
-		if (claudeModel && claudeModel.modelEquivalent) {
-			result.push(claudeModel.modelEquivalent);
-		}
-	}
-	return result;
-}
-
-/**
- * Maps Claude tool names to their VS Code tool equivalents.
- */
-export function mapClaudeTools(claudeToolNames: readonly string[]): string[] {
-	const result: string[] = [];
-	for (const name of claudeToolNames) {
-		const claudeTool = knownClaudeTools.find(tool => tool.name === name);
-		if (claudeTool) {
-			result.push(...claudeTool.toolEquivalent);
-		}
-	}
-	return result;
-}
 
 export const claudeAgentAttributes: Record<string, { type: string; description: string; defaults?: string[]; items?: IValueEntry[]; enums?: IValueEntry[] }> = {
 	'name': {
