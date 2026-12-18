@@ -35,11 +35,13 @@ suite('DebugModel', () => {
 				}
 				return { seq: 1, type: 'response', request_seq: 1, success: true, command: 'variables', body: { variables: [{ name: 'resolved', value: '42', variablesReference: 0 }] } };
 			});
+			ExpressionContainer.allValues.set(variable.getId(), variable.value);
+			variable.valueChanged = false;
 			await variable.evaluateLazy();
-			assert.deepStrictEqual({ value: variable.value, failed: variable.lazyEvaluationFailed, reference: variable.reference, lazy: variable.presentationHint?.lazy }, { value: 'Cannot evaluate variable', failed: true, reference: 2, lazy: true });
+			assert.deepStrictEqual({ value: variable.value, failed: variable.lazyEvaluationFailed, reference: variable.reference, lazy: variable.presentationHint?.lazy, valueChanged: variable.valueChanged, trackedValue: ExpressionContainer.allValues.get(variable.getId()) }, { value: 'Cannot evaluate variable', failed: true, reference: 2, lazy: true, valueChanged: false, trackedValue: '<lazy>' });
 			fail = false;
 			await variable.evaluateLazy();
-			assert.deepStrictEqual({ value: variable.value, failed: variable.lazyEvaluationFailed, reference: variable.reference, lazy: variable.presentationHint?.lazy }, { value: '42', failed: false, reference: 0, lazy: undefined });
+			assert.deepStrictEqual({ value: variable.value, failed: variable.lazyEvaluationFailed, reference: variable.reference, lazy: variable.presentationHint?.lazy, valueChanged: variable.valueChanged, trackedValue: ExpressionContainer.allValues.get(variable.getId()) }, { value: '42', failed: false, reference: 0, lazy: undefined, valueChanged: false, trackedValue: '<lazy>' });
 		});
 
 		for (const staleFailure of [true, false]) {

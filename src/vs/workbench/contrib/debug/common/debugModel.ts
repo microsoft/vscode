@@ -81,7 +81,7 @@ export class ExpressionContainer implements IExpressionContainer {
 			response = await this.session!.variables(this.reference, this.threadId, undefined, undefined, undefined);
 		} catch (e) {
 			if (evaluationId === this.lazyEvaluationId) {
-				this.value = e.message;
+				this._value = e.message;
 				this.lazyEvaluationFailed = true;
 			}
 			return;
