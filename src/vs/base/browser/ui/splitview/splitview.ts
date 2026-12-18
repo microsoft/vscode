@@ -1165,6 +1165,33 @@ export class SplitView<TLayoutContext = undefined, TView extends IView<TLayoutCo
 	}
 
 	/**
+	 * Move a sash, resizing only its two adjacent views within their size constraints.
+	 * A hidden adjacent view keeps the sash in place.
+	 */
+	resizeSash(index: number, delta: number): void {
+		if (index < 0 || index >= this.viewItems.length - 1 || !Number.isFinite(delta)) {
+			return;
+		}
+
+		if (this.state !== State.Idle) {
+			throw new Error('Cant modify splitview');
+		}
+
+		this.state = State.Busy;
+		try {
+			const before = this.viewItems[index];
+			const after = this.viewItems[index + 1];
+			const minDelta = Math.max(before.minimumSize - before.size, after.size - after.maximumSize);
+			const maxDelta = Math.min(before.maximumSize - before.size, after.size - after.minimumSize);
+			this.resize(index, Math.round(delta), undefined, undefined, undefined, minDelta, maxDelta);
+			this.layoutViews();
+			this.saveProportions();
+		} finally {
+			this.state = State.Idle;
+		}
+	}
+
+	/**
 	 * Returns whether all other {@link IView views} are at their minimum size.
 	 */
 	isViewExpanded(index: number): boolean {
@@ -1228,9 +1255,25 @@ export class SplitView<TLayoutContext = undefined, TView extends IView<TLayoutCo
 		}
 
 		const size = Math.floor(flexibleSize / flexibleViewItems.length);
+		let delta = flexibleSize;
+		let constrained = false;
 
 		for (const item of flexibleViewItems) {
 			item.size = clamp(size, item.minimumSize, item.maximumSize);
+			delta -= item.size;
+			constrained ||= item.size !== size;
+		}
+
+		// Leave rounding alone, but share the cost of a constraint among peers in resize priority order.
+		if (constrained) {
+			for (const priority of [LayoutPriority.High, LayoutPriority.Normal, LayoutPriority.Low]) {
+				if (delta === 0) {
+					break;
+				}
+
+				const peers = flexibleViewItems.filter(item => (item.priority ?? LayoutPriority.Normal) === priority);
+				delta = this.distributeSizeDelta(peers, delta);
+			}
 		}
 
 		const indexes = range(this.viewItems.length);
@@ -1238,6 +1281,31 @@ export class SplitView<TLayoutContext = undefined, TView extends IView<TLayoutCo
 		const highPriorityIndexes = indexes.filter(i => this.viewItems[i].priority === LayoutPriority.High);
 
 		this.relayout(lowPriorityIndexes, highPriorityIndexes);
+	}
+
+	private distributeSizeDelta(items: ViewItem<TLayoutContext, TView>[], delta: number): number {
+		while (delta !== 0) {
+			// Each pass pins at least one more view at the limit that prevents it from resizing.
+			items = items.filter(item => delta < 0 ? item.size > item.minimumSize : item.size < item.maximumSize);
+			if (items.length === 0) {
+				break;
+			}
+
+			const total = items.reduce((sum, item) => sum + item.size, delta);
+			const size = Math.floor(total / items.length);
+			let remainder = total - size * items.length;
+			delta = 0;
+			for (let i = items.length - 1; i >= 0; i--) {
+				const item = items[i];
+				const extra = Math.min(1, remainder);
+				remainder -= extra;
+				const share = size + extra;
+				item.size = clamp(share, item.minimumSize, item.maximumSize);
+				delta += share - item.size;
+			}
+		}
+
+		return delta;
 	}
 
 	/**

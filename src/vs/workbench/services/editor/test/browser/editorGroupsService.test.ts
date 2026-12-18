@@ -6,7 +6,7 @@
 import assert from 'assert';
 import { createSandbox } from 'sinon';
 import { Action } from '../../../../../base/common/actions.js';
-import { DeferredPromise } from '../../../../../base/common/async.js';
+import { DeferredPromise, timeout } from '../../../../../base/common/async.js';
 import { workbenchInstantiationService, registerTestEditor, TestFileEditorInput, TestEditorPart, TestServiceAccessor, ITestInstantiationService, workbenchTeardown, createEditorParts, TestEditorParts, TestLayoutService, TestMenuService } from '../../../../test/browser/workbenchTestServices.js';
 import { IMenu, IMenuService, MenuId } from '../../../../../platform/actions/common/actions.js';
 import { GroupDirection, GroupsOrder, MergeGroupMode, GroupOrientation, GroupLocation, isEditorGroup, IEditorGroupsService, GroupsArrangement, IEditorGroupContextKeyProvider, GroupActivationReason, IEditorGroupActivationEvent } from '../../common/editorGroupsService.js';
@@ -18,6 +18,7 @@ import { MockScopableContextKeyService } from '../../../../../platform/keybindin
 import { ConfirmResult } from '../../../../../platform/dialogs/common/dialogs.js';
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
+import { DiffEditorInput } from '../../../../common/editor/diffEditorInput.js';
 import { SideBySideEditorInput } from '../../../../common/editor/sideBySideEditorInput.js';
 import { IGroupModelChangeEvent, IGroupEditorMoveEvent, IGroupEditorOpenEvent } from '../../../../common/editor/editorGroupModel.js';
 import { TestInstantiationService } from '../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
@@ -27,6 +28,8 @@ import { IContextKeyService, RawContextKey } from '../../../../../platform/conte
 import { Emitter } from '../../../../../base/common/event.js';
 import { isEqual } from '../../../../../base/common/resources.js';
 import { CloseAllEditorGroupsAction } from '../../../../browser/parts/editor/editorActions.js';
+import { CommandsRegistry } from '../../../../../platform/commands/common/commands.js';
+import '../../../../browser/actions/layoutActions.js';
 import { prepareMoveCopyEditors } from '../../../../browser/parts/editor/editor.js';
 import { IWorkbenchLayoutService, Parts, Position } from '../../../layout/browser/layoutService.js';
 import { ActiveEditorContext } from '../../../../common/contextkeys.js';
@@ -876,6 +879,70 @@ suite('EditorGroupsService', () => {
 		assert.strictEqual(group.isEmpty, true);
 	});
 
+	for (const stillDirty of [false, true]) {
+		test(`closeEditor waits for a pending save and ${stillDirty ? 'honors Cancel for remaining edits' : 'closes without prompting'}`, async () => {
+			const [part, instantiationService] = await createPart();
+			const accessor = instantiationService.createInstance(TestServiceAccessor);
+			let confirmations = 0;
+			accessor.fileDialogService.showSaveConfirm = async () => {
+				confirmations++;
+				return ConfirmResult.CANCEL;
+			};
+			const group = part.activeGroup;
+			const input = createTestFileEditorInput(URI.file('foo/bar'), TEST_EDITOR_INPUT_ID);
+			input.dirty = true;
+			await group.openEditor(input);
+
+			const save = new DeferredPromise<void>();
+			input.joinPendingSave = async () => {
+				await save.p;
+				input.dirty = stillDirty;
+			};
+			const closing = stillDirty ? group.closeEditor(input) : group.closeEditors([input]);
+			await save.complete();
+
+			assert.deepStrictEqual({ closed: await closing, open: group.contains(input), confirmations }, { closed: !stillDirty, open: stillDirty, confirmations: stillDirty ? 1 : 0 });
+		});
+	}
+
+	test('closeEditor still asks for confirmation when a pending save rejects', async () => {
+		const [part, instantiationService] = await createPart();
+		const accessor = instantiationService.createInstance(TestServiceAccessor);
+		const group = part.activeGroup;
+		const input = createTestFileEditorInput(URI.file('foo/bar'), TEST_EDITOR_INPUT_ID);
+		input.dirty = true;
+		input.joinPendingSave = async () => { throw new Error('Write failed'); };
+		await group.openEditor(input);
+
+		let prompted = false;
+		accessor.fileDialogService.showSaveConfirm = async () => {
+			prompted = true;
+			return ConfirmResult.CANCEL;
+		};
+
+		const closed = await group.closeEditor(input);
+		assert.deepStrictEqual({ prompted, closed, open: group.contains(input), dirty: input.isDirty() }, { prompted: true, closed: false, open: true, dirty: true });
+	});
+
+	test('closeEditor waits for the modified side of a diff to finish saving', async () => {
+		const [part, instantiationService] = await createPart();
+		const group = part.activeGroup;
+		const original = createTestFileEditorInput(URI.file('foo/original'), TEST_EDITOR_INPUT_ID);
+		const modified = createTestFileEditorInput(URI.file('foo/modified'), TEST_EDITOR_INPUT_ID);
+		const diff = disposables.add(instantiationService.createInstance(DiffEditorInput, undefined, undefined, original, modified, undefined));
+		await group.openEditor(diff);
+
+		const save = new DeferredPromise<void>();
+		modified.dirty = true;
+		modified.joinPendingSave = () => save.p;
+		instantiationService.createInstance(TestServiceAccessor).fileDialogService.setConfirmResult(ConfirmResult.CANCEL);
+		const closing = group.closeEditor(diff);
+		modified.dirty = false;
+		await save.complete();
+
+		assert.strictEqual(await closing, true);
+	});
+
 	test('closeEditor - dirty editor handling', async () => {
 		const [part, instantiationService] = await createPart();
 
@@ -1255,6 +1322,28 @@ suite('EditorGroupsService', () => {
 
 		await group.closeAllEditors();
 		assert.strictEqual(group.isEmpty, true);
+	});
+
+	test('closeAllEditors does not reuse a single close waiting for a save', async () => {
+		const [part, instantiationService] = await createPart();
+		const group = part.activeGroup;
+		const saving = createTestFileEditorInput(URI.file('foo/saving'), TEST_EDITOR_INPUT_ID);
+		const active = createTestFileEditorInput(URI.file('foo/active'), TEST_EDITOR_INPUT_ID);
+		await group.openEditor(saving, { pinned: true });
+		await group.openEditor(active, { pinned: true });
+
+		const save = new DeferredPromise<void>();
+		saving.dirty = true;
+		saving.joinPendingSave = () => save.p;
+		instantiationService.createInstance(TestServiceAccessor).fileDialogService.setConfirmResult(ConfirmResult.CANCEL);
+		const closing = group.closeEditor(saving);
+		const closingAll = group.closeAllEditors();
+		await timeout(0); // Let Close All check the clean active editor before the next edit.
+		active.dirty = true;
+		saving.dirty = false;
+		await save.complete();
+
+		assert.deepStrictEqual({ closed: await closing, closedAll: await closingAll, open: group.contains(active) }, { closed: true, closedAll: false, open: true });
 	});
 
 	test('closeAllEditors - dirty editor handling', async () => {
@@ -2352,6 +2441,59 @@ suite('EditorGroupsService', () => {
 		assert.strictEqual(rootGroup.isLocked, false);
 		part.removeGroup(leftGroup);
 		assert.strictEqual(rootGroup.isLocked, false);
+	});
+
+	for (const [suffix, direction] of [
+		['Left', GroupDirection.LEFT], ['Right', GroupDirection.RIGHT],
+		['Up', GroupDirection.UP], ['Down', GroupDirection.DOWN]
+	] as const) {
+		test(`resize editor ${suffix} command supports custom increments`, async () => {
+			const [part, instantiationService] = await createPart();
+			part.layout(1500, 1500, 0, 0);
+			const active = part.activeGroup;
+			const neighbor = part.addGroup(active, direction);
+			part.arrangeGroups(GroupsArrangement.EVEN);
+			const command = CommandsRegistry.getCommand(`workbench.action.resizeEditor${suffix}`)!;
+			const axis = direction === GroupDirection.LEFT || direction === GroupDirection.RIGHT ? 'width' : 'height';
+			const initial = part.getSize(active)[axis];
+
+			instantiationService.invokeFunction(command.handler);
+			assert.strictEqual(part.getSize(active)[axis], initial + 60);
+			instantiationService.invokeFunction(command.handler, { increment: -25 });
+			assert.strictEqual(part.getSize(active)[axis], initial + 35);
+			for (const increment of [0, NaN, Infinity, 'invalid']) {
+				instantiationService.invokeFunction(command.handler, { increment });
+			}
+			assert.deepStrictEqual({
+				size: part.getSize(active)[axis],
+				neighborSize: part.getSize(neighbor)[axis],
+				activeGroup: part.activeGroup.id
+			}, { size: initial + 35, neighborSize: initial - 35, activeGroup: active.id });
+		});
+	}
+
+	test('resize group towards a specific neighbor', async () => {
+		const [parts] = await createParts();
+		const part = parts.testMainPart;
+		part.layout(1500, 800, 0, 0);
+		const left = part.activeGroup;
+		const middle = part.addGroup(left, GroupDirection.RIGHT);
+		const right = part.addGroup(middle, GroupDirection.RIGHT);
+		part.arrangeGroups(GroupsArrangement.EVEN);
+		part.activateGroup(middle);
+		const groups = [left, middle, right];
+		const sizes = groups.map(group => part.getSize(group));
+
+		parts.resizeGroup(middle.id, GroupDirection.LEFT, 60);
+		assert.deepStrictEqual(groups.map(group => part.getSize(group)), [
+			{ ...sizes[0], width: sizes[0].width - 60 },
+			{ ...sizes[1], width: sizes[1].width + 60 },
+			sizes[2]
+		]);
+		assert.strictEqual(part.activeGroup, middle);
+
+		parts.resizeGroup(middle, GroupDirection.LEFT, -60);
+		assert.deepStrictEqual(groups.map(group => part.getSize(group)), sizes);
 	});
 
 	test('maximize editor group', async () => {

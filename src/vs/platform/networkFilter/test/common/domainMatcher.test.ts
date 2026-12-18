@@ -479,6 +479,35 @@ suite('domainMatcher', () => {
 			});
 		});
 
+		test('denying a local address covers alternate loopback addresses without widening allows', () => {
+			const domains = [
+				'localhost',
+				'127.0.0.1',
+				'0.0.0.0',
+				'0.1.2.3',
+				'127.0.0.2',
+				'127.1.2.3',
+				'[::1]',
+				'[::ffff:7f00:1]',
+				'[::ffff:7f00:2]',
+				'[::]',
+			];
+			const deniedPatterns = ['localhost', '127.0.0.1', '0', '::1'];
+
+			assert.deepStrictEqual({
+				denied: deniedPatterns.map(pattern => domains.map(domain => isDomainAllowed(domain, [], [pattern]))),
+				allowedControls: [
+					isDomainAllowed('safe.example.invalid', [], ['127.0.0.1']),
+					isDomainAllowed('127.0.0.2', ['127.0.0.2'], []),
+					isDomainAllowed('[::1]', ['[::1]'], []),
+					isDomainAllowed('127.0.0.1', [], ['sub.localhost']),
+				],
+			}, {
+				denied: deniedPatterns.map(() => domains.map(() => false)),
+				allowedControls: [true, true, true, true],
+			});
+		});
+
 		test('wildcard allowed with specific deny', () => {
 			assert.strictEqual(isDomainAllowed('safe.com', ['*'], ['evil.com']), true);
 			assert.strictEqual(isDomainAllowed('evil.com', ['*'], ['evil.com']), false);

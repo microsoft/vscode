@@ -46,6 +46,52 @@ const editorConfiguration = z.object({
 	lineHeight: z.optional(z.number()),
 });
 const selection = z.object({ anchor: offset, active: offset });
+/** An action of a comment thread or comment, which the extension host runs. */
+const commentAction = z.object({
+	id: z.string(),
+	label: z.string(),
+	/** A codicon id. */
+	icon: z.optional(z.string()),
+	inline: z.boolean(),
+	enabled: z.boolean(),
+});
+const commentReaction = z.object({
+	label: z.string(),
+	/** A URI that the webview can load. */
+	icon: z.optional(z.string()),
+	count: z.int(),
+	hasReacted: z.boolean(),
+	toggleActionId: z.optional(z.string()),
+});
+const comment = z.object({
+	id: z.string(),
+	/** Markdown. */
+	body: z.string(),
+	/** The body rendered to sanitized HTML by the workbench. */
+	renderedBody: z.string(),
+	/** Opens a link of the rendered body; run with the link's `data-href` as text. */
+	openLinkActionId: z.string(),
+	author: z.string(),
+	/** A URI that the webview can load. */
+	authorIcon: z.optional(z.string()),
+	/** An ISO 8601 date. */
+	timestamp: z.optional(z.string()),
+	actions: z.readonly(z.array(commentAction)),
+	/** Set while the comment is edited: the actions that end the edit, which take the edited text. */
+	editActions: z.optional(z.readonly(z.array(commentAction))),
+	reactions: z.readonly(z.array(commentReaction)),
+	reactionPicker: z.readonly(z.array(commentReaction)),
+});
+const commentThread = z.extend(range, {
+	id: z.string(),
+	label: z.optional(z.string()),
+	state: z.optional(z.enum(['unresolved', 'resolved'])),
+	collapsed: z.boolean(),
+	comments: z.readonly(z.array(comment)),
+	actions: z.readonly(z.array(commentAction)),
+	/** The actions of the reply box, which take its text. Empty when the thread can't be replied to. */
+	replyActions: z.readonly(z.array(commentAction)),
+});
 export const navigationState = z.object({
 	version,
 	revision: offset,
@@ -234,7 +280,7 @@ export const markdownEditorHost = defineInterface({ id: 'markdown.editor.host' }
 	disposeCodeBlockEditorHostTransport: requestType(runtime, z.void()),
 	codeBlockEditorDiagnostic: notificationType(z.object({ message: z.string() })),
 	addComment: requestType(z.extend(range, { text: z.string(), version }), z.void()),
-	deleteComment: requestType(z.object({ id: z.string() }), z.void()),
+	runCommentAction: requestType(z.object({ actionId: z.string(), text: z.optional(z.string()) }), z.void()),
 	highlight: requestType(z.object({ source: z.string(), languageId: z.string() }), highlightResult),
 	prepareRename: requestType(z.object({ requestId: offset, offset, version }), z.extend(range, { placeholder: z.string(), version })),
 	rename: requestType(z.object({ requestId: offset, newName: z.string() }), z.void()),
@@ -262,10 +308,10 @@ export const markdownEditorRenderer = defineInterface({ id: 'markdown.editor.ren
 	})),
 	comments: notificationType(z.object({
 		version,
-		comments: z.readonly(z.array(z.extend(range, { id: z.string(), body: z.string(), author: z.optional(z.string()) }))),
-		acceptsComments: z.boolean(),
+		threads: z.readonly(z.array(commentThread)),
+		canCreateThread: z.boolean(),
 	})),
-	revealComment: notificationType(z.object({ id: z.string() })),
+	revealCommentThread: notificationType(z.object({ id: z.string() })),
 	revealLinkTarget: requestType(z.extend(range, { selectionStart: offset, version }), z.void()),
 	captureNavigationState: requestType(z.object({}), navigationState),
 	revealRange: requestType(z.extend(range, {
@@ -284,6 +330,10 @@ export type MarkdownEditorHost = InterfaceClient<typeof markdownEditorHost>;
 export type MarkdownEditorRenderer = InterfaceClient<typeof markdownEditorRenderer>;
 export type MarkdownEditorVersion = z.infer<typeof version>;
 export type MarkdownEditorConfiguration = z.infer<typeof editorConfiguration>;
+export type MarkdownEditorCommentThread = z.infer<typeof commentThread>;
+export type MarkdownEditorComment = z.infer<typeof comment>;
+export type MarkdownEditorCommentAction = z.infer<typeof commentAction>;
+export type MarkdownEditorCommentReaction = z.infer<typeof commentReaction>;
 export type CodeBlockEditorProviderDefinition = z.infer<typeof codeBlockEditorProvider>;
 export type ResolvedCodeBlockEditor = z.infer<typeof resolvedCodeBlockEditor>;
 export type HighlightResult = z.infer<typeof highlightResult>;

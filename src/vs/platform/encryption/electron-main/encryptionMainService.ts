@@ -34,7 +34,7 @@ export class EncryptionMainService implements IEncryptionMainService {
 	async encrypt(value: string): Promise<string> {
 		this.logService.trace('[EncryptionMainService] Encrypting value...');
 		try {
-			const result = JSON.stringify(safeStorage.encryptString(value));
+			const result = JSON.stringify(await safeStorage.encryptStringAsync(value));
 			this.logService.trace('[EncryptionMainService] Encrypted value.');
 			return result;
 		} catch (e) {
@@ -53,7 +53,7 @@ export class EncryptionMainService implements IEncryptionMainService {
 			const bufferToDecrypt = Buffer.from(parsedValue.data);
 
 			this.logService.trace('[EncryptionMainService] Decrypting value...');
-			const result = safeStorage.decryptString(bufferToDecrypt);
+			const { result } = await safeStorage.decryptStringAsync(bufferToDecrypt);
 			this.logService.trace('[EncryptionMainService] Decrypted value.');
 			return result;
 		} catch (e) {
@@ -62,11 +62,11 @@ export class EncryptionMainService implements IEncryptionMainService {
 		}
 	}
 
-	isEncryptionAvailable(): Promise<boolean> {
+	async isEncryptionAvailable(): Promise<boolean> {
 		this.logService.trace('[EncryptionMainService] Checking if encryption is available...');
-		const result = safeStorage.isEncryptionAvailable();
+		const result = await safeStorage.isAsyncEncryptionAvailable();
 		this.logService.trace('[EncryptionMainService] Encryption is available: ', result);
-		return Promise.resolve(result);
+		return result;
 	}
 
 	getKeyStorageProvider(): Promise<KnownStorageProvider> {

@@ -68,6 +68,34 @@ function stubMenubarServices(instantiationService: TestInstantiationService): vo
 suite('TitlebarPart layout', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
 
+	test('keeps web title actions as far from the window edge as on macOS desktop', () => {
+		const workbench = append(document.body, $('.monaco-workbench'));
+		store.add(toDisposable(() => workbench.remove()));
+		workbench.style.setProperty('--vscode-spacing-size80', '8px');
+		const titlebar = append(workbench, $('.part.titlebar'));
+		const container = append(titlebar, $('.titlebar-container.has-center'));
+		append(container, $('.titlebar-left'));
+		append(container, $('.titlebar-center'));
+		const right = append(container, $('.titlebar-right'));
+		const toolbar = append(right, $('.action-toolbar-container'));
+		const action = append(toolbar, $('.action-item'));
+		action.style.width = '22px';
+
+		const insets = () => [1200, 480].map(width => {
+			workbench.style.width = `${width}px`;
+			return titlebar.getBoundingClientRect().right - action.getBoundingClientRect().right;
+		});
+
+		workbench.classList.add('mac');
+		const desktop = insets();
+		workbench.classList.add('web');
+		append(right, $('.window-controls-container'));
+		const web = insets();
+		workbench.classList.replace('mac', 'windows');
+		container.classList.remove('has-center');
+		assert.deepStrictEqual({ web, webWithoutCenter: insets() }, { web: desktop, webWithoutCenter: desktop });
+	});
+
 	test('spaces center-adjacent actions like navigation actions beside the command center', () => {
 		const measure = (inputClass: string) => {
 			const workbench = append(document.body, $('.monaco-workbench'));

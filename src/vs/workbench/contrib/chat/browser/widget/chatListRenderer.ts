@@ -6262,8 +6262,6 @@ export class ChatListItemRenderer extends Disposable implements ITreeRenderer<Ch
 
 		// If carousel is already used or response is complete/canceled, render summary inline in the list
 		const responseIsComplete = isResponseVM(context.element) && context.element.isComplete;
-		const inputPartHasCarousel = widget?.input.questionCarousel !== undefined;
-
 		if (carousel.isUsed || responseIsComplete) {
 			if (responseIsComplete && !carousel.isUsed && isResponseVM(context.element) && carousel.resolveId) {
 				carousel.data = {};
@@ -6280,12 +6278,10 @@ export class ChatListItemRenderer extends Disposable implements ITreeRenderer<Ch
 			// Clear the carousel from the input area once it has been answered or when the
 			// whole response completes. `carousel.isUsed` covers externally completed
 			// flows (for example, a remote answer winning over the local input UI).
-			if (inputPartHasCarousel) {
-				if (carousel.isUsed) {
-					widget?.input.clearQuestionCarousel(undefined, carouselKey);
-				} else if (responseIsComplete && responseId) {
-					widget?.input.clearQuestionCarousel(responseId);
-				}
+			if (carousel.isUsed) {
+				widget?.input.clearQuestionCarousel(undefined, carouselKey);
+			} else if (responseIsComplete && responseId) {
+				widget?.input.clearQuestionCarousel(responseId);
 			}
 
 			const part = this.instantiationService.createInstance(ChatQuestionCarouselPart, carousel, context, {

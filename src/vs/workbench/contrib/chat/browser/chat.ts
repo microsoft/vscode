@@ -604,7 +604,8 @@ export interface IChatWidget {
 	focus(item: ChatTreeItem): void;
 	getSibling(item: ChatTreeItem, type: 'next' | 'previous'): ChatTreeItem | undefined;
 	getFocus(): ChatTreeItem | undefined;
-	setInput(query?: string): void;
+	/** Replaces the input, optionally keeping the existing draft in the undo history. */
+	setInput(query?: string, options?: { undoable: boolean }): void;
 	getInput(): string;
 	refreshParsedInput(): void;
 	/** Floats persistent input content and reserves matching space below the transcript. */
