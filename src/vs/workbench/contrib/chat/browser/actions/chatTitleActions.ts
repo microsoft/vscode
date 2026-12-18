@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { isAncestorOfActiveElement } from '../../../../../base/browser/dom.js';
+import { Event } from '../../../../../base/common/event.js';
 import { DisposableStore } from '../../../../../base/common/lifecycle.js';
 import { Codicon } from '../../../../../base/common/codicons.js';
 import { marked } from '../../../../../base/common/marked/marked.js';
@@ -230,7 +231,8 @@ export function registerChatTitleActions(): DisposableStore {
 				&& !chatModel.isReadOnly.get() && !chatModel.isInputBlocked.get() && !chatModel.hasActiveRequest.get();
 			const chatRequests = chatModel.getRequests();
 			const request = chatRequests.find(candidate => candidate.id === item.requestId);
-			if (!request || !canRetry() || chatModel.checkpoint || chatRequests.some(candidate => candidate.shouldBeRemovedOnSend)) {
+			const hasPendingEdits = () => chatModel.checkpoint || chatModel.getRequests().some(candidate => candidate.shouldBeRemovedOnSend);
+			if (!request || !canRetry() || hasPendingEdits()) {
 				return;
 			}
 			const mode = widget.input.currentModeKind;
@@ -238,8 +240,16 @@ export function registerChatTitleActions(): DisposableStore {
 				return;
 			}
 			if (focusedWidget) {
-				chatAccessibilityService.acceptRequest(item.sessionResource);
-				return focusedWidget.rerunLastRequest();
+				// A resend can be declined before the replacement request is created.
+				const accepted = Event.once(Event.filter(chatModel.onDidChange, e => e.kind === 'addRequest' && e.request.message === request.message))(() => {
+					chatAccessibilityService.acceptRequest(item.sessionResource, false, chatModel);
+				});
+				try {
+					await focusedWidget.rerunLastRequest();
+				} finally {
+					accepted.dispose();
+				}
+				return;
 			}
 			if (mode === ChatModeKind.Edit || mode === ChatModeKind.Agent) {
 				const currentEditingSession = chatModel.editingSession;
@@ -271,7 +281,7 @@ export function registerChatTitleActions(): DisposableStore {
 					await configurationService.updateValue('chat.editing.confirmEditRequestRetry', false);
 				}
 
-				if (!canRetry() || chatModel.getRequests().at(-1) !== request) {
+				if (!canRetry() || hasPendingEdits() || chatModel.getRequests().at(-1) !== request) {
 					return;
 				}
 				await currentEditingSession.restoreSnapshot(item.requestId, undefined);

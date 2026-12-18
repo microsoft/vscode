@@ -5,6 +5,7 @@
 
 import assert from 'assert';
 import { mainWindow } from '../../../../../../base/browser/window.js';
+import { Emitter } from '../../../../../../base/common/event.js';
 import { MarkdownString } from '../../../../../../base/common/htmlContent.js';
 import { IDisposable, toDisposable } from '../../../../../../base/common/lifecycle.js';
 import { observableValue } from '../../../../../../base/common/observable.js';
@@ -21,7 +22,7 @@ import { IHostService } from '../../../../../services/host/browser/host.js';
 import { IChatWidgetService, IChatWidget, IChatAccessibilityService } from '../../../browser/chat.js';
 import { IChatEditingSession, IModifiedFileEntry } from '../../../common/editing/chatEditingService.js';
 import { type IChatSendRequestOptions, IChatService } from '../../../common/chatService/chatService.js';
-import { IChatModel, IChatRequestModel } from '../../../common/model/chatModel.js';
+import { IChatChangeEvent, IChatModel, IChatRequestModel } from '../../../common/model/chatModel.js';
 import { IChatResponseViewModel, IChatScheduledRequestViewModel } from '../../../common/model/chatViewModel.js';
 import { ChatModeKind } from '../../../common/constants.js';
 import { CommandsRegistry } from '../../../../../../platform/commands/common/commands.js';
@@ -52,10 +53,11 @@ suite('RetryChatAction', () => {
 	}
 
 	function createMockRequest(id: string): IChatRequestModel {
-		return {
+		return upcastPartial<IChatRequestModel>({
 			id,
+			message: { text: id, parts: [] },
 			attempt: 0,
-		} as IChatRequestModel;
+		});
 	}
 
 	function createMockEditingSession(entriesModifiedByRequest: IModifiedFileEntry[]): IChatEditingSession {
@@ -66,7 +68,10 @@ suite('RetryChatAction', () => {
 	}
 
 	function createMockModel(requests: IChatRequestModel[], editingSession?: IChatEditingSession) {
+		const changes = store.add(new Emitter<IChatChangeEvent>());
 		return {
+			changes,
+			onDidChange: changes.event,
 			editingSession,
 			isReadOnly: observableValue('isReadOnly', false),
 			isInputBlocked: observableValue('isInputBlocked', false),
@@ -108,7 +113,10 @@ suite('RetryChatAction', () => {
 		const widget = upcastPartial<IChatWidget>({
 			...createMockWidget(editingSession ? ChatModeKind.Edit : ChatModeKind.Ask, model, response),
 			domNode,
-			rerunLastRequest: async () => { resent.push('rerun'); },
+			rerunLastRequest: async () => {
+				resent.push('rerun');
+				model.changes.fire({ kind: 'addRequest', request: { ...requests[1], id: 'replacement' } });
+			},
 		});
 		instantiationService.set(IHostService, upcastPartial<IHostService>({ hasFocus: true }));
 		instantiationService.set(IChatWidgetService, new class extends MockChatWidgetService {
@@ -157,6 +165,25 @@ suite('RetryChatAction', () => {
 		assert.deepStrictEqual(resent, []);
 	});
 
+	test('does not restore if an undo occurs during confirmation', async () => {
+		const editingSession = createMockEditingSession([]);
+		editingSession.hasEditsInRequest = () => true;
+		editingSession.restoreSnapshot = async () => assert.fail('unexpected restore');
+		const response = createMockResponseVM(session, 'last');
+		const { retry, requests, resent } = setupRetry(response, editingSession);
+		const configuration = new TestConfigurationService();
+		await configuration.setUserConfiguration('chat.editing.confirmEditRequestRetry', true);
+		instantiationService.set(IConfigurationService, configuration);
+		instantiationService.set(IDialogService, upcastPartial<IDialogService>({
+			confirm: async () => {
+				requests[1].shouldBeRemovedOnSend = { requestId: 'last' };
+				return { confirmed: true };
+			},
+		}));
+		await retry(response);
+		assert.deepStrictEqual(resent, []);
+	});
+
 	test('does not resend when a newer request arrives during snapshot restore', async () => {
 		const editingSession = createMockEditingSession([]);
 		const response = createMockResponseVM(session, 'last');
@@ -182,6 +209,14 @@ suite('RetryChatAction', () => {
 		Object.assign(widget.input, { isManagedSettingsRefreshBlocked: true });
 		await retry();
 		assert.deepStrictEqual({ resent, announcements }, { resent: [], announcements: [] });
+	});
+
+	test('a declined rerun does not announce a sent request or observe later sends', async () => {
+		const { retry, widget, model, requests, announcements } = setupRetry(createMockResponseVM(session, 'last'));
+		widget.rerunLastRequest = async () => { };
+		await retry();
+		model.changes.fire({ kind: 'addRequest', request: requests[1] });
+		assert.deepStrictEqual(announcements, []);
 	});
 
 	test('an older explicit response cannot interrupt a turn awaiting approval', async () => {
