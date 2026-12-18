@@ -65,7 +65,7 @@ import { ChatContextKeys } from '../../common/actions/chatContextKeys.js';
 import { IChatProgressResponseContent, IChatTextEditGroup } from '../../common/model/chatModel.js';
 import { chatSubcommandLeader, IParsedChatRequest } from '../../common/requestParser/chatParserTypes.js';
 import { TerminalToolId } from '../../common/tools/terminalToolIds.js';
-import { ChatAgentVoteDirection, ChatErrorLevel, ChatRequestQueueKind, ElicitationState, IChatConfirmation, IChatContentReference, IChatDisabledClaudeHooksPart, IChatElicitationRequest, IChatElicitationRequestSerialized, IChatExtensionsContent, IChatExternalEdit, IChatFollowup, IChatHookPart, IChatMarkdownContent, IChatMcpServersStarting, IChatMcpServersStartingSerialized, IChatMultiDiffData, IChatMultiDiffDataSerialized, IChatPlanReview, IChatPlanReviewResult, IChatPullRequestContent, IChatQuestionAnswerValue, IChatQuestionAnswers, IChatQuestionCarousel, IChatService, IChatTask, IChatTaskSerialized, IChatThinkingPart, IChatToolInvocation, IChatToolInvocationSerialized, IChatTreeData, IChatUndoStop, IChatUsageModelTotal, isChatFollowup } from '../../common/chatService/chatService.js';
+import { ChatAgentVoteDirection, ChatErrorLevel, ChatRequestQueueKind, ElicitationState, IChatConfirmation, IChatContentReference, IChatDisabledClaudeHooksPart, IChatElicitationRequest, IChatElicitationRequestSerialized, IChatExtensionsContent, IChatExternalEdit, IChatFollowup, IChatHookPart, IChatMarkdownContent, IChatMcpServersStarting, IChatMcpServersStartingSerialized, IChatMultiDiffData, IChatMultiDiffDataSerialized, IChatPlanReview, IChatPlanReviewResult, IChatPullRequestContent, IChatQuestionAnswerValue, IChatQuestionAnswers, IChatQuestionCarousel, IChatService, IChatTask, IChatTaskSerialized, IChatThinkingPart, IChatToolInvocation, IChatToolInvocationSerialized, IChatTreeData, IChatUndoStop, IChatUsageModelTotal, isChatFollowup, isLegacyChatTerminalToolInvocationData } from '../../common/chatService/chatService.js';
 import { ChatPlanReviewData } from '../../common/model/chatProgressTypes/chatPlanReviewData.js';
 import { ChatQuestionCarouselData, maskPasswordAnswers } from '../../common/model/chatProgressTypes/chatQuestionCarouselData.js';
 import { localChatSessionType } from '../../common/chatSessionsService.js';
@@ -812,18 +812,11 @@ export function isAnchorTarget(target: EventTarget | null): boolean {
 
 type PersistentBackgroundToolInvocation = IChatToolInvocation | IChatToolInvocationSerialized;
 
-interface IPersistentBackgroundToolCacheEntry {
-	processedPartCount: number;
-	lastProcessedPart: IChatProgressResponseContent | undefined;
-	readonly toolInvocations: PersistentBackgroundToolInvocation[];
-}
-
 class PersistentBackgroundResponseActivity extends Disposable {
-	private readonly cache: IPersistentBackgroundToolCacheEntry = {
-		processedPartCount: 0,
-		lastProcessedPart: undefined,
-		toolInvocations: [],
-	};
+	private parts: readonly IChatProgressResponseContent[] | undefined;
+	private processedPartCount = 0;
+	private lastProcessedPart: IChatProgressResponseContent | undefined;
+	private readonly backgroundTools = new Set<PersistentBackgroundToolInvocation>();
 	private readonly toolObservers = this._register(new DisposableMap<IChatToolInvocation>());
 	activity: IPersistentBackgroundActivity = { activeSubagentCount: 0, activeBackgroundTerminalCount: 0 };
 
@@ -838,35 +831,38 @@ class PersistentBackgroundResponseActivity extends Disposable {
 
 	private refresh(notify: boolean): void {
 		const parts = this.response.response.value;
-		const retainedPrefix = this.cache.processedPartCount <= parts.length
-			&& (this.cache.processedPartCount === 0 || this.cache.lastProcessedPart === parts[this.cache.processedPartCount - 1]);
-		if (!retainedPrefix) {
-			this.cache.processedPartCount = 0;
-			this.cache.lastProcessedPart = undefined;
-			this.cache.toolInvocations.length = 0;
+		const boundary = parts[this.processedPartCount - 1];
+		// Streaming replaces the last text object in place, without replacing any tools.
+		const mergedText = this.processedPartCount === parts.length
+			&& (boundary?.kind === 'markdownContent' || boundary?.kind === 'thinking')
+			&& boundary.kind === this.lastProcessedPart?.kind;
+		if (parts !== this.parts || (boundary !== this.lastProcessedPart && !mergedText)) {
+			this.processedPartCount = 0;
+			this.backgroundTools.clear();
 			this.toolObservers.clearAndDisposeAll();
 		}
-		for (let index = this.cache.processedPartCount; index < parts.length; index++) {
+		for (let index = this.processedPartCount; index < parts.length; index++) {
 			const part = parts[index];
-			if (part.kind === 'toolInvocation' || part.kind === 'toolInvocationSerialized') {
-				this.cache.toolInvocations.push(part);
-				if (part.kind === 'toolInvocation') {
-					let initialized = false;
-					this.toolObservers.set(part, autorun(reader => {
-						part.state.read(reader);
-						part.toolSpecificDataKind.read(reader);
-						if (initialized) {
-							this.refresh(true);
-						}
-						initialized = true;
-					}));
-				}
+			if (part.kind === 'toolInvocationSerialized') {
+				this.updateBackgroundTool(part);
+			} else if (part.kind === 'toolInvocation' && !this.toolObservers.has(part)) {
+				let initialized = false;
+				this.toolObservers.set(part, autorun(reader => {
+					part.state.read(reader);
+					part.toolSpecificDataKind.read(reader);
+					this.updateBackgroundTool(part);
+					if (initialized) {
+						this.refresh(true);
+					}
+					initialized = true;
+				}));
 			}
 		}
-		this.cache.processedPartCount = parts.length;
-		this.cache.lastProcessedPart = parts.at(-1);
+		this.parts = parts;
+		this.processedPartCount = parts.length;
+		this.lastProcessedPart = parts.at(-1);
 		const previous = this.activity;
-		const current = getPersistentBackgroundActivity(this.cache.toolInvocations);
+		const current = getPersistentBackgroundActivity(this.backgroundTools);
 		if (previous.activeSubagentCount === current.activeSubagentCount
 			&& previous.activeBackgroundTerminalCount === current.activeBackgroundTerminalCount) {
 			return;
@@ -874,6 +870,19 @@ class PersistentBackgroundResponseActivity extends Disposable {
 		this.activity = current;
 		if (notify) {
 			this.onDidChange(previous, current);
+		}
+	}
+
+	private updateBackgroundTool(tool: PersistentBackgroundToolInvocation): void {
+		// Restored subagent metadata and running terminals can change in place without a tool event.
+		const data = tool.toolSpecificData;
+		const canContinueInBackground = data?.kind === 'terminal' && !isLegacyChatTerminalToolInvocationData(data)
+			&& data.terminalCommandState?.exitCode === undefined && (!!data.terminalToolSessionId || !IChatToolInvocation.isComplete(tool));
+		if (isActiveSubagentToolInvocation(tool) || isActiveBackgroundTerminalToolInvocation(tool)
+			|| (tool.kind === 'toolInvocationSerialized' && data?.kind === 'subagent') || canContinueInBackground) {
+			this.backgroundTools.add(tool);
+		} else {
+			this.backgroundTools.delete(tool);
 		}
 	}
 }
@@ -7098,7 +7107,7 @@ export interface IPersistentBackgroundActivity {
 	readonly activeBackgroundTerminalCount: number;
 }
 
-export function getPersistentBackgroundActivity(parts: readonly IChatRendererContent[]): IPersistentBackgroundActivity {
+export function getPersistentBackgroundActivity(parts: Iterable<IChatRendererContent>): IPersistentBackgroundActivity {
 	const activeSubagents = new Set<string>();
 	const activeBackgroundTerminals = new Set<string>();
 	for (const part of parts) {
