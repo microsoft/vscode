@@ -241,7 +241,7 @@ export interface IAsyncFindProvider<T> {
 	startSession?(): void;
 
 	/** Rebind an active session to a replacement tree input before rerunning the current query. */
-	onDidChangeInput?(): void;
+	resetSession?(): void;
 
 	/**
 	 * `find` is called when the user types one or more character into the find input.
@@ -324,11 +324,11 @@ class AsyncFindController<TInput, T, TFilterData> extends FindController<T, TFil
 		this.taskQueue.trigger(() => this.applyPatternAsync()).catch(onUnexpectedError);
 	}
 
-	onDidChangeInput(): void {
-		if (this.activeSession && this.findProvider.onDidChangeInput) {
+	resetSession(): void {
+		if (this.activeSession && this.findProvider.resetSession) {
 			this.activeFindMetadata = undefined;
 			this.applyPattern(this.pattern);
-			this.findProvider.onDidChangeInput();
+			this.findProvider.resetSession();
 		}
 	}
 
@@ -795,7 +795,7 @@ export class AsyncDataTree<TInput, T, TFilterData = void> implements IDisposable
 		// Find providers can set the same input again to render their results.
 		if (this.root.element !== input) {
 			this.root.element = input!;
-			this.findController?.onDidChangeInput();
+			this.findController?.resetSession();
 		}
 
 		const viewStateContext: IAsyncDataTreeViewStateContext<TInput, T> | undefined = viewState && { viewState, focus: [], selection: [] };

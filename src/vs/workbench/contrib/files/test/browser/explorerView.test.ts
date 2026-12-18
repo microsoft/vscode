@@ -180,35 +180,32 @@ suite('Files - ExplorerView', () => {
 			});
 		});
 
-		test('top level suppresses only the duplicate, including when switching layouts', async () => {
-			const { model, createFilter, setLayout, add } = createExplorer();
+		test('top level suppresses the duplicate in both the tree and file operations', async () => {
+			const { model, createFilter, setLayout, add, configuration, fileService } = createExplorer();
 			const filter = createFilter();
 			const visible = () => {
-				const packages = add(model.roots[3], 'packages');
-				return [model.roots[2], add(packages, 'app'), add(packages, 'app-other')].map(item => filter.filter(item, TreeVisibility.Visible));
+				const root = model.roots[3];
+				const packages = add(root, 'packages');
+				const placeholder = new NewExplorerItem(fileService, configuration, NullFilesConfigurationService, root, true);
+				root.addChild(placeholder);
+				const rows = [model.roots[2], add(packages, 'app'), add(packages, 'app-other'), placeholder];
+				return { visible: rows.map(item => filter.filter(item, TreeVisibility.Visible)), destinations: model.findAll(project).map(item => item.root.resource) };
 			};
 			const before = visible();
 			await setLayout('topLevel');
 			const topLevel = visible();
 			await setLayout('default');
+			const defaults = { visible: [true, true, true, true], destinations: [project, repo] };
 			assert.deepStrictEqual({ before, topLevel, after: visible() }, {
-				before: [true, true, true], topLevel: [true, false, true], after: [true, true, true]
+				before: defaults, topLevel: { visible: [true, false, true, true], destinations: [project] }, after: defaults
 			});
-		});
-
-		test('top level keeps the New Folder input visible directly inside a root', () => {
-			const { model, configuration, createFilter, fileService } = createExplorer('topLevel');
-			const root = model.roots[0];
-			const placeholder = new NewExplorerItem(fileService, configuration, NullFilesConfigurationService, root, true);
-			root.addChild(placeholder);
-			assert.strictEqual(createFilter().filter(placeholder, TreeVisibility.Visible), true);
 		});
 
 		test('nested folders retain excludes and ignore files when their registered casing differs', async () => {
 			const { context, configuration, model, createFilter, setLayout, add, fileService } = createExplorer('default', ds.add(new class extends TestFileService {
 				override hasCapability() { return false; }
 			}));
-			const registered = URI.file('/Repo/packages/App');
+			const registered = URI.parse('file:///Repo/packages/App/');
 			context.setWorkspace(new Workspace('test', [repo, registered].map(toWorkspaceFolder), null, () => true));
 			await configuration.setUserConfiguration('files', { exclude: { 'local.txt': true } }, registered);
 			await configuration.setUserConfiguration('explorer', { excludeGitIgnore: true }, registered);
@@ -220,7 +217,12 @@ suite('Files - ExplorerView', () => {
 			filter.filter(add(app, '.gitignore', false), TreeVisibility.Visible);
 			await loaded;
 			const visible = ['local.txt', 'ignored.txt', 'main.txt'].filter(name => filter.filter(add(app, name, false), TreeVisibility.Visible));
-			assert.deepStrictEqual(visible, ['main.txt']);
+			const children = app.ensureWorkspaceFolderChildren();
+			await setLayout('topLevel');
+			const duplicate = add(add(model.roots[0], 'packages'), 'app');
+			assert.deepStrictEqual({
+				visible, registered: app.isWorkspaceFolder, children, duplicate: filter.filter(duplicate, TreeVisibility.Visible)
+			}, { visible: ['main.txt'], registered: true, children: [], duplicate: false });
 		});
 
 		test('nested projects remain reachable when ancestors omit children or reject enumeration', async () => {

@@ -12,7 +12,6 @@ import { ICompressedTreeNode } from '../../../../../base/browser/ui/tree/compres
 import { ICompressibleTreeRenderer } from '../../../../../base/browser/ui/tree/objectTree.js';
 import { IAsyncDataSource, ITreeFilter, ITreeNode, TreeFilterResult } from '../../../../../base/browser/ui/tree/tree.js';
 import { DeferredPromise, timeout } from '../../../../../base/common/async.js';
-import { VSBuffer } from '../../../../../base/common/buffer.js';
 import { CancellationToken, CancellationTokenSource } from '../../../../../base/common/cancellation.js';
 import { FuzzyScore } from '../../../../../base/common/filters.js';
 import { DisposableStore } from '../../../../../base/common/lifecycle.js';
@@ -23,17 +22,13 @@ import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/tes
 import { runWithFakedTimers } from '../../../../../base/test/common/virtualScheduling/index.js';
 import { IConfigurationChangeEvent, IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
-import { FileService } from '../../../../../platform/files/common/fileService.js';
 import { IFileService } from '../../../../../platform/files/common/files.js';
-import { InMemoryFileSystemProvider } from '../../../../../platform/files/common/inMemoryFilesystemProvider.js';
 import { TestInstantiationService } from '../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { IWorkbenchCompressibleAsyncDataTreeOptions, WorkbenchCompressibleAsyncDataTree } from '../../../../../platform/list/browser/listService.js';
-import { NullLogService } from '../../../../../platform/log/common/log.js';
 import { IUriIdentityService } from '../../../../../platform/uriIdentity/common/uriIdentity.js';
 import { UriIdentityService } from '../../../../../platform/uriIdentity/common/uriIdentityService.js';
 import { IWorkspaceContextService, toWorkspaceFolder } from '../../../../../platform/workspace/common/workspace.js';
 import { testWorkspace, Workspace } from '../../../../../platform/workspace/test/common/testWorkspace.js';
-import { FileSystemFileSearchProvider } from '../../../../services/search/common/fileSystemFileSearchProvider.js';
 import { IFileMatch, IFileQuery, ISearchComplete, ISearchService } from '../../../../services/search/common/search.js';
 import { workbenchInstantiationService } from '../../../../test/browser/workbenchTestServices.js';
 import { NullFilesConfigurationService, TestContextService, TestFileService } from '../../../../test/common/workbenchTestServices.js';
@@ -216,7 +211,11 @@ suite('Find Provider - ExplorerView', () => {
 		instantiationService.stub(IUriIdentityService, identity);
 		instantiationService.stub(IFileService, files);
 		instantiationService.stub(ISearchService, { schemeHasFileSearchProvider: () => true, fileSearch: search });
-		instantiationService.stub(IExplorerService, { get roots() { return model.roots; }, refresh: async () => { }, isEditable: () => false });
+		instantiationService.stub(IExplorerService, {
+			get roots() { return model.roots; },
+			getWorkspaceFolder: resource => model.getWorkspaceFolder(resource),
+			refresh: async () => { }, isEditable: () => false
+		});
 		const dataSource = new DataSource();
 		const filter = disposables.add(instantiationService.createInstance(FilesFilter));
 		const provider = instantiationService.createInstance(ExplorerFindProvider, filter, (): WorkbenchCompressibleAsyncDataTree<ExplorerItem | ExplorerItem[], ExplorerItem, FuzzyScore> => tree);
@@ -240,53 +239,50 @@ suite('Find Provider - ExplorerView', () => {
 		return { tree, provider, model, configuration, startFilter };
 	}
 
-	test('folder limits exclude only the literal nested project across layout changes', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
-		const files = disposables.add(new FileService(new NullLogService()));
-		disposables.add(files.registerProvider(root.resource.scheme, disposables.add(new InMemoryFileSystemProvider())));
-		const [child, caseSibling, globSibling] = ['app[1]{a,b}', 'App[1]{a,b}', 'app[1]a'].map(name => joinPath(root.resource, 'packages', name));
-		const [childFile, ...siblings] = [child, caseSibling, globSibling].map(folder => joinPath(folder, 'file.TXT'));
-		for (const file of [childFile, ...siblings]) {
-			await files.writeFile(file, VSBuffer.fromString(''));
-		}
-		const search = disposables.add(new FileSystemFileSearchProvider(files));
-		const workspace = new Workspace('test', [root.resource, child].map(toWorkspaceFolder), null, () => false);
-		const { model, tree, configuration, startFilter } = await createFindTree(workspace,
-			(query, token) => search.fileSearch({ ...query, maxResults: siblings.length }, token), files);
-		const matches = () => model.roots.map(folder => [...siblings, childFile].filter(uri => folder.find(uri)?.isMarkedAsFiltered()));
-		await startFilter('txt');
-		const nested = matches();
+	test('filtering a file named like its project preserves the project boundary across layouts', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+		const child = joinPath(root.resource, 'packages', 'app');
+		const file = joinPath(child, 'app');
+		const { model, tree, configuration, startFilter } = await createFindTree(testWorkspace(root.resource, child), async query => ({
+			results: isEqual(query.folderQueries[0].folder, child) ? [{ resource: file }] : [], messages: []
+		}));
+		await startFilter('app');
+		const project = model.findClosest(child);
+		const nested = { directory: project?.isDirectory, protected: project?.isWorkspaceFolder, file: model.findClosest(file)?.isDirectory };
 
 		await configuration.setUserConfiguration('explorer.workspaceFolderLayout', 'topLevel');
 		configuration.onDidChangeConfigurationEmitter.fire(upcastPartial<IConfigurationChangeEvent>({ affectsConfiguration: key => key === 'explorer.workspaceFolderLayout' }));
 		await tree.setInput(model.roots);
 		await timeout(300);
-		const topLevel = matches();
+		const topLevel = model.roots.map(folder => !!folder.find(file)?.isMarkedAsFiltered());
 		tree.closeFind();
 		await timeout(300);
 		assert.deepStrictEqual({ nested, topLevel, restored: tree.getInput() === model.roots }, {
-			nested: [[...siblings, childFile]], topLevel: [siblings, [childFile]], restored: true
+			nested: { directory: true, protected: true, file: false }, topLevel: [false, true], restored: true
 		});
 	}));
 
-	test('a match reported by both parent and child counts once', async () => {
-		const child = joinPath(root.resource, 'app');
-		const site = joinPath(child, 'site.txt');
-		const { provider } = await createFindTree(testWorkspace(root.resource, child), async () => ({ results: [{ resource: site }], messages: [] }));
+	test('finds the project and its intermediate directories without matching files', async () => {
+		const packages = joinPath(root.resource, 'packages');
+		const child = joinPath(packages, 'frontend');
+		const { model, provider, tree, configuration } = await createFindTree(testWorkspace(root.resource, child, joinPath(packages, 'api')), async () => ({ results: [], messages: [] }));
+		await configuration.setUserConfiguration('files', { exclude: { packages: true } });
 		provider.startSession();
-		const result = await provider.find('site', { matchType: TreeFindMatchType.Contiguous, findMode: TreeFindMode.Filter }, CancellationToken.None);
-		await provider.endSession();
-		assert.strictEqual(result?.matchCount, 1);
-	});
-
-	test('finds a nested workspace folder by its own name even without matching files', async () => {
-		const child = joinPath(root.resource, 'frontend');
-		const { model, provider } = await createFindTree(testWorkspace(root.resource, child), async () => ({ results: [], messages: [] }));
-		provider.startSession();
+		const parents = await provider.find('pack', { matchType: TreeFindMatchType.Contiguous, findMode: TreeFindMode.Highlight }, CancellationToken.None);
 		const result = await provider.find('Front', { matchType: TreeFindMatchType.Contiguous, findMode: TreeFindMode.Filter }, CancellationToken.None);
 		const match = model.findClosest(child);
-		const actual = { count: result?.matchCount, directory: match?.isDirectory, marked: match?.isMarkedAsFiltered() };
+		const actual = { parents: parents?.matchCount, count: result?.matchCount, directory: match?.isDirectory, marked: match?.isMarkedAsFiltered() };
 		await provider.endSession();
-		assert.deepStrictEqual(actual, { count: 1, directory: true, marked: true });
+		await configuration.setUserConfiguration('explorer.workspaceFolderLayout', 'topLevel');
+		configuration.onDidChangeConfigurationEmitter.fire(upcastPartial<IConfigurationChangeEvent>({ affectsConfiguration: key => key === 'explorer.workspaceFolderLayout' }));
+		await tree.setInput(model.roots);
+		provider.startSession();
+		const hidden = await provider.find('pack', { matchType: TreeFindMatchType.Contiguous, findMode: TreeFindMode.Filter }, CancellationToken.None);
+		await configuration.setUserConfiguration('files', { exclude: { packages: true, '!packages/keep.txt': true } });
+		const exception = await provider.find('pack', { matchType: TreeFindMatchType.Contiguous, findMode: TreeFindMode.Filter }, CancellationToken.None);
+		await provider.endSession();
+		assert.deepStrictEqual({ ...actual, hidden: hidden?.matchCount, exception: exception?.matchCount }, {
+			parents: 1, count: 1, directory: true, marked: true, hidden: 0, exception: 1
+		});
 	});
 
 	test('filter and highlight use the displayed path for a case-insensitive nested workspace', async () => {
@@ -295,8 +291,8 @@ suite('Find Provider - ExplorerView', () => {
 		});
 		const registered = URI.file('/Repo/App');
 		const workspace = new Workspace('test', [URI.file('/repo'), registered].map(toWorkspaceFolder), null, () => true);
-		const { model, provider } = await createFindTree(workspace, async query => ({
-			results: isEqual(query.folderQueries[0].folder, registered) ? [{ resource: joinPath(registered, 'site.txt') }] : [], messages: []
+		const { model, provider } = await createFindTree(workspace, async () => ({
+			results: [{ resource: joinPath(registered, 'site.txt') }], messages: []
 		}), files);
 		const repo = model.roots[0];
 		const app = new ExplorerItem(joinPath(repo.resource, 'app'), files, configService, NullFilesConfigurationService, repo, true);
@@ -304,11 +300,11 @@ suite('Find Provider - ExplorerView', () => {
 		provider.startSession();
 		await provider.find('site', { matchType: TreeFindMatchType.Contiguous, findMode: TreeFindMode.Highlight }, CancellationToken.None);
 		const highlights = provider.highlightTree.get(app);
-		await provider.find('site', { matchType: TreeFindMatchType.Contiguous, findMode: TreeFindMode.Filter }, CancellationToken.None);
+		const matches = await provider.find('site', { matchType: TreeFindMatchType.Contiguous, findMode: TreeFindMode.Filter }, CancellationToken.None);
 		const match = app.getChild('site.txt');
-		const result = { highlights, path: match?.resource, marked: match?.isMarkedAsFiltered(), parents: [...repo.children.keys()] };
+		const result = { highlights, count: matches?.matchCount, path: match?.resource, marked: match?.isMarkedAsFiltered(), parents: [...repo.children.keys()] };
 		await provider.endSession();
-		assert.deepStrictEqual(result, { highlights: 1, path: joinPath(app.resource, 'site.txt'), marked: true, parents: ['app'] });
+		assert.deepStrictEqual(result, { highlights: 1, count: 1, path: joinPath(app.resource, 'site.txt'), marked: true, parents: ['app'] });
 	});
 
 	for (const changeInput of [false, true]) {

@@ -755,13 +755,13 @@ suite('Files - ExplorerService', () => {
 		});
 	});
 
-	test('auto reveal respects exclusions only inside the owning nested workspace folder', async () => {
+	test('reveal and external changes cross a capped ancestor but respect nested project boundaries', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
 		const repo = URI.file('/repo');
 		const dependencies = joinPath(repo, 'node_modules');
 		const project = joinPath(dependencies, 'app');
 		const target = joinPath(project, 'main.ts');
 		const excluded = joinPath(project, 'node_modules', 'library.ts');
-		const configuration = new TestConfigurationService({ explorer: { workspaceFolderLayout: 'nested', autoRevealExclude: { '**/node_modules': true } } });
+		const configuration = new TestConfigurationService({ explorer: { workspaceFolderLayout: 'nested', autoRevealExclude: { '**/node_modules': true }, fileNesting: { enabled: false } } });
 		const instantiation = workbenchInstantiationService({ configurationService: () => configuration, fileService: () => fileService }, store);
 		instantiation.stub(IWorkspaceContextService, new TestContextService(testWorkspace(repo, project)));
 		instantiation.stub(IHostService, { onDidChangeFocus: focusChanged.event });
@@ -770,6 +770,8 @@ suite('Files - ExplorerService', () => {
 		const selected: URI[] = [];
 		service.registerView(new class extends mock<IExplorerView>() {
 			override async refresh(): Promise<void> { }
+			override isItemVisible() { return true; }
+			override hasPhantomElements() { return false; }
 			override async selectResource(resource: URI | undefined): Promise<void> {
 				if (resource) {
 					selected.push(resource);
@@ -778,12 +780,26 @@ suite('Files - ExplorerService', () => {
 		});
 		const inner = createFileStat(dirname(excluded), false, false, true, false, [{ resource: excluded }]);
 		const app = { ...createFileStat(project, false, false, true), children: [createFileStat(target), inner] };
-		const outer = { ...createFileStat(dependencies, false, false, true), children: [app] };
-		fileService.resolve = async () => ({ ...createFileStat(repo, false, false, true), children: [outer] });
+		const outer = { ...createFileStat(dependencies, false, false, true), childrenLimitExceeded: true };
+		fileService.resolve = async resource => extUriIgnorePathCase.isEqual(resource, project) ? app : { ...createFileStat(repo, false, false, true), children: [outer] };
 		await service.select(target, true);
+		service.roots[0].forgetChildren();
+		await service.roots[0].fetchChildren(SortOrder.Default);
+		await service.select(target, 'force');
 		await service.select(excluded, true);
-		assert.deepStrictEqual(selected, [target]);
-	});
+		const before = !!service.findClosest(target);
+		fileService.fireFileChanges(new FileChangesEvent([{ resource: target, type: FileChangeType.DELETED }], false));
+		await timeout(500);
+		const after = service.findClosest(target);
+		await service.roots[0].fetchChildren(SortOrder.Default);
+		service.roots[0].getChild('node_modules')!.ensureWorkspaceFolderChildren();
+		const link = service.findClosest(project);
+		fileService.fireFileChanges(new FileChangesEvent([{ resource: project, type: FileChangeType.ADDED }], false));
+		await timeout(500);
+		assert.deepStrictEqual({ selected, before, after, link: !!link?.isReadonly, stale: service.findClosest(project) === link }, {
+			selected: [target, target], before: true, after: null, link: true, stale: false
+		});
+	}));
 
 	test('reveals files below an explicitly expanded large folder without bypassing limits on its children', async () => {
 		const root = explorerService.roots[0];

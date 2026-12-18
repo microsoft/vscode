@@ -1054,13 +1054,11 @@ export const deleteFileHandler = async (accessor: ServicesAccessor) => {
 	}
 };
 
-let pasteShouldMove = false;
 export const copyFileHandler = async (accessor: ServicesAccessor) => {
 	const explorerService = accessor.get(IExplorerService);
 	const stats = explorerService.getContext(true);
 	if (stats.length > 0) {
 		await explorerService.setToCopy(stats, false);
-		pasteShouldMove = false;
 	}
 };
 
@@ -1069,7 +1067,6 @@ export const cutFileHandler = async (accessor: ServicesAccessor) => {
 	const stats = explorerService.getContext(true).filter(s => !s.isWorkspaceFolder);
 	if (stats.length > 0) {
 		await explorerService.setToCopy(stats, true);
-		pasteShouldMove = true;
 	}
 };
 
@@ -1139,6 +1136,7 @@ export const pasteFileHandler = async (accessor: ServicesAccessor, fileList?: Fi
 	const confirmPasteNative = hasNativeFilesToPaste && configurationService.getValue<boolean>('explorer.confirmPasteNative');
 
 	const toPaste = await getFilesToPaste(fileList, clipboardService, hostService);
+	const pasteShouldMove = toPaste.type === 'paths' && toPaste.files.length > 0 && toPaste.files.every(resource => explorerService.isCut(resource));
 
 	if (confirmPasteNative && toPaste.files.length >= 1) {
 		const message = toPaste.files.length > 1 ?
@@ -1282,10 +1280,9 @@ export const pasteFileHandler = async (accessor: ServicesAccessor, fileList?: Fi
 	} catch (e) {
 		notificationService.error(toErrorMessage(e, false));
 	} finally {
-		if (pasteShouldMove) {
+		if (pasteShouldMove && toPaste.files.every(resource => explorerService.isCut(resource))) {
 			// Cut is done. Make sure to clear cut state.
 			await explorerService.setToCopy([], false);
-			pasteShouldMove = false;
 		}
 	}
 

@@ -4,10 +4,10 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { Event } from '../../../../base/common/event.js';
-import { IWorkspaceContextService } from '../../../../platform/workspace/common/workspace.js';
+import { IWorkspaceContextService, IWorkspaceFolderData } from '../../../../platform/workspace/common/workspace.js';
 import { DisposableStore } from '../../../../base/common/lifecycle.js';
 import { IFilesConfiguration, ISortOrderConfiguration, SortOrder, LexicographicOptions, SESSIONS_FILES_VIEW_ID, VIEW_ID } from '../common/files.js';
-import { ExplorerItem, ExplorerModel, LargeFolderExplorerItem, NewExplorerItem } from '../common/explorerModel.js';
+import { ExplorerItem, ExplorerModel } from '../common/explorerModel.js';
 import { URI } from '../../../../base/common/uri.js';
 import { FileOperationEvent, FileOperation, IFileService, FileChangesEvent, FileChangeType, IResolveFileOptions, FileSystemProviderCapabilities } from '../../../../platform/files/common/files.js';
 import { dirname, basename } from '../../../../base/common/resources.js';
@@ -23,7 +23,7 @@ import { IProgressService, ProgressLocation, IProgressCompositeOptions, IProgres
 import { CancellationToken, CancellationTokenSource } from '../../../../base/common/cancellation.js';
 import { Promises, RunOnceScheduler } from '../../../../base/common/async.js';
 import { onUnexpectedError } from '../../../../base/common/errors.js';
-import { ResourceMap } from '../../../../base/common/map.js';
+import { ResourceMap, ResourceSet } from '../../../../base/common/map.js';
 import { IHostService } from '../../../services/host/browser/host.js';
 import { IWorkbenchEnvironmentService } from '../../../services/environment/common/environmentService.js';
 import { IExpression } from '../../../../base/common/glob.js';
@@ -54,7 +54,7 @@ export class ExplorerService implements IExplorerService {
 	private isReplacingEditable = false;
 	private shouldRefreshAfterEditing = false;
 	private config: IFilesConfiguration['explorer'];
-	private cutItems: ExplorerItem[] | undefined;
+	private cutResources: ResourceSet | undefined;
 	private view: IExplorerView | undefined;
 	private decorationsProviderRegistered = false;
 	private model: ExplorerModel;
@@ -136,8 +136,8 @@ export class ExplorerService implements IExplorerService {
 			events.forEach(e => {
 				if (!shouldRefresh) {
 					for (const resource of e.rawAdded) {
-						// A root folder that was previously deleted got restored, its parent is not part of the model #134144
-						if (this.roots.some(root => this.uriIdentityService.extUri.isEqual(root.resource, resource))) {
+						// A restored workspace folder may already have an unresolved row in the tree.
+						if (this.model.getWorkspaceFolder(resource, 'exact')) {
 							shouldRefresh = true;
 							break;
 						}
@@ -169,21 +169,11 @@ export class ExplorerService implements IExplorerService {
 			}
 		}));
 		this.disposables.add(this.configurationService.onDidChangeConfiguration(e => this.onConfigurationUpdated(e)));
-		this.disposables.add(Event.any<{ scheme: string }>(this.fileService.onDidChangeFileSystemProviderRegistrations, this.fileService.onDidChangeFileSystemProviderCapabilities)(async e => {
-			let affected = false;
-			this.model.roots.forEach(r => {
-				if (r.resource.scheme === e.scheme) {
-					affected = true;
-					r.forgetChildren();
-				}
-			});
-			if (affected) {
-				if (this.view) {
-					await this.view.setTreeInput();
-				}
-			}
-		}));
 		this.disposables.add(this.model.onDidChangeRoots(() => {
+			if (this.cutResources) {
+				// Provider changes can invalidate the comparison keys of an existing cut.
+				this.cutResources = new ResourceSet([...this.cutResources], uri => this.uriIdentityService.extUri.getComparisonKey(uri));
+			}
 			this.view?.setTreeInput();
 		}));
 
@@ -254,8 +244,7 @@ export class ExplorerService implements IExplorerService {
 			}
 		});
 
-		// Placeholders resolve to their parent folder and must never become the target of a file command.
-		return [...items].filter(item => !(item instanceof NewExplorerItem || item instanceof LargeFolderExplorerItem));
+		return [...items].filter(item => !item.isPlaceholder);
 	}
 
 	async applyBulkEdit(edit: ResourceFileEdit[], options: { undoLabel: string; progressLabel: string; confirmBeforeUndo?: boolean; progressLocation?: ProgressLocation.Explorer | ProgressLocation.Window; token?: CancellationToken }): Promise<void> {
@@ -326,6 +315,10 @@ export class ExplorerService implements IExplorerService {
 		return this.model.findClosestRoot(resource);
 	}
 
+	getWorkspaceFolder(resource: URI, match?: 'closest' | 'exact'): IWorkspaceFolderData | undefined {
+		return this.model.getWorkspaceFolder(resource, match);
+	}
+
 	async setEditable(stat: ExplorerItem, data: IEditableData | null): Promise<void> {
 		if (!this.view) {
 			return;
@@ -378,15 +371,16 @@ export class ExplorerService implements IExplorerService {
 	}
 
 	async setToCopy(items: ExplorerItem[], cut: boolean): Promise<void> {
-		const previouslyCutItems = this.cutItems;
-		this.cutItems = cut ? items : undefined;
-		await this.clipboardService.writeResources(items.map(s => s.resource));
-
-		this.view?.itemsCopied(items, cut, previouslyCutItems);
+		const resources = items.map(item => item.resource);
+		await this.clipboardService.writeResources(resources);
+		const previousCut = this.cutResources;
+		this.cutResources = cut && resources.length ? new ResourceSet(resources, uri => this.uriIdentityService.extUri.getComparisonKey(uri)) : undefined;
+		// The original rows may have been replaced by a layout change.
+		this.view?.itemsCopied(items, cut, previousCut && Array.from(previousCut).flatMap(uri => this.model.findAll(uri)));
 	}
 
-	isCut(item: ExplorerItem): boolean {
-		return !!this.cutItems && this.cutItems.some(i => this.uriIdentityService.extUri.isEqual(i.resource, item.resource));
+	isCut(resource: URI): boolean {
+		return this.cutResources?.has(resource) ?? false;
 	}
 
 	getEditable(): { stat: ExplorerItem; data: IEditableData } | undefined {
@@ -418,7 +412,7 @@ export class ExplorerService implements IExplorerService {
 			return Promise.resolve(undefined);
 		}
 
-		const root = this.findClosestRoot(resource);
+		const root = this.model.resolveWorkspaceFolder(resource);
 		if (!root) {
 			return undefined;
 		}
@@ -747,7 +741,7 @@ function doesFileEventAffect(item: ExplorerItem, view: IExplorerView, events: Fi
 	for (const [_name, child] of item.children) {
 		// Look up the events before checking visibility, which runs the expensive explorer filter for every child
 		const isAffected = events.some(e => e.contains(child.resource, ...types));
-		if (!isAffected && !(child.isDirectory && child.isDirectoryResolved && events.some(e => e.affects(withoutQueryAndFragment(child.resource), ...types)))) {
+		if (!isAffected && !(child.isDirectory && (child.isDirectoryResolved || child.containsWorkspaceFolder) && events.some(e => e.affects(withoutQueryAndFragment(child.resource), ...types)))) {
 			continue;
 		}
 

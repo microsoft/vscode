@@ -84,6 +84,8 @@ export interface ExcludeGlobPattern<U extends UriComponents = URI> {
 export interface IFolderQuery<U extends UriComponents = URI> {
 	folder: U;
 	folderName?: string;
+	/** Relative paths of separately searched folders. Exclude exceptions must not traverse them. */
+	nestedFolders?: readonly string[];
 	excludePattern?: ExcludeGlobPattern<U>[];
 	includePattern?: glob.IExpression;
 	ignoreGlobCase?: boolean;

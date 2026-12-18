@@ -64,7 +64,7 @@ export class FileSystemFileSearchProvider extends Disposable implements ISearchR
 		const seen = new ResourceSet();
 		const matches: { resource: URI; relativePath: string }[] = [];
 		const add = (resource: URI, relativePath: string) => {
-			if (!seen.has(resource) && (!query.filePattern || isFilePatternMatch({ relativePath, searchPath: relativePath }, query.filePattern, !query.shouldGlobMatchFilePattern, query.ignoreFilePatternCase ?? query.ignoreGlobCase))) {
+			if (!seen.has(resource) && (!query.filePattern || isFilePatternMatch({ relativePath, searchPath: relativePath }, query.filePattern, !query.shouldGlobMatchFilePattern, query.ignoreGlobCase))) {
 				seen.add(resource);
 				matches.push({ resource, relativePath });
 			}

@@ -5,7 +5,7 @@
 
 import assert from 'assert';
 import { Event } from '../../../../../base/common/event.js';
-import { joinPath } from '../../../../../base/common/resources.js';
+import { isEqual, joinPath } from '../../../../../base/common/resources.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { mock } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
@@ -15,37 +15,86 @@ import { TestClipboardService } from '../../../../../platform/clipboard/test/com
 import { CommandsRegistry } from '../../../../../platform/commands/common/commands.js';
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { FileOperationError, FileOperationResult, IFileService } from '../../../../../platform/files/common/files.js';
+import { InMemoryFileSystemProvider } from '../../../../../platform/files/common/inMemoryFilesystemProvider.js';
 import { INotificationService } from '../../../../../platform/notification/common/notification.js';
+import { IWorkspaceContextService } from '../../../../../platform/workspace/common/workspace.js';
+import { testWorkspace } from '../../../../../platform/workspace/test/common/testWorkspace.js';
 import { IHostService } from '../../../../services/host/browser/host.js';
 import { IViewsService } from '../../../../services/views/common/viewsService.js';
 import { workbenchInstantiationService } from '../../../../test/browser/workbenchTestServices.js';
-import { NullFilesConfigurationService } from '../../../../test/common/workbenchTestServices.js';
+import { NullFilesConfigurationService, TestContextService, TestFileService } from '../../../../test/common/workbenchTestServices.js';
 import { ExplorerService } from '../../browser/explorerService.js';
-import { cutFileHandler, deleteFileHandler, incrementFileName, moveFileToTrashHandler, NEW_FILE_COMMAND_ID, pasteFileHandler } from '../../browser/fileActions.js';
+import { copyFileHandler, cutFileHandler, deleteFileHandler, incrementFileName, moveFileToTrashHandler, NEW_FILE_COMMAND_ID, pasteFileHandler } from '../../browser/fileActions.js';
 import { IExplorerService, IExplorerView } from '../../browser/files.js';
 import { ExplorerItem } from '../../common/explorerModel.js';
 
 suite('Files - Delete', () => {
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
 
-	test('an unresolved root cannot be trashed or permanently deleted', async () => {
-		const configuration = new TestConfigurationService({ explorer: { confirmDelete: false } });
+	test('delete and trash skip roots, workspace folders and unresolved links in a mixed selection', async () => {
+		const configuration = new TestConfigurationService({ explorer: { confirmDelete: false, workspaceFolderLayout: 'nested' } });
 		const instantiation = workbenchInstantiationService({ configurationService: () => configuration }, disposables);
-		const root = new ExplorerItem(URI.file('/workspace'), instantiation.get(IFileService), configuration, NullFilesConfigurationService, undefined);
-		root.error = new Error('Unable to resolve workspace folder');
-		let edits = 0;
-		instantiation.stub(IExplorerService, {
-			getContext: () => [root],
-			applyBulkEdit: async changes => { edits += changes.length; }
+		const repo = URI.file('/workspace');
+		instantiation.stub(IWorkspaceContextService, new TestContextService(testWorkspace(repo, joinPath(repo, 'packages', 'app'))));
+		instantiation.stub(IHostService, { onDidChangeFocus: Event.None });
+		instantiation.stub(IBulkEditService, {});
+		const explorer = disposables.add(instantiation.createInstance(ExplorerService));
+		instantiation.stub(IExplorerService, explorer);
+		const root = explorer.roots[0];
+		const [packages] = root.ensureWorkspaceFolderChildren();
+		const [app] = packages.ensureWorkspaceFolderChildren();
+		const file = new ExplorerItem(joinPath(repo, 'file.txt'), instantiation.get(IFileService), configuration, NullFilesConfigurationService, root, false);
+		explorer.registerView(new class extends mock<IExplorerView>() {
+			override getContext() { return [root, packages, app, file]; }
+			override isItemCollapsed() { return false; }
 		});
+		const edits: (URI | undefined)[] = [];
+		explorer.applyBulkEdit = async changes => { edits.push(...changes.map(edit => edit.oldResource)); };
 		await instantiation.invokeFunction(moveFileToTrashHandler);
 		await instantiation.invokeFunction(deleteFileHandler);
-		assert.strictEqual(edits, 0);
+		assert.deepStrictEqual(edits, [file.resource, file.resource]);
 	});
 });
 
 suite('Files - Paste', () => {
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
+
+	test('cut survives provider casing changes until a copy replaces it, even if repaint fails', async () => {
+		const configuration = new TestConfigurationService({ explorer: { incrementalNaming: 'simple' } });
+		const files = disposables.add(new TestFileService());
+		files.hasCapability = () => true;
+		const instantiation = workbenchInstantiationService({ configurationService: () => configuration, fileService: () => files }, disposables);
+		instantiation.stub(IClipboardService, new TestClipboardService());
+		instantiation.stub(IHostService, { onDidChangeFocus: Event.None });
+		instantiation.stub(IBulkEditService, {});
+		const explorer = disposables.add(instantiation.createInstance(ExplorerService));
+		instantiation.stub(IExplorerService, explorer);
+		const root = explorer.roots[0];
+		const item = (name: string, directory = false) => new ExplorerItem(joinPath(root.resource, name), instantiation.get(IFileService), configuration, NullFilesConfigurationService, root, directory);
+		let selection = item('A');
+		explorer.registerView(new class extends mock<IExplorerView>() {
+			override async setTreeInput() { }
+			override getContext() { return [selection]; }
+			override isItemCollapsed() { return false; }
+			override itemsCopied() {
+				if (selection.name === 'b') {
+					throw new Error('stale row');
+				}
+			}
+		});
+		const copies: boolean[] = [];
+		explorer.applyBulkEdit = async edits => { copies.push(...edits.map(edit => !!edit.options.copy)); };
+		explorer.select = async () => { };
+		await instantiation.invokeFunction(cutFileHandler);
+		files.hasCapability = () => false;
+		files.fireFileSystemProviderCapabilitiesChangeEvent({ scheme: root.resource.scheme, provider: disposables.add(new InMemoryFileSystemProvider()) });
+		const cut = explorer.isCut(item('a').resource);
+		selection = item('b');
+		await assert.rejects(instantiation.invokeFunction(copyFileHandler), /stale row/);
+		selection = item('destination', true);
+		await instantiation.invokeFunction(pasteFileHandler);
+		assert.deepStrictEqual({ cut, copies }, { cut: true, copies: [true] });
+	});
 
 	test('cut reports an existing destination without claiming the source was deleted (#206471)', async () => {
 		const configurationService = new TestConfigurationService({ explorer: { incrementalNaming: 'simple' } });
@@ -63,6 +112,7 @@ suite('Files - Paste', () => {
 		instantiationService.stub(IExplorerService, {
 			getContext: () => context,
 			getEditable: () => undefined,
+			isCut: resource => isEqual(resource, source.resource),
 			setToCopy: async items => {
 				await clipboardService.writeResources(items.map(item => item.resource));
 			},

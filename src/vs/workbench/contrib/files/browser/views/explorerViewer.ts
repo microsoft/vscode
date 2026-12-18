@@ -171,7 +171,9 @@ export class ExplorerDataSource implements IAsyncDataSource<ExplorerItem | Explo
 }
 
 export class PhantomExplorerItem extends ExplorerItem {
-
+	override get isPlaceholder(): boolean {
+		return this.isDirectory && this.containsWorkspaceFolder && !this.isWorkspaceFolder;
+	}
 }
 
 interface FindHighlightLayer {
@@ -299,7 +301,6 @@ export class ExplorerFindProvider implements IAsyncFindProvider<ExplorerItem> {
 		@IFilesConfigurationService private readonly filesConfigService: IFilesConfigurationService,
 		@IProgressService private readonly progressService: IProgressService,
 		@IExplorerService private readonly explorerService: IExplorerService,
-		@IWorkspaceContextService private readonly contextService: IWorkspaceContextService,
 		@IUriIdentityService private readonly uriIdentityService: IUriIdentityService,
 		@IContextKeyService contextKeyService: IContextKeyService
 	) {
@@ -327,7 +328,7 @@ export class ExplorerFindProvider implements IAsyncFindProvider<ExplorerItem> {
 		this.sessionId++;
 	}
 
-	onDidChangeInput(): void {
+	resetSession(): void {
 		this.sessionId++;
 		if (this.filterSessionStartState) {
 			this.clearPhantomElements();
@@ -468,20 +469,19 @@ export class ExplorerFindProvider implements IAsyncFindProvider<ExplorerItem> {
 		const phantomElements: PhantomExplorerItem[] = [];
 
 		let currentItem = root;
-		let currentResource = root.resource;
 		const pathSegments = relativePathToRoot.split('/');
-		for (const stat of pathSegments) {
-			currentResource = currentResource.with({ path: `${currentResource.path}/${stat}` });
-
-			let child = currentItem.getChild(stat);
-			if (!child) {
-				const isDirectory = pathSegments[pathSegments.length - 1] === stat ? resourceIsDirectory : true;
-				child = new PhantomExplorerItem(currentResource, this.fileService, this.configurationService, this.filesConfigService, currentItem, isDirectory);
-				currentItem.addChild(child);
-				phantomElements.push(child as PhantomExplorerItem);
+		for (const [index, stat] of pathSegments.entries()) {
+			const child = currentItem.getChild(stat);
+			if (child) {
+				currentItem = child;
+				continue;
 			}
 
-			currentItem = child;
+			const isDirectory = resourceIsDirectory || index < pathSegments.length - 1;
+			const phantom = new PhantomExplorerItem(joinPath(currentItem.resource, stat), this.fileService, this.configurationService, this.filesConfigService, currentItem, isDirectory);
+			currentItem.addChild(phantom);
+			phantomElements.push(phantom);
+			currentItem = phantom;
 		}
 
 		return phantomElements;
@@ -619,6 +619,7 @@ export class ExplorerFindProvider implements IAsyncFindProvider<ExplorerItem> {
 		const searchOptions: IFileQuery = {
 			folderQueries: [{
 				folder: resource,
+				nestedFolders: subfolders,
 				disregardIgnoreFiles: !this.configurationService.getValue<boolean>('explorer.excludeGitIgnore', { resource }),
 			}],
 			type: QueryType.File,
@@ -647,12 +648,12 @@ export class ExplorerFindProvider implements IAsyncFindProvider<ExplorerItem> {
 		}
 
 		const fileResultResources = fileResults.results.map(result => result.resource);
-		const directoryResources = getMatchingDirectoriesFromFiles(folderResults.results.map(result => result.resource), root, segmentMatchPattern, resource, extUri);
+		const directoryResources = getMatchingDirectories(folderResults, root, segmentMatchPattern, searchOptions, extUri);
 
 		// Providers can re-include excluded matches through glob exceptions.
-		const belongsToFolder = (uri: URI) => !subfolders.length || extUri.isEqual(this.contextService.getWorkspaceFolder(uri)?.uri, resource);
+		const belongsToFolder = (uri: URI) => !subfolders.length || extUri.isEqual(this.explorerService.getWorkspaceFolder(uri)?.uri, resource);
 		const filteredFileResources = fileResultResources.filter(file => belongsToFolder(file) && !this.filesFilter.isIgnored(file, resource, false));
-		const filteredDirectoryResources = directoryResources.filter(dir => belongsToFolder(dir) && !this.filesFilter.isIgnored(dir, resource, true));
+		const filteredDirectoryResources = directoryResources.filter(dir => belongsToFolder(dir) && (root.isWorkspaceFolderPath(dir) || !this.filesFilter.isIgnored(dir, resource, true)));
 
 		return { explorerRoot: root, files: filteredFileResources, directories: filteredDirectoryResources, hitMaxResults: !!fileResults.limitHit || !!folderResults.limitHit };
 	}
@@ -666,23 +667,38 @@ function getFindRelativePath(extUri: IExtUri, root: URI, resource: URI): string 
 	return resource.path.slice(root.path.length).replace(/^\/+/, '');
 }
 
-function getMatchingDirectoriesFromFiles(resources: URI[], root: ExplorerItem, segmentMatchPattern: string, folder: URI, extUri: IExtUri): URI[] {
+function getMatchingDirectories(result: ISearchComplete, root: ExplorerItem, segmentMatchPattern: string, query: IFileQuery, extUri: IExtUri): URI[] {
+	const { folder, nestedFolders } = query.folderQueries[0];
 	const uniqueDirectories = new ResourceSet(uri => extUri.getComparisonKey(uri));
 	// The folder query only matches paths below its base, not the nested folder's own name.
 	if (!extUri.isEqual(folder, root.resource)) {
-		uniqueDirectories.add(folder);
+		uniqueDirectories.add(extUri.removeTrailingPathSeparator(folder));
 	}
-	for (const resource of resources) {
-		const relativePathToRoot = getFindRelativePath(extUri, folder, resource);
-		if (!relativePathToRoot) {
-			throw new Error('Resource is not a child of the root');
-		}
-
-		let dirResource = folder;
-		const stats = relativePathToRoot.split('/').slice(0, -1);
-		for (const stat of stats) {
-			dirResource = dirResource.with({ path: `${dirResource.path}/${stat}` });
+	const addAncestors = (path: string, excludes?: glob.IParsedExcludeExpression) => {
+		let dirResource = extUri.removeTrailingPathSeparator(folder);
+		let isParentExcluded = false;
+		for (const name of path.split('/').slice(0, -1)) {
+			dirResource = joinPath(dirResource, name);
+			if (excludes) {
+				const entry = glob.evaluateExcludeTreeEntry(excludes, {
+					path: getFindRelativePath(extUri, folder, dirResource), basename: name, isDirectory: true, isParentExcluded
+				});
+				if (!entry.isVisited) {
+					break;
+				}
+				isParentExcluded = entry.isExcluded;
+			}
 			uniqueDirectories.add(dirResource);
+		}
+	};
+	for (const { resource } of result.results) {
+		addAncestors(getFindRelativePath(extUri, folder, resource));
+	}
+	// Provider matches already respect exceptions. Only inferred paths need a visibility check.
+	if (nestedFolders?.length) {
+		const excludes = root.containsWorkspaceFolder ? undefined : glob.parseExcludeExpression(query.excludePattern ?? {}, { ignoreCase: query.ignoreGlobCase });
+		for (const path of nestedFolders) {
+			addAncestors(path, excludes);
 		}
 	}
 
@@ -1033,7 +1049,7 @@ export class FilesRenderer implements ICompressibleTreeRenderer<ExplorerItem, Fu
 		templateData.currentContext = stat;
 		templateData.label.element.style.display = 'flex';
 		const extraClasses = ['explorer-item'];
-		if (this.explorerService.isCut(stat)) {
+		if (this.explorerService.isCut(stat.resource)) {
 			extraClasses.push('cut');
 		}
 
@@ -1524,16 +1540,15 @@ export class FilesFilter implements ITreeFilter<ExplorerItem, FuzzyScore> {
 export class FileSorter implements ITreeSorter<ExplorerItem> {
 
 	constructor(
-		@IExplorerService private readonly explorerService: IExplorerService,
-		@IWorkspaceContextService private readonly contextService: IWorkspaceContextService
+		@IExplorerService private readonly explorerService: IExplorerService
 	) { }
 
 	compare(statA: ExplorerItem, statB: ExplorerItem): number {
 		// Do not sort roots
 		if (statA.isRoot) {
 			if (statB.isRoot) {
-				const workspaceA = this.contextService.getWorkspaceFolder(statA.resource);
-				const workspaceB = this.contextService.getWorkspaceFolder(statB.resource);
+				const workspaceA = this.explorerService.getWorkspaceFolder(statA.resource);
+				const workspaceB = this.explorerService.getWorkspaceFolder(statB.resource);
 				return workspaceA && workspaceB ? (workspaceA.index - workspaceB.index) : -1;
 			}
 
@@ -1683,7 +1698,7 @@ export class FileDragAndDrop implements ITreeDragAndDrop<ExplorerItem> {
 	}
 
 	onDragOver(data: IDragAndDropData, target: ExplorerItem | undefined, targetIndex: number | undefined, targetSector: ListViewTargetSector | undefined, originalEvent: DragEvent): boolean | ITreeDragOverReaction {
-		if (!this.dropEnabled || target instanceof LargeFolderExplorerItem) {
+		if (!this.dropEnabled || target?.isPlaceholder) {
 			return false;
 		}
 
@@ -1743,7 +1758,7 @@ export class FileDragAndDrop implements ITreeDragAndDrop<ExplorerItem> {
 		// In-Explorer DND
 		else {
 			const items = FileDragAndDrop.getStatsFromDragAndDropData(data as ElementsDragAndDropData<ExplorerItem, ExplorerItem[]>);
-			if (items.some(item => !item.isRoot && item.isWorkspaceFolder)) {
+			if (items.some(item => item.isPlaceholder || (!item.isRoot && item.isWorkspaceFolder))) {
 				return false;
 			}
 			const isRootsReorder = items.every(item => item.isRoot);
@@ -1836,7 +1851,7 @@ export class FileDragAndDrop implements ITreeDragAndDrop<ExplorerItem> {
 	}
 
 	getDragURI(element: ExplorerItem): string | null {
-		if (element instanceof LargeFolderExplorerItem || this.explorerService.isEditable(element)) {
+		if (element.isPlaceholder || this.explorerService.isEditable(element)) {
 			return null;
 		}
 
@@ -1970,7 +1985,7 @@ export class FileDragAndDrop implements ITreeDragAndDrop<ExplorerItem> {
 
 		await this.doHandleRootDrop(items.filter(s => s.isRoot), target, targetSector);
 
-		const sources = items.filter(s => !s.isWorkspaceFolder);
+		const sources = items.filter(s => !s.isWorkspaceFolder && !s.isPlaceholder);
 		if (isCopy) {
 			return this.doHandleExplorerDropOnCopy(sources, target);
 		}
@@ -2133,7 +2148,7 @@ export class FileDragAndDrop implements ITreeDragAndDrop<ExplorerItem> {
 		if (dragStartEvent) {
 			data.context = data.elements.length === 1
 				? [FileDragAndDrop.getCompressedStatFromDragEvent(data.elements[0], dragStartEvent)]
-				: data.elements.filter(item => !(item instanceof LargeFolderExplorerItem));
+				: data.elements.filter(item => !item.isPlaceholder);
 		}
 
 		return data.context ?? data.elements;

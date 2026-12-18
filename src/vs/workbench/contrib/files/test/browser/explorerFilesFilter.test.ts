@@ -18,12 +18,13 @@ import { InMemoryFileSystemProvider } from '../../../../../platform/files/common
 import { NullLogService } from '../../../../../platform/log/common/log.js';
 import { IUriIdentityService } from '../../../../../platform/uriIdentity/common/uriIdentity.js';
 import { UriIdentityService } from '../../../../../platform/uriIdentity/common/uriIdentityService.js';
-import { IWorkspaceContextService } from '../../../../../platform/workspace/common/workspace.js';
+import { IWorkspaceContextService, toWorkspaceFolder } from '../../../../../platform/workspace/common/workspace.js';
+import { Workspace } from '../../../../../platform/workspace/test/common/testWorkspace.js';
 import { workbenchInstantiationService } from '../../../../test/browser/workbenchTestServices.js';
-import { NullFilesConfigurationService, TestFileService } from '../../../../test/common/workbenchTestServices.js';
+import { NullFilesConfigurationService, TestContextService, TestFileService } from '../../../../test/common/workbenchTestServices.js';
 import { IExplorerService } from '../../browser/files.js';
 import { FilesFilter } from '../../browser/views/explorerViewer.js';
-import { ExplorerItem } from '../../common/explorerModel.js';
+import { ExplorerItem, ExplorerModel } from '../../common/explorerModel.js';
 
 suite('Files - FilesFilter', () => {
 
@@ -69,8 +70,19 @@ suite('Files - FilesFilter', () => {
 	test('matches exclude patterns and exceptions using the workspace file system casing', () => {
 		const fileService = ds.add(new FileService(new NullLogService()));
 		const { root, createItem, filter } = createFilter({ 'F*': true, '!FAVORITE': true }, fileService);
+		const identity = ds.add(new UriIdentityService(fileService));
+		const registered = joinPath(root.resource.with({ path: root.resource.path.toLowerCase() }), 'App');
+		const context = new TestContextService(new Workspace('test', [root.resource, registered].map(toWorkspaceFolder), null, uri => identity.extUri.ignorePathCasing(uri)));
+		const model = (layout: 'nested' | 'topLevel') => ds.add(new ExplorerModel(context, identity, fileService, new TestConfigurationService({ explorer: { workspaceFolderLayout: layout } }), NullFilesConfigurationService));
+		const nested = model('nested');
+		const topLevel = model('topLevel');
 		const folders = ['foo', 'Folder', 'Favorite', 'other'].map(name => createItem(root, name, true));
-		const visible = () => folders.filter(folder => filter.filter(folder, TreeVisibility.Visible)).map(folder => folder.name);
+		const visible = () => ({
+			folders: folders.filter(folder => filter.filter(folder, TreeVisibility.Visible)).map(folder => folder.name),
+			owner: topLevel.findClosestRoot(joinPath(registered, 'file.txt'))?.resource,
+			registered: createItem(nested.roots[0], 'app', true).isWorkspaceFolder,
+			duplicate: filter.filter(createItem(topLevel.roots[0], 'app', true), TreeVisibility.Visible)
+		});
 
 		const beforeRegistration = visible();
 		const changes = ds.add(new Emitter<void>());
@@ -86,11 +98,10 @@ suite('Files - FilesFilter', () => {
 		caseSensitive = false;
 		changes.fire();
 		registration.dispose();
-		assert.deepStrictEqual({ beforeRegistration, caseInsensitive, afterCapabilityChange, afterRemoval: visible() }, {
-			beforeRegistration: ['foo', 'other'],
-			caseInsensitive: ['Favorite', 'other'],
-			afterCapabilityChange: ['foo', 'other'],
-			afterRemoval: ['foo', 'other'],
+		const sensitive = { folders: ['foo', 'other'], owner: registered, registered: false, duplicate: true };
+		assert.deepStrictEqual({ beforeRegistration, caseInsensitive, afterCapabilityChange, afterRemoval: visible().folders }, {
+			beforeRegistration: sensitive, afterCapabilityChange: sensitive, afterRemoval: ['foo', 'other'],
+			caseInsensitive: { folders: ['Favorite', 'other'], owner: registered, registered: true, duplicate: false }
 		});
 	});
 

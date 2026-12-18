@@ -10,7 +10,8 @@ import { getOrSet, ResourceMap, ResourceSet } from '../../../../base/common/map.
 import { IFileStat, IFileService, FileSystemProviderCapabilities } from '../../../../platform/files/common/files.js';
 import { rtrim, startsWithIgnoreCase, equalsIgnoreCase } from '../../../../base/common/strings.js';
 import { coalesce } from '../../../../base/common/arrays.js';
-import { IWorkspaceContextService } from '../../../../platform/workspace/common/workspace.js';
+import { IWorkspaceContextService, IWorkspaceFolderData } from '../../../../platform/workspace/common/workspace.js';
+import { TernarySearchTree } from '../../../../base/common/ternarySearchTree.js';
 import { Disposable } from '../../../../base/common/lifecycle.js';
 import { memoize } from '../../../../base/common/decorators.js';
 import { Emitter, Event } from '../../../../base/common/event.js';
@@ -24,9 +25,8 @@ import { IFilesConfigurationService } from '../../../services/filesConfiguration
 import { IMarkdownString } from '../../../../base/common/htmlContent.js';
 import { localize } from '../../../../nls.js';
 
-interface IExplorerFolder {
-	readonly uri: URI;
-	readonly name: string;
+interface IExplorerFolder extends IWorkspaceFolderData {
+	readonly root: ExplorerItem;
 	readonly subfolders: string[];
 }
 
@@ -39,7 +39,7 @@ interface IExplorerRootLayout {
 
 export class ExplorerModel extends Disposable {
 
-	private readonly rootsByFolder = new ResourceMap<ExplorerItem>();
+	private folders!: TernarySearchTree<URI, IExplorerFolder>;
 	private _roots: ExplorerItem[] = [];
 	private readonly _onDidChangeRoots = this._register(new Emitter<void>());
 
@@ -60,29 +60,47 @@ export class ExplorerModel extends Disposable {
 			this.setRoots();
 			this._onDidChangeRoots.fire();
 		}));
+		this._register(Event.any<{ scheme: string }>(fileService.onDidChangeFileSystemProviderRegistrations, fileService.onDidChangeFileSystemProviderCapabilities)(e => {
+			if (this.roots.some(root => root.resource.scheme === e.scheme)) {
+				this.setRoots(e.scheme);
+				this._onDidChangeRoots.fire();
+			}
+		}));
 	}
 
-	private setRoots(): void {
+	private setRoots(changedScheme?: string): void {
 		const { extUri } = this.uriIdentityService;
-		const key = (uri: URI) => extUri.getComparisonKey(uri);
+		const key = (uri: URI) => extUri.getComparisonKey(extUri.removeTrailingPathSeparator(uri));
 		const folders = this.contextService.getWorkspace().folders;
 		const layout = this.configService.getValue<WorkspaceFolderLayout>('explorer.workspaceFolderLayout');
 		const hidden = layout === 'topLevel' ? new ResourceSet(folders.map(f => f.uri), key) : undefined;
 		const children = layout === 'nested' ? new ResourceMap<ResourceSet>(key) : undefined;
-		this.rootsByFolder.clear();
+		// A provider may change path casing after the workspace has been indexed.
+		const index = TernarySearchTree.forUris<IExplorerFolder>(uri => extUri.ignorePathCasing(uri), () => true);
 
 		// Process parents first, but retain workspace order for the displayed roots.
 		const roots: ExplorerItem[] = [];
 		const deduplicate = layout === 'nested' || layout === 'topLevel';
 		const entries = folders.entries();
 		const ordered = deduplicate ? Array.from(entries).sort(([, a], [, b]) => a.uri.path.length - b.uri.path.length) : entries;
-		for (const [index, { uri, name }] of ordered) {
-			const parent = deduplicate && this.contextService.getWorkspaceFolder(extUri.dirname(uri));
-			const parentRoot = parent && extUri.isEqualOrParent(uri, parent.uri) ? this.rootsByFolder.get(parent.uri) : undefined;
-			if (parent && parentRoot?.layout) {
-				const path = uri.path.slice(parent.uri.path.length).replace(/^\/+/, '');
-				parentRoot.layout.folders.get(parent.uri)!.subfolders.push(path);
+		for (const [position, folder] of ordered) {
+			const { uri, name } = folder;
+			const previous = changedScheme && uri.scheme !== changedScheme ? this.folders.get(uri) : undefined;
+			if (previous) {
+				index.set(uri, previous);
+				if (extUri.isEqual(previous.root.resource, uri)) {
+					roots[position] = previous.root;
+				}
+				continue;
+			}
+			const directory = extUri.removeTrailingPathSeparator(uri);
+			const parent = deduplicate ? index.findSubstr(extUri.dirname(directory)) : undefined;
+			let root: ExplorerItem | undefined;
+			if (parent && extUri.isEqualOrParent(uri, parent.uri)) {
+				const path = directory.path.slice(parent.uri.path.length).replace(/^\/+/, '');
+				parent.subfolders.push(path);
 				if (children) {
+					root = parent.root;
 					// Preserve the path to each project through incomplete directory listings.
 					let ancestor = parent.uri;
 					for (const segment of path.split('/')) {
@@ -92,15 +110,16 @@ export class ExplorerModel extends Disposable {
 					}
 				}
 			}
-			let root = layout === 'nested' ? parentRoot : undefined;
 			if (!root) {
 				const projection = deduplicate ? { folders: new ResourceMap<IExplorerFolder>(key), children, hidden } : undefined;
 				root = new ExplorerItem(uri, this.fileService, this.configService, this.filesConfigService, undefined, true, false, false, false, name, undefined, false, projection);
-				roots[index] = root;
+				roots[position] = root;
 			}
-			root.layout?.folders.set(uri, { uri, name, subfolders: [] });
-			this.rootsByFolder.set(uri, root);
+			const entry: IExplorerFolder = { uri, name, index: folder.index, root, subfolders: [] };
+			root.layout?.folders.set(uri, entry);
+			index.set(uri, entry);
 		}
+		this.folders = index;
 		this._roots = coalesce(roots);
 	}
 
@@ -112,12 +131,13 @@ export class ExplorerModel extends Disposable {
 		return this._onDidChangeRoots.event;
 	}
 
-	/**
-	 * Returns an array of child stat from this stat that matches with the provided path.
-	 * Starts matching from the first root.
-	 * Will return empty array in case the FileStat does not exist.
-	 */
+	/** Only the default layout exposes more than one copy of a resource to file operations. */
 	findAll(resource: URI): ExplorerItem[] {
+		const root = this.findClosestRoot(resource);
+		if (root?.layout) {
+			const item = root.find(resource);
+			return item ? [item] : [];
+		}
 		return coalesce(this.roots.map(root => root.find(resource)));
 	}
 
@@ -131,8 +151,36 @@ export class ExplorerModel extends Disposable {
 	}
 
 	findClosestRoot(resource: URI): ExplorerItem | null {
-		const folder = this.contextService.getWorkspaceFolder(resource);
-		return folder ? this.rootsByFolder.get(folder.uri) ?? null : null;
+		return this.folders.findSubstr(resource)?.root ?? null;
+	}
+
+	getWorkspaceFolder(resource: URI, match: 'closest' | 'exact' = 'closest'): IWorkspaceFolderData | undefined {
+		if (match === 'closest') {
+			return this.folders.findSubstr(resource);
+		}
+		const folder = this.folders.get(resource);
+		const { extUri } = this.uriIdentityService;
+		return folder && extUri.isEqual(extUri.removeTrailingPathSeparator(folder.uri), extUri.removeTrailingPathSeparator(resource)) ? folder : undefined;
+	}
+
+	/** Reveal from the registered folder, even if an ancestor's listing is unavailable or capped. */
+	resolveWorkspaceFolder(resource: URI): ExplorerItem | null {
+		const entry = this.folders.findSubstr(resource);
+		if (!entry) {
+			return null;
+		}
+		let item = entry.root;
+		for (const name of entry.uri.path.slice(item.resource.path.length).split('/').filter(Boolean)) {
+			if (!item.getChild(name)) {
+				item.ensureWorkspaceFolderChildren();
+			}
+			const child = item.getChild(name);
+			if (!child?.isDirectory) {
+				return null;
+			}
+			item = child;
+		}
+		return item;
 	}
 }
 
@@ -143,6 +191,7 @@ export class ExplorerItem {
 	private childLimit: 'exceeded' | 'override' | undefined;
 	public error: Error | undefined = undefined;
 	private _isExcluded = false;
+	private _isWorkspaceFolderLink = false;
 
 	public nestedParent: ExplorerItem | undefined;
 	public nestedChildren: ExplorerItem[] | undefined;
@@ -214,7 +263,7 @@ export class ExplorerItem {
 	}
 
 	get isReadonly(): boolean | IMarkdownString {
-		return this.filesConfigService.isReadonly(this.resource, { resource: this.resource, name: this.name, readonly: this._readonly, locked: this._locked });
+		return this._isWorkspaceFolderLink || this.filesConfigService.isReadonly(this.resource, { resource: this.resource, name: this.name, readonly: this._readonly, locked: this._locked });
 	}
 
 	get mtime(): number | undefined {
@@ -250,22 +299,27 @@ export class ExplorerItem {
 		}
 
 		let item: ExplorerItem = this instanceof NewExplorerItem && this.parent ? this.parent : this;
-		while (item._parent && !(item.isDirectory && root.layout.folders.has(item.resource))) {
+		while (item._parent && !root.layout.folders.has(item.resource)) {
 			item = item._parent;
 		}
 		return item;
 	}
 
-	get searchFolders(): Iterable<IExplorerFolder> {
-		return this.layout?.folders.values() ?? [{ uri: this.resource, name: this.name, subfolders: [] }];
+	get searchFolders(): Iterable<Pick<IExplorerFolder, 'uri' | 'subfolders'>> {
+		return this.layout?.folders.values() ?? [{ uri: this.resource, subfolders: [] }];
 	}
 
-	get workspaceFolderInfo(): IExplorerFolder | undefined {
-		return this.isDirectory && !(this instanceof NewExplorerItem) ? this.root.layout?.folders.get(this.resource) : undefined;
+	get workspaceFolderInfo(): IWorkspaceFolderData | undefined {
+		return this instanceof NewExplorerItem || this instanceof LargeFolderExplorerItem ? undefined : this.root.layout?.folders.get(this.resource);
 	}
 
 	get isWorkspaceFolder(): boolean {
 		return this.isRoot || !!this.workspaceFolderInfo;
+	}
+
+	/** Placeholders support tree navigation but must never be targets of file commands. */
+	get isPlaceholder(): boolean {
+		return this instanceof NewExplorerItem || this instanceof LargeFolderExplorerItem || (this._isWorkspaceFolderLink && !this.isWorkspaceFolder);
 	}
 
 	get isHiddenWorkspaceFolder(): boolean {
@@ -274,6 +328,10 @@ export class ExplorerItem {
 
 	get containsWorkspaceFolder(): boolean {
 		return !!this.root.layout?.children?.has(this.resource);
+	}
+
+	isWorkspaceFolderPath(resource: URI): boolean {
+		return !!this.layout?.children && (this.layout.children.has(resource) || this.layout.folders.has(resource));
 	}
 
 	/** Keep registered projects reachable even when the provider cannot enumerate their ancestors. */
@@ -287,7 +345,8 @@ export class ExplorerItem {
 			let child = this.getChild(name);
 			if (!child) {
 				// An unlisted path is only a link to the project until the provider resolves it.
-				child = new ExplorerItem(joinPath(this.resource, name), this.fileService, this.configService, this.filesConfigService, this, true, false, true);
+				child = new ExplorerItem(joinPath(this.resource, name), this.fileService, this.configService, this.filesConfigService, this, true);
+				child._isWorkspaceFolderLink = true;
 				this.doAddChild(child, false);
 			}
 			return child;
@@ -387,6 +446,7 @@ export class ExplorerItem {
 			local.updateName(disk.name);
 		}
 		local._isDirectory = disk.isDirectory;
+		local._isWorkspaceFolderLink = false;
 		local._readonly = disk._readonly;
 		local._locked = disk._locked;
 		local._mtime = disk.mtime;

@@ -20,6 +20,7 @@ import { ResourceFileEdit } from '../../../../editor/browser/services/bulkEditSe
 import { ProgressLocation } from '../../../../platform/progress/common/progress.js';
 import { isActiveElement, isMouseEvent } from '../../../../base/browser/dom.js';
 import { CancellationToken } from '../../../../base/common/cancellation.js';
+import { IWorkspaceFolderData } from '../../../../platform/workspace/common/workspace.js';
 
 export interface IExplorerService {
 	readonly _serviceBrand: undefined;
@@ -35,9 +36,10 @@ export interface IExplorerService {
 	isEditable(stat: ExplorerItem | undefined): boolean;
 	findClosest(resource: URI): ExplorerItem | null;
 	findClosestRoot(resource: URI): ExplorerItem | null;
+	getWorkspaceFolder(resource: URI, match?: 'closest' | 'exact'): IWorkspaceFolderData | undefined;
 	refresh(): Promise<void>;
 	setToCopy(stats: ExplorerItem[], cut: boolean): Promise<void>;
-	isCut(stat: ExplorerItem): boolean;
+	isCut(resource: URI): boolean;
 
 	/**
 	 * Applies the file edits with progress. When a `token` is provided, the caller owns
@@ -67,7 +69,7 @@ export interface IExplorerView {
 	refresh(recursive: boolean, item?: ExplorerItem, cancelEditing?: boolean): Promise<void>;
 	selectResource(resource: URI | undefined, reveal?: boolean | string, retry?: number): Promise<void>;
 	setTreeInput(): Promise<void>;
-	itemsCopied(tats: ExplorerItem[], cut: boolean, previousCut: ExplorerItem[] | undefined): void;
+	itemsCopied(stats: ExplorerItem[], cut: boolean, previousCut: ExplorerItem[] | undefined): void;
 	setEditable(stat: ExplorerItem, isEditing: boolean): Promise<void>;
 	isItemVisible(item: ExplorerItem): boolean;
 	isItemCollapsed(item: ExplorerItem): boolean;

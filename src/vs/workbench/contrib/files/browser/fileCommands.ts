@@ -38,7 +38,6 @@ import { IEnvironmentService } from '../../../../platform/environment/common/env
 import { ICodeEditorService } from '../../../../editor/browser/services/codeEditorService.js';
 import { EmbeddedCodeEditorWidget } from '../../../../editor/browser/widget/codeEditor/embeddedCodeEditorWidget.js';
 import { ITextFileService } from '../../../services/textfile/common/textfiles.js';
-import { IUriIdentityService } from '../../../../platform/uriIdentity/common/uriIdentity.js';
 import { isCancellationError } from '../../../../base/common/errors.js';
 import { IAction, toAction } from '../../../../base/common/actions.js';
 import { EditorOpenSource } from '../../../../platform/editor/common/editor.js';
@@ -600,12 +599,12 @@ CommandsRegistry.registerCommand({
 CommandsRegistry.registerCommand({
 	id: REMOVE_ROOT_FOLDER_COMMAND_ID,
 	handler: (accessor, resource: URI | object) => {
-		const contextService = accessor.get(IWorkspaceContextService);
-		const uriIdentityService = accessor.get(IUriIdentityService);
-		const workspace = contextService.getWorkspace();
-		const resources = getMultiSelectedResources(resource, accessor.get(IListService), accessor.get(IEditorService), accessor.get(IEditorGroupsService), accessor.get(IExplorerService)).filter(resource =>
-			workspace.folders.some(folder => uriIdentityService.extUri.isEqual(folder.uri, resource)) // Need to verify resources are workspaces since multi selection can trigger this command on some non workspace resources
-		);
+		const explorerService = accessor.get(IExplorerService);
+		const selection = getMultiSelectedResources(resource, accessor.get(IListService), accessor.get(IEditorService), accessor.get(IEditorGroupsService), explorerService);
+		const resources = selection.flatMap(uri => {
+			const folder = explorerService.getWorkspaceFolder(uri, 'exact');
+			return folder ? [folder.uri] : [];
+		});
 
 		if (resources.length === 0) {
 			const commandService = accessor.get(ICommandService);
