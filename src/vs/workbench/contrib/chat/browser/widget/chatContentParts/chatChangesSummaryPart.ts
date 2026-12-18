@@ -21,6 +21,7 @@ import { IEditorOptions } from '../../../../../../platform/editor/common/editor.
 import { IHoverService } from '../../../../../../platform/hover/browser/hover.js';
 import { IConfigurationService } from '../../../../../../platform/configuration/common/configuration.js';
 import { IInstantiationService } from '../../../../../../platform/instantiation/common/instantiation.js';
+import { ILabelService } from '../../../../../../platform/label/common/label.js';
 import { WorkbenchList } from '../../../../../../platform/list/browser/listService.js';
 import { IThemeService } from '../../../../../../platform/theme/common/themeService.js';
 import { DEFAULT_LABELS_CONTAINER, IResourceLabel, ResourceLabels } from '../../../../../browser/labels.js';
@@ -58,6 +59,8 @@ export interface IChangesSummaryFileListOptions {
 	/** Overrides how activating a row opens its file. */
 	readonly openEditor?: (diff: IEditSessionEntryDiff, inDiffEditor: boolean, options: IEditorOptions, sideBySide: boolean) => void;
 	readonly ariaLabel?: string;
+	/** Overrides the full file label for hovers, type navigation and screen readers. */
+	readonly getFileLabel?: (resource: URI) => string;
 	/**
 	 * Provides the actions shown in a per-row action bar (right-aligned). Return
 	 * an empty array for rows that should have no actions. When omitted, no action
@@ -289,6 +292,7 @@ export class ChangesSummaryFileListPool extends Disposable {
 		@IThemeService private readonly themeService: IThemeService,
 		@IEditorService private readonly editorService: IEditorService,
 		@IConfigurationService private readonly configurationService: IConfigurationService,
+		@ILabelService private readonly labelService: ILabelService,
 	) {
 		super();
 		this._pool = this._register(new ResourcePool(() => this.listFactory(), { maxIdleSize: 2 }));
@@ -432,6 +436,7 @@ export class ChangesSummaryFileListPool extends Disposable {
 		store.add(createFileIconThemableTreeContainerScope(container, this.themeService));
 		const columnWidths: IChangesSummaryColumnWidths = { insertions: 2, deletions: 2 };
 		const renderer = new CollapsibleChangesSummaryListRenderer(this._resourceLabels, this.options, columnWidths);
+		const getFileLabel = this.options?.getFileLabel ?? ((resource: URI) => this.labelService.getUriLabel(resource));
 		const list = store.add(this.instantiationService.createInstance(
 			WorkbenchList<IEditSessionEntryDiff>,
 			'ChatListRenderer',
@@ -441,16 +446,17 @@ export class ChangesSummaryFileListPool extends Disposable {
 			{
 				alwaysConsumeMouseWheel: false,
 				identityProvider: { getId: diff => getComparisonKey(diff.modifiedURI) },
-				keyboardNavigationLabelProvider: { getKeyboardNavigationLabel: diff => diff.modifiedURI.path },
+				keyboardNavigationLabelProvider: { getKeyboardNavigationLabel: diff => getFileLabel(diff.modifiedURI) },
 				accessibilityProvider: {
 					getWidgetAriaLabel: () => this.options?.ariaLabel ?? localize('chat.fileChanges.list', "Changed files"),
 					getAriaLabel: diff => {
+						const label = getFileLabel(diff.modifiedURI);
 						const lineCounts = getChatFileChangeLineCounts(diff.added, diff.removed);
 						return diff.isDeleted
-							? localize('chat.fileChanges.deletedFile', "{0}, deleted, {1}", diff.modifiedURI.path, lineCounts)
+							? localize('chat.fileChanges.deletedFile', "{0}, deleted, {1}", label, lineCounts)
 							: diff.isCreated
-								? localize('chat.fileChanges.createdFile', "{0}, added, {1}", diff.modifiedURI.path, lineCounts)
-								: localize('chat.fileChanges.modifiedFile', "{0}, {1}", diff.modifiedURI.path, lineCounts);
+								? localize('chat.fileChanges.createdFile', "{0}, added, {1}", label, lineCounts)
+								: localize('chat.fileChanges.modifiedFile', "{0}, {1}", label, lineCounts);
 					},
 				},
 			}
@@ -579,7 +585,7 @@ class CollapsibleChangesSummaryListRenderer implements IListRenderer<IEditSessio
 		const label = templateData.label;
 		label.setFile(data.modifiedURI, {
 			fileKind: FileKind.FILE,
-			title: data.modifiedURI.path
+			title: this.options?.getFileLabel?.(data.modifiedURI)
 		});
 
 		templateData.changesElement?.remove();
