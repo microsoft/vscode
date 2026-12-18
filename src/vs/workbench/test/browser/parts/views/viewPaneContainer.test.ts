@@ -22,6 +22,7 @@ import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/tes
 import { DropdownWithPrimaryActionViewItem } from '../../../../../platform/actions/browser/dropdownWithPrimaryActionViewItem.js';
 import { MenuEntryActionViewItem } from '../../../../../platform/actions/browser/menuEntryActionViewItem.js';
 import { IMenuService, MenuId, MenuItemAction, SubmenuItemAction } from '../../../../../platform/actions/common/actions.js';
+import { CommandsRegistry } from '../../../../../platform/commands/common/commands.js';
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { ContextKeyService } from '../../../../../platform/contextkey/browser/contextKeyService.js';
 import { ContextKeyExpr, IContextKeyService } from '../../../../../platform/contextkey/common/contextkey.js';
@@ -45,7 +46,8 @@ import { IExtensionService } from '../../../../services/extensions/common/extens
 import { IWorkbenchLayoutService, Position } from '../../../../services/layout/browser/layoutService.js';
 import { ViewDescriptorService } from '../../../../services/views/browser/viewDescriptorService.js';
 import { WINDOW_VIEW_STATES_STORAGE_KEY } from '../../../../services/views/common/viewContainerModel.js';
-import { TestLayoutService, TestMenuService, workbenchInstantiationService } from '../../workbenchTestServices.js';
+import { IViewsService } from '../../../../services/views/common/viewsService.js';
+import { TestLayoutService, TestMenuService, TestViewsService, workbenchInstantiationService } from '../../workbenchTestServices.js';
 
 suite('ViewPaneContainer', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
@@ -309,7 +311,7 @@ suite('ViewPaneContainer', () => {
 		]);
 	});
 
-	test('a view shows the title badge the activity service shows for it after its title and description, and reads it with its header', () => {
+	function createViewPane() {
 		const instantiationService = workbenchInstantiationService(undefined, store);
 		const viewContainer: ViewContainer = {
 			id: 'test.viewPaneContainer',
@@ -336,6 +338,64 @@ suite('ViewPaneContainer', () => {
 		}
 		const pane = store.add(instantiationService.createInstance(TestViewPane as IConstructorSignature<TestViewPane, [IViewPaneOptions]>, { id: 'test.view', title: 'vscode' }));
 		pane.render();
+		instantiationService.stub(IViewsService, new TestViewsService(), 'getActiveViewWithId', (id: string) => id === pane.id ? pane : null);
+		return { instantiationService, pane, activityService };
+	}
+
+	test('view expansion commands keep the header and only change body visibility on transitions', () => {
+		const { instantiationService, pane } = createViewPane();
+		pane.setVisible(true);
+		const changes: boolean[] = [];
+		store.add(pane.onDidChangeBodyVisibility(visible => changes.push(visible)));
+		const run = (command: string, id = pane.id) => {
+			instantiationService.invokeFunction(CommandsRegistry.getCommand(command)!.handler, id);
+			return pane.element.querySelector('.pane-header')?.getAttribute('aria-expanded');
+		};
+
+		const states = [
+			run('vscode.collapseView', 'other.view'),
+			run('vscode.collapseView'),
+			run('vscode.collapseView'),
+			run('vscode.expandView'),
+			run('vscode.expandView'),
+			run('vscode.toggleViewExpansion'),
+			run('vscode.toggleViewExpansion')
+		];
+		assert.deepStrictEqual({ states, changes, visible: pane.isVisible() }, {
+			states: ['true', 'false', 'false', 'true', 'true', 'false', 'true'],
+			changes: [false, true, false, true],
+			visible: true
+		});
+	});
+
+	test('a collapsed view can reopen after its last sibling is hidden', () => {
+		const { instantiationService, pane } = createViewPane();
+		pane.setVisible(true);
+		const changes: boolean[] = [];
+		store.add(pane.onDidChangeBodyVisibility(visible => changes.push(visible)));
+		for (const command of ['vscode.expandView', 'vscode.toggleViewExpansion']) {
+			pane.collapsible = true;
+			pane.setExpanded(false);
+			pane.collapsible = false;
+			instantiationService.invokeFunction(CommandsRegistry.getCommand(command)!.handler, pane.id);
+			instantiationService.invokeFunction(CommandsRegistry.getCommand('vscode.collapseView')!.handler, pane.id);
+		}
+		assert.deepStrictEqual(changes, [false, true, false, true]);
+	});
+
+	test('collapse does not strand a view with a merged header or change an inactive view', () => {
+		const { instantiationService, pane } = createViewPane();
+		const collapse = () => instantiationService.invokeFunction(CommandsRegistry.getCommand('vscode.collapseView')!.handler, pane.id);
+		pane.setVisible(false);
+		collapse();
+		pane.setVisible(true);
+		pane.headerVisible = false;
+		collapse();
+		assert.ok(pane.isExpanded());
+	});
+
+	test('a view shows the title badge the activity service shows for it after its title and description, and reads it with its header', () => {
+		const { pane, activityService } = createViewPane();
 		const header = pane.element.querySelector('.pane-header')!;
 		const state = () => ({
 			badge: header.querySelector('.view-title-badge-container:not(.hidden)')?.textContent ?? null,
