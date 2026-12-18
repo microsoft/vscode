@@ -51,6 +51,7 @@ export namespace ChatEntitlementContextKeys {
 	export const Entitlement = {
 		signedOut: new RawContextKey<boolean>('chatEntitlementSignedOut', false, true), 				// True when user is signed out.
 		canSignUp: new RawContextKey<boolean>('chatPlanCanSignUp', false, true), 						// True when user can sign up to be a chat free user.
+		unavailable: new RawContextKey<boolean>('chatEntitlementUnavailable', false, true), 			// Signed in without a plan and not eligible for Free.
 
 		planFree: new RawContextKey<boolean>('chatPlanFree', false, true),								// True when user is a chat free user.
 		planPro: new RawContextKey<boolean>('chatPlanPro', false, true),								// True when user is a chat pro user.
@@ -204,6 +205,8 @@ export interface IChatEntitlementService {
 
 	readonly entitlement: ChatEntitlement;
 	readonly entitlementObs: IObservable<ChatEntitlement>;
+	/** Present where plan simulation is supported. Simulated access must not change the real account. */
+	readonly simulatedEntitlementObs?: IObservable<SimulatedChatEntitlement | undefined>;
 
 	readonly clientByokEnabled: boolean;
 	readonly hasByokModels: boolean;
@@ -391,6 +394,7 @@ export class ChatEntitlementService extends Disposable implements IChatEntitleme
 
 	readonly context: Lazy<ChatEntitlementContext> | undefined;
 	readonly requests: Lazy<ChatEntitlementRequests> | undefined;
+	readonly simulatedEntitlementObs?: IObservable<SimulatedChatEntitlement | undefined>;
 
 	constructor(
 		@IInstantiationService instantiationService: IInstantiationService,
@@ -430,6 +434,7 @@ export class ChatEntitlementService extends Disposable implements IChatEntitleme
 					ChatEntitlementContextKeys.Entitlement.planMax.key,
 					ChatEntitlementContextKeys.Entitlement.planFree.key,
 					ChatEntitlementContextKeys.Entitlement.canSignUp.key,
+					ChatEntitlementContextKeys.Entitlement.unavailable.key,
 					ChatEntitlementContextKeys.Entitlement.signedOut.key,
 					ChatEntitlementContextKeys.Entitlement.organisations.key,
 					ChatEntitlementContextKeys.Entitlement.internal.key,
@@ -464,6 +469,7 @@ export class ChatEntitlementService extends Disposable implements IChatEntitleme
 			return; // we need a default chat agent configured going forward from here
 		}
 
+		this.simulatedEntitlementObs = observableFromEvent(this, storageService.onDidChangeValue(StorageScope.PROFILE, SIMULATED_ENTITLEMENT_STORAGE_KEY, this._store), () => readSimulatedEntitlement(storageService));
 		const context = this.context = new Lazy(() => this._register(instantiationService.createInstance(ChatEntitlementContext)));
 		this.requests = new Lazy(() => this._register(instantiationService.createInstance(ChatEntitlementRequests, context.value, {
 			clearQuotas: () => this.clearQuotas(),
@@ -497,6 +503,8 @@ export class ChatEntitlementService extends Disposable implements IChatEntitleme
 			return ChatEntitlement.Available;
 		} else if (this.contextKeyService.getContextKeyValue<boolean>(ChatEntitlementContextKeys.Entitlement.signedOut.key) === true) {
 			return ChatEntitlement.Unknown;
+		} else if (this.contextKeyService.getContextKeyValue<boolean>(ChatEntitlementContextKeys.Entitlement.unavailable.key) === true) {
+			return ChatEntitlement.Unavailable;
 		}
 
 		return ChatEntitlement.Unresolved;
@@ -1593,6 +1601,7 @@ export class ChatEntitlementContext extends Disposable {
 	private static readonly CHAT_ENTITLEMENT_CONTEXT_MIGRATED_STORAGE_KEY = 'chat.setupContext.migrated.v1';
 
 	private readonly canSignUpContextKey: IContextKey<boolean>;
+	private readonly unavailableContextKey: IContextKey<boolean>;
 	private readonly signedOutContextKey: IContextKey<boolean>;
 
 	private readonly freeContextKey: IContextKey<boolean>;
@@ -1635,6 +1644,7 @@ export class ChatEntitlementContext extends Disposable {
 		super();
 
 		this.canSignUpContextKey = ChatEntitlementContextKeys.Entitlement.canSignUp.bindTo(contextKeyService);
+		this.unavailableContextKey = ChatEntitlementContextKeys.Entitlement.unavailable.bindTo(contextKeyService);
 		this.signedOutContextKey = ChatEntitlementContextKeys.Entitlement.signedOut.bindTo(contextKeyService);
 
 		this.freeContextKey = ChatEntitlementContextKeys.Entitlement.planFree.bindTo(contextKeyService);
@@ -1782,6 +1792,7 @@ export class ChatEntitlementContext extends Disposable {
 
 		this.signedOutContextKey.set(state.entitlement === ChatEntitlement.Unknown);
 		this.canSignUpContextKey.set(state.entitlement === ChatEntitlement.Available);
+		this.unavailableContextKey.set(state.entitlement === ChatEntitlement.Unavailable);
 
 		this.freeContextKey.set(state.entitlement === ChatEntitlement.Free);
 		this.eduContextKey.set(state.entitlement === ChatEntitlement.EDU);
