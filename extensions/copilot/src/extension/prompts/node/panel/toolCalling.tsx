@@ -832,9 +832,24 @@ class PrimitiveToolResult<T extends IPrimitiveToolResultProps> extends PromptEle
 	protected async onData(part: LanguageModelDataPart) {
 		if (part.mimeType === McpLinkedResourceToolResult.mimeType) {
 			return this.onResourceLink(new TextDecoder().decode(part.data));
-		} else {
+		}
+
+		const mimeType = part.mimeType.split(';', 1)[0].trim().toLowerCase();
+		if (!mimeType.startsWith('text/') && mimeType !== 'application/json') {
 			return '';
 		}
+
+		let text: string;
+		try {
+			text = new TextDecoder('utf-8', { fatal: true }).decode(part.data);
+		} catch (error) {
+			if (!(error instanceof TypeError)) {
+				throw error;
+			}
+			this.logService?.warn('Omitting tool result data that is not valid UTF-8');
+			return '';
+		}
+		return this.onText(text);
 	}
 
 	protected async onImage(part: LanguageModelDataPart, _imageIndex?: number) {

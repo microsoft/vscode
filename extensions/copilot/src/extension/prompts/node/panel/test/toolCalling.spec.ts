@@ -17,7 +17,7 @@ import { constObservable } from '../../../../../util/vs/base/common/observable';
 import { IInstantiationService } from '../../../../../util/vs/platform/instantiation/common/instantiation';
 import { ITelemetryService } from '../../../../../platform/telemetry/common/telemetry';
 import { SpyingTelemetryService } from '../../../../../platform/telemetry/node/spyingTelemetryService';
-import { LanguageModelDataPart, LanguageModelTextPart, LanguageModelToolResult } from '../../../../../vscodeTypes';
+import { LanguageModelDataPart, LanguageModelDataPart2, LanguageModelPartAudience, LanguageModelTextPart, LanguageModelToolResult } from '../../../../../vscodeTypes';
 import { ChatVariablesCollection } from '../../../../prompt/common/chatVariablesCollection';
 import type { Conversation } from '../../../../prompt/common/conversation';
 import type { IBuildPromptContext, IToolCallRound } from '../../../../prompt/common/intents';
@@ -25,7 +25,7 @@ import { createExtensionUnitTestingServices } from '../../../../test/node/servic
 import { ToolName } from '../../../../tools/common/toolNames';
 import { IToolsService, type IToolValidationResult } from '../../../../tools/common/toolsService';
 import { renderPromptElement } from '../../base/promptRenderer';
-import { ChatToolCalls, getInvalidImagePlaceholder } from '../toolCalling';
+import { ChatToolCalls, getInvalidImagePlaceholder, ToolCallResultWrapper } from '../toolCalling';
 import { ChatImageMimeType } from '../../../../conversation/common/languageModelChatMessageHelpers';
 import { nonImages, realImages } from '../../../../../util/common/test/imageFixtures';
 import { URI } from '../../../../../util/vs/base/common/uri';
@@ -766,6 +766,30 @@ describe('ChatToolCalls (toolCalling.tsx)', () => {
 				: [{ text: getInvalidImagePlaceholder(c.declaredMimeType) }],
 		}));
 		expect(actual).toEqual(expected);
+	});
+
+	test('renders only assistant-visible UTF-8 text and JSON data once in tool result order', async () => {
+		const accessor = createExtensionUnitTestingServices().createTestingAccessor();
+		const endpoint = await accessor.get(IEndpointProvider).getChatEndpoint('copilot-utility');
+		// The test shim uses 'json' instead of either extension host MIME type.
+		const json = LanguageModelDataPart.json({ answer: 42 });
+		const result = new LanguageModelToolResult([
+			new LanguageModelTextPart('start:'),
+			LanguageModelDataPart.text('café'),
+			new LanguageModelDataPart(json.data, 'Application/JSON; charset=utf-8'),
+			new LanguageModelDataPart2(LanguageModelDataPart.text('private').data, 'text/plain', [LanguageModelPartAudience.User]),
+			new LanguageModelDataPart(LanguageModelDataPart.text('binary').data, 'application/octet-stream'),
+			new LanguageModelDataPart(new Uint8Array([65, 0xff]), 'text/plain'),
+			new LanguageModelDataPart2(LanguageModelDataPart.json([1]).data, 'text/x-json', [LanguageModelPartAudience.Assistant]),
+		]);
+
+		const { messages } = await renderPromptElement(accessor.get(IInstantiationService), endpoint, ToolCallResultWrapper, {
+			toolCallResults: { call: result },
+		});
+
+		expect(messages.find(message => message.role === Raw.ChatRole.Tool)?.content).toEqual([
+			{ type: Raw.ChatCompletionContentPartKind.Text, text: 'start:café{\n\t"answer": 42\n}[\n\t1\n]' },
+		]);
 	});
 
 	test('sendInvokedToolTelemetry handles tool results with images without crashing', async () => {
