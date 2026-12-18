@@ -5,7 +5,7 @@
 
 import assert from 'assert';
 import { Event } from '../../../../../base/common/event.js';
-import { isEqual, joinPath } from '../../../../../base/common/resources.js';
+import { joinPath } from '../../../../../base/common/resources.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { mock } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
@@ -59,12 +59,13 @@ suite('Files - Delete', () => {
 suite('Files - Paste', () => {
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
 
-	test('cut survives provider casing changes until a copy replaces it, even if repaint fails', async () => {
+	test('replacing an Explorer cut never moves a subsequent copy', async () => {
 		const configuration = new TestConfigurationService({ explorer: { incrementalNaming: 'simple' } });
 		const files = disposables.add(new TestFileService());
 		files.hasCapability = () => true;
 		const instantiation = workbenchInstantiationService({ configurationService: () => configuration, fileService: () => files }, disposables);
-		instantiation.stub(IClipboardService, new TestClipboardService());
+		const clipboard = new TestClipboardService();
+		instantiation.stub(IClipboardService, clipboard);
 		instantiation.stub(IHostService, { onDidChangeFocus: Event.None });
 		instantiation.stub(IBulkEditService, {});
 		const explorer = disposables.add(instantiation.createInstance(ExplorerService));
@@ -82,8 +83,12 @@ suite('Files - Paste', () => {
 				}
 			}
 		});
-		const copies: boolean[] = [];
-		explorer.applyBulkEdit = async edits => { copies.push(...edits.map(edit => !!edit.options.copy)); };
+		const operations: string[] = [];
+		explorer.applyBulkEdit = async edits => {
+			for (const edit of edits) {
+				operations.push(!edit.oldResource ? 'create' : edit.options.copy ? 'copy' : 'move');
+			}
+		};
 		explorer.select = async () => { };
 		await instantiation.invokeFunction(cutFileHandler);
 		files.hasCapability = () => false;
@@ -93,7 +98,23 @@ suite('Files - Paste', () => {
 		await assert.rejects(instantiation.invokeFunction(copyFileHandler), /stale row/);
 		selection = item('destination', true);
 		await instantiation.invokeFunction(pasteFileHandler);
-		assert.deepStrictEqual({ cut, copies }, { cut: true, copies: [true] });
+
+		selection = item('A');
+		await instantiation.invokeFunction(cutFileHandler);
+		selection = item('destination', true);
+		for (const name of ['c', 'A']) {
+			await clipboard.writeResources([item(name).resource]);
+			await instantiation.invokeFunction(pasteFileHandler);
+		}
+		const transfer = new DataTransfer();
+		transfer.items.add(new File(['native'], 'native.txt'));
+		await explorer.setToCopy([item('A')], true);
+		await instantiation.invokeFunction(pasteFileHandler, transfer.files);
+		await clipboard.writeResources([item('A').resource]);
+		await instantiation.invokeFunction(pasteFileHandler);
+		await explorer.setToCopy([item('A')], true);
+		await instantiation.invokeFunction(pasteFileHandler);
+		assert.deepStrictEqual({ cut, operations }, { cut: true, operations: ['copy', 'copy', 'copy', 'create', 'copy', 'move'] });
 	});
 
 	test('cut reports an existing destination without claiming the source was deleted (#206471)', async () => {
@@ -112,7 +133,7 @@ suite('Files - Paste', () => {
 		instantiationService.stub(IExplorerService, {
 			getContext: () => context,
 			getEditable: () => undefined,
-			isCut: resource => isEqual(resource, source.resource),
+			getClipboardResourcesForPaste: async () => ({ resources: await clipboardService.readResources(), move: true }),
 			setToCopy: async items => {
 				await clipboardService.writeResources(items.map(item => item.resource));
 			},

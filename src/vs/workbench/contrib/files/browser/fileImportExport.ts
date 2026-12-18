@@ -169,13 +169,14 @@ export class BrowserFileUpload {
 				}
 
 				// Confirm overwrite as needed
-				if (target && entry.name && target.getChild(entry.name)) {
+				const existing = entry.name && target.getChild(entry.name);
+				if (entry.name && existing && (!existing.isWorkspaceFolderLink || await this.fileService.exists(existing.resource))) {
 					const { confirmed } = await this.dialogService.confirm(getFileOverwriteConfirm(entry.name));
 					if (!confirmed) {
 						return;
 					}
 
-					await this.explorerService.applyBulkEdit([new ResourceFileEdit(joinPath(target.resource, entry.name), undefined, { recursive: true, folder: target.getChild(entry.name)?.isDirectory })], {
+					await this.explorerService.applyBulkEdit([new ResourceFileEdit(joinPath(target.resource, entry.name), undefined, { recursive: true, folder: existing.isDirectory })], {
 						undoLabel: localize('overwrite', "Overwrite {0}", entry.name),
 						progressLabel: localize('overwriting', "Overwriting {0}", entry.name),
 					});

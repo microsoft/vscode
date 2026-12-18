@@ -264,7 +264,11 @@ suite('Find Provider - ExplorerView', () => {
 	test('finds the project and its intermediate directories without matching files', async () => {
 		const packages = joinPath(root.resource, 'packages');
 		const child = joinPath(packages, 'frontend');
-		const { model, provider, tree, configuration } = await createFindTree(testWorkspace(root.resource, child, joinPath(packages, 'api')), async () => ({ results: [], messages: [] }));
+		const { model, provider, tree, configuration } = await createFindTree(testWorkspace(root.resource, child, joinPath(packages, 'api')), async query => ({
+			results: isEqual(query.folderQueries[0].folder, root.resource) && query.filePattern?.endsWith('/**') && query.excludePattern?.['!packages/keep.txt']
+				? [{ resource: joinPath(packages, 'keep.txt') }] : [],
+			messages: []
+		}));
 		await configuration.setUserConfiguration('files', { exclude: { packages: true } });
 		provider.startSession();
 		const parents = await provider.find('pack', { matchType: TreeFindMatchType.Contiguous, findMode: TreeFindMode.Highlight }, CancellationToken.None);
@@ -276,6 +280,7 @@ suite('Find Provider - ExplorerView', () => {
 		configuration.onDidChangeConfigurationEmitter.fire(upcastPartial<IConfigurationChangeEvent>({ affectsConfiguration: key => key === 'explorer.workspaceFolderLayout' }));
 		await tree.setInput(model.roots);
 		provider.startSession();
+		await configuration.setUserConfiguration('files', { exclude: {} });
 		const hidden = await provider.find('pack', { matchType: TreeFindMatchType.Contiguous, findMode: TreeFindMode.Filter }, CancellationToken.None);
 		await configuration.setUserConfiguration('files', { exclude: { packages: true, '!packages/keep.txt': true } });
 		const exception = await provider.find('pack', { matchType: TreeFindMatchType.Contiguous, findMode: TreeFindMode.Filter }, CancellationToken.None);
@@ -289,13 +294,13 @@ suite('Find Provider - ExplorerView', () => {
 		const files = disposables.add(new class extends TestFileService {
 			override hasCapability() { return false; }
 		});
-		const registered = URI.file('/Repo/App');
+		const registered = URI.file('/Repo/Constructor');
 		const workspace = new Workspace('test', [URI.file('/repo'), registered].map(toWorkspaceFolder), null, () => true);
 		const { model, provider } = await createFindTree(workspace, async () => ({
 			results: [{ resource: joinPath(registered, 'site.txt') }], messages: []
 		}), files);
 		const repo = model.roots[0];
-		const app = new ExplorerItem(joinPath(repo.resource, 'app'), files, configService, NullFilesConfigurationService, repo, true);
+		const app = new ExplorerItem(joinPath(repo.resource, 'constructor'), files, configService, NullFilesConfigurationService, repo, true);
 		repo.addChild(app);
 		provider.startSession();
 		await provider.find('site', { matchType: TreeFindMatchType.Contiguous, findMode: TreeFindMode.Highlight }, CancellationToken.None);
@@ -304,7 +309,7 @@ suite('Find Provider - ExplorerView', () => {
 		const match = app.getChild('site.txt');
 		const result = { highlights, count: matches?.matchCount, path: match?.resource, marked: match?.isMarkedAsFiltered(), parents: [...repo.children.keys()] };
 		await provider.endSession();
-		assert.deepStrictEqual(result, { highlights: 1, count: 1, path: joinPath(app.resource, 'site.txt'), marked: true, parents: ['app'] });
+		assert.deepStrictEqual(result, { highlights: 1, count: 1, path: joinPath(app.resource, 'site.txt'), marked: true, parents: ['constructor'] });
 	});
 
 	for (const changeInput of [false, true]) {

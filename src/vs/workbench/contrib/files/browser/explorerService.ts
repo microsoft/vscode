@@ -23,7 +23,8 @@ import { IProgressService, ProgressLocation, IProgressCompositeOptions, IProgres
 import { CancellationToken, CancellationTokenSource } from '../../../../base/common/cancellation.js';
 import { Promises, RunOnceScheduler } from '../../../../base/common/async.js';
 import { onUnexpectedError } from '../../../../base/common/errors.js';
-import { ResourceMap, ResourceSet } from '../../../../base/common/map.js';
+import { ResourceMap } from '../../../../base/common/map.js';
+import { equals } from '../../../../base/common/arrays.js';
 import { IHostService } from '../../../services/host/browser/host.js';
 import { IWorkbenchEnvironmentService } from '../../../services/environment/common/environmentService.js';
 import { IExpression } from '../../../../base/common/glob.js';
@@ -54,7 +55,7 @@ export class ExplorerService implements IExplorerService {
 	private isReplacingEditable = false;
 	private shouldRefreshAfterEditing = false;
 	private config: IFilesConfiguration['explorer'];
-	private cutResources: ResourceSet | undefined;
+	private cutResources: URI[] | undefined;
 	private view: IExplorerView | undefined;
 	private decorationsProviderRegistered = false;
 	private model: ExplorerModel;
@@ -144,7 +145,8 @@ export class ExplorerService implements IExplorerService {
 
 						const parent = this.model.findClosest(dirname(resource));
 						// Parent of the added resource is resolved and the explorer model is not aware of the added resource - we need to refresh
-						if (parent && !parent.getChild(basename(resource))) {
+						const child = parent?.getChild(basename(resource));
+						if (parent && (!child || child.isWorkspaceFolderLink)) {
 							shouldRefresh = true;
 							break;
 						}
@@ -170,10 +172,6 @@ export class ExplorerService implements IExplorerService {
 		}));
 		this.disposables.add(this.configurationService.onDidChangeConfiguration(e => this.onConfigurationUpdated(e)));
 		this.disposables.add(this.model.onDidChangeRoots(() => {
-			if (this.cutResources) {
-				// Provider changes can invalidate the comparison keys of an existing cut.
-				this.cutResources = new ResourceSet([...this.cutResources], uri => this.uriIdentityService.extUri.getComparisonKey(uri));
-			}
 			this.view?.setTreeInput();
 		}));
 
@@ -215,7 +213,7 @@ export class ExplorerService implements IExplorerService {
 		// render multiple times per resource.
 		if (!this.decorationsProviderRegistered) {
 			this.decorationsProviderRegistered = true;
-			const provider = this.disposables.add(new ExplorerDecorationsProvider(this, this.contextService));
+			const provider = this.disposables.add(new ExplorerDecorationsProvider(this.model));
 			this.disposables.add(this.decorationsService.registerDecorationsProvider(provider));
 		}
 	}
@@ -373,14 +371,40 @@ export class ExplorerService implements IExplorerService {
 	async setToCopy(items: ExplorerItem[], cut: boolean): Promise<void> {
 		const resources = items.map(item => item.resource);
 		await this.clipboardService.writeResources(resources);
+		this.updateCutState(items, cut && resources.length ? resources : undefined);
+	}
+
+	private updateCutState(items: ExplorerItem[], resources: URI[] | undefined): void {
 		const previousCut = this.cutResources;
-		this.cutResources = cut && resources.length ? new ResourceSet(resources, uri => this.uriIdentityService.extUri.getComparisonKey(uri)) : undefined;
+		this.cutResources = resources;
 		// The original rows may have been replaced by a layout change.
-		this.view?.itemsCopied(items, cut, previousCut && Array.from(previousCut).flatMap(uri => this.model.findAll(uri)));
+		this.view?.itemsCopied(items, !!resources, previousCut?.flatMap(uri => this.model.findAll(uri)));
+	}
+
+	clearCut(): void {
+		if (this.cutResources) {
+			this.updateCutState([], undefined);
+		}
+	}
+
+	async getClipboardResourcesForPaste(): Promise<{ resources: URI[]; move: boolean }> {
+		const cut = this.cutResources;
+		const resources = await this.clipboardService.readResources();
+		if (!cut || cut !== this.cutResources) {
+			return { resources, move: false };
+		}
+
+		// Another clipboard producer can replace an Explorer cut without calling setToCopy.
+		const move = equals(cut, resources, (a, b) => this.uriIdentityService.extUri.isEqual(a, b));
+		this.clearCut();
+		if (move) {
+			await this.clipboardService.writeResources([]);
+		}
+		return { resources, move };
 	}
 
 	isCut(resource: URI): boolean {
-		return this.cutResources?.has(resource) ?? false;
+		return this.cutResources?.some(uri => this.uriIdentityService.extUri.isEqual(uri, resource)) ?? false;
 	}
 
 	getEditable(): { stat: ExplorerItem; data: IEditableData } | undefined {
@@ -590,7 +614,7 @@ export class ExplorerService implements IExplorerService {
 			const newElement = e.target;
 			const oldParentResource = dirname(oldResource);
 			const newParentResource = dirname(newElement.resource);
-			const modelElements = this.model.findAll(oldResource);
+			const modelElements = this.model.findAll(oldResource).filter(item => !item.isRoot);
 			const sameParentMove = modelElements.every(e => !e.nestedParent) && this.uriIdentityService.extUri.isEqual(oldParentResource, newParentResource);
 			const interleavedSources = this.refreshInterleavedMoveSources(modelElements, batches);
 			const trackMovedItems = () => {

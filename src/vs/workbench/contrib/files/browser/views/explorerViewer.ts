@@ -137,7 +137,7 @@ export class ExplorerDataSource implements IAsyncDataSource<ExplorerItem | Explo
 		const promise = children.then(
 			children => {
 				// Clear previous error decoration on root folder
-				if (element.isWorkspaceFolder && !element.error && hasError && this.contextService.getWorkbenchState() !== WorkbenchState.FOLDER) {
+				if (element.isWorkspaceFolder && !element.error && (hasError || !element.isRoot) && this.contextService.getWorkbenchState() !== WorkbenchState.FOLDER) {
 					explorerRootErrorEmitter.fire(element.resource);
 				}
 				return children;
@@ -193,8 +193,8 @@ class ExplorerFindHighlightTree implements IExplorerFindHighlightTree {
 
 	constructor(private readonly extUri: IExtUri) { }
 
-	private readonly _tree = new Map<string, FindHighlightLayer>();
-	private readonly _highlightedItems = new Map<string, ExplorerItem>();
+	private readonly _tree = new Map<ExplorerItem, FindHighlightLayer>();
+	private readonly _highlightedItems = new Set<ExplorerItem>();
 	get highlightedItems(): ExplorerItem[] {
 		return Array.from(this._highlightedItems.values());
 	}
@@ -205,14 +205,12 @@ class ExplorerFindHighlightTree implements IExplorerFindHighlightTree {
 			return 0;
 		}
 
-		const { treeLayer, relPath } = result;
-		this._highlightedItems.set(relPath, item);
-
-		return treeLayer.childMatches;
+		this._highlightedItems.add(item);
+		return result.childMatches;
 	}
 
-	private find(item: ExplorerItem): { treeLayer: FindHighlightLayer; relPath: string } | undefined {
-		const rootLayer = this._tree.get(item.root.name);
+	private find(item: ExplorerItem): FindHighlightLayer | undefined {
+		const rootLayer = this._tree.get(item.root);
 		if (rootLayer === undefined) {
 			return undefined;
 		}
@@ -220,7 +218,7 @@ class ExplorerFindHighlightTree implements IExplorerFindHighlightTree {
 		const relPath = this.getPathKey(item.root.resource, item.resource);
 
 		if (relPath === '') {
-			return { treeLayer: rootLayer, relPath };
+			return rootLayer;
 		}
 
 		let treeLayer = rootLayer;
@@ -232,7 +230,7 @@ class ExplorerFindHighlightTree implements IExplorerFindHighlightTree {
 			treeLayer = treeLayer.stats[segment];
 		}
 
-		return { treeLayer, relPath };
+		return treeLayer;
 	}
 
 	private getPathKey(root: URI, resource: URI): string {
@@ -242,17 +240,17 @@ class ExplorerFindHighlightTree implements IExplorerFindHighlightTree {
 
 	add(resource: URI, root: ExplorerItem): void {
 		const relPath = this.getPathKey(root.resource, resource);
-		let rootLayer = this._tree.get(root.name);
+		let rootLayer = this._tree.get(root);
 		if (!rootLayer) {
-			rootLayer = { childMatches: 0, stats: {}, isMatch: false };
-			this._tree.set(root.name, rootLayer);
+			rootLayer = { childMatches: 0, stats: Object.create(null), isMatch: false };
+			this._tree.set(root, rootLayer);
 		}
 		rootLayer.childMatches++;
 
 		let treeLayer = rootLayer;
 		for (const stat of relPath.split('/')) {
 			if (!treeLayer.stats[stat]) {
-				treeLayer.stats[stat] = { childMatches: 0, stats: {}, isMatch: false };
+				treeLayer.stats[stat] = { childMatches: 0, stats: Object.create(null), isMatch: false };
 			}
 
 			treeLayer = treeLayer.stats[stat];
@@ -264,13 +262,7 @@ class ExplorerFindHighlightTree implements IExplorerFindHighlightTree {
 	}
 
 	isMatch(item: ExplorerItem): boolean {
-		const result = this.find(item);
-		if (result === undefined) {
-			return false;
-		}
-
-		const { treeLayer } = result;
-		return treeLayer.isMatch;
+		return this.find(item)?.isMatch ?? false;
 	}
 
 	clear(): void {
@@ -611,31 +603,34 @@ export class ExplorerFindProvider implements IAsyncFindProvider<ExplorerItem> {
 
 	private async searchInWorkspace(segmentMatchPattern: string, root: ExplorerItem, resource: URI, subfolders: readonly string[], token: CancellationToken): Promise<{ explorerRoot: ExplorerItem; files: URI[]; directories: URI[]; hitMaxResults: boolean }> {
 		const { extUri } = this.uriIdentityService;
-		const excludePattern = { ...getExcludes(this.configurationService.getValue<ISearchConfiguration>({ resource })) };
-		// Prune nested scopes before the per-folder result limit, not after search has filled it.
-		for (const path of subfolders) {
-			excludePattern[glob.escapeExcludeException(escapeGlobPattern(path))] = true;
-		}
+		const excludePattern = getExcludes(this.configurationService.getValue<ISearchConfiguration>({ resource }));
 		const searchOptions: IFileQuery = {
 			folderQueries: [{
 				folder: resource,
-				nestedFolders: subfolders,
 				disregardIgnoreFiles: !this.configurationService.getValue<boolean>('explorer.excludeGitIgnore', { resource }),
 			}],
 			type: QueryType.File,
 			shouldGlobMatchFilePattern: true,
 			cacheKey: `explorerfindprovider:${extUri.getComparisonKey(resource)}:${this.sessionId}`,
 			excludePattern,
-			ignoreGlobCase: !subfolders.length || extUri.ignorePathCasing(resource),
+			ignoreGlobCase: !root.layout || extUri.ignorePathCasing(resource),
 			ignoreFilePatternCase: true,
 		};
+		// Prune child projects before they can exhaust the per-folder file limit.
+		const scopedOptions = subfolders.length ? {
+			...searchOptions,
+			folderQueries: [{ ...searchOptions.folderQueries[0], nestedFolders: subfolders }],
+			excludePattern: { ...excludePattern, ...Object.fromEntries(subfolders.map(path => [glob.escapeExcludeException(escapeGlobPattern(path)), true])) }
+		} : searchOptions;
+		// In topLevel only provider matches can establish that a project's ancestors are visible.
+		const directoryOptions = root.containsWorkspaceFolder ? scopedOptions : searchOptions;
 
 		let fileResults: ISearchComplete | undefined;
 		let folderResults: ISearchComplete | undefined;
 		try {
 			[fileResults, folderResults] = await Promise.all([
-				this.searchService.fileSearch({ ...searchOptions, filePattern: `**/${segmentMatchPattern}`, maxResults: 512 }, token),
-				this.searchService.fileSearch({ ...searchOptions, filePattern: `**/${segmentMatchPattern}/**` }, token)
+				this.searchService.fileSearch({ ...scopedOptions, filePattern: `**/${segmentMatchPattern}`, maxResults: 512 }, token),
+				this.searchService.fileSearch({ ...directoryOptions, filePattern: `**/${segmentMatchPattern}/**` }, token)
 			]);
 		} catch (e) {
 			if (!isCancellationError(e)) {
@@ -648,7 +643,13 @@ export class ExplorerFindProvider implements IAsyncFindProvider<ExplorerItem> {
 		}
 
 		const fileResultResources = fileResults.results.map(result => result.resource);
-		const directoryResources = getMatchingDirectories(folderResults, root, segmentMatchPattern, searchOptions, extUri);
+		const directoryCandidates = folderResults.results.map(result => result.resource);
+		if (root.containsWorkspaceFolder) {
+			for (const path of subfolders) {
+				directoryCandidates.push(joinPath(resource, path));
+			}
+		}
+		const directoryResources = getMatchingDirectoriesFromFiles(directoryCandidates, root, segmentMatchPattern, resource, extUri);
 
 		// Providers can re-include excluded matches through glob exceptions.
 		const belongsToFolder = (uri: URI) => !subfolders.length || extUri.isEqual(this.explorerService.getWorkspaceFolder(uri)?.uri, resource);
@@ -667,38 +668,18 @@ function getFindRelativePath(extUri: IExtUri, root: URI, resource: URI): string 
 	return resource.path.slice(root.path.length).replace(/^\/+/, '');
 }
 
-function getMatchingDirectories(result: ISearchComplete, root: ExplorerItem, segmentMatchPattern: string, query: IFileQuery, extUri: IExtUri): URI[] {
-	const { folder, nestedFolders } = query.folderQueries[0];
+function getMatchingDirectoriesFromFiles(resources: URI[], root: ExplorerItem, segmentMatchPattern: string, folder: URI, extUri: IExtUri): URI[] {
 	const uniqueDirectories = new ResourceSet(uri => extUri.getComparisonKey(uri));
 	// The folder query only matches paths below its base, not the nested folder's own name.
 	if (!extUri.isEqual(folder, root.resource)) {
 		uniqueDirectories.add(extUri.removeTrailingPathSeparator(folder));
 	}
-	const addAncestors = (path: string, excludes?: glob.IParsedExcludeExpression) => {
+	for (const resource of resources) {
+		const relativePathToRoot = getFindRelativePath(extUri, folder, resource);
 		let dirResource = extUri.removeTrailingPathSeparator(folder);
-		let isParentExcluded = false;
-		for (const name of path.split('/').slice(0, -1)) {
+		for (const name of relativePathToRoot.split('/').slice(0, -1)) {
 			dirResource = joinPath(dirResource, name);
-			if (excludes) {
-				const entry = glob.evaluateExcludeTreeEntry(excludes, {
-					path: getFindRelativePath(extUri, folder, dirResource), basename: name, isDirectory: true, isParentExcluded
-				});
-				if (!entry.isVisited) {
-					break;
-				}
-				isParentExcluded = entry.isExcluded;
-			}
 			uniqueDirectories.add(dirResource);
-		}
-	};
-	for (const { resource } of result.results) {
-		addAncestors(getFindRelativePath(extUri, folder, resource));
-	}
-	// Provider matches already respect exceptions. Only inferred paths need a visibility check.
-	if (nestedFolders?.length) {
-		const excludes = root.containsWorkspaceFolder ? undefined : glob.parseExcludeExpression(query.excludePattern ?? {}, { ignoreCase: query.ignoreGlobCase });
-		for (const path of nestedFolders) {
-			addAncestors(path, excludes);
 		}
 	}
 

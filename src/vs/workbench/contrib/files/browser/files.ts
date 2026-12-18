@@ -39,6 +39,8 @@ export interface IExplorerService {
 	getWorkspaceFolder(resource: URI, match?: 'closest' | 'exact'): IWorkspaceFolderData | undefined;
 	refresh(): Promise<void>;
 	setToCopy(stats: ExplorerItem[], cut: boolean): Promise<void>;
+	clearCut(): void;
+	getClipboardResourcesForPaste(): Promise<{ resources: URI[]; move: boolean }>;
 	isCut(resource: URI): boolean;
 
 	/**

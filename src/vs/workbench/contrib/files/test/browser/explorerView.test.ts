@@ -9,6 +9,7 @@ import { DeferredPromise, timeout } from '../../../../../base/common/async.js';
 import { ITreeNode, TreeVisibility } from '../../../../../base/browser/ui/tree/tree.js';
 import { mainWindow } from '../../../../../base/browser/window.js';
 import { Emitter, Event } from '../../../../../base/common/event.js';
+import { OS } from '../../../../../base/common/platform.js';
 import { ensureNoDisposablesAreLeakedInTestSuite, toResource } from '../../../../../base/test/common/utils.js';
 import { ExplorerItem, ExplorerModel, LargeFolderExplorerItem, NewExplorerItem } from '../../common/explorerModel.js';
 import { LexicographicOptions, SortOrder, WorkspaceFolderLayout } from '../../common/files.js';
@@ -18,14 +19,16 @@ import { Registry } from '../../../../../platform/registry/common/platform.js';
 import { Extensions as ThemeServiceExtensions, IThemingRegistry } from '../../../../../platform/theme/common/themeService.js';
 import { generateColorThemeCSS } from '../../../../services/themes/browser/colorThemeCss.js';
 import { ColorThemeData } from '../../../../services/themes/common/colorThemeData.js';
-import { CompressedNavigationController, ExplorerCompressionDelegate, ExplorerDataSource, ExplorerDelegate, ExplorerFindProvider, FileDragAndDrop, FilesFilter, FilesRenderer, FileSorter, ICompressedNavigationController } from '../../browser/views/explorerViewer.js';
+import { CompressedNavigationController, ExplorerCompressionDelegate, ExplorerDataSource, ExplorerDelegate, ExplorerFindProvider, explorerRootErrorEmitter, FileDragAndDrop, FilesFilter, FilesRenderer, FileSorter, ICompressedNavigationController } from '../../browser/views/explorerViewer.js';
+import { validateFileName } from '../../browser/fileActions.js';
 import * as dom from '../../../../../base/browser/dom.js';
 import { DisposableStore, toDisposable } from '../../../../../base/common/lifecycle.js';
 import { provideDecorations } from '../../browser/views/explorerDecorationsProvider.js';
 import { IConfigurationChangeEvent } from '../../../../../platform/configuration/common/configuration.js';
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { createFileStat, NullFilesConfigurationService, TestContextService, TestFileService } from '../../../../test/common/workbenchTestServices.js';
-import { TestEnvironmentService, workbenchInstantiationService } from '../../../../test/browser/workbenchTestServices.js';
+import { TestEnvironmentService, TestPathService, workbenchInstantiationService } from '../../../../test/browser/workbenchTestServices.js';
+import { InMemoryFileSystemProvider } from '../../../../../platform/files/common/inMemoryFilesystemProvider.js';
 import { ILabelService } from '../../../../../platform/label/common/label.js';
 import { IWorkspaceFolderLocationService } from '../../../../../platform/workspace/common/folderLocations.js';
 import { URI } from '../../../../../base/common/uri.js';
@@ -138,6 +141,7 @@ suite('Files - ExplorerView', () => {
 		function createExplorer(layout: WorkspaceFolderLayout = 'default', fileService = ds.add(new TestFileService())) {
 			const context = new SwitchingContextService(ds.add(new Emitter<WorkbenchState>()), ds.add(new Emitter<IWorkspaceFoldersChangeEvent>()));
 			context.setWorkspace(testWorkspace(example, other, project, repo));
+			context.state = WorkbenchState.WORKSPACE;
 			const configuration = new TestConfigurationService({ explorer: { workspaceFolderLayout: layout, fileNesting: { enabled: false } } });
 			const instantiation = workbenchInstantiationService({ configurationService: () => configuration, fileService: () => fileService }, ds);
 			instantiation.stub(IWorkspaceContextService, context);
@@ -180,6 +184,26 @@ suite('Files - ExplorerView', () => {
 			});
 		});
 
+		test('a provider change retains distinct virtual roots sharing a path', async () => {
+			const { model, context, fileService, setLayout, add } = createExplorer();
+			const one = URI.parse('demo:/home?ref=one');
+			const two = one.with({ query: 'ref=two' });
+			const trailing = one.with({ path: '/home/' });
+			const roots = [one, two, trailing, repo];
+			context.setWorkspace(testWorkspace(...roots));
+			await setLayout('default');
+			fileService.fireFileSystemProviderCapabilitiesChangeEvent({ scheme: repo.scheme, provider: ds.add(new InMemoryFileSystemProvider()) });
+			const displayed = model.roots.map(root => root.resource);
+			const exact = roots.map(uri => model.getWorkspaceFolder(uri, 'exact')?.uri);
+			const owner = model.findClosestRoot(joinPath(two, 'file'))?.resource;
+			context.setWorkspace(testWorkspace(trailing, one, one.with({ path: '/' })));
+			await setLayout('nested');
+			const row = add(model.roots[0], 'home');
+			assert.deepStrictEqual({ displayed, exact, owner, label: row.workspaceFolderInfo?.uri, removal: model.getWorkspaceFolder(row.resource, 'exact')?.uri }, {
+				displayed: roots, exact: roots, owner: two, label: one, removal: one
+			});
+		});
+
 		test('top level suppresses the duplicate in both the tree and file operations', async () => {
 			const { model, createFilter, setLayout, add, configuration, fileService } = createExplorer();
 			const filter = createFilter();
@@ -194,10 +218,12 @@ suite('Files - ExplorerView', () => {
 			const before = visible();
 			await setLayout('topLevel');
 			const topLevel = visible();
+			const replacement = add(model.roots[3].getChild('packages')!, 'app', false);
+			const sources = model.findAll(project).map(item => item === replacement);
 			await setLayout('default');
 			const defaults = { visible: [true, true, true, true], destinations: [project, repo] };
-			assert.deepStrictEqual({ before, topLevel, after: visible() }, {
-				before: defaults, topLevel: { visible: [true, false, true, true], destinations: [project] }, after: defaults
+			assert.deepStrictEqual({ before, topLevel, sources, after: visible() }, {
+				before: defaults, topLevel: { visible: [true, false, true, true], destinations: [project] }, sources: [true], after: defaults
 			});
 		});
 
@@ -226,10 +252,11 @@ suite('Files - ExplorerView', () => {
 		});
 
 		test('nested projects remain reachable when ancestors omit children or reject enumeration', async () => {
-			const { model, instantiation, createFilter, fileService } = createExplorer('nested');
+			const { model, instantiation, createFilter, fileService, configuration } = createExplorer('nested');
 			const failure = new Error('Cannot list packages');
+			let missing = true;
 			fileService.resolve = async resource => {
-				if (isEqual(resource, joinPath(repo, 'packages'))) {
+				if (isEqual(resource, joinPath(repo, 'packages')) || (missing && isEqual(resource, project))) {
 					throw failure;
 				}
 				const children = isEqual(resource, project) ? [{ resource: joinPath(project, 'main.ts') }] : [];
@@ -239,14 +266,22 @@ suite('Files - ExplorerView', () => {
 			const find = instantiation.createInstance(ExplorerFindProvider, filter, () => assert.fail('Not searching'));
 			const source = instantiation.createInstance(ExplorerDataSource, filter, find);
 			const [packages] = await source.getChildren(model.roots[1]);
+			const [link] = await source.getChildren(packages);
+			const newItem = new NewExplorerItem(fileService, configuration, NullFilesConfigurationService, packages, true);
+			const validation = validateFileName(new TestPathService(), newItem, 'app', OS);
+			const changes: URI[] = [];
+			ds.add(explorerRootErrorEmitter.event(uri => changes.push(uri)));
+			await source.getChildren(link);
+			missing = false;
+			packages.forgetChildren();
 			const [app] = await source.getChildren(packages);
 			const initiallyReadonly = !!app.isReadonly;
 			const items = await source.getChildren(app);
 			assert.deepStrictEqual({
-				error: packages.error, project: app.resource, registered: app.isWorkspaceFolder,
+				validation, changes, error: packages.error, project: app.resource, registered: app.isWorkspaceFolder,
 				initiallyReadonly, resolvedReadonly: !!app.isReadonly,
 				children: items.map(item => item.name).sort(), owner: model.findClosest(joinPath(project, 'main.ts'))?.workspaceFolder.resource
-			}, { error: failure, project, registered: true, initiallyReadonly: true, resolvedReadonly: false, children: ['example', 'main.ts'], owner: project });
+			}, { validation: null, changes: [project, project], error: failure, project, registered: true, initiallyReadonly: true, resolvedReadonly: false, children: ['example', 'main.ts'], owner: project });
 		});
 
 		test('nested folders stay accessible through excluded ancestors and use their own exclusions', async () => {

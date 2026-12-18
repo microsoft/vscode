@@ -6,13 +6,11 @@
 import { URI } from '../../../../../base/common/uri.js';
 import { Event, Emitter } from '../../../../../base/common/event.js';
 import { localize } from '../../../../../nls.js';
-import { IWorkspaceContextService } from '../../../../../platform/workspace/common/workspace.js';
 import { IDecorationsProvider, IDecorationData } from '../../../../services/decorations/common/decorations.js';
 import { listInvalidItemForeground, listDeemphasizedForeground } from '../../../../../platform/theme/common/colorRegistry.js';
 import { DisposableStore } from '../../../../../base/common/lifecycle.js';
 import { explorerRootErrorEmitter } from './explorerViewer.js';
-import { ExplorerItem } from '../../common/explorerModel.js';
-import { IExplorerService } from '../files.js';
+import { ExplorerItem, ExplorerModel } from '../../common/explorerModel.js';
 import { toErrorMessage } from '../../../../../base/common/errorMessage.js';
 
 export function provideDecorations(fileStat: ExplorerItem): IDecorationData | undefined {
@@ -57,13 +55,10 @@ export class ExplorerDecorationsProvider implements IDecorationsProvider {
 	private readonly _onDidChange = new Emitter<URI[]>();
 	private readonly toDispose = new DisposableStore();
 
-	constructor(
-		private readonly explorerService: IExplorerService,
-		@IWorkspaceContextService contextService: IWorkspaceContextService
-	) {
+	constructor(private readonly model: ExplorerModel) {
 		this.toDispose.add(this._onDidChange);
-		this.toDispose.add(contextService.onDidChangeWorkspaceFolders(e => {
-			this._onDidChange.fire(e.changed.concat(e.added).map(wf => wf.uri));
+		this.toDispose.add(model.onDidChangeRoots(() => {
+			this._onDidChange.fire(model.roots.flatMap(root => Array.from(root.searchFolders, folder => folder.uri)));
 		}));
 		this.toDispose.add(explorerRootErrorEmitter.event((resource => {
 			this._onDidChange.fire([resource]);
@@ -75,7 +70,7 @@ export class ExplorerDecorationsProvider implements IDecorationsProvider {
 	}
 
 	async provideDecorations(resource: URI): Promise<IDecorationData | undefined> {
-		const fileStat = this.explorerService.findClosest(resource);
+		const fileStat = this.model.findClosest(resource);
 		if (!fileStat) {
 			throw new Error('ExplorerItem not found');
 		}

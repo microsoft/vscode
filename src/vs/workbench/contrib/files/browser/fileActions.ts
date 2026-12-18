@@ -339,7 +339,8 @@ export async function findValidPasteFileTarget(
 	}
 
 	while (true && !fileToPaste.allowOverwrite) {
-		if (!explorerService.findClosest(candidate)) {
+		const existing = explorerService.findClosest(candidate);
+		if (!existing || (existing.isWorkspaceFolderLink && !await fileService.exists(candidate))) {
 			break;
 		}
 
@@ -737,7 +738,7 @@ export function validateFileName(pathService: IPathService, item: ExplorerItem, 
 	if (name !== item.name) {
 		// Do not allow to overwrite existing file
 		const child = parent?.getChild(name);
-		if (child && child !== item) {
+		if (child && child !== item && !child.isWorkspaceFolderLink) {
 			return {
 				content: nls.localize('fileNameExistsError', "A file or folder **{0}** already exists at this location. Please choose a different name.", name),
 				severity: Severity.Error
@@ -1121,7 +1122,6 @@ CommandsRegistry.registerCommand({
 });
 
 export const pasteFileHandler = async (accessor: ServicesAccessor, fileList?: FileList) => {
-	const clipboardService = accessor.get(IClipboardService);
 	const explorerService = accessor.get(IExplorerService);
 	const fileService = accessor.get(IFileService);
 	const notificationService = accessor.get(INotificationService);
@@ -1129,14 +1129,16 @@ export const pasteFileHandler = async (accessor: ServicesAccessor, fileList?: Fi
 	const configurationService = accessor.get(IConfigurationService);
 	const uriIdentityService = accessor.get(IUriIdentityService);
 	const dialogService = accessor.get(IDialogService);
-	const hostService = accessor.get(IHostService);
+
+	if (explorerService.getEditable()) {
+		return;
+	}
 
 	const context = explorerService.getContext(false);
 	const hasNativeFilesToPaste = fileList && fileList.length > 0;
 	const confirmPasteNative = hasNativeFilesToPaste && configurationService.getValue<boolean>('explorer.confirmPasteNative');
 
-	const toPaste = await getFilesToPaste(fileList, clipboardService, hostService);
-	const pasteShouldMove = toPaste.type === 'paths' && toPaste.files.length > 0 && toPaste.files.every(resource => explorerService.isCut(resource));
+	const toPaste = await getFilesToPaste(fileList, explorerService);
 
 	if (confirmPasteNative && toPaste.files.length >= 1) {
 		const message = toPaste.files.length > 1 ?
@@ -1177,12 +1179,6 @@ export const pasteFileHandler = async (accessor: ServicesAccessor, fileList?: Fi
 	const element = context.length ? context[0] : explorerService.roots[0];
 	const incrementalNaming = configurationService.getValue<IFilesConfiguration>().explorer.incrementalNaming;
 
-	const editableItem = explorerService.getEditable();
-	// If it's an editable item, just do nothing
-	if (editableItem) {
-		return;
-	}
-
 	try {
 		let targets: URI[] = [];
 
@@ -1208,7 +1204,7 @@ export const pasteFileHandler = async (accessor: ServicesAccessor, fileList?: Fi
 					fileService,
 					dialogService,
 					target,
-					{ resource: fileToPaste, isDirectory: fileToPasteStat.isDirectory, allowOverwrite: pasteShouldMove || incrementalNaming === 'disabled' },
+					{ resource: fileToPaste, isDirectory: fileToPasteStat.isDirectory, allowOverwrite: toPaste.move || incrementalNaming === 'disabled' },
 					incrementalNaming
 				);
 
@@ -1221,7 +1217,7 @@ export const pasteFileHandler = async (accessor: ServicesAccessor, fileList?: Fi
 
 			if (sourceTargetPairs.length >= 1) {
 				// Move/Copy File
-				if (pasteShouldMove) {
+				if (toPaste.move) {
 					const resourceFileEdits = sourceTargetPairs.map(pair => new ResourceFileEdit(pair.source, pair.target, { overwrite: incrementalNaming === 'disabled' }));
 					const options = {
 						confirmBeforeUndo: configurationService.getValue<IFilesConfiguration>().explorer.confirmUndo === UndoConfirmLevel.Verbose,
@@ -1248,7 +1244,7 @@ export const pasteFileHandler = async (accessor: ServicesAccessor, fileList?: Fi
 					fileService,
 					dialogService,
 					target,
-					{ resource: file.name, isDirectory: false, allowOverwrite: pasteShouldMove || incrementalNaming === 'disabled' },
+					{ resource: file.name, isDirectory: false, allowOverwrite: incrementalNaming === 'disabled' },
 					incrementalNaming
 				);
 				if (!targetFile) {
@@ -1279,11 +1275,6 @@ export const pasteFileHandler = async (accessor: ServicesAccessor, fileList?: Fi
 		}
 	} catch (e) {
 		notificationService.error(toErrorMessage(e, false));
-	} finally {
-		if (pasteShouldMove && toPaste.files.every(resource => explorerService.isCut(resource))) {
-			// Cut is done. Make sure to clear cut state.
-			await explorerService.setToCopy([], false);
-		}
 	}
 
 	async function applyCopyResourceEdit(targets: readonly URI[], resourceFileEdits: ResourceFileEdit[]) {
@@ -1300,22 +1291,24 @@ export const pasteFileHandler = async (accessor: ServicesAccessor, fileList?: Fi
 };
 
 type FilesToPaste =
-	| { type: 'paths'; files: URI[] }
+	| { type: 'paths'; files: URI[]; move: boolean }
 	| { type: 'data'; files: File[] };
 
-async function getFilesToPaste(fileList: FileList | undefined, clipboardService: IClipboardService, hostService: IHostService): Promise<FilesToPaste> {
+async function getFilesToPaste(fileList: FileList | undefined, explorerService: IExplorerService): Promise<FilesToPaste> {
 	if (fileList && fileList.length > 0) {
+		explorerService.clearCut();
 		// with a `fileList` we support natively pasting file from disk from clipboard
 		const resources = [...fileList].map(file => getPathForFile(file)).filter(filePath => !!filePath && isAbsolute(filePath)).map((filePath) => URI.file(filePath!));
 		if (resources.length) {
-			return { type: 'paths', files: resources, };
+			return { type: 'paths', files: resources, move: false };
 		}
 
 		// Support pasting files that we can't read from disk
 		return { type: 'data', files: [...fileList].filter(file => !getPathForFile(file)) };
 	} else {
 		// otherwise we fallback to reading resources from our clipboard service
-		return { type: 'paths', files: resources.distinctParents(await clipboardService.readResources(), resource => resource) };
+		const { resources: files, move } = await explorerService.getClipboardResourcesForPaste();
+		return { type: 'paths', files: resources.distinctParents(files, resource => resource), move };
 	}
 }
 
