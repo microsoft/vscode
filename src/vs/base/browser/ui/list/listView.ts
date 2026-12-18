@@ -24,6 +24,7 @@ import { BugIndicatingError } from '../../../common/errors.js';
 import { AriaRole } from '../aria/aria.js';
 import { ScrollableElementChangeOptions } from '../scrollbar/scrollableElementOptions.js';
 import { clamp } from '../../../common/numbers.js';
+import { isLinux } from '../../../common/platform.js';
 import { applyDragImage } from '../dnd/dnd.js';
 
 interface IItem<T> {
@@ -1481,6 +1482,10 @@ export class ListView<T> implements IListView<T> {
 	 * The browser copies from the DOM right after this event, so every selected row must exist until then.
 	 */
 	private onCopy(): void {
+		this.renderSelectionForClipboard();
+	}
+
+	private renderSelectionForClipboard(): void {
 		this.fullSelectionRenderTimeout.value = disposableTimeout(() => this.setFullSelectionRendered(false));
 		this.setFullSelectionRendered(true);
 	}
@@ -1510,7 +1515,11 @@ export class ListView<T> implements IListView<T> {
 			this.currentSelectionMovementDisposable.clear();
 			this.teardownDragAndDropScrollTopAnimation();
 
-			if (doc.getSelection()?.isCollapsed !== false) {
+			if (doc.getSelection()?.isCollapsed === false) {
+				if (isLinux) {
+					this.renderSelectionForClipboard();
+				}
+			} else {
 				this.currentSelectionDisposable.clear();
 			}
 		}));

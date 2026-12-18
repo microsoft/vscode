@@ -9,6 +9,7 @@ import { ListView } from '../../../../browser/ui/list/listView.js';
 import { range } from '../../../../common/arrays.js';
 import { timeout } from '../../../../common/async.js';
 import { DisposableStore, toDisposable } from '../../../../common/lifecycle.js';
+import { isLinux } from '../../../../common/platform.js';
 import { IRange } from '../../../../common/range.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../common/utils.js';
 
@@ -1256,7 +1257,7 @@ suite('ListView', function () {
 			listView.layout(60, 200);
 			listView.splice(0, 0, range(rowCount));
 
-			const selectRows = (anchor: number, focus: number) => {
+			const selectRows = async (anchor: number, focus: number, waitForClipboard = true, onSelectionEnd?: () => void) => {
 				listView.setScrollTop(anchor * rowHeight);
 				const anchorRow = listView.domElement(anchor)!;
 				const getTextNode = (node: Node): Node => {
@@ -1278,24 +1279,28 @@ suite('ListView', function () {
 				selection.extend(focusText, forward ? focusText.textContent!.length : 0);
 				document.dispatchEvent(new Event('selectionchange'));
 				document.dispatchEvent(new MouseEvent('mouseup'));
+				onSelectionEnd?.();
+				if (waitForClipboard) {
+					await timeout(0);
+				}
 			};
 			const renderedIndexes = () => [...element.querySelectorAll<HTMLElement>('.monaco-list-row')].map(row => Number(row.dataset.index));
 
 			return { listView, selection, selectRows, renderedIndexes };
 		}
 
-		test('renders only the selection edges and viewport when scrolled away', () => {
+		test('renders only the selection edges and viewport when scrolled away', async () => {
 			const { listView, selectRows, renderedIndexes } = createSelectableList(1000);
-			selectRows(0, 1);
+			await selectRows(0, 1);
 
 			listView.setScrollTop(500 * rowHeight);
 
 			assert.deepStrictEqual(renderedIndexes(), [0, 1, 500, 501, 502]);
 		});
 
-		test('inserts viewport rows between the selection edges in DOM order', () => {
+		test('inserts viewport rows between the selection edges in DOM order', async () => {
 			const { listView, selection, selectRows, renderedIndexes } = createSelectableList(1000);
-			selectRows(0, 900);
+			await selectRows(0, 900);
 
 			listView.setScrollTop(500 * rowHeight);
 
@@ -1310,7 +1315,7 @@ suite('ListView', function () {
 
 		test('renders the whole selection for a copy, then virtualizes again', async () => {
 			const { listView, selection, selectRows, renderedIndexes } = createSelectableList(30);
-			selectRows(0, 26);
+			await selectRows(0, 26);
 			listView.setScrollTop(10 * rowHeight);
 
 			listView.domElement(10)!.dispatchEvent(new ClipboardEvent('copy', { bubbles: true }));
@@ -1325,7 +1330,7 @@ suite('ListView', function () {
 
 		test('copies a selection when every selected row is offscreen', async () => {
 			const { listView, selection, selectRows, renderedIndexes } = createSelectableList(1000);
-			selectRows(0, 26);
+			await selectRows(0, 26);
 			listView.setScrollTop(500 * rowHeight);
 
 			listView.domElement(500)!.dispatchEvent(new ClipboardEvent('copy', { bubbles: true }));
@@ -1342,7 +1347,7 @@ suite('ListView', function () {
 
 		test('copies a reversed selection through the last row', async () => {
 			const { listView, selectRows, renderedIndexes } = createSelectableList(1000);
-			selectRows(999, 970);
+			await selectRows(999, 970);
 			listView.setScrollTop(500 * rowHeight);
 
 			const selectedText = listView.getUserSelectionText().replace(/\s/g, '');
@@ -1360,7 +1365,7 @@ suite('ListView', function () {
 
 		test('copies a single offscreen row selection', async () => {
 			const { listView, selection, selectRows, renderedIndexes } = createSelectableList(100);
-			selectRows(25, 25);
+			await selectRows(25, 25);
 			listView.setScrollTop(50 * rowHeight);
 
 			listView.domElement(50)!.dispatchEvent(new ClipboardEvent('copy', { bubbles: true }));
@@ -1375,7 +1380,7 @@ suite('ListView', function () {
 
 		test('does not render unselected rows for a copy', async () => {
 			const { listView, selectRows, renderedIndexes } = createSelectableList(1000);
-			selectRows(0, 3);
+			await selectRows(0, 3);
 			listView.setScrollTop(500 * rowHeight);
 
 			listView.domElement(500)!.dispatchEvent(new ClipboardEvent('copy', { bubbles: true }));
@@ -1388,9 +1393,9 @@ suite('ListView', function () {
 			});
 		});
 
-		test('reads the whole selection without leaving its rows rendered', () => {
+		test('reads the whole selection without leaving its rows rendered', async () => {
 			const { listView, selectRows, renderedIndexes } = createSelectableList(30);
-			selectRows(0, 26);
+			await selectRows(0, 26);
 			listView.setScrollTop(10 * rowHeight);
 
 			const selectedText = listView.getUserSelectionText().replace(/\s/g, '');
@@ -1401,14 +1406,14 @@ suite('ListView', function () {
 			});
 		});
 
-		test('releases selected rows when rendering them throws', () => {
+		test('releases selected rows when rendering them throws', async () => {
 			let failingValue: number | undefined;
 			const { listView, selectRows, renderedIndexes } = createSelectableList(30, value => {
 				if (value === failingValue) {
 					throw new Error('render failed');
 				}
 			});
-			selectRows(0, 26);
+			await selectRows(0, 26);
 			listView.setScrollTop(10 * rowHeight);
 
 			failingValue = 5;
@@ -1418,9 +1423,9 @@ suite('ListView', function () {
 			assert.deepStrictEqual(renderedIndexes(), [0, 10, 11, 12, 26]);
 		});
 
-		test('tracks the selection edges across splices', () => {
+		test('tracks the selection edges across splices', async () => {
 			const { listView, selectRows, renderedIndexes } = createSelectableList(100);
-			selectRows(10, 11);
+			await selectRows(10, 11);
 			listView.setScrollTop(50 * rowHeight);
 
 			listView.splice(0, 5);
@@ -1434,6 +1439,30 @@ suite('ListView', function () {
 			assert.deepStrictEqual({ afterShift, afterEdgeDeleted: renderedIndexes() }, {
 				afterShift: { rendered: [5, 6, 50, 51, 52], edgeText: '10', selectedText: '1011' },
 				afterEdgeDeleted: [50, 51, 52]
+			});
+		});
+
+		test('renders the full Linux selection for the primary clipboard when selection ends', async () => {
+			const { listView, selection, selectRows, renderedIndexes } = createSelectableList(1000);
+			let primaryClipboardText = '';
+			let copyEvents = 0;
+			listView.domNode.addEventListener('copy', () => copyEvents++);
+			await selectRows(0, 26, false, () => primaryClipboardText = selection.toString().replace(/\s/g, ''));
+			listView.setScrollTop(500 * rowHeight);
+			const stateAtSelectionEnd = {
+				text: primaryClipboardText,
+				copyEvents,
+				rendered: renderedIndexes()
+			};
+			await timeout(0);
+
+			assert.deepStrictEqual({ stateAtSelectionEnd, renderedAfterSelection: renderedIndexes() }, {
+				stateAtSelectionEnd: {
+					text: isLinux ? range(27).join('') : '026',
+					copyEvents: 0,
+					rendered: isLinux ? [...range(27), 500, 501, 502] : [0, 26, 500, 501, 502]
+				},
+				renderedAfterSelection: [0, 26, 500, 501, 502]
 			});
 		});
 	});
