@@ -240,6 +240,11 @@ export interface ISaveDialogOptions {
 	 * the schema of the current window.
 	 */
 	availableFileSystems?: readonly string[];
+
+	/**
+	 * Use the native (system) file dialog for local files, even when the simple file dialog is enabled.
+	 */
+	forceNative?: boolean;
 }
 
 export interface IOpenDialogOptions {
@@ -285,6 +290,11 @@ export interface IOpenDialogOptions {
 	 * the schema of the current window.
 	 */
 	availableFileSystems?: readonly string[];
+
+	/**
+	 * Use the native (system) file dialog for local files, even when the simple file dialog is enabled.
+	 */
+	forceNative?: boolean;
 }
 
 export const IDialogService = createDecorator<IDialogService>('dialogService');

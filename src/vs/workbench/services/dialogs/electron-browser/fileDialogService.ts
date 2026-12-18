@@ -64,14 +64,14 @@ export class FileDialogService extends AbstractFileDialogService implements IFil
 		};
 	}
 
-	private shouldUseSimplified(schema: string): { useSimplified: boolean; isSetting: boolean } {
+	private shouldUseSimplified(schema: string, forceNative?: boolean): { useSimplified: boolean; isSetting: boolean } {
 		const setting = (this.configurationService.getValue('files.simpleDialog.enable') === true);
 		const newWindowSetting = (this.configurationService.getValue('window.openFilesInNewWindow') === 'on');
 		return {
 			// - Only real files can be shown in the native file picker
-			// - If the simple file dialog is enabled
+			// - If the simple file dialog is enabled, unless the native file dialog is explicitly requested
 			// - driver automation (like smoke tests) can use the simple file dialog but not native
-			useSimplified: ((schema !== Schemas.file) && (schema !== Schemas.vscodeUserData)) || setting || !!this.environmentService.enableSmokeTestDriver,
+			useSimplified: ((schema !== Schemas.file) && (schema !== Schemas.vscodeUserData)) || (!forceNative && (setting || !!this.environmentService.enableSmokeTestDriver)),
 			isSetting: newWindowSetting
 		};
 	}
@@ -162,7 +162,7 @@ export class FileDialogService extends AbstractFileDialogService implements IFil
 
 	async showSaveDialog(options: ISaveDialogOptions): Promise<URI | undefined> {
 		const schema = this.getFileSystemSchema(options);
-		if (this.shouldUseSimplified(schema).useSimplified) {
+		if (this.shouldUseSimplified(schema, options.forceNative).useSimplified) {
 			return this.showSaveDialogSimplified(schema, options);
 		}
 
@@ -177,7 +177,7 @@ export class FileDialogService extends AbstractFileDialogService implements IFil
 
 	async showOpenDialog(options: IOpenDialogOptions): Promise<URI[] | undefined> {
 		const schema = this.getFileSystemSchema(options);
-		if (this.shouldUseSimplified(schema).useSimplified) {
+		if (this.shouldUseSimplified(schema, options.forceNative).useSimplified) {
 			return this.showOpenDialogSimplified(schema, options);
 		}
 
