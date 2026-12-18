@@ -227,6 +227,14 @@ suite('Extension Gallery Service', () => {
 		assert.deepStrictEqual([ordinary, compatible].map(page => page.firstPage.map(e => e.version)), [['2.0.0'], ['1.0.0']]);
 	});
 
+	test('compatible searches can target a remote host for non-web extensions', async () => {
+		const requestService = new RecordingRequestService(() => requestContext(200, galleryQueryResponse([rawLatestExtension()])));
+		const galleryService = createExtensionGalleryService(requestService);
+		const web = await galleryService.query({ text: 'extension', compatible: true, targetPlatform: TargetPlatform.WEB }, CancellationToken.None);
+		const remote = await galleryService.query({ text: 'extension', compatible: true, targetPlatform: TargetPlatform.LINUX_X64 }, CancellationToken.None);
+		assert.deepStrictEqual([web, remote].map(page => page.firstPage.map(e => e.identifier.id)), [[], ['publisher.extension']]);
+	});
+
 	test('Marketplace deprecation maps subsequent query pages without additional lookups', async () => {
 		const flags: number[] = [];
 		const requestService = new RecordingRequestService(options => {

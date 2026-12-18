@@ -16,9 +16,12 @@ import { LRUCache } from '../../../../../base/common/map.js';
 import { language } from '../../../../../base/common/platform.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { localize } from '../../../../../nls.js';
+import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
+import { ContextKeyExpr, IContextKeyService } from '../../../../../platform/contextkey/common/contextkey.js';
 import { EXTENSION_IDENTIFIER_REGEX, SortBy, SortOrder } from '../../../../../platform/extensionManagement/common/extensionManagement.js';
 import { areSameExtensions } from '../../../../../platform/extensionManagement/common/extensionManagementUtil.js';
 import { IExtensionRecommendationNotificationService } from '../../../../../platform/extensionRecommendations/common/extensionRecommendations.js';
+import { TargetPlatform } from '../../../../../platform/extensions/common/extensions.js';
 import { IHoverService } from '../../../../../platform/hover/browser/hover.js';
 import { ILogService } from '../../../../../platform/log/common/log.js';
 import { INotificationService } from '../../../../../platform/notification/common/notification.js';
@@ -43,7 +46,7 @@ import { IWorkbenchAssignmentService } from '../../../../services/assignment/com
 import { registerExperimentTreatments } from '../../../../services/assignment/common/experimentTreatments.js';
 import { IEditorGroup } from '../../../../services/editor/common/editorGroupsService.js';
 import { IEditorService } from '../../../../services/editor/common/editorService.js';
-import { EnablementState } from '../../../../services/extensionManagement/common/extensionManagement.js';
+import { EnablementState, IExtensionManagementServerService } from '../../../../services/extensionManagement/common/extensionManagement.js';
 import { getExtensionRatingStars, verifiedPublisherIcon } from '../../../../services/extensionManagement/common/extensionsIcons.js';
 import { IExtensionIgnoredRecommendationsService } from '../../../../services/extensionRecommendations/common/extensionRecommendations.js';
 import { ExtensionState, IExtension, IExtensionsWorkbenchService } from '../../../extensions/common/extensions.js';
@@ -59,21 +62,9 @@ interface IViewerQuery {
 	pool?: CancellationTokenPool;
 }
 
-function isViewerRecommendation(value: string): boolean {
-	return value === 'none' || (typeof value === 'string' && EXTENSION_IDENTIFIER_REGEX.test(value));
-}
-
 function getViewerRating(extension: IExtension): number {
 	const { rating, ratingCount } = extension;
 	return ratingCount && rating !== undefined && rating > 0 && rating <= 5 ? rating : 0;
-}
-
-function isPreferredViewer(candidate: IExtension, current: IExtension): boolean {
-	const verified = !!candidate.publisherDomain?.verified;
-	if (verified !== !!current.publisherDomain?.verified) {
-		return verified;
-	}
-	return getViewerRating(candidate) > getViewerRating(current);
 }
 
 /**
@@ -94,6 +85,7 @@ export class BinaryFileEditor extends BaseBinaryResourceEditor {
 		@IStorageService storageService: IStorageService,
 		@IInstantiationService private readonly instantiationService: IInstantiationService,
 		@IExtensionsWorkbenchService private readonly extensionsWorkbenchService: IExtensionsWorkbenchService,
+		@IExtensionManagementServerService private readonly extensionServers: IExtensionManagementServerService,
 		@IExtensionRecommendationNotificationService private readonly recommendationService: IExtensionRecommendationNotificationService,
 		@IExtensionIgnoredRecommendationsService private readonly ignoredRecommendationsService: IExtensionIgnoredRecommendationsService,
 		@IEditorService private readonly editorService: IEditorService,
@@ -101,7 +93,9 @@ export class BinaryFileEditor extends BaseBinaryResourceEditor {
 		@INotificationService private readonly notificationService: INotificationService,
 		@ILogService private readonly logService: ILogService,
 		@IProductService private readonly productService: IProductService,
-		@IWorkbenchAssignmentService private readonly assignmentService: IWorkbenchAssignmentService
+		@IWorkbenchAssignmentService private readonly assignmentService: IWorkbenchAssignmentService,
+		@IConfigurationService private readonly configurationService: IConfigurationService,
+		@IContextKeyService private readonly contextKeyService: IContextKeyService
 	) {
 		super(
 			BinaryFileEditor.ID,
@@ -138,30 +132,42 @@ export class BinaryFileEditor extends BaseBinaryResourceEditor {
 
 		const key = suffix.slice(1);
 		const treatment = `binaryFileViewerRecommendations.${key}`;
-		const current = disposables.add(new MutableDisposable<DisposableStore>());
+		const treatmentStore = disposables.add(new DisposableStore());
+		// Validate here so an invalid override suppresses the widget instead of falling back to a different viewer.
 		disposables.add(registerExperimentTreatments([treatment], BinaryFileEditor.ID, ([value]) => {
 			logExperimentTrigger(this.telemetryService, treatment);
 			setContent(undefined);
-			current.clear();
-			const recommendation = value ?? this.productService.binaryFileViewerRecommendations?.[key];
+			treatmentStore.clear();
+			const recommendation = value === undefined ? this.productService.binaryFileViewerRecommendations?.[key] : value;
 			if (recommendation === 'none') {
 				return;
 			}
-			if (recommendation !== undefined && !isViewerRecommendation(recommendation)) {
+			if (recommendation !== undefined && (typeof recommendation !== 'string' || !EXTENSION_IDENTIFIER_REGEX.test(recommendation))) {
 				this.logService.warn(`Invalid binary file viewer recommendation for ${suffix}`);
 				return;
 			}
 
-			const store = current.value = new DisposableStore();
-			this.getViewerContent(input, suffix, recommendation, store).then(content => {
-				if (content && !store.isDisposed) {
-					setContent(content);
+			const current = treatmentStore.add(new MutableDisposable<DisposableStore>());
+			const refresh = () => {
+				setContent(undefined);
+				const store = current.value = new DisposableStore();
+				this.getViewerContent(input, suffix, recommendation, store, refresh).then(content => {
+					if (content && !store.isDisposed) {
+						setContent(content);
+					}
+				}, onUnexpectedError);
+			};
+			treatmentStore.add(this.ignoredRecommendationsService.onDidChangeIgnoredRecommendations(refresh));
+			treatmentStore.add(this.configurationService.onDidChangeConfiguration(e => {
+				if (e.affectsConfiguration('extensions.ignoreRecommendations') || e.affectsConfiguration('extensions.showRecommendationsOnlyOnDemand')) {
+					refresh();
 				}
-			}, onUnexpectedError);
-		}, this.assignmentService, this.logService, isViewerRecommendation));
+			}));
+			refresh();
+		}, this.assignmentService, this.logService, () => true, undefined, { userLocalOverrideOnly: true }));
 	}
 
-	private async getViewerContent(input: EditorInput, suffix: string, extensionId: string | undefined, disposables: DisposableStore): Promise<HTMLElement | undefined> {
+	private async getViewerContent(input: EditorInput, suffix: string, extensionId: string | undefined, disposables: DisposableStore, refresh: () => void): Promise<HTMLElement | undefined> {
 		if (!input.resource || this.group.activeEditor !== input || this.recommendationService.hasToIgnoreRecommendationNotifications()) {
 			return undefined;
 		}
@@ -170,19 +176,46 @@ export class BinaryFileEditor extends BaseBinaryResourceEditor {
 		let viewer;
 		try {
 			viewer = await this.findViewer(input.resource, query, extensionId, token);
+			const remote = this.extensionServers.remoteExtensionManagementServer;
+			if (!viewer && remote && !token.isCancellationRequested) {
+				const [remotePlatform, localPlatform] = await Promise.all([
+					remote.extensionManagementService.getTargetPlatform(),
+					this.extensionServers.localExtensionManagementServer?.extensionManagementService.getTargetPlatform()
+				]);
+				if (remotePlatform !== localPlatform && !token.isCancellationRequested) {
+					viewer = await this.findViewer(input.resource, query, extensionId, token, remotePlatform);
+				}
+			}
 		} catch (error) {
 			if (!isCancellationError(error)) {
 				this.logService.warn('Could not look up a binary file viewer', error);
 			}
 			return undefined;
 		}
-		if (!viewer || token.isCancellationRequested) {
+		if (!viewer || token.isCancellationRequested || this.group.activeEditor !== input || this.recommendationService.hasToIgnoreRecommendationNotifications()) {
 			return undefined;
 		}
 
-		const { extension, viewType } = viewer;
-		const container = $('.binary-editor-recommendation', { role: 'group', 'aria-label': localize('viewer', "Recommended extension for {0} files", suffix) });
+		const openSearch = () => this.extensionsWorkbenchService.openSearch(query).catch(error => this.notificationService.error(error));
+		const container = $('.binary-editor-recommendation');
 		const row = container.appendChild($('.viewer-extension'));
+		const { extension, viewType } = viewer;
+		if (!extensionId) {
+			row.appendChild($('.viewer-details', undefined, localize('viewerSearchDescription', "Find a viewer for {0} files.", suffix)));
+			const search = disposables.add(new Button(row, defaultButtonStyles));
+			search.label = localize('viewerSearch', "Search Extensions");
+			search.setAriaLabel(localize('viewerSearchLabel', "Search Extensions for {0} Files", suffix));
+			disposables.add(search.onDidClick(openSearch));
+			disposables.add(this.extensionsWorkbenchService.onChange(changed => {
+				if ((!changed || areSameExtensions(changed.identifier, extension.identifier)) && extension.state === ExtensionState.Installed) {
+					refresh();
+				}
+			}));
+			return container;
+		}
+
+		container.setAttribute('role', 'group');
+		container.setAttribute('aria-label', localize('viewer', "Recommended extension for {0} files", suffix));
 		const iconUrl = extension.iconUrl || extension.iconUrlFallback;
 		if (iconUrl) {
 			const icon = row.appendChild($<HTMLImageElement>('img', { alt: '' }));
@@ -289,14 +322,14 @@ export class BinaryFileEditor extends BaseBinaryResourceEditor {
 
 		disposables.add(this.instantiationService.createInstance(Link, container, {
 			label: localize('findMoreViewers', "Find More Extensions for {0} Files", suffix), href: ''
-		}, { opener: () => this.extensionsWorkbenchService.openSearch(query).catch(error => this.notificationService.error(error)) }));
+		}, { opener: openSearch }));
 		return container;
 	}
 
-	private async getViewerCandidates(query: string, extensionId: string | undefined, token: CancellationToken): Promise<IExtension[]> {
+	private async getViewerCandidates(query: string, extensionId: string | undefined, token: CancellationToken, targetPlatform?: TargetPlatform): Promise<IExtension[]> {
 		// Share gallery results (including their manifest caches) across groups, not the match for a particular file.
 		const cache = BinaryFileEditor.viewerQueries.get(this.extensionsWorkbenchService);
-		const key = extensionId ?? query;
+		const key = `${targetPlatform ?? 'client'}:${extensionId ?? query}`;
 		const cached = cache.get(key);
 		if (cached && cached.expires > Date.now() && !cached.pool?.token.isCancellationRequested) {
 			cached.pool?.add(token);
@@ -306,8 +339,8 @@ export class BinaryFileEditor extends BaseBinaryResourceEditor {
 		const pool = new CancellationTokenPool();
 		pool.add(token);
 		const candidates = extensionId
-			? this.extensionsWorkbenchService.getExtensions([{ id: extensionId }], { source: 'binaryFileEditor', compatible: true }, pool.token)
-			: this.queryViewerCandidates(query, pool.token);
+			? this.extensionsWorkbenchService.getExtensions([{ id: extensionId }], { source: 'binaryFileEditor', compatible: true, targetPlatform }, pool.token)
+			: this.queryViewerCandidates(query, pool.token, targetPlatform);
 		const entry: IViewerQuery = { pool, candidates, expires: Date.now() + 5 * 60_000 };
 		cache.set(key, entry);
 		try {
@@ -325,36 +358,32 @@ export class BinaryFileEditor extends BaseBinaryResourceEditor {
 		}
 	}
 
-	private async queryViewerCandidates(query: string, token: CancellationToken): Promise<IExtension[]> {
+	private async queryViewerCandidates(query: string, token: CancellationToken, targetPlatform?: TargetPlatform): Promise<IExtension[]> {
 		const limit = 25;
 		const results = await this.extensionsWorkbenchService.queryGallery({
-			text: query, source: 'binaryFileEditor', compatible: true, sortBy: SortBy.InstallCount, sortOrder: SortOrder.Descending, pageSize: limit
+			text: query, source: 'binaryFileEditor', compatible: true, targetPlatform, sortBy: SortBy.InstallCount, sortOrder: SortOrder.Descending, pageSize: limit
 		}, token);
 		const candidates = results.firstPage.slice(0, limit);
 		for (let page = 1; page * results.pageSize < Math.min(limit, results.total) && !token.isCancellationRequested; page++) {
 			const next = await results.getPage(page, token);
 			candidates.push(...next.slice(0, limit - page * results.pageSize));
 		}
-		return candidates.sort((a, b) => (b.installCount ?? 0) - (a.installCount ?? 0));
+		return candidates;
 	}
 
-	private async findViewer(resource: URI, query: string, extensionId: string | undefined, token: CancellationToken): Promise<IFileViewer | undefined> {
-		const candidates = await this.getViewerCandidates(query, extensionId, token);
+	private async findViewer(resource: URI, query: string, extensionId: string | undefined, token: CancellationToken, targetPlatform?: TargetPlatform): Promise<IFileViewer | undefined> {
+		const candidates = await this.getViewerCandidates(query, extensionId, token, targetPlatform);
+		// A search result must match the format, not just the name or directory (e.g. Budget.*).
+		const otherFormat = resource.with({ path: `${resource.path.slice(0, resource.path.lastIndexOf('.'))}.other` });
 		const ignored = new Set([...this.ignoredRecommendationsService.ignoredRecommendations, ...this.recommendationService.ignoredRecommendations]);
-		let best: IFileViewer | undefined;
-		let minimumInstalls = 50_000;
 		for (const extension of candidates) {
-			const installCount = extension.installCount ?? 0;
-			if (token.isCancellationRequested || (!extensionId && !(installCount > minimumInstalls))) {
+			if (token.isCancellationRequested) {
 				break;
 			}
 			if (extensionId && !areSameExtensions(extension.identifier, { id: extensionId })) {
 				continue;
 			}
 			if (extension.state !== ExtensionState.Uninstalled || extension.deprecationInfo || extension.gallery?.deprecationInfo || ignored.has(extension.identifier.id.toLowerCase())) {
-				continue;
-			}
-			if (best && !isPreferredViewer(extension, best.extension)) {
 				continue;
 			}
 
@@ -366,19 +395,17 @@ export class BinaryFileEditor extends BaseBinaryResourceEditor {
 					}
 					throw error;
 				});
-				const editor = manifest?.contributes?.customEditors?.find(editor => editor.viewType && editor.selector?.some(selector =>
-					selector.filenamePattern && (extensionId || /[a-z0-9]/i.test(selector.filenamePattern)) && globMatchesResource(selector.filenamePattern, resource)
-				));
-				if (editor && !token.isCancellationRequested && await this.extensionsWorkbenchService.canInstall(extension) === true) {
-					const viewer = { extension, viewType: editor.viewType };
-					if (extensionId) {
-						return viewer;
+				const editor = manifest?.contributes?.customEditors?.find(editor => {
+					if (editor.when && !this.contextKeyService.contextMatchesRules(ContextKeyExpr.deserialize(editor.when))) {
+						return false;
 					}
-					// Candidates are sorted by installs. Keep the cutoff anchored to the first eligible viewer.
-					if (!best) {
-						minimumInstalls = Math.max(minimumInstalls, installCount * 70 / 100);
-					}
-					best = viewer;
+					return editor.viewType && editor.selector?.some(({ filenamePattern }) =>
+						filenamePattern && globMatchesResource(filenamePattern, resource) && (extensionId || !globMatchesResource(filenamePattern, otherFormat))
+					);
+				});
+				if (editor && !token.isCancellationRequested && await this.extensionsWorkbenchService.canInstall(extension) === true &&
+					extension.state === ExtensionState.Uninstalled && !this.recommendationService.ignoredRecommendations.includes(extension.identifier.id.toLowerCase())) {
+					return { extension, viewType: editor.viewType };
 				}
 			} catch (error) {
 				if (isCancellationError(error)) {
@@ -387,7 +414,7 @@ export class BinaryFileEditor extends BaseBinaryResourceEditor {
 				this.logService.warn('Could not check a binary file viewer', error);
 			}
 		}
-		return best;
+		return undefined;
 	}
 
 	private async openInternal(input: EditorInput, options: IEditorOptions | undefined): Promise<void> {

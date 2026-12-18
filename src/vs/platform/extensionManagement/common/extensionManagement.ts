@@ -347,6 +347,7 @@ export interface IQueryOptions {
 	includePreRelease?: boolean;
 	/** Resolve compatible versions only. Pages can contain fewer results than requested. */
 	compatible?: boolean;
+	targetPlatform?: TargetPlatform;
 	productVersion?: IProductVersion;
 }
 

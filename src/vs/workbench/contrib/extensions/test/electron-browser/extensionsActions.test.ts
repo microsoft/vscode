@@ -273,9 +273,13 @@ suite('ExtensionsActions', () => {
 		assert.ok(!testObject.enabled);
 	});
 
-	test('in-place signature failure recovery retries only after confirmation and keeps the original editor', async () => {
+	test('confirmed in-place recovery keeps the original editor and does not wait for a disabled viewer in Restricted Mode', async () => {
 		const service = instantiationService.get(IExtensionsWorkbenchService);
 		const extension = instantiationService.createInstance(Extension, () => ExtensionState.Uninstalled, () => undefined, undefined, undefined, aGalleryExtension('viewer'), undefined);
+		const installed = instantiationService.createInstance(Extension, () => ExtensionState.Installed, () => undefined, undefined, aLocalExtension('viewer'), undefined, undefined);
+		installed.enablementState = EnablementState.DisabledByTrustRequirement;
+		instantiationService.stub(IWorkbenchExtensionEnablementService, instantiationService.get(IWorkbenchExtensionEnablementService), 'isEnabled', () => false);
+		const getRunning = instantiationService.spy(IExtensionService, 'getExtension');
 		const error = new ExtensionManagementError('Invalid signature', ExtensionManagementErrorCode.SignatureVerificationFailed);
 		let confirm = false;
 		let opened = false;
@@ -286,13 +290,14 @@ suite('ExtensionsActions', () => {
 		instantiationService.stub(IExtensionsWorkbenchService, service, 'open', async () => { opened = true; });
 		instantiationService.stub(IExtensionsWorkbenchService, service, 'install', async (_extension: typeof extension, { enable, donotVerifySignature }: InstallExtensionOptions) => {
 			attempts.push({ enable, donotVerifySignature });
+			return installed;
 		});
 		await service.promptInstallFailure(extension, { enable: true }, error);
 		const beforeConfirmation = attempts.length;
 		confirm = true;
 		await service.promptInstallFailure(extension, { enable: true }, error);
-		assert.deepStrictEqual({ beforeConfirmation, opened, attempts }, {
-			beforeConfirmation: 0, opened: false, attempts: [{ enable: true, donotVerifySignature: true }]
+		assert.deepStrictEqual({ beforeConfirmation, opened, attempts, registrationChecks: getRunning.callCount }, {
+			beforeConfirmation: 0, opened: false, attempts: [{ enable: true, donotVerifySignature: true }], registrationChecks: 0
 		});
 	});
 
