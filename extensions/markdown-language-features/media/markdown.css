@@ -417,6 +417,11 @@ blockquote.markdown-alert-caution { --markdown-alert-color: var(--vscode-charts-
 blockquote.markdown-alert > .markdown-alert-title {
 	color: var(--vscode-editor-foreground);
 	font-weight: 600;
+	margin-bottom: 0;
+}
+
+blockquote.markdown-alert > .markdown-alert-title + * {
+	margin-top: 0;
 }
 
 code {
