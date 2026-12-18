@@ -448,7 +448,7 @@ function asObjectTreeOptions<TInput, T, TFilterData>(options?: IAsyncDataTreeOpt
 				return options.accessibilityProvider!.getRole!(el.element as T);
 			} : () => 'treeitem',
 			isChecked: options.accessibilityProvider.isChecked ? (e) => {
-				return !!(options.accessibilityProvider?.isChecked!(e.element as T));
+				return options.accessibilityProvider!.isChecked!(e.element as T);
 			} : undefined,
 			getAriaLabel(e) {
 				return options.accessibilityProvider!.getAriaLabel(e.element as T);
