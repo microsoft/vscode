@@ -2305,7 +2305,7 @@
   },
   "dependencies": {
     "@vscode/extension-telemetry": "^0.9.8",
-    "@vscode/markdown-editor": "0.0.2-204",
+    "@vscode/markdown-editor": "0.0.2-205",
     "@vscode/observables": "^0.1.1-0",
     "@vscode/web-editors": "^0.0.2-150",
     "dompurify": "^3.5.0",
@@ -2333,7 +2333,6 @@
     "json5": "^2.2.3",
     "lodash.throttle": "^4.1.1",
     "playwright": "^1.61.1",
-    "vscode-languageserver-types": "^3.17.2",
     "vscode-markdown-languageservice": "0.5.0",
     "zod": "4.4.3"
   },

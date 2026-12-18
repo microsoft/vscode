@@ -2349,7 +2349,7 @@ export class CopilotAgentSession extends Disposable {
 	private readonly _mcpServerLogs: CopilotMcpServerLogs;
 	/** Workspace-trust reconciliations in flight, which {@link destroySession} lets finish before disconnecting. */
 	private readonly _projectExtensionTrustReconciliations = new Set<Promise<void>>();
-	/** Set once {@link destroySession} starts: a retiring runtime is sent no further trust or MCP enablement requests. */
+	/** Set once {@link destroySession} starts: trust reconciliation sends a retiring runtime no further requests. */
 	private _retiring = false;
 	private readonly _wrapperDisposables = this._register(new DisposableStore());
 	private readonly _nextActionPredictionHub: CopilotNextActionPredictionHub | undefined;
@@ -5691,12 +5691,7 @@ export class CopilotAgentSession extends Disposable {
 			}
 			this._markMcpLaunchConfigurationDirty();
 			this._reconcileMcpSkillEnablement();
-			this._reconcileMcpServerEnablement().catch(error => {
-				// A runtime that retired meanwhile rejects requests as it disconnects.
-				if (!this._retiring) {
-					this._logService.error(error, `[Copilot:${this.sessionId}] Failed to reconcile MCP enablement after customizations changed`);
-				}
-			});
+			this._reconcileMcpServerEnablement().catch(error => this._logService.error(error, `[Copilot:${this.sessionId}] Failed to reconcile MCP enablement after customizations changed`));
 		}));
 		this._subscribeToPermissionConfigChanges();
 		await this._initializeSdkWrapper(token);
@@ -8222,6 +8217,14 @@ export class CopilotAgentSession extends Disposable {
 		return execution ? { kind: 'executed', value: await execution.result } : { kind: 'skipped' };
 	}
 
+	private _getChronicleReindexDisabledMessage(command: string, input: string): string | undefined {
+		if (command.toLowerCase() === 'chronicle' && /^reindex(?:\s|$)/.test(input.trimStart())
+			&& !isCopilotSessionTelemetryEnabled(this._configurationService, this._telemetryService)) {
+			return localize('copilotSlashCommand.reindexRequiresUsageTelemetry', "Session reindexing is unavailable when usage telemetry is off because it can upload past sessions to GitHub.");
+		}
+		return undefined;
+	}
+
 	private async _send(prompt: string, attachments: readonly MessageAttachment[] | undefined, mode: CopilotSdkMode | undefined, stageRecorder?: IAgentProviderSendStageRecorder, messageSource?: MessageSource, nextActionSuggestion?: INextActionSuggestionTake): Promise<void> {
 		this._logService.info(`[Copilot:${this.sessionId}] sendMessage called: "${prompt.substring(0, 100)}${prompt.length > 100 ? '...' : ''}" (${attachments?.length ?? 0} attachments)`);
 
@@ -8233,6 +8236,14 @@ export class CopilotAgentSession extends Disposable {
 		let displayPrompt = rewrittenPrompt !== prompt ? prompt : undefined;
 		prompt = rewrittenPrompt;
 		const slashCommand = parseLeadingSlashCommand(prompt);
+		if (slashCommand) {
+			const disabledMessage = this._getChronicleReindexDisabledMessage(slashCommand.command, slashCommand.rest);
+			if (disabledMessage) {
+				this._emitSlashCommandOutput(disabledMessage);
+				this._completeActiveTurn(true);
+				return;
+			}
+		}
 		if (slashCommand?.command === 'compact') {
 			try {
 				if (!this._canSendTurn(sendingTurn, abortToken)) {
@@ -8355,7 +8366,13 @@ export class CopilotAgentSession extends Disposable {
 					: undefined;
 				commandProgressScheduler?.schedule();
 				try {
-					const execution = await this._executeSdkOperation(() => measureAgentProviderOperation(stageRecorder, 'command', async () => await runtimeSlashCommand.invoke?.(slashCommand.rawRest) ?? this._wrapper.session.rpc.commands.invoke(invocation)), sendingTurn, abortToken);
+					const execution = await this._executeSdkOperation(() => measureAgentProviderOperation(stageRecorder, 'command', async (): Promise<typeof result> => {
+						const disabledMessage = this._getChronicleReindexDisabledMessage(invocation.name, invocation.input ?? '');
+						if (disabledMessage) {
+							return { kind: 'text', text: disabledMessage };
+						}
+						return await runtimeSlashCommand.invoke?.(slashCommand.rawRest) ?? this._wrapper.session.rpc.commands.invoke(invocation);
+					}), sendingTurn, abortToken);
 					if (execution.kind === 'skipped') {
 						return;
 					}
@@ -9883,15 +9900,8 @@ export class CopilotAgentSession extends Disposable {
 	}
 
 	private async _doReconcileMcpServerEnablement(recorder?: IAgentProviderSendStageRecorder): Promise<void> {
-		// A retiring runtime is disconnecting, with no MCP servers left to reconcile.
-		if (this._retiring) {
-			return;
-		}
 		this._markMcpLaunchConfigurationDirty();
 		const { servers } = await measureAgentProviderOperation(recorder, 'mcpList', () => this._wrapper.session.rpc.mcp.listConfigured());
-		if (this._retiring) {
-			return;
-		}
 		this._markMcpLaunchConfigurationDirty();
 		const desiredEnablement = this._getDesiredMcpServerEnablementByName(servers.map(server => server.name), false);
 		if (desiredEnablement.size === 0) {
@@ -9905,9 +9915,6 @@ export class CopilotAgentSession extends Disposable {
 		};
 		let changed = false;
 		for (const [serverName, desired] of desiredEnablement) {
-			if (this._retiring) {
-				return;
-			}
 			const enabled = observedEnablement.get(serverName);
 			try {
 				if (desired) {
@@ -9934,16 +9941,13 @@ export class CopilotAgentSession extends Disposable {
 					changed = true;
 				}
 			} catch (e) {
-				if (this._retiring) {
-					return;
-				}
 				this._logService.error(e, `[Copilot:${this.sessionId}] Failed to ${desired ? 'enable' : 'disable'} MCP server ${serverName}`);
 				if (!desired) {
 					throw e;
 				}
 			}
 		}
-		if (changed && !this._retiring) {
+		if (changed) {
 			this._seedMcpServersFromRpc();
 		}
 	}

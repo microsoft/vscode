@@ -252,7 +252,8 @@ export class CodeApplication extends Disposable {
 		// !!! DO NOT CHANGE without consulting the documentation !!!
 		//
 
-		const isUrlFromWindow = (requestingUrl?: string | undefined) => requestingUrl?.startsWith(`${Schemas.vscodeFileResource}://${VSCODE_AUTHORITY}`);
+		const vscodeFileOrigin = `${Schemas.vscodeFileResource}://${VSCODE_AUTHORITY}`;
+		const isUrlFromWindow = (requestingUrl?: string | undefined) => requestingUrl?.startsWith(vscodeFileOrigin);
 		const isUrlFromWebview = (requestingUrl: string | undefined) => requestingUrl?.startsWith(`${Schemas.vscodeWebview}://`);
 		const isUrlFromAuxiliaryWindow = (webContents: Electron.WebContents | null, requestingUrl: string | undefined, isMainFrame: boolean) =>
 			isMainFrame && requestingUrl === 'about:blank' && !!(webContents && this.auxiliaryWindowsMainService?.getWindowByWebContents(webContents));
@@ -275,6 +276,7 @@ export class CodeApplication extends Disposable {
 		const allowedPermissionsInCore = new Set([
 			...alwaysAllowedPermissions,
 			'media',
+			'display-capture',
 			'local-fonts',
 			// TODO(deepak1556): Should be removed once migration is complete
 			// https://github.com/microsoft/vscode/issues/239228
@@ -388,8 +390,23 @@ export class CodeApplication extends Disposable {
 
 		const isAllowedVsCodeFileRequest = (details: Electron.OnBeforeRequestListenerDetails) => {
 			const frame = details.frame;
-			if (!frame || frame.isDestroyed() || !this.windowsMainService) {
+			if (!frame) {
+				// Web Worker requests are proxied through webRequest with no associated frame in
+				// Electron 45+ (electron/electron#55119); verify the browser-enforced initiator origin.
+				return details.webContentsId === undefined && details.initiatorOrigin === vscodeFileOrigin;
+			}
+			if (frame.isDestroyed() || !this.windowsMainService) {
 				return false;
+			}
+
+			// Fast path: check the owning BrowserWindow directly to avoid allocating
+			// BrowserWindow arrays via getAllWindowsExcludingOffscreen() on every request.
+			const contents = details.webContents;
+			if (contents && !contents.isDestroyed() && !contents.isOffscreen() && contents.mainFrame && !contents.mainFrame.isDestroyed() && frame.processId === contents.mainFrame.processId) {
+				const ownerWindow = BrowserWindow.fromWebContents(contents);
+				if (ownerWindow && ownerWindow.webContents === contents) {
+					return true;
+				}
 			}
 
 			// Check to see if the request comes from one of the main windows (or shared process) and not from embedded content

@@ -5,6 +5,7 @@
 
 import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
 import { URI } from '../../../../base/common/uri.js';
+import { createSingleCallFunction } from '../../../../base/common/functional.js';
 import { CellUri, IResolvedNotebookEditorModel, NotebookEditorModelCreationOptions, NotebookSetting, NotebookWorkingCopyTypeIdentifier } from './notebookCommon.js';
 import { NotebookFileWorkingCopyModel, NotebookFileWorkingCopyModelFactory, SimpleNotebookEditorModel } from './notebookEditorModel.js';
 import { combinedDisposable, DisposableStore, dispose, IDisposable, IReference, ReferenceCollection, toDisposable } from '../../../../base/common/lifecycle.js';
@@ -93,6 +94,7 @@ class NotebookModelReferenceCollection extends ReferenceCollection<Promise<IReso
 		const isScratchpadView = isScratchpad || (notebookType === 'interactive' && this._configurationService.getValue<boolean>(NotebookSetting.InteractiveWindowPromptToSave) !== true);
 		const model = this._instantiationService.createInstance(SimpleNotebookEditorModel, uri, hasAssociatedFilePath, notebookType, workingCopyManager, isScratchpadView);
 		const result = await model.load({ limits });
+		const notebook = result.notebook;
 
 
 		// Whenever a notebook model is dirty we automatically reference it so that
@@ -101,7 +103,10 @@ class NotebookModelReferenceCollection extends ReferenceCollection<Promise<IReso
 		let onDirtyAutoReference: IReference<any> | undefined;
 
 		this._modelListener.set(result, combinedDisposable(
-			result.onDidSave(() => this._onDidSaveNotebook.fire(result.resource)),
+			result.onDidSave(e => {
+				notebook.traceLifecycle(`saved reason=${e.reason ?? 'unknown'} dirty=${result.isDirty()}`);
+				this._onDidSaveNotebook.fire(result.resource);
+			}),
 			result.onDidChangeDirty(() => {
 				const isDirty = result.isDirty();
 				this._dirtyStates.set(result.resource, isDirty);
@@ -110,7 +115,9 @@ class NotebookModelReferenceCollection extends ReferenceCollection<Promise<IReso
 				// !isDirty -> free reference
 				if (isDirty && !onDirtyAutoReference) {
 					onDirtyAutoReference = this.acquire(key, notebookType);
+					notebook.traceLifecycle('acquire dirty reference');
 				} else if (onDirtyAutoReference) {
+					notebook.traceLifecycle(`release dirty reference dirty=${isDirty}`);
 					onDirtyAutoReference.dispose();
 					onDirtyAutoReference = undefined;
 				}
@@ -128,18 +135,21 @@ class NotebookModelReferenceCollection extends ReferenceCollection<Promise<IReso
 		(async () => {
 			try {
 				const model = await object;
+				const notebook = model.notebook;
+				notebook?.traceLifecycle(`disposal requested dirty=${model.isDirty()}`);
 
 				if (!this.modelsToDispose.has(key)) {
-					// return if model has been acquired again meanwhile
+					notebook?.traceLifecycle('cancel disposal: reacquired before check');
 					return;
 				}
 
 				if (model instanceof SimpleNotebookEditorModel) {
+					notebook?.traceLifecycle('await canDispose');
 					await model.canDispose();
 				}
 
 				if (!this.modelsToDispose.has(key)) {
-					// return if model has been acquired again meanwhile
+					notebook?.traceLifecycle('cancel disposal: reacquired during check');
 					return;
 				}
 
@@ -274,9 +284,15 @@ export class NotebookModelResolverServiceImpl implements INotebookEditorModelRes
 		const reference = this._data.acquire(validated.resource.toString(), validated.viewType, hasAssociatedFilePath, options?.limits, options?.scratchpad, options?.viewType);
 		try {
 			const model = await reference.object;
+			const notebook = model.notebook;
+			const owner = options?.referenceOwner ?? 'other';
+			notebook.traceLifecycle(`acquire ${owner} reference dirty=${model.isDirty()}`);
 			return {
 				object: model,
-				dispose() { reference.dispose(); }
+				dispose: createSingleCallFunction(() => {
+					notebook.traceLifecycle(`release ${owner} reference dirty=${model.isDirty()}`);
+					reference.dispose();
+				})
 			};
 		} catch (err) {
 			reference.dispose();

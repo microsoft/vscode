@@ -7924,62 +7924,6 @@ suite('CopilotAgentSession', () => {
 		}
 	});
 
-	for (const inFlight of ['list', 'disable'] as const) {
-		test(`sends a retiring runtime no further MCP enablement requests, also from a reconcile queued or with its ${inFlight} request in flight when it retires`, async () => {
-			const disconnectStarted = new DeferredPromise<void>();
-			const disconnectGate = new DeferredPromise<void>();
-			const { session, mockSession, customizationEnablementService } = await createAgentSession(disposables, {
-				// The session disables its `fs` server, so a reconcile that finds it connected disables it.
-				resolveCustomizationEnablement: target => ({
-					kind: 'resolved',
-					enablement: target.type === CustomizationType.McpServer ? [{ kind: CustomizationEnablementKind.Session, enabled: false }] : [],
-					enabled: target.type !== CustomizationType.McpServer,
-					workingDirectory: { kind: 'workspaceless' },
-				}),
-				configureMockSession: mockSession => {
-					mockSession.mcpListResult = { servers: [{ name: 'fs', status: 'connected' }] };
-					mockSession.disconnectGate = disconnectGate.p;
-					mockSession.disconnectHook = () => { void disconnectStarted.complete(); };
-				},
-			});
-			await timeout(0);
-			const changeEnablement = () => customizationEnablementService.replaceEnablement(AgentSession.uri('copilot', 'test-session-1').toString(), targetForMcpSkill({ type: CustomizationType.Skill, id: 'skill', uri: 'file:///skill', name: 'skill' }), []);
-			const requests = () => ({ list: mockSession.mcpListCalls, disable: mockSession.mcpDisableCalls.length });
-			const since = (before: { list: number; disable: number }) => ({ list: mockSession.mcpListCalls - before.list, disable: mockSession.mcpDisableCalls.length - before.disable });
-			const beforeActive = requests();
-			changeEnablement();
-			await timeout(0);
-			const active = since(beforeActive);
-
-			mockSession.mcpListResult = { servers: [{ name: 'fs', status: 'connected' }] };
-			const beforeRetiring = requests();
-			const inFlightRequest = new DeferredPromise<void>();
-			if (inFlight === 'list') {
-				mockSession.mcpListGates.push(inFlightRequest.p);
-			} else {
-				mockSession.mcpDisableGate = inFlightRequest.p;
-			}
-			changeEnablement();
-			await timeout(0);
-			changeEnablement();
-			const destroy = session.destroySession();
-			await disconnectStarted.p;
-			changeEnablement();
-			inFlightRequest.complete();
-			await timeout(0);
-			const retiring = since(beforeRetiring);
-			disconnectGate.complete();
-			await destroy;
-			session.dispose();
-
-			// Active, the session reads its servers again after disabling one. Retiring, only the request already in flight completes.
-			assert.deepStrictEqual({ active, retiring }, {
-				active: { list: 2, disable: 1 },
-				retiring: inFlight === 'list' ? { list: 1, disable: 0 } : { list: 1, disable: 1 },
-			});
-		});
-	}
-
 	test('reports bounded provider lifecycle state for the active turn', async () => {
 		const sendGate = new DeferredPromise<void>();
 		const { session, mockSession } = await createAgentSession(disposables, {
@@ -11312,8 +11256,8 @@ suite('CopilotAgentSession', () => {
 	});
 
 	suite('Chronicle commands', () => {
-		async function createChronicleSession() {
-			const context = await createAgentSession(disposables);
+		async function createChronicleSession(telemetryService?: ITelemetryService) {
+			const context = await createAgentSession(disposables, { telemetryService });
 			context.mockSession.commandListResult = {
 				commands: [{
 					name: 'chronicle',
@@ -11375,7 +11319,7 @@ suite('CopilotAgentSession', () => {
 		});
 
 		test('completes /chronicle reindex without sending a model prompt', async () => {
-			const { session, mockSession, signals } = await createChronicleSession();
+			const { session, mockSession, signals } = await createChronicleSession(new CapturingTelemetryService());
 			mockSession.commandInvokeResult = { kind: 'text', text: 'Session store reindexed.' };
 
 			await session.send('/chronicle reindex', undefined, 'turn-chronicle');
@@ -11393,6 +11337,37 @@ suite('CopilotAgentSession', () => {
 				completed: ['turn-chronicle'],
 			});
 		});
+
+		for (const [prompt, revokeDuringLookup] of [
+			['/chronicle reindex', false],
+			['/CHRONICLE\t reindex --extra', false],
+			['/chronicle reindex', true],
+		] as const) {
+			test(`blocks ${JSON.stringify(prompt)} ${revokeDuringLookup ? 'if consent is revoked during command lookup' : 'when usage telemetry is off'}`, async () => {
+				const telemetry = new CapturingTelemetryService();
+				const { session, mockSession, signals } = await createChronicleSession(telemetry);
+				if (revokeDuringLookup) {
+					mockSession.onCommandList = () => { telemetry.telemetryLevel = TelemetryLevel.NONE; };
+				} else {
+					telemetry.telemetryLevel = TelemetryLevel.NONE;
+				}
+
+				await session.send(prompt, undefined, 'turn-chronicle');
+
+				assert.deepStrictEqual({
+					invocations: mockSession.commandInvokeCalls,
+					sends: mockSession.sendRequests,
+					responses: getActions(signals).filter(a => a.type === ActionType.ChatResponsePart)
+						.map(a => a.part.kind === ResponsePartKind.Markdown ? a.part.content : a.part.kind),
+					completed: getActions(signals).filter(a => a.type === ActionType.ChatTurnComplete).map(a => a.turnId),
+				}, {
+					invocations: [],
+					sends: [],
+					responses: ['Session reindexing is unavailable when usage telemetry is off because it can upload past sessions to GitHub.'],
+					completed: ['turn-chronicle'],
+				});
+			});
+		}
 
 		test('surfaces Chronicle failures instead of sending the command as a prompt', async () => {
 			const { session, mockSession } = await createChronicleSession();

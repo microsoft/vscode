@@ -1216,6 +1216,12 @@
 	border-radius: var(--vscode-cornerRadius-small);
 }
 
+.monaco-workbench .part.editor > .content .gettingStartedContainer .gettingStartedSlideCategories > .gettingStartedCategoriesContainer[data-agents-window-graphic="banner"] > .agents-banner > .agents-banner-button > .category-title {
+	white-space: normal;
+	overflow-wrap: anywhere;
+	text-align: center;
+}
+
 /* The primary button has the accent's background, so its focus ring keeps a gap to stay visible. */
 .monaco-workbench .part.editor > .content .gettingStartedContainer .gettingStartedSlideCategories > .gettingStartedCategoriesContainer[data-agents-window-graphic="banner"] > .agents-banner > .agents-banner-button:focus-visible {
 	outline-offset: 2px;

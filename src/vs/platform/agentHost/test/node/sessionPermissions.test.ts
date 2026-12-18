@@ -668,7 +668,7 @@ suite('SessionPermissionManager', () => {
 			requiredLabels: permissions.createToolReadyAction(required, chat, 'turn').options?.map(option => option.label),
 			// A sub-command that defaults approve gets an exact rule only: a prefix rule would also allow the forms defaults deny, such as `find -delete`.
 			defaultsOnly: optionIds({ ...required, shellCommand: 'find . -name x' }),
-			withoutExactRule: optionIds({ ...required, shellCommand: 'find . -name *.log' }),
+			withoutExactRule: optionIds({ ...required, shellCommand: 'find . -name "*.log"' }),
 			// Only the redirect keeps this command from approval, and no saved shell rule can change that.
 			redirected: optionIds({ ...required, shellCommand: 'echo hello > out.txt' }),
 		};
@@ -1642,12 +1642,22 @@ suite('SessionPermissionManager', () => {
 			join('.codex', 'agents', 'dev-helper.md'),
 			join('.codex', 'config.toml'),
 			join('.codex', 'hooks.json'),
+			join('.agents', 'skills', 'helper', 'SKILL.md'),
+			join('.github', 'skills', 'helper', 'SKILL.md'),
+			join('.claude', 'skills', 'helper', 'scripts', 'run.sh'),
+			join('.codex', 'skills', 'helper', 'SKILL.md'),
 		];
 		const results: (ToolCallConfirmationReason | undefined)[] = [];
 		for (const file of files) {
 			results.push(await permissions.getAutoApproval(writeEvent(join(workDir, file)), sessionUri));
 		}
-		assert.deepStrictEqual(results, files.map(() => undefined));
+		assert.deepStrictEqual({
+			protectedFiles: results,
+			ordinaryFile: await permissions.getAutoApproval(writeEvent(join(workDir, 'docs', 'skills', 'SKILL.md')), sessionUri),
+		}, {
+			protectedFiles: files.map(() => undefined),
+			ordinaryFile: ToolCallConfirmationReason.NotNeeded,
+		});
 	});
 
 	test('requires confirmation for Copilot hook settings and MCP files despite explicit edit approval', async () => {
@@ -1710,6 +1720,9 @@ suite('SessionPermissionManager', () => {
 		}, {
 			'custom-agents': true,
 			'disabled-agents': false,
+		}, {
+			'custom-skills': true,
+			'disabled-skills': false,
 		});
 		manager.setSessionConfig(sessionUri, {
 			schema: platformSessionSchema.toProtocol(),
@@ -1725,8 +1738,10 @@ suite('SessionPermissionManager', () => {
 				permissions.getAutoApproval(writeEvent(join(workDir, 'custom-hooks', 'other.json')), sessionUri),
 				permissions.getAutoApproval(writeEvent(join(workDir, 'custom-hook-dir', 'nested', 'hook.json')), sessionUri),
 				permissions.getAutoApproval(writeEvent(join(workDir, 'custom-agents', 'reviewer.agent.md')), sessionUri),
+				permissions.getAutoApproval(writeEvent(join(workDir, 'custom-skills', 'helper', 'SKILL.md')), sessionUri),
 				permissions.getAutoApproval(writeEvent(join(workDir, 'disabled-hooks', 'hook.json')), sessionUri),
 				permissions.getAutoApproval(writeEvent(join(workDir, 'disabled-agents', 'reviewer.agent.md')), sessionUri),
+				permissions.getAutoApproval(writeEvent(join(workDir, 'disabled-skills', 'helper', 'SKILL.md')), sessionUri),
 				permissions.getAutoApproval(writeEvent(join(workDir, 'src', 'app.ts')), sessionUri),
 			]),
 		}, {
@@ -1734,12 +1749,15 @@ suite('SessionPermissionManager', () => {
 				{ path: 'custom-agents', isDirectory: true },
 				{ path: 'custom-hook-dir', isDirectory: true },
 				{ path: 'custom-hooks/hooks.json', isDirectory: true },
+				{ path: 'custom-skills', isDirectory: true },
 			],
 			approvals: [
 				undefined,
 				ToolCallConfirmationReason.NotNeeded,
 				undefined,
 				undefined,
+				undefined,
+				ToolCallConfirmationReason.NotNeeded,
 				ToolCallConfirmationReason.NotNeeded,
 				ToolCallConfirmationReason.NotNeeded,
 				ToolCallConfirmationReason.NotNeeded,
@@ -2094,7 +2112,7 @@ suite('SessionPermissionManager', () => {
 
 	test('CMD delayed-expansion redirect destinations require confirmation', async () => {
 		const delayedExpansion = shellEvent('echo hi >!APPDATA!\\outside.txt', 'bash');
-		const literalExclamation = shellEvent('echo hi >important!.txt', 'bash');
+		const literalExclamation = shellEvent('echo hi >important!', 'bash');
 		assert.deepStrictEqual({
 			delayedApproval: await permissions.getAutoApproval(delayedExpansion, sessionUri),
 			literalApproval: await permissions.getAutoApproval(literalExclamation, sessionUri),

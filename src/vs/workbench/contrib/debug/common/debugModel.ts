@@ -1826,10 +1826,10 @@ export class DebugModel extends Disposable implements IDebugModel {
 		});
 		this.breakpoints = this.breakpoints.concat(newBreakpoints);
 		this.breakpointsActivated = true;
-		this.sortAndDeDup();
+		const removed = this.sortAndDeDup();
 
 		if (fireEvent) {
-			this._onDidChangeBreakpoints.fire({ added: newBreakpoints, sessionOnly: false });
+			this._onDidChangeBreakpoints.fire({ added: newBreakpoints.filter(bp => !removed.includes(bp)), removed: removed.length ? removed : undefined, sessionOnly: false });
 		}
 
 		return newBreakpoints;
@@ -1865,14 +1865,12 @@ export class DebugModel extends Disposable implements IDebugModel {
 			const relativePath = extUri.relativePath(relativeSource, breakpoint.originalUri)!;
 			breakpoint.move(extUri.joinPath(target, relativePath));
 		}
-		this.sortAndDeDup();
-		const changed = moved.filter(bp => this.breakpoints.includes(bp));
-		const removed = before.filter(bp => !this.breakpoints.includes(bp));
-		this._onDidChangeBreakpoints.fire({ changed, removed: removed.length ? removed : undefined, sessionOnly: false });
+		const removed = this.sortAndDeDup();
+		this._onDidChangeBreakpoints.fire({ changed: moved.filter(bp => !removed.includes(bp)), removed: removed.length ? removed : undefined, sessionOnly: false });
 	}
 
 	updateBreakpoints(data: Map<string, IBreakpointUpdateData>): void {
-		const updated: IBreakpoint[] = [];
+		const updated: Breakpoint[] = [];
 		this.breakpoints.forEach(bp => {
 			const bpData = data.get(bp.getId());
 			if (bpData) {
@@ -1880,8 +1878,8 @@ export class DebugModel extends Disposable implements IDebugModel {
 				updated.push(bp);
 			}
 		});
-		this.sortAndDeDup();
-		this._onDidChangeBreakpoints.fire({ changed: updated, sessionOnly: false });
+		const removed = this.sortAndDeDup();
+		this._onDidChangeBreakpoints.fire({ changed: updated.filter(bp => !removed.includes(bp)), removed: removed.length ? removed : undefined, sessionOnly: false });
 	}
 
 	setBreakpointSessionData(sessionId: string, capabilites: DebugProtocol.Capabilities, data: Map<string, DebugProtocol.Breakpoint> | undefined): void {
@@ -1980,8 +1978,12 @@ export class DebugModel extends Disposable implements IDebugModel {
 		}
 	}
 
-	private sortAndDeDup(): void {
-		this.breakpoints = this.breakpoints.sort((first, second) => {
+	/**
+	 * Sorts breakpoints and removes duplicates at the same location.
+	 * @returns the breakpoints that were removed as duplicates
+	 */
+	private sortAndDeDup(): Breakpoint[] {
+		const before = this.breakpoints.sort((first, second) => {
 			if (first.uri.toString() !== second.uri.toString()) {
 				return resources.basenameOrAuthority(first.uri).localeCompare(resources.basenameOrAuthority(second.uri));
 			}
@@ -1994,7 +1996,9 @@ export class DebugModel extends Disposable implements IDebugModel {
 
 			return first.lineNumber - second.lineNumber;
 		});
-		this.breakpoints = distinct(this.breakpoints, bp => `${bp.uri.toString()}:${bp.lineNumber}:${bp.column}`);
+		this.breakpoints = distinct(before, bp => `${bp.uri.toString()}:${bp.lineNumber}:${bp.column}`);
+		const kept = new Set(this.breakpoints);
+		return before.filter(bp => !kept.has(bp));
 	}
 
 	setEnablement(element: IEnablement, enable: boolean): void {
