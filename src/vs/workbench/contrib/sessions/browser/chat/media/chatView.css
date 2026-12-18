@@ -524,13 +524,7 @@
 
 .agent-sessions-workbench:not(.phone-layout) .interactive-session .chat-input-toolbars,
 .sessions-chat:not(.phone-layout *) .interactive-session .chat-input-toolbars {
-	column-gap: var(--vscode-spacing-size80);
-}
-
-/* Adjacent icon buttons in the Agents window sit 2px apart. Touch layouts keep their own target spacing. */
-.agent-sessions-workbench:not(.phone-layout, .mobile-workbench) .interactive-session .chat-input-toolbars > .chat-execute-toolbar .monaco-action-bar .actions-container,
-.sessions-chat:not(.phone-layout *, .mobile-workbench *) .interactive-session .chat-input-toolbars > .chat-execute-toolbar .monaco-action-bar .actions-container {
-	gap: var(--vscode-spacing-size20);
+	column-gap: var(--vscode-spacing-size40);
 }
 
 .agent-sessions-workbench .interactive-session .compact-picker .sessions-chat-dropdown-label,
