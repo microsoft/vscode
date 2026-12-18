@@ -46,7 +46,7 @@ export function format2(template: string, values: Record<string, unknown>): stri
 	if (Object.keys(values).length === 0) {
 		return template;
 	}
-	return template.replace(_format2Regexp, (match, group) => (values[group] ?? match) as string);
+	return template.replace(_format2Regexp, (match, group) => (Object.hasOwn(values, group) ? (values[group] ?? match) : match) as string);
 }
 
 /**
