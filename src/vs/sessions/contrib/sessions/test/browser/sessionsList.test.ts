@@ -7503,7 +7503,7 @@ suite('Sessions - SessionsList', () => {
 					after: snapshot(),
 				}, {
 					before: { icon: 'session-section-icon codicon codicon-rocket', color: 'var(--session-group-label-foreground, var(--vscode-terminal-ansiCyan))' },
-					appearanceActions: ['Edit Group...'],
+					appearanceActions: ['Edit Appearance...'],
 					name: { value: label, state: 'disabled', emptyValue: label },
 					colorReset: { icon: 'session-section-icon codicon codicon-rocket', color: '' },
 					after: { icon: `session-section-icon codicon codicon-${grouping === SessionsGrouping.Workspace ? 'folder' : grouping === SessionsGrouping.Repository ? 'repo' : 'remote'}`, color: '' },

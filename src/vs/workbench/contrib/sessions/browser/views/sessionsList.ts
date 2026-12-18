@@ -3,6 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import { descriptionForeground } from '../../../../../platform/theme/common/colorRegistry.js';
 import { getPendingSessionActions, IPendingSessionItem, IPendingSessionSection, isPendingSessionItem, matchesPendingSession, PendingSessionRenderer } from './pendingSessions.js';
 import '../media/sessionsList.css';
 import '../media/disclosure.css';
@@ -458,8 +459,9 @@ interface INestedFailingCI {
  * The preset colors of session groups and sections, which the Group editor also offers. The other ANSI colors only name
  * a color a group already has, for example from before the presets.
  */
-function getSessionGroupColors(): Pick<IAppearanceCustomizationOptions, 'palette' | 'otherColors'> {
-	return { palette: APPEARANCE_PRESET_COLORS, otherColors: APPEARANCE_OTHER_COLORS };
+function getSessionGroupColors(): Pick<IAppearanceCustomizationOptions, 'palette' | 'otherColors' | 'defaultColor'> {
+	// Headers draw an icon without a color in the description foreground, which Default shows
+	return { palette: APPEARANCE_PRESET_COLORS, otherColors: APPEARANCE_OTHER_COLORS, defaultColor: descriptionForeground };
 }
 
 export class SessionsList extends Disposable implements ISessionsList {
@@ -1739,14 +1741,15 @@ export class SessionsList extends Disposable implements ISessionsList {
 			this.focusedChatCanMoveDownContext.reset();
 		}));
 
-		// Double-click editing of groups remains a legacy-mode behavior.
+		// Double-click editing of workspaces and groups remains a legacy-mode behavior; with appearance customization,
+		// their editors open only from their explicit menu entries.
 		this._register(this.tree.onMouseDblClick(({ element, browserEvent }) => {
-			if (!element || DOM.isHTMLElement(browserEvent.target) && browserEvent.target.closest('.monaco-toolbar, .monaco-action-bar, input')) {
+			if (!element || this.appearanceCustomizationEnabled || DOM.isHTMLElement(browserEvent.target) && browserEvent.target.closest('.monaco-toolbar, .monaco-action-bar, input')) {
 				return;
 			}
 			if (isSessionSection(element) && element.workspace?.known && this.canOpenWorkspaceEditor()) {
 				this.commandService.executeCommand(EDIT_SESSION_WORKSPACE_COMMAND_ID, element.workspace.uri, 'sessionsList' satisfies SessionWorkspaceActionSource);
-			} else if (isSessionGroupItem(element) && !element.comparison && !this.appearanceCustomizationEnabled) {
+			} else if (isSessionGroupItem(element) && !element.comparison) {
 				if (this.canOpenWorkspaceEditor()) {
 					this.commandService.executeCommand(EDIT_SESSION_GROUP_COMMAND_ID, element.group.id, 'sessionsList' satisfies SessionWorkspaceActionSource);
 				}
@@ -5417,11 +5420,11 @@ export class SessionsList extends Disposable implements ISessionsList {
 	private getEditGroupActions(getTarget: () => Pick<IAppearanceCustomizationOptions, 'targetLabel' | 'appearance' | 'apply' | 'reset' | 'name'> & { readonly defaultIcon: ThemeIcon }, anchor: ITreeContextMenuEvent<SessionListItem>['anchor'], surface: 'agentsGroup' | 'agentsSection' | 'editorGroup' | 'editorSection', entryPoint: 'pointerContext' | 'keyboardContext'): IAction[] {
 		return [toAction({
 			id: 'sessions.editGroupAction',
-			label: localize('editGroupAction', "Edit Group..."),
+			label: localize('editGroupAppearanceAction', "Edit Appearance..."),
 			run: async () => {
 				const target = getTarget();
 				await this.editorService.openEditor(new AppearanceEditorInput({
-					title: localize('editGroupTitle', "Edit Group"),
+					title: localize('editGroupAppearanceTitle', "Edit Appearance"),
 					namePlaceholder: localize('groupNamePlaceholder', "Group name"),
 					nameAriaLabel: localize('groupName', "Group Name"),
 					defaultIcon: target.defaultIcon,

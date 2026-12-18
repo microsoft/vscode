@@ -823,7 +823,7 @@ suite('Sessions list context menus', () => {
 		});
 	});
 
-	test('with the appearance setting, Edit Group uses the shared window even when the legacy Group editor is available', async () => {
+	test('with the appearance setting, Edit Appearance uses the shared window even when the legacy Group editor is available', async () => {
 		const { container, contextMenuService, contextKeyService, commandService, instantiationService } = createList(true, false);
 		const openEditor = sinon.stub(instantiationService.get(IEditorService), 'openEditor').resolves(undefined);
 		for (const key of [SessionWorkspaceEditorAvailableContext, ChatContextKeys.enabled, SessionWorkspacesEnabledContext]) {
@@ -844,6 +844,7 @@ suite('Sessions list context menus', () => {
 			actions: snapshotActions(actions),
 			commands: commandService.calls,
 			title: input.options.title,
+			defaultColor: input.options.appearance.defaultColor,
 			opens: openEditor.callCount,
 			renaming: !!container.querySelector('.session-group-rename-input'),
 		}, {
@@ -852,7 +853,8 @@ suite('Sessions list context menus', () => {
 				disposableIds: [],
 			},
 			commands: [],
-			title: 'Edit Group',
+			title: 'Edit Appearance',
+			defaultColor: 'descriptionForeground',
 			opens: 1,
 			renaming: false,
 		});
@@ -888,7 +890,7 @@ suite('Sessions list context menus', () => {
 		contextMenuService.delegate!.onHide?.(false);
 	});
 
-	test('double-click edits groups only with appearance customization off and keeps workspace editing', async () => {
+	test('double-click edits groups and workspaces only with appearance customization off', async () => {
 		const workspaceUri = URI.file('/workspace.code-workspace');
 		const session = createTestSession('Session', { workspaceLabel: 'Workspace', workspaceFile: workspaceUri }).session;
 		const harness = createListHarness(disposables, [session], {
@@ -926,9 +928,7 @@ suite('Sessions list context menus', () => {
 			commands.push([...harness.commandService.calls]);
 		}
 		assert.deepStrictEqual({ commands, editors: openEditor.callCount, renames: beginRename.callCount }, {
-			commands: [[
-				{ commandId: EDIT_SESSION_WORKSPACE_COMMAND_ID, args: [workspaceUri, 'sessionsList'] },
-			], [
+			commands: [[], [
 				{ commandId: EDIT_SESSION_GROUP_COMMAND_ID, args: [group.id, 'sessionsList'] },
 				{ commandId: EDIT_SESSION_WORKSPACE_COMMAND_ID, args: [workspaceUri, 'sessionsList'] },
 			]],
@@ -988,7 +988,7 @@ suite('Sessions list context menus', () => {
 
 	for (const isSessionsWindow of [true, false]) {
 		for (const grouped of [true, false]) {
-			test(`Edit Group for a ${grouped ? 'group' : 'section'} in the ${isSessionsWindow ? 'Agents' : 'editor'} window saves and clears both appearance properties`, async () => {
+			test(`Edit Appearance for a ${grouped ? 'group' : 'section'} in the ${isSessionsWindow ? 'Agents' : 'editor'} window saves and clears both appearance properties`, async () => {
 				const session = createTestSession('Session', { workspaceLabel: 'Workspace' }).session;
 				const harness = createListHarness(disposables, [session]);
 				const { instantiationService, store } = harness;
@@ -1370,11 +1370,11 @@ suite('Sessions list context menus', () => {
 		setBindings([...unbound, binding(KeyCode.F3, shortcuts[1], ContextKeyExpr.has('inputFocus'))]);
 		const elsewhere = snapshot();
 		assert.deepStrictEqual({ defaults, remapped, remappedCommands, removed, elsewhere }, {
-			defaults: [{ label: 'New Session', key: OS === OperatingSystem.Macintosh ? '⌘N' : 'Ctrl+N' }, { label: 'Edit Group...', key: '' }],
-			remapped: [{ label: 'New Session', key: OS === OperatingSystem.Macintosh ? '⇧⌘Y' : 'Ctrl+Shift+Y' }, { label: 'Edit Group...', key: '' }],
+			defaults: [{ label: 'New Session', key: OS === OperatingSystem.Macintosh ? '⌘N' : 'Ctrl+N' }, { label: 'Edit Appearance...', key: '' }],
+			remapped: [{ label: 'New Session', key: OS === OperatingSystem.Macintosh ? '⇧⌘Y' : 'Ctrl+Shift+Y' }, { label: 'Edit Appearance...', key: '' }],
 			remappedCommands: shortcuts,
-			removed: [{ label: 'New Session', key: '' }, { label: 'Edit Group...', key: '' }],
-			elsewhere: [{ label: 'New Session', key: '' }, { label: 'Edit Group...', key: '' }],
+			removed: [{ label: 'New Session', key: '' }, { label: 'Edit Appearance...', key: '' }],
+			elsewhere: [{ label: 'New Session', key: '' }, { label: 'Edit Appearance...', key: '' }],
 		});
 	});
 
