@@ -620,7 +620,7 @@ suite('SessionWorkspaceEditor', () => {
 			},
 			on: {
 				button: 'Custom Color, terminal.ansiGreen',
-				swatches: ['Default', 'Red', 'Yellow', 'Green', 'Cyan', 'Blue', 'Magenta', 'Gray', 'White'],
+				swatches: ['Default', 'Red', 'Yellow', 'Green', 'Cyan', 'Blue', 'Magenta', 'White'],
 				checked: 'Custom Color, #0dbc79',
 				customHidden: false,
 			},
@@ -717,7 +717,7 @@ suite('SessionWorkspaceEditor', () => {
 			before: original,
 			enabled: {
 				button: 'Custom Color, terminal.ansiGreen',
-				swatches: ['Default', 'Red', 'Yellow', 'Green', 'Cyan', 'Blue', 'Magenta', 'Gray', 'White'],
+				swatches: ['Default', 'Red', 'Yellow', 'Green', 'Cyan', 'Blue', 'Magenta', 'White'],
 				checked: 'Custom Color, #0dbc79',
 				focus: 'Custom Color, #0dbc79',
 			},
@@ -729,25 +729,6 @@ suite('SessionWorkspaceEditor', () => {
 			callsBeforeSave: [],
 			calls: ['update /user/AgentsWorkspaces/Agents.code-workspace {"color":"#123456"}'],
 		});
-	});
-
-	test('inline group fields have a consistent section rhythm and one trailing action cluster', () => {
-		const { container, button } = createWidget({ kind: 'newGroup' }, [], undefined, undefined, undefined, true);
-		for (const size of [4, 8, 12, 16, 28]) {
-			container.style.setProperty(`--vscode-spacing-size${size * 10}`, `${size}px`);
-		}
-		const bounds = (selector: string) => container.querySelector(selector)!.getBoundingClientRect();
-		const name = bounds('.appearance-editor-name-field');
-		const colorHeader = bounds('.appearance-swatches .appearance-row-header');
-		const colors = bounds('.appearance-swatches .appearance-preset-group');
-		const iconHeader = bounds('.appearance-icon-presets .appearance-row-header');
-		const icons = bounds('.appearance-icon-presets .appearance-preset-group');
-		const reset = button('Reset to Default').getBoundingClientRect();
-		const nextAction = button('Reset to Default').nextElementSibling!.getBoundingClientRect();
-		assert.deepStrictEqual({
-			sectionGaps: [colorHeader.top - name.bottom, iconHeader.top - colors.bottom, reset.top - icons.bottom],
-			actionGap: nextAction.left - reset.right,
-		}, { sectionGaps: [12, 12, 16], actionGap: 8 });
 	});
 
 	test('group preview updates when the theme changes', () => {
@@ -779,7 +760,7 @@ suite('SessionWorkspaceEditor', () => {
 		theme.setTheme(new TestColorTheme({ 'editor.background': '#000000', 'input.background': '#000000' }, ColorScheme.DARK));
 		const dark = snapshot();
 		theme.setTheme(new TestColorTheme({ 'editor.background': '#ffffff', 'input.background': '#ffffff' }, ColorScheme.LIGHT));
-		container.querySelector<HTMLElement>('.appearance-swatches .appearance-more')!.click();
+		container.querySelector<HTMLElement>('.appearance-custom-color')!.click();
 		container.querySelector('.appearance-hex-header')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', keyCode: 13, bubbles: true }));
 		const hex = container.querySelector<HTMLInputElement>('.appearance-hex-input')!;
 		hex.value = '#64f459';
@@ -803,7 +784,7 @@ suite('SessionWorkspaceEditor', () => {
 
 	test('with the appearance setting, a group edits its color and icon in the Appearance choices under its name, with no popup; the draft keeps what the user picked before, and only Save writes it', async () => {
 		const emoji = '\u{1F680}';
-		const run = async (choice: 'Save' | 'Cancel', pick: 'reset' | 'presets' | undefined) => {
+		const run = async (choice: 'Save' | 'Cancel', pick: 'defaults' | 'presets' | undefined) => {
 			const group: ISessionGroup = { id: 'release', name: 'Release', createdAt: 1, icon: emoji, color: 'terminal.ansiGreen' };
 			const { container, widget, calls, button, instantiationService } = createWidget({ kind: 'group', group });
 			// A custom color picked before the setting is on stays in the draft
@@ -824,11 +805,16 @@ suite('SessionWorkspaceEditor', () => {
 			};
 			const draftColor = shownColor(container);
 			const choose = (row: string, label: string) => Array.from(appearance.querySelectorAll<HTMLElement>(`.${row} [aria-label]`)).find(item => item.getAttribute('aria-label') === label)!.click();
-			if (pick === 'reset') {
-				button('Reset to Default').click();
+			if (pick === 'defaults') {
+				// The default color and the default icon lead their choices
+				appearance.querySelector<HTMLElement>('.appearance-swatches [role="radio"]')!.click();
+				appearance.querySelector<HTMLElement>('.appearance-icon-search [role="option"]')!.click();
 			} else if (pick === 'presets') {
 				choose('appearance-swatches', 'Blue');
-				choose('appearance-icon-presets', 'beaker');
+				const search = appearance.querySelector<HTMLInputElement>('.appearance-icon-search input')!;
+				search.value = 'beaker';
+				search.dispatchEvent(new Event('input'));
+				choose('appearance-icon-search', 'beaker');
 			}
 			const shown = { color: shownColor(container), icon: iconButton.getAttribute('aria-label') };
 			await widget.flush();
@@ -843,14 +829,14 @@ suite('SessionWorkspaceEditor', () => {
 		assert.deepStrictEqual({
 			save: await run('Save', undefined),
 			cancel: await run('Cancel', undefined),
-			resetSave: await run('Save', 'reset'),
-			resetCancel: await run('Cancel', 'reset'),
+			defaultsSave: await run('Save', 'defaults'),
+			defaultsCancel: await run('Cancel', 'defaults'),
 			presetsSave: await run('Save', 'presets'),
 		}, {
 			save: { ...unchanged, shown: custom, calls: ['setGroupColor release #123456'] },
 			cancel: { ...unchanged, shown: custom, calls: [] },
-			resetSave: { ...unchanged, shown: { color: 'Default', icon: 'Group Icon: folder-library' }, calls: ['setGroupIcon release undefined', 'setGroupColor release undefined'] },
-			resetCancel: { ...unchanged, shown: { color: 'Default', icon: 'Group Icon: folder-library' }, calls: [] },
+			defaultsSave: { ...unchanged, shown: { color: 'Default', icon: 'Group Icon: folder-library' }, calls: ['setGroupIcon release undefined', 'setGroupColor release undefined'] },
+			defaultsCancel: { ...unchanged, shown: { color: 'Default', icon: 'Group Icon: folder-library' }, calls: [] },
 			presetsSave: { ...unchanged, shown: { color: 'Blue', icon: 'Group Icon: beaker' }, calls: ['setGroupIcon release beaker', 'setGroupColor release terminal.ansiBrightBlue'] },
 		});
 	});
@@ -867,32 +853,6 @@ suite('SessionWorkspaceEditor', () => {
 			{ inline: false, popup: true },
 			{ inline: true, popup: false },
 		]);
-	});
-
-	test('a new group has a default name, and Reset returns focus to Name before disabling itself', () => {
-		const { container, button, typeName, calls } = createWidget({ kind: 'newGroup' }, [], undefined, undefined, undefined, true);
-		const footer = () => ['Create', 'Cancel', 'Reset to Default'].map(label => ({
-			label, disabled: button(label).getAttribute('aria-disabled'), tabIndex: button(label).tabIndex,
-		}));
-		const empty = footer();
-		typeName('Draft');
-		const blue = container.querySelector<HTMLElement>('.appearance-swatch[aria-label="Blue"]')!;
-		blue.click();
-		const changed = footer();
-		button('Reset to Default').focus();
-		button('Reset to Default').click();
-		assert.deepStrictEqual({ empty, changed, reset: footer(), focus: mainWindow.document.activeElement === container.querySelector('.appearance-editor-name-field input'), calls }, {
-			empty: [
-				{ label: 'Create', disabled: 'false', tabIndex: 0 }, { label: 'Cancel', disabled: 'false', tabIndex: 0 }, { label: 'Reset to Default', disabled: 'true', tabIndex: -1 },
-			],
-			changed: [
-				{ label: 'Create', disabled: 'false', tabIndex: 0 }, { label: 'Cancel', disabled: 'false', tabIndex: 0 }, { label: 'Reset to Default', disabled: 'false', tabIndex: 0 },
-			],
-			reset: [
-				{ label: 'Create', disabled: 'false', tabIndex: 0 }, { label: 'Cancel', disabled: 'false', tabIndex: 0 }, { label: 'Reset to Default', disabled: 'true', tabIndex: -1 },
-			],
-			focus: true, calls: [],
-		});
 	});
 
 	test('with the appearance setting, a new group\'s default name is no unsaved change', () => {
@@ -923,11 +883,11 @@ suite('SessionWorkspaceEditor', () => {
 
 	test('disabling inline appearance returns its keyboard focus to Name without moving focus from other fields', async () => {
 		const results = [];
-		for (const focus of ['preset', 'reset', 'save']) {
+		for (const focus of ['preset', 'iconSearch', 'save']) {
 			const group: ISessionGroup = { id: 'release', name: 'Release', createdAt: 1, color: '#123456' };
 			const { container, button, instantiationService } = createWidget({ kind: 'group', group }, [], undefined, undefined, undefined, true);
 			const name = container.querySelector<HTMLInputElement>('.monaco-inputbox input')!;
-			const target = focus === 'preset' ? container.querySelector<HTMLElement>('.appearance-swatch')! : button(focus === 'reset' ? 'Reset to Default' : 'Save');
+			const target = focus === 'preset' ? container.querySelector<HTMLElement>('.appearance-swatch')! : focus === 'iconSearch' ? container.querySelector<HTMLElement>('.appearance-icon-search input')! : button('Save');
 			target.focus();
 			const configuration = instantiationService.get(IConfigurationService) as TestConfigurationService;
 			await configuration.setUserConfiguration(AppearanceCustomizationSettings.ENABLED, false);

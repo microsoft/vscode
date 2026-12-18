@@ -6,6 +6,7 @@
 import { IAnchor } from '../../../base/browser/ui/contextview/contextview.js';
 import { Emitter, Event } from '../../../base/common/event.js';
 import { StopWatch } from '../../../base/common/stopwatch.js';
+import { ThemeIcon } from '../../../base/common/themables.js';
 import { ContextKeyExpr } from '../../../platform/contextkey/common/contextkey.js';
 import { AppearanceColorKind, AppearanceIconKind, getAppearanceColorKind, getAppearanceIconKind, IAppearanceColor } from '../../common/appearanceCustomization/appearanceValue.js';
 
@@ -59,6 +60,10 @@ export interface IAppearanceCustomizationOptions {
 		readonly customColor: boolean;
 		readonly emoji: boolean;
 	};
+	/** Offers default color and icon presets when the host can reset each property with {@link resetProperty}. */
+	readonly defaultIcon?: ThemeIcon;
+	/** The color ID the host draws an item without a color in, which the Default color preset shows; defaults to the icon foreground. */
+	readonly defaultColor?: string;
 	/** The theme colors offered as presets, in order; session groups, workspaces and terminals pass `APPEARANCE_PRESET_COLORS`. */
 	readonly palette: readonly IAppearanceColor[];
 	/**
@@ -72,6 +77,8 @@ export interface IAppearanceCustomizationOptions {
 	readonly apply: (patch: IAppearanceCustomizationPatch) => void;
 	/** Clears icon and color together. */
 	readonly reset: () => void;
+	/** Clears only one appearance property for its Default preset, leaving the other property and the name unchanged. */
+	readonly resetProperty?: (property: AppearanceCustomizationProperty) => void;
 	readonly onClose: (summary: IAppearanceCustomizationSummary) => void;
 }
 

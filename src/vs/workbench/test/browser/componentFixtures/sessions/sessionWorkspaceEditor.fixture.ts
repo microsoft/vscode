@@ -57,7 +57,7 @@ const docs = URI.file('/Users/me/work/vscode-docs');
 const remote = URI.from({ scheme: 'vscode-remote', authority: 'ssh-remote+devbox', path: '/home/me/vscode-copilot-chat' });
 const AGENTS: IRecentSessionWorkspace = { uri: URI.file('/Users/me/AgentsWorkspaces/Agents.code-workspace'), name: 'VS Code Agents', folders: [vscode, docs, remote], owned: true, icon: 'rocket', color: 'terminal.ansiGreen' };
 
-type Interaction = 'rest' | 'focusName' | 'focusIcon' | 'openColors' | 'enableAppearanceColors' | 'focusFolderRow' | 'remotePathHover' | 'newReady' | 'clearName' | 'appearance' | 'appearanceMoreColors' | 'appearanceMoreIcons';
+type Interaction = 'rest' | 'focusName' | 'focusIcon' | 'openColors' | 'enableAppearanceColors' | 'focusFolderRow' | 'remotePathHover' | 'newReady' | 'clearName' | 'appearance' | 'appearanceCustomColor' | 'appearanceEmojiSearch';
 
 /** The window the modal shows over, and the modal part's compact header and border, which it fits the content with. */
 const WINDOW_WIDTH = 1000;
@@ -160,17 +160,17 @@ export default defineThemedFixtureGroup({ path: 'sessions/workspaceEditor/' }, {
 		additionalThemes: ['light2026', 'darkHighContrast', 'lightHighContrast'],
 		render: context => renderWorkspaceEditor(context, { kind: 'group', group: { id: 'release', name: 'Release work', createdAt: 0, icon: 'beaker', color: 'terminal.ansiBrightMagenta' } }, 'appearance'),
 	}),
-	// More colors open in place: the custom color, its hex value and the color picker
-	EditGroupAppearanceMoreColors: defineComponentFixture({
+	// Custom Color swaps the color picker, with its hex value, into the icons' place
+	EditGroupAppearanceCustomColor: defineComponentFixture({
 		labels: { kind: 'screenshot' },
 		additionalThemes: ['light2026'],
-		render: context => renderWorkspaceEditor(context, { kind: 'group', group: { id: 'release', name: 'Release work', createdAt: 0, icon: 'rocket', color: '#ff8800' } }, 'appearanceMoreColors'),
+		render: context => renderWorkspaceEditor(context, { kind: 'group', group: { id: 'release', name: 'Release work', createdAt: 0, icon: 'rocket', color: '#ff8800' } }, 'appearanceCustomColor'),
 	}),
-	// More icons open in place: the search, which also finds emoji, and every icon
-	EditGroupAppearanceMoreIcons: defineComponentFixture({
+	// The icon search also finds emoji
+	EditGroupAppearanceEmojiSearch: defineComponentFixture({
 		labels: { kind: 'screenshot' },
 		additionalThemes: ['light2026', 'darkHighContrast'],
-		render: context => renderWorkspaceEditor(context, { kind: 'group', group: { id: 'release', name: 'Release work', createdAt: 0, icon: '\u{1F680}', color: 'terminal.ansiMagenta' } }, 'appearanceMoreIcons'),
+		render: context => renderWorkspaceEditor(context, { kind: 'group', group: { id: 'release', name: 'Release work', createdAt: 0, icon: '\u{1F680}', color: 'terminal.ansiMagenta' } }, 'appearanceEmojiSearch'),
 	}),
 	EditGroupEmoji: defineComponentFixture({
 		labels: { kind: 'screenshot' },
@@ -300,17 +300,29 @@ async function renderWorkspaceEditor(context: ComponentFixtureContext, target: S
 			}());
 		},
 	});
-	if (interaction === 'appearance' || interaction === 'appearanceMoreColors' || interaction === 'appearanceMoreIcons') {
+	if (interaction === 'appearance' || interaction === 'appearanceCustomColor' || interaction === 'appearanceEmojiSearch') {
 		await (instantiationService.get(IConfigurationService) as TestConfigurationService).setUserConfiguration(AppearanceCustomizationSettings.ENABLED, true);
 	}
 	const widget = disposableStore.add(instantiationService.createInstance(SessionWorkspaceEditorWidget, editorHost, target));
-	if (interaction === 'appearanceMoreColors' || interaction === 'appearanceMoreIcons') {
-		const more = editorHost.querySelectorAll<HTMLElement>('.session-workspace-editor-appearance .appearance-more');
-		const button = more[interaction === 'appearanceMoreColors' ? 0 : 1];
-		if (!button) {
-			throw new Error('Expected More in the colors and the icons.');
+	if (interaction === 'appearanceCustomColor') {
+		const customColor = editorHost.querySelector<HTMLElement>('.session-workspace-editor-appearance .appearance-custom-color');
+		if (!customColor) {
+			throw new Error('Expected Custom Color in the colors.');
 		}
-		button.click();
+		customColor.click();
+		if (customColor.getAttribute('aria-expanded') !== 'true') {
+			throw new Error('Expected Custom Color to show the color picker.');
+		}
+	} else if (interaction === 'appearanceEmojiSearch') {
+		const search = editorHost.querySelector<HTMLInputElement>('.session-workspace-editor-appearance .icon-select-input-container input');
+		if (!search) {
+			throw new Error('Expected the icon search.');
+		}
+		search.value = '\u{1F680}';
+		search.dispatchEvent(new (DOM.getWindow(search).Event)('input', { bubbles: true }));
+		if (!editorHost.querySelector('.session-workspace-editor-appearance .icon-select-text')) {
+			throw new Error('Expected the icon search to find the emoji.');
+		}
 	}
 	// Titled by its input, as the modal is
 	const input = disposableStore.add(new SessionWorkspaceEditorInput(target, extUri));

@@ -44,8 +44,8 @@ export class AppearanceCustomization extends Disposable {
 	}
 
 	/** Renders appearance choices in a host's form; the host owns saving, dismissal and layout. */
-	embed(container: HTMLElement, options: Omit<IAppearanceCustomizationOptions, 'anchor' | 'onClose'>, onDidChangeHeight: () => void, onClose?: IAppearanceCustomizationOptions['onClose'], accessibilityScopes: readonly HTMLElement[] = []): IEmbeddedAppearance {
-		const embedded = this.instantiationService.createInstance(EmbeddedAppearance, container, { ...options, anchor: container, onClose: onClose ?? (() => { }) }, onDidChangeHeight, accessibilityScopes, () => {
+	embed(container: HTMLElement, options: Omit<IAppearanceCustomizationOptions, 'anchor' | 'onClose'>, onClose?: IAppearanceCustomizationOptions['onClose'], accessibilityScopes: readonly HTMLElement[] = []): IEmbeddedAppearance {
+		const embedded = this.instantiationService.createInstance(EmbeddedAppearance, container, { ...options, anchor: container, onClose: onClose ?? (() => { }) }, accessibilityScopes, () => {
 			if (this.active.value === embedded) {
 				this.active.clearAndLeak();
 			}
@@ -63,9 +63,12 @@ export interface IEmbeddedAppearance extends IDisposable {
 	update(appearance: IAppearanceCustomizationOptions['appearance'] & { readonly name?: string }): void;
 	setEnabled(enabled: boolean): void;
 	handleAccessibilityKey(event: KeyboardEvent): void;
-	/** Focuses the presets of {@link property}. */
+	/** Focuses the color presets, or the icon search for {@link property} `icon`. */
 	focus(property: AppearanceCustomizationProperty): void;
-	layout(): void;
+	/** Shows the icon search again after the custom color picker took its place. */
+	showIcons(): void;
+	dismissCustomColor(): boolean;
+	layout(iconGridBottom?: number): void;
 }
 
 /** The operating system emoji picker of the desktop app on Windows and macOS. */
@@ -90,7 +93,6 @@ class EmbeddedAppearance extends Disposable implements IEmbeddedAppearance {
 	constructor(
 		container: HTMLElement,
 		options: IAppearanceCustomizationOptions,
-		onDidChangeHeight: () => void,
 		private readonly accessibilityScopes: readonly HTMLElement[],
 		private readonly onWillDispose: () => void,
 		@IAccessibleViewService private readonly accessibleViewService: IAccessibleViewService,
@@ -117,7 +119,7 @@ class EmbeddedAppearance extends Disposable implements IEmbeddedAppearance {
 			accessibilityHint: this.accessibleViewService.getOpenAriaHint(appearanceCustomizationVerbositySettingKey) ?? undefined,
 			emojiPicker: getEmojiPicker(),
 		};
-		this.panel = this._register(new AppearanceCombinedPanel(container, this.model, this.delegate, onDidChangeHeight, { hoverService, themeService, contextKeyService }));
+		this.panel = this._register(new AppearanceCombinedPanel(container, this.model, this.delegate, { hoverService, themeService, contextKeyService }));
 		for (const type of [AccessibleViewType.Help, AccessibleViewType.View]) {
 			this._register(AccessibleViewRegistry.register({
 				name: 'appearanceCustomization',
@@ -152,8 +154,16 @@ class EmbeddedAppearance extends Disposable implements IEmbeddedAppearance {
 		this.panel.focusRow(property);
 	}
 
-	layout(): void {
-		this.panel.layout();
+	showIcons(): void {
+		this.panel.showIcons();
+	}
+
+	dismissCustomColor(): boolean {
+		return this.panel.dismissCustomColor();
+	}
+
+	layout(iconGridBottom?: number): void {
+		this.panel.layout(iconGridBottom);
 	}
 
 	private createAccessibleProvider(type: AccessibleViewType): AccessibleContentProvider | undefined {

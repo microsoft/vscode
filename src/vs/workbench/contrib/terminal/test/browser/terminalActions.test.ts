@@ -277,10 +277,10 @@ suite('terminalActions', () => {
 			}, {
 				palette: [
 					'terminal.ansiBrightRed Red', 'terminal.ansiBrightYellow Yellow', 'terminal.ansiBrightGreen Green', 'terminal.ansiBrightCyan Cyan',
-					'terminal.ansiBrightBlue Blue', 'terminal.ansiBrightMagenta Magenta', 'terminal.ansiBrightBlack Gray', 'terminal.ansiBrightWhite White',
+					'terminal.ansiBrightBlue Blue', 'terminal.ansiBrightMagenta Magenta', 'terminal.ansiBrightWhite White',
 				],
 				otherColors: [
-					'terminal.ansiBlack Black', 'terminal.ansiRed Dark Red', 'terminal.ansiGreen Dark Green', 'terminal.ansiYellow Dark Yellow',
+					'terminal.ansiBlack Black', 'terminal.ansiBrightBlack Gray', 'terminal.ansiRed Dark Red', 'terminal.ansiGreen Dark Green', 'terminal.ansiYellow Dark Yellow',
 					'terminal.ansiBlue Dark Blue', 'terminal.ansiMagenta Dark Magenta', 'terminal.ansiCyan Dark Cyan', 'terminal.ansiWhite Light Gray',
 				],
 			});

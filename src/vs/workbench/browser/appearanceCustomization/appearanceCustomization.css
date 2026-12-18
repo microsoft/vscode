@@ -23,10 +23,14 @@
 	color: var(--vscode-menu-foreground);
 	background: transparent;
 	border: none;
-	width: 32px;
-	height: 32px;
+	width: 28px;
+	height: 28px;
 	font: inherit;
 	cursor: pointer;
+
+	&[hidden] {
+		display: none;
+	}
 }
 
 .appearance-choice,
@@ -34,6 +38,10 @@
 	position: relative;
 	box-sizing: border-box;
 	border-radius: var(--vscode-cornerRadius-small);
+}
+
+.appearance-panel .icon-select-box .icon-container {
+	font-size: var(--vscode-codiconFontSize, 16px);
 }
 
 .appearance-swatch-ink {
@@ -44,7 +52,7 @@
 	border-radius: var(--vscode-cornerRadius-circle);
 }
 
-.appearance-choice[aria-checked='true']::after,
+.appearance-choice:is([aria-checked='true'], .checked)::after,
 .appearance-panel .icon-container.current::after {
 	position: absolute;
 	bottom: 0;
@@ -60,16 +68,6 @@
 .appearance-choice:is(:hover, .hovered),
 .appearance-panel .icon-select-box .icon-container:hover {
 	background: var(--vscode-toolbar-hoverBackground);
-}
-
-.appearance-choice[aria-checked='true'],
-.appearance-panel .icon-select-box .icon-container.current {
-	background: var(--vscode-inputOption-activeBackground);
-}
-
-.appearance-panel .icon-select-box .icon-container.current,
-.appearance-panel .icon-select-box .icon-container.current .codicon {
-	color: var(--vscode-inputOption-activeForeground);
 }
 
 .appearance-panel .icon-select-box .icon-select-icons-container > .icon-container.focused:not(.current, :hover) {
@@ -93,56 +91,67 @@
 	cursor: default;
 }
 
-.appearance-panel.embedded .appearance-presets {
-	display: block;
-	min-width: 0;
-	margin-bottom: 0;
+.appearance-panel.embedded {
+	/* Each preset row is one line of choices; the rows' radio groups name them */
+	display: grid;
+	grid-template-columns: minmax(0, 1fr);
+	row-gap: var(--vscode-spacing-size120);
+	align-items: start;
+
+	> .appearance-presets {
+		display: contents;
+	}
+
+	> .appearance-detail {
+		grid-column: 1 / -1;
+	}
 }
 
-.appearance-panel.embedded .appearance-preset-group {
-	justify-content: space-between;
+/*
+ * The icon search and the custom color picker share one cell, which fits the taller of them, so switching between them
+ * keeps the panel's height. The one not shown is inert.
+ */
+.appearance-panel .appearance-detail-views {
+	display: grid;
+
+	> .appearance-section {
+		grid-area: 1 / 1;
+		min-width: 0;
+	}
+
+	> .appearance-section.inactive {
+		visibility: hidden;
+	}
 }
 
-.appearance-panel.embedded .appearance-row-header {
+.appearance-panel.embedded .appearance-row-choices {
 	display: flex;
 	align-items: center;
-	justify-content: space-between;
-	gap: var(--vscode-spacing-size80);
-	margin-bottom: var(--vscode-spacing-size40);
+	justify-content: flex-start;
+	gap: var(--vscode-spacing-size40, 4px);
+	padding-inline: var(--vscode-spacing-size20, 2px);
 }
 
-.appearance-panel.embedded .appearance-row-label {
-	font-weight: var(--vscode-fontWeight-semiBold);
-}
-
-.appearance-panel.embedded .appearance-row-actions {
-	display: flex;
-	align-items: center;
-	gap: var(--vscode-spacing-size40);
-}
-
-.appearance-panel.embedded .appearance-more {
-	width: auto;
-	height: var(--vscode-spacing-size240);
-	padding-inline: var(--vscode-spacing-size40);
-	gap: var(--vscode-spacing-size40);
+.appearance-panel.embedded :is(.appearance-custom-color, .appearance-back-to-icons) {
 	color: inherit;
 }
 
-.appearance-panel.embedded .appearance-more[aria-expanded='true'] .codicon {
-	transform: rotate(180deg);
+/* The reused select box insets its search and catalog; without its wrappers, they align with the color presets */
+.appearance-panel .appearance-icon-section :is(.icon-select-box, .icon-select-box-container) {
+	display: contents;
 }
 
-.appearance-panel.embedded > .appearance-icon-presets {
-	margin-top: var(--vscode-spacing-size160);
-}
-
-.appearance-editor-fields .appearance-panel.embedded > .appearance-icon-presets {
-	margin-top: var(--vscode-spacing-size120);
+.appearance-panel .appearance-icons {
+	display: flex;
+	flex-direction: column;
 }
 
 .appearance-editor-choices {
 	margin-top: var(--vscode-spacing-size120);
+
+	&[hidden] {
+		display: none;
+	}
 }
 
 /* The form owns one inset for its sides and bottom, in every host; the compact modal header's height supplies the space above it */
@@ -157,6 +166,7 @@
 
 .monaco-inputbox.appearance-editor-name-field {
 	display: flex;
+	align-items: center;
 
 	> .ibwrapper {
 		flex: 1;
@@ -171,6 +181,93 @@
 	justify-content: center;
 	width: var(--vscode-spacing-size240);
 	min-height: var(--vscode-spacing-size240);
+}
+
+/* The name as the item's title, after its icon as an avatar */
+.appearance-editor-name.title {
+	display: flex;
+	gap: var(--vscode-spacing-size80);
+
+	> .monaco-inputbox.appearance-editor-name-field {
+		flex: 1;
+		min-width: 0;
+		border-radius: var(--vscode-cornerRadius-small);
+		font-size: var(--vscode-fontSize-heading2);
+		font-weight: var(--vscode-fontWeight-semiBold);
+
+		> .ibwrapper {
+			display: flex;
+			align-self: stretch;
+			border-radius: inherit;
+		}
+
+		.input {
+			height: auto;
+			font-weight: inherit;
+		}
+
+		&:hover:not(.synthetic-focus) {
+			background-color: var(--vscode-toolbar-hoverBackground);
+		}
+	}
+
+	&.read-only > .monaco-inputbox.appearance-editor-name-field {
+		pointer-events: none;
+	}
+}
+
+.appearance-editor-avatar {
+	box-sizing: border-box;
+	width: var(--vscode-spacing-size320);
+	min-height: var(--vscode-spacing-size320);
+	padding: 0;
+	color: inherit;
+	/* Tinted with its color, or the hover background without one */
+	background: color-mix(in srgb, var(--appearance-editor-avatar-color, transparent) 18%, var(--vscode-toolbar-hoverBackground));
+	border: var(--vscode-strokeThickness) solid transparent;
+	border-radius: var(--vscode-cornerRadius-medium);
+}
+
+/* An avatar that opens the appearance choices is a button, which shows while they are open */
+.appearance-editor-avatar.trigger {
+	cursor: pointer;
+
+	&:not([aria-disabled='true']):hover {
+		border-color: var(--vscode-input-border, var(--vscode-widget-border));
+	}
+
+	&[aria-expanded='true'] {
+		border-color: var(--vscode-focusBorder);
+	}
+
+	&[aria-disabled='true'] {
+		opacity: 0.4;
+		cursor: default;
+	}
+
+	&:focus-visible {
+		outline: var(--vscode-strokeThickness) solid var(--vscode-focusBorder);
+		outline-offset: var(--vscode-strokeThickness);
+	}
+}
+
+/* A colored avatar is a faint tint of its own color under an opaque icon */
+.monaco-workbench:not(.hc-black, .hc-light) .appearance-editor-avatar.has-color {
+	background: color-mix(in srgb, var(--appearance-editor-avatar-color) 12%, transparent);
+}
+
+.monaco-workbench:is(.hc-black, .hc-light) .appearance-editor-name.title > .monaco-inputbox.appearance-editor-name-field:hover {
+	background-color: transparent;
+}
+
+.monaco-workbench:is(.hc-black, .hc-light) .appearance-editor-avatar {
+	background: transparent;
+	border-color: var(--vscode-contrastBorder);
+}
+
+.monaco-workbench:is(.hc-black, .hc-light) .appearance-editor-name.title > .monaco-inputbox.appearance-editor-name-field:hover:not(.synthetic-focus) {
+	outline: var(--vscode-strokeThickness) dashed var(--vscode-contrastActiveBorder);
+	outline-offset: calc(-1 * var(--vscode-strokeThickness));
 }
 
 .appearance-editor-footer {
@@ -218,28 +315,9 @@
 	outline-offset: var(--vscode-strokeThickness, 1px);
 }
 
-.appearance-panel .appearance-icon-search > :not(.appearance-icons) {
-	margin-inline: var(--vscode-spacing-size40);
-}
 
-.appearance-panel.appearance-combined-panel > .appearance-color-section {
-	padding: var(--vscode-spacing-size80) 0 0;
-}
-
-.appearance-panel.appearance-combined-panel > .appearance-icon-section {
-	display: flex;
-	flex-direction: column;
-	min-height: 0;
-}
-
-.appearance-panel.appearance-combined-panel .appearance-icon-search {
-	display: flex;
-	flex-direction: column;
-	min-height: 0;
-}
-
-/* More shows its section as open in high contrast, where the section has no fill to set it apart */
-.monaco-workbench:is(.hc-black, .hc-light) .appearance-panel .appearance-more[aria-expanded='true']:not(:focus-visible, :hover, .hovered) {
+/* Custom Color shows its picker as open in high contrast, where the picker has no fill to set it apart */
+.monaco-workbench:is(.hc-black, .hc-light) .appearance-panel .appearance-custom-color[aria-expanded='true']:not(:focus-visible, :hover, .hovered) {
 	outline: var(--vscode-strokeThickness) solid var(--vscode-contrastActiveBorder);
 	outline-offset: calc(-1 * var(--vscode-strokeThickness));
 }
@@ -345,24 +423,46 @@
 	height: 3px;
 }
 
-/* IconSelectBox's outer gutters must not make the panel scroll sideways. */
-.appearance-panel .appearance-icon-search {
-	overflow-x: clip;
-}
-
-/* IconSelectBox insets its search and grid by 15px; pull it out so they align with the panel's other content */
-.appearance-panel .appearance-icons {
-	min-height: 0;
-	margin-inline: -15px;
-}
-
-/* Below the divider, the search starts as far down as the hex color: IconSelectBox adds 10px above it */
-.appearance-panel.appearance-combined-panel .appearance-icons {
-	margin-top: calc(var(--vscode-spacing-size40) - 10px);
-}
-
 .appearance-panel.appearance-combined-panel .appearance-color-editor {
 	margin-top: 0;
+}
+
+/*
+ * The custom color picker fills the cell it shares with the icons, as tall as the host lets them be, rather than the
+ * editor color picker's fixed height
+ */
+.appearance-panel.appearance-combined-panel .appearance-color-section {
+	display: flex;
+	flex-direction: column;
+	min-height: 0;
+
+	> .appearance-color-editor,
+	.appearance-picker,
+	.colorpicker-widget,
+	.colorpicker-body {
+		display: flex;
+		flex: 1;
+		min-height: 0;
+	}
+
+	> .appearance-color-editor,
+	.colorpicker-widget {
+		flex-direction: column;
+	}
+
+	.colorpicker-body {
+		/* Keeps the saturation box usable where the host has little room */
+		min-height: 120px;
+
+		> :is(.saturation-wrap, .hue-strip) {
+			height: auto;
+		}
+
+		:is(.saturation-box, .strip .overlay) {
+			width: 100%;
+			height: 100%;
+		}
+	}
 }
 
 .monaco-workbench:is(.hc-black, .hc-light) .appearance-panel :is(.appearance-choice, .icon-container):not([aria-disabled='true'], :focus-visible):is(:hover, .hovered) {
@@ -378,10 +478,4 @@
 
 .monaco-workbench:is(.hc-black, .hc-light) .appearance-panel .appearance-hex-header {
 	border: var(--vscode-strokeThickness) solid var(--vscode-contrastBorder);
-}
-
-/* Emoji hint below the icon grid: muted text that keeps its height while the grid shrinks */
-.appearance-panel .appearance-emoji-hint {
-	flex: none;
-	margin-top: var(--vscode-spacing-size40);
 }

@@ -48,7 +48,7 @@ export class AppearanceEditorInput extends EditorInput implements IModalEditorOp
 	override get capabilities(): EditorInputCapabilities { return super.capabilities | EditorInputCapabilities.RequiresModal; }
 	override getName(): string { return this.options.title; }
 	getModalEditorOptions(): IModalEditorOptions {
-		return { alwaysModal: true, canMoveToEditorArea: false, canMaximize: false, compactHeader: true, fitToContent: true };
+		return { alwaysModal: true, canMoveToEditorArea: false, canMaximize: false, compactHeader: true, fitToContent: true, closeOnClickOutside: false };
 	}
 }
 
@@ -155,11 +155,15 @@ export class AppearanceEditor extends EditorPane {
 			nameAriaLabel: helpKeybinding ? localize('appearanceEditor.nameAriaWithHelp', "{0}, use {1} for accessibility help", input.options.nameAriaLabel, helpKeybinding) : input.options.nameAriaLabel,
 			defaultIcon: input.options.defaultIcon,
 			submitLabel: localize('appearanceEditor.save', "Save"),
+			keyboardScope: this.container,
 			formAccessibility: true,
+			// The same avatar and title as the Workspace editor, with the choices open
+			titleStyle: true,
 			appearance: {
 				...input.options.appearance,
 				apply: patch => change(patch),
 				reset: () => change({ icon: undefined, color: undefined }),
+				resetProperty: property => change({ [property]: undefined }),
 			},
 			onNameChange: name => {
 				if (!updating) {
@@ -167,7 +171,6 @@ export class AppearanceEditor extends EditorPane {
 					change({ name });
 				}
 			},
-			onReset: () => change({ icon: undefined, color: undefined }),
 			onSubmit: () => void save(),
 			onCancel: () => void this.group.closeEditor(input),
 			onDidChangeHeight: () => {
@@ -209,10 +212,11 @@ export class AppearanceEditor extends EditorPane {
 
 	override focus(): void {
 		super.focus();
-		if (this.initialControl === 'color' || this.initialControl === 'icon') {
-			this.current?.widget.focusAppearance(this.initialControl);
-		} else {
+		if (this.initialControl === 'name') {
 			this.current?.widget.focus();
+		} else {
+			// Without a request for the name, the editor opens on the look, its task, which leaves the name showing as the title
+			this.current?.widget.focusAppearance(this.initialControl ?? 'color');
 		}
 		this.initialControl = undefined;
 	}
