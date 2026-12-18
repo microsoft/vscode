@@ -13,6 +13,8 @@ import { AgentSignal, type IAgentChatOwnerRef } from '../../common/agent.js';
 import type { IAgentHostClientTelemetryContext } from '../../common/agentHostTelemetry.js';
 import { ISessionDatabase } from '../../common/sessionDataService.js';
 import { subagentChatUri } from '../../common/agentHostChatMinting.js';
+import { isHostNoticeTurn, lastAttributableTurnId } from '../../common/state/sessionState.js';
+import { AgentHostStateManager, IAgentHostStateManager } from '../agentHostStateManager.js';
 import { ClaudeFileEditObserver } from './claudeFileEditObserver.js';
 import { ClaudeMapperState, mapSDKMessageToAgentSignals } from './claudeMapSessionEvents.js';
 import type { SubagentRegistry } from './claudeSubagentRegistry.js';
@@ -60,6 +62,7 @@ export class ClaudeSdkMessageRouter extends Disposable {
 		private readonly _clientTools: SessionClientToolsModel | undefined = undefined,
 		@IInstantiationService instantiationService: IInstantiationService,
 		@ILogService private readonly _logService: ILogService,
+		@IAgentHostStateManager private readonly _stateManager: AgentHostStateManager,
 	) {
 		super();
 		this._editObserver = this._register(
@@ -70,9 +73,15 @@ export class ClaudeSdkMessageRouter extends Disposable {
 
 	async handle(message: SDKMessage, turnId: string | undefined, context?: IClaudeSdkMessageContext): Promise<void> {
 		if (message.type === 'assistant') {
-			this._editObserver.observeAssistant(message, context?.mode, context?.clientContext, this._getEditChatUri(message.parent_tool_use_id));
-		} else if (message.type === 'user' && turnId !== undefined) {
-			await this._editObserver.observeUser(message, turnId, this._mapperState, { uri: this._getEditChatUri(message.parent_tool_use_id), isSubagent: !!message.parent_tool_use_id });
+			this._editObserver.observeAssistant(message, context?.mode, context?.clientContext, {
+				uri: this._getEditChatUri(message.parent_tool_use_id),
+				turnId: turnId ?? this._getAttributableChatTurnId(),
+			});
+		} else if (message.type === 'user') {
+			await this._editObserver.observeUser(message, turnId, turnId === undefined ? undefined : this._mapperState, this._getEditChatUri(message.parent_tool_use_id));
+			if (turnId === undefined) {
+				return;
+			}
 			const retainedToolCallId = await this._terminalOutputs.capture(this._resource, this._owner.get(), this._chatChannelUri, turnId, message, this._mapperState, context?.signal);
 			if (retainedToolCallId && context?.signal?.aborted) {
 				await this._terminalOutputs.discard(this._resource, retainedToolCallId, this._mapperState);
@@ -104,6 +113,12 @@ export class ClaudeSdkMessageRouter extends Disposable {
 	/** Record a workbench result for a client tool call that is awaiting its `tool_result`; `false` if not applicable or already accepted. */
 	acceptClientToolResult(toolUseId: string): boolean {
 		return this._mapperState.toolCalls.acceptClientResult(toolUseId);
+	}
+
+	private _getAttributableChatTurnId(): string | undefined {
+		const state = this._stateManager.getChatState(this._chatChannelUri.toString());
+		const activeTurn = state?.activeTurn;
+		return activeTurn && !isHostNoticeTurn(activeTurn) ? activeTurn.id : lastAttributableTurnId(state?.turns);
 	}
 
 	private _getEditChatUri(parentToolUseId: string | null): string {

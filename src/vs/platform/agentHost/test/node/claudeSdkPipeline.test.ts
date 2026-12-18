@@ -23,6 +23,7 @@ import { IDiffComputeService } from '../../common/diffComputeService.js';
 import { ISessionDatabase, ISessionDataService } from '../../common/sessionDataService.js';
 import { ActionType } from '../../common/state/sessionActions.js';
 import { buildDefaultChatUri } from '../../common/state/sessionState.js';
+import { AgentHostStateManager, IAgentHostStateManager } from '../../node/agentHostStateManager.js';
 import { ClaudeSdkPipeline, IRematerializer } from '../../node/claude/claudeSdkPipeline.js';
 import { SubagentRegistry } from '../../node/claude/claudeSubagentRegistry.js';
 import { createSessionDataService, createZeroDiffComputeService, TestSessionDatabase } from '../common/sessionTestHelpers.js';
@@ -218,6 +219,7 @@ function createPipeline(
 
 	const services = new ServiceCollection(
 		[ILogService, new NullLogService()],
+		[IAgentHostStateManager, disposables.add(new AgentHostStateManager(new NullLogService()))],
 		[IFileService, fileService],
 		[ISessionDataService, createSessionDataService(db)],
 		[IDiffComputeService, createZeroDiffComputeService()],

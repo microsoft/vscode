@@ -712,12 +712,12 @@ to snapshot before/after content, but they are user-bypassable. And
 'bypassPermissions'`. The non-bypassable signal is the SDK message
 stream itself: the SDK has to yield the canonical assistant
 `tool_use` block and the synthetic-user `tool_result` block
-regardless of permission mode or hook configuration. So
-`ClaudeAgentSession._processMessages` interposes
-`_observeAssistantMessage` (fire-and-forget pre-snapshot) and
-`_observeUserMessage` (awaited after-snapshot, populating
-`ClaudeMapperState` before the synchronous mapper runs) directly in
-the message-pump loop. Mirrors the production extension's dispatch-time
+regardless of permission mode or hook configuration. `ClaudeSdkMessageRouter`
+starts the pre-snapshot on the assistant message and awaits the after-snapshot
+on the user message before mapping it. Background subagent edits use the owning
+chat's attributable turn at tool start and persist even when the SDK result
+arrives between turns; subagent provenance remains separate from changeset
+ownership. This mirrors the production extension's dispatch-time
 observation at
 [`claudeMessageDispatch.ts:200`](../../../../../../extensions/copilot/src/extension/chatSessions/claude/common/claudeMessageDispatch.ts#L200).
 The pre-snapshot races tool execution but the SDK's own I/O before
