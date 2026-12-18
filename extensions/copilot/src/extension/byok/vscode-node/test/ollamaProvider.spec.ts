@@ -68,8 +68,7 @@ describe('OllamaLMProvider', () => {
 			} as any,
 			{ fetch } as any,
 			{
-				isConfigured: vi.fn().mockReturnValue(false),
-				getConfig: vi.fn(),
+				inspectConfig: vi.fn(),
 				setConfig: vi.fn(),
 			} as any,
 			logService as any,

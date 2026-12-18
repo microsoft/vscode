@@ -98,7 +98,8 @@ export abstract class AbstractCustomOAIBYOKModelProvider extends AbstractOpenAIC
 		}
 
 		const customOAIModelConfigsByApiKey: Map<string, Array<CustomOAIModelConfig & { requiresAPIKey?: boolean }>> = new Map();
-		const customOAIModelProviderConfig = this._configurationService.getConfig<IStringDictionary<_CustomOAIModelConfig>>(configKey);
+		// Only migrate explicitly configured user models, not effective settings or contributed defaults.
+		const customOAIModelProviderConfig = this._configurationService.inspectConfig(configKey)?.globalValue ?? {};
 		for (const [modelId, modelConfig] of Object.entries(customOAIModelProviderConfig)) {
 			const apiKey = await this._byokStorageService.getAPIKey(providerName, modelId) ?? '';
 			const customOAIModelConfigs = customOAIModelConfigsByApiKey.get(apiKey) ?? [];
