@@ -12,7 +12,6 @@ import { IInstantiationService } from '../../../../platform/instantiation/common
 import { IOpenEvent, IWorkbenchTableOptions, WorkbenchTable } from '../../../../platform/list/browser/listService.js';
 import { HoverStyle, IHoverWidget } from '../../../../base/browser/ui/hover/hover.js';
 import { IHoverDelegate } from '../../../../base/browser/ui/hover/hoverDelegate.js';
-import { createInstantHoverDelegate } from '../../../../base/browser/ui/hover/hoverDelegateFactory.js';
 import { generateUuid } from '../../../../base/common/uuid.js';
 import { HighlightedLabel } from '../../../../base/browser/ui/highlightedlabel/highlightedLabel.js';
 import { compareMarkersByUri, Marker, MarkerTableItem, ResourceMarkers } from './markersModel.js';
@@ -34,7 +33,7 @@ import { IContextKeyService } from '../../../../platform/contextkey/common/conte
 import { Range } from '../../../../editor/common/core/range.js';
 import { unsupportedSchemas } from '../../../../platform/markers/common/markerService.js';
 import Severity from '../../../../base/common/severity.js';
-import { IHoverService } from '../../../../platform/hover/browser/hover.js';
+import { IHoverService, WorkbenchHoverDelegate } from '../../../../platform/hover/browser/hover.js';
 import { IListElementRenderDetails } from '../../../../base/browser/ui/list/list.js';
 
 const $ = DOM.$;
@@ -315,6 +314,8 @@ export class MarkersTable extends Disposable implements IProblemsWidget {
 	) {
 		super();
 
+		// Adjacent links can have identical text and URLs while the previous hover is still visible.
+		const linkHoverDelegate = this._register(this.instantiationService.createInstance(WorkbenchHoverDelegate, 'element', { instantHover: true }, () => ({ id: generateUuid() })));
 		this.table = this._register(this.instantiationService.createInstance(WorkbenchTable,
 			'Markers',
 			this.container,
@@ -364,7 +365,7 @@ export class MarkersTable extends Disposable implements IProblemsWidget {
 			],
 			[
 				this.instantiationService.createInstance(MarkerSeverityColumnRenderer, this.markersViewModel),
-				this.instantiationService.createInstance(MarkerCodeColumnRenderer, this._register(createInstantHoverDelegate())),
+				this.instantiationService.createInstance(MarkerCodeColumnRenderer, linkHoverDelegate),
 				this.instantiationService.createInstance(MarkerMessageColumnRenderer),
 				this.instantiationService.createInstance(MarkerFileColumnRenderer),
 				this.instantiationService.createInstance(MarkerSourceColumnRenderer),

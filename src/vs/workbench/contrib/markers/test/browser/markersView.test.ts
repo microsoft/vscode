@@ -4,15 +4,19 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
-import { spy } from 'sinon';
+import { spy, stub } from 'sinon';
+import { timeout } from '../../../../../base/common/async.js';
 import { Event, Relay } from '../../../../../base/common/event.js';
 import { toDisposable } from '../../../../../base/common/lifecycle.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { upcastPartial } from '../../../../../base/test/common/mock.js';
+import { runWithFakedTimers } from '../../../../../base/test/common/timeTravelScheduler.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { ILanguageService } from '../../../../../editor/common/languages/language.js';
 import { LanguageService } from '../../../../../editor/common/services/languageService.js';
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
+import { IHoverService } from '../../../../../platform/hover/browser/hover.js';
+import { HoverService } from '../../../../../platform/hover/browser/hoverService.js';
 import { MarkerService } from '../../../../../platform/markers/common/markerService.js';
 import { IMarkerData, IMarkerService, MarkerSeverity } from '../../../../../platform/markers/common/markers.js';
 import { ResourceLabels } from '../../../../browser/labels.js';
@@ -32,10 +36,13 @@ suite('MarkersView', () => {
 		return { message, severity: MarkerSeverity.Error, startLineNumber: 1, startColumn: 1, endLineNumber: 1, endColumn: 2 };
 	}
 
-	function createView(viewMode: MarkersViewMode) {
+	function createView(viewMode: MarkersViewMode, useRealHoverService = false) {
 		const instantiationService = workbenchInstantiationService({
-			configurationService: () => new TestConfigurationService({ problems: { defaultViewMode: viewMode, autoReveal: false } })
+			configurationService: () => new TestConfigurationService({ 'workbench.hover.delay': 300, problems: { defaultViewMode: viewMode, autoReveal: false } })
 		}, disposables);
+		if (useRealHoverService) {
+			instantiationService.stub(IHoverService, disposables.add(instantiationService.createInstance(HoverService)));
+		}
 		const container = upcastPartial<ViewContainer>({ id: Markers.MARKERS_VIEW_ID });
 		const containerModel = upcastPartial<IViewContainerModel>({ onDidChangeContainerInfo: Event.None });
 		instantiationService.stub(IViewDescriptorService, {
@@ -57,7 +64,7 @@ suite('MarkersView', () => {
 		view.setVisible(true);
 		view.orthogonalSize = 400;
 		view.layout(800);
-		return { view, markerService, createInstance, languageService: instantiationService.get(ILanguageService) as LanguageService };
+		return { view, markerService, createInstance, hoverService: instantiationService.get(IHoverService), languageService: instantiationService.get(ILanguageService) as LanguageService };
 	}
 
 	async function update(view: MarkersView, markerService: MarkerService, resource: URI, message: string, data?: Partial<IMarkerData>): Promise<void> {
@@ -112,6 +119,36 @@ suite('MarkersView', () => {
 			}, { disposed: labels.map(() => true), renderersDisposed: renderers.map(() => true), relayListening: false, relayListeners: false, listeners: initialListeners });
 		}
 	});
+
+	test('requests distinct hovers when moving between identical diagnostic links', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+		const { view, markerService, hoverService } = createView(MarkersViewMode.Table, true);
+		const code = { value: 'IDE0270', target: URI.parse('https://example.com/IDE0270') };
+		const changed = Event.toPromise(view['markersModel'].onDidChange);
+		markerService.changeOne('test', resources[0], ['first', 'second'].map(message => ({ ...marker(message), code })));
+		await changed;
+
+		const links = view.element.querySelectorAll<HTMLElement>('.code a');
+		assert.strictEqual(links.length, 2);
+		const show = stub(hoverService, 'showInstantHover');
+		disposables.add(toDisposable(() => show.restore()));
+		// Start outside the instant hover grace period on the virtual clock.
+		await timeout(300);
+		links[0].dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
+		await timeout(299);
+		assert.strictEqual(show.callCount, 0);
+		await timeout(1);
+		assert.strictEqual(show.callCount, 1);
+
+		links[0].dispatchEvent(new MouseEvent('mouseleave', { relatedTarget: links[1] }));
+		links[1].dispatchEvent(new MouseEvent('mouseover', { bubbles: true, relatedTarget: links[0] }));
+		await timeout(0);
+		assert.strictEqual(show.callCount, 2);
+		const [first, second] = show.getCalls().map(call => call.args[0]);
+		assert.strictEqual(first.content, 'IDE0270\nhttps://example.com/IDE0270');
+		assert.strictEqual(second.content, first.content);
+		assert.notStrictEqual(second.id, first.id);
+		assert.ok(!(second.target instanceof HTMLElement) && second.target.targetElements[0] === links[1]);
+	}));
 
 	test('shows plain and linked diagnostic codes in the table with or without a source', async () => {
 		const { view, markerService } = createView(MarkersViewMode.Table);
