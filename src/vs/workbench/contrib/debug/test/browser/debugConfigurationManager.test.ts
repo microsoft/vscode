@@ -6,6 +6,7 @@
 import assert from 'assert';
 import sinon from 'sinon';
 import { CancellationToken } from '../../../../../base/common/cancellation.js';
+import { VSBuffer } from '../../../../../base/common/buffer.js';
 import { Event } from '../../../../../base/common/event.js';
 import { DisposableStore } from '../../../../../base/common/lifecycle.js';
 import { OperatingSystem, OS } from '../../../../../base/common/platform.js';
@@ -13,12 +14,15 @@ import { URI } from '../../../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { ConfigurationTarget, ConfigurationTargetToString, IConfigurationOverrides, IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
+import { ITextResourceEditorInput } from '../../../../../platform/editor/common/editor.js';
+import { IFileContent, IFileService } from '../../../../../platform/files/common/files.js';
 import { IRemoteAgentEnvironment } from '../../../../../platform/remote/common/remoteAgentEnvironment.js';
 import { IWorkspaceContextService } from '../../../../../platform/workspace/common/workspace.js';
 import { Workspace, testWorkspace } from '../../../../../platform/workspace/test/common/testWorkspace.js';
 import { ConfigurationManager } from '../../browser/debugConfigurationManager.js';
 import { DebugConfigurationProviderTriggerKind, IAdapterManager, IConfig, IDebugAdapterExecutable, IDebugSession } from '../../common/debug.js';
 import { IPreferencesService } from '../../../../services/preferences/common/preferences.js';
+import { IEditorService } from '../../../../services/editor/common/editorService.js';
 import { IRemoteAgentService } from '../../../../services/remote/common/remoteAgentService.js';
 import { ITestInstantiationService, TestRemoteAgentService, workbenchInstantiationService } from '../../../../test/browser/workbenchTestServices.js';
 import { TestContextService } from '../../../../test/common/workbenchTestServices.js';
@@ -247,6 +251,16 @@ suite('debugConfigurationManager', () => {
 				affectsConfiguration: section => section === 'launch'
 			});
 		}
+
+		test('openConfigFile selects the named configuration, not a matching string value', async () => {
+			const content = JSON.stringify({ configurations: [{ name: 'CPU', args: ['GPU'] }, { name: 'GPU' }] }, null, '\t');
+			sinon.stub(instantiationService.invokeFunction(accessor => accessor.get(IFileService)), 'readFile').resolves({ value: VSBuffer.fromString(content) } as IFileContent);
+			const openEditor = sinon.stub(instantiationService.invokeFunction(accessor => accessor.get(IEditorService)), 'openEditor').resolves(undefined);
+
+			await _debugConfigurationManager.getLaunch(folderUri)!.openConfigFile({ preserveFocus: true, name: 'GPU' });
+
+			assert.deepStrictEqual((openEditor.firstCall.args[0] as ITextResourceEditorInput).options?.selection, { startLineNumber: 10, startColumn: 13, endLineNumber: 10, endColumn: 16 });
+		});
 
 		for (const { scope, name, key, target } of [
 			{ scope: 'user', name: 'User', key: 'launch', target: ConfigurationTarget.USER },

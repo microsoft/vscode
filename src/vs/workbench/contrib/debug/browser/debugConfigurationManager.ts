@@ -16,6 +16,7 @@ import { URI as uri } from '../../../../base/common/uri.js';
 import * as nls from '../../../../nls.js';
 import { ConfigurationTarget, IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
 import { IContextKey, IContextKeyService } from '../../../../platform/contextkey/common/contextkey.js';
+import { ITextEditorSelection } from '../../../../platform/editor/common/editor.js';
 import { IFileService } from '../../../../platform/files/common/files.js';
 import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
 import { IJSONContributionRegistry, Extensions as JSONExtensions } from '../../../../platform/jsonschemas/common/jsonContributionRegistry.js';
@@ -543,7 +544,7 @@ abstract class AbstractLaunch implements ILaunch {
 	abstract readonly name: string;
 	abstract readonly workspace: IWorkspaceFolder | undefined;
 	protected abstract getConfig(): IGlobalConfig | undefined;
-	abstract openConfigFile(options: { preserveFocus: boolean; type?: string | undefined; suppressInitialConfigs?: boolean | undefined }, token?: CancellationToken | undefined): Promise<{ editor: IEditorPane | null; created: boolean }>;
+	abstract openConfigFile(options: { preserveFocus: boolean; type?: string | undefined; suppressInitialConfigs?: boolean | undefined; name?: string }, token?: CancellationToken | undefined): Promise<{ editor: IEditorPane | null; created: boolean }>;
 
 	constructor(
 		protected configurationManager: ConfigurationManager,
@@ -650,6 +651,24 @@ function distinguishConfigsByName<T extends { name: string }>(things: readonly T
 	});
 }
 
+/**
+ * Selects the `name` value of the configuration or compound called `name` in the launch
+ * object at `path`. Uses the JSON tree so that other string values cannot match.
+ */
+function findConfigurationNameSelection(content: string, name: string | undefined, path: json.JSONPath): ITextEditorSelection | undefined {
+	const tree = json.parseTree(content);
+	const node = tree && ['configurations', 'compounds']
+		.flatMap(key => json.findNodeAtLocation(tree, [...path, key])?.children ?? [])
+		.map(item => json.findNodeAtLocation(item, ['name']))
+		.find(nameNode => nameNode?.value === name);
+	if (!node) {
+		return undefined;
+	}
+	const lines = content.substring(0, node.offset + 1).split('\n');
+	const startColumn = lines[lines.length - 1].length + 1;
+	return { startLineNumber: lines.length, startColumn, endLineNumber: lines.length, endColumn: startColumn + node.length - 2 };
+}
+
 class Launch extends AbstractLaunch implements ILaunch {
 
 	constructor(
@@ -676,7 +695,7 @@ class Launch extends AbstractLaunch implements ILaunch {
 		return this.configurationService.inspect<IGlobalConfig>('launch', { resource: this.workspace.uri }).workspaceFolderValue;
 	}
 
-	async openConfigFile({ preserveFocus, type, suppressInitialConfigs }: { preserveFocus: boolean; type?: string; suppressInitialConfigs?: boolean }, token?: CancellationToken): Promise<{ editor: IEditorPane | null; created: boolean }> {
+	async openConfigFile({ preserveFocus, type, suppressInitialConfigs, name }: { preserveFocus: boolean; type?: string; suppressInitialConfigs?: boolean; name?: string }, token?: CancellationToken): Promise<{ editor: IEditorPane | null; created: boolean }> {
 		const resource = this.uri;
 		let created = false;
 		let content = '';
@@ -699,14 +718,7 @@ class Launch extends AbstractLaunch implements ILaunch {
 			}
 		}
 
-		const index = content.indexOf(`"${this.configurationManager.selectedConfiguration.name}"`);
-		let startLineNumber = 1;
-		for (let i = 0; i < index; i++) {
-			if (content.charAt(i) === '\n') {
-				startLineNumber++;
-			}
-		}
-		const selection = startLineNumber > 1 ? { startLineNumber, startColumn: 4 } : undefined;
+		const selection = findConfigurationNameSelection(content, name ?? this.configurationManager.selectedConfiguration.name, []);
 
 		const editor = await this.editorService.openEditor({
 			resource,
@@ -738,7 +750,8 @@ class WorkspaceLaunch extends AbstractLaunch implements ILaunch {
 		adapterManager: IAdapterManager,
 		@IEditorService private readonly editorService: IEditorService,
 		@IConfigurationService private readonly configurationService: IConfigurationService,
-		@IWorkspaceContextService private readonly contextService: IWorkspaceContextService
+		@IWorkspaceContextService private readonly contextService: IWorkspaceContextService,
+		@IFileService private readonly fileService: IFileService
 	) {
 		super(configurationManager, adapterManager);
 	}
@@ -759,7 +772,7 @@ class WorkspaceLaunch extends AbstractLaunch implements ILaunch {
 		return this.configurationService.inspect<IGlobalConfig>('launch').workspaceValue;
 	}
 
-	async openConfigFile({ preserveFocus, type, useInitialConfigs }: { preserveFocus: boolean; type?: string; useInitialConfigs?: boolean }, token?: CancellationToken): Promise<{ editor: IEditorPane | null; created: boolean }> {
+	async openConfigFile({ preserveFocus, type, useInitialConfigs, name }: { preserveFocus: boolean; type?: string; useInitialConfigs?: boolean; name?: string }, token?: CancellationToken): Promise<{ editor: IEditorPane | null; created: boolean }> {
 		const launchExistInFile = !!this.getConfig();
 		if (!launchExistInFile) {
 			// Launch property in workspace config not found: create one by collecting launch configs from debugConfigProviders
@@ -771,9 +784,11 @@ class WorkspaceLaunch extends AbstractLaunch implements ILaunch {
 			}
 		}
 
+		const resource = this.contextService.getWorkspace().configuration!;
+		const content = await this.fileService.readFile(resource).then(file => file.value.toString(), () => '');
 		const editor = await this.editorService.openEditor({
-			resource: this.contextService.getWorkspace().configuration!,
-			options: { preserveFocus }
+			resource,
+			options: { preserveFocus, selection: findConfigurationNameSelection(content, name ?? this.configurationManager.selectedConfiguration.name, ['launch']) }
 		}, ACTIVE_GROUP);
 
 		return ({

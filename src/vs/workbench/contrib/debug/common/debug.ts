@@ -1160,8 +1160,9 @@ export interface ILaunch {
 
 	/**
 	 * Opens the launch.json file. Creates if it does not exist.
+	 * Reveals the configuration or compound with the given `name`, or the selected one if omitted.
 	 */
-	openConfigFile(options: { preserveFocus: boolean; type?: string; suppressInitialConfigs?: boolean }, token?: CancellationToken): Promise<{ editor: IEditorPane | null; created: boolean }>;
+	openConfigFile(options: { preserveFocus: boolean; type?: string; suppressInitialConfigs?: boolean; name?: string }, token?: CancellationToken): Promise<{ editor: IEditorPane | null; created: boolean }>;
 }
 
 // Debug service interfaces
