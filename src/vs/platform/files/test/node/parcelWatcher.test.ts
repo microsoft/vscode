@@ -128,22 +128,25 @@ suite('File Watcher (parcel) request deduplication', () => {
 		assert.deepStrictEqual(await watcher.deduplicateRequests([first, second]), [first, second]);
 	});
 
-	test('uncorrelated requests keep a child folder that its parent request excludes', async () => {
+	test('uncorrelated requests keep a child folder only when Parcel skips it in its parent request', async () => {
 		const watcher = store.add(new TestParcelWatcher());
 		const root = isWindows ? 'C:\\workspace' : '/workspace';
-		const claude: IRecursiveWatchRequest = { path: join(root, '.claude'), excludes: ['worktrees'], recursive: true };
-		const worktree: IRecursiveWatchRequest = { path: join(root, '.claude', 'worktrees', 'topic', '.claude'), excludes: ['worktrees'], recursive: true };
-		const agents: IRecursiveWatchRequest = { path: join(root, '.claude', 'agents'), excludes: [], recursive: true };
-		const workspace: IRecursiveWatchRequest = { path: root, excludes: ['**/node_modules/**'], recursive: true };
-		const dependency: IRecursiveWatchRequest = { path: join(root, 'node_modules', 'pkg'), excludes: [], recursive: true };
-		const source: IRecursiveWatchRequest = { path: join(root, 'src'), excludes: [], recursive: true };
+		const dependency = join(root, 'node_modules', 'pkg');
+		const watch = async (...requests: [string, ...string[]][]) => (await watcher.deduplicateRequests(requests.map(([path, ...excludes]) => ({ path, excludes, recursive: true })))).map(request => request.path);
 
 		assert.deepStrictEqual({
-			excludedFolder: await watcher.deduplicateRequests([worktree, agents, claude]),
-			excludedGlob: await watcher.deduplicateRequests([source, dependency, workspace]),
+			excludedFolder: await watch([join(root, '.claude', 'worktrees', 'topic', '.claude'), 'worktrees'], [join(root, '.claude', 'agents')], [join(root, '.claude'), 'worktrees']),
+			excludedGlob: await watch([join(root, 'src')], [dependency], [root, '**/node_modules/**']),
+			globAboveWatchedFolder: await watch([dependency], [join(root, 'node_modules'), '**/node_modules/**']),
+			absoluteGlob: await watch([join(root, 'cache', 'data')], [root, `${root}/cache/*`]),
+			globOnParentFolder: await watch([dependency], [root, '**/node_modules']),
 		}, {
-			excludedFolder: [claude, worktree],
-			excludedGlob: [workspace, dependency],
+			excludedFolder: [join(root, '.claude'), join(root, '.claude', 'worktrees', 'topic', '.claude')],
+			excludedGlob: [root, dependency],
+			globAboveWatchedFolder: [join(root, 'node_modules')],
+			absoluteGlob: [root],
+			// Only Linux skips the contents of a folder that a glob excludes
+			globOnParentFolder: isLinux ? [root, dependency] : [root],
 		});
 	});
 

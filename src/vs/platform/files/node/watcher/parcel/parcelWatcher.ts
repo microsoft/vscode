@@ -12,11 +12,11 @@ import { CancellationToken, CancellationTokenSource } from '../../../../../base/
 import { toErrorMessage } from '../../../../../base/common/errorMessage.js';
 import { Emitter, Event } from '../../../../../base/common/event.js';
 import { randomPath, isEqual, isEqualOrParent } from '../../../../../base/common/extpath.js';
-import { GLOBSTAR, ParsedPattern, patternsEquals } from '../../../../../base/common/glob.js';
+import { GLOBSTAR, ParsedPattern, parse, patternsEquals } from '../../../../../base/common/glob.js';
 import { BaseWatcher } from '../baseWatcher.js';
 import { TernarySearchTree } from '../../../../../base/common/ternarySearchTree.js';
 import { normalizeNFC } from '../../../../../base/common/normalization.js';
-import { normalize, join, resolve } from '../../../../../base/common/path.js';
+import { normalize, join, relative, resolve, sep } from '../../../../../base/common/path.js';
 import { isLinux, isMacintosh, isWindows } from '../../../../../base/common/platform.js';
 import { Promises, realcase } from '../../../../../base/node/pfs.js';
 import { FileChangeType, IFileChange } from '../../../common/files.js';
@@ -45,15 +45,35 @@ function normalizeParcelExclude(exclude: string): string {
 }
 
 /**
- * Matches the paths that a watcher for `request` ignores: paths matching
- * one of its exclude patterns or inside one of its excluded folders.
+ * Matches the paths inside the folder of `request` that Parcel does not report.
+ * Like Parcel, an exclude that is not a glob is a folder whose contents are
+ * excluded too, and glob excludes match the path relative to the watched folder.
+ * On Linux, Parcel also never watches the contents of a folder that a glob excludes.
  */
 function parseExcludes(request: IRecursiveWatchRequest): (path: string) => boolean {
 	const ignoreCase = !isLinux;
-	const patterns = parseWatcherPatterns(request.path, request.excludes.map(normalizeParcelExclude), ignoreCase);
-	const paths = request.excludes.map(exclude => resolve(request.path, exclude));
+	const excludes = request.excludes.map(normalizeParcelExclude);
+	const folders = excludes.map(exclude => resolve(request.path, exclude));
+	const globs = excludes.map(exclude => parse(exclude, { ignoreCase }));
 
-	return path => patterns.some(pattern => pattern(path)) || paths.some(excludePath => isEqualOrParent(path, excludePath, ignoreCase));
+	return path => {
+		if (folders.some(folder => isEqualOrParent(path, folder, ignoreCase))) {
+			return true;
+		}
+
+		const relativePath = relative(request.path, path);
+		if (!relativePath) {
+			return false;
+		}
+
+		for (let end = isLinux ? relativePath.indexOf(sep) : -1; end !== -1; end = relativePath.indexOf(sep, end + 1)) {
+			if (globs.some(glob => glob(relativePath.substring(0, end)))) {
+				return true;
+			}
+		}
+
+		return globs.some(glob => glob(relativePath));
+	};
 }
 
 export class ParcelWatcherInstance extends Disposable {
