@@ -35,7 +35,7 @@ import './searchActionsTextQuickAccess.js';
 import './searchQuickAccess.contribution.js';
 import './search.common.contribution.js';
 import { TEXT_SEARCH_QUICK_ACCESS_PREFIX, TextSearchQuickAccess } from './quickTextSearch/textSearchQuickAccess.js';
-import { Extensions, IConfigurationMigrationRegistry } from '../../../common/configuration.js';
+import { ConfigurationKeyValuePairs, Extensions, IConfigurationMigrationRegistry } from '../../../common/configuration.js';
 import { registerWorkbenchContribution2, WorkbenchPhase } from '../../../common/contributions.js';
 import { AccessibleViewRegistry } from '../../../../platform/accessibility/browser/accessibleViewRegistry.js';
 import { SearchAccessibilityHelp } from './searchAccessibilityHelp.js';
@@ -212,11 +212,10 @@ configurationRegistry.registerConfiguration({
 			description: nls.localize('search.experimental.closedNotebookResults', "Show notebook editor rich content results for closed notebooks. Please refresh your search results after changing this setting."),
 			default: false
 		},
-		'search.experimental.useIgnoreFilesInFindFiles': {
+		'search.useIgnoreFilesInFindFiles': {
 			type: 'boolean',
 			default: false,
-			markdownDescription: nls.localize('search.experimental.useIgnoreFilesInFindFiles', "When enabled, the legacy `findFiles` extension API honors the user's `#search.useIgnoreFiles#` setting instead of always ignoring `.gitignore`. Extensions that explicitly pass `null` as the `exclude` argument still get unfiltered results. Telemetry is emitted regardless of this setting to help decide future defaults."),
-			tags: ['experimental'],
+			markdownDescription: nls.localize('search.useIgnoreFilesInFindFiles', "Controls whether the `workspace.findFiles` extension API honors `#search.useIgnoreFiles#`. Extensions that explicitly pass `null` as the `exclude` argument still get unfiltered results. Telemetry is emitted regardless of this setting."),
 		},
 		'search.searchView.semanticSearchBehavior': {
 			type: 'string',
@@ -246,12 +245,22 @@ CommandsRegistry.registerCommand('_executeWorkspaceSymbolProvider', async functi
 	return result.map(item => item.symbol);
 });
 
-// todo: @andreamah get rid of this after a few iterations
 Registry.as<IConfigurationMigrationRegistry>(Extensions.ConfigurationMigration)
 	.registerConfigurationMigrations([{
+		// todo: @andreamah get rid of this after a few iterations
 		key: 'search.experimental.quickAccess.preserveInput',
 		migrateFn: (value, _accessor) => ([
 			['search.quickAccess.preserveInput', { value }],
 			['search.experimental.quickAccess.preserveInput', { value: undefined }]
 		])
+	}, {
+		key: 'search.experimental.useIgnoreFilesInFindFiles',
+		migrateUserSettingsSeparately: true,
+		migrateFn: (value, accessor) => {
+			const updates: ConfigurationKeyValuePairs = [['search.experimental.useIgnoreFilesInFindFiles', { value: undefined }]];
+			if (typeof value === 'boolean' && accessor('search.useIgnoreFilesInFindFiles') === undefined) {
+				updates.push(['search.useIgnoreFilesInFindFiles', { value }]);
+			}
+			return updates;
+		}
 	}]);
