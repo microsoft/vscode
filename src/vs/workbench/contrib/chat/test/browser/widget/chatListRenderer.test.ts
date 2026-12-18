@@ -3005,6 +3005,31 @@ suite('ChatListRenderer', () => {
 		});
 	});
 
+	test('sticky progress tracks new approvals without rereading completed tool states', async () => {
+		const { model, request, container, renderer } = createPersistentProgressRenderer();
+		const toolData = { id: 'shell', displayName: 'Shell', modelDescription: 'Shell', source: ToolDataSource.Internal };
+		const completed = new ChatToolInvocation(undefined, toolData, 'completed', undefined, {});
+		model.acceptResponseProgress(request, completed);
+		await completed.didExecuteTool({ content: [] });
+		const sticky = dom.append(container, dom.$('.chat-sticky-progress.interactive-item-container.chat-persistent-progress'));
+		renderer.setWorkingProgressContainer(sticky, () => true);
+		await timeout(0);
+		const read = sinon.spy(completed.state, 'read');
+		const get = sinon.spy(completed.state, 'get');
+		store.add(toDisposable(() => sinon.restore()));
+		const tool = new ChatToolInvocation(undefined, toolData, 'current', undefined, {});
+		model.acceptResponseProgress(request, tool);
+		tool.requestConfirmation({ confirmationMessages: { title: 'Run command?' } });
+		await timeout(0);
+		const label = () => sticky.textContent?.replace(/\u00a0/g, ' ').trim();
+		const pending = label();
+		tool.didCancelTool({ type: ToolConfirmKind.Denied });
+		await timeout(0);
+		assert.deepStrictEqual({ pending, settled: label(), completedReads: read.callCount + get.callCount }, {
+			pending: '1 confirmation pending', settled: 'Working', completedReads: 0,
+		});
+	});
+
 	test('sticky progress updates its status once when response parts arrive together', async () => {
 		const { model, request, container, renderer } = createPersistentProgressRenderer();
 		const sticky = dom.append(container, dom.$('.chat-sticky-progress.interactive-item-container.chat-persistent-progress'));

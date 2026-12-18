@@ -1493,9 +1493,10 @@ export class ChatListItemRenderer extends Disposable implements ITreeRenderer<Ch
 			changed.read(reader);
 			const response = viewModel.getItems().findLast(isResponseVM);
 			response?.model.isIncomplete.read(reader);
+			response?.model.pendingToolInvocations.read(reader);
 			viewModel.model.backgroundShellCount?.read(reader);
 			for (const part of response?.response.value ?? []) {
-				if (part.kind === 'toolInvocation' || part.kind === 'elicitation2') {
+				if (part.kind === 'elicitation2') {
 					part.state.read(reader);
 				}
 			}
@@ -1521,7 +1522,7 @@ export class ChatListItemRenderer extends Disposable implements ITreeRenderer<Ch
 			this.clearStickyProgress();
 			return;
 		}
-		const progress = this.getPersistentWorkingProgress(response, annotateSpecialMarkdownContent(response.response.value));
+		const progress = this.getPersistentWorkingProgress(response);
 		const responseChanged = this.stickyProgressResponse !== response;
 		if (responseChanged) {
 			this.clearStickyProgress();
@@ -2871,8 +2872,7 @@ export class ChatListItemRenderer extends Disposable implements ITreeRenderer<Ch
 
 		if (this.isPersistentProgressEnabled()) {
 			// Inline and pinned presentations share progress state, not the markdown reveal budget.
-			const progressContent = this.isStickyProgressEnabled() ? annotateSpecialMarkdownContent(element.response.value) : partsToRender;
-			return element.isCanceled ? undefined : this.getPersistentWorkingProgress(element, progressContent);
+			return element.isCanceled ? undefined : this.getPersistentWorkingProgress(element, this.isStickyProgressEnabled() ? undefined : partsToRender);
 		}
 
 		if (element.agentOrSlashCommandDetected || !checkModeOption(this.delegate.currentChatMode(), this.rendererOptions.progressMessageAtBottomOfResponse)) {
@@ -2973,8 +2973,10 @@ export class ChatListItemRenderer extends Disposable implements ITreeRenderer<Ch
 		return undefined;
 	}
 
-	private getPersistentWorkingProgress(element: IChatResponseViewModel, partsToRender: readonly IChatRendererContent[]): IChatWorkingProgress {
-		const pendingConfirmationCount = partsToRender.filter(part => {
+	private getPersistentWorkingProgress(element: IChatResponseViewModel, renderedParts?: readonly IChatRendererContent[]): IChatWorkingProgress {
+		// Only the full response can use the model's indexes. A partial render must not reveal future tools.
+		const partsToRender = renderedParts ?? annotateSpecialMarkdownContent(element.response.value);
+		const pendingConfirmationCount = (renderedParts ?? element.model.pendingToolInvocations.get()).filter(part => {
 			if (part.kind !== 'toolInvocation' || part.presentation === 'hidden') {
 				return false;
 			}
@@ -2982,7 +2984,7 @@ export class ChatListItemRenderer extends Disposable implements ITreeRenderer<Ch
 			return state === IChatToolInvocation.StateKind.WaitingForConfirmation || state === IChatToolInvocation.StateKind.WaitingForPostApproval;
 		}).length;
 		const widget = this.getInputRequestWidget(element.sessionResource);
-		const state = getPersistentProgressState(partsToRender, pendingConfirmationCount, !!widget?.inputPart.hasActiveToolConfirmationCarousel);
+		const state = getPersistentProgressState(partsToRender, pendingConfirmationCount, !!widget?.inputPart.hasActiveToolConfirmationCarousel, renderedParts ?? element.response.imageGenerationTools);
 		switch (state) {
 			case 'planReview':
 				return {
@@ -3112,7 +3114,7 @@ export class ChatListItemRenderer extends Disposable implements ITreeRenderer<Ch
 		}
 		const workingProgressPart = this.getWorkingProgressContentPart(templateData);
 		if (persistentProgress) {
-			const progress = this.getPersistentWorkingProgress(element, annotateSpecialMarkdownContent(element.response.value));
+			const progress = this.getPersistentWorkingProgress(element);
 			if (!workingProgressPart || workingProgressPart.updateWorkingContent(progress.content, progress.isActive, progress.announce, progress.progressStep, progress.showDelayedProgressMessage, progress.imageGeneration, progress.backgroundActivity)) {
 				this.fireItemHeightChange(templateData);
 			}
@@ -7041,7 +7043,7 @@ export function isBlockingToolState(state: IChatToolInvocation.StateKind): boole
 		|| state === IChatToolInvocation.StateKind.WaitingForAuthentication;
 }
 
-export function getPersistentProgressState(parts: readonly IChatRendererContent[], pendingConfirmationCount: number, hasActiveConfirmationCarousel: boolean): PersistentProgressState {
+export function getPersistentProgressState(parts: readonly IChatRendererContent[], pendingConfirmationCount: number, hasActiveConfirmationCarousel: boolean, imageCandidates: readonly IChatRendererContent[] = parts): PersistentProgressState {
 	if (parts.some(part => part.kind === 'planReview' && !part.isUsed)) {
 		return 'planReview';
 	}
@@ -7067,7 +7069,7 @@ export function getPersistentProgressState(parts: readonly IChatRendererContent[
 		|| parts.some(part => part.kind === 'confirmation' && !part.isUsed)) {
 		return 'confirmation';
 	}
-	if (getWorkingProgressRelevantParts(parts).some(part => part.kind === 'toolInvocation' && isImageGenerationToolInProgress(part))) {
+	if (imageCandidates.some(part => part.kind === 'toolInvocation' && isImageGenerationToolInProgress(part) && !isSubagentToolInvocation(part))) {
 		return 'imageGeneration';
 	}
 	return 'active';
