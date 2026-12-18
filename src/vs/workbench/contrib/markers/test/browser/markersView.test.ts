@@ -19,6 +19,7 @@ import { IHoverService } from '../../../../../platform/hover/browser/hover.js';
 import { HoverService } from '../../../../../platform/hover/browser/hoverService.js';
 import { MarkerService } from '../../../../../platform/markers/common/markerService.js';
 import { IMarkerData, IMarkerService, MarkerSeverity } from '../../../../../platform/markers/common/markers.js';
+import { IOpenerService } from '../../../../../platform/opener/common/opener.js';
 import { ResourceLabels } from '../../../../browser/labels.js';
 import { IViewContainerModel, IViewDescriptorService, ViewContainer, ViewContainerLocation } from '../../../../common/views.js';
 import { workbenchInstantiationService } from '../../../../test/browser/workbenchTestServices.js';
@@ -55,6 +56,8 @@ suite('MarkersView', () => {
 		});
 		const markerService = disposables.add(new MarkerService());
 		instantiationService.stub(IMarkerService, markerService);
+		const open = stub().resolves(true);
+		instantiationService.stub(IOpenerService, { open });
 		const view = disposables.add(instantiationService.createInstance(MarkersView, { id: Markers.MARKERS_VIEW_ID, title: 'Problems' }));
 		const createInstance = spy(view['instantiationService'], 'createInstance');
 		disposables.add(toDisposable(() => createInstance.restore()));
@@ -64,7 +67,7 @@ suite('MarkersView', () => {
 		view.setVisible(true);
 		view.orthogonalSize = 400;
 		view.layout(800);
-		return { view, markerService, createInstance, hoverService: instantiationService.get(IHoverService), languageService: instantiationService.get(ILanguageService) as LanguageService };
+		return { view, markerService, open, createInstance, hoverService: instantiationService.get(IHoverService), languageService: instantiationService.get(ILanguageService) as LanguageService };
 	}
 
 	async function update(view: MarkersView, markerService: MarkerService, resource: URI, message: string, data?: Partial<IMarkerData>): Promise<void> {
@@ -203,6 +206,31 @@ suite('MarkersView', () => {
 		assert.strictEqual(second.content, first.content);
 		assert.notStrictEqual(second.id, first.id);
 		assert.ok(!(second.target instanceof HTMLElement) && second.target.targetElements[0] === links[1]);
+	}));
+
+	test('reveals a truncated diagnostic code without a source on focus and opens it once on Enter', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+		const { view, markerService, open } = createView(MarkersViewMode.Table, true);
+		const code = { value: 'very-long-diagnostic-code-without-a-source', target: URI.parse('https://example.com/doc') };
+		await update(view, markerService, resources[0], 'first', { code });
+
+		const cell = view.element.querySelector<HTMLElement>('.code')!;
+		const link = cell.querySelector('a')!;
+		assert.ok(cell.clientWidth > 0 && cell.scrollWidth > cell.clientWidth);
+		const list = view.element.querySelector<HTMLElement>('.monaco-list')!;
+		list.focus();
+		link.focus();
+		// In the hidden Electron runner, focus() updates activeElement without firing focus events.
+		if (!document.hasFocus()) {
+			link.dispatchEvent(new FocusEvent('focus', { relatedTarget: list }));
+		}
+		await timeout(300);
+		assert.ok(document.activeElement === link);
+		assert.strictEqual(document.querySelector<HTMLElement>('.monaco-hover')?.innerText, `${code.value}\n${code.target}`);
+		assert.strictEqual(open.callCount, 0);
+
+		link.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, bubbles: true, cancelable: true }));
+		assert.strictEqual(open.callCount, 1);
+		assert.strictEqual(open.firstCall.args[0], code.target.toString());
 	}));
 
 	test('shows plain and linked diagnostic codes in the table with or without a source', async () => {
