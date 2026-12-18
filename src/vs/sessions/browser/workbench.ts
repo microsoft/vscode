@@ -189,7 +189,10 @@ export interface ISidePaneToggleEvent {
 
 type AgentPanelAlignment = 'center' | 'justify';
 
-/** The width of a side pane showing editor content beside the chat: wide while it has at least half of the width they share. */
+/**
+ * A stop of the side pane beside the chat, named by its width: narrow at the panel stop, which suits Details, and wide
+ * at the editor stop, which suits editor content.
+ */
 export type SidePaneWidth = 'wide' | 'narrow';
 
 export interface ISidePaneToggleOptions {
@@ -251,14 +254,22 @@ export interface IAgentWorkbenchLayoutService extends IWorkbenchLayoutService, I
 	isSidePaneHiddenForSessionsList(): boolean;
 
 	/**
-	 * Which of its two widths a side pane showing editor content has: the chat beside a wide side pane keeps the share
-	 * of their width that the user last set, else 30% and at least 420px, and a narrow side pane gets that width.
-	 * Undefined while no editor content shows, the editor area is maximized, or the two widths do not fit.
+	 * Which of its two stops the side pane is nearer. At the panel stop, it is as wide as its Details when it shows only
+	 * Details, or as narrow as its editor content allows. At the editor stop, the chat keeps the share of their width that
+	 * the user last set while it is less than half and leaves the stops apart, else 30% and at least 420px. Undefined while
+	 * the side pane is closed or maximized, or the two stops are too close.
 	 */
 	getSidePaneWidth(): SidePaneWidth | undefined;
 
-	/** Resizes a side pane showing editor content to one of its two widths, as {@link getSidePaneWidth} describes. */
+	/** Moves the side pane to one of its two stops, as {@link getSidePaneWidth} describes, remembering the choice like a drag. */
 	setSidePaneWidth(width: SidePaneWidth): void;
+
+	/**
+	 * Whether opening the closed side pane can give it either stop of {@link getSidePaneWidth}: the stops are not too
+	 * close for what it reopens with and the width it will share with the chat. Session layouts can still change what
+	 * shows once it opens.
+	 */
+	canOpenSidePaneAtEitherWidth(): boolean;
 
 	captureSidePaneComposition(): ISidePaneState;
 
@@ -2753,6 +2764,11 @@ export abstract class Workbench extends Disposable implements IAgentWorkbenchLay
 		}
 	}
 
+	/** The parts that toggling the closed side pane reopens. */
+	protected _getSidePaneReopenState(): ISidePaneState {
+		return this._sidePaneStateBeforeHide ?? this._defaultSidePaneState;
+	}
+
 	captureSidePaneComposition(): ISidePaneState {
 		return this._getSidePaneState();
 	}
@@ -3024,7 +3040,7 @@ export abstract class Workbench extends Disposable implements IAgentWorkbenchLay
 	}
 
 	/** Whether toggling the Sessions list and opening the side pane hide each other, as `sessions.sidePane.autoHideSessionsList` sets. */
-	private _isSessionsListLinkedToSidePane(): boolean {
+	protected _isSessionsListLinkedToSidePane(): boolean {
 		return this._autoHideSessionsList
 			&& this.agentWorkbenchLayout === AgentWorkbenchLayout.Desktop
 			&& this.isRestored()
@@ -3097,6 +3113,10 @@ export abstract class Workbench extends Disposable implements IAgentWorkbenchLay
 	}
 
 	setSidePaneWidth(_width: SidePaneWidth): void { }
+
+	canOpenSidePaneAtEitherWidth(): boolean {
+		return false;
+	}
 
 	/**
 	 * Sizes the editor part when it is first revealed from a hidden state, so it

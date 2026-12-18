@@ -86,6 +86,7 @@ import { IChatEditingService } from '../common/editing/chatEditingService.js';
 import { ChatSessionReviewPreferencesService, IChatSessionReviewPreferencesService } from '../common/editing/chatSessionReviewPreferences.js';
 import { ILanguageModelIgnoredFilesService, LanguageModelIgnoredFilesService } from '../common/ignoredFiles.js';
 import { ILanguageModelsService, LanguageModelsService } from '../common/languageModels.js';
+import { ModelGatewaysSettingId } from '../common/modelGateway.js';
 import { ChatTransferService, IChatTransferService } from '../common/model/chatTransferService.js';
 import { ChatAgentNameService, ChatAgentService, IChatAgentNameService, IChatAgentService } from '../common/participants/chatAgents.js';
 import { ChatSlashCommandService, IChatSlashCommandService } from '../common/participants/chatSlashCommands.js';
@@ -897,7 +898,7 @@ configurationRegistry.registerConfiguration({
 		},
 		[ChatConfiguration.SessionSyncEnabled]: {
 			default: false,
-			markdownDescription: nls.localize('chat.sessionSync.enabled', "Enable session sync to GitHub.com. When enabled, Copilot session data is synced to your GitHub account for cross-device access and richer insights. Requires `#github.copilot.chat.localIndex.enabled#` to also be enabled."),
+			markdownDescription: nls.localize('chat.sessionSync.enabled', "Enable session sync to GitHub.com. When enabled, Copilot session data is synced to your GitHub account for cross-device access and richer insights. Requires `#github.copilot.chat.localIndex.enabled#` to be enabled and `#telemetry.telemetryLevel#` to be set to `all`."),
 			type: 'boolean',
 			tags: ['experimental'],
 			experiment: {
@@ -1655,6 +1656,58 @@ configurationRegistry.registerConfiguration({
 			scope: ConfigurationScope.APPLICATION,
 			ignoreSync: true,
 			tags: ['advanced'],
+		},
+		[ModelGatewaysSettingId]: {
+			type: 'array',
+			default: [],
+			scope: ConfigurationScope.APPLICATION,
+			ignoreSync: true,
+			disallowConfigurationDefault: true,
+			tags: ['experimental', 'advanced'],
+			markdownDescription: nls.localize('chat.modelGateways', "Model gateways that VS Code can sign in to for Copilot agent hosts. Run **Chat: Manage Model Gateways** to approve a host for this window. The host calls the gateway directly. Requires `#{0}#`. Never include credentials here.", AgentHostByokModelsEnabledSettingId),
+			policy: {
+				name: 'ChatModelGateways',
+				category: PolicyCategory.InteractiveSession,
+				minimumVersion: '1.152',
+				localization: {
+					description: {
+						key: 'chat.modelGateways.policy',
+						value: nls.localize('chat.modelGateways.policy', "Sets the model gateways available for sign-in in VS Code. Supply a JSON array of gateway names, HTTPS base URLs, API formats, authentication options and model lists. The array replaces the user list. An empty array disables gateway sign-in. This policy does not grant access, enable BYOK or restrict other providers. Do not include credentials."),
+					},
+				},
+			},
+			items: {
+				type: 'object',
+				required: ['name', 'baseUrl', 'wireApi', 'authentication', 'models'],
+				additionalProperties: false,
+				properties: {
+					name: { type: 'string', minLength: 1 },
+					baseUrl: { type: 'string', pattern: '^https://', description: nls.localize('modelGateway.url', "HTTPS base URL, including the API version path, without the inference operation.") },
+					wireApi: { type: 'string', enum: ['responses', 'completions'] },
+					headers: { type: 'object', additionalProperties: { type: 'string' }, description: nls.localize('modelGateway.headers', "Non-secret routing headers, visible to all clients of the agent host.") },
+					authentication: {
+						type: 'object', additionalProperties: false, required: ['providerId', 'clientId', 'scopes'],
+						properties: {
+							providerId: { type: 'string', description: nls.localize('modelGateway.providerId', "Use microsoft for Entra ID. Other providers must declare support for the authorization server and client ID using the proposed authIssuers API.") },
+							clientId: { type: 'string', minLength: 1 },
+							tenantId: { type: 'string', description: nls.localize('modelGateway.tenantId', "Tenant GUID for Microsoft Entra ID.") },
+							authorizationServer: { type: 'string', pattern: '^https://', description: nls.localize('modelGateway.issuer', "Issuer URL for other authentication providers.") },
+							scopes: { type: 'array', minItems: 1, items: { type: 'string' } },
+						},
+					},
+					models: {
+						type: 'array', minItems: 1,
+						items: {
+							type: 'object', required: ['id'], additionalProperties: false,
+							properties: {
+								id: { type: 'string' }, name: { type: 'string' }, toolCalling: { type: 'boolean' }, vision: { type: 'boolean' },
+								maxInputTokens: { type: 'integer', minimum: 1 }, maxOutputTokens: { type: 'integer', minimum: 1 }, maxContextWindowTokens: { type: 'integer', minimum: 1 },
+								reasoningEfforts: { type: 'array', items: { type: 'string' } }, defaultReasoningEffort: { type: 'string' },
+							},
+						},
+					},
+				},
+			},
 		},
 		[AgentHostByokDirectEndpointsSettingId]: {
 			type: 'boolean',

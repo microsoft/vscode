@@ -724,7 +724,11 @@ export abstract class ExtHostDebugServiceBase extends DisposableCls implements I
 		const tracker = this._debugAdaptersTrackers.get(debugAdapterHandle);
 		this._debugAdaptersTrackers.delete(debugAdapterHandle);
 		if (tracker && tracker.onWillStopSession) {
-			tracker.onWillStopSession();
+			try {
+				tracker.onWillStopSession();
+			} catch (error) {
+				this.logDebugAdapterTrackerError(error);
+			}
 		}
 
 		const da = this._debugAdapters.get(debugAdapterHandle);
@@ -734,6 +738,10 @@ export abstract class ExtHostDebugServiceBase extends DisposableCls implements I
 		} else {
 			return Promise.resolve(void 0);
 		}
+	}
+
+	protected logDebugAdapterTrackerError(error: unknown): void {
+		console.error('Debug adapter tracker onWillStopSession failed:', error);
 	}
 
 	public $acceptBreakpointsDelta(delta: IBreakpointsDeltaDto): void {
