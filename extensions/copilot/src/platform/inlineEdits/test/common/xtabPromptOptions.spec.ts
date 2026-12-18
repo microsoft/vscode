@@ -5,7 +5,7 @@
 
 import { describe, expect, it } from 'vitest';
 import { ImportChanges } from '../../common/dataTypes/importFilteringOptions';
-import { AggressivenessLevel, applyStrategyConfig, DEFAULT_OPTIONS, GlobalBudgetOptions, IncludeLineNumbersOption, isEagernessPrompt, MODEL_CONFIGURATION_VALIDATOR, ModelConfiguration, PatchModelPrediction, PromptingStrategy, RejectedEditsCacheScope, RejectedEditsMemoryMode, RejectedEditsPlacement, ResponseFormat } from '../../common/dataTypes/xtabPromptOptions';
+import { AggressivenessLevel, applyStrategyConfig, DEFAULT_OPTIONS, GlobalBudgetOptions, IncludeLineNumbersOption, isEagernessPrompt, MODEL_CONFIGURATION_VALIDATOR, ModelConfiguration, PatchModelPrediction, PromptingStrategy, RejectedEditsCacheScope, RejectedEditsMemoryMode, RejectedEditsPlacement } from '../../common/dataTypes/xtabPromptOptions';
 
 function baseConfig(overrides: Partial<ModelConfiguration> = {}): ModelConfiguration {
 	return {
@@ -113,21 +113,6 @@ describe('applyStrategyConfig', () => {
 		});
 	});
 
-	it('matches unified eagerness config except for the low/medium prompt option', () => {
-		const eagerness = applyStrategyConfig(baseConfig({
-			promptingStrategy: PromptingStrategy.PatchBased02UnifiedEagerness,
-		}));
-		const lowMedium = applyStrategyConfig(baseConfig({
-			promptingStrategy: PromptingStrategy.PatchBased02UnifiedEagernessLowMedium,
-			eagernessPrompt: 'aggressionHighLow',
-		}));
-		expect(lowMedium).toEqual({
-			...eagerness,
-			promptingStrategy: PromptingStrategy.PatchBased02UnifiedEagernessLowMedium,
-			eagernessPrompt: 'aggressionLowMedium',
-		});
-	});
-
 	it('preserves undefined for option bags neither side specifies', () => {
 		const result = applyStrategyConfig(baseConfig({
 			promptingStrategy: PromptingStrategy.CopilotNesXtab,
@@ -185,21 +170,6 @@ describe('MODEL_CONFIGURATION_VALIDATOR', () => {
 		const result = MODEL_CONFIGURATION_VALIDATOR.validate(baseConfig({ eagernessPrompt }));
 		expect(result.error).toBeUndefined();
 		expect(result.content?.eagernessPrompt).toBe(eagernessPrompt);
-	});
-
-	it('accepts the low/medium eagerness strategy and uses patch responses', () => {
-		const result = MODEL_CONFIGURATION_VALIDATOR.validate(baseConfig({
-			promptingStrategy: PromptingStrategy.PatchBased02UnifiedEagernessLowMedium,
-		}));
-		expect({
-			error: result.error,
-			strategy: result.content?.promptingStrategy,
-			format: ResponseFormat.fromPromptingStrategy(result.content?.promptingStrategy),
-		}).toEqual({
-			error: undefined,
-			strategy: PromptingStrategy.PatchBased02UnifiedEagernessLowMedium,
-			format: ResponseFormat.CustomDiffPatch,
-		});
 	});
 
 	it('keeps rejected-edit memory off by default', () => {
@@ -287,7 +257,6 @@ describe('isEagernessPrompt', () => {
 		PromptingStrategy.PatchBased02,
 		PromptingStrategy.PatchBased02WithRecentLineNumbers,
 		PromptingStrategy.PatchBased02Unified,
-		PromptingStrategy.PatchBased02UnifiedEagernessLowMedium,
 		PromptingStrategy.PatchBased02WithoutRecentLineNumbers,
 	])('uses low/medium prompting and high timing for %s', promptingStrategy => {
 		const options = { ...DEFAULT_OPTIONS, promptingStrategy, eagernessPrompt: 'aggressionLowMedium' as const };
