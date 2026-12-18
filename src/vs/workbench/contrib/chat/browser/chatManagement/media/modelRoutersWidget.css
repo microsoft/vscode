@@ -43,18 +43,20 @@
 	text-align: left;
 }
 
-.model-routers-widget .monaco-button.model-routers-start > .codicon {
-	margin: 0;
+/*
+ * The first button takes the focus when the page has no routers. It is marked as focused only for someone on the
+ * keyboard: after a click it would read as the choice that is picked. A button paints its hover colour while it has the focus.
+ */
+.model-routers-widget .monaco-button.model-routers-start:focus:not(:focus-visible) {
+	outline: none;
 }
 
-.model-routers-widget .model-routers-start-badge {
-	margin-left: var(--vscode-spacing-size40);
-	padding: var(--vscode-spacing-sizeNone) var(--vscode-spacing-size60);
-	border-radius: var(--vscode-cornerRadius-circle);
-	background: color-mix(in srgb, var(--vscode-foreground) 10%, transparent);
-	font-size: var(--vscode-fontSize-label2);
-	font-weight: var(--vscode-fontWeight-regular);
-	line-height: 16px;
+.model-routers-widget .monaco-button.model-routers-start:focus:not(:focus-visible):not(:hover) {
+	background-color: var(--vscode-button-secondaryBackground) !important;
+}
+
+.model-routers-widget .monaco-button.model-routers-start > .codicon {
+	margin: 0;
 }
 
 /* Under the button's name, at its full width. */
@@ -64,12 +66,6 @@
 	font-weight: var(--vscode-fontWeight-regular);
 	line-height: 16px;
 	opacity: 0.8;
-}
-
-.model-routers-widget .model-routers-start-hint {
-	margin: calc(-1 * var(--vscode-spacing-size80)) 0 0;
-	color: var(--vscode-descriptionForeground);
-	font-size: var(--vscode-fontSize-body2);
 }
 
 /** Search **/

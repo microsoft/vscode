@@ -22,8 +22,6 @@ steps:
       displayName: Wait for CLI and Copilot shim artifacts (background)
 
     - script: pnpm exec deemon --attach -- node build/azure-pipelines/common/waitForArtifacts.ts "--producer=$(ARTIFACT_PREFIX)vscode_cli_linux_$(VSCODE_ARCH)_cli=Linux (${{ upper(parameters.VSCODE_ARCH) }}) - CLI" "--producer=$(ARTIFACT_PREFIX)unsigned_copilot_shim_linux_$(VSCODE_ARCH)=Linux (${{ upper(parameters.VSCODE_ARCH) }}) - CLI"
-      env:
-        SYSTEM_ACCESSTOKEN: $(System.AccessToken)
       displayName: Wait for CLI and Copilot shim artifacts
 
   - template: product-build-linux-mixin-cli.yml@self

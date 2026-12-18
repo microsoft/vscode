@@ -1446,6 +1446,25 @@ suite('Response', () => {
 		assert.strictEqual(response.toString(), 'markdown1markdown2');
 	});
 
+	test('merging streaming markdown and reasoning stops at the last eligible part', () => {
+		let historyReads = 0;
+		const response = store.add(new Response([{
+			get kind(): 'warning' { historyReads++; return 'warning'; },
+			content: new MarkdownString('History'),
+		}]));
+		response.updateContent({ kind: 'thinking', value: 'First' });
+		historyReads = 0;
+		response.updateContent({ kind: 'thinking', value: ' thought' });
+		response.updateContent({ kind: 'markdownContent', content: new MarkdownString('First') });
+		response.updateContent({ kind: 'externalEdit', uri: URI.file('/workspace/child.ts'), editKind: 'edit', subAgentInvocationId: 'child' });
+		response.updateContent({ kind: 'markdownContent', content: new MarkdownString(' answer') });
+
+		const parts = response.value.slice(1).map(part => part.kind === 'thinking' ? part.value : part.kind === 'markdownContent' ? part.content.value : part.kind);
+		assert.deepStrictEqual({ historyReads, parts }, {
+			historyReads: 0, parts: ['First thought', 'First answer', 'externalEdit'],
+		});
+	});
+
 	test('mergeable markdown across nested subagent progress', () => {
 		const response = store.add(new Response([]));
 		response.updateContent({ content: new MarkdownString('I'), kind: 'markdownContent' });

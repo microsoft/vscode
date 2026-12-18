@@ -89,7 +89,7 @@ suite('Sessions - SessionsList workspaces', () => {
 		const ab: IRecentSessionWorkspace = { uri: URI.file('/user/AgentsWorkspaces/1/AB.code-workspace'), name: 'AB', folders: [URI.file('/work/alpha'), URI.file('/work/beta')], owned: true };
 		// A workspace of one folder has no workspace file: it is the folder
 		const notes: IRecentSessionWorkspace = { uri: URI.file('/work/notes'), name: 'Notes', folders: [URI.file('/work/notes')], owned: true };
-		const render = (separate: boolean, separateNavigation: boolean, workspacesEnabled = true, inAB: readonly URI[] = []) => {
+		const render = (separate: boolean, navigationRowsShown: boolean, workspacesEnabled = true, inAB: readonly URI[] = []) => {
 			// Folders not updated for days, so that capping puts all but the most recent behind "+N more"
 			const updatedAt = new Date(Date.now() - 10 * 24 * 60 * 60 * 1000);
 			const sessions = ['tools', 'docs', 'site'].map((folder, index) => createTestSession(`in ${folder}`, { folders: [URI.file(`/work/${folder}`)], workspaceLabel: folder, createdAt: new Date(updatedAt.getTime() - index * 60_000) }).session);
@@ -102,7 +102,7 @@ suite('Sessions - SessionsList workspaces', () => {
 				separateGroupsAndWorkspaces: () => separate,
 				sorting: () => SessionsSorting.Created,
 				onSessionOpen: () => { },
-				showNavigationShortcuts: () => separateNavigation,
+				showNavigationShortcuts: () => navigationRowsShown,
 			}));
 			list.layout(800, 400);
 			const describe = (nodes: readonly SessionsListSnapshotNode[]): string[] => nodes.flatMap(node => node.type === 'session' ? [] : node.id === 'workspaces' ? describe(node.children) : node.id.startsWith('workspace:') ? [`${node.label}${node.hidden ? ' (hidden)' : ''}${node.children.length === 0 ? ' (empty)' : ` ${node.children.length}`}`] : []);
@@ -234,7 +234,7 @@ suite('Sessions - SessionsList workspaces', () => {
 		const renamed: IRecentSessionWorkspace = { uri: URI.file('/user/AgentsWorkspaces/1/Gamma Crew.code-workspace'), name: 'Gamma Crew', folders: [alpha], owned: true, previousUris: [formerFile] };
 		// A workspace file of the user's, which names itself
 		const named: IRecentSessionWorkspace = { uri: URI.file('/work/team.code-workspace'), name: 'Delta', folders: [beta], owned: false };
-		const render = (separate: boolean, separateNavigation: boolean, workspacesEnabled = true) => {
+		const render = (separate: boolean, navigationRowsShown: boolean, workspacesEnabled = true) => {
 			// As the agent host provider has them: by their default folder's label, and the name of the file they were created in
 			const harness = createListHarness(disposables, [
 				createTestSession('before rename', { folders: [alpha], workspaceLabel: 'alpha', workspaceFile: formerFile, recordedWorkspaceName: 'Alpha Team' }).session,
@@ -246,7 +246,7 @@ suite('Sessions - SessionsList workspaces', () => {
 				separateGroupsAndWorkspaces: () => separate,
 				sorting: () => SessionsSorting.Created,
 				onSessionOpen: () => { },
-				showNavigationShortcuts: () => separateNavigation,
+				showNavigationShortcuts: () => navigationRowsShown,
 			}));
 			list.layout(800, 400);
 			const describe = (nodes: readonly SessionsListSnapshotNode[]): string[] => nodes.flatMap(node => node.type === 'session' ? [] : node.id === 'workspaces' ? describe(node.children) : node.id.startsWith('workspace:')
@@ -277,7 +277,7 @@ suite('Sessions - SessionsList workspaces', () => {
 		// A workspace's row id, comparing its file as the list does: with or without case, as the file system has it
 		const rowId = (harness: ReturnType<typeof createListHarness>, uri: URI) => `workspace:${harness.instantiationService.get(IUriIdentityService).extUri.getComparisonKey(uri)}`;
 
-		function render(configure?: (harness: ReturnType<typeof createListHarness>) => void, separateNavigation?: boolean, separate: () => boolean = () => true, options: { readonly usersAgentsLabel?: string; readonly pinnedTitles?: readonly string[]; readonly extraSessions?: readonly ISession[] } = {}) {
+		function render(configure?: (harness: ReturnType<typeof createListHarness>) => void, navigationRowsShown?: boolean, separate: () => boolean = () => true, options: { readonly usersAgentsLabel?: string; readonly pinnedTitles?: readonly string[]; readonly extraSessions?: readonly ISession[] } = {}) {
 			// Each session a minute older than the one before, so that the order does not depend on the clock's resolution
 			const now = Date.now();
 			let age = 0;
@@ -320,7 +320,7 @@ suite('Sessions - SessionsList workspaces', () => {
 				separateGroupsAndWorkspaces: separate,
 				sorting: () => SessionsSorting.Created,
 				onSessionOpen: () => { },
-				showNavigationShortcuts: separateNavigation === undefined ? undefined : () => separateNavigation,
+				showNavigationShortcuts: navigationRowsShown === undefined ? undefined : () => navigationRowsShown,
 			}));
 			list.layout(1400, 400);
 			const describe = (node: SessionsListSnapshotNode): unknown => node.type === 'session'
@@ -348,10 +348,10 @@ suite('Sessions - SessionsList workspaces', () => {
 				createTestSession('in a folder named like a workspace file', { folders: [URI.file('/work/app.code-workspace')], workspaceLabel: 'app.code-workspace' }).session,
 				createTestSession('in an unknown workspace file', { folders: [docs], workspaceFile: URI.file('/work/other.code-workspace'), workspaceLabel: 'other' }).session,
 			];
-			const icons = (separateNavigation: boolean) => {
+			const icons = (navigationRowsShown: boolean) => {
 				const { container } = render(harness => {
 					harness.workspacesService.managedWorkspaces.set([{ ...agents, icon: 'rocket' }, usersAgents], undefined);
-				}, separateNavigation, undefined, { extraSessions });
+				}, navigationRowsShown, undefined, { extraSessions });
 				return [...container.querySelectorAll<HTMLElement>('.monaco-list-row')].flatMap(row => {
 					const icon = row.querySelector('.session-section-icon');
 					const id = icon && [...icon.classList].find(name => name.startsWith('codicon-'));
@@ -360,7 +360,7 @@ suite('Sessions - SessionsList workspaces', () => {
 			};
 
 			const expected = ['Release: codicon-folder-library', 'Agents: codicon-rocket', 'Fix: codicon-layers', 'Agents: codicon-project', 'app.code-workspace: codicon-folder', 'other.code-workspace: codicon-project', 'tools: codicon-folder'];
-			assert.deepStrictEqual({ tree: icons(false), separateNavigation: icons(true) }, { tree: expected, separateNavigation: expected });
+			assert.deepStrictEqual({ tree: icons(false), navigationRowsShown: icons(true) }, { tree: expected, navigationRowsShown: expected });
 		});
 
 		test('each top-level header but the first has a gap above it, and an empty workspace says so', () => {
@@ -411,9 +411,9 @@ suite('Sessions - SessionsList workspaces', () => {
 			const rows = (list: SessionsList) => list.getTreeSnapshot().flatMap(node => node.type !== 'session' && (node.id === 'pinned' || node.id === 'groups' || node.id === 'workspaces')
 				? [{ [node.label]: node.children.flatMap(child => child.type !== 'session' ? [child.label] : []) }]
 				: []);
-			const results = [false, true].map(separateNavigation => {
+			const results = [false, true].map(navigationRowsShown => {
 				// The group was pinned before, such as in another grouping
-				const { list } = render(harness => harness.instantiationService.get(ISessionsListModelService).pinSection(`group:${release.id}`), separateNavigation);
+				const { list } = render(harness => harness.instantiationService.get(ISessionsListModelService).pinSection(`group:${release.id}`), navigationRowsShown);
 				const pinnedBefore = rows(list);
 				// The row's id compares the workspace file's path as the list does, without case
 				const workspaces = list.getTreeSnapshot().find(node => node.type !== 'session' && node.id === 'workspaces');
@@ -425,7 +425,7 @@ suite('Sessions - SessionsList workspaces', () => {
 				list.setHeaderPinned(`group:${release.id}`, false);
 				const unpinned = rows(list);
 				list.setHeaderPinned(`group:${release.id}`, true);
-				return { separateNavigation, pinnedBefore, pinned, unpinned, groupPinned: rows(list) };
+				return { navigationRowsShown, pinnedBefore, pinned, unpinned, groupPinned: rows(list) };
 			});
 
 			const expected = {
@@ -434,7 +434,7 @@ suite('Sessions - SessionsList workspaces', () => {
 				unpinned: [{ 'Groups': ['Release'] }, { 'Workspaces': ['Agents', 'Agents', 'tools'] }],
 				groupPinned: [{ 'Pinned': ['Release'] }, { 'Workspaces': ['Agents', 'Agents', 'tools'] }],
 			};
-			assert.deepStrictEqual(results, [{ separateNavigation: false, ...expected }, { separateNavigation: true, ...expected }]);
+			assert.deepStrictEqual(results, [{ navigationRowsShown: false, ...expected }, { navigationRowsShown: true, ...expected }]);
 		});
 
 		test('a comparison alone in its workspace gets the workspace\'s row, by the workspace\'s name, in order before Unknown', () => {
@@ -527,7 +527,7 @@ suite('Sessions - SessionsList workspaces', () => {
 
 		test('in an editor window in Agents mode, a workspace file row and a folder row offer only Open in New Window, in both sidebar layouts', () => {
 			disposables.add(registerSessionsListActions());
-			const results = [false, true].map(separateNavigation => {
+			const results = [false, true].map(navigationRowsShown => {
 				const menus: string[][] = [];
 				const { container } = render(harness => {
 					const contextKeyService = disposables.add(new ContextKeyService(harness.instantiationService.get(IConfigurationService)));
@@ -543,17 +543,17 @@ suite('Sessions - SessionsList workspaces', () => {
 							menus.push(delegate.getActions!().filter(action => action.id !== Separator.ID).map(action => action.label));
 						}
 					});
-				}, separateNavigation);
+				}, navigationRowsShown);
 				const openActions = (label: string) => {
 					const row = [...container.querySelectorAll<HTMLElement>('.monaco-list-row')].find(candidate => candidate.querySelector('.session-section-label')?.textContent === label && candidate.querySelector('.session-section-toolbar .monaco-toolbar'));
 					assert.ok(row, `Expected a row for "${label}"`);
 					row.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, button: 2 }));
 					return menus.at(-1)?.filter(action => action.startsWith('Open'));
 				};
-				return { separateNavigation, workspaceFile: openActions('Agents'), folder: openActions('tools') };
+				return { navigationRowsShown, workspaceFile: openActions('Agents'), folder: openActions('tools') };
 			});
 
-			assert.deepStrictEqual(results, [false, true].map(separateNavigation => ({ separateNavigation, workspaceFile: ['Open in New Window'], folder: ['Open in New Window'] })));
+			assert.deepStrictEqual(results, [false, true].map(navigationRowsShown => ({ navigationRowsShown, workspaceFile: ['Open in New Window'], folder: ['Open in New Window'] })));
 		});
 
 		test('a workspace pinned in one layout stays pinned in the other, but a label that several workspaces share pins none of them and none pins it', () => {
