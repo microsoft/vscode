@@ -401,6 +401,23 @@ blockquote {
 	border-radius: 2px;
 }
 
+/* GitHub style alerts, enabled by `markdown.preview.githubAlerts` */
+blockquote.markdown-alert {
+	--markdown-alert-color: var(--vscode-charts-blue);
+	border-left-color: var(--markdown-alert-color);
+}
+
+blockquote.markdown-alert-note { --markdown-alert-color: var(--vscode-charts-blue); }
+blockquote.markdown-alert-tip { --markdown-alert-color: var(--vscode-charts-green); }
+blockquote.markdown-alert-important { --markdown-alert-color: var(--vscode-charts-purple); }
+blockquote.markdown-alert-warning { --markdown-alert-color: var(--vscode-charts-yellow); }
+blockquote.markdown-alert-caution { --markdown-alert-color: var(--vscode-charts-red); }
+
+blockquote.markdown-alert > .markdown-alert-title {
+	color: var(--markdown-alert-color);
+	font-weight: 600;
+}
+
 code {
 	font-family: var(--vscode-editor-font-family, "SF Mono", Monaco, Menlo, Consolas, "Ubuntu Mono", "Liberation Mono", "DejaVu Sans Mono", "Courier New", monospace);
 	font-size: 1em;

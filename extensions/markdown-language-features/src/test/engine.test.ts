@@ -117,4 +117,96 @@ suite('markdown.engine', () => {
 			assert.ok(!html.includes('<table class="frontmatter">'), `Expected no frontmatter table. Got: ${html}`);
 		});
 	});
+
+	suite('github-alerts', () => {
+		const settingName = 'preview.githubAlerts';
+
+		let originalValue: boolean | undefined;
+
+		suiteSetup(() => {
+			originalValue = vscode.workspace.getConfiguration('markdown').inspect<boolean>(settingName)?.globalValue;
+		});
+
+		suiteTeardown(async () => {
+			await vscode.workspace.getConfiguration('markdown').update(settingName, originalValue, vscode.ConfigurationTarget.Global);
+		});
+
+		async function setEnabled(enabled: boolean | undefined) {
+			await vscode.workspace.getConfiguration('markdown').update(settingName, enabled, vscode.ConfigurationTarget.Global);
+		}
+
+		test('Renders alerts as plain blockquotes by default', async () => {
+			await setEnabled(undefined);
+			const html = (await createNewMarkdownEngine().render('> [!NOTE]\n> Hello')).html;
+			assert.ok(html.includes('<blockquote'), `Expected a blockquote. Got: ${html}`);
+			assert.ok(!html.includes('markdown-alert'), `Expected no alert. Got: ${html}`);
+			assert.ok(html.includes('[!NOTE]'), `Expected the marker to be kept. Got: ${html}`);
+		});
+
+		for (const type of ['note', 'tip', 'important', 'warning', 'caution']) {
+			test(`Renders a ${type} alert`, async () => {
+				await setEnabled(true);
+				const html = (await createNewMarkdownEngine().render(`> [!${type.toUpperCase()}]\n> Hello`)).html;
+				assert.ok(html.includes(`class="markdown-alert markdown-alert-${type} code-line"`), `Expected a ${type} alert. Got: ${html}`);
+				assert.ok(html.includes('class="markdown-alert-title"'), `Expected a title. Got: ${html}`);
+				assert.ok(html.includes('Hello'), `Expected the body. Got: ${html}`);
+				assert.ok(!html.includes('[!'), `Expected the marker to be removed. Got: ${html}`);
+			});
+		}
+
+		test('Marker is case insensitive', async () => {
+			await setEnabled(true);
+			const html = (await createNewMarkdownEngine().render('> [!Note]\n> Hello')).html;
+			assert.ok(html.includes('markdown-alert-note'), `Expected a note alert. Got: ${html}`);
+		});
+
+		test('Renders markdown in the body', async () => {
+			await setEnabled(true);
+			const html = (await createNewMarkdownEngine().render('> [!TIP]\n> Use **bold** text\n>\n> - one\n> - two')).html;
+			assert.ok(html.includes('<strong>bold</strong>'), `Expected inline markdown. Got: ${html}`);
+			assert.ok(html.includes('<li'), `Expected a list. Got: ${html}`);
+		});
+
+		test('Renders an alert with only a marker', async () => {
+			await setEnabled(true);
+			const html = (await createNewMarkdownEngine().render('> [!NOTE]')).html;
+			assert.ok(html.includes('markdown-alert-note'), `Expected a note alert. Got: ${html}`);
+			assert.ok(html.includes('class="markdown-alert-title"'), `Expected a title. Got: ${html}`);
+		});
+
+		test('Ignores unknown types', async () => {
+			await setEnabled(true);
+			const html = (await createNewMarkdownEngine().render('> [!DANGER]\n> Hello')).html;
+			assert.ok(!html.includes('markdown-alert'), `Expected no alert. Got: ${html}`);
+		});
+
+		test('Ignores a marker that is not alone on its line', async () => {
+			await setEnabled(true);
+			const html = (await createNewMarkdownEngine().render('> [!NOTE] Hello')).html;
+			assert.ok(!html.includes('markdown-alert'), `Expected no alert. Got: ${html}`);
+		});
+
+		test('Ignores a marker that is not at the start of the blockquote', async () => {
+			await setEnabled(true);
+			const html = (await createNewMarkdownEngine().render('> Hello\n> [!NOTE]')).html;
+			assert.ok(!html.includes('markdown-alert'), `Expected no alert. Got: ${html}`);
+		});
+
+		test('Does not change a regular blockquote', async () => {
+			await setEnabled(true);
+			const html = (await createNewMarkdownEngine().render('> Hello')).html;
+			assert.ok(!html.includes('markdown-alert'), `Expected no alert. Got: ${html}`);
+		});
+
+		test('Picks up setting changes on the same engine', async () => {
+			const engine = createNewMarkdownEngine();
+			const doc = new InMemoryDocument(testFileName, '> [!NOTE]\n> Hello');
+
+			await setEnabled(false);
+			assert.ok(!(await engine.render(doc)).html.includes('markdown-alert'));
+
+			await setEnabled(true);
+			assert.ok((await engine.render(doc)).html.includes('markdown-alert-note'));
+		});
+	});
 });
