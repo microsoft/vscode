@@ -3036,6 +3036,37 @@ suite('AgentHostClientTools', () => {
 			})));
 		});
 
+		test('closing a chat cancels the local confirmation without answering it on the host', async () => {
+			const { handler, connection } = createHandlerWithMocks(disposables, []);
+			const sessionResource = URI.parse('agent-host-copilot:/session-1');
+			const chatURI = URI.parse(buildDefaultChatUri(AgentSession.uri('copilot', 'session-1').toString()));
+			connection.applySessionAction(chatURI, chatTurnStarted('turn-1', 'run tool', '2025-01-01T00:00:00.000Z'));
+			connection.applySessionAction(chatURI, chatToolCallStart('turn-1', 'server-tool', 'shell', 'Shell'));
+			connection.applySessionAction(chatURI, {
+				type: ActionType.ChatToolCallReady, turnId: 'turn-1', toolCallId: 'server-tool',
+				invocationMessage: 'Run tool', confirmationTitle: 'Allow tool?',
+			});
+
+			const session = await handler.provideChatSessionContent(sessionResource, CancellationToken.None);
+			const invocation = session.progressObs?.get().find((part): part is IChatToolInvocation => part.kind === 'toolInvocation');
+			assert.ok(invocation);
+			const subscription = disposables.add(connection.getSubscription<ChatState>(StateComponents.Chat, chatURI));
+			const snapshot = subscription.object.verifiedValue;
+			assert.ok(snapshot && !(snapshot instanceof Error));
+			const confirmation = IChatToolInvocation.awaitConfirmation(invocation);
+			session.dispose();
+			await timeout(0);
+			const sent = () => connection.dispatchedActions.flatMap(({ action }) => action.type === ActionType.ChatToolCallConfirmed ? [action.approved] : []);
+			assert.deepStrictEqual({ reason: await confirmation, sent: sent() }, { reason: { type: ToolConfirmKind.Denied }, sent: [] });
+
+			connection.setChatState(chatURI.toString(), snapshot);
+			const reopened = await handler.provideChatSessionContent(sessionResource, CancellationToken.None);
+			const pending = reopened.progressObs?.get().find((part): part is IChatToolInvocation => part.kind === 'toolInvocation');
+			assert.ok(IChatToolInvocation.confirmWith(pending, { type: ToolConfirmKind.UserAction }));
+			await timeout(0);
+			assert.deepStrictEqual(sent(), [true]);
+		});
+
 		test('preserves server confirmation reason and decision provenance including custom deny', async () => {
 			const cases: { reason: ConfirmedReason; approved: boolean; confirmed?: ToolCallConfirmationReason; decisionSource?: string }[] = [
 				{ reason: { type: ToolConfirmKind.UserAction }, approved: true, confirmed: ToolCallConfirmationReason.UserAction, decisionSource: 'human_response' },
