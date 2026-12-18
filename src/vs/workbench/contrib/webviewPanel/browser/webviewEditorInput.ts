@@ -22,6 +22,12 @@ export interface WebviewInputInitInfo {
 	readonly providedId: string | undefined;
 	readonly name: string;
 	readonly iconPath: WebviewIconPath | undefined;
+
+	/**
+	 * The identifier of the resource of the webview, so that a webview revived from serialization keeps the resource it had.
+	 * A new one when undefined.
+	 */
+	readonly resourceId?: string;
 }
 
 export class WebviewInput extends EditorInput {
@@ -46,7 +52,7 @@ export class WebviewInput extends EditorInput {
 		return EditorInputCapabilities.Readonly | EditorInputCapabilities.Singleton | EditorInputCapabilities.CanDropIntoEditor;
 	}
 
-	private readonly _resourceId = generateUuid();
+	public readonly resourceId: string;
 
 	private _webviewTitle: string;
 	private _iconPath?: WebviewIconPath;
@@ -59,7 +65,7 @@ export class WebviewInput extends EditorInput {
 	get resource() {
 		return URI.from({
 			scheme: Schemas.webviewPanel,
-			path: `webview-panel/webview-${this.providerId}-${this._resourceId}`
+			path: `webview-panel/webview-${this.providerId}-${this.resourceId}`
 		});
 	}
 
@@ -75,6 +81,7 @@ export class WebviewInput extends EditorInput {
 
 		this.viewType = init.viewType;
 		this.providerId = init.providedId;
+		this.resourceId = init.resourceId ?? generateUuid();
 
 		this._webviewTitle = init.name;
 		this._iconPath = init.iconPath;

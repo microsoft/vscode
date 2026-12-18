@@ -146,9 +146,15 @@ suite('Agent Host Provider Integration — Copilot native extensions', function 
 		const chat = URI.parse(buildDefaultChatUri(session.toString()));
 		const context: IAgentChatContext = { resource: session, owner: fixedChatOwnerRef(session), sessionSettings: undefined, launchWorkingDirectories: undefined, workspaceless: false };
 		assert.ok(await copilot.chats.createChat(chat, context, { deferBacking: true, model: { id: 'gpt-4o' }, workingDirectories: [URI.file(workspace)] }));
+		// An extension asks to start in the turn that first needs it, as a confirmation of its own.
+		const launchConfirmations = new Set<string>();
 		store.add(copilot.onDidChatProgress(signal => {
 			if (signal.kind === 'pending_confirmation') {
 				copilot.respondToPermissionRequest(signal.state.toolCallId, true);
+			} else if (signal.kind === 'action' && signal.action.type === ActionType.ChatToolCallStart && signal.action.toolName === 'extension_permission_consent') {
+				launchConfirmations.add(signal.action.toolCallId);
+			} else if (signal.kind === 'action' && signal.action.type === ActionType.ChatToolCallReady && launchConfirmations.delete(signal.action.toolCallId)) {
+				copilot.respondToPermissionRequest(signal.action.toolCallId, true, { selectedOptionId: 'allow-once' });
 			}
 		}));
 		let turns = 0;
@@ -174,7 +180,7 @@ suite('Agent Host Provider Integration — Copilot native extensions', function 
 		return { copilot, session, chat, context, send };
 	}
 
-	test('reports a lazy canvas extension as dormant until a canvas opened from the UI starts it once, and runs its action for the model', async function () {
+	test('starts a dormant extension from a trusted workspace on first canvas open without prompting, and runs its action for the model', async function () {
 		this.timeout(180_000);
 		const workspace = join(directory, 'workspace');
 		const extensionDirectory = join(workspace, '.github', 'extensions', 'lazy-canvas');
@@ -218,13 +224,15 @@ await joinSession({
 			}
 		}));
 		const status = async () => (await copilot.listAgentExtensions(session, chat)).extensions.find(extension => extension.id === 'project:lazy-canvas')?.status;
-		const open = async () => (await copilot.openSessionCanvas(session, { canvasId: 'lazy-canvas', extensionId: 'project:lazy-canvas', instanceId: 'lazy' }, chat, context)).kind;
+		const request = { canvasId: 'lazy-canvas', extensionId: 'project:lazy-canvas', instanceId: 'lazy' };
+		const open = () => copilot.openSessionCanvas(session, request, chat, context);
 
 		const beforeFirstOpen = { status: await status(), definitions: await copilot.listSessionCanvases(session, chat, context), launches: await launches() };
 		const firstOpen = await open();
+		assert.strictEqual(firstOpen.kind, 'opened');
 		await retry(async () => assert.ok(canvases.some(canvas => canvas.instanceId === 'lazy' && canvas.uri)), 100, 300);
-		const afterFirstOpen = { result: firstOpen, uri: canvases.findLast(canvas => canvas.instanceId === 'lazy')?.uri, status: await status(), launches: await launches() };
-		const repeatedOpen = { result: await open(), launches: await launches() };
+		const afterFirstOpen = { uri: canvases.findLast(canvas => canvas.instanceId === 'lazy')?.uri, status: await status(), launches: await launches() };
+		const repeatedOpen = { result: (await open()).kind, launches: await launches() };
 		toolCallsByPrompt.set('RUN_CANVAS_ACTION', [{ name: 'invoke_canvas_action', arguments: { instanceId: 'lazy', actionName: 'record', input: { label: 'from-model' } } }]);
 		await send('RUN_CANVAS_ACTION');
 
@@ -240,7 +248,7 @@ await joinSession({
 				definitions: [{ canvasId: 'lazy-canvas', extensionId: 'project:lazy-canvas', extensionSource: 'project', extensionName: 'lazy-canvas', displayName: 'Lazy canvas', description: 'Starts on first use.', requiresInput: false, actionCount: 1 }],
 				launches: 0,
 			},
-			afterFirstOpen: { result: 'opened', uri: 'http://127.0.0.1:43119/lazy', status: 'running', launches: 1 },
+			afterFirstOpen: { uri: 'http://127.0.0.1:43119/lazy', status: 'running', launches: 1 },
 			repeatedOpen: { result: 'opened', launches: 1 },
 			action: { results: [{ result: { instanceId: 'lazy', labels: ['from-model'] } }], launches: 1 },
 			unexpectedRequests: [],

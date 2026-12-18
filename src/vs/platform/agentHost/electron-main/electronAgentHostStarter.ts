@@ -90,6 +90,7 @@ export class ElectronAgentHostStarter extends Disposable implements IAgentHostSt
 			}
 		}));
 		this._register(this._lifecycleMainService.onWillShutdown(event => this._onWillShutdown.fire({
+			restart: this._lifecycleMainService.willRestart,
 			join: promise => event.join('join.agentHost', promise),
 		})));
 
@@ -294,7 +295,7 @@ export class ElectronAgentHostStarter extends Disposable implements IAgentHostSt
 				client,
 				store,
 				onDidProcessExit: exitDiagnostics.onDidExit,
-				shutdown: () => managementService.shutdown(),
+				shutdown: options => managementService.shutdown(options),
 			};
 		} catch (error) {
 			store.dispose();

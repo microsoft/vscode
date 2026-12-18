@@ -181,6 +181,38 @@ const CAPTURED_DOMAINS = ['Browser', 'Target'];
 
 	// #endregion
 
+	(vscode.env.remoteName ? test.skip : test)('only accepts page targets for view operations', async function () {
+		this.timeout(30_000);
+
+		const tab = await window.openBrowserTab('');
+		const session = await tab.startCDPSession();
+		const { cdpSend, waitForEvent } = createHarness(session);
+		try {
+			const { targetInfos } = await cdpSend('Target.getTargets');
+			const pageTarget = targetInfos.find((target: { type: string }) => target.type === 'page');
+			const { sessionId } = await cdpSend('Target.attachToTarget', { targetId: pageTarget.targetId, flatten: true });
+			await cdpSend('Target.setAutoAttach', { autoAttach: true, flatten: true, waitForDebuggerOnStart: false }, sessionId);
+			const workerAttached = waitForEvent(msg => msg.method === 'Target.attachedToTarget' && msg.params?.targetInfo?.type === 'worker');
+			const pageUrl = vscode.Uri.file(path.join(workspace.rootPath!, 'index.html')).toString();
+			await cdpSend('Page.navigate', { url: pageUrl }, sessionId);
+			const workerId = (await workerAttached).params.targetInfo.targetId;
+
+			assert.deepStrictEqual(await cdpSend('Target.closeTarget', { targetId: workerId }), { success: false });
+			await assert.rejects(cdpSend('Target.activateTarget', { targetId: workerId }), /Can only activate BrowserView page targets/);
+			await assert.rejects(cdpSend('Browser.getWindowForTarget', { targetId: workerId }), /Can only get window for BrowserView page targets/);
+
+			const result = await cdpSend('Runtime.evaluate', {
+				expression: 'sendMessage("page still open")',
+				awaitPromise: true,
+				returnByValue: true,
+			}, sessionId);
+			assert.strictEqual(result.result.value, 'page still open');
+			await cdpSend('Target.closeTarget', { targetId: pageTarget.targetId });
+		} finally {
+			await session.close();
+		}
+	});
+
 	// Loads `file:///<workspaceFolder>/index.html`. Skipped in remote
 	// workspaces: the workspace folder is a `vscode-remote://` URI so it
 	// isn't added to the local `file://` trust allowlist, and the harness
@@ -291,11 +323,12 @@ const CAPTURED_DOMAINS = ['Browser', 'Target'];
 			{ direction: 'recv', method: 'Target.targetInfoChanged', params: { targetInfo: { attached: false, browserContextId: '<context-0>', canAccessOpener: false, parentFrameId: '<frame-0>', parentId: '<target-1>', targetId: '<target-2>', title: '<omitted>/worker.js', type: 'worker', url: '<omitted>/worker.js', vscodeBrowserViewId: '<browser-view-0>' } }, sessionId: '<session-0>' },
 			{ direction: 'recv', method: 'Target.attachedToTarget', params: { sessionId: '<session-2>', targetInfo: { attached: true, browserContextId: '<context-0>', canAccessOpener: false, parentFrameId: '<frame-0>', parentId: '<target-1>', targetId: '<target-2>', title: '<omitted>/worker.js', type: 'worker', url: '<omitted>/worker.js', vscodeBrowserViewId: '<browser-view-0>' }, waitingForDebugger: true }, sessionId: '<session-1>' },
 			{ direction: 'send', method: 'Target.closeTarget', params: { targetId: '<target-1>' }, sessionId: '<session-0>' },
+			{ direction: 'recv', method: 'Target.targetInfoChanged', params: { targetInfo: { attached: false, browserContextId: '<context-0>', canAccessOpener: false, parentFrameId: '<frame-0>', parentId: '<target-1>', targetId: '<target-2>', title: '<omitted>/worker.js', type: 'worker', url: '<omitted>/worker.js', vscodeBrowserViewId: '<browser-view-0>' } }, sessionId: '<session-0>' },
+			{ direction: 'recv', method: 'Target.detachedFromTarget', params: { sessionId: '<session-2>', targetId: '<target-2>' }, sessionId: '<session-1>' },
+			{ direction: 'recv', method: 'Target.targetDestroyed', params: { targetId: '<target-2>' }, sessionId: '<session-0>' },
 			{ direction: 'recv', method: 'Target.targetInfoChanged', params: { targetInfo: { attached: false, browserContextId: '<context-0>', canAccessOpener: false, targetId: '<target-1>', title: 'index.html', type: 'page', url: '<omitted>/index.html', vscodeBrowserViewId: '<browser-view-0>' } }, sessionId: '<session-0>' },
 			{ direction: 'recv', method: 'Target.detachedFromTarget', params: { sessionId: '<session-1>', targetId: '<target-1>' }, sessionId: '<session-0>' },
 			{ direction: 'recv', method: 'Target.targetDestroyed', params: { targetId: '<target-1>' }, sessionId: '<session-0>' },
-			{ direction: 'recv', method: 'Target.targetInfoChanged', params: { targetInfo: { attached: false, browserContextId: '<context-0>', canAccessOpener: false, parentFrameId: '<frame-0>', parentId: '<target-1>', targetId: '<target-2>', title: '<omitted>/worker.js', type: 'worker', url: '<omitted>/worker.js', vscodeBrowserViewId: '<browser-view-0>' } }, sessionId: '<session-0>' },
-			{ direction: 'recv', method: 'Target.detachedFromTarget', params: { sessionId: '<session-2>', targetId: '<target-2>' }, sessionId: '<session-1>' },
 			{ direction: 'resp', method: 'Target.closeTarget', result: { success: true } },
 		];
 		assert.deepStrictEqual(actual, expected);

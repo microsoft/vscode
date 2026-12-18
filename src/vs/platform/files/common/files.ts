@@ -137,9 +137,10 @@ export interface IFileService {
 	 * Attempts to resolve the real path of the provided resource. The real path can be
 	 * different from the resource path for example when it is a symlink.
 	 *
-	 * Will return `undefined` if the real path cannot be resolved.
+	 * Returns `undefined` if the provider does not support realpath. Use `strict`
+	 * when callers need resolution errors instead of a best-effort path.
 	 */
-	realpath(resource: URI): Promise<URI | undefined>;
+	realpath(resource: URI, options?: IFileRealpathOptions): Promise<URI | undefined>;
 
 	/**
 	 * Finds out if a file/folder identified by the resource exists.
@@ -170,9 +171,13 @@ export interface IFileService {
 	 * The optional parameter overwrite can be set to replace an existing file at the location.
 	 * Atomic moves require a provider with `FileAtomicRename` support and never fall back to copying or deleting the target.
 	 *
+	 * The optional cancellation token can stop a move across file system providers while
+	 * the contents are being copied. A cancelled move leaves the source in place, removes
+	 * the partially copied target and rejects with a `CancellationError`.
+	 *
 	 * Emits a `FileOperation.MOVE` file operation event when successful.
 	 */
-	move(source: URI, target: URI, overwrite?: boolean, options?: { readonly atomic?: boolean }): Promise<IFileStatWithMetadata>;
+	move(source: URI, target: URI, overwrite?: boolean, options?: { readonly atomic?: boolean }, token?: CancellationToken): Promise<IFileStatWithMetadata>;
 
 	/**
 	 * Find out if a move operation is possible given the arguments. No changes on disk will
@@ -184,9 +189,14 @@ export interface IFileService {
 	 * Copies the file/folder to a path identified by the resource. A folder is copied
 	 * recursively.
 	 *
+	 * The optional cancellation token can stop a copy that is performed by reading and
+	 * writing the contents, such as a copy across file system providers. A cancelled copy
+	 * removes the partially copied target and rejects with a `CancellationError`. Copies
+	 * that a file system provider performs natively cannot be stopped once started.
+	 *
 	 * Emits a `FileOperation.COPY` file operation event when successful.
 	 */
-	copy(source: URI, target: URI, overwrite?: boolean): Promise<IFileStatWithMetadata>;
+	copy(source: URI, target: URI, overwrite?: boolean, token?: CancellationToken): Promise<IFileStatWithMetadata>;
 
 	/**
 	 * Find out if a copy operation is possible given the arguments. No changes on disk will
@@ -692,7 +702,8 @@ export interface IFileSystemProvider {
 
 	stat(resource: URI): Promise<IStat>;
 	mkdir(resource: URI): Promise<void>;
-	readdir(resource: URI): Promise<[string, FileType][]>;
+	/** Providers can stop early with FileTooLarge when maxChildren is exceeded. Never return a partial listing. */
+	readdir(resource: URI, maxChildren?: number): Promise<[string, FileType][]>;
 	delete(resource: URI, opts: IFileDeleteOptions): Promise<void>;
 
 	rename(from: URI, to: URI, opts: IFileOverwriteOptions): Promise<void>;
@@ -1342,6 +1353,9 @@ export interface IFileStat extends IBaseFileStat {
 	 * The children of the file stat or undefined if none.
 	 */
 	children: IFileStat[] | undefined;
+
+	/** The directory exceeded the requested maxChildren and its children were left unresolved. */
+	readonly childrenLimitExceeded?: boolean;
 }
 
 export interface IFileStatWithMetadata extends IFileStat, IBaseFileStatWithMetadata {
@@ -1448,6 +1462,9 @@ export interface IWriteFileOptions {
 }
 
 export interface IResolveFileOptions {
+
+	/** Maximum immediate children per directory, including recursively resolved directories. */
+	readonly maxChildren?: number;
 
 	/**
 	 * Automatically continue resolving children of a directory until the provided resources

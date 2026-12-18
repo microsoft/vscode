@@ -4,11 +4,13 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import sinon from 'sinon';
+import { mainWindow } from '../../../../base/browser/window.js';
 import { IME } from '../../../../base/common/ime.js';
 import { DisposableStore, toDisposable } from '../../../../base/common/lifecycle.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import { TabFocus } from '../../../browser/config/tabFocus.js';
-import { MouseTargetType } from '../../../browser/editorBrowser.js';
+import { ContentWidgetPositionPreference, MouseTargetType } from '../../../browser/editorBrowser.js';
 import { CodeEditorWidget } from '../../../browser/widget/codeEditor/codeEditorWidget.js';
 import { EditorOption } from '../../../common/config/editorOptions.js';
 import { Position } from '../../../common/core/position.js';
@@ -140,6 +142,51 @@ suite('CodeEditorWidget', () => {
 				actions: ['Find and Replace', 'Increase Multi Cursor Limit'],
 			});
 		});
+	});
+
+	test('cursorShape rounds only line cursors without restarting their blink', () => {
+		// Keep animation frames real: a frame queued on a fake clock never runs after restore(),
+		// which leaves dom.ts's animation frame scheduler stuck for every later test.
+		const clock = sinon.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
+		const store = disposables.add(new DisposableStore());
+		const container = document.createElement('div');
+		document.body.appendChild(container);
+		store.add(toDisposable(() => container.remove()));
+		try {
+			const instantiationService = createCodeEditorServices(store);
+			const editor = store.add(instantiationService.createInstance(CodeEditorWidget, container, { cursorBlinking: 'blink' }, { contributions: [] }));
+			editor.setModel(store.add(createTextModel('test')));
+			editor.focus();
+			editor.render();
+
+			const cursor = container.querySelector('.cursors-layer > .cursor');
+			assert.ok(cursor);
+			const getStyle = () => mainWindow.getComputedStyle(cursor);
+			const radii = [getStyle().borderRadius];
+
+			clock.tick(750);
+			const visibility = [getStyle().visibility];
+			editor.updateOptions({ cursorShape: 'rounded' });
+			radii.push(getStyle().borderRadius);
+			visibility.push(getStyle().visibility);
+			clock.tick(250);
+			visibility.push(getStyle().visibility);
+
+			editor.updateOptions({ cursorStyle: 'block' });
+			radii.push(getStyle().borderRadius);
+			editor.updateOptions({ cursorStyle: 'line-thin' });
+			radii.push(getStyle().borderRadius);
+			editor.updateOptions({ cursorShape: 'square' });
+			radii.push(getStyle().borderRadius);
+
+			assert.deepStrictEqual({ radii, visibility }, {
+				radii: ['0px', '9999px', '0px', '9999px', '0px'],
+				visibility: ['hidden', 'hidden', 'visible'],
+			});
+		} finally {
+			store.dispose();
+			clock.restore();
+		}
 	});
 
 	test('onDidChangeModelDecorations', () => {
@@ -434,6 +481,35 @@ suite('CodeEditorWidget', () => {
 		viewLines.dispatchEvent(new MouseEvent('mouseup', init));
 
 		assert.deepStrictEqual(targets, [{ type: MouseTargetType.CONTENT_EMPTY, position: new Position(1, 1) }]);
+	});
+
+	test('issue #271597: an overflowing content widget as wide as the window keeps clear of both window edges', () => {
+		const container = document.createElement('div');
+		container.style.position = 'fixed';
+		container.style.top = '0';
+		container.style.left = '0';
+		document.body.appendChild(container);
+		disposables.add(toDisposable(() => container.remove()));
+
+		const windowWidth = mainWindow.innerWidth;
+		const instantiationService = createCodeEditorServices(disposables);
+		const editor = disposables.add(instantiationService.createInstance(CodeEditorWidget, container, { fixedOverflowWidgets: true, minimap: { enabled: false } }, { contributions: [] }));
+		editor.setModel(disposables.add(createTextModel('line1\nline2\nline3')));
+		editor.layout({ width: windowWidth, height: 200 });
+
+		const widgetNode = document.createElement('div');
+		widgetNode.style.width = `${windowWidth}px`;
+		widgetNode.style.height = '20px';
+		editor.addContentWidget({
+			getId: () => 'test.wideOverflowingContent',
+			allowEditorOverflow: true,
+			getDomNode: () => widgetNode,
+			getPosition: () => ({ position: new Position(2, 1), preference: [ContentWidgetPositionPreference.BELOW] })
+		});
+		editor.render(true);
+
+		const rect = widgetNode.getBoundingClientRect();
+		assert.deepStrictEqual({ left: rect.left, right: rect.right }, { left: 15, right: windowWidth - 15 });
 	});
 
 });

@@ -111,7 +111,7 @@ suite('AgentHostSkillCompletionProvider', () => {
 	}
 
 	async function run(provider: AgentHostSkillCompletionProvider, text: string, offset = text.length) {
-		return provider.provideCompletionItems({ kind: CompletionItemKind.UserMessage, channel: 'mock:/session', text, offset }, { chat: undefined }, CancellationToken.None);
+		return provider.provideCompletionItems({ kind: CompletionItemKind.UserMessage, channel: 'mock:/session', text, offset }, { session: 'mock:/session', chat: undefined }, CancellationToken.None);
 	}
 
 	test('announces slash as a trigger character', () => {
@@ -144,6 +144,33 @@ suite('AgentHostSkillCompletionProvider', () => {
 				},
 			},
 		}]);
+	});
+
+	test('completes skills when the channel is a chat URI using context.session', async () => {
+		const session = 'mock:/session';
+		const chat = buildDefaultChatUri(session);
+		const agent = new MockAgent('mock');
+		agent.getSessionCustomizations = async () => [
+			plugin('my-skill', [skill('agent-host-docs', 'Use this skill when working on Agent Host code')]),
+		];
+		const provider = disposables.add(new AgentHostSkillCompletionProvider(
+			s => s.toString() === session ? agent : undefined,
+			async s => ({ chat: URI.parse(buildDefaultChatUri(s)), context: createTestAgentChatContext(s, s) }),
+			createSessionDataService(disposables.add(new TestSessionDatabase())),
+		));
+
+		const [withSession, withoutSession] = await Promise.all([
+			provider.provideCompletionItems({ kind: CompletionItemKind.UserMessage, channel: chat, text: '/', offset: 1 }, { session, chat }, CancellationToken.None),
+			provider.provideCompletionItems({ kind: CompletionItemKind.UserMessage, channel: chat, text: '/', offset: 1 }, { session: undefined, chat: undefined }, CancellationToken.None),
+		]);
+
+		assert.deepStrictEqual({
+			withSession: withSession.map(item => item.insertText),
+			withoutSession,
+		}, {
+			withSession: ['/my-skill:agent-host-docs '],
+			withoutSession: [],
+		});
 	});
 
 	test('offers the skills the session published without waiting for the agent to resolve them', async () => {
@@ -641,6 +668,29 @@ suite('AgentHostSkillCompletionProvider', () => {
 			{ insertText: '/skills:alpha ', rangeStart: 4, rangeEnd: 5 },
 			{ insertText: '/skills:beta ', rangeStart: 4, rangeEnd: 5 },
 		]);
+	});
+
+	test('filters skills by the text before the cursor when a slash is typed before existing text', async () => {
+		const agent = new MockAgent('mock');
+		agent.getSessionCustomizations = async () => [plugin('pstack', [skill('poteto-mode'), skill('review')])];
+		const provider = createProvider(agent);
+		const draft = `Let's rebase, get Astra 6 review and address it.`;
+
+		const afterSlash = await run(provider, `/${draft}`, 1);
+		const afterPrefix = await run(provider, `/pot${draft}`, '/pot'.length);
+
+		assert.deepStrictEqual({
+			afterSlash: afterSlash.map(item => ({ insertText: item.insertText, rangeStart: item.rangeStart, rangeEnd: item.rangeEnd })),
+			afterPrefix: afterPrefix.map(item => ({ insertText: item.insertText, rangeStart: item.rangeStart, rangeEnd: item.rangeEnd })),
+		}, {
+			afterSlash: [
+				{ insertText: '/pstack:poteto-mode ', rangeStart: 0, rangeEnd: 1 },
+				{ insertText: '/pstack:review ', rangeStart: 0, rangeEnd: 1 },
+			],
+			afterPrefix: [
+				{ insertText: '/pstack:poteto-mode ', rangeStart: 0, rangeEnd: '/pot'.length },
+			],
+		});
 	});
 
 	test('does not complete slash tokens embedded in non-whitespace text', async () => {

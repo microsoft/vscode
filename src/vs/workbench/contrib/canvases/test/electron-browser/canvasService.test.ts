@@ -7,7 +7,7 @@ import assert from 'assert';
 import { DeferredPromise, timeout } from '../../../../../base/common/async.js';
 import { Emitter, Event } from '../../../../../base/common/event.js';
 import { Disposable } from '../../../../../base/common/lifecycle.js';
-import { observableValue, transaction } from '../../../../../base/common/observable.js';
+import { autorun, observableValue, transaction } from '../../../../../base/common/observable.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { mock, upcastPartial } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
@@ -18,6 +18,8 @@ import { TestInstantiationService } from '../../../../../platform/instantiation/
 import { NullLogService } from '../../../../../platform/log/common/log.js';
 import { INotification, INotificationHandle } from '../../../../../platform/notification/common/notification.js';
 import { TestNotificationService } from '../../../../../platform/notification/test/common/testNotificationService.js';
+import { IUriIdentityService } from '../../../../../platform/uriIdentity/common/uriIdentity.js';
+import { IWorkspace, IWorkspaceContextService } from '../../../../../platform/workspace/common/workspace.js';
 import { GroupModelChangeKind, IEditorIdentifier, ITextDiffEditorPane } from '../../../../common/editor.js';
 import { IChatEntitlementService } from '../../../../services/chat/common/chatEntitlementService.js';
 import { IEditorGroup, IEditorGroupsService, IEditorPart, IModalEditorPart } from '../../../../services/editor/common/editorGroupsService.js';
@@ -150,8 +152,13 @@ suite('CanvasService', () => {
 			get sentiment() { return { hidden }; },
 			onDidChangeSentiment: sentiment.event,
 		});
+		let folderLocation = URI.file('/workspace');
+		const workspaceContextService = upcastPartial<IWorkspaceContextService>({
+			getWorkspace: () => upcastPartial<IWorkspace>({ folders: [{ uri: folderLocation, name: 'workspace', index: 0, toResource: path => URI.joinPath(folderLocation, path) }] }),
+		});
+		const uriIdentityService = upcastPartial<IUriIdentityService>({ extUri: upcastPartial<IUriIdentityService['extUri']>({ getComparisonKey: uri => uri.toString() }) });
 		const service = store.add(new CanvasService(contextService, editorService, editorGroupsService, instantiationService, options?.browserService ?? upcastPartial<IBrowserViewWorkbenchService>({}), entitlementService,
-			new TestConfigurationService({ [CanvasesEnabledSettingId]: true }), new NullLogService(), notificationService));
+			new TestConfigurationService({ [CanvasesEnabledSettingId]: true }), new NullLogService(), notificationService, workspaceContextService, uriIdentityService));
 		return {
 			workingSetState, setActiveInput: (input: EditorInput | undefined) => { activeInput = input; },
 			owner, canvas, canvases, contexts, openRequests, visible, removed, opened, openOptions, openEditors, closed, moves, groupRestores, notifications, service, chatWindowOwners,
@@ -160,6 +167,8 @@ suite('CanvasService', () => {
 			hideAI: () => { hidden = true; sentiment.fire(); },
 			showAI: () => { hidden = false; sentiment.fire(); },
 			setModalActive: (value: boolean) => modalActive = value,
+			/** Switches the folder location of the single-folder workspace, as before its editors are swapped. */
+			setFolderLocation: (path: string) => folderLocation = URI.file(path),
 			setApplyingWorkingSet: (value: boolean) => {
 				applyingWorkingSet = value;
 				applyingWorkingSetChanged.fire(value);
@@ -183,10 +192,12 @@ suite('CanvasService', () => {
 		const model = upcastPartial<IBrowserViewModel>({ onWillDispose: Event.None, dispose: () => { } });
 		const observed: IBrowserViewModel[] = [];
 		let created = 0;
+		const colorSchemes: (string | undefined)[] = [];
 		const harness = createHarness({
 			browserService: upcastPartial<IBrowserViewWorkbenchService>({
-				createExternalBrowserView: async (_url, _source, _owner, onCreated) => {
+				createExternalBrowserView: async (_url, _source, _owner, onCreated, colorScheme) => {
 					created++;
+					colorSchemes.push(colorScheme);
 					await creation.p;
 					onCreated?.(model);
 					return loaded.p;
@@ -202,8 +213,8 @@ suite('CanvasService', () => {
 		const hostsAttachedWhileLoading = observed.length;
 		await loaded.complete(model);
 		const resolutions = await Promise.all([first, second]);
-		assert.deepStrictEqual({ created, hostsAttachedWhileLoading, sameModel: resolutions.every(result => result.model === model) }, {
-			created: 1, hostsAttachedWhileLoading: 2, sameModel: true,
+		assert.deepStrictEqual({ created, colorSchemes, hostsAttachedWhileLoading, sameModel: resolutions.every(result => result.model === model) }, {
+			created: 1, colorSchemes: ['theme'], hostsAttachedWhileLoading: 2, sameModel: true,
 		});
 	});
 
@@ -464,6 +475,142 @@ suite('CanvasService', () => {
 		harness.setApplyingWorkingSet(false);
 		await timeout(0);
 		assert.deepStrictEqual({ openedWhileApplying, reopened: harness.openEditors.length, opened: harness.opened.length }, { openedWhileApplying: 1, reopened: 1, opened: 2 });
+	});
+
+	suite('restores the canvas as the active tab at a folder location', () => {
+
+		/**
+		 * Switches to the folder location `path` while the canvas is the active editor or not, as the folder location
+		 * working sets do, and returns whether the canvas came back as a background tab.
+		 */
+		async function switchTo(harness: ReturnType<typeof createHarness>, path: string, active: boolean): Promise<boolean | undefined> {
+			const input = harness.opened[harness.opened.length - 1];
+			harness.setActiveInput(active ? input : undefined);
+			harness.setFolderLocation(path);
+			harness.setApplyingWorkingSet(true);
+			harness.setActiveInput(undefined);
+			harness.openEditors.length = 0;
+			input.dispose();
+			harness.setApplyingWorkingSet(false);
+			await timeout(0);
+			return harness.openOptions[harness.openOptions.length - 1]?.inactive;
+		}
+
+		async function createOpenHarness() {
+			const harness = createHarness();
+			harness.canvases.set([harness.canvas], undefined);
+			await timeout(0);
+			return harness;
+		}
+
+		test('in the background when a working set is applied without changing the location, as source control working sets are', async () => {
+			const harness = await createOpenHarness();
+			await switchTo(harness, '/worktree', true);
+			await switchTo(harness, '/workspace', true);
+			// The working set being applied restores a text editor as the active one, which the canvas must not replace.
+			const input = harness.opened[harness.opened.length - 1];
+			harness.setActiveInput(input);
+			harness.setApplyingWorkingSet(true);
+			harness.setActiveInput(upcastPartial<EditorInput>({}));
+			harness.openEditors.length = 0;
+			input.dispose();
+			harness.setApplyingWorkingSet(false);
+			await timeout(0);
+			assert.deepStrictEqual(harness.openOptions[harness.openOptions.length - 1]?.inactive, true);
+		});
+
+		test('active when it was the active editor there, as after visiting a worktree', async () => {
+			const harness = await createOpenHarness();
+			assert.deepStrictEqual([
+				await switchTo(harness, '/worktree', true),
+				await switchTo(harness, '/workspace', true),
+			], [false, false]);
+		});
+
+		test('in the background when another editor was active there, although it was the active editor at the worktree', async () => {
+			const harness = await createOpenHarness();
+			assert.deepStrictEqual([
+				await switchTo(harness, '/worktree', false),
+				await switchTo(harness, '/workspace', true),
+			], [true, true]);
+		});
+
+		test('as it was at the location left when visiting a location for the first time', async () => {
+			const harness = await createOpenHarness();
+			assert.deepStrictEqual([
+				await switchTo(harness, '/worktree1', true),
+				await switchTo(harness, '/worktree2', false),
+			], [false, true]);
+		});
+
+		test('in the background as remembered there when its owner stayed hidden across two location swaps', async () => {
+			const harness = await createOpenHarness();
+			await switchTo(harness, '/worktreeB', true);
+			await switchTo(harness, '/workspace', false);
+			harness.visible.set(new Set(), undefined);
+			await switchTo(harness, '/worktreeC', true);
+			await switchTo(harness, '/worktreeB', false);
+			harness.visible.set(new Set([canvasOwnerKey(harness.owner)]), undefined);
+			await timeout(0);
+			assert.deepStrictEqual({
+				opened: harness.opened.length,
+				inactive: harness.openOptions[harness.openOptions.length - 1]?.inactive,
+			}, { opened: 4, inactive: true });
+		});
+
+		test('active as it was at the location left when its owner stayed hidden across swaps to two locations it was not open at', async () => {
+			const harness = await createOpenHarness();
+			harness.visible.set(new Set(), undefined);
+			await switchTo(harness, '/worktreeC', true);
+			await switchTo(harness, '/worktreeD', false);
+			harness.visible.set(new Set([canvasOwnerKey(harness.owner)]), undefined);
+			await timeout(0);
+			assert.deepStrictEqual({
+				opened: harness.opened.length,
+				inactive: harness.openOptions[harness.openOptions.length - 1]?.inactive,
+			}, { opened: 2, inactive: false });
+		});
+
+		test('active when applying the editors of the location failed and its editor area is emptied instead', async () => {
+			const harness = await createOpenHarness();
+			const input = harness.opened[0];
+			harness.setActiveInput(input);
+			harness.setFolderLocation('/worktree');
+			harness.setApplyingWorkingSet(true);
+			harness.setActiveInput(undefined);
+			harness.openEditors.length = 0;
+			input.dispose();
+			const reopening = harness.delayOpen();
+			harness.setApplyingWorkingSet(false);
+			// The editor area is emptied while the canvas is still opening again after the failed apply.
+			harness.setApplyingWorkingSet(true);
+			harness.opened[harness.opened.length - 1].dispose();
+			await reopening.complete();
+			await timeout(0);
+			harness.setApplyingWorkingSet(false);
+			await timeout(0);
+			assert.deepStrictEqual(harness.openOptions.slice(1).map(options => options?.inactive), [false, false]);
+		});
+
+		test('as it was at the location left once that location is the least recently left of too many', async () => {
+			const harness = await createOpenHarness();
+			await switchTo(harness, '/worktree0', false);
+			for (let i = 1; i <= 20; i++) {
+				await switchTo(harness, `/worktree${i}`, true);
+			}
+			assert.deepStrictEqual(await switchTo(harness, '/workspace', true), false);
+		});
+
+		test('as it was at the location left once the user closed it while another surface shows it, and showed it again', async () => {
+			const harness = createHarness({ presentedElsewhere: true });
+			harness.canvases.set([harness.canvas], undefined);
+			await timeout(0);
+			await switchTo(harness, '/worktree', false);
+			const input = harness.opened[harness.opened.length - 1];
+			input.dispose();
+			await harness.service.revealCanvas(input.reference);
+			assert.deepStrictEqual(await switchTo(harness, '/workspace', true), false);
+		});
 	});
 
 	test('closes the canvas of a hidden owner when the visible owner has not settled its canvases', async () => {
@@ -808,5 +955,36 @@ suite('CanvasService', () => {
 			canvasGone: { opens: 1, open: [] },
 			serviceDisposed: { opens: 1, open: [] },
 		});
+	});
+
+	test('reopenableCanvases does not re-emit on unrelated context or sibling canvas updates, and emits when a dismissed canvas changes', async () => {
+		const harness = createHarness();
+		const sibling: ICanvas = { ...harness.canvas, resource: URI.parse('canvas:/sibling'), instanceId: 'sibling', title: 'Sibling' };
+		harness.canvases.set([harness.canvas, sibling], undefined);
+		await timeout(0);
+		harness.opened[0].dispose();
+
+		let notifications = 0;
+		let latestTitles: string[] = [];
+		store.add(autorun(reader => {
+			latestTitles = harness.service.reopenableCanvases.read(reader).map(target => target.canvas.title);
+			notifications++;
+		}));
+		assert.deepStrictEqual({ notifications, latestTitles }, { notifications: 1, latestTitles: ['Preview'] });
+
+		// Unrelated peer context added: dismissed canvas is unchanged.
+		const peerOwner: ICanvasOwner = { providerId: 'local', session: URI.parse('session:/peer'), chat: URI.parse('chat:/peer') };
+		harness.contexts.set([...harness.contexts.get(), { owner: peerOwner, canvases: observableValue('peerCanvases', []) }], undefined);
+		assert.strictEqual(notifications, 1);
+
+		// Sibling canvas updated while the dismissed canvas reference is unchanged.
+		harness.canvases.set([harness.canvas, { ...sibling, title: 'Sibling Updated' }], undefined);
+		await timeout(0);
+		assert.strictEqual(notifications, 1);
+
+		// Dismissed canvas itself updates -> must re-emit.
+		harness.canvases.set([{ ...harness.canvas, title: 'Preview Updated' }, sibling], undefined);
+		await timeout(0);
+		assert.deepStrictEqual({ notifications, latestTitles }, { notifications: 2, latestTitles: ['Preview Updated'] });
 	});
 });

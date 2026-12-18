@@ -56,6 +56,8 @@ jobs:
     steps:
       - name: Checkout microsoft/vscode
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Setup Node.js
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
@@ -94,7 +96,7 @@ jobs:
         env:
           ELECTRON_SKIP_BINARY_DOWNLOAD: 1
           PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: 1
-          GITHUB_TOKEN: ${{ secrets.VSCODE_OSS }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Save pnpm store cache
         if: steps.pnpm-store.outputs.cache-hit != 'true'
@@ -118,7 +120,7 @@ jobs:
         if: steps.cache-builtin-extensions.outputs.cache-hit != 'true'
         run: node build/lib/builtInExtensions.ts
         env:
-          GITHUB_TOKEN: ${{ secrets.VSCODE_OSS }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
   linux:
     name: Linux
@@ -131,6 +133,8 @@ jobs:
     steps:
       - name: Checkout microsoft/vscode
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Setup Node.js
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
@@ -178,7 +182,7 @@ jobs:
             echo "pnpm install failed $i, trying again..."
           done
         env:
-          GITHUB_TOKEN: ${{ secrets.VSCODE_OSS }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Install dependencies
         if: steps.cache-electron.outputs.cache-hit != 'true'
@@ -200,7 +204,7 @@ jobs:
           VSCODE_ARCH: ${{ env.VSCODE_ARCH }}
           ELECTRON_SKIP_BINARY_DOWNLOAD: 1
           PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: 1
-          GITHUB_TOKEN: ${{ secrets.VSCODE_OSS }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Verify native optional dependency binaries
         if: steps.cache-electron.outputs.cache-hit != 'true'
@@ -213,7 +217,7 @@ jobs:
           arch: ${{ env.VSCODE_ARCH }}
           save-cache: 'true'
         env:
-          GITHUB_TOKEN: ${{ secrets.VSCODE_OSS }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       # The Linux browser tests install these browsers, see pr-linux-test.yml
       - name: Cache Playwright browsers
@@ -282,7 +286,7 @@ jobs:
   #         VSCODE_ARCH: ${{ env.VSCODE_ARCH }}
   #         ELECTRON_SKIP_BINARY_DOWNLOAD: 1
   #         PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: 1
-  #         GITHUB_TOKEN: ${{ secrets.VSCODE_OSS }}
+  #         GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
   #         # Avoid using dlopen to load Kerberos on macOS which can cause missing libraries
   #         # https://github.com/mongodb-js/kerberos/commit/04044d2814ad1d01e77f1ce87f26b03d86692cf2
   #         # flipped the default to support legacy linux distros which shouldn't happen
@@ -304,7 +308,7 @@ jobs:
   #         arch: ${{ env.VSCODE_ARCH }}
   #         save-cache: 'true'
   #       env:
-  #         GITHUB_TOKEN: ${{ secrets.VSCODE_OSS }}
+  #         GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
   #
   #     # The macOS browser tests install these browsers, see pr-darwin-test.yml
   #     - name: Cache Playwright browsers
@@ -361,6 +365,8 @@ jobs:
 
       - name: Checkout microsoft/vscode
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Setup Node.js
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
@@ -410,7 +416,7 @@ jobs:
           VSCODE_ARCH: ${{ env.VSCODE_ARCH }}
           ELECTRON_SKIP_BINARY_DOWNLOAD: 1
           PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: 1
-          GITHUB_TOKEN: ${{ secrets.VSCODE_OSS }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Verify native optional dependency binaries
         if: steps.cache-electron.outputs.cache-hit != 'true' || steps.pnpm-store.outputs.cache-hit != 'true'
@@ -427,7 +433,7 @@ jobs:
           arch: ${{ env.VSCODE_ARCH }}
           save-cache: 'true'
         env:
-          GITHUB_TOKEN: ${{ secrets.VSCODE_OSS }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       # The Windows smoke tests install this WSL release, see pr-win32-test.yml
       - name: Cache WSL installer
@@ -452,6 +458,8 @@ jobs:
     steps:
       - name: Checkout microsoft/vscode
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Setup Node.js
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
@@ -504,6 +512,8 @@ jobs:
     steps:
       - name: Checkout microsoft/vscode
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Setup Node.js
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0

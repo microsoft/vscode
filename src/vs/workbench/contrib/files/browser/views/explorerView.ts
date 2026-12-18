@@ -28,12 +28,14 @@ import { IEditorService, SIDE_GROUP, ACTIVE_GROUP } from '../../../../services/e
 import { IViewPaneOptions, ViewPane } from '../../../../browser/parts/views/viewPane.js';
 import { ILabelService } from '../../../../../platform/label/common/label.js';
 import { ExplorerDelegate, ExplorerDataSource, FilesRenderer, ICompressedNavigationController, FilesFilter, FileSorter, FileDragAndDrop, ExplorerCompressionDelegate, isCompressedFolderName, ExplorerFindProvider } from './explorerViewer.js';
-import { IThemeService, IFileIconTheme } from '../../../../../platform/theme/common/themeService.js';
+import { IThemeService, IFileIconTheme, registerThemingParticipant } from '../../../../../platform/theme/common/themeService.js';
+import { listActiveSelectionBackground, listFocusBackground, listFocusOutline } from '../../../../../platform/theme/common/colorRegistry.js';
+import { PANEL_BACKGROUND, SIDE_BAR_BACKGROUND } from '../../../../common/theme.js';
 import { IWorkbenchThemeService } from '../../../../services/themes/common/workbenchThemeService.js';
 import { ITreeContextMenuEvent, TreeVisibility } from '../../../../../base/browser/ui/tree/tree.js';
 import { MenuId, Action2, registerAction2 } from '../../../../../platform/actions/common/actions.js';
 import { ITelemetryService } from '../../../../../platform/telemetry/common/telemetry.js';
-import { ExplorerItem, NewExplorerItem } from '../../common/explorerModel.js';
+import { ExplorerItem, LargeFolderExplorerItem, NewExplorerItem } from '../../common/explorerModel.js';
 import { ResourceLabels } from '../../../../browser/labels.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../../platform/storage/common/storage.js';
 import { IAsyncDataTreeViewState } from '../../../../../base/browser/ui/tree/asyncDataTree.js';
@@ -242,7 +244,7 @@ export class ExplorerView extends ViewPane implements IExplorerView {
 		@ICommandService protected readonly commandService: ICommandService,
 		@IOpenerService openerService: IOpenerService,
 		@IAccessibilityService private readonly accessibilityService: IAccessibilityService,
-		@IEnvironmentService private readonly environmentService: IEnvironmentService
+		@IEnvironmentService private readonly environmentService: IEnvironmentService,
 	) {
 		super(options, keybindingService, contextMenuService, configurationService, contextKeyService, viewDescriptorService, instantiationService, openerService, themeService, hoverService);
 
@@ -336,7 +338,12 @@ export class ExplorerView extends ViewPane implements IExplorerView {
 			setHeader();
 			this.updateWorkspaceTitleCase();
 		}));
-		this._register(this.contextService.onDidChangeWorkbenchState(() => this.updateWorkspaceTitleCase()));
+		this._register(this.contextService.onDidChangeWorkbenchState(() => {
+			setHeader();
+			this.updateWorkspaceTitleCase();
+		}));
+		// In Agents mode the name follows the folders: the single folder's name, or the mode's name
+		this._register(this.contextService.onDidChangeWorkspaceFolders(setHeader));
 		this._register(this.labelService.onDidChangeFormatters(setHeader));
 		setHeader();
 	}
@@ -388,6 +395,9 @@ export class ExplorerView extends ViewPane implements IExplorerView {
 
 		// Also handle configuration updates
 		this._register(this.configurationService.onDidChangeConfiguration(e => this.onConfigurationUpdated(e)));
+
+		// The tree shows the single folder or the roots depending on the state, also when the folders stay the same
+		this._register(this.contextService.onDidChangeWorkbenchState(() => this.setTreeInput()));
 
 		this._register(this.onDidChangeBodyVisibility(async visible => {
 			if (visible) {
@@ -594,11 +604,15 @@ export class ExplorerView extends ViewPane implements IExplorerView {
 		}));
 
 		// Bind context keys
-		FilesExplorerFocusedContext.bindTo(this.tree.contextKeyService);
+		const filesExplorerFocused = FilesExplorerFocusedContext.bindTo(this.tree.contextKeyService);
 		ExplorerFocusedContext.bindTo(this.tree.contextKeyService);
 
 		// Update resource context based on focused element
-		this._register(this.tree.onDidChangeFocus(e => this.onFocusChanged(e.elements)));
+		this._register(this.tree.onDidChangeFocus(e => {
+			// Let the tree handle Enter instead of the file open/rename keybindings.
+			filesExplorerFocused.set(!(e.elements[0] instanceof LargeFolderExplorerItem));
+			this.onFocusChanged(e.elements);
+		}));
 		this.onFocusChanged([]);
 		// Open when selecting via keyboard
 		this._register(this.tree.onDidOpen(async e => {
@@ -615,6 +629,28 @@ export class ExplorerView extends ViewPane implements IExplorerView {
 					// Do not react if clicking on directories
 					return;
 				}
+				if (element instanceof LargeFolderExplorerItem) {
+					// Keyboard selection changes can also request a preview while navigating.
+					if (DOM.isKeyboardEvent(e.browserEvent) && e.editorOptions.preserveFocus) {
+						return;
+					}
+					if (DOM.isMouseEvent(e.browserEvent) && (e.browserEvent.button !== 0 || e.browserEvent.shiftKey || e.sideBySide)) {
+						return;
+					}
+					const folder = element.folder;
+					if (!folder.allowLargeFolder()) {
+						return;
+					}
+					if (folder !== this.tree.getInput()) {
+						this.tree.setFocus([folder]);
+					}
+					await this.tree.updateChildren(folder, false);
+					if (folder === this.tree.getInput() && !this.tree.getFocus().length) {
+						this.tree.focusFirst();
+					}
+					return;
+				}
+
 				this.telemetryService.publicLog2<WorkbenchActionExecutedEvent, WorkbenchActionExecutedClassification>('workbenchActionExecuted', { id: 'workbench.files.openFile', from: 'explorer' });
 				try {
 					this.delegate?.willOpenElement(e.browserEvent);
@@ -683,13 +719,13 @@ export class ExplorerView extends ViewPane implements IExplorerView {
 		const folders = this.contextService.getWorkspace().folders;
 		const resource = stat ? stat.resource : folders[folders.length - 1].uri;
 		stat = stat || this.explorerService.findClosest(resource);
-		this.resourceContext.set(resource);
+		this.resourceContext.set(stat instanceof LargeFolderExplorerItem ? undefined : resource);
 		this.folderContext.set(!!stat && stat.isDirectory);
 		this.readonlyContext.set(!!stat && !!stat.isReadonly);
 		this.parentReadonlyContext.set(Boolean(stat?.parent?.isReadonly));
 		this.rootContext.set(!!stat && stat.isRoot);
 
-		if (resource) {
+		if (resource && !(stat instanceof LargeFolderExplorerItem)) {
 			const overrides = resource ? this.editorResolverService.getEditors(resource).map(editor => editor.id) : [];
 			this.availableEditorIdsContext.set(overrides.join(','));
 		} else {
@@ -698,7 +734,7 @@ export class ExplorerView extends ViewPane implements IExplorerView {
 	}
 
 	private async onContextMenu(e: ITreeContextMenuEvent<ExplorerItem>): Promise<void> {
-		if (DOM.isEditableElement(e.browserEvent.target as HTMLElement)) {
+		if (e.element instanceof LargeFolderExplorerItem || DOM.isEditableElement(e.browserEvent.target as HTMLElement)) {
 			return;
 		}
 
@@ -729,7 +765,7 @@ export class ExplorerView extends ViewPane implements IExplorerView {
 		this.fileCopiedContextKey.set(await this.clipboardService.hasResources());
 		this.setContextKeys(stat);
 
-		const selection = this.tree.getSelection();
+		const selection = this.tree.getSelection().filter(item => !(item instanceof LargeFolderExplorerItem));
 
 		const roots = this.explorerService.roots; // If the click is outside of the elements pass the root resource if there is only one root. If there are multiple roots pass empty object.
 		let arg: URI | {};
@@ -837,6 +873,11 @@ export class ExplorerView extends ViewPane implements IExplorerView {
 		return DOM.getLargestChildWidth(parentNode, childNodes);
 	}
 
+	/** Whether the tree shows the single folder's contents without its root: in a folder window. */
+	private showsSingleFolder(): boolean {
+		return this.contextService.getWorkbenchState() === WorkbenchState.FOLDER;
+	}
+
 	setTreeInput(): Promise<void> {
 		return this.setTreeInputSequencer.queue(() => this.doSetTreeInput());
 	}
@@ -852,7 +893,7 @@ export class ExplorerView extends ViewPane implements IExplorerView {
 		}
 		const roots = this.explorerService.roots;
 		let input: ExplorerItem | ExplorerItem[] = roots[0];
-		if (this.contextService.getWorkbenchState() !== WorkbenchState.FOLDER || roots[0].error) {
+		if (!this.showsSingleFolder() || roots[0].error) {
 			// Display roots only when multi folder workspace
 			input = roots;
 		}
@@ -1086,6 +1127,33 @@ export class ExplorerView extends ViewPane implements IExplorerView {
 		super.dispose();
 	}
 }
+
+registerThemingParticipant((theme, collector) => {
+	const selectionBackground = theme.getColor(listActiveSelectionBackground);
+	const focusOutline = theme.getColor(listFocusOutline);
+	if (!selectionBackground || selectionBackground.isTransparent() || !focusOutline || !selectionBackground.equals(theme.getColor(listFocusBackground) ?? null)) {
+		return;
+	}
+	// Modifier-click can leave a deselected row focused. If both fills match, keep only the focus outline,
+	// provided it stays visible against every view location background the cleared row would expose.
+	const outlineIsVisible = [SIDE_BAR_BACKGROUND, PANEL_BACKGROUND].every(id => {
+		const background = theme.getColor(id);
+		return !!background?.isOpaque() && focusOutline.makeOpaque(background).getContrastRatio(background) >= 3;
+	});
+	if (outlineIsVisible) {
+		const row = '.monaco-workbench .explorer-folders-view > .monaco-list:focus .monaco-list-rows > .monaco-list-row.focused:not(.selected)';
+		collector.addRule(`${row} {
+			background-color: transparent;
+			color: inherit;
+		}`);
+		collector.addRule(`${row} .codicon {
+			color: inherit;
+		}`);
+		collector.addRule(`${row} .monaco-highlighted-label .highlight {
+			color: var(--vscode-list-highlightForeground);
+		}`);
+	}
+});
 
 export function createFileIconThemableTreeContainerScope(container: HTMLElement, themeService: IThemeService): IDisposable {
 	container.classList.add('file-icon-themable-tree');
