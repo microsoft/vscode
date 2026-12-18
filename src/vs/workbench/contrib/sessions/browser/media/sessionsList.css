@@ -402,6 +402,7 @@
 		left: var(--vscode-spacing-size360);
 	}
 
+	.monaco-list-row.session-quick-chat-row :is(.session-chat-twistie, .session-comparison-twistie),
 	.monaco-list-row .session-comparison-attempt-twistie {
 		top: var(--vscode-spacing-size60);
 	}

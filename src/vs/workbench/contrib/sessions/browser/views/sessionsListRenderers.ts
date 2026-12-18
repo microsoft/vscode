@@ -1712,7 +1712,6 @@ export class SessionItemRenderer implements ITreeRenderer<SessionListItem, Fuzzy
 		if (!isSessionItem(element)) {
 			return;
 		}
-		template.container.closest('.monaco-list-row')?.classList.toggle('sessions-disclosure-row', node.collapsible);
 		this.renderSession(element, template, node.collapsible, node.filterData && createMatches(node.filterData));
 		this.options.onDidRenderElement?.(element, template.container, template.elementDisposables);
 	}
@@ -1725,6 +1724,8 @@ export class SessionItemRenderer implements ITreeRenderer<SessionListItem, Fuzzy
 
 	private renderSession(element: ISession, template: ISessionItemTemplate, collapsible: boolean, matches?: IMatch[]): void {
 		template.elementDisposables.clear();
+		const row = template.container.closest('.monaco-list-row');
+		row?.classList.toggle('sessions-disclosure-row', collapsible);
 		const scheduledSessionResources = this.rowConfig.scheduledSessionResources;
 		this.scheduledIndicatorRenderer.render(reader => element.mainChat.read(reader).resource, template, () => this.options.focusSession?.(element),
 			scheduledSessionResources ? reader => scheduledSessionResources.read(reader).has(element.resource.toString()) : undefined);
@@ -2058,7 +2059,9 @@ export class SessionItemRenderer implements ITreeRenderer<SessionListItem, Fuzzy
 			template.container.classList.toggle('in-progress', sessionStatus === SessionStatus.InProgress);
 			template.container.classList.toggle('needs-input', sessionStatus === SessionStatus.NeedsInput);
 			template.container.classList.toggle('unread', !isRead && !isArchived);
-			template.container.classList.toggle('quick-chat', isQuickChat && this.rowConfig.useCompactQuickChatRows && isTitleOnlySession(element, reader, this.rowConfig));
+			const compactQuickChat = isQuickChat && this.rowConfig.useCompactQuickChatRows && isTitleOnlySession(element, reader, this.rowConfig);
+			template.container.classList.toggle('quick-chat', compactQuickChat);
+			row?.classList.toggle('session-quick-chat-row', compactQuickChat);
 			const titleOnlyAttempt = isTitleOnlyComparisonAttempt(element, reader, this.rowConfig);
 			template.container.classList.toggle('title-only', titleOnlyAttempt);
 			let showComparisonAttemptStatus = titleOnlyAttempt && !inline && (this.options.shouldShowComparisonAttemptStatus?.(element, reader) ?? true);

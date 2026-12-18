@@ -272,6 +272,7 @@ suite('Sessions - SessionsList', () => {
 			);
 			const container = harness.createContainer(400, 500);
 			container.style.setProperty('--vscode-spacing-size60', '6px');
+			container.style.setProperty('--vscode-spacing-size80', '8px');
 			container.style.setProperty('--vscode-spacing-size120', '12px');
 			container.style.setProperty('--vscode-spacing-size160', '16px');
 			container.style.setProperty('--vscode-codiconFontSize', '16px');
@@ -386,8 +387,11 @@ suite('Sessions - SessionsList', () => {
 			const { list, fixture } = render(false, true, true);
 			const describe = () => {
 				const row = list.getItemRow({ session: fixture.session.resource })!;
+				const twistie = row.querySelector('.session-chat-twistie.collapsible')!;
+				const icon = row.querySelector('.session-icon')!;
 				return {
 					singleLine: row.querySelector('.session-item')!.classList.contains('quick-chat'),
+					twistieOffset: twistie.getBoundingClientRect().top - icon.getBoundingClientRect().top,
 					leading: row.querySelector('.session-item > .session-icon .codicon:not([data-icon-fading-out])')?.className,
 					summary: row.querySelector('.session-nested-summary')?.textContent,
 				};
@@ -397,9 +401,9 @@ suite('Sessions - SessionsList', () => {
 			const collapsed = describe();
 			clickRow(list.getItemRow({ session: fixture.session.resource })!.querySelector<HTMLElement>('.monaco-tl-twistie')!);
 			assert.deepStrictEqual({ working, collapsed, expanded: describe() }, {
-				working: { singleLine: true, leading: 'codicon codicon-session-in-progress', summary: undefined },
-				collapsed: { singleLine: false, leading: 'codicon codicon-report-question', summary: '1 needs input' },
-				expanded: { singleLine: true, leading: 'codicon codicon-circle-small-filled', summary: undefined },
+				working: { singleLine: true, twistieOffset: 0, leading: 'codicon codicon-session-in-progress', summary: undefined },
+				collapsed: { singleLine: false, twistieOffset: 0, leading: 'codicon codicon-report-question', summary: '1 needs input' },
+				expanded: { singleLine: true, twistieOffset: 0, leading: 'codicon codicon-circle-small-filled', summary: undefined },
 			});
 		});
 
