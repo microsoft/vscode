@@ -2476,6 +2476,8 @@ export interface IInputModel extends IIntendedModelHolder {
 export const enum ChatInputStateOrigin {
 	/** Pushed in by a draft sync from another client. Not a local user edit. */
 	Remote = 'remote',
+	/** A remote model selection merged into a draft with unpublished local edits. */
+	RemoteModel = 'remoteModel',
 }
 
 /**
