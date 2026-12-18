@@ -17456,6 +17456,44 @@ suite('ChatListRenderer', () => {
 			});
 		});
 
+		test('keeps explicit approvals out of Allow All but selectable from the active confirmation', () => {
+			const context = createConfirmationRenderer();
+			const individual = toolCallStateToInvocation({
+				status: ToolCallStatus.PendingConfirmation,
+				toolCallId: 'individual',
+				toolName: 'read_resource',
+				displayName: 'Read Resource',
+				invocationMessage: 'Read the guide from the library',
+				confirmationTitle: 'Read the guide?',
+				_meta: { 'vscode.requiresExplicitApproval': true },
+				options: [
+					{ id: 'allow-once', label: 'Allow Once', kind: ConfirmationOptionKind.Approve },
+					{ id: 'not-now', label: 'Not Now', kind: ConfirmationOptionKind.Deny, group: 2 },
+				],
+			}, undefined, context.model.sessionResource, 'local');
+			const ordinary = createPendingTool('ordinary');
+			context.model.acceptResponseProgress(context.request, individual);
+			context.model.acceptResponseProgress(context.request, ordinary);
+			const carousel = context.carousel!;
+			const allowAll = carousel.domNode.querySelector<HTMLElement>('.chat-tool-carousel-allow-all-button')!;
+			const bulkHidden = allowAll.offsetHeight === 0;
+			carousel.allowAll();
+			const afterBulk = [individual, ordinary].map(tool => tool.state.get().type);
+			carousel.acceptActiveConfirmation();
+			const individualState = individual.state.get();
+			assert.deepStrictEqual({
+				bulkHidden,
+				afterBulk,
+				confirmed: individualState.type === IChatToolInvocation.StateKind.Executing ? individualState.confirmed : undefined,
+				pending: carousel.activeToolConfirmation?.toolCallId,
+			}, {
+				bulkHidden: true,
+				afterBulk: [IChatToolInvocation.StateKind.WaitingForConfirmation, IChatToolInvocation.StateKind.WaitingForConfirmation],
+				confirmed: { type: ToolConfirmKind.UserAction, selectedButton: 'allow-once', selectedButtonKind: ConfirmationOptionKind.Approve },
+				pending: 'ordinary',
+			});
+		});
+
 		test('Accept and Skip commands target the selected historical approval rather than the latest response', () => {
 			const context = createConfirmationRenderer();
 			store.add(registerChatToolActions());

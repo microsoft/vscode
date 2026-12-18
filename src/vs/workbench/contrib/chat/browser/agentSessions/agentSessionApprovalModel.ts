@@ -134,7 +134,8 @@ export class AgentSessionApprovalModel extends Disposable {
 				}
 
 				for (const part of response.pendingToolInvocations.read(reader)) {
-					if (part.presentation === 'hidden' || (part.toolSpecificData?.kind === 'modifiedFilesConfirmation' && part.toolSpecificData.options.length !== 1)) {
+					if (part.presentation === 'hidden' || IChatToolInvocation.requiresExplicitApproval(part, reader)
+						|| (part.toolSpecificData?.kind === 'modifiedFilesConfirmation' && part.toolSpecificData.options.length !== 1)) {
 						continue;
 					}
 					const state = part.state.read(reader);

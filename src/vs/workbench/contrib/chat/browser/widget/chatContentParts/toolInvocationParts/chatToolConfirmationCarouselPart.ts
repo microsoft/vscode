@@ -175,6 +175,10 @@ export class ChatToolConfirmationCarouselPart extends Disposable {
 		return this.tools.size > 1 && this.tools.size === this.items.length;
 	}
 
+	private get canAllowAll(): boolean {
+		return this.canConfirmAll && ![...this.tools.values()].some(item => IChatToolInvocation.requiresExplicitApproval(item.tool));
+	}
+
 	get activeQuestion(): ChatQuestionCarouselPart | undefined {
 		const item = this.items[this.activeIndex];
 		return item && !isToolItem(item) ? item : undefined;
@@ -479,7 +483,7 @@ export class ChatToolConfirmationCarouselPart extends Disposable {
 			dom.hide(this.agentLabel);
 		}
 
-		dom.setVisibility(this.canConfirmAll, this.allowAllButton.element);
+		dom.setVisibility(this.canAllowAll, this.allowAllButton.element);
 		dom.setVisibility(this.canExpandContent, this.expandContentButton.element);
 		const dismissLabel = this.canConfirmAll ? localize('skipAll', "Skip All") : localize('skip', "Skip");
 		this.dismissButton.element.setAttribute('aria-label', dismissLabel);
@@ -631,7 +635,7 @@ export class ChatToolConfirmationCarouselPart extends Disposable {
 	}
 
 	allowAll(): void {
-		if (!this.canConfirmAll) {
+		if (!this.canAllowAll) {
 			return;
 		}
 		for (const item of [...this.tools.values()]) {

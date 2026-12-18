@@ -406,6 +406,8 @@ export interface IToolConfirmationMessages {
 	approvalReason?: IToolApprovalReason;
 	/** Whether this confirmation is eligible for automatic approval. */
 	allowAutoConfirm?: boolean;
+	/** Whether approval must use an option in the full confirmation. */
+	requiresExplicitApproval?: boolean;
 	externalReadTarget?: IExternalReadTarget;
 	terminalCustomActions?: ToolConfirmationAction[];
 	/** If true, confirmation will be requested after the tool executes and before results are sent to the model */

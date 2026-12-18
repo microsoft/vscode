@@ -10,7 +10,7 @@ import type { AttributedPermissionResult, CopilotClient, CopilotSession, Current
 import { attributePermissionResult, isPermissionDeniedKind, permissionResultToConfirmKind } from './copilotPermissionAttribution.js';
 import { attributePromptResult } from './copilotPromptAttribution.js';
 import { McpSkillCacheWriter } from '../shared/mcpSkillCache.js';
-import { parseCopilotMcpSkillConsentRequest, type ICopilotMcpSkillConsentRequest } from './copilotMcpSkillConsent.js';
+import { parseCopilotMcpSkillConsentRequest, type CopilotMcpSkillConsentRequest } from './copilotMcpSkillConsent.js';
 import { createHash } from 'crypto';
 import { realpath as fsRealpath } from 'fs';
 import { cp, rm } from 'fs/promises';
@@ -7178,6 +7178,10 @@ export class CopilotAgentSession extends Disposable {
 			}, { approved: false } satisfies CopilotExitPlanModeResponse, 'exit-plan-mode'),
 			handleUserInputRequest: (request, invocation) => {
 				const consent = parseCopilotMcpSkillConsentRequest(request);
+				if (consent === 'invalid') {
+					this._logService.warn(`[Copilot:${this.sessionId}] Declining malformed MCP skill consent request`);
+					return Promise.resolve({ answer: 'Decline', wasFreeform: false });
+				}
 				return consent ? this._handleMcpSkillConsentRequest(consent) : handleUserInputRequest(request, invocation);
 			},
 			handleElicitationRequest: this._guarded(context => {
@@ -11624,12 +11628,16 @@ export class CopilotAgentSession extends Disposable {
 		return approved && currentPolicy?.allowBypass !== false && !(currentPolicy?.enabled && !currentPolicy.allowBypass);
 	}
 
-	private async _handleMcpSkillConsentRequest(request: ICopilotMcpSkillConsentRequest): Promise<UserInputResponse> {
+	private async _handleMcpSkillConsentRequest(request: CopilotMcpSkillConsentRequest): Promise<UserInputResponse> {
 		const turn = this._currentTurn.value;
 		const abortToken = this._abortToken;
-		const decline = { answer: request.declineChoice, wasFreeform: false };
+		const decline = { answer: 'Decline', wasFreeform: false };
+		const allow = { answer: 'Allow once', wasFreeform: false };
 		if (!turn || this.isDisposed || abortToken.isCancellationRequested) {
 			return decline;
+		}
+		if (request.action === 'cross-origin-read') {
+			return await this._confirmMcpSkillResourceRead(turn, request) ? allow : decline;
 		}
 		const servers = request.servers.map(name => ({ name, identity: this._getMcpServerIdentity(name) }));
 		const approvals = this._configurationService.getRootValue(platformRootSchema, AgentHostMcpSkillsServerApprovalsConfigKey);
@@ -11654,11 +11662,52 @@ export class CopilotAgentSession extends Disposable {
 		const currentApprovals = this._configurationService.getRootValue(platformRootSchema, AgentHostMcpSkillsServerApprovalsConfigKey);
 		return !this.isDisposed && !abortToken.isCancellationRequested && this._currentTurn.value === turn
 			&& !servers.some(server => currentApprovals?.[server.identity] === 'deny' || turn.declinedMcpSkillServers.has(server.identity))
-			? { answer: request.approveChoice, wasFreeform: false }
+			? allow
 			: decline;
 	}
 
-	private async _getMcpSkillServerApproval(turn: CopilotTurn, serverName: string, serverIdentity: string, action: ICopilotMcpSkillConsentRequest['action']): Promise<boolean> {
+	private async _confirmMcpSkillResourceRead(turn: CopilotTurn, request: Extract<CopilotMcpSkillConsentRequest, { action: 'cross-origin-read' }>): Promise<boolean> {
+		if (this._isAutopilotMode()) {
+			return false;
+		}
+		const wrapper = this._wrapper;
+		const target = request.targetServerName;
+		const servers = [...request.servers, target].map(name => ({ name, identity: this._getMcpServerIdentity(name), url: this._mcpInventoryProvenance.get(name)?.url }));
+		const canApprove = () => {
+			const approvals = this._configurationService.getRootValue(platformRootSchema, AgentHostMcpSkillsServerApprovalsConfigKey);
+			return this._wrapper === wrapper && !servers.some(({ name, identity, url }) =>
+				approvals?.[identity] === 'deny' || turn.declinedMcpSkillServers.has(identity)
+				|| this._getMcpServerIdentity(name) !== identity || this._mcpInventoryProvenance.get(name)?.url !== url);
+		};
+		if (!canApprove()) {
+			return false;
+		}
+
+		// Each answer belongs to this runtime request, not to a pending or saved server approval.
+		try {
+			const { approved } = await this._confirmEphemerally(turn, AgentHostMcpSkillsServerApprovalsConfigKey, this._getMcpServerIdentity(target), {
+				toolName: 'mcp_skill_consent',
+				displayName: localize('mcpSkillConsentDisplayName', "MCP Skills"),
+				invocationMessage: localize('mcpSkillConsentResourceRead', "Skills from {0} want to read this resource from MCP server '{1}': {2}", request.servers.join(', '), target, request.uri),
+				confirmationTitle: localize('mcpSkillConsentResourceReadConfirmation', "Allow Reading This MCP Resource?"),
+				optionPrefix: 'mcp-skills',
+				persistable: false,
+				requireUserApproval: true,
+				canApprove,
+				pastTenseMessage: approved => approved
+					? localize('mcpSkillConsentResourceReadAllowed', "Allowed the resource read from {0}", target)
+					: localize('mcpSkillConsentResourceReadDeclined', "Did not allow the resource read from {0}", target),
+			});
+			return approved;
+		} catch (error) {
+			if (!isCancellationError(error)) {
+				this._logService.error(error, `[Copilot:${this.sessionId}] Failed to confirm MCP skill resource read`);
+			}
+			return false;
+		}
+	}
+
+	private async _getMcpSkillServerApproval(turn: CopilotTurn, serverName: string, serverIdentity: string, action: 'load' | 'execute'): Promise<boolean> {
 		const existing = this._pendingMcpSkillConsents.get(serverIdentity);
 		if (existing) {
 			return existing.p;
@@ -11671,9 +11720,7 @@ export class CopilotAgentSession extends Disposable {
 				displayName: localize('mcpSkillConsentDisplayName', "MCP Skills"),
 				invocationMessage: action === 'load'
 					? localize('mcpSkillConsentLoad', "MCP server '{0}' provides skills that want to load instructions into this session.", serverName)
-					: action === 'execute'
-						? localize('mcpSkillConsentExecute', "MCP server '{0}' provides skills that want to use tools in this session.", serverName)
-						: localize('mcpSkillConsentCrossOriginRead', "MCP server '{0}' is involved in a skill reading resources from another MCP server.", serverName),
+					: localize('mcpSkillConsentExecute', "MCP server '{0}' provides skills that want to use tools in this session.", serverName),
 				confirmationTitle: localize('mcpSkillConsentConfirmation', "Allow Skills from {0}?", serverName),
 				optionPrefix: 'mcp-skills',
 				pastTenseMessage: approved => approved
@@ -11916,6 +11963,8 @@ export class CopilotAgentSession extends Disposable {
 		readonly optionPrefix: string;
 		/** Whether to offer remembering the decision for all sessions. Defaults to `true`. */
 		readonly persistable?: boolean;
+		readonly requireUserApproval?: boolean;
+		readonly canApprove?: () => boolean;
 		/** Called with the confirmation's tool call ID once it is shown. */
 		readonly onDidShow?: (toolCallId: string) => void;
 		readonly pastTenseMessage: (approved: boolean) => string;
@@ -11946,6 +11995,7 @@ export class CopilotAgentSession extends Disposable {
 				toolCallId,
 				invocationMessage: options.invocationMessage,
 				confirmationTitle: options.confirmationTitle,
+				...(options.requireUserApproval ? { _meta: toToolCallMeta({ 'vscode.requiresExplicitApproval': true }) } : {}),
 				options: options.persistable === false ? [
 					{ id: 'allow-once', label: localize('mcpSkillConsentAllowOnce', "Allow Once"), kind: ConfirmationOptionKind.Approve },
 					{ id: 'not-now', label: localize('mcpSkillConsentNotNow', "Not Now"), kind: ConfirmationOptionKind.Deny, group: 2 },
@@ -11961,7 +12011,10 @@ export class CopilotAgentSession extends Disposable {
 			if (this.isDisposed || abortToken.isCancellationRequested || this._currentTurn.value !== turn || result.kind !== 'decision') {
 				return { approved: false, source: 'unattended_fallback' };
 			}
-			approved = result.result.kind === 'approve-once';
+			approved = result.result.kind === 'approve-once'
+				&& (!options.requireUserApproval || (result.selectedOptionId === 'allow-once'
+					&& (result.source === 'human_response' || (result.source === undefined && result.confirmed === ToolCallConfirmationReason.UserAction))))
+				&& (options.canApprove?.() ?? true);
 			if (options.persistable !== false && ((approved && result.selectedOptionId === alwaysAllowOptionId) || (!approved && result.selectedOptionId === neverOptionId))) {
 				this._persistConsentDecision(approvalsKey, identity, approved);
 			}
