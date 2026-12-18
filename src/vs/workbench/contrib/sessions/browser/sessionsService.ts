@@ -661,7 +661,7 @@ export class SessionsService extends Disposable implements ISessionsService {
 		// observables exposed to the UI.
 		this._visibility = this._register(this.instantiationService.createInstance(
 			VisibleSessions,
-			session => this._restoreInitialChat(session),
+			session => this._restoreInitialChat(session, this._pendingChatResource(session)),
 			session => this._restoreClosedChats(session),
 			session => this._restoreShownRelatedChats(session),
 			(replaced, index, sticky, replacedBySessionId) => this._closedItems.recordReplacedSlot(replaced, index, sticky, replacedBySessionId),
@@ -932,7 +932,9 @@ export class SessionsService extends Disposable implements ISessionsService {
 		let pendingRestoredChatResource: URI | undefined;
 		this._pendingRestoredChatResources.delete(activeSession.resource);
 		const storedResource = this._sessionStates.get(activeSession.resource)?.activeChatResource;
+		const requested = this._pendingChatResource(activeSession);
 		const storedActiveChatResource = !detachedChatOf(pane)
+			&& !(requested && this.uriIdentityService.extUri.isEqual(initialChatResource, requested))
 			&& !this._visibility.panes.get().some(candidate => candidate.session.get()?.sessionId === activeSession.sessionId && detachedChatOf(candidate)?.toString() === storedResource)
 			? storedResource : undefined;
 		if (storedActiveChatResource) {
@@ -2662,8 +2664,20 @@ export class SessionsService extends Disposable implements ISessionsService {
 		this._visibility.removeMany(ids);
 	}
 
-	private _restoreInitialChat(session: ISession): IChat {
+	private _pendingChatResource(session: ISession): URI | undefined {
+		const pending = this._pendingExplicitChatOpens.get(session.resource);
+		return pending && !pending.token.isCancellationRequested ? pending.chatResource : undefined;
+	}
+
+	private _restoreInitialChat(session: ISession, requested?: URI): IChat {
 		const chats = session.chats.get();
+		// Mount the requested chat directly, before the pane starts loading the previous chat's history.
+		if (requested && !session.loading.get()) {
+			const chat = chats.find(c => this.uriIdentityService.extUri.isEqual(c.resource, requested));
+			if (chat) {
+				return this._gridChatFor(session, chat);
+			}
+		}
 		let initialChat = chats[0] ?? session.mainChat.get();
 		const sessionState = this._sessionStates.get(session.resource);
 		if (sessionState?.activeChatResource) {
