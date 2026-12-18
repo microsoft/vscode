@@ -12702,6 +12702,31 @@ suite('Sessions - SessionsList', () => {
 			return { harness, container, findWidgetContainer, list, rows, search, closeSearch };
 		}
 
+		test('only a query with words lifts workspace and custom group limits', async () => {
+			const workspaceResource = URI.file('/workspace');
+			const sessions = Array.from({ length: 12 }, (_, index) => createTestSession(`Task ${index}`, { workspaceResource }).session);
+			const { list, search, closeSearch } = renderSearch(sessions, {
+				groups: [perfGroup],
+				memberships: new Map(sessions.slice(0, 6).map(session => [session.sessionId, perfGroup.id])),
+				cappedGroupIds: [perfGroup.id],
+			}, SessionsGrouping.Workspace);
+			const visible = () => list.getVisibleSessions().map(session => session.sessionId);
+			const capped = visible();
+			try {
+				assert.strictEqual(capped.length, 10);
+				list.openFind();
+				assert.deepStrictEqual(visible(), capped);
+				search(' \u0301 ');
+				assert.deepStrictEqual(visible(), capped);
+				search('task');
+				assert.strictEqual(visible().length, 12);
+				search('');
+				assert.deepStrictEqual(visible(), capped);
+			} finally {
+				await closeSearch();
+			}
+		});
+
 		test('phone search keeps the empty result after blur until the results or query change', async () => {
 			const { harness, container, findWidgetContainer, list, search, closeSearch } = renderSearch([createSession('First')], instantiationService => {
 				const context = disposables.add(new ContextKeyService(new TestConfigurationService()));
@@ -12875,12 +12900,11 @@ suite('Sessions - SessionsList', () => {
 			}
 		});
 
-		test('shows a session that only a host search matched, with the matched message as its hint', async () => {
+		function renderHostSearch(sessions: ISession[]) {
 			const results = observableValue<readonly ISessionSearchResult[]>('results', []);
 			const complete = observableValue('complete', false);
 			const queries: string[] = [];
-			const sessions = [createSession('Fix the build'), createSession('Write the docs')];
-			const { rows, search, closeSearch, findWidgetContainer } = renderSearch(sessions, instantiationService => {
+			const view = renderSearch(sessions, instantiationService => {
 				instantiationService.stub(ISessionsProvidersService, new class extends mock<ISessionsProvidersService>() {
 					override readonly onDidChangeProviders = Event.None;
 					override getProviders(): ISessionsProvider[] {
@@ -12891,6 +12915,12 @@ suite('Sessions - SessionsList', () => {
 					override getProvider() { return undefined; }
 				});
 			});
+			return { ...view, results, complete, queries };
+		}
+
+		test('shows a session that only a host search matched, with the matched message as its hint', async () => {
+			const sessions = [createSession('Fix the build'), createSession('Write the docs')];
+			const { rows, search, closeSearch, findWidgetContainer, results, complete, queries } = renderHostSearch(sessions);
 			const showsNoResults = () => !!findWidgetContainer.querySelector('.monaco-inputbox.warning');
 			const local = search('flaky');
 			await timeout(150);
@@ -12909,6 +12939,22 @@ suite('Sessions - SessionsList', () => {
 				host: ['Recent', '  Write the docs [the «flaky» test fails]'],
 				queries: ['flaky', 'disposed'],
 			});
+		});
+
+		test('prefers local matches and drops host hits and pending queries on clear or disposal', async () => {
+			const sessions = [createSession('Fix the build'), createSession('Write the docs')];
+			const { list, rows, search, results, queries } = renderHostSearch(sessions);
+			search('obsolete');
+			search('build');
+			await timeout(150);
+			results.set(sessions.map(session => ({ session, score: 1, match: 'build failed', highlights: [{ start: 0, end: 5 }], matchInTitle: false })), undefined);
+			assert.deepStrictEqual(rows().sort(), ['  Fix the «build»', '  Write the docs [«build» failed]', 'Recent']);
+			search('');
+			assert.deepStrictEqual(queries, ['build', 'disposed']);
+			assert.deepStrictEqual(search('unrelated'), []);
+			list.dispose();
+			await timeout(350);
+			assert.deepStrictEqual(queries, ['build', 'disposed', 'disposed']);
 		});
 
 		test('shows the status of the whole session on a row whose chats a search hides', async () => {
