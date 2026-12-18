@@ -11,7 +11,7 @@ import {
 	cacheKey,
 	IDP_SCOPES,
 	isExpired,
-	resolveSubjectToken,
+	resolveSubjectTokens,
 	toSession,
 } from '../../common/extHostXaaAuthProvider.js';
 
@@ -99,59 +99,31 @@ suite('XaaAuthProvider toSession', () => {
 	});
 });
 
-suite('resolveSubjectToken', () => {
-	const session = (accessToken: string, idToken?: string) => ({ accessToken, idToken });
-	const stored = (access_token: string, refresh_token?: string) => ({ access_token, refresh_token });
+suite('XaaAuthProvider resolveSubjectTokens', () => {
 
-	test('prefers refresh_token as subject when present in the token store', () => {
-		const result = resolveSubjectToken(
-			session('at-1', 'id-tok'),
-			[stored('at-1', 'rt-1')],
-		);
-		assert.strictEqual(result?.subjectToken, 'rt-1');
-		assert.strictEqual(result?.subjectTokenType, TOKEN_TYPE_REFRESH_TOKEN);
+	ensureNoDisposablesAreLeakedInTestSuite();
+
+	const refreshToken = { subjectToken: 'rt-1', subjectTokenType: TOKEN_TYPE_REFRESH_TOKEN };
+	const idToken = { subjectToken: 'id-tok', subjectTokenType: TOKEN_TYPE_ID_TOKEN };
+
+	test('tries the refresh_token first, then the id_token for an IdP that rejects the refresh_token', () => {
+		assert.deepStrictEqual(resolveSubjectTokens({ idToken: 'id-tok' }, { refresh_token: 'rt-1' }), [refreshToken, idToken]);
 	});
 
-	test('falls back to id_token when no refresh_token is stored', () => {
-		const result = resolveSubjectToken(
-			session('at-1', 'id-tok'),
-			[stored('at-1')],
-		);
-		assert.strictEqual(result?.subjectToken, 'id-tok');
-		assert.strictEqual(result?.subjectTokenType, TOKEN_TYPE_ID_TOKEN);
+	test('has only the id_token when the IdP issued no refresh_token', () => {
+		assert.deepStrictEqual(resolveSubjectTokens({ idToken: 'id-tok' }, {}), [idToken]);
 	});
 
-	test('returns undefined when neither refresh_token nor id_token is available', () => {
-		const result = resolveSubjectToken(session('at-1'), [stored('at-1')]);
-		assert.strictEqual(result, undefined);
+	test('has only the id_token when the session has no stored token', () => {
+		assert.deepStrictEqual(resolveSubjectTokens({ idToken: 'id-tok' }, undefined), [idToken]);
 	});
 
-	test('returns undefined when the session has no matching entry in the token store', () => {
-		const result = resolveSubjectToken(session('at-1', 'id-tok'), [stored('at-other', 'rt-other')]);
-		assert.strictEqual(result, undefined);
+	test('has only the refresh_token when the session has no id_token', () => {
+		// A session that was refreshed has no id_token, when the IdP did not issue a new one.
+		assert.deepStrictEqual(resolveSubjectTokens({ idToken: undefined }, { refresh_token: 'rt-1' }), [refreshToken]);
 	});
 
-	test('still uses refresh_token even when id_token is present (handles silently-expired id_token)', () => {
-		// id_token JWT exp may have passed without the cached session appearing expired to isExpired()
-		// (which only checks expires_in, not the JWT exp claim). The refresh_token is always preferred
-		// so an expired id_token never reaches the token exchange endpoint.
-		const result = resolveSubjectToken(
-			session('at-1', 'id-tok-expired'),
-			[stored('at-1', 'rt-1')],
-		);
-		assert.strictEqual(result?.subjectToken, 'rt-1');
-		assert.strictEqual(result?.subjectTokenType, TOKEN_TYPE_REFRESH_TOKEN);
-	});
-
-	test('finds refresh_token by the rotated access_token after a silent token refresh', () => {
-		// When the base class refreshes the IdP access_token via the refresh_token grant, the session's
-		// accessToken is updated to the new value. resolveSubjectToken must match on the current
-		// accessToken so that silent re-mint continues to work after rotation.
-		const result = resolveSubjectToken(
-			session('at-rotated', undefined),
-			[stored('at-rotated', 'rt-1')],
-		);
-		assert.strictEqual(result?.subjectToken, 'rt-1');
-		assert.strictEqual(result?.subjectTokenType, TOKEN_TYPE_REFRESH_TOKEN);
+	test('is empty when the session has neither', () => {
+		assert.deepStrictEqual(resolveSubjectTokens({ idToken: undefined }, {}), []);
 	});
 });

@@ -63,20 +63,27 @@ export function isExpired(entry: { token: { expires_in?: number }; created_at: n
 }
 
 /**
- * Resolves which token to use as the `subject_token` in the RFC 8693 ID-JAG exchange.
- * Prefers the long-lived `refresh_token` (immune to id_token expiry); falls back to
- * `id_token`. Returns `undefined` when neither is available.
- * Exported for testing.
+ * Resolves the tokens of an IdP session that can be the `subject_token` in the RFC 8693 ID-JAG
+ * exchange, in the order to try them. Empty when the session has neither.
+ *
+ * The long-lived `refresh_token` comes first (immune to id_token expiry). An IdP must accept an
+ * `id_token` as subject, but only may accept a `refresh_token`, and does not advertise which. So
+ * the `id_token` follows, for the IdP that rejects the `refresh_token`.
+ *
+ * @param storedToken the stored token of `idpSession`, which carries its `refresh_token`.
  */
-export function resolveSubjectToken(
-	idpSession: Pick<vscode.AuthenticationSession, 'accessToken' | 'idToken'>,
-	storedTokens: ReadonlyArray<Pick<IAuthorizationToken, 'access_token' | 'refresh_token'>>,
-): { subjectToken: string; subjectTokenType: string } | undefined {
-	const rawToken = storedTokens.find(t => t.access_token === idpSession.accessToken);
-	const refreshToken = rawToken?.refresh_token;
-	const subjectToken = refreshToken ?? idpSession.idToken;
-	if (!subjectToken) { return undefined; }
-	return { subjectToken, subjectTokenType: refreshToken ? TOKEN_TYPE_REFRESH_TOKEN : TOKEN_TYPE_ID_TOKEN };
+export function resolveSubjectTokens(
+	idpSession: Pick<vscode.AuthenticationSession, 'idToken'>,
+	storedToken: Pick<IAuthorizationToken, 'refresh_token'> | undefined,
+): { subjectToken: string; subjectTokenType: string }[] {
+	const subjectTokens: { subjectToken: string; subjectTokenType: string }[] = [];
+	if (storedToken?.refresh_token) {
+		subjectTokens.push({ subjectToken: storedToken.refresh_token, subjectTokenType: TOKEN_TYPE_REFRESH_TOKEN });
+	}
+	if (idpSession.idToken) {
+		subjectTokens.push({ subjectToken: idpSession.idToken, subjectTokenType: TOKEN_TYPE_ID_TOKEN });
+	}
+	return subjectTokens;
 }
 
 /**
@@ -91,7 +98,8 @@ export function resolveSubjectToken(
  *   1. `createSession` ensures an IdP session exists (delegated to the base
  *      class with {@link IDP_SCOPES}).
  *   2. It POSTs to the IdP token endpoint with `grant_type=token-exchange`,
- *      `subject_token=<id_token>`, `subject_token_type=id_token`,
+ *      `subject_token=<refresh_token>`, `subject_token_type=refresh_token`
+ *      (or the `id_token`, see {@link resolveSubjectTokens}),
  *      `requested_token_type=id-jag`, `audience=<resource AS>`,
  *      `resource=<resource indicator>`, `scope=<requested scopes>` to mint an
  *      ID-JAG.
@@ -207,7 +215,7 @@ export function XaaifyAuthProvider<TBase extends Ctor<DynamicAuthProvider>>(Base
 
 		/**
 		 * Mints a resource-scoped access token by running legs 2-4 of the XAA flow:
-		 *   2. Exchange IdP id_token → ID-JAG (RFC 8693 token exchange at issuer)
+		 *   2. Exchange IdP refresh_token or id_token → ID-JAG (RFC 8693 token exchange at issuer)
 		 *   3. Discover the resource AS token endpoint
 		 *   4. Redeem the ID-JAG at the resource AS for an access token (RFC 7523 jwt-bearer grant)
 		 *
@@ -226,11 +234,7 @@ export function XaaifyAuthProvider<TBase extends Ctor<DynamicAuthProvider>>(Base
 			silent: boolean,
 		): Promise<IResourceCacheEntry | undefined> {
 			// Leg 2: subject_token → ID-JAG.
-			const resolved = resolveSubjectToken(idpSession, this._tokenStore.tokens);
-			if (!resolved) {
-				throw new Error('IdP session has neither a refresh_token nor an id_token for subject token exchange.');
-			}
-			const jag = await this._exchangeForIdJag(resolved.subjectToken, resolved.subjectTokenType, audience, resource, scopes);
+			const jag = await this._mintIdJag(idpSession, audience, resource, scopes);
 
 			// Leg 3: resource AS token endpoint
 			const resourceTokenEndpoint = await this._discoverResourceTokenEndpoint(audience);
@@ -326,7 +330,9 @@ export function XaaifyAuthProvider<TBase extends Ctor<DynamicAuthProvider>>(Base
 		private async _ensureIdpSession(): Promise<vscode.AuthenticationSession> {
 			this._logger.trace(`[XAA] _ensureIdpSession: scopes=[${IDP_SCOPES.join(' ')}] authorization_endpoint=${this._serverMetadata.authorization_endpoint}`);
 			const silent = await this._tryGetSilentIdpSession();
-			if (silent && this._hasSubjectToken(silent)) {
+			// A session without an id_token has only its refresh_token as subject token, and an IdP need
+			// not accept that one. Signing in again gets an id_token, which every IdP accepts.
+			if (silent?.idToken) {
 				this._logger.trace(`[XAA] _ensureIdpSession: reusing existing IdP session`);
 				return silent;
 			}
@@ -335,7 +341,24 @@ export function XaaifyAuthProvider<TBase extends Ctor<DynamicAuthProvider>>(Base
 		}
 
 		private _hasSubjectToken(session: vscode.AuthenticationSession): boolean {
-			return !!resolveSubjectToken(session, this._tokenStore.tokens);
+			return resolveSubjectTokens(session, this._tokenStore.getToken(session)).length > 0;
+		}
+
+		/**
+		 * Exchanges a token of the IdP session for an ID-JAG. When the IdP does not take the first
+		 * subject token, the next one is tried, see {@link resolveSubjectTokens}.
+		 */
+		private async _mintIdJag(idpSession: vscode.AuthenticationSession, audience: string, resource: string, scopes: string[]): Promise<string> {
+			let lastError: unknown = new Error('IdP session has neither a refresh_token nor an id_token for subject token exchange.');
+			for (const { subjectToken, subjectTokenType } of resolveSubjectTokens(idpSession, this._tokenStore.getToken(idpSession))) {
+				try {
+					return await this._exchangeForIdJag(subjectToken, subjectTokenType, audience, resource, scopes);
+				} catch (err) {
+					this._logger.info(`[XAA] ID-JAG exchange failed for subject_token_type=${subjectTokenType}. Error: ${(err as Error).message}`);
+					lastError = err;
+				}
+			}
+			throw lastError;
 		}
 
 		private async _exchangeForIdJag(subjectToken: string, subjectTokenType: string, audience: string, resource: string, scopes: string[]): Promise<string> {
