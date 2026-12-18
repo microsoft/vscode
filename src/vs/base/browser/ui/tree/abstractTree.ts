@@ -2464,6 +2464,7 @@ export interface IAbstractTreeOptionsUpdate<T> extends ITreeRendererOptions<T> {
 	readonly fastScrollSensitivity?: number;
 	readonly expandOnDoubleClick?: boolean;
 	readonly expandOnlyOnTwistieClick?: boolean | ((e: T) => boolean);
+	readonly collapseRecursive?: boolean;
 	readonly enableStickyScroll?: boolean;
 	readonly stickyScrollMaxItemCount?: number;
 	readonly stickyScrollMaxNodeHeight?: number;
@@ -2633,6 +2634,10 @@ class Trait<T> {
 	}
 }
 
+function isRecursiveToggle(node: ITreeNode<unknown, unknown>, altKey: boolean, collapseRecursive = false): boolean {
+	return collapseRecursive && !node.collapsed ? !altKey : altKey;
+}
+
 class TreeNodeListMouseController<T, TFilterData, TRef> extends MouseController<ITreeNode<T, TFilterData>> {
 
 	constructor(
@@ -2694,7 +2699,7 @@ class TreeNodeListMouseController<T, TFilterData, TRef> extends MouseController<
 
 		if (node.collapsible && (!isStickyElement || onTwistie)) {
 			const location = this.tree.getNodeLocation(node);
-			const recursive = e.browserEvent.altKey;
+			const recursive = isRecursiveToggle(node, e.browserEvent.altKey, this.tree.options.collapseRecursive);
 			this.tree.setFocus([location]);
 			this.tree.toggleCollapsed(location, recursive);
 
@@ -3488,7 +3493,8 @@ export abstract class AbstractTree<T, TFilterData, TRef> implements IDisposable 
 
 		const node = nodes[0];
 		const location = this.model.getNodeLocation(node);
-		const didChange = this.model.setCollapsed(location, true);
+		const recursive = this.options.collapseRecursive && !node.collapsed && !e.altKey;
+		const didChange = this.model.setCollapsed(location, true, recursive);
 
 		if (!didChange) {
 			const parentLocation = this.model.getParentNodeLocation(location);
@@ -3543,7 +3549,7 @@ export abstract class AbstractTree<T, TFilterData, TRef> implements IDisposable 
 
 		const node = nodes[0];
 		const location = this.model.getNodeLocation(node);
-		const recursive = e.browserEvent.altKey;
+		const recursive = isRecursiveToggle(node, e.browserEvent.altKey, this.options.collapseRecursive);
 
 		this.model.setCollapsed(location, undefined, recursive);
 	}

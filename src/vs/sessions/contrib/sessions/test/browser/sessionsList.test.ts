@@ -91,6 +91,7 @@ import { AgentMergeSessionState } from '../../../../../platform/agentHost/common
 import { MessageKind } from '../../../../../platform/agentHost/common/state/protocol/state.js';
 import { getSessionChatDragData, isSessionChatDrag, SessionsDataTransfers } from '../../../../../workbench/contrib/sessions/browser/dnd.js';
 import { IsPhoneLayoutContext, SessionIsArchivedContext, SessionSupportsMultipleChatsContext } from '../../../../../workbench/contrib/sessions/common/contextkeys.js';
+import { ICanvas } from '../../../../../workbench/common/canvasReference.js';
 import { IsSessionsWindowContext, WorkbenchModeContext, WorkbenchScopeContext } from '../../../../../workbench/common/contextkeys.js';
 import { ACKNOWLEDGE_INBOX_SESSION_COMMAND_ID, ARCHIVE_CHAT_COMMAND_ID, ARCHIVE_SESSION_COMMAND_ID, ARCHIVE_SESSION_GROUP_COMMAND_ID, ARCHIVE_SESSIONS_WITH_UNDO_COMMAND_ID, SHOW_SESSION_APPLICATION_FILTERS_COMMAND_ID, UNARCHIVE_CHAT_COMMAND_ID } from '../../../../../workbench/contrib/sessions/common/sessionCommands.js';
 import { getSessionApplication } from '../../../../../workbench/services/sessions/common/sessionApplication.js';
@@ -271,6 +272,7 @@ suite('Sessions - SessionsList', () => {
 			);
 			const container = harness.createContainer(400, 500);
 			container.style.setProperty('--vscode-spacing-size60', '6px');
+			container.style.setProperty('--vscode-spacing-size80', '8px');
 			container.style.setProperty('--vscode-spacing-size120', '12px');
 			container.style.setProperty('--vscode-spacing-size160', '16px');
 			container.style.setProperty('--vscode-codiconFontSize', '16px');
@@ -385,8 +387,11 @@ suite('Sessions - SessionsList', () => {
 			const { list, fixture } = render(false, true, true);
 			const describe = () => {
 				const row = list.getItemRow({ session: fixture.session.resource })!;
+				const twistie = row.querySelector('.session-chat-twistie.collapsible')!;
+				const icon = row.querySelector('.session-icon')!;
 				return {
 					singleLine: row.querySelector('.session-item')!.classList.contains('quick-chat'),
+					twistieOffset: twistie.getBoundingClientRect().top - icon.getBoundingClientRect().top,
 					leading: row.querySelector('.session-item > .session-icon .codicon:not([data-icon-fading-out])')?.className,
 					summary: row.querySelector('.session-nested-summary')?.textContent,
 				};
@@ -396,9 +401,9 @@ suite('Sessions - SessionsList', () => {
 			const collapsed = describe();
 			clickRow(list.getItemRow({ session: fixture.session.resource })!.querySelector<HTMLElement>('.monaco-tl-twistie')!);
 			assert.deepStrictEqual({ working, collapsed, expanded: describe() }, {
-				working: { singleLine: true, leading: 'codicon codicon-session-in-progress', summary: undefined },
-				collapsed: { singleLine: false, leading: 'codicon codicon-report-question', summary: '1 needs input' },
-				expanded: { singleLine: true, leading: 'codicon codicon-circle-small-filled', summary: undefined },
+				working: { singleLine: true, twistieOffset: 0, leading: 'codicon codicon-session-in-progress', summary: undefined },
+				collapsed: { singleLine: false, twistieOffset: 0, leading: 'codicon codicon-report-question', summary: '1 needs input' },
+				expanded: { singleLine: true, twistieOffset: 0, leading: 'codicon codicon-circle-small-filled', summary: undefined },
 			});
 		});
 
@@ -3606,6 +3611,42 @@ suite('Sessions - SessionsList', () => {
 				navigationRows: 0,
 				afterUnpin: ['Automations', 'Canvases', 'No canvases'],
 			});
+		});
+
+		test('updates the pinned canvas icon in both sidebar layouts when the canvas supplies an image', () => {
+			const image = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+			for (const separateNavigation of [false, true]) {
+				const canvas = observableValue<ICanvas | undefined>(disposables, upcastPartial<ICanvas>({ title: 'Agent Plan' }));
+				const state = observableValue(disposables, PinnedCanvasState.Live);
+				const pin = upcastPartial<IPinnedCanvas>({
+					id: 'plan', title: constObservable('Agent Plan'), chatTitle: constObservable(undefined), state, canvas,
+				});
+				const harness = createListHarness(disposables, [], instantiationService => {
+					ChatContextKeys.enabled.bindTo(instantiationService.get(IContextKeyService)).set(true);
+				});
+				const navigationContainer = harness.createContainer();
+				const listContainer = harness.createContainer();
+				const list = harness.store.add(harness.instantiationService.createInstance(SessionsList, listContainer, {
+					grouping: () => SessionsGrouping.Date,
+					sorting: () => SessionsSorting.Created,
+					showNavigationShortcuts: () => separateNavigation,
+					navigationContainer,
+					pinnedCanvases: upcastPartial<IPinnedCanvasService>({ enabled: constObservable(true), entries: constObservable([pin]), selected: constObservable(undefined) }),
+					onSessionOpen: () => { },
+				}));
+				list.layout(300, 400);
+				const icon = (separateNavigation ? navigationContainer : listContainer).querySelector('.session-section-pinned-canvas .session-section-icon');
+				assert.ok(icon);
+				const fallback = icon.classList.contains('codicon-preview');
+				canvas.set(upcastPartial<ICanvas>({ title: 'Agent Plan', icon: URI.parse(image) }), undefined);
+				const supplied = mainWindow.getComputedStyle(icon).backgroundImage.includes(image);
+				transaction(tx => {
+					canvas.set(undefined, tx);
+					state.set(PinnedCanvasState.Unavailable, tx);
+				});
+				const unavailable = icon.classList.contains('codicon-circle-slash') && mainWindow.getComputedStyle(icon).backgroundImage === 'none';
+				assert.deepStrictEqual({ fallback, supplied, unavailable }, { fallback: true, supplied: true, unavailable: true });
+			}
 		});
 
 		test('runs a pinned canvas row toolbar action for its pin in both sidebar layouts without opening the canvas', async () => {
@@ -12665,6 +12706,31 @@ suite('Sessions - SessionsList', () => {
 			return { harness, container, findWidgetContainer, list, rows, search, closeSearch };
 		}
 
+		test('only a query with words lifts workspace and custom group limits', async () => {
+			const workspaceResource = URI.file('/workspace');
+			const sessions = Array.from({ length: 12 }, (_, index) => createTestSession(`Task ${index}`, { workspaceResource }).session);
+			const { list, search, closeSearch } = renderSearch(sessions, {
+				groups: [perfGroup],
+				memberships: new Map(sessions.slice(0, 6).map(session => [session.sessionId, perfGroup.id])),
+				cappedGroupIds: [perfGroup.id],
+			}, SessionsGrouping.Workspace);
+			const visible = () => list.getVisibleSessions().map(session => session.sessionId);
+			const capped = visible();
+			try {
+				assert.strictEqual(capped.length, 10);
+				list.openFind();
+				assert.deepStrictEqual(visible(), capped);
+				search(' \u0301 ');
+				assert.deepStrictEqual(visible(), capped);
+				search('task');
+				assert.strictEqual(visible().length, 12);
+				search('');
+				assert.deepStrictEqual(visible(), capped);
+			} finally {
+				await closeSearch();
+			}
+		});
+
 		test('phone search keeps the empty result after blur until the results or query change', async () => {
 			const { harness, container, findWidgetContainer, list, search, closeSearch } = renderSearch([createSession('First')], instantiationService => {
 				const context = disposables.add(new ContextKeyService(new TestConfigurationService()));
@@ -12838,12 +12904,11 @@ suite('Sessions - SessionsList', () => {
 			}
 		});
 
-		test('shows a session that only a host search matched, with the matched message as its hint', async () => {
+		function renderHostSearch(sessions: ISession[]) {
 			const results = observableValue<readonly ISessionSearchResult[]>('results', []);
 			const complete = observableValue('complete', false);
 			const queries: string[] = [];
-			const sessions = [createSession('Fix the build'), createSession('Write the docs')];
-			const { rows, search, closeSearch, findWidgetContainer } = renderSearch(sessions, instantiationService => {
+			const view = renderSearch(sessions, instantiationService => {
 				instantiationService.stub(ISessionsProvidersService, new class extends mock<ISessionsProvidersService>() {
 					override readonly onDidChangeProviders = Event.None;
 					override getProviders(): ISessionsProvider[] {
@@ -12854,6 +12919,12 @@ suite('Sessions - SessionsList', () => {
 					override getProvider() { return undefined; }
 				});
 			});
+			return { ...view, results, complete, queries };
+		}
+
+		test('shows a session that only a host search matched, with the matched message as its hint', async () => {
+			const sessions = [createSession('Fix the build'), createSession('Write the docs')];
+			const { rows, search, closeSearch, findWidgetContainer, results, complete, queries } = renderHostSearch(sessions);
 			const showsNoResults = () => !!findWidgetContainer.querySelector('.monaco-inputbox.warning');
 			const local = search('flaky');
 			await timeout(150);
@@ -12872,6 +12943,22 @@ suite('Sessions - SessionsList', () => {
 				host: ['Recent', '  Write the docs [the «flaky» test fails]'],
 				queries: ['flaky', 'disposed'],
 			});
+		});
+
+		test('prefers local matches and drops host hits and pending queries on clear or disposal', async () => {
+			const sessions = [createSession('Fix the build'), createSession('Write the docs')];
+			const { list, rows, search, results, queries } = renderHostSearch(sessions);
+			search('obsolete');
+			search('build');
+			await timeout(150);
+			results.set(sessions.map(session => ({ session, score: 1, match: 'build failed', highlights: [{ start: 0, end: 5 }], matchInTitle: false })), undefined);
+			assert.deepStrictEqual(rows().sort(), ['  Fix the «build»', '  Write the docs [«build» failed]', 'Recent']);
+			search('');
+			assert.deepStrictEqual(queries, ['build', 'disposed']);
+			assert.deepStrictEqual(search('unrelated'), []);
+			list.dispose();
+			await timeout(350);
+			assert.deepStrictEqual(queries, ['build', 'disposed', 'disposed']);
 		});
 
 		test('shows the status of the whole session on a row whose chats a search hides', async () => {

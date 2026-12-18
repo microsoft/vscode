@@ -37,8 +37,8 @@ export function clickElement(element: HTMLElement, ctrlKey = false, altKey = fal
 /**
  * Dispatches a key down event, with the legacy `keyCode` that the keyboard handling of the tree reads.
  */
-export function dispatchKeydown(element: HTMLElement, key: string, code: string, keyCode: number): void {
-	const keyboardEvent = new KeyboardEvent('keydown', { bubbles: true, key, code });
+export function dispatchKeydown(element: HTMLElement, key: string, code: string, keyCode: number, altKey = false): void {
+	const keyboardEvent = new KeyboardEvent('keydown', { bubbles: true, key, code, altKey });
 	Object.defineProperty(keyboardEvent, 'keyCode', { get: () => keyCode });
 	element.dispatchEvent(keyboardEvent);
 }
