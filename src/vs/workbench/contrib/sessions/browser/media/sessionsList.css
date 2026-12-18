@@ -247,6 +247,8 @@
 }
 
 .sessions-list-control {
+	/* Center the guide's border, not its left edge, on the parent icon. */
+	--session-hierarchy-guide-left: calc(var(--vscode-spacing-size200) - var(--vscode-strokeThickness) / 2);
 	position: relative;
 	flex: 1 1 auto;
 	height: 100%;
@@ -778,7 +780,7 @@
 		> .session-group-connector::after {
 			position: absolute;
 			content: '';
-			left: var(--vscode-spacing-size200);
+			left: var(--session-hierarchy-guide-left);
 			top: 0;
 			border-left: var(--vscode-strokeThickness) solid var(--vscode-tree-indentGuidesStroke);
 		}
@@ -1518,7 +1520,7 @@
 	position: absolute;
 	top: var(--vscode-spacing-size280);
 	bottom: calc(-1 * var(--vscode-spacing-size20));
-	left: var(--vscode-spacing-size200);
+	left: var(--session-hierarchy-guide-left);
 	border-left: var(--vscode-strokeThickness) solid var(--vscode-tree-inactiveIndentGuidesStroke);
 	opacity: 0;
 }
@@ -1542,23 +1544,20 @@
 	}
 }
 
-.monaco-list-row[aria-expanded="true"] .session-item[data-session-group-connector]::after {
-	left: calc(var(--vscode-spacing-size360) + var(--vscode-spacing-size80));
+.monaco-list-row[aria-expanded="true"] .session-item[data-session-group-connector]::after,
+.sessions-list-control .monaco-list-row .session-chat-item.session-comparison-chat::before,
+.sessions-list-control .monaco-list-row .session-chat-item.session-comparison-chat::after {
+	left: calc(var(--vscode-spacing-size360) + var(--vscode-spacing-size80) - var(--vscode-strokeThickness) / 2);
 }
 
 .sessions-list-control .monaco-list-row .session-chat-item.session-comparison-chat {
 	padding-left: calc(var(--vscode-spacing-size360) + var(--vscode-spacing-size240));
 
-	&::before,
-	&::after {
-		left: calc(var(--vscode-spacing-size360) + var(--vscode-spacing-size80));
-	}
-
 	> .session-comparison-chat-connector {
 		position: absolute;
 		top: 0;
 		bottom: calc(-1 * var(--vscode-spacing-size20));
-		left: var(--vscode-spacing-size200);
+		left: var(--session-hierarchy-guide-left);
 		border-left: var(--vscode-strokeThickness) solid var(--vscode-tree-indentGuidesStroke);
 		pointer-events: none;
 	}
@@ -1581,7 +1580,7 @@
 		position: absolute;
 		top: 0;
 		bottom: calc(-1 * var(--vscode-spacing-size20));
-		left: var(--vscode-spacing-size200);
+		left: var(--session-hierarchy-guide-left);
 		border-left: var(--vscode-strokeThickness) solid var(--vscode-tree-inactiveIndentGuidesStroke);
 		opacity: 0;
 	}
@@ -1592,7 +1591,7 @@
 		box-sizing: border-box;
 		top: 0;
 		height: var(--vscode-spacing-size160);
-		left: var(--vscode-spacing-size200);
+		left: var(--session-hierarchy-guide-left);
 		width: calc(var(--vscode-spacing-size120) + var(--session-tree-indent-delta, 0px));
 		border-left: var(--vscode-strokeThickness) solid var(--vscode-tree-inactiveIndentGuidesStroke);
 		border-bottom: var(--vscode-strokeThickness) solid var(--vscode-tree-inactiveIndentGuidesStroke);
@@ -1985,7 +1984,8 @@
 		border-radius: var(--vscode-cornerRadius-small);
 	}
 
-	.session-section-chevron {
+	/* Keep the hidden chevron from taking up space even when the codicon styles load last. */
+	span.session-section-chevron {
 		flex-shrink: 0;
 		display: none;
 		color: var(--vscode-descriptionForeground);
@@ -2165,7 +2165,7 @@
  */
 .sessions-list-control .monaco-list-row > .monaco-tl-row > .monaco-tl-indent {
 	display: flex;
-	left: calc(var(--vscode-spacing-size100) + var(--vscode-codiconFontSize, 16px) / 2);
+	left: calc(var(--vscode-spacing-size100) + (var(--vscode-codiconFontSize, 16px) - var(--vscode-strokeThickness, 1px)) / 2);
 	/*
 	 * Overrides the tree's inline width, which `workbench.tree.indent` changes leave
 	 * stale because the list resets the tree's indent to 0. A wider box would reveal
@@ -2265,7 +2265,7 @@
 		position: absolute;
 		top: var(--vscode-spacing-size240);
 		bottom: calc(-1 * var(--vscode-spacing-size20));
-		left: var(--vscode-spacing-size200);
+		left: var(--session-hierarchy-guide-left);
 		border-left: var(--vscode-strokeThickness) solid var(--vscode-tree-indentGuidesStroke);
 	}
 
@@ -2422,7 +2422,7 @@
 	}
 
 	.monaco-list-row[aria-expanded="true"] .session-item[data-session-group-connector]::after {
-		left: var(--vscode-spacing-size200);
+		left: var(--session-hierarchy-guide-left);
 	}
 
 	.monaco-list-row :is(.session-chat-twistie, .session-comparison-twistie, .session-comparison-attempt-twistie).collapsible {
@@ -2445,7 +2445,7 @@
 
 		&.session-comparison-chat::before,
 		&.session-comparison-chat::after {
-			left: var(--vscode-spacing-size200);
+			left: var(--session-hierarchy-guide-left);
 		}
 	}
 
