@@ -391,6 +391,12 @@ function packageTask(platform: string, arch: string, sourceFolderName: string, d
 		}
 
 		if (platform === 'win32') {
+			result = result.pipe(rename(file => {
+				// Electron looks for <exe basename>_wer.dll in DIR_ASSETS.
+				if (file.dirname === (electronConfig.productVersionString || '.') && file.basename === 'electron_wer' && file.extname === '.dll') {
+					file.basename = `${name}_wer`;
+				}
+			}));
 			result = merge(result, gulp.src('resources/win32/bin/code.js', { base: 'resources/win32', allowEmpty: true }));
 
 			if (versionedResourcesFolder) {

@@ -3,11 +3,14 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import { stat } from 'fs/promises';
 import type { Mutable } from '../../../../base/common/types.js';
 import { SequencerByKey } from '../../../../base/common/async.js';
 import { Event } from '../../../../base/common/event.js';
+import { Schemas } from '../../../../base/common/network.js';
 import { URI } from '../../../../base/common/uri.js';
 import { basename, isEqual } from '../../../../base/common/resources.js';
+import { hasWorkspaceFileExtension } from '../../../workspace/common/workspace.js';
 import { isLocalFolderUri } from '../../common/agentHostWorkingDirectories.js';
 import { findAgentSessionMessage, getPendingSteeringMessages, readOwnedAgentSessionMessage } from '../../common/agentSessionMessage.js';
 import { toAgentMessageDelegationMeta, type IAgentMessageDelegationMeta, type IAgentMessageSessionDelegationMeta } from '../../common/meta/agentMessageDelegationMeta.js';
@@ -1387,6 +1390,9 @@ export async function applyCreateSessionTool(accessor: ISessionServerToolAccesso
 	}
 
 	let workspace = args.workspace;
+	if (workspace?.scheme === Schemas.file && hasWorkspaceFileExtension(workspace) && (await stat(workspace.fsPath)).isFile()) {
+		throw new Error(`Invalid ${SessionServerToolName.CreateSession} input: saved .code-workspace files are not supported by this tool. Pass a folder path or URI instead.`);
+	}
 	if (workspace !== undefined && args.worktree === false) {
 		const [primaryRoot, ...linkedRoots] = await accessor.getWorktreeRoots(workspace);
 		if (primaryRoot && linkedRoots.some(root => isEqual(root, workspace))) {

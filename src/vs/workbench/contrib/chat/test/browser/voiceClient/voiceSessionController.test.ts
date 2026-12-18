@@ -11,7 +11,7 @@ import { CancellationToken } from '../../../../../../base/common/cancellation.js
 import { Emitter, Event } from '../../../../../../base/common/event.js';
 import { MarkdownString } from '../../../../../../base/common/htmlContent.js';
 import { toDisposable } from '../../../../../../base/common/lifecycle.js';
-import { autorun, derived, ISettableObservable, observableFromEvent, observableValue } from '../../../../../../base/common/observable.js';
+import { autorun, constObservable, derived, ISettableObservable, observableFromEvent, observableValue } from '../../../../../../base/common/observable.js';
 import { URI } from '../../../../../../base/common/uri.js';
 import { mock, upcastDeepPartial, upcastPartial } from '../../../../../../base/test/common/mock.js';
 import { IAgentHostConnectionsService } from '../../../../../../platform/agentHost/common/agentHostConnectionsService.js';
@@ -688,6 +688,7 @@ function pendingResponsePartModel(resource: URI, part: IChatProgressResponseCont
 	const response = {
 		onDidChange: Event.None,
 		isPendingConfirmation: observableValue<{ detail?: string } | undefined>('pending', reportPending ? { detail } : undefined),
+		pendingToolInvocations: constObservable(part.kind === 'toolInvocation' ? [part] : []),
 		isIncomplete: observableValue('incomplete', false),
 		response: { value: [part], getMarkdown: () => '' },
 	};
@@ -2394,6 +2395,7 @@ suite('VoiceSessionController', () => {
 				response: {
 					isComplete: true,
 					isPendingConfirmation: observableValue('pending', undefined),
+					pendingToolInvocations: constObservable([]),
 					isIncomplete: observableValue('incomplete', false),
 					response: {
 						value: [{ kind: 'markdownContent', content: new MarkdownString('Added a briefing.') }],
@@ -2447,6 +2449,7 @@ suite('VoiceSessionController', () => {
 		const pendingConfirmation = observableValue<{ detail?: string } | undefined>('pending', { detail: 'Needs approval' });
 		const response = {
 			isPendingConfirmation: pendingConfirmation,
+			pendingToolInvocations: constObservable([]),
 			isIncomplete: observableValue('incomplete', false),
 			response: { value: [carousel], getMarkdown: () => '' },
 		};
@@ -3177,6 +3180,36 @@ suite('VoiceSessionController', () => {
 		autoApprovePendingTools.call(controller, modelWithTool);
 
 		assert.deepStrictEqual(confirmed, [{ type: ToolConfirmKind.ConfirmationNotNeeded, reason: 'auto-approve-all' }]);
+	});
+
+	test('tracks untitled input requests without observing unrelated tools', () => {
+		const chatService = new ControllableChatService();
+		const controller = createController(new TestVoiceClientService(), undefined, undefined, undefined, undefined, undefined, chatService);
+		const previous = waitingTerminalTool('previous');
+		previous.state.set({ type: IChatToolInvocation.StateKind.Cancelled, reason: ToolConfirmKind.Denied, parameters: {}, confirmationMessages: undefined }, undefined);
+		const read = sinon.spy(previous.state, 'read');
+		const tool = waitingTerminalTool('current');
+		tool.state.set({ type: IChatToolInvocation.StateKind.WaitingForConfirmation, parameters: {}, confirmationMessages: undefined, confirm: () => { } }, undefined);
+		const pending = observableValue<readonly IChatToolInvocation[]>('pending', []);
+		const request = upcastDeepPartial<IChatRequestModel>({
+			response: {
+				isPendingConfirmation: constObservable(undefined),
+				pendingToolInvocations: pending,
+				response: { value: [previous, tool], getMarkdown: () => '', getFinalResponse: () => '' },
+			},
+		});
+		chatService.setModels([upcastPartial<IChatModel>({
+			sessionResource: URI.parse('chat-session:/voice-input'),
+			title: 'Chat',
+			getRequests: () => [request],
+			lastRequestObs: constObservable(request),
+		})]);
+		pending.set([tool], undefined);
+		const types = controller.pendingToolConfirmations.get().map(item => item.type);
+		pending.set([], undefined);
+		assert.deepStrictEqual({ types, remaining: controller.pendingToolConfirmations.get().length, previousReads: read.callCount }, {
+			types: ['input'], remaining: 0, previousReads: 0,
+		});
 	});
 
 	test('distinguishes manual and approve-all voice decisions from subsequent automatic approvals', async () => {
@@ -5470,6 +5503,7 @@ suite('VoiceSessionController', () => {
 			id: 'request-1',
 			response: {
 				isPendingConfirmation: observableValue('pending', undefined),
+				pendingToolInvocations: constObservable([]),
 				isIncomplete: observableValue('incomplete', false),
 				response: { value: [], getMarkdown: () => '' },
 			},

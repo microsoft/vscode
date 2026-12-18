@@ -1305,7 +1305,8 @@ export class ChatPetWidget extends Disposable {
 			return false;
 		}
 		observableSignalFromEvent(this, response.onDidChange).read(reader);
-		return response.response.value.some(part => {
+		const content = response.response;
+		return (content.imageGenerationTools ?? content.value).some(part => {
 			if (part.kind !== 'toolInvocation') {
 				return false;
 			}

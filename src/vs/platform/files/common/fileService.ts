@@ -327,11 +327,23 @@ export class FileService extends Disposable implements IFileService {
 		return this.toFileStat(provider, resource, stat, undefined, { resolveMetadata: true }, () => false /* Do not resolve any children */);
 	}
 
-	async realpath(resource: URI): Promise<URI | undefined> {
+	async realpath(resource: URI, options?: Parameters<IFileService['realpath']>[1]): Promise<URI | undefined> {
 		const provider = await this.withProvider(resource);
 
 		if (hasFileRealpathCapability(provider)) {
-			const realpath = await provider.realpath(resource);
+			const realpath = await provider.realpath(resource, options);
+
+			if (options?.strict) {
+				if (resource.scheme === Schemas.file) {
+					const resolved = URI.file(realpath);
+					return resource.with({ path: resolved.path, authority: resolved.authority });
+				}
+				// Disk-backed providers for other schemes return the host's native path, which may be a Windows path.
+				if (/^([a-zA-Z]:[\\/]|\\\\)/.test(realpath)) {
+					const path = realpath.replace(/\\/g, '/');
+					return resource.with({ path: path.startsWith('/') ? path : `/${path}` });
+				}
+			}
 
 			return resource.with({ path: realpath });
 		}

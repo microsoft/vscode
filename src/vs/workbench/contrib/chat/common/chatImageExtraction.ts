@@ -81,7 +81,7 @@ export function getToolResultImageResources(details: IToolResultInputOutputDetai
 /** Lists successful generated images without loading or decoding their bytes. */
 export function getGeneratedImageResources(response: IResponse, sessionResource: URI, reader?: IReader): (IChatToolOutputImage & { readonly toolCallId: string })[] {
 	const images: (IChatToolOutputImage & { readonly toolCallId: string })[] = [];
-	for (const part of response.value) {
+	for (const part of response.imageGenerationTools ?? response.value) {
 		if (part.kind !== 'toolInvocation' && part.kind !== 'toolInvocationSerialized') {
 			continue;
 		}

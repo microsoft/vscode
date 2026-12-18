@@ -204,17 +204,16 @@ suite('ModelRoutersWidget', () => {
 		assert.deepStrictEqual({
 			description: container.querySelector('.model-routers-description')!.textContent,
 			starts: starts().map(start => start.getAttribute('aria-label')),
-			hint: isShown('.model-routers-start-hint'),
 			search: isShown('.model-routers-search-container'),
 			all: rows(),
 		}, {
 			description: 'A model router picks the model for each chat from routes you write, such as Claude for building and GPT for reviews. A decision model reads your message and picks the route.',
 			starts: [
-				'From Your Recent Chats. The agent reads your recent requests and suggests routes for the work you do.',
-				'Describe It. Say which model to use for which kind of work, in your own words.',
+				// What starts a chat says that nothing is sent, which the page no longer says under the buttons.
+				'From Your Recent Chats. The agent reads your recent requests and suggests routes for the work you do. Opens a new chat with /model-router filled in. Nothing is sent until you press Enter.',
+				'Describe It. Say which model to use for which kind of work, in your own words. Opens a new chat with /model-router filled in. Nothing is sent until you press Enter.',
 				'Start Blank. Write the name and routes yourself.',
 			],
-			hint: false,
 			search: false,
 			all: [
 				'Daily Driver. Opus for features, Haiku for the rest.',
@@ -244,24 +243,18 @@ suite('ModelRoutersWidget', () => {
 	});
 
 	test('with no routers the ways to start one are the whole page, and a remote agent\'s routers are only started in a chat', () => {
-		const { container, starts, isShown, unlistModel } = createWidget();
+		const { starts, isShown, unlistModel } = createWidget();
 		unlistModel('daily');
 		unlistModel('broken');
 		const remote = createWidget(false, true, undefined, 'ssh-remote+box');
 		assert.deepStrictEqual({
 			routers: isShown('.model-routers-section'),
-			hint: container.querySelector('.model-routers-start-hint')!.textContent,
-			hintShown: isShown('.model-routers-start-hint'),
 			starts: starts().length,
 			remoteStarts: remote.starts().map(start => start.getAttribute('aria-label')?.split('.')[0]),
-			remoteHint: remote.container.querySelector('.model-routers-start-hint')!.textContent,
 		}, {
 			routers: false,
-			hint: 'The first two open a new chat with /model-router filled in. Nothing is sent until you press Enter.',
-			hintShown: true,
 			starts: 3,
 			remoteStarts: ['From Your Recent Chats', 'Describe It'],
-			remoteHint: 'Both open a new chat with /model-router filled in. Nothing is sent until you press Enter.',
 		});
 	});
 

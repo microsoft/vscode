@@ -474,6 +474,7 @@ export class InstallAction extends ExtensionAction {
 		@IWorkspaceContextService private readonly contextService: IWorkspaceContextService,
 		@IAllowedExtensionsService private readonly allowedExtensionsService: IAllowedExtensionsService,
 		@IExtensionGalleryManifestService private readonly extensionGalleryManifestService: IExtensionGalleryManifestService,
+		@IWorkbenchExtensionEnablementService private readonly extensionEnablementService: IWorkbenchExtensionEnablementService,
 	) {
 		super('extensions.install', localize('install', "Install"), InstallAction.CLASS, false);
 		this.hideOnDisabled = false;
@@ -685,6 +686,9 @@ export class InstallAction extends ExtensionAction {
 	}
 
 	private async getRunningExtension(extension: ILocalExtension): Promise<IExtensionDescription | null> {
+		if (!this.extensionEnablementService.isEnabled(extension)) {
+			return null;
+		}
 		const runningExtension = await this.runtimeExtensionService.getExtension(extension.identifier.id);
 		if (runningExtension) {
 			return runningExtension;

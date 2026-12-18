@@ -105,8 +105,6 @@ jobs:
             echo "pnpm install failed $i, trying again..."
           done
         workingDirectory: build
-        env:
-          GITHUB_TOKEN: "$(github-token-code-oss)"
         displayName: Install build dependencies
 
       - script: |

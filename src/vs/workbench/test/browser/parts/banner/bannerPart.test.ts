@@ -24,6 +24,50 @@ suite('BannerPart', () => {
 		return { banner, container };
 	}
 
+	function createBannerWithActions() {
+		const { banner, container } = createBanner();
+		banner.show({
+			id: 'trust', icon: undefined, message: 'Restricted Mode',
+			actions: [{ label: 'Manage', href: 'command:manage' }, { label: 'Learn More', href: 'command:learnMore' }]
+		});
+		const [manage, learnMore] = container.querySelectorAll('.message-actions-container a');
+		return { banner, container, manage, learnMore };
+	}
+
+	function focusContainer(container: HTMLElement) {
+		const relatedTarget = mainWindow.document.activeElement;
+		container.focus();
+		// Hidden Electron windows update activeElement without firing focus events.
+		if (!mainWindow.document.hasFocus()) {
+			container.dispatchEvent(new FocusEvent('focus', { relatedTarget }));
+		}
+	}
+
+	test('returning focus from an action to the banner resets arrow navigation', () => {
+		const { banner, container, manage } = createBannerWithActions();
+		banner.focusNextAction();
+		assert.strictEqual(mainWindow.document.activeElement, manage);
+
+		focusContainer(container);
+		assert.strictEqual(mainWindow.document.activeElement, container);
+
+		banner.focusNextAction();
+		assert.strictEqual(mainWindow.document.activeElement, manage);
+	});
+
+	test('returning focus from outside the banner restores the last action', () => {
+		const { banner, container, learnMore } = createBannerWithActions();
+		const outside = append(mainWindow.document.body, $('button'));
+		store.add(toDisposable(() => outside.remove()));
+		banner.focusNextAction();
+		banner.focusNextAction();
+		outside.focus();
+		assert.strictEqual(mainWindow.document.activeElement, outside);
+
+		focusContainer(container);
+		assert.strictEqual(mainWindow.document.activeElement, learnMore);
+	});
+
 	test('updates same-id content and actions without accumulating old DOM or losing banner focus', () => {
 		const { banner, container } = createBanner();
 		const item: IBannerItem = { id: 'update', icon: undefined, message: 'Update required', actions: [{ label: 'Check for Updates', href: 'command:update.checkForUpdate' }], neutral: true };

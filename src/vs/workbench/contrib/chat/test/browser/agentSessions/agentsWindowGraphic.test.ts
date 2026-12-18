@@ -4,9 +4,11 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import { mainWindow } from '../../../../../../base/browser/window.js';
 import { DeferredPromise, timeout } from '../../../../../../base/common/async.js';
 import { IDefaultAccount } from '../../../../../../base/common/defaultAccount.js';
 import { Emitter } from '../../../../../../base/common/event.js';
+import { toDisposable } from '../../../../../../base/common/lifecycle.js';
 import { observableValue } from '../../../../../../base/common/observable.js';
 import { mock } from '../../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
@@ -246,6 +248,17 @@ suite('AgentsWindowGraphic', () => {
 		}
 
 		assert.deepStrictEqual(styles, ['outline', 'none', 'card', 'outline', 'tint', 'band', 'separator', 'outline']);
+	});
+
+	test('the Welcome page graphics do not animate indefinitely', () => {
+		for (const design of [AgentsWindowGraphicVariant.Banner, AgentsWindowGraphicVariant.WindowComparison] as const) {
+			const graphic = renderAgentsWindowGraphic(design);
+			mainWindow.document.body.append(graphic);
+			store.add(toDisposable(() => graphic.remove()));
+
+			const animations = graphic.getAnimations({ subtree: true });
+			assert.ok(animations.every(animation => Number.isFinite(animation.effect?.getComputedTiming().endTime)), design);
+		}
 	});
 
 	test('hides the drawings from screen readers, gives the banner a heading, and gives every clip path a unique id', () => {

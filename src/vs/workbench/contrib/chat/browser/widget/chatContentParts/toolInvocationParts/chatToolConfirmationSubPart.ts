@@ -106,6 +106,7 @@ export class ToolConfirmationSubPart extends AbstractToolConfirmationSubPart {
 				toolId: this.toolInvocation.toolId,
 				source: this.toolInvocation.source,
 				parameters: state.parameters,
+				externalReadTarget: state.confirmationMessages?.externalReadTarget,
 				chatSessionResource: this.context.element.sessionResource,
 				combination,
 			});

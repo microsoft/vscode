@@ -5,12 +5,14 @@
 
 import * as dom from '../../../../../base/browser/dom.js';
 import { ActionBar } from '../../../../../base/browser/ui/actionbar/actionbar.js';
+import { status } from '../../../../../base/browser/ui/aria/aria.js';
 import { HoverStyle, IDelayedHoverOptions } from '../../../../../base/browser/ui/hover/hover.js';
 import { HoverPosition } from '../../../../../base/browser/ui/hover/hoverWidget.js';
 import { IListVirtualDelegate } from '../../../../../base/browser/ui/list/list.js';
 import { IObjectTreeElement, ITreeNode, ITreeRenderer } from '../../../../../base/browser/ui/tree/tree.js';
 import { Action } from '../../../../../base/common/actions.js';
 import { Codicon } from '../../../../../base/common/codicons.js';
+import { toErrorMessage } from '../../../../../base/common/errorMessage.js';
 import { MarkdownString } from '../../../../../base/common/htmlContent.js';
 import { AnchorAlignment, AnchorPosition } from '../../../../../base/common/layout.js';
 import { Disposable, DisposableStore, IDisposable, MutableDisposable, toDisposable } from '../../../../../base/common/lifecycle.js';
@@ -20,15 +22,17 @@ import { ThemeIcon } from '../../../../../base/common/themables.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { ILanguageService } from '../../../../../editor/common/languages/language.js';
 import { localize } from '../../../../../nls.js';
+import { IClipboardService } from '../../../../../platform/clipboard/common/clipboardService.js';
 import { IContextViewService, IOpenContextView } from '../../../../../platform/contextview/browser/contextView.js';
 import { FileKind } from '../../../../../platform/files/common/files.js';
 import { IHoverService } from '../../../../../platform/hover/browser/hover.js';
 import { IInstantiationService } from '../../../../../platform/instantiation/common/instantiation.js';
 import { WorkbenchObjectTree } from '../../../../../platform/list/browser/listService.js';
+import { INotificationService } from '../../../../../platform/notification/common/notification.js';
 import { editorHoverBackground } from '../../../../../platform/theme/common/colorRegistry.js';
 import { IThemeService } from '../../../../../platform/theme/common/themeService.js';
 import { DEFAULT_LABELS_CONTAINER, IResourceLabel, ResourceLabels } from '../../../../browser/labels.js';
-import { IAgentFeedbackVariableEntry } from '../../../chat/common/attachments/chatVariableEntries.js';
+import { formatAgentFeedbackPrompt, IAgentFeedbackVariableEntry } from '../../../chat/common/attachments/chatVariableEntries.js';
 import { createFileIconThemableTreeContainerScope } from '../../../files/browser/views/explorerView.js';
 import { IAgentFeedbackService } from '../agentFeedback.js';
 
@@ -254,6 +258,8 @@ export class AgentFeedbackContextView extends Disposable {
 		@IAgentFeedbackService private readonly _agentFeedbackService: IAgentFeedbackService,
 		@ILanguageService private readonly _languageService: ILanguageService,
 		@IThemeService private readonly _themeService: IThemeService,
+		@IClipboardService clipboardService: IClipboardService,
+		@INotificationService notificationService: INotificationService,
 	) {
 		super();
 
@@ -262,6 +268,23 @@ export class AgentFeedbackContextView extends Disposable {
 			{
 				content: localize('agentFeedbackAttachment.viewComments', "View comments"),
 				style: HoverStyle.Pointer,
+				actions: !this._canDelete && this._attachment.feedbackItems.length ? [{
+					commandId: 'agentFeedback.copyComments',
+					label: localize('agentFeedbackAttachment.copyComments', "Copy Comments"),
+					iconClass: ThemeIcon.asClassName(Codicon.copy),
+					run: async target => {
+						if (dom.isActiveElement(target)) {
+							this._element.focus();
+						}
+						try {
+							await clipboardService.writeText(formatAgentFeedbackPrompt('', this._attachment.feedbackItems));
+						} catch (error) {
+							notificationService.error(localize('agentFeedbackAttachment.copyFailed', "Could not copy comments to the clipboard: {0}", toErrorMessage(error)));
+							return;
+						}
+						status(localize('agentFeedbackAttachment.copied', "Comments copied to clipboard"));
+					},
+				}] : undefined,
 			},
 			{ groupId: 'chat-attachments' }
 		));

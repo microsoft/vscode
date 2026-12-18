@@ -105,7 +105,7 @@ private readonly _visibleItems = derivedOpts(
 
 ### 8. `mapObservableArrayCached` caveats
 * `mapObservableArrayCached(owner, items, map, keySelector?)` reuses per-item mapped outputs and their `DisposableStore`s across updates for matching items, disposing a store only when its item is removed or the observable becomes unobserved.
-* Internally it allocates a new output array on every recomputation and uses strict `===`, so any change notification from `items` notifies downstream observers even when every mapped element is unchanged. Keep `items` stable and pair with `derivedOpts({ owner: this, equalsFn: arrayEquals })` (or `arrayEqualsC(...)`) when downstream array stability matters.
+* It preserves the output array reference when the length and every mapped value at the same index are unchanged by `===`. Replacing a key still disposes the old store even if the new key maps to the same value.
 
 ### 9. Avoid subscription churn inside `derived`
 * Acquiring subscriptions or creating `observableFromEvent` / `observableSignalFromEvent` inside a `derived` that also reads fast-changing state tears down and re-subscribes on every update.

@@ -4,11 +4,13 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import * as dom from '../../../../../../base/browser/dom.js';
+import { toAction } from '../../../../../../base/common/actions.js';
 import { equals } from '../../../../../../base/common/arrays.js';
 import { DeferredPromise, raceTimeout, timeout } from '../../../../../../base/common/async.js';
 import { VSBuffer } from '../../../../../../base/common/buffer.js';
 import { Emitter, Event } from '../../../../../../base/common/event.js';
-import { Disposable, DisposableStore, IDisposable, IReference } from '../../../../../../base/common/lifecycle.js';
+import { Disposable, DisposableStore, IDisposable, IReference, toDisposable } from '../../../../../../base/common/lifecycle.js';
 import { ResourceMap, ResourceSet } from '../../../../../../base/common/map.js';
 import { autorun, observableValue, transaction, waitForState } from '../../../../../../base/common/observable.js';
 import { isEqual } from '../../../../../../base/common/resources.js';
@@ -37,20 +39,30 @@ import { ChangesetKind } from '../../../../../../platform/agentHost/common/chang
 import { IAgentSubscription } from '../../../../../../platform/agentHost/common/state/agentSubscription.js';
 import type { InvokeChangesetOperationParams, InvokeChangesetOperationResult } from '../../../../../../platform/agentHost/common/state/protocol/channels-changeset/commands.js';
 import { ChangesetFile, ChangesetFileStatus, ChangesetOperation, ChangesetOperationScope, ChangesetOperationStatus, ChangesetOperationTargetKind, ChangesetState, ChangesetStatus, ComponentToState, FileEditKind, SessionState, StateComponents } from '../../../../../../platform/agentHost/common/state/sessionState.js';
+import { ConfirmResult } from '../../../../../../platform/dialogs/common/dialogs.js';
 import { FileOperation, IFileContent, IFileService } from '../../../../../../platform/files/common/files.js';
 import { SyncDescriptor } from '../../../../../../platform/instantiation/common/descriptors.js';
 import { ServiceCollection } from '../../../../../../platform/instantiation/common/serviceCollection.js';
 import { INotificationService } from '../../../../../../platform/notification/common/notification.js';
+import { Registry } from '../../../../../../platform/registry/common/platform.js';
+import { IStorageService } from '../../../../../../platform/storage/common/storage.js';
+import { ITelemetryService } from '../../../../../../platform/telemetry/common/telemetry.js';
+import { IThemeService } from '../../../../../../platform/theme/common/themeService.js';
 import { AccessibilitySignal, IAccessibilitySignalService } from '../../../../../../platform/accessibilitySignal/browser/accessibilitySignalService.js';
 import { IUriIdentityService } from '../../../../../../platform/uriIdentity/common/uriIdentity.js';
 import { BrowserTextFileService } from '../../../../../services/textfile/browser/browserTextFileService.js';
-import { IEditorIdentifier, IEditorCloseEvent, isDiffEditorInput } from '../../../../../common/editor.js';
+import { EditorPaneDescriptor, IEditorPaneRegistry } from '../../../../../browser/editor.js';
+import { EditorPane } from '../../../../../browser/parts/editor/editorPane.js';
+import { EditorExtensions, IEditorIdentifier, IEditorCloseEvent, isDiffEditorInput } from '../../../../../common/editor.js';
 import { DiffEditorInput } from '../../../../../common/editor/diffEditorInput.js';
+import { EditorInput } from '../../../../../common/editor/editorInput.js';
+import { EditorService } from '../../../../../services/editor/browser/editorService.js';
+import { IEditorGroup, IEditorGroupsService } from '../../../../../services/editor/common/editorGroupsService.js';
 import { IEditorService } from '../../../../../services/editor/common/editorService.js';
 import { IAutoSaveConfiguration, IFilesConfigurationService } from '../../../../../services/filesConfiguration/common/filesConfigurationService.js';
 import { IResolvedTextFileEditorModel, ITextFileEditorModel, ITextFileEditorModelManager, ITextFileSaveOptions, ITextFileService, TextFileReconcileResult } from '../../../../../services/textfile/common/textfiles.js';
 import { IWorkingCopyService, WorkingCopyService } from '../../../../../services/workingCopy/common/workingCopyService.js';
-import { TestFileEditorInput, workbenchInstantiationService } from '../../../../../test/browser/workbenchTestServices.js';
+import { createEditorPart, TestFileEditorInput, workbenchInstantiationService } from '../../../../../test/browser/workbenchTestServices.js';
 import { IAiEditTelemetryService } from '../../../../editTelemetry/browser/telemetry/aiEditTelemetry/aiEditTelemetryService.js';
 import { TestWorkerService } from '../../../../inlineChat/test/browser/testWorkerService.js';
 import { INotebookService } from '../../../../notebook/common/notebookService.js';
@@ -59,6 +71,7 @@ import { AgentHostCheckpointReview } from '../../../browser/agentSessions/agentH
 import { AgentHostSnapshotController } from '../../../browser/agentSessions/agentHost/agentHostSnapshotController.js';
 import { IAgentHostUntitledProvisionalSessionService } from '../../../browser/agentSessions/agentHost/agentHostUntitledProvisionalSessionService.js';
 import { ChatEditingModifiedDocumentEntry } from '../../../browser/chatEditing/chatEditingModifiedDocumentEntry.js';
+import { renderChangesSummaryFileList } from '../../../browser/widget/chatContentParts/chatChangesSummaryPart.js';
 import { IChatService, IChatUserActionEvent } from '../../../common/chatService/chatService.js';
 import { ModifiedFileEntryState } from '../../../common/editing/chatEditingService.js';
 
@@ -148,7 +161,7 @@ suite('AgentHostEditReview', () => {
 	const chatSessionResource = URI.parse('agent-host-copilot:/session');
 	let host: TestAgentHost;
 	let review: AgentHostEditReview;
-	let createReview: () => AgentHostEditReview;
+	let createReview: (editors?: IEditorService) => AgentHostEditReview;
 	let connectionAuthority: string;
 	let backendSession: URI;
 	let modelService: IModelService;
@@ -525,7 +538,10 @@ suite('AgentHostEditReview', () => {
 		const instantiationService = store.add(store.add(workbenchInstantiationService(undefined, store)).createChild(collection));
 		modelService = instantiationService.get(IModelService);
 		store.add(instantiationService.get(IEditorWorkerService) as TestWorkerService);
-		createReview = () => store.add(instantiationService.createInstance(AgentHostEditReview, chatSessionResource));
+		createReview = editors => {
+			const services = editors ? store.add(instantiationService.createChild(new ServiceCollection([IEditorService, editors]))) : instantiationService;
+			return store.add(services.createInstance(AgentHostEditReview, chatSessionResource));
+		};
 		review = createReview();
 	});
 
@@ -664,6 +680,119 @@ suite('AgentHostEditReview', () => {
 		assert.deepStrictEqual({ closedEditors, disposed: entry.originalModel.isDisposed() }, {
 			closedEditors: ['/a.ts, while its original was open'],
 			disposed: true,
+		});
+	});
+
+	suite('review diff focus', () => {
+		// The review looks up open editors on disposal, before the editor part is torn down.
+		teardown(() => review.dispose());
+
+		class PinnedInput extends TestFileEditorInput { }
+		class ReviewInput extends DiffEditorInput {
+			override readonly closeHandler = {
+				showConfirm: () => vetoClose,
+				confirm: async () => ConfirmResult.CANCEL,
+			};
+		}
+
+		function registerPane(id: string, input: SyncDescriptor<EditorInput>): void {
+			class FocusablePane extends EditorPane {
+				constructor(group: IEditorGroup, @ITelemetryService telemetry: ITelemetryService, @IThemeService theme: IThemeService, @IStorageService storage: IStorageService) {
+					super(id, group, telemetry, theme, storage);
+				}
+				protected createEditor(parent: HTMLElement): void { parent.tabIndex = -1; }
+				override focus(): void { this.getContainer()!.focus(); }
+				layout(): void { }
+			}
+			store.add(Registry.as<IEditorPaneRegistry>(EditorExtensions.EditorPane).registerEditorPane(EditorPaneDescriptor.create(FocusablePane, id, id), [input]));
+		}
+
+		async function openReview() {
+			registerPane('review.pinned', new SyncDescriptor(PinnedInput));
+			registerPane('review.diff', new SyncDescriptor(ReviewInput));
+			const services = workbenchInstantiationService(undefined, store);
+			const part = await createEditorPart(services, store);
+			const container = document.body.appendChild(part.getContainer()!);
+			store.add(toDisposable(() => container.remove()));
+			services.stub(IEditorGroupsService, part);
+			const editors = store.add(services.createInstance(EditorService, undefined));
+			services.stub(IEditorService, editors);
+			review.dispose();
+			review = createReview(editors);
+
+			hostWrites('/first.ts', 'A\n');
+			hostWrites('/second.ts', 'B\n');
+			const second = workingSetFile('/second.ts', 'b\n', 'B\n');
+			host.setWorkingSet([workingSetFile('/first.ts', 'a\n', 'A\n'), second]);
+			await waitForEntries('/first.ts', '/second.ts');
+			const entry = getEntry('/first.ts');
+			await getChanges(entry);
+			const pinned = store.add(new PinnedInput(URI.file('/notes.txt'), 'test'));
+			const original = store.add(new TestFileEditorInput(entry.originalURI, 'test'));
+			const modified = store.add(new TestFileEditorInput(entry.modifiedURI, 'test'));
+			const diff = store.add(new ReviewInput(undefined, undefined, original, modified, undefined, editors));
+			const pinnedPane = await editors.openEditor(pinned, { pinned: true });
+			const diffPane = await editors.openEditor(diff, { pinned: true });
+			assert.ok(pinnedPane instanceof EditorPane && diffPane instanceof EditorPane && dom.getActiveElement() === diffPane.getContainer());
+			return { services, group: part.activeGroup, pinnedPane, diffPane, entry, second };
+		}
+
+		for (const action of ['Keep', 'Undo']) {
+			test(`${action} focuses and selects the next file without opening it when the review diff closes`, async () => {
+				const { services, group, pinnedPane, second } = await openReview();
+				const container = document.body.appendChild(dom.$('div'));
+				store.add(toDisposable(() => container.remove()));
+				const opened: string[] = [];
+				const fileList = store.add(renderChangesSummaryFileList(container, review.fileChanges, services, {
+					openEditor: diff => opened.push(diff.modifiedURI.path),
+					getRowActions: diff => [toAction({
+						id: action, label: action,
+						run: () => action === 'Keep' ? review.accept(diff.modifiedURI) : review.reject(diff.modifiedURI),
+					})],
+				}));
+				const list = container.querySelector<HTMLElement>('.monaco-list')!;
+				list.querySelector<HTMLElement>('.monaco-list-row')!.click();
+				const button = list.querySelector<HTMLElement>('.action-label')!;
+				button.focus();
+				assert.strictEqual(dom.getActiveElement(), button);
+				const reopened = Event.toPromise(group.onDidActiveEditorChange);
+				host.afterOperation = () => host.setWorkingSet([second]);
+				button.click();
+				await reopened;
+				await settle();
+				assert.deepStrictEqual({
+					invoked: host.invoked,
+					pinned: group.activeEditorPane === pinnedPane,
+					listFocused: dom.getActiveElement() === list,
+					opened,
+					selected: fileList.getSelectedElements().map(diff => diff.modifiedURI.path),
+					row: list.querySelector('.monaco-list-row.focused')?.getAttribute('aria-label'),
+				}, {
+					invoked: [`${action.toLowerCase()} /first.ts`], pinned: true, listFocused: true,
+					opened: ['/first.ts'], selected: ['/second.ts'],
+					row: '/second.ts, 1 line added, 1 line removed',
+				});
+			});
+		}
+
+		test('hands focus to the pinned editor when the review diff had focus', async () => {
+			const { group, pinnedPane, second } = await openReview();
+			const reopened = Event.toPromise(group.onDidActiveEditorChange);
+			host.setWorkingSet([second]);
+			await reopened;
+			await settle();
+			assert.strictEqual(dom.getActiveElement(), pinnedPane.getContainer());
+		});
+
+		test('a veto keeps the review diff focused and its original alive', async () => {
+			const { group, diffPane, entry, second } = await openReview();
+			vetoClose = true;
+			host.setWorkingSet([second]);
+			await waitForEntries('/second.ts');
+			await settle();
+			assert.deepStrictEqual({ focused: dom.getActiveElement() === diffPane.getContainer(), disposed: entry.originalModel.isDisposed() }, { focused: true, disposed: false });
+			vetoClose = false;
+			await group.closeAllEditors();
 		});
 	});
 

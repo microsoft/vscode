@@ -37,6 +37,34 @@ suite('Webview shell messaging', () => {
 		});
 	});
 
+	test('ignores a delayed focus message after focus has left the webview', () => {
+		const compiledDir = FileAccess.asFileUri('vs/workbench/contrib/webview/test/node').fsPath;
+		const sourceDir = resolve(compiledDir).replaceAll('\\', '/').replace('/out/vs/workbench/', '/src/vs/workbench/');
+		const html = readFileSync(join(sourceDir, '../../browser/pre/index.html'), 'utf8');
+		const handler = html.match(/hostMessaging\.onMessage\('focus',[\s\S]*?\r?\n\t{3}\}\);/)?.[0];
+		assert.ok(handler);
+		const calls: string[] = [];
+		const frame = { contentWindow: { focus: () => calls.push('content') } };
+		let hasFocus = true;
+		let activeFrame: typeof frame | undefined = frame;
+		let receiveFocus: (() => void) | undefined;
+		new Function('hostMessaging', 'document', 'window', 'getActiveFrame', handler)(
+			{ onMessage: (_channel: string, callback: () => void) => { receiveFocus = callback; } },
+			{ hasFocus: () => hasFocus },
+			{ focus: () => calls.push('shell') },
+			() => activeFrame,
+		);
+		assert.ok(receiveFocus);
+
+		receiveFocus();
+		hasFocus = false;
+		receiveFocus();
+		activeFrame = undefined;
+		receiveFocus();
+
+		assert.deepStrictEqual(calls, ['content']);
+	});
+
 	test('restores the last editable before native commands, independent of context-menu dismissal', () => {
 		const compiledDir = FileAccess.asFileUri('vs/workbench/contrib/webview/test/node').fsPath;
 		const sourceDir = resolve(compiledDir).replaceAll('\\', '/').replace('/out/vs/workbench/', '/src/vs/workbench/');
