@@ -75,6 +75,47 @@ test('build installs, native packaging and runtime downloads only receive the re
 	assert.deepStrictEqual(violations, []);
 });
 
+test('GitHub workflows keep the job token out of build-only installs and Playwright downloads', async () => {
+	const root = new URL('../../../.github/workflows/', import.meta.url);
+	const violations = new Set<string>();
+	for (const file of await readdir(root)) {
+		if (!/\.ya?ml$/.test(file)) {
+			continue;
+		}
+		const workflow = load(await readFile(new URL(file, root), 'utf8')) as YamlNode;
+		visit(workflow, step => {
+			const env = step.env as YamlObject | undefined;
+			if (typeof step.run !== 'string' || !env?.GITHUB_TOKEN) {
+				return;
+			}
+			const install = step['working-directory'] === 'build' && step.run.includes('pnpm install');
+			if (install || step.run.includes('playwright-install') || env.DOWNLOAD_SCRIPT === 'playwright-install') {
+				violations.add(`${file}: ${step.name}`);
+			}
+		});
+	}
+	assert.deepStrictEqual([...violations], []);
+});
+
+test('the CLI and Copilot shim download their sysroot with the GitHub token but run Cargo without it', () => {
+	const downloads: YamlNode[] = [];
+	for (const [file, document] of files) {
+		visit(document, step => {
+			const command = step.script ?? step.bash ?? step.pwsh ?? step.powershell;
+			const cargo = typeof command === 'string' && command.includes('cargo ');
+			const compileEnv = step.VSCODE_CLI_ENV ?? step.COPILOT_SHIM_ENV ?? (cargo ? step.env : undefined);
+			if (compileEnv) {
+				// Include conditional mappings and the environment forwarded by the caller.
+				visit(compileEnv, env => assert.equal(env.GITHUB_TOKEN, undefined, `${file}: Cargo receives GITHUB_TOKEN`));
+			}
+			if (file === 'cli/cli-compile.yml' && typeof command === 'string' && command.includes('getVSCodeSysroot')) {
+				downloads.push((step.env as YamlObject).GITHUB_TOKEN);
+			}
+		});
+	}
+	assert.deepStrictEqual(downloads, ['$(github-token-code-oss)']);
+});
+
 test('only the artifact publisher receives staging storage access, not scheduled or manual releases', () => {
 	const consumers: Record<string, YamlNode> = {};
 	for (const [file, document] of files) {
