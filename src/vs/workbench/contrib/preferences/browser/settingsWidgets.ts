@@ -447,6 +447,7 @@ interface IListSetValueOptions {
 export interface IListDataItem {
 	value: ObjectKey;
 	sibling?: string;
+	isDefault?: boolean;
 }
 
 interface ListSettingWidgetDragDetails<TListDataItem extends IListDataItem> {
@@ -516,10 +517,10 @@ export class ListSettingWidget<TListDataItem extends IListDataItem> extends Abst
 				run: () => this.editSetting(idx)
 			},
 			{
-				class: ThemeIcon.asClassName(settingsRemoveIcon),
+				class: ThemeIcon.asClassName(item.isDefault ? Codicon.circleSlash : settingsRemoveIcon),
 				enabled: true,
-				id: 'workbench.action.removeListItem',
-				tooltip: this.getLocalizedStrings().deleteActionTooltip,
+				id: item.isDefault ? 'workbench.action.disableDefaultListItem' : 'workbench.action.removeListItem',
+				tooltip: item.isDefault ? localize('disableDefaultPattern', "Disable Default Pattern") : this.getLocalizedStrings().deleteActionTooltip,
 				run: () => this._onDidChangeList.fire({ type: 'remove', originalItem: item, targetIndex: idx })
 			}
 		] as IAction[];
@@ -904,10 +905,8 @@ export interface IObjectDataItem {
 	resetable: boolean;
 }
 
-export interface IIncludeExcludeDataItem {
-	value: ObjectKey;
+export interface IIncludeExcludeDataItem extends IListDataItem {
 	elementType: SettingValueType;
-	sibling?: string;
 	source?: string;
 }
 
