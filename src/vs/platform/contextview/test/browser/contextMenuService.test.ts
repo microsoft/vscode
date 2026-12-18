@@ -39,24 +39,29 @@ suite('ContextMenuService', () => {
 		store.add(service.onDidShowContextMenu(() => showCount++));
 		store.add(service.onDidHideContextMenu(() => hideCount++));
 
+		const shown: string[] = [];
 		service.showContextMenu({
 			getAnchor: () => mainWindow.document.body,
 			getActions: () => [],
+			onShow: () => shown.push('empty'),
 		});
 		const afterEmptyMenu = { showCount, hideCount, viewCount: views.length };
 		const action = store.add(new Action('test', 'Test'));
 		service.showContextMenu({
 			getAnchor: () => mainWindow.document.body,
 			getActions: () => [action],
+			onShow: () => shown.push('rendered'),
 		});
 		const afterRenderedMenu = { showCount, hideCount, viewCount: views.length };
 		views[0].onHide?.();
 
 		assert.deepStrictEqual({
+			shown,
 			afterEmptyMenu,
 			afterRenderedMenu,
 			afterHide: { showCount, hideCount },
 		}, {
+			shown: ['rendered'],
 			afterEmptyMenu: { showCount: 0, hideCount: 0, viewCount: 0 },
 			afterRenderedMenu: { showCount: 1, hideCount: 0, viewCount: 1 },
 			afterHide: { showCount: 1, hideCount: 1 },

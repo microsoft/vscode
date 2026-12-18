@@ -222,6 +222,30 @@ suite('WebviewElement', () => {
 		]);
 	});
 
+	test('only retains webview focus for a context menu that actually opens', async () => {
+		const { webview, port, contextMenus } = await createWebview();
+		webview.setContextKeyService(store.add(new MockContextKeyService()));
+		const visibility: boolean[] = [];
+		const drained = new DeferredPromise<void>();
+		store.add(addDisposableListener(port, 'message', (event: MessageEvent<WebviewMessage>) => {
+			const message = event.data;
+			if (message.channel === 'set-context-menu-visible') {
+				visibility.push(message.args.visible);
+			} else if (message.channel === 'message') {
+				drained.complete();
+			}
+		}));
+
+		await sendWebviewMessage(webview, port, 'did-context-menu', { clientX: 20, clientY: 30, context: { preventDefaultContextMenuItems: true } });
+		await sendWebviewMessage(webview, port, 'did-context-menu', { clientX: 20, clientY: 30, context: {} });
+		contextMenus[1].onShow?.();
+		contextMenus[1].onHide?.(true);
+		await webview.postMessage('done');
+		await drained.p;
+
+		assert.deepStrictEqual(visibility, [true, false]);
+	});
+
 	test('assigns the isolated shell URL before attaching or remounting its iframe', async () => {
 		const { frame, container, connectedWhenSourceAssigned, remount } = await createWebview();
 		await remount();

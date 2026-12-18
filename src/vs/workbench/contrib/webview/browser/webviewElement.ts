@@ -294,9 +294,10 @@ export class WebviewElement extends Disposable implements IWebviewElement, Webvi
 				getAnchor: () => ({
 					x: elementBox.x + data.clientX,
 					y: elementBox.y + data.clientY
-				})
+				}),
+				onShow: () => this._send('set-context-menu-visible', { visible: true }),
+				onHide: () => this._send('set-context-menu-visible', { visible: false }),
 			});
-			this._send('set-context-menu-visible', { visible: true });
 		}));
 
 		this._register(this.on('load-resource', async (entry) => {
@@ -324,7 +325,6 @@ export class WebviewElement extends Disposable implements IWebviewElement, Webvi
 		this._register(Event.runAndSubscribe(webviewThemeDataProvider.onThemeDataChanged, () => this.style()));
 		this._register(_accessibilityService.onDidChangeReducedMotion(() => this.style()));
 		this._register(_accessibilityService.onDidChangeScreenReaderOptimized(() => this.style()));
-		this._register(contextMenuService.onDidHideContextMenu(() => this._send('set-context-menu-visible', { visible: false })));
 
 		this._confirmBeforeClose = configurationService.getValue<string>('window.confirmBeforeClose');
 
