@@ -9,7 +9,8 @@ import { localize } from '../../nls.js';
 import { IEditorWillOpenEvent } from '../../workbench/common/editor.js';
 import { Parts } from '../../workbench/services/layout/browser/layoutService.js';
 import { DockedEditorInput } from '../../workbench/browser/parts/editor/dockedEditorInput.js';
-import { getActiveElement } from '../../base/browser/dom.js';
+import { addDisposableListener, EventType, getActiveElement, isHTMLElement } from '../../base/browser/dom.js';
+import { mainWindow } from '../../base/browser/window.js';
 import { clamp } from '../../base/common/numbers.js';
 import { DetailsPosition, isSidePaneStopSwapEnabled } from '../../workbench/contrib/sessions/common/sessionConfig.js';
 import { DockedAuxiliaryBarController } from './dockedAuxiliaryBarController.js';
@@ -68,6 +69,8 @@ export class DesktopWorkbench extends Workbench {
 	private _layingOutGrid = false;
 	/** The editor node width last seen while the side pane is sized without the Sessions list; a user resize changes it. */
 	private _revealedSidePaneWidth: number | undefined;
+	/** Whether the user is resizing parts, by dragging a sash or with a resize command; only their widths are remembered. */
+	private _resizingByUser = false;
 	private _editorDefaultSize: { readonly width: number; readonly editorVisible: boolean } | undefined;
 	private readonly _memento = new DockedEditorSizeMemento();
 
@@ -85,6 +88,30 @@ export class DesktopWorkbench extends Workbench {
 		alert(visible
 			? localize('sidePaneVisible', "Side pane shown")
 			: localize('sidePaneHidden', "Side pane hidden"));
+	}
+
+	override createWorkbenchLayout(): void {
+		super.createWorkbenchLayout();
+		// The grid does not report sash drags, so the resizes from a pointer pressed on a sash until it is released are the user's.
+		this._register(addDisposableListener(this.workbenchGrid.element, EventType.POINTER_DOWN, e => {
+			if (isHTMLElement(e.target) && e.target.closest('.monaco-sash')) {
+				this._resizingByUser = true;
+			}
+		}, true));
+		const onPointerEnd = () => this._resizingByUser = false;
+		this._register(addDisposableListener(mainWindow, EventType.POINTER_UP, onPointerEnd, true));
+		this._register(addDisposableListener(mainWindow, 'pointercancel', onPointerEnd, true));
+	}
+
+	override resizePart(part: Parts, sizeChangeWidth: number, sizeChangeHeight: number): void {
+		// Resize commands, such as Increase Current View Size, resize as the user drags a sash.
+		const resizingByUser = this._resizingByUser;
+		this._resizingByUser = true;
+		try {
+			super.resizePart(part, sizeChangeWidth, sizeChangeHeight);
+		} finally {
+			this._resizingByUser = resizingByUser;
+		}
 	}
 
 	override isSecondarySideBarVisible(): boolean {
@@ -309,7 +336,7 @@ export class DesktopWorkbench extends Workbench {
 		const chatWidth = userChatShare !== undefined
 			? Math.round(totalWidth * userChatShare)
 			: Math.max(DesktopWorkbench._REVEALED_SIDE_PANE_MIN_CHAT_WIDTH, Math.round(totalWidth * DesktopWorkbench._REVEALED_SIDE_PANE_CHAT_SHARE));
-		const editorWidth = clamp(totalWidth - chatWidth, minimumEditorWidth, maximumEditorWidth);
+		const editorWidth = clamp(this._prefersSidePanePanelStop() ? this._panelStopWidth(true, this.partVisibility.auxiliaryBar) : totalWidth - chatWidth, minimumEditorWidth, maximumEditorWidth);
 		this._runWithEditorVisibilitySyncSuspended(() => {
 			this.workbenchGrid.resizeView(this.editorPartView, { width: editorWidth, height: editorSize.height });
 		});
@@ -318,9 +345,15 @@ export class DesktopWorkbench extends Workbench {
 		this._layoutDockedAuxBar();
 	}
 
+	/** The chat's share of the width that it shares with the side pane, as the user last dragged or resized it. */
 	private _getUserSidePaneChatShare(): number | undefined {
 		const share = this._savedPartSizes.sidePaneChatShare;
 		return typeof share === 'number' && share > 0 && share < 1 ? share : undefined;
+	}
+
+	/** Whether the user last chose the panel stop, which later openings with editor content keep. */
+	private _prefersSidePanePanelStop(): boolean {
+		return this._savedPartSizes.sidePanePanelStop === true;
 	}
 
 	override getSidePaneWidth(): SidePaneWidth | undefined {
@@ -338,15 +371,16 @@ export class DesktopWorkbench extends Workbench {
 		if (adaptive && width === 'wide' && this.partVisibility.sidebar && this._sidePaneNeedsSessionsListWidth('wide')) {
 			this._hideSidebarForSidePane();
 		}
-		const stops = this._sidePaneStops();
+		// Choosing a stop is remembered for later openings: the panel stop as such, and the editor stop as the automatic
+		// width, which a width the user dragged no longer moves.
+		const remember = this._isRevealedSidePaneSized();
+		const stops = this._sidePaneStops(remember);
 		if (!stops) {
 			return;
 		}
-		const sidePaneWidth = width === 'wide' ? stops.editor : stops.panel;
-		this._resizeSidePaneTo(sidePaneWidth);
-		if (this._isRevealedSidePaneSized()) {
-			// Like dragging the boundary, choosing a stop is remembered for later openings.
-			this._savedPartSizes = { ...this._savedPartSizes, sidePaneChatShare: (stops.total - sidePaneWidth) / stops.total };
+		this._resizeSidePaneTo(width === 'wide' ? stops.editor : stops.panel);
+		if (remember) {
+			this._savedPartSizes = { ...this._savedPartSizes, sidePaneChatShare: undefined, sidePanePanelStop: width === 'narrow' ? true : undefined };
 		}
 		if (adaptive && width === 'narrow' && this._sidebarHiddenForSidePane && this._sessionsListFitsBesidePanelStop()) {
 			this._showSidebarHiddenForSidePane();
@@ -368,15 +402,15 @@ export class DesktopWorkbench extends Workbench {
 	/**
 	 * The two stops of the side pane, named by what they suit. At the panel stop, the side pane is as wide as its Details
 	 * when it shows only Details, or as narrow as its editor content allows. At the editor stop, the chat keeps the share
-	 * of their width that the user last set while it is less than half and leaves the stops apart, else 30% of it and at
-	 * least 420px.
+	 * of their width that the user last dragged while it is less than half and leaves the stops apart, else, or where
+	 * `automatic`, 30% of it and at least 420px.
 	 */
-	private _sidePaneStops(): ISidePaneStops | undefined {
+	private _sidePaneStops(automatic = false): ISidePaneStops | undefined {
 		if (!this.workbenchGrid || !this.isSidePaneVisible() || !this.partVisibility.sessions || this.partVisibility.customViewGrid || this.isEditorMaximized()) {
 			return undefined;
 		}
 		const total = this.workbenchGrid.getViewSize(this.sessionsPartView).width + this.workbenchGrid.getViewSize(this.editorPartView).width;
-		return this._sidePaneStopsFor(total, this.partVisibility.editor, this.partVisibility.auxiliaryBar);
+		return this._sidePaneStopsFor(total, this.partVisibility.editor, this.partVisibility.auxiliaryBar, automatic ? undefined : this._getUserSidePaneChatShare());
 	}
 
 	override canOpenSidePaneAtEitherWidth(): boolean {
@@ -389,15 +423,14 @@ export class DesktopWorkbench extends Workbench {
 		if (this.partVisibility.sidebar && this._isSessionsListLinkedToSidePane()) {
 			total += this.workbenchGrid.getViewSize(this.sideBarPartView).width;
 		}
-		return !!this._sidePaneStopsFor(total, reopen.editor, reopen.auxiliaryBar);
+		return !!this._sidePaneStopsFor(total, reopen.editor, reopen.auxiliaryBar, this._getUserSidePaneChatShare());
 	}
 
-	private _sidePaneStopsFor(total: number, editor: boolean, details: boolean): ISidePaneStops | undefined {
+	private _sidePaneStopsFor(total: number, editor: boolean, details: boolean, userChatShare: number | undefined): ISidePaneStops | undefined {
 		const panel = this._panelStopWidth(editor, details);
-		const userChatShare = this._getUserSidePaneChatShare();
 		const defaultChat = Math.max(DesktopWorkbench._REVEALED_SIDE_PANE_MIN_CHAT_WIDTH, Math.round(total * DesktopWorkbench._REVEALED_SIDE_PANE_CHAT_SHARE));
-		// A share that leaves the chat more than half, such as one remembered at the panel stop, does not move the editor
-		// stop, nor does one that would leave it too close to the panel stop.
+		// A share that leaves the chat more than half does not move the editor stop, nor does one that would leave it too
+		// close to the panel stop.
 		const chats = userChatShare !== undefined && userChatShare < 0.5 ? [Math.round(total * userChatShare), defaultChat] : [defaultChat];
 		for (const chat of chats) {
 			const editorStop = total - chat;
@@ -426,20 +459,22 @@ export class DesktopWorkbench extends Workbench {
 	 * Whether a side pane with `editor` content and/or `details` that shares `shared` with the chat while the Sessions
 	 * list shows needs the list's width. At the editor stop, where editor content goes when the side pane opens, the editor
 	 * content must get {@link _ADAPTIVE_EDITOR_CONTENT_WIDTH}; at the panel stop, with only Details at `detailsWidth`, or
-	 * where a remembered share that leaves the chat more than half opens editor content narrower, the chat must keep
-	 * {@link _readableChatWidth}.
+	 * where editor content opens narrower, at the panel stop that the user chose or where a width that the user dragged
+	 * leaves the chat more than half, the chat must keep {@link _readableChatWidth}.
 	 */
 	private _needsSessionsListWidth(shared: number, editor: boolean, details: boolean, stop: SidePaneWidth | undefined, detailsWidth: number): boolean {
 		const userChatShare = this._getUserSidePaneChatShare();
-		if (stop === undefined && editor && userChatShare !== undefined && userChatShare >= 0.5) {
+		const opensEditor = stop === undefined && editor;
+		if (opensEditor && !this._prefersSidePanePanelStop() && userChatShare !== undefined && userChatShare >= 0.5) {
 			const sidePane = Math.max(this._panelStopWidth(editor, details), shared - Math.round(shared * userChatShare));
 			return shared - sidePane < this._readableChatWidth();
 		}
-		if (stop === 'narrow' || (!editor && stop === undefined)) {
+		if (stop === 'narrow' || (opensEditor && this._prefersSidePanePanelStop()) || (!editor && stop === undefined)) {
 			const sidePane = editor || stop === 'narrow' ? this._panelStopWidth(editor, details) : detailsWidth;
 			return shared - sidePane < this._readableChatWidth();
 		}
-		const stops = this._sidePaneStopsFor(shared, editor, details);
+		// Choosing the editor stop goes to its automatic width; opening keeps a width that the user dragged.
+		const stops = this._sidePaneStopsFor(shared, editor, details, stop === 'wide' ? undefined : userChatShare);
 		if (!stops) {
 			return true;
 		}
@@ -524,7 +559,8 @@ export class DesktopWorkbench extends Workbench {
 	}
 
 	/**
-	 * Remembers the chat's share of the width when the user resizes the side pane while it is sized without the Sessions list.
+	 * Remembers the chat's share of the width when the user drags the side pane's boundary or resizes it with a command while
+	 * it is sized without the Sessions list, and forgets a panel stop that the user chose.
 	 * Layout-driven resizes, such as window resizes, and resizes that collapse editor content into Details are not remembered.
 	 */
 	private _rememberUserSidePaneChatShare(nodeWidth: number): void {
@@ -537,14 +573,16 @@ export class DesktopWorkbench extends Workbench {
 		}
 		const previousWidth = this._revealedSidePaneWidth;
 		this._revealedSidePaneWidth = nodeWidth;
-		if (previousWidth === undefined || previousWidth === nodeWidth) {
+		// Only the user's own resizes set a width: layouts, such as restoring a chat squeezed to its minimum once it is
+		// activated, resize the side pane without the user choosing that width.
+		if (!this._resizingByUser || previousWidth === undefined || previousWidth === nodeWidth) {
 			return;
 		}
 		const chatWidth = this.workbenchGrid.getViewSize(this.sessionsPartView).width;
 		if (nodeWidth < this._minimumPartWidthForActivation(this.editorPartView) || chatWidth < this._minimumPartWidthForActivation(this.sessionsPartView)) {
 			return;
 		}
-		this._savedPartSizes = { ...this._savedPartSizes, sidePaneChatShare: chatWidth / (chatWidth + nodeWidth) };
+		this._savedPartSizes = { ...this._savedPartSizes, sidePaneChatShare: chatWidth / (chatWidth + nodeWidth), sidePanePanelStop: undefined };
 	}
 
 	protected override _prepareSideBarResize(hidden: boolean): ISideBarResizeContext {
@@ -693,8 +731,8 @@ export class DesktopWorkbench extends Workbench {
 		}
 		this._syncEditorVisibility(nodeWidth);
 		this._rememberUserSidePaneChatShare(nodeWidth);
-		// A width other than the panel stop that the Sessions list narrowed the side pane to, such as from a drag, stays.
-		if (this._sidePaneNarrowedForSidebar && !this._syncingEditorVisibility && !this._layingOutGrid && nodeWidth !== this._sidePaneNarrowedForSidebar.to) {
+		// A width that the user sets for a side pane that the Sessions list narrowed stays.
+		if (this._sidePaneNarrowedForSidebar && this._resizingByUser && !this._syncingEditorVisibility && !this._layingOutGrid && nodeWidth !== this._sidePaneNarrowedForSidebar.to) {
 			this._sidePaneNarrowedForSidebar = undefined;
 		}
 	}

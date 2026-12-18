@@ -168,8 +168,10 @@ interface IPartSizesState {
 	editor?: number;
 	auxiliaryBarHeight?: number;
 	panel?: number;
-	/** The chat's share of the width it shares with the side pane, as the user last set it while the Sessions list auto-hid. */
+	/** The chat's share of the width it shares with the side pane, as the user last dragged it while the Sessions list auto-hid. */
 	sidePaneChatShare?: number;
+	/** Whether the user last chose the side pane's panel stop, rather than the editor stop or a width they dragged. */
+	sidePanePanelStop?: boolean;
 }
 
 /** Opaque per-transition capture returned by `Workbench._prepareSideBarResize`. */
@@ -272,12 +274,15 @@ export interface IAgentWorkbenchLayoutService extends IWorkbenchLayoutService, I
 	/**
 	 * Which of its two stops the side pane is nearer. At the panel stop, it is as wide as its Details when it shows only
 	 * Details, or as narrow as its editor content allows. At the editor stop, the chat keeps the share of their width that
-	 * the user last set while it is less than half and leaves the stops apart, else 30% and at least 420px. Undefined while
+	 * the user last dragged while it is less than half and leaves the stops apart, else 30% and at least 420px. Undefined while
 	 * the side pane is closed or maximized, or the two stops are too close.
 	 */
 	getSidePaneWidth(): SidePaneWidth | undefined;
 
-	/** Moves the side pane to one of its two stops, as {@link getSidePaneWidth} describes, remembering the choice like a drag. */
+	/**
+	 * Moves the side pane to one of its two stops, as {@link getSidePaneWidth} describes. Later openings keep the choice:
+	 * the panel stop as such, and the editor stop at its automatic width, which a width that the user dragged no longer moves.
+	 */
 	setSidePaneWidth(width: SidePaneWidth): void;
 
 	/**
@@ -1085,6 +1090,7 @@ export abstract class Workbench extends Disposable implements IAgentWorkbenchLay
 			auxiliaryBarHeight: this.agentWorkbenchLayout === AgentWorkbenchLayout.Desktop ? this.getDockedAuxiliaryBarHeight() : undefined,
 			panel: this._persistedGridViewSize(this.panelPartView, 'height', this._effectiveVisible(Parts.PANEL_PART)),
 			sidePaneChatShare: this._savedPartSizes.sidePaneChatShare,
+			sidePanePanelStop: this._savedPartSizes.sidePanePanelStop,
 		};
 
 		this.storageService.store(Workbench._PART_SIZES_KEY, JSON.stringify(sizes), StorageScope.WORKSPACE, StorageTarget.MACHINE);
