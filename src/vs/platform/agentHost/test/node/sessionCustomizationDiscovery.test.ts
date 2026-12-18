@@ -5,11 +5,13 @@
 
 import assert from 'assert';
 import { CopilotClient } from '@microsoft/copilot-sdk';
+import { spy } from 'sinon';
 import { DeferredPromise, raceTimeout, timeout } from '../../../../base/common/async.js';
 import { VSBuffer } from '../../../../base/common/buffer.js';
 import { CancellationToken, CancellationTokenSource } from '../../../../base/common/cancellation.js';
 import { CancellationError } from '../../../../base/common/errors.js';
 import { Event } from '../../../../base/common/event.js';
+import { toDisposable } from '../../../../base/common/lifecycle.js';
 import { Schemas } from '../../../../base/common/network.js';
 import { URI } from '../../../../base/common/uri.js';
 import { basename } from '../../../../base/common/resources.js';
@@ -436,6 +438,24 @@ suite('SessionCustomizationDiscovery', () => {
 			],
 			changed: true,
 		});
+	});
+
+	test('excludes Claude Code worktrees only from the recursive `.claude` watch', async () => {
+		await fileService.createFolder(inMemoryPathToUri('/workspace/.claude/worktrees/topic'));
+		await fileService.createFolder(inMemoryPathToUri('/workspace/.github/hooks'));
+		const watch = spy(fileService, 'watch');
+		disposables.add(toDisposable(() => watch.restore()));
+		const discovery = disposables.add(instantiationService.createInstance(SessionCustomizationDiscovery, [workspace], userHome, inMemoryPathToUri));
+		await discovery.discover(hookDiscoveryClient(async () => ({ hooks: [], warnings: [], errors: [] })), CancellationToken.None);
+
+		const recursiveWatches = watch.args
+			.filter(([, options]) => options?.recursive)
+			.map(([uri, options]) => ({ path: uri.path, excludes: options?.excludes }))
+			.sort((a, b) => a.path.localeCompare(b.path));
+		assert.deepStrictEqual(recursiveWatches, [
+			{ path: '/workspace/.claude', excludes: ['worktrees'] },
+			{ path: '/workspace/.github/hooks', excludes: [] },
+		]);
 	});
 
 	test('watches COPILOT_HOME settings for hook changes without offering the home as a hook directory', async () => {

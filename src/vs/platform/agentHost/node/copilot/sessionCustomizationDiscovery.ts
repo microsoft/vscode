@@ -33,6 +33,7 @@ import { withMcpServerSourceMeta, withMcpServerSourcePluginMeta } from '../../co
 import { AgentHostHooksEnabledConfigKey, AgentHostWorkspaceTrustConfigKey, platformRootSchema } from '../../common/agentHostSchema.js';
 import { isAgentHostWorkspaceTrusted } from '../../common/agentHostWorkspaceTrust.js';
 import { IAgentConfigurationService } from '../agentConfigurationService.js';
+import { customizationWatchExcludes } from '../shared/customizationWatcher.js';
 import { ICopilotHomeService } from '../../../environment/common/copilotHome.js';
 import { Promises } from '../../../../base/node/pfs.js';
 
@@ -1415,7 +1416,7 @@ export class SessionCustomizationDiscovery extends Disposable {
 				continue;
 			}
 			try {
-				const disposable = this._fileService.watch(rootUri, { recursive: next.recursive, excludes: [] });
+				const disposable = this._fileService.watch(rootUri, { recursive: next.recursive, excludes: customizationWatchExcludes(rootUri) });
 				this._watchers.set(rootUri, { recursive: next.recursive, resourcesToWatch: next.resourcesToWatch, disposable });
 			} catch (err) {
 				this._logService.warn(`[SessionCustomizationDiscovery] Failed to watch '${rootUri.toString()}': ${err instanceof Error ? err.message : String(err)}`);
