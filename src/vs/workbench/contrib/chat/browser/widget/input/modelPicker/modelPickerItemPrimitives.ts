@@ -20,7 +20,7 @@ import { ChatEntitlement, IChatEntitlementService } from '../../../../../../serv
 import { getOrganizationSupportActionLabel } from '../../../../../../services/policies/common/organizationSupport.js';
 import { getLanguageModelProviderDisplayName, getLanguageModelProviderIcon, IModelControlEntry, ILanguageModelChatMetadata, ILanguageModelChatMetadataAndIdentifier, ILanguageModelsService, LanguageModelProviderIcon } from '../../../../common/languageModels.js';
 import { languageModelSourcePresentationRegistry } from '../../../../common/languageModelSourcePresentation.js';
-import { getPriceCategoryLabel, isAutoModel, isMultiplierPricing } from './modelPickerPresentation.js';
+import { getPriceCategoryLabel, isAutoModel, isModelRouter, isMultiplierPricing } from './modelPickerPresentation.js';
 
 export function isVersionAtLeast(current: string, required: string): boolean {
 	const currentSemver = semver.coerce(current);
@@ -168,6 +168,11 @@ function getNoticeAriaLabels(model: ILanguageModelChatMetadataAndIdentifier): st
 		...Object.values(model.metadata.warningText ?? {}).map(message => toLabel(message, Severity.Warning)),
 		...Object.values(model.metadata.infoText ?? {}).map(message => toLabel(message, Severity.Info)),
 	];
+}
+
+/** What a model router warns about, such as an error in its file or a route it cannot use. */
+export function getModelRouterWarning(model: ILanguageModelChatMetadataAndIdentifier): string | undefined {
+	return isModelRouter(model) ? Object.values(model.metadata.warningText ?? {}).at(0) : undefined;
 }
 
 export function getUnavailableReason(

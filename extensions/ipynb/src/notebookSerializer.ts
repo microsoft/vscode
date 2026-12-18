@@ -9,16 +9,45 @@ import * as vscode from 'vscode';
 import { getPreferredLanguage, jupyterNotebookModelToNotebookData } from './deserializers';
 import * as fnv from '@enonic/fnv-plus';
 import { serializeNotebookToString } from './serializers';
+import { InvalidErrorOutput } from './common';
+import { invalidOutputError, SerializationWorkerRequests, workerFailure } from './serializationWorkerRequests';
 
 export abstract class NotebookSerializerBase extends vscode.Disposable implements vscode.NotebookSerializer {
-	protected disposed: boolean = false;
+	private disposed = false;
+	private experimentalSave = vscode.workspace.getConfiguration('ipynb').get('experimental.serialization', true);
+	protected requests?: SerializationWorkerRequests;
+
 	constructor(protected readonly context: vscode.ExtensionContext) {
 		super(() => { });
+		// Unregistering a notebook serializer does not dispose the serializer itself.
+		context.subscriptions.push(this, vscode.workspace.onDidChangeConfiguration(e => {
+			if (e.affectsConfiguration('ipynb.experimental.serialization')) {
+				this.experimentalSave = vscode.workspace.getConfiguration('ipynb').get('experimental.serialization', true);
+			}
+		}));
 	}
 
 	override dispose() {
 		this.disposed = true;
+		const requests = this.requests;
+		this.requests = undefined;
+		requests?.dispose();
 		super.dispose();
+	}
+
+	protected abstract startWorker(): SerializationWorkerRequests | Promise<SerializationWorkerRequests>;
+
+	protected throwIfDisposed(): void {
+		if (this.disposed) {
+			throw new vscode.CancellationError();
+		}
+	}
+
+	protected onWorkerFailed(requests: SerializationWorkerRequests, reason: string): void {
+		if (this.requests === requests) {
+			this.requests = undefined;
+			requests.dispose(reason);
+		}
 	}
 
 	public async deserializeNotebook(content: Uint8Array, _token: vscode.CancellationToken): Promise<vscode.NotebookData> {
@@ -76,13 +105,33 @@ export abstract class NotebookSerializerBase extends vscode.Disposable implement
 		return data;
 	}
 
-	public async serializeNotebook(data: vscode.NotebookData, _token: vscode.CancellationToken): Promise<Uint8Array> {
-		if (this.disposed) {
-			return new Uint8Array(0);
+	public async serializeNotebook(data: vscode.NotebookData, token: vscode.CancellationToken): Promise<Uint8Array> {
+		this.throwIfDisposed();
+		if (this.experimentalSave) {
+			if (token.isCancellationRequested) {
+				throw new vscode.CancellationError();
+			}
+			let requests: SerializationWorkerRequests;
+			try {
+				requests = await (this.requests ?? this.startWorker());
+			} catch (error) {
+				this.throwIfDisposed();
+				throw workerFailure(`failed to start: ${error}`, 0);
+			}
+			if (token.isCancellationRequested || requests !== this.requests) {
+				throw new vscode.CancellationError();
+			}
+			return requests.serialize(data, token);
 		}
 
-		const serialized = serializeNotebookToString(data);
-		return new TextEncoder().encode(serialized);
+		try {
+			return new TextEncoder().encode(serializeNotebookToString(data));
+		} catch (error) {
+			if (error instanceof InvalidErrorOutput) {
+				throw invalidOutputError(error.cellIndex);
+			}
+			throw error;
+		}
 	}
 
 }

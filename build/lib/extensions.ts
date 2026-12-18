@@ -3,14 +3,14 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import es from 'event-stream';
+import { through, merge, mapStreamSync } from './streams.ts';
 import fs from 'fs';
 import cp from 'child_process';
 import glob from 'glob';
 import { gulp, filter, rename, buffer, vinylZip, jsonEditor } from './gulp/facade.ts';
 import path from 'path';
 import crypto from 'crypto';
-import { Stream } from 'stream';
+import { Readable, Stream } from 'stream';
 import File from 'vinyl';
 import { createStatsStream } from './stats.ts';
 import * as util2 from './util.ts';
@@ -36,7 +36,7 @@ function minifyExtensionResources(input: Stream, patterns: string[] = ['**/*.jso
 	return input
 		.pipe(jsonFilter)
 		.pipe(buffer())
-		.pipe(es.mapSync((f: File) => {
+		.pipe(mapStreamSync((f: File) => {
 			const errors: jsoncParser.ParseError[] = [];
 			const value = jsoncParser.parse(f.contents!.toString('utf8'), errors, { allowTrailingComma: true });
 			if (errors.length === 0) {
@@ -53,7 +53,7 @@ function updateExtensionPackageJSON(input: Stream, update: (data: any) => any): 
 	return input
 		.pipe(packageJsonFilter)
 		.pipe(buffer())
-		.pipe(es.mapSync((f: File) => {
+		.pipe(mapStreamSync((f: File) => {
 			const data = JSON.parse(f.contents!.toString('utf8'));
 			f.contents = Buffer.from(JSON.stringify(update(data)));
 			return f;
@@ -69,8 +69,7 @@ const esbuildScriptsByExtension: Record<string, { readonly script: string; reado
 	// Builds the bundles that ship, without the test bundles that would make the integration tests run
 	// the extension tests too. The source maps go to `dist-sourcemaps`, which the product build uploads
 	// (see `build/azure-pipelines/copilot/upload-sourcemaps-steps.yml`). The script ends with Copilot's
-	// postinstall, which deletes and copies again `node_modules/@github/copilot/sdk`, whose declarations
-	// the type check reads.
+	// postinstall.
 	'copilot': { script: '.esbuild.mts', args: ['--sourcemaps', '--shipped-bundles-only'], typeCheckAfterBuild: true },
 };
 
@@ -90,7 +89,7 @@ function fromLocal(extensionPath: string, forWeb: boolean): Stream {
 		const typeCheckRoots = getBuildRootsForExtension(extensionPath);
 		input = esbuildScript?.typeCheckAfterBuild
 			? fromLocalEsbuild(extensionPath, esbuildConfigFileName, esbuildScript.args, () => Promise.all(typeCheckRoots.map(root => typeCheckExtension(root, forWeb))))
-			: es.merge(
+			: merge(
 				fromLocalEsbuild(extensionPath, esbuildConfigFileName, esbuildScript?.args ?? []),
 				// Esbuild extensions need a separate type check step
 				...typeCheckRoots.map(root => typeCheckExtensionStream(root, forWeb)),
@@ -164,7 +163,7 @@ function findPackageFolder(fromFolder: string, packageName: string): string {
 
 function fromLocalNormal(extensionPath: string): Stream {
 	const vsce = require('@vscode/vsce') as typeof import('@vscode/vsce');
-	const result = es.through();
+	const result = through();
 
 	// The extension is packaged as is, without its dependencies: pnpm can hoist them out of the
 	// extension's folder, where vsce doesn't look for them.
@@ -175,7 +174,7 @@ function fromLocalNormal(extensionPath: string): Stream {
 	}
 
 	vsce.listFiles({ cwd: extensionPath, packageManager: vsce.PackageManager.None })
-		.then(fileNames => es.readArray(toVinylFiles(extensionPath, fileNames.map(fileName => ({ path: fileName, localPath: path.join(extensionPath, fileName) })))).pipe(result))
+		.then(fileNames => Readable.from(toVinylFiles(extensionPath, fileNames.map(fileName => ({ path: fileName, localPath: path.join(extensionPath, fileName) })))).pipe(result))
 		.catch(err => result.emit('error', err));
 
 	return result.pipe(createStatsStream(path.basename(extensionPath)));
@@ -204,14 +203,14 @@ export function createVscodeignoreFilter(extensionPath: string): (filePath: stri
 
 function fromLocalEsbuild(extensionPath: string, esbuildConfigFileName: string, esbuildArgs: readonly string[], afterBuild?: () => Promise<unknown>): Stream {
 	const vsce = require('@vscode/vsce') as typeof import('@vscode/vsce');
-	const result = es.through();
+	const result = through();
 	const extensionName = path.basename(extensionPath);
 
 	// Extensions built with esbuild can still externalize runtime dependencies.
 	// Ensure those externals are included in the packaged built-in extension.
 	const packagedDependenciesByExtension: Record<string, string[]> = {
 		'git': ['@vscode/fs-copyfile'],
-		'copilot': ['@github/copilot', '@vscode/copilot-typescript-server-plugin'],
+		'copilot': ['@vscode/copilot-typescript-server-plugin'],
 	};
 	const packagedDependencies = packagedDependenciesByExtension[extensionName] ?? [];
 
@@ -262,7 +261,7 @@ function fromLocalEsbuild(extensionPath: string, esbuildConfigFileName: string, 
 			}
 		}
 
-		es.readArray(toVinylFiles(extensionPath, [...entries.values()])).pipe(result);
+		Readable.from(toVinylFiles(extensionPath, [...entries.values()])).pipe(result);
 	}).catch(err => {
 		console.error(extensionPath);
 		console.error(packagedDependencies);
@@ -310,7 +309,7 @@ export function fromVsix(vsixPath: string, { name: extensionName, version, sha25
 
 	return gulp.src(vsixPath)
 		.pipe(buffer())
-		.pipe(es.mapSync((f: File) => {
+		.pipe(mapStreamSync((f: File) => {
 			const hash = crypto.createHash('sha256');
 			hash.update(f.contents as Buffer);
 			const checksum = hash.digest('hex');
@@ -329,23 +328,16 @@ export function fromVsix(vsixPath: string, { name: extensionName, version, sha25
 }
 
 
-export function fromGithub({ name, version, repo, sha256, metadata }: IExtensionDefinition, options?: { asset?: { assetName: string; sha256: string }; latest?: boolean }): Stream {
+export function fromGithub({ name, version, repo, sha256, metadata }: IExtensionDefinition, options?: { asset?: { assetName: string; sha256: string } }): Stream {
 	const asset = options?.asset;
-	const latest = options?.latest ?? false;
-	fancyLog('Downloading extension from GH:', ansiColors.yellow(`${name}@${latest ? 'latest' : version}`), asset ? ansiColors.gray(`(${asset.assetName})`) : '', '...');
-	if (latest) {
-		fancyLog(ansiColors.yellow(`Warning: skipping checksum validation for ${name} (downloading latest release, no pinned checksum available)`));
-	}
+	fancyLog('Downloading extension from GH:', ansiColors.yellow(`${name}@${version}`), asset ? ansiColors.gray(`(${asset.assetName})`) : '', '...');
 
 	const packageJsonFilter = filter('package.json', { restore: true });
 
 	return fetchGithub(new URL(repo).pathname, {
 		version,
 		name: asset ? asset.assetName : name => name.endsWith('.vsix'),
-		// The checksum is tied to a specific version; when resolving the latest release the
-		// downloaded asset differs, so it cannot be validated against the pinned checksum.
-		checksumSha256: latest ? undefined : (asset ? asset.sha256 : sha256),
-		latest
+		checksumSha256: asset ? asset.sha256 : sha256,
 	})
 		.pipe(buffer())
 		.pipe(vinylZip.src())
@@ -451,7 +443,7 @@ export function packageNativeLocalExtensionsStream(forWeb: boolean): Stream {
  * @returns a stream
  */
 export function packageAllLocalExtensionsStream(forWeb: boolean): Stream {
-	return es.merge([
+	return merge([
 		packageNonNativeLocalExtensionsStream(forWeb),
 		packageNativeLocalExtensionsStream(forWeb)
 	]);
@@ -478,7 +470,7 @@ function doPackageLocalExtensionsStream(forWeb: boolean, native: boolean): Strea
 	);
 
 	const localExtensionsStream = minifyExtensionResources(
-		es.merge(
+		merge(
 			...localExtensionsDescriptions.map(extension => {
 				return fromLocal(extension.path, forWeb)
 					.pipe(rename(p => p.dirname = `extensions/${extension.name}/${p.dirname}`));
@@ -494,9 +486,9 @@ function doPackageLocalExtensionsStream(forWeb: boolean, native: boolean): Strea
 		const dependenciesStreams = getSharedExtensionDependencyFolders().map(({ folder, destination }) => getSharedExtensionDependencyStream(folder, destination));
 
 		if (dependenciesStreams.length) {
-			result = es.merge(
+			result = merge(
 				localExtensionsStream,
-				es.merge(...dependenciesStreams)
+				merge(...dependenciesStreams)
 					.pipe(util2.cleanNodeModules(path.join(root, 'build', '.moduleignore')))
 					.pipe(util2.cleanNodeModules(path.join(root, 'build', `.moduleignore.${process.platform}`))));
 		} else {
@@ -576,7 +568,7 @@ function getSharedExtensionDependencyFolders(): { folder: string; destination: s
 export function getSharedExtensionDependencyStream(folder: string, destination: string): Stream {
 	return gulp.src([`${folder}/**`, `!${folder}/**/{test,tests}/**`], { base: folder })
 		.pipe(filter(file => destination !== sharedTypeScriptDestination || isPackagedTypeScriptFile(file.relative.split(path.sep).join('/'))))
-		.pipe(es.mapSync((file: File) => {
+		.pipe(mapStreamSync((file: File) => {
 			const relative = file.relative;
 			file.base = file.cwd;
 			file.path = path.join(file.cwd, destination, relative);
@@ -588,14 +580,12 @@ export function getSharedExtensionDependencyStream(folder: string, destination: 
  * Packages the built-in Copilot extension like the other local extensions (see
  * {@link doPackageLocalExtensionsStream}), on its own because the platform Compile jobs build it
  * after preparing it (see `build/azure-pipelines/copilot/builtin-steps.yml`). Its packaged
- * dependencies hold the parts of `node_modules` that Copilot loads at runtime, with the native files
- * of the build machine, which packaging the product replaces with those of the target platform (see
- * `prepareBuiltInCopilotRipgrepShim` in `copilot.ts`).
+ * dependencies hold the parts of `node_modules` that Copilot loads at runtime.
  */
 export function packageCopilotExtensionStream(): Stream {
 	const extensionPath = path.join(root, 'extensions', 'copilot');
 	if (!fs.existsSync(extensionPath)) {
-		return es.readArray([]);
+		return Readable.from([]);
 	}
 
 	return minifyExtensionResources(
@@ -610,7 +600,7 @@ export function packageMarketplaceExtensionsStream(forWeb: boolean): Stream {
 		...(forWeb ? webBuiltInExtensions : [])
 	];
 	const marketplaceExtensionsStream = minifyExtensionResources(
-		es.merge(
+		merge(
 			...marketplaceExtensionsDescriptions
 				.map(extension => {
 					const src = getExtensionStream(extension).pipe(rename(p => p.dirname = `extensions/${p.dirname}`));
@@ -747,6 +737,7 @@ const esbuildMediaScripts: { script: string; tsconfig: string }[] = [
 	{ script: 'markdown-math/esbuild.notebook.mts', tsconfig: 'markdown-math/notebook/tsconfig.json' },
 	{ script: 'mermaid-markdown-features/esbuild.webview.mts', tsconfig: 'mermaid-markdown-features/preview-src/tsconfig.json' },
 	{ script: 'notebook-renderers/esbuild.notebook.mts', tsconfig: 'notebook-renderers/tsconfig.json' },
+	{ script: 'pdf-preview/esbuild.webview.mts', tsconfig: 'pdf-preview/preview-src/tsconfig.json' },
 	{ script: 'simple-browser/esbuild.webview.mts', tsconfig: 'simple-browser/preview-src/tsconfig.json' },
 ];
 
@@ -784,7 +775,7 @@ function watchTypeCheckExtensionMedia(tsconfigPath: string, config: { taskName: 
 			// Always emit 'end' (even on tsgo error) so the debounce resets to idle
 			// and can process future file changes. Errors are already logged by
 			// spawnTsgo's runReporter, so swallowing the stream error is safe.
-			const result = es.through();
+			const result = through();
 			tsgoStream.on('end', () => result.emit('end'));
 			tsgoStream.on('error', () => result.emit('end'));
 			return result;

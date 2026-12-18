@@ -6,9 +6,9 @@
 import { Emitter, Event } from '../../../base/common/event.js';
 import { Disposable, DisposableMap, DisposableStore } from '../../../base/common/lifecycle.js';
 import { VSBuffer } from '../../../base/common/buffer.js';
-import { BrowserViewPresentation, BrowserViewSessionSelector, BrowserViewStorageScope, isBrowserViewStorageScopeShareableWithAgent, IBrowserElementCommentsUpdate, IBrowserElementSelectionOptions, IBrowserViewAudience, IBrowserViewBounds, IBrowserViewState, IBrowserViewService, IBrowserViewCaptureScreenshotOptions, IBrowserViewFindInPageOptions, BrowserViewCommandId, IBrowserViewOwner, IBrowserViewInfo, IBrowserViewCreatedEvent, IBrowserViewEditorOpenOptions, IBrowserViewCreateOptions, IBrowserViewCreationContext, IBrowserViewWindowConfiguration, IBrowserDeviceProfile, BrowserViewChangeEvent, BrowserViewEvent, BrowserViewEventMap, serializeBrowserViewInfo, IBrowserViewAccessibilitySnapshot, getBrowserViewSessionNetwork } from '../common/browserView.js';
+import { BrowserViewPresentation, BrowserViewSessionSelector, BrowserViewStorageScope, isBrowserViewStorageScopeShareableWithAgent, IBrowserElementCommentsUpdate, IBrowserElementSelectionOptions, IBrowserViewAudience, IBrowserViewBounds, IBrowserViewState, IBrowserViewDialogResponse, IBrowserViewService, IBrowserViewCaptureScreenshotOptions, IBrowserViewFindInPageOptions, BrowserViewCommandId, IBrowserViewOwner, IBrowserViewInfo, IBrowserViewCreatedEvent, IBrowserViewEditorOpenOptions, IBrowserViewCreateOptions, IBrowserViewCreationContext, IBrowserViewWindowConfiguration, IBrowserDeviceProfile, BrowserViewColorScheme, BrowserViewChangeEvent, BrowserViewEvent, BrowserViewEventMap, serializeBrowserViewInfo, IBrowserViewAccessibilitySnapshot, getBrowserViewSessionNetwork } from '../common/browserView.js';
 import { ITunnelProxyInfo } from '../../tunnel/common/tunnelProxy.js';
-import { clipboard, Menu, MenuItem } from 'electron';
+import { clipboard, ClipboardItem, Menu, MenuItem } from 'electron';
 import { IEnvironmentMainService } from '../../environment/electron-main/environmentMainService.js';
 import { createDecorator, IInstantiationService } from '../../instantiation/common/instantiation.js';
 import { BrowserView } from './browserView.js';
@@ -313,6 +313,10 @@ export class BrowserViewMainService extends Disposable implements IBrowserViewMa
 		return this._getBrowserView(id).emulator.setDevice(device);
 	}
 
+	async setColorScheme(id: string, scheme: 'light' | 'dark' | undefined): Promise<void> {
+		return this._getBrowserView(id).emulator.setColorScheme(scheme);
+	}
+
 	async trustCertificate(id: string, host: string, fingerprint: string): Promise<void> {
 		return this._getBrowserView(id).trustCertificate(host, fingerprint);
 	}
@@ -331,6 +335,12 @@ export class BrowserViewMainService extends Disposable implements IBrowserViewMa
 
 	async selectDevice(id: string, requestId: string, deviceId: string | null): Promise<void> {
 		this._getBrowserView(id).selectDevice(requestId, deviceId);
+	}
+
+	async respondToDialog(id: string, requestId: string, response: IBrowserViewDialogResponse): Promise<void> {
+		if (!this._getBrowserView(id).dialogs.respond(requestId, response)) {
+			throw new Error('The dialog is no longer pending');
+		}
 	}
 
 	async clearGlobalStorage(): Promise<void> {
@@ -363,6 +373,8 @@ export class BrowserViewMainService extends Disposable implements IBrowserViewMa
 		const oldConfig = this._windowConfigurations.get(windowId);
 		const didThemeChange = !equals(oldConfig?.theme, config.theme);
 		const didProxyChange = !equals(getProxies(oldConfig), getProxies(config));
+		const didUserAgentChange = oldConfig?.userAgent !== config.userAgent;
+		const didColorSchemeChange = oldConfig?.colorScheme !== config.colorScheme || oldConfig?.isDarkColorTheme !== config.isDarkColorTheme;
 
 		this._windowConfigurations.set(windowId, config);
 		this._ensureWindowCloseSubscription(windowId);
@@ -371,6 +383,12 @@ export class BrowserViewMainService extends Disposable implements IBrowserViewMa
 			if (view.host.windowId === windowId) {
 				if (didThemeChange) {
 					view.inspector.setTheme(config.theme);
+				}
+				if (didUserAgentChange) {
+					view.emulator.setBaseUserAgent(config.userAgent);
+				}
+				if (didColorSchemeChange) {
+					view.emulator.setWindowColorScheme(config.colorScheme, !!config.isDarkColorTheme);
 				}
 				// A network without a proxy keeps its previous one rather than use the local network.
 				const proxyInfo = didProxyChange ? getSessionProxyInfo(view.session, config) : undefined;
@@ -414,7 +432,7 @@ export class BrowserViewMainService extends Disposable implements IBrowserViewMa
 	/**
 	 * Create a browser view backed by the given {@link BrowserSession}.
 	 */
-	private _createNativeBrowserView(id: string, host: IBrowserViewCreationContext['host'], owner: IBrowserViewOwner, presentation: BrowserViewPresentation, browserSession: BrowserSession, associatedResource?: URI, options?: Electron.WebContentsViewConstructorOptions): BrowserView {
+	private _createNativeBrowserView(id: string, host: IBrowserViewCreationContext['host'], owner: IBrowserViewOwner, presentation: BrowserViewPresentation, browserSession: BrowserSession, associatedResource?: URI, colorScheme?: BrowserViewColorScheme, options?: Electron.WebContentsViewConstructorOptions): BrowserView {
 		if (this.browserViews.has(id)) {
 			throw new Error(`Browser view with id ${id} already exists`);
 		}
@@ -441,13 +459,15 @@ export class BrowserViewMainService extends Disposable implements IBrowserViewMa
 			owner,
 			associatedResource,
 			browserSession,
-			// Child views share their host, owner, and storage, but do not implicitly inherit agent access.
+			colorScheme,
+			// Child views share their host, owner, storage, and color scheme, but do not implicitly inherit agent access.
 			(childOwner, url, electronOptions, editorOptions) => {
 				return this._createBrowserView(generateUuid(), {
 					host,
 					owner: childOwner,
 					session: browserSession.id,
 					presentation,
+					colorScheme,
 					// Chromium owns navigation for an existing popup; loading again replaces its initial document.
 					initialUrl: electronOptions?.webContents ? undefined : url || undefined
 				}, editorOptions, electronOptions);
@@ -460,6 +480,10 @@ export class BrowserViewMainService extends Disposable implements IBrowserViewMa
 		if (windowConfiguration?.theme) {
 			view.inspector.setTheme(windowConfiguration.theme);
 		}
+		if (windowConfiguration?.userAgent) {
+			view.emulator.setBaseUserAgent(windowConfiguration.userAgent);
+		}
+		view.emulator.setWindowColorScheme(windowConfiguration?.colorScheme, !!windowConfiguration?.isDarkColorTheme);
 
 		Event.once(view.onDidClose)(() => {
 			browserSession.remote.release(id);
@@ -483,7 +507,7 @@ export class BrowserViewMainService extends Disposable implements IBrowserViewMa
 		if (hasAgentAccess) {
 			this.validateAgentStorageScope(browserSession.storageScope);
 		}
-		const view = this._createNativeBrowserView(id, options.host, options.owner, options.presentation ?? BrowserViewPresentation.Listed, browserSession, URI.revive(options.associatedResource), electronOptions);
+		const view = this._createNativeBrowserView(id, options.host, options.owner, options.presentation ?? BrowserViewPresentation.Listed, browserSession, URI.revive(options.associatedResource), options.colorScheme, electronOptions);
 		if (options.initialAudiences) {
 			view.setAudiences(options.initialAudiences);
 		}
@@ -528,8 +552,10 @@ export class BrowserViewMainService extends Disposable implements IBrowserViewMa
 			onDidPickArea: view.inspector.onDidPickArea,
 			onDidChangeAreaSelectionActive: view.inspector.onDidChangeAreaSelectionActive,
 			onDidChangeDeviceEmulation: view.emulator.onDidChange,
+			onDidChangeColorScheme: view.emulator.onDidChangeColorScheme,
 			onDidChangeAudiences: view.onDidChangeAudiences,
 			onDidRequestPermission: view.onDidRequestPermission,
+			onDidChangeDialog: view.onDidChangeDialog,
 			onDidChangePermissions: view.onDidChangePermissions,
 			onDidRequestOpenExternal: view.onDidRequestOpenExternal,
 		};
@@ -598,6 +624,11 @@ export class BrowserViewMainService extends Disposable implements IBrowserViewMa
 		const inspectTarget = windowConfiguration?.aiFeaturesDisabled
 			? undefined
 			: params.frame && await view.inspector.getElementHandle(BrowserViewInspectElementId.ContextMenuTarget, params.frame);
+		// The lookup may attach the debugger first, so the tab can be closed or hidden by now.
+		if (webContents.isDestroyed() || !view.isVisible() || win.isDestroyed() || view.getElectronWindow() !== win) {
+			inspectTarget?.dispose();
+			return;
+		}
 		const menu = new Menu();
 
 		if (params.linkURL) {
@@ -619,10 +650,12 @@ export class BrowserViewMainService extends Disposable implements IBrowserViewMa
 			menu.append(new MenuItem({
 				label: localize('browser.contextMenu.copyLink', 'Copy Link'),
 				click: () => {
-					clipboard.write({
-						text: params.linkURL,
-						html: `<a href="${encodeURI(params.linkURL)}">${htmlAttributeEncodeValue(params.linkText || params.linkURL)}</a>`
-					});
+					clipboard.write([
+						new ClipboardItem({
+							'text/plain': params.linkURL,
+							'text/html': `<a href="${encodeURI(params.linkURL)}">${htmlAttributeEncodeValue(params.linkText || params.linkURL)}</a>`
+						})
+					]);
 				}
 			}));
 		}

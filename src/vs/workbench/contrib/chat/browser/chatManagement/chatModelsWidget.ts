@@ -11,7 +11,7 @@ import { DomScrollableElement } from '../../../../../base/browser/ui/scrollbar/s
 import { ScrollbarVisibility } from '../../../../../base/common/scrollable.js';
 import { Button, IButtonOptions } from '../../../../../base/browser/ui/button/button.js';
 import { ThemeIcon } from '../../../../../base/common/themables.js';
-import { ILanguageModelsService, ILanguageModelProviderDescriptor, resolveProviderDeprecationLink } from '../../../chat/common/languageModels.js';
+import { getModelContextWindowTotal, ILanguageModelsService, ILanguageModelProviderDescriptor, resolveProviderDeprecationLink } from '../../../chat/common/languageModels.js';
 import { localize } from '../../../../../nls.js';
 import { defaultButtonStyles } from '../../../../../platform/theme/browser/defaultStyles.js';
 import { IInstantiationService } from '../../../../../platform/instantiation/common/instantiation.js';
@@ -52,7 +52,8 @@ import { IJSONSchema } from '../../../../../base/common/jsonSchema.js';
 import { formatTokenCount } from '../../../../../base/common/numbers.js';
 import { IDefaultAccountService } from '../../../../../platform/defaultAccount/common/defaultAccount.js';
 import { CHAT_SETUP_ACTION_ID } from '../actions/chatActions.js';
-import { getAddModelsUnavailableReason } from '../../common/chatSessionsService.js';
+import { getAddModelsUnavailableReason, getRemoteCopilotAgentHostAuthority } from '../../common/chatSessionsService.js';
+import { getByokModelUnavailableReasonLabel, IAgentHostModelSourceStatusService, type ByokModelUnavailableReason } from '../agentSessions/agentHost/agentHostModelSourceStatusService.js';
 
 const $ = DOM.$;
 
@@ -79,9 +80,10 @@ function createModelHoverMarkdown(): MarkdownString {
 }
 
 /**
- * Builds the name, id and status summary shown at the top of a model hover.
+ * Builds the name, id and status summary shown at the top of a model hover, with why the agent host the editor lists
+ * models for doesn't have the model, if it doesn't.
  */
-export function getModelNameHoverContent(model: ILanguageModel): MarkdownString {
+export function getModelNameHoverContent(model: ILanguageModel, unavailableReason?: ByokModelUnavailableReason): MarkdownString {
 	const markdown = createModelHoverMarkdown();
 	markdown.appendMarkdown(`**${escapeModelText(model.metadata.name)}**`);
 	if (model.metadata.id !== model.metadata.version) {
@@ -96,100 +98,62 @@ export function getModelNameHoverContent(model: ILanguageModel): MarkdownString 
 		markdown.appendMarkdown(escapeModelText(model.metadata.tooltip));
 		markdown.appendText(`\n`);
 	}
+	if (unavailableReason) {
+		markdown.appendMarkdown(`$(${Codicon.warning.id})&nbsp;`);
+		markdown.appendMarkdown(escapeModelText(getUnavailableOnAgentHostMessage(unavailableReason)));
+		markdown.appendText(`\n`);
+	}
 	return markdown;
 }
 
-export function getModelHoverContent(model: ILanguageModel): MarkdownString {
-	const markdown = getModelNameHoverContent(model);
+/** Says that the agent host the editor lists models for doesn't have a model, and why. */
+function getUnavailableOnAgentHostMessage(reason: ByokModelUnavailableReason): string {
+	return localize('models.unavailableOnAgentHost', "Not available on this agent host: {0}", getByokModelUnavailableReasonLabel(reason));
+}
 
-	if (model.metadata.pricing) {
-		markdown.appendMarkdown(`${localize('models.pricing', 'Pricing')}: `);
-		markdown.appendMarkdown(escapeModelText(model.metadata.pricing));
-		markdown.appendText(`\n`);
+/**
+ * Builds the screen reader label for a model row in the Language Models editor.
+ */
+export function getModelAriaLabel(model: ILanguageModel, unavailableReason?: ByokModelUnavailableReason): string {
+	const ariaLabels = [];
+	ariaLabels.push(model.hidden
+		? localize('model.name.hidden', '{0} from {1} (hidden)', model.metadata.name, getManageModelsProviderLabel(model))
+		: localize('model.name', '{0} from {1}', model.metadata.name, getManageModelsProviderLabel(model)));
+	if (unavailableReason) {
+		ariaLabels.push(getUnavailableOnAgentHostMessage(unavailableReason));
 	}
-
-	if (model.metadata.inputCost !== undefined || model.metadata.outputCost !== undefined || model.metadata.cacheCost !== undefined || model.metadata.cacheWriteCost !== undefined) {
-		if (model.metadata.inputCost !== undefined) {
-			markdown.appendMarkdown(model.metadata.inputCost === 1
-				? localize('models.inputCost.singular', 'Input Cost: {0} credit per 1M tokens', model.metadata.inputCost)
-				: localize('models.inputCost.plural', 'Input Cost: {0} credits per 1M tokens', model.metadata.inputCost));
-			markdown.appendText(`\n`);
-		}
-		if (model.metadata.cacheCost !== undefined) {
-			markdown.appendMarkdown(model.metadata.cacheCost === 1
-				? localize('models.cacheCost.singular', 'Cache Read Cost: {0} credit per 1M tokens', model.metadata.cacheCost)
-				: localize('models.cacheCost.plural', 'Cache Read Cost: {0} credits per 1M tokens', model.metadata.cacheCost));
-			markdown.appendText(`\n`);
-		}
-		if (model.metadata.cacheWriteCost !== undefined) {
-			markdown.appendMarkdown(model.metadata.cacheWriteCost === 1
-				? localize('models.cacheWriteCost.singular', 'Cache Write Cost: {0} credit per 1M tokens', model.metadata.cacheWriteCost)
-				: localize('models.cacheWriteCost.plural', 'Cache Write Cost: {0} credits per 1M tokens', model.metadata.cacheWriteCost));
-			markdown.appendText(`\n`);
-		}
-		if (model.metadata.outputCost !== undefined) {
-			markdown.appendMarkdown(model.metadata.outputCost === 1
-				? localize('models.outputCost.singular', 'Output Cost: {0} credit per 1M tokens', model.metadata.outputCost)
-				: localize('models.outputCost.plural', 'Output Cost: {0} credits per 1M tokens', model.metadata.outputCost));
-			markdown.appendText(`\n`);
-		}
-
-		if (model.metadata.longContextInputCost !== undefined || model.metadata.longContextOutputCost !== undefined || model.metadata.longContextCacheCost !== undefined || model.metadata.longContextCacheWriteCost !== undefined) {
-			markdown.appendText(`\n`);
-			markdown.appendMarkdown(`**${localize('models.longContextPricing', 'Long Context Pricing')}**`);
-			markdown.appendText(`\n`);
-			if (model.metadata.longContextInputCost !== undefined) {
-				markdown.appendMarkdown(model.metadata.longContextInputCost === 1
-					? localize('models.longContextInputCost.singular', 'Input Cost: {0} credit per 1M tokens', model.metadata.longContextInputCost)
-					: localize('models.longContextInputCost.plural', 'Input Cost: {0} credits per 1M tokens', model.metadata.longContextInputCost));
-				markdown.appendText(`\n`);
-			}
-			if (model.metadata.longContextCacheCost !== undefined) {
-				markdown.appendMarkdown(model.metadata.longContextCacheCost === 1
-					? localize('models.longContextCacheCost.singular', 'Cache Read Cost: {0} credit per 1M tokens', model.metadata.longContextCacheCost)
-					: localize('models.longContextCacheCost.plural', 'Cache Read Cost: {0} credits per 1M tokens', model.metadata.longContextCacheCost));
-				markdown.appendText(`\n`);
-			}
-			if (model.metadata.longContextCacheWriteCost !== undefined) {
-				markdown.appendMarkdown(model.metadata.longContextCacheWriteCost === 1
-					? localize('models.longContextCacheWriteCost.singular', 'Cache Write Cost: {0} credit per 1M tokens', model.metadata.longContextCacheWriteCost)
-					: localize('models.longContextCacheWriteCost.plural', 'Cache Write Cost: {0} credits per 1M tokens', model.metadata.longContextCacheWriteCost));
-				markdown.appendText(`\n`);
-			}
-			if (model.metadata.longContextOutputCost !== undefined) {
-				markdown.appendMarkdown(model.metadata.longContextOutputCost === 1
-					? localize('models.longContextOutputCost.singular', 'Output Cost: {0} credit per 1M tokens', model.metadata.longContextOutputCost)
-					: localize('models.longContextOutputCost.plural', 'Output Cost: {0} credits per 1M tokens', model.metadata.longContextOutputCost));
-				markdown.appendText(`\n`);
-			}
-		}
+	const totalTokens = getModelContextWindowTotal(model.metadata);
+	if (totalTokens) {
+		ariaLabels.push(localize('model.contextSize.totalTokens', 'Context size: {0} tokens', formatTokenCount(totalTokens)));
 	}
-
-	if (model.metadata.maxInputTokens || model.metadata.maxOutputTokens) {
-		const totalTokens = (model.metadata.maxInputTokens ?? 0) + (model.metadata.maxOutputTokens ?? 0);
-		markdown.appendMarkdown(`${localize('models.contextSize', 'Context Size')}: `);
-		markdown.appendMarkdown(`${formatTokenCount(totalTokens)}`);
-		markdown.appendText(`\n`);
-	}
-
 	if (model.metadata.capabilities) {
-		markdown.appendMarkdown(`${localize('models.capabilities', 'Capabilities')}: `);
-		if (model.metadata.capabilities?.toolCalling) {
-			markdown.appendMarkdown(`&nbsp;<span style="background-color:#8080802B;">&nbsp;_${localize('models.toolCalling', 'Tools')}_&nbsp;</span>`);
-		}
-		if (model.metadata.capabilities?.vision) {
-			markdown.appendMarkdown(`&nbsp;<span style="background-color:#8080802B;">&nbsp;_${localize('models.vision', 'Vision')}_&nbsp;</span>`);
-		}
-		if (model.metadata.capabilities?.agentMode) {
-			markdown.appendMarkdown(`&nbsp;<span style="background-color:#8080802B;">&nbsp;_${localize('models.agentMode', 'Agent Mode')}_&nbsp;</span>`);
-		}
-		for (const editTool of model.metadata.capabilities.editTools ?? []) {
-			markdown.appendMarkdown(`&nbsp;<span style="background-color:#8080802B;">&nbsp;_${escapeModelText(editTool)}_&nbsp;</span>`);
-		}
-		markdown.appendText(`\n`);
+		ariaLabels.push(localize('model.capabilities', 'Capabilities: {0}', Object.keys(model.metadata.capabilities).join(', ')));
 	}
-
-	return markdown;
+	const pricingText = model.metadata.pricing ?? '-';
+	if (pricingText !== '-') {
+		ariaLabels.push(localize('pricing.ariaLabel', "Pricing: {0}", pricingText));
+	}
+	if (model.metadata.inputCost !== undefined) {
+		ariaLabels.push(model.metadata.inputCost === 1
+			? localize('inputCost.ariaLabel.singular', "Input cost: {0} credit per 1M tokens", model.metadata.inputCost)
+			: localize('inputCost.ariaLabel.plural', "Input cost: {0} credits per 1M tokens", model.metadata.inputCost));
+	}
+	if (model.metadata.cacheCost !== undefined) {
+		ariaLabels.push(model.metadata.cacheCost === 1
+			? localize('cacheCost.ariaLabel.singular', "Cache read cost: {0} credit per 1M tokens", model.metadata.cacheCost)
+			: localize('cacheCost.ariaLabel.plural', "Cache read cost: {0} credits per 1M tokens", model.metadata.cacheCost));
+	}
+	if (model.metadata.cacheWriteCost !== undefined) {
+		ariaLabels.push(model.metadata.cacheWriteCost === 1
+			? localize('cacheWriteCost.ariaLabel.singular', "Cache write cost: {0} credit per 1M tokens", model.metadata.cacheWriteCost)
+			: localize('cacheWriteCost.ariaLabel.plural', "Cache write cost: {0} credits per 1M tokens", model.metadata.cacheWriteCost));
+	}
+	if (model.metadata.outputCost !== undefined) {
+		ariaLabels.push(model.metadata.outputCost === 1
+			? localize('outputCost.ariaLabel.singular', "Output cost: {0} credit per 1M tokens", model.metadata.outputCost)
+			: localize('outputCost.ariaLabel.plural', "Output cost: {0} credits per 1M tokens", model.metadata.outputCost));
+	}
+	return ariaLabels.join('. ');
 }
 
 /**
@@ -551,12 +515,13 @@ interface IModelNameColumnTemplateData extends IModelTableColumnTemplateData {
 	readonly deprecationLink: Link;
 }
 
-class ModelNameColumnRenderer extends ModelsTableColumnRenderer<IModelNameColumnTemplateData> {
+export class ModelNameColumnRenderer extends ModelsTableColumnRenderer<IModelNameColumnTemplateData> {
 	static readonly TEMPLATE_ID = 'modelName';
 
 	readonly templateId: string = ModelNameColumnRenderer.TEMPLATE_ID;
 
 	constructor(
+		private readonly getUnavailableReason: (model: ILanguageModel) => ByokModelUnavailableReason | undefined,
 		@IHoverService private readonly hoverService: IHoverService,
 		@IInstantiationService private readonly instantiationService: IInstantiationService,
 		@IProductService private readonly productService: IProductService,
@@ -648,7 +613,13 @@ class ModelNameColumnRenderer extends ModelsTableColumnRenderer<IModelNameColumn
 
 		templateData.nameLabel.set(modelEntry.metadata.name, modelNameMatches);
 
-		const markdown = getModelNameHoverContent(entry.model);
+		const unavailableReason = this.getUnavailableReason(modelEntry);
+		if (unavailableReason) {
+			templateData.sourceDescription.textContent = localize('models.unavailableOnAgentHost.description', "Unavailable: {0}", getByokModelUnavailableReasonLabel(unavailableReason));
+			templateData.sourceDescription.style.display = '';
+		}
+
+		const markdown = getModelNameHoverContent(entry.model, unavailableReason);
 
 		templateData.elementDisposables.add(this.hoverService.setupDelayedHoverAtMouse(templateData.container!, () => ({
 			content: markdown,
@@ -790,7 +761,7 @@ interface ITokenLimitsColumnTemplateData extends IModelTableColumnTemplateData {
 	readonly tokenLimitsElement: HTMLElement;
 }
 
-class TokenLimitsColumnRenderer extends ModelsTableColumnRenderer<ITokenLimitsColumnTemplateData> {
+export class TokenLimitsColumnRenderer extends ModelsTableColumnRenderer<ITokenLimitsColumnTemplateData> {
 	static readonly TEMPLATE_ID = 'tokenLimits';
 
 	readonly templateId: string = TokenLimitsColumnRenderer.TEMPLATE_ID;
@@ -827,14 +798,14 @@ class TokenLimitsColumnRenderer extends ModelsTableColumnRenderer<ITokenLimitsCo
 	override renderModelElement(entry: ILanguageModelEntry, index: number, templateData: ITokenLimitsColumnTemplateData): void {
 		const { model: modelEntry } = entry;
 		const markdown = new MarkdownString('', { isTrusted: true, supportThemeIcons: true });
-		if (modelEntry.metadata.maxInputTokens || modelEntry.metadata.maxOutputTokens) {
-			const totalTokens = (modelEntry.metadata.maxInputTokens ?? 0) + (modelEntry.metadata.maxOutputTokens ?? 0);
+		const totalTokens = getModelContextWindowTotal(modelEntry.metadata);
+		if (totalTokens) {
 			const tokenDiv = DOM.append(templateData.tokenLimitsElement, $('.token-limit-item'));
 			const tokenText = DOM.append(tokenDiv, $('span'));
 			tokenText.textContent = formatTokenCount(totalTokens);
 
 			markdown.appendMarkdown(`${localize('models.contextSize', 'Context Size')}: `);
-			markdown.appendMarkdown(`${formatTokenCount(totalTokens)}`);
+			markdown.appendText(formatTokenCount(totalTokens));
 		}
 
 		templateData.elementDisposables.add(this.hoverService.setupDelayedHoverAtMouse(templateData.container, () => ({
@@ -1179,6 +1150,7 @@ export class ChatModelsWidget extends Disposable {
 		@IExtensionsWorkbenchService private readonly extensionsWorkbenchService: IExtensionsWorkbenchService,
 		@IWorkbenchEnvironmentService private readonly environmentService: IWorkbenchEnvironmentService,
 		@IDefaultAccountService private readonly defaultAccountService: IDefaultAccountService,
+		@IAgentHostModelSourceStatusService private readonly modelSourceStatusService: IAgentHostModelSourceStatusService,
 	) {
 		super();
 
@@ -1331,6 +1303,10 @@ export class ChatModelsWidget extends Disposable {
 		}));
 		this._register(this.chatEntitlementService.onDidChangeUsageBasedBilling(() => this.createTable()));
 		this._register(this.languageModelsService.onDidChangeLanguageModelVendors(() => this.updateAddModelsButton()));
+		this._register(this.modelSourceStatusService.onDidChange(() => {
+			this.updateAddModelsButton();
+			this.rerenderRows();
+		}));
 		this._register(this.languageModelsService.onDidChangePinnedModels(() => this.viewModel.refresh()));
 		this._register(this.contextKeyService.onDidChangeContext(e => {
 			if (e.affectsSome(new Set(['github.copilot.clientByokEnabled']))) {
@@ -1354,7 +1330,7 @@ export class ChatModelsWidget extends Disposable {
 		this.tableContainer.appendChild(this.tableScrollable.getDomNode());
 
 		const gutterColumnRenderer = this.instantiationService.createInstance(GutterColumnRenderer, this.viewModel);
-		const modelNameColumnRenderer = this.instantiationService.createInstance(ModelNameColumnRenderer);
+		const modelNameColumnRenderer = this.instantiationService.createInstance(ModelNameColumnRenderer, model => this.getUnavailableReason(model));
 		const combinedCostColumnRenderer = this.instantiationService.createInstance(CombinedCostColumnRenderer);
 		const tokenLimitsColumnRenderer = this.instantiationService.createInstance(TokenLimitsColumnRenderer);
 		const capabilitiesColumnRenderer = this.instantiationService.createInstance(CapabilitiesColumnRenderer);
@@ -1458,42 +1434,7 @@ export class ChatModelsWidget extends Disposable {
 						} else if (isStatusEntry(e)) {
 							return localize('status.ariaLabel', 'Status: {0}', e.message);
 						}
-						const ariaLabels = [];
-						ariaLabels.push(e.model.hidden
-							? localize('model.name.hidden', '{0} from {1} (hidden)', e.model.metadata.name, getManageModelsProviderLabel(e.model))
-							: localize('model.name', '{0} from {1}', e.model.metadata.name, getManageModelsProviderLabel(e.model)));
-						if (e.model.metadata.maxInputTokens || e.model.metadata.maxOutputTokens) {
-							const totalTokens = (e.model.metadata.maxInputTokens ?? 0) + (e.model.metadata.maxOutputTokens ?? 0);
-							ariaLabels.push(localize('model.contextSize.totalTokens', 'Context size: {0} tokens', formatTokenCount(totalTokens)));
-						}
-						if (e.model.metadata.capabilities) {
-							ariaLabels.push(localize('model.capabilities', 'Capabilities: {0}', Object.keys(e.model.metadata.capabilities).join(', ')));
-						}
-						const pricingText = e.model.metadata.pricing ?? '-';
-						if (pricingText !== '-') {
-							ariaLabels.push(localize('pricing.ariaLabel', "Pricing: {0}", pricingText));
-						}
-						if (e.model.metadata.inputCost !== undefined) {
-							ariaLabels.push(e.model.metadata.inputCost === 1
-								? localize('inputCost.ariaLabel.singular', "Input cost: {0} credit per 1M tokens", e.model.metadata.inputCost)
-								: localize('inputCost.ariaLabel.plural', "Input cost: {0} credits per 1M tokens", e.model.metadata.inputCost));
-						}
-						if (e.model.metadata.cacheCost !== undefined) {
-							ariaLabels.push(e.model.metadata.cacheCost === 1
-								? localize('cacheCost.ariaLabel.singular', "Cache read cost: {0} credit per 1M tokens", e.model.metadata.cacheCost)
-								: localize('cacheCost.ariaLabel.plural', "Cache read cost: {0} credits per 1M tokens", e.model.metadata.cacheCost));
-						}
-						if (e.model.metadata.cacheWriteCost !== undefined) {
-							ariaLabels.push(e.model.metadata.cacheWriteCost === 1
-								? localize('cacheWriteCost.ariaLabel.singular', "Cache write cost: {0} credit per 1M tokens", e.model.metadata.cacheWriteCost)
-								: localize('cacheWriteCost.ariaLabel.plural', "Cache write cost: {0} credits per 1M tokens", e.model.metadata.cacheWriteCost));
-						}
-						if (e.model.metadata.outputCost !== undefined) {
-							ariaLabels.push(e.model.metadata.outputCost === 1
-								? localize('outputCost.ariaLabel.singular', "Output cost: {0} credit per 1M tokens", e.model.metadata.outputCost)
-								: localize('outputCost.ariaLabel.plural', "Output cost: {0} credits per 1M tokens", e.model.metadata.outputCost));
-						}
-						return ariaLabels.join('. ');
+						return getModelAriaLabel(e.model, this.getUnavailableReason(e.model));
 					},
 					getWidgetAriaLabel: () => localize('modelsTable.ariaLabel', 'Language Models')
 				},
@@ -1655,7 +1596,7 @@ export class ChatModelsWidget extends Disposable {
 	}
 
 	private updateAddModelsButton(): void {
-		const unavailableReason = getAddModelsUnavailableReason(this.sessionType, this.environmentService.remoteAuthority);
+		const unavailableReason = getAddModelsUnavailableReason(this.sessionType, this.environmentService.remoteAuthority, authority => this.modelSourceStatusService.canServe(authority));
 		if (unavailableReason) {
 			this.dropdownActions = [];
 			this.addButton.enabled = false;
@@ -1740,6 +1681,20 @@ export class ChatModelsWidget extends Disposable {
 		this.sessionType = sessionType;
 		this.viewModel.setSessionType(sessionType);
 		this.updateAddModelsButton();
+	}
+
+	/**
+	 * Why the agent host of the session type the editor lists models for doesn't have a BYOK model, while it would
+	 * serve this window's models: `undefined` for a model it has, and for a session on this machine.
+	 */
+	private getUnavailableReason(model: ILanguageModel): ByokModelUnavailableReason | undefined {
+		const authority = getRemoteCopilotAgentHostAuthority(this.sessionType, this.environmentService.remoteAuthority);
+		return authority !== undefined ? this.modelSourceStatusService.getUnavailableModels(authority).get(model.identifier) : undefined;
+	}
+
+	/** Renders the listed rows again, such as when the models the agent host has change. */
+	private rerenderRows(): void {
+		this.table.splice(0, this.table.length, this.viewModel.viewModelEntries);
 	}
 
 	public render(): void {

@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { Emitter } from '../../../../base/common/event.js';
-import { IReader } from '../../../../base/common/observable.js';
+import { derived, IReader } from '../../../../base/common/observable.js';
 import { IDisposable, toDisposable } from '../../../../base/common/lifecycle.js';
 import { URI } from '../../../../base/common/uri.js';
 import { IEditorWorkingSet } from '../../../../workbench/services/editor/common/editorGroupsService.js';
@@ -117,6 +117,8 @@ export class DesktopLayoutController extends BaseLayoutController {
 				get togglingSidePane() { return that._togglingSidePane; },
 				get multipleSessionsVisibleObs() { return that.multipleSessionsVisibleObs; },
 				get multipleChatsVisibleObs() { return that.multipleChatsVisibleObs; },
+				get multipleChatsShownObs() { return that.multipleChatsShownObs; },
+				multiplePanesVisibleObs: derived(reader => that._sessionsService.panes.read(reader).length > 1),
 				get activeSessionResourceObs() { return that.activeSessionResourceObs; },
 				hasSavedWorkingSet: sessionResource => that._workingSets.has(sessionResource),
 				completeChangesEditorTransition: () => {

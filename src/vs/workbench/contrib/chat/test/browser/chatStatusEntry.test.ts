@@ -4,16 +4,21 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import { restore, stub } from 'sinon';
 import { CancellationToken, CancellationTokenSource } from '../../../../../base/common/cancellation.js';
 import { Emitter, Event } from '../../../../../base/common/event.js';
 import { isWeb } from '../../../../../base/common/platform.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { IInlineCompletionsService } from '../../../../../editor/browser/services/inlineCompletionsService.js';
+import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
+import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { ContextKeyExpression, IContextKeyService } from '../../../../../platform/contextkey/common/contextkey.js';
 import { MockContextKeyService } from '../../../../../platform/keybinding/test/common/mockKeybindingService.js';
 import { IMarkdownRendererService } from '../../../../../platform/markdown/browser/markdownRenderer.js';
+import product from '../../../../../platform/product/common/product.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../../platform/storage/common/storage.js';
 import { ChatEntitlement, IChatEntitlementService, IChatSentiment } from '../../../../services/chat/common/chatEntitlementService.js';
+import { IEditorService } from '../../../../services/editor/common/editorService.js';
 import { ILifecycleService, LifecyclePhase } from '../../../../services/lifecycle/common/lifecycle.js';
 import { IStatusbarEntry, IStatusbarEntryAccessor, IStatusbarService, ToggleTooltipCommand } from '../../../../services/statusbar/browser/statusbar.js';
 import { workbenchInstantiationService } from '../../../../test/browser/workbenchTestServices.js';
@@ -102,6 +107,16 @@ suite('ChatStatusBarEntry', () => {
 
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
 
+	setup(() => {
+		assert.ok(product.defaultChatAgent);
+		stub(product, 'defaultChatAgent').value({
+			...product.defaultChatAgent,
+			completionsEnablementSetting: 'github.copilot.enable',
+		});
+	});
+
+	teardown(() => restore());
+
 	function createEntitlement(opts: { quotas?: Quotas; entitlement?: ChatEntitlement; sentiment?: IChatSentiment }) {
 		const quotaExceeded = store.add(new Emitter<void>());
 		const quotaRemaining = store.add(new Emitter<void>());
@@ -125,10 +140,21 @@ suite('ChatStatusBarEntry', () => {
 		};
 	}
 
-	function createEntry(opts: { quotas?: Quotas; entitlement?: ChatEntitlement; persisted?: ChatQuotaResumeState; updateTitleBar?: boolean; updateTitleBarChatInProgress?: boolean; inDebugMode?: boolean; inZenMode?: boolean; sentiment?: IChatSentiment; snoozed?: boolean; promo?: boolean }) {
+	function createEntry(opts: { quotas?: Quotas; entitlement?: ChatEntitlement; persisted?: ChatQuotaResumeState; updateTitleBar?: boolean; updateTitleBarChatInProgress?: boolean; inDebugMode?: boolean; inZenMode?: boolean; sentiment?: IChatSentiment; snoozed?: boolean; promo?: boolean; completionsEnablement?: Record<string, boolean>; languageId?: string }) {
 		const instantiationService = workbenchInstantiationService({
 			contextKeyService: () => new TestContextKeyService(),
 		}, store);
+		if (opts.completionsEnablement) {
+			const setting = product.defaultChatAgent?.completionsEnablementSetting;
+			assert.ok(setting);
+			instantiationService.stub(IConfigurationService, new TestConfigurationService({ [setting]: opts.completionsEnablement }));
+		}
+		if (opts.languageId) {
+			instantiationService.stub(IEditorService, {
+				activeTextEditorLanguageId: opts.languageId,
+				onDidActiveEditorChange: Event.None,
+			});
+		}
 		const svc = createEntitlement(opts);
 		const lifecycle = store.add(new TestLifecycleService());
 		lifecycle.usePhases = true;
@@ -204,6 +230,39 @@ suite('ChatStatusBarEntry', () => {
 	function flushTimers(): Promise<void> {
 		return new Promise<void>(resolve => setTimeout(resolve, 0));
 	}
+
+	test('keeps the Copilot icon when inline suggestions are disabled globally or for the active language', () => {
+		const configurations: Record<string, boolean>[] = [
+			{ '*': false },
+			{ '*': true, markdown: false },
+		];
+		const actual = configurations.map(completionsEnablement => {
+			const { statusbar } = createEntry({ completionsEnablement, languageId: 'markdown' });
+			return { text: statusbar.current?.text, ariaLabel: statusbar.current?.ariaLabel, command: statusbar.current?.command };
+		});
+
+		assert.deepStrictEqual(actual, configurations.map(() => ({
+			text: '$(copilot)',
+			ariaLabel: 'Inline suggestions disabled',
+			command: ToggleTooltipCommand,
+		})));
+	});
+
+	test('keeps the unavailable icon when Copilot is disabled or untrusted', () => {
+		const sentiments: IChatSentiment[] = [
+			{ completed: true, disabled: true },
+			{ completed: true, untrusted: true },
+		];
+		const actual = sentiments.map(sentiment => {
+			const { statusbar } = createEntry({ sentiment, completionsEnablement: { '*': false }, languageId: 'markdown' });
+			return { text: statusbar.current?.text, ariaLabel: statusbar.current?.ariaLabel };
+		});
+
+		assert.deepStrictEqual(actual, sentiments.map(() => ({
+			text: '$(copilot-unavailable)',
+			ariaLabel: 'Copilot disabled',
+		})));
+	});
 
 	test('defers promo initialization until the workbench is restored', async () => {
 		const active = createEntry({ promo: true });

@@ -6,10 +6,16 @@
 import assert from 'assert';
 import * as dom from '../../../../../base/browser/dom.js';
 import { mainWindow } from '../../../../../base/browser/window.js';
+import { Event } from '../../../../../base/common/event.js';
 import { toDisposable } from '../../../../../base/common/lifecycle.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { TestInstantiationService } from '../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
+import { workbenchInstantiationService } from '../../../../../workbench/test/browser/workbenchTestServices.js';
+import { ChatInputNotificationActionKind, ChatInputNotificationSeverity, IChatInputNotification, IChatInputNotificationService } from '../../../../../workbench/contrib/chat/browser/widget/input/chatInputNotificationService.js';
+import { ChatInputNotificationWidget } from '../../../../../workbench/contrib/chat/browser/widget/input/chatInputNotificationWidget.js';
 import { mobileNewSessionPresentation } from '../../browser/mobileNewSessionPresentation.js';
+import '../../../../../base/browser/ui/segmentedIconToggle/segmentedIconToggle.css';
+import '../../../../../workbench/contrib/chat/browser/voiceInputMode/media/voiceInputMode.css';
 import '../../../../browser/parts/mobile/mobileChatShell.css';
 import '../../../../../workbench/contrib/sessions/browser/chat/media/chatWidget.css';
 import '../../../../../workbench/contrib/sessions/browser/chat/media/chatInput.css';
@@ -109,6 +115,94 @@ suite('Mobile composer presentation', () => {
 			});
 		}
 	}
+
+	for (const width of [320, 390]) {
+		test(`${width}px: segmented voice controls own separate touch targets beside Send`, () => {
+			const root = createRoot('vs-dark', width);
+			root.style.setProperty('--vscode-input-border', 'transparent');
+			const composer = dom.append(root, dom.$('.sessions-shared-chat-input'));
+			const chat = dom.append(composer, dom.$('.interactive-session'));
+			const toolbars = dom.append(chat, dom.$('.chat-input-toolbars'));
+			const primary = dom.append(toolbars, dom.$('.monaco-toolbar.responsive.responsive-last.chat-input-toolbar'));
+			const primaryActions = dom.append(dom.append(primary, dom.$('.monaco-action-bar')), dom.$('ul.actions-container'));
+			const attach = dom.append(primaryActions, dom.$('li.action-item.menu-entry.toolbar-shrinkable-item'));
+			dom.append(attach, dom.$('a.action-label.codicon.codicon-add-compact', { role: 'button' }));
+			const configuration = dom.append(primaryActions, dom.$('li.action-item.chat-input-picker-item'));
+			const slot = dom.append(configuration, dom.$('.sessions-chat-picker-slot.sessions-chat-picker-slot-mobile-config'));
+			const label = dom.append(dom.append(slot, dom.$('a.action-label', { role: 'button' })), dom.$('span.chat-input-picker-label'));
+			label.textContent = 'A model with a long display name';
+			const execute = dom.append(toolbars, dom.$('.chat-execute-toolbar'));
+			const actions = dom.append(dom.append(execute, dom.$('.monaco-action-bar')), dom.$('ul.actions-container'));
+			const voice = dom.append(actions, dom.$('li.action-item.monaco-segmented-icon-toggle-container.chat-voice-input-mode-item'));
+			const pill = dom.append(voice, dom.$('.monaco-segmented-icon-toggle.chat-voice-input-mode'));
+			const reel = dom.append(pill, dom.$('.monaco-segmented-icon-toggle-reel.chat-voice-input-mode-reel'));
+			const cells = ['dictation', 'voice', 'listen', 'mute'].map(mode =>
+				dom.append(reel, dom.$(`button.monaco-segmented-icon-toggle-cell.chat-voice-input-mode-cell.${mode}`, { type: 'button', 'aria-label': mode })));
+			const submitItem = dom.append(actions, dom.$('li.action-item.chat-submit-button'));
+			const submit = dom.append(submitItem, dom.$('a.action-label.codicon.codicon-arrow-up', { role: 'button' }));
+
+			const states = [[0, 1], [0], [1, 2], [1, 3]].map(visible => {
+				voice.classList.toggle('single', visible.length === 1);
+				cells.forEach((cell, index) => cell.classList.toggle('collapsed', !visible.includes(index)));
+				const activeCells = visible.map(index => cells[index]);
+				const touchTargets = activeCells.map(cell => {
+					const bounds = cell.getBoundingClientRect();
+					const x = bounds.left + bounds.width / 2;
+					const y = bounds.top + bounds.height / 2;
+					return bounds.width >= 44 && bounds.height >= 44 &&
+						[[bounds.left + 1, y], [bounds.right - 1, y], [x, bounds.top + 1], [x, bounds.bottom - 1]].every(([hitX, hitY]) =>
+							cell.contains(mainWindow.document.elementFromPoint(hitX, hitY)));
+				});
+				const last = activeCells.at(-1)!.getBoundingClientRect();
+				const send = submit.getBoundingClientRect();
+				return {
+					touchTargets,
+					separateFromSend: last.right <= send.left - 4,
+					withinComposer: send.right + 4 <= root.getBoundingClientRect().right,
+					collapsed: cells.filter((_, index) => !visible.includes(index)).every(cell =>
+						cell.getBoundingClientRect().width === 0 && mainWindow.getComputedStyle(cell).visibility === 'hidden'),
+				};
+			});
+			assert.deepStrictEqual(states, [2, 1, 2, 2].map(count => ({
+				touchTargets: Array(count).fill(true), separateFromSend: true, withinComposer: true, collapsed: true,
+			})));
+		});
+	}
+
+	test('mute, dismiss and the following notice action own separate touch targets', () => {
+		const root = createRoot('vs-dark');
+		root.style.setProperty('--vscode-spacing-size20', '2px');
+		root.style.setProperty('--vscode-spacing-size60', '6px');
+		const chat = dom.append(root, dom.$('.interactive-session'));
+		chat.style.width = '100%';
+		const stack = dom.append(dom.append(chat, dom.$('.interactive-input-part')), dom.$('.chat-input-stack'));
+		const notification: IChatInputNotification = {
+			id: 'test.notice', severity: ChatInputNotificationSeverity.Info, message: 'Credit Limit Reached',
+			description: 'Upgrade to keep going.', dismissible: true, autoDismissOnMessage: false,
+			mute: { commandId: 'test.mute', tooltip: 'Mute' },
+			actions: [{ kind: ChatInputNotificationActionKind.Command, commandId: 'test.upgrade', label: 'Upgrade' }],
+		};
+		const services = store.add(workbenchInstantiationService(undefined, store));
+		services.stub(IChatInputNotificationService, {
+			onDidChange: Event.None,
+			getActiveNotification: filter => (!filter || filter(notification)) ? notification : undefined,
+			announceRendered() { },
+		});
+		const widget = store.add(services.createInstance(ChatInputNotificationWidget, undefined));
+		widget.attachTo(dom.append(stack, dom.$('.chat-input-notification-container')));
+		const [mute, dismiss] = widget.domNode.querySelectorAll<HTMLElement>('.chat-input-notice-action .action-label');
+		const upgrade = widget.domNode.querySelector<HTMLElement>('.chat-input-notification-action-button')!;
+		const muteBounds = mute.getBoundingClientRect();
+		const dismissBounds = dismiss.getBoundingClientRect();
+		const upgradeBounds = upgrade.getBoundingClientRect();
+		assert.deepStrictEqual({
+			headerTargetsSeparate: muteBounds.right <= dismissBounds.left,
+			bodyTargetSeparate: dismissBounds.bottom <= upgradeBounds.top,
+			touchSized: [muteBounds, dismissBounds, upgradeBounds].every(rect => rect.width >= 44 && rect.height >= 44),
+			muteOwnsRightEdge: mute.contains(mainWindow.document.elementFromPoint(muteBounds.right - 2, muteBounds.top + muteBounds.height / 2)),
+			upgradeOwnsTopEdge: upgrade.contains(mainWindow.document.elementFromPoint(upgradeBounds.right - 6, upgradeBounds.top + 2)),
+		}, { headerTargetsSeparate: true, bodyTargetSeparate: true, touchSized: true, muteOwnsRightEdge: true, upgradeOwnsTopEdge: true });
+	});
 
 	test('a compact host choice retains its full touch target', () => {
 		const root = createRoot('vs-dark', 320, 100);

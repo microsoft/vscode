@@ -8,6 +8,7 @@ import { coalesce } from '../../../../../base/common/arrays.js';
 import { BrowserChatToolReferenceName, browserChatToolReferenceNames } from '../../../../browserView/common/browserChatToolReferenceNames.js';
 import type { SchemaValue } from '../../../common/agentHostSchema.js';
 import { copilotCliConfigSchema } from '../../../common/copilotCliConfig.js';
+import { CopilotConnectorToolName } from '../../../common/copilotConnectorToolNames.js';
 import { CLIENT_TOOL_SEARCH_REFERENCE_NAME } from '../../../common/toolSearchConstants.js';
 
 /**
@@ -85,9 +86,18 @@ const browserToolInstructions: ToolInstructionLine = ({ hasTool }) => {
 };
 
 /**
+ * Tells the agent when offering a Copilot connector helps, emitted only when the client offers
+ * `suggestConnector`, so the agent recognizes requests for a service it cannot reach yet.
+ */
+const connectorSuggestionToolInstructions: ToolInstructionLine = ({ hasTool }) =>
+	hasTool(CopilotConnectorToolName.Suggest)
+		? `If a request needs an external service you have no tools for, such as Slack or email, do what you can, then offer to connect it with ${CopilotConnectorToolName.Suggest}.`
+		: undefined;
+
+/**
  * The registered tool-instruction lines, in render order.
  */
-const TOOL_INSTRUCTION_LINES: readonly ToolInstructionLine[] = [largeOutputToolInstructions, subagentToolInstructions, browserToolInstructions];
+const TOOL_INSTRUCTION_LINES: readonly ToolInstructionLine[] = [largeOutputToolInstructions, subagentToolInstructions, browserToolInstructions, connectorSuggestionToolInstructions];
 
 /** Tool-search guidance mirrored from the Copilot extension prompt. */
 const toolSearchToolInstructions: ToolInstructionLine = ({ hasTool }) =>

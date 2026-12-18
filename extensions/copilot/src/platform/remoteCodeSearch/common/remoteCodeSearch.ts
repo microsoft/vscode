@@ -25,7 +25,7 @@ export type RemoteCodeSearchIndexState =
 	;
 
 export type RemoteCodeSearchError =
-	| { readonly type: 'not-authorized' }
+	| { readonly type: 'not-authorized'; readonly message?: string }
 	| { readonly type: 'generic-error'; readonly error: Error }
 	;
 

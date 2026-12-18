@@ -9,14 +9,26 @@ import { timeout } from '../../../../../../base/common/async.js';
 import { Emitter, Event } from '../../../../../../base/common/event.js';
 import { DisposableStore, toDisposable } from '../../../../../../base/common/lifecycle.js';
 import { observableValue } from '../../../../../../base/common/observable.js';
+import { upcastPartial } from '../../../../../../base/test/common/mock.js';
 import { runWithFakedTimers } from '../../../../../../base/test/common/timeTravelScheduler.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
-import type { ComputerUsePermission, ComputerUsePermissionState, IComputerUseSetupActionV1, IComputerUseSetupV1, IComputerUseStatusV1 } from '../../../../../../platform/agentHost/common/computerUse.js';
+import { IAgentHostService } from '../../../../../../platform/agentHost/common/agentService.js';
+import { COMPUTER_USE_AVAILABILITY_KEY, COMPUTER_USE_TURN_ON_REQUEST_KEY, type ComputerUseAvailabilityState, type ComputerUsePermission, type ComputerUsePermissionState, type IComputerUseSetupActionV1, type IComputerUseSetupV1, type IComputerUseStatusV1 } from '../../../../../../platform/agentHost/common/computerUse.js';
+import type { IAgentSubscription } from '../../../../../../platform/agentHost/common/state/agentSubscription.js';
+import { ActionType } from '../../../../../../platform/agentHost/common/state/sessionActions.js';
+import { ROOT_STATE_URI, type RootState } from '../../../../../../platform/agentHost/common/state/sessionState.js';
 import { TestInstantiationService } from '../../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { IKeybindingService } from '../../../../../../platform/keybinding/common/keybinding.js';
 import { MockKeybindingService } from '../../../../../../platform/keybinding/test/common/mockKeybindingService.js';
 import { ILayoutService } from '../../../../../../platform/layout/browser/layoutService.js';
+import { ILogService, NullLogService } from '../../../../../../platform/log/common/log.js';
+import { INotification, INotificationHandle, INotificationService, Severity } from '../../../../../../platform/notification/common/notification.js';
+import { NotificationTelemetryId } from '../../../../../../platform/notification/common/notificationTelemetry.js';
+import { TestNotificationService } from '../../../../../../platform/notification/test/common/testNotificationService.js';
+import { ITelemetryService } from '../../../../../../platform/telemetry/common/telemetry.js';
+import { TestTelemetryService } from '../../../../../../platform/telemetry/test/common/testTelemetryService.js';
 import { IHostService } from '../../../../../services/host/browser/host.js';
+import { ComputerUseSetupService, IComputerUseSetupService, TurnOnComputerUseAction, type ComputerUseTurnOnOutcome } from '../../../browser/agentSessions/agentHost/computerUseSetup.js';
 import { ComputerUseSetupDialog, ComputerUseSetupPanel, getComputerUseSetupView, type IComputerUseHelperAppSupport, type IComputerUseSetupModel } from '../../../browser/agentSessions/agentHost/computerUseSetupDialog.js';
 
 const helperApp = { path: '/Users/me/.copilot/computer-use/Copilot Computer Use.app', icon: 'data:image/png;base64,iVBORw0KGgo=' };
@@ -351,4 +363,85 @@ suite('Computer Use setup modal', () => {
 			requests: [],
 		});
 	});
+});
+
+suite('Turn On Computer Use', () => {
+	const store = ensureNoDisposablesAreLeakedInTestSuite();
+
+	function rootState(availability: ComputerUseAvailabilityState | undefined): RootState {
+		const values = availability ? { [COMPUTER_USE_AVAILABILITY_KEY]: { schemaVersion: 1, state: availability } } : {};
+		return { config: { schema: { type: 'object', properties: {} }, values } } as unknown as RootState;
+	}
+
+	class RecordingNotificationService extends TestNotificationService {
+		readonly notifications: INotification[] = [];
+
+		override notify(notification: INotification): INotificationHandle {
+			this.notifications.push(notification);
+			return super.notify(notification);
+		}
+	}
+
+	/** Runs the command against a local Agent Host that publishes `availability`, and that answers a request with `answer`, if given. */
+	async function turnOn(availability: ComputerUseAvailabilityState | undefined, answer?: ComputerUseAvailabilityState) {
+		const onDidChange = store.add(new Emitter<RootState>());
+		let state = rootState(availability);
+		let requests = 0;
+		const instantiationService = store.add(new TestInstantiationService());
+		instantiationService.stub(IAgentHostService, upcastPartial<IAgentHostService>({
+			rootState: upcastPartial<IAgentSubscription<RootState>>({ get value() { return state; }, onDidChange: onDidChange.event }),
+			onAgentHostStart: Event.None,
+			dispatch: (channel, action) => {
+				if (channel !== ROOT_STATE_URI || action.type !== ActionType.RootConfigChanged || !action.config[COMPUTER_USE_TURN_ON_REQUEST_KEY]) {
+					return;
+				}
+				requests++;
+				if (answer) {
+					void timeout(0).then(() => {
+						state = rootState(answer);
+						onDidChange.fire(state);
+					});
+				}
+			},
+		}));
+		instantiationService.stub(ILogService, new NullLogService());
+		instantiationService.stub(IComputerUseSetupService, store.add(instantiationService.createInstance(ComputerUseSetupService)));
+		const notificationService = new RecordingNotificationService();
+		instantiationService.stub(INotificationService, notificationService);
+		const telemetryService = new TestTelemetryService();
+		instantiationService.stub(ITelemetryService, telemetryService);
+		await instantiationService.invokeFunction(accessor => new TurnOnComputerUseAction().run(accessor));
+		return {
+			requests,
+			telemetry: telemetryService.events,
+			notifications: notificationService.notifications.map(({ severity, message, telemetry }) => ({ severity, message, telemetry })),
+		};
+	}
+
+	function ended(outcome: ComputerUseTurnOnOutcome, severity: Severity, message: string) {
+		return {
+			telemetry: [{ name: 'computerUseTurnOnCommand', data: { outcome } }],
+			notifications: [{ severity, message, telemetry: NotificationTelemetryId.ComputerUseTurnOn }],
+		};
+	}
+
+	test('asks the local host only while Computer Use is off, and reports and announces how it ended', () => runWithFakedTimers({}, async () => {
+		assert.deepStrictEqual({
+			turnedOn: await turnOn('off', 'on'),
+			blockedWhileAsking: await turnOn('off', 'blocked'),
+			noAnswer: await turnOn('off'),
+			alreadyOn: await turnOn('on'),
+			blocked: await turnOn('blocked'),
+			notInstalled: await turnOn('notInstalled'),
+			notPublished: await turnOn(undefined),
+		}, {
+			turnedOn: { requests: 1, ...ended('turnedOn', Severity.Info, 'Computer Use is on. It stays on for Copilot on this computer until you run /computer off.') },
+			blockedWhileAsking: { requests: 1, ...ended('blocked', Severity.Info, 'Your organization turned off Computer Use.') },
+			noAnswer: { requests: 1, ...ended('failed', Severity.Warning, 'Couldn\'t turn on Computer Use. Type /computer on in a Copilot chat to try again.') },
+			alreadyOn: { requests: 0, ...ended('alreadyOn', Severity.Info, 'Computer Use is already on.') },
+			blocked: { requests: 0, ...ended('blocked', Severity.Info, 'Your organization turned off Computer Use.') },
+			notInstalled: { requests: 0, ...ended('unavailable', Severity.Info, 'Computer Use isn\'t available in Copilot chats right now.') },
+			notPublished: { requests: 0, ...ended('unavailable', Severity.Info, 'Computer Use isn\'t available in Copilot chats right now.') },
+		});
+	}));
 });

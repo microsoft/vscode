@@ -20,11 +20,12 @@ import { toDisposable } from '../../../../../../base/common/lifecycle.js';
 import { WebPubSubRelayTransport, type IWebPubSubRelayTransportOptions } from '../../../../../../platform/agentHost/browser/webPubSubRelayTransport.js';
 import { AgentHostTransportFailureReason, NonReconnectableTransportError, type IProtocolTransport } from '../../../../../../platform/agentHost/common/state/sessionTransport.js';
 import { ActionType, type ActionEnvelope } from '../../../../../../platform/agentHost/common/state/sessionActions.js';
+import type { IActiveSubscriptionInfo } from '../../../../../../platform/agentHost/common/state/agentSubscription.js';
+import { StateComponents } from '../../../../../../platform/agentHost/common/state/sessionState.js';
 import { AgentHostAhpJsonlLoggingSettingId, IAgentConnection, IAgentHostService } from '../../../../../../platform/agentHost/common/agentService.js';
 import { AgentHostClientConnectionKind } from '../../../../../../platform/agentHost/common/agentHostTelemetry.js';
 import {
 	CloudSandboxAuthenticationRequiredError,
-	CloudSandboxEnabledSettingId,
 	CloudSandboxNetworkError,
 	CloudSandboxRequestError,
 	cloudSandboxAddress,
@@ -128,7 +129,6 @@ function createService(store: Pick<{ add<T extends { dispose(): void }>(t: T): T
 	}());
 
 	const configurationService = new TestConfigurationService();
-	configurationService.setUserConfiguration(CloudSandboxEnabledSettingId, true);
 	configurationService.setUserConfiguration(RemoteAgentHostsEnabledSettingId, true);
 	instantiationService.stub(IConfigurationService, configurationService);
 
@@ -303,6 +303,9 @@ suite('CloudSandboxAgentHostService', () => {
 			override readonly onDidConnectionDiagnostic = Event.None;
 			override readonly onDidAction = Event.None;
 			override getConnectionDiagnosticState() { return {}; }
+			override getActiveSubscriptions(): readonly IActiveSubscriptionInfo[] {
+				return [{ resource: URI.parse('other-host:/session'), kind: StateComponents.Session, status: 'snapshot', refCount: 1, holders: [] }];
+			}
 		}());
 		const spy = sinon.spy(fixture.instantiationService, 'createInstance');
 		const created = await fixture.getFactory().createConnection(fixture.entries()[0], { userInitiated: true });
@@ -325,9 +328,10 @@ suite('CloudSandboxAgentHostService', () => {
 			lifecycle: fixture.lifecycleEvents,
 			userLocalOutcome: fixture.events.filter(event => event.eventName === 'userLocalRelayConnectionOutcome').map(event => event.data?.outcome),
 			recoveryHandshake: fixture.events.find(event => event.data?.operation === 'recover')?.data?.lastHandshakeState,
+			sessionRecovery: fixture.events.find(event => event.data?.operation === 'recover')?.data?.sessionRecoveryOutcome,
 		}, {
 			requests: [['connect', environmentId, sessionId, 'user-local'], ['reconnect', environmentId, sessionId, 'user-local']],
-			lifecycle: [], userLocalOutcome: ['success', 'success'], recoveryHandshake: 'responseReceived',
+			lifecycle: [], userLocalOutcome: ['success', 'success'], recoveryHandshake: 'responseReceived', sessionRecovery: 'restored',
 		});
 	}));
 
@@ -360,9 +364,9 @@ suite('CloudSandboxAgentHostService', () => {
 		fixture.setIdentityResult(async () => { throw new CloudSandboxRequestError(401, 'sign in required'); });
 		await assert.rejects(options.resolveInitialAuthentication(), InitialAuthenticationError);
 		fixture.setIdentityResult(async () => ({ token: 'identity-only-token' }));
-		const token = await options.sealAuthenticationToken({ ...identity, key, challenge: 'a'.repeat(32) });
+		const token = await options.sealAuthenticationToken({ resource: identity.resource, token: identity.token, key, challenge: 'a'.repeat(32) });
 		fixture.setEnvironmentKeys([key]);
-		await assert.rejects(options.sealAuthenticationToken({ ...identity, key: { ...key, public_key: 'substituted' } }), /does not match/);
+		await assert.rejects(options.sealAuthenticationToken({ resource: identity.resource, token: identity.token, key: { ...key, public_key: 'substituted' } }), /does not match/);
 		const renewed = await fixture.service.resolveUserLocalAuthentication('native', identity.resource, true);
 		assert.deepStrictEqual({
 			identity, renewed, sealed: token.startsWith('copilot-sealed.v1.GpLyOFLckI0.'),

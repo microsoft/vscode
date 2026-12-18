@@ -6,6 +6,7 @@
 import { registerContentDropTarget } from '../../../../browser/dnd.js';
 import { $ } from '../../../../../base/browser/dom.js';
 import { status } from '../../../../../base/browser/ui/aria/aria.js';
+import { pixelSpinnerIcon } from '../../../../../base/browser/ui/pixelSpinner/pixelSpinner.js';
 import { Emitter, Event } from '../../../../../base/common/event.js';
 import { RunOnceScheduler } from '../../../../../base/common/async.js';
 import { Disposable, DisposableStore, IDisposable, MutableDisposable, toDisposable } from '../../../../../base/common/lifecycle.js';
@@ -111,6 +112,11 @@ export function registerSessionChatViewHost(input: ViewEditorInput, host: ISessi
 			hosts.delete(input);
 		}
 	});
+}
+
+/** What gives the session chat view of `input` what it shows, while one is registered ({@link registerSessionChatViewHost}). */
+export function getSessionChatViewHost(input: ViewEditorInput): ISessionChatViewHost | undefined {
+	return hosts.get(input);
 }
 
 /** What a chat editor shows, as far as its input-only state needs it. */
@@ -270,8 +276,10 @@ export class ChatEditorView extends Disposable implements IViewEditorView {
 	/** The session header drags the chat. */
 	get dragHandle(): HTMLElement { return this.sessionView.headerElement; }
 
-	/** The actions of the session header, which the tab bar of its group shows while the header hides. */
-	get titleMenu(): IEditorPaneTitleMenu { return this.sessionView.titleMenu; }
+	/** The actions of the session header, which the tab bar of its group shows while the header hides; none without the header. */
+	get titleMenu(): IEditorPaneTitleMenu | undefined { return this._showsHeader ? this.sessionView.titleMenu : undefined; }
+
+	private readonly _showsHeader: boolean;
 
 	private readonly _onDidChange = this._register(new Emitter<{ width: number; height: number } | undefined>());
 	readonly onDidChange: Event<{ width: number; height: number } | undefined> = this._onDidChange.event;
@@ -326,7 +334,9 @@ export class ChatEditorView extends Disposable implements IViewEditorView {
 			trackActiveGroup();
 		}));
 		const scopedInstantiationService = this._scopedServices.add(instantiationService.createChild(new ServiceCollection([IContextKeyService, scopedContextKeyService])));
-		const sessionView = this.sessionView = this._register(scopedInstantiationService.createInstance(ChatEditorContent, host?.hostOptions ?? SESSION_CHAT_VIEW_HOST_OPTIONS));
+		const hostOptions = host?.hostOptions ?? SESSION_CHAT_VIEW_HOST_OPTIONS;
+		this._showsHeader = hostOptions.showHeader ?? true;
+		const sessionView = this.sessionView = this._register(scopedInstantiationService.createInstance(ChatEditorContent, hostOptions));
 		this.element.appendChild(sessionView.element);
 		// Styled as the active session of the grid is.
 		sessionView.element.classList.add('is-active');
@@ -396,7 +406,7 @@ export function registerSessionChatViewEditor(): IDisposable {
 				viewType: SESSION_CHAT_VIEW_TYPE,
 				name: localize('sessionChatViewEditor', "Chat"),
 				providesTitle: true,
-				createView: (instantiationService, input) => instantiationService.createInstance(ChatEditorView, hosts.get(input)),
+				createView: (instantiationService, input) => instantiationService.createInstance(ChatEditorView, getSessionChatViewHost(input)),
 			}),
 			references: 0,
 		};
@@ -425,8 +435,8 @@ export function getChatEditorInputDetails(session: ISession, chat: IChat, name: 
 	const isRead = chat.isRead.read(reader);
 	const isArchived = chat.isArchived.read(reader);
 	const statusIcon = sessionsListModelService.getStatusIcon(status, isRead, isArchived, getChatCompletedStateIcon(session, chat, reader, agentMergeConfiguration));
-	// A tab shows a chat in progress spinning, as other work in progress shows; it stands still while motion is reduced.
-	const icon = status === SessionStatus.InProgress ? { ...ThemeIcon.modify(Codicon.loading, 'spin'), color: statusIcon.color } : statusIcon;
+	// A tab shows a chat in progress with the pixel spinner, as the sessions list does; it stands still while motion is reduced.
+	const icon = status === SessionStatus.InProgress ? { ...pixelSpinnerIcon, color: statusIcon.color } : statusIcon;
 	const longTitle = [...getSessionChatAncestors(session, chat, reader), name].join(' / ');
 	const ariaLabel = localize('chatEditorInputAria', "{0}, {1}", longTitle, getSessionConversationStatusAriaLabel(status));
 	return { icon, longTitle, ariaLabel: !isRead && !isArchived ? localize('chatEditorInputUnreadAria', "{0}, unread", ariaLabel) : ariaLabel };

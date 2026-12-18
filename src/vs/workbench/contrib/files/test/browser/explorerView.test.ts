@@ -5,23 +5,29 @@
 
 import assert from 'assert';
 import { DeferredPromise, timeout } from '../../../../../base/common/async.js';
+import { ITreeNode } from '../../../../../base/browser/ui/tree/tree.js';
+import { mainWindow } from '../../../../../base/browser/window.js';
 import { Emitter, Event } from '../../../../../base/common/event.js';
 import { ensureNoDisposablesAreLeakedInTestSuite, toResource } from '../../../../../base/test/common/utils.js';
-import { ExplorerItem } from '../../common/explorerModel.js';
+import { ExplorerItem, LargeFolderExplorerItem } from '../../common/explorerModel.js';
 import { ExplorerView, getContext, shouldPreserveWorkspaceNameCase } from '../../browser/views/explorerView.js';
 import { listInvalidItemForeground } from '../../../../../platform/theme/common/colorRegistry.js';
-import { CompressedNavigationController, ExplorerDataSource, ExplorerFindProvider, FileDragAndDrop, FilesFilter, FilesRenderer, FileSorter, ICompressedNavigationController } from '../../browser/views/explorerViewer.js';
+import { Registry } from '../../../../../platform/registry/common/platform.js';
+import { Extensions as ThemeServiceExtensions, IThemingRegistry } from '../../../../../platform/theme/common/themeService.js';
+import { generateColorThemeCSS } from '../../../../services/themes/browser/colorThemeCss.js';
+import { ColorThemeData } from '../../../../services/themes/common/colorThemeData.js';
+import { CompressedNavigationController, ExplorerCompressionDelegate, ExplorerDataSource, ExplorerDelegate, ExplorerFindProvider, FileDragAndDrop, FilesFilter, FilesRenderer, FileSorter, ICompressedNavigationController } from '../../browser/views/explorerViewer.js';
 import * as dom from '../../../../../base/browser/dom.js';
 import { DisposableStore, toDisposable } from '../../../../../base/common/lifecycle.js';
 import { provideDecorations } from '../../browser/views/explorerDecorationsProvider.js';
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
-import { NullFilesConfigurationService, TestFileService } from '../../../../test/common/workbenchTestServices.js';
+import { NullFilesConfigurationService, TestContextService, TestFileService } from '../../../../test/common/workbenchTestServices.js';
 import { TestEnvironmentService, workbenchInstantiationService } from '../../../../test/browser/workbenchTestServices.js';
 import { ILabelService } from '../../../../../platform/label/common/label.js';
 import { IWorkspaceFolderLocationService } from '../../../../../platform/workspace/common/folderLocations.js';
 import { URI } from '../../../../../base/common/uri.js';
-import { IWorkspace, IWorkspaceContextService, WorkbenchState } from '../../../../../platform/workspace/common/workspace.js';
-import { joinPath } from '../../../../../base/common/resources.js';
+import { IWorkspace, IWorkspaceContextService, IWorkspaceFoldersChangeEvent, toWorkspaceFolder, WorkbenchMode, WorkbenchState } from '../../../../../platform/workspace/common/workspace.js';
+import { isEqual, joinPath } from '../../../../../base/common/resources.js';
 import { mock } from '../../../../../base/test/common/mock.js';
 import { FuzzyScore } from '../../../../../base/common/filters.js';
 import { IClipboardService } from '../../../../../platform/clipboard/common/clipboardService.js';
@@ -29,16 +35,77 @@ import { TestClipboardService } from '../../../../../platform/clipboard/test/com
 import { IContextMenuMenuDelegate, IContextMenuService } from '../../../../../platform/contextview/browser/contextView.js';
 import { WorkbenchCompressibleAsyncDataTree } from '../../../../../platform/list/browser/listService.js';
 import { IOpenerService } from '../../../../../platform/opener/common/opener.js';
-import { IViewDescriptorService, ViewContainerLocation } from '../../../../common/views.js';
+import { IViewContainerModel, IViewDescriptorService, ViewContainer, ViewContainerLocation } from '../../../../common/views.js';
 import { IEditorResolverService } from '../../../../services/editor/common/editorResolverService.js';
 import { IExplorerService } from '../../browser/files.js';
-import { ResourceLabels } from '../../../../browser/labels.js';
+import { DEFAULT_LABELS_CONTAINER, ResourceLabels } from '../../../../browser/labels.js';
+import { DecorationsService } from '../../../../services/decorations/browser/decorationsService.js';
+import { IDecorationData, IDecorationsService } from '../../../../services/decorations/common/decorations.js';
 import { hasKey } from '../../../../../base/common/types.js';
-import { testIWorkspace } from '../../../../../platform/workspace/test/common/testWorkspace.js';
+import { testIWorkspace, Workspace } from '../../../../../platform/workspace/test/common/testWorkspace.js';
+import { LabelService } from '../../../../services/label/common/labelService.js';
+import { AgentsWorkspaceContextService } from '../../../../services/configuration/browser/agents/agentsWorkspaceContextService.js';
+import { IUriIdentityService } from '../../../../../platform/uriIdentity/common/uriIdentity.js';
+import '../../browser/media/explorerviewlet.css';
 
 class TestExplorerView extends ExplorerView {
+	lastTreeInput: Promise<void> | undefined;
+
 	renderForTesting(container: HTMLElement): void {
 		this.renderBody(container);
+	}
+
+	renderHeaderForTesting(container: HTMLElement): void {
+		this.renderHeader(container);
+	}
+
+	override setTreeInput(): Promise<void> {
+		return this.lastTreeInput = super.setTreeInput();
+	}
+}
+
+class SwitchingContextService extends TestContextService {
+	state: WorkbenchState | undefined;
+	switchedWorkspace: IWorkspace | undefined;
+	mode = WorkbenchMode.Editor;
+
+	constructor(readonly stateChange: Emitter<WorkbenchState>, readonly foldersChange: Emitter<IWorkspaceFoldersChangeEvent>) {
+		super();
+	}
+
+	override get onDidChangeWorkbenchState(): Event<WorkbenchState> {
+		return this.stateChange.event;
+	}
+
+	override get onDidChangeWorkspaceFolders(): Event<IWorkspaceFoldersChangeEvent> {
+		return this.foldersChange.event;
+	}
+
+	readonly nameChange = new Emitter<void>();
+	override get onDidChangeWorkspaceName(): Event<void> {
+		return this.nameChange.event;
+	}
+
+	readonly modeChange = new Emitter<WorkbenchMode>();
+	override readonly onDidChangeWorkbenchMode = this.modeChange.event;
+
+	override getWorkbenchState(): WorkbenchState {
+		return this.state ?? super.getWorkbenchState();
+	}
+
+	override getWorkspace(): IWorkspace {
+		return this.switchedWorkspace ?? super.getWorkspace();
+	}
+
+	override getWorkbenchMode(): WorkbenchMode {
+		return this.mode;
+	}
+
+	switchState(state: WorkbenchState, workspace?: IWorkspace, mode = WorkbenchMode.Editor): void {
+		this.state = state;
+		this.switchedWorkspace = workspace;
+		this.mode = mode;
+		this.stateChange.fire(state);
 	}
 }
 
@@ -69,10 +136,10 @@ suite('Files - ExplorerView', () => {
 		const root = new ExplorerItem(alternate, fileService, configService, NullFilesConfigurationService, undefined, true, false, false, false, 'project', 0, false);
 		const child = new ExplorerItem(URI.file('/work/project-alt/a'), fileService, configService, NullFilesConfigurationService, root, false, false, false, false, 'a', 0, false);
 		const staleRoot = new ExplorerItem(primary, fileService, configService, NullFilesConfigurationService, undefined, true, false, false, false, 'project', 0, false);
-		const switchedLabels = [renderer.getAriaLabel(root), renderer.getAriaLabel(child), renderer.getAriaLabel(staleRoot)];
+		const switchedLabels = [root, child, staleRoot].map(item => renderer.getAriaLabel(item).get());
 		switched = false;
 		assert.deepStrictEqual(
-			[switchedLabels, renderer.getAriaLabel(root)],
+			[switchedLabels, renderer.getAriaLabel(root).get()],
 			[['project (Alternate · feature/x)', 'a', 'project'], 'project']);
 	});
 
@@ -86,7 +153,132 @@ suite('Files - ExplorerView', () => {
 			undefined!));
 		const roots = folders.map((uri, index) => new ExplorerItem(uri, fileService, configService, NullFilesConfigurationService, undefined, true, false, false, false, `name${index}`, 0, false));
 
-		assert.deepStrictEqual(roots.map(root => renderer.getAriaLabel(root)), ['name0', 'name1']);
+		assert.deepStrictEqual(roots.map(root => renderer.getAriaLabel(root).get()), ['name0', 'name1']);
+	});
+
+	test('large folder row announces both the expansion action and its warning', () => {
+		const instantiationService = workbenchInstantiationService(undefined, ds);
+		instantiationService.stub(IExplorerService, {});
+		const labels = ds.add(instantiationService.createInstance(ResourceLabels, DEFAULT_LABELS_CONTAINER));
+		const renderer = ds.add(instantiationService.createInstance(FilesRenderer, $('div'), labels, { get: () => 0, isMatch: () => false }, () => { }));
+		const folder = new ExplorerItem(URI.file('/project'), fileService, configService, NullFilesConfigurationService, undefined, true);
+		const warning = new LargeFolderExplorerItem(fileService, configService, NullFilesConfigurationService, folder);
+
+		assert.strictEqual(renderer.getAriaLabel(warning).get(), `${warning.name}. ${warning.warning}`);
+	});
+
+	test('decoration changes update existing file rows and compact folder active descendants', async () => {
+		const instantiationService = workbenchInstantiationService({
+			configurationService: () => new TestConfigurationService({ explorer: { decorations: { badges: true, colors: true } } })
+		}, ds);
+		instantiationService.stub(IExplorerService, { isEditable: () => false, getEditableData: () => undefined, isCut: () => false });
+		const decorations = ds.add(instantiationService.createInstance(DecorationsService));
+		instantiationService.stub(IDecorationsService, decorations);
+		const changes = ds.add(new Emitter<readonly URI[]>());
+		const root = new ExplorerItem(URI.file('/project'), fileService, configService, NullFilesConfigurationService, undefined, true);
+		const src = new ExplorerItem(joinPath(root.resource, 'src'), fileService, configService, NullFilesConfigurationService, root, true);
+		const lib = new ExplorerItem(joinPath(src.resource, 'lib'), fileService, configService, NullFilesConfigurationService, src, true);
+		const file = new ExplorerItem(joinPath(lib.resource, 'app.ts'), fileService, configService, NullFilesConfigurationService, lib);
+		root.addChild(src);
+		src.addChild(lib);
+		lib.addChild(file);
+		let decoration: IDecorationData | undefined;
+		ds.add(decorations.registerDecorationsProvider({
+			label: 'Test',
+			onDidChange: changes.event,
+			provideDecorations: uri => isEqual(uri, file.resource) ? decoration : undefined,
+		}));
+
+		const container = dom.append(document.body, $('div'));
+		ds.add(toDisposable(() => container.remove()));
+		const labels = ds.add(instantiationService.createInstance(ResourceLabels, DEFAULT_LABELS_CONTAINER));
+		const renderer = ds.add(instantiationService.createInstance(FilesRenderer, container, labels, { get: () => 0, isMatch: () => false }, () => { }));
+		const tree = ds.add(instantiationService.createInstance(WorkbenchCompressibleAsyncDataTree<ExplorerItem, ExplorerItem, FuzzyScore>,
+			'ExplorerAriaTest', container, new ExplorerDelegate(), new ExplorerCompressionDelegate(), [renderer],
+			{ hasChildren: item => item.isDirectory, getChildren: item => item.children.values() },
+			{ compressionEnabled: true, collapseByDefault: () => false, accessibilityProvider: renderer }));
+		tree.layout(300, 400);
+		await tree.setInput(root);
+
+		const rows = [...container.querySelectorAll('.monaco-list-row')];
+		const snapshot = () => [...rows, ...renderer.getCompressedNavigationController(lib)![0].labels].map(element => element.getAttribute('aria-label'));
+		const update = async (data: IDecorationData | undefined) => {
+			const rendered = Event.toPromise(labels.onDidChangeDecorations);
+			decoration = data;
+			changes.fire([file.resource]);
+			await rendered;
+		};
+		const plain = ['lib', 'app.ts', 'src', 'lib, compact, src'];
+		const initial = snapshot();
+		await update({ ariaLabel: '1 error', bubble: true, bubbleAriaLabel: 'contains errors' });
+		const withError = snapshot();
+		await update({ ariaLabel: '2 warnings', bubble: true, bubbleAriaLabel: 'contains warnings' });
+		const withWarnings = snapshot();
+		tree.collapse(lib);
+		await update(undefined);
+		const collapsed = rows[0].getAttribute('aria-label');
+		await tree.expand(lib);
+		const reopened = [...container.querySelectorAll('.monaco-list-row')].map(row => row.getAttribute('aria-label'));
+		assert.deepStrictEqual([initial, withError, withWarnings, collapsed, reopened], [
+			plain,
+			['lib, contains errors', 'app.ts, 1 error', 'src, contains errors', 'lib, compact, src, contains errors'],
+			['lib, contains warnings', 'app.ts, 2 warnings', 'src, contains warnings', 'lib, compact, src, contains warnings'],
+			'lib',
+			['lib', 'app.ts'],
+		]);
+	});
+
+	test('renaming keeps masked and legacy file icons and a full-width input', async () => {
+		const instantiationService = workbenchInstantiationService(undefined, ds);
+		instantiationService.stub(IExplorerService, {
+			getEditableData: () => ({ validationMessage: () => null, onFinish: async () => { } }),
+		});
+		const labels = ds.add(instantiationService.createInstance(ResourceLabels, DEFAULT_LABELS_CONTAINER));
+		const container = dom.append(document.body, $('.show-file-icons.explorer-folders-view'));
+		ds.add(toDisposable(() => container.remove()));
+		container.style.width = '300px';
+		const stylesheet = dom.append(container, $('style'));
+		stylesheet.textContent = '.show-file-icons .monaco-file-icon { --file-icon-display: inline-block; }';
+		const renderer = ds.add(instantiationService.createInstance(FilesRenderer, container, labels, undefined!, () => { }));
+		const templateDisposables = ds.add(new DisposableStore());
+		const template = {
+			templateDisposables,
+			elementDisposables: templateDisposables.add(new DisposableStore()),
+			label: templateDisposables.add(labels.create(container)),
+			container,
+			contribs: [],
+		};
+		const parent = new ExplorerItem(URI.file('/project'), fileService, configService, NullFilesConfigurationService, undefined, true);
+		const stat = new ExplorerItem(URI.file('/project/file.csv'), fileService, configService, NullFilesConfigurationService, parent, false, false, false, false, 'file.csv');
+		const node = new class extends mock<ITreeNode<ExplorerItem, FuzzyScore>>() { override readonly element = stat; };
+		renderer.renderElement(node, 0, template);
+		const edited = container.querySelector<HTMLElement>('.explorer-item-edited')!;
+		const icon = edited.querySelector<HTMLElement>('.monaco-file-icon')!;
+		const label = edited.querySelector<HTMLElement>('.monaco-icon-label-container')!;
+		const input = edited.querySelector<HTMLInputElement>('input')!;
+		const snapshot = () => ({
+			icon: mainWindow.getComputedStyle(icon).display,
+			legacyIcon: mainWindow.getComputedStyle(edited, '::before').content,
+			label: mainWindow.getComputedStyle(label).display,
+			inputWidth: input.getBoundingClientRect().width > 250,
+			extension: edited.classList.contains('svg-ext-file-icon'),
+		});
+		const before = snapshot();
+		input.value = 'file.svg';
+		input.dispatchEvent(new mainWindow.Event('input', { bubbles: true }));
+		const after = snapshot();
+		stylesheet.textContent = '.show-file-icons .file-icon::before { content: "x"; }';
+		const legacy = snapshot();
+		stylesheet.textContent = '.show-file-icons .monaco-file-icon { --file-icon-display: inline-block; }';
+		const restored = snapshot();
+		assert.deepStrictEqual([before, after, legacy, restored], [
+			{ icon: 'block', legacyIcon: 'none', label: 'none', inputWidth: true, extension: false },
+			{ icon: 'block', legacyIcon: 'none', label: 'none', inputWidth: true, extension: true },
+			{ icon: 'none', legacyIcon: '"x"', label: 'none', inputWidth: true, extension: true },
+			{ icon: 'block', legacyIcon: 'none', label: 'none', inputWidth: true, extension: true },
+		]);
+		templateDisposables.dispose();
+		await timeout(0);
 	});
 
 	test('getContext', async function () {
@@ -117,6 +309,8 @@ suite('Files - ExplorerView', () => {
 		let opened: ExplorerItem[];
 		let controllers: Map<ExplorerItem, ICompressedNavigationController[]>;
 		let refreshGate: DeferredPromise<void> | undefined;
+		let contextService: SwitchingContextService;
+		let uriIdentityService: IUriIdentityService;
 
 		setup(async () => {
 			const createItem = (path: string, isDirectory = false) => new ExplorerItem(URI.file(path), fileService, configService, NullFilesConfigurationService, undefined, isDirectory);
@@ -141,6 +335,10 @@ suite('Files - ExplorerView', () => {
 			instantiationService.stub(IViewDescriptorService, {
 				onDidChangeLocation: Event.None,
 				getViewLocationById: () => ViewContainerLocation.Sidebar,
+				getViewDescriptorById: () => null,
+				getViewContainerByViewId: () => new class extends mock<ViewContainer>() { override id = 'testExplorerContainer'; },
+				getViewContainerModel: () => new class extends mock<IViewContainerModel>() { override onDidChangeContainerInfo = Event.None; },
+				getDefaultContainerById: () => null,
 			});
 			instantiationService.stub(IExplorerService, {
 				roots: [root],
@@ -163,6 +361,10 @@ suite('Files - ExplorerView', () => {
 				getEditors: () => [],
 			});
 			instantiationService.stub(IOpenerService, {});
+			contextService = new SwitchingContextService(ds.add(new Emitter<WorkbenchState>()), ds.add(new Emitter<IWorkspaceFoldersChangeEvent>()));
+			instantiationService.stub(IWorkspaceContextService, contextService);
+			uriIdentityService = instantiationService.get(IUriIdentityService);
+			instantiationService.stub(ILabelService, ds.add(instantiationService.createInstance(LabelService)));
 
 			view = ds.add(instantiationService.createInstance(TestExplorerView, {
 				id: 'testExplorerContextMenu',
@@ -223,6 +425,164 @@ suite('Files - ExplorerView', () => {
 				dispose: () => { },
 			});
 			view.renderForTesting(container);
+		});
+
+		test('keeps focus visible without a selection fill after deselecting a focused row', () => {
+			const list = tree.getHTMLElement();
+			const container = list.parentElement!;
+			container.classList.add('monaco-workbench');
+			container.style.color = '#222222';
+			container.querySelector('.explorer-folders-view')!.appendChild(list);
+			// The hidden test window never matches :focus, so mirror the loaded production stylesheets with it mapped to a class.
+			const emulateFocus = (css: string) => css.replace(/:focus(?![-\w])/g, '.explorer-test-focus');
+			const productionSheets = [...mainWindow.document.styleSheets].filter(sheet => {
+				try {
+					return !sheet.disabled && !!sheet.cssRules;
+				} catch {
+					return false;
+				}
+			});
+			const flatten = (sheet: CSSStyleSheet): string => [...sheet.cssRules].map(rule => rule instanceof CSSImportRule ? (rule.styleSheet ? flatten(rule.styleSheet) : '') : rule.cssText).join('\n');
+			const production = document.head.appendChild($('style'));
+			production.textContent = emulateFocus(productionSheets.map(flatten).join('\n'));
+			productionSheets.forEach(sheet => sheet.disabled = true);
+			const style = document.head.appendChild($('style'));
+			ds.add(toDisposable(() => {
+				style.remove();
+				production.remove();
+				productionSheets.forEach(sheet => sheet.disabled = false);
+			}));
+			const registry = Registry.as<IThemingRegistry>(ThemeServiceExtensions.ThemingContribution);
+			const applyTheme = (colors: { focusBackground: string; focusOutline: string; sideBarBackground?: string }) => {
+				const theme = ColorThemeData.createUnloadedTheme('vs', {
+					'list.activeSelectionBackground': '#555555',
+					'list.activeSelectionForeground': '#ffffff',
+					'list.focusBackground': colors.focusBackground,
+					'list.focusForeground': '#ffffff',
+					'list.focusOutline': colors.focusOutline,
+					'list.highlightForeground': '#0066bf',
+					'list.focusHighlightForeground': '#aaddff',
+					'list.inactiveSelectionIconForeground': '#ffffff',
+					'sideBar.background': colors.sideBarBackground ?? '#f3f3f3',
+					'panel.background': '#ffffff',
+				});
+				style.textContent = emulateFocus(generateColorThemeCSS(theme, '.explorer-context-menu-test', registry.getThemingParticipants(), TestEnvironmentService).code);
+			};
+			tree.setFocus([target]);
+			tree.setSelection([target]);
+			tree.domFocus();
+			list.classList.add('explorer-test-focus');
+			const row = list.querySelector<HTMLElement>('.monaco-list-row.focused')!;
+			const highlight = row.appendChild($('span.monaco-highlighted-label')).appendChild($('span.highlight', undefined, 'tar'));
+			const twistie = row.appendChild($('span.monaco-tl-twistie.codicon'));
+			const read = () => {
+				const { backgroundColor, color, outlineColor, outlineStyle, outlineWidth } = mainWindow.getComputedStyle(row);
+				return { backgroundColor, color, outline: `${outlineColor} ${outlineStyle} ${outlineWidth}`, highlight: mainWindow.getComputedStyle(highlight).color, twistie: mainWindow.getComputedStyle(twistie).color };
+			};
+
+			applyTheme({ focusBackground: '#555555', focusOutline: '#007acc' });
+			const selected = read();
+			tree.setSelection([]);
+			const deselected = read();
+			applyTheme({ focusBackground: '#333333', focusOutline: '#007acc' });
+			const distinctFocusFill = read();
+			applyTheme({ focusBackground: '#555555', focusOutline: '#ffffff', sideBarBackground: '#ffffff' });
+			const invisibleOutline = read();
+
+			assert.deepStrictEqual({ selected, deselected, distinctFocusFill, invisibleOutline }, {
+				selected: { backgroundColor: 'rgb(85, 85, 85)', color: 'rgb(255, 255, 255)', outline: 'rgb(0, 122, 204) solid 1px', highlight: 'rgb(170, 221, 255)', twistie: 'rgb(255, 255, 255)' },
+				deselected: { backgroundColor: 'rgba(0, 0, 0, 0)', color: 'rgb(34, 34, 34)', outline: 'rgb(0, 122, 204) solid 1px', highlight: 'rgb(0, 102, 191)', twistie: 'rgb(34, 34, 34)' },
+				distinctFocusFill: { backgroundColor: 'rgb(51, 51, 51)', color: 'rgb(255, 255, 255)', outline: 'rgb(0, 122, 204) solid 1px', highlight: 'rgb(170, 221, 255)', twistie: 'rgb(255, 255, 255)' },
+				invisibleOutline: { backgroundColor: 'rgb(85, 85, 85)', color: 'rgb(255, 255, 255)', outline: 'rgb(255, 255, 255) solid 1px', highlight: 'rgb(170, 221, 255)', twistie: 'rgb(255, 255, 255)' },
+			});
+		});
+
+		test('shows the roots or the single folder when only the workbench state changes, as when a window shows another workspace of the same folder', async () => {
+			view.setVisible(true);
+			contextService.state = WorkbenchState.FOLDER;
+			await view.setTreeInput();
+			const inputs = () => {
+				const input = tree.getInput();
+				return Array.isArray(input) ? input.map(item => item.resource.path) : input?.resource.path;
+			};
+			const folderWindow = inputs();
+			contextService.switchState(WorkbenchState.WORKSPACE);
+			await view.lastTreeInput;
+			const inMode = inputs();
+			contextService.switchState(WorkbenchState.FOLDER);
+			await view.lastTreeInput;
+			assert.deepStrictEqual({ folderWindow, inMode, afterLeaving: inputs() }, { folderWindow: '/workspace', inMode: ['/workspace'], afterLeaving: '/workspace' });
+		});
+
+		test('shows the folder name in the header after leaving the mode with the same folder, also when only the workbench state changes', () => {
+			const header = dom.append(document.body, $('.explorer-header-test'));
+			ds.add(toDisposable(() => header.remove()));
+			const folderWorkspace = new Workspace('folder', [toWorkspaceFolder(URI.file('/workspace'))]);
+			const agentsWorkspace = new Workspace('agents', [toWorkspaceFolder(URI.file('/workspace'))], URI.file('/agents/agents.code-workspace'));
+			contextService.switchState(WorkbenchState.FOLDER, folderWorkspace);
+			view.renderHeaderForTesting(header);
+			const title = () => header.querySelector('.title')?.textContent;
+			const folderWindow = title();
+			contextService.switchState(WorkbenchState.WORKSPACE, agentsWorkspace);
+			const inMode = title();
+			contextService.switchState(WorkbenchState.FOLDER, folderWorkspace);
+			assert.deepStrictEqual({ folderWindow, inMode, afterLeaving: title() }, { folderWindow: 'workspace', inMode: 'agents (Workspace)', afterLeaving: 'workspace' });
+		});
+
+		test('in the Agents window, names the header by the single folder\'s mounted name, also after it changes as sessions load', async () => {
+			const header = dom.append(document.body, $('.explorer-header-test'));
+			ds.add(toDisposable(() => header.remove()));
+			const headerLabels = () => ({ name: view.name, title: header.querySelector('.title')?.textContent, ariaLabel: header.querySelector('.title')?.getAttribute('aria-label') });
+			// The folders are mounted in the Agents workspace with their session folders' names: a worktree with its
+			// repository's name, a plain folder with its directory's name
+			const mount = async (uri: URI, name: string) => {
+				const agentsWorkspace = ds.add(new AgentsWorkspaceContextService({ id: 'agents', configPath: TestEnvironmentService.agentSessionsWorkspace }, uriIdentityService));
+				ds.add(agentsWorkspace.onDidChangeWorkspaceFolders(e => contextService.foldersChange.fire(e)));
+				await agentsWorkspace.addFolders([{ uri, name }]);
+				contextService.switchState(WorkbenchState.WORKSPACE, agentsWorkspace.getWorkspace(), WorkbenchMode.Agents);
+				return agentsWorkspace;
+			};
+			const worktree = URI.file('/work/agent-host-protocol.worktrees/isolate-the-workspace');
+			const agentsWorkspace = await mount(worktree, 'isolate-the-workspace');
+			view.renderHeaderForTesting(header);
+			const beforeSessionsLoad = headerLabels();
+			// Like the sessions folder management when the folder's session loads: the folder is mounted again with a new name
+			await agentsWorkspace.updateFolders(0, 1, [{ uri: worktree, name: 'agent-host-protocol' }]);
+			const afterSessionsLoad = headerLabels();
+			// The project of /work/vscode2 is called vscode
+			await mount(URI.file('/work/vscode2'), 'vscode2');
+			const plainFolder = headerLabels();
+
+			assert.deepStrictEqual({ beforeSessionsLoad, afterSessionsLoad, plainFolder }, {
+				beforeSessionsLoad: { name: 'isolate-the-workspace', title: 'isolate-the-workspace', ariaLabel: 'Explorer Section: isolate-the-workspace' },
+				afterSessionsLoad: { name: 'agent-host-protocol', title: 'agent-host-protocol', ariaLabel: 'Explorer Section: agent-host-protocol' },
+				plainFolder: { name: 'vscode2', title: 'vscode2', ariaLabel: 'Explorer Section: vscode2' },
+			});
+		});
+
+		test('names the header with 2 or more folders by the workspace file their session was created in, in the Agents window', async () => {
+			const header = dom.append(document.body, $('.explorer-header-test'));
+			ds.add(toDisposable(() => header.remove()));
+			view.renderHeaderForTesting(header);
+			const headerLabels = () => ({ name: view.name, title: header.querySelector('.title')?.textContent, ariaLabel: header.querySelector('.title')?.getAttribute('aria-label') });
+			const labels = async () => {
+				const agentsWorkspace = ds.add(new AgentsWorkspaceContextService({ id: 'agents', configPath: TestEnvironmentService.agentSessionsWorkspace }, uriIdentityService));
+				ds.add(agentsWorkspace.onDidChangeWorkspaceName(() => contextService.nameChange.fire()));
+				await agentsWorkspace.addFolders([{ uri: URI.file('/work/vscode'), name: 'vscode' }, { uri: URI.file('/work/agent-host-protocol'), name: 'agent-host-protocol' }]);
+				contextService.switchState(WorkbenchState.WORKSPACE, agentsWorkspace.getWorkspace(), WorkbenchMode.Agents);
+				const unnamed = headerLabels();
+				// Like the sessions folder management when it mounts a session created in a workspace file
+				agentsWorkspace.setWorkspaceName('VS Code Agent Host');
+				const named = headerLabels();
+				agentsWorkspace.setWorkspaceName(undefined);
+				return { unnamed, named, unnamedAgain: headerLabels() };
+			};
+
+			assert.deepStrictEqual(await labels(), {
+				unnamed: { name: 'Agents Window', title: 'Agents Window', ariaLabel: 'Explorer Section: Agents Window' },
+				named: { name: 'VS Code Agent Host', title: 'VS Code Agent Host', ariaLabel: 'Explorer Section: VS Code Agent Host' },
+				unnamedAgain: { name: 'Agents Window', title: 'Agents Window', ariaLabel: 'Explorer Section: Agents Window' },
+			});
 		});
 
 		test('waits for a newly queued tree refresh before selecting a folder', async () => {

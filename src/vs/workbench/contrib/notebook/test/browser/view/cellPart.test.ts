@@ -9,6 +9,7 @@ import { CodeCellRenderTemplate } from '../../../browser/view/notebookRenderingC
 import { CodeCellViewModel } from '../../../browser/viewModel/codeCellViewModel.js';
 import { CodeCellLayout } from '../../../browser/view/cellParts/codeCell.js';
 import { ICodeEditor } from '../../../../../../editor/browser/editorBrowser.js';
+import { ScrollChangedEvent } from '../../../../../../editor/common/viewModelEventDispatcher.js';
 import { CodeCellLayoutInfo, IActiveNotebookEditorDelegate } from '../../../browser/notebookBrowser.js';
 
 suite('CellPart', () => {
@@ -402,7 +403,7 @@ suite('CellPart', () => {
 		}
 	});
 
-	test('CodeCellLayout reuses content height after init', () => {
+	function createCellLayout(initialHeight = 800, initialScrollTop = 0) {
 		const LINE_HEIGHT = 21;
 		const STATUSBAR_HEIGHT = 22;
 		const CELL_TOP_MARGIN = 6;
@@ -411,14 +412,12 @@ suite('CellPart', () => {
 		const ELEMENT_TOP = 100;
 		const ELEMENT_HEIGHT = 1200;
 		const OUTPUT_CONTAINER_OFFSET = 300;
-		const EDITOR_HEIGHT = 800;
-
-		let contentHeight = 800;
 		const stubEditor = {
+			contentHeight: initialHeight,
 			layoutCalls: [] as { width: number; height: number }[],
 			_lastScrollTopSet: -1,
-			getLayoutInfo: () => ({ width: 600, height: EDITOR_HEIGHT }),
-			getContentHeight: () => contentHeight,
+			getLayoutInfo: () => stubEditor.layoutCalls.at(-1) ?? { width: 600, height: initialHeight },
+			getContentHeight: () => stubEditor.contentHeight,
 			layout: (dim: { width: number; height: number }) => {
 				stubEditor.layoutCalls.push(dim);
 			},
@@ -438,18 +437,18 @@ suite('CellPart', () => {
 				statusBarHeight: STATUSBAR_HEIGHT,
 				topMargin: CELL_TOP_MARGIN,
 				outlineWidth: CELL_OUTLINE_WIDTH,
-				editorHeight: EDITOR_HEIGHT,
+				editorHeight: initialHeight,
 				outputContainerOffset: OUTPUT_CONTAINER_OFFSET,
 				editorWidth: 600,
 			} as unknown as CodeCellLayoutInfo,
 		};
 		const notebookEditor = {
-			scrollTop: 0,
+			scrollTop: initialScrollTop,
 			get scrollBottom() {
-				return VIEWPORT_HEIGHT;
+				return this.scrollTop + VIEWPORT_HEIGHT;
 			},
 			setScrollTop: (v: number) => {
-				/* no-op */
+				notebookEditor.scrollTop = v;
 			},
 			getLayoutInfo: () => ({
 				fontInfo: { lineHeight: LINE_HEIGHT },
@@ -470,15 +469,31 @@ suite('CellPart', () => {
 			viewCell as CodeCellViewModel,
 			template as CodeCellRenderTemplate,
 			{ debug: () => { } },
-			{ width: 600, height: EDITOR_HEIGHT }
+			{ width: 600, height: initialHeight }
 		);
 
 		layout.layoutEditor('init');
+		return { layout, notebookEditor, stubEditor };
+	}
+
+	test('Clipping a focused line with horizontal overflow does not scroll the notebook back (#239146)', () => {
+		const { layout, notebookEditor, stubEditor } = createCellLayout(142, 217);
+		// Losing the horizontal scrollbar clamps the internal scroll position by its height.
+		layout.onEditorScrollChanged(new ScrollChangedEvent(458, 0, 142, 111, 458, 0, 130, 99));
+		const afterResize = notebookEditor.scrollTop;
+		stubEditor.contentHeight = 130;
+		layout.layoutEditor('onDidContentSizeChange');
+		layout.onEditorScrollChanged(new ScrollChangedEvent(458, 0, 130, 109, 458, 0, 130, 0));
+		assert.deepStrictEqual({ afterResize, afterReveal: notebookEditor.scrollTop }, { afterResize: 217, afterReveal: 107 });
+	});
+
+	test('CodeCellLayout reuses content height after init', () => {
+		const { layout, stubEditor } = createCellLayout();
 		assert.strictEqual(layout.editorVisibility, 'Full');
 		assert.strictEqual(stubEditor.layoutCalls.at(-1)?.height, 800);
 
 		// Simulate Monaco reporting a transient smaller content height on scroll.
-		contentHeight = 200;
+		stubEditor.contentHeight = 200;
 		layout.layoutEditor('nbDidScroll');
 		assert.strictEqual(layout.editorVisibility, 'Full');
 		assert.strictEqual(
