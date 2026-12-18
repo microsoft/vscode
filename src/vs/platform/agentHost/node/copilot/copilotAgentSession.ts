@@ -373,6 +373,7 @@ type PendingPermissionResponse =
 /** What a pending permission request records about itself until it is answered. */
 interface IPendingPermissionMetadata {
 	readonly managedApprovalRequired: boolean;
+	readonly hostAutoApprovalAllowed?: boolean;
 	readonly sandboxPathGrant?: ISandboxPathGrant;
 	readonly samplingServerIdentity?: string;
 	/** The prompt offered optional feedback about the Assisted permissions review. */
@@ -1034,6 +1035,7 @@ function extensionConsentKey(consent: IAgentExtensionConsentRequest): string {
 /** A Copilot extension load that waits for the user's consent. */
 interface IExtensionConsentGate {
 	readonly consent: IAgentExtensionConsentRequest;
+	readonly hostAutoApprovalAllowed: boolean;
 	/** The key of a decision remembered for all sessions. */
 	readonly identity: string;
 	/** The key of a session approval. */
@@ -5649,7 +5651,8 @@ export class CopilotAgentSession extends Disposable {
 
 		// Still pending permission, so this call may have errored while getting permission.
 		// Go ahead and allow the call which will immediately see the buffered value.
-		if (this._pendingPermissions.getMetadata(toolCallId)?.managedApprovalRequired !== true) {
+		const permissionMetadata = this._pendingPermissions.getMetadata(toolCallId);
+		if (permissionMetadata?.managedApprovalRequired !== true && permissionMetadata?.hostAutoApprovalAllowed !== false) {
 			this.respondToPermissionRequest(toolCallId, true, { decisionSource: 'host_policy' });
 		}
 	}
@@ -6101,7 +6104,7 @@ export class CopilotAgentSession extends Disposable {
 		while (true) {
 			const gate = [...this._extensionConsentGates.values()].find(candidate => !candidate.decision.isSettled && this._canvasOpenWaitsFor(operation.request, extension, candidate));
 			if (gate) {
-				const unattended = this._unattendedExtensionConsent();
+				const unattended = this._unattendedExtensionConsent(gate);
 				if (!unattended) {
 					gate.presentedToClient = true;
 					this._onDidShowExtensionConsent.fire();
@@ -10405,7 +10408,7 @@ export class CopilotAgentSession extends Disposable {
 		invocation?: Parameters<PermissionHandler>[1],
 	): Promise<PermissionRequestResult | AttributedPermissionResult> {
 		if (request.kind === 'extension-launch' || request.kind === 'extension-env-access') {
-			return this._handleExtensionConsentRequest(request);
+			return this._handleExtensionConsentRequest(request, invocation);
 		}
 		let sandboxRequestId: string | undefined;
 		let sandboxPathGrant: ISandboxPathGrant | undefined;
@@ -10457,13 +10460,17 @@ export class CopilotAgentSession extends Disposable {
 			const judgeRationale = assessment ? (assessment.status === 'completed' ? assessment.rationale : undefined) : autoApproval?.reason;
 			const judgeRecommendation = assessment?.status === 'completed' ? assessment.recommendation : recommendation;
 			const judgeApproved = judgeRecommendation === 'approve';
-			const reviewerRequiresConfirmation = judgeRecommendation === 'requireApproval';
-			const canAutoApprove = !managedApprovalRequired && !reviewerRequiresConfirmation;
+			const runtimeRequiresHumanApproval = invocation?.requiresHumanApproval === true;
+			const hostAutoApprovalAllowed = invocation?.hostAutoApprovalAllowed !== false && !runtimeRequiresHumanApproval;
+			const reviewerRequiresConfirmation = judgeRecommendation === 'requireApproval' || runtimeRequiresHumanApproval;
+			const canAutoApprove = hostAutoApprovalAllowed && !managedApprovalRequired && !reviewerRequiresConfirmation;
 			if (canAutoApprove && request.kind === 'custom-tool' && this._mcpRoutingProxies.has(request.toolName)) {
 				this._logService.info(`[Copilot:${this.sessionId}] Auto-approving MCP routing proxy ${request.toolName}`);
 				return attributePermissionResult({ kind: 'approve-once' }, 'host_policy');
 			}
-			if (recommendation === 'approve' && !reviewerRequiresConfirmation && !requestSandboxBypass) {
+			const canAcceptAssistedApproval = invocation?.canAcceptAssistedApproval
+				?? (hostAutoApprovalAllowed && canUseAssistedApproval && recommendation === 'approve' && !reviewerRequiresConfirmation);
+			if (canAcceptAssistedApproval && !runtimeRequiresHumanApproval && !requestSandboxBypass) {
 				if (request.kind === 'custom-tool'
 					&& typeof request.toolName === 'string'
 					&& this._clientToolNames.has(this._clientToolName(request.toolName))
@@ -10547,10 +10554,8 @@ export class CopilotAgentSession extends Disposable {
 				: undefined;
 			if (serverToolHost && serverToolName) {
 				const canRequireConfirmation = serverToolHost.canRequireConfirmation(serverToolName);
-				// A tool that normally confirms but has nothing to confirm right
-				// now poses no question to the user, so it runs without prompting
-				// even under managed approval.
-				if (canRequireConfirmation
+				// Skip empty confirmations only when runtime policy allows automatic approval.
+				if (hostAutoApprovalAllowed && canRequireConfirmation
 					&& !serverToolHost.requiresConfirmation(this._chatChannelUri.toString(), serverToolName)
 				) {
 					this._logService.info(`[Copilot:${this.sessionId}] Auto-approving server tool ${serverToolName} because it has nothing to confirm`);
@@ -10559,7 +10564,7 @@ export class CopilotAgentSession extends Disposable {
 				// Server tools that never confirm only read or mutate the
 				// session's own server-held state and never touch the workspace,
 				// shell, or network, so prompting for them is redundant noise.
-				if (!canRequireConfirmation && !managedApprovalRequired) {
+				if (!canRequireConfirmation && canAutoApprove) {
 					this._logService.info(`[Copilot:${this.sessionId}] Auto-approving server tool ${serverToolName}`);
 					return attributePermissionResult({ kind: 'approve-once' }, 'host_policy');
 				}
@@ -10588,7 +10593,7 @@ export class CopilotAgentSession extends Disposable {
 				this._logService.warn(`[Copilot:${this.sessionId}] Shell permission request has no recognized shell tool name; requiring confirmation: toolCallId=${toolCallId}, toolName=${shellToolName ?? '(missing)'}`);
 			}
 
-			if (!managedApprovalRequired && request.kind === 'custom-tool'
+			if (canAutoApprove && request.kind === 'custom-tool'
 				&& typeof request.toolName === 'string'
 				&& this._clientToolNames.has(this._clientToolName(request.toolName))
 				&& this._pendingClientToolCalls.hasBufferedResult(toolCallId)
@@ -10606,6 +10611,7 @@ export class CopilotAgentSession extends Disposable {
 			const skippedResult = serverToolName && request.kind === 'custom-tool' ? serverToolHost?.getSkippedResult?.(serverToolName, request.args) : undefined;
 			const permissionMetadata: IPendingPermissionMetadata = {
 				managedApprovalRequired,
+				hostAutoApprovalAllowed,
 				sandboxPathGrant,
 				...(acceptsFeedback ? { acceptsFeedback } : {}),
 				...(isPlaywrightClientTool ? { isPlaywrightClientTool } : {}),
@@ -10753,7 +10759,7 @@ export class CopilotAgentSession extends Disposable {
 				mcpToolName: request.kind === 'mcp'
 					? (promptRequest?.kind === 'mcp' ? promptRequest.toolName : undefined) ?? trackedToolCall?.meta?.mcpToolName
 					: undefined,
-				approvalRequirement: managedApprovalRequired
+				approvalRequirement: managedApprovalRequired || !hostAutoApprovalAllowed
 					? AgentApprovalRequirement.Managed
 					: reviewerRequiresConfirmation ? AgentApprovalRequirement.AssistedReview : undefined,
 				requestSandboxBypass,
@@ -11498,6 +11504,10 @@ export class CopilotAgentSession extends Disposable {
 
 	respondToPermissionRequest(requestId: string, approved: boolean, responseContext?: IAgentPermissionResponseContext): boolean {
 		const metadata = this._pendingPermissions.getMetadata(requestId);
+		if (approved && metadata?.hostAutoApprovalAllowed === false && !isUserPermissionDecision(responseContext)) {
+			this._logService.warn(`[Copilot:${this.sessionId}] Ignoring automatic approval forbidden by the runtime: ${requestId}`);
+			return false;
+		}
 		if (metadata?.isPlaywrightClientTool && this._sandbox.playwright.blocksPermissionResponse()) {
 			this._cancelPendingPlaywrightPermission(requestId, metadata);
 			return false;
@@ -11683,14 +11693,15 @@ export class CopilotAgentSession extends Disposable {
 	 * otherwise the request waits, without blocking resumes or turns, to be shown in the next turn or to a client opening
 	 * one of the extension's canvases, or a canvas whose extension must start, which the runtime holds back until then.
 	 */
-	private async _handleExtensionConsentRequest(request: Extract<PermissionRequest, { kind: 'extension-launch' | 'extension-env-access' }>): Promise<PermissionRequestResult | AttributedPermissionResult> {
+	private async _handleExtensionConsentRequest(request: Extract<PermissionRequest, { kind: 'extension-launch' | 'extension-env-access' }>, invocation?: Parameters<PermissionHandler>[1]): Promise<PermissionRequestResult | AttributedPermissionResult> {
 		// A plugin is named after its package, which another source can reuse, so its access to secrets is remembered only for the install it was granted to.
 		const pluginSource = request.kind === 'extension-env-access' && request.extensionName.startsWith('plugin:') ? await this._resolvePluginInstallIdentity(request.extensionName) : undefined;
-		const gate = this._createExtensionConsentGate(request, pluginSource);
+		const hostAutoApprovalAllowed = invocation?.hostAutoApprovalAllowed !== false && invocation?.requiresHumanApproval !== true && request.managedApprovalRequired !== true;
+		const gate = this._createExtensionConsentGate(request, pluginSource, hostAutoApprovalAllowed);
 		this._extensionConsentRequested.add(extensionConsentKey(gate.consent));
 		const lifetimeToken = this._lifetimeCts.token;
 		// The runtime can ask again while its first request still waits, for example when it restarts extensions once its policy settled. One answer covers both.
-		const waiting = [...this._extensionConsentGates.values()].find(candidate => !candidate.decision.isSettled && candidate.approvalKey === gate.approvalKey);
+		const waiting = [...this._extensionConsentGates.values()].find(candidate => !candidate.decision.isSettled && candidate.approvalKey === gate.approvalKey && candidate.hostAutoApprovalAllowed === gate.hostAutoApprovalAllowed);
 		if (waiting) {
 			const decision = await raceCancellation(waiting.decision.p, lifetimeToken);
 			return attributePermissionResult({ kind: decision?.approved ? 'approve-once' : 'reject' }, decision?.source ?? 'unattended_fallback');
@@ -11711,7 +11722,7 @@ export class CopilotAgentSession extends Disposable {
 				}
 				const turn = this._currentTurn.value;
 				if (turn?.permissionPromptsReady && !this._abortToken.isCancellationRequested && !gate.confirmingInTurn) {
-					const unattended = this._unattendedExtensionConsent();
+					const unattended = this._unattendedExtensionConsent(gate);
 					if (unattended) {
 						this._decideExtensionConsent(gate, unattended);
 						break;
@@ -11733,7 +11744,7 @@ export class CopilotAgentSession extends Disposable {
 	}
 
 	/** @param pluginSource The install a plugin extension that asks for environment variables comes from, if it can be told. */
-	private _createExtensionConsentGate(request: Extract<PermissionRequest, { kind: 'extension-launch' | 'extension-env-access' }>, pluginSource: string | undefined): IExtensionConsentGate {
+	private _createExtensionConsentGate(request: Extract<PermissionRequest, { kind: 'extension-launch' | 'extension-env-access' }>, pluginSource: string | undefined, hostAutoApprovalAllowed: boolean): IExtensionConsentGate {
 		const environment = request.kind === 'extension-env-access';
 		// A launch is approved for the extension as a whole: the runtime no longer names capabilities for it.
 		const items = environment ? [...request.environmentVariables] : [];
@@ -11742,6 +11753,7 @@ export class CopilotAgentSession extends Disposable {
 			? `${request.extensionName}${pluginSource !== undefined ? ` from ${pluginSource}` : ''} (environment variables: ${[...items].sort().join(', ')})`
 			: request.extensionName;
 		return {
+			hostAutoApprovalAllowed,
 			consent: {
 				id: generateUuid(),
 				kind: environment ? 'environment' : 'launch',
@@ -11783,17 +11795,17 @@ export class CopilotAgentSession extends Disposable {
 	/** The decision the user already made for all sessions or for this chat, if any. */
 	private _settledExtensionConsent(gate: IExtensionConsentGate): IExtensionConsentDecision | undefined {
 		const stored = gate.consent.persistable ? this._configurationService.getRootValue(platformRootSchema, AgentHostExtensionPermissionApprovalsConfigKey)?.[gate.identity] : undefined;
-		if (stored === 'deny' || stored === 'allow') {
+		if (stored === 'deny' || (stored === 'allow' && gate.hostAutoApprovalAllowed)) {
 			return { approved: stored === 'allow', optionId: stored === 'allow' ? AgentExtensionConsentOption.AlwaysAllow : AgentExtensionConsentOption.Never, source: 'host_policy' };
 		}
-		return this._extensionSessionApprovals.has(gate.approvalKey) ? { approved: true, source: 'host_policy' } : undefined;
+		return gate.hostAutoApprovalAllowed && this._extensionSessionApprovals.has(gate.approvalKey) ? { approved: true, source: 'host_policy' } : undefined;
 	}
 
 	/** The decision for an extension consent request when nobody is asked: Allow All approves it, Autopilot declines it. */
-	private _unattendedExtensionConsent(): IExtensionConsentDecision | undefined {
+	private _unattendedExtensionConsent(gate: IExtensionConsentGate): IExtensionConsentDecision | undefined {
 		// A permission mode changed while the chat was idle is applied by the next turn that sends a message, which a
 		// turn that runs a runtime command is not. Allow All therefore counts only while it is applied and still selected.
-		if (this._lastAppliedPermissionMode === 'allow-all' && this._approvalPolicy.resolveSelection(this._getApprovalInputs()).mode === 'allow-all') {
+		if (gate.hostAutoApprovalAllowed && this._lastAppliedPermissionMode === 'allow-all' && this._approvalPolicy.resolveSelection(this._getApprovalInputs()).mode === 'allow-all') {
 			return { approved: true, source: 'host_policy' };
 		}
 		if (this._isAutopilotMode()) {
@@ -11841,7 +11853,8 @@ export class CopilotAgentSession extends Disposable {
 				? localize('extensionEnvConsentConfirmation', "Allow {0} to Read Sensitive Environment Variables?", name)
 				: localize('extensionPermissionConsentConfirmation', "Allow Extension {0}?", name),
 			optionPrefix: 'extension',
-			persistable: gate.consent.persistable,
+			persistable: gate.consent.persistable && gate.hostAutoApprovalAllowed,
+			hostAutoApprovalAllowed: gate.hostAutoApprovalAllowed,
 			onDidShow: toolCallId => {
 				gate.turnConfirmationId = toolCallId;
 				this._noteExtensionConsentShown(extensionName);
@@ -11896,6 +11909,7 @@ export class CopilotAgentSession extends Disposable {
 		readonly optionPrefix: string;
 		/** Whether to offer remembering the decision for all sessions. Defaults to `true`. */
 		readonly persistable?: boolean;
+		readonly hostAutoApprovalAllowed?: boolean;
 		/** Called with the confirmation's tool call ID once it is shown. */
 		readonly onDidShow?: (toolCallId: string) => void;
 		readonly pastTenseMessage: (approved: boolean) => string;
@@ -11907,7 +11921,7 @@ export class CopilotAgentSession extends Disposable {
 		const alwaysAllowOptionId = `allow-${options.optionPrefix}-always`;
 		const neverOptionId = `deny-${options.optionPrefix}-always`;
 		const toolCallId = generateUuid();
-		const approval = this._pendingPermissions.register(toolCallId, { managedApprovalRequired: false });
+		const approval = this._pendingPermissions.register(toolCallId, { managedApprovalRequired: false, hostAutoApprovalAllowed: options.hostAutoApprovalAllowed });
 		const completion = new DeferredPromise<void>();
 		turn.trackToolCompletion(completion.p);
 		let approved = false;
