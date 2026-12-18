@@ -5,6 +5,7 @@
 
 import { createTrustedTypesPolicy } from '../../../base/browser/trustedTypes.js';
 import { CharCode } from '../../../base/common/charCode.js';
+import { getOrSet } from '../../../base/common/map.js';
 import * as strings from '../../../base/common/strings.js';
 import { assertReturnsDefined } from '../../../base/common/types.js';
 import { applyFontInfo } from '../config/domFontInfo.js';
@@ -27,13 +28,16 @@ export class DOMLineBreaksComputerFactory implements ILineBreaksComputerFactory 
 	}
 
 	public createLineBreaksComputer(context: ILineBreaksComputerContext, fontInfo: FontInfo, tabSize: number, wrappingColumn: number, wrappingIndent: WrappingIndent, wordBreak: 'normal' | 'keepAll', wrapOnEscapedLineFeeds: boolean, useTwoCellFullwidthCharacters: boolean): ILineBreaksComputer {
-		const lineNumbers: number[] = [];
+		const lineIndices = new Map<number, number>();
+		const requestIndices: number[] = [];
 		return {
-			addRequest: (lineNumber: number, previousLineBreakData: ModelLineProjectionData | null) => {
-				lineNumbers.push(lineNumber);
+			addRequest: (lineNumber: number) => {
+				// Several edits can refer to the same post-edit line. Measure it once but return a result for each request.
+				requestIndices.push(getOrSet(lineIndices, lineNumber, lineIndices.size));
 			},
 			finalize: () => {
-				return createLineBreaks(assertReturnsDefined(this.targetWindow.deref()), context, lineNumbers, fontInfo, tabSize, wrappingColumn, wrappingIndent, wordBreak, useTwoCellFullwidthCharacters);
+				const breaks = createLineBreaks(assertReturnsDefined(this.targetWindow.deref()), context, Array.from(lineIndices.keys()), fontInfo, tabSize, wrappingColumn, wrappingIndent, wordBreak, useTwoCellFullwidthCharacters);
+				return breaks.length === requestIndices.length ? breaks : requestIndices.map(index => breaks[index]);
 			}
 		};
 	}

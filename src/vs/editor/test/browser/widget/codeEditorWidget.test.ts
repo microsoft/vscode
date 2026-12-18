@@ -495,6 +495,23 @@ suite('CodeEditorWidget', () => {
 		});
 	});
 
+	test('automatic wrapping measures a line only once for a batch of replacements', () => {
+		const { editor } = createProportionalFontEditor('start\n' + 'W'.repeat(9_000));
+		const viewModel = editor._getViewModel()!;
+		const getLineContent = sinon.spy(viewModel.model, 'getLineContent');
+		try {
+			viewModel.model.applyEdits(Array.from({ length: 999 }, (_, i) => ({
+				range: new Range(2, 2 * i + 1, 2, 2 * i + 2),
+				text: 'i'
+			})));
+			assert.deepStrictEqual({ reads: getLineContent.withArgs(2).callCount, wrapped: viewModel.getLineCount() > 2 }, {
+				reads: 1, wrapped: true
+			});
+		} finally {
+			getLineContent.restore();
+		}
+	});
+
 	test('automatic wrapping includes injected text and rewraps untouched lines when decorations change', () => {
 		const { editor } = createProportionalFontEditor('W'.repeat(100) + '\nx');
 		const viewModel = editor._getViewModel()!;
@@ -522,6 +539,24 @@ suite('CodeEditorWidget', () => {
 		assert.deepStrictEqual({ atLimit, aboveLimit, restored, largeInjection: firstLineLength() }, {
 			atLimit: measured, aboveLimit: simple, restored: measured, largeInjection: simple
 		});
+	});
+
+	test('automatic wrapping preserves the scrolled viewport when injected text changes the strategy', () => {
+		const { editor } = createProportionalFontEditor(('W'.repeat(100) + '\n').repeat(10) + 'line\n'.repeat(50));
+		const anchor = 15;
+		const offset = () => editor.getScrollTop() - editor.getTopForLineNumber(anchor);
+		editor.setScrollTop(editor.getTopForLineNumber(anchor) + 5);
+		editor.render(true);
+
+		const decorations = editor.createDecorationsCollection([{
+			range: new Range(55, 1, 55, 2),
+			options: { description: 'test', after: { content: 'W'.repeat(10_000) } }
+		}]);
+		editor.render(true);
+		const afterAdd = offset();
+		decorations.clear();
+		editor.render(true);
+		assert.deepStrictEqual({ afterAdd, afterRemove: offset() }, { afterAdd: 5, afterRemove: 5 });
 	});
 
 	test('issue #146841: widgets do not keep the DOM of a detached view alive', () => {

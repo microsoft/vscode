@@ -338,18 +338,21 @@ export class ViewModel extends Disposable implements IViewModel {
 	onDidChangeContentOrInjectedText(e: textModelEvents.InternalModelContentChangeEvent | textModelEvents.ModelInjectedTextChangedEvent): void {
 
 		this._emitViewEvent(eventsCollector => {
-			const isFlush = e instanceof textModelEvents.InternalModelContentChangeEvent && e.contentChangedEvent.isFlush;
+			const isContentChange = e instanceof textModelEvents.InternalModelContentChangeEvent;
+			const isFlush = isContentChange && e.contentChangedEvent.isFlush;
+			const stableViewport = isContentChange ? undefined : this._captureStableViewport();
 			if (!isFlush && this._lines.updateWrappingStrategy()) {
 				this._onWrappingChanged(eventsCollector);
 				this.viewLayout.onHeightMaybeChanged();
+				stableViewport?.recoverViewportStart(this.coordinatesConverter, this.viewLayout);
 				return;
 			}
 
 			let hadOtherModelChange = false;
 			let hadModelLineChangeThatChangedLineMapping = false;
 
-			const changes = (e instanceof textModelEvents.InternalModelContentChangeEvent ? e.rawContentChangedEvent.changes : e.changes);
-			const versionId = (e instanceof textModelEvents.InternalModelContentChangeEvent ? e.rawContentChangedEvent.versionId : null);
+			const changes = isContentChange ? e.rawContentChangedEvent.changes : e.changes;
+			const versionId = isContentChange ? e.rawContentChangedEvent.versionId : null;
 
 			// Do a first pass to compute line mappings, and a second pass to actually interpret them
 			const lineBreaksComputer = this._lines.createLineBreaksComputer();
