@@ -833,6 +833,68 @@ suite('ToolBar', () => {
 		});
 	}));
 
+	test('defers setActions while a dropdown from the action view item provider is open', () => runWithFakedTimers({}, async () => {
+		let onHide: (() => void) | undefined;
+		const contextMenuProvider: IContextMenuProvider = {
+			showContextMenu: delegate => { onHide = () => delegate.onHide?.(false); }
+		};
+		const toolbar = store.add(new ToolBar(container, contextMenuProvider, {
+			actionViewItemProvider: (action, options) => action instanceof SubmenuAction ? new DropdownMenuActionViewItem(action, action.actions, contextMenuProvider, options) : undefined
+		}));
+		const visibility: boolean[] = [];
+		store.add(toolbar.onDidChangeDropdownVisibility(visible => visibility.push(visible)));
+		const submenu = (id: string) => new SubmenuAction(id, id, [store.add(new Action(`${id}.child`, `${id}.child`))]);
+		const primary = () => [...toolbar.getElement().querySelectorAll('.action-label')].map(label => label.getAttribute('aria-label'));
+
+		toolbar.setActions([submenu('first')]);
+		const dropdown = toolbar.getItemViewItem(0);
+		assert.ok(dropdown instanceof DropdownMenuActionViewItem);
+		dropdown.show();
+
+		toolbar.setActions([submenu('second')]);
+		toolbar.setActions([submenu('third')]);
+		const whileOpen = { primary: primary(), sameItem: toolbar.getItemViewItem(0) === dropdown };
+
+		onHide?.();
+		await new Promise(resolve => setTimeout(resolve, 0));
+
+		assert.deepStrictEqual({ whileOpen, afterClose: primary(), visibility }, {
+			whileOpen: { primary: ['first'], sameItem: true },
+			afterClose: ['third'],
+			visibility: [true, false],
+		});
+	}));
+
+	test('does not defer setActions after an empty submenu fails to open', () => {
+		let shownMenus = 0;
+		const toolbar = store.add(new ToolBar(container, {
+			// Like the context menu services, which neither show an empty menu nor call `onHide` for it
+			showContextMenu: delegate => { if (delegate.getActions().length) { shownMenus++; } }
+		}));
+		const visibility: boolean[] = [];
+		store.add(toolbar.onDidChangeDropdownVisibility(visible => visibility.push(visible)));
+
+		toolbar.setActions([new SubmenuAction('empty', 'Empty', [])]);
+		const dropdown = toolbar.getItemViewItem(0);
+		assert.ok(dropdown instanceof DropdownMenuActionViewItem);
+		dropdown.show();
+		const ariaExpanded = toolbar.getElement().querySelector('[aria-expanded]')?.getAttribute('aria-expanded');
+
+		toolbar.setActions([store.add(new Action('next', 'next'))]);
+
+		assert.deepStrictEqual({
+			visibility,
+			ariaExpanded,
+			shownMenus,
+			primary: [...toolbar.getElement().querySelectorAll('.action-label')].map(label => label.getAttribute('aria-label')),
+		}, {
+			visibility: [true, false],
+			ariaExpanded: 'false',
+			shownMenus: 0,
+			primary: ['next'],
+		});
+	});
+
 	test('keeps the trailing separator after overflow while resizing', () => {
 		const baseline = store.add(new ToolBar(container, contextMenuProvider, { trailingSeparator: true }));
 		baseline.setActions([store.add(new Action('baseline', 'Baseline'))]);

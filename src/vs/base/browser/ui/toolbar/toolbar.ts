@@ -181,6 +181,9 @@ export class ToolBar extends Disposable {
 						if (result.action !== action) {
 							this.viewItemSourceActions.set(result, action);
 						}
+						if (result instanceof DropdownMenuActionViewItem) {
+							this.dropdownMenuDisposables.set(result, this.trackDropdown(result));
+						}
 						return result;
 					}
 				}
