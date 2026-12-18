@@ -36,8 +36,8 @@ const mockWorkspaceContextService = upcastDeepPartial<IWorkspaceContextService>(
 	}
 });
 
-export function createTestSession(model: DebugModel, name = 'mockSession', options?: IDebugSessionOptions, valueFormat?: DebugProtocol.ValueFormat): DebugSession {
-	return new DebugSession(generateUuid(), { resolved: { name, type: 'node', request: 'launch' }, unresolved: undefined }, undefined, model, options, {
+export function createTestSession(model: DebugModel, name = 'mockSession', options?: IDebugSessionOptions, valueFormat?: DebugProtocol.ValueFormat, debugServiceOverride?: IDebugService): DebugSession {
+	const debugService = debugServiceOverride ?? {
 		getViewModel(): any {
 			return {
 				valueFormat,
@@ -46,7 +46,8 @@ export function createTestSession(model: DebugModel, name = 'mockSession', optio
 				}
 			};
 		}
-	} as IDebugService, undefined!, undefined!, new TestConfigurationService({ debug: { console: { collapseIdenticalLines: true } } }), undefined!, mockWorkspaceContextService, undefined!, undefined!, undefined!, mockUriIdentityService, new TestInstantiationService(), undefined!, undefined!, new NullLogService(), undefined!, undefined!, new TestAccessibilityService());
+	} as IDebugService;
+	return new DebugSession(generateUuid(), { resolved: { name, type: 'node', request: 'launch' }, unresolved: undefined }, undefined, model, options, debugService, undefined!, undefined!, new TestConfigurationService({ debug: { console: { collapseIdenticalLines: true } } }), undefined!, mockWorkspaceContextService, undefined!, undefined!, undefined!, mockUriIdentityService, new TestInstantiationService(), undefined!, undefined!, new NullLogService(), undefined!, undefined!, new TestAccessibilityService());
 }
 
 function createSingleStackFrame(session: DebugSession): StackFrame {
@@ -603,11 +604,10 @@ suite('Debug - CallStack', () => {
 		const range = new Range(1, 1, 1, 1);
 		const addressFrame = new StackFrame(thread, 1, address, 'entry point', undefined, range, 0, false, '0x1000');
 		const sourceFrame = new StackFrame(thread, 2, file, 'main', undefined, range, 1, false);
-		const callStack = sinon.stub(thread, 'getCallStack').returns([addressFrame]);
+		const callStack = sinon.stub(thread, 'getCallStack').returns([sourceFrame, addressFrame]);
 		const focusedFrame = () => getStackFrameThreadAndSessionToFocus(model, undefined, thread, session).stackFrame;
 
 		const withDisassembly = focusedFrame();
-		callStack.returns([addressFrame, sourceFrame]);
 		const withSource = focusedFrame();
 		const withDisassemblyOpen = getStackFrameThreadAndSessionToFocus(model, undefined, thread, session, undefined, true).stackFrame;
 		callStack.returns([addressFrame]);
@@ -615,7 +615,7 @@ suite('Debug - CallStack', () => {
 		const withoutDisassembly = focusedFrame();
 
 		assert.deepStrictEqual({ withDisassembly, withSource, withDisassemblyOpen, withoutDisassembly }, {
-			withDisassembly: addressFrame,
+			withDisassembly: sourceFrame,
 			withSource: sourceFrame,
 			withDisassemblyOpen: addressFrame,
 			withoutDisassembly: undefined,

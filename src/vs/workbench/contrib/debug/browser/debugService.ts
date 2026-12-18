@@ -1547,9 +1547,7 @@ export function getStackFrameThreadAndSessionToFocus(model: IDebugModel, stackFr
 	}
 
 	if (!stackFrame && thread) {
-		stackFrame = preferDisassembly && thread.session.capabilities.supportsDisassembleRequest
-			? thread.getCallStack().find(frame => !!frame.instructionPointerReference) ?? thread.getTopStackFrame()
-			: thread.getTopStackFrame();
+		stackFrame = thread.getTopStackFrame(preferDisassembly);
 	}
 
 	return { session, thread, stackFrame };

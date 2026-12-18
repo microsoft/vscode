@@ -157,14 +157,14 @@ export class DisassemblyView extends EditorPane {
 		return this._debugService.getModel().getSessions(false).
 			map(session => session.getAllThreads()).
 			reduce((prev, curr) => prev.concat(curr), []).
-			map(thread => thread.getTopStackFrame()).
+			map(thread => thread.getTopStackFrame(true)).
 			map(frame => frame?.instructionPointerReference).
 			map(ref => ref ? this.getReferenceAddress(ref) : undefined);
 	}
 
-	// Instruction reference of the top stack frame of the focused stack
+	// Instruction reference of the preferred disassembly frame in the focused stack
 	get focusedCurrentInstructionReference() {
-		return this._debugService.getViewModel().focusedStackFrame?.thread.getTopStackFrame()?.instructionPointerReference;
+		return this._debugService.getViewModel().focusedStackFrame?.thread.getTopStackFrame(true)?.instructionPointerReference;
 	}
 
 	get focusedCurrentInstructionAddress() {

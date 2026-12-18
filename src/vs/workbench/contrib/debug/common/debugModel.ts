@@ -633,8 +633,12 @@ export class Thread implements IThread {
 		return this.staleCallStack;
 	}
 
-	getTopStackFrame(): IStackFrame | undefined {
+	getTopStackFrame(preferDisassembly = false): IStackFrame | undefined {
 		const callStack = this.getCallStack();
+		if (preferDisassembly && this.session.capabilities.supportsDisassembleRequest) {
+			return callStack.find(frame => !!frame.instructionPointerReference) ?? this.getTopStackFrame();
+		}
+
 		const stopReason = this.stoppedDetails?.reason;
 		// Allow stack frame without source and with instructionReferencePointer as top stack frame when using disassembly view.
 		const firstAvailableStackFrame = callStack.find(sf => !!(
