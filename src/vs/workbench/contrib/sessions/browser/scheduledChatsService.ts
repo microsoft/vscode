@@ -24,11 +24,15 @@ import { IConfigurationService } from '../../../../platform/configuration/common
 import { IFileService } from '../../../../platform/files/common/files.js';
 import { Message, MessageKind } from '../../../../platform/agentHost/common/state/protocol/state.js';
 import { validateAutomationRunAt } from '../../../../platform/agentHost/common/automationRequest.js';
+import { IActionWidgetService } from '../../../../platform/actionWidget/browser/actionWidget.js';
+import { IContextViewService } from '../../../../platform/contextview/browser/contextView.js';
 import { createDecorator } from '../../../../platform/instantiation/common/instantiation.js';
 import { observableConfigValue } from '../../../../platform/observable/common/platformObservableUtils.js';
 import { IQuickInputService } from '../../../../platform/quickinput/common/quickInput.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../platform/storage/common/storage.js';
+import { isPhoneLayout } from '../../../browser/parts/sessions/mobileLayout.js';
 import { IChatEntitlementService } from '../../../services/chat/common/chatEntitlementService.js';
+import { IWorkbenchLayoutService } from '../../../services/layout/browser/layoutService.js';
 import { ChatInteractivity, ISession, SessionStatus } from '../../../services/sessions/common/session.js';
 import { IWorkingCopyService } from '../../../services/workingCopy/common/workingCopyService.js';
 import { ChatDynamicVariableModel } from '../../chat/browser/attachments/chatDynamicVariables.js';
@@ -51,7 +55,7 @@ import { ISessionGroupsService } from './sessionGroupsService.js';
 import { ISessionsService } from './sessionsService.js';
 import { IPendingSessionItem } from './views/pendingSessions.js';
 import { IChatScheduledRequest, IChatScheduledRequestEditing } from '../../chat/common/model/chatViewModel.js';
-import { pickScheduledChatTime } from './scheduledChatTimePicker.js';
+import { pickScheduledChatTime, pickScheduledChatTimeAtAnchor } from './scheduledChatTimePicker.js';
 
 const handoffStorageKey = 'sessions.scheduledChatHandoffs';
 const receiptStorageKey = 'sessions.scheduledChatReceipts';
@@ -146,6 +150,9 @@ export class ScheduledChatsService extends Disposable implements IScheduledChats
 		@IChatService private readonly chatService: IChatService,
 		@ISessionsService private readonly sessionsService: ISessionsService,
 		@ISessionGroupsService groupsService: ISessionGroupsService,
+		@IActionWidgetService private readonly actionWidgetService: IActionWidgetService,
+		@IContextViewService private readonly contextViewService: IContextViewService,
+		@IWorkbenchLayoutService private readonly layoutService: IWorkbenchLayoutService,
 	) {
 		super();
 		const configured = observableConfigValue(SESSIONS_SEND_LATER_ENABLED_SETTING, false, configurationService);
@@ -660,7 +667,15 @@ export class ScheduledChatsService extends Disposable implements IScheduledChats
 	}
 
 	private async pickTime(anchor?: HTMLElement, onSendNow?: () => Promise<void>): Promise<Date | undefined> {
-		return pickScheduledChatTime(this.quickInputService, anchor, onSendNow);
+		// A phone shows its pickers as sheets at the bottom of the screen, which Quick Input does there, not beside a control.
+		const choice = anchor && !isPhoneLayout(this.layoutService)
+			? await pickScheduledChatTimeAtAnchor(this.actionWidgetService, this.contextViewService, anchor, !!onSendNow)
+			: await pickScheduledChatTime(this.quickInputService, !!onSendNow);
+		if (choice === 'sendNow') {
+			await onSendNow?.();
+			return undefined;
+		}
+		return choice;
 	}
 
 	private async preview(automation: IAutomationDescriptor): Promise<void> {

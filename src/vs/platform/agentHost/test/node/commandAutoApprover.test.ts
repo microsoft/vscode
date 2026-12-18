@@ -171,12 +171,34 @@ suite('CommandAutoApprover', () => {
 				approver.shouldAutoApprove('sort --compress-program\\=/bin/sh input.txt'),
 				approver.shouldAutoApprove('sort --"compress-program=/bin/sh" input.txt'),
 				approver.shouldAutoApprove('sort $\'--compress-program=/bin/sh\' input.txt'),
+				approver.shouldAutoApprove('sort --output=output.txt input.txt'),
+				approver.shouldAutoApprove('sort --output output.txt input.txt'),
+				approver.shouldAutoApprove('sort --outpu=output.txt input.txt'),
+				approver.shouldAutoApprove('sort --o=output.txt input.txt'),
+				approver.shouldAutoApprove('sort "--output=output.txt" input.txt'),
+				approver.shouldAutoApprove('sort \'--out=output.txt\' input.txt'),
+				approver.shouldAutoApprove('sort \\-\\-output=output.txt input.txt'),
+				approver.shouldAutoApprove('sort --"output=output.txt" input.txt'),
+				approver.shouldAutoApprove('sort $\'--output=output.txt\' input.txt'),
+				approver.shouldAutoApprove('sort --output=output.txt input.txt && git diff'),
+				approver.shouldAutoApprove('sort \\\ninput.txt --output=output.txt'),
 			], [
 				'approved',
 				'approved',
 				'approved',
 				'approved',
 				'approved',
+				'denied',
+				'denied',
+				'denied',
+				'denied',
+				'denied',
+				'denied',
+				'denied',
+				'denied',
+				'denied',
+				'denied',
+				'denied',
 				'denied',
 				'denied',
 				'denied',
@@ -214,7 +236,7 @@ suite('CommandAutoApprover', () => {
 				approver.shouldAutoApprove('sed "s/a/\'/;e id"'),
 				approver.shouldAutoApprove('sed /pat/e input.txt'),
 				approver.shouldAutoApprove('sed "1 e id"'),
-				approver.shouldAutoApprove('sed "1!e id"'),
+				approver.shouldAutoApprove('sed \'1!e id\''),
 				approver.shouldAutoApprove('sed "1, 3 w /tmp/x" input.txt'),
 				approver.shouldAutoApprove('sed -l 80 "e id" input.txt'),
 				approver.shouldAutoApprove('sed --line-length 80 "1w /tmp/x" input.txt'),
@@ -341,6 +363,171 @@ suite('CommandAutoApprover', () => {
 				'denied',
 				'approved',
 				'noMatch',
+				'approved',
+				'denied',
+			]);
+		});
+
+		// `tool` and `viewer` are synthetic commands; inputs are only classified, never run.
+		const optionRules = { tool: true, '/^tool\\b.*\\s--danger\\b/': false, viewer: true, '/^lister\\s+show\\b/': true };
+
+		test('matches implicit option rules against the arguments the shell passes', () => {
+			const bash = { defaultRules: optionRules };
+			assert.deepStrictEqual([
+				'tool --safe "a b" \'c\' ~/dir',
+				'tool "--danger"',
+				'tool \'--danger\'',
+				'tool \\-\\-danger',
+				'tool --dan""ger',
+				'"tool" --danger',
+				'tool x 2>/dev/null --danger',
+				'tool x\\\n --danger',
+				'tool --dan\\\nger',
+				'lister show "a b"',
+			].map(command => approver.shouldAutoApprove(command, bash)), [
+				'approved',
+				'denied',
+				'denied',
+				'denied',
+				'denied',
+				'denied',
+				'denied',
+				'denied',
+				'denied',
+				'approved',
+			]);
+		});
+
+		test('requires confirmation when arguments checked by implicit rules depend on expansion', () => {
+			const bash = { defaultRules: optionRules };
+			assert.deepStrictEqual([
+				...[
+					'tool "$OPT"',
+					'tool $(viewer)',
+					'tool --dan*',
+					'tool --{danger,safe}',
+					'tool $\'x\'',
+					'tool$SUFFIX x',
+					'lister show "$X"',
+					'viewer "$HOME" *.txt {a,b}',
+					'tool "a\nb" --danger',
+					'tool \'a\nb\' --danger',
+					'tool x {--danger,{z}}',
+					'tool x {{z},--danger}',
+					'/opt/bin/tool "$OPT"',
+				].map(command => approver.shouldAutoApprove(command, bash)),
+				approver.shouldAutoApprove('tool "$OPT"', { ...bash, allowUnmatchedCommands: true }),
+				approver.shouldAutoApprove('/opt/bin/tool --danger', { ...bash, allowUnmatchedCommands: true }),
+				approver.shouldAutoApprove('$CMD x', { ...bash, allowUnmatchedCommands: true }),
+				approver.shouldAutoApprove('/opt/bin/viewer x', { ...bash, allowUnmatchedCommands: true }),
+				approver.shouldAutoApprove('rg pattern <(viewer)'),
+				approver.shouldAutoApprove('tool "$OPT"', { ...bash, classify: () => 'allow' }),
+			], [
+				'denied',
+				'denied',
+				'denied',
+				'denied',
+				'denied',
+				'denied',
+				'noMatch',
+				'approved',
+				'denied',
+				'denied',
+				'denied',
+				'denied',
+				'denied',
+				'denied',
+				'denied',
+				'denied',
+				'approved',
+				'denied',
+				'approved',
+			]);
+		});
+
+		test('requires confirmation for shell rewrites the arguments do not show', () => {
+			const rules = { ...optionRules, blocked: false };
+			const readOnly = { defaultRules: rules, allowUnmatchedCommands: true };
+			assert.deepStrictEqual([
+				approver.shouldAutoApprove('tool a <<EOF < input --danger\nbody\nEOF', { defaultRules: rules }),
+				approver.shouldAutoApprove('tool a <<EOF < input\nbody\nEOF', { defaultRules: rules }),
+				approver.shouldAutoApprove('tool !x', { defaultRules: rules }),
+				approver.shouldAutoApprove('tool "a!b"', { defaultRules: rules }),
+				approver.shouldAutoApprove('tool \'a!b\' a\\!b a! b', { defaultRules: rules }),
+				approver.shouldAutoApprove('tool "done!"', { defaultRules: rules }),
+				approver.shouldAutoApprove('\\blocked "$X"', readOnly),
+				approver.shouldAutoApprove('/opt/bin/blocked "$X"', readOnly),
+				approver.shouldAutoApprove('time tool --danger', readOnly),
+				approver.shouldAutoApprove('TOOL --danger', readOnly),
+				approver.shouldAutoApprove('other x', readOnly),
+				approver.shouldAutoApprove('viewer a\nviewer b !"viewer"', { defaultRules: rules }),
+				approver.shouldAutoApprove('viewer "$(viewer \'a!b\')"', { defaultRules: rules }),
+				approver.shouldAutoApprove('viewer a\n^a^b', { defaultRules: rules }),
+				approver.shouldAutoApprove('unlisted tool --danger', readOnly),
+				approver.shouldAutoApprove('unlisted "tool --danger"', readOnly),
+				approver.shouldAutoApprove('other "$X"', readOnly),
+				approver.shouldAutoApprove('command -v tool', readOnly),
+				approver.shouldAutoApprove('viewer $\'\\\'\' !x " \' "', { defaultRules: rules }),
+				approver.shouldAutoApprove('viewer $\'a\\nb\' c', { defaultRules: rules }),
+				approver.shouldAutoApprove('viewer x | bash', readOnly),
+				approver.shouldAutoApprove('viewer x | cmd.exe', readOnly),
+				approver.shouldAutoApprove('env', readOnly),
+			], [
+				'denied',
+				'approved',
+				'noMatch',
+				'noMatch',
+				'approved',
+				'noMatch',
+				'denied',
+				'denied',
+				'denied',
+				'denied',
+				'approved',
+				'noMatch',
+				'noMatch',
+				'noMatch',
+				'denied',
+				'denied',
+				'denied',
+				'approved',
+				'noMatch',
+				'approved',
+				'denied',
+				'denied',
+				'approved',
+			]);
+		});
+
+		test('history expansion uncertainty only affects implicit decisions', () => {
+			const explicitCommandAllow = { classify: (command: string) => command.startsWith('echo ') ? 'allow' as const : undefined };
+			const explicitLineAllow = { classifyCommandLine: () => 'allow' as const };
+			assert.deepStrictEqual([
+				approver.shouldAutoApprove('echo "Done!"'),
+				approver.shouldAutoApprove('echo "Done!"', { defaultRules: {}, allowUnmatchedCommands: true }),
+				approver.shouldAutoApprove('echo "Done!"', explicitCommandAllow),
+				approver.shouldAutoApprove('echo "Done!"', explicitLineAllow),
+				approver.shouldAutoApprove('sed -i "s/foo/bar/" file.txt', explicitLineAllow),
+			], ['noMatch', 'noMatch', 'approved', 'approved', 'denied']);
+		});
+
+		test('keeps benign shared default approvals', () => {
+			assert.deepStrictEqual([
+				'rg "TODO" src',
+				'rg -g \'*.{ts,tsx}\' -n foo',
+				'git log --format="%h %s" -5',
+				'git log @{u}..HEAD',
+				'git diff main@{upstream}...HEAD',
+				'echo $HOME',
+				'cat "$FILE"',
+				'rg "$PATTERN" src',
+			].map(command => approver.shouldAutoApprove(command)), [
+				'approved',
+				'approved',
+				'approved',
+				'approved',
+				'approved',
+				'approved',
 				'approved',
 				'denied',
 			]);
@@ -784,6 +971,43 @@ suite('CommandAutoApprover', () => {
 				approver.shouldAutoApprove('Write-Host hi >../../outside.txt', options),
 			], ['approved', 'noMatch']);
 			assert.deepStrictEqual(seen, ['../../outside.txt']);
+		});
+
+		test('matches implicit option rules against the arguments PowerShell passes', () => {
+			const options = { ...pwsh, defaultRules: { tool: true, '/^tool\\b.*\\s--danger\\b/': false } };
+			assert.deepStrictEqual([
+				'tool --safe "a b" \'c\' -5',
+				'tool "--danger"',
+				'tool \'--danger\'',
+				'tool --danger=x',
+				'tool $opt',
+				'tool --% --danger',
+				'tool `--danger',
+				'tool -Flag:x',
+				'tool "a\nb" --danger',
+				'tool \'a\nb\' --danger',
+			].map(command => approver.shouldAutoApprove(command, options)), [
+				'approved',
+				'denied',
+				'denied',
+				'denied',
+				'denied',
+				'denied',
+				'noMatch',
+				'denied',
+				'denied',
+				'denied',
+			]);
+		});
+
+		test('preserves PowerShell equals boundaries and command identities', () => {
+			assert.deepStrictEqual([
+				approver.shouldAutoApprove('rg --glob=--pre needle .', pwsh),
+				approver.shouldAutoApprove('rg --glob="--pre" needle .', pwsh),
+				approver.shouldAutoApprove('rg --pre=program needle .', pwsh),
+				approver.shouldAutoApprove('Sort-Object -Property $property', pwsh),
+				approver.shouldAutoApprove('sort.exe -o output.txt input.txt'),
+			], ['approved', 'approved', 'denied', 'approved', 'denied']);
 		});
 
 		// The grammar parses `--flag=value` as an assignment expression that

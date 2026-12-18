@@ -16,7 +16,7 @@ import { INotificationService } from '../../../../../platform/notification/commo
 import { IProgressService, ProgressLocation } from '../../../../../platform/progress/common/progress.js';
 import { IContextMenuDelegate } from '../../../../../base/browser/contextmenu.js';
 import { DataTransfers } from '../../../../../base/browser/dnd.js';
-import { EventType, getWindow, ModifierKeyEmitter } from '../../../../../base/browser/dom.js';
+import { $, EventType, getWindow, ModifierKeyEmitter } from '../../../../../base/browser/dom.js';
 import { GestureEvent, EventType as TouchEventType } from '../../../../../base/browser/touch.js';
 import { setARIAContainer } from '../../../../../base/browser/ui/aria/aria.js';
 import type { IDelayedHoverOptions } from '../../../../../base/browser/ui/hover/hover.js';
@@ -27,7 +27,9 @@ import { Codicon } from '../../../../../base/common/codicons.js';
 import { ResolvedKeybinding } from '../../../../../base/common/keybindings.js';
 import { Emitter, Event } from '../../../../../base/common/event.js';
 import { getErrorMessage } from '../../../../../base/common/errors.js';
-import { constObservable, IObservable, observableValue } from '../../../../../base/common/observable.js';
+import { Schemas } from '../../../../../base/common/network.js';
+import { constObservable, IObservable, ITransaction, observableValue, transaction } from '../../../../../base/common/observable.js';
+import { isWeb } from '../../../../../base/common/platform.js';
 import { ExtUri } from '../../../../../base/common/resources.js';
 import { DisposableStore, IDisposable, toDisposable } from '../../../../../base/common/lifecycle.js';
 import { URI } from '../../../../../base/common/uri.js';
@@ -39,7 +41,7 @@ import { TestAccessibilityService } from '../../../../../platform/accessibility/
 import { getEntryAddress, IRemoteAgentHostConnectionInfo, IRemoteAgentHostEntry, IRemoteAgentHostService, RemoteAgentHostConnectionStatus, RemoteAgentHostEntryType, RemoteAgentHostsEnabledSettingId } from '../../../../../platform/agentHost/common/remoteAgentHostService.js';
 import { agentHostAuthority } from '../../../../../platform/agentHost/common/agentHostUri.js';
 import { IMissionControlEnvironmentService, IMissionControlHost } from '../../../../../platform/agentHost/common/missionControlEnvironment.js';
-import { ConfigurationTarget, IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
+import { ConfigurationTarget, IConfigurationService, IConfigurationValue } from '../../../../../platform/configuration/common/configuration.js';
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { CommandsRegistry, ICommandService } from '../../../../../platform/commands/common/commands.js';
 import { ContextKeyService } from '../../../../../platform/contextkey/browser/contextKeyService.js';
@@ -56,6 +58,8 @@ import { MockContextKeyService, MockKeybindingService } from '../../../../../pla
 import { ILogService, NullLogService } from '../../../../../platform/log/common/log.js';
 import { InMemoryStorageService, IStorageService, StorageScope, StorageTarget } from '../../../../../platform/storage/common/storage.js';
 import { ITelemetryService } from '../../../../../platform/telemetry/common/telemetry.js';
+import { NullTelemetryService } from '../../../../../platform/telemetry/common/telemetryUtils.js';
+import { TestExperimentTriggerTelemetryService } from '../../../../../platform/telemetry/test/common/experimentTriggerTestUtils.js';
 import { IUriIdentityService } from '../../../../../platform/uriIdentity/common/uriIdentity.js';
 import { IAutomationDescriptor, IAutomationRun, IAutomationSchedule, AutomationTarget } from '../../../../../workbench/contrib/chat/common/automations/automation.js';
 import { IAutomationDialogResult, IAutomationDialogService, IShowAutomationDialogOptions } from '../../../../../workbench/contrib/chat/common/automations/automationDialogService.js';
@@ -70,24 +74,38 @@ import { onboardingScenarioRegistry } from '../../../../../workbench/contrib/onb
 import { OnboardingOutcome } from '../../../../../workbench/contrib/onboarding/common/onboardingScenario.js';
 import { IOnboardingScenarioService } from '../../../../../workbench/contrib/onboarding/common/onboardingScenarioService.js';
 import { ICustomViewDescriptor, ICustomViewService } from '../../../../../workbench/contrib/sessions/browser/customView.js';
+import { AUTOMATIONS_CUSTOM_VIEW_ID } from '../../../../../workbench/contrib/sessions/browser/automationsConstants.js';
+import { registerAutomationCatalogueRefresh } from '../../../automations/browser/automationCommands.js';
+import { ChatAIDisabledSettingId } from '../../../../../platform/chat/common/chatSettings.js';
 import { IAgentWorkbenchLayoutService } from '../../../../browser/workbench.js';
 import { ISessionsService } from '../../../../../workbench/contrib/sessions/browser/sessionsService.js';
 import { IChat, ISession, SessionStatus, SessionTypeAuthRequirement } from '../../../../../workbench/services/sessions/common/session.js';
 import { ISessionsChangeEvent, ISessionsManagementService } from '../../../../../workbench/contrib/sessions/common/sessionsManagement.js';
 import { IActionViewItemFactory, IActionViewItemService, NullActionViewItemService } from '../../../../../platform/actions/browser/actionViewItemService.js';
 import { IHostService } from '../../../../../workbench/services/host/browser/host.js';
-import { AutomationsHasItemsContext } from '../../../../common/agentsWindowContextKeys.js';
+import { AutomationsHasItemsContext, CustomViewAllowsPanelContext } from '../../../../common/agentsWindowContextKeys.js';
 import { getSessionApplication } from '../../../../../workbench/services/sessions/common/sessionApplication.js';
-import { ExternalSessionApplicationBadgeMode, SESSIONS_AUTOMATIONS_SHOW_SHARED_BY_OTHERS_SETTING, SESSIONS_LIST_EXTERNAL_APPLICATION_BADGE_SETTING, SESSIONS_SEND_LATER_ENABLED_SETTING } from '../../../../../workbench/contrib/sessions/common/sessionConfig.js';
+import { ExternalSessionApplicationBadgeMode, SESSIONS_LIST_EXTERNAL_APPLICATION_BADGE_SETTING, SESSIONS_SEND_LATER_ENABLED_SETTING } from '../../../../../workbench/contrib/sessions/common/sessionConfig.js';
+import { getShowDisabledAutomations, getShowSharedAutomationsByOthers, setShowDisabledAutomations, setShowSharedAutomationsByOthers } from '../../../../../workbench/contrib/chat/common/automations/automationViewState.js';
 import { buildAutomationsAccessibleContent } from '../../browser/views/automationsAccessibility.js';
 import { automationRunWithLocalProgress } from '../../browser/views/automationRunProgress.js';
+import { AutomationHistoryActionsContribution } from '../../../automations/browser/automationRunHistory.js';
+import { createDragEvent, ProtectedModeDataTransfer } from '../../../automations/test/browser/automationDragTestUtils.js';
 import { AUTOMATION_TEMPLATES } from '../../browser/views/automationTemplates.js';
-import { AutomationsCardsWidget, AutomationsCustomViewContribution, SHOW_DISABLED_AUTOMATIONS_STORAGE_KEY, SEEN_PLUGIN_AUTOMATION_TEMPLATES_STORAGE_KEY } from '../../browser/views/automationsView.js';
+import { AutomationsCardsWidget, AutomationsCustomViewContribution, SEEN_PLUGIN_AUTOMATION_TEMPLATES_STORAGE_KEY } from '../../browser/views/automationsView.js';
+import { MobileAutomationsView } from '../../../mobile/browser/mobileAutomationsView.js';
+import { IQuickInputService } from '../../../../../platform/quickinput/common/quickInput.js';
 import { AUTOMATIONS_TOUR_ID, createAutomationsTour } from '../../../onboardingTours/browser/tours/automationsTour.js';
-import { workbenchInstantiationService } from '../../../../../workbench/test/browser/workbenchTestServices.js';
+import { AUTOMATIONS_MODAL_SETTING, AutomationsEditorInput } from '../../../automations/browser/automationsEditorInput.js';
+import { IEditorService } from '../../../../../workbench/services/editor/common/editorService.js';
+import { Parts } from '../../../../../workbench/services/layout/browser/layoutService.js';
+import { EditorInputCapabilities } from '../../../../../workbench/common/editor.js';
+import { workbenchInstantiationService, TestPathService } from '../../../../../workbench/test/browser/workbenchTestServices.js';
+import { IPathService } from '../../../../../workbench/services/path/common/pathService.js';
 import { ISessionsListModelService } from '../../../../../workbench/contrib/sessions/browser/sessionsListModelService.js';
 import { ISessionsProvidersService } from '../../../../../workbench/contrib/sessions/browser/sessionsProvidersService.js';
 import { IVoicePlaybackService } from '../../../../../workbench/contrib/chat/common/voicePlaybackService.js';
+import { IChatSessionAttentionService } from '../../../../../workbench/contrib/chat/common/sessionObserver/chatSessionObserver.js';
 import { IChatService } from '../../../../../workbench/contrib/chat/common/chatService/chatService.js';
 import { IChatModel, IChatRequestModel, IChatResponseModel } from '../../../../../workbench/contrib/chat/common/model/chatModel.js';
 import { toPasteVariableEntry } from '../../../../../workbench/contrib/chat/common/attachments/chatVariableEntries.js';
@@ -107,6 +125,7 @@ import { TestDataTelemetryService } from '../../../../../platform/telemetry/test
 import { stubSessionsHostLayout } from '../../../../test/browser/sessionsHostLayoutTestUtils.js';
 import { ITestSessionWithChat, testGridPanes, stubSessionsService } from '../../../../../workbench/contrib/sessions/test/browser/sessionHostTestUtils.js';
 import '../../browser/views/sessionsViewActions.js';
+import '../../../automations/browser/automations.desktop.contribution.js';
 
 
 const AUTOMATION_ID = 'automation-1';
@@ -205,7 +224,7 @@ class FakeAutomationService extends mock<IAutomationService>() {
 	override readonly runs: IObservable<readonly IAutomationRun[]> = this.runValue;
 	override readonly catalogueState: IObservable<AutomationCatalogueState> = this.catalogueStateValue;
 	override readonly unavailableProviders: IObservable<readonly IAutomationProviderDescriptor[]> = this.unavailableProvidersValue;
-	override readonly availableProviders = constObservable<readonly IAutomationProviderDescriptor[]>([]);
+	override readonly availableProviders = observableValue<readonly IAutomationProviderDescriptor[]>(this, []);
 	updateResult: IGuardedAutomationUpdateResult | undefined;
 	updateCalls = 0;
 	createError: Error | undefined;
@@ -234,8 +253,8 @@ class FakeAutomationService extends mock<IAutomationService>() {
 		this.runValue.set(value, undefined);
 	}
 
-	setCatalogueState(value: AutomationCatalogueState): void {
-		this.catalogueStateValue.set(value, undefined);
+	setCatalogueState(value: AutomationCatalogueState, tx?: ITransaction): void {
+		this.catalogueStateValue.set(value, tx);
 	}
 
 	setUnavailableProviders(value: readonly IAutomationProviderDescriptor[]): void {
@@ -471,6 +490,7 @@ class FakeSessionsService extends mock<ISessionsService>() {
 	override readonly slotPanes = testGridPanes(this.gridShown);
 	readonly activeSession = constObservable<ITestSessionWithChat | undefined>(undefined);
 	readonly openGate = new DeferredPromise<void>();
+	readonly openStarted = new DeferredPromise<void>();
 	openCalls = 0;
 	openNewSessionCalls = 0;
 	error: Error | undefined;
@@ -481,6 +501,7 @@ class FakeSessionsService extends mock<ISessionsService>() {
 
 	override async openSession(): Promise<void> {
 		this.openCalls++;
+		void this.openStarted.complete();
 		await this.openGate.p;
 		if (this.error) {
 			throw this.error;
@@ -686,13 +707,14 @@ class FakeSessionsManagementService extends mock<ISessionsManagementService>() i
 		this.application.set(getSessionApplication(id, label), undefined);
 	}
 
-	addSession(resource: URI, title: string): void {
+	addSession(resource: URI, title: string, sessionStatus: IObservable<SessionStatus> = this.sessionStatus): void {
 		this.additionalSessions.set(resource.toString(), upcastPartial<ISession>({
 			...this.session,
 			resource,
 			sessionId: resource.path,
 			title: constObservable(title),
 			isRead: constObservable(true),
+			status: sessionStatus,
 		}));
 	}
 
@@ -800,7 +822,17 @@ suite('AutomationsCardsWidget', () => {
 		return !!button && button.style.display !== 'none';
 	}
 
-	function setup(
+	/** Creates runs of distinct automations named `History <index>`, since a history row shows its automation's name. */
+	function createHistoryRuns(automationService: FakeAutomationService, sessionsManagementService: FakeSessionsManagementService, count: number): IAutomationRun[] {
+		automationService.setAutomations([automation(), ...Array.from({ length: count }, (_, index) => automation({ id: `history-automation-${index}`, name: `History ${index}` }))]);
+		return Array.from({ length: count }, (_, index) => {
+			const resource = URI.parse(`vscode-chat-session://test/history-${index}`);
+			sessionsManagementService.addSession(resource, `History ${index}`);
+			return run({ id: `history-${index}`, automationId: `history-automation-${index}`, sessionResource: resource, startedAt: new Date(Date.now() - index * 86_400_000).toISOString() });
+		});
+	}
+
+	function setupServices(
 		archiveWording: 'archive' | 'done' = 'archive',
 		hoverService: IHoverService = NullHoverService,
 		fileService?: IFileService,
@@ -899,6 +931,7 @@ suite('AutomationsCardsWidget', () => {
 			override readonly onDidChangeProviders = Event.None;
 			override getProviders() { return []; }
 		});
+		instantiationService.stub(IChatSessionAttentionService, new class extends mock<IChatSessionAttentionService>() { override readonly onDidChangeAttention = Event.None; override getAttention() { return undefined; } }());
 		instantiationService.stub(IVoicePlaybackService, new class extends mock<IVoicePlaybackService>() {
 			override readonly pendingResponseVersion = constObservable(0);
 			override hasPendingResponse() { return false; }
@@ -918,25 +951,163 @@ suite('AutomationsCardsWidget', () => {
 			override hideCustomView() { }
 		}());
 		disposables.add(instantiationService.createInstance(AutomationsCustomViewContribution));
-		const widget = disposables.add(instantiationService.createInstance(AutomationsCardsWidget));
-		document.body.append(widget.element);
-		disposables.add(toDisposable(() => widget.element.remove()));
+		disposables.add(instantiationService.createInstance(AutomationHistoryActionsContribution));
 		const disabledFilter = () => instantiationService.get(IMenuService).getMenuActions(AgentsWindowMenus.AutomationsMoreActions, contextKeyService)
 			.flatMap(([, actions]) => actions).find(action => action.id === 'sessions.automations.toggleShowDisabled')!;
 		const toggleDisabled = () => instantiationService.invokeFunction(accessor => CommandsRegistry.getCommand('sessions.automations.toggleShowDisabled')!.handler(accessor));
-		return { agentPluginService, automationService, automationDialogService, commandService, configurationService, contextKeyService, contextMenuService, dialogService, instantiationService, keybindingService, logService, missionControlEnvironmentService, remoteAgentHostService, runner, sessionsManagementService, sessionsService, shownAutomationSessionIds, telemetryService, widget, refreshErrors, opened, chatModels, windowFocus, actionFactories, disabledFilter, toggleDisabled };
+		return { agentPluginService, automationService, automationDialogService, commandService, configurationService, contextKeyService, contextMenuService, dialogService, instantiationService, keybindingService, logService, missionControlEnvironmentService, remoteAgentHostService, runner, sessionsManagementService, sessionsService, shownAutomationSessionIds, telemetryService, refreshErrors, opened, chatModels, windowFocus, actionFactories, disabledFilter, toggleDisabled };
 	}
 
-	test('pending scheduled chats move out of Automations only while Send Later is enabled', async () => {
-		const { widget, automationService, configurationService } = setup();
+	function setup(...args: Parameters<typeof setupServices>) {
+		const services = setupServices(...args);
+		const widget = disposables.add(services.instantiationService.createInstance(AutomationsCardsWidget));
+		document.body.append(widget.element);
+		disposables.add(toDisposable(() => widget.element.remove()));
+		return { ...services, widget };
+	}
+
+	function setupPhone() {
+		const services = setupServices();
+		const view = disposables.add(services.instantiationService.createInstance(MobileAutomationsView));
+		const container = document.body.appendChild(document.createElement('div'));
+		disposables.add(toDisposable(() => container.remove()));
+		view.render(container);
+		return { ...services, container };
+	}
+
+	test('phone keeps cached automations on failure and Retry requests a foreground refresh', () => {
+		const { container, automationService } = setupPhone();
+		automationService.setAutomations([automation(), automation({ id: 'not-mine', ownership: 'repository', isCreatedByCurrentUser: false })]);
+		const row = container.querySelector<HTMLButtonElement>('.mobile-automation-row')!;
+		row.focus();
+		automationService.setCatalogueState('error');
+		const retry = container.querySelector<HTMLElement>('.mobile-automations-notice [role="button"]')!;
+		retry.click();
+		assert.deepStrictEqual({
+			rows: Array.from(container.querySelectorAll('.mobile-automation-name'), el => el.textContent),
+			focusRetained: document.activeElement === row,
+			message: container.querySelector('.mobile-automations-notice [role="status"]')?.textContent,
+			available: !retry.hidden,
+			refreshes: automationService.refreshOptions,
+		}, { rows: ['Daily review'], focusRetained: true, message: 'Some automations couldn\'t be loaded.', available: true, refreshes: [{ background: true }, undefined] });
+	});
+
+	test('phone only offers available actions and opens templates on request', async () => {
+		const { container, automationService, instantiationService, commandService } = setupPhone();
+		automationService.canUpdate = false;
+		automationService.availableProviders.set([{ id: 'host', label: 'Host' }], undefined);
+		automationService.setAutomations([automation()]);
+		const picker = stub(instantiationService.get(IQuickInputService), 'pick').resolves(undefined);
+		disposables.add(toDisposable(() => picker.restore()));
+		const initial = container.textContent ?? '';
+		container.querySelector<HTMLButtonElement>('.mobile-automation-row')!.click();
+		const actions = await picker.firstCall.args[0];
+		container.querySelector<HTMLElement>('.mobile-automations-create')!.click();
+		const creation = await picker.secondCall.args[0];
+		const templateChoice = creation.find(choice => choice.label === 'Choose a Template');
+		assert.ok(templateChoice && templateChoice.type !== 'separator');
+		picker.onThirdCall().resolves(templateChoice);
+		container.querySelector<HTMLElement>('.mobile-automations-create')!.click();
+		await timeout(0);
+		const templates = await picker.getCall(3).args[0];
+		assert.deepStrictEqual({
+			templatesOnLandingPage: initial.includes('Catch up on main'),
+			canEdit: actions.some(action => action.label === 'Edit...'),
+			canRead: actions.some(action => action.label === 'View Details'),
+			canImport: creation.some(action => action.label === 'Import Automation...'),
+			inCreation: creation.some(action => action.label === 'Catch up on main'),
+			inTemplates: templates.some(action => action.label === 'Catch up on main'),
+			commands: commandService.calls,
+		}, { templatesOnLandingPage: false, canEdit: false, canRead: true, canImport: false, inCreation: false, inTemplates: true, commands: [] });
+	});
+
+	test('phone read-only details describe the same events as the schedule row', () => {
+		const { container, instantiationService, automationService } = setupPhone();
+		automationService.canUpdate = false;
+		automationService.canDelete = false;
+		const item = automation({
+			schedule: { ...hourly(), interval: 'custom' },
+			cloudTrigger: { triggers: { pull_request_opened: { types: ['opened'] }, pull_request_comment: { types: ['review_comment'] } } },
+		});
+		automationService.setAutomations([item]);
+		const info = stub(instantiationService.get(IDialogService), 'info').resolves();
+		disposables.add(toDisposable(() => info.restore()));
+		container.querySelector<HTMLButtonElement>('.mobile-automation-row')!.click();
+		const triggers = 'Pull request opened, Review comment';
+		assert.deepStrictEqual([container.querySelector('.mobile-automation-detail')?.textContent, info.firstCall.args], [triggers, [item.name, `${triggers}\n\n${item.prompt}`]]);
+	});
+
+	test('phone distinguishes shared schedules hidden by Filter from an empty catalogue', async () => {
+		const { container, configurationService, automationService } = setupPhone();
+		await configurationService.setUserConfiguration(CHAT_CLOUD_AUTOMATIONS_ENABLED_SETTING, true);
+		automationService.setAutomations([automation({ ownership: 'repository', isCreatedByCurrentUser: false })]);
+		automationService.setCatalogueState('ready');
+		assert.deepStrictEqual({
+			status: container.querySelector('.mobile-automations-notice [role="status"]')?.textContent,
+			filter: container.querySelector('.mobile-automations-heading')?.checkVisibility(),
+			hint: container.querySelector('.mobile-automations-hint')?.checkVisibility(),
+		}, { status: 'No schedules match your filters.', filter: true, hint: false });
+	});
+
+	test('phone shows only the provider status when unavailable, then offers creation when a host becomes available', () => {
+		const { container, automationService } = setupPhone();
+		automationService.setUnavailableProviders([{ id: 'cloud', label: 'Cloud', unavailableMessage: 'Cloud is offline.' }]);
+		automationService.setCatalogueState('unavailable');
+		const snapshot = () => ({
+			status: container.querySelector('.mobile-automations-notice [role="status"]')?.textContent,
+			canCreate: container.querySelector('.mobile-automations-create')?.checkVisibility(),
+			hasFilters: container.querySelector('.mobile-automations-heading')?.checkVisibility(),
+			showsHistory: container.querySelector('.mobile-automations-recent')?.checkVisibility(),
+		});
+		const unavailable = snapshot();
+		automationService.availableProviders.set([{ id: 'host', label: 'Host' }], undefined);
+		automationService.setCatalogueState('ready');
+		assert.deepStrictEqual([unavailable, snapshot()], [
+			{ status: 'Cloud is offline.', canCreate: false, hasFilters: false, showsHistory: false },
+			{ status: 'No saved automations yet.', canCreate: true, hasFilters: false, showsHistory: false },
+		]);
+	});
+
+	test('phone does not report disconnected hosts as unavailable', () => {
+		const { container, automationService } = setupPhone();
+		automationService.setUnavailableProviders([{ id: 'remote', label: 'Remote', unavailableReasonCode: 'disconnected' }]);
+		automationService.setCatalogueState('unavailable');
+		const status = () => container.querySelector('.mobile-automations-notice [role="status"]')?.textContent;
+		const empty = status();
+		automationService.setAutomations([automation()]);
+		assert.deepStrictEqual([empty, status()], ['No available automations.', '']);
+	});
+
+	test('phone shows a pending run but omits an empty history section', () => {
+		const { container, automationService } = setupPhone();
+		const message = container.querySelector('.mobile-automations-history-message')!;
+		automationService.setCatalogueState('ready');
+		automationService.setRuns([run({ status: 'pending', sessionResource: undefined })]);
+		const pending = message.textContent;
+		automationService.setRuns([]);
+		assert.deepStrictEqual([pending, message.closest('section')?.hidden], ['Starting run…', true]);
+	});
+
+	test('scheduled chats and their run history stay out of Automations while Send Later is enabled', async () => {
+		const { widget, automationService, configurationService, instantiationService } = setup();
 		const schedule: IAutomationSchedule = { interval: 'once', runAt: '2027-01-01T10:00:00.000Z', scheduleHour: 0, scheduleMinute: 0, scheduleDay: 0 };
 		automationService.setAutomations([
 			automation({ id: 'scheduled', purpose: 'scheduledChat', schedule }),
+			automation({ id: 'dispatched', name: 'Dispatched scheduled chat', purpose: 'scheduledChat', schedule, oneTimeDispatchedAt: schedule.runAt }),
 			automation({ id: 'ordinary-once', schedule }),
 			automation({ id: 'recurring' }),
 		]);
+		automationService.setRuns([run({ automationId: 'dispatched' })]);
+		stubSessionsHostLayout(instantiationService);
+		const view = AccessibleViewRegistry.getImplementations().find(implementation => implementation.name === 'sessions-automations-view')!;
+		const provider = disposables.add(instantiationService.invokeFunction(accessor => view.getProvider(accessor))!);
 		const cardCount = () => widget.element.querySelectorAll('.automations-card-wrapper').length;
-		const before = cardCount();
+		const snapshot = () => ({
+			cards: cardCount(),
+			history: widget.element.querySelectorAll('.automations-history .session-item').length,
+			accessible: provider.provideContent().includes('Dispatched scheduled chat'),
+		});
+		const before = snapshot();
 		const setEnabled = async (value: boolean) => {
 			await configurationService.setUserConfiguration(SESSIONS_SEND_LATER_ENABLED_SETTING, value);
 			configurationService.onDidChangeConfigurationEmitter.fire({
@@ -947,18 +1118,48 @@ suite('AutomationsCardsWidget', () => {
 			});
 		};
 		await setEnabled(true);
-		const whileEnabled = cardCount();
+		const whileEnabled = snapshot();
 		await setEnabled(false);
-		assert.deepStrictEqual({ before, whileEnabled, after: cardCount(), storedDefinitions: automationService.automations.get().length }, {
-			before: 3, whileEnabled: 2, after: 3, storedDefinitions: 3,
+		assert.deepStrictEqual({ before, whileEnabled, after: snapshot(), storedDefinitions: automationService.automations.get().length }, {
+			before: { cards: 4, history: 1, accessible: true },
+			whileEnabled: { cards: 2, history: 0, accessible: false },
+			after: { cards: 4, history: 1, accessible: true }, storedDefinitions: 4,
 		});
 	});
 
-	test('disabled cards stay in their ownership sections, sort last, and only personal cards are filtered', () => {
+	for (const sendLaterEnabled of [false, true]) {
+		test(`retained scheduled history respects Send Later without hiding ordinary history (enabled: ${sendLaterEnabled})`, async () => {
+			const { widget, automationService, configurationService, instantiationService } = setup();
+			await configurationService.setUserConfiguration(SESSIONS_SEND_LATER_ENABLED_SETTING, sendLaterEnabled);
+			automationService.historyStates.set(AUTOMATION_ID, 'retained');
+			automationService.historyStates.set('scheduled', 'retained');
+			automationService.setRuns([
+				run(),
+				run({ id: 'scheduled-run', automationId: 'scheduled', purpose: 'scheduledChat', status: 'failed', sessionResource: SECOND_SESSION_RESOURCE }),
+			]);
+			stubSessionsHostLayout(instantiationService);
+			const view = AccessibleViewRegistry.getImplementations().find(implementation => implementation.name === 'sessions-automations-view')!;
+			const provider = disposables.add(instantiationService.invokeFunction(accessor => view.getProvider(accessor))!);
+			const content = provider.provideContent();
+			assert.deepStrictEqual({
+				history: widget.element.querySelectorAll('.automations-history .session-item').length,
+				ordinaryAccessible: content.includes('Daily review, Completed, started'),
+				scheduledAccessible: content.includes('Daily review, Failed, started'),
+			}, { history: sendLaterEnabled ? 2 : 4, ordinaryAccessible: true, scheduledAccessible: !sendLaterEnabled });
+		});
+	}
+
+	function hiddenDisabledStorage(): InMemoryStorageService {
+		const storage = disposables.add(new InMemoryStorageService());
+		setShowDisabledAutomations(storage, false);
+		return storage;
+	}
+
+	test('disabled cards are shown by default, sort last, and are filtered in both ownership sections', () => {
 		const { widget, automationService, disabledFilter, toggleDisabled } = setup('archive', NullHoverService, undefined, disposables.add(new InMemoryStorageService()));
 		const items = [
 			automation({ id: 'local-disabled', name: 'Local disabled', enabled: false }),
-			automation({ id: 'shared-disabled', name: 'Shared disabled', ownership: 'repository', enabled: false }),
+			automation({ id: 'shared-disabled', name: 'Shared disabled', ownership: 'repository', isCreatedByCurrentUser: true, enabled: false }),
 			automation({ id: 'cloud-disabled', name: 'Cloud disabled', ownership: 'user', target: { ...workspaceTarget(), providerId: 'cloud' }, enabled: false }),
 			automation({ id: 'local', name: 'Local enabled' }),
 			automation({ id: 'shared', name: 'Shared enabled', ownership: 'repository' }),
@@ -975,35 +1176,35 @@ suite('AutomationsCardsWidget', () => {
 		for (const state of ['ready', 'loading', 'error', 'unavailable'] as const) {
 			automationService.setCatalogueState(state);
 			assert.deepStrictEqual({
-				initially, shown: cards(), checked: disabledFilter().checked,
+				initially, hidden: cards(), checked: disabledFilter().checked,
 				open: sections[0].open, history: widget.element.querySelector('.automations-history'),
 				checkbox: widget.element.querySelector('[role="checkbox"]'),
 			}, {
-				initially: [['Local enabled', 'Cloud enabled'], ['Shared enabled', 'Shared disabled']],
-				shown: [['Local enabled', 'Cloud enabled', 'Local disabled', 'Cloud disabled'], ['Shared enabled', 'Shared disabled']],
-				checked: true, open: true, history, checkbox: null,
+				initially: [['Local enabled', 'Cloud enabled', 'Local disabled', 'Cloud disabled'], ['Shared enabled', 'Shared disabled']],
+				hidden: [['Local enabled', 'Cloud enabled'], ['Shared enabled']],
+				checked: false, open: true, history, checkbox: null,
 			});
 		}
 		toggleDisabled();
 		assert.deepStrictEqual({ cards: cards(), checked: disabledFilter().checked, open: sections[0].open }, {
-			cards: initially, checked: false, open: true,
+			cards: initially, checked: true, open: true,
 		});
 	});
 
 	test('delayed storage echoes do not reverse the current disabled filter or subsequent clicks', () => {
-		const storage = disposables.add(new InMemoryStorageService());
+		const storage = hiddenDisabledStorage();
 		const { widget, automationService, disabledFilter, toggleDisabled } = setup('archive', NullHoverService, undefined, storage);
 		automationService.setAutomations([automation({ enabled: false })]);
 		const card = widget.element.querySelector<HTMLElement>('.automations-card-wrapper')!;
 		const state = () => ({ checked: disabledFilter().checked, display: card.style.display });
 		toggleDisabled();
-		storage.store(SHOW_DISABLED_AUTOMATIONS_STORAGE_KEY, false, StorageScope.PROFILE, StorageTarget.MACHINE, true);
+		setShowDisabledAutomations(storage, false);
 		automationService.setCatalogueState('loading');
 		const afterStaleEcho = state();
 		toggleDisabled();
 		const afterNextClick = state();
 		toggleDisabled();
-		assert.deepStrictEqual({ afterStaleEcho, afterNextClick, afterFinalClick: state(), stored: storage.getBoolean(SHOW_DISABLED_AUTOMATIONS_STORAGE_KEY, StorageScope.PROFILE) }, {
+		assert.deepStrictEqual({ afterStaleEcho, afterNextClick, afterFinalClick: state(), stored: getShowDisabledAutomations(storage) }, {
 			afterStaleEcho: { checked: true, display: '' },
 			afterNextClick: { checked: false, display: 'none' },
 			afterFinalClick: { checked: true, display: '' },
@@ -1012,7 +1213,7 @@ suite('AutomationsCardsWidget', () => {
 	});
 
 	test('disabled filter menu exposes its checked state and supports keyboard activation', async () => {
-		const { widget, automationService, commandService, disabledFilter, toggleDisabled } = setup();
+		const { widget, automationService, commandService, disabledFilter, toggleDisabled } = setup('archive', NullHoverService, undefined, hiddenDisabledStorage());
 		automationService.setAutomations([automation({ enabled: false })]);
 		const execute = stub(commandService, 'executeCommand').callsFake(async () => toggleDisabled());
 		disposables.add(toDisposable(() => execute.restore()));
@@ -1035,19 +1236,26 @@ suite('AutomationsCardsWidget', () => {
 	});
 
 	test('filtering disabled personal automations exposes the personal empty state alongside shared cards', () => {
-		const { widget, automationService } = setup('archive', NullHoverService, undefined, disposables.add(new InMemoryStorageService()));
+		const { widget, automationService } = setup('archive', NullHoverService, undefined, hiddenDisabledStorage());
 		automationService.setAutomations([automation({ enabled: false }), automation({ id: 'shared', ownership: 'repository' })]);
 		const templates = widget.element.querySelector<HTMLDetailsElement>('.automations-built-in-templates')!;
 		const disabled = widget.element.querySelector<HTMLElement>('.automations-card-wrapper')!;
+		const empty = widget.element.querySelector<HTMLElement>('.automations-ownership-empty')!;
 		assert.deepStrictEqual({
 			templatesVisible: templates.checkVisibility(), disabledDisplay: disabled.style.display,
 			onboardingAvailable: !!resolveOnboardingTarget(getWindow(widget.element), 'sessions.automations.templates'),
-			emptyVisible: widget.element.querySelector<HTMLElement>('.automations-ownership-empty')!.checkVisibility(),
-		}, { templatesVisible: true, disabledDisplay: 'none', onboardingAvailable: true, emptyVisible: true });
+			emptyVisible: empty.checkVisibility(),
+			title: empty.querySelector('h3')?.textContent,
+			description: empty.querySelector('p')?.textContent,
+			createVisible: empty.querySelector<HTMLElement>('.automations-cards-create-button')!.checkVisibility(),
+		}, {
+			templatesVisible: true, disabledDisplay: 'none', onboardingAvailable: true, emptyVisible: true,
+			title: 'No enabled automations', description: 'Your disabled automations are hidden. Show disabled', createVisible: true,
+		});
 	});
 
 	test('only hidden disabled automations show the empty state and templates until revealed', () => {
-		const { widget, automationService, toggleDisabled } = setup();
+		const { widget, automationService, toggleDisabled } = setup('archive', NullHoverService, undefined, hiddenDisabledStorage());
 		automationService.setCatalogueState('ready');
 		automationService.setAutomations([
 			automation({ enabled: false }),
@@ -1071,7 +1279,7 @@ suite('AutomationsCardsWidget', () => {
 	});
 
 	test('hidden disabled automations have accessible guidance until revealed or enabled', () => {
-		const { widget, automationService, toggleDisabled } = setup();
+		const { widget, automationService, toggleDisabled } = setup('archive', NullHoverService, undefined, hiddenDisabledStorage());
 		automationService.setAutomations([automation({ enabled: false })]);
 		const summary = widget.element.querySelector<HTMLElement>('.automations-ownership-summary')!;
 		const descriptions = [summary.getAttribute('aria-description')];
@@ -1089,6 +1297,85 @@ suite('AutomationsCardsWidget', () => {
 		]);
 	});
 
+	for (const shared of [false, true]) {
+		test(`empty state reveals hidden disabled automations by keyboard and remembers the choice (shared=${shared})`, () => {
+			const storage = hiddenDisabledStorage();
+			const { widget, automationService, disabledFilter, toggleDisabled } = setup('archive', NullHoverService, undefined, storage);
+			automationService.setCatalogueState('ready');
+			automationService.setAutomations([
+				automation({ enabled: false }),
+				...(shared ? [automation({ id: 'shared', ownership: 'repository' })] : []),
+			]);
+			const empty = widget.element.querySelector<HTMLElement>(shared
+				? '.automations-ownership-empty'
+				: '.automations-cards-scroll-content > .automations-cards-empty')!;
+			const reveal = empty.querySelector<HTMLElement>('.monaco-link')!;
+			const before = {
+				title: empty.querySelector('h3')?.textContent,
+				description: empty.querySelector('p')?.textContent,
+				visible: reveal.checkVisibility(),
+				emphasized: reveal.querySelector('em')?.textContent,
+			};
+			reveal.focus();
+			dispatchKeydown(reveal, { key: 'Enter', keyCode: 13 });
+			const shown = {
+				checked: disabledFilter().checked,
+				stored: getShowDisabledAutomations(storage),
+				cardVisible: widget.element.querySelector<HTMLElement>('.automations-card-wrapper')!.checkVisibility(),
+				focusedCard: document.activeElement === widget.element.querySelector('.automations-card-main'),
+				revealVisible: reveal.checkVisibility(),
+			};
+			toggleDisabled();
+			automationService.setAutomations(shared ? [automation({ id: 'shared', ownership: 'repository' })] : []);
+			assert.deepStrictEqual({ before, shown, removed: { title: empty.querySelector('h3')?.textContent, revealVisible: reveal.checkVisibility() } }, {
+				before: { title: 'No enabled automations', description: 'Your disabled automations are hidden. Show disabled', visible: true, emphasized: 'Show disabled' },
+				shown: { checked: true, stored: true, cardVisible: true, focusedCard: true, revealVisible: false },
+				removed: { title: 'No automations yet', revealVisible: false },
+			});
+		});
+	}
+
+	test('hidden disabled shared cards hide their section until revealed from view options', () => {
+		const storage = hiddenDisabledStorage();
+		const { widget, automationService, disabledFilter, toggleDisabled } = setup('archive', NullHoverService, undefined, storage);
+		setShowSharedAutomationsByOthers(storage, true);
+		automationService.setCatalogueState('ready');
+		automationService.setAutomations([
+			automation({ id: 'personal', name: 'Personal enabled' }),
+			automation({ id: 'own-shared', ownership: 'repository', isCreatedByCurrentUser: true, enabled: false }),
+			automation({ id: 'other-shared', ownership: 'repository', isCreatedByCurrentUser: false, enabled: false }),
+		]);
+		const sections = [...widget.element.querySelectorAll<HTMLElement>('.automations-ownership-section')];
+		const state = () => sections.map(section => ({
+			visible: section.checkVisibility(),
+			cards: [...section.querySelectorAll<HTMLElement>('.automations-card-wrapper')].filter(card => card.checkVisibility()).length,
+			guidance: section.querySelector('summary')!.getAttribute('aria-description'),
+		}));
+		const before = state();
+		toggleDisabled();
+		const shown = state();
+		toggleDisabled();
+		assert.deepStrictEqual({
+			before, shown, hiddenAgain: state(), checked: disabledFilter().checked,
+			stored: getShowDisabledAutomations(storage),
+			sharedEmptyStates: sections[1].querySelectorAll('.automations-ownership-empty').length,
+		}, {
+			before: [
+				{ visible: true, cards: 1, guidance: 'Disabled automations are hidden. Use View options, then Show disabled automations to reveal them.' },
+				{ visible: false, cards: 0, guidance: 'These automations are visible to anyone with repository access, and can be edited by anyone with write access. Disabled automations are hidden. Use View options, then Show disabled automations to reveal them.' },
+			],
+			shown: [
+				{ visible: true, cards: 1, guidance: null },
+				{ visible: true, cards: 2, guidance: 'These automations are visible to anyone with repository access, and can be edited by anyone with write access.' },
+			],
+			hiddenAgain: [
+				{ visible: true, cards: 1, guidance: 'Disabled automations are hidden. Use View options, then Show disabled automations to reveal them.' },
+				{ visible: false, cards: 0, guidance: 'These automations are visible to anyone with repository access, and can be edited by anyone with write access. Disabled automations are hidden. Use View options, then Show disabled automations to reveal them.' },
+			],
+			checked: false, stored: false, sharedEmptyStates: 0,
+		});
+	});
+
 	test('template onboarding opens templates alongside disabled shared automations', async () => {
 		const { widget, automationService } = setup('archive', NullHoverService, undefined, disposables.add(new InMemoryStorageService()));
 		automationService.setAutomations([automation({ ownership: 'repository', enabled: false })]);
@@ -1104,12 +1391,182 @@ suite('AutomationsCardsWidget', () => {
 		assert.deepStrictEqual({ before, after: [templates.open, disabled.style.display] }, { before: [false, ''], after: [true, ''] });
 	});
 
+	for (const mixed of [false, true]) {
+		test(`templates remain visible when all shared and personal cards are hidden (mixed=${mixed})`, () => {
+			const { widget, automationService } = setup('archive', NullHoverService, undefined, hiddenDisabledStorage());
+			automationService.setCatalogueState('ready');
+			automationService.setAutomations([
+				automation({ id: 'shared', ownership: 'repository', isCreatedByCurrentUser: true, enabled: false }),
+				...(mixed ? [automation({ enabled: false })] : []),
+			]);
+			const templates = widget.element.querySelector<HTMLElement>('.automations-built-in-templates')!;
+			assert.deepStrictEqual({
+				visible: templates.checkVisibility(),
+				inTemplateContainer: templates.parentElement?.classList.contains('automations-templates'),
+			}, { visible: true, inTemplateContainer: true });
+		});
+	}
+
+	test('shared section retains access guidance while hidden-card guidance changes', () => {
+		const { widget, automationService, toggleDisabled } = setup('archive', NullHoverService, undefined, hiddenDisabledStorage());
+		const shared = automation({ id: 'shared', ownership: 'repository', isCreatedByCurrentUser: true });
+		automationService.setAutomations([shared, { ...shared, id: 'disabled', enabled: false }]);
+		const summary = widget.element.querySelectorAll('summary.automations-ownership-summary')[1];
+		const hidden = summary.getAttribute('aria-description');
+		toggleDisabled();
+		assert.deepStrictEqual({ hidden, shown: summary.getAttribute('aria-description') }, {
+			hidden: 'These automations are visible to anyone with repository access, and can be edited by anyone with write access. Disabled automations are hidden. Use View options, then Show disabled automations to reveal them.',
+			shown: 'These automations are visible to anyone with repository access, and can be edited by anyone with write access.',
+		});
+	});
+
+	test('refresh enabling the last hidden shared card reveals its section without moving focus', () => {
+		const { widget, automationService } = setup('archive', NullHoverService, undefined, hiddenDisabledStorage());
+		const personal = automation();
+		const shared = automation({ id: 'shared', ownership: 'repository', isCreatedByCurrentUser: true, enabled: false });
+		automationService.setAutomations([personal, shared]);
+		const section = widget.element.querySelectorAll<HTMLElement>('.automations-ownership-section')[1];
+		const personalCard = widget.element.querySelector<HTMLElement>('.automations-card-main')!;
+		personalCard.focus();
+		const personalSummary = widget.element.querySelector('.automations-ownership-summary')!;
+		const hiddenGuidance = personalSummary.getAttribute('aria-description');
+		automationService.setAutomations([personal, { ...shared, enabled: true }]);
+		assert.deepStrictEqual({
+			focusedPersonal: document.activeElement === personalCard,
+			focusVisible: (document.activeElement as HTMLElement).checkVisibility(),
+			sharedVisible: section.checkVisibility(),
+			hiddenGuidance,
+			shownGuidance: personalSummary.getAttribute('aria-description'),
+		}, {
+			focusedPersonal: true, focusVisible: true, sharedVisible: true,
+			hiddenGuidance: 'Disabled automations are hidden. Use View options, then Show disabled automations to reveal them.',
+			shownGuidance: null,
+		});
+	});
+
+	for (const name of ['sessions-automations-help', 'sessions-automations-view']) {
+		for (const sharedEnabled of [false, true]) {
+			test(`${name} restores visible focus after a refresh (sharedEnabled=${sharedEnabled})`, () => {
+				const { widget, automationService, instantiationService } = setup('archive', NullHoverService, undefined, hiddenDisabledStorage());
+				automationService.setCatalogueState('ready');
+				const personal = automation();
+				const shared = automation({ id: 'shared', ownership: 'repository' });
+				automationService.setAutomations([personal, shared]);
+				const sections = [...widget.element.querySelectorAll<HTMLElement>('.automations-ownership-section')];
+				const personalSummary = sections[0].querySelector<HTMLElement>('summary')!;
+				const sharedSummary = sections[1].querySelector<HTMLElement>('summary')!;
+				const focusedParts: Parts[] = [];
+				instantiationService.stub(IAgentWorkbenchLayoutService, new class extends mock<IAgentWorkbenchLayoutService>() {
+					override focusPart(part: Parts): void {
+						focusedParts.push(part);
+						personalSummary.focus();
+					}
+				}());
+				stubSessionsHostLayout(instantiationService);
+				sharedSummary.focus();
+				const implementation = AccessibleViewRegistry.getImplementations().find(implementation => implementation.name === name)!;
+				const provider = disposables.add(instantiationService.invokeFunction(accessor => implementation.getProvider(accessor))!);
+				const accessibleEditor = $('button');
+				document.body.append(accessibleEditor);
+				disposables.add(toDisposable(() => accessibleEditor.remove()));
+				accessibleEditor.focus();
+				automationService.setAutomations([personal, { ...shared, enabled: sharedEnabled }]);
+				provider.onClose();
+				assert.deepStrictEqual({
+					sharedVisible: sections[1].checkVisibility(),
+					restoredSummary: document.activeElement === (sharedEnabled ? sharedSummary : personalSummary),
+					focusVisible: (document.activeElement as HTMLElement).checkVisibility(),
+					focusedParts,
+				}, {
+					sharedVisible: sharedEnabled, restoredSummary: true, focusVisible: true,
+					focusedParts: sharedEnabled ? [] : [Parts.CUSTOM_VIEW_GRID_PART],
+				});
+			});
+		}
+	}
+
+	test('filtering the shared section while its collapsed summary is focused restores visible focus', () => {
+		const { widget, automationService, toggleDisabled } = setup();
+		automationService.setCatalogueState('ready');
+		automationService.setAutomations([automation(), automation({ id: 'shared', ownership: 'repository', enabled: false })]);
+		const sections = [...widget.element.querySelectorAll<HTMLDetailsElement>('.automations-ownership-section')];
+		sections[1].open = false;
+		sections[1].querySelector<HTMLElement>('summary')!.focus();
+		toggleDisabled();
+		const hidden = {
+			sharedVisible: sections[1].checkVisibility(),
+			focusedPersonal: document.activeElement === sections[0].querySelector('summary'),
+			focusVisible: (document.activeElement as HTMLElement).checkVisibility(),
+		};
+		toggleDisabled();
+		assert.deepStrictEqual({ hidden, shown: { visible: sections[1].checkVisibility(), expanded: sections[1].open } }, {
+			hidden: { sharedVisible: false, focusedPersonal: true, focusVisible: true },
+			shown: { visible: true, expanded: false },
+		});
+	});
+
+	for (const shared of [false, true]) {
+		test(`revealing a read-only automation focuses its section instead of a disabled edit button (shared=${shared})`, () => {
+			const { widget, automationService } = setup('archive', NullHoverService, undefined, hiddenDisabledStorage());
+			automationService.canUpdate = false;
+			automationService.setCatalogueState('ready');
+			automationService.setAutomations([automation({ enabled: false, ...(shared ? { ownership: 'repository', isCreatedByCurrentUser: true } : {}) })]);
+			const reveal = widget.element.querySelector<HTMLElement>('.automations-cards-scroll-content > .automations-cards-empty .monaco-link')!;
+			reveal.focus();
+			dispatchKeydown(reveal, { key: 'Enter', keyCode: 13 });
+			const section = widget.element.querySelectorAll<HTMLElement>('.automations-ownership-section')[shared ? 1 : 0];
+			assert.deepStrictEqual({
+				editDisabled: section.querySelector<HTMLButtonElement>('.automations-card-main')?.disabled,
+				focusedSummary: document.activeElement === section.querySelector('summary'),
+				focusVisible: (document.activeElement as HTMLElement).checkVisibility(),
+			}, { editDisabled: true, focusedSummary: true, focusVisible: true });
+		});
+	}
+
+	test('editing the last shared card out of the filter restores focus to the personal section', async () => {
+		const { widget, automationService, automationDialogService } = setup('archive', NullHoverService, undefined, hiddenDisabledStorage());
+		automationService.setCatalogueState('ready');
+		const shared = automation({ id: 'shared', ownership: 'repository', isCreatedByCurrentUser: true });
+		automationService.setAutomations([automation(), shared]);
+		automationDialogService.result = { kind: 'update', id: shared.id, value: { enabled: false } };
+		automationDialogService.beforeReturn = () => (document.activeElement as HTMLElement).blur();
+		const section = widget.element.querySelectorAll<HTMLElement>('.automations-ownership-section')[1];
+		const main = section.querySelector<HTMLButtonElement>('.automations-card-main')!;
+		main.focus();
+		main.click();
+		await timeout(0);
+		assert.deepStrictEqual({
+			focusedPersonal: document.activeElement === widget.element.querySelector('.automations-ownership-summary'),
+			sharedVisible: section.checkVisibility(),
+			focusVisible: (document.activeElement as HTMLElement).checkVisibility(),
+		}, { focusedPersonal: true, sharedVisible: false, focusVisible: true });
+	});
+
+	test('creating a disabled shared card restores focus to the shared section', async () => {
+		const { widget, automationService, automationDialogService } = setup('archive', NullHoverService, undefined, hiddenDisabledStorage());
+		automationService.setCatalogueState('ready');
+		const existing = automation({ id: 'existing-shared', ownership: 'repository', isCreatedByCurrentUser: true });
+		automationService.setAutomations([existing]);
+		const created = automation({ id: 'created-shared', ownership: 'repository', isCreatedByCurrentUser: true, enabled: false });
+		const create = stub(automationService, 'createAutomation').callsFake(async () => {
+			automationService.setAutomations([existing, created]);
+			return created;
+		});
+		disposables.add(toDisposable(() => create.restore()));
+		automationDialogService.result = { kind: 'create', value: created };
+		const template = widget.element.querySelector<HTMLButtonElement>('.automations-template-card')!;
+		template.focus();
+		template.click();
+		await timeout(0);
+		assert.strictEqual(document.activeElement, widget.element.querySelectorAll('.automations-ownership-summary')[1]);
+	});
+
 	test('show disabled remembers its choice through recreation and empty/refill', () => {
-		const storage = disposables.add(new InMemoryStorageService());
+		const storage = hiddenDisabledStorage();
 		const first = setup('archive', NullHoverService, undefined, storage);
 		first.automationService.setAutomations([automation({ enabled: false })]);
 		first.toggleDisabled();
-		assert.strictEqual(storage.getBoolean(SHOW_DISABLED_AUTOMATIONS_STORAGE_KEY, StorageScope.PROFILE), true);
+		assert.strictEqual(getShowDisabledAutomations(storage), true);
 		first.widget.dispose();
 		const { widget, automationService, disabledFilter, toggleDisabled } = setup('archive', NullHoverService, undefined, storage);
 		const state = () => ({
@@ -1131,7 +1588,7 @@ suite('AutomationsCardsWidget', () => {
 	for (const showDisabled of [false, true]) {
 		test(`disabled card transitions preserve visible focus (showDisabled=${showDisabled})`, () => {
 			const storage = disposables.add(new InMemoryStorageService());
-			storage.store(SHOW_DISABLED_AUTOMATIONS_STORAGE_KEY, showDisabled, StorageScope.PROFILE, StorageTarget.MACHINE);
+			setShowDisabledAutomations(storage, showDisabled);
 			const { widget, automationService, toggleDisabled } = setup('archive', NullHoverService, undefined, storage);
 			automationService.setCatalogueState('ready');
 			automationService.setAutomations([automation()]);
@@ -1150,7 +1607,7 @@ suite('AutomationsCardsWidget', () => {
 	}
 
 	test('hidden disabled automations preserve incomplete catalogue states and visible focus guidance', () => {
-		const { widget, automationService } = setup();
+		const { widget, automationService } = setup('archive', NullHoverService, undefined, hiddenDisabledStorage());
 		const states = (['loading', 'unavailable', 'error'] as const).map(catalogueState => {
 			automationService.setCatalogueState(catalogueState);
 			automationService.setAutomations([automation()]);
@@ -1173,7 +1630,7 @@ suite('AutomationsCardsWidget', () => {
 	});
 
 	test('editing a card out of the filter repairs failed dialog focus restoration', async () => {
-		const { widget, automationService, automationDialogService } = setup('archive', NullHoverService, undefined, disposables.add(new InMemoryStorageService()));
+		const { widget, automationService, automationDialogService } = setup('archive', NullHoverService, undefined, hiddenDisabledStorage());
 		automationService.setCatalogueState('ready');
 		const item = automation();
 		automationService.setAutomations([item]);
@@ -1230,6 +1687,35 @@ suite('AutomationsCardsWidget', () => {
 			fallback: { details: ['owner/private', 'Cancelled', 'now'], cancelledInLabel: true },
 			completedNative: { details: ['workspace', 'now'], cancelledInLabel: false },
 		});
+	});
+
+	test('loaded automation history keeps metadata separators through status changes', async () => {
+		const { widget, automationService } = setup();
+		automationService.setAutomations([automation()]);
+		const loadedRun = run({ externalResource: URI.parse('https://github.com/owner/private/tasks/exact') });
+		const fallback = run({ id: 'fallback', sessionResource: undefined, externalResource: URI.parse('https://github.com/owner/private/tasks/fallback') });
+		const snapshots = [];
+		for (const status of ['completed', 'running', 'completed'] as const) {
+			automationService.setRuns([{ ...loadedRun, status }, { ...fallback, status }]);
+			await waitForSessionActions();
+			snapshots.push(['.automations-run-session-list .session-item', '.automations-temporary-run'].map(selector => {
+				const row = widget.element.querySelector(selector)!;
+				return [...row.querySelectorAll<HTMLElement>('.session-separator')]
+					.filter(separator => getWindow(separator).getComputedStyle(separator).display !== 'none')
+					.map(separator => ({
+						content: getWindow(separator).getComputedStyle(separator, '::before').content,
+						hidden: separator.getAttribute('aria-hidden'),
+						next: separator.nextElementSibling?.classList.item(0),
+					}));
+			}));
+		}
+		const timeSeparator = { content: '"·"', hidden: 'true', next: 'session-time' };
+		const statusSeparator = { content: '"·"', hidden: 'true', next: 'session-description' };
+		assert.deepStrictEqual(snapshots, [
+			[[timeSeparator], [timeSeparator]],
+			[[statusSeparator, timeSeparator], [statusSeparator, timeSeparator]],
+			[[timeSeparator], [timeSeparator]],
+		]);
 	});
 
 	test('native cloud rows announce the status shown before the time', async () => {
@@ -1457,6 +1943,35 @@ suite('AutomationsCardsWidget', () => {
 		assert.deepStrictEqual({ initiallyVisible, hidden, restored: hasRefresh() }, { initiallyVisible: true, hidden: true, restored: true });
 	});
 
+	test('header Create with Agent follows visible cards rather than hidden disabled definitions', () => {
+		const { automationService, contextKeyService, instantiationService, widget, toggleDisabled } = setup('archive', NullHoverService, undefined, hiddenDisabledStorage());
+		automationService.setCatalogueState('ready');
+		const state = () => ({
+			header: instantiationService.get(IMenuService).getMenuActions(AgentsWindowMenus.CustomViewAutomations, contextKeyService)
+				.flatMap(([, actions]) => actions).some(action => action.id === 'sessions.automations.createWithAgent'),
+			emptyCreate: [...widget.element.querySelectorAll<HTMLElement>('.automations-cards-empty .automations-cards-create-button')].some(button => button.checkVisibility()),
+		});
+		const states = [state()];
+		automationService.setAutomations([automation({ enabled: false })]);
+		states.push(state());
+		toggleDisabled();
+		states.push(state());
+		toggleDisabled();
+		states.push(state());
+		automationService.setAutomations([automation({ enabled: false }), automation({ id: 'shared', ownership: 'repository' })]);
+		states.push(state());
+		automationService.setAutomations([automation({ enabled: false }), automation({ id: 'shared', ownership: 'repository', isCreatedByCurrentUser: true, enabled: false })]);
+		states.push(state());
+		assert.deepStrictEqual(states, [
+			{ header: false, emptyCreate: true },
+			{ header: false, emptyCreate: true },
+			{ header: true, emptyCreate: false },
+			{ header: false, emptyCreate: true },
+			{ header: true, emptyCreate: true },
+			{ header: false, emptyCreate: true },
+		]);
+	});
+
 	test('header offers Create with Agent followed by Create Manually with Import Automation in its dropdown', async () => {
 		const { actionFactories, automationService, commandService, contextKeyService, contextMenuService, instantiationService, widget } = setup();
 		const loadingTarget = widget.element.querySelector('.automations-cards-loading [data-onboarding-id="sessions.automations.create"]')!;
@@ -1565,6 +2080,28 @@ suite('AutomationsCardsWidget', () => {
 				afterDismissal: { prompts: continues ? 1 : 0, commands: continues ? 1 : 0, eligible: aborted },
 				prompts: continues ? 2 : 1,
 				commands: Array.from({ length: continues ? 2 : 1 }, () => ['workbench.action.sessions.newChat', { prompt: '/automate ', prefillPrompt: true }]),
+			});
+		});
+	}
+
+	for (const replace of [false, true]) {
+		test(`Create with Agent without introduction preserves draft confirmation (replace: ${replace})`, async () => {
+			const { commandService, dialogService, instantiationService } = setup();
+			disposables.add(onboardingScenarioRegistry.register(createAutomationsTour()));
+			instantiationService.stub(INewSessionComposerService, { hasDraftInput: true });
+			dialogService.promptButtonIndex = replace ? 0 : -1;
+			const execute = stub(commandService, 'executeCommand').resolves();
+			disposables.add(toDisposable(() => execute.restore()));
+			let introductions = 0;
+			instantiationService.stub(IOnboardingScenarioService, {
+				shouldShowNudge: () => true,
+				runScenario: async () => { introductions++; return OnboardingOutcome.Completed; },
+			});
+			await instantiationService.invokeFunction(accessor => CommandsRegistry.getCommand('sessions.automations.createWithAgent')!.handler(accessor, { skipIntroduction: true }));
+			assert.deepStrictEqual({ introductions, prompts: dialogService.prompts.length, commands: execute.args }, {
+				introductions: 0,
+				prompts: 1,
+				commands: replace ? [['workbench.action.sessions.newChat', { prompt: '/automate ', prefillPrompt: true }]] : [],
 			});
 		});
 	}
@@ -1949,23 +2486,39 @@ suite('AutomationsCardsWidget', () => {
 		const { widget, automationService } = setup();
 		automationService.setAutomations([automation()]);
 		const updatedAt = new Date().toISOString();
-		automationService.setRuns([run({
+		const cloudRun = run({
 			sessionResource: undefined, externalResource: URI.parse('https://github.com/owner/private/tasks/task'),
 			startedAt: '2026-01-01T00:00:00Z', updatedAt, status: 'completed',
-		})]);
+		});
+		automationService.setRuns([cloudRun]);
 		const row = widget.element.querySelector('.automations-temporary-run')!;
 		const details = row.querySelector('.session-details-row')!;
+		const separators = details.querySelectorAll<HTMLElement>('.session-separator');
+		const separatorStyles = () => [...separators].map(separator => ({
+			display: getWindow(separator).getComputedStyle(separator).display,
+			content: getWindow(separator).getComputedStyle(separator, '::before').content,
+		}));
+		const completedSeparators = separatorStyles();
+		automationService.setRuns([{ ...cloudRun, status: 'running' }]);
+		const runningSeparators = separatorStyles();
+		automationService.setRuns([cloudRun]);
 		assert.deepStrictEqual({
 			cloud: !!details.querySelector('.session-details-icon .codicon-cloud-compact'),
 			repository: details.querySelector('.session-badge')?.textContent,
-			separators: details.querySelectorAll('.session-separator.has-separator').length,
+			completedSeparators,
+			runningSeparators,
 			time: details.querySelector('.session-time')?.textContent,
 			description: details.querySelector('.session-description')?.textContent,
 			accessibleStatus: row.getAttribute('aria-label')?.includes('Completed on GitHub'),
-		}, { cloud: true, repository: 'owner/private', separators: 1, time: 'now', description: '', accessibleStatus: true });
+		}, {
+			cloud: true, repository: 'owner/private',
+			completedSeparators: [{ display: 'none', content: 'none' }, { display: 'block', content: '"·"' }],
+			runningSeparators: [{ display: 'block', content: '"·"' }, { display: 'block', content: '"·"' }],
+			time: 'now', description: '', accessibleStatus: true,
+		});
 	});
 
-	test('event trigger labels remain visible throughout history row hover and focus states', async () => {
+	test('event trigger labels stay visible next to the row actions throughout history row hover and focus states', async () => {
 		const { widget, automationService, configurationService, sessionsManagementService } = setup();
 		configurationService.setUserConfiguration(SESSIONS_LIST_EXTERNAL_APPLICATION_BADGE_SETTING, ExternalSessionApplicationBadgeMode.Title);
 		sessionsManagementService.setApplication('github/issue_labeled', 'Issue labeled');
@@ -1974,10 +2527,15 @@ suite('AutomationsCardsWidget', () => {
 		await waitForSessionActions();
 		const row = widget.element.querySelector<HTMLElement>('.automations-run-session-list .monaco-list-row')!;
 		const badge = row.querySelector<HTMLElement>('.session-external-application-badge-title')!;
+		const toolbar = row.querySelector<HTMLElement>('.session-title-toolbar')!;
 		const display = () => getWindow(badge).getComputedStyle(badge).display;
 		const atRest = display();
 		row.classList.add('hovered');
 		const hovered = display();
+		// Pointing at the label must not swap out the row's actions, such as Open on GitHub, next to it.
+		badge.dispatchEvent(new MouseEvent('mouseenter'));
+		const labelHovered = { label: display(), actions: getWindow(toolbar).getComputedStyle(toolbar).display };
+		badge.dispatchEvent(new MouseEvent('mouseleave'));
 		row.classList.remove('hovered');
 		row.classList.add('focused');
 		const focused = display();
@@ -1985,12 +2543,14 @@ suite('AutomationsCardsWidget', () => {
 			text: badge.textContent,
 			atRest,
 			hovered,
+			labelHovered,
 			focused,
 			accessible: row.getAttribute('aria-label')?.includes('created in Issue labeled'),
 		}, {
 			text: 'Issue labeled',
 			atRest: 'flex',
 			hovered: 'flex',
+			labelHovered: { label: 'flex', actions: 'block' },
 			focused: 'flex',
 			accessible: true,
 		});
@@ -2065,8 +2625,9 @@ suite('AutomationsCardsWidget', () => {
 		assert.strictEqual(capability.callCount, 0);
 	});
 
-	test('shared creator preference filters cards, history and accessible content without changing the catalogue', async () => {
-		const { widget, automationService, configurationService, instantiationService } = setup();
+	test('shared creator preference filters cards, history and accessible content without changing the catalogue', () => {
+		const { widget, automationService, instantiationService } = setup();
+		const storageService = instantiationService.get(IStorageService);
 		instantiationService.stub(IAgentWorkbenchLayoutService, new class extends mock<IAgentWorkbenchLayoutService>() { });
 		stubSessionsHostLayout(instantiationService);
 		const accessibleView = AccessibleViewRegistry.getImplementations().find(implementation => implementation.name === 'sessions-automations-view')!;
@@ -2093,18 +2654,9 @@ suite('AutomationsCardsWidget', () => {
 			};
 		};
 		const before = snapshot();
-		const setPreference = async (value: boolean) => {
-			await configurationService.setUserConfiguration(SESSIONS_AUTOMATIONS_SHOW_SHARED_BY_OTHERS_SETTING, value);
-			configurationService.onDidChangeConfigurationEmitter.fire({
-				affectsConfiguration: key => key === SESSIONS_AUTOMATIONS_SHOW_SHARED_BY_OTHERS_SETTING,
-				affectedKeys: new Set([SESSIONS_AUTOMATIONS_SHOW_SHARED_BY_OTHERS_SETTING]),
-				change: { keys: [SESSIONS_AUTOMATIONS_SHOW_SHARED_BY_OTHERS_SETTING], overrides: [] },
-				source: ConfigurationTarget.USER,
-			});
-		};
-		await setPreference(true);
+		setShowSharedAutomationsByOthers(storageService, true);
 		const optedIn = snapshot();
-		await setPreference(false);
+		setShowSharedAutomationsByOthers(storageService, false);
 		const own = ['Local', 'Mine', 'Personal'];
 		const all = ['Local', 'Mine', 'Other', 'Personal', 'Unknown'];
 		assert.deepStrictEqual({ before, optedIn, after: snapshot(), stored: automationService.automations.get().length }, {
@@ -2172,12 +2724,11 @@ suite('AutomationsCardsWidget', () => {
 				change: { keys: [key], overrides: [] }, source: ConfigurationTarget.USER,
 			});
 		};
-		const writes: { key: string; value: unknown; target: ConfigurationTarget | undefined }[] = [];
-		const update = stub(configurationService, 'updateValue').callsFake(async (key, value, target?: ConfigurationTarget) => {
-			writes.push({ key, value, target });
-			await setConfiguration(key, value === true);
-		});
+		const storageService = instantiationService.get(IStorageService);
+		const update = stub(configurationService, 'updateValue').callThrough();
+		const store = stub(storageService, 'store').callThrough();
 		disposables.add(toDisposable(() => update.restore()));
+		disposables.add(toDisposable(() => store.restore()));
 		const header = () => instantiationService.get(IMenuService).getMenuActions(AgentsWindowMenus.CustomViewAutomations, contextKeyService).flatMap(([, actions]) => actions);
 		const moreActions = () => header().find(action => action instanceof SubmenuItemAction && action.item.submenu === AgentsWindowMenus.AutomationsMoreActions);
 		const menu = () => instantiationService.get(IMenuService).getMenuActions(AgentsWindowMenus.AutomationsMoreActions, contextKeyService).flatMap(([, actions]) => actions);
@@ -2219,7 +2770,9 @@ suite('AutomationsCardsWidget', () => {
 		ChatAutomationsEnabledContext.bindTo(contextKeyService).set(false);
 		assert.deepStrictEqual({
 			withoutCloud, hiddenWithoutCloud, withCloud, catalogueStates, disabledCloud, menuIsLast, refreshInHeader, label: settings.label,
-			states: [before, afterOn, afterOff], withoutChatReady, hiddenWithAI, hiddenWithAutomations: !moreActions(), writes,
+			states: [before, afterOn, afterOff], withoutChatReady, hiddenWithAI, hiddenWithAutomations: !moreActions(),
+			configurationWrites: update.callCount,
+			storageWrites: store.getCalls().map(call => call.args.slice(1)),
 		}, {
 			withoutCloud: ['sessions.automations.toggleShowDisabled'], hiddenWithoutCloud: false,
 			withCloud: ['sessions.automations.toggleShowDisabled', 'sessions.automations.refresh', 'sessions.automations.toggleShowSharedByOthers'],
@@ -2236,15 +2789,39 @@ suite('AutomationsCardsWidget', () => {
 			states: [false, true, false],
 			withoutChatReady: { hidden: false, actions: ['sessions.automations.toggleShowDisabled'] },
 			hiddenWithAI: true, hiddenWithAutomations: true,
-			writes: [
-				{ key: SESSIONS_AUTOMATIONS_SHOW_SHARED_BY_OTHERS_SETTING, value: true, target: ConfigurationTarget.USER },
-				{ key: SESSIONS_AUTOMATIONS_SHOW_SHARED_BY_OTHERS_SETTING, value: false, target: ConfigurationTarget.USER },
+			configurationWrites: 0,
+			storageWrites: [
+				[true, StorageScope.PROFILE, StorageTarget.MACHINE],
+				[false, StorageScope.PROFILE, StorageTarget.MACHINE],
 			],
 		});
 	});
 
+	test('shared creator menu choice is restored and stays consistent across views using local storage', async () => {
+		const storageService = disposables.add(new InMemoryStorageService());
+		const first = setup('archive', NullHoverService, undefined, storageService);
+		const item = automation({ ownership: 'repository', isCreatedByCurrentUser: false });
+		first.automationService.setAutomations([item]);
+		const command = CommandsRegistry.getCommand('sessions.automations.toggleShowSharedByOthers')!;
+		await first.instantiationService.invokeFunction(accessor => command.handler(accessor));
+		const restored = setup('archive', NullHoverService, undefined, storageService);
+		restored.automationService.setAutomations([item]);
+		const isolated = setup();
+		isolated.automationService.setAutomations([item]);
+		const snapshot = () => ({
+			cards: [first, restored, isolated].map(view => view.widget.element.querySelectorAll('.automations-card-wrapper').length),
+			stored: getShowSharedAutomationsByOthers(storageService),
+		});
+		const shown = snapshot();
+		await restored.instantiationService.invokeFunction(accessor => command.handler(accessor));
+		assert.deepStrictEqual({ shown, hidden: snapshot() }, {
+			shown: { cards: [1, 1, 0], stored: true },
+			hidden: { cards: [0, 0, 0], stored: false },
+		});
+	});
+
 	test('disabled filter remains usable before chat is ready', () => {
-		const { widget, automationService, contextKeyService, disabledFilter, toggleDisabled } = setup();
+		const { widget, automationService, contextKeyService, disabledFilter, toggleDisabled } = setup('archive', NullHoverService, undefined, hiddenDisabledStorage());
 		automationService.setAutomations([automation({ enabled: false })]);
 		ChatContextKeys.enabled.bindTo(contextKeyService).set(false);
 		const action = disabledFilter();
@@ -2413,7 +2990,7 @@ suite('AutomationsCardsWidget', () => {
 
 	test('renders card metadata below the prompt and updates enabled and workspace states', async () => {
 		const storage = disposables.add(new InMemoryStorageService());
-		storage.store(SHOW_DISABLED_AUTOMATIONS_STORAGE_KEY, true, StorageScope.PROFILE, StorageTarget.MACHINE);
+		setShowDisabledAutomations(storage, true);
 		const { automationService, automationDialogService, widget } = setup('archive', NullHoverService, undefined, storage);
 		const prompt = 'Review the workspace and summarize changes. '.repeat(5);
 		const manual = { interval: 'manual', scheduleHour: 0, scheduleMinute: 0, scheduleDay: 0 } satisfies IAutomationSchedule;
@@ -2562,6 +3139,27 @@ suite('AutomationsCardsWidget', () => {
 		});
 	});
 
+	test('history rows show the automation name instead of the session title', () => {
+		const { automationService, widget } = setup();
+		const now = Date.now();
+		automationService.setAutomations([automation({ name: 'Zebra digest' }), automation({ id: 'cloud', name: 'Cloud review' })]);
+		automationService.setRuns([
+			run({ id: 'local', sessionResource: SECOND_SESSION_RESOURCE, startedAt: new Date(now).toISOString() }),
+			run({
+				id: 'cloud-run', automationId: 'cloud', sessionResource: SESSION_RESOURCE,
+				externalResource: URI.parse('https://github.com/owner/private/tasks/cloud'), startedAt: new Date(now - 1000).toISOString(),
+			}),
+		]);
+		const titles = () => [...widget.element.querySelectorAll('.automations-history-group-runs .session-item')].map(row =>
+			row.querySelector('.monaco-highlighted-label')?.textContent ?? row.querySelector('.session-title')?.textContent);
+		const initial = titles();
+		automationService.setAutomations([automation({ name: 'Renamed digest' }), automation({ id: 'cloud', name: 'Cloud review' })]);
+		assert.deepStrictEqual({ initial, renamed: titles() }, {
+			initial: ['Zebra digest', 'Cloud review'],
+			renamed: ['Renamed digest', 'Cloud review'],
+		});
+	});
+
 	test('local session resolution keeps older cloud runs in chronological order', () => {
 		const { automationService, widget } = setup();
 		const now = Date.now();
@@ -2591,15 +3189,235 @@ suite('AutomationsCardsWidget', () => {
 		});
 	});
 
+	test('history reveals twenty more entries at a time after resolving and deduplicating sessions', () => {
+		const { automationService, sessionsManagementService, widget } = setup();
+		const history = createHistoryRuns(automationService, sessionsManagementService, 33);
+		automationService.setRuns([
+			run({ id: 'unresolved', sessionResource: URI.parse('vscode-chat-session://test/missing') }),
+			...history,
+			{ ...history[0], id: 'same-chat-older-run' },
+		]);
+		const button = widget.element.querySelector<HTMLElement>('.automations-history-show-more')!;
+		const snapshot = () => ({
+			titles: [...widget.element.querySelectorAll('.automations-run-session-list .monaco-highlighted-label')].map(label => label.textContent),
+			showMore: button.style.display !== 'none',
+			label: button.getAttribute('aria-label'),
+			focused: document.activeElement?.closest('.automations-run-session-list')?.querySelector('.monaco-list-row.focused .monaco-highlighted-label')?.textContent,
+		});
+		const initial = snapshot();
+		button.focus();
+		dispatchKeydown(button, { key: 'Enter', keyCode: 13 });
+		const secondPage = snapshot();
+		button.focus();
+		dispatchKeydown(button, { key: ' ', keyCode: 32 });
+		assert.deepStrictEqual({ initial, secondPage, lastPage: snapshot() }, {
+			initial: {
+				titles: Array.from({ length: 10 }, (_, index) => `History ${index}`),
+				showMore: true, label: 'Show more run history, 23 remaining', focused: undefined,
+			},
+			secondPage: {
+				titles: Array.from({ length: 30 }, (_, index) => `History ${index}`),
+				showMore: true, label: 'Show more run history, 3 remaining', focused: 'History 10',
+			},
+			lastPage: {
+				titles: Array.from({ length: 33 }, (_, index) => `History ${index}`),
+				showMore: false, label: 'Show more run history, 0 remaining', focused: 'History 30',
+			},
+		});
+	});
+
+	test('history keeps older active sessions visible and reveals twenty hidden entries around them', () => {
+		const { automationService, sessionsManagementService, widget } = setup();
+		const history = createHistoryRuns(automationService, sessionsManagementService, 42);
+		const activeStatus = observableValue('historyStatus', SessionStatus.InProgress);
+		for (let index = 10; index < 20; index++) {
+			sessionsManagementService.addSession(history[index].sessionResource!, `History ${index}`, activeStatus);
+		}
+		automationService.setRuns(history);
+		const rows = () => widget.element.querySelectorAll('.automations-run-session-list .monaco-list-row').length;
+		const running = rows();
+		activeStatus.set(SessionStatus.NeedsInput, undefined);
+		const needsInput = rows();
+		activeStatus.set(SessionStatus.Completed, undefined);
+		const collapsedAfterCompletion = rows();
+		activeStatus.set(SessionStatus.NeedsInput, undefined);
+		widget.element.querySelector<HTMLElement>('.automations-history-show-more')!.click();
+		const expanded = rows();
+		activeStatus.set(SessionStatus.Completed, undefined);
+		const completed = rows();
+		assert.deepStrictEqual({ running, needsInput, collapsedAfterCompletion, expanded, completed }, {
+			running: 20, needsInput: 20, collapsedAfterCompletion: 10, expanded: 40, completed: 40,
+		});
+	});
+
+	test('history pagination preserves bulk mark-read and resets for a new view', async () => {
+		const { automationService, sessionsManagementService, widget, instantiationService } = setup();
+		const history = createHistoryRuns(automationService, sessionsManagementService, 20);
+		automationService.setRuns([...history, run({ startedAt: new Date(Date.now() - 21 * 86_400_000).toISOString() })]);
+		const hiddenUnread = {
+			rows: widget.element.querySelectorAll('.automations-run-session-list .monaco-list-row').length,
+			markAllRead: isMarkAllReadVisible(widget),
+		};
+		widget.element.querySelector<HTMLElement>('.automations-mark-all-read')!.click();
+		await sessionsManagementService.markAllReadCompleted.p;
+		await timeout(0);
+		widget.element.querySelector<HTMLElement>('.automations-history-show-more')!.click();
+		const expanded = widget.element.querySelectorAll('.automations-run-session-list .monaco-list-row').length;
+		widget.dispose();
+		widget.element.remove();
+		const reopened = disposables.add(instantiationService.createInstance(AutomationsCardsWidget));
+		assert.deepStrictEqual({
+			hiddenUnread, expanded,
+			markedRead: sessionsManagementService.isRead.get(),
+			markedCount: sessionsManagementService.markAllReadSessionCount,
+			reopened: reopened.element.querySelectorAll('.automations-run-session-list .monaco-list-row').length,
+		}, { hiddenUnread: { rows: 10, markAllRead: true }, expanded: 21, markedRead: true, markedCount: 1, reopened: 10 });
+	});
+
+	test('history pagination reveals external rows and preserves focus during catalogue updates', () => {
+		const { automationService, sessionsManagementService, widget } = setup();
+		const history = createHistoryRuns(automationService, sessionsManagementService, 10);
+		const external = run({
+			id: 'external', sessionResource: undefined, startedAt: new Date(Date.now() - 11 * 86_400_000).toISOString(),
+			externalResource: URI.parse('https://github.com/owner/repo/tasks/history'),
+		});
+		automationService.setRuns([...history, external]);
+		const externalRows = () => widget.element.querySelectorAll('.automations-temporary-run').length;
+		const initial = externalRows();
+		widget.element.querySelector<HTMLElement>('.automations-history-show-more')!.click();
+		const expanded = { rows: externalRows(), focused: widget.element.querySelector('.automations-temporary-run')?.contains(document.activeElement) };
+		const focusedAction = document.activeElement;
+		automationService.setRuns([{ ...external, id: 'newest', startedAt: new Date().toISOString() }, ...history, external]);
+		assert.deepStrictEqual({
+			initial, expanded,
+			afterUpdate: { rows: externalRows(), focusPreserved: document.activeElement === focusedAction },
+		}, { initial: 0, expanded: { rows: 1, focused: true }, afterUpdate: { rows: 2, focusPreserved: true } });
+	});
+
+	test('history pagination reveals newly shown rows above older active runs', () => {
+		const { automationService, sessionsManagementService, widget } = setup();
+		const history = createHistoryRuns(automationService, sessionsManagementService, 41);
+		for (let index = 31; index < history.length; index++) {
+			sessionsManagementService.addSession(history[index].sessionResource!, `History ${index}`, constObservable(SessionStatus.InProgress));
+		}
+		const scroller = document.createElement('div');
+		scroller.style.cssText = 'height: 300px; width: 640px; overflow: auto;';
+		document.body.appendChild(scroller);
+		scroller.appendChild(widget.element);
+		disposables.add(toDisposable(() => scroller.remove()));
+		widget.layout(600, 300);
+		automationService.setRuns(history);
+		const button = widget.element.querySelector<HTMLElement>('.automations-history-show-more')!;
+		button.focus();
+		scroller.scrollTop = scroller.scrollHeight;
+		const before = scroller.scrollTop;
+		button.click();
+		const focusedRow = widget.element.querySelector<HTMLElement>('.monaco-list-row.focused')!;
+		const rowBounds = focusedRow.getBoundingClientRect();
+		const viewport = scroller.getBoundingClientRect();
+		// Scroll offsets snap to device pixels, so a revealed row can sit a fraction of a pixel past the edge on HiDPI screens.
+		const slack = 1 / getWindow(scroller).devicePixelRatio;
+		assert.deepStrictEqual({
+			title: focusedRow.querySelector('.monaco-highlighted-label')?.textContent,
+			scrolledUp: scroller.scrollTop < before,
+			visible: rowBounds.top >= viewport.top - slack && rowBounds.bottom <= viewport.bottom + slack,
+		}, { title: 'History 10', scrolledUp: true, visible: true });
+	});
+
+	test('history pagination waits for mark-all-read without deferring focus', async () => {
+		const { automationService, sessionsManagementService, widget } = setup();
+		const history = createHistoryRuns(automationService, sessionsManagementService, 20);
+		automationService.setRuns([run(), ...history]);
+		const pending = new DeferredPromise<void>();
+		const markRead = stub(sessionsManagementService, 'markAllRead').callsFake(() => pending.p);
+		disposables.add(toDisposable(() => markRead.restore()));
+		const button = widget.element.querySelector<HTMLElement>('.automations-history-show-more')!;
+		widget.element.querySelector<HTMLElement>('.automations-mark-all-read')!.click();
+		const disabled = button.getAttribute('aria-disabled');
+		button.click();
+		widget.focus();
+		await pending.complete();
+		await timeout(0);
+		assert.deepStrictEqual({
+			disabled,
+			enabledAfter: button.getAttribute('aria-disabled'),
+			rows: widget.element.querySelectorAll('.automations-run-session-list .monaco-list-row').length,
+			focusPreserved: document.activeElement === widget.element,
+		}, { disabled: 'true', enabledAfter: 'false', rows: 10, focusPreserved: true });
+	});
+
+	test('history pagination keeps hydrated cloud sessions visible while the provider is active', () => {
+		const { automationService, sessionsManagementService, widget } = setup();
+		const history = createHistoryRuns(automationService, sessionsManagementService, 11);
+		const providerStatus = observableValue('providerStatus', SessionStatus.Completed);
+		sessionsManagementService.addSession(history[10].sessionResource!, 'Active cloud conversation', providerStatus);
+		history[10] = { ...history[10], externalResource: URI.parse('https://github.com/owner/repo/tasks/history') };
+		automationService.setRuns(history);
+		const titles = () => [...widget.element.querySelectorAll('.automations-run-session-list .monaco-highlighted-label')].map(label => label.textContent);
+		const initial = titles();
+		providerStatus.set(SessionStatus.InProgress, undefined);
+		const running = titles();
+		providerStatus.set(SessionStatus.NeedsInput, undefined);
+		const needsInput = titles();
+		providerStatus.set(SessionStatus.Completed, undefined);
+		const recent = Array.from({ length: 10 }, (_, index) => `History ${index}`);
+		assert.deepStrictEqual({ initial, running, needsInput, completed: titles() }, {
+			initial: recent, running: [...recent, 'History 10'], needsInput: [...recent, 'History 10'], completed: recent,
+		});
+	});
+
+	test('history pagination preserves toolbar focus across the page boundary', async () => {
+		const { automationService, sessionsManagementService, widget } = setup();
+		const history = createHistoryRuns(automationService, sessionsManagementService, 11).map(run => ({ ...run, startedAt: new Date().toISOString() }));
+		automationService.setRuns(history);
+		await waitForSessionActions();
+		const rows = widget.element.querySelectorAll<HTMLElement>('.automations-run-session-list .monaco-list-row');
+		widget.element.querySelector<HTMLElement>('.automations-run-session-list .monaco-list')!.focus();
+		rows[0].click();
+		rows[9].classList.add('hovered');
+		const action = rows[9].querySelector<HTMLElement>('.action-label')!;
+		action.focus();
+		const toolbarFocused = document.activeElement === action;
+		automationService.setRuns([history[10], ...history.slice(0, 10)]);
+		const focusedList = document.activeElement?.closest('.automations-run-session-list');
+		const focusedRow = document.activeElement?.closest('.monaco-list-row') ?? focusedList?.querySelector('.monaco-list-row.focused');
+		assert.deepStrictEqual({
+			toolbarFocused,
+			rows: widget.element.querySelectorAll('.automations-run-session-list .monaco-list-row').length,
+			focusedTitle: focusedRow?.querySelector('.monaco-highlighted-label')?.textContent,
+		}, { toolbarFocused: true, rows: 11, focusedTitle: 'History 9' });
+	});
+
+	test('history pagination restores the focused session when an active cloud row splits its list', () => {
+		const { automationService, sessionsManagementService, widget } = setup();
+		const history = createHistoryRuns(automationService, sessionsManagementService, 12).map(run => ({ ...run, startedAt: new Date().toISOString() }));
+		sessionsManagementService.addSession(history[11].sessionResource!, 'Older active session', constObservable(SessionStatus.InProgress));
+		const cloud = { ...history[10], sessionResource: undefined, externalResource: URI.parse('https://github.com/owner/repo/tasks/history') };
+		automationService.setRuns([...history.slice(0, 10), cloud, history[11]]);
+		const olderRow = [...widget.element.querySelectorAll<HTMLElement>('.monaco-list-row')].find(row => row.querySelector('.monaco-highlighted-label')?.textContent === 'History 11')!;
+		const originalList = olderRow.closest('.automations-run-session-list')!;
+		originalList.querySelector<HTMLElement>('.monaco-list')!.focus();
+		olderRow.click();
+		const originalFocus = originalList.querySelector('.monaco-list-row.focused .monaco-highlighted-label')?.textContent;
+		automationService.setRuns([...history.slice(0, 10), { ...cloud, status: 'running' }, history[11]]);
+		const focusedList = document.activeElement?.closest('.automations-run-session-list');
+		assert.deepStrictEqual({
+			originalFocus,
+			originalListConnected: originalList.isConnected,
+			movedToNewList: !!focusedList && focusedList !== originalList,
+			focusedTitle: focusedList?.querySelector('.monaco-list-row.focused .monaco-highlighted-label')?.textContent,
+		}, { originalFocus: 'History 11', originalListConnected: true, movedToNewList: true, focusedTitle: 'History 11' });
+	});
+
 	test('mixed history interleaves cloud rows and contiguous native lists and merges lists after removal', () => {
 		const { automationService, widget } = setup();
-		automationService.setAutomations([automation(), automation({ id: 'cloud', name: 'Cloud review' })]);
+		automationService.setAutomations([automation(), automation({ id: 'cloud', name: 'Cloud review' }), automation({ id: 'second', name: 'Second daily review' })]);
 		const local = run();
 		const cloud = run({
 			id: 'cloud-run', automationId: 'cloud', sessionResource: undefined,
 			externalResource: URI.parse('https://github.com/owner/private/tasks/cloud'),
 		});
-		const olderLocal = run({ id: 'older-local', sessionResource: SECOND_SESSION_RESOURCE });
+		const olderLocal = run({ id: 'older-local', automationId: 'second', sessionResource: SECOND_SESSION_RESOURCE });
 		const oldestCloud = { ...cloud, id: 'oldest-cloud' };
 		const titles = () => [...widget.element.querySelectorAll('.automations-history-group-runs .session-item')].map(row =>
 			row.querySelector('.monaco-highlighted-label')?.textContent ?? row.querySelector('.session-title')?.textContent);
@@ -2614,6 +3432,34 @@ suite('AutomationsCardsWidget', () => {
 			before: { titles: ['Daily review', 'Cloud review', 'Second daily review', 'Cloud review'], lists: 2 },
 			titles: ['Daily review', 'Second daily review', 'Cloud review'], lists: 1, firstListPreserved: true,
 		});
+	});
+
+	test('runs that continue one session show it once without keeping the card starting', () => {
+		const { automationService, widget } = setup();
+		automationService.setAutomations([automation(), automation({ id: 'second', name: 'Second daily review' })]);
+		automationService.setRuns([run({ id: 'newest' }), run({ id: 'older' }), run({ id: 'other', automationId: 'second', sessionResource: SECOND_SESSION_RESOURCE })]);
+		assert.deepStrictEqual({
+			titles: [...widget.element.querySelectorAll('.automations-history-group-runs .session-item .monaco-highlighted-label')].map(label => label.textContent),
+			card: widget.element.querySelector('.automations-card')?.getAttribute('aria-label')?.includes('Running'),
+		}, { titles: ['Daily review', 'Second daily review'], card: false });
+	});
+
+	test('focus follows a shared session when a newer run moves it to another date group', () => {
+		const { automationService, widget } = setup();
+		automationService.setAutomations([automation()]);
+		const older = run({ id: 'older', startedAt: new Date(Date.now() - 86_400_000).toISOString() });
+		automationService.setRuns([older]);
+		const list = widget.element.querySelector<HTMLElement>('.automations-run-session-list .monaco-list')!;
+		list.focus();
+		list.querySelector<HTMLElement>('.monaco-list-row')!.click();
+		const before = document.activeElement?.closest('.automations-history-group')?.querySelector('.automations-history-group-header')?.textContent;
+		automationService.setRuns([run({ id: 'newer' }), older]);
+		const after = document.activeElement?.closest('.automations-history-group');
+		assert.deepStrictEqual({
+			before,
+			after: after?.querySelector('.automations-history-group-header')?.textContent,
+			row: after?.querySelector('.monaco-list-row.focused .monaco-highlighted-label')?.textContent,
+		}, { before: 'Yesterday', after: 'Today', row: 'Daily review' });
 	});
 
 	test('waits for the committed session catalog before showing local history', () => {
@@ -2693,7 +3539,7 @@ suite('AutomationsCardsWidget', () => {
 
 	test('card metadata shows the end date without recreating the card', () => {
 		const storage = disposables.add(new InMemoryStorageService());
-		storage.store(SHOW_DISABLED_AUTOMATIONS_STORAGE_KEY, true, StorageScope.PROFILE, StorageTarget.MACHINE);
+		setShowDisabledAutomations(storage, true);
 		const { automationService, widget } = setup('archive', NullHoverService, undefined, storage);
 		const dateCondition = { kind: AutomationDisableConditionKind.AfterDate as const, date: '2099-01-01T15:00:00Z' };
 		const endDate = new Date(dateCondition.date);
@@ -2842,7 +3688,7 @@ suite('AutomationsCardsWidget', () => {
 
 	test('host disablement hides saved limits and re-enabling restores them without changing the definition', () => {
 		const storage = disposables.add(new InMemoryStorageService());
-		storage.store(SHOW_DISABLED_AUTOMATIONS_STORAGE_KEY, true, StorageScope.PROFILE, StorageTarget.MACHINE);
+		setShowDisabledAutomations(storage, true);
 		const { automationService, widget } = setup('archive', NullHoverService, undefined, storage);
 		const capped = automation({
 			disableConditions: [{ kind: AutomationDisableConditionKind.AfterDate as const, date: '2099-01-01T00:00:00Z' }],
@@ -3505,6 +4351,38 @@ suite('AutomationsCardsWidget', () => {
 		});
 	});
 
+	test('Export suggests a local folder on desktop only with the Automations modal on, and the window default folder as before with it off', async () => {
+		const dialogs: { defaultUri: string | undefined; availableFileSystems: readonly string[] | undefined }[] = [];
+		let defaultFolderRequests = 0;
+		const { configurationService, dialogService, instantiationService } = setup('archive', NullHoverService);
+		instantiationService.stub(IPathService, new TestPathService(URI.file('/home/me')));
+		instantiationService.stub(IFileDialogService, new class extends mock<IFileDialogService>() {
+			// A window on a GitHub repository resolves its default folder over the network; the desktop modal doesn't wait for it.
+			override async defaultFilePath(): Promise<URI> {
+				defaultFolderRequests++;
+				return URI.from({ scheme: 'vscode-vfs', authority: 'github', path: '/microsoft/vscode' });
+			}
+
+			override async showSaveDialog(options: ISaveDialogOptions): Promise<URI | undefined> {
+				dialogs.push({ defaultUri: options.defaultUri?.toString(), availableFileSystems: options.availableFileSystems });
+				return undefined;
+			}
+		}());
+		const command = CommandsRegistry.getCommand('sessions.automations.export');
+		assert.ok(command);
+		for (const modal of [false, true]) {
+			await configurationService.setUserConfiguration(AUTOMATIONS_MODAL_SETTING, modal);
+			await instantiationService.invokeFunction(accessor => command.handler(accessor, automation()));
+		}
+		const windowDefault = { defaultUri: 'vscode-vfs://github/microsoft/vscode/daily-review.automation.md', availableFileSystems: undefined };
+		assert.deepStrictEqual({ dialogs, defaultFolderRequests, errors: dialogService.errors }, {
+			// The web can't save on this computer, so it keeps the window's folder.
+			dialogs: [windowDefault, isWeb ? windowDefault : { defaultUri: 'file:///home/me/daily-review.automation.md', availableFileSystems: [Schemas.file] }],
+			defaultFolderRequests: isWeb ? 2 : 1,
+			errors: [],
+		});
+	});
+
 	test('imports a dropped Automation blueprint through the same review flow', async () => {
 		const resource = URI.file('/shared/weekly-review.automation.md');
 		const fileService = new class extends mock<IFileService>() {
@@ -3529,19 +4407,20 @@ suite('AutomationsCardsWidget', () => {
 		const { automationDialogService, widget } = setup('archive', NullHoverService, fileService);
 		const dataTransfer = new DataTransfer();
 		dataTransfer.setData(DataTransfers.RESOURCES, JSON.stringify([resource.toString()]));
+		const overlay = () => widget.element.querySelector('.automation-import-drop-overlay')?.className;
 
-		widget.element.dispatchEvent(new DragEvent(EventType.DRAG_ENTER, { bubbles: true, cancelable: true, dataTransfer }));
-		const overlayVisibleWhileDragging = widget.element.querySelector('.automations-drop-overlay')?.classList.contains('visible');
+		widget.element.dispatchEvent(createDragEvent(EventType.DRAG_ENTER, new ProtectedModeDataTransfer(dataTransfer)));
+		const overlayWhileDragging = overlay();
 		widget.element.dispatchEvent(new DragEvent(EventType.DROP, { bubbles: true, cancelable: true, dataTransfer }));
 		await timeout(0);
 
 		assert.deepStrictEqual({
-			overlayVisibleWhileDragging,
-			overlayVisibleAfterDrop: widget.element.querySelector('.automations-drop-overlay')?.classList.contains('visible'),
+			overlayWhileDragging,
+			overlayAfterDrop: overlay(),
 			initialValues: getCreateInitialValues(automationDialogService.lastOptions),
 		}, {
-			overlayVisibleWhileDragging: true,
-			overlayVisibleAfterDrop: false,
+			overlayWhileDragging: 'automation-import-drop-overlay visible accept',
+			overlayAfterDrop: 'automation-import-drop-overlay',
 			initialValues: {
 				name: 'Weekly review',
 				prompt: 'Review the workspace for the past week.',
@@ -3587,7 +4466,7 @@ suite('AutomationsCardsWidget', () => {
 		assert.deepStrictEqual({ loadingState, errorState, unavailableState, readyState }, {
 			loadingState: { loading: '', error: 'none', createButton: 'Create with Agent', templates: AUTOMATION_TEMPLATES.length },
 			errorState: { loading: 'none', error: '', createButton: 'Create with Agent', description: 'The complete automation catalogue could not be read.', templates: AUTOMATION_TEMPLATES.length },
-			unavailableState: { loading: 'none', unavailable: '', error: 'none', title: 'No automations yet', createButton: 'Create with Agent', templates: AUTOMATION_TEMPLATES.length },
+			unavailableState: { loading: 'none', unavailable: '', error: 'none', title: 'No available automations', createButton: 'Create with Agent', templates: AUTOMATION_TEMPLATES.length },
 			readyState: { loading: 'none', error: 'none', templates: AUTOMATION_TEMPLATES.length },
 		});
 	});
@@ -3720,6 +4599,240 @@ suite('AutomationsCardsWidget', () => {
 		});
 	});
 
+	test('late configured remotes show only the centered warning when all seven saved automations are hidden', () => {
+		const entries = Array.from({ length: 6 }, (_, index) => tunnelEntry(`Host ${index}`, `host-${index}`));
+		const ssh: IRemoteAgentHostEntry = { name: 'SSH host', connection: { type: RemoteAgentHostEntryType.SSH, address: 'localhost:1234', hostName: 'ssh-host' } };
+		const { automationService, remoteAgentHostService, widget } = setup('archive', NullHoverService, undefined, hiddenDisabledStorage(), {
+			catalogueState: 'unavailable',
+			unavailableProviders: [...entries, ssh].map(entry => ({ id: providerId(entry), label: entry.name, unavailableReasonCode: 'disconnected' })),
+			configuredEntries: [],
+		});
+		automationService.setAutomations(Array.from({ length: 7 }, (_, index) => automation({ id: `disabled-${index}`, enabled: false })));
+		remoteAgentHostService.setConnections(entries.slice(0, 2).map(entry => ({ name: entry.name, address: getEntryAddress(entry), status: RemoteAgentHostConnectionStatus.connected })));
+		// Discovery can arrive after the unavailable catalogue and the disabled filter.
+		remoteAgentHostService.setConfiguredEntries([...entries, ssh]);
+		const partial = widget.element.querySelector<HTMLElement>('.automations-cards-partial-state')!;
+		const centered = widget.element.querySelector<HTMLElement>('.automations-cards-unavailable')!;
+		assert.deepStrictEqual({
+			partialVisible: partial.checkVisibility(),
+			centeredVisible: centered.checkVisibility(),
+			counts: [...widget.element.querySelectorAll<HTMLElement>('.automations-manage-remotes-count')].filter(element => element.checkVisibility()).map(element => element.textContent),
+			links: [...widget.element.querySelectorAll<HTMLElement>('.automations-manage-remotes .monaco-link')].filter(element => element.checkVisibility()).length,
+			reason: centered.querySelector('.automations-cards-unavailable-message')?.textContent,
+		}, {
+			partialVisible: false, centeredVisible: true, counts: ['2/6 remotes detected'], links: 1,
+			reason: '',
+		});
+	});
+
+	test('late remote discovery does not show a partial warning for other-owned shared automations', () => {
+		const entry = tunnelEntry('Host', 'host');
+		const { automationService, remoteAgentHostService, widget } = setup('archive', NullHoverService, undefined, undefined, {
+			catalogueState: 'unavailable',
+			unavailableProviders: [{ id: providerId(entry), label: entry.name, unavailableReasonCode: 'disconnected' }],
+			configuredEntries: [],
+		});
+		automationService.setAutomations([automation({ ownership: 'repository', isCreatedByCurrentUser: false })]);
+		remoteAgentHostService.setConfiguredEntries([entry]);
+		assert.deepStrictEqual({
+			partial: widget.element.querySelector<HTMLElement>('.automations-cards-partial-state')!.checkVisibility(),
+			centered: widget.element.querySelector<HTMLElement>('.automations-cards-unavailable')!.checkVisibility(),
+			cards: widget.element.querySelectorAll('.automations-card').length,
+		}, { partial: false, centered: true, cards: 0 });
+	});
+
+	test('warning focus follows the committed filter and catalogue state before the outgoing surface hides', () => {
+		const entry = tunnelEntry('Host', 'host');
+		const { automationService, toggleDisabled, widget } = setup('archive', NullHoverService, undefined, undefined, {
+			catalogueState: 'unavailable',
+			unavailableProviders: [{ id: providerId(entry), label: entry.name, unavailableReasonCode: 'disconnected' }],
+			configuredEntries: [entry],
+		});
+		automationService.setAutomations([automation({ enabled: false })]);
+		const partial = widget.element.querySelector<HTMLElement>('.automations-cards-partial-state')!;
+		const link = partial.querySelector<HTMLElement>('.monaco-link')!;
+		const centered = widget.element.querySelector<HTMLElement>('.automations-cards-unavailable')!;
+		const centeredLink = centered.querySelector<HTMLElement>('.monaco-link')!;
+		const snapshots: { state: AutomationCatalogueState; partial: boolean; centered: boolean; error: boolean; focusedVisible: boolean; message: string | null; errorStyle: boolean }[] = [];
+		// Focus must leave while the outgoing warning is still visible, not after display:none.
+		const outgoingVisibility: boolean[] = [];
+		for (const target of [widget.element, centeredLink, widget.element.querySelector<HTMLElement>('.automations-cards-error .automations-cards-state-create-button')!]) {
+			const focus = target.focus.bind(target);
+			const focusStub = stub(target, 'focus').callsFake(() => {
+				if (document.activeElement === link) {
+					outgoingVisibility.push(partial.checkVisibility());
+				}
+				focus();
+			});
+			disposables.add(toDisposable(() => focusStub.restore()));
+		}
+		const snapshot = () => snapshots.push({
+			state: automationService.catalogueState.get(), partial: partial.checkVisibility(),
+			centered: widget.element.querySelector<HTMLElement>('.automations-cards-unavailable')!.checkVisibility(),
+			error: widget.element.querySelector<HTMLElement>('.automations-cards-error')!.checkVisibility(),
+			focusedVisible: document.activeElement instanceof HTMLElement && document.activeElement !== document.body && document.activeElement.checkVisibility(),
+			message: partial.querySelector('.automations-cards-partial-state-message')!.textContent,
+			errorStyle: partial.classList.contains('automations-cards-partial-state-error'),
+		});
+		link.focus();
+		assert.strictEqual(document.activeElement, link);
+		toggleDisabled();
+		const centeredHandoff = { focused: document.activeElement === centeredLink, partial: partial.checkVisibility(), centered: centered.checkVisibility() };
+		toggleDisabled();
+		link.focus();
+		transaction(tx => {
+			automationService.setCatalogueState('error', tx);
+			toggleDisabled();
+		});
+		snapshot();
+		automationService.setCatalogueState('ready');
+		snapshot();
+		transaction(tx => {
+			automationService.setCatalogueState('unavailable', tx);
+			toggleDisabled();
+		});
+		link.focus();
+		assert.ok(partial.checkVisibility());
+		assert.strictEqual(document.activeElement, link);
+		automationService.setCatalogueState('error');
+		snapshot();
+		automationService.setCatalogueState('ready');
+		snapshot();
+		automationService.setCatalogueState('loading');
+		snapshot();
+		assert.deepStrictEqual({ snapshots, outgoingVisibility, centeredHandoff, roles: [partial.getAttribute('role'), partial.getAttribute('aria-live'), widget.element.querySelector('.automations-cards-error')!.getAttribute('role')] }, {
+			snapshots: [
+				{ state: 'error', partial: false, centered: false, error: true, focusedVisible: true, message: 'Some automations could not be loaded.', errorStyle: true },
+				{ state: 'ready', partial: false, centered: false, error: false, focusedVisible: true, message: 'Some automations could not be loaded.', errorStyle: false },
+				{ state: 'error', partial: true, centered: false, error: false, focusedVisible: true, message: 'Some automations could not be loaded.', errorStyle: true },
+				{ state: 'ready', partial: false, centered: false, error: false, focusedVisible: true, message: 'Some automations could not be loaded.', errorStyle: false },
+				{ state: 'loading', partial: false, centered: false, error: false, focusedVisible: true, message: 'Some automations could not be loaded.', errorStyle: false },
+			],
+			outgoingVisibility: [true, true, true], centeredHandoff: { focused: true, partial: false, centered: true }, roles: ['status', 'off', 'alert'],
+		});
+	});
+
+	for (const state of ['unavailable', 'error'] as const) {
+		test(`exposes one polite announcement when a partial ${state} warning appears or reappears`, () => {
+			const ariaHost = document.body.appendChild(document.createElement('div'));
+			disposables.add(toDisposable(() => ariaHost.remove()));
+			setARIAContainer(ariaHost);
+			const entry = tunnelEntry('Host', 'host');
+			const { automationService, remoteAgentHostService, widget } = setup('archive', NullHoverService, undefined, undefined, {
+				catalogueState: 'ready',
+				unavailableProviders: [
+					{ id: providerId(entry), label: entry.name, unavailableReasonCode: 'disconnected' },
+					{ id: 'local', label: 'This Computer', unavailableReasonCode: 'disconnected' },
+				],
+				configuredEntries: [entry],
+			});
+			automationService.setAutomations([automation()]);
+			const observer = new MutationObserver(() => { });
+			disposables.add(toDisposable(() => observer.disconnect()));
+			observer.observe(ariaHost, { childList: true, subtree: true });
+			const announcements = () => observer.takeRecords().flatMap(record => [...record.addedNodes].map(node => node.textContent)).filter(Boolean);
+			const snapshots: (string | null)[][] = [];
+			automationService.setCatalogueState(state);
+			snapshots.push(announcements());
+			automationService.setUnavailableProviders([...automationService.unavailableProviders.get()]);
+			remoteAgentHostService.setConnections([{ name: entry.name, address: getEntryAddress(entry), status: RemoteAgentHostConnectionStatus.connected }]);
+			snapshots.push(announcements());
+			automationService.setCatalogueState('ready');
+			snapshots.push(announcements());
+			automationService.setCatalogueState(state);
+			snapshots.push(announcements());
+			automationService.setUnavailableProviders([{ id: 'local', label: 'This Computer', unavailableReasonCode: 'unsupported' }]);
+			snapshots.push(announcements());
+			automationService.setUnavailableProviders([{ id: providerId(entry), label: entry.name, unavailableReasonCode: 'disconnected' }]);
+			snapshots.push(announcements());
+			const warning = state === 'error' ? 'Some automations could not be loaded.' : 'Manage Remotes';
+			assert.deepStrictEqual({
+				snapshots,
+				localLive: widget.element.querySelector('.automations-cards-partial-state')!.getAttribute('aria-live'),
+				exposedPoliteRegions: [...ariaHost.querySelectorAll<HTMLElement>('[aria-live="polite"]')].every(element => element.checkVisibility()),
+			}, {
+				snapshots: [[warning], [], [], [warning], state === 'error' ? [] : ['Automations are not supported on This Computer.'], state === 'error' ? [] : ['Manage Remotes']],
+				localLive: 'off', exposedPoliteRegions: true,
+			});
+		});
+	}
+
+	for (const revealDisabled of [false, true]) {
+		test(`centered Manage Remotes transfers focus before hiding when ${revealDisabled ? 'the filter reveals a card' : 'a background catalogue adds a card'}`, () => {
+			const entry = tunnelEntry('Host', 'host');
+			const { automationService, widget, toggleDisabled } = setup('archive', NullHoverService, undefined, revealDisabled ? hiddenDisabledStorage() : undefined, {
+				catalogueState: 'unavailable',
+				unavailableProviders: [{ id: providerId(entry), label: entry.name, unavailableReasonCode: 'disconnected' }],
+				configuredEntries: [entry],
+			});
+			if (revealDisabled) {
+				automationService.setAutomations([automation({ enabled: false })]);
+			}
+			const centered = widget.element.querySelector<HTMLElement>('.automations-cards-unavailable')!;
+			const centeredLink = centered.querySelector<HTMLElement>('.monaco-link')!;
+			const partial = widget.element.querySelector<HTMLElement>('.automations-cards-partial-state')!;
+			const partialLink = partial.querySelector<HTMLElement>('.monaco-link')!;
+			const handoffs: { outgoingFocused: boolean; outgoingVisible: boolean; destinationVisible: boolean }[] = [];
+			const focus = partialLink.focus.bind(partialLink);
+			const focusStub = stub(partialLink, 'focus').callsFake(() => {
+				handoffs.push({ outgoingFocused: document.activeElement === centeredLink, outgoingVisible: centered.checkVisibility(), destinationVisible: partial.checkVisibility() });
+				focus();
+			});
+			disposables.add(toDisposable(() => focusStub.restore()));
+			centeredLink.focus();
+			if (revealDisabled) {
+				toggleDisabled();
+			} else {
+				automationService.setAutomations([automation()]);
+			}
+			assert.deepStrictEqual({
+				handoffs, focused: document.activeElement === partialLink,
+				centered: centered.checkVisibility(), partial: partial.checkVisibility(),
+			}, {
+				handoffs: [{ outgoingFocused: true, outgoingVisible: true, destinationVisible: true }],
+				focused: true, centered: false, partial: true,
+			});
+		});
+	}
+
+	test('connection-only events preserve unchanged status DOM, card DOM and focus', () => {
+		const entries = [tunnelEntry('Host 1', 'host-1'), tunnelEntry('Host 2', 'host-2')];
+		const { automationService, remoteAgentHostService, widget } = setup('archive', NullHoverService, undefined, undefined, {
+			catalogueState: 'unavailable',
+			unavailableProviders: [
+				{ id: providerId(entries[0]), label: entries[0].name, unavailableReasonCode: 'disconnected' },
+				{ id: 'local', label: 'This Computer', unavailableReasonCode: 'disconnected' },
+				{ id: 'unsupported', label: 'Unsupported host', unavailableReasonCode: 'unsupported' },
+			],
+			configuredEntries: entries,
+		});
+		automationService.setAutomations([automation()]);
+		const partial = widget.element.querySelector<HTMLElement>('.automations-cards-partial-state')!;
+		const link = partial.querySelector<HTMLElement>('.monaco-link')!;
+		const count = partial.querySelector<HTMLElement>('.automations-manage-remotes-count')!;
+		const message = partial.querySelector<HTMLElement>('.automations-cards-partial-state-message')!;
+		const grid = widget.element.querySelector<HTMLElement>('.automations-cards-grid')!;
+		const observer = new MutationObserver(() => { });
+		disposables.add(toDisposable(() => observer.disconnect()));
+		for (const target of [message, grid, count, link]) {
+			observer.observe(target, { childList: true, subtree: true, characterData: true, attributes: true });
+		}
+		link.focus();
+		remoteAgentHostService.setConnections([]);
+		const unchangedMutations = observer.takeRecords().length;
+		remoteAgentHostService.setConnections([{ name: entries[0].name, address: getEntryAddress(entries[0]), status: RemoteAgentHostConnectionStatus.connected }]);
+		const changed = observer.takeRecords();
+		assert.deepStrictEqual({
+			unchangedMutations,
+			messageOrGridMutations: changed.filter(record => message.contains(record.target) || grid.contains(record.target)).length,
+			count: count.textContent, ariaLabel: link.getAttribute('aria-label'), focused: document.activeElement === link,
+			reason: message.textContent,
+		}, {
+			unchangedMutations: 0, messageOrGridMutations: 0, count: '1/2 remotes detected', ariaLabel: '1/2 remotes detected, Manage Remotes', focused: true,
+			reason: 'Automations are not supported on Unsupported host.',
+		});
+	});
+
 	test('restores the partial warning message when a disconnected catalogue becomes an error', async () => {
 		const { automationService, configurationService, remoteAgentHostService, widget } = setup();
 		for (const setting of [RemoteAgentHostsEnabledSettingId, ENVIRONMENT_PICKER_SETTING, ENVIRONMENT_PICKER_MANAGE_REMOTES_SETTING]) {
@@ -3732,20 +4845,127 @@ suite('AutomationsCardsWidget', () => {
 		automationService.setCatalogueState('unavailable');
 		const message = widget.element.querySelector<HTMLElement>('.automations-cards-partial-state-message')!;
 		const disconnectedDisplay = message.style.display;
+		const icon = widget.element.querySelector<HTMLElement>('.automations-cards-partial-state-icon')!;
+		const disconnectedIconDisplay = icon.style.display;
 		automationService.setCatalogueState('error');
 
 		assert.deepStrictEqual({
 			disconnectedDisplay,
+			disconnectedIconDisplay,
 			errorDisplay: message.style.display,
+			errorIconDisplay: icon.style.display,
 			error: message.textContent,
 		}, {
 			disconnectedDisplay: 'none',
+			disconnectedIconDisplay: 'none',
 			errorDisplay: '',
+			errorIconDisplay: '',
 			error: 'Some automations could not be loaded.',
 		});
 	});
 
 	for (const hasSavedAutomations of [false, true]) {
+		test(`omits disconnected WSL warnings ${hasSavedAutomations ? 'with' : 'without'} saved automations`, () => {
+			const { automationService, widget } = setup();
+			automationService.setAutomations(hasSavedAutomations ? [automation()] : []);
+			const provider: IAutomationProviderDescriptor = { id: 'wsl-host', label: 'WSL', unavailableReasonCode: 'disconnected' };
+			automationService.setUnavailableProviders([provider]);
+			automationService.setCatalogueState('unavailable');
+			const message = widget.element.querySelector<HTMLElement>(hasSavedAutomations ? '.automations-cards-partial-state-message' : '.automations-cards-unavailable-message')!;
+			const snapshot = () => ({
+				text: message.textContent,
+				display: message.style.display,
+				bannerDisplay: widget.element.querySelector<HTMLElement>('.automations-cards-partial-state')!.style.display,
+				title: widget.element.querySelector('.automations-cards-unavailable .automations-cards-state-title')!.textContent,
+			});
+			const disconnected = snapshot();
+			automationService.setUnavailableProviders([{ ...provider, unavailableReasonCode: 'incompatible' }]);
+			const incompatible = snapshot();
+			automationService.setUnavailableProviders([provider]);
+
+			assert.deepStrictEqual({ disconnected, incompatible, disconnectedAgain: snapshot() }, {
+				disconnected: { text: '', display: 'none', bannerDisplay: 'none', title: 'No available automations' },
+				incompatible: {
+					text: 'The agent host needs to be updated to use automations on WSL.',
+					display: '',
+					bannerDisplay: hasSavedAutomations ? '' : 'none',
+					title: 'No available automations',
+				},
+				disconnectedAgain: { text: '', display: 'none', bannerDisplay: 'none', title: 'No available automations' },
+			});
+		});
+
+		test(`preserves mixed-provider warnings without disconnected hosts ${hasSavedAutomations ? 'with' : 'without'} saved automations`, () => {
+			const { automationService, widget } = setup();
+			automationService.setAutomations(hasSavedAutomations ? [automation()] : []);
+			const disconnected: IAutomationProviderDescriptor = { id: 'wsl', label: 'WSL', unavailableReasonCode: 'disconnected', unavailableMessage: 'Reconnect WSL.' };
+			automationService.setUnavailableProviders([
+				disconnected,
+				{ id: 'disabled', label: 'Disabled host', unavailableReasonCode: 'disabled' },
+				{ id: 'unsupported', label: 'Old host', unavailableReasonCode: 'unsupported' },
+			]);
+			automationService.setCatalogueState('unavailable');
+			const selector = hasSavedAutomations ? '.automations-cards-partial-state-message' : '.automations-cards-unavailable-message';
+			const message = widget.element.querySelector<HTMLElement>(selector)!;
+			const mixed = {
+				reasons: [...message.querySelectorAll('li')].map(element => element.textContent),
+				display: message.style.display,
+				iconDisplay: widget.element.querySelector<HTMLElement>('.automations-cards-partial-state-icon')!.style.display,
+			};
+			automationService.setUnavailableProviders([disconnected]);
+
+			assert.deepStrictEqual({
+				mixed,
+				disconnectedOnly: {
+					text: message.textContent,
+					display: message.style.display,
+					bannerDisplay: widget.element.querySelector<HTMLElement>('.automations-cards-partial-state')!.style.display,
+				},
+			}, {
+				mixed: {
+					reasons: ['Automations are disabled on Disabled host.', 'Automations are not supported on Old host.'],
+					display: '',
+					iconDisplay: '',
+				},
+				disconnectedOnly: { text: '', display: 'none', bannerDisplay: 'none' },
+			});
+		});
+
+		test(`registered Accessible View suppresses disconnected hosts with management disabled ${hasSavedAutomations ? 'with' : 'without'} saved automations`, async () => {
+			const { automationService, configurationService, instantiationService } = setup();
+			await configurationService.setUserConfiguration(ENVIRONMENT_PICKER_MANAGE_REMOTES_SETTING, false);
+			automationService.setAutomations(hasSavedAutomations ? [automation()] : []);
+			const disconnected: IAutomationProviderDescriptor[] = ['WSL', 'SSH', 'Local', 'Tunnel', 'GitHub Environment']
+				.map(label => ({ id: label, label, unavailableReasonCode: 'disconnected', unavailableMessage: `Reconnect ${label}.` }));
+			automationService.setUnavailableProviders(disconnected);
+			automationService.setCatalogueState('unavailable');
+			instantiationService.stub(IAgentWorkbenchLayoutService, new class extends mock<IAgentWorkbenchLayoutService>() { });
+			stubSessionsHostLayout(instantiationService);
+			const accessibleView = AccessibleViewRegistry.getImplementations().find(implementation => implementation.name === 'sessions-automations-view')!;
+			const provider = disposables.add(instantiationService.invokeFunction(accessor => accessibleView.getProvider(accessor))!);
+			const content = provider.provideContent();
+			automationService.setUnavailableProviders([...disconnected, { id: 'old', label: 'Old host', unavailableReasonCode: 'incompatible' }]);
+			const mixedContent = provider.provideContent();
+
+			assert.deepStrictEqual({
+				disconnected: {
+					hasReconnect: content.includes('Reconnect'),
+					hasUnavailable: content.includes('Some automations are unavailable.'),
+					hasSavedAutomation: content.includes('Daily review, enabled'),
+					hasAuthoritativeEmpty: content.includes('No automations.') || content.includes('No runs.'),
+					hasNoneAvailable: content.includes('No available automations.'),
+				},
+				mixed: {
+					hasReconnect: mixedContent.includes('Reconnect'),
+					hasUpgrade: mixedContent.includes('The agent host needs to be updated to use automations on Old host.'),
+					hasSavedAutomation: mixedContent.includes('Daily review, enabled'),
+				},
+			}, {
+				disconnected: { hasReconnect: false, hasUnavailable: false, hasSavedAutomation: hasSavedAutomations, hasAuthoritativeEmpty: false, hasNoneAvailable: !hasSavedAutomations },
+				mixed: { hasReconnect: false, hasUpgrade: true, hasSavedAutomation: hasSavedAutomations },
+			});
+		});
+
 		test(`opens Manage Remotes from disconnected providers ${hasSavedAutomations ? 'with' : 'without'} saved automations`, async () => {
 			const { automationService, widget, configurationService, commandService, remoteAgentHostService } = setup();
 			const settings = [RemoteAgentHostsEnabledSettingId, ENVIRONMENT_PICKER_SETTING, ENVIRONMENT_PICKER_MANAGE_REMOTES_SETTING];
@@ -3826,16 +5046,16 @@ suite('AutomationsCardsWidget', () => {
 			const automations = hasSavedAutomations ? [automation()] : [];
 			automationService.setAutomations(automations);
 			const providers: IAutomationProviderDescriptor[] = [
-				{ id: 'host1', label: 'Host 1', unavailableReasonCode: 'disconnected' },
+				{ id: 'host1', label: 'Host 1', unavailableReasonCode: 'disabled' },
 				{ id: 'host2', label: 'Host 2', unavailableReasonCode: 'unsupported' },
-				{ id: 'host3', label: 'Host 3', unavailableReasonCode: 'disconnected' },
+				{ id: 'host3', label: 'Host 3', unavailableReasonCode: 'disabled' },
 			];
 			automationService.setUnavailableProviders(providers);
 			automationService.setCatalogueState('unavailable');
 			const selector = hasSavedAutomations ? '.automations-cards-partial-state-message' : '.automations-cards-unavailable-message';
 			const description = widget.element.querySelector<HTMLElement>(selector)!;
 			const reasons = [
-				'The agent host is disconnected on Host 1, Host 3.',
+				'Automations are disabled on Host 1, Host 3.',
 				'Automations are not supported on Host 2.',
 			];
 			const readMessage = () => ({
@@ -3862,14 +5082,14 @@ suite('AutomationsCardsWidget', () => {
 			assert.deepStrictEqual({ initial, updated, singleProvider, withoutReasons, hasEmptyList: !!description.querySelector('ul') }, {
 				initial: { message: { hasSummary: false, hasList: true, reasons }, whiteSpace: 'pre-line', textAlign: 'left', accessible: true },
 				updated: { hasSummary: false, hasList: false, reasons: ['Automations are disabled on Host 1, Host 2, Host 3.'] },
-				singleProvider: { hasSummary: false, hasList: false, reasons: ['The agent host is disconnected on Host 1.'] },
+				singleProvider: { hasSummary: false, hasList: false, reasons: ['Automations are disabled on Host 1.'] },
 				withoutReasons: { hasSummary: false, hasList: false, reasons: ['Automations are unavailable on Host 1, Host 2, Host 3.'] },
 				hasEmptyList: false,
 			});
 		});
 	}
 
-	test('preserves local disconnected and generic unavailable warnings', async () => {
+	test('omits local disconnected warnings while preserving generic unavailable warnings', async () => {
 		const { automationService, configurationService, remoteAgentHostService, widget } = setup();
 		for (const setting of [RemoteAgentHostsEnabledSettingId, ENVIRONMENT_PICKER_SETTING, ENVIRONMENT_PICKER_MANAGE_REMOTES_SETTING]) {
 			await configurationService.setUserConfiguration(setting, true);
@@ -3893,8 +5113,8 @@ suite('AutomationsCardsWidget', () => {
 		assert.deepStrictEqual({ remoteReplaced, generic }, {
 			remoteReplaced: {
 				control: '',
-				warning: 'The agent host is disconnected on This Computer.',
-				warningDisplay: '',
+				warning: '',
+				warningDisplay: 'none',
 			},
 			generic: {
 				warning: 'Some automations are unavailable.',
@@ -3944,9 +5164,16 @@ suite('AutomationsCardsWidget', () => {
 		const accessibleView = AccessibleViewRegistry.getImplementations().find(implementation => implementation.name === 'sessions-automations-view')!;
 		const accessibleProvider = disposables.add(instantiationService.invokeFunction(accessor => accessibleView.getProvider(accessor))!);
 		const accessibleContent = accessibleProvider.provideContent();
+		await configurationService.setUserConfiguration(ENVIRONMENT_PICKER_MANAGE_REMOTES_SETTING, false);
+		configurationService.onDidChangeConfigurationEmitter.fire({
+			source: ConfigurationTarget.USER,
+			affectedKeys: new Set([ENVIRONMENT_PICKER_MANAGE_REMOTES_SETTING]),
+			change: { keys: [ENVIRONMENT_PICKER_MANAGE_REMOTES_SETTING], overrides: [] },
+			affectsConfiguration: key => key === ENVIRONMENT_PICKER_MANAGE_REMOTES_SETTING,
+		});
 
 		assert.deepStrictEqual({
-			emptyState, savedState, accessible: {
+			emptyState, savedState, suppressedWithoutRemoteManagement: !widget.element.querySelector<HTMLElement>('.automations-cards-partial-state')!.checkVisibility(), accessible: {
 				includesEnvironment: accessibleContent.includes(environment.name),
 				includesUnavailable: accessibleContent.includes('Some automations are unavailable.'),
 			}
@@ -3960,6 +5187,7 @@ suite('AutomationsCardsWidget', () => {
 				bannerDisplay: 'none',
 				warningDisplay: 'none',
 			},
+			suppressedWithoutRemoteManagement: true,
 			accessible: {
 				includesEnvironment: false,
 				includesUnavailable: false,
@@ -4095,8 +5323,8 @@ suite('AutomationsCardsWidget', () => {
 			{ visible: true, expanded: true, accessible: true },
 			{ visible: false, expanded: false, accessible: false },
 			{ visible: true, expanded: true, accessible: true },
-			{ visible: true, expanded: true, accessible: false },
-			{ visible: true, expanded: true, accessible: false },
+			{ visible: false, expanded: false, accessible: false },
+			{ visible: false, expanded: false, accessible: false },
 			{ visible: true, expanded: true, accessible: true },
 			{ visible: true, expanded: true, accessible: true },
 		]);
@@ -4303,7 +5531,7 @@ suite('AutomationsCardsWidget', () => {
 	});
 
 	test('disabled template creation focuses the empty state with guidance to reveal it', async () => {
-		const { widget, automationService, automationDialogService } = setup('archive', NullHoverService, undefined, disposables.add(new InMemoryStorageService()));
+		const { widget, automationService, automationDialogService } = setup('archive', NullHoverService, undefined, hiddenDisabledStorage());
 		automationService.setCatalogueState('ready');
 		automationDialogService.result = { kind: 'create', value: { ...automation(), enabled: false } };
 		const template = widget.element.querySelector<HTMLButtonElement>('.automations-template-card')!;
@@ -5289,6 +6517,19 @@ suite('AutomationsCardsWidget', () => {
 			}],
 			updateCalls: [{ id: source.id, patch: { enabled: false }, expected: source }],
 		});
+
+	});
+
+	test('keeping a scheduled chat at the cancellation prompt leaves delivery enabled', async () => {
+		const { automationService, dialogService, instantiationService } = setup();
+		const source = automation({ purpose: 'scheduledChat', schedule: { interval: 'once', runAt: '2027-01-01T10:00:00Z', scheduleDay: 0, scheduleHour: 0, scheduleMinute: 0 } });
+		automationService.setAutomations([source]);
+		const command = CommandsRegistry.getCommand('sessions.automations.disable')!;
+		await instantiationService.invokeFunction(accessor => command.handler(accessor, source));
+		assert.deepStrictEqual({
+			keep: dialogService.confirmations[0]?.cancelButton,
+			updates: automationService.guardedUpdateCalls,
+		}, { keep: 'Keep Scheduled', updates: [] });
 	});
 
 	test('disable conflicts are logged and reported to the user', async () => {
@@ -5576,6 +6817,7 @@ suite('AutomationsCardsWidget', () => {
 
 		assert.ok(row);
 		row.click();
+		await sessionsService.openStarted.p;
 		assert.deepStrictEqual({
 			openCalls: sessionsService.openCalls,
 			readBeforeOpen: sessionsManagementService.isRead.get(),
@@ -5721,6 +6963,7 @@ suite('AutomationsCardsWidget', () => {
 		instantiationService.stub(IDialogService, dialogService);
 		instantiationService.stub(ILogService, logService);
 		instantiationService.stub(IConfigurationService, new TestConfigurationService());
+		instantiationService.stub(IStorageService, disposables.add(new InMemoryStorageService()));
 		const command = CommandsRegistry.getCommand('sessions.automations.markAllRead')!;
 		await instantiationService.invokeFunction(accessor => command.handler(accessor));
 		await instantiationService.invokeFunction(accessor => command.handler(accessor));
@@ -5754,6 +6997,25 @@ suite('AutomationsCardsWidget', () => {
 		}, { ownRead: true, otherRead: false, marked: 1 });
 	});
 
+	for (const sendLaterEnabled of [false, true]) {
+		test(`mark all as read respects Send Later visibility (enabled: ${sendLaterEnabled})`, async () => {
+			const { automationService, sessionsManagementService, instantiationService, configurationService } = setup();
+			await configurationService.setUserConfiguration(SESSIONS_SEND_LATER_ENABLED_SETTING, sendLaterEnabled);
+			automationService.setAutomations([automation(), automation({ id: 'scheduled', purpose: 'scheduledChat' })]);
+			automationService.setRuns([
+				run(),
+				run({ id: 'scheduled-run', automationId: 'scheduled', sessionResource: SECOND_SESSION_RESOURCE }),
+			]);
+			const command = CommandsRegistry.getCommand('sessions.automations.markAllRead')!;
+			await instantiationService.invokeFunction(accessor => command.handler(accessor));
+			assert.deepStrictEqual({
+				ordinaryRead: sessionsManagementService.isRead.get(),
+				scheduledRead: sessionsManagementService.secondIsRead.get(),
+				marked: sessionsManagementService.markAllReadSessionCount,
+			}, { ordinaryRead: true, scheduledRead: !sendLaterEnabled, marked: sendLaterEnabled ? 1 : 2 });
+		});
+	}
+
 	test('mark all as read coalesces history rendering', async () => {
 		const { automationService, sessionsManagementService, widget } = setup();
 		automationService.setAutomations([automation()]);
@@ -5782,7 +7044,7 @@ suite('AutomationsCardsWidget', () => {
 
 	test('omits runs without a resolvable session from run history', () => {
 		const { automationService, widget } = setup();
-		automationService.setAutomations([automation()]);
+		automationService.setAutomations([automation(), automation({ id: 'second', name: 'Second daily review' })]);
 		automationService.setRuns([
 			run({ id: 'run-sessionless', sessionResource: undefined }),
 			run({ id: 'run-stale', sessionResource: URI.parse('vscode-chat-session://test/stale') }),
@@ -5794,7 +7056,7 @@ suite('AutomationsCardsWidget', () => {
 			run(),
 			run({ id: 'run-sessionless', sessionResource: undefined }),
 			run({ id: 'run-stale', sessionResource: URI.parse('vscode-chat-session://test/stale') }),
-			run({ id: 'run-b', sessionResource: SECOND_SESSION_RESOURCE }),
+			run({ id: 'run-b', automationId: 'second', sessionResource: SECOND_SESSION_RESOURCE }),
 		]);
 
 		const titles = [...widget.element.querySelectorAll('.automations-run-session-list .monaco-highlighted-label')]
@@ -6537,7 +7799,7 @@ suite('AutomationsCardsWidget', () => {
 				};
 			}), [
 				{ widget: sendLaterEnabled, help: sendLaterEnabled, view: sendLaterEnabled },
-				{ widget: false, help: false, view: false },
+				{ widget: sendLaterEnabled, help: sendLaterEnabled, view: sendLaterEnabled },
 				{ widget: false, help: false, view: false },
 				{ widget: sendLaterEnabled, help: sendLaterEnabled, view: sendLaterEnabled },
 				{ widget: true, help: true, view: true },
@@ -6554,7 +7816,7 @@ suite('AutomationsCardsWidget', () => {
 		const help = AccessibleViewRegistry.getImplementations().find(implementation => implementation.name === 'sessions-automations-help');
 		assert.ok(help);
 		const describesBuiltInTemplates = () => {
-			const provider = instantiationService.invokeFunction(accessor => help.getProvider(accessor));
+			const provider = disposables.add(instantiationService.invokeFunction(accessor => help.getProvider(accessor))!);
 			assert.ok(provider);
 			disposables.add(provider);
 			return provider.provideContent().includes('Built-in Templates section');
@@ -6586,11 +7848,25 @@ suite('AutomationsCardsWidget', () => {
 		disposables.add(provider);
 		assert.ok(provider.provideContent().includes('When creating an automation, you only need to enter a prompt. An empty name is derived from the prompt, and the target defaults to No workspace unless one is already supplied. An available Agent Host that supports the target is still required.'));
 		assert.deepStrictEqual(provider.provideContent().split('\n').filter(line => line.startsWith('Create with Agent')), [
-			'Create with Agent opens a new session with /automate prefilled and the input focused. It is the only creation button in the empty state. Once an automation exists, Create with Agent moves to the view header and is followed by a secondary Create Manually split button. Activate Create Manually to open the automation dialog, or use its adjacent More Actions dropdown to import an automation. Use Left Arrow and Right Arrow to move between header actions and the parts of the split button. Press Enter or Space to activate a control. Create Manually remains available while chat is not ready.',
+			'Create with Agent opens a new session with /automate prefilled and the input focused. It is the only creation button in the empty state. When automation cards are visible, Create with Agent appears in the view header and is followed by a secondary Create Manually split button. Activate Create Manually to open the automation dialog, or use its adjacent More Actions dropdown to import an automation. Use Left Arrow and Right Arrow to move between header actions and the parts of the split button. Press Enter or Space to activate a control. Create Manually remains available while chat is not ready.',
 		]);
 		assert.ok(provider.provideContent().includes('Activate Got It or the highlighted button to continue to the new session draft, or press Escape to dismiss it and stay in Automations.'));
 		assert.ok(provider.provideContent().includes('Existing attachments are kept. Choose View Draft to return to the new session page without changing the draft, or Cancel to stay in Automations.'));
 	});
+
+	for (const panelAvailable of [true, false]) {
+		test(`accessibility help ${panelAvailable ? 'explains' : 'omits'} Terminal and Output access when the custom view ${panelAvailable ? 'keeps' : 'does not keep'} the panel`, () => {
+			const { instantiationService } = setup();
+			instantiationService.stub(IAgentWorkbenchLayoutService, new class extends mock<IAgentWorkbenchLayoutService>() { });
+			stubSessionsHostLayout(instantiationService);
+			CustomViewAllowsPanelContext.bindTo(instantiationService.get(IContextKeyService)).set(panelAvailable);
+			const help = AccessibleViewRegistry.getImplementations().find(implementation => implementation.name === 'sessions-automations-help');
+			assert.ok(help);
+			const provider = disposables.add(instantiationService.invokeFunction(accessor => help.getProvider(accessor))!);
+
+			assert.strictEqual(provider.provideContent().includes('New local terminals start in your user profile because this view has no active session workspace.'), panelAvailable);
+		});
+	}
 
 	test('accessibility help explains the disconnected remote management link', () => {
 		const { instantiationService } = setup();
@@ -6598,7 +7874,7 @@ suite('AutomationsCardsWidget', () => {
 		stubSessionsHostLayout(instantiationService);
 		const help = AccessibleViewRegistry.getImplementations().find(implementation => implementation.name === 'sessions-automations-help')!;
 		const provider = disposables.add(instantiationService.invokeFunction(accessor => help.getProvider(accessor))!);
-		assert.ok(provider.provideContent().includes('the unavailable message shows how many dev tunnels are detected followed by Manage Remotes. Tab to this link and press Enter or Space to open Remote Environments, where you can manage dev tunnels. GitHub Environments do not appear in Automations warnings or this count.'));
+		assert.ok(provider.provideContent().includes('the remote status shows how many dev tunnels are detected followed by Manage Remotes. Tab to this link and press Enter or Space to open Remote Environments, where you can manage dev tunnels. GitHub Environments do not appear in this count.'));
 	});
 
 	test('accessibility help explains showing run sessions in the Sessions list', () => {
@@ -6765,21 +8041,25 @@ suite('AutomationsCardsWidget', () => {
 suite('AutomationsCustomViewContribution — context key', () => {
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
 
-	function setup(automationsEnabled = true) {
+	function setup(automationsEnabled = true, modal?: boolean, configuredEnabled = automationsEnabled) {
 		const automationService = new FakeAutomationService();
 		const contextKeyService = new MockContextKeyService();
 		ChatAutomationsEnabledContext.bindTo(contextKeyService).set(automationsEnabled);
 		let restore: boolean | undefined;
 		const instantiationService = disposables.add(new TestInstantiationService());
 		instantiationService.stub(IAutomationService, automationService);
-		instantiationService.stub(IConfigurationService, new TestConfigurationService());
+		const configurationService = new TestConfigurationService({ [CHAT_AUTOMATIONS_ENABLED_SETTING]: configuredEnabled, [AUTOMATIONS_MODAL_SETTING]: modal });
+		instantiationService.stub(IConfigurationService, configurationService);
+		let registrations = 0;
+		let unregisters = 0;
 		instantiationService.stub(IStorageService, disposables.add(new InMemoryStorageService()));
 		instantiationService.stub(IContextKeyService, contextKeyService);
 		instantiationService.stub(ICustomViewService, new class extends mock<ICustomViewService>() {
 			override readonly activeCustomView = constObservable(undefined);
 			override registerCustomView(_descriptor: ICustomViewDescriptor, options?: { readonly restore?: boolean }) {
+				registrations++;
 				restore = options?.restore;
-				return { dispose() { } };
+				return toDisposable(() => unregisters++);
 			}
 			override hideCustomView() { }
 		}());
@@ -6787,7 +8067,7 @@ suite('AutomationsCustomViewContribution — context key', () => {
 			override register() { return { dispose() { } }; }
 		}());
 		const contribution = disposables.add(instantiationService.createInstance(AutomationsCustomViewContribution));
-		return { automationService, contextKeyService, contribution, restore };
+		return { automationService, contextKeyService, contribution, restore, configurationService, get registrations() { return registrations; }, get unregisters() { return unregisters; } };
 	}
 
 	test('AutomationsHasItemsContext follows the automations observable (empty → non-empty → empty)', () => {
@@ -6806,9 +8086,149 @@ suite('AutomationsCustomViewContribution — context key', () => {
 		assert.deepStrictEqual({
 			enabled: setup(true).restore,
 			disabled: setup(false).restore,
+			configuredButUnavailable: setup(false, false, true).restore,
 		}, {
 			enabled: true,
 			disabled: false,
+			configuredButUnavailable: false,
+		});
+	});
+
+	test('absent and OFF preserve registration; ON and live transitions release the cards view', async () => {
+		const absent = setup();
+		const off = setup(true, false);
+		const on = setup(true, true);
+		const before = [absent.registrations, off.registrations, on.registrations];
+		await off.configurationService.setUserConfiguration(AUTOMATIONS_MODAL_SETTING, true);
+		off.configurationService.onDidChangeConfigurationEmitter.fire({
+			affectsConfiguration: key => key === AUTOMATIONS_MODAL_SETTING,
+			affectedKeys: new Set([AUTOMATIONS_MODAL_SETTING]),
+			change: { keys: [AUTOMATIONS_MODAL_SETTING], overrides: [] },
+			source: ConfigurationTarget.USER,
+		});
+		assert.deepStrictEqual({ before, unregisters: off.unregisters, refreshes: off.automationService.refreshCalls }, {
+			before: [1, 1, 0], unregisters: 1, refreshes: 0,
+		});
+	});
+
+	/** The cards view's contribution and Manage Automations, with Automations on and the modal setting as given. */
+	function contributionServices(modal: boolean, { activeView, desiredView, aiDisabled = false, configured = true }: { activeView?: string; desiredView?: string; aiDisabled?: boolean; configured?: boolean } = {}) {
+		const calls: string[] = [];
+		const services = disposables.add(new TestInstantiationService());
+		const telemetryService = new TestExperimentTriggerTelemetryService();
+		services.stub(ITelemetryService, telemetryService);
+		// Unless the user chose it, the modal setting's value is its default, as an experiment sets it.
+		const configurationService = new class extends TestConfigurationService {
+			override inspect<T>(key: string): IConfigurationValue<T> {
+				const value = this.getValue(key) as T;
+				return key === AUTOMATIONS_MODAL_SETTING && !configured ? { value, defaultValue: value } : super.inspect<T>(key);
+			}
+		}({ [CHAT_AUTOMATIONS_ENABLED_SETTING]: true, [AUTOMATIONS_MODAL_SETTING]: modal, [ChatAIDisabledSettingId]: aiDisabled });
+		services.stub(IConfigurationService, configurationService);
+		const contextKeyService = new MockContextKeyService();
+		ChatAutomationsEnabledContext.bindTo(contextKeyService).set(true);
+		services.stub(IContextKeyService, contextKeyService);
+		const automationService = new FakeAutomationService();
+		services.stub(IAutomationService, automationService);
+		services.stub(IStorageService, disposables.add(new InMemoryStorageService()));
+		services.stub(IActionViewItemService, new class extends mock<IActionViewItemService>() {
+			override register() { return { dispose() { } }; }
+		}());
+		services.stub(ICustomViewService, new class extends mock<ICustomViewService>() {
+			override readonly activeCustomView = constObservable<ICustomViewDescriptor | undefined>(activeView ? upcastPartial<ICustomViewDescriptor>({ id: activeView }) : undefined);
+			override readonly desiredCustomViewId = desiredView;
+			override registerCustomView() { return toDisposable(() => { }); }
+			override showCustomView() { }
+			override hideCustomView() { calls.push('hide'); }
+		}());
+		services.stub(ICommandService, new class extends mock<ICommandService>() {
+			override async executeCommand<T>(id: string): Promise<T> {
+				// The modal takes the hand-off as it opens, which skips its first refresh.
+				registerAutomationCatalogueRefresh(disposables.add(new DisposableStore()), automationService, new NullLogService(), undefined, 'modal');
+				calls.push(automationService.refreshCalls === 0 ? `${id} keeping the catalogue` : id);
+				return undefined as T;
+			}
+		}());
+		services.stub(IEditorService, new class extends mock<IEditorService>() {
+			override async openEditor() { return undefined; }
+		}());
+		return { services, configurationService, calls, automationService, triggers: telemetryService.triggers };
+	}
+
+	test('turning the modal on while the cards view shows opens the modal in its place and keeps the catalogue', async () => {
+		const turnOn = async (activeView: string | undefined, aiDisabled = false) => {
+			const { services, configurationService, calls, automationService } = contributionServices(false, { activeView, aiDisabled });
+			disposables.add(services.createInstance(AutomationsCustomViewContribution));
+			await configurationService.setUserConfiguration(AUTOMATIONS_MODAL_SETTING, true);
+			configurationService.onDidChangeConfigurationEmitter.fire({
+				affectsConfiguration: key => key === AUTOMATIONS_MODAL_SETTING,
+				affectedKeys: new Set([AUTOMATIONS_MODAL_SETTING]),
+				change: { keys: [AUTOMATIONS_MODAL_SETTING], overrides: [] },
+				source: ConfigurationTarget.USER,
+			});
+			await timeout(0);
+			registerAutomationCatalogueRefresh(disposables.add(new DisposableStore()), automationService, new NullLogService(), undefined, 'modal');
+			return { calls, leftOver: automationService.refreshCalls };
+		};
+		assert.deepStrictEqual({
+			showing: await turnOn(AUTOMATIONS_CUSTOM_VIEW_ID),
+			elsewhere: await turnOn(undefined),
+			aiDisabled: await turnOn(AUTOMATIONS_CUSTOM_VIEW_ID, true),
+		}, {
+			showing: { calls: ['hide', 'sessionsView.manageAutomations keeping the catalogue'], leftOver: 1 },
+			elsewhere: { calls: [], leftOver: 1 },
+			aiDisabled: { calls: ['hide'], leftOver: 1 },
+		});
+	});
+
+	test('manage command opts into a required singleton modal only for ON', async () => {
+		const results: string[] = [];
+		const services = disposables.add(new TestInstantiationService());
+		const configurationService = new TestConfigurationService({ [CHAT_AUTOMATIONS_ENABLED_SETTING]: true });
+		services.stub(IConfigurationService, configurationService);
+		services.stub(ITelemetryService, NullTelemetryService);
+		services.stub(ICustomViewService, new class extends mock<ICustomViewService>() {
+			override showCustomView() { results.push('cards'); }
+			override hideCustomView() { results.push('hide'); }
+		}());
+		services.stub(IEditorService, new class extends mock<IEditorService>() {
+			override async openEditor() {
+				results.push('modal');
+				return undefined;
+			}
+		}());
+		const command = CommandsRegistry.getCommand('sessionsView.manageAutomations');
+		assert.ok(command);
+		for (const value of [undefined, false, true]) {
+			await configurationService.setUserConfiguration(AUTOMATIONS_MODAL_SETTING, value);
+			await services.invokeFunction(accessor => command.handler(accessor));
+		}
+		const input = disposables.add(AutomationsEditorInput.getOrCreate());
+		assert.deepStrictEqual({
+			results,
+			requiresModal: !!(input.capabilities & EditorInputCapabilities.RequiresModal),
+			singleton: !!(input.capabilities & EditorInputCapabilities.Singleton),
+		}, { results: ['cards', 'cards', 'hide', 'modal'], requiresModal: true, singleton: true });
+	});
+
+	test('opening Automations and bringing it back at startup log the modal experiment trigger in every arm, unless the setting is the user\'s own', async () => {
+		const triggers = async (modal: boolean, configured: boolean, open: (services: TestInstantiationService) => unknown) => {
+			// The window closed with Automations open.
+			const fixture = contributionServices(modal, { desiredView: AUTOMATIONS_CUSTOM_VIEW_ID, configured });
+			await open(fixture.services);
+			return fixture.triggers;
+		};
+		const restore = (services: TestInstantiationService) => disposables.add(services.createInstance(AutomationsCustomViewContribution));
+		const command = (services: TestInstantiationService) => services.invokeFunction(accessor => CommandsRegistry.getCommand('sessionsView.manageAutomations')!.handler(accessor));
+		const result = {
+			restore: { cards: await triggers(false, false, restore), modal: await triggers(true, false, restore), configured: await triggers(true, true, restore) },
+			command: { cards: await triggers(false, false, command), modal: await triggers(true, false, command), configured: await triggers(true, true, command) },
+		};
+		disposables.add(AutomationsEditorInput.getOrCreate());
+		const trigger = ['config.chat.automations.modal'];
+		assert.deepStrictEqual(result, {
+			restore: { cards: trigger, modal: trigger, configured: [] },
+			command: { cards: trigger, modal: trigger, configured: [] },
 		});
 	});
 });

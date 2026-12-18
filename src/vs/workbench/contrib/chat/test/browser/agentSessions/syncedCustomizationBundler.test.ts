@@ -17,13 +17,14 @@ import { URI } from '../../../../../../base/common/uri.js';
 import { VSBuffer } from '../../../../../../base/common/buffer.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
 import { FileService } from '../../../../../../platform/files/common/fileService.js';
-import { FileType, IFileService, IFileWriteOptions, IStat } from '../../../../../../platform/files/common/files.js';
+import { FilePermission, FileSystemProviderCapabilities, FileType, IFileService, IFileWriteOptions, IStat } from '../../../../../../platform/files/common/files.js';
 import { InMemoryFileSystemProvider } from '../../../../../../platform/files/common/inMemoryFilesystemProvider.js';
 import { ILogService, NullLogService } from '../../../../../../platform/log/common/log.js';
 import { McpServerType, type IMcpServerConfiguration } from '../../../../../../platform/mcp/common/mcpPlatformTypes.js';
 import { CustomizationEnablementKind, type SessionActiveClient } from '../../../../../../platform/agentHost/common/state/protocol/state.js';
 import { parsePlugin } from '../../../../../../platform/agentPlugins/common/pluginParsers.js';
 import { isClientPluginStandalone } from '../../../../../../platform/agentHost/common/meta/clientPluginCustomizationMeta.js';
+import { SYNCED_CUSTOMIZATION_EXECUTABLES } from '../../../../../../platform/agentHost/common/agentHostCustomizationUri.js';
 import { type ISyncableMcpServer, type ISyncedCustomizationBundlerOptions, type ISyncedCustomizationOrigin, SyncedCustomizationBundler } from '../../../browser/agentSessions/agentHost/syncedCustomizationBundler.js';
 import { AgentCustomizationContentExpander } from '../../../browser/agentSessions/agentHost/agentCustomizationContentExpander.js';
 import { IAgentHostFileSystemService, SYNCED_CUSTOMIZATION_SCHEME } from '../../../../../../workbench/services/agentHost/common/agentHostFileSystemService.js';
@@ -33,6 +34,7 @@ import { TestInstantiationService } from '../../../../../../platform/instantiati
 
 class TestInMemoryFileSystemProvider extends InMemoryFileSystemProvider {
 	private readonly symbolicLinks = new ResourceSet();
+	private readonly executableFiles = new ResourceSet();
 	private readonly statFailures = new ResourceSet();
 	private readonly writeFailures = new ResourceSet();
 	private statDelay = 0;
@@ -45,6 +47,14 @@ class TestInMemoryFileSystemProvider extends InMemoryFileSystemProvider {
 
 	markSymbolicLink(resource: URI): void {
 		this.symbolicLinks.add(resource);
+	}
+
+	setExecutable(resource: URI, executable: boolean): void {
+		if (executable) {
+			this.executableFiles.add(resource);
+		} else {
+			this.executableFiles.delete(resource);
+		}
 	}
 
 	delayStats(delay: number): void {
@@ -90,6 +100,7 @@ class TestInMemoryFileSystemProvider extends InMemoryFileSystemProvider {
 				...stat,
 				mtime: this.fixedMtime ?? stat.mtime,
 				type: this.symbolicLinks.has(resource) ? stat.type | FileType.SymbolicLink : stat.type,
+				permissions: this.executableFiles.has(resource) ? FilePermission.Executable : stat.permissions,
 			};
 		} finally {
 			this.activeStats--;
@@ -379,6 +390,27 @@ suite('SyncedCustomizationBundler', () => {
 		assert.strictEqual((await fileService.readFile(referenceUri)).value.toString(), 'updated reference');
 	});
 
+	test('records executable skill files and changes the nonce when permissions change', async () => {
+		const bundler = createBundler();
+		const skill = await seedFile('/skills/my-skill/SKILL.md', 'skill content');
+		const script = await seedFile('/skills/my-skill/scripts/run', 'script content');
+		await seedFile('/skills/my-skill/scripts/data', 'data');
+		const files = [{ uri: skill, type: PromptsType.skill }];
+		const first = await bundler.bundle(files);
+		memFs.setExecutable(script, true);
+		const second = await bundler.bundle(files);
+		const metadata = URI.from({ scheme: SYNCED_CUSTOMIZATION_SCHEME, path: `/test-agent/${SYNCED_CUSTOMIZATION_EXECUTABLES}` });
+		const executable = JSON.parse((await fileService.readFile(metadata)).value.toString());
+		memFs.setExecutable(script, false);
+		const third = await bundler.bundle(files);
+		assert.deepStrictEqual({
+			executable,
+			changed: first?.ref.nonce !== second?.ref.nonce,
+			reverted: first?.ref.nonce === third?.ref.nonce,
+			after: JSON.parse((await fileService.readFile(metadata)).value.toString()),
+		}, { executable: ['skills/my-skill/scripts/run'], changed: true, reverted: true, after: [] });
+	});
+
 	test('excludes worktree metadata files from skill directories', async () => {
 		const bundler = createBundler();
 		const skill = await seedFile('/skills/worktree/SKILL.md', 'skill content');
@@ -390,6 +422,88 @@ suite('SyncedCustomizationBundler', () => {
 			scheme: SYNCED_CUSTOMIZATION_SCHEME,
 			path: '/test-agent/skills/worktree/.git',
 		})), false);
+	});
+
+	test('excludes files ignored by .gitignore files in skill directories', async () => {
+		const bundler = createBundler();
+		const skill = await seedFile('/skills/triage/SKILL.md', 'skill content');
+		await seedFile('/skills/triage/.gitignore', '# local data\ncache/\n*.pyc\n');
+		const cacheFile = await seedFile('/skills/triage/cache/data.ndjson', 'cached');
+		await seedFile('/skills/triage/scripts/run.py', 'script');
+		await seedFile('/skills/triage/scripts/run.pyc', 'bytecode');
+		await seedFile('/skills/triage/references/.gitignore', 'draft.md\n/local.md\n');
+		await seedFile('/skills/triage/references/draft.md', 'draft');
+		await seedFile('/skills/triage/references/guide.md', 'guide');
+		await seedFile('/skills/triage/references/old.pyc', 'bytecode');
+		await seedFile('/skills/triage/references/local.md', 'local');
+		await seedFile('/skills/triage/references/notes/local.md', 'notes');
+
+		const result = await bundler.bundle([{ uri: skill, type: PromptsType.skill }]);
+		await fileService.writeFile(cacheFile, VSBuffer.fromString('cached again'));
+		const updated = await bundler.bundle([{ uri: skill, type: PromptsType.skill }]);
+
+		const synced = (path: string) => fileService.exists(URI.from({ scheme: SYNCED_CUSTOMIZATION_SCHEME, path: `/test-agent/skills/triage/${path}` }));
+		assert.deepStrictEqual({
+			cache: await synced('cache/data.ndjson'),
+			bytecode: await synced('scripts/run.pyc'),
+			nestedIgnored: await synced('references/draft.md'),
+			inheritedIgnored: await synced('references/old.pyc'),
+			nestedAnchoredIgnored: await synced('references/local.md'),
+			nestedAnchoredDeeper: await synced('references/notes/local.md'),
+			script: await synced('scripts/run.py'),
+			reference: await synced('references/guide.md'),
+			nonceUnchanged: updated?.ref.nonce === result?.ref.nonce,
+		}, {
+			cache: false,
+			bytecode: false,
+			nestedIgnored: false,
+			inheritedIgnored: false,
+			nestedAnchoredIgnored: false,
+			nestedAnchoredDeeper: true,
+			script: true,
+			reference: true,
+			nonceUnchanged: true,
+		});
+	});
+
+	test('finds a differently cased .gitignore on a case-insensitive source', async () => {
+		const capabilities = memFs.capabilities & ~FileSystemProviderCapabilities.PathCaseSensitive;
+		sinon.stub(memFs, 'capabilities').get(() => capabilities);
+		const bundler = createBundler();
+		const skill = await seedFile('/skills/triage/SKILL.md', 'skill content');
+		await seedFile('/skills/triage/.GitIgnore', 'cache/\n');
+		await seedFile('/skills/triage/cache/data.ndjson', 'cached');
+		await seedFile('/skills/triage/guide.md', 'guide');
+
+		await bundler.bundle([{ uri: skill, type: PromptsType.skill }]);
+
+		const synced = (path: string) => fileService.exists(URI.from({ scheme: SYNCED_CUSTOMIZATION_SCHEME, path: `/test-agent/skills/triage/${path}` }));
+		assert.deepStrictEqual({ cache: await synced('cache/data.ndjson'), guide: await synced('guide.md') }, { cache: false, guide: true });
+	});
+
+	test('applies skill .gitignore files without re-including base exclusions or ignoring case on case-sensitive sources', async () => {
+		const bundler = createBundler();
+		const skill = await seedFile('/skills/triage/SKILL.md', 'skill content');
+		await seedFile('/skills/triage/.gitignore', '!.git\n!node_modules/\ncache/\n');
+		await seedFile('/skills/triage/.git', 'gitdir: ../../.git/worktrees/triage');
+		await seedFile('/skills/triage/node_modules/pkg/index.js', 'module');
+		await seedFile('/skills/triage/cache/data.ndjson', 'cached');
+		await seedFile('/skills/triage/Cache/asset.txt', 'asset');
+
+		await bundler.bundle([{ uri: skill, type: PromptsType.skill }]);
+
+		const synced = (path: string) => fileService.exists(URI.from({ scheme: SYNCED_CUSTOMIZATION_SCHEME, path: `/test-agent/skills/triage/${path}` }));
+		assert.deepStrictEqual({
+			git: await synced('.git'),
+			nodeModules: await synced('node_modules/pkg/index.js'),
+			cache: await synced('cache/data.ndjson'),
+			differentlyCasedAsset: await synced('Cache/asset.txt'),
+		}, {
+			git: false,
+			nodeModules: false,
+			cache: false,
+			differentlyCasedAsset: true,
+		});
 	});
 
 	test('includes a symlinked SKILL.md entrypoint but excludes nested symlinks', async () => {

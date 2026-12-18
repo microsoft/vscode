@@ -9,15 +9,17 @@ import { $, append, ModifierKeyEmitter } from '../../../../base/browser/dom.js';
 import { Menu, unthemedMenuStyles } from '../../../../base/browser/ui/menu/menu.js';
 import { mainWindow } from '../../../../base/browser/window.js';
 import { toDisposable } from '../../../../base/common/lifecycle.js';
-import { toAction } from '../../../../base/common/actions.js';
+import { Separator, toAction } from '../../../../base/common/actions.js';
 import { DeferredPromise, timeout } from '../../../../base/common/async.js';
 import { Event } from '../../../../base/common/event.js';
+import { FileAccess, Schemas } from '../../../../base/common/network.js';
 import { isLinux, isWindows } from '../../../../base/common/platform.js';
 import { generateUuid } from '../../../../base/common/uuid.js';
+import { URI } from '../../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import { mock } from '../../../../base/test/common/mock.js';
 import { ICommandService } from '../../../commands/common/commands.js';
-import { IContextKeyService } from '../../../contextkey/common/contextkey.js';
+import { ContextKeyExpr, ContextKeyExpression, IContextKeyService } from '../../../contextkey/common/contextkey.js';
 import { MockContextKeyService, MockKeybindingService } from '../../../keybinding/test/common/mockKeybindingService.js';
 import { IKeybindingService } from '../../../keybinding/common/keybinding.js';
 import { ContextMenuService } from '../../../contextview/browser/contextMenuService.js';
@@ -31,7 +33,8 @@ import { InMemoryStorageService, IStorageService, StorageScope, StorageTarget } 
 import { NullTelemetryService } from '../../../telemetry/common/telemetryUtils.js';
 import { IThemeService } from '../../../theme/common/themeService.js';
 import { TestThemeService } from '../../../theme/test/common/testThemeService.js';
-import { DropdownWithDefaultActionViewItem, getFlatContextMenuActions } from '../../browser/menuEntryActionViewItem.js';
+import { DropdownWithPrimaryActionViewItem } from '../../browser/dropdownWithPrimaryActionViewItem.js';
+import { DropdownWithDefaultActionViewItem, getFlatContextMenuActions, MenuEntryActionViewItem } from '../../browser/menuEntryActionViewItem.js';
 import { IMenuService, MenuId, MenuItemAction, SubmenuItemAction } from '../../common/actions.js';
 
 suite('Context menu alternative actions', () => {
@@ -117,6 +120,96 @@ suite('Context menu alternative actions', () => {
 	}
 });
 
+suite('MenuEntryActionViewItem icons', () => {
+	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
+
+	test('tints only opted-in SVGs and preserves tint in split buttons and disabled actions', () => {
+		const contextKeyService = new MockContextKeyService();
+		const commandService = new class extends mock<ICommandService>() { };
+		const instantiationService = disposables.add(new TestInstantiationService());
+		instantiationService.stub(IKeybindingService, new MockKeybindingService());
+		instantiationService.stub(INotificationService, new TestNotificationService());
+		instantiationService.stub(IContextKeyService, contextKeyService);
+		instantiationService.stub(IThemeService, new TestThemeService());
+		instantiationService.stub(IContextMenuService, new class extends mock<IContextMenuService>() { });
+		instantiationService.stub(IAccessibilityService, new TestAccessibilityService());
+
+		const render = (icon: URI, tint?: boolean, split = false) => {
+			const action = new MenuItemAction({ id: 'test', title: 'Test', icon: { dark: icon, light: icon, tint } }, undefined, undefined, undefined, undefined, contextKeyService, commandService);
+			const actionBar = append(mainWindow.document.body, $('.monaco-action-bar'));
+			disposables.add(toDisposable(() => actionBar.remove()));
+			actionBar.style.color = 'rgb(35, 40, 45)';
+			actionBar.style.setProperty('--vscode-icon-foreground', 'rgb(0, 86, 201)');
+			const container = append(actionBar, $('.action-item'));
+			const item = disposables.add(split
+				? instantiationService.createInstance(DropdownWithPrimaryActionViewItem, action, toAction({ id: 'dropdown', label: 'More', run: () => { } }), [], '', undefined)
+				: instantiationService.createInstance(MenuEntryActionViewItem, action, undefined));
+			item.render(container);
+			return { item, container, label: container.querySelector<HTMLElement>('.action-label')! };
+		};
+
+		const svgUri = URI.file('/icon.svg');
+		const svg = render(svgUri, true);
+		svg.container.classList.add('disabled');
+		const svgMask = mainWindow.getComputedStyle(svg.label, '::before');
+		const svgResult = {
+			masked: svg.label.classList.contains('mask-icon'),
+			maskImage: svg.label.style.getPropertyValue('--menu-entry-icon-mask') !== '',
+			maskApplied: svgMask.maskImage !== 'none',
+			backgroundImage: svg.label.style.backgroundImage,
+			backgroundColor: svg.label.style.backgroundColor,
+			maskColor: svgMask.backgroundColor,
+			disabledLabelOpacity: mainWindow.getComputedStyle(svg.label).opacity,
+			disabledMaskOpacity: svgMask.opacity
+		};
+		svg.item.dispose();
+		const svgDisposedResult = {
+			masked: svg.label.classList.contains('mask-icon'),
+			maskImage: svg.label.style.getPropertyValue('--menu-entry-icon-mask'),
+			backgroundImage: svg.label.style.backgroundImage
+		};
+
+		const split = render(svgUri, true, true);
+		const splitMask = mainWindow.getComputedStyle(split.label, '::before');
+		const splitResult = { maskApplied: splitMask.maskImage !== 'none', width: mainWindow.getComputedStyle(split.label).width };
+		const remoteIcon = svgUri.with({ scheme: 'test-menu-icon-resource' });
+		disposables.add(FileAccess.registerBrowserUriProvider(remoteIcon.scheme, {
+			uriToBrowserUri: uri => uri.with({ scheme: Schemas.vscodeManagedRemoteResource, authority: 'window:1' }),
+			resolve: async () => { throw new Error('Expected synchronous browser URI resolution'); }
+		}));
+		const webIcon = URI.parse('https://example.invalid/icon.svg');
+		const originalArtwork = [render(svgUri), render(URI.file('/icon.png'), true), render(remoteIcon, true), render(webIcon, true)].map(({ label }) => ({
+			masked: label.classList.contains('mask-icon'),
+			backgroundImage: label.style.backgroundImage !== ''
+		}));
+
+		assert.deepStrictEqual({ svgResult, svgDisposedResult, splitResult, originalArtwork }, {
+			svgResult: {
+				masked: true,
+				maskImage: true,
+				maskApplied: true,
+				backgroundImage: '',
+				backgroundColor: '',
+				maskColor: 'rgb(0, 86, 201)',
+				disabledLabelOpacity: '0.6',
+				disabledMaskOpacity: '1'
+			},
+			svgDisposedResult: {
+				masked: false,
+				maskImage: '',
+				backgroundImage: ''
+			},
+			splitResult: { maskApplied: true, width: '16px' },
+			originalArtwork: [
+				{ masked: false, backgroundImage: true },
+				{ masked: false, backgroundImage: true },
+				{ masked: false, backgroundImage: true },
+				{ masked: false, backgroundImage: true }
+			]
+		});
+	});
+});
+
 suite('DropdownWithDefaultActionViewItem', () => {
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
 
@@ -124,8 +217,9 @@ suite('DropdownWithDefaultActionViewItem', () => {
 		readonly storageService: InMemoryStorageService;
 		readonly executed: string[];
 		completePending(): void;
-		createItem(togglePrimaryAction?: boolean): DropdownWithDefaultActionViewItem;
+		createItem(togglePrimaryAction?: boolean, excludePrimaryActionFromDropdown?: boolean): DropdownWithDefaultActionViewItem;
 		runFromDropdown(item: DropdownWithDefaultActionViewItem, actionId: string): Promise<void>;
+		dropdownActionIds(item: DropdownWithDefaultActionViewItem): string[];
 		clickPrimary(item: DropdownWithDefaultActionViewItem): Promise<void>;
 	}
 
@@ -165,7 +259,16 @@ suite('DropdownWithDefaultActionViewItem', () => {
 		instantiationService.stub(IThemeService, new TestThemeService());
 		instantiationService.stub(IAccessibilityService, new TestAccessibilityService());
 
-		const actions = ['first', 'second'].map(id => new MenuItemAction({ id, title: id }, undefined, undefined, undefined, undefined, contextKeyService, commandService));
+		// `first` is a toggle that is on, like a primary toggle action.
+		const actionContextKeyService = new class extends MockContextKeyService {
+			override contextMatchesRules(rules: ContextKeyExpression): boolean {
+				return rules.evaluate({ getValue: () => undefined });
+			}
+		}();
+		const [first, second] = [{ id: 'first', title: 'first', toggled: ContextKeyExpr.true() }, { id: 'second', title: 'second' }]
+			.map(item => new MenuItemAction(item, undefined, undefined, undefined, undefined, actionContextKeyService, commandService));
+		// Separated like the groups of a submenu.
+		const actions = [first, new Separator(), second];
 		const submenu = new MenuId(`test.dropdownWithDefault.${generateUuid()}`);
 
 		const completePending = () => {
@@ -173,29 +276,34 @@ suite('DropdownWithDefaultActionViewItem', () => {
 				deferred.complete();
 			}
 		};
+		const openDropdown = (item: DropdownWithDefaultActionViewItem): IContextMenuDelegate => {
+			menuDelegate = undefined;
+			item.focus(true);
+			const label = item.element!.querySelector<HTMLElement>('.dropdown-action-container .action-label')!;
+			label.dispatchEvent(new MouseEvent('mousedown', { button: 0, bubbles: true }));
+			const delegate = menuDelegate as IContextMenuDelegate | undefined;
+			assert.ok(delegate?.actionRunner, 'dropdown did not open a context menu with an action runner');
+			delegate.onHide?.(false);
+			return delegate;
+		};
 
 		return {
 			storageService,
 			executed,
 			completePending,
-			createItem: (togglePrimaryAction = true) => {
+			createItem: (togglePrimaryAction = true, excludePrimaryActionFromDropdown = false) => {
 				const submenuAction = new SubmenuItemAction({ title: 'Run', submenu, isSplitButton: { togglePrimaryAction: true } }, undefined, actions);
-				const item = instantiationService.createInstance(DropdownWithDefaultActionViewItem, submenuAction, { togglePrimaryAction });
+				const item = instantiationService.createInstance(DropdownWithDefaultActionViewItem, submenuAction, { togglePrimaryAction, excludePrimaryActionFromDropdown });
 				const container = append(mainWindow.document.body, $('div'));
 				disposables.add(toDisposable(() => container.remove()));
 				item.render(container);
 				return item;
 			},
 			runFromDropdown: async (item, actionId) => {
-				menuDelegate = undefined;
-				item.focus(true);
-				const label = item.element!.querySelector<HTMLElement>('.dropdown-action-container .action-label')!;
-				label.dispatchEvent(new MouseEvent('mousedown', { button: 0, bubbles: true }));
-				const delegate = menuDelegate as IContextMenuDelegate | undefined;
-				assert.ok(delegate?.actionRunner, 'dropdown did not open a context menu with an action runner');
-				delegate.onHide?.(false);
-				await delegate.actionRunner.run(actions.find(action => action.id === actionId)!);
+				const delegate = openDropdown(item);
+				await delegate.actionRunner!.run(actions.find(action => action.id === actionId)!);
 			},
+			dropdownActionIds: item => openDropdown(item).getActions().map(action => action.id),
 			clickPrimary: async item => {
 				const label = item.element!.querySelector<HTMLElement>('.action-container .action-label')!;
 				label.dispatchEvent(new MouseEvent('click', { button: 0, bubbles: true }));
@@ -257,5 +365,32 @@ suite('DropdownWithDefaultActionViewItem', () => {
 		await fixture.clickPrimary(toggling);
 
 		assert.deepStrictEqual(fixture.executed, ['first', 'first', 'first', 'second']);
+	});
+
+	test('omits the current primary action and its separator from the dropdown when excluding it', async () => {
+		const fixture = createFixture();
+		const excluding = disposables.add(fixture.createItem(true, true));
+		const initial = fixture.dropdownActionIds(excluding);
+		await fixture.runFromDropdown(excluding, 'second');
+		const promoted = fixture.dropdownActionIds(excluding);
+		const including = disposables.add(fixture.createItem(false));
+
+		assert.deepStrictEqual({ initial, promoted, including: fixture.dropdownActionIds(including) }, {
+			initial: ['second'],
+			promoted: ['first'],
+			including: ['first', Separator.ID, 'second'],
+		});
+	});
+
+	test('shows the toggled state of its primary action across the whole split button', async () => {
+		const fixture = createFixture();
+		const item = disposables.add(fixture.createItem());
+		const toggledPrimary = item.element!.classList.contains('primary-checked');
+		await fixture.runFromDropdown(item, 'second');
+
+		assert.deepStrictEqual({ toggledPrimary, untoggledPrimary: item.element!.classList.contains('primary-checked') }, {
+			toggledPrimary: true,
+			untoggledPrimary: false,
+		});
 	});
 });

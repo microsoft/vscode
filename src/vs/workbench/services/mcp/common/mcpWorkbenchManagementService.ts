@@ -658,6 +658,10 @@ class WorkspaceMcpManagementService extends AbstractMcpManagementService impleme
 		this._register(this.workspaceContextService.onDidChangeWorkbenchState(() => {
 			this.workspaceUpdatePromise = this.workspaceUpdatePromise.then(() => this.onDidChangeWorkbenchState());
 		}));
+		// Entering or leaving Agents mode from a saved workspace changes the workspace file without changing the state
+		this._register(this.workspaceContextService.onDidChangeWorkbenchMode(() => {
+			this.workspaceUpdatePromise = this.workspaceUpdatePromise.then(() => this.onDidChangeWorkbenchState());
+		}));
 	}
 
 	private async initialize(): Promise<void> {
@@ -670,10 +674,14 @@ class WorkspaceMcpManagementService extends AbstractMcpManagementService impleme
 	}
 
 	private async onDidChangeWorkbenchState(): Promise<void> {
+		const workspaceConfiguration = this.workspaceContextService.getWorkspace().configuration;
+		if (this.workspaceConfiguration !== undefined && this.uriIdentityService.extUri.isEqual(this.workspaceConfiguration ?? undefined, workspaceConfiguration ?? undefined)) {
+			return;
+		}
 		if (this.workspaceConfiguration) {
 			await this.removeWorkspaceService(this.workspaceConfiguration);
 		}
-		this.workspaceConfiguration = this.workspaceContextService.getWorkspace().configuration;
+		this.workspaceConfiguration = workspaceConfiguration;
 		if (this.workspaceConfiguration) {
 			await this.addWorkspaceService(this.workspaceConfiguration, ConfigurationTarget.WORKSPACE);
 		}

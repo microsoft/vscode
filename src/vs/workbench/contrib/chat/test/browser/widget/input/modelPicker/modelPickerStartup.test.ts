@@ -69,15 +69,16 @@ function autoModel(fusion = false): ILanguageModelChatMetadataAndIdentifier {
 suite('Model picker startup rendering', () => {
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
 
-	function createPickers(initial?: ILanguageModelChatMetadataAndIdentifier, live = false) {
+	function createPickers(initial?: ILanguageModelChatMetadataAndIdentifier, source: 'cache' | 'registered' | 'providerCatalog' = 'cache') {
 		const instantiationService = disposables.add(new TestInstantiationService());
 		const changes = disposables.add(new Emitter<string>());
 		const registered = new Map<string, ILanguageModelChatMetadataAndIdentifier['metadata']>();
-		if (initial && live) {
+		if (initial && source === 'registered') {
 			registered.set(initial.identifier, initial.metadata);
 		}
 		let models = initial ? [initial] : [];
 		const selected = observableValue<ILanguageModelChatMetadataAndIdentifier | undefined>('selected', initial);
+		const isSessionLoading = observableValue('isSessionLoading', false);
 		instantiationService.stub(ICommandService, {});
 		instantiationService.stub(IOpenerService, {});
 		instantiationService.stub(ITelemetryService, {});
@@ -112,14 +113,15 @@ suite('Model picker startup rendering', () => {
 		instantiationService.stub(IInstantiationService, instantiationService);
 		instantiationService.stub(IConfigurationService, new TestConfigurationService());
 		instantiationService.stub(IWorkbenchEnvironmentService, {});
-		instantiationService.stub(IManagedSettingsService, { onDidChangeManagedSettings: Event.None });
+		instantiationService.stub(IManagedSettingsService, { onDidChangeManagedSettings: Event.None, getManagedSettings: () => ({}) });
 		instantiationService.stub(IChatPhoneInputPresenter, {});
 
 		const delegate: IModelPickerDelegate = {
+			isSessionLoading,
 			currentModel: selected,
 			getModels: () => models,
 			setModel: value => selected.set(value, undefined),
-			getPresentationOptions: () => ({ showAutoModel: true, showManageModelsAction: false, showUnavailableFeatured: false, showModelIcon: false }),
+			getPresentationOptions: () => ({ hasLiveModelCatalog: source === 'providerCatalog', showAutoModel: true, showManageModelsAction: false, showUnavailableFeatured: false, showModelIcon: false }),
 		};
 		const container = dom.append(document.body, dom.$('div'));
 		disposables.add(toDisposable(() => container.remove()));
@@ -134,6 +136,8 @@ suite('Model picker startup rendering', () => {
 		phone.render(phoneContainer);
 
 		return {
+			isSessionLoading,
+			canOpen: () => desktop.canOpenWithFilter(),
 			publish(model: ILanguageModelChatMetadataAndIdentifier) {
 				models = [model];
 				registered.set(model.identifier, model.metadata);
@@ -166,6 +170,30 @@ suite('Model picker startup rendering', () => {
 		assert.deepStrictEqual(createPickers().read(), pending);
 	});
 
+	test('restoring a session shows Models without the provisional name or tier until binding completes', () => {
+		const pickers = createPickers(autoModel(), 'registered');
+		pickers.isSessionLoading.set(true, undefined);
+		const loading = pickers.read();
+		const canOpenDuringRestore = pickers.canOpen();
+		pickers.publish(autoModel(true));
+		const binding = pickers.read();
+		pickers.isSessionLoading.set(false, undefined);
+		const placeholder = {
+			desktop: 'Models',
+			desktopAria: 'Models',
+			configuration: undefined,
+			phone: 'Models',
+			phoneAria: 'Pick Mode and Model, Agent, Models',
+		};
+		assert.deepStrictEqual({ loading, binding, restored: pickers.read(), canOpenDuringRestore, canOpenAfterRestore: pickers.canOpen() }, {
+			loading: placeholder,
+			binding: placeholder,
+			restored: { ...pending, configuration: 'Standard' },
+			canOpenDuringRestore: false,
+			canOpenAfterRestore: true,
+		});
+	});
+
 	test('cached legacy Auto hides Efficiency until live Fusion metadata arrives', () => {
 		const pickers = createPickers(autoModel());
 		const beforeDiscovery = pickers.read();
@@ -177,10 +205,22 @@ suite('Model picker startup rendering', () => {
 	});
 
 	test('live legacy Auto keeps its provider name and configuration', () => {
-		assert.deepStrictEqual(createPickers(autoModel(), true).read(), {
+		assert.deepStrictEqual(createPickers(autoModel(), 'registered').read(), {
 			desktop: 'Auto',
 			desktopAria: 'Models, Auto',
 			configuration: 'Efficiency',
+			phone: 'Auto',
+			phoneAria: 'Pick Mode and Model, Agent, Auto',
+		});
+	});
+
+	test('Auto from a live provider catalog needs no language model registration', () => {
+		const auto = autoModel();
+		const catalogAuto = { identifier: 'auto', metadata: { ...auto.metadata, vendor: 'copilot', modelGroup: undefined, configurationSchema: undefined } };
+		assert.deepStrictEqual(createPickers(catalogAuto, 'providerCatalog').read(), {
+			desktop: 'Auto',
+			desktopAria: 'Models, Auto',
+			configuration: undefined,
 			phone: 'Auto',
 			phoneAria: 'Pick Mode and Model, Agent, Auto',
 		});

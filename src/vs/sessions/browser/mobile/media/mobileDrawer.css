@@ -126,12 +126,14 @@
 	border-radius: 0;
 }
 
-/* Collapsible groups disclose from the trailing edge. */
+/* Collapsible groups disclose from the trailing edge, aligned with shortcut chevrons. */
 .monaco-workbench.agent-sessions-workbench.mobile-workbench .sessions-list-control .monaco-list-row .session-section .session-section-chevron.collapsible {
 	display: flex;
 	align-items: center;
 	order: 1;
 	margin-left: auto;
+	margin-right: 0;
+	letter-spacing: normal;
 	color: var(--vscode-descriptionForeground);
 }
 
@@ -171,6 +173,18 @@
 	background: transparent;
 	border-radius: 0;
 	box-shadow: none;
+}
+
+.monaco-workbench.agent-sessions-workbench.mobile-workbench .sessions-list-control.session-list-row-spacing .session-item.quick-chat:not(.session-comparison-attempt) {
+	/* Center the content as a unit, keeping the icon beside the title even above an approval. */
+	display: grid;
+	grid-template-columns: auto minmax(0, 1fr);
+	align-content: center;
+	align-items: start;
+
+	.session-title-row {
+		padding-bottom: 0;
+	}
 }
 
 .monaco-workbench.agent-sessions-workbench.mobile-workbench .sessions-list-control .session-item .session-icon {

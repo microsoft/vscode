@@ -15,8 +15,11 @@ import { isWindows } from '../../../../../base/common/platform.js';
 import { basename } from '../../../../../base/common/resources.js';
 import { ScrollbarVisibility } from '../../../../../base/common/scrollable.js';
 import { URI } from '../../../../../base/common/uri.js';
+import { runWithFakedTimers } from '../../../../../base/test/common/timeTravelScheduler.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
+import { ConfigurationScope, Extensions, IConfigurationNode, IConfigurationRegistry } from '../../../../../platform/configuration/common/configurationRegistry.js';
 import { IFileDialogService, IOpenDialogOptions } from '../../../../../platform/dialogs/common/dialogs.js';
+import { Registry } from '../../../../../platform/registry/common/platform.js';
 import { IWorkspaceTrustManagementService, IWorkspaceTrustUriInfo } from '../../../../../platform/workspace/common/workspaceTrust.js';
 import { TestEditorGroupView, TestFileDialogService, TestWorkbenchExtensionEnablementService, workbenchInstantiationService } from '../../../../test/browser/workbenchTestServices.js';
 import { TestWorkspaceTrustManagementService } from '../../../../test/common/workbenchTestServices.js';
@@ -768,6 +771,41 @@ suite('WorkspaceTrustEditor', () => {
 	teardown(() => {
 		container.remove();
 	});
+
+	test('the restricted settings count includes visible deprecation warnings but not hidden or application settings', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+		const registry = Registry.as<IConfigurationRegistry>(Extensions.Configuration);
+		const settings = {
+			id: 'trustCount',
+			properties: {
+				'trustCount.upcoming': { type: 'boolean', restricted: true, markdownDeprecationMessage: 'Upcoming', deprecationMessageShowInSettings: true },
+				'trustCount.hidden': { type: 'boolean', restricted: true, deprecationMessage: 'Deprecated' },
+				'trustCount.configured': { type: 'boolean', restricted: true, deprecationMessage: 'Deprecated' },
+				'trustCount.application': { type: 'boolean', restricted: true, scope: ConfigurationScope.APPLICATION },
+			},
+		} satisfies IConfigurationNode;
+		registry.registerConfiguration(settings);
+		store.add(toDisposable(() => registry.deregisterConfigurations([settings])));
+		const configuration = Object.assign(new TestConfigurationService(), {
+			restrictedSettings: { default: Object.keys(settings.properties), workspace: ['trustCount.configured'] },
+			onDidChangeRestrictedSettings: Event.None,
+		});
+		store.add(configuration.onDidChangeConfigurationEmitter);
+		const instantiationService = workbenchInstantiationService(undefined, store);
+		instantiationService.stub(IWorkbenchConfigurationService, configuration);
+		instantiationService.stub(IWorkspaceTrustManagementService, store.add(new class extends TestWorkspaceTrustManagementService {
+			override getTrustedUris() { return []; }
+			override canSetWorkspaceTrust() { return false; }
+		}(false)));
+		instantiationService.stub(IExtensionsWorkbenchService, { onChange: Event.None, local: [] });
+		instantiationService.stub(IExtensionManifestPropertiesService, {});
+		instantiationService.stub(IWorkbenchExtensionEnablementService, {});
+		const editor = store.add(instantiationService.createInstance(WorkspaceTrustEditor, new TestEditorGroupView(0)));
+		editor.create(container);
+		await editor.setInput(store.add(new WorkspaceTrustEditorInput()), {}, {}, CancellationToken.None);
+		await timeout(150);
+
+		assert.strictEqual(container.querySelector('a[href="command:settings.filterUntrusted"]')?.textContent, '2 workspace settings');
+	}));
 
 	test('header shadow tracks native scrolling of the body (#131746)', () => {
 		const instantiationService = workbenchInstantiationService(undefined, store);

@@ -15,7 +15,7 @@ import { Commit } from './git';
 import { OperationKind, OperationResult } from './operation';
 import { ISourceControlHistoryItemDetailsProviderRegistry, provideSourceControlHistoryItemAvatar, provideSourceControlHistoryItemHoverCommands, provideSourceControlHistoryItemMessageLinks } from './historyItemDetailsProvider';
 import { throttle } from './decorators';
-import { getHistoryItemHover, getHoverCommitHashCommands, processHoverRemoteCommands } from './hover';
+import { getCoAuthorAvatars, getHistoryItemHover, getHoverCommitHashCommands, processHoverRemoteCommands } from './hover';
 import { Icons } from './icons';
 
 function compareSourceControlHistoryItemRef(ref1: SourceControlHistoryItemRef, ref2: SourceControlHistoryItemRef): number {
@@ -293,6 +293,7 @@ export class GitHistoryProvider implements SourceControlHistoryProvider, FileDec
 
 			const commitAvatars = await provideSourceControlHistoryItemAvatar(
 				this.historyItemDetailProviderRegistry, this.repository, avatarQuery);
+			const coAuthorAvatars = getCoAuthorAvatars(avatarQuery.commits, commitAvatars);
 
 			const remoteHoverCommands = await provideSourceControlHistoryItemHoverCommands(this.historyItemDetailProviderRegistry, this.repository) ?? [];
 
@@ -312,7 +313,7 @@ export class GitHistoryProvider implements SourceControlHistoryProvider, FileDec
 					processHoverRemoteCommands(remoteHoverCommands, commit.hash)
 				];
 
-				const tooltip = getHistoryItemHover(avatarUrl, commit.authorName, commit.authorEmail, commit.authorDate ?? commit.commitDate, messageWithLinks, commit.shortStat, commands, commit.coAuthors);
+				const tooltip = getHistoryItemHover(avatarUrl, commit.authorName, commit.authorEmail, commit.authorDate ?? commit.commitDate, messageWithLinks, commit.shortStat, commands, commit.coAuthors, coAuthorAvatars);
 
 				historyItems.push({
 					id: commit.hash,

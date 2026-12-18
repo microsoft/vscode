@@ -93,7 +93,7 @@ const wrapper = readTemplate('common/run-test-with-checkpoint.yml');
 suite('Product test checkpoint templates', () => {
 	test('only the product test steps use checkpoints', () => {
 		const users: string[] = [];
-		for (const file of globSync('**/*.yml', { cwd: pipelineRoot }).sort()) {
+		for (const file of globSync('**/*.yml', { cwd: pipelineRoot }).map(file => file.replaceAll('\\', '/')).sort()) {
 			for (const record of records(readTemplate(file))) {
 				if (typeof record.template === 'string' && /\/(restore-test-checkpoints|run-test-with-checkpoint|publish-test-checkpoint)\.yml@self$/.test(record.template)) {
 					users.push(`${file} -> ${path.basename(record.template.replace(/@self$/, ''))}`);
@@ -151,14 +151,20 @@ suite('Product test checkpoint templates', () => {
 		}, { conditions: [], record: true });
 	});
 
-	test('restore never resets an already initialized job', () => {
+	test('restore only gets a token on retries and never resets an already initialized job', () => {
 		const restore = readTemplate('common/restore-test-checkpoints.yml');
+		const script = 'node "$(Build.SourcesDirectory)/build/azure-pipelines/common/testCheckpoint.ts" restore';
 		assert.deepStrictEqual({ parameters: restore.parameters, steps: restore.steps }, {
 			parameters: undefined,
 			steps: [{
-				script: 'node "$(Build.SourcesDirectory)/build/azure-pipelines/common/testCheckpoint.ts" restore',
+				script,
+				condition: 'and(succeeded(), ne(variables[\'TEST_CHECKPOINTS_RESTORED\'], \'true\'), eq(variables[\'System.JobAttempt\'], \'1\'))',
+				displayName: 'Initialize test checkpoints',
+				timeoutInMinutes: 3,
+			}, {
+				script,
 				env: { SYSTEM_ACCESSTOKEN: '$(System.AccessToken)' },
-				condition: 'and(succeeded(), ne(variables[\'TEST_CHECKPOINTS_RESTORED\'], \'true\'))',
+				condition: 'and(succeeded(), ne(variables[\'TEST_CHECKPOINTS_RESTORED\'], \'true\'), ne(variables[\'System.JobAttempt\'], \'1\'))',
 				displayName: 'Restore test checkpoints',
 				timeoutInMinutes: 3,
 			}],
@@ -382,7 +388,7 @@ suite('Product test checkpoint templates', () => {
 			},
 			// The product build runs the same test jobs as CI, and only for x64
 			productJobsByPipeline: [0, 1].map(() => ({
-				runTests: ['${{ eq(parameters.VSCODE_STEP_ON_IT, false) }}', undefined],
+				runTests: [true, undefined],
 				jobs: jobs.map(job => ({ arch: 'x64', ...job })),
 			})),
 			copilotSetup: ['${{ if containsValue(parameters.VSCODE_TEST_IDS, \'copilot\') }}'],
@@ -482,7 +488,6 @@ suite('Product test checkpoint templates', () => {
 		const darwinJobDisplayNames = jobDisplayNames.filter(displayName => displayName !== 'Copilot Tests');
 		const copilotCondition = '${{ if containsValue(parameters.VSCODE_TEST_IDS, \'copilot\') }}';
 		const remoteNodeCondition = '${{ if or(containsValue(parameters.VSCODE_TEST_IDS, \'integration-remote\'), containsValue(parameters.VSCODE_TEST_IDS, \'smoke-remote\')) }}';
-		const runTests = '${{ eq(parameters.VSCODE_STEP_ON_IT, false) }}';
 		assert.deepStrictEqual(observed, [
 			{
 				platform: 'linux',
@@ -509,8 +514,8 @@ suite('Product test checkpoint templates', () => {
 					displayName: 'Linux (${{ upper(parameters.VSCODE_ARCH) }}) - ${{ parameters.VSCODE_JOB_DISPLAY_NAME }}',
 				},
 				productJobsMatchCI: true,
-				// Only Linux x64 runs tests, not arm64 or armhf
-				productJobsByPipeline: [0, 1].map(() => ({ runTests: [runTests, undefined, undefined], arches: ['x64'] })),
+				// Only Linux x64 runs tests, not arm64
+				productJobsByPipeline: [0, 1].map(() => ({ runTests: [true, undefined], arches: ['x64'] })),
 				testEnvironmentParameters: [],
 			},
 			{
@@ -539,7 +544,7 @@ suite('Product test checkpoint templates', () => {
 				},
 				productJobsMatchCI: true,
 				// Only macOS arm64 runs tests, not x64
-				productJobsByPipeline: [0, 1].map(() => ({ runTests: [undefined, runTests], arches: ['arm64'] })),
+				productJobsByPipeline: [0, 1].map(() => ({ runTests: [undefined, true], arches: ['arm64'] })),
 				testEnvironmentParameters: [],
 			},
 		]);

@@ -14,12 +14,12 @@ import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/c
 import { ExtensionIdentifier, IExtensionDescription } from '../../../../platform/extensions/common/extensions.js';
 import { NullLogService } from '../../../../platform/log/common/log.js';
 import { IWorkspaceContextService, IWorkspaceFolder } from '../../../../platform/workspace/common/workspace.js';
-import { ITaskService } from '../../../contrib/tasks/common/taskService.js';
+import { ITaskRunOptions, ITaskService } from '../../../contrib/tasks/common/taskService.js';
 import { ContributedTask, ITaskEvent, RunOptions, RuntimeType, TaskEvent, TaskEventKind, TaskScope as InternalTaskScope, TaskSourceKind } from '../../../contrib/tasks/common/tasks.js';
 import { IConfigurationResolverService } from '../../../services/configurationResolver/common/configurationResolver.js';
 import { ConfigurationResolverExpression } from '../../../services/configurationResolver/common/configurationResolverExpression.js';
 import { MainThreadTask } from '../../browser/mainThreadTask.js';
-import { ExtHostContext, MainContext, MainThreadTaskShape } from '../../common/extHost.protocol.js';
+import { ExtHostContext, ExtHostTaskShape, MainContext, MainThreadTaskShape } from '../../common/extHost.protocol.js';
 import { NullApiDeprecationService } from '../../common/extHostApiDeprecationService.js';
 import { IExtHostConfiguration } from '../../common/extHostConfiguration.js';
 import { IExtHostDocumentsAndEditors } from '../../common/extHostDocumentsAndEditors.js';
@@ -264,4 +264,67 @@ suite('MainThreadTask custom execution startup', () => {
 		h.dispatch(TaskEvent.general(TaskEventKind.End, h.contributed));
 		await h.rpc.sync();
 	});
+});
+
+suite('MainThreadTask terminate', () => {
+	const store = ensureNoDisposablesAreLeakedInTestSuite();
+
+	for (const terminateBeforeSelection of [true, false]) {
+		test(`terminating an execution stops only the instance selected for it (terminate ${terminateBeforeSelection ? 'before' : 'after'} selection)`, async () => {
+			const task = new ContributedTask('early', {
+				kind: TaskSourceKind.Extension, label: 'test', extension: 'test.tasks', scope: InternalTaskScope.Workspace, workspaceFolder: undefined
+			}, 'early', 'testTask', { type: 'testTask', _key: 'early' },
+				{ runtime: RuntimeType.CustomExecution }, false, RunOptions.defaults, {
+				name: 'early', identifier: 'early', problemMatchers: []
+			});
+			// The instance the run executes: a new one, or an already active one when the instance limit is reached.
+			const selected = task.clone();
+			selected.instance = 1;
+			// Another instance of the same task, e.g. started from the UI.
+			const other = task.clone();
+			other.instance = 2;
+			const resolveTask = new DeferredPromise<ContributedTask>();
+			const runOptions = new DeferredPromise<ITaskRunOptions>();
+			const terminated: string[] = [];
+			let dispatch!: (event: ITaskEvent) => void;
+			const mainThread = store.add(new MainThreadTask(
+				SingleProxyRPCProtocol(new class extends mock<ExtHostTaskShape>() {
+					override $onWillStartTask() { }
+				}),
+				new class extends mock<ITaskService>() {
+					override readonly onDidStateChange: Event<ITaskEvent> = listener => {
+						dispatch = listener;
+						return Disposable.None;
+					};
+					override getTask() { return resolveTask.p; }
+					override run(_task: unknown, options?: ITaskRunOptions) {
+						runOptions.complete(options!);
+						return new Promise<never>(() => { });
+					}
+					override async getActiveTasks() { return []; }
+					override async terminate(task: ContributedTask) {
+						terminated.push(task === selected ? 'selected' : task === other ? 'other' : 'requested');
+						return { success: true, task };
+					}
+				},
+				new class extends mock<IWorkspaceContextService>() { },
+				new class extends mock<IConfigurationResolverService>() { }
+			));
+
+			const execution = mainThread.$executeTask({ id: 'early', workspaceFolder: 'folder' });
+			if (terminateBeforeSelection) {
+				await mainThread.$terminateTask('early');
+			}
+			await resolveTask.complete(task);
+			await execution;
+			dispatch(TaskEvent.general(TaskEventKind.CustomExecutionAccepted, other));
+			(await runOptions.p).onDidSelectInstance!(selected);
+			if (!terminateBeforeSelection) {
+				await mainThread.$terminateTask('early');
+			}
+			await timeout(0);
+
+			assert.deepStrictEqual(terminated, ['selected']);
+		});
+	}
 });

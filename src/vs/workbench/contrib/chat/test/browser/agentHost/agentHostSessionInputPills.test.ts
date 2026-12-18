@@ -10,6 +10,7 @@ import { VSBuffer } from '../../../../../../base/common/buffer.js';
 import { Emitter, Event } from '../../../../../../base/common/event.js';
 import { Disposable, ImmortalReference, combinedDisposable, toDisposable, type IReference } from '../../../../../../base/common/lifecycle.js';
 import { IObservable, ISettableObservable, autorun, constObservable, derived, observableValue, transaction } from '../../../../../../base/common/observable.js';
+import { isWeb } from '../../../../../../base/common/platform.js';
 import { basename, dirname, isEqual } from '../../../../../../base/common/resources.js';
 import { ThemeIcon } from '../../../../../../base/common/themables.js';
 import { URI } from '../../../../../../base/common/uri.js';
@@ -58,6 +59,8 @@ import { ICanvas } from '../../../../../common/canvasReference.js';
 import { IUntypedEditorInput, isResourceMultiDiffEditorInput } from '../../../../../common/editor.js';
 import { EditorInput } from '../../../../../common/editor/editorInput.js';
 import { IEditorService, SIDE_GROUP } from '../../../../../services/editor/common/editorService.js';
+import { ISessionChangesService } from '../../../../../services/sessions/common/sessionChangesService.js';
+import { ISessionPorts, ISessionPortsService, OPEN_SANDBOX_DESKTOP_COMMAND_ID, SESSION_DESKTOP_ENABLED_SETTING, SessionDesktopSupport, SessionPortsState } from '../../../../../services/sessions/common/sessionPorts.js';
 import { IWorkbenchGitHubService } from '../../../../../services/github/common/githubService.js';
 import { WorkingCopyService } from '../../../../../services/workingCopy/common/workingCopyService.js';
 import { workbenchInstantiationService } from '../../../../../test/browser/workbenchTestServices.js';
@@ -186,6 +189,8 @@ suite('AgentHostSessionInputPills', () => {
 			getArtifacts: () => upcastPartial<IChatArtifacts>({ artifactGroups: constObservable([]) }),
 		}));
 		instantiationService.stub(IChatImageCarouselService, upcastPartial<IChatImageCarouselService>({}));
+		// Outside an editor window, the session's own Changes editor doesn't open, so the pills open a multi diff editor.
+		instantiationService.stub(ISessionChangesService, upcastPartial<ISessionChangesService>({ openChatChangesEditor: async () => false }));
 		return instantiationService;
 	};
 	/** Provides the services of the session's working set, which the pills create, to `instantiationService`; it keeps its own label service. */
@@ -222,6 +227,7 @@ suite('AgentHostSessionInputPills', () => {
 			notificationService,
 			instantiationService.get(ICommandService),
 			instantiationService.get(ITelemetryService),
+			instantiationService.get(ISessionChangesService),
 		));
 	}
 	const createRichGitHubService = (disposed: string[], options?: {
@@ -331,8 +337,11 @@ suite('AgentHostSessionInputPills', () => {
 		});
 	};
 
-	function createActivityPills(initialSession: SessionState, initialChat?: ChatState, gitHubService?: IGitHubService, connectionAuthority = 'local', workbenchGitHubService?: IWorkbenchGitHubService, transcript?: { service: IChatArtifactsService; local?: boolean }, options?: { sessionResource?: URI; configurationService?: IConfigurationService; defaultChangesetKind?: DefaultChangesetKind; dialogService?: IDialogService; notificationService?: INotificationService; supportsSessionWorkingSet?: boolean; getUriLabel?: ILabelService['getUriLabel']; workingSetUndo?: boolean; openerService?: IOpenerService; resourceUris?: IAgentHostResourceUriMapper; telemetryService?: ITelemetryService; nativeHost?: boolean; workingSetOnly?: boolean }) {
+	function createActivityPills(initialSession: SessionState, initialChat?: ChatState, gitHubService?: IGitHubService, connectionAuthority = 'local', workbenchGitHubService?: IWorkbenchGitHubService, transcript?: { service: IChatArtifactsService; local?: boolean }, options?: { sessionResource?: URI; configurationService?: IConfigurationService; defaultChangesetKind?: DefaultChangesetKind; dialogService?: IDialogService; notificationService?: INotificationService; supportsSessionWorkingSet?: boolean; getUriLabel?: ILabelService['getUriLabel']; workingSetUndo?: boolean; openerService?: IOpenerService; resourceUris?: IAgentHostResourceUriMapper; telemetryService?: ITelemetryService; nativeHost?: boolean; workingSetOnly?: boolean; sessionChangesService?: ISessionChangesService }) {
 		const instantiationService = createInstantiationService();
+		if (options?.sessionChangesService) {
+			instantiationService.stub(ISessionChangesService, options.sessionChangesService);
+		}
 		if (options?.telemetryService) {
 			instantiationService.stub(ITelemetryService, options.telemetryService);
 		}
@@ -378,6 +387,7 @@ suite('AgentHostSessionInputPills', () => {
 		let workingSetChanges: readonly IEditSessionEntryDiff[] | undefined;
 		let workingSetUndo: IChatSessionWorkingSetUndo | undefined;
 		let workingSetKeep: IChatSessionWorkingSetKeep | undefined;
+		let workingSetOpenAll: (() => Promise<boolean>) | undefined;
 		let workingSetRegistrations = 0;
 		// What the input's working set shows: the registered changes without the files the input kept itself
 		const registeredChanges = observableValue<IObservable<readonly IEditSessionEntryDiff[] | undefined> | undefined>('registeredChanges', undefined);
@@ -394,8 +404,9 @@ suite('AgentHostSessionInputPills', () => {
 				registerChatPetHorizontalPlatformProvider: () => Disposable.None,
 				supportsSessionWorkingSet: options?.supportsSessionWorkingSet ?? true,
 				sessionWorkingSetDiffs,
-				registerSessionFileChanges: (changes, undo, keep) => {
+				registerSessionFileChanges: (changes, undo, keep, openAll) => {
 					workingSetRegistrations++;
+					workingSetOpenAll = openAll;
 					registeredChanges.set(changes, undefined);
 					return combinedDisposable(
 						toDisposable(() => registeredChanges.set(undefined, undefined)),
@@ -517,6 +528,7 @@ suite('AgentHostSessionInputPills', () => {
 			workingSetChanges: () => workingSetChanges,
 			workingSetUndo: () => workingSetUndo,
 			workingSetKeep: () => workingSetKeep,
+			workingSetOpenAll: () => workingSetOpenAll,
 			workingSetRegistrations: () => workingSetRegistrations,
 			/** Keeps files in the input itself, as its working set does for a host without Accept Changes. */
 			keepInInput: (diffs: readonly IEditSessionEntryDiff[]) => keptInInput.set(new Set([...keptInInput.get(), ...diffs.map(diff => diff.modifiedURI.toString())]), undefined),
@@ -774,6 +786,35 @@ suite('AgentHostSessionInputPills', () => {
 		});
 	});
 
+	test('an agent\'s pinned or above-input mode request applies only to the chat that recorded it', async () => {
+		const sessionState = upcastPartial<SessionState>({
+			defaultChat: 'ahp-chat:/main',
+			chats: [
+				upcastPartial<SessionState['chats'][number]>({ resource: 'ahp-chat:/main', title: 'Main' }),
+				upcastPartial<SessionState['chats'][number]>({ resource: 'ahp-chat:/11111111-1111-1111-1111-111111111111', title: 'Nested' }),
+			],
+			_meta: withSessionArtifacts(undefined, [
+				{ id: 'main-plan', chat: 'ahp-chat:/main', label: 'Main Plan', uri: 'file:///repo/main-plan.md', type: SessionArtifactType.File, isArtifact: true, mode: 'aboveInput' },
+				{ id: 'nested-plan', chat: 'ahp-chat:/11111111-1111-1111-1111-111111111111', label: 'Nested Plan', uri: 'file:///repo/nested-plan.md', type: SessionArtifactType.File, isArtifact: true, mode: 'aboveInput' },
+				{ id: 'legacy-notes', label: 'Legacy Notes', uri: 'file:///repo/legacy.md', type: SessionArtifactType.File, isArtifact: true, mode: 'pinned' },
+			]),
+		});
+		const config = () => ({ configurationService: new TestConfigurationService({ [ChatResourcesEnabledSettingId]: true }) });
+		const mainHarness = createActivityPills(sessionState, undefined, undefined, 'local', undefined, undefined, config());
+		mainHarness.instantiationService.stub(ITextModelService, upcastPartial<ITextModelService>({ createModelReference: () => Promise.reject(new Error('unreadable')) }));
+		const nestedHarness = createActivityPills(sessionState, undefined, undefined, 'local', undefined, undefined, { ...config(), sessionResource: URI.parse('agent-host-test:/session#11111111-1111-1111-1111-111111111111') });
+		nestedHarness.instantiationService.stub(ITextModelService, upcastPartial<ITextModelService>({ createModelReference: () => Promise.reject(new Error('unreadable')) }));
+		await timeout(0);
+		const stateOf = (h: ReturnType<typeof createActivityPills>) => ({
+			pills: [...h.persistentContent.querySelectorAll<HTMLElement>('.chat-pill-item')].map(pill => pill.textContent),
+			shown: [...h.persistentContent.querySelectorAll('.chat-embedded-resource-title')].map(title => title.textContent),
+		});
+		assert.deepStrictEqual({ main: stateOf(mainHarness), nested: stateOf(nestedHarness) }, {
+			main: { pills: ['legacy.md', 'main-plan.md', 'nested-plan.md'], shown: ['Main Plan'] },
+			nested: { pills: ['nested-plan.md', '2 Artifacts'], shown: ['Nested Plan'] },
+		});
+	});
+
 	test('a recorded resource of an extension\'s file system can show above the chat input, unchanged', async () => {
 		const appLink = 'app-link:/devbox.cdp.link';
 		const harness = createActivityPills(upcastPartial<SessionState>({
@@ -796,10 +837,10 @@ suite('AgentHostSessionInputPills', () => {
 	});
 
 	test('a file shown above the chat input is the agent host\'s file, also in a remote window', async () => {
-		const showFile = async (resourceUris: IAgentHostResourceUriMapper) => {
+		const showFile = async (resourceUris: IAgentHostResourceUriMapper, type: SessionArtifactType.File | SessionArtifactType.Resource) => {
 			const harness = createActivityPills(upcastPartial<SessionState>({
 				defaultChat: 'vendor-chat:/main', chats: [],
-				_meta: withSessionArtifacts(undefined, [{ id: 'status', label: 'Status', uri: 'file:///repo/status.md', type: SessionArtifactType.Resource, isArtifact: true }]),
+				_meta: withSessionArtifacts(undefined, [{ id: 'status', label: 'Status', uri: 'file:///repo/status.md', type, isArtifact: true, mode: 'pinned' }]),
 			}), undefined, undefined, 'local', undefined, undefined, { configurationService: new TestConfigurationService({ [ChatResourcesEnabledSettingId]: true }), resourceUris });
 			// A remote window has a file system for its remote's files, which the chat checks before it shows one.
 			const windowScheme = resourceUris.fromAgentHost(URI.file('/repo/status.md')).scheme;
@@ -809,8 +850,6 @@ suite('AgentHostSessionInputPills', () => {
 			const rendered = new DeferredPromise<string>();
 			harness.instantiationService.stub(ITextModelService, upcastPartial<ITextModelService>({ createModelReference: resource => { rendered.complete(resource.toString()); return Promise.reject(new Error('unreadable')); } }));
 			await timeout(0);
-			await harness.dropdown('1 Artifact').flatMap(item => item.toolbarActions ?? []).find(action => action.label.startsWith('Pin '))?.run();
-			await timeout(0);
 			const pill = harness.persistentContent.querySelector<HTMLElement>('.chat-pill-item');
 			await harness.menu(pill)?.find(action => action.id === 'chatResources.showAboveInput')?.run();
 			return rendered.p;
@@ -818,11 +857,15 @@ suite('AgentHostSessionInputPills', () => {
 		const remote = createEditorRemoteAgentHostResourceUriMapper('wsl+debian', agentHostAuthority('vscode-remote://wsl+debian'));
 
 		assert.deepStrictEqual({
-			localWindow: await showFile(identityAgentHostResourceUriMapper),
-			remoteWindow: await showFile(remote),
+			localFile: await showFile(identityAgentHostResourceUriMapper, SessionArtifactType.File),
+			localResource: await showFile(identityAgentHostResourceUriMapper, SessionArtifactType.Resource),
+			remoteFile: await showFile(remote, SessionArtifactType.File),
+			remoteResource: await showFile(remote, SessionArtifactType.Resource),
 		}, {
-			localWindow: 'file:///repo/status.md',
-			remoteWindow: remote.fromAgentHost(URI.file('/repo/status.md')).toString(),
+			localFile: 'file:///repo/status.md',
+			localResource: 'file:///repo/status.md',
+			remoteFile: URI.from({ scheme: Schemas.vscodeRemote, authority: 'wsl+debian', path: '/repo/status.md' }).toString(),
+			remoteResource: URI.from({ scheme: Schemas.vscodeRemote, authority: 'wsl+debian', path: '/repo/status.md' }).toString(),
 		});
 	});
 
@@ -940,7 +983,8 @@ suite('AgentHostSessionInputPills', () => {
 	});
 
 	test('opens file artifacts through the connection that owns them', () => {
-		const artifact = URI.file('/home/user/videos/walkthrough.mp4');
+		const artifact = URI.file('/home/user/.copilot/session-state/session/files/review.md');
+		const editorRemote = createEditorRemoteAgentHostResourceUriMapper('wsl+debian', 'editor-remote');
 		const openArtifact = (connectionAuthority: string, resourceUris: IAgentHostResourceUriMapper) => {
 			const openerService = new TestOpenerService();
 			const harness = createActivityPills(upcastPartial<SessionState>({
@@ -955,14 +999,52 @@ suite('AgentHostSessionInputPills', () => {
 		assert.deepStrictEqual({
 			localWindow: openArtifact('local', identityAgentHostResourceUriMapper),
 			// The ambient host of a remote window resolves as `local` but runs on the remote
-			remoteWindow: openArtifact('local', createAgentHostResourceUriMapper('ambient-remote')),
+			remoteWindow: openArtifact('local', editorRemote),
 			remoteHost: openArtifact('remote', createAgentHostResourceUriMapper('remote')),
 		}, {
 			localWindow: [artifact.toString()],
-			remoteWindow: [toAgentHostUri(artifact, 'ambient-remote').toString()],
+			remoteWindow: [artifact.with({ scheme: Schemas.vscodeRemote, authority: 'wsl+debian' }).toString()],
 			remoteHost: [toAgentHostUri(artifact, 'remote').toString()],
 		});
 	});
+
+	for (const kind of [
+		...agentHostConnectionKinds,
+		{
+			name: 'WSL',
+			resourceUris: createEditorRemoteAgentHostResourceUriMapper('wsl+debian', 'editor-remote'),
+			toClient: (uri: URI) => uri.with({ scheme: Schemas.vscodeRemote, authority: 'wsl+debian' }),
+		},
+	]) {
+		test(`opens recorded files and resources in the same URI space (${kind.name})`, () => {
+			const file = URI.file('/home/user/.copilot/session-state/session/files/review.md');
+			const virtualFile = URI.parse('vendor-file://workspace/virtual-review.md?version=1');
+			const resource = URI.parse('app-link:/review');
+			const openerService = new TestOpenerService();
+			const artifacts = [
+				{ id: 'file', label: 'Review', uri: file.toString(), type: SessionArtifactType.File, isArtifact: true },
+				{ id: 'virtual-file', label: 'Virtual review', uri: virtualFile.toString(), type: SessionArtifactType.File, isArtifact: true },
+				{ id: 'resource', label: 'Review app', uri: resource.toString(), type: SessionArtifactType.Resource, isArtifact: true },
+				{ id: 'file-resource', label: 'Review resource', uri: file.toString(), type: SessionArtifactType.Resource, isArtifact: true },
+			];
+			const harness = createActivityPills(upcastPartial<SessionState>({
+				defaultChat: 'vendor-chat:/main', chats: [],
+				_meta: withSessionArtifacts(undefined, artifacts),
+			}), undefined, undefined, 'local', undefined, undefined, { openerService, resourceUris: kind.resourceUris });
+			for (const artifact of artifacts) {
+				const label = artifact.type === SessionArtifactType.File ? basename(URI.parse(artifact.uri)) : artifact.label;
+				harness.dropdown('4 Artifacts').find(item => item.label === label)?.select();
+			}
+			const virtualAuthority = kind.name === 'remote agent host' ? 'remote-test' : 'local';
+
+			assert.deepStrictEqual(openerService.opened.map(({ resource }) => resource.toString()), [
+				kind.toClient(file).toString(),
+				toAgentHostUri(virtualFile, virtualAuthority).toString(),
+				resource.toString(),
+				kind.toClient(file).toString(),
+			]);
+		});
+	}
 
 	test('reports opening recorded artifacts and references with the backend session', () => {
 		const openRecorded = (recorded: ISessionArtifact, dropdown?: { readonly pill: string; readonly item: string }) => {
@@ -1012,6 +1094,7 @@ suite('AgentHostSessionInputPills', () => {
 				opened.push(args);
 				return undefined;
 			},
+			getWidgetBySessionResource: () => undefined,
 		});
 		const executeCommand: ICommandService['executeCommand'] = async (id, ...args) => {
 			const command = CommandsRegistry.getCommand(id);
@@ -1203,6 +1286,49 @@ suite('AgentHostSessionInputPills', () => {
 			});
 		});
 	}
+
+	test('Desktop is native-only and leads the input pills for its sandbox without a close or hide action', async () => {
+		const configuration = new TestConfigurationService();
+		const main = 'vendor-chat:/main';
+		const child = 'vendor-chat:/child';
+		const session = upcastPartial<SessionState>({
+			defaultChat: main, chats: [],
+			_meta: withSessionArtifacts(undefined, [{ id: 'notes', type: SessionArtifactType.Resource, label: 'Notes', uri: 'file:///notes', isArtifact: true }]),
+		});
+		const harness = createActivityPills(session, undefined, undefined, 'remote', undefined, undefined, { configurationService: configuration });
+		const support = observableValue<SessionDesktopSupport | undefined>('support', 'loading');
+		const state = observableValue<SessionPortsState>('ports', { kind: 'loaded', ports: [] });
+		const ports = upcastPartial<ISessionPorts>({ id: 'sandbox-a', desktopSupport: support, state });
+		if (!isWeb) {
+			harness.instantiationService.stub(ISessionPortsService, upcastPartial<ISessionPortsService>({
+				getPorts: session => isEqual(session, harness.sessionResource) ? ports : undefined,
+			}));
+		}
+		await configuration.setUserConfiguration(SESSION_DESKTOP_ENABLED_SETTING, true);
+		configuration.onDidChangeConfigurationEmitter.fire(upcastPartial<IConfigurationChangeEvent>({ affectsConfiguration: key => key === SESSION_DESKTOP_ENABLED_SETTING }));
+		const before = harness.labels();
+		if (isWeb) {
+			assert.deepStrictEqual(before, ['1 Artifact']);
+			return;
+		}
+		support.set('preview', undefined);
+		const labels = harness.labels();
+		const button = harness.persistentContent.querySelector<HTMLElement>('[aria-label="Open Sandbox Desktop"]');
+		assert.ok(button);
+		const close = !!button.parentElement?.querySelector('.chat-pill-promoted-action');
+		const hide = harness.menu(button).some(action => action.label.includes('Hide Desktop'));
+		button.click();
+		harness.connection.setState(StateComponents.Session, { ...session, chats: [upcastPartial<ChatSummary>({ resource: child, title: 'Worker', status: SessionStatus.Idle, origin: { kind: ChatOriginKind.Tool, chat: main, toolCallId: 'worker' } })] });
+		harness.showChat(child);
+		const childDesktop = harness.labels()[0];
+		state.set({ kind: 'unavailable' }, undefined);
+		const unavailable = harness.labels().includes('Desktop');
+		state.set({ kind: 'loaded', ports: [] }, undefined);
+		harness.showSession(URI.parse('vendor-chat:/another'));
+		assert.deepStrictEqual({ before, labels, close, hide, commands: harness.commands, childDesktop, unavailable, switched: harness.labels().includes('Desktop') }, {
+			before: ['1 Artifact'], labels: ['Desktop', '1 Artifact'], close: false, hide: false, commands: [{ id: OPEN_SANDBOX_DESKTOP_COMMAND_ID, args: [harness.sessionResource, 'sandbox-a'] }], childDesktop: 'Desktop', unavailable: false, switched: false,
+		});
+	});
 
 	test('shows the chat\'s live canvases, reveals the selected canvas, and closes a canvas from its row', async () => {
 		const harness = createActivityPills(upcastPartial<SessionState>({ defaultChat: 'vendor-chat:/main', chats: [] }));
@@ -1791,6 +1917,7 @@ suite('AgentHostSessionInputPills', () => {
 			notificationService,
 			instantiationService.get(ICommandService),
 			instantiationService.get(ITelemetryService),
+			instantiationService.get(ISessionChangesService),
 		));
 		const draft = URI.parse('agent-host-copilotcli:/untitled-draft');
 		viewModel = upcastPartial<ChatViewModel>({ sessionResource: draft });
@@ -2563,6 +2690,94 @@ suite('AgentHostSessionInputPills', () => {
 		});
 	});
 
+	/** Clicks the Changes pill of a session whose changeset is labeled `label` and of kind `changeKind`, recording the multi diff editors it opens. */
+	async function clickChangesPill(label: string, changeKind: string, sessionChangesService?: ISessionChangesService) {
+		const instantiationService = createInstantiationService();
+		if (sessionChangesService) {
+			instantiationService.stub(ISessionChangesService, sessionChangesService);
+		}
+		const sessionResource = URI.parse('agent-host-copilot:/session');
+		const backendSession = URI.parse('copilot:/session');
+		const backendChat = URI.parse(buildDefaultChatUri(backendSession));
+		const changeset: Changeset = { label, changeKind, uriTemplate: 'vendor-diff:/opaque/changes' };
+		const connection = new StaticAgentConnection(new Map<StateComponents, SessionState | ChatState | ChangesetState>([
+			[StateComponents.Session, {
+				defaultChat: backendChat.toString(),
+				chats: [],
+				changesets: changeKind === ChangesetKind.Session ? [changeset] : [],
+			} as unknown as SessionState],
+			[StateComponents.Chat, {
+				changesets: changeKind === ChangesetKind.Session ? [
+					{ label: 'Branch', uriTemplate: 'changeset/branch', changeKind: ChangesetKind.Branch },
+					{ label: 'Uncommitted', uriTemplate: 'changeset/uncommitted', changeKind: ChangesetKind.Uncommitted },
+					{ label: 'This Turn', uriTemplate: 'changeset/turn/{turnId}', changeKind: ChangesetKind.Turn },
+				] : [changeset],
+			} as unknown as ChatState],
+			[StateComponents.Changeset, {
+				status: ChangesetStatus.Ready,
+				files: [{
+					id: 'change',
+					edit: {
+						after: { uri: URI.file('/changed.ts').toString(), content: { uri: 'git-blob://after' } },
+						diff: { added: 3, removed: 1 },
+					},
+				}],
+			} as unknown as ChangesetState],
+		]));
+		const persistentContent = document.createElement('div');
+		document.body.appendChild(persistentContent);
+		store.add(toDisposable(() => persistentContent.remove()));
+		const widget = upcastPartial<ChatWidget>({
+			inputVisible: constObservable(true),
+			inputPart: upcastPartial<ChatInputPart>({
+				persistentContentContainerElement: persistentContent,
+				registerChatPetHorizontalPlatformProvider: () => Disposable.None,
+			}),
+			onDidChangeViewModel: Event.None,
+			viewModel: upcastPartial<ChatViewModel>({ sessionResource }),
+			setPersistentContentHeight: () => { },
+			registerBackgroundActivityPillSections: () => Disposable.None,
+		});
+		const connectionsService = upcastPartial<IAgentHostConnectionsService>({
+			onDidChangeConnections: Event.None,
+			onDidChangeSessionResolution: Event.None,
+			connections: [],
+			resolveSessionResource: () => ({ connection, connectionAuthority: 'local', backendSession }),
+		});
+		const browserViewService = upcastPartial<IBrowserViewWorkbenchService>({
+			onDidChangeBrowserViews: Event.None,
+			getKnownBrowserViews: () => new Map(),
+		});
+		const opened: { readonly label: string | undefined; readonly files: readonly (string | undefined)[] }[] = [];
+		const editorService = upcastPartial<IEditorService>({
+			openEditor: async (input: EditorInput | IUntypedEditorInput) => {
+				if (isResourceMultiDiffEditorInput(input)) {
+					opened.push({ label: input.label, files: input.resources?.map(resource => resource.goToFileResource?.toString()) ?? [] });
+				}
+				return undefined;
+			},
+		});
+		const visibility = store.add(instantiationService.createInstance(SessionChatPillVisibility));
+		instantiationService.stub(ISessionChatPillVisibilityService, visibility);
+		const [clipboardService, configurationService, openerService] = instantiationService.invokeFunction(accessor => [
+			accessor.get(IClipboardService),
+			accessor.get(IConfigurationService),
+			accessor.get(IOpenerService),
+		] as const);
+
+		createSessionInputPills(widget, connectionsService, browserViewService, clipboardService, configurationService, editorService, instantiationService, openerService, visibility);
+		const button = persistentContent.querySelector<HTMLElement>('.chat-changes-pill-button');
+		button?.click();
+		await timeout(0);
+
+		return {
+			ariaLabel: button?.getAttribute('aria-label'),
+			changesetSubscriptions: [...new Set(connection.requested.filter(request => request.kind === StateComponents.Changeset).map(request => request.resource.toString()))],
+			uriTemplate: changeset.uriTemplate,
+			opened,
+		};
+	}
+
 	for (const { label, changeKind, editorTitle } of [
 		{ label: 'Session', changeKind: ChangesetKind.Session, editorTitle: 'Session Changes' },
 		{ label: 'Branch', changeKind: ChangesetKind.Branch, editorTitle: 'Branch Changes' },
@@ -2573,92 +2788,70 @@ suite('AgentHostSessionInputPills', () => {
 		{ label: 'Session', changeKind: 'review', editorTitle: 'Session' },
 	]) {
 		test(`preserves the ${editorTitle} editor title for the ${changeKind} changeset labeled ${label}`, async () => {
-			const instantiationService = createInstantiationService();
-			const sessionResource = URI.parse('agent-host-copilot:/session');
-			const backendSession = URI.parse('copilot:/session');
-			const backendChat = URI.parse(buildDefaultChatUri(backendSession));
-			const changeset: Changeset = { label, changeKind, uriTemplate: 'vendor-diff:/opaque/changes' };
-			const connection = new StaticAgentConnection(new Map<StateComponents, SessionState | ChatState | ChangesetState>([
-				[StateComponents.Session, {
-					defaultChat: backendChat.toString(),
-					chats: [],
-					changesets: changeKind === ChangesetKind.Session ? [changeset] : [],
-				} as unknown as SessionState],
-				[StateComponents.Chat, {
-					changesets: changeKind === ChangesetKind.Session ? [
-						{ label: 'Branch', uriTemplate: 'changeset/branch', changeKind: ChangesetKind.Branch },
-						{ label: 'Uncommitted', uriTemplate: 'changeset/uncommitted', changeKind: ChangesetKind.Uncommitted },
-						{ label: 'This Turn', uriTemplate: 'changeset/turn/{turnId}', changeKind: ChangesetKind.Turn },
-					] : [changeset],
-				} as unknown as ChatState],
-				[StateComponents.Changeset, {
-					status: ChangesetStatus.Ready,
-					files: [{
-						id: 'change',
-						edit: {
-							after: { uri: URI.file('/changed.ts').toString(), content: { uri: 'git-blob://after' } },
-							diff: { added: 3, removed: 1 },
-						},
-					}],
-				} as unknown as ChangesetState],
-			]));
-			const persistentContent = document.createElement('div');
-			document.body.appendChild(persistentContent);
-			store.add(toDisposable(() => persistentContent.remove()));
-			const widget = upcastPartial<ChatWidget>({
-				inputVisible: constObservable(true),
-				inputPart: upcastPartial<ChatInputPart>({
-					persistentContentContainerElement: persistentContent,
-					registerChatPetHorizontalPlatformProvider: () => Disposable.None,
-				}),
-				onDidChangeViewModel: Event.None,
-				viewModel: upcastPartial<ChatViewModel>({ sessionResource }),
-				setPersistentContentHeight: () => { },
-				registerBackgroundActivityPillSections: () => Disposable.None,
-			});
-			const connectionsService = upcastPartial<IAgentHostConnectionsService>({
-				onDidChangeConnections: Event.None,
-				onDidChangeSessionResolution: Event.None,
-				connections: [],
-				resolveSessionResource: () => ({ connection, connectionAuthority: 'local', backendSession }),
-			});
-			const browserViewService = upcastPartial<IBrowserViewWorkbenchService>({
-				onDidChangeBrowserViews: Event.None,
-				getKnownBrowserViews: () => new Map(),
-			});
-			const opened: { readonly label: string | undefined; readonly files: readonly (string | undefined)[] }[] = [];
-			const editorService = upcastPartial<IEditorService>({
-				openEditor: async (input: EditorInput | IUntypedEditorInput) => {
-					if (isResourceMultiDiffEditorInput(input)) {
-						opened.push({ label: input.label, files: input.resources?.map(resource => resource.goToFileResource?.toString()) ?? [] });
-					}
-					return undefined;
-				},
-			});
-			const visibility = store.add(instantiationService.createInstance(SessionChatPillVisibility));
-			instantiationService.stub(ISessionChatPillVisibilityService, visibility);
-			const [clipboardService, configurationService, openerService] = instantiationService.invokeFunction(accessor => [
-				accessor.get(IClipboardService),
-				accessor.get(IConfigurationService),
-				accessor.get(IOpenerService),
-			] as const);
+			const { ariaLabel, changesetSubscriptions, uriTemplate, opened } = await clickChangesPill(label, changeKind);
 
-			createSessionInputPills(widget, connectionsService, browserViewService, clipboardService, configurationService, editorService, instantiationService, openerService, visibility);
-			const button = persistentContent.querySelector<HTMLElement>('.chat-changes-pill-button');
-			button?.click();
-			await timeout(0);
-
-			assert.deepStrictEqual({
-				ariaLabel: button?.getAttribute('aria-label'),
-				changesetSubscriptions: [...new Set(connection.requested.filter(request => request.kind === StateComponents.Changeset).map(request => request.resource.toString()))],
-				opened,
-			}, {
+			assert.deepStrictEqual({ ariaLabel, changesetSubscriptions, opened }, {
 				ariaLabel: `${label}: 1 File, +3, -1`,
-				changesetSubscriptions: [changeset.uriTemplate],
+				changesetSubscriptions: [uriTemplate],
 				opened: [{ label: editorTitle, files: [toAgentHostUri(URI.file('/changed.ts'), 'local').toString()] }],
 			});
 		});
 	}
+
+	test('opens the session\'s own Changes editor of its chat with the changeset the pill shows, where it offers that changeset', async () => {
+		const openedChatChanges: { readonly chat: string; readonly changesetId: string | undefined }[] = [];
+		const result = (changeKind: string) => clickChangesPill('Changes', changeKind, upcastPartial<ISessionChangesService>({
+			openChatChangesEditor: async (chatResource, changesetId) => {
+				openedChatChanges.push({ chat: chatResource.toString(), changesetId });
+				return true;
+			},
+		}));
+		const opened = [
+			...(await result(ChangesetKind.Branch)).opened,
+			...(await result(ChangesetKind.Uncommitted)).opened,
+			...(await result(ChangesetKind.Session)).opened,
+			// A changeset the Changes editor doesn't offer opens its exact files
+			...(await result('review')).opened,
+		];
+
+		assert.deepStrictEqual({ openedChatChanges, opened }, {
+			openedChatChanges: [
+				{ chat: 'agent-host-copilot:/session', changesetId: 'branch' },
+				{ chat: 'agent-host-copilot:/session', changesetId: 'uncommitted' },
+				{ chat: 'agent-host-copilot:/session', changesetId: 'session' },
+			],
+			opened: [{ label: 'Changes', files: [toAgentHostUri(URI.file('/changed.ts'), 'local').toString()] }],
+		});
+	});
+
+	test('View All Edits of the working set opens the session\'s own Changes editor of its chat with the changeset it shows, and the exact files of a Working Set, which it doesn\'t offer', async () => {
+		const openedChatChanges: { readonly chat: string; readonly changesetId: string | undefined }[] = [];
+		const session = upcastPartial<SessionState>({
+			provider: 'copilotcli',
+			defaultChat: 'vendor-chat:/opaque/main',
+			chats: [],
+			changesets: [{ label: 'Session Changes', uriTemplate: 'vendor-diff:/opaque/session-changes', changeKind: ChangesetKind.Session }],
+		});
+		const harness = createActivityPills(session, upcastPartial<ChatState>({ changesets: [], turns: [] }), undefined, 'remote-test', undefined, undefined, {
+			sessionChangesService: upcastPartial<ISessionChangesService>({
+				openChatChangesEditor: async (chatResource, changesetId) => {
+					openedChatChanges.push({ chat: chatResource.toString(), changesetId });
+					return true;
+				},
+			}),
+		});
+		await harness.setWorkingSetEnabled(true);
+
+		const sessionChanges = await harness.workingSetOpenAll()?.();
+		harness.connection.setState(StateComponents.Session, { ...session, changesets: [...session.changesets!, { label: 'Working Set', uriTemplate: 'vendor-diff:/opaque/working-set', changeKind: ChangesetKind.WorkingSet }] });
+		const workingSet = await harness.workingSetOpenAll()?.();
+
+		assert.deepStrictEqual({ sessionChanges, workingSet, openedChatChanges }, {
+			sessionChanges: true,
+			workingSet: false,
+			openedChatChanges: [{ chat: harness.sessionResource.toString(), changesetId: 'session' }],
+		});
+	});
 
 	test('replaces the Changes pill with live session changes and restores it when disabled', async () => {
 		const sessionChangesUri = 'vendor-diff:/opaque/session-changes';
@@ -4178,6 +4371,7 @@ suite('AgentHostSessionInputPills', () => {
 			pillNotificationService,
 			instantiationService.get(ICommandService),
 			instantiationService.get(ITelemetryService),
+			instantiationService.get(ISessionChangesService),
 		));
 		persistentContent.querySelector<HTMLElement>('.chat-dropdown-pill-button')?.click();
 		const copied: string[] = [];

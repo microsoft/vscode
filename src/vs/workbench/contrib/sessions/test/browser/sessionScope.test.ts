@@ -5,14 +5,15 @@
 
 import assert from 'assert';
 import { Emitter, Event } from '../../../../../base/common/event.js';
-import { constObservable, ISettableObservable, observableValue } from '../../../../../base/common/observable.js';
+import { autorun, constObservable, ISettableObservable, observableValue, transaction } from '../../../../../base/common/observable.js';
+import { extUriBiasedIgnorePathCase } from '../../../../../base/common/resources.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { GITHUB_REMOTE_FILE_SCHEME, IChat, ISession, ISessionGitRepository, ISessionWorkspace } from '../../../../services/sessions/common/session.js';
 import { upcastPartial } from '../../../../../base/test/common/mock.js';
-import { SessionsListingScopeFilter } from '../../browser/sessionScope.js';
+import { SessionScopeMatcher, SessionsInScope, SessionsListingScopeFilter } from '../../browser/sessionScope.js';
 import { ISessionChangeEvent } from '../../common/sessionsProvider.js';
-import { buildTestSession, buildTestWorkspace } from '../common/testSessionBuilder.js';
+import { buildTestSession, buildTestWorkspace, getTestWorkspaceFile } from '../common/testSessionBuilder.js';
 import { buildAgentHostChatWorkspace, buildAgentHostSessionWorkspace } from '../../common/agentHostSessionWorkspace.js';
 import { Codicon } from '../../../../../base/common/codicons.js';
 
@@ -295,5 +296,104 @@ suite('SessionsListingScopeFilter', () => {
 		listed.push(filter.getSessions().length > 0);
 
 		assert.deepStrictEqual(listed, [false, true, false]);
+	});
+});
+
+suite('SessionScopeMatcher', () => {
+
+	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
+
+	test('matches a window\'s workspace by the workspace file its sessions record, where its providers list them and in its Sessions list: a folder window has none of a workspace file, a workspace window only those of its own file', () => {
+		const session = (id: string, folders: readonly [string, ...string[]], workspaceFile?: string): ISession => ({ ...buildTestSession({ id, title: id }).session, workspace: constObservable(buildTestWorkspace(folders[0], folders, undefined, { workspaceFile })) });
+		// Recording no workspace file: one in a worktree of the folder's repository, one on GitHub in its repository, such as a Copilot Cloud session
+		const located = (id: string, workingDirectory: URI): ISession => ({ ...buildTestSession({ id, title: id }).session, workspace: constObservable<ISessionWorkspace | undefined>({ ...buildTestWorkspace(id), folders: [{ root: workingDirectory, workingDirectory, name: id, description: undefined, gitRepository: upcastPartial<ISessionGitRepository>({ uri: URI.file('/home/user/projects/repo'), workTreeUri: workingDirectory }) }] }) });
+		const sessions = [
+			session('folder', ['repo']),
+			located('worktree', URI.file('/home/user/projects/repo.worktrees/feature')),
+			located('cloud', URI.from({ scheme: GITHUB_REMOTE_FILE_SCHEME, authority: 'github', path: '/microsoft/repo/main' })),
+			// Created in a workspace file that includes the folder
+			session('team-file', ['repo', 'tools'], 'team'),
+			session('other-file', ['repo'], 'other'),
+			// Created in the workspace file before it was renamed to `team`
+			session('renamed-file', ['repo', 'tools'], 'old-team'),
+		];
+		const folders = observableValue<readonly URI[]>('folders', [URI.file('/home/user/projects/repo')]);
+		const gitHubRepositories = constObservable(['microsoft/repo']);
+		const workspaceFile = observableValue<URI | undefined>('workspaceFile', undefined);
+		const previousWorkspaceFiles = observableValue<readonly URI[]>('previousWorkspaceFiles', []);
+		const changes = disposables.add(new Emitter<ISessionChangeEvent>());
+		const listing = disposables.add(new SessionsListingScopeFilter({ folders, gitHubRepositories, workspaceFile, previousWorkspaceFiles }, () => sessions, changes.event));
+		const inList = new SessionsInScope(folders, gitHubRepositories, () => sessions, Event.None, extUriBiasedIgnorePathCase, workspaceFile, previousWorkspaceFiles);
+		const read = () => ({ listed: listing.getSessions().map(s => s.sessionId).sort(), inList: [...inList.sessionIds.get() ?? []].sort() });
+		const reader = disposables.add(autorun(reader => inList.sessionIds.read(reader)));
+
+		const folderWindow = read();
+		folders.set([URI.file('/home/user/projects/repo'), URI.file('/home/user/projects/tools')], undefined);
+		transaction(tx => {
+			workspaceFile.set(getTestWorkspaceFile('team'), tx);
+			previousWorkspaceFiles.set([getTestWorkspaceFile('old-team')], tx);
+		});
+		const workspaceWindow = read();
+		reader.dispose();
+
+		assert.deepStrictEqual({ folderWindow, workspaceWindow }, {
+			// Its repository's worktree and cloud sessions, which record no workspace file, stay
+			folderWindow: { listed: ['cloud', 'folder', 'worktree'], inList: ['cloud', 'folder', 'worktree'] },
+			// Also the session of its file under its former name
+			workspaceWindow: { listed: ['renamed-file', 'team-file'], inList: ['renamed-file', 'team-file'] },
+		});
+	});
+
+	test('places drafts by the working directories that match the scope only: a main chat\'s second folder in a worktree of the scope, not its first, and the session\'s folders when the main chat has none', () => {
+		const options = { fallbackIcon: Codicon.folder, requiresWorkspaceTrust: true };
+		const sessionOf = (id: string, workingDirectories: string[], mainChatWorkingDirectories?: string[]): ISession => {
+			const built = buildTestSession({ id, title: id }).session;
+			const workspace = buildAgentHostSessionWorkspace({ uri: URI.file('/work/aph'), displayName: id }, workingDirectories.map(path => URI.file(path)), options, constObservable(undefined));
+			const mainChatWorkspace = buildAgentHostChatWorkspace(workspace, mainChatWorkingDirectories?.map(path => URI.file(path)), () => constObservable(undefined));
+			return { ...built, mainChat: constObservable({ ...built.mainChat.get(), workspace: constObservable(mainChatWorkspace), ownWorkingDirectories: constObservable(mainChatWorkingDirectories?.map(path => URI.file(path))) }), workspace: constObservable(workspace) };
+		};
+		const sessions = [
+			sessionOf('mainChatSecondFolderInScope', ['/work/aph.worktrees/docs', '/work/vscode.worktrees/sync'], ['/work/aph.worktrees/docs', '/work/vscode.worktrees/sync']),
+			sessionOf('mainChatWithoutFolder', ['/work/aph.worktrees/notes', '/work/vscode.worktrees/fix'], []),
+		];
+
+		const drafts = new SessionScopeMatcher([URI.file('/work/vscode')], []).withWorkingDirectoriesOf(sessions, undefined);
+		const paths = ['/work/vscode/src', '/work/vscode.worktrees/sync', '/work/vscode.worktrees/fix', '/work/aph.worktrees/docs', '/work/aph.worktrees/notes'];
+
+		assert.deepStrictEqual(paths.filter(path => drafts.worksInScope(URI.file(path))), ['/work/vscode/src', '/work/vscode.worktrees/sync', '/work/vscode.worktrees/fix']);
+	});
+
+	test('places drafts on GitHub in the scope\'s repositories, such as Copilot Cloud drafts, once widened by working directories', () => {
+		const gitHub = (path: string) => URI.from({ scheme: GITHUB_REMOTE_FILE_SCHEME, authority: 'github', path });
+		const drafts = new SessionScopeMatcher([URI.file('/work/vscode')], ['microsoft/vscode']).withWorkingDirectoriesOf([], undefined);
+		const uris = [gitHub('/microsoft/vscode/main'), gitHub('/Microsoft/VSCode/feature/x'), gitHub('/microsoft/other/main'), URI.file('/work/vscode'), URI.file('/work/other')];
+
+		assert.deepStrictEqual(uris.map(uri => drafts.worksInScope(uri)), [true, true, false, true, false]);
+	});
+});
+
+suite('SessionsInScope', () => {
+
+	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
+
+	test('places drafts in the worktree of a session that a provider replaces under its ID', () => {
+		const options = { fallbackIcon: Codicon.folder, requiresWorkspaceTrust: true };
+		const sessionIn = (worktree: string): ISession => {
+			const built = buildTestSession({ id: 'session', title: 'session' }).session;
+			const workspace = buildAgentHostSessionWorkspace({ uri: URI.file('/work/vscode'), displayName: 'vscode' }, [URI.file(worktree)], options, constObservable(undefined));
+			return { ...built, workspace: constObservable(workspace), mainChat: constObservable({ ...built.mainChat.get(), workspace: constObservable(buildAgentHostChatWorkspace(workspace, undefined, () => constObservable(undefined))) }) };
+		};
+		let sessions = [sessionIn('/work/vscode.worktrees/old')];
+		const changes = disposables.add(new Emitter<ISessionChangeEvent>());
+		const scope = new SessionsInScope(constObservable([URI.file('/work/vscode')]), constObservable([]), () => sessions, changes.event, extUriBiasedIgnorePathCase);
+		const draft = URI.file('/work/vscode.worktrees/new/src');
+		const placed: (boolean | undefined)[] = [];
+		disposables.add(autorun(reader => { placed.push(scope.work.read(reader)?.worksInScope(draft)); }));
+
+		// The provider replaces the session under its ID, now working in another worktree
+		sessions = [sessionIn('/work/vscode.worktrees/new')];
+		changes.fire({ added: [], removed: [], changed: sessions });
+
+		assert.deepStrictEqual({ placed, sessionIds: [...scope.sessionIds.get() ?? []] }, { placed: [false, true], sessionIds: ['session'] });
 	});
 });

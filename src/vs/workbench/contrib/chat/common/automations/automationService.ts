@@ -11,11 +11,12 @@ import { localize } from '../../../../../nls.js';
 import { createDecorator } from '../../../../../platform/instantiation/common/instantiation.js';
 import type { AutomationTriggerDefinition } from '../../../../../platform/github/common/missionControl/automations.js';
 import type { Message } from '../../../../../platform/agentHost/common/state/protocol/state.js';
+import { AutomationClientToolName } from '../../../../../platform/agentHost/common/vscodeClientToolNames.js';
 import { ChatPermissionLevel } from '../constants.js';
 import { IAutomationCloudTrigger, IAutomationDescriptor, IAutomationRun, IAutomationSchedule, IAutomationSessionTemplate, AutomationTarget } from './automation.js';
 
 export const IAutomationService = createDecorator<IAutomationService>('automationService');
-export const ConfigureAutomationToolReferenceName = 'configureAutomation';
+export const ConfigureAutomationToolReferenceName = AutomationClientToolName.Configure;
 
 /** Provider-owned cloud configuration consumed by the Automation dialog and tools. */
 export interface IAutomationProviderConfiguration {
@@ -148,6 +149,8 @@ export interface ICreateAutomationOptions {
 	readonly permissionLevel?: string;
 	readonly enabled?: boolean;
 	readonly disableConditions?: IAutomationDescriptor['disableConditions'];
+	/** See {@link IAutomationDescriptor.continueSession}; requires {@link IAutomationStore.supportsContinueSession}. */
+	readonly continueSession?: boolean;
 	/**
 	 * Ids of the {@link IAutomationCustomizationChoice | customizations} to sync.
 	 * Absent means the provider's default: every customization enabled for the target.
@@ -191,6 +194,8 @@ export interface IUpdateAutomationOptions {
 	readonly enabled?: boolean;
 	/** Replaces end-date conditions while retaining other host-owned conditions; omission preserves all conditions. */
 	readonly disableConditions?: IAutomationDescriptor['disableConditions'];
+	/** See {@link IAutomationDescriptor.continueSession}; absent keeps the current choice. */
+	readonly continueSession?: boolean;
 	/**
 	 * Ids of the customizations to sync. Selected entries that are outdated are refreshed.
 	 * Absent keeps the saved customizations unless the target changes.
@@ -255,6 +260,7 @@ export function serializeAutomationEditableState(automation: IAutomationDescript
 		enabled: automation.enabled,
 		disableConditions: [...automation.disableConditions ?? []].sort((a, b) => a.kind.localeCompare(b.kind)),
 		cloudTrigger: automation.cloudTrigger,
+		...(automation.continueSession ? { continueSession: true } : {}),
 	});
 }
 
@@ -322,6 +328,8 @@ export interface IAutomationStore {
 	deleteAutomation(id: string, mutationGuard?: AutomationMutationGuard, options?: IDeleteAutomationOptions): Promise<void>;
 	/** Whether this provider supports an explicit keep/delete history policy. */
 	supportsDeleteHistoryChoice?(id: string): boolean;
+	/** Whether Automations of the provider can continue the previous run's session; see {@link IAutomationDescriptor.continueSession}. */
+	supportsContinueSession?(providerId: string): boolean;
 	/** Includes removed definitions whose run history is retained. */
 	getAutomationHistoryName?(id: string): string | undefined;
 	/** State of a removed definition's retained history. */

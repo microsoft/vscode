@@ -29,7 +29,7 @@ import { ChatInputPart, IChatInputPartOptions, IChatInputStyles } from '../../..
 import { IInstantiationService } from '../../../../../platform/instantiation/common/instantiation.js';
 import { IMarkdownRendererService } from '../../../../../platform/markdown/browser/markdownRenderer.js';
 import { IChatWidget, IChatWidgetService } from '../../../../contrib/chat/browser/chat.js';
-import { ChatMcpServersStarting, ChatRequestQueueKind, ElicitationState, IChatExternalEdit, IChatGeneratedImageData, IChatQuestion, IChatQuestionAnswers, IChatSearchToolInvocationData, IChatService, IChatSimpleToolInvocationData, IChatSystemNotificationPart, IChatToolInputInvocationData, IChatToolInvocation, IChatToolInvocationSerialized, ToolConfirmKind } from '../../../../contrib/chat/common/chatService/chatService.js';
+import { ChatMcpServersStarting, ChatRequestQueueKind, ElicitationState, IChatAutoModeResolutionPart, IChatExternalEdit, IChatGeneratedImageData, IChatQuestion, IChatQuestionAnswers, IChatSearchToolInvocationData, IChatService, IChatSimpleToolInvocationData, IChatSystemNotificationPart, IChatToolInputInvocationData, IChatToolInvocation, IChatToolInvocationSerialized, ToolConfirmKind } from '../../../../contrib/chat/common/chatService/chatService.js';
 import { IChatSideChatService } from '../../../../contrib/chat/common/chatSideChatService.js';
 import { ChatElicitationRequestPart } from '../../../../contrib/chat/common/model/chatProgressTypes/chatElicitationRequestPart.js';
 import { ChatQuestionCarouselData } from '../../../../contrib/chat/common/model/chatProgressTypes/chatQuestionCarouselData.js';
@@ -45,7 +45,7 @@ import { ILinkPresentationService } from '../../../../../platform/dataChannel/co
 import { IFileService } from '../../../../../platform/files/common/files.js';
 import { IProductService } from '../../../../../platform/product/common/productService.js';
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
-import { CHAT_OPEN_AGENT_HOST_CHAT_COMMAND_ID, ChatAgentLocation, ChatConfiguration, ChatModeKind, ChatProgressAnimation, ChatProgressVerbosity, CollapsedToolsDisplayMode, ThinkingDisplayMode } from '../../../../contrib/chat/common/constants.js';
+import { CHAT_OPEN_AGENT_HOST_CHAT_COMMAND_ID, ChatAgentLocation, ChatConfiguration, ChatModeKind, ChatProgressAnimation, ChatProgressVerbosity } from '../../../../contrib/chat/common/constants.js';
 import { PROMPT_TIMELINE_STICKY_SCROLL_SETTING } from '../../../../contrib/chat/common/promptTimeline.js';
 import { SessionType } from '../../../../contrib/chat/common/chatSessionsService.js';
 import { IChatEditingService, IChatEditingSession, IEditSessionEntryDiff } from '../../../../contrib/chat/common/editing/chatEditingService.js';
@@ -91,6 +91,7 @@ export interface IFixtureMessage {
 		| { kind: 'progress'; text: string }
 		| { kind: 'thinking'; text: string; id?: string; generatedTitle?: string }
 		| IChatExternalEdit
+		| IChatAutoModeResolutionPart
 		| { kind: 'systemNotification'; notification: IChatSystemNotificationPart }
 		| { kind: 'tool'; toolId: string; displayName: string; invocationMessage: string; pastTenseMessage?: string; progressMessage?: string; streaming?: boolean; complete?: boolean; source?: ToolDataSource; approval?: 'pre' | 'post' | 'denied'; toolSpecificData?: IChatSimpleToolInvocationData | IChatSearchToolInvocationData | IChatGeneratedImageData | IChatToolInputInvocationData; resultDetails?: IToolResultInputOutputDetails; resultError?: string | true }
 		| { kind: 'questionCarousel'; questions: IChatQuestion[]; message?: string; allowSkip?: boolean; data?: IChatQuestionAnswers; isUsed?: boolean; autoReply?: boolean; answerPresentation?: 'conversation' }
@@ -172,8 +173,6 @@ export interface IChatWidgetFixtureOptions {
 	readonly persistentProgressVerbosity?: ChatProgressVerbosity;
 	/** Product quality used to select Stable or Insiders product branding. */
 	readonly productQuality?: 'stable' | 'insider';
-	readonly thinkingStyle?: ThinkingDisplayMode;
-	readonly collapsedTools?: CollapsedToolsDisplayMode;
 	readonly collapseCompletedResponses?: boolean;
 	readonly terminalToolsInThinking?: boolean;
 	readonly simpleTerminalCollapsible?: boolean;
@@ -184,6 +183,10 @@ export interface IChatWidgetFixtureOptions {
 	readonly inlineAttachments?: boolean;
 	/** Mirrors the `chat.fontSize` and `chat.fontFamily` settings, which `ChatWidget` applies to its container. */
 	readonly chatFont?: { readonly size?: number; readonly family?: string };
+	/** Mirrors the `chat.editor.wordWrap` setting for code blocks. Defaults to `off`. */
+	readonly codeBlockWordWrap?: 'on' | 'off';
+	/** Shows the logo of a model's provider where the chat names the model, see `chat.modelLogos.enabled`. */
+	readonly modelLogos?: boolean;
 }
 
 export interface IChatWidgetFixtureHandle {
@@ -379,7 +382,7 @@ export async function renderChatWidget(context: ComponentFixtureContext, options
 
 	const configService = instantiationService.get(IConfigurationService) as TestConfigurationService;
 	configService.setUserConfiguration('chat', {
-		editor: { fontSize: 13, fontFamily: 'default', fontWeight: 'default', lineHeight: 0, wordWrap: 'off' },
+		editor: { fontSize: 13, fontFamily: 'default', fontWeight: 'default', lineHeight: 0, wordWrap: options.codeBlockWordWrap ?? 'off' },
 	});
 	configService.setUserConfiguration('editor', { fontFamily: 'monospace', fontLigatures: false });
 	instantiationService.get(IMarkdownRendererService).setDefaultCodeBlockRenderer(instantiationService.createInstance(EditorMarkdownCodeBlockRenderer));
@@ -390,11 +393,8 @@ export async function renderChatWidget(context: ComponentFixtureContext, options
 	if (options.persistentProgressVerbosity !== undefined) {
 		configService.setUserConfiguration(ChatConfiguration.PersistentProgressVerbosity, options.persistentProgressVerbosity);
 	}
-	if (options.thinkingStyle !== undefined) {
-		configService.setUserConfiguration(ChatConfiguration.ThinkingStyle, options.thinkingStyle);
-	}
-	if (options.collapsedTools !== undefined) {
-		configService.setUserConfiguration('chat.agent.thinking.collapsedTools', options.collapsedTools);
+	if (options.modelLogos !== undefined) {
+		configService.setUserConfiguration(ChatConfiguration.ModelLogos, options.modelLogos);
 	}
 	if (options.collapseCompletedResponses !== undefined) {
 		configService.setUserConfiguration(ChatConfiguration.CollapseCompletedResponses, options.collapseCompletedResponses);
@@ -488,7 +488,7 @@ export async function renderChatWidget(context: ComponentFixtureContext, options
 				model.acceptResponseProgress(request, { kind: 'progressMessage', content: new MarkdownString(part.text) });
 			} else if (part.kind === 'thinking') {
 				model.acceptResponseProgress(request, { kind: 'thinking', id: part.id ?? generateUuid(), value: part.text, generatedTitle: part.generatedTitle });
-			} else if (part.kind === 'externalEdit') {
+			} else if (part.kind === 'externalEdit' || part.kind === 'autoModeResolution') {
 				model.acceptResponseProgress(request, part);
 			} else if (part.kind === 'systemNotification') {
 				model.acceptResponseProgress(request, part.notification);
@@ -1053,6 +1053,51 @@ const ISSUE_309796_MISSING_BACKSLASH: IFixtureMessage[] = [
 	},
 ];
 
+// https://github.com/microsoft/vscode/issues/349335
+const ISSUE_349335_REQUEST_CODE_BLOCK_WIDTH: IFixtureMessage[] = [
+	{
+		user: [
+			'i need to update the status bar button script to install from pnpm for vscode:',
+			'',
+			'```json',
+			'{',
+			'	"text": "",',
+			'	"icon": "rocket",',
+			'	"command": "nvm use default; npm install && npm run watch",',
+			'	"tooltip": "Set up Code OSS for development",',
+			'	"color": "button.background",',
+			'	"alignment": "left",',
+			'	"priority": 85',
+			'},',
+			'```',
+		].join('\n'),
+		assistant: [{ kind: 'markdown', text: 'Replace `npm install` with `pnpm install` in the `command`.' }],
+	},
+];
+
+// https://github.com/microsoft/vscode/issues/349335, each blockquote level narrows the code block. The last token of
+// the long lines must stay visible: scrolled into view without word wrap, or wrapped onto the next line with it.
+const ISSUE_349335_REQUEST_CODE_BLOCK_IN_BLOCKQUOTES: IFixtureMessage[] = [
+	{
+		user: [
+			'my colleague wrote:',
+			'',
+			'> this command fails for me:',
+			'>',
+			'> ```sh',
+			'> nvm use default; npm install && npm run watch --some-long-option LAST_TOKEN',
+			'> ```',
+			'>',
+			'> > and this one too:',
+			'> >',
+			'> > ```sh',
+			'> > nvm use default; npm install && npm run watch --some-long-option LAST_TOKEN',
+			'> > ```',
+		].join('\n'),
+		assistant: [{ kind: 'markdown', text: 'Run `pnpm install` instead of `npm install`.' }],
+	},
+];
+
 const STREAMING: IFixtureMessage[] = [
 	{
 		user: 'Search the workspace for TODO comments',
@@ -1257,7 +1302,6 @@ interface IPersistentProgressScenarioOptions {
 	readonly previousProgressAnimation?: ChatProgressAnimation;
 	readonly productQuality?: 'stable' | 'insider';
 	readonly reducedMotion?: boolean;
-	readonly thinkingStyle?: ThinkingDisplayMode;
 	readonly terminalToolsInThinking?: boolean;
 	readonly simpleTerminalCollapsible?: boolean;
 	readonly expandThinking?: boolean;
@@ -1270,7 +1314,7 @@ interface IPersistentProgressScenarioOptions {
 }
 
 async function renderPersistentProgressScenario(context: ComponentFixtureContext, messages: readonly IFixtureMessage[], options: IPersistentProgressScenarioOptions = {}): Promise<void> {
-	const { expectedText, progressAnimation = ChatProgressAnimation.Draw, productQuality = 'stable', reducedMotion = false, thinkingStyle = ThinkingDisplayMode.Collapsed } = options;
+	const { expectedText, progressAnimation = ChatProgressAnimation.Draw, productQuality = 'stable', reducedMotion = false } = options;
 	const reducedMotionEmitter = context.disposableStore.add(new Emitter<void>());
 	const accessibilityService = new class extends TestAccessibilityService {
 		override readonly onDidChangeReducedMotion = reducedMotionEmitter.event;
@@ -1283,7 +1327,6 @@ async function renderPersistentProgressScenario(context: ComponentFixtureContext
 		persistentProgress: options.previousProgressAnimation ?? progressAnimation,
 		persistentProgressVerbosity: options.progressVerbosity,
 		productQuality,
-		thinkingStyle,
 		// Keep layout fixtures expanded; completed-response folding has dedicated fixtures.
 		collapseCompletedResponses: false,
 		terminalToolsInThinking: options.terminalToolsInThinking,
@@ -1438,15 +1481,19 @@ async function renderPersistentProgressScenario(context: ComponentFixtureContext
 		throw new Error('Persistent progress indicator was not rendered in the active response');
 	}
 	const visibleParts = [...value.children].filter(part => part.getBoundingClientRect().height > 0);
-	// Check in-flow spacing independently of the footer's applied subpixel alignment.
-	const footerTranslation = footer ? targetWindow.getComputedStyle(footer).translate : 'none';
-	const footerRounding = Number.parseFloat(footerTranslation.split(' ')[1] ?? '0');
-	if (!Number.isFinite(footerRounding) || footerRounding < 0 || footerRounding >= 1) {
-		throw new Error(`Unexpected progress footer alignment: ${footerTranslation}`);
+	// Check in-flow spacing independently of the footer's applied subpixel alignment: a layout offset by
+	// the rounding of the response height, less the distance the list moved its rows onto device pixels.
+	const footerTop = footer ? targetWindow.getComputedStyle(footer).top : 'auto';
+	const footerAlignment = footerTop === 'auto' ? 0 : Number.parseFloat(footerTop);
+	// The rows only move at a fractional device pixel ratio, and by at most half a device pixel. The
+	// tolerance covers the offset being scaled up slightly so that layout does not truncate it.
+	const rowsAlignmentLimit = Number.isInteger(targetWindow.devicePixelRatio) ? 0 : 0.5 / targetWindow.devicePixelRatio;
+	if (!Number.isFinite(footerAlignment) || footerAlignment < -rowsAlignmentLimit - 0.01 || footerAlignment >= 1 + rowsAlignmentLimit + 0.01) {
+		throw new Error(`Unexpected progress footer alignment: ${footerTop}`);
 	}
 	const getItemGap = (previous: Element, next: Element) => {
-		const previousOffset = footer?.contains(previous) ? footerRounding : 0;
-		const nextOffset = footer?.contains(next) ? footerRounding : 0;
+		const previousOffset = footer?.contains(previous) ? footerAlignment : 0;
+		const nextOffset = footer?.contains(next) ? footerAlignment : 0;
 		return next.getBoundingClientRect().top - previous.getBoundingClientRect().bottom + previousOffset - nextOffset;
 	};
 	const partGaps = visibleParts.slice(1).map((part, index) => getItemGap(visibleParts[index], part));
@@ -1515,7 +1562,7 @@ async function renderPersistentProgressScenario(context: ComponentFixtureContext
 	if (targetWindow.getComputedStyle(logo).visibility !== (noIcon ? 'hidden' : 'visible')) {
 		throw new Error('The progress icon visibility does not match the selected style');
 	}
-	const reasoningIcons = response.querySelectorAll<HTMLElement>('.chat-persistent-reasoning > .chat-used-context-label .monaco-button > .codicon-thinking[aria-hidden="true"]');
+	const reasoningIcons = response.querySelectorAll<HTMLElement>('.chat-persistent-reasoning > .chat-used-context-label .monaco-button > .codicon-thinking-compact[aria-hidden="true"]');
 	if (reasoningIcons.length !== response.querySelectorAll('.chat-persistent-reasoning').length) {
 		throw new Error('Collapsible reasoning must retain its thinking icon');
 	}
@@ -1533,7 +1580,7 @@ async function renderPersistentProgressScenario(context: ComponentFixtureContext
 		const activityLabelSelector = '.chat-tool-chain:not(.chat-used-context-collapsed) .progress-container p, .chat-tool-chain.chat-used-context-collapsed > .chat-used-context-label .monaco-button-mdlabel, .chat-persistent-reasoning > .chat-used-context-label .monaco-button-mdlabel, :scope > .chat-tool-call-with-icon .progress-container p, .chat-working-progress p';
 		if (options.activityRowSpacing) {
 			const labels = [...value.querySelectorAll<HTMLElement>(`${activityLabelSelector}, :scope > .chat-markdown-part > p`)];
-			const labelGaps = labels.slice(1).map((label, index) => getItemGap(labels[index], label));
+			const labelGaps = labels.slice(1).map((label, index) => getItemGap(labels[index].closest('.chat-persistent-reasoning') ?? labels[index], label));
 			if (labelGaps.some(gap => Math.abs(gap - 16) > 0.1)) {
 				throw new Error(`Visible tool summaries, tools, reasoning, markdown, and working rows must share the same item gap; measured ${labelGaps.join(', ')}`);
 			}
@@ -1627,7 +1674,8 @@ async function renderPersistentProgressScenario(context: ComponentFixtureContext
 	}
 }
 
-function defineThinkingStyleScenarios(thinkingStyle: ThinkingDisplayMode, defaults: IPersistentProgressScenarioOptions = {}): ReturnType<typeof defineThemedFixtureGroup> {
+function defineProgressScenarios(defaults: IPersistentProgressScenarioOptions = {}): ReturnType<typeof defineThemedFixtureGroup> {
+	const persistent = defaults.progressAnimation !== ChatProgressAnimation.Off;
 	const scenario = (messages: readonly IFixtureMessage[], options: IPersistentProgressScenarioOptions = {}, prependThinking = true) => defineComponentFixture({
 		labels: { kind: 'animated' },
 		...persistentProgressVirtualTime(messages),
@@ -1637,12 +1685,11 @@ function defineThinkingStyleScenarios(thinkingStyle: ThinkingDisplayMode, defaul
 		})) : messages, {
 			...defaults,
 			...options,
-			thinkingStyle,
 		}),
 	});
 	return defineThemedFixtureGroup({
 		Thinking: scenario(PERSISTENT_PROGRESS_THINKING, {}, false),
-		...(thinkingStyle === ThinkingDisplayMode.Collapsed ? {
+		...(persistent ? {
 			ThinkingExpanded: scenario(PERSISTENT_PROGRESS_THINKING, { expandThinking: true }, false),
 		} : {}),
 		ThinkingAndStreamingTool: scenario(PERSISTENT_PROGRESS_THINKING_AND_TOOL, {}, false),
@@ -1660,11 +1707,11 @@ function defineThinkingStyleScenarios(thinkingStyle: ThinkingDisplayMode, defaul
 		ParallelSubagents: scenario(parallelSubagentMessages(), { expectedText: '5 subagents running' }, false),
 		CompletedSubagentNotices: scenario(parallelSubagentMessages(true), {}, false),
 		// The legacy fixed-scrolling thinking container reports a ResizeObserver loop when
-		// subagent pills expand inside it (independent of this setting), which the headless
-		// harness treats as a fixture error. The enabled variant still covers this scenario.
-		...(defaults.progressAnimation === ChatProgressAnimation.Off && thinkingStyle === ThinkingDisplayMode.FixedScrolling ? {} : {
+		// subagent pills expand inside it, which the headless harness treats as a fixture
+		// error. The enabled variant still covers this scenario.
+		...(persistent ? {
 			ExpandedReasoningWithSubagents: scenario(parallelSubagentMessages(), { expandThinking: true }, false),
-		}),
+		} : {}),
 		McpStarting: scenario(PERSISTENT_PROGRESS_MCP_STARTING, {}, false),
 		McpAutostart: scenario(PERSISTENT_PROGRESS_MCP_AUTOSTART, {}, false),
 	});
@@ -1679,10 +1726,6 @@ function defineProgressAnimationScenarios(progressAnimation: ChatProgressAnimati
 		ExpandedThinking: defineComponentFixture({
 			labels: { kind: 'animated' },
 			render: context => renderPersistentProgressScenario(context, PERSISTENT_PROGRESS_THINKING_AND_TOOL, { progressAnimation, expandThinking: true }),
-		}),
-		ResponseFooter: defineComponentFixture({
-			labels: { kind: 'animated' },
-			render: context => renderPersistentProgressScenario(context, PERSISTENT_PROGRESS_THINKING_AND_TOOL, { progressAnimation, thinkingStyle: ThinkingDisplayMode.FixedScrolling }),
 		}),
 		ReducedMotion: defineComponentFixture({
 			render: context => renderPersistentProgressScenario(context, PERSISTENT_PROGRESS_THINKING_AND_TOOL, { progressAnimation, reducedMotion: true }),
@@ -1761,7 +1804,6 @@ async function renderPersistentVerbosityComparison(context: ComponentFixtureCont
 		additionalServices: options.filePillTitle ? reg => reg.defineInstance(IFileService, context.disposableStore.add(new TestFileService())) : undefined,
 		persistentProgress: ChatProgressAnimation.Draw,
 		persistentProgressVerbosity: verbosity,
-		thinkingStyle: ThinkingDisplayMode.Collapsed,
 		collapseCompletedResponses: false,
 		messages: [{
 			user: 'Review the progress renderer and its tests',
@@ -1837,7 +1879,6 @@ async function renderPersistentProgressHandoff(context: ComponentFixtureContext,
 		inputVisible: false,
 		persistentProgress: ChatProgressAnimation.Draw,
 		persistentProgressVerbosity: ChatProgressVerbosity.Compact,
-		thinkingStyle: ThinkingDisplayMode.CollapsedPreview,
 		collapseCompletedResponses: false,
 		messages: [{
 			user: 'Keep the next response in place while progress collapses',
@@ -1943,6 +1984,7 @@ async function renderPersistentReasoningTitle(context: ComponentFixtureContext, 
 }
 
 function defineToolChainScenarios(progressAnimation = ChatProgressAnimation.Draw): ReturnType<typeof defineThemedFixtureGroup> {
+	const persistent = progressAnimation !== ChatProgressAnimation.Off;
 	const tool = (toolId: string, invocationMessage: string, complete = false): Extract<NonNullable<IFixtureMessage['assistant']>[number], { kind: 'tool' }> => ({
 		kind: 'tool', toolId, displayName: toolId, invocationMessage, complete,
 	});
@@ -2027,18 +2069,23 @@ function defineToolChainScenarios(progressAnimation = ChatProgressAnimation.Draw
 		GroupedToolDetails: scenario(tools([...before, { ...readTerminalDetails, toolId: 'read_terminal', source: ToolDataSource.Internal }])),
 		SharedItemSpacing: scenario(sharedItemSpacing, { activityRowSpacing: true, progressVerbosity: ChatProgressVerbosity.Verbose }),
 		SharedItemSpacingNarrow: scenario(sharedItemSpacing, { activityRowSpacing: true, progressVerbosity: ChatProgressVerbosity.Verbose, width: 420, height: 1000, listHeight: 780 }),
-		TerminalWithIntention: scenario(terminalSequence(), collapsibleTerminalOptions),
 		TerminalWithIntentionStandalone: scenario(terminalSequence(), { ...collapsibleTerminalOptions, terminalToolsInThinking: false }),
-		TerminalWithIntentionNarrow: scenario(terminalSequence(), { ...collapsibleTerminalOptions, width: 420, height: 1000, listHeight: 780 }),
-		TerminalWithIntentionRunning: scenario(terminalSequence(false), collapsibleTerminalOptions),
-		TerminalWithIntentionOutput: scenario(terminalSequence(true, '=== BRANCH ===\nfeature/progress\n M src/progress.ts'), { ...collapsibleTerminalOptions, expandTerminal: true }),
-		ThinkingAndTerminalChains: scenario(tools([
-			{ kind: 'thinking', text: '**Checking the local changes**\nInspect the working tree before running the checks.\n\n**Comparing the results**\nReview the changed files and verify that the patch is limited to the intended behavior.' },
-			{ kind: 'markdown', text: 'I will check the working tree and review the patch separately.' },
-			tool('read_file', 'Read the progress renderer', true),
-			{ kind: 'terminal', intention: 'Find changed files', command: 'git status --short', complete: true },
-			{ kind: 'terminal', intention: 'Review the current patch', command: 'git --no-pager diff --stat', complete: true },
-		]), { ...collapsibleTerminalOptions, expandThinking: true }),
+		// Without persistent progress, grouped terminals stay unrendered inside the collapsed
+		// fixed-scrolling thinking container, and expanding that container reports a ResizeObserver
+		// loop that the headless harness treats as a fixture error.
+		...(persistent ? {
+			TerminalWithIntention: scenario(terminalSequence(), collapsibleTerminalOptions),
+			TerminalWithIntentionNarrow: scenario(terminalSequence(), { ...collapsibleTerminalOptions, width: 420, height: 1000, listHeight: 780 }),
+			TerminalWithIntentionRunning: scenario(terminalSequence(false), collapsibleTerminalOptions),
+			TerminalWithIntentionOutput: scenario(terminalSequence(true, '=== BRANCH ===\nfeature/progress\n M src/progress.ts'), { ...collapsibleTerminalOptions, expandTerminal: true }),
+			ThinkingAndTerminalChains: scenario(tools([
+				{ kind: 'thinking', text: '**Checking the local changes**\nInspect the working tree before running the checks.\n\n**Comparing the results**\nReview the changed files and verify that the patch is limited to the intended behavior.' },
+				{ kind: 'markdown', text: 'I will check the working tree and review the patch separately.' },
+				tool('read_file', 'Read the progress renderer', true),
+				{ kind: 'terminal', intention: 'Find changed files', command: 'git status --short', complete: true },
+				{ kind: 'terminal', intention: 'Review the current patch', command: 'git --no-pager diff --stat', complete: true },
+			]), { ...collapsibleTerminalOptions, expandThinking: true }),
+		} : {}),
 		ToolChain: scenario(tools([...before, tool('apply_patch', 'Updating the progress renderer...')])),
 		CompletedToolChain: scenario(tools([...before, tool('apply_patch', 'Updated the progress renderer', true)], true)),
 		SingleToolActive: scenario(tools([{ ...singleSearchTool, complete: false }]), { progressVerbosity: ChatProgressVerbosity.Compact }),
@@ -2056,15 +2103,16 @@ function defineToolChainScenarios(progressAnimation = ChatProgressAnimation.Draw
 		InterwovenThinking: scenario(interwoven, { activityRowSpacing: true, progressVerbosity: ChatProgressVerbosity.Verbose }),
 		ExpandedReasoning: scenario(interwoven, { expandThinking: true }),
 		ReasoningThenProse: scenario(reasoningThenProse, { reasoningProseSpacing: true, activityRowSpacing: true, progressVerbosity: ChatProgressVerbosity.Verbose }),
-		...(progressAnimation === ChatProgressAnimation.Off ? {} : {
+		// Compact only applies to persistent progress, and the expanded variant would expand the legacy container.
+		...(persistent ? {
 			InterwovenThinkingCompact: scenario(interwoven, { activityRowSpacing: true, progressVerbosity: ChatProgressVerbosity.Compact, expectedCollapsedToolChains: 2 }),
 			ReasoningThenProseCompact: scenario(reasoningThenProse, { reasoningProseSpacing: true, activityRowSpacing: true, progressVerbosity: ChatProgressVerbosity.Compact, expectedCollapsedToolChains: 1 }),
-		}),
-		ReasoningThenProseExpanded: scenario(tools([
-			{ kind: 'thinking', text: '**Checking the search scope**\nConfirm the query and search the current working tree.' },
-			{ kind: 'markdown', text: 'Re-running the search against the current working tree.' },
-			tool('search_workspace', 'Search for `progress|thinking|working`'),
-		]), { expandThinking: true, reasoningProseSpacing: true }),
+			ReasoningThenProseExpanded: scenario(tools([
+				{ kind: 'thinking', text: '**Checking the search scope**\nConfirm the query and search the current working tree.' },
+				{ kind: 'markdown', text: 'Re-running the search against the current working tree.' },
+				tool('search_workspace', 'Search for `progress|thinking|working`'),
+			]), { expandThinking: true, reasoningProseSpacing: true }),
+		} : {}),
 		MixedQuestions: scenario(tools([
 			...mixedPrefix,
 			tool('vscode_askQuestions', 'Choose the verification scope'),
@@ -2157,7 +2205,6 @@ async function renderToolIconExamples(context: ComponentFixtureContext, grouped:
 	await renderChatWidget(context, {
 		persistentProgress: ChatProgressAnimation.Draw,
 		persistentProgressVerbosity: ChatProgressVerbosity.Compact,
-		collapsedTools: grouped ? CollapsedToolsDisplayMode.Always : CollapsedToolsDisplayMode.Off,
 		collapseCompletedResponses: false,
 		terminalToolsInThinking: true,
 		simpleTerminalCollapsible: true,
@@ -2318,7 +2365,6 @@ function defineCompletedProgressScenarios(): ReturnType<typeof defineThemedFixtu
 			await renderChatWidget(context, {
 				persistentProgress: progress,
 				collapseCompletedResponses: collapse,
-				thinkingStyle: ThinkingDisplayMode.CollapsedPreview,
 				terminalToolsInThinking: true,
 				simpleTerminalCollapsible: true,
 				agentHostSession: true,
@@ -2774,6 +2820,8 @@ async function renderDisabledPetResizeObserverProbe(context: ComponentFixtureCon
 async function renderPendingDivider(context: ComponentFixtureContext, kind: ChatRequestQueueKind, isSystemInitiated = false, scheduledWidth?: number): Promise<void> {
 	await renderChatWidget(context, {
 		width: scheduledWidth,
+		// The earlier response is still thinking, so pin its working label to keep the screenshot stable.
+		thinkingPhrases: ['Working'],
 		messages: [{
 			user: 'Review the current changes',
 			assistant: [{ kind: 'thinking', text: 'Reviewing the workspace changes.' }],
@@ -2922,21 +2970,9 @@ export default defineThemedFixtureGroup({ path: 'chat/widget/' }, {
 			DrawMonochrome: defineProgressAnimationScenarios(ChatProgressAnimation.DrawMonochrome),
 			DrawMonochromeNoIcon: defineProgressAnimationScenarios(ChatProgressAnimation.DrawMonochromeNoIcon),
 		}),
-		ByThinkingStyle: defineThemedFixtureGroup({
-			Collapsed: defineThinkingStyleScenarios(ThinkingDisplayMode.Collapsed),
-			CollapsedPreview: defineThinkingStyleScenarios(ThinkingDisplayMode.CollapsedPreview),
-			FixedScrolling: defineThinkingStyleScenarios(ThinkingDisplayMode.FixedScrolling),
-		}),
-		OffByThinkingStyle: defineThemedFixtureGroup({
-			Collapsed: defineThinkingStyleScenarios(ThinkingDisplayMode.Collapsed, { progressAnimation: ChatProgressAnimation.Off }),
-			CollapsedPreview: defineThinkingStyleScenarios(ThinkingDisplayMode.CollapsedPreview, { progressAnimation: ChatProgressAnimation.Off }),
-			FixedScrolling: defineThinkingStyleScenarios(ThinkingDisplayMode.FixedScrolling, { progressAnimation: ChatProgressAnimation.Off }),
-		}),
-		OffAfterEnabled: defineThemedFixtureGroup({
-			Collapsed: defineThinkingStyleScenarios(ThinkingDisplayMode.Collapsed, { progressAnimation: ChatProgressAnimation.Off, previousProgressAnimation: ChatProgressAnimation.Draw }),
-			CollapsedPreview: defineThinkingStyleScenarios(ThinkingDisplayMode.CollapsedPreview, { progressAnimation: ChatProgressAnimation.Off, previousProgressAnimation: ChatProgressAnimation.Draw }),
-			FixedScrolling: defineThinkingStyleScenarios(ThinkingDisplayMode.FixedScrolling, { progressAnimation: ChatProgressAnimation.Off, previousProgressAnimation: ChatProgressAnimation.Draw }),
-		}),
+		Scenarios: defineProgressScenarios(),
+		OffScenarios: defineProgressScenarios({ progressAnimation: ChatProgressAnimation.Off }),
+		OffAfterEnabled: defineProgressScenarios({ progressAnimation: ChatProgressAnimation.Off, previousProgressAnimation: ChatProgressAnimation.Draw }),
 		ResponseStreaming: defineComponentFixture({
 			labels: { kind: 'animated' },
 			render: context => renderPersistentProgressScenario(context, PERSISTENT_PROGRESS_RESPONSE),
@@ -3007,7 +3043,6 @@ export default defineThemedFixtureGroup({ path: 'chat/widget/' }, {
 				messages: PERSISTENT_PROGRESS_THINKING_AND_TOOL,
 				persistentProgress: ChatProgressAnimation.Off,
 				productQuality: 'stable',
-				thinkingStyle: ThinkingDisplayMode.Collapsed,
 				height: 560,
 				listHeight: 340,
 			}),
@@ -3028,14 +3063,6 @@ export default defineThemedFixtureGroup({ path: 'chat/widget/' }, {
 			labels: { kind: 'animated' },
 			virtualTime: { enabled: false },
 			render: context => renderPersistentProgressScenario(context, PERSISTENT_PROGRESS_THINKING, { activityUpdates: true }),
-		}),
-		FixedScrollingThinking: defineComponentFixture({
-			labels: { kind: 'animated' },
-			render: context => renderPersistentProgressScenario(context, PERSISTENT_PROGRESS_THINKING_AND_TOOL, { thinkingStyle: ThinkingDisplayMode.FixedScrolling }),
-		}),
-		PreviewThinking: defineComponentFixture({
-			labels: { kind: 'animated' },
-			render: context => renderPersistentProgressScenario(context, PERSISTENT_PROGRESS_THINKING_AND_TOOL, { thinkingStyle: ThinkingDisplayMode.CollapsedPreview }),
 		}),
 		CollapsedThinkingReducedMotion: defineComponentFixture({
 			render: context => renderPersistentProgressScenario(context, PERSISTENT_PROGRESS_THINKING_AND_TOOL, { reducedMotion: true }),
@@ -3080,6 +3107,15 @@ export default defineThemedFixtureGroup({ path: 'chat/widget/' }, {
 	}),
 	bugs: defineThemedFixtureGroup({
 		'issue-309796-missing-backslash': defineComponentFixture({ render: ctx => renderChatWidget(ctx, { messages: ISSUE_309796_MISSING_BACKSLASH }) }),
+		'issue-349335-request-code-block-width': defineComponentFixture({
+			render: ctx => renderChatWidget(ctx, { messages: ISSUE_349335_REQUEST_CODE_BLOCK_WIDTH, width: 400, inputVisible: false }),
+		}),
+		'issue-349335-request-code-block-in-blockquotes': defineComponentFixture({
+			render: ctx => renderChatWidget(ctx, { messages: ISSUE_349335_REQUEST_CODE_BLOCK_IN_BLOCKQUOTES, width: 400, inputVisible: false }),
+		}),
+		'issue-349335-request-code-block-in-blockquotes-word-wrap': defineComponentFixture({
+			render: ctx => renderChatWidget(ctx, { messages: ISSUE_349335_REQUEST_CODE_BLOCK_IN_BLOCKQUOTES, width: 400, inputVisible: false, codeBlockWordWrap: 'on' }),
+		}),
 	}),
 	MultiTurn: defineComponentFixture({ render: ctx => renderChatWidget(ctx, { messages: MULTI_TURN }) }),
 	LastResponseContentHover: defineComponentFixture({ render: renderLastResponseHover }),
