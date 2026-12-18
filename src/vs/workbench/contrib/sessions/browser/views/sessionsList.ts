@@ -1549,7 +1549,12 @@ export class SessionsList extends Disposable implements ISessionsList {
 			this._register(runOnChange(this.options.inboxScopeBar, () => this.update()));
 		}
 
-		const indentGuides = new SessionsListIndentGuides<SessionListItem>(element => this.getRowIndent(element), () => this.tree, element => this.getHeaderGuideColor(element));
+		const indentGuides = new SessionsListIndentGuides<SessionListItem>(
+			element => this.getRowIndent(element),
+			() => this.tree,
+			element => this.getHeaderGuideColor(element),
+			element => isSessionSection(element) || (isSessionGroupItem(element) && element.comparison === undefined),
+		);
 		this.tree = treeDisposables.add(treeInstantiationService.createInstance(
 			WorkbenchObjectTree<SessionListItem, FuzzyScore>,
 			'SessionsListTree',
@@ -1689,6 +1694,7 @@ export class SessionsList extends Disposable implements ISessionsList {
 		// Collapsing a row, or diffing children, changes the row below a row without rendering it again.
 		treeDisposables.add(this.tree.onDidChangeModel(() => indentGuides.refresh()));
 		treeDisposables.add(this.tree.onDidChangeCollapseState(() => indentGuides.refresh()));
+		treeDisposables.add(this.tree.onDidChangeSelection(() => indentGuides.refreshSelection()));
 		// Changing the tree's indent guide options draws the guides again without rendering their rows.
 		treeDisposables.add(this.tree.onDidUpdateOptions(() => indentGuides.refresh()));
 		// Whether a group's custom color is readable depends on the theme.

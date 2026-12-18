@@ -1533,7 +1533,7 @@
 }
 
 /* The list's indent guides also show while the pointer is over the Sessions pane, like the hierarchy guides. */
-.agent-sessions-viewpane:is(:hover, .hovered) .sessions-list-control .monaco-tl-indent > .indent-guide {
+.agent-sessions-viewpane:is(:hover, .hovered) .sessions-list-control .monaco-tl-indent > .indent-guide:not(.session-indent-guide-colored) {
 	opacity: 1;
 
 	&:not(.active) {
@@ -2184,9 +2184,13 @@
 	width: calc(var(--session-indent-guides-indented, 0) * var(--session-group-indent, 0px)) !important;
 }
 
-/* Only the active header's guide uses its color; inactive and session hierarchy guides stay neutral. */
-.sessions-list-control .monaco-list-row > .monaco-tl-row > .monaco-tl-indent > .indent-guide.session-indent-guide-colored.active {
+.sessions-list-control .monaco-list .monaco-list-row > .monaco-tl-row > .monaco-tl-indent > .indent-guide.session-indent-guide-colored {
 	border-color: var(--session-indent-guide-color);
+	opacity: 0.5;
+
+	&.session-indent-guide-selected {
+		opacity: 1;
+	}
 }
 
 /*
