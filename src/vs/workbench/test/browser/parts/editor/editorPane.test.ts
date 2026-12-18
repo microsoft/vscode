@@ -470,9 +470,8 @@ suite('EditorPane', () => {
 				}
 				return { icon: '', label: input === first ? 'First' : 'Second', actions: [] };
 			}
-			protected override async getPrimaryActionContent(input: EditorInput) {
+			protected override providePrimaryActionContent(input: EditorInput) {
 				lookups.push(input);
-				return undefined;
 			}
 		}
 		const editor = disposables.add(new TestPlaceholder('test', new TestEditorGroupView(1), NullTelemetryService, NullThemeService, disposables.add(new TestStorageService())));

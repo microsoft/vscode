@@ -14,9 +14,8 @@ import { ITelemetryService } from '../../../../platform/telemetry/common/telemet
 import { DomScrollableElement } from '../../../../base/browser/ui/scrollbar/scrollableElement.js';
 import { ScrollbarVisibility } from '../../../../base/common/scrollable.js';
 import { IThemeService } from '../../../../platform/theme/common/themeService.js';
-import { Dimension, size, clearNode, $, EventHelper } from '../../../../base/browser/dom.js';
+import { Dimension, size, clearNode, $, EventHelper, isAncestorOfActiveElement } from '../../../../base/browser/dom.js';
 import { CancellationToken } from '../../../../base/common/cancellation.js';
-import { onUnexpectedError } from '../../../../base/common/errors.js';
 import { DisposableStore, MutableDisposable } from '../../../../base/common/lifecycle.js';
 import { IStorageService } from '../../../../platform/storage/common/storage.js';
 import { assertReturnsAllDefined } from '../../../../base/common/types.js';
@@ -140,22 +139,31 @@ export abstract class EditorPlaceholder extends EditorPane {
 		// Adjust scrollbar
 		scrollbar.scanDomNode();
 
-		this.getPrimaryActionContent?.(input, disposables).then(content => {
-			if (content && !disposables.isDisposed) {
-				const firstButton = buttons?.buttons[0];
-				if (firstButton instanceof Button) {
-					firstButton.secondary = true;
-				}
-				container.appendChild(content);
-				scrollbar.scanDomNode();
+		let primaryActionContent: HTMLElement | undefined;
+		this.providePrimaryActionContent?.(input, disposables, content => {
+			if (disposables.isDisposed || content === primaryActionContent) {
+				return;
 			}
-		}, onUnexpectedError);
+			const firstButton = buttons?.buttons[0];
+			if (primaryActionContent && isAncestorOfActiveElement(primaryActionContent)) {
+				firstButton?.focus();
+			}
+			primaryActionContent?.remove();
+			primaryActionContent = content;
+			if (firstButton instanceof Button) {
+				firstButton.secondary = !!content;
+			}
+			if (content) {
+				container.appendChild(content);
+			}
+			scrollbar.scanDomNode();
+		});
 	}
 
 	protected abstract getContents(input: EditorInput, options: IEditorOptions | undefined, disposables: DisposableStore): Promise<IEditorPlaceholderContents>;
 
-	/** Optional content that takes over the primary action once available. */
-	protected getPrimaryActionContent?(input: EditorInput, disposables: DisposableStore): Promise<HTMLElement | undefined>;
+	/** Optional content that takes over the primary action until cleared or replaced. */
+	protected providePrimaryActionContent?(input: EditorInput, disposables: DisposableStore, setContent: (content: HTMLElement | undefined) => void): void;
 
 	override clearInput(): void {
 		if (this.container) {
