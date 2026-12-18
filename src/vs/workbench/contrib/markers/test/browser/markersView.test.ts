@@ -7,11 +7,11 @@ import assert from 'assert';
 import { spy, stub } from 'sinon';
 import { timeout } from '../../../../../base/common/async.js';
 import { Event, Relay } from '../../../../../base/common/event.js';
-import { toDisposable } from '../../../../../base/common/lifecycle.js';
+import { DisposableStore, toDisposable } from '../../../../../base/common/lifecycle.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { upcastPartial } from '../../../../../base/test/common/mock.js';
-import { runWithFakedTimers } from '../../../../../base/test/common/timeTravelScheduler.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
+import { runWithFakedTimers } from '../../../../../base/test/common/virtualScheduling/index.js';
 import { ILanguageService } from '../../../../../editor/common/languages/language.js';
 import { LanguageService } from '../../../../../editor/common/services/languageService.js';
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
@@ -117,6 +117,61 @@ suite('MarkersView', () => {
 				relayListeners: relay['emitter'].hasListeners(),
 				listeners: listeners()
 			}, { disposed: labels.map(() => true), renderersDisposed: renderers.map(() => true), relayListening: false, relayListeners: false, listeners: initialListeners });
+		}
+	});
+
+	test('requests distinct hovers in one group for identical plain diagnostic codes', async () => {
+		const { view, markerService, hoverService } = createView(MarkersViewMode.Table, true);
+		const changed = Event.toPromise(view['markersModel'].onDidChange);
+		markerService.changeOne('test', resources[0], ['first', 'second'].map(message => ({ ...marker(message), code: 'IDE0270' })));
+		await changed;
+
+		const show = stub(hoverService, 'showDelayedHover');
+		disposables.add(toDisposable(() => show.restore()));
+		const cells = view.element.querySelectorAll<HTMLElement>('.code');
+		assert.strictEqual(cells.length, 2);
+		for (const [index, cell] of cells.entries()) {
+			cell.dispatchEvent(new MouseEvent('mouseenter'));
+			assert.strictEqual(show.callCount, index + 1);
+			const [options] = show.lastCall.args;
+			assert.strictEqual(options.content, 'IDE0270');
+			assert.ok(!(options.target instanceof HTMLElement) && options.target.targetElements[0] === cell);
+		}
+
+		const [[first, firstGroup], [second, secondGroup]] = show.getCalls().map(call => call.args);
+		assert.ok(firstGroup.groupId);
+		assert.strictEqual(secondGroup.groupId, firstGroup.groupId);
+		assert.notStrictEqual(second.id, first.id);
+	});
+
+	test('updates the code hover target and clears stale hovers when diagnostics change', async () => {
+		const { view, markerService, hoverService } = createView(MarkersViewMode.Table, true);
+		const show = stub(hoverService, 'showDelayedHover').callsFake(() => new DisposableStore());
+		disposables.add(toDisposable(() => show.restore()));
+		const linked = { value: 'CS1234', target: URI.parse('https://example.com/CS1234') };
+
+		for (const { source, code, target, content } of [
+			{ source: 'C#', code: 'IDE0270', target: '.code', content: 'C# (IDE0270)' },
+			{ source: 'C#', code: linked, target: '.source-label', content: 'C# (CS1234)' },
+			{ source: undefined, code: linked, target: undefined, content: undefined },
+			{ source: 'C#', code: undefined, target: undefined, content: undefined },
+			{ source: undefined, code: 'IDE0270', target: '.code', content: 'IDE0270' }
+		]) {
+			const previous = show.lastCall?.returnValue;
+			show.resetHistory();
+			await update(view, markerService, resources[0], 'first', { source, code });
+			assert.ok(!previous || previous.isDisposed);
+			assert.strictEqual(show.callCount, 0);
+
+			const cell = view.element.querySelector<HTMLElement>('.code')!;
+			cell.dispatchEvent(new MouseEvent('mouseenter'));
+			cell.querySelector('.source-label')!.dispatchEvent(new MouseEvent('mouseenter'));
+			assert.strictEqual(show.callCount, target ? 1 : 0);
+			if (target) {
+				const [options] = show.firstCall.args;
+				assert.strictEqual(options.content, content);
+				assert.ok(!(options.target instanceof HTMLElement) && options.target.targetElements[0] === view.element.querySelector(target));
+			}
 		}
 	});
 
