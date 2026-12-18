@@ -156,6 +156,27 @@ suite('File Watcher (parcel) request deduplication', () => {
 		});
 	});
 
+	test('uncorrelated requests match parent excludes against the case of the child folder on disk', async () => {
+		const root = getRandomTestPath(realpathSync.native(tmpdir()), 'vsctests', 'parcelwatcher-case');
+		await promises.mkdir(join(root, 'Cache'), { recursive: true });
+		try {
+			const watcher = store.add(new TestParcelWatcher());
+			const watch = async (child: string, exclude: string) => (await watcher.deduplicateRequests([{ path: join(root, child), excludes: [], recursive: true }, { path: root, excludes: [exclude], recursive: true }])).map(request => request.path).sort();
+
+			assert.deepStrictEqual({
+				excludeInOtherCase: await watch('Cache', 'cache/**'),
+				childInOtherCase: await watch('cache', 'Cache/**'),
+			}, {
+				// Parcel reports changes in `Cache` when the parent excludes `cache/**`
+				excludeInOtherCase: [root],
+				// Except on Linux, the child is the folder `Cache` that the parent excludes
+				childInOtherCase: isLinux ? [root] : [join(root, 'cache'), root].sort(),
+			});
+		} finally {
+			await Promises.rm(root);
+		}
+	});
+
 	(!isWindows ? test.skip : test)('normalizes Windows backslash excludes while preserving glob escapes and literal bracket paths', () => {
 		const watcher = store.add(new TestParcelWatcher());
 		const excludes = watcher.testAddPredefinedExcludes([
@@ -863,6 +884,19 @@ suite.skip('File Watcher (parcel)', function () {
 
 		assert.strictEqual(Array.from(watcher.watchers).length, 2);
 		await basicCrudTest(join(excludedPath, 'newFile.txt'));
+		await assertAddedOnce(join(excludedPath, 'otherNewFile.txt'));
+	});
+
+	test('watching a folder that an overlapping uncorrelated request covers reports each change once', async function () {
+		const folder = join(testDir, 'covered');
+		await promises.mkdir(folder);
+		await watcher.watch([
+			{ path: testDir, excludes: ['deep'], recursive: true },
+			{ path: folder, excludes: [], recursive: true }
+		]);
+
+		assert.strictEqual(Array.from(watcher.watchers).length, 1);
+		await assertAddedOnce(join(folder, 'newFile.txt'));
 	});
 
 	test('watching a folder that an overlapping uncorrelated request excludes with a glob reports each change once', async function () {
@@ -872,7 +906,10 @@ suite.skip('File Watcher (parcel)', function () {
 			{ path: folder, excludes: [], recursive: true }
 		]);
 
-		const filePath = join(folder, 'newFile.txt');
+		await assertAddedOnce(join(folder, 'newFile.txt'));
+	});
+
+	async function assertAddedOnce(filePath: string): Promise<void> {
 		let added = 0;
 		const listener = watcher.onDidChangeFile(events => {
 			added += events.filter(event => event.type === FileChangeType.ADDED && extUriBiasedIgnorePathCase.isEqual(event.resource, URI.file(filePath))).length;
@@ -887,7 +924,7 @@ suite.skip('File Watcher (parcel)', function () {
 		}
 
 		assert.strictEqual(added, 1);
-	});
+	}
 
 	test('watching same or overlapping paths supported when correlation is applied', async () => {
 		await watcher.watch([

@@ -67,26 +67,34 @@ interface IParcelExcludes {
  * On Linux, Parcel never watches the contents of a folder that a glob excludes.
  * On Windows and macOS, it matches every path on its own, so only a glob ending
  * in `/**` excludes the contents of the folders that the rest of it matches.
+ *
+ * Parcel watches the folder in its case on disk and matches excludes against the
+ * path below it case-sensitively, so that part of a path must have its case on disk.
  */
 function parseExcludes(request: IRecursiveWatchRequest): IParcelExcludes {
 	const ignoreCase = !isLinux;
+
+	// Strip the watched folder by length, because its case can differ in `path`
+	const relativeToRoot = (path: string) => isEqualOrParent(path, request.path, ignoreCase) ? ltrim(path.substring(request.path.length), sep) : undefined;
+
 	const excludes = request.excludes.map(normalizeParcelExclude);
 	const folders = excludes.map(exclude => resolve(request.path, exclude));
-	const globs = excludes.map(exclude => parse(exclude, { ignoreCase }));
-	const contentGlobs = excludes.filter(exclude => exclude.endsWith('/**')).map(exclude => parse(exclude.slice(0, -'/**'.length), { ignoreCase }));
+	const excludesAll = folders.some(folder => isEqualOrParent(request.path, folder, ignoreCase));
+	const relativeFolders = folders.map(relativeToRoot).filter((folder): folder is string => !!folder);
+	const globs = excludes.map(exclude => parse(exclude));
+	const contentGlobs = excludes.filter(exclude => exclude.endsWith('/**')).map(exclude => parse(exclude.slice(0, -'/**'.length)));
 	const folderContentGlobs = isLinux ? [...globs, ...contentGlobs] : contentGlobs;
 
 	const matches = (path: string, patterns: readonly ParsedPattern[], parents: boolean): boolean => {
-		if (folders.some(folder => isEqualOrParent(path, folder, ignoreCase))) {
-			return true;
-		}
-
-		if (!isEqualOrParent(path, request.path, ignoreCase)) {
+		const relativePath = relativeToRoot(path);
+		if (relativePath === undefined) {
 			return false;
 		}
 
-		// Strip the watched folder by length, because its case can differ in `path`
-		const relativePath = ltrim(path.substring(request.path.length), sep);
+		if (excludesAll || relativeFolders.some(folder => isEqualOrParent(relativePath, folder))) {
+			return true;
+		}
+
 		for (let end = parents ? relativePath.indexOf(sep) : -1; end !== -1; end = relativePath.indexOf(sep, end + 1)) {
 			if (patterns.some(pattern => pattern(relativePath.substring(0, end)))) {
 				return true;
@@ -800,7 +808,7 @@ export class ParcelWatcher extends BaseWatcher implements IRecursiveWatcherWithS
 
 				// Check for overlapping request paths (but preserve symbolic links and excluded folders)
 				const parentRequest = requestTrie.findSubstr(request.path);
-				if (parentRequest && !parseExcludes(parentRequest).excludesContents(request.path)) {
+				if (parentRequest && !await this.isSkippedByParent(parentRequest, request.path)) {
 					if (requestTrie.has(request.path)) {
 						this.trace(`ignoring a request for watching who's path is already watched: ${this.requestToString(request)}`);
 					} else {
@@ -834,6 +842,18 @@ export class ParcelWatcher extends BaseWatcher implements IRecursiveWatcherWithS
 		}
 
 		return normalizedRequests;
+	}
+
+	/**
+	 * Whether a watcher for `parent` reports no change inside the folder `path`.
+	 */
+	private async isSkippedByParent(parent: IRecursiveWatchRequest, path: string): Promise<boolean> {
+		if (parent.excludes.length === 0) {
+			return false;
+		}
+
+		// Parcel matches excludes against the case of the folder on disk
+		return parseExcludes(parent).excludesContents(await realcase(path) ?? path);
 	}
 
 	private async isPathValid(path: string): Promise<boolean> {
