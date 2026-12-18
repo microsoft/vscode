@@ -2429,6 +2429,76 @@ suite('ChatListRenderer', () => {
 		});
 	}
 
+	test('streaming text and tool updates leave unrelated background observers and completed tools alone', async () => {
+		const { disposables, model, request } = createPersistentProgressRenderer();
+		const previous = new ChatToolInvocation(undefined, { id: 'shell', displayName: 'Shell', modelDescription: 'Shell', source: ToolDataSource.Internal }, 'previous', undefined, {});
+		await previous.didExecuteTool({ content: [] });
+		model.acceptResponseProgress(request, previous);
+		const data: IChatSubagentToolInvocationData = { kind: 'subagent', isActive: true };
+		const agent = createSubagentTool('agent', data);
+		model.acceptResponseProgress(request, agent);
+		model.acceptResponseProgress(request, { kind: 'thinking', value: 'First' });
+
+		const observed = sinon.spy(previous.state, 'addObserver');
+		const metadata = sinon.spy(previous, 'toolSpecificData', ['get']);
+		disposables.add(toDisposable(() => sinon.restore()));
+		model.acceptResponseProgress(request, { kind: 'thinking', value: ' thought' });
+		model.acceptResponseProgress(request, { kind: 'markdownContent', content: new MarkdownString('First') });
+		model.acceptResponseProgress(request, { kind: 'markdownContent', content: new MarkdownString(' answer') });
+		data.isActive = false;
+		agent.notifyToolSpecificDataChanged();
+
+		assert.deepStrictEqual({ newObservers: observed.callCount, historyReads: metadata.get.callCount }, { newObservers: 0, historyReads: 0 });
+	});
+
+	test('background activity deduplicates live tools and releases them when a response is reopened', async () => {
+		const { model, request, renderer, container } = createPersistentProgressRenderer();
+		const sticky = dom.append(container, dom.$('.chat-sticky-progress.interactive-item-container.chat-persistent-progress'));
+		renderer.setWorkingProgressContainer(sticky, () => true);
+		const label = () => sticky.textContent?.replace(/\u00a0/g, ' ').trim();
+		const first = createSubagentTool('shared', { kind: 'subagent', isActive: true });
+		const second = createSubagentTool('shared', { kind: 'subagent', isActive: true });
+		model.acceptResponseProgress(request, first);
+		model.acceptResponseProgress(request, second);
+		await timeout(0);
+		const both = label();
+		first.toolSpecificData = { kind: 'subagent', isActive: false };
+		first.notifyToolSpecificDataChanged();
+		await timeout(0);
+		const one = label();
+		request.response!.complete();
+		request.response!.reopen();
+		first.toolSpecificData = { kind: 'subagent', isActive: true };
+		first.notifyToolSpecificDataChanged();
+		await timeout(0);
+		assert.deepStrictEqual({ both, one, reopened: label() }, { both: '1 subagent running', one: '1 subagent running', reopened: 'Working' });
+	});
+
+	test('background activity follows in-place updates to restored tools', async () => {
+		const { model, request, renderer, container } = createPersistentProgressRenderer();
+		const sticky = dom.append(container, dom.$('.chat-sticky-progress.interactive-item-container.chat-persistent-progress'));
+		renderer.setWorkingProgressContainer(sticky, () => true);
+		const label = () => sticky.textContent?.replace(/\u00a0/g, ' ').trim();
+		const agent = createSubagentTool('restored', { kind: 'subagent', isActive: false }).toJSON();
+		const terminal: IChatToolInvocationSerialized = {
+			...agent, toolId: 'bash', toolCallId: 'shell',
+			toolSpecificData: { kind: 'terminal', commandLine: { original: 'build' }, language: 'shellscript', terminalToolSessionId: 'shell' },
+		};
+		model.acceptResponseProgress(request, agent);
+		model.acceptResponseProgress(request, terminal);
+		assert.ok(agent.toolSpecificData?.kind === 'subagent' && terminal.toolSpecificData?.kind === 'terminal');
+		agent.toolSpecificData.isActive = true;
+		terminal.toolSpecificData.didContinueInBackground = true;
+		model.acceptResponseProgress(request, { kind: 'markdownContent', content: new MarkdownString('Progress') });
+		await timeout(0);
+		const running = label();
+		agent.toolSpecificData.isActive = false;
+		terminal.toolSpecificData.terminalCommandState = { exitCode: 0 };
+		model.acceptResponseProgress(request, { kind: 'markdownContent', content: new MarkdownString(' continued') });
+		await timeout(0);
+		assert.deepStrictEqual({ running, settled: label() }, { running: '1 subagent and 1 background command running', settled: 'Working' });
+	});
+
 	test('unchanged persistent footer avoids height measurements when background activity changes', async () => {
 		const { disposables, model, viewModel, request, renderer, template } = createPersistentProgressRenderer({ chatMode: ChatModeKind.Agent });
 		const backgroundData: IChatSubagentToolInvocationData = { kind: 'subagent', hasStarted: true, isActive: true };
@@ -3018,6 +3088,31 @@ suite('ChatListRenderer', () => {
 			beforeFrame: { measurements: 0, sticky: false },
 			measurements: 1,
 			sticky: true,
+		});
+	});
+
+	test('sticky progress tracks new approvals without rereading completed tool states', async () => {
+		const { model, request, container, renderer } = createPersistentProgressRenderer();
+		const toolData = { id: 'shell', displayName: 'Shell', modelDescription: 'Shell', source: ToolDataSource.Internal };
+		const completed = new ChatToolInvocation(undefined, toolData, 'completed', undefined, {});
+		model.acceptResponseProgress(request, completed);
+		await completed.didExecuteTool({ content: [] });
+		const sticky = dom.append(container, dom.$('.chat-sticky-progress.interactive-item-container.chat-persistent-progress'));
+		renderer.setWorkingProgressContainer(sticky, () => true);
+		await timeout(0);
+		const read = sinon.spy(completed.state, 'read');
+		const get = sinon.spy(completed.state, 'get');
+		store.add(toDisposable(() => sinon.restore()));
+		const tool = new ChatToolInvocation(undefined, toolData, 'current', undefined, {});
+		model.acceptResponseProgress(request, tool);
+		tool.requestConfirmation({ confirmationMessages: { title: 'Run command?' } });
+		await timeout(0);
+		const label = () => sticky.textContent?.replace(/\u00a0/g, ' ').trim();
+		const pending = label();
+		tool.didCancelTool({ type: ToolConfirmKind.Denied });
+		await timeout(0);
+		assert.deepStrictEqual({ pending, settled: label(), completedReads: read.callCount + get.callCount }, {
+			pending: '1 confirmation pending', settled: 'Working', completedReads: 0,
 		});
 	});
 
