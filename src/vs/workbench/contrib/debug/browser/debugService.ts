@@ -1054,7 +1054,8 @@ export class DebugService implements IDebugService {
 	//---- focus management
 
 	async focusStackFrame(_stackFrame: IStackFrame | undefined, _thread?: IThread, _session?: IDebugSession, options?: { explicit?: boolean; preserveFocus?: boolean; sideBySide?: boolean; pinned?: boolean }): Promise<void> {
-		const { stackFrame, thread, session } = getStackFrameThreadAndSessionToFocus(this.model, _stackFrame, _thread, _session);
+		const preferDisassembly = this.editorService.activeEditor instanceof DisassemblyViewInput;
+		const { stackFrame, thread, session } = getStackFrameThreadAndSessionToFocus(this.model, _stackFrame, _thread, _session, undefined, preferDisassembly);
 
 		if (stackFrame) {
 			const editor = await stackFrame.openInEditor(this.editorService, options?.preserveFocus ?? true, options?.sideBySide, options?.pinned);
@@ -1523,7 +1524,7 @@ export class DebugService implements IDebugService {
 	}
 }
 
-export function getStackFrameThreadAndSessionToFocus(model: IDebugModel, stackFrame: IStackFrame | undefined, thread?: IThread, session?: IDebugSession, avoidSession?: IDebugSession): { stackFrame: IStackFrame | undefined; thread: IThread | undefined; session: IDebugSession | undefined } {
+export function getStackFrameThreadAndSessionToFocus(model: IDebugModel, stackFrame: IStackFrame | undefined, thread?: IThread, session?: IDebugSession, avoidSession?: IDebugSession, preferDisassembly = false): { stackFrame: IStackFrame | undefined; thread: IThread | undefined; session: IDebugSession | undefined } {
 	if (!session) {
 		if (stackFrame || thread) {
 			session = stackFrame ? stackFrame.thread.session : thread!.session;
@@ -1546,7 +1547,7 @@ export function getStackFrameThreadAndSessionToFocus(model: IDebugModel, stackFr
 	}
 
 	if (!stackFrame && thread) {
-		stackFrame = thread.getTopStackFrame();
+		stackFrame = thread.getTopStackFrame(preferDisassembly);
 	}
 
 	return { session, thread, stackFrame };

@@ -20,6 +20,7 @@ import { TestEditorGroupView, workbenchInstantiationService } from '../../../../
 import { breakpoint, debugStackframe } from '../../browser/debugIcons.js';
 import { DisassemblyView, DisassemblyViewContribution } from '../../browser/disassemblyView.js';
 import { IDebugService, IDebugSession, IStackFrame, IThread, IViewModel, State } from '../../common/debug.js';
+import { Source } from '../../common/debugSource.js';
 import { DisassemblyViewInput } from '../../common/disassemblyViewInput.js';
 import { createMockDebugModel } from './mockDebugModel.js';
 import { IEditorIdentifier } from '../../../../common/editor.js';
@@ -122,9 +123,17 @@ suite('Debug - Disassembly View', () => {
 		const delayedDisassembly = new DeferredPromise<Awaited<ReturnType<IDebugSession['disassemble']>>>();
 		let delayFirst4000Request = true;
 
-		const thread = upcastPartial<IThread>({ getTopStackFrame: (): IStackFrame => stackFrame });
-		const stackFrame = upcastPartial<IStackFrame>({ thread, instructionPointerReference: currentReference });
-		const session = upcastPartial<IDebugSession>({
+		const thread: IThread = upcastPartial<IThread>({
+			get session(): IDebugSession { return session; },
+			getTopStackFrame: (preferDisassembly?: boolean): IStackFrame | undefined => preferDisassembly ? stackFrame : sourceFrame,
+			getCallStack: (): ReadonlyArray<IStackFrame> => [sourceFrame, stackFrame],
+		});
+		const stackFrame: IStackFrame = upcastPartial<IStackFrame>({ thread, instructionPointerReference: currentReference });
+		const sourceFrame: IStackFrame = upcastPartial<IStackFrame>({ thread, source: upcastPartial<Source>({ available: true }) });
+		const session: IDebugSession = upcastPartial<IDebugSession>({
+			state: State.Stopped,
+			capabilities: { supportsDisassembleRequest: true },
+			getAllThreads: (): IThread[] => [thread],
 			disassemble: async (reference, _offset, instructionOffset, instructionCount) => {
 				if (reference === '0x4000' && delayFirst4000Request) {
 					delayFirst4000Request = false;
@@ -189,6 +198,8 @@ suite('Debug - Disassembly View', () => {
 		view.create(container);
 		view.layout(new Dimension(500, 200));
 		await focused.p;
+
+		assert.strictEqual(view.focusedCurrentInstructionReference, currentReference);
 
 		const icon = container.querySelector(ThemeIcon.asCSSSelector(debugStackframe));
 		assert.ok(icon, 'The current instruction arrow should be rendered');

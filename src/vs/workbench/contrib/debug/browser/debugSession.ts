@@ -1450,6 +1450,7 @@ export class DebugSession implements IDebugSession {
 					// Second retrieves the rest of the call stack. For performance reasons #25605
 					// Second call is only done if there's few threads that stopped in this event.
 					const promises = this.model.refreshTopOfCallstack(<Thread>thread, /* fetchFullStack= */!hasLotsOfThreads);
+					let automaticallyFocusedStackFrame: IStackFrame | undefined;
 					const focus = async () => {
 						if (focusedThreadDoesNotExist || (!event.preserveFocusHint && thread.getCallStack().length)) {
 							const focusedStackFrame = this.debugService.getViewModel().focusedStackFrame;
@@ -1457,6 +1458,7 @@ export class DebugSession implements IDebugSession {
 								// Only take focus if nothing is focused, or if the focus is already on the current session
 								const preserveFocus = !this.configurationService.getValue<IDebugConfiguration>('debug').focusEditorOnBreak;
 								await this.debugService.focusStackFrame(undefined, thread, undefined, { preserveFocus });
+								automaticallyFocusedStackFrame = this.debugService.getViewModel().focusedStackFrame;
 							}
 
 							if (thread.stoppedDetails && !token.isCancellationRequested) {
@@ -1484,7 +1486,7 @@ export class DebugSession implements IDebugSession {
 						return;
 					}
 
-					focus();
+					await focus();
 
 					await promises.wholeCallStack;
 					if (token.isCancellationRequested) {
@@ -1492,8 +1494,11 @@ export class DebugSession implements IDebugSession {
 					}
 
 					const focusedStackFrame = this.debugService.getViewModel().focusedStackFrame;
-					if (!focusedStackFrame || isFrameDeemphasized(focusedStackFrame)) {
-						// The top stack frame can be deemphesized so try to focus again #68616
+					const shouldRetrySourceLessFocus = !!focusedStackFrame
+						&& focusedStackFrame === automaticallyFocusedStackFrame
+						&& !focusedStackFrame.source.available;
+					if (!focusedStackFrame || isFrameDeemphasized(focusedStackFrame) || shouldRetrySourceLessFocus) {
+						// The top stack frame can be deemphesized or lack source so try to focus again #68616
 						focus();
 					}
 				}

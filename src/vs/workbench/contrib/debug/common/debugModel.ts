@@ -579,7 +579,8 @@ export class StackFrame implements IStackFrame {
 		if (this.instructionPointerReference &&
 			((threadStopReason === 'instruction breakpoint' && !preserveFocus) ||
 				(threadStopReason === 'step' && this.thread.lastSteppingGranularity === 'instruction' && !preserveFocus) ||
-				editorService.activeEditor instanceof DisassemblyViewInput)) {
+				editorService.activeEditor instanceof DisassemblyViewInput ||
+				(!this.source.available && this.thread.session.capabilities.supportsDisassembleRequest))) {
 			return editorService.openEditor(DisassemblyViewInput.instance, { pinned: true, revealIfOpened: true, preserveFocus });
 		}
 
@@ -632,14 +633,22 @@ export class Thread implements IThread {
 		return this.staleCallStack;
 	}
 
-	getTopStackFrame(): IStackFrame | undefined {
+	getTopStackFrame(preferDisassembly = false): IStackFrame | undefined {
 		const callStack = this.getCallStack();
+		if (preferDisassembly && this.session.capabilities.supportsDisassembleRequest) {
+			return callStack.find(frame => !!frame.instructionPointerReference) ?? this.getTopStackFrame();
+		}
+
 		const stopReason = this.stoppedDetails?.reason;
 		// Allow stack frame without source and with instructionReferencePointer as top stack frame when using disassembly view.
 		const firstAvailableStackFrame = callStack.find(sf => !!(
 			((stopReason === 'instruction breakpoint' || (stopReason === 'step' && this.lastSteppingGranularity === 'instruction')) && sf.instructionPointerReference) ||
 			(sf.source && sf.source.available && (KEEP_SUBTLE_FRAME_AT_TOP_REASONS.includes(stopReason!) || !isFrameDeemphasized(sf)))));
-		return firstAvailableStackFrame;
+		// Keep a usable debug context when a stopped thread has disassembly but
+		// none of its loaded frames has source that can be selected.
+		return firstAvailableStackFrame ?? (this.session.capabilities.supportsDisassembleRequest
+			? callStack.find(frame => !!frame.instructionPointerReference)
+			: undefined);
 	}
 
 	get stateLabel(): string {
