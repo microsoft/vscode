@@ -714,15 +714,14 @@ stream itself: the SDK has to yield the canonical assistant
 `tool_use` block and the synthetic-user `tool_result` block
 regardless of permission mode or hook configuration. `ClaudeSdkMessageRouter`
 starts the pre-snapshot on the assistant message and awaits the after-snapshot
-on the user message before mapping it. Background subagent edits use the owning
-chat's attributable turn at tool start and persist even when the SDK result
-arrives between turns; subagent provenance remains separate from changeset
-ownership. This mirrors the production extension's dispatch-time
+on the user message before mapping it. This mirrors the production extension's dispatch-time
 observation at
 [`claudeMessageDispatch.ts:200`](../../../../../../extensions/copilot/src/extension/chatSessions/claude/common/claudeMessageDispatch.ts#L200).
 The pre-snapshot races tool execution but the SDK's own I/O before
 the write gives sufficient microtask headroom — same guarantee
 production relies on with `stream.externalEdit`.
+
+Background subagent edits belong to the owning chat's latest SDK turn at tool start, even if the result arrives between turns. Host-local commands do not receive edit attribution. Restoring a checkpoint drains in-flight writes before pruning and discards pending snapshots from the old query.
 
 **Per-session sequencer.** Both flows funnel through the same
 `_sessionSequencer`; at most one outstanding permission/input

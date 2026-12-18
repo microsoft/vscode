@@ -6,6 +6,7 @@
 import type { SDKMessage } from '@anthropic-ai/claude-agent-sdk';
 
 import assert from 'assert';
+import { DeferredPromise } from '../../../../base/common/async.js';
 import { VSBuffer } from '../../../../base/common/buffer.js';
 import { CancellationError } from '../../../../base/common/errors.js';
 import { DisposableStore, IReference } from '../../../../base/common/lifecycle.js';
@@ -29,7 +30,7 @@ import { buildChatUri, buildDefaultChatUri, buildSubagentChatUri, MessageKind, S
 import { createAgentChatContext } from '../../node/agentChatContext.js';
 import { AgentHostAuthenticationService } from '../../node/agentHostAuthenticationService.js';
 import { AgentHostFileEditCoordinator, IAgentHostFileEditCoordinator } from '../../node/agentHostFileEditCoordinator.js';
-import { AgentHostStateManager, IAgentHostStateManager } from '../../node/agentHostStateManager.js';
+import { AgentHostStateManager } from '../../node/agentHostStateManager.js';
 import { ClaudeSdkMessageRouter } from '../../node/claude/claudeSdkMessageRouter.js';
 import { SessionClientToolsModel } from '../../node/claude/clientTools/claudeSessionClientToolsModel.js';
 import { SubagentRegistry } from '../../node/claude/claudeSubagentRegistry.js';
@@ -97,7 +98,6 @@ function createRouter(
 		[ILogService, new NullLogService()],
 		[IFileService, fileService],
 		[IAgentHostFileEditCoordinator, fileEditCoordinator],
-		[IAgentHostStateManager, stateManager],
 		[IDiffComputeService, createZeroDiffComputeService()],
 		[IAgentEditAttributionService, attributionService],
 		[IEditSurvivalReporterFactory, new NullEditSurvivalReporterFactory()],
@@ -538,7 +538,10 @@ suite('ClaudeSdkMessageRouter', () => {
 		stateManager.dispatchServerAction(chat, chatTurnComplete('first-turn', 0));
 		stateManager.dispatchServerAction(chat, chatTurnStarted('next-turn', 'Check the result'));
 		await finishEdit('first', 'next-turn', 'task');
+		await router.handle(makeResultSuccess('sess-1'), 'next-turn');
 		stateManager.dispatchServerAction(chat, chatTurnComplete('next-turn', 0));
+		stateManager.dispatchServerAction(chat, chatTurnStarted('rename-turn', '/rename New title'));
+		stateManager.dispatchServerAction(chat, chatTurnComplete('rename-turn', 0));
 		stateManager.dispatchServerAction(chat, {
 			...chatTurnStarted('host-notice', 'Status update'),
 			message: withMessageRequestHiddenFromTranscript({ text: 'Status update', origin: { kind: MessageKind.SystemNotification } }, true),
@@ -554,6 +557,63 @@ suite('ClaudeSdkMessageRouter', () => {
 		}, {
 			files: ['file:///work/first.txt', 'file:///work/idle.txt'],
 			stored: [{ chat, turnId: 'first-turn' }, { chat, turnId: 'next-turn' }],
+		});
+	});
+
+	test('checkpoint restore drains in-flight edits and drops pending snapshots from the old query', async () => {
+		const writeStarted = new DeferredPromise<void>();
+		const releaseWrite = new DeferredPromise<void>();
+		const order: string[] = [];
+		const db = new class extends TestSessionDatabase {
+			override async storeFileEdit(edit: Parameters<ISessionDatabase['storeFileEdit']>[0]): Promise<void> {
+				if (edit.toolCallId === 'in-flight') {
+					writeStarted.complete();
+					await releaseWrite.p;
+				}
+				await super.storeFileEdit(edit);
+				order.push(edit.toolCallId);
+			}
+
+			override async deleteTurnsAfter(turnId: string): Promise<void> {
+				await super.deleteTurnsAfter(turnId);
+				order.push('pruned');
+			}
+		}();
+		const { router, fileService, fileEditCoordinator } = createRouter(disposables, undefined, undefined, db);
+		await db.createTurn('kept');
+		await db.createTurn('pruned');
+
+		async function startEdit(id: string, turnId: string): Promise<URI> {
+			const file = URI.file(`/work/${id}.txt`);
+			await fileService.writeFile(file, VSBuffer.fromString('before\n'));
+			await router.handle(assistantMessage([
+				{ type: 'tool_use', id, name: 'Write', input: { file_path: file.fsPath, content: 'after\n' } },
+			], 'task'), turnId);
+			await fileService.writeFile(file, VSBuffer.fromString('after\n'));
+			return file;
+		}
+
+		function finishEdit(id: string, turnId?: string): Promise<void> {
+			return router.handle(userMessage([{ type: 'tool_result', tool_use_id: id, content: 'ok' }], 'task'), turnId);
+		}
+
+		await startEdit('in-flight', 'pruned');
+		const pendingFile = await startEdit('pending', 'pruned');
+		const finishing = finishEdit('in-flight');
+		await writeStarted.p;
+		const pruning = router.pruneTurnsAfter(db, 'kept');
+		const lateResult = finishEdit('pending');
+		releaseWrite.complete();
+		await Promise.all([finishing, pruning, lateResult]);
+		const stillEditing = fileEditCoordinator.isEditing(pendingFile);
+
+		router.resumeEditObservation();
+		await startEdit('new-edit', 'new-turn');
+		await finishEdit('new-edit');
+		assert.deepStrictEqual({ order, stillEditing, edits: (await db.getAllFileEdits()).map(edit => edit.toolCallId) }, {
+			order: ['in-flight', 'pruned', 'new-edit'],
+			stillEditing: false,
+			edits: ['new-edit'],
 		});
 	});
 });

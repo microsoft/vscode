@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import type { PermissionMode, SDKMessage } from '@anthropic-ai/claude-agent-sdk';
+import { Sequencer } from '../../../../base/common/async.js';
 import { Emitter, Event } from '../../../../base/common/event.js';
 import { Disposable, IReference } from '../../../../base/common/lifecycle.js';
 import { URI } from '../../../../base/common/uri.js';
@@ -13,8 +14,6 @@ import { AgentSignal, type IAgentChatOwnerRef } from '../../common/agent.js';
 import type { IAgentHostClientTelemetryContext } from '../../common/agentHostTelemetry.js';
 import { ISessionDatabase } from '../../common/sessionDataService.js';
 import { subagentChatUri } from '../../common/agentHostChatMinting.js';
-import { isHostNoticeTurn, lastAttributableTurnId } from '../../common/state/sessionState.js';
-import { AgentHostStateManager, IAgentHostStateManager } from '../agentHostStateManager.js';
 import { ClaudeFileEditObserver } from './claudeFileEditObserver.js';
 import { ClaudeMapperState, mapSDKMessageToAgentSignals } from './claudeMapSessionEvents.js';
 import type { SubagentRegistry } from './claudeSubagentRegistry.js';
@@ -51,6 +50,9 @@ export class ClaudeSdkMessageRouter extends Disposable {
 	private readonly _editObserver: ClaudeFileEditObserver;
 	private readonly _terminalOutputs: ClaudeTerminalOutputs;
 	private readonly _mapperState = new ClaudeMapperState();
+	private readonly _editSequencer = new Sequencer();
+	private _lastSdkTurnId: string | undefined;
+	private _acceptFileEdits = true;
 
 	constructor(
 		private readonly _chatChannelUri: URI,
@@ -62,7 +64,6 @@ export class ClaudeSdkMessageRouter extends Disposable {
 		private readonly _clientTools: SessionClientToolsModel | undefined = undefined,
 		@IInstantiationService instantiationService: IInstantiationService,
 		@ILogService private readonly _logService: ILogService,
-		@IAgentHostStateManager private readonly _stateManager: AgentHostStateManager,
 	) {
 		super();
 		this._editObserver = this._register(
@@ -72,24 +73,31 @@ export class ClaudeSdkMessageRouter extends Disposable {
 	}
 
 	async handle(message: SDKMessage, turnId: string | undefined, context?: IClaudeSdkMessageContext): Promise<void> {
-		if (message.type === 'assistant') {
-			this._editObserver.observeAssistant(message, context?.mode, context?.clientContext, {
-				uri: this._getEditChatUri(message.parent_tool_use_id),
-				turnId: turnId ?? this._getAttributableChatTurnId(),
+		if (message.type === 'assistant' || message.type === 'user' || message.type === 'result') {
+			await this._editSequencer.queue(async () => {
+				if (!this._acceptFileEdits || this._store.isDisposed || context?.signal?.aborted) {
+					return;
+				}
+				this._lastSdkTurnId = turnId ?? this._lastSdkTurnId;
+				if (message.type === 'assistant') {
+					this._editObserver.observeAssistant(message, context?.mode, context?.clientContext, {
+						uri: this._getEditChatUri(message.parent_tool_use_id),
+						turnId: this._lastSdkTurnId,
+					});
+				} else if (message.type === 'user') {
+					await this._editObserver.observeUser(message, turnId, turnId === undefined ? undefined : this._mapperState, this._getEditChatUri(message.parent_tool_use_id));
+				}
 			});
-		} else if (message.type === 'user') {
-			await this._editObserver.observeUser(message, turnId, turnId === undefined ? undefined : this._mapperState, this._getEditChatUri(message.parent_tool_use_id));
-			if (turnId === undefined) {
-				return;
-			}
+		}
+		if (turnId === undefined) {
+			return;
+		}
+		if (message.type === 'user') {
 			const retainedToolCallId = await this._terminalOutputs.capture(this._resource, this._owner.get(), this._chatChannelUri, turnId, message, this._mapperState, context?.signal);
 			if (retainedToolCallId && context?.signal?.aborted) {
 				await this._terminalOutputs.discard(this._resource, retainedToolCallId, this._mapperState);
 				return;
 			}
-		}
-		if (turnId === undefined) {
-			return;
 		}
 		try {
 			const signals = mapSDKMessageToAgentSignals(
@@ -115,10 +123,26 @@ export class ClaudeSdkMessageRouter extends Disposable {
 		return this._mapperState.toolCalls.acceptClientResult(toolUseId);
 	}
 
-	private _getAttributableChatTurnId(): string | undefined {
-		const state = this._stateManager.getChatState(this._chatChannelUri.toString());
-		const activeTurn = state?.activeTurn;
-		return activeTurn && !isHostNoticeTurn(activeTurn) ? activeTurn.id : lastAttributableTurnId(state?.turns);
+	/** Drains writes before pruning and stops observing edits on the old query. */
+	pruneTurnsAfter(database: ISessionDatabase, turnId: string): Promise<void> {
+		return this._editSequencer.queue(async () => {
+			await database.deleteTurnsAfter(turnId);
+			this._stopObservingEdits();
+		});
+	}
+
+	stopEditObservation(): Promise<void> {
+		return this._editSequencer.queue(async () => this._stopObservingEdits());
+	}
+
+	resumeEditObservation(): void {
+		this._acceptFileEdits = true;
+	}
+
+	private _stopObservingEdits(): void {
+		this._acceptFileEdits = false;
+		this._lastSdkTurnId = undefined;
+		this._editObserver.clearPendingEdits();
 	}
 
 	private _getEditChatUri(parentToolUseId: string | null): string {

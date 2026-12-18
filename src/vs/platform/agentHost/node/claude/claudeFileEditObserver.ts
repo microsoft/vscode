@@ -161,4 +161,9 @@ export class ClaudeFileEditObserver extends Disposable {
 		});
 		super.dispose();
 	}
+
+	clearPendingEdits(): void {
+		this._editToolPaths.clear();
+		this._editTracker.clearPendingEdits();
+	}
 }

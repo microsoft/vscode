@@ -566,7 +566,8 @@ export class ClaudeAgentSession extends Disposable implements IRematerializer {
 	 * the SDK assistant-message uuid the agent resolved for it.
 	 */
 	async truncateToTurn(turnId: string, resumeAnchorUuid: string, resource: URI): Promise<void> {
-		await this._withDatabase(resource, db => db.deleteTurnsAfter(turnId));
+		const pipeline = this._requirePipeline();
+		await this._withDatabase(resource, db => pipeline.pruneTurnsAfter(db, turnId));
 		this._pendingResumeSessionAt = resumeAnchorUuid;
 	}
 
