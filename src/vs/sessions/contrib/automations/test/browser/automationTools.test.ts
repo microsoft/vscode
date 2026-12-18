@@ -15,8 +15,11 @@ import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/tes
 import { ConfirmationOptionKind, MessageKind, MessageAttachmentKind } from '../../../../../platform/agentHost/common/state/protocol/channels-chat/state.js';
 import { ChatAIDisabledSettingId } from '../../../../../platform/chat/common/chatSettings.js';
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
+import { TestDialogService } from '../../../../../platform/dialogs/test/common/testDialogService.js';
 import { NullLogService } from '../../../../../platform/log/common/log.js';
 import { INotificationService } from '../../../../../platform/notification/common/notification.js';
+import { COPILOT_DISABLE_ASSISTED_PERMISSIONS_MODE_KEY, COPILOT_DISABLE_BYPASS_PERMISSIONS_MODE_KEY, IManagedSettingsService, NullManagedSettingsService } from '../../../../../platform/policy/common/copilotManagedSettings.js';
+import { IStorageService } from '../../../../../platform/storage/common/storage.js';
 import { ITelemetryService } from '../../../../../platform/telemetry/common/telemetry.js';
 import { NullTelemetryService } from '../../../../../platform/telemetry/common/telemetryUtils.js';
 import { ChatContextKeys } from '../../../../../workbench/contrib/chat/common/actions/chatContextKeys.js';
@@ -24,6 +27,7 @@ import { AutomationTarget, IAutomationDescriptor, IAutomationRun, IAutomationSch
 import { IAutomationRunDispatch, IAutomationRunner, IAutomationRunOperation } from '../../../../../workbench/contrib/chat/common/automations/automationRunner.js';
 import { type AutomationCatalogueState, AutomationMutationGuard, AutomationMutationUncertainError, AutomationSessionTemplateAuthorityError, AutomationUnavailableError, IAutomationProviderConfiguration, IAutomationService, ICreateAutomationOptions, IDeleteAutomationOptions, IGuardedAutomationUpdateResult, IUpdateAutomationOptions } from '../../../../../workbench/contrib/chat/common/automations/automationService.js';
 import { CHAT_AUTOMATIONS_ENABLED_SETTING } from '../../../../../workbench/contrib/chat/common/automations/automationsEnabled.js';
+import { resetShownWarnings } from '../../../../../workbench/contrib/chat/common/chatPermissionWarnings.js';
 import { IToolImpl, IToolInvocation, IToolResult, ToolProgress } from '../../../../../workbench/contrib/chat/common/tools/languageModelToolsService.js';
 import { ISessionsProvidersService } from '../../../../../workbench/contrib/sessions/browser/sessionsProvidersService.js';
 import { IPendingScheduledChatRequest, IScheduledChatsService, IScheduledChatRequestOptions, ScheduledChatSubmission } from '../../../../../workbench/contrib/sessions/browser/scheduledChatsService.js';
@@ -46,8 +50,11 @@ function createConfigureAutomationTool(
 	configurationService: TestConfigurationService,
 	telemetryService: ITelemetryService = NullTelemetryService,
 	scheduledChatsService: IScheduledChatsService = new FakeScheduledChatsService(automationService),
+	dialogService = new TestDialogService(),
+	managedSettingsService: IManagedSettingsService = new NullManagedSettingsService(),
 ): ConfigureAutomationTool {
-	return new ConfigureAutomationTool(automationService, sessionsManagementService, configurationService, telemetryService, scheduledChatsService);
+	return new ConfigureAutomationTool(automationService, sessionsManagementService, configurationService, telemetryService, scheduledChatsService,
+		dialogService, upcastPartial<IStorageService>({ getBoolean: () => false }), managedSettingsService);
 }
 
 class FakeScheduledChatsService extends mock<IScheduledChatsService>() {
@@ -385,6 +392,58 @@ function getText(result: IToolResult): string {
 
 suite('AutomationTools', () => {
 	ensureNoDisposablesAreLeakedInTestSuite();
+
+	test('configureAutomation leaves approvals unchanged when the warning is declined', async () => {
+		resetShownWarnings();
+		const existing = createAutomation();
+		const service = new FakeAutomationService([existing]);
+		const tool = createConfigureAutomationTool(service, new FakeSessionsManagementService(createSession({ workspace: FOLDER })), createConfigurationService(),
+			undefined, undefined, new TestDialogService(undefined, { result: false }));
+		const create = await invoke(tool, {
+			name: 'Daily review', prompt: 'Review changes', schedule: { interval: 'daily', scheduleHour: 9, scheduleMinute: 0 },
+			permissionLevel: 'autoApprove',
+		}, SESSION_RESOURCE);
+		const update = await invoke(tool, {
+			automationId: existing.id, sessionTemplate: { config: { approvalMode: 'allow-all' } },
+		});
+		assert.deepStrictEqual({
+			outcomes: [create, update].map(result => JSON.parse(getText(result)).status),
+			created: service.created,
+			updated: service.updated,
+		}, { outcomes: ['cancelled', 'cancelled'], created: [], updated: [] });
+	});
+
+	test('configureAutomation rejects an approval setting disabled by policy', async () => {
+		const existing = createAutomation();
+		const service = new FakeAutomationService([existing]);
+		const managedSettings = upcastPartial<IManagedSettingsService>({
+			getManagedSettingValue: key => key === COPILOT_DISABLE_BYPASS_PERMISSIONS_MODE_KEY ? 'disable' : undefined,
+		});
+
+		const tool = createConfigureAutomationTool(service, new FakeSessionsManagementService(undefined), createConfigurationService(),
+			undefined, undefined, undefined, managedSettings);
+		const result = await invoke(tool, { automationId: existing.id, sessionTemplate: { config: { autoApprove: 'autoApprove' } } });
+		assert.deepStrictEqual({ error: result.toolResultError, updates: service.updated }, {
+			error: 'The requested automation approval level is not available under your organization\'s policy.',
+			updates: [],
+		});
+	});
+
+	test('configureAutomation applies Assisted policy to legacy Copilot Autopilot approvals', async () => {
+		const original = createAutomation();
+		const existing = { ...original, target: { ...original.target, sessionTypeId: 'copilotcli' } };
+		const service = new FakeAutomationService([existing]);
+		const managedSettings = upcastPartial<IManagedSettingsService>({
+			getManagedSettingValue: key => key === COPILOT_DISABLE_ASSISTED_PERMISSIONS_MODE_KEY ? true : undefined,
+		});
+		const tool = createConfigureAutomationTool(service, new FakeSessionsManagementService(undefined), createConfigurationService(),
+			undefined, undefined, undefined, managedSettings);
+		const errors = await Promise.all([
+			{ permissionLevel: 'autopilot' },
+			{ sessionTemplate: { config: { autoApprove: 'autopilot' } } },
+		].map(async patch => !!(await invoke(tool, { automationId: existing.id, ...patch })).toolResultError));
+		assert.deepStrictEqual({ errors, updates: service.updated }, { errors: [true, true], updates: [] });
+	});
 
 	test('cloud tool guidance covers consequences, current defaults and unsupported resets', () => {
 		const service = new FakeAutomationService();

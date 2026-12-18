@@ -77,6 +77,7 @@ import { settingsTextInputBackground, settingsTextInputBorder, settingsTextInput
 import { IWorkbenchLayoutService } from '../../../../workbench/services/layout/browser/layoutService.js';
 import { AutomationIsolationModel, normalizeAutomationBranchNames } from '../common/isolationGroupModel.js';
 import { IProviderSessionType, ISessionsManagementService } from '../../../../workbench/contrib/sessions/common/sessionsManagement.js';
+import { canSelectAutomationWorkspace } from '../../../../workbench/contrib/sessions/browser/automations/automationWorkspaceTrust.js';
 import { IAutomationSessionConfiguration, IFolderBranchInfo } from '../../../../workbench/contrib/sessions/common/sessionsProvider.js';
 import { showMobileWorkspacePickerSheet, shouldUseMobileWorkspacePickerSheet } from '../../../../workbench/contrib/sessions/browser/chat/mobile/mobileWorkspacePickerSheet.js';
 import { AutomationInputCompletions } from './automationInputCompletions.js';
@@ -121,26 +122,6 @@ export function isAutomationDialogPopupTarget(relatedTarget: HTMLElement): boole
 export function shouldPassThroughAutomationDialogCommand(commandId: string, target: HTMLElement): boolean {
 	return commandId === 'acceptSelectedSuggestion'
 		|| ((commandId === 'undo' || commandId === 'redo') && DOM.isEditableElement(target));
-}
-
-export async function canSelectAutomationWorkspace(
-	folderUri: URI,
-	preferredProviderId: string | undefined,
-	sessionsManagementService: ISessionsManagementService,
-	workspaceTrustRequestService: IWorkspaceTrustRequestService,
-): Promise<boolean> {
-	const resolved = sessionsManagementService.resolveWorkspace(folderUri, preferredProviderId);
-	if (!resolved) {
-		return false;
-	}
-	if (!resolved.workspace.requiresWorkspaceTrust) {
-		return true;
-	}
-	return !!await workspaceTrustRequestService.requestResourcesTrust({
-		uri: folderUri,
-		message: localize('automation.form.trustFolderMessage', "An agent session will be able to read files, run commands, and make changes in this folder."),
-		remoteHostLabel: sessionsManagementService.getRemoteHostLabel(resolved.workspace, resolved.providerId),
-	});
 }
 
 interface IAutomationDialogKeyboardNavigation extends IDisposable {

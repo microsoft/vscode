@@ -34,6 +34,7 @@ import { TestInstantiationService } from '../../../../../../platform/instantiati
 import { ILogService, NullLogService } from '../../../../../../platform/log/common/log.js';
 import { INotificationService } from '../../../../../../platform/notification/common/notification.js';
 import { InMemoryStorageService, IStorageService, StorageScope, StorageTarget } from '../../../../../../platform/storage/common/storage.js';
+import { IWorkspaceTrustRequestService } from '../../../../../../platform/workspace/common/workspaceTrust.js';
 import { AgentHostAutomationStore, type IAgentHostAutomationBoundaryMapper } from '../../../../../../workbench/contrib/sessions/providers/agentHost/browser/agentHostAutomationStore.js';
 import { type IAgentCustomizationScope, IAgentHostActiveClientService } from '../../../../../../workbench/contrib/chat/browser/agentSessions/agentHost/agentHostActiveClientService.js';
 import type { ISyncedCustomizationOrigin } from '../../../../../../workbench/contrib/chat/browser/agentSessions/agentHost/syncedCustomizationBundler.js';
@@ -44,7 +45,14 @@ import type { IAutomationDescriptor, IAutomationRun } from '../../../../../../wo
 import { ProviderAutomationService } from '../../../../../../workbench/contrib/sessions/browser/automations/providerAutomationService.js';
 import { AutomationRunner } from '../../../../../../workbench/contrib/sessions/browser/automations/automationRunner.js';
 import { ISessionsProvidersService } from '../../../../../../workbench/contrib/sessions/browser/sessionsProvidersService.js';
+import { ISessionsManagementService } from '../../../../../../workbench/contrib/sessions/common/sessionsManagement.js';
 import { ISessionsProvider } from '../../../../../../workbench/contrib/sessions/common/sessionsProvider.js';
+import { ISessionWorkspace } from '../../../../../../workbench/services/sessions/common/session.js';
+
+const automationSessionsManagement = upcastPartial<ISessionsManagementService>({
+	resolveWorkspace: (_uri, providerId) => providerId ? { providerId, workspace: upcastPartial<ISessionWorkspace>({ requiresWorkspaceTrust: false }) } : undefined,
+});
+const automationTrustRequests = new class extends mock<IWorkspaceTrustRequestService>() { }();
 
 class TestAutomationConnection {
 
@@ -3317,7 +3325,7 @@ suite('AgentHostAutomationStore', () => {
 				override getProviders() { return [provider]; }
 				override getProvider<T extends ISessionsProvider>(id: string): T | undefined { return id === provider.id ? provider as T : undefined; }
 			}();
-			const service = disposables.add(new ProviderAutomationService(constObservable(true), registry));
+			const service = disposables.add(new ProviderAutomationService(constObservable(true), registry, automationSessionsManagement, automationTrustRequests));
 			const errors: string[] = [];
 			const runner = new AutomationRunner(service, registry, new NullLogService(), upcastPartial<INotificationService>({
 				error: message => errors.push(String(message)),
@@ -3407,7 +3415,7 @@ suite('AgentHostAutomationStore', () => {
 		const service = disposables.add(new ProviderAutomationService(constObservable(true), upcastPartial<ISessionsProvidersService>({
 			onDidChangeProviders: Event.None,
 			getProviders: () => providers,
-		})));
+		}), automationSessionsManagement, automationTrustRequests));
 		const remoteAutomation = service.automations.get().find(automation => automation.target.providerId === 'remote')!;
 		await service.updateAutomation(remoteAutomation.id, { name: 'Updated remote' });
 		const expected = service.getAutomation(remoteAutomation.id)!;

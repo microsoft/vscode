@@ -5,13 +5,17 @@
 
 import { Disposable } from '../../../../../base/common/lifecycle.js';
 import { CancellationToken } from '../../../../../base/common/cancellation.js';
+import { CancellationError } from '../../../../../base/common/errors.js';
 import { derived, IObservable, IReader, observableSignalFromEvent } from '../../../../../base/common/observable.js';
 import { localize } from '../../../../../nls.js';
+import { IWorkspaceTrustRequestService } from '../../../../../platform/workspace/common/workspaceTrust.js';
 import { AutomationTarget, IAutomationDescriptor, IAutomationRun } from '../../../chat/common/automations/automation.js';
 import { AutomationCatalogueState, AutomationMutationGuard, AutomationUnavailableError, assertAutomationTargetAuthority, combineAutomationCatalogueStates, IAutomationCustomizationChoice, IAutomationProviderDescriptor, IAutomationRefreshOptions, IAutomationRunRequestResult, IAutomationService, ICreateAutomationOptions, IDeleteAutomationOptions, IGuardedAutomationUpdateResult, serializeAutomationEditableState, IUpdateAutomationOptions } from '../../../chat/common/automations/automationService.js';
 import { isAgentHostEnvironmentAvailable, isAgentHostProvider } from '../../common/agentHostSessionsProvider.js';
 import { ISessionsProvidersService } from '../sessionsProvidersService.js';
 import { ISessionsProvider, ISessionsProviderAutomations } from '../../common/sessionsProvider.js';
+import { ISessionsManagementService } from '../../common/sessionsManagement.js';
+import { canSelectAutomationWorkspace } from './automationWorkspaceTrust.js';
 
 /**
  * Provider-neutral catalogue and command router for Automations across registered Sessions providers.
@@ -43,6 +47,8 @@ export class ProviderAutomationService extends Disposable implements IAutomation
 	constructor(
 		initialProvidersSettled: IObservable<boolean>,
 		@ISessionsProvidersService private readonly sessionsProvidersService: ISessionsProvidersService,
+		@ISessionsManagementService private readonly sessionsManagementService: ISessionsManagementService,
+		@IWorkspaceTrustRequestService private readonly workspaceTrustRequestService: IWorkspaceTrustRequestService,
 	) {
 		super();
 		this.providersChanged = observableSignalFromEvent(this, sessionsProvidersService.onDidChangeProviders);
@@ -127,7 +133,7 @@ export class ProviderAutomationService extends Disposable implements IAutomation
 	}
 
 	/** Routes creation only to the explicitly selected provider, rejecting unavailable destinations. */
-	createAutomation(options: ICreateAutomationOptions, mutationGuard?: AutomationMutationGuard): Promise<IAutomationDescriptor> {
+	async createAutomation(options: ICreateAutomationOptions, mutationGuard?: AutomationMutationGuard): Promise<IAutomationDescriptor> {
 		const providerId = options.target.providerId;
 		const store = providerId ? this.sessionsProvidersService.getProvider(providerId)?.automations : undefined;
 		if (!store || store.enabled?.get() === false || !store.canCreateAutomation.get()) {
@@ -139,13 +145,17 @@ export class ProviderAutomationService extends Disposable implements IAutomation
 		if (options.conversation && store.supportsExistingChatAutomation?.get() !== true) {
 			throw new AutomationUnavailableError(localize('automationExistingChatUnavailable', "The selected provider does not support scheduling follow-ups in an existing chat."));
 		}
+		await this.requireTrustedWorkspace(options);
 		return store.createAutomation(options, mutationGuard);
 	}
 
-	updateAutomation(id: string, patch: IUpdateAutomationOptions): Promise<IAutomationDescriptor> {
-		const store = this.requireAutomationStore(id);
-		assertAutomationTargetAuthority(store.getAutomation(id)!, patch.target);
-		return store.updateAutomation(id, patch);
+	async updateAutomation(id: string, patch: IUpdateAutomationOptions): Promise<IAutomationDescriptor> {
+		const expected = this.requireAutomationStore(id).getAutomation(id)!;
+		const result = await this.updateAutomationIfUnchanged(id, patch, expected);
+		if (result.kind === 'conflict') {
+			throw new AutomationUnavailableError(localize('automationUpdateChanged', "The automation changed before the update could be applied."));
+		}
+		return result.automation;
 	}
 
 	/** Checks editable-state conflicts before cross-host restrictions so stale callers can refresh their definition. */
@@ -156,7 +166,17 @@ export class ProviderAutomationService extends Disposable implements IAutomation
 			return { kind: 'conflict', current };
 		}
 		assertAutomationTargetAuthority(current, patch.target);
+		if (patch.target || (patch.enabled ?? current.enabled)) {
+			await this.requireTrustedWorkspace({ conversation: current.conversation, target: patch.target ?? current.target });
+		}
 		return store.updateAutomationIfUnchanged(id, patch, expected, mutationGuard);
+	}
+
+	private async requireTrustedWorkspace({ target, conversation }: Pick<IAutomationDescriptor, 'target' | 'conversation'>): Promise<void> {
+		if (target.kind === 'workspace' && !conversation
+			&& !await canSelectAutomationWorkspace(target.folderUri, target.providerId, this.sessionsManagementService, this.workspaceTrustRequestService, { requireProviderMatch: true })) {
+			throw new AutomationUnavailableError(localize('automationWorkspaceNotTrusted', "Select an available, trusted workspace for this automation."));
+		}
 	}
 
 	supportsDeleteHistoryChoice(id: string): boolean {
@@ -200,8 +220,21 @@ export class ProviderAutomationService extends Disposable implements IAutomation
 		this.runsForCache.delete(id);
 	}
 
-	runAutomation(automationId: string, token?: CancellationToken): Promise<IAutomationRunRequestResult> {
-		return this.requireAutomationStore(automationId).runAutomation(automationId, token);
+	async runAutomation(automationId: string, token?: CancellationToken): Promise<IAutomationRunRequestResult> {
+		const store = this.requireAutomationStore(automationId);
+		const expected = store.getAutomation(automationId)!;
+		if (token?.isCancellationRequested) {
+			throw new CancellationError();
+		}
+		await this.requireTrustedWorkspace(expected);
+		if (token?.isCancellationRequested) {
+			throw new CancellationError();
+		}
+		const current = store.getAutomation(automationId);
+		if (!current || serializeAutomationEditableState(current) !== serializeAutomationEditableState(expected)) {
+			throw new AutomationUnavailableError(localize('automationRunChanged', "The automation changed before it could be run. Try again."));
+		}
+		return store.runAutomation(automationId, token);
 	}
 
 	getActiveRunFor(automationId: string): IAutomationRun | undefined {
