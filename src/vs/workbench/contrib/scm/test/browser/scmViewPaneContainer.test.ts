@@ -78,13 +78,15 @@ suite('SCMViewPaneContainer', () => {
 		assert.deepStrictEqual([shown, hidden, container.getPaneSize(graph)], [575, 575, 455]);
 	});
 
-	test('hiding Repositories keeps the current Graph size after a window resize', () => {
-		const { container, graph, showRepositories, hideRepositories } = createContainer();
+	test('remeasuring and hiding Repositories keep the Graph size after a window resize', () => {
+		const { container, graph, showRepositories, measureRepositories, hideRepositories } = createContainer();
 		showRepositories();
 		container.layout(new Dimension(300, 1000));
 		const resized = container.getPaneSize(graph);
+		measureRepositories();
+		const remeasured = container.getPaneSize(graph);
 		hideRepositories();
-		assert.strictEqual(container.getPaneSize(graph), resized);
+		assert.deepStrictEqual([remeasured, container.getPaneSize(graph)], [resized, resized]);
 	});
 
 	test('a temporarily constrained Graph gets its space back without expanding a collapsed Graph', () => {
@@ -95,6 +97,7 @@ suite('SCMViewPaneContainer', () => {
 		showRepositories();
 		const constrained = container.getPaneSize(graph);
 		const repositoriesSize = container.getPaneSize(container.getView(REPOSITORIES_VIEW_PANE_ID)!);
+		container.layout(new Dimension(300, 800));
 		hideRepositories();
 		const restored = container.getPaneSize(graph);
 		graph.setExpanded(false);

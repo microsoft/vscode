@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import './media/scm.css';
+import { Dimension } from '../../../../base/browser/dom.js';
 import { Event } from '../../../../base/common/event.js';
 import { MutableDisposable } from '../../../../base/common/lifecycle.js';
 import { ITelemetryService } from '../../../../platform/telemetry/common/telemetry.js';
@@ -46,6 +47,15 @@ export class SCMViewPaneContainer extends ViewPaneContainer {
 		super.create(parent);
 		parent.classList.add('scm-viewlet');
 		this._register(this.onDidSashChange(() => this.clearGraphSize()));
+	}
+
+	override layout(dimension: Dimension): void {
+		const graph = this.repositoriesListener.value && this.getView(HISTORY_VIEW_PANE_ID);
+		const previousSize = graph && this.getPaneSize(graph);
+		super.layout(dimension);
+		if (graph && this.getPaneSize(graph) !== previousSize) {
+			this.clearGraphSize();
+		}
 	}
 
 	protected override onDidAddViewDescriptors(added: IAddedViewDescriptorRef[]): ViewPane[] {
