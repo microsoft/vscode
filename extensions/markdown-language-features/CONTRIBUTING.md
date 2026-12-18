@@ -81,6 +81,8 @@ Build outputs are written to `out/` (desktop), `dist/` (web), and `notebook-out/
 
 4. **Rebuild and run VS Code**
 
+   The package embeds its incremental WebAssembly parser. The rich editor webview needs `'wasm-unsafe-eval'` in `script-src`, not JavaScript `'unsafe-eval'` or a separate `.wasm` download. Register each `EditorModel` for disposal with its owner to release the parser document.
+
    Source-built VS Code does not load `@vscode/markdown-editor` dynamically from `node_modules`. `esbuild.markdownEditor.mts` bundles it into `markdown-editor-out`, so keep both the package `pnpm dev` watcher and VS Code's **Ext - Build** task running. For a one-time build, run `pnpm run build-markdown-editor` in `extensions/markdown-language-features` after the package build completes.
 
    Launch VS Code with the **Run VS Code** task. After the Markdown editor bundle is rebuilt, reload the development window or close and reopen the Markdown custom editor.

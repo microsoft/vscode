@@ -80,18 +80,20 @@ export class ChatSessionAttentionService extends Disposable implements IChatSess
 				body: notification.body,
 				action: localize('chatSessionAttention.open', "Open Session"),
 				dedupeKey: getChatNotificationDedupeKey(session, ChatNotificationKind.Attention),
-			}, async () => {
-				if (this.sessionOpener) {
-					await this.sessionOpener(session);
-				} else {
-					const opened = await this.chatWidgetService.openSession(session);
-					opened?.focusInput();
-				}
-			}, cts.token);
+			}, () => this.openSession(session), cts.token);
 		} finally {
 			if (!cts.token.isCancellationRequested) {
 				this.toasts.deleteAndDispose(key);
 			}
+		}
+	}
+
+	async openSession(session: URI): Promise<void> {
+		if (this.sessionOpener) {
+			await this.sessionOpener(session);
+		} else {
+			const opened = await this.chatWidgetService.openSession(session);
+			opened?.focusInput();
 		}
 	}
 

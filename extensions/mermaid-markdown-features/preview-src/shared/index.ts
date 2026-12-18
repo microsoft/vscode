@@ -183,6 +183,15 @@ export function loadExtensionConfig(): MermaidExtensionConfig {
 	}
 }
 
+/**
+ * Keeps the text of a diagram in its theme's colors when the system forces colors, such as with a Windows contrast theme.
+ *
+ * Forced colors leave the shapes of a diagram alone but repaint its labels, which hides a label whose shape is close to
+ * the forced text color. The workbench around the diagram keeps the colors of the VS Code theme too. Mermaid scopes
+ * this rule to the diagram's `<svg>`.
+ */
+const forcedColorsThemeCss = '* { forced-color-adjust: none; }';
+
 export function buildMermaidConfig(
 	extensionConfig: MermaidExtensionConfig,
 	vsCodeThemeTracker: VsCodeMermaidThemeTracker,
@@ -202,6 +211,7 @@ export function buildMermaidConfig(
 		requirement: { layout: 'dagre' },
 		usecase: { layout: 'dagre' },
 		agentflow: { layout: 'dagre' },
+		themeCSS: forcedColorsThemeCss,
 		...vsCodeThemeTracker.resolveMermaidTheme(extensionConfig),
 	};
 }

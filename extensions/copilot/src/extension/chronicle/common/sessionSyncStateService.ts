@@ -15,6 +15,7 @@ export const ISessionSyncStateService = createServiceIdentifier<ISessionSyncStat
 export type SessionSyncState =
 	| { kind: 'not-enabled' }
 	| { kind: 'disabled-by-policy' }
+	| { kind: 'disabled-by-telemetry' }
 	| { kind: 'on' }
 	| { kind: 'syncing'; sessionCount: number }
 	| { kind: 'up-to-date'; syncedCount: number }

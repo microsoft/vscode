@@ -183,7 +183,7 @@ suite('WebviewElement', () => {
 	}
 
 	const mouseMove: FromWebviewMessage['did-mouse-move'] = {
-		screenX: 120, screenY: 80,
+		screenX: 120, screenY: 80, buttons: 0,
 	};
 
 	async function sendWebviewMessage<K extends keyof FromWebviewMessage>(webview: WebviewElement, port: MessagePort, channel: K, data: FromWebviewMessage[K]): Promise<void> {
@@ -556,12 +556,14 @@ suite('WebviewElement', () => {
 				}
 			}));
 			const url = new URL(asWebviewUri(resource).toString());
+			const isRawAuthority = !url.hostname.endsWith(`.${webviewRootResourceAuthority}`);
 			port.postMessage({
 				channel: 'load-resource',
 				data: {
 					id: 1,
 					scheme: resource.scheme,
-					authority: url.hostname.slice(resource.scheme.length + 1, -(webviewRootResourceAuthority.length + 1)),
+					authority: isRawAuthority ? url.host : url.hostname.slice(resource.scheme.length + 1, -(webviewRootResourceAuthority.length + 1)),
+					isRawAuthority,
 					path: url.pathname,
 					query: url.search.slice(1),
 				},
@@ -576,6 +578,17 @@ suite('WebviewElement', () => {
 				readResources: readFileStream.getCalls().map(call => call.args[0].toString()),
 			};
 		}
+
+		test('preserves a raw HTTPS authority containing a hyphen followed by four hex digits', async () => {
+			const root = URI.parse('https://tf-0f55.example.com:8443/media');
+			const resource = URI.joinPath(root, 'welcome.svg');
+
+			assert.deepStrictEqual(await loadRemoteResource(root.authority, null, root, resource), {
+				status: 200,
+				environmentRequests: 0,
+				readResources: [resource.toString()],
+			});
+		});
 
 		for (const { authority, os } of [
 			{ authority: 'wsl+Ubuntu', os: OperatingSystem.Linux },

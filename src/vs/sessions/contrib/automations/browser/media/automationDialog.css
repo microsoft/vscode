@@ -87,6 +87,27 @@
 	overflow-y: auto;
 }
 
+/*
+ * Unless the presentation keeps the native scrollbar, the form shows the VS Code
+ * scrollbar. Its wrapper takes the scrolling region's place in the body; the
+ * region still scrolls natively, for touch, without its native scrollbar.
+ */
+.automation-dialog-scrollbar {
+	display: flex;
+	flex: 1 1 auto;
+	flex-direction: column;
+	min-width: 0;
+	min-height: 0;
+}
+
+.automation-dialog-scrollbar > .automation-dialog-scrollable {
+	scrollbar-width: none;
+}
+
+.automation-dialog-scrollbar > .automation-dialog-scrollable::-webkit-scrollbar {
+	display: none;
+}
+
 .automation-description {
 	font-size: var(--vscode-fontSize-body2, 12px);
 	color: var(--vscode-descriptionForeground);
@@ -389,7 +410,7 @@
 	 * The host carries the `.interactive-session` class so the shared
 	 * chat input CSS (chip colors, focus borders, etc.) matches what
 	 * users see in a real chat session. That class also sets
-	 * `max-width: 950px; margin: auto; height: 100%` (chat.css), which
+	 * `max-width` (`chat.maxContentWidth`), `margin: auto` and `height: 100%` (chat.css), which
 	 * is meant for the full chat panel. In our flex column it makes
 	 * the host take its content's min-content width and center,
 	 * collapsing the chat input to ~chip-bar width. Re-assert

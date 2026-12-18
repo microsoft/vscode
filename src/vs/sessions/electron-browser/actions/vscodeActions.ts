@@ -215,8 +215,7 @@ export class OpenVSCodeWindowAction extends Action2 {
 		const nativeHostService = accessor.get(INativeHostService);
 
 		const windows = await nativeHostService.getWindows({ includeAuxiliaryWindows: false });
-		const currentWindowId = getWindowId(mainWindow);
-		const vscodeWindow = windows.find(w => w.id !== currentWindowId);
+		const vscodeWindow = getLastFocusedOtherWindow(windows, getWindowId(mainWindow));
 
 		if (vscodeWindow) {
 			await nativeHostService.focusWindow({ targetWindowId: vscodeWindow.id });
@@ -255,6 +254,19 @@ export class ShouldShowReturnToVSCodeEditorAction extends Action2 {
 		const windows = await nativeHostService.getWindows({ includeAuxiliaryWindows: false });
 		return shouldShowReturnToVSCodeEditor(windows, getWindowId(mainWindow));
 	}
+}
+
+/**
+ * The most recently focused window other than the current one. Windows without a focus time keep their order.
+ */
+export function getLastFocusedOtherWindow(windows: readonly IOpenedMainWindow[], currentWindowId: number): IOpenedMainWindow | undefined {
+	let lastFocused: IOpenedMainWindow | undefined;
+	for (const window of windows) {
+		if (window.id !== currentWindowId && (!lastFocused || (window.lastFocusTime ?? 0) > (lastFocused.lastFocusTime ?? 0))) {
+			lastFocused = window;
+		}
+	}
+	return lastFocused;
 }
 
 export function shouldShowReturnToVSCodeEditor(windows: readonly IOpenedMainWindow[], currentWindowId: number): boolean {

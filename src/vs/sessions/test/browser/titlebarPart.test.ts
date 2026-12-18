@@ -457,7 +457,7 @@ suite('Sessions - Titlebar Part', () => {
 			states: Array.from({ length: 12 }, () => ({
 				controls: controls.map((_, index) => ({ height: 24, radius: index === 1 ? '0px' : '4px' })),
 				iconWidths: [24, 24, 24, 24],
-				gap: '4px',
+				gap: '2px',
 				avatar: { height: 18, radius: '50%' },
 				splitCorners: ['4px 0px 0px 4px', '0px 4px 4px 0px'],
 				splitIconAlignment: 'center',

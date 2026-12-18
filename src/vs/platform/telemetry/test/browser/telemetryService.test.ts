@@ -1276,5 +1276,66 @@ suite('TelemetryService', () => {
 		}
 	}));
 
+	test('waitForExperimentProperties buffers startup events until the primary assignment property is set', sinonTestFn(function (this: any) {
+		const testAppender = new TestTelemetryAppender();
+		const service = new TelemetryService({
+			appenders: [testAppender],
+			waitForExperimentProperties: true,
+		}, new TestConfigurationService(), TestProductService);
+
+		service.publicLog('earlyEvent');
+		service.setExperimentProperty('secondary.assignmentcontext', 'secondary:1');
+		assert.strictEqual(testAppender.getEventsCount(), 0, 'additive experiment properties must not flush the startup buffer');
+
+		service.setExperimentProperty(ASSIGNMENT_CONTEXT_TELEMETRY_PROPERTY, 'primary:1');
+		assert.strictEqual(testAppender.getEventsCount(), 1);
+		assert.strictEqual(testAppender.events[0].data[ASSIGNMENT_CONTEXT_TELEMETRY_PROPERTY], 'primary:1');
+		assert.strictEqual(testAppender.events[0].data['secondary.assignmentcontext'], 'secondary:1');
+
+		service.dispose();
+	}));
+
+	test('waitForExperimentProperties respects custom tasConfig primary property and timeout fallback', sinonTestFn(function (this: any) {
+		const customAppender = new TestTelemetryAppender();
+		const customProduct: IProductService = {
+			...TestProductService,
+			tasConfig: {
+				endpoint: 'https://example.invalid',
+				telemetryEventName: 'query-expfeature',
+				assignmentContextTelemetryPropertyName: 'custom.assignmentcontext',
+			},
+		};
+		const customService = new TelemetryService({
+			appenders: [customAppender],
+			waitForExperimentProperties: true,
+		}, new TestConfigurationService(), customProduct);
+
+		customService.publicLog('earlyCustom');
+		customService.setExperimentProperty(ASSIGNMENT_CONTEXT_TELEMETRY_PROPERTY, 'wrong:1');
+		customService.setExperimentProperty('secondary.assignmentcontext', 'secondary:1');
+		assert.strictEqual(customAppender.getEventsCount(), 0);
+
+		customService.setExperimentProperty('custom.assignmentcontext', 'custom:1');
+		assert.strictEqual(customAppender.getEventsCount(), 1);
+		assert.strictEqual(customAppender.events[0].data['custom.assignmentcontext'], 'custom:1');
+		assert.strictEqual(customAppender.events[0].data['secondary.assignmentcontext'], 'secondary:1');
+		customService.dispose();
+
+		const timeoutAppender = new TestTelemetryAppender();
+		const timeoutService = new TelemetryService({
+			appenders: [timeoutAppender],
+			waitForExperimentProperties: true,
+		}, new TestConfigurationService(), TestProductService);
+
+		timeoutService.publicLog('earlyTimeout');
+		timeoutService.setExperimentProperty('secondary.assignmentcontext', 'secondary:timeout');
+		assert.strictEqual(timeoutAppender.getEventsCount(), 0);
+
+		this.clock.tick(10_000);
+		assert.strictEqual(timeoutAppender.getEventsCount(), 1);
+		assert.strictEqual(timeoutAppender.events[0].data['secondary.assignmentcontext'], 'secondary:timeout');
+		timeoutService.dispose();
+	}));
+
 	ensureNoDisposablesAreLeakedInTestSuite();
 });

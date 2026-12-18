@@ -6305,7 +6305,6 @@
     "ajv": "^8.18.0",
     "applicationinsights": "^2.9.7",
     "best-effort-json-parser": "^1.2.1",
-    "diff": "^8.0.4",
     "express": "^5.2.1",
     "ignore": "^7.0.5",
     "isbinaryfile": "^5.0.4",
