@@ -12,7 +12,7 @@ import { mock } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { TestInstantiationService } from '../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { IWorkspaceContextService, IWorkspaceFolder } from '../../../../../platform/workspace/common/workspace.js';
-import { Task } from '../../../../../workbench/contrib/tasks/common/tasks.js';
+import { Task, USER_TASKS_GROUP_KEY } from '../../../../../workbench/contrib/tasks/common/tasks.js';
 import { ITaskService } from '../../../../../workbench/contrib/tasks/common/taskService.js';
 import { IChat, ISession, ISessionFolder, ISessionWorkspace, SessionStatus } from '../../../../../workbench/services/sessions/common/session.js';
 import { ITaskEntry } from '../../browser/sessionsTasksService.js';
@@ -85,9 +85,9 @@ suite('WorkbenchSessionTaskRunner', () => {
 		const instantiationService = store.add(new TestInstantiationService());
 
 		instantiationService.stub(ITaskService, new class extends mock<ITaskService>() {
-			override async getTask(_workspaceFolder: any, alias: string | any) {
+			override async getTask(...[folder, alias]: Parameters<ITaskService['getTask']>) {
 				const label = typeof alias === 'string' ? alias : '';
-				return tasksByLabel.get(label);
+				return tasksByLabel.get(folder === USER_TASKS_GROUP_KEY ? `user:${label}` : label);
 			}
 			override async run(task: Task | undefined) {
 				if (task) {
@@ -142,6 +142,14 @@ suite('WorkbenchSessionTaskRunner', () => {
 		(await runner.runTask(makeTask('build'), session))?.dispose();
 
 		assert.deepStrictEqual(ranTasks, [{ label: 'build' }]);
+	});
+
+	test('a user task is resolved in user storage even with a matching workspace label', async () => {
+		registerMockTask('build', worktreeUri);
+		registerMockTask('user:build', worktreeUri);
+		const session = makeSession({ worktree: worktreeUri, repository: repoUri });
+		(await runner.runTask(makeTask('build'), session, undefined, 'user'))?.dispose();
+		assert.deepStrictEqual(ranTasks, [{ label: 'user:build' }]);
 	});
 
 	test('returned handle terminates the task via ITaskService', async () => {
