@@ -212,6 +212,14 @@ class UnsafeRepositoriesManager {
 	}
 }
 
+/**
+ * Whether git can read `folder` from this machine's disk. A folder of another machine, such as the folder of a remote
+ * agent session, has a path that can exist on this machine too, where it is another folder.
+ */
+function isOnDisk(folder: WorkspaceFolder): boolean {
+	return folder.uri.scheme === 'file';
+}
+
 export class Model implements IRepositoryResolver, IBranchProtectionProviderRegistry, IRemoteSourcePublisherRegistry, IPostCommitCommandsProviderRegistry, IPushErrorHandlerRegistry, ISourceControlHistoryItemDetailsProviderRegistry {
 
 	private _onDidOpenRepository = new EventEmitter<Repository>();
@@ -353,7 +361,7 @@ export class Model implements IRepositoryResolver, IBranchProtectionProviderRegi
 		this.disposables.push(fsWatcher);
 
 		const onWorkspaceChange = anyEvent(fsWatcher.onDidChange, fsWatcher.onDidCreate, fsWatcher.onDidDelete);
-		const onGitRepositoryChange = filterEvent(onWorkspaceChange, uri => /\/\.git/.test(uri.path));
+		const onGitRepositoryChange = filterEvent(onWorkspaceChange, uri => uri.scheme === 'file' && /\/\.git/.test(uri.path));
 		const onPossibleGitRepositoryChange = filterEvent(onGitRepositoryChange, uri => !this.getRepository(uri));
 		onPossibleGitRepositoryChange(this.onPossibleGitRepositoryChange, this, this.disposables);
 
@@ -420,7 +428,7 @@ export class Model implements IRepositoryResolver, IBranchProtectionProviderRegi
 				return;
 			}
 
-			await Promise.all(workspaceFolders.map(async folder => {
+			await Promise.all(workspaceFolders.filter(isOnDisk).map(async folder => {
 				const root = folder.uri.fsPath;
 				this.logger.trace(`[Model][scanWorkspaceFolders] Workspace folder: ${root}`);
 
@@ -520,7 +528,10 @@ export class Model implements IRepositoryResolver, IBranchProtectionProviderRegi
 		this.possibleGitRepositoryPaths.clear();
 	}
 
-	private async onDidChangeWorkspaceFolders({ added, removed }: WorkspaceFoldersChangeEvent): Promise<void> {
+	private async onDidChangeWorkspaceFolders(e: WorkspaceFoldersChangeEvent): Promise<void> {
+		const added = e.added.filter(isOnDisk);
+		const removed = e.removed.filter(isOnDisk);
+
 		// A folder that switched to another of its locations shows the repository of that location only
 		const switches = this.workspaceFolderRepositories.getFolderLocationSwitches({ added, removed });
 		if (switches && !switches.some(s => workspace.getConfiguration('git', s.to.uri).get<boolean>('detectWorktrees'))) {
@@ -593,6 +604,7 @@ export class Model implements IRepositoryResolver, IBranchProtectionProviderRegi
 		}
 
 		const possibleRepositoryFolders = (workspace.workspaceFolders || [])
+			.filter(isOnDisk)
 			.filter(folder => workspace.getConfiguration('git', folder.uri).get<boolean>('enabled') === true)
 			.filter(folder => !this.getOpenRepository(folder.uri));
 
