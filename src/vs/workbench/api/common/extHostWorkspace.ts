@@ -41,7 +41,7 @@ import { toDecodeStream, toEncodeReadable, UTF8 } from '../../services/textfile/
 import { consumeStream } from '../../../base/common/stream.js';
 import { stringToSnapshot } from '../../services/textfile/common/textfiles.js';
 // Type-only import to avoid a runtime cycle with extHostConfiguration.ts.
-import type { ExtHostConfigProvider } from './extHostConfiguration.js';
+import type { ConfigurationInspect, ExtHostConfigProvider } from './extHostConfiguration.js';
 
 export interface IExtHostWorkspaceProvider {
 	getWorkspaceFolder2(uri: vscode.Uri, resolveParent?: boolean): Promise<vscode.WorkspaceFolder | undefined>;
@@ -266,7 +266,17 @@ export class ExtHostWorkspace implements ExtHostWorkspaceShape, IExtHostWorkspac
 	}
 
 	private _useIgnoreFilesInFindFiles(): boolean {
-		return this._configProvider?.getConfiguration('search').get<boolean>('useIgnoreFilesInFindFiles') ?? false;
+		const search = this._configProvider?.getConfiguration('search');
+		if (!search?.has('experimental.useIgnoreFilesInFindFiles')) {
+			return search?.get<boolean>('useIgnoreFilesInFindFiles') ?? false;
+		}
+
+		// Extensions can search before the workbench migrates settings. Prefer the stable key at each scope, not its default.
+		const current: ConfigurationInspect<boolean> | undefined = search.inspect('useIgnoreFilesInFindFiles');
+		const legacy: ConfigurationInspect<boolean> | undefined = search.inspect('experimental.useIgnoreFilesInFindFiles');
+		return current?.workspaceValue ?? legacy?.workspaceValue
+			?? current?.globalRemoteValue ?? legacy?.globalRemoteValue
+			?? current?.globalValue ?? legacy?.globalValue ?? false;
 	}
 
 	private _userIgnoreFilesSetting(): boolean {
