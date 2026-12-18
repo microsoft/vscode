@@ -587,7 +587,7 @@ export class XtermTerminal extends Disposable implements IXtermTerminal, IDetach
 			return;
 		}
 
-		// With little or no scrollback, xterm could trim the prompt before we can clip the prediction.
+		// Keep the entire wrapped line until we map the cursor offset, including when scrollback is disabled.
 		const scrollback = this.raw.options.scrollback;
 		const needsSpace = scrollback !== undefined && reflow.overflow > scrollback;
 		if (needsSpace) {
@@ -595,16 +595,19 @@ export class XtermTerminal extends Disposable implements IXtermTerminal, IDetach
 		}
 		try {
 			this.raw.resize(columns, rows);
-			this._restoreConptyCursor(reflow.offset, reflow.overflow > 0);
+			this._restoreConptyCursor(reflow.offset, reflow.canClipPrediction);
 		} finally {
 			if (needsSpace) {
+				// Restoring scrollback resizes the buffer again and clamps a pending wrap to the last cell.
+				const cursorX = this.raw.buffer.active.cursorX;
 				this.raw.options.scrollback = scrollback;
+				this._core._bufferService.buffer.x = cursorX;
 			}
 		}
 	}
 
 	/** ConPTY queries the cursor after resize, but xterm reflows text without tracking the cursor within it. */
-	private _prepareConptyReflow(columns: number, rows: number): { offset: number; overflow: number } | undefined {
+	private _prepareConptyReflow(columns: number, rows: number): { offset: number; overflow: number; canClipPrediction: boolean } | undefined {
 		const { reflowCursorLine, windowsPty } = this.raw.options;
 		if (!reflowCursorLine || windowsPty?.backend !== 'conpty' || (windowsPty.buildNumber && windowsPty.buildNumber < 21376)) {
 			return undefined;
@@ -628,16 +631,14 @@ export class XtermTerminal extends Disposable implements IXtermTerminal, IDetach
 		for (let row = first; row < cursorLine; row++) {
 			offset += getWrappedRowWidth(buffer, row, this.raw.cols);
 		}
+		// Allow for a padding cell per row when a wide character wraps.
+		const maxHeight = Math.ceil((last - first + 1) * this.raw.cols / Math.max(1, columns - 1));
+		const overflow = Math.max(0, Math.max(0, first - buffer.baseY) + maxHeight - rows);
 		const input = this._capabilities.get(TerminalCapability.CommandDetection)?.promptInputModel;
-		let overflow = 0;
-		if (input && input.ghostTextIndex >= 0 && input.ghostTextIndex === input.cursorIndex) {
-			// Allow for a padding cell per row when a wide character wraps.
-			const maxHeight = Math.ceil((last - first + 1) * this.raw.cols / Math.max(1, columns - 1));
-			overflow = Math.max(0, Math.max(0, first - buffer.baseY) + maxHeight - rows);
-		}
+		const canClipPrediction = overflow > 0 && !!input && input.ghostTextIndex >= 0 && input.ghostTextIndex === input.cursorIndex;
 		// xterm treats rows below the cursor as disposable blank space during reflow.
 		coreBuffer.y = last - buffer.baseY;
-		return { offset, overflow };
+		return { offset, overflow, canClipPrediction };
 	}
 
 	private _restoreConptyCursor(offset: number, canClipPrediction: boolean): void {

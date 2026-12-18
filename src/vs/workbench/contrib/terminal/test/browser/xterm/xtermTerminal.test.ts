@@ -169,6 +169,33 @@ suite('XtermTerminal', () => {
 			});
 		});
 
+		for (const { length, scrollback, cursorX, retained } of [
+			{ length: 250, scrollback: 0, cursorX: 10, retained: 70 },
+			{ length: 240, scrollback: 2, cursorX: 20, retained: 100 }
+		]) {
+			test(`appends to a ${length}-cell command after reflow trims its start with ${scrollback} lines of scrollback`, async () => {
+				xterm.raw.options.scrollback = scrollback;
+				xterm.resize(80, 4);
+				const command = 'a'.repeat(length);
+				await write(command);
+
+				xterm.resize(20, 4);
+				const buffer = xterm.raw.buffer.active;
+				const cursor = [buffer.cursorX, buffer.cursorY];
+				await write('X');
+
+				deepStrictEqual({
+					cursor,
+					scrollback: xterm.raw.options.scrollback,
+					text: Array.from({ length: buffer.length }, (_, i) => buffer.getLine(i)?.translateToString(true)).join('')
+				}, {
+					cursor: [cursorX, 3],
+					scrollback,
+					text: `${command.slice(-retained)}X`
+				});
+			});
+		}
+
 		test('reports the cursor after the typed prefix when history and an inline prediction both wrap', async () => {
 			const prefix = 'PS> $test';
 			const prediction = `bug='${'1'.repeat(240)}'`;
