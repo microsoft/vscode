@@ -87,6 +87,8 @@ export const Menus = {
 	/** Actions of the editor header row after {@link SessionsEditorHeaderSecondary}, behind a separator. */
 	SessionsEditorHeaderLayout: new MenuId('SessionsEditorHeaderLayout'),
 	DetailsPosition: new MenuId('SessionsDetailsPosition'),
+	/** The modes of `sessions.sidePane.autoHideSessionsList`, which link opening the side panel and showing the Sessions list. */
+	SessionsListAutoHide: new MenuId('SessionsListAutoHide'),
 	/**
 	 * The Toggle Details split button of the editor title layout actions for Changes, Files, and other tabs with docked
 	 * details. Toggle Details is its primary action, and its dropdown lists the entries of {@link DetailsPosition}.

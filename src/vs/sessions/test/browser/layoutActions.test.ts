@@ -32,8 +32,8 @@ import { IWorkbenchLayoutService, LayoutSettings, Parts } from '../../../workben
 import { DesktopWorkbench } from '../../browser/desktopWorkbench.js';
 import { Menus } from '../../../workbench/contrib/sessions/browser/menus.js';
 import { AgentsWindowMenus } from '../../browser/agentsWindowMenus.js';
-import { TOGGLE_AUTO_HIDE_SESSIONS_LIST_COMMAND_ID, TOGGLE_SESSION_ACTIVITY_BAR_COMMAND_ID, TOGGLE_SESSION_ACTIVITY_BAR_FIXED_COLUMN_COMMAND_ID, TOGGLE_SESSION_ACTIVITY_BAR_LAYOUT_ACTIONS_COMMAND_ID } from '../../browser/layoutActions.js';
-import { SESSION_ACTIVITY_BAR_FIXED_COLUMN_SETTING, SESSION_ACTIVITY_BAR_LAYOUT_ACTIONS_SETTING, SESSION_ACTIVITY_BAR_SETTING, SESSIONS_FLOATING_DETAILS_SETTING, SESSIONS_DETAILS_POSITION_SETTING } from '../../../workbench/contrib/sessions/common/sessionConfig.js';
+import { TOGGLE_SESSION_ACTIVITY_BAR_COMMAND_ID, TOGGLE_SESSION_ACTIVITY_BAR_FIXED_COLUMN_COMMAND_ID, TOGGLE_SESSION_ACTIVITY_BAR_LAYOUT_ACTIONS_COMMAND_ID } from '../../browser/layoutActions.js';
+import { SESSION_ACTIVITY_BAR_FIXED_COLUMN_SETTING, SESSION_ACTIVITY_BAR_LAYOUT_ACTIONS_SETTING, SESSION_ACTIVITY_BAR_SETTING, SESSIONS_FLOATING_DETAILS_SETTING, SESSIONS_DETAILS_POSITION_SETTING, SESSIONS_SIDE_PANE_AUTO_HIDE_SESSIONS_LIST_SETTING } from '../../../workbench/contrib/sessions/common/sessionConfig.js';
 import { TestConfigurationService } from '../../../platform/configuration/test/common/testConfigurationService.js';
 import { upcastPartial } from '../../../base/test/common/mock.js';
 import { CustomViewAllowsPanelContext, CustomViewVisibleContext } from '../../common/agentsWindowContextKeys.js';
@@ -91,6 +91,29 @@ suite('Sessions - Layout Actions', () => {
 		});
 	});
 
+	test('offers the modes of hiding the Sessions list when the side panel opens in a submenu, which booleans of the earlier setting check too', () => {
+		const parents = [AgentsWindowMenus.TitleBarContext, MenuId.MenubarAppearanceMenu, Menus.SessionActivityBarContext].map(menu =>
+			MenuRegistry.getMenuItems(menu).filter(isISubmenuItem).find(item => item.submenu === Menus.SessionsListAutoHide));
+		const options = MenuRegistry.getMenuItems(Menus.SessionsListAutoHide).filter(isIMenuItem);
+		const checked = (value: ContextKeyValue) => {
+			const context: IContext = { getValue: <T extends ContextKeyValue>(key: string) => (key === `config.${SESSIONS_SIDE_PANE_AUTO_HIDE_SESSIONS_LIST_SETTING}` ? value : undefined) as T | undefined };
+			return options.filter(item => {
+				const toggled = item.command.toggled;
+				return toggled && (hasKey(toggled, { condition: true }) ? toggled.condition : toggled).evaluate(context);
+			}).map(item => item.command.title);
+		};
+
+		assert.deepStrictEqual({
+			parents: parents.map(item => item && item.group),
+			options: options.map(item => ({ title: item.command.title, registered: !!CommandsRegistry.getCommand(item.command.id) })),
+			checked: ['never', 'adaptive', 'always', false, true].map(checked),
+		}, {
+			parents: ['2_configuration', '2_workbench_layout', '1_layoutActions'],
+			options: [{ title: 'Never', registered: true }, { title: 'When Space Is Needed', registered: true }, { title: 'Always', registered: true }],
+			checked: [['Never'], ['When Space Is Needed'], ['Always'], ['Never'], ['Always']],
+		});
+	});
+
 	test('custom views hide the title-bar panel toggle without disabling its command', () => {
 		const panelItems = MenuRegistry.getMenuItems(AgentsWindowMenus.TitleBarSessionMenu)
 			.filter(isIMenuItem)
@@ -138,7 +161,7 @@ suite('Sessions - Layout Actions', () => {
 			viewMenu: ['agentSessionsDesktopLayout'],
 			appearance: [
 				'1_toggle_view: workbench.action.toggleFullScreen',
-				`2_workbench_layout: ${TOGGLE_AUTO_HIDE_SESSIONS_LIST_COMMAND_ID}`,
+				`2_workbench_layout: submenu ${Menus.SessionsListAutoHide.id}`,
 				`2_workbench_layout: ${TOGGLE_SESSION_ACTIVITY_BAR_COMMAND_ID}`,
 				'2_workbench_layout: workbench.action.agentToggleSidebarVisibility',
 				`2_workbench_layout: ${TOGGLE_PANEL_ACTION_ID}`,
@@ -359,7 +382,7 @@ suite('Sessions - Layout Actions', () => {
 		}, {
 			items: [
 				'1_layoutActions: Show Layout Actions',
-				'1_layoutActions: Hide Sessions List When Side Panel Opens',
+				'1_layoutActions: Hide Sessions List When Side Panel Opens >',
 				'2_configure: Position >',
 				'2_configure: Size >',
 				'3_visibility: Hide',
