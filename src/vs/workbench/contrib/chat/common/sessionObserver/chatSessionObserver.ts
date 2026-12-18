@@ -110,8 +110,8 @@ export interface IChatInputAnswerSurface extends IDisposable {
 	reportInteraction(state: 'shown' | 'accepted'): void;
 	/** With each question's own answer, in order, when there are several. */
 	submit(selected: readonly string[], text: string, questions?: readonly { readonly selected: readonly string[]; readonly words: string; readonly options?: readonly IChatSuggestedOption[] }[]): void;
-	/** Offers the question at `index` of the carousel's `count` its suggested words in the answer box of `model`. */
-	bindAnswerBox(model: ITextModel, index: number, count: number): IDisposable;
+	/** Offers the question at `index` of the carousel's `count`, with `options`, the suggested words it shows in the answer box of `model`. */
+	bindAnswerBox(model: ITextModel, index: number, count: number, options?: readonly IChatSuggestedOption[]): IDisposable;
 	/** Tells that question `index`'s answer box has focus, or with `focused` false that it lost it or went away, which clears the focus only while it is still that question's. */
 	focusAnswer(index: number, focused?: boolean): void;
 }
