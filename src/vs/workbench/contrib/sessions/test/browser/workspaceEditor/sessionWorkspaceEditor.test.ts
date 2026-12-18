@@ -1274,7 +1274,7 @@ suite('SessionWorkspaceEditor', () => {
 		list.dispatchEvent(new FocusEvent('focus'));
 		await timeout(0);
 		const focusedRow = list.querySelector('.monaco-list-row.focused');
-		const focusedFolder = focusedRow?.getAttribute('aria-label');
+		const focusedFolder = posixLabel(focusedRow?.getAttribute('aria-label'));
 		const withOneFolder = position();
 
 		assert.deepStrictEqual({ skippedEmptyTable, focusedFolder, emptyRowFits, onAddFolder, withOneFolder, folders: state().folders }, {
