@@ -611,11 +611,15 @@ suite('AgentHostAutomationStore', () => {
 		assert.deepStrictEqual([
 			project({ status: AutomationRunStatus.Running, createdAt: at, startedAt: at }),
 			project({ status: AutomationRunStatus.Running, createdAt: at, startedAt: at }, 'ahp-session:/once'),
+			project({ status: AutomationRunStatus.Cancelled, createdAt: at, startedAt: at, completedAt: at }, 'ahp-session:/once'),
+			project({ status: AutomationRunStatus.Cancelled, createdAt: at, startedAt: at, completedAt: at }),
 			project({ status: AutomationRunStatus.Failed, createdAt: at, startedAt: at, completedAt: at, error }),
 			project({ status: AutomationRunStatus.Failed, createdAt: at, startedAt: at, completedAt: at, error }, 'ahp-session:/once'),
 		], [
 			{ run: true, dispatchedAt: undefined, rejectedAt: undefined },
 			{ run: true, dispatchedAt: at, rejectedAt: undefined },
+			{ run: true, dispatchedAt: at, rejectedAt: undefined },
+			{ run: true, dispatchedAt: undefined, rejectedAt: undefined },
 			{ run: true, dispatchedAt: undefined, rejectedAt: at },
 			{ run: true, dispatchedAt: undefined, rejectedAt: undefined },
 		]);
