@@ -27,7 +27,7 @@ import { isWindows } from '../../../base/common/platform.js';
 import { localize } from '../../../nls.js';
 import { firstParallel, Limiter, timeout } from '../../../base/common/async.js';
 import { derived, observableValueOpts, type IObservable } from '../../../base/common/observable.js';
-import { createWorktreeSymlink } from './worktreeSymlink.js';
+import { assertWorktreeTargetParents, createWorktreeSymlink } from './worktreeSymlink.js';
 
 /**
  * `git worktree remove`/`prune` can transiently fail — or, worse, exit 0 while
@@ -567,7 +567,9 @@ export class AgentHostGitService implements IAgentHostGitService {
 			const filesTotal = worktreeIncludePaths.reduce((total, entry) => total + entry.fileCount, 0);
 			let filesDone = 0;
 			const results = await Promise.allSettled(worktreeIncludePaths.map(entry => limiter.queue(async () => {
-				const targetPath = path.join(worktree.fsPath, path.relative(repositoryRoot.fsPath, entry.sourcePath));
+				const relativePath = path.relative(repositoryRoot.fsPath, entry.sourcePath);
+				const targetPath = path.join(worktree.fsPath, relativePath);
+				await assertWorktreeTargetParents(worktree.fsPath, relativePath);
 
 				try {
 					await fsPromises.lstat(targetPath);
@@ -1381,10 +1383,11 @@ export class AgentHostGitService implements IAgentHostGitService {
 			const baseArgs = ['ls-files', '--others', '--ignored', '--exclude-standard', '-z'];
 			const scope = getWorktreeIncludeScope(includePatterns);
 			const pathspecs = scope ? ['--', ...scope.pathspecs] : [];
+			const scanOptions: IRunGitOptions = { timeout: 60_000, env: scope ? { GIT_LITERAL_PATHSPECS: '0' } : undefined };
 			const [filesOutput, directoryOutput, includedOutput, worktreeOutput] = await Promise.all([
-				this._runGit(repositoryRoot, [...baseArgs, ...pathspecs], { timeout: 60_000 }),
-				this._runGit(repositoryRoot, [...baseArgs, '--directory', '--no-empty-directory', ...pathspecs], { timeout: 60_000 }),
-				this._runGit(repositoryRoot, ['ls-files', '--others', '--ignored', `--exclude-from=${includePatternsFile.fsPath}`, '-z', ...pathspecs], { timeout: 60_000 }),
+				this._runGit(repositoryRoot, [...baseArgs, ...pathspecs], scanOptions),
+				this._runGit(repositoryRoot, [...baseArgs, '--directory', '--no-empty-directory', ...pathspecs], scanOptions),
+				this._runGit(repositoryRoot, ['ls-files', '--others', '--ignored', `--exclude-from=${includePatternsFile.fsPath}`, '-z', ...pathspecs], scanOptions),
 				this._runGit(worktreeRoot, ['ls-files', '-z'], { timeout: 60_000 }),
 			]);
 			if (!filesOutput || !includedOutput) {
@@ -1399,7 +1402,7 @@ export class AgentHostGitService implements IAgentHostGitService {
 
 			// With a pathspec, --directory can report an ancestor whose other children we never enumerated.
 			const wholeDirectories = new Set(splitNulSeparated(directoryOutput ?? '').filter(dir =>
-				dir.endsWith('/') && (!scope || findContainingDirectory(dir, scope.rootFolders) !== undefined)
+				dir.endsWith('/') && (!scope || findContainingDirectory(dir.replace(/[A-Z]/g, c => c.toLowerCase()), scope.rootFolders) !== undefined)
 			));
 			return resolveWorktreeIncludeEntries(repositoryRoot, ignoredFiles, includedOutput, wholeDirectories, worktreeOutput, excludedFolders);
 		} finally {
@@ -2168,7 +2171,7 @@ function getWorktreeIncludeScope(patterns: readonly string[]): { pathspecs: stri
 			return undefined;
 		}
 		pathspecs.push(pathspec);
-		rootFolders.add(`${root}/`);
+		rootFolders.add(`${root.toLowerCase()}/`);
 	}
 	return { pathspecs, rootFolders };
 }

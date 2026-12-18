@@ -3006,22 +3006,63 @@ suite('AgentHostGitService - worktree helpers (real git)', () => {
 		mkdirSync(target);
 		cp.execFileSync('git', ['init', '-q'], { cwd: target, env });
 		cp.execFileSync('git', ['config', 'core.ignorecase', 'true'], { cwd: dir, env });
-		writeFileSync(join(dir, '.gitignore'), 'build/\n*.local\n');
+		writeFileSync(join(dir, '.gitignore'), 'build/\ncache/\n*.local\n');
 		mkdirSync(join(dir, 'build'));
-		const files = ['root.local', 'build/root.local', 'build/keep.txt', 'build/skip.txt', 'unignored.txt'];
+		mkdirSync(join(dir, 'cache', 'empty'), { recursive: true });
+		const files = ['root.local', 'build/root.local', 'build/keep.txt', 'build/skip.txt', 'unignored.txt', 'cache/data'];
 		for (const file of files) {
 			writeFileSync(join(dir, file), file);
 		}
 
-		await service.copyWorktreeIncludeFiles(URI.file(dir), URI.file(target), ['/ROOT.local', 'build/keep.txt', '/unignored.txt'], 'rooted-includes');
+		await service.copyWorktreeIncludeFiles(URI.file(dir), URI.file(target), ['/ROOT.local', 'build/keep.txt', '/unignored.txt', '/CACHE'], 'rooted-includes');
 
 		assert.deepStrictEqual({
 			copied: files.filter(file => existsSync(join(target, file))),
+			emptyDirectory: existsSync(join(target, 'cache', 'empty')),
 			unboundedScans: logService.commands.filter(command => command.includes('ls-files --others') && !command.includes(' -- ')),
 		}, {
-			copied: ['root.local', 'build/keep.txt'],
+			copied: ['root.local', 'build/keep.txt', 'cache/data'],
+			emptyDirectory: true,
 			unboundedScans: [],
 		});
+	});
+
+	(hasGit ? test : test.skip)('copyWorktreeIncludeFiles honors rooted includes when Git inherits literal pathspecs', async () => {
+		const dir = initRepo();
+		const service = createGitService(disposables, undefined, class extends AgentHostGitService {
+			protected override _spawnGit(workingDirectory: URI, args: readonly string[], options?: { readonly env?: Record<string, string> }): Promise<string | undefined> {
+				return super._spawnGit(workingDirectory, args, { ...options, env: { GIT_LITERAL_PATHSPECS: '1', ...options?.env } });
+			}
+		});
+		writeFileSync(join(dir, '.gitignore'), 'config.local\n');
+		writeFileSync(join(dir, 'config.local'), 'local');
+		const target = join(dir, 'target');
+		mkdirSync(target);
+		await service.copyWorktreeIncludeFiles(URI.file(dir), URI.file(target), ['/config.local'], 'literal-pathspecs');
+		assert.strictEqual(readFileSync(join(target, 'config.local'), 'utf8'), 'local');
+	});
+
+	(hasGit ? test : test.skip)('copyWorktreeIncludeFiles skips entries with a symlinked destination ancestor', async () => {
+		const dir = initRepo();
+		const target = join(dir, 'target');
+		const other = join(dir, 'other');
+		mkdirSync(target);
+		mkdirSync(other);
+		mkdirSync(join(dir, 'build', 'nested'), { recursive: true });
+		writeFileSync(join(dir, '.gitignore'), 'build/\nroot.local\n');
+		writeFileSync(join(dir, 'build', 'nested', 'keep.txt'), 'build');
+		writeFileSync(join(dir, 'root.local'), 'local');
+		const link = join(target, 'build');
+		symlinkSync(other, link, 'junction');
+		try {
+			await svc!.copyWorktreeIncludeFiles(URI.file(dir), URI.file(target), ['build/nested/keep.txt', '/root.local'], 'linked-parent');
+			assert.deepStrictEqual({
+				other: readdirSync(other),
+				copied: readFileSync(join(target, 'root.local'), 'utf8'),
+			}, { other: [], copied: 'local' });
+		} finally {
+			(isWindows ? rmdirSync : unlinkSync)(link);
+		}
 	});
 
 	(hasGit ? test : test.skip)('copyWorktreeIncludeFiles matches patterns with .gitignore semantics', async () => {

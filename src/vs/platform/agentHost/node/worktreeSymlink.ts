@@ -20,7 +20,7 @@ export async function createWorktreeSymlink(sourceRoot: URI, worktree: URI, fold
 		return false;
 	}
 
-	await assertTargetParentDoesNotContainSymlink(worktree.fsPath, relativeFolder);
+	await assertWorktreeTargetParents(worktree.fsPath, relativeFolder);
 
 	try {
 		await fs.lstat(targetPath);
@@ -36,8 +36,9 @@ export async function createWorktreeSymlink(sourceRoot: URI, worktree: URI, fold
 	return true;
 }
 
-async function assertTargetParentDoesNotContainSymlink(worktreeRoot: string, folder: string): Promise<void> {
-	const parentFolder = path.dirname(folder);
+/** Check the existing parent directories before creating a file or link in a worktree. */
+export async function assertWorktreeTargetParents(worktreeRoot: string, relativePath: string): Promise<void> {
+	const parentFolder = path.dirname(relativePath);
 	if (parentFolder === '.') {
 		return;
 	}
@@ -48,10 +49,10 @@ async function assertTargetParentDoesNotContainSymlink(worktreeRoot: string, fol
 		try {
 			const stat = await fs.lstat(currentPath);
 			if (stat.isSymbolicLink()) {
-				throw new Error(`Cannot create worktree symlink because target parent '${currentPath}' is a symbolic link.`);
+				throw new Error(`Worktree target parent '${currentPath}' is a symbolic link.`);
 			}
 			if (!stat.isDirectory()) {
-				throw new Error(`Cannot create worktree symlink because target parent '${currentPath}' is not a directory.`);
+				throw new Error(`Worktree target parent '${currentPath}' is not a directory.`);
 			}
 		} catch (error) {
 			if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
