@@ -75,34 +75,29 @@ export interface IExtensionPoint<T> {
 
 export class ExtensionPointUserDelta<T> {
 
-	private static _toSet<T>(arr: readonly IExtensionPointUser<T>[]): ExtensionIdentifierSet {
-		const result = new ExtensionIdentifierSet();
-		for (let i = 0, len = arr.length; i < len; i++) {
-			result.add(arr[i].description.identifier);
+	/** Computes extension point changes, including explicitly identified extension replacements. */
+	public static compute<T>(previous: readonly IExtensionPointUser<T>[] | null, current: readonly IExtensionPointUser<T>[], updatedExtensions: ExtensionIdentifierSet): [ExtensionPointUserDelta<T>, ExtensionPointUserDelta<T>?] {
+		const previousSet = new ExtensionIdentifierSet((previous ?? []).map(user => user.description.identifier));
+		const currentSet = new ExtensionIdentifierSet(current.map(user => user.description.identifier));
+
+		const added = current.filter(user => !previousSet.has(user.description.identifier) || updatedExtensions.has(user.description.identifier));
+		const removed = (previous ?? []).filter(user => !currentSet.has(user.description.identifier) || updatedExtensions.has(user.description.identifier));
+
+		const updated = added.filter(user => previousSet.has(user.description.identifier) && updatedExtensions.has(user.description.identifier));
+		if (!updated.length) {
+			return [new ExtensionPointUserDelta<T>(added, removed)];
 		}
-		return result;
-	}
-
-	public static compute<T>(previous: readonly IExtensionPointUser<T>[] | null, current: readonly IExtensionPointUser<T>[]): ExtensionPointUserDelta<T> {
-		if (!previous || !previous.length) {
-			return new ExtensionPointUserDelta<T>(current, []);
-		}
-		if (!current || !current.length) {
-			return new ExtensionPointUserDelta<T>([], previous);
-		}
-
-		const previousSet = this._toSet(previous);
-		const currentSet = this._toSet(current);
-
-		const added = current.filter(user => !previousSet.has(user.description.identifier));
-		const removed = previous.filter(user => !currentSet.has(user.description.identifier));
-
-		return new ExtensionPointUserDelta<T>(added, removed);
+		const updatedIds = new ExtensionIdentifierSet(updated.map(user => user.description.identifier));
+		return [
+			new ExtensionPointUserDelta<T>(added.filter(user => !updatedIds.has(user.description.identifier)), removed, updated),
+			new ExtensionPointUserDelta<T>(updated, [], updated),
+		];
 	}
 
 	constructor(
 		public readonly added: readonly IExtensionPointUser<T>[],
 		public readonly removed: readonly IExtensionPointUser<T>[],
+		public readonly updated: readonly IExtensionPointUser<T>[] = [],
 	) { }
 }
 
@@ -139,8 +134,15 @@ export class ExtensionPoint<T> implements IExtensionPoint<T> {
 		};
 	}
 
-	acceptUsers(users: IExtensionPointUser<T>[]): void {
-		this._delta = ExtensionPointUserDelta.compute(this._users, users);
+	acceptUsers(users: IExtensionPointUser<T>[], updatedExtensions: ExtensionIdentifierSet = new ExtensionIdentifierSet()): void {
+		const [delta, readded] = ExtensionPointUserDelta.compute(this._users, users, updatedExtensions);
+		if (readded) {
+			const readdedIds = new ExtensionIdentifierSet(readded.added.map(user => user.description.identifier));
+			this._users = users.filter(user => !readdedIds.has(user.description.identifier));
+			this._delta = delta;
+			this._handle();
+		}
+		this._delta = readded ?? delta;
 		this._users = users;
 		this._handle();
 	}
@@ -179,8 +181,8 @@ export const schema: IJSONSchema = {
 			properties: {
 				'vscode': {
 					type: 'string',
-					description: nls.localize('vscode.extension.engines.vscode', 'For VS Code extensions, specifies the VS Code version that the extension is compatible with. Cannot be *. For example: ^0.10.5 indicates compatibility with a minimum VS Code version of 0.10.5.'),
-					default: '^1.22.0',
+					description: nls.localize('vscode.extension.engines.vscode', 'For VS Code extensions, specifies the VS Code version that the extension is compatible with. Cannot be *. For example: ^1.105.0 indicates compatibility with a minimum VS Code version of 1.105.0.'),
+					default: '^1.105.0',
 				}
 			}
 		},
@@ -266,7 +268,7 @@ export const schema: IJSONSchema = {
 				defaultSnippets: [
 					{
 						label: 'onWebviewPanel',
-						description: nls.localize('vscode.extension.activationEvents.onWebviewPanel', 'An activation event emmited when a webview is loaded of a certain viewType'),
+						description: nls.localize('vscode.extension.activationEvents.onWebviewPanel', 'An activation event emitted when a webview is loaded of a certain viewType'),
 						body: 'onWebviewPanel:viewType'
 					},
 					{
@@ -395,6 +397,16 @@ export const schema: IJSONSchema = {
 						description: nls.localize('vscode.extension.activationEvents.onChatParticipant', 'An activation event emitted when the specified chat participant is invoked.'),
 					},
 					{
+						label: 'onChatArtifactIntegration',
+						body: 'onChatArtifactIntegration',
+						description: nls.localize('vscode.extension.activationEvents.onChatArtifactIntegration', 'An activation event emitted when recorded chat artifacts are observed or an agent host that can use artifact integrations connects.'),
+					},
+					{
+						label: 'onChatContextProvider',
+						body: 'onChatContextProvider:${1:contextProviderId}',
+						description: nls.localize('vscode.extension.activationEvents.onChatContextProvider', 'An activation event emitted when the specified chat context provider is invoked.'),
+					},
+					{
 						label: 'onLanguageModelChatProvider',
 						body: 'onLanguageModelChatProvider:${1:vendor}',
 						description: nls.localize('vscode.extension.activationEvents.onLanguageModelChatProvider', 'An activation event emitted when a chat model provider for the given vendor is requested.'),
@@ -410,18 +422,13 @@ export const schema: IJSONSchema = {
 						description: nls.localize('vscode.extension.activationEvents.onTerminal', 'An activation event emitted when a terminal of the given shell type is opened.'),
 					},
 					{
-						label: 'onTerminalCompletionsRequested',
-						body: 'onTerminalCompletionsRequested',
-						description: nls.localize('vscode.extension.activationEvents.onTerminalCompletionsRequested', 'An activation event emitted when terminal completions are requested.'),
-					},
-					{
 						label: 'onTerminalShellIntegration',
 						body: 'onTerminalShellIntegration:${1:shellType}',
 						description: nls.localize('vscode.extension.activationEvents.onTerminalShellIntegration', 'An activation event emitted when terminal shell integration is activated for the given shell type.'),
 					},
 					{
 						label: 'onMcpCollection',
-						description: nls.localize('vscode.extension.activationEvents.onMcpCollection', 'An activation event emitted whenver a tool from the MCP server is requested.'),
+						description: nls.localize('vscode.extension.activationEvents.onMcpCollection', 'An activation event emitted whenever a tool from the MCP server is requested.'),
 						body: 'onMcpCollection:${2:collectionId}',
 					},
 					{
@@ -475,6 +482,15 @@ export const schema: IJSONSchema = {
 		},
 		extensionDependencies: {
 			description: nls.localize('vscode.extension.extensionDependencies', 'Dependencies to other extensions. The identifier of an extension is always ${publisher}.${name}. For example: vscode.csharp.'),
+			type: 'array',
+			uniqueItems: true,
+			items: {
+				type: 'string',
+				pattern: EXTENSION_IDENTIFIER_PATTERN
+			}
+		},
+		extensionAffinity: {
+			description: nls.localize('vscode.extension.extensionAffinity', 'Extensions that this extension should be colocated with in the same extension host process if possible. The identifier of an extension is always ${publisher}.${name}. For example: vscode.git.'),
 			type: 'array',
 			uniqueItems: true,
 			items: {
@@ -578,6 +594,20 @@ export const schema: IJSONSchema = {
 							markdownDescription: nls.localize('vscode.extension.capabilities.untrustedWorkspaces.description', "A description of how workspace trust affects the extensions behavior and why it is needed. This only applies when `supported` is not `true`."),
 						}
 					}
+				},
+				agentsWindow: {
+					description: nls.localize('vscode.extension.capabilities.agentsWindow', "Declares whether the extension should be enabled in the Agents window."),
+					type: 'object',
+					required: ['supported'],
+					defaultSnippets: [
+						{ body: { supported: true } },
+					],
+					properties: {
+						supported: {
+							markdownDescription: nls.localize('vscode.extension.capabilities.agentsWindow.supported', "Declares whether the extension supports running in the Agents window."),
+							type: 'boolean'
+						}
+					}
 				}
 			}
 		},
@@ -634,7 +664,7 @@ export type removeArray<T> = T extends Array<infer X> ? X : T;
 
 export interface IExtensionPointDescriptor<T> {
 	extensionPoint: string;
-	deps?: IExtensionPoint<any>[];
+	deps?: IExtensionPoint<unknown>[];
 	jsonSchema: IJSONSchema;
 	defaultExtensionKind?: ExtensionKind[];
 	canHandleResolver?: boolean;
@@ -665,7 +695,7 @@ export class ExtensionsRegistryImpl {
 		return result;
 	}
 
-	public getExtensionPoints(): ExtensionPoint<any>[] {
+	public getExtensionPoints(): ExtensionPoint<unknown>[] {
 		return Array.from(this._extensionPoints.values());
 	}
 }

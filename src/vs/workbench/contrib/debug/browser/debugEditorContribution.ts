@@ -429,18 +429,18 @@ export class DebugEditorContribution implements IDebugEditorContribution {
 	}
 
 	private preventDefaultEditorHover() {
-		if (this.defaultHoverLockout.value || this.editorHoverOptions?.enabled === false) {
+		if (this.defaultHoverLockout.value || this.editorHoverOptions?.enabled === 'off') {
 			return;
 		}
 
 		const hoverController = this.editor.getContribution<ContentHoverController>(ContentHoverController.ID);
 		hoverController?.hideContentHover();
 
-		this.editor.updateOptions({ hover: { enabled: false } });
+		this.editor.updateOptions({ hover: { enabled: 'off' } });
 		this.defaultHoverLockout.value = {
 			dispose: () => {
 				this.editor.updateOptions({
-					hover: { enabled: this.editorHoverOptions?.enabled ?? true }
+					hover: { enabled: this.editorHoverOptions?.enabled ?? 'on' }
 				});
 			}
 		};
@@ -460,7 +460,11 @@ export class DebugEditorContribution implements IDebugEditorContribution {
 		if (model) {
 			this.applyDocumentListeners(model, sf);
 			if (sf && this.uriIdentityService.extUri.isEqual(sf.source.uri, model.uri)) {
+				const hadExceptionWidget = !!this.exceptionWidget;
 				await this.toggleExceptionWidget();
+				if (hadExceptionWidget && !this.exceptionWidget) {
+					this.editor.revealRangeInCenterIfOutsideViewport(sf.range, ScrollType.Smooth);
+				}
 			} else {
 				this.hideHoverWidget();
 			}
@@ -666,7 +670,14 @@ export class DebugEditorContribution implements IDebugEditorContribution {
 	closeExceptionWidget(): void {
 		if (this.exceptionWidget) {
 			const shouldFocusEditor = this.exceptionWidget.hasFocus();
+			// Removing the zone shifts the lines below it. Keep the first visible line in place,
+			// as the editor may already be revealing another stack frame (#224676)
+			const firstVisibleLine = this.editor.getVisibleRanges()[0]?.startLineNumber;
+			const offset = firstVisibleLine ? this.editor.getScrollTop() - this.editor.getTopForLineNumber(firstVisibleLine) : 0;
 			this.exceptionWidget.dispose();
+			if (firstVisibleLine) {
+				this.editor.setScrollTop(this.editor.getTopForLineNumber(firstVisibleLine) + offset, ScrollType.Immediate);
+			}
 			this.exceptionWidget = undefined;
 			this.exceptionWidgetVisible.set(false);
 			if (shouldFocusEditor) {
@@ -891,7 +902,7 @@ export class DebugEditorContribution implements IDebugEditorContribution {
 
 			const scopes = await stackFrame.getMostSpecificScopes(stackFrame.range);
 			const scopesWithVariables = await Promise.all(scopes.map(async scope =>
-				({ scope, variables: await scope.getChildren() })));
+			({ scope, variables: await scope.getChildren() })));
 
 			// Map of inline values per line that's populated in scope order, from
 			// narrowest to widest. This is done to avoid duplicating values if
@@ -959,12 +970,9 @@ export class DebugEditorContribution implements IDebugEditorContribution {
 	}
 
 	dispose(): void {
-		if (this.hoverWidget) {
-			this.hoverWidget.dispose();
-		}
-		if (this.configurationWidget) {
-			this.configurationWidget.dispose();
-		}
+		this.hoverWidget?.dispose();
+		this.configurationWidget?.dispose();
+		this.exceptionWidget?.dispose();
 		this.toDispose = dispose(this.toDispose);
 	}
 }

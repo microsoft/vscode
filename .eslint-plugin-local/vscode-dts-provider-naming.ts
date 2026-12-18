@@ -3,12 +3,11 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import * as eslint from 'eslint';
-import { TSESTree } from '@typescript-eslint/utils';
+import type { Context, CreateRule, ESTree, RuleMeta, Visitor } from '@oxlint/plugins';
 
-export = new class ApiProviderNaming implements eslint.Rule.RuleModule {
+export default new class ApiProviderNaming implements CreateRule {
 
-	readonly meta: eslint.Rule.RuleMetaData = {
+	readonly meta: RuleMeta = {
 		messages: {
 			naming: 'A provider should only have functions like provideXYZ or resolveXYZ',
 		},
@@ -17,20 +16,20 @@ export = new class ApiProviderNaming implements eslint.Rule.RuleModule {
 
 	private static _providerFunctionNames = /^(provide|resolve|prepare).+/;
 
-	create(context: eslint.Rule.RuleContext): eslint.Rule.RuleListener {
+	create(context: Context): Visitor {
 
-		const config = <{ allowed: string[] }>context.options[0];
+		const config = context.options[0] as { allowed: string[] };
 		const allowed = new Set(config.allowed);
 
 		return {
-			['TSInterfaceDeclaration[id.name=/.+Provider/] TSMethodSignature']: (node: any) => {
-				const interfaceName = (<TSESTree.TSInterfaceDeclaration>(<TSESTree.Identifier>node).parent?.parent).id.name;
+			['TSInterfaceDeclaration[id.name=/.+Provider/] TSMethodSignature']: (node: ESTree.TSMethodSignature) => {
+				const interfaceName = (node.parent?.parent as ESTree.TSInterfaceDeclaration).id.name;
 				if (allowed.has(interfaceName)) {
 					// allowed
 					return;
 				}
 
-				const methodName = ((<TSESTree.TSMethodSignatureNonComputedName>node).key as TSESTree.Identifier).name;
+				const methodName = (node.key as ESTree.IdentifierName).name;
 
 				if (!ApiProviderNaming._providerFunctionNames.test(methodName)) {
 					context.report({

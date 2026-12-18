@@ -5,21 +5,22 @@
 
 import * as os from 'os';
 import * as path from 'path';
-import { Command, commands, Disposable, MessageOptions, Position, QuickPickItem, Range, SourceControlResourceState, TextDocumentShowOptions, TextEditor, Uri, ViewColumn, window, workspace, WorkspaceEdit, WorkspaceFolder, TimelineItem, env, Selection, TextDocumentContentProvider, InputBoxValidationSeverity, TabInputText, TabInputTextMerge, QuickPickItemKind, TextDocument, LogOutputChannel, l10n, Memento, UIKind, QuickInputButton, ThemeIcon, SourceControlHistoryItem, SourceControl, InputBoxValidationMessage, Tab, TabInputNotebook, QuickInputButtonLocation, languages, SourceControlArtifact } from 'vscode';
+import { Command, commands, Disposable, MessageOptions, Position, QuickPickItem, Range, SourceControlResourceState, TextDocumentShowOptions, TextEditor, Uri, ViewColumn, window, workspace, WorkspaceEdit, WorkspaceFolder, TimelineItem, env, Selection, TextDocumentContentProvider, InputBoxValidationSeverity, TabInputText, TabInputTextDiff, TabInputTextMerge, QuickPickItemKind, TextDocument, LogOutputChannel, l10n, Memento, UIKind, QuickInputButton, ThemeIcon, SourceControlHistoryItem, SourceControl, InputBoxValidationMessage, Tab, TabInputCustom, TabInputNotebook, TabInputNotebookDiff, QuickInputButtonLocation, languages, SourceControlArtifact, ProgressLocation } from 'vscode';
 import TelemetryReporter from '@vscode/extension-telemetry';
-import { uniqueNamesGenerator, adjectives, animals, colors, NumberDictionary } from '@joaomoreno/unique-names-generator';
-import { ForcePushMode, GitErrorCodes, RefType, Status, CommitOptions, RemoteSourcePublisher, Remote, Branch, Ref } from './api/git';
-import { Git, Stash, Worktree } from './git';
+import type { CommitOptions, RemoteSourcePublisher, Remote, Branch, Ref } from './api/git';
+import { ForcePushMode, GitErrorCodes, RefType, Status } from './api/git.constants';
+import { Git, GitError, Repository as GitRepository, Stash, Worktree } from './git';
 import { Model } from './model';
 import { GitResourceGroup, Repository, Resource, ResourceGroupType } from './repository';
 import { DiffEditorSelectionHunkToolbarContext, LineChange, applyLineChanges, getIndexDiffInformation, getModifiedRange, getWorkingTreeDiffInformation, intersectDiffWithRange, invertLineChange, toLineChanges, toLineRanges, compareLineChanges } from './staging';
 import { fromGitUri, toGitUri, isGitUri, toMergeUris, toMultiFileDiffEditorUris } from './uri';
-import { DiagnosticSeverityConfig, dispose, fromNow, getHistoryItemDisplayName, grep, isDefined, isDescendant, isLinuxSnap, isRemote, isWindows, pathEquals, relativePath, subject, toDiagnosticSeverity, truncate } from './util';
+import { coalesce, DiagnosticSeverityConfig, dispose, fromNow, getHistoryItemDisplayName, getStashDescription, grep, isDefined, isDescendant, isLinuxSnap, isRemote, isWindows, pathEquals, relativePath, subject, toDiagnosticSeverity, truncate } from './util';
 import { GitTimelineItem } from './timelineProvider';
 import { ApiRepository } from './api/api1';
 import { getRemoteSourceActions, pickRemoteSource } from './remoteSource';
 import { RemoteSourceAction } from './typings/git-base';
 import { CloneManager } from './cloneManager';
+import { getSafeNotificationMessage } from './notification';
 
 abstract class CheckoutCommandItem implements QuickPickItem {
 	abstract get label(): string;
@@ -56,19 +57,6 @@ class RefItemSeparator implements QuickPickItem {
 	}
 
 	constructor(private readonly refType: RefType) { }
-}
-
-class WorktreeItem implements QuickPickItem {
-
-	get label(): string {
-		return `$(list-tree) ${this.worktree.name}`;
-	}
-
-	get description(): string {
-		return this.worktree.path;
-	}
-
-	constructor(readonly worktree: Worktree) { }
 }
 
 class RefItem implements QuickPickItem {
@@ -119,6 +107,8 @@ class RefItem implements QuickPickItem {
 				return `refs/remotes/${this.ref.name}`;
 			case RefType.Tag:
 				return `refs/tags/${this.ref.name}`;
+			default:
+				throw new Error('Unknown ref type');
 		}
 	}
 	get refName(): string | undefined { return this.ref.name; }
@@ -240,25 +230,46 @@ class RemoteTagDeleteItem extends RefItem {
 	}
 }
 
+class WorktreeItem implements QuickPickItem {
+
+	get label(): string {
+		return `$(list-tree) ${this.worktree.name}`;
+	}
+
+	get description(): string | undefined {
+		return this.worktree.path;
+	}
+
+	constructor(readonly worktree: Worktree) { }
+}
+
 class WorktreeDeleteItem extends WorktreeItem {
+	override get description(): string | undefined {
+		if (!this.worktree.commitDetails) {
+			return undefined;
+		}
+
+		return coalesce([
+			this.worktree.detached ? l10n.t('detached') : this.worktree.ref.substring(11),
+			this.worktree.commitDetails.hash.substring(0, this.shortCommitLength),
+			this.worktree.commitDetails.message.split('\n')[0]
+		]).join(' \u2022 ');
+	}
+
+	get detail(): string {
+		return this.worktree.path;
+	}
+
+	constructor(worktree: Worktree, private readonly shortCommitLength: number) {
+		super(worktree);
+	}
+
 	async run(mainRepository: Repository): Promise<void> {
 		if (!this.worktree.path) {
 			return;
 		}
 
-		try {
-			await mainRepository.deleteWorktree(this.worktree.path);
-		} catch (err) {
-			if (err.gitErrorCode === GitErrorCodes.WorktreeContainsChanges) {
-				const forceDelete = l10n.t('Force Delete');
-				const message = l10n.t('The worktree contains modified or untracked files. Do you want to force delete?');
-				const choice = await window.showWarningMessage(message, { modal: true }, forceDelete);
-
-				if (choice === forceDelete) {
-					await mainRepository.deleteWorktree(this.worktree.path, { force: true });
-				}
-			}
-		}
+		await mainRepository.deleteWorktree(this.worktree.path);
 	}
 }
 
@@ -345,7 +356,7 @@ class RepositoryItem implements QuickPickItem {
 class StashItem implements QuickPickItem {
 	get label(): string { return `#${this.stash.index}: ${this.stash.description}`; }
 
-	get description(): string | undefined { return this.stash.branchName; }
+	get description(): string | undefined { return getStashDescription(this.stash); }
 
 	constructor(readonly stash: Stash) { }
 }
@@ -364,13 +375,12 @@ interface ScmCommand {
 
 const Commands: ScmCommand[] = [];
 
-function command(commandId: string, options: ScmCommandOptions = {}): Function {
-	return (value: any, context: ClassMethodDecoratorContext) => {
-		if (context.kind !== 'method') {
+function command(commandId: string, options: ScmCommandOptions = {}): MethodDecorator {
+	return (_target: any, key: string | symbol, descriptor: PropertyDescriptor): void => {
+		if (typeof descriptor.value !== 'function') {
 			throw new Error('not supported');
 		}
-		const key = context.name.toString();
-		Commands.push({ commandId, key, method: value, options });
+		Commands.push({ commandId, key: String(key), method: descriptor.value, options });
 	};
 }
 
@@ -694,18 +704,18 @@ async function evaluateDiagnosticsCommitHook(repository: Repository, options: Co
 	}
 
 	const resources: Uri[] = [];
-	if (repository.indexGroup.resourceStates.length > 0) {
+	if (repository.indexChanges.length > 0) {
 		// Staged files
-		resources.push(...repository.indexGroup.resourceStates.map(r => r.resourceUri));
+		resources.push(...repository.indexChanges.map(r => r.resourceUri));
 	} else if (options.all === 'tracked') {
 		// Tracked files
-		resources.push(...repository.workingTreeGroup.resourceStates
+		resources.push(...repository.workingTreeChanges
 			.filter(r => r.type !== Status.UNTRACKED && r.type !== Status.IGNORED)
 			.map(r => r.resourceUri));
 	} else {
 		// All files
-		resources.push(...repository.workingTreeGroup.resourceStates.map(r => r.resourceUri));
-		resources.push(...repository.untrackedGroup.resourceStates.map(r => r.resourceUri));
+		resources.push(...repository.workingTreeChanges.map(r => r.resourceUri));
+		resources.push(...repository.untrackedChanges.map(r => r.resourceUri));
 	}
 
 	const diagnostics: Map<Uri, number> = new Map();
@@ -774,8 +784,6 @@ export class CommandCenter {
 	private disposables: Disposable[];
 	private commandErrors = new CommandErrorOutputTextDocumentContentProvider();
 
-	private static readonly WORKTREE_ROOT_KEY = 'worktreeRoot';
-
 	constructor(
 		private git: Git,
 		private model: Model,
@@ -815,7 +823,7 @@ export class CommandCenter {
 
 	@command('git.openAllChanges', { repository: true })
 	async openChanges(repository: Repository): Promise<void> {
-		for (const resource of [...repository.workingTreeGroup.resourceStates, ...repository.untrackedGroup.resourceStates]) {
+		for (const resource of [...repository.workingTreeChanges, ...repository.untrackedChanges]) {
 			if (
 				resource.type === Status.DELETED || resource.type === Status.DELETED_BY_THEM ||
 				resource.type === Status.DELETED_BY_US || resource.type === Status.BOTH_DELETED
@@ -880,24 +888,38 @@ export class CommandCenter {
 			const oursDiffFile = oursDiff?.find(diff => diff.uri.fsPath === uri.fsPath);
 			const theirsDiffFile = theirsDiff?.find(diff => diff.uri.fsPath === uri.fsPath);
 
+			// use the original uri in case the file was renamed by theirs/ours
+			const currentFileUri = theirsDiffFile?.originalUri ?? uri;
+			const incomingFileUri = oursDiffFile?.originalUri ?? uri;
+
+			// The file might not exist at that path in the commit (ex: git placed it there
+			// because of a directory rename), in which case we keep using the index stage
+			const existsInCommit = async (fileUri: Uri, ref: string): Promise<boolean> => {
+				try {
+					await repo.getObjectDetails(ref, fileUri.fsPath);
+					return true;
+				} catch {
+					return false;
+				}
+			};
+
+			const [currentExists, incomingExists] = await Promise.all([
+				existsInCommit(currentFileUri, head.hash),
+				existsInCommit(incomingFileUri, rebaseOrMergeHead.hash)
+			]);
+
 			// ours (current branch and commit)
 			current.detail = head.refNames.map(s => s.replace(/^HEAD ->/, '')).join(', ');
 			current.description = '$(git-commit) ' + head.hash.substring(0, 7);
-			if (theirsDiffFile) {
-				// use the original uri in case the file was renamed by theirs
-				current.uri = toGitUri(theirsDiffFile.originalUri, head.hash);
-			} else {
-				current.uri = toGitUri(uri, head.hash);
+			if (currentExists) {
+				current.uri = toGitUri(currentFileUri, head.hash);
 			}
 
 			// theirs
 			incoming.detail = rebaseOrMergeHead.refNames.join(', ');
 			incoming.description = '$(git-commit) ' + rebaseOrMergeHead.hash.substring(0, 7);
-			if (oursDiffFile) {
-				// use the original uri in case the file was renamed by ours
-				incoming.uri = toGitUri(oursDiffFile.originalUri, rebaseOrMergeHead.hash);
-			} else {
-				incoming.uri = toGitUri(uri, rebaseOrMergeHead.hash);
+			if (incomingExists) {
+				incoming.uri = toGitUri(incomingFileUri, rebaseOrMergeHead.hash);
 			}
 
 		} catch (error) {
@@ -1023,13 +1045,101 @@ export class CommandCenter {
 	}
 
 	@command('git.clone')
-	async clone(url?: string, parentPath?: string, options?: { ref?: string }): Promise<void> {
-		await this.cloneManager.clone(url, { parentPath, ...options });
+	async clone(url?: string, parentPath?: string, options?: { ref?: string; postCloneAction?: 'none'; returnRepositoryPath?: boolean }): Promise<string | undefined> {
+		return this.cloneManager.clone(url, { parentPath, ...options });
 	}
 
 	@command('git.cloneRecursive')
 	async cloneRecursive(url?: string, parentPath?: string): Promise<void> {
 		await this.cloneManager.clone(url, { parentPath, recursive: true });
+	}
+
+	@command('_git.cloneRepository')
+	async cloneRepository(url: string, localPath: string, ref?: string): Promise<void> {
+		const opts = {
+			location: ProgressLocation.Notification,
+			title: l10n.t('Cloning git repository "{0}"...', url),
+			cancellable: true
+		};
+
+		const parentPath = path.dirname(localPath);
+		const targetName = path.basename(localPath);
+
+		await window.withProgress(
+			opts,
+			(progress, token) => this.model.git.clone(url, { parentPath, targetName, progress, ref }, token)
+		);
+	}
+
+	@command('_git.checkout')
+	async checkoutRepository(repositoryPath: string, treeish: string, detached?: boolean): Promise<void> {
+		const dotGit = await this.git.getRepositoryDotGit(repositoryPath);
+		const repo = new GitRepository(this.git, repositoryPath, undefined, dotGit, this.logger);
+		await repo.checkout(treeish, [], detached ? { detached: true } : {});
+	}
+
+	@command('_git.pull')
+	async pullRepository(repositoryPath: string): Promise<boolean> {
+		const dotGit = await this.git.getRepositoryDotGit(repositoryPath);
+		const repo = new GitRepository(this.git, repositoryPath, undefined, dotGit, this.logger);
+		return repo.pull();
+	}
+
+	@command('_git.fetchRepository')
+	async fetchRepository(repositoryPath: string): Promise<void> {
+		const dotGit = await this.git.getRepositoryDotGit(repositoryPath);
+		const repo = new GitRepository(this.git, repositoryPath, undefined, dotGit, this.logger);
+		await repo.fetch();
+	}
+
+	@command('_git.revParse')
+	async revParse(repositoryPath: string, ref: string): Promise<string> {
+		const dotGit = await this.git.getRepositoryDotGit(repositoryPath);
+		const repo = new GitRepository(this.git, repositoryPath, undefined, dotGit, this.logger);
+		const result = await repo.exec(['rev-parse', ref]);
+		return result.stdout.trim();
+	}
+
+	/** The email that git records as the author of new commits in the repository, if an identity is configured. */
+	@command('_git.getAuthorEmail')
+	async getAuthorEmail(repositoryUri: Uri): Promise<string | undefined> {
+		try {
+			// Resolve the repository without `{ repository: true }`: for a URI that matches no open
+			// repository, that shows a repository picker or a modal error to a background caller.
+			const repository = this.model.getRepository(repositoryUri);
+			if (!repository) {
+				return undefined;
+			}
+
+			const result = await this.git.exec(repository.root, ['var', 'GIT_AUTHOR_IDENT']);
+			return /<(?<email>[^>]*)>/.exec(result.stdout)?.groups?.email || undefined;
+		} catch {
+			return undefined;
+		}
+	}
+
+	@command('_git.revListCount')
+	async revListCount(repositoryPath: string, fromRef: string, toRef: string): Promise<number> {
+		const dotGit = await this.git.getRepositoryDotGit(repositoryPath);
+		const repo = new GitRepository(this.git, repositoryPath, undefined, dotGit, this.logger);
+		const result = await repo.exec(['rev-list', '--count', `${fromRef}..${toRef}`]);
+		return Number(result.stdout.trim()) || 0;
+	}
+
+	@command('_git.revParseAbbrevRef')
+	async revParseAbbrevRef(repositoryPath: string): Promise<string> {
+		const dotGit = await this.git.getRepositoryDotGit(repositoryPath);
+		const repo = new GitRepository(this.git, repositoryPath, undefined, dotGit, this.logger);
+		const result = await repo.exec(['rev-parse', '--abbrev-ref', 'HEAD']);
+		return result.stdout.trim();
+	}
+
+	@command('_git.mergeBranch')
+	async mergeBranch(repositoryPath: string, branch: string): Promise<string> {
+		const dotGit = await this.git.getRepositoryDotGit(repositoryPath);
+		const repo = new GitRepository(this.git, repositoryPath, undefined, dotGit, this.logger);
+		const result = await repo.exec(['merge', branch, '--no-edit']);
+		return result.stdout.trim();
 	}
 
 	@command('git.init')
@@ -1081,7 +1191,11 @@ export class CommandCenter {
 
 			if (homeUri.toString().startsWith(uri.toString())) {
 				const yes = l10n.t('Initialize Repository');
-				const answer = await window.showWarningMessage(l10n.t('This will create a Git repository in "{0}". Are you sure you want to continue?', uri.fsPath), yes);
+				const message = getSafeNotificationMessage(
+					l10n.t('This will create a Git repository in "{0}". Are you sure you want to continue?', uri.fsPath),
+					l10n.t('This will create a Git repository in the selected folder. Are you sure you want to continue?'),
+				);
+				const answer = await window.showWarningMessage(message, yes);
 
 				if (answer !== yes) {
 					return;
@@ -1149,7 +1263,7 @@ export class CommandCenter {
 			path = result[0].fsPath;
 		}
 
-		await this.model.openRepository(path, true);
+		await this.model.openRepository(path, { openIfClosed: true, openIfParent: true });
 	}
 
 	@command('git.reopenClosedRepositories', { repository: false })
@@ -1185,7 +1299,7 @@ export class CommandCenter {
 		}
 
 		for (const repository of closedRepositories) {
-			await this.model.openRepository(repository, true);
+			await this.model.openRepository(repository, { openIfClosed: true, openIfParent: true });
 		}
 	}
 
@@ -1320,7 +1434,10 @@ export class CommandCenter {
 		const title = `${basename} (HEAD)`;
 
 		if (!HEAD) {
-			window.showWarningMessage(l10n.t('HEAD version of "{0}" is not available.', path.basename(resource.resourceUri.fsPath)));
+			window.showWarningMessage(getSafeNotificationMessage(
+				l10n.t('HEAD version of "{0}" is not available.', basename),
+				l10n.t('HEAD version of this file is not available.'),
+			));
 			return;
 		}
 
@@ -1399,6 +1516,41 @@ export class CommandCenter {
 		await commands.executeCommand('vscode.open', Uri.file(path.join(repository.root, to)), { viewColumn: ViewColumn.Active });
 	}
 
+	@command('git.delete')
+	async delete(uri: Uri | undefined): Promise<void> {
+		const activeDocument = window.activeTextEditor?.document;
+		uri = uri ?? activeDocument?.uri;
+		if (!uri) {
+			return;
+		}
+
+		const repository = this.model.getRepository(uri);
+		if (!repository) {
+			return;
+		}
+
+		const allChangedResources = [
+			...repository.workingTreeChanges,
+			...repository.indexChanges,
+			...repository.mergeChanges,
+			...repository.untrackedChanges
+		];
+
+		// Check if file has uncommitted changes
+		const uriString = uri.toString();
+		if (allChangedResources.some(o => pathEquals(o.resourceUri.toString(), uriString))) {
+			window.showInformationMessage(l10n.t('Git: Delete can only be performed on committed files without uncommitted changes.'));
+			return;
+		}
+
+		await repository.rm([uri]);
+
+		// Close the active editor if it's not dirty
+		if (activeDocument && !activeDocument.isDirty && pathEquals(activeDocument.uri.toString(), uriString)) {
+			await commands.executeCommand('workbench.action.closeActiveEditor');
+		}
+	}
+
 	@command('git.stage')
 	async stage(...resourceStates: SourceControlResourceState[]): Promise<void> {
 		this.logger.debug(`[CommandCenter][stage] git.stage ${resourceStates.length} `);
@@ -1406,7 +1558,8 @@ export class CommandCenter {
 		resourceStates = resourceStates.filter(s => !!s);
 
 		if (resourceStates.length === 0 || (resourceStates[0] && !(resourceStates[0].resourceUri instanceof Uri))) {
-			const resource = this.getSCMResource();
+			// The editor title menu passes the resource of its editor group
+			const resource = this.getSCMResource(resourceStates[0] instanceof Uri ? resourceStates[0] : undefined);
 
 			this.logger.debug(`[CommandCenter][stage] git.stage.getSCMResource ${resource ? resource.resourceUri.toString() : null} `);
 
@@ -1462,7 +1615,7 @@ export class CommandCenter {
 
 	@command('git.stageAll', { repository: true })
 	async stageAll(repository: Repository): Promise<void> {
-		const resources = [...repository.workingTreeGroup.resourceStates, ...repository.untrackedGroup.resourceStates];
+		const resources = [...repository.workingTreeChanges, ...repository.untrackedChanges];
 		const uris = resources.map(r => r.resourceUri);
 
 		if (uris.length > 0) {
@@ -1474,7 +1627,7 @@ export class CommandCenter {
 
 	private async _stageDeletionConflict(repository: Repository, uri: Uri): Promise<void> {
 		const uriString = uri.toString();
-		const resource = repository.mergeGroup.resourceStates.filter(r => r.resourceUri.toString() === uriString)[0];
+		const resource = repository.mergeChanges.filter(r => r.resourceUri.toString() === uriString)[0];
 
 		if (!resource) {
 			return;
@@ -1509,7 +1662,7 @@ export class CommandCenter {
 
 	@command('git.stageAllTracked', { repository: true })
 	async stageAllTracked(repository: Repository): Promise<void> {
-		const resources = repository.workingTreeGroup.resourceStates
+		const resources = repository.workingTreeChanges
 			.filter(r => r.type !== Status.UNTRACKED && r.type !== Status.IGNORED);
 		const uris = resources.map(r => r.resourceUri);
 
@@ -1518,7 +1671,7 @@ export class CommandCenter {
 
 	@command('git.stageAllUntracked', { repository: true })
 	async stageAllUntracked(repository: Repository): Promise<void> {
-		const resources = [...repository.workingTreeGroup.resourceStates, ...repository.untrackedGroup.resourceStates]
+		const resources = [...repository.workingTreeChanges, ...repository.untrackedChanges]
 			.filter(r => r.type === Status.UNTRACKED || r.type === Status.IGNORED);
 		const uris = resources.map(r => r.resourceUri);
 
@@ -1527,7 +1680,7 @@ export class CommandCenter {
 
 	@command('git.stageAllMerge', { repository: true })
 	async stageAllMerge(repository: Repository): Promise<void> {
-		const resources = repository.mergeGroup.resourceStates.filter(s => s instanceof Resource) as Resource[];
+		const resources = repository.mergeChanges.filter(s => s instanceof Resource) as Resource[];
 		const { merge, unresolved, deletionConflicts } = await categorizeResourceByResolution(resources);
 
 		try {
@@ -1655,8 +1808,8 @@ export class CommandCenter {
 	}
 
 	@command('git.stageSelectedRanges')
-	async stageSelectedChanges(): Promise<void> {
-		const textEditor = window.activeTextEditor;
+	async stageSelectedChanges(uri?: Uri, context?: unknown): Promise<void> {
+		const textEditor = this.getTextEditor(uri, context);
 
 		if (!textEditor) {
 			return;
@@ -1702,9 +1855,9 @@ export class CommandCenter {
 		}
 
 		const resources = [
-			...repository.workingTreeGroup.resourceStates,
-			...repository.untrackedGroup.resourceStates]
-			.filter(r => r.multiFileDiffEditorModifiedUri?.toString() === uri.toString())
+			...repository.workingTreeChanges,
+			...repository.untrackedChanges]
+			.filter(r => r.multiFileDiffEditorModifiedUri?.toString() === uri.toString() || r.multiDiffEditorOriginalUri?.toString() === uri.toString())
 			.map(r => r.resourceUri);
 
 		if (resources.length === 0) {
@@ -1852,8 +2005,8 @@ export class CommandCenter {
 	}
 
 	@command('git.revertSelectedRanges')
-	async revertSelectedRanges(): Promise<void> {
-		const textEditor = window.activeTextEditor;
+	async revertSelectedRanges(uri?: Uri, context?: unknown): Promise<void> {
+		const textEditor = this.getTextEditor(uri, context);
 
 		if (!textEditor) {
 			return;
@@ -1915,7 +2068,8 @@ export class CommandCenter {
 		resourceStates = resourceStates.filter(s => !!s);
 
 		if (resourceStates.length === 0 || (resourceStates[0] && !(resourceStates[0].resourceUri instanceof Uri))) {
-			const resource = this.getSCMResource();
+			// The editor title menu passes the resource of its editor group
+			const resource = this.getSCMResource(resourceStates[0] instanceof Uri ? resourceStates[0] : undefined);
 
 			if (!resource) {
 				return;
@@ -1941,8 +2095,8 @@ export class CommandCenter {
 	}
 
 	@command('git.unstageSelectedRanges')
-	async unstageSelectedRanges(): Promise<void> {
-		const textEditor = window.activeTextEditor;
+	async unstageSelectedRanges(uri?: Uri, context?: unknown): Promise<void> {
+		const textEditor = this.getTextEditor(uri, context);
 
 		if (!textEditor) {
 			return;
@@ -1956,7 +2110,7 @@ export class CommandCenter {
 			return;
 		}
 
-		const resource = repository.indexGroup.resourceStates
+		const resource = repository.indexChanges
 			.find(r => pathEquals(r.resourceUri.fsPath, modifiedUri.fsPath));
 		if (!resource) {
 			return;
@@ -2014,8 +2168,8 @@ export class CommandCenter {
 			return;
 		}
 
-		const resources = repository.indexGroup.resourceStates
-			.filter(r => r.multiFileDiffEditorModifiedUri?.toString() === uri.toString())
+		const resources = repository.indexChanges
+			.filter(r => r.multiFileDiffEditorModifiedUri?.toString() === uri.toString() || r.multiDiffEditorOriginalUri?.toString() === uri.toString())
 			.map(r => r.resourceUri);
 
 		if (resources.length === 0) {
@@ -2108,12 +2262,12 @@ export class CommandCenter {
 
 	@command('git.cleanAll', { repository: true })
 	async cleanAll(repository: Repository): Promise<void> {
-		await this._cleanAll(repository.workingTreeGroup.resourceStates);
+		await this._cleanAll([...repository.workingTreeChanges]);
 	}
 
 	@command('git.cleanAllTracked', { repository: true })
 	async cleanAllTracked(repository: Repository): Promise<void> {
-		const resources = repository.workingTreeGroup.resourceStates
+		const resources = repository.workingTreeChanges
 			.filter(r => r.type !== Status.UNTRACKED && r.type !== Status.IGNORED);
 
 		if (resources.length === 0) {
@@ -2125,7 +2279,7 @@ export class CommandCenter {
 
 	@command('git.cleanAllUntracked', { repository: true })
 	async cleanAllUntracked(repository: Repository): Promise<void> {
-		const resources = [...repository.workingTreeGroup.resourceStates, ...repository.untrackedGroup.resourceStates]
+		const resources = [...repository.workingTreeChanges, ...repository.untrackedChanges]
 			.filter(r => r.type === Status.UNTRACKED || r.type === Status.IGNORED);
 
 		if (resources.length === 0) {
@@ -2265,18 +2419,17 @@ export class CommandCenter {
 		}
 
 		let enableSmartCommit = config.get<boolean>('enableSmartCommit') === true;
-		const enableCommitSigning = config.get<boolean>('enableCommitSigning') === true;
-		let noStagedChanges = repository.indexGroup.resourceStates.length === 0;
-		let noUnstagedChanges = repository.workingTreeGroup.resourceStates.length === 0;
+		let noStagedChanges = repository.indexChanges.length === 0;
+		let noUnstagedChanges = repository.workingTreeChanges.length === 0;
 
 		if (!opts.empty) {
 			if (promptToSaveFilesBeforeCommit !== 'never') {
 				let documents = workspace.textDocuments
 					.filter(d => !d.isUntitled && d.isDirty && isDescendant(repository.root, d.uri.fsPath));
 
-				if (promptToSaveFilesBeforeCommit === 'staged' || repository.indexGroup.resourceStates.length > 0) {
+				if (promptToSaveFilesBeforeCommit === 'staged' || repository.indexChanges.length > 0) {
 					documents = documents
-						.filter(d => repository.indexGroup.resourceStates.some(s => pathEquals(s.resourceUri.fsPath, d.uri.fsPath)));
+						.filter(d => repository.indexChanges.some(s => pathEquals(s.resourceUri.fsPath, d.uri.fsPath)));
 				}
 
 				if (documents.length > 0) {
@@ -2293,19 +2446,26 @@ export class CommandCenter {
 						// After saving the dirty documents, if there are any documents that are part of the
 						// index group we have to add them back in order for the saved changes to be committed
 						documents = documents
-							.filter(d => repository.indexGroup.resourceStates.some(s => pathEquals(s.resourceUri.fsPath, d.uri.fsPath)));
+							.filter(d => repository.indexChanges.some(s => pathEquals(s.resourceUri.fsPath, d.uri.fsPath)));
 						await repository.add(documents.map(d => d.uri));
 
-						noStagedChanges = repository.indexGroup.resourceStates.length === 0;
-						noUnstagedChanges = repository.workingTreeGroup.resourceStates.length === 0;
+						noStagedChanges = repository.indexChanges.length === 0;
+						noUnstagedChanges = repository.workingTreeChanges.length === 0;
 					} else if (pick !== commit) {
 						return; // do not commit on cancel
 					}
 				}
 			}
 
+			// a merge/rebase can be continued as is when its only unstaged changes are untracked files
+			const canContinueWithoutStaging = (repository.mergeInProgress || repository.rebaseCommit !== undefined)
+				&& repository.workingTreeChanges.every(r => r.type === Status.UNTRACKED);
+
+			// a merge with all conflicts resolved can be committed even if the index matches HEAD
+			const mergeReadyToCommit = repository.mergeInProgress && repository.mergeChanges.length === 0;
+
 			// no changes, and the user has not configured to commit all in this case
-			if (!noUnstagedChanges && noStagedChanges && !enableSmartCommit && !opts.all && !opts.amend) {
+			if (!noUnstagedChanges && noStagedChanges && !enableSmartCommit && !opts.all && !opts.amend && !canContinueWithoutStaging && !mergeReadyToCommit) {
 				const suggestSmartCommit = config.get<boolean>('suggestSmartCommit') === true;
 
 				if (!suggestSmartCommit) {
@@ -2335,12 +2495,13 @@ export class CommandCenter {
 
 			// smart commit
 			if (enableSmartCommit && !opts.all) {
-				opts = { ...opts, all: noStagedChanges };
+				opts = { ...opts, all: noStagedChanges && !mergeReadyToCommit };
 			}
 		}
 
-		// enable signing of commits if configured
-		opts.signCommit = enableCommitSigning;
+		// Enable signing of commits if the setting is enabled. If the setting is not enabled,
+		// we set the option to undefined so that we let git use the repository/global config.
+		opts.signCommit = config.get<boolean>('enableCommitSigning') === true ? true : undefined;
 
 		if (config.get<boolean>('alwaysSignOff')) {
 			opts.signoff = true;
@@ -2363,7 +2524,7 @@ export class CommandCenter {
 				// or no staged changes and not `all`
 				|| (!opts.all && noStagedChanges)
 				// no staged changes and no tracked unstaged changes
-				|| (noStagedChanges && smartCommitChanges === 'tracked' && repository.workingTreeGroup.resourceStates.every(r => r.type === Status.UNTRACKED))
+				|| (noStagedChanges && smartCommitChanges === 'tracked' && repository.workingTreeChanges.every(r => r.type === Status.UNTRACKED))
 			)
 			// amend allows changing only the commit message
 			&& !opts.amend
@@ -2431,7 +2592,7 @@ export class CommandCenter {
 			let pick: string | undefined = commitToNewBranch;
 
 			if (branchProtectionPrompt === 'alwaysPrompt') {
-				const message = l10n.t('You are trying to commit to a protected branch and you might not have permission to push your commits to the remote.\n\nHow would you like to proceed?');
+				const message = l10n.t('You are trying to commit to a protected branch. How would you like to proceed?');
 				const commit = l10n.t('Commit Anyway');
 
 				pick = await window.showWarningMessage(message, { modal: true }, commitToNewBranch, commit);
@@ -2454,7 +2615,7 @@ export class CommandCenter {
 	}
 
 	private async commitWithAnyInput(repository: Repository, opts: CommitOptions): Promise<void> {
-		const message = repository.inputBox.value;
+		const message = repository.inputBoxValue;
 		const root = Uri.file(repository.root);
 		const config = workspace.getConfiguration('git', root);
 
@@ -2661,7 +2822,7 @@ export class CommandCenter {
 
 	@command('git.restoreCommitTemplate', { repository: true })
 	async restoreCommitTemplate(repository: Repository): Promise<void> {
-		repository.inputBox.value = await repository.getCommitTemplate();
+		repository.inputBoxValue = await repository.getCommitTemplate();
 	}
 
 	@command('git.undoCommit', { repository: true })
@@ -2691,7 +2852,7 @@ export class CommandCenter {
 			await this.unstageAll(repository);
 		}
 
-		repository.inputBox.value = commit.message;
+		repository.inputBoxValue = commit.message;
 	}
 
 	@command('git.checkout', { repository: true })
@@ -2709,19 +2870,18 @@ export class CommandCenter {
 		const config = workspace.getConfiguration('git', Uri.file(repository.root));
 		const pullBeforeCheckout = config.get<boolean>('pullBeforeCheckout', false) === true;
 
-		// Branch, tag
-		if (historyItemRef.id.startsWith('refs/heads/') || historyItemRef.id.startsWith('refs/tags/')) {
-			await repository.checkout(historyItemRef.name, { pullBeforeCheckout });
-			return;
+		let name = historyItemRef.name;
+		if (!historyItemRef.id.startsWith('refs/heads/') && !historyItemRef.id.startsWith('refs/tags/')) {
+			const branches = await repository.findTrackingBranches(name);
+			if (branches.length === 0) {
+				await this.runCheckout(repository, () => repository.checkoutTracking(name));
+				return;
+			}
+
+			name = branches[0].name!;
 		}
 
-		// Remote branch
-		const branches = await repository.findTrackingBranches(historyItemRef.name);
-		if (branches.length > 0) {
-			await repository.checkout(branches[0].name!, { pullBeforeCheckout });
-		} else {
-			await repository.checkoutTracking(historyItemRef.name);
-		}
+		await this.runCheckout(repository, () => repository.checkout(name, { pullBeforeCheckout }));
 	}
 
 	@command('git.checkoutDetached', { repository: true })
@@ -2738,9 +2898,9 @@ export class CommandCenter {
 	}
 
 	private async _checkout(repository: Repository, opts?: { detached?: boolean; treeish?: string }): Promise<boolean> {
-		if (typeof opts?.treeish === 'string') {
-			await repository.checkout(opts?.treeish, opts);
-			return true;
+		const treeish = opts?.treeish;
+		if (typeof treeish === 'string') {
+			return this.runCheckout(repository, () => repository.checkout(treeish, opts));
 		}
 
 		const createBranch = new CreateBranchItem();
@@ -2815,53 +2975,38 @@ export class CommandCenter {
 			return this._checkout(repository, { detached: true });
 		} else {
 			const item = choice as CheckoutItem;
+			return this.runCheckout(repository, () => item.run(repository, opts));
+		}
 
-			try {
-				await item.run(repository, opts);
-			} catch (err) {
-				if (err.gitErrorCode !== GitErrorCodes.DirtyWorkTree && err.gitErrorCode !== GitErrorCodes.WorktreeBranchAlreadyUsed) {
-					throw err;
-				}
+		return true;
+	}
 
-				if (err.gitErrorCode === GitErrorCodes.WorktreeBranchAlreadyUsed) {
-					// Not checking out in a worktree (use standard error handling)
-					if (!repository.dotGit.commonPath) {
-						await this.handleWorktreeBranchAlreadyUsed(err);
-						return false;
-					}
+	private async runCheckout(repository: Repository, checkout: () => Promise<void>): Promise<boolean> {
+		try {
+			await checkout();
+		} catch (err) {
+			if (err.gitErrorCode === GitErrorCodes.WorktreeBranchAlreadyUsed) {
+				await this.handleWorktreeBranchAlreadyUsed(err, repository);
+				return false;
+			}
 
-					// Check out in a worktree (check if worktree's main repository is open in workspace and if branch is already checked out in main repository)
-					const commonPath = path.dirname(repository.dotGit.commonPath);
-					if (workspace.workspaceFolders && workspace.workspaceFolders.some(folder => pathEquals(folder.uri.fsPath, commonPath))) {
-						const mainRepository = this.model.getRepository(commonPath);
-						if (mainRepository && item.refName && item.refName.replace(`${item.refRemote}/`, '') === mainRepository.HEAD?.name) {
-							const message = l10n.t('Branch "{0}" is already checked out in the current window.', item.refName);
-							await window.showErrorMessage(message, { modal: true });
-							return false;
-						}
-					}
+			if (err.gitErrorCode !== GitErrorCodes.DirtyWorkTree) {
+				throw err;
+			}
 
-					// Check out in a worktree, (branch is already checked out in existing worktree)
-					await this.handleWorktreeBranchAlreadyUsed(err);
-					return false;
-				}
+			const stash = l10n.t('Stash & Checkout');
+			const migrate = l10n.t('Migrate Changes');
+			const force = l10n.t('Force Checkout');
+			const choice = await window.showWarningMessage(l10n.t('Your local changes would be overwritten by checkout.'), { modal: true }, stash, migrate, force);
 
-				const stash = l10n.t('Stash & Checkout');
-				const migrate = l10n.t('Migrate Changes');
-				const force = l10n.t('Force Checkout');
-				const choice = await window.showWarningMessage(l10n.t('Your local changes would be overwritten by checkout.'), { modal: true }, stash, migrate, force);
+			if (choice === force) {
+				await this.cleanAll(repository);
+				await checkout();
+			} else if ((choice === stash || choice === migrate) && await this._stash(repository, true)) {
+				await checkout();
 
-				if (choice === force) {
-					await this.cleanAll(repository);
-					await item.run(repository, opts);
-				} else if (choice === stash || choice === migrate) {
-					if (await this._stash(repository, true)) {
-						await item.run(repository, opts);
-
-						if (choice === migrate) {
-							await this.stashPopLatest(repository);
-						}
-					}
+				if (choice === migrate) {
+					await this.stashPopLatest(repository);
 				}
 			}
 		}
@@ -2879,48 +3024,6 @@ export class CommandCenter {
 		await this._branch(repository, undefined, true);
 	}
 
-	private async generateRandomBranchName(repository: Repository, separator: string): Promise<string> {
-		const config = workspace.getConfiguration('git');
-		const branchRandomNameDictionary = config.get<string[]>('branchRandomName.dictionary')!;
-
-		const dictionaries: string[][] = [];
-		for (const dictionary of branchRandomNameDictionary) {
-			if (dictionary.toLowerCase() === 'adjectives') {
-				dictionaries.push(adjectives);
-			}
-			if (dictionary.toLowerCase() === 'animals') {
-				dictionaries.push(animals);
-			}
-			if (dictionary.toLowerCase() === 'colors') {
-				dictionaries.push(colors);
-			}
-			if (dictionary.toLowerCase() === 'numbers') {
-				dictionaries.push(NumberDictionary.generate({ length: 3 }));
-			}
-		}
-
-		if (dictionaries.length === 0) {
-			return '';
-		}
-
-		// 5 attempts to generate a random branch name
-		for (let index = 0; index < 5; index++) {
-			const randomName = uniqueNamesGenerator({
-				dictionaries,
-				length: dictionaries.length,
-				separator
-			});
-
-			// Check for local ref conflict
-			const refs = await repository.getRefs({ pattern: `refs/heads/${randomName}` });
-			if (refs.length === 0) {
-				return randomName;
-			}
-		}
-
-		return '';
-	}
-
 	private async promptForBranchName(repository: Repository, defaultName?: string, initialValue?: string): Promise<string> {
 		const config = workspace.getConfiguration('git');
 		const branchPrefix = config.get<string>('branchPrefix')!;
@@ -2934,8 +3037,7 @@ export class CommandCenter {
 		}
 
 		const getBranchName = async (): Promise<string> => {
-			const branchName = branchRandomNameEnabled ? await this.generateRandomBranchName(repository, branchWhitespaceChar) : '';
-			return `${branchPrefix}${branchName}`;
+			return await repository.generateRandomBranchName() ?? branchPrefix;
 		};
 
 		const getValueSelection = (value: string): [number, number] | undefined => {
@@ -3116,13 +3218,16 @@ export class CommandCenter {
 			return;
 		}
 
-		const title = `${repository.historyProvider.currentHistoryItemRemoteRef.name} ↔ ${getHistoryItemDisplayName(historyItem)}`;
-
 		await this._openChangesBetweenRefs(
 			repository,
-			repository.historyProvider.currentHistoryItemRemoteRef.revision,
-			historyItem.id,
-			title);
+			{
+				id: repository.historyProvider.currentHistoryItemRemoteRef.revision,
+				displayId: repository.historyProvider.currentHistoryItemRemoteRef.name
+			},
+			{
+				id: historyItem.id,
+				displayId: getHistoryItemDisplayName(historyItem)
+			});
 	}
 
 	@command('git.graph.compareWithMergeBase', { repository: true })
@@ -3131,13 +3236,16 @@ export class CommandCenter {
 			return;
 		}
 
-		const title = `${repository.historyProvider.currentHistoryItemBaseRef.name} ↔ ${getHistoryItemDisplayName(historyItem)}`;
-
 		await this._openChangesBetweenRefs(
 			repository,
-			repository.historyProvider.currentHistoryItemBaseRef.name,
-			historyItem.id,
-			title);
+			{
+				id: repository.historyProvider.currentHistoryItemBaseRef.revision,
+				displayId: repository.historyProvider.currentHistoryItemBaseRef.name
+			},
+			{
+				id: historyItem.id,
+				displayId: getHistoryItemDisplayName(historyItem)
+			});
 	}
 
 	@command('git.graph.compareRef', { repository: true })
@@ -3168,38 +3276,41 @@ export class CommandCenter {
 			return;
 		}
 
-		const title = `${sourceRef.ref.name} ↔ ${getHistoryItemDisplayName(historyItem)}`;
-
 		await this._openChangesBetweenRefs(
 			repository,
-			sourceRef.ref.commit,
-			historyItem.id,
-			title);
+			{
+				id: sourceRef.ref.commit,
+				displayId: sourceRef.ref.name
+			},
+			{
+				id: historyItem.id,
+				displayId: getHistoryItemDisplayName(historyItem)
+			});
 	}
 
-	private async _openChangesBetweenRefs(repository: Repository, ref1: string | undefined, ref2: string | undefined, title: string): Promise<void> {
-		if (!repository || !ref1 || !ref2) {
+	private async _openChangesBetweenRefs(repository: Repository, ref1: { id: string | undefined; displayId: string | undefined }, ref2: { id: string | undefined; displayId: string | undefined }): Promise<void> {
+		if (!repository || !ref1.id || !ref2.id) {
 			return;
 		}
 
 		try {
-			const changes = await repository.diffBetween2(ref1, ref2);
+			const changes = await repository.diffBetweenWithStats(ref1.id, ref2.id);
 
 			if (changes.length === 0) {
-				window.showInformationMessage(l10n.t('There are no changes between "{0}" and "{1}".', ref1, ref2));
+				window.showInformationMessage(l10n.t('There are no changes between "{0}" and "{1}".', ref1.displayId ?? ref1.id, ref2.displayId ?? ref2.id));
 				return;
 			}
 
-			const multiDiffSourceUri = Uri.from({ scheme: 'git-ref-compare', path: `${repository.root}/${ref1}..${ref2}` });
-			const resources = changes.map(change => toMultiFileDiffEditorUris(change, ref1, ref2));
+			const multiDiffSourceUri = Uri.from({ scheme: 'git-ref-compare', path: `${repository.root}/${ref1.id}..${ref2.id}` });
+			const resources = changes.map(change => toMultiFileDiffEditorUris(change, ref1.id!, ref2.id!));
 
 			await commands.executeCommand('_workbench.openMultiDiffEditor', {
 				multiDiffSourceUri,
-				title,
+				title: `${ref1.displayId ?? ref1.id} \u2194 ${ref2.displayId ?? ref2.id}`,
 				resources
 			});
 		} catch (err) {
-			window.showErrorMessage(l10n.t('Failed to open changes between "{0}" and "{1}": {2}', ref1, ref2, err.message));
+			window.showErrorMessage(l10n.t('Failed to open changes between "{0}" and "{1}": {2}', ref1.displayId ?? ref1.id, ref2.displayId ?? ref2.id, err.message));
 		}
 	}
 
@@ -3363,24 +3474,7 @@ export class CommandCenter {
 
 	@command('git.createTag', { repository: true })
 	async createTag(repository: Repository, historyItem?: SourceControlHistoryItem): Promise<void> {
-		const inputTagName = await window.showInputBox({
-			placeHolder: l10n.t('Tag name'),
-			prompt: l10n.t('Please provide a tag name'),
-			ignoreFocusOut: true
-		});
-
-		if (!inputTagName) {
-			return;
-		}
-
-		const inputMessage = await window.showInputBox({
-			placeHolder: l10n.t('Message'),
-			prompt: l10n.t('Please provide a message to annotate the tag'),
-			ignoreFocusOut: true
-		});
-
-		const name = inputTagName.replace(/^\.|\/\.|\.\.|~|\^|:|\/$|\.lock$|\.lock\/|\\|\*|\s|^\s*$|\.$/g, '-');
-		await repository.tag({ name, message: inputMessage, ref: historyItem?.id });
+		await this._createTag(repository, historyItem?.id);
 	}
 
 	@command('git.deleteTag', { repository: true })
@@ -3406,89 +3500,43 @@ export class CommandCenter {
 
 	@command('git.migrateWorktreeChanges', { repository: true, repositoryFilter: ['repository', 'submodule'] })
 	async migrateWorktreeChanges(repository: Repository): Promise<void> {
-		const worktreePicks = async (): Promise<WorktreeItem[] | QuickPickItem[]> => {
-			const worktrees = await repository.getWorktrees();
-			return worktrees.length === 0
-				? [{ label: l10n.t('$(info) This repository has no worktrees.') }]
-				: worktrees.map(worktree => new WorktreeItem(worktree));
-		};
+		let worktreePath: string;
 
-		const placeHolder = l10n.t('Select a worktree to migrate changes from');
-		const choice = await this.pickRef<WorktreeItem | QuickPickItem>(worktreePicks(), placeHolder);
+		const worktrees = (await repository.getWorktrees()).filter(worktree => !worktree.main);
+		if (worktrees.length === 1) {
+			worktreePath = worktrees[0].path;
+		} else {
+			const worktreePicks = async (): Promise<WorktreeItem[] | QuickPickItem[]> => {
+				return worktrees.length === 0
+					? [{ label: l10n.t('$(info) This repository has no worktrees.') }]
+					: worktrees.map(worktree => new WorktreeItem(worktree));
+			};
 
-		if (!choice || !(choice instanceof WorktreeItem)) {
-			return;
-		}
+			const placeHolder = l10n.t('Select a worktree to migrate changes from');
+			const choice = await this.pickRef<WorktreeItem | QuickPickItem>(worktreePicks(), placeHolder);
 
-		const worktreeRepository = this.model.getRepository(choice.worktree.path);
-		if (!worktreeRepository) {
-			return;
-		}
-
-		if (worktreeRepository.indexGroup.resourceStates.length === 0 &&
-			worktreeRepository.workingTreeGroup.resourceStates.length === 0 &&
-			worktreeRepository.untrackedGroup.resourceStates.length === 0) {
-			await window.showInformationMessage(l10n.t('There are no changes in the selected worktree to migrate.'));
-			return;
-		}
-
-		const worktreeChangedFilePaths = [
-			...worktreeRepository.indexGroup.resourceStates,
-			...worktreeRepository.workingTreeGroup.resourceStates,
-			...worktreeRepository.untrackedGroup.resourceStates
-		].map(resource => path.relative(worktreeRepository.root, resource.resourceUri.fsPath));
-
-		const targetChangedFilePaths = [
-			...repository.workingTreeGroup.resourceStates,
-			...repository.untrackedGroup.resourceStates
-		].map(resource => path.relative(repository.root, resource.resourceUri.fsPath));
-
-		// Detect overlapping unstaged files in worktree stash and target repository
-		const conflicts = worktreeChangedFilePaths.filter(path => targetChangedFilePaths.includes(path));
-
-		// Check for 'LocalChangesOverwritten' error
-		if (conflicts.length > 0) {
-			const maxFilesShown = 5;
-			const filesToShow = conflicts.slice(0, maxFilesShown);
-			const remainingCount = conflicts.length - maxFilesShown;
-
-			const fileList = filesToShow.join('\n ') +
-				(remainingCount > 0 ? l10n.t('\n and {0} more file{1}...', remainingCount, remainingCount > 1 ? 's' : '') : '');
-
-			const message = l10n.t('Your local changes to the following files would be overwritten by merge:\n {0}\n\nPlease stage, commit, or stash your changes in the repository before migrating changes.', fileList);
-			await window.showErrorMessage(message, { modal: true });
-			return;
-		}
-
-		const message = l10n.t('Proceed with migrating changes to the current repository?');
-		const detail = l10n.t('This will apply the worktree\'s changes to this repository and discard changes in the worktree.\nThis is IRREVERSIBLE!');
-		const proceed = l10n.t('Proceed');
-		const pick = await window.showWarningMessage(message, { modal: true, detail }, proceed);
-		if (pick !== proceed) {
-			return;
-		}
-
-		await worktreeRepository.createStash(undefined, true);
-		const stashes = await worktreeRepository.getStashes();
-
-		try {
-			await repository.applyStash(stashes[0].index);
-			worktreeRepository.dropStash(stashes[0].index);
-		} catch (err) {
-			if (err.gitErrorCode !== GitErrorCodes.StashConflict) {
-				await worktreeRepository.popStash();
-				throw err;
+			if (!choice || !(choice instanceof WorktreeItem)) {
+				return;
 			}
-			repository.isWorktreeMigrating = true;
 
-			const message = l10n.t('There are merge conflicts from migrating changes. Please resolve them before committing.');
-			const show = l10n.t('Show Changes');
-			const choice = await window.showWarningMessage(message, show);
-			if (choice === show) {
-				await commands.executeCommand('workbench.view.scm');
-			}
-			worktreeRepository.dropStash(stashes[0].index);
+			worktreePath = choice.worktree.path;
 		}
+
+		// The worktree is not open when it was created outside of VS Code
+		// and `git.detectWorktrees` is disabled, so open it to read its changes
+		let worktreeRepository = this.model.getRepository(worktreePath);
+		if (!worktreeRepository || worktreeRepository.kind !== 'worktree') {
+			worktreeRepository = await this.model.openRepository(worktreePath, { openIfClosed: true, openIfParent: true });
+			await worktreeRepository?.status();
+		}
+
+		if (!worktreeRepository || worktreeRepository.kind !== 'worktree') {
+			return;
+		}
+
+		await repository.migrateChanges(worktreeRepository.root, {
+			confirmation: true, deleteFromSource: true, untracked: true
+		});
 	}
 
 	@command('git.openWorktreeMergeEditor')
@@ -3507,111 +3555,8 @@ export class CommandCenter {
 		});
 	}
 
-	@command('git.createWorktreeWithDefaults', { repository: true, repositoryFilter: ['repository'] })
-	async createWorktreeWithDefaults(
-		repository: Repository,
-		commitish: string = 'HEAD'
-	): Promise<string | undefined> {
-		const config = workspace.getConfiguration('git');
-		const branchPrefix = config.get<string>('branchPrefix', '');
-
-		// Generate branch name if not provided
-		let branch = await this.generateRandomBranchName(repository, '-');
-		if (!branch) {
-			// Fallback to timestamp-based name if random generation fails
-			const timestamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
-			branch = `${branchPrefix}worktree-${timestamp}`;
-		}
-
-		// Ensure branch name starts with prefix if configured
-		if (branchPrefix && !branch.startsWith(branchPrefix)) {
-			branch = branchPrefix + branch;
-		}
-
-		// Create worktree name from branch name
-		const worktreeName = branch.startsWith(branchPrefix)
-			? branch.substring(branchPrefix.length).replace(/\//g, '-')
-			: branch.replace(/\//g, '-');
-
-		// Determine default worktree path
-		const defaultWorktreeRoot = this.globalState.get<string>(`${CommandCenter.WORKTREE_ROOT_KEY}:${repository.root}`);
-		const defaultWorktreePath = defaultWorktreeRoot
-			? path.join(defaultWorktreeRoot, worktreeName)
-			: path.join(path.dirname(repository.root), `${path.basename(repository.root)}.worktrees`, worktreeName);
-
-		// Check if worktree already exists at this path
-		const existingWorktree = repository.worktrees.find(worktree =>
-			pathEquals(path.normalize(worktree.path), path.normalize(defaultWorktreePath))
-		);
-
-		if (existingWorktree) {
-			// Generate unique path by appending a number
-			let counter = 1;
-			let uniquePath = `${defaultWorktreePath}-${counter}`;
-			while (repository.worktrees.some(wt => pathEquals(path.normalize(wt.path), path.normalize(uniquePath)))) {
-				counter++;
-				uniquePath = `${defaultWorktreePath}-${counter}`;
-			}
-			const finalWorktreePath = uniquePath;
-
-			try {
-				await repository.addWorktree({ path: finalWorktreePath, branch, commitish });
-
-				// Update worktree root in global state
-				const worktreeRoot = path.dirname(finalWorktreePath);
-				if (worktreeRoot !== defaultWorktreeRoot) {
-					this.globalState.update(`${CommandCenter.WORKTREE_ROOT_KEY}:${repository.root}`, worktreeRoot);
-				}
-
-				return finalWorktreePath;
-			} catch (err) {
-				// Return undefined on failure
-				return undefined;
-			}
-		}
-
-		try {
-			await repository.addWorktree({ path: defaultWorktreePath, branch, commitish });
-
-			// Update worktree root in global state
-			const worktreeRoot = path.dirname(defaultWorktreePath);
-			if (worktreeRoot !== defaultWorktreeRoot) {
-				this.globalState.update(`${CommandCenter.WORKTREE_ROOT_KEY}:${repository.root}`, worktreeRoot);
-			}
-
-			return defaultWorktreePath;
-		} catch (err) {
-			// Return undefined on failure
-			return undefined;
-		}
-	}
-
-	@command('git.createWorktree')
-	async createWorktree(repository: any): Promise<void> {
-		repository = this.model.getRepository(repository);
-
-		if (!repository) {
-			// Single repository/submodule/worktree
-			if (this.model.repositories.length === 1) {
-				repository = this.model.repositories[0];
-			}
-		}
-
-		if (!repository) {
-			// Single repository/submodule
-			const repositories = this.model.repositories
-				.filter(r => r.kind === 'repository' || r.kind === 'submodule');
-
-			if (repositories.length === 1) {
-				repository = repositories[0];
-			}
-		}
-
-		if (!repository) {
-			// Multiple repositories/submodules
-			repository = await this.model.pickRepository(['repository', 'submodule']);
-		}
-
+	@command('git.createWorktree', { repository: true, repositoryFilter: ['repository', 'submodule'] })
+	async createWorktree(repository?: Repository): Promise<void> {
 		if (!repository) {
 			return;
 		}
@@ -3619,9 +3564,50 @@ export class CommandCenter {
 		await this._createWorktree(repository);
 	}
 
-	private async _createWorktree(repository: Repository): Promise<void> {
+	async _createWorktree(repository: Repository): Promise<void> {
 		const config = workspace.getConfiguration('git');
 		const branchPrefix = config.get<string>('branchPrefix')!;
+
+		// Get commitish and branch for the new worktree
+		const worktreeDetails = await this.getWorktreeCommitishAndBranch(repository);
+		if (!worktreeDetails) {
+			return;
+		}
+
+		const { commitish, branch } = worktreeDetails;
+		const worktreeName = ((branch ?? commitish).startsWith(branchPrefix)
+			? (branch ?? commitish).substring(branchPrefix.length).replace(/\//g, '-')
+			: (branch ?? commitish).replace(/\//g, '-'));
+
+		// Get path for the new worktree
+		const worktreePath = await this.getWorktreePath(repository, worktreeName);
+		if (!worktreePath) {
+			return;
+		}
+
+		try {
+			const createdWorktreePath = await repository.createWorktree({ path: worktreePath, branch, commitish: commitish });
+
+			// Remember the location picked by the user so that it is used as the default next time
+			const worktreeRootStorageKey = `${Repository.WORKTREE_ROOT_STORAGE_KEY}:${repository.root}`;
+			const worktreeRoot = path.dirname(createdWorktreePath);
+			const lastWorktreeRoot = this.globalState.get<string>(worktreeRootStorageKey);
+			if (!lastWorktreeRoot || !pathEquals(worktreeRoot, lastWorktreeRoot)) {
+				await this.globalState.update(worktreeRootStorageKey, worktreeRoot);
+			}
+		} catch (err) {
+			if (err instanceof GitError && err.gitErrorCode === GitErrorCodes.WorktreeAlreadyExists) {
+				await this.handleWorktreeAlreadyExists(err);
+			} else if (err instanceof GitError && err.gitErrorCode === GitErrorCodes.WorktreeBranchAlreadyUsed) {
+				await this.handleWorktreeBranchAlreadyUsed(err);
+			} else {
+				throw err;
+			}
+		}
+	}
+
+	private async getWorktreeCommitishAndBranch(repository: Repository): Promise<{ commitish: string; branch: string | undefined } | undefined> {
+		const config = workspace.getConfiguration('git', Uri.file(repository.root));
 		const showRefDetails = config.get<boolean>('showReferenceDetails') === true;
 
 		const createBranch = new CreateBranchItem();
@@ -3640,23 +3626,21 @@ export class CommandCenter {
 		const choice = await this.pickRef(getBranchPicks(), placeHolder);
 
 		if (!choice) {
-			return;
+			return undefined;
 		}
 
-		let branch: string | undefined = undefined;
-		let commitish: string;
-
 		if (choice === createBranch) {
-			branch = await this.promptForBranchName(repository);
-
+			// Create new branch
+			const branch = await this.promptForBranchName(repository);
 			if (!branch) {
-				return;
+				return undefined;
 			}
 
-			commitish = 'HEAD';
+			return { commitish: 'HEAD', branch };
 		} else {
+			// Existing reference
 			if (!(choice instanceof RefItem) || !choice.refName) {
-				return;
+				return undefined;
 			}
 
 			if (choice.refName === repository.HEAD?.name) {
@@ -3665,35 +3649,32 @@ export class CommandCenter {
 				const pick = await window.showWarningMessage(message, { modal: true }, createBranch);
 
 				if (pick === createBranch) {
-					branch = await this.promptForBranchName(repository);
-
+					const branch = await this.promptForBranchName(repository);
 					if (!branch) {
-						return;
+						return undefined;
 					}
 
-					commitish = 'HEAD';
+					return { commitish: 'HEAD', branch };
 				} else {
-					return;
+					return undefined;
 				}
 			} else {
 				// Check whether the selected branch is checked out in an existing worktree
-				const worktree = repository.worktrees.find(worktree => worktree.ref === choice.refId);
+				const worktrees = await repository.getWorktrees();
+				const worktree = worktrees.find(worktree => worktree.ref === choice.refId);
 				if (worktree) {
 					const message = l10n.t('Branch "{0}" is already checked out in the worktree at "{1}".', choice.refName, worktree.path);
 					await this.handleWorktreeConflict(worktree.path, message);
 					return;
 				}
-				commitish = choice.refName;
+				return { commitish: choice.refName, branch: undefined };
 			}
 		}
+	}
 
-		const worktreeName = ((branch ?? commitish).startsWith(branchPrefix)
-			? (branch ?? commitish).substring(branchPrefix.length).replace(/\//g, '-')
-			: (branch ?? commitish).replace(/\//g, '-'));
-
-		// If user selects folder button, they manually select the worktree path through folder picker
+	private async getWorktreePath(repository: Repository, worktreeName: string): Promise<string | undefined> {
 		const getWorktreePath = async (): Promise<string | undefined> => {
-			const worktreeRoot = this.globalState.get<string>(`${CommandCenter.WORKTREE_ROOT_KEY}:${repository.root}`);
+			const worktreeRoot = this.globalState.get<string>(`${Repository.WORKTREE_ROOT_STORAGE_KEY}:${repository.root}`);
 			const defaultUri = worktreeRoot ? Uri.file(worktreeRoot) : Uri.file(path.dirname(repository.root));
 
 			const uris = await window.showOpenDialog({
@@ -3729,10 +3710,12 @@ export class CommandCenter {
 		};
 
 		// Default worktree path is based on the last worktree location or a worktree folder for the repository
-		const defaultWorktreeRoot = this.globalState.get<string>(`${CommandCenter.WORKTREE_ROOT_KEY}:${repository.root}`);
+		const defaultWorktreeRoot = this.globalState.get<string>(`${Repository.WORKTREE_ROOT_STORAGE_KEY}:${repository.root}`);
 		const defaultWorktreePath = defaultWorktreeRoot
 			? path.join(defaultWorktreeRoot, worktreeName)
-			: path.join(path.dirname(repository.root), `${path.basename(repository.root)}.worktrees`, worktreeName);
+			: repository.kind === 'worktree'
+				? path.join(path.dirname(repository.root), worktreeName)
+				: path.join(path.dirname(repository.root), `${path.basename(repository.root)}.worktrees`, worktreeName);
 
 		const disposables: Disposable[] = [];
 		const inputBox = window.createInputBox();
@@ -3768,45 +3751,33 @@ export class CommandCenter {
 
 		dispose(disposables);
 
-		if (!worktreePath) {
-			return;
-		}
-
-		try {
-			await repository.addWorktree({ path: worktreePath, branch, commitish: commitish });
-
-			// Update worktree root in global state
-			const worktreeRoot = path.dirname(worktreePath);
-			if (worktreeRoot !== defaultWorktreeRoot) {
-				this.globalState.update(`${CommandCenter.WORKTREE_ROOT_KEY}:${repository.root}`, worktreeRoot);
-			}
-		} catch (err) {
-			if (err.gitErrorCode === GitErrorCodes.WorktreeAlreadyExists) {
-				await this.handleWorktreeAlreadyExists(err);
-			} else if (err.gitErrorCode === GitErrorCodes.WorktreeBranchAlreadyUsed) {
-				await this.handleWorktreeBranchAlreadyUsed(err);
-			} else {
-				throw err;
-			}
-
-			return;
-		}
+		return worktreePath;
 	}
 
-	private async handleWorktreeBranchAlreadyUsed(err: any): Promise<void> {
-		const match = err.stderr.match(/fatal: '([^']+)' is already used by worktree at '([^']+)'/);
+	private async handleWorktreeBranchAlreadyUsed(err: GitError, checkoutRepository?: Repository): Promise<void> {
+		const match = err.stderr?.match(/fatal: '([^']+)' is already used by worktree at '([^']+)'/);
 
 		if (!match) {
 			return;
 		}
 
-		const [, branch, path] = match;
-		const message = l10n.t('Branch "{0}" is already checked out in the worktree at "{1}".', branch, path);
-		await this.handleWorktreeConflict(path, message);
+		const [, branch, worktreePath] = match;
+		if (checkoutRepository?.dotGit.commonPath) {
+			const commonPath = path.dirname(checkoutRepository.dotGit.commonPath);
+			const mainRepository = this.model.repositories.find(r => pathEquals(r.rootRealPath ?? r.root, commonPath));
+			if (mainRepository?.HEAD?.name === branch && workspace.workspaceFolders?.some(folder => pathEquals(folder.uri.fsPath, mainRepository.root))) {
+				const message = l10n.t('Branch "{0}" is already checked out in the current window.', branch);
+				await window.showErrorMessage(message, { modal: true });
+				return;
+			}
+		}
+
+		const message = l10n.t('Branch "{0}" is already checked out in the worktree at "{1}".', branch, worktreePath);
+		await this.handleWorktreeConflict(worktreePath, message);
 	}
 
-	private async handleWorktreeAlreadyExists(err: any): Promise<void> {
-		const match = err.stderr.match(/fatal: '([^']+)'/);
+	private async handleWorktreeAlreadyExists(err: GitError): Promise<void> {
+		const match = err.stderr?.match(/fatal: '([^']+)'/);
 
 		if (!match) {
 			return;
@@ -3818,10 +3789,7 @@ export class CommandCenter {
 	}
 
 	private async handleWorktreeConflict(path: string, message: string): Promise<void> {
-		await this.model.openRepository(path, true);
-
-		const worktreeRepository = this.model.getRepository(path);
-
+		const worktreeRepository = await this.model.openRepository(path, { openIfClosed: true, openIfParent: true });
 		if (!worktreeRepository) {
 			return;
 		}
@@ -3838,48 +3806,16 @@ export class CommandCenter {
 		return;
 	}
 
-	@command('git.deleteWorktree', { repository: true, repositoryFilter: ['worktree'] })
-	async deleteWorktree(repository: Repository): Promise<void> {
-		if (!repository.dotGit.commonPath) {
-			return;
-		}
-
-		const mainRepository = this.model.getRepository(path.dirname(repository.dotGit.commonPath));
-		if (!mainRepository) {
-			await window.showErrorMessage(l10n.t('You cannot delete the worktree you are currently in. Please switch to the main repository first.'), { modal: true });
-			return;
-		}
-
-		// Dispose worktree repository
-		this.model.disposeRepository(repository);
-
-		try {
-			await mainRepository.deleteWorktree(repository.root);
-		} catch (err) {
-			if (err.gitErrorCode === GitErrorCodes.WorktreeContainsChanges) {
-				const forceDelete = l10n.t('Force Delete');
-				const message = l10n.t('The worktree contains modified or untracked files. Do you want to force delete?');
-				const choice = await window.showWarningMessage(message, { modal: true }, forceDelete);
-				if (choice === forceDelete) {
-					await mainRepository.deleteWorktree(repository.root, { force: true });
-				} else {
-					await this.model.openRepository(repository.root);
-				}
-
-				return;
-			}
-
-			throw err;
-		}
-	}
-
-	@command('git.deleteWorktreeFromPalette', { repository: true, repositoryFilter: ['repository', 'submodule'] })
+	@command('git.deleteWorktree', { repository: true, repositoryFilter: ['repository', 'submodule'] })
 	async deleteWorktreeFromPalette(repository: Repository): Promise<void> {
+		const config = workspace.getConfiguration('git', Uri.file(repository.root));
+		const commitShortHashLength = config.get<number>('commitShortHashLength') ?? 7;
+
 		const worktreePicks = async (): Promise<WorktreeDeleteItem[] | QuickPickItem[]> => {
-			const worktrees = await repository.getWorktrees();
+			const worktrees = await repository.getWorktreeDetails();
 			return worktrees.length === 0
 				? [{ label: l10n.t('$(info) This repository has no worktrees.') }]
-				: worktrees.map(worktree => new WorktreeDeleteItem(worktree));
+				: worktrees.map(worktree => new WorktreeDeleteItem(worktree, commitShortHashLength));
 		};
 
 		const placeHolder = l10n.t('Select a worktree to delete');
@@ -3887,6 +3823,27 @@ export class CommandCenter {
 
 		if (choice instanceof WorktreeDeleteItem) {
 			await choice.run(repository);
+		}
+	}
+
+	@command('git.deleteWorktree2', { repository: true, repositoryFilter: ['worktree'] })
+	async deleteWorktree(repository: Repository, ...args: SourceControl[]): Promise<void> {
+		const otherRepositories = args
+			.map(sourceControl => this.model.getRepository(sourceControl))
+			.filter(isDefined);
+
+		for (const worktree of [repository, ...otherRepositories]) {
+			if (!worktree.dotGit.commonPath) {
+				continue;
+			}
+
+			const mainRepository = this.model.getRepository(path.dirname(worktree.dotGit.commonPath));
+			if (!mainRepository) {
+				await window.showErrorMessage(l10n.t('You cannot delete the worktree you are currently in. Please switch to the main repository first.'), { modal: true });
+				return;
+			}
+
+			await mainRepository.deleteWorktree(worktree.root);
 		}
 	}
 
@@ -4129,15 +4086,12 @@ export class CommandCenter {
 		const remotes = repository.remotes;
 
 		if (remotes.length === 0) {
-			if (pushOptions.silent) {
-				return;
-			}
+			if (!pushOptions.silent) {
+				const message = l10n.t('Your repository has no remotes configured to push to.');
+				const choices = new Map([[l10n.t('Add Remote'), () => this.addRemote(repository)]]);
 
-			const addRemote = l10n.t('Add Remote');
-			const result = await window.showWarningMessage(l10n.t('Your repository has no remotes configured to push to.'), addRemote);
-
-			if (result === addRemote) {
-				await this.addRemote(repository);
+				// Don't keep Commit & Push busy while the notification is pending.
+				void this.showErrorNotification('warning', message, {}, choices);
 			}
 
 			return;
@@ -4572,9 +4526,9 @@ export class CommandCenter {
 	}
 
 	private async _stash(repository: Repository, includeUntracked = false, staged = false): Promise<boolean> {
-		const noUnstagedChanges = repository.workingTreeGroup.resourceStates.length === 0
-			&& (!includeUntracked || repository.untrackedGroup.resourceStates.length === 0);
-		const noStagedChanges = repository.indexGroup.resourceStates.length === 0;
+		const noUnstagedChanges = repository.workingTreeChanges.length === 0
+			&& (!includeUntracked || repository.untrackedChanges.length === 0);
+		const noStagedChanges = repository.indexChanges.length === 0;
 
 		if (staged) {
 			if (noStagedChanges) {
@@ -4595,9 +4549,9 @@ export class CommandCenter {
 			let documents = workspace.textDocuments
 				.filter(d => !d.isUntitled && d.isDirty && isDescendant(repository.root, d.uri.fsPath));
 
-			if (promptToSaveFilesBeforeStashing === 'staged' || repository.indexGroup.resourceStates.length > 0) {
+			if (promptToSaveFilesBeforeStashing === 'staged' || repository.indexChanges.length > 0) {
 				documents = documents
-					.filter(d => repository.indexGroup.resourceStates.some(s => pathEquals(s.resourceUri.fsPath, d.uri.fsPath)));
+					.filter(d => repository.indexChanges.some(s => pathEquals(s.resourceUri.fsPath, d.uri.fsPath)));
 			}
 
 			if (documents.length > 0) {
@@ -4618,8 +4572,8 @@ export class CommandCenter {
 
 		let message: string | undefined;
 
-		if (config.get<boolean>('useCommitInputAsStashMessage') && (!repository.sourceControl.commitTemplate || repository.inputBox.value !== repository.sourceControl.commitTemplate)) {
-			message = repository.inputBox.value;
+		if (config.get<boolean>('useCommitInputAsStashMessage') && (!repository.commitTemplate || repository.inputBoxValue !== repository.commitTemplate)) {
+			message = repository.inputBoxValue;
 		}
 
 		message = await window.showInputBox({
@@ -4742,7 +4696,7 @@ export class CommandCenter {
 			return;
 		}
 
-		await this._stashDrop(repository, stash);
+		await this._stashDrop(repository, stash.index, stash.description);
 	}
 
 	@command('git.stashDropAll', { repository: true })
@@ -4775,15 +4729,15 @@ export class CommandCenter {
 			return;
 		}
 
-		if (await this._stashDrop(result.repository, result.stash)) {
+		if (await this._stashDrop(result.repository, result.stash.index, result.stash.description)) {
 			await commands.executeCommand('workbench.action.closeActiveEditor');
 		}
 	}
 
-	async _stashDrop(repository: Repository, stash: Stash): Promise<boolean> {
+	async _stashDrop(repository: Repository, index: number, description: string): Promise<boolean> {
 		const yes = l10n.t('Yes');
 		const result = await window.showWarningMessage(
-			l10n.t('Are you sure you want to drop the stash: {0}?', stash.description),
+			l10n.t('Are you sure you want to drop the stash: {0}?', description),
 			{ modal: true },
 			yes
 		);
@@ -4791,7 +4745,7 @@ export class CommandCenter {
 			return false;
 		}
 
-		await repository.dropStash(stash.index);
+		await repository.dropStash(index);
 		return true;
 	}
 
@@ -4804,36 +4758,7 @@ export class CommandCenter {
 			return;
 		}
 
-		const stashChanges = await repository.showStash(stash.index);
-		if (!stashChanges || stashChanges.length === 0) {
-			return;
-		}
-
-		// A stash commit can have up to 3 parents:
-		// 1. The first parent is the commit that was HEAD when the stash was created.
-		// 2. The second parent is the commit that represents the index when the stash was created.
-		// 3. The third parent (when present) represents the untracked files when the stash was created.
-		const stashFirstParentCommit = stash.parents.length > 0 ? stash.parents[0] : `${stash.hash}^`;
-		const stashUntrackedFilesParentCommit = stash.parents.length === 3 ? stash.parents[2] : undefined;
-		const stashUntrackedFiles: string[] = [];
-
-		if (stashUntrackedFilesParentCommit) {
-			const untrackedFiles = await repository.getObjectFiles(stashUntrackedFilesParentCommit);
-			stashUntrackedFiles.push(...untrackedFiles.map(f => path.join(repository.root, f.file)));
-		}
-
-		const title = `Git Stash #${stash.index}: ${stash.description}`;
-		const multiDiffSourceUri = toGitUri(Uri.file(repository.root), `stash@{${stash.index}}`, { scheme: 'git-stash' });
-
-		const resources: { originalUri: Uri | undefined; modifiedUri: Uri | undefined }[] = [];
-		for (const change of stashChanges) {
-			const isChangeUntracked = !!stashUntrackedFiles.find(f => pathEquals(f, change.uri.fsPath));
-			const modifiedUriRef = !isChangeUntracked ? stash.hash : stashUntrackedFilesParentCommit ?? stash.hash;
-
-			resources.push(toMultiFileDiffEditorUris(change, stashFirstParentCommit, modifiedUriRef));
-		}
-
-		commands.executeCommand('_workbench.openMultiDiffEditor', { multiDiffSourceUri, title, resources });
+		await this._viewStash(repository, stash);
 	}
 
 	private async pickStash(repository: Repository, placeHolder: string): Promise<Stash | undefined> {
@@ -4861,21 +4786,47 @@ export class CommandCenter {
 			return undefined;
 		}
 
-		// Stash
-		const regex = /^stash@{(\d+)}$/;
-		const match = regex.exec(stashUri.ref);
-		if (!match) {
-			return undefined;
-		}
-
-		const [, index] = match;
+		// Stash (the uri references the stash commit hash since the stash index changes)
 		const stashes = await repository.getStashes();
-		const stash = stashes.find(stash => stash.index === parseInt(index));
+		const stash = stashes.find(stash => stash.hash === stashUri.ref);
 		if (!stash) {
 			return undefined;
 		}
 
 		return { repository, stash };
+	}
+
+	private async _viewStash(repository: Repository, stash: Stash): Promise<void> {
+		const stashChanges = await repository.showStash(stash.index);
+		if (!stashChanges || stashChanges.length === 0) {
+			return;
+		}
+
+		// A stash commit can have up to 3 parents:
+		// 1. The first parent is the commit that was HEAD when the stash was created.
+		// 2. The second parent is the commit that represents the index when the stash was created.
+		// 3. The third parent (when present) represents the untracked files when the stash was created.
+		const stashFirstParentCommit = stash.parents.length > 0 ? stash.parents[0] : `${stash.hash}^`;
+		const stashUntrackedFilesParentCommit = stash.parents.length === 3 ? stash.parents[2] : undefined;
+		const stashUntrackedFiles: string[] = [];
+
+		if (stashUntrackedFilesParentCommit) {
+			const untrackedFiles = await repository.getObjectFiles(stashUntrackedFilesParentCommit);
+			stashUntrackedFiles.push(...untrackedFiles.map(f => path.join(repository.root, f.file)));
+		}
+
+		const title = `Git Stash #${stash.index}: ${stash.description}`;
+		const multiDiffSourceUri = toGitUri(Uri.file(repository.root), stash.hash, { scheme: 'git-stash' });
+
+		const resources: { originalUri: Uri | undefined; modifiedUri: Uri | undefined }[] = [];
+		for (const change of stashChanges) {
+			const isChangeUntracked = !!stashUntrackedFiles.find(f => pathEquals(f, change.uri.fsPath));
+			const modifiedUriRef = !isChangeUntracked ? stash.hash : stashUntrackedFilesParentCommit ?? stash.hash;
+
+			resources.push(toMultiFileDiffEditorUris(change, stashFirstParentCommit, modifiedUriRef));
+		}
+
+		commands.executeCommand('_workbench.openMultiDiffEditor', { multiDiffSourceUri, title, resources });
 	}
 
 	@command('git.timeline.openDiff', { repository: false })
@@ -4909,7 +4860,7 @@ export class CommandCenter {
 		else if (item.previousRef === 'HEAD' && item.ref === '~') {
 			title = l10n.t('{0} (Index)', basename);
 		} else {
-			title = l10n.t('{0} ({1}) ↔ {0} ({2})', basename, item.shortPreviousRef, item.shortRef);
+			title = l10n.t('{0} ({1}) \u2194 {0} ({2})', basename, item.shortPreviousRef, item.shortRef);
 		}
 
 		return {
@@ -4941,23 +4892,25 @@ export class CommandCenter {
 	}
 
 	private async _resolveTimelineOpenCommitCommand(item: TimelineItem, uri: Uri | undefined, options?: TextDocumentShowOptions): Promise<Command | undefined> {
-		if (uri === undefined || uri === null || !GitTimelineItem.is(item)) {
+		if (!GitTimelineItem.is(item)) {
 			return undefined;
 		}
 
-		const repository = await this.model.getRepository(uri.fsPath);
+		// Items of the workspace timeline have no uri, so use the repository of the item
+		const repository = this.model.getRepository(item.rootUri);
 		if (!repository) {
 			return undefined;
 		}
 
 		const commit = await repository.getCommit(item.ref);
 		const commitParentId = commit.parents.length > 0 ? commit.parents[0] : await repository.getEmptyTree();
-		const changes = await repository.diffBetween2(commitParentId, commit.hash);
+		const changes = await repository.diffBetweenWithStats(commitParentId, commit.hash);
 		const resources = changes.map(c => toMultiFileDiffEditorUris(c, commitParentId, commit.hash));
 
 		const title = `${item.shortRef} - ${subject(commit.message)}`;
 		const multiDiffSourceUri = Uri.from({ scheme: 'scm-history-item', path: `${repository.root}/${commitParentId}..${commit.hash}` });
-		const reveal = { modifiedUri: toGitUri(uri, commit.hash) };
+		// Only the items of a file timeline know which file of the commit to reveal
+		const reveal = uri && item.contextValue?.startsWith('git:file') ? { modifiedUri: toGitUri(uri, commit.hash) } : undefined;
 
 		return {
 			command: '_workbench.openMultiDiffEditor',
@@ -5026,7 +4979,7 @@ export class CommandCenter {
 		}
 
 
-		const title = l10n.t('{0} ↔ {1}', leftTitle, rightTitle);
+		const title = l10n.t('{0} \u2194 {1}', leftTitle, rightTitle);
 		await commands.executeCommand('vscode.diff', selected.ref === '' ? uri : toGitUri(uri, selected.ref), item.ref === '' ? uri : toGitUri(uri, item.ref), title);
 	}
 
@@ -5051,10 +5004,10 @@ export class CommandCenter {
 		// Collect all modified files
 		const modifiedFiles: string[] = [];
 		for (const repository of this.model.repositories) {
-			modifiedFiles.push(...repository.indexGroup.resourceStates.map(r => r.resourceUri.fsPath));
-			modifiedFiles.push(...repository.workingTreeGroup.resourceStates.map(r => r.resourceUri.fsPath));
-			modifiedFiles.push(...repository.untrackedGroup.resourceStates.map(r => r.resourceUri.fsPath));
-			modifiedFiles.push(...repository.mergeGroup.resourceStates.map(r => r.resourceUri.fsPath));
+			modifiedFiles.push(...repository.indexChanges.map(r => r.resourceUri.fsPath));
+			modifiedFiles.push(...repository.workingTreeChanges.map(r => r.resourceUri.fsPath));
+			modifiedFiles.push(...repository.untrackedChanges.map(r => r.resourceUri.fsPath));
+			modifiedFiles.push(...repository.mergeChanges.map(r => r.resourceUri.fsPath));
 		}
 
 		// Collect all editor tabs that are not dirty and not modified
@@ -5156,17 +5109,17 @@ export class CommandCenter {
 
 	@command('git.viewChanges', { repository: true })
 	async viewChanges(repository: Repository): Promise<void> {
-		await this._viewResourceGroupChanges(repository, repository.workingTreeGroup);
+		await this._viewResourceGroupChanges(repository, repository.sourceControl.workingTreeGroup);
 	}
 
 	@command('git.viewStagedChanges', { repository: true })
 	async viewStagedChanges(repository: Repository): Promise<void> {
-		await this._viewResourceGroupChanges(repository, repository.indexGroup);
+		await this._viewResourceGroupChanges(repository, repository.sourceControl.indexGroup);
 	}
 
 	@command('git.viewUntrackedChanges', { repository: true })
 	async viewUnstagedChanges(repository: Repository): Promise<void> {
-		await this._viewResourceGroupChanges(repository, repository.untrackedGroup);
+		await this._viewResourceGroupChanges(repository, repository.sourceControl.untrackedGroup);
 	}
 
 	private async _viewResourceGroupChanges(repository: Repository, resourceGroup: GitResourceGroup): Promise<void> {
@@ -5186,7 +5139,7 @@ export class CommandCenter {
 		}
 
 		await commands.executeCommand('_workbench.openScmMultiDiffEditor', {
-			title: `${repository.sourceControl.label}: ${resourceGroup.label}`,
+			title: `${repository.sourceControl.sourceControl.label}: ${resourceGroup.label}`,
 			repositoryUri: Uri.file(repository.root),
 			resourceGroupId: resourceGroup.id
 		});
@@ -5226,7 +5179,7 @@ export class CommandCenter {
 
 		const multiDiffSourceUri = Uri.from({ scheme: 'scm-history-item', path: `${repository.root}/${historyItemParentId}..${historyItemId}` });
 
-		const changes = await repository.diffBetween2(historyItemParentId, historyItemId);
+		const changes = await repository.diffBetweenWithStats(historyItemParentId, historyItemId);
 		const resources = changes.map(c => toMultiFileDiffEditorUris(c, historyItemParentId, historyItemId));
 		const reveal = revealUri ? { modifiedUri: toGitUri(revealUri, historyItemId) } : undefined;
 
@@ -5259,6 +5212,33 @@ export class CommandCenter {
 		config.update(setting, !enabled, true);
 	}
 
+	@command('git.repositories.createBranch', { repository: true })
+	async artifactGroupCreateBranch(repository: Repository): Promise<void> {
+		if (!repository) {
+			return;
+		}
+
+		await this._branch(repository, undefined, false);
+	}
+
+	@command('git.repositories.createTag', { repository: true })
+	async artifactGroupCreateTag(repository: Repository): Promise<void> {
+		if (!repository) {
+			return;
+		}
+
+		await this._createTag(repository);
+	}
+
+	@command('git.repositories.createWorktree', { repository: true })
+	async artifactGroupCreateWorktree(repository: Repository): Promise<void> {
+		if (!repository) {
+			return;
+		}
+
+		await this._createWorktree(repository);
+	}
+
 	@command('git.repositories.checkout', { repository: true })
 	async artifactCheckout(repository: Repository, artifact: SourceControlArtifact): Promise<void> {
 		if (!repository || !artifact) {
@@ -5275,6 +5255,33 @@ export class CommandCenter {
 		}
 
 		await this._checkout(repository, { treeish: artifact.name, detached: true });
+	}
+
+	@command('git.repositories.merge', { repository: true })
+	async artifactMerge(repository: Repository, artifact: SourceControlArtifact): Promise<void> {
+		if (!repository || !artifact) {
+			return;
+		}
+
+		await repository.merge(artifact.id);
+	}
+
+	@command('git.repositories.rebase', { repository: true })
+	async artifactRebase(repository: Repository, artifact: SourceControlArtifact): Promise<void> {
+		if (!repository || !artifact) {
+			return;
+		}
+
+		await repository.rebase(artifact.id);
+	}
+
+	@command('git.repositories.createFrom', { repository: true })
+	async artifactCreateFrom(repository: Repository, artifact: SourceControlArtifact): Promise<void> {
+		if (!repository || !artifact) {
+			return;
+		}
+
+		await this._branch(repository, undefined, false, artifact.id);
 	}
 
 	@command('git.repositories.compareRef', { repository: true })
@@ -5307,9 +5314,267 @@ export class CommandCenter {
 
 		await this._openChangesBetweenRefs(
 			repository,
-			sourceRef.ref.commit,
-			artifact.id,
-			`${sourceRef.ref.name} ↔ ${artifact.name}`);
+			{
+				id: sourceRef.ref.commit,
+				displayId: sourceRef.ref.name
+			},
+			{
+				id: artifact.id,
+				displayId: artifact.name
+			});
+	}
+
+	private async _createTag(repository: Repository, ref?: string): Promise<void> {
+		const inputTagName = await window.showInputBox({
+			placeHolder: l10n.t('Tag name'),
+			prompt: l10n.t('Please provide a tag name'),
+			ignoreFocusOut: true
+		});
+
+		if (!inputTagName) {
+			return;
+		}
+
+		const inputMessage = await window.showInputBox({
+			placeHolder: l10n.t('Message'),
+			prompt: l10n.t('Please provide a message to annotate the tag'),
+			ignoreFocusOut: true
+		});
+
+		const name = inputTagName.replace(/^\.|\/\.|\.\.|~|\^|:|\/$|\.lock$|\.lock\/|\\|\*|\s|^\s*$|\.$/g, '-');
+		await repository.tag({ name, message: inputMessage, ref });
+	}
+
+	@command('git.repositories.deleteBranch', { repository: true })
+	async artifactDeleteBranch(repository: Repository, artifact: SourceControlArtifact): Promise<void> {
+		if (!repository || !artifact) {
+			return;
+		}
+
+		const message = l10n.t('Are you sure you want to delete branch "{0}"? This action will permanently remove the branch reference from the repository.', artifact.name);
+		const yes = l10n.t('Delete Branch');
+		const result = await window.showWarningMessage(message, { modal: true }, yes);
+		if (result !== yes) {
+			return;
+		}
+
+		await this._deleteBranch(repository, undefined, artifact.name, { remote: false });
+	}
+
+	@command('git.repositories.deleteTag', { repository: true })
+	async artifactDeleteTag(repository: Repository, artifact: SourceControlArtifact): Promise<void> {
+		if (!repository || !artifact) {
+			return;
+		}
+
+		const message = l10n.t('Are you sure you want to delete tag "{0}"? This action will permanently remove the tag reference from the repository.', artifact.name);
+		const yes = l10n.t('Delete Tag');
+		const result = await window.showWarningMessage(message, { modal: true }, yes);
+		if (result !== yes) {
+			return;
+		}
+
+		await repository.deleteTag(artifact.name);
+	}
+
+	@command('git.repositories.stashView', { repository: true })
+	async artifactStashView(repository: Repository, artifact: SourceControlArtifact): Promise<void> {
+		if (!repository || !artifact) {
+			return;
+		}
+
+		// Extract stash index from artifact id
+		const regex = /^stash@\{(\d+)\}$/;
+		const match = regex.exec(artifact.id);
+		if (!match) {
+			return;
+		}
+
+		const stashes = await repository.getStashes();
+		const stash = stashes.find(s => s.index === parseInt(match[1]));
+		if (!stash) {
+			return;
+		}
+
+		await this._viewStash(repository, stash);
+	}
+
+	@command('git.repositories.stashApply', { repository: true })
+	async artifactStashApply(repository: Repository, artifact: SourceControlArtifact): Promise<void> {
+		if (!repository || !artifact) {
+			return;
+		}
+
+		// Extract stash index from artifact id (format: "stash@{index}")
+		const regex = /^stash@\{(\d+)\}$/;
+		const match = regex.exec(artifact.id);
+		if (!match) {
+			return;
+		}
+
+		const stashIndex = parseInt(match[1]);
+		await repository.applyStash(stashIndex);
+	}
+
+	@command('git.repositories.stashPop', { repository: true })
+	async artifactStashPop(repository: Repository, artifact: SourceControlArtifact): Promise<void> {
+		if (!repository || !artifact) {
+			return;
+		}
+
+		// Extract stash index from artifact id (format: "stash@{index}")
+		const regex = /^stash@\{(\d+)\}$/;
+		const match = regex.exec(artifact.id);
+		if (!match) {
+			return;
+		}
+
+		const stashIndex = parseInt(match[1]);
+		await repository.popStash(stashIndex);
+	}
+
+	@command('git.repositories.stashDrop', { repository: true })
+	async artifactStashDrop(repository: Repository, artifact: SourceControlArtifact): Promise<void> {
+		if (!repository || !artifact) {
+			return;
+		}
+
+		// Extract stash index from artifact id
+		const regex = /^stash@\{(\d+)\}$/;
+		const match = regex.exec(artifact.id);
+		if (!match) {
+			return;
+		}
+
+		await this._stashDrop(repository, parseInt(match[1]), artifact.name);
+	}
+
+	@command('git.repositories.openWorktree', { repository: true })
+	async artifactOpenWorktree(repository: Repository, artifact: SourceControlArtifact): Promise<void> {
+		if (!repository || !artifact) {
+			return;
+		}
+
+		const uri = Uri.file(artifact.id);
+		await commands.executeCommand('vscode.openFolder', uri, { forceReuseWindow: true });
+	}
+
+	@command('git.repositories.openWorktreeInNewWindow', { repository: true })
+	async artifactOpenWorktreeInNewWindow(repository: Repository, artifact: SourceControlArtifact): Promise<void> {
+		if (!repository || !artifact) {
+			return;
+		}
+
+		const uri = Uri.file(artifact.id);
+		await commands.executeCommand('vscode.openFolder', uri, { forceNewWindow: true });
+	}
+
+	@command('git.repositories.deleteWorktree', { repository: true })
+	async artifactDeleteWorktree(repository: Repository, artifact: SourceControlArtifact): Promise<void> {
+		if (!repository || !artifact) {
+			return;
+		}
+
+		if (repository.kind === 'worktree' && pathEquals(artifact.id, repository.root)) {
+			// A repository cannot delete its own worktree, as that would dispose
+			// it while the delete operation is still running. Delete the worktree
+			// through the main repository instead.
+			await this.deleteWorktree(repository);
+			return;
+		}
+
+		await repository.deleteWorktree(artifact.id);
+	}
+
+	@command('git.repositories.worktreeCopyBranchName', { repository: true })
+	async artifactWorktreeCopyBranchName(repository: Repository, artifact: SourceControlArtifact): Promise<void> {
+		if (!repository || !artifact) {
+			return;
+		}
+
+		const worktrees = await repository.getWorktreeDetails();
+		const worktree = worktrees.find(w => w.path === artifact.id);
+		if (!worktree || worktree.detached) {
+			return;
+		}
+
+		env.clipboard.writeText(worktree.ref.substring(11));
+	}
+
+	@command('git.repositories.worktreeCopyCommitHash', { repository: true })
+	async artifactWorktreeCopyCommitHash(repository: Repository, artifact: SourceControlArtifact): Promise<void> {
+		if (!repository || !artifact) {
+			return;
+		}
+
+		const worktrees = await repository.getWorktreeDetails();
+		const worktree = worktrees.find(w => w.path === artifact.id);
+		if (!worktree?.commitDetails) {
+			return;
+		}
+
+		env.clipboard.writeText(worktree.commitDetails.hash);
+	}
+
+	@command('git.repositories.worktreeCopyPath', { repository: true })
+	async artifactWorktreeCopyPath(repository: Repository, artifact: SourceControlArtifact): Promise<void> {
+		if (!repository || !artifact) {
+			return;
+		}
+
+		env.clipboard.writeText(artifact.id);
+	}
+
+	@command('git.repositories.copyCommitHash', { repository: true })
+	async artifactCopyCommitHash(repository: Repository, artifact: SourceControlArtifact): Promise<void> {
+		if (!repository || !artifact) {
+			return;
+		}
+
+		const commit = await repository.getCommit(artifact.id);
+		env.clipboard.writeText(commit.hash);
+	}
+
+	@command('git.repositories.copyBranchName', { repository: true })
+	async artifactCopyBranchName(repository: Repository, artifact: SourceControlArtifact): Promise<void> {
+		if (!repository || !artifact) {
+			return;
+		}
+
+		env.clipboard.writeText(artifact.name);
+	}
+
+	@command('git.repositories.copyTagName', { repository: true })
+	async artifactCopyTagName(repository: Repository, artifact: SourceControlArtifact): Promise<void> {
+		if (!repository || !artifact) {
+			return;
+		}
+
+		env.clipboard.writeText(artifact.name);
+	}
+
+	@command('git.repositories.copyStashName', { repository: true })
+	async artifactCopyStashName(repository: Repository, artifact: SourceControlArtifact): Promise<void> {
+		if (!repository || !artifact) {
+			return;
+		}
+
+		env.clipboard.writeText(artifact.name);
+	}
+
+	@command('git.repositories.stashCopyBranchName', { repository: true })
+	async artifactStashCopyBranchName(repository: Repository, artifact: SourceControlArtifact): Promise<void> {
+		if (!repository || !artifact?.description) {
+			return;
+		}
+
+		const stashes = await repository.getStashes();
+		const stash = stashes.find(s => artifact.id === `stash@{${s.index}}`);
+		if (!stash?.branchName) {
+			return;
+		}
+
+		env.clipboard.writeText(stash.branchName);
 	}
 
 	private createCommand(id: string, key: string, method: Function, options: ScmCommandOptions): (...args: any[]) => any {
@@ -5442,15 +5707,14 @@ export class CommandCenter {
 						options.modal = false;
 						break;
 					default: {
-						const hint = (err.stderr || err.message || String(err))
+						const hintLines = (err.stderr || err.stdout || err.message || String(err))
 							.replace(/^error: /mi, '')
 							.replace(/^> husky.*$/mi, '')
 							.split(/[\r\n]/)
-							.filter((line: string) => !!line)
-						[0];
+							.filter((line: string) => !!line);
 
-						message = hint
-							? l10n.t('Git: {0}', hint)
+						message = hintLines.length > 0
+							? l10n.t('Git: {0}', err.stdout ? hintLines[hintLines.length - 1] : hintLines[0])
 							: l10n.t('Git error');
 
 						break;
@@ -5498,8 +5762,70 @@ export class CommandCenter {
 		}
 	}
 
+	/**
+	 * Returns the text editor whose selections a command should use. Keybindings and the
+	 * Command Palette pass no URI, so the command runs on the active text editor. Menus
+	 * pass the URI of the diff editor they belong to, which is not necessarily the active
+	 * text editor, for example in the title menu of an editor group that isn't active.
+	 * The editor context menu passes only the URI of the focused editor, while the editor
+	 * title menu also passes the context of its editor group. The API doesn't identify that
+	 * editor group, so if the URI is shown in more than one editor, the editor is only
+	 * returned if it can be determined without ambiguity. Otherwise a message is shown and
+	 * `undefined` is returned.
+	 */
+	private getTextEditor(uri?: Uri, context?: unknown): TextEditor | undefined {
+		const activeTextEditor = window.activeTextEditor;
+		if (!(uri instanceof Uri)) {
+			return activeTextEditor;
+		}
+
+		const uriString = uri.toString();
+		const isEditorTitleContext = typeof (context as { groupId?: unknown } | undefined)?.groupId === 'number';
+		if (!isEditorTitleContext && activeTextEditor?.document.uri.toString() === uriString) {
+			return activeTextEditor;
+		}
+
+		let textEditors = window.visibleTextEditors.filter(e => e.document.uri.toString() === uriString);
+
+		if (textEditors.length > 1) {
+			// The menu belongs to an editor group whose active editor is a diff editor for the URI.
+			// If there is exactly one such group, its editor is the active text editor when the
+			// group is active, and the only other editor for the URI when it isn't.
+			const diffEditorTabGroups = window.tabGroups.all.filter(group =>
+				group.activeTab?.input instanceof TabInputTextDiff &&
+				group.activeTab.input.modified.toString() === uriString);
+
+			if (diffEditorTabGroups.length !== 1) {
+				textEditors = [];
+			} else if (diffEditorTabGroups[0].isActive) {
+				textEditors = textEditors.filter(e => e === activeTextEditor);
+			} else {
+				textEditors = textEditors.filter(e => e !== activeTextEditor);
+			}
+
+			if (textEditors.length !== 1) {
+				window.showInformationMessage(l10n.t('Could not determine the editor to use because the file is open in more than one editor. Focus the editor and run the command from the Command Palette.'));
+				return undefined;
+			}
+		}
+
+		return textEditors[0];
+	}
+
 	private getSCMResource(uri?: Uri): Resource | undefined {
-		uri = uri ? uri : (window.activeTextEditor && window.activeTextEditor.document.uri);
+		uri = uri ?? window.activeNotebookEditor?.notebook.uri ?? window.activeTextEditor?.document.uri;
+
+		// A notebook diff editor is neither the active text nor notebook editor, so
+		// fall back to its modified resource.
+		if (!uri && window.tabGroups.activeTabGroup.activeTab?.input instanceof TabInputNotebookDiff) {
+			uri = window.tabGroups.activeTabGroup.activeTab.input.modified;
+		}
+
+		// A custom editor (e.g. the image preview) is neither the active text nor
+		// notebook editor, so fall back to its resource.
+		if (!uri && window.tabGroups.activeTabGroup.activeTab?.input instanceof TabInputCustom) {
+			uri = window.tabGroups.activeTabGroup.activeTab.input.uri;
+		}
 
 		this.logger.debug(`[CommandCenter][getSCMResource] git.getSCMResource.uri: ${uri && uri.toString()}`);
 
@@ -5524,9 +5850,9 @@ export class CommandCenter {
 				return undefined;
 			}
 
-			return repository.workingTreeGroup.resourceStates.filter(r => r.resourceUri.toString() === uriString)[0]
-				|| repository.indexGroup.resourceStates.filter(r => r.resourceUri.toString() === uriString)[0]
-				|| repository.mergeGroup.resourceStates.filter(r => r.resourceUri.toString() === uriString)[0];
+			return repository.workingTreeChanges.filter(r => r.resourceUri.toString() === uriString)[0]
+				|| repository.indexChanges.filter(r => r.resourceUri.toString() === uriString)[0]
+				|| repository.mergeChanges.filter(r => r.resourceUri.toString() === uriString)[0];
 		}
 		return undefined;
 	}

@@ -89,7 +89,7 @@ function isCollapsibleStateUpdate(update: CollapseStateUpdate): update is Collap
 	return 'collapsible' in update;
 }
 
-export class IndexTreeModel<T extends Exclude<any, undefined>, TFilterData = void> implements ITreeModel<T, TFilterData, number[]> {
+export class IndexTreeModel<T extends Exclude<unknown, undefined>, TFilterData = void> implements ITreeModel<T, TFilterData, number[]> {
 
 	readonly rootRef = [];
 
@@ -741,6 +741,10 @@ export class IndexTreeModel<T extends Exclude<any, undefined>, TFilterData = voi
 
 	getNode(location: number[] = []): ITreeNode<T, TFilterData> {
 		return this.getTreeNode(location);
+	}
+
+	getParentNode(node: ITreeNode<T, TFilterData>): ITreeNode<T, TFilterData> | undefined {
+		return (node as IIndexTreeNode<T, TFilterData>).parent;
 	}
 
 	// TODO@joao perf!

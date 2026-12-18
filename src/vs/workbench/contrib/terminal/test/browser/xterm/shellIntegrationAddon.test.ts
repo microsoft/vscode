@@ -12,6 +12,7 @@ import { NullLogService } from '../../../../../../platform/log/common/log.js';
 import { ITerminalCapabilityStore, TerminalCapability } from '../../../../../../platform/terminal/common/capabilities/capabilities.js';
 import { deserializeVSCodeOscMessage, serializeVSCodeOscMessage, parseKeyValueAssignment, parseMarkSequence, ShellIntegrationAddon } from '../../../../../../platform/terminal/common/xterm/shellIntegrationAddon.js';
 import { writeP } from '../../../browser/terminalTestHelpers.js';
+import { TestXtermLogger } from '../../../../../../platform/terminal/test/common/terminalTestHelpers.js';
 
 class TestShellIntegrationAddon extends ShellIntegrationAddon {
 	getCommandDetectionMock(terminal: Terminal): sinon.SinonMock {
@@ -35,7 +36,7 @@ suite('ShellIntegrationAddon', () => {
 
 	setup(async () => {
 		const TerminalCtor = (await importAMDNodeModule<typeof import('@xterm/xterm')>('@xterm/xterm', 'lib/xterm.js')).Terminal;
-		xterm = store.add(new TerminalCtor({ allowProposedApi: true, cols: 80, rows: 30 }));
+		xterm = store.add(new TerminalCtor({ allowProposedApi: true, cols: 80, rows: 30, logger: TestXtermLogger }));
 		shellIntegrationAddon = store.add(new TestShellIntegrationAddon('', true, undefined, undefined, new NullLogService()));
 		xterm.loadAddon(shellIntegrationAddon);
 		capabilities = shellIntegrationAddon.capabilities;
@@ -50,11 +51,85 @@ suite('ShellIntegrationAddon', () => {
 			strictEqual(capabilities.has(TerminalCapability.CwdDetection), true);
 		});
 
-		test('should pass cwd sequence to the capability', async () => {
+		test('should pass cwd sequence to the capability as trusted when nonce matches', async () => {
 			const mock = shellIntegrationAddon.getCwdDectionMock();
-			mock.expects('updateCwd').once().withExactArgs('/foo');
+			// The addon is constructed with nonce '' so a trailing ';' produces args[1]==='' which matches
+			mock.expects('updateCwd').once().withExactArgs('/foo', true);
+			await writeP(xterm, '\x1b]633;P;Cwd=/foo;\x07');
+			mock.verify();
+		});
+
+		test('should treat cwd sequence as untrusted when nonce is missing', async () => {
+			const mock = shellIntegrationAddon.getCwdDectionMock();
+			mock.expects('updateCwd').once().withExactArgs('/foo', false);
 			await writeP(xterm, '\x1b]633;P;Cwd=/foo\x07');
 			mock.verify();
+		});
+
+		test('should treat cwd sequence as untrusted when nonce does not match', async () => {
+			const mock = shellIntegrationAddon.getCwdDectionMock();
+			mock.expects('updateCwd').once().withExactArgs('/foo', false);
+			await writeP(xterm, '\x1b]633;P;Cwd=/foo;invalid-nonce\x07');
+			mock.verify();
+		});
+
+		test('should keep a verified cwd trusted only while untrusted reports repeat it', async () => {
+			const states: { cwd: string; isTrusted: boolean; hasVerifiedCwd: boolean | undefined }[] = [];
+			for (const sequence of [
+				'\x1b]7;file:///foo\x07',
+				'\x1b]633;P;Cwd=/foo;\x07',
+				'\x1b]7;file:///foo\x07',
+				'\x1b]633;P;Cwd=/bar\x07',
+				'\x1b]7;file:///bar\x07',
+				'\x1b]633;P;Cwd=/bar;\x07',
+			]) {
+				await writeP(xterm, sequence);
+				const cwdDetection = capabilities.get(TerminalCapability.CwdDetection)!;
+				states.push({ cwd: cwdDetection.getCwd(), isTrusted: cwdDetection.isTrusted, hasVerifiedCwd: cwdDetection.hasVerifiedCwd });
+			}
+			deepStrictEqual(states, [
+				{ cwd: '/foo', isTrusted: false, hasVerifiedCwd: false },
+				{ cwd: '/foo', isTrusted: true, hasVerifiedCwd: true },
+				{ cwd: '/foo', isTrusted: true, hasVerifiedCwd: true },
+				{ cwd: '/bar', isTrusted: false, hasVerifiedCwd: true },
+				{ cwd: '/bar', isTrusted: false, hasVerifiedCwd: true },
+				{ cwd: '/bar', isTrusted: true, hasVerifiedCwd: true },
+			]);
+		});
+
+		test('should keep a verified Windows drive cwd trusted when an untrusted report spells it differently', async () => {
+			const states: { cwd: string; isTrusted: boolean }[] = [];
+			for (const sequence of [
+				'\x1b]633;P;Cwd=C:\\\\x;\x07',
+				// oh-my-posh's OSC 7 in PowerShell and Git Bash
+				'\x1b]7;file://host/C:\\x\x07',
+				'\x1b]7;file://host/C:/x\x07',
+				'\x1b]7;file:///c:/x\x07',
+				'\x1b]7;file:///D:/x\x07',
+				'\x1b]7;file:///C:/x\x07',
+				// A POSIX path is never compared as a drive path
+				'\x1b]633;P;Cwd=/C:/x;\x07',
+				'\x1b]9;9;C:\\x\x07',
+				// oh-my-posh's OSC 7 in a UNC folder names another path, so it doesn't keep the cwd trusted
+				'\x1b]633;P;Cwd=\\\\\\\\srv\\\\share\\\\x;\x07',
+				'\x1b]7;file://host/\\\\srv\\share\\x\x07',
+			]) {
+				await writeP(xterm, sequence);
+				const cwdDetection = capabilities.get(TerminalCapability.CwdDetection)!;
+				states.push({ cwd: cwdDetection.getCwd(), isTrusted: cwdDetection.isTrusted });
+			}
+			deepStrictEqual(states, [
+				{ cwd: 'C:\\x', isTrusted: true },
+				{ cwd: '/C:\\x', isTrusted: true },
+				{ cwd: '/C:/x', isTrusted: true },
+				{ cwd: '/c:/x', isTrusted: true },
+				{ cwd: '/D:/x', isTrusted: false },
+				{ cwd: '/C:/x', isTrusted: false },
+				{ cwd: '/C:/x', isTrusted: true },
+				{ cwd: 'C:\\x', isTrusted: false },
+				{ cwd: '\\\\srv\\share\\x', isTrusted: true },
+				{ cwd: '/\\\\srv\\share\\x', isTrusted: false },
+			]);
 		});
 
 		test('detect ITerm sequence: `OSC 1337 ; CurrentDir=<Cwd> ST`', async () => {
@@ -66,7 +141,7 @@ suite('ShellIntegrationAddon', () => {
 			for (const x of cases) {
 				const [title, input, expected] = x;
 				const mock = shellIntegrationAddon.getCwdDectionMock();
-				mock.expects('updateCwd').once().withExactArgs(expected).named(title);
+				mock.expects('updateCwd').once().withExactArgs(expected, false).named(title);
 				await writeP(xterm, `\x1b]1337;CurrentDir=${input}\x07`);
 				mock.verify();
 			}
@@ -88,7 +163,7 @@ suite('ShellIntegrationAddon', () => {
 				for (const x of cases) {
 					const [title, input, expected] = x;
 					const mock = shellIntegrationAddon.getCwdDectionMock();
-					mock.expects('updateCwd').once().withExactArgs(expected).named(title);
+					mock.expects('updateCwd').once().withExactArgs(expected, false).named(title);
 					await writeP(xterm, `\x1b]7;${input}\x07`);
 					mock.verify();
 				}
@@ -128,7 +203,7 @@ suite('ShellIntegrationAddon', () => {
 			for (const x of cases) {
 				const [title, input, expected] = x;
 				const mock = shellIntegrationAddon.getCwdDectionMock();
-				mock.expects('updateCwd').once().withExactArgs(expected).named(title);
+				mock.expects('updateCwd').once().withExactArgs(expected, false).named(title);
 				await writeP(xterm, `\x1b]9;9;${input}\x07`);
 				mock.verify();
 			}

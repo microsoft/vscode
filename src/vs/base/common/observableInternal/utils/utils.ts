@@ -5,7 +5,6 @@
 
 import { autorun } from '../reactions/autorun.js';
 import { IObservable, IObservableWithChange, IObserver, IReader, ITransaction } from '../base.js';
-import { transaction } from '../transaction.js';
 import { observableValue } from '../observables/observableValue.js';
 import { DebugOwner } from '../debugName.js';
 import { DisposableStore, Event, IDisposable, toDisposable } from '../commonFacade/deps.js';
@@ -13,6 +12,7 @@ import { derived, derivedOpts } from '../observables/derived.js';
 import { observableFromEvent } from '../observables/observableFromEvent.js';
 import { observableSignal } from '../observables/observableSignal.js';
 import { _setKeepObserved, _setRecomputeInitiallyAndOnChange } from '../observables/baseObservable.js';
+import { DebugLocation } from '../debugLocation.js';
 
 export function observableFromPromise<T>(promise: Promise<T>): IObservable<{ value?: T }> {
 	const observable = observableValue<{ value?: T }>('promiseValue', {});
@@ -32,41 +32,15 @@ export function signalFromObservable<T>(owner: DebugOwner | undefined, observabl
 }
 
 /**
- * @deprecated Use `debouncedObservable` instead.
- */
-export function debouncedObservableDeprecated<T>(observable: IObservable<T>, debounceMs: number, disposableStore: DisposableStore): IObservable<T | undefined> {
-	const debouncedObservable = observableValue<T | undefined>('debounced', undefined);
-
-	let timeout: Timeout | undefined = undefined;
-
-	disposableStore.add(autorun(reader => {
-		/** @description debounce */
-		const value = observable.read(reader);
-
-		if (timeout) {
-			clearTimeout(timeout);
-		}
-		timeout = setTimeout(() => {
-			transaction(tx => {
-				debouncedObservable.set(value, tx);
-			});
-		}, debounceMs);
-
-	}));
-
-	return debouncedObservable;
-}
-
-/**
  * Creates an observable that debounces the input observable.
  */
-export function debouncedObservable<T>(observable: IObservable<T>, debounceMs: number): IObservable<T> {
+export function debouncedObservable<T>(observable: IObservable<T>, debounceMs: number | ((lastValue: T | undefined, newValue: T) => number), debugLocation = DebugLocation.ofCaller()): IObservable<T> {
 	let hasValue = false;
 	let lastValue: T | undefined;
 
 	let timeout: Timeout | undefined = undefined;
 
-	return observableFromEvent<T, void>(cb => {
+	return observableFromEvent<T, void>(undefined, cb => {
 		const d = autorun(reader => {
 			const value = observable.read(reader);
 
@@ -77,15 +51,25 @@ export function debouncedObservable<T>(observable: IObservable<T>, debounceMs: n
 				if (timeout) {
 					clearTimeout(timeout);
 				}
+				const debounceDuration = typeof debounceMs === 'number' ? debounceMs : debounceMs(lastValue, value);
+				if (debounceDuration === 0) {
+					lastValue = value;
+					cb();
+					return;
+				}
 				timeout = setTimeout(() => {
 					lastValue = value;
 					cb();
-				}, debounceMs);
+				}, debounceDuration);
 			}
 		});
 		return {
 			dispose() {
 				d.dispose();
+				if (timeout !== undefined) {
+					clearTimeout(timeout);
+					timeout = undefined;
+				}
 				hasValue = false;
 				lastValue = undefined;
 			},
@@ -96,7 +80,95 @@ export function debouncedObservable<T>(observable: IObservable<T>, debounceMs: n
 		} else {
 			return observable.get();
 		}
-	});
+	}, debugLocation);
+}
+
+/**
+ * Creates an observable that throttles the input observable.
+ * Unlike {@link debouncedObservable}, the timer starts on the first change
+ * and is not reset by subsequent changes, preventing starvation.
+ */
+export function throttledObservable<T>(observable: IObservable<T>, throttleMs: number, debugLocation = DebugLocation.ofCaller()): IObservable<T> {
+	let hasValue = false;
+	let lastValue: T | undefined;
+
+	let timeout: Timeout | undefined = undefined;
+
+	return observableFromEvent<T, void>(undefined, cb => {
+		const d = autorun(reader => {
+			const value = observable.read(reader);
+
+			if (!hasValue) {
+				hasValue = true;
+				lastValue = value;
+			} else if (!timeout) {
+				// Only start a timer if one isn't already running
+				timeout = setTimeout(() => {
+					timeout = undefined;
+					lastValue = observable.read(undefined);
+					cb();
+				}, throttleMs);
+			}
+		});
+		return {
+			dispose() {
+				d.dispose();
+				if (timeout) {
+					clearTimeout(timeout);
+					timeout = undefined;
+				}
+				hasValue = false;
+				lastValue = undefined;
+			},
+		};
+	}, () => {
+		if (hasValue) {
+			return lastValue!;
+		} else {
+			return observable.get();
+		}
+	}, debugLocation);
+}
+
+/**
+ * Creates an observable that debounces the input observable.
+ */
+export function debouncedObservable2<T>(observable: IObservable<T>, debounceMs: number | ((currentValue: T | undefined, newValue: T) => number), debugLocation = DebugLocation.ofCaller()): IObservable<T> {
+	const s = observableSignal('handleTimeout');
+
+	let currentValue: T | undefined = undefined;
+	let timeout: Timeout | undefined = undefined;
+
+	const d = derivedOpts({
+		owner: undefined,
+		onLastObserverRemoved: () => {
+			currentValue = undefined;
+		}
+	}, reader => {
+		const val = observable.read(reader);
+		s.read(reader);
+
+		if (val !== currentValue) {
+			const debounceDuration = typeof debounceMs === 'number' ? debounceMs : debounceMs(currentValue, val);
+
+			if (debounceDuration === 0) {
+				currentValue = val;
+				return val;
+			}
+
+			if (timeout) {
+				clearTimeout(timeout);
+			}
+			timeout = setTimeout(() => {
+				currentValue = val;
+				s.trigger(undefined);
+			}, debounceDuration);
+		}
+
+		return currentValue!;
+	}, debugLocation);
+
+	return d;
 }
 
 export function wasEventTriggeredRecently(event: Event<any>, timeoutMs: number, disposableStore: DisposableStore): IObservable<boolean> {
@@ -222,10 +294,11 @@ export function mapObservableArrayCached<TIn, TOut, TKey = TIn>(owner: DebugOwne
 		owner,
 		onLastObserverRemoved: () => {
 			m.dispose();
-			m = new ArrayMap(map);
+			m = new ArrayMap(map, keySelector);
 		}
 	}, (reader) => {
-		m.setItems(items.read(reader));
+		const i = items.read(reader);
+		m.setItems(i);
 		return m.getItems();
 	});
 	return self;
@@ -248,8 +321,10 @@ class ArrayMap<TIn, TOut, TKey> implements IDisposable {
 	public setItems(items: readonly TIn[]): void {
 		const newItems: TOut[] = [];
 		const itemsToRemove = new Set(this._cache.keys());
+		let changed = items.length !== this._items.length;
 
-		for (const item of items) {
+		for (let i = 0; i < items.length; i++) {
+			const item = items[i];
 			const key = this._keySelector ? this._keySelector(item) : item as unknown as TKey;
 
 			let entry = this._cache.get(key);
@@ -261,6 +336,9 @@ class ArrayMap<TIn, TOut, TKey> implements IDisposable {
 			} else {
 				itemsToRemove.delete(key);
 			}
+			if (!changed && entry.out !== this._items[i]) {
+				changed = true;
+			}
 			newItems.push(entry.out);
 		}
 
@@ -270,10 +348,16 @@ class ArrayMap<TIn, TOut, TKey> implements IDisposable {
 			this._cache.delete(item);
 		}
 
-		this._items = newItems;
+		if (changed) {
+			this._items = newItems;
+		}
 	}
 
 	public getItems(): TOut[] {
 		return this._items;
 	}
+}
+
+export function isObservable<T>(obj: unknown): obj is IObservable<T> {
+	return !!obj && (<IObservable<T>>obj).read !== undefined && (<IObservable<T>>obj).reportChanges !== undefined;
 }

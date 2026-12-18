@@ -8,6 +8,7 @@ import { VSBuffer } from '../../../../base/common/buffer.js';
 import * as errors from '../../../../base/common/errors.js';
 import { Emitter, Event } from '../../../../base/common/event.js';
 import { Disposable, IDisposable } from '../../../../base/common/lifecycle.js';
+import { observableValue } from '../../../../base/common/observable.js';
 import { StopWatch } from '../../../../base/common/stopwatch.js';
 import { URI } from '../../../../base/common/uri.js';
 import { IMessagePassingProtocol } from '../../../../base/parts/ipc/common/ipc.js';
@@ -71,7 +72,8 @@ export class ExtensionHostManager extends Disposable implements IExtensionHostMa
 	private readonly _customers: IDisposable[];
 	private readonly _extensionHost: IExtensionHost;
 	private _proxy: Promise<IExtensionHostProxy | null> | null;
-	private _hasStarted = false;
+	private _hasStarted: boolean = false;
+	private readonly _isConnected = observableValue<boolean>(this, true);
 
 	public get pid(): number | null {
 		return this._extensionHost.pid;
@@ -106,6 +108,10 @@ export class ExtensionHostManager extends Disposable implements IExtensionHostMa
 
 		this._extensionHost = extensionHost;
 		this.onDidExit = this._extensionHost.onExit;
+		this._register(this._extensionHost.onExit(() => this._isConnected.set(false, undefined)));
+		if (this._extensionHost.onDidChangeConnection) {
+			this._register(this._extensionHost.onDidChangeConnection(isConnected => this._isConnected.set(isConnected, undefined)));
+		}
 
 		const startingTelemetryEvent: ExtensionHostStartupEvent = {
 			time: Date.now(),
@@ -116,7 +122,6 @@ export class ExtensionHostManager extends Disposable implements IExtensionHostMa
 
 		this._proxy = this._extensionHost.start().then(
 			(protocol) => {
-				this._hasStarted = true;
 
 				// Track healthy extension host startup
 				const successTelemetryEvent: ExtensionHostStartupEvent = {
@@ -154,6 +159,7 @@ export class ExtensionHostManager extends Disposable implements IExtensionHostMa
 			}
 		);
 		this._proxy.then(() => {
+			this._hasStarted = true;
 			initialActivationEvents.forEach((activationEvent) => this.activateByEvent(activationEvent, ActivationKind.Normal));
 			this._register(registerLatencyTestProvider({
 				measure: () => this.measure()
@@ -163,6 +169,21 @@ export class ExtensionHostManager extends Disposable implements IExtensionHostMa
 
 	public async disconnect(): Promise<void> {
 		await this._extensionHost?.disconnect?.();
+	}
+
+	public async drainExtensionLocks(): Promise<void> {
+		if (!this._hasStarted) {
+			return; // an extension host that is still starting holds no lock
+		}
+		const proxy = await this._proxy;
+		if (!proxy) {
+			return;
+		}
+		try {
+			await proxy.drainExtensionLocks();
+		} catch (err) {
+			this._logService.error(err);
+		}
 	}
 
 	public override dispose(): void {
@@ -196,6 +217,10 @@ export class ExtensionHostManager extends Disposable implements IExtensionHostMa
 			down,
 			up
 		};
+	}
+
+	public get isReady(): boolean {
+		return this._hasStarted;
 	}
 
 	public async ready(): Promise<void> {
@@ -257,6 +282,7 @@ export class ExtensionHostManager extends Disposable implements IExtensionHostMa
 		let mainProxyIdentifiers: ProxyIdentifier<any>[] = [];
 		const extHostContext: IInternalExtHostContext = {
 			remoteAuthority: this._extensionHost.remoteAuthority,
+			remoteOS: this._extensionHost.remoteOS,
 			extensionHostKind: this.kind,
 			getProxy: <T>(identifier: ProxyIdentifier<T>): Proxied<T> => this._rpcProtocol!.getProxy(identifier),
 			set: <T, R extends T>(identifier: ProxyIdentifier<T>, instance: R): R => this._rpcProtocol!.set(identifier, instance),
@@ -266,6 +292,7 @@ export class ExtensionHostManager extends Disposable implements IExtensionHostMa
 
 			//#region internal
 			internalExtensionService: this._internalExtensionService,
+			isConnected: this._isConnected,
 			_setExtensionHostProxy: (value: IExtensionHostProxy): void => {
 				extensionHostProxy = value;
 			},
@@ -321,10 +348,6 @@ export class ExtensionHostManager extends Disposable implements IExtensionHostMa
 	}
 
 	public activateByEvent(activationEvent: string, activationKind: ActivationKind): Promise<void> {
-		if (activationKind === ActivationKind.Immediate && !this._hasStarted) {
-			return Promise.resolve();
-		}
-
 		if (!this._cachedActivationEvents.has(activationEvent)) {
 			this._cachedActivationEvents.set(activationEvent, this._activateByEvent(activationEvent, activationKind));
 		}

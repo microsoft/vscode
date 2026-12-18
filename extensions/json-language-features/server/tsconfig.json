@@ -1,6 +1,7 @@
 {
 	"extends": "../../tsconfig.base.json",
 	"compilerOptions": {
+		"rootDir": "./src",
 		"outDir": "./out",
 		"sourceMap": true,
 		"sourceRoot": "../src",
@@ -8,9 +9,9 @@
 			"ES2024",
 			"WebWorker"
 		],
-		"module": "Node16",
-		"typeRoots": [
-			"../node_modules/@types"
+		"module": "esnext",
+		"types": [
+			"node"
 		]
 	},
 	"include": [

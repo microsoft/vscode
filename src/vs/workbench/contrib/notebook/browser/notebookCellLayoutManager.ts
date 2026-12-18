@@ -41,7 +41,9 @@ export class NotebookCellLayoutManager extends Disposable {
 		}
 
 		if (this._pendingLayouts?.has(cell)) {
-			this._pendingLayouts?.get(cell)!.dispose();
+			const oldPendingLayout = this._pendingLayouts.get(cell)!;
+			oldPendingLayout.dispose();
+			this._layoutDisposables.delete(oldPendingLayout);
 		}
 
 		const deferred = new DeferredPromise<void>();
@@ -56,7 +58,7 @@ export class NotebookCellLayoutManager extends Disposable {
 				}
 
 				if (!this.notebookWidget.viewModel?.hasCell(cell)) {
-					// Cell removed in the meantime?
+					// Cell removed in the meantime, or it belongs to a previous view model
 					return;
 				}
 

@@ -13,7 +13,7 @@ import * as objects from '../../../base/common/objects.js';
 import { IExtUri } from '../../../base/common/resources.js';
 import * as types from '../../../base/common/types.js';
 import { URI, UriComponents } from '../../../base/common/uri.js';
-import { addToValueTree, ConfigurationTarget, getConfigurationValue, IConfigurationChange, IConfigurationChangeEvent, IConfigurationCompareResult, IConfigurationData, IConfigurationModel, IConfigurationOverrides, IConfigurationUpdateOverrides, IConfigurationValue, IInspectValue, IOverrides, removeFromValueTree, toValuesTree } from './configuration.js';
+import { addToValueTree, ConfigurationTarget, getConfigurationValue, IConfigurationChange, IConfigurationChangeEvent, IConfigurationCompareResult, IConfigurationData, IConfigurationInspectOverrides, IConfigurationModel, IConfigurationOverrides, IConfigurationUpdateOverrides, IConfigurationValue, IInspectValue, IOverrides, removeFromValueTree, toValuesTree } from './configuration.js';
 import { ConfigurationScope, Extensions, IConfigurationPropertySchema, IConfigurationRegistry, overrideIdentifiersFromKey, OVERRIDE_PROPERTY_REGEX, IRegisteredConfigurationPropertySchema } from './configurationRegistry.js';
 import { FileOperation, IFileService } from '../../files/common/files.js';
 import { ILogService } from '../../log/common/log.js';
@@ -35,10 +35,10 @@ export class ConfigurationModel implements IConfigurationModel {
 	private readonly overrideConfigurations = new Map<string, ConfigurationModel>();
 
 	constructor(
-		private readonly _contents: any,
+		private readonly _contents: IStringDictionary<unknown>,
 		private readonly _keys: string[],
 		private readonly _overrides: IOverrides[],
-		readonly raw: IStringDictionary<any> | ReadonlyArray<IStringDictionary<any> | ConfigurationModel> | undefined,
+		private readonly _raw: IStringDictionary<unknown> | ReadonlyArray<IStringDictionary<unknown> | ConfigurationModel> | undefined,
 		private readonly logService: ILogService
 	) {
 	}
@@ -46,8 +46,8 @@ export class ConfigurationModel implements IConfigurationModel {
 	private _rawConfiguration: ConfigurationModel | undefined;
 	get rawConfiguration(): ConfigurationModel {
 		if (!this._rawConfiguration) {
-			if (this.raw) {
-				const rawConfigurationModels = (Array.isArray(this.raw) ? this.raw : [this.raw]).map(raw => {
+			if (this._raw) {
+				const rawConfigurationModels = (Array.isArray(this._raw) ? this._raw : [this._raw]).map(raw => {
 					if (raw instanceof ConfigurationModel) {
 						return raw;
 					}
@@ -64,7 +64,7 @@ export class ConfigurationModel implements IConfigurationModel {
 		return this._rawConfiguration;
 	}
 
-	get contents(): any {
+	get contents(): IStringDictionary<unknown> {
 		return this._contents;
 	}
 
@@ -76,30 +76,40 @@ export class ConfigurationModel implements IConfigurationModel {
 		return this._keys;
 	}
 
+	get raw(): IStringDictionary<unknown> | IStringDictionary<unknown>[] | undefined {
+		if (!this._raw) {
+			return undefined;
+		}
+		if (Array.isArray(this._raw) && this._raw.every(raw => raw instanceof ConfigurationModel)) {
+			return undefined;
+		}
+		return this._raw as IStringDictionary<unknown> | IStringDictionary<unknown>[];
+	}
+
 	isEmpty(): boolean {
 		return this._keys.length === 0 && Object.keys(this._contents).length === 0 && this._overrides.length === 0;
 	}
 
-	getValue<V>(section: string | undefined): V {
-		return section ? getConfigurationValue<any>(this.contents, section) : this.contents;
+	getValue<V>(section: string | undefined): V | undefined {
+		return section ? getConfigurationValue<V>(this.contents, section) : this.contents as V;
 	}
 
-	inspect<V>(section: string | undefined, overrideIdentifier?: string | null): InspectValue<V> {
-		const that = this;
+	inspect<V>(section: string | undefined, overrideIdentifier?: string | null, includeFiltered = true): InspectValue<V> {
+		const model = includeFiltered ? this.rawConfiguration : this;
 		return {
 			get value() {
-				return freeze(that.rawConfiguration.getValue<V>(section));
+				return freeze(model.getValue<V>(section));
 			},
 			get override() {
-				return overrideIdentifier ? freeze(that.rawConfiguration.getOverrideValue<V>(section, overrideIdentifier)) : undefined;
+				return overrideIdentifier ? freeze(model.getOverrideValue<V>(section, overrideIdentifier)) : undefined;
 			},
 			get merged() {
-				return freeze(overrideIdentifier ? that.rawConfiguration.override(overrideIdentifier).getValue<V>(section) : that.rawConfiguration.getValue<V>(section));
+				return freeze(overrideIdentifier ? model.override(overrideIdentifier).getValue<V>(section) : model.getValue<V>(section));
 			},
 			get overrides() {
 				const overrides: { readonly identifiers: string[]; readonly value: V }[] = [];
-				for (const { contents, identifiers, keys } of that.rawConfiguration.overrides) {
-					const value = new ConfigurationModel(contents, keys, [], undefined, that.logService).getValue<V>(section);
+				for (const { contents, identifiers, keys } of model.overrides) {
+					const value = new ConfigurationModel(contents, keys, [], undefined, model.logService).getValue<V>(section);
 					if (value !== undefined) {
 						overrides.push({ identifiers, value });
 					}
@@ -112,7 +122,7 @@ export class ConfigurationModel implements IConfigurationModel {
 	getOverrideValue<V>(section: string | undefined, overrideIdentifier: string): V | undefined {
 		const overrideContents = this.getContentsForOverrideIdentifer(overrideIdentifier);
 		return overrideContents
-			? section ? getConfigurationValue<any>(overrideContents, section) : overrideContents
+			? section ? getConfigurationValue<V>(overrideContents, section) : overrideContents as V
 			: undefined;
 	}
 
@@ -147,10 +157,10 @@ export class ConfigurationModel implements IConfigurationModel {
 		const contents = objects.deepClone(this.contents);
 		const overrides = objects.deepClone(this.overrides);
 		const keys = [...this.keys];
-		const raws = this.raw ? Array.isArray(this.raw) ? [...this.raw] : [this.raw] : [this];
+		const raws = this._raw ? Array.isArray(this._raw) ? [...this._raw] : [this._raw] : [this];
 
 		for (const other of others) {
-			raws.push(...(other.raw ? Array.isArray(other.raw) ? other.raw : [other.raw] : [other]));
+			raws.push(...(other._raw ? Array.isArray(other._raw) ? other._raw : [other._raw] : [other]));
 			if (other.isEmpty()) {
 				continue;
 			}
@@ -183,7 +193,7 @@ export class ConfigurationModel implements IConfigurationModel {
 			return this;
 		}
 
-		const contents: any = {};
+		const contents: IStringDictionary<unknown> = {};
 		for (const key of arrays.distinct([...Object.keys(this.contents), ...Object.keys(overrideContents)])) {
 
 			let contentsForKey = this.contents[key];
@@ -194,34 +204,34 @@ export class ConfigurationModel implements IConfigurationModel {
 				// Clone and merge only if base contents and override contents are of type object otherwise just override
 				if (typeof contentsForKey === 'object' && typeof overrideContentsForKey === 'object') {
 					contentsForKey = objects.deepClone(contentsForKey);
-					this.mergeContents(contentsForKey, overrideContentsForKey);
+					this.mergeContents(contentsForKey as IStringDictionary<unknown>, overrideContentsForKey as IStringDictionary<unknown>);
 				} else {
 					contentsForKey = overrideContentsForKey;
 				}
 			}
 
-			contents[key] = contentsForKey;
+			json.setObjectProperty(contents, key, contentsForKey);
 		}
 
 		return new ConfigurationModel(contents, this.keys, this.overrides, undefined, this.logService);
 	}
 
-	private mergeContents(source: any, target: any): void {
+	private mergeContents(source: IStringDictionary<unknown>, target: IStringDictionary<unknown>): void {
 		for (const key of Object.keys(target)) {
-			if (key in source) {
+			if (Object.hasOwn(source, key)) {
 				if (types.isObject(source[key]) && types.isObject(target[key])) {
-					this.mergeContents(source[key], target[key]);
+					this.mergeContents(source[key] as IStringDictionary<unknown>, target[key] as IStringDictionary<unknown>);
 					continue;
 				}
 			}
-			source[key] = objects.deepClone(target[key]);
+			json.setObjectProperty(source, key, objects.deepClone(target[key]));
 		}
 	}
 
-	private getContentsForOverrideIdentifer(identifier: string): any {
-		let contentsForIdentifierOnly: IStringDictionary<any> | null = null;
-		let contents: IStringDictionary<any> | null = null;
-		const mergeContents = (contentsToMerge: any) => {
+	private getContentsForOverrideIdentifer(identifier: string): IStringDictionary<unknown> | null {
+		let contentsForIdentifierOnly: IStringDictionary<unknown> | null = null;
+		let contents: IStringDictionary<unknown> | null = null;
+		const mergeContents = (contentsToMerge: IStringDictionary<unknown> | null) => {
 			if (contentsToMerge) {
 				if (contents) {
 					this.mergeContents(contents, contentsToMerge);
@@ -252,11 +262,11 @@ export class ConfigurationModel implements IConfigurationModel {
 
 	// Update methods
 
-	public addValue(key: string, value: any): void {
+	public addValue(key: string, value: unknown): void {
 		this.updateValue(key, value, true);
 	}
 
-	public setValue(key: string, value: any): void {
+	public setValue(key: string, value: unknown): void {
 		this.updateValue(key, value, false);
 	}
 
@@ -272,18 +282,19 @@ export class ConfigurationModel implements IConfigurationModel {
 		}
 	}
 
-	private updateValue(key: string, value: any, add: boolean): void {
+	private updateValue(key: string, value: unknown, add: boolean): void {
 		addToValueTree(this.contents, key, value, e => this.logService.error(e));
 		add = add || this.keys.indexOf(key) === -1;
 		if (add) {
 			this.keys.push(key);
 		}
 		if (OVERRIDE_PROPERTY_REGEX.test(key)) {
+			const overrideContents = this.contents[key] as IStringDictionary<unknown>;
 			const identifiers = overrideIdentifiersFromKey(key);
 			const override = {
 				identifiers,
-				keys: Object.keys(this.contents[key]),
-				contents: toValuesTree(this.contents[key], message => this.logService.error(message)),
+				keys: Object.keys(overrideContents),
+				contents: toValuesTree(overrideContents, message => this.logService.error(message)),
 			};
 			const index = this.overrides.findIndex(o => arrays.equals(o.identifiers, identifiers));
 			if (index !== -1) {
@@ -305,10 +316,10 @@ export interface ConfigurationParseOptions {
 
 export class ConfigurationModelParser {
 
-	private _raw: any = null;
+	private _raw: IStringDictionary<unknown> | null = null;
 	private _configurationModel: ConfigurationModel | null = null;
 	private _restrictedConfigurations: string[] = [];
-	private _parseErrors: any[] = [];
+	private _parseErrors: json.ParseError[] = [];
 
 	constructor(
 		protected readonly _name: string,
@@ -323,7 +334,7 @@ export class ConfigurationModelParser {
 		return this._restrictedConfigurations;
 	}
 
-	get errors(): any[] {
+	get errors(): json.ParseError[] {
 		return this._parseErrors;
 	}
 
@@ -340,25 +351,25 @@ export class ConfigurationModelParser {
 		}
 	}
 
-	public parseRaw(raw: any, options?: ConfigurationParseOptions): void {
+	public parseRaw(raw: IStringDictionary<unknown>, options?: ConfigurationParseOptions): void {
 		this._raw = raw;
 		const { contents, keys, overrides, restricted, hasExcludedProperties } = this.doParseRaw(raw, options);
 		this._configurationModel = new ConfigurationModel(contents, keys, overrides, hasExcludedProperties ? [raw] : undefined /* raw has not changed */, this.logService);
 		this._restrictedConfigurations = restricted || [];
 	}
 
-	private doParseContent(content: string): any {
-		let raw: any = {};
+	private doParseContent(content: string): IStringDictionary<unknown> {
+		let raw: IStringDictionary<unknown> = {};
 		let currentProperty: string | null = null;
-		let currentParent: any = [];
-		const previousParents: any[] = [];
+		let currentParent: unknown[] | IStringDictionary<unknown> = [];
+		const previousParents: (unknown[] | IStringDictionary<unknown>)[] = [];
 		const parseErrors: json.ParseError[] = [];
 
-		function onValue(value: any) {
+		function onValue(value: unknown) {
 			if (Array.isArray(currentParent)) {
-				(<any[]>currentParent).push(value);
+				currentParent.push(value);
 			} else if (currentProperty !== null) {
-				currentParent[currentProperty] = value;
+				json.setObjectProperty(currentParent as Record<string, unknown>, currentProperty, value);
 			}
 		}
 
@@ -374,17 +385,17 @@ export class ConfigurationModelParser {
 				currentProperty = name;
 			},
 			onObjectEnd: () => {
-				currentParent = previousParents.pop();
+				currentParent = previousParents.pop()!;
 			},
 			onArrayBegin: () => {
-				const array: any[] = [];
+				const array: unknown[] = [];
 				onValue(array);
 				previousParents.push(currentParent);
 				currentParent = array;
 				currentProperty = null;
 			},
 			onArrayEnd: () => {
-				currentParent = previousParents.pop();
+				currentParent = previousParents.pop()!;
 			},
 			onLiteralValue: onValue,
 			onError: (error: json.ParseErrorCode, offset: number, length: number) => {
@@ -394,17 +405,17 @@ export class ConfigurationModelParser {
 		if (content) {
 			try {
 				json.visit(content, visitor);
-				raw = currentParent[0] || {};
+				raw = (currentParent[0] as IStringDictionary<unknown>) || {};
 			} catch (e) {
 				this.logService.error(`Error while parsing settings file ${this._name}: ${e}`);
-				this._parseErrors = [e];
+				this._parseErrors = [e as json.ParseError];
 			}
 		}
 
 		return raw;
 	}
 
-	protected doParseRaw(raw: any, options?: ConfigurationParseOptions): IConfigurationModel & { restricted?: string[]; hasExcludedProperties?: boolean } {
+	protected doParseRaw(raw: IStringDictionary<unknown>, options?: ConfigurationParseOptions): IConfigurationModel & { restricted?: string[]; hasExcludedProperties?: boolean } {
 		const registry = Registry.as<IConfigurationRegistry>(Extensions.Configuration);
 		const configurationProperties = registry.getConfigurationProperties();
 		const excludedConfigurationProperties = registry.getExcludedConfigurationProperties();
@@ -416,26 +427,28 @@ export class ConfigurationModelParser {
 		return { contents, keys, overrides, restricted: filtered.restricted, hasExcludedProperties: filtered.hasExcludedProperties };
 	}
 
-	private filter(properties: any, configurationProperties: IStringDictionary<IRegisteredConfigurationPropertySchema>, excludedConfigurationProperties: IStringDictionary<IRegisteredConfigurationPropertySchema>, filterOverriddenProperties: boolean, options?: ConfigurationParseOptions): { raw: {}; restricted: string[]; hasExcludedProperties: boolean } {
+	private filter(properties: IStringDictionary<unknown>, configurationProperties: IStringDictionary<IRegisteredConfigurationPropertySchema>, excludedConfigurationProperties: IStringDictionary<IRegisteredConfigurationPropertySchema>, filterOverriddenProperties: boolean, options?: ConfigurationParseOptions): { raw: IStringDictionary<unknown>; restricted: string[]; hasExcludedProperties: boolean } {
 		let hasExcludedProperties = false;
 		if (!options?.scopes && !options?.skipRestricted && !options?.skipUnregistered && !options?.exclude?.length) {
 			return { raw: properties, restricted: [], hasExcludedProperties };
 		}
-		const raw: any = {};
+		const raw: IStringDictionary<unknown> = {};
 		const restricted: string[] = [];
 		for (const key in properties) {
+			if (!Object.hasOwn(properties, key)) {
+				continue;
+			}
 			if (OVERRIDE_PROPERTY_REGEX.test(key) && filterOverriddenProperties) {
-				const result = this.filter(properties[key], configurationProperties, excludedConfigurationProperties, false, options);
-				raw[key] = result.raw;
+				const result = this.filter(properties[key] as IStringDictionary<unknown>, configurationProperties, excludedConfigurationProperties, false, options);
+				json.setObjectProperty(raw, key, result.raw);
 				hasExcludedProperties = hasExcludedProperties || result.hasExcludedProperties;
 				restricted.push(...result.restricted);
 			} else {
-				const propertySchema = configurationProperties[key];
-				if (propertySchema?.restricted) {
-					restricted.push(key);
-				}
-				if (this.shouldInclude(key, propertySchema, excludedConfigurationProperties, options)) {
-					raw[key] = properties[key];
+				const result = this.filterProperty(key, properties[key], configurationProperties, excludedConfigurationProperties, options);
+				restricted.push(...result.restricted);
+				hasExcludedProperties = hasExcludedProperties || result.hasExcludedProperties;
+				if (result.included) {
+					json.setObjectProperty(raw, key, result.value);
 				} else {
 					hasExcludedProperties = true;
 				}
@@ -444,7 +457,70 @@ export class ConfigurationModelParser {
 		return { raw, restricted, hasExcludedProperties };
 	}
 
-	private shouldInclude(key: string, propertySchema: IConfigurationPropertySchema | undefined, excludedConfigurationProperties: IStringDictionary<IRegisteredConfigurationPropertySchema>, options: ConfigurationParseOptions): boolean {
+	private filterProperty(path: string, value: unknown, configurationProperties: IStringDictionary<IRegisteredConfigurationPropertySchema>, excludedConfigurationProperties: IStringDictionary<IRegisteredConfigurationPropertySchema>, options: ConfigurationParseOptions): { included: boolean; value: unknown; restricted: string[]; hasExcludedProperties: boolean } {
+		const propertySchema = Object.hasOwn(configurationProperties, path) ? configurationProperties[path] : undefined;
+		const excludedPropertySchema = Object.hasOwn(excludedConfigurationProperties, path) ? excludedConfigurationProperties[path] : undefined;
+		if (propertySchema) {
+			return { included: this.shouldInclude(path, propertySchema, excludedPropertySchema, options), value, restricted: propertySchema.restricted ? [path] : [], hasExcludedProperties: false };
+		}
+		if (!types.isObject(value) || Array.isArray(value)) {
+			return this.filterUnregisteredLeaf(path, value, excludedPropertySchema, configurationProperties, excludedConfigurationProperties, options);
+		}
+		// Excluded properties can themselves be object-typed (e.g. `mcp.enterpriseManagedAuth.idp`), so treat them as a leaf too.
+		if (excludedPropertySchema) {
+			return { included: this.shouldInclude(path, propertySchema, excludedPropertySchema, options), value, restricted: [], hasExcludedProperties: false };
+		}
+		// If the whole object is explicitly excluded, do not recurse into its children.
+		if (options.exclude?.includes(path)) {
+			return { included: false, value, restricted: [], hasExcludedProperties: false };
+		}
+		const keys = Object.keys(value);
+		if (keys.length === 0) {
+			return this.filterUnregisteredLeaf(path, value, excludedPropertySchema, configurationProperties, excludedConfigurationProperties, options);
+		}
+		const nested: IStringDictionary<unknown> = {};
+		const restricted: string[] = [];
+		let included = false;
+		let hasExcludedProperties = false;
+		for (const key of keys) {
+			const result = this.filterProperty(`${path}.${key}`, (value as IStringDictionary<unknown>)[key], configurationProperties, excludedConfigurationProperties, options);
+			if (result.restricted.length) {
+				restricted.push(...result.restricted);
+			}
+			hasExcludedProperties = hasExcludedProperties || result.hasExcludedProperties;
+			if (result.included) {
+				json.setObjectProperty(nested, key, result.value);
+				included = true;
+			} else {
+				hasExcludedProperties = true;
+			}
+		}
+		return { included, value: nested, restricted, hasExcludedProperties };
+	}
+
+	private filterUnregisteredLeaf(path: string, value: unknown, excludedPropertySchema: IRegisteredConfigurationPropertySchema | undefined, configurationProperties: IStringDictionary<IRegisteredConfigurationPropertySchema>, excludedConfigurationProperties: IStringDictionary<IRegisteredConfigurationPropertySchema>, options: ConfigurationParseOptions): { included: boolean; value: unknown; restricted: string[]; hasExcludedProperties: boolean } {
+		const ancestor = excludedPropertySchema ? undefined : this.findRegisteredAncestor(path, configurationProperties, excludedConfigurationProperties);
+		if (ancestor) {
+			return { included: this.shouldInclude(ancestor.path, ancestor.schema, ancestor.excludedSchema, options), value, restricted: ancestor.schema?.restricted ? [ancestor.path] : [], hasExcludedProperties: false };
+		}
+		return { included: this.shouldInclude(path, undefined, excludedPropertySchema, options), value, restricted: [], hasExcludedProperties: false };
+	}
+
+	private findRegisteredAncestor(path: string, configurationProperties: IStringDictionary<IRegisteredConfigurationPropertySchema>, excludedConfigurationProperties: IStringDictionary<IRegisteredConfigurationPropertySchema>): { path: string; schema: IRegisteredConfigurationPropertySchema | undefined; excludedSchema: IRegisteredConfigurationPropertySchema | undefined } | undefined {
+		let index = path.lastIndexOf('.');
+		while (index > 0) {
+			const ancestorPath = path.substring(0, index);
+			const schema = Object.hasOwn(configurationProperties, ancestorPath) ? configurationProperties[ancestorPath] : undefined;
+			const excludedSchema = Object.hasOwn(excludedConfigurationProperties, ancestorPath) ? excludedConfigurationProperties[ancestorPath] : undefined;
+			if (schema || excludedSchema) {
+				return { path: ancestorPath, schema, excludedSchema };
+			}
+			index = path.lastIndexOf('.', index - 1);
+		}
+		return undefined;
+	}
+
+	private shouldInclude(key: string, propertySchema: IConfigurationPropertySchema | undefined, excludedPropertySchema: IRegisteredConfigurationPropertySchema | undefined, options: ConfigurationParseOptions): boolean {
 		if (options.exclude?.includes(key)) {
 			return false;
 		}
@@ -461,7 +537,7 @@ export class ConfigurationModelParser {
 			return false;
 		}
 
-		const schema = propertySchema ?? excludedConfigurationProperties[key];
+		const schema = propertySchema ?? excludedPropertySchema;
 		const scope = schema ? typeof schema.scope !== 'undefined' ? schema.scope : ConfigurationScope.WINDOW : undefined;
 		if (scope === undefined || options.scopes === undefined) {
 			return true;
@@ -470,13 +546,14 @@ export class ConfigurationModelParser {
 		return options.scopes.includes(scope);
 	}
 
-	private toOverrides(raw: any, conflictReporter: (message: string) => void): IOverrides[] {
+	private toOverrides(raw: IStringDictionary<unknown>, conflictReporter: (message: string) => void): IOverrides[] {
 		const overrides: IOverrides[] = [];
 		for (const key of Object.keys(raw)) {
 			if (OVERRIDE_PROPERTY_REGEX.test(key)) {
-				const overrideRaw: any = {};
-				for (const keyInOverrideRaw in raw[key]) {
-					overrideRaw[keyInOverrideRaw] = raw[key][keyInOverrideRaw];
+				const overrideRaw: IStringDictionary<unknown> = {};
+				const rawKey = raw[key] as IStringDictionary<unknown>;
+				for (const keyInOverrideRaw in rawKey) {
+					overrideRaw[keyInOverrideRaw] = rawKey[keyInOverrideRaw];
 				}
 				overrides.push({
 					identifiers: overrideIdentifiersFromKey(key),
@@ -541,7 +618,7 @@ class ConfigurationInspectValue<V> implements IConfigurationValue<V> {
 
 	constructor(
 		private readonly key: string,
-		private readonly overrides: IConfigurationOverrides,
+		private readonly overrides: IConfigurationInspectOverrides,
 		private readonly _value: V | undefined,
 		readonly overrideIdentifiers: string[] | undefined,
 		private readonly defaultConfiguration: ConfigurationModel,
@@ -552,7 +629,8 @@ class ConfigurationInspectValue<V> implements IConfigurationValue<V> {
 		private readonly remoteUserConfiguration: ConfigurationModel,
 		private readonly workspaceConfiguration: ConfigurationModel | undefined,
 		private readonly folderConfigurationModel: ConfigurationModel | undefined,
-		private readonly memoryConfigurationModel: ConfigurationModel
+		private readonly memoryConfigurationModel: ConfigurationModel,
+		private readonly layoutConfigurationModel: ConfigurationModel
 	) {
 	}
 
@@ -663,7 +741,7 @@ class ConfigurationInspectValue<V> implements IConfigurationValue<V> {
 	private _workspaceInspectValue: InspectValue<V> | undefined | null;
 	private get workspaceInspectValue(): InspectValue<V> | null {
 		if (this._workspaceInspectValue === undefined) {
-			this._workspaceInspectValue = this.workspaceConfiguration ? this.workspaceConfiguration.inspect<V>(this.key, this.overrides.overrideIdentifier) : null;
+			this._workspaceInspectValue = this.workspaceConfiguration?.inspect<V>(this.key, this.overrides.overrideIdentifier, this.overrides.includeFilteredWorkspaceSettings) ?? null;
 		}
 		return this._workspaceInspectValue;
 	}
@@ -679,7 +757,7 @@ class ConfigurationInspectValue<V> implements IConfigurationValue<V> {
 	private _workspaceFolderInspectValue: InspectValue<V> | undefined | null;
 	private get workspaceFolderInspectValue(): InspectValue<V> | null {
 		if (this._workspaceFolderInspectValue === undefined) {
-			this._workspaceFolderInspectValue = this.folderConfigurationModel ? this.folderConfigurationModel.inspect<V>(this.key, this.overrides.overrideIdentifier) : null;
+			this._workspaceFolderInspectValue = this.folderConfigurationModel?.inspect<V>(this.key, this.overrides.overrideIdentifier, this.overrides.includeFilteredWorkspaceSettings) ?? null;
 		}
 		return this._workspaceFolderInspectValue;
 	}
@@ -708,12 +786,31 @@ class ConfigurationInspectValue<V> implements IConfigurationValue<V> {
 		return this.toInspectValue(this.memoryInspectValue);
 	}
 
+	private _layoutInspectValue: InspectValue<V> | undefined;
+	private get layoutInspectValue(): InspectValue<V> {
+		if (this._layoutInspectValue === undefined) {
+			this._layoutInspectValue = this.layoutConfigurationModel.inspect<V>(this.key, this.overrides.overrideIdentifier);
+		}
+		return this._layoutInspectValue;
+	}
+
+	get layoutValue(): V | undefined {
+		return this.layoutInspectValue.merged;
+	}
+
+	get layout(): IInspectValue<V> | undefined {
+		return this.toInspectValue(this.layoutInspectValue);
+	}
+
 }
 
 export class Configuration {
 
 	private _workspaceConsolidatedConfiguration: ConfigurationModel | null = null;
 	private _foldersConsolidatedConfigurations = new ResourceMap<ConfigurationModel>();
+	private _layoutConfiguration: ConfigurationModel;
+	// Keyed by consolidated model identity, which changes whenever a consolidated cache is invalidated.
+	private _policyAppliedConfigurations = new WeakMap<ConfigurationModel, ConfigurationModel>();
 
 	constructor(
 		private _defaultConfiguration: ConfigurationModel,
@@ -727,14 +824,15 @@ export class Configuration {
 		private _memoryConfigurationByResource: ResourceMap<ConfigurationModel>,
 		private readonly logService: ILogService
 	) {
+		this._layoutConfiguration = ConfigurationModel.createEmptyModel(logService);
 	}
 
-	getValue(section: string | undefined, overrides: IConfigurationOverrides, workspace: Workspace | undefined): any {
+	getValue(section: string | undefined, overrides: IConfigurationOverrides, workspace: Workspace | undefined): unknown {
 		const consolidateConfigurationModel = this.getConsolidatedConfigurationModel(section, overrides, workspace);
 		return consolidateConfigurationModel.getValue(section);
 	}
 
-	updateValue(key: string, value: any, overrides: IConfigurationUpdateOverrides = {}): void {
+	updateValue(key: string, value: unknown, overrides: IConfigurationUpdateOverrides = {}): void {
 		let memoryConfiguration: ConfigurationModel | undefined;
 		if (overrides.resource) {
 			memoryConfiguration = this._memoryConfigurationByResource.get(overrides.resource);
@@ -753,11 +851,13 @@ export class Configuration {
 		}
 
 		if (!overrides.resource) {
+			// The configurations of folders contain the memory configuration too
 			this._workspaceConsolidatedConfiguration = null;
+			this._foldersConsolidatedConfigurations.clear();
 		}
 	}
 
-	inspect<C>(key: string, overrides: IConfigurationOverrides, workspace: Workspace | undefined): IConfigurationValue<C> {
+	inspect<C>(key: string, overrides: IConfigurationInspectOverrides, workspace: Workspace | undefined): IConfigurationValue<C> {
 		const consolidateConfigurationModel = this.getConsolidatedConfigurationModel(key, overrides, workspace);
 		const folderConfigurationModel = this.getFolderConfigurationModelForResource(overrides.resource, workspace);
 		const memoryConfigurationModel = overrides.resource ? this._memoryConfigurationByResource.get(overrides.resource) || this._memoryConfiguration : this._memoryConfiguration;
@@ -783,7 +883,8 @@ export class Configuration {
 			this.remoteUserConfiguration,
 			workspace ? this._workspaceConfiguration : undefined,
 			folderConfigurationModel ? folderConfigurationModel : undefined,
-			memoryConfigurationModel
+			memoryConfigurationModel,
+			this._layoutConfiguration
 		);
 
 	}
@@ -813,6 +914,7 @@ export class Configuration {
 
 	updatePolicyConfiguration(policyConfiguration: ConfigurationModel): void {
 		this._policyConfiguration = policyConfiguration;
+		this._policyAppliedConfigurations = new WeakMap<ConfigurationModel, ConfigurationModel>();
 	}
 
 	updateApplicationConfiguration(applicationConfiguration: ConfigurationModel): void {
@@ -849,6 +951,12 @@ export class Configuration {
 	deleteFolderConfiguration(resource: URI): void {
 		this.folderConfigurations.delete(resource);
 		this._foldersConsolidatedConfigurations.delete(resource);
+	}
+
+	updateLayoutConfiguration(layoutConfiguration: ConfigurationModel): void {
+		this._layoutConfiguration = layoutConfiguration;
+		this._workspaceConsolidatedConfiguration = null;
+		this._foldersConsolidatedConfigurations.clear();
 	}
 
 	compareAndUpdateDefaultConfiguration(defaults: ConfigurationModel, keys?: string[]): IConfigurationChange {
@@ -938,6 +1046,15 @@ export class Configuration {
 		return { keys: [...added, ...updated, ...removed], overrides };
 	}
 
+	compareAndUpdateLayoutConfiguration(layoutConfiguration: ConfigurationModel): IConfigurationChange {
+		const { added, updated, removed, overrides } = compare(this._layoutConfiguration, layoutConfiguration);
+		const keys = [...added, ...updated, ...removed];
+		if (keys.length) {
+			this.updateLayoutConfiguration(layoutConfiguration);
+		}
+		return { keys, overrides };
+	}
+
 	get defaults(): ConfigurationModel {
 		return this._defaultConfiguration;
 	}
@@ -975,19 +1092,40 @@ export class Configuration {
 		return this._folderConfigurations;
 	}
 
+	get layoutConfiguration(): ConfigurationModel {
+		return this._layoutConfiguration;
+	}
+
+	get memoryConfiguration(): ConfigurationModel {
+		return this._memoryConfiguration;
+	}
+
+	get memoryConfigurationByResource(): ResourceMap<ConfigurationModel> {
+		return this._memoryConfigurationByResource;
+	}
+
 	private getConsolidatedConfigurationModel(section: string | undefined, overrides: IConfigurationOverrides, workspace: Workspace | undefined): ConfigurationModel {
 		let configurationModel = this.getConsolidatedConfigurationModelForResource(overrides, workspace);
 		if (overrides.overrideIdentifier) {
 			configurationModel = configurationModel.override(overrides.overrideIdentifier);
 		}
 		if (!this._policyConfiguration.isEmpty() && this._policyConfiguration.getValue(section) !== undefined) {
-			// clone by merging
-			configurationModel = configurationModel.merge();
-			for (const key of this._policyConfiguration.keys) {
-				configurationModel.setValue(key, this._policyConfiguration.getValue(key));
-			}
+			configurationModel = this.getPolicyAppliedConfigurationModel(configurationModel);
 		}
 		return configurationModel;
+	}
+
+	private getPolicyAppliedConfigurationModel(configurationModel: ConfigurationModel): ConfigurationModel {
+		let policyAppliedConfigurationModel = this._policyAppliedConfigurations.get(configurationModel);
+		if (!policyAppliedConfigurationModel) {
+			// clone by merging
+			policyAppliedConfigurationModel = configurationModel.merge();
+			for (const key of this._policyConfiguration.keys) {
+				policyAppliedConfigurationModel.setValue(key, this._policyConfiguration.getValue(key));
+			}
+			this._policyAppliedConfigurations.set(configurationModel, policyAppliedConfigurationModel);
+		}
+		return policyAppliedConfigurationModel;
 	}
 
 	private getConsolidatedConfigurationModelForResource({ resource }: IConfigurationOverrides, workspace: Workspace | undefined): ConfigurationModel {
@@ -1009,7 +1147,7 @@ export class Configuration {
 
 	private getWorkspaceConsolidatedConfiguration(): ConfigurationModel {
 		if (!this._workspaceConsolidatedConfiguration) {
-			this._workspaceConsolidatedConfiguration = this._defaultConfiguration.merge(this.applicationConfiguration, this.userConfiguration, this._workspaceConfiguration, this._memoryConfiguration);
+			this._workspaceConsolidatedConfiguration = this._defaultConfiguration.merge(this.applicationConfiguration, this.userConfiguration, this._workspaceConfiguration, this._layoutConfiguration, this._memoryConfiguration);
 		}
 		return this._workspaceConsolidatedConfiguration;
 	}
@@ -1020,13 +1158,34 @@ export class Configuration {
 			const workspaceConsolidateConfiguration = this.getWorkspaceConsolidatedConfiguration();
 			const folderConfiguration = this._folderConfigurations.get(folder);
 			if (folderConfiguration) {
-				folderConsolidatedConfiguration = workspaceConsolidateConfiguration.merge(folderConfiguration);
+				// The layout layer also wins over folder settings, which in a single folder workspace are the workspace settings.
+				// The memory layer still wins over the layout layer
+				folderConsolidatedConfiguration = workspaceConsolidateConfiguration.merge(folderConfiguration, this.getLayoutConfigurationBelowMemory());
 				this._foldersConsolidatedConfigurations.set(folder, folderConsolidatedConfiguration);
 			} else {
 				folderConsolidatedConfiguration = workspaceConsolidateConfiguration;
 			}
 		}
 		return folderConsolidatedConfiguration;
+	}
+
+	/**
+	 * Returns the layout configuration with the values of the memory configuration for the
+	 * keys that both define, so that merging it over other configurations keeps the memory
+	 * configuration on top of the layout configuration.
+	 */
+	private getLayoutConfigurationBelowMemory(): ConfigurationModel {
+		const keysInMemory = this._layoutConfiguration.keys.filter(key => this._memoryConfiguration.getValue(key) !== undefined);
+		if (!keysInMemory.length) {
+			return this._layoutConfiguration;
+		}
+
+		// clone by merging
+		const configuration = this._layoutConfiguration.merge();
+		for (const key of keysInMemory) {
+			configuration.setValue(key, this._memoryConfiguration.getValue(key));
+		}
+		return configuration;
 	}
 
 	private getFolderConfigurationModelForResource(resource: URI | null | undefined, workspace: Workspace | undefined): ConfigurationModel | undefined {
@@ -1078,7 +1237,12 @@ export class Configuration {
 				const { contents, overrides, keys } = this._folderConfigurations.get(folder)!;
 				result.push([folder, { contents, overrides, keys }]);
 				return result;
-			}, [])
+			}, []),
+			layout: {
+				contents: this._layoutConfiguration.contents,
+				overrides: this._layoutConfiguration.overrides,
+				keys: this._layoutConfiguration.keys
+			}
 		};
 	}
 
@@ -1120,7 +1284,7 @@ export class Configuration {
 			result.set(URI.revive(value[0]), this.parseConfigurationModel(value[1], logService));
 			return result;
 		}, new ResourceMap<ConfigurationModel>());
-		return new Configuration(
+		const configuration = new Configuration(
 			defaultConfiguration,
 			policyConfiguration,
 			applicationConfiguration,
@@ -1132,6 +1296,10 @@ export class Configuration {
 			new ResourceMap<ConfigurationModel>(),
 			logService
 		);
+		if (data.layout) {
+			configuration.updateLayoutConfiguration(this.parseConfigurationModel(data.layout, logService));
+		}
+		return configuration;
 	}
 
 	private static parseConfigurationModel(model: IConfigurationModel, logService: ILogService): ConfigurationModel {
@@ -1262,7 +1430,7 @@ function compare(from: ConfigurationModel | undefined, to: ConfigurationModel | 
 	return { added, removed, updated, overrides };
 }
 
-function compareConfigurationContents(to: { keys: string[]; contents: any } | undefined, from: { keys: string[]; contents: any } | undefined) {
+function compareConfigurationContents(to: { keys: string[]; contents: IStringDictionary<unknown> } | undefined, from: { keys: string[]; contents: IStringDictionary<unknown> } | undefined) {
 	const added = to
 		? from ? to.keys.filter(key => from.keys.indexOf(key) === -1) : [...to.keys]
 		: [];

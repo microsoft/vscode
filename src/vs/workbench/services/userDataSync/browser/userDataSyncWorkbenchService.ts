@@ -25,6 +25,7 @@ import { URI } from '../../../../base/common/uri.js';
 import { IViewDescriptorService } from '../../../common/views.js';
 import { IViewsService } from '../../views/common/viewsService.js';
 import { ILifecycleService } from '../../lifecycle/common/lifecycle.js';
+import { IUnattendedRestartService } from '../../lifecycle/common/unattendedRestart.js';
 import { isWeb } from '../../../../base/common/platform.js';
 import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
 import { UserDataSyncStoreClient } from '../../../../platform/userDataSync/common/userDataSyncStoreService.js';
@@ -42,6 +43,7 @@ import { IFileService } from '../../../../platform/files/common/files.js';
 import { escapeRegExpCharacters } from '../../../../base/common/strings.js';
 import { IUserDataSyncMachinesService } from '../../../../platform/userDataSync/common/userDataSyncMachines.js';
 import { equals } from '../../../../base/common/arrays.js';
+import { env } from '../../../../base/common/process.js';
 
 type AccountQuickPickItem = { label: string; authenticationProvider: IAuthenticationProvider; account?: UserDataSyncAccount; description?: string };
 
@@ -63,7 +65,7 @@ export function isMergeEditorInput(editor: unknown): editor is MergeEditorInput 
 
 export class UserDataSyncWorkbenchService extends Disposable implements IUserDataSyncWorkbenchService {
 
-	_serviceBrand: any;
+	_serviceBrand: undefined;
 
 	private static DONOT_USE_WORKBENCH_SESSION_STORAGE_KEY = 'userDataSyncAccount.donotUseWorkbenchSession';
 	private static CACHED_AUTHENTICATION_PROVIDER_KEY = 'userDataSyncAccountProvider';
@@ -122,8 +124,14 @@ export class UserDataSyncWorkbenchService extends Disposable implements IUserDat
 		@IFileService private readonly fileService: IFileService,
 		@IFileDialogService private readonly fileDialogService: IFileDialogService,
 		@IUserDataSyncMachinesService private readonly userDataSyncMachinesService: IUserDataSyncMachinesService,
+		@IUnattendedRestartService unattendedRestartService: IUnattendedRestartService,
 	) {
 		super();
+
+		// Shutting down while Settings Sync is turned on asks whether to cancel it
+		this._register(unattendedRestartService.registerParticipant({
+			check: () => this.turnOnSyncCancellationToken ? 'settingsSync.turningOn' : undefined
+		}));
 		this.syncEnablementContext = CONTEXT_SYNC_ENABLEMENT.bindTo(contextKeyService);
 		this.syncStatusContext = CONTEXT_SYNC_STATE.bindTo(contextKeyService);
 		this.accountStatusContext = CONTEXT_ACCOUNT_STATE.bindTo(contextKeyService);
@@ -271,7 +279,12 @@ export class UserDataSyncWorkbenchService extends Disposable implements IUserDat
 		this.logService.trace(`Settings Sync: Updating the account status to ${accountStatus}`);
 		if (this._accountStatus !== accountStatus) {
 			const previous = this._accountStatus;
-			this.logService.info(`Settings Sync: Account status changed from ${previous} to ${accountStatus}`);
+			const logMsg = `Settings Sync: Account status changed from ${previous} to ${accountStatus}`;
+			if (env.VSCODE_DEV) {
+				this.logService.trace(logMsg);
+			} else {
+				this.logService.info(logMsg);
+			}
 
 			this._accountStatus = accountStatus;
 			this.accountStatusContext.set(accountStatus);

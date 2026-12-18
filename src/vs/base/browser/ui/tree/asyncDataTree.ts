@@ -4,10 +4,10 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { IDragAndDropData } from '../../dnd.js';
-import { IIdentityProvider, IKeyboardNavigationLabelProvider, IListDragAndDrop, IListDragOverReaction, IListMouseEvent, IListTouchEvent, IListVirtualDelegate } from '../list/list.js';
+import { IIdentityProvider, IKeyboardNavigationLabelProvider, IListDragAndDrop, IListDragOverReaction, IListMouseEvent, IListTouchEvent, IListVirtualDelegate, NotSelectableGroupIdType } from '../list/list.js';
 import { ElementsDragAndDropData, ListViewTargetSector } from '../list/listView.js';
 import { IListStyles } from '../list/listWidget.js';
-import { ComposedTreeDelegate, TreeFindMode as TreeFindMode, IAbstractTreeOptions, IAbstractTreeOptionsUpdate, TreeFindMatchType, AbstractTreePart, LabelFuzzyScore, FindFilter, FindController, ITreeFindToggleChangeEvent, IFindControllerOptions, IStickyScrollDelegate, AbstractTree } from './abstractTree.js';
+import { ComposedTreeDelegate, TreeFindMode, IAbstractTreeOptions, IAbstractTreeOptionsUpdate, TreeFindMatchType, AbstractTreePart, LabelFuzzyScore, FindFilter, FindController, ITreeFindToggleChangeEvent, IFindControllerOptions, IStickyScrollDelegate, AbstractTree } from './abstractTree.js';
 import { ICompressedTreeElement, ICompressedTreeNode } from './compressedObjectTreeModel.js';
 import { getVisibleState, isFilterResult } from './indexTreeModel.js';
 import { CompressibleObjectTree, ICompressibleKeyboardNavigationLabelProvider, ICompressibleObjectTreeOptions, ICompressibleTreeRenderer, IObjectTreeOptions, IObjectTreeSetChildrenOptions, ObjectTree } from './objectTree.js';
@@ -27,7 +27,7 @@ import { FuzzyScore } from '../../../common/filters.js';
 import { insertInto, splice } from '../../../common/arrays.js';
 import { localize } from '../../../../nls.js';
 
-interface IAsyncDataTreeNode<TInput, T> {
+export interface IAsyncDataTreeNode<TInput, T> {
 	element: TInput | T;
 	readonly parent: IAsyncDataTreeNode<TInput, T> | null;
 	readonly children: IAsyncDataTreeNode<TInput, T>[];
@@ -424,15 +424,20 @@ function asObjectTreeOptions<TInput, T, TFilterData>(options?: IAsyncDataTreeOpt
 		identityProvider: options.identityProvider && {
 			getId(el) {
 				return options.identityProvider!.getId(el.element as T);
-			}
+			},
+			getGroupId: options.identityProvider!.getGroupId ? (el) => {
+				return options.identityProvider!.getGroupId!(el.element as T);
+			} : undefined
 		},
 		dnd: options.dnd && new AsyncDataTreeNodeListDragAndDrop(options.dnd),
 		multipleSelectionController: options.multipleSelectionController && {
 			isSelectionSingleChangeEvent(e) {
-				return options.multipleSelectionController!.isSelectionSingleChangeEvent({ ...e, element: e.element }! as IListMouseEvent<T> | IListTouchEvent<T>);
+				// eslint-disable-next-line local/code-no-dangerous-type-assertions
+				return options.multipleSelectionController!.isSelectionSingleChangeEvent({ ...e, element: e.element } as IListMouseEvent<T> | IListTouchEvent<T>);
 			},
 			isSelectionRangeChangeEvent(e) {
-				return options.multipleSelectionController!.isSelectionRangeChangeEvent({ ...e, element: e.element }! as IListMouseEvent<T> | IListTouchEvent<T>);
+				// eslint-disable-next-line local/code-no-dangerous-type-assertions
+				return options.multipleSelectionController!.isSelectionRangeChangeEvent({ ...e, element: e.element } as IListMouseEvent<T> | IListTouchEvent<T>);
 			}
 		},
 		accessibilityProvider: options.accessibilityProvider && {
@@ -470,11 +475,15 @@ function asObjectTreeOptions<TInput, T, TFilterData>(options?: IAsyncDataTreeOpt
 				return options.keyboardNavigationLabelProvider!.getKeyboardNavigationLabel(e.element as T);
 			}
 		},
+		stickyScrollNodeSourceRangeProvider: options.stickyScrollNodeSourceRangeProvider && ((e, defaultRange) => options.stickyScrollNodeSourceRangeProvider!(e.element as T, defaultRange)),
 		sorter: undefined,
 		expandOnlyOnTwistieClick: typeof options.expandOnlyOnTwistieClick === 'undefined' ? undefined : (
 			typeof options.expandOnlyOnTwistieClick !== 'function' ? options.expandOnlyOnTwistieClick : (
 				((e: IAsyncDataTreeNode<TInput, T>) => (options.expandOnlyOnTwistieClick as ((e: T) => boolean))(e.element as T)) as ((e: unknown) => boolean)
 			)
+		),
+		twistieAdditionalCssClass: typeof options.twistieAdditionalCssClass === 'undefined' ? undefined : (
+			((e: IAsyncDataTreeNode<TInput, T>) => (options.twistieAdditionalCssClass as ((e: T) => string | undefined))(e.element as T)) as ((e: unknown) => string | undefined)
 		),
 		defaultFindVisibility: (e: IAsyncDataTreeNode<TInput, T>) => {
 			if (e.hasChildren && e.stale) {
@@ -490,10 +499,10 @@ function asObjectTreeOptions<TInput, T, TFilterData>(options?: IAsyncDataTreeOpt
 		stickyScrollDelegate: options.stickyScrollDelegate as IStickyScrollDelegate<IAsyncDataTreeNode<TInput, T>, TFilterData> | undefined
 	};
 }
-export interface IAsyncDataTreeOptionsUpdate extends IAbstractTreeOptionsUpdate { }
+export interface IAsyncDataTreeOptionsUpdate<T> extends IAbstractTreeOptionsUpdate<T> { }
 export interface IAsyncDataTreeUpdateChildrenOptions<T> extends IObjectTreeSetChildrenOptions<T> { }
 
-export interface IAsyncDataTreeOptions<T, TFilterData = void> extends IAsyncDataTreeOptionsUpdate, Pick<IAbstractTreeOptions<T, TFilterData>, Exclude<keyof IAbstractTreeOptions<T, TFilterData>, 'collapseByDefault'>> {
+export interface IAsyncDataTreeOptions<T, TFilterData = void> extends IAsyncDataTreeOptionsUpdate<T>, Pick<IAbstractTreeOptions<T, TFilterData>, Exclude<keyof IAbstractTreeOptions<T, TFilterData>, 'collapseByDefault'>> {
 	readonly collapseByDefault?: { (e: T): boolean };
 	readonly identityProvider?: IIdentityProvider<T>;
 	readonly sorter?: ITreeSorter<T>;
@@ -562,7 +571,7 @@ export class AsyncDataTree<TInput, T, TFilterData = void> implements IDisposable
 	get onDidChangeModel(): Event<void> { return this.tree.onDidChangeModel; }
 	get onDidChangeCollapseState(): Event<ICollapseStateChangeEvent<IAsyncDataTreeNode<TInput, T> | null, TFilterData>> { return this.tree.onDidChangeCollapseState; }
 
-	get onDidUpdateOptions(): Event<IAsyncDataTreeOptionsUpdate> { return this.tree.onDidUpdateOptions; }
+	get onDidUpdateOptions(): Event<IAsyncDataTreeOptionsUpdate<IAsyncDataTreeNode<TInput, T>>> { return this.tree.onDidUpdateOptions; }
 
 	private focusNavigationFilter: ((node: ITreeNode<IAsyncDataTreeNode<TInput, T> | null, TFilterData>) => boolean) | undefined;
 
@@ -592,7 +601,7 @@ export class AsyncDataTree<TInput, T, TFilterData = void> implements IDisposable
 		protected user: string,
 		container: HTMLElement,
 		delegate: IListVirtualDelegate<T>,
-		renderers: ITreeRenderer<T, TFilterData, any>[],
+		renderers: ITreeRenderer<T, TFilterData, unknown>[],
 		private dataSource: IAsyncDataSource<TInput, T>,
 		options: IAsyncDataTreeOptions<T, TFilterData> = {}
 	) {
@@ -638,9 +647,9 @@ export class AsyncDataTree<TInput, T, TFilterData = void> implements IDisposable
 			this.findController = this.disposables.add(new AsyncFindController(this.tree, options.findProvider!, findFilter!, this.tree.options.contextViewProvider!, findOptions));
 
 			this.focusNavigationFilter = node => this.findController!.shouldFocusWhenNavigating(node);
-			this.onDidChangeFindOpenState = this.findController!.onDidChangeOpenState;
-			this.onDidChangeFindMode = this.findController!.onDidChangeMode;
-			this.onDidChangeFindMatchType = this.findController!.onDidChangeMatchType;
+			this.onDidChangeFindOpenState = this.findController.onDidChangeOpenState;
+			this.onDidChangeFindMode = this.findController.onDidChangeMode;
+			this.onDidChangeFindMatchType = this.findController.onDidChangeMatchType;
 		} else {
 			this.onDidChangeFindOpenState = this.tree.onDidChangeFindOpenState;
 			this.onDidChangeFindMode = this.tree.onDidChangeFindMode;
@@ -652,7 +661,7 @@ export class AsyncDataTree<TInput, T, TFilterData = void> implements IDisposable
 		user: string,
 		container: HTMLElement,
 		delegate: IListVirtualDelegate<T>,
-		renderers: ITreeRenderer<T, TFilterData, any>[],
+		renderers: ITreeRenderer<T, TFilterData, unknown>[],
 		options: IAsyncDataTreeOptions<T, TFilterData>
 	): ObjectTree<IAsyncDataTreeNode<TInput, T>, TFilterData> {
 		const objectTreeDelegate = new ComposedTreeDelegate<TInput | T, IAsyncDataTreeNode<TInput, T>>(delegate);
@@ -662,7 +671,7 @@ export class AsyncDataTree<TInput, T, TFilterData = void> implements IDisposable
 		return new ObjectTree(user, container, objectTreeDelegate, objectTreeRenderers, objectTreeOptions);
 	}
 
-	updateOptions(optionsUpdate: IAsyncDataTreeOptionsUpdate = {}): void {
+	updateOptions(optionsUpdate: IAsyncDataTreeOptionsUpdate<IAsyncDataTreeNode<TInput, T> | null> = {}): void {
 		if (this.findController) {
 			if (optionsUpdate.defaultFindMode !== undefined) {
 				this.findController.mode = optionsUpdate.defaultFindMode;
@@ -756,6 +765,7 @@ export class AsyncDataTree<TInput, T, TFilterData = void> implements IDisposable
 
 	layout(height?: number, width?: number): void {
 		this.tree.layout(height, width);
+		this.findController?.layout();
 	}
 
 	style(styles: IListStyles): void {
@@ -829,7 +839,17 @@ export class AsyncDataTree<TInput, T, TFilterData = void> implements IDisposable
 	}
 
 	hasNode(element: TInput | T): boolean {
-		return element === this.root.element || this.nodes.has(element as T);
+		if (element === this.root.element) {
+			return true;
+		}
+
+		const node = this.nodes.get(element as T);
+
+		if (!node) {
+			return false;
+		}
+
+		return this.tree.hasElement(node);
 	}
 
 	// View
@@ -979,6 +999,13 @@ export class AsyncDataTree<TInput, T, TFilterData = void> implements IDisposable
 	setSelection(elements: T[], browserEvent?: UIEvent): void {
 		const nodes = elements.map(e => this.getDataNode(e));
 		this.tree.setSelection(nodes, browserEvent);
+	}
+
+	/**
+	 * Returns whether a rendered element can be selected, see {@link AbstractTree.isSelectable}.
+	 */
+	isSelectable(element: T): boolean {
+		return this.tree.isSelectable(this.getDataNode(element));
 	}
 
 	getSelection(): T[] {
@@ -1179,7 +1206,7 @@ export class AsyncDataTree<TInput, T, TFilterData = void> implements IDisposable
 		}
 	}
 
-	private _onDidChangeCollapseState({ node, deep }: ICollapseStateChangeEvent<IAsyncDataTreeNode<TInput, T> | null, any>): void {
+	private _onDidChangeCollapseState({ node, deep }: ICollapseStateChangeEvent<IAsyncDataTreeNode<TInput, T> | null, TFilterData>): void {
 		if (node.element === null) {
 			return;
 		}
@@ -1188,9 +1215,27 @@ export class AsyncDataTree<TInput, T, TFilterData = void> implements IDisposable
 			if (deep) {
 				this.collapse(node.element.element as T);
 			} else {
-				this.refreshAndRenderNode(node.element, false)
+				this.refreshStaleNode(node.element)
 					.catch(onUnexpectedError);
 			}
+		}
+	}
+
+	/**
+	 * Loads the children of a stale node that was just expanded. A refresh of an intersecting subtree that is already
+	 * in flight loads them itself if it samples the node after the expansion, so only refresh the node if it is
+	 * still stale and expanded once that refresh is done.
+	 */
+	private async refreshStaleNode(node: IAsyncDataTreeNode<TInput, T>): Promise<void> {
+		for (const [refreshNode, refreshPromise] of this.subTreeRefreshPromises) {
+			if (intersects(refreshNode, node)) {
+				await refreshPromise;
+				break;
+			}
+		}
+
+		if (node.stale && this.tree.hasElement(node) && !this.tree.isCollapsed(node)) {
+			await this.refreshAndRenderNode(node, false);
 		}
 	}
 
@@ -1201,6 +1246,8 @@ export class AsyncDataTree<TInput, T, TFilterData = void> implements IDisposable
 		if (node.children.length === 0 && childrenElements.length === 0) {
 			return [];
 		}
+
+		const childrenIds = this.identityProvider && this.getUniqueChildrenIds(childrenElements);
 
 		const nodesToForget = new Map<T, IAsyncDataTreeNode<TInput, T>>();
 		const childrenTreeNodesById = new Map<string, { node: IAsyncDataTreeNode<TInput, T>; collapsed: boolean }>();
@@ -1215,10 +1262,10 @@ export class AsyncDataTree<TInput, T, TFilterData = void> implements IDisposable
 
 		const childrenToRefresh: IAsyncDataTreeNode<TInput, T>[] = [];
 
-		const children = childrenElements.map<IAsyncDataTreeNode<TInput, T>>(element => {
+		const children = childrenElements.map<IAsyncDataTreeNode<TInput, T>>((element, index) => {
 			const hasChildren = !!this.dataSource.hasChildren(element);
 
-			if (!this.identityProvider) {
+			if (!childrenIds) {
 				const asyncDataTreeNode = createAsyncDataTreeNode({ element, parent: node, hasChildren, defaultCollapseState: this.getDefaultCollapseState(element) });
 
 				if (hasChildren && asyncDataTreeNode.defaultCollapseState === ObjectTreeElementCollapseState.PreserveOrExpanded) {
@@ -1228,7 +1275,7 @@ export class AsyncDataTree<TInput, T, TFilterData = void> implements IDisposable
 				return asyncDataTreeNode;
 			}
 
-			const id = this.identityProvider.getId(element).toString();
+			const id = childrenIds[index];
 			const result = childrenTreeNodesById.get(id);
 
 			if (result) {
@@ -1286,12 +1333,52 @@ export class AsyncDataTree<TInput, T, TFilterData = void> implements IDisposable
 		splice(node.children, 0, node.children.length, children);
 
 		// TODO@joao this doesn't take filter into account
-		if (node !== this.root && this.autoExpandSingleChildren && children.length === 1 && childrenToRefresh.length === 0) {
+		if (node !== this.root && children.length === 1 && childrenToRefresh.length === 0 && this.shouldAutoExpandSingleChild(children[0])) {
 			children[0].forceExpanded = true;
 			childrenToRefresh.push(children[0]);
 		}
 
 		return childrenToRefresh;
+	}
+
+	/**
+	 * Returns the ids of the children, index-aligned with them. Siblings with the same id would share a node, which
+	 * can only appear in the tree once, so all but the last of them are removed from `childrenElements` in place.
+	 */
+	private getUniqueChildrenIds(childrenElements: T[]): string[] {
+		const ids = childrenElements.map(element => this.identityProvider!.getId(element).toString());
+
+		if (ids.length < 2) {
+			return ids;
+		}
+
+		const lastIndexById = new Map<string, number>();
+
+		for (let i = 0; i < ids.length; i++) {
+			lastIndexById.set(ids[i], i);
+		}
+
+		if (lastIndexById.size === ids.length) {
+			return ids;
+		}
+
+		let length = 0;
+
+		for (let i = 0; i < ids.length; i++) {
+			if (lastIndexById.get(ids[i]) === i) {
+				childrenElements[length] = childrenElements[i];
+				ids[length] = ids[i];
+				length++;
+			}
+		}
+
+		childrenElements.length = length;
+		ids.length = length;
+		return ids;
+	}
+
+	protected shouldAutoExpandSingleChild(node: IAsyncDataTreeNode<TInput, T>): boolean {
+		return this.autoExpandSingleChildren;
 	}
 
 	protected render(node: IAsyncDataTreeNode<TInput, T>, viewStateContext?: IAsyncDataTreeViewStateContext<TInput, T>, options?: IAsyncDataTreeUpdateChildrenOptions<T>): void {
@@ -1301,7 +1388,10 @@ export class AsyncDataTree<TInput, T, TFilterData = void> implements IDisposable
 			diffIdentityProvider: options.diffIdentityProvider && {
 				getId(node: IAsyncDataTreeNode<TInput, T>): { toString(): string } {
 					return options.diffIdentityProvider!.getId(node.element as T);
-				}
+				},
+				getGroupId: options.diffIdentityProvider!.getGroupId ? (node: IAsyncDataTreeNode<TInput, T>): number | NotSelectableGroupIdType => {
+					return options.diffIdentityProvider!.getGroupId!(node.element as T);
+				} : undefined
 			}
 		};
 
@@ -1319,7 +1409,8 @@ export class AsyncDataTree<TInput, T, TFilterData = void> implements IDisposable
 			return {
 				element: node,
 				collapsible: node.hasChildren,
-				collapsed: true
+				// A stale node the user expanded since it was sampled stays expanded: its children are being loaded
+				collapsed: !this.tree.hasElement(node) || this.tree.isCollapsed(node)
 			};
 		}
 
@@ -1379,6 +1470,8 @@ export class AsyncDataTree<TInput, T, TFilterData = void> implements IDisposable
 	}
 
 	dispose(): void {
+		this._onDidRender.dispose();
+		this._onDidChangeNodeSlowState.dispose();
 		this.disposables.dispose();
 		this.tree.dispose();
 	}
@@ -1485,9 +1578,14 @@ function asCompressibleObjectTreeOptions<TInput, T, TFilterData>(options?: IComp
 export interface ICompressibleAsyncDataTreeOptions<T, TFilterData = void> extends IAsyncDataTreeOptions<T, TFilterData> {
 	readonly compressionEnabled?: boolean;
 	readonly keyboardNavigationLabelProvider?: ICompressibleKeyboardNavigationLabelProvider<T>;
+	/**
+	 * Expands the only child of an element when compression combines both into a single tree
+	 * element, so that expanding the combined element reveals its children. Defaults to false.
+	 */
+	readonly autoExpandCompressedChildren?: boolean;
 }
 
-export interface ICompressibleAsyncDataTreeOptionsUpdate extends IAsyncDataTreeOptionsUpdate {
+export interface ICompressibleAsyncDataTreeOptionsUpdate<T> extends IAsyncDataTreeOptionsUpdate<T> {
 	readonly compressionEnabled?: boolean;
 }
 
@@ -1496,18 +1594,20 @@ export class CompressibleAsyncDataTree<TInput, T, TFilterData = void> extends As
 	protected declare readonly tree: CompressibleObjectTree<IAsyncDataTreeNode<TInput, T>, TFilterData>;
 	protected readonly compressibleNodeMapper: CompressibleAsyncDataTreeNodeMapper<TInput, T, TFilterData> = new WeakMapper(node => new CompressibleAsyncDataTreeNodeWrapper(node));
 	private filter?: ITreeFilter<T, TFilterData>;
+	private readonly autoExpandCompressedChildren: boolean;
 
 	constructor(
 		user: string,
 		container: HTMLElement,
 		virtualDelegate: IListVirtualDelegate<T>,
 		private compressionDelegate: ITreeCompressionDelegate<T>,
-		renderers: ICompressibleTreeRenderer<T, TFilterData, any>[],
+		renderers: ICompressibleTreeRenderer<T, TFilterData, unknown>[],
 		dataSource: IAsyncDataSource<TInput, T>,
 		options: ICompressibleAsyncDataTreeOptions<T, TFilterData> = {}
 	) {
 		super(user, container, virtualDelegate, renderers, dataSource, options);
 		this.filter = options.filter;
+		this.autoExpandCompressedChildren = options.autoExpandCompressedChildren ?? false;
 	}
 
 	getCompressedTreeNode(e: T | TInput) {
@@ -1515,11 +1615,17 @@ export class CompressibleAsyncDataTree<TInput, T, TFilterData = void> extends As
 		return this.tree.getCompressedTreeNode(node).element;
 	}
 
+	protected override shouldAutoExpandSingleChild(node: IAsyncDataTreeNode<TInput, T>): boolean {
+		// A single compressible child is rendered combined with its parent, which only reveals
+		// the child's children if the child is expanded along with the parent
+		return super.shouldAutoExpandSingleChild(node) || (this.autoExpandCompressedChildren && this.tree.isCompressionEnabled() && !this.compressionDelegate.isIncompressible(node.element as T));
+	}
+
 	protected override createTree(
 		user: string,
 		container: HTMLElement,
 		delegate: IListVirtualDelegate<T>,
-		renderers: ICompressibleTreeRenderer<T, TFilterData, any>[],
+		renderers: ICompressibleTreeRenderer<T, TFilterData, unknown>[],
 		options: ICompressibleAsyncDataTreeOptions<T, TFilterData>
 	): ObjectTree<IAsyncDataTreeNode<TInput, T>, TFilterData> {
 		const objectTreeDelegate = new ComposedTreeDelegate<TInput | T, IAsyncDataTreeNode<TInput, T>>(delegate);

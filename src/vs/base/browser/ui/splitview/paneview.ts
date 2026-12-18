@@ -37,6 +37,16 @@ export interface IPaneStyles {
 	readonly leftBorder: string | undefined;
 }
 
+export const DEFAULT_PANE_HEADER_SIZE = 22;
+let globalPaneHeaderSize = DEFAULT_PANE_HEADER_SIZE;
+
+/**
+ * Updates the header size used by all panes.
+ */
+export function setGlobalPaneHeaderSize(size: number): void {
+	globalPaneHeaderSize = size;
+}
+
 /**
  * A Pane is a structured SplitView view.
  *
@@ -47,8 +57,6 @@ export interface IPaneStyles {
  * before the `render()` call, thus forbidding their use.
  */
 export abstract class Pane extends Disposable implements IView {
-
-	private static readonly HEADER_SIZE = 22;
 
 	readonly element: HTMLElement;
 	private header: HTMLElement | undefined;
@@ -119,7 +127,7 @@ export abstract class Pane extends Disposable implements IView {
 	}
 
 	private get headerSize(): number {
-		return this.headerVisible ? Pane.HEADER_SIZE : 0;
+		return this.headerVisible ? globalPaneHeaderSize : 0;
 	}
 
 	get minimumSize(): number {
@@ -298,7 +306,7 @@ export abstract class Pane extends Disposable implements IView {
 	}
 
 	layout(size: number): void {
-		const headerSize = this.headerVisible ? Pane.HEADER_SIZE : 0;
+		const headerSize = this.headerSize;
 
 		const width = this._orientation === Orientation.VERTICAL ? this.orthogonalSize : size;
 		const height = this._orientation === Orientation.VERTICAL ? size - headerSize : this.orthogonalSize - headerSize;
@@ -334,7 +342,6 @@ export abstract class Pane extends Disposable implements IView {
 			this.header.removeAttribute('role');
 		}
 
-		this.header.style.lineHeight = `${this.headerSize}px`;
 		this.header.classList.toggle('hidden', !this.headerVisible);
 		this.header.classList.toggle('expanded', expanded);
 		this.header.classList.toggle('not-collapsible', !this.collapsible);
@@ -342,7 +349,7 @@ export abstract class Pane extends Disposable implements IView {
 
 		this.header.style.color = this.collapsible ? this.styles.headerForeground ?? '' : '';
 		this.header.style.backgroundColor = (this.collapsible ? this.styles.headerBackground : 'transparent') ?? '';
-		this.header.style.borderTop = this.styles.headerBorder && this.orientation === Orientation.VERTICAL ? `1px solid ${this.styles.headerBorder}` : '';
+		this.header.style.setProperty('--pane-header-border', this.styles.headerBorder ? `1px solid ${this.styles.headerBorder}` : 'none');
 		this.element.style.borderLeft = this.styles.leftBorder && this.orientation === Orientation.HORIZONTAL ? `1px solid ${this.styles.leftBorder}` : '';
 	}
 
@@ -499,6 +506,7 @@ export class PaneView extends Disposable {
 	private size: number = 0;
 	private splitview: SplitView;
 	private animationTimer: number | undefined = undefined;
+	private paneToReveal: Pane | undefined = undefined;
 
 	private _onDidDrop = this._register(new Emitter<{ from: Pane; to: Pane }>());
 	readonly onDidDrop: Event<{ from: Pane; to: Pane }> = this._onDidDrop.event;
@@ -530,7 +538,7 @@ export class PaneView extends Disposable {
 
 	addPane(pane: Pane, size: number, index = this.splitview.length): void {
 		const disposables = new DisposableStore();
-		pane.onDidChangeExpansionState(this.setupAnimation, this, disposables);
+		pane.onDidChangeExpansionState(expanded => this.onDidChangePaneExpansionState(pane, expanded), null, disposables);
 
 		const paneItem = { pane: pane, disposable: disposables };
 		this.paneItems.splice(index, 0, paneItem);
@@ -555,6 +563,10 @@ export class PaneView extends Disposable {
 		this.splitview.removeView(index, pane.isExpanded() ? Sizing.Distribute : undefined);
 		const paneItem = this.paneItems.splice(index, 1)[0];
 		paneItem.disposable.dispose();
+
+		if (this.paneToReveal === pane) {
+			this.paneToReveal = undefined;
+		}
 	}
 
 	movePane(from: Pane, to: Pane): void {
@@ -579,6 +591,16 @@ export class PaneView extends Disposable {
 		}
 
 		this.splitview.resizeView(index, size);
+	}
+
+	private revealPane(pane: Pane): void {
+		const index = this.paneItems.findIndex(item => item.pane === pane);
+
+		if (index === -1) {
+			return;
+		}
+
+		this.splitview.revealView(index);
 	}
 
 	getPaneSize(pane: Pane): number {
@@ -643,6 +665,16 @@ export class PaneView extends Disposable {
 		this.splitview.layout(this.size);
 	}
 
+	private onDidChangePaneExpansionState(pane: Pane, expanded: boolean): void {
+		if (expanded) {
+			this.paneToReveal = pane;
+		} else if (this.paneToReveal === pane) {
+			this.paneToReveal = undefined;
+		}
+
+		this.setupAnimation();
+	}
+
 	private setupAnimation(): void {
 		if (typeof this.animationTimer === 'number') {
 			getWindow(this.element).clearTimeout(this.animationTimer);
@@ -653,10 +685,28 @@ export class PaneView extends Disposable {
 		this.animationTimer = getWindow(this.element).setTimeout(() => {
 			this.animationTimer = undefined;
 			this.element.classList.remove('animated');
+
+			// Reveal only once the size transition has ended, as the browser
+			// clamps the scroll position to the content's animated size
+			const pane = this.paneToReveal;
+			this.paneToReveal = undefined;
+			if (pane && !this.isFocusInOtherPane(pane)) {
+				this.revealPane(pane);
+			}
 		}, 200);
 	}
 
+	/**
+	 * Whether focus is in a pane of this view other than the given one, e.g.
+	 * because the user moved to the next pane header while a pane expanded.
+	 */
+	private isFocusInOtherPane(pane: Pane): boolean {
+		const activeElement = this.element.ownerDocument.activeElement;
+		return !!activeElement && this.element.contains(activeElement) && !pane.element.contains(activeElement);
+	}
+
 	private getPaneHeaderElements(): HTMLElement[] {
+		// eslint-disable-next-line eslint-js/no-restricted-syntax
 		return [...this.element.querySelectorAll('.pane-header')] as HTMLElement[];
 	}
 
@@ -684,6 +734,10 @@ export class PaneView extends Disposable {
 
 	override dispose(): void {
 		super.dispose();
+
+		if (typeof this.animationTimer === 'number') {
+			getWindow(this.element).clearTimeout(this.animationTimer);
+		}
 
 		this.paneItems.forEach(i => i.disposable.dispose());
 	}

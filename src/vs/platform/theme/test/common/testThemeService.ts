@@ -7,7 +7,7 @@ import { Color } from '../../../../base/common/color.js';
 import { Emitter, Event } from '../../../../base/common/event.js';
 import { IconContribution } from '../../common/iconRegistry.js';
 import { ColorScheme } from '../../common/theme.js';
-import { IColorTheme, IFileIconTheme, IProductIconTheme, IThemeService, ITokenStyle } from '../../common/themeService.js';
+import { IColorTheme, IFileIconTheme, IProductIconTheme, IThemeService, IFontTokenOptions, ITokenStyle } from '../../common/themeService.js';
 
 export class TestColorTheme implements IColorTheme {
 
@@ -28,7 +28,7 @@ export class TestColorTheme implements IColorTheme {
 	}
 
 	defines(color: string): boolean {
-		throw new Error('Method not implemented.');
+		return this.colors[color] !== undefined;
 	}
 
 	getTokenStyleMetadata(type: string, modifiers: string[], modelLanguage: string): ITokenStyle | undefined {
@@ -36,6 +36,10 @@ export class TestColorTheme implements IColorTheme {
 	}
 
 	get tokenColorMap(): string[] {
+		return [];
+	}
+
+	get tokenFontMap(): IFontTokenOptions[] {
 		return [];
 	}
 }
@@ -62,7 +66,7 @@ export class TestThemeService implements IThemeService {
 	_onFileIconThemeChange = new Emitter<IFileIconTheme>();
 	_onProductIconThemeChange = new Emitter<IProductIconTheme>();
 
-	constructor(theme = new TestColorTheme(), fileIconTheme = new TestFileIconTheme(), productIconTheme = new UnthemedProductIconTheme()) {
+	constructor(theme: IColorTheme = new TestColorTheme(), fileIconTheme: IFileIconTheme = new TestFileIconTheme(), productIconTheme: IProductIconTheme = new UnthemedProductIconTheme()) {
 		this._colorTheme = theme;
 		this._fileIconTheme = fileIconTheme;
 		this._productIconTheme = productIconTheme;
@@ -87,6 +91,11 @@ export class TestThemeService implements IThemeService {
 
 	getFileIconTheme(): IFileIconTheme {
 		return this._fileIconTheme;
+	}
+
+	setFileIconTheme(theme: IFileIconTheme): void {
+		this._fileIconTheme = theme;
+		this._onFileIconThemeChange.fire(theme);
 	}
 
 	public get onDidFileIconThemeChange(): Event<IFileIconTheme> {

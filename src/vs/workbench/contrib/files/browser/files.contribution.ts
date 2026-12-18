@@ -5,6 +5,7 @@
 
 import * as nls from '../../../../nls.js';
 import { sep } from '../../../../base/common/path.js';
+import { EXCLUDE_EXCEPTION_KEY_PATTERN } from '../../../../base/common/glob.js';
 import { Registry } from '../../../../platform/registry/common/platform.js';
 import { IConfigurationRegistry, Extensions as ConfigurationExtensions, ConfigurationScope, IConfigurationPropertySchema } from '../../../../platform/configuration/common/configurationRegistry.js';
 import { IWorkbenchContribution, WorkbenchPhase, registerWorkbenchContribution2 } from '../../../common/contributions.js';
@@ -35,6 +36,10 @@ import { FileEditorInputSerializer, FileEditorWorkingCopyEditorHandler } from '.
 import { ModesRegistry } from '../../../../editor/common/languages/modesRegistry.js';
 import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
 import { TextFileEditor } from './editors/textFileEditor.js';
+import { IUntitledDocumentTelemetryService } from '../../../services/untitled/common/untitledDocumentTelemetry.js';
+import { UntitledDocumentTelemetry } from './untitledDocumentTelemetry.js';
+import { CommandsRegistry } from '../../../../platform/commands/common/commands.js';
+import { URI } from '../../../../base/common/uri.js';
 
 class FileUriLabelContribution implements IWorkbenchContribution {
 
@@ -105,6 +110,17 @@ registerWorkbenchContribution2(ExplorerViewletViewsContribution.ID, ExplorerView
 // Register Text File Editor Tracker
 registerWorkbenchContribution2(TextFileEditorTracker.ID, TextFileEditorTracker, WorkbenchPhase.BlockStartup);
 
+// Untitled document telemetry: created eagerly so that it sees the untitled documents restored on startup
+registerSingleton(IUntitledDocumentTelemetryService, UntitledDocumentTelemetry, InstantiationType.Eager);
+class UntitledDocumentTelemetryContribution implements IWorkbenchContribution {
+	static readonly ID = 'workbench.contrib.untitledDocumentTelemetry';
+	constructor(@IUntitledDocumentTelemetryService _untitledDocumentTelemetryService: IUntitledDocumentTelemetryService) { }
+}
+registerWorkbenchContribution2(UntitledDocumentTelemetryContribution.ID, UntitledDocumentTelemetryContribution, WorkbenchPhase.BlockStartup);
+// Lets extensions (e.g. the Markdown editor) correlate their telemetry with the untitled document funnel
+CommandsRegistry.registerCommand('_workbench.getUntitledDocumentId', (accessor, resource: unknown) =>
+	URI.isUri(resource) ? accessor.get(IUntitledDocumentTelemetryService).getUntitledDocumentId(resource) : undefined);
+
 // Register Text File Save Error Handler
 registerWorkbenchContribution2(TextFileSaveErrorHandler.ID, TextFileSaveErrorHandler, WorkbenchPhase.BlockStartup);
 
@@ -152,12 +168,18 @@ configurationRegistry.registerConfiguration({
 	'properties': {
 		[FILES_EXCLUDE_CONFIG]: {
 			'type': 'object',
-			'markdownDescription': nls.localize('exclude', "Configure [glob patterns](https://aka.ms/vscode-glob-patterns) for excluding files and folders. For example, the File Explorer decides which files and folders to show or hide based on this setting. Refer to the `#search.exclude#` setting to define search-specific excludes. Refer to the `#explorer.excludeGitIgnore#` setting for ignoring files based on your `.gitignore`."),
+			'markdownDescription': nls.localize('exclude', "Configure [glob patterns](https://aka.ms/vscode-glob-patterns) for excluding files and folders. The File Explorer hides matching paths using the case sensitivity of the workspace folder's file system. Prefix a pattern with `!` to show matching files and folders even if another pattern excludes them, for example `\"!node_modules/@types\": true`. Refer to the `#search.exclude#` setting to define search-specific excludes. Refer to the `#explorer.excludeGitIgnore#` setting for ignoring files based on your `.gitignore`."),
 			'default': {
-				...{ '**/.git': true, '**/.svn': true, '**/.hg': true, '**/.DS_Store': true, '**/Thumbs.db': true },
+				...{ '**/.git': true, '**/.svn': true, '**/.hg': true, '**/.jj': true, '**/.DS_Store': true, '**/Thumbs.db': true },
 				...(isWeb ? { '**/*.crswap': true /* filter out swap files used for local file access */ } : undefined)
 			},
 			'scope': ConfigurationScope.RESOURCE,
+			'patternProperties': {
+				[EXCLUDE_EXCEPTION_KEY_PATTERN]: {
+					'type': 'boolean',
+					'description': nls.localize('files.exclude.exception', "An exception: files and folders that match the glob pattern after the `!`, and everything inside them, are not excluded even if another pattern excludes them. Version control folders such as `.git` stay excluded unless the pattern names them. Set to true or false to enable or disable the exception."),
+				}
+			},
 			'additionalProperties': {
 				'anyOf': [
 					{
@@ -210,7 +232,7 @@ configurationRegistry.registerConfiguration({
 				'enumDescriptions': Object.keys(GUESSABLE_ENCODINGS).map(key => GUESSABLE_ENCODINGS[key].labelLong)
 			},
 			'default': [],
-			'markdownDescription': nls.localize('candidateGuessEncodings', "List of character set encodings that the editor should attempt to guess in the order they are listed. In case it cannot be determined, {0} is respected", '`#files.encoding#`'),
+			'markdownDescription': nls.localize('candidateGuessEncodings', "List of character set encodings that the editor should attempt to guess. Candidates that cannot be told apart, such as `gbk` and `gb18030`, are tried in the order listed. If guessing fails for non-UTF-8 content, a legacy encoding is used only if all lossless matches among the candidates decode the content the same way. If no encoding can be determined, {0} is respected.", '`#files.encoding#`'),
 			'scope': ConfigurationScope.LANGUAGE_OVERRIDABLE
 		},
 		'files.eol': {
@@ -243,7 +265,7 @@ configurationRegistry.registerConfiguration({
 		'files.trimTrailingWhitespaceInRegexAndStrings': {
 			'type': 'boolean',
 			'default': true,
-			'description': nls.localize('trimTrailingWhitespaceInRegexAndStrings', "When enabled, trailing whitespace will be removed from multiline strings and regexes will be removed on save or when executing 'editor.action.trimTrailingWhitespace'. This can cause whitespace to not be trimmed from lines when there isn't up-to-date token information."),
+			'description': nls.localize('trimTrailingWhitespaceInRegexAndStrings', "When enabled, trailing whitespace will be removed from multiline strings and regexes on save or when executing 'editor.action.trimTrailingWhitespace'. This can cause whitespace to not be trimmed from lines when there isn't up-to-date token information."),
 			'scope': ConfigurationScope.LANGUAGE_OVERRIDABLE
 		},
 		'files.insertFinalNewline': {
@@ -269,7 +291,8 @@ configurationRegistry.registerConfiguration({
 			],
 			'default': isWeb ? AutoSaveConfiguration.AFTER_DELAY : AutoSaveConfiguration.OFF,
 			'markdownDescription': nls.localize({ comment: ['This is the description for a setting. Values surrounded by single quotes are not to be translated.'], key: 'autoSave' }, "Controls [auto save](https://code.visualstudio.com/docs/editor/codebasics#_save-auto-save) of editors that have unsaved changes.", AutoSaveConfiguration.OFF, AutoSaveConfiguration.AFTER_DELAY, AutoSaveConfiguration.ON_FOCUS_CHANGE, AutoSaveConfiguration.ON_WINDOW_CHANGE, AutoSaveConfiguration.AFTER_DELAY),
-			scope: ConfigurationScope.LANGUAGE_OVERRIDABLE
+			scope: ConfigurationScope.LANGUAGE_OVERRIDABLE,
+			agentsWindow: { default: 'afterDelay' },
 		},
 		'files.autoSaveDelay': {
 			'type': 'number',
@@ -295,7 +318,16 @@ configurationRegistry.registerConfiguration({
 			'patternProperties': {
 				'.*': { 'type': 'boolean' }
 			},
-			'default': { '**/.git/objects/**': true, '**/.git/subtree-cache/**': true, '**/.hg/store/**': true },
+			'default': {
+				// Avoiding a '**' pattern here which results in a very complex
+				// RegExp that can slow things down significantly in large workspaces
+				'.git/objects/**': true,
+				'.git/subtree-cache/**': true,
+				'.hg/store/**': true,
+				'*/.git/objects/**': true,
+				'*/.git/subtree-cache/**': true,
+				'*/.hg/store/**': true
+			},
 			'markdownDescription': nls.localize('watcherExclude', "Configure paths or [glob patterns](https://aka.ms/vscode-glob-patterns) to exclude from file watching. Paths can either be relative to the watched folder or absolute. Glob patterns are matched relative from the watched folder. When you experience the file watcher process consuming a lot of CPU, make sure to exclude large folders that are of less interest (such as build output folders)."),
 			'scope': ConfigurationScope.RESOURCE
 		},
@@ -367,6 +399,17 @@ configurationRegistry.registerConfiguration({
 			'description': nls.localize('files.simpleDialog.enable', "Enables the simple file dialog for opening and saving files and folders. The simple file dialog replaces the system file dialog when enabled."),
 			'default': false
 		},
+		'files.simpleDialog.selectInitialPath': {
+			'type': 'string',
+			'enum': ['auto', 'on', 'off'],
+			'enumDescriptions': [
+				nls.localize('files.simpleDialog.selectInitialPath.auto', "Select the pre-filled path only when a screen reader is detected."),
+				nls.localize('files.simpleDialog.selectInitialPath.on', "Always select the pre-filled path so typing replaces it."),
+				nls.localize('files.simpleDialog.selectInitialPath.off', "Never select the pre-filled path; place the cursor at its end.")
+			],
+			'description': nls.localize('files.simpleDialog.selectInitialPath', "Controls whether the pre-filled path in the simple file dialog is selected when the dialog opens."),
+			'default': 'auto'
+		},
 		'files.participants.timeout': {
 			type: 'number',
 			default: 60000,
@@ -393,8 +436,8 @@ configurationRegistry.registerConfiguration({
 			],
 			'enumDescriptions': [
 				nls.localize({ key: 'everything', comment: ['This is the description of an option'] }, "Format the whole file."),
-				nls.localize({ key: 'modification', comment: ['This is the description of an option'] }, "Format modifications (requires source control)."),
-				nls.localize({ key: 'modificationIfAvailable', comment: ['This is the description of an option'] }, "Will attempt to format modifications only (requires source control). If source control can't be used, then the whole file will be formatted."),
+				nls.localize({ key: 'modification', comment: ['This is the description of an option'] }, "Format modifications. Requires source control and a formatter that supports 'Format Selection'."),
+				nls.localize({ key: 'modificationIfAvailable', comment: ['This is the description of an option'] }, "Will attempt to format modifications only (requires source control and a formatter that supports 'Format Selection'). If source control can't be used, then the whole file will be formatted."),
 			],
 			'markdownDescription': nls.localize('formatOnSaveMode', "Controls if format on save formats the whole file or only modifications. Only applies when `#editor.formatOnSave#` is enabled."),
 			'scope': ConfigurationScope.LANGUAGE_OVERRIDABLE,
@@ -459,7 +502,7 @@ configurationRegistry.registerConfiguration({
 								type: 'string', // expression ({ "**/*.js": { "when": "$(basename).js" } })
 								pattern: '\\w*\\$\\(basename\\)\\w*',
 								default: '$(basename).ext',
-								description: nls.localize('explorer.autoRevealExclude.when', 'Additional check on the siblings of a matching file. Use $(basename) as variable for the matching file name.')
+								description: nls.localize('explorer.autoRevealExclude.when', 'Additional check on the siblings of a matching file. Use {0} as variable for the matching file name.', '$(basename)')
 							}
 						}
 					}
@@ -483,7 +526,7 @@ configurationRegistry.registerConfiguration({
 		},
 		'explorer.confirmDelete': {
 			'type': 'boolean',
-			'description': nls.localize('confirmDelete', "Controls whether the Explorer should ask for confirmation when deleting a file via the trash."),
+			'description': nls.localize('confirmDelete', "Controls whether the Explorer should ask for confirmation when deleting files and folders."),
 			'default': true
 		},
 		'explorer.enableUndo': {

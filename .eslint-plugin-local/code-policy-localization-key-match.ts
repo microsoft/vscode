@@ -3,7 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import * as eslint from 'eslint';
+import type { Context, CreateRule, ESTree, RuleMeta, Visitor } from '@oxlint/plugins';
 
 /**
  * Ensures that localization keys in policy blocks match the keys used in nls.localize() calls.
@@ -21,9 +21,9 @@ import * as eslint from 'eslint';
  * The key property ('autoApprove2.description') must match the first argument
  * to nls.localize() ('autoApprove2.description').
  */
-export = new class PolicyLocalizationKeyMatch implements eslint.Rule.RuleModule {
+export default new class PolicyLocalizationKeyMatch implements CreateRule {
 
-	readonly meta: eslint.Rule.RuleMetaData = {
+	readonly meta: RuleMeta = {
 		messages: {
 			mismatch: 'Localization key "{{keyValue}}" does not match the key used in nls.localize("{{localizeKey}}", ...). They must be identical.'
 		},
@@ -33,13 +33,13 @@ export = new class PolicyLocalizationKeyMatch implements eslint.Rule.RuleModule 
 		schema: false,
 	};
 
-	create(context: eslint.Rule.RuleContext): eslint.Rule.RuleListener {
+	create(context: Context): Visitor {
 
-		function checkLocalizationObject(node: any) {
+		function checkLocalizationObject(node: ESTree.ObjectExpression) {
 			// Look for objects with structure: { key: '...', value: nls.localize('...', '...') }
 
-			let keyProperty: any;
-			let valueProperty: any;
+			let keyProperty: ESTree.ObjectProperty | undefined;
+			let valueProperty: ESTree.ObjectProperty | undefined;
 
 			for (const property of node.properties) {
 				if (property.type !== 'Property') {
@@ -113,14 +113,13 @@ export = new class PolicyLocalizationKeyMatch implements eslint.Rule.RuleModule 
 			}
 		}
 
-		function isInPolicyBlock(node: any): boolean {
+		function isInPolicyBlock(node: ESTree.Node): boolean {
 			// Walk up the AST to see if we're inside a policy object
-			const ancestors = context.sourceCode.getAncestors(node);
+			const ancestors = context.sourceCode.getAncestors(node) as ESTree.Node[];
 
 			for (const ancestor of ancestors) {
 				if (ancestor.type === 'Property') {
-					// eslint-disable-next-line local/code-no-any-casts
-					const property = ancestor as any;
+					const property = ancestor;
 					if (property.key && property.key.type === 'Identifier' && property.key.name === 'policy') {
 						return true;
 					}
@@ -131,7 +130,7 @@ export = new class PolicyLocalizationKeyMatch implements eslint.Rule.RuleModule 
 		}
 
 		return {
-			'ObjectExpression': (node: any) => {
+			'ObjectExpression': (node: ESTree.ObjectExpression) => {
 				// Only check objects inside policy blocks
 				if (!isInPolicyBlock(node)) {
 					return;

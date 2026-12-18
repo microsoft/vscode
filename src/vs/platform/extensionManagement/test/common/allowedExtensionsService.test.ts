@@ -15,6 +15,7 @@ import { ConfigurationTarget } from '../../../configuration/common/configuration
 import { getGalleryExtensionId } from '../../common/extensionManagementUtil.js';
 import { generateUuid } from '../../../../base/common/uuid.js';
 import { URI } from '../../../../base/common/uri.js';
+import { IStringDictionary } from '../../../../base/common/collections.js';
 
 suite('AllowedExtensionsService', () => {
 
@@ -193,6 +194,37 @@ suite('AllowedExtensionsService', () => {
 		assert.strictEqual(testObject.isAllowed(aLocalExtension('pub.name')) === true, true);
 	});
 
+	for (const inheritedName of ['constructor', '__proto__']) {
+		test(`should not allow an extension from publisher '${inheritedName}' that is not in the allowed list`, () => {
+			configurationService.setUserConfiguration(AllowedExtensionsConfigKey, { 'ms-vscode': true });
+			const testObject = disposables.add(new AllowedExtensionsService(aProductService(), configurationService));
+			assert.strictEqual(testObject.isAllowed({ id: `${inheritedName}.poc`, publisherDisplayName: undefined }) === true, false);
+			assert.strictEqual(testObject.isAllowed({ id: `${inheritedName}.poc`, publisherDisplayName: inheritedName }) === true, false);
+			assert.strictEqual(testObject.isAllowed(aLocalExtension(`${inheritedName}.poc`)) === true, false);
+			assert.strictEqual(testObject.isAllowed(aGalleryExtension('poc', { publisher: inheritedName, publisherDisplayName: inheritedName })) === true, false);
+		});
+
+		test(`should not allow an extension named '${inheritedName}' that is not in the allowed list`, () => {
+			configurationService.setUserConfiguration(AllowedExtensionsConfigKey, { 'ms-vscode': true });
+			const testObject = disposables.add(new AllowedExtensionsService(aProductService(), configurationService));
+			assert.strictEqual(testObject.isAllowed({ id: `pub.${inheritedName}`, publisherDisplayName: undefined }) === true, false);
+		});
+
+		test(`should honor an allowed list entry for publisher '${inheritedName}'`, () => {
+			configurationService.setUserConfiguration(AllowedExtensionsConfigKey, JSON.parse(`{ "${inheritedName}": true }`));
+			const testObject = disposables.add(new AllowedExtensionsService(aProductService(), configurationService));
+			assert.strictEqual(testObject.isAllowed({ id: `${inheritedName}.poc`, publisherDisplayName: undefined }), true);
+			assert.strictEqual(testObject.isAllowed({ id: 'other.poc', publisherDisplayName: undefined }) === true, false);
+		});
+
+		test(`should honor a blocked list entry for publisher '${inheritedName}'`, () => {
+			configurationService.setUserConfiguration(AllowedExtensionsConfigKey, JSON.parse(`{ "${inheritedName}": false, "*": true }`));
+			const testObject = disposables.add(new AllowedExtensionsService(aProductService(), configurationService));
+			assert.strictEqual(testObject.isAllowed({ id: `${inheritedName}.poc`, publisherDisplayName: undefined }) === true, false);
+			assert.strictEqual(testObject.isAllowed({ id: 'other.poc', publisherDisplayName: undefined }), true);
+		});
+	}
+
 	test('should trigger change event when allowed list change', async () => {
 		configurationService.setUserConfiguration(AllowedExtensionsConfigKey, { '*': false });
 		const testObject = disposables.add(new AllowedExtensionsService(aProductService(), configurationService));
@@ -208,14 +240,14 @@ suite('AllowedExtensionsService', () => {
 		} as IProductService;
 	}
 
-	function aGalleryExtension(name: string, properties: any = {}, galleryExtensionProperties: any = {}): IGalleryExtension {
+	function aGalleryExtension(name: string, properties: Partial<IGalleryExtension> = {}, galleryExtensionProperties: IStringDictionary<unknown> = {}): IGalleryExtension {
 		const galleryExtension = <IGalleryExtension>Object.create({ type: 'gallery', name, publisher: 'pub', publisherDisplayName: 'Pub', version: '1.0.0', allTargetPlatforms: [TargetPlatform.UNIVERSAL], properties: {}, assets: {}, isSigned: true, ...properties });
 		galleryExtension.properties = { ...galleryExtension.properties, dependencies: [], ...galleryExtensionProperties };
 		galleryExtension.identifier = { id: getGalleryExtensionId(galleryExtension.publisher, galleryExtension.name), uuid: generateUuid() };
 		return <IGalleryExtension>galleryExtension;
 	}
 
-	function aLocalExtension(id: string, manifest: Partial<IExtensionManifest> = {}, properties: any = {}): ILocalExtension {
+	function aLocalExtension(id: string, manifest: Partial<IExtensionManifest> = {}, properties: IStringDictionary<unknown> = {}): ILocalExtension {
 		const [publisher, name] = id.split('.');
 		manifest = { name, publisher, ...manifest };
 		properties = {

@@ -7,10 +7,17 @@ import assert from 'assert';
 import { observableValue, derived, autorun } from '../../../common/observable.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../utils.js';
 // eslint-disable-next-line local/code-no-deep-import-of-internal
-import { debugGetDependencyGraph } from '../../../common/observableInternal/logging/debugGetDependencyGraph.js';
+import { debugGetObservableGraph } from '../../../common/observableInternal/logging/debugGetDependencyGraph.js';
+// eslint-disable-next-line local/code-no-deep-import-of-internal
+import { formatValue } from '../../../common/observableInternal/logging/consoleObservableLogger.js';
 
 suite('debug', () => {
 	const ds = ensureNoDisposablesAreLeakedInTestSuite();
+
+	test('formatValue tolerates objects that throw when inspected', () => {
+		const inaccessible = new Proxy({}, { get: () => { throw new Error('cross-origin'); } });
+		assert.strictEqual(formatValue({ layout: { window: inaccessible } }, 100), '{ layout: { window: [[Inaccessible Object]] } }');
+	});
 
 	test('debugGetDependencyGraph', () => {
 		const myObservable1 = observableValue('myObservable1', 0);
@@ -50,7 +57,7 @@ suite('debug', () => {
 
 		let idx = 0;
 		assert.deepStrictEqual(
-			debugGetDependencyGraph(myComputed3, { debugNamePostProcessor: name => `name${++idx}` }),
+			debugGetObservableGraph(myComputed3, { type: 'dependencies', debugNamePostProcessor: name => `name${++idx}` }),
 			'* derived name1:\n  value: 0\n  state: upToDate\n  dependencies:\n\t\t* derived name2:\n\t\t  value: 0\n\t\t  state: upToDate\n\t\t  dependencies:\n\t\t\t\t* derived name3:\n\t\t\t\t  value: 0\n\t\t\t\t  state: upToDate\n\t\t\t\t  dependencies:\n\t\t\t\t\t\t* observableValue name4:\n\t\t\t\t\t\t  value: 0\n\t\t\t\t\t\t  state: upToDate\n\t\t\t\t\t\t* observableValue name5:\n\t\t\t\t\t\t  value: 0\n\t\t\t\t\t\t  state: upToDate\n\t\t\t\t* observableValue name6 (already listed)\n\t\t\t\t* observableValue name7 (already listed)\n\t\t* observableValue name8 (already listed)\n\t\t* observableValue name9 (already listed)',
 		);
 	});

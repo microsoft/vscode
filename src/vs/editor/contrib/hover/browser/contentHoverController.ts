@@ -17,13 +17,14 @@ import { IKeybindingService } from '../../../../platform/keybinding/common/keybi
 import { ResultKind } from '../../../../platform/keybinding/common/keybindingResolver.js';
 import { HoverVerbosityAction } from '../../../common/languages.js';
 import { RunOnceScheduler } from '../../../../base/common/async.js';
-import { isMousePositionWithinElement } from './hoverUtils.js';
+import { isMousePositionWithinElement, shouldShowHover, isTriggerModifierPressed } from './hoverUtils.js';
 import { ContentHoverWidgetWrapper } from './contentHoverWidgetWrapper.js';
 import './hover.css';
 import { Emitter } from '../../../../base/common/event.js';
-import { isOnColorDecorator } from '../../colorPicker/browser/hoverColorPicker/hoverColorPicker.js';
-import { KeyCode } from '../../../../base/common/keyCodes.js';
+import { isOnColorDecorator, isOnColorDecoratorOf } from '../../colorPicker/browser/hoverColorPicker/hoverColorPicker.js';
+import { isModifierKey, KeyCode } from '../../../../base/common/keyCodes.js';
 import { IContextMenuService } from '../../../../platform/contextview/browser/contextView.js';
+import { isHTMLElement } from '../../../../base/browser/dom.js';
 
 // sticky hover widget which doesn't disappear on focus out and such
 const _sticky = false
@@ -31,7 +32,7 @@ const _sticky = false
 	;
 
 interface IHoverSettings {
-	readonly enabled: boolean;
+	readonly enabled: 'on' | 'off' | 'onKeyboardModifier';
 	readonly sticky: boolean;
 	readonly hidingDelay: number;
 }
@@ -98,7 +99,7 @@ export class ContentHoverController extends Disposable implements IEditorContrib
 			sticky: hoverOpts.sticky,
 			hidingDelay: hoverOpts.hidingDelay
 		};
-		if (!hoverOpts.enabled) {
+		if (hoverOpts.enabled === 'off') {
 			this._cancelSchedulerAndHide();
 		}
 		this._listenersStore.add(this._editor.onMouseDown((e: IEditorMouseEvent) => this._onEditorMouseDown(e)));
@@ -151,10 +152,11 @@ export class ContentHoverController extends Disposable implements IEditorContrib
 	}
 
 	private _isMouseOnContentHoverWidget(mouseEvent: IPartialEditorMouseEvent): boolean {
-		if (!this._contentWidget) {
+		if (!this._contentWidget || !this._contentWidget.getDomNode().isConnected) {
 			return false;
 		}
-		return isMousePositionWithinElement(this._contentWidget.getDomNode(), mouseEvent.event.posx, mouseEvent.event.posy);
+		return this._contentWidget.containsNode(mouseEvent.event.target)
+			|| isMousePositionWithinElement(this._contentWidget.getDomNode(), mouseEvent.event.posx, mouseEvent.event.posy);
 	}
 
 	private _onEditorMouseUp(): void {
@@ -172,6 +174,10 @@ export class ContentHoverController extends Disposable implements IEditorContrib
 			return;
 		}
 		this._cancelScheduler();
+		const relatedTarget = mouseEvent.event.browserEvent.relatedTarget;
+		if (isHTMLElement(relatedTarget) && this._contentWidget?.containsNode(relatedTarget)) {
+			return;
+		}
 		const shouldKeepHoverWidgetVisible = this._shouldKeepHoverWidgetVisible(mouseEvent);
 		if (shouldKeepHoverWidgetVisible) {
 			return;
@@ -197,7 +203,10 @@ export class ContentHoverController extends Disposable implements IEditorContrib
 			const isMouseOnContentHoverWidget = this._isMouseOnContentHoverWidget(mouseEvent);
 			const isMouseOnHoverWithColorPicker = isColorPickerVisible && isMouseOnContentHoverWidget;
 			const isMaybeChoosingColor = isColorPickerVisible && this._isMouseDown;
-			return isMouseOnHoverWithColorPicker || isMaybeChoosingColor;
+			// Keep the hover open while the mouse is over the decorator that opened the visible picker
+			const pickerRange = contentWidget.colorPickerRange;
+			const isMouseOnColorDecorator = isColorPickerVisible && !!pickerRange && isOnColorDecoratorOf(mouseEvent, pickerRange);
+			return isMouseOnHoverWithColorPicker || isMaybeChoosingColor || isMouseOnColorDecorator;
 		};
 		// TODO@aiday-mar verify if the following is necessary code
 		const isTextSelectedWithinContentHoverWidget = (mouseEvent: IEditorMouseEvent, sticky: boolean): boolean => {
@@ -222,6 +231,12 @@ export class ContentHoverController extends Disposable implements IEditorContrib
 
 	private _onEditorMouseMove(mouseEvent: IEditorMouseEvent): void {
 		if (this._ignoreMouseEvents) {
+			return;
+		}
+		// When the user is dragging to select text (mouse down started outside the hover widget),
+		// hide the hover and suppress any new hover computation to avoid covering the selection.
+		if (this._isMouseDown && !this._shouldKeepHoverWidgetVisible(mouseEvent)) {
+			this._cancelSchedulerAndHide();
 			return;
 		}
 		this._mouseMoveEvent = mouseEvent;
@@ -249,7 +264,11 @@ export class ContentHoverController extends Disposable implements IEditorContrib
 	}
 
 	private _reactToEditorMouseMove(mouseEvent: IEditorMouseEvent): void {
-		if (this._hoverSettings.enabled) {
+		if (shouldShowHover(
+			this._hoverSettings.enabled,
+			this._editor.getOption(EditorOption.multiCursorModifier),
+			mouseEvent
+		)) {
 			const contentWidget: ContentHoverWidgetWrapper = this._getOrCreateContentWidget();
 			if (contentWidget.showsOrWillShow(mouseEvent)) {
 				return;
@@ -262,14 +281,21 @@ export class ContentHoverController extends Disposable implements IEditorContrib
 	}
 
 	private _onKeyDown(e: IKeyboardEvent): void {
-		if (this._ignoreMouseEvents) {
+		if (this._ignoreMouseEvents || !this._contentWidget) {
 			return;
 		}
-		if (!this._contentWidget) {
+
+		if (this._hoverSettings.enabled === 'onKeyboardModifier'
+			&& isTriggerModifierPressed(this._editor.getOption(EditorOption.multiCursorModifier), e)
+			&& this._mouseMoveEvent) {
+			if (!this._contentWidget.isVisible) {
+				this._contentWidget.showsOrWillShow(this._mouseMoveEvent);
+			}
 			return;
 		}
+
 		const isPotentialKeyboardShortcut = this._isPotentialKeyboardShortcut(e);
-		const isModifierKeyPressed = this._isModifierKeyPressed(e);
+		const isModifierKeyPressed = isModifierKey(e.keyCode);
 		if (isPotentialKeyboardShortcut || isModifierKeyPressed) {
 			return;
 		}
@@ -293,13 +319,6 @@ export class ContentHoverController extends Disposable implements IEditorContrib
 		return moreChordsAreNeeded || isHoverAction;
 	}
 
-	private _isModifierKeyPressed(e: IKeyboardEvent): boolean {
-		return e.keyCode === KeyCode.Ctrl
-			|| e.keyCode === KeyCode.Alt
-			|| e.keyCode === KeyCode.Meta
-			|| e.keyCode === KeyCode.Shift;
-	}
-
 	public hideContentHover(): void {
 		if (_sticky) {
 			return;
@@ -307,6 +326,12 @@ export class ContentHoverController extends Disposable implements IEditorContrib
 		if (InlineSuggestionHintsContentWidget.dropDownVisible) {
 			return;
 		}
+		this._contentWidget?.hide();
+	}
+
+	/** Cancels pending and visible hover work when its editor is hidden. */
+	public cancel(): void {
+		this._cancelScheduler();
 		this._contentWidget?.hide();
 	}
 

@@ -9,7 +9,7 @@ import { MarkdownSanitizerConfig } from '../../../../base/browser/markdownRender
 import { CodeWindow } from '../../../../base/browser/window.js';
 import { Lazy } from '../../../../base/common/lazy.js';
 import type * as marked from '../../../../base/common/marked/marked.js';
-import { MarkedKatexExtension } from '../common/markedKatexExtension.js';
+import { katexContainerLatexAttributeName, MarkedKatexExtension } from '../common/markedKatexExtension.js';
 
 export class MarkedKatexSupport {
 
@@ -32,6 +32,7 @@ export class MarkedKatexSupport {
 					'stretchy',
 					'encoding',
 					'accent',
+					katexContainerLatexAttributeName,
 
 					// SVG
 					'd',
@@ -72,6 +73,10 @@ export class MarkedKatexSupport {
 			const prop = style[i];
 			if (allowedProperties.includes(prop)) {
 				const value = style.getPropertyValue(prop);
+				// KaTeX only positions elements relative to their normal position.
+				if (prop === 'position' && value !== 'relative') {
+					continue;
+				}
 				// Allow through lists of numbers with units or bare words like 'block'
 				// Main goal is to block things like 'url()'.
 				if (/^(([\d\.\-]+\w*\s?)+|\w+)$/.test(value)) {
@@ -151,6 +156,7 @@ export class MarkedKatexSupport {
 
 	public static ensureKatexStyles(window: CodeWindow) {
 		const doc = window.document;
+		// eslint-disable-next-line eslint-js/no-restricted-syntax
 		if (!doc.querySelector('link.katex')) {
 			const katexStyle = document.createElement('link');
 			katexStyle.classList.add('katex');
@@ -224,7 +230,6 @@ const trustedMathMlTags = Object.freeze([
 	'radialgradient',
 	'rect',
 	'stop',
-	'style',
 	'switch',
 	'symbol',
 	'text',
@@ -235,4 +240,3 @@ const trustedMathMlTags = Object.freeze([
 	'view',
 	'vkern',
 ]);
-

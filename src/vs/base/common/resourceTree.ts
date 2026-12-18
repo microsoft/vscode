@@ -75,7 +75,7 @@ function collect<T, C>(node: IResourceNode<T, C>, result: T[]): T[] {
 	return result;
 }
 
-export class ResourceTree<T extends NonNullable<any>, C> {
+export class ResourceTree<T extends NonNullable<unknown>, C> {
 
 	readonly root: Node<T, C>;
 
@@ -152,7 +152,7 @@ export class ResourceTree<T extends NonNullable<any>, C> {
 		if (iterator.hasNext()) {
 			const result = this._delete(child, iterator.next());
 
-			if (typeof result !== 'undefined' && child.childrenCount === 0) {
+			if (typeof result !== 'undefined' && child.childrenCount === 0 && typeof child.element === 'undefined') {
 				node.delete(name);
 			}
 

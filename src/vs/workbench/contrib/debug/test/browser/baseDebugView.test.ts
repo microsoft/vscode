@@ -12,12 +12,13 @@ import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/tes
 import { IHoverService } from '../../../../../platform/hover/browser/hover.js';
 import { NullHoverService } from '../../../../../platform/hover/test/browser/nullHoverService.js';
 import { TestInstantiationService } from '../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
+import { ITunnelService } from '../../../../../platform/tunnel/common/tunnel.js';
 import { workbenchInstantiationService } from '../../../../test/browser/workbenchTestServices.js';
-import { renderViewTree } from '../../browser/baseDebugView.js';
+import { getExpressionHoverText, MAX_LINE_RENDER_LENGTH, renderViewTree } from '../../browser/baseDebugView.js';
 import { DebugExpressionRenderer } from '../../browser/debugExpressionRenderer.js';
 import { isStatusbarInDebugMode } from '../../browser/statusbarColorProvider.js';
 import { State } from '../../common/debug.js';
-import { Expression, Scope, StackFrame, Thread, Variable } from '../../common/debugModel.js';
+import { Expression, ExpressionContainer, Scope, StackFrame, Thread, Variable } from '../../common/debugModel.js';
 import { MockSession } from '../common/mockDebug.js';
 import { createTestSession } from './callStack.test.js';
 import { createMockDebugModel } from './mockDebugModel.js';
@@ -98,6 +99,7 @@ suite('Debug - Base Debug View', () => {
 		const instantiationService: TestInstantiationService = workbenchInstantiationService(undefined, disposables);
 		configurationService = instantiationService.createInstance(TestConfigurationService);
 		instantiationService.stub(IConfigurationService, configurationService);
+		instantiationService.stub(ITunnelService, { canTunnel: () => false });
 		instantiationService.stub(IHoverService, NullHoverService);
 		renderer = instantiationService.createInstance(DebugExpressionRenderer);
 	});
@@ -118,6 +120,19 @@ suite('Debug - Base Debug View', () => {
 		store.add(renderer.renderValue(container, 'render \n me', {}));
 		assert.strictEqual(container.className, 'container value');
 		assert.strictEqual(container.textContent, 'render \n me');
+
+		const highlights = [{ start: 9, end: 11 }];
+		container = $('.container');
+		store.add(renderer.renderValue(container, 'render\r\n\nme', { singleLine: true, highlights }));
+		assert.deepStrictEqual([container.textContent, container.querySelector('.highlight')?.textContent, highlights], ['render\u23CE\u23CEme', 'me', [{ start: 9, end: 11 }]]);
+
+		container = $('.container');
+		store.add(renderer.renderValue(container, '\x1b[1mfoo\r\n\x1b[3mbar\x1b[0m', {
+			singleLine: true,
+			wasANSI: true,
+			highlights: [{ start: 5, end: 8 }],
+		}));
+		assert.deepStrictEqual([container.textContent, container.querySelector('.highlight')?.textContent], ['foo\u23CEbar', 'bar']);
 
 		const expression = new Expression('console');
 		expression.value = 'Object';
@@ -181,6 +196,27 @@ suite('Debug - Base Debug View', () => {
 
 		configurationService.setUserConfiguration('debug.showVariableTypes', true);
 		assertVariable(session, scope, disposables, true);
+	});
+
+	test('expression hover text describes the whole row', () => {
+		const expression = new Expression('holder.items[0]');
+		assert.strictEqual(getExpressionHoverText(expression), `holder.items[0] = ${Expression.DEFAULT_VALUE}`);
+		expression.value = '"critical"';
+		expression.type = 'str';
+		assert.strictEqual(getExpressionHoverText(expression), 'holder.items[0]: str = "critical"');
+		expression.value = '';
+		assert.strictEqual(getExpressionHoverText(expression), 'holder.items[0]: str');
+	});
+
+	test('expression hover text strips supported ANSI styling and truncates long lines', () => {
+		const session = Object.assign(new MockSession(), { rememberedCapabilities: { supportsANSIStyling: true } });
+		const parent = new ExpressionContainer(undefined, undefined, 0, 'parent');
+		const expression = new Variable(session, 1, parent, 0, 'value', undefined, `\u001b[31m${'x'.repeat(MAX_LINE_RENDER_LENGTH + 1)}\u001b[0m`, 0, 0, undefined, undefined, 'string');
+
+		const hoverText = getExpressionHoverText(expression);
+		assert.strictEqual(hoverText.length, MAX_LINE_RENDER_LENGTH + 1);
+		assert.ok(!hoverText.includes('\u001b'));
+		assert.ok(hoverText.startsWith('value: string = x'));
 	});
 
 	test('statusbar in debug mode', () => {

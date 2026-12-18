@@ -14,6 +14,7 @@ import { TerminalWordLinkDetector } from '../../browser/terminalWordLinkDetector
 import { assertLinkHelper } from './linkTestUtils.js';
 import { TestProductService } from '../../../../../test/common/workbenchTestServices.js';
 import type { Terminal } from '@xterm/xterm';
+import { TestXtermLogger } from '../../../../../../platform/terminal/test/common/terminalTestHelpers.js';
 
 suite('Workbench - TerminalWordLinkDetector', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
@@ -32,7 +33,7 @@ suite('Workbench - TerminalWordLinkDetector', () => {
 		instantiationService.set(IProductService, TestProductService);
 
 		const TerminalCtor = (await importAMDNodeModule<typeof import('@xterm/xterm')>('@xterm/xterm', 'lib/xterm.js')).Terminal;
-		xterm = store.add(new TerminalCtor({ allowProposedApi: true, cols: 80, rows: 30 }));
+		xterm = store.add(new TerminalCtor({ allowProposedApi: true, cols: 80, rows: 30, logger: TestXtermLogger }));
 		detector = store.add(instantiationService.createInstance(TerminalWordLinkDetector, xterm));
 	});
 
@@ -82,9 +83,7 @@ suite('Workbench - TerminalWordLinkDetector', () => {
 		}
 	});
 
-	// These are failing - the link's start x is 1 px too far to the right bc it starts
-	// with a wide character, which the terminalLinkHelper currently doesn't account for
-	test.skip('should support wide characters', async () => {
+	test('should support wide characters', async () => {
 		await configurationService.setUserConfiguration('terminal', { integrated: { wordSeparators: ' []' } });
 		// eslint-disable-next-line local/code-no-any-casts
 		configurationService.onDidChangeConfigurationEmitter.fire({ affectsConfiguration: () => true } as any);

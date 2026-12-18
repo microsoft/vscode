@@ -11,7 +11,7 @@ import { SuggestController } from '../../../../editor/contrib/suggest/browser/su
 import { localize } from '../../../../nls.js';
 import { IContextMenuService } from '../../../../platform/contextview/browser/contextView.js';
 import { SuggestEnabledInput } from '../../codeEditor/browser/suggestEnabledInput/suggestEnabledInput.js';
-import { ADVANCED_SETTING_TAG, EXTENSION_SETTING_TAG, FEATURE_SETTING_TAG, GENERAL_TAG_SETTING_TAG, ID_SETTING_TAG, LANGUAGE_SETTING_TAG, MODIFIED_SETTING_TAG, POLICY_SETTING_TAG } from '../common/preferences.js';
+import { ADVANCED_SETTING_TAG, EXP_ASSIGNMENT_SETTING_TAG, EXTENSION_SETTING_TAG, FEATURE_SETTING_TAG, GENERAL_TAG_SETTING_TAG, ID_SETTING_TAG, LANGUAGE_SETTING_TAG, MODIFIED_SETTING_TAG, POLICY_SETTING_TAG } from '../common/preferences.js';
 
 export class SettingsSearchFilterDropdownMenuActionViewItem extends DropdownMenuActionViewItem {
 	private readonly suggestController: SuggestController | null;
@@ -94,6 +94,33 @@ export class SettingsSearchFilterDropdownMenuActionViewItem extends DropdownMenu
 		};
 	}
 
+	private createMutuallyExclusiveToggleAction(id: string, label: string, tooltip: string, filter: string, excludeFilters: string[]): IAction {
+		const isFilterEnabled = this.searchWidget.getValue().split(' ').includes(filter);
+		return {
+			id,
+			label,
+			tooltip,
+			class: undefined,
+			enabled: true,
+			checked: isFilterEnabled,
+			run: () => {
+				if (isFilterEnabled) {
+					const queryWithRemovedTags = this.searchWidget.getValue().split(' ')
+						.filter(word => word !== filter).join(' ');
+					this.searchWidget.setValue(queryWithRemovedTags);
+				} else {
+					let newQuery = this.searchWidget.getValue().split(' ')
+						.filter(word => !excludeFilters.includes(word) && word !== filter)
+						.join(' ')
+						.trimEnd();
+					newQuery = newQuery ? newQuery + ' ' + filter : filter;
+					this.searchWidget.setValue(newQuery);
+				}
+				this.searchWidget.focus();
+			}
+		};
+	}
+
 	getActions(): IAction[] {
 		return [
 			this.createToggleAction(
@@ -152,23 +179,26 @@ export class SettingsSearchFilterDropdownMenuActionViewItem extends DropdownMenu
 				`@${POLICY_SETTING_TAG}`
 			),
 			new Separator(),
-			this.createToggleAction(
+			this.createMutuallyExclusiveToggleAction(
 				'stableSettingsSearch',
 				localize('stableSettings', "Stable"),
 				localize('stableSettingsSearchTooltip', "Show stable settings"),
 				`@stable`,
+				['@tag:preview', '@tag:experimental']
 			),
-			this.createToggleAction(
+			this.createMutuallyExclusiveToggleAction(
 				'previewSettingsSearch',
 				localize('previewSettings', "Preview"),
 				localize('previewSettingsSearchTooltip', "Show preview settings"),
 				`@tag:preview`,
+				['@stable', '@tag:experimental']
 			),
-			this.createToggleAction(
+			this.createMutuallyExclusiveToggleAction(
 				'experimentalSettingsSearch',
 				localize('experimental', "Experimental"),
 				localize('experimentalSettingsSearchTooltip', "Show experimental settings"),
 				`@tag:experimental`,
+				['@stable', '@tag:preview']
 			),
 			new Separator(),
 			this.createToggleAction(
@@ -176,6 +206,12 @@ export class SettingsSearchFilterDropdownMenuActionViewItem extends DropdownMenu
 				localize('advancedSettingsSearch', "Advanced"),
 				localize('advancedSettingsSearchTooltip', "Show advanced settings"),
 				`@tag:${ADVANCED_SETTING_TAG}`,
+			),
+			this.createToggleAction(
+				'expAssignmentSettingsSearch',
+				localize('expAssignmentSettingsSearch', "ExP Assigned"),
+				localize('expAssignmentSettingsSearchTooltip', "Show settings with an ExP treatment assignment"),
+				`@tag:${EXP_ASSIGNMENT_SETTING_TAG}`
 			),
 		];
 	}

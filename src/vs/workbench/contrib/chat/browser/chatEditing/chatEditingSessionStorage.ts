@@ -15,8 +15,9 @@ import { IFileService } from '../../../../../platform/files/common/files.js';
 import { ILogService } from '../../../../../platform/log/common/log.js';
 import { IWorkspaceContextService } from '../../../../../platform/workspace/common/workspace.js';
 import { Dto } from '../../../../services/extensions/common/proxyIdentifier.js';
-import { ISnapshotEntry, ModifiedFileEntryState, WorkingSetDisplayMetadata } from '../../common/chatEditingService.js';
-import { IChatEditingTimelineState } from './chatEditingOperations.js';
+import { ISnapshotEntry, ModifiedFileEntryState, WorkingSetDisplayMetadata } from '../../common/editing/chatEditingService.js';
+import { getChatSessionStorageResource } from '../../common/model/chatUri.js';
+import { getKeyForChatSessionResource, IChatEditingTimelineState } from './chatEditingOperations.js';
 
 const STORAGE_CONTENTS_FOLDER = 'contents';
 const STORAGE_STATE_FILE = 'state.json';
@@ -27,18 +28,38 @@ export interface StoredSessionState {
 	readonly timeline: IChatEditingTimelineState | undefined;
 }
 
+/**
+ * Whether the state holds nothing beyond what a new editing session starts
+ * with: no file contents, no entries, and a timeline with only its initial
+ * checkpoint.
+ */
+function isEmptySessionState(state: StoredSessionState): boolean {
+	const timeline = state.timeline;
+	return state.initialFileContents.size === 0
+		&& state.recentSnapshot.entries.size === 0
+		&& (!timeline || (
+			timeline.operations.length === 0
+			&& timeline.fileBaselines.length === 0
+			&& timeline.checkpoints.every(checkpoint => checkpoint.requestId === undefined)
+		));
+}
+
 export class ChatEditingSessionStorage {
+	private readonly storageKey: string;
 	constructor(
-		private readonly chatSessionId: string,
+		private readonly _chatSessionResource: URI,
 		@IFileService private readonly _fileService: IFileService,
 		@IEnvironmentService private readonly _environmentService: IEnvironmentService,
 		@ILogService private readonly _logService: ILogService,
 		@IWorkspaceContextService private readonly _workspaceContextService: IWorkspaceContextService,
-	) { }
+	) {
+		this.storageKey = getKeyForChatSessionResource(_chatSessionResource);
+	}
 
 	protected _getStorageLocation(): URI {
 		const workspaceId = this._workspaceContextService.getWorkspace().id;
-		return joinPath(this._environmentService.workspaceStorageHome, workspaceId, 'chatEditingSessions', this.chatSessionId);
+		const storageRoot = joinPath(this._environmentService.workspaceStorageHome, workspaceId, 'chatEditingSessions');
+		return getChatSessionStorageResource(storageRoot, this.storageKey);
 	}
 
 	public async restoreState(): Promise<StoredSessionState | undefined> {
@@ -76,13 +97,14 @@ export class ChatEditingSessionStorage {
 					requestId: entry.telemetryInfo.requestId,
 					agentId: entry.telemetryInfo.agentId,
 					command: entry.telemetryInfo.command,
-					sessionId: this.chatSessionId,
+					sessionResource: this._chatSessionResource,
 					result: undefined,
 					modelId: entry.telemetryInfo.modelId,
 					modeId: entry.telemetryInfo.modeId,
 					applyCodeBlockSuggestionId: entry.telemetryInfo.applyCodeBlockSuggestionId,
 					feature: entry.telemetryInfo.feature,
-				}
+				},
+				isDeleted: entry.isDeleted,
 			} satisfies ISnapshotEntry;
 		};
 		try {
@@ -116,6 +138,11 @@ export class ChatEditingSessionStorage {
 	}
 
 	public async storeState(state: StoredSessionState): Promise<void> {
+		if (isEmptySessionState(state)) {
+			// Nothing to restore: don't leave a folder behind for every session that never edited.
+			return this.clearState();
+		}
+
 		const storageFolder = this._getStorageLocation();
 		const contentsFolder = URI.joinPath(storageFolder, STORAGE_CONTENTS_FOLDER);
 
@@ -175,14 +202,14 @@ export class ChatEditingSessionStorage {
 				currentHash: await addFileContent(entry.current),
 				state: entry.state,
 				snapshotUri: entry.snapshotUri.toString(),
-				telemetryInfo: { requestId: entry.telemetryInfo.requestId, agentId: entry.telemetryInfo.agentId, command: entry.telemetryInfo.command, modelId: entry.telemetryInfo.modelId, modeId: entry.telemetryInfo.modeId }
+				telemetryInfo: { requestId: entry.telemetryInfo.requestId, agentId: entry.telemetryInfo.agentId, command: entry.telemetryInfo.command, modelId: entry.telemetryInfo.modelId, modeId: entry.telemetryInfo.modeId },
+				isDeleted: entry.isDeleted,
 			};
 		};
 
 		try {
 			const data: IChatEditingSessionDTO = {
 				version: STORAGE_VERSION,
-				sessionId: this.chatSessionId,
 				initialFileContents: await serializeResourceMap(state.initialFileContents, value => addFileContent(value)),
 				timeline: state.timeline,
 				recentSnapshot: await serializeChatEditingSessionStop(state.recentSnapshot),
@@ -207,23 +234,6 @@ export class ChatEditingSessionStorage {
 			}
 		}
 	}
-}
-
-export interface IChatEditingSessionSnapshot {
-	/**
-	 * Index of this session in the linear history. It's the sum of the lengths
-	 * of all {@link stops} prior this one.
-	 */
-	readonly startIndex: number;
-
-	readonly requestId: string | undefined;
-	/**
-	 * Edit stops in the request. Always initially populatd with stopId: undefind
-	 * for th request's initial state.
-	 *
-	 * Invariant: never empty.
-	 */
-	readonly stops: IChatEditingSessionStop[];
 }
 
 export interface IChatEditingSessionStop {
@@ -253,6 +263,8 @@ interface ISnapshotEntryDTO {
 	readonly state: ModifiedFileEntryState;
 	readonly snapshotUri: string;
 	readonly telemetryInfo: IModifiedEntryTelemetryInfoDTO;
+	/** True if this entry represents a deleted file */
+	readonly isDeleted?: boolean;
 }
 
 interface IModifiedEntryTelemetryInfoDTO {
@@ -274,7 +286,6 @@ const STORAGE_VERSION = 2;
 /** Old history uses IChatEditingSessionSnapshotDTO, new history uses IChatEditingSessionSnapshotDTO. */
 interface IChatEditingSessionDTO {
 	readonly version: number;
-	readonly sessionId: string;
 	readonly recentSnapshot: (IChatEditingSessionStopDTO | IChatEditingSessionSnapshotDTO);
 	readonly timeline: Dto<IChatEditingTimelineState> | undefined;
 	readonly initialFileContents: ResourceMapDTO<string>;

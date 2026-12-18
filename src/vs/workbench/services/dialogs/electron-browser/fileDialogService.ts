@@ -27,6 +27,7 @@ import { ICodeEditorService } from '../../../../editor/browser/services/codeEdit
 import { IEditorService } from '../../editor/common/editorService.js';
 import { ILogService } from '../../../../platform/log/common/log.js';
 import { getActiveWindow } from '../../../../base/browser/dom.js';
+import { IRemoteAgentService } from '../../remote/common/remoteAgentService.js';
 
 export class FileDialogService extends AbstractFileDialogService implements IFileDialogService {
 
@@ -48,10 +49,11 @@ export class FileDialogService extends AbstractFileDialogService implements IFil
 		@ICommandService commandService: ICommandService,
 		@IEditorService editorService: IEditorService,
 		@ICodeEditorService codeEditorService: ICodeEditorService,
-		@ILogService logService: ILogService
+		@ILogService logService: ILogService,
+		@IRemoteAgentService remoteAgentService: IRemoteAgentService
 	) {
 		super(hostService, contextService, historyService, environmentService, instantiationService,
-			configurationService, fileService, openerService, dialogService, languageService, workspacesService, labelService, pathService, commandService, editorService, codeEditorService, logService);
+			configurationService, fileService, openerService, dialogService, languageService, workspacesService, labelService, pathService, commandService, editorService, codeEditorService, logService, remoteAgentService);
 	}
 
 	private toNativeOpenDialogOptions(options: IPickAndOpenOptions): INativeOpenDialogOptions {
@@ -62,8 +64,8 @@ export class FileDialogService extends AbstractFileDialogService implements IFil
 		};
 	}
 
-	private shouldUseSimplified(schema: string): { useSimplified: boolean; isSetting: boolean } {
-		const setting = (this.configurationService.getValue('files.simpleDialog.enable') === true);
+	private shouldUseSimplified(schema: string, preferNative = false): { useSimplified: boolean; isSetting: boolean } {
+		const setting = !preferNative && this.configurationService.getValue('files.simpleDialog.enable') === true;
 		const newWindowSetting = (this.configurationService.getValue('window.openFilesInNewWindow') === 'on');
 		return {
 			// - Only real files can be shown in the native file picker
@@ -164,6 +166,7 @@ export class FileDialogService extends AbstractFileDialogService implements IFil
 			return this.showSaveDialogSimplified(schema, options);
 		}
 
+		options.defaultUri ??= await this.defaultFilePath(schema);
 		const result = await this.nativeHostService.showSaveDialog(this.toNativeSaveDialogOptions(options));
 		if (result && !result.canceled && result.filePath) {
 			return URI.file(result.filePath);
@@ -174,9 +177,13 @@ export class FileDialogService extends AbstractFileDialogService implements IFil
 
 	async showOpenDialog(options: IOpenDialogOptions): Promise<URI[] | undefined> {
 		const schema = this.getFileSystemSchema(options);
-		if (this.shouldUseSimplified(schema).useSimplified) {
+		if (this.shouldUseSimplified(schema, options.preferNative).useSimplified) {
 			return this.showOpenDialogSimplified(schema, options);
 		}
+
+		options.defaultUri ??= options.canSelectFolders && !options.canSelectFiles
+			? await this.defaultFolderPath(schema)
+			: await this.defaultFilePath(schema);
 
 		const newOptions: OpenDialogOptions & { properties: string[] } & INativeHostOptions = {
 			title: options.title,

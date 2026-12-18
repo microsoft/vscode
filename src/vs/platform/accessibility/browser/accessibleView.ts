@@ -9,7 +9,7 @@ import { IPickerQuickAccessItem } from '../../quickinput/browser/pickerQuickAcce
 import { Event } from '../../../base/common/event.js';
 import { IAction } from '../../../base/common/actions.js';
 import { IQuickPickItem } from '../../quickinput/common/quickInput.js';
-import { IDisposable, Disposable } from '../../../base/common/lifecycle.js';
+import { IDisposable, Disposable, toDisposable } from '../../../base/common/lifecycle.js';
 
 export const IAccessibleViewService = createDecorator<IAccessibleViewService>('accessibleViewService');
 
@@ -18,13 +18,25 @@ export const enum AccessibleViewProviderId {
 	TerminalChat = 'terminal-chat',
 	TerminalHelp = 'terminal-help',
 	DiffEditor = 'diffEditor',
+	MultiDiffEditorFileList = 'multiDiffEditorFileList',
 	MergeEditor = 'mergeEditor',
 	PanelChat = 'panelChat',
+	ChatHtmlPreview = 'chatHtmlPreview',
+	CustomizationMigrations = 'customizationMigrations',
+	CustomizationDiscovery = 'customizationDiscovery',
+	ModelRouters = 'modelRouters',
+	AppearanceCustomization = 'appearanceCustomization',
+	Remotes = 'remotes',
+	McpServerConfiguration = 'mcpServerConfiguration',
+	ChatTerminalOutput = 'chatTerminalOutput',
+	ChatBackgroundShellOutput = 'chatBackgroundShellOutput',
+	ChatThinking = 'chatThinking',
 	InlineChat = 'inlineChat',
 	AgentChat = 'agentChat',
 	QuickChat = 'quickChat',
 	InlineCompletions = 'inlineCompletions',
 	KeybindingsEditor = 'keybindingsEditor',
+	SandboxProfiles = 'sandboxProfiles',
 	Notebook = 'notebook',
 	ReplEditor = 'replEditor',
 	Editor = 'editor',
@@ -37,7 +49,39 @@ export const enum AccessibleViewProviderId {
 	ReplHelp = 'replHelp',
 	RunAndDebug = 'runAndDebug',
 	Walkthrough = 'walkthrough',
-	SourceControl = 'scm'
+	ChatLevelUp = 'chatLevelUp',
+	ReleaseNotes = 'releaseNotes',
+	SourceControl = 'scm',
+	EditorFindHelp = 'editorFindHelp',
+	SearchHelp = 'searchHelp',
+	TerminalFindHelp = 'terminalFindHelp',
+	WebviewFindHelp = 'webviewFindHelp',
+	OutputFindHelp = 'outputFindHelp',
+	ChatFindHelp = 'chatFindHelp',
+	ChatViewSessionsList = 'chatViewSessionsList',
+	ProblemsFilterHelp = 'problemsFilterHelp',
+	SessionsChat = 'sessionsChat',
+	ArtifactDetails = 'artifactDetails',
+	SessionsStorageCleanup = 'sessionsStorageCleanup',
+	SessionWorkspaceEditor = 'sessionWorkspaceEditor',
+	SessionsChanges = 'sessionsChanges',
+	EmptyFileEditorSearch = 'emptyFileEditorSearch',
+	SessionsListNotification = 'sessionsListNotification',
+	SessionsGetStarted = 'sessionsGetStarted',
+	SessionCanvas = 'sessionCanvas',
+	Survey = 'survey',
+	Automations = 'automations',
+	AgentsWindowExtensions = 'agentsWindowExtensions',
+	CustomizationsPanel = 'customizationsPanel',
+	ConnectionDiagnostics = 'connectionDiagnostics',
+	SessionPorts = 'sessionPorts',
+	SessionDesktop = 'sessionDesktop',
+	BrowserElementCommenting = 'browserElementCommenting',
+	ScreenshotTool = 'screenshotTool',
+	ChatPetAchievements = 'chatPetAchievements',
+	/** Shared by the jump game's accessibility help and current-state view. */
+	ChatPetJumpGame = 'chatPetJumpGame',
+	ChatPlanNudge = 'chatPlanNudge',
 }
 
 export const enum AccessibleViewType {
@@ -56,13 +100,19 @@ export interface IAccessibleViewOptions {
 	 * Defaults to markdown
 	 */
 	language?: string;
+	/**
+	 * Set for content that VS Code did not author, such as model output.
+	 * Its links cannot be opened, and extensions cannot read it or act on it.
+	 */
+	untrustedContent?: boolean;
 	type: AccessibleViewType;
 	/**
 	 * By default, places the cursor on the top line of the accessible view.
-	 * If set to 'initial-bottom', places the cursor on the bottom line of the accessible view and preserves it henceforth.
+	 * If set to 'initial-bottom', places the cursor on the bottom line initially and returns it to the bottom when the content changes.
+	 * If set to 'initial-bottom-preserve', places the cursor on the bottom line initially and preserves its position when the content changes.
 	 * If set to 'bottom', places the cursor on the bottom line of the accessible view.
 	 */
-	position?: 'bottom' | 'initial-bottom';
+	position?: 'bottom' | 'initial-bottom' | 'initial-bottom-preserve';
 	/**
 	 * @returns a string that will be used as the content of the help dialog
 	 * instead of the one provided by default.
@@ -152,13 +202,16 @@ export type AccesibleViewContentProvider = AccessibleContentProvider | Extension
 
 export class AccessibleContentProvider extends Disposable implements IAccessibleViewContentProvider {
 
+	/** Releases caller-owned state on teardown, including context-view replacement without onClose. */
+	onDispose?: () => void;
+
 	constructor(
 		public id: AccessibleViewProviderId,
 		public options: IAccessibleViewOptions,
 		public provideContent: () => string,
 		public onClose: () => void,
 		public verbositySettingKey: string,
-		public onOpen?: () => void,
+		public onOpen?: () => IDisposable | void,
 		public actions?: IAction[],
 		public provideNextContent?: () => string | undefined,
 		public providePreviousContent?: () => string | undefined,
@@ -168,11 +221,21 @@ export class AccessibleContentProvider extends Disposable implements IAccessible
 		public onDidRequestClearLastProvider?: Event<AccessibleViewProviderId>,
 	) {
 		super();
+		this._register(toDisposable(() => this.onDispose?.()));
 	}
 }
 
-export function isIAccessibleViewContentProvider(obj: any): obj is IAccessibleViewContentProvider {
-	return obj && obj.id && obj.options && obj.provideContent && obj.onClose && obj.verbositySettingKey;
+export function isIAccessibleViewContentProvider(obj: unknown): obj is IAccessibleViewContentProvider {
+	if (!obj || typeof obj !== 'object') {
+		return false;
+	}
+
+	const candidate = obj as Partial<IAccessibleViewContentProvider>;
+	return !!candidate.id
+		&& !!candidate.options
+		&& typeof candidate.provideContent === 'function'
+		&& typeof candidate.onClose === 'function'
+		&& typeof candidate.verbositySettingKey === 'string';
 }
 
 export class ExtensionContentProvider extends Disposable implements IBasicContentProvider {
@@ -197,7 +260,8 @@ export interface IBasicContentProvider extends IDisposable {
 	options: IAccessibleViewOptions;
 	onClose(): void;
 	provideContent(): string;
-	onOpen?(): void;
+	/** May return resources that are released when this showing of the view ends. */
+	onOpen?(): IDisposable | void;
 	actions?: IAction[];
 	providePreviousContent?(): void;
 	provideNextContent?(): void;

@@ -9,7 +9,7 @@ import { DistributeSizing, ISplitViewStyles, IView as ISplitView, LayoutPriority
 import { equals as arrayEquals, tail } from '../../../common/arrays.js';
 import { Color } from '../../../common/color.js';
 import { Emitter, Event, Relay } from '../../../common/event.js';
-import { Disposable, DisposableStore, IDisposable, toDisposable } from '../../../common/lifecycle.js';
+import { Disposable, DisposableStore, IDisposable, MutableDisposable, toDisposable } from '../../../common/lifecycle.js';
 import { rot } from '../../../common/numbers.js';
 import { isUndefined } from '../../../common/types.js';
 import './gridview.css';
@@ -88,6 +88,17 @@ export interface IView {
 	 * @defaultValue `true`
 	 */
 	readonly proportionalLayout?: boolean;
+
+	/**
+	 * Whether this view's layout depends only on the most recent dimensions
+	 * it received, so that an intermediate layout that is immediately
+	 * superseded can be skipped.
+	 *
+	 * @remarks Views with nested layout state must not set this.
+	 *
+	 * @defaultValue `false`
+	 */
+	readonly pathIndependentLayout?: boolean;
 
 	/**
 	 * Whether the view will snap whenever the user reaches its minimum size or
@@ -504,8 +515,8 @@ class BranchNode implements ISplitView<ILayoutContext>, IDisposable {
 	}
 
 	setVisible(visible: boolean): void {
-		for (const child of this.children) {
-			child.setVisible(visible);
+		for (let index = 0; index < this.children.length; index++) {
+			this.children[index].setVisible(visible && this.isChildVisible(index));
 		}
 	}
 
@@ -585,6 +596,10 @@ class BranchNode implements ISplitView<ILayoutContext>, IDisposable {
 		index = validateIndex(index, this.children.length);
 
 		this.splitview.resizeView(index, size);
+	}
+
+	resizeSash(index: number, delta: number): void {
+		this.splitview.resizeSash(index, delta);
 	}
 
 	isChildExpanded(index: number): boolean {
@@ -678,24 +693,24 @@ class BranchNode implements ISplitView<ILayoutContext>, IDisposable {
 		});
 	}
 
-	trySet2x2(other: BranchNode): IDisposable {
+	trySet2x2(other: BranchNode): IDisposable | undefined {
 		if (this.children.length !== 2 || other.children.length !== 2) {
-			return Disposable.None;
+			return undefined;
 		}
 
 		if (this.getChildSize(0) !== other.getChildSize(0)) {
-			return Disposable.None;
+			return undefined;
 		}
 
 		const [firstChild, secondChild] = this.children;
 		const [otherFirstChild, otherSecondChild] = other.children;
 
 		if (!(firstChild instanceof LeafNode) || !(secondChild instanceof LeafNode)) {
-			return Disposable.None;
+			return undefined;
 		}
 
 		if (!(otherFirstChild instanceof LeafNode) || !(otherSecondChild instanceof LeafNode)) {
-			return Disposable.None;
+			return undefined;
 		}
 
 		if (this.orientation === Orientation.VERTICAL) {
@@ -738,6 +753,7 @@ class BranchNode implements ISplitView<ILayoutContext>, IDisposable {
 		}
 
 		this._onDidChange.dispose();
+		this._onDidScroll.dispose();
 		this._onDidSashReset.dispose();
 		this._onDidVisibilityChange.dispose();
 
@@ -874,6 +890,10 @@ class LeafNode implements ISplitView<ILayoutContext>, IDisposable {
 		return this.view.proportionalLayout ?? true;
 	}
 
+	get pathIndependentLayout(): boolean {
+		return this.view.pathIndependentLayout ?? false;
+	}
+
 	get snap(): boolean | undefined {
 		return this.view.snap;
 	}
@@ -933,6 +953,7 @@ class LeafNode implements ISplitView<ILayoutContext>, IDisposable {
 	}
 
 	dispose(): void {
+		this._onDidSetLinkedNode.dispose();
 		this.disposables.dispose();
 	}
 }
@@ -1056,7 +1077,7 @@ export class GridView implements IDisposable {
 	 * to the views after the very first call to {@link GridView.layout}.
 	 */
 	private layoutController: LayoutController;
-	private disposable2x2: IDisposable = Disposable.None;
+	private readonly disposable2x2 = new MutableDisposable<IDisposable>();
 
 	private get root(): BranchNode { return this._root; }
 
@@ -1114,7 +1135,7 @@ export class GridView implements IDisposable {
 	/**
 	 * The maximum width of the grid.
 	 */
-	get maximumWidth(): number { return this.root.maximumHeight; }
+	get maximumWidth(): number { return this.root.maximumWidth; }
 
 	/**
 	 * The maximum height of the grid.
@@ -1133,6 +1154,7 @@ export class GridView implements IDisposable {
 			return;
 		}
 
+		this.exitMaximizedView();
 		const { size, orthogonalSize, absoluteOffset, absoluteOrthogonalOffset } = this._root;
 		this.root = flipNode(this._root, orthogonalSize, size);
 		this.root.layout(size, 0, { orthogonalSize, absoluteOffset: absoluteOrthogonalOffset, absoluteOrthogonalOffset: absoluteOffset, absoluteSize: size, absoluteOrthogonalSize: orthogonalSize });
@@ -1156,6 +1178,14 @@ export class GridView implements IDisposable {
 	}
 
 	private maximizedNode: LeafNode | undefined = undefined;
+	private maximizedVisibleNodes: ReadonlySet<Node> | undefined;
+
+	private readonly _onWillChangeViewMaximized = new Emitter<boolean>();
+	/**
+	 * Fires before a view gets maximized (`true`) or before the maximized view
+	 * gets restored (`false`), while the grid still has its previous layout.
+	 */
+	readonly onWillChangeViewMaximized = this._onWillChangeViewMaximized.event;
 
 	private readonly _onDidChangeViewMaximized = new Emitter<boolean>();
 	readonly onDidChangeViewMaximized = this._onDidChangeViewMaximized.event;
@@ -1209,8 +1239,7 @@ export class GridView implements IDisposable {
 			this.exitMaximizedView();
 		}
 
-		this.disposable2x2.dispose();
-		this.disposable2x2 = Disposable.None;
+		this.disposable2x2.clear();
 
 		const [rest, index] = tail(location);
 		const [pathToParent, parent] = this.getNode(rest);
@@ -1266,8 +1295,7 @@ export class GridView implements IDisposable {
 			this.exitMaximizedView();
 		}
 
-		this.disposable2x2.dispose();
-		this.disposable2x2 = Disposable.None;
+		this.disposable2x2.clear();
 
 		const [rest, index] = tail(location);
 		const [pathToParent, parent] = this.getNode(rest);
@@ -1322,11 +1350,15 @@ export class GridView implements IDisposable {
 
 		if (sibling instanceof BranchNode) {
 			sizes.splice(parentIndex, 1, ...sibling.children.map(c => c.size));
+			const siblingChildSizes = sibling.children.map((child, index) => {
+				const cachedVisibleSize = sibling.getChildCachedVisibleSize(index);
+				return typeof cachedVisibleSize === 'number' ? Sizing.Invisible(cachedVisibleSize) : child.size;
+			});
 
 			const siblingChildren = sibling.removeAllChildren();
 
 			for (let i = 0; i < siblingChildren.length; i++) {
-				grandParent.addChild(siblingChildren[i], siblingChildren[i].size, parentIndex + i);
+				grandParent.addChild(siblingChildren[i], siblingChildSizes[i], parentIndex + i);
 			}
 		} else {
 			const newSibling = new LeafNode(sibling.view, orthogonal(sibling.orientation), this.layoutController, sibling.size);
@@ -1458,6 +1490,82 @@ export class GridView implements IDisposable {
 	}
 
 	/**
+	 * Resize the nearest ancestor boundary on the requested side of a view.
+	 * Positive amounts grow the view; negative amounts shrink it.
+	 */
+	resizeViewInDirection(location: GridLocation, orientation: Orientation, before: boolean, amount: number): void {
+		if (!Number.isFinite(amount) || amount === 0) {
+			return;
+		}
+
+		const [ancestors] = this.getNode(location);
+		for (let depth = ancestors.length - 1; depth >= 0; depth--) {
+			const parent = ancestors[depth];
+			const index = location[depth];
+			if (parent.orientation !== orientation || (before ? index === 0 : index === parent.children.length - 1)) {
+				continue;
+			}
+
+			if (this.hasMaximizedView()) {
+				this.exitMaximizedView();
+			}
+
+			// In a linked 2x2 grid, move both halves of the shared sash like a mouse drag does
+			const linked = depth === 1 && this.disposable2x2.value ? this.root.children[1 - location[0]] : undefined;
+			const sashIndex = before ? index - 1 : index;
+			const delta = before ? -amount : amount;
+
+			// Nested splits would otherwise scale with their side of the boundary and move their own boundaries
+			const restoreNestedSizes: (() => void)[] = [];
+			this.keepNestedSizes(parent.children[sashIndex], true, restoreNestedSizes);
+			this.keepNestedSizes(parent.children[sashIndex + 1], false, restoreNestedSizes);
+
+			parent.resizeSash(sashIndex, delta);
+			if (linked instanceof BranchNode) {
+				linked.resizeSash(sashIndex, delta);
+			}
+			for (const restore of restoreNestedSizes) {
+				restore();
+			}
+			this.trySet2x2();
+			return;
+		}
+	}
+
+	/**
+	 * Remember the sizes of the splits inside a node next to a moving boundary, and add how to restore
+	 * them afterwards, so that only the views along the moving edge change size. The restores are added
+	 * outermost first, as restoring a split lays out the splits inside it again.
+	 *
+	 * @param node A node next to the boundary, whose children are laid out across it.
+	 * @param atEnd Whether the boundary is at the end of the node, rather than its start.
+	 */
+	private keepNestedSizes(node: Node, atEnd: boolean, restores: (() => void)[]): void {
+		if (!(node instanceof BranchNode)) {
+			return;
+		}
+
+		for (const split of node.children) {
+			if (!(split instanceof BranchNode)) {
+				continue;
+			}
+
+			const sizes = split.children.map((_, index) => split.getChildSize(index));
+			restores.push(() => {
+				// Move the sashes back starting at the far edge, leaving the change to the child at the boundary
+				for (let i = 0; i < sizes.length - 1; i++) {
+					const sash = atEnd ? i : sizes.length - 2 - i;
+					const delta = atEnd ? sizes[sash] - split.getChildSize(sash) : split.getChildSize(sash + 1) - sizes[sash + 1];
+					if (delta !== 0) {
+						split.resizeSash(sash, delta);
+					}
+				}
+			});
+			this.keepNestedSizes(split.children[atEnd ? sizes.length - 1 : 0], atEnd, restores);
+		}
+	}
+
+	/**
 	 * Get the size of a {@link IView view}.
 	 *
 	 * @param location The {@link GridLocation location} of the view. Provide `undefined` to get
@@ -1537,7 +1645,7 @@ export class GridView implements IDisposable {
 		return true;
 	}
 
-	maximizeView(location: GridLocation) {
+	maximizeView(location: GridLocation, excludeViews: readonly IView[] = []) {
 		const [, nodeToMaximize] = this.getNode(location);
 		if (!(nodeToMaximize instanceof LeafNode)) {
 			throw new Error('Location is not a LeafNode');
@@ -1551,11 +1659,28 @@ export class GridView implements IDisposable {
 			this.exitMaximizedView();
 		}
 
+		this._onWillChangeViewMaximized.fire(true);
+
+		const excludeViewSet = new Set(excludeViews);
+		const visibleNodes = new Set<Node>();
+
+		function collectVisibleNodes(parent: BranchNode): void {
+			for (let index = 0; index < parent.children.length; index++) {
+				const child = parent.children[index];
+				if (parent.isChildVisible(index)) {
+					visibleNodes.add(child);
+				}
+				if (child instanceof BranchNode) {
+					collectVisibleNodes(child);
+				}
+			}
+		}
+
 		function hideAllViewsBut(parent: BranchNode, exclude: LeafNode): void {
 			for (let i = 0; i < parent.children.length; i++) {
 				const child = parent.children[i];
 				if (child instanceof LeafNode) {
-					if (child !== exclude) {
+					if (child !== exclude && !excludeViewSet.has(child.view)) {
 						parent.setChildVisible(i, false);
 					}
 				} else {
@@ -1564,8 +1689,10 @@ export class GridView implements IDisposable {
 			}
 		}
 
+		collectVisibleNodes(this.root);
 		hideAllViewsBut(this.root, nodeToMaximize);
 
+		this.maximizedVisibleNodes = visibleNodes;
 		this.maximizedNode = nodeToMaximize;
 		this._onDidChangeViewMaximized.fire(true);
 	}
@@ -1574,22 +1701,25 @@ export class GridView implements IDisposable {
 		if (!this.maximizedNode) {
 			return;
 		}
-		this.maximizedNode = undefined;
 
-		// When hiding a view, it's previous size is cached.
-		// To restore the sizes of all views, they need to be made visible in reverse order.
-		function showViewsInReverseOrder(parent: BranchNode): void {
+		this._onWillChangeViewMaximized.fire(false);
+
+		const visibleNodes = this.maximizedVisibleNodes;
+		this.maximizedNode = undefined;
+		this.maximizedVisibleNodes = undefined;
+
+		// Restoring visible views in reverse order also restores their cached sizes.
+		function restoreViewsInReverseOrder(parent: BranchNode): void {
 			for (let index = parent.children.length - 1; index >= 0; index--) {
 				const child = parent.children[index];
-				if (child instanceof LeafNode) {
-					parent.setChildVisible(index, true);
-				} else {
-					showViewsInReverseOrder(child);
+				if (child instanceof BranchNode) {
+					restoreViewsInReverseOrder(child);
 				}
+				parent.setChildVisible(index, visibleNodes?.has(child) ?? true);
 			}
 		}
 
-		showViewsInReverseOrder(this.root);
+		restoreViewsInReverseOrder(this.root);
 
 		this._onDidChangeViewMaximized.fire(false);
 	}
@@ -1664,7 +1794,6 @@ export class GridView implements IDisposable {
 	setViewVisible(location: GridLocation, visible: boolean): void {
 		if (this.hasMaximizedView()) {
 			this.exitMaximizedView();
-			return;
 		}
 
 		const [rest, index] = tail(location);
@@ -1717,7 +1846,7 @@ export class GridView implements IDisposable {
 		const height = json.height;
 
 		const result = new GridView(options);
-		result._deserialize(json.root as ISerializedBranchNode, orientation, deserializer, height);
+		result._deserialize(json.root, orientation, deserializer, height);
 
 		return result;
 	}
@@ -1729,7 +1858,7 @@ export class GridView implements IDisposable {
 	private _deserializeNode(node: ISerializedNode, orientation: Orientation, deserializer: IViewDeserializer<ISerializableView>, orthogonalSize: number): Node {
 		let result: Node;
 		if (node.type === 'branch') {
-			const serializedChildren = node.data as ISerializedNode[];
+			const serializedChildren = node.data;
 			const children = serializedChildren.map(serializedChild => {
 				return {
 					node: this._deserializeNode(serializedChild, orthogonal(orientation), deserializer, node.size),
@@ -1797,8 +1926,7 @@ export class GridView implements IDisposable {
 	 * this method is a no-op.
 	 */
 	trySet2x2(): void {
-		this.disposable2x2.dispose();
-		this.disposable2x2 = Disposable.None;
+		this.disposable2x2.clear();
 
 		if (this.root.children.length !== 2) {
 			return;
@@ -1810,7 +1938,7 @@ export class GridView implements IDisposable {
 			return;
 		}
 
-		this.disposable2x2 = first.trySet2x2(second);
+		this.disposable2x2.value = first.trySet2x2(second);
 	}
 
 	/**
@@ -1830,7 +1958,10 @@ export class GridView implements IDisposable {
 	}
 
 	dispose(): void {
+		this._onWillChangeViewMaximized.dispose();
+		this._onDidChangeViewMaximized.dispose();
 		this.onDidSashResetRelay.dispose();
+		this.disposable2x2.dispose();
 		this.root.dispose();
 		this.element.remove();
 	}

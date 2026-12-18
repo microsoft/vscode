@@ -17,6 +17,7 @@ import * as strings from '../../../../../../base/common/strings.js';
 import { ThemeIcon } from '../../../../../../base/common/themables.js';
 import { EditorOption } from '../../../../../../editor/common/config/editorOptions.js';
 import { IDimension } from '../../../../../../editor/common/core/2d/dimension.js';
+import { IScrollEvent } from '../../../../../../editor/common/editorCommon.js';
 import { ILanguageService } from '../../../../../../editor/common/languages/language.js';
 import { tokenizeToStringSync } from '../../../../../../editor/common/languages/textToHtmlTokenizer.js';
 import { IReadonlyTextBuffer, ITextModel } from '../../../../../../editor/common/model.js';
@@ -48,6 +49,8 @@ export class CodeCell extends Disposable {
 	private _collapsedExecutionIcon: CollapsedCodeCellExecutionIcon;
 	private _cellEditorOptions: CellEditorOptions;
 	private _useNewApproachForEditorLayout = true;
+	private _pointerDownInEditor = false;
+	private _pointerDraggingInEditor = false;
 	private readonly _cellLayout: CodeCellLayout;
 	private readonly _debug: (output: string) => void;
 	constructor(
@@ -76,6 +79,7 @@ export class CodeCell extends Disposable {
 		const initialEditorDimension = { height: this.calculateInitEditorHeight(), width: this.viewCell.layoutInfo.editorWidth };
 		this._cellLayout = new CodeCellLayout(this._useNewApproachForEditorLayout, notebookEditor, viewCell, templateData, { debug }, initialEditorDimension);
 		this.initializeEditor(initialEditorDimension);
+		this.templateData.editorOverflowWidgets.setVisible(!this.viewCell.isInputCollapsed);
 		this._renderedInputCollapseState = false; // editor is always expanded initially
 
 		this.registerNotebookEditorListeners();
@@ -342,40 +346,34 @@ export class CodeCell extends Disposable {
 
 		if (this._useNewApproachForEditorLayout) {
 			this._register(this.templateData.editor.onDidScrollChange(e => {
+				// Option 4: Gate scroll-driven reactions during active drag-selection
+				if (this._pointerDownInEditor || this._pointerDraggingInEditor) {
+					return;
+				}
 				if (this._cellLayout.editorVisibility === 'Invisible' || !this.templateData.editor.hasTextFocus()) {
 					return;
 				}
-				if (this._cellLayout._lastChangedEditorScrolltop === e.scrollTop || this._cellLayout.isUpdatingLayout) {
-					return;
-				}
-				const scrollTop = this.notebookEditor.scrollTop;
-				const diff = e.scrollTop - (this._cellLayout._lastChangedEditorScrolltop ?? 0);
-				if (this._cellLayout.editorVisibility === 'Full (Small Viewport)' && typeof this._cellLayout._lastChangedEditorScrolltop === 'number') {
-					this._debug(`Scroll Change (1) = ${e.scrollTop} changed by ${diff} (notebook scrollTop: ${scrollTop}, setEditorScrollTop: ${e.scrollTop})`);
-					// this.templateData.editor.setScrollTop(e.scrollTop);
-				} else if (this._cellLayout.editorVisibility === 'Bottom Clipped' && typeof this._cellLayout._lastChangedEditorScrolltop === 'number') {
-					this._debug(`Scroll Change (2) = ${e.scrollTop} changed by ${diff} (notebook scrollTop: ${scrollTop}, setNotebookScrollTop: ${scrollTop + e.scrollTop})`);
-					this.notebookEditor.setScrollTop(scrollTop + e.scrollTop);
-				} else if (this._cellLayout.editorVisibility === 'Top Clipped' && typeof this._cellLayout._lastChangedEditorScrolltop === 'number') {
-					const newScrollTop = scrollTop + diff - 1;
-					this._debug(`Scroll Change (3) = ${e.scrollTop} changed by ${diff} (notebook scrollTop: ${scrollTop}, setNotebookScrollTop?: ${newScrollTop})`);
-					if (scrollTop !== newScrollTop) {
-						this.notebookEditor.setScrollTop(newScrollTop);
-					}
-				} else {
-					this._debug(`Scroll Change (4) = ${e.scrollTop} changed by ${diff} (notebook scrollTop: ${scrollTop})`);
-					this._cellLayout._lastChangedEditorScrolltop = undefined;
-				}
+				this._cellLayout.onEditorScrollChanged(e);
 			}));
 		}
 
 		this._register(this.templateData.editor.onDidChangeCursorSelection((e) => {
+			// Disposal synchronously detaches the editor and fires this event while a list render may still be active; revealing would re-enter `ListView.render`.
+			if (this._isDisposed) {
+				return;
+			}
+
 			if (
 				// do not reveal the cell into view if this selection change was caused by restoring editors
 				e.source === 'restoreState' || e.oldModelVersionId === 0
 				// nor if the text editor is not actually focused (e.g. inline chat is focused and modifying the cell content)
 				|| !this.templateData.editor.hasTextFocus()
 			) {
+				return;
+			}
+
+			// Option 3: Avoid relayouts during active pointer drag to prevent stuck selection mode
+			if ((this._pointerDownInEditor || this._pointerDraggingInEditor) && this._useNewApproachForEditorLayout) {
 				return;
 			}
 
@@ -417,13 +415,70 @@ export class CodeCell extends Disposable {
 	}
 
 	private registerMouseListener() {
+		// Pointer-state handling in notebook cell editors has a couple of easy-to-regress edge cases:
+		// 1) Holding the left mouse button while wheel/trackpad scrolling should scroll as usual.
+		//    We therefore only treat the interaction as an "active drag selection" after actual pointer movement.
+		// 2) "Stuck selection mode" can occur if we miss the corresponding mouseup (e.g. releasing outside the window,
+		//    focus loss, or ESC cancelling Monaco selection/drag). When this happens, leaving any of our drag/pointer
+		//    flags set will incorrectly gate scroll/layout syncing and make the editor feel stuck.
+		//    To avoid that, we reset state on multiple cancellation paths and also self-heal on mousemove.
+		const resetPointerState = () => {
+			this._pointerDownInEditor = false;
+			this._pointerDraggingInEditor = false;
+			this._cellLayout.setPointerDown(false);
+		};
+
 		this._register(this.templateData.editor.onMouseDown(e => {
 			// prevent default on right mouse click, otherwise it will trigger unexpected focus changes
 			// the catch is, it means we don't allow customization of right button mouse down handlers other than the built in ones.
 			if (e.event.rightButton) {
 				e.event.preventDefault();
 			}
+
+			if (this._useNewApproachForEditorLayout) {
+				// Track pointer-down and pointer-drag separately.
+				// Holding the left button while wheel/trackpad scrolling should behave like normal scrolling.
+				if (e.event.leftButton) {
+					this._pointerDownInEditor = true;
+					this._pointerDraggingInEditor = false;
+					this._cellLayout.setPointerDown(false);
+				}
+			}
 		}));
+
+		if (this._useNewApproachForEditorLayout) {
+			this._register(this.templateData.editor.onMouseMove(e => {
+				if (!this._pointerDownInEditor) {
+					return;
+				}
+
+				// Self-heal: if we missed a mouseup (e.g. focus loss), clear the drag state as soon as we can observe it.
+				if (!e.event.leftButton) {
+					resetPointerState();
+					return;
+				}
+
+				if (!this._pointerDraggingInEditor) {
+					// Only consider it a drag-selection once the pointer actually moves with the left button down.
+					this._pointerDraggingInEditor = true;
+					this._cellLayout.setPointerDown(true);
+				}
+			}));
+		}
+
+		if (this._useNewApproachForEditorLayout) {
+			// Ensure we reset pointer-down even if mouseup lands outside the editor
+			const win = DOM.getWindow(this.notebookEditor.getDomNode());
+			this._register(DOM.addDisposableListener(win, 'mouseup', resetPointerState));
+			this._register(DOM.addDisposableListener(win, 'pointerup', resetPointerState));
+			this._register(DOM.addDisposableListener(win, 'pointercancel', resetPointerState));
+			this._register(DOM.addDisposableListener(win, 'blur', resetPointerState));
+			this._register(DOM.addDisposableListener(win, 'keydown', e => {
+				if (e.key === 'Escape' && (this._pointerDownInEditor || this._pointerDraggingInEditor)) {
+					resetPointerState();
+				}
+			}));
+		}
 	}
 
 	private shouldPreserveEditor() {
@@ -480,6 +535,7 @@ export class CodeCell extends Disposable {
 	private _collapseInput() {
 		// hide the editor and execution label, keep the run button
 		DOM.hide(this.templateData.editorPart);
+		this.templateData.editorOverflowWidgets.setVisible(false);
 		this.templateData.container.classList.toggle('input-collapsed', true);
 
 		// remove input preview
@@ -513,6 +569,7 @@ export class CodeCell extends Disposable {
 	private _showInput() {
 		this._collapsedExecutionIcon.setVisibility(false);
 		DOM.show(this.templateData.editorPart);
+		this.templateData.editorOverflowWidgets.setVisible(true);
 		DOM.hide(this.templateData.cellInputCollapsedContainer);
 	}
 
@@ -645,6 +702,7 @@ export class CodeCell extends Disposable {
 
 	override dispose() {
 		this._isDisposed = true;
+		this.templateData.editorOverflowWidgets.setVisible(false);
 
 		// move focus back to the cell list otherwise the focus goes to body
 		if (this.shouldPreserveEditor()) {
@@ -669,12 +727,11 @@ export class CodeCellLayout {
 		return this._editorVisibility;
 	}
 	private _isUpdatingLayout?: boolean;
-	public get isUpdatingLayout() {
-		return this._isUpdatingLayout;
-	}
 	public _previousScrollBottom?: number;
-	public _lastChangedEditorScrolltop?: number;
+	private _lastChangedEditorScrolltop?: number;
 	private _initialized: boolean = false;
+	private _pointerDown: boolean = false;
+	private _establishedContentHeight?: number;
 	constructor(
 		private readonly _enabled: boolean,
 		private readonly notebookEditor: IActiveNotebookEditorDelegate,
@@ -684,6 +741,38 @@ export class CodeCellLayout {
 		private readonly _initialEditorDimension: IDimension
 	) {
 	}
+
+	public setPointerDown(isDown: boolean) {
+		this._pointerDown = isDown;
+	}
+
+	public onEditorScrollChanged(e: IScrollEvent): void {
+		if (!e.scrollTopChanged || this._lastChangedEditorScrolltop === e.scrollTop || this._isUpdatingLayout) {
+			return;
+		}
+		const scrollTop = this.notebookEditor.scrollTop;
+		const diff = e.scrollTop - (this._lastChangedEditorScrolltop ?? 0);
+		if (this._editorVisibility === 'Full (Small Viewport)' && typeof this._lastChangedEditorScrolltop === 'number') {
+			this._logService.debug(`Scroll Change (1) = ${e.scrollTop} changed by ${diff} (notebook scrollTop: ${scrollTop}, setEditorScrollTop: ${e.scrollTop})`);
+		} else if (this._editorVisibility === 'Bottom Clipped' && typeof this._lastChangedEditorScrolltop === 'number') {
+			this._logService.debug(`Scroll Change (2) = ${e.scrollTop} changed by ${diff} (notebook scrollTop: ${scrollTop}, setNotebookScrollTop: ${scrollTop + e.scrollTop})`);
+			this.notebookEditor.setScrollTop(scrollTop + e.scrollTop);
+		} else if (this._editorVisibility === 'Top Clipped' && typeof this._lastChangedEditorScrolltop === 'number') {
+			// Losing the horizontal scrollbar can clamp the editor's scrollTop without a request to scroll the notebook.
+			if (e.scrollHeightChanged && e.scrollTop + this.templateData.editor.getLayoutInfo().height === e.scrollHeight) {
+				return;
+			}
+			const newScrollTop = scrollTop + diff - 1;
+			this._logService.debug(`Scroll Change (3) = ${e.scrollTop} changed by ${diff} (notebook scrollTop: ${scrollTop}, setNotebookScrollTop?: ${newScrollTop})`);
+			if (scrollTop !== newScrollTop) {
+				this.notebookEditor.setScrollTop(newScrollTop);
+			}
+		} else {
+			this._logService.debug(`Scroll Change (4) = ${e.scrollTop} changed by ${diff} (notebook scrollTop: ${scrollTop})`);
+			this._lastChangedEditorScrolltop = undefined;
+		}
+	}
+
 	/**
 	 * Dynamically lays out the code cell's Monaco editor to simulate a "sticky" run/exec area while
 	 * constraining the visible editor height to the notebook viewport. It adjusts two things:
@@ -692,6 +781,22 @@ export class CodeCellLayout {
 	 *  - The editor's layout height plus the editor's internal scroll position (`editorScrollTop`) to
 	 *    crop content when the cell is partially visible (top or bottom clipped) or when content is
 	 *    taller than the viewport.
+	 *
+	 * Additional invariants:
+	 *  - Content height stability: once the layout has been initialized, scroll-driven re-layouts can
+	 *    observe transient Monaco content heights that reflect the current clipped layout (rather than
+	 *    the full input height). To keep the notebook list layout stable (avoiding overlapping cells
+	 *    while navigating/scrolling), we store the actual content height in `_establishedContentHeight`
+	 *    and reuse it for scroll-driven relayouts. This prevents the editor from shrinking back to its
+	 *    initial height after content has been added (e.g., pasting text) or when Monaco reports a
+	 *    transient smaller content height while the cell is clipped.
+	 *
+	 *    We refresh `_establishedContentHeight` when the editor's content size changes
+	 *    (`onDidContentSizeChange`) and also when width/layout changes can affect wrapping-driven height
+	 *    (`viewCellLayoutChange`/`nbLayoutChange`).
+	 *  - Pointer-drag gating: while the user is holding the mouse button down in the editor (drag
+	 *    selection or potential drag selection), we avoid programmatic `editor.setScrollTop(...)` updates
+	 *    to prevent selection/scroll feedback loops and "stuck selection" behavior.
 	 *
 	 * ---------------------------------------------------------------------------
 	 * SECTION 1. OVERALL NOTEBOOK VIEW (EACH CELL HAS AN 18px GAP ABOVE IT)
@@ -783,8 +888,52 @@ export class CodeCellLayout {
 		const elementTop = this.notebookEditor.getAbsoluteTopOfElement(this.viewCell);
 		const elementBottom = this.notebookEditor.getAbsoluteBottomOfElement(this.viewCell);
 		const elementHeight = this.notebookEditor.getHeightOfElement(this.viewCell);
-		const gotContentHeight = editor.getContentHeight();
-		const editorContentHeight = Math.max((gotContentHeight === -1 ? editor.getLayoutInfo().height : gotContentHeight), gotContentHeight === -1 ? this._initialEditorDimension.height : gotContentHeight); // || this.calculatedEditorHeight || 0;
+		let editorContentHeight: number;
+		const isInit = !this._initialized && reason === 'init';
+		if (isInit) {
+			// CONTENT HEIGHT SELECTION (INIT)
+			// -------------------------------
+			// Editors are pooled and may be re-attached to different cells as the user scrolls.
+			// At the moment a pooled editor is first attached to a new cell, Monaco can still
+			// report the previous cell's `getContentHeight()` (for example a tall multi-line
+			// cell) even though the new cell only contains a single line. If we trusted that
+			// stale value here, the very first layout of the new cell would render with an
+			// oversized editor and visually overlap the next cell.
+			//
+			// To avoid this, the initial layout ignores `getContentHeight()` entirely and uses
+			// the notebook's own notion of the editor height for this cell
+			// (`_initialEditorDimension.height`). This value is derived from the cell model
+			// (line count + padding) and is stable across editor reuse. Once the model has
+			// been resolved and Monaco reports a real content height, subsequent layout
+			// reasons (`onDidContentSizeChange`, `viewCellLayoutChange`, `nbLayoutChange`)
+			// will refresh `_establishedContentHeight` in the normal way.
+			editorContentHeight = this._initialEditorDimension.height;
+			this._establishedContentHeight = editorContentHeight;
+		} else {
+			// CONTENT HEIGHT SELECTION (NON-INIT)
+			// -----------------------------------
+			// For all non-init reasons, we rely on Monaco's `getContentHeight()` together with
+			// `_establishedContentHeight` to keep the notebook list layout stable while
+			// scrolling and resizing:
+			//  - `onDidContentSizeChange` / `viewCellLayoutChange` / `nbLayoutChange` update
+			//    `_establishedContentHeight` to the latest full content height.
+			//  - `nbDidScroll` reuses `_establishedContentHeight` so that transient, smaller
+			//    values reported while the editor itself is clipped do not shrink the row
+			//    height (which would otherwise cause overlapping cells).
+			const gotContentHeight = editor.getContentHeight();
+			// If we've already calculated the editor content height once before and the contents haven't changed, use that.
+			const fallbackEditorContentHeight = gotContentHeight === -1 ? Math.max(editor.getLayoutInfo().height, this._initialEditorDimension.height) : gotContentHeight;
+			const shouldRefreshContentHeight = !this._initialized || reason === 'onDidContentSizeChange' || reason === 'viewCellLayoutChange' || reason === 'nbLayoutChange';
+			if (shouldRefreshContentHeight) {
+				// Update the established content height when content changes, during initialization,
+				// or when width/layout changes can affect wrapping-driven height.
+				editorContentHeight = fallbackEditorContentHeight;
+				this._establishedContentHeight = editorContentHeight;
+			} else {
+				// Reuse the previously established content height to avoid transient Monaco content height changes during scroll
+				editorContentHeight = this._establishedContentHeight ?? fallbackEditorContentHeight;
+			}
+		}
 		const editorBottom = elementTop + this.viewCell.layoutInfo.outputContainerOffset;
 		const scrollBottom = this.notebookEditor.scrollBottom;
 		// When loading, scrollBottom -scrollTop === 0;
@@ -830,7 +979,7 @@ export class CodeCellLayout {
 			}
 		}
 
-		this._logService.debug(`${reason} (${this._editorVisibility})`);
+		this._logService.debug(`${reason} (${this._editorVisibility}, ${this._initialized})`);
 		this._logService.debug(`=> Editor Top = ${top}px (editHeight = ${editorHeight}, editContentHeight: ${editorContentHeight})`);
 		this._logService.debug(`=> eleTop = ${elementTop}, eleBottom = ${elementBottom}, eleHeight = ${elementHeight}`);
 		this._logService.debug(`=> scrollTop = ${scrollTop}, top = ${top}`);
@@ -845,7 +994,8 @@ export class CodeCellLayout {
 				width: this._initialized ? editorWidth : this._initialEditorDimension.width,
 				height
 			}, true);
-			if (editorScrollTop >= 0) {
+			// Option 3: Avoid programmatic scrollTop changes while user is actively dragging selection
+			if (!this._pointerDown && editorScrollTop >= 0) {
 				this._lastChangedEditorScrolltop = editorScrollTop;
 				editor.setScrollTop(editorScrollTop);
 			}

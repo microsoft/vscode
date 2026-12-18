@@ -22,6 +22,16 @@ import { NotebookCellInternalMetadata, NOTEBOOK_EDITOR_ID } from '../../../commo
 import { NotebookOptions } from '../../notebookOptions.js';
 import { CellViewModelStateChangeEvent } from '../../notebookViewEvents.js';
 import { ITextModelUpdateOptions } from '../../../../../../editor/common/model.js';
+import { IEditorViewBackgrounds } from '../../../../../../editor/common/config/editorConfiguration.js';
+
+/**
+ * The colors `notebook.css` paints a cell editor's content and gutter in, for
+ * the editorView renderer, which paints those backgrounds itself.
+ */
+export const cellEditorViewBackgrounds: IEditorViewBackgrounds = {
+	content: 'notebook.cellEditorBackground',
+	gutter: 'notebook.cellEditorBackground',
+};
 
 //todo@Yoyokrazy implenets is needed or not?
 export class CellEditorOptions extends CellContentPart implements ITextModelUpdateOptions {
@@ -198,6 +208,7 @@ registerAction2(class ToggleLineNumberAction extends Action2 {
 		super({
 			id: 'notebook.toggleLineNumbers',
 			title: localize2('notebook.toggleLineNumbers', 'Toggle Notebook Line Numbers'),
+			shortTitle: localize2('notebook.toggleLineNumbers.short', 'Line Numbers'),
 			precondition: NOTEBOOK_EDITOR_FOCUSED,
 			menu: [
 				{
@@ -210,7 +221,7 @@ registerAction2(class ToggleLineNumberAction extends Action2 {
 			f1: true,
 			toggled: {
 				condition: ContextKeyExpr.notEquals('config.notebook.lineNumbers', 'off'),
-				title: localize('notebook.showLineNumbers', "Notebook Line Numbers"),
+				title: localize('notebook.showLineNumbers', "Line Numbers"),
 			}
 		});
 	}

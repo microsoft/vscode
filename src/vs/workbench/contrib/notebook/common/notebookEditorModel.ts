@@ -10,7 +10,7 @@ import { Emitter, Event } from '../../../../base/common/event.js';
 import { IMarkdownString } from '../../../../base/common/htmlContent.js';
 import { Disposable, DisposableStore } from '../../../../base/common/lifecycle.js';
 import { Schemas } from '../../../../base/common/network.js';
-import { assertType } from '../../../../base/common/types.js';
+import { assertType, hasKey } from '../../../../base/common/types.js';
 import { URI } from '../../../../base/common/uri.js';
 import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
 import { IWriteFileOptions, IFileStatWithMetadata, FileOperationError, FileOperationResult } from '../../../../platform/files/common/files.js';
@@ -111,7 +111,7 @@ export class SimpleNotebookEditorModel extends EditorModel implements INotebookE
 	}
 
 	get hasErrorState(): boolean {
-		if (this._workingCopy && 'hasState' in this._workingCopy) {
+		if (this._workingCopy && hasKey(this._workingCopy, { hasState: true })) {
 			return this._workingCopy.hasState(StoredFileWorkingCopyState.ERROR);
 		}
 
@@ -148,7 +148,9 @@ export class SimpleNotebookEditorModel extends EditorModel implements INotebookE
 			}
 			this._workingCopyListeners.add(this._workingCopy.onDidChangeDirty(() => this._onDidChangeDirty.fire(), undefined));
 
+			const notebook = this.notebook;
 			this._workingCopyListeners.add(this._workingCopy.onWillDispose(() => {
+				notebook?.traceLifecycle(`dispose working copy dirty=${this.isDirty()}`);
 				this._workingCopyListeners.clear();
 				this._workingCopy?.model?.dispose();
 			}));
@@ -312,7 +314,7 @@ export class NotebookFileWorkingCopyModel extends Disposable implements IStoredF
 			throw new CancellationError();
 		}
 
-		this._notebookLogService.info('WorkingCopyModel', 'Notebook content updated from file system - ' + this._notebookModel.uri.toString());
+		this._notebookModel.traceLifecycle('update from file system');
 		this._notebookModel.reset(data.cells, data.metadata, serializer.options);
 	}
 

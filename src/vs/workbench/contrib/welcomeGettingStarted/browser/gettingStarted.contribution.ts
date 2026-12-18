@@ -19,7 +19,7 @@ import { IWalkthroughsService } from './gettingStartedService.js';
 import { GettingStartedEditorOptions, GettingStartedInput } from './gettingStartedInput.js';
 import { registerWorkbenchContribution2, WorkbenchPhase } from '../../../common/contributions.js';
 import { ConfigurationScope, Extensions as ConfigurationExtensions, IConfigurationRegistry } from '../../../../platform/configuration/common/configurationRegistry.js';
-import { workbenchConfigurationNodeBase } from '../../../common/configuration.js';
+import { Extensions as WorkbenchConfigurationExtensions, IConfigurationMigrationRegistry, workbenchConfigurationNodeBase } from '../../../common/configuration.js';
 import { CommandsRegistry, ICommandService } from '../../../../platform/commands/common/commands.js';
 import { IQuickInputService, IQuickPickItem } from '../../../../platform/quickinput/common/quickInput.js';
 import { IRemoteAgentService } from '../../../services/remote/common/remoteAgentService.js';
@@ -31,6 +31,8 @@ import { Categories } from '../../../../platform/action/common/actionCommonCateg
 import { DisposableStore } from '../../../../base/common/lifecycle.js';
 import { AccessibleViewRegistry } from '../../../../platform/accessibility/browser/accessibleViewRegistry.js';
 import { GettingStartedAccessibleView } from './gettingStartedAccessibleView.js';
+import { logLevelUpWalkthroughTrigger, openLevelUpInsteadOfWalkthrough } from '../../chat/browser/levelUp/levelUpWalkthrough.js';
+import { ITelemetryService } from '../../../../platform/telemetry/common/telemetry.js';
 
 export * as icons from './gettingStartedIcons.js';
 
@@ -59,12 +61,27 @@ registerAction2(class extends Action2 {
 	) {
 		const editorService = accessor.get(IEditorService);
 		const commandService = accessor.get(ICommandService);
+		const walkthroughsService = accessor.get(IWalkthroughsService);
 
 		const toSide = typeof optionsOrToSide === 'object' ? optionsOrToSide.toSide : optionsOrToSide;
+		const inactive = typeof optionsOrToSide === 'object' ? optionsOrToSide.inactive : false;
 		const activeEditor = editorService.activeEditor;
 
 		if (walkthroughID) {
 			const selectedCategory = typeof walkthroughID === 'string' ? walkthroughID : walkthroughID.category;
+
+			if (openLevelUpInsteadOfWalkthrough(accessor, selectedCategory)) {
+				return;
+			}
+
+			// A walkthrough that is its own editor opens it instead
+			const walkthrough = walkthroughsService.getWalkthroughs().find(walkthrough => walkthrough.id === selectedCategory);
+			if (walkthrough?.command) {
+				walkthroughsService.markWalkthroughOpened(selectedCategory);
+				commandService.executeCommand(walkthrough.command, ...walkthrough.commandArgs ?? []);
+				return;
+			}
+
 			let selectedStep: string | undefined;
 			if (typeof walkthroughID === 'object' && 'category' in walkthroughID && 'step' in walkthroughID) {
 				selectedStep = `${walkthroughID.category}#${walkthroughID.step}`;
@@ -82,10 +99,10 @@ registerAction2(class extends Action2 {
 			let options: GettingStartedEditorOptions;
 			if (selectedCategory) {
 				// Otherwise open the walkthrough editor with the selected category and step
-				options = { selectedCategory, selectedStep, showWelcome: false, preserveFocus: toSide ?? false };
+				options = { selectedCategory, selectedStep, showWelcome: false, preserveFocus: toSide ?? false, inactive };
 			} else {
 				// Open Welcome page
-				options = { selectedCategory, selectedStep, showWelcome: true, preserveFocus: toSide ?? false };
+				options = { selectedCategory, selectedStep, showWelcome: true, preserveFocus: toSide ?? false, inactive };
 			}
 			editorService.openEditor({
 				resource: GettingStartedInput.RESOURCE,
@@ -95,7 +112,7 @@ registerAction2(class extends Action2 {
 		} else {
 			editorService.openEditor({
 				resource: GettingStartedInput.RESOURCE,
-				options: { preserveFocus: toSide ?? false }
+				options: { preserveFocus: toSide ?? false, inactive }
 			}, toSide ? SIDE_GROUP : undefined);
 		}
 	}
@@ -221,6 +238,7 @@ registerAction2(class extends Action2 {
 		const quickInputService = accessor.get(IQuickInputService);
 		const gettingStartedService = accessor.get(IWalkthroughsService);
 		const extensionService = accessor.get(IExtensionService);
+		logLevelUpWalkthroughTrigger(accessor.get(ITelemetryService));
 
 		const disposables = new DisposableStore();
 		const quickPick = disposables.add(quickInputService.createQuickPick());
@@ -244,14 +262,6 @@ registerAction2(class extends Action2 {
 		}));
 		quickPick.show();
 		quickPick.busy = false;
-	}
-});
-
-CommandsRegistry.registerCommand({
-	id: 'welcome.newWorkspaceChat',
-	handler: (accessor, stepID: string) => {
-		const commandService = accessor.get(ICommandService);
-		commandService.executeCommand('workbench.action.chat.open', { mode: 'agent', query: '#new ', isPartialQuery: true });
 	}
 });
 
@@ -304,6 +314,7 @@ configurationRegistry.registerConfiguration({
 		},
 		'workbench.startupEditor': {
 			'scope': ConfigurationScope.RESOURCE,
+			'restricted': true,
 			'type': 'string',
 			'enum': ['none', 'welcomePage', 'readme', 'newUntitledFile', 'welcomePageInEmptyWorkbench', 'terminal'],
 			'enumDescriptions': [
@@ -315,7 +326,9 @@ configurationRegistry.registerConfiguration({
 				localize({ comment: ['This is the description for a setting. Values surrounded by single quotes are not to be translated.'], key: 'workbench.startupEditor.terminal' }, "Open a new terminal in the editor area."),
 			],
 			'default': 'welcomePage',
-			'description': localize('workbench.startupEditor', "Controls which editor is shown at startup, if none are restored from the previous session.")
+			'description': localize('workbench.startupEditor', "Controls which editor is shown at startup, if none are restored from the previous session."),
+			'experiment': { mode: 'auto' },
+			agentsWindow: { default: 'none', readOnly: true },
 		},
 		'workbench.welcomePage.preferReducedMotion': {
 			scope: ConfigurationScope.APPLICATION,
@@ -323,13 +336,28 @@ configurationRegistry.registerConfiguration({
 			default: false,
 			deprecationMessage: localize('deprecationMessage', "Deprecated, use the global `workbench.reduceMotion`."),
 			description: localize('workbench.welcomePage.preferReducedMotion', "When enabled, reduce motion in welcome page.")
+		},
+		'workbench.welcomePage.experimentalOnboarding': {
+			scope: ConfigurationScope.APPLICATION,
+			type: 'boolean',
+			default: true,
+			tags: ['experimental'],
+			description: localize('workbench.welcomePage.experimentalOnboarding', "When enabled, show the new onboarding experience instead of the classic walkthrough on first launch."),
+			experiment: {
+				mode: 'auto'
+			}
 		}
 	}
 });
+
+Registry.as<IConfigurationMigrationRegistry>(WorkbenchConfigurationExtensions.ConfigurationMigration)
+	.registerConfigurationMigrations([{
+		key: 'workbench.startupEditor',
+		migrateFn: (value: unknown) => value === 'agentSessionsWelcomePage' ? { value: 'welcomePage' } : []
+	}]);
 
 registerWorkbenchContribution2(WorkspacePlatformContribution.ID, WorkspacePlatformContribution, WorkbenchPhase.AfterRestored);
 registerWorkbenchContribution2(StartupPageEditorResolverContribution.ID, StartupPageEditorResolverContribution, WorkbenchPhase.BlockRestore);
 registerWorkbenchContribution2(StartupPageRunnerContribution.ID, StartupPageRunnerContribution, WorkbenchPhase.AfterRestored);
 
 AccessibleViewRegistry.register(new GettingStartedAccessibleView());
-

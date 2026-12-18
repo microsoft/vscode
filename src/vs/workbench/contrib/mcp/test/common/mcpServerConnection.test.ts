@@ -4,14 +4,15 @@
  *--------------------------------------------------------------------------------------------*/
 
 import * as assert from 'assert';
-import { timeout } from '../../../../../base/common/async.js';
+import { raceTimeout, timeout } from '../../../../../base/common/async.js';
 import { Disposable } from '../../../../../base/common/lifecycle.js';
-import { autorun, observableValue } from '../../../../../base/common/observable.js';
+import { autorun, observableValue, waitForState } from '../../../../../base/common/observable.js';
 import { upcast } from '../../../../../base/common/types.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { ServiceCollection } from '../../../../../platform/instantiation/common/serviceCollection.js';
 import { TestInstantiationService } from '../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { ILogger, ILoggerService, LogLevel, NullLogger } from '../../../../../platform/log/common/log.js';
+import { McpServerPolicyValues } from '../../../../../platform/mcp/common/allowedMcpServers.js';
 import { IProductService } from '../../../../../platform/product/common/productService.js';
 import { IStorageService, StorageScope } from '../../../../../platform/storage/common/storage.js';
 import { IOutputService } from '../../../../services/output/common/output.js';
@@ -22,12 +23,14 @@ import { McpCollectionDefinition, McpConnectionState, McpServerDefinition, McpSe
 import { TestMcpMessageTransport } from './mcpRegistryTypes.js';
 import { ConfigurationTarget } from '../../../../../platform/configuration/common/configuration.js';
 import { Event } from '../../../../../base/common/event.js';
+import { McpTaskManager } from '../../common/mcpTaskManager.js';
 
 class TestMcpHostDelegate extends Disposable implements IMcpHostDelegate {
 	private readonly _transport: TestMcpMessageTransport;
 	private _canStartValue = true;
 
 	priority = 0;
+	resolvePolicyVariables = async () => ({});
 
 	constructor() {
 		super();
@@ -35,6 +38,10 @@ class TestMcpHostDelegate extends Disposable implements IMcpHostDelegate {
 	}
 
 	substituteVariables(serverDefinition: McpServerDefinition, launch: McpServerLaunch): Promise<McpServerLaunch> {
+		return Promise.resolve(launch);
+	}
+
+	expandEnvironmentVariables(serverDefinition: McpServerDefinition, launch: McpServerLaunch): Promise<McpServerLaunch> {
 		return Promise.resolve(launch);
 	}
 
@@ -94,6 +101,7 @@ suite('Workbench - MCP - ServerConnection', () => {
 			trustBehavior: McpServerTrust.Kind.Trusted,
 			scope: StorageScope.APPLICATION,
 			configTarget: ConfigurationTarget.USER,
+			order: 0,
 		};
 
 		// Create server definition
@@ -107,7 +115,8 @@ suite('Workbench - MCP - ServerConnection', () => {
 				args: [],
 				env: {},
 				envFile: undefined,
-				cwd: '/test'
+				cwd: '/test',
+				sandbox: undefined
 			}
 		};
 	});
@@ -129,6 +138,63 @@ suite('Workbench - MCP - ServerConnection', () => {
 		});
 	}
 
+	test('start forwards explicit policy values without requiring a resolution call', async () => {
+		const host: IMcpHostDelegate = delegate;
+		const policyValues: McpServerPolicyValues = { '${NODE}/bin/node': '/host/bin/node' };
+		const received: (McpServerPolicyValues | undefined)[] = [];
+		host.resolvePolicyVariables = async () => {
+			throw new Error('start must not depend on a prior resolution call');
+		};
+		host.start = (_collection, _definition, _launch, options) => {
+			received.push(options?.policyValues);
+			return transport;
+		};
+		const connection = store.add(instantiationService.createInstance(
+			McpServerConnection, collection, serverDefinition, host, serverDefinition.launch,
+			new NullLogger(), false, store.add(new McpTaskManager()),
+		));
+
+		const starting = connection.start({}, policyValues);
+		transport.setConnectionState({ state: McpConnectionState.Kind.Running });
+		const state = await starting;
+		await waitForHandler(connection);
+		assert.deepStrictEqual({ state: state.state, received }, { state: McpConnectionState.Kind.Running, received: [policyValues] });
+	});
+
+	test('resolution does not supply hidden policy state to a start or restart', async () => {
+		const host: IMcpHostDelegate = delegate;
+		const resolvedValues: McpServerPolicyValues = { '${NODE}/bin/node': '/resolved/bin/node' };
+		const received: (McpServerPolicyValues | undefined)[] = [];
+		let currentTransport = transport;
+		host.resolvePolicyVariables = async () => resolvedValues;
+		host.start = (_collection, _definition, _launch, options) => {
+			received.push(options?.policyValues);
+			currentTransport = store.add(new TestMcpMessageTransport());
+			return currentTransport;
+		};
+		const connection = store.add(instantiationService.createInstance(
+			McpServerConnection, collection, serverDefinition, host, serverDefinition.launch,
+			new NullLogger(), false, store.add(new McpTaskManager()),
+		));
+		const suppliedValues: McpServerPolicyValues[] = [{ '${NODE}/bin/node': '/checked/bin/node' }, {}];
+		const results: { resolved: McpServerPolicyValues; beforeStart: McpConnectionState.Kind; started: McpConnectionState.Kind }[] = [];
+		for (const policyValues of suppliedValues) {
+			const resolved = await connection.resolvePolicyVariables(['${NODE}/bin/node']);
+			const beforeStart = connection.state.get().state;
+			const previousHandler = connection.handler.get();
+			const starting = connection.start({}, policyValues);
+			currentTransport.setConnectionState({ state: McpConnectionState.Kind.Running });
+			const state = await starting;
+			await waitForState(connection.handler, handler => !!handler && handler !== previousHandler);
+			results.push({ resolved, beforeStart, started: state.state });
+			await connection.stop();
+		}
+		assert.deepStrictEqual({ results, received }, {
+			results: suppliedValues.map(() => ({ resolved: resolvedValues, beforeStart: McpConnectionState.Kind.Stopped, started: McpConnectionState.Kind.Running })),
+			received: suppliedValues,
+		});
+	});
+
 	test('should start and set state to Running when transport succeeds', async () => {
 		// Create server connection
 		const connection = instantiationService.createInstance(
@@ -139,11 +205,12 @@ suite('Workbench - MCP - ServerConnection', () => {
 			serverDefinition.launch,
 			new NullLogger(),
 			false,
+			store.add(new McpTaskManager()),
 		);
 		store.add(connection);
 
 		// Start the connection
-		const startPromise = connection.start({});
+		const startPromise = connection.start({}, {});
 
 		// Simulate successful connection
 		transport.setConnectionState({ state: McpConnectionState.Kind.Running });
@@ -168,14 +235,53 @@ suite('Workbench - MCP - ServerConnection', () => {
 			serverDefinition.launch,
 			new NullLogger(),
 			false,
+			store.add(new McpTaskManager()),
 		);
 		store.add(connection);
 
 		// Start the connection
-		const state = await connection.start({});
+		const state = await connection.start({}, {});
 
 		assert.strictEqual(state.state, McpConnectionState.Kind.Error);
 		assert.ok(state.message);
+	});
+
+	for (const action of ['dispose', 'stop'] as const) {
+		test(`${action} settles every pending start while the transport is Starting`, async () => {
+			const connection = store.add(instantiationService.createInstance(
+				McpServerConnection, collection, serverDefinition, delegate, serverDefinition.launch,
+				new NullLogger(), false, store.add(new McpTaskManager()),
+			));
+			const pending = [connection.start({}, {}), connection.start({}, {})];
+			if (action === 'dispose') {
+				connection.dispose();
+			} else {
+				await connection.stop();
+			}
+			const states = await raceTimeout(Promise.all(pending), 1000);
+			assert.deepStrictEqual(states?.map(state => state.state), [
+				McpConnectionState.Kind.Stopped,
+				McpConnectionState.Kind.Stopped,
+			]);
+		});
+	}
+
+	test('a disposed connection does not start a transport', async () => {
+		const connection = store.add(instantiationService.createInstance(
+			McpServerConnection, collection, serverDefinition, delegate, serverDefinition.launch,
+			new NullLogger(), false, store.add(new McpTaskManager()),
+		));
+		let launches = 0;
+		delegate.start = () => {
+			launches++;
+			return transport;
+		};
+		connection.dispose();
+		const state = await raceTimeout(connection.start({}, {}), 1000);
+		assert.deepStrictEqual({ state: state?.state, launches }, {
+			state: McpConnectionState.Kind.Stopped,
+			launches: 0,
+		});
 	});
 
 	test('should handle transport errors', async () => {
@@ -188,11 +294,12 @@ suite('Workbench - MCP - ServerConnection', () => {
 			serverDefinition.launch,
 			new NullLogger(),
 			false,
+			store.add(new McpTaskManager()),
 		);
 		store.add(connection);
 
 		// Start the connection
-		const startPromise = connection.start({});
+		const startPromise = connection.start({}, {});
 
 		// Simulate error in transport
 		transport.setConnectionState({
@@ -215,11 +322,12 @@ suite('Workbench - MCP - ServerConnection', () => {
 			serverDefinition.launch,
 			new NullLogger(),
 			false,
+			store.add(new McpTaskManager()),
 		);
 		store.add(connection);
 
 		// Start the connection
-		const startPromise = connection.start({});
+		const startPromise = connection.start({}, {});
 		transport.setConnectionState({ state: McpConnectionState.Kind.Running });
 		await startPromise;
 
@@ -240,14 +348,15 @@ suite('Workbench - MCP - ServerConnection', () => {
 			serverDefinition.launch,
 			new NullLogger(),
 			false,
+			store.add(new McpTaskManager()),
 		);
 		store.add(connection);
 
 		// Start the connection
-		const startPromise1 = connection.start({});
+		const startPromise1 = connection.start({}, {});
 
 		// Try to start again while starting
-		const startPromise2 = connection.start({});
+		const startPromise2 = connection.start({}, {});
 
 		// Simulate successful connection
 		transport.setConnectionState({ state: McpConnectionState.Kind.Running });
@@ -275,10 +384,11 @@ suite('Workbench - MCP - ServerConnection', () => {
 			serverDefinition.launch,
 			new NullLogger(),
 			false,
+			store.add(new McpTaskManager()),
 		);
 
 		// Start the connection
-		const startPromise = connection.start({});
+		const startPromise = connection.start({}, {});
 		transport.setConnectionState({ state: McpConnectionState.Kind.Running });
 		await startPromise;
 
@@ -309,11 +419,12 @@ suite('Workbench - MCP - ServerConnection', () => {
 				dispose: () => { }
 			} as Partial<ILogger> as ILogger,
 			false,
+			store.add(new McpTaskManager()),
 		);
 		store.add(connection);
 
 		// Start the connection
-		const startPromise = connection.start({});
+		const startPromise = connection.start({}, {});
 
 		// Simulate log message from transport
 		transport.simulateLog('Test log message');
@@ -329,6 +440,153 @@ suite('Workbench - MCP - ServerConnection', () => {
 		await timeout(10);
 	});
 
+	test('should emit a sandbox filesystem block for read-only errors with backtick paths', async () => {
+		const sandboxedDefinition: McpServerDefinition = {
+			...serverDefinition,
+			sandboxEnabled: true,
+		};
+
+		const connection = instantiationService.createInstance(
+			McpServerConnection,
+			collection,
+			sandboxedDefinition,
+			delegate,
+			sandboxedDefinition.launch,
+			new NullLogger(),
+			false,
+			store.add(new McpTaskManager()),
+		);
+		store.add(connection);
+
+		const message = 'error: failed to open file `/test-for-sandbox/.git`: Read-only file system (os error 30)';
+		const sandboxBlock = Event.toPromise(connection.onPotentialSandboxBlock);
+		const startPromise = connection.start({}, {});
+
+		transport.simulateLog(message);
+		transport.setConnectionState({ state: McpConnectionState.Kind.Running });
+
+		assert.deepStrictEqual(await sandboxBlock, {
+			kind: 'filesystem',
+			message,
+			path: '/test-for-sandbox/.git',
+		});
+
+		await startPromise;
+
+		connection.dispose();
+		await timeout(10);
+	});
+
+	test('should emit a sandbox filesystem block for read-only errors with double-quoted paths', async () => {
+		const sandboxedDefinition: McpServerDefinition = {
+			...serverDefinition,
+			sandboxEnabled: true,
+		};
+
+		const connection = instantiationService.createInstance(
+			McpServerConnection,
+			collection,
+			sandboxedDefinition,
+			delegate,
+			sandboxedDefinition.launch,
+			new NullLogger(),
+			false,
+			store.add(new McpTaskManager()),
+		);
+		store.add(connection);
+
+		const message = 'error: failed to open file `/test-for-sandbox/.testfile`: Read-only file system (os error 30)';
+		const sandboxBlock = Event.toPromise(connection.onPotentialSandboxBlock);
+		const startPromise = connection.start({}, {});
+
+		transport.simulateLog(message);
+		transport.setConnectionState({ state: McpConnectionState.Kind.Running });
+
+		assert.deepStrictEqual(await sandboxBlock, {
+			kind: 'filesystem',
+			message,
+			path: '/test-for-sandbox/.testfile',
+		});
+
+		await startPromise;
+
+		connection.dispose();
+		await timeout(10);
+	});
+
+	test('should emit a sandbox filesystem block for read-only at-path errors with double-quoted paths', async () => {
+		const sandboxedDefinition: McpServerDefinition = {
+			...serverDefinition,
+			sandboxEnabled: true,
+		};
+
+		const connection = instantiationService.createInstance(
+			McpServerConnection,
+			collection,
+			sandboxedDefinition,
+			delegate,
+			sandboxedDefinition.launch,
+			new NullLogger(),
+			false,
+			store.add(new McpTaskManager()),
+		);
+		store.add(connection);
+
+		const message = 'error: Read-only file system (os error 30) at path "/test-for-sandbox/.testfile"';
+		const sandboxBlock = Event.toPromise(connection.onPotentialSandboxBlock);
+		const startPromise = connection.start({}, {});
+
+		transport.simulateLog(message);
+		transport.setConnectionState({ state: McpConnectionState.Kind.Running });
+
+		assert.deepStrictEqual(await sandboxBlock, {
+			kind: 'filesystem',
+			message,
+			path: '/test-for-sandbox/.testfile',
+		});
+
+		await startPromise;
+
+		connection.dispose();
+		await timeout(10);
+	});
+
+	test('should emit a sandbox network block with the denied host', async () => {
+		const sandboxedDefinition: McpServerDefinition = {
+			...serverDefinition,
+			sandboxEnabled: true,
+		};
+
+		const connection = instantiationService.createInstance(
+			McpServerConnection,
+			collection,
+			sandboxedDefinition,
+			delegate,
+			sandboxedDefinition.launch,
+			new NullLogger(),
+			false,
+			store.add(new McpTaskManager()),
+		);
+		store.add(connection);
+
+		const sandboxBlock = Event.toPromise(connection.onPotentialSandboxBlock);
+		const startPromise = connection.start({}, {});
+
+		transport.simulateLog('No matching config rule, denying: api.example.com:443.');
+		transport.setConnectionState({ state: McpConnectionState.Kind.Running });
+
+		assert.deepStrictEqual(await sandboxBlock, {
+			kind: 'network',
+			message: 'No matching config rule, denying: api.example.com:443.',
+			host: 'api.example.com',
+		});
+
+		await startPromise;
+
+		connection.dispose();
+		await timeout(10);
+	});
+
 	test('should correctly handle transitions to and from error state', async () => {
 		// Create server connection
 		const connection = instantiationService.createInstance(
@@ -339,11 +597,12 @@ suite('Workbench - MCP - ServerConnection', () => {
 			serverDefinition.launch,
 			new NullLogger(),
 			false,
+			store.add(new McpTaskManager()),
 		);
 		store.add(connection);
 
 		// Start the connection
-		const startPromise = connection.start({});
+		const startPromise = connection.start({}, {});
 
 		// Transition to error state
 		const errorState: McpConnectionState = {
@@ -359,7 +618,7 @@ suite('Workbench - MCP - ServerConnection', () => {
 		transport.setConnectionState({ state: McpConnectionState.Kind.Stopped });
 
 		// Transition back to running state
-		const startPromise2 = connection.start({});
+		const startPromise2 = connection.start({}, {});
 		transport.setConnectionState({ state: McpConnectionState.Kind.Running });
 		state = await startPromise2;
 		assert.deepStrictEqual(state, { state: McpConnectionState.Kind.Running });
@@ -378,11 +637,12 @@ suite('Workbench - MCP - ServerConnection', () => {
 			serverDefinition.launch,
 			new NullLogger(),
 			false,
+			store.add(new McpTaskManager()),
 		);
 		store.add(connection);
 
 		// First cycle
-		let startPromise = connection.start({});
+		let startPromise = connection.start({}, {});
 		transport.setConnectionState({ state: McpConnectionState.Kind.Running });
 		await startPromise;
 
@@ -390,7 +650,7 @@ suite('Workbench - MCP - ServerConnection', () => {
 		assert.deepStrictEqual(connection.state.get(), { state: McpConnectionState.Kind.Stopped });
 
 		// Second cycle
-		startPromise = connection.start({});
+		startPromise = connection.start({}, {});
 		transport.setConnectionState({ state: McpConnectionState.Kind.Running });
 		await startPromise;
 

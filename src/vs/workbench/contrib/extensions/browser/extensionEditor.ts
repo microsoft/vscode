@@ -3,7 +3,8 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { $, Dimension, append, hide, setParentFlowTo, show } from '../../../../base/browser/dom.js';
+import { $, Dimension, DisposableResizeObserver, EventType, addDisposableListener, append, hide, setParentFlowTo, show } from '../../../../base/browser/dom.js';
+import { IMouseWheelEvent } from '../../../../base/browser/mouseEvent.js';
 import { ActionBar } from '../../../../base/browser/ui/actionbar/actionbar.js';
 import { getDefaultHoverDelegate } from '../../../../base/browser/ui/hover/hoverDelegateFactory.js';
 import { DomScrollableElement } from '../../../../base/browser/ui/scrollbar/scrollableElement.js';
@@ -18,6 +19,7 @@ import { KeyCode, KeyMod } from '../../../../base/common/keyCodes.js';
 import { Disposable, DisposableStore, MutableDisposable, dispose, toDisposable } from '../../../../base/common/lifecycle.js';
 import { Schemas, matchesScheme } from '../../../../base/common/network.js';
 import { isNative } from '../../../../base/common/platform.js';
+import { ScrollbarVisibility } from '../../../../base/common/scrollable.js';
 import { isUndefined } from '../../../../base/common/types.js';
 import { URI } from '../../../../base/common/uri.js';
 import { generateUuid } from '../../../../base/common/uuid.js';
@@ -94,8 +96,8 @@ import { fromNow } from '../../../../base/common/date.js';
 
 class NavBar extends Disposable {
 
-	private _onChange = this._register(new Emitter<{ id: string | null; focus: boolean }>());
-	get onChange(): Event<{ id: string | null; focus: boolean }> { return this._onChange.event; }
+	private readonly _onChange = this._register(new Emitter<{ id: string | null; focus: boolean }>());
+	readonly onChange = this._onChange.event;
 
 	private _currentId: string | null = null;
 	get currentId(): string | null { return this._currentId; }
@@ -142,6 +144,11 @@ class NavBar extends Disposable {
 		this._onChange.fire({ id, focus: !!focus });
 		this.actions.forEach(a => a.checked = a.id === id);
 	}
+
+	override dispose(): void {
+		this.clear();
+		super.dispose();
+	}
 }
 
 interface ILayoutParticipant {
@@ -162,6 +169,9 @@ interface IExtensionEditorTemplate {
 	navbar: NavBar;
 	content: HTMLElement;
 	header: HTMLElement;
+	/** The page, which scrolls when its header takes too much of its height, see `layoutPage`. */
+	root: HTMLElement;
+	scrollableRoot: DomScrollableElement;
 	extension: IExtension;
 	gallery: IGalleryExtension | null;
 	manifest: IExtensionManifest | null;
@@ -173,6 +183,13 @@ const enum WebviewIndex {
 }
 
 const CONTEXT_SHOW_PRE_RELEASE_VERSION = new RawContextKey<boolean>('showPreReleaseVersion', false);
+
+/**
+ * Whether the wheel event scrolls vertically, rather than horizontally, like scrollable elements decide it.
+ */
+function isVertical(e: IMouseWheelEvent): boolean {
+	return Math.abs(e.deltaY) >= Math.abs(e.deltaX);
+}
 
 abstract class ExtensionWithDifferentGalleryVersionWidget extends ExtensionWidget {
 	private _gallery: IGalleryExtension | null = null;
@@ -228,6 +245,8 @@ export class ExtensionEditor extends EditorPane {
 	private readonly transientDisposables = this._register(new DisposableStore());
 	private activeElement: IActiveElement | null = null;
 	private dimension: Dimension | undefined;
+	/** The height of the header when the page was last laid out, see `layoutPage`. */
+	private layoutHeaderHeight: number | undefined;
 
 	private showPreReleaseVersionContextKey: IContextKey<boolean> | undefined;
 
@@ -260,7 +279,25 @@ export class ExtensionEditor extends EditorPane {
 	}
 
 	protected createEditor(parent: HTMLElement): void {
-		const root = append(parent, $('.extension-editor'));
+		const root = $('.extension-editor');
+		const scrollableRoot = this._register(new DomScrollableElement(root, {
+			horizontal: ScrollbarVisibility.Hidden,
+			vertical: ScrollbarVisibility.Auto,
+			useShadows: false,
+			className: 'extension-editor-scrollable',
+		}));
+		append(parent, scrollableRoot.getDomNode());
+		// Such as when focus moves to what the page hides.
+		this._register(addDisposableListener(root, EventType.SCROLL, () => scrollableRoot.scanDomNode()));
+		// Scrolling down scrolls the header out of view first, rather than what is under the pointer, such as the content of
+		// a tab, but not the webviews of READMEs and changelogs, whose wheel events don't reach the page. Scrolling up
+		// scrolls what is under the pointer first, which lets the page scroll once it can't. The page only consumes the
+		// events that scroll it, and leaves horizontal scrolling and zooming to what is under the pointer.
+		this._register(addDisposableListener(root, EventType.MOUSE_WHEEL, (e: IMouseWheelEvent) => {
+			if (!e.ctrlKey && !e.shiftKey && this.scrollsPageDown(e)) {
+				scrollableRoot.delegateScrollFromMouseWheelEvent(e);
+			}
+		}, { capture: true, passive: false }));
 		this._scopedContextKeyService.value = this.contextKeyService.createScoped(root);
 		this._scopedContextKeyService.value.createKey('inExtensionEditor', true);
 		this.showPreReleaseVersionContextKey = CONTEXT_SHOW_PRE_RELEASE_VERSION.bindTo(this._scopedContextKeyService.value);
@@ -335,6 +372,7 @@ export class ExtensionEditor extends EditorPane {
 			this.instantiationService.createInstance(ClearLanguageAction),
 
 			this.instantiationService.createInstance(EnableDropDownAction),
+			this.instantiationService.createInstance(TogglePreReleaseExtensionAction),
 			this.instantiationService.createInstance(DisableDropDownAction),
 			this.instantiationService.createInstance(RemoteInstallAction, false),
 			this.instantiationService.createInstance(LocalInstallAction),
@@ -348,7 +386,6 @@ export class ExtensionEditor extends EditorPane {
 					this.instantiationService.createInstance(InstallAnotherVersionAction, null, true),
 				]
 			]),
-			this.instantiationService.createInstance(TogglePreReleaseExtensionAction),
 			this.instantiationService.createInstance(ToggleAutoUpdateForExtensionAction),
 			new ExtensionEditorManageExtensionAction(this.scopedContextKeyService || this.contextKeyService, this.instantiationService),
 		];
@@ -367,7 +404,8 @@ export class ExtensionEditor extends EditorPane {
 							icon: true,
 							label: true,
 							menuActionsOrProvider: { getActions: () => action.menuActions },
-							menuActionClassNames: action.menuActionClassNames
+							menuActionClassNames: action.menuActionClassNames,
+							filledSplitButton: true,
 						},
 						this.contextMenuService);
 				}
@@ -394,6 +432,7 @@ export class ExtensionEditor extends EditorPane {
 		otherExtensionContainers.push(extensionStatusAction, new class extends ExtensionWidget {
 			render() {
 				actionsAndStatusContainer.classList.toggle('list-layout', this.extension?.state === ExtensionState.Installed);
+				name.classList.toggle('deprecated', !!this.extension?.deprecationInfo);
 			}
 		}());
 
@@ -419,16 +458,27 @@ export class ExtensionEditor extends EditorPane {
 		this._register(onError(this.onError, this));
 
 		const body = append(root, $('.body'));
-		const navbar = new NavBar(body);
+		const navbar = this._register(new NavBar(body));
 
 		const content = append(body, $('.content'));
 		content.id = generateUuid(); // An id is needed for the webview parent flow to
+
+		// The header grows once it shows the extension, such as its description, actions and status, which leaves less of the
+		// page to its tabs. Its width changes with the editor's, which lays it out already.
+		const headerResizeObserver = this._register(new DisposableResizeObserver('ExtensionEditorHeader', () => {
+			if (this.dimension && header.offsetHeight !== this.layoutHeaderHeight) {
+				this.layout(this.dimension);
+			}
+		}, this.window));
+		this._register(headerResizeObserver.observe(header));
 
 		this.template = {
 			builtin,
 			content,
 			description,
 			header,
+			root,
+			scrollableRoot,
 			name,
 			navbar,
 			preview,
@@ -528,9 +578,13 @@ export class ExtensionEditor extends EditorPane {
 		this.transientDisposables.clear();
 
 		const token = this.transientDisposables.add(new CancellationTokenSource()).token;
+		// Rendering another extension, or clearing the editor, stops rendering this one, which would otherwise show it once its
+		// manifest arrives.
+		let isDisposed = false;
+		this.transientDisposables.add(toDisposable(() => { isDisposed = true; }));
 
 		const gallery = await this.getGalleryVersionToShow(extension, (this.options as IExtensionEditorOptions)?.showPreReleaseVersion);
-		if (token.isCancellationRequested) {
+		if (isDisposed) {
 			return;
 		}
 
@@ -541,10 +595,10 @@ export class ExtensionEditor extends EditorPane {
 		template.extension = extension;
 		template.gallery = gallery;
 		template.manifest = null;
+		template.scrollableRoot.setScrollPosition({ scrollTop: 0 });
 
 		template.name.textContent = extension.displayName;
 		template.name.classList.toggle('clickable', !!extension.url);
-		template.name.classList.toggle('deprecated', !!extension.deprecationInfo);
 		template.preview.style.display = extension.preview ? 'inherit' : 'none';
 		template.builtin.style.display = extension.isBuiltin ? 'inherit' : 'none';
 
@@ -555,7 +609,7 @@ export class ExtensionEditor extends EditorPane {
 		}
 
 		const manifest = await this.extensionManifest.get().promise;
-		if (token.isCancellationRequested) {
+		if (isDisposed) {
 			return;
 		}
 
@@ -563,6 +617,8 @@ export class ExtensionEditor extends EditorPane {
 			template.manifest = manifest;
 		}
 
+		// Before the tab lays out its content, as the header shows the extension now.
+		this.layoutPage();
 		this.renderNavbar(extension, manifest, template, preserveFocus);
 
 		// report telemetry
@@ -664,12 +720,31 @@ export class ExtensionEditor extends EditorPane {
 	}
 
 	private open(id: string, extension: IExtension, template: IExtensionEditorTemplate, token: CancellationToken): Promise<IActiveElement | null> {
+		// Setup common container structure for all tabs
+		const details = append(template.content, $('.details'));
+		const contentContainer = append(details, $('.content-container'));
+		const additionalDetailsContainer = append(details, $('.additional-details-container'));
+
+		const layout = () => {
+			details.classList.toggle('narrow', this.dimension && this.dimension.width < 500);
+			// The Features tab shows a list of features next to the feature that it shows, which don't fit next to the additional
+			// details in narrower editors, such as the extension pages of the Agents window.
+			if (this.dimension && id === ExtensionEditorTab.Features && contentContainer.clientWidth < ExtensionFeaturesTab.PREFERRED_WIDTH) {
+				details.classList.add('narrow');
+			}
+		};
+		layout();
+		this.contentDisposables.add(toDisposable(arrays.insert(this.layoutParticipants, { layout })));
+
+		// Render additional details synchronously to avoid flicker
+		this.renderAdditionalDetails(additionalDetailsContainer, extension);
+
 		switch (id) {
-			case ExtensionEditorTab.Readme: return this.openDetails(extension, template, token);
-			case ExtensionEditorTab.Features: return this.openFeatures(template, token);
-			case ExtensionEditorTab.Changelog: return this.openChangelog(extension, template, token);
-			case ExtensionEditorTab.Dependencies: return this.openExtensionDependencies(extension, template, token);
-			case ExtensionEditorTab.ExtensionPack: return this.openExtensionPack(extension, template, token);
+			case ExtensionEditorTab.Readme: return this.openDetails(extension, contentContainer, token);
+			case ExtensionEditorTab.Features: return this.openFeatures(extension, contentContainer, token);
+			case ExtensionEditorTab.Changelog: return this.openChangelog(extension, contentContainer, token);
+			case ExtensionEditorTab.Dependencies: return this.openExtensionDependencies(extension, contentContainer, token);
+			case ExtensionEditorTab.ExtensionPack: return this.openExtensionPack(extension, contentContainer, token);
 		}
 		return Promise.resolve(null);
 	}
@@ -696,21 +771,25 @@ export class ExtensionEditor extends EditorPane {
 
 			webview.claim(this, this.window, this.scopedContextKeyService);
 			setParentFlowTo(webview.container, container);
-			webview.layoutWebviewOverElement(container);
+			webview.setAnchorElement(this.createWebviewAnchor(container));
 
 			webview.setHtml(body);
 			webview.claim(this, this.window, undefined);
 
 			this.contentDisposables.add(webview.onDidFocus(() => this._onDidFocus?.fire()));
 
-			this.contentDisposables.add(webview.onDidScroll(() => this.initialScrollProgress.set(webviewIndex, webview.initialScrollProgress)));
-
-			const removeLayoutParticipant = arrays.insert(this.layoutParticipants, {
-				layout: () => {
-					webview.layoutWebviewOverElement(container);
+			// Wheel events over the webview don't reach the page. As the page can't keep the webview from scrolling its content
+			// for them, the page only scrolls for those that the webview can't scroll for: scrolling up from its start.
+			let isScrolledToStart = !webview.initialScrollProgress;
+			this.contentDisposables.add(webview.onDidScroll(({ scrollYPercentage }) => {
+				this.initialScrollProgress.set(webviewIndex, webview.initialScrollProgress);
+				isScrolledToStart = scrollYPercentage <= 0;
+			}));
+			this.contentDisposables.add(webview.onDidWheel(e => {
+				if (isScrolledToStart && isVertical(e) && e.deltaY < 0) {
+					this.template?.scrollableRoot.delegateScrollFromMouseWheelEvent({ ...e, preventDefault: () => { }, stopPropagation: () => { } });
 				}
-			});
-			this.contentDisposables.add(toDisposable(removeLayoutParticipant));
+			}));
 
 			let isDisposed = false;
 			this.contentDisposables.add(toDisposable(() => { isDisposed = true; }));
@@ -745,6 +824,31 @@ export class ExtensionEditor extends EditorPane {
 			p.textContent = noContentCopy;
 			return p;
 		}
+	}
+
+	/**
+	 * Creates the element in `container` that a webview shows over. Webviews show over the page rather than in it, so the
+	 * page doesn't hide the end of their content while it shows its header and scrolls, see `layoutPage`, and modal
+	 * editors, such as those of the Agents window, can't clip them. So they show over the part of `container` that the
+	 * page shows.
+	 */
+	private createWebviewAnchor(container: HTMLElement): HTMLElement {
+		const anchor = append(container, $('.webview-anchor'));
+		const layout = () => {
+			const page = this.template?.root;
+			if (page?.classList.contains('scrolls')) {
+				const shownHeight = page.getBoundingClientRect().bottom - container.getBoundingClientRect().top;
+				anchor.style.height = `${Math.max(0, Math.min(container.clientHeight, shownHeight))}px`;
+			} else {
+				anchor.style.height = '';
+			}
+		};
+		layout();
+		this.contentDisposables.add(toDisposable(arrays.insert(this.layoutParticipants, { layout })));
+		if (this.template) {
+			this.contentDisposables.add(addDisposableListener(this.template.root, EventType.SCROLL, layout));
+		}
+		return anchor;
 	}
 
 	private async renderMarkdown(extension: IExtension, cacheResult: CacheResult<string>, container: HTMLElement, token?: CancellationToken): Promise<string> {
@@ -835,24 +939,15 @@ export class ExtensionEditor extends EditorPane {
 		</html>`;
 	}
 
-	private async openDetails(extension: IExtension, template: IExtensionEditorTemplate, token: CancellationToken): Promise<IActiveElement | null> {
-		const details = append(template.content, $('.details'));
-		const readmeContainer = append(details, $('.readme-container'));
-		const additionalDetailsContainer = append(details, $('.additional-details-container'));
-
-		const layout = () => details.classList.toggle('narrow', this.dimension && this.dimension.width < 500);
-		layout();
-		this.contentDisposables.add(toDisposable(arrays.insert(this.layoutParticipants, { layout })));
-
+	private async openDetails(extension: IExtension, contentContainer: HTMLElement, token: CancellationToken): Promise<IActiveElement | null> {
 		let activeElement: IActiveElement | null = null;
 		const manifest = await this.extensionManifest!.get().promise;
 		if (manifest && manifest.extensionPack?.length && this.shallRenderAsExtensionPack(manifest)) {
-			activeElement = await this.openExtensionPackReadme(extension, manifest, readmeContainer, token);
+			activeElement = await this.openExtensionPackReadme(extension, manifest, contentContainer, token);
 		} else {
-			activeElement = await this.openMarkdown(extension, this.extensionReadme!.get(), localize('noReadme', "No README available."), readmeContainer, WebviewIndex.Readme, localize('Readme title', "Readme"), token);
+			activeElement = await this.openMarkdown(extension, this.extensionReadme!.get(), localize('noReadme', "No README available."), contentContainer, WebviewIndex.Readme, localize('Readme title', "Readme"), token);
 		}
 
-		this.renderAdditionalDetails(additionalDetailsContainer, extension);
 		return activeElement;
 	}
 
@@ -870,21 +965,35 @@ export class ExtensionEditor extends EditorPane {
 		extensionPackReadme.style.maxWidth = '882px';
 
 		const extensionPack = append(extensionPackReadme, $('div', { class: 'extension-pack' }));
-		if (manifest.extensionPack!.length <= 3) {
-			extensionPackReadme.classList.add('one-row');
-		} else if (manifest.extensionPack!.length <= 6) {
-			extensionPackReadme.classList.add('two-rows');
-		} else if (manifest.extensionPack!.length <= 9) {
-			extensionPackReadme.classList.add('three-rows');
-		} else {
-			extensionPackReadme.classList.add('more-rows');
-		}
+
+		const packCount = manifest.extensionPack!.length;
+		const headerHeight = 37; // navbar height
+		const contentMinHeight = 200; // minimum height for readme content
+
+		const layout = () => {
+			extensionPackReadme.classList.remove('one-row', 'two-rows', 'three-rows', 'more-rows');
+			const availableHeight = container.clientHeight;
+			const availableForPack = Math.max(availableHeight - headerHeight - contentMinHeight, 0);
+			let rowClass = 'one-row';
+			if (availableForPack >= 302 && packCount > 6) {
+				rowClass = 'more-rows';
+			} else if (availableForPack >= 282 && packCount > 4) {
+				rowClass = 'three-rows';
+			} else if (availableForPack >= 200 && packCount > 2) {
+				rowClass = 'two-rows';
+			} else {
+				rowClass = 'one-row';
+			}
+			extensionPackReadme.classList.add(rowClass);
+		};
+
+		layout();
+		this.contentDisposables.add(toDisposable(arrays.insert(this.layoutParticipants, { layout })));
 
 		const extensionPackHeader = append(extensionPack, $('div.header'));
 		extensionPackHeader.textContent = localize('extension pack', "Extension Pack ({0})", manifest.extensionPack!.length);
 		const extensionPackContent = append(extensionPack, $('div', { class: 'extension-pack-content' }));
 		extensionPackContent.setAttribute('tabindex', '0');
-		append(extensionPack, $('div.footer'));
 		const readmeContent = append(extensionPackReadme, $('div.readme-content'));
 
 		await Promise.all([
@@ -909,12 +1018,14 @@ export class ExtensionEditor extends EditorPane {
 		scrollableContent.scanDomNode();
 	}
 
-	private openChangelog(extension: IExtension, template: IExtensionEditorTemplate, token: CancellationToken): Promise<IActiveElement | null> {
-		return this.openMarkdown(extension, this.extensionChangelog!.get(), localize('noChangelog', "No Changelog available."), template.content, WebviewIndex.Changelog, localize('Changelog title', "Changelog"), token);
+	private async openChangelog(extension: IExtension, contentContainer: HTMLElement, token: CancellationToken): Promise<IActiveElement | null> {
+		const activeElement = await this.openMarkdown(extension, this.extensionChangelog!.get(), localize('noChangelog', "No Changelog available."), contentContainer, WebviewIndex.Changelog, localize('Changelog title', "Changelog"), token);
+
+		return activeElement;
 	}
 
-	private async openFeatures(template: IExtensionEditorTemplate, token: CancellationToken): Promise<IActiveElement | null> {
-		const manifest = await this.loadContents(() => this.extensionManifest!.get(), template.content);
+	private async openFeatures(extension: IExtension, contentContainer: HTMLElement, token: CancellationToken): Promise<IActiveElement | null> {
+		const manifest = await this.loadContents(() => this.extensionManifest!.get(), contentContainer);
 		if (token.isCancellationRequested) {
 			return null;
 		}
@@ -923,27 +1034,28 @@ export class ExtensionEditor extends EditorPane {
 		}
 
 		const extensionFeaturesTab = this.contentDisposables.add(this.instantiationService.createInstance(ExtensionFeaturesTab, manifest, (<IExtensionEditorOptions | undefined>this.options)?.feature));
-		const layout = () => extensionFeaturesTab.layout(template.content.clientHeight, template.content.clientWidth);
-		const removeLayoutParticipant = arrays.insert(this.layoutParticipants, { layout });
+		const featureLayout = () => extensionFeaturesTab.layout(contentContainer.clientHeight, contentContainer.clientWidth);
+		const removeLayoutParticipant = arrays.insert(this.layoutParticipants, { layout: featureLayout });
 		this.contentDisposables.add(toDisposable(removeLayoutParticipant));
-		append(template.content, extensionFeaturesTab.domNode);
-		layout();
+		append(contentContainer, extensionFeaturesTab.domNode);
+		featureLayout();
+
 		return extensionFeaturesTab.domNode;
 	}
 
-	private openExtensionDependencies(extension: IExtension, template: IExtensionEditorTemplate, token: CancellationToken): Promise<IActiveElement | null> {
+	private openExtensionDependencies(extension: IExtension, contentContainer: HTMLElement, token: CancellationToken): Promise<IActiveElement | null> {
 		if (token.isCancellationRequested) {
 			return Promise.resolve(null);
 		}
 
 		if (arrays.isFalsyOrEmpty(extension.dependencies)) {
-			append(template.content, $('p.nocontent')).textContent = localize('noDependencies', "No Dependencies");
-			return Promise.resolve(template.content);
+			append(contentContainer, $('p.nocontent')).textContent = localize('noDependencies', "No Dependencies");
+			return Promise.resolve(contentContainer);
 		}
 
 		const content = $('div', { class: 'subcontent' });
 		const scrollableContent = new DomScrollableElement(content, {});
-		append(template.content, scrollableContent.getDomNode());
+		append(contentContainer, scrollableContent.getDomNode());
 		this.contentDisposables.add(scrollableContent);
 
 		const dependenciesTree = this.instantiationService.createInstance(ExtensionsTree,
@@ -951,31 +1063,34 @@ export class ExtensionEditor extends EditorPane {
 			{
 				listBackground: editorBackground
 			});
-		const layout = () => {
+		const depLayout = () => {
 			scrollableContent.scanDomNode();
 			const scrollDimensions = scrollableContent.getScrollDimensions();
 			dependenciesTree.layout(scrollDimensions.height);
 		};
-		const removeLayoutParticipant = arrays.insert(this.layoutParticipants, { layout });
+		const removeLayoutParticipant = arrays.insert(this.layoutParticipants, { layout: depLayout });
 		this.contentDisposables.add(toDisposable(removeLayoutParticipant));
 
 		this.contentDisposables.add(dependenciesTree);
-		scrollableContent.scanDomNode();
+		depLayout();
+
 		return Promise.resolve({ focus() { dependenciesTree.domFocus(); } });
 	}
 
-	private async openExtensionPack(extension: IExtension, template: IExtensionEditorTemplate, token: CancellationToken): Promise<IActiveElement | null> {
+	private async openExtensionPack(extension: IExtension, contentContainer: HTMLElement, token: CancellationToken): Promise<IActiveElement | null> {
 		if (token.isCancellationRequested) {
 			return Promise.resolve(null);
 		}
-		const manifest = await this.loadContents(() => this.extensionManifest!.get(), template.content);
+
+		const manifest = await this.loadContents(() => this.extensionManifest!.get(), contentContainer);
 		if (token.isCancellationRequested) {
 			return null;
 		}
 		if (!manifest) {
 			return null;
 		}
-		return this.renderExtensionPack(manifest, template.content, token);
+
+		return this.renderExtensionPack(manifest, contentContainer, token);
 	}
 
 	private async renderExtensionPack(manifest: IExtensionManifest, parent: HTMLElement, token: CancellationToken): Promise<IActiveElement | null> {
@@ -1011,7 +1126,36 @@ export class ExtensionEditor extends EditorPane {
 
 	layout(dimension: Dimension): void {
 		this.dimension = dimension;
+		this.layoutPage();
 		this.layoutParticipants.forEach(p => p.layout());
+	}
+
+	/**
+	 * Lets the page scroll when its header takes more than half of its height, such as when narrow editors wrap its
+	 * description. Then its tabs and their content are as tall as the page, so that scrolling the header out of view
+	 * shows them in the whole page, rather than in what the header leaves.
+	 */
+	private layoutPage(): void {
+		if (!this.template || !this.dimension) {
+			return;
+		}
+		const { root, header, scrollableRoot } = this.template;
+		this.layoutHeaderHeight = header.offsetHeight;
+		root.classList.toggle('scrolls', this.layoutHeaderHeight > this.dimension.height / 2);
+		scrollableRoot.scanDomNode();
+	}
+
+	/**
+	 * Whether the wheel event scrolls the page down, rather than what is under the pointer, which it does until the page
+	 * scrolled its header out of view.
+	 */
+	private scrollsPageDown(e: IMouseWheelEvent): boolean {
+		if (!this.template || !isVertical(e) || e.deltaY <= 0) {
+			return false;
+		}
+		const { scrollableRoot } = this.template;
+		const { scrollHeight, height } = scrollableRoot.getScrollDimensions();
+		return scrollableRoot.getScrollPosition().scrollTop < scrollHeight - height;
 	}
 
 	private onError(err: any): void {
@@ -1155,6 +1299,8 @@ class AdditionalDetailsWidget extends Disposable {
 			);
 			if (isNative && extension.source === 'resource' && extension.location.scheme === Schemas.file) {
 				element.classList.add('link');
+				element.tabIndex = 0;
+				element.setAttribute('role', 'link');
 				element.title = extension.location.fsPath;
 				this.disposables.add(onClick(element, () => this.openerService.open(extension.location, { openExternal: true })));
 			}
@@ -1169,6 +1315,8 @@ class AdditionalDetailsWidget extends Disposable {
 			);
 			if (isNative && extension.location.scheme === Schemas.file) {
 				element.classList.add('link');
+				element.tabIndex = 0;
+				element.setAttribute('role', 'link');
 				element.title = extension.location.fsPath;
 				this.disposables.add(onClick(element, () => this.openerService.open(extension.location, { openExternal: true })));
 			}
@@ -1189,6 +1337,8 @@ class AdditionalDetailsWidget extends Disposable {
 				);
 				if (isNative && extension.location.scheme === Schemas.file) {
 					element.classList.add('link');
+					element.tabIndex = 0;
+					element.setAttribute('role', 'link');
 					element.title = cacheLocation.fsPath;
 					this.disposables.add(onClick(element, () => this.openerService.open(cacheLocation.with({ scheme: Schemas.file }), { openExternal: true })));
 				}

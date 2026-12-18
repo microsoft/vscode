@@ -17,11 +17,16 @@ export interface IWebContentExtractorOptions {
 	 * 'false' by default.
 	 */
 	followRedirects?: boolean;
+
+	/**
+	 * List of trusted domain patterns for redirect validation.
+	 */
+	trustedDomains?: string[];
 }
 
 export type WebContentExtractResult =
-	| { status: 'ok'; result: string }
-	| { status: 'error'; error: string }
+	| { status: 'ok'; result: string; title?: string }
+	| { status: 'error'; error: string; statusCode?: number; result?: string; title?: string }
 	| { status: 'redirect'; toURI: URI };
 
 export interface IWebContentExtractorService {
@@ -35,6 +40,8 @@ export interface IWebContentExtractorService {
 export interface ISharedWebContentExtractorService {
 	_serviceBrand: undefined;
 	readImage(uri: URI, token: CancellationToken): Promise<VSBuffer | undefined>;
+	/** Reads image bytes and their MIME type without renderer CORS restrictions; undefined means unavailable on this platform or cancelled. */
+	readImageWithMetadata(uri: URI, token: CancellationToken): Promise<{ data: VSBuffer; mimeType: string } | undefined>;
 }
 
 /**
@@ -54,5 +61,8 @@ export class NullSharedWebContentExtractorService implements ISharedWebContentEx
 	_serviceBrand: undefined;
 	readImage(_uri: URI, _token: CancellationToken): Promise<VSBuffer | undefined> {
 		throw new Error('Not implemented');
+	}
+	async readImageWithMetadata(_uri: URI, _token: CancellationToken): Promise<undefined> {
+		return undefined;
 	}
 }

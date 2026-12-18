@@ -4,7 +4,6 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { distinct } from '../../../../base/common/arrays.js';
-import { findLastIdx } from '../../../../base/common/arraysFind.js';
 import { DeferredPromise, RunOnceScheduler } from '../../../../base/common/async.js';
 import { VSBuffer, decodeBase64, encodeBase64 } from '../../../../base/common/buffer.js';
 import { CancellationTokenSource } from '../../../../base/common/cancellation.js';
@@ -13,6 +12,7 @@ import { stringHash } from '../../../../base/common/hash.js';
 import { Disposable } from '../../../../base/common/lifecycle.js';
 import { mixin } from '../../../../base/common/objects.js';
 import { autorun } from '../../../../base/common/observable.js';
+import { Schemas } from '../../../../base/common/network.js';
 import * as resources from '../../../../base/common/resources.js';
 import { isString, isUndefinedOrNull } from '../../../../base/common/types.js';
 import { URI, URI as uri } from '../../../../base/common/uri.js';
@@ -247,7 +247,8 @@ function handleSetResponse(expression: ExpressionContainer, response: DebugProto
 		expression.reference = response.body.variablesReference;
 		expression.namedVariables = response.body.namedVariables;
 		expression.indexedVariables = response.body.indexedVariables;
-		// todo @weinand: the set responses contain most properties, but not memory references. Should they?
+		expression.memoryReference = response.body.memoryReference;
+		expression.valueLocationReference = response.body.valueLocationReference;
 	}
 }
 
@@ -466,6 +467,10 @@ export class Scope extends ExpressionContainer implements IScope {
 		super(stackFrame.thread.session, stackFrame.thread.threadId, reference, `scope:${name}:${id}`, namedVariables, indexedVariables);
 	}
 
+	get childrenHaveBeenLoaded(): boolean {
+		return !!this.children;
+	}
+
 	override toString(): string {
 		return this.name;
 	}
@@ -655,9 +660,11 @@ export class Thread implements IThread {
 	 */
 	async fetchCallStack(levels = 20): Promise<void> {
 		if (this.stopped) {
-			const start = this.callStack.length;
-			const callStack = await this.getCallStackImpl(start, levels);
-			this.reachedEndOfCallStack = callStack.length < levels;
+			// Without supportsDelayedStackTraceLoading the adapter may not support paging, so request the whole stack at once
+			const supportsPaging = !!this.session.capabilities.supportsDelayedStackTraceLoading;
+			const start = supportsPaging ? this.callStack.length : 0;
+			const callStack = await this.getCallStackImpl(start, supportsPaging ? levels : undefined);
+			this.reachedEndOfCallStack = !supportsPaging || callStack.length < levels;
 			if (start < this.callStack.length) {
 				// Set the stack frames for exact position we requested. To make sure no concurrent requests create duplicate stack frames #30660
 				this.callStack.splice(start, this.callStack.length - start);
@@ -669,7 +676,7 @@ export class Thread implements IThread {
 		}
 	}
 
-	private async getCallStackImpl(startFrame: number, levels: number): Promise<IStackFrame[]> {
+	private async getCallStackImpl(startFrame: number, levels: number | undefined): Promise<IStackFrame[]> {
 		try {
 			const tokenSource = new CancellationTokenSource();
 			this.callStackCancellationTokens.push(tokenSource);
@@ -993,7 +1000,7 @@ export interface IBreakpointOptions extends IBaseBreakpointOptions {
 
 export class Breakpoint extends BaseBreakpoint implements IBreakpoint {
 	private sessionsDidTrigger?: Set<string>;
-	private readonly _uri: uri;
+	private _uri: uri;
 	private _adapterData: unknown;
 	private _lineNumber: number;
 	private _column: number | undefined;
@@ -1027,6 +1034,10 @@ export class Breakpoint extends BaseBreakpoint implements IBreakpoint {
 
 	get originalUri() {
 		return this._uri;
+	}
+
+	move(uri: uri): void {
+		this._uri = uri;
 	}
 
 	get lineNumber(): number {
@@ -1454,6 +1465,9 @@ export class DebugModel extends Disposable implements IDebugModel {
 	private breakpointsActivated = true;
 	private readonly _onDidChangeBreakpoints = this._register(new Emitter<IBreakpointsChangeEvent | undefined>());
 	private readonly _onDidChangeCallStack = this._register(new Emitter<void>());
+	private _onDidChangeCallStackFire = this._register(new RunOnceScheduler(() => {
+		this._onDidChangeCallStack.fire(undefined);
+	}, 100));
 	private readonly _onDidChangeWatchExpressions = this._register(new Emitter<IExpression | undefined>());
 	private readonly _onDidChangeWatchExpressionValue = this._register(new Emitter<IExpression | undefined>());
 	private readonly _breakpointModes = new Map<string, IBreakpointModeInternal>();
@@ -1512,13 +1526,30 @@ export class DebugModel extends Disposable implements IDebugModel {
 		return this.sessions.filter(s => includeInactive || s.state !== State.Inactive);
 	}
 
+	private shouldDisposeSession(session: IDebugSession, newSession: IDebugSession): boolean {
+		if (session.state !== State.Inactive) {
+			return false;
+		}
+		if (session.configuration.name === newSession.configuration.name) {
+			return true;
+		}
+		if (newSession.parentSession) {
+			return false;
+		}
+		let rootSession = session;
+		while (rootSession.parentSession) {
+			rootSession = rootSession.parentSession;
+		}
+		return rootSession.state === State.Inactive && rootSession.configuration.name === newSession.configuration.name;
+	}
+
 	addSession(session: IDebugSession): void {
 		this.sessions = this.sessions.filter(s => {
 			if (s.getId() === session.getId()) {
 				// Make sure to de-dupe if a session is re-initialized. In case of EH debugging we are adding a session again after an attach.
 				return false;
 			}
-			if (s.state === State.Inactive && s.configuration.name === session.configuration.name) {
+			if (this.shouldDisposeSession(s, session)) {
 				// Make sure to remove all inactive sessions that are using the same configuration as the new session
 				s.dispose();
 				return false;
@@ -1535,7 +1566,7 @@ export class DebugModel extends Disposable implements IDebugModel {
 		let index = -1;
 		if (session.parentSession) {
 			// Make sure that child sessions are placed after the parent session
-			index = findLastIdx(this.sessions, s => s.parentSession === session.parentSession || s === session.parentSession);
+			index = this.sessions.findLastIndex(s => s.parentSession === session.parentSession || s === session.parentSession);
 		}
 		if (index >= 0) {
 			this.sessions.splice(index + 1, 0, session);
@@ -1571,15 +1602,28 @@ export class DebugModel extends Disposable implements IDebugModel {
 
 	clearThreads(id: string, removeThreads: boolean, reference: number | undefined = undefined): void {
 		const session = this.sessions.find(p => p.getId() === id);
-		this.schedulers.forEach(entry => {
-			entry.scheduler.dispose();
-			entry.completeDeferred.complete();
-		});
-		this.schedulers.clear();
-
 		if (session) {
+			let threads: IThread[];
+			if (reference === undefined) {
+				threads = session.getAllThreads();
+			} else {
+				const thread = session.getThread(reference);
+				threads = thread !== undefined ? [thread] : [];
+			}
+			for (const thread of threads) {
+				const threadId = thread.getId();
+				const entry = this.schedulers.get(threadId);
+				if (entry !== undefined) {
+					entry.scheduler.dispose();
+					entry.completeDeferred.complete();
+					this.schedulers.delete(threadId);
+				}
+			}
+
 			session.clearThreads(removeThreads, reference);
-			this._onDidChangeCallStack.fire(undefined);
+			if (!this._onDidChangeCallStackFire.isScheduled()) {
+				this._onDidChangeCallStackFire.schedule();
+			}
 		}
 	}
 
@@ -1624,15 +1668,17 @@ export class DebugModel extends Disposable implements IDebugModel {
 						this.schedulers.set(thread.getId(), {
 							completeDeferred: deferred,
 							scheduler: new RunOnceScheduler(() => {
+								const wasCallStackComplete = thread.reachedEndOfCallStack;
 								thread.fetchCallStack(19).then(() => {
 									const stale = thread.getStaleCallStack();
 									const current = thread.getCallStack();
-									let bottomOfCallStackChanged = stale.length !== current.length;
-									for (let i = 1; i < stale.length && !bottomOfCallStackChanged; i++) {
-										bottomOfCallStackChanged = !stale[i].equals(current[i]);
+									// A thread's call stack can become complete without adding frames, so fire the change event to notify consumers.
+									let callStackChanged = stale.length !== current.length || wasCallStackComplete !== thread.reachedEndOfCallStack;
+									for (let i = 1; i < stale.length && !callStackChanged; i++) {
+										callStackChanged = !stale[i].equals(current[i]);
 									}
 
-									if (bottomOfCallStackChanged) {
+									if (callStackChanged) {
 										this._onDidChangeCallStack.fire();
 									}
 								}).finally(() => {
@@ -1659,13 +1705,12 @@ export class DebugModel extends Disposable implements IDebugModel {
 
 	getBreakpoints(filter?: { uri?: uri; originalUri?: uri; lineNumber?: number; column?: number; enabledOnly?: boolean; triggeredOnly?: boolean }): IBreakpoint[] {
 		if (filter) {
-			const uriStr = filter.uri?.toString();
-			const originalUriStr = filter.originalUri?.toString();
+			const extUri = this.uriIdentityService.extUri;
 			return this.breakpoints.filter(bp => {
-				if (uriStr && bp.uri.toString() !== uriStr) {
+				if (filter.uri && !extUri.isEqual(bp.uri, filter.uri)) {
 					return false;
 				}
-				if (originalUriStr && bp.originalUri.toString() !== originalUriStr) {
+				if (filter.originalUri && !extUri.isEqual(bp.originalUri, filter.originalUri)) {
 					return false;
 				}
 				if (filter.lineNumber && bp.lineNumber !== filter.lineNumber) {
@@ -1763,6 +1808,7 @@ export class DebugModel extends Disposable implements IDebugModel {
 	}
 
 	addBreakpoints(uri: uri, rawData: IBreakpointData[], fireEvent = true): IBreakpoint[] {
+		uri = this.uriIdentityService.asCanonicalUri(uri);
 		const newBreakpoints = rawData.map(rawBp => {
 			return new Breakpoint({
 				uri,
@@ -1780,10 +1826,10 @@ export class DebugModel extends Disposable implements IDebugModel {
 		});
 		this.breakpoints = this.breakpoints.concat(newBreakpoints);
 		this.breakpointsActivated = true;
-		this.sortAndDeDup();
+		const removed = this.sortAndDeDup();
 
 		if (fireEvent) {
-			this._onDidChangeBreakpoints.fire({ added: newBreakpoints, sessionOnly: false });
+			this._onDidChangeBreakpoints.fire({ added: newBreakpoints.filter(bp => !removed.includes(bp)), removed: removed.length ? removed : undefined, sessionOnly: false });
 		}
 
 		return newBreakpoints;
@@ -1794,8 +1840,37 @@ export class DebugModel extends Disposable implements IDebugModel {
 		this._onDidChangeBreakpoints.fire({ removed: toRemove, sessionOnly: false });
 	}
 
+	/**
+	 * Moves breakpoints at or below `source` to the corresponding location below `target`.
+	 */
+	moveBreakpoints(source: uri, target: uri): void {
+		const extUri = this.uriIdentityService.extUri;
+		if (extUri.isEqual(source, target)) {
+			return;
+		}
+
+		const before = [...this.breakpoints];
+		const moved = before.filter(bp => extUri.isEqualOrParent(bp.originalUri, source));
+		if (!moved.length) {
+			return;
+		}
+
+		const movedSet = new Set(moved);
+		this.breakpoints = [...moved, ...before.filter(bp => !movedSet.has(bp))];
+		const sourcePathSegments = source.path.split('/').filter(Boolean);
+		for (const breakpoint of moved) {
+			const relativeSource = source.scheme === Schemas.file
+				? source.with({ path: `/${breakpoint.originalUri.path.split('/').filter(Boolean).slice(0, sourcePathSegments.length).join('/')}` })
+				: source;
+			const relativePath = extUri.relativePath(relativeSource, breakpoint.originalUri)!;
+			breakpoint.move(extUri.joinPath(target, relativePath));
+		}
+		const removed = this.sortAndDeDup();
+		this._onDidChangeBreakpoints.fire({ changed: moved.filter(bp => !removed.includes(bp)), removed: removed.length ? removed : undefined, sessionOnly: false });
+	}
+
 	updateBreakpoints(data: Map<string, IBreakpointUpdateData>): void {
-		const updated: IBreakpoint[] = [];
+		const updated: Breakpoint[] = [];
 		this.breakpoints.forEach(bp => {
 			const bpData = data.get(bp.getId());
 			if (bpData) {
@@ -1803,8 +1878,8 @@ export class DebugModel extends Disposable implements IDebugModel {
 				updated.push(bp);
 			}
 		});
-		this.sortAndDeDup();
-		this._onDidChangeBreakpoints.fire({ changed: updated, sessionOnly: false });
+		const removed = this.sortAndDeDup();
+		this._onDidChangeBreakpoints.fire({ changed: updated.filter(bp => !removed.includes(bp)), removed: removed.length ? removed : undefined, sessionOnly: false });
 	}
 
 	setBreakpointSessionData(sessionId: string, capabilites: DebugProtocol.Capabilities, data: Map<string, DebugProtocol.Breakpoint> | undefined): void {
@@ -1903,8 +1978,12 @@ export class DebugModel extends Disposable implements IDebugModel {
 		}
 	}
 
-	private sortAndDeDup(): void {
-		this.breakpoints = this.breakpoints.sort((first, second) => {
+	/**
+	 * Sorts breakpoints and removes duplicates at the same location.
+	 * @returns the breakpoints that were removed as duplicates
+	 */
+	private sortAndDeDup(): Breakpoint[] {
+		const before = this.breakpoints.sort((first, second) => {
 			if (first.uri.toString() !== second.uri.toString()) {
 				return resources.basenameOrAuthority(first.uri).localeCompare(resources.basenameOrAuthority(second.uri));
 			}
@@ -1917,7 +1996,9 @@ export class DebugModel extends Disposable implements IDebugModel {
 
 			return first.lineNumber - second.lineNumber;
 		});
-		this.breakpoints = distinct(this.breakpoints, bp => `${bp.uri.toString()}:${bp.lineNumber}:${bp.column}`);
+		this.breakpoints = distinct(before, bp => `${bp.uri.toString()}:${bp.lineNumber}:${bp.column}`);
+		const kept = new Set(this.breakpoints);
+		return before.filter(bp => !kept.has(bp));
 	}
 
 	setEnablement(element: IEnablement, enable: boolean): void {
@@ -2044,9 +2125,23 @@ export class DebugModel extends Disposable implements IDebugModel {
 		this._onDidChangeBreakpoints.fire({ added: [newInstructionBreakpoint], sessionOnly: true });
 	}
 
-	removeInstructionBreakpoints(instructionReference?: string, offset?: number): void {
+	removeInstructionBreakpoints(instructionReference?: string, offset?: number, address?: bigint): void {
 		let removed: InstructionBreakpoint[] = [];
-		if (instructionReference) {
+		if (address !== undefined) {
+			// Prefer matching by resolved memory address: `instructionReference` is
+			// allowed by the Debug Adapter Protocol to change between disassemble
+			// requests (e.g. after symbol reloads), so matching on reference+offset
+			// alone would fail to locate the breakpoint that the user is trying to
+			// toggle off. The `address` on an `InstructionBreakpoint` is the stable
+			// resolved memory address and uniquely identifies it.
+			for (let i = 0; i < this.instructionBreakpoints.length; i++) {
+				const ibp = this.instructionBreakpoints[i];
+				if (ibp.address === address) {
+					removed.push(ibp);
+					this.instructionBreakpoints.splice(i--, 1);
+				}
+			}
+		} else if (instructionReference) {
 			for (let i = 0; i < this.instructionBreakpoints.length; i++) {
 				const ibp = this.instructionBreakpoints[i];
 				if (ibp.instructionReference === instructionReference && (offset === undefined || ibp.offset === offset)) {

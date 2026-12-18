@@ -139,8 +139,20 @@ export interface ICwdDetectionCapability {
 	readonly type: TerminalCapability.CwdDetection;
 	readonly onDidChangeCwd: Event<string>;
 	readonly cwds: string[];
+	/**
+	 * Whether the current cwd came from a trusted source. This is `true` only when the cwd was
+	 * reported by the VS Code shell integration with a valid nonce, or when an untrusted report
+	 * repeated that cwd. OSC 7, OSC 9;9 and OSC 1337 cwd updates are otherwise considered
+	 * untrusted because their protocols have no nonce.
+	 */
+	readonly isTrusted: boolean;
+	/**
+	 * Whether a trusted cwd was reported in this session, meaning the shell can sign its cwd
+	 * reports. Shells without VS Code's shell integration script never do.
+	 */
+	readonly hasVerifiedCwd?: boolean;
 	getCwd(): string;
-	updateCwd(cwd: string): void;
+	updateCwd(cwd: string, isTrusted?: boolean): void;
 }
 
 export interface IShellEnvDetectionCapability {
@@ -233,6 +245,7 @@ export interface ICommandDetectionCapability {
 	 */
 	getCwdForLine(line: number): string | undefined;
 	getCommandForLine(line: number): ITerminalCommand | ICurrentPartialCommand | undefined;
+	clearCommands(): void;
 	handlePromptStart(options?: IHandleCommandOptions): void;
 	handleContinuationStart(): void;
 	handleContinuationEnd(): void;
@@ -251,6 +264,12 @@ export interface ICommandDetectionCapability {
 	 * always be present when running the _builtin_ SI scripts.
 	 */
 	setCommandLine(commandLine: string, isTrusted: boolean): void;
+	/**
+	 * Sets the command ID to use for the next command that starts.
+	 * This allows pre-assigning an ID before the shell sends the command start sequence,
+	 * which is useful for linking commands across renderer and ptyHost.
+	 */
+	setNextCommandId(command: string, commandId: string): void;
 	serialize(): ISerializedCommandDetectionCapability;
 	deserialize(serialized: ISerializedCommandDetectionCapability): void;
 }
@@ -282,6 +301,7 @@ export interface IPartialCommandDetectionCapability {
 	readonly type: TerminalCapability.PartialCommandDetection;
 	readonly commands: readonly IMarker[];
 	readonly onCommandFinished: Event<IMarker>;
+	clearCommands(): void;
 }
 
 interface IBaseTerminalCommand {
@@ -291,7 +311,7 @@ interface IBaseTerminalCommand {
 	isTrusted: boolean;
 	timestamp: number;
 	duration: number;
-	id: string;
+	id: string | undefined;
 
 	// Optional serializable
 	cwd: string | undefined;

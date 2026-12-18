@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
-import { DisposableStore, IReference } from '../../../../../../base/common/lifecycle.js';
+import { IReference } from '../../../../../../base/common/lifecycle.js';
 import { mock } from '../../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
 import { TestConfigurationService } from '../../../../../../platform/configuration/test/common/testConfigurationService.js';
@@ -23,9 +23,8 @@ import { HeightOfHiddenLinesRegionInDiffEditor } from '../../../browser/diff/dif
 suite('NotebookDiff EditorHeightCalculator', () => {
 	['Hide Unchanged Regions', 'Show Unchanged Regions'].forEach(suiteTitle => {
 		suite(suiteTitle, () => {
-			// eslint-disable-next-line local/code-no-any-casts
-			const fontInfo: FontInfo = { lineHeight: 18, fontSize: 18 } as any;
-			let disposables: DisposableStore;
+			const fontInfo: FontInfo = { lineHeight: 18, fontSize: 18 } as FontInfo;
+			const disposables = ensureNoDisposablesAreLeakedInTestSuite();
 			let textModelResolver: ITextModelService;
 			let editorWorkerService: IEditorWorkerService;
 			const original: URI = URI.parse('original');
@@ -47,20 +46,16 @@ suite('NotebookDiff EditorHeightCalculator', () => {
 				return createTextModelWithText(lines.join('\n'));
 			}
 
-			teardown(() => disposables.dispose());
-			ensureNoDisposablesAreLeakedInTestSuite();
 
 			setup(() => {
-				disposables = new DisposableStore();
 				textModelResolver = new class extends mock<ITextModelService>() {
 					override async createModelReference(resource: URI): Promise<IReference<IResolvedTextEditorModel>> {
 						return {
 							dispose: () => { },
-							// eslint-disable-next-line local/code-no-any-casts
 							object: {
 								textEditorModel: resource === original ? originalModel : modifiedModel,
 								getLanguageId: () => 'javascript',
-							} as any
+							} as IResolvedTextEditorModel
 						};
 					}
 				};

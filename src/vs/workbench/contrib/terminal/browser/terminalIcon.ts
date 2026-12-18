@@ -16,6 +16,7 @@ import { ITerminalProfileResolverService } from '../common/terminal.js';
 import { ansiColorMap } from '../common/terminalColorRegistry.js';
 import { createStyleSheet } from '../../../../base/browser/domStylesheets.js';
 import { DisposableStore, IDisposable } from '../../../../base/common/lifecycle.js';
+import { isString } from '../../../../base/common/types.js';
 
 
 export function getColorClass(colorKey: string): string;
@@ -24,7 +25,7 @@ export function getColorClass(terminal: ITerminalInstance): string | undefined;
 export function getColorClass(extensionTerminalProfile: IExtensionTerminalProfile): string | undefined;
 export function getColorClass(terminalOrColorKey: ITerminalInstance | IExtensionTerminalProfile | ITerminalProfile | string): string | undefined {
 	let color = undefined;
-	if (typeof terminalOrColorKey === 'string') {
+	if (isString(terminalOrColorKey)) {
 		color = terminalOrColorKey;
 	} else if (terminalOrColorKey.color) {
 		color = terminalOrColorKey.color.replace(/\./g, '_');
@@ -37,34 +38,18 @@ export function getColorClass(terminalOrColorKey: ITerminalInstance | IExtension
 	return undefined;
 }
 
-export function getStandardColors(colorTheme: IColorTheme): string[] {
-	const standardColors: string[] = [];
-
-	for (const colorKey in ansiColorMap) {
-		const color = colorTheme.getColor(colorKey);
-		if (color && !colorKey.toLowerCase().includes('bright')) {
-			standardColors.push(colorKey);
-		}
-	}
-	return standardColors;
+/**
+ * @param includeBright Whether to include the bright ANSI colors, which the appearance items offer but the
+ * Change Color... quick pick doesn't.
+ */
+export function getStandardColors(colorTheme: IColorTheme, includeBright = true): string[] {
+	return Object.keys(ansiColorMap).filter(colorKey => colorTheme.getColor(colorKey) && (includeBright || !colorKey.toLowerCase().includes('bright')));
 }
 
 export function createColorStyleElement(colorTheme: IColorTheme): IDisposable {
 	const disposable = new DisposableStore();
-	const standardColors = getStandardColors(colorTheme);
 	const styleElement = createStyleSheet(undefined, undefined, disposable);
-	let css = '';
-	for (const colorKey of standardColors) {
-		const colorClass = getColorClass(colorKey);
-		const color = colorTheme.getColor(colorKey);
-		if (color) {
-			css += (
-				`.monaco-workbench .${colorClass} .codicon:first-child:not(.codicon-split-horizontal):not(.codicon-trashcan):not(.file-icon)` +
-				`{ color: ${color} !important; }`
-			);
-		}
-	}
-	styleElement.textContent = css;
+	styleElement.textContent = getColorStyleContent(colorTheme);
 	return disposable;
 }
 
@@ -101,16 +86,16 @@ export function getUriClasses(terminal: ITerminalInstance | IExtensionTerminalPr
 	let uri = undefined;
 
 	if (extensionContributed) {
-		if (typeof icon === 'string' && (icon.startsWith('$(') || getIconRegistry().getIcon(icon))) {
+		if (isString(icon) && (icon.startsWith('$(') || getIconRegistry().getIcon(icon))) {
 			return iconClasses;
-		} else if (typeof icon === 'string') {
+		} else if (isString(icon)) {
 			uri = URI.parse(icon);
 		}
 	}
 
-	if (icon instanceof URI) {
+	if (URI.isUri(icon)) {
 		uri = icon;
-	} else if (icon instanceof Object && 'light' in icon && 'dark' in icon) {
+	} else if (!ThemeIcon.isThemeIcon(icon) && !isString(icon)) {
 		uri = isDark(colorScheme) ? icon.dark : icon.light;
 	}
 	if (uri instanceof URI) {
@@ -123,8 +108,11 @@ export function getUriClasses(terminal: ITerminalInstance | IExtensionTerminalPr
 }
 
 export function getIconId(accessor: ServicesAccessor, terminal: ITerminalInstance | IExtensionTerminalProfile | ITerminalProfile): string {
-	if (!terminal.icon || (terminal.icon instanceof Object && !('id' in terminal.icon))) {
-		return accessor.get(ITerminalProfileResolverService).getDefaultIcon().id;
+	if (isString(terminal.icon)) {
+		return terminal.icon;
 	}
-	return typeof terminal.icon === 'string' ? terminal.icon : terminal.icon.id;
+	if (ThemeIcon.isThemeIcon(terminal.icon)) {
+		return terminal.icon.id;
+	}
+	return accessor.get(ITerminalProfileResolverService).getDefaultIcon().id;
 }

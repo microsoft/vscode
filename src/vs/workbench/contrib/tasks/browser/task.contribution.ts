@@ -7,7 +7,7 @@ import * as nls from '../../../../nls.js';
 
 import { Disposable } from '../../../../base/common/lifecycle.js';
 import { Registry } from '../../../../platform/registry/common/platform.js';
-import { LifecyclePhase } from '../../../services/lifecycle/common/lifecycle.js';
+import { IUnattendedRestartService } from '../../../services/lifecycle/common/unattendedRestart.js';
 import { MenuRegistry, MenuId, registerAction2, Action2 } from '../../../../platform/actions/common/actions.js';
 
 import { ProblemMatcherRegistry } from '../common/problemMatcher.js';
@@ -23,7 +23,7 @@ import { IOutputChannelRegistry, Extensions as OutputExt } from '../../../servic
 import { ITaskEvent, TaskGroup, TaskSettingId, TASKS_CATEGORY, TASK_RUNNING_STATE, TASK_TERMINAL_ACTIVE, TaskEventKind, rerunTaskIcon, RerunForActiveTerminalCommandId, RerunAllRunningTasksCommandId } from '../common/tasks.js';
 import { ITaskService, TaskCommandsRegistered, TaskExecutionSupportedContext } from '../common/taskService.js';
 
-import { Extensions as WorkbenchExtensions, IWorkbenchContributionsRegistry, IWorkbenchContribution, WorkbenchPhase, registerWorkbenchContribution2 } from '../../../common/contributions.js';
+import { IWorkbenchContribution, WorkbenchPhase, registerWorkbenchContribution2 } from '../../../common/contributions.js';
 import { RunAutomaticTasks, ManageAutomaticTaskRunning } from './runAutomaticTasks.js';
 import { KeybindingsRegistry, KeybindingWeight } from '../../../../platform/keybinding/common/keybindingsRegistry.js';
 import { KeyMod, KeyCode } from '../../../../base/common/keyCodes.js';
@@ -31,7 +31,7 @@ import schemaVersion1 from '../common/jsonSchema_v1.js';
 import schemaVersion2, { updateProblemMatchers, updateTaskDefinitions } from '../common/jsonSchema_v2.js';
 import { AbstractTaskService, ConfigureTaskAction } from './abstractTaskService.js';
 import { tasksSchemaId } from '../../../services/configuration/common/configuration.js';
-import { Extensions as ConfigurationExtensions, IConfigurationRegistry } from '../../../../platform/configuration/common/configurationRegistry.js';
+import { ConfigurationScope, Extensions as ConfigurationExtensions, IConfigurationRegistry } from '../../../../platform/configuration/common/configurationRegistry.js';
 import { WorkbenchStateContext } from '../../../common/contextkeys.js';
 import { IQuickAccessRegistry, Extensions as QuickAccessExtensions } from '../../../../platform/quickinput/common/quickAccess.js';
 import { TasksQuickAccessProvider } from './tasksQuickAccess.js';
@@ -45,8 +45,7 @@ import { TerminalContextKeys } from '../../terminal/common/terminalContextKey.js
 import { ServicesAccessor } from '../../../../editor/browser/editorExtensions.js';
 import { ITerminalInstance, ITerminalService } from '../../terminal/browser/terminal.js';
 
-const workbenchRegistry = Registry.as<IWorkbenchContributionsRegistry>(WorkbenchExtensions.Workbench);
-workbenchRegistry.registerWorkbenchContribution(RunAutomaticTasks, LifecyclePhase.Eventually);
+registerWorkbenchContribution2(RunAutomaticTasks.ID, RunAutomaticTasks, WorkbenchPhase.Eventually);
 
 registerAction2(ManageAutomaticTaskRunning);
 MenuRegistry.appendMenuItem(MenuId.CommandPalette, {
@@ -59,6 +58,9 @@ MenuRegistry.appendMenuItem(MenuId.CommandPalette, {
 });
 
 export class TaskStatusBarContributions extends Disposable implements IWorkbenchContribution {
+
+	static readonly ID = 'workbench.contrib.taskStatusBarContributions';
+
 	private _runningTasksStatusItem: IStatusbarEntryAccessor | undefined;
 	private _activeTasksCount: number = 0;
 
@@ -160,7 +162,7 @@ export class TaskStatusBarContributions extends Disposable implements IWorkbench
 	}
 }
 
-workbenchRegistry.registerWorkbenchContribution(TaskStatusBarContributions, LifecyclePhase.Restored);
+registerWorkbenchContribution2(TaskStatusBarContributions.ID, TaskStatusBarContributions, WorkbenchPhase.AfterRestored);
 
 MenuRegistry.appendMenuItem(MenuId.MenubarTerminalMenu, {
 	group: TerminalMenuBarGroup.Run,
@@ -352,6 +354,8 @@ MenuRegistry.appendMenuItem(MenuId.CommandPalette, {
 
 class UserTasksGlobalActionContribution extends Disposable implements IWorkbenchContribution {
 
+	static readonly ID = 'workbench.contrib.userTasksGlobalAction';
+
 	constructor() {
 		super();
 		this.registerActions();
@@ -380,7 +384,7 @@ class UserTasksGlobalActionContribution extends Disposable implements IWorkbench
 		}));
 	}
 }
-workbenchRegistry.registerWorkbenchContribution(UserTasksGlobalActionContribution, LifecyclePhase.Restored);
+registerWorkbenchContribution2(UserTasksGlobalActionContribution.ID, UserTasksGlobalActionContribution, WorkbenchPhase.AfterRestored);
 
 // MenuRegistry.addCommand( { id: 'workbench.action.tasks.rebuild', title: nls.localize('RebuildAction.label', 'Run Rebuild Task'), category: tasksCategory });
 // MenuRegistry.addCommand( { id: 'workbench.action.tasks.clean', title: nls.localize('CleanAction.label', 'Run Clean Task'), category: tasksCategory });
@@ -460,6 +464,25 @@ export class TaskRegistryContribution extends Disposable implements IWorkbenchCo
 	}
 }
 registerWorkbenchContribution2(TaskRegistryContribution.ID, TaskRegistryContribution, WorkbenchPhase.AfterRestored);
+
+/**
+ * Blocks an unattended restart while any task (including background and watch tasks) is running.
+ */
+class TaskUnattendedRestartParticipant extends Disposable implements IWorkbenchContribution {
+	static readonly ID = 'workbench.contrib.taskUnattendedRestartParticipant';
+
+	constructor(
+		@IUnattendedRestartService unattendedRestartService: IUnattendedRestartService,
+		@ITaskService taskService: ITaskService,
+	) {
+		super();
+
+		this._register(unattendedRestartService.registerParticipant({
+			check: async () => (await taskService.getActiveTasks()).length > 0 ? 'tasks.running' : undefined
+		}));
+	}
+}
+registerWorkbenchContribution2(TaskUnattendedRestartParticipant.ID, TaskUnattendedRestartParticipant, WorkbenchPhase.AfterRestored);
 
 
 const configurationRegistry = Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration);
@@ -542,7 +565,8 @@ configurationRegistry.registerConfiguration({
 				nls.localize('task.allowAutomaticTasks.off', "Never"),
 			],
 			description: nls.localize('task.allowAutomaticTasks', "Enable automatic tasks - note that tasks won't run in an untrusted workspace."),
-			default: 'on',
+			default: 'off',
+			scope: ConfigurationScope.APPLICATION,
 			restricted: true
 		},
 		[TaskSettingId.Reconnection]: {
@@ -568,7 +592,8 @@ configurationRegistry.registerConfiguration({
 			type: 'integer',
 			markdownDescription: nls.localize('task.NotifyWindowOnTaskCompletion', 'Controls the minimum task runtime in milliseconds before showing an OS notification when the task finishes while the window is not in focus. Set to -1 to disable notifications. Set to 0 to always show notifications. This includes a window badge as well as notification toast.'),
 			default: 60000,
-			minimum: -1
+			minimum: -1,
+			agentsWindow: { default: -1 },
 		},
 		[TaskSettingId.VerboseLogging]: {
 			type: 'boolean',
@@ -596,7 +621,7 @@ registerAction2(class extends Action2 {
 			}
 		});
 	}
-	async run(accessor: ServicesAccessor, args: any): Promise<void> {
+	async run(accessor: ServicesAccessor, args: unknown): Promise<void> {
 		const terminalService = accessor.get(ITerminalService);
 		const taskSystem = accessor.get(ITaskService);
 		const instance = args as ITerminalInstance ?? terminalService.activeInstance;

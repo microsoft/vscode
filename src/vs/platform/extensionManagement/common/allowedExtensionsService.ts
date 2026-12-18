@@ -13,12 +13,12 @@ import { IConfigurationService } from '../../configuration/common/configuration.
 import { isBoolean, isObject, isUndefined } from '../../../base/common/types.js';
 import { Emitter } from '../../../base/common/event.js';
 
-function isGalleryExtension(extension: any): extension is IGalleryExtension {
-	return extension.type === 'gallery';
+function isGalleryExtension(extension: unknown): extension is IGalleryExtension {
+	return (extension as IGalleryExtension).type === 'gallery';
 }
 
-function isIExtension(extension: any): extension is IExtension {
-	return extension.type === ExtensionType.User || extension.type === ExtensionType.System;
+function isIExtension(extension: unknown): extension is IExtension {
+	return (extension as IExtension).type === ExtensionType.User || (extension as IExtension).type === ExtensionType.System;
 }
 
 
@@ -61,7 +61,7 @@ export class AllowedExtensionsService extends Disposable implements IAllowedExte
 		if (entries.length === 1 && entries[0][0] === '*' && entries[0][1] === true) {
 			return undefined;
 		}
-		return Object.fromEntries(entries);
+		return Object.assign(Object.create(null), Object.fromEntries(entries));
 	}
 
 	isAllowed(extension: IGalleryExtension | IExtension | { id: string; publisherDisplayName: string | undefined; version?: string; prerelease?: boolean; targetPlatform?: TargetPlatform }): true | IMarkdownString {

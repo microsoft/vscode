@@ -4,13 +4,16 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { CodeWindow } from '../../../../base/browser/window.js';
+import { CancellationToken } from '../../../../base/common/cancellation.js';
+import { IEditorOptions } from '../../../../platform/editor/common/editor.js';
 import { Schemas } from '../../../../base/common/network.js';
+import { ThemeIcon } from '../../../../base/common/themables.js';
 import { URI } from '../../../../base/common/uri.js';
 import { generateUuid } from '../../../../base/common/uuid.js';
 import { IContextKeyService } from '../../../../platform/contextkey/common/contextkey.js';
 import { isDark } from '../../../../platform/theme/common/theme.js';
 import { IThemeService } from '../../../../platform/theme/common/themeService.js';
-import { EditorInputCapabilities, GroupIdentifier, IUntypedEditorInput, Verbosity } from '../../../common/editor.js';
+import { EditorInputCapabilities, GroupIdentifier, IEditorPaneSelection, IUntypedEditorInput, Verbosity } from '../../../common/editor.js';
 import { EditorInput } from '../../../common/editor/editorInput.js';
 import { IOverlayWebview } from '../../webview/browser/webview.js';
 
@@ -18,10 +21,22 @@ export interface WebviewInputInitInfo {
 	readonly viewType: string;
 	readonly providedId: string | undefined;
 	readonly name: string;
-	readonly iconPath: WebviewIcons | undefined;
+	readonly iconPath: WebviewIconPath | undefined;
+
+	/**
+	 * The identifier of the resource of the webview, so that a webview revived from serialization keeps the resource it had.
+	 * A new one when undefined.
+	 */
+	readonly resourceId?: string;
 }
 
 export class WebviewInput extends EditorInput {
+
+	public async applyOptions(_options: IEditorOptions, _token: CancellationToken): Promise<void> { }
+
+	public getSelection(): IEditorPaneSelection | undefined {
+		return undefined;
+	}
 
 	public static typeId = 'workbench.editors.webviewInput';
 
@@ -37,25 +52,25 @@ export class WebviewInput extends EditorInput {
 		return EditorInputCapabilities.Readonly | EditorInputCapabilities.Singleton | EditorInputCapabilities.CanDropIntoEditor;
 	}
 
-	private readonly _resourceId = generateUuid();
+	public readonly resourceId: string;
 
 	private _webviewTitle: string;
-	private _iconPath?: WebviewIcons;
+	private _iconPath?: WebviewIconPath;
 	private _group?: GroupIdentifier;
 
 	private _webview: IOverlayWebview;
 
-	private _hasTransfered = false;
+	private _hasTransferred = false;
 
 	get resource() {
 		return URI.from({
 			scheme: Schemas.webviewPanel,
-			path: `webview-panel/webview-${this._resourceId}`
+			path: `webview-panel/webview-${this.providerId}-${this.resourceId}`
 		});
 	}
 
 	public readonly viewType: string;
-	public readonly providedId: string | undefined;
+	public readonly providerId: string | undefined;
 
 	constructor(
 		init: WebviewInputInitInfo,
@@ -65,7 +80,8 @@ export class WebviewInput extends EditorInput {
 		super();
 
 		this.viewType = init.viewType;
-		this.providedId = init.providedId;
+		this.providerId = init.providedId;
+		this.resourceId = init.resourceId ?? generateUuid();
 
 		this._webviewTitle = init.name;
 		this._iconPath = init.iconPath;
@@ -79,7 +95,7 @@ export class WebviewInput extends EditorInput {
 
 	override dispose() {
 		if (!this.isDisposed()) {
-			if (!this._hasTransfered) {
+			if (!this._hasTransferred) {
 				this._webview?.dispose();
 			}
 		}
@@ -116,9 +132,13 @@ export class WebviewInput extends EditorInput {
 		return this.webview.extension;
 	}
 
-	override getIcon(): URI | undefined {
+	override getIcon(): URI | ThemeIcon | undefined {
 		if (!this._iconPath) {
 			return;
+		}
+
+		if (ThemeIcon.isThemeIcon(this._iconPath)) {
+			return this._iconPath;
 		}
 
 		return isDark(this._themeService.getColorTheme().type)
@@ -130,7 +150,7 @@ export class WebviewInput extends EditorInput {
 		return this._iconPath;
 	}
 
-	public set iconPath(value: WebviewIcons | undefined) {
+	public set iconPath(value: WebviewIconPath | undefined) {
 		this._iconPath = value;
 		this._onDidChangeLabel.fire();
 	}
@@ -148,10 +168,10 @@ export class WebviewInput extends EditorInput {
 	}
 
 	protected transfer(other: WebviewInput): WebviewInput | undefined {
-		if (this._hasTransfered) {
+		if (this._hasTransferred) {
 			return undefined;
 		}
-		this._hasTransfered = true;
+		this._hasTransferred = true;
 		other._webview = this._webview;
 		return other;
 	}
@@ -160,8 +180,7 @@ export class WebviewInput extends EditorInput {
 		return this._webview.claim(claimant, targetWindow, scopedContextKeyService);
 	}
 }
-export interface WebviewIcons {
+export type WebviewIconPath = ThemeIcon | {
 	readonly light: URI;
 	readonly dark: URI;
-}
-
+};

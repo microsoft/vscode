@@ -23,6 +23,7 @@ import { ContextKeyExpr, IContextKey, IContextKeyService } from '../../../../pla
 import { IContextMenuService, IContextViewService } from '../../../../platform/contextview/browser/contextView.js';
 import { IHoverService } from '../../../../platform/hover/browser/hover.js';
 import { IInstantiationService, ServicesAccessor } from '../../../../platform/instantiation/common/instantiation.js';
+import { ILogService } from '../../../../platform/log/common/log.js';
 import { IKeybindingService } from '../../../../platform/keybinding/common/keybinding.js';
 import { KeybindingWeight } from '../../../../platform/keybinding/common/keybindingsRegistry.js';
 import { WorkbenchAsyncDataTree } from '../../../../platform/list/browser/listService.js';
@@ -34,7 +35,7 @@ import { FocusedViewContext } from '../../../common/contextkeys.js';
 import { IViewDescriptorService } from '../../../common/views.js';
 import { CONTEXT_CAN_VIEW_MEMORY, CONTEXT_EXPRESSION_SELECTED, CONTEXT_VARIABLE_IS_READONLY, CONTEXT_VARIABLE_TYPE, CONTEXT_WATCH_EXPRESSIONS_EXIST, CONTEXT_WATCH_EXPRESSIONS_FOCUSED, CONTEXT_WATCH_ITEM_TYPE, IDebugConfiguration, IDebugService, IDebugViewWithVariables, IExpression, CONTEXT_BREAK_WHEN_VALUE_CHANGES_SUPPORTED, CONTEXT_BREAK_WHEN_VALUE_IS_ACCESSED_SUPPORTED, CONTEXT_BREAK_WHEN_VALUE_IS_READ_SUPPORTED, CONTEXT_VARIABLE_EVALUATE_NAME_PRESENT, WATCH_VIEW_ID, CONTEXT_DEBUG_TYPE } from '../common/debug.js';
 import { Expression, Variable, VisualizedExpression } from '../common/debugModel.js';
-import { AbstractExpressionDataSource, AbstractExpressionsRenderer, expressionAndScopeLabelProvider, IExpressionTemplateData, IInputBoxOptions, renderViewTree } from './baseDebugView.js';
+import { AbstractExpressionDataSource, AbstractExpressionsRenderer, expressionAndScopeLabelProvider, getExpressionHoverText, IExpressionTemplateData, IInputBoxOptions, renderViewTree } from './baseDebugView.js';
 import { COPY_WATCH_EXPRESSION_COMMAND_ID, setDataBreakpointInfoResponse } from './debugCommands.js';
 import { DebugExpressionRenderer } from './debugExpressionRenderer.js';
 import { watchExpressionsAdd, watchExpressionsRemoveAll } from './debugIcons.js';
@@ -68,14 +69,15 @@ export class WatchExpressionsView extends ViewPane implements IDebugViewWithVari
 		@IOpenerService openerService: IOpenerService,
 		@IThemeService themeService: IThemeService,
 		@IHoverService hoverService: IHoverService,
-		@IMenuService private readonly menuService: IMenuService
+		@IMenuService private readonly menuService: IMenuService,
+		@ILogService private readonly logService: ILogService
 	) {
 		super(options, keybindingService, contextMenuService, configurationService, contextKeyService, viewDescriptorService, instantiationService, openerService, themeService, hoverService);
 
-		this.watchExpressionsUpdatedScheduler = new RunOnceScheduler(() => {
+		this.watchExpressionsUpdatedScheduler = this._register(new RunOnceScheduler(() => {
 			this.needsRefresh = false;
 			this.tree.updateChildren();
-		}, 50);
+		}, 50));
 		this.watchExpressionsExist = CONTEXT_WATCH_EXPRESSIONS_EXIST.bindTo(contextKeyService);
 		this.watchExpressionsExist.set(this.debugService.getModel().getWatchExpressions().length > 0);
 		this.expressionRenderer = instantiationService.createInstance(DebugExpressionRenderer);
@@ -221,15 +223,14 @@ export class WatchExpressionsView extends ViewPane implements IDebugViewWithVari
 
 		const selection = this.tree.getSelection();
 
-		const contextKeyService = element && await getContextForWatchExpressionMenuWithDataAccess(this.contextKeyService, element);
+		const contextKeyService = element && await getContextForWatchExpressionMenuWithDataAccess(this.contextKeyService, element, this.debugService, this.logService);
 		const menu = this.menuService.getMenuActions(MenuId.DebugWatchContext, contextKeyService, { arg: element, shouldForwardArgs: false });
 		const { secondary } = getContextMenuActions(menu, 'inline');
 
-		//		const actions = getFlatContextMenuActions(this.menu.getActions({ arg: element, shouldForwardArgs: true }));
 		this.contextMenuService.showContextMenu({
 			getAnchor: () => e.anchor,
 			getActions: () => secondary,
-			getActionsContext: () => element && selection.includes(element) ? selection : element ? [element] : [],
+			getActionsContext: () => element && selection.includes(element) ? selection : element ? [element] : []
 		});
 	}
 }
@@ -266,7 +267,7 @@ class WatchExpressionsDataSource extends AbstractExpressionDataSource<IDebugServ
 
 	protected override doGetChildren(element: IDebugService | IExpression): Promise<Array<IExpression>> {
 		if (isDebugService(element)) {
-			const debugService = element as IDebugService;
+			const debugService = element;
 			const watchExpressions = debugService.getModel().getWatchExpressions();
 			const viewModel = debugService.getViewModel();
 			return Promise.all(watchExpressions.map(we => !!we.name && !useCachedEvaluation
@@ -321,24 +322,12 @@ export class WatchExpressionsRenderer extends AbstractExpressionsRenderer {
 			text = typeof expression.value === 'string' ? `${expression.name} =` : expression.name;
 		}
 
-		let title: string;
-		if (expression.type) {
-			if (showType) {
-				title = `${expression.name}`;
-			} else {
-				title = expression.type === expression.value ?
-					expression.type :
-					`${expression.type}`;
-			}
-		} else {
-			title = expression.value;
-		}
-
-		data.label.set(text, highlights, title);
+		data.label.set(text, highlights, getExpressionHoverText(expression));
 		data.elementDisposable.add(this.expressionRenderer.renderValue(data.value, expression, {
 			showChanged: true,
 			maxValueLength: MAX_VALUE_RENDER_LENGTH_IN_VIEWLET,
 			colorize: true,
+			singleLine: true,
 			session: expression.getSession(),
 		}));
 	}
@@ -409,14 +398,48 @@ function getContextForWatchExpressionMenu(parentContext: IContextKeyService, exp
 /**
  * Gets a context key overlay that has context for the given expression, including data access info.
  */
-async function getContextForWatchExpressionMenuWithDataAccess(parentContext: IContextKeyService, expression: IExpression) {
+async function getContextForWatchExpressionMenuWithDataAccess(parentContext: IContextKeyService, expression: IExpression, debugService: IDebugService, logService: ILogService) {
 	const session = expression.getSession();
 	if (!session || !session.capabilities.supportsDataBreakpoints) {
 		return getContextForWatchExpressionMenu(parentContext, expression);
 	}
 
 	const contextKeys: [string, unknown][] = [];
-	const dataBreakpointInfoResponse = await session.dataBreakpointInfo('evaluateName' in expression ? expression.evaluateName as string : expression.name);
+	const stackFrame = debugService.getViewModel().focusedStackFrame;
+	let dataBreakpointInfoResponse;
+
+	try {
+		// Per DAP spec:
+		// - If evaluateName is available: use it as an expression (top-level evaluation)
+		// - Otherwise, check if it's a Variable: use name + parent reference (container-relative)
+		// - Otherwise: use name as an expression
+		if ('evaluateName' in expression && expression.evaluateName) {
+			// Use evaluateName if available (more precise for evaluation context)
+			dataBreakpointInfoResponse = await session.dataBreakpointInfo(
+				expression.evaluateName as string,
+				undefined,
+				stackFrame?.frameId
+			);
+		} else if (expression instanceof Variable) {
+			// Variable without evaluateName: use name relative to parent container
+			dataBreakpointInfoResponse = await session.dataBreakpointInfo(
+				expression.name,
+				expression.parent.reference,
+				stackFrame?.frameId
+			);
+		} else {
+			// Expression without evaluateName: use name as the expression to evaluate
+			dataBreakpointInfoResponse = await session.dataBreakpointInfo(
+				expression.name,
+				undefined,
+				stackFrame?.frameId
+			);
+		}
+	} catch (error) {
+		// silently continue without data breakpoint support for this item
+		logService.error('Failed to get data breakpoint info for watch expression:', error);
+	}
+
 	const dataBreakpointId = dataBreakpointInfoResponse?.dataId;
 	const dataBreakpointAccessTypes = dataBreakpointInfoResponse?.accessTypes;
 	setDataBreakpointInfoResponse(dataBreakpointInfoResponse);
@@ -451,11 +474,11 @@ class WatchExpressionsAccessibilityProvider implements IListAccessibilityProvide
 
 	getAriaLabel(element: IExpression): string {
 		if (element instanceof Expression) {
-			return localize('watchExpressionAriaLabel', "{0}, value {1}", (<Expression>element).name, (<Expression>element).value);
+			return localize('watchExpressionAriaLabel', "{0}, value {1}", element.name, element.value);
 		}
 
 		// Variable
-		return localize('watchVariableAriaLabel', "{0}, value {1}", (<Variable>element).name, (<Variable>element).value);
+		return localize('watchVariableAriaLabel', "{0}, value {1}", element.name, element.value);
 	}
 }
 
@@ -655,5 +678,32 @@ registerAction2(class CopyExpression extends ViewAction<WatchExpressionsView> {
 		if (value) {
 			clipboardService.writeText(value.name);
 		}
+	}
+});
+
+export const COPY_ALL_WATCH_EXPRESSIONS_COMMAND_ID = 'workbench.debug.viewlet.action.copyAllWatchExpressions';
+
+registerAction2(class CopyAllWatchExpressions extends ViewAction<WatchExpressionsView> {
+	constructor() {
+		super({
+			id: COPY_ALL_WATCH_EXPRESSIONS_COMMAND_ID,
+			title: localize('copyAllWatchExpressions', "Copy All"),
+			f1: false,
+			viewId: WATCH_VIEW_ID,
+			precondition: CONTEXT_WATCH_EXPRESSIONS_EXIST,
+			menu: {
+				id: MenuId.DebugWatchContext,
+				order: 45,
+				group: '3_modification'
+			}
+		});
+	}
+
+	runInView(accessor: ServicesAccessor): void {
+		const clipboardService = accessor.get(IClipboardService);
+		const debugService = accessor.get(IDebugService);
+		const watches = debugService.getModel().getWatchExpressions();
+		const lines = watches.map(w => `${w.name}: ${w.value}`);
+		clipboardService.writeText(lines.join('\n'));
 	}
 });

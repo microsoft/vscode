@@ -6,6 +6,7 @@
 import { assertNever } from '../../../base/common/assert.js';
 import { IStringDictionary } from '../../../base/common/collections.js';
 import { Event } from '../../../base/common/event.js';
+import * as json from '../../../base/common/json.js';
 import * as types from '../../../base/common/types.js';
 import { URI, UriComponents } from '../../../base/common/uri.js';
 import { createDecorator } from '../../instantiation/common/instantiation.js';
@@ -13,7 +14,8 @@ import { IWorkspaceFolder } from '../../workspace/common/workspace.js';
 
 export const IConfigurationService = createDecorator<IConfigurationService>('configurationService');
 
-export function isConfigurationOverrides(thing: any): thing is IConfigurationOverrides {
+export function isConfigurationOverrides(obj: unknown): obj is IConfigurationOverrides {
+	const thing = obj as IConfigurationOverrides;
 	return thing
 		&& typeof thing === 'object'
 		&& (!thing.overrideIdentifier || typeof thing.overrideIdentifier === 'string')
@@ -25,11 +27,17 @@ export interface IConfigurationOverrides {
 	resource?: URI | null;
 }
 
-export function isConfigurationUpdateOverrides(thing: any): thing is IConfigurationUpdateOverrides {
+export interface IConfigurationInspectOverrides extends IConfigurationOverrides {
+	/** Defaults to true for settings editors. Set to false to respect Workspace Trust and scope filtering. */
+	includeFilteredWorkspaceSettings?: boolean;
+}
+
+export function isConfigurationUpdateOverrides(obj: unknown): obj is IConfigurationUpdateOverrides {
+	const thing = obj as IConfigurationUpdateOverrides | IConfigurationOverrides;
 	return thing
 		&& typeof thing === 'object'
-		&& (!thing.overrideIdentifiers || Array.isArray(thing.overrideIdentifiers))
-		&& !thing.overrideIdentifier
+		&& (!(thing as IConfigurationUpdateOverrides).overrideIdentifiers || Array.isArray((thing as IConfigurationUpdateOverrides).overrideIdentifiers))
+		&& !(thing as IConfigurationOverrides).overrideIdentifier
 		&& (!thing.resource || thing.resource instanceof URI);
 }
 
@@ -43,7 +51,11 @@ export const enum ConfigurationTarget {
 	WORKSPACE,
 	WORKSPACE_FOLDER,
 	DEFAULT,
-	MEMORY
+	MEMORY,
+	/**
+	 * Settings of the named layout that is active in the window.
+	 */
+	LAYOUT
 }
 export function ConfigurationTargetToString(configurationTarget: ConfigurationTarget) {
 	switch (configurationTarget) {
@@ -55,6 +67,7 @@ export function ConfigurationTargetToString(configurationTarget: ConfigurationTa
 		case ConfigurationTarget.WORKSPACE_FOLDER: return 'WORKSPACE_FOLDER';
 		case ConfigurationTarget.DEFAULT: return 'DEFAULT';
 		case ConfigurationTarget.MEMORY: return 'MEMORY';
+		case ConfigurationTarget.LAYOUT: return 'LAYOUT';
 	}
 }
 
@@ -88,6 +101,7 @@ export interface IConfigurationValue<T> {
 	readonly workspaceValue?: T;
 	readonly workspaceFolderValue?: T;
 	readonly memoryValue?: T;
+	readonly layoutValue?: T;
 	readonly policyValue?: T;
 	readonly value?: T;
 
@@ -99,6 +113,7 @@ export interface IConfigurationValue<T> {
 	readonly workspace?: IInspectValue<T>;
 	readonly workspaceFolder?: IInspectValue<T>;
 	readonly memory?: IInspectValue<T>;
+	readonly layout?: IInspectValue<T>;
 	readonly policy?: { value?: T };
 
 	readonly overrideIdentifiers?: string[];
@@ -122,6 +137,8 @@ export function getConfigValueInTarget<T>(configValue: IConfigurationValue<T>, s
 			return configValue.defaultValue;
 		case ConfigurationTarget.MEMORY:
 			return configValue.memoryValue;
+		case ConfigurationTarget.LAYOUT:
+			return configValue.layoutValue;
 		default:
 			assertNever(scope);
 	}
@@ -133,7 +150,8 @@ export function isConfigured<T>(configValue: IConfigurationValue<T>): configValu
 		configValue.userLocalValue !== undefined ||
 		configValue.userRemoteValue !== undefined ||
 		configValue.workspaceValue !== undefined ||
-		configValue.workspaceFolderValue !== undefined;
+		configValue.workspaceFolderValue !== undefined ||
+		configValue.layoutValue !== undefined;
 }
 
 export interface IConfigurationUpdateOptions {
@@ -145,6 +163,13 @@ export interface IConfigurationUpdateOptions {
 	 * How to handle dirty file when updating the configuration.
 	 */
 	handleDirtyFile?: 'save' | 'revert';
+	/**
+	 * The settings file of the named layout to write to when the target is {@link ConfigurationTarget.LAYOUT}.
+	 * Defaults to the settings file of the layout that is active when the value is updated. The write fails
+	 * if another layout, or none, is active when the write starts. A write that has started completes in
+	 * that layout, also if another layout becomes active meanwhile.
+	 */
+	layoutSettingsResource?: URI;
 }
 
 export interface IConfigurationService {
@@ -185,12 +210,12 @@ export interface IConfigurationService {
 	 * @param key setting to be updated
 	 * @param value The new value
 	 */
-	updateValue(key: string, value: any): Promise<void>;
-	updateValue(key: string, value: any, target: ConfigurationTarget): Promise<void>;
-	updateValue(key: string, value: any, overrides: IConfigurationOverrides | IConfigurationUpdateOverrides): Promise<void>;
-	updateValue(key: string, value: any, overrides: IConfigurationOverrides | IConfigurationUpdateOverrides, target: ConfigurationTarget, options?: IConfigurationUpdateOptions): Promise<void>;
+	updateValue(key: string, value: unknown): Promise<void>;
+	updateValue(key: string, value: unknown, target: ConfigurationTarget): Promise<void>;
+	updateValue(key: string, value: unknown, overrides: IConfigurationOverrides | IConfigurationUpdateOverrides): Promise<void>;
+	updateValue(key: string, value: unknown, overrides: IConfigurationOverrides | IConfigurationUpdateOverrides, target: ConfigurationTarget, options?: IConfigurationUpdateOptions): Promise<void>;
 
-	inspect<T>(key: string, overrides?: IConfigurationOverrides): IConfigurationValue<Readonly<T>>;
+	inspect<T>(key: string, overrides?: IConfigurationInspectOverrides): IConfigurationValue<Readonly<T>>;
 
 	reloadConfiguration(target?: ConfigurationTarget | IWorkspaceFolder): Promise<void>;
 
@@ -205,15 +230,15 @@ export interface IConfigurationService {
 }
 
 export interface IConfigurationModel {
-	contents: any;
+	contents: IStringDictionary<unknown>;
 	keys: string[];
 	overrides: IOverrides[];
-	raw?: IStringDictionary<any>;
+	raw?: ReadonlyArray<IStringDictionary<unknown>> | IStringDictionary<unknown>;
 }
 
 export interface IOverrides {
 	keys: string[];
-	contents: any;
+	contents: IStringDictionary<unknown>;
 	identifiers: string[];
 }
 
@@ -225,6 +250,10 @@ export interface IConfigurationData {
 	userRemote: IConfigurationModel;
 	workspace: IConfigurationModel;
 	folders: [UriComponents, IConfigurationModel][];
+	/**
+	 * Settings of the named layout that is active in the window.
+	 */
+	layout?: IConfigurationModel;
 }
 
 export interface IConfigurationCompareResult {
@@ -234,27 +263,30 @@ export interface IConfigurationCompareResult {
 	overrides: [string, string[]][];
 }
 
-export function toValuesTree(properties: { [qualifiedKey: string]: any }, conflictReporter: (message: string) => void): any {
+export function toValuesTree(properties: IStringDictionary<unknown>, conflictReporter: (message: string) => void): IStringDictionary<unknown> {
 	const root = Object.create(null);
 
 	for (const key in properties) {
-		addToValueTree(root, key, properties[key], conflictReporter);
+		if (Object.hasOwn(properties, key)) {
+			addToValueTree(root, key, properties[key], conflictReporter);
+		}
 	}
 
 	return root;
 }
 
-export function addToValueTree(settingsTreeRoot: any, key: string, value: any, conflictReporter: (message: string) => void): void {
+export function addToValueTree(settingsTreeRoot: IStringDictionary<unknown>, key: string, value: unknown, conflictReporter: (message: string) => void): void {
 	const segments = key.split('.');
 	const last = segments.pop()!;
 
-	let curr = settingsTreeRoot;
+	let curr: IStringDictionary<unknown> = settingsTreeRoot;
 	for (let i = 0; i < segments.length; i++) {
 		const s = segments[i];
-		let obj = curr[s];
+		let obj = Object.hasOwn(curr, s) ? curr[s] : undefined;
 		switch (typeof obj) {
 			case 'undefined':
-				obj = curr[s] = Object.create(null);
+				obj = Object.create(null);
+				json.setObjectProperty(curr, s, obj);
 				break;
 			case 'object':
 				if (obj === null) {
@@ -266,12 +298,12 @@ export function addToValueTree(settingsTreeRoot: any, key: string, value: any, c
 				conflictReporter(`Ignoring ${key} as ${segments.slice(0, i + 1).join('.')} is ${JSON.stringify(obj)}`);
 				return;
 		}
-		curr = obj;
+		curr = obj as IStringDictionary<unknown>;
 	}
 
 	if (typeof curr === 'object' && curr !== null) {
 		try {
-			curr[last] = value; // workaround https://github.com/microsoft/vscode/issues/13606
+			(curr as IStringDictionary<unknown>)[last] = value; // workaround https://github.com/microsoft/vscode/issues/13606
 		} catch (e) {
 			conflictReporter(`Ignoring ${key} as ${segments.join('.')} is ${JSON.stringify(curr)}`);
 		}
@@ -280,29 +312,30 @@ export function addToValueTree(settingsTreeRoot: any, key: string, value: any, c
 	}
 }
 
-export function removeFromValueTree(valueTree: any, key: string): void {
+export function removeFromValueTree(valueTree: IStringDictionary<unknown>, key: string): void {
 	const segments = key.split('.');
 	doRemoveFromValueTree(valueTree, segments);
 }
 
-function doRemoveFromValueTree(valueTree: any, segments: string[]): void {
+function doRemoveFromValueTree(valueTree: IStringDictionary<unknown> | unknown, segments: string[]): void {
 	if (!valueTree) {
 		return;
 	}
 
+	const valueTreeRecord = valueTree as IStringDictionary<unknown>;
 	const first = segments.shift()!;
 	if (segments.length === 0) {
 		// Reached last segment
-		delete valueTree[first];
+		delete valueTreeRecord[first];
 		return;
 	}
 
-	if (Object.keys(valueTree).indexOf(first) !== -1) {
-		const value = valueTree[first];
-		if (typeof value === 'object' && !Array.isArray(value)) {
+	if (Object.keys(valueTreeRecord).indexOf(first) !== -1) {
+		const value = valueTreeRecord[first];
+		if (typeof value === 'object' && value !== null && !Array.isArray(value)) {
 			doRemoveFromValueTree(value, segments);
-			if (Object.keys(value).length === 0) {
-				delete valueTree[first];
+			if (Object.keys(value as object).length === 0) {
+				delete valueTreeRecord[first];
 			}
 		}
 	}
@@ -311,32 +344,32 @@ function doRemoveFromValueTree(valueTree: any, segments: string[]): void {
 /**
  * A helper function to get the configuration value with a specific settings path (e.g. config.some.setting)
  */
-export function getConfigurationValue<T>(config: any, settingPath: string): T | undefined;
-export function getConfigurationValue<T>(config: any, settingPath: string, defaultValue: T): T;
-export function getConfigurationValue<T>(config: any, settingPath: string, defaultValue?: T): T | undefined {
-	function accessSetting(config: any, path: string[]): any {
-		let current = config;
+export function getConfigurationValue<T>(config: IStringDictionary<unknown>, settingPath: string): T | undefined;
+export function getConfigurationValue<T>(config: IStringDictionary<unknown>, settingPath: string, defaultValue: T): T;
+export function getConfigurationValue<T>(config: IStringDictionary<unknown>, settingPath: string, defaultValue?: T): T | undefined {
+	function accessSetting(config: IStringDictionary<unknown>, path: string[]): unknown {
+		let current: unknown = config;
 		for (const component of path) {
 			if (typeof current !== 'object' || current === null) {
 				return undefined;
 			}
-			current = current[component];
+			current = (current as IStringDictionary<unknown>)[component];
 		}
-		return <T>current;
+		return current as T;
 	}
 
 	const path = settingPath.split('.');
 	const result = accessSetting(config, path);
 
-	return typeof result === 'undefined' ? defaultValue : result;
+	return typeof result === 'undefined' ? defaultValue : result as T;
 }
 
-export function merge(base: any, add: any, overwrite: boolean): void {
+export function merge(base: IStringDictionary<unknown>, add: IStringDictionary<unknown>, overwrite: boolean): void {
 	Object.keys(add).forEach(key => {
 		if (key !== '__proto__') {
 			if (key in base) {
 				if (types.isObject(base[key]) && types.isObject(add[key])) {
-					merge(base[key], add[key], overwrite);
+					merge(base[key] as IStringDictionary<unknown>, add[key] as IStringDictionary<unknown>, overwrite);
 				} else if (overwrite) {
 					base[key] = add[key];
 				}

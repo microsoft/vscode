@@ -4,7 +4,6 @@
  *--------------------------------------------------------------------------------------------*/
 
 import * as assert from 'assert';
-import 'mocha';
 import { ExtensionContext, extensions, Uri } from 'vscode';
 
 suite('vscode API - globalState / workspaceState', () => {
@@ -13,8 +12,7 @@ suite('vscode API - globalState / workspaceState', () => {
 	suiteSetup(async () => {
 		// Trigger extension activation and grab the context as some tests depend on it
 		await extensions.getExtension('vscode.vscode-api-tests')?.activate();
-		// eslint-disable-next-line local/code-no-any-casts
-		extensionContext = (global as any).testExtensionContext;
+		extensionContext = global.testExtensionContext;
 	});
 
 	test('state basics', async () => {

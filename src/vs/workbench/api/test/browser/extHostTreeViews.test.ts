@@ -5,29 +5,43 @@
 
 import assert from 'assert';
 import * as sinon from 'sinon';
-import { Emitter } from '../../../../base/common/event.js';
+import { Emitter, Event } from '../../../../base/common/event.js';
 import { ExtHostTreeViews } from '../../common/extHostTreeViews.js';
 import { ExtHostCommands } from '../../common/extHostCommands.js';
-import { MainThreadTreeViewsShape, MainContext, MainThreadCommandsShape } from '../../common/extHost.protocol.js';
-import { TreeDataProvider, TreeItem } from 'vscode';
+import { MainThreadTreeViewsShape, MainContext, MainThreadCommandsShape, TreeChildrenGroupDto } from '../../common/extHost.protocol.js';
+import { TreeDataProvider, TreeItem, DataTransfer as ApiDataTransfer, DataTransferItem as ApiDataTransferItem, TreeDragAndDropController } from 'vscode';
 import { TestRPCProtocol } from '../common/testRPCProtocol.js';
 import { mock } from '../../../../base/test/common/mock.js';
-import { TreeItemCollapsibleState, ITreeItem, IRevealOptions } from '../../../common/views.js';
+import { TreeItemCollapsibleState, ITreeItem, IRevealOptions, TreeCommand } from '../../../common/views.js';
 import { NullLogService } from '../../../../platform/log/common/log.js';
 import type { IDisposable } from '../../../../base/common/lifecycle.js';
 import { nullExtensionDescription as extensionsDescription } from '../../../services/extensions/common/extensions.js';
 import { runWithFakedTimers } from '../../../../base/test/common/timeTravelScheduler.js';
 import { IExtHostTelemetry } from '../../common/extHostTelemetry.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
+import { DeferredPromise } from '../../../../base/common/async.js';
+import { CancellationToken, CancellationTokenSource } from '../../../../base/common/cancellation.js';
+import { TreeViewsDnDService } from '../../../../editor/common/services/treeViewsDnd.js';
+import { DataTransferItem } from '../../common/extHostTypes.js';
+import { hasKey } from '../../../../base/common/types.js';
+import { CancellationError } from '../../../../base/common/errors.js';
 
-function unBatchChildren(result: (number | ITreeItem)[][] | undefined): ITreeItem[] | undefined {
+function unBatchChildren(result: TreeChildrenGroupDto[] | undefined): readonly ITreeItem[] | undefined {
 	if (!result || result.length === 0) {
 		return undefined;
 	}
 	if (result.length > 1) {
 		throw new Error('Unexpected result length, all tests are unbatched.');
 	}
-	return result[0].slice(1) as ITreeItem[];
+	const group = result[0];
+	if (hasKey(group, { message: true })) {
+		throw new Error(group.message);
+	}
+	return group.slice(1) as readonly ITreeItem[];
+}
+
+function batchHandles(result: TreeChildrenGroupDto[] | undefined) {
+	return result?.map(group => hasKey(group, { message: true }) ? group : group.map(child => typeof child === 'number' ? child : child.handle));
 }
 
 suite('ExtHostTreeView', function () {
@@ -57,6 +71,7 @@ suite('ExtHostTreeView', function () {
 	}
 
 	let testObject: ExtHostTreeViews;
+	let extHostCommands: ExtHostCommands;
 	let target: RecordingShape;
 	let onDidChangeTreeNode: Emitter<{ key: string } | undefined>;
 	let onDidChangeTreeNodeWithId: Emitter<{ key: string }>;
@@ -85,7 +100,7 @@ suite('ExtHostTreeView', function () {
 			override $registerCommand() { }
 		});
 		target = new RecordingShape();
-		testObject = store.add(new ExtHostTreeViews(target, new ExtHostCommands(
+		extHostCommands = new ExtHostCommands(
 			rpcProtocol,
 			new NullLogService(),
 			new class extends mock<IExtHostTelemetry>() {
@@ -93,7 +108,8 @@ suite('ExtHostTreeView', function () {
 					return true;
 				}
 			}
-		), new NullLogService()));
+		);
+		testObject = store.add(new ExtHostTreeViews(target, extHostCommands, new NullLogService()));
 		onDidChangeTreeNode = new Emitter<{ key: string } | undefined>();
 		onDidChangeTreeNodeWithId = new Emitter<{ key: string }>();
 		testObject.createTreeView('testNodeTreeProvider', { treeDataProvider: aNodeTreeDataProvider() }, extensionsDescription);
@@ -101,6 +117,90 @@ suite('ExtHostTreeView', function () {
 		testObject.createTreeView('testNodeWithHighlightsTreeProvider', { treeDataProvider: aNodeWithHighlightedLabelTreeDataProvider() }, extensionsDescription);
 
 		return loadCompleteTree('testNodeTreeProvider');
+	});
+
+	async function prepareDragTransfer(handleDrag: TreeDragAndDropController<{ key: string }>['handleDrag'], handleDrop?: TreeDragAndDropController<{ key: string }>['handleDrop']) {
+		store.add(testObject.createTreeView('dragTransferTree', {
+			treeDataProvider: aNodeTreeDataProvider(),
+			dragAndDropController: { dragMimeTypes: ['text/plain'], dropMimeTypes: ['text/plain'], handleDrag, handleDrop }
+		}, extensionsDescription));
+		const children = unBatchChildren(await testObject.$getChildren('dragTransferTree'));
+		assert.ok(children?.length);
+		const service: TreeViewsDnDService<ApiDataTransfer> = Reflect.get(testObject, '_treeDragAndDropService');
+		const operations: Map<string, Promise<ApiDataTransfer | undefined>> = Reflect.get(service, '_dragOperations');
+		return { handle: children[0].handle, operations };
+	}
+
+	test('drag transfer remains available until it is consumed', async () => {
+		const state = await prepareDragTransfer((_items, transfer) => transfer.set('text/plain', new DataTransferItem('Owned transfer')));
+		const result = await testObject.$handleDrag('dragTransferTree', [state.handle], 'active-drag', CancellationToken.None);
+		assert.deepStrictEqual({ operations: state.operations.size, text: result?.items[0][1].asString }, { operations: 1, text: 'Owned transfer' });
+	});
+
+	test('drag transfer is released when canceled before provider completion', async () => {
+		const pending = new DeferredPromise<void>();
+		const state = await prepareDragTransfer(async (_items, transfer) => {
+			transfer.set('text/plain', new DataTransferItem('Owned transfer'));
+			await pending.p;
+		});
+		const cancellation = store.add(new CancellationTokenSource());
+		const creation = testObject.$handleDrag('dragTransferTree', [state.handle], 'canceled-drag', cancellation.token);
+		cancellation.cancel();
+		await pending.complete();
+		const result = await creation;
+		assert.deepStrictEqual({ operations: state.operations.size, result }, { operations: 0, result: undefined });
+	});
+
+	test('drag transfer is released when the provider rejects', async () => {
+		const state = await prepareDragTransfer(async () => { throw new Error('Expected drag provider failure'); });
+		await assert.rejects(testObject.$handleDrag('dragTransferTree', [state.handle], 'failed-drag', CancellationToken.None), /Expected drag provider failure/);
+		assert.strictEqual(state.operations.size, 0);
+	});
+
+	test('drag transfer release retires completed data without touching a live operation', async () => {
+		const state = await prepareDragTransfer((_items, transfer) => transfer.set('text/plain', new DataTransferItem('Owned transfer')));
+		await testObject.$handleDrag('dragTransferTree', [state.handle], 'retired-drag', CancellationToken.None);
+		await testObject.$handleDrag('dragTransferTree', [state.handle], 'live-drag', CancellationToken.None);
+		const live = state.operations.get('live-drag');
+		testObject.$releaseDragOperation('retired-drag');
+		testObject.$releaseDragOperation('retired-drag');
+		testObject.$releaseDragOperation('unknown-drag');
+		assert.deepStrictEqual({ keys: [...state.operations.keys()], sameLive: state.operations.get('live-drag') === live }, { keys: ['live-drag'], sameLive: true });
+	});
+
+	test('drag transfer release does not restore data after late provider completion', async () => {
+		const pending = new DeferredPromise<void>();
+		const state = await prepareDragTransfer(async (_items, transfer) => {
+			transfer.set('text/plain', new DataTransferItem('Owned transfer'));
+			await pending.p;
+		});
+		const creation = testObject.$handleDrag('dragTransferTree', [state.handle], 'retired-drag', CancellationToken.None);
+		testObject.$releaseDragOperation('retired-drag');
+		assert.strictEqual(state.operations.size, 0);
+		await pending.complete();
+		await creation;
+		assert.strictEqual(state.operations.size, 0);
+	});
+
+	test('drag transfer release does not accumulate over repeated completed cancellations', async () => {
+		const state = await prepareDragTransfer((_items, transfer) => transfer.set('text/plain', new DataTransferItem('Owned transfer')));
+		for (let index = 0; index < 37; index++) {
+			const uuid = `retired-drag-${index}`;
+			await testObject.$handleDrag('dragTransferTree', [state.handle], uuid, CancellationToken.None);
+			testObject.$releaseDragOperation(uuid);
+		}
+		assert.strictEqual(state.operations.size, 0);
+	});
+
+	test('drag transfer consumption preserves original item identity for a successful drop', async () => {
+		const original = new DataTransferItem({ label: 'Owned transfer' });
+		let dropped: ApiDataTransferItem | undefined;
+		const state = await prepareDragTransfer((_items, transfer) => transfer.set('text/plain', original), async (_target, transfer) => {
+			dropped = transfer.get('text/plain');
+		});
+		await testObject.$handleDrag('dragTransferTree', [state.handle], 'successful-drag', CancellationToken.None);
+		await testObject.$handleDrop('dragTransferTree', 0, { items: [] }, undefined, CancellationToken.None, 'successful-drag', 'dragTransferTree', [state.handle]);
+		assert.deepStrictEqual({ operations: state.operations.size, originalItem: dropped === original }, { operations: 0, originalItem: true });
 	});
 
 	test('construct node tree', () => {
@@ -204,7 +304,7 @@ suite('ExtHostTreeView', function () {
 			});
 	});
 
-	test('error is thrown if id is not unique', (done) => {
+	test('duplicate id across siblings is handled gracefully', (done) => {
 		tree['a'] = {
 			'aa': {},
 		};
@@ -212,7 +312,6 @@ suite('ExtHostTreeView', function () {
 			'aa': {},
 			'ba': {}
 		};
-		let caughtExpectedError = false;
 		store.add(target.onRefresh.event(() => {
 			testObject.$getChildren('testNodeWithIdTreeProvider')
 				.then(elements => {
@@ -220,12 +319,52 @@ suite('ExtHostTreeView', function () {
 					assert.deepStrictEqual(actuals, ['1/a', '1/b']);
 					return testObject.$getChildren('testNodeWithIdTreeProvider', ['1/a'])
 						.then(() => testObject.$getChildren('testNodeWithIdTreeProvider', ['1/b']))
-						.then(() => assert.fail('Should fail with duplicate id'))
-						.catch(() => caughtExpectedError = true)
-						.finally(() => caughtExpectedError ? done() : assert.fail('Expected duplicate id error not thrown.'));
-				});
+						.then(elements => {
+							// Children of 'b' should include both 'aa' and 'ba'
+							const children = unBatchChildren(elements)?.map(e => e.handle);
+							assert.deepStrictEqual(children, ['1/aa', '1/ba']);
+							done();
+						});
+				}).catch(done);
 		}));
 		onDidChangeTreeNode.fire(undefined);
+	});
+
+	test('different element instances with same id are replaced gracefully', async () => {
+		// Simulates the race condition: two concurrent getChildren calls return
+		// different element objects that map to the same tree item ID. The second
+		// call should replace the first's registration without error.
+		let callCount = 0;
+		const element1 = { key: 'x' };
+		const element2 = { key: 'x' };
+
+		const treeView = testObject.createTreeView('testRaceProvider', {
+			treeDataProvider: {
+				getChildren: (): { key: string }[] => {
+					callCount++;
+					// Return a different object instance each time
+					return callCount === 1 ? [element1] : [element2];
+				},
+				getTreeItem: (element: { key: string }): TreeItem => {
+					return { label: { label: element.key }, id: 'same-id', collapsibleState: TreeItemCollapsibleState.None };
+				},
+				onDidChangeTreeData: onDidChangeTreeNode.event,
+			}
+		}, extensionsDescription);
+
+		store.add(treeView);
+
+		// First fetch — registers element1 with id 'same-id'
+		const first = await testObject.$getChildren('testRaceProvider');
+		const firstChildren = unBatchChildren(first);
+		assert.strictEqual(firstChildren?.length, 1);
+		assert.strictEqual(firstChildren![0].handle, '1/same-id');
+
+		// Second fetch — different element instance, same id. Should not throw.
+		const second = await testObject.$getChildren('testRaceProvider');
+		const secondChildren = unBatchChildren(second);
+		assert.strictEqual(secondChildren?.length, 1);
+		assert.strictEqual(secondChildren![0].handle, '1/same-id');
 	});
 
 	test('refresh root', function (done) {
@@ -338,6 +477,37 @@ suite('ExtHostTreeView', function () {
 		}));
 		onDidChangeTreeNode.fire(getNode('a'));
 	});
+
+	test('refresh an element whose getTreeItem fails keeps its item and fetches its children again', () => runWithFakedTimers({}, async () => {
+		const onDidChange = store.add(new Emitter<string>());
+		let children = ['a'];
+		let failing = false;
+		testObject.createTreeView<string>('refreshFailureTreeProvider', {
+			treeDataProvider: {
+				getChildren: key => key ? children : ['p'],
+				getTreeItem: key => {
+					if (key === 'p' && failing) {
+						throw new Error('Expected failure');
+					}
+					return { label: key, collapsibleState: key === 'p' ? TreeItemCollapsibleState.Expanded : TreeItemCollapsibleState.None };
+				},
+				onDidChangeTreeData: onDidChange.event
+			}
+		}, extensionsDescription);
+		const [parent] = unBatchChildren(await testObject.$getChildren('refreshFailureTreeProvider'))!;
+		await testObject.$getChildren('refreshFailureTreeProvider', [parent.handle]);
+
+		failing = true;
+		children = ['b'];
+		const refreshed = Event.toPromise(target.onRefresh.event);
+		onDidChange.fire('p');
+		const itemsToRefresh = await refreshed;
+
+		assert.deepStrictEqual({
+			refreshed: Object.values(itemsToRefresh).map(item => item.handle),
+			children: unBatchChildren(await testObject.$getChildren('refreshFailureTreeProvider', [parent.handle]))?.map(child => child.handle)
+		}, { refreshed: ['0/0:p'], children: ['0/0:p/0:b'] });
+	}));
 
 	test('refresh calls are throttled on roots', () => {
 		return runWithEventMerging((resolve) => {
@@ -499,6 +669,147 @@ suite('ExtHostTreeView', function () {
 			});
 	});
 
+	for (const failure of ['getTreeItem throws', 'registering the tree item throws'] as const) {
+		test(`a failing child only fails its own parent in a batched request: ${failure}`, async () => {
+			const children: Record<string, string[]> = { p1: ['a'], p2: ['b', 'broken'], p3: ['c'] };
+			testObject.createTreeView<string>('batchFailureTreeProvider', {
+				treeDataProvider: {
+					getChildren: key => key ? children[key] ?? [] : Object.keys(children),
+					getTreeItem: key => {
+						if (key !== 'broken') {
+							return { label: key, collapsibleState: children[key] ? TreeItemCollapsibleState.Expanded : TreeItemCollapsibleState.None };
+						}
+						if (failure === 'getTreeItem throws') {
+							throw new Error('ENOENT: broken');
+						}
+						return { get label(): string { throw new Error('ENOENT: broken'); } };
+					}
+				}
+			}, extensionsDescription);
+			const roots = unBatchChildren(await testObject.$getChildren('batchFailureTreeProvider'))!.map(root => root.handle);
+
+			const batch = await testObject.$getChildren('batchFailureTreeProvider', roots);
+			// Requesting the failed parent again fails again, instead of returning the children registered before the failure
+			const retry = await testObject.$getChildren('batchFailureTreeProvider', [roots[1]]);
+
+			assert.deepStrictEqual({ batch: batchHandles(batch), retry: batchHandles(retry) }, {
+				batch: [[0, '0/0:p1/0:a'], { index: 1, message: 'ENOENT: broken' }, [2, '0/0:p3/0:c']],
+				retry: [{ index: 0, message: 'ENOENT: broken' }]
+			});
+		});
+	}
+
+	test('a canceled children request is not reported as an error in a batched request', async () => {
+		const children: Record<string, string[]> = { p1: ['a'], p2: ['b'], p3: ['c'] };
+		testObject.createTreeView<string>('batchCancellationTreeProvider', {
+			treeDataProvider: {
+				getChildren: key => {
+					if (key === 'p2') {
+						throw new CancellationError();
+					}
+					return key ? children[key] ?? [] : Object.keys(children);
+				},
+				getTreeItem: key => ({ label: key, collapsibleState: children[key] ? TreeItemCollapsibleState.Expanded : TreeItemCollapsibleState.None })
+			}
+		}, extensionsDescription);
+		const roots = unBatchChildren(await testObject.$getChildren('batchCancellationTreeProvider'))!.map(root => root.handle);
+
+		const batch = await testObject.$getChildren('batchCancellationTreeProvider', roots);
+
+		assert.deepStrictEqual(batchHandles(batch), [[0, '0/0:p1/0:a'], [2, '0/0:p3/0:c']]);
+	});
+
+	test('dispose and re-register tree view', async () => {
+		const disposeTreeSpy = sinon.spy(target, '$disposeTree');
+		const registerSpy = sinon.spy(target, '$registerTreeViewDataProvider');
+
+		// Create, dispose, and re-register a tree view with the same id
+		const treeView1 = testObject.createTreeView('reRegisterTreeProvider', { treeDataProvider: aNodeTreeDataProvider() }, extensionsDescription);
+		treeView1.dispose();
+		const treeView2 = testObject.createTreeView('reRegisterTreeProvider', { treeDataProvider: aNodeTreeDataProvider() }, extensionsDescription);
+
+		// Let all pending microtasks (the async dispose) settle
+		await new Promise<void>(r => setTimeout(r, 0));
+
+		// The new view should work — $getChildren should return results, not reject
+		const elements = await testObject.$getChildren('reRegisterTreeProvider');
+		assert.deepStrictEqual(unBatchChildren(elements)?.map(e => e.handle), ['0/0:a', '0/0:b']);
+
+		// $registerTreeViewDataProvider should have been called twice (once per createTreeView)
+		assert.strictEqual(registerSpy.callCount, 2);
+		// $disposeTree should NOT have been called — the old async dispose should detect it was replaced
+		assert.strictEqual(disposeTreeSpy.callCount, 0);
+
+		treeView2.dispose();
+	});
+
+	/**
+	 * Fires a root change on a view-specific event and waits until the view has refreshed.
+	 * The suite's shared change events also refresh the views created in setup.
+	 */
+	async function refreshRoot(onDidChange: Emitter<{ key: string } | undefined>): Promise<void> {
+		const refreshed = Event.toPromise(target.onRefresh.event);
+		onDidChange.fire(undefined);
+		await refreshed;
+	}
+
+	test('repeated root refreshes do not grow the tree view store (#346620)', () => runWithFakedTimers({}, async () => {
+		const onDidChange = store.add(new Emitter<{ key: string } | undefined>());
+		const treeView = testObject.createTreeView('leakTestProvider', { treeDataProvider: { ...aNodeTreeDataProvider(), onDidChangeTreeData: onDidChange.event } }, extensionsDescription);
+		const treeViews: Map<string, IDisposable> = Reflect.get(testObject, '_treeViews');
+		const viewStore: { _toDispose: Set<IDisposable> } = Reflect.get(treeViews.get('leakTestProvider')!, '_store');
+
+		await testObject.$getChildren('leakTestProvider');
+		await refreshRoot(onDidChange);
+		await testObject.$getChildren('leakTestProvider');
+		const sizeAfterFirstRefresh = viewStore._toDispose.size;
+		for (let i = 0; i < 5; i++) {
+			await refreshRoot(onDidChange);
+			await testObject.$getChildren('leakTestProvider');
+		}
+
+		assert.strictEqual(viewStore._toDispose.size, sizeAfterFirstRefresh);
+		await treeView.dispose();
+	}));
+
+	test('tree nodes replaced by a duplicate element are released on refresh and dispose', () => runWithFakedTimers({}, async () => {
+		const onDidChange = store.add(new Emitter<{ key: string } | undefined>());
+		const shared = { key: 'shared' };
+		const treeView = testObject.createTreeView<{ key: string }>('duplicateElementTreeProvider', {
+			treeDataProvider: {
+				getChildren: element => element ? (element === shared ? [] : [shared]) : [{ key: 'p1' }, { key: 'p2' }],
+				getTreeItem: element => ({
+					label: element.key,
+					collapsibleState: element === shared ? TreeItemCollapsibleState.None : TreeItemCollapsibleState.Collapsed,
+					command: { command: 'testCommand', title: 'Test', arguments: [element.key] }
+				}),
+				onDidChangeTreeData: onDidChange.event
+			}
+		}, extensionsDescription);
+		// Expanding both parents creates a node for the shared element under each of them. The second node replaces the first in the element cache.
+		const expandSharedCommands = async () => {
+			const commands: TreeCommand[] = [];
+			for (const root of unBatchChildren(await testObject.$getChildren('duplicateElementTreeProvider'))!) {
+				commands.push(unBatchChildren(await testObject.$getChildren('duplicateElementTreeProvider', [root.handle]))![0].command!);
+			}
+			return commands;
+		};
+		const isCached = (commands: TreeCommand[]) => commands.map(command => extHostCommands.converter.fromInternal(command) !== undefined);
+
+		const initialCommands = await expandSharedCommands();
+		await refreshRoot(onDidChange);
+		await expandSharedCommands();
+		await refreshRoot(onDidChange);
+		const latestCommands = await expandSharedCommands();
+		const initialCachedAfterRefreshes = isCached(initialCommands);
+		await treeView.dispose();
+
+		assert.deepStrictEqual(
+			{ initialCachedAfterRefreshes, latestCachedAfterDispose: isCached(latestCommands) },
+			{ initialCachedAfterRefreshes: [false, false], latestCachedAfterDispose: [false, false] }
+		);
+	}));
+
 	test('reveal will throw an error if getParent is not implemented', () => {
 		const treeView = testObject.createTreeView('treeDataProvider', { treeDataProvider: aNodeTreeDataProvider() }, extensionsDescription);
 		return treeView.reveal({ key: 'a' })
@@ -510,7 +821,7 @@ suite('ExtHostTreeView', function () {
 		const treeView = testObject.createTreeView('treeDataProvider', { treeDataProvider: aCompleteNodeTreeDataProvider() }, extensionsDescription);
 		const expected = {
 			item:
-				{ handle: '0/0:a', label: { label: 'a' }, collapsibleState: TreeItemCollapsibleState.Collapsed },
+			{ handle: '0/0:a', label: { label: 'a' }, collapsibleState: TreeItemCollapsibleState.Collapsed },
 			parentChain: []
 		};
 		return treeView.reveal({ key: 'a' })
@@ -661,12 +972,7 @@ suite('ExtHostTreeView', function () {
 
 	function loadCompleteTree(treeId: string, element?: string): Promise<null> {
 		return testObject.$getChildren(treeId, element ? [element] : undefined)
-			.then(elements => {
-				if (!elements || elements?.length === 0) {
-					return null;
-				}
-				return elements[0].slice(1).map(e => loadCompleteTree(treeId, (e as ITreeItem).handle));
-			})
+			.then(elements => unBatchChildren(elements)?.map(e => loadCompleteTree(treeId, e.handle)))
 			.then(() => null);
 	}
 

@@ -5,14 +5,16 @@
 
 import fs from 'fs';
 import path from 'path';
-import type * as ts from 'typescript';
-import { IFileMap, TypeScriptLanguageServiceHost } from './typeScriptLanguageServiceHost';
+import * as ts from 'typescript';
+import { type IFileMap, TypeScriptLanguageServiceHost } from './typeScriptLanguageServiceHost.ts';
 
-enum ShakeLevel {
-	Files = 0,
-	InnerFile = 1,
-	ClassMembers = 2
-}
+const ShakeLevel = Object.freeze({
+	Files: 0,
+	InnerFile: 1,
+	ClassMembers: 2
+});
+
+type ShakeLevel = typeof ShakeLevel[keyof typeof ShakeLevel];
 
 export function toStringShakeLevel(shakeLevel: ShakeLevel): string {
 	switch (shakeLevel) {
@@ -55,6 +57,11 @@ export interface ITreeShakingOptions {
 	 * regex pattern to ignore certain imports e.g. `.css` imports
 	 */
 	importIgnorePattern: RegExp;
+
+	/**
+	 * Rewrites each source file before it is shaken, e.g. to select Monaco-only code.
+	 */
+	transformSource?: (fileName: string, contents: string) => string;
 }
 
 export interface ITreeShakingResult {
@@ -77,7 +84,6 @@ function printDiagnostics(options: ITreeShakingOptions, diagnostics: ReadonlyArr
 }
 
 export function shake(options: ITreeShakingOptions): ITreeShakingResult {
-	const ts = require('typescript') as typeof import('typescript');
 	const languageService = createTypeScriptLanguageService(ts, options);
 	const program = languageService.getProgram()!;
 
@@ -108,11 +114,15 @@ export function shake(options: ITreeShakingOptions): ITreeShakingResult {
 function createTypeScriptLanguageService(ts: typeof import('typescript'), options: ITreeShakingOptions): ts.LanguageService {
 	// Discover referenced files
 	const FILES: IFileMap = new Map();
+	const read = (filePath: string) => {
+		const contents = fs.readFileSync(filePath).toString();
+		return options.transformSource ? options.transformSource(filePath, contents) : contents;
+	};
 
 	// Add entrypoints
 	options.entryPoints.forEach(entryPoint => {
 		const filePath = path.join(options.sourcesRoot, entryPoint);
-		FILES.set(path.normalize(filePath), fs.readFileSync(filePath).toString());
+		FILES.set(path.normalize(filePath), read(filePath));
 	});
 
 	// Add fake usage files
@@ -128,7 +138,7 @@ function createTypeScriptLanguageService(ts: typeof import('typescript'), option
 
 	const basePath = path.join(options.sourcesRoot, '..');
 	const compilerOptions = ts.convertCompilerOptionsFromJson(options.compilerOptions, basePath).options;
-	const host = new TypeScriptLanguageServiceHost(ts, FILES, compilerOptions);
+	const host = new TypeScriptLanguageServiceHost(ts, FILES, compilerOptions, options.transformSource);
 	return ts.createLanguageService(host);
 }
 
@@ -136,11 +146,12 @@ function createTypeScriptLanguageService(ts: typeof import('typescript'), option
 
 //#region Tree Shaking
 
-const enum NodeColor {
-	White = 0,
-	Gray = 1,
-	Black = 2
-}
+const NodeColor = Object.freeze({
+	White: 0,
+	Gray: 1,
+	Black: 2
+});
+type NodeColor = typeof NodeColor[keyof typeof NodeColor];
 
 type ObjectLiteralElementWithName = ts.ObjectLiteralElement & { name: ts.PropertyName; parent: ts.ObjectLiteralExpression | ts.JsxAttributes };
 
@@ -755,10 +766,16 @@ function findSymbolFromHeritageType(ts: typeof import('typescript'), checker: ts
 }
 
 class SymbolImportTuple {
+	public readonly symbol: ts.Symbol | null;
+	public readonly symbolImportNode: ts.Declaration | null;
+
 	constructor(
-		public readonly symbol: ts.Symbol | null,
-		public readonly symbolImportNode: ts.Declaration | null
-	) { }
+		symbol: ts.Symbol | null,
+		symbolImportNode: ts.Declaration | null
+	) {
+		this.symbol = symbol;
+		this.symbolImportNode = symbolImportNode;
+	}
 }
 
 /**

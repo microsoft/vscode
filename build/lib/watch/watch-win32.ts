@@ -7,11 +7,12 @@ import path from 'path';
 import cp from 'child_process';
 import fs from 'fs';
 import File from 'vinyl';
-import es from 'event-stream';
-import filter from 'gulp-filter';
+import { through, mapStreamSync, mapStream } from '../streams.ts';
+import { filter, type FileFunction } from '../gulp/facade.ts';
 import { Stream } from 'stream';
+import { fileURLToPath } from 'url';
 
-const watcherPath = path.join(__dirname, 'watcher.exe');
+const watcherPath = path.join(typeof __dirname !== 'undefined' ? __dirname : path.dirname(fileURLToPath(import.meta.url)), 'watcher.exe');
 
 function toChangeType(type: '0' | '1' | '2'): 'change' | 'add' | 'unlink' {
 	switch (type) {
@@ -22,7 +23,7 @@ function toChangeType(type: '0' | '1' | '2'): 'change' | 'add' | 'unlink' {
 }
 
 function watch(root: string): Stream {
-	const result = es.through();
+	const result = through();
 	let child: cp.ChildProcess | null = cp.spawn(watcherPath, [root]);
 
 	child.stdout!.on('data', function (data) {
@@ -33,7 +34,7 @@ function watch(root: string): Stream {
 				continue;
 			}
 
-			const changeType = <'0' | '1' | '2'>line[0];
+			const changeType = line[0] as '0' | '1' | '2';
 			const changePath = line.substr(2);
 
 			// filter as early as possible
@@ -70,7 +71,7 @@ function watch(root: string): Stream {
 
 const cache: { [cwd: string]: Stream } = Object.create(null);
 
-module.exports = function (pattern: string | string[] | filter.FileFunction, options?: { cwd?: string; base?: string; dot?: boolean }) {
+export default function (pattern: string | string[] | FileFunction, options?: { cwd?: string; base?: string; dot?: boolean }) {
 	options = options || {};
 
 	const cwd = path.normalize(options.cwd || process.cwd());
@@ -80,7 +81,7 @@ module.exports = function (pattern: string | string[] | filter.FileFunction, opt
 		watcher = cache[cwd] = watch(cwd);
 	}
 
-	const rebase = !options.base ? es.through() : es.mapSync(function (f: File) {
+	const rebase = !options.base ? through() : mapStreamSync(function (f: File) {
 		f.base = options!.base!;
 		return f;
 	});
@@ -88,7 +89,7 @@ module.exports = function (pattern: string | string[] | filter.FileFunction, opt
 	return watcher
 		.pipe(filter(['**', '!.git{,/**}'], { dot: options.dot })) // ignore all things git
 		.pipe(filter(pattern, { dot: options.dot }))
-		.pipe(es.map(function (file: File, cb) {
+		.pipe(mapStream(function (file: File, cb) {
 			fs.stat(file.path, function (err, stat) {
 				if (err && err.code === 'ENOENT') { return cb(undefined, file); }
 				if (err) { return cb(); }
@@ -105,4 +106,4 @@ module.exports = function (pattern: string | string[] | filter.FileFunction, opt
 			});
 		}))
 		.pipe(rebase);
-};
+}

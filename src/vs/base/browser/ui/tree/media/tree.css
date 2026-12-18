@@ -70,6 +70,8 @@
 .monaco-tl-twistie.codicon-tree-item-loading::before {
 	/* Use steps to throttle FPS to reduce CPU usage */
 	animation: codicon-spin 1.25s steps(30) infinite;
+	/* Ensure rotation happens around exact center to prevent wobble */
+	transform-origin: center center;
 }
 
 .monaco-tree-type-filter {
@@ -142,7 +144,8 @@
 }
 
 .monaco-list .monaco-scrollable-element .monaco-tree-sticky-container .monaco-tree-sticky-row:hover{
-	background-color: var(--vscode-list-hoverBackground) !important;
+	/* Layer the hover color over the opaque row background so a translucent hover color does not reveal the rows underneath */
+	background-image: linear-gradient(var(--vscode-list-hoverBackground), var(--vscode-list-hoverBackground));
 	cursor: pointer;
 }
 

@@ -101,15 +101,8 @@ export class InstantiationService implements IInstantiationService {
 
 					const result = this._getOrCreateServiceInstance(id, _trace);
 					if (!result) {
-						throw new Error(`[invokeFunction] unknown service '${id}'`);
+						this._throwIfStrict(`[invokeFunction] unknown service '${id}'`, false);
 					}
-					return result;
-				},
-				getIfExists: <T>(id: ServiceIdentifier<T>) => {
-					if (_done) {
-						throw illegalState('service accessor is only valid during the invocation of its target method');
-					}
-					const result = this._getOrCreateServiceInstance(id, _trace);
 					return result;
 				}
 			};
@@ -273,7 +266,7 @@ export class InstantiationService implements IInstantiationService {
 			for (const { data } of roots) {
 				// Repeat the check for this still being a service sync descriptor. That's because
 				// instantiating a dependency might have side-effect and recursively trigger instantiation
-				// so that some dependencies are now fullfilled already.
+				// so that some dependencies are now fulfilled already.
 				const instanceOrDesc = this._getServiceInstanceOrDescriptor(data.id);
 				if (instanceOrDesc instanceof SyncDescriptor) {
 					// create instance and overwrite the service collections

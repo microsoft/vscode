@@ -3,6 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import { equals } from '../../../../base/common/arrays.js';
 import { Emitter, Event } from '../../../../base/common/event.js';
 import { autorun, IReader, observableValue } from '../../../../base/common/observable.js';
 import { setTimeout0 } from '../../../../base/common/platform.js';
@@ -30,16 +31,21 @@ export class QuickTree<T extends IQuickTreeItem> extends QuickInput implements I
 	readonly onDidChangeValue = Event.fromObservable(this._value, this._store);
 	readonly onDidChangeActive = Event.fromObservable(this._activeItems, this._store);
 
-	private readonly _onDidChangeCheckedLeafItems = new Emitter<T[]>();
+	private readonly _onDidChangeCheckedLeafItems = this._register(new Emitter<T[]>());
 	readonly onDidChangeCheckedLeafItems: Event<T[]> = this._onDidChangeCheckedLeafItems.event;
 
+	private readonly _onDidChangeCheckboxState = this._register(new Emitter<T>());
+	readonly onDidChangeCheckboxState: Event<T> = this._onDidChangeCheckboxState.event;
+
+	private readonly _onDidAcceptEmitter = this._register(new Emitter<void>());
 	readonly onDidAccept: Event<void>;
 
 	constructor(ui: QuickInputUI) {
 		super(ui);
-		this.onDidAccept = ui.onDidAccept;
+		this.onDidAccept = Event.any(ui.onDidAccept, this._onDidAcceptEmitter.event);
 		this._registerAutoruns();
 		this._register(ui.tree.onDidChangeCheckedLeafItems(e => this._onDidChangeCheckedLeafItems.fire(e as T[])));
+		this._register(ui.tree.onDidChangeCheckboxState(e => this._onDidChangeCheckboxState.fire(e.item as T)));
 		// Sync active items with tree focus changes
 		this._register(ui.tree.tree.onDidChangeFocus(e => {
 			this._activeItems.set(ui.tree.getActiveItems() as T[], undefined);
@@ -86,9 +92,6 @@ export class QuickTree<T extends IQuickTreeItem> extends QuickInput implements I
 		return this.ui.tree.tree.getParentElement(element) as T ?? undefined;
 	}
 
-	setCheckboxState(element: T, checked: boolean | 'mixed'): void {
-		this.ui.tree.check(element, checked);
-	}
 	expand(element: T): void {
 		this.ui.tree.tree.expand(element);
 	}
@@ -100,6 +103,11 @@ export class QuickTree<T extends IQuickTreeItem> extends QuickInput implements I
 	}
 	focusOnInput(): void {
 		this.ui.inputBox.setFocus();
+	}
+
+	reveal(element: T): void {
+		this.ui.tree.tree.reveal(element);
+		this.ui.tree.tree.setFocus([element]);
 	}
 
 	override show() {
@@ -217,6 +225,11 @@ export class QuickTree<T extends IQuickTreeItem> extends QuickInput implements I
 		this.registerVisibleAutorun((reader) => {
 			const itemTree = this._itemTree.read(reader);
 			this.ui.tree.setTreeData(itemTree);
+			// Replacing the items updates the tree focus without firing onDidChangeFocus
+			const activeItems = this.ui.tree.getActiveItems() as T[];
+			if (!equals(activeItems, this._activeItems.get())) {
+				this._activeItems.set(activeItems, undefined);
+			}
 		});
 	}
 
@@ -239,7 +252,6 @@ export class QuickTree<T extends IQuickTreeItem> extends QuickInput implements I
 	 * @param inBackground Whether you are accepting an item in the background and keeping the picker open.
 	 */
 	accept(_inBackground?: boolean): void {
-		// No-op for now since we expect only multi-select quick trees which don't need
-		// the speed of accept.
+		this._onDidAcceptEmitter.fire();
 	}
 }

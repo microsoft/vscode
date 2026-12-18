@@ -3,7 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { $, addDisposableListener, Dimension, DragAndDropObserver, EventType, getWindow, isAncestor } from '../../../../base/browser/dom.js';
+import { $, addDisposableListener, Dimension, DragAndDropObserver, EventType, getActiveElement, getWindow, isAncestor, isHTMLElement } from '../../../../base/browser/dom.js';
 import { StandardMouseEvent } from '../../../../base/browser/mouseEvent.js';
 import { EventType as TouchEventType, Gesture } from '../../../../base/browser/touch.js';
 import { IActionViewItem } from '../../../../base/browser/ui/actionbar/actionbar.js';
@@ -38,7 +38,7 @@ import { IAddedViewDescriptorRef, ICustomViewDescriptor, IView, IViewContainerMo
 import { IViewsService } from '../../../services/views/common/viewsService.js';
 import { FocusedViewContext } from '../../../common/contextkeys.js';
 import { IExtensionService } from '../../../services/extensions/common/extensions.js';
-import { isHorizontal, IWorkbenchLayoutService, LayoutSettings } from '../../../services/layout/browser/layoutService.js';
+import { COMPACT_FLOATING_PANEL_MARGIN, FLOATING_PANEL_MARGIN, isHorizontal, IWorkbenchLayoutService, LayoutSettings, Position } from '../../../services/layout/browser/layoutService.js';
 import { IBaseActionViewItemOptions } from '../../../../base/browser/ui/actionbar/actionViewItems.js';
 import { ILogService } from '../../../../platform/log/common/log.js';
 import { ViewContainerMenuActions } from './viewMenuActions.js';
@@ -292,15 +292,21 @@ export class ViewPaneContainer<MementoType extends object = object> extends Comp
 
 	readonly viewContainer: ViewContainer;
 	private lastFocusedPane: ViewPane | undefined;
+	private focusPreparation: (() => void) | undefined;
 	private lastMergedCollapsedPane: ViewPane | undefined;
 	private paneItems: IViewPaneItem[] = [];
 	private paneview?: PaneView;
+	private sizeToContent = false;
+	private readonly _onDidChangeOptimalHeight = this._register(new Emitter<void>());
+	readonly onDidChangeOptimalHeight = this._onDidChangeOptimalHeight.event;
 
 	private visible: boolean = false;
 
 	private areExtensionsReady: boolean = false;
 
 	private didLayout = false;
+	/** Whether the panes get the sizes of their views as the view pane container next lays out, rather than keep theirs, as a stored state of the views applied while it did not show. */
+	private restoreViewSizesOnLayout = false;
 	private dimension: Dimension | undefined;
 	private _boundarySashes: IBoundarySashes | undefined;
 
@@ -396,7 +402,7 @@ export class ViewPaneContainer<MementoType extends object = object> extends Comp
 		this._register(Gesture.addTarget(parent));
 		this._register(addDisposableListener(parent, TouchEventType.Contextmenu, (e: MouseEvent) => this.showContextMenu(new StandardMouseEvent(getWindow(parent), e))));
 
-		this._menuActions = this._register(this.instantiationService.createInstance(ViewContainerMenuActions, this.paneview.element, this.viewContainer));
+		this._menuActions = this._register(this.instantiationService.createInstance(ViewContainerMenuActions, this.paneview.element, this.viewContainer, undefined));
 		this._register(this._menuActions.onDidChange(() => this.updateTitleArea()));
 
 		let overlay: ViewPaneDropOverlay | undefined;
@@ -421,98 +427,101 @@ export class ViewPaneContainer<MementoType extends object = object> extends Comp
 
 		let bounds: BoundingRect;
 
-		this._register(CompositeDragAndDropObserver.INSTANCE.registerTarget(parent, {
-			onDragEnter: (e) => {
-				bounds = getOverlayBounds();
-				if (overlay?.disposed) {
-					overlay = undefined;
-				}
-
-				if (!overlay && inBounds(bounds, e.eventData)) {
-					const dropData = e.dragAndDropData.getData();
-					if (dropData.type === 'view') {
-
-						const oldViewContainer = this.viewDescriptorService.getViewContainerByViewId(dropData.id);
-						const viewDescriptor = this.viewDescriptorService.getViewDescriptorById(dropData.id);
-
-						if (oldViewContainer !== this.viewContainer && (!viewDescriptor || !viewDescriptor.canMoveView || this.viewContainer.rejectAddedViews)) {
-							return;
-						}
-
-						overlay = new ViewPaneDropOverlay(parent, undefined, bounds, this.viewDescriptorService.getViewContainerLocation(this.viewContainer)!, this.themeService);
+		if (this.viewDescriptorService.canMoveViews()) {
+			this._register(CompositeDragAndDropObserver.INSTANCE.registerTarget(parent, {
+				onDragEnter: (e) => {
+					bounds = getOverlayBounds();
+					if (overlay?.disposed) {
+						overlay = undefined;
 					}
 
-					if (dropData.type === 'composite' && dropData.id !== this.viewContainer.id) {
-						const container = this.viewDescriptorService.getViewContainerById(dropData.id)!;
-						const viewsToMove = this.viewDescriptorService.getViewContainerModel(container).allViewDescriptors;
+					if (!overlay && inBounds(bounds, e.eventData)) {
+						const dropData = e.dragAndDropData.getData();
+						if (dropData.type === 'view') {
 
-						if (!viewsToMove.some(v => !v.canMoveView) && viewsToMove.length > 0) {
+							const oldViewContainer = this.viewDescriptorService.getViewContainerByViewId(dropData.id);
+							const viewDescriptor = this.viewDescriptorService.getViewDescriptorById(dropData.id);
+
+							if (oldViewContainer !== this.viewContainer && (!viewDescriptor || !viewDescriptor.canMoveView || this.viewContainer.rejectAddedViews)) {
+								return;
+							}
+
 							overlay = new ViewPaneDropOverlay(parent, undefined, bounds, this.viewDescriptorService.getViewContainerLocation(this.viewContainer)!, this.themeService);
 						}
-					}
-				}
-			},
-			onDragOver: (e) => {
-				if (overlay?.disposed) {
-					overlay = undefined;
-				}
 
-				if (overlay && !inBounds(bounds, e.eventData)) {
-					overlay.dispose();
-					overlay = undefined;
-				}
+						if (dropData.type === 'composite' && dropData.id !== this.viewContainer.id) {
+							const container = this.viewDescriptorService.getViewContainerById(dropData.id)!;
+							const viewsToMove = this.viewDescriptorService.getViewContainerModel(container).allViewDescriptors;
 
-				if (inBounds(bounds, e.eventData)) {
-					toggleDropEffect(e.eventData.dataTransfer, 'move', overlay !== undefined);
-				}
-			},
-			onDragLeave: (e) => {
-				overlay?.dispose();
-				overlay = undefined;
-			},
-			onDrop: (e) => {
-				if (overlay) {
-					const dropData = e.dragAndDropData.getData();
-					const viewsToMove: IViewDescriptor[] = [];
-
-					if (dropData.type === 'composite' && dropData.id !== this.viewContainer.id) {
-						const container = this.viewDescriptorService.getViewContainerById(dropData.id)!;
-						const allViews = this.viewDescriptorService.getViewContainerModel(container).allViewDescriptors;
-						if (!allViews.some(v => !v.canMoveView)) {
-							viewsToMove.push(...allViews);
-						}
-					} else if (dropData.type === 'view') {
-						const oldViewContainer = this.viewDescriptorService.getViewContainerByViewId(dropData.id);
-						const viewDescriptor = this.viewDescriptorService.getViewDescriptorById(dropData.id);
-						if (oldViewContainer !== this.viewContainer && viewDescriptor && viewDescriptor.canMoveView) {
-							this.viewDescriptorService.moveViewsToContainer([viewDescriptor], this.viewContainer, undefined, 'dnd');
-						}
-					}
-
-					const paneCount = this.panes.length;
-
-					if (viewsToMove.length > 0) {
-						this.viewDescriptorService.moveViewsToContainer(viewsToMove, this.viewContainer, undefined, 'dnd');
-					}
-
-					if (paneCount > 0) {
-						for (const view of viewsToMove) {
-							const paneToMove = this.panes.find(p => p.id === view.id);
-							if (paneToMove) {
-								this.movePane(paneToMove, this.panes[this.panes.length - 1]);
+							if (!viewsToMove.some(v => !v.canMoveView) && viewsToMove.length > 0) {
+								overlay = new ViewPaneDropOverlay(parent, undefined, bounds, this.viewDescriptorService.getViewContainerLocation(this.viewContainer)!, this.themeService);
 							}
 						}
 					}
-				}
+				},
+				onDragOver: (e) => {
+					if (overlay?.disposed) {
+						overlay = undefined;
+					}
 
-				overlay?.dispose();
-				overlay = undefined;
-			}
-		}));
+					if (overlay && !inBounds(bounds, e.eventData)) {
+						overlay.dispose();
+						overlay = undefined;
+					}
+
+					if (inBounds(bounds, e.eventData)) {
+						toggleDropEffect(e.eventData.dataTransfer, 'move', overlay !== undefined);
+					}
+				},
+				onDragLeave: (e) => {
+					overlay?.dispose();
+					overlay = undefined;
+				},
+				onDrop: (e) => {
+					if (overlay) {
+						const dropData = e.dragAndDropData.getData();
+						const viewsToMove: IViewDescriptor[] = [];
+
+						if (dropData.type === 'composite' && dropData.id !== this.viewContainer.id) {
+							const container = this.viewDescriptorService.getViewContainerById(dropData.id)!;
+							const allViews = this.viewDescriptorService.getViewContainerModel(container).allViewDescriptors;
+							if (!allViews.some(v => !v.canMoveView)) {
+								viewsToMove.push(...allViews);
+							}
+						} else if (dropData.type === 'view') {
+							const oldViewContainer = this.viewDescriptorService.getViewContainerByViewId(dropData.id);
+							const viewDescriptor = this.viewDescriptorService.getViewDescriptorById(dropData.id);
+							if (oldViewContainer !== this.viewContainer && viewDescriptor?.canMoveView) {
+								this.viewDescriptorService.moveViewsToContainer([viewDescriptor], this.viewContainer, undefined, 'dnd');
+							}
+						}
+
+						const paneCount = this.panes.length;
+
+						if (viewsToMove.length > 0) {
+							this.viewDescriptorService.moveViewsToContainer(viewsToMove, this.viewContainer, ViewVisibilityState.Preserve, 'dnd');
+						}
+
+						if (paneCount > 0) {
+							for (const view of viewsToMove) {
+								const paneToMove = this.panes.find(p => p.id === view.id);
+								if (paneToMove) {
+									this.movePane(paneToMove, this.panes[this.panes.length - 1]);
+								}
+							}
+						}
+					}
+
+					overlay?.dispose();
+					overlay = undefined;
+				}
+			}));
+		}
 
 		this._register(this.onDidSashChange(() => this.saveViewSizes()));
 		this._register(this.viewContainerModel.onDidAddVisibleViewDescriptors(added => this.onDidAddViewDescriptors(added)));
 		this._register(this.viewContainerModel.onDidRemoveVisibleViewDescriptors(removed => this.onDidRemoveViewDescriptors(removed)));
+		this._register(this.viewContainerModel.onDidChangeVisibleViewDescriptorStates(() => this.onDidChangeViewDescriptorStates()));
 		const addedViews: IAddedViewDescriptorRef[] = this.viewContainerModel.visibleViewDescriptors.map((viewDescriptor, index) => {
 			const size = this.viewContainerModel.getSize(viewDescriptor.id);
 			const collapsed = this.viewContainerModel.isCollapsed(viewDescriptor.id);
@@ -590,6 +599,16 @@ export class ViewPaneContainer<MementoType extends object = object> extends Comp
 		return createActionViewItem(this.instantiationService, action, options);
 	}
 
+	/** Lets an embedding host reveal its content before container or individual-view focus. */
+	setFocusPreparation(prepare: () => void): IDisposable {
+		this.focusPreparation = prepare;
+		return toDisposable(() => {
+			if (this.focusPreparation === prepare) {
+				this.focusPreparation = undefined;
+			}
+		});
+	}
+
 	focus(): void {
 		let paneToFocus: ViewPane | undefined = undefined;
 		if (this.lastFocusedPane) {
@@ -603,6 +622,7 @@ export class ViewPaneContainer<MementoType extends object = object> extends Comp
 			}
 		}
 		if (paneToFocus) {
+			this.focusPreparation?.();
 			paneToFocus.focus();
 		}
 	}
@@ -626,14 +646,19 @@ export class ViewPaneContainer<MementoType extends object = object> extends Comp
 				this.paneview.flipOrientation(dimension.height, dimension.width);
 			}
 
-			this.paneview.layout(dimension.height, dimension.width);
+			const isPanel = this.viewDescriptorService.getViewContainerLocation(this.viewContainer) === ViewContainerLocation.Panel;
+			const bottomGap = !isPanel || !this.layoutService.isFloatingPanelsEnabled() ? 0
+				: this.layoutService.getPanelPosition() === Position.TOP ? 1
+					: (this.layoutService.isModernUICompact() ? COMPACT_FLOATING_PANEL_MARGIN : FLOATING_PANEL_MARGIN) + 1;
+			this.paneview.layout(Math.max(0, dimension.height - bottomGap), dimension.width);
 		}
 
 		this.dimension = dimension;
-		if (this.didLayout) {
+		if (this.didLayout && !this.restoreViewSizesOnLayout) {
 			this.saveViewSizes();
 		} else {
 			this.didLayout = true;
+			this.restoreViewSizesOnLayout = false;
 			this.restoreViewSizes();
 		}
 	}
@@ -649,6 +674,32 @@ export class ViewPaneContainer<MementoType extends object = object> extends Comp
 		return optimalWidth + additionalMargin;
 	}
 
+	setSizeToContent(enabled: boolean): void {
+		if (this.sizeToContent === enabled) {
+			return;
+		}
+		this.sizeToContent = enabled;
+		for (const pane of this.panes) {
+			pane.setSizeToContent(enabled);
+		}
+		this._onDidChangeOptimalHeight.fire();
+	}
+
+	getOptimalHeight(): number | undefined {
+		if (this.panes.length === 0) {
+			return undefined;
+		}
+		let height = 0;
+		for (const pane of this.panes) {
+			const paneHeight = pane.getOptimalHeight();
+			if (paneHeight === undefined) {
+				return undefined;
+			}
+			height += paneHeight;
+		}
+		return height;
+	}
+
 	addPanes(panes: { pane: ViewPane; size: number; index?: number; disposable: IDisposable }[]): void {
 		const wasMerged = this.isViewMergedWithContainer();
 
@@ -662,6 +713,7 @@ export class ViewPaneContainer<MementoType extends object = object> extends Comp
 		}
 
 		this._onDidAddViews.fire(panes.map(({ pane }) => pane));
+		this._onDidChangeOptimalHeight.fire();
 	}
 
 	setVisible(visible: boolean): void {
@@ -684,7 +736,7 @@ export class ViewPaneContainer<MementoType extends object = object> extends Comp
 	}
 
 	protected createView(viewDescriptor: IViewDescriptor, options: IViewletViewOptions): ViewPane {
-		return this.instantiationService.createInstance(viewDescriptor.ctorDescriptor.ctor, ...(viewDescriptor.ctorDescriptor.staticArguments || []), options) as ViewPane;
+		return this.instantiationService.createInstance(viewDescriptor.ctorDescriptor.ctor, ...(viewDescriptor.ctorDescriptor.staticArguments || []), options);
 	}
 
 	getView(id: string): ViewPane | undefined {
@@ -702,11 +754,15 @@ export class ViewPaneContainer<MementoType extends object = object> extends Comp
 		// Restore sizes only when the layout has happened
 		if (this.didLayout) {
 			let initialSizes;
-			for (let i = 0; i < this.viewContainerModel.visibleViewDescriptors.length; i++) {
-				const pane = this.panes[i];
-				const viewDescriptor = this.viewContainerModel.visibleViewDescriptors[i];
-				const size = this.viewContainerModel.getSize(viewDescriptor.id);
+			for (const viewDescriptor of this.viewContainerModel.visibleViewDescriptors) {
+				// Look up the pane by id rather than by index since a view descriptor
+				// may be visible without a corresponding pane (e.g. when its pane failed to render)
+				const pane = this.getView(viewDescriptor.id);
+				if (!pane) {
+					continue;
+				}
 
+				const size = this.viewContainerModel.getSize(viewDescriptor.id);
 				if (typeof size === 'number') {
 					this.resizePane(pane, size);
 				} else {
@@ -758,6 +814,7 @@ export class ViewPaneContainer<MementoType extends object = object> extends Comp
 		if (view) {
 			view.setExpanded(true);
 			if (focus) {
+				this.focusPreparation?.();
 				view.focus();
 			}
 		}
@@ -837,6 +894,9 @@ export class ViewPaneContainer<MementoType extends object = object> extends Comp
 	}
 
 	private addPane(pane: ViewPane, size: number, disposable: IDisposable, index = this.paneItems.length - 1): void {
+		if (this.sizeToContent) {
+			pane.setSizeToContent(true);
+		}
 		const onDidFocus = pane.onDidFocus(() => {
 			this._onDidFocusView.fire(pane);
 			this.lastFocusedPane = pane;
@@ -853,6 +913,7 @@ export class ViewPaneContainer<MementoType extends object = object> extends Comp
 			if (pane === this.lastFocusedPane && !pane.isExpanded()) {
 				this.lastFocusedPane = undefined;
 			}
+			this._onDidChangeOptimalHeight.fire();
 		});
 
 		const isPanel = this.viewDescriptorService.getViewContainerLocation(this.viewContainer) === ViewContainerLocation.Panel;
@@ -865,6 +926,7 @@ export class ViewPaneContainer<MementoType extends object = object> extends Comp
 		});
 
 		const store = new DisposableStore();
+		store.add(pane.onDidChangeOptimalHeight(() => this._onDidChangeOptimalHeight.fire()));
 		store.add(disposable);
 		store.add(combinedDisposable(pane, onDidFocus, onDidBlur, onDidChangeTitleArea, onDidChange, onDidChangeVisibility));
 		const paneItem: IViewPaneItem = { pane, disposable: store };
@@ -874,111 +936,85 @@ export class ViewPaneContainer<MementoType extends object = object> extends Comp
 
 		let overlay: ViewPaneDropOverlay | undefined;
 
-		if (pane.draggableElement) {
-			store.add(CompositeDragAndDropObserver.INSTANCE.registerDraggable(pane.draggableElement, () => { return { type: 'view', id: pane.id }; }, {}));
-		}
+		if (this.viewDescriptorService.canMoveViews()) {
 
-		store.add(CompositeDragAndDropObserver.INSTANCE.registerTarget(pane.dropTargetElement, {
-			onDragEnter: (e) => {
-				if (!overlay) {
-					const dropData = e.dragAndDropData.getData();
-					if (dropData.type === 'view' && dropData.id !== pane.id) {
+			if (pane.draggableElement) {
+				store.add(CompositeDragAndDropObserver.INSTANCE.registerDraggable(pane.draggableElement, () => { return { type: 'view', id: pane.id }; }, {}));
+			}
 
-						const oldViewContainer = this.viewDescriptorService.getViewContainerByViewId(dropData.id);
-						const viewDescriptor = this.viewDescriptorService.getViewDescriptorById(dropData.id);
+			store.add(CompositeDragAndDropObserver.INSTANCE.registerTarget(pane.dropTargetElement, {
+				onDragEnter: (e) => {
+					if (!overlay) {
+						const dropData = e.dragAndDropData.getData();
+						if (dropData.type === 'view' && dropData.id !== pane.id) {
 
-						if (oldViewContainer !== this.viewContainer && (!viewDescriptor || !viewDescriptor.canMoveView || this.viewContainer.rejectAddedViews)) {
-							return;
-						}
+							const oldViewContainer = this.viewDescriptorService.getViewContainerByViewId(dropData.id);
+							const viewDescriptor = this.viewDescriptorService.getViewDescriptorById(dropData.id);
 
-						overlay = new ViewPaneDropOverlay(pane.dropTargetElement, this.orientation ?? Orientation.VERTICAL, undefined, this.viewDescriptorService.getViewContainerLocation(this.viewContainer)!, this.themeService);
-					}
+							if (oldViewContainer !== this.viewContainer && (!viewDescriptor || !viewDescriptor.canMoveView || this.viewContainer.rejectAddedViews)) {
+								return;
+							}
 
-					if (dropData.type === 'composite' && dropData.id !== this.viewContainer.id && !this.viewContainer.rejectAddedViews) {
-						const container = this.viewDescriptorService.getViewContainerById(dropData.id)!;
-						const viewsToMove = this.viewDescriptorService.getViewContainerModel(container).allViewDescriptors;
-
-						if (!viewsToMove.some(v => !v.canMoveView) && viewsToMove.length > 0) {
 							overlay = new ViewPaneDropOverlay(pane.dropTargetElement, this.orientation ?? Orientation.VERTICAL, undefined, this.viewDescriptorService.getViewContainerLocation(this.viewContainer)!, this.themeService);
 						}
-					}
-				}
-			},
-			onDragOver: (e) => {
-				toggleDropEffect(e.eventData.dataTransfer, 'move', overlay !== undefined);
-			},
-			onDragLeave: (e) => {
-				overlay?.dispose();
-				overlay = undefined;
-			},
-			onDrop: (e) => {
-				if (overlay) {
-					const dropData = e.dragAndDropData.getData();
-					const viewsToMove: IViewDescriptor[] = [];
-					let anchorView: IViewDescriptor | undefined;
 
-					if (dropData.type === 'composite' && dropData.id !== this.viewContainer.id && !this.viewContainer.rejectAddedViews) {
-						const container = this.viewDescriptorService.getViewContainerById(dropData.id)!;
-						const allViews = this.viewDescriptorService.getViewContainerModel(container).allViewDescriptors;
+						if (dropData.type === 'composite' && dropData.id !== this.viewContainer.id && !this.viewContainer.rejectAddedViews) {
+							const container = this.viewDescriptorService.getViewContainerById(dropData.id)!;
+							const viewsToMove = this.viewDescriptorService.getViewContainerModel(container).allViewDescriptors;
 
-						if (allViews.length > 0 && !allViews.some(v => !v.canMoveView)) {
-							viewsToMove.push(...allViews);
-							anchorView = allViews[0];
-						}
-					} else if (dropData.type === 'view') {
-						const oldViewContainer = this.viewDescriptorService.getViewContainerByViewId(dropData.id);
-						const viewDescriptor = this.viewDescriptorService.getViewDescriptorById(dropData.id);
-						if (oldViewContainer !== this.viewContainer && viewDescriptor && viewDescriptor.canMoveView && !this.viewContainer.rejectAddedViews) {
-							viewsToMove.push(viewDescriptor);
-						}
-
-						if (viewDescriptor) {
-							anchorView = viewDescriptor;
+							if (!viewsToMove.some(v => !v.canMoveView) && viewsToMove.length > 0) {
+								overlay = new ViewPaneDropOverlay(pane.dropTargetElement, this.orientation ?? Orientation.VERTICAL, undefined, this.viewDescriptorService.getViewContainerLocation(this.viewContainer)!, this.themeService);
+							}
 						}
 					}
+				},
+				onDragOver: (e) => {
+					toggleDropEffect(e.eventData.dataTransfer, 'move', overlay !== undefined);
+				},
+				onDragLeave: (e) => {
+					overlay?.dispose();
+					overlay = undefined;
+				},
+				onDrop: (e) => {
+					if (overlay) {
+						const dropData = e.dragAndDropData.getData();
+						const viewsToMove: IViewDescriptor[] = [];
+						let anchorView: IViewDescriptor | undefined;
+						let visibilityState: ViewVisibilityState | undefined;
 
-					if (viewsToMove) {
-						this.viewDescriptorService.moveViewsToContainer(viewsToMove, this.viewContainer, undefined, 'dnd');
-					}
+						if (dropData.type === 'composite' && dropData.id !== this.viewContainer.id && !this.viewContainer.rejectAddedViews) {
+							const container = this.viewDescriptorService.getViewContainerById(dropData.id)!;
+							const containerModel = this.viewDescriptorService.getViewContainerModel(container);
+							const allViews = containerModel.allViewDescriptors;
 
-					if (anchorView) {
-						if (overlay.currentDropOperation === DropDirection.DOWN ||
-							overlay.currentDropOperation === DropDirection.RIGHT) {
+							if (allViews.length > 0 && !allViews.some(v => !v.canMoveView)) {
+								viewsToMove.push(...allViews);
+								anchorView = allViews.find(v => containerModel.isVisible(v.id)) ?? allViews[0];
+								visibilityState = ViewVisibilityState.Preserve;
+							}
+						} else if (dropData.type === 'view') {
+							const oldViewContainer = this.viewDescriptorService.getViewContainerByViewId(dropData.id);
+							const viewDescriptor = this.viewDescriptorService.getViewDescriptorById(dropData.id);
+							if (oldViewContainer !== this.viewContainer && viewDescriptor && viewDescriptor.canMoveView && !this.viewContainer.rejectAddedViews) {
+								viewsToMove.push(viewDescriptor);
+							}
 
-							const fromIndex = this.panes.findIndex(p => p.id === anchorView!.id);
-							let toIndex = this.panes.findIndex(p => p.id === pane.id);
-
-							if (fromIndex >= 0 && toIndex >= 0) {
-								if (fromIndex > toIndex) {
-									toIndex++;
-								}
-
-								if (toIndex < this.panes.length && toIndex !== fromIndex) {
-									this.movePane(this.panes[fromIndex], this.panes[toIndex]);
-								}
+							if (viewDescriptor) {
+								anchorView = viewDescriptor;
 							}
 						}
 
-						if (overlay.currentDropOperation === DropDirection.UP ||
-							overlay.currentDropOperation === DropDirection.LEFT) {
-							const fromIndex = this.panes.findIndex(p => p.id === anchorView!.id);
-							let toIndex = this.panes.findIndex(p => p.id === pane.id);
-
-							if (fromIndex >= 0 && toIndex >= 0) {
-								if (fromIndex < toIndex) {
-									toIndex--;
-								}
-
-								if (toIndex >= 0 && toIndex !== fromIndex) {
-									this.movePane(this.panes[fromIndex], this.panes[toIndex]);
-								}
-							}
+						if (viewsToMove) {
+							this.viewDescriptorService.moveViewsToContainer(viewsToMove, this.viewContainer, visibilityState, 'dnd');
 						}
 
-						if (viewsToMove.length > 1) {
-							viewsToMove.slice(1).forEach(view => {
-								let toIndex = this.panes.findIndex(p => p.id === anchorView!.id);
-								const fromIndex = this.panes.findIndex(p => p.id === view.id);
+						if (anchorView) {
+							if (overlay.currentDropOperation === DropDirection.DOWN ||
+								overlay.currentDropOperation === DropDirection.RIGHT) {
+
+								const fromIndex = this.panes.findIndex(p => p.id === anchorView!.id);
+								let toIndex = this.panes.findIndex(p => p.id === pane.id);
+
 								if (fromIndex >= 0 && toIndex >= 0) {
 									if (fromIndex > toIndex) {
 										toIndex++;
@@ -986,18 +1022,50 @@ export class ViewPaneContainer<MementoType extends object = object> extends Comp
 
 									if (toIndex < this.panes.length && toIndex !== fromIndex) {
 										this.movePane(this.panes[fromIndex], this.panes[toIndex]);
-										anchorView = view;
 									}
 								}
-							});
+							}
+
+							if (overlay.currentDropOperation === DropDirection.UP ||
+								overlay.currentDropOperation === DropDirection.LEFT) {
+								const fromIndex = this.panes.findIndex(p => p.id === anchorView!.id);
+								let toIndex = this.panes.findIndex(p => p.id === pane.id);
+
+								if (fromIndex >= 0 && toIndex >= 0) {
+									if (fromIndex < toIndex) {
+										toIndex--;
+									}
+
+									if (toIndex >= 0 && toIndex !== fromIndex) {
+										this.movePane(this.panes[fromIndex], this.panes[toIndex]);
+									}
+								}
+							}
+
+							if (viewsToMove.length > 1) {
+								viewsToMove.slice(1).forEach(view => {
+									let toIndex = this.panes.findIndex(p => p.id === anchorView!.id);
+									const fromIndex = this.panes.findIndex(p => p.id === view.id);
+									if (fromIndex >= 0 && toIndex >= 0) {
+										if (fromIndex > toIndex) {
+											toIndex++;
+										}
+
+										if (toIndex < this.panes.length && toIndex !== fromIndex) {
+											this.movePane(this.panes[fromIndex], this.panes[toIndex]);
+											anchorView = view;
+										}
+									}
+								});
+							}
 						}
 					}
-				}
 
-				overlay?.dispose();
-				overlay = undefined;
-			}
-		}));
+					overlay?.dispose();
+					overlay = undefined;
+				}
+			}));
+		}
 	}
 
 	removePanes(panes: ViewPane[]): void {
@@ -1011,6 +1079,7 @@ export class ViewPaneContainer<MementoType extends object = object> extends Comp
 		}
 
 		this._onDidRemoveViews.fire(panes);
+		this._onDidChangeOptimalHeight.fire();
 	}
 
 	private removePane(pane: ViewPane): void {
@@ -1057,6 +1126,50 @@ export class ViewPaneContainer<MementoType extends object = object> extends Comp
 
 	resizePane(pane: ViewPane, size: number): void {
 		assertReturnsDefined(this.paneview).resizePane(pane, size);
+	}
+
+	/**
+	 * Shows the panes in the order of their views, collapsed and with the sizes that their views have, as the stored state of the views
+	 * changed, such as when the window switches named layouts.
+	 */
+	private onDidChangeViewDescriptorStates(): void {
+		const paneview = assertReturnsDefined(this.paneview);
+		// Moving a pane takes it out of the DOM, which takes the focus from what has it in the pane, so that gets it back afterwards
+		const focused = getActiveElement();
+		// A view that is visible can have no pane, as its pane failed to render
+		const ids = this.viewContainerModel.visibleViewDescriptors.map(({ id }) => id).filter(id => this.paneItems.some(({ pane }) => pane.id === id));
+		ids.forEach((id, index) => {
+			const fromIndex = this.paneItems.findIndex(({ pane }) => pane.id === id);
+			if (fromIndex !== index) {
+				const to = this.paneItems[index].pane;
+				const [paneItem] = this.paneItems.splice(fromIndex, 1);
+				this.paneItems.splice(index, 0, paneItem);
+				paneview.movePane(paneItem.pane, to);
+			}
+		});
+		if (isHTMLElement(focused) && focused.isConnected && getActiveElement() !== focused) {
+			focused.focus();
+		}
+		for (const { pane } of this.paneItems) {
+			pane.setExpanded(!this.viewContainerModel.isCollapsed(pane.id));
+		}
+		// A view that collapses takes away what has the focus in it, so its header gets the focus, as when the user collapses it with the keyboard
+		const active = getActiveElement();
+		if (isHTMLElement(active)) {
+			const header = this.paneItems.find(({ pane }) => !pane.isExpanded() && isAncestor(active, pane.element))?.pane.draggableElement;
+			if (header && !isAncestor(active, header)) {
+				header.focus();
+			}
+		}
+		// A single pane that merges with the view pane container has no header to expand it with, so it stays expanded
+		this.updateViewHeaders();
+		// A view pane container that does not show has the size that it had as it showed last, which can differ as it shows again
+		if (this.isVisible()) {
+			this.restoreViewSizes();
+		} else {
+			this.restoreViewSizesOnLayout = true;
+		}
+		this.updateTitleArea();
 	}
 
 	getPaneSize(pane: ViewPane): number {

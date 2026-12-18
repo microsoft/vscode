@@ -4,17 +4,22 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { onUnexpectedError } from '../../../base/common/errors.js';
+import Severity from '../../../base/common/severity.js';
+import { localize } from '../../../nls.js';
+import { ExtensionIdentifier } from '../../../platform/extensions/common/extensions.js';
 import { Event } from '../../../base/common/event.js';
 import { Disposable, DisposableMap } from '../../../base/common/lifecycle.js';
 import { URI } from '../../../base/common/uri.js';
 import { generateUuid } from '../../../base/common/uuid.js';
 import { IConfigurationService } from '../../../platform/configuration/common/configuration.js';
 import { IStorageService } from '../../../platform/storage/common/storage.js';
+import { IUriIdentityService } from '../../../platform/uriIdentity/common/uriIdentity.js';
+import { createEditorOpenError } from '../../common/editor.js';
 import { DiffEditorInput } from '../../common/editor/diffEditorInput.js';
 import { EditorInput } from '../../common/editor/editorInput.js';
 import { ExtensionKeyedWebviewOriginStore, WebviewOptions } from '../../contrib/webview/browser/webview.js';
-import { WebviewIcons, WebviewInput } from '../../contrib/webviewPanel/browser/webviewEditorInput.js';
-import { IWebViewShowOptions, IWebviewWorkbenchService } from '../../contrib/webviewPanel/browser/webviewWorkbenchService.js';
+import { WebviewIconPath, WebviewInput } from '../../contrib/webviewPanel/browser/webviewEditorInput.js';
+import { IWebViewShowOptions, IWebviewWorkbenchService, LazilyResolvedWebviewEditorInput } from '../../contrib/webviewPanel/browser/webviewWorkbenchService.js';
 import { editorGroupToColumn } from '../../services/editor/common/editorGroupColumn.js';
 import { GroupLocation, GroupsOrder, IEditorGroup, IEditorGroupsService, preferredSideBySideGroupDirection } from '../../services/editor/common/editorGroupsService.js';
 import { ACTIVE_GROUP, IEditorService, PreferredGroup, SIDE_GROUP } from '../../services/editor/common/editorService.js';
@@ -22,6 +27,7 @@ import { IExtensionService } from '../../services/extensions/common/extensions.j
 import { IExtHostContext } from '../../services/extensions/common/extHostCustomers.js';
 import * as extHostProtocol from '../common/extHost.protocol.js';
 import { MainThreadWebviews, reviveWebviewContentOptions, reviveWebviewExtension } from './mainThreadWebviews.js';
+import { ThemeIcon } from '../../../base/common/themables.js';
 
 /**
  * Bi-directional map between webview handles and inputs.
@@ -94,9 +100,10 @@ export class MainThreadWebviewPanels extends Disposable implements extHostProtoc
 		@IConfigurationService private readonly _configurationService: IConfigurationService,
 		@IEditorGroupsService private readonly _editorGroupService: IEditorGroupsService,
 		@IEditorService private readonly _editorService: IEditorService,
-		@IExtensionService extensionService: IExtensionService,
+		@IExtensionService private readonly _extensionService: IExtensionService,
 		@IStorageService storageService: IStorageService,
 		@IWebviewWorkbenchService private readonly _webviewWorkbenchService: IWebviewWorkbenchService,
+		@IUriIdentityService private readonly _uriIdentityService: IUriIdentityService,
 	) {
 		super();
 
@@ -124,12 +131,39 @@ export class MainThreadWebviewPanels extends Disposable implements extHostProtoc
 			canResolve: (webview: WebviewInput) => {
 				const viewType = this.webviewPanelViewType.toExternal(webview.viewType);
 				if (typeof viewType === 'string') {
-					extensionService.activateByEvent(`onWebviewPanel:${viewType}`);
+					this._extensionService.activateByEvent(`onWebviewPanel:${viewType}`);
 				}
 				return false;
 			},
 			resolveWebview: () => { throw new Error('not implemented'); }
 		}));
+
+		// Once all installed extensions are registered, fail restoring webviews whose extension
+		// is not available instead of waiting forever for a serializer that will never come.
+		_extensionService.whenInstalledExtensionsRegistered().then(() => {
+			if (this._store.isDisposed) {
+				return;
+			}
+			this._register(_webviewWorkbenchService.registerResolver({
+				canResolve: webview => !!this.getUnavailableExtension(webview),
+				resolveWebview: async webview => {
+					throw createEditorOpenError(localize('webviewPanel.extensionUnavailable', "This view can't be restored because the extension that created it ('{0}') is not installed or enabled.", webview.extension?.id.value), [], { forceMessage: true, forceSeverity: Severity.Info });
+				}
+			}));
+		});
+	}
+
+	private getUnavailableExtension(webview: WebviewInput): ExtensionIdentifier | undefined {
+		// Only claim restored webviews: `canResolve` also decides whether open webviews are persisted
+		if (!(webview instanceof LazilyResolvedWebviewEditorInput)) {
+			return undefined;
+		}
+		const viewType = this.webviewPanelViewType.toExternal(webview.viewType);
+		const extensionId = webview.extension?.id;
+		if (typeof viewType !== 'string' || !extensionId || this._revivers.has(viewType)) {
+			return undefined;
+		}
+		return this._extensionService.extensions.some(extension => ExtensionIdentifier.equals(extension.identifier, extensionId)) ? undefined : extensionId;
 	}
 
 	public get webviewInputs(): Iterable<WebviewInput> { return this._webviewInputs; }
@@ -268,6 +302,7 @@ export class MainThreadWebviewPanels extends Disposable implements extHostProtoc
 				}
 
 				try {
+					await this.updateExtensionLocation(webviewInput);
 					await this._proxy.$deserializeWebviewPanel(handle, viewType, {
 						title: webviewInput.getTitle(),
 						state,
@@ -281,6 +316,33 @@ export class MainThreadWebviewPanels extends Disposable implements extHostProtoc
 				}
 			}
 		}));
+	}
+
+	private async updateExtensionLocation(webviewInput: WebviewInput): Promise<void> {
+		const oldExtension = webviewInput.extension;
+		if (!oldExtension?.location) {
+			return;
+		}
+
+		const extension = await this._extensionService.getExtension(oldExtension.id.value);
+		const extUri = this._uriIdentityService.extUri;
+		if (!extension || extUri.isEqual(oldExtension.location, extension.extensionLocation)) {
+			return;
+		}
+
+		const webview = webviewInput.webview;
+		const oldLocation = extUri.removeTrailingPathSeparator(extUri.normalizePath(oldExtension.location));
+		webview.contentOptions = {
+			...webview.contentOptions,
+			localResourceRoots: webview.contentOptions.localResourceRoots?.map(root => {
+				const normalizedRoot = extUri.normalizePath(root);
+				if (!extUri.isEqualOrParent(normalizedRoot, oldLocation)) {
+					return root;
+				}
+				return URI.joinPath(extension.extensionLocation, normalizedRoot.path.slice(oldLocation.path.length));
+			}),
+		};
+		webview.extension = { id: extension.identifier, location: extension.extensionLocation };
 	}
 
 	public $unregisterSerializer(viewType: string): void {
@@ -336,10 +398,15 @@ export class MainThreadWebviewPanels extends Disposable implements extHostProtoc
 	}
 }
 
-function reviveWebviewIcon(value: extHostProtocol.IWebviewIconPath | undefined): WebviewIcons | undefined {
+function reviveWebviewIcon(value: extHostProtocol.IWebviewIconPath | undefined): WebviewIconPath | undefined {
 	if (!value) {
 		return undefined;
 	}
+
+	if (ThemeIcon.isThemeIcon(value)) {
+		return value;
+	}
+
 	return {
 		light: URI.revive(value.light),
 		dark: URI.revive(value.dark),

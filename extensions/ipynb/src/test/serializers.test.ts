@@ -8,7 +8,7 @@ import type * as nbformat from '@jupyterlab/nbformat';
 import * as assert from 'assert';
 import * as vscode from 'vscode';
 import { jupyterCellOutputToCellOutput, jupyterNotebookModelToNotebookData } from '../deserializers';
-import { createMarkdownCellFromNotebookCell, getCellMetadata } from '../serializers';
+import { createMarkdownCellFromNotebookCell, getCellMetadata, serializeNotebookToString } from '../serializers';
 
 function deepStripProperties(obj: any, props: string[]) {
 	for (const prop in obj) {
@@ -75,6 +75,53 @@ suite(`ipynb serializer`, () => {
 		assert.deepStrictEqual(notebook.cells, [expectedCodeCell, expectedCodeCell2, expectedMarkdownCell]);
 	});
 
+	test('Deserialize cells without metadata field', async () => {
+		// Test case for issue where cells without metadata field cause "Cannot read properties of undefined" error
+		const cells: nbformat.ICell[] = [
+			{
+				cell_type: 'code',
+				execution_count: 10,
+				outputs: [],
+				source: 'print(1)'
+			},
+			{
+				cell_type: 'code',
+				outputs: [],
+				source: 'print(2)'
+			},
+			{
+				cell_type: 'markdown',
+				source: '# HEAD'
+			}
+		] as unknown as nbformat.ICell[];
+		const notebook = jupyterNotebookModelToNotebookData({ cells }, 'python');
+		assert.ok(notebook);
+		assert.strictEqual(notebook.cells.length, 3);
+
+		// First cell with execution count
+		const cell1 = notebook.cells[0];
+		assert.strictEqual(cell1.kind, vscode.NotebookCellKind.Code);
+		assert.strictEqual(cell1.value, 'print(1)');
+		assert.strictEqual(cell1.languageId, 'python');
+		assert.ok(cell1.metadata);
+		assert.strictEqual(cell1.metadata.execution_count, 10);
+		assert.deepStrictEqual(cell1.executionSummary, { executionOrder: 10 });
+
+		// Second cell without execution count
+		const cell2 = notebook.cells[1];
+		assert.strictEqual(cell2.kind, vscode.NotebookCellKind.Code);
+		assert.strictEqual(cell2.value, 'print(2)');
+		assert.strictEqual(cell2.languageId, 'python');
+		assert.ok(cell2.metadata);
+		assert.strictEqual(cell2.metadata.execution_count, null);
+		assert.deepStrictEqual(cell2.executionSummary, {});
+
+		// Markdown cell
+		const cell3 = notebook.cells[2];
+		assert.strictEqual(cell3.kind, vscode.NotebookCellKind.Markup);
+		assert.strictEqual(cell3.value, '# HEAD');
+		assert.strictEqual(cell3.languageId, 'markdown');
+	});
 
 	test('Serialize', async () => {
 		const markdownCell = new vscode.NotebookCellData(vscode.NotebookCellKind.Markup, '# header1', 'markdown');
@@ -588,6 +635,30 @@ suite(`ipynb serializer`, () => {
 					);
 				});
 			});
+		});
+
+		test('Preserves falsy application/json and array +json output values across round-trip', () => {
+			const outputs: nbformat.IOutput[] = [
+				{ output_type: 'execute_result', execution_count: 1, metadata: {}, data: { 'application/json': 0 } },
+				{ output_type: 'execute_result', execution_count: 2, metadata: {}, data: { 'application/json': false } },
+				{ output_type: 'execute_result', execution_count: 3, metadata: {}, data: { 'application/json': null } },
+				{ output_type: 'display_data', metadata: {}, data: { 'application/vnd.custom+json': [1, 2, 3] } },
+			];
+			const notebook = jupyterNotebookModelToNotebookData({
+				cells: [{ cell_type: 'code', execution_count: 1, metadata: {}, source: 'x', outputs }],
+				nbformat: 4,
+				nbformat_minor: 5,
+				metadata: {}
+			}, 'python');
+
+			const roundTripped = JSON.parse(serializeNotebookToString(notebook)) as nbformat.INotebookContent;
+			const actual = (roundTripped.cells[0] as nbformat.ICodeCell).outputs.map(output => (output as nbformat.IDisplayData).data);
+			assert.deepStrictEqual(actual, [
+				{ 'application/json': 0 },
+				{ 'application/json': false },
+				{ 'application/json': null },
+				{ 'application/vnd.custom+json': [1, 2, 3] },
+			]);
 		});
 	});
 

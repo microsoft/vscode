@@ -23,6 +23,7 @@ const _formatRegexp = /{(\d+)}/g;
  * @param value string to which formatting is applied
  * @param args replacements for {n}-entries
  */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
 export function format(value: string, ...args: any[]): string {
 	if (args.length === 0) {
 		return value;
@@ -107,7 +108,11 @@ export function truncate(value: string, maxLength: number, suffix = Ellipsis): s
 		return value;
 	}
 
-	return `${value.substr(0, maxLength)}${suffix}`;
+	if (maxLength > 0 && isHighSurrogate(value.charCodeAt(maxLength - 1)) && isLowSurrogate(value.charCodeAt(maxLength))) {
+		maxLength--;
+	}
+
+	return `${value.substring(0, maxLength)}${suffix}`;
 }
 
 export function truncateMiddle(value: string, maxLength: number, suffix = Ellipsis): string {
@@ -115,10 +120,45 @@ export function truncateMiddle(value: string, maxLength: number, suffix = Ellips
 		return value;
 	}
 
-	const prefixLength = Math.ceil(maxLength / 2) - suffix.length / 2;
-	const suffixLength = Math.floor(maxLength / 2) - suffix.length / 2;
+	let prefixLength = Math.floor(Math.ceil(maxLength / 2) - suffix.length / 2);
+	const suffixLength = Math.ceil(Math.floor(maxLength / 2) - suffix.length / 2);
+	let suffixStart = value.length - suffixLength;
 
-	return `${value.substr(0, prefixLength)}${suffix}${value.substr(value.length - suffixLength)}`;
+	if (isHighSurrogate(value.charCodeAt(prefixLength - 1)) && isLowSurrogate(value.charCodeAt(prefixLength))) {
+		prefixLength--;
+	}
+	if (isHighSurrogate(value.charCodeAt(suffixStart - 1)) && isLowSurrogate(value.charCodeAt(suffixStart))) {
+		suffixStart++;
+	}
+
+	return `${value.substring(0, prefixLength)}${suffix}${value.substring(suffixStart)}`;
+}
+
+/**
+ * Truncates each line of the value that is longer than `maxLineLength` characters, keeping
+ * the line breaks. Returns the value itself when no line exceeds the limit.
+ */
+export function truncateLongLines(value: string, maxLineLength: number, suffix = Ellipsis): string {
+	if (value.length <= maxLineLength) {
+		return value;
+	}
+	let result: string | undefined;
+	let copiedUpTo = 0;
+	let lineStart = 0;
+	while (lineStart < value.length) {
+		let lineEnd = value.indexOf('\n', lineStart);
+		if (lineEnd === -1) {
+			lineEnd = value.length;
+		}
+		// The CR of a CRLF line break is not part of the line.
+		const contentEnd = lineEnd > lineStart && lineEnd < value.length && value.charCodeAt(lineEnd - 1) === CharCode.CarriageReturn ? lineEnd - 1 : lineEnd;
+		if (contentEnd - lineStart > maxLineLength) {
+			result = (result ?? '') + value.substring(copiedUpTo, lineStart) + truncate(value.substring(lineStart, contentEnd), maxLineLength, suffix);
+			copiedUpTo = contentEnd;
+		}
+		lineStart = lineEnd + 1;
+	}
+	return result === undefined ? value : result + value.substring(copiedUpTo);
 }
 
 /**
@@ -142,14 +182,16 @@ export function ltrim(haystack: string, needle: string): string {
 	}
 
 	const needleLen = needle.length;
-	if (needleLen === 0 || haystack.length === 0) {
-		return haystack;
-	}
-
 	let offset = 0;
-
-	while (haystack.indexOf(needle, offset) === offset) {
-		offset = offset + needleLen;
+	if (needleLen === 1) {
+		const ch = needle.charCodeAt(0);
+		while (offset < haystack.length && haystack.charCodeAt(offset) === ch) {
+			offset++;
+		}
+	} else {
+		while (haystack.startsWith(needle, offset)) {
+			offset += needleLen;
+		}
 	}
 	return haystack.substring(offset);
 }
@@ -167,29 +209,25 @@ export function rtrim(haystack: string, needle: string): string {
 	const needleLen = needle.length,
 		haystackLen = haystack.length;
 
-	if (needleLen === 0 || haystackLen === 0) {
-		return haystack;
+	if (needleLen === 1) {
+		let end = haystackLen;
+		const ch = needle.charCodeAt(0);
+		while (end > 0 && haystack.charCodeAt(end - 1) === ch) {
+			end--;
+		}
+		return haystack.substring(0, end);
 	}
 
-	let offset = haystackLen,
-		idx = -1;
-
-	while (true) {
-		idx = haystack.lastIndexOf(needle, offset - 1);
-		if (idx === -1 || idx + needleLen !== offset) {
-			break;
-		}
-		if (idx === 0) {
-			return '';
-		}
-		offset = idx;
+	let offset = haystackLen;
+	while (offset > 0 && haystack.endsWith(needle, offset)) {
+		offset -= needleLen;
 	}
 
 	return haystack.substring(0, offset);
 }
 
 export function convertSimple2RegExpPattern(pattern: string): string {
-	return pattern.replace(/[\-\\\{\}\+\?\|\^\$\.\,\[\]\(\)\#\s]/g, '\\$&').replace(/[\*]/g, '.*');
+	return pattern.replace(/[\-\\\{\}\+\?\|\^\$\.\,\[\]\(\)\#\s]/g, '\\$&').replace(/\*+/g, '.*');
 }
 
 export interface RegExpOptions {
@@ -322,7 +360,7 @@ export function getIndentationLength(str: string): number {
  * Function that works identically to String.prototype.replace, except, the
  * replace function is allowed to be async and return a Promise.
  */
-export function replaceAsync(str: string, search: RegExp, replacer: (match: string, ...args: any[]) => Promise<string>): Promise<string> {
+export function replaceAsync(str: string, search: RegExp, replacer: (match: string, ...args: unknown[]) => Promise<string>): Promise<string> {
 	const parts: (string | Promise<string>)[] = [];
 
 	let last = 0;
@@ -389,7 +427,10 @@ export function compareSubstringIgnoreCase(a: string, b: string, aStart: number 
 
 		if (codeA >= 128 || codeB >= 128) {
 			// not ASCII letters -> fallback to lower-casing strings
-			return compareSubstring(a.toLowerCase(), b.toLowerCase(), aStart, aEnd, bStart, bEnd);
+			return compare(
+				a.substring(aStart, aEnd).toLowerCase(),
+				b.substring(bStart, bEnd).toLowerCase()
+			);
 		}
 
 		// mapper lower-case ascii letter onto upper-case varinats
@@ -694,6 +735,16 @@ export function containsUnusualLineTerminators(str: string): boolean {
 	return UNUSUAL_LINE_TERMINATORS.test(str);
 }
 
+/**
+ * Replaces control, format (such as bidirectional overrides and zero-width
+ * characters) and line or paragraph separator characters with visible
+ * `\u{…}` escapes, so displayed text cannot hide characters, break a line,
+ * or reorder how it reads.
+ */
+export function escapeControlAndFormatCharacters(str: string): string {
+	return str.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, character => `\\u{${character.codePointAt(0)?.toString(16)}}`);
+}
+
 export function isFullWidthCharacter(charCode: number): boolean {
 	// Do a cheap trick to better support wrapping of wide characters, treat them as 2 columns
 	// http://jrgraphix.net/research/unicode_blocks.php
@@ -731,12 +782,14 @@ export function isFullWidthCharacter(charCode: number): boolean {
 	//          FF00 - FFEF   Halfwidth and Fullwidth Forms
 	//               [https://en.wikipedia.org/wiki/Halfwidth_and_fullwidth_forms]
 	//               of which FF01 - FF5E fullwidth ASCII of 21 to 7E
+	//               and FFE0 - FFE6 fullwidth symbol variants
 	// [IGNORE]    and FF65 - FFDC halfwidth of Katakana and Hangul
 	// [IGNORE] FFF0 - FFFF   Specials
 	return (
 		(charCode >= 0x2E80 && charCode <= 0xD7AF)
 		|| (charCode >= 0xF900 && charCode <= 0xFAFF)
 		|| (charCode >= 0xFF01 && charCode <= 0xFF5E)
+		|| (charCode >= 0xFFE0 && charCode <= 0xFFE6)
 	);
 }
 
@@ -782,6 +835,53 @@ export function lcut(text: string, n: number, prefix = ''): string {
 	}
 
 	return prefix + trimmed.substring(i).trimStart();
+}
+
+/**
+ * Given a string and a max length returns a shortened version keeping the beginning.
+ * Shortening happens at favorable positions - such as whitespace or punctuation characters.
+ * Trailing whitespace is always trimmed.
+ */
+export function rcut(text: string, n: number, suffix = ''): string {
+	const trimmed = text.trimEnd();
+
+	if (trimmed.length <= n) {
+		return trimmed;
+	}
+
+	const re = /\b/g;
+	let lastGoodBreak = 0;
+	let foundBoundaryAfterN = false;
+	while (re.test(trimmed)) {
+		if (re.lastIndex > n) {
+			foundBoundaryAfterN = true;
+			break;
+		}
+		lastGoodBreak = re.lastIndex;
+		re.lastIndex += 1;
+	}
+
+	// If no boundary was found after n, return the full trimmed string
+	// (there's no good place to cut)
+	if (!foundBoundaryAfterN) {
+		return trimmed;
+	}
+
+	// If the only boundary <= n is at position 0 (start of string),
+	// cutting there gives empty string, so just return the suffix
+	if (lastGoodBreak === 0) {
+		return suffix;
+	}
+
+	const result = trimmed.substring(0, lastGoodBreak).trimEnd();
+
+	// If trimEnd removed more than half of what we cut (meaning we cut
+	// mostly through whitespace), return the full string instead
+	if (result.length < lastGoodBreak / 2) {
+		return trimmed;
+	}
+
+	return result + suffix;
 }
 
 // Defacto standard: https://invisible-island.net/xterm/ctlseqs/ctlseqs.html
@@ -867,13 +967,15 @@ export function fuzzyContains(target: string, query: string): boolean {
 		return false; // impossible for query to be contained in target
 	}
 
-	const queryLen = query.length;
 	const targetLower = target.toLowerCase();
+	const queryLower = query.toLowerCase();
+	// toLowerCase() can change a string's length (e.g. \u0130 -> i\u0307), so iterate over the lowered query.
+	const queryLen = queryLower.length;
 
 	let index = 0;
 	let lastIndexOf = -1;
 	while (index < queryLen) {
-		const indexOf = targetLower.indexOf(query[index], lastIndexOf + 1);
+		const indexOf = targetLower.indexOf(queryLower[index], lastIndexOf + 1);
 		if (indexOf < 0) {
 			return false;
 		}
@@ -1196,10 +1298,9 @@ export class AmbiguousCharacters {
 		);
 	});
 
-	private static readonly cache = new LRUCachedFunction<
-		string[],
-		AmbiguousCharacters
-	>({ getCacheKey: JSON.stringify }, (locales) => {
+	private static readonly cache = new LRUCachedFunction<string, AmbiguousCharacters>((localesStr) => {
+		const locales = localesStr.split(',');
+
 		function arrayToMap(arr: number[]): Map<number, number> {
 			const result = new Map<number, number>();
 			for (let i = 0; i < arr.length; i += 2) {
@@ -1256,8 +1357,8 @@ export class AmbiguousCharacters {
 		return new AmbiguousCharacters(map);
 	});
 
-	public static getInstance(locales: Set<string>): AmbiguousCharacters {
-		return AmbiguousCharacters.cache.get(Array.from(locales));
+	public static getInstance(locales: Iterable<string>): AmbiguousCharacters {
+		return AmbiguousCharacters.cache.get(Array.from(locales).join(','));
 	}
 
 	private static _locales = new Lazy<string[]>(() =>

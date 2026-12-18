@@ -67,7 +67,8 @@ export class CellComments extends CellContentPart {
 				actionRunner: () => {
 				},
 				collapse: async () => { return true; }
-			}
+			},
+			undefined
 		) as unknown as CommentThreadWidget<ICellRange>;
 		widgetDisposables.add(widget);
 		this._commentThreadWidgets.set(commentThread.threadId, { widget, dispose: () => widgetDisposables.dispose() });
@@ -147,10 +148,9 @@ export class CellComments extends CellContentPart {
 	}
 
 	private _applyTheme() {
-		const theme = this.themeService.getColorTheme();
 		const fontInfo = this.notebookEditor.getLayoutInfo().fontInfo;
 		for (const { widget } of this._commentThreadWidgets.values()) {
-			widget.applyTheme(theme, fontInfo);
+			widget.applyTheme(fontInfo);
 		}
 	}
 

@@ -26,7 +26,7 @@ import { IBrowserWorkbenchEnvironmentService } from '../../environment/browser/e
 import { IWebExtensionsScannerService, IWorkbenchExtensionEnablementService, IWorkbenchExtensionManagementService } from '../../extensionManagement/common/extensionManagement.js';
 import { IWebWorkerExtensionHostDataProvider, IWebWorkerExtensionHostInitData, WebWorkerExtensionHost } from './webWorkerExtensionHost.js';
 import { FetchFileSystemProvider } from './webWorkerFileSystemProvider.js';
-import { AbstractExtensionService, IExtensionHostFactory, LocalExtensions, RemoteExtensions, ResolvedExtensions, ResolverExtensions, checkEnabledAndProposedAPI, isResolverExtension } from '../common/abstractExtensionService.js';
+import { AbstractExtensionService, IExtensionHostFactory, LocalExtensions, RemoteExtensions, ResolvedExtensions, ResolverExtensions, checkEnabledAndProposedAPI, filterEnabledExtensions, isResolverExtension } from '../common/abstractExtensionService.js';
 import { ExtensionDescriptionRegistrySnapshot } from '../common/extensionDescriptionRegistry.js';
 import { ExtensionHostKind, ExtensionRunningPreference, IExtensionHostKindPicker, extensionHostKindToString, extensionRunningPreferenceToString } from '../common/extensionHostKind.js';
 import { IExtensionManifestPropertiesService } from '../common/extensionManifestPropertiesService.js';
@@ -73,6 +73,7 @@ export class ExtensionService extends AbstractExtensionService implements IExten
 		const extensionHostFactory = new BrowserExtensionHostFactory(
 			extensionsProposedApi,
 			() => this._scanWebExtensions(),
+			() => this._scanRemoteExtensionsForInitialStart(),
 			() => this._getExtensionRegistrySnapshotWhenReady(),
 			instantiationService,
 			remoteAgentService,
@@ -106,8 +107,7 @@ export class ExtensionService extends AbstractExtensionService implements IExten
 
 		// Initialize installed extensions first and do it only after workbench is ready
 		lifecycleService.when(LifecyclePhase.Ready).then(async () => {
-			await this._userDataInitializationService.initializeInstalledExtensions(this._instantiationService);
-			this._initialize();
+			await this._initializeIfNeeded();
 		});
 
 		this._initFetchFileSystem();
@@ -117,6 +117,11 @@ export class ExtensionService extends AbstractExtensionService implements IExten
 		const provider = new FetchFileSystemProvider();
 		this._register(this._fileService.registerProvider(Schemas.http, provider));
 		this._register(this._fileService.registerProvider(Schemas.https, provider));
+	}
+
+	protected override async _initialize(): Promise<void> {
+		await this._userDataInitializationService.initializeInstalledExtensions(this._instantiationService);
+		await super._initialize();
 	}
 
 	private _scanWebExtensionsPromise: Promise<IExtensionDescription[]> | undefined;
@@ -139,10 +144,30 @@ export class ExtensionService extends AbstractExtensionService implements IExten
 		return this._scanWebExtensionsPromise;
 	}
 
+	private _scanRemoteExtensionsPromise: Promise<IExtensionDescription[]> | undefined;
+	private _scanRemoteExtensions(): Promise<IExtensionDescription[]> {
+		if (!this._scanRemoteExtensionsPromise) {
+			this._scanRemoteExtensionsPromise = this._remoteExtensionsScannerService.scanExtensions();
+		}
+		return this._scanRemoteExtensionsPromise;
+	}
+
+	/**
+	 * The remote extensions, if they can be scanned before any extension runs. That is when the
+	 * workbench connects to the remote by itself, without a resolver extension or a web socket
+	 * factory of the embedder, either of which might need extensions (e.g. for authentication).
+	 */
+	private async _scanRemoteExtensionsForInitialStart(): Promise<IExtensionDescription[]> {
+		if (!this._remoteAgentService.getConnection() || this._browserEnvironmentService.expectsResolverExtension || this._browserEnvironmentService.options?.webSocketFactory) {
+			return [];
+		}
+		return this._scanRemoteExtensions();
+	}
+
 	private async _resolveExtensionsDefault(emitter: AsyncIterableEmitter<ResolvedExtensions>) {
 		const [localExtensions, remoteExtensions] = await Promise.all([
 			this._scanWebExtensions(),
-			this._remoteExtensionsScannerService.scanExtensions()
+			this._scanRemoteExtensions()
 		]);
 
 		if (remoteExtensions.length) {
@@ -193,12 +218,12 @@ export class ExtensionService extends AbstractExtensionService implements IExten
 		// monitor for breakage
 		const connection = this._remoteAgentService.getConnection();
 		if (connection) {
-			connection.onDidStateChange(async (e) => {
+			this._register(connection.onDidStateChange(async (e) => {
 				if (e.type === PersistentConnectionEventType.ConnectionLost) {
 					this._remoteAuthorityResolverService._clearResolvedAuthority(remoteAuthority);
 				}
-			});
-			connection.onReconnecting(() => this._resolveAuthorityAgain());
+			}));
+			this._register(connection.onReconnecting(() => this._resolveAuthorityAgain()));
 		}
 
 		return this._resolveExtensionsDefault(emitter);
@@ -220,11 +245,12 @@ export class ExtensionService extends AbstractExtensionService implements IExten
 	}
 }
 
-class BrowserExtensionHostFactory implements IExtensionHostFactory {
+export class BrowserExtensionHostFactory implements IExtensionHostFactory {
 
 	constructor(
 		private readonly _extensionsProposedApi: ExtensionsProposedApi,
 		private readonly _scanWebExtensions: () => Promise<IExtensionDescription[]>,
+		private readonly _scanRemoteExtensionsForInitialStart: () => Promise<IExtensionDescription[]>,
 		private readonly _getExtensionRegistrySnapshotWhenReady: () => Promise<ExtensionDescriptionRegistrySnapshot>,
 		@IInstantiationService private readonly _instantiationService: IInstantiationService,
 		@IRemoteAgentService private readonly _remoteAgentService: IRemoteAgentService,
@@ -261,8 +287,11 @@ class BrowserExtensionHostFactory implements IExtensionHostFactory {
 			getInitData: async (): Promise<IWebWorkerExtensionHostInitData> => {
 				if (isInitialStart) {
 					// Here we load even extensions that would be disabled by workspace trust
-					const localExtensions = checkEnabledAndProposedAPI(this._logService, this._extensionEnablementService, this._extensionsProposedApi, await this._scanWebExtensions(), /* ignore workspace trust */true);
-					const runningLocation = runningLocations.computeRunningLocation(localExtensions, [], false);
+					const [webExtensions, remoteExtensions] = await Promise.all([this._scanWebExtensions(), this._scanRemoteExtensionsForInitialStart()]);
+					const localExtensions = checkEnabledAndProposedAPI(this._logService, this._extensionEnablementService, this._extensionsProposedApi, webExtensions, /* ignore workspace trust */true);
+					// Extensions that will run remotely must not be activated here by an early `ActivationKind.Immediate`
+					// activation, which would pin them to this extension host (see `_onWillActivateExtension`).
+					const runningLocation = runningLocations.computeRunningLocation(localExtensions, filterEnabledExtensions(this._logService, this._extensionEnablementService, remoteExtensions, /* ignore workspace trust */true), false);
 					const myExtensions = filterExtensionDescriptions(localExtensions, runningLocation, extRunningLocation => desiredRunningLocation.equals(extRunningLocation));
 					const extensions = new ExtensionHostExtensions(0, localExtensions, myExtensions.map(extension => extension.identifier));
 					return { extensions };
@@ -294,6 +323,7 @@ class BrowserExtensionHostFactory implements IExtensionHostFactory {
 				return {
 					connectionData: this._remoteAuthorityResolverService.getConnectionData(remoteAuthority),
 					pid: remoteEnv.pid,
+					os: remoteEnv.os,
 					appRoot: remoteEnv.appRoot,
 					extensionHostLogsPath: remoteEnv.extensionHostLogsPath,
 					globalStorageHome: remoteEnv.globalStorageHome,

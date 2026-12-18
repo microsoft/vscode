@@ -65,3 +65,67 @@ export interface CellMetadata {
 	execution_count?: number | null;
 }
 
+
+
+type KeysOfUnionType<T> = T extends T ? keyof T : never;
+type FilterType<T, TTest> = T extends TTest ? T : never;
+type MakeOptionalAndBool<T extends object> = { [K in keyof T]?: boolean };
+
+/**
+ * Type guard that checks if an object has specific keys and narrows the type accordingly.
+ *
+ * @param x - The object to check
+ * @param key - An object with boolean values indicating which keys to check for
+ * @returns true if all specified keys exist in the object, false otherwise
+ *
+ * @example
+ * ```typescript
+ * type A = { a: string };
+ * type B = { b: number };
+ * const obj: A | B = getObject();
+ *
+ * if (hasKey(obj, { a: true })) {
+ *   // obj is now narrowed to type A
+ *   console.log(obj.a);
+ * }
+ * ```
+ */
+export function hasKey<T extends object, TKeys>(x: T, key: TKeys & MakeOptionalAndBool<T>): x is FilterType<T, { [K in KeysOfUnionType<T> & keyof TKeys]: unknown }> {
+	for (const k in key) {
+		if (!(k in x)) {
+			return false;
+		}
+	}
+	return true;
+}
+
+export class InvalidErrorOutput extends SyntaxError {
+	constructor(readonly cellIndex: number) {
+		// JSON.parse errors can include notebook contents. Don't forward them to the logs.
+		super(`Invalid error output JSON in cell ${cellIndex + 1}`);
+	}
+}
+
+export interface SerializedError {
+	readonly name: string;
+	readonly message: string;
+	readonly stack?: string;
+	readonly invalidOutputCellIndex?: number;
+}
+
+/**
+ * The response a notebook serializer worker posts for a single serialization request.
+ */
+export type NotebookSerializerWorkerResponse =
+	| { readonly id: string; readonly data: Uint8Array<ArrayBuffer> }
+	| { readonly id: string; readonly error: SerializedError };
+
+export function toSerializedError(error: unknown): SerializedError {
+	if (error instanceof InvalidErrorOutput) {
+		return { name: error.name, message: error.message, stack: error.stack, invalidOutputCellIndex: error.cellIndex };
+	}
+	if (error instanceof Error) {
+		return { name: error.name, message: error.message, stack: error.stack };
+	}
+	return { name: 'Error', message: String(error) };
+}

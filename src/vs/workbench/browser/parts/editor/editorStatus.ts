@@ -10,7 +10,7 @@ import { format, compare, splitLines } from '../../../../base/common/strings.js'
 import { extname, basename, isEqual } from '../../../../base/common/resources.js';
 import { areFunctions, assertReturnsDefined } from '../../../../base/common/types.js';
 import { URI } from '../../../../base/common/uri.js';
-import { Action } from '../../../../base/common/actions.js';
+import { IAction, toAction } from '../../../../base/common/actions.js';
 import { Language } from '../../../../base/common/platform.js';
 import { UntitledTextEditorInput } from '../../../services/untitled/common/untitledTextEditorInput.js';
 import { IFileEditorInput, EditorResourceAccessor, IEditorPane, SideBySideEditor } from '../../../common/editor.js';
@@ -26,7 +26,7 @@ import { IEditorService } from '../../../services/editor/common/editorService.js
 import { IFileService, FILES_ASSOCIATIONS_CONFIG } from '../../../../platform/files/common/files.js';
 import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
 import { ILanguageService, ILanguageSelection } from '../../../../editor/common/languages/language.js';
-import { Range } from '../../../../editor/common/core/range.js';
+import { IRange, Range } from '../../../../editor/common/core/range.js';
 import { Selection } from '../../../../editor/common/core/selection.js';
 import { ICommandService, CommandsRegistry } from '../../../../platform/commands/common/commands.js';
 import { IExtensionGalleryService } from '../../../../platform/extensionManagement/common/extensionManagement.js';
@@ -342,6 +342,31 @@ const nlsMultiSelection = localize('multiSelection', "{0} selections");
 const nlsEOLLF = localize('endOfLineLineFeed', "LF");
 const nlsEOLCRLF = localize('endOfLineCarriageReturnLineFeed', "CRLF");
 
+export function selectionIntersectsChanges(selections: readonly IRange[], changes: readonly { readonly range: IRange }[]): boolean {
+	if (selections.length === 1 || changes.length === 1) {
+		return changes.some(change => selections.some(selection => Range.areIntersecting(selection, change.range)));
+	}
+
+	// Neither primary-first selections nor changes across accumulated events are in document order.
+	const sortedSelections = selections.slice().sort(Range.compareRangesUsingStarts);
+	const sortedChanges = changes.map(change => change.range).sort(Range.compareRangesUsingStarts);
+	let i = 0;
+	let j = 0;
+	while (i < sortedSelections.length && j < sortedChanges.length) {
+		const selection = sortedSelections[i];
+		const change = sortedChanges[j];
+		if (Range.areIntersecting(selection, change)) {
+			return true;
+		}
+		if (Range.compareRangesUsingStarts(selection, change) < 0) {
+			i++;
+		} else {
+			j++;
+		}
+	}
+	return false;
+}
+
 class EditorStatus extends Disposable {
 
 	private readonly tabFocusModeElement = this._register(new MutableDisposable<IStatusbarEntryAccessor>());
@@ -651,7 +676,7 @@ class EditorStatus extends Disposable {
 	}
 
 	private getSelectionLabel(info: IEditorSelectionStatus): string | undefined {
-		if (!info || !info.selections) {
+		if (!info?.selections) {
 			return undefined;
 		}
 
@@ -724,19 +749,15 @@ class EditorStatus extends Disposable {
 			}));
 
 			// Hook Listener for content changes
-			this.activeEditorListeners.add(Event.accumulate(activeCodeEditor.onDidChangeModelContent)(e => {
+			this.activeEditorListeners.add(Event.accumulate(activeCodeEditor.onDidChangeModelContent)(events => {
 				this.onEOLChange(activeCodeEditor);
 				this.currentMarkerStatus.update(activeCodeEditor);
 
 				const selections = activeCodeEditor.getSelections();
 				if (selections) {
-					for (const inner of e) {
-						for (const change of inner.changes) {
-							if (selections.some(selection => Range.areIntersecting(selection, change.range))) {
-								this.onSelectionChange(activeCodeEditor);
-								break;
-							}
-						}
+					const changes = events.length === 1 ? events[0].changes : events.flatMap(event => event.changes);
+					if (selectionIntersectsChanges(selections, changes)) {
+						this.onSelectionChange(activeCodeEditor);
 					}
 				}
 			}));
@@ -1107,25 +1128,6 @@ class ShowCurrentMarkerInStatusbarContribution extends Disposable {
 	}
 }
 
-export class ShowLanguageExtensionsAction extends Action {
-
-	static readonly ID = 'workbench.action.showLanguageExtensions';
-
-	constructor(
-		private fileExtension: string,
-		@ICommandService private readonly commandService: ICommandService,
-		@IExtensionGalleryService galleryService: IExtensionGalleryService
-	) {
-		super(ShowLanguageExtensionsAction.ID, localize('showLanguageExtensions', "Search Marketplace Extensions for '{0}'...", fileExtension));
-
-		this.enabled = galleryService.isEnabled();
-	}
-
-	override async run(): Promise<void> {
-		await this.commandService.executeCommand('workbench.extensions.action.showExtensionsForLanguage', this.fileExtension);
-	}
-}
-
 export class ChangeLanguageAction extends Action2 {
 
 	static readonly ID = 'workbench.action.editor.changeLanguageMode';
@@ -1159,9 +1161,10 @@ export class ChangeLanguageAction extends Action2 {
 		const languageDetectionService = accessor.get(ILanguageDetectionService);
 		const textFileService = accessor.get(ITextFileService);
 		const preferencesService = accessor.get(IPreferencesService);
-		const instantiationService = accessor.get(IInstantiationService);
 		const configurationService = accessor.get(IConfigurationService);
 		const telemetryService = accessor.get(ITelemetryService);
+		const commandService = accessor.get(ICommandService);
+		const galleryService = accessor.get(IExtensionGalleryService);
 
 		const activeTextEditorControl = getCodeEditor(editorService.activeTextEditorControl);
 		if (!activeTextEditorControl) {
@@ -1198,6 +1201,7 @@ export class ChangeLanguageAction extends Action2 {
 				}
 
 				return {
+					id: languageId,
 					label: languageName,
 					meta: extensions,
 					iconClasses: getIconClassesForLanguageId(languageId),
@@ -1210,12 +1214,16 @@ export class ChangeLanguageAction extends Action2 {
 		// Offer action to configure via settings
 		let configureLanguageAssociations: IQuickPickItem | undefined;
 		let configureLanguageSettings: IQuickPickItem | undefined;
-		let galleryAction: Action | undefined;
+		let galleryAction: IAction | undefined;
 		if (hasLanguageSupport && resource) {
 			const ext = extname(resource) || basename(resource);
 
-			galleryAction = instantiationService.createInstance(ShowLanguageExtensionsAction, ext);
-			if (galleryAction.enabled) {
+			if (galleryService.isEnabled()) {
+				galleryAction = toAction({
+					id: 'workbench.action.showLanguageExtensions',
+					label: localize('showLanguageExtensions', "Search Marketplace Extensions for '{0}'...", ext),
+					run: () => commandService.executeCommand('workbench.extensions.action.showExtensionsForLanguage', ext)
+				});
 				picks.unshift(galleryAction);
 			}
 
@@ -1280,8 +1288,7 @@ export class ChangeLanguageAction extends Action2 {
 						}
 					}
 				} else {
-					const languageId = languageService.getLanguageIdByLanguageName(pick.label);
-					languageSelection = languageService.createById(languageId);
+					languageSelection = languageService.createById(pick.id);
 
 					if (resource) {
 						// fire and forget to not slow things down
@@ -1308,6 +1315,7 @@ export class ChangeLanguageAction extends Action2 {
 					languageSupport.setLanguageId(languageSelection.languageId, ChangeLanguageAction.ID);
 
 					if (resource?.scheme === Schemas.untitled) {
+						// TODO@hediet: remove once `documentLanguageChanged` (see untitledDocumentTelemetry.ts) has enough data, it covers this event
 						type SetUntitledDocumentLanguageEvent = { to: string; from: string; modelPreference: string };
 						type SetUntitledDocumentLanguageClassification = {
 							owner: 'TylerLeonhardt';
@@ -1374,7 +1382,7 @@ export class ChangeLanguageAction extends Action2 {
 
 				// If the association is already being made in the workspace, make sure to target workspace settings
 				let target = ConfigurationTarget.USER;
-				if (fileAssociationsConfig.workspaceValue && fileAssociationsConfig.workspaceValue[associationKey as keyof typeof fileAssociationsConfig.workspaceValue]) {
+				if (fileAssociationsConfig.workspaceValue?.[associationKey as keyof typeof fileAssociationsConfig.workspaceValue]) {
 					target = ConfigurationTarget.WORKSPACE;
 				}
 

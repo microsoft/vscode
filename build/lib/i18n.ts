@@ -5,18 +5,14 @@
 
 import path from 'path';
 import fs from 'fs';
-
-import { map, merge, through, ThroughStream } from 'event-stream';
-import jsonMerge from 'gulp-merge-json';
+import { through, type ThroughStream, merge, mapStream } from './streams.ts';
+import { mergeJson, gulp } from './gulp/facade.ts';
 import File from 'vinyl';
 import xml2js from 'xml2js';
-import gulp from 'gulp';
 import fancyLog from 'fancy-log';
 import ansiColors from 'ansi-colors';
-import iconv from '@vscode/iconv-lite-umd';
-import { l10nJsonFormat, getL10nXlf, l10nJsonDetails, getL10nFilesFromXlf, getL10nJson } from '@vscode/l10n-dev';
-
-const REPO_ROOT_PATH = path.join(__dirname, '../..');
+import { type l10nJsonFormat, getL10nXlf, type l10nJsonDetails, getL10nFilesFromXlf, getL10nJson } from '@vscode/l10n-dev';
+import { serializeNlsData } from './nlsMessages.ts';
 
 function log(message: any, ...rest: unknown[]): void {
 	fancyLog(ansiColors.green('[i18n]'), message, ...rest);
@@ -26,10 +22,6 @@ export interface Language {
 	id: string; // language id, e.g. zh-tw, de
 	translationId?: string; // language id used in translation tools, e.g. zh-hant, de (optional, if not set, the id is used)
 	folderName?: string; // language specific folder name, e.g. cht, deu  (optional, if not set, the id is used)
-}
-
-export interface InnoSetup {
-	codePage: string; //code page for encoding (http://www.jrsoftware.org/ishelp/index.php?topic=langoptionssection)
 }
 
 export const defaultLanguages: Language[] = [
@@ -46,7 +38,7 @@ export const defaultLanguages: Language[] = [
 
 // languages requested by the community
 export const extraLanguages: Language[] = [
-	{ id: 'pt-br', folderName: 'ptb' },
+	{ id: 'pt-br', folderName: 'ptb', translationId: 'pt-BR' },
 	{ id: 'tr', folderName: 'trk' },
 	{ id: 'cs' },
 	{ id: 'pl' }
@@ -68,11 +60,9 @@ interface LocalizeInfo {
 	comment: string[];
 }
 
-module LocalizeInfo {
-	export function is(value: unknown): value is LocalizeInfo {
-		const candidate = value as LocalizeInfo;
-		return candidate && typeof candidate.key === 'string' && (candidate.comment === undefined || (Array.isArray(candidate.comment) && candidate.comment.every(element => typeof element === 'string')));
-	}
+function isLocalizeInfo(value: unknown): value is LocalizeInfo {
+	const candidate = value as LocalizeInfo;
+	return candidate && typeof candidate.key === 'string' && (candidate.comment === undefined || (Array.isArray(candidate.comment) && candidate.comment.every(element => typeof element === 'string')));
 }
 
 interface BundledFormat {
@@ -81,30 +71,15 @@ interface BundledFormat {
 	bundles: Record<string, string[]>;
 }
 
-module BundledFormat {
-	export function is(value: any): value is BundledFormat {
-		if (value === undefined) {
-			return false;
-		}
-
-		const candidate = value as BundledFormat;
-		const length = Object.keys(value).length;
-
-		return length === 3 && !!candidate.keys && !!candidate.messages && !!candidate.bundles;
-	}
-}
-
 type NLSKeysFormat = [string /* module ID */, string[] /* keys */];
 
-module NLSKeysFormat {
-	export function is(value: any): value is NLSKeysFormat {
-		if (value === undefined) {
-			return false;
-		}
-
-		const candidate = value as NLSKeysFormat;
-		return Array.isArray(candidate) && Array.isArray(candidate[1]);
+function isNLSKeysFormat(value: unknown): value is NLSKeysFormat {
+	if (value === undefined) {
+		return false;
 	}
+
+	const candidate = value as NLSKeysFormat;
+	return Array.isArray(candidate) && Array.isArray(candidate[1]);
 }
 
 interface BundledExtensionFormat {
@@ -146,6 +121,11 @@ class TextModel {
 	private _lines: string[];
 
 	constructor(contents: string) {
+		// Strip a leading UTF-8 BOM (U+FEFF) so callers can match on the
+		// first character of the first line without having to special-case it.
+		if (contents.charCodeAt(0) === 0xFEFF) {
+			contents = contents.slice(1);
+		}
 		this._lines = contents.split(/\r\n|\r|\n/);
 	}
 
@@ -158,8 +138,10 @@ export class XLF {
 	private buffer: string[];
 	private files: Record<string, Item[]>;
 	public numberOfMessages: number;
+	public project: string;
 
-	constructor(public project: string) {
+	constructor(project: string) {
+		this.project = project;
 		this.buffer = [];
 		this.files = Object.create(null);
 		this.numberOfMessages = 0;
@@ -201,7 +183,7 @@ export class XLF {
 			if (typeof key === 'string') {
 				realKey = key;
 				comment = undefined;
-			} else if (LocalizeInfo.is(key)) {
+			} else if (isLocalizeInfo(key)) {
 				realKey = key.key;
 				if (key.comment && key.comment.length > 0) {
 					comment = key.comment.map(comment => encodeEntities(comment)).join('\r\n');
@@ -255,7 +237,7 @@ export class XLF {
 
 			const files: { messages: Record<string, string>; name: string; language: string }[] = [];
 
-			parser.parseString(xlfString, function (err: any, result: any) {
+			parser.parseString(xlfString, function (err: Error | undefined, result: any) {
 				if (err) {
 					reject(new Error(`XLF parsing error: Failed to parse XLIFF string. ${err}`));
 				}
@@ -345,9 +327,15 @@ function stripComments(content: string): string {
 	return result;
 }
 
-function processCoreBundleFormat(base: string, fileHeader: string, languages: Language[], json: NLSKeysFormat, emitter: ThroughStream) {
-	const languageDirectory = path.join(REPO_ROOT_PATH, '..', 'vscode-loc', 'i18n');
-	if (!fs.existsSync(languageDirectory)) {
+interface NLSBundleOptions {
+	languageDirectory: string;
+	fileHeader: string;
+	languages: Language[];
+}
+
+function processCoreBundleFormat(base: string, { languageDirectory, fileHeader, languages }: NLSBundleOptions, json: NLSKeysFormat, emitter: ThroughStream) {
+	const hasLanguageDirectory = fs.existsSync(languageDirectory);
+	if (!hasLanguageDirectory) {
 		log(`No VS Code localization repository found. Looking at ${languageDirectory}`);
 		log(`To bundle translations please check out the vscode-loc repository as a sibling of the vscode repository.`);
 	}
@@ -363,6 +351,8 @@ function processCoreBundleFormat(base: string, fileHeader: string, languages: La
 		if (fs.existsSync(i18nFile)) {
 			const content = stripComments(fs.readFileSync(i18nFile, 'utf8'));
 			allMessages = JSON.parse(content);
+		} else if (hasLanguageDirectory) {
+			fancyLog.warn(ansiColors.green('[i18n]'), `No translations found for ${language.id}. Looking at ${i18nFile}`);
 		}
 
 		let nlsIndex = 0;
@@ -375,31 +365,31 @@ function processCoreBundleFormat(base: string, fileHeader: string, languages: La
 			}
 		}
 
-		emitter.queue(new File({
+		emitter.push(new File({
 			contents: Buffer.from(`${fileHeader}
-globalThis._VSCODE_NLS_MESSAGES=${JSON.stringify(nlsResult)};
-globalThis._VSCODE_NLS_LANGUAGE=${JSON.stringify(language.id)};`),
+globalThis._VSCODE_NLS_MESSAGES=${serializeNlsData(nlsResult)};
+globalThis._VSCODE_NLS_LANGUAGE=${serializeNlsData(language.id)};`),
 			base,
 			path: `${base}/nls.messages.${language.id}.js`
 		}));
 	});
 }
 
-export function processNlsFiles(opts: { out: string; fileHeader: string; languages: Language[] }): ThroughStream {
+export function processNlsFiles(opts: NLSBundleOptions): ThroughStream {
 	return through(function (this: ThroughStream, file: File) {
 		const fileName = path.basename(file.path);
 		if (fileName === 'nls.keys.json') {
 			try {
 				const contents = file.contents!.toString('utf8');
 				const json = JSON.parse(contents);
-				if (NLSKeysFormat.is(json)) {
-					processCoreBundleFormat(file.base, opts.fileHeader, opts.languages, json, this);
+				if (isNLSKeysFormat(json)) {
+					processCoreBundleFormat(file.base, opts, json, this);
 				}
 			} catch (error) {
 				this.emit('error', `Failed to read component file: ${error}`);
 			}
 		}
-		this.queue(file);
+		this.push(file);
 	});
 }
 
@@ -407,10 +397,12 @@ const editorProject: string = 'vscode-editor',
 	workbenchProject: string = 'vscode-workbench',
 	extensionsProject: string = 'vscode-extensions',
 	setupProject: string = 'vscode-setup',
-	serverProject: string = 'vscode-server';
+	serverProject: string = 'vscode-server',
+	sessionsProject: string = 'vscode-sessions';
 
 export function getResource(sourceFile: string): Resource {
 	let resource: string;
+	const sessionsHome = /^(?<home>vs\/workbench\/(?:contrib\/sessions|contrib\/sessionChanges|services\/sessions|browser\/parts\/sessions))\//.exec(sourceFile)?.groups?.home;
 
 	if (/^vs\/platform/.test(sourceFile)) {
 		return { name: 'vs/platform', project: editorProject };
@@ -424,6 +416,9 @@ export function getResource(sourceFile: string): Resource {
 		return { name: 'vs/code', project: workbenchProject };
 	} else if (/^vs\/server/.test(sourceFile)) {
 		return { name: 'vs/server', project: serverProject };
+	} else if (sessionsHome) {
+		// The shared sessions code moved here from vs/sessions; its strings stay in the Agents window's project.
+		return { name: sessionsHome, project: sessionsProject };
 	} else if (/^vs\/workbench\/contrib/.test(sourceFile)) {
 		resource = sourceFile.split('/', 4).join('/');
 		return { name: resource, project: workbenchProject };
@@ -432,6 +427,11 @@ export function getResource(sourceFile: string): Resource {
 		return { name: resource, project: workbenchProject };
 	} else if (/^vs\/workbench/.test(sourceFile)) {
 		return { name: 'vs/workbench', project: workbenchProject };
+	} else if (/^vs\/sessions\/contrib/.test(sourceFile)) {
+		resource = sourceFile.split('/', 4).join('/');
+		return { name: resource, project: sessionsProject };
+	} else if (/^vs\/sessions/.test(sourceFile)) {
+		return { name: 'vs/sessions', project: sessionsProject };
 	}
 
 	throw new Error(`Could not identify the XLF bundle for ${sourceFile}`);
@@ -471,7 +471,7 @@ export function createXlfFilesForCoreBundle(): ThroughStream {
 						path: filePath,
 						contents: Buffer.from(xlf.toString(), 'utf8')
 					});
-					this.queue(xlfFile);
+					this.push(xlfFile);
 				}
 			} else {
 				this.emit('error', new Error(`File ${file.relative} is not using a buffer content`));
@@ -495,7 +495,7 @@ function createL10nBundleForExtension(extensionFolderName: string, prefixWithBui
 			// // For any dependencies pulled in that bundle @vscode/l10n. They needed to export the bundle
 			`${prefix}extensions/${extensionFolderName}/**/bundle.l10n.json`,
 		])
-		.pipe(map(function (data, callback) {
+		.pipe(mapStream(function (data, callback) {
 			const file = data as File;
 			if (!file.isBuffer()) {
 				// Not a buffer so we drop it
@@ -541,7 +541,7 @@ function createL10nBundleForExtension(extensionFolderName: string, prefixWithBui
 
 			callback(undefined, file);
 		}))
-		.pipe(jsonMerge({
+		.pipe(mergeJson({
 			fileName: `extensions/${extensionFolderName}/bundle.l10n.json`,
 			jsonSpace: '',
 			concatArrays: true
@@ -599,7 +599,7 @@ export function createXlfFilesForExtensions(): ThroughStream {
 						const info: l10nJsonFormat = Object.create(null);
 						for (let i = 0; i < fileContent.messages.length; i++) {
 							const message = fileContent.messages[i];
-							const { key, comment } = LocalizeInfo.is(fileContent.keys[i])
+							const { key, comment } = isLocalizeInfo(fileContent.keys[i])
 								? fileContent.keys[i] as LocalizeInfo
 								: { key: fileContent.keys[i] as string, comment: undefined };
 
@@ -621,20 +621,20 @@ export function createXlfFilesForExtensions(): ThroughStream {
 					path: path.join(extensionsProject, extensionId + '.xlf'),
 					contents: Buffer.from(getL10nXlf(_l10nMap), 'utf8')
 				});
-				folderStream.queue(xlfFile);
+				folderStream.push(xlfFile);
 			}
-			this.queue(null);
+			this.push(null);
 			counter--;
 			if (counter === 0 && folderStreamEnded && !folderStreamEndEmitted) {
 				folderStreamEndEmitted = true;
-				folderStream.queue(null);
+				folderStream.push(null);
 			}
 		}));
 	}, function () {
 		folderStreamEnded = true;
 		if (counter === 0) {
 			folderStreamEndEmitted = true;
-			this.queue(null);
+			this.push(null);
 		}
 	});
 }
@@ -691,7 +691,7 @@ export function createXlfFilesForIsl(): ThroughStream {
 		// Emit only upon all ISL files combined into single XLF instance
 		const newFilePath = path.join(projectName, resourceFile);
 		const xlfFile = new File({ path: newFilePath, contents: Buffer.from(xlf.toString(), 'utf-8') });
-		this.queue(xlfFile);
+		this.push(xlfFile);
 	});
 }
 
@@ -753,6 +753,10 @@ export function prepareI18nPackFiles(resultingTranslationPaths: TranslationPath[
 		if (EXTERNAL_EXTENSIONS.find(e => e === resource)) {
 			project = extensionsProject;
 		}
+		// vscode-setup has its own import path via prepareIslFiles
+		if (project === setupProject) {
+			return;
+		}
 		const contents = xlf.contents!.toString();
 		log(`Found ${project}: ${resource}`);
 		const parsePromise = getL10nFilesFromXlf(contents);
@@ -789,14 +793,14 @@ export function prepareI18nPackFiles(resultingTranslationPaths: TranslationPath[
 				const translatedMainFile = createI18nFile('./main', mainPack);
 				resultingTranslationPaths.push({ id: 'vscode', resourceName: 'main.i18n.json' });
 
-				this.queue(translatedMainFile);
+				this.push(translatedMainFile);
 				for (const extensionId in extensionsPacks) {
 					const translatedExtFile = createI18nFile(`extensions/${extensionId}`, extensionsPacks[extensionId]);
-					this.queue(translatedExtFile);
+					this.push(translatedExtFile);
 
 					resultingTranslationPaths.push({ id: extensionId, resourceName: `extensions/${extensionId}.i18n.json` });
 				}
-				this.queue(null);
+				this.push(null);
 			})
 			.catch((reason) => {
 				this.emit('error', reason);
@@ -804,7 +808,7 @@ export function prepareI18nPackFiles(resultingTranslationPaths: TranslationPath[
 	});
 }
 
-export function prepareIslFiles(language: Language, innoSetupConfig: InnoSetup): ThroughStream {
+export function prepareIslFiles(language: Language): ThroughStream {
 	const parsePromises: Promise<l10nJsonDetails[]>[] = [];
 
 	return through(function (this: ThroughStream, xlf: File) {
@@ -814,8 +818,8 @@ export function prepareIslFiles(language: Language, innoSetupConfig: InnoSetup):
 		parsePromise.then(
 			resolvedFiles => {
 				resolvedFiles.forEach(file => {
-					const translatedFile = createIslFile(file.name, file.messages, language, innoSetupConfig);
-					stream.queue(translatedFile);
+					const translatedFile = createIslFile(file.name, file.messages, language);
+					stream.push(translatedFile);
 				});
 			}
 		).catch(reason => {
@@ -823,14 +827,14 @@ export function prepareIslFiles(language: Language, innoSetupConfig: InnoSetup):
 		});
 	}, function () {
 		Promise.all(parsePromises)
-			.then(() => { this.queue(null); })
+			.then(() => { this.push(null); })
 			.catch(reason => {
 				this.emit('error', reason);
 			});
 	});
 }
 
-function createIslFile(name: string, messages: l10nJsonFormat, language: Language, innoSetup: InnoSetup): File {
+function createIslFile(name: string, messages: l10nJsonFormat, language: Language): File {
 	const content: string[] = [];
 	let originalContent: TextModel;
 	if (path.basename(name) === 'Default') {
@@ -861,11 +865,13 @@ function createIslFile(name: string, messages: l10nJsonFormat, language: Languag
 
 	const basename = path.basename(name);
 	const filePath = `${basename}.${language.id}.isl`;
-	const encoded = iconv.encode(Buffer.from(content.join('\r\n'), 'utf8').toString(), innoSetup.codePage);
+	const utf8BOM = Buffer.from([0xEF, 0xBB, 0xBF]);
+	const contentBuffer = Buffer.from(content.join('\r\n'), 'utf8');
+	const encoded = Buffer.concat([utf8BOM, contentBuffer]);
 
 	return new File({
 		path: filePath,
-		contents: Buffer.from(encoded),
+		contents: encoded,
 	});
 }
 

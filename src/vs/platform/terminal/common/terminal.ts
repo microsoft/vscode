@@ -3,6 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import { VSBuffer } from '../../../base/common/buffer.js';
 import { Event } from '../../../base/common/event.js';
 import { IProcessEnvironment, OperatingSystem } from '../../../base/common/platform.js';
 import { URI, UriComponents } from '../../../base/common/uri.js';
@@ -17,6 +18,7 @@ import type * as performance from '../../../base/common/performance.js';
 import { ILogService } from '../../log/common/log.js';
 import type { IAction } from '../../../base/common/actions.js';
 import type { IDisposable } from '../../../base/common/lifecycle.js';
+import type { SingleOrMany } from '../../../base/common/types.js';
 
 export const enum TerminalSettingPrefix {
 	AutomationProfile = 'terminal.integrated.automationProfile.',
@@ -29,6 +31,9 @@ export const enum TerminalSettingId {
 	AutomationProfileLinux = 'terminal.integrated.automationProfile.linux',
 	AutomationProfileMacOs = 'terminal.integrated.automationProfile.osx',
 	AutomationProfileWindows = 'terminal.integrated.automationProfile.windows',
+	AgentHostProfileLinux = 'terminal.integrated.agentHostProfile.linux',
+	AgentHostProfileMacOs = 'terminal.integrated.agentHostProfile.osx',
+	AgentHostProfileWindows = 'terminal.integrated.agentHostProfile.windows',
 	ProfilesWindows = 'terminal.integrated.profiles.windows',
 	ProfilesMacOs = 'terminal.integrated.profiles.osx',
 	ProfilesLinux = 'terminal.integrated.profiles.linux',
@@ -45,6 +50,7 @@ export const enum TerminalSettingId {
 	TabsShowActions = 'terminal.integrated.tabs.showActions',
 	TabsLocation = 'terminal.integrated.tabs.location',
 	TabsFocusMode = 'terminal.integrated.tabs.focusMode',
+	TabsAllowAgentCliTitle = 'terminal.integrated.tabs.allowAgentCliTitle',
 	MacOptionIsMeta = 'terminal.integrated.macOptionIsMeta',
 	MacOptionClickForcesSelection = 'terminal.integrated.macOptionClickForcesSelection',
 	AltClickMovesCursor = 'terminal.integrated.altClickMovesCursor',
@@ -52,6 +58,7 @@ export const enum TerminalSettingId {
 	EnableMultiLinePasteWarning = 'terminal.integrated.enableMultiLinePasteWarning',
 	DrawBoldTextInBrightColors = 'terminal.integrated.drawBoldTextInBrightColors',
 	FontFamily = 'terminal.integrated.fontFamily',
+	FontRendering = 'terminal.integrated.fontRendering',
 	FontSize = 'terminal.integrated.fontSize',
 	LetterSpacing = 'terminal.integrated.letterSpacing',
 	LineHeight = 'terminal.integrated.lineHeight',
@@ -63,6 +70,7 @@ export const enum TerminalSettingId {
 	FontWeight = 'terminal.integrated.fontWeight',
 	FontWeightBold = 'terminal.integrated.fontWeightBold',
 	CursorBlinking = 'terminal.integrated.cursorBlinking',
+	TextBlinking = 'terminal.integrated.textBlinking',
 	CursorStyle = 'terminal.integrated.cursorStyle',
 	CursorStyleInactive = 'terminal.integrated.cursorStyleInactive',
 	CursorWidth = 'terminal.integrated.cursorWidth',
@@ -90,8 +98,8 @@ export const enum TerminalSettingId {
 	EnvironmentChangesRelaunch = 'terminal.integrated.environmentChangesRelaunch',
 	ShowExitAlert = 'terminal.integrated.showExitAlert',
 	SplitCwd = 'terminal.integrated.splitCwd',
-	WindowsEnableConpty = 'terminal.integrated.windowsEnableConpty',
 	WindowsUseConptyDll = 'terminal.integrated.windowsUseConptyDll',
+	WindowsReparentConsoleWindow = 'terminal.integrated.windowsReparentConsoleWindow',
 	WordSeparators = 'terminal.integrated.wordSeparators',
 	EnableFileLinks = 'terminal.integrated.enableFileLinks',
 	AllowedLinkSchemes = 'terminal.integrated.allowedLinkSchemes',
@@ -119,6 +127,9 @@ export const enum TerminalSettingId {
 	FontLigaturesEnabled = 'terminal.integrated.fontLigatures.enabled',
 	FontLigaturesFeatureSettings = 'terminal.integrated.fontLigatures.featureSettings',
 	FontLigaturesFallbackLigatures = 'terminal.integrated.fontLigatures.fallbackLigatures',
+	EnableKittyKeyboardProtocol = 'terminal.integrated.enableKittyKeyboardProtocol',
+	EnableWin32InputMode = 'terminal.integrated.enableWin32InputMode',
+	AllowInUntrustedWorkspace = 'terminal.integrated.allowInUntrustedWorkspace',
 
 	// Developer/debug settings
 
@@ -146,11 +157,17 @@ export const enum WindowsShellType {
 }
 
 export const enum GeneralShellType {
+	Claude = 'claude',
+	Codex = 'codex',
+	CommandCode = 'commandcode',
+	Copilot = 'copilot',
+	Gemini = 'gemini',
 	PowerShell = 'pwsh',
 	Python = 'python',
 	Julia = 'julia',
 	NuShell = 'nu',
 	Node = 'node',
+	Xonsh = 'xonsh',
 }
 export type TerminalShellType = PosixShellType | WindowsShellType | GeneralShellType | undefined;
 
@@ -254,7 +271,7 @@ export const enum ProcessPropertyType {
 	ShellIntegrationInjectionFailureReason = 'shellIntegrationInjectionFailureReason',
 }
 
-export interface IProcessProperty<T extends ProcessPropertyType> {
+export interface IProcessProperty<T extends ProcessPropertyType = ProcessPropertyType> {
 	type: T;
 	value: IProcessPropertyMap[T];
 }
@@ -300,7 +317,7 @@ export interface IPtyService {
 	readonly onProcessReplay: Event<{ id: number; event: IPtyHostProcessReplayEvent }>;
 	readonly onProcessOrphanQuestion: Event<{ id: number }>;
 	readonly onDidRequestDetach: Event<{ requestId: number; workspaceId: string; instanceId: number }>;
-	readonly onDidChangeProperty: Event<{ id: number; property: IProcessProperty<any> }>;
+	readonly onDidChangeProperty: Event<{ id: number; property: IProcessProperty }>;
 	readonly onProcessExit: Event<{ id: number; event: number | undefined }>;
 
 	createProcess(
@@ -316,7 +333,11 @@ export interface IPtyService {
 		workspaceId: string,
 		workspaceName: string
 	): Promise<number>;
-	attachToProcess(id: number): Promise<void>;
+	/**
+	 * Attaches to a persistent process, failing if `pid` is provided and differs from its process ID.
+	 * Persistent process IDs restart with the pty host, so a saved ID can later belong to another process.
+	 */
+	attachToProcess(id: number, pid?: number): Promise<void>;
 	detachFromProcess(id: number, forcePersist?: boolean): Promise<void>;
 	shutdownAll(): Promise<void>;
 
@@ -334,11 +355,16 @@ export interface IPtyService {
 	shutdown(id: number, immediate: boolean): Promise<void>;
 	input(id: number, data: string): Promise<void>;
 	sendSignal(id: number, signal: string): Promise<void>;
-	resize(id: number, cols: number, rows: number): Promise<void>;
+	resize(id: number, cols: number, rows: number, pixelWidth?: number, pixelHeight?: number): Promise<void>;
 	clearBuffer(id: number): Promise<void>;
+	/**
+	 * Sets the native handle (HWND) of the window hosting the terminal (Windows with conpty.dll only).
+	 */
+	setParentWindow(id: number, handle: VSBuffer): Promise<void>;
 	getInitialCwd(id: number): Promise<string>;
 	getCwd(id: number): Promise<string>;
 	acknowledgeDataEvent(id: number, charCount: number): Promise<void>;
+	setNextCommandId(id: number, commandLine: string, commandId: string): Promise<void>;
 	setUnicodeVersion(id: number, version: '6' | '11'): Promise<void>;
 	processBinary(id: number, data: string): Promise<void>;
 	/** Confirm the process is _not_ an orphan. */
@@ -374,8 +400,8 @@ export interface IPtyService {
 
 	// #region Pty service contribution RPC calls
 
-	installAutoReply(match: string, reply: string): Promise<void>;
-	uninstallAllAutoReplies(): Promise<void>;
+	installAutoReply(match: string, reply: string, ownerId: string): Promise<void>;
+	uninstallAllAutoReplies(ownerId: string): Promise<void>;
 
 	// #endregion
 }
@@ -385,7 +411,7 @@ export interface IPtyServiceContribution {
 	handleProcessReady(persistentProcessId: number, process: ITerminalChildProcess): void;
 	handleProcessDispose(persistentProcessId: number): void;
 	handleProcessInput(persistentProcessId: number, data: string): void;
-	handleProcessResize(persistentProcessId: number, cols: number, rows: number): void;
+	handleProcessResize(persistentProcessId: number, cols: number, rows: number, pixelWidth?: number, pixelHeight?: number): void;
 }
 
 export interface IPtyHostController {
@@ -477,6 +503,7 @@ export interface IHeartbeatService {
 	readonly onBeat: Event<void>;
 }
 
+export const remoteResolverTerminal = Symbol('remoteResolverTerminal');
 
 export interface IShellLaunchConfig {
 	/**
@@ -488,6 +515,12 @@ export interface IShellLaunchConfig {
 	 * A string to follow the name of the terminal with, indicating the type of terminal
 	 */
 	type?: 'Task' | 'Local';
+
+	/**
+	 * The name of the machine the terminal runs on, when it differs from the window's.
+	 * Shown through the `${host}` variable in terminal titles and descriptions.
+	 */
+	hostLabel?: string;
 
 	/**
 	 * The shell executable (bash, cmd, etc.).
@@ -539,6 +572,13 @@ export interface IShellLaunchConfig {
 	 * Custom PTY/pseudoterminal process to use.
 	 */
 	customPtyImplementation?: (terminalId: number, cols: number, rows: number) => ITerminalChildProcess;
+
+	/**
+	 * Whether the {@link customPtyImplementation} runs on a different machine than the window, so
+	 * input and output round-trip over the network. Remote-only features such as `auto` local echo
+	 * treat such terminals as remote.
+	 */
+	isRemotePty?: boolean;
 
 	/**
 	 * A UUID generated by the extension host process for terminals created on the extension host process.
@@ -612,6 +652,9 @@ export interface IShellLaunchConfig {
 	 */
 	isExtensionOwnedTerminal?: boolean;
 
+	/** Whether this terminal is used to bootstrap a remote authority resolver. */
+	[remoteResolverTerminal]?: true;
+
 	/**
 	 * The icon for the terminal, used primarily in the terminal tab.
 	 */
@@ -665,6 +708,13 @@ export interface IShellLaunchConfig {
 	 * This allows extensions to control shell integration for terminals they create.
 	 */
 	shellIntegrationNonce?: string;
+
+	/**
+	 * A title template string that supports the same variables as the
+	 * `terminal.integrated.tabs.title` setting. When set, this overrides the config-based
+	 * title template for this terminal instance.
+	 */
+	titleTemplate?: string;
 }
 
 export interface ITerminalTabAction {
@@ -680,6 +730,7 @@ export interface ICreateContributedTerminalProfileOptions {
 	color?: string;
 	location?: TerminalLocation | { viewColumn: number; preserveState?: boolean } | { splitActiveTerminal: boolean };
 	cwd?: string | URI;
+	titleTemplate?: string;
 }
 
 export enum TerminalLocation {
@@ -705,8 +756,10 @@ export interface IShellLaunchConfigDto {
 	reconnectionProperties?: IReconnectionProperties;
 	type?: 'Task' | 'Local';
 	isFeatureTerminal?: boolean;
+	forceShellIntegration?: boolean;
 	tabActions?: ITerminalTabAction[];
 	shellIntegrationEnvironmentReporting?: boolean;
+	titleTemplate?: string;
 }
 
 /**
@@ -719,7 +772,6 @@ export interface ITerminalProcessOptions {
 		suggestEnabled: boolean;
 		nonce: string;
 	};
-	windowsEnableConpty: boolean;
 	windowsUseConptyDll: boolean;
 	environmentVariableCollections: ISerializableEnvironmentVariableCollections | undefined;
 	workspaceFolder: IWorkspaceFolder | undefined;
@@ -745,7 +797,7 @@ export interface IProcessReadyWindowsPty {
 	/**
 	 * What pty emulation backend is being used.
 	 */
-	backend: 'conpty' | 'winpty';
+	backend: 'conpty';
 	/**
 	 * The Windows build version (eg. 19045)
 	 */
@@ -769,10 +821,15 @@ export interface ITerminalChildProcess {
 	 */
 	shouldPersist: boolean;
 
+	/**
+	 * Whether this attachment resolves to a revived process that still needs to start.
+	 */
+	readonly isRevived?: boolean;
+
 	readonly onProcessData: Event<IProcessDataEvent | string>;
 	readonly onProcessReady: Event<IProcessReadyEvent>;
 	readonly onProcessReplayComplete?: Event<void>;
-	readonly onDidChangeProperty: Event<IProcessProperty<any>>;
+	readonly onDidChangeProperty: Event<IProcessProperty>;
 	readonly onProcessExit: Event<number | undefined>;
 	readonly onRestoreCommands?: Event<ISerializedCommandDetectionCapability>;
 
@@ -783,6 +840,11 @@ export interface ITerminalChildProcess {
 	 * information on what went wrong.
 	 */
 	start(): Promise<ITerminalLaunchError | ITerminalLaunchResult | undefined>;
+
+	/**
+	 * Releases an allocated process without waiting for it to start.
+	 */
+	cancelBeforeStart?(): Promise<void>;
 
 	/**
 	 * Detach the process from the UI and await reconnect.
@@ -805,8 +867,13 @@ export interface ITerminalChildProcess {
 	input(data: string): void;
 	sendSignal(signal: string): void;
 	processBinary(data: string): Promise<void>;
-	resize(cols: number, rows: number): void;
+	resize(cols: number, rows: number, pixelWidth?: number, pixelHeight?: number): void;
 	clearBuffer(): void | Promise<void>;
+
+	/**
+	 * Sets the native handle (HWND) of the window hosting the terminal (Windows with conpty.dll only).
+	 */
+	setParentWindow?(handle: VSBuffer): void | Promise<void>;
 
 	/**
 	 * Acknowledge a data event has been parsed by the terminal, this is used to implement flow
@@ -910,7 +977,7 @@ export interface ITerminalProfile {
 	 * cleaner to display this profile in the UI using only `basename(path)`.
 	 */
 	isFromPath?: boolean;
-	args?: string | string[] | undefined;
+	args?: SingleOrMany<string> | undefined;
 	env?: ITerminalEnvironment;
 	overrideName?: boolean;
 	color?: string;
@@ -930,7 +997,7 @@ export const enum ProfileSource {
 }
 
 export interface IBaseUnresolvedTerminalProfile {
-	args?: string | string[] | undefined;
+	args?: SingleOrMany<string> | undefined;
 	isAutoDetected?: boolean;
 	overrideName?: boolean;
 	icon?: string | ThemeIcon | URI | { light: URI; dark: URI };
@@ -939,15 +1006,13 @@ export interface IBaseUnresolvedTerminalProfile {
 	requiresPath?: string | ITerminalUnsafePath;
 }
 
-type OneOrN<T> = T | T[];
-
 export interface ITerminalUnsafePath {
 	path: string;
 	isUnsafe: true;
 }
 
 export interface ITerminalExecutable extends IBaseUnresolvedTerminalProfile {
-	path: OneOrN<string | ITerminalUnsafePath>;
+	path: SingleOrMany<string | ITerminalUnsafePath>;
 }
 
 export interface ITerminalProfileSource extends IBaseUnresolvedTerminalProfile {
@@ -959,6 +1024,7 @@ export interface ITerminalProfileContribution {
 	id: string;
 	icon?: URI | { light: URI; dark: URI } | string;
 	color?: string;
+	titleTemplate?: string;
 }
 
 export interface IExtensionTerminalProfile extends ITerminalProfileContribution {
@@ -976,6 +1042,8 @@ export interface IShellIntegration {
 	readonly onDidChangeSeenSequences: Event<ReadonlySet<string>>;
 
 	deserialize(serialized: ISerializedCommandDetectionCapability): void;
+
+	setNextCommandId(command: string, commandId: string): void;
 }
 
 export interface IDecorationAddon {
@@ -983,7 +1051,6 @@ export interface IDecorationAddon {
 }
 
 export interface ITerminalCompletionProviderContribution {
-	id: string;
 	description?: string;
 }
 
@@ -1020,9 +1087,9 @@ export const enum ShellIntegrationInjectionFailureReason {
 	 */
 	IgnoreShellIntegrationFlag = 'ignoreShellIntegrationFlag',
 	/**
-	 * Shell integration doesn't work with winpty.
+	 * Shell integration doesn't work on older Windows builds that don't support ConPTY.
 	 */
-	Winpty = 'winpty',
+	UnsupportedWindowsBuild = 'unsupportedWindowsBuild',
 	/**
 	 * We're conservative whether we inject when we don't recognize the arguments used for the
 	 * shell as we would prefer launching one without shell integration than breaking their profile.
@@ -1044,6 +1111,10 @@ export const enum ShellIntegrationInjectionFailureReason {
 	 * For zsh, we failed to create a temp directory for the shell integration script.
 	 */
 	FailedToCreateTmpDir = 'failedToCreateTmpDir',
+}
+
+export const enum ShellIntegrationTimeoutOverride {
+	DisableForTests = -2
 }
 
 export enum TerminalExitReason {
@@ -1133,7 +1204,11 @@ export interface ITerminalBackend extends ITerminalBackendPtyServiceContribution
 	readonly onDidRequestDetach: Event<{ requestId: number; workspaceId: string; instanceId: number }>;
 
 	attachToProcess(id: number): Promise<ITerminalChildProcess | undefined>;
-	attachToRevivedProcess(id: number): Promise<ITerminalChildProcess | undefined>;
+	/**
+	 * Attaches to the process revived for a restored terminal, otherwise to its original process. The
+	 * local backend refuses an original process whose pid differs from `pid`, unless `pid` is 0 (unknown).
+	 */
+	attachToRevivedProcess(id: number, pid: number): Promise<ITerminalChildProcess | undefined>;
 	listProcesses(): Promise<IProcessDetails[]>;
 	getLatency(): Promise<IPtyHostLatencyMeasurement[]>;
 	getDefaultSystemShell(osOverride?: OperatingSystem): Promise<string>;
@@ -1144,6 +1219,7 @@ export interface ITerminalBackend extends ITerminalBackendPtyServiceContribution
 	setTerminalLayoutInfo(layoutInfo?: ITerminalsLayoutInfoById): Promise<void>;
 	updateTitle(id: number, title: string, titleSource: TitleEventSource): Promise<void>;
 	updateIcon(id: number, userInitiated: boolean, icon: TerminalIcon, color?: string): Promise<void>;
+	setNextCommandId(id: number, commandLine: string, commandId: string): Promise<void>;
 	getTerminalLayoutInfo(): Promise<ITerminalsLayoutInfo | undefined>;
 	getPerformanceMarks(): Promise<performance.PerformanceMark[]>;
 	reduceConnectionGraceTime(): Promise<void>;
@@ -1166,8 +1242,8 @@ export interface ITerminalBackend extends ITerminalBackendPtyServiceContribution
 }
 
 export interface ITerminalBackendPtyServiceContributions {
-	installAutoReply(match: string, reply: string): Promise<void>;
-	uninstallAllAutoReplies(): Promise<void>;
+	installAutoReply(match: string, reply: string, ownerId: string): Promise<void>;
+	uninstallAllAutoReplies(ownerId: string): Promise<void>;
 }
 
 export const TerminalExtensions = {

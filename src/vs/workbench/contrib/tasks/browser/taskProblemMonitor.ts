@@ -3,7 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { Disposable, DisposableStore } from '../../../../base/common/lifecycle.js';
+import { Disposable, DisposableMap, DisposableStore } from '../../../../base/common/lifecycle.js';
 import { AbstractProblemCollector } from '../common/problemCollectors.js';
 import { ITerminalInstance } from '../../terminal/browser/terminal.js';
 import { URI } from '../../../../base/common/uri.js';
@@ -17,7 +17,7 @@ interface ITerminalMarkerData {
 export class TaskProblemMonitor extends Disposable {
 
 	private readonly terminalMarkerMap: Map<number, ITerminalMarkerData> = new Map();
-	private readonly terminalDisposables: Map<number, DisposableStore> = new Map();
+	private readonly terminalDisposables = this._register(new DisposableMap<number>());
 
 	constructor() {
 		super();
@@ -34,8 +34,7 @@ export class TaskProblemMonitor extends Disposable {
 
 		store.add(terminal.onDisposed(() => {
 			this.terminalMarkerMap.delete(terminal.instanceId);
-			this.terminalDisposables.get(terminal.instanceId)?.dispose();
-			this.terminalDisposables.delete(terminal.instanceId);
+			this.terminalDisposables.deleteAndDispose(terminal.instanceId);
 		}));
 
 		store.add(problemMatcher.onDidFindErrors((markers: ITaskMarker[]) => {
@@ -48,14 +47,15 @@ export class TaskProblemMonitor extends Disposable {
 
 				for (const marker of markers) {
 					if (marker.severity === MarkerSeverity.Error) {
-						markerData.resources.set(marker.resource.toString(), marker.resource);
+						const key = JSON.stringify([marker.resource.toString(), IMarkerData.makeKey(marker)]);
+						markerData.resources.set(key, marker.resource);
 						const markersForOwner = markerData.markers.get(marker.owner);
 						let markerMap = markersForOwner;
 						if (!markerMap) {
 							markerMap = new Map();
 							markerData.markers.set(marker.owner, markerMap);
 						}
-						markerMap.set(marker.resource.toString(), marker);
+						markerMap.set(key, marker);
 						this.terminalMarkerMap.set(terminal.instanceId, markerData);
 					}
 				}

@@ -7,7 +7,7 @@ import * as nls from '../../../../nls.js';
 
 // Import the effects we need
 import { Color, RGBA } from '../../../../base/common/color.js';
-import { registerColor, transparent, lessProminent, darken, lighten } from '../colorUtils.js';
+import { registerColor, transparent, opaque, lessProminent, darken, lighten } from '../colorUtils.js';
 
 // Import the colors we need
 import { foreground, contrastBorder, activeContrastBorder } from './baseColors.js';
@@ -55,7 +55,7 @@ export const editorWidgetForeground = registerColor('editorWidget.foreground',
 	nls.localize('editorWidgetForeground', 'Foreground color of editor widgets, such as find/replace.'));
 
 export const editorWidgetBorder = registerColor('editorWidget.border',
-	{ dark: '#454545', light: '#C8C8C8', hcDark: contrastBorder, hcLight: contrastBorder },
+	{ dark: transparent(editorWidgetForeground, 0.2), light: transparent(editorWidgetForeground, 0.2), hcDark: contrastBorder, hcLight: contrastBorder },
 	nls.localize('editorWidgetBorder', 'Border color of editor widgets. The color is only used if the widget chooses to have a border and if the color is not overridden by a widget.'));
 
 export const editorWidgetResizeBorder = registerColor('editorWidget.resizeBorder',
@@ -94,11 +94,11 @@ export const editorInfoBackground = registerColor('editorInfo.background',
 	nls.localize('editorInfo.background', 'Background color of info text in the editor. The color must not be opaque so as not to hide underlying decorations.'), true);
 
 export const editorInfoForeground = registerColor('editorInfo.foreground',
-	{ dark: '#3794FF', light: '#1a85ff', hcDark: '#3794FF', hcLight: '#1a85ff' },
+	{ dark: '#59a4f9', light: '#0063d3', hcDark: '#59a4f9', hcLight: '#0063d3' },
 	nls.localize('editorInfo.foreground', 'Foreground color of info squigglies in the editor.'));
 
 export const editorInfoBorder = registerColor('editorInfo.border',
-	{ dark: null, light: null, hcDark: Color.fromHex('#3794FF').transparent(0.8), hcLight: '#292929' },
+	{ dark: null, light: null, hcDark: Color.fromHex('#59a4f9').transparent(0.8), hcLight: '#292929' },
 	nls.localize('infoBorder', 'If set, color of double underlines for infos in the editor.'));
 
 
@@ -146,20 +146,20 @@ export const editorCompositionBorder = registerColor('editor.compositionBorder',
 // ----- editor find
 
 export const editorFindMatch = registerColor('editor.findMatchBackground',
-	{ light: '#A8AC94', dark: '#515C6A', hcDark: null, hcLight: null },
+	{ light: '#A8AC94', dark: '#515C6A', hcDark: opaque(transparent(activeContrastBorder, 0.6), editorBackground), hcLight: opaque(transparent(activeContrastBorder, 0.69), editorBackground) },
 	nls.localize('editorFindMatch', "Color of the current search match."));
 
 export const editorFindMatchForeground = registerColor('editor.findMatchForeground',
-	null,
+	{ light: null, dark: null, hcDark: Color.white, hcLight: Color.black },
 	nls.localize('editorFindMatchForeground', "Text color of the current search match."));
 
 export const editorFindMatchHighlight = registerColor('editor.findMatchHighlightBackground',
-	{ light: '#EA5C0055', dark: '#EA5C0055', hcDark: null, hcLight: null },
+	{ light: '#EA5C0055', dark: '#EA5C0055', hcDark: transparent(activeContrastBorder, 0.35), hcLight: transparent(activeContrastBorder, 0.35) },
 	nls.localize('findMatchHighlight', "Color of the other search matches. The color must not be opaque so as not to hide underlying decorations."), true);
 
 export const editorFindMatchHighlightForeground = registerColor('editor.findMatchHighlightForeground',
-	null,
-	nls.localize('findMatchHighlightForeground', "Foreground color of the other search matches."), true);
+	{ light: null, dark: null, hcDark: Color.white, hcLight: Color.black },
+	nls.localize('findMatchHighlightForeground', "Foreground color of the other search matches."));
 
 export const editorFindRangeHighlight = registerColor('editor.findRangeHighlightBackground',
 	{ dark: '#3a3d4166', light: '#b4b4b44d', hcDark: null, hcLight: null },
@@ -191,6 +191,10 @@ export const editorHoverBackground = registerColor('editorHoverWidget.background
 export const editorHoverForeground = registerColor('editorHoverWidget.foreground',
 	editorWidgetForeground,
 	nls.localize('hoverForeground', 'Foreground color of the editor hover.'));
+
+export const editorHoverLinkForeground = registerColor('editorHoverWidget.linkForeground',
+	null,
+	nls.localize('hoverLinkForeground', 'Foreground color of links in hovers. When not set, the text link colors are used.'));
 
 export const editorHoverBorder = registerColor('editorHoverWidget.border',
 	editorWidgetBorder,

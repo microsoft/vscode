@@ -308,7 +308,7 @@ abstract class AbstractTreeView extends Disposable implements ITreeView {
 			this.initializeShowRefreshAction();
 		});
 
-		this.treeViewDnd = this.instantiationService.createInstance(CustomTreeViewDragAndDrop, this.id);
+		this.treeViewDnd = this._register(this.instantiationService.createInstance(CustomTreeViewDragAndDrop, this.id));
 		if (this._dragAndDropController) {
 			this.treeViewDnd.controller = this._dragAndDropController;
 		}
@@ -366,12 +366,12 @@ abstract class AbstractTreeView extends Disposable implements ITreeView {
 					return this._isEmpty;
 				}
 
-				async getChildren(element?: ITreeItem): Promise<ITreeItem[] | undefined> {
+				async getChildren(element?: ITreeItem): Promise<readonly ITreeItem[] | undefined> {
 					const batches = await this.getChildrenBatch(element ? [element] : undefined);
 					return batches?.[0];
 				}
 
-				private updateEmptyState(nodes: ITreeItem[], childrenGroups: ITreeItem[][]): void {
+				private updateEmptyState(nodes: ITreeItem[], childrenGroups: (readonly ITreeItem[])[]): void {
 					if ((nodes.length === 1) && (nodes[0] instanceof Root)) {
 						const oldEmpty = this._isEmpty;
 						this._isEmpty = (childrenGroups.length === 0) || (childrenGroups[0].length === 0);
@@ -381,7 +381,7 @@ abstract class AbstractTreeView extends Disposable implements ITreeView {
 					}
 				}
 
-				private findCheckboxesUpdated(nodes: ITreeItem[], childrenGroups: ITreeItem[][]): ITreeItem[] {
+				private findCheckboxesUpdated(nodes: ITreeItem[], childrenGroups: (readonly ITreeItem[])[]): ITreeItem[] {
 					if (childrenGroups.length === 0) {
 						return [];
 					}
@@ -401,8 +401,8 @@ abstract class AbstractTreeView extends Disposable implements ITreeView {
 					return checkboxesUpdated;
 				}
 
-				async getChildrenBatch(nodes?: ITreeItem[]): Promise<ITreeItem[][]> {
-					let childrenGroups: ITreeItem[][];
+				async getChildrenBatch(nodes?: ITreeItem[]): Promise<(readonly ITreeItem[])[]> {
+					let childrenGroups: (readonly ITreeItem[])[];
 					let checkboxesUpdated: ITreeItem[] = [];
 					if (nodes?.every((node): node is Required<ITreeItem & { children: ITreeItem[] }> => !!node.children)) {
 						childrenGroups = nodes.map(node => node.children);
@@ -693,10 +693,13 @@ abstract class AbstractTreeView extends Disposable implements ITreeView {
 		const treeMenus = this.treeDisposables.add(this.instantiationService.createInstance(TreeMenus, this.id));
 		this.treeLabels = this.treeDisposables.add(this.instantiationService.createInstance(ResourceLabels, this));
 		const dataSource = this.instantiationService.createInstance(TreeDataSource, this, <T>(task: Promise<T>) => this.progressService.withProgress({ location: this.id }, () => task));
-		const aligner = this.treeDisposables.add(new Aligner(this.themeService));
+		const aligner = this.treeDisposables.add(new Aligner(this.themeService, this.logService));
 		const checkboxStateHandler = this.treeDisposables.add(new CheckboxStateHandler());
 		const renderer = this.treeDisposables.add(this.instantiationService.createInstance(TreeRenderer, this.id, treeMenus, this.treeLabels, actionViewItemProvider, aligner, checkboxStateHandler, () => this.manuallyManageCheckboxes));
-		this.treeDisposables.add(renderer.onDidChangeCheckboxState(e => this._onDidChangeCheckboxState.fire(e)));
+		this.treeDisposables.add(renderer.onDidChangeCheckboxState(e => {
+			this._onDidChangeCheckboxState.fire(e);
+			this.autoCollapseCheckedFolders(e);
+		}));
 
 		const widgetAriaLabel = this._title;
 
@@ -710,7 +713,7 @@ abstract class AbstractTreeView extends Disposable implements ITreeView {
 					}
 
 					if (isString(element.tooltip)) {
-						return element.tooltip;
+						return treeMenus.getResourceActions([element]).length > 0 ? localize('treeAriaLabelHasActionsTooltip', "{0}, has actions", element.tooltip) : element.tooltip;
 					} else {
 						if (element.resourceUri && !element.label) {
 							// The custom tree has no good information on what should be used for the aria label.
@@ -724,6 +727,9 @@ abstract class AbstractTreeView extends Disposable implements ITreeView {
 						}
 						if (element.description) {
 							buildAriaLabel += element.description;
+						}
+						if (treeMenus.getResourceActions([element]).length > 0) {
+							buildAriaLabel = buildAriaLabel ? localize('treeAriaLabelHasActionsSuffix', "{0}, has actions", buildAriaLabel.trim()) : localize('treeAriaLabelHasActions', "has actions");
 						}
 						return buildAriaLabel;
 					}
@@ -752,7 +758,7 @@ abstract class AbstractTreeView extends Disposable implements ITreeView {
 			multipleSelectionSupport: this.canSelectMany,
 			dnd: this.treeViewDnd,
 			overrideStyles: getLocationBasedViewColors(this.viewLocation).listOverrideStyles
-		}) as WorkbenchAsyncDataTree<ITreeItem, ITreeItem, FuzzyScore>);
+		}));
 
 		this.treeDisposables.add(renderer.onDidChangeMenuContext(e => e.forEach(e => this.tree?.rerender(e))));
 
@@ -791,6 +797,9 @@ abstract class AbstractTreeView extends Disposable implements ITreeView {
 				this._onDidExpandItem.fire(element);
 			}
 		}));
+		// The view may have been laid out before the tree was created (e.g. a view that
+		// starts collapsed and is expanded later), so apply the last known dimensions.
+		this.layout(this._height, this._width);
 		this.tree.setInput(this.root).then(() => this.updateContentAreas());
 
 		this.treeDisposables.add(this.tree.onDidOpen(async (e) => {
@@ -973,6 +982,11 @@ abstract class AbstractTreeView extends Disposable implements ITreeView {
 	}
 
 	private hideMessage(): void {
+		if (isRenderedMessageValue(this._messageValue)) {
+			this._messageValue.disposables.dispose();
+		}
+		// Forget the message, or the empty tree stays hidden behind a message that is no longer shown
+		this._messageValue = undefined;
 		this.resetMessageElement();
 		this.messageElement?.classList.add('hide');
 		this.layout(this._height, this._width);
@@ -999,6 +1013,7 @@ abstract class AbstractTreeView extends Disposable implements ITreeView {
 	getOptimalWidth(): number {
 		if (this.tree) {
 			const parentNode = this.tree.getHTMLElement();
+			// eslint-disable-next-line eslint-js/no-restricted-syntax
 			const childNodes = ([] as HTMLElement[]).slice.call(parentNode.querySelectorAll('.outline-item-label > a'));
 			return DOM.getLargestChildWidth(parentNode, childNodes);
 		}
@@ -1007,6 +1022,67 @@ abstract class AbstractTreeView extends Disposable implements ITreeView {
 
 	private updateCheckboxes(elements: readonly ITreeItem[]): ITreeItem[] {
 		return setCascadingCheckboxUpdates(elements);
+	}
+
+	/**
+	 * Collapses the expanded folders above the given items whose descendants are all checked, when
+	 * `workbench.tree.autoCollapseCheckedFolders` is enabled. A folder with its own checkbox collapses only
+	 * when that checkbox is checked too. Keeps keyboard focus in the tree when the focused row is hidden by a collapse.
+	 */
+	private autoCollapseCheckedFolders(items: readonly ITreeItem[]): void {
+		const tree = this.tree;
+		if (!tree || !items.length || !this.configurationService.getValue<boolean>('workbench.tree.autoCollapseCheckedFolders')) {
+			return;
+		}
+
+		const folders = new Set<ITreeItem>();
+		for (const item of items) {
+			for (let folder: ITreeItem | undefined = item; folder && folder !== this.root && !folders.has(folder); folder = folder.parent) {
+				folders.add(folder);
+			}
+		}
+
+		const hadDomFocus = DOM.isAncestorOfActiveElement(tree.getHTMLElement());
+		const focused = tree.getFocus()[0];
+		const collapsed = new Set<ITreeItem>();
+		for (const folder of folders) {
+			try {
+				if (tree.hasNode(folder) && !tree.isCollapsed(folder) && folder.checkbox?.isChecked !== false && areAllDescendantsChecked(folder) && tree.collapse(folder, false)) {
+					collapsed.add(folder);
+				}
+			} catch (e) {
+				// The tree may have changed while the checkboxes were updated
+				this.logService.debug(`Failed to auto-collapse tree item '${folder.handle}'`, e);
+			}
+		}
+		if (!collapsed.size) {
+			return;
+		}
+
+		// Focus the outermost collapsed folder that now hides the focused row, or the changed item that had DOM focus
+		const outermostCollapsedAncestor = (item: ITreeItem): ITreeItem | undefined => {
+			let result: ITreeItem | undefined;
+			for (let parent = item.parent; parent; parent = parent.parent) {
+				if (collapsed.has(parent)) {
+					result = parent;
+				}
+			}
+			return result;
+		};
+		let newFocus = focused ? outermostCollapsedAncestor(focused) : undefined;
+		const lostDomFocus = hadDomFocus && !DOM.isAncestorOfActiveElement(tree.getHTMLElement());
+		if (!newFocus && lostDomFocus) {
+			newFocus = items.map(outermostCollapsedAncestor).find(folder => !!folder);
+		}
+		if (newFocus) {
+			if (hadDomFocus && tree.hasNode(newFocus)) {
+				tree.reveal(newFocus);
+			}
+			tree.setFocus([newFocus]);
+		}
+		if (lostDomFocus) {
+			tree.domFocus();
+		}
 	}
 
 	async refresh(elements?: readonly ITreeItem[], checkboxes?: readonly ITreeItem[]): Promise<void> {
@@ -1019,12 +1095,19 @@ abstract class AbstractTreeView extends Disposable implements ITreeView {
 				// remove all waiting elements to refresh if root is asked to refresh
 				this.elementsToRefresh = [];
 			}
+			// Checkbox states of the loaded items below the refreshed elements, to find the items the refresh checks
+			const checkedBefore = this.isVisible && this.configurationService.getValue<boolean>('workbench.tree.autoCollapseCheckedFolders') ? getCheckboxStates(this.tree, elements) : undefined;
 			for (const element of elements) {
 				element.children = undefined; // reset children
 			}
 			if (this.isVisible) {
 				const affectedElements = this.updateCheckboxes(checkboxes ?? []);
-				return this.doRefresh(elements.concat(affectedElements));
+				await this.doRefresh(elements.concat(affectedElements));
+				if (checkedBefore) {
+					const newlyChecked = getNewlyCheckedItems(elements, checkedBefore);
+					this.autoCollapseCheckedFolders(checkboxes?.length ? [...new Set([...affectedElements, ...newlyChecked])] : newlyChecked);
+				}
+				return;
 			} else {
 				if (this.elementsToRefresh.length) {
 					const seen: Set<string> = new Set<string>();
@@ -1136,9 +1219,7 @@ abstract class AbstractTreeView extends Disposable implements ITreeView {
 		// Hide tree container only when there is a message and tree is empty and not refreshing
 		if (this._messageValue && isTreeEmpty && !this.refreshing && this.treeContainer) {
 			// If there's a dnd controller then hiding the tree prevents it from being dragged into.
-			if (!this.dragAndDropController) {
-				this.treeContainer.classList.add('hide');
-			}
+			this.treeContainer.classList.toggle('hide', !this.dragAndDropController);
 			this.domNode.setAttribute('tabindex', '0');
 		} else if (this.treeContainer) {
 			this.treeContainer.classList.remove('hide');
@@ -1171,7 +1252,7 @@ class TreeViewDelegate implements IListVirtualDelegate<ITreeItem> {
 	}
 }
 
-async function doGetChildrenOrBatch(dataProvider: ITreeViewDataProvider, nodes: ITreeItem[] | undefined): Promise<ITreeItem[][] | undefined> {
+async function doGetChildrenOrBatch(dataProvider: ITreeViewDataProvider, nodes: ITreeItem[] | undefined): Promise<(readonly ITreeItem[])[] | undefined> {
 	if (dataProvider.getChildrenBatch) {
 		return dataProvider.getChildrenBatch(nodes);
 	} else {
@@ -1195,37 +1276,33 @@ class TreeDataSource implements IAsyncDataSource<ITreeItem, ITreeItem> {
 		return !!this.treeView.dataProvider && (element.collapsibleState !== TreeItemCollapsibleState.None);
 	}
 
-	private batch: ITreeItem[] | undefined;
-	private batchPromise: Promise<ITreeItem[][] | undefined> | undefined;
-	async getChildren(element: ITreeItem): Promise<ITreeItem[]> {
+	private pendingBatch: { readonly elements: ITreeItem[]; readonly children: Promise<(readonly ITreeItem[])[] | undefined> } | undefined;
+	async getChildren(element: ITreeItem): Promise<readonly ITreeItem[]> {
 		const dataProvider = this.treeView.dataProvider;
 		if (!dataProvider) {
 			return [];
 		}
-		if (this.batch === undefined) {
-			this.batch = [element];
-			this.batchPromise = undefined;
-		} else {
-			this.batch.push(element);
+		// Calls made in the same tick share one request. Each call reads its children from the batch it joined, so calls
+		// made once that request is sent, such as from the continuation of an earlier call, start a new batch.
+		if (!this.pendingBatch) {
+			const elements: ITreeItem[] = [];
+			const children = timeout(0).then(() => {
+				this.pendingBatch = undefined;
+				return this.withProgress(doGetChildrenOrBatch(dataProvider, elements));
+			});
+			this.pendingBatch = { elements, children };
 		}
-		const indexInBatch = this.batch.length - 1;
-		return new Promise<ITreeItem[]>((resolve, reject) => {
-			setTimeout(async () => {
-				const batch = this.batch;
-				this.batch = undefined;
-				if (!this.batchPromise) {
-					this.batchPromise = this.withProgress(doGetChildrenOrBatch(dataProvider, batch));
-				}
-				try {
-					const result = await this.batchPromise;
-					resolve((result && (indexInBatch < result.length)) ? result[indexInBatch] : []);
-				} catch (e) {
-					if (!(<string>e.message).startsWith('Bad progress location:')) {
-						reject(e);
-					}
-				}
-			}, 0);
-		});
+		const batch = this.pendingBatch;
+		const index = batch.elements.push(element) - 1;
+		try {
+			const children = await batch.children;
+			return children?.[index] ?? [];
+		} catch (e) {
+			if ((<string>e.message).startsWith('Bad progress location:')) {
+				return [];
+			}
+			throw e;
+		}
 	}
 }
 
@@ -1361,7 +1438,7 @@ class TreeRenderer extends Disposable implements ITreeRenderer<ITreeItem, FuzzyS
 			for (const syntax of syntaxes) {
 				if (text.startsWith(syntax.open) && text.endsWith(syntax.close)) {
 					// If there is a match within the markers, stop processing
-					if (matches && matches.some(match => match.start < syntax.open.length || match.end > text.length - syntax.close.length)) {
+					if (matches?.some(match => match.start < syntax.open.length || match.end > text.length - syntax.close.length)) {
 						return false;
 					}
 
@@ -1471,6 +1548,8 @@ class TreeRenderer extends Disposable implements ITreeRenderer<ITreeItem, FuzzyS
 				iconClass = ThemeIcon.asClassName(node.themeIcon);
 				if (node.themeIcon.color) {
 					templateData.icon.style.color = this.themeService.getColorTheme().getColor(node.themeIcon.color.id)?.toString() ?? '';
+				} else {
+					iconClass = iconClass + ' codicon-colored';
 				}
 			}
 			templateData.icon.className = iconClass ? `custom-view-tree-node-item-icon ${iconClass}` : '';
@@ -1488,6 +1567,15 @@ class TreeRenderer extends Disposable implements ITreeRenderer<ITreeItem, FuzzyS
 
 		const menuActions = this.menus.getResourceActions([node]);
 		templateData.actionBar.push(menuActions, { icon: true, label: false });
+
+		// Associate the inline toolbar with the tree item so screen readers
+		// announce which item the actions belong to when focus moves to them.
+		if (menuActions.length > 0) {
+			const itemName = [label, description].filter((part): part is string => !!part).join(' ').trim();
+			templateData.actionBar.setAriaLabel(itemName ? localize('treeActionBarAriaLabel', "Actions for {0}", itemName) : localize('treeActionBarAriaLabelNoName', "Actions"));
+		} else {
+			templateData.actionBar.setAriaLabel('');
+		}
 
 		if (this._actionRunner) {
 			templateData.actionBar.actionRunner = this._actionRunner;
@@ -1531,7 +1619,7 @@ class TreeRenderer extends Disposable implements ITreeRenderer<ITreeItem, FuzzyS
 	}
 
 	private setAlignment(container: HTMLElement, treeItem: ITreeItem) {
-		container.parentElement!.classList.toggle('align-icon-with-twisty', !this._hasCheckbox && this.aligner.alignIconWithTwisty(treeItem));
+		container.parentElement!.classList.toggle('align-icon-with-twisty', this.aligner.alignIconWithTwisty(treeItem));
 	}
 
 	private shouldHideResourceLabelIcon(iconUrl: URI | undefined, icon: ThemeIcon | undefined): boolean {
@@ -1623,7 +1711,7 @@ class TreeRenderer extends Disposable implements ITreeRenderer<ITreeItem, FuzzyS
 class Aligner extends Disposable {
 	private _tree: WorkbenchAsyncDataTree<ITreeItem, ITreeItem, FuzzyScore> | undefined;
 
-	constructor(private themeService: IThemeService) {
+	constructor(private themeService: IThemeService, private logService: ILogService) {
 		super();
 	}
 
@@ -1635,24 +1723,41 @@ class Aligner extends Disposable {
 		if (treeItem.collapsibleState !== TreeItemCollapsibleState.None) {
 			return false;
 		}
-		if (!this.hasIcon(treeItem)) {
+		if (!this.hasIconOrCheckbox(treeItem)) {
 			return false;
 		}
 
 		if (this._tree) {
-			const parent: ITreeItem = this._tree.getParentElement(treeItem) || this._tree.getInput();
-			if (this.hasIcon(parent)) {
-				return !!parent.children && parent.children.some(c => c.collapsibleState !== TreeItemCollapsibleState.None && !this.hasIcon(c));
+			const root = this._tree.getInput();
+			let parent: ITreeItem;
+			try {
+				parent = this._tree.getParentElement(treeItem) || root;
+			} catch (error) {
+				this.logService.error(`[TreeView] Failed to resolve parent for ${treeItem.handle}`, error);
+				return false;
 			}
-			return !!parent.children && parent.children.every(c => c.collapsibleState === TreeItemCollapsibleState.None || !this.hasIcon(c));
+			if (this.hasIconOrCheckbox(parent)) {
+				return !!parent.children && parent.children.some(c => c.collapsibleState !== TreeItemCollapsibleState.None && !this.hasIconOrCheckbox(c));
+			}
+			return !!parent.children && parent.children.every(c => c.collapsibleState === TreeItemCollapsibleState.None || !this.hasIconOrCheckbox(c));
 		} else {
 			return false;
 		}
 	}
 
+	private hasIconOrCheckbox(node: ITreeItem): boolean {
+		return this.hasIcon(node) || !!node.checkbox;
+	}
+
 	private hasIcon(node: ITreeItem): boolean {
 		const icon = !isDark(this.themeService.getColorTheme().type) ? node.icon : node.iconDark;
 		if (icon) {
+			return true;
+		}
+		// `file` and `folder` ThemeIcons defer to the file icon theme only when the item has a resource.
+		// Any other ThemeIcon, or a `file`/`folder` ThemeIcon on an item without a resource, is always
+		// rendered as a codicon and therefore always has an icon regardless of the file icon theme.
+		if (node.themeIcon && (!node.resourceUri || (node.themeIcon.id !== FileThemeIcon.id && node.themeIcon.id !== FolderThemeIcon.id))) {
 			return true;
 		}
 		if (node.resourceUri || node.themeIcon) {
@@ -1811,6 +1916,7 @@ class TreeMenus implements IDisposable {
 
 	dispose() {
 		this.contextKeyService = undefined;
+		this._onDidChange.dispose();
 	}
 }
 
@@ -1886,7 +1992,7 @@ interface TreeDragSourceInfo {
 export class CustomTreeViewDragAndDrop implements ITreeDragAndDrop<ITreeItem> {
 	private readonly treeMimeType: string;
 	private readonly treeItemsTransfer = LocalSelectionTransfer.getInstance<DraggedTreeItemsIdentifier>();
-	private dragCancellationToken: CancellationTokenSource | undefined;
+	private dragOperation: { uuid: string; controller: ITreeViewDragAndDropController; cancellationToken: CancellationTokenSource } | undefined;
 
 	constructor(
 		private readonly treeId: string,
@@ -1899,7 +2005,22 @@ export class CustomTreeViewDragAndDrop implements ITreeDragAndDrop<ITreeItem> {
 
 	private dndController: ITreeViewDragAndDropController | undefined;
 	set controller(controller: ITreeViewDragAndDropController | undefined) {
+		this.cancelDragOperation();
 		this.dndController = controller;
+	}
+
+	private cancelDragOperation(): void {
+		const operation = this.dragOperation;
+		this.dragOperation = undefined;
+		if (!operation) {
+			return;
+		}
+		operation.cancellationToken.dispose(true);
+		this.treeViewsDragAndDropService.removeDragOperationTransfer(operation.uuid);
+		operation.controller.handleDragEnd?.(operation.uuid);
+		if (this.treeItemsTransfer.getData(DraggedTreeItemsIdentifier.prototype)?.[0].identifier === operation.uuid) {
+			this.treeItemsTransfer.clearData(DraggedTreeItemsIdentifier.prototype);
+		}
 	}
 
 	private handleDragAndLog(dndController: ITreeViewDragAndDropController, itemHandles: string[], uuid: string, dragCancellationToken: CancellationToken): Promise<VSDataTransfer | undefined> {
@@ -1925,8 +2046,10 @@ export class CustomTreeViewDragAndDrop implements ITreeDragAndDrop<ITreeItem> {
 		}
 		const uuid = generateUuid();
 
-		this.dragCancellationToken = new CancellationTokenSource();
-		this.treeViewsDragAndDropService.addDragOperationTransfer(uuid, this.handleDragAndLog(this.dndController, itemHandles, uuid, this.dragCancellationToken.token));
+		this.cancelDragOperation();
+		const cancellationToken = new CancellationTokenSource();
+		this.dragOperation = { uuid, controller: this.dndController, cancellationToken };
+		this.treeViewsDragAndDropService.addDragOperationTransfer(uuid, this.handleDragAndLog(this.dndController, itemHandles, uuid, cancellationToken.token));
 		this.treeItemsTransfer.setData([new DraggedTreeItemsIdentifier(uuid)], DraggedTreeItemsIdentifier.prototype);
 		originalEvent.dataTransfer.clearData(Mimes.text);
 		if (this.dndController.dragMimeTypes.find((element) => element === Mimes.uriList)) {
@@ -2076,11 +2199,84 @@ export class CustomTreeViewDragAndDrop implements ITreeDragAndDrop<ITreeItem> {
 	onDragEnd(originalEvent: DragEvent): void {
 		// Check if the drag was cancelled.
 		if (originalEvent.dataTransfer?.dropEffect === 'none') {
-			this.dragCancellationToken?.cancel();
+			this.cancelDragOperation();
+		} else {
+			// A successful drop may still be awaiting its additional transfer data.
+			this.dragOperation?.cancellationToken.dispose();
+			this.dragOperation = undefined;
 		}
 	}
 
-	dispose(): void { }
+	dispose(): void {
+		this.cancelDragOperation();
+	}
+}
+
+/**
+ * The checkbox states, by handle, of the items the tree has loaded below the given elements. Reads the tree's nodes
+ * rather than `ITreeItem.children`, which a refresh of an element from the extension host has already cleared.
+ */
+function getCheckboxStates(tree: Tree, elements: readonly ITreeItem[]): Map<string, boolean> {
+	const states = new Map<string, boolean>();
+	const visit = (node: ITreeNode<ITreeItem, FuzzyScore>) => {
+		for (const child of node.children) {
+			if (child.element.checkbox) {
+				states.set(child.element.handle, child.element.checkbox.isChecked);
+			}
+			visit(child);
+		}
+	};
+	for (const element of elements) {
+		if (tree.hasNode(element)) {
+			visit(tree.getNode(element));
+		}
+	}
+	return states;
+}
+
+/**
+ * The loaded items below the given elements that are checked now and were unchecked before. Items that were not
+ * loaded before are left out, so that loading items that are already checked collapses nothing.
+ */
+function getNewlyCheckedItems(elements: readonly ITreeItem[], checkedBefore: ReadonlyMap<string, boolean>): ITreeItem[] {
+	const result: ITreeItem[] = [];
+	const visit = (item: ITreeItem) => {
+		for (const child of item.children ?? []) {
+			if (child.checkbox?.isChecked && checkedBefore.get(child.handle) === false) {
+				result.push(child);
+			}
+			visit(child);
+		}
+	};
+	elements.forEach(visit);
+	return result;
+}
+
+/**
+ * Whether every item with a checkbox below the given folder is checked, and there is at least one.
+ * Folders without a checkbox count through their descendants, and block when their children are not loaded.
+ */
+function areAllDescendantsChecked(folder: ITreeItem): boolean {
+	let someChecked = false;
+	const noneUnchecked = (item: ITreeItem): boolean => {
+		for (const child of item.children ?? []) {
+			if (child.checkbox) {
+				if (!child.checkbox.isChecked) {
+					return false;
+				}
+				someChecked = true;
+			}
+			if (child.children) {
+				if (!noneUnchecked(child)) {
+					return false;
+				}
+			} else if (!child.checkbox && child.collapsibleState !== TreeItemCollapsibleState.None) {
+				return false;
+			}
+		}
+		return true;
+	};
+	return !!folder.children && noneUnchecked(folder) && someChecked;
 }
 
 function setCascadingCheckboxUpdates(items: readonly ITreeItem[]) {
@@ -2102,7 +2298,7 @@ function setCascadingCheckboxUpdates(items: readonly ITreeItem[]) {
 
 			const visitedParents: Set<ITreeItem> = new Set();
 			const checkParents = (currentItem: ITreeItem) => {
-				if (currentItem.parent && (currentItem.parent.checkbox !== undefined) && currentItem.parent.children) {
+				if (currentItem.parent?.checkbox !== undefined && currentItem.parent.children) {
 					if (visitedParents.has(currentItem.parent)) {
 						return;
 					} else {

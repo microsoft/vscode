@@ -5,14 +5,15 @@
 
 import type * as nbformat from '@jupyterlab/nbformat';
 import type { NotebookCell, NotebookCellData, NotebookCellOutput, NotebookData, NotebookDocument } from 'vscode';
-import { CellOutputMetadata, type CellMetadata } from './common';
+import { CellOutputMetadata, hasKey, InvalidErrorOutput, type CellMetadata } from './common';
 import { textMimeTypes, NotebookCellKindMarkup, CellOutputMimeTypes, defaultNotebookFormat } from './constants';
 
 const textDecoder = new TextDecoder();
 
-export function createJupyterCellFromNotebookCell(
+function createJupyterCellFromNotebookCell(
 	vscCell: NotebookCellData,
 	preferredLanguage: string | undefined,
+	cellIndex: number,
 ): nbformat.IRawCell | nbformat.IMarkdownCell | nbformat.ICodeCell {
 	let cell: nbformat.IRawCell | nbformat.IMarkdownCell | nbformat.ICodeCell;
 	if (vscCell.kind === NotebookCellKindMarkup) {
@@ -20,7 +21,7 @@ export function createJupyterCellFromNotebookCell(
 	} else if (vscCell.languageId === 'raw') {
 		cell = createRawCellFromNotebookCell(vscCell);
 	} else {
-		cell = createCodeCellFromNotebookCell(vscCell, preferredLanguage);
+		cell = createCodeCellFromNotebookCell(vscCell, preferredLanguage, cellIndex);
 	}
 	return cell;
 }
@@ -37,20 +38,19 @@ export function sortObjectPropertiesRecursively(obj: any): any {
 	}
 	if (obj !== undefined && obj !== null && typeof obj === 'object' && Object.keys(obj).length > 0) {
 		return (
-			// eslint-disable-next-line local/code-no-any-casts
 			Object.keys(obj)
 				.sort()
-				.reduce<Record<string, any>>((sortedObj, prop) => {
+				.reduce<Record<string, unknown>>((sortedObj, prop) => {
 					sortedObj[prop] = sortObjectPropertiesRecursively(obj[prop]);
 					return sortedObj;
-				}, {}) as any
+				}, {})
 		);
 	}
 	return obj;
 }
 
 export function getCellMetadata(options: { cell: NotebookCell | NotebookCellData } | { metadata?: { [key: string]: any } }): CellMetadata {
-	if ('cell' in options) {
+	if (hasKey(options, { cell: true })) {
 		const cell = options.cell;
 		const metadata = {
 			execution_count: null,
@@ -58,8 +58,7 @@ export function getCellMetadata(options: { cell: NotebookCell | NotebookCellData
 			...(cell.metadata ?? {})
 		} satisfies CellMetadata;
 		if (cell.kind === NotebookCellKindMarkup) {
-			// eslint-disable-next-line local/code-no-any-casts
-			delete (metadata as any).execution_count;
+			delete (metadata as Record<string, unknown>).execution_count;
 		}
 		return metadata;
 	} else {
@@ -86,7 +85,7 @@ export function removeVSCodeCellLanguageId(metadata: CellMetadata) {
 	}
 }
 
-function createCodeCellFromNotebookCell(cell: NotebookCellData, preferredLanguage: string | undefined): nbformat.ICodeCell {
+function createCodeCellFromNotebookCell(cell: NotebookCellData, preferredLanguage: string | undefined, cellIndex: number): nbformat.ICodeCell {
 	const cellMetadata: CellMetadata = JSON.parse(JSON.stringify(getCellMetadata({ cell })));
 	cellMetadata.metadata = cellMetadata.metadata || {}; // This cannot be empty.
 	if (cell.languageId !== preferredLanguage) {
@@ -106,7 +105,7 @@ function createCodeCellFromNotebookCell(cell: NotebookCellData, preferredLanguag
 		// In such cases we do not want to re-set the metadata with the value from execution summary (remember, user reverted that).
 		execution_count: cellMetadata.execution_count ?? null,
 		source: splitCellSourceIntoMultilineString(cell.value),
-		outputs: (cell.outputs || []).map(translateCellDisplayOutput),
+		outputs: (cell.outputs || []).map(output => translateCellDisplayOutput(output, cellIndex)),
 		metadata: cellMetadata.metadata
 	};
 	if (cellMetadata?.id) {
@@ -160,7 +159,7 @@ function splitMultilineString(source: nbformat.MultilineString): string[] {
 	return [];
 }
 
-function translateCellDisplayOutput(output: NotebookCellOutput): JupyterOutput {
+function translateCellDisplayOutput(output: NotebookCellOutput, cellIndex: number): JupyterOutput {
 	const customMetadata = output.metadata as CellOutputMetadata | undefined;
 	let result: JupyterOutput;
 	// Possible some other extension added some output (do best effort to translate & save in ipynb).
@@ -168,7 +167,7 @@ function translateCellDisplayOutput(output: NotebookCellOutput): JupyterOutput {
 	const outputType = customMetadata?.outputType as nbformat.OutputType;
 	switch (outputType) {
 		case 'error': {
-			result = translateCellErrorOutput(output);
+			result = translateCellErrorOutput(output, cellIndex);
 			break;
 		}
 		case 'stream': {
@@ -218,7 +217,7 @@ function translateCellDisplayOutput(output: NotebookCellOutput): JupyterOutput {
 			);
 
 			if (isError) {
-				return translateCellErrorOutput(output);
+				return translateCellErrorOutput(output, cellIndex);
 			}
 
 			// In the case of .NET & other kernels, we need to ensure we save ipynb correctly.
@@ -265,7 +264,7 @@ function translateCellDisplayOutput(output: NotebookCellOutput): JupyterOutput {
 	return result;
 }
 
-function translateCellErrorOutput(output: NotebookCellOutput): nbformat.IError {
+function translateCellErrorOutput(output: NotebookCellOutput, cellIndex: number): nbformat.IError {
 	// it should have at least one output item
 	const firstItem = output.items[0];
 	// Bug in VS Code.
@@ -278,7 +277,15 @@ function translateCellErrorOutput(output: NotebookCellOutput): nbformat.IError {
 		};
 	}
 	const originalError: undefined | nbformat.IError = output.metadata?.originalError;
-	const value: Error = JSON.parse(textDecoder.decode(firstItem.data));
+	let value: Error;
+	try {
+		value = JSON.parse(textDecoder.decode(firstItem.data));
+	} catch (error) {
+		if (error instanceof SyntaxError) {
+			throw new InvalidErrorOutput(cellIndex);
+		}
+		throw error;
+	}
 	return {
 		output_type: 'error',
 		ename: value.name,
@@ -400,10 +407,8 @@ export function pruneCell(cell: nbformat.ICell): nbformat.ICell {
 
 	// Remove outputs and execution_count from non code cells
 	if (result.cell_type !== 'code') {
-		// eslint-disable-next-line local/code-no-any-casts
-		delete (<any>result).outputs;
-		// eslint-disable-next-line local/code-no-any-casts
-		delete (<any>result).execution_count;
+		delete (result as Record<string, unknown>).outputs;
+		delete (result as Record<string, unknown>).execution_count;
 	} else {
 		// Clean outputs from code cells
 		result.outputs = result.outputs ? (result.outputs as nbformat.IOutput[]).map(fixupOutput) : [];
@@ -469,10 +474,10 @@ export function serializeNotebookToString(data: NotebookData): string {
 	const preferredCellLanguage = notebookContent.metadata?.language_info?.name ?? data.cells.find(cell => cell.kind === 2)?.languageId;
 
 	notebookContent.cells = data.cells
-		.map(cell => createJupyterCellFromNotebookCell(cell, preferredCellLanguage))
+		.map((cell, index) => createJupyterCellFromNotebookCell(cell, preferredCellLanguage, index))
 		.map(pruneCell);
 
-	const indentAmount = data.metadata && 'indentAmount' in data.metadata && typeof data.metadata.indentAmount === 'string' ?
+	const indentAmount = data.metadata && typeof data.metadata.indentAmount === 'string' ?
 		data.metadata.indentAmount :
 		' ';
 

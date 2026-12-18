@@ -3,10 +3,10 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { main } from './sign';
+import { main } from './sign.ts';
 import path from 'path';
 
-main([
+await main([
 	process.env['EsrpCliDllPath']!,
 	'sign-windows',
 	path.dirname(process.argv[2]),

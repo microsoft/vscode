@@ -54,6 +54,10 @@ export interface IApplicationStorageValueChangeEvent extends IStorageValueChange
 	readonly scope: StorageScope.APPLICATION;
 }
 
+export interface IApplicationSharedStorageValueChangeEvent extends IStorageValueChangeEvent {
+	readonly scope: StorageScope.APPLICATION_SHARED;
+}
+
 export interface IStorageService {
 
 	readonly _serviceBrand: undefined;
@@ -69,6 +73,7 @@ export interface IStorageService {
 	onDidChangeValue(scope: StorageScope.WORKSPACE, key: string | undefined, disposable: DisposableStore): Event<IWorkspaceStorageValueChangeEvent>;
 	onDidChangeValue(scope: StorageScope.PROFILE, key: string | undefined, disposable: DisposableStore): Event<IProfileStorageValueChangeEvent>;
 	onDidChangeValue(scope: StorageScope.APPLICATION, key: string | undefined, disposable: DisposableStore): Event<IApplicationStorageValueChangeEvent>;
+	onDidChangeValue(scope: StorageScope.APPLICATION_SHARED, key: string | undefined, disposable: DisposableStore): Event<IApplicationSharedStorageValueChangeEvent>;
 	onDidChangeValue(scope: StorageScope, key: string | undefined, disposable: DisposableStore): Event<IStorageValueChangeEvent>;
 
 	/**
@@ -100,6 +105,12 @@ export interface IStorageService {
 	 */
 	get(key: string, scope: StorageScope, fallbackValue: string): string;
 	get(key: string, scope: StorageScope, fallbackValue?: string): string | undefined;
+
+	/** Read authoritative shared state, bypassing the renderer cache. */
+	readApplicationSharedValue(key: string): Promise<string | undefined>;
+
+	/** Atomically update local, machine-only shared state across windows. */
+	compareAndSwapApplicationSharedValue(key: string, expectedValue: string | undefined, newValue: string): Promise<{ swapped: boolean; currentValue: string | undefined }>;
 
 	/**
 	 * Retrieve an element stored with the given key from storage. Use
@@ -170,9 +181,7 @@ export interface IStorageService {
 	 * Returns all the keys used in the storage for the provided `scope`
 	 * and `target`.
 	 *
-	 * Note: this will NOT return all keys stored in the storage layer.
-	 * Some keys may not have an associated `StorageTarget` and thus
-	 * will be excluded from the results.
+	 * Omitting `target` includes keys without target metadata.
 	 *
 	 * @param scope allows to define the scope for the keys
 	 * to either the current workspace only, all workspaces or all profiles.
@@ -180,7 +189,7 @@ export interface IStorageService {
 	 * @param target allows to define the target for the keys
 	 * to either the current machine or user.
 	 */
-	keys(scope: StorageScope, target: StorageTarget): string[];
+	keys(scope: StorageScope, target?: StorageTarget): string[];
 
 	/**
 	 * Log the contents of the storage to the console.
@@ -218,9 +227,44 @@ export interface IStorageService {
 	 * to the underlying storage have been flushed.
 	 */
 	flush(reason?: WillSaveStateReason): Promise<void>;
+
+	/**
+	 * Works like `store`, with two differences:
+	 * - The value is written to the underlying storage immediately, and
+	 *   not after a delay.
+	 * - Other windows that share the storage are notified immediately,
+	 *   and not after a delay.
+	 *
+	 * Other values that were stored in the same scope, and that are not
+	 * written yet, are written at the same time.
+	 *
+	 * "Written" means that the underlying storage has the value. It does
+	 * not mean that the value is on disk. As for `store`, that can happen
+	 * later, and an error at that point is not reported here.
+	 *
+	 * Use this only when other windows need the value immediately. Each
+	 * call causes a separate write and a separate change event in every
+	 * window, so do not use it for values that change often.
+	 *
+	 * @returns a `Promise` that resolves when the value is written. The
+	 * other windows receive the change event shortly after. The promise
+	 * rejects in these cases:
+	 * - The underlying storage could not write the value. This window
+	 *   then keeps the value, but the value is not written later. The
+	 *   same applies to the other values that were written with it.
+	 * - The window is shutting down, or it has no storage for the scope.
+	 *   The value is then not stored.
+	 */
+	storeImmediately(key: string, value: StorageValue, scope: StorageScope, target: StorageTarget): Promise<void>;
 }
 
 export const enum StorageScope {
+
+	/**
+	 * The stored data will be scoped to all workspaces across all profiles
+	 * and shared across VS Code and Sessions app.
+	 */
+	APPLICATION_SHARED = -2,
 
 	/**
 	 * The stored data will be scoped to all workspaces across all profiles.
@@ -340,8 +384,20 @@ export abstract class AbstractStorageService extends Disposable implements IStor
 	onDidChangeValue(scope: StorageScope.WORKSPACE, key: string | undefined, disposable: DisposableStore): Event<IWorkspaceStorageValueChangeEvent>;
 	onDidChangeValue(scope: StorageScope.PROFILE, key: string | undefined, disposable: DisposableStore): Event<IProfileStorageValueChangeEvent>;
 	onDidChangeValue(scope: StorageScope.APPLICATION, key: string | undefined, disposable: DisposableStore): Event<IApplicationStorageValueChangeEvent>;
+	onDidChangeValue(scope: StorageScope.APPLICATION_SHARED, key: string | undefined, disposable: DisposableStore): Event<IApplicationSharedStorageValueChangeEvent>;
 	onDidChangeValue(scope: StorageScope, key: string | undefined, disposable: DisposableStore): Event<IStorageValueChangeEvent> {
 		return Event.filter(this._onDidChangeValue.event, e => e.scope === scope && (key === undefined || e.key === key), disposable);
+	}
+
+	async readApplicationSharedValue(key: string): Promise<string | undefined> {
+		return this.get(key, StorageScope.APPLICATION_SHARED);
+	}
+
+	async compareAndSwapApplicationSharedValue(key: string, expectedValue: string | undefined, newValue: string): Promise<{ swapped: boolean; currentValue: string | undefined }> {
+		const currentValue = this.get(key, StorageScope.APPLICATION_SHARED);
+		if (currentValue !== expectedValue) { return { swapped: false, currentValue }; }
+		this.store(key, newValue, StorageScope.APPLICATION_SHARED, StorageTarget.MACHINE);
+		return { swapped: true, currentValue: newValue };
 	}
 
 	private doFlushWhenIdle(): void {
@@ -398,6 +454,9 @@ export abstract class AbstractStorageService extends Disposable implements IStor
 
 			// Clear our cached version which is now out of date
 			switch (scope) {
+				case StorageScope.APPLICATION_SHARED:
+					this._applicationSharedKeyTargets = undefined;
+					break;
 				case StorageScope.APPLICATION:
 					this._applicationKeyTargets = undefined;
 					break;
@@ -503,7 +562,10 @@ export abstract class AbstractStorageService extends Disposable implements IStor
 		}
 	}
 
-	keys(scope: StorageScope, target: StorageTarget): string[] {
+	keys(scope: StorageScope, target?: StorageTarget): string[] {
+		if (target === undefined) {
+			return [...(this.getStorage(scope)?.items.keys() ?? [])];
+		}
 		const keys: string[] = [];
 
 		const keyTargets = this.getKeyTargets(scope);
@@ -517,7 +579,7 @@ export abstract class AbstractStorageService extends Disposable implements IStor
 		return keys;
 	}
 
-	private updateKeyTarget(key: string, scope: StorageScope, target: StorageTarget | undefined, external = false): void {
+	protected updateKeyTarget(key: string, scope: StorageScope, target: StorageTarget | undefined, external = false): void {
 
 		// Add
 		const keyTargets = this.getKeyTargets(scope);
@@ -564,8 +626,19 @@ export abstract class AbstractStorageService extends Disposable implements IStor
 		return this._applicationKeyTargets;
 	}
 
+	private _applicationSharedKeyTargets: IKeyTargets | undefined = undefined;
+	private get applicationSharedKeyTargets(): IKeyTargets {
+		if (!this._applicationSharedKeyTargets) {
+			this._applicationSharedKeyTargets = this.loadKeyTargets(StorageScope.APPLICATION_SHARED);
+		}
+
+		return this._applicationSharedKeyTargets;
+	}
+
 	private getKeyTargets(scope: StorageScope): IKeyTargets {
 		switch (scope) {
+			case StorageScope.APPLICATION_SHARED:
+				return this.applicationSharedKeyTargets;
 			case StorageScope.APPLICATION:
 				return this.applicationKeyTargets;
 			case StorageScope.PROFILE:
@@ -591,6 +664,7 @@ export abstract class AbstractStorageService extends Disposable implements IStor
 		this._onWillSaveState.fire({ reason });
 
 		const applicationStorage = this.getStorage(StorageScope.APPLICATION);
+		const applicationSharedStorage = this.getStorage(StorageScope.APPLICATION_SHARED);
 		const profileStorage = this.getStorage(StorageScope.PROFILE);
 		const workspaceStorage = this.getStorage(StorageScope.WORKSPACE);
 
@@ -600,6 +674,7 @@ export abstract class AbstractStorageService extends Disposable implements IStor
 			case WillSaveStateReason.NONE:
 				await Promises.settled([
 					applicationStorage?.whenFlushed() ?? Promise.resolve(),
+					applicationSharedStorage?.whenFlushed() ?? Promise.resolve(),
 					profileStorage?.whenFlushed() ?? Promise.resolve(),
 					workspaceStorage?.whenFlushed() ?? Promise.resolve()
 				]);
@@ -610,6 +685,7 @@ export abstract class AbstractStorageService extends Disposable implements IStor
 			case WillSaveStateReason.SHUTDOWN:
 				await Promises.settled([
 					applicationStorage?.flush(0) ?? Promise.resolve(),
+					applicationSharedStorage?.flush(0) ?? Promise.resolve(),
 					profileStorage?.flush(0) ?? Promise.resolve(),
 					workspaceStorage?.flush(0) ?? Promise.resolve()
 				]);
@@ -617,16 +693,30 @@ export abstract class AbstractStorageService extends Disposable implements IStor
 		}
 	}
 
+	async storeImmediately(key: string, value: StorageValue, scope: StorageScope, target: StorageTarget): Promise<void> {
+		const storage = this.getStorage(scope);
+		if (!storage) {
+			throw new Error(`Cannot store '${key}' because there is no storage for its scope`);
+		}
+
+		this.store(key, value, scope, target);
+
+		return storage.flushImmediately();
+	}
+
 	async log(): Promise<void> {
 		const applicationItems = this.getStorage(StorageScope.APPLICATION)?.items ?? new Map<string, string>();
+		const applicationSharedItems = this.getStorage(StorageScope.APPLICATION_SHARED)?.items ?? new Map<string, string>();
 		const profileItems = this.getStorage(StorageScope.PROFILE)?.items ?? new Map<string, string>();
 		const workspaceItems = this.getStorage(StorageScope.WORKSPACE)?.items ?? new Map<string, string>();
 
 		return logStorage(
 			applicationItems,
+			applicationSharedItems,
 			profileItems,
 			workspaceItems,
 			this.getLogDetails(StorageScope.APPLICATION) ?? '',
+			this.getLogDetails(StorageScope.APPLICATION_SHARED) ?? '',
 			this.getLogDetails(StorageScope.PROFILE) ?? '',
 			this.getLogDetails(StorageScope.WORKSPACE) ?? ''
 		);
@@ -707,6 +797,7 @@ export function isProfileUsingDefaultStorage(profile: IUserDataProfile): boolean
 export class InMemoryStorageService extends AbstractStorageService {
 
 	private readonly applicationStorage = this._register(new Storage(new InMemoryStorageDatabase(), { hint: StorageHint.STORAGE_IN_MEMORY }));
+	private readonly applicationSharedStorage = this._register(new Storage(new InMemoryStorageDatabase(), { hint: StorageHint.STORAGE_IN_MEMORY }));
 	private readonly profileStorage = this._register(new Storage(new InMemoryStorageDatabase(), { hint: StorageHint.STORAGE_IN_MEMORY }));
 	private readonly workspaceStorage = this._register(new Storage(new InMemoryStorageDatabase(), { hint: StorageHint.STORAGE_IN_MEMORY }));
 
@@ -716,10 +807,13 @@ export class InMemoryStorageService extends AbstractStorageService {
 		this._register(this.workspaceStorage.onDidChangeStorage(e => this.emitDidChangeValue(StorageScope.WORKSPACE, e)));
 		this._register(this.profileStorage.onDidChangeStorage(e => this.emitDidChangeValue(StorageScope.PROFILE, e)));
 		this._register(this.applicationStorage.onDidChangeStorage(e => this.emitDidChangeValue(StorageScope.APPLICATION, e)));
+		this._register(this.applicationSharedStorage.onDidChangeStorage(e => this.emitDidChangeValue(StorageScope.APPLICATION_SHARED, e)));
 	}
 
 	protected getStorage(scope: StorageScope): IStorage {
 		switch (scope) {
+			case StorageScope.APPLICATION_SHARED:
+				return this.applicationSharedStorage;
 			case StorageScope.APPLICATION:
 				return this.applicationStorage;
 			case StorageScope.PROFILE:
@@ -731,6 +825,8 @@ export class InMemoryStorageService extends AbstractStorageService {
 
 	protected getLogDetails(scope: StorageScope): string | undefined {
 		switch (scope) {
+			case StorageScope.APPLICATION_SHARED:
+				return 'inMemory (application-shared)';
 			case StorageScope.APPLICATION:
 				return 'inMemory (application)';
 			case StorageScope.PROFILE:
@@ -759,7 +855,7 @@ export class InMemoryStorageService extends AbstractStorageService {
 	}
 }
 
-export async function logStorage(application: Map<string, string>, profile: Map<string, string>, workspace: Map<string, string>, applicationPath: string, profilePath: string, workspacePath: string): Promise<void> {
+export async function logStorage(application: Map<string, string>, applicationShared: Map<string, string>, profile: Map<string, string>, workspace: Map<string, string>, applicationPath: string, applicationSharedPath: string, profilePath: string, workspacePath: string): Promise<void> {
 	const safeParse = (value: string) => {
 		try {
 			return JSON.parse(value);
@@ -773,6 +869,13 @@ export async function logStorage(application: Map<string, string>, profile: Map<
 	application.forEach((value, key) => {
 		applicationItems.set(key, value);
 		applicationItemsParsed.set(key, safeParse(value));
+	});
+
+	const applicationSharedItems = new Map<string, string>();
+	const applicationSharedItemsParsed = new Map<string, string>();
+	applicationShared.forEach((value, key) => {
+		applicationSharedItems.set(key, value);
+		applicationSharedItemsParsed.set(key, safeParse(value));
 	});
 
 	const profileItems = new Map<string, string>();
@@ -802,6 +905,16 @@ export async function logStorage(application: Map<string, string>, profile: Map<
 	console.groupEnd();
 
 	console.log(applicationItemsParsed);
+
+	console.group(`Storage: Application Shared (path: ${applicationSharedPath})`);
+	const applicationSharedValues: { key: string; value: string }[] = [];
+	applicationSharedItems.forEach((value, key) => {
+		applicationSharedValues.push({ key, value });
+	});
+	console.table(applicationSharedValues);
+	console.groupEnd();
+
+	console.log(applicationSharedItemsParsed);
 
 	if (applicationPath !== profilePath) {
 		console.group(`Storage: Profile (path: ${profilePath}, profile specific)`);

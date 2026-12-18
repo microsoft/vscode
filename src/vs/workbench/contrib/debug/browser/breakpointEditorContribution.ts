@@ -39,7 +39,7 @@ import { GutterActionsRegistry } from '../../codeEditor/browser/editorLineNumber
 import { getBreakpointMessageAndIcon } from './breakpointsView.js';
 import { BreakpointWidget } from './breakpointWidget.js';
 import * as icons from './debugIcons.js';
-import { BREAKPOINT_EDITOR_CONTRIBUTION_ID, BreakpointWidgetContext, CONTEXT_BREAKPOINT_WIDGET_VISIBLE, DebuggerString, IBreakpoint, IBreakpointEditorContribution, IBreakpointUpdateData, IDebugConfiguration, IDebugService, IDebugSession, State } from '../common/debug.js';
+import { BREAKPOINT_EDITOR_CONTRIBUTION_ID, BreakpointWidgetContext, CONTEXT_BREAKPOINT_WIDGET_VISIBLE, CONTEXT_EDITOR_SUPPORTS_BREAKPOINTS, DebuggerString, IBreakpoint, IBreakpointEditorContribution, IBreakpointUpdateData, IDebugConfiguration, IDebugService, IDebugSession, State } from '../common/debug.js';
 
 const $ = dom.$;
 
@@ -142,7 +142,8 @@ function getBreakpointDecorationOptions(accessor: ServicesAccessor, model: IText
 		before: renderInline ? {
 			content: noBreakWhitespace,
 			inlineClassName: `debug-breakpoint-placeholder`,
-			inlineClassNameAffectsLetterSpacing: true
+			inlineClassNameAffectsLetterSpacing: true,
+			widthInEm: 0.9
 		} : undefined,
 		overviewRuler: overviewRulerDecoration,
 		zIndex: 9999
@@ -195,7 +196,8 @@ function createCandidateDecorations(model: ITextModel, breakpointDecorations: IB
 					before: breakpointAtPosition ? undefined : {
 						content: noBreakWhitespace,
 						inlineClassName: `debug-breakpoint-placeholder`,
-						inlineClassNameAffectsLetterSpacing: true
+						inlineClassNameAffectsLetterSpacing: true,
+						widthInEm: 0.9
 					},
 				},
 				breakpoint: breakpointAtPosition ? breakpointAtPosition.breakpoint : undefined
@@ -211,6 +213,7 @@ export class BreakpointEditorContribution implements IBreakpointEditorContributi
 	private breakpointHintDecoration: string | null = null;
 	private breakpointWidget: BreakpointWidget | undefined;
 	private breakpointWidgetVisible!: IContextKey<boolean>;
+	private readonly editorSupportsBreakpoints: IContextKey<boolean>;
 	private toDispose: IDisposable[] = [];
 	private ignoreDecorationsChangedEvent = false;
 	private ignoreBreakpointsChangeEvent = false;
@@ -229,6 +232,7 @@ export class BreakpointEditorContribution implements IBreakpointEditorContributi
 		@ILabelService private readonly labelService: ILabelService
 	) {
 		this.breakpointWidgetVisible = CONTEXT_BREAKPOINT_WIDGET_VISIBLE.bindTo(contextKeyService);
+		this.editorSupportsBreakpoints = CONTEXT_EDITOR_SUPPORTS_BREAKPOINTS.bindTo(contextKeyService);
 		this.setDecorationsScheduler = new RunOnceScheduler(() => this.setDecorations(), 30);
 		this.setDecorationsScheduler.schedule();
 		this.registerListeners();
@@ -281,9 +285,13 @@ export class BreakpointEditorContribution implements IBreakpointEditorContributi
 
 				if (breakpoints.length) {
 					const isShiftPressed = e.event.shiftKey;
+					const isAltPressed = e.event.altKey;
 					const enabled = breakpoints.some(bp => bp.enabled);
 
-					if (isShiftPressed) {
+					if (isAltPressed) {
+						// Alt+click on existing breakpoint opens the breakpoint widget for editing
+						this.showBreakpointWidget(breakpoints[0].lineNumber, breakpoints[0].column);
+					} else if (isShiftPressed) {
 						breakpoints.forEach(bp => this.debugService.enableOrDisableBreakpoints(!enabled, bp));
 					} else if (!env.isLinux && breakpoints.some(bp => !!bp.condition || !!bp.logMessage || !!bp.hitCondition || !!bp.triggeredBy)) {
 						// Show the dialog if there is a potential condition to be accidently lost.
@@ -327,7 +335,10 @@ export class BreakpointEditorContribution implements IBreakpointEditorContributi
 						}
 					}
 				} else if (canSetBreakpoints) {
-					if (e.event.middleButton) {
+					if (e.event.altKey) {
+						// Alt+click on empty gutter opens the breakpoint widget for adding a conditional breakpoint
+						this.showBreakpointWidget(lineNumber, undefined, BreakpointWidgetContext.CONDITION);
+					} else if (e.event.middleButton) {
 						const action = this.configurationService.getValue<IDebugConfiguration>('debug').gutterMiddleClickAction;
 						if (action !== 'none') {
 							let context: BreakpointWidgetContext;
@@ -382,11 +393,13 @@ export class BreakpointEditorContribution implements IBreakpointEditorContributi
 			this.closeBreakpointWidget();
 			await this.setDecorations();
 		}));
+		this.toDispose.push(this.editor.onDidChangeModelLanguage(() => this.setDecorationsScheduler.schedule()));
 		this.toDispose.push(this.debugService.getModel().onDidChangeBreakpoints(() => {
 			if (!this.ignoreBreakpointsChangeEvent && !this.setDecorationsScheduler.isScheduled()) {
 				this.setDecorationsScheduler.schedule();
 			}
 		}));
+		this.toDispose.push(this.debugService.getAdapterManager().onDidChangeBreakpointSupport(() => this.setDecorationsScheduler.schedule()));
 		this.toDispose.push(this.debugService.onDidChangeState(() => {
 			// We need to update breakpoint decorations when state changes since the top stack frame and breakpoint decoration might change
 			if (!this.setDecorationsScheduler.isScheduled()) {
@@ -395,20 +408,28 @@ export class BreakpointEditorContribution implements IBreakpointEditorContributi
 		}));
 		this.toDispose.push(this.editor.onDidChangeModelDecorations(() => this.onModelDecorationsChanged()));
 		this.toDispose.push(this.configurationService.onDidChangeConfiguration(async (e) => {
-			if (e.affectsConfiguration('debug.showBreakpointsInOverviewRuler') || e.affectsConfiguration('debug.showInlineBreakpointCandidates')) {
+			if (e.affectsConfiguration('debug.showBreakpointsInOverviewRuler') || e.affectsConfiguration('debug.showInlineBreakpointCandidates') || e.affectsConfiguration('debug.allowBreakpointsEverywhere')) {
 				await this.setDecorations();
 			}
 		}));
 	}
 
-	private getContextMenuActions(breakpoints: ReadonlyArray<IBreakpoint>, uri: URI, lineNumber: number, column?: number): IAction[] {
+	private getContextMenuActions(allBreakpoints: ReadonlyArray<IBreakpoint>, uri: URI, lineNumber: number, column?: number): IAction[] {
 		const actions: IAction[] = [];
+		// The adapter can resolve several breakpoints to the same location, show and act on them as one entry
+		const breakpoints = distinct(allBreakpoints, bp => `${bp.lineNumber}:${bp.column}`);
+		const atLocation = (bp: IBreakpoint) => allBreakpoints.filter(other => other.lineNumber === bp.lineNumber && other.column === bp.column);
+		const remove = (bp: IBreakpoint) => this.debugService.removeBreakpoints(atLocation(bp).map(other => other.getId()));
+		const toggle = (bp: IBreakpoint) => {
+			const enabled = !bp.enabled;
+			return Promise.all(atLocation(bp).map(other => this.debugService.enableOrDisableBreakpoints(enabled, other)));
+		};
 
 		if (breakpoints.length === 1) {
 			const breakpointType = breakpoints[0].logMessage ? nls.localize('logPoint', "Logpoint") : nls.localize('breakpoint', "Breakpoint");
 			actions.push(toAction({
 				id: 'debug.removeBreakpoint', label: nls.localize('removeBreakpoint', "Remove {0}", breakpointType), enabled: true, run: async () => {
-					await this.debugService.removeBreakpoints(breakpoints[0].getId());
+					await remove(breakpoints[0]);
 				}
 			}));
 			actions.push(toAction({
@@ -416,11 +437,19 @@ export class BreakpointEditorContribution implements IBreakpointEditorContributi
 				label: nls.localize('editBreakpoint', "Edit {0}...", breakpointType),
 				enabled: true,
 				run: () => Promise.resolve(this.showBreakpointWidget(breakpoints[0].lineNumber, breakpoints[0].column))
-			})); actions.push(toAction({
+			}));
+			if (breakpoints[0].condition || breakpoints[0].hitCondition) {
+				actions.push(toAction({
+					id: 'debug.clearBreakpointCondition',
+					label: nls.localize('clearCondition', "Clear Condition"),
+					run: () => this.debugService.updateBreakpoints(breakpoints[0].originalUri, new Map([[breakpoints[0].getId(), { condition: undefined, hitCondition: undefined }]]), false)
+				}));
+			}
+			actions.push(toAction({
 				id: `workbench.debug.viewlet.action.toggleBreakpoint`,
 				label: breakpoints[0].enabled ? nls.localize('disableBreakpoint', "Disable {0}", breakpointType) : nls.localize('enableBreakpoint', "Enable {0}", breakpointType),
 				enabled: true,
-				run: () => this.debugService.enableOrDisableBreakpoints(!breakpoints[0].enabled, breakpoints[0])
+				run: () => toggle(breakpoints[0])
 			}));
 		} else if (breakpoints.length > 1) {
 			const sorted = breakpoints.slice().sort((first, second) => (first.column && second.column) ? first.column - second.column : 1);
@@ -428,7 +457,7 @@ export class BreakpointEditorContribution implements IBreakpointEditorContributi
 				id: 'removeInlineBreakpoint',
 				label: bp.column ? nls.localize('removeInlineBreakpointOnColumn', "Remove Inline Breakpoint on Column {0}", bp.column) : nls.localize('removeLineBreakpoint', "Remove Line Breakpoint"),
 				enabled: true,
-				run: () => this.debugService.removeBreakpoints(bp.getId())
+				run: () => remove(bp)
 			})))); actions.push(new SubmenuAction('debug.editBreakpoints', nls.localize('editBreakpoints', "Edit Breakpoints"), sorted.map(bp =>
 				toAction({
 					id: 'editBreakpoint',
@@ -441,7 +470,7 @@ export class BreakpointEditorContribution implements IBreakpointEditorContributi
 				label: bp.enabled ? (bp.column ? nls.localize('disableInlineColumnBreakpoint', "Disable Inline Breakpoint on Column {0}", bp.column) : nls.localize('disableBreakpointOnLine', "Disable Line Breakpoint"))
 					: (bp.column ? nls.localize('enableBreakpoints', "Enable Inline Breakpoint on Column {0}", bp.column) : nls.localize('enableBreakpointOnLine', "Enable Line Breakpoint")),
 				enabled: true,
-				run: () => this.debugService.enableOrDisableBreakpoints(!bp.enabled, bp)
+				run: () => toggle(bp)
 			}))));
 		} else {
 			actions.push(toAction({
@@ -518,6 +547,7 @@ export class BreakpointEditorContribution implements IBreakpointEditorContributi
 	}
 
 	private async setDecorations(): Promise<void> {
+		this.editorSupportsBreakpoints.set(this.editor.hasModel() && this.debugService.canSetBreakpointsIn(this.editor.getModel()));
 		if (!this.editor.hasModel()) {
 			return;
 		}
@@ -534,7 +564,7 @@ export class BreakpointEditorContribution implements IBreakpointEditorContributi
 				// In practice this happens for the first breakpoint that was set on a line
 				// We could have also rendered this first decoration as part of desiredBreakpointDecorations however at that moment we have no location information
 				const icon = candidate.breakpoint ? getBreakpointMessageAndIcon(this.debugService.state, this.debugService.getModel().areBreakpointsActivated(), candidate.breakpoint, this.labelService, this.debugService.getModel()).icon : icons.breakpoint.disabled;
-				const contextMenuActions = () => this.getContextMenuActions(candidate.breakpoint ? [candidate.breakpoint] : [], activeCodeEditor.getModel().uri, candidate.range.startLineNumber, candidate.range.startColumn);
+				const contextMenuActions = () => this.getContextMenuActions(candidate.breakpoint ? breakpoints : [], activeCodeEditor.getModel().uri, candidate.range.startLineNumber, candidate.range.startColumn);
 				const inlineWidget = new InlineBreakpointWidget(activeCodeEditor, decorationId, ThemeIcon.asClassName(icon), candidate.breakpoint, this.debugService, this.contextMenuService, contextMenuActions);
 
 				return {
@@ -572,7 +602,7 @@ export class BreakpointEditorContribution implements IBreakpointEditorContributi
 					let inlineWidget: InlineBreakpointWidget | undefined = undefined;
 					const breakpoint = breakpoints[index];
 					if (desiredBreakpointDecorations[index].options.before) {
-						const contextMenuActions = () => this.getContextMenuActions([breakpoint], activeCodeEditor.getModel().uri, breakpoint.lineNumber, breakpoint.column);
+						const contextMenuActions = () => this.getContextMenuActions(breakpoints, activeCodeEditor.getModel().uri, breakpoint.lineNumber, breakpoint.column);
 						inlineWidget = new InlineBreakpointWidget(activeCodeEditor, decorationId, desiredBreakpointDecorations[index].options.glyphMarginClassName, breakpoint, this.debugService, this.contextMenuService, contextMenuActions);
 					}
 

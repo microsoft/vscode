@@ -3,15 +3,20 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import { Event } from '../../../../../base/common/event.js';
 import { IReference, MutableDisposable } from '../../../../../base/common/lifecycle.js';
 import { Schemas } from '../../../../../base/common/network.js';
 import { ITransaction, autorun, transaction } from '../../../../../base/common/observable.js';
+import { isEqual } from '../../../../../base/common/resources.js';
 import { assertType } from '../../../../../base/common/types.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { getCodeEditor } from '../../../../../editor/browser/editorBrowser.js';
+import { StringEdit } from '../../../../../editor/common/core/edits/stringEdit.js';
 import { TextEdit as EditorTextEdit } from '../../../../../editor/common/core/edits/textEdit.js';
 import { StringText } from '../../../../../editor/common/core/text/abstractText.js';
-import { Location, TextEdit } from '../../../../../editor/common/languages.js';
+import { IDocumentDiff } from '../../../../../editor/common/diff/documentDiffProvider.js';
+import { lineRangeMappingFromRangeMappings, RangeMapping } from '../../../../../editor/common/diff/rangeMapping.js';
+import { TextEdit } from '../../../../../editor/common/languages.js';
 import { ILanguageService } from '../../../../../editor/common/languages/language.js';
 import { ITextModel } from '../../../../../editor/common/model.js';
 import { SingleModelEditStackElement } from '../../../../../editor/common/model/editStack.js';
@@ -29,12 +34,15 @@ import { IEditorPane, SaveReason } from '../../../../common/editor.js';
 import { IFilesConfigurationService } from '../../../../services/filesConfiguration/common/filesConfigurationService.js';
 import { ITextFileService, isTextFileEditorModel, stringToSnapshot } from '../../../../services/textfile/common/textfiles.js';
 import { IAiEditTelemetryService } from '../../../editTelemetry/browser/telemetry/aiEditTelemetry/aiEditTelemetryService.js';
+import { IAgentHostConnectionsService } from '../../../../../platform/agentHost/common/agentHostConnectionsService.js';
 import { ICellEditOperation } from '../../../notebook/common/notebookCommon.js';
-import { ChatEditKind, IModifiedEntryTelemetryInfo, IModifiedFileEntry, IModifiedFileEntryEditorIntegration, ISnapshotEntry, ModifiedFileEntryState } from '../../common/chatEditingService.js';
-import { IChatResponseModel } from '../../common/chatModel.js';
-import { IChatService } from '../../common/chatService.js';
+import { IChatService } from '../../common/chatService/chatService.js';
+import { ChatEditKind, IEditSessionDiffStats, IModifiedEntryTelemetryInfo, IModifiedFileEntry, IModifiedFileEntryEditorIntegration, ISnapshotEntry, ModifiedFileEntryState } from '../../common/editing/chatEditingService.js';
+import { IChatEditMetadata, IChatResponseModel } from '../../common/model/chatModel.js';
 import { ChatEditingCodeEditorIntegration } from './chatEditingCodeEditorIntegration.js';
+import { ChatEditingCustomTextEditorIntegration } from './chatEditingCustomTextEditorIntegration.js';
 import { AbstractChatEditingModifiedFileEntry } from './chatEditingModifiedFileEntry.js';
+import { CustomEditorInput } from '../../../customEditor/browser/customEditorInput.js';
 import { ChatEditingTextModelChangeService } from './chatEditingTextModelChangeService.js';
 import { ChatEditingSnapshotTextModelContentProvider, ChatEditingTextModelContentProvider } from './chatEditingTextModelContentProviders.js';
 
@@ -47,10 +55,16 @@ export class ChatEditingModifiedDocumentEntry extends AbstractChatEditingModifie
 
 	readonly initialContent: string;
 
-	private readonly originalModel: ITextModel;
-	private readonly modifiedModel: ITextModel;
+	readonly originalModel: ITextModel;
+	readonly modifiedModel: ITextModel;
 
 	private readonly _docFileEditorModel: IResolvedTextEditorModel;
+	private _sessionDiff?: {
+		readonly baseline: string;
+		version?: number;
+		stats?: IEditSessionDiffStats;
+		result?: Promise<boolean>;
+	};
 
 	override get changesCount() {
 		return this._textModelChangeService.diffInfo.map(diff => diff.changes.length);
@@ -101,6 +115,7 @@ export class ChatEditingModifiedDocumentEntry extends AbstractChatEditingModifie
 		@IInstantiationService instantiationService: IInstantiationService,
 		@IAiEditTelemetryService aiEditTelemetryService: IAiEditTelemetryService,
 		@IEditorWorkerService private readonly _editorWorkerService: IEditorWorkerService,
+		@IAgentHostConnectionsService agentHostConnectionsService: IAgentHostConnectionsService,
 	) {
 		super(
 			resourceRef.object.textEditorModel.uri,
@@ -113,16 +128,17 @@ export class ChatEditingModifiedDocumentEntry extends AbstractChatEditingModifie
 			undoRedoService,
 			instantiationService,
 			aiEditTelemetryService,
+			agentHostConnectionsService,
 		);
 
 		this._docFileEditorModel = this._register(resourceRef).object;
 		this.modifiedModel = resourceRef.object.textEditorModel;
-		this.originalURI = ChatEditingTextModelContentProvider.getFileURI(telemetryInfo.sessionId, this.entryId, this.modifiedURI.path);
+		this.originalURI = ChatEditingTextModelContentProvider.getFileURI(telemetryInfo.sessionResource, this.entryId, this.modifiedURI.path);
 
 		this.initialContent = initialContent ?? this.modifiedModel.getValue();
 		const docSnapshot = this.originalModel = this._register(
 			modelService.createModel(
-				createTextBufferFactoryFromSnapshot(initialContent ? stringToSnapshot(initialContent) : this.modifiedModel.createSnapshot()),
+				createTextBufferFactoryFromSnapshot(initialContent !== undefined ? stringToSnapshot(initialContent) : this.modifiedModel.createSnapshot()),
 				languageService.createById(this.modifiedModel.getLanguageId()),
 				this.originalURI,
 				false
@@ -131,6 +147,15 @@ export class ChatEditingModifiedDocumentEntry extends AbstractChatEditingModifie
 
 		this._textModelChangeService = this._register(instantiationService.createInstance(ChatEditingTextModelChangeService,
 			this.originalModel, this.modifiedModel, this._stateObs, () => this._isExternalEditInProgress));
+
+		// Keep advances the review baseline without changing the document or its session totals.
+		this._register(Event.once(this._textModelChangeService.onWillKeep)(() => {
+			this._sessionDiff ??= {
+				baseline: this._textModelChangeService.allEditsAreFromUs ? this.initialContent : this.originalModel.getValue(),
+				version: this.diffInfo.get().modifiedVersionId,
+				stats: { added: this.linesAdded.get(), removed: this.linesRemoved.get() },
+			};
+		}));
 
 		this._register(this._textModelChangeService.onDidAcceptOrRejectAllHunks(action => {
 			this._stateObs.set(action, undefined);
@@ -161,7 +186,7 @@ export class ChatEditingModifiedDocumentEntry extends AbstractChatEditingModifie
 		this._register(this._textModelChangeService.onDidUserEditModel(() => {
 			this._userEditScheduler.schedule();
 			const didResetToOriginalContent = this.modifiedModel.getValue() === this.initialContent;
-			if (this._stateObs.get() === ModifiedFileEntryState.Modified && didResetToOriginalContent) {
+			if (this._stateObs.get() === ModifiedFileEntryState.Modified && didResetToOriginalContent && this._rejectsWhenResetToInitialContent()) {
 				this._stateObs.set(ModifiedFileEntryState.Rejected, undefined);
 			}
 		}));
@@ -179,20 +204,76 @@ export class ChatEditingModifiedDocumentEntry extends AbstractChatEditingModifie
 		}));
 	}
 
+	getDiffInfo(): Promise<IDocumentDiff> {
+		return this._textModelChangeService.getDiffInfo();
+	}
+
+	get sessionDiffStats(): IEditSessionDiffStats | undefined {
+		return this._sessionDiff?.stats;
+	}
+
+	async updateSessionDiffStats(): Promise<boolean> {
+		const diff = this._sessionDiff;
+		if (!diff) {
+			return true;
+		}
+		if (this._store.isDisposed || this.isCurrentlyBeingModifiedBy.get()) {
+			return false;
+		}
+
+		const version = this.modifiedModel.getVersionId();
+		if (diff.version === version) {
+			return diff.result ?? true;
+		}
+
+		diff.version = version;
+		diff.result = this._computeSessionDiffStats(diff.baseline, version);
+		return diff.result;
+	}
+
+	private async _computeSessionDiffStats(baseline: string, version: number): Promise<boolean> {
+		const current = this.modifiedModel.getValue();
+		const { edit, isCoarse } = await this._editorWorkerService.computeStringEditFromDiffWithMetadata(
+			baseline, current, { maxComputationTimeMs: 3000 }, 'advanced');
+		const diff = this._sessionDiff;
+		if (!diff || this._store.isDisposed) {
+			return false;
+		}
+		if (diff.version !== version) {
+			return diff.result ?? false;
+		}
+		if (this.modifiedModel.getVersionId() !== version || isCoarse) {
+			diff.version = undefined;
+			return false;
+		}
+
+		const original = new StringText(baseline);
+		const mappings = RangeMapping.fromEdit(original.getTransformer().getTextEdit(edit));
+		const changes = lineRangeMappingFromRangeMappings(mappings, original, new StringText(current));
+		let added = 0;
+		let removed = 0;
+		for (const change of changes) {
+			added += change.modified.length;
+			removed += change.original.length;
+		}
+		diff.stats = { added, removed };
+		return true;
+	}
+
 	equalsSnapshot(snapshot: ISnapshotEntry | undefined): boolean {
 		return !!snapshot &&
-			this.modifiedURI.toString() === snapshot.resource.toString() &&
+			isEqual(this.modifiedURI, snapshot.resource) &&
 			this.modifiedModel.getLanguageId() === snapshot.languageId &&
 			this.originalModel.getValue() === snapshot.original &&
 			this.modifiedModel.getValue() === snapshot.current &&
 			this.state.get() === snapshot.state;
 	}
 
-	createSnapshot(requestId: string | undefined, undoStop: string | undefined): ISnapshotEntry {
+	createSnapshot(chatSessionResource: URI, requestId: string | undefined, undoStop: string | undefined): ISnapshotEntry {
 		return {
 			resource: this.modifiedURI,
 			languageId: this.modifiedModel.getLanguageId(),
-			snapshotUri: ChatEditingSnapshotTextModelContentProvider.getSnapshotFileURI(this._telemetryInfo.sessionId, requestId, undoStop, this.modifiedURI.path),
+			snapshotUri: ChatEditingSnapshotTextModelContentProvider.getSnapshotFileURI(chatSessionResource, requestId, undoStop, this.modifiedURI.path, this.modifiedURI.scheme, this.modifiedURI.authority),
 			original: this.originalModel.getValue(),
 			current: this.modifiedModel.getValue(),
 			state: this.state.get(),
@@ -204,17 +285,35 @@ export class ChatEditingModifiedDocumentEntry extends AbstractChatEditingModifie
 		return this.modifiedModel.getValue();
 	}
 
-	public override hasModificationAt(location: Location): boolean {
-		return location.uri.toString() === this.modifiedModel.uri.toString() && this._textModelChangeService.hasHunkAt(location.range);
-	}
-
 	async restoreFromSnapshot(snapshot: ISnapshotEntry, restoreToDisk = true) {
+		if (snapshot.original !== this.initialContent) {
+			this._sessionDiff ??= { baseline: this.initialContent };
+		}
 		this._stateObs.set(snapshot.state, undefined);
 		await this._textModelChangeService.resetDocumentValues(snapshot.original, restoreToDisk ? snapshot.current : undefined);
 	}
 
 	async resetToInitialContent() {
 		await this._textModelChangeService.resetDocumentValues(undefined, this.initialContent);
+	}
+
+	async resetEditTrackerToInitialContent() {
+		await this._textModelChangeService.resetDocumentValues(this.initialContent, undefined);
+	}
+
+	/** Compares the document with `content` from now on, as when another component records what was kept. */
+	protected async _resetOriginalContent(content: string): Promise<void> {
+		await this._textModelChangeService.resetDocumentValues(content, undefined);
+	}
+
+	/** Until the next diff is computed, a user edit applies to the original through `edit`, which turns the original into the document. */
+	protected _mapOriginalToModified(edit: StringEdit): void {
+		this._textModelChangeService.setOriginalToModifiedEdit(edit);
+	}
+
+	/** Whether the entry is rejected once the user's edits return the document to its initial content. */
+	protected _rejectsWhenResetToInitialContent(): boolean {
+		return true;
 	}
 
 	protected override async _areOriginalAndModifiedIdentical(): Promise<boolean> {
@@ -232,9 +331,9 @@ export class ChatEditingModifiedDocumentEntry extends AbstractChatEditingModifie
 		return new SingleModelEditStackElement(label, 'chat.edit', this.modifiedModel, null);
 	}
 
-	async acceptAgentEdits(resource: URI, textEdits: (TextEdit | ICellEditOperation)[], isLastEdits: boolean, responseModel: IChatResponseModel | undefined): Promise<void> {
+	async acceptAgentEdits(resource: URI, textEdits: (TextEdit | ICellEditOperation)[], isLastEdits: boolean, responseModel: IChatResponseModel | undefined, metadata: IChatEditMetadata): Promise<void> {
 
-		const result = await this._textModelChangeService.acceptAgentEdits(resource, textEdits, isLastEdits, responseModel);
+		const result = await this._textModelChangeService.acceptAgentEdits(resource, textEdits, isLastEdits, responseModel, metadata);
 
 		transaction((tx) => {
 			this._waitsForLastEdits.set(!isLastEdits, tx);
@@ -287,7 +386,7 @@ export class ChatEditingModifiedDocumentEntry extends AbstractChatEditingModifie
 			this._onDidDelete.fire();
 		} else {
 			this._textModelChangeService.undo();
-			if (this._textModelChangeService.allEditsAreFromUs && isTextFileEditorModel(this._docFileEditorModel)) {
+			if (this._textModelChangeService.allEditsAreFromUs && isTextFileEditorModel(this._docFileEditorModel) && this._shouldAutoSave()) {
 				// save the file after discarding so that the dirty indicator goes away
 				// and so that an intermediate saved state gets reverted
 				await this._docFileEditorModel.save({ reason: SaveReason.EXPLICIT, skipSaveParticipants: true });
@@ -298,10 +397,13 @@ export class ChatEditingModifiedDocumentEntry extends AbstractChatEditingModifie
 
 	protected _createEditorIntegration(editor: IEditorPane): IModifiedFileEntryEditorIntegration {
 		const codeEditor = getCodeEditor(editor.getControl());
+		const diffInfo = this.diffInfo;
+
+		if (!codeEditor && editor.input instanceof CustomEditorInput) {
+			return this._instantiationService.createInstance(ChatEditingCustomTextEditorIntegration, this, editor, diffInfo);
+		}
+
 		assertType(codeEditor);
-
-		const diffInfo = this._textModelChangeService.diffInfo;
-
 		return this._instantiationService.createInstance(ChatEditingCodeEditorIntegration, this, codeEditor, diffInfo, false);
 	}
 
