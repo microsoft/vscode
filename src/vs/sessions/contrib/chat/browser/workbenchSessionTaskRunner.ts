@@ -6,7 +6,7 @@
 import { Schemas } from '../../../../base/common/network.js';
 import { IDisposable, toDisposable } from '../../../../base/common/lifecycle.js';
 import { IWorkspaceContextService } from '../../../../platform/workspace/common/workspace.js';
-import { TaskRunSource, USER_TASKS_GROUP_KEY } from '../../../../workbench/contrib/tasks/common/tasks.js';
+import { Task, TaskRunSource, USER_TASKS_GROUP_KEY } from '../../../../workbench/contrib/tasks/common/tasks.js';
 import { ITaskService } from '../../../../workbench/contrib/tasks/common/taskService.js';
 import { IChat, ISession } from '../../../../workbench/services/sessions/common/session.js';
 import { ISessionTaskRunner } from './sessionTaskRunner.js';
@@ -54,12 +54,16 @@ export class WorkbenchSessionTaskRunner implements ISessionTaskRunner {
 		if (!resolved) {
 			return undefined;
 		}
-		await this._taskService.run(resolved, undefined, TaskRunSource.User);
 
-		// Hand back a stop handle so auto-dispatched setup/build tasks can be
-		// terminated when the session is marked done. See #321021.
+		// run() settles on exit, or without selecting an instance if the launch was skipped.
+		const instance = await new Promise<Task | undefined>((resolve, reject) => {
+			this._taskService.run(resolved, { onDidSelectInstance: resolve }, TaskRunSource.User).then(() => resolve(undefined), reject);
+		});
+		if (!instance) {
+			return undefined;
+		}
 		return toDisposable(() => {
-			this._taskService.terminate(resolved);
+			this._taskService.terminate(instance);
 		});
 	}
 
