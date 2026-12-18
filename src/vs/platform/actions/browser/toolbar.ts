@@ -427,6 +427,11 @@ export class MenuWorkbenchToolBar extends WorkbenchToolBar {
 	}
 
 	private _updateToolbar(): void {
+		// The separator class names below need the new items, so wait for open dropdowns as a whole
+		this.updateWhenDropdownsClosed(() => this._doUpdateToolbar());
+	}
+
+	private _doUpdateToolbar(): void {
 		const inlinedMenuIds: MenuId[] = [];
 		const shouldInlineSubmenu = this._toolbarOptions?.shouldInlineSubmenu;
 		const { primary, secondary } = getActionBarActions(

@@ -13,6 +13,7 @@ import { BaseActionViewItem } from '../../../../browser/ui/actionbar/actionViewI
 import { ActionWithDropdownActionViewItem, DropdownMenuActionViewItem } from '../../../../browser/ui/dropdown/dropdownActionViewItem.js';
 import { ToggleMenuAction, ToolBar } from '../../../../browser/ui/toolbar/toolbar.js';
 import { Action, IAction, Separator, SubmenuAction } from '../../../../common/actions.js';
+import { runWithFakedTimers } from '../../../common/timeTravelScheduler.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../common/utils.js';
 
 class FixedWidthActionViewItem extends BaseActionViewItem {
@@ -800,6 +801,37 @@ suite('ToolBar', () => {
 			usesOverflowButton: true,
 		});
 	});
+
+	test('defers setActions while a dropdown is open and applies the latest actions once it closes', () => runWithFakedTimers({}, async () => {
+		let onHide: (() => void) | undefined;
+		const toolbar = store.add(new ToolBar(container, {
+			showContextMenu: delegate => { onHide = () => delegate.onHide?.(false); }
+		}));
+		const action = (id: string) => store.add(new Action(id, id));
+		const snapshot = () => ({
+			primary: [...toolbar.getElement().querySelectorAll('.action-label')].map(label => label.getAttribute('aria-label')),
+			menu: (toolbar.getItemAction(toolbar.getItemsLength() - 1) as ToggleMenuAction).menuActions.map(a => a.id),
+		});
+
+		toolbar.setActions([action('a')], [action('one')]);
+		const overflow = toolbar.getItemViewItem(toolbar.getItemsLength() - 1);
+		assert.ok(overflow instanceof DropdownMenuActionViewItem);
+		overflow.show();
+
+		toolbar.setActions([action('b')], [action('two')]);
+		toolbar.setActions([action('c')], [action('three')]);
+		const whileOpen = { ...snapshot(), sameOverflow: toolbar.getItemViewItem(toolbar.getItemsLength() - 1) === overflow };
+
+		onHide?.();
+		const rightAfterClose = snapshot();
+		await new Promise(resolve => setTimeout(resolve, 0));
+
+		assert.deepStrictEqual({ whileOpen, rightAfterClose, afterClose: snapshot() }, {
+			whileOpen: { primary: ['a', 'More Actions...'], menu: ['one'], sameOverflow: true },
+			rightAfterClose: { primary: ['a', 'More Actions...'], menu: ['one'] },
+			afterClose: { primary: ['c', 'More Actions...'], menu: ['three'] },
+		});
+	}));
 
 	test('keeps the trailing separator after overflow while resizing', () => {
 		const baseline = store.add(new ToolBar(container, contextMenuProvider, { trailingSeparator: true }));
