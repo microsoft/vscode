@@ -22,8 +22,9 @@ import { CHAT_BACKING_METADATA_KEY, chatCatalogV2ToCatalogChats } from '../../no
 import { AgentHostSavedChatService, type AgentHostSavedChatArchiveTarget, type IAgentHostSavedChatReadContext, type IAgentHostSavedChatReader } from '../../node/agentHostSavedChatService.js';
 import { CHAT_WORKING_DIRECTORIES_METADATA_KEY } from '../../node/agentHostPeerChatStore.js';
 import { SessionDatabase } from '../../node/sessionDatabase.js';
+import { createTestSessionStateStore } from './chatMetadataTestHelpers.js';
 import { replayThreadToTurns } from '../../node/codex/codexReplayMapper.js';
-import type { Thread } from '../../node/codex/protocol/generated/v2/Thread.js';
+import type { Thread } from '../../node/codex/protocol/generated/codexProtocol.js';
 import { SESSION_WORKING_DIRECTORIES_KEY } from '../../node/shared/persistSessionMetadata.js';
 import { ADDITIONAL_WORKTREES_METADATA_KEY } from '../../node/shared/sessionAdditionalWorktrees.js';
 import { readPersistedWorktreeMetadata } from '../../node/shared/worktreeIsolation.js';
@@ -77,7 +78,7 @@ suite('AgentHostSavedChatService', () => {
 			},
 		};
 		const readers = new Map<AgentProvider, IAgentHostSavedChatReader>([[provider, reader]]);
-		const createService = () => new AgentHostSavedChatService(readers, database, dataService, new NullLogService());
+		const createService = () => new AgentHostSavedChatService(readers, database, dataService, createTestSessionStateStore(database, dataService), new NullLogService());
 		return { database, sessionDatabase, peerDatabase, dataService, readers, calls, createService };
 	}
 
@@ -148,19 +149,19 @@ suite('AgentHostSavedChatService', () => {
 	test('keeps the saved fingerprint stable across real Codex replay IDs while retaining response and tool content', async () => {
 		const { readers, createService } = await fixture('codex');
 		const native: Thread = {
-			id: 'native', sessionId: 'native', environments: null, extra: null, forkedFromId: null, parentThreadId: null,
+			id: 'native', sessionId: 'native', environments: null, extra: null, forkedFromId: null, parentThreadId: null, attachedToThreadId: null,
 			preview: 'Saved question', ephemeral: false, section: null, sectionEnteredAt: null, projectId: null,
 			historyMode: 'legacy', modelProvider: 'openai', model: null, reasoningEffort: null,
 			createdAt: 1, updatedAt: 2, recencyAt: null, status: { type: 'notLoaded' }, path: null,
 			cwd: '/workspace', cliVersion: '0.160.0', originator: 'vscode_agent_host', source: 'vscode',
-			canAcceptDirectInput: null, threadSource: null, agentNickname: null, agentRole: null, gitInfo: null, name: null, daybreakEnabled: null,
+			canAcceptDirectInput: null, threadSource: null, agentNickname: null, agentRole: null, gitInfo: null, name: null, daybreakEnabled: null, daybreakProgramPropagationEnrolled: null,
 			turns: [{
-				id: 'native-turn', status: 'completed', itemsView: 'full', error: null, startedAt: null, completedAt: null, durationMs: null,
+				id: 'native-turn', rootTurnId: null, status: 'completed', itemsView: 'full', error: null, startedAt: null, completedAt: null, durationMs: null,
 				items: [
 					{ type: 'userMessage', id: 'prompt', clientId: null, content: [{ type: 'text', text: 'Saved question', text_elements: [] }] },
-					{ type: 'agentMessage', id: 'answer', text: 'Saved answer', phase: 'final_answer', memoryCitation: null, delivery: null, questions: null },
+					{ type: 'agentMessage', id: 'answer', text: 'Saved answer', phase: 'final_answer', memoryCitation: null, delivery: null, questions: null, moderation: null },
 					{ type: 'webSearch', id: 'search', query: 'VS Code', action: null, results: null },
-					{ type: 'imageGeneration', id: 'image', status: 'completed', revisedPrompt: 'Draw a square', result: 'aW1hZ2U=', failure: null },
+					{ type: 'imageGeneration', id: 'image', status: 'completed', revisedPrompt: 'Draw a square', result: 'aW1hZ2U=', failure: null, generationId: null },
 					{ type: 'fileChange', id: 'patch', changes: [], status: 'completed' },
 					{ type: 'contextCompaction', id: 'compaction' },
 				],
@@ -297,20 +298,23 @@ suite('AgentHostSavedChatService', () => {
 		await database.setMetadataValues({ 'copilot.worktree.branchName': 'saved', 'copilot.worktree.path': folder.toString() });
 		let referenceDisposed = false;
 		const dataService = new class extends mock<ISessionDataService>() {
-			override async tryOpenDatabase(): Promise<IReference<ISessionDatabase>> {
+			override async tryOpenDatabase(_resource: URI): Promise<IReference<ISessionDatabase>> {
 				return {
 					object: new class extends mock<ISessionDatabase>() {
-						override async getMetadata(key: string): Promise<string | undefined> {
+						override async getMetadataObject<T extends Record<string, unknown>>(keys: T): Promise<{ [K in keyof T]: string | undefined }> {
 							await Promise.resolve();
 							assert.strictEqual(referenceDisposed, false, 'metadata read outlived its database reference');
-							return database.getMetadata(key);
+							return database.getMetadataObject(keys);
 						}
 					}(),
 					dispose: () => { referenceDisposed = true; },
 				};
 			}
 		}();
-		const metadata = await readPersistedWorktreeMetadata(dataService, session, new NullLogService());
+		const metadata = await readPersistedWorktreeMetadata(async resource => {
+			const ref = await dataService.tryOpenDatabase(resource);
+			return ref && { reader: ref.object, dispose: () => ref.dispose() };
+		}, session, new NullLogService());
 		assert.deepStrictEqual({ branch: metadata?.branchName, path: metadata?.worktreePath?.toString(), referenceDisposed }, {
 			branch: 'saved', path: folder.toString(), referenceDisposed: true,
 		});

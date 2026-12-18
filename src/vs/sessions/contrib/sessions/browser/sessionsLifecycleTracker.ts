@@ -10,10 +10,10 @@ import { URI } from '../../../../base/common/uri.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../platform/storage/common/storage.js';
 import { AGENTS_WINDOW_TOTAL_SESSIONS_STORAGE_KEY as TOTAL_SESSIONS_KEY } from '../../../../workbench/contrib/chat/common/constants.js';
 import { AgentsWindowUsage } from '../../../../workbench/contrib/chat/common/agentsWindowUsage.js';
-import { getGitHubPullRequestRefs, IGitHubPullRequestRef, ISession, SessionArtifactKind } from '../../../services/sessions/common/session.js';
-import { getPullRequestStatusFromIcon, PullRequestStatus } from '../../github/common/types.js';
-import { linkKey } from '../../../common/sessionLinks.js';
-import { classifySessionWorkspaceTopology, getSessionsTelemetryProviderId, hashSessionIdForTelemetry } from '../../../common/sessionsTelemetry.js';
+import { getGitHubPullRequestRefs, IGitHubPullRequestRef, ISession, SessionArtifactKind } from '../../../../workbench/services/sessions/common/session.js';
+import { getPullRequestStatusFromIcon, PullRequestStatus } from '../../../../workbench/contrib/sessions/common/github/types.js';
+import { linkKey } from '../../../../workbench/contrib/sessions/common/sessionLinks.js';
+import { classifySessionWorkspaceTopology, getSessionsTelemetryProviderId, getSessionWorkspaceKind, hashSessionIdForTelemetry, SessionWorkspaceKind } from '../../../../workbench/contrib/sessions/common/sessionsTelemetry.js';
 
 function getResolvedPullRequestStatus(pullRequest: IGitHubPullRequestRef): PullRequestStatus | undefined {
 	const state = pullRequest.liveState ?? pullRequest.state;
@@ -80,8 +80,8 @@ export interface IUserRequestCounters {
 /** Keys of {@link IStoredSessionStats} that hold simple incrementable counters. */
 export type SessionLifecycleCounterKey =
 	| 'feedbackAdded' | 'feedbackConverted' | 'feedbackReplyAdded' | 'feedbackSubmitted'
-	| 'createPullRequest' | 'createDraftPullRequest' | 'updatePullRequest' | 'mergePullRequest' | 'checkoutPullRequest'
-	| 'initializeRepository' | 'commit' | 'commitAndSync'
+	| 'createPullRequest' | 'createDraftPullRequest' | 'mergePullRequest' | 'checkoutPullRequest'
+	| 'initializeRepository' | 'commit' | 'commitAndSync' | 'syncChanges' | 'mergeChanges'
 	| 'sessionRestored' | 'stickinessToggled' | 'maximizeToggled'
 	| 'chatDeleted' | 'chatRenamed' | 'sessionRenamed' | 'fixCIChecks' | 'taskRun';
 
@@ -110,6 +110,7 @@ interface IStoredSessionStats {
 	folderCount?: number;
 	gitFolderCount?: number;
 	nonGitFolderCount?: number;
+	workspaceKind?: SessionWorkspaceKind;
 
 	// Origin
 	firstRequestSentInThisClient: boolean;
@@ -135,12 +136,16 @@ interface IStoredSessionStats {
 	feedbackSubmitted: number;
 	createPullRequest: number;
 	createDraftPullRequest: number;
-	updatePullRequest: number;
 	mergePullRequest: number;
 	checkoutPullRequest: number;
 	initializeRepository: number;
 	commit: number;
 	commitAndSync: number;
+	// Optional so rows persisted before these counters existed still load;
+	// `createEntry` always sets them, and `bumpCounter` and `buildSummary`
+	// default them.
+	syncChanges?: number;
+	mergeChanges?: number;
 	sessionRestored: number;
 	stickinessToggled: number;
 	maximizeToggled: number;
@@ -197,6 +202,8 @@ export interface ISessionLifecycleSummary {
 	folderCount: number;
 	gitFolderCount: number;
 	nonGitFolderCount: number;
+	/** `unknown` for a session tracked before the field existed. */
+	workspaceKind: SessionWorkspaceKind | 'unknown';
 	doneReason: SessionDoneReason;
 	firstRequestSentInThisClient: boolean;
 	hasWorktreeCreatedTask: boolean | undefined;
@@ -212,12 +219,13 @@ export interface ISessionLifecycleSummary {
 	feedbackSubmitted: number;
 	createPullRequest: number;
 	createDraftPullRequest: number;
-	updatePullRequest: number;
 	mergePullRequest: number;
 	checkoutPullRequest: number;
 	initializeRepository: number;
 	commit: number;
 	commitAndSync: number;
+	syncChanges: number;
+	mergeChanges: number;
 	sessionRestored: number;
 	stickinessToggled: number;
 	maximizeToggled: number;
@@ -318,7 +326,7 @@ export class SessionsLifecycleTracker extends Disposable {
 	/** Increment a named counter. Creates a tracking entry if the session is not yet tracked. */
 	bumpCounter(session: ISession, key: SessionLifecycleCounterKey): void {
 		const entry = this._ensure(session);
-		entry[key]++;
+		entry[key] = (entry[key] ?? 0) + 1;
 		this._updateObservedState(entry, session);
 		this._save();
 	}
@@ -500,7 +508,8 @@ export class SessionsLifecycleTracker extends Disposable {
 	 * tracking started are not what the user ended up working with.
 	 */
 	private _updateWorkspaceTopology(entry: IStoredSessionStats, session: ISession): void {
-		const folders = session.workspace.get()?.folders;
+		const workspace = session.workspace.get();
+		const folders = workspace?.folders;
 		if (!folders || folders.length === 0) {
 			// Keep the last known values rather than reporting an unresolved
 			// or torn-down workspace as an empty one.
@@ -511,6 +520,7 @@ export class SessionsLifecycleTracker extends Disposable {
 		entry.folderCount = topology.folderCount;
 		entry.gitFolderCount = topology.gitFolderCount;
 		entry.nonGitFolderCount = topology.nonGitFolderCount;
+		entry.workspaceKind = getSessionWorkspaceKind(workspace);
 	}
 
 	private _updatePullRequestState(entry: IStoredSessionStats, session: ISession): void {
@@ -691,6 +701,7 @@ function createEntry(session: ISession, appLaunchCount: number): IStoredSessionS
 		folderCount: topology.folderCount,
 		gitFolderCount: topology.gitFolderCount,
 		nonGitFolderCount: topology.nonGitFolderCount,
+		workspaceKind: getSessionWorkspaceKind(workspace),
 		firstRequestSentInThisClient: false,
 		hasWorktreeCreatedTask: undefined,
 		configuredTasksCount: undefined,
@@ -705,12 +716,13 @@ function createEntry(session: ISession, appLaunchCount: number): IStoredSessionS
 		feedbackSubmitted: 0,
 		createPullRequest: 0,
 		createDraftPullRequest: 0,
-		updatePullRequest: 0,
 		mergePullRequest: 0,
 		checkoutPullRequest: 0,
 		initializeRepository: 0,
 		commit: 0,
 		commitAndSync: 0,
+		syncChanges: 0,
+		mergeChanges: 0,
 		sessionRestored: 0,
 		stickinessToggled: 0,
 		maximizeToggled: 0,
@@ -753,6 +765,7 @@ function buildSummary(sessionId: string, entry: IStoredSessionStats, reason: Ses
 		folderCount: entry.folderCount ?? 0,
 		gitFolderCount: entry.gitFolderCount ?? 0,
 		nonGitFolderCount: entry.nonGitFolderCount ?? 0,
+		workspaceKind: entry.workspaceKind ?? 'unknown',
 		doneReason: reason,
 		firstRequestSentInThisClient: entry.firstRequestSentInThisClient,
 		hasWorktreeCreatedTask: entry.hasWorktreeCreatedTask,
@@ -768,12 +781,13 @@ function buildSummary(sessionId: string, entry: IStoredSessionStats, reason: Ses
 		feedbackSubmitted: entry.feedbackSubmitted,
 		createPullRequest: entry.createPullRequest,
 		createDraftPullRequest: entry.createDraftPullRequest,
-		updatePullRequest: entry.updatePullRequest,
 		mergePullRequest: entry.mergePullRequest,
 		checkoutPullRequest: entry.checkoutPullRequest,
 		initializeRepository: entry.initializeRepository,
 		commit: entry.commit,
 		commitAndSync: entry.commitAndSync,
+		syncChanges: entry.syncChanges ?? 0,
+		mergeChanges: entry.mergeChanges ?? 0,
 		sessionRestored: entry.sessionRestored,
 		stickinessToggled: entry.stickinessToggled,
 		maximizeToggled: entry.maximizeToggled,

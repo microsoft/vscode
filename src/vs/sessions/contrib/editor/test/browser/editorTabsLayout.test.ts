@@ -18,7 +18,7 @@ import { IMenu, IMenuChangeEvent, IMenuService, MenuId, MenuItemAction } from '.
 import { DEFAULT_EDITOR_PART_OPTIONS, IEditorGroupsView, IEditorGroupView, IEditorPartsView } from '../../../../../workbench/browser/parts/editor/editor.js';
 import { MultiEditorTabsControl } from '../../../../../workbench/browser/parts/editor/multiEditorTabsControl.js';
 import { MultiRowEditorControl } from '../../../../../workbench/browser/parts/editor/multiRowEditorTabsControl.js';
-import { EditorsOrder, IEditorPartOptions, IToolbarActions } from '../../../../../workbench/common/editor.js';
+import { EditorInputCapabilities, EditorsOrder, IEditorPartOptions, IToolbarActions } from '../../../../../workbench/common/editor.js';
 import { EditorGroupModel } from '../../../../../workbench/common/editor/editorGroupModel.js';
 import { EditorInput } from '../../../../../workbench/common/editor/editorInput.js';
 import { INotebookDocumentService, NotebookDocumentWorkbenchService } from '../../../../../workbench/services/notebook/common/notebookDocumentService.js';
@@ -145,11 +145,12 @@ suite('Sessions - Editor tabs trailing layout', () => {
 	}
 
 	function trailingBounds(strip: HTMLElement) {
-		const add = strip.querySelector<HTMLElement>('.tabs-bar-add-tab')!;
+		const add = strip.querySelector<HTMLElement>('.tabs-bar-add-tab');
+		const addButton = add?.querySelector<HTMLElement>('.action-label');
 		const contextual = strip.querySelector<HTMLElement>('.editor-actions')!;
 		const layout = strip.querySelector<HTMLElement>('.editor-layout-actions')!;
 		const separator = strip.querySelector<HTMLElement>('.editor-actions-separator')!;
-		const items = [add, contextual, separator, layout].filter(item => item.getBoundingClientRect().width > 0);
+		const items = [addButton, contextual, separator, layout].filter((item): item is HTMLElement => !!item && item.getBoundingClientRect().width > 0);
 		const bounds = strip.getBoundingClientRect();
 		const tabs = Array.from(strip.querySelectorAll<HTMLElement>('.tabs-container > .tab'));
 		return {
@@ -164,7 +165,7 @@ suite('Sessions - Editor tabs trailing layout', () => {
 				const rect = item.getBoundingClientRect();
 				return rect.left >= bounds.left - 1 && rect.right <= bounds.right + 1 && rect.top >= bounds.top - 1 && rect.bottom <= bounds.bottom + 1;
 			}),
-			addPosition: mainWindow.getComputedStyle(add).position,
+			addPosition: add ? mainWindow.getComputedStyle(add).position : undefined,
 			tabsClear: !strip.classList.contains('wrapping') || tabs.every(tab => items.every(item => {
 				const a = tab.getBoundingClientRect();
 				const b = item.getBoundingClientRect();
@@ -283,48 +284,168 @@ suite('Sessions - Editor tabs trailing layout', () => {
 				wrapperWidth: wrapper.offsetWidth,
 				finalTabReservation: parseFloat(mainWindow.getComputedStyle(finalTab).marginInlineEnd),
 				addMarker: strip.classList.contains('has-add-tab'),
+				addFollowsLastTab: strip.classList.contains('add-tab-follows-last-tab'),
+				addWidth: strip.querySelector<HTMLElement>('.tabs-bar-add-tab')?.offsetWidth ?? 0,
 			});
 		}
 		assert.deepStrictEqual(results, results.map(result => ({
-			...result, actions: [result.contextual ? 2 : 0, result.trailing ? 2 : 0], visibleActions: [result.contextual ? 2 : 0, result.trailing ? 2 : 0], overlaps: false, inBounds: true, addPosition: 'relative', tabsClear: true,
+			...result, actions: [result.contextual ? 2 : 0, result.trailing ? 2 : 0], visibleActions: [result.contextual ? 2 : 0, result.trailing ? 2 : 0], overlaps: false, inBounds: true, addPosition: result.add ? 'relative' : undefined, tabsClear: true,
 			separatorVisible: result.contextual && result.trailing,
 			reservedWidth: result.wrapperWidth,
-			finalTabReservation: (result.add ? 0 : result.wrapperWidth) + 7,
+			// Following the last tab, the Add Tab control and the toolbars share its row
+			finalTabReservation: result.addFollowsLastTab ? 7 * 2 + result.addWidth + result.wrapperWidth : (result.add ? 0 : result.wrapperWidth) + 7,
 			addMarker: result.add,
 		})));
 	});
 
-	test('wrapped Connected Add backing follows its button in a local stacking context', async () => {
+	test('wrapped Connected Add button aligns with the tabs and its backing follows in a local stacking context', async () => {
 		const results = [];
-		for (const direction of ['ltr', 'rtl']) {
-			root.dir = direction;
-			for (const tabHeight of ['default', 'compact'] as const) {
-				const oldOptions = partOptions;
-				partOptions = { ...partOptions, tabHeight };
-				control.updateOptions(oldOptions, partOptions);
-				for (const width of [300, 180]) {
-					await layout(width);
-					const add = title.querySelector<HTMLElement>('.tabs-bar-add-tab')!;
-					const button = add.querySelector<HTMLElement>('.action-label')!;
-					const bounds = add.getBoundingClientRect();
-					const buttonBounds = button.getBoundingClientRect();
-					const backing = mainWindow.getComputedStyle(add, '::before');
+		const trailingEditors = [model.getEditorByIndex(model.count - 2)!, model.getEditorByIndex(model.count - 1)!] as TestFileEditorInput[];
+		const trailingEditorCapabilities = trailingEditors.map(editor => editor.capabilities);
+		for (const agentsWindow of [true, false]) {
+			root.classList.toggle('agent-sessions-workbench', agentsWindow);
+			root.classList.toggle('dock-detail-panel', agentsWindow);
+			for (const direction of ['ltr', 'rtl']) {
+				root.dir = direction;
+				for (const { cannotCloseTrailingEditors, ...tabActionOptions } of [
+					{ tabActionCloseVisibility: true, tabActionLocation: 'right', tabActionReserveSpace: true, cannotCloseTrailingEditors: false },
+					{ tabActionCloseVisibility: false, tabActionLocation: 'right', tabActionReserveSpace: true, cannotCloseTrailingEditors: false },
+					{ tabActionCloseVisibility: true, tabActionLocation: 'left', tabActionReserveSpace: true, cannotCloseTrailingEditors: false },
+					{ tabActionCloseVisibility: true, tabActionLocation: 'right', tabActionReserveSpace: false, cannotCloseTrailingEditors: false },
+					{ tabActionCloseVisibility: true, tabActionLocation: 'right', tabActionReserveSpace: true, cannotCloseTrailingEditors: true },
+				] as const) {
+					for (const [index, editor] of trailingEditors.entries()) {
+						editor.capabilities = cannotCloseTrailingEditors ? trailingEditorCapabilities[index] | EditorInputCapabilities.CannotClose : trailingEditorCapabilities[index];
+						control.updateEditorCapabilities(editor);
+					}
+					for (const tabHeight of ['default', 'compact'] as const) {
+						const oldOptions = partOptions;
+						partOptions = { ...partOptions, ...tabActionOptions, tabHeight };
+						control.updateOptions(oldOptions, partOptions);
+						for (const width of [300, 240, 180]) {
+							await layout(width);
+							const add = title.querySelector<HTMLElement>('.tabs-bar-add-tab')!;
+							const button = add.querySelector<HTMLElement>('.action-label')!;
+							const bounds = add.getBoundingClientRect();
+							const buttonBounds = button.getBoundingClientRect();
+							const tabs = title.querySelector<HTMLElement>('.tabs-container')!;
+							const tabsBounds = tabs.getBoundingClientRect();
+							const precedingRowTop = Math.max(...Array.from(tabs.querySelectorAll<HTMLElement>('.tab'))
+								.map(tab => tab.offsetTop)
+								.filter(top => top < add.offsetTop));
+							const precedingRowTabs = Array.from(tabs.querySelectorAll<HTMLElement>('.tab'))
+								.filter(tab => tab.offsetTop === precedingRowTop);
+							const leadingTab = precedingRowTabs.reduce((leading, tab) => {
+								const rect = tab.getBoundingClientRect();
+								const leadingRect = leading.getBoundingClientRect();
+								return direction === 'ltr' ? rect.left < leadingRect.left ? tab : leading : rect.right > leadingRect.right ? tab : leading;
+							});
+							const leadingTabStyle = mainWindow.getComputedStyle(leadingTab);
+							const tabContentInlineStart = Number.parseFloat(direction === 'ltr' ? leadingTabStyle.paddingLeft : leadingTabStyle.paddingRight);
+							const backing = mainWindow.getComputedStyle(add, '::before');
+							results.push({
+								agentsWindow, direction, ...tabActionOptions, cannotCloseTrailingEditors, tabHeight, width,
+								position: mainWindow.getComputedStyle(add).position,
+								stacking: mainWindow.getComputedStyle(add).isolation,
+								controlsOnlyRow: add.classList.contains('controls-only-row'),
+								aloneOnRow: Array.from(tabs.querySelectorAll<HTMLElement>('.tab')).every(tab => tab.offsetTop !== add.offsetTop),
+								addFollowsLastTab: title.querySelector<HTMLElement>('.tabs-and-actions-container')!.classList.contains('add-tab-follows-last-tab'),
+								tabContentInlineStart,
+								buttonInlineStart: direction === 'ltr' ? buttonBounds.left - tabsBounds.left : tabsBounds.right - buttonBounds.right,
+								backingWidth: Number.parseFloat(backing.width),
+								buttonWidth: buttonBounds.width,
+								backingCenter: bounds.left + Number.parseFloat(backing.left) + Number.parseFloat(backing.width) / 2,
+								buttonCenter: buttonBounds.left + buttonBounds.width / 2,
+								backingZIndex: backing.zIndex,
+							});
+						}
+					}
+				}
+			}
+		}
+		const measured = [...results];
+		assert.deepStrictEqual({
+			// In both windows, some layouts leave the button alone on the last row
+			aloneOnRowIn: [true, false].map(agentsWindow => measured.some(result => result.agentsWindow === agentsWindow && result.aloneOnRow)),
+			results: measured,
+		}, {
+			aloneOnRowIn: [true, true],
+			results: measured.map(result => ({
+				// Next to a tab where it fits, otherwise alone on the last row aligned with the tabs above
+				...result, position: 'relative', stacking: 'isolate', controlsOnlyRow: result.aloneOnRow, buttonInlineStart: result.aloneOnRow ? result.tabContentInlineStart : result.buttonInlineStart, backingWidth: result.buttonWidth, backingCenter: result.buttonCenter, backingZIndex: '-1',
+			})),
+		});
+	});
+
+	test('wrapped Add button stays clear of trailing actions when the controls-only row is tight', async () => {
+		const results = [];
+		const oldOptions = partOptions;
+		partOptions = { ...partOptions, tabActionLocation: 'left', tabActionReserveSpace: true, tabHeight: 'compact' };
+		control.updateOptions(oldOptions, partOptions);
+		for (const zoom of [1, 1.25]) {
+			root.style.zoom = String(zoom);
+			for (const direction of ['ltr', 'rtl']) {
+				root.dir = direction;
+				for (const style of ['pill', 'connected']) {
+					root.classList.toggle('modern-ui-connected-editor-tabs', style === 'connected');
+					await layout(2000);
+					const strip = title.querySelector<HTMLElement>('.tabs-and-actions-container')!;
+					const tabsContainer = strip.querySelector<HTMLElement>('.tabs-container')!;
+					const tabs = Array.from(tabsContainer.querySelectorAll<HTMLElement>(':scope > .tab'));
+					const add = strip.querySelector<HTMLElement>('.tabs-bar-add-tab')!;
+					const addButton = add.querySelector<HTMLElement>('.action-label')!;
+					const toolbar = strip.querySelector<HTMLElement>('.editor-toolbars')!;
+					const controlsWidth = getTotalWidth(add) + getTotalWidth(toolbar);
+					await layout(Math.ceil(controlsWidth) + 12);
+					const leadingTab = tabs.reduce((leading, tab) => {
+						const bounds = tab.getBoundingClientRect();
+						const leadingBounds = leading.getBoundingClientRect();
+						return direction === 'ltr' ? bounds.left < leadingBounds.left ? tab : leading : bounds.right > leadingBounds.right ? tab : leading;
+					});
+					const leadingTabStyle = mainWindow.getComputedStyle(leadingTab);
+					const desiredInset = Number.parseFloat(direction === 'ltr' ? leadingTabStyle.paddingLeft : leadingTabStyle.paddingRight);
+					const tabsBounds = tabsContainer.getBoundingClientRect();
+					const buttonBounds = addButton.getBoundingClientRect();
+					const toolbarBounds = toolbar.getBoundingClientRect();
+					const scale = tabsContainer.offsetWidth > 0 ? tabsBounds.width / tabsContainer.offsetWidth : 1;
+					const buttonInlineStart = (direction === 'ltr' ? buttonBounds.left - tabsBounds.left : tabsBounds.right - buttonBounds.right) / scale;
+					const backingEndInset = Number.parseFloat(mainWindow.getComputedStyle(add, '::before').getPropertyValue('inset-inline-end'));
 					results.push({
-						direction, tabHeight, width,
-						position: mainWindow.getComputedStyle(add).position,
-						stacking: mainWindow.getComputedStyle(add).isolation,
-						backingWidth: Number.parseFloat(backing.width),
-						buttonWidth: buttonBounds.width,
-						backingCenter: bounds.left + Number.parseFloat(backing.left) + Number.parseFloat(backing.width) / 2,
-						buttonCenter: buttonBounds.left + buttonBounds.width / 2,
-						backingZIndex: backing.zIndex,
+						zoom, direction, style,
+						...trailingBounds(strip),
+						controlsOnlyRow: add.classList.contains('controls-only-row'),
+						addOnlyLastRow: tabs.every(tab => tab.offsetTop < add.offsetTop),
+						addFollowsLastTab: strip.classList.contains('add-tab-follows-last-tab'),
+						buttonInlineStart,
+						alignmentCapped: buttonInlineStart < desiredInset,
+						alignmentWithinTarget: buttonInlineStart <= desiredInset + 1 / 64,
+						backingClear: style !== 'connected' || (direction === 'ltr'
+							? add.getBoundingClientRect().right - backingEndInset * scale <= toolbarBounds.left + 1 / 64
+							: add.getBoundingClientRect().left + backingEndInset * scale >= toolbarBounds.right - 1 / 64),
 					});
 				}
 			}
 		}
-		assert.deepStrictEqual(results, results.map(result => ({
-			...result, position: 'relative', stacking: 'isolate', backingWidth: result.buttonWidth, backingCenter: result.buttonCenter, backingZIndex: '-1',
-		})));
+		root.style.zoom = '';
+		assert.deepStrictEqual(
+			{ capExercised: results.some(result => result.alignmentCapped), results },
+			{
+				capExercised: true,
+				results: results.map(result => ({
+					...result,
+					actions: [2, 2],
+					visibleActions: [2, 2],
+					overlaps: false,
+					inBounds: true,
+					addPosition: 'relative',
+					tabsClear: true,
+					// Unless the last tab fits next to it
+					controlsOnlyRow: !result.addFollowsLastTab,
+					addOnlyLastRow: !result.addFollowsLastTab,
+					alignmentWithinTarget: result.addFollowsLastTab ? result.alignmentWithinTarget : true,
+					backingClear: true,
+				}))
+			});
 	});
 
 	test('visible Add Tab does not disable the oversized-tab scrolling fallback', async () => {
@@ -359,7 +480,7 @@ suite('Sessions - Editor tabs trailing layout', () => {
 		}));
 	});
 
-	test('fit and fixed tabs become upper pills when only Add Tab occupies the last row', async () => {
+	test('fit and fixed tabs above the row of Add Tab become upper pills', async () => {
 		model.openEditor(model.getEditorByIndex(model.count - 1)!, { active: true });
 		control.openEditors(model.getEditors(EditorsOrder.SEQUENTIAL));
 		const results = [];
@@ -376,7 +497,7 @@ suite('Sessions - Editor tabs trailing layout', () => {
 				const tabWidth = Math.max(...tabs.map(getTotalWidth));
 				const controlsWidth = getTotalWidth(add) + getTotalWidth(toolbar);
 				for (const tabsPerRow of [1, 2, 3]) {
-					const width = Math.ceil(Math.max(tabsPerRow * tabWidth, controlsWidth)) + 12;
+					const width = Math.ceil(Math.max(tabsPerRow * tabWidth, controlsWidth)) + (tabsPerRow === 1 ? 48 : 12);
 					await layout(width);
 					const active = strip.querySelector<HTMLElement>('.tab.active')!;
 					results.push({
@@ -384,6 +505,7 @@ suite('Sessions - Editor tabs trailing layout', () => {
 						wrapping: strip.classList.contains('wrapping'),
 						...trailingBounds(strip),
 						addOnlyLastRow: tabs.every(tab => tab.offsetTop < add.offsetTop),
+						addFollowsLastTab: strip.classList.contains('add-tab-follows-last-tab'),
 						rowMarkers: tabs.every(tab => tab.classList.contains('connected-tab-upper-row') === (tab.offsetTop !== add.offsetTop)),
 						noPhantomCap: !active.classList.contains('connected-tab-upper-row') || mainWindow.getComputedStyle(active.querySelector<HTMLElement>('.tab-fill')!, '::after').content === 'none',
 						lastRowHeight: add.getBoundingClientRect().height > 0,
@@ -391,10 +513,14 @@ suite('Sessions - Editor tabs trailing layout', () => {
 				}
 			}
 		}
-		assert.deepStrictEqual(results, results.map(result => ({ ...result, wrapping: true, actions: [2, 2], visibleActions: [2, 2], overlaps: false, inBounds: true, tabsClear: true, addPosition: 'relative', addOnlyLastRow: true, rowMarkers: true, noPhantomCap: true, lastRowHeight: true })));
+		// Add Tab follows the last tab where they fit on one row, else it occupies the last row alone
+		assert.deepStrictEqual({ follows: results.some(result => result.addFollowsLastTab), alone: results.some(result => !result.addFollowsLastTab), results }, {
+			follows: true, alone: true,
+			results: results.map(result => ({ ...result, wrapping: true, actions: [2, 2], visibleActions: [2, 2], overlaps: false, inBounds: true, tabsClear: true, addPosition: 'relative', addOnlyLastRow: !result.addFollowsLastTab, rowMarkers: true, noPhantomCap: true, lastRowHeight: true })),
+		});
 	});
 
-	test('oversized fit labels wrap and ellipsize in Modern UI while legacy tabs retain scrolling', async () => {
+	test('oversized fit labels are capped so every tab style wraps instead of scrolling', async () => {
 		const wide = store.add(new class extends TestFileEditorInput {
 			override getName(): string { return `${'long-'.repeat(20)}file.ts`; }
 		}(URI.file('/path/wide.ts'), 'testEditorInput'));
@@ -427,13 +553,14 @@ suite('Sessions - Editor tabs trailing layout', () => {
 			results.push({
 				style, width,
 				earlierTabOversized: tabs.querySelector<HTMLElement>('.tab.active')!.offsetWidth > width,
-				finalTabAloneFits: last.offsetWidth < width,
+				finalTabAloneFits: last.offsetWidth <= width,
 				finalTabWithToolbarDoesNotFit: last.offsetWidth + toolbar.offsetWidth > width,
 				wrapping: strip.classList.contains('wrapping'),
 				scrolling: tabs.scrollWidth > tabs.clientWidth,
 			});
 		}
-		assert.deepStrictEqual(results, results.map(result => ({ ...result, earlierTabOversized: result.style === 'legacy', finalTabAloneFits: true, finalTabWithToolbarDoesNotFit: result.style === 'legacy', wrapping: result.style !== 'legacy', scrolling: result.style === 'legacy' })));
+		// Legacy row-ending tabs grow to fill their row, so the final tab still meets the toolbar there.
+		assert.deepStrictEqual(results, results.map(result => ({ ...result, earlierTabOversized: false, finalTabAloneFits: true, finalTabWithToolbarDoesNotFit: result.style === 'legacy', wrapping: true, scrolling: false })));
 	});
 
 	test('separate pinned rows reserve actions only in the final bar', async () => {

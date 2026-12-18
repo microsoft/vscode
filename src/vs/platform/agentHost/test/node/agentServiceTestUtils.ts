@@ -28,9 +28,11 @@ import { AgentPluginManager } from '../../node/agentPluginManager.js';
 import { IAgentHostOTelService, NullAgentHostOTelService } from '../../common/otel/agentHostOTelService.js';
 import { ISessionDataService } from '../../common/sessionDataService.js';
 import { IAgentHostDatabase } from '../../node/agentHostDatabase.js';
+import { IAgentHostSessionStateStore } from '../../common/agentHostSessionStateStore.js';
 import { AgentHostFileMonitorService, IAgentHostFileMonitorService } from '../../node/agentHostFileMonitorService.js';
-import { IAgentHostProxyResolver } from '../../node/agentHostProxyResolver.js';
+import { AgentHostProxyResolver, IAgentHostProxyResolver } from '../../node/agentHostProxyResolver.js';
 import { AgentService } from '../../node/agentService.js';
+import type { AgentServiceNextActionPrediction } from '../../node/agentServiceNextActionPrediction.js';
 import { IAgentSdkDownloader } from '../../node/agentSdkDownloader.js';
 import { IClaudeAgentSdkService } from '../../node/claude/claudeAgentSdkService.js';
 import type { IAgentHostCatalogReconciliationOptions } from '../../node/agentHostCatalogReconciliationService.js';
@@ -39,20 +41,31 @@ import { activateAgentHostContributions } from '../../node/agentHostContribution
 import { createAgentServiceFoundation } from '../../node/agentServiceFoundation.js';
 import { registerAgentHostCoreServices } from '../../node/agentHostServices.js';
 import { ICopilotApiService } from '../../node/shared/copilotApiService.js';
+import { ICopilotUtilityModelService } from '../../node/shared/copilotUtilityModelService.js';
 import { AgentHostClientConnectionService, IAgentHostClientConnectionService } from '../../node/agentHostClientConnectionService.js';
+import { AgentHostSystemWakeService, IAgentHostSystemWakeService } from '../../node/agentHostSystemWakeService.js';
+import { AgentHostMacAccessibilityTrustService, IAgentHostMacAccessibilityTrustService } from '../../node/agentHostMacAccessibilityTrustService.js';
 import { AgentHostStateManager } from '../../node/agentHostStateManager.js';
 import { IAgentHostStartupPerformance } from '../../node/agentHostStartupPerformance.js';
 import { IAgentHostProviderService } from '../../node/agentHostProviderService.js';
+import { IAgentHostManagedSettingsService } from '../../node/agentHostManagedSettingsService.js';
 import { AgentHostSessionTitleController, IAgentHostSessionTitleController, type AutomaticTitleGenerationStrategy } from '../../node/agentHostSessionTitleController.js';
 import { AgentHostLocalTurns, IAgentHostLocalTurns } from '../../node/agentHostLocalTurns.js';
 import { IAgentHostGitHubService } from '../../node/agentHostGitHubService.js';
 import { IAgentHostWorktreeIsolation, NullAgentHostWorktreeIsolation } from '../../node/shared/worktreeIsolation.js';
+import { IAgentHostWorktreeCleanupService } from '../../node/agentHostWorktreeCleanupService.js';
+import { IAgentHostGitStateService } from '../../common/agentHostGitStateService.js';
 import { IByokLmBridgeRegistry, NullByokLmBridgeRegistry } from '../../node/byokLmBridgeRegistry.js';
 import { AgentHostUtilityModelService, IAgentHostUtilityModelService } from '../../node/agentHostUtilityModelService.js';
+import { AgentHostClientCommandsRegistry, IAgentHostClientCommandsRegistry } from '../../node/agentHostClientCommandsRegistry.js';
 
 const compositions = new WeakMap<AgentService, IAgentServiceComposition>();
+const managedSettingsServices = new WeakMap<AgentService, IAgentHostManagedSettingsService>();
 const chatPersistenceServices = new WeakMap<AgentService, IAgentHostPeerChatPersistenceService>();
 const catalogDatabases = new WeakMap<AgentService, IAgentHostDatabase>();
+const sessionStateStores = new WeakMap<AgentService, IAgentHostSessionStateStore>();
+const worktreeCleanupServices = new WeakMap<AgentService, IAgentHostWorktreeCleanupService>();
+const gitStateServices = new WeakMap<AgentService, IAgentHostGitStateService>();
 const worktreeIsolations = new WeakMap<AgentService, MutableTestAgentHostWorktreeIsolation>();
 
 class MutableTestAgentHostWorktreeIsolation extends Disposable {
@@ -113,8 +126,51 @@ export function getTestAgentHostDatabase(agentService: AgentService): IAgentHost
 	return database;
 }
 
+export function getTestSessionStateStore(agentService: AgentService): IAgentHostSessionStateStore {
+	const store = sessionStateStores.get(agentService);
+	if (!store) {
+		throw new Error('AgentService was not created by createTestAgentService');
+	}
+	return store;
+}
+
+export function getTestWorktreeCleanupService(agentService: AgentService): IAgentHostWorktreeCleanupService {
+	const cleanup = worktreeCleanupServices.get(agentService);
+	if (!cleanup) {
+		throw new Error('AgentService was not created by createTestAgentService');
+	}
+	return cleanup;
+}
+
+export function getTestGitStateService(agentService: AgentService): IAgentHostGitStateService {
+	const gitStateService = gitStateServices.get(agentService);
+	if (!gitStateService) {
+		throw new Error('AgentService was not created by createTestAgentService');
+	}
+	return gitStateService;
+}
+
+/**
+ * Resolves once the session workspace updates that archiving or unarchiving
+ * chats queued so far, including their persistence, have completed. They run
+ * asynchronously one at a time per session, so an update for an unknown chat
+ * completes only after them.
+ */
+export function whenArchivedChatWorkspaceUpdatesSettled(agentService: AgentService, session: URI): Promise<void> {
+	return agentService.setArchivedChatWorkspaceAttached(session, URI.from({ scheme: 'agent-host-test', path: '/unknown-chat' }), true);
+}
+
 export function getTestAgentHostProviderService(agentService: AgentService): IAgentHostProviderService {
 	return getTestAgentServiceComposition(agentService).providerService;
+}
+
+/** Returns the policy service; tests use unrestricted policy unless they override it. */
+export function getTestAgentHostManagedSettingsService(agentService: AgentService): IAgentHostManagedSettingsService {
+	const service = managedSettingsServices.get(agentService);
+	if (!service) {
+		throw new Error('AgentService was not created by createTestAgentService');
+	}
+	return service;
 }
 
 export function registerTestAgentProvider(agentService: AgentService, provider: import('../../common/agent.js').IAgent): void {
@@ -147,15 +203,37 @@ export function createTestAgentHostWorktreeIsolation(overrides: Partial<IAgentHo
 	});
 }
 
+/**
+ * An {@link AgentHostProxyResolver} that ignores the test process's proxy environment variables, such as those of a CI
+ * agent behind a proxy, so that proxies come only from its configuration and clients.
+ */
+export class ProxyEnvironmentIsolatedAgentHostProxyResolver extends AgentHostProxyResolver {
+	protected override _getProxyEnvironment(): NodeJS.ProcessEnv {
+		return {};
+	}
+}
+
 export function createTestAgentHostProxyResolver(fetchFn: typeof globalThis.fetch = globalThis.fetch): IAgentHostProxyResolver {
 	return {
 		_serviceBrand: undefined,
+		clientCertificates: [],
+		registerCertificateProvider: () => Disposable.None,
+		loadClientCertificates: async () => [],
+		setClientCertificates: () => { },
+		loadCertificates: async () => [],
 		onDidRegisterConnection: Event.None,
 		onDidChangeConfiguration: Event.None,
 		register: () => Disposable.None,
+		registerSharedNetworkClient: () => Disposable.None,
+		notifySharedNetworkClientChanged: () => { },
+		lookupClientKerberosAuthorization: async () => undefined,
+		lookupKerberosAuthorization: async () => undefined,
+		lookupBasicAuthorization: async () => undefined,
 		getConfigurationValue: () => undefined,
 		resolveProxy: async () => undefined,
+		resolveProxyByURL: async () => ({ url: undefined, type: 'DIRECT', source: 'remote', result: 'DIRECT' }),
 		fetch: fetchFn,
+		createWebSocket: (url, protocol) => new globalThis.WebSocket(url, protocol),
 	};
 }
 
@@ -180,6 +258,7 @@ export function createTestAgentService(
 	startupPerformance?: IAgentHostStartupPerformance,
 	initialTitleGenerationStrategy: AutomaticTitleGenerationStrategy = 'utility',
 	claudeSdkService?: IClaudeAgentSdkService,
+	copilotUtilityModelService?: ICopilotUtilityModelService,
 ): AgentService {
 	const effectiveFileMonitorService = fileMonitorService ?? new AgentHostFileMonitorService(fileService, logService);
 	const clientConnectionService = new AgentHostClientConnectionService();
@@ -194,6 +273,8 @@ export function createTestAgentService(
 		[IAgentHostGitService, gitService],
 		[ITelemetryService, telemetryService],
 		[IAgentHostClientConnectionService, clientConnectionService],
+		[IAgentHostSystemWakeService, foundationDisposables.add(new AgentHostSystemWakeService(logService))],
+		[IAgentHostMacAccessibilityTrustService, new AgentHostMacAccessibilityTrustService()],
 	);
 	const options = {
 		rootConfigResource,
@@ -224,6 +305,7 @@ export function createTestAgentService(
 		fetchFn,
 		gitHubServiceOptions: foundation.gitHubServiceOptions,
 		copilotApiService,
+		copilotUtilityModelService,
 		hostLaunchKind,
 	});
 	services.set(IAgentHostFileMonitorService, effectiveFileMonitorService);
@@ -243,6 +325,7 @@ export function createTestAgentService(
 	}
 	services.set(IAgentHostWorktreeIsolation, worktreeIsolation.service);
 	services.set(IByokLmBridgeRegistry, new NullByokLmBridgeRegistry());
+	services.set(IAgentHostClientCommandsRegistry, new AgentHostClientCommandsRegistry(false));
 	services.set(IAgentHostUtilityModelService, new SyncDescriptor(AgentHostUtilityModelService, [true]));
 	const instantiationService = new InstantiationService(services, /*strict*/ true);
 	const gitHubService = instantiationService.invokeFunction(accessor => accessor.get(IAgentHostGitHubService));
@@ -262,7 +345,7 @@ export function createTestAgentService(
 		utilityModelService,
 		getInitialTitleGenerationStrategy: () => initialTitleGenerationStrategy,
 	})));
-	const localTurns = new AgentHostLocalTurns(sessionDataService, logService);
+	const localTurns = new AgentHostLocalTurns(instantiationService.invokeFunction(accessor => accessor.get(IAgentHostSessionStateStore)).chatRows, logService);
 	services.set(IAgentHostLocalTurns, localTurns);
 	const composition = instantiationService.invokeFunction(accessor => createAgentServiceComposition(
 		options,
@@ -281,8 +364,14 @@ export function createTestAgentService(
 		services.set(IAgentService, composition.agentService);
 		composition.setContributions(instantiationService.invokeFunction(accessor => activateAgentHostContributions(accessor, instantiationService)));
 		compositions.set(composition.agentService, composition);
+		const managedSettingsService = instantiationService.invokeFunction(accessor => accessor.get(IAgentHostManagedSettingsService));
+		foundationDisposables.add(managedSettingsService.setSource(async () => ({ deniedHarnesses: new Set() })));
+		managedSettingsServices.set(composition.agentService, managedSettingsService);
 		chatPersistenceServices.set(composition.agentService, instantiationService.invokeFunction(accessor => accessor.get(IAgentHostPeerChatPersistenceService)));
 		catalogDatabases.set(composition.agentService, instantiationService.invokeFunction(accessor => accessor.get(IAgentHostDatabase)));
+		sessionStateStores.set(composition.agentService, instantiationService.invokeFunction(accessor => accessor.get(IAgentHostSessionStateStore)));
+		worktreeCleanupServices.set(composition.agentService, instantiationService.invokeFunction(accessor => accessor.get(IAgentHostWorktreeCleanupService)));
+		gitStateServices.set(composition.agentService, instantiationService.invokeFunction(accessor => accessor.get(IAgentHostGitStateService)));
 		worktreeIsolations.set(composition.agentService, worktreeIsolation);
 		return composition.agentService;
 	} catch (error) {
@@ -290,3 +379,6 @@ export function createTestAgentService(
 		throw error;
 	}
 }
+
+/** The Next Action Prediction coordinator of a test that exercises none: the built-in chat contributions need one. */
+export const nullNextActionPrediction = upcastPartial<AgentServiceNextActionPrediction>({ onDidChange: Event.None, report: () => { }, updateInput: () => { }, attribute: () => { }, restoreKept: async () => { } });

@@ -11,7 +11,8 @@ import { join } from '../../../../base/common/path.js';
 import { URI } from '../../../../base/common/uri.js';
 import { AgentHostClientType } from '../../common/agentHostClientInfo.js';
 import { type ISyncedCustomization } from '../../common/agentPluginManager.js';
-import { AgentSession, type AgentChatMigrationResult, type AgentProvider, type AgentSignal, type IActiveClient, type IAgent, type IAgentActionSignal, type IAgentCapabilities, type IAgentChatConfigCompletionsParams, type IAgentChatContext, type IAgentChatMetadata, type IAgentChats, type IAgentCreateChatOptions, type IAgentCreateChatResult, type IAgentCreateSessionConfig, type IAgentDescriptor, type IAgentDiscoveredChat, type IAgentListedChat, type IAgentModelInfo, type IAgentPendingMessageSender, type IAgentResolveChatConfigParams, type IAgentSessionMetadata, type IAgentToolPendingConfirmationSignal, resolveAgentChatContext } from '../../common/agent.js';
+import type { AgentMessageProvenance } from '../../common/agentMessageProvenance.js';
+import { AgentPermissionKind, AgentSession, type IAgentPermissionResponseContext, type AgentChatMigrationResult, type AgentProvider, type AgentSignal, type IActiveClient, type IAgent, type IAgentActionSignal, type IAgentCapabilities, type IAgentChatConfigCompletionsParams, type IAgentChatContext, type IAgentChatMetadata, type IAgentChats, type IAgentCreateChatOptions, type IAgentCreateChatResult, type IAgentCreateSessionConfig, type IAgentDescriptor, type IAgentDiscoveredChat, type IAgentListedChat, type IAgentModelInfo, type IAgentPendingMessageSender, type IAgentResolveChatConfigParams, type IAgentSessionMetadata, type IAgentToolPendingConfirmationSignal, resolveAgentChatContext } from '../../common/agent.js';
 import { buildSubagentTurnsFromHistory, buildTurnsFromHistory, type IHistoryRecord } from './historyRecordFixtures.js';
 import { ProtectedResourceMetadata, ToolCallContributorKind, type AgentSelection, type MessageAttachment, type ModelSelection, type ToolDefinition } from '../../common/state/protocol/state.js';
 import type { ResolveSessionConfigResult, SessionConfigCompletionsResult } from '../../common/state/protocol/commands.js';
@@ -63,8 +64,8 @@ export class MockAgent implements IAgent {
 	getTurnDiagnosticSnapshot?: IAgent['getTurnDiagnosticSnapshot'];
 	captureTurnTelemetryContext?: IAgent['captureTurnTelemetryContext'];
 
-	recordModelCallTurnCorrelation(chat: URI, modelCallId: string, turnId: string): void {
-		this.modelCallTurnCorrelationCalls.push({ chat, modelCallId, turnId });
+	recordModelCallTurnCorrelation(chat: URI, modelCallId: string, turnId: string, executingChat?: URI): void {
+		this.modelCallTurnCorrelationCalls.push({ chat, modelCallId, turnId, ...(executingChat ? { executingChat } : {}) });
 	}
 	private readonly _onDidSendMessage = new Emitter<IMockSendMessageCall>();
 	readonly onDidSendMessage = this._onDidSendMessage.event;
@@ -82,6 +83,9 @@ export class MockAgent implements IAgent {
 	readonly sendMessageCalls: IMockSendMessageCall[] = [];
 	readonly setPendingMessagesCalls: { chat: URI; steeringMessage: PendingMessage | undefined; queuedMessages: readonly PendingMessage[]; steeringSender: IAgentPendingMessageSender | undefined }[] = [];
 	readonly disposeSessionCalls: URI[] = [];
+	private readonly _onDidDisposeSession = new Emitter<URI>();
+	/** Fires after each call recorded in {@link disposeSessionCalls}. */
+	readonly onDidDisposeSession = this._onDidDisposeSession.event;
 	readonly releaseSessionCalls: URI[] = [];
 	readonly abortSessionCalls: URI[] = [];
 	readonly respondToPermissionCalls: { requestId: string; approved: boolean }[] = [];
@@ -91,7 +95,7 @@ export class MockAgent implements IAgent {
 	readonly setClientCustomizationsCalls: { clientId: string; customizations: ClientPluginCustomization[] }[] = [];
 	readonly setClientToolsCalls: { clientId: string; tools: readonly ToolDefinition[] }[] = [];
 	readonly removeActiveClientCalls: { chat: URI; clientId: string }[] = [];
-	readonly modelCallTurnCorrelationCalls: { chat: URI; modelCallId: string; turnId: string }[] = [];
+	readonly modelCallTurnCorrelationCalls: { chat: URI; modelCallId: string; turnId: string; executingChat?: URI }[] = [];
 	/**
 	 * Every host-supplied {@link IAgentChatContext} this agent was handed,
 	 * keyed by the boundary it arrived at. Lets shared tests assert that Agent
@@ -111,7 +115,7 @@ export class MockAgent implements IAgent {
 	readonly onDidCustomizationsChange = this._onDidCustomizationsChange.event;
 	getSessionCustomizations?: (session: URI, hostCustomizations?: readonly Customization[]) => Promise<readonly Customization[]>;
 	getChatCustomizations = async (_chat: URI, context: URI | IAgentChatContext, hostCustomizations?: readonly Customization[]): Promise<readonly Customization[]> => {
-		const configurationResource = URI.isUri(context) ? context : context.configurationResource;
+		const configurationResource = URI.isUri(context) ? context : context.owner.get();
 		this.sessionCustomizationsCalls.push({ session: configurationResource, hostCustomizations });
 		return this.getSessionCustomizations?.(configurationResource, hostCustomizations) ?? this.customizations;
 	};
@@ -170,6 +174,13 @@ export class MockAgent implements IAgent {
 		this._models.set(models, undefined);
 	}
 
+	private readonly _utilityModel = observableValue<ModelSelection | undefined>(this, undefined);
+	readonly utilityModel = this._utilityModel;
+
+	setUtilityModel(model: ModelSelection | undefined): void {
+		this._utilityModel.set(model, undefined);
+	}
+
 	async listExternalChats(): Promise<IAgentListedChat[]> {
 		return [...this._sessions.values()].map(session => ({ session, chat: URI.parse(buildDefaultChatUri(session)), startTime: Date.now(), modifiedTime: Date.now(), project: mockProject(this.id), ...this.sessionMetadataOverrides }));
 	}
@@ -187,7 +198,7 @@ export class MockAgent implements IAgent {
 	}
 
 	async getChatMetadata(chat: URI, context: URI | IAgentChatContext): Promise<IAgentChatMetadata | undefined> {
-		const session = resolveAgentChatContext(context, chat).configurationResource;
+		const session = resolveAgentChatContext(context, chat).owner.get();
 		if (!this._sessions.has(AgentSession.id(session))) {
 			return undefined;
 		}
@@ -211,11 +222,19 @@ export class MockAgent implements IAgent {
 	sendMessageError: Error | undefined;
 	lastCreateSessionConfig: IAgentCreateSessionConfig | undefined;
 
+	/** Makes the agent know `session` as if it had created it. */
+	seedSession(session: URI): void {
+		this._sessions.set(AgentSession.id(session), session);
+	}
+
+	/** Provider data the initializing createChat reports for a new session's chat: the agent's backing of it. */
+	initialChatProviderData: string | undefined;
+
 	/** Backing helper for an initializing {@link chats}.createChat call. */
 	private _createSessionRecord(session: URI, config: IAgentCreateSessionConfig | undefined): IAgentCreateChatResult {
 		this.lastCreateSessionConfig = config;
 		this._sessions.set(AgentSession.id(session), session);
-		return { project: mockProject(this.id), resolvedWorkingDirectory: this.resolvedWorkingDirectory };
+		return { project: mockProject(this.id), resolvedWorkingDirectory: this.resolvedWorkingDirectory, ...(this.initialChatProviderData !== undefined ? { providerData: this.initialChatProviderData } : {}) };
 	}
 
 	async resolveChatConfig(params: IAgentResolveChatConfigParams): Promise<ResolveSessionConfigResult> {
@@ -259,6 +278,13 @@ export class MockAgent implements IAgent {
 		this.setPendingMessagesCalls.push({ chat, steeringMessage, queuedMessages, steeringSender });
 	}
 
+	sendSteeringMessage(chat: URI, message: PendingMessage, sender?: IAgentPendingMessageSender, _provenance?: AgentMessageProvenance): boolean | void | Promise<boolean> {
+		return this.setPendingMessages(chat, message, [], sender);
+	}
+
+	/** Assign to model a provider that can withdraw steering it was already handed. */
+	withdrawSteeringMessage?: (chat: URI, messageId: string) => void;
+
 	async getSessionMessages(session: URI): Promise<readonly Turn[]> {
 		const subagentInfo = parseSubagentSessionUri(session);
 		if (subagentInfo) {
@@ -284,6 +310,7 @@ export class MockAgent implements IAgent {
 
 	async finalizeSession(session: URI, _context?: { readonly workspaceless?: boolean }): Promise<void> {
 		this.disposeSessionCalls.push(session);
+		this._onDidDisposeSession.fire(session);
 		this._sessions.delete(AgentSession.id(session));
 	}
 
@@ -291,7 +318,7 @@ export class MockAgent implements IAgent {
 		this.truncateChatCalls.push({ chat, turnId, context });
 	}
 
-	respondToPermissionRequest(requestId: string, approved: boolean): void {
+	respondToPermissionRequest(requestId: string, approved: boolean, _context?: IAgentPermissionResponseContext): void {
 		this.respondToPermissionCalls.push({ requestId, approved });
 	}
 
@@ -324,7 +351,7 @@ export class MockAgent implements IAgent {
 	 */
 	private _resolveChatTarget(chat: URI, context?: URI | IAgentChatContext): { session: URI; chat: URI } {
 		if (context) {
-			return { session: resolveAgentChatContext(context, chat).configurationResource, chat };
+			return { session: resolveAgentChatContext(context, chat).owner.get(), chat };
 		}
 		const parsed = parseChatUri(chat);
 		if (!parsed) {
@@ -341,7 +368,7 @@ export class MockAgent implements IAgent {
 	readonly chats: IAgentChats = {
 		createChat: (chatUri: URI, context: URI | IAgentChatContext, options?: IAgentCreateChatOptions): Promise<IAgentCreateChatResult | void> => {
 			this._recordContext('createChat', chatUri, context);
-			const session = resolveAgentChatContext(context, chatUri).configurationResource;
+			const session = resolveAgentChatContext(context, chatUri).owner.get();
 			if (!this._sessions.has(AgentSession.id(session)) || this._initialChats.has(chatUri.toString())) {
 				this._initialChats.add(chatUri.toString());
 				return Promise.resolve(this._createSessionRecord(session, {
@@ -362,6 +389,7 @@ export class MockAgent implements IAgent {
 			return this.disposeChat(session, chat).then(() => {
 				if (this._initialChats.delete(chatUri.toString())) {
 					this.disposeSessionCalls.push(session);
+					this._onDidDisposeSession.fire(session);
 					this._sessions.delete(AgentSession.id(session));
 				}
 			});
@@ -450,7 +478,7 @@ export class MockAgent implements IAgent {
 			get customizations() { return customizations; },
 			set customizations(value: readonly ClientPluginCustomization[]) {
 				customizations = value;
-				self.syncClientCustomizations(resolveAgentChatContext(context, chat).configurationResource, client.clientId, [...value]);
+				self.syncClientCustomizations(resolveAgentChatContext(context, chat).owner.get(), client.clientId, [...value]);
 			},
 		};
 	}
@@ -490,6 +518,7 @@ export class MockAgent implements IAgent {
 		this._discoveredChatsEmitter.dispose();
 		this._onDidChatProgress.dispose();
 		this._onDidSendMessage.dispose();
+		this._onDidDisposeSession.dispose();
 		this._onDidCustomizationsChange.dispose();
 	}
 }
@@ -519,6 +548,7 @@ export class ScriptedMockAgent implements IAgent {
 
 	private readonly _sessions = new Map<string, URI>();
 	private readonly _supportsMultipleChats = process.env['VSCODE_AGENT_HOST_MOCK_MULTIPLE_CHATS'] === '1';
+	private readonly _supportsMultipleWorkingDirectories = process.env['VSCODE_AGENT_HOST_MOCK_MULTIPLE_WORKING_DIRECTORIES'] === '1';
 
 	/**
 	 * Message history for the pre-existing session: a single user→assistant
@@ -570,7 +600,10 @@ export class ScriptedMockAgent implements IAgent {
 			provider: 'mock',
 			displayName: 'Mock Agent',
 			description: 'Scripted test agent',
-			capabilities: this._supportsMultipleChats ? { multipleChats: { fork: true } } : undefined,
+			capabilities: this._supportsMultipleChats || this._supportsMultipleWorkingDirectories ? {
+				...(this._supportsMultipleChats ? { multipleChats: { fork: true } } : {}),
+				...(this._supportsMultipleWorkingDirectories ? { multipleWorkingDirectories: {} } : {}),
+			} : undefined,
 		};
 	}
 
@@ -612,7 +645,7 @@ export class ScriptedMockAgent implements IAgent {
 	}
 
 	async getChatMetadata(chat: URI, context: URI | IAgentChatContext): Promise<IAgentChatMetadata | undefined> {
-		const session = resolveAgentChatContext(context, chat).configurationResource;
+		const session = resolveAgentChatContext(context, chat).owner.get();
 		if (!this._sessions.has(AgentSession.id(session))) {
 			return undefined;
 		}
@@ -759,7 +792,7 @@ export class ScriptedMockAgent implements IAgent {
 						this._onDidChatProgress.fire(s);
 					}
 					await timeout(5);
-					this._onDidChatProgress.fire(_pendingConfirmation(chat, 'tc-write-1', 'Write src/app.ts', { permissionKind: 'write', permissionPath: mockWorkspacePath('src/app.ts') }));
+					this._onDidChatProgress.fire(_pendingConfirmation(chat, 'tc-write-1', 'Write src/app.ts', { permissionKind: AgentPermissionKind.Write, permissionPath: mockWorkspacePath('src/app.ts') }));
 					// Auto-approved writes resolve immediately — complete the tool and turn
 					await timeout(10);
 					this._fireSequence([
@@ -778,7 +811,7 @@ export class ScriptedMockAgent implements IAgent {
 						this._onDidChatProgress.fire(s);
 					}
 					await timeout(5);
-					this._onDidChatProgress.fire(_pendingConfirmation(chat, 'tc-write-env-1', 'Write .env', { permissionKind: 'write', permissionPath: mockWorkspacePath('.env'), confirmationTitle: 'Write .env' }));
+					this._onDidChatProgress.fire(_pendingConfirmation(chat, 'tc-write-env-1', 'Write .env', { permissionKind: AgentPermissionKind.Write, permissionPath: mockWorkspacePath('.env'), confirmationTitle: 'Write .env' }));
 				})();
 				this._pendingPermissions.set('tc-write-env-1', (approved) => {
 					if (approved) {
@@ -799,7 +832,7 @@ export class ScriptedMockAgent implements IAgent {
 						this._onDidChatProgress.fire(s);
 					}
 					await timeout(5);
-					this._onDidChatProgress.fire(_pendingConfirmation(chat, 'tc-shell-1', 'ls -la', { permissionKind: 'shell', toolInput: 'ls -la' }));
+					this._onDidChatProgress.fire(_pendingConfirmation(chat, 'tc-shell-1', 'ls -la', { permissionKind: AgentPermissionKind.Shell, toolInput: 'ls -la' }));
 					// Auto-approved shell commands resolve immediately
 					await timeout(10);
 					this._fireSequence([
@@ -818,7 +851,7 @@ export class ScriptedMockAgent implements IAgent {
 						this._onDidChatProgress.fire(s);
 					}
 					await timeout(5);
-					this._onDidChatProgress.fire(_pendingConfirmation(chat, 'tc-shell-deny-1', 'rm -rf /', { permissionKind: 'shell', toolInput: 'rm -rf /', confirmationTitle: 'Run in terminal' }));
+					this._onDidChatProgress.fire(_pendingConfirmation(chat, 'tc-shell-deny-1', 'rm -rf /', { permissionKind: AgentPermissionKind.Shell, toolInput: 'rm -rf /', confirmationTitle: 'Run in terminal' }));
 				})();
 				this._pendingPermissions.set('tc-shell-deny-1', (approved) => {
 					if (approved) {
@@ -866,7 +899,7 @@ export class ScriptedMockAgent implements IAgent {
 						this._onDidChatProgress.fire(s);
 					}
 					await timeout(5);
-					this._onDidChatProgress.fire(_pendingConfirmation(chat, 'tc-orphan', 'Read file', { permissionKind: 'read', permissionPath: mockWorkspacePath('file.ts') }));
+					this._onDidChatProgress.fire(_pendingConfirmation(chat, 'tc-orphan', 'Read file', { permissionKind: AgentPermissionKind.Read, permissionPath: mockWorkspacePath('file.ts') }));
 				})();
 				this._pendingPermissions.set('tc-orphan', (approved) => {
 					if (approved) {
@@ -1038,6 +1071,10 @@ export class ScriptedMockAgent implements IAgent {
 		}
 	}
 
+	sendSteeringMessage(chat: URI, message: PendingMessage): void {
+		this.setPendingMessages(chat, message, []);
+	}
+
 	setPendingMessages(chat: URI, steeringMessage: PendingMessage | undefined, _queuedMessages: readonly PendingMessage[]): void {
 		// When steering is set, consume it on the next tick
 		if (steeringMessage) {
@@ -1117,7 +1154,7 @@ export class ScriptedMockAgent implements IAgent {
 	 */
 	private _resolveChatTarget(chat: URI, context?: URI | IAgentChatContext): { session: URI; chat: URI } {
 		if (context) {
-			return { session: resolveAgentChatContext(context, chat).configurationResource, chat };
+			return { session: resolveAgentChatContext(context, chat).owner.get(), chat };
 		}
 		const parsed = parseChatUri(chat);
 		if (!parsed) {
@@ -1128,7 +1165,7 @@ export class ScriptedMockAgent implements IAgent {
 
 	readonly chats: IAgentChats = {
 		createChat: (chatUri: URI, context: URI | IAgentChatContext): Promise<IAgentCreateChatResult | void> => {
-			const session = resolveAgentChatContext(context, chatUri).configurationResource;
+			const session = resolveAgentChatContext(context, chatUri).owner.get();
 			if (!this._sessions.has(AgentSession.id(session))) {
 				return Promise.resolve(this._createSessionRecord(session));
 			}

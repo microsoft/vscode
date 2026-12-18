@@ -8,10 +8,11 @@ import type { ISettableObservable } from '../../../base/common/observable.js';
 import type { StopWatch } from '../../../base/common/stopwatch.js';
 import type { URI } from '../../../base/common/uri.js';
 import { createDecorator, type BrandedService } from '../../instantiation/common/instantiation.js';
-import type { IAgent } from './agent.js';
+import type { IAgent, IAgentChatUsageSignal, IAgentTurnModelDecision } from './agent.js';
+import type { IAgentHostCredentialSource } from './agentHostCredentials.js';
 import type { AgentHostLaunchKind, AgentHostTurnFailureStage, IAgentHostClientTelemetryContext } from './agentHostTelemetry.js';
 import type { ActionOrigin, StateAction } from './state/sessionActions.js';
-import type { ErrorInfo, Message, Turn, URI as ProtocolURI } from './state/sessionState.js';
+import type { ChatConfigState, ErrorInfo, Message, Turn, URI as ProtocolURI } from './state/sessionState.js';
 
 export const IAgentHostChatContributions = createDecorator<IAgentHostChatContributions>('agentHostChatContributions');
 
@@ -26,7 +27,13 @@ export type TurnEndReason =
 	| { readonly kind: 'success' }
 	| { readonly kind: 'cancelled' }
 	| { readonly kind: 'error'; readonly error: ErrorInfo; readonly resumable: boolean }
-	| { readonly kind: 'rejected'; readonly error: ErrorInfo }
+	/**
+	 * `recoverable` reports whether the submitter still holds the message, as an
+	 * ordinary client does in its composer draft. Only an unrecoverable
+	 * rejection needs to outlive the session in state, because nothing else
+	 * retains what the user asked for.
+	 */
+	| { readonly kind: 'rejected'; readonly error: ErrorInfo; readonly recoverable: boolean }
 	| { readonly kind: 'localCommand' };
 
 /** A terminal turn outcome offered to contributions after a turn ended. */
@@ -56,6 +63,8 @@ export interface IOutgoingTurn {
 	 * `undefined` for workspace-less turns.
 	 */
 	readonly workingDirectories?: readonly URI[];
+	/** The decisions a model was asked to pick this turn's model, once the turn is on that model. */
+	readonly modelDecisions?: readonly IAgentTurnModelDecision[];
 }
 
 /**
@@ -84,6 +93,7 @@ export interface IOutgoingTurnContributionResult {
 
 /** A turn request that has entered host state and is asking to proceed to a provider. */
 export interface IIncomingRequest {
+	readonly credentials?: IAgentHostCredentialSource;
 	readonly session: ProtocolURI;
 	/** The chat the turn targets. */
 	readonly chat: ProtocolURI;
@@ -120,6 +130,8 @@ export interface IHydrationContext {
 	readonly chat: ProtocolURI;
 	/** Whether the chat is the session's recorded default chat; hydration can run before the chat is registered. */
 	readonly isDefaultChat: boolean;
+	/** Whether the chat is archived, when the restore knows it. */
+	readonly archived?: boolean;
 	/** Resource the chat's persisted data is keyed by, recorded for the chat being hydrated. */
 	readonly storageResource: ProtocolURI;
 	/** Workspace transitions preloaded from this chat's backing storage, when present. */
@@ -138,10 +150,15 @@ export interface IHydrationContext {
 export interface IRestoredChat {
 	readonly title?: string;
 	readonly draft?: Message;
+	/** The chat's own config values (`ChatState.config`). */
+	readonly config?: ChatConfigState;
+	/** The chat's `modifiedAt` as of its last archive or restore, hydrated for an archived chat only. */
+	readonly modifiedAt?: string;
 }
 
 /** A client action after it has been reduced into host state. */
 export interface IAppliedClientAction {
+	readonly credentials?: IAgentHostCredentialSource;
 	readonly channel: ProtocolURI;
 	readonly session: ProtocolURI;
 	readonly action: StateAction;
@@ -158,6 +175,7 @@ export interface IAppliedClientAction {
  * observing both would see the same client action twice.
  */
 export interface IDispatchedAction {
+	readonly credentials?: IAgentHostCredentialSource;
 	readonly channel: ProtocolURI;
 	/** The owning session URI, or the channel itself when it is not a chat channel. */
 	readonly session: ProtocolURI;
@@ -169,11 +187,13 @@ export interface IDispatchedAction {
 }
 
 export interface IQueuedMessageSender {
+	readonly credentials?: IAgentHostCredentialSource;
 	readonly clientId: string | undefined;
 	readonly clientContext: IAgentHostClientTelemetryContext;
 }
 
 export interface ISendTurnMessageOptions {
+	readonly credentials?: IAgentHostCredentialSource;
 	readonly agent: IAgent;
 	readonly sessionChannel: ProtocolURI;
 	readonly turnChannel: ProtocolURI;
@@ -273,6 +293,27 @@ export interface IAgentHostChatContribution extends IDisposable {
 	 */
 	onDidDispatchAction?(dispatched: IDispatchedAction): void;
 	/**
+	 * Observes provider-reported aggregate billing, which can arrive before the
+	 * chat enters the restored catalog and independently of any active turn.
+	 * Must not throw; the dispatcher isolates failures.
+	 */
+	onChatUsage?(signal: IAgentChatUsageSignal): void;
+	/** Runs after a cold-restored session's catalog and metadata are fully populated. */
+	onDidRestoreSession?(session: ProtocolURI): void;
+	/** Runs after a committed move handed the worktree the chat's source session created over to `chat`, which now lives in `session`. */
+	onDidHandOverWorktree?(session: ProtocolURI, chat: ProtocolURI): void;
+	/**
+	 * Runs when the host begins a graceful shutdown, before providers stop, so a
+	 * contribution can report buffered state the process would otherwise lose.
+	 * Telemetry logged here is delivered by the bounded telemetry flush the host
+	 * runs after providers stop. It does not run on a crash or a forced kill, and
+	 * the process may exit soon after, so it must not depend on async work
+	 * completing.
+	 *
+	 * Must not throw; the dispatcher isolates failures.
+	 */
+	onWillShutdown?(event: IAgentHostWillShutdownEvent): void;
+	/**
 	 * Awaited before the turn is sent. Instructions are concatenated in `order`;
 	 * text replacements are threaded in `order`, so each contribution observes
 	 * the prior contribution's text. Failures are isolated and do not block the send.
@@ -312,6 +353,12 @@ export interface IAgentHostChatContribution extends IDisposable {
 	onHydrateChat?(context: IHydrationContext, restored: IRestoredChat): IRestoredChat | Promise<IRestoredChat>;
 }
 
+/** A graceful shutdown of the host. */
+export interface IAgentHostWillShutdownEvent {
+	/** Whether the host starts again right away, e.g. because VS Code restarts to install an update or relaunches. */
+	readonly restart: boolean;
+}
+
 export type IAgentHostChatContributionSignature<Services extends BrandedService[]> = new (context: IAgentHostChatContributionContext, ...services: Services) => IAgentHostChatContribution;
 
 /** Dispatches chat lifecycle hooks to registered contributions. */
@@ -333,6 +380,11 @@ export interface IAgentHostChatContributions extends IDisposable {
 	turnEnd(turn: ITurnEnd): void;
 	didApplyClientAction(action: IAppliedClientAction): void;
 	didDispatchAction(dispatched: IDispatchedAction): void;
+	chatUsage(signal: IAgentChatUsageSignal): void;
+	didRestoreSession(session: ProtocolURI): void;
+	didHandOverWorktree(session: ProtocolURI, chat: ProtocolURI): void;
+	/** Defaults to a shutdown that is not followed by a restart. */
+	willShutdown(event?: IAgentHostWillShutdownEvent): void;
 	outgoingTurn(turn: IOutgoingTurn): Promise<IOutgoingTurnContributionResult>;
 	incomingRequest(request: IIncomingRequest): IncomingRequestDisposition;
 	hydrateTurns(context: IHydrationContext, turns: readonly Turn[]): Promise<readonly Turn[]>;

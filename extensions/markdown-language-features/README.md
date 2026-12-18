@@ -6,17 +6,26 @@
 
 See [Markdown in Visual Studio Code](https://code.visualstudio.com/docs/languages/markdown) to learn about the features of this extension.
 
-### Markdown editor commit links
+### Markdown Editor safety fallbacks
 
-Commit links such as `[commit](commit:1234567)` render the commit subject and
-addition/deletion counts. Opening one shows the commit's changes in the multi-diff
-editor. Without a repository hint, the Git extension searches open repositories.
+The Markdown Editor requires the browser's `EditContext` API. Its custom editor
+contribution declares `"when": "isEditContextSupported"`, so browsers without
+this API do not offer the Markdown Editor, and Markdown Editor default
+associations fall back to the Text Editor.
 
-Use `[commit](commit:1234567?path=../../my-repo)` to select a repository relative to
-the Markdown file, including repositories that are not open yet. Absolute file
-URIs are also supported. URL-encode paths containing `?`, `#`, or `&`. A hinted
-repository must contain the commit; an invalid hint does not fall back to another
-repository. Opening a new repository requires a trusted workspace.
+The contribution also declares `"maxFileSize": 65536`: automatic Markdown
+Editor opens use the Text Editor for files larger than 64 KiB. Files on disk are
+checked using their file size; loaded documents, including unsaved changes, are
+checked using their UTF-8 size. For diffs, either side exceeding the limit
+triggers the fallback. A message in the notification center explains the
+fallback. Explicitly choosing **Reopen Editor With > Markdown Editor** bypasses
+the size limit without changing the default association. Existing open editors
+are not switched when their content grows.
 
-Forge links such as `https://github.com/owner/repo/commit/1234567?path=../repo`
-also accept this hint, but the local repository's remote must match the URL.
+Markdown Editor onboarding nudges are not shown in screen-reader mode. Enabling
+screen-reader mode also dismisses a nudge already on screen. Explicit editor
+choices remain available.
+
+## Testing
+
+Run `pnpm run test-editor-title` from this directory to verify that the source and preview title actions keep a consistent order alongside Git's Open Changes action.

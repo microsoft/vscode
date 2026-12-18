@@ -8,7 +8,6 @@ import * as assert from 'assert';
 import { promises as fs } from 'fs';
 import * as path from 'path';
 import * as os from 'os';
-import 'mocha';
 
 
 const testFolder = fs.mkdtemp(path.join(os.tmpdir(), 'conf-editing-'));
@@ -232,6 +231,35 @@ suite('Completions in settings.json', () => {
 				'}',
 			].join('\n');
 			const expected = { label: 'Files with Siblings by Name', resultText };
+			await testCompletion(testFile, 'jsonc', content, expected);
+		}
+	});
+	test('workbench.editor.customLabels.patterns', async () => {
+		{
+			const content = [
+				'{',
+				'  "workbench.editor.customLabels.patterns": {',
+				'    "**/index.ts": "${|"',
+				'  }',
+				'}',
+			].join('\n');
+			const resultText = [
+				'{',
+				'  "workbench.editor.customLabels.patterns": {',
+				'    "**/index.ts": "${dirname}"',
+				'  }',
+				'}',
+			].join('\n');
+			const expected = { label: '${dirname}', resultText };
+			await testCompletion(testFile, 'jsonc', content, expected);
+		}
+		{
+			const content = [
+				'{',
+				'  "workbench.editor.customLabels.patterns": |',
+				'}',
+			].join('\n');
+			const expected = { label: '"${dirname}"', notAvailable: true };
 			await testCompletion(testFile, 'jsonc', content, expected);
 		}
 	});

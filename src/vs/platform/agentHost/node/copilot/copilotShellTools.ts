@@ -3,7 +3,8 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import type { Tool, ToolResultObject } from '@github/copilot-sdk';
+import type { Tool, ToolResultObject } from '@microsoft/copilot-sdk';
+import { Schemas } from '../../../../base/common/network.js';
 import { generateUuid } from '../../../../base/common/uuid.js';
 import { URI } from '../../../../base/common/uri.js';
 import { Disposable, DisposableStore, type IReference, toDisposable } from '../../../../base/common/lifecycle.js';
@@ -69,6 +70,8 @@ export class ShellManager extends Disposable {
 
 	constructor(
 		private readonly _ownerSession: URI,
+		/** The chat whose sandbox selection the shell sandbox applies. */
+		private readonly _chat: URI,
 		/** The chat's recorded storage resource; keys the sandbox temp dir so each chat gets its own. */
 		private readonly _sandboxScope: URI,
 		workingDirectory: URI | undefined,
@@ -142,7 +145,7 @@ export class ShellManager extends Disposable {
 		if (!this._sandboxEngine) {
 			const sandboxEngine = this._instantiationService.createInstance(
 				AgentHostSandboxEngine,
-				this._ownerSession.toString(),
+				{ session: this._ownerSession.toString(), chat: this._chat.toString() },
 				this._sandboxScope.toString(),
 				this._workingDirectory,
 			);
@@ -189,7 +192,7 @@ export class ShellManager extends Disposable {
 		}
 
 		const id = generateUuid();
-		const terminalUri = `agenthost-terminal://shell/${id}`;
+		const terminalUri = `${Schemas.agentHostTerminal}://shell/${id}`;
 
 		const claim: TerminalSessionClaim = {
 			kind: TerminalClaimKind.Session,

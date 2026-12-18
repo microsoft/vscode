@@ -8,12 +8,15 @@ import { mkdirSync, unlinkSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from '../../../../../../base/common/path.js';
 import { URI } from '../../../../../../base/common/uri.js';
-import { customizationId, CustomizationType, type ClientPluginCustomization, type Customization, type DirectoryCustomization, type PluginCustomization, type SessionState } from '../../../../common/state/sessionState.js';
+import { generateUuid } from '../../../../../../base/common/uuid.js';
+import { customizationId, CustomizationType, ROOT_STATE_URI, type ClientPluginCustomization, type Customization, type DirectoryCustomization, type PluginCustomization, type SessionState } from '../../../../common/state/sessionState.js';
 import { ActionType, type SessionCustomizationsChangedAction } from '../../../../common/state/sessionActions.js';
 import type { SubscribeResult } from '../../../../common/state/protocol/commands.js';
-import { createRealSession, driveTurnToCompletion } from '../harness/agentHostE2ETestHarness.js';
-import { getActionEnvelope, isActionNotification } from '../../serverIntegrationTestHelpers.js';
-import type { IAgentHostE2ETestContext } from './e2eTestContext.js';
+import { PROTOCOL_VERSION } from '../../../../common/state/protocol/version/registry.js';
+import { AgentHostWorkspaceTrustConfigKey } from '../../../../common/agentHostSchema.js';
+import { createRealSession, driveTurnToCompletion, initTestGitRepo, resolveGitHubToken } from '../harness/agentHostE2ETestHarness.js';
+import { defaultChatChannel, getActionEnvelope, isActionNotification } from '../../serverIntegrationTestHelpers.js';
+import { providerHostOnlyTest, type IAgentHostE2ETestContext } from './e2eTestContext.js';
 import { createTestDirectory } from '../harness/testDirectories.js';
 
 export function defineCustomizationDiscoveryTests(context: IAgentHostE2ETestContext): void {
@@ -36,8 +39,28 @@ export function defineCustomizationDiscoveryTests(context: IAgentHostE2ETestCont
 		return workspace;
 	}
 
+	let rootConfigClientSeq = 20_000;
+
+	/** Trusts `workspace` in the agent host, as VS Code does for a trusted folder, so sessions run its repository hooks. */
+	async function trustWorkspace(workspace: string): Promise<void> {
+		await context.client.call<SubscribeResult>('subscribe', { channel: ROOT_STATE_URI });
+		const clientSeq = rootConfigClientSeq++;
+		const applied = context.client.waitForNotification(notification =>
+			isActionNotification(notification, ActionType.RootConfigChanged)
+			&& getActionEnvelope(notification).channel === ROOT_STATE_URI
+			&& getActionEnvelope(notification).origin?.clientSeq === clientSeq,
+			30_000,
+		);
+		context.client.dispatch({
+			channel: ROOT_STATE_URI,
+			clientSeq,
+			action: { type: ActionType.RootConfigChanged, config: { [AgentHostWorkspaceTrustConfigKey]: { enabled: true, trustedUris: [URI.file(workspace).toString()] } } },
+		});
+		await applied;
+	}
+
 	async function createDiscoverySession(prefix: string, workspace: string, customizations?: readonly ClientPluginCustomization[]): Promise<string> {
-		const sessionUri = await createRealSession(context.client, config, `customizations-${prefix}`, createdSessions, URI.file(workspace));
+		const sessionUri = await createRealSession(context.client, config, `customizations-${prefix}`, createdSessions, URI.file(workspace), () => trustWorkspace(workspace));
 		if (customizations) {
 			context.client.dispatch({
 				channel: sessionUri,
@@ -95,7 +118,9 @@ export function defineCustomizationDiscoveryTests(context: IAgentHostE2ETestCont
 		}
 		writeFileSync(instruction, '---\napplyTo:\n  - "**/*"\n---\nPrefer short answers.');
 		writeFileSync(skill, '---\nname: hello-skill\ndescription: Says hello\n---\nReturn a greeting.');
-		writeFileSync(hook, JSON.stringify({ PreToolUse: [] }));
+		writeFileSync(hook, JSON.stringify({
+			version: 1, hooks: { preToolUse: [{ type: 'command', bash: 'exit 0', powershell: 'exit 0' }] },
+		}));
 		return [
 			{ type: CustomizationType.Agent, path: agent },
 			{ type: CustomizationType.Rule, path: instruction },
@@ -119,6 +144,9 @@ export function defineCustomizationDiscoveryTests(context: IAgentHostE2ETestCont
 		: 'provider-supported workspace customizations';
 	customizationDiscoveryTest(`customization discovery: discover finds ${supportedCustomizations}`, async function () {
 		const workspace = createWorkspace('all');
+		if (config.provider === 'copilotcli') {
+			initTestGitRepo(workspace);
+		}
 		const files = writeWorkspaceCustomizations(workspace);
 		const sessionUri = await createDiscoverySession('all', workspace);
 		const customizations = await sessionCustomizations(sessionUri);
@@ -126,7 +154,115 @@ export function defineCustomizationDiscoveryTests(context: IAgentHostE2ETestCont
 		assert.deepStrictEqual(discoveredFixtureFiles(customizations, files), files
 			.map(file => ({ type: file.type, uri: URI.file(file.path).toString() }))
 			.sort((a, b) => a.uri.localeCompare(b.uri)));
+		if (config.provider === 'copilotcli') {
+			const hooks = customizations.flatMap(item => item.type === CustomizationType.Directory ? item.children ?? [] : [])
+				.filter(child => child.type === CustomizationType.Hook);
+			assert.deepStrictEqual(hooks.map(hook => ({ name: hook.name, enabled: hook.enabled, scheme: URI.parse(hook.uri).scheme })), [
+				{ name: 'preToolUse', enabled: true, scheme: 'file' },
+			], JSON.stringify(customizations.filter(item => item.type === CustomizationType.Directory && item.contents === CustomizationType.Hook)));
+		}
 	});
+
+	if (config.provider === 'copilotcli') {
+		providerHostOnlyTest(context, 'customization discovery: nested workspace resolves repository instruction paths', async function () {
+			const repository = createWorkspace('parent-instructions');
+			initTestGitRepo(repository);
+			const workspace = join(repository, 'extensions');
+			const parentDirectory = join(repository, '.github', 'instructions');
+			const localDirectory = join(workspace, '.github', 'instructions');
+			mkdirSync(parentDirectory, { recursive: true });
+			mkdirSync(localDirectory, { recursive: true });
+			const parent = join(parentDirectory, 'parent.instructions.md');
+			const local = join(localDirectory, 'local.instructions.md');
+			writeFileSync(parent, '---\napplyTo: "**"\n---\nParent instruction.');
+			writeFileSync(local, '---\napplyTo: "**"\n---\nLocal instruction.');
+
+			const sessionUri = await createRealSession(context.client, config, 'customizations-parent-instructions', createdSessions, URI.file(workspace));
+			const ruleUris = (customizations: readonly Customization[]) => customizations
+				.filter((customization): customization is DirectoryCustomization => customization.type === CustomizationType.Directory)
+				.flatMap(customization => customization.children ?? [])
+				.filter(child => child.type === CustomizationType.Rule && (child.uri.endsWith('/parent.instructions.md') || child.uri.endsWith('/local.instructions.md')))
+				.map(child => child.uri)
+				.sort();
+			let customizations = await sessionCustomizations(sessionUri);
+			if (ruleUris(customizations).length < 2) {
+				const notification = await context.client.waitForNotification(n =>
+					isActionNotification(n, ActionType.SessionCustomizationsChanged)
+					&& getActionEnvelope(n).channel === sessionUri
+					&& ruleUris((getActionEnvelope(n).action as SessionCustomizationsChangedAction).customizations).length >= 2,
+					60_000,
+				);
+				customizations = (getActionEnvelope(notification).action as SessionCustomizationsChangedAction).customizations;
+			}
+			assert.deepStrictEqual(ruleUris(customizations), [URI.file(parent).toString(), URI.file(local).toString()].sort());
+		});
+
+		customizationDiscoveryTest('customization discovery: agents instructions and skills from multiple roots reach the model', async function () {
+			const workspace = createWorkspace('multiple-roots');
+			const roots = ['primary', 'secondary'].map(name => ({ name, path: join(workspace, name) }));
+			const files = roots.flatMap(root => {
+				const agent = join(root.path, '.github', 'agents', `${root.name}.agent.md`);
+				const instruction = join(root.path, '.github', 'instructions', 'policy.instructions.md');
+				const skillDirectory = join(root.path, '.github', 'skills', `${root.name}-skill`);
+				for (const directory of [join(root.path, '.git'), join(root.path, '.github', 'agents'), join(root.path, '.github', 'instructions'), skillDirectory]) {
+					mkdirSync(directory, { recursive: true });
+				}
+				writeFileSync(agent, `---\nname: ${root.name}-agent\ndescription: MULTIROOT_${root.name}_AGENT\n---\nYou are a test agent.`);
+				writeFileSync(instruction, `---\napplyTo: "**"\n---\nMULTIROOT_${root.name}_INSTRUCTION`);
+				writeFileSync(join(skillDirectory, 'SKILL.md'), `---\nname: ${root.name}-skill\ndescription: MULTIROOT_${root.name}_SKILL\n---\nReturn a greeting.`);
+				return [
+					{ type: CustomizationType.Agent, path: agent },
+					{ type: CustomizationType.Rule, path: instruction },
+					{ type: CustomizationType.Skill, path: join(skillDirectory, 'SKILL.md') },
+				];
+			});
+
+			context.client.setWorkingDirectory(workspace);
+			await context.client.call('initialize', { channel: ROOT_STATE_URI, protocolVersions: [PROTOCOL_VERSION], clientId: 'customizations-multiple-roots' }, 30_000);
+			await context.client.call('authenticate', { channel: ROOT_STATE_URI, resource: 'https://api.github.com', token: config.githubToken ?? resolveGitHubToken() }, 30_000);
+			const sessionUri = URI.from({ scheme: config.scheme, path: `/${generateUuid()}` }).toString();
+			await context.client.call('createSession', {
+				channel: sessionUri,
+				provider: config.provider,
+				workingDirectories: roots.map(root => URI.file(root.path).toString()),
+				config: { isolation: 'folder', ...config.sessionConfig },
+			}, 30_000);
+			createdSessions.push(sessionUri);
+			await context.client.call<SubscribeResult>('subscribe', { channel: sessionUri });
+			await context.client.call<SubscribeResult>('subscribe', { channel: defaultChatChannel(sessionUri) });
+
+			await driveTurnToCompletion(context.client, sessionUri, 'turn-multiple-roots', 'Reply exactly "READY". Do not call any tools.', 1);
+			const customizations = await sessionCustomizations(sessionUri);
+			assert.deepStrictEqual(discoveredFixtureFiles(customizations, files), files
+				.map(file => ({ type: file.type, uri: URI.file(file.path).toString() }))
+				.sort((a, b) => a.uri.localeCompare(b.uri)));
+
+			const body = context.observedModelRequestBodies[0];
+			assert.ok(body, 'The real runtime must send a model request');
+			const request: {
+				system: string | { type: string; text: string }[];
+				tools: { name: string; description: string }[];
+			} = JSON.parse(body);
+			const systemPrompt = typeof request.system === 'string'
+				? request.system
+				: request.system.filter(block => block.type === 'text').map(block => block.text).join('\n');
+			const taskTool = request.tools.find(tool => tool.name === 'task');
+			assert.ok(taskTool, 'The model must receive the task tool with the available agents');
+			const systemMarkers = roots.flatMap(root => ['INSTRUCTION', 'SKILL'].map(type => `MULTIROOT_${root.name}_${type}`));
+			const agentMarkers = roots.map(root => `MULTIROOT_${root.name}_AGENT`);
+			assert.deepStrictEqual(
+				{
+					systemPrompt: systemMarkers.map(marker => ({ marker, occurrences: systemPrompt.split(marker).length - 1 })),
+					agents: agentMarkers.map(marker => ({ marker, available: taskTool.description.includes(marker) })),
+				},
+				{
+					systemPrompt: systemMarkers.map(marker => ({ marker, occurrences: 1 })),
+					agents: agentMarkers.map(marker => ({ marker, available: true })),
+				},
+				'Each root\'s instructions and skill description must appear once in the system prompt, and its agent must be available in the task tool',
+			);
+		});
+	}
 
 	const fixedInstructionTitle = config.provider === 'copilotcli'
 		? 'customization discovery: discover groups fixed agent instruction files at the workspace root'
@@ -186,7 +322,7 @@ export function defineCustomizationDiscoveryTests(context: IAgentHostE2ETestCont
 			(loaded?.children ?? []).map(child => ({ type: child.type, name: child.name })).sort((a, b) => a.name.localeCompare(b.name)),
 			[
 				{ type: CustomizationType.Agent, name: 'Plugin Agent' },
-				{ type: CustomizationType.Rule, name: 'plugin' },
+				{ type: CustomizationType.Rule, name: 'Plugin Rule' },
 				{ type: CustomizationType.Skill, name: 'plugin-skill' },
 			].sort((a, b) => a.name.localeCompare(b.name)),
 		);
@@ -278,4 +414,53 @@ export function defineCustomizationDiscoveryTests(context: IAgentHostE2ETestCont
 			name: 'After Agent',
 		}]);
 	}, config.supportsWorkspaceAgentWatchE2E === true);
+
+	customizationDiscoveryTest('customization discovery: a session refreshed after an instruction is added sends it to the model', async function () {
+		const workspace = createWorkspace('watch-instructions');
+		const instructionsDirectory = join(workspace, '.github', 'instructions');
+		const agentsDirectory = join(workspace, '.github', 'agents');
+		const existingInstruction = join(instructionsDirectory, 'existing.instructions.md');
+		const addedInstruction = join(instructionsDirectory, 'added.instructions.md');
+		mkdirSync(instructionsDirectory, { recursive: true });
+		mkdirSync(agentsDirectory, { recursive: true });
+		writeFileSync(existingInstruction, '---\napplyTo: "**"\n---\nEXISTING_INSTRUCTION_MARKER');
+		writeFileSync(join(agentsDirectory, 'existing.agent.md'), '---\nname: existing-agent\ndescription: Existing agent\n---\nYou are a test agent.');
+		const sessionUri = await createDiscoverySession('watch-instructions', workspace);
+		assert.deepStrictEqual(directoryChildren(await sessionCustomizations(sessionUri), instructionsDirectory), [URI.file(existingInstruction).toString()]);
+		context.client.clearReceived();
+
+		// The added agent makes the agent host refresh the SDK session before the next turn.
+		// The refresh resumes the session in the same runtime process, which builds its system
+		// prompt from the process-wide instruction cache, so the added instruction only reaches
+		// the model when the agent host cleared that cache after the watcher fired. On Windows
+		// the resumed session's working directory differs in drive-letter case, which misses the
+		// cache, so only Linux and macOS fail without the clear.
+		const addedAgent = join(agentsDirectory, 'added.agent.md');
+		writeFileSync(addedInstruction, '---\napplyTo: "**"\n---\nADDED_INSTRUCTION_MARKER');
+		writeFileSync(addedAgent, '---\nname: added-agent\ndescription: Added agent\n---\nYou are a test agent.');
+		const expectedInstructions = [URI.file(addedInstruction).toString(), URI.file(existingInstruction).toString()];
+		await context.client.waitForNotification(n => {
+			if (!isActionNotification(n, 'session/customizationsChanged') || getActionEnvelope(n).channel !== sessionUri) {
+				return false;
+			}
+			const action = getActionEnvelope(n).action as SessionCustomizationsChangedAction;
+			return JSON.stringify(directoryChildren(action.customizations, instructionsDirectory)) === JSON.stringify(expectedInstructions)
+				&& directoryChildren(action.customizations, agentsDirectory).includes(URI.file(addedAgent).toString());
+		}, 60_000);
+
+		const requestCount = context.observedModelRequestBodies.length;
+		await driveTurnToCompletion(context.client, sessionUri, 'turn-watch-instructions-refreshed', 'Reply exactly "DONE". Do not call any tools.', 2);
+		const body = context.observedModelRequestBodies[requestCount];
+		assert.ok(body, 'The refreshed session must send a model request');
+		const request: { system: string | { type: string; text: string }[] } = JSON.parse(body);
+		const systemPrompt = typeof request.system === 'string'
+			? request.system
+			: request.system.filter(block => block.type === 'text').map(block => block.text).join('\n');
+		const markers = ['EXISTING_INSTRUCTION_MARKER', 'ADDED_INSTRUCTION_MARKER'];
+		assert.deepStrictEqual(
+			markers.map(marker => ({ marker, occurrences: systemPrompt.split(marker).length - 1 })),
+			markers.map(marker => ({ marker, occurrences: 1 })),
+			'The refreshed session\'s system prompt must contain the existing and the added instruction once',
+		);
+	}, config.supportsWorkspaceInstructionWatchE2E === true);
 }

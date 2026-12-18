@@ -3,12 +3,22 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { hash } from '../../../../base/common/hash.js';
 import { IObservable } from '../../../../base/common/observable.js';
-import { localize } from '../../../../nls.js';
 import { createDecorator } from '../../../../platform/instantiation/common/instantiation.js';
-import type { ICanvasReference } from '../../../../workbench/contrib/canvases/common/canvas.js';
-import { IChat, ISession, ISessionCanvas, ISessionCanvasDefinition } from '../../../services/sessions/common/session.js';
+import { ContextKeyExpr, RawContextKey } from '../../../../platform/contextkey/common/contextkey.js';
+import { ActiveEditorContext, MainEditorAreaVisibleContext } from '../../../../workbench/common/contextkeys.js';
+import { CanvasInput, getCanvasDefinitionInstanceId, getCanvasDefinitionLabels } from '../../../../workbench/contrib/canvases/common/canvas.js';
+import { SessionActiveChatCanvasReferenceKeysContext } from '../../../../workbench/contrib/sessions/common/contextkeys.js';
+import { ActiveSessionCanvasReferenceContext } from '../../../common/agentsWindowContextKeys.js';
+import { IChat, ISession, ISessionCanvas, ISessionCanvasDefinition } from '../../../../workbench/services/sessions/common/session.js';
+import { type ICanvasOwner, type ICanvasReference } from '../../../../workbench/common/canvasReference.js';
+
+export const WindowCanvasesAvailableContext = new RawContextKey<boolean>('windowCanvasesAvailable', false);
+export const SessionCanvasActivityBarToggledContext = ContextKeyExpr.and(
+	MainEditorAreaVisibleContext,
+	ActiveEditorContext.isEqualTo(CanvasInput.EDITOR_ID),
+	ContextKeyExpr.in(ActiveSessionCanvasReferenceContext.key, SessionActiveChatCanvasReferenceKeysContext.key),
+)!;
 
 export function createSessionCanvasReference(session: ISession, chat: IChat, canvas: ISessionCanvas): ICanvasReference {
 	return {
@@ -20,57 +30,43 @@ export function createSessionCanvasReference(session: ISession, chat: IChat, can
 }
 
 export function getSessionCanvasDefinitionLabels(canvases: readonly ISessionCanvasDefinition[]): readonly string[] {
-	const displayNameCounts = new Map<string, number>();
-	for (const canvas of canvases) {
-		const displayName = canvas.displayName || canvas.canvasId;
-		displayNameCounts.set(displayName, (displayNameCounts.get(displayName) ?? 0) + 1);
-	}
-
-	const labels: string[] = [];
-	const usedLabels = new Set<string>();
-	for (const canvas of canvases) {
-		const displayName = canvas.displayName || canvas.canvasId;
-		let label = displayNameCounts.get(displayName) === 1
-			? displayName
-			: localize('canvas.definitionTitle', "{0} ({1})", displayName, canvas.extensionName || canvas.extensionId);
-		if (usedLabels.has(label)) {
-			label = localize('canvas.definitionTitleWithId', "{0} ({1}, {2})", displayName, canvas.extensionName || canvas.extensionId, canvas.canvasId);
-		}
-		let collisionIndex = 2;
-		const baseLabel = label;
-		while (usedLabels.has(label)) {
-			label = localize('canvas.definitionTitleCollision', "{0} ({1})", baseLabel, String(collisionIndex++));
-		}
-		labels.push(label);
-		usedLabels.add(label);
-	}
-	return labels;
+	return getCanvasDefinitionLabels(canvases);
 }
 
-const CANVAS_INSTANCE_ID_MAX_LENGTH = 128;
-
 export function getSessionCanvasDefinitionInstanceId(canvas: ISessionCanvasDefinition): string {
-	const raw = `${canvas.extensionId}-${canvas.canvasId}`;
-	const normalized = raw
-		.replace(/[^A-Za-z0-9._-]+/g, '-')
-		.replace(/^[._-]+/, '')
-		.replace(/[._-]+$/, '');
-	if (normalized === raw && normalized.length <= CANVAS_INSTANCE_ID_MAX_LENGTH) {
-		return normalized;
-	}
-
-	const hashSuffix = `-${(hash(raw) >>> 0).toString(16).padStart(8, '0')}`;
-	const base = normalized
-		.slice(0, CANVAS_INSTANCE_ID_MAX_LENGTH - hashSuffix.length)
-		.replace(/[._-]+$/, '')
-		|| 'canvas';
-	return `${base}${hashSuffix}`;
+	return getCanvasDefinitionInstanceId(canvas);
 }
 
 export const ISessionCanvasRegistryService = createDecorator<ISessionCanvasRegistryService>('sessionCanvasRegistryService');
 
 export interface ISessionCanvasRegistryService {
 	readonly _serviceBrand: undefined;
+	/** The focused chat, which the Canvas menus act on: they list its running canvases and open canvases in it. */
+	readonly owner: IObservable<ICanvasOwner | undefined>;
+	/** Whether canvases are enabled and the active chat supports them, even when no canvas type is registered. */
+	readonly supportsCanvases: IObservable<boolean>;
 	readonly availableCanvases: IObservable<readonly ISessionCanvasDefinition[]>;
+	/** Opens a new canvas of `canvas`'s type in the focused chat, beside any canvases of that type it already has. */
 	openCanvas(canvas: ISessionCanvasDefinition): Promise<void>;
+}
+
+export const ISessionCanvasCatalogService = createDecorator<ISessionCanvasCatalogService>('sessionCanvasCatalogService');
+
+/**
+ * The canvas types that Open Canvas offered last, kept across restarts so that it can offer them while it lists them again.
+ */
+export interface ISessionCanvasCatalogService {
+	readonly _serviceBrand: undefined;
+	/** The remembered canvas types that can start a session, ordered by name. */
+	readonly entries: IObservable<readonly ISessionCanvasDefinition[]>;
+	/** Replaces the remembered canvas types with the ones a draft listed. */
+	replace(canvases: readonly ISessionCanvasDefinition[]): void;
+}
+
+/**
+ * Whether a canvas type can start a session of its own: a session started from a canvas has no workspace and no
+ * request, so the canvas must come from an extension that is not tied to a workspace and must open without input.
+ */
+export function canStartSessionWithCanvas(canvas: ISessionCanvasDefinition): boolean {
+	return (canvas.extensionSource === 'user' || canvas.extensionSource === 'plugin') && !canvas.requiresInput;
 }

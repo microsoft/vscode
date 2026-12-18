@@ -10,6 +10,12 @@
 .monaco-editor {
 	--inline-edit-border-radius: 3px;
 
+	/* Keep the rendered line in flow so the replacement sizes to the actual glyphs. */
+	.word-replacement .view-line {
+		position: static;
+		white-space: nowrap;
+	}
+
 	.inline-edits-view-indicator {
 		display: flex;
 

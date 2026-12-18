@@ -3,6 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+use std::collections::VecDeque;
 use std::convert::Infallible;
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -57,13 +58,25 @@ pub const UPDATE_CHECK_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
 pub const UPDATE_POLL_INTERVAL: Duration = Duration::from_secs(10 * 60);
 /// How long to wait for the server to signal readiness.
 pub const STARTUP_TIMEOUT: Duration = Duration::from_secs(30);
+/// Max error output lines kept to explain why a server exited before it was ready.
+const STARTUP_ERROR_LINES: usize = 20;
+/// Max time to read the rest of the error output of a server that exited
+/// before it was ready. Its descendants can keep the pipe open.
+const STARTUP_ERROR_DRAIN_TIMEOUT: Duration = Duration::from_secs(1);
 /// Environment variable carrying the path of the management control
 /// socket the CLI is listening on. Read by the agent host server at
 /// startup; its presence is what tells the server that it has a managing
 /// CLI and may therefore advertise the management RPC method to clients.
 pub const MANAGEMENT_SOCKET_ENV: &str = "VSCODE_AGENT_HOST_MANAGEMENT_SOCKET";
 const GITHUB_ENVIRONMENT_OPTIONS_ENV: &str = "VSCODE_CLI_GITHUB_ENVIRONMENT_OPTIONS";
+/// Set to `1` for the server of an agent host started with
+/// `--client-forwarding`, and removed otherwise, so only the flag turns
+/// forwarding on. Read and removed by the agent host the server starts.
+const AGENT_HOST_CLIENT_FORWARDING_ENV: &str = "VSCODE_AGENT_HOST_CLIENT_FORWARDING";
 const GITHUB_ENVIRONMENT_READY_PREFIX: &str = "__VSCODE_GITHUB_ENVIRONMENT_READY__:";
+/// Printed by the server, before it exits, when the GitHub environment
+/// cannot run, for example because enterprise policy prohibits it.
+const GITHUB_ENVIRONMENT_ERROR_PREFIX: &str = "__VSCODE_GITHUB_ENVIRONMENT_ERROR__:";
 
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -72,6 +85,10 @@ pub struct GithubEnvironmentConfig {
 	pub account_id: String,
 	pub credential: String,
 	pub roots: Vec<String>,
+	#[serde(skip_serializing_if = "Vec::is_empty")]
+	pub optional_roots: Vec<String>,
+	pub projects: Vec<String>,
+	pub default_directory: String,
 	#[serde(skip_serializing_if = "Option::is_none")]
 	pub name: Option<String>,
 	pub live: bool,
@@ -126,6 +143,9 @@ pub struct AgentHostConfig {
 	pub without_connection_token: bool,
 	pub connection_token: Option<String>,
 	pub connection_token_file: Option<String>,
+	/// Whether the agent host forwards what clients offer to the processes
+	/// it starts, see `code agent host --client-forwarding`.
+	pub client_forwarding: bool,
 }
 
 /// State of the running VS Code server process. The process itself is
@@ -177,6 +197,9 @@ pub struct AgentHostManager {
 	/// connected, so this keeps the supervisor from killing in-flight
 	/// sessions after the last client disconnects.
 	activity: Option<idle_timeout::ActivityTracker>,
+	/// Why the GitHub environment server stopped for good, for example
+	/// because enterprise policy prohibits it; such a stop is not restarted.
+	github_environment_error: std::sync::Mutex<Option<String>>,
 }
 
 impl AgentHostManager {
@@ -202,12 +225,31 @@ impl AgentHostManager {
 			management_listener_started: AtomicBool::new(false),
 			upgrade_in_progress: AtomicBool::new(false),
 			activity,
+			github_environment_error: std::sync::Mutex::new(None),
 		})
+	}
+
+	fn record_github_environment_error(&self, message: &str) {
+		error!(self.log, "GitHub environment stopped: {}", message);
+		*self.github_environment_error.lock().unwrap() = Some(message.to_string());
+	}
+
+	/// The stop is latched for the supervisor's lifetime, so no caller can
+	/// start a fresh server that has forgotten why the last one stopped.
+	fn github_environment_stopped(&self) -> Option<CodeError> {
+		self.github_environment_error
+			.lock()
+			.unwrap()
+			.clone()
+			.map(CodeError::GitHubEnvironmentStopped)
 	}
 
 	/// Returns an endpoint to a running agent host, starting one if needed.
 	pub async fn ensure_server(self: &Arc<Self>) -> Result<PathBuf, CodeError> {
 		let _starting = self.starting.lock().await;
+		if let Some(error) = self.github_environment_stopped() {
+			return Err(error);
+		}
 		// Fast path: if we already have a barrier, wait on it
 		{
 			let ready = self.ready.lock().await;
@@ -224,7 +266,7 @@ impl AgentHostManager {
 							.wait()
 							.await
 							.unwrap()
-							.map_err(CodeError::ServerDownloadError);
+							.map_err(CodeError::AgentHostServerStartFailed);
 					}
 				} else {
 					// Still starting up, wait for it
@@ -234,9 +276,15 @@ impl AgentHostManager {
 						.wait()
 						.await
 						.unwrap()
-						.map_err(CodeError::ServerDownloadError);
+						.map_err(CodeError::AgentHostServerStartFailed);
 				}
 			}
+		}
+
+		// The previous server can have stopped for good while this caller
+		// waited on the locks above.
+		if let Some(error) = self.github_environment_stopped() {
+			return Err(error);
 		}
 
 		// Need to start a new server
@@ -254,6 +302,9 @@ impl AgentHostManager {
 				.map(|server| server.exited.clone());
 			if let Some(mut exited) = exited {
 				let _ = exited.wait().await;
+			}
+			if let Some(error) = self.github_environment_stopped() {
+				return Err(error);
 			}
 			warning!(self.log, "GitHub environment server exited; restarting");
 		}
@@ -284,11 +335,10 @@ impl AgentHostManager {
 				.await;
 		});
 
-		barrier
-			.wait()
-			.await
-			.unwrap()
-			.map_err(CodeError::ServerDownloadError)
+		barrier.wait().await.unwrap().map_err(|e| {
+			self.github_environment_stopped()
+				.unwrap_or(CodeError::AgentHostServerStartFailed(e))
+		})
 	}
 
 	/// Runs the server process to completion: signals readiness through
@@ -349,6 +399,11 @@ impl AgentHostManager {
 			cmd.arg("--connection-token-file");
 			cmd.arg(ct);
 		}
+		if self.config.client_forwarding {
+			cmd.env(AGENT_HOST_CLIENT_FORWARDING_ENV, "1");
+		} else {
+			cmd.env_remove(AGENT_HOST_CLIENT_FORWARDING_ENV);
+		}
 		cmd.env(MANAGEMENT_SOCKET_ENV, &self.management_socket_path);
 		cmd.env_remove("VSCODE_DEV");
 
@@ -383,12 +438,21 @@ impl AgentHostManager {
 		tokio::pin!(startup_deadline);
 
 		let mut ready = false;
+		// Explains why the server exited if it does so before it's ready, such
+		// as the dynamic loader's errors when the system's libraries are too old.
+		let mut startup_errors = VecDeque::with_capacity(STARTUP_ERROR_LINES);
+		// Why a GitHub environment server refused to run, such as enterprise policy.
+		let mut startup_error = None;
 		loop {
 			tokio::select! {
 				Ok(Some(l)) = stdout.next_line() => {
 					debug!(self.log, "[{} stdout]: {}", commit_prefix, l);
 					let is_ready = if self.config.github_environment.is_some() {
-						if let Some(id) = l.strip_prefix(GITHUB_ENVIRONMENT_READY_PREFIX) {
+						if let Some(message) = l.strip_prefix(GITHUB_ENVIRONMENT_ERROR_PREFIX) {
+							self.record_github_environment_error(message);
+							startup_error = Some(message.to_string());
+							false
+						} else if let Some(id) = l.strip_prefix(GITHUB_ENVIRONMENT_READY_PREFIX) {
 							info!(self.log, "GitHub environment ready (ID {})", id);
 							true
 						} else {
@@ -403,6 +467,7 @@ impl AgentHostManager {
 				}
 				Ok(Some(l)) = stderr.next_line() => {
 					debug!(self.log, "[{} stderr]: {}", commit_prefix, l);
+					push_startup_error(&mut startup_errors, l);
 				}
 				_ = &mut startup_deadline, if !ready => {
 					if self.config.github_environment.is_some() {
@@ -422,8 +487,35 @@ impl AgentHostManager {
 				}
 				e = child.wait() => {
 					info!(self.log, "[{} process]: exited: {:?}", commit_prefix, e);
+					// The exit can be observed before the last lines it wrote are read.
+					let github_environment = self.config.github_environment.is_some();
+					let _ = tokio::time::timeout(STARTUP_ERROR_DRAIN_TIMEOUT, async {
+						tokio::join!(
+							async {
+								while let Ok(Some(l)) = stderr.next_line().await {
+									debug!(self.log, "[{} stderr]: {}", commit_prefix, l);
+									push_startup_error(&mut startup_errors, l);
+								}
+							},
+							async {
+								if !github_environment || startup_error.is_some() {
+									return;
+								}
+								while let Ok(Some(l)) = stdout.next_line().await {
+									if let Some(message) = l.strip_prefix(GITHUB_ENVIRONMENT_ERROR_PREFIX) {
+										self.record_github_environment_error(message);
+										startup_error = Some(message.to_string());
+										break;
+									}
+								}
+							},
+						)
+					})
+					.await;
 					if let Some(o) = opener.take() {
-						o.open(Err(format!("Server exited before ready: {e:?}")));
+						o.open(Err(startup_error
+							.take()
+							.unwrap_or_else(|| format_exit_before_ready(&e, &startup_errors))));
 					}
 					// Child has already exited; don't store it in `running`,
 					// otherwise the manager would be wedged with a dead child
@@ -459,11 +551,16 @@ impl AgentHostManager {
 		// not used to detect the exit; the process is waited on below.
 		let log = self.log.clone();
 		let output_prefix = commit_prefix.to_string();
-		tokio::spawn(async move {
+		let manager = self.clone();
+		let output = tokio::spawn(async move {
 			loop {
 				tokio::select! {
 					Ok(Some(l)) = stdout.next_line() => {
-						debug!(log, "[{} stdout]: {}", output_prefix, l);
+						if let Some(message) = l.strip_prefix(GITHUB_ENVIRONMENT_ERROR_PREFIX) {
+							manager.record_github_environment_error(message);
+						} else {
+							debug!(log, "[{} stdout]: {}", output_prefix, l);
+						}
 					}
 					Ok(Some(l)) = stderr.next_line() => {
 						debug!(log, "[{} stderr]: {}", output_prefix, l);
@@ -520,6 +617,12 @@ impl AgentHostManager {
 			self.log,
 			"[{}]: Server process exited: {:?}", commit_prefix, status
 		);
+		if self.config.github_environment.is_some() {
+			// Let the reader record why the server stopped before the
+			// maintainer decides whether to restart it. Descendants can keep
+			// the pipes open, so the wait is bounded.
+			let _ = tokio::time::timeout(Duration::from_secs(1), output).await;
+		}
 		// Open before locking `running`: `kill_running_server` holds that
 		// lock while it waits for this barrier.
 		exited_opener.open(());
@@ -1039,6 +1142,35 @@ fn json_response<T: Serialize>(status: u16, body: &T) -> Response<HyperBody> {
 		.unwrap()
 }
 
+/// Keeps the last [`STARTUP_ERROR_LINES`] lines of a starting server's error output.
+fn push_startup_error(lines: &mut VecDeque<String>, line: String) {
+	if lines.len() == STARTUP_ERROR_LINES {
+		lines.pop_front();
+	}
+	lines.push_back(line);
+}
+
+/// Describes a server that exited before it was ready with its exit status
+/// and error output, which clients show to explain the failure.
+fn format_exit_before_ready(
+	status: &std::io::Result<std::process::ExitStatus>,
+	errors: &VecDeque<String>,
+) -> String {
+	let status = match status {
+		Ok(status) => status.to_string(),
+		Err(e) => e.to_string(),
+	};
+	if errors.is_empty() {
+		format!("it exited before it was ready ({status})")
+	} else {
+		let output = errors.iter().map(String::as_str).collect::<Vec<_>>();
+		format!(
+			"it exited before it was ready ({status}). Error output:\n{}",
+			output.join("\n")
+		)
+	}
+}
+
 // ---- HTTP/WebSocket proxy ---------------------------------------------------
 
 /// Proxies an incoming HTTP/WebSocket request to the agent host's Unix socket.
@@ -1050,9 +1182,10 @@ pub async fn handle_request(
 		Ok(p) => p,
 		Err(e) => {
 			error!(manager.log, "Error starting agent host: {:?}", e);
+			// Clients show the body to explain the failure, so it's readable rather than debug output.
 			return Ok(Response::builder()
 				.status(503)
-				.body(full_body(format!("Error starting agent host: {e:?}")))
+				.body(full_body(e.to_string()))
 				.unwrap());
 		}
 	};
@@ -2265,49 +2398,96 @@ async fn dial_gateway_target(
 /// and the selected target until either side closes or errors. Generic
 /// over both stream types so it is shared between the `Tcp` and `Socket`
 /// [`GatewayTargetWs`] variants.
+///
+/// Each direction is forwarded independently so that a slow write to one
+/// side never stops reads from it. With a single loop, a large frame
+/// being written to the client blocks reading from the client; once the
+/// tunnel's bounded buffers fill with client data, neither side can make
+/// progress.
+///
+/// When one side closes, both directions stop before the close is passed
+/// on, so a failure in the other direction cannot cancel it.
 async fn proxy_gateway_frames<A, B>(
 	log: &log::Logger,
-	mut client: WebSocketStream<A>,
-	mut target: WebSocketStream<B>,
+	client: WebSocketStream<A>,
+	target: WebSocketStream<B>,
 ) where
 	A: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
 	B: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
 {
+	let (mut client_tx, mut client_rx) = client.split();
+	let (mut target_tx, mut target_rx) = target.split();
+	let closed = tokio::select! {
+		closed = forward_gateway_frames(log, &mut client_rx, &mut target_tx, "client", "target") => closed.then_some(GatewayPeer::Client),
+		closed = forward_gateway_frames(log, &mut target_rx, &mut client_tx, "target", "client") => closed.then_some(GatewayPeer::Target),
+	};
+	match closed {
+		Some(GatewayPeer::Client) => send_gateway_close(log, &mut target_tx, "target").await,
+		Some(GatewayPeer::Target) => send_gateway_close(log, &mut client_tx, "client").await,
+		None => {}
+	}
+}
+
+/// A side of a [`proxy_gateway_frames`] session.
+enum GatewayPeer {
+	Client,
+	Target,
+}
+
+/// How long to wait for a peer to accept a close frame when the other
+/// side of a gateway session closes.
+const GATEWAY_CLOSE_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Forwards frames from `from` to `to` until `from` closes or either side
+/// errors. Returns `true` when `from` closed, in which case the caller
+/// passes the close on to the other side.
+async fn forward_gateway_frames<R, W>(
+	log: &log::Logger,
+	from: &mut R,
+	to: &mut W,
+	from_name: &str,
+	to_name: &str,
+) -> bool
+where
+	R: futures::Stream<Item = Result<Message, tokio_tungstenite::tungstenite::Error>> + Unpin,
+	W: futures::Sink<Message, Error = tokio_tungstenite::tungstenite::Error> + Unpin,
+{
 	loop {
-		tokio::select! {
-			msg = client.next() => match msg {
-				Some(Ok(Message::Close(_))) | None => {
-					let _ = target.close(None).await;
-					return;
-				}
-				Some(Ok(m)) => {
-					if let Err(e) = target.send(m).await {
-						debug!(log, "Gateway proxy: failed forwarding client frame to target: {:?}", e);
-						return;
-					}
-				}
-				Some(Err(e)) => {
-					debug!(log, "Gateway proxy: client connection error: {:?}", e);
-					return;
-				}
-			},
-			msg = target.next() => match msg {
-				Some(Ok(Message::Close(_))) | None => {
-					let _ = client.close(None).await;
-					return;
-				}
-				Some(Ok(m)) => {
-					if let Err(e) = client.send(m).await {
-						debug!(log, "Gateway proxy: failed forwarding target frame to client: {:?}", e);
-						return;
-					}
-				}
-				Some(Err(e)) => {
-					debug!(log, "Gateway proxy: target connection error: {:?}", e);
-					return;
+		match from.next().await {
+			Some(Ok(Message::Close(_))) | None => return true,
+			Some(Ok(m)) => {
+				if let Err(e) = to.send(m).await {
+					debug!(
+						log,
+						"Gateway proxy: failed forwarding {} frame to {}: {:?}",
+						from_name,
+						to_name,
+						e
+					);
+					return false;
 				}
 			}
+			Some(Err(e)) => {
+				debug!(
+					log,
+					"Gateway proxy: {} connection error: {:?}", from_name, e
+				);
+				return false;
+			}
 		}
+	}
+}
+
+/// Sends and flushes a close frame to `to`, giving up after
+/// [`GATEWAY_CLOSE_TIMEOUT`] if it does not accept it.
+async fn send_gateway_close<W>(log: &log::Logger, to: &mut W, to_name: &str)
+where
+	W: futures::Sink<Message, Error = tokio_tungstenite::tungstenite::Error> + Unpin,
+{
+	match tokio::time::timeout(GATEWAY_CLOSE_TIMEOUT, to.send(Message::Close(None))).await {
+		Ok(Ok(())) => {}
+		Ok(Err(e)) => debug!(log, "Gateway proxy: failed closing {}: {:?}", to_name, e),
+		Err(_) => debug!(log, "Gateway proxy: timed out closing {}", to_name),
 	}
 }
 
@@ -2337,22 +2517,15 @@ mod tests {
 				without_connection_token: true,
 				connection_token: None,
 				connection_token_file: None,
+				client_forwarding: false,
 			},
 			activity,
 		)
 	}
 
-	/// Installs a fake server release under `dir` whose entrypoint reports
-	/// readiness and then runs `body`, and starts it the way `start_server`
-	/// does: `run_server` owns the process until it exits, so it is spawned
-	/// and only its readiness is awaited here. The returned handle completes
-	/// once the process has exited.
+	/// Installs a fake server release under `dir` whose entrypoint is `script`.
 	#[cfg(unix)]
-	async fn start_fake_server(
-		manager: &Arc<AgentHostManager>,
-		dir: &Path,
-		body: &str,
-	) -> tokio::task::JoinHandle<()> {
+	fn install_fake_server(dir: &Path, script: &str) -> (Release, PathBuf) {
 		use std::os::unix::fs::PermissionsExt;
 
 		let release = Release {
@@ -2365,20 +2538,66 @@ mod tests {
 		let server_dir = dir.join("server-install");
 		let bin_dir = server_dir.join(SERVER_FOLDER_NAME).join("bin");
 		std::fs::create_dir_all(&bin_dir).unwrap();
-		let script = bin_dir.join(release.quality.server_entrypoint());
-		std::fs::write(
-			&script,
-			format!("#!/bin/sh\necho 'Agent host server listening on test'\n{body}\n"),
-		)
-		.unwrap();
-		std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+		let entrypoint = bin_dir.join(release.quality.server_entrypoint());
+		std::fs::write(&entrypoint, script).unwrap();
+		std::fs::set_permissions(&entrypoint, std::fs::Permissions::from_mode(0o755)).unwrap();
+		(release, server_dir)
+	}
+
+	/// Installs a fake server release under `dir` whose entrypoint reports
+	/// readiness and then runs `body`, and starts it the way `start_server`
+	/// does: `run_server` owns the process until it exits, so it is spawned
+	/// and only its readiness is awaited here. The returned handle completes
+	/// once the process has exited.
+	///
+	/// The process does not exit before its readiness has been observed: a
+	/// server that exits right after printing its readiness line races
+	/// `run_server`, which may observe the exit first and report that the
+	/// server exited before it was ready.
+	#[cfg(unix)]
+	async fn start_fake_server(
+		manager: &Arc<AgentHostManager>,
+		dir: &Path,
+		body: &str,
+	) -> tokio::task::JoinHandle<()> {
+		let ready_observed = dir.join("ready-observed");
+		let (release, server_dir) = install_fake_server(
+			dir,
+			&format!(
+				"#!/bin/sh\necho 'Agent host server listening on test'\n{body}\n\
+				 i=0; while [ ! -e '{}' ] && [ $i -lt 600 ]; do sleep 0.05; i=$((i+1)); done\n",
+				ready_observed.display()
+			),
+		);
 
 		let (mut ready, opener) = new_barrier::<Result<PathBuf, String>>();
 		let manager = manager.clone();
 		let server =
 			tokio::spawn(async move { manager.run_server(release, server_dir, opener).await });
 		assert!(ready.wait().await.unwrap().is_ok());
+		std::fs::write(&ready_observed, b"").unwrap();
 		server
+	}
+
+	#[cfg(unix)]
+	#[tokio::test]
+	async fn server_exiting_before_ready_reports_its_error_output() {
+		let dir = tempfile::tempdir().unwrap();
+		let manager = make_test_manager(dir.path());
+		let (release, server_dir) = install_fake_server(
+			dir.path(),
+			"#!/bin/sh\necho 'starting' \
+			 \necho 'Error relocating /server/node: _ZNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEE15_M_replace_coldEPcmPKcmm: symbol not found' >&2\
+			 \nexit 127\n",
+		);
+		let (mut ready, opener) = new_barrier::<Result<PathBuf, String>>();
+		manager.run_server(release, server_dir, opener).await;
+		assert_eq!(
+			ready.wait().await.unwrap(),
+			Err("it exited before it was ready (exit status: 127). Error output:\n\
+				 Error relocating /server/node: _ZNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEE15_M_replace_coldEPcmPKcmm: symbol not found"
+				.to_string())
+		);
 	}
 
 	#[cfg(unix)]
@@ -2407,6 +2626,30 @@ mod tests {
 
 	#[cfg(unix)]
 	#[tokio::test]
+	async fn client_forwarding_reaches_only_the_server_of_a_forwarding_agent_host() {
+		let mut seen = Vec::new();
+		for client_forwarding in [true, false] {
+			let dir = tempfile::tempdir().unwrap();
+			let mut manager = make_test_manager(dir.path());
+			Arc::get_mut(&mut manager).unwrap().config.client_forwarding = client_forwarding;
+			let env = dir.path().join("env");
+			let server = start_fake_server(
+				&manager,
+				dir.path(),
+				&format!(
+					"printf '%s' \"${{{AGENT_HOST_CLIENT_FORWARDING_ENV}-unset}}\" > '{}'",
+					env.display()
+				),
+			)
+			.await;
+			server.await.unwrap();
+			seen.push(std::fs::read_to_string(env).unwrap());
+		}
+		assert_eq!(seen, ["1", "unset"]);
+	}
+
+	#[cfg(unix)]
+	#[tokio::test]
 	async fn github_environment_waits_for_remote_readiness_and_forwards_bootstrap() {
 		let dir = tempfile::tempdir().unwrap();
 		let mut manager = make_test_manager_with_activity(dir.path(), None);
@@ -2415,6 +2658,9 @@ mod tests {
 			account_id: "123".into(),
 			credential: "test-credential".into(),
 			roots: vec![dir.path().to_string_lossy().into_owned()],
+			optional_roots: vec![],
+			projects: vec![dir.path().to_string_lossy().into_owned()],
+			default_directory: dir.path().to_string_lossy().into_owned(),
 			name: Some("build-machine".into()),
 			live: true,
 		};
@@ -2473,6 +2719,9 @@ mod tests {
 			account_id: "123".into(),
 			credential: "test-credential".into(),
 			roots: vec![dir.path().to_string_lossy().into_owned()],
+			optional_roots: vec![],
+			projects: vec![dir.path().to_string_lossy().into_owned()],
+			default_directory: dir.path().to_string_lossy().into_owned(),
 			name: None,
 			live: true,
 		});
@@ -2510,6 +2759,9 @@ mod tests {
 			account_id: "123".into(),
 			credential: "test-credential".into(),
 			roots: vec![dir.to_string_lossy().into_owned()],
+			optional_roots: vec![],
+			projects: vec![dir.to_string_lossy().into_owned()],
+			default_directory: dir.to_string_lossy().into_owned(),
 			name: None,
 			live: true,
 		});
@@ -2530,6 +2782,28 @@ mod tests {
 		std::fs::set_permissions(script, std::fs::Permissions::from_mode(0o755)).unwrap();
 		*manager.latest_release.lock().await = Some((Instant::now(), release));
 		manager
+	}
+
+	#[cfg(unix)]
+	#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+	async fn github_environment_reports_why_the_server_exited_before_ready() {
+		let dir = tempfile::tempdir().unwrap();
+		let manager = make_cached_github_environment_manager(
+			dir.path(),
+			&format!(
+				"echo '{}Disabled by policy'\nexit 1",
+				GITHUB_ENVIRONMENT_ERROR_PREFIX
+			),
+		)
+		.await;
+		let error = tokio::time::timeout(Duration::from_secs(5), manager.ensure_server())
+			.await
+			.unwrap()
+			.unwrap_err();
+		assert!(
+			error.to_string().contains("Disabled by policy"),
+			"got: {error}"
+		);
 	}
 
 	#[cfg(unix)]
@@ -2571,6 +2845,35 @@ mod tests {
 			"readiness must wait until the process is tracked"
 		);
 		assert!(recorded);
+	}
+
+	#[cfg(unix)]
+	#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+	async fn github_environment_maintainer_stops_when_policy_withdraws_the_environment() {
+		let dir = tempfile::tempdir().unwrap();
+		let starts = dir.path().join("starts");
+		let manager = make_cached_github_environment_manager(
+			dir.path(),
+			&format!(
+				"printf 'start\\n' >> '{}'\n\
+			 echo '{}environment-123'\n\
+			 sleep 0.2\n\
+			 echo '{}Disabled by policy'\n\
+			 exit 1",
+				starts.display(),
+				GITHUB_ENVIRONMENT_READY_PREFIX,
+				GITHUB_ENVIRONMENT_ERROR_PREFIX,
+			),
+		)
+		.await;
+		let error = tokio::time::timeout(Duration::from_secs(5), manager.maintain_server())
+			.await
+			.unwrap()
+			.unwrap_err();
+		assert_eq!(error.to_string(), "Disabled by policy");
+		let error = manager.ensure_server().await.unwrap_err();
+		assert_eq!(error.to_string(), "Disabled by policy");
+		assert_eq!(std::fs::read_to_string(starts).unwrap(), "start\n");
 	}
 
 	#[cfg(unix)]
@@ -3767,6 +4070,115 @@ mod tests {
 			other => panic!("expected error ack, got {other:?}"),
 		};
 		assert!(ack.contains(r#""ok":false"#), "got: {ack}");
+	}
+
+	/// The client keeps sending while a large target frame is still being
+	/// written to it, and only reads once its own sends complete. The proxy
+	/// must keep reading from the client while that write is blocked;
+	/// otherwise both sides wait on each other forever.
+	#[tokio::test]
+	async fn gateway_proxy_reads_client_while_writing_large_target_frame() {
+		const PIPE_CAPACITY: usize = 16 * 1024;
+		const LARGE_FRAME_LEN: usize = 1024 * 1024;
+		const CLIENT_FRAME_COUNT: usize = 64;
+		const CLIENT_FRAME_LEN: usize = 4 * 1024;
+
+		let (client_io, client_proxy_io) = tokio::io::duplex(PIPE_CAPACITY);
+		let (target_io, target_proxy_io) = tokio::io::duplex(PIPE_CAPACITY);
+		tokio::spawn(async move {
+			let client =
+				WebSocketStream::from_raw_socket(client_proxy_io, Role::Server, None).await;
+			let target =
+				WebSocketStream::from_raw_socket(target_proxy_io, Role::Client, None).await;
+			proxy_gateway_frames(&log::Logger::test(), client, target).await;
+		});
+		let mut client_ws = WebSocketStream::from_raw_socket(client_io, Role::Client, None).await;
+		let mut target_ws = WebSocketStream::from_raw_socket(target_io, Role::Server, None).await;
+
+		let target_task = tokio::spawn(async move {
+			target_ws
+				.send(Message::Binary(vec![7u8; LARGE_FRAME_LEN].into()))
+				.await
+				.unwrap();
+			let mut received = 0;
+			while received < CLIENT_FRAME_COUNT {
+				match target_ws.next().await {
+					Some(Ok(Message::Binary(b))) => {
+						assert_eq!(b.len(), CLIENT_FRAME_LEN);
+						received += 1;
+					}
+					other => panic!("expected client frame at target, got {other:?}"),
+				}
+			}
+		});
+
+		let exchange = async {
+			// Let the proxy start writing the large frame before the client sends.
+			tokio::time::sleep(Duration::from_millis(100)).await;
+			for _ in 0..CLIENT_FRAME_COUNT {
+				client_ws
+					.send(Message::Binary(vec![1u8; CLIENT_FRAME_LEN].into()))
+					.await
+					.unwrap();
+			}
+			match client_ws.next().await {
+				Some(Ok(Message::Binary(b))) => assert_eq!(b.len(), LARGE_FRAME_LEN),
+				other => panic!("expected large target frame at client, got {other:?}"),
+			}
+			target_task.await.unwrap();
+		};
+		tokio::time::timeout(Duration::from_secs(10), exchange)
+			.await
+			.expect("gateway proxy deadlocked forwarding frames in both directions");
+	}
+
+	/// The client closes while the target's pipe is full, so the proxy
+	/// cannot deliver the close yet. A frame from the target then fails to
+	/// reach the closing client. That failure must not cancel the pending
+	/// close: the target still receives it once it drains its pipe.
+	#[tokio::test]
+	async fn gateway_proxy_delivers_close_when_other_direction_fails() {
+		const PIPE_CAPACITY: usize = 16 * 1024;
+		// Masked client-role frame header: 2 bytes, 16-bit length, 4-byte mask.
+		const FILL_FRAME_LEN: usize = PIPE_CAPACITY - 8;
+
+		let (client_io, client_proxy_io) = tokio::io::duplex(PIPE_CAPACITY);
+		let (target_io, target_proxy_io) = tokio::io::duplex(PIPE_CAPACITY);
+		tokio::spawn(async move {
+			let client =
+				WebSocketStream::from_raw_socket(client_proxy_io, Role::Server, None).await;
+			let target =
+				WebSocketStream::from_raw_socket(target_proxy_io, Role::Client, None).await;
+			proxy_gateway_frames(&log::Logger::test(), client, target).await;
+		});
+		let mut client_ws = WebSocketStream::from_raw_socket(client_io, Role::Client, None).await;
+		let mut target_ws = WebSocketStream::from_raw_socket(target_io, Role::Server, None).await;
+
+		let exchange = async {
+			// Fill the target pipe exactly, then close from the client.
+			client_ws
+				.send(Message::Binary(vec![1u8; FILL_FRAME_LEN].into()))
+				.await
+				.unwrap();
+			tokio::time::sleep(Duration::from_millis(100)).await;
+			client_ws.send(Message::Close(None)).await.unwrap();
+			tokio::time::sleep(Duration::from_millis(100)).await;
+			// Forwarding this to the closing client fails.
+			target_ws.send(Message::Text("late".into())).await.unwrap();
+			tokio::time::sleep(Duration::from_millis(100)).await;
+
+			match target_ws.next().await {
+				Some(Ok(Message::Binary(b))) => assert_eq!(b.len(), FILL_FRAME_LEN),
+				other => panic!("expected client frame at target, got {other:?}"),
+			}
+			match target_ws.next().await {
+				Some(Ok(Message::Close(_))) => {}
+				other => panic!("expected close at target, got {other:?}"),
+			}
+		};
+		tokio::time::timeout(Duration::from_secs(10), exchange)
+			.await
+			.expect("gateway proxy did not deliver the close");
 	}
 
 	fn ready_active_agent_host(

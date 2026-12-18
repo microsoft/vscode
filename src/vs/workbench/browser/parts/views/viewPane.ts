@@ -21,6 +21,7 @@ import { ThemeIcon } from '../../../../base/common/themables.js';
 import { IPaneOptions, Pane, IPaneStyles } from '../../../../base/browser/ui/splitview/paneview.js';
 import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
 import { Extensions as ViewContainerExtensions, IView, IViewDescriptorService, ViewContainerLocation, IViewsRegistry, IViewContentDescriptor, defaultViewIcon, ViewContainerLocationToString } from '../../../common/views.js';
+import { ViewTitleBadgeWidget } from './viewTitleBadge.js';
 import { IViewsService } from '../../../services/views/common/viewsService.js';
 import { IContextKeyService } from '../../../../platform/contextkey/common/contextkey.js';
 import { assertReturnsDefined, PartialExcept } from '../../../../base/common/types.js';
@@ -51,7 +52,7 @@ import { ILifecycleService } from '../../../services/lifecycle/common/lifecycle.
 import type { IManagedHover } from '../../../../base/browser/ui/hover/hover.js';
 import { IHoverService } from '../../../../platform/hover/browser/hover.js';
 import { IListStyles } from '../../../../base/browser/ui/list/listWidget.js';
-import { PANEL_BACKGROUND, PANEL_SECTION_DRAG_AND_DROP_BACKGROUND, PANEL_STICKY_SCROLL_BACKGROUND, PANEL_STICKY_SCROLL_BORDER, PANEL_STICKY_SCROLL_SHADOW, SIDE_BAR_BACKGROUND, SIDE_BAR_DRAG_AND_DROP_BACKGROUND, SIDE_BAR_STICKY_SCROLL_BACKGROUND, SIDE_BAR_STICKY_SCROLL_BORDER, SIDE_BAR_STICKY_SCROLL_SHADOW } from '../../../common/theme.js';
+import { PANEL_BACKGROUND, PANEL_SECTION_DRAG_AND_DROP_BACKGROUND, PANEL_STICKY_SCROLL_BACKGROUND, PANEL_STICKY_SCROLL_BORDER, PANEL_STICKY_SCROLL_SHADOW, SIDE_BAR_BACKGROUND, SIDE_BAR_DRAG_AND_DROP_BACKGROUND, SIDE_BAR_STICKY_SCROLL_BACKGROUND, SIDE_BAR_STICKY_SCROLL_BORDER, SIDE_BAR_STICKY_SCROLL_SHADOW, PANEL_FOREGROUND, SIDE_BAR_FOREGROUND } from '../../../common/theme.js';
 import { IAccessibleViewInformationService } from '../../../services/accessibility/common/accessibleViewInformationService.js';
 import { renderLabelWithIcons } from '../../../../base/browser/ui/iconLabel/iconLabels.js';
 import { ViewMenuActions } from './viewMenuActions.js';
@@ -321,6 +322,32 @@ export abstract class ViewPane extends Pane implements IView {
 	private _onDidChangeBodyVisibility = this._register(new Emitter<boolean>());
 	readonly onDidChangeBodyVisibility: Event<boolean> = this._onDidChangeBodyVisibility.event;
 
+	protected readonly _onDidChangeOptimalHeight = this._register(new Emitter<void>());
+	readonly onDidChangeOptimalHeight = this._onDidChangeOptimalHeight.event;
+	private minimumBodySizeBeforeContentSizing: number | undefined;
+
+	protected get isSizeToContent(): boolean {
+		return this.minimumBodySizeBeforeContentSizing !== undefined;
+	}
+
+	/** Temporarily removes the body minimum so a host can fit intrinsic content. */
+	setSizeToContent(enabled: boolean): void {
+		if (enabled === this.isSizeToContent) {
+			return;
+		}
+		if (enabled) {
+			this.minimumBodySizeBeforeContentSizing = this.minimumBodySize;
+			this.minimumBodySize = 0;
+		} else {
+			const minimum = this.minimumBodySizeBeforeContentSizing;
+			if (minimum !== undefined) {
+				this.minimumBodySizeBeforeContentSizing = undefined;
+				this.minimumBodySize = minimum;
+			}
+		}
+		this._onDidChangeOptimalHeight.fire();
+	}
+
 	protected _onDidChangeTitleArea = this._register(new Emitter<void>());
 	readonly onDidChangeTitleArea: Event<void> = this._onDidChangeTitleArea.event;
 
@@ -367,6 +394,9 @@ export abstract class ViewPane extends Pane implements IView {
 	private titleContainerHover?: IManagedHover;
 	private titleDescriptionContainer?: HTMLElement;
 	private titleDescriptionContainerHover?: IManagedHover;
+	private titleBadgeWidget?: ViewTitleBadgeWidget;
+	/** The header's label as set, which the header reads followed by the title badge. */
+	private ariaHeaderLabelWithoutBadge: string | undefined;
 	private iconContainer?: HTMLElement;
 	private iconContainerHover?: IManagedHover;
 	protected twistiesContainer?: HTMLElement;
@@ -409,6 +439,20 @@ export abstract class ViewPane extends Pane implements IView {
 
 	override get headerVisible(): boolean {
 		return super.headerVisible;
+	}
+
+	override get ariaHeaderLabel(): string {
+		return super.ariaHeaderLabel;
+	}
+
+	override set ariaHeaderLabel(label: string) {
+		this.ariaHeaderLabelWithoutBadge = label;
+		const badge = this.titleBadgeWidget?.badge;
+		super.ariaHeaderLabel = badge ? nls.localize('viewTitleWithBadge', "{0}, {1}", label, badge.ariaLabel) : label;
+		// A view that names its title element itself keeps it in step with the header
+		if (this.titleContainer?.hasAttribute('aria-label')) {
+			this.titleContainer.setAttribute('aria-label', super.ariaHeaderLabel);
+		}
 	}
 
 	override set headerVisible(visible: boolean) {
@@ -462,10 +506,11 @@ export abstract class ViewPane extends Pane implements IView {
 		const actions = append(container, $('.actions'));
 		actions.classList.toggle('show-always', this.showActions === ViewPaneShowActions.Always);
 		actions.classList.toggle('show-expanded', this.showActions === ViewPaneShowActions.WhenExpanded);
+		const menuAsPopover = typeof container.showPopover === 'function' ? 'allow-keybindings' : undefined;
 		this.toolbar = this.instantiationService.createInstance(WorkbenchToolBar, actions, {
 			orientation: ActionsOrientation.HORIZONTAL,
 			actionViewItemProvider: (action, options) => {
-				const item = this.createActionViewItem(action, options);
+				const item = this.createActionViewItem(action, { ...options, menuAsPopover });
 				if (item) {
 					this.headerActionViewItems.set(item.action.id, item);
 				}
@@ -474,6 +519,7 @@ export abstract class ViewPane extends Pane implements IView {
 			ariaLabel: nls.localize('viewToolbarAriaLabel', "{0} actions", this.title),
 			getKeyBinding: action => this.keybindingService.lookupKeybinding(action.id),
 			renderDropdownAsChildElement: true,
+			renderDropdownAsPopover: menuAsPopover,
 			actionRunner: this.getActionRunner(),
 			resetMenu: this.menuActions.menuId
 		});
@@ -564,6 +610,13 @@ export abstract class ViewPane extends Pane implements IView {
 			this.setTitleDescription(this._titleDescription);
 		}
 
+		this.titleBadgeWidget = this._register(this.instantiationService.createInstance(ViewTitleBadgeWidget, this.id));
+		after(this.titleDescriptionContainer ?? this.titleContainer, this.titleBadgeWidget.element);
+		this._register(this.titleBadgeWidget.onDidChange(() => this.onDidChangeTitleBadge()));
+		if (this.titleBadgeWidget.badge) {
+			this.onDidChangeTitleBadge();
+		}
+
 		this.iconContainerHover = this._register(this.hoverService.setupManagedHover(getDefaultHoverDelegate('mouse'), this.iconContainer, calculatedTitle));
 		this.iconContainer.setAttribute('aria-label', this._getAriaLabel(calculatedTitle, this._titleDescription));
 	}
@@ -613,6 +666,10 @@ export abstract class ViewPane extends Pane implements IView {
 			this.titleDescriptionContainer = after(this.titleContainer, $('span.description', {}, description));
 			this.titleDescriptionContainerHover = this._register(this.hoverService.setupManagedHover(getDefaultHoverDelegate('mouse'), this.titleDescriptionContainer, description));
 		}
+	}
+
+	private onDidChangeTitleBadge(): void {
+		this.ariaHeaderLabel = this.ariaHeaderLabelWithoutBadge ?? super.ariaHeaderLabel;
 	}
 
 	protected updateTitleDescription(description?: string | undefined): void {
@@ -738,6 +795,18 @@ export abstract class ViewPane extends Pane implements IView {
 		return 0;
 	}
 
+	/** Returns the intrinsic height, including the header, when the view supports content sizing. */
+	getOptimalHeight(): number | undefined {
+		const expanded = !this.headerVisible || this.isExpanded();
+		const headerHeight = this.minimumSize - (expanded ? this.minimumBodySize : 0);
+		const bodyHeight = this.getOptimalBodyHeight();
+		return expanded ? bodyHeight === undefined ? undefined : headerHeight + bodyHeight : headerHeight;
+	}
+
+	protected getOptimalBodyHeight(): number | undefined {
+		return undefined;
+	}
+
 	saveState(): void {
 		// Subclasses to implement for saving state
 	}
@@ -824,16 +893,18 @@ export abstract class FilterViewPane extends ViewPane {
 
 export interface IViewPaneLocationColors {
 	background: string;
+	foreground: string;
 	overlayBackground: string;
 	listOverrideStyles: PartialExcept<IListStyles, 'listBackground' | 'treeStickyScrollBackground'>;
 }
 
 export function getLocationBasedViewColors(location: ViewContainerLocation | null): IViewPaneLocationColors {
-	let background, overlayBackground, stickyScrollBackground, stickyScrollBorder, stickyScrollShadow;
+	let background, foreground, overlayBackground, stickyScrollBackground, stickyScrollBorder, stickyScrollShadow;
 
 	switch (location) {
 		case ViewContainerLocation.Panel:
 			background = PANEL_BACKGROUND;
+			foreground = PANEL_FOREGROUND;
 			overlayBackground = PANEL_SECTION_DRAG_AND_DROP_BACKGROUND;
 			stickyScrollBackground = PANEL_STICKY_SCROLL_BACKGROUND;
 			stickyScrollBorder = PANEL_STICKY_SCROLL_BORDER;
@@ -844,6 +915,7 @@ export function getLocationBasedViewColors(location: ViewContainerLocation | nul
 		case ViewContainerLocation.AuxiliaryBar:
 		default:
 			background = SIDE_BAR_BACKGROUND;
+			foreground = SIDE_BAR_FOREGROUND;
 			overlayBackground = SIDE_BAR_DRAG_AND_DROP_BACKGROUND;
 			stickyScrollBackground = SIDE_BAR_STICKY_SCROLL_BACKGROUND;
 			stickyScrollBorder = SIDE_BAR_STICKY_SCROLL_BORDER;
@@ -852,6 +924,7 @@ export function getLocationBasedViewColors(location: ViewContainerLocation | nul
 
 	return {
 		background,
+		foreground,
 		overlayBackground,
 		listOverrideStyles: {
 			listBackground: background,

@@ -6,7 +6,8 @@
 import assert from 'assert';
 import * as sinon from 'sinon';
 import { $ } from '../../../../../../../base/browser/dom.js';
-import { retry } from '../../../../../../../base/common/async.js';
+import { retry, timeout } from '../../../../../../../base/common/async.js';
+import { Codicon } from '../../../../../../../base/common/codicons.js';
 import { Event } from '../../../../../../../base/common/event.js';
 import { DisposableStore, toDisposable } from '../../../../../../../base/common/lifecycle.js';
 import { ISettableObservable, observableValue } from '../../../../../../../base/common/observable.js';
@@ -14,18 +15,24 @@ import { IRenderedMarkdown, MarkdownRenderOptions, renderAsPlaintext, renderMark
 import { IMarkdownString, MarkdownString } from '../../../../../../../base/common/htmlContent.js';
 import { URI } from '../../../../../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../../base/test/common/utils.js';
+import { mock } from '../../../../../../../base/test/common/mock.js';
 import { mainWindow } from '../../../../../../../base/browser/window.js';
 import { ILinkPresentation, ILinkPresentationService } from '../../../../../../../platform/dataChannel/common/dataChannel.js';
 import { IHoverService } from '../../../../../../../platform/hover/browser/hover.js';
 import { IMarkdownRenderer } from '../../../../../../../platform/markdown/browser/markdownRenderer.js';
+import { IOpenerService } from '../../../../../../../platform/opener/common/opener.js';
 import { IConfigurationService } from '../../../../../../../platform/configuration/common/configuration.js';
+import { ICommandService } from '../../../../../../../platform/commands/common/commands.js';
+import { IWorkbenchEnvironmentService } from '../../../../../../services/environment/common/environmentService.js';
 import { TestConfigurationService } from '../../../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { workbenchInstantiationService } from '../../../../../../test/browser/workbenchTestServices.js';
 import { IChatMarkdownAnchorService } from '../../../../browser/widget/chatContentParts/chatMarkdownAnchorService.js';
 import { IChatContentPartRenderContext, InlineTextModelCollection } from '../../../../browser/widget/chatContentParts/chatContentParts.js';
 import { ChatProgressContentPart } from '../../../../browser/widget/chatContentParts/chatProgressContentPart.js';
+import { ChatContentMarkdownRenderer } from '../../../../browser/widget/chatContentMarkdownRenderer.js';
+import { rawMarkdownToString } from '../../../../browser/agentSessions/agentHost/stateToProgressAdapter.js';
 import { ChatAutomationConfiguredResultSubPart } from '../../../../browser/widget/chatContentParts/toolInvocationParts/chatAutomationConfiguredResultSubPart.js';
-import { ChatSessionCreatedResultSubPart } from '../../../../browser/widget/chatContentParts/toolInvocationParts/chatSessionCreatedResultSubPart.js';
+import { ChatSessionTargetResultPillSubPart } from '../../../../browser/widget/chatContentParts/toolInvocationParts/chatSessionTargetResultPillSubPart.js';
 import { ChatToolInvocationPart } from '../../../../browser/widget/chatContentParts/toolInvocationParts/chatToolInvocationPart.js';
 import { ChatToolConfirmationCarouselPart } from '../../../../browser/widget/chatContentParts/toolInvocationParts/chatToolConfirmationCarouselPart.js';
 import { BaseChatToolInvocationSubPart } from '../../../../browser/widget/chatContentParts/toolInvocationParts/chatToolInvocationSubPart.js';
@@ -33,8 +40,11 @@ import { ChatToolProgressSubPart } from '../../../../browser/widget/chatContentP
 import { ChatToolStreamingSubPart } from '../../../../browser/widget/chatContentParts/toolInvocationParts/chatToolStreamingSubPart.js';
 import { hasToolInvocationError, isAskQuestionsToolInvocation, isMcpToolInvocation } from '../../../../browser/widget/chatContentParts/toolInvocationParts/chatToolPartUtilities.js';
 import { DiffEditorPool, EditorPool } from '../../../../browser/widget/chatContentParts/chatContentCodePools.js';
-import { IChatAutomationConfiguredData, IChatSessionCreatedData, IChatTerminalToolInvocationData, IChatToolInvocation, IChatToolInvocationSerialized, ToolConfirmKind } from '../../../../common/chatService/chatService.js';
+import { IChatAutomationConfiguredData, IChatSessionTargetData, IChatTerminalToolInvocationData, IChatToolInvocation, IChatToolInvocationSerialized, ToolConfirmKind } from '../../../../common/chatService/chatService.js';
 import { IChatResponseViewModel } from '../../../../common/model/chatViewModel.js';
+import { ChatToolInvocation } from '../../../../common/model/chatProgressTypes/chatToolInvocation.js';
+import { ILanguageModelsService } from '../../../../common/languageModels.js';
+import { CHAT_OPEN_AGENT_HOST_CHAT_COMMAND_ID } from '../../../../common/constants.js';
 import { ToolDataSource, type ToolDataSource as ToolDataSourceType } from '../../../../common/tools/languageModelToolsService.js';
 import { CollapsibleListPool } from '../../../../browser/widget/chatContentParts/chatReferencesContentPart.js';
 import { IChatTodoListService } from '../../../../common/tools/chatTodoListService.js';
@@ -244,6 +254,24 @@ suite('ChatToolProgressSubPart', () => {
 		));
 	}
 
+	test('updates a standalone MCP icon without remounting its tool content', () => {
+		const invocation = new ChatToolInvocation(
+			{ invocationMessage: 'Search tools' },
+			{ id: 'search', displayName: 'Search tools', modelDescription: 'Search tools', source: ToolDataSource.Internal },
+			'call-mcp', undefined, undefined,
+		);
+		const part = renderToolInvocation(invocation);
+		const icon = () => part.domNode.querySelector('.chat-tool-call-icon')?.className;
+		const content = part.domNode.querySelector('.progress-container')?.parentElement;
+		const before = icon();
+		invocation.updateIcon(Codicon.mcp);
+		assert.deepStrictEqual([before, icon(), !!content && part.domNode.querySelector('.progress-container')?.parentElement === content], [
+			'chat-tool-call-icon codicon codicon-search-compact',
+			'chat-tool-call-icon codicon codicon-mcp-compact',
+			true,
+		]);
+	});
+
 	test('does not retain an ordinary tool part when it becomes a parent subagent', () => {
 		const invocation = createToolInvocation();
 		const part = renderToolInvocation(invocation);
@@ -361,18 +389,18 @@ suite('ChatToolProgressSubPart', () => {
 			status: { kind: 'pending', label: 'Working' },
 		}, undefined);
 		const part = disposables.add(instantiationService.createInstance(
-			ChatSessionCreatedResultSubPart,
+			ChatSessionTargetResultPillSubPart,
 			createSerializedToolInvocation({ isComplete: true }),
 			{
 				kind: 'sessionCreated',
 				openLink: 'agent-host-session://copilot/task-a',
 				label: 'Implement Task A for the current session…',
 				fullTitle: 'Implement Task A for the current session and validate all of its behavior',
-			} satisfies IChatSessionCreatedData,
+			} satisfies IChatSessionTargetData,
 			createRenderContext(),
 			mockMarkdownRenderer,
 		));
-		const link = part.domNode.querySelector<HTMLAnchorElement>('a.monaco-link');
+		const link = part.domNode.querySelector<HTMLAnchorElement>('a.chat-rich-link');
 
 		assert.deepStrictEqual({
 			title: link?.querySelector('.chat-rich-link-title')?.textContent,
@@ -402,7 +430,45 @@ suite('ChatToolProgressSubPart', () => {
 		});
 	});
 
+	test('owns normal and side activation for a session target result pill', () => {
+		const opened: Parameters<IOpenerService['open']>[] = [];
+		instantiationService.stub(IOpenerService, {
+			_serviceBrand: undefined,
+			open: async (...args: Parameters<IOpenerService['open']>) => {
+				opened.push(args);
+				return true;
+			},
+		});
+		const part = disposables.add(instantiationService.createInstance(
+			ChatSessionTargetResultPillSubPart,
+			createSerializedToolInvocation({ isComplete: true }),
+			{
+				kind: 'sessionCreated',
+				openLink: 'agent-host-session://copilot/task-a',
+				label: 'Implement Task A',
+			} satisfies IChatSessionTargetData,
+			createRenderContext(),
+			mockMarkdownRenderer,
+		));
+		const pill = part.domNode.querySelector<HTMLAnchorElement>('a.chat-rich-link')!;
+
+		pill.dispatchEvent(new mainWindow.MouseEvent('click', { bubbles: true, cancelable: true }));
+		pill.dispatchEvent(new mainWindow.KeyboardEvent('keydown', { key: 'Enter', keyCode: 13, bubbles: true, cancelable: true }));
+		pill.dispatchEvent(new mainWindow.KeyboardEvent('keydown', { key: ' ', keyCode: 32, bubbles: true, cancelable: true }));
+		pill.dispatchEvent(new mainWindow.MouseEvent('click', { altKey: true, bubbles: true, cancelable: true }));
+		pill.dispatchEvent(new mainWindow.KeyboardEvent('keydown', { key: 'Enter', keyCode: 13, altKey: true, bubbles: true, cancelable: true }));
+
+		assert.deepStrictEqual(opened.map(([resource, options]) => [resource.toString(), options]), [
+			['agent-host-session://copilot/task-a', { fromUserGesture: true, allowContributedOpeners: true, openToSide: false }],
+			['agent-host-session://copilot/task-a', { fromUserGesture: true, allowContributedOpeners: true, openToSide: false }],
+			['agent-host-session://copilot/task-a', { fromUserGesture: true, allowContributedOpeners: true, openToSide: false }],
+			['agent-host-session://copilot/task-a', { fromUserGesture: true, allowContributedOpeners: true, openToSide: true }],
+			['agent-host-session://copilot/task-a', { fromUserGesture: true, allowContributedOpeners: true, openToSide: true }],
+		]);
+	});
+
 	test('renders codicon syntax in an automation name as literal text', () => {
+		instantiationService.stub(IWorkbenchEnvironmentService, { isSessionsWindow: true });
 		const render = (automationName: string) => {
 			const part = disposables.add(instantiationService.createInstance(
 				ChatAutomationConfiguredResultSubPart,
@@ -442,6 +508,22 @@ suite('ChatToolProgressSubPart', () => {
 				injectedIcons: ['codicon-calendar'],
 			},
 		]);
+	});
+
+	test('renders configured automations as literal text without navigation in the editor window', () => {
+		instantiationService.stub(IWorkbenchEnvironmentService, { isSessionsWindow: false });
+		const part = disposables.add(instantiationService.createInstance(
+			ChatAutomationConfiguredResultSubPart,
+			createSerializedToolInvocation({ isComplete: true }),
+			{ kind: 'automationConfigured', automationId: 'automation-1', automationName: '$(error)', operation: 'updated' } satisfies IChatAutomationConfiguredData,
+			createRenderContext(),
+			mockMarkdownRenderer,
+		));
+		assert.deepStrictEqual({
+			text: part.domNode.textContent,
+			button: part.domNode.querySelector('.chat-open-session-button'),
+			icon: part.domNode.querySelector('.codicon'),
+		}, { text: 'Edited an automation: $(error)', button: null, icon: null });
 	});
 
 	test('rerenders when terminal metadata changes without changing data kind', () => {
@@ -501,30 +583,27 @@ suite('ChatToolProgressSubPart', () => {
 			test(`failure changes only the progress icon (persistent: ${persistentProgress}, error: ${error})`, () => {
 				const context = { ...createRenderContext(true), suppressProgressShimmer: persistentProgress };
 				const hover = sinon.spy(mockHoverService, 'setupDelayedHover');
-				try {
-					const tool = createSerializedToolInvocation({ invocationMessage: 'Navigate to the local preview', originMessage: 'Browser' });
-					const render = (tool: IChatToolInvocationSerialized) => disposables.add(instantiationService.createInstance(ChatToolProgressSubPart, tool, context, mockMarkdownRenderer, new Set<string>()));
-					const original = render(tool);
-					const failed = render({ ...tool, resultError: error });
-					const label = failed.domNode.querySelector<HTMLElement>('.progress-step');
-					assert.deepStrictEqual({
-						card: failed.domNode.classList.contains('chat-notification-widget'),
-						icon: !!failed.domNode.querySelector('.codicon-error-compact'),
-						unchangedContent: label?.outerHTML === original.domNode.querySelector('.progress-step')?.outerHTML,
-						label: label?.textContent,
-						focusable: label?.tabIndex,
-						newHover: hover.called,
-					}, {
-						card: false,
-						icon: true,
-						unchangedContent: true,
-						label: 'Navigate to the local previewBrowser',
-						focusable: -1,
-						newHover: false,
-					});
-				} finally {
-					hover.restore();
-				}
+				store.add(toDisposable(() => hover.restore()));
+				const tool = createSerializedToolInvocation({ invocationMessage: 'Navigate to the local preview', originMessage: 'Browser' });
+				const render = (tool: IChatToolInvocationSerialized) => disposables.add(instantiationService.createInstance(ChatToolProgressSubPart, tool, context, mockMarkdownRenderer, new Set<string>()));
+				const original = render(tool);
+				const failed = render({ ...tool, resultError: error });
+				const label = failed.domNode.querySelector<HTMLElement>('.progress-step');
+				assert.deepStrictEqual({
+					card: failed.domNode.classList.contains('chat-notification-widget'),
+					icon: !!failed.domNode.querySelector('.codicon-error-compact'),
+					unchangedContent: label?.outerHTML === original.domNode.querySelector('.progress-step')?.outerHTML,
+					label: label?.textContent,
+					focusable: label?.tabIndex,
+					newHover: hover.called,
+				}, {
+					card: false,
+					icon: true,
+					unchangedContent: true,
+					label: 'Navigate to the local previewBrowser',
+					focusable: -1,
+					newHover: false,
+				});
 			});
 		}
 
@@ -574,6 +653,87 @@ suite('ChatToolProgressSubPart', () => {
 			flag: true,
 			details: true,
 			terminal: true,
+		});
+	});
+
+	function stubSubagentNavigation() {
+		const calls: { command: string; args: unknown[] }[] = [];
+		instantiationService.stub(ICommandService, new class extends mock<ICommandService>() {
+			override async executeCommand<R>(command: string, ...args: unknown[]): Promise<R | undefined> {
+				calls.push({ command, args });
+				return undefined;
+			}
+		}());
+		instantiationService.stub(IWorkbenchEnvironmentService, { isSessionsWindow: true });
+		instantiationService.stub(ILanguageModelsService, {
+			lookupLanguageModel: () => undefined,
+			getLanguageModelIds: () => [],
+			onDidChangeLanguageModels: Event.None,
+		});
+		return calls;
+	}
+
+	test('renders read and write recipients through the agent host adapter as navigable pills', async () => {
+		const calls = stubSubagentNavigation();
+		const context = createRenderContext();
+		const renderer = instantiationService.createInstance(ChatContentMarkdownRenderer);
+		const chats = ['ahp-chat:/11111111-1111-5111-8111-111111111111', 'ahp-chat:/22222222-2222-5222-8222-222222222222'];
+		const part = disposables.add(instantiationService.createInstance(
+			ChatProgressContentPart,
+			{ content: rawMarkdownToString(`Write to agents [Renderer](${chats[0]}), [History](${chats[1]})`, 'local') },
+			renderer, context, false, true, undefined, undefined, false, undefined,
+		));
+		const host = mainWindow.document.body.appendChild($('.interactive-item-container'));
+		host.appendChild($('.value')).appendChild(part.domNode);
+		disposables.add(toDisposable(() => host.remove()));
+		const initialPills = part.domNode.querySelectorAll<HTMLElement>('.chat-subagent-pill-content');
+		assert.deepStrictEqual(Array.from(initialPills, pill => pill.querySelector('.chat-subagent-pill-label')?.textContent), ['Renderer', 'History']);
+		initialPills[0].click();
+		part.updateMessage(rawMarkdownToString(`Read agent [History](${chats[1]})`, 'remote-host'));
+		const updatedPills = part.domNode.querySelectorAll<HTMLElement>('.chat-subagent-pill-content');
+		assert.strictEqual(updatedPills.length, 1);
+		updatedPills[0].focus();
+		assert.strictEqual(mainWindow.document.activeElement, updatedPills[0]);
+		updatedPills[0].dispatchEvent(new mainWindow.KeyboardEvent('keyup', { key: 'Tab', keyCode: 9, bubbles: true }));
+		for (const type of ['keydown', 'keyup']) {
+			updatedPills[0].dispatchEvent(new mainWindow.KeyboardEvent(type, { key: 'Enter', keyCode: 13, bubbles: true }));
+		}
+		await timeout(0);
+		assert.deepStrictEqual(calls, ['Renderer', 'History'].map((title, index) => ({
+			command: CHAT_OPEN_AGENT_HOST_CHAT_COMMAND_ID,
+			args: [{ chatResource: chats[index], parentSessionResource: context.element.sessionResource.toString(), title }],
+		})));
+	});
+
+	test('opens read and write agent links in collapsible tool titles without expanding the tool', async () => {
+		const calls = stubSubagentNavigation();
+		const chatResource = 'ahp-chat:/11111111-1111-5111-8111-111111111111';
+		const renderer = instantiationService.createInstance(ChatContentMarkdownRenderer);
+		const rendered = [];
+		for (const [toolId, verb] of [['read_agent', 'Read agent'], ['write_agent', 'Write to agent']]) {
+			const part = renderToolInvocation({
+				...createSerializedToolInvocation({
+					isComplete: true,
+					toolId,
+					invocationMessage: rawMarkdownToString(`${verb} [Renderer](${chatResource})`, 'local'),
+				}),
+				resultDetails: { input: '{}', output: [] },
+			}, renderer);
+			const pill = part.domNode.querySelector<HTMLElement>('.chat-query-title-part .chat-subagent-pill-content');
+			assert.ok(pill, `${verb} must render its child-chat link as a pill`);
+			pill.click();
+			rendered.push({
+				title: pill.querySelector('.chat-subagent-pill-label')?.textContent,
+				expanded: part.domNode.querySelector('.chat-confirmation-widget-title')?.getAttribute('aria-expanded'),
+			});
+		}
+		await timeout(0);
+		assert.deepStrictEqual({ rendered, calls }, {
+			rendered: Array(2).fill({ title: 'Renderer', expanded: 'false' }),
+			calls: Array(2).fill({
+				command: CHAT_OPEN_AGENT_HOST_CHAT_COMMAND_ID,
+				args: [{ chatResource, parentSessionResource: createRenderContext().element.sessionResource.toString(), title: 'Renderer' }],
+			}),
 		});
 	});
 

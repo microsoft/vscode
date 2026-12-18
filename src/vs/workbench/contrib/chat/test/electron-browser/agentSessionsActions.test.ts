@@ -15,7 +15,7 @@ import { IActionViewItemService } from '../../../../../platform/actions/browser/
 import { Action2 } from '../../../../../platform/actions/common/actions.js';
 import { CommandsRegistry, ICommandService } from '../../../../../platform/commands/common/commands.js';
 import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
-import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
+import { TestConfigurationService, TestExperimentConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { IContext, IContextKeyService } from '../../../../../platform/contextkey/common/contextkey.js';
 import { TestInstantiationService } from '../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { MockContextKeyService } from '../../../../../platform/keybinding/test/common/mockKeybindingService.js';
@@ -31,14 +31,18 @@ import { extUri } from '../../../../../base/common/resources.js';
 import { EditorInput } from '../../../../common/editor/editorInput.js';
 import { IsSessionsWindowContext } from '../../../../common/contextkeys.js';
 import { IEditorService } from '../../../../services/editor/common/editorService.js';
+import { IWorkbenchEnvironmentService } from '../../../../services/environment/common/environmentService.js';
 import { CommandService } from '../../../../services/commands/common/commandService.js';
 import { IExtensionService, NullExtensionService } from '../../../../services/extensions/common/extensions.js';
-import { IChatWidget, IChatWidgetService } from '../../browser/chat.js';
+import { ChatViewId, IChatWidget, IChatWidgetService } from '../../browser/chat.js';
 import { IChatViewTitleActionContext } from '../../common/actions/chatActions.js';
+import { AgentsModeActive } from '../../browser/agentSessions/agentsModeActions.js';
 import { ChatContextKeys } from '../../common/actions/chatContextKeys.js';
-import { AGENTS_WINDOW_TOTAL_SESSIONS_STORAGE_KEY, ChatConfiguration, OPEN_AGENTS_WINDOW_COMMAND_ID, OPEN_WORKSPACE_IN_AGENTS_WINDOW_COMMAND_ID } from '../../common/constants.js';
+import { AGENTS_WINDOW_TOTAL_SESSIONS_STORAGE_KEY, ChatAgentLocation, ChatConfiguration, OPEN_AGENTS_WINDOW_COMMAND_ID, OPEN_WORKSPACE_IN_AGENTS_WINDOW_COMMAND_ID } from '../../common/constants.js';
 import { IChatViewModel } from '../../common/model/chatViewModel.js';
+import { SessionType } from '../../common/chatSessionsService.js';
 import { OpenAgentsWindowAction, OpenChatSessionInAgentsWindowAction, OpenWorkspaceInAgentsContribution, OpenWorkspaceInAgentsWindowAction, OpenWorkspaceInAgentsWindowChatTitleAction, OpenWorkspaceInAgentsWindowTitleBarAction } from '../../electron-browser/agentSessions/agentSessionsActions.js';
+import { testIWorkspace } from '../../../../../platform/workspace/test/common/testWorkspace.js';
 
 class TestCommandService extends mock<ICommandService>() {
 	readonly calls: { readonly commandId: string; readonly args: readonly unknown[] }[] = [];
@@ -46,17 +50,6 @@ class TestCommandService extends mock<ICommandService>() {
 	override async executeCommand<T = unknown>(commandId: string, ...args: unknown[]): Promise<T | undefined> {
 		this.calls.push({ commandId, args });
 		return undefined;
-	}
-}
-
-class TestDecisionTelemetryService extends TestExperimentTriggerTelemetryService {
-	readonly decisions: object[] = [];
-
-	override publicLog2(eventName?: string, data?: object): void {
-		super.publicLog2(eventName, data);
-		if (eventName === 'chat.openInAgentsWindowDecision' && data) {
-			this.decisions.push(data);
-		}
 	}
 }
 
@@ -151,7 +144,7 @@ suite('Agents window launch enablement', () => {
 			instantiationService.stub(IExtensionService, new NullExtensionService());
 			instantiationService.stub(ILogService, disposables.add(new NullLogService()));
 			instantiationService.stub(IWorkspaceContextService, upcastPartial<IWorkspaceContextService>({
-				getWorkspace: () => ({ id: 'empty', folders: [] }),
+				getWorkspace: () => (testIWorkspace({ id: 'empty', folders: [] })),
 			}));
 			instantiationService.stub(IChatWidgetService, upcastPartial<IChatWidgetService>({ lastFocusedWidget: undefined }));
 			const calls: IOpenAgentsWindowOptions[] = [];
@@ -194,7 +187,7 @@ suite('OpenWorkspaceInAgentsWindowAction', () => {
 			const folders = ['/first', '/second'].map((path, index) => new WorkspaceFolder({ uri: URI.file(path), name: path, index }));
 			const calls: IOpenAgentsWindowOptions[] = [];
 			instantiationService.stub(IWorkspaceContextService, upcastPartial<IWorkspaceContextService>({
-				getWorkspace: () => ({ id: 'multi-root', folders }),
+				getWorkspace: () => (testIWorkspace({ id: 'multi-root', folders })),
 				getWorkspaceFolder: uri => folders.find(folder => extUri.isEqualOrParent(uri, folder.uri)) ?? null,
 			}));
 			instantiationService.stub(IEditorService, upcastPartial<IEditorService>({
@@ -218,7 +211,7 @@ suite('OpenWorkspaceInAgentsWindowAction', () => {
 		let workspaceFolderUri = URI.file('/workspace');
 		const calls: IOpenAgentsWindowOptions[] = [];
 		instantiationService.stub(IWorkspaceContextService, upcastPartial<IWorkspaceContextService>({
-			getWorkspace: () => ({
+			getWorkspace: () => (testIWorkspace({
 				id: 'workspace',
 				folders: [{
 					uri: workspaceFolderUri,
@@ -226,7 +219,7 @@ suite('OpenWorkspaceInAgentsWindowAction', () => {
 					index: 0,
 					toResource: relativePath => URI.joinPath(workspaceFolderUri, relativePath),
 				}],
-			}),
+			})),
 		}));
 		instantiationService.stub(INativeHostService, upcastPartial<INativeHostService>({
 			openAgentsWindow: async options => { calls.push(options ?? {}); },
@@ -258,6 +251,38 @@ suite('OpenWorkspaceInAgentsWindowAction', () => {
 	});
 });
 
+suite('OpenChatSessionInAgentsWindowAction', () => {
+	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
+
+	test('names the remote machine of a remote window\'s own agent host sessions and passes its folder for a fallback', async () => {
+		const calls: { folder: string | undefined; reveal: string | undefined; revealRemoteAuthority: string | undefined }[] = [];
+		const run = async (remoteAuthority: string | undefined, folders: URI[], session: string) => {
+			const instantiationService = disposables.add(new TestInstantiationService());
+			instantiationService.stub(IConfigurationService, new TestConfigurationService());
+			instantiationService.stub(IChatWidgetService, upcastPartial<IChatWidgetService>({ lastFocusedWidget: undefined }));
+			instantiationService.stub(IWorkbenchEnvironmentService, upcastPartial<IWorkbenchEnvironmentService>({ remoteAuthority }));
+			instantiationService.stub(IWorkspaceContextService, upcastPartial<IWorkspaceContextService>({
+				getWorkspace: () => (testIWorkspace({ id: 'workspace', folders: folders.map((uri, index) => new WorkspaceFolder({ uri, name: uri.path, index })) })),
+			}));
+			instantiationService.stub(INativeHostService, upcastPartial<INativeHostService>({
+				openAgentsWindow: async options => { calls.push({ folder: URI.revive(options?.folderUri)?.toString(), reveal: options?.reveal === 'new' ? 'new' : URI.revive(options?.reveal)?.toString(), revealRemoteAuthority: options?.revealRemoteAuthority }); },
+			}));
+			await instantiationService.invokeFunction(accessor => new OpenChatSessionInAgentsWindowAction().run(accessor, URI.parse(session)));
+		};
+		const remoteFolder = URI.from({ scheme: Schemas.vscodeRemote, authority: 'tunnel+box', path: '/project' });
+		await run('tunnel+box', [remoteFolder], 'agent-host-copilotcli:/session');
+		await run('tunnel+box', [], 'agent-host-copilotcli:/session');
+		await run('tunnel+box', [remoteFolder], 'copilotcli:/session');
+		await run(undefined, [URI.file('/project')], 'agent-host-copilotcli:/session');
+		assert.deepStrictEqual(calls, [
+			{ folder: remoteFolder.toString(), reveal: 'agent-host-copilotcli:/session', revealRemoteAuthority: 'tunnel+box' },
+			{ folder: undefined, reveal: 'agent-host-copilotcli:/session', revealRemoteAuthority: 'tunnel+box' },
+			{ folder: undefined, reveal: 'copilotcli:/session', revealRemoteAuthority: undefined },
+			{ folder: undefined, reveal: 'agent-host-copilotcli:/session', revealRemoteAuthority: undefined },
+		]);
+	});
+});
+
 suite('OpenAgentsWindowAction workspace defaults', () => {
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
 
@@ -275,7 +300,7 @@ suite('OpenAgentsWindowAction workspace defaults', () => {
 			const folders = scenario.folders.map((path, index) => new WorkspaceFolder({ uri: URI.file(path), name: path, index }));
 			const calls: IOpenAgentsWindowOptions[] = [];
 			instantiationService.stub(IWorkspaceContextService, upcastPartial<IWorkspaceContextService>({
-				getWorkspace: () => ({ id: 'workspace', folders }),
+				getWorkspace: () => (testIWorkspace({ id: 'workspace', folders })),
 				getWorkspaceFolder: resource => folders.find(folder => extUri.isEqualOrParent(resource, folder.uri)) ?? null,
 			}));
 			instantiationService.stub(IEditorService, upcastPartial<IEditorService>({
@@ -312,121 +337,105 @@ suite('OpenAgentsWindowAction workspace defaults', () => {
 
 suite('OpenWorkspaceInAgentsWindowTitleBarAction', () => {
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
+	const setting = ChatConfiguration.TitleBarOpenInAgentsWindowRevealCurrentSession;
+	const copilotCliSession = URI.from({ scheme: SessionType.CopilotCLI, path: '/session' });
+	const agentHostCopilotSession = URI.from({ scheme: SessionType.AgentHostCopilot, path: '/session' });
 
-	async function runWithTelemetry(sessionResource: URI | undefined, revealCurrentSession = true) {
+	/**
+	 * Clicks the title-bar button while `sessionResource` is the last focused chat's session.
+	 * @param assigned The setting value that the experiment assigns, `undefined` for none.
+	 * @param configured The setting value that the user configured, `undefined` for none.
+	 */
+	async function click(sessionResource: URI | undefined, assigned: boolean | undefined, options: { configured?: boolean; visible?: boolean } = {}) {
 		const instantiationService = disposables.add(new TestInstantiationService());
 		const commandService = new TestCommandService();
-		const telemetryService = new TestDecisionTelemetryService();
-		const configurationService = new TestConfigurationService({
-			[ChatConfiguration.OpenInAgentsWindowRevealCurrentSession]: revealCurrentSession,
-		});
+		const telemetryService = new TestExperimentTriggerTelemetryService();
 		instantiationService.stub(ICommandService, commandService);
-		instantiationService.stub(IConfigurationService, configurationService);
+		instantiationService.stub(IConfigurationService, new TestExperimentConfigurationService(
+			assigned === undefined ? {} : { [setting]: assigned },
+			options.configured === undefined ? {} : { [setting]: options.configured },
+		));
 		instantiationService.stub(ITelemetryService, telemetryService);
 		instantiationService.stub(IChatWidgetService, upcastPartial<IChatWidgetService>({
 			lastFocusedWidget: sessionResource ? upcastPartial<IChatWidget>({
+				location: ChatAgentLocation.Chat,
+				viewContext: { viewId: ChatViewId },
+				visible: options.visible ?? true,
 				viewModel: upcastPartial<IChatViewModel>({ sessionResource }),
 			}) : undefined,
 		}));
 
-		const action = new OpenWorkspaceInAgentsWindowTitleBarAction();
-		await instantiationService.invokeFunction(accessor => action.run(accessor));
-		return { calls: commandService.calls, decisions: telemetryService.decisions, triggers: telemetryService.triggers };
+		await instantiationService.invokeFunction(accessor => new OpenWorkspaceInAgentsWindowTitleBarAction().run(accessor));
+		return { calls: commandService.calls, triggers: telemetryService.triggers };
 	}
 
-	async function run(sessionResource: URI | undefined, revealCurrentSession = true) {
-		return (await runWithTelemetry(sessionResource, revealCurrentSession)).calls;
-	}
+	const openWorkspace = [{ commandId: OPEN_WORKSPACE_IN_AGENTS_WINDOW_COMMAND_ID, args: [{ source: AgentsWindowOpenSource.TitleBar }] }];
+	const reveal = (sessionResource: URI) => [{ commandId: OpenChatSessionInAgentsWindowAction.ID, args: [{ agentsWindowOpenSource: AgentsWindowOpenSource.TitleBar }, sessionResource] }];
+	const triggered = [`config.${setting}`];
 
-	test('reveals a persisted local Agent Host session and otherwise opens a workspace draft', async () => {
-		const localSession = URI.from({ scheme: 'agent-host-claude', path: '/session' });
-
+	test('reveals the open session in treatment, opens the workspace in control, and triggers in both arms', async () => {
 		assert.deepStrictEqual({
-			localSession: await run(localSession),
-			disabled: await run(localSession, false),
-			untitledLocalSession: await run(URI.from({ scheme: 'agent-host-claude', path: '/untitled-session' })),
-			remoteSession: await run(URI.from({ scheme: 'remote-host-claude', path: '/session' })),
-			regularSession: await run(URI.from({ scheme: 'vscode-chat-session', path: '/session' })),
-			noSession: await run(undefined),
+			copilotCliTreatment: await click(copilotCliSession, true),
+			copilotCliControl: await click(copilotCliSession, false),
+			agentHostCopilotTreatment: await click(agentHostCopilotSession, true),
+			agentHostCopilotControl: await click(agentHostCopilotSession, false),
+			unassigned: await click(copilotCliSession, undefined),
 		}, {
-			localSession: [{
-				commandId: OpenChatSessionInAgentsWindowAction.ID,
-				args: [{ agentsWindowOpenSource: AgentsWindowOpenSource.TitleBar }, localSession],
-			}],
-			disabled: [{
-				commandId: OPEN_WORKSPACE_IN_AGENTS_WINDOW_COMMAND_ID,
-				args: [{ source: AgentsWindowOpenSource.TitleBar }],
-			}],
-			untitledLocalSession: [{
-				commandId: OPEN_WORKSPACE_IN_AGENTS_WINDOW_COMMAND_ID,
-				args: [{ source: AgentsWindowOpenSource.TitleBar }],
-			}],
-			remoteSession: [{
-				commandId: OPEN_WORKSPACE_IN_AGENTS_WINDOW_COMMAND_ID,
-				args: [{ source: AgentsWindowOpenSource.TitleBar }],
-			}],
-			regularSession: [{
-				commandId: OPEN_WORKSPACE_IN_AGENTS_WINDOW_COMMAND_ID,
-				args: [{ source: AgentsWindowOpenSource.TitleBar }],
-			}],
-			noSession: [{
-				commandId: OPEN_WORKSPACE_IN_AGENTS_WINDOW_COMMAND_ID,
-				args: [{ source: AgentsWindowOpenSource.TitleBar }],
-			}],
+			copilotCliTreatment: { calls: reveal(copilotCliSession), triggers: triggered },
+			copilotCliControl: { calls: openWorkspace, triggers: triggered },
+			agentHostCopilotTreatment: { calls: reveal(agentHostCopilotSession), triggers: triggered },
+			agentHostCopilotControl: { calls: openWorkspace, triggers: triggered },
+			unassigned: { calls: openWorkspace, triggers: triggered },
 		});
 	});
 
-	test('logs each eligible title-bar decision before selecting its branch', async () => {
-		const localSession = URI.from({ scheme: 'agent-host-claude', path: '/session' });
-		const reveal = await runWithTelemetry(localSession);
-		const fallback = await runWithTelemetry(localSession, false);
-
+	test('opens the workspace without a trigger when no revealable session is open', async () => {
+		const notTriggered = { calls: openWorkspace, triggers: [] };
 		assert.deepStrictEqual({
-			reveal: { decisions: reveal.decisions, triggers: reveal.triggers },
-			fallback: { decisions: fallback.decisions, triggers: fallback.triggers },
+			untitledSession: await click(URI.from({ scheme: SessionType.CopilotCLI, path: '/untitled-session' }), true),
+			claudeSession: await click(URI.from({ scheme: SessionType.AgentHostClaude, path: '/session' }), true),
+			remoteSession: await click(URI.from({ scheme: 'remote-host-copilotcli', path: '/session' }), true),
+			localChat: await click(URI.from({ scheme: 'vscode-chat-session', path: '/session' }), true),
+			hiddenChat: await click(copilotCliSession, true, { visible: false }),
+			noChat: await click(undefined, true),
 		}, {
-			reveal: {
-				decisions: [{
-					branch: 'revealCurrentSession',
-					entryPoint: 'applicationTitleBar',
-					agentSessionId: 'fcbdc4c271c889825d8338d2d8f10b6e5e95c171',
-				}],
-				triggers: ['config.chat.experimental.openInAgentsWindow.revealCurrentSession'],
-			},
-			fallback: {
-				decisions: [{
-					branch: 'openWorkspaceFallback',
-					entryPoint: 'applicationTitleBar',
-					agentSessionId: 'fcbdc4c271c889825d8338d2d8f10b6e5e95c171',
-				}],
-				triggers: ['config.chat.experimental.openInAgentsWindow.revealCurrentSession'],
-			},
+			untitledSession: notTriggered,
+			claudeSession: notTriggered,
+			remoteSession: notTriggered,
+			localChat: notTriggered,
+			hiddenChat: notTriggered,
+			noChat: notTriggered,
 		});
 	});
 
-	test('does not log a decision without an eligible persisted local Agent Host session', async () => {
-		const missing = await runWithTelemetry(undefined);
-		const untitled = await runWithTelemetry(URI.from({ scheme: 'agent-host-claude', path: '/untitled-session' }));
-		const remote = await runWithTelemetry(URI.from({ scheme: 'remote-host-claude', path: '/session' }));
-		const regular = await runWithTelemetry(URI.from({ scheme: 'vscode-chat-session', path: '/session' }));
-
+	test('follows a configured setting without a trigger', async () => {
 		assert.deepStrictEqual({
-			missing: { decisions: missing.decisions, triggers: missing.triggers },
-			untitled: { decisions: untitled.decisions, triggers: untitled.triggers },
-			remote: { decisions: remote.decisions, triggers: remote.triggers },
-			regular: { decisions: regular.decisions, triggers: regular.triggers },
+			configuredOn: await click(copilotCliSession, false, { configured: true }),
+			configuredOff: await click(copilotCliSession, true, { configured: false }),
 		}, {
-			missing: { decisions: [], triggers: [] },
-			untitled: { decisions: [], triggers: [] },
-			remote: { decisions: [], triggers: [] },
-			regular: { decisions: [], triggers: [] },
+			configuredOn: { calls: reveal(copilotCliSession), triggers: [] },
+			configuredOff: { calls: openWorkspace, triggers: [] },
 		});
 	});
 
-	test('does not log a title-bar decision from the chat title action', async () => {
+	test('shows the title-bar button also in Agents mode', () => {
+		const menu = new OpenWorkspaceInAgentsWindowTitleBarAction().desc.menu;
+		assert.ok(menu && !Array.isArray(menu));
+		const isShown = (keys: string[]) => {
+			const contextKeyService = disposables.add(new MockContextKeyService());
+			for (const key of [`config.${ChatConfiguration.AgentEnabled}`, `config.${ChatConfiguration.TitleBarOpenInAgentsWindowEnabled}`, ChatContextKeys.enabled.key, ...keys]) {
+				contextKeyService.createKey(key, true);
+			}
+			return menu.when?.evaluate({ getValue: key => contextKeyService.getContextKeyValue(key) });
+		};
+
+		assert.deepStrictEqual({ outsideMode: isShown([]), inMode: isShown([AgentsModeActive.key]) }, { outsideMode: true, inMode: true });
+	});
+
+	test('opens the workspace for the chat title session without logging an experiment trigger', async () => {
 		const instantiationService = disposables.add(new TestInstantiationService());
 		const commandService = new TestCommandService();
-		const telemetryService = new TestDecisionTelemetryService();
+		const telemetryService = new TestExperimentTriggerTelemetryService();
 		const sessionResource = URI.from({ scheme: 'agent-host-claude', path: '/session' });
 		const context = upcastPartial<IChatViewTitleActionContext>({ sessionResource });
 		instantiationService.stub(ICommandService, commandService);
@@ -435,16 +444,64 @@ suite('OpenWorkspaceInAgentsWindowTitleBarAction', () => {
 		await instantiationService.invokeFunction(accessor => new OpenWorkspaceInAgentsWindowChatTitleAction().run(accessor, context));
 
 		assert.deepStrictEqual({
-			decisions: telemetryService.decisions,
 			triggers: telemetryService.triggers,
 			calls: commandService.calls,
 		}, {
-			decisions: [],
 			triggers: [],
 			calls: [{
 				commandId: OPEN_WORKSPACE_IN_AGENTS_WINDOW_COMMAND_ID,
 				args: [{ source: AgentsWindowOpenSource.ChatTitleBar, sessionResource }],
 			}],
+		});
+	});
+});
+
+suite('Agents window multi-root workspace handoff', () => {
+	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
+	const untitledWorkspacesHome = URI.file('/user-data/Workspaces');
+
+	async function open(action: 'openWorkspace' | 'openAgentsWindow', configuration: URI | undefined, folders: readonly URI[], remoteAuthority?: string) {
+		const instantiationService = disposables.add(new TestInstantiationService());
+		instantiationService.stub(IConfigurationService, new TestConfigurationService());
+		instantiationService.stub(IChatWidgetService, upcastPartial<IChatWidgetService>({ lastFocusedWidget: undefined }));
+		instantiationService.stub(IWorkbenchEnvironmentService, upcastPartial<IWorkbenchEnvironmentService>({ remoteAuthority, untitledWorkspacesHome }));
+		const workspaceFolders = folders.map((uri, index) => new WorkspaceFolder({ uri, name: uri.path, index }));
+		instantiationService.stub(IWorkspaceContextService, upcastPartial<IWorkspaceContextService>({
+			getWorkspace: () => testIWorkspace({ id: 'workspace', folders: workspaceFolders, configuration }),
+			getWorkspaceFolder: () => null,
+		}));
+		instantiationService.stub(IEditorService, upcastPartial<IEditorService>({ activeEditor: undefined }));
+		const calls: IOpenAgentsWindowOptions[] = [];
+		instantiationService.stub(INativeHostService, upcastPartial<INativeHostService>({ openAgentsWindow: async options => { calls.push(options ?? {}); } }));
+		await instantiationService.invokeFunction(accessor => action === 'openWorkspace'
+			? new OpenWorkspaceInAgentsWindowAction().run(accessor)
+			: new OpenAgentsWindowAction().run(accessor, { source: AgentsWindowOpenSource.KeyboardShortcut }));
+		return calls.map(call => ({
+			folder: URI.revive(call.folderUri)?.path,
+			file: URI.revive(call.workspace?.file)?.path,
+			folders: call.workspace?.folders.map(folder => URI.revive(folder).path),
+		}));
+	}
+
+	test('sends a local multi-root workspace with its file, or its folders alone when untitled', async () => {
+		const file = URI.file('/work/app.code-workspace');
+		const folders = [URI.file('/work/client'), URI.file('/work/server')];
+		const remoteFolders = folders.map(folder => folder.with({ scheme: Schemas.vscodeRemote, authority: 'ssh-remote+box' }));
+		const results = {
+			saved: await open('openWorkspace', file, folders),
+			keyboardShortcut: await open('openAgentsWindow', file, folders),
+			untitled: await open('openWorkspace', URI.joinPath(untitledWorkspacesHome, '1234/workspace.json'), folders),
+			remoteWindow: await open('openWorkspace', file, folders, 'ssh-remote+box'),
+			remoteFolders: await open('openWorkspace', file, remoteFolders),
+			singleFolder: await open('openWorkspace', undefined, [folders[0]]),
+		};
+		assert.deepStrictEqual(results, {
+			saved: [{ folder: '/work/client', file: '/work/app.code-workspace', folders: ['/work/client', '/work/server'] }],
+			keyboardShortcut: [{ folder: '/work/client', file: '/work/app.code-workspace', folders: ['/work/client', '/work/server'] }],
+			untitled: [{ folder: '/work/client', file: undefined, folders: ['/work/client', '/work/server'] }],
+			remoteWindow: [{ folder: '/work/client', file: undefined, folders: undefined }],
+			remoteFolders: [{ folder: '/work/client', file: undefined, folders: undefined }],
+			singleFolder: [{ folder: '/work/client', file: undefined, folders: undefined }],
 		});
 	});
 });

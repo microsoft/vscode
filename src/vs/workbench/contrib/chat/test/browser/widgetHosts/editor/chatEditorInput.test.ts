@@ -7,7 +7,7 @@ import assert from 'assert';
 import { DeferredPromise, timeout } from '../../../../../../../base/common/async.js';
 import { CancellationToken, CancellationTokenSource } from '../../../../../../../base/common/cancellation.js';
 import { Emitter, Event } from '../../../../../../../base/common/event.js';
-import { IManagedSettingsService, NullManagedSettingsService } from '../../../../../../../platform/policy/common/copilotManagedSettings.js';
+import { COPILOT_TEMPORARY_ALLOW_LOCAL_HARNESS_KEY, IManagedSettingsService, NullManagedSettingsService } from '../../../../../../../platform/policy/common/copilotManagedSettings.js';
 import { AccountPolicyGateState, IAccountPolicyGateService } from '../../../../../../services/policies/common/accountPolicyService.js';
 import { DisposableStore, IReference, MutableDisposable } from '../../../../../../../base/common/lifecycle.js';
 import { Schemas } from '../../../../../../../base/common/network.js';
@@ -20,7 +20,7 @@ import { IConfigurationService } from '../../../../../../../platform/configurati
 import { TestConfigurationService } from '../../../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { ConfirmResult, IDialogService } from '../../../../../../../platform/dialogs/common/dialogs.js';
 import { IAgentHostConnectionsService } from '../../../../../../../platform/agentHost/common/agentHostConnectionsService.js';
-import { IAgentConnection } from '../../../../../../../platform/agentHost/common/agentService.js';
+import { IAgentConnection, AgentHostClaudeAgentEnabledSettingId } from '../../../../../../../platform/agentHost/common/agentService.js';
 import { IAgentSubscription } from '../../../../../../../platform/agentHost/common/state/agentSubscription.js';
 import { IInstantiationService } from '../../../../../../../platform/instantiation/common/instantiation.js';
 import { TestInstantiationService } from '../../../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
@@ -39,14 +39,17 @@ import { ChatEditor, IChatEditorOptions } from '../../../../browser/widgetHosts/
 import { ChatWidget } from '../../../../browser/widget/chatWidget.js';
 import { IAgentHostEnablementService } from '../../../../../../../platform/agentHost/common/agentHostEnablementService.js';
 import { IChatModelReference, IChatService, IChatSessionStartOptions } from '../../../../common/chatService/chatService.js';
+import { ChatOpenDiagnosticsService, IChatOpenDiagnosticsService } from '../../../../common/chatOpenDiagnosticsService.js';
 import { IChatSessionsService, localChatSessionType, SessionType } from '../../../../common/chatSessionsService.js';
-import { ChatAgentLocation, ChatConfiguration, SessionTypeSelectionReason } from '../../../../common/constants.js';
+import { ChatAgentLocation, SessionTypeSelectionReason } from '../../../../common/constants.js';
+import { getSubagentEditorResource } from '../../../../browser/widget/chatContentParts/chatSubagentOpenChat.js';
 import { IChatEditingSession, IModifiedFileEntry, ModifiedFileEntryState } from '../../../../common/editing/chatEditingService.js';
 import { IChatModel, IInputModel } from '../../../../common/model/chatModel.js';
 import { getChatSessionType, isUntitledChatSession, LocalChatSessionUri } from '../../../../common/model/chatUri.js';
 import { MockChatSessionsService } from '../../../common/mockChatSessionsService.js';
 import { TestContextService, TestStorageService } from '../../../../../../test/common/workbenchTestServices.js';
 import { workbenchInstantiationService } from '../../../../../../test/browser/workbenchTestServices.js';
+import { ILocalChatAvailabilityService } from '../../../../common/localChatAvailability.js';
 
 suite('ChatEditorInput', () => {
 
@@ -163,10 +166,11 @@ suite('ChatEditorInput', () => {
 			instantiationService.stub(IConfigurationService, configurationService);
 			instantiationService.stub(IChatService, chatService);
 			instantiationService.stub(IChatSessionsService, sessions);
+			instantiationService.stub(IChatOpenDiagnosticsService, disposables.add(new ChatOpenDiagnosticsService(new NullLogService())));
 			const createInput = (sessionResource: URI) => disposables.add(new ChatEditorInput(sessionResource, {}, chatService,
 				upcastPartial<IDialogService>({}), configurationService, sessions, instantiationService, disposables.add(new TestStorageService()), new NullLogService(), new TestContextService(),
 				{ _serviceBrand: undefined, enabled: constObservable(true), managedSandboxEnforced: constObservable(false), managedSandboxAllowsBypass: constObservable(false) },
-				upcastPartial<IAgentHostConnectionsService>({}), NullTelemetryService, upcastPartial<IProgressService>({}), new NullManagedSettingsService(), settledPolicyGate));
+				upcastPartial<IAgentHostConnectionsService>({}), NullTelemetryService, upcastPartial<IProgressService>({}), new NullManagedSettingsService(), settledPolicyGate, upcastPartial<ILocalChatAvailabilityService>({ hidden: constObservable(false) })));
 			const input = createInput(resource);
 			input.updateModel(oldModel);
 			const editor = disposables.add(instantiationService.createInstance(ChatEditor, upcastPartial<IEditorGroup>({ id: 1 })));
@@ -244,7 +248,8 @@ suite('ChatEditorInput', () => {
 				displayName: 'Copilot', description: '', agentHostProviderId: 'copilotcli',
 			}]);
 			const editor: ChatEditor = Object.assign(Object.create(ChatEditor.prototype), {
-				_widget: widget, chatSessionsService: sessions, loadEditorViewState: () => undefined,
+				_widget: widget, chatSessionsService: sessions, loadEditorViewState: () => undefined, layoutService: { isRestored: () => false },
+				_openDiagnostics: disposables.add(new MutableDisposable()),
 			});
 			await editor.setInput(input, undefined, {}, CancellationToken.None);
 			assert.deepStrictEqual(events, toCopilot
@@ -253,17 +258,30 @@ suite('ChatEditorInput', () => {
 		});
 	}
 
-	for (const policyKey of ['permissions.allow', 'permissions.disableBypassPermissionsMode', 'permissions.defaultMode', 'sandbox.enabled']) {
+	for (const [policyKey, policyValue, required] of [
+		['permissions.deny', '["Shell"]', true],
+		['permissions.deny', '[]', false],
+		['permissions.ask', '["Shell"]', false],
+		['permissions.allow', '[]', false],
+		['permissions.disableBypassPermissionsMode', 'disable', false],
+		['permissions.defaultMode', 'manual', false],
+		['sandbox.enabled', true, true],
+		[COPILOT_TEMPORARY_ALLOW_LOCAL_HARNESS_KEY, false, true],
+	] as const) {
 		for (const unavailable of [false, true]) {
-			test(`${policyKey} settles before routing explicit Local and never fall back (unavailable=${unavailable})`, async () => {
+			test(`${policyKey}=${policyValue} settles before ${required ? 'prohibiting' : 'preserving'} explicit Local (unavailable=${unavailable})`, async () => {
 				const ready = new DeferredPromise<void>();
 				let rules: string | boolean | undefined = undefined;
 				let localStarts = 0;
 				const selected: string[] = [];
+				const model = upcastPartial<IChatModel>({
+					sessionResource: LocalChatSessionUri.forSession('local-policy'),
+					hasRequests: false, onDidDispose: Event.None, onDidChange: Event.None,
+				});
 				const input = disposables.add(new ChatEditorInput(
 					ChatEditorInput.getNewEditorUri(), { explicitSessionType: localChatSessionType },
 					upcastPartial<IChatService>({
-						startNewLocalSession: () => { localStarts++; throw new Error('Local must not start'); },
+						startNewLocalSession: () => { localStarts++; return { object: model, dispose: () => { } }; },
 						acquireOrLoadSession: async resource => {
 							selected.push(getChatSessionType(resource));
 							if (unavailable) { return undefined; }
@@ -279,13 +297,18 @@ suite('ChatEditorInput', () => {
 						override getManagedSettings() { return rules === undefined ? {} : { [policyKey]: rules }; }
 					}(),
 					{ ...settledPolicyGate, whenInitialized: () => ready.p },
+					upcastPartial<ILocalChatAvailabilityService>({ hidden: constObservable(false) }),
 				));
 				const pending = input.resolve();
 				const before = [...selected];
-				rules = policyKey === 'sandbox.enabled' ? true : policyKey === 'permissions.defaultMode' ? 'manual' : policyKey === 'permissions.disableBypassPermissionsMode' ? 'disable' : '[]';
+				rules = policyValue;
 				ready.complete();
-				await assert.rejects(pending, /organization requires the new Copilot experience/);
-				assert.deepStrictEqual({ before, selected, localStarts }, { before: [], selected: [SessionType.AgentHostCopilot], localStarts: 0 });
+				if (required) {
+					await assert.rejects(pending, /organization requires the new Copilot experience/);
+				} else {
+					assert.strictEqual((await pending)?.model, model);
+				}
+				assert.deepStrictEqual({ before, selected, localStarts }, { before: [], selected: required ? [SessionType.AgentHostCopilot] : [], localStarts: required ? 0 : 1 });
 			});
 		}
 	}
@@ -312,6 +335,7 @@ suite('ChatEditorInput', () => {
 					upcastPartial<IAgentHostConnectionsService>({}), NullTelemetryService, upcastPartial<IProgressService>({}),
 					new NullManagedSettingsService(),
 					{ ...settledPolicyGate, whenInitialized: () => { entered.complete(); return ready.p; } },
+					upcastPartial<ILocalChatAvailabilityService>({ hidden: constObservable(false) }),
 				));
 				const pending = input.resolve(cancellation.token);
 				await entered.p;
@@ -342,6 +366,7 @@ suite('ChatEditorInput', () => {
 				upcastPartial<IAgentHostConnectionsService>({}), NullTelemetryService, upcastPartial<IProgressService>({}),
 				new NullManagedSettingsService(),
 				{ ...settledPolicyGate, whenInitialized: () => { throw new Error('Restoring history must not wait for policy'); } },
+				upcastPartial<ILocalChatAvailabilityService>({ hidden: constObservable(false) }),
 			));
 			assert.strictEqual((await input.resolve())?.model, model);
 		});
@@ -376,7 +401,7 @@ suite('ChatEditorInput', () => {
 					},
 				}),
 				upcastPartial<IDialogService>({}),
-				new TestConfigurationService({ [ChatConfiguration.MigrateLegacyCopilotCliSessions]: true }),
+				new TestConfigurationService(),
 				upcastPartial<IChatSessionsService>({}),
 				upcastPartial<IInstantiationService>({}),
 				upcastPartial<IStorageService>({}),
@@ -388,13 +413,14 @@ suite('ChatEditorInput', () => {
 				upcastPartial<IProgressService>({ withProgress: (_options, task) => task({ report() { } }) }),
 				new NullManagedSettingsService(),
 				settledPolicyGate,
+				upcastPartial<ILocalChatAvailabilityService>({ hidden: constObservable(false) }),
 			));
 			assert.deepStrictEqual({ resolved: await input.resolve(), events }, {
 				resolved: null,
 				events: [{
 					name: 'agentHost.legacyCopilotCliMigrationOpen', error: throws,
 					data: {
-						source: 'restore', surfaced: false,
+						source: 'restore', entry: 'legacyRow', surfaced: false,
 						migrationSessionId: '6a27283bcdda2b8d8ca87884c1ae452dcded34fc',
 						reason: throws ? 'resolveFailed' : 'sessionNotSurfaced',
 						errorCode: undefined, errorMessage: throws ? 'load failed' : undefined,
@@ -434,6 +460,7 @@ suite('ChatEditorInput', () => {
 			upcastPartial<IProgressService>({}),
 			new NullManagedSettingsService(),
 			settledPolicyGate,
+			upcastPartial<ILocalChatAvailabilityService>({ hidden: constObservable(false) }),
 		));
 		input.updateModel(model);
 		return { input, prompt };
@@ -510,7 +537,7 @@ suite('ChatEditorInput', () => {
 			},
 		} as Partial<IChatService> as IChatService;
 
-		const input = new ChatEditorInput(
+		const input = disposables.add(new ChatEditorInput(
 			ChatEditorInput.getNewEditorUri(),
 			{ explicitSessionType: localChatSessionType },
 			chatService,
@@ -527,29 +554,26 @@ suite('ChatEditorInput', () => {
 			{ withProgress: (_options: unknown, task: (progress: unknown) => unknown) => task({ report() { } }) } as unknown as IProgressService,
 			new NullManagedSettingsService(),
 			settledPolicyGate,
-		);
+			upcastPartial<ILocalChatAvailabilityService>({ hidden: constObservable(false) }),
+		));
 
-		try {
-			const resolved = await input.resolve();
+		const resolved = await input.resolve();
 
-			assert.deepStrictEqual({
-				model: resolved?.model,
-				sessionResource: input.sessionResource,
-				startLocation: startCall?.location,
-				debugOwner: startCall?.options?.debugOwner,
-				selectionReason: startCall?.options?.sessionTypeSelectionReason,
-				didTryDefaultLoad,
-			}, {
-				model,
-				sessionResource,
-				startLocation: ChatAgentLocation.Chat,
-				debugOwner: 'ChatEditorInput#resolveExplicitLocal',
-				selectionReason: 'explicitOverride',
-				didTryDefaultLoad: false,
-			});
-		} finally {
-			input.dispose();
-		}
+		assert.deepStrictEqual({
+			model: resolved?.model,
+			sessionResource: input.sessionResource,
+			startLocation: startCall?.location,
+			debugOwner: startCall?.options?.debugOwner,
+			selectionReason: startCall?.options?.sessionTypeSelectionReason,
+			didTryDefaultLoad,
+		}, {
+			model,
+			sessionResource,
+			startLocation: ChatAgentLocation.Chat,
+			debugOwner: 'ChatEditorInput#resolveExplicitLocal',
+			selectionReason: 'explicitOverride',
+			didTryDefaultLoad: false,
+		});
 	});
 
 	test('resolved local creation metadata reaches the model and is not serialized', async () => {
@@ -571,9 +595,11 @@ suite('ChatEditorInput', () => {
 				startedReason = options?.sessionTypeSelectionReason;
 				return { object: model, dispose: () => { } };
 			},
+			getSession: () => undefined,
+			getSessionTitle: () => undefined,
 		} as Partial<IChatService> as IChatService;
 
-		const input = new ChatEditorInput(
+		const input = disposables.add(new ChatEditorInput(
 			sessionResource,
 			{ sessionTypeSelectionReason: 'currentSession' },
 			chatService,
@@ -590,28 +616,25 @@ suite('ChatEditorInput', () => {
 			{ withProgress: (_options: unknown, task: (progress: unknown) => unknown) => task({ report() { } }) } as unknown as IProgressService,
 			new NullManagedSettingsService(),
 			settledPolicyGate,
-		);
+			upcastPartial<ILocalChatAvailabilityService>({ hidden: constObservable(false) }),
+		));
 
-		try {
-			const resolved = await input.resolve();
-			const serialized = new ChatEditorInputSerializer().serialize(input);
-			assert.ok(serialized);
-			const serializedOptions = (JSON.parse(serialized) as { options: IChatEditorOptions }).options;
+		const resolved = await input.resolve();
+		const serialized = new ChatEditorInputSerializer().serialize(input);
+		assert.ok(serialized);
+		const serializedOptions = (JSON.parse(serialized) as { options: IChatEditorOptions }).options;
 
-			assert.deepStrictEqual({
-				model: resolved?.model,
-				acquiredReason,
-				startedReason,
-				serializedOptions,
-			}, {
-				model,
-				acquiredReason: 'currentSession',
-				startedReason: 'currentSession',
-				serializedOptions: {},
-			});
-		} finally {
-			input.dispose();
-		}
+		assert.deepStrictEqual({
+			model: resolved?.model,
+			acquiredReason,
+			startedReason,
+			serializedOptions,
+		}, {
+			model,
+			acquiredReason: 'currentSession',
+			startedReason: 'currentSession',
+			serializedOptions: {},
+		});
 	});
 
 	test('resolved remote creation metadata reaches model acquisition', async () => {
@@ -630,7 +653,7 @@ suite('ChatEditorInput', () => {
 			},
 		} as Partial<IChatService> as IChatService;
 
-		const input = new ChatEditorInput(
+		const input = disposables.add(new ChatEditorInput(
 			sessionResource,
 			{ sessionTypeSelectionReason: 'copilotPreference' },
 			chatService,
@@ -647,57 +670,60 @@ suite('ChatEditorInput', () => {
 			{ withProgress: (_options: unknown, task: (progress: unknown) => unknown) => task({ report() { } }) } as unknown as IProgressService,
 			new NullManagedSettingsService(),
 			settledPolicyGate,
-		);
+			upcastPartial<ILocalChatAvailabilityService>({ hidden: constObservable(false) }),
+		));
 
-		try {
-			const resolved = await input.resolve();
+		const resolved = await input.resolve();
 
-			assert.deepStrictEqual({ model: resolved?.model, acquiredReason }, { model, acquiredReason: 'copilotPreference' });
-		} finally {
-			input.dispose();
-		}
+		assert.deepStrictEqual({ model: resolved?.model, acquiredReason }, { model, acquiredReason: 'copilotPreference' });
 	});
 
-	test('unavailable Agent Host session falls back to Local with its selection reason', async () => {
-		const unavailableResource = URI.from({ scheme: SessionType.AgentHostCopilot, path: '/untitled-unavailable' });
-		const localResource = LocalChatSessionUri.forSession('agent-host-unavailable-fallback');
-		const model = {
-			onDidDispose: Event.None,
-			onDidChange: Event.None,
-			sessionResource: localResource,
-		} as Partial<IChatModel> as IChatModel;
+	for (const localHidden of [false, true]) {
+		test(`unavailable Agent Host session ${localHidden ? 'reports an error instead of falling back to Local while Local chats are hidden' : 'falls back to Local with its selection reason'}`, async () => {
+			const unavailableResource = URI.from({ scheme: SessionType.AgentHostCopilot, path: '/untitled-unavailable' });
+			const localResource = LocalChatSessionUri.forSession('agent-host-unavailable-fallback');
+			const model = {
+				onDidDispose: Event.None,
+				onDidChange: Event.None,
+				sessionResource: localResource,
+			} as Partial<IChatModel> as IChatModel;
 
-		let startCall: { location: ChatAgentLocation; options: IChatSessionStartOptions | undefined } | undefined;
-		const chatService = {
-			async acquireOrLoadSession() {
-				return undefined;
-			},
-			startNewLocalSession(location: ChatAgentLocation, options?: IChatSessionStartOptions) {
-				startCall = { location, options };
-				return { object: model, dispose: () => { } };
-			},
-		} as Partial<IChatService> as IChatService;
+			let startCall: { location: ChatAgentLocation; options: IChatSessionStartOptions | undefined } | undefined;
+			const chatService = {
+				async acquireOrLoadSession() {
+					return undefined;
+				},
+				startNewLocalSession(location: ChatAgentLocation, options?: IChatSessionStartOptions) {
+					startCall = { location, options };
+					return { object: model, dispose: () => { } };
+				},
+			} as Partial<IChatService> as IChatService;
 
-		const input = new ChatEditorInput(
-			unavailableResource,
-			{ sessionTypeSelectionReason: 'explicitOverride' },
-			chatService,
-			{} as IDialogService,
-			new TestConfigurationService(),
-			new MockChatSessionsService(),
-			{} as IInstantiationService,
-			{} as IStorageService,
-			new NullLogService(),
-			new TestContextService(),
-			{ _serviceBrand: undefined, enabled: constObservable(true), managedSandboxEnforced: constObservable(false), managedSandboxAllowsBypass: constObservable(false) },
-			{ ambientConnection: undefined } as unknown as IAgentHostConnectionsService,
-			NullTelemetryService,
-			{ withProgress: (_options: unknown, task: (progress: unknown) => unknown) => task({ report() { } }) } as unknown as IProgressService,
-			new NullManagedSettingsService(),
-			settledPolicyGate,
-		);
+			const input = disposables.add(new ChatEditorInput(
+				unavailableResource,
+				{ sessionTypeSelectionReason: 'explicitOverride' },
+				chatService,
+				{} as IDialogService,
+				new TestConfigurationService(),
+				new MockChatSessionsService(),
+				{} as IInstantiationService,
+				{} as IStorageService,
+				new NullLogService(),
+				new TestContextService(),
+				{ _serviceBrand: undefined, enabled: constObservable(true), managedSandboxEnforced: constObservable(false), managedSandboxAllowsBypass: constObservable(false) },
+				{ ambientConnection: undefined } as unknown as IAgentHostConnectionsService,
+				NullTelemetryService,
+				{ withProgress: (_options: unknown, task: (progress: unknown) => unknown) => task({ report() { } }) } as unknown as IProgressService,
+				new NullManagedSettingsService(),
+				settledPolicyGate,
+				upcastPartial<ILocalChatAvailabilityService>({ hidden: constObservable(localHidden) }),
+			));
 
-		try {
+			if (localHidden) {
+				await assert.rejects(input.resolve(), /The chat could not start\. Try again or choose another available agent\./);
+				assert.strictEqual(startCall, undefined);
+				return;
+			}
 			const resolved = await input.resolve();
 
 			assert.deepStrictEqual({
@@ -713,9 +739,73 @@ suite('ChatEditorInput', () => {
 				debugOwner: 'ChatEditorInput#resolveUntitledFallback',
 				selectionReason: 'agentHostUnavailable',
 			});
-		} finally {
-			input.dispose();
-		}
+		});
+	}
+
+	test('restored empty draft of a harness disabled by policy opens the default new chat', async () => {
+		const draftResource = URI.from({ scheme: SessionType.AgentHostClaude, path: '/untitled-disabled' });
+		const localResource = LocalChatSessionUri.forSession('disabled-draft-replacement');
+		const model = {
+			hasRequests: false,
+			onDidDispose: Event.None,
+			onDidChange: Event.None,
+			sessionResource: localResource,
+		} as Partial<IChatModel> as IChatModel;
+
+		const configurationService = new TestConfigurationService();
+		const inspect = configurationService.inspect.bind(configurationService);
+		configurationService.inspect = <T>(key: string) => {
+			const value = inspect<T>(key);
+			return key === AgentHostClaudeAgentEnabledSettingId ? { ...value, policyValue: false as T } : value;
+		};
+		const loadedResources: string[] = [];
+		let startCall: IChatSessionStartOptions | undefined;
+		const chatService = {
+			async acquireOrLoadSession(resource: URI) {
+				loadedResources.push(resource.toString());
+				return undefined;
+			},
+			startNewLocalSession(_location: ChatAgentLocation, options?: IChatSessionStartOptions) {
+				startCall = options;
+				return { object: model, dispose: () => { } };
+			},
+		} as Partial<IChatService> as IChatService;
+
+		const input = disposables.add(new ChatEditorInput(
+			draftResource,
+			{},
+			chatService,
+			{} as IDialogService,
+			configurationService,
+			new MockChatSessionsService(),
+			{} as IInstantiationService,
+			disposables.add(new TestStorageService()),
+			new NullLogService(),
+			new TestContextService(),
+			{ _serviceBrand: undefined, enabled: constObservable(true), managedSandboxEnforced: constObservable(false), managedSandboxAllowsBypass: constObservable(false) },
+			{ ambientConnection: undefined } as unknown as IAgentHostConnectionsService,
+			NullTelemetryService,
+			{ withProgress: (_options: unknown, task: (progress: unknown) => unknown) => task({ report() { } }) } as unknown as IProgressService,
+			new NullManagedSettingsService(),
+			settledPolicyGate,
+			upcastPartial<ILocalChatAvailabilityService>({ hidden: constObservable(false) }),
+		));
+
+		const resolved = await input.resolve();
+
+		assert.deepStrictEqual({
+			model: resolved?.model,
+			sessionResource: input.sessionResource,
+			loadedResources,
+			debugOwner: startCall?.debugOwner,
+			selectionReason: startCall?.sessionTypeSelectionReason,
+		}, {
+			model,
+			sessionResource: localResource,
+			loadedResources: [],
+			debugOwner: 'ChatEditorInput#resolveUntitled',
+			selectionReason: 'computedDefault',
+		});
 	});
 
 	test('explicit local session type preserves empty local session resource', async () => {
@@ -738,7 +828,7 @@ suite('ChatEditorInput', () => {
 			},
 		} as Partial<IChatService> as IChatService;
 
-		const input = new ChatEditorInput(
+		const input = disposables.add(new ChatEditorInput(
 			sessionResource,
 			{ explicitSessionType: localChatSessionType },
 			chatService,
@@ -755,23 +845,20 @@ suite('ChatEditorInput', () => {
 			{ withProgress: (_options: unknown, task: (progress: unknown) => unknown) => task({ report() { } }) } as unknown as IProgressService,
 			new NullManagedSettingsService(),
 			settledPolicyGate,
-		);
+			upcastPartial<ILocalChatAvailabilityService>({ hidden: constObservable(false) }),
+		));
 
-		try {
-			const resolved = await input.resolve();
+		const resolved = await input.resolve();
 
-			assert.deepStrictEqual({
-				model: resolved?.model,
-				sessionResource: input.sessionResource,
-				loadedResources,
-			}, {
-				model,
-				sessionResource,
-				loadedResources: [sessionResource.toString()],
-			});
-		} finally {
-			input.dispose();
-		}
+		assert.deepStrictEqual({
+			model: resolved?.model,
+			sessionResource: input.sessionResource,
+			loadedResources,
+		}, {
+			model,
+			sessionResource,
+			loadedResources: [sessionResource.toString()],
+		});
 	});
 
 	test('new chat replaces a current extension host Copilot CLI harness', async () => {
@@ -799,6 +886,7 @@ suite('ChatEditorInput', () => {
 		instantiationService.set(ILogService, new NullLogService());
 		instantiationService.set(IWorkspaceContextService, workspaceContextService);
 		instantiationService.set(IAgentHostEnablementService, agentHostEnablementService);
+		instantiationService.set(ILocalChatAvailabilityService, upcastPartial<ILocalChatAvailabilityService>({ hidden: constObservable(false) }));
 
 		const input = store.add(instantiationService.createInstance(
 			ChatEditorInput,
@@ -818,37 +906,112 @@ suite('ChatEditorInput', () => {
 			},
 		});
 
-		try {
-			await instantiationService.invokeFunction(clearChatEditor, input);
+		await instantiationService.invokeFunction(clearChatEditor, input);
 
-			assert.deepStrictEqual({
-				currentSessionType: input.sessionResource ? getChatSessionType(input.sessionResource) : undefined,
-				replacementSessionType: replacementResource ? getChatSessionType(replacementResource) : undefined,
-				replacementSelectionReason,
-			}, {
-				currentSessionType: SessionType.CopilotCLI,
-				replacementSessionType: localChatSessionType,
-				replacementSelectionReason: 'computedDefault',
-			});
-		} finally {
-			store.dispose();
-		}
+		assert.deepStrictEqual({
+			currentSessionType: input.sessionResource ? getChatSessionType(input.sessionResource) : undefined,
+			replacementSessionType: replacementResource ? getChatSessionType(replacementResource) : undefined,
+			replacementSelectionReason,
+		}, {
+			currentSessionType: SessionType.CopilotCLI,
+			replacementSessionType: localChatSessionType,
+			replacementSelectionReason: 'computedDefault',
+		});
 	});
 
-	function createInputForCopy(store: DisposableStore, resource: URI, agentHostEnabled: boolean): ChatEditorInput {
+	function createInputForCopy(store: DisposableStore, resource: URI, agentHostEnabled: boolean, sessionsService: IChatSessionsService = new MockChatSessionsService()): ChatEditorInput {
 		const instantiationService = store.add(new TestInstantiationService());
 		instantiationService.set(IManagedSettingsService, new NullManagedSettingsService());
 		instantiationService.set(IAccountPolicyGateService, settledPolicyGate);
 		instantiationService.stub(IChatService, {});
 		instantiationService.stub(IDialogService, {});
 		instantiationService.set(IConfigurationService, new TestConfigurationService());
-		instantiationService.set(IChatSessionsService, new MockChatSessionsService());
+		instantiationService.set(IChatSessionsService, sessionsService);
 		instantiationService.set(IStorageService, store.add(new TestStorageService()));
 		instantiationService.set(ILogService, new NullLogService());
 		instantiationService.set(IWorkspaceContextService, new TestContextService());
 		instantiationService.set(IAgentHostEnablementService, { _serviceBrand: undefined, enabled: constObservable(agentHostEnabled), managedSandboxEnforced: constObservable(false), managedSandboxAllowsBypass: constObservable(false) });
+		instantiationService.set(ILocalChatAvailabilityService, upcastPartial<ILocalChatAvailabilityService>({ hidden: constObservable(false) }));
 		return store.add(instantiationService.createInstance(ChatEditorInput, resource, {}));
 	}
+
+	test('reuses an existing editor when a controller declares its previous session identity', () => {
+		const store = disposables.add(new DisposableStore());
+		const sessions = new MockChatSessionsService();
+		const previous = URI.parse('remote-environment-copilot:/session');
+		const current = URI.parse('cloud-sandbox-task:/task');
+		store.add(sessions.registerChatSessionItemController(current.scheme, {
+			items: [], onDidChangeChatSessionItems: Event.None, refresh: async () => { },
+			getPreviousSessionResource: resource => isEqual(resource, current) ? previous : undefined,
+		}));
+		const oldInput = createInputForCopy(store, previous, true, sessions);
+		const currentInput = createInputForCopy(store, current, true, sessions);
+		const unrelated = createInputForCopy(store, current.with({ path: '/other-task' }), true, sessions);
+		assert.deepStrictEqual([oldInput.matches(currentInput), currentInput.matches(oldInput), oldInput.matches(unrelated)], [true, true, false]);
+	});
+
+	test('serialized title is restored for an unresolved non-local session and not copied', () => {
+		const store = disposables.add(new DisposableStore());
+		const instantiationService = store.add(new TestInstantiationService());
+		instantiationService.set(IManagedSettingsService, new NullManagedSettingsService());
+		instantiationService.set(IAccountPolicyGateService, settledPolicyGate);
+		let liveTitle: string | undefined = 'Live Title';
+		instantiationService.stub(IChatService, { getSession: () => liveTitle ? { title: liveTitle } as Partial<IChatModel> as IChatModel : undefined, getSessionTitle: () => undefined });
+		instantiationService.stub(IDialogService, {});
+		instantiationService.set(IConfigurationService, new TestConfigurationService());
+		instantiationService.set(IChatSessionsService, new MockChatSessionsService());
+		instantiationService.set(IStorageService, store.add(new TestStorageService()));
+		instantiationService.set(ILogService, new NullLogService());
+		instantiationService.set(IWorkspaceContextService, new TestContextService());
+		instantiationService.set(IAgentHostEnablementService, { _serviceBrand: undefined, enabled: constObservable(true), managedSandboxEnforced: constObservable(false), managedSandboxAllowsBypass: constObservable(false) });
+		instantiationService.set(ILocalChatAvailabilityService, upcastPartial<ILocalChatAvailabilityService>({ hidden: constObservable(false) }));
+
+		const resource = URI.from({ scheme: SessionType.AgentHostCopilot, path: '/session-1' });
+		const serializer = new ChatEditorInputSerializer();
+		const roundTrip = (input: ChatEditorInput) => store.add(serializer.deserialize(instantiationService, serializer.serialize(input)!) as ChatEditorInput);
+
+		const original = store.add(instantiationService.createInstance(ChatEditorInput, resource, { title: { preferred: 'Opened Title' } }));
+		const serializedOriginal = serializer.serialize(original)!;
+		liveTitle = undefined;
+		const restored = store.add(serializer.deserialize(instantiationService, serializedOriginal) as ChatEditorInput);
+		const restoredAgain = roundTrip(restored);
+		const untitledRestored = roundTrip(store.add(instantiationService.createInstance(ChatEditorInput, resource, {})));
+		const copied = store.add(restored.copy() as ChatEditorInput);
+
+		assert.deepStrictEqual({
+			restored: restored.getName(),
+			restoredAgain: restoredAgain.getName(),
+			untitledRestored: untitledRestored.getName(),
+			copied: copied.getName(),
+		}, {
+			restored: 'Live Title',
+			restoredAgain: 'Live Title',
+			untitledRestored: 'Chat',
+			copied: 'Chat',
+		});
+	});
+
+	test('a chat opened from another chat is described by that chat', () => {
+		const store = disposables.add(new DisposableStore());
+		const instantiationService = store.add(new TestInstantiationService());
+		instantiationService.set(IManagedSettingsService, new NullManagedSettingsService());
+		instantiationService.set(IAccountPolicyGateService, settledPolicyGate);
+		const parent = URI.from({ scheme: SessionType.AgentHostCopilot, path: '/session-1' });
+		instantiationService.stub(IChatService, { getSession: resource => isEqual(resource, parent) ? { title: 'Fix the login bug' } as Partial<IChatModel> as IChatModel : undefined, getSessionTitle: () => undefined });
+		instantiationService.stub(IDialogService, {});
+		instantiationService.set(IConfigurationService, new TestConfigurationService());
+		instantiationService.set(IChatSessionsService, new MockChatSessionsService());
+		instantiationService.set(IStorageService, store.add(new TestStorageService()));
+		instantiationService.set(ILogService, new NullLogService());
+		instantiationService.set(IWorkspaceContextService, new TestContextService());
+		instantiationService.set(IAgentHostEnablementService, { _serviceBrand: undefined, enabled: constObservable(true), managedSandboxEnforced: constObservable(false), managedSandboxAllowsBypass: constObservable(false) });
+		instantiationService.set(ILocalChatAvailabilityService, upcastPartial<ILocalChatAvailabilityService>({ hidden: constObservable(false) }));
+
+		const opened = getSubagentEditorResource({ chatResource: 'copilot:/session-1/decisions', parentSessionResource: parent.toString() });
+		assert.deepStrictEqual(
+			[parent, opened!].map(resource => store.add(instantiationService.createInstance(ChatEditorInput, resource, {})).getDescription()),
+			[undefined, 'Fix the login bug']);
+	});
 
 	test('copy preserves an agent host session type as a new untitled session', () => {
 		const store = disposables.add(new DisposableStore());
@@ -906,5 +1069,102 @@ suite('ChatEditorInput', () => {
 			copiedSessionResource: undefined,
 			copiedType: localChatSessionType,
 		});
+	});
+});
+
+suite('ChatEditor chat open diagnostics', () => {
+	const store = ensureNoDisposablesAreLeakedInTestSuite();
+
+	const chat = URI.parse('vscode-chat-session://local/abc');
+
+	function createEditor(summaries: string[], options: { restored?: boolean; groupId?: number }): ChatEditor {
+		const widget = { getInput: () => '', visible: true, unlockFromCodingAgent: () => { }, setModel: () => { }, restoreViewState: () => { } };
+		return Object.assign(Object.create(ChatEditor.prototype), {
+			_openDiagnostics: store.add(new MutableDisposable()),
+			_widget: widget,
+			chatOpenDiagnosticsService: store.add(new ChatOpenDiagnosticsService(new class extends NullLogService {
+				override info(message: string): void { summaries.push(message); }
+			}())),
+			group: { id: options.groupId ?? 1 },
+			layoutService: { isRestored: () => options.restored ?? true },
+			chatSessionsService: new MockChatSessionsService(), loadEditorViewState: () => undefined,
+			provisionalSessionService: { prepareSessionConfig: async () => { } },
+		});
+	}
+
+	function createInput(options: { resolved?: boolean; fail?: boolean; resource?: URI; resolving?: Promise<void> }): ChatEditorInput {
+		const resource = options.resource ?? chat;
+		return {
+			sessionResource: resource,
+			hasResolvedModel: options.resolved ?? false,
+			getSessionType: () => localChatSessionType,
+			resolve: async () => {
+				await options.resolving;
+				if (options.fail) {
+					throw new Error('boom');
+				}
+				return { model: { sessionResource: resource, inputModel: {} } };
+			},
+		} as unknown as ChatEditorInput;
+	}
+
+	async function open(options: { restored?: boolean; resolved?: boolean; cancelled?: boolean; fail?: boolean; resource?: URI }): Promise<string[][]> {
+		const summaries: string[] = [];
+		const editor = createEditor(summaries, options);
+		const cts = store.add(new CancellationTokenSource());
+		if (options.cancelled) {
+			cts.cancel();
+		}
+		if (options.fail) {
+			await assert.rejects(editor.setInput(createInput(options), undefined, {}, cts.token), /boom/);
+		} else {
+			await editor.setInput(createInput(options), undefined, {}, cts.token);
+		}
+		return summaries.map(summary => {
+			const parts = summary.split(' ');
+			return [parts[1], parts[2], String(summary.endsWith('alreadyShown=true'))];
+		});
+	}
+
+	test('host cancellation ends an old load while other editors load independently', async () => {
+		const summaries: string[] = [];
+		const other = URI.parse('vscode-chat-session://local/other');
+		const third = URI.parse('vscode-chat-session://local/third');
+		const resolving = new DeferredPromise<void>();
+		const cts = store.add(new CancellationTokenSource());
+		const first = createEditor(summaries, { groupId: 1 }).setInput(createInput({ resolving: resolving.p }), undefined, {}, cts.token);
+		const cancelled = assert.rejects(first);
+		await timeout(0);
+		cts.cancel();
+		await createEditor(summaries, { groupId: 1 }).setInput(createInput({ resource: other }), undefined, {}, CancellationToken.None);
+		await createEditor(summaries, { groupId: 2 }).setInput(createInput({ resource: third }), undefined, {}, CancellationToken.None);
+		resolving.complete();
+		await cancelled;
+
+		assert.deepStrictEqual(summaries.map(summary => [summary.split(' ')[2], summary.endsWith('alreadyShown=true')]), [['cancelled', false], ['completed', false], ['completed', false]]);
+	});
+
+	test('binding the chat completes the open', async () => {
+		assert.deepStrictEqual(await open({}), [['editor', 'completed', 'false']]);
+	});
+
+	test('showing a chat with a resolved model is reported as a re-show', async () => {
+		assert.deepStrictEqual(await open({ resolved: true }), [['editor', 'completed', 'true']]);
+	});
+
+	test('a failure to resolve the chat fails the open', async () => {
+		assert.deepStrictEqual(await open({ fail: true }), [['editor', 'failed', 'false']]);
+	});
+
+	test('a re-show whose resolution fails is not logged as completed', async () => {
+		assert.deepStrictEqual(await open({ fail: true, resolved: true }), [['editor', 'failed', 'true']]);
+	});
+
+	test('a cancelled open is reported as cancelled, also for a re-show', async () => {
+		assert.deepStrictEqual([await open({ cancelled: true }), await open({ cancelled: true, resolved: true })], [[['editor', 'cancelled', 'false']], [['editor', 'cancelled', 'true']]]);
+	});
+
+	test('restored editors and untitled chats are not measured', async () => {
+		assert.deepStrictEqual([await open({ restored: false }), await open({ resource: URI.parse('vscode-chat-session://local/untitled-1') })], [[], []]);
 	});
 });
