@@ -1738,7 +1738,7 @@ export class EditorGroupView extends Themable implements IEditorGroupView {
 		}
 
 		// Check for confirmation and veto
-		if (!internalOptions?.skipConfirmation && await this.handleCloseConfirmation([editor])) {
+		if (!internalOptions?.skipConfirmation && await this.handleCloseConfirmation([editor], !internalOptions?.context)) {
 			return false;
 		}
 
@@ -1872,12 +1872,28 @@ export class EditorGroupView extends Themable implements IEditorGroupView {
 		this.model.closeEditor(editor, internalOptions?.context);
 	}
 
-	private async handleCloseConfirmation(editors: EditorInput[]): Promise<boolean /* veto */> {
+	private async handleCloseConfirmation(editors: EditorInput[], waitForSave = false): Promise<boolean /* veto */> {
 		if (!editors.length) {
 			return false; // no veto
 		}
 
 		const editor = editors.shift()!;
+
+		// Keep single-editor save waits out of the confirmation cache: a batch may have already checked other editors.
+		if (waitForSave && !editor.closeHandler && !this.mapEditorToPendingConfirmation.has(editor)) {
+			const pendingSave = this.shouldConfirmCloseInGroup(editor) && editor.joinPendingSave();
+			if (pendingSave) {
+				try {
+					await pendingSave;
+				} catch (error) {
+					this.logService.error(error);
+				}
+
+				if (!this.contains(editor, { strictEquals: true })) {
+					return true;
+				}
+			}
+		}
 
 		// To prevent multiple confirmation dialogs from showing up one after the other
 		// we check if a pending confirmation is currently showing and if so, join that
@@ -1922,9 +1938,9 @@ export class EditorGroupView extends Themable implements IEditorGroupView {
 		});
 	}
 
-	private async doHandleCloseConfirmation(editor: EditorInput, options?: { skipAutoSave: boolean }): Promise<boolean /* veto */> {
+	private shouldConfirmCloseInGroup(editor: EditorInput): boolean {
 		if (!this.shouldConfirmClose(editor)) {
-			return false; // no veto
+			return false;
 		}
 
 		if (editor instanceof SideBySideEditorInput && this.model.contains(editor.primary)) {
@@ -1938,8 +1954,12 @@ export class EditorGroupView extends Themable implements IEditorGroupView {
 		// The only exception is when the same editor is opened on both sides of a side
 		// by side editor (https://github.com/microsoft/vscode/issues/138442)
 
-		if (this.isOpenedInOtherGroup(editor)) {
-			return false; // editor is still editable somewhere else
+		return !this.isOpenedInOtherGroup(editor);
+	}
+
+	private async doHandleCloseConfirmation(editor: EditorInput, options?: { skipAutoSave: boolean }): Promise<boolean /* veto */> {
+		if (!this.shouldConfirmCloseInGroup(editor)) {
+			return false; // no veto
 		}
 
 		// In some cases trigger save before opening the dialog depending
@@ -2081,7 +2101,7 @@ export class EditorGroupView extends Themable implements IEditorGroupView {
 		}
 
 		// Check for confirmation and veto
-		const veto = await this.handleCloseConfirmation(editors.slice(0));
+		const veto = await this.handleCloseConfirmation(editors.slice(0), editors.length === 1);
 		if (veto) {
 			return false;
 		}

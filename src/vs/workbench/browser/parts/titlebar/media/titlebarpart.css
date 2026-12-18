@@ -496,6 +496,14 @@
 	margin-left: auto;
 }
 
+.monaco-workbench.web .part.titlebar > .titlebar-container > .titlebar-right > .action-toolbar-container {
+	margin-right: var(--vscode-spacing-size80);
+
+	@media (display-mode: window-controls-overlay) {
+		margin-right: 0;
+	}
+}
+
 .monaco-workbench.mac:not(.web) .part.titlebar > .titlebar-container > .titlebar-right > .action-toolbar-container,
 .monaco-workbench.mac:not(.web) .part.titlebar > .titlebar-container > .titlebar-right > .update-toolbar-container {
 	position: relative;

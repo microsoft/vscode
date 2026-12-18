@@ -15,6 +15,12 @@ import { localize } from '../../../../nls.js';
 /** Toggles the side pane (editor area and auxiliary bar). Registered in `baseSessionLayoutController.ts`. */
 export const TOGGLE_SIDE_PANEL_COMMAND_ID = 'workbench.action.agentToggleSidePanel';
 
+/** Maximizes the editor area of the desktop side pane over the Sessions list and the chat. Registered in `editor.contribution.ts`. */
+export const MAXIMIZE_EDITOR_AREA_COMMAND_ID = 'workbench.action.agentSessions.maximizeMainEditorPart';
+
+/** Restores the maximized editor area of the desktop side pane. Registered in `editor.contribution.ts`. */
+export const RESTORE_EDITOR_AREA_COMMAND_ID = 'workbench.action.agentSessions.restoreMainEditorPart';
+
 /** Opens the session's Desktop tab. Registered in `sessionDesktop.contribution.ts`. */
 export const OPEN_SESSION_DESKTOP_COMMAND_ID = 'workbench.action.agentSessions.openDesktop';
 

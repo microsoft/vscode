@@ -94,7 +94,7 @@ suite('Webview shell messaging', () => {
 		assert.strictEqual(targetAtCommand, body);
 	});
 
-	test('coalesces trusted mouse movement and captures events in both shell and content windows', () => {
+	test('coalesces trusted mouse activity, including presses and releases, and captures events in both shell and content windows', () => {
 		const compiledDir = FileAccess.asFileUri('vs/workbench/contrib/webview/test/node').fsPath;
 		const sourceDir = resolve(compiledDir).replaceAll('\\', '/').replace('/out/vs/workbench/', '/src/vs/workbench/');
 		const html = readFileSync(join(sourceDir, '../../browser/pre/index.html'), 'utf8');
@@ -106,34 +106,38 @@ suite('Webview shell messaging', () => {
 		const handler = html.slice(start + startMarker.length, end);
 		const frames: FrameRequestCallback[] = [];
 		const messages: { channel: string; data: WebviewMouseActivity }[] = [];
-		const handleMouseMove: (event: MouseEvent) => void = new Function('window', 'hostMessaging', `${handler}\nreturn handleMouseMove;`)(
+		const handleMouseActivity: (event: MouseEvent) => void = new Function('window', 'hostMessaging', `${handler}\nreturn handleMouseActivity;`)(
 			{ requestAnimationFrame: (callback: FrameRequestCallback) => frames.push(callback) },
 			{ postMessage: (channel: string, data: WebviewMouseActivity) => messages.push({ channel, data }) },
 		);
-		const event = (screenX: number, isTrusted = true) => upcastPartial<MouseEvent>({
+		const event = (screenX: number, isTrusted = true, buttons = 1) => upcastPartial<MouseEvent>({
 			isTrusted, screenX, screenY: 50, clientX: screenX - 10, clientY: 40,
-			button: 0, buttons: 1, altKey: false, ctrlKey: true, metaKey: false, shiftKey: true
+			button: 0, buttons, altKey: false, ctrlKey: true, metaKey: false, shiftKey: true
 		});
-		handleMouseMove(event(100));
-		handleMouseMove(event(101));
+		handleMouseActivity(event(100));
+		handleMouseActivity(event(101));
 		assert.strictEqual(frames.length, 1);
 		frames.shift()!(0);
-		handleMouseMove(event(101));
-		handleMouseMove(event(200, false));
+		handleMouseActivity(event(101));
+		handleMouseActivity(event(200, false));
 		const ignoredFrames = frames.length;
-		handleMouseMove(event(102));
+		handleMouseActivity(event(102));
 		assert.strictEqual(frames.length, 1);
 		frames.shift()!(0);
+		// A release without moving.
+		handleMouseActivity(event(102, true, 0));
+		frames.shift()!(0);
+		const capture = (target: string) => ['mousemove', 'mousedown', 'mouseup'].every(type => html.includes(`${target}.addEventListener('${type}', handleMouseActivity, true);`));
 		assert.deepStrictEqual({
 			ignoredFrames,
 			messages,
-			shellCapture: html.includes('window.addEventListener(\'mousemove\', handleMouseMove, true);'),
-			contentCapture: html.includes('contentWindow.addEventListener(\'mousemove\', handleMouseMove, true);'),
+			shellCapture: capture('window'),
+			contentCapture: capture('contentWindow'),
 		}, {
 			ignoredFrames: 0,
-			messages: [101, 102].map(screenX => ({
+			messages: [[101, 1], [102, 1], [102, 0]].map(([screenX, buttons]) => ({
 				channel: 'did-mouse-move',
-				data: { screenX, screenY: 50 }
+				data: { screenX, screenY: 50, buttons }
 			})),
 			shellCapture: true,
 			contentCapture: true,
@@ -327,6 +331,22 @@ suite('Webview shell messaging', () => {
 		});
 
 		assert.deepStrictEqual(results, [[], ['focus window', 'selectAll']]);
+	});
+
+	test('forwards wheel ticks alongside pixel deltas unless the frame is scrolling', () => {
+		const compiledDir = FileAccess.asFileUri('vs/workbench/contrib/webview/test/node').fsPath;
+		const sourceDir = resolve(compiledDir).replaceAll('\\', '/').replace('/out/vs/workbench/', '/src/vs/workbench/');
+		const html = readFileSync(join(sourceDir, '../../browser/pre/index.html'), 'utf8');
+		const handler = html.match(/const handleWheel = \(event\) => \{[\s\S]*?\r?\n\t{2}\};/)?.[0];
+		assert.ok(handler);
+		const posted: unknown[] = [];
+		const hostMessaging = { postMessage: (channel: string, data: unknown) => posted.push({ channel, data }) };
+		const tick = { type: 'wheel', shiftKey: true, altKey: true, deltaMode: 0, deltaX: 0, deltaY: 100, deltaZ: 0, wheelDelta: -120, wheelDeltaX: 0, wheelDeltaY: -120, detail: 0 };
+		const handle = new Function('hostMessaging', 'isHandlingScroll', 'event', `${handler}\nhandleWheel(event);`);
+		handle(hostMessaging, true, tick);
+		assert.deepStrictEqual(posted, []);
+		handle(hostMessaging, false, tick);
+		assert.deepStrictEqual(posted, [{ channel: 'did-scroll-wheel', data: tick }]);
 	});
 
 	test('matches the preload script CSP hash', () => {

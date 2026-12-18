@@ -7,6 +7,7 @@ import assert from 'assert';
 import { $, Dimension } from '../../../../../base/browser/dom.js';
 import { mainWindow } from '../../../../../base/browser/window.js';
 import { DeferredPromise } from '../../../../../base/common/async.js';
+import { CancellationTokenSource } from '../../../../../base/common/cancellation.js';
 import { Emitter, Event } from '../../../../../base/common/event.js';
 import { DisposableStore, toDisposable } from '../../../../../base/common/lifecycle.js';
 import { ThemeIcon } from '../../../../../base/common/themables.js';
@@ -118,13 +119,37 @@ suite('Debug - Disassembly View', () => {
 		const address = BigInt(currentReference);
 		const breakpointOptions = { instructionReference: previousReference, offset: 4, address, canPersist: false };
 		model.addInstructionBreakpoint(breakpointOptions);
+		const delayedDisassembly = new DeferredPromise<Awaited<ReturnType<IDebugSession['disassemble']>>>();
+		let delayFirst4000Request = true;
 
 		const thread = upcastPartial<IThread>({ getTopStackFrame: (): IStackFrame => stackFrame });
 		const stackFrame = upcastPartial<IStackFrame>({ thread, instructionPointerReference: currentReference });
 		const session = upcastPartial<IDebugSession>({
 			disassemble: async (reference, _offset, instructionOffset, instructionCount) => {
-				if (reference !== currentReference) {
+				if (reference === '0x4000' && delayFirst4000Request) {
+					delayFirst4000Request = false;
+					return delayedDisassembly.p;
+				}
+				if (reference === '0xdead') {
 					return undefined;
+				}
+				if (reference === '0x3000') {
+					const referenceAddress = BigInt(reference);
+					return Array.from({ length: instructionCount }, (_, index) => {
+						const offset = instructionOffset + index;
+						return {
+							address: '0x' + (referenceAddress + BigInt(offset * 4)).toString(16),
+							instruction: 'nop',
+							presentationHint: offset === 0 ? 'invalid' as const : 'normal' as const,
+						};
+					});
+				}
+				if (reference !== currentReference) {
+					const referenceAddress = BigInt(reference);
+					return Array.from({ length: instructionCount }, (_, index) => {
+						const offset = instructionOffset + index;
+						return { address: '0x' + (referenceAddress + BigInt(offset * 4)).toString(16), instruction: 'nop' };
+					});
 				}
 				return Array.from({ length: instructionCount }, (_, index) => {
 					const offset = instructionOffset + index;
@@ -177,5 +202,18 @@ suite('Debug - Disassembly View', () => {
 
 		model.addInstructionBreakpoint(breakpointOptions);
 		assert.ok(icon.matches(ThemeIcon.asCSSSelector(breakpoint.regular)), 'Adding a breakpoint should restore the marker');
+
+		const navigationResults = [
+			await view.goToInstructionAndOffset('0x2000', 0, true),
+			await view.goToInstructionAndOffset('0xdead', 0, true),
+			await view.goToInstructionAndOffset('0x3000', 0, true),
+		];
+		const cancellationTokenSource = store.add(new CancellationTokenSource());
+		const cancelledNavigation = view.goToInstructionAndOffset('0x4000', 0, true, cancellationTokenSource.token);
+		cancellationTokenSource.cancel();
+		delayedDisassembly.complete([{ address: '0x4000', instruction: 'nop' }]);
+		navigationResults.push(await cancelledNavigation);
+
+		assert.deepStrictEqual([navigationResults, view.focusedAddressAndOffset?.address], [[true, false, false, false], 0x2000n]);
 	});
 });

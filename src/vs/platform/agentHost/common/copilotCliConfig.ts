@@ -82,6 +82,8 @@ export const enum CopilotCliConfigKey {
 	CompactionAtRunEnd = 'compactionAtRunEnd',
 	/** Runtime context management variant for Copilot SDK sessions; empty uses the runtime default. */
 	ContextManagementVariant = 'contextManagementVariant',
+	/** Runtime Next Action Prediction rollout for Copilot SDK sessions, `on` or `off`; empty uses the runtime default. */
+	NextActionPredictionRollout = 'nextActionPredictionRollout',
 	/** Send recent user messages to CAPI so HydraFusion scores short follow-ups in context. Off by default. */
 	HydraFusionHistoryScoring = 'hydraFusionHistoryScoring',
 	/** Offer the runtime's client-side `run_program` tool for programmatic tool calling. Off by default. */
@@ -196,6 +198,8 @@ export const copilotAdaptivePromptCacheVariants = ['off', 'ttl_select', 'ttl_sel
 export const CopilotCompactionAtRunEndEnabledSettingId = 'chat.copilot.compactionAtRunEnd.enabled';
 
 export const CopilotContextManagementVariantSettingId = 'chat.copilot.contextManagement.variant';
+
+export const CopilotNextActionPredictionRolloutSettingId = 'chat.copilot.nextActionPrediction.rollout';
 
 export const CopilotHydraFusionHistoryScoringEnabledSettingId = 'chat.copilot.hydraFusion.historyScoring.enabled';
 
@@ -479,6 +483,13 @@ export const copilotCliConfigSchema = createSchema({
 		title: localize('agentHost.config.compactionAtRunEnd.title', "Compaction at Run End"),
 		description: localize('agentHost.config.compactionAtRunEnd.description', "When enabled, Copilot SDK sessions start a due conversation compaction when the agent finishes its reply, while the prompt cache is still warm."),
 		default: false,
+	}),
+	[CopilotCliConfigKey.NextActionPredictionRollout]: schemaProperty<string>({
+		type: 'string',
+		title: localize('agentHost.config.nextActionPredictionRollout.title', "Next Action Prediction Rollout"),
+		description: localize('agentHost.config.nextActionPredictionRollout.description', "Turns the runtime's Next Action Prediction rollout on or off for Copilot SDK sessions. Empty uses the runtime default."),
+		enum: ['', 'on', 'off'],
+		default: '',
 	}),
 	[CopilotCliConfigKey.ContextManagementVariant]: schemaProperty<string>({
 		type: 'string',

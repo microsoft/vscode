@@ -3714,6 +3714,7 @@ suite('ChatListRenderer', () => {
 			['--vscode-chat-font-size-body-xs', '0.846em'],
 			['--vscode-chat-requestBorder', 'rgba(255, 255, 255, 0.1)'],
 			['--vscode-descriptionForeground', '#8c8c8c'],
+			['--chat-pill-height', '18px'],
 		]) {
 			container.style.setProperty(token, value);
 		}
@@ -17395,6 +17396,63 @@ suite('ChatListRenderer', () => {
 			}, {
 				explained: ['Explain what this terminal command will do. Do not run it.\n\n`cd packages/server && npm ci`'],
 				state: IChatToolInvocation.StateKind.WaitingForConfirmation,
+			});
+		});
+
+		test('Accept and Skip do not fall through to a tool behind a question', () => {
+			const context = createConfirmationRenderer();
+			store.add(registerChatToolActions());
+			const tool = createPendingTool('check');
+			context.model.acceptResponseProgress(context.request, tool);
+			const carousel = context.carousel!;
+			const question = store.add(context.instantiationService.createInstance(ChatQuestionCarouselPart,
+				new ChatQuestionCarouselData([{ id: 'q', type: 'text', title: 'Which file?' }], true, 'question'), undefined,
+				{ shouldAutoFocus: false, onSubmit: () => assert.fail('Question submitted') }));
+			carousel.addQuestion(question);
+			carousel.domNode.querySelector<HTMLElement>('[aria-label="Next Request"]')!.click();
+			for (const id of [AcceptToolConfirmationActionId, SkipToolConfirmationActionId]) {
+				const command = CommandsRegistry.getCommand(id)!;
+				context.instantiationService.invokeFunction(accessor => command.handler(accessor, { sessionResource: context.model.sessionResource }));
+			}
+			const visible = question.domNode.isConnected;
+			carousel.removeQuestion(question);
+			assert.deepStrictEqual({
+				visible, pending: tool.state.get().type, active: carousel.activeToolConfirmation?.toolCallId,
+			}, { visible: true, pending: IChatToolInvocation.StateKind.WaitingForConfirmation, active: 'check' });
+		});
+
+		test('paging past a multi-question draft preserves its position and limits bulk approval to a tools-only carousel', () => {
+			const context = createConfirmationRenderer();
+			const first = createPendingTool('first');
+			const second = createPendingTool('second');
+			context.model.acceptResponseProgress(context.request, first);
+			const carousel = context.carousel!;
+			const question = store.add(context.instantiationService.createInstance(ChatQuestionCarouselPart,
+				new ChatQuestionCarouselData([
+					{ id: 'file', type: 'text', title: 'Which file?' },
+					{ id: 'reason', type: 'text', title: 'Why?' },
+				], true, 'form'), undefined, { shouldAutoFocus: false, onSubmit: () => assert.fail('Question submitted') }));
+			carousel.addQuestion(question);
+			context.model.acceptResponseProgress(context.request, second);
+			const next = () => carousel.domNode.querySelector<HTMLElement>('[aria-label="Next Request"]')!.click();
+			const allowAll = () => carousel.domNode.querySelector<HTMLElement>('.chat-tool-carousel-allow-all-button')!;
+			const mixedBulkHidden = allowAll().offsetHeight === 0;
+			next();
+			question.navigateToNextQuestion();
+			context.getConfirmationEditor().setValue('In progress');
+			next();
+			const active = carousel.activeToolConfirmation?.toolCallId;
+			carousel.domNode.querySelector<HTMLElement>('[aria-label="Previous Request"]')!.click();
+			const draft = context.getConfirmationEditor().getValue();
+			const title = question.domNode.querySelector('.chat-question-title')?.textContent?.trim();
+			carousel.removeQuestion(question);
+			const bulkVisible = allowAll().offsetHeight > 0;
+			allowAll().click();
+			assert.deepStrictEqual({
+				mixedBulkHidden, active, title, draft, bulkVisible, states: [first, second].map(tool => tool.state.get().type),
+			}, {
+				mixedBulkHidden: true, active: 'second', title: 'Why?', draft: 'In progress', bulkVisible: true,
+				states: [IChatToolInvocation.StateKind.Executing, IChatToolInvocation.StateKind.Executing],
 			});
 		});
 

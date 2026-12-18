@@ -8,6 +8,7 @@ import { Emitter, Event } from '../../../../../../base/common/event.js';
 import { URI } from '../../../../../../base/common/uri.js';
 import { mock } from '../../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
+import { ICommentService } from '../../../../comments/browser/commentService.js';
 import { IPlanReviewFeedbackService } from '../../../../chat/browser/planReviewFeedback/planReviewFeedbackService.js';
 import { AgentEditorCommentsBridge } from '../../../../../services/agentEditorComments/common/agentEditorComments.js';
 import { AgentEditorCommentsProviderContribution } from '../../../browser/agentFeedback/agentEditorCommentsProvider.js';
@@ -45,7 +46,7 @@ suite('AgentEditorCommentsProviderContribution', () => {
 			override readonly onDidChangePlanReviewScope = Event.None;
 		}();
 		const bridge = store.add(new AgentEditorCommentsBridge());
-		store.add(new AgentEditorCommentsProviderContribution(feedbackService, planReviewFeedbackService, bridge));
+		store.add(new AgentEditorCommentsProviderContribution(feedbackService, planReviewFeedbackService, bridge, new class extends mock<ICommentService>() { }()));
 
 		assert.deepStrictEqual(
 			{
@@ -91,7 +92,7 @@ suite('AgentEditorCommentsProviderContribution', () => {
 			override readonly onDidChangePlanReviewScope = Event.None;
 		}();
 		const bridge = store.add(new AgentEditorCommentsBridge());
-		store.add(new AgentEditorCommentsProviderContribution(feedbackService, planReviewFeedbackService, bridge));
+		store.add(new AgentEditorCommentsProviderContribution(feedbackService, planReviewFeedbackService, bridge, new class extends mock<ICommentService>() { }()));
 
 		const events: string[] = [];
 		store.add(bridge.onDidChangeComments(() => events.push(`comments:${bridge.getCommentIds(resource).join(',')}`)));
@@ -140,7 +141,7 @@ suite('AgentEditorCommentsProviderContribution', () => {
 			override readonly onDidChangePlanReviewScope = Event.None;
 		}();
 		const bridge = store.add(new AgentEditorCommentsBridge());
-		store.add(new AgentEditorCommentsProviderContribution(feedbackService, planReviewFeedbackService, bridge));
+		store.add(new AgentEditorCommentsProviderContribution(feedbackService, planReviewFeedbackService, bridge, new class extends mock<ICommentService>() { }()));
 
 		bridge.deleteComment(resource, 'agentFeedback:resolved');
 

@@ -3819,18 +3819,24 @@ export class CommandCenter {
 	}
 
 	@command('git.deleteWorktree2', { repository: true, repositoryFilter: ['worktree'] })
-	async deleteWorktree(repository: Repository): Promise<void> {
-		if (!repository.dotGit.commonPath) {
-			return;
-		}
+	async deleteWorktree(repository: Repository, ...args: SourceControl[]): Promise<void> {
+		const otherRepositories = args
+			.map(sourceControl => this.model.getRepository(sourceControl))
+			.filter(isDefined);
 
-		const mainRepository = this.model.getRepository(path.dirname(repository.dotGit.commonPath));
-		if (!mainRepository) {
-			await window.showErrorMessage(l10n.t('You cannot delete the worktree you are currently in. Please switch to the main repository first.'), { modal: true });
-			return;
-		}
+		for (const worktree of [repository, ...otherRepositories]) {
+			if (!worktree.dotGit.commonPath) {
+				continue;
+			}
 
-		await mainRepository.deleteWorktree(repository.root);
+			const mainRepository = this.model.getRepository(path.dirname(worktree.dotGit.commonPath));
+			if (!mainRepository) {
+				await window.showErrorMessage(l10n.t('You cannot delete the worktree you are currently in. Please switch to the main repository first.'), { modal: true });
+				return;
+			}
+
+			await mainRepository.deleteWorktree(worktree.root);
+		}
 	}
 
 	@command('git.openWorktree', { repository: true })

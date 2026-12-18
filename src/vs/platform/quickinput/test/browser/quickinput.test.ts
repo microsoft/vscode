@@ -584,6 +584,34 @@ suite('QuickInput', () => { // https://github.com/microsoft/vscode/issues/147543
 		assert.deepStrictEqual(active, [['hit one'], ['hit two'], ['hit one']]);
 	});
 
+	test('moving up from the first item reveals the final item below an action header', () => {
+		controller.layout({ height: 500, width: 600 }, 0);
+		const picker = store.add(controller.createQuickPick({ useSeparators: true }));
+		const first = { label: 'First' };
+		const last = { label: 'Last' };
+		picker.items = [
+			first,
+			...Array.from({ length: 30 }, (_, index) => ({ label: `Item ${index}` })),
+			{ type: 'separator', label: 'Actions', buttons: [{ iconClass: 'codicon-add', tooltip: 'Add' }] },
+			last,
+		];
+		picker.show();
+		const list = fixture.querySelector<HTMLElement>('.quick-input-list > .monaco-list')!;
+		const tree = getRegisteredLists().find(widget => widget.getHTMLElement() === list);
+		if (!(tree instanceof ObjectTree)) {
+			throw new Error('Expected the Quick Input tree');
+		}
+		const initiallyActive = picker.activeItems;
+
+		picker.focus(QuickPickFocus.Previous);
+
+		assert.deepStrictEqual({
+			initiallyActive,
+			active: picker.activeItems,
+			revealed: tree.getRelativeTop(tree.getFocus()[0]) !== null,
+		}, { initiallyActive: [first], active: [last], revealed: true });
+	});
+
 	test('previous section distinguishes an action section interior, first item, and header', () => {
 		controller.layout({ height: 500, width: 600 }, 0);
 		const picker = store.add(controller.createQuickPick({ useSeparators: true }));
