@@ -75,6 +75,7 @@ export class DebugSession implements IDebugSession {
 	});
 	private passFocusScheduler: RunOnceScheduler;
 	private lastContinuedThreadId: number | undefined;
+	private readonly steppingThreadIds = new Set<number>();
 	private repl: ReplModel;
 	private stoppedDetails: IRawStoppedDetails[] = [];
 	private readonly pendingStoppedDetails = new Set<IRawStoppedDetails>();
@@ -765,6 +766,7 @@ export class DebugSession implements IDebugSession {
 		}
 
 		this.setLastSteppingGranularity(threadId, granularity);
+		this.steppingThreadIds.add(threadId);
 		await this.raw.next({ threadId, granularity });
 	}
 
@@ -775,6 +777,7 @@ export class DebugSession implements IDebugSession {
 		}
 
 		this.setLastSteppingGranularity(threadId, granularity);
+		this.steppingThreadIds.add(threadId);
 		await this.raw.stepIn({ threadId, targetId, granularity });
 	}
 
@@ -785,6 +788,7 @@ export class DebugSession implements IDebugSession {
 		}
 
 		this.setLastSteppingGranularity(threadId, granularity);
+		this.steppingThreadIds.add(threadId);
 		await this.raw.stepOut({ threadId, granularity });
 	}
 
@@ -795,6 +799,7 @@ export class DebugSession implements IDebugSession {
 		}
 
 		this.setLastSteppingGranularity(threadId, granularity);
+		this.steppingThreadIds.add(threadId);
 		await this.raw.stepBack({ threadId, granularity });
 	}
 
@@ -804,6 +809,7 @@ export class DebugSession implements IDebugSession {
 			throw new Error(localize('noDebugAdapter', "No debugger available, can not send '{0}'", 'continue'));
 		}
 
+		this.steppingThreadIds.delete(threadId);
 		await this.raw.continue({ threadId });
 	}
 
@@ -813,6 +819,7 @@ export class DebugSession implements IDebugSession {
 			throw new Error(localize('noDebugAdapter', "No debugger available, can not send '{0}'", 'reverse continue'));
 		}
 
+		this.steppingThreadIds.delete(threadId);
 		await this.raw.reverseContinue({ threadId });
 	}
 
@@ -1217,9 +1224,12 @@ export class DebugSession implements IDebugSession {
 				return Promise.resolve();
 			});
 
-			// We need to pass focus to other sessions / threads with a timeout in case a quick stop event occurs #130321
+			// We need to pass focus to other sessions / threads with a timeout in case a quick stop event occurs #130321,
+			// but a stepping thread keeps focus however long the step takes #322448
 			this.lastContinuedThreadId = allThreads ? undefined : event.body.threadId;
-			this.passFocusScheduler.schedule();
+			if (!this.steppingThreadIds.has(event.body.threadId)) {
+				this.passFocusScheduler.schedule();
+			}
 			this._onDidChangeState.fire();
 		}));
 
@@ -1411,6 +1421,11 @@ export class DebugSession implements IDebugSession {
 
 	private async handleStop(event: IRawStoppedDetails) {
 		this.passFocusScheduler.cancel();
+		if (event.allThreadsStopped || typeof event.threadId !== 'number') {
+			this.steppingThreadIds.clear();
+		} else {
+			this.steppingThreadIds.delete(event.threadId);
+		}
 		for (const stoppedDetails of this.pendingStoppedDetails) {
 			if (typeof event.threadId === 'number' && (stoppedDetails.allThreadsStopped || stoppedDetails.threadId === event.threadId)) {
 				let supersededThreadIds = this.supersededStoppedThreadIds.get(stoppedDetails);
@@ -1454,8 +1469,9 @@ export class DebugSession implements IDebugSession {
 					const focus = async () => {
 						if (focusedThreadDoesNotExist || (!event.preserveFocusHint && thread.getCallStack().length)) {
 							const focusedStackFrame = this.debugService.getViewModel().focusedStackFrame;
-							if (!focusedStackFrame || focusedStackFrame.thread.session === this) {
-								// Only take focus if nothing is focused, or if the focus is already on the current session
+							// Take focus if nothing is focused, if the focus is already on the current session,
+							// or if this thread hit a breakpoint or exception
+							if (!focusedStackFrame || focusedStackFrame.thread.session === this || stoppedOnBreakpointOrException(thread.stoppedDetails?.reason)) {
 								const preserveFocus = !this.configurationService.getValue<IDebugConfiguration>('debug').focusEditorOnBreak;
 								await this.debugService.focusStackFrame(undefined, thread, undefined, { preserveFocus });
 							}
@@ -1668,6 +1684,23 @@ export class DebugSession implements IDebugSession {
 		if (isImportant) {
 			this.notificationService.notify({ message: data.output.toString(), severity: data.sev, source: this.name });
 		}
+	}
+}
+
+/**
+ * Returns whether the given stopped reason indicates that a thread hit a breakpoint
+ * (of any kind) or an exception. Such stops take focus even from another session.
+ */
+function stoppedOnBreakpointOrException(reason: string | undefined): boolean {
+	switch (reason) {
+		case 'breakpoint':
+		case 'function breakpoint':
+		case 'data breakpoint':
+		case 'instruction breakpoint':
+		case 'exception':
+			return true;
+		default:
+			return false;
 	}
 }
 

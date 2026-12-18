@@ -4,11 +4,15 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import { timeout } from '../../../../../base/common/async.js';
 import { Emitter, Event } from '../../../../../base/common/event.js';
+import { upcastDeepPartial, upcastPartial } from '../../../../../base/test/common/mock.js';
+import { runWithFakedTimers } from '../../../../../base/test/common/timeTravelScheduler.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { DebugSession, ThreadStatusScheduler } from '../../browser/debugSession.js';
 import { RawDebugSession } from '../../browser/rawDebugSession.js';
 import { MockDebugAdapter } from '../common/mockDebug.js';
+import { IDebugService, IStackFrame, IViewModel } from '../../common/debug.js';
 import { DebugCompoundRoot } from '../../common/debugCompoundRoot.js';
 import { ExceptionBreakpoint } from '../../common/debugModel.js';
 import { createTestSession } from './callStack.test.js';
@@ -476,4 +480,66 @@ suite('DebugSession - stopAll compound', () => {
 
 		assert.deepStrictEqual([afterSingle, compoundStops], [0, 1]);
 	});
+});
+
+suite('DebugSession - focus', () => {
+	const ds = ensureNoDisposablesAreLeakedInTestSuite();
+
+	function createSession(viewModel: (session: DebugSession) => Partial<IViewModel>) {
+		const model = createMockDebugModel(ds);
+		let focusChanges = 0;
+		const debugService = upcastPartial<IDebugService>({
+			getModel: () => model,
+			getViewModel: (): IViewModel => upcastPartial<IViewModel>({ updateViews: () => { }, ...viewModel(session) }),
+			focusStackFrame: async () => { focusChanges++; },
+		});
+		const session: DebugSession = ds.add(createTestSession(model, undefined, undefined, undefined, debugService));
+		model.addSession(session);
+		const adapter = ds.add(new class extends MockDebugAdapter {
+			override sendMessage(message: DebugProtocol.ProtocolMessage): void {
+				const request = message as DebugProtocol.Request;
+				if (request.command === 'threads') {
+					this.sendResponseBody(request, { threads: [{ id: 1, name: 'first' }, { id: 2, name: 'second' }] });
+				} else if (request.command === 'stackTrace') {
+					this.sendResponseBody(request, { stackFrames: [{ id: 1, name: 'main', line: 1, column: 1 }], totalFrames: 1 });
+				} else if (request.command === 'continue') {
+					this.sendResponseBody(request, { allThreadsContinued: false });
+				} else {
+					super.sendMessage(message);
+				}
+			}
+		});
+		session.initializeForTest(ds.add(new RawDebugSession(adapter, undefined!, '', '', undefined!, undefined!, undefined!, undefined!)));
+		const stop = async (reason: string) => {
+			const stopped = Event.toPromise(session.onDidChangeState);
+			adapter.sendEventBody('stopped', { reason, threadId: 1, allThreadsStopped: true });
+			await stopped;
+		};
+		return { session, stop, focusChanges: () => focusChanges };
+	}
+
+	test('a stepping thread keeps focus, a continued thread passes it to a stopped thread', () => runWithFakedTimers({}, async () => {
+		const results = [];
+		for (const resume of [(s: DebugSession) => s.next(1), (s: DebugSession) => s.continue(1)]) {
+			const { session, stop, focusChanges } = createSession(s => ({ focusedThread: s.getThread(1) }));
+			await stop('pause');
+			const before = focusChanges();
+			await resume(session);
+			await timeout(1000);
+			results.push(focusChanges() - before);
+			await session.disconnect();
+		}
+		assert.deepStrictEqual(results, [0, 1]);
+	}));
+
+	test('a breakpoint takes focus from another session', () => runWithFakedTimers({}, async () => {
+		const results = [];
+		for (const reason of ['breakpoint', 'exception', 'pause', 'step']) {
+			const { session, stop, focusChanges } = createSession(() => ({ focusedStackFrame: upcastDeepPartial<IStackFrame>({ thread: { session: {} }, source: {} }) }));
+			await stop(reason);
+			results.push(focusChanges());
+			await session.disconnect();
+		}
+		assert.deepStrictEqual(results, [1, 1, 0, 0]);
+	}));
 });
