@@ -107,8 +107,10 @@
 	}
 }
 
-/* The icon search and the custom color picker share one cell, which fits the taller of them, so switching between them
-   keeps the panel's height. The one not shown is inert. */
+/*
+ * The icon search and the custom color picker share one cell, which fits the taller of them, so switching between them
+ * keeps the panel's height. The one not shown is inert.
+ */
 .appearance-panel .appearance-detail-views {
 	display: grid;
 
@@ -425,8 +427,10 @@
 	margin-top: 0;
 }
 
-/* The custom color picker fills the cell it shares with the icons, as tall as the host lets them be, rather than the
-   editor color picker's fixed height */
+/*
+ * The custom color picker fills the cell it shares with the icons, as tall as the host lets them be, rather than the
+ * editor color picker's fixed height
+ */
 .appearance-panel.appearance-combined-panel .appearance-color-section {
 	display: flex;
 	flex-direction: column;
