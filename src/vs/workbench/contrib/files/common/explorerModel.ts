@@ -170,7 +170,7 @@ export class ExplorerModel extends Disposable {
 		if (folder) {
 			return folder;
 		}
-		if (!this.roots[0]?.layout) {
+		if (!this.roots[0]?.layout && resource.scheme === Schemas.file) {
 			const workspaceFolder = this.contextService.getWorkspaceFolder(resource);
 			return workspaceFolder ? this.registrations.get(workspaceFolder.uri) : undefined;
 		}

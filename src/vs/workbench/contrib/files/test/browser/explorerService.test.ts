@@ -13,10 +13,11 @@ import { FuzzyScore } from '../../../../../base/common/filters.js';
 import { toDisposable } from '../../../../../base/common/lifecycle.js';
 import { dirname, extUriIgnorePathCase, joinPath } from '../../../../../base/common/resources.js';
 import { URI } from '../../../../../base/common/uri.js';
-import { mock } from '../../../../../base/test/common/mock.js';
+import { mock, upcastPartial } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { runWithFakedTimers } from '../../../../../base/test/common/virtualScheduling/index.js';
 import { IBulkEditService, ResourceFileEdit } from '../../../../../editor/browser/services/bulkEditService.js';
+import { IConfigurationChangeEvent } from '../../../../../platform/configuration/common/configuration.js';
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { FileChangesEvent, FileChangeType, FileOperation, FileOperationEvent, IResolveFileOptions } from '../../../../../platform/files/common/files.js';
 import { IUriIdentityService } from '../../../../../platform/uriIdentity/common/uriIdentity.js';
@@ -40,6 +41,7 @@ import { BulkFileEdits } from '../../../bulkEdit/browser/bulkFileEdits.js';
 suite('Files - ExplorerService', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
 	let explorerService: ExplorerService;
+	let configurationService: TestConfigurationService;
 	let focusChanged: Emitter<boolean>;
 	let fileService: TestFileService;
 	let item: NewExplorerItem;
@@ -63,7 +65,7 @@ suite('Files - ExplorerService', () => {
 		failToStartEditing = false;
 		focusChanged = store.add(new Emitter<boolean>());
 		fileService = store.add(new TestFileService());
-		const configurationService = new TestConfigurationService({ explorer: { autoReveal: false } });
+		configurationService = new TestConfigurationService({ explorer: { autoReveal: false } });
 		const instantiationService = workbenchInstantiationService({
 			fileService: () => fileService,
 			configurationService: () => configurationService,
@@ -722,6 +724,28 @@ suite('Files - ExplorerService', () => {
 		assert.deepStrictEqual(calls, ['start editing', 'refresh']);
 	});
 
+	test('changing layouts cancels the displaced edit before replacing the tree input', async () => {
+		const inputChanged = new DeferredPromise<void>();
+		explorerService.registerView(new class extends mock<IExplorerView>() {
+			override async setEditable() { }
+			override async setTreeInput() {
+				calls.push('input');
+				await inputChanged.complete();
+			}
+		});
+		await explorerService.setEditable(file, {
+			validationMessage: () => null,
+			onFinish: async (_, success) => {
+				await explorerService.setEditable(file, null);
+				calls.push(success ? 'save' : 'cancel');
+			}
+		});
+		await configurationService.setUserConfiguration('explorer.workspaceFolderLayout', 'nested');
+		configurationService.onDidChangeConfigurationEmitter.fire(upcastPartial<IConfigurationChangeEvent>({ affectsConfiguration: key => key === 'explorer.workspaceFolderLayout' }));
+		await inputChanged.p;
+		assert.deepStrictEqual({ calls, editing: explorerService.isEditable(undefined) }, { calls: ['cancel', 'input'], editing: false });
+	});
+
 	test('cancels the replaced edit session when another item starts editing', async () => {
 		const root = explorerService.roots[0];
 		const finished: { value: string; success: boolean }[] = [];
@@ -879,16 +903,19 @@ suite('Files - ExplorerService', () => {
 		});
 	}));
 
-	test('refreshes when a previously deleted root folder is restored', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+	test('refreshes when an empty root folder is deleted and restored', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
 		const root = explorerService.roots[0].resource;
 		fileService.fireFileChanges(new FileChangesEvent([{ resource: joinPath(dirname(root), 'outside-workspace'), type: FileChangeType.ADDED }], false));
 		await timeout(500);
 		const afterUnrelatedAdd = [...calls];
 
+		explorerService.roots[0].forgetChildren();
+		fileService.fireFileChanges(new FileChangesEvent([{ resource: root, type: FileChangeType.DELETED }], false));
+		await timeout(500);
 		fileService.fireFileChanges(new FileChangesEvent([{ resource: root, type: FileChangeType.ADDED }], false));
 		await timeout(500);
 
-		assert.deepStrictEqual({ afterUnrelatedAdd, calls }, { afterUnrelatedAdd: [], calls: ['refresh'] });
+		assert.deepStrictEqual({ afterUnrelatedAdd, calls }, { afterUnrelatedAdd: [], calls: ['refresh', 'refresh'] });
 	}));
 
 	for (const query of ['', 'ref=main']) {

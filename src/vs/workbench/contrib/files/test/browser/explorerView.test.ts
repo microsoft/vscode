@@ -197,6 +197,7 @@ suite('Files - ExplorerView', () => {
 			const displayed = model.roots.map(root => root.resource);
 			const exact = roots.map(uri => model.getWorkspaceFolder(uri, 'exact')?.uri);
 			const owner = model.findClosestRoot(joinPath(two, 'file'))?.resource;
+			const otherRevision = model.resolveWorkspaceFolder(joinPath(one.with({ query: 'ref=three' }), 'file'));
 			const child = joinPath(one, 'app');
 			context.setWorkspace(testWorkspace(trailing, one, child, child.with({ path: '/home/app/' }), two));
 			await setLayout('nested');
@@ -205,8 +206,8 @@ suite('Files - ExplorerView', () => {
 			const nested = model.roots.map(root => root.resource);
 			const removal = model.getWorkspaceFolder(row.resource, 'exact')?.uri;
 			await setLayout('topLevel');
-			assert.deepStrictEqual({ displayed, exact, owner, nested, unrelated, label: row.workspaceFolderInfo?.uri, removal, topLevel: model.roots.map(root => root.resource) }, {
-				displayed: roots, exact: roots, owner: two, nested: [one, two], unrelated: [], label: child, removal: child, topLevel: [one, child, two]
+			assert.deepStrictEqual({ displayed, exact, owner, otherRevision, nested, unrelated, label: row.workspaceFolderInfo?.uri, removal, topLevel: model.roots.map(root => root.resource) }, {
+				displayed: roots, exact: roots, owner: two, otherRevision: null, nested: [one, two], unrelated: [], label: child, removal: child, topLevel: [one, child, two]
 			});
 		});
 
@@ -1018,16 +1019,19 @@ suite('Files - ExplorerView', () => {
 
 		test('preserves the background context menu', async () => {
 			tree.setSelection([first, second]);
-
+			contextService.setWorkspace(testWorkspace(root.resource));
+			await showContextMenu(null);
+			const single = menu?.menuActionOptions?.arg;
+			contextService.setWorkspace(testWorkspace(root.resource, folder.resource));
 			await showContextMenu(null);
 
 			assert.deepStrictEqual({
 				selection: tree.getSelection(),
-				menuTarget: menu?.menuActionOptions?.arg,
+				single, multiple: menu?.menuActionOptions?.arg,
 				menuSelection: menu?.getActionsContext?.(),
 			}, {
 				selection: [first, second],
-				menuTarget: root.resource,
+				single: root.resource, multiple: {},
 				menuSelection: [],
 			});
 		});

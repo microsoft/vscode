@@ -770,13 +770,13 @@ export class ExplorerView extends ViewPane implements IExplorerView {
 
 		const selection = this.tree.getSelection().filter(item => !item.isPlaceholder);
 
-		const roots = this.explorerService.roots; // If the click is outside of the elements pass the root resource if there is only one root. If there are multiple roots pass empty object.
 		let arg: URI | {};
 		if (stat instanceof ExplorerItem) {
 			const compressedControllers = this.renderer.getCompressedNavigationController(stat);
 			arg = (compressedControllers?.length ? compressedControllers[0].current : stat).workspaceFolderUri;
 		} else {
-			arg = roots.length === 1 ? roots[0].workspaceFolderUri : {};
+			const { folders } = this.contextService.getWorkspace();
+			arg = folders.length === 1 ? folders[0].uri : {};
 		}
 
 		this.contextMenuService.showContextMenu({

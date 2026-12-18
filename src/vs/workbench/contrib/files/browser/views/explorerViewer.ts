@@ -53,6 +53,7 @@ import { IEditableData } from '../../../../common/views.js';
 import { InlineEditInputBox } from '../../../../browser/parts/views/inlineEditInputBox.js';
 import { EditorInput } from '../../../../common/editor/editorInput.js';
 import { IUriIdentityService } from '../../../../../platform/uriIdentity/common/uriIdentity.js';
+import { ILogService } from '../../../../../platform/log/common/log.js';
 import { ResourceFileEdit } from '../../../../../editor/browser/services/bulkEditService.js';
 import { IExplorerService } from '../files.js';
 import { BrowserFileUpload, canMergeFolders, confirmMergeOrReplace, ExternalFileImport, FolderConflictChoice, getMergeFileEdits, getMultipleFilesOverwriteConfirm } from '../fileImportExport.js';
@@ -294,6 +295,7 @@ export class ExplorerFindProvider implements IAsyncFindProvider<ExplorerItem> {
 		@IProgressService private readonly progressService: IProgressService,
 		@IExplorerService private readonly explorerService: IExplorerService,
 		@IUriIdentityService private readonly uriIdentityService: IUriIdentityService,
+		@ILogService private readonly logService: ILogService,
 		@IContextKeyService contextKeyService: IContextKeyService
 	) {
 		this.findHighlightTree = new ExplorerFindHighlightTree(uriIdentityService.extUri);
@@ -611,12 +613,15 @@ export class ExplorerFindProvider implements IAsyncFindProvider<ExplorerItem> {
 			try {
 				return !(await this.fileService.stat(directory)).isFile;
 			} catch (error) {
+				if (isCancellationError(error)) {
+					throw error;
+				}
 				const result = toFileOperationResult(error);
 				if (result === FileOperationResult.FILE_NOT_DIRECTORY) {
 					return false;
 				}
-				if (result !== FileOperationResult.FILE_NOT_FOUND && result !== FileOperationResult.FILE_PERMISSION_DENIED) {
-					throw error;
+				if (result !== FileOperationResult.FILE_NOT_FOUND) {
+					this.logService.trace('Explorer Find: unable to check workspace folder path', directory, error);
 				}
 			}
 			directory = dirname(directory);

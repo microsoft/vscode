@@ -329,16 +329,20 @@ suite('Find Provider - ExplorerView', () => {
 		await provider.endSession();
 	});
 
-	test('Find does not infer a project below a regular file', async () => {
+	test('Find keeps matches when a project is unavailable but never infers children below a file', async () => {
 		const file = joinPath(root.resource, 'file.txt');
+		const unavailable = joinPath(root.resource, 'file-project');
 		const files = disposables.add(new TestFileService());
 		files.stat = async resource => {
 			if (isEqual(resource, file)) {
 				return createFileStat(file);
 			}
+			if (isEqual(resource, unavailable)) {
+				throw new Error('ENAMETOOLONG');
+			}
 			throw new FileOperationError('Missing project', FileOperationResult.FILE_NOT_FOUND);
 		};
-		const { model, provider } = await createFindTree(testWorkspace(root.resource, joinPath(file, 'app')), async query => ({
+		const { model, provider } = await createFindTree(testWorkspace(root.resource, joinPath(file, 'app'), unavailable), async query => ({
 			results: query.filePattern === '**/*file*' && isEqual(query.folderQueries[0].folder, root.resource) ? [{ resource: file }] : [], messages: []
 		}), files);
 		provider.startSession();
@@ -347,7 +351,7 @@ suite('Find Provider - ExplorerView', () => {
 			const result = await provider.find(name, { matchType: TreeFindMatchType.Contiguous, findMode: TreeFindMode.Filter }, CancellationToken.None);
 			counts.push(result?.matchCount);
 		}
-		assert.deepStrictEqual({ counts, directory: model.findClosest(file)?.isDirectory }, { counts: [0, 1], directory: false });
+		assert.deepStrictEqual({ counts, directory: model.findClosest(file)?.isDirectory }, { counts: [0, 2], directory: false });
 		await provider.endSession();
 	});
 

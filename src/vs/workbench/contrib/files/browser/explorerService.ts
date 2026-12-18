@@ -129,7 +129,7 @@ export class ExplorerService implements IExplorerService {
 			// For DELETED and UPDATED events go through the explorer model and check if any of the items got affected
 			this.roots.forEach(r => {
 				if (this.view && !shouldRefresh) {
-					shouldRefresh = doesFileEventAffect(r, this.view, events, types);
+					shouldRefresh = events.some(e => e.contains(r.resource, FileChangeType.DELETED)) || doesFileEventAffect(r, this.view, events, types);
 				}
 			});
 			// For ADDED events we need to go through all the events and check if the explorer is already aware of some of them
@@ -177,8 +177,12 @@ export class ExplorerService implements IExplorerService {
 			}
 		}));
 		this.disposables.add(this.configurationService.onDidChangeConfiguration(e => this.onConfigurationUpdated(e)));
-		this.disposables.add(this.model.onDidChangeRoots(() => {
-			this.view?.setTreeInput();
+		this.disposables.add(this.model.onDidChangeRoots(async () => {
+			const edit = this.editable;
+			if (edit && !this.roots.includes(edit.stat.root)) {
+				await edit.data.onFinish(edit.stat.name, false);
+			}
+			await this.view?.setTreeInput();
 		}));
 
 		// Refresh explorer when window gets focus to compensate for missing file events #126817
