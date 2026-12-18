@@ -1672,6 +1672,29 @@ suite('observables', () => {
 	});
 
 	suite('disposableStores', () => {
+		test('unobserved derived releases dependencies and both stores when computation throws', () => {
+			const emitter = ds.add(new Emitter<void>());
+			const source = observableFromEvent(emitter.event, () => 1);
+			const error = new Error('Computation failed');
+			const disposed = { store: 0, delayedStore: 0 };
+			const computed = derived(reader => {
+				source.read(reader);
+				reader.store.add(toDisposable(() => disposed.store++));
+				reader.delayedStore.add(toDisposable(() => disposed.delayedStore++));
+				throw error;
+			});
+
+			let caughtError: unknown;
+			try {
+				computed.get();
+			} catch (e) {
+				caughtError = e;
+			}
+
+			assert.strictEqual(caughtError, error);
+			assert.deepStrictEqual({ hasListeners: emitter.hasListeners(), ...disposed }, { hasListeners: false, store: 1, delayedStore: 1 });
+		});
+
 		test('derived with store', () => {
 			const log = new Log();
 			const observable1 = observableValue('myObservableValue1', 0);
@@ -2034,6 +2057,40 @@ suite('observables', () => {
 
 			disp.dispose();
 			assert.deepStrictEqual(log.getAndClearEntries(), ['dispose a', 'dispose b', 'dispose c']);
+		});
+
+		test('duplicate keys share a store until their last occurrence is removed', () => {
+			const log = new Log();
+			const input = observableValue('input', ['a1', 'b1', 'c1']);
+			const mapped = mapObservableArrayCached(undefined, input, (item, store) => {
+				store.add(toDisposable(() => log.log(`dispose ${item}`)));
+				return item;
+			}, item => item[0]);
+			const observer = ds.add(keepObserved(mapped));
+			const first = mapped.get();
+
+			input.set(['a2', 'b2', 'b3'], undefined);
+			assert.deepStrictEqual(mapped.get(), ['a1', 'b1', 'b1']);
+			assert.deepStrictEqual(first, ['a1', 'b1', 'c1']);
+			assert.deepStrictEqual(log.getAndClearEntries(), ['dispose c1']);
+
+			input.set(['b4', 'c2'], undefined);
+			assert.deepStrictEqual(mapped.get(), ['b1', 'c2']);
+			assert.deepStrictEqual(log.getAndClearEntries(), ['dispose a1']);
+			observer.dispose();
+			assert.deepStrictEqual(log.getAndClearEntries(), ['dispose b1', 'dispose c2']);
+		});
+
+		test('a changed array includes current mapped values even in a strictly equal prefix', () => {
+			const input = observableValue('input', ['0', '1']);
+			const mapped = mapObservableArrayCached(undefined, input, item => Number(item));
+			ds.add(keepObserved(mapped));
+			const initial = mapped.get();
+
+			input.set(['-0', '1'], undefined);
+			assert.strictEqual(mapped.get(), initial);
+			input.set(['-0', '2'], undefined);
+			assert.deepStrictEqual(mapped.get(), [-0, 2]);
 		});
 
 		test('still disposes replaced items when mapped output values are equal', () => {

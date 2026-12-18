@@ -16058,6 +16058,7 @@ suite('AgentHostChatContribution', () => {
 									feedbackItems: [{
 										id: 'feedback-1',
 										text: 'Please simplify this.',
+										replies: ['Keep the guard.\nExplain why.'],
 										resourceUri: feedbackFile.toString(),
 										range: {
 											start: { line: 1, character: 2 },
@@ -16101,6 +16102,7 @@ suite('AgentHostChatContribution', () => {
 					feedbackItems: [{
 						id: 'feedback-1',
 						text: 'Please simplify this.',
+						replies: ['Keep the guard.\nExplain why.'],
 						resourceUri: feedbackFile.toString(),
 						range: { startLineNumber: 2, startColumn: 3, endLineNumber: 4, endColumn: 5 },
 					}],
@@ -16110,6 +16112,7 @@ suite('AgentHostChatContribution', () => {
 							feedbackItems: [{
 								id: 'feedback-1',
 								text: 'Please simplify this.',
+								replies: ['Keep the guard.\nExplain why.'],
 								resourceUri: feedbackFile.toString(),
 								range: {
 									start: { line: 1, character: 2 },
