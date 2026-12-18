@@ -59,7 +59,7 @@ import { getSessionPullRequestUrl, KNOWN_MODE_VALUES, omitAutomationSessionTempl
 import { parseUpstreamBranchName } from '../../../../../../platform/agentHost/common/agentHostGitService.js';
 import { isGitObjectId } from '../../../../../../platform/git/common/gitObjectId.js';
 import { filterSessionConfigValues, getChatConfigChain, getChatConfigWriteTarget, getEffectiveSessionApprovalValue, hasChatConfigProperties, isChatConfigProperty, mergeChatConfigChain, getSessionApprovalProperty, getSessionWorkspaceProperties, isSessionConfigWritable, readSessionApprovalLevel, readSessionIsolation, validateChatConfigWrite, validateSessionConfigWrite, writeSessionIsolation } from '../../../../../../platform/agentHost/common/sessionConfigProperties.js';
-import { ChatAgentFilesLocationsSettingId, ChatHookFilesLocationsSettingId, getChatSensitiveEditLocations, mergeChatSensitiveEditLocations, readChatSensitiveEditLocations, type IChatSensitiveEditLocation } from '../../../../../../platform/chat/common/chatSettings.js';
+import { ChatAgentFilesLocationsSettingId, ChatAgentSkillsLocationsSettingId, ChatHookFilesLocationsSettingId, getChatSensitiveEditLocations, mergeChatSensitiveEditLocations, readChatSensitiveEditLocations, type IChatSensitiveEditLocation } from '../../../../../../platform/chat/common/chatSettings.js';
 import { applyLegacyAutomationSessionConfig } from '../../../../../../platform/agentHost/common/automationConfig.js';
 import { migrateLegacyAutopilotConfig } from '../../../../../../platform/agentHost/common/agentHostSchema.js';
 import { ChatProvidersConfigKey, ChatProvidersSettingId, toAgentHostChatHarness } from '../../../../../../platform/agentHost/common/agentHostChatProviders.js';
@@ -141,7 +141,7 @@ import { IPullRequestIconCache } from '../../../browser/github/pullRequestIconCa
 import { computePullRequestIcon, GitHubPullRequestState } from '../../../common/github/types.js';
 import { getSessionRecordedPullRequests } from '../../../common/github/sessionGitHubReferences.js';
 import { mapProtocolStatus } from './agentHostDiffs.js';
-import { createActiveSessionSubscriptionObs, createChangesets, createChatChangesets, type IAgentHostChangeset, type IAgentHostCurrentTurnChanges } from './agentHostSessionChangesets.js';
+import { createActiveSessionSubscriptionObs, createChangesets, createChatChangesets, createChatCurrentTurnChangesObservable, type IAgentHostChangeset, type IAgentHostCurrentTurnChanges } from './agentHostSessionChangesets.js';
 import { isDefaultFolderIndex } from '../../../common/sessionFolders.js';
 import { getRepositoryScope, getSessionWorkingDirectories, readSessionWorkspaceConfig, recordsSessionFolderScopes, withSessionFolderState, withSessionWorkspaceConfig } from './agentHostSessionFolders.js';
 import { createSessionOutputObs, ISessionOutputObs } from './agentHostSessionFiles.js';
@@ -3010,7 +3010,11 @@ export class AgentHostSessionAdapter extends Disposable implements ISession {
 			meta = withSessionInitiator(meta, initiator);
 		}
 		const metaChanged = !equals(this._meta, meta);
-		this._meta = meta;
+		// Keep the current object when the content is equal: observers compare by identity,
+		// and every host session-state update would otherwise re-run everything derived from `_meta`.
+		if (metaChanged) {
+			this._meta = meta;
+		}
 		let didChange = metaChanged;
 		subtransaction(tx, tx => {
 			this._metaObs.set(this._meta, tx);
@@ -3438,23 +3442,13 @@ export class AgentHostSessionAdapter extends Disposable implements ISession {
 
 	/** Live while a window shows this session, as are the turn changes it reads; otherwise the changesets' own files apply. */
 	private _createChatCurrentTurnChangesObservable(chatUriObs: IObservable<URI | undefined>): IObservable<IAgentHostCurrentTurnChanges | undefined> {
-		const chatStateObs = createActiveSessionSubscriptionObs<ChatState>(
+		return createChatCurrentTurnChangesObservable(
 			this._options,
 			this.isActiveSessionObs,
-			StateComponents.Chat,
 			chatUriObs,
+			chatUri => this._sessionOutput.getLastTurnChanges(chatUri),
+			this,
 		);
-		return derived(reader => {
-			const chatUri = chatUriObs.read(reader);
-			const chatState = chatStateObs.read(reader).read(reader);
-			if (!chatUri || !chatState || chatState instanceof Error || !chatState.activeTurn) {
-				return undefined;
-			}
-			return {
-				id: chatState.activeTurn.id,
-				changes: this._sessionOutput.getLastTurnChanges(chatUri).read(reader).filter(change => !change.isOutsideWorkspace),
-			};
-		});
 	}
 
 	/** Background shells come from the chat channel, which is only subscribed while the session is active. */
@@ -4385,6 +4379,8 @@ class NewSession extends Disposable {
 	 * {@link _isResolvingConfig} for why this is distinct from {@link ISession.loading}.
 	 */
 	get isResolvingConfig(): IObservable<boolean> { return this._isResolvingConfig; }
+
+	get hasResolvedConfig(): boolean { return this._hasResolvedConfig; }
 	get cancellationToken(): CancellationToken { return this._lifetimeCts.token; }
 
 	/** Mark a resolve as starting before the optimistic event fires. */
@@ -5577,7 +5573,7 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 		this._register(recentWorkspacesService.onDidRemoveRecentWorkspaces(
 			workspaceUris => this._forgetWorkspaceIsolations(workspaceUris)));
 		this._register(this._baseConfigurationService.onDidChangeConfiguration(event => {
-			if (!event.affectsConfiguration(ChatHookFilesLocationsSettingId) && !event.affectsConfiguration(ChatAgentFilesLocationsSettingId)) {
+			if (!event.affectsConfiguration(ChatHookFilesLocationsSettingId) && !event.affectsConfiguration(ChatAgentFilesLocationsSettingId) && !event.affectsConfiguration(ChatAgentSkillsLocationsSettingId)) {
 				return;
 			}
 			for (const newSession of this._newSessions.values()) {
@@ -6984,7 +6980,8 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 			const overrides = { resource: folder.root };
 			const hookLocations = this._baseConfigurationService.getValue<unknown>(ChatHookFilesLocationsSettingId, overrides);
 			const agentLocations = this._baseConfigurationService.getValue<unknown>(ChatAgentFilesLocationsSettingId, overrides);
-			return getChatSensitiveEditLocations(hookLocations, agentLocations);
+			const skillLocations = this._baseConfigurationService.getValue<unknown>(ChatAgentSkillsLocationsSettingId, overrides);
+			return getChatSensitiveEditLocations(hookLocations, agentLocations, skillLocations);
 		}));
 	}
 
@@ -7122,6 +7119,11 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 		}
 		const { sessionTemplate, modelId, mode, permissionLevel } = this.getDraftSessionConfiguration(sessionId)!;
 		return { sessionTemplate, modelId, mode, permissionLevel };
+	}
+
+	isDraftSessionConfigurationPending(sessionId: string): boolean {
+		const session = this._getNewSession(sessionId);
+		return !!session && !session.hasResolvedConfig && (this.authenticationPending.get() || session.isResolvingConfig.get());
 	}
 
 	getDraftSessionConfiguration(sessionId: string): ISessionDraftConfiguration | undefined {

@@ -24,13 +24,15 @@ import { FileChangeType, FileChangesEvent, type IFileService } from '../../../fi
 import { InMemoryFileSystemProvider } from '../../../files/common/inMemoryFilesystemProvider.js';
 import { TestInstantiationService } from '../../../instantiation/test/common/instantiationServiceMock.js';
 import { ILogService, NullLogService } from '../../../log/common/log.js';
+import { type ITelemetryService, TelemetryLevel } from '../../../telemetry/common/telemetry.js';
 import { IAgentHostGitService, type IGitRemote } from '../../common/agentHostGitService.js';
-import type { ISchema, SchemaDefinition, SchemaValue } from '../../common/agentHostSchema.js';
+import { AgentHostTelemetryLevelConfigKey, type ISchema, type SchemaDefinition, type SchemaValue } from '../../common/agentHostSchema.js';
 import { CopilotCliConfigKey } from '../../common/copilotCliConfig.js';
 import type { ISessionDatabase, ISessionDataService } from '../../common/sessionDataService.js';
 import { ActionType, type ActionEnvelope, type ChatDeltaAction } from '../../common/state/sessionActions.js';
 import { buildDefaultChatUri, type ProjectInfo, SessionStatus } from '../../common/state/sessionState.js';
 import { AgentHostStateManager, IAgentHostStateManager, creationTimeChatStorageResource } from '../../node/agentHostStateManager.js';
+import { AgentHostTelemetryService } from '../../node/agentHostTelemetryService.js';
 import type { IAgentConfigurationService } from '../../node/agentConfigurationService.js';
 import { CopilotSessionSync } from '../../node/copilot/copilotSessionSync.js';
 import { MissionControlSessionMirror, type MissionControlMirrorEvent } from '../../node/missionControl/missionControlSessionMirror.js';
@@ -112,7 +114,7 @@ suite('MissionControlSessionPublisher', () => {
 		};
 	}
 
-	for (const scenario of ['sync first', 'environment already shared', 'delayed claim', 'lost enable response', 'restart after lost enable response', 'claim mismatch', 'export refused', 'excluded repository', 'sync disabled after registration', 'sync disabled during confirmation', 'sync disabled before claim is known', 'fork from reserved session', 'workspace opt-in', 'workspace opt-out', 'workspace exclusion before registration', 'workspace exclusion after registration', 'workspace opt-in denied by policy', 'workspace unreadable', 'workspace policy disabled after registration', 'workspace opt-out on resume', 'desktop resume without workspace metadata', 'folderless export', 'folderless export through a symlinked scratch ancestor', 'folderless policy opt-out', 'folderless chat moved before resume', 'folderless with repository exclusions', 'folderless exclusions added during export', 'folder-backed chat without a repository', 'folder-backed chat without a repository but with exclusions', 'local repository without remotes', 'non-GitHub remote', 'Git remote lookup failed', 'GitHub remote with a trailing slash', 'excluded GitHub remote without SDK repository metadata'] as const) {
+	for (const scenario of ['sync first', 'environment already shared', 'delayed claim', 'lost enable response', 'restart after lost enable response', 'claim mismatch', 'export refused', 'excluded repository', 'sync disabled after registration', 'sync disabled during confirmation', 'sync disabled before claim is known', 'telemetry disabled after registration', 'fork from reserved session', 'workspace opt-in', 'workspace opt-out', 'workspace exclusion before registration', 'workspace exclusion after registration', 'workspace opt-in denied by policy', 'workspace opt-in denied by telemetry', 'workspace unreadable', 'workspace policy disabled after registration', 'workspace opt-out on resume', 'desktop resume without workspace metadata', 'folderless export', 'folderless export through a symlinked scratch ancestor', 'folderless policy opt-out', 'folderless chat moved before resume', 'folderless with repository exclusions', 'folderless exclusions added during export', 'folder-backed chat without a repository', 'folder-backed chat without a repository but with exclusions', 'local repository without remotes', 'non-GitHub remote', 'Git remote lookup failed', 'GitHub remote with a trailing slash', 'excluded GitHub remote without SDK repository metadata'] as const) {
 		test(`coordinates the SDK export and the existing environment mirror: ${scenario}`, async () => {
 			const sdkId = 'c0fb9a4a-3f2a-4a43-995f-7492133be4e1';
 			const resource = URI.parse(`ahp-session:/${sdkId}`);
@@ -136,8 +138,9 @@ suite('MissionControlSessionPublisher', () => {
 				const metadata = new Map<string, string>();
 				const settings: Record<string, unknown> = {
 					[CopilotCliConfigKey.SessionSyncEnabled]: scenario !== 'workspace opt-in',
-					[CopilotCliConfigKey.SessionSyncPolicy]: scenario === 'workspace opt-in denied by policy' || scenario === 'folderless policy opt-out' ? 'disabled' : 'unmanaged',
+					[CopilotCliConfigKey.SessionSyncPolicy]: scenario === 'workspace opt-in denied by policy' || scenario === 'folderless policy opt-out' ? 'disabled' : scenario === 'workspace opt-in denied by telemetry' ? 'enabled' : 'unmanaged',
 					[CopilotCliConfigKey.SessionSyncExcludeRepositories]: hasRepositoryExclusions ? ['test-org/*'] : [],
+					[AgentHostTelemetryLevelConfigKey]: scenario === 'workspace opt-in denied by telemetry' ? 'off' : 'all',
 				};
 				const settingsChanged = store.add(new Emitter<void>());
 				const fileChanges = store.add(new Emitter<FileChangesEvent>());
@@ -157,6 +160,10 @@ suite('MissionControlSessionPublisher', () => {
 				} else if (scenario === 'workspace unreadable') {
 					await files.writeFile(settingsFile, VSBuffer.fromString('{ "chat.sessionSync.enabled": false,'));
 				}
+				const telemetry = store.add(new AgentHostTelemetryService(new class extends mock<ITelemetryService>() {
+					override readonly telemetryLevel = TelemetryLevel.USAGE;
+					override readonly msftInternal = false;
+				}()));
 				const sync = new CopilotSessionSync(
 					new class extends mock<IAgentConfigurationService>() {
 						override onDidRootConfigChange = settingsChanged.event;
@@ -204,6 +211,7 @@ suite('MissionControlSessionPublisher', () => {
 						override readFile(...args: Parameters<IFileService['readFile']>) { return files.readFile(...args); }
 						override createWatcher() { return { onDidChange: fileChanges.event, dispose() { } }; }
 					}(),
+					telemetry,
 					missingSdkRepository || scenario === 'desktop resume without workspace metadata',
 				);
 				const scope = folderless ? { kind: 'workspaceless' as const } : workspace ?? (missingSdkRepository ? { kind: 'folder' as const, uri: directory } : undefined);
@@ -212,7 +220,7 @@ suite('MissionControlSessionPublisher', () => {
 					assert.deepStrictEqual([await sync.reserve(resource, workspace), await sync.reserve(otherSession)], [false, true]);
 					return;
 				}
-				if (scenario === 'workspace opt-in denied by policy' || scenario === 'folderless policy opt-out') {
+				if (scenario === 'workspace opt-in denied by policy' || scenario === 'workspace opt-in denied by telemetry' || scenario === 'folderless policy opt-out') {
 					assert.strictEqual(await sync.reserve(resource, scope), false);
 					return;
 				}
@@ -334,6 +342,10 @@ suite('MissionControlSessionPublisher', () => {
 					settingsChanged.fire();
 					await exportStopped.p;
 				}
+				if (scenario === 'telemetry disabled after registration') {
+					telemetry.updateTelemetryLevel(TelemetryLevel.ERROR);
+					await exportStopped.p;
+				}
 				if (scenario === 'workspace exclusion after registration') {
 					await files.writeFile(settingsFile, VSBuffer.fromString('{ "chat.sessionSync.excludeRepositories": ["test-org/*"] }'));
 					fileChanges.fire(new FileChangesEvent([{ type: FileChangeType.UPDATED, resource: settingsFile }], false));
@@ -365,7 +377,7 @@ suite('MissionControlSessionPublisher', () => {
 				await clock.tickAsync(0);
 				assert.deepStrictEqual({ requests, disabled: disable.callCount, mirrored: f.frames().map(frame => frame.session_id) }, {
 					requests: hasRepositoryExclusions || ['workspace exclusion before registration', 'desktop resume without workspace metadata', 'Git remote lookup failed'].includes(scenario) ? [] : Array.from({ length: scenario === 'restart after lost enable response' ? 2 : 1 }, () => ({ mode: 'export' })),
-					disabled: ['claim mismatch', 'sync disabled after registration', 'sync disabled during confirmation', 'workspace exclusion after registration', 'workspace policy disabled after registration', 'folderless exclusions added during export'].includes(scenario) ? 1 : 0,
+					disabled: ['claim mismatch', 'sync disabled after registration', 'sync disabled during confirmation', 'telemetry disabled after registration', 'workspace exclusion after registration', 'workspace policy disabled after registration', 'folderless exclusions added during export'].includes(scenario) ? 1 : 0,
 					mirrored: scenario === 'claim mismatch' ? [] : [key],
 				});
 			}

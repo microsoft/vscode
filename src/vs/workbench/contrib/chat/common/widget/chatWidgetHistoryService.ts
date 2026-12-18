@@ -184,6 +184,7 @@ export class ChatHistoryNavigator extends Disposable {
 	private _history: readonly IChatModelInputState[];
 	private _overlay: (IChatModelInputState | undefined)[] = [];
 	private _historyKey: string | undefined;
+	private _additionalHistoryKey: string | undefined;
 
 	public get values() {
 		return this.chatWidgetHistoryService.getHistory(this.location, this._historyKey);
@@ -205,6 +206,11 @@ export class ChatHistoryNavigator extends Disposable {
 				const prevLength = this._history.length;
 				this._history = this.chatWidgetHistoryService.getHistory(this.location, this._historyKey);
 				const newLength = this._history.length;
+
+				// Keep the unsent draft after the newest entry when another input submits to this history.
+				if (this._overlay[prevLength]) {
+					this._overlay.splice(prevLength, 0, undefined);
+				}
 
 				// If this append operation adjusted all history entries back, move our index back too
 				// if we weren't pointing to the end of the history.
@@ -231,19 +237,21 @@ export class ChatHistoryNavigator extends Disposable {
 		}));
 	}
 
-	public setHistoryKey(historyKey: string | undefined) {
-		if (this._historyKey === historyKey) {
+	/** Navigate the primary history and optionally record submitted entries in a second history too. */
+	public setHistoryKey(historyKey: string | undefined, additionalHistoryKey?: string) {
+		if (this._historyKey === historyKey && this._additionalHistoryKey === additionalHistoryKey) {
 			return;
 		}
 
 		this._historyKey = historyKey;
+		this._additionalHistoryKey = additionalHistoryKey;
 		this._history = this.chatWidgetHistoryService.getHistory(this.location, this._historyKey);
 		this._currentIndex = this._history.length;
 		this._overlay = [];
 	}
 
 	public isAtEnd() {
-		return this._currentIndex === Math.max(this._history.length, this._overlay.length);
+		return this._currentIndex === this._history.length;
 	}
 
 	public isAtStart() {
@@ -282,12 +290,28 @@ export class ChatHistoryNavigator extends Disposable {
 	 * and clears any overlayed entries.
 	 */
 	public append(entry: IChatModelInputState) {
+		this.prepareAppend(entry)();
+	}
+
+	/** Record the additional history before it can be moved, and return a commit for the original navigation history. */
+	public prepareAppend(entry: IChatModelInputState): () => void {
 		this._overlay = [];
 		this._currentIndex = this._history.length;
 
-		if (!entriesEqual(this._history.at(-1), entry)) {
-			this.chatWidgetHistoryService.append(this.location, entry, this._historyKey);
+		const key = this._historyKey;
+		const additionalKey = this._additionalHistoryKey;
+		const service = this.chatWidgetHistoryService;
+		const location = this.location;
+		if (additionalKey !== undefined && additionalKey !== key) {
+			appendIfDistinct(service, location, additionalKey, entry);
 		}
+		return () => appendIfDistinct(service, location, key, entry);
+	}
+}
+
+function appendIfDistinct(service: IChatWidgetHistoryService, location: ChatAgentLocation, key: string | undefined, entry: IChatModelInputState): void {
+	if (!entriesEqual(service.getHistory(location, key).at(-1), entry)) {
+		service.append(location, entry, key);
 	}
 }
 

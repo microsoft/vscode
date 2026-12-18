@@ -1646,14 +1646,6 @@ export interface IAgentChats {
 	readonly awaitsTurnStartCheckpoint?: boolean;
 
 	/**
-	 * Whether {@link releaseChat} can release one chat while its session stays
-	 * loaded, the chat resuming on its next send. The host then releases a peer
-	 * chat that is archived while its session's other chats are used; otherwise
-	 * it releases chats only together with their session.
-	 */
-	readonly releasesIndividualChats?: boolean;
-
-	/**
 	 * Optional pre-send preparation, such as materializing a deferred provider
 	 * session, after the turn's model/agent selection and working directories
 	 * are resolved. The host may run it concurrently with the turn-start

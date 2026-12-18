@@ -26,6 +26,23 @@
 	background-color: var(--vscode-agentsPanel-background);
 	box-shadow: 0 1px 3px var(--vscode-widget-shadow);
 	pointer-events: auto;
+	/* Hidden, and out of the way of the sash below, until the pointer rests near the tab's boundary. */
+	visibility: hidden;
+	opacity: 0;
+}
+
+.monaco-workbench .sessions-layout-edge-tabs > .sessions-layout-edge-tab.revealed {
+	visibility: visible;
+	opacity: 1;
+}
+
+/* Fades out before it stops taking the pointer, and in as it starts taking it. */
+.monaco-enable-motion .sessions-layout-edge-tabs > .sessions-layout-edge-tab {
+	transition: opacity 0.15s ease-out, visibility 0s linear 0.15s;
+}
+
+.monaco-enable-motion .sessions-layout-edge-tabs > .sessions-layout-edge-tab.revealed {
+	transition: opacity 0.1s ease-out, visibility 0s;
 }
 
 /* A block, so that no line box adds space below the last segment. */
@@ -68,20 +85,17 @@
 	background-color: var(--vscode-toolbar-activeBackground);
 }
 
-/* An arrow to a bar: the bar stands for the window edge that the boundary moves to. */
-.monaco-workbench .sessions-layout-edge-tabs > .sessions-layout-edge-tab .action-label.to-edge::after {
-	content: '';
-	position: absolute;
-	top: 6px;
-	bottom: 6px;
-	width: var(--vscode-strokeThickness);
-	background-color: currentColor;
+/* A second chevron beside the first makes a double chevron, which moves the boundary to its last stop. */
+.monaco-workbench .sessions-layout-edge-tabs > .sessions-layout-edge-tab .action-label.double::after {
+	margin-left: -8px;
 }
 
-.monaco-workbench .sessions-layout-edge-tabs > .sessions-layout-edge-tab .action-label.to-edge.left::after {
-	left: 1px;
+.monaco-workbench .sessions-layout-edge-tabs > .sessions-layout-edge-tab .action-label.double.left::after {
+	content: var(--vscode-icon-sessions-layout-edge-tab-left-content);
+	font-family: var(--vscode-icon-sessions-layout-edge-tab-left-font-family);
 }
 
-.monaco-workbench .sessions-layout-edge-tabs > .sessions-layout-edge-tab .action-label.to-edge.right::after {
-	right: 1px;
+.monaco-workbench .sessions-layout-edge-tabs > .sessions-layout-edge-tab .action-label.double.right::after {
+	content: var(--vscode-icon-sessions-layout-edge-tab-right-content);
+	font-family: var(--vscode-icon-sessions-layout-edge-tab-right-font-family);
 }

@@ -94,13 +94,13 @@ suite('EditorWindowSessionsList', () => {
 		const options = createEditorWindowSessionsViewOptions({ id: SessionsViewId } as IViewletViewOptions, scoped, groupings);
 		assert.deepStrictEqual({
 			headerInTitle: options.headerInTitle,
-			showCustomizations: options.showCustomizations,
+			showNavigation: options.showNavigation,
 			scoped: options.scoped === scoped,
 			groupings: options.groupings === groupings,
 			quickChatsInTimeGrouping: options.quickChatsInTimeGrouping,
 		}, {
 			headerInTitle: true,
-			showCustomizations: false,
+			showNavigation: false,
 			scoped: true,
 			groupings: true,
 			quickChatsInTimeGrouping: true,

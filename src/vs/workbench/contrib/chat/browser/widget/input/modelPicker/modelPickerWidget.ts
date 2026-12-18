@@ -770,6 +770,10 @@ export class ModelPickerWidget extends Disposable {
 			this._nameButton?.setAttribute('aria-expanded', 'false');
 			this._configButton?.setAttribute('aria-expanded', 'false');
 			this._domNode?.classList.remove('model-picker-active');
+			const active = dom.getActiveElement(anchor.ownerDocument);
+			if (active && active !== active.ownerDocument.body && !active.closest('.chat-model-picker-widget')) {
+				return;
+			}
 			if (finishedComparison && this._delegate.focusInput) {
 				this._delegate.focusInput();
 				return;

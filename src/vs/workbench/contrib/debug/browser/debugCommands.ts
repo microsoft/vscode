@@ -524,8 +524,8 @@ KeybindingsRegistry.registerCommandAndKeybindingRule({
 	id: STEP_INTO_ID,
 	weight: KeybindingWeight.WorkbenchContrib + 10, // Have a stronger weight to have priority over full screen when debugging
 	primary: STEP_INTO_KEYBINDING,
-	// Use a more flexible when clause to not allow full screen command to take over when F11 pressed a lot of times
-	when: CONTEXT_DEBUG_STATE.notEqualsTo('inactive'),
+	// Keep F11 between steps, but leave it to Toggle Full Screen in windows where debugState is unbound.
+	when: ContextKeyExpr.and(CONTEXT_DEBUG_STATE, CONTEXT_DEBUG_STATE.notEqualsTo('inactive')),
 	handler: async (accessor: ServicesAccessor, _: string, context: CallStackContext | unknown) => {
 		const contextKeyService = accessor.get(IContextKeyService);
 		if (CONTEXT_DISASSEMBLY_VIEW_FOCUS.getValue(contextKeyService)) {
