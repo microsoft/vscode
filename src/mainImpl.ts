@@ -579,6 +579,13 @@ function configureCrashReporter(): void {
 function getJSFlags(cliArgs: NativeParsedArgs, argvConfig: IArgvConfig): string | null {
 	const jsFlags: string[] = [];
 
+	// macOS: under Rosetta, V8 patching its baseline code in place makes Rosetta
+	// translate that code again, which slows startup several times over. Added
+	// first so that flags from the command line or argv.json can override it.
+	if (process.platform === 'darwin' && app.runningUnderARM64Translation) {
+		jsFlags.push('--no-sparkplug-plus');
+	}
+
 	// Add any existing JS flags we already got from the command line
 	if (cliArgs['js-flags']) {
 		jsFlags.push(cliArgs['js-flags']);
