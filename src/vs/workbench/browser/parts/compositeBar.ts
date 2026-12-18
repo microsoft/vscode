@@ -357,10 +357,17 @@ export class CompositeBar extends Widget implements ICompositeBar {
 		this.updateCompositeSwitcher();
 	}
 
-	addComposite({ id, name, order, requestedIndex }: { id: string; name: string; order?: number; requestedIndex?: number }): void {
-		if (this.model.add(id, name, order, requestedIndex)) {
-			this.computeSizes([this.model.findItem(id)]);
-			this.updateCompositeSwitcher();
+	/**
+	 * Adds the composite, or updates it and shows it again if it is hidden. With `visible: false` it adds or
+	 * updates the composite without showing it, so that its actions are not created; it never hides a shown composite.
+	 */
+	addComposite({ id, name, order, requestedIndex, visible = true }: { id: string; name: string; order?: number; requestedIndex?: number; visible?: boolean }): void {
+		if (this.model.add(id, name, order, requestedIndex, visible)) {
+			const item = this.model.findItem(id);
+			if (item.visible) {
+				this.computeSizes([item]);
+				this.updateCompositeSwitcher();
+			}
 		}
 	}
 
@@ -754,7 +761,7 @@ class CompositeBarModel {
 		};
 	}
 
-	add(id: string, name: string, order: number | undefined, requestedIndex: number | undefined): boolean {
+	add(id: string, name: string, order: number | undefined, requestedIndex: number | undefined, visible: boolean): boolean {
 		const item = this.findItem(id);
 		if (item) {
 			let changed = false;
@@ -763,14 +770,14 @@ class CompositeBarModel {
 				changed = item.order !== order;
 				item.order = order;
 			}
-			if (!item.visible) {
+			if (visible && !item.visible) {
 				item.visible = true;
 				changed = true;
 			}
 
 			return changed;
 		} else {
-			const item = this.createCompositeBarItem(id, name, order, true, true);
+			const item = this.createCompositeBarItem(id, name, order, true, visible);
 			if (!isUndefinedOrNull(requestedIndex)) {
 				let index = 0;
 				let rIndex = requestedIndex;

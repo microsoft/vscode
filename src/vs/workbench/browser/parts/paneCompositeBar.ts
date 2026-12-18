@@ -423,7 +423,10 @@ export class PaneCompositeBar extends Disposable {
 
 	private onDidRegisterViewContainers(viewContainers: readonly ViewContainer[]): void {
 		for (const viewContainer of viewContainers) {
-			this.addComposite(viewContainer);
+			// Add a view container that the bar hides without showing it, so that a rendered bar does not create its actions only to
+			// dispose them. The active one is shown, so that hiding it deactivates it and opens the default view container
+			const isActive = this.paneCompositePart.getActivePaneComposite()?.getId() === viewContainer.id;
+			this.addComposite(viewContainer, isActive || !this.shouldBeHidden(viewContainer));
 
 			// Pin it by default if it is new
 			const cachedViewContainer = this.cachedViewContainers.filter(({ id }) => id === viewContainer.id)[0];
@@ -432,8 +435,7 @@ export class PaneCompositeBar extends Disposable {
 			}
 
 			// Active
-			const visibleViewContainer = this.paneCompositePart.getActivePaneComposite();
-			if (visibleViewContainer?.getId() === viewContainer.id) {
+			if (isActive) {
 				this.compositeBar.activateComposite(viewContainer.id);
 			}
 
@@ -455,8 +457,8 @@ export class PaneCompositeBar extends Disposable {
 	}
 
 	private updateCompositeBarActionItem(viewContainer: ViewContainer, viewContainerModel: IViewContainerModel): void {
-		// Only update actions that exist: actions are created when the bar shows the view container, from its
-		// current info, so creating them here would only create actions for hidden view containers to dispose them
+		// Only update actions that exist. Actions are created from the current info when the bar shows the view
+		// container, so creating them here would only create actions that hiding the view container disposes
 		const compositeActions = this.compositeActions.get(viewContainer.id);
 		if (compositeActions) {
 			const compositeBarActionItem = this.toCompositeBarActionItemFrom(viewContainerModel);
@@ -551,8 +553,8 @@ export class PaneCompositeBar extends Disposable {
 		return true;
 	}
 
-	private addComposite(viewContainer: ViewContainer): void {
-		this.compositeBar.addComposite({ id: viewContainer.id, name: typeof viewContainer.title === 'string' ? viewContainer.title : viewContainer.title.value, order: viewContainer.order, requestedIndex: viewContainer.requestedIndex });
+	private addComposite(viewContainer: ViewContainer, visible = true): void {
+		this.compositeBar.addComposite({ id: viewContainer.id, name: typeof viewContainer.title === 'string' ? viewContainer.title : viewContainer.title.value, order: viewContainer.order, requestedIndex: viewContainer.requestedIndex, visible });
 	}
 
 	private hideComposite(compositeId: string): void {
