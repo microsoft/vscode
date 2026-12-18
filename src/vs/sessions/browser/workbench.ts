@@ -3174,6 +3174,8 @@ export abstract class Workbench extends Disposable implements IAgentWorkbenchLay
 		if (!this._isSessionsListLinkedToSidePane() || this._isEditorPartAutoVisibilitySuppressed) {
 			return;
 		}
+		// The side pane that the user opens, or opens editor content in, is sized afresh.
+		this._sidePaneNarrowedForSidebar = undefined;
 		if (this.partVisibility.sidebar && (this._sessionsListAutoHide !== 'adaptive' || this._sidePaneNeedsSessionsListWidth())) {
 			this._hideSidebarForSidePane();
 		}
@@ -3188,13 +3190,13 @@ export abstract class Workbench extends Disposable implements IAgentWorkbenchLay
 		if (this._sessionsListAutoHide !== 'adaptive' || !this.partVisibility.editor || this._deferringSidePaneEditorContentFit) {
 			return;
 		}
-		this._sidePaneNarrowedForSidebar = undefined;
 		this._hideSidebarForRevealedSidePane();
 	}
 
 	/**
 	 * In the adaptive link, shows the Sessions list that the side pane hid once editor content closes in it and the
-	 * remaining Details leave the chat its width beside the list. Session-switch restores leave the list alone.
+	 * remaining Details leave the chat its width beside the list, as wide as the side pane stays. Session-switch restores
+	 * leave the list alone.
 	 */
 	private _fitSidePaneWithoutEditorContent(): void {
 		if (this._sessionsListAutoHide !== 'adaptive' || this.partVisibility.editor || !this.partVisibility.auxiliaryBar || this._isEditorPartAutoVisibilitySuppressed || !this._isSessionsListLinkedToSidePane()) {
@@ -3202,7 +3204,8 @@ export abstract class Workbench extends Disposable implements IAgentWorkbenchLay
 		}
 		// A width that the Sessions list narrowed the side pane from was for its editor content.
 		this._sidePaneNarrowedForSidebar = undefined;
-		if (this._sidebarHiddenForSidePane && this._sessionsListFitsBesidePanelStop()) {
+		// Details docked above or below editor content keep the side pane's width when it closes.
+		if (this._sidebarHiddenForSidePane && this._sidePaneRoomForSessionsList() === 'keep') {
 			this._showSidebarHiddenForSidePane();
 		}
 	}
@@ -3241,7 +3244,8 @@ export abstract class Workbench extends Disposable implements IAgentWorkbenchLay
 	 * session switch: switching never reopens a closed side pane, so the list would stay hidden.
 	 */
 	private _showSidebarIfSidePaneClosed(): void {
-		if (!this.partVisibility.editor && !this.partVisibility.auxiliaryBar) {
+		// Compositions that pass through a closed side pane while they apply, such as switching sessions, keep it.
+		if (!this.partVisibility.editor && !this.partVisibility.auxiliaryBar && !this._isEditorPartAutoVisibilitySuppressed) {
 			this._sidePaneNarrowedForSidebar = undefined;
 		}
 		if (!this._sidebarHiddenForSidePane

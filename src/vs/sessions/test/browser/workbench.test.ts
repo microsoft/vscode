@@ -2039,8 +2039,8 @@ suite('Sessions - Workbench', () => {
 	});
 
 	test('editor content that closes in an open side pane shows the Sessions list that it hid in the adaptive link where the remaining Details leave the chat its width', () => {
-		const closed = (sessionsWidth: number, mode: SessionsListAutoHide = 'adaptive') => {
-			const host = Object.assign(createAdaptiveHost(sessionsWidth, 300, { editor: false, auxiliaryBar: true }), { _detailsPosition: 'right' });
+		const closed = (sessionsWidth: number, mode: SessionsListAutoHide = 'adaptive', detailsPosition = 'right') => {
+			const host = Object.assign(createAdaptiveHost(sessionsWidth, 300, { editor: false, auxiliaryBar: true }), { _detailsPosition: detailsPosition });
 			setEditorHidden.call(host, false);
 			const revealed = describeLayout(host);
 			setAutoHideSessionsList.call(host, mode);
@@ -2048,12 +2048,33 @@ suite('Sessions - Workbench', () => {
 			return { revealed, closed: describeLayout(host) };
 		};
 
-		assert.deepStrictEqual({ fits: closed(900), tooNarrow: closed(400), always: closed(900, 'always') }, {
+		assert.deepStrictEqual({ fits: closed(900), tooNarrow: closed(400), always: closed(900, 'always'), detailsBelow: closed(900, 'adaptive', 'bottom') }, {
 			// Beside the 300px Details and the 280px Sessions list, the chat keeps 900px of the 1480px.
 			fits: { revealed: { sessionsList: false, chat: 444, sidePane: 1036 }, closed: { sessionsList: true, chat: 900, sidePane: 300 } },
 			// It would keep only 400px of the 980px. Revealed, editor content and Details need 600px.
 			tooNarrow: { revealed: { sessionsList: false, chat: 380, sidePane: 600 }, closed: { sessionsList: false, chat: 680, sidePane: 300 } },
 			always: { revealed: { sessionsList: false, chat: 444, sidePane: 1036 }, closed: { sessionsList: false, chat: 1180, sidePane: 300 } },
+			// Details docked below editor content keep the side pane's width, which leaves the chat only 164px beside the list.
+			detailsBelow: { revealed: { sessionsList: false, chat: 444, sidePane: 1036 }, closed: { sessionsList: false, chat: 444, sidePane: 1036 } },
+		});
+	});
+
+	test('a session-switch restore that passes through Details keeps the width that the adaptive link narrowed the side pane from', () => {
+		const host = Object.assign(createAdaptiveHost(600, 1300, { sidebar: false, editor: true, auxiliaryBar: false }), { _detailsPosition: 'right' });
+		toggleSessionsList.call(host);
+		const narrowed = describeLayout(host);
+		// Like switching to a Details-only draft and back, which applies each composition with editor auto-visibility suppressed.
+		Object.assign(host, { _editorPartAutoVisibilitySuppressionCount: 1 });
+		setAuxiliaryBarHidden.call(host, false);
+		setEditorHidden.call(host, true);
+		setEditorHidden.call(host, false);
+		setAuxiliaryBarHidden.call(host, true);
+		Object.assign(host, { _editorPartAutoVisibilitySuppressionCount: 0 });
+		toggleSessionsList.call(host);
+
+		assert.deepStrictEqual({ narrowed, hidden: describeLayout(host) }, {
+			narrowed: { sessionsList: true, chat: 1320, sidePane: 300 },
+			hidden: { sessionsList: false, chat: 600, sidePane: 1300 },
 		});
 	});
 
