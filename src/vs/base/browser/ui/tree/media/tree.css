@@ -113,6 +113,15 @@
 	top: 2px;
 }
 
+.monaco-tree-type-filter-status:not(:empty) {
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	min-width: 3ch;
+	margin-left: var(--vscode-spacing-size40, 4px);
+	font-variant-numeric: tabular-nums;
+}
+
 .monaco-tree-type-filter-actionbar {
 	margin-left: 4px;
 }

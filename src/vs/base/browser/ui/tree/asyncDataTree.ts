@@ -7,7 +7,7 @@ import { IDragAndDropData } from '../../dnd.js';
 import { IIdentityProvider, IKeyboardNavigationLabelProvider, IListDragAndDrop, IListDragOverReaction, IListMouseEvent, IListTouchEvent, IListVirtualDelegate, NotSelectableGroupIdType } from '../list/list.js';
 import { ElementsDragAndDropData, ListViewTargetSector } from '../list/listView.js';
 import { IListStyles } from '../list/listWidget.js';
-import { ComposedTreeDelegate, TreeFindMode, IAbstractTreeOptions, IAbstractTreeOptionsUpdate, TreeFindMatchType, AbstractTreePart, LabelFuzzyScore, FindFilter, FindController, ITreeFindToggleChangeEvent, IFindControllerOptions, IStickyScrollDelegate, AbstractTree } from './abstractTree.js';
+import { ComposedTreeDelegate, TreeFindMode, IAbstractTreeOptions, IAbstractTreeOptionsUpdate, TreeFindMatchType, AbstractTreePart, LabelFuzzyScore, FindFilter, FindController, IFindControllerOptions, IStickyScrollDelegate, AbstractTree } from './abstractTree.js';
 import { ICompressedTreeElement, ICompressedTreeNode } from './compressedObjectTreeModel.js';
 import { getVisibleState, isFilterResult } from './indexTreeModel.js';
 import { CompressibleObjectTree, ICompressibleKeyboardNavigationLabelProvider, ICompressibleObjectTreeOptions, ICompressibleTreeRenderer, IObjectTreeOptions, IObjectTreeSetChildrenOptions, ObjectTree } from './objectTree.js';
@@ -21,7 +21,7 @@ import { Iterable } from '../../../common/iterator.js';
 import { DisposableStore, dispose, IDisposable, toDisposable } from '../../../common/lifecycle.js';
 import { ScrollEvent } from '../../../common/scrollable.js';
 import { isIterable } from '../../../common/types.js';
-import { CancellationToken, CancellationTokenSource } from '../../../common/cancellation.js';
+import { CancellationToken, cancelOnDispose } from '../../../common/cancellation.js';
 import { IContextViewProvider } from '../contextview/contextview.js';
 import { FuzzyScore } from '../../../common/filters.js';
 import { insertInto, splice } from '../../../common/arrays.js';
@@ -230,6 +230,8 @@ export interface IAsyncFindToggles {
 export interface IAsyncFindResult<T> {
 	warningMessage?: string;
 	matchCount: number;
+	/** Whether the provider stopped at a result limit, making matchCount a lower bound. */
+	limitHit?: boolean;
 	isMatch(element: T): boolean;
 }
 
@@ -289,11 +291,10 @@ class AsyncFindFilter<T> extends FindFilter<T> {
 
 // TODO Fix types
 class AsyncFindController<TInput, T, TFilterData> extends FindController<T, TFilterData> {
-	private activeTokenSource: CancellationTokenSource | undefined;
+	private readonly findDisposables = this.disposables.add(new DisposableStore());
+	private readonly taskQueue = this.disposables.add(new ThrottledDelayer<void>(250));
 	private activeFindMetadata: IAsyncFindResult<T> | undefined;
 	private activeSession = false;
-	private asyncWorkInProgress = false;
-	private taskQueue = new ThrottledDelayer(250);
 
 	constructor(
 		tree: ObjectTree<IAsyncDataTreeNode<TInput, T>, TFilterData>,
@@ -311,27 +312,39 @@ class AsyncFindController<TInput, T, TFilterData> extends FindController<T, TFil
 		}));
 	}
 
-	protected override applyPattern(_pattern: string): void {
-		this.renderMessage(false);
-
-		this.activeTokenSource?.cancel();
-		this.activeTokenSource = new CancellationTokenSource();
-
-		this.taskQueue.trigger(() => this.applyPatternAsync());
+	protected override applyFindOptions(): void {
+		if (this.pattern) {
+			this.applyPattern(this.pattern);
+		}
 	}
 
-	private async applyPatternAsync(): Promise<void> {
-		const token = this.activeTokenSource?.token;
-		if (!token || token.isCancellationRequested) {
+	protected override applyPattern(pattern: string): void {
+		this.findDisposables.clear();
+		this.activeFindMetadata = undefined;
+		this.renderMessage(false);
+		this.renderFindStatus(pattern ? 'searching' : undefined);
+
+		const token = cancelOnDispose(this.findDisposables);
+		this.taskQueue.trigger(() => this.applyPatternAsync(pattern, token)).catch(error => {
+			// Debounced requests share a promise. Only the latest request should report its error.
+			if (!token.isCancellationRequested) {
+				this.renderFindStatus(undefined);
+				if (pattern && !isCancellationError(error)) {
+					this.renderMessage(true, localize('searchFailed', "Search failed. Try again."));
+				}
+				onUnexpectedError(error);
+			}
+		});
+	}
+
+	private async applyPatternAsync(pattern: string, token: CancellationToken): Promise<void> {
+		if (token.isCancellationRequested) {
 			return;
 		}
-		const pattern = this.pattern;
 
 		if (pattern === '') {
 			if (this.activeSession) {
-				this.asyncWorkInProgress = true;
 				await this.deactivateFindSession();
-				this.asyncWorkInProgress = false;
 
 				if (!token.isCancellationRequested) {
 					this.filter.reset();
@@ -345,23 +358,20 @@ class AsyncFindController<TInput, T, TFilterData> extends FindController<T, TFil
 			this.activateFindSession();
 		}
 
-		this.asyncWorkInProgress = true;
-		this.activeFindMetadata = undefined;
-
 		const findMetadata = await this.findProvider.find(pattern, { matchType: this.matchType, findMode: this.mode }, token);
-		if (token.isCancellationRequested || findMetadata === undefined) {
+		if (token.isCancellationRequested) {
 			return;
 		}
 
-		this.asyncWorkInProgress = false;
+		this.renderFindStatus(findMetadata);
+		if (!findMetadata) {
+			return;
+		}
+
 		this.activeFindMetadata = findMetadata;
 
 		this.filter.reset();
 		super.applyPattern(pattern);
-
-		if (findMetadata.warningMessage) {
-			this.renderMessage(true, findMetadata.warningMessage);
-		}
 	}
 
 	private activateFindSession(): void {
@@ -377,26 +387,12 @@ class AsyncFindController<TInput, T, TFilterData> extends FindController<T, TFil
 	}
 
 	protected override render(): void {
-		if (this.asyncWorkInProgress || !this.activeFindMetadata) {
+		if (!this.activeFindMetadata) {
 			return;
 		}
 
-		const showNotFound = this.activeFindMetadata.matchCount === 0 && this.pattern.length > 0;
-		this.renderMessage(showNotFound);
-
-		if (this.pattern.length) {
-			this.alertResults(this.activeFindMetadata.matchCount);
-		}
-	}
-
-	protected override onDidToggleChange(e: ITreeFindToggleChangeEvent): void {
-		// TODO@benibenj handle toggles nicely across all controllers and between controller and filter
-		this.toggles.set(e.id, e.isChecked);
-		this.filter.findMode = this.mode;
-		this.filter.findMatchType = this.matchType;
-		this.placeholder = this.mode === TreeFindMode.Filter ? localize('type to filter', "Type to filter") : localize('type to search', "Type to search");
-
-		this.applyPattern(this.pattern);
+		const { matchCount, warningMessage } = this.activeFindMetadata;
+		this.renderMessage(matchCount === 0 || !!warningMessage, warningMessage);
 	}
 
 	override shouldAllowFocus(node: ITreeNode<T, TFilterData>): boolean {
@@ -614,7 +610,7 @@ export class AsyncDataTree<TInput, T, TFilterData = void> implements IDisposable
 		let findFilter: AsyncFindFilter<T> | undefined;
 		if (options.findProvider && (options.findWidgetEnabled ?? true) && options.keyboardNavigationLabelProvider && options.contextViewProvider) {
 			asyncFindEnabled = true;
-			findFilter = new AsyncFindFilter<T>(options.findProvider, options.keyboardNavigationLabelProvider, options.filter as ITreeFilter<T, FuzzyScore>);
+			findFilter = this.disposables.add(new AsyncFindFilter<T>(options.findProvider, options.keyboardNavigationLabelProvider, options.filter as ITreeFilter<T, FuzzyScore>));
 		}
 
 		this.tree = this.createTree(user, container, delegate, renderers, { ...options, findWidgetEnabled: !asyncFindEnabled, filter: findFilter as ITreeFilter<T, TFilterData> ?? options.filter });

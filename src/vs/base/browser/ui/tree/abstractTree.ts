@@ -16,6 +16,7 @@ import { IInputBoxStyles, IMessage, MessageType, unthemedInboxStyles } from '../
 import { IIdentityProvider, IKeyboardNavigationLabelProvider, IListContextMenuEvent, IListDragAndDrop, IListDragOverReaction, IListElementRenderDetails, IListMouseEvent, IListRenderer, IListTouchEvent, IListVirtualDelegate, NotSelectableGroupId } from '../list/list.js';
 import { ElementsDragAndDropData, ListViewTargetSector } from '../list/listView.js';
 import { IListAccessibilityProvider, IListOptions, IListStyles, isActionItem, isButton, isMonacoCustomToggle, isMonacoEditor, isStickyScrollContainer, isStickyScrollElement, List, MouseController, TypeNavigationMode } from '../list/listWidget.js';
+import { createPixelSpinner } from '../pixelSpinner/pixelSpinner.js';
 import { IToggleStyles, Toggle, unthemedToggleStyles } from '../toggle/toggle.js';
 import { getVisibleState, isFilterResult } from './indexTreeModel.js';
 import { ICollapseStateChangeEvent, ITreeContextMenuEvent, ITreeDragAndDrop, ITreeEvent, ITreeFilter, ITreeModel, ITreeModelSpliceEvent, ITreeMouseEvent, ITreeNavigator, ITreeNode, ITreeRenderer, TreeDragOverBubble, TreeError, TreeFilterResult, TreeMouseEventTarget, TreeVisibility } from './tree.js';
@@ -36,9 +37,10 @@ import { ScrollEvent } from '../../../common/scrollable.js';
 import './media/tree.css';
 import { localize } from '../../../../nls.js';
 import { autorun, constObservable } from '../../../common/observable.js';
-import { alert } from '../aria/aria.js';
+import { alert, status as ariaStatus } from '../aria/aria.js';
 import { IMouseWheelEvent } from '../../mouseEvent.js';
-import { type IHoverLifecycleOptions } from '../hover/hover.js';
+import { HoverStyle, type IHoverLifecycleOptions } from '../hover/hover.js';
+import { getBaseLayerHoverDelegate } from '../hover/hoverDelegate2.js';
 
 class TreeElementsDragAndDropData<T, TFilterData, TContext> extends ElementsDragAndDropData<T, TContext> {
 
@@ -867,12 +869,28 @@ export enum TreeFindMatchType {
 	Contiguous
 }
 
+type FindStatus = 'searching' | { matchCount: number; limitHit?: boolean } | undefined;
+
+function getFindResultsLabel(matchCount: number, limitHit = false): string {
+	if (limitHit) {
+		return localize('limitedResults', "At least {0} results", matchCount);
+	}
+	if (matchCount === 0) {
+		return localize('replFindNoResults', "No results");
+	}
+	return matchCount === 1 ? localize('foundResult', "1 result") : localize('foundResults', "{0} results", matchCount);
+}
+
 class FindWidget<T, TFilterData> extends Disposable {
 
 	private readonly elements = h('.monaco-tree-type-filter', [
 		h('.monaco-tree-type-filter-input@findInput'),
+		h('.monaco-tree-type-filter-status@status'),
 		h('.monaco-tree-type-filter-actionbar@actionbar'),
 	]);
+	private spinner: HTMLElement | undefined;
+	private readonly resultCount = $('span', { 'aria-hidden': 'true' });
+	private resultLabel = '';
 
 	get value(): string {
 		return this.findInput.inputBox.value;
@@ -916,6 +934,10 @@ class FindWidget<T, TFilterData> extends Disposable {
 
 		// const toggleHoverDelegate = this._register(createInstantHoverDelegate());
 		const hoverLifecycleOptions: IHoverLifecycleOptions = { groupId: 'abstract-tree' };
+		this._register(getBaseLayerHoverDelegate().setupDelayedHover(this.resultCount, () => ({
+			content: this.resultLabel,
+			style: HoverStyle.Pointer
+		}), hoverLifecycleOptions));
 		this.toggles = toggleContributions.map(contribution => this._register(new TreeFindToggle(contribution, styles.toggleStyles, hoverLifecycleOptions)));
 		this.onDidToggleChange = Event.any(...this.toggles.map(toggle => Event.map(toggle.onChange, () => ({ id: toggle.id, isChecked: toggle.checked }))));
 
@@ -1019,6 +1041,23 @@ class FindWidget<T, TFilterData> extends Disposable {
 	 */
 	layout(): void {
 		this.findInput.inputBox.layout();
+	}
+
+	setStatus(status: FindStatus): void {
+		const element = this.elements.status;
+		if (status === 'searching') {
+			this.spinner ??= this._register(createPixelSpinner(undefined, { ariaLabel: localize('searching', "Searching"), variant: 'ring' })).element;
+			if (!this.spinner.parentElement) {
+				element.replaceChildren(this.spinner);
+			}
+		} else if (status) {
+			this.resultLabel = getFindResultsLabel(status.matchCount, status.limitHit);
+			this.resultCount.textContent = status.limitHit ? localize('limitedResultCount', "{0}+", status.matchCount) : String(status.matchCount);
+			element.replaceChildren(this.resultCount);
+			ariaStatus(this.resultLabel);
+		} else {
+			element.replaceChildren();
+		}
 	}
 
 	override async dispose(): Promise<void> {
@@ -1165,6 +1204,10 @@ export abstract class AbstractFindController<T, TFilterData> implements IDisposa
 		this.widget?.setToggleState(id, checked);
 	}
 
+	protected renderFindStatus(status: FindStatus): void {
+		this.widget?.setStatus(status);
+	}
+
 	protected renderMessage(showNotFound: boolean, warningMessage?: string): void {
 		if (showNotFound) {
 			if (this.tree.options.showNotFoundMessage ?? true) {
@@ -1174,14 +1217,6 @@ export abstract class AbstractFindController<T, TFilterData> implements IDisposa
 			}
 		} else {
 			this.widget?.clearMessage();
-		}
-	}
-
-	protected alertResults(results: number): void {
-		if (!results) {
-			alert(localize('replFindNoResults', "No results"));
-		} else {
-			alert(localize('foundResults', "{0} results", results));
 		}
 	}
 
@@ -1207,8 +1242,7 @@ export class FindController<T, TFilterData> extends AbstractFindController<T, TF
 		this.placeholder = isFilterMode ? localize('type to filter', "Type to filter") : localize('type to search', "Type to search");
 
 		this.filter.findMode = mode;
-		this.tree.refilter();
-		this.render();
+		this.applyFindOptions();
 		this._onDidChangeMode.fire(mode);
 	}
 
@@ -1221,8 +1255,7 @@ export class FindController<T, TFilterData> extends AbstractFindController<T, TF
 		this.updateToggleState(DefaultTreeToggles.MatchType, matchType === TreeFindMatchType.Fuzzy);
 
 		this.filter.findMatchType = matchType;
-		this.tree.refilter();
-		this.render();
+		this.applyFindOptions();
 		this._onDidChangeMatchType.fire(matchType);
 	}
 
@@ -1283,6 +1316,11 @@ export class FindController<T, TFilterData> extends AbstractFindController<T, TF
 		}
 	}
 
+	protected applyFindOptions(): void {
+		this.tree.refilter();
+		this.render();
+	}
+
 	protected applyPattern(pattern: string): void {
 		this.tree.refilter();
 
@@ -1330,7 +1368,7 @@ export class FindController<T, TFilterData> extends AbstractFindController<T, TF
 		this.renderMessage(showNotFound);
 
 		if (this.pattern.length) {
-			this.alertResults(this.filter.matchCount);
+			alert(getFindResultsLabel(this.filter.matchCount));
 		}
 	}
 }
