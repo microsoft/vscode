@@ -65,7 +65,10 @@ class PromotableCloudSandboxChatSession extends Disposable implements IChatSessi
 	readonly loadOlderHistory = async () => { await this._source.loadOlderHistory?.(); };
 	get title() { return this._source.title; }
 	get options() { return this._source.options; }
-	get transferredState() { return this._source.transferredState; }
+	private _transferredState: IChatSession['transferredState'];
+	// Set by the untitled -> real session swap; kept here so it survives rebinding to a promoted source.
+	get transferredState() { return this._transferredState ?? this._source.transferredState; }
+	set transferredState(value: IChatSession['transferredState']) { this._transferredState = value; }
 	get requestHandler(): IChatSession['requestHandler'] {
 		const source = this._source;
 		return source.requestHandler ? (request, progress, history, token) => source.requestHandler!(request, progress, history, token) : undefined;
@@ -202,6 +205,7 @@ class CloudSandboxChatSessionReference extends Disposable implements IChatSessio
 	get title() { return this._session.title; }
 	get options() { return this._session.options; }
 	get transferredState() { return this._session.transferredState; }
+	set transferredState(value: IChatSession['transferredState']) { this._session.transferredState = value; }
 	get progressObs() { return this._session.progressObs; }
 	get isCompleteObs() { return this._session.isCompleteObs; }
 	get isReadOnly() { return this._session.isReadOnly; }
