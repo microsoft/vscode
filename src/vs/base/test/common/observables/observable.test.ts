@@ -432,13 +432,23 @@ suite('observables', () => {
 	});
 
 	suite('dependency reads', () => {
+		function assertReadThrows(read: () => void, expected: Error): void {
+			try {
+				read();
+			} catch (error) {
+				assert.strictEqual(error, expected);
+				return;
+			}
+			assert.fail('Expected the read to throw');
+		}
+
 		test('a throwing getter releases the derived subscription', () => {
 			const emitter = ds.add(new Emitter<void>());
 			const error = new Error('Failed to read');
 			const source = observableFromEvent(emitter.event, () => { throw error; });
 			const computed = derived(reader => source.read(reader));
 
-			assert.throws(() => computed.get(), e => e === error);
+			assertReadThrows(() => computed.get(), error);
 			assert.strictEqual(emitter.hasListeners(), false);
 		});
 
@@ -448,7 +458,7 @@ suite('observables', () => {
 			const source = observableFromEvent(emitter.event, () => { throw error; });
 
 			ds.add(autorun(reader => {
-				assert.throws(() => source.read(reader), e => e === error);
+				assertReadThrows(() => source.read(reader), error);
 			}));
 			assert.strictEqual(emitter.hasListeners(), false);
 		});
@@ -488,7 +498,7 @@ suite('observables', () => {
 			ds.add(autorun(reader => {
 				values.push(source.read(reader));
 				if (values.length === 1) {
-					assert.throws(() => source.read(reader), e => e === error);
+					assertReadThrows(() => source.read(reader), error);
 				}
 			}));
 
