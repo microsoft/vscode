@@ -1330,6 +1330,7 @@ suite('ListView', function () {
 				renderTemplate(container) {
 					// Rows are unselectable by default, and `Selection.toString()` skips unselectable text.
 					container.style.userSelect = 'text';
+					container.style.setProperty('-webkit-user-select', 'text');
 					return container;
 				},
 				renderElement(value, _index, container) {

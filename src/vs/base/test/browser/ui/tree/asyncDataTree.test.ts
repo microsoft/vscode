@@ -145,6 +145,7 @@ suite('AsyncDataTree', function () {
 		const renderer = new class extends Renderer {
 			override renderTemplate(container: HTMLElement): HTMLElement {
 				container.style.userSelect = 'text';
+				container.style.setProperty('-webkit-user-select', 'text');
 				return container;
 			}
 		};

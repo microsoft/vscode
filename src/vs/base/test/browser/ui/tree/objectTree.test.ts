@@ -1091,6 +1091,7 @@ suite('ObjectTree', function () {
 			templateId: 'default',
 			renderTemplate: container => {
 				container.style.userSelect = 'text';
+				container.style.setProperty('-webkit-user-select', 'text');
 				return container;
 			},
 			renderElement: (node, _index, templateData) => { templateData.textContent = String(node.element); },
