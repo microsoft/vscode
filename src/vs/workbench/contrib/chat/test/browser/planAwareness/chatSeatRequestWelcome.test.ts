@@ -241,11 +241,35 @@ suite('ChatSeatRequestWelcome', () => {
 		const view = setupWelcome();
 		view.auth.getSessions.onFirstCall().resolves([{ ...view.selected, account: { id: '2', label: 'other' } }]);
 		await view.show();
+		view.changed.fire();
 		await timeout(6 * minute);
 		const before = [view.auth.getSessions.callCount, view.api.listCopilotSeatRequests.callCount];
 		view.changed.fire();
 		await timeout(0);
 		assert.deepStrictEqual([before, view.api.listCopilotSeatRequests.callCount, view.button()?.textContent], [[1, 0], 1, 'Request']);
+	}));
+
+	test('missing permissions allow only one delayed retry across client changes and windows', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+		const first = setupWelcome();
+		const second = setupWelcome([], first.storage);
+		first.auth.getSessions.resolves([]);
+		second.auth.getSessions.resolves([]);
+		await first.show();
+		await second.show();
+		await timeout(5 * minute - 1);
+		const calls = () => first.auth.getSessions.callCount + second.auth.getSessions.callCount;
+		const before = calls();
+		await timeout(2);
+		second.changed.fire();
+		await timeout(0);
+		const after = calls();
+		await timeout(6 * minute);
+		first.changed.fire();
+		second.changed.fire();
+		await timeout(0);
+		const restored = setupWelcome([], first.storage);
+		await restored.show();
+		assert.deepStrictEqual([before, after, calls(), restored.auth.getSessions.callCount, first.api.listCopilotSeatRequests.callCount, second.api.listCopilotSeatRequests.callCount], [1, 2, 2, 0, 0, 0]);
 	}));
 
 	test('delays acquisition retries across reopenings and drops an invalidated client without replaying a write', () => runWithFakedTimers({ useFakeTimers: true }, async () => {

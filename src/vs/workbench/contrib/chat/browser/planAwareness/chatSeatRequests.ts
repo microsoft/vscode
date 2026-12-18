@@ -130,8 +130,8 @@ export async function readSeatCheck(storage: IStorageService, logService: ILogSe
 export function seatCheckSchedule(check: ISeatCheck, daily = false): { at: number; automatic: boolean } {
 	const pending = !daily && check.organizations.some(org => org.copilot_seat_status === 'requested');
 	if (check.failure) {
-		const retry = check.failure === 'retry' || check.failure === 'cancelled';
-		return { at: check.at + (retry ? retryDelay : eligibilityInterval), automatic: retry };
+		const automatic = check.failure === 'retry' || check.failure === 'cancelled';
+		return { at: check.at + (check.failure === 'stop' ? eligibilityInterval : retryDelay), automatic };
 	}
 	return { at: check.at + (pending ? pendingCheckInterval : eligibilityInterval), automatic: pending };
 }
@@ -184,10 +184,11 @@ export async function checkSeatRequests(storage: IStorageService, logService: IL
 				continue;
 			}
 			const paidTransition = paid && previous && !previous.paid && (!previous.failure || previous.failure === 'cancelled');
-			if (previous && previous.failure !== 'noGrant' && !paidTransition && now < seatCheckSchedule(previous, reason === 'daily').at) {
+			if (previous && !paidTransition && now < seatCheckSchedule(previous, reason === 'daily').at) {
 				return previous;
 			}
-			const failure = previous?.failure === 'retry' && now < previous.at + eligibilityInterval ? 'stop' : 'retry';
+			const retrying = (previous?.failure === 'retry' || previous?.failure === 'noGrant') && now < previous.at + eligibilityInterval;
+			const failure = retrying ? 'stop' : 'retry';
 			const attempt: ISeatCheck = { ...previous, at: now, paid, organizations: previous?.organizations ?? [], failure };
 			const claim = JSON.stringify({ ...attempt, loading: true });
 			if (!(await storage.compareAndSwapApplicationSharedValue(key, raw, claim)).swapped) {
@@ -200,9 +201,9 @@ export async function checkSeatRequests(storage: IStorageService, logService: IL
 			} catch (error) {
 				if (token.isCancellationRequested && (account.deadline === undefined || Date.now() < account.deadline)) {
 					// Changing account or plan is not an endpoint failure.
-					result = { ...attempt, at: Date.now(), failure: previous?.failure === 'retry' ? 'retry' : 'cancelled' };
+					result = { ...attempt, at: Date.now(), failure: retrying ? previous.failure : 'cancelled' };
 				} else if (error instanceof MissingSeatGrantError && failure !== 'stop') {
-					// Wait for a new client rather than scheduling a retry for missing permissions.
+					// Allow the same single delayed retry, but don't poll for missing permissions.
 					result = { ...attempt, at: Date.now(), failure: 'noGrant' };
 				} else {
 					logService.debug('[chatSeatRequest] Could not check Copilot seat eligibility', error);
