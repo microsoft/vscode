@@ -36,6 +36,16 @@ suite('ObjectTreeModel', function () {
 		disposable.dispose();
 	});
 
+	test('resolves parents without requiring the subtree to be attached to the root', () => {
+		const model = new ObjectTreeModel<number>('test');
+		const parents = new Map<number, number | null>();
+		model.setChildren(null, [{ element: 0, children: [{ element: 1, children: [{ element: 2 }] }] }], {
+			onDidCreateNode: node => parents.set(node.element, model.getParentNodeLocation(node.element))
+		});
+
+		assert.deepStrictEqual(parents, new Map([[0, null], [1, 0], [2, 1]]));
+	});
+
 	test('flat', () => {
 		const list: ITreeNode<number>[] = [];
 		const model = new ObjectTreeModel<number>('test');

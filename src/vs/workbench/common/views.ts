@@ -373,6 +373,13 @@ export interface IViewContainerModel {
 	readonly onDidRemoveVisibleViewDescriptors: Event<IViewDescriptorRef[]>;
 	readonly onDidMoveVisibleViewDescriptors: Event<{ from: IViewDescriptorRef; to: IViewDescriptorRef }>;
 
+	/**
+	 * Fires as the stored state of the views applies, such as when the window switches named layouts, so that the view container shows the
+	 * order, the collapsed state and the sizes that the visible views have. Not when they change with {@link move}, {@link setCollapsed} or
+	 * {@link setSizes}.
+	 */
+	readonly onDidChangeVisibleViewDescriptorStates: Event<void>;
+
 	isVisible(id: string): boolean;
 	setVisible(id: string, visible: boolean): void;
 
@@ -409,7 +416,7 @@ export interface IViewsRegistry {
 
 	readonly onViewsRegistered: Event<{ views: IViewDescriptor[]; viewContainer: ViewContainer }[]>;
 
-	readonly onViewsDeregistered: Event<{ views: IViewDescriptor[]; viewContainer: ViewContainer }>;
+	readonly onViewsDeregistered: Event<{ views: IViewDescriptor[]; viewContainer: ViewContainer; preserveViewLocations?: ReadonlySet<string> }>;
 
 	readonly onDidChangeContainer: Event<{ views: IViewDescriptor[]; from: ViewContainer; to: ViewContainer }>;
 
@@ -417,7 +424,7 @@ export interface IViewsRegistry {
 
 	registerViews2(views: { views: IViewDescriptor[]; viewContainer: ViewContainer }[]): void;
 
-	deregisterViews(views: IViewDescriptor[], viewContainer: ViewContainer): void;
+	deregisterViews(views: IViewDescriptor[], viewContainer: ViewContainer, preserveViewLocations?: ReadonlySet<string>): void;
 
 	moveViews(views: IViewDescriptor[], viewContainer: ViewContainer): void;
 
@@ -447,8 +454,8 @@ class ViewsRegistry extends Disposable implements IViewsRegistry {
 	private readonly _onViewsRegistered = this._register(new Emitter<{ views: IViewDescriptor[]; viewContainer: ViewContainer }[]>());
 	readonly onViewsRegistered = this._onViewsRegistered.event;
 
-	private readonly _onViewsDeregistered: Emitter<{ views: IViewDescriptor[]; viewContainer: ViewContainer }> = this._register(new Emitter<{ views: IViewDescriptor[]; viewContainer: ViewContainer }>());
-	readonly onViewsDeregistered: Event<{ views: IViewDescriptor[]; viewContainer: ViewContainer }> = this._onViewsDeregistered.event;
+	private readonly _onViewsDeregistered: Emitter<{ views: IViewDescriptor[]; viewContainer: ViewContainer; preserveViewLocations?: ReadonlySet<string> }> = this._register(new Emitter<{ views: IViewDescriptor[]; viewContainer: ViewContainer; preserveViewLocations?: ReadonlySet<string> }>());
+	readonly onViewsDeregistered: Event<{ views: IViewDescriptor[]; viewContainer: ViewContainer; preserveViewLocations?: ReadonlySet<string> }> = this._onViewsDeregistered.event;
 
 	private readonly _onDidChangeContainer: Emitter<{ views: IViewDescriptor[]; from: ViewContainer; to: ViewContainer }> = this._register(new Emitter<{ views: IViewDescriptor[]; from: ViewContainer; to: ViewContainer }>());
 	readonly onDidChangeContainer: Event<{ views: IViewDescriptor[]; from: ViewContainer; to: ViewContainer }> = this._onDidChangeContainer.event;
@@ -469,10 +476,10 @@ class ViewsRegistry extends Disposable implements IViewsRegistry {
 		this._onViewsRegistered.fire(views);
 	}
 
-	deregisterViews(viewDescriptors: IViewDescriptor[], viewContainer: ViewContainer): void {
+	deregisterViews(viewDescriptors: IViewDescriptor[], viewContainer: ViewContainer, preserveViewLocations?: ReadonlySet<string>): void {
 		const views = this.removeViews(viewDescriptors, viewContainer);
 		if (views.length) {
-			this._onViewsDeregistered.fire({ views, viewContainer });
+			this._onViewsDeregistered.fire({ views, viewContainer, preserveViewLocations });
 		}
 	}
 
@@ -678,6 +685,40 @@ export interface IViewDescriptorService {
 	 * exists only while the view locations have its location; for other view containers, no location means their default part.
 	 */
 	isGeneratedViewContainer(id: string): boolean;
+
+	// View states
+
+	/**
+	 * Returns the state of the views of the view containers, as stored: whether the user hid each view, the order of the views, and
+	 * whether each view is collapsed and its size, by view container, also of view containers that are not registered in this window
+	 * while it has its own (see {@link setWindowViewStates}).
+	 */
+	getViewStates(): IViewStates;
+
+	/**
+	 * Gives the window its own state of the views, which it keeps for its workspace, and applies it, also the order of the views, so that
+	 * hiding, moving, collapsing or resizing a view changes neither the other windows of the profile nor the profile. A view container that
+	 * the states do not have starts with the state that the window shared. With `undefined`, the window shares the state of the profile and
+	 * of its workspace again.
+	 */
+	setWindowViewStates(viewStates: IViewStates | undefined): void;
+}
+
+/**
+ * The state of the views of view containers, by view container identifier (see {@link IViewContainerViewStates}).
+ */
+export interface IViewStates {
+	readonly [viewContainerId: string]: IViewContainerViewStates;
+}
+
+/**
+ * The state of the views of a view container, as the view container stores it: whether the user hid each view and the order of the
+ * views, which the profile stores, and whether each view is collapsed and its size, which the workspace stores, with whether the user
+ * hid the views that are per workspace, and their order.
+ */
+export interface IViewContainerViewStates {
+	readonly global: readonly { readonly id: string; readonly isHidden: boolean; readonly order?: number }[];
+	readonly workspace: { readonly [viewId: string]: { readonly collapsed: boolean; readonly isHidden: boolean; readonly size?: number; readonly order?: number } };
 }
 
 /**

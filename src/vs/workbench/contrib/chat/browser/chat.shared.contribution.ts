@@ -29,7 +29,7 @@ import { AgentHostAssistedApprovalInstructionsConfigKey, AgentHostAutoReplyEnabl
 import '../../../../platform/agentHost/common/agentHostStarter.config.contribution.js';
 import { AgentMergeSettingId } from '../../../../platform/agentHost/common/agentMerge.js';
 import { AgentHostByokDirectEndpointsSettingId, AgentHostByokModelsEnabledSettingId, CodexPreferAgentHostEditorSettingId } from '../../../../platform/agentHost/common/agentService.js';
-import { AgentHostCopilotExecutionSubagentEnabledSettingId, AgentHostCopilotExecutionSubagentModelSettingId, AgentHostCopilotIncludeCoAuthoredBySettingId, AgentHostCopilotShellAuthenticationEnabledSettingId, AgentHostCopilotLocalMemoryEnabledSettingId, AgentHostCopilotMemoryModeSettingId, AgentHostCopilotModelCapabilityOverridesSettingId, AgentHostCopilotProgressUpdatesPromptSettingId, AgentHostCopilotRuntimePathSettingId, AgentHostCopilotSdkLogLevelSettingId, AgentHostCustomTerminalToolEnabledSettingId, AgentHostOpus48PromptEnabledSettingId, CopilotSearchSubagentEnabledSettingId, CopilotSearchSubagentGrepNudgeSettingId, CopilotSearchSubagentModelSettingId, CopilotExploreAgentEnabledSettingId, AgentHostShellToolInitScriptEnabledSettingId, CopilotAdaptivePromptCacheVariantSettingId, CopilotCompactionAtRunEndEnabledSettingId, CopilotContextManagementVariantSettingId, CopilotHydraFusionHistoryScoringEnabledSettingId, CopilotProgrammaticToolCallingEnabledSettingId, CopilotSecurityReviewSecretDetectionEnabledSettingId, CopilotCodeReviewAgentEnabledSettingId, CopilotAutoModeTierOverrideSettingId, CopilotClaudeAdvisorEnabledSettingId, CopilotCliConfigKey, CopilotIndexedSearchEnabledSettingId, CopilotSkillCharBudgetSettingId, copilotAdaptivePromptCacheVariants, copilotMemoryModeValues, copilotSdkLogLevelSettingValues, DEFAULT_COPILOT_EXECUTION_SUBAGENT_MODEL, DEFAULT_COPILOT_SKILL_CHAR_BUDGET, normalizeSkillCharBudget } from '../../../../platform/agentHost/common/copilotCliConfig.js';
+import { AgentHostCopilotExecutionSubagentEnabledSettingId, AgentHostCopilotExecutionSubagentModelSettingId, AgentHostCopilotIncludeCoAuthoredBySettingId, AgentHostCopilotShellAuthenticationEnabledSettingId, AgentHostCopilotLocalMemoryEnabledSettingId, AgentHostCopilotMemoryModeSettingId, AgentHostCopilotModelCapabilityOverridesSettingId, AgentHostCopilotProgressUpdatesPromptSettingId, AgentHostCopilotRuntimePathSettingId, AgentHostCopilotSdkLogLevelSettingId, AgentHostCustomTerminalToolEnabledSettingId, AgentHostOpus48PromptEnabledSettingId, CopilotSearchSubagentEnabledSettingId, CopilotSearchSubagentGrepNudgeSettingId, CopilotSearchSubagentModelSettingId, CopilotExploreAgentEnabledSettingId, AgentHostShellToolInitScriptEnabledSettingId, CopilotAdaptivePromptCacheVariantSettingId, CopilotCompactionAtRunEndEnabledSettingId, CopilotContextManagementVariantSettingId, CopilotNextActionPredictionRolloutSettingId, CopilotHydraFusionHistoryScoringEnabledSettingId, CopilotProgrammaticToolCallingEnabledSettingId, CopilotSecurityReviewSecretDetectionEnabledSettingId, CopilotCodeReviewAgentEnabledSettingId, CopilotAutoModeTierOverrideSettingId, CopilotClaudeAdvisorEnabledSettingId, CopilotCliConfigKey, CopilotIndexedSearchEnabledSettingId, CopilotSkillCharBudgetSettingId, copilotAdaptivePromptCacheVariants, copilotMemoryModeValues, copilotSdkLogLevelSettingValues, DEFAULT_COPILOT_EXECUTION_SUBAGENT_MODEL, DEFAULT_COPILOT_SKILL_CHAR_BUDGET, normalizeSkillCharBudget } from '../../../../platform/agentHost/common/copilotCliConfig.js';
 import { copilotPolicyHelperConfigurationProperties } from './copilotPolicyHelperConfiguration.js';
 import { imageGenerationConfigurationProperties } from '../../../../platform/agentHost/common/imageGenerationConfiguration.js';
 import { getLocalModelSafetyDisclosure, LOCAL_MODEL_MIN_GPU_MEMORY_GB_PLACEHOLDER, LocalModelEnabledSettingId, LocalModelLlamaServerPathSettingId, LocalModelUseInAutoSettingId } from '../../../../platform/agentHost/common/localModel.js';
@@ -86,6 +86,7 @@ import { IChatEditingService } from '../common/editing/chatEditingService.js';
 import { ChatSessionReviewPreferencesService, IChatSessionReviewPreferencesService } from '../common/editing/chatSessionReviewPreferences.js';
 import { ILanguageModelIgnoredFilesService, LanguageModelIgnoredFilesService } from '../common/ignoredFiles.js';
 import { ILanguageModelsService, LanguageModelsService } from '../common/languageModels.js';
+import { ModelGatewaysSettingId } from '../common/modelGateway.js';
 import { ChatTransferService, IChatTransferService } from '../common/model/chatTransferService.js';
 import { ChatAgentNameService, ChatAgentService, IChatAgentNameService, IChatAgentService } from '../common/participants/chatAgents.js';
 import { ChatSlashCommandService, IChatSlashCommandService } from '../common/participants/chatSlashCommands.js';
@@ -291,7 +292,7 @@ import { ChatWidget } from './widget/chatWidget.js';
 import { ChatWidgetService } from './widget/chatWidgetService.js';
 import { IChatSuggestedRequestService, IChatInputSuggestionService, IChatSessionAttentionService } from '../common/sessionObserver/chatSessionObserver.js';
 import { ChatSuggestedRequestService } from './sessionObserver/chatSuggestedRequestService.js';
-import { ChatInputSuggestionService } from './sessionObserver/chatInputSuggestionService.js';
+import { ChatInputSuggestionService, ChatInputSuggestionTakeContrib } from './sessionObserver/chatInputSuggestionService.js';
 import { ChatSessionAttentionService } from './sessionObserver/chatSessionAttentionService.js';
 import { IChatViewHostService } from './chatViewHost.js';
 import { ChatViewHostService } from './widgetHosts/viewPane/chatViewHostService.js';
@@ -761,6 +762,7 @@ configurationRegistry.registerConfiguration({
 		},
 		[ChatConfiguration.AutopilotAdvancedEnabled]: {
 			type: 'boolean',
+			restricted: true,
 			markdownDescription: nls.localize('chat.autopilot.advanced.enabled', "Enables **Advanced Autopilot**, a single switch that turns on all advanced Autopilot behaviors that delegate more of the loop to the agent. Currently, after each Autopilot turn a small, fast model evaluates whether your original request is complete; if not, Autopilot keeps working using that evaluation as guidance for the next turn, instead of relying on the agent to signal completion itself."),
 			default: false,
 			tags: ['experimental'],
@@ -785,6 +787,7 @@ configurationRegistry.registerConfiguration({
 		},
 		[ChatConfiguration.DefaultConfiguration]: {
 			type: 'object',
+			restricted: true,
 			tags: ['chatPermissions'],
 			additionalProperties: false,
 			properties: {
@@ -864,6 +867,7 @@ configurationRegistry.registerConfiguration({
 			markdownDescription: globalAutoApproveDescription.value,
 			type: 'boolean',
 			scope: ConfigurationScope.APPLICATION_MACHINE,
+			restricted: true,
 			tags: ['experimental', 'chatPermissions'],
 			agentHost: { key: AgentHostGlobalAutoApproveEnabledConfigKey },
 			policy: {
@@ -888,12 +892,13 @@ configurationRegistry.registerConfiguration({
 			editPresentation: EditPresentationTypes.Multiline,
 			description: nls.localize('chat.permissions.assisted.instructions', "Custom instructions for the reviewer that decides which tool calls can run without asking when a Copilot session uses Assisted permissions. They take precedence over the reviewer's default guidance but cannot override permission rules, organization policy, or the sandbox, and they are not sent to the agent. Leave empty to use the default guidance."),
 			scope: ConfigurationScope.APPLICATION,
+			restricted: true,
 			tags: ['chatPermissions'],
 			agentHost: { key: AgentHostAssistedApprovalInstructionsConfigKey },
 		},
 		[ChatConfiguration.SessionSyncEnabled]: {
 			default: false,
-			markdownDescription: nls.localize('chat.sessionSync.enabled', "Enable session sync to GitHub.com. When enabled, Copilot session data is synced to your GitHub account for cross-device access and richer insights. Requires `#github.copilot.chat.localIndex.enabled#` to also be enabled."),
+			markdownDescription: nls.localize('chat.sessionSync.enabled', "Enable session sync to GitHub.com. When enabled, Copilot session data is synced to your GitHub account for cross-device access and richer insights. Requires `#github.copilot.chat.localIndex.enabled#` to be enabled and `#telemetry.telemetryLevel#` to be set to `all`."),
 			type: 'boolean',
 			tags: ['experimental'],
 			experiment: {
@@ -929,6 +934,7 @@ configurationRegistry.registerConfiguration({
 		},
 		[ChatConfiguration.AutoApproveEdits]: {
 			default: DEFAULT_EDIT_AUTO_APPROVE_PATTERNS,
+			restricted: true,
 			tags: ['chatPermissions'],
 			markdownDescription: nls.localize('chat.tools.autoApprove.edits', "Controls whether edits made by the agent are automatically approved. The default is to approve all edits except those made to certain files which have the potential to cause immediate unintended side-effects, such as `**/.vscode/*.json`.\n\nSet to `true` to automatically approve edits to matching files, `false` to always require explicit approval. The last pattern matching a given file will determine whether the edit is automatically approved."),
 			type: 'object',
@@ -942,6 +948,7 @@ configurationRegistry.registerConfiguration({
 			},
 		},
 		[ChatConfiguration.AutoApprovedUrls]: {
+			restricted: true,
 			tags: ['chatPermissions'],
 			default: {
 				'https://code.visualstudio.com': true,
@@ -964,6 +971,7 @@ configurationRegistry.registerConfiguration({
 		},
 		[ChatConfiguration.EligibleForAutoApproval]: {
 			default: {},
+			restricted: true,
 			tags: ['chatPermissions'],
 			markdownDescription: nls.localize('chat.tools.eligibleForAutoApproval', 'Controls which tools are eligible for automatic approval. Tools set to \'false\' will always present a confirmation and will never offer the option to auto-approve. The default behavior (or setting a tool to \'true\') may result in the tool offering auto-approval options.'),
 			type: 'object',
@@ -1649,6 +1657,58 @@ configurationRegistry.registerConfiguration({
 			ignoreSync: true,
 			tags: ['advanced'],
 		},
+		[ModelGatewaysSettingId]: {
+			type: 'array',
+			default: [],
+			scope: ConfigurationScope.APPLICATION,
+			ignoreSync: true,
+			disallowConfigurationDefault: true,
+			tags: ['experimental', 'advanced'],
+			markdownDescription: nls.localize('chat.modelGateways', "Model gateways that VS Code can sign in to for Copilot agent hosts. Run **Chat: Manage Model Gateways** to approve a host for this window. The host calls the gateway directly. Requires `#{0}#`. Never include credentials here.", AgentHostByokModelsEnabledSettingId),
+			policy: {
+				name: 'ChatModelGateways',
+				category: PolicyCategory.InteractiveSession,
+				minimumVersion: '1.152',
+				localization: {
+					description: {
+						key: 'chat.modelGateways.policy',
+						value: nls.localize('chat.modelGateways.policy', "Sets the model gateways available for sign-in in VS Code. Supply a JSON array of gateway names, HTTPS base URLs, API formats, authentication options and model lists. The array replaces the user list. An empty array disables gateway sign-in. This policy does not grant access, enable BYOK or restrict other providers. Do not include credentials."),
+					},
+				},
+			},
+			items: {
+				type: 'object',
+				required: ['name', 'baseUrl', 'wireApi', 'authentication', 'models'],
+				additionalProperties: false,
+				properties: {
+					name: { type: 'string', minLength: 1 },
+					baseUrl: { type: 'string', pattern: '^https://', description: nls.localize('modelGateway.url', "HTTPS base URL, including the API version path, without the inference operation.") },
+					wireApi: { type: 'string', enum: ['responses', 'completions'] },
+					headers: { type: 'object', additionalProperties: { type: 'string' }, description: nls.localize('modelGateway.headers', "Non-secret routing headers, visible to all clients of the agent host.") },
+					authentication: {
+						type: 'object', additionalProperties: false, required: ['providerId', 'clientId', 'scopes'],
+						properties: {
+							providerId: { type: 'string', description: nls.localize('modelGateway.providerId', "Use microsoft for Entra ID. Other providers must declare support for the authorization server and client ID using the proposed authIssuers API.") },
+							clientId: { type: 'string', minLength: 1 },
+							tenantId: { type: 'string', description: nls.localize('modelGateway.tenantId', "Tenant GUID for Microsoft Entra ID.") },
+							authorizationServer: { type: 'string', pattern: '^https://', description: nls.localize('modelGateway.issuer', "Issuer URL for other authentication providers.") },
+							scopes: { type: 'array', minItems: 1, items: { type: 'string' } },
+						},
+					},
+					models: {
+						type: 'array', minItems: 1,
+						items: {
+							type: 'object', required: ['id'], additionalProperties: false,
+							properties: {
+								id: { type: 'string' }, name: { type: 'string' }, toolCalling: { type: 'boolean' }, vision: { type: 'boolean' },
+								maxInputTokens: { type: 'integer', minimum: 1 }, maxOutputTokens: { type: 'integer', minimum: 1 }, maxContextWindowTokens: { type: 'integer', minimum: 1 },
+								reasoningEfforts: { type: 'array', items: { type: 'string' } }, defaultReasoningEffort: { type: 'string' },
+							},
+						},
+					},
+				},
+			},
+		},
 		[AgentHostByokDirectEndpointsSettingId]: {
 			type: 'boolean',
 			markdownDescription: nls.localize('chat.agentHost.byokModels.directEndpoints.enabled', "When enabled, BYOK models that the Copilot agent can call directly are registered with local and remote agent hosts, which then call their endpoints with the provider group's API key, or for an Azure provider without a key, your Microsoft account's sign-in token, instead of sending each request through VS Code. Remote agent hosts call these endpoints from their own machine, so `localhost` and private network addresses refer to that machine and its network. Over a relayed connection, they only get the models when VS Code can encrypt the keys so that only the agent host can read them. Models whose settings cannot be applied this way, such as model options or request headers that may carry credentials, keep the current behavior. Requires `#{0}#`.", AgentHostByokModelsEnabledSettingId),
@@ -1826,6 +1886,14 @@ configurationRegistry.registerConfiguration({
 			type: 'string',
 			description: nls.localize('chat.copilot.contextManagement.variant', "Selects an experimental context management variant for Copilot SDK sessions."),
 			default: '',
+			experiment: { mode: 'auto' },
+			tags: ['experimental', 'advanced'],
+			scope: ConfigurationScope.APPLICATION,
+		},
+		[CopilotNextActionPredictionRolloutSettingId]: {
+			type: ['boolean', 'null'],
+			description: nls.localize('chat.copilot.nextActionPrediction.rollout', "Turns the Copilot runtime's Next Action Prediction rollout on or off for Copilot SDK sessions, overriding its default in both directions. Unset leaves the runtime's default. Applies to new and resumed sessions."),
+			default: null,
 			experiment: { mode: 'auto' },
 			tags: ['experimental', 'advanced'],
 			scope: ConfigurationScope.APPLICATION,
@@ -2014,6 +2082,7 @@ configurationRegistry.registerConfiguration({
 		},
 		[ChatConfiguration.ToolRiskAssessmentEnabled]: {
 			type: 'boolean',
+			restricted: true,
 			tags: ['chatPermissions'],
 			description: nls.localize('chat.tools.riskAssessment.enabled', "When enabled, tool confirmations show an LLM-generated risk level (Safe / Caution / Review carefully) and a short explanation."),
 			default: true,
@@ -2023,6 +2092,7 @@ configurationRegistry.registerConfiguration({
 		},
 		[ChatConfiguration.ToolRiskAssessmentModel]: {
 			type: 'string',
+			restricted: true,
 			description: nls.localize('chat.tools.riskAssessment.model', "The language model id used to generate tool risk assessments. Should be a small, fast model."),
 			default: 'copilot-utility-small',
 			tags: ['experimental', 'advanced', 'chatPermissions'],
@@ -2048,6 +2118,7 @@ configurationRegistry.registerConfiguration({
 		},
 		[ChatConfiguration.BYOKUtilityModelDefault]: {
 			type: 'string',
+			restricted: true,
 			markdownDescription: nls.localize('chat.byokUtilityModelDefault.description', "Controls the default model used by built-in utility flows when the selected main agent model is a bring your own key (BYOK) model. This setting has no effect when the selected main agent model is provided by GitHub Copilot. A specific model configured in {0} or {1} takes precedence.", '`#chat.utilityModel#`', '`#chat.utilitySmallModel#`'),
 			enum: [BYOKUtilityModelDefault.None, BYOKUtilityModelDefault.MainAgent, BYOKUtilityModelDefault.Copilot],
 			enumItemLabels: [
@@ -2073,6 +2144,7 @@ configurationRegistry.registerConfiguration({
 		},
 		[ChatConfiguration.UtilitySmallModel]: {
 			type: 'string',
+			restricted: true,
 			description: nls.localize('chat.utilitySmallModel.description', "Override the language model used by built-in small/fast utility flows. A fast and inexpensive model is recommended. Leave empty to use the configured default behavior."),
 			default: '',
 			enum: UtilitySmallModelContribution.modelIds,
@@ -3680,5 +3752,6 @@ registerSingleton(ISessionSummaryHoverService, SessionSummaryHoverService, Insta
 registerSingleton(IChatMicrosoftSignInProbeService, ChatMicrosoftSignInProbeService, InstantiationType.Delayed);
 
 ChatWidget.CONTRIBS.push(ChatDynamicVariableModel);
+ChatWidget.CONTRIBS.push(ChatInputSuggestionTakeContrib);
 ChatWidget.CONTRIBS.push(EditorResponseSelectionSideChatContribution);
 registerAction2(AskSelectionInSideChatAction);

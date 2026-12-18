@@ -1412,7 +1412,7 @@ suite('PluginMarketplaceService - installed plugins lifecycle', () => {
 
 	test('defers an overdue check until queued updates are acknowledged', async () => {
 		const updateCheckInterval = 24 * 60 * 60 * 1000;
-		const clock = sinon.useFakeTimers({ now: updateCheckInterval + 1 });
+		const clock = sinon.useFakeTimers({ now: updateCheckInterval + 1, toFake: ['Date', 'setTimeout', 'clearTimeout'] });
 		store.add(toDisposable(() => clock.restore()));
 		let runIdle: ((idle: IdleDeadline) => void) | undefined;
 		store.add(installFakeRunWhenIdle((_target, runner) => {

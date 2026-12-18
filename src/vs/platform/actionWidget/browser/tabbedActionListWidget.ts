@@ -244,6 +244,7 @@ export class TabbedActionListWidget extends Disposable {
 	private _hideDetails: (() => void) | undefined;
 	private _focusItemAction: ((itemId: string, actionId: string) => boolean) | undefined;
 	private _focusItem: ((itemId: string) => boolean) | undefined;
+	private _getFocusedItemId: (() => string | undefined) | undefined;
 	private _detailsVisible = false;
 	/** Boxes and labels from the last render, so the next one can animate from them. */
 	private _previousTabBoxes: Map<string, ITabBox> | undefined;
@@ -647,6 +648,7 @@ export class TabbedActionListWidget extends Disposable {
 					list.focusItemById(itemId);
 					return dom.isAncestorOfActiveElement(list.domNode);
 				};
+				this._getFocusedItemId = () => (list.getFocusedElement()?.item as { id?: string } | undefined)?.id;
 				// Rebuilding has to ask the consumer again, since what the popup shows can
 				// depend on state that changed while it stayed open.
 				this._refreshActiveList = refreshOptions => {
@@ -711,6 +713,7 @@ export class TabbedActionListWidget extends Disposable {
 					this._hideDetails = undefined;
 					this._focusItemAction = undefined;
 					this._focusItem = undefined;
+					this._getFocusedItemId = undefined;
 					this._detailsVisible = false;
 				}));
 
@@ -1194,6 +1197,11 @@ export class TabbedActionListWidget extends Disposable {
 	/** Focuses a list row by its item's `id`. Returns whether the list took focus. */
 	focusItem(itemId: string): boolean {
 		return this._focusItem?.(itemId) ?? false;
+	}
+
+	/** The `id` of the item of the active list's focused row, which Enter would act on. */
+	get focusedItemId(): string | undefined {
+		return this._getFocusedItemId?.();
 	}
 
 	/** Renders the caller's empty body, or nothing when it declines to handle the empty tab. */

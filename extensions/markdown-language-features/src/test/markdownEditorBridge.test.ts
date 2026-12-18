@@ -16,6 +16,24 @@ import { MarkdownEditorRpcTransport } from '../preview/markdownEditorRpc';
 import { MdLinkOpener } from '../util/openDocumentLink';
 
 suite('Markdown editor bridge', () => {
+	test('allows the Markdown parser to compile WebAssembly without enabling JavaScript eval', async () => {
+		const document = await vscode.workspace.openTextDocument({ language: 'markdown', content: '# Heading' });
+		const panel = new TestPanel();
+		const provider = createProvider(new TestMemento());
+		const cancellation = new vscode.CancellationTokenSource();
+		try {
+			await provider.resolveCustomTextEditor(document, panel, cancellation.token);
+			const scriptSrc = /script-src ([^;]+);/.exec(panel.webview.html)?.[1];
+			assert.ok(scriptSrc);
+			assert.match(scriptSrc, /'wasm-unsafe-eval'/);
+			assert.doesNotMatch(scriptSrc, /'unsafe-eval'/);
+		} finally {
+			panel.dispose();
+			provider.dispose();
+			cancellation.dispose();
+		}
+	});
+
 	test('syncs the document changed before ready and maps navigation and selection offsets', async () => {
 		const document = await vscode.workspace.openTextDocument({ language: 'markdown', content: 'initial\r\ncontent' });
 		const panel = new TestPanel();
@@ -422,7 +440,7 @@ function connectRenderer(
 		codeBlockEditorHostTransportMessage: () => { },
 		gutterMarkers: () => { },
 		comments: () => { },
-		revealComment: () => { },
+		revealCommentThread: () => { },
 		revealLinkTarget: () => { },
 		captureNavigationState: () => ({ version: client.version, revision: 0, scrollTop: 0 }),
 		revealRange: request => { reveals.push(request); },

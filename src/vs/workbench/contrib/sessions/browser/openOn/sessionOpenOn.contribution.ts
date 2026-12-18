@@ -499,12 +499,12 @@ const continueOnTitle = localize2('continueOn', "Continue on");
 const continueOnWebCommand: ICommandAction = { id: OPEN_SESSION_ON_WEB_COMMAND_ID, title: localize2('continueOnWeb', "Continue on Web"), precondition: singleSessionPrecondition };
 const continueOnMobileCommand: ICommandAction = { id: OPEN_SESSION_ON_MOBILE_COMMAND_ID, title: localize2('continueOnMobile', "Continue on Mobile"), precondition: singleSessionPrecondition };
 
-// In the Share menu of the last response's toolbar, after Copy. A single action shows as its own button, with its icon.
+// In the Share menu of the last response's toolbar. A single action shows as its own button, with its icon.
 MenuRegistry.appendMenuItems([{
 	id: MenuId.ChatMessageFooterShare,
 	item: {
 		command: { ...continueOnWebCommand, icon: Codicon.globe },
-		group: '2_continueOn',
+		group: 'navigation',
 		order: 1,
 		when: ContextKeyExpr.and(IsWebContext.negate(), LastResponseContext, ContextKeyExpr.or(ContinuableChatSessionTypeContext, TunnelChatSessionTypeContext)),
 	},
@@ -512,7 +512,7 @@ MenuRegistry.appendMenuItems([{
 	id: MenuId.ChatMessageFooterShare,
 	item: {
 		command: { ...continueOnMobileCommand, icon: Codicon.deviceMobile },
-		group: '2_continueOn',
+		group: 'navigation',
 		order: 2,
 		when: ContextKeyExpr.and(IsPhoneLayoutContext.negate(), LastResponseContext, ContinuableChatSessionTypeContext),
 	},

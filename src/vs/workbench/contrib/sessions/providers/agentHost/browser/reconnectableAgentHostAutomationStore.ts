@@ -5,7 +5,7 @@
 
 import { Disposable, DisposableStore } from '../../../../../../base/common/lifecycle.js';
 import { CancellationToken } from '../../../../../../base/common/cancellation.js';
-import { autorun, derived, disposableObservableValue, observableSignalFromEvent, observableValue, transaction, type IObservable } from '../../../../../../base/common/observable.js';
+import { autorun, derived, derivedOpts, disposableObservableValue, observableSignalFromEvent, observableValue, transaction, type IObservable } from '../../../../../../base/common/observable.js';
 import { localize } from '../../../../../../nls.js';
 import { IInstantiationService } from '../../../../../../platform/instantiation/common/instantiation.js';
 import { IConfigurationService } from '../../../../../../platform/configuration/common/configuration.js';
@@ -13,10 +13,13 @@ import { supportsAgentHostAutonomousAutomations } from '../../../../../../platfo
 import type { AutomationTarget, IAutomationDescriptor, IAutomationRun } from '../../../../chat/common/automations/automation.js';
 import { AutomationUnavailableError, type AutomationCatalogueState, type AutomationMutationGuard, type AutomationUnavailableReasonCode, type IAutomationCustomizationChoice, type IAutomationRunRequestResult, type ICreateAutomationOptions, type IDeleteAutomationOptions, type IGuardedAutomationUpdateResult, type IUpdateAutomationOptions } from '../../../../chat/common/automations/automationService.js';
 import type { ISessionsProviderAutomations } from '../../../common/sessionsProvider.js';
-import { AgentHostAutomationStore, type IAgentHostAutomationBoundaryMapper, type IAgentHostAutomationConnection } from './agentHostAutomationStore.js';
+import { AgentHostAutomationStore, automationRunsEqual, emptyOrSameArray, type IAgentHostAutomationBoundaryMapper, type IAgentHostAutomationConnection } from './agentHostAutomationStore.js';
 import { CHAT_AUTOMATIONS_ENABLED_SETTING } from '../../../../chat/common/automations/automationsEnabled.js';
 
 type AutomationConnectionState = AutomationUnavailableReasonCode | 'connected';
+
+const EMPTY_AUTOMATIONS: readonly IAutomationDescriptor[] = [];
+const EMPTY_RUNS: readonly IAutomationRun[] = [];
 
 /**
  * Stable Automation facade for one Sessions provider across connection, capability, and enablement changes.
@@ -31,8 +34,8 @@ export class ReconnectableAgentHostAutomationStore extends Disposable implements
 	private readonly configurationChanged;
 	private readonly connectionState = observableValue<AutomationConnectionState>(this, 'disconnected');
 
-	readonly automations = derived(this, reader => this.currentStore.read(reader)?.automations.read(reader) ?? []);
-	readonly runs = derived(this, reader => this.currentStore.read(reader)?.runs.read(reader) ?? []);
+	readonly automations = derivedOpts<readonly IAutomationDescriptor[]>({ owner: this, equalsFn: emptyOrSameArray }, reader => this.currentStore.read(reader)?.automations.read(reader) ?? EMPTY_AUTOMATIONS);
+	readonly runs = derivedOpts<readonly IAutomationRun[]>({ owner: this, equalsFn: emptyOrSameArray }, reader => this.currentStore.read(reader)?.runs.read(reader) ?? EMPTY_RUNS);
 	readonly catalogueState: IObservable<AutomationCatalogueState> = derived(this, reader => this.currentStore.read(reader)?.catalogueState.read(reader)
 		?? (this.connectionState.read(reader) === 'initializing' ? 'loading' : 'unavailable'));
 	readonly canCreateAutomation = derived(this, reader => this.currentStore.read(reader)?.canCreateAutomation.read(reader) ?? false);
@@ -191,7 +194,7 @@ export class ReconnectableAgentHostAutomationStore extends Disposable implements
 	runsFor(automationId: string): IObservable<readonly IAutomationRun[]> {
 		let result = this.runsForCache.get(automationId);
 		if (!result) {
-			result = derived(this, reader => this.runs.read(reader).filter(run => run.automationId === automationId));
+			result = derivedOpts({ owner: this, equalsFn: automationRunsEqual }, reader => this.runs.read(reader).filter(run => run.automationId === automationId));
 			this.runsForCache.set(automationId, result);
 		}
 		return result;

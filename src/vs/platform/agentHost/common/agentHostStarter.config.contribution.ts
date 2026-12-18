@@ -309,6 +309,8 @@ configurationRegistry.registerConfiguration({
 			default: false,
 			scope: ConfigurationScope.APPLICATION,
 			tags: ['preview', 'advanced', 'experimental'],
+			// A change restarts the Copilot client, so an assignment is only picked up when the window starts.
+			experiment: { mode: 'startup' },
 			agentHost: { key: ModelRouterEnabledConfigKey },
 		},
 		[ModelRouterDecisionModelSettingId]: {

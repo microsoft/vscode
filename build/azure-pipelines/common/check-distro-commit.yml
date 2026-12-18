@@ -1,0 +1,38 @@
+parameters:
+  - name: condition
+    type: string
+  # Set to true whenever common/checkout.yml was called with persistCredentials: true
+  # so self's checkout credentials are erased immediately after verification, even on failure.
+  - name: clearCheckoutCredentials
+    type: boolean
+    default: false
+
+steps:
+  - pwsh: node build/azure-pipelines/common/checkDistroCommit.ts
+    displayName: Check distro commit
+    env:
+      BUILD_SOURCEBRANCH: "$(Build.SourceBranch)"
+      VSCODE_DISTRO_BRANCH_HEAD: "$(VSCODE_DISTRO_BRANCH_HEAD)"
+      VSCODE_DISTRO_COMMIT_ON_BRANCH: "$(VSCODE_DISTRO_COMMIT_ON_BRANCH)"
+      VSCODE_PUBLISH: "$(VSCODE_PUBLISH)"
+    condition: ${{ parameters.condition }}
+
+  - ${{ if eq(parameters.clearCheckoutCredentials, true) }}:
+    - pwsh: |
+        $ErrorActionPreference = "Stop"
+        if (Test-Path -LiteralPath .git) {
+          $CredentialKeys = git config --local --name-only --get-regexp '^(http(\..*)?\.extraheader|remote\.origin\.lfs(url|pushurl))$'
+          if ($LASTEXITCODE -ne 0 -and $LASTEXITCODE -ne 1) { throw "Failed to enumerate checkout credentials" }
+          foreach ($Key in ($CredentialKeys | Sort-Object -Unique)) {
+            if ($Key -like '*.extraheader') {
+              # Erase all header values now; Azure's post-job checkout expects to unset the key itself.
+              git config --local --replace-all $Key ''
+            } else {
+              git config --local --unset-all $Key
+            }
+            if ($LASTEXITCODE -ne 0) { throw "Failed to remove checkout credentials" }
+          }
+        }
+        exit 0
+      condition: always()
+      displayName: Remove self checkout credentials

@@ -301,6 +301,7 @@ export class DebugHoverWidget implements IContentWidget {
 		}
 
 		this.showAtPosition = position;
+		this.positionPreference = [ContentWidgetPositionPreference.ABOVE, ContentWidgetPositionPreference.BELOW];
 		const store = new lifecycle.DisposableStore();
 		this._isVisible = { store };
 
@@ -385,7 +386,8 @@ export class DebugHoverWidget implements IContentWidget {
 	}
 
 	afterRender(positionPreference: ContentWidgetPositionPreference | null) {
-		if (positionPreference) {
+		// Children are still loading, so the hover will grow: don't lock a side chosen for its initial size #192968
+		if (positionPreference && !this.isUpdatingTree) {
 			// Remember where the editor placed you to keep position stable #109226
 			this.positionPreference = [positionPreference];
 		}
@@ -410,7 +412,6 @@ export class DebugHoverWidget implements IContentWidget {
 
 		this.highlightDecorations.clear();
 		this.editor.layoutContentWidget(this);
-		this.positionPreference = [ContentWidgetPositionPreference.ABOVE, ContentWidgetPositionPreference.BELOW];
 	}
 
 	getPosition(): IContentWidgetPosition | null {

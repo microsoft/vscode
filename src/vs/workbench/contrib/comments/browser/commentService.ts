@@ -106,6 +106,11 @@ export interface IContinueOnCommentProvider {
 	provideContinueOnComments(): PendingCommentThread[];
 }
 
+export interface ICommentThreadRevealRequest {
+	readonly resource: URI;
+	readonly threadId: string;
+}
+
 export interface ICommentService {
 	readonly _serviceBrand: undefined;
 	readonly onDidSetResourceCommentInfos: Event<IResourceCommentThreadEvent>;
@@ -119,6 +124,11 @@ export interface ICommentService {
 	readonly onDidSetDataProvider: Event<void>;
 	readonly onDidDeleteDataProvider: Event<string | undefined>;
 	readonly onDidChangeCommentingEnabled: Event<boolean>;
+	/**
+	 * Fires when a thread is to be revealed in an editor that shows comment threads itself rather than with a code
+	 * editor's comment widgets, such as the Markdown editor.
+	 */
+	readonly onDidRequestRevealThread: Event<ICommentThreadRevealRequest>;
 	readonly onResourceHasCommentingRanges: Event<void>;
 	readonly isCommentingEnabled: boolean;
 	readonly commentsModel: ICommentsModel;
@@ -145,6 +155,7 @@ export interface ICommentService {
 	 * @param commentCount The number of comments in the thread before the action.
 	 */
 	logCommentAction(uniqueOwner: string, action: CommentUserAction, commentCount: number): void;
+	requestRevealThread(request: ICommentThreadRevealRequest): void;
 	setActiveEditingCommentThread(commentThread: CommentThread<IRange | ICellRange> | null): void;
 	setCurrentCommentThread(commentThread: CommentThread<IRange | ICellRange> | undefined): void;
 	setActiveCommentAndThread(uniqueOwner: string, commentInfo: { thread: CommentThread<IRange | ICellRange>; comment?: Comment } | undefined): Promise<void>;
@@ -188,6 +199,9 @@ export class CommentService extends Disposable implements ICommentService {
 
 	private readonly _onDidChangeCommentingEnabled = this._register(new Emitter<boolean>());
 	readonly onDidChangeCommentingEnabled = this._onDidChangeCommentingEnabled.event;
+
+	private readonly _onDidRequestRevealThread = this._register(new Emitter<ICommentThreadRevealRequest>());
+	readonly onDidRequestRevealThread = this._onDidRequestRevealThread.event;
 
 	private readonly _onResourceHasCommentingRanges = this._register(new Emitter<void>());
 	readonly onResourceHasCommentingRanges = this._onResourceHasCommentingRanges.event;
@@ -486,6 +500,10 @@ export class CommentService extends Disposable implements ICommentService {
 		} else {
 			throw new Error('Not supported');
 		}
+	}
+
+	requestRevealThread(request: ICommentThreadRevealRequest): void {
+		this._onDidRequestRevealThread.fire(request);
 	}
 
 	logCommentAction(uniqueOwner: string, action: CommentUserAction, commentCount: number): void {
