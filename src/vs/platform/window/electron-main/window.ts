@@ -30,6 +30,12 @@ export interface IBaseWindow extends IDisposable {
 	readonly lastFocusTime: number;
 	focus(options?: { mode: FocusMode }): void;
 
+	/** Fires synchronously when `focus()` is called to take focus, before focus is applied. Not fired in hidden window mode. */
+	readonly onWillFocus: Event<void>;
+
+	/** Fires when `focus()` is called with `FocusMode.Notify`, to ask for attention without taking focus. Not fired in hidden window mode. */
+	readonly onDidRequestAttention: Event<void>;
+
 	setRepresentedFilename(name: string): void;
 	getRepresentedFilename(): string | undefined;
 
@@ -39,6 +45,9 @@ export interface IBaseWindow extends IDisposable {
 	setApplicationBadge(badge: IApplicationBadge | undefined): void;
 
 	readonly isFullScreen: boolean;
+
+	/** Whether the window is maximized. Unlike `BrowserWindow.isMaximized()`, stays set while the window is minimized. */
+	readonly isMaximized: boolean;
 	toggleFullScreen(): void;
 
 	/** Does what a double-click on the title bar of the window does, as the system settings say. */

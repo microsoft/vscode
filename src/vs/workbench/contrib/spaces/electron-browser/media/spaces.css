@@ -1,0 +1,50 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) Microsoft Corporation. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
+
+.monaco-workbench .spaces-titlebar-widget {
+	display: inline-flex;
+	align-items: center;
+	gap: var(--vscode-spacing-size40);
+	height: 22px;
+	width: 160px; /* fixed, so that content changes do not change the title bar layout */
+	box-sizing: border-box;
+	padding: 0 var(--vscode-spacing-size60);
+	border-radius: var(--vscode-cornerRadius-medium);
+	cursor: pointer;
+	color: var(--vscode-titleBar-activeForeground);
+	-webkit-app-region: no-drag;
+	white-space: nowrap;
+}
+
+.monaco-workbench .part.titlebar.inactive .spaces-titlebar-widget {
+	color: var(--vscode-titleBar-inactiveForeground);
+}
+
+.monaco-workbench .spaces-titlebar-widget:hover {
+	background-color: var(--vscode-toolbar-hoverBackground);
+	outline: 1px dashed var(--vscode-toolbar-hoverOutline);
+	outline-offset: -1px;
+}
+
+.monaco-workbench .spaces-titlebar-widget:focus-visible {
+	outline: 1px solid var(--vscode-focusBorder);
+	outline-offset: -1px;
+}
+
+.monaco-workbench .spaces-titlebar-widget > .spaces-titlebar-widget-label {
+	flex: 1 1 auto;
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+
+.monaco-workbench .spaces-titlebar-widget > .codicon {
+	flex: 0 0 auto;
+	font-size: var(--vscode-codiconFontSize-compact);
+}
+
+.monaco-workbench .spaces-titlebar-widget > .spaces-titlebar-widget-attention {
+	color: var(--vscode-notificationsWarningIcon-foreground);
+}

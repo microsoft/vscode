@@ -37,9 +37,9 @@ export interface IDialogMainService {
 	showOpenDialog(options: electron.OpenDialogOptions, window?: electron.BrowserWindow): Promise<electron.OpenDialogReturnValue>;
 
 	/**
-	 * Whether a message box or file dialog is showing or waiting to show.
+	 * Whether a message box or file dialog is showing or waiting to show, for the given window or for any window.
 	 */
-	hasOpenDialogs(): boolean;
+	hasOpenDialogs(window?: electron.BrowserWindow): boolean;
 }
 
 interface IInternalNativeOpenDialogOptions extends INativeOpenDialogOptions {
@@ -156,7 +156,11 @@ export class DialogMainService implements IDialogMainService {
 		}
 	}
 
-	hasOpenDialogs(): boolean {
+	hasOpenDialogs(window?: electron.BrowserWindow): boolean {
+		if (window) {
+			return (this.windowDialogQueues.get(window.id)?.size ?? 0) > 0;
+		}
+
 		return this.noWindowDialogueQueue.size > 0 || Array.from(this.windowDialogQueues.values()).some(queue => queue.size > 0);
 	}
 

@@ -251,6 +251,10 @@
 			"project": "vscode-workbench"
 		},
 		{
+			"name": "vs/workbench/contrib/spaces",
+			"project": "vscode-workbench"
+		},
+		{
 			"name": "vs/workbench/contrib/format",
 			"project": "vscode-workbench"
 		},
