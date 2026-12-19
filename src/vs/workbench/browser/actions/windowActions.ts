@@ -381,6 +381,11 @@ export class ReloadWindowAction extends Action2 {
 				weight: KeybindingWeight.WorkbenchContrib + 50,
 				when: IsDevelopmentContext,
 				primary: KeyMod.CtrlCmd | KeyCode.KeyR
+			},
+			menu: {
+				id: MenuId.MenubarFileMenu,
+				group: '6_close',
+				order: 5
 			}
 		});
 	}
