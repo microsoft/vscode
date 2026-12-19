@@ -144,6 +144,7 @@ export class BackLayerWebView<T extends ICommonCellInfo> extends Themable {
 	private reversedPendingWebviewIdleInsetMapping: Map<string, IDisplayOutputViewModel> = new Map();
 
 	readonly markupPreviewMapping = new Map<string, IMarkupCellInitialization>();
+	private readonly markupPreviewRefreshRequests = new Set<string>();
 	private hiddenInsetMapping: Set<IDisplayOutputViewModel> = new Set();
 	private reversedInsetMapping: Map<string, IDisplayOutputViewModel> = new Map();
 	private localResourceRootsCache: URI[] | undefined = undefined;
@@ -1375,17 +1376,25 @@ export class BackLayerWebView<T extends ICommonCellInfo> extends Themable {
 		});
 	}
 
+	/** Requests a fresh render the next time this markup preview is shown. */
+	invalidateMarkupPreview(cellId: string): void {
+		if (!this._disposed) {
+			this.markupPreviewRefreshRequests.add(cellId);
+		}
+	}
+
 	async showMarkupPreview(newContent: IMarkupCellInitialization) {
 		if (this._disposed) {
 			return;
 		}
 
+		const forceRender = this.markupPreviewRefreshRequests.delete(newContent.cellId);
 		const entry = this.markupPreviewMapping.get(newContent.cellId);
 		if (!entry) {
 			return this.createMarkupPreview(newContent);
 		}
 
-		const sameContent = newContent.content === entry.content;
+		const sameContent = !forceRender && newContent.content === entry.content;
 		const sameMetadata = (equals(newContent.metadata, entry.metadata));
 		if (!sameContent || !sameMetadata || !entry.visible) {
 			this._sendMessageToWebview({
@@ -1463,6 +1472,7 @@ export class BackLayerWebView<T extends ICommonCellInfo> extends Themable {
 				console.error(`Trying to delete a preview that does not exist: ${id}`);
 			}
 			this.markupPreviewMapping.delete(id);
+			this.markupPreviewRefreshRequests.delete(id);
 		}
 
 		if (cellIds.length) {
@@ -2008,6 +2018,7 @@ export class BackLayerWebView<T extends ICommonCellInfo> extends Themable {
 		this._initialized = false;
 		this._initializePromise?.complete();
 		this._initializePromise = undefined;
+		this.markupPreviewRefreshRequests.clear();
 		this.webview?.dispose();
 		this.webview = undefined;
 		this.notebookEditor = null!;
