@@ -122,6 +122,12 @@ export class FileEditTracker extends Disposable {
 		super.dispose();
 	}
 
+	/** Releases snapshots and leases after the caller has drained in-flight completions. */
+	clearPendingEdits(): void {
+		this._edits.clear();
+		this._runningEdits.clear();
+	}
+
 	/**
 	 * Call before an edit tool runs. Reads the file's current content
 	 * into memory as the "before" state. Callers should await this so

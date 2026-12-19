@@ -60,7 +60,7 @@ jobs:
         displayName: Download openssl prebuilt
         inputs:
           command: custom
-          customCommand: pack @vscode-internal/openssl-prebuilt@0.0.11
+          customCommand: pack @vscode-internal/openssl-prebuilt@0.0.12
           customRegistry: useFeed
           customFeed: "Monaco/openssl-prebuilt"
           workingDir: $(Build.ArtifactStagingDirectory)
@@ -68,7 +68,7 @@ jobs:
       - script: |
           set -e
           mkdir $(Build.ArtifactStagingDirectory)/openssl
-          tar -xvzf $(Build.ArtifactStagingDirectory)/vscode-internal-openssl-prebuilt-0.0.11.tgz --strip-components=1 --directory=$(Build.ArtifactStagingDirectory)/openssl
+          tar -xvzf $(Build.ArtifactStagingDirectory)/vscode-internal-openssl-prebuilt-0.0.12.tgz --strip-components=1 --directory=$(Build.ArtifactStagingDirectory)/openssl
         displayName: Extract openssl prebuilt
 
       - script: node build/setup-npm-registry.ts $NPM_REGISTRY build
@@ -105,8 +105,6 @@ jobs:
             echo "pnpm install failed $i, trying again..."
           done
         workingDirectory: build
-        env:
-          GITHUB_TOKEN: "$(github-token-code-oss)"
         displayName: Install build dependencies
 
       - script: |

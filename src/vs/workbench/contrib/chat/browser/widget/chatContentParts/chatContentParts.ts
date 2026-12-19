@@ -33,11 +33,10 @@ export interface IChatContentPart extends IDisposable {
 	codeblocks?: IChatCodeBlockInfo[];
 
 	/**
-	 * Returns true if the other content is equivalent to what is already rendered in this content part.
-	 * Returns false if a rerender is needed.
-	 * followingContent is all the content that will be rendered after this content part (to support progress messages' behavior).
+	 * Whether this part can be reused for `content[contentIndex]`. Share the full array and the
+	 * last non-progress index so lookahead does not copy or scan the remaining parts for each comparison.
 	 */
-	hasSameContent(other: IChatRendererContent, followingContent: IChatRendererContent[], element: ChatTreeItem): boolean;
+	hasSameContent(other: IChatRendererContent, content: readonly IChatRendererContent[], element: ChatTreeItem, contentIndex: number, lastNonProgressIndex: number): boolean;
 
 	/**
 	 * Called when the content part is mounted to the DOM after being detached
@@ -125,6 +124,7 @@ export interface IChatContentPartRenderContext {
 	readonly getOverlayClippingContainer?: () => HTMLElement;
 	readonly content: ReadonlyArray<IChatRendererContent>;
 	readonly contentIndex: number;
+	readonly lastNonProgressIndex?: number;
 	/** Whether the response-level progress indicator owns progress animation for this render. */
 	readonly suppressProgressShimmer?: boolean;
 	readonly progressMessageAction?: IChatListItemRendererOptions['progressMessageAction'];

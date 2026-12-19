@@ -8,6 +8,9 @@ import sinon from 'sinon';
 import { $, append, Dimension, EventType, getWindow, ModifierKeyEmitter } from '../../../../browser/dom.js';
 import { getMenuWidgetCSS, IMenuContentDelegate, layoutMenuContentAround, Menu, MenuContentAction, unthemedMenuStyles } from '../../../../browser/ui/menu/menu.js';
 import { Action, ActionRunner, IAction, Separator, SubmenuAction, toAction } from '../../../../common/actions.js';
+import { Codicon } from '../../../../common/codicons.js';
+import { getCodiconFontCharacters } from '../../../../common/codiconsUtil.js';
+import { ThemeIcon } from '../../../../common/themables.js';
 import { EventType as TouchEventType } from '../../../../browser/touch.js';
 import { DisposableStore, IDisposable, toDisposable } from '../../../../common/lifecycle.js';
 import { isLinux, isWindows } from '../../../../common/platform.js';
@@ -1166,6 +1169,34 @@ suite('Menu', () => {
 			keyboard: { color: 'rgb(255, 255, 0)', offset: '-1px', style: 'solid', width: '1px' },
 			pointer: { color: 'rgb(255, 165, 0)', offset: '-1px', style: 'dashed', width: '1px' },
 			nested: 'none',
+		});
+	});
+
+	test('menu icons in a shadow DOM use the product icon theme variables (#138727)', () => {
+		const host = append(document.body, $('div'));
+		disposables.add(toDisposable(() => host.remove()));
+		const shadowRoot = host.attachShadow({ mode: 'open' });
+		const style = shadowRoot.appendChild($('style'));
+		style.textContent = getMenuWidgetCSS(unthemedMenuStyles, true);
+		const check = shadowRoot.appendChild($('span.menu-item-check' + ThemeIcon.asCSSSelector(Codicon.menuSelection)));
+		const submenu = shadowRoot.appendChild($('span.submenu-indicator' + ThemeIcon.asCSSSelector(Codicon.menuSubmenu)));
+
+		const window = getWindow(host);
+		const readIcons = () => [check, submenu].map(element => {
+			const before = window.getComputedStyle(element, '::before');
+			return { content: before.content, fontFamily: before.fontFamily };
+		});
+		const defaults = readIcons().map(icon => icon.content);
+		host.style.setProperty('--vscode-icon-menu-selection-content', `'A'`);
+		host.style.setProperty('--vscode-icon-menu-selection-font-family', `'my-product-icons'`);
+		host.style.setProperty('--vscode-icon-menu-submenu-content', `'B'`);
+		host.style.setProperty('--vscode-icon-menu-submenu-font-family', `'my-product-icons'`);
+		assert.deepStrictEqual({ defaults, themed: readIcons() }, {
+			defaults: [Codicon.menuSelection, Codicon.menuSubmenu].map(icon => `"${String.fromCharCode(getCodiconFontCharacters()[icon.id])}"`),
+			themed: [
+				{ content: '"A"', fontFamily: 'my-product-icons' },
+				{ content: '"B"', fontFamily: 'my-product-icons' },
+			],
 		});
 	});
 });

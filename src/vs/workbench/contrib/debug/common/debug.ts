@@ -547,9 +547,9 @@ export interface IThread extends ITreeElement {
 
 
 	/**
-	 * Gets the top stack frame that is not hidden if the callstack has already been received from the debug adapter
+	 * Gets the top stack frame that is not hidden, optionally preferring a frame with an instruction pointer.
 	 */
-	getTopStackFrame(): IStackFrame | undefined;
+	getTopStackFrame(preferDisassembly?: boolean): IStackFrame | undefined;
 
 	/**
 	 * Invalidates the callstack cache

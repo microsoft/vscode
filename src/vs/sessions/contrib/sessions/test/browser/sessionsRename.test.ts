@@ -926,7 +926,7 @@ suite('Sessions rename', () => {
 			if (!CommandsRegistry.getCommand(NEW_SESSION_ACTION_ID)) {
 				disposables.add(registerAction2(NewChatInSessionsWindowAction));
 			}
-			const menus = (separateNavigation: boolean, editorAvailable = true) => {
+			const menus = (navigationRowsShown: boolean, editorAvailable = true) => {
 				const harness = createListHarness(disposables, [createTestSession('Session').session]);
 				const contextKeyService = disposables.add(new ContextKeyService(harness.instantiationService.get(IConfigurationService)));
 				for (const key of [ChatContextKeys.enabled, SessionWorkspacesEnabledContext, AGENT_HOST_ENABLED_CONTEXT_KEY, IsSessionsWindowContext]) {
@@ -945,8 +945,8 @@ suite('Sessions rename', () => {
 				const list = harness.store.add(harness.instantiationService.createInstance(SessionsList, listContainer, {
 					grouping: () => SessionsGrouping.Workspace,
 					sorting: () => SessionsSorting.Created,
-					showNavigationShortcuts: () => separateNavigation,
-					navigationContainer: separateNavigation ? navigationContainer : undefined,
+					showNavigationShortcuts: () => navigationRowsShown,
+					navigationContainer: navigationRowsShown ? navigationContainer : undefined,
 					onSessionOpen: () => { },
 				}));
 				(list as unknown as { showEmptySpaceContextMenu(anchor: HTMLElement): void }).showEmptySpaceContextMenu(mainWindow.document.body);

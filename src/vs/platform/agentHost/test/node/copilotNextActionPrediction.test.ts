@@ -5,7 +5,7 @@
 
 import type { CopilotSession, NextActionPredictionReportInteractionRequest, NextActionPredictionSuggestResult, NextActionPredictionSnapshot as NextActionPredictionChangedData, NextActionPredictionUpdateInputRequest, NextActionSuggestion } from '@microsoft/copilot-sdk';
 import assert from 'assert';
-import { DeferredPromise, timeout } from '../../../../base/common/async.js';
+import { DeferredPromise, raceTimeout, timeout } from '../../../../base/common/async.js';
 import { Emitter, Event } from '../../../../base/common/event.js';
 import { DisposableStore } from '../../../../base/common/lifecycle.js';
 import { observableValue, type ISettableObservable } from '../../../../base/common/observable.js';
@@ -85,9 +85,11 @@ class FakeSession {
 suite('CopilotNextActionPrediction', () => {
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
 
-	function createBridge(session: FakeSession, options: { shareClientData?: boolean; chat?: URI; optionsApplied?: () => Promise<unknown> } = {}) {
+	function createBridge(session: FakeSession, options: { shareClientData?: boolean; chat?: URI; optionsApplied?: () => Promise<unknown>; installed?: boolean } = {}) {
 		const changed = disposables.add(new Emitter<NextActionPredictionChangedData>());
 		const bridge = disposables.add(new CopilotNextActionPredictionBridge(options.chat ?? CHAT, session.rpc, changed.event, options.shareClientData ?? true, new NullLogService(), options.optionsApplied));
+		// As once the runtime session took the options: most tests start there.
+		(bridge as unknown as { _installed: boolean })._installed = options.installed ?? true;
 		const published: IAgentNextActionPredictionChange[] = [];
 		disposables.add(bridge.onDidChange(c => published.push(c)));
 		return { bridge, changed, published };
@@ -154,6 +156,23 @@ suite('CopilotNextActionPrediction', () => {
 		const [before, after] = published.slice(-2);
 		assert.deepStrictEqual([before.epoch, before.revision, before.suggestions[0].answers?.requestId], [1, 1, 'rt-1']);
 		assert.deepStrictEqual([after.epoch, after.revision, after.suggestions[0].answers?.requestId], [1, 1, 'ahp-1']);
+	});
+
+	test('a draft typed before the runtime session takes the options is sent once it does, and one revoked meanwhile never is', async () => {
+		const sent = [];
+		for (const revoke of [false, true]) {
+			const session = new FakeSession();
+			const { bridge } = createBridge(session, { installed: false });
+			bridge.updatePresence('w', sharingPresence);
+			bridge.updateInput('w', { kind: 'composer', text: 'then update the docs' });
+			const beforeOptions = session.inputs.length;
+			if (revoke) {
+				bridge.setShareClientData(false);
+			}
+			await bridge.updateOptions({ enabled: true });
+			sent.push({ beforeOptions, texts: session.inputs.map(input => input.text) });
+		}
+		assert.deepStrictEqual(sent, [{ beforeOptions: 0, texts: ['then update the docs'] }, { beforeOptions: 0, texts: [] }]);
 	});
 
 	test('a reconnecting window\'s drafts are sent again with a new version', async () => {
@@ -432,7 +451,7 @@ suite('CopilotNextActionPrediction', () => {
 		};
 		release('ahp-chat:/kept', [suggestion('r')], 'r');
 		release('ahp-chat:/empty', []);
-		assert.deepStrictEqual([...(hub as unknown as { readonly _carried: Map<unknown, unknown> })._carried.values()], [{ taken: { id: 'r' }, reports: [] }]);
+		assert.deepStrictEqual([...(hub as unknown as { readonly _carried: Map<unknown, unknown> })._carried.values()], [{ taken: { id: 'r' }, reports: [], requests: [] }]);
 	});
 
 	test('the host forgets what it keeps of a released chat once it evicts the chat, never of one a runtime session runs', () => {
@@ -554,6 +573,40 @@ suite('CopilotNextActionPrediction', () => {
 		store.add(hub.register(createBridge(new FakeSession(), { chat: other }).bridge));
 		hub.setEnabled(true);
 		assert.deepStrictEqual({ whileOff, published }, { whileOff: [0, 0], published: [kept(CHAT)] });
+	});
+
+	test('a take reported before the runtime session took the options reaches its replacement once, in order, without holding up the options', async () => {
+		const received = [];
+		for (const recordedFirst of [false, true]) {
+			const store = disposables.add(new DisposableStore());
+			const hub = store.add(new CopilotNextActionPredictionHub());
+			const replaced = createBridge(new FakeSession(), { installed: false });
+			const registration = hub.register(replaced.bridge);
+			replaced.changed.fire({ epoch: 1, revision: 1, suggestions: [suggestion('r')] });
+			hub.report(CHAT, { suggestionId: 'r', action: 'accepted' });
+			if (recordedFirst) {
+				replaced.bridge.messageRecorded('m');
+			}
+			replaced.bridge.beforeSend({ id: 'r' });
+			replaced.bridge.sent({ id: 'r' }, 'm');
+			if (!recordedFirst) {
+				replaced.bridge.messageRecorded('m');
+			}
+			// The runtime moved on: no suggestion or take is left to keep.
+			replaced.changed.fire({ epoch: 1, revision: 2, suggestions: [] });
+			registration.dispose();
+			replaced.bridge.dispose();
+			const session = new FakeSession();
+			const unanswered = new DeferredPromise<void>();
+			session.reportResult = unanswered.p;
+			const { bridge } = createBridge(session, { installed: false });
+			store.add(hub.register(bridge));
+			const installed = await raceTimeout(bridge.updateOptions({ enabled: true }), 100);
+			received.push({ installed, reports: session.reports });
+			unanswered.complete();
+		}
+		const reports = [{ suggestionId: 'r', action: 'accepted' }, { suggestionId: 'r', action: 'applied', messageId: 'm', suggestedText: 'text r' }];
+		assert.deepStrictEqual(received, [{ installed: true, reports }, { installed: true, reports }]);
 	});
 
 	test('a resumed session offers the released reply, with its take and what the user did with it meanwhile, until the chat moves on or the runtime offers its own', () => {

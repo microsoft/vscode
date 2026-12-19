@@ -5,7 +5,7 @@
 	<meta charset="UTF-8">
 
 	<meta http-equiv="Content-Security-Policy"
-		content="default-src 'none'; script-src 'sha256-m5hPzi07x51QtXzamn8fqOU3ASjgSgt8FtmuJeTtU/Q=' 'self'; frame-src 'self'; style-src 'unsafe-inline';">
+		content="default-src 'none'; script-src 'sha256-k0X0s1w2/Nw0lzRO0oC4BNv0srcGSN3XKQ8hvPj6RJo=' 'self'; frame-src 'self'; style-src 'unsafe-inline';">
 
 	<!-- Disable pinch zooming -->
 	<meta name="viewport"
@@ -1009,6 +1009,11 @@
 
 			// propagate focus
 			hostMessaging.onMessage('focus', () => {
+				// Focus may have moved elsewhere since the workbench sent this message.
+				if (!document.hasFocus()) {
+					return;
+				}
+
 				const activeFrame = getActiveFrame();
 				if (!activeFrame || !activeFrame.contentWindow) {
 					// Focus the top level webview instead

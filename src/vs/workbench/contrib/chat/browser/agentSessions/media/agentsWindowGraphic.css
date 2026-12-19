@@ -318,7 +318,7 @@
 .agents-window-graphic .awg-spinner {
 	transform-box: fill-box;
 	transform-origin: center;
-	animation: agents-window-graphic-spin 2s linear infinite;
+	animation: agents-window-graphic-spin 2s linear;
 }
 
 @keyframes agents-window-graphic-spin {

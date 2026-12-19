@@ -30,8 +30,6 @@ import { getOrMakeSearchEditorInput } from '../../browser/searchEditorInput.js';
 suite('SearchEditor', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
 
-	teardown(() => sinon.restore());
-
 	test('returning to a pending search preserves the original progress deadline without running it again', async () => {
 		const config = new TestConfigurationService({ editor: { wordSeparators: ' ' }, search: { searchOnType: false, searchEditor: { defaultNumberOfContextLines: 1 } } });
 		store.add(config.onDidChangeConfigurationEmitter);
@@ -76,18 +74,23 @@ suite('SearchEditor', () => {
 		const alerts = createInput('alerts');
 		const open = (input: typeof forecast) => pane.setInput(input, { preserveFocus: true }, { newInGroup: true }, CancellationToken.None);
 		await open(forecast);
-		const clock = sinon.useFakeTimers({ now: Date.now(), toFake: ['Date'] });
+		// In the full macOS WebKit run the real `Date` can come back while this test runs, so stub `now` on it from a
+		// sandbox of its own rather than install a fake `Date`.
+		const sandbox = sinon.createSandbox();
+		store.add(toDisposable(() => sandbox.restore()));
+		let now = Date.now();
+		sandbox.stub(Date, 'now').callsFake(() => now);
 		const search = pane.triggerSearch();
 		await Promise.race([first.started.p, search]);
 		const forecastOperation = forecast.model.ongoingSearchOperation;
 		pane.clearInput();
-		clock.tick(200);
+		now += 200;
 		await open(forecast);
 		await open(alerts);
 		const otherSearch = pane.triggerSearch();
 		await Promise.race([second.started.p, otherSearch]);
 		const alertsOperation = alerts.model.ongoingSearchOperation;
-		clock.tick(400);
+		now += 400;
 		await open(forecast);
 		await open(alerts);
 		await first.results.complete(empty);

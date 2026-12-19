@@ -1149,6 +1149,21 @@ suite('AgentHostProtocolClient', () => {
 			});
 		});
 
+		test('offers only a window to a tunnel host without combined paging support and accepts ordinary delivery', async () => {
+			const { client, transport } = createClient(disposables.add(new TestProtocolTransport(AgentHostClientConnectionKind.DevTunnel)));
+			await connectClient(client, transport);
+			const chat = URI.parse('store://other-host/conversations/opaque');
+			const resource = chat.toString();
+			const ref = disposables.add(client.getSubscription<ChatState>(StateComponents.Chat, chat, 'test'));
+			const request = transport.sentMessages.at(-1) as JsonRpcRequest;
+			const state = createChatState({ resource, title: 'History', status: SessionStatus.Idle, modifiedAt: new Date(0).toISOString() });
+			transport.fireWireMessage({ jsonrpc: '2.0', id: request.id, result: { snapshot: { resource, state, fromSeq: 5 } } });
+			await flushMicrotasks();
+			assert.deepStrictEqual([request.params, ref.object.verifiedValue?.resource, ref.object.verifiedValue?.title], [
+				{ channel: resource, flowControl: { receive: agentHostStateReceiveLimits } }, resource, 'History',
+			]);
+		});
+
 		test('offers both frame-limit spellings to a pre-sync host and accepts its legacy-only limits', async () => {
 			const { client, transport } = createClient();
 			await connectClient(client, transport);
@@ -6946,20 +6961,82 @@ suite('AgentHostProtocolClient', () => {
 			await connectPromise;
 		}
 
-		for (const recovery of ['fresh', 'oversize', 'replayLostRequest', 'replayLostEcho', 'snapshotHiddenEcho', 'snapshotLostRequest'] as const) {
+		async function beginTunnelChatSubscription() {
+			const { client, transports } = createFactoryClient(undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, AgentHostClientConnectionKind.DevTunnel);
+			await completeHandshake(transports[0], client.connect(), { 'vscode.windowedChatHistory': true });
+			const chat = URI.parse('store://other-host/conversations/tunnel');
+			const channel = chat.toString();
+			const ref = disposables.add(client.getSubscription<ChatState>(StateComponents.Chat, chat, 'test'));
+			const first = await waitForRequestAtWithin(transports[0], 'subscribe', 0);
+			const flowControl = { clientReceive: agentHostStateReceiveLimits, hostReceive: agentHostStateReceiveLimits };
+			transports[0].fireWireMessage({ jsonrpc: '2.0', id: first.id, result: { flowControl } });
+			const state = createChatState({ resource: channel, title: 'Chat', status: SessionStatus.Idle, modifiedAt: new Date(0).toISOString() });
+			return { client, transports, channel, ref, flowControl, state };
+		}
+
+		test('an interrupted tunnel chat subscribe leaves reconnect in sole ownership of the new cursor', async () => {
+			const { client, transports, channel, ref, flowControl, state } = await beginTunnelChatSubscription();
+			await flushMicrotasks();
+
+			const { transport, request } = await beginRecovery(client, transports);
+			transport.fireWireMessage({ jsonrpc: '2.0', id: request.id, result: { type: ReconnectResultType.Replay, actions: [], missing: [] } });
+			const restore = await waitForRequestAtWithin(transport, 'subscribe', 0);
+			const snapshot = { resource: channel, fromSeq: 6, state: { ...state, turnsNextCursor: 'fresh' } };
+			transport.fireWireMessage({ jsonrpc: '2.0', id: restore.id, result: { flowControl } });
+			transport.fireWireMessage({ jsonrpc: '2.0', method: 'channel/snapshot', params: { channel, snapshot } });
+			await waitForConnectedWithin(client);
+			await flushMicrotasks();
+			assert.deepStrictEqual({
+				requests: transport.sentMessages.filter(m => hasKey(m, { method: true }) && m.method === 'subscribe'),
+				cursor: ref.object.verifiedValue?.turnsNextCursor,
+			}, { requests: [restore], cursor: 'fresh' });
+		});
+
+		for (const active of [false, true]) {
+			test(active ? 'retries only Stop when the tunnel host is still running the cancelled turn' : 'does not resend a cancelled prompt after a tunnel reconnect', async () => {
+				const { client, transports, channel, flowControl, state } = await beginTunnelChatSubscription();
+				const snapshot = { resource: channel, fromSeq: 5, state };
+				transports[0].fireWireMessage({ jsonrpc: '2.0', method: 'channel/snapshot', params: { channel, snapshot } });
+				await flushMicrotasks();
+				const start = chatTurnStarted('pending', 'Continue');
+				client.dispatch(channel, start);
+				client.dispatch(channel, { type: ActionType.ChatTurnCancelled, turnId: start.turnId, duration: 1 });
+				await flushMicrotasks();
+				const cancel = findDispatchAction(transports[0], ActionType.ChatTurnCancelled);
+
+				const { transport, request } = await beginRecovery(client, transports);
+				const baseline = { ...snapshot, fromSeq: 8, state: active ? chatReducer(state, start) : state };
+				transport.fireWireMessage({ jsonrpc: '2.0', id: request.id, result: { type: ReconnectResultType.Replay, actions: [], missing: [], windows: { items: [{ channel, flowControl, recovery: 'snapshot' }] } } });
+				transport.fireWireMessage({ jsonrpc: '2.0', method: 'channel/snapshot', params: { channel, snapshot: baseline } });
+				await waitForConnectedWithin(client);
+				await flushMicrotasks();
+				const retries = transport.sentMessages.filter(m => hasKey(m, { method: true }) && m.method === 'dispatchAction' && (m.params as DispatchActionParams).channel === channel);
+				assert.deepStrictEqual(retries, active ? [cancel] : []);
+			});
+		}
+
+		for (const recovery of ['fresh', 'oversize', 'replayLostRequest', 'replayLostEcho', 'snapshotHiddenEcho', 'snapshotLostRequest', 'tunnelWindow'] as const) {
 			test(`pages an opaque chat and reconciles its pending prompt on ${recovery}`, async () => {
 				const fresh = recovery === 'fresh';
-				const kind = fresh ? AgentHostClientConnectionKind.MissionControl : AgentHostClientConnectionKind.WebPubSub;
+				const tunnel = recovery === 'tunnelWindow';
+				const kind = tunnel ? AgentHostClientConnectionKind.DevTunnel : fresh ? AgentHostClientConnectionKind.MissionControl : AgentHostClientConnectionKind.WebPubSub;
+				const flowControl = { clientReceive: agentHostStateReceiveLimits, hostReceive: agentHostStateReceiveLimits };
 				const { client, transports } = createFactoryClient(undefined, undefined, undefined, { autoRestore: true, initialDelayMs: 1, maxDelayMs: 1, maxAttempts: 1 }, undefined, undefined, undefined, undefined, kind);
 				const connecting = client.connect();
-				await completeHandshake(transports[0], connecting);
+				await completeHandshake(transports[0], connecting, tunnel ? { 'vscode.windowedChatHistory': true } : undefined);
 				const chat = URI.parse('store://other-host/conversations/not-a-local-id');
 				const channel = chat.toString();
 				const state = createChatState({ resource: channel, title: 'Recent messages', status: SessionStatus.Idle, modifiedAt: new Date(0).toISOString() });
 				const snapshot = { resource: channel, fromSeq: 5, state };
 				const ref = disposables.add(client.getSubscription<ChatState>(StateComponents.Chat, chat, 'test'));
 				const first = await waitForRequestAtWithin(transports[0], 'subscribe', 0);
-				transports[0].fireWireMessage({ jsonrpc: '2.0', id: first.id, result: { snapshot: { ...snapshot, state: { ...state, turnsNextCursor: 'opaque previous page' } } } });
+				const initial = { ...snapshot, state: { ...state, turnsNextCursor: 'opaque previous page' } };
+				if (tunnel) {
+					transports[0].fireWireMessage({ jsonrpc: '2.0', id: first.id, result: { flowControl } });
+					transports[0].fireWireMessage({ jsonrpc: '2.0', method: 'channel/snapshot', params: { channel, snapshot: initial } });
+				} else {
+					transports[0].fireWireMessage({ jsonrpc: '2.0', id: first.id, result: { snapshot: initial } });
+				}
 				await flushMicrotasks();
 				const tail = ref.object.value;
 				assert.ok(tail && !(tail instanceof Error) && tail.turnsNextCursor);
@@ -6971,6 +7048,7 @@ suite('AgentHostProtocolClient', () => {
 				transports[0].fireWireMessage({ jsonrpc: '2.0', id: page.id, result: {} });
 				await fetching;
 				client.dispatch(channel, start);
+				await flushMicrotasks();
 				const original = findDispatchAction(transports[0], ActionType.ChatTurnStarted)!;
 				const origin = { clientId: client.clientId, clientSeq: (original.params as { clientSeq: number }).clientSeq };
 
@@ -6999,9 +7077,16 @@ suite('AgentHostProtocolClient', () => {
 					const restore = await waitForRequestAtWithin(transport, 'subscribe', 0);
 					assert.deepStrictEqual(restore.params, { channel, view: { turns: 10 } });
 					transport.fireWireMessage({ jsonrpc: '2.0', id: restore.id, result: { snapshot: { ...snapshot, state: { ...state, turns: prior, turnsNextCursor: 'older' } } } });
-				} else if (recovery === 'snapshotHiddenEcho' || recovery === 'snapshotLostRequest') {
+				} else if (recovery === 'snapshotHiddenEcho' || recovery === 'snapshotLostRequest' || tunnel) {
 					const cursor = recovery === 'snapshotHiddenEcho' ? '' : 'check';
-					transport.fireWireMessage({ jsonrpc: '2.0', id: reconnect.id, result: { type: ReconnectResultType.Snapshot, snapshots: [{ ...snapshot, fromSeq: 8, state: { ...state, turnsNextCursor: cursor } }] } });
+					const baseline = { ...snapshot, fromSeq: 8, state: { ...state, turnsNextCursor: cursor } };
+					if (tunnel) {
+						assert.deepStrictEqual((reconnect.params as ReconnectParams).windows, { items: [{ channel, flowControl: { receive: agentHostStateReceiveLimits } }] });
+						transport.fireWireMessage({ jsonrpc: '2.0', id: reconnect.id, result: { type: ReconnectResultType.Replay, actions: [], missing: [], windows: { items: [{ channel, flowControl, recovery: 'snapshot' }] } } });
+						transport.fireWireMessage({ jsonrpc: '2.0', method: 'channel/snapshot', params: { channel, snapshot: baseline } });
+					} else {
+						transport.fireWireMessage({ jsonrpc: '2.0', id: reconnect.id, result: { type: ReconnectResultType.Snapshot, snapshots: [baseline] } });
+					}
 					const check = await waitForRequestAtWithin(transport, 'fetchTurns', 0);
 					assert.deepStrictEqual(check.params, { channel, cursor });
 					const turns = recovery === 'snapshotLostRequest' ? prior : chatReducer(chatReducer(state, start), chatTurnComplete(start.turnId, 1)).turns;
@@ -7016,12 +7101,12 @@ suite('AgentHostProtocolClient', () => {
 				assert.ok(restored && !(restored instanceof Error));
 				assert.deepStrictEqual({
 					first: first.params, previous: page.params, handshake: (reconnect.params as ReconnectParams).subscriptions,
-					retries: transport.sentMessages.filter(m => hasKey(m, { method: true }) && m.method === 'dispatchAction'),
+					retries: transport.sentMessages.filter(m => hasKey(m, { method: true }) && m.method === 'dispatchAction' && (m.params as DispatchActionParams).channel === channel),
 					resource: restored.resource, cursor: restored.turnsNextCursor, turns: restored.turns.map(t => t.id),
 				}, {
-					first: { channel, view: { turns: 10 } }, previous: { channel, cursor: 'opaque previous page' }, handshake: [ROOT_STATE_URI, channel],
+					first: { channel, view: { turns: 10 }, ...(tunnel && { flowControl: { receive: agentHostStateReceiveLimits } }) }, previous: { channel, cursor: 'opaque previous page' }, handshake: [ROOT_STATE_URI, channel],
 					retries: fresh || recovery === 'oversize' || recovery === 'replayLostRequest' || recovery === 'snapshotLostRequest' ? [original] : [],
-					resource: channel, cursor: fresh ? undefined : 'older', turns: fresh ? [] : recovery === 'snapshotHiddenEcho' ? ['pending'] : ['earlier'],
+					resource: channel, cursor: fresh ? undefined : 'older', turns: fresh ? [] : recovery === 'snapshotHiddenEcho' || tunnel ? ['pending'] : ['earlier'],
 				});
 			});
 		}
