@@ -173,6 +173,24 @@ suite('AccessibilityStatus', () => {
 		assert.strictEqual(notifications[0].actions?.primary?.[0].label, 'Turn Off');
 	});
 
+	for (const delay of [50, 99]) {
+		test(`manual prompt consumes the pending automatic prompt after ${delay} ms`, () => runWithFakedTimers({}, async () => {
+			const { notifications, clickStatusEntry, setScreenReaderOptimized } = createStatus('auto', false);
+			setScreenReaderOptimized(true);
+
+			await timeout(delay);
+			clickStatusEntry();
+			assert.strictEqual(notifications.length, 1);
+			notifications[0].close();
+
+			await timeout(100);
+			assert.strictEqual(notifications.length, 0);
+
+			clickStatusEntry();
+			assert.strictEqual(notifications.length, 1);
+		}));
+	}
+
 	test('shows the enable prompt once if detection changes during the delay', () => runWithFakedTimers({}, async () => {
 		const { notifications, setScreenReaderOptimized } = createStatus('auto', false);
 		setScreenReaderOptimized(true);
@@ -192,10 +210,13 @@ suite('AccessibilityStatus', () => {
 	}));
 
 	test('can prompt after accessibility support is restored to auto', () => runWithFakedTimers({}, async () => {
-		const { notifications, setScreenReaderOptimized, setSupport } = createStatus('auto', false);
+		const { notifications, clickStatusEntry, setScreenReaderOptimized, setSupport } = createStatus('auto', false);
 		setScreenReaderOptimized(true);
 
 		await setSupport('on');
+		clickStatusEntry();
+		assert.strictEqual(notifications[0]?.actions?.primary?.[0].label, 'Turn Off');
+		notifications[0].close();
 		await timeout(100);
 
 		assert.strictEqual(notifications.length, 0);

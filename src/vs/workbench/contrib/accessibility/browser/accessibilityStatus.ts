@@ -3,7 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { disposableTimeout } from '../../../../base/common/async.js';
+import { RunOnceScheduler } from '../../../../base/common/async.js';
 import { Disposable, MutableDisposable } from '../../../../base/common/lifecycle.js';
 import Severity from '../../../../base/common/severity.js';
 import { localize } from '../../../../nls.js';
@@ -23,6 +23,13 @@ export class AccessibilityStatus extends Disposable implements IWorkbenchContrib
 	private readonly screenReaderNotificationCloseListener = this._register(new MutableDisposable());
 	private promptedScreenReader: boolean = false;
 	private readonly screenReaderModeElement = this._register(new MutableDisposable<IStatusbarEntryAccessor>());
+	private readonly screenReaderPromptScheduler = this._register(new RunOnceScheduler(() => {
+		if (this.shouldPromptScreenReader()) {
+			this.showScreenReaderNotification();
+		} else {
+			this.promptedScreenReader = false;
+		}
+	}, 100));
 
 	constructor(
 		@IConfigurationService private readonly configurationService: IConfigurationService,
@@ -33,7 +40,15 @@ export class AccessibilityStatus extends Disposable implements IWorkbenchContrib
 	) {
 		super();
 
-		this._register(CommandsRegistry.registerCommand({ id: 'showEditorScreenReaderNotification', handler: () => this.showScreenReaderNotification() }));
+		this._register(CommandsRegistry.registerCommand({
+			id: 'showEditorScreenReaderNotification',
+			handler: () => {
+				if (this.screenReaderPromptScheduler.isScheduled() && this.shouldPromptScreenReader()) {
+					this.screenReaderPromptScheduler.cancel();
+				}
+				this.showScreenReaderNotification();
+			}
+		}));
 
 		this.updateScreenReaderModeElement(this.accessibilityService.isScreenReaderOptimized());
 
@@ -109,24 +124,14 @@ export class AccessibilityStatus extends Disposable implements IWorkbenchContrib
 		}
 	}
 
-	private onScreenReaderModeChange(): void {
+	private shouldPromptScreenReader(): boolean {
+		return this.accessibilityService.isScreenReaderOptimized() && this.configurationService.getValue('editor.accessibilitySupport') === 'auto';
+	}
 
-		// We only support text based editors
-		const screenReaderDetected = this.accessibilityService.isScreenReaderOptimized();
-		if (screenReaderDetected) {
-			const screenReaderConfiguration = this.configurationService.getValue('editor.accessibilitySupport');
-			if (screenReaderConfiguration === 'auto') {
-				if (!this.promptedScreenReader) {
-					this.promptedScreenReader = true;
-					disposableTimeout(() => {
-						if (this.accessibilityService.isScreenReaderOptimized() && this.configurationService.getValue('editor.accessibilitySupport') === 'auto') {
-							this.showScreenReaderNotification();
-						} else {
-							this.promptedScreenReader = false;
-						}
-					}, 100, this._store);
-				}
-			}
+	private onScreenReaderModeChange(): void {
+		if (!this.promptedScreenReader && this.shouldPromptScreenReader()) {
+			this.promptedScreenReader = true;
+			this.screenReaderPromptScheduler.schedule();
 		}
 
 		if (this.screenReaderNotification) {
