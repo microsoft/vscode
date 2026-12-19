@@ -1556,6 +1556,56 @@ suite('ChatInputNotificationWidget', () => {
 		});
 	});
 
+	test('action-only updates on a non-progress notification preserve button identity and focus', () => {
+		const commandService = new TestCommandService();
+		const { notificationService, widget } = createWidget({ commandService });
+		const container = dom.append(document.body, dom.$('.monaco-workbench'));
+		store.add(toDisposable(() => container.remove()));
+		container.appendChild(widget.domNode);
+		const update = (message: string, disabled: boolean, arg: string) => showNotification(notificationService, {
+			id: 'policy-helper',
+			message,
+			description: 'Managed policy could not be refreshed.',
+			actions: [{ kind: ChatInputNotificationActionKind.Command, label: 'Recheck Policy', commandId: 'test.recheck', commandArgs: [arg], keepOpen: true, disabled }],
+		});
+		const button = () => widget.domNode.querySelector<HTMLElement>('.chat-input-notification-action-button');
+
+		update('Warning', false, 'attempt-1');
+		const first = button();
+		first?.focus();
+
+		update('Warning', true, 'attempt-2');
+		const whileDisabled = {
+			sameButton: button() === first,
+			focused: document.activeElement === first,
+			ariaDisabled: first?.getAttribute('aria-disabled'),
+		};
+		first?.click();
+
+		update('Warning', false, 'attempt-3');
+		const afterReenable = {
+			sameButton: button() === first,
+			focused: document.activeElement === first,
+			ariaDisabled: first?.getAttribute('aria-disabled'),
+		};
+		first?.click();
+
+		// A new message on a non-progress notification rebuilds the controls.
+		update('Updated warning', false, 'attempt-4');
+
+		assert.deepStrictEqual({
+			whileDisabled,
+			afterReenable,
+			executed: commandService.executed,
+			rebuiltForNewMessage: button() !== first,
+		}, {
+			whileDisabled: { sameButton: true, focused: true, ariaDisabled: 'true' },
+			afterReenable: { sameButton: true, focused: true, ariaDisabled: 'false' },
+			executed: [{ id: 'test.recheck', args: ['attempt-3'] }],
+			rebuiltForNewMessage: true,
+		});
+	});
+
 	test('a message that changes every second, such as a countdown, shows on screen while the accessible name keeps its ariaMessage', () => {
 		const { notificationService, widget } = createWidget();
 		const container = dom.append(document.body, dom.$('.monaco-workbench'));
@@ -1646,5 +1696,58 @@ suite('ChatInputNotificationWidget', () => {
 			sameButton: widget.domNode.querySelector('.chat-input-notification-action-button') === button,
 			focused: !!button && document.activeElement === button,
 		}, { title: 'Sandboxing is unavailable', sameButton: true, focused: true });
+	});
+
+	test('bounds tall notification descriptions and makes overflowing descriptions keyboard-scrollable', async () => {
+		const notificationService = createNotificationService();
+		const instantiationService = store.add(workbenchInstantiationService(undefined, store));
+		instantiationService.stub(IChatInputNotificationService, notificationService);
+		const widget = store.add(instantiationService.createInstance(ChatInputNotificationWidget, undefined));
+		const host = document.createElement('div');
+		host.style.width = '240px';
+		document.body.appendChild(host);
+		store.add(toDisposable(() => host.remove()));
+		widget.attachTo(host);
+
+		notificationService.setNotification({
+			id: 'short-description',
+			severity: ChatInputNotificationSeverity.Info,
+			message: 'Short notice',
+			description: 'Fits on one line.',
+			actions: [],
+			dismissible: true,
+			autoDismissOnMessage: false,
+		});
+		const shortDescription = widget.domNode.querySelector<HTMLElement>('.chat-input-notification-description');
+		assert.ok(shortDescription);
+		const shortTabIndex = shortDescription.getAttribute('tabindex');
+
+		notificationService.setNotification({
+			id: 'long-description',
+			severity: ChatInputNotificationSeverity.Warning,
+			message: 'Long notice',
+			description: Array.from({ length: 40 }, (_, i) => `Diagnostic entry ${i + 1} with remediation text.`).join(' '),
+			actions: [],
+			dismissible: true,
+			autoDismissOnMessage: false,
+		});
+		const longDescription = widget.domNode.querySelector<HTMLElement>('.chat-input-notification-description');
+		assert.ok(longDescription);
+		await new Promise<void>(resolve => dom.getWindow(longDescription).requestAnimationFrame(() => resolve()));
+		const style = dom.getWindow(longDescription).getComputedStyle(longDescription);
+
+		assert.deepStrictEqual({
+			shortTabIndex,
+			overflowY: style.overflowY,
+			bounded: longDescription.clientHeight > 0 && longDescription.clientHeight <= 110,
+			overflows: longDescription.scrollHeight > longDescription.clientHeight,
+			longTabIndex: longDescription.getAttribute('tabindex'),
+		}, {
+			shortTabIndex: null,
+			overflowY: 'auto',
+			bounded: true,
+			overflows: true,
+			longTabIndex: '0',
+		});
 	});
 });
