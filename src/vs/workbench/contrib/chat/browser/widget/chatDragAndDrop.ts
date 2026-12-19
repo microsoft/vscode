@@ -13,13 +13,15 @@ import { Codicon } from '../../../../../base/common/codicons.js';
 import { UriList } from '../../../../../base/common/dataTransfer.js';
 import { DisposableStore, IDisposable, toDisposable } from '../../../../../base/common/lifecycle.js';
 import { Mimes } from '../../../../../base/common/mime.js';
+import { Schemas } from '../../../../../base/common/network.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { localize } from '../../../../../nls.js';
 import { IAgentHostConnectionsService } from '../../../../../platform/agentHost/common/agentHostConnectionsService.js';
-import { CodeDataTransfers, containsDragType, extractChatReferenceDropData, extractEditorsDropData, extractMarkerDropData, extractNotebookCellOutputDropData, extractSymbolDropData } from '../../../../../platform/dnd/browser/dnd.js';
+import { CodeDataTransfers, containsDragType, extractChatReferenceDropData, extractEditorsDropData, extractMarkerDropData, extractNotebookCellOutputDropData, extractSymbolDropData, IDraggedResourceEditorInput, LocalSelectionTransfer } from '../../../../../platform/dnd/browser/dnd.js';
 import { ILogService } from '../../../../../platform/log/common/log.js';
 import { IThemeService, Themable } from '../../../../../platform/theme/common/themeService.js';
 import { ISharedWebContentExtractorService } from '../../../../../platform/webContentExtractor/common/webContentExtractor.js';
+import { isDiffEditorInput, isResourceDiffEditorInput } from '../../../../common/editor.js';
 import { IExtensionService, isProposedApiEnabled } from '../../../../services/extensions/common/extensions.js';
 import { extractSCMHistoryItemDropData } from '../../../scm/browser/scmHistoryChatContext.js';
 import { IChatRequestVariableEntry } from '../../common/attachments/chatVariableEntries.js';
@@ -30,7 +32,7 @@ import { IChatAttachmentResolveService, ImageTransferData } from '../attachments
 import { isCrossAgentHostChatReferenceDrop, isSelfChatReferenceDrop, resolveChatReferenceDropEntry } from './chatReferenceDrop.js';
 import { IChatInputStyles } from './input/chatInputPart.js';
 import { convertStringToUInt8Array } from '../chatImageUtils.js';
-import { isPassThroughDrag, isPassThroughModifierHeld, PASS_THROUGH_MODIFIER_LABEL, registerInputDropTarget } from '../../../../browser/dnd.js';
+import { DraggedEditorIdentifier, isPassThroughDrag, isPassThroughModifierHeld, PASS_THROUGH_MODIFIER_LABEL, registerInputDropTarget } from '../../../../browser/dnd.js';
 
 enum ChatDragAndDropType {
 	CHAT_REFERENCE,
@@ -312,10 +314,11 @@ export class ChatDragAndDrop extends Themable {
 	}
 
 	private async drop(e: DragEvent): Promise<void> {
+		const session = this.widgetRef()?.viewModel?.model.sessionResource.toString();
 		// Resolving the dropped attachments takes time, so the drop point is mapped while the input is as it was dropped on.
 		const dropPosition = this.attachmentTarget.getDropPosition?.(e.clientX, e.clientY);
 		const contexts = await this.resolveAttachmentsFromDragEvent(e);
-		if (contexts.length === 0) {
+		if (contexts.length === 0 || this._store.isDisposed || session !== this.widgetRef()?.viewModel?.model.sessionResource.toString()) {
 			return;
 		}
 
@@ -444,9 +447,33 @@ export class ChatDragAndDrop extends Themable {
 
 		const editorDragData = extractEditorsDropData(e);
 		if (editorDragData.length > 0) {
-			return coalesce(await Promise.all(editorDragData.map(editorInput => {
-				return this.chatAttachmentResolveService.resolveEditorAttachContext(editorInput);
-			})));
+			const localEditors = LocalSelectionTransfer.getInstance<DraggedEditorIdentifier>().getData(DraggedEditorIdentifier.prototype);
+			const resolveEditor = async (editor: IDraggedResourceEditorInput, index?: number) => {
+				try {
+					if (isResourceDiffEditorInput(editor)) {
+						// The serialized transfer omits the URI of a dirty untitled buffer.
+						const source = index !== undefined && localEditors?.length === editorDragData.length ? localEditors[index].identifier.editor : undefined;
+						return await this.chatAttachmentResolveService.resolveDiffEditorAttachContext(editor, isDiffEditorInput(source) ? source : undefined);
+					}
+					return await this.chatAttachmentResolveService.resolveEditorAttachContext(editor);
+				} catch (error) {
+					this.logService.error('[ChatDragAndDrop] Failed to attach dropped editor', error);
+					return undefined;
+				}
+			};
+			const attachments = await Promise.all(editorDragData.map(async (editor, index) => {
+				const entry = await resolveEditor(editor, index);
+				if (entry || !isResourceDiffEditorInput(editor)) {
+					return entry;
+				}
+
+				// Fall back to file pills when a text diff cannot be attached (e.g. binary comparisons).
+				const { original, modified } = editor;
+				const isGitDiff = original?.resource?.scheme === Schemas.git || modified?.resource?.scheme === Schemas.git;
+				const sides: IDraggedResourceEditorInput[] = isGitDiff ? [modified] : [original, modified];
+				return Promise.all(sides.filter(side => URI.isUri(side?.resource) || (side?.resource === undefined && typeof side?.contents === 'string')).map(side => resolveEditor(side)));
+			}));
+			return coalesce(attachments.flat());
 		}
 
 		const internal = e.dataTransfer?.getData(DataTransfers.INTERNAL_URI_LIST);

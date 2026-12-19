@@ -16,6 +16,7 @@ import { Registry } from '../../../../platform/registry/common/platform.js';
 import { IWorkbenchContribution } from '../../../common/contributions.js';
 import { IChatEntitlementService } from '../../../services/chat/common/chatEntitlementService.js';
 import { ISCMService, ISCMResource } from '../../scm/common/scm.js';
+import { formatDiffHunks, MAX_DIFF_FILE_SIZE_BYTES } from '../common/chatDiff.js';
 import { IChatService } from '../common/chatService/chatService.js';
 import { ChatConfiguration } from '../common/constants.js';
 import { IChatModel, IExportableRepoData, IExportableRepoDiff } from '../common/model/chatModel.js';
@@ -23,7 +24,7 @@ import * as nls from '../../../../nls.js';
 
 const MAX_CHANGES = 100;
 const MAX_DIFFS_SIZE_BYTES = 900 * 1024;
-const MAX_FILE_SIZE_BYTES = 1 * 1024 * 1024; // 1 MB per file
+
 /**
  * Regex to match `url = <remote-url>` lines in git config.
  */
@@ -122,7 +123,7 @@ export async function generateUnifiedDiff(
 
 		if (originalUri && changeType !== 'added') {
 			try {
-				const originalFile = await fileService.readFile(originalUri, { limits: { size: MAX_FILE_SIZE_BYTES } });
+				const originalFile = await fileService.readFile(originalUri, { limits: { size: MAX_DIFF_FILE_SIZE_BYTES } });
 				const detected = detectEncodingFromBuffer({ buffer: originalFile.value, bytesRead: originalFile.value.byteLength });
 				if (detected.seemsBinary) {
 					return undefined; // skip binary files
@@ -140,7 +141,7 @@ export async function generateUnifiedDiff(
 
 		if (changeType !== 'deleted') {
 			try {
-				const modifiedFile = await fileService.readFile(modifiedUri, { limits: { size: MAX_FILE_SIZE_BYTES } });
+				const modifiedFile = await fileService.readFile(modifiedUri, { limits: { size: MAX_DIFF_FILE_SIZE_BYTES } });
 				const detected = detectEncodingFromBuffer({ buffer: modifiedFile.value, bytesRead: modifiedFile.value.byteLength });
 				if (detected.seemsBinary) {
 					return undefined; // skip binary files
@@ -221,9 +222,6 @@ function computeDiffHunks(
 	originalEndsWithNewline: boolean,
 	modifiedEndsWithNewline: boolean
 ): string[] {
-	const contextSize = 3;
-	const result: string[] = [];
-
 	const diffComputer = linesDiffComputers.getDefault();
 	const diffResult = diffComputer.computeDiff(originalLines, modifiedLines, {
 		ignoreTrimWhitespace: false,
@@ -231,145 +229,7 @@ function computeDiffHunks(
 		computeMoves: false
 	});
 
-	if (diffResult.changes.length === 0) {
-		return result;
-	}
-
-	// Group changes that should be merged into the same hunk
-	// Changes are merged if their context regions would overlap
-	type Change = typeof diffResult.changes[number];
-	const hunkGroups: Change[][] = [];
-	let currentGroup: Change[] = [];
-
-	for (const change of diffResult.changes) {
-		if (currentGroup.length === 0) {
-			currentGroup.push(change);
-		} else {
-			const lastChange = currentGroup[currentGroup.length - 1];
-			const lastContextEnd = lastChange.original.endLineNumberExclusive - 1 + contextSize;
-			const currentContextStart = change.original.startLineNumber - contextSize;
-
-			// Merge if context regions overlap or are adjacent
-			if (currentContextStart <= lastContextEnd + 1) {
-				currentGroup.push(change);
-			} else {
-				hunkGroups.push(currentGroup);
-				currentGroup = [change];
-			}
-		}
-	}
-	if (currentGroup.length > 0) {
-		hunkGroups.push(currentGroup);
-	}
-
-	// Generate a single hunk for each group
-	for (const group of hunkGroups) {
-		const firstChange = group[0];
-		const lastChange = group[group.length - 1];
-
-		const hunkOrigStart = Math.max(1, firstChange.original.startLineNumber - contextSize);
-		const hunkOrigEnd = Math.min(originalLines.length, lastChange.original.endLineNumberExclusive - 1 + contextSize);
-		const hunkModStart = Math.max(1, firstChange.modified.startLineNumber - contextSize);
-
-		const hunkLines: string[] = [];
-		// Track which line in hunkLines corresponds to the last line of each file
-		let lastOriginalLineIndex = -1;
-		let lastModifiedLineIndex = -1;
-
-		let origLineNum = hunkOrigStart;
-		let origCount = 0;
-		let modCount = 0;
-
-		// Process each change in the group, emitting context lines between them
-		for (const change of group) {
-			const origStart = change.original.startLineNumber;
-			const origEnd = change.original.endLineNumberExclusive;
-			const modStart = change.modified.startLineNumber;
-			const modEnd = change.modified.endLineNumberExclusive;
-
-			// Emit context lines before this change
-			while (origLineNum < origStart) {
-				const idx = hunkLines.length;
-				hunkLines.push(` ${originalLines[origLineNum - 1]}`);
-				// Context lines are in both files
-				if (origLineNum === originalLines.length) {
-					lastOriginalLineIndex = idx;
-				}
-				const modLineNum = hunkModStart + modCount;
-				if (modLineNum === modifiedLines.length) {
-					lastModifiedLineIndex = idx;
-				}
-				origLineNum++;
-				origCount++;
-				modCount++;
-			}
-
-			// Emit deleted lines
-			for (let i = origStart; i < origEnd; i++) {
-				const idx = hunkLines.length;
-				hunkLines.push(`-${originalLines[i - 1]}`);
-				if (i === originalLines.length) {
-					lastOriginalLineIndex = idx;
-				}
-				origLineNum++;
-				origCount++;
-			}
-
-			// Emit added lines
-			for (let i = modStart; i < modEnd; i++) {
-				const idx = hunkLines.length;
-				hunkLines.push(`+${modifiedLines[i - 1]}`);
-				if (i === modifiedLines.length) {
-					lastModifiedLineIndex = idx;
-				}
-				modCount++;
-			}
-		}
-
-		// Emit trailing context lines
-		while (origLineNum <= hunkOrigEnd) {
-			const idx = hunkLines.length;
-			hunkLines.push(` ${originalLines[origLineNum - 1]}`);
-			// Context lines are in both files
-			if (origLineNum === originalLines.length) {
-				lastOriginalLineIndex = idx;
-			}
-			const modLineNum = hunkModStart + modCount;
-			if (modLineNum === modifiedLines.length) {
-				lastModifiedLineIndex = idx;
-			}
-			origLineNum++;
-			origCount++;
-			modCount++;
-		}
-
-		result.push(`@@ -${hunkOrigStart},${origCount} +${hunkModStart},${modCount} @@`);
-
-		// Add "No newline at end of file" markers for git apply compatibility
-		// The marker must appear immediately after the line that lacks a newline
-		for (let i = 0; i < hunkLines.length; i++) {
-			result.push(hunkLines[i]);
-
-			const isLastOriginal = i === lastOriginalLineIndex;
-			const isLastModified = i === lastModifiedLineIndex;
-
-			if (isLastOriginal && isLastModified) {
-				// Context line is the last line of both files
-				// If either lacks newline, we need a marker (but only one)
-				if (!originalEndsWithNewline || !modifiedEndsWithNewline) {
-					result.push('\\ No newline at end of file');
-				}
-			} else if (isLastOriginal && !originalEndsWithNewline) {
-				// Deletion or context line that's only the last of original
-				result.push('\\ No newline at end of file');
-			} else if (isLastModified && !modifiedEndsWithNewline) {
-				// Addition or context line that's only the last of modified
-				result.push('\\ No newline at end of file');
-			}
-		}
-	}
-
-	return result;
+	return formatDiffHunks(diffResult.changes, originalLines, modifiedLines, originalEndsWithNewline, modifiedEndsWithNewline);
 }
 
 /**
