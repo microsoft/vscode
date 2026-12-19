@@ -14,7 +14,7 @@ import { URI } from '../../../../../../base/common/uri.js';
 import { localize } from '../../../../../../nls.js';
 import { ConfigurationTarget, IConfigurationService, IConfigurationValue } from '../../../../../../platform/configuration/common/configuration.js';
 import { IQuickInputButton, IQuickInputService, IQuickTreeItem } from '../../../../../../platform/quickinput/common/quickInput.js';
-import { extractUrlPatterns, getPatternLabel, isFileUrlPattern, isUrlApproved, IUrlApprovalSettings } from '../../../../../../platform/url/common/urlApprovalPatterns.js';
+import { extractUrlPatterns, getPatternLabel, isNonWebUrlPattern, isUrlApproved, IUrlApprovalSettings } from '../../../../../../platform/url/common/urlApprovalPatterns.js';
 import { IWorkspaceContextService } from '../../../../../../platform/workspace/common/workspace.js';
 import { IPreferencesService } from '../../../../../services/preferences/common/preferences.js';
 import { ConfirmedReason, ToolConfirmKind } from '../../chatService/chatService.js';
@@ -288,11 +288,11 @@ export class ChatUrlFetchingConfirmationContribution implements ILanguageModelTo
 
 		for (const [pattern, settings] of Object.entries(approvedUrls)) {
 			const label = pattern;
-			const isFilePattern = isFileUrlPattern(pattern);
+			const isNonWebPattern = isNonWebUrlPattern(pattern);
 			let description: string;
 
-			if (isFilePattern) {
-				description = localize('fileUrlApprovalUnavailable', "File URL rules in this setting are ignored");
+			if (isNonWebPattern) {
+				description = localize('nonWebUrlApprovalUnavailable', "Non-HTTP(S) URL rules in this setting are ignored");
 			} else if (typeof settings === 'boolean') {
 				description = settings
 					? localize('approveAll', "Approve all")
@@ -314,11 +314,11 @@ export class ChatUrlFetchingConfirmationContribution implements ILanguageModelTo
 				id: `url/${pattern}`,
 				label,
 				description,
-				ariaLabel: isFilePattern ? localize('fileUrlApprovalUnavailable.aria', "{0}. File URL rules in this setting are ignored", pattern) : undefined,
+				ariaLabel: isNonWebPattern ? localize('nonWebUrlApprovalUnavailable.aria', "{0}. Non-HTTP(S) URL rules in this setting are ignored", pattern) : undefined,
 				buttons: [trashButton],
 				// The checkbox controls fetching without asking; response approval is kept as is.
-				checked: isFilePattern ? false : getUrlApproval(settings).request,
-				pickable: isFilePattern ? false : undefined,
+				checked: isNonWebPattern ? false : getUrlApproval(settings).request,
+				pickable: isNonWebPattern ? false : undefined,
 				onDidChangeChecked: checked => this._updateApprovals((approvals, target) => {
 					const defaultSettings = this._getDefaultApprovedUrls()[pattern];
 					const next = { request: checked, response: getUrlApproval(this._getApprovedUrls()[pattern] ?? settings).response };
@@ -357,7 +357,7 @@ export class ChatUrlFetchingConfirmationContribution implements ILanguageModelTo
 					prompt: localize('addUrlPatternPrompt', "Enter a domain or URL pattern to fetch without approval, e.g. example.com or https://example.com/docs/*"),
 					validateInput: async value => !value.trim()
 						? localize('urlPatternRequired', "Enter a domain or URL pattern.")
-						: isFileUrlPattern(value.trim()) ? localize('fileUrlPatternNotAllowed', "File URLs cannot be approved by this setting.") : undefined
+						: isNonWebUrlPattern(value.trim()) ? localize('nonWebUrlPatternNotAllowed', "Only HTTP(S) URL patterns can be approved by this setting.") : undefined
 				}))?.trim();
 				if (!pattern) {
 					return;

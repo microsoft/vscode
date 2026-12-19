@@ -393,7 +393,7 @@ suite('SessionPermissionManager', () => {
 	test('mirrored wildcard URL approvals do not auto-approve non-web requests', async () => {
 		const rules = urlApprovalsToWebFetchRules({ '*': true });
 		configService.updateRootConfig({ [SessionConfigKey.Permissions]: { allow: rules.allow, deny: [], ask: rules.ask } });
-		const urls = ['https://fixture.invalid/page', 'HTTPS://fixture.invalid/page', 'http://fixture.invalid/page', 'HTTP://fixture.invalid/page', 'file:///project/notes', 'FiLe:///project/notes', 'vscode-remote://fixture.invalid/project/notes', undefined];
+		const urls = ['https://fixture.invalid/page', 'HTTPS://fixture.invalid/page', 'http://fixture.invalid/page', 'HTTP://fixture.invalid/page', 'https://user@fixture.invalid/page', 'http://user@fixture.invalid/page', 'file:///project/notes', 'FiLe:///project/notes', 'vscode-remote://fixture.invalid/project/notes', undefined];
 		const results = await Promise.all(urls.map(permissionUrl => permissions.getAutoApproval({
 			toolCallId: 'tc-url',
 			session: URI.parse(sessionUri),
@@ -401,7 +401,7 @@ suite('SessionPermissionManager', () => {
 			permissionUrl,
 		}, sessionUri)));
 		assert.deepStrictEqual(results, [
-			ToolCallConfirmationReason.Setting, ToolCallConfirmationReason.Setting, ToolCallConfirmationReason.Setting, ToolCallConfirmationReason.Setting,
+			ToolCallConfirmationReason.Setting, ToolCallConfirmationReason.Setting, ToolCallConfirmationReason.Setting, ToolCallConfirmationReason.Setting, ToolCallConfirmationReason.Setting, ToolCallConfirmationReason.Setting,
 			undefined, undefined, undefined, undefined,
 		]);
 	});

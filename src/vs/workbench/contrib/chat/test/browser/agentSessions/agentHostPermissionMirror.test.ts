@@ -77,6 +77,17 @@ suite('Agent host permission settings', () => {
 		assert.deepStrictEqual(update.args, []);
 	});
 
+	test('does not mirror non-web grants into ineffective URL approval settings', async () => {
+		const configurationService = new TestConfigurationService();
+		const update = sinon.stub(configurationService, 'updateValue').resolves();
+		await mirrorAgentHostGrants(configurationService, [
+			'WebFetch(file://fixture.invalid/share)',
+			'WebFetch(vscode-remote://fixture.invalid/workspace)',
+			'WebFetch(vscode-userdata:/notes)',
+		]);
+		assert.deepStrictEqual(update.args, []);
+	});
+
 	test('merges Shell grants into user terminal rules', async () => {
 		const terminalKey = TERMINAL_AUTO_APPROVE_SETTING_ID;
 		const configurationService = new TestConfigurationService({

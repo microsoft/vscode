@@ -263,14 +263,63 @@ suite('ChatUrlFetchingConfirmationContribution', () => {
 			fileRule: {
 				checked: false,
 				pickable: false,
-				description: 'File URL rules in this setting are ignored',
-				ariaLabel: `${fileUrl}. File URL rules in this setting are ignored`,
+				description: 'Non-HTTP(S) URL rules in this setting are ignored',
+				ariaLabel: `${fileUrl}. Non-HTTP(S) URL rules in this setting are ignored`,
 				deleteButton: 'Delete',
 			},
 			fileActions: [],
 			fileResponseActions: [],
 			webActions: ['Allow requests to example.test/docs', 'Allow requests to example.test', 'Allow requests to...'],
-			validation: ['File URLs cannot be approved by this setting.', 'File URLs cannot be approved by this setting.', undefined],
+			validation: ['Only HTTP(S) URL patterns can be approved by this setting.', 'Only HTTP(S) URL patterns can be approved by this setting.', undefined],
+		});
+	});
+
+	test('non-web URL rules are unavailable and cannot be added while domain ports stay valid', async () => {
+		const remote = 'vscode-remote://fixture.invalid/workspace/notes';
+		const userData = 'VSCODE-USERDATA:/notes';
+		const configurationService = new TestConfigurationService({
+			[ChatConfiguration.AutoApprovedUrls]: {
+				[remote]: true,
+				[userData]: { approveRequest: true, approveResponse: true },
+				'custom:opaque': true,
+				'localhost:3000': true,
+				'example.test:8443': true,
+			},
+		});
+		store.add(configurationService.onDidChangeConfigurationEmitter);
+		let inputOptions: IInputOptions | undefined;
+		const instantiationService = store.add(new TestInstantiationService());
+		instantiationService.stub(IConfigurationService, configurationService);
+		instantiationService.stub(IWorkspaceContextService, new TestContextService());
+		instantiationService.stub(IQuickInputService, { input: async options => { inputOptions = options; return undefined; } });
+		instantiationService.stub(IPreferencesService, {});
+		const contribution = instantiationService.createInstance(ChatUrlFetchingConfirmationContribution, () => undefined);
+		const ignored = [remote, userData, 'custom:opaque'].map(pattern => {
+			const item = contribution.getManageActions().find(item => item.label === pattern)!;
+			return [item.checked, item.pickable, item.description, item.ariaLabel, item.buttons?.[0]?.tooltip];
+		});
+		const domainPorts = ['localhost:3000', 'example.test:8443'].map(pattern => {
+			const item = contribution.getManageActions().find(item => item.label === pattern)!;
+			return [item.checked, item.pickable, item.description];
+		});
+		await contribution.getManageActions().find(item => item.label === 'Add URL Pattern...')!.onDidOpen!();
+
+		assert.deepStrictEqual({
+			ignored,
+			domainPorts,
+			validation: await Promise.all([remote, userData, 'custom:opaque', 'file:80', 'HTTPS://example.test', 'localhost:3000', 'example.test:8443'].map(value => inputOptions?.validateInput?.(value))),
+		}, {
+			ignored: [remote, userData, 'custom:opaque'].map(pattern => [
+				false, false, 'Non-HTTP(S) URL rules in this setting are ignored', `${pattern}. Non-HTTP(S) URL rules in this setting are ignored`, 'Delete'
+			]),
+			domainPorts: ['localhost:3000', 'example.test:8443'].map(() => [true, undefined, 'Approve all']),
+			validation: [
+				'Only HTTP(S) URL patterns can be approved by this setting.',
+				'Only HTTP(S) URL patterns can be approved by this setting.',
+				'Only HTTP(S) URL patterns can be approved by this setting.',
+				'Only HTTP(S) URL patterns can be approved by this setting.',
+				undefined, undefined, undefined,
+			],
 		});
 	});
 
@@ -292,6 +341,29 @@ suite('ChatUrlFetchingConfirmationContribution', () => {
 			requestActions: contribution.getPreConfirmActions(ref).map(action => action.label),
 			responseActions: contribution.getPostConfirmActions(ref).map(action => action.label),
 		}, { request: undefined, response: undefined, requestActions: [], responseActions: [] });
+	});
+
+	test('mixed-case web fetches honor wildcard request and response approvals', () => {
+		const configurationService = new TestConfigurationService({
+			[ChatConfiguration.AutoApprovedUrls]: { '*': { approveRequest: true, approveResponse: false } },
+		});
+		store.add(configurationService.onDidChangeConfigurationEmitter);
+		const instantiationService = store.add(new TestInstantiationService());
+		instantiationService.stub(IConfigurationService, configurationService);
+		instantiationService.stub(IWorkspaceContextService, new TestContextService());
+		instantiationService.stub(IQuickInputService, {});
+		instantiationService.stub(IPreferencesService, {});
+		const contribution = instantiationService.createInstance(ChatUrlFetchingConfirmationContribution, parameters => (parameters as { urls: string[] }).urls);
+		const urls = ['HTTPS://example.test/docs', 'HTTP://other.test/docs'];
+		const ref = { toolId: 'fetch', source: ToolDataSource.Internal, parameters: { urls } };
+
+		assert.deepStrictEqual({
+			request: contribution.getPreConfirmAction(ref),
+			response: contribution.getPostConfirmAction(ref),
+		}, {
+			request: { type: ToolConfirmKind.Setting, id: ChatConfiguration.AutoApprovedUrls },
+			response: undefined,
+		});
 	});
 
 	test('URL approval actions allow web URLs alongside workspace files, but not outside files', () => {

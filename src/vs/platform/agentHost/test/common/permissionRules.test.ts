@@ -53,6 +53,11 @@ suite('Permission rules', () => {
 			['WebFetch(HTTPS://example.com)', 'HTTPS://example.com'],
 			['WebFetch(http://localhost:3000/path?query)', 'http://localhost:3000/path?query'],
 			['WebFetch(example.com:8443/path)', 'https://example.com:8443/path'],
+			['WebFetch(localhost:3000)', 'https://localhost:3000'],
+			['WebFetch(file://fixture.invalid/notes)', undefined],
+			['WebFetch(file:80)', undefined],
+			['WebFetch(vscode-remote://fixture.invalid/notes)', undefined],
+			['WebFetch(vscode-userdata:/notes)', undefined],
 			['WebFetch()', undefined],
 			['WebFetch(example.com', undefined],
 			['WebFetch(example.com))', undefined],
@@ -96,8 +101,12 @@ suite('Permission rules', () => {
 		assert.deepStrictEqual(urlApprovalsToWebFetchRules({
 			'file://fixture.invalid/share': true,
 			'FILE://fixture.invalid/review': false,
+			'file:80': true,
+			'vscode-remote://fixture.invalid/share': true,
+			'vscode-userdata:/notes': false,
 			'https://example.test': true,
-		}), { allow: ['WebFetch(example.test)'], ask: [] });
+			'localhost:3000': true,
+		}), { allow: ['WebFetch(example.test)', 'WebFetch(localhost:3000)'], ask: [] });
 	});
 
 	test('mirrored wildcard URL approvals match only HTTP(S) requests', () => {
@@ -117,6 +126,23 @@ suite('Permission rules', () => {
 			toolName: 'web_fetch',
 			url,
 		}, context))]), cases);
+	});
+
+	test('mirrored wildcard WebFetch grants retain the web user-information fallback', () => {
+		const rules = urlApprovalsToWebFetchRules({ '*': true }).allow;
+		const urls: [string, boolean][] = [
+			['https://user@example.test/page', true],
+			['http://user@example.test/page', true],
+			['HTTPS://user@example.test/page', true],
+			['https://example.test%2F@other.test/page', true],
+			['file://user@fixture.invalid/notes', false],
+			['vscode-remote://user@fixture.invalid/notes', false],
+		];
+		assert.deepStrictEqual(urls.map(([url]) => [url, rules.some(rule => matchesPermissionRule(rule, {
+			kind: AgentPermissionKind.Url,
+			toolName: 'web_fetch',
+			url,
+		}, context))]), urls);
 	});
 
 	test('identifies WebFetch rules independently of their specifier', () => {

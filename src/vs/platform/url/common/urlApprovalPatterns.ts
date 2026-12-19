@@ -16,9 +16,13 @@ export interface IUrlApprovalSettings {
 	approveResponse?: boolean;
 }
 
-/** Whether a configured URL pattern uses the file scheme. */
-export function isFileUrlPattern(pattern: string): boolean {
-	return /^file:/i.test(pattern);
+/** Distinguishes explicit non-web schemes from scheme-less hosts with numeric or wildcard ports. */
+export function isNonWebUrlPattern(pattern: string): boolean {
+	if (/^file:/i.test(pattern)) {
+		return true;
+	}
+	const scheme = /^(?<scheme>[a-z][a-z0-9+.-]*):(?=[^0-9*]|$)/i.exec(pattern)?.groups?.scheme?.toLowerCase();
+	return scheme !== undefined && scheme !== Schemas.http && scheme !== Schemas.https;
 }
 
 function getUrlApprovalValue(settings: boolean | IUrlApprovalSettings, checkRequest: boolean): boolean | undefined {
@@ -32,8 +36,12 @@ function normalizeSafeURL(url: URI): URI | undefined {
 	if (!isURLSafeForTrust(url)) {
 		return undefined;
 	}
-	const normalized = normalizeURLForTrust(url);
+	const normalized = normalizeURLForTrust(matchesSomeScheme(url, Schemas.http, Schemas.https) ? url.with({ scheme: url.scheme.toLowerCase() }) : url);
 	return isURLSafeForTrust(normalized) ? normalized : undefined;
+}
+
+function normalizeApprovalPattern(pattern: string): string {
+	return normalizeURLPattern(pattern).replace(/^https?:\/\//i, scheme => scheme.toLowerCase());
 }
 
 /**
@@ -147,7 +155,7 @@ export function isUrlApproved(
 			continue;
 		}
 		// Check if URL matches this pattern
-		if (testUrlMatchesGlob(normalizedUrl, normalizeURLPattern(pattern))) {
+		if (testUrlMatchesGlob(normalizedUrl, normalizeApprovalPattern(pattern))) {
 			const value = getUrlApprovalValue(settings, checkRequest);
 			if (value !== undefined) {
 				return value;
@@ -178,7 +186,7 @@ export function getMatchingPattern(
 	// Check patterns in order of specificity (most specific first)
 	for (const pattern of patterns) {
 		for (const approvedPattern of Object.keys(approvedUrls)) {
-			const normalizedPattern = normalizeURLPattern(approvedPattern);
+			const normalizedPattern = normalizeApprovalPattern(approvedPattern);
 			if (testUrlMatchesGlob(normalizedUrl, normalizedPattern) && testUrlMatchesGlob(URI.parse(pattern), normalizedPattern)) {
 				return approvedPattern;
 			}

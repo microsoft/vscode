@@ -9,7 +9,7 @@ import { posix } from '../../../base/common/path.js';
 import { escapeRegExpCharacters, regExpLeadsToEndlessLoop } from '../../../base/common/strings.js';
 import { isStringArray } from '../../../base/common/types.js';
 import { URI } from '../../../base/common/uri.js';
-import { isFileUrlPattern, isUrlApproved, type IUrlApprovalSettings } from '../../url/common/urlApprovalPatterns.js';
+import { isNonWebUrlPattern, isUrlApproved, type IUrlApprovalSettings } from '../../url/common/urlApprovalPatterns.js';
 import { normalizeURLPattern } from '../../url/common/trustedDomains.js';
 import { testUrlMatchesGlob } from '../../url/common/urlGlob.js';
 import { AgentPermissionKind } from './agent.js';
@@ -53,18 +53,18 @@ export function webFetchRuleToUrlPattern(rule: string): string | undefined {
 	if (parsed.specifier === undefined) {
 		return '*';
 	}
-	return normalizeWebFetchPattern(parsed.specifier);
+	return isNonWebUrlPattern(parsed.specifier) ? undefined : normalizeWebFetchPattern(parsed.specifier);
 }
 
 /**
- * Converts request decisions into sorted, deduplicated WebFetch permissions, omitting file URL patterns.
+ * Converts request decisions into sorted, deduplicated WebFetch permissions, omitting non-web URL patterns.
  * Wildcard allows cover HTTP(S) only; host ask rules override allows when VS Code's first-match ordering would differ.
  */
 export function urlApprovalsToWebFetchRules(approvals: Record<string, boolean | IUrlApprovalSettings>): { readonly allow: string[]; readonly ask: string[] } {
 	const allow = new Set<string>();
 	const ask = new Set<string>();
 	for (const [pattern, settings] of Object.entries(approvals)) {
-		if (isFileUrlPattern(pattern)) {
+		if (isNonWebUrlPattern(pattern)) {
 			continue;
 		}
 		const approved = typeof settings === 'boolean' ? settings : settings?.approveRequest;
@@ -295,9 +295,11 @@ function matchesWebFetch(specifier: string, url: string | undefined): boolean {
 	}
 	try {
 		const uri = URI.parse(url);
-		const webUri = matchesSomeScheme(uri, Schemas.http, Schemas.https) ? uri.with({ scheme: uri.scheme.toLowerCase() }) : uri;
+		const webUrl = matchesSomeScheme(uri, Schemas.http, Schemas.https);
+		const webUri = webUrl ? uri.with({ scheme: uri.scheme.toLowerCase() }) : uri;
 		const pattern = normalizeWebFetchPattern(specifier).replace(/^https?:\/\//i, scheme => scheme.toLowerCase());
-		return isUrlApproved(webUri, { [pattern]: true }, true);
+		const approvalPattern = webUrl && pattern === `${webUri.scheme}://*` ? '*' : pattern;
+		return isUrlApproved(webUri, { [approvalPattern]: true }, true);
 	} catch {
 		return false;
 	}
