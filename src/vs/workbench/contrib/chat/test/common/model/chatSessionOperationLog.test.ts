@@ -23,6 +23,7 @@ import { IChatService } from '../../../common/chatService/chatService.js';
 import { ChatAgentLocation } from '../../../common/constants.js';
 import { ChatModel } from '../../../common/model/chatModel.js';
 import { ChatPlanReviewData } from '../../../common/model/chatProgressTypes/chatPlanReviewData.js';
+import { ChatQuestionCarouselData } from '../../../common/model/chatProgressTypes/chatQuestionCarouselData.js';
 import { ChatSessionOperationLog } from '../../../common/model/chatSessionOperationLog.js';
 import * as Adapt from '../../../common/model/objectMutationLog.js';
 import { equals } from '../../../../../../base/common/objects.js';
@@ -114,6 +115,54 @@ suite('ChatSessionOperationLog', () => {
 		}
 		assert.strictEqual(restoredReview.isOutdated, true);
 	});
+
+	for (const settlement of ['cancelled', 'submitted'] as const) {
+		test(`persists ${settlement} question answers after saving a pending carousel`, async () => {
+			const store = testDisposables.add(new DisposableStore());
+			const instantiationService = store.add(new TestInstantiationService());
+			instantiationService.stub(IStorageService, store.add(new TestStorageService()));
+			instantiationService.stub(ILogService, new NullLogService());
+			instantiationService.stub(IExtensionService, new TestExtensionService());
+			instantiationService.stub(IContextKeyService, new MockContextKeyService());
+			instantiationService.stub(IChatAgentService, store.add(instantiationService.createInstance(ChatAgentService)));
+			instantiationService.stub(IConfigurationService, new TestConfigurationService());
+			instantiationService.stub(IChatService, new MockChatService());
+
+			const model = store.add(instantiationService.createInstance(ChatModel, undefined, { initialLocation: ChatAgentLocation.Chat, canUseTools: true }));
+			const request = model.addRequest({ text: 'Ask a question', parts: [] }, { variables: [] }, 0);
+			const carousel = new ChatQuestionCarouselData([
+				{ id: 'question', type: 'singleSelect', title: 'Which approach?', options: [{ id: 'a', label: 'A', value: 'a' }], allowFreeformInput: true },
+				{ id: 'password', type: 'text', title: 'Password', password: true },
+			], true);
+			const answers = { question: { selectedValue: undefined, freeformValue: 'Keep the existing API' }, password: 'private answer' };
+			carousel.draftAnswers = answers;
+			model.acceptResponseProgress(request, carousel);
+			const writer = new ChatSessionOperationLog();
+			const initial = writer.createInitial(model);
+
+			if (settlement === 'cancelled') {
+				model.cancelRequest(request);
+			} else {
+				carousel.dismiss(answers);
+			}
+			const update = writer.write(model);
+			writer.confirmWrite();
+			const restored = new ChatSessionOperationLog().read(update.op === 'replace' ? update.data : VSBuffer.concat([initial, update.data]));
+			const restoredCarousel = restored.requests[0].response?.[0];
+			if (!restoredCarousel || !hasKey(restoredCarousel, { kind: true }) || restoredCarousel.kind !== 'questionCarousel') {
+				assert.fail('Expected a restored question carousel');
+			}
+			assert.deepStrictEqual({
+				data: restoredCarousel.data,
+				isUsed: restoredCarousel.isUsed,
+				completion: await carousel.completion.p,
+			}, {
+				data: { question: { freeformValue: 'Keep the existing API' }, password: '••••••••' },
+				isUsed: true,
+				completion: { answers: settlement === 'cancelled' ? undefined : answers },
+			});
+		});
+	}
 
 	test('persists the latest call\'s output separately from the whole-response total', () => {
 		const store = testDisposables.add(new DisposableStore());

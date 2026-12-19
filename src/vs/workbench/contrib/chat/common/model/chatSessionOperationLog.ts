@@ -68,6 +68,7 @@ const responsePartSchema = Adapt.v<PersistedResponsePart, SerializedChatResponse
 				case 'mcpServersStarting':
 				case 'thinking':
 				case 'planReview':
+				case 'questionCarousel':
 				// Flips from routing to routed once the router answers.
 				case 'autoModeResolution':
 					return objectsEqual(a, b);
@@ -84,7 +85,6 @@ const responsePartSchema = Adapt.v<PersistedResponsePart, SerializedChatResponse
 				case 'progressMessage':
 				case 'systemNotification':
 				case 'pullRequest':
-				case 'questionCarousel':
 				case 'undoStop':
 				case 'warning':
 				case 'info':
