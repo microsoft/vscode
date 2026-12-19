@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import sinon from 'sinon';
 import { readChatUsage } from '../../common/meta/agentUsageMeta.js';
 import { withModelResponsesCapabilityMeta } from '../../common/meta/agentModelResponsesMeta.js';
 import { VSBuffer } from '../../../../base/common/buffer.js';
@@ -59,8 +60,11 @@ import { AgentHostClientType } from '../../common/agentHostClientInfo.js';
 import { AgentHostClientConnectionKind, AgentHostLaunchKind, AgentHostTransportKind } from '../../common/agentHostTelemetry.js';
 import { IAgentHostCheckpointService, NULL_CHECKPOINT_SERVICE } from '../../common/agentHostCheckpointService.js';
 import { IAgentHostChatContributions } from '../../common/agentHostChatContributionsService.js';
+import { IAgentEditAttributionService, NullAgentEditAttributionService } from '../../common/fileEditAttribution.js';
 import { IAgentHostChangesetService, StaticChangesetKind } from '../../common/agentHostChangesetService.js';
 import { IAgentHostGitService } from '../../common/agentHostGitService.js';
+import { IDiffComputeService } from '../../common/diffComputeService.js';
+import { InProcessDiffComputeService } from './inProcessDiffComputeService.js';
 import { IAgentHostGitStateService } from '../../common/agentHostGitStateService.js';
 import { AgentSideEffects, IAgentSideEffectsOptions } from '../../node/agentSideEffects.js';
 import { AgentHostLocalTurns, IAgentHostLocalTurns } from '../../node/agentHostLocalTurns.js';
@@ -283,6 +287,7 @@ function createTestSideEffects(
 	const sessionStateStore = createTestSessionStateStore(disposables.add(new AgentHostDatabase(':memory:')), options.sessionDataService);
 	const worktreeCleanup = createTestWorktreeCleanupService(disposables, worktreeIsolation);
 	const services = new ServiceCollection(
+		[IAgentEditAttributionService, new NullAgentEditAttributionService()],
 		[IAgentHostAuthenticationService, authenticationService],
 		[ILogService, logService],
 		[IFolderIsolationService, { _serviceBrand: undefined, request: () => { }, onTurnEnd: () => { }, isMoving: () => false, isRequested: () => false } satisfies IFolderIsolationService],
@@ -291,6 +296,7 @@ function createTestSideEffects(
 		[IAgentHostCheckpointService, checkpointService],
 		[IAgentHostGitStateService, options.gitStateService ?? new NoopGitStateService()],
 		[IAgentHostGitService, gitService],
+		[IDiffComputeService, new InProcessDiffComputeService()],
 		[IAgentHostStateManager, stateManager],
 		[IAgentSessionRegistry, disposables.add(new AgentSessionRegistry(disposables.add(new AgentHostDatabase(':memory:'))))],
 		[IFileService, options.fileService ?? contributionFileService],
@@ -4329,6 +4335,36 @@ suite('AgentSideEffects', () => {
 	// ---- handleAction: chat/turnStarted model selection --------------------
 
 	suite('handleAction — chat/turnStarted model selection', () => {
+		for (const scenario of [
+			{ name: 'inherited', explicit: undefined, inherited: 'kimi-k3', expected: 'kimi-k3' },
+			{ name: 'explicit', explicit: 'gpt-5', inherited: 'kimi-k3', expected: 'gpt-5' },
+			{ name: 'unknown', explicit: undefined, inherited: undefined, expected: undefined },
+		]) {
+			test(`forwards the effective model selection to contributions: ${scenario.name}`, async () => {
+				setupSession();
+				agent.chatModel = scenario.inherited === undefined ? undefined : { id: scenario.inherited };
+				const outgoing = sinon.spy(AgentHostChatContributions.prototype, 'outgoingTurn');
+				try {
+					const sent = new DeferredPromise<void>();
+					agent.sendMessage = async () => { sent.complete(); };
+					sideEffects.handleAction(defaultChatUri, {
+						type: ActionType.ChatTurnStarted, turnId: 'selection', startedAt: '2026-01-01T00:00:00.000Z',
+						message: {
+							text: 'hello', origin: { kind: MessageKind.User },
+							model: scenario.explicit === undefined ? undefined : { id: scenario.explicit },
+						},
+					});
+					await sent.p;
+					const turn = outgoing.lastCall.args[0];
+					assert.deepStrictEqual({
+						effective: turn.effectiveModel?.id, explicit: turn.message.model?.id, chat: turn.chat,
+					}, { effective: scenario.expected, explicit: scenario.explicit, chat: defaultChatUri });
+				} finally {
+					outgoing.restore();
+				}
+			});
+		}
+
 		function createCodexTurnHarness(meta?: Record<string, unknown>) {
 			const codexAgent = new MockAgent('codex');
 			disposables.add(toDisposable(() => codexAgent.dispose()));

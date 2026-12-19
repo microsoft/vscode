@@ -199,6 +199,16 @@ suite('AgentHostCheckpointService', () => {
 		});
 	});
 
+	test('exposes a turn start after its queued capture completes', async () => {
+		const { chat, session, service, workingDirectory } = createTestService(async () => 'start-tree');
+
+		const capture = service.captureTurnStartCheckpoint(session, chat, 'turn-5', [workingDirectory]);
+		const state = await service.getTurnStartCheckpointState(session, chat, 'turn-5');
+		await capture;
+
+		assert.deepStrictEqual(state, [{ repository: workingDirectory, tree: 'start-tree' }]);
+	});
+
 	test('checks an existing baseline once per repository in each operation', async () => {
 		const { gitService, session, service, workingDirectory } = createTestService(async () => 'tree');
 		let lookups = 0;
