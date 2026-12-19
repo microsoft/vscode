@@ -78,24 +78,32 @@ export function getFilesDetailsState(editor: EditorInput, workspace: ISessionWor
 		: FilesDetailsState.Available;
 }
 
+/** Whether `editor` is one of the built-in Markdown editors or previews. */
+function isBuiltInMarkdownWebview(editor: EditorInput): boolean {
+	return editor instanceof WebviewInput
+		&& (editor.viewType === 'vscode.markdown.editor'
+			|| editor.viewType === 'vscode.markdown.preview.editor'
+			|| editor.viewType === 'mainThreadWebview-markdown.preview'
+			|| editor.providerId === 'markdown.preview');
+}
+
 /** Files remain useful alongside built-in Markdown webviews in floating presentation. */
 export function getFloatingMarkdownDetailsState(editor: EditorInput, workspace: ISessionWorkspace): FilesDetailsState | undefined {
-	if (!(editor instanceof WebviewInput)
-		|| (editor.viewType !== 'vscode.markdown.editor'
-			&& editor.viewType !== 'vscode.markdown.preview.editor'
-			&& editor.viewType !== 'mainThreadWebview-markdown.preview'
-			&& editor.providerId !== 'markdown.preview')) {
+	if (!isBuiltInMarkdownWebview(editor)) {
 		return undefined;
 	}
 	return editor instanceof CustomEditorInput ? getFilesDetailsState(editor, workspace) : FilesDetailsState.Active;
 }
 
-/** Whether `editor` owns its full presentation and must hide the docked Details panel. */
+/**
+ * Whether `editor` owns its full presentation and must hide the docked Details panel. The built-in Markdown editor
+ * edits a workspace file like a text editor does, so it is excluded and follows {@link getFilesDetailsState}.
+ */
 export function isEditorWithoutDockedDetails(editor: EditorInput): boolean {
 	return editor instanceof BrowserEditorInput
 		|| editor instanceof CanvasInput
 		|| editor instanceof WindowCanvasInput
-		|| (editor instanceof CustomEditorInput && editor.resource?.scheme !== Schemas.untitled)
+		|| (editor instanceof CustomEditorInput && editor.resource?.scheme !== Schemas.untitled && !isBuiltInMarkdownWebview(editor))
 		|| (editor instanceof WebviewInput
 			&& (editor.viewType === PULL_REQUEST_OVERVIEW_VIEW_TYPE
 				|| editor.providerId === PULL_REQUEST_OVERVIEW_VIEW_TYPE
