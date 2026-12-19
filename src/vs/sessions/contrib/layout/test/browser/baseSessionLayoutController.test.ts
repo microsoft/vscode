@@ -9,13 +9,17 @@ import { Codicon } from '../../../../../base/common/codicons.js';
 import { DisposableStore } from '../../../../../base/common/lifecycle.js';
 import { isEqual } from '../../../../../base/common/resources.js';
 import { URI } from '../../../../../base/common/uri.js';
+import { mainWindow } from '../../../../../base/browser/window.js';
+import { Schemas } from '../../../../../base/common/network.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { StorageScope, WillSaveStateReason } from '../../../../../platform/storage/common/storage.js';
 import { Parts } from '../../../../../workbench/services/layout/browser/layoutService.js';
 import { ViewContainerLocation } from '../../../../../workbench/common/views.js';
 import { TERMINAL_VIEW_ID } from '../../../../../workbench/contrib/terminal/common/terminal.js';
 import { EmptyFileEditorInput } from '../../../../../workbench/contrib/sessions/browser/emptyFileEditorInput.js';
-import { IEditorGroupsService } from '../../../../../workbench/services/editor/common/editorGroupsService.js';
+import { IEditorGroup, IEditorGroupsService, IEditorPart } from '../../../../../workbench/services/editor/common/editorGroupsService.js';
+import { SideBySideEditorInput } from '../../../../../workbench/common/editor/sideBySideEditorInput.js';
+import { DiffEditorInput } from '../../../../../workbench/common/editor/diffEditorInput.js';
 import { BaseLayoutController } from '../../browser/baseSessionLayoutController.js';
 import { IMenuItem, isIMenuItem, MenuId, MenuRegistry } from '../../../../../platform/actions/common/actions.js';
 import { ContextKeyValue, IContext } from '../../../../../platform/contextkey/common/contextkey.js';
@@ -683,6 +687,59 @@ suite('BaseLayoutController', () => {
 			applyScopes: ['mainWindow', 'mainWindow'],
 		});
 	});
+
+	test('[B2] switching away discards empty path-associated untitled editors in main-window modal parts but keeps nonempty ones', async () => {
+		createController({ useModal: 'all', workspaceFolders: [{ uri: URI.file('/repo') }] });
+		const sessionA = makeSession(URI.parse('session:a'));
+		const sessionB = makeSession(URI.parse('session:b'));
+		harness.activeSessionObs.set(sessionA, undefined);
+		await timeout(0);
+
+		const empty = URI.from({ scheme: Schemas.untitled, path: '/empty.md' });
+		const nonempty = URI.from({ scheme: Schemas.untitled, path: '/nonempty.md' });
+		harness.untitledWithPath = [{ resource: empty, content: '' }, { resource: nonempty, content: 'Keep me' }];
+		const editors = [empty, nonempty].map(resource => store.add(new TestStubEditorInput(resource, { dirty: true })));
+		harness.additionalEditorParts = [upcastPartial<IEditorPart>({
+			windowId: mainWindow.vscodeWindowId,
+			isTransient: false,
+			groups: [upcastPartial<IEditorGroup>({ id: 3, editors })],
+		})];
+
+		harness.activeSessionObs.set(sessionB, undefined);
+		await timeout(0);
+
+		assert.deepStrictEqual(harness.revertedUntitledResources.map(resource => resource.toString()), [empty.toString()]);
+	});
+
+	for (const transient of [false, true]) {
+		for (const kind of ['diff', 'sideBySide'] as const) {
+			test(`[B2] preserves empty untitled models on both sides of ${kind} editors in ${transient ? 'transient main-window' : 'floating'} parts`, async () => {
+				createController({ useModal: 'some', workspaceFolders: [{ uri: URI.file('/repo') }] });
+				const sessionA = makeSession(URI.parse('session:a'));
+				const sessionB = makeSession(URI.parse('session:b'));
+				harness.activeSessionObs.set(sessionA, undefined);
+				await timeout(0);
+
+				const resources = ['primary', 'secondary'].map(name => URI.from({ scheme: Schemas.untitled, path: `/${name}.md` }));
+				const [primary, secondary] = resources.map(resource => store.add(new TestStubEditorInput(resource, { dirty: true })));
+				harness.untitledWithPath = resources.map(resource => ({ resource, content: '' }));
+				harness.activeGroupEditors = [primary, secondary];
+				const wrapper = store.add(kind === 'diff'
+					? harness.instaService.createInstance(DiffEditorInput, 'Diff', undefined, secondary, primary, undefined)
+					: harness.instaService.createInstance(SideBySideEditorInput, 'Side by Side', undefined, secondary, primary));
+				harness.additionalEditorParts = [upcastPartial<IEditorPart>({
+					windowId: mainWindow.vscodeWindowId + (transient ? 0 : 1),
+					isTransient: transient,
+					groups: [upcastPartial<IEditorGroup>({ id: 3, editors: [wrapper] })],
+				})];
+
+				harness.activeSessionObs.set(sessionB, undefined);
+				await timeout(0);
+
+				assert.deepStrictEqual(harness.revertedUntitledResources, []);
+			});
+		}
+	}
 
 	test('[B2] switching away from an applied session whose files moved to another window saves the placeholder-only set instead of keeping the stale one', async () => {
 		const workspaceFolders = [{ uri: URI.file('/repo') }];

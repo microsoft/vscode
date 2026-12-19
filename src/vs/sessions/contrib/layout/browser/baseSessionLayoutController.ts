@@ -30,6 +30,7 @@ import { ITelemetryService } from '../../../../platform/telemetry/common/telemet
 import { registerIcon } from '../../../../platform/theme/common/iconRegistry.js';
 import { IWorkspaceContextService } from '../../../../platform/workspace/common/workspace.js';
 import { AuxiliaryBarVisibleContext, IsAuxiliaryWindowContext, MainEditorAreaVisibleContext } from '../../../../workbench/common/contextkeys.js';
+import { EditorResourceAccessor, SideBySideEditor } from '../../../../workbench/common/editor.js';
 import { IViewDescriptorService, ViewContainerLocation } from '../../../../workbench/common/views.js';
 import { TERMINAL_VIEW_ID } from '../../../../workbench/contrib/terminal/common/terminal.js';
 import { IEditorGroupsService, IEditorWorkingSet } from '../../../../workbench/services/editor/common/editorGroupsService.js';
@@ -1432,20 +1433,25 @@ export abstract class BaseLayoutController extends Disposable {
 	 * working set is serialized. Untitled editors with content are never discarded.
 	 */
 	private _discardEmptyUntitledEditorsWithPath(): void {
-		const mainGroups = this._editorGroupsService.mainPart.groups;
-		const mainGroupIds = new Set(mainGroups.map(group => group.id));
+		const ownedGroups = this._editorGroupsService.parts
+			.filter(part => !part.isTransient && part.windowId === mainWindow.vscodeWindowId)
+			.flatMap(part => part.groups);
+		const ownedGroupIds = new Set(ownedGroups.map(group => group.id));
 		const externalResources = new ResourceSet();
 		for (const group of this._editorGroupsService.groups) {
-			if (mainGroupIds.has(group.id)) {
+			if (ownedGroupIds.has(group.id)) {
 				continue;
 			}
 			for (const editor of group.editors) {
-				if (editor.resource) {
-					externalResources.add(editor.resource);
+				const resources = EditorResourceAccessor.getCanonicalUri(editor, { supportSideBySide: SideBySideEditor.BOTH });
+				for (const resource of URI.isUri(resources) ? [resources] : [resources?.primary, resources?.secondary]) {
+					if (resource) {
+						externalResources.add(resource);
+					}
 				}
 			}
 		}
-		for (const group of mainGroups) {
+		for (const group of ownedGroups) {
 			for (const editor of group.editors) {
 				const resource = editor.resource;
 				if (!resource || externalResources.has(resource) || !this._untitledTextEditorService.isUntitledWithAssociatedResource(resource)) {
