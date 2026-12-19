@@ -3530,6 +3530,47 @@ suite('ClaudeAgent', () => {
 		assert.strictEqual(sdk.startupCallCount, 1);
 	});
 
+	test('a rebuild that adopts changed roots records them, so an identical next send keeps its query', async () => {
+		const { agent, sdk } = createTestContext(disposables);
+		await agent.authenticate(GITHUB_COPILOT_PROTECTED_RESOURCE.resource, 'tok');
+		const primary = URI.file('/repo-a');
+		const originalSecondary = URI.file('/repo-b');
+		const replacementSecondary = URI.file('/repo-c');
+		const created = await createSession(agent, { workingDirectories: [primary, originalSecondary] });
+		const chat = defaultChatUri(created.session);
+		const sessionId = created.sdkSessionId;
+		sdk.nextQueryMessages = [makeSystemInitMessage(sessionId), makeResultSuccess(sessionId)];
+		await agent.chats.sendMessage(chat, 'first', [primary, originalSecondary], undefined, 'turn-1', undefined, undefined, chatContext(chat));
+
+		// The rebuilt query stays alive after turn 2, so turn 3 rebuilds only if the new roots were not recorded.
+		const nextTurn = new DeferredPromise<void>();
+		sdk.queryAdvance = async index => {
+			if (index === 2) {
+				await nextTurn.p;
+			}
+		};
+		sdk.nextQueryMessages = [
+			makeSystemInitMessage(sessionId), makeResultSuccess(sessionId),
+			makeSystemInitMessage(sessionId), makeResultSuccess(sessionId),
+		];
+		await agent.chats.sendMessage(chat, 'second', [primary, replacementSecondary], undefined, 'turn-2', undefined, undefined, chatContext(chat));
+		const afterChange = sdk.startupCallCount;
+		const third = agent.chats.sendMessage(chat, 'third', [primary, replacementSecondary], undefined, 'turn-3', undefined, undefined, chatContext(chat));
+		await tick();
+		nextTurn.complete();
+		await third;
+
+		assert.deepStrictEqual({
+			afterChange,
+			afterIdenticalSend: sdk.startupCallCount,
+			rebuiltWith: sdk.capturedStartupOptions[1]?.additionalDirectories,
+		}, {
+			afterChange: 2,
+			afterIdenticalSend: 2,
+			rebuiltWith: [replacementSecondary.fsPath],
+		});
+	});
+
 	test('a queued send applies changed roots only after the active turn completes', async () => {
 		const { agent, sdk } = createTestContext(disposables);
 		await agent.authenticate(GITHUB_COPILOT_PROTECTED_RESOURCE.resource, 'tok');
@@ -6702,7 +6743,7 @@ suite('ClaudeAgent', () => {
 		assert.strictEqual(sdk.capturedStartupOptions.at(-1)?.resumeSessionAt, 'anchor-uuid');
 	});
 
-	test('cancellation after rebuild startup currently loses the staged truncation anchor (F2)', async () => {
+	test('a rebuild cancelled after startup keeps the staged truncation anchor for the retry', async () => {
 		const { agent, sdk } = createTestContext(disposables);
 		await agent.authenticate(GITHUB_COPILOT_PROTECTED_RESOURCE.resource, 'tok');
 		const created = await createSession(agent, { workingDirectories: [URI.file('/work')] });
@@ -6717,7 +6758,7 @@ suite('ClaudeAgent', () => {
 			override advertise(): void {
 				if (cancelNextAdvertisement) {
 					cancelNextAdvertisement = false;
-					// Advertisement follows successful startup and acknowledgement, before pipeline acceptance.
+					// Advertisement follows successful startup, before pipeline acceptance.
 					aborted.settleWith(agent.chats.abort(chat, chatContext(chat)));
 				}
 			}
@@ -6739,7 +6780,6 @@ suite('ClaudeAgent', () => {
 		};
 		await agent.chats.sendMessage(chat, 'retry', undefined, undefined, 'turn-3', undefined, undefined, chatContext(chat));
 
-		// Documents current behavior; Phase 3 follow-up F2 will retain the discarded anchor.
 		assert.deepStrictEqual({
 			discarded,
 			launches: sdk.capturedStartupOptions.map(options => ({ resume: options.resume, resumeSessionAt: options.resumeSessionAt })),
@@ -6748,7 +6788,7 @@ suite('ClaudeAgent', () => {
 			launches: [
 				{ resume: undefined, resumeSessionAt: undefined },
 				{ resume: sessionId, resumeSessionAt: 'anchor-uuid' },
-				{ resume: sessionId, resumeSessionAt: undefined },
+				{ resume: sessionId, resumeSessionAt: 'anchor-uuid' },
 			],
 		});
 	});
@@ -7544,6 +7584,41 @@ suite('ClaudeAgent — per-session provider', () => {
 			initialWasProxy: true,
 			rebuild: { model: 'claude-sonnet-4-5', resume: sessionId, isProxy: false },
 			replayedOnRebuild: ['claude-sonnet-4-5'],
+		});
+	});
+
+	test('a rebuild that adopts a staged transport switch clears it, so an identical next send keeps its query', async () => {
+		const ctx = createTestContext(disposables);
+		const { sessionUri, sessionId } = await materializeSession(ctx);
+		const chat = defaultChatUri(sessionUri);
+		await ctx.agent.chats.changeModel(chat, { id: toClaudeModelSelectionId(CLAUDE_PROVIDER_ANTHROPIC, 'claude-sonnet-4-5-20250929') }, chatContext(chat));
+
+		// The rebuilt query stays alive after turn 2, so turn 3 rebuilds only if the switch was not recorded.
+		const nextTurn = new DeferredPromise<void>();
+		ctx.sdk.queryAdvance = async index => {
+			if (index === 2) {
+				await nextTurn.p;
+			}
+		};
+		ctx.sdk.nextQueryMessages = [
+			makeSystemInitMessage(sessionId), makeResultSuccess(sessionId),
+			makeSystemInitMessage(sessionId), makeResultSuccess(sessionId),
+		];
+		await ctx.agent.chats.sendMessage(chat, 'switched', undefined, undefined, 'turn-2', undefined, undefined, chatContext(chat));
+		const afterSwitch = { startups: ctx.sdk.startupCallCount, pendingSwitch: ctx.agent.getSessionForTesting(sessionUri)?.hasPendingTransportSwitch };
+		const again = ctx.agent.chats.sendMessage(chat, 'again', undefined, undefined, 'turn-3', undefined, undefined, chatContext(chat));
+		await tick();
+		nextTurn.complete();
+		await again;
+
+		assert.deepStrictEqual({
+			afterSwitch,
+			afterIdenticalSend: ctx.sdk.startupCallCount,
+			rebuiltOnProxy: proxyAuthTokenOf(ctx.sdk.capturedStartupOptions[1]) !== undefined,
+		}, {
+			afterSwitch: { startups: 2, pendingSwitch: false },
+			afterIdenticalSend: 2,
+			rebuiltOnProxy: false,
 		});
 	});
 
@@ -10242,6 +10317,62 @@ suite('ClaudeAgent — Phase 11 customizations', () => {
 		});
 	});
 
+	test('a rebuild that adopts changed MCP enablement records it, so an identical next send keeps its query', async () => {
+		const pm = new FakeAgentPluginManager();
+		const { agent, sdk, fileService, stateManager } = buildCtxWith(pm);
+		await agent.authenticate(GITHUB_COPILOT_PROTECTED_RESOURCE.resource, 'tok');
+		const workspace = URI.file('/primary');
+		await fileService.writeFile(URI.joinPath(workspace, '.mcp.json'), VSBuffer.fromString(JSON.stringify({
+			toggled: { type: 'http', url: 'https://toggled.example.com/mcp' },
+		})));
+		const created = await createSession(agent, { workingDirectories: [workspace] });
+		const chat = defaultChatUri(created.session);
+		const sessionId = created.sdkSessionId;
+		const customizations = await agent.getChatCustomizations!(chat, chatContext(chat), hostCustomizations(stateManager, created.session));
+		publishReducerCustomizations(stateManager, created.session, customizations);
+		const server = customizations.find(customization => customization.type === CustomizationType.McpServer && customization.name === 'toggled');
+		assert.ok(server);
+		sdk.supportedAgentsResult = [];
+		sdk.mcpServerStatusResult = [];
+		// Turn 1's query stays alive while the server is disabled, so the change is reconciled on it without a rebuild; then it ends.
+		const turnOneEnds = new DeferredPromise<void>();
+		sdk.queryAdvance = async index => {
+			if (index === 2) {
+				await turnOneEnds.p;
+			}
+		};
+		sdk.nextQueryMessages = [makeSystemInitMessage(sessionId), makeResultSuccess(sessionId)];
+		await agent.chats.sendMessage(chat, 'first', [workspace], undefined, 'turn-1', undefined, undefined, chatContext(chat));
+		stateManager.dispatchServerAction(created.session.toString(), {
+			type: ActionType.SessionCustomizationToggled,
+			id: server.id,
+			enablement: [{ kind: CustomizationEnablementKind.Session, enabled: false }],
+		});
+		await tick();
+		turnOneEnds.complete();
+		await tick();
+
+		// The query rebuilt for turn 2 stays alive after it, so turn 3 rebuilds only if the enablement was not recorded.
+		const nextTurn = new DeferredPromise<void>();
+		sdk.queryAdvance = async index => {
+			if (index === 2) {
+				await nextTurn.p;
+			}
+		};
+		sdk.nextQueryMessages = [
+			makeSystemInitMessage(sessionId), makeResultSuccess(sessionId),
+			makeSystemInitMessage(sessionId), makeResultSuccess(sessionId),
+		];
+		await agent.chats.sendMessage(chat, 'second', [workspace], undefined, 'turn-2', undefined, undefined, chatContext(chat));
+		const afterChange = sdk.startupCallCount;
+		const third = agent.chats.sendMessage(chat, 'third', [workspace], undefined, 'turn-3', undefined, undefined, chatContext(chat));
+		await tick();
+		nextTurn.complete();
+		await third;
+
+		assert.deepStrictEqual({ afterChange, afterIdenticalSend: sdk.startupCallCount }, { afterChange: 2, afterIdenticalSend: 2 });
+	});
+
 	test('Agent Merge turns deny only MCP tools of enabled GitHub servers', async () => {
 		const pm = new FakeAgentPluginManager();
 		const { agent, sdk, fileService, stateManager } = buildCtxWith(pm);
@@ -12706,6 +12837,40 @@ suite('ClaudeAgent — host seams', () => {
 			sameOwnerSend: { definitionRequests: [session, later.toString(), later.toString()], advertised: [session, later.toString(), later.toString()] },
 			newOwnerSend: { definitionRequests: [session, later.toString(), later.toString(), third.toString()], advertised: [session, later.toString(), later.toString(), third.toString()] },
 		});
+	});
+
+	test('a rebuild that adopts a new owner records it, so an identical next send keeps its query', async () => {
+		const { agent, sdk } = createTestContext(disposables);
+		await agent.authenticate(GITHUB_COPILOT_PROTECTED_RESOURCE.resource, 'tok');
+		const created = await createSession(agent, { workingDirectories: [URI.file('/work')] });
+		const owner = disposables.add(new TestChatOwnerRef(created.session));
+		const peerChat = URI.parse(buildChatUri(created.session.toString(), 'peer-adopted-owner'));
+		const peerContext = { sessionSettings: undefined, launchWorkingDirectories: undefined, workspaceless: false, owner, resource: peerChat };
+		const peerCreated = await agent.chats.createChat(peerChat, peerContext, { ...resolvedChatOptions() });
+		const peerSdkId = AgentSession.id(peerCreated!.backingSession!);
+		sdk.nextQueryMessages = [makeSystemInitMessage(peerSdkId), makeResultSuccess(peerSdkId)];
+		await agent.chats.sendMessage(peerChat, 'first', undefined, undefined, 'turn-1', undefined, undefined, peerContext);
+
+		// The rebuilt query stays alive after turn 2, so turn 3 rebuilds only if the new owner was not recorded.
+		owner.set(AgentSession.uri('claude', 'new-owner'));
+		const nextTurn = new DeferredPromise<void>();
+		sdk.queryAdvance = async index => {
+			if (index === 2) {
+				await nextTurn.p;
+			}
+		};
+		sdk.nextQueryMessages = [
+			makeSystemInitMessage(peerSdkId), makeResultSuccess(peerSdkId),
+			makeSystemInitMessage(peerSdkId), makeResultSuccess(peerSdkId),
+		];
+		await agent.chats.sendMessage(peerChat, 'new owner', undefined, undefined, 'turn-2', undefined, undefined, peerContext);
+		const afterOwnerChange = sdk.startupCallCount;
+		const sameOwner = agent.chats.sendMessage(peerChat, 'same owner', undefined, undefined, 'turn-3', undefined, undefined, peerContext);
+		await tick();
+		nextTurn.complete();
+		await sameOwner;
+
+		assert.deepStrictEqual({ afterOwnerChange, afterIdenticalSend: sdk.startupCallCount }, { afterOwnerChange: 2, afterIdenticalSend: 2 });
 	});
 
 	test('a subagent chat resolves its spawn edge only from the host-supplied origin', async () => {
