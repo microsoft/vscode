@@ -95,6 +95,18 @@ suite('getGithubRepoIdFromFetchUrl', () => {
 		assert.strictEqual(result, undefined);
 	});
 
+	test('should return undefined for lookalike or non-GitHub domains', () => {
+		assert.strictEqual(
+			getGithubRepoIdFromFetchUrl('https://evil-github.com/owner/repo.git'),
+			undefined);
+		assert.strictEqual(
+			getGithubRepoIdFromFetchUrl('https://github.com.attacker.com/owner/repo.git'),
+			undefined);
+		assert.strictEqual(
+			getGithubRepoIdFromFetchUrl('https://notghe.com/owner/repo.git'),
+			undefined);
+	});
+
 	test('should return the repo name for git shorthand URLs', () => {
 		assertGitIdEquals(
 			getGithubRepoIdFromFetchUrl('git@github.com:owner/repo.git'),
@@ -403,6 +415,12 @@ suite('Sanitize Remote Repo Urls', () => {
 		const url = 'https://github.com/owner/repo.git';
 		const urlWithQuery = `${url}?query=param`;
 		const result = normalizeFetchUrl(urlWithQuery);
+		assert.strictEqual(result, url);
+	});
+
+	test('Hash fragments are removed', () => {
+		const url = 'https://github.com/owner/repo.git';
+		const result = normalizeFetchUrl(`${url}#section`);
 		assert.strictEqual(result, url);
 	});
 
