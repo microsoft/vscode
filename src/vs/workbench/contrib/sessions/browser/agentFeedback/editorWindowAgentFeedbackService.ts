@@ -6,7 +6,7 @@
 import { Emitter, Event } from '../../../../../base/common/event.js';
 import { Disposable, IDisposable } from '../../../../../base/common/lifecycle.js';
 import { ResourceSet } from '../../../../../base/common/map.js';
-import { autorun, constObservable, derived, derivedDisposable, derivedOpts, IObservable, observableFromEvent, observableSignalFromEvent, runOnChange } from '../../../../../base/common/observable.js';
+import { autorun, constObservable, derived, derivedDisposable, derivedOpts, IObservable, IReader, observableFromEvent, observableSignalFromEvent, runOnChange } from '../../../../../base/common/observable.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { IRange } from '../../../../../editor/common/core/range.js';
 import { IFeedbackPullRequest } from '../../../../../platform/agentHost/common/meta/agentFeedbackAnnotations.js';
@@ -268,8 +268,12 @@ export class EditorWindowAgentFeedbackService extends Disposable implements IAge
 		return this._service.get()?.hasLoadedFeedback(sessionResource) ?? true;
 	}
 
-	getChatChanges(sessionResource: URI): readonly ISessionFileChange[] {
-		return this._service.get()?.getChatChanges(sessionResource) ?? [];
+	getChatChanges(sessionResource: URI, reader?: IReader): readonly ISessionFileChange[] {
+		return this._service.read(reader)?.getChatChanges(sessionResource, reader) ?? [];
+	}
+
+	isFeedbackFileDeleted(resourceUri: URI, changes: readonly ISessionFileChange[], reader?: IReader): boolean {
+		return this._service.read(reader)?.isFeedbackFileDeleted(resourceUri, changes, reader) ?? false;
 	}
 
 	registerFeedbackResourceScope(resourceUri: URI, sessionResource: URI): IDisposable {
@@ -284,8 +288,8 @@ export class EditorWindowAgentFeedbackService extends Disposable implements IAge
 		await this._service.get()?.revealFeedback(sessionResource, feedbackId);
 	}
 
-	async revealSessionComment(sessionResource: URI, commentId: string, resourceUri: URI, range: IRange): Promise<void> {
-		await this._service.get()?.revealSessionComment(sessionResource, commentId, resourceUri, range);
+	async revealSessionComment(sessionResource: URI, commentId: string, resourceUri: URI, range: IRange, codeSelection?: string): Promise<void> {
+		await this._service.get()?.revealSessionComment(sessionResource, commentId, resourceUri, range, codeSelection);
 	}
 
 	getNextFeedback(sessionResource: URI, next: boolean): IAgentFeedback | undefined {

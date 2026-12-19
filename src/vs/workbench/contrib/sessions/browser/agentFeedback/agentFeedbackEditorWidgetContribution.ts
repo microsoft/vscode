@@ -6,7 +6,7 @@
 import { isHTMLElement } from '../../../../../base/browser/dom.js';
 import { Event } from '../../../../../base/common/event.js';
 import { Disposable, DisposableStore } from '../../../../../base/common/lifecycle.js';
-import { autorun, observableSignalFromEvent } from '../../../../../base/common/observable.js';
+import { IReader, autorun, observableSignalFromEvent } from '../../../../../base/common/observable.js';
 import { isEqual } from '../../../../../base/common/resources.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { ICodeEditor } from '../../../../../editor/browser/editorBrowser.js';
@@ -16,6 +16,7 @@ import { IInstantiationService } from '../../../../../platform/instantiation/com
 import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { ISessionFileChange } from '../../../../services/sessions/common/session.js';
 import { ICodeReviewService, IPRReviewState } from '../codeReviewService.js';
+import { isFeedbackAnchorOutdated } from './agentFeedbackEditorUtils.js';
 import { AgentFeedbackEditorWidget, IComposerDraft, IComposerDraftState } from './agentFeedbackEditorWidget.js';
 import { shouldIncludeRawPRReviewComments } from './agentFeedbackService.js';
 import { IAgentFeedbackService } from '../agentFeedback.js';
@@ -67,6 +68,7 @@ export class AgentFeedbackEditorWidgetContribution extends Disposable implements
 			this._agentFeedbackService.onDidChangeFeedbackScope,
 			Event.filter(this._configurationService.onDidChangeConfiguration, e => e.affectsConfiguration(AGENTS_WINDOW_EDITOR_COMMENTS_SETTING)),
 			this._editor.onDidChangeModel,
+			Event.filter(this._editor.onDidChangeModelContent, () => this._widgets.length > 0),
 		));
 
 		this._store.add(Event.any(this._editor.onDidScrollChange, this._editor.onDidLayoutChange)(() => {
@@ -75,18 +77,29 @@ export class AgentFeedbackEditorWidgetContribution extends Disposable implements
 			}
 		}));
 
+		let previousModel = this._editor.getModel();
 		this._store.add(autorun(reader => {
 			rebuildSignal.read(reader);
+			const model = this._editor.getModel();
+			const modelChanged = model !== previousModel;
+			previousModel = model;
 			this._resolveSession();
 			if (!this._sessionResource) {
 				this._clearWidgets();
 				return;
 			}
 
+			const restoreActiveFeedback = this._widgets.some(widget => widget.isExpanded && widget.hasFocusedFeedback);
 			this._rebuildWidgets(
 				this._codeReviewService.getPRReviewState(this._sessionResource).read(reader),
+				this._agentFeedbackService.getChatChanges(this._sessionResource, reader),
+				reader,
 			);
-			this._handleNavigation();
+			if (modelChanged) {
+				this._handleNavigation();
+			} else if (restoreActiveFeedback) {
+				this._handleNavigation(false);
+			}
 		}));
 	}
 
@@ -100,7 +113,9 @@ export class AgentFeedbackEditorWidgetContribution extends Disposable implements
 	}
 
 	private _rebuildWidgets(
-		prReviewState: IPRReviewState | undefined = this._sessionResource ? this._codeReviewService.getPRReviewState(this._sessionResource).get() : undefined,
+		prReviewState: IPRReviewState | undefined,
+		changes: readonly ISessionFileChange[],
+		reader: IReader,
 	): void {
 		this._clearWidgets();
 
@@ -120,7 +135,11 @@ export class AgentFeedbackEditorWidgetContribution extends Disposable implements
 			this._agentFeedbackService.getVisibleResolvedFeedbackIds(this._sessionResource),
 			shouldIncludeRawPRReviewComments(this._agentFeedbackService, this._sessionResource),
 		);
-		const fileComments = this._getCommentsForModel(model.uri, comments);
+		const fileComments = this._getCommentsForModel(model.uri, comments).map(comment => {
+			const isOutdated = this._agentFeedbackService.isFeedbackFileDeleted(comment.resourceUri, changes, reader)
+				|| isFeedbackAnchorOutdated(model, comment.range, comment.codeSelection);
+			return isOutdated ? { ...comment, isOutdated } : comment;
+		});
 		if (fileComments.length === 0) {
 			return;
 		}
@@ -145,7 +164,7 @@ export class AgentFeedbackEditorWidgetContribution extends Disposable implements
 				}
 			}));
 
-			widget.layout(group[0].range.startLineNumber);
+			widget.layout(Math.min(group[0].range.startLineNumber, model.getLineCount()));
 			widget.restoreComposerFocus();
 		}
 
@@ -211,13 +230,13 @@ export class AgentFeedbackEditorWidgetContribution extends Disposable implements
 
 	private _isCurrentOrModifiedResource(change: ISessionFileChange, resourceUri: URI): boolean {
 		if (isIChatSessionFileChange2(change)) {
-			return isEqual(change.uri, resourceUri) || (change.modifiedUri ? isEqual(change.modifiedUri, resourceUri) : false);
+			return isEqual(change.uri, resourceUri) || isEqual(change.modifiedUri ?? change.originalUri, resourceUri);
 		}
 
 		return isEqual(change.modifiedUri, resourceUri);
 	}
 
-	private _handleNavigation(): void {
+	private _handleNavigation(revealRange = true): void {
 		if (!this._sessionResource) {
 			return;
 		}
@@ -261,6 +280,12 @@ export class AgentFeedbackEditorWidgetContribution extends Disposable implements
 			} else {
 				widget.collapse();
 			}
+		}
+
+		const changes = this._agentFeedbackService.getChatChanges(this._sessionResource);
+		if (!revealRange || this._agentFeedbackService.isFeedbackFileDeleted(activeFeedback.resourceUri, changes)
+			|| isFeedbackAnchorOutdated(model, activeFeedback.range, activeFeedback.codeSelection)) {
+			return;
 		}
 
 		// Reveal the feedback range in the editor
