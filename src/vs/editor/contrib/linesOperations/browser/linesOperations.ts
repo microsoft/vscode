@@ -706,6 +706,25 @@ export class InsertLineAfterAction extends EditorAction {
 	}
 }
 
+/**
+ * Computes the position at which each of the sorted, non-touching `ranges` ends up once all of them are deleted.
+ */
+function getPositionsAfterDeletingRanges(ranges: Range[]): Position[] {
+	const result: Position[] = [];
+	let deletedLines = 0;
+	let lastEndLineNumber = 0;
+	let columnDelta = 0;
+	for (const range of ranges) {
+		// text after the end of the previous range moves to where that range started
+		const column = range.startColumn + (range.startLineNumber === lastEndLineNumber ? columnDelta : 0);
+		result.push(new Position(range.startLineNumber - deletedLines, column));
+		deletedLines += range.endLineNumber - range.startLineNumber;
+		columnDelta = column - range.endColumn;
+		lastEndLineNumber = range.endLineNumber;
+	}
+	return result;
+}
+
 export abstract class AbstractDeleteAllToBoundaryAction extends EditorAction {
 	public run(_accessor: ServicesAccessor, editor: ICodeEditor): void {
 		if (!editor.hasModel()) {
@@ -768,18 +787,10 @@ export class DeleteAllLeftAction extends AbstractDeleteAllToBoundaryAction {
 	protected _getEndCursorState(primaryCursor: Range, rangesToDelete: Range[]): Selection[] {
 		let endPrimaryCursor: Selection | null = null;
 		const endCursorState: Selection[] = [];
-		let deletedLines = 0;
+		const endPositions = getPositionsAfterDeletingRanges(rangesToDelete);
 
-		rangesToDelete.forEach(range => {
-			let endCursor;
-			if (range.endColumn === 1 && deletedLines > 0) {
-				const newStartLine = range.startLineNumber - deletedLines;
-				endCursor = new Selection(newStartLine, range.startColumn, newStartLine, range.startColumn);
-			} else {
-				endCursor = new Selection(range.startLineNumber, range.startColumn, range.startLineNumber, range.startColumn);
-			}
-
-			deletedLines += range.endLineNumber - range.startLineNumber;
+		rangesToDelete.forEach((range, i) => {
+			const endCursor = Selection.fromPositions(endPositions[i]);
 
 			if (range.intersectRanges(primaryCursor)) {
 				endPrimaryCursor = endCursor;
@@ -846,9 +857,10 @@ export class DeleteAllRightAction extends AbstractDeleteAllToBoundaryAction {
 	protected _getEndCursorState(primaryCursor: Range, rangesToDelete: Range[]): Selection[] {
 		let endPrimaryCursor: Selection | null = null;
 		const endCursorState: Selection[] = [];
-		for (let i = 0, len = rangesToDelete.length, offset = 0; i < len; i++) {
+		const endPositions = getPositionsAfterDeletingRanges(rangesToDelete);
+		for (let i = 0, len = rangesToDelete.length; i < len; i++) {
 			const range = rangesToDelete[i];
-			const endCursor = new Selection(range.startLineNumber - offset, range.startColumn, range.startLineNumber - offset, range.startColumn);
+			const endCursor = Selection.fromPositions(endPositions[i]);
 
 			if (range.intersectRanges(primaryCursor)) {
 				endPrimaryCursor = endCursor;
