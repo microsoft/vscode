@@ -36,7 +36,7 @@ import { getModelProviderIcon } from '../../../../../../workbench/contrib/chat/b
 import { IChatMode } from '../../../../../../workbench/contrib/chat/common/chatModes.js';
 import { ILanguageModelChatMetadataAndIdentifier, ILanguageModelsService, IModelConfigurationAccess } from '../../../../../../workbench/contrib/chat/common/languageModels.js';
 import { getModelConfigChoices, getModelConfigProperty, IModelConfigProperty, MODEL_CONFIG_GROUP_CONTEXT, MODEL_CONFIG_GROUP_EFFORT, setModelConfigValues } from '../../../../../../workbench/contrib/chat/browser/widget/input/modelPicker/modelPickerModelConfig.js';
-import { buildSpeedVariants } from '../../../../../../workbench/contrib/chat/browser/widget/input/modelPicker/modelPickerVariants.js';
+import { buildSpeedVariants, getSpeedChoices } from '../../../../../../workbench/contrib/chat/browser/widget/input/modelPicker/modelPickerVariants.js';
 import { IWorkbenchLayoutService } from '../../../../../../workbench/services/layout/browser/layoutService.js';
 import { getSessionConfigProvider, isAgentHostProvider } from '../../../../../../workbench/contrib/sessions/common/agentHostSessionsProvider.js';
 import { ISessionsManagementService } from '../../../../../../workbench/contrib/sessions/common/sessionsManagement.js';
@@ -475,12 +475,12 @@ class MobileChatPhoneInputPresenter extends Disposable implements IChatPhonePres
 	private _pushSpeedItems(items: IMobilePickerSheetItem[], models: readonly ILanguageModelChatMetadataAndIdentifier[], currentModel: ILanguageModelChatMetadataAndIdentifier, registerAction: RegisterChatPhonePickerAction): void {
 		const variants = buildSpeedVariants(models).get(currentModel.identifier);
 		if (variants) {
-			[variants.standard, variants.fast].forEach((model, index) => items.push({
+			getSpeedChoices(variants).forEach(({ model, label }, index) => items.push({
 				id: registerAction({ kind: 'agentHostModel', model }),
-				label: index === 0 ? localize('chatPhoneInput.standardSpeed', "Standard") : localize('chatPhoneInput.fastSpeed', "Fast"),
+				label,
 				checked: model.identifier === currentModel.identifier,
 				sectionTitle: index === 0 ? localize('chatPhoneInput.speedSection', "Speed") : undefined,
-				icon: index === 1 ? Codicon.zap : undefined,
+				icon: index === 0 ? undefined : Codicon.zap,
 			}));
 		}
 	}
