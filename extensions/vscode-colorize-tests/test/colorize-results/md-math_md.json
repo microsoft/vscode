@@ -49,7 +49,7 @@
 	},
 	{
 		"c": "$$",
-		"t": "text.html.markdown markup.math.block.markdown punctuation.definition.math.begin.markdown",
+		"t": "text.html.markdown meta.math.block.double-dollar.markdown markup.math.block.markdown punctuation.definition.math.begin.markdown",
 		"r": {
 			"dark_plus": "default: #D4D4D4",
 			"light_plus": "default: #000000",
@@ -65,7 +65,7 @@
 	},
 	{
 		"c": "\\",
-		"t": "text.html.markdown markup.math.block.markdown meta.embedded.math.markdown constant.character.math.tex punctuation.definition.constant.math.tex",
+		"t": "text.html.markdown meta.math.block.double-dollar.markdown markup.math.block.markdown meta.embedded.math.markdown constant.character.math.tex punctuation.definition.constant.math.tex",
 		"r": {
 			"dark_plus": "constant.character: #569CD6",
 			"light_plus": "constant.character: #0000FF",
@@ -81,7 +81,7 @@
 	},
 	{
 		"c": "theta",
-		"t": "text.html.markdown markup.math.block.markdown meta.embedded.math.markdown constant.character.math.tex",
+		"t": "text.html.markdown meta.math.block.double-dollar.markdown markup.math.block.markdown meta.embedded.math.markdown constant.character.math.tex",
 		"r": {
 			"dark_plus": "constant.character: #569CD6",
 			"light_plus": "constant.character: #0000FF",
@@ -97,7 +97,7 @@
 	},
 	{
 		"c": "$$",
-		"t": "text.html.markdown markup.math.block.markdown punctuation.definition.math.end.markdown",
+		"t": "text.html.markdown meta.math.block.double-dollar.markdown markup.math.block.markdown punctuation.definition.math.end.markdown",
 		"r": {
 			"dark_plus": "default: #D4D4D4",
 			"light_plus": "default: #000000",
@@ -161,7 +161,7 @@
 	},
 	{
 		"c": "$$",
-		"t": "text.html.markdown markup.math.block.markdown punctuation.definition.math.begin.markdown",
+		"t": "text.html.markdown meta.math.block.double-dollar.markdown markup.math.block.markdown punctuation.definition.math.begin.markdown",
 		"r": {
 			"dark_plus": "default: #D4D4D4",
 			"light_plus": "default: #000000",
@@ -177,7 +177,7 @@
 	},
 	{
 		"c": "\\",
-		"t": "text.html.markdown markup.math.block.markdown meta.embedded.math.markdown meta.function.math.tex storage.type.function.math.tex punctuation.definition.function.math.tex",
+		"t": "text.html.markdown meta.math.block.double-dollar.markdown markup.math.block.markdown meta.embedded.math.markdown meta.function.math.tex storage.type.function.math.tex punctuation.definition.function.math.tex",
 		"r": {
 			"dark_plus": "storage.type: #569CD6",
 			"light_plus": "storage.type: #0000FF",
@@ -193,7 +193,7 @@
 	},
 	{
 		"c": "theta",
-		"t": "text.html.markdown markup.math.block.markdown meta.embedded.math.markdown meta.function.math.tex storage.type.function.math.tex entity.name.function.math.tex",
+		"t": "text.html.markdown meta.math.block.double-dollar.markdown markup.math.block.markdown meta.embedded.math.markdown meta.function.math.tex storage.type.function.math.tex entity.name.function.math.tex",
 		"r": {
 			"dark_plus": "entity.name.function: #DCDCAA",
 			"light_plus": "entity.name.function: #795E26",
@@ -209,7 +209,7 @@
 	},
 	{
 		"c": "{",
-		"t": "text.html.markdown markup.math.block.markdown meta.embedded.math.markdown meta.function.math.tex punctuation.definition.arguments.begin.math.tex",
+		"t": "text.html.markdown meta.math.block.double-dollar.markdown markup.math.block.markdown meta.embedded.math.markdown meta.function.math.tex punctuation.definition.arguments.begin.math.tex",
 		"r": {
 			"dark_plus": "meta.embedded: #D4D4D4",
 			"light_plus": "meta.embedded: #000000",
@@ -225,7 +225,7 @@
 	},
 	{
 		"c": " ",
-		"t": "text.html.markdown markup.math.block.markdown meta.embedded.math.markdown meta.function.math.tex",
+		"t": "text.html.markdown meta.math.block.double-dollar.markdown markup.math.block.markdown meta.embedded.math.markdown meta.function.math.tex",
 		"r": {
 			"dark_plus": "meta.embedded: #D4D4D4",
 			"light_plus": "meta.embedded: #000000",
@@ -241,7 +241,7 @@
 	},
 	{
 		"c": "%",
-		"t": "text.html.markdown markup.math.block.markdown meta.embedded.math.markdown meta.function.math.tex comment.line.math.tex punctuation.definition.comment.math.tex",
+		"t": "text.html.markdown meta.math.block.double-dollar.markdown markup.math.block.markdown meta.embedded.math.markdown meta.function.math.tex comment.line.math.tex punctuation.definition.comment.math.tex",
 		"r": {
 			"dark_plus": "comment: #6A9955",
 			"light_plus": "comment: #008000",
@@ -257,7 +257,7 @@
 	},
 	{
 		"c": " comment",
-		"t": "text.html.markdown markup.math.block.markdown meta.embedded.math.markdown meta.function.math.tex comment.line.math.tex",
+		"t": "text.html.markdown meta.math.block.double-dollar.markdown markup.math.block.markdown meta.embedded.math.markdown meta.function.math.tex comment.line.math.tex",
 		"r": {
 			"dark_plus": "comment: #6A9955",
 			"light_plus": "comment: #008000",
@@ -273,7 +273,7 @@
 	},
 	{
 		"c": "$$",
-		"t": "text.html.markdown markup.math.block.markdown punctuation.definition.math.end.markdown",
+		"t": "text.html.markdown meta.math.block.double-dollar.markdown markup.math.block.markdown punctuation.definition.math.end.markdown",
 		"r": {
 			"dark_plus": "default: #D4D4D4",
 			"light_plus": "default: #000000",
@@ -337,7 +337,7 @@
 	},
 	{
 		"c": "$$",
-		"t": "text.html.markdown markup.math.block.markdown punctuation.definition.math.begin.markdown",
+		"t": "text.html.markdown meta.math.block.double-dollar.markdown markup.math.block.markdown punctuation.definition.math.begin.markdown",
 		"r": {
 			"dark_plus": "default: #D4D4D4",
 			"light_plus": "default: #000000",
@@ -353,7 +353,7 @@
 	},
 	{
 		"c": "\\",
-		"t": "text.html.markdown markup.math.block.markdown meta.embedded.math.markdown meta.function.math.tex storage.type.function.math.tex punctuation.definition.function.math.tex",
+		"t": "text.html.markdown meta.math.block.double-dollar.markdown markup.math.block.markdown meta.embedded.math.markdown meta.function.math.tex storage.type.function.math.tex punctuation.definition.function.math.tex",
 		"r": {
 			"dark_plus": "storage.type: #569CD6",
 			"light_plus": "storage.type: #0000FF",
@@ -369,7 +369,7 @@
 	},
 	{
 		"c": "relax",
-		"t": "text.html.markdown markup.math.block.markdown meta.embedded.math.markdown meta.function.math.tex storage.type.function.math.tex entity.name.function.math.tex",
+		"t": "text.html.markdown meta.math.block.double-dollar.markdown markup.math.block.markdown meta.embedded.math.markdown meta.function.math.tex storage.type.function.math.tex entity.name.function.math.tex",
 		"r": {
 			"dark_plus": "entity.name.function: #DCDCAA",
 			"light_plus": "entity.name.function: #795E26",
@@ -385,7 +385,7 @@
 	},
 	{
 		"c": "{",
-		"t": "text.html.markdown markup.math.block.markdown meta.embedded.math.markdown meta.function.math.tex punctuation.definition.arguments.begin.math.tex",
+		"t": "text.html.markdown meta.math.block.double-dollar.markdown markup.math.block.markdown meta.embedded.math.markdown meta.function.math.tex punctuation.definition.arguments.begin.math.tex",
 		"r": {
 			"dark_plus": "meta.embedded: #D4D4D4",
 			"light_plus": "meta.embedded: #000000",
@@ -401,7 +401,7 @@
 	},
 	{
 		"c": "x",
-		"t": "text.html.markdown markup.math.block.markdown meta.embedded.math.markdown meta.function.math.tex",
+		"t": "text.html.markdown meta.math.block.double-dollar.markdown markup.math.block.markdown meta.embedded.math.markdown meta.function.math.tex",
 		"r": {
 			"dark_plus": "meta.embedded: #D4D4D4",
 			"light_plus": "meta.embedded: #000000",
@@ -417,7 +417,7 @@
 	},
 	{
 		"c": "}",
-		"t": "text.html.markdown markup.math.block.markdown meta.embedded.math.markdown meta.function.math.tex punctuation.definition.arguments.end.math.tex",
+		"t": "text.html.markdown meta.math.block.double-dollar.markdown markup.math.block.markdown meta.embedded.math.markdown meta.function.math.tex punctuation.definition.arguments.end.math.tex",
 		"r": {
 			"dark_plus": "meta.embedded: #D4D4D4",
 			"light_plus": "meta.embedded: #000000",
@@ -433,7 +433,7 @@
 	},
 	{
 		"c": "{",
-		"t": "text.html.markdown markup.math.block.markdown meta.embedded.math.markdown punctuation.math.begin.bracket.curly",
+		"t": "text.html.markdown meta.math.block.double-dollar.markdown markup.math.block.markdown meta.embedded.math.markdown punctuation.math.begin.bracket.curly",
 		"r": {
 			"dark_plus": "meta.embedded: #D4D4D4",
 			"light_plus": "meta.embedded: #000000",
@@ -449,7 +449,7 @@
 	},
 	{
 		"c": "1",
-		"t": "text.html.markdown markup.math.block.markdown meta.embedded.math.markdown constant.numeric.math.tex",
+		"t": "text.html.markdown meta.math.block.double-dollar.markdown markup.math.block.markdown meta.embedded.math.markdown constant.numeric.math.tex",
 		"r": {
 			"dark_plus": "constant.numeric: #B5CEA8",
 			"light_plus": "constant.numeric: #098658",
@@ -465,7 +465,7 @@
 	},
 	{
 		"c": "}",
-		"t": "text.html.markdown markup.math.block.markdown meta.embedded.math.markdown punctuation.math.end.bracket.curly",
+		"t": "text.html.markdown meta.math.block.double-dollar.markdown markup.math.block.markdown meta.embedded.math.markdown punctuation.math.end.bracket.curly",
 		"r": {
 			"dark_plus": "meta.embedded: #D4D4D4",
 			"light_plus": "meta.embedded: #000000",
@@ -481,7 +481,7 @@
 	},
 	{
 		"c": " = ",
-		"t": "text.html.markdown markup.math.block.markdown meta.embedded.math.markdown",
+		"t": "text.html.markdown meta.math.block.double-dollar.markdown markup.math.block.markdown meta.embedded.math.markdown",
 		"r": {
 			"dark_plus": "meta.embedded: #D4D4D4",
 			"light_plus": "meta.embedded: #000000",
@@ -497,7 +497,7 @@
 	},
 	{
 		"c": "\\",
-		"t": "text.html.markdown markup.math.block.markdown meta.embedded.math.markdown meta.function.math.tex storage.type.function.math.tex punctuation.definition.function.math.tex",
+		"t": "text.html.markdown meta.math.block.double-dollar.markdown markup.math.block.markdown meta.embedded.math.markdown meta.function.math.tex storage.type.function.math.tex punctuation.definition.function.math.tex",
 		"r": {
 			"dark_plus": "storage.type: #569CD6",
 			"light_plus": "storage.type: #0000FF",
@@ -513,7 +513,7 @@
 	},
 	{
 		"c": "int_",
-		"t": "text.html.markdown markup.math.block.markdown meta.embedded.math.markdown meta.function.math.tex storage.type.function.math.tex entity.name.function.math.tex",
+		"t": "text.html.markdown meta.math.block.double-dollar.markdown markup.math.block.markdown meta.embedded.math.markdown meta.function.math.tex storage.type.function.math.tex entity.name.function.math.tex",
 		"r": {
 			"dark_plus": "entity.name.function: #DCDCAA",
 			"light_plus": "entity.name.function: #795E26",
@@ -529,7 +529,7 @@
 	},
 	{
 		"c": "{",
-		"t": "text.html.markdown markup.math.block.markdown meta.embedded.math.markdown meta.function.math.tex punctuation.definition.arguments.begin.math.tex",
+		"t": "text.html.markdown meta.math.block.double-dollar.markdown markup.math.block.markdown meta.embedded.math.markdown meta.function.math.tex punctuation.definition.arguments.begin.math.tex",
 		"r": {
 			"dark_plus": "meta.embedded: #D4D4D4",
 			"light_plus": "meta.embedded: #000000",
@@ -545,7 +545,7 @@
 	},
 	{
 		"c": "-",
-		"t": "text.html.markdown markup.math.block.markdown meta.embedded.math.markdown meta.function.math.tex punctuation.math.operator.latex",
+		"t": "text.html.markdown meta.math.block.double-dollar.markdown markup.math.block.markdown meta.embedded.math.markdown meta.function.math.tex punctuation.math.operator.latex",
 		"r": {
 			"dark_plus": "meta.embedded: #D4D4D4",
 			"light_plus": "meta.embedded: #000000",
@@ -561,7 +561,7 @@
 	},
 	{
 		"c": "\\",
-		"t": "text.html.markdown markup.math.block.markdown meta.embedded.math.markdown meta.function.math.tex constant.character.math.tex punctuation.definition.constant.math.tex",
+		"t": "text.html.markdown meta.math.block.double-dollar.markdown markup.math.block.markdown meta.embedded.math.markdown meta.function.math.tex constant.character.math.tex punctuation.definition.constant.math.tex",
 		"r": {
 			"dark_plus": "constant.character: #569CD6",
 			"light_plus": "constant.character: #0000FF",
@@ -577,7 +577,7 @@
 	},
 	{
 		"c": "infty",
-		"t": "text.html.markdown markup.math.block.markdown meta.embedded.math.markdown meta.function.math.tex constant.character.math.tex",
+		"t": "text.html.markdown meta.math.block.double-dollar.markdown markup.math.block.markdown meta.embedded.math.markdown meta.function.math.tex constant.character.math.tex",
 		"r": {
 			"dark_plus": "constant.character: #569CD6",
 			"light_plus": "constant.character: #0000FF",
@@ -593,7 +593,7 @@
 	},
 	{
 		"c": "}",
-		"t": "text.html.markdown markup.math.block.markdown meta.embedded.math.markdown meta.function.math.tex punctuation.definition.arguments.end.math.tex",
+		"t": "text.html.markdown meta.math.block.double-dollar.markdown markup.math.block.markdown meta.embedded.math.markdown meta.function.math.tex punctuation.definition.arguments.end.math.tex",
 		"r": {
 			"dark_plus": "meta.embedded: #D4D4D4",
 			"light_plus": "meta.embedded: #000000",
@@ -609,7 +609,7 @@
 	},
 	{
 		"c": "^",
-		"t": "text.html.markdown markup.math.block.markdown meta.embedded.math.markdown punctuation.math.operator.latex",
+		"t": "text.html.markdown meta.math.block.double-dollar.markdown markup.math.block.markdown meta.embedded.math.markdown punctuation.math.operator.latex",
 		"r": {
 			"dark_plus": "meta.embedded: #D4D4D4",
 			"light_plus": "meta.embedded: #000000",
@@ -625,7 +625,7 @@
 	},
 	{
 		"c": "\\",
-		"t": "text.html.markdown markup.math.block.markdown meta.embedded.math.markdown constant.character.math.tex punctuation.definition.constant.math.tex",
+		"t": "text.html.markdown meta.math.block.double-dollar.markdown markup.math.block.markdown meta.embedded.math.markdown constant.character.math.tex punctuation.definition.constant.math.tex",
 		"r": {
 			"dark_plus": "constant.character: #569CD6",
 			"light_plus": "constant.character: #0000FF",
@@ -641,7 +641,7 @@
 	},
 	{
 		"c": "infty",
-		"t": "text.html.markdown markup.math.block.markdown meta.embedded.math.markdown constant.character.math.tex",
+		"t": "text.html.markdown meta.math.block.double-dollar.markdown markup.math.block.markdown meta.embedded.math.markdown constant.character.math.tex",
 		"r": {
 			"dark_plus": "constant.character: #569CD6",
 			"light_plus": "constant.character: #0000FF",
@@ -657,7 +657,7 @@
 	},
 	{
 		"c": "    ",
-		"t": "text.html.markdown markup.math.block.markdown meta.embedded.math.markdown",
+		"t": "text.html.markdown meta.math.block.double-dollar.markdown markup.math.block.markdown meta.embedded.math.markdown",
 		"r": {
 			"dark_plus": "meta.embedded: #D4D4D4",
 			"light_plus": "meta.embedded: #000000",
@@ -673,7 +673,7 @@
 	},
 	{
 		"c": "\\",
-		"t": "text.html.markdown markup.math.block.markdown meta.embedded.math.markdown constant.character.math.tex punctuation.definition.constant.math.tex",
+		"t": "text.html.markdown meta.math.block.double-dollar.markdown markup.math.block.markdown meta.embedded.math.markdown constant.character.math.tex punctuation.definition.constant.math.tex",
 		"r": {
 			"dark_plus": "constant.character: #569CD6",
 			"light_plus": "constant.character: #0000FF",
@@ -689,7 +689,7 @@
 	},
 	{
 		"c": "hat",
-		"t": "text.html.markdown markup.math.block.markdown meta.embedded.math.markdown constant.character.math.tex",
+		"t": "text.html.markdown meta.math.block.double-dollar.markdown markup.math.block.markdown meta.embedded.math.markdown constant.character.math.tex",
 		"r": {
 			"dark_plus": "constant.character: #569CD6",
 			"light_plus": "constant.character: #0000FF",
@@ -705,7 +705,7 @@
 	},
 	{
 		"c": "\\",
-		"t": "text.html.markdown markup.math.block.markdown meta.embedded.math.markdown constant.character.math.tex punctuation.definition.constant.math.tex",
+		"t": "text.html.markdown meta.math.block.double-dollar.markdown markup.math.block.markdown meta.embedded.math.markdown constant.character.math.tex punctuation.definition.constant.math.tex",
 		"r": {
 			"dark_plus": "constant.character: #569CD6",
 			"light_plus": "constant.character: #0000FF",
@@ -721,7 +721,7 @@
 	},
 	{
 		"c": "xi",
-		"t": "text.html.markdown markup.math.block.markdown meta.embedded.math.markdown constant.character.math.tex",
+		"t": "text.html.markdown meta.math.block.double-dollar.markdown markup.math.block.markdown meta.embedded.math.markdown constant.character.math.tex",
 		"r": {
 			"dark_plus": "constant.character: #569CD6",
 			"light_plus": "constant.character: #0000FF",
@@ -737,7 +737,7 @@
 	},
 	{
 		"c": "\\,e",
-		"t": "text.html.markdown markup.math.block.markdown meta.embedded.math.markdown",
+		"t": "text.html.markdown meta.math.block.double-dollar.markdown markup.math.block.markdown meta.embedded.math.markdown",
 		"r": {
 			"dark_plus": "meta.embedded: #D4D4D4",
 			"light_plus": "meta.embedded: #000000",
@@ -753,7 +753,7 @@
 	},
 	{
 		"c": "^",
-		"t": "text.html.markdown markup.math.block.markdown meta.embedded.math.markdown punctuation.math.operator.latex",
+		"t": "text.html.markdown meta.math.block.double-dollar.markdown markup.math.block.markdown meta.embedded.math.markdown punctuation.math.operator.latex",
 		"r": {
 			"dark_plus": "meta.embedded: #D4D4D4",
 			"light_plus": "meta.embedded: #000000",
@@ -769,7 +769,7 @@
 	},
 	{
 		"c": "{",
-		"t": "text.html.markdown markup.math.block.markdown meta.embedded.math.markdown punctuation.math.begin.bracket.curly",
+		"t": "text.html.markdown meta.math.block.double-dollar.markdown markup.math.block.markdown meta.embedded.math.markdown punctuation.math.begin.bracket.curly",
 		"r": {
 			"dark_plus": "meta.embedded: #D4D4D4",
 			"light_plus": "meta.embedded: #000000",
@@ -785,7 +785,7 @@
 	},
 	{
 		"c": "2",
-		"t": "text.html.markdown markup.math.block.markdown meta.embedded.math.markdown constant.numeric.math.tex",
+		"t": "text.html.markdown meta.math.block.double-dollar.markdown markup.math.block.markdown meta.embedded.math.markdown constant.numeric.math.tex",
 		"r": {
 			"dark_plus": "constant.numeric: #B5CEA8",
 			"light_plus": "constant.numeric: #098658",
@@ -801,7 +801,7 @@
 	},
 	{
 		"c": " ",
-		"t": "text.html.markdown markup.math.block.markdown meta.embedded.math.markdown",
+		"t": "text.html.markdown meta.math.block.double-dollar.markdown markup.math.block.markdown meta.embedded.math.markdown",
 		"r": {
 			"dark_plus": "meta.embedded: #D4D4D4",
 			"light_plus": "meta.embedded: #000000",
@@ -817,7 +817,7 @@
 	},
 	{
 		"c": "\\",
-		"t": "text.html.markdown markup.math.block.markdown meta.embedded.math.markdown constant.character.math.tex punctuation.definition.constant.math.tex",
+		"t": "text.html.markdown meta.math.block.double-dollar.markdown markup.math.block.markdown meta.embedded.math.markdown constant.character.math.tex punctuation.definition.constant.math.tex",
 		"r": {
 			"dark_plus": "constant.character: #569CD6",
 			"light_plus": "constant.character: #0000FF",
@@ -833,7 +833,7 @@
 	},
 	{
 		"c": "pi",
-		"t": "text.html.markdown markup.math.block.markdown meta.embedded.math.markdown constant.character.math.tex",
+		"t": "text.html.markdown meta.math.block.double-dollar.markdown markup.math.block.markdown meta.embedded.math.markdown constant.character.math.tex",
 		"r": {
 			"dark_plus": "constant.character: #569CD6",
 			"light_plus": "constant.character: #0000FF",
@@ -849,7 +849,7 @@
 	},
 	{
 		"c": " i ",
-		"t": "text.html.markdown markup.math.block.markdown meta.embedded.math.markdown",
+		"t": "text.html.markdown meta.math.block.double-dollar.markdown markup.math.block.markdown meta.embedded.math.markdown",
 		"r": {
 			"dark_plus": "meta.embedded: #D4D4D4",
 			"light_plus": "meta.embedded: #000000",
@@ -865,7 +865,7 @@
 	},
 	{
 		"c": "\\",
-		"t": "text.html.markdown markup.math.block.markdown meta.embedded.math.markdown constant.character.math.tex punctuation.definition.constant.math.tex",
+		"t": "text.html.markdown meta.math.block.double-dollar.markdown markup.math.block.markdown meta.embedded.math.markdown constant.character.math.tex punctuation.definition.constant.math.tex",
 		"r": {
 			"dark_plus": "constant.character: #569CD6",
 			"light_plus": "constant.character: #0000FF",
@@ -881,7 +881,7 @@
 	},
 	{
 		"c": "xi",
-		"t": "text.html.markdown markup.math.block.markdown meta.embedded.math.markdown constant.character.math.tex",
+		"t": "text.html.markdown meta.math.block.double-dollar.markdown markup.math.block.markdown meta.embedded.math.markdown constant.character.math.tex",
 		"r": {
 			"dark_plus": "constant.character: #569CD6",
 			"light_plus": "constant.character: #0000FF",
@@ -897,7 +897,7 @@
 	},
 	{
 		"c": " x",
-		"t": "text.html.markdown markup.math.block.markdown meta.embedded.math.markdown",
+		"t": "text.html.markdown meta.math.block.double-dollar.markdown markup.math.block.markdown meta.embedded.math.markdown",
 		"r": {
 			"dark_plus": "meta.embedded: #D4D4D4",
 			"light_plus": "meta.embedded: #000000",
@@ -913,7 +913,7 @@
 	},
 	{
 		"c": "}",
-		"t": "text.html.markdown markup.math.block.markdown meta.embedded.math.markdown punctuation.math.end.bracket.curly",
+		"t": "text.html.markdown meta.math.block.double-dollar.markdown markup.math.block.markdown meta.embedded.math.markdown punctuation.math.end.bracket.curly",
 		"r": {
 			"dark_plus": "meta.embedded: #D4D4D4",
 			"light_plus": "meta.embedded: #000000",
@@ -929,7 +929,7 @@
 	},
 	{
 		"c": "    \\,d",
-		"t": "text.html.markdown markup.math.block.markdown meta.embedded.math.markdown",
+		"t": "text.html.markdown meta.math.block.double-dollar.markdown markup.math.block.markdown meta.embedded.math.markdown",
 		"r": {
 			"dark_plus": "meta.embedded: #D4D4D4",
 			"light_plus": "meta.embedded: #000000",
@@ -945,7 +945,7 @@
 	},
 	{
 		"c": "\\",
-		"t": "text.html.markdown markup.math.block.markdown meta.embedded.math.markdown constant.character.math.tex punctuation.definition.constant.math.tex",
+		"t": "text.html.markdown meta.math.block.double-dollar.markdown markup.math.block.markdown meta.embedded.math.markdown constant.character.math.tex punctuation.definition.constant.math.tex",
 		"r": {
 			"dark_plus": "constant.character: #569CD6",
 			"light_plus": "constant.character: #0000FF",
@@ -961,7 +961,7 @@
 	},
 	{
 		"c": "xi",
-		"t": "text.html.markdown markup.math.block.markdown meta.embedded.math.markdown constant.character.math.tex",
+		"t": "text.html.markdown meta.math.block.double-dollar.markdown markup.math.block.markdown meta.embedded.math.markdown constant.character.math.tex",
 		"r": {
 			"dark_plus": "constant.character: #569CD6",
 			"light_plus": "constant.character: #0000FF",
@@ -977,7 +977,7 @@
 	},
 	{
 		"c": " ",
-		"t": "text.html.markdown markup.math.block.markdown meta.embedded.math.markdown",
+		"t": "text.html.markdown meta.math.block.double-dollar.markdown markup.math.block.markdown meta.embedded.math.markdown",
 		"r": {
 			"dark_plus": "meta.embedded: #D4D4D4",
 			"light_plus": "meta.embedded: #000000",
@@ -993,7 +993,7 @@
 	},
 	{
 		"c": "%",
-		"t": "text.html.markdown markup.math.block.markdown meta.embedded.math.markdown comment.line.math.tex punctuation.definition.comment.math.tex",
+		"t": "text.html.markdown meta.math.block.double-dollar.markdown markup.math.block.markdown meta.embedded.math.markdown comment.line.math.tex punctuation.definition.comment.math.tex",
 		"r": {
 			"dark_plus": "comment: #6A9955",
 			"light_plus": "comment: #008000",
@@ -1009,7 +1009,7 @@
 	},
 	{
 		"c": " comment",
-		"t": "text.html.markdown markup.math.block.markdown meta.embedded.math.markdown comment.line.math.tex",
+		"t": "text.html.markdown meta.math.block.double-dollar.markdown markup.math.block.markdown meta.embedded.math.markdown comment.line.math.tex",
 		"r": {
 			"dark_plus": "comment: #6A9955",
 			"light_plus": "comment: #008000",
@@ -1025,7 +1025,7 @@
 	},
 	{
 		"c": "$$",
-		"t": "text.html.markdown markup.math.block.markdown punctuation.definition.math.end.markdown",
+		"t": "text.html.markdown meta.math.block.double-dollar.markdown markup.math.block.markdown punctuation.definition.math.end.markdown",
 		"r": {
 			"dark_plus": "default: #D4D4D4",
 			"light_plus": "default: #000000",
@@ -4353,7 +4353,7 @@
 	},
 	{
 		"c": " ",
-		"t": "text.html.markdown meta.paragraph.markdown markup.math.inline.markdown meta.embedded.math.markdown",
+		"t": "text.html.markdown meta.paragraph.markdown markup.math.inline.markdown meta.math.inline.delimited.markdown meta.embedded.math.markdown",
 		"r": {
 			"dark_plus": "meta.embedded: #D4D4D4",
 			"light_plus": "meta.embedded: #000000",
@@ -4369,7 +4369,7 @@
 	},
 	{
 		"c": "\\",
-		"t": "text.html.markdown meta.paragraph.markdown markup.math.inline.markdown meta.embedded.math.markdown constant.character.math.tex punctuation.definition.constant.math.tex",
+		"t": "text.html.markdown meta.paragraph.markdown markup.math.inline.markdown meta.math.inline.delimited.markdown meta.embedded.math.markdown constant.character.math.tex punctuation.definition.constant.math.tex",
 		"r": {
 			"dark_plus": "constant.character: #569CD6",
 			"light_plus": "constant.character: #0000FF",
@@ -4385,7 +4385,7 @@
 	},
 	{
 		"c": "theta",
-		"t": "text.html.markdown meta.paragraph.markdown markup.math.inline.markdown meta.embedded.math.markdown constant.character.math.tex",
+		"t": "text.html.markdown meta.paragraph.markdown markup.math.inline.markdown meta.math.inline.delimited.markdown meta.embedded.math.markdown constant.character.math.tex",
 		"r": {
 			"dark_plus": "constant.character: #569CD6",
 			"light_plus": "constant.character: #0000FF",
@@ -4401,7 +4401,7 @@
 	},
 	{
 		"c": " ",
-		"t": "text.html.markdown meta.paragraph.markdown markup.math.inline.markdown meta.embedded.math.markdown",
+		"t": "text.html.markdown meta.paragraph.markdown markup.math.inline.markdown meta.math.inline.delimited.markdown meta.embedded.math.markdown",
 		"r": {
 			"dark_plus": "meta.embedded: #D4D4D4",
 			"light_plus": "meta.embedded: #000000",
@@ -4593,7 +4593,7 @@
 	},
 	{
 		"c": " ",
-		"t": "text.html.markdown meta.paragraph.markdown markup.math.inline.markdown meta.embedded.math.markdown",
+		"t": "text.html.markdown meta.paragraph.markdown markup.math.inline.markdown meta.math.inline.delimited.markdown meta.embedded.math.markdown",
 		"r": {
 			"dark_plus": "meta.embedded: #D4D4D4",
 			"light_plus": "meta.embedded: #000000",
@@ -4609,7 +4609,7 @@
 	},
 	{
 		"c": "\\",
-		"t": "text.html.markdown meta.paragraph.markdown markup.math.inline.markdown meta.embedded.math.markdown constant.character.math.tex punctuation.definition.constant.math.tex",
+		"t": "text.html.markdown meta.paragraph.markdown markup.math.inline.markdown meta.math.inline.delimited.markdown meta.embedded.math.markdown constant.character.math.tex punctuation.definition.constant.math.tex",
 		"r": {
 			"dark_plus": "constant.character: #569CD6",
 			"light_plus": "constant.character: #0000FF",
@@ -4625,7 +4625,7 @@
 	},
 	{
 		"c": "theta",
-		"t": "text.html.markdown meta.paragraph.markdown markup.math.inline.markdown meta.embedded.math.markdown constant.character.math.tex",
+		"t": "text.html.markdown meta.paragraph.markdown markup.math.inline.markdown meta.math.inline.delimited.markdown meta.embedded.math.markdown constant.character.math.tex",
 		"r": {
 			"dark_plus": "constant.character: #569CD6",
 			"light_plus": "constant.character: #0000FF",
@@ -4641,7 +4641,7 @@
 	},
 	{
 		"c": " ",
-		"t": "text.html.markdown meta.paragraph.markdown markup.math.inline.markdown meta.embedded.math.markdown",
+		"t": "text.html.markdown meta.paragraph.markdown markup.math.inline.markdown meta.math.inline.delimited.markdown meta.embedded.math.markdown",
 		"r": {
 			"dark_plus": "meta.embedded: #D4D4D4",
 			"light_plus": "meta.embedded: #000000",
@@ -4753,7 +4753,7 @@
 	},
 	{
 		"c": " ",
-		"t": "text.html.markdown meta.paragraph.markdown markup.math.inline.markdown meta.embedded.math.markdown",
+		"t": "text.html.markdown meta.paragraph.markdown markup.math.inline.markdown meta.math.inline.delimited.markdown meta.embedded.math.markdown",
 		"r": {
 			"dark_plus": "meta.embedded: #D4D4D4",
 			"light_plus": "meta.embedded: #000000",
@@ -4769,7 +4769,7 @@
 	},
 	{
 		"c": "\\",
-		"t": "text.html.markdown meta.paragraph.markdown markup.math.inline.markdown meta.embedded.math.markdown constant.character.math.tex punctuation.definition.constant.math.tex",
+		"t": "text.html.markdown meta.paragraph.markdown markup.math.inline.markdown meta.math.inline.delimited.markdown meta.embedded.math.markdown constant.character.math.tex punctuation.definition.constant.math.tex",
 		"r": {
 			"dark_plus": "constant.character: #569CD6",
 			"light_plus": "constant.character: #0000FF",
@@ -4785,7 +4785,7 @@
 	},
 	{
 		"c": "theta",
-		"t": "text.html.markdown meta.paragraph.markdown markup.math.inline.markdown meta.embedded.math.markdown constant.character.math.tex",
+		"t": "text.html.markdown meta.paragraph.markdown markup.math.inline.markdown meta.math.inline.delimited.markdown meta.embedded.math.markdown constant.character.math.tex",
 		"r": {
 			"dark_plus": "constant.character: #569CD6",
 			"light_plus": "constant.character: #0000FF",
@@ -4801,7 +4801,7 @@
 	},
 	{
 		"c": " ",
-		"t": "text.html.markdown meta.paragraph.markdown markup.math.inline.markdown meta.embedded.math.markdown",
+		"t": "text.html.markdown meta.paragraph.markdown markup.math.inline.markdown meta.math.inline.delimited.markdown meta.embedded.math.markdown",
 		"r": {
 			"dark_plus": "meta.embedded: #D4D4D4",
 			"light_plus": "meta.embedded: #000000",
@@ -4849,7 +4849,7 @@
 	},
 	{
 		"c": " ",
-		"t": "text.html.markdown meta.paragraph.markdown markup.math.inline.markdown meta.embedded.math.markdown",
+		"t": "text.html.markdown meta.paragraph.markdown markup.math.inline.markdown meta.math.inline.delimited.markdown meta.embedded.math.markdown",
 		"r": {
 			"dark_plus": "meta.embedded: #D4D4D4",
 			"light_plus": "meta.embedded: #000000",
@@ -4865,7 +4865,7 @@
 	},
 	{
 		"c": "1",
-		"t": "text.html.markdown meta.paragraph.markdown markup.math.inline.markdown meta.embedded.math.markdown constant.numeric.math.tex",
+		"t": "text.html.markdown meta.paragraph.markdown markup.math.inline.markdown meta.math.inline.delimited.markdown meta.embedded.math.markdown constant.numeric.math.tex",
 		"r": {
 			"dark_plus": "constant.numeric: #B5CEA8",
 			"light_plus": "constant.numeric: #098658",
@@ -4881,7 +4881,7 @@
 	},
 	{
 		"c": " ",
-		"t": "text.html.markdown meta.paragraph.markdown markup.math.inline.markdown meta.embedded.math.markdown",
+		"t": "text.html.markdown meta.paragraph.markdown markup.math.inline.markdown meta.math.inline.delimited.markdown meta.embedded.math.markdown",
 		"r": {
 			"dark_plus": "meta.embedded: #D4D4D4",
 			"light_plus": "meta.embedded: #000000",
@@ -4897,7 +4897,7 @@
 	},
 	{
 		"c": "\\",
-		"t": "text.html.markdown meta.paragraph.markdown markup.math.inline.markdown meta.embedded.math.markdown constant.character.math.tex punctuation.definition.constant.math.tex",
+		"t": "text.html.markdown meta.paragraph.markdown markup.math.inline.markdown meta.math.inline.delimited.markdown meta.embedded.math.markdown constant.character.math.tex punctuation.definition.constant.math.tex",
 		"r": {
 			"dark_plus": "constant.character: #569CD6",
 			"light_plus": "constant.character: #0000FF",
@@ -4913,7 +4913,7 @@
 	},
 	{
 		"c": "theta",
-		"t": "text.html.markdown meta.paragraph.markdown markup.math.inline.markdown meta.embedded.math.markdown constant.character.math.tex",
+		"t": "text.html.markdown meta.paragraph.markdown markup.math.inline.markdown meta.math.inline.delimited.markdown meta.embedded.math.markdown constant.character.math.tex",
 		"r": {
 			"dark_plus": "constant.character: #569CD6",
 			"light_plus": "constant.character: #0000FF",
@@ -4929,7 +4929,7 @@
 	},
 	{
 		"c": " ",
-		"t": "text.html.markdown meta.paragraph.markdown markup.math.inline.markdown meta.embedded.math.markdown",
+		"t": "text.html.markdown meta.paragraph.markdown markup.math.inline.markdown meta.math.inline.delimited.markdown meta.embedded.math.markdown",
 		"r": {
 			"dark_plus": "meta.embedded: #D4D4D4",
 			"light_plus": "meta.embedded: #000000",
@@ -4945,7 +4945,7 @@
 	},
 	{
 		"c": "1",
-		"t": "text.html.markdown meta.paragraph.markdown markup.math.inline.markdown meta.embedded.math.markdown constant.numeric.math.tex",
+		"t": "text.html.markdown meta.paragraph.markdown markup.math.inline.markdown meta.math.inline.delimited.markdown meta.embedded.math.markdown constant.numeric.math.tex",
 		"r": {
 			"dark_plus": "constant.numeric: #B5CEA8",
 			"light_plus": "constant.numeric: #098658",
@@ -4961,7 +4961,7 @@
 	},
 	{
 		"c": " ",
-		"t": "text.html.markdown meta.paragraph.markdown markup.math.inline.markdown meta.embedded.math.markdown",
+		"t": "text.html.markdown meta.paragraph.markdown markup.math.inline.markdown meta.math.inline.delimited.markdown meta.embedded.math.markdown",
 		"r": {
 			"dark_plus": "meta.embedded: #D4D4D4",
 			"light_plus": "meta.embedded: #000000",
@@ -4977,7 +4977,7 @@
 	},
 	{
 		"c": "1",
-		"t": "text.html.markdown meta.paragraph.markdown markup.math.inline.markdown meta.embedded.math.markdown constant.numeric.math.tex",
+		"t": "text.html.markdown meta.paragraph.markdown markup.math.inline.markdown meta.math.inline.delimited.markdown meta.embedded.math.markdown constant.numeric.math.tex",
 		"r": {
 			"dark_plus": "constant.numeric: #B5CEA8",
 			"light_plus": "constant.numeric: #098658",
@@ -4993,7 +4993,7 @@
 	},
 	{
 		"c": " ",
-		"t": "text.html.markdown meta.paragraph.markdown markup.math.inline.markdown meta.embedded.math.markdown",
+		"t": "text.html.markdown meta.paragraph.markdown markup.math.inline.markdown meta.math.inline.delimited.markdown meta.embedded.math.markdown",
 		"r": {
 			"dark_plus": "meta.embedded: #D4D4D4",
 			"light_plus": "meta.embedded: #000000",
@@ -6113,7 +6113,7 @@
 	},
 	{
 		"c": "$$",
-		"t": "text.html.markdown markup.list.unnumbered.markdown markup.math.block.markdown punctuation.definition.math.begin.markdown",
+		"t": "text.html.markdown markup.list.unnumbered.markdown meta.math.block.double-dollar.markdown markup.math.block.markdown punctuation.definition.math.begin.markdown",
 		"r": {
 			"dark_plus": "default: #D4D4D4",
 			"light_plus": "default: #000000",
@@ -6145,7 +6145,7 @@
 	},
 	{
 		"c": "\\",
-		"t": "text.html.markdown markup.list.unnumbered.markdown markup.math.block.markdown meta.embedded.math.markdown meta.function.math.tex storage.type.function.math.tex punctuation.definition.function.math.tex",
+		"t": "text.html.markdown markup.list.unnumbered.markdown meta.math.block.double-dollar.markdown markup.math.block.markdown meta.embedded.math.markdown meta.function.math.tex storage.type.function.math.tex punctuation.definition.function.math.tex",
 		"r": {
 			"dark_plus": "storage.type: #569CD6",
 			"light_plus": "storage.type: #0000FF",
@@ -6161,7 +6161,7 @@
 	},
 	{
 		"c": "begin",
-		"t": "text.html.markdown markup.list.unnumbered.markdown markup.math.block.markdown meta.embedded.math.markdown meta.function.math.tex storage.type.function.math.tex entity.name.function.math.tex",
+		"t": "text.html.markdown markup.list.unnumbered.markdown meta.math.block.double-dollar.markdown markup.math.block.markdown meta.embedded.math.markdown meta.function.math.tex storage.type.function.math.tex entity.name.function.math.tex",
 		"r": {
 			"dark_plus": "entity.name.function: #DCDCAA",
 			"light_plus": "entity.name.function: #795E26",
@@ -6177,7 +6177,7 @@
 	},
 	{
 		"c": "{",
-		"t": "text.html.markdown markup.list.unnumbered.markdown markup.math.block.markdown meta.embedded.math.markdown meta.function.math.tex punctuation.definition.arguments.begin.math.tex",
+		"t": "text.html.markdown markup.list.unnumbered.markdown meta.math.block.double-dollar.markdown markup.math.block.markdown meta.embedded.math.markdown meta.function.math.tex punctuation.definition.arguments.begin.math.tex",
 		"r": {
 			"dark_plus": "meta.embedded: #D4D4D4",
 			"light_plus": "meta.embedded: #000000",
@@ -6193,7 +6193,7 @@
 	},
 	{
 		"c": "aligned",
-		"t": "text.html.markdown markup.list.unnumbered.markdown markup.math.block.markdown meta.embedded.math.markdown meta.function.math.tex",
+		"t": "text.html.markdown markup.list.unnumbered.markdown meta.math.block.double-dollar.markdown markup.math.block.markdown meta.embedded.math.markdown meta.function.math.tex",
 		"r": {
 			"dark_plus": "meta.embedded: #D4D4D4",
 			"light_plus": "meta.embedded: #000000",
@@ -6209,7 +6209,7 @@
 	},
 	{
 		"c": "}",
-		"t": "text.html.markdown markup.list.unnumbered.markdown markup.math.block.markdown meta.embedded.math.markdown meta.function.math.tex punctuation.definition.arguments.end.math.tex",
+		"t": "text.html.markdown markup.list.unnumbered.markdown meta.math.block.double-dollar.markdown markup.math.block.markdown meta.embedded.math.markdown meta.function.math.tex punctuation.definition.arguments.end.math.tex",
 		"r": {
 			"dark_plus": "meta.embedded: #D4D4D4",
 			"light_plus": "meta.embedded: #000000",
@@ -6241,7 +6241,7 @@
 	},
 	{
 		"c": "    &",
-		"t": "text.html.markdown markup.list.unnumbered.markdown markup.math.block.markdown meta.embedded.math.markdown",
+		"t": "text.html.markdown markup.list.unnumbered.markdown meta.math.block.double-dollar.markdown markup.math.block.markdown meta.embedded.math.markdown",
 		"r": {
 			"dark_plus": "meta.embedded: #D4D4D4",
 			"light_plus": "meta.embedded: #000000",
@@ -6257,7 +6257,7 @@
 	},
 	{
 		"c": "\\",
-		"t": "text.html.markdown markup.list.unnumbered.markdown markup.math.block.markdown meta.embedded.math.markdown meta.function.math.tex storage.type.function.math.tex punctuation.definition.function.math.tex",
+		"t": "text.html.markdown markup.list.unnumbered.markdown meta.math.block.double-dollar.markdown markup.math.block.markdown meta.embedded.math.markdown meta.function.math.tex storage.type.function.math.tex punctuation.definition.function.math.tex",
 		"r": {
 			"dark_plus": "storage.type: #569CD6",
 			"light_plus": "storage.type: #0000FF",
@@ -6273,7 +6273,7 @@
 	},
 	{
 		"c": "text",
-		"t": "text.html.markdown markup.list.unnumbered.markdown markup.math.block.markdown meta.embedded.math.markdown meta.function.math.tex storage.type.function.math.tex entity.name.function.math.tex",
+		"t": "text.html.markdown markup.list.unnumbered.markdown meta.math.block.double-dollar.markdown markup.math.block.markdown meta.embedded.math.markdown meta.function.math.tex storage.type.function.math.tex entity.name.function.math.tex",
 		"r": {
 			"dark_plus": "entity.name.function: #DCDCAA",
 			"light_plus": "entity.name.function: #795E26",
@@ -6289,7 +6289,7 @@
 	},
 	{
 		"c": "{",
-		"t": "text.html.markdown markup.list.unnumbered.markdown markup.math.block.markdown meta.embedded.math.markdown meta.function.math.tex punctuation.definition.arguments.begin.math.tex",
+		"t": "text.html.markdown markup.list.unnumbered.markdown meta.math.block.double-dollar.markdown markup.math.block.markdown meta.embedded.math.markdown meta.function.math.tex punctuation.definition.arguments.begin.math.tex",
 		"r": {
 			"dark_plus": "meta.embedded: #D4D4D4",
 			"light_plus": "meta.embedded: #000000",
@@ -6305,7 +6305,7 @@
 	},
 	{
 		"c": "Any equation",
-		"t": "text.html.markdown markup.list.unnumbered.markdown markup.math.block.markdown meta.embedded.math.markdown meta.function.math.tex",
+		"t": "text.html.markdown markup.list.unnumbered.markdown meta.math.block.double-dollar.markdown markup.math.block.markdown meta.embedded.math.markdown meta.function.math.tex",
 		"r": {
 			"dark_plus": "meta.embedded: #D4D4D4",
 			"light_plus": "meta.embedded: #000000",
@@ -6321,7 +6321,7 @@
 	},
 	{
 		"c": "}",
-		"t": "text.html.markdown markup.list.unnumbered.markdown markup.math.block.markdown meta.embedded.math.markdown meta.function.math.tex punctuation.definition.arguments.end.math.tex",
+		"t": "text.html.markdown markup.list.unnumbered.markdown meta.math.block.double-dollar.markdown markup.math.block.markdown meta.embedded.math.markdown meta.function.math.tex punctuation.definition.arguments.end.math.tex",
 		"r": {
 			"dark_plus": "meta.embedded: #D4D4D4",
 			"light_plus": "meta.embedded: #000000",
@@ -6353,7 +6353,7 @@
 	},
 	{
 		"c": "    ",
-		"t": "text.html.markdown markup.list.unnumbered.markdown markup.math.block.markdown meta.embedded.math.markdown",
+		"t": "text.html.markdown markup.list.unnumbered.markdown meta.math.block.double-dollar.markdown markup.math.block.markdown meta.embedded.math.markdown",
 		"r": {
 			"dark_plus": "meta.embedded: #D4D4D4",
 			"light_plus": "meta.embedded: #000000",
@@ -6369,7 +6369,7 @@
 	},
 	{
 		"c": "\\\\",
-		"t": "text.html.markdown markup.list.unnumbered.markdown markup.math.block.markdown meta.embedded.math.markdown line.separator.math.tex punctuation.line.separator.math.tex",
+		"t": "text.html.markdown markup.list.unnumbered.markdown meta.math.block.double-dollar.markdown markup.math.block.markdown meta.embedded.math.markdown line.separator.math.tex punctuation.line.separator.math.tex",
 		"r": {
 			"dark_plus": "meta.embedded: #D4D4D4",
 			"light_plus": "meta.embedded: #000000",
@@ -6401,7 +6401,7 @@
 	},
 	{
 		"c": "    &",
-		"t": "text.html.markdown markup.list.unnumbered.markdown markup.math.block.markdown meta.embedded.math.markdown",
+		"t": "text.html.markdown markup.list.unnumbered.markdown meta.math.block.double-dollar.markdown markup.math.block.markdown meta.embedded.math.markdown",
 		"r": {
 			"dark_plus": "meta.embedded: #D4D4D4",
 			"light_plus": "meta.embedded: #000000",
@@ -6417,7 +6417,7 @@
 	},
 	{
 		"c": "\\",
-		"t": "text.html.markdown markup.list.unnumbered.markdown markup.math.block.markdown meta.embedded.math.markdown meta.function.math.tex storage.type.function.math.tex punctuation.definition.function.math.tex",
+		"t": "text.html.markdown markup.list.unnumbered.markdown meta.math.block.double-dollar.markdown markup.math.block.markdown meta.embedded.math.markdown meta.function.math.tex storage.type.function.math.tex punctuation.definition.function.math.tex",
 		"r": {
 			"dark_plus": "storage.type: #569CD6",
 			"light_plus": "storage.type: #0000FF",
@@ -6433,7 +6433,7 @@
 	},
 	{
 		"c": "text",
-		"t": "text.html.markdown markup.list.unnumbered.markdown markup.math.block.markdown meta.embedded.math.markdown meta.function.math.tex storage.type.function.math.tex entity.name.function.math.tex",
+		"t": "text.html.markdown markup.list.unnumbered.markdown meta.math.block.double-dollar.markdown markup.math.block.markdown meta.embedded.math.markdown meta.function.math.tex storage.type.function.math.tex entity.name.function.math.tex",
 		"r": {
 			"dark_plus": "entity.name.function: #DCDCAA",
 			"light_plus": "entity.name.function: #795E26",
@@ -6449,7 +6449,7 @@
 	},
 	{
 		"c": " ",
-		"t": "text.html.markdown markup.list.unnumbered.markdown markup.math.block.markdown meta.embedded.math.markdown meta.function.math.tex",
+		"t": "text.html.markdown markup.list.unnumbered.markdown meta.math.block.double-dollar.markdown markup.math.block.markdown meta.embedded.math.markdown meta.function.math.tex",
 		"r": {
 			"dark_plus": "meta.embedded: #D4D4D4",
 			"light_plus": "meta.embedded: #000000",
@@ -6465,7 +6465,7 @@
 	},
 	{
 		"c": "{",
-		"t": "text.html.markdown markup.list.unnumbered.markdown markup.math.block.markdown meta.embedded.math.markdown meta.function.math.tex punctuation.definition.arguments.begin.math.tex",
+		"t": "text.html.markdown markup.list.unnumbered.markdown meta.math.block.double-dollar.markdown markup.math.block.markdown meta.embedded.math.markdown meta.function.math.tex punctuation.definition.arguments.begin.math.tex",
 		"r": {
 			"dark_plus": "meta.embedded: #D4D4D4",
 			"light_plus": "meta.embedded: #000000",
@@ -6481,7 +6481,7 @@
 	},
 	{
 		"c": "Inconsistent KaTeX keyword highlighting",
-		"t": "text.html.markdown markup.list.unnumbered.markdown markup.math.block.markdown meta.embedded.math.markdown meta.function.math.tex",
+		"t": "text.html.markdown markup.list.unnumbered.markdown meta.math.block.double-dollar.markdown markup.math.block.markdown meta.embedded.math.markdown meta.function.math.tex",
 		"r": {
 			"dark_plus": "meta.embedded: #D4D4D4",
 			"light_plus": "meta.embedded: #000000",
@@ -6497,7 +6497,7 @@
 	},
 	{
 		"c": "}",
-		"t": "text.html.markdown markup.list.unnumbered.markdown markup.math.block.markdown meta.embedded.math.markdown meta.function.math.tex punctuation.definition.arguments.end.math.tex",
+		"t": "text.html.markdown markup.list.unnumbered.markdown meta.math.block.double-dollar.markdown markup.math.block.markdown meta.embedded.math.markdown meta.function.math.tex punctuation.definition.arguments.end.math.tex",
 		"r": {
 			"dark_plus": "meta.embedded: #D4D4D4",
 			"light_plus": "meta.embedded: #000000",
@@ -6529,7 +6529,7 @@
 	},
 	{
 		"c": "\\",
-		"t": "text.html.markdown markup.list.unnumbered.markdown markup.math.block.markdown meta.embedded.math.markdown meta.function.math.tex storage.type.function.math.tex punctuation.definition.function.math.tex",
+		"t": "text.html.markdown markup.list.unnumbered.markdown meta.math.block.double-dollar.markdown markup.math.block.markdown meta.embedded.math.markdown meta.function.math.tex storage.type.function.math.tex punctuation.definition.function.math.tex",
 		"r": {
 			"dark_plus": "storage.type: #569CD6",
 			"light_plus": "storage.type: #0000FF",
@@ -6545,7 +6545,7 @@
 	},
 	{
 		"c": "end",
-		"t": "text.html.markdown markup.list.unnumbered.markdown markup.math.block.markdown meta.embedded.math.markdown meta.function.math.tex storage.type.function.math.tex entity.name.function.math.tex",
+		"t": "text.html.markdown markup.list.unnumbered.markdown meta.math.block.double-dollar.markdown markup.math.block.markdown meta.embedded.math.markdown meta.function.math.tex storage.type.function.math.tex entity.name.function.math.tex",
 		"r": {
 			"dark_plus": "entity.name.function: #DCDCAA",
 			"light_plus": "entity.name.function: #795E26",
@@ -6561,7 +6561,7 @@
 	},
 	{
 		"c": "{",
-		"t": "text.html.markdown markup.list.unnumbered.markdown markup.math.block.markdown meta.embedded.math.markdown meta.function.math.tex punctuation.definition.arguments.begin.math.tex",
+		"t": "text.html.markdown markup.list.unnumbered.markdown meta.math.block.double-dollar.markdown markup.math.block.markdown meta.embedded.math.markdown meta.function.math.tex punctuation.definition.arguments.begin.math.tex",
 		"r": {
 			"dark_plus": "meta.embedded: #D4D4D4",
 			"light_plus": "meta.embedded: #000000",
@@ -6577,7 +6577,7 @@
 	},
 	{
 		"c": "aligned",
-		"t": "text.html.markdown markup.list.unnumbered.markdown markup.math.block.markdown meta.embedded.math.markdown meta.function.math.tex",
+		"t": "text.html.markdown markup.list.unnumbered.markdown meta.math.block.double-dollar.markdown markup.math.block.markdown meta.embedded.math.markdown meta.function.math.tex",
 		"r": {
 			"dark_plus": "meta.embedded: #D4D4D4",
 			"light_plus": "meta.embedded: #000000",
@@ -6593,7 +6593,7 @@
 	},
 	{
 		"c": "}",
-		"t": "text.html.markdown markup.list.unnumbered.markdown markup.math.block.markdown meta.embedded.math.markdown meta.function.math.tex punctuation.definition.arguments.end.math.tex",
+		"t": "text.html.markdown markup.list.unnumbered.markdown meta.math.block.double-dollar.markdown markup.math.block.markdown meta.embedded.math.markdown meta.function.math.tex punctuation.definition.arguments.end.math.tex",
 		"r": {
 			"dark_plus": "meta.embedded: #D4D4D4",
 			"light_plus": "meta.embedded: #000000",
@@ -6625,7 +6625,7 @@
 	},
 	{
 		"c": "$$",
-		"t": "text.html.markdown markup.list.unnumbered.markdown markup.math.block.markdown punctuation.definition.math.end.markdown",
+		"t": "text.html.markdown markup.list.unnumbered.markdown meta.math.block.double-dollar.markdown markup.math.block.markdown punctuation.definition.math.end.markdown",
 		"r": {
 			"dark_plus": "default: #D4D4D4",
 			"light_plus": "default: #000000",
@@ -6753,7 +6753,7 @@
 	},
 	{
 		"c": "$$",
-		"t": "text.html.markdown markup.math.block.markdown punctuation.definition.math.begin.markdown",
+		"t": "text.html.markdown meta.math.block.double-dollar.markdown markup.math.block.markdown punctuation.definition.math.begin.markdown",
 		"r": {
 			"dark_plus": "default: #D4D4D4",
 			"light_plus": "default: #000000",
@@ -6769,7 +6769,7 @@
 	},
 	{
 		"c": "\\",
-		"t": "text.html.markdown markup.math.block.markdown meta.embedded.math.markdown meta.function.math.tex storage.type.function.math.tex punctuation.definition.function.math.tex",
+		"t": "text.html.markdown meta.math.block.double-dollar.markdown markup.math.block.markdown meta.embedded.math.markdown meta.function.math.tex storage.type.function.math.tex punctuation.definition.function.math.tex",
 		"r": {
 			"dark_plus": "storage.type: #569CD6",
 			"light_plus": "storage.type: #0000FF",
@@ -6785,7 +6785,7 @@
 	},
 	{
 		"c": "text",
-		"t": "text.html.markdown markup.math.block.markdown meta.embedded.math.markdown meta.function.math.tex storage.type.function.math.tex entity.name.function.math.tex",
+		"t": "text.html.markdown meta.math.block.double-dollar.markdown markup.math.block.markdown meta.embedded.math.markdown meta.function.math.tex storage.type.function.math.tex entity.name.function.math.tex",
 		"r": {
 			"dark_plus": "entity.name.function: #DCDCAA",
 			"light_plus": "entity.name.function: #795E26",
@@ -6801,7 +6801,7 @@
 	},
 	{
 		"c": "{",
-		"t": "text.html.markdown markup.math.block.markdown meta.embedded.math.markdown meta.function.math.tex punctuation.definition.arguments.begin.math.tex",
+		"t": "text.html.markdown meta.math.block.double-dollar.markdown markup.math.block.markdown meta.embedded.math.markdown meta.function.math.tex punctuation.definition.arguments.begin.math.tex",
 		"r": {
 			"dark_plus": "meta.embedded: #D4D4D4",
 			"light_plus": "meta.embedded: #000000",
@@ -6817,7 +6817,7 @@
 	},
 	{
 		"c": "stuff",
-		"t": "text.html.markdown markup.math.block.markdown meta.embedded.math.markdown meta.function.math.tex",
+		"t": "text.html.markdown meta.math.block.double-dollar.markdown markup.math.block.markdown meta.embedded.math.markdown meta.function.math.tex",
 		"r": {
 			"dark_plus": "meta.embedded: #D4D4D4",
 			"light_plus": "meta.embedded: #000000",
@@ -6833,7 +6833,7 @@
 	},
 	{
 		"c": "}",
-		"t": "text.html.markdown markup.math.block.markdown meta.embedded.math.markdown meta.function.math.tex punctuation.definition.arguments.end.math.tex",
+		"t": "text.html.markdown meta.math.block.double-dollar.markdown markup.math.block.markdown meta.embedded.math.markdown meta.function.math.tex punctuation.definition.arguments.end.math.tex",
 		"r": {
 			"dark_plus": "meta.embedded: #D4D4D4",
 			"light_plus": "meta.embedded: #000000",
@@ -6849,7 +6849,7 @@
 	},
 	{
 		"c": "\\",
-		"t": "text.html.markdown markup.math.block.markdown meta.embedded.math.markdown meta.function.math.tex storage.type.function.math.tex punctuation.definition.function.math.tex",
+		"t": "text.html.markdown meta.math.block.double-dollar.markdown markup.math.block.markdown meta.embedded.math.markdown meta.function.math.tex storage.type.function.math.tex punctuation.definition.function.math.tex",
 		"r": {
 			"dark_plus": "storage.type: #569CD6",
 			"light_plus": "storage.type: #0000FF",
@@ -6865,7 +6865,7 @@
 	},
 	{
 		"c": "text",
-		"t": "text.html.markdown markup.math.block.markdown meta.embedded.math.markdown meta.function.math.tex storage.type.function.math.tex entity.name.function.math.tex",
+		"t": "text.html.markdown meta.math.block.double-dollar.markdown markup.math.block.markdown meta.embedded.math.markdown meta.function.math.tex storage.type.function.math.tex entity.name.function.math.tex",
 		"r": {
 			"dark_plus": "entity.name.function: #DCDCAA",
 			"light_plus": "entity.name.function: #795E26",
@@ -6881,7 +6881,7 @@
 	},
 	{
 		"c": " ",
-		"t": "text.html.markdown markup.math.block.markdown meta.embedded.math.markdown meta.function.math.tex",
+		"t": "text.html.markdown meta.math.block.double-dollar.markdown markup.math.block.markdown meta.embedded.math.markdown meta.function.math.tex",
 		"r": {
 			"dark_plus": "meta.embedded: #D4D4D4",
 			"light_plus": "meta.embedded: #000000",
@@ -6897,7 +6897,7 @@
 	},
 	{
 		"c": "{",
-		"t": "text.html.markdown markup.math.block.markdown meta.embedded.math.markdown meta.function.math.tex punctuation.definition.arguments.begin.math.tex",
+		"t": "text.html.markdown meta.math.block.double-dollar.markdown markup.math.block.markdown meta.embedded.math.markdown meta.function.math.tex punctuation.definition.arguments.begin.math.tex",
 		"r": {
 			"dark_plus": "meta.embedded: #D4D4D4",
 			"light_plus": "meta.embedded: #000000",
@@ -6913,7 +6913,7 @@
 	},
 	{
 		"c": "stuff",
-		"t": "text.html.markdown markup.math.block.markdown meta.embedded.math.markdown meta.function.math.tex",
+		"t": "text.html.markdown meta.math.block.double-dollar.markdown markup.math.block.markdown meta.embedded.math.markdown meta.function.math.tex",
 		"r": {
 			"dark_plus": "meta.embedded: #D4D4D4",
 			"light_plus": "meta.embedded: #000000",
@@ -6929,7 +6929,7 @@
 	},
 	{
 		"c": "}",
-		"t": "text.html.markdown markup.math.block.markdown meta.embedded.math.markdown meta.function.math.tex punctuation.definition.arguments.end.math.tex",
+		"t": "text.html.markdown meta.math.block.double-dollar.markdown markup.math.block.markdown meta.embedded.math.markdown meta.function.math.tex punctuation.definition.arguments.end.math.tex",
 		"r": {
 			"dark_plus": "meta.embedded: #D4D4D4",
 			"light_plus": "meta.embedded: #000000",
@@ -6945,7 +6945,7 @@
 	},
 	{
 		"c": "$$",
-		"t": "text.html.markdown markup.math.block.markdown punctuation.definition.math.end.markdown",
+		"t": "text.html.markdown meta.math.block.double-dollar.markdown markup.math.block.markdown punctuation.definition.math.end.markdown",
 		"r": {
 			"dark_plus": "default: #D4D4D4",
 			"light_plus": "default: #000000",
@@ -7105,7 +7105,7 @@
 	},
 	{
 		"c": "$$",
-		"t": "text.html.markdown markup.math.block.markdown punctuation.definition.math.begin.markdown",
+		"t": "text.html.markdown meta.math.block.double-dollar.markdown markup.math.block.markdown punctuation.definition.math.begin.markdown",
 		"r": {
 			"dark_plus": "default: #D4D4D4",
 			"light_plus": "default: #000000",
@@ -7121,7 +7121,7 @@
 	},
 	{
 		"c": " ",
-		"t": "text.html.markdown markup.math.block.markdown meta.embedded.math.markdown",
+		"t": "text.html.markdown meta.math.block.double-dollar.markdown markup.math.block.markdown meta.embedded.math.markdown",
 		"r": {
 			"dark_plus": "meta.embedded: #D4D4D4",
 			"light_plus": "meta.embedded: #000000",
@@ -7137,7 +7137,7 @@
 	},
 	{
 		"c": "\\",
-		"t": "text.html.markdown markup.math.block.markdown meta.embedded.math.markdown meta.function.math.tex storage.type.function.math.tex punctuation.definition.function.math.tex",
+		"t": "text.html.markdown meta.math.block.double-dollar.markdown markup.math.block.markdown meta.embedded.math.markdown meta.function.math.tex storage.type.function.math.tex punctuation.definition.function.math.tex",
 		"r": {
 			"dark_plus": "storage.type: #569CD6",
 			"light_plus": "storage.type: #0000FF",
@@ -7153,7 +7153,7 @@
 	},
 	{
 		"c": "vec",
-		"t": "text.html.markdown markup.math.block.markdown meta.embedded.math.markdown meta.function.math.tex storage.type.function.math.tex entity.name.function.math.tex",
+		"t": "text.html.markdown meta.math.block.double-dollar.markdown markup.math.block.markdown meta.embedded.math.markdown meta.function.math.tex storage.type.function.math.tex entity.name.function.math.tex",
 		"r": {
 			"dark_plus": "entity.name.function: #DCDCAA",
 			"light_plus": "entity.name.function: #795E26",
@@ -7169,7 +7169,7 @@
 	},
 	{
 		"c": "{",
-		"t": "text.html.markdown markup.math.block.markdown meta.embedded.math.markdown meta.function.math.tex punctuation.definition.arguments.begin.math.tex",
+		"t": "text.html.markdown meta.math.block.double-dollar.markdown markup.math.block.markdown meta.embedded.math.markdown meta.function.math.tex punctuation.definition.arguments.begin.math.tex",
 		"r": {
 			"dark_plus": "meta.embedded: #D4D4D4",
 			"light_plus": "meta.embedded: #000000",
@@ -7185,7 +7185,7 @@
 	},
 	{
 		"c": "a",
-		"t": "text.html.markdown markup.math.block.markdown meta.embedded.math.markdown meta.function.math.tex",
+		"t": "text.html.markdown meta.math.block.double-dollar.markdown markup.math.block.markdown meta.embedded.math.markdown meta.function.math.tex",
 		"r": {
 			"dark_plus": "meta.embedded: #D4D4D4",
 			"light_plus": "meta.embedded: #000000",
@@ -7201,7 +7201,7 @@
 	},
 	{
 		"c": "}",
-		"t": "text.html.markdown markup.math.block.markdown meta.embedded.math.markdown meta.function.math.tex punctuation.definition.arguments.end.math.tex",
+		"t": "text.html.markdown meta.math.block.double-dollar.markdown markup.math.block.markdown meta.embedded.math.markdown meta.function.math.tex punctuation.definition.arguments.end.math.tex",
 		"r": {
 			"dark_plus": "meta.embedded: #D4D4D4",
 			"light_plus": "meta.embedded: #000000",
@@ -7217,7 +7217,7 @@
 	},
 	{
 		"c": "\\",
-		"t": "text.html.markdown markup.math.block.markdown meta.embedded.math.markdown meta.function.math.tex storage.type.function.math.tex punctuation.definition.function.math.tex",
+		"t": "text.html.markdown meta.math.block.double-dollar.markdown markup.math.block.markdown meta.embedded.math.markdown meta.function.math.tex storage.type.function.math.tex punctuation.definition.function.math.tex",
 		"r": {
 			"dark_plus": "storage.type: #569CD6",
 			"light_plus": "storage.type: #0000FF",
@@ -7233,7 +7233,7 @@
 	},
 	{
 		"c": "vec",
-		"t": "text.html.markdown markup.math.block.markdown meta.embedded.math.markdown meta.function.math.tex storage.type.function.math.tex entity.name.function.math.tex",
+		"t": "text.html.markdown meta.math.block.double-dollar.markdown markup.math.block.markdown meta.embedded.math.markdown meta.function.math.tex storage.type.function.math.tex entity.name.function.math.tex",
 		"r": {
 			"dark_plus": "entity.name.function: #DCDCAA",
 			"light_plus": "entity.name.function: #795E26",
@@ -7249,7 +7249,7 @@
 	},
 	{
 		"c": "{",
-		"t": "text.html.markdown markup.math.block.markdown meta.embedded.math.markdown meta.function.math.tex punctuation.definition.arguments.begin.math.tex",
+		"t": "text.html.markdown meta.math.block.double-dollar.markdown markup.math.block.markdown meta.embedded.math.markdown meta.function.math.tex punctuation.definition.arguments.begin.math.tex",
 		"r": {
 			"dark_plus": "meta.embedded: #D4D4D4",
 			"light_plus": "meta.embedded: #000000",
@@ -7265,7 +7265,7 @@
 	},
 	{
 		"c": "a",
-		"t": "text.html.markdown markup.math.block.markdown meta.embedded.math.markdown meta.function.math.tex",
+		"t": "text.html.markdown meta.math.block.double-dollar.markdown markup.math.block.markdown meta.embedded.math.markdown meta.function.math.tex",
 		"r": {
 			"dark_plus": "meta.embedded: #D4D4D4",
 			"light_plus": "meta.embedded: #000000",
@@ -7281,7 +7281,7 @@
 	},
 	{
 		"c": "}",
-		"t": "text.html.markdown markup.math.block.markdown meta.embedded.math.markdown meta.function.math.tex punctuation.definition.arguments.end.math.tex",
+		"t": "text.html.markdown meta.math.block.double-dollar.markdown markup.math.block.markdown meta.embedded.math.markdown meta.function.math.tex punctuation.definition.arguments.end.math.tex",
 		"r": {
 			"dark_plus": "meta.embedded: #D4D4D4",
 			"light_plus": "meta.embedded: #000000",
@@ -7297,7 +7297,7 @@
 	},
 	{
 		"c": "\\",
-		"t": "text.html.markdown markup.math.block.markdown meta.embedded.math.markdown meta.function.math.tex storage.type.function.math.tex punctuation.definition.function.math.tex",
+		"t": "text.html.markdown meta.math.block.double-dollar.markdown markup.math.block.markdown meta.embedded.math.markdown meta.function.math.tex storage.type.function.math.tex punctuation.definition.function.math.tex",
 		"r": {
 			"dark_plus": "storage.type: #569CD6",
 			"light_plus": "storage.type: #0000FF",
@@ -7313,7 +7313,7 @@
 	},
 	{
 		"c": "vec",
-		"t": "text.html.markdown markup.math.block.markdown meta.embedded.math.markdown meta.function.math.tex storage.type.function.math.tex entity.name.function.math.tex",
+		"t": "text.html.markdown meta.math.block.double-dollar.markdown markup.math.block.markdown meta.embedded.math.markdown meta.function.math.tex storage.type.function.math.tex entity.name.function.math.tex",
 		"r": {
 			"dark_plus": "entity.name.function: #DCDCAA",
 			"light_plus": "entity.name.function: #795E26",
@@ -7329,7 +7329,7 @@
 	},
 	{
 		"c": "{",
-		"t": "text.html.markdown markup.math.block.markdown meta.embedded.math.markdown meta.function.math.tex punctuation.definition.arguments.begin.math.tex",
+		"t": "text.html.markdown meta.math.block.double-dollar.markdown markup.math.block.markdown meta.embedded.math.markdown meta.function.math.tex punctuation.definition.arguments.begin.math.tex",
 		"r": {
 			"dark_plus": "meta.embedded: #D4D4D4",
 			"light_plus": "meta.embedded: #000000",
@@ -7345,7 +7345,7 @@
 	},
 	{
 		"c": "a",
-		"t": "text.html.markdown markup.math.block.markdown meta.embedded.math.markdown meta.function.math.tex",
+		"t": "text.html.markdown meta.math.block.double-dollar.markdown markup.math.block.markdown meta.embedded.math.markdown meta.function.math.tex",
 		"r": {
 			"dark_plus": "meta.embedded: #D4D4D4",
 			"light_plus": "meta.embedded: #000000",
@@ -7361,7 +7361,7 @@
 	},
 	{
 		"c": "}",
-		"t": "text.html.markdown markup.math.block.markdown meta.embedded.math.markdown meta.function.math.tex punctuation.definition.arguments.end.math.tex",
+		"t": "text.html.markdown meta.math.block.double-dollar.markdown markup.math.block.markdown meta.embedded.math.markdown meta.function.math.tex punctuation.definition.arguments.end.math.tex",
 		"r": {
 			"dark_plus": "meta.embedded: #D4D4D4",
 			"light_plus": "meta.embedded: #000000",
@@ -7377,7 +7377,7 @@
 	},
 	{
 		"c": " ",
-		"t": "text.html.markdown markup.math.block.markdown meta.embedded.math.markdown",
+		"t": "text.html.markdown meta.math.block.double-dollar.markdown markup.math.block.markdown meta.embedded.math.markdown",
 		"r": {
 			"dark_plus": "meta.embedded: #D4D4D4",
 			"light_plus": "meta.embedded: #000000",
@@ -7393,7 +7393,7 @@
 	},
 	{
 		"c": "$$",
-		"t": "text.html.markdown markup.math.block.markdown punctuation.definition.math.end.markdown",
+		"t": "text.html.markdown meta.math.block.double-dollar.markdown markup.math.block.markdown punctuation.definition.math.end.markdown",
 		"r": {
 			"dark_plus": "default: #D4D4D4",
 			"light_plus": "default: #000000",
@@ -9217,7 +9217,7 @@
 	},
 	{
 		"c": "\\",
-		"t": "text.html.markdown meta.paragraph.markdown markup.math.inline.markdown meta.embedded.math.markdown meta.function.math.tex storage.type.function.math.tex punctuation.definition.function.math.tex",
+		"t": "text.html.markdown meta.paragraph.markdown markup.math.inline.markdown meta.math.inline.delimited.markdown meta.embedded.math.markdown meta.function.math.tex storage.type.function.math.tex punctuation.definition.function.math.tex",
 		"r": {
 			"dark_plus": "storage.type: #569CD6",
 			"light_plus": "storage.type: #0000FF",
@@ -9233,7 +9233,7 @@
 	},
 	{
 		"c": "frac",
-		"t": "text.html.markdown meta.paragraph.markdown markup.math.inline.markdown meta.embedded.math.markdown meta.function.math.tex storage.type.function.math.tex entity.name.function.math.tex",
+		"t": "text.html.markdown meta.paragraph.markdown markup.math.inline.markdown meta.math.inline.delimited.markdown meta.embedded.math.markdown meta.function.math.tex storage.type.function.math.tex entity.name.function.math.tex",
 		"r": {
 			"dark_plus": "entity.name.function: #DCDCAA",
 			"light_plus": "entity.name.function: #795E26",
@@ -9249,7 +9249,7 @@
 	},
 	{
 		"c": "{",
-		"t": "text.html.markdown meta.paragraph.markdown markup.math.inline.markdown meta.embedded.math.markdown meta.function.math.tex punctuation.definition.arguments.begin.math.tex",
+		"t": "text.html.markdown meta.paragraph.markdown markup.math.inline.markdown meta.math.inline.delimited.markdown meta.embedded.math.markdown meta.function.math.tex punctuation.definition.arguments.begin.math.tex",
 		"r": {
 			"dark_plus": "meta.embedded: #D4D4D4",
 			"light_plus": "meta.embedded: #000000",
@@ -9265,7 +9265,7 @@
 	},
 	{
 		"c": "1",
-		"t": "text.html.markdown meta.paragraph.markdown markup.math.inline.markdown meta.embedded.math.markdown meta.function.math.tex constant.numeric.math.tex",
+		"t": "text.html.markdown meta.paragraph.markdown markup.math.inline.markdown meta.math.inline.delimited.markdown meta.embedded.math.markdown meta.function.math.tex constant.numeric.math.tex",
 		"r": {
 			"dark_plus": "constant.numeric: #B5CEA8",
 			"light_plus": "constant.numeric: #098658",
@@ -9281,7 +9281,7 @@
 	},
 	{
 		"c": "}",
-		"t": "text.html.markdown meta.paragraph.markdown markup.math.inline.markdown meta.embedded.math.markdown meta.function.math.tex punctuation.definition.arguments.end.math.tex",
+		"t": "text.html.markdown meta.paragraph.markdown markup.math.inline.markdown meta.math.inline.delimited.markdown meta.embedded.math.markdown meta.function.math.tex punctuation.definition.arguments.end.math.tex",
 		"r": {
 			"dark_plus": "meta.embedded: #D4D4D4",
 			"light_plus": "meta.embedded: #000000",
@@ -9297,7 +9297,7 @@
 	},
 	{
 		"c": "{",
-		"t": "text.html.markdown meta.paragraph.markdown markup.math.inline.markdown meta.embedded.math.markdown punctuation.math.begin.bracket.curly",
+		"t": "text.html.markdown meta.paragraph.markdown markup.math.inline.markdown meta.math.inline.delimited.markdown meta.embedded.math.markdown punctuation.math.begin.bracket.curly",
 		"r": {
 			"dark_plus": "meta.embedded: #D4D4D4",
 			"light_plus": "meta.embedded: #000000",
@@ -9313,7 +9313,7 @@
 	},
 	{
 		"c": "2",
-		"t": "text.html.markdown meta.paragraph.markdown markup.math.inline.markdown meta.embedded.math.markdown constant.numeric.math.tex",
+		"t": "text.html.markdown meta.paragraph.markdown markup.math.inline.markdown meta.math.inline.delimited.markdown meta.embedded.math.markdown constant.numeric.math.tex",
 		"r": {
 			"dark_plus": "constant.numeric: #B5CEA8",
 			"light_plus": "constant.numeric: #098658",
@@ -9329,7 +9329,7 @@
 	},
 	{
 		"c": "}",
-		"t": "text.html.markdown meta.paragraph.markdown markup.math.inline.markdown meta.embedded.math.markdown punctuation.math.end.bracket.curly",
+		"t": "text.html.markdown meta.paragraph.markdown markup.math.inline.markdown meta.math.inline.delimited.markdown meta.embedded.math.markdown punctuation.math.end.bracket.curly",
 		"r": {
 			"dark_plus": "meta.embedded: #D4D4D4",
 			"light_plus": "meta.embedded: #000000",
@@ -9569,7 +9569,7 @@
 	},
 	{
 		"c": " \\% Should not be highlighted ",
-		"t": "text.html.markdown meta.paragraph.markdown markup.math.inline.markdown meta.embedded.math.markdown",
+		"t": "text.html.markdown meta.paragraph.markdown markup.math.inline.markdown meta.math.inline.delimited.markdown meta.embedded.math.markdown",
 		"r": {
 			"dark_plus": "meta.embedded: #D4D4D4",
 			"light_plus": "meta.embedded: #000000",
@@ -10049,7 +10049,7 @@
 	},
 	{
 		"c": "x\\$ ",
-		"t": "text.html.markdown meta.paragraph.markdown markup.math.inline.markdown meta.embedded.math.markdown",
+		"t": "text.html.markdown meta.paragraph.markdown markup.math.inline.markdown meta.math.inline.delimited.markdown meta.embedded.math.markdown",
 		"r": {
 			"dark_plus": "meta.embedded: #D4D4D4",
 			"light_plus": "meta.embedded: #000000",
@@ -10065,7 +10065,7 @@
 	},
 	{
 		"c": "+",
-		"t": "text.html.markdown meta.paragraph.markdown markup.math.inline.markdown meta.embedded.math.markdown punctuation.math.operator.latex",
+		"t": "text.html.markdown meta.paragraph.markdown markup.math.inline.markdown meta.math.inline.delimited.markdown meta.embedded.math.markdown punctuation.math.operator.latex",
 		"r": {
 			"dark_plus": "meta.embedded: #D4D4D4",
 			"light_plus": "meta.embedded: #000000",
@@ -10081,7 +10081,7 @@
 	},
 	{
 		"c": " y",
-		"t": "text.html.markdown meta.paragraph.markdown markup.math.inline.markdown meta.embedded.math.markdown",
+		"t": "text.html.markdown meta.paragraph.markdown markup.math.inline.markdown meta.math.inline.delimited.markdown meta.embedded.math.markdown",
 		"r": {
 			"dark_plus": "meta.embedded: #D4D4D4",
 			"light_plus": "meta.embedded: #000000",
@@ -10097,7 +10097,7 @@
 	},
 	{
 		"c": "\\\\",
-		"t": "text.html.markdown meta.paragraph.markdown markup.math.inline.markdown meta.embedded.math.markdown line.separator.math.tex punctuation.line.separator.math.tex",
+		"t": "text.html.markdown meta.paragraph.markdown markup.math.inline.markdown meta.math.inline.delimited.markdown meta.embedded.math.markdown line.separator.math.tex punctuation.line.separator.math.tex",
 		"r": {
 			"dark_plus": "meta.embedded: #D4D4D4",
 			"light_plus": "meta.embedded: #000000",
@@ -10177,7 +10177,7 @@
 	},
 	{
 		"c": "x\\$$ ",
-		"t": "text.html.markdown meta.paragraph.markdown markup.math.inline.markdown meta.embedded.math.markdown",
+		"t": "text.html.markdown meta.paragraph.markdown markup.math.inline.markdown meta.math.inline.delimited.markdown meta.embedded.math.markdown",
 		"r": {
 			"dark_plus": "meta.embedded: #D4D4D4",
 			"light_plus": "meta.embedded: #000000",
@@ -10193,7 +10193,7 @@
 	},
 	{
 		"c": "+",
-		"t": "text.html.markdown meta.paragraph.markdown markup.math.inline.markdown meta.embedded.math.markdown punctuation.math.operator.latex",
+		"t": "text.html.markdown meta.paragraph.markdown markup.math.inline.markdown meta.math.inline.delimited.markdown meta.embedded.math.markdown punctuation.math.operator.latex",
 		"r": {
 			"dark_plus": "meta.embedded: #D4D4D4",
 			"light_plus": "meta.embedded: #000000",
@@ -10209,7 +10209,7 @@
 	},
 	{
 		"c": " y",
-		"t": "text.html.markdown meta.paragraph.markdown markup.math.inline.markdown meta.embedded.math.markdown",
+		"t": "text.html.markdown meta.paragraph.markdown markup.math.inline.markdown meta.math.inline.delimited.markdown meta.embedded.math.markdown",
 		"r": {
 			"dark_plus": "meta.embedded: #D4D4D4",
 			"light_plus": "meta.embedded: #000000",
@@ -10225,7 +10225,7 @@
 	},
 	{
 		"c": "\\\\",
-		"t": "text.html.markdown meta.paragraph.markdown markup.math.inline.markdown meta.embedded.math.markdown line.separator.math.tex punctuation.line.separator.math.tex",
+		"t": "text.html.markdown meta.paragraph.markdown markup.math.inline.markdown meta.math.inline.delimited.markdown meta.embedded.math.markdown line.separator.math.tex punctuation.line.separator.math.tex",
 		"r": {
 			"dark_plus": "meta.embedded: #D4D4D4",
 			"light_plus": "meta.embedded: #000000",
@@ -10321,7 +10321,7 @@
 	},
 	{
 		"c": "x",
-		"t": "text.html.markdown meta.paragraph.markdown markup.math.inline.markdown meta.embedded.math.markdown",
+		"t": "text.html.markdown meta.paragraph.markdown markup.math.inline.markdown meta.math.inline.delimited.markdown meta.embedded.math.markdown",
 		"r": {
 			"dark_plus": "meta.embedded: #D4D4D4",
 			"light_plus": "meta.embedded: #000000",
@@ -10401,7 +10401,7 @@
 	},
 	{
 		"c": "x",
-		"t": "text.html.markdown meta.paragraph.markdown markup.math.inline.markdown meta.embedded.math.markdown",
+		"t": "text.html.markdown meta.paragraph.markdown markup.math.inline.markdown meta.math.inline.delimited.markdown meta.embedded.math.markdown",
 		"r": {
 			"dark_plus": "meta.embedded: #D4D4D4",
 			"light_plus": "meta.embedded: #000000",
@@ -10497,7 +10497,7 @@
 	},
 	{
 		"c": "x\\$",
-		"t": "text.html.markdown meta.paragraph.markdown markup.math.inline.markdown meta.embedded.math.markdown",
+		"t": "text.html.markdown meta.paragraph.markdown markup.math.inline.markdown meta.math.inline.delimited.markdown meta.embedded.math.markdown",
 		"r": {
 			"dark_plus": "meta.embedded: #D4D4D4",
 			"light_plus": "meta.embedded: #000000",
@@ -10577,7 +10577,7 @@
 	},
 	{
 		"c": "x\\$",
-		"t": "text.html.markdown meta.paragraph.markdown markup.math.inline.markdown meta.embedded.math.markdown",
+		"t": "text.html.markdown meta.paragraph.markdown markup.math.inline.markdown meta.math.inline.delimited.markdown meta.embedded.math.markdown",
 		"r": {
 			"dark_plus": "meta.embedded: #D4D4D4",
 			"light_plus": "meta.embedded: #000000",

@@ -40,6 +40,11 @@ export class TextMateTokenizationSupport extends Disposable implements ITokeniza
 		throw new Error('Not supported!');
 	}
 
+	public getTokenScopes(line: string, offset: number, state: StateStack, timeLimit: number): readonly string[] | undefined {
+		const result = this._grammar.tokenizeLine(line, state, timeLimit);
+		return result.stoppedEarly ? undefined : result.tokens.find(token => token.startIndex <= offset && offset < token.endIndex)?.scopes;
+	}
+
 	public createBackgroundTokenizer(textModel: ITextModel, store: IBackgroundTokenizationStore): IBackgroundTokenizer | undefined {
 		if (this._createBackgroundTokenizer) {
 			return this._createBackgroundTokenizer(textModel, store);
