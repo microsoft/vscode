@@ -8,6 +8,7 @@ import type { IFileEditContent, IFileEditRecord, ISessionDatabase } from '../com
 import { FileEditKind, type TextRange } from '../common/state/sessionState.js';
 import { applyTextReplacements, rebaseLineReplacements } from './agentHostFileEditRevert.js';
 import { getFileEditAcceptedContent, isFileEditAcceptRecord } from './fileEditAccept.js';
+import { getFileEditTextCodec } from './fileEditText.js';
 
 /** A file's Working Set baseline and current content; `undefined` content means the file doesn't exist. */
 export interface IWorkingSetFileContents {
@@ -82,27 +83,27 @@ export interface IWorkingSetRangeChanges {
  * every hunk, is accepted or discarded.
  *
  * Returns `undefined` when the changes can't be split: when the file doesn't
- * exist before or after them, when its content isn't UTF-8 text, or when the
- * diff times out.
+ * exist before or after them, when its content is binary, or when the diff
+ * times out.
  */
 export async function computeWorkingSetRangeChanges(contents: IWorkingSetFileContents, side: 'before' | 'after' | undefined, range: TextRange, diffService: IDiffComputeService): Promise<IWorkingSetRangeChanges | undefined> {
-	const baseline = decodeText(contents.baseline);
-	const current = decodeText(contents.current);
-	if (baseline === undefined || current === undefined) {
+	const codec = contents.baseline && contents.current && getFileEditTextCodec([contents.baseline, contents.current], true);
+	if (!codec) {
 		return undefined;
 	}
+	const baseline = codec.decode(contents.baseline!);
+	const current = codec.decode(contents.current!);
 	const { hunks, hitTimeout } = await diffService.computeDiffHunks(baseline, current);
 	if (hitTimeout) {
 		return undefined;
 	}
 	const selected = hunks.filter(hunk => touchesRange(hunk, side ?? 'after', range));
-	const encoder = new TextEncoder();
 	// Changes only to line breaks belong to no hunk, so each side keeps its own line breaks outside of the selected hunks.
 	return {
 		total: hunks.length,
 		selected: selected.length,
-		baselineWithRange: encoder.encode(applyTextReplacements(baseline, selected.flatMap(hunk => hunk.replacements))),
-		currentWithoutRange: encoder.encode(applyTextReplacements(current, selected.flatMap(hunk => hunk.reverseReplacements))),
+		baselineWithRange: codec.encode(applyTextReplacements(baseline, selected.flatMap(hunk => hunk.replacements))),
+		currentWithoutRange: codec.encode(applyTextReplacements(current, selected.flatMap(hunk => hunk.reverseReplacements))),
 	};
 }
 
@@ -143,10 +144,11 @@ function getEnd(record: IFileEditRecord, content: IFileEditContent): Uint8Array 
  * lines as those, or the contents can't be merged as text.
  */
 async function rebaseUntrackedChange(baseline: Uint8Array | undefined, from: Uint8Array | undefined, to: Uint8Array | undefined, diffService: IDiffComputeService): Promise<Uint8Array | undefined> {
-	const [baselineText, fromText, toText] = [decodeText(baseline), decodeText(from), decodeText(to)];
-	if (baselineText === undefined || fromText === undefined || toText === undefined) {
+	const codec = baseline && from && to && getFileEditTextCodec([baseline, from, to], true);
+	if (!codec) {
 		return undefined;
 	}
+	const [baselineText, fromText, toText] = [codec.decode(baseline!), codec.decode(from!), codec.decode(to!)];
 	const [recorded, untracked] = await Promise.all([
 		diffService.computeDetailedDiff(fromText, baselineText),
 		diffService.computeDetailedDiff(fromText, toText),
@@ -155,19 +157,7 @@ async function rebaseUntrackedChange(baseline: Uint8Array | undefined, from: Uin
 		return undefined;
 	}
 	const rebased = rebaseLineReplacements(fromText, recorded.replacements, untracked.replacements);
-	return rebased && new TextEncoder().encode(applyTextReplacements(toText, rebased));
-}
-
-/** Decodes UTF-8 text, keeping a BOM; `undefined` for a missing file or content that isn't text. */
-function decodeText(bytes: Uint8Array | undefined): string | undefined {
-	if (bytes === undefined) {
-		return undefined;
-	}
-	try {
-		return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes);
-	} catch {
-		return undefined;
-	}
+	return rebased && codec.encode(applyTextReplacements(toText, rebased));
 }
 
 /**

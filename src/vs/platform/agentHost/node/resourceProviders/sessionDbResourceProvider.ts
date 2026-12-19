@@ -3,6 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import { encodeBase64, VSBuffer } from '../../../../base/common/buffer.js';
 import { URI } from '../../../../base/common/uri.js';
 import { IDiffComputeService } from '../../common/diffComputeService.js';
 import { ISessionDataService, type ISessionDatabase } from '../../common/sessionDataService.js';
@@ -20,7 +21,7 @@ export class SessionDbResourceProvider implements IAgentHostResourceProvider {
 		@IDiffComputeService private readonly _diffComputeService: IDiffComputeService,
 	) { }
 
-	async read(uri: URI): Promise<ResourceReadResult> {
+	async read(uri: URI, encoding: ContentEncoding): Promise<ResourceReadResult> {
 		const fields = parseSessionDbUri(uri.toString());
 		if (!fields) {
 			throw new ProtocolError(AhpErrorCodes.NotFound, `Content not found: ${uri.toString()}`);
@@ -34,9 +35,10 @@ export class SessionDbResourceProvider implements IAgentHostResourceProvider {
 			if (!bytes) {
 				throw new ProtocolError(AhpErrorCodes.NotFound, `No ${fields.part} content for: toolCallId=${fields.toolCallId}, filePath=${fields.filePath}`);
 			}
+			// Clients that ask for Base64 get the recorded bytes, so they decode them with the file's encoding.
 			return {
-				data: new TextDecoder().decode(bytes),
-				encoding: ContentEncoding.Utf8,
+				data: encoding === ContentEncoding.Base64 ? encodeBase64(VSBuffer.wrap(bytes)) : new TextDecoder().decode(bytes),
+				encoding,
 				contentType: 'text/plain',
 			};
 		} finally {

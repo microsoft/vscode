@@ -11,6 +11,7 @@ import type { IDiffComputeService } from '../common/diffComputeService.js';
 import { FileEditKind, type ISessionFileDiff } from '../common/state/sessionState.js';
 import { buildSessionDbUri } from '../common/sessionDbUri.js';
 import { isFileEditAcceptRecord } from './fileEditAccept.js';
+import { decodeFileEditDiffTexts } from './fileEditText.js';
 import { getFileEditPathKey, getFileEditResourceKey, isFileEditPath, isSameFileEditPath, toFileEditResource } from './fileEditPath.js';
 import { computeWorkingSetSources, findWorkingSetEnds, getFileEditKey, getWorkingSetNonce } from './workingSetSources.js';
 
@@ -269,23 +270,9 @@ export async function computeSessionDiffs(
 		}
 
 		diffPromises.push((async () => {
-			// Determine "before" text
-			let beforeText: string;
-			if (identity.firstKind === FileEditKind.Create) {
-				beforeText = '';
-			} else {
-				const content = await db.readFileEditContent(identity.firstToolCallId, identity.firstFilePath);
-				beforeText = content?.beforeContent ? new TextDecoder().decode(content.beforeContent) : '';
-			}
-
-			// Determine "after" text
-			let afterText: string;
-			if (identity.lastKind === FileEditKind.Delete) {
-				afterText = '';
-			} else {
-				const content = await db.readFileEditContent(identity.lastToolCallId, identity.lastFilePath);
-				afterText = content?.afterContent ? new TextDecoder().decode(content.afterContent) : '';
-			}
+			const before = identity.firstKind === FileEditKind.Create ? undefined : (await db.readFileEditContent(identity.firstToolCallId, identity.firstFilePath))?.beforeContent;
+			const after = identity.lastKind === FileEditKind.Delete ? undefined : (await db.readFileEditContent(identity.lastToolCallId, identity.lastFilePath))?.afterContent;
+			const [beforeText, afterText] = decodeFileEditDiffTexts(before, after);
 
 			// Skip files with no net change
 			if (beforeText === afterText) {
@@ -354,21 +341,9 @@ export async function computeUnionedDiffs(
 			const firstSource = sources[identity.firstSourceIdx];
 			const lastSource = sources[identity.lastSourceIdx];
 
-			let beforeText: string;
-			if (identity.firstKind === FileEditKind.Create) {
-				beforeText = '';
-			} else {
-				const content = await firstSource.db.readFileEditContent(identity.firstToolCallId, identity.firstFilePath);
-				beforeText = content?.beforeContent ? new TextDecoder().decode(content.beforeContent) : '';
-			}
-
-			let afterText: string;
-			if (identity.lastKind === FileEditKind.Delete) {
-				afterText = '';
-			} else {
-				const content = await lastSource.db.readFileEditContent(identity.lastToolCallId, identity.lastFilePath);
-				afterText = content?.afterContent ? new TextDecoder().decode(content.afterContent) : '';
-			}
+			const before = identity.firstKind === FileEditKind.Create ? undefined : (await firstSource.db.readFileEditContent(identity.firstToolCallId, identity.firstFilePath))?.beforeContent;
+			const after = identity.lastKind === FileEditKind.Delete ? undefined : (await lastSource.db.readFileEditContent(identity.lastToolCallId, identity.lastFilePath))?.afterContent;
+			const [beforeText, afterText] = decodeFileEditDiffTexts(before, after);
 
 			if (beforeText === afterText) {
 				return;
@@ -449,7 +424,7 @@ export async function computeWorkingSetFiles(
 				return;
 			}
 			const { first, last, baseline, current, rebased } = ends;
-			const counts = await diffService.computeDiffCounts(baseline ? new TextDecoder().decode(baseline) : '', current ? new TextDecoder().decode(current) : '');
+			const counts = await diffService.computeDiffCounts(...decodeFileEditDiffTexts(baseline, current));
 			const hasBefore = baseline !== undefined;
 			const hasAfter = current !== undefined;
 			const lastSessionUri = sources[last.sourceIdx].sessionUri;
@@ -644,20 +619,9 @@ export async function computeTurnsDiffs(
 			continue;
 		}
 		diffPromises.push((async () => {
-			let beforeText: string;
-			if (identity.firstKind === FileEditKind.Create) {
-				beforeText = '';
-			} else {
-				const content = await db.readFileEditContent(identity.firstToolCallId, identity.firstFilePath);
-				beforeText = content?.beforeContent ? new TextDecoder().decode(content.beforeContent) : '';
-			}
-			let afterText: string;
-			if (identity.lastKind === FileEditKind.Delete) {
-				afterText = '';
-			} else {
-				const content = await db.readFileEditContent(identity.lastToolCallId, identity.lastFilePath);
-				afterText = content?.afterContent ? new TextDecoder().decode(content.afterContent) : '';
-			}
+			const before = identity.firstKind === FileEditKind.Create ? undefined : (await db.readFileEditContent(identity.firstToolCallId, identity.firstFilePath))?.beforeContent;
+			const after = identity.lastKind === FileEditKind.Delete ? undefined : (await db.readFileEditContent(identity.lastToolCallId, identity.lastFilePath))?.afterContent;
+			const [beforeText, afterText] = decodeFileEditDiffTexts(before, after);
 			// Created and deleted again, or kept in place with its contents restored: no net change. A file that moved,
 			// or that only appeared or disappeared, changed even when its contents did not.
 			const hasBefore = identity.firstKind !== FileEditKind.Create;

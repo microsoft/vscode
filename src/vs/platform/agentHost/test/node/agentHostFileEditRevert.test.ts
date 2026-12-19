@@ -339,15 +339,33 @@ suite('AgentHostFileEditRevert', () => {
 		const results: Record<string, unknown> = {};
 
 		await write(new Uint8Array([0xFF, 0x02]));
-		results.notUtf8 = await run([{ start: new Uint8Array([0xFF, 0x00]), end: new Uint8Array([0xFF, 0x01]) }]);
+		results.binary = await run([{ start: new Uint8Array([0xFF, 0x00]), end: new Uint8Array([0xFF, 0x01]) }]);
+
+		// The turn's start is in Windows-1252, and a later edit added UTF-8 text.
+		await write('plain\nx\ny\n東京\n');
+		results.mixedEncodings = { outcome: await run([{ start: new Uint8Array([0x63, 0x61, 0x66, 0xE9, 0x0A, 0x78, 0x0A, 0x79, 0x0A]), end: bytes('plain\nx\ny\n') }]), content: await read() };
 
 		await write('a\nB\nc\nD\n');
 		diffService.hitTimeout = true;
 		results.diffTimeout = { outcome: await run([step('a\nb\nc\nd\n', 'a\nB\nc\nd\n')]), content: await read() };
 
 		assert.deepStrictEqual(results, {
-			notUtf8: FileEditRevertConflictReason.Overlap,
+			binary: FileEditRevertConflictReason.Overlap,
+			mixedEncodings: { outcome: FileEditRevertConflictReason.Overlap, content: 'plain\nx\ny\n東京\n' },
 			diffTimeout: { outcome: FileEditRevertConflictReason.Overlap, content: 'a\nB\nc\nD\n' },
+		});
+	});
+
+	test('keeps later edits of a file in another encoding, like Windows-1252, byte for byte', async () => {
+		const { fileService, write, run } = setup(disposables);
+		const windows1252 = (text: string) => Uint8Array.from(text, character => character.charCodeAt(0));
+		await write(windows1252('se\xF1al\nni\xF1o\nc\ns\xED\n'));
+
+		const outcome = await run([{ start: windows1252('se\xF1al\nb\nc\n'), end: windows1252('se\xF1al\nni\xF1o\nc\n') }]);
+
+		assert.deepStrictEqual({ outcome, content: [...(await fileService.readFile(resource)).value.buffer] }, {
+			outcome: FileEditRevertOutcome.Reverted,
+			content: [...windows1252('se\xF1al\nb\nc\ns\xED\n')],
 		});
 	});
 
