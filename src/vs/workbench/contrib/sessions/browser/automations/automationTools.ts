@@ -14,24 +14,31 @@ import { derived, observableSignalFromEvent, waitForState } from '../../../../..
 import { URI } from '../../../../../base/common/uri.js';
 import { getComparisonKey, isEqual } from '../../../../../base/common/resources.js';
 import { localize } from '../../../../../nls.js';
+import { supportsLegacyAutomationSessionConfig } from '../../../../../platform/agentHost/common/automationConfig.js';
 import { ConfirmationOptionKind } from '../../../../../platform/agentHost/common/state/protocol/channels-chat/state.js';
 import { getAutomationDisableConditionsError, getAutomationAfterDate, isAutomationDisableConditions, isAutomationAfterDateExpired } from '../../../../../platform/agentHost/common/automationDisableConditions.js';
 import { type AutomationAfterDateCondition } from '../../../../../platform/agentHost/common/state/protocol/channels-automation/state.js';
 import { validateAutomationRunAt } from '../../../../../platform/agentHost/common/automationRequest.js';
 import { AutomationClientToolName } from '../../../../../platform/agentHost/common/vscodeClientToolNames.js';
+import { SessionConfigKey } from '../../../../../platform/agentHost/common/sessionConfigKeys.js';
 import { ChatAIDisabledSettingId } from '../../../../../platform/chat/common/chatSettings.js';
 import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { ContextKeyExpr } from '../../../../../platform/contextkey/common/contextkey.js';
+import { IDialogService } from '../../../../../platform/dialogs/common/dialogs.js';
 import { IInstantiationService } from '../../../../../platform/instantiation/common/instantiation.js';
+import { IManagedSettingsService } from '../../../../../platform/policy/common/copilotManagedSettings.js';
+import { IStorageService } from '../../../../../platform/storage/common/storage.js';
 import { ITelemetryService } from '../../../../../platform/telemetry/common/telemetry.js';
 import { ChatContextKeys } from '../../../chat/common/actions/chatContextKeys.js';
+import { isApprovalLevelDisabledByKnownPolicy } from '../../../chat/common/agentHostConfigPolicy.js';
 import { AutomationInterval, AutomationTarget, AutomationWorkspaceIsolation, IAutomationDescriptor, IAutomationRun, IAutomationSchedule, IAutomationSessionTemplate, isAutomationModelConfiguration } from '../../../chat/common/automations/automation.js';
 import { IAutomationRunDispatch, IAutomationRunner, IAutomationRunOperation } from '../../../chat/common/automations/automationRunner.js';
 import { type AutomationCatalogueState, type AutomationMutationGuard, AutomationMutationUncertainError, AutomationToolCatalog, AutomationSessionTemplateAuthorityError, AutomationUnavailableError, assertAutomationTargetAuthority, ConfigureAutomationToolReferenceName, IAutomationProviderConfiguration, IAutomationService, ICreateAutomationOptions, IUpdateAutomationOptions, serializeAutomationEditableState } from '../../../chat/common/automations/automationService.js';
 import { CHAT_AUTOMATIONS_ENABLED_SETTING } from '../../../chat/common/automations/automationsEnabled.js';
 import { getAutomationCronValidationError } from '../../../chat/common/automations/schedule.js';
 import { IChatAutomationConfiguredData } from '../../../chat/common/chatService/chatService.js';
-import { ChatPermissionLevel } from '../../../chat/common/constants.js';
+import { maybeConfirmElevatedPermissionLevel } from '../../../chat/common/chatPermissionWarnings.js';
+import { ChatConfiguration, ChatPermissionLevel, isChatPermissionLevel } from '../../../chat/common/constants.js';
 import { CountTokensCallback, ILanguageModelToolsService, IPreparedToolInvocation, IToolData, IToolImpl, IToolInvocation, IToolInvocationPreparationContext, IToolResult, ToolDataSource, ToolProgress } from '../../../chat/common/tools/languageModelToolsService.js';
 import { ISessionsProvidersService } from '../sessionsProvidersService.js';
 import { IPendingScheduledChatRequest, IScheduledChatsService } from '../scheduledChatsService.js';
@@ -527,6 +534,9 @@ export class ConfigureAutomationTool implements IToolImpl {
 		@IConfigurationService private readonly configurationService: IConfigurationService,
 		@ITelemetryService private readonly telemetryService: ITelemetryService,
 		@IScheduledChatsService private readonly scheduledChatsService: IScheduledChatsService,
+		@IDialogService private readonly dialogService: IDialogService,
+		@IStorageService private readonly storageService: IStorageService,
+		@IManagedSettingsService private readonly managedSettingsService: IManagedSettingsService,
 	) { }
 
 	getToolData(): IToolData {
@@ -868,6 +878,13 @@ The change uses the current tool-approval policy. When approval is required, the
 		if (!this.automationService.canCreateAutomation(options.target.providerId)) {
 			return automationToolError('The selected provider is unavailable or does not support automations. Connect to an Agent Host that supports automations.');
 		}
+		let approvalLevels = getAutomationApprovalLevels(options);
+		const sessionTypeId = options.target.sessionTypeId;
+		await this.confirmApprovalLevels(approvalLevels, sessionTypeId, token);
+		const mutationGuard = () => {
+			this.assertMutationAllowed(token);
+			this.assertApprovalLevelsAllowed(approvalLevels, sessionTypeId);
+		};
 		let created: IAutomationDescriptor;
 		if (options.schedule.interval === 'once') {
 			const origin = invocation.originatingChatResource;
@@ -876,7 +893,7 @@ The change uses the current tool-approval policy. When approval is required, the
 			}
 			const operationId = scheduledRequestOperationId(origin, invocation.callId);
 			const guard = () => {
-				this.createMutationGuard(token)();
+				mutationGuard();
 				this.assertSchedulingAvailable(options.target, options.conversation);
 				if (Date.parse(options.schedule.runAt!) <= Date.now() && !this.scheduledChatsService.hasRequest(operationId)) {
 					throw new AutomationToolInputError('Choose a future send time.');
@@ -895,6 +912,8 @@ The change uses the current tool-approval policy. When approval is required, the
 				if (!configuration) {
 					throw new AutomationToolInputError('The current session configuration is not ready. No request was scheduled.');
 				}
+				approvalLevels = getAutomationApprovalLevels(configuration);
+				await this.confirmApprovalLevels(approvalLevels, sessionTypeId, token);
 				return configuration.sessionTemplate;
 			} : undefined);
 			if (submission.status === 'unknown') {
@@ -907,7 +926,8 @@ The change uses the current tool-approval policy. When approval is required, the
 			}
 			created = submission.automation;
 		} else {
-			created = await this.automationService.createAutomation(options, this.createMutationGuard(token));
+			mutationGuard();
+			created = await this.automationService.createAutomation(options, mutationGuard);
 		}
 		const result = automationToolResult(JSON.stringify({ status: 'created', automation: toAutomationToolOutput(created) }, undefined, 2));
 		result.toolSpecificData = toAutomationConfiguredData(created, 'created');
@@ -922,8 +942,12 @@ The change uses the current tool-approval policy. When approval is required, the
 		if (blocked) {
 			return blocked;
 		}
+		const approvalLevels = getAutomationApprovalLevels(patch);
+		const sessionTypeId = (patch.target ?? existing.target).sessionTypeId;
+		await this.confirmApprovalLevels(approvalLevels, sessionTypeId, token);
 		const guard = () => {
-			this.createMutationGuard(token)();
+			this.assertMutationAllowed(token);
+			this.assertApprovalLevelsAllowed(approvalLevels, sessionTypeId);
 			if (existing.purpose === 'scheduledChat' && patch.enabled !== false) {
 				this.assertSendLaterEnabled();
 				if (patch.schedule && Date.parse(patch.schedule.runAt!) <= Date.now()) {
@@ -931,6 +955,7 @@ The change uses the current tool-approval policy. When approval is required, the
 				}
 			}
 		};
+		guard();
 		const updateResult = existing.purpose === 'scheduledChat'
 			? await this.scheduledChatsService.updateRequest(existing, patch, guard)
 			: await this.automationService.updateAutomationIfUnchanged(existing.id, patch, existing, guard);
@@ -947,13 +972,32 @@ The change uses the current tool-approval policy. When approval is required, the
 		return result;
 	}
 
-	private createMutationGuard(token: CancellationToken): AutomationMutationGuard {
-		return () => {
-			const blocked = this.getMutationBlockedResult(token);
-			if (blocked) {
-				throw new AutomationToolMutationBlockedError(blocked);
+	private assertApprovalLevelsAllowed(levels: readonly ChatPermissionLevel[], sessionTypeId: string | undefined): void {
+		if (levels.some(level => {
+			// Legacy Copilot automations convert Autopilot to Assisted approvals and a separate mode.
+			const effectiveLevel = level !== ChatPermissionLevel.Autopilot ? level :
+				supportsLegacyAutomationSessionConfig(sessionTypeId) ? ChatPermissionLevel.Assisted : ChatPermissionLevel.AutoApprove;
+			return isApprovalLevelDisabledByKnownPolicy(effectiveLevel, this.configurationService, this.managedSettingsService);
+		})) {
+			throw new AutomationToolInputError(localize('automation.tool.configure.approvalsUnavailable', "The requested automation approval level is not available under your organization's policy."));
+		}
+	}
+
+	private async confirmApprovalLevels(levels: readonly ChatPermissionLevel[], sessionTypeId: string | undefined, token: CancellationToken): Promise<void> {
+		this.assertApprovalLevelsAllowed(levels, sessionTypeId);
+		for (const level of levels) {
+			this.assertMutationAllowed(token);
+			if (!await maybeConfirmElevatedPermissionLevel(level, this.dialogService, this.storageService, { defaultSettingKey: ChatConfiguration.DefaultConfiguration })) {
+				throw new AutomationToolMutationBlockedError(automationToolCancelled());
 			}
-		};
+		}
+	}
+
+	private assertMutationAllowed(token: CancellationToken): void {
+		const blocked = this.getMutationBlockedResult(token);
+		if (blocked) {
+			throw new AutomationToolMutationBlockedError(blocked);
+		}
 	}
 
 	private getMutationBlockedResult(token: CancellationToken): IToolResult | undefined {
@@ -1223,6 +1267,13 @@ interface IAutomationMutationScope {
 	readonly sessionResource: URI | undefined;
 	readonly originatingChatResource: URI | undefined;
 	readonly resolveCreateDestination: ((scope: IAutomationMutationScope) => { readonly providerId: string | undefined } | 'unresolvedContext' | undefined) | undefined;
+}
+
+function getAutomationApprovalLevels(options: Pick<IUpdateAutomationOptions, 'permissionLevel' | 'sessionTemplate'>): readonly ChatPermissionLevel[] {
+	const config = options.sessionTemplate?.config;
+	const approvalMode = config?.approvalMode;
+	const values = [options.permissionLevel, config?.[SessionConfigKey.AutoApprove], approvalMode === 'allow-all' ? ChatPermissionLevel.AutoApprove : approvalMode];
+	return [...new Set(values.filter(isChatPermissionLevel))].filter(level => level !== ChatPermissionLevel.Default);
 }
 
 export class AutomationTools extends Disposable {

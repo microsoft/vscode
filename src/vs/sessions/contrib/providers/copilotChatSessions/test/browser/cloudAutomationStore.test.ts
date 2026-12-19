@@ -20,6 +20,7 @@ import { AutomationDisableConditionKind } from '../../../../../../platform/agent
 import { ChatAIDisabledSettingId } from '../../../../../../platform/chat/common/chatSettings.js';
 import { ConfigurationTarget, IConfigurationService } from '../../../../../../platform/configuration/common/configuration.js';
 import { TestConfigurationService } from '../../../../../../platform/configuration/test/common/testConfigurationService.js';
+import { TestDialogService } from '../../../../../../platform/dialogs/test/common/testDialogService.js';
 import { IDefaultAccountService } from '../../../../../../platform/defaultAccount/common/defaultAccount.js';
 import { IGitHubAccountClient } from '../../../../../../platform/github/common/account/account.js';
 import { RepositoryRef } from '../../../../../../platform/github/common/client/types.js';
@@ -33,8 +34,10 @@ import { IInstantiationService } from '../../../../../../platform/instantiation/
 import { TestInstantiationService } from '../../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { ILogService, NullLogService } from '../../../../../../platform/log/common/log.js';
 import { INotificationHandle, INotificationService, IPromptChoice } from '../../../../../../platform/notification/common/notification.js';
+import { NullManagedSettingsService } from '../../../../../../platform/policy/common/copilotManagedSettings.js';
 import { IStorageService, InMemoryStorageService } from '../../../../../../platform/storage/common/storage.js';
 import { NullTelemetryService } from '../../../../../../platform/telemetry/common/telemetryUtils.js';
+import { IWorkspaceTrustRequestService } from '../../../../../../platform/workspace/common/workspaceTrust.js';
 import { IRepositoryPickResult, RepositoryPicker } from '../../../../../../workbench/contrib/chat/browser/agentSessions/repositoryPicker.js';
 import { IAutomationSchedule, IAutomationSessionTemplate } from '../../../../../../workbench/contrib/chat/common/automations/automation.js';
 import { AutomationMutationUncertainError, AutomationUnavailableError } from '../../../../../../workbench/contrib/chat/common/automations/automationService.js';
@@ -50,7 +53,7 @@ import { ISessionsProvider } from '../../../../../../workbench/contrib/sessions/
 import { CloudAutomationStore, cloudAutomationSchedule, cloudAutomationTriggers } from '../../../../../../workbench/contrib/sessions/providers/copilotChatSessions/browser/cloudAutomationStore.js';
 import { IChatEntitlementService, IChatSentiment } from '../../../../../../workbench/services/chat/common/chatEntitlementService.js';
 import { IWorkbenchGitHubService } from '../../../../../../workbench/services/github/common/githubService.js';
-import { GITHUB_REMOTE_FILE_SCHEME, ISession, ISessionType } from '../../../../../../workbench/services/sessions/common/session.js';
+import { GITHUB_REMOTE_FILE_SCHEME, ISession, ISessionType, ISessionWorkspace } from '../../../../../../workbench/services/sessions/common/session.js';
 import { AutomationSessionDraftSynchronizer } from '../../../../automations/browser/automationDialog.js';
 import { AutomationRunner } from '../../../../../../workbench/contrib/sessions/browser/automations/automationRunner.js';
 import { ConfigureAutomationTool, DeleteAutomationTool, ListAutomationsTool, RunAutomationTool } from '../../../../../../workbench/contrib/sessions/browser/automations/automationTools.js';
@@ -399,17 +402,19 @@ suite('CloudAutomationStore', () => {
 			onDidChangeProviders: Event.None, getProviders: () => [provider],
 			getProvider: <T extends ISessionsProvider>() => provider as T,
 		});
-		const service = disposables.add(new ProviderAutomationService(constObservable(true), providers));
 		const sessions = upcastPartial<ISessionsManagementService>({
 			getSessionTypesForFolder: () => [{ providerId: 'cloud', sessionType: upcastPartial<ISessionType>({ id: 'cloud-agent' }) }],
+			resolveWorkspace: () => ({ providerId: 'cloud', workspace: upcastPartial<ISessionWorkspace>({ requiresWorkspaceTrust: false }) }),
 		});
+		const service = disposables.add(new ProviderAutomationService(constObservable(true), providers, sessions, new class extends mock<IWorkspaceTrustRequestService>() { }()));
 		const warnings: string[] = [];
 		const notifications = upcastPartial<INotificationService>({ warn: message => warnings.push(String(message)), error: message => assert.fail(String(message)) });
 		const runner = new AutomationRunner(service, providers, new NullLogService(), notifications);
 		const scheduledChats = upcastPartial<IScheduledChatsService>({ enabled: constObservable(false), getPendingRequests: () => [] });
 		const tools = {
 			list: new ListAutomationsTool(service, context.configuration, providers, scheduledChats),
-			configure: new ConfigureAutomationTool(service, sessions, context.configuration, NullTelemetryService, scheduledChats),
+			configure: new ConfigureAutomationTool(service, sessions, context.configuration, NullTelemetryService, scheduledChats,
+				new TestDialogService(), context.storageService, new NullManagedSettingsService()),
 			run: new RunAutomationTool(service, runner, context.configuration),
 			delete: new DeleteAutomationTool(service, context.configuration),
 		};

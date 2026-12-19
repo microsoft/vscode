@@ -7002,6 +7002,8 @@ suite('CloudSandboxSessionsProvider discovery metadata', () => {
 				onDidChangeProviders: Event.None,
 				getProviders: () => [remote, sandbox],
 			}));
+			instantiationService.stub(ISessionsManagementService, new class extends mock<ISessionsManagementService>() { }());
+			instantiationService.stub(IWorkspaceTrustRequestService, new class extends mock<IWorkspaceTrustRequestService>() { }());
 			const automationService = disposables.add(instantiationService.createInstance(ProviderAutomationService, constObservable(true)));
 
 			assert.deepStrictEqual({

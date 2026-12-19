@@ -12,12 +12,15 @@ import { URI } from '../../../../../base/common/uri.js';
 import { mock, upcastPartial } from '../../../../../base/test/common/mock.js';
 import { runWithFakedTimers } from '../../../../../base/test/common/timeTravelScheduler.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
+import { IWorkspaceTrustRequestService } from '../../../../../platform/workspace/common/workspaceTrust.js';
 import { IAutomationDescriptor, IAutomationRun } from '../../../../../workbench/contrib/chat/common/automations/automation.js';
 import { AutomationCatalogueState, AutomationMutationGuard, AutomationUnavailableError, AutomationUnavailableReasonCode, IAutomationRefreshOptions, ICreateAutomationOptions, IUpdateAutomationOptions, serializeAutomationEditableState } from '../../../../../workbench/contrib/chat/common/automations/automationService.js';
 import { IAgentHostSessionsProvider } from '../../../../../workbench/contrib/sessions/common/agentHostSessionsProvider.js';
 import { ISessionsProvidersChangeEvent, ISessionsProvidersService } from '../../../../../workbench/contrib/sessions/browser/sessionsProvidersService.js';
 import { ISessionsProvider, ISessionsProviderAutomations } from '../../../../../workbench/contrib/sessions/common/sessionsProvider.js';
 import { ProviderAutomationService } from '../../../../../workbench/contrib/sessions/browser/automations/providerAutomationService.js';
+import { ISessionsManagementService } from '../../../../../workbench/contrib/sessions/common/sessionsManagement.js';
+import { ISessionWorkspace } from '../../../../../workbench/services/sessions/common/session.js';
 
 function automation(providerId: string): IAutomationDescriptor {
 	return {
@@ -111,7 +114,7 @@ class TestAuthority extends mock<ISessionsProviderAutomations>() {
 suite('ProviderAutomationService', () => {
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
 
-	function setup(providers: ISessionsProvider[] = [], settled = true) {
+	function setup(providers: ISessionsProvider[] = [], settled = true, requestTrust?: IWorkspaceTrustRequestService['requestResourcesTrust']) {
 		const changed = disposables.add(new Emitter<ISessionsProvidersChangeEvent>());
 		const initialProvidersSettled = observableValue('settled', settled);
 		const providerService = upcastPartial<ISessionsProvidersService>({
@@ -119,8 +122,13 @@ suite('ProviderAutomationService', () => {
 			getProviders: () => providers,
 			getProvider: <T extends ISessionsProvider>(id: string) => providers.find(provider => provider.id === id) as T | undefined,
 		});
+		const sessionsManagement = upcastPartial<ISessionsManagementService>({
+			resolveWorkspace: (_uri, providerId) => providerId ? { providerId, workspace: upcastPartial<ISessionWorkspace>({ requiresWorkspaceTrust: !!requestTrust }) } : undefined,
+			getRemoteHostLabel: () => undefined,
+		});
 		return {
-			service: disposables.add(new ProviderAutomationService(initialProvidersSettled, providerService)),
+			service: disposables.add(new ProviderAutomationService(initialProvidersSettled, providerService, sessionsManagement,
+				requestTrust ? upcastPartial<IWorkspaceTrustRequestService>({ requestResourcesTrust: requestTrust }) : new class extends mock<IWorkspaceTrustRequestService>() { }())),
 			initialProvidersSettled,
 			addProvider: (provider: ISessionsProvider) => {
 				providers.push(provider);
@@ -132,6 +140,45 @@ suite('ProviderAutomationService', () => {
 			},
 		};
 	}
+
+	test('requires workspace trust before creating, editing, enabling, or running an automation', async () => {
+		const local = new TestAuthority('local');
+		const current = automation('local');
+		const requested: URI[] = [];
+		let trusted = false;
+		const { service } = setup([provider(local)], true, async ({ uri }) => {
+			requested.push(uri);
+			return trusted;
+		});
+
+		await assert.rejects(service.createAutomation(current), /trusted workspace/);
+		await assert.rejects(service.updateAutomationIfUnchanged(current.id, { prompt: 'Review the diff' }, current), /trusted workspace/);
+		await assert.rejects(service.runAutomation(current.id), /trusted workspace/);
+		await service.updateAutomationIfUnchanged(current.id, { enabled: false }, current);
+		const paused = { ...current, enabled: false };
+		local.automations.set([paused], undefined);
+		await assert.rejects(service.updateAutomationIfUnchanged(current.id, { enabled: true }, paused), /trusted workspace/);
+		trusted = true;
+		await service.createAutomation(current);
+		assert.deepStrictEqual({ requested: requested.map(uri => uri.path), calls: local.calls }, {
+			requested: Array(5).fill('/workspace'),
+			calls: ['update', 'create'],
+		});
+	});
+
+	test('does not run an automation whose workspace changes while trust is requested', async () => {
+		const local = new TestAuthority('local');
+		const current = automation('local');
+		const target = current.target;
+		assert.ok(target.kind === 'workspace');
+		const { service } = setup([provider(local)], true, async () => {
+			local.automations.set([{ ...current, target: { ...target, folderUri: URI.file('/other') } }], undefined);
+			return true;
+		});
+
+		await assert.rejects(service.runAutomation(current.id), /changed before it could be run/);
+		assert.deepStrictEqual(local.calls, []);
+	});
 
 	function provider(store: TestAuthority): ISessionsProvider {
 		return upcastPartial<ISessionsProvider>({ id: store.providerId, label: store.providerId, automations: store });
@@ -280,14 +327,14 @@ suite('ProviderAutomationService', () => {
 		visibility.set(false, undefined);
 		await service.refresh();
 		await service.updateAutomation(run.automationId, { name: 'Changed' });
-		assert.deepStrictEqual({ states, refreshes: host.refreshOptions, calls: host.calls, automation: service.getAutomation(run.automationId) }, {
+		assert.deepStrictEqual({ states, refreshes: host.refreshOptions, calls: host.calls, automationId: service.getAutomation(run.automationId)?.id }, {
 			states: [
 				{ catalogue: 'ready', available: [host.providerId], automations: [run.automationId], runs: [run.id], history: 'error', refreshing: true },
 				{ catalogue: 'unavailable', available: [], automations: [], runs: [], history: 'ready', refreshing: false },
 			],
 			refreshes: [],
 			calls: ['update'],
-			automation: automation(host.providerId),
+			automationId: run.automationId,
 		});
 	});
 
@@ -398,8 +445,8 @@ suite('ProviderAutomationService', () => {
 		const catalogues: string[][] = [];
 		disposables.add(autorun(reader => catalogues.push(service.automations.read(reader).map(item => item.id))));
 		cloud.enabled.set(false, undefined);
-		assert.throws(() => service.createAutomation(automation('cloud')), AutomationUnavailableError);
-		assert.throws(() => service.runAutomation('cloud-automation'), AutomationUnavailableError);
+		await assert.rejects(service.createAutomation(automation('cloud')), AutomationUnavailableError);
+		await assert.rejects(service.runAutomation('cloud-automation'), AutomationUnavailableError);
 		await service.createAutomation(automation('local'));
 		assert.deepStrictEqual({
 			catalogues, cloud: service.getAutomation('cloud-automation'), available: service.availableProviders.get(),
@@ -448,13 +495,13 @@ suite('ProviderAutomationService', () => {
 		assert.deepStrictEqual(states, ['ready', 'loading', 'error', 'unavailable']);
 	});
 
-	test('missing, unsupported and disconnected providers cannot recreate browser automations', () => {
+	test('missing, unsupported and disconnected providers cannot recreate browser automations', async () => {
 		const disconnected = new TestAuthority('disconnected');
 		disconnected.catalogueState.set('unavailable', undefined);
 		const { service } = setup([provider(disconnected), upcastPartial<ISessionsProvider>({ id: 'non-ahp', label: 'Non-AHP' })]);
 		for (const id of [undefined, 'missing', 'non-ahp', 'disconnected']) {
 			const options = automation(id ?? 'missing');
-			assert.throws(() => service.createAutomation({ ...options, target: { kind: 'workspace', folderUri: URI.file('/workspace'), providerId: id, isolation: { kind: 'default' } } }), AutomationUnavailableError);
+			await assert.rejects(service.createAutomation({ ...options, target: { kind: 'workspace', folderUri: URI.file('/workspace'), providerId: id, isolation: { kind: 'default' } } }), AutomationUnavailableError);
 		}
 		assert.deepStrictEqual(disconnected.calls, []);
 	});
@@ -497,7 +544,7 @@ suite('ProviderAutomationService', () => {
 		const { service } = setup([provider(local), provider(remote)]);
 		const original = automation('local');
 		const patch = { name: 'Changed', target: automation('remote').target };
-		assert.throws(() => service.updateAutomation(original.id, patch), /Duplicate/);
+		await assert.rejects(service.updateAutomation(original.id, patch), /Duplicate/);
 		await assert.rejects(service.updateAutomationIfUnchanged(original.id, patch, original), /Duplicate/);
 		assert.deepStrictEqual({ original: service.getAutomation(original.id), calls: [local.calls, remote.calls] }, { original, calls: [[], []] });
 	});

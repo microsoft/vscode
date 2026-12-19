@@ -79,7 +79,8 @@ import { registerMobileSheetNavigation } from '../../../../../workbench/contrib/
 import { DefaultAutomationDialogService } from '../../browser/defaultAutomationDialogService.js';
 import { IAutomationDialogInlineForm, setAutomationDialogInlineHost } from '../../browser/automationDialogService.js';
 import { MobileAutomationDialogService } from '../../../mobile/browser/mobileAutomationDialogService.js';
-import { AutomationCustomizationSelection, AutomationIsolationGroupActionViewItem, AutomationSessionDraftSynchronizer, buildAutomationDisableConditions, canSelectAutomationWorkspace, getAutomationDialogProviders, getAutomationEndDateError, IFormState, IValidationState, isAutomationDialogPopupTarget, MobileAutomationsWorkspacePicker, registerAutomationDialogKeyboardNavigation, renderForm, shouldPassThroughAutomationDialogCommand, updateSaveButtonState } from '../../browser/automationDialog.js';
+import { canSelectAutomationWorkspace } from '../../../../../workbench/contrib/sessions/browser/automations/automationWorkspaceTrust.js';
+import { AutomationCustomizationSelection, AutomationIsolationGroupActionViewItem, AutomationSessionDraftSynchronizer, buildAutomationDisableConditions, getAutomationDialogProviders, getAutomationEndDateError, IFormState, IValidationState, isAutomationDialogPopupTarget, MobileAutomationsWorkspacePicker, registerAutomationDialogKeyboardNavigation, renderForm, shouldPassThroughAutomationDialogCommand, updateSaveButtonState } from '../../browser/automationDialog.js';
 import { AutomationInputCompletions } from '../../browser/automationInputCompletions.js';
 import { AUTOMATIONS_MODAL_SETTING } from '../../browser/automationsEditorInput.js';
 import { AutomationIsolationModel } from '../../common/isolationGroupModel.js';
