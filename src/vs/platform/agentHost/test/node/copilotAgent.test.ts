@@ -167,7 +167,7 @@ import { AgentBranchNameGenerator, getAgentBranchNameHintFromMessage, normalizeA
 import { getCopilotAutoTier, getCopilotCustomAgents, getCopilotAgentSelectionName, type CopilotSessionLaunchPlan, type IActiveClientSnapshot } from '../../node/copilot/copilotSessionLauncher.js';
 import { getSdkCustomAgentName } from '../../node/copilot/copilotPluginConverters.js';
 import { autoModeTiers, getAdvertisedAutoModeTierSupport, setAdvertisedAutoModeTiers } from '../../common/autoModeTiers.js';
-import { modelConfigurationSourceKey } from '../../common/agentModelConfiguration.js';
+import { ContextSizeConfigKey, modelConfigurationSourceKey } from '../../common/agentModelConfiguration.js';
 import { MODEL_ROUTER_MODEL_SOURCE_FORMAT, readModelRouterDescription } from '../../common/modelRouter.js';
 import { ModelRouterEnabledConfigKey } from '../../common/modelRouterConfig.js';
 import { modelRouterFileModelId } from '../../node/copilot/copilotModelRouterCatalog.js';
@@ -2205,6 +2205,23 @@ suite('CopilotAgent', () => {
 				individualWrites.restore();
 				batchedWrites.restore();
 				mirrorWrites.restore();
+				ref.dispose();
+				await disposeAgent(agent);
+			}
+		});
+
+		test('restores numeric contextSize selections from stored metadata', async () => {
+			const sessionDataService = disposables.add(new TestSessionDataService());
+			const agent = createTestAgent(disposables, { sessionDataService });
+			const session = AgentSession.uri('copilotcli', 'numeric-context-size');
+			const ref = sessionDataService.openDatabase(session);
+			try {
+				await ref.object.setMetadataValues({
+					'copilot.model': JSON.stringify({ id: 'model-1', config: { [ContextSizeConfigKey]: 200_000, thinkingLevel: 'high' } }),
+				});
+				const read = await agent['_readSessionMetadata']({ storage: session, owner: session }, undefined);
+				assert.deepStrictEqual(read.model, { id: 'model-1', config: { [ContextSizeConfigKey]: 200_000, thinkingLevel: 'high' } });
+			} finally {
 				ref.dispose();
 				await disposeAgent(agent);
 			}
