@@ -151,7 +151,7 @@
     },
     {
       "name": "create",
-      "description": "Tool for creating new files.\n* Creates a new file with the specified content at the given path\n* Cannot be used if the specified path already exists\n* Parent directories must exist before creating the file\n* Path *MUST* be absolute",
+      "description": "Tool for creating new files.\n* Creates a new file with the specified content at the given path\n* Cannot be used if the specified path already exists\n* Creates missing parent directories automatically\n* Path *MUST* be absolute",
       "parameters": {
         "type": "object",
         "properties": {

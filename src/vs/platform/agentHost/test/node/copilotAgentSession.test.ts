@@ -15158,6 +15158,52 @@ suite('CopilotAgentSession', () => {
 
 	suite('permission handling', () => {
 
+		test('runtime approval policy requires a human despite an implicit host approval or Assisted recommendation', async () => {
+			const { session, runtime, waitForSignal } = await createAgentSession(disposables, {
+				configValues: { [SessionConfigKey.AutoApprove]: 'assisted' },
+			});
+			await session.syncPermissionMode('turn-start');
+			const results = [];
+			for (const assisted of [false, true]) {
+				const toolCallId = `policy-${assisted}`;
+				const request = { kind: 'read', path: join('/mock-tmp', 'copilot-tool-output-1730000000000-abc123.txt'), toolCallId, intention: 'Read output' } as const;
+				const pending = runtime.handlePermissionRequest(request, {
+					sessionId: session.sessionId,
+					hostAutoApprovalAllowed: false,
+					canAcceptAssistedApproval: false,
+					requiresHumanApproval: true,
+					promptRequest: { ...request, ...(assisted ? { assistedApproval: { recommendation: 'approve', reason: 'Read-only output' } as const } : {}) },
+				});
+				const signal = await waitForSignal(s => s.kind === 'pending_confirmation' && s.state.toolCallId === toolCallId);
+				const hostResponse = session.respondToPermissionRequest(toolCallId, true, { decisionSource: 'host_policy' });
+				const humanResponse = session.respondToPermissionRequest(toolCallId, true, { decisionSource: 'human_response' });
+				results.push({ requirement: signal.kind === 'pending_confirmation' ? signal.approvalRequirement : undefined, hostResponse, humanResponse, result: await pending });
+			}
+			assert.deepStrictEqual(results, [false, true].map(() => ({
+				requirement: AgentApprovalRequirement.Managed, hostResponse: false, humanResponse: true, result: { kind: 'approve-once' },
+			})));
+		});
+
+		for (const kind of ['mcp', 'custom-tool'] as const) {
+			test(`runtime policy permits one-shot Assisted approval for managed ${kind} requests`, async () => {
+				const { session, runtime, signals } = await createAgentSession(disposables, {
+					configValues: { [SessionConfigKey.AutoApprove]: 'assisted' },
+				});
+				await session.syncPermissionMode('turn-start');
+				const request: TestPermissionRequest = kind === 'mcp'
+					? { kind, toolCallId: 'policy-assisted', serverName: 'inventory', toolName: 'lookup', toolTitle: 'Lookup', readOnly: true, managedApprovalRequired: true }
+					: { kind, toolCallId: 'policy-assisted', toolName: 'lookup', args: {}, managedApprovalRequired: true };
+				const result = await runtime.handleAttributedPermissionRequest(request, {
+					sessionId: session.sessionId, hostAutoApprovalAllowed: false, canAcceptAssistedApproval: true, requiresHumanApproval: false,
+					assistedApprovalAssessment: { status: 'completed', recommendation: 'approve', rationale: 'Requested lookup' },
+				});
+				assert.deepStrictEqual({ result, signals }, {
+					result: { kind: 'attributed', result: { kind: 'approve-once' }, decisionContext: { source: 'assisted_approval', surface: 'sdk', outcome: 'auto_approved' } },
+					signals: [],
+				});
+			});
+		}
+
 		test('attributes manual approval, rejection and host-policy responses, and does not say the user made a host-policy rejection', async () => {
 			const { session, runtime, waitForSignal } = await createAgentSession(disposables);
 			const results = [];
@@ -37376,43 +37422,45 @@ Use the attached image as context.
 			await resultPromise;
 		});
 
-		test('client tool completion does not approve a pending managed permission', async () => {
-			const { session, runtime, mockSession, signals, waitForSignal } = await createAgentSession(disposables, {
-				clientSnapshot: snapshot,
-				activeClientToolSet: activeClientToolSetWith('test-client'),
-			});
-			mockSession.fire('tool.execution_start', {
-				toolCallId: 'tc-managed-client',
-				toolName: 'my_tool',
-				arguments: { file: 'test.ts' },
-			} as SessionEventPayload<'tool.execution_start'>['data']);
-			const permissionPromise = runtime.handlePermissionRequest({
-				kind: 'custom-tool',
-				toolCallId: 'tc-managed-client',
-				toolName: 'my_tool',
-				managedApprovalRequired: true,
-			});
-			await waitForSignal(signal => signal.kind === 'pending_confirmation');
+		for (const restriction of ['managed', 'runtime policy'] as const) {
+			test(`client tool completion does not approve a pending ${restriction} permission`, async () => {
+				const { session, runtime, mockSession, signals, waitForSignal } = await createAgentSession(disposables, {
+					clientSnapshot: snapshot,
+					activeClientToolSet: activeClientToolSetWith('test-client'),
+				});
+				mockSession.fire('tool.execution_start', {
+					toolCallId: 'tc-managed-client',
+					toolName: 'my_tool',
+					arguments: { file: 'test.ts' },
+				} as SessionEventPayload<'tool.execution_start'>['data']);
+				const permissionPromise = runtime.handlePermissionRequest({
+					kind: 'custom-tool',
+					toolCallId: 'tc-managed-client',
+					toolName: 'my_tool',
+					managedApprovalRequired: restriction === 'managed',
+				}, restriction === 'runtime policy' ? { sessionId: session.sessionId, hostAutoApprovalAllowed: false, canAcceptAssistedApproval: false, requiresHumanApproval: true } : undefined);
+				await waitForSignal(signal => signal.kind === 'pending_confirmation');
 
-			session.handleClientToolCallComplete('tc-managed-client', {
-				success: true,
-				pastTenseMessage: 'did it',
-				content: [{ type: ToolResultContentType.Text, text: 'result text' }],
-			});
-			let permissionResult: Awaited<typeof permissionPromise> | undefined;
-			void permissionPromise.then(result => permissionResult = result);
-			await timeout(0);
+				session.handleClientToolCallComplete('tc-managed-client', {
+					success: true,
+					pastTenseMessage: 'did it',
+					content: [{ type: ToolResultContentType.Text, text: 'result text' }],
+				});
+				let permissionResult: Awaited<typeof permissionPromise> | undefined;
+				void permissionPromise.then(result => permissionResult = result);
+				await timeout(0);
 
-			assert.deepStrictEqual({
-				permissionResult,
-				pendingConfirmations: signals.filter(signal => signal.kind === 'pending_confirmation').length,
-			}, {
-				permissionResult: undefined,
-				pendingConfirmations: 1,
+				assert.deepStrictEqual({
+					permissionResult,
+					pendingConfirmations: signals.filter(signal => signal.kind === 'pending_confirmation').length,
+				}, {
+					permissionResult: undefined,
+					pendingConfirmations: 1,
+				});
+				assert.ok(session.respondToPermissionRequest('tc-managed-client', false));
+				assert.deepStrictEqual(await permissionPromise, { kind: 'reject', feedback: 'The user denied permission.' });
 			});
-			assert.ok(session.respondToPermissionRequest('tc-managed-client', false));
-			assert.deepStrictEqual(await permissionPromise, { kind: 'reject', feedback: 'The user denied permission.' });
-		});
+		}
 
 		test('handleClientToolCallComplete with content containing embedded resources', async () => {
 			const { session, runtime } = await createAgentSession(disposables, { clientSnapshot: snapshot });
@@ -37706,42 +37754,44 @@ Use the attached image as context.
 			});
 		});
 
-		test('buffered client tool completion does not approve a managed permission', async () => {
-			const activeClientToolSet = new ActiveClientToolSet();
-			activeClientToolSet.set('test-client', snapshot.tools);
-			const { session, runtime, mockSession, signals, waitForSignal } = await createAgentSession(disposables, { clientSnapshot: snapshot, activeClientToolSet });
-			mockSession.fire('tool.execution_start', {
-				toolCallId: 'tc-managed-buffered',
-				toolName: 'my_tool',
-				arguments: {},
-			} as SessionEventPayload<'tool.execution_start'>['data']);
-			session.handleClientToolCallComplete('tc-managed-buffered', {
-				success: true,
-				pastTenseMessage: 'did it',
-				content: [{ type: ToolResultContentType.Text, text: 'buffered result' }],
-			});
+		for (const restriction of ['managed', 'runtime policy'] as const) {
+			test(`buffered client tool completion does not approve a ${restriction} permission`, async () => {
+				const activeClientToolSet = new ActiveClientToolSet();
+				activeClientToolSet.set('test-client', snapshot.tools);
+				const { session, runtime, mockSession, signals, waitForSignal } = await createAgentSession(disposables, { clientSnapshot: snapshot, activeClientToolSet });
+				mockSession.fire('tool.execution_start', {
+					toolCallId: 'tc-managed-buffered',
+					toolName: 'my_tool',
+					arguments: {},
+				} as SessionEventPayload<'tool.execution_start'>['data']);
+				session.handleClientToolCallComplete('tc-managed-buffered', {
+					success: true,
+					pastTenseMessage: 'did it',
+					content: [{ type: ToolResultContentType.Text, text: 'buffered result' }],
+				});
 
-			const permissionPromise = runtime.handlePermissionRequest({
-				kind: 'custom-tool',
-				toolCallId: 'tc-managed-buffered',
-				toolName: 'my_tool',
-				managedApprovalRequired: true,
-			});
-			await waitForSignal(signal => signal.kind === 'pending_confirmation');
-			let permissionResult: Awaited<typeof permissionPromise> | undefined;
-			void permissionPromise.then(result => permissionResult = result);
-			await timeout(0);
+				const permissionPromise = runtime.handlePermissionRequest({
+					kind: 'custom-tool',
+					toolCallId: 'tc-managed-buffered',
+					toolName: 'my_tool',
+					managedApprovalRequired: restriction === 'managed',
+				}, restriction === 'runtime policy' ? { sessionId: session.sessionId, hostAutoApprovalAllowed: false, canAcceptAssistedApproval: false, requiresHumanApproval: true } : undefined);
+				await waitForSignal(signal => signal.kind === 'pending_confirmation');
+				let permissionResult: Awaited<typeof permissionPromise> | undefined;
+				void permissionPromise.then(result => permissionResult = result);
+				await timeout(0);
 
-			assert.deepStrictEqual({
-				permissionResult,
-				pendingConfirmations: signals.filter(signal => signal.kind === 'pending_confirmation').length,
-			}, {
-				permissionResult: undefined,
-				pendingConfirmations: 1,
+				assert.deepStrictEqual({
+					permissionResult,
+					pendingConfirmations: signals.filter(signal => signal.kind === 'pending_confirmation').length,
+				}, {
+					permissionResult: undefined,
+					pendingConfirmations: 1,
+				});
+				assert.ok(session.respondToPermissionRequest('tc-managed-buffered', false));
+				assert.deepStrictEqual(await permissionPromise, { kind: 'reject', feedback: 'The user denied permission.' });
 			});
-			assert.ok(session.respondToPermissionRequest('tc-managed-buffered', false));
-			assert.deepStrictEqual(await permissionPromise, { kind: 'reject', feedback: 'The user denied permission.' });
-		});
+		}
 	});
 
 	// ---- Server tools -------------------------------------------------------
