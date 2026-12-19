@@ -70,18 +70,21 @@ export const githubSlugifier: ISlugifier = new class implements ISlugifier {
 	}
 
 	createBuilder() {
-		const entries = new Map<string, { count: number }>();
+		// Like github-slugger, every slug handed out is recorded, including numbered ones, so that a
+		// heading such as `Foo 1` after two `Foo` headings does not reuse `foo-1`.
+		const occurrences = new Map<string, number>();
 		return {
 			add: (heading: string): ISlug => {
-				const slug = this.fromHeading(heading);
-				const existingSlugEntry = entries.get(slug.value);
-				if (existingSlugEntry) {
-					++existingSlugEntry.count;
-					return this.fromHeading(slug.value + '-' + existingSlugEntry.count);
+				const originalSlug = this.fromHeading(heading).value;
+				let slug = originalSlug;
+				while (occurrences.has(slug)) {
+					const count = occurrences.get(originalSlug)! + 1;
+					occurrences.set(originalSlug, count);
+					slug = `${originalSlug}-${count}`;
 				}
 
-				entries.set(slug.value, { count: 0 });
-				return slug;
+				occurrences.set(slug, 0);
+				return new GithubSlug(slug);
 			}
 		};
 	}
