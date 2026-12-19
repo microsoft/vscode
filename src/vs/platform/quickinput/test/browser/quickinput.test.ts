@@ -198,7 +198,33 @@ suite('QuickInput', () => { // https://github.com/microsoft/vscode/issues/147543
 
 		const pickerBounds = container.getBoundingClientRect();
 		const windowBounds = fixture.getBoundingClientRect();
-		assert.ok(pickerBounds.top >= windowBounds.top && pickerBounds.bottom <= windowBounds.bottom + 1);
+		assert.ok(pickerBounds.top >= windowBounds.top && pickerBounds.bottom <= windowBounds.bottom);
+	});
+
+	test('keeps an open picker inside the window when its list grows', async () => {
+		fixture.style.position = 'relative';
+		fixture.style.width = '600px';
+		fixture.style.height = '300px';
+		controller.layout({ width: 600, height: 300 }, 0);
+		const picker = store.add(controller.createQuickPick());
+		picker.items = [{ label: 'Initial item' }];
+		picker.show();
+		controller.setAlignment({ top: 0.7, left: 0.5 });
+
+		const container = fixture.querySelector<HTMLElement>('.quick-input-widget');
+		assert.ok(container);
+		const initialBounds = container.getBoundingClientRect();
+		const observed = new DeferredPromise<void>();
+		const observer = store.add(new DisposableResizeObserver('QuickInputTest.widget', () => observed.complete(), mainWindow));
+		store.add(observer.observe(container, { box: 'border-box' }));
+		picker.items = Array.from({ length: 20 }, (_, index) => ({ label: `Item ${index}` }));
+		await observed.p;
+
+		const pickerBounds = container.getBoundingClientRect();
+		const windowBounds = fixture.getBoundingClientRect();
+		assert.ok(pickerBounds.height > initialBounds.height);
+		assert.ok(pickerBounds.top < initialBounds.top);
+		assert.ok(pickerBounds.top >= windowBounds.top && pickerBounds.bottom <= windowBounds.bottom);
 	});
 
 	test('Quick Input service keeps selected tree rows in the picker palette while keyboard focus moves', () => {

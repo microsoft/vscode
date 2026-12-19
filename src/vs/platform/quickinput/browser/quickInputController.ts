@@ -1150,7 +1150,7 @@ export class QuickInputController extends Disposable {
 		const container = this.ui.container;
 		const preferredTop = Math.round(this.dimension.height * this.viewState.top);
 		// Do not change the saved position when the rendered content grows.
-		container.style.top = `${Math.max(0, Math.min(preferredTop, this.dimension.height - container.offsetHeight))}px`;
+		container.style.top = `${Math.max(0, Math.min(preferredTop, this.dimension.height - container.getBoundingClientRect().height))}px`;
 	}
 
 	private alignOverlayInput(anchor: IRect): void {
