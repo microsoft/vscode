@@ -33,6 +33,11 @@ export const enum SessionServerToolName {
 	CheckoutPullRequestSession = 'checkout_pr_session',
 }
 
+/** Names of the server tools that act on a chat's changesets. */
+export const enum ChangesetServerToolName {
+	SetChangesBaseBranch = 'set_changes_base_branch',
+}
+
 /**
  * Whether {@link toolName} (a tool name as seen on a tool call) refers to
  * {@link SessionServerToolName.RenameChat}. Accepts both the bare name, as the

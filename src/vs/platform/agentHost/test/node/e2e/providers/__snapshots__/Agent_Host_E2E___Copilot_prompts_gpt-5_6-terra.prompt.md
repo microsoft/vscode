@@ -1364,6 +1364,21 @@
       },
       "strict": false,
       "type": "function"
+    },
+    {
+      "name": "set_changes_base_branch",
+      "description": "Change the base branch that this chat's Branch Changes compare against, or list the branches they can compare against. Use it when you work on a branch stacked on another branch, such as after creating a branch from a feature branch or opening a pull request whose base is not the default branch, so Branch Changes show only this branch's own changes: set it to the branch this branch is based on, or to the pull request's base branch. Without `ref`, nothing changes and it returns the current base, the default base and the most recently committed branches. Only Branch Changes and their base branch label change; no Git branch, commit or pull request is modified. The base is unavailable in a chat that works in several folders or in no Git repository. Setting the current base again changes nothing.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "ref": {
+            "type": "string",
+            "description": "The branch to compare against: a full ref such as refs/heads/feature or refs/remotes/origin/feature, or a branch name such as feature or origin/feature, which prefers a local branch. Omit to list the branches."
+          }
+        }
+      },
+      "strict": false,
+      "type": "function"
     }
   ],
   "reasoning": {
