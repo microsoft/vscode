@@ -5,7 +5,7 @@
 
 import * as vscode from 'vscode';
 import { CancellationToken, LanguageModelChatMessage, LanguageModelChatMessage2, LanguageModelResponsePart2, Progress, ProvideLanguageModelChatResponseOptions } from 'vscode';
-import { AzureAuthMode, ConfigKey, IConfigurationService } from '../../../platform/configuration/common/configurationService';
+import { AzureAuthMode, ConfigKey, ConfigTarget, IConfigurationService } from '../../../platform/configuration/common/configurationService';
 import { isEndpointEditToolName, ModelSupportedEndpoint } from '../../../platform/endpoint/common/endpointProvider';
 import { IVSCodeExtensionContext } from '../../../platform/extContext/common/extensionContext';
 import { ILogService } from '../../../platform/log/common/logService';
@@ -81,7 +81,9 @@ export class AzureBYOKModelProvider extends AbstractCustomOAIBYOKModelProvider {
 	// TODO: Remove this after 6 months
 	private async migrateExistingConfigs(): Promise<void> {
 		await this.migrateConfig(ConfigKey.Deprecated.AzureModels, AzureBYOKModelProvider.providerName, AzureBYOKModelProvider.providerName);
-		await this._configurationService.setConfig(ConfigKey.Deprecated.AzureAuthType, undefined);
+		if (this._configurationService.inspectConfig(ConfigKey.Deprecated.AzureAuthType)?.globalValue !== undefined) {
+			await this._configurationService.setConfig(ConfigKey.Deprecated.AzureAuthType, undefined, ConfigTarget.Global);
+		}
 	}
 
 	protected override resolveUrl(modelId: string, url: string): string {

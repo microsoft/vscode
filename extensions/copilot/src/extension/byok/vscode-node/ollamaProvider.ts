@@ -2,7 +2,7 @@
  *  Copyright (c) Microsoft Corporation. All rights reserved.
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
-import { ConfigKey, IConfigurationService } from '../../../platform/configuration/common/configurationService';
+import { ConfigKey, ConfigTarget, IConfigurationService } from '../../../platform/configuration/common/configurationService';
 import { IChatModelInformation } from '../../../platform/endpoint/common/endpointProvider';
 import { ILogService } from '../../../platform/log/common/logService';
 import { IFetcherService } from '../../../platform/networking/common/fetcherService';
@@ -69,19 +69,12 @@ export class OllamaLMProvider extends AbstractOpenAICompatibleLMProvider<OllamaC
 	}
 
 	private async migrateConfig(): Promise<void> {
-		const baseUrl = this.getBaseUrlFromSettings();
+		const baseUrl = this._configurationService.inspectConfig(ConfigKey.Deprecated.OllamaEndpoint)?.globalValue;
 		if (!baseUrl) {
 			return;
 		}
 		await this.configureDefaultGroupIfExists(this._name, { url: baseUrl });
-		await this._configurationService.setConfig(ConfigKey.Deprecated.OllamaEndpoint, undefined);
-	}
-
-	private getBaseUrlFromSettings(): string | undefined {
-		if (this._configurationService.isConfigured(ConfigKey.Deprecated.OllamaEndpoint)) {
-			return this._configurationService.getConfig(ConfigKey.Deprecated.OllamaEndpoint);
-		}
-		return undefined;
+		await this._configurationService.setConfig(ConfigKey.Deprecated.OllamaEndpoint, undefined, ConfigTarget.Global);
 	}
 
 	protected override async getAllModels(silent: boolean, apiKey: string | undefined, config: OllamaConfig | undefined): Promise<OpenAICompatibleLanguageModelChatInformation<OllamaConfig>[]> {
