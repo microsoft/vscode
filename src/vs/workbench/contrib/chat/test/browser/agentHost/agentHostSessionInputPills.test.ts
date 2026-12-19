@@ -3878,6 +3878,33 @@ suite('AgentHostSessionInputPills', () => {
 		});
 	});
 
+	test('includes browsers owned by nested tool-origin chats', () => {
+		const sessionResource = URI.parse('vscode-chat-session://agent-host/session');
+		const backendSession = URI.parse('ahp-session://host/session');
+		const rootChat = buildDefaultChatUri(backendSession);
+		const childChat = buildSubagentChatUri(backendSession, 'tool-1');
+		const grandchildChat = buildSubagentChatUri(backendSession, 'tool-2');
+		const state = upcastPartial<SessionState>({
+			defaultChat: rootChat,
+			chats: [
+				upcastPartial<ChatSummary>({ resource: grandchildChat, origin: { kind: ChatOriginKind.Tool, chat: childChat, toolCallId: 'tool-2' } }),
+				// A cycle must not loop forever.
+				upcastPartial<ChatSummary>({ resource: childChat, origin: { kind: ChatOriginKind.Tool, chat: grandchildChat, toolCallId: 'tool-1' } }),
+				upcastPartial<ChatSummary>({ resource: childChat, origin: { kind: ChatOriginKind.Tool, chat: rootChat, toolCallId: 'tool-1' } }),
+			],
+		});
+
+		const ownerIds = getAgentHostSessionBrowserOwnerIds(sessionResource, state, state.defaultChat);
+		// The agent host stamps a subagent's owner with the session's own query fields kept.
+		const queriedSessionResource = sessionResource.with({ query: 'view=main' });
+		const queriedOwnerIds = getAgentHostSessionBrowserOwnerIds(queriedSessionResource, state, state.defaultChat);
+
+		assert.deepStrictEqual({
+			nested: ['subagent/tool-1', 'subagent/tool-2'].map(chatId => ownerIds.has(sessionResource.with({ fragment: chatId, query: null }).toString())),
+			withQuery: ['subagent/tool-1', 'subagent/tool-2'].map(chatId => queriedOwnerIds.has(queriedSessionResource.with({ fragment: chatId }).toString())),
+		}, { nested: [true, true], withQuery: [true, true] });
+	});
+
 	test('includes browsers owned by opaque tool-origin chat URIs', () => {
 		const sessionResource = URI.parse('remote-server-agent:/session');
 		const parentChat = 'vendor-chat:/conversations/main';

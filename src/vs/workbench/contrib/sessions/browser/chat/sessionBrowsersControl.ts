@@ -6,6 +6,7 @@
 import { Codicon } from '../../../../../base/common/codicons.js';
 import { Disposable, DisposableStore, MutableDisposable } from '../../../../../base/common/lifecycle.js';
 import { derived, derivedOpts, IObservable, IReader, observableSignal, observableValue } from '../../../../../base/common/observable.js';
+import { ResourceSet } from '../../../../../base/common/map.js';
 import { isEqual } from '../../../../../base/common/resources.js';
 import { localize } from '../../../../../nls.js';
 import { BrowserEditorInput } from '../../../browserView/common/browserEditorInput.js';
@@ -116,8 +117,17 @@ export class SessionBrowsersControl extends Disposable {
 
 	private _collectOwnerIds(session: ISession, chat: IChat, reader: IReader): ReadonlySet<string> {
 		const ownerIds = new Set<string>([chat.resource.toString()]);
-		for (const candidate of session.chats.read(reader)) {
-			if (candidate.origin?.kind === ChatOriginKind.Tool && candidate.origin.parentChat && isEqual(candidate.origin.parentChat, chat.resource)) {
+		const chats = session.chats.read(reader);
+		// Subagents can start subagents, so walk all tool-origin descendants, guarding against cycles.
+		const visited = new ResourceSet([chat.resource]);
+		const pending = [chat.resource];
+		for (let parent = pending.shift(); parent; parent = pending.shift()) {
+			for (const candidate of chats) {
+				if (candidate.origin?.kind !== ChatOriginKind.Tool || !isEqual(candidate.origin.parentChat, parent) || visited.has(candidate.resource)) {
+					continue;
+				}
+				visited.add(candidate.resource);
+				pending.push(candidate.resource);
 				ownerIds.add(candidate.resource.toString());
 			}
 		}
