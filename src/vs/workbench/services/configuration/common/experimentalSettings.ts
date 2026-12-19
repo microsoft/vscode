@@ -5,7 +5,7 @@
 
 import { Emitter, Event } from '../../../../base/common/event.js';
 import { Disposable } from '../../../../base/common/lifecycle.js';
-import { RunOnceScheduler } from '../../../../base/common/async.js';
+import { DeferredPromise, RunOnceScheduler } from '../../../../base/common/async.js';
 import { createDecorator } from '../../../../platform/instantiation/common/instantiation.js';
 import { InstantiationType, registerSingleton } from '../../../../platform/instantiation/common/extensions.js';
 
@@ -18,6 +18,10 @@ export interface IExperimentalSettingsService {
 	readonly onDidChangeAssignments: Event<ReadonlySet<string>>;
 	/** Fires with the keyed experiment setting for which new keys were requested. */
 	readonly onDidRequestKeys: Event<string>;
+
+	/** Resolves after the initial experiment defaults replace the cached defaults, even if no setting changed. */
+	readonly whenInitialDefaultsApplied: Promise<void>;
+	markInitialDefaultsApplied(): void;
 
 	/** Whether this window resolved a real ExP assignment for the setting, or for any key of a keyed setting, independent of its effective value. */
 	hasAssignment(setting: string): boolean;
@@ -39,6 +43,9 @@ export interface IExperimentalSettingsService {
 export class ExperimentalSettingsService extends Disposable implements IExperimentalSettingsService {
 	declare readonly _serviceBrand: undefined;
 
+	private readonly initialDefaultsApplied = new DeferredPromise<void>();
+	readonly whenInitialDefaultsApplied = this.initialDefaultsApplied.p;
+
 	private readonly assignments = new Set<string>();
 	private readonly requestedKeys = new Map<string, Set<string>>();
 	private pendingChanges = new Set<string>();
@@ -51,6 +58,10 @@ export class ExperimentalSettingsService extends Disposable implements IExperime
 		this.pendingChanges = new Set();
 		this._onDidChangeAssignments.fire(changes);
 	}, 0));
+
+	markInitialDefaultsApplied(): void {
+		this.initialDefaultsApplied.complete();
+	}
 
 	hasAssignment(setting: string): boolean {
 		return this.assignments.has(setting);
