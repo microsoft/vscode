@@ -19,7 +19,7 @@ import { Color } from '../../../../../base/common/color.js';
 import { IMarkdownString, MarkdownString } from '../../../../../base/common/htmlContent.js';
 import { findOnboardingTarget, markOnboardingTarget, resolveOnboardingTarget } from '../../../../../workbench/contrib/onboarding/browser/spotlight/onboardingTarget.js';
 import { Emitter, Event } from '../../../../../base/common/event.js';
-import { extractChatReferenceDropData } from '../../../../../platform/dnd/browser/dnd.js';
+import { extractChatReferenceDropData, LocalSelectionTransfer } from '../../../../../platform/dnd/browser/dnd.js';
 import { ExtUri, extUriBiasedIgnorePathCase, isEqual } from '../../../../../base/common/resources.js';
 import { DisposableStore, toDisposable } from '../../../../../base/common/lifecycle.js';
 import { KeyCode, KeyMod } from '../../../../../base/common/keyCodes.js';
@@ -46,6 +46,7 @@ import { IContextKeyService } from '../../../../../platform/contextkey/common/co
 import { IContextMenuDelegate } from '../../../../../base/browser/contextmenu.js';
 import { IContextMenuMenuDelegate, IContextMenuService, IContextViewDelegate, IContextViewService } from '../../../../../platform/contextview/browser/contextView.js';
 import { AppearanceCustomization } from '../../../../../workbench/browser/appearanceCustomization/appearanceCustomization.js';
+import { DraggedEditorIdentifier } from '../../../../../workbench/browser/dnd.js';
 import { IConfigurationChangeEvent, IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { IHoverService } from '../../../../../platform/hover/browser/hover.js';
 import { HoverService } from '../../../../../platform/hover/browser/hoverService.js';
@@ -70,12 +71,14 @@ import { TestExperimentTriggerTelemetryService } from '../../../../../platform/t
 import { ColorScheme } from '../../../../../platform/theme/common/theme.js';
 import { IThemeService } from '../../../../../platform/theme/common/themeService.js';
 import { TestColorTheme, TestThemeService } from '../../../../../platform/theme/test/common/testThemeService.js';
+import { CanvasInput, ICanvasContextService } from '../../../../../workbench/contrib/canvases/common/canvas.js';
 import { IAutomationDescriptor, IAutomationRun } from '../../../../../workbench/contrib/chat/common/automations/automation.js';
 import { IAutomationService } from '../../../../../workbench/contrib/chat/common/automations/automationService.js';
 import { ChatAutomationsEnabledContext } from '../../../../../workbench/contrib/chat/common/automations/automationsEnabled.js';
 import { ChatContextKeys } from '../../../../../workbench/contrib/chat/common/actions/chatContextKeys.js';
 import { SessionSummaryHoverWidget } from '../../../../../workbench/contrib/chat/browser/agentSessions/sessionSummaryHover.js';
 import { AICustomizationManagementEditorInput } from '../../../../../workbench/contrib/chat/browser/aiCustomization/aiCustomizationManagementEditorInput.js';
+import { IEditorGroupsService } from '../../../../../workbench/services/editor/common/editorGroupsService.js';
 import { IEditorService } from '../../../../../workbench/services/editor/common/editorService.js';
 import { NotificationService } from '../../../../../workbench/services/notification/common/notificationService.js';
 import { SpotlightPresentation } from '../../../../../workbench/contrib/onboarding/browser/spotlight/spotlightPresentation.js';
@@ -83,7 +86,7 @@ import { ISpotlightPayload, SPOTLIGHT_PRESENTATION_KIND } from '../../../../../w
 import { OnboardingOutcome } from '../../../../../workbench/contrib/onboarding/common/onboardingScenario.js';
 import { onboardingScenarioRegistry } from '../../../../../workbench/contrib/onboarding/common/onboardingRegistry.js';
 import { IOnboardingScenarioService, ONBOARDING_ENABLED_CONFIG } from '../../../../../workbench/contrib/onboarding/common/onboardingScenarioService.js';
-import { TestHostService, TestLayoutService, TestQuickInputService } from '../../../../../workbench/test/browser/workbenchTestServices.js';
+import { TestEditorGroupsService, TestEditorGroupView, TestEditorInput, TestHostService, TestLayoutService, TestQuickInputService } from '../../../../../workbench/test/browser/workbenchTestServices.js';
 import { TestProductService } from '../../../../../workbench/test/common/workbenchTestServices.js';
 import { IPreferencesService } from '../../../../../workbench/services/preferences/common/preferences.js';
 import '../../../../../workbench/browser/actions/listCommands.js';
@@ -91,7 +94,8 @@ import { AgentMergeSessionState } from '../../../../../platform/agentHost/common
 import { MessageKind } from '../../../../../platform/agentHost/common/state/protocol/state.js';
 import { getSessionChatDragData, isSessionChatDrag, SessionsDataTransfers } from '../../../../../workbench/contrib/sessions/browser/dnd.js';
 import { IsPhoneLayoutContext, SessionIsArchivedContext, SessionSupportsMultipleChatsContext } from '../../../../../workbench/contrib/sessions/common/contextkeys.js';
-import { ICanvas } from '../../../../../workbench/common/canvasReference.js';
+import { ICanvas, ICanvasReference } from '../../../../../workbench/common/canvasReference.js';
+import { EditorInput } from '../../../../../workbench/common/editor/editorInput.js';
 import { IsSessionsWindowContext, WorkbenchModeContext, WorkbenchScopeContext } from '../../../../../workbench/common/contextkeys.js';
 import { ACKNOWLEDGE_INBOX_SESSION_COMMAND_ID, ARCHIVE_CHAT_COMMAND_ID, ARCHIVE_SESSION_COMMAND_ID, ARCHIVE_SESSION_GROUP_COMMAND_ID, ARCHIVE_SESSIONS_WITH_UNDO_COMMAND_ID, SHOW_SESSION_APPLICATION_FILTERS_COMMAND_ID, UNARCHIVE_CHAT_COMMAND_ID } from '../../../../../workbench/contrib/sessions/common/sessionCommands.js';
 import { getSessionApplication } from '../../../../../workbench/services/sessions/common/sessionApplication.js';
@@ -14804,6 +14808,110 @@ suite('Sessions - SessionsList', () => {
 			assert.ok(target);
 			return drag(source, target, container);
 		}
+
+		suite('dragging canvas tabs', () => {
+			function renderCanvases(navigation: boolean, maxPins: number) {
+				const harness = createListHarness(disposables, [], instantiationService => {
+					ChatContextKeys.enabled.bindTo(instantiationService.get(IContextKeyService)).set(true);
+					void (instantiationService.get(IConfigurationService) as TestConfigurationService).setUserConfiguration(SESSIONS_LIST_CANVASES_SECTION_SETTING, true);
+					const otherWindowGroup = new TestEditorGroupView(2);
+					otherWindowGroup.windowId = mainWindow.vscodeWindowId + 1;
+					instantiationService.stub(IEditorGroupsService, new TestEditorGroupsService([new TestEditorGroupView(1), otherWindowGroup]));
+					instantiationService.stub(ICanvasContextService, {});
+				});
+				const canvas = (id: string) => harness.store.add(harness.instantiationService.createInstance(CanvasInput, {
+					providerId: 'test', session: URI.parse('test-session:/one'), chat: URI.parse('test-chat:/main'), canvas: URI.parse(`ahp-canvas:/${id}`),
+				}, undefined));
+				const file = harness.store.add(new TestEditorInput(URI.file('/file.txt'), 'test'));
+				const attempts: ICanvasReference[] = [];
+				const entries = observableValue<readonly IPinnedCanvas[]>(disposables, []);
+				const navigationContainer = harness.createContainer();
+				const listContainer = harness.createContainer();
+				const list = harness.store.add(harness.instantiationService.createInstance(SessionsList, listContainer, {
+					grouping: () => SessionsGrouping.Date,
+					sorting: () => SessionsSorting.Created,
+					showNavigationShortcuts: () => navigation,
+					navigationContainer,
+					pinnedCanvases: upcastPartial<IPinnedCanvasService>({
+						enabled: constObservable(true),
+						entries,
+						selected: constObservable(undefined),
+						isPinned: reference => entries.get().some(pin => pin.reference.get() === reference),
+						pin: reference => {
+							attempts.push(reference);
+							if (entries.get().length >= maxPins) {
+								return false;
+							}
+							const pin = upcastPartial<IPinnedCanvas>({
+								id: reference.canvas.path, title: constObservable(reference.canvas.path), reference: constObservable(reference),
+								state: constObservable(PinnedCanvasState.Live), chatTitle: constObservable(undefined), canvas: constObservable(undefined),
+							});
+							entries.set([...entries.get(), pin], undefined);
+							return true;
+						},
+					}),
+					onSessionOpen: () => { },
+				}));
+				list.layout(300, 400);
+				const container = navigation ? navigationContainer : listContainer;
+				return { canvas, file, attempts, container, header: () => sectionRow(container, 'Canvases') };
+			}
+
+			function dragEditors(target: HTMLElement, editors: EditorInput[], options: { groupId?: number; cancel?: boolean } = {}): boolean {
+				const transfer = LocalSelectionTransfer.getInstance<DraggedEditorIdentifier>();
+				const list = target.closest('.monaco-list')!;
+				const init = { bubbles: true, cancelable: true, dataTransfer: new DataTransfer() };
+				transfer.setData(editors.map(editor => new DraggedEditorIdentifier({ editor, groupId: options.groupId ?? 1 })), DraggedEditorIdentifier.prototype);
+				try {
+					target.dispatchEvent(new DragEvent('dragover', init));
+					const highlighted = !!target.closest('.monaco-list-row.drop-target');
+					if (!options.cancel) {
+						target.dispatchEvent(new DragEvent('drop', init));
+					}
+					return highlighted;
+				} finally {
+					transfer.clearData(DraggedEditorIdentifier.prototype);
+					list.dispatchEvent(new DragEvent('dragend', init));
+				}
+			}
+
+			for (const navigation of [true, false]) {
+				const layout = navigation ? 'navigation' : 'tree';
+
+				test(`${layout}: pins onto the empty section, skips duplicate tabs and expands on partial success`, () => {
+					const { canvas, file, attempts, container, header } = renderCanvases(navigation, 3);
+					const [plan, notes, preview, rejected, skipped] = ['plan', 'notes', 'preview', 'rejected', 'skipped'].map(canvas);
+					dragEditors(navigation ? header() : container.querySelector<HTMLElement>('.session-placeholder-label')!, [plan]);
+					const pinRow = container.querySelector<HTMLElement>('.session-section-pinned-canvas')!;
+					const feedback = [dragEditors(pinRow, [file]), dragEditors(pinRow, [plan]), dragEditors(pinRow, [notes])];
+					clickRow(header());
+					const collapsed = header().getAttribute('aria-expanded');
+					dragEditors(header(), [file, plan, preview, preview, rejected, skipped]);
+
+					assert.deepStrictEqual({
+						feedback, attempts, collapsed, expanded: header().getAttribute('aria-expanded'),
+						pins: container.querySelectorAll('.session-section-pinned-canvas').length,
+					}, {
+						feedback: [false, false, true],
+						attempts: [plan.reference, notes.reference, preview.reference, rejected.reference],
+						collapsed: 'false', expanded: 'true', pins: 3,
+					});
+				});
+
+				test(`${layout}: ignores missing or foreign groups and cancelled drags, and stays collapsed when pinning fails`, () => {
+					const { canvas, attempts, header } = renderCanvases(navigation, 0);
+					const plan = canvas('plan');
+					clickRow(header());
+					dragEditors(header(), [plan], { groupId: 2 });
+					dragEditors(header(), [plan], { groupId: 3 });
+					dragEditors(header(), [plan], { cancel: true });
+					assert.deepStrictEqual(attempts, []);
+					dragEditors(header(), [plan]);
+
+					assert.deepStrictEqual({ attempts, expanded: header().getAttribute('aria-expanded') }, { attempts: [plan.reference], expanded: 'false' });
+				});
+			}
+		});
 
 		suite('dragging a grouped session out of its group', () => {
 			const group: ISessionGroup = { id: 'group-1', name: 'My Group', createdAt: 1 };
