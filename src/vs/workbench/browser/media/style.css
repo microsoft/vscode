@@ -3,6 +3,9 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+/* This file owns the workbench theme color-scheme rules that components inherit. */
+/* stylelint-disable workbench-color-scheme */
+
 /* Animations */
 
 @keyframes fadeIn { from { opacity: 0; } to { opacity: 1; } }
@@ -74,6 +77,21 @@ body {
 	/* Panel depth shadows cast onto the editor surface */
 	--vscode-shadow-depth-x: 5px 0 10px -4px rgba(0, 0, 0, 0.05);
 	--vscode-shadow-depth-y: 0 5px 10px -4px rgba(0, 0, 0, 0.04);
+}
+
+.monaco-workbench.vs-dark,
+.monaco-workbench.hc-black {
+	color-scheme: only dark;
+}
+
+.monaco-workbench.vs,
+.monaco-workbench.hc-light {
+	color-scheme: only light;
+}
+
+/* Preserve the default scheme of embedded documents and transparent webview frames. */
+.monaco-workbench iframe {
+	color-scheme: normal;
 }
 
 /* Scoped to the sashes: inherited custom properties on the root would restyle the whole workbench on every toggle. */
