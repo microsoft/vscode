@@ -119,10 +119,21 @@ export class ExpConfig {
 
 	constructor(
 		variables: Partial<Record<ExpTreatmentVariables, ExpTreatmentVariableValue>>,
-		features: string
+		features: string,
+		private readonly onVariableRead?: (name: ExpTreatmentVariables, value: ExpTreatmentVariableValue | undefined) => void
 	) {
 		this.variables = variables;
 		this.features = features;
+	}
+
+	/**
+	 * Reads a variable that controls behavior, which reports an exposure. Code that only enumerates or copies
+	 * `variables` must not use it.
+	 */
+	getVariable(name: ExpTreatmentVariables): ExpTreatmentVariableValue | undefined {
+		const value = this.variables[name];
+		this.onVariableRead?.(name, value);
+		return value;
 	}
 
 	static createEmptyConfig() {

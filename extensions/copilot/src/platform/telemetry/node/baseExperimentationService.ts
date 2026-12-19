@@ -13,7 +13,8 @@ import { ICopilotTokenStore } from '../../authentication/common/copilotTokenStor
 import { IConfigurationService } from '../../configuration/common/configurationService';
 import { IVSCodeExtensionContext } from '../../extContext/common/extensionContext';
 import { ILogService } from '../../log/common/logService';
-import { IExperimentationService, TreatmentsChangeEvent } from '../common/nullExperimentationService';
+import { ExperimentExposureLogger, ExposureGate, IExposureScope } from '../common/experimentExposure';
+import { IExposureReportingExperimentationService, TreatmentExposureReporter, TreatmentsChangeEvent } from '../common/nullExperimentationService';
 
 /**
  * Scope prefix that the new TAS assignments endpoint (`/api/v1/assignments`) prepends to the
@@ -182,7 +183,7 @@ class RevocableMemento implements vscode.Memento {
 
 export type TASClientDelegateFn = (memento: vscode.Memento, userInfoStore: UserInfoStore, gate: RevocationGate) => ITASExperimentationService;
 
-export class BaseExperimentationService extends Disposable implements IExperimentationService {
+export class BaseExperimentationService extends Disposable implements IExposureReportingExperimentationService {
 
 	declare _serviceBrand: undefined;
 	private readonly _refreshTimer = this._register(new IntervalTimer());
@@ -198,6 +199,8 @@ export class BaseExperimentationService extends Disposable implements IExperimen
 	private readonly _delegateFn: TASClientDelegateFn;
 	private readonly _globalState: vscode.Memento;
 	private _delegateGeneration = 0;
+	private _delegateRead = false;
+	private readonly _exposureLogger = this._register(new MutableDisposable<ExperimentExposureLogger>());
 
 	protected _onDidTreatmentsChange = this._register(new Emitter<TreatmentsChangeEvent>());
 	readonly onDidTreatmentsChange = this._onDidTreatmentsChange.event;
@@ -237,6 +240,7 @@ export class BaseExperimentationService extends Disposable implements IExperimen
 
 	private _createDelegate(): ITASExperimentationService {
 		const generation = ++this._delegateGeneration;
+		this._delegateRead = false;
 		const gate = new RevocationGate();
 		const memento = new RevocableMemento(this._globalState, gate);
 		const delegate = this._delegateFn(memento, this._userInfoStore, gate);
@@ -267,6 +271,10 @@ export class BaseExperimentationService extends Disposable implements IExperimen
 		this._delegate = this._createDelegate();
 	}
 
+	protected enableExposureEvents(logger: ExperimentExposureLogger): void {
+		this._exposureLogger.value = logger;
+	}
+
 	private _signalTreatmentsChangeEvent = () => {
 		const affectedTreatmentVariables: string[] = [];
 		for (const [key, previousValue] of this._previouslyReadTreatments) {
@@ -293,9 +301,57 @@ export class BaseExperimentationService extends Disposable implements IExperimen
 	}
 
 	getTreatmentVariable<T extends boolean | number | string>(name: string): T | undefined {
+		const result = this.peekTreatmentVariable<T>(name);
+		if (name !== ExposureGate) {
+			this._reportExposure(this._getExposureScope(), name, result);
+		}
+		return result;
+	}
+
+	peekTreatmentVariable<T extends boolean | number | string>(name: string): T | undefined {
 		const result = this._readTreatmentVariable<T>(name);
 		this._previouslyReadTreatments.set(name, result);
 		return result;
+	}
+
+	createExposureReporter(): TreatmentExposureReporter {
+		const scope = this._getExposureScope();
+		return (name, value) => this._reportExposure(scope, name, value);
+	}
+
+	/** Sends the reads kept until the tracking ID and assignment context were known. */
+	protected flushExposures(): void {
+		// Deferred so that the listeners that update the tracking ID and assignment context run first.
+		queueMicrotask(() => {
+			if (!this._store.isDisposed) {
+				this._flushPendingExposures();
+			}
+		});
+	}
+
+	private _reportExposure(scope: IExposureScope | undefined, name: string, value: boolean | number | string | undefined): void {
+		const logger = this._exposureLogger.value;
+		if (logger) {
+			logger.report(scope, name, value);
+			// A snapshot taken before they were known can be reported after.
+			this._flushPendingExposures();
+		}
+	}
+
+	private _flushPendingExposures(): void {
+		// Only once something else has read the delegate: reading it stops it from installing an unforced fetch.
+		if (this._delegateRead) {
+			this._exposureLogger.value?.flush(name => this._readTreatmentVariable(name));
+		}
+	}
+
+	private _getExposureScope(): IExposureScope | undefined {
+		const scope = this._exposureLogger.value?.createScope();
+		// Without a tracking ID or assignment context the read is kept, and the gate checked, until both are known.
+		if (scope?.trackingId && scope.assignmentContext && this._readTreatmentVariable(ExposureGate) !== true) {
+			return undefined;
+		}
+		return scope;
 	}
 
 	/**
@@ -307,6 +363,7 @@ export class BaseExperimentationService extends Disposable implements IExperimen
 	 * legacy-only treatments from the bare key.
 	 */
 	private _readTreatmentVariable<T extends boolean | number | string>(name: string): T | undefined {
+		this._delegateRead = true;
 		let result = this._delegate.getTreatmentVariable('vscode', `${ASSIGNMENTS_SCOPE_PREFIX}${name}`) as T | undefined;
 		if (result === undefined) {
 			result = this._delegate.getTreatmentVariable('vscode', name) as T | undefined;

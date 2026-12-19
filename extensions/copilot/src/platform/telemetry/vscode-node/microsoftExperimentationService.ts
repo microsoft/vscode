@@ -20,7 +20,8 @@ import { IVSCodeExtensionContext } from '../../extContext/common/extensionContex
 import { ILogService } from '../../log/common/logService';
 import { IFetcherService } from '../../networking/common/fetcherService';
 import { FetcherService } from '../../networking/vscode-node/fetcherServiceImpl';
-import { IExperimentationTelemetry, ITelemetryService } from '../common/telemetry';
+import { ExperimentExposureLogger } from '../common/experimentExposure';
+import { createTrackingIdGetter, IExperimentationTelemetry, ITelemetryService } from '../common/telemetry';
 import { BaseExperimentationService, RevocationGate, UserInfoStore } from '../node/baseExperimentationService';
 import { createSignedOutAssignmentsFetch, createTasFetch, SIGNED_OUT_ASSIGNMENTS_ENDPOINTS } from './tasFetch';
 
@@ -313,9 +314,15 @@ export class MicrosoftExperimentationService extends BaseExperimentationService 
 		};
 		let assignments = getAssignments();
 		let self: MicrosoftExperimentationService | undefined = undefined;
+		let assignmentContext = '';
+		let cachedFor: { readonly trackingId: string | undefined } | undefined;
+		const getTrackingId = () => copilotTokenStore.authenticationState === 'signedIn' ? copilotTokenStore.copilotToken?.getTokenValue('tid') : undefined;
 		const delegateFn = (memento: vscode.Memento, userInfoStore: UserInfoStore, gate: RevocationGate) => {
-			const wrappedMemento = new ExpMementoWrapper(memento, envService);
+			let loadedCacheFor: { readonly trackingId: string | undefined } | undefined;
+			const wrappedMemento = new ExpMementoWrapper(memento, getTrackingId, trackingId => loadedCacheFor = { trackingId }, envService);
 			const snapshot = assignments;
+			assignmentContext = '';
+			cachedFor = undefined;
 			// Route both the legacy (GET) and assignments (POST) requests through the extension's
 			// fetcher service so they get proxy handling, retries/fallback, and the standard user-agent.
 			const tasFetch = createTasFetch(fetcherService);
@@ -325,7 +332,13 @@ export class MicrosoftExperimentationService extends BaseExperimentationService 
 				targetPopulation,
 				// Wrapped per generation so a superseded delegate's in-flight fetch cannot write
 				// telemetry (e.g. overwrite `abexp.assignmentcontext`) after being replaced.
-				telemetry: new RevocableExpTelemetry(telemetryService, gate),
+				telemetry: new RevocableExpTelemetry(telemetryService, gate, context => {
+					// The delegate's first assignment context is the one it loaded from its cache.
+					cachedFor = loadedCacheFor;
+					loadedCacheFor = undefined;
+					assignmentContext = context;
+					self?.flushExposures();
+				}),
 				memento: wrappedMemento,
 				filterProviders: [
 					new GitHubAccountFilterProvider(userInfoStore, logService),
@@ -352,6 +365,18 @@ export class MicrosoftExperimentationService extends BaseExperimentationService 
 		super(delegateFn, context, copilotTokenStore, configurationService, logService);
 
 		self = this; // This is now fully initialized.
+
+		// Exposures are sent only once the telemetry senders attach the signed-in account's tracking ID.
+		const getSenderTrackingId = createTrackingIdGetter(copilotTokenStore);
+		const getExposureTrackingId = () => {
+			const trackingId = getTrackingId();
+			return trackingId && trackingId === getSenderTrackingId() ? trackingId : undefined;
+		};
+		this._register(copilotTokenStore.onDidStoreUpdate(() => this.flushExposures()));
+		this._register(copilotTokenStore.onDidChangeAuthenticationState(() => this.flushExposures()));
+		this.enableExposureEvents(new ExperimentExposureLogger(telemetryService, logService, getExposureTrackingId,
+			// Assignments cached for another account are not attributed to this one until fetched ones replace them.
+			() => !cachedFor || cachedFor.trackingId === getExposureTrackingId() ? assignmentContext : ''));
 
 		const legacyAccountFilterProvider = new GitHubAccountFilterProvider(this._userInfoStore, logService);
 		let legacyAccountFilters = legacyAccountFilterProvider.getFilters();
@@ -385,6 +410,7 @@ class RevocableExpTelemetry implements IExperimentationTelemetry {
 	constructor(
 		private readonly _actual: IExperimentationTelemetry,
 		private readonly _gate: RevocationGate,
+		private readonly _onAssignmentContext: (assignmentContext: string) => void,
 	) { }
 
 	setSharedProperty(name: string, value: string): void {
@@ -392,6 +418,9 @@ class RevocableExpTelemetry implements IExperimentationTelemetry {
 			return;
 		}
 		this._actual.setSharedProperty(name, value);
+		if (name === 'abexp.assignmentcontext') {
+			this._onAssignmentContext(value);
+		}
 	}
 
 	postEvent(eventName: string, props: Map<string, string>): void {
@@ -406,6 +435,8 @@ class ExpMementoWrapper implements vscode.Memento {
 
 	constructor(
 		private readonly _actual: vscode.Memento,
+		private readonly _getTrackingId: () => string | undefined,
+		private readonly _onDidLoad: (trackingId: string | undefined) => void,
 		@IEnvService private readonly _envService: IEnvService
 	) {
 	}
@@ -431,6 +462,7 @@ class ExpMementoWrapper implements vscode.Memento {
 			// The value is too old, so ignore it.
 			return defaultValue;
 		}
+		this._onDidLoad(value.trackingId);
 		return value.value as T;
 	}
 
@@ -440,6 +472,7 @@ class ExpMementoWrapper implements vscode.Memento {
 			$$$isWrappedExpValue: true,
 			savedDateTime: (new Date()).toISOString(),
 			extensionVersion: this._envService.getVersion(),
+			trackingId: this._getTrackingId(),
 			value
 		};
 		return this._actual.update(key, wrapped);
@@ -454,6 +487,7 @@ interface IWrappedExpValue {
 	$$$isWrappedExpValue: true;
 	savedDateTime: string;
 	extensionVersion: string;
+	trackingId?: string;
 	// eslint-disable-next-line @typescript-eslint/no-explicit-any
 	value: any;
 }

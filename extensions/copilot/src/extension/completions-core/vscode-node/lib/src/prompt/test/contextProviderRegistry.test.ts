@@ -1485,6 +1485,21 @@ suite('ContextProviderRegistry', function () {
 		assert.deepStrictEqual(resolverSpy.lastCall.args[0].data, data);
 	});
 
+	test('reads C# experiments only when a provider matches, for any matched document', async function () {
+		telemetryData.filtersAndExp.exp.variables.copilotcsharpcontextproviderparams = JSON.stringify({ csharpParam: true });
+		const csharpParamsSpy = Sinon.spy(accessor.get(ICompletionsFeaturesService), 'csharpContextProviderParams');
+		registry.registerContextProvider({ id: 'tsProvider', selector: [{ language: 'typescript' }], resolver: { resolve: () => Promise.resolve([]) } });
+
+		await registry.resolveAllProviders('1234', 'opId', defaultDocumentContext, telemetryData);
+		const readsWithoutMatch = csharpParamsSpy.callCount;
+
+		registry.registerContextProvider(traitProvider);
+		const resolverSpy = Sinon.spy(traitProvider.resolver, 'resolve');
+		await registry.resolveAllProviders('5678', 'opId', { ...defaultDocumentContext, languageId: 'razor' }, telemetryData);
+
+		assert.deepStrictEqual([readsWithoutMatch, resolverSpy.lastCall.args[0].activeExperiments.get('csharpParam')], [0, true]);
+	});
+
 	test('does not add statistics to the context on the first resolution', async function () {
 		registry.registerContextProvider(traitProvider);
 		const resolverSpy = Sinon.spy(traitProvider.resolver, 'resolve');
