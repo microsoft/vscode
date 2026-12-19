@@ -73,9 +73,10 @@ export class ExplorerModel extends Disposable {
 	private setRoots(changedScheme?: string): void {
 		const { extUri } = this.uriIdentityService;
 		const key = (uri: URI) => extUri.getComparisonKey(extUri.removeTrailingPathSeparator(uri));
-		const layout = this.configService.getValue<WorkspaceFolderLayout>('explorer.workspaceFolderLayout');
+		const workspaceFolders = this.contextService.getWorkspace().folders;
+		const layout = workspaceFolders.length > 1 ? this.configService.getValue<WorkspaceFolderLayout>('explorer.workspaceFolderLayout') : 'default';
 		const deduplicate = layout === 'nested' || layout === 'topLevel';
-		const folders = this.contextService.getWorkspace().folders.map((folder, position) => ({
+		const folders = workspaceFolders.map((folder, position) => ({
 			folder, position, directory: extUri.removeTrailingPathSeparator(extUri.normalizePath(folder.uri))
 		}));
 		const hidden = layout === 'topLevel' ? new ResourceSet(folders.map(f => f.directory), key) : undefined;
@@ -185,8 +186,8 @@ export class ExplorerModel extends Disposable {
 			// A regular file can occupy the path of a missing promoted directory.
 			const parent = this.getWorkspaceFolder(this.uriIdentityService.extUri.dirname(resource))?.root;
 			const child = parent?.find(resource);
-			if (child && !child.isDirectory) {
-				return child.root;
+			if (parent && (child ? !child.isDirectory : root.error instanceof FileOperationError && root.error.fileOperationResult === FileOperationResult.FILE_NOT_DIRECTORY)) {
+				return parent;
 			}
 		}
 		return root ?? null;
@@ -238,7 +239,7 @@ export class ExplorerItem {
 	private childLimit: 'exceeded' | 'override' | undefined;
 	public error: Error | undefined = undefined;
 	private _isExcluded = false;
-	private _isWorkspaceFolderLink = false;
+	isWorkspaceFolderLink = false;
 
 	public nestedParent: ExplorerItem | undefined;
 	public nestedChildren: ExplorerItem[] | undefined;
@@ -310,7 +311,7 @@ export class ExplorerItem {
 	}
 
 	get isReadonly(): boolean | IMarkdownString {
-		return this._isWorkspaceFolderLink || this.filesConfigService.isReadonly(this.resource, { resource: this.resource, name: this.name, readonly: this._readonly, locked: this._locked });
+		return this.isWorkspaceFolderLink || this.filesConfigService.isReadonly(this.resource, { resource: this.resource, name: this.name, readonly: this._readonly, locked: this._locked });
 	}
 
 	get mtime(): number | undefined {
@@ -370,11 +371,7 @@ export class ExplorerItem {
 
 	/** Placeholders support tree navigation but must never be targets of file commands. */
 	get isPlaceholder(): boolean {
-		return this instanceof NewExplorerItem || this instanceof LargeFolderExplorerItem || (this._isWorkspaceFolderLink && !this.isWorkspaceFolder);
-	}
-
-	get isWorkspaceFolderLink(): boolean {
-		return this._isWorkspaceFolderLink;
+		return this instanceof NewExplorerItem || this instanceof LargeFolderExplorerItem || (this.isWorkspaceFolderLink && !this.isWorkspaceFolder);
 	}
 
 	get isHiddenWorkspaceFolder(): boolean {
@@ -401,7 +398,7 @@ export class ExplorerItem {
 			if (!child) {
 				// An unlisted path is only a link to the project until the provider resolves it.
 				child = new ExplorerItem(joinPath(this.resource, name), this.fileService, this.configService, this.filesConfigService, this, true);
-				child._isWorkspaceFolderLink = true;
+				child.isWorkspaceFolderLink = true;
 				this.doAddChild(child, false);
 			}
 			return child;
@@ -505,7 +502,7 @@ export class ExplorerItem {
 			local.updateName(disk.name);
 		}
 		local._isDirectory = disk.isDirectory;
-		local._isWorkspaceFolderLink = false;
+		local.isWorkspaceFolderLink = false;
 		local._readonly = disk._readonly;
 		local._locked = disk._locked;
 		local._mtime = disk.mtime;
@@ -573,6 +570,11 @@ export class ExplorerItem {
 
 	getChild(name: string): ExplorerItem | undefined {
 		return this.children.get(this.getPlatformAwareName(name));
+	}
+
+	hasSibling(name: string): boolean {
+		const sibling = this.parent?.getChild(name);
+		return !!sibling && !sibling.isWorkspaceFolderLink;
 	}
 
 	allowLargeFolder(): boolean {

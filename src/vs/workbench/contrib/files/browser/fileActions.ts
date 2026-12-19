@@ -930,13 +930,8 @@ async function openExplorerAndCreate(accessor: ServicesAccessor, isFolder: boole
 
 	// A placeholder is never part of the context. While a new item is named, create the next one next to it.
 	const editing = explorerService.getEditable()?.stat;
-	const stat = editing instanceof NewExplorerItem ? editing.parent : explorerService.getContext(false).at(0);
-	let folder: ExplorerItem;
-	if (stat) {
-		folder = stat.isDirectory ? stat : (stat.parent || explorerService.roots[0]);
-	} else {
-		folder = explorerService.roots[0];
-	}
+	const stat = editing instanceof NewExplorerItem ? editing.parent! : explorerService.getFileOperationTarget();
+	const folder = stat.isDirectory ? stat : (stat.parent || explorerService.roots[0]);
 
 	if (folder.isReadonly) {
 		throw new Error('Parent folder is readonly.');
@@ -1100,8 +1095,7 @@ const uploadFileHandler = async (accessor: ServicesAccessor) => {
 	const notificationService = accessor.get(INotificationService);
 	const instantiationService = accessor.get(IInstantiationService);
 
-	const context = explorerService.getContext(false);
-	const element = context.length ? context[0] : explorerService.roots[0];
+	const element = explorerService.getFileOperationTarget();
 
 	try {
 		const files = await triggerUpload();
@@ -1134,7 +1128,7 @@ export const pasteFileHandler = async (accessor: ServicesAccessor, fileList?: Fi
 		return;
 	}
 
-	const context = explorerService.getContext(false);
+	const element = explorerService.getFileOperationTarget();
 	const hasNativeFilesToPaste = fileList && fileList.length > 0;
 	const confirmPasteNative = hasNativeFilesToPaste && configurationService.getValue<boolean>('explorer.confirmPasteNative');
 
@@ -1176,7 +1170,6 @@ export const pasteFileHandler = async (accessor: ServicesAccessor, fileList?: Fi
 			await configurationService.updateValue('explorer.confirmPasteNative', false);
 		}
 	}
-	const element = context.length ? context[0] : explorerService.roots[0];
 	const incrementalNaming = configurationService.getValue<IFilesConfiguration>().explorer.incrementalNaming;
 
 	try {
@@ -1296,7 +1289,7 @@ type FilesToPaste =
 
 async function getFilesToPaste(fileList: FileList | undefined, explorerService: IExplorerService): Promise<FilesToPaste> {
 	if (fileList && fileList.length > 0) {
-		explorerService.clearCut();
+		await explorerService.clearCut();
 		// with a `fileList` we support natively pasting file from disk from clipboard
 		const resources = [...fileList].map(file => getPathForFile(file)).filter(filePath => !!filePath && isAbsolute(filePath)).map((filePath) => URI.file(filePath!));
 		if (resources.length) {

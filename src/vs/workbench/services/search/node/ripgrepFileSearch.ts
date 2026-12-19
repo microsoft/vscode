@@ -11,6 +11,7 @@ import * as extpath from '../../../../base/common/extpath.js';
 import { isMacintosh as isMac } from '../../../../base/common/platform.js';
 import * as strings from '../../../../base/common/strings.js';
 import { IFileQuery, IFolderQuery } from '../common/search.js';
+import { escapeGlobPattern } from '../common/queryBuilder.js';
 import { anchorGlob } from './ripgrepSearchUtils.js';
 import { getExcludeExceptionGlobs } from './ripgrepTextSearchEngine.js';
 import { rgDiskPath } from '../../../../base/node/ripgrep.js';
@@ -56,6 +57,10 @@ function getRgArgs(config: IFileQuery, folderQuery: IFolderQuery, includePattern
 		// includePattern can't have siblingClauses
 		foldersToIncludeGlobs([folderQuery], includePattern, false).forEach(globArg => pushGlob(anchorGlob(globArg)));
 		rgGlobs.globArgs.forEach(globArg => pushGlob(`!${anchorGlob(globArg)}`));
+		// These are literal relative paths, not user globs. Only exclude directories.
+		for (const folder of folderQuery.nestedFolders ?? []) {
+			pushGlob(`!/${escapeGlobPattern(folder).replaceAll('\\', '\\\\')}/`);
+		}
 	}
 
 	// Exception runs ignore ignore files: the globs of the exceptions only match re-included paths,

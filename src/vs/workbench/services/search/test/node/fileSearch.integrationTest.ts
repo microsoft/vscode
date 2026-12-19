@@ -11,7 +11,6 @@ import * as path from '../../../../../base/common/path.js';
 import { isWindows } from '../../../../../base/common/platform.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { flakySuite, getRandomTestPath } from '../../../../../base/test/node/testUtils.js';
-import { escapeGlobPattern } from '../../common/queryBuilder.js';
 import { IFileQuery, IFileSearchStats, IFolderQuery, ISearchEngineStats, ISerializedFileMatch, ISerializedSearchProgressItem, isProgressMessage, QueryType } from '../../common/search.js';
 import { SearchService } from '../../node/rawSearchService.js';
 
@@ -198,25 +197,25 @@ flakySuite('FileSearch-integration', function () {
 		const withSeparateSearch = await getRelativePaths({
 			type: QueryType.File,
 			folderQueries: [{ folder: URI.file(TEST_FIXTURES), nestedFolders: ['examples', 'more/file.txt'] }],
-			excludePattern: { 'examples/**/*': true, 'more': true, '!examples/small.js': true, '!more/file.txt': true },
+			excludePattern: { 'more': true, '!examples/small.js': true, '!more/file.txt': true },
 			includePattern: { 'examples/**': true, 'more/**': true },
 			maxResults: 1
 		}, TEST_FIXTURES);
 
 		const literalExcludes = await getRelativePaths({
 			type: QueryType.File,
-			folderQueries: ROOT_FOLDER_QUERY,
-			filePattern: '**/FILE.TXT',
+			folderQueries: [{ folder: URI.file(TEST_FIXTURES), nestedFolders: ['more/file.txt', '{examples,more}', 'examples\\subfolder'] }],
+			filePattern: '**/{FILE,SUBFILE}.TXT',
 			shouldGlobMatchFilePattern: true,
 			ignoreFilePatternCase: true,
-			excludePattern: { 'MORE': true, [escapeGlobPattern('more/{file,other}.txt')]: true, 'more/file.txt/**/*': true },
+			excludePattern: { 'MORE': true },
 		}, TEST_FIXTURES);
 
 		assert.deepStrictEqual({ withFolderInclude, withNestedRoot, withSeparateSearch, literalExcludes }, {
 			withFolderInclude: ['more/file.txt'],
 			withNestedRoot: ['examples/small.js'],
 			withSeparateSearch: ['more/file.txt'],
-			literalExcludes: ['more/file.txt'],
+			literalExcludes: ['examples/subfolder/subfile.txt', 'more/file.txt'],
 		});
 	});
 

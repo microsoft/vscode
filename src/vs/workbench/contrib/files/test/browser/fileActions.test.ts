@@ -45,13 +45,14 @@ suite('Files - Delete', () => {
 		const [app] = packages.ensureWorkspaceFolderChildren();
 		const file = new ExplorerItem(joinPath(repo, 'file.txt'), instantiation.get(IFileService), configuration, NullFilesConfigurationService, root, false);
 		explorer.registerView(new class extends mock<IExplorerView>() {
-			override getContext() { return [root, packages, app, file]; }
+			override getContext(multi: boolean) { return multi ? [root, packages, app, file] : [packages]; }
 			override isItemCollapsed() { return false; }
 		});
 		const edits: (URI | undefined)[] = [];
 		explorer.applyBulkEdit = async changes => { edits.push(...changes.map(edit => edit.oldResource)); };
 		await instantiation.invokeFunction(moveFileToTrashHandler);
 		await instantiation.invokeFunction(deleteFileHandler);
+		await assert.rejects(instantiation.invokeFunction(pasteFileHandler), /unavailable/);
 		assert.deepStrictEqual(edits, [file.resource, file.resource]);
 	});
 });
@@ -112,9 +113,11 @@ suite('Files - Paste', () => {
 		await instantiation.invokeFunction(pasteFileHandler, transfer.files);
 		await clipboard.writeResources([item('A').resource]);
 		await instantiation.invokeFunction(pasteFileHandler);
-		await explorer.setToCopy([item('A')], true);
-		await instantiation.invokeFunction(pasteFileHandler);
-		assert.deepStrictEqual({ cut, operations }, { cut: true, operations: ['copy', 'copy', 'copy', 'create', 'copy', 'move'] });
+		const cutting = explorer.setToCopy([item('A')], true);
+		await Promise.all([cutting, instantiation.invokeFunction(pasteFileHandler)]);
+		assert.deepStrictEqual({ cut, operations, pending: explorer.isCut(item('A').resource) }, {
+			cut: true, operations: ['copy', 'copy', 'copy', 'create', 'copy', 'move'], pending: false
+		});
 	});
 
 	test('cut reports an existing destination without claiming the source was deleted (#206471)', async () => {
@@ -132,6 +135,7 @@ suite('Files - Paste', () => {
 		let context = [source];
 		instantiationService.stub(IExplorerService, {
 			getContext: () => context,
+			getFileOperationTarget: () => context[0],
 			getEditable: () => undefined,
 			getClipboardResourcesForPaste: async () => ({ resources: await clipboardService.readResources(), move: true }),
 			setToCopy: async items => {

@@ -28,6 +28,7 @@ export interface IExplorerService {
 	readonly sortOrderConfiguration: ISortOrderConfiguration;
 
 	getContext(respectMultiSelection: boolean, ignoreNestedChildren?: boolean): ExplorerItem[];
+	getFileOperationTarget(): ExplorerItem;
 	hasViewFocus(): boolean;
 	setEditable(stat: ExplorerItem, data: IEditableData | null): Promise<void>;
 	getEditable(): { stat: ExplorerItem; data: IEditableData } | undefined;
@@ -39,7 +40,7 @@ export interface IExplorerService {
 	getWorkspaceFolder(resource: URI, match?: 'closest' | 'exact'): IWorkspaceFolderData | undefined;
 	refresh(): Promise<void>;
 	setToCopy(stats: ExplorerItem[], cut: boolean): Promise<void>;
-	clearCut(): void;
+	clearCut(): Promise<void>;
 	getClipboardResourcesForPaste(): Promise<{ resources: URI[]; move: boolean }>;
 	isCut(resource: URI): boolean;
 

@@ -230,12 +230,14 @@ suite('Files - ExplorerView', () => {
 			const promoted = model.roots[2];
 			fileService.resolve = async resource => createFileStat(resource);
 			await assert.rejects(async () => promoted.fetchChildren(SortOrder.Default), { fileOperationResult: FileOperationResult.FILE_NOT_DIRECTORY });
+			model.roots[3].forgetChildren();
+			const revealFrom = model.resolveWorkspaceFolder(project)?.resource;
 			promoted.forgetChildren();
 			const expandable = promoted.hasChildren(() => true);
 			await setLayout('default');
 			const defaults = { visible: [true, true, true, true], destinations: [project, repo] };
-			assert.deepStrictEqual({ before, topLevel, sources, expandable, after: visible() }, {
-				before: defaults, topLevel: { visible: [true, false, true, true], destinations: [project] }, sources: [true], expandable: true, after: defaults
+			assert.deepStrictEqual({ before, topLevel, sources, revealFrom, expandable, after: visible() }, {
+				before: defaults, topLevel: { visible: [true, false, true, true], destinations: [project] }, sources: [true], revealFrom: repo, expandable: true, after: defaults
 			});
 		});
 
@@ -264,7 +266,8 @@ suite('Files - ExplorerView', () => {
 		});
 
 		test('nested projects remain reachable when ancestors omit children or reject enumeration', async () => {
-			const { model, instantiation, createFilter, fileService, configuration } = createExplorer('nested');
+			const { model, instantiation, createFilter, fileService, configuration, add } = createExplorer('nested');
+			await configuration.setUserConfiguration('files', { exclude: { '**/*.zip': { when: '$(basename)' } } });
 			const failure = new Error('Cannot list packages');
 			let missing = true;
 			fileService.resolve = async resource => {
@@ -279,22 +282,24 @@ suite('Files - ExplorerView', () => {
 			const source = instantiation.createInstance(ExplorerDataSource, filter, find);
 			const [packages] = await source.getChildren(model.roots[1]);
 			const [link] = await source.getChildren(packages);
+			const archiveVisible = filter.filter(add(packages, 'app.zip', false), TreeVisibility.Visible);
 			const newItem = new NewExplorerItem(fileService, configuration, NullFilesConfigurationService, packages, true);
 			const validation = validateFileName(new TestPathService(), newItem, 'app', OS);
 			const changes: string[] = [];
-			ds.add(explorerRootErrorEmitter.event(uri => changes.push(uri.toString())));
+			ds.add(explorerRootErrorEmitter.event(item => changes.push(item.resource.toString())));
 			await source.getChildren(link);
+			const cachedError = provideDecorations(link);
 			missing = false;
 			packages.forgetChildren();
 			const [app] = await source.getChildren(packages);
 			const initiallyReadonly = !!app.isReadonly;
 			const items = await source.getChildren(app);
 			assert.deepStrictEqual({
-				validation, changes, error: packages.error, project: app.resource.toString(), registered: app.isWorkspaceFolder,
+				archiveVisible, cachedError, validation, changes, error: packages.error, project: app.resource.toString(), registered: app.isWorkspaceFolder,
 				initiallyReadonly, resolvedReadonly: !!app.isReadonly,
 				children: items.map(item => item.name).sort(), owner: model.findClosest(joinPath(project, 'main.ts'))?.workspaceFolder === app
 			}, {
-				validation: null, changes: [project.toString(), project.toString()], error: failure, project: project.toString(), registered: true,
+				archiveVisible: true, cachedError: undefined, validation: null, changes: [project.toString(), project.toString()], error: failure, project: project.toString(), registered: true,
 				initiallyReadonly: true, resolvedReadonly: false, children: ['example', 'main.ts'], owner: true
 			});
 		});

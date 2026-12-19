@@ -14,7 +14,7 @@ import { ExplorerItem, ExplorerModel } from '../../common/explorerModel.js';
 import { toErrorMessage } from '../../../../../base/common/errorMessage.js';
 
 export function provideDecorations(fileStat: ExplorerItem): IDecorationData | undefined {
-	if (fileStat.isWorkspaceFolder && fileStat.error) {
+	if (fileStat.isRoot && !fileStat.layout && fileStat.error) {
 		return {
 			tooltip: localize('canNotResolve', "Unable to resolve workspace folder ({0})", toErrorMessage(fileStat.error)),
 			letter: '!',
@@ -60,8 +60,8 @@ export class ExplorerDecorationsProvider implements IDecorationsProvider {
 		this.toDispose.add(model.onDidChangeRoots(() => {
 			this._onDidChange.fire(model.roots.flatMap(root => Array.from(root.searchFolders, folder => folder.directory)));
 		}));
-		this.toDispose.add(explorerRootErrorEmitter.event((resource => {
-			this._onDidChange.fire([resource]);
+		this.toDispose.add(explorerRootErrorEmitter.event((item => {
+			this._onDidChange.fire([item.resource]);
 		})));
 	}
 

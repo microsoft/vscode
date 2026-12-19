@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { Event } from '../../../../base/common/event.js';
+import { localize } from '../../../../nls.js';
 import { IWorkspaceContextService, IWorkspaceFolderData } from '../../../../platform/workspace/common/workspace.js';
 import { DisposableStore } from '../../../../base/common/lifecycle.js';
 import { IFilesConfiguration, ISortOrderConfiguration, SortOrder, LexicographicOptions, SESSIONS_FILES_VIEW_ID, VIEW_ID } from '../common/files.js';
@@ -21,7 +22,7 @@ import { UndoRedoSource } from '../../../../platform/undoRedo/common/undoRedo.js
 import { IExplorerView, IExplorerService } from './files.js';
 import { IProgressService, ProgressLocation, IProgressCompositeOptions, IProgressOptions } from '../../../../platform/progress/common/progress.js';
 import { CancellationToken, CancellationTokenSource } from '../../../../base/common/cancellation.js';
-import { Promises, RunOnceScheduler } from '../../../../base/common/async.js';
+import { Promises, RunOnceScheduler, Sequencer } from '../../../../base/common/async.js';
 import { onUnexpectedError } from '../../../../base/common/errors.js';
 import { ResourceMap } from '../../../../base/common/map.js';
 import { equals } from '../../../../base/common/arrays.js';
@@ -56,6 +57,7 @@ export class ExplorerService implements IExplorerService {
 	private shouldRefreshAfterEditing = false;
 	private config: IFilesConfiguration['explorer'];
 	private cutResources: URI[] | undefined;
+	private readonly clipboardQueue = new Sequencer();
 	private view: IExplorerView | undefined;
 	private decorationsProviderRegistered = false;
 	private model: ExplorerModel;
@@ -255,6 +257,15 @@ export class ExplorerService implements IExplorerService {
 		return [...items].filter(item => !item.isPlaceholder);
 	}
 
+	/** Only use the first root when there is no focus, never when a placeholder has focus. */
+	getFileOperationTarget(): ExplorerItem {
+		const target = this.view?.getContext(false)[0] ?? this.roots[0];
+		if (!target || target.isPlaceholder || target.isWorkspaceFolderLink) {
+			throw new Error(localize('unavailableFolder', "The selected folder is unavailable."));
+		}
+		return target;
+	}
+
 	async applyBulkEdit(edit: ResourceFileEdit[], options: { undoLabel: string; progressLabel: string; confirmBeforeUndo?: boolean; progressLocation?: ProgressLocation.Explorer | ProgressLocation.Window; token?: CancellationToken }): Promise<void> {
 		const cancellationTokenSource = new CancellationTokenSource(options.token);
 		const location = options.progressLocation ?? ProgressLocation.Window;
@@ -378,10 +389,12 @@ export class ExplorerService implements IExplorerService {
 		}
 	}
 
-	async setToCopy(items: ExplorerItem[], cut: boolean): Promise<void> {
+	setToCopy(items: ExplorerItem[], cut: boolean): Promise<void> {
 		const resources = items.map(item => item.resource);
-		await this.clipboardService.writeResources(resources);
-		this.updateCutState(items, cut && resources.length ? resources : undefined);
+		return this.clipboardQueue.queue(async () => {
+			await this.clipboardService.writeResources(resources);
+			this.updateCutState(items, cut && resources.length ? resources : undefined);
+		});
 	}
 
 	private updateCutState(items: ExplorerItem[], resources: URI[] | undefined): void {
@@ -391,26 +404,28 @@ export class ExplorerService implements IExplorerService {
 		this.view?.itemsCopied(items, !!resources, previousCut?.flatMap(uri => this.model.findAll(uri)));
 	}
 
-	clearCut(): void {
-		if (this.cutResources) {
-			this.updateCutState([], undefined);
-		}
+	clearCut(): Promise<void> {
+		return this.clipboardQueue.queue(async () => {
+			if (this.cutResources) {
+				this.updateCutState([], undefined);
+			}
+		});
 	}
 
-	async getClipboardResourcesForPaste(): Promise<{ resources: URI[]; move: boolean }> {
-		const cut = this.cutResources;
-		const resources = await this.clipboardService.readResources();
-		if (!cut || cut !== this.cutResources) {
-			return { resources, move: false };
-		}
-
-		// Another clipboard producer can replace an Explorer cut without calling setToCopy.
-		const move = equals(cut, resources, (a, b) => this.uriIdentityService.extUri.isEqual(a, b));
-		this.clearCut();
-		if (move) {
-			await this.clipboardService.writeResources([]);
-		}
-		return { resources, move };
+	getClipboardResourcesForPaste(): Promise<{ resources: URI[]; move: boolean }> {
+		return this.clipboardQueue.queue(async () => {
+			const resources = await this.clipboardService.readResources();
+			if (!this.cutResources) {
+				return { resources, move: false };
+			}
+			// Another clipboard producer can replace an Explorer cut without calling setToCopy.
+			const move = equals(this.cutResources, resources, (a, b) => this.uriIdentityService.extUri.isEqual(a, b));
+			this.updateCutState([], undefined);
+			if (move) {
+				await this.clipboardService.writeResources([]);
+			}
+			return { resources, move };
+		});
 	}
 
 	isCut(resource: URI): boolean {
@@ -705,7 +720,7 @@ export class ExplorerService implements IExplorerService {
 		if (item === undefined || ignore) {
 			return true;
 		}
-		if (this.revealExcludeMatcher.matches(item.resource, name => !!(item.parent?.getChild(name)))) {
+		if (this.revealExcludeMatcher.matches(item.resource, name => item.hasSibling(name))) {
 			return false;
 		}
 		const folder = item.workspaceFolder;

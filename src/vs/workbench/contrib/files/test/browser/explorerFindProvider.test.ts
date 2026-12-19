@@ -276,7 +276,7 @@ suite('Find Provider - ExplorerView', () => {
 		const parents = await provider.find('pack', { matchType: TreeFindMatchType.Contiguous, findMode: TreeFindMode.Highlight }, CancellationToken.None);
 		const result = await provider.find('Front', { matchType: TreeFindMatchType.Contiguous, findMode: TreeFindMode.Filter }, CancellationToken.None);
 		const match = model.findClosest(child);
-		const actual = { parents: parents?.matchCount, count: result?.matchCount, directory: match?.isDirectory, marked: match?.isMarkedAsFiltered() };
+		const actual = { parents: parents?.matchCount, placeholder: match?.parent?.isPlaceholder, count: result?.matchCount, directory: match?.isDirectory, marked: match?.isMarkedAsFiltered() };
 		await provider.endSession();
 		await configuration.setUserConfiguration('explorer.workspaceFolderLayout', 'topLevel');
 		configuration.onDidChangeConfigurationEmitter.fire(upcastPartial<IConfigurationChangeEvent>({ affectsConfiguration: key => key === 'explorer.workspaceFolderLayout' }));
@@ -288,7 +288,7 @@ suite('Find Provider - ExplorerView', () => {
 		const exception = await provider.find('pack', { matchType: TreeFindMatchType.Contiguous, findMode: TreeFindMode.Filter }, CancellationToken.None);
 		await provider.endSession();
 		assert.deepStrictEqual({ ...actual, hidden: hidden?.matchCount, exception: exception?.matchCount }, {
-			parents: 1, count: 1, directory: true, marked: true, hidden: 0, exception: 1
+			parents: 1, placeholder: false, count: 1, directory: true, marked: true, hidden: 0, exception: 1
 		});
 	});
 
@@ -309,9 +309,9 @@ suite('Find Provider - ExplorerView', () => {
 		const highlights = provider.highlightTree.get(app);
 		const matches = await provider.find('site', { matchType: TreeFindMatchType.Contiguous, findMode: TreeFindMode.Filter }, CancellationToken.None);
 		const match = app.getChild('site.txt');
-		const result = { highlights, count: matches?.matchCount, path: match?.resource, marked: match?.isMarkedAsFiltered(), parents: [...repo.children.keys()] };
+		const result = { highlights, count: matches?.matchCount, path: match?.resource.toString(), marked: match?.isMarkedAsFiltered(), parents: [...repo.children.keys()] };
 		await provider.endSession();
-		assert.deepStrictEqual(result, { highlights: 1, count: 1, path: joinPath(app.resource, 'site.txt'), marked: true, parents: ['constructor'] });
+		assert.deepStrictEqual(result, { highlights: 1, count: 1, path: joinPath(app.resource, 'site.txt').toString(), marked: true, parents: ['constructor'] });
 	});
 
 	test('default Find maps native matches back to roots with dot segments and queries', async () => {
@@ -342,16 +342,21 @@ suite('Find Provider - ExplorerView', () => {
 			}
 			throw new FileOperationError('Missing project', FileOperationResult.FILE_NOT_FOUND);
 		};
-		const { model, provider } = await createFindTree(testWorkspace(root.resource, joinPath(file, 'app'), unavailable), async query => ({
-			results: query.filePattern === '**/*file*' && isEqual(query.folderQueries[0].folder, root.resource) ? [{ resource: file }] : [], messages: []
-		}), files);
+		const { model, provider } = await createFindTree(testWorkspace(root.resource, file.with({ path: `${file.path}/` }), joinPath(file, 'app'), unavailable), async query => {
+			if (isEqual(query.folderQueries[0].folder, file)) {
+				throw new Error('spawn ENOTDIR');
+			}
+			return { results: query.filePattern === '**/*file*' && isEqual(query.folderQueries[0].folder, root.resource) ? [{ resource: file }] : [], messages: [] };
+		}, files);
 		provider.startSession();
 		const counts = [];
 		for (const name of ['app', 'file']) {
 			const result = await provider.find(name, { matchType: TreeFindMatchType.Contiguous, findMode: TreeFindMode.Filter }, CancellationToken.None);
 			counts.push(result?.matchCount);
 		}
-		assert.deepStrictEqual({ counts, directory: model.findClosest(file)?.isDirectory }, { counts: [0, 2], directory: false });
+		assert.deepStrictEqual({ counts, directory: model.findClosest(file)?.isDirectory, unavailable: model.findClosest(unavailable)?.isWorkspaceFolderLink }, {
+			counts: [0, 2], directory: false, unavailable: true
+		});
 		await provider.endSession();
 	});
 

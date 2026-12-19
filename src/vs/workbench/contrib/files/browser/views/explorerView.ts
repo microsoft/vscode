@@ -27,7 +27,7 @@ import { DelayedDragHandler } from '../../../../../base/browser/dnd.js';
 import { IEditorService, SIDE_GROUP, ACTIVE_GROUP } from '../../../../services/editor/common/editorService.js';
 import { IViewPaneOptions, ViewPane } from '../../../../browser/parts/views/viewPane.js';
 import { ILabelService } from '../../../../../platform/label/common/label.js';
-import { ExplorerDelegate, ExplorerDataSource, FilesRenderer, ICompressedNavigationController, FilesFilter, FileSorter, FileDragAndDrop, ExplorerCompressionDelegate, isCompressedFolderName, ExplorerFindProvider } from './explorerViewer.js';
+import { ExplorerDelegate, ExplorerDataSource, FilesRenderer, ICompressedNavigationController, FilesFilter, FileSorter, FileDragAndDrop, ExplorerCompressionDelegate, isCompressedFolderName, ExplorerFindProvider, explorerRootErrorEmitter } from './explorerViewer.js';
 import { IThemeService, IFileIconTheme, registerThemingParticipant } from '../../../../../platform/theme/common/themeService.js';
 import { listActiveSelectionBackground, listFocusBackground, listFocusOutline } from '../../../../../platform/theme/common/colorRegistry.js';
 import { PANEL_BACKGROUND, SIDE_BAR_BACKGROUND } from '../../../../common/theme.js';
@@ -608,10 +608,29 @@ export class ExplorerView extends ViewPane implements IExplorerView {
 		ExplorerFocusedContext.bindTo(this.tree.contextKeyService);
 
 		// Update resource context based on focused element
-		this._register(this.tree.onDidChangeFocus(e => {
+		let focusedItem: ExplorerItem | undefined;
+		const updateFocus = (elements: readonly ExplorerItem[]) => {
+			focusedItem = elements[0];
 			// Let the tree handle Enter instead of the file open/rename keybindings.
-			filesExplorerFocused.set(!e.elements[0]?.isPlaceholder);
-			this.onFocusChanged(e.elements);
+			filesExplorerFocused.set(!focusedItem?.isPlaceholder);
+			this.onFocusChanged(elements);
+		};
+		this._register(this.tree.onDidChangeFocus(e => updateFocus(e.elements)));
+		this._register(this.tree.onDidChangeModel(() => {
+			// A refresh can retain the focused ID while replacing a real row with a link or vice versa.
+			const focus = this.tree.getFocus();
+			if (focus[0] !== focusedItem) {
+				updateFocus(focus);
+			}
+		}));
+		this._register(explorerRootErrorEmitter.event(item => {
+			if (item.root.layout && this.tree.hasNode(item)) {
+				this.tree.rerender(item);
+				const focus = this.tree.getFocus();
+				if (focus[0] === item) {
+					updateFocus(focus);
+				}
+			}
 		}));
 		this.onFocusChanged([]);
 		// Open files from the tree

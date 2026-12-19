@@ -68,7 +68,6 @@ import { mainWindow } from '../../../../../base/browser/window.js';
 import { IExplorerFileContribution, explorerFileContribRegistry } from '../explorerFileContrib.js';
 import { WorkbenchCompressibleAsyncDataTree } from '../../../../../platform/list/browser/listService.js';
 import { ISearchService, QueryType, getExcludes, ISearchConfiguration, ISearchComplete, IFileQuery } from '../../../../services/search/common/search.js';
-import { escapeGlobPattern } from '../../../../services/search/common/queryBuilder.js';
 import { CancellationToken } from '../../../../../base/common/cancellation.js';
 import { TreeFindMatchType, TreeFindMode } from '../../../../../base/browser/ui/tree/abstractTree.js';
 import { isCancellationError, onUnexpectedError } from '../../../../../base/common/errors.js';
@@ -90,7 +89,7 @@ export class ExplorerDelegate implements IListVirtualDelegate<ExplorerItem> {
 	}
 }
 
-export const explorerRootErrorEmitter = new Emitter<URI>();
+export const explorerRootErrorEmitter = new Emitter<ExplorerItem>();
 export class ExplorerDataSource implements IAsyncDataSource<ExplorerItem | ExplorerItem[], ExplorerItem> {
 
 	constructor(
@@ -129,6 +128,7 @@ export class ExplorerDataSource implements IAsyncDataSource<ExplorerItem | Explo
 		}
 
 		const hasError = element.error;
+		const wasLink = element.isWorkspaceFolderLink;
 		const sortOrder = this.explorerService.sortOrderConfiguration.sortOrder;
 		const children = element.fetchChildren(sortOrder);
 		if (Array.isArray(children)) {
@@ -138,8 +138,8 @@ export class ExplorerDataSource implements IAsyncDataSource<ExplorerItem | Explo
 		const promise = children.then(
 			children => {
 				// Clear previous error decoration on root folder
-				if (element.isWorkspaceFolder && !element.error && (hasError || !element.isRoot) && this.contextService.getWorkbenchState() !== WorkbenchState.FOLDER) {
-					explorerRootErrorEmitter.fire(element.resource);
+				if ((wasLink && !element.isWorkspaceFolderLink) || (element.isWorkspaceFolder && !element.error && hasError && this.contextService.getWorkbenchState() !== WorkbenchState.FOLDER)) {
+					explorerRootErrorEmitter.fire(element);
 				}
 				return children;
 			}
@@ -152,7 +152,7 @@ export class ExplorerDataSource implements IAsyncDataSource<ExplorerItem | Explo
 						placeholder.error = e;
 						return [placeholder];
 					} else {
-						explorerRootErrorEmitter.fire(element.resource);
+						explorerRootErrorEmitter.fire(element);
 					}
 				} else {
 					// Do not show error for roots since we already use an explorer decoration to notify user
@@ -171,11 +171,7 @@ export class ExplorerDataSource implements IAsyncDataSource<ExplorerItem | Explo
 	}
 }
 
-export class PhantomExplorerItem extends ExplorerItem {
-	override get isPlaceholder(): boolean {
-		return this.isDirectory && this.containsWorkspaceFolder && !this.isWorkspaceFolder;
-	}
-}
+export class PhantomExplorerItem extends ExplorerItem { }
 
 interface FindHighlightLayer {
 	childMatches: number;
@@ -401,7 +397,8 @@ export class ExplorerFindProvider implements IAsyncFindProvider<ExplorerItem> {
 		}
 
 		const roots = Array.from(this.filterSessionStartState.rootsWithProviders);
-		const searchResults = await this.getSearchResults(pattern, roots, matchType, token);
+		const links = new ResourceSet(uri => this.uriIdentityService.extUri.getComparisonKey(uri));
+		const searchResults = await this.getSearchResults(pattern, roots, matchType, token, links);
 
 		if (token.isCancellationRequested) {
 			return undefined;
@@ -409,7 +406,7 @@ export class ExplorerFindProvider implements IAsyncFindProvider<ExplorerItem> {
 
 		this.clearPhantomElements();
 		for (const { explorerRoot, files, directories } of searchResults) {
-			this.addWorkspaceFilterResults(explorerRoot, files, directories);
+			this.addWorkspaceFilterResults(explorerRoot, files, directories, links);
 		}
 
 		const tree = this.treeProvider();
@@ -423,7 +420,7 @@ export class ExplorerFindProvider implements IAsyncFindProvider<ExplorerItem> {
 		};
 	}
 
-	private addWorkspaceFilterResults(root: ExplorerItem, files: URI[], directories: URI[]): void {
+	private addWorkspaceFilterResults(root: ExplorerItem, files: URI[], directories: URI[], links: ResourceSet): void {
 		const results = [
 			...files.map(file => ({ resource: file, isDirectory: false })),
 			...directories.map(directory => ({ resource: directory, isDirectory: true }))
@@ -439,6 +436,11 @@ export class ExplorerFindProvider implements IAsyncFindProvider<ExplorerItem> {
 
 			// File is not in the model, create phantom items for the file and it's parents
 			const phantomElements = this.createPhantomItems(resource, root, isDirectory);
+			if (links.size) {
+				for (const item of phantomElements) {
+					item.isWorkspaceFolderLink = links.has(item.resource);
+				}
+			}
 			if (phantomElements.length === 0) {
 				throw new Error('Phantom item was not created even though it is not in the model');
 			}
@@ -597,39 +599,48 @@ export class ExplorerFindProvider implements IAsyncFindProvider<ExplorerItem> {
 		return this.searchService.schemeHasFileSearchProvider(scheme);
 	}
 
-	private async getSearchResults(pattern: string, roots: ExplorerItem[], matchType: TreeFindMatchType, token: CancellationToken): Promise<{ explorerRoot: ExplorerItem; files: URI[]; directories: URI[]; hitMaxResults: boolean }[]> {
+	private async getSearchResults(pattern: string, roots: ExplorerItem[], matchType: TreeFindMatchType, token: CancellationToken, links?: ResourceSet): Promise<{ explorerRoot: ExplorerItem; files: URI[]; directories: URI[]; hitMaxResults: boolean }[]> {
 		const segment = matchType === TreeFindMatchType.Fuzzy ? fuzzyMatchingGlobPattern(pattern.toLowerCase()) : continousMatchingGlobPattern(pattern.toLowerCase());
 		return Promise.all(roots.flatMap(root => Array.from(root.searchFolders, ({ uri, directory, subfolders }) =>
-			this.searchInWorkspace(segment, root, uri, directory, subfolders, token))));
+			this.searchInWorkspace(segment, root, uri, directory, subfolders, token, links))));
+	}
+
+	private async checkProjectDirectory(directory: URI): Promise<'directory' | 'file' | 'unavailable'> {
+		try {
+			return (await this.fileService.stat(directory)).isFile ? 'file' : 'directory';
+		} catch (error) {
+			if (isCancellationError(error)) {
+				throw error;
+			}
+			const result = toFileOperationResult(error);
+			if (result === FileOperationResult.FILE_NOT_DIRECTORY) {
+				return 'file';
+			}
+			if (result !== FileOperationResult.FILE_NOT_FOUND) {
+				this.logService.trace('Explorer Find: unable to check workspace folder path', directory, error);
+			}
+			return 'unavailable';
+		}
 	}
 
 	/** An unavailable project still has a row, unless a regular file blocks its path. */
-	private async canShowProjectPath(root: ExplorerItem, directory: URI, token: CancellationToken): Promise<boolean> {
+	private async canShowProjectPath(root: ExplorerItem, directory: URI, token: CancellationToken, links?: ResourceSet): Promise<boolean> {
 		while (directory.path.length > root.resource.path.length && !token.isCancellationRequested) {
 			const item = root.find(directory);
 			if (item && !item.isWorkspaceFolderLink && !(item instanceof PhantomExplorerItem)) {
 				return item.isDirectory;
 			}
-			try {
-				return !(await this.fileService.stat(directory)).isFile;
-			} catch (error) {
-				if (isCancellationError(error)) {
-					throw error;
-				}
-				const result = toFileOperationResult(error);
-				if (result === FileOperationResult.FILE_NOT_DIRECTORY) {
-					return false;
-				}
-				if (result !== FileOperationResult.FILE_NOT_FOUND) {
-					this.logService.trace('Explorer Find: unable to check workspace folder path', directory, error);
-				}
+			const kind = await this.checkProjectDirectory(directory);
+			if (kind !== 'unavailable') {
+				return kind === 'directory';
 			}
+			links?.add(directory);
 			directory = dirname(directory);
 		}
 		return !token.isCancellationRequested;
 	}
 
-	private async searchInWorkspace(segmentMatchPattern: string, root: ExplorerItem, resource: URI, directory: URI, subfolders: readonly string[], token: CancellationToken): Promise<{ explorerRoot: ExplorerItem; files: URI[]; directories: URI[]; hitMaxResults: boolean }> {
+	private async searchInWorkspace(segmentMatchPattern: string, root: ExplorerItem, resource: URI, directory: URI, subfolders: readonly string[], token: CancellationToken, links?: ResourceSet): Promise<{ explorerRoot: ExplorerItem; files: URI[]; directories: URI[]; hitMaxResults: boolean }> {
 		const { extUri } = this.uriIdentityService;
 		const excludePattern = getExcludes(this.configurationService.getValue<ISearchConfiguration>({ resource }));
 		const searchOptions: IFileQuery = {
@@ -648,7 +659,6 @@ export class ExplorerFindProvider implements IAsyncFindProvider<ExplorerItem> {
 		const scopedOptions = subfolders.length ? {
 			...searchOptions,
 			folderQueries: [{ ...searchOptions.folderQueries[0], nestedFolders: subfolders }],
-			excludePattern: { ...excludePattern, ...Object.fromEntries(subfolders.map(path => [`${glob.escapeExcludeException(escapeGlobPattern(path))}/**/*`, true])) }
 		} : searchOptions;
 		// In topLevel only provider matches can establish that a project's ancestors are visible.
 		const directoryOptions = root.containsWorkspaceFolder ? scopedOptions : searchOptions;
@@ -662,7 +672,10 @@ export class ExplorerFindProvider implements IAsyncFindProvider<ExplorerItem> {
 			]);
 		} catch (e) {
 			if (!isCancellationError(e)) {
-				throw e;
+				if (!root.layout || await this.checkProjectDirectory(directory) === 'directory') {
+					throw e;
+				}
+				this.logService.trace('Explorer Find: skipping an unavailable workspace folder', directory, e);
 			}
 		}
 
@@ -690,7 +703,7 @@ export class ExplorerFindProvider implements IAsyncFindProvider<ExplorerItem> {
 				return false;
 			}
 			if (root.isWorkspaceFolderPath(dir)) {
-				inferred.set(dir, this.canShowProjectPath(root, dir, token));
+				inferred.set(dir, this.canShowProjectPath(root, dir, token, links));
 				return false;
 			}
 			return !this.filesFilter.isIgnored(dir, resource, true);
@@ -961,7 +974,7 @@ export class FilesRenderer implements ICompressibleTreeRenderer<ExplorerItem, Fu
 		const label = templateDisposables.add(this.labels.create(container, { supportHighlights: true }));
 		templateDisposables.add(label.onDidRender(() => {
 			if (templateData.currentContext) {
-				this.decorationAriaLabels.get(templateData.currentContext).set(label.decorationAriaLabel, undefined);
+				this.decorationAriaLabels.get(templateData.currentContext).set(this.getProjectedFolderError(templateData.currentContext) ?? label.decorationAriaLabel, undefined);
 			}
 
 			// schedule this on the next animation frame to avoid rendering reentry
@@ -1100,8 +1113,11 @@ export class FilesRenderer implements ICompressibleTreeRenderer<ExplorerItem, Fu
 		const themeIsUnhappyWithNesting = theme.hasFileIcons && (theme.hidesExplorerArrows || !theme.hasFolderIcons);
 		const realignNestedChildren = stat.nestedParent && themeIsUnhappyWithNesting;
 		templateData.contribs.forEach(c => c.setResource(stat.resource));
+		const folderError = this.getProjectedFolderError(stat);
 		templateData.label.setResource({ resource: stat.resource, name: label, description: this.getNestedFolderDescription(stat) }, {
 			fileKind: stat.isWorkspaceFolder ? FileKind.ROOT_FOLDER : stat.isDirectory ? FileKind.FOLDER : FileKind.FILE,
+			icon: folderError ? Codicon.warning : undefined,
+			title: folderError,
 			extraClasses: realignNestedChildren ? [...extraClasses, 'align-nest-icon-with-parent-icon'] : extraClasses,
 			fileDecorations: this.config.explorer.decorations,
 			matches: createMatches(filterData),
@@ -1218,6 +1234,13 @@ export class FilesRenderer implements ICompressibleTreeRenderer<ExplorerItem, Fu
 		const description = this.getNestedFolderDescription(element);
 		const name = description ? localize('nestedWorkspaceFolderLabel', "{0}, {1}", element.name, description) : this.getRootLabel(element);
 		return this.decorationAriaLabels.get(element).map(decoration => getDecoratedAriaLabel(name, decoration));
+	}
+
+	/** Project errors belong to the row, not to a file that may share or replace its URI. */
+	private getProjectedFolderError(stat: ExplorerItem): string | undefined {
+		return stat.error && stat.root.layout && stat.isWorkspaceFolder
+			? localize('canNotResolve', "Unable to resolve workspace folder ({0})", toErrorMessage(stat.error))
+			: undefined;
 	}
 
 	private getNestedFolderDescription(stat: ExplorerItem): string | undefined {
@@ -1513,7 +1536,7 @@ export class FilesFilter implements ITreeFilter<ExplorerItem, FuzzyScore> {
 			isDirectory: stat.isDirectory,
 			isParentExcluded: !!parent && (parent.isExcluded || this.foldersLeadingToExceptions.has(parent)),
 			isHidden: () => this.isGitIgnored(stat.resource, folderUri, stat.isDirectory),
-			hasSibling: name => !!parent?.getChild(name),
+			hasSibling: name => stat.hasSibling(name),
 		});
 		if (!isExcluded) {
 			return true;
@@ -2235,7 +2258,7 @@ export function isCompressedFolderName(target: HTMLElement | EventTarget | Eleme
 export class ExplorerCompressionDelegate implements ITreeCompressionDelegate<ExplorerItem> {
 
 	isIncompressible(stat: ExplorerItem): boolean {
-		return stat.isWorkspaceFolder || !stat.isDirectory || stat instanceof NewExplorerItem || !!stat.parent?.isWorkspaceFolder;
+		return stat.isWorkspaceFolder || !stat.isDirectory || stat.isPlaceholder || !!stat.parent?.isWorkspaceFolder;
 	}
 }
 
