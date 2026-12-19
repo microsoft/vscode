@@ -5,9 +5,10 @@
 
 import assert from 'assert';
 import { ICompressedTreeElement } from '../../../../../base/browser/ui/tree/compressedObjectTreeModel.js';
-import { Event } from '../../../../../base/common/event.js';
-import { DisposableStore } from '../../../../../base/common/lifecycle.js';
-import { constObservable } from '../../../../../base/common/observable.js';
+import { Emitter, Event } from '../../../../../base/common/event.js';
+import { DisposableStore, IDisposable } from '../../../../../base/common/lifecycle.js';
+import { ResourceMap } from '../../../../../base/common/map.js';
+import { constObservable, observableValue } from '../../../../../base/common/observable.js';
 import { basename } from '../../../../../base/common/resources.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
@@ -23,11 +24,73 @@ import { ChangesViewMode } from '../../../sessions/common/changes.js';
 import { IChangesViewService } from '../../../sessions/common/changesViewService.js';
 import { ChangesViewPane } from '../../browser/changesView.js';
 import { ChangesTreeElement, IChangesFileItem, isChangesFileItem, isChangesRootItem, toIChangesFileItem } from '../../browser/changesViewRenderer.js';
+import { SessionChangesEditorInput } from '../../browser/sessionChangesEditorInput.js';
 import { ISessionChangesByKind } from '../../browser/sessionChangesTestFiles.js';
 
 suite('ChangesViewPane', () => {
 
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
+
+	test('selects the file the user scrolls to in an active Changes editor showing the diffs of its session, also once its rows are rebuilt, without revealing it again or narrowing a selection that has it', () => {
+		const session = URI.parse('agent-session:/one');
+		const file = (path: string): IChangesFileItem => ({ type: 'file', uri: URI.file(path), state: ModifiedFileEntryState.Modified, isDeletion: false, changeType: 'modified', linesAdded: 1, linesRemoved: 0 });
+		const rowsByUri = (rows: readonly IChangesFileItem[]) => new ResourceMap(rows.map(row => [row.uri, row] as const));
+		const rows = [file('/repo/src/app.ts'), file('/repo/src/util.ts'), file('/repo/test/app.test.ts')];
+		// As in the main window, the scope of a Changes editor is the session the window shows, whichever session its diffs show
+		const changesEditor = (shownSession: URI) => ({
+			getId: () => SessionChangesEditorInput.EDITOR_ID,
+			changesScope: { changes: { resourceObs: constObservable(session) } },
+			shownSession: constObservable(shownSession),
+			currentFile: observableValue<URI | undefined>('currentFile', undefined),
+		});
+		const ofSession = changesEditor(session);
+		const ofOtherSession = changesEditor(URI.parse('agent-session:/two'));
+		const onDidActiveEditorChange = store.add(new Emitter<void>());
+		const editorService = { onDidActiveEditorChange: onDidActiveEditorChange.event, activeEditorPane: ofSession as object };
+		const renderedFileRows = observableValue('renderedFileRows', rowsByUri(rows));
+		let selection: IChangesFileItem[] = [];
+		const revealed: string[] = [];
+		const view = Object.create(ChangesViewPane.prototype) as { followChangesEditor(): IDisposable };
+		Object.assign(view, {
+			editorService,
+			scope: { changes: { resourceObs: constObservable(session) } },
+			renderedFileRows,
+			tree: { getSelection: () => selection, setFocus: () => { }, setSelection: (elements: IChangesFileItem[]) => selection = elements, reveal: (row: IChangesFileItem) => revealed.push(basename(row.uri)) },
+		});
+		store.add(view.followChangesEditor());
+		const selected = () => selection.map(row => basename(row.uri));
+
+		ofSession.currentFile.set(URI.file('/repo/src/app.ts'), undefined);
+		const opened = selected();
+		ofSession.currentFile.set(URI.file('/repo/test/app.test.ts'), undefined);
+		const scrolled = selected();
+		editorService.activeEditorPane = ofOtherSession;
+		onDidActiveEditorChange.fire();
+		ofOtherSession.currentFile.set(URI.file('/repo/src/util.ts'), undefined);
+		const otherSessionScrolled = selected();
+		editorService.activeEditorPane = ofSession;
+		onDidActiveEditorChange.fire();
+		// Rebuilt rows, as in another view mode, with the selection that mode had last
+		const rebuiltRows = rows.map(row => ({ ...row }));
+		selection = [rebuiltRows[0]];
+		renderedFileRows.set(rowsByUri(rebuiltRows), undefined);
+		const rebuilt = selected();
+		// Shift-clicking util.ts selects a range and reveals util.ts in the editor
+		selection = [rebuiltRows[1], rebuiltRows[2]];
+		ofSession.currentFile.set(URI.file('/repo/src/util.ts'), undefined);
+		renderedFileRows.set(rowsByUri(rebuiltRows), undefined);
+		const multiSelected = selected();
+
+		assert.deepStrictEqual({ opened, scrolled, otherSessionScrolled, rebuilt, multiSelected, revealed }, {
+			opened: ['app.ts'],
+			scrolled: ['app.test.ts'],
+			otherSessionScrolled: ['app.test.ts'],
+			rebuilt: ['app.test.ts'],
+			multiSelected: ['util.ts', 'app.test.ts'],
+			// Coming back to the editor, whose file is selected already, does not reveal it again
+			revealed: ['app.ts', 'app.test.ts', 'app.test.ts'],
+		});
+	});
 
 	test('rendering Changes rows adds no window context listeners in the view or modal sidebar', () => {
 		let subscriptions = 0;

@@ -52,7 +52,7 @@ import { ISessionsManagementService } from '../../sessions/common/sessionsManage
 import { SessionChangesEditorDrawsHeaderContext } from '../../sessions/common/contextkeys.js';
 import { getChangesEditorChanges, observeChangesEditorChat } from './changesMultiDiffSourceResolver.js';
 import { IChangesEditorScope, IChangesSessionScope, IChangesViewService } from '../../sessions/common/changesViewService.js';
-import { ChangesActionsBar, createChangesEditorScope } from './changesView.js';
+import { ChangesActionsBar, createChangesEditorScope, IChangesEditorPane } from './changesView.js';
 import { SessionChangesEditorInput } from './sessionChangesEditorInput.js';
 import { ISessionChangesService } from './sessionChangesService.js';
 import { ISessionFileChange, ISession } from '../../../services/sessions/common/session.js';
@@ -65,7 +65,7 @@ import { CheckboxActionViewItem } from '../../../../base/browser/ui/toggle/toggl
 import { defaultCheckboxStyles } from '../../../../platform/theme/browser/defaultStyles.js';
 import { IEditorProgressService } from '../../../../platform/progress/common/progress.js';
 import { localize } from '../../../../nls.js';
-import { getChangesEditorFileStats } from './changesEditorLabels.js';
+import { findChangesEditorFileChange, getChangesEditorFileResource, getChangesEditorFileStats } from './changesEditorLabels.js';
 import { IDiffEditorOptionsService } from '../../../services/editor/common/diffEditorOptionsService.js';
 import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
 import { bindMultiDiffEditorFileListContextKeys, MultiDiffEditorFileListEnabledContext, MultiDiffEditorFileListViewMode, observableMultiDiffEditorFileListHidden, observableMultiDiffEditorFileListPosition, observableMultiDiffEditorFileListViewMode, observableWorkbenchMultiDiffEditorVariant, sortMultiDiffEditorFileListItems, toggleMultiDiffEditorFileList } from '../../multiDiffEditor/common/multiDiffEditor.js';
@@ -225,7 +225,7 @@ const fileListResourceOrders: Record<MultiDiffEditorFileListViewMode, MultiDiffR
  * diff stats header sitting above an embedded multi-diff editor showing the
  * session's file diffs.
  */
-export class SessionChangesEditor extends AbstractEditorWithViewState<IMultiDiffEditorViewState> implements IDiffEditorViewModeOwner {
+export class SessionChangesEditor extends AbstractEditorWithViewState<IMultiDiffEditorViewState> implements IDiffEditorViewModeOwner, IChangesEditorPane {
 
 	static readonly ID = SessionChangesEditorInput.EDITOR_ID;
 
@@ -264,6 +264,14 @@ export class SessionChangesEditor extends AbstractEditorWithViewState<IMultiDiff
 		return this._inputChangesObs.read(reader)?.changes.read(reader) ?? lastValue ?? [];
 	});
 	private readonly _inputChangesLoadingObs = derived(this, reader => !!this._inputChangesSource.read(reader)?.chat && (this._inputChangesObs.read(reader)?.loading.read(reader) ?? false));
+	readonly shownSession = derivedOpts<URI | undefined>({ owner: this, equalsFn: isEqual }, reader => this._inputChangesSource.read(reader)?.session);
+	/** The file of the diff the user is looking at (see {@link MultiDiffEditorWidget.currentDiffItem}), as the Changes view names it. */
+	readonly currentFile = derivedOpts<URI | undefined>({ owner: this, equalsFn: isEqual }, reader => {
+		const item = this.widget?.currentDiffItem.read(reader);
+		const resource = item?.modifiedUri ?? item?.originalUri;
+		const change = resource && findChangesEditorFileChange(resource, this._scopedChangesObs.read(reader));
+		return change ? getChangesEditorFileResource(change) : undefined;
+	});
 	/**
 	 * Whether the changes of the input are still loading, during which the changes service reports none or those of before:
 	 * of the chat it names, else of its session while it is the active session, as long as the header's summary keeps the
