@@ -5,7 +5,7 @@
 
 import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
-import { unwrapShellInvocation } from '../../../node/codex/codexShellCommand.js';
+import { getShellCommandPresentation, unwrapShellInvocation } from '../../../node/codex/codexShellCommand.js';
 
 suite('unwrapShellInvocation', () => {
 
@@ -25,5 +25,12 @@ suite('unwrapShellInvocation', () => {
 			'Write-Output \'test\'',
 			'cmd.exe /d /s /c echo test',
 		]);
+	});
+
+	test('recognizes the PowerShell short command flag before matching POSIX shells', () => {
+		assert.deepStrictEqual(getShellCommandPresentation('pwsh -c "Get-ChildItem"'), {
+			command: 'Get-ChildItem',
+			language: 'powershell',
+		});
 	});
 });
