@@ -114,7 +114,7 @@ import { resolveEditedRequestSelection } from './input/chatInputModelUtils.js';
 import { ChatInputPart, IChatInputPartOptions, IChatInputStyles } from './input/chatInputPart.js';
 import { getSandboxPlaceholder } from './input/editor/chatInputSandboxContribution.js';
 import { setChatInputStackInputWorking } from './input/chatInputStack.js';
-import { IChatListItemTemplate } from './chatListRenderer.js';
+import { IChatListItemTemplate, showsResponseToolbar } from './chatListRenderer.js';
 import { ChatListWidget } from './chatListWidget.js';
 import { ChatFindWidget, IChatFindHost } from './chatFind/chatFindWidget.js';
 import { ChatEditorOptions, SESSIONS_CHAT_CONTENT_HORIZONTAL_PADDING } from './chatOptions.js';
@@ -4344,13 +4344,19 @@ export class ChatWidget extends Disposable implements IChatWidget {
 	}
 
 	async rerunLastRequest(): Promise<void> {
-		if (this._readOnly || this.isTranscriptProgressActive || !this.viewModel || this.viewModel.model.isInputBlocked.get()) {
+		const viewModel = this.viewModel;
+		const response = viewModel?.getItems().at(-1);
+		if (!viewModel || !isResponseVM(response) || !isEqual(response.sessionResource, viewModel.sessionResource)) {
 			return;
 		}
 
-		const sessionResource = this.viewModel.sessionResource;
-		const lastRequest = this.chatService.getSession(sessionResource)?.getRequests().at(-1);
-		if (!lastRequest) {
+		const { model, sessionResource } = viewModel;
+		const lastRequest = model.lastRequest;
+		const canRetry = () => this.viewModel === viewModel && viewModel.getItems().at(-1) === response && showsResponseToolbar(response)
+			&& !this.isReadOnly && !this.isLockedToCodingAgent && !this.input.isManagedSettingsRefreshBlocked
+			&& !model.isReadOnly.get() && !model.isInputBlocked.get() && !model.hasActiveRequest.get()
+			&& !model.checkpoint && !model.getRequests().some(request => request.shouldBeRemovedOnSend);
+		if (!lastRequest || lastRequest.id !== response.requestId || this.chatService.getSession(sessionResource) !== model || !canRetry()) {
 			return;
 		}
 
@@ -4358,9 +4364,14 @@ export class ChatWidget extends Disposable implements IChatWidget {
 			attempt: lastRequest.attempt + 1,
 			location: this.location,
 			...this.getSelectedModelRequestOptions(),
-			modeInfo: this.input.currentModeInfo,
+			...this.getModeRequestOptions(),
+			onDidCreateResponse: response => {
+				if (response) {
+					this.chatAccessibilityService.acceptRequest(sessionResource, false, model);
+				}
+			},
 		};
-		await this.chatService.resendRequest(lastRequest, options);
+		await this.chatService.resendRequest(lastRequest, options, false, canRetry);
 	}
 
 	private _cancelGoalSummary(): void {
