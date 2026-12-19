@@ -58,6 +58,10 @@ interface IResolvedRemoteChat extends Omit<IRemoteSessionChat, 'chat'> {
 	readonly hostLabel: string;
 }
 
+export interface IRemoteMessageApproval extends IRemoteMessageTarget {
+	readonly destination: IResolvedRemoteChat;
+}
+
 interface IResolvedRemoteSource extends IResolvedRemoteChat {
 	/** The source chat's recorded resource. */
 	readonly sourceChat: string;
@@ -98,12 +102,12 @@ export class RemoteSessionMessageRouter extends Disposable {
 		super.dispose();
 	}
 
-	async prepareTarget(source: URI, target: string, token: CancellationToken): Promise<IRemoteMessageTarget> {
-		const resolved = await this.resolve(source, target, token);
-		return this.describeTarget(resolved.target);
+	async prepareTarget(source: URI, target: string, token: CancellationToken, productUrlProtocol?: string): Promise<IRemoteMessageApproval> {
+		const resolved = await this.resolve(source, target, token, productUrlProtocol);
+		return { ...this.describeTarget(resolved.target), destination: resolved.target };
 	}
 
-	send(source: URI, options: ISendRemoteMessageOptions, requestId: string, token: CancellationToken): Promise<ISendRemoteMessageResult> {
+	send(source: URI, options: ISendRemoteMessageOptions, requestId: string, token: CancellationToken, approval?: IRemoteMessageApproval): Promise<ISendRemoteMessageResult> {
 		this.checkEnabled();
 		const key = JSON.stringify([getComparisonKey(source), requestId]);
 		const input = { session: options.session, message: options.message };
@@ -118,14 +122,14 @@ export class RemoteSessionMessageRouter extends Disposable {
 				return previous.result;
 			}
 		}
-		const result = this.sendRequest(key, source, options, token);
+		const result = this.sendRequest(key, source, options, token, approval);
 		this.requests.set(key, { input, result });
 		return result;
 	}
 
-	private async sendRequest(key: string, source: URI, options: ISendRemoteMessageOptions, token: CancellationToken): Promise<ISendRemoteMessageResult> {
+	private async sendRequest(key: string, source: URI, options: ISendRemoteMessageOptions, token: CancellationToken, approval?: IRemoteMessageApproval): Promise<ISendRemoteMessageResult> {
 		try {
-			return await this.queueSend(source, options, token);
+			return await this.queueSend(source, options, token, approval);
 		} catch (error) {
 			if (error instanceof RemoteMessageLimitError) {
 				this.requests.delete(key);
@@ -161,8 +165,12 @@ export class RemoteSessionMessageRouter extends Disposable {
 		}
 	}
 
-	private async queueSend(sourceResource: URI, options: ISendRemoteMessageOptions, token: CancellationToken): Promise<ISendRemoteMessageResult> {
-		const { source, target } = await this.resolve(sourceResource, options.session, token);
+	private async queueSend(sourceResource: URI, options: ISendRemoteMessageOptions, token: CancellationToken, approval?: IRemoteMessageApproval): Promise<ISendRemoteMessageResult> {
+		const { source, target } = await this.resolve(sourceResource, approval?.chat ?? options.session, token);
+		if (approval) {
+			// The catalog alias must still identify the backend and connection the user approved.
+			this.checkConnected(approval.destination, target);
+		}
 		const session = getComparisonKey(source.session.resource);
 		const limit = getGlobalConfigurationValue<string>(this.configurationService, AgentHostAgentOrchestrationLimitsSettingId) === 'off' ? undefined : this.sentMessages.getLimit(session);
 		if (limit) {
@@ -202,7 +210,7 @@ export class RemoteSessionMessageRouter extends Disposable {
 		return { ...chat, chat: resource, hostLabel: provider.label };
 	}
 
-	private async resolve(sourceResource: URI, targetReference: string, token: CancellationToken): Promise<{ source: IResolvedRemoteSource; target: IResolvedRemoteChat }> {
+	private async resolve(sourceResource: URI, targetReference: string, token: CancellationToken, productUrlProtocol?: string): Promise<{ source: IResolvedRemoteSource; target: IResolvedRemoteChat }> {
 		this.checkEnabled();
 		if (token.isCancellationRequested) {
 			throw new CancellationError();
@@ -216,7 +224,7 @@ export class RemoteSessionMessageRouter extends Disposable {
 			}
 			targetReference = origin.chat;
 		}
-		const { resource: targetResource } = await resolveRemoteSessionReference(targetReference, this.connectionsService);
+		const { resource: targetResource } = await resolveRemoteSessionReference(targetReference, this.connectionsService, productUrlProtocol);
 		const target = this.resolveChat(targetResource);
 		if (isEqual(source.chat, target.chat)) {
 			throw new Error(localize('remoteMessage.self', "A chat cannot send a remote message to itself."));
@@ -230,8 +238,7 @@ export class RemoteSessionMessageRouter extends Disposable {
 		return { source, target };
 	}
 
-	private checkConnected(chat: IResolvedRemoteChat): void {
-		const current = this.resolveChat(chat.chat);
+	private checkConnected(chat: IResolvedRemoteChat, current = this.resolveChat(chat.chat)): void {
 		if (current.host.connection !== chat.host.connection || current.host.connectionAuthority !== chat.host.connectionAuthority || current.clientId !== chat.clientId
 			|| !isEqual(current.host.backendSession, chat.host.backendSession)) {
 			throw new Error(localize('remoteMessage.connectionChanged', "The agent host connection changed. The message was not sent on the replacement connection."));

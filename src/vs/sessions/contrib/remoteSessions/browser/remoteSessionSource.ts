@@ -15,7 +15,7 @@ import { localize } from '../../../../nls.js';
 import { IAgentHostConnectionsService, IAgentHostSessionIdentity, IAgentHostSessionResolution, isDefaultChatLinkId } from '../../../../platform/agentHost/common/agentHostConnectionsService.js';
 import { IRemoteSessionOrigin, readRemoteSessionDepth, readRemoteSessionOrigin } from '../../../../platform/agentHost/common/meta/agentRemoteSessionMeta.js';
 import { withRoutedModel } from '../../../../platform/agentHost/common/modelRouter.js';
-import { AGENT_HOST_SESSION_LINK_SCHEME, parseOpenSessionLinkChatId, parseOpenSessionLinkConnectionAuthority, parseOpenSessionLinkUri } from '../../../../platform/agentHost/common/openSessionLink.js';
+import { AGENT_HOST_SESSION_LINK_SCHEME, parseExternalOpenSessionLinkUri, parseOpenSessionLinkChatId, parseOpenSessionLinkConnectionAuthority, parseOpenSessionLinkUri } from '../../../../platform/agentHost/common/openSessionLink.js';
 import { IAgentSubscription } from '../../../../platform/agentHost/common/state/agentSubscription.js';
 import { DEFAULT_CHAT_ID, getSessionChatResource, StateComponents, type ModelSelection } from '../../../../platform/agentHost/common/state/sessionState.js';
 import { isAgentHostSessionResource } from '../../../../workbench/contrib/chat/common/chatSessionsService.js';
@@ -63,19 +63,45 @@ async function isDefaultChatFragment(resource: URI, connectionsService: IAgentHo
 	return !!resolution && await isDefaultChatLinkId(resolution.connection, resolution.backendSession, resource.fragment);
 }
 
-export async function resolveRemoteSessionReference(reference: string, connectionsService: IAgentHostConnectionsService): Promise<{ resource: URI; identity: IAgentHostSessionIdentity }> {
+export async function resolveRemoteSessionReference(reference: string, connectionsService: IAgentHostConnectionsService, productUrlProtocol?: string): Promise<{ resource: URI; identity: IAgentHostSessionIdentity }> {
 	let resource = URI.parse(reference, true);
+	const copiedLink = productUrlProtocol && parseExternalOpenSessionLinkUri(resource, productUrlProtocol);
+	if (copiedLink) {
+		resource = copiedLink;
+	}
 	if (resource.scheme === AGENT_HOST_SESSION_LINK_SCHEME) {
 		const session = parseOpenSessionLinkUri(resource);
 		const chatId = parseOpenSessionLinkChatId(resource);
 		const parameters = new URLSearchParams(resource.query);
 		if (!session || resource.fragment || parameters.getAll('chat').length > 1
+			|| (copiedLink && (parameters.getAll('connectionAuthority').length > 1 || parameters.getAll('session').length > 1))
 			|| [...parameters.keys()].some(key => key !== 'chat' && key !== 'turn' && key !== 'session' && key !== 'connectionAuthority')
 			|| (parameters.has('chat') && !chatId && parameters.get('chat') !== DEFAULT_CHAT_ID)) {
 			throw new Error(localize('remoteMessage.invalidLink', "The remote session link is invalid."));
 		}
 		const authority = parseOpenSessionLinkConnectionAuthority(resource);
-		const qualified = authority ? connectionsService.findSessionResource(session, authority) : session;
+		let qualified: URI | undefined;
+		const frontendIdentity = copiedLink ? connectionsService.resolveSessionResourceIdentity(session) : undefined;
+		if (frontendIdentity?.backendSessionIsAdvertised) {
+			if (!authority || authority === frontendIdentity.connectionAuthority) {
+				qualified = session;
+			}
+		} else if (authority) {
+			qualified = connectionsService.findSessionResource(session, authority);
+		} else if (copiedLink) {
+			// Navigation links can omit the host. Require exactly one advertised session before allowing a write.
+			for (const connection of connectionsService.connections) {
+				const candidate = connectionsService.findSessionResource(session, connection.authority);
+				if (candidate) {
+					if (qualified) {
+						throw new Error(localize('remoteMessage.ambiguousLink', "The copied link matches more than one agent host. Use an exact host-qualified reference."));
+					}
+					qualified = candidate;
+				}
+			}
+		} else {
+			qualified = session;
+		}
 		if (!qualified) {
 			throw new Error(localize('remoteMessage.unqualifiedReference', "Use an exact host-qualified session or chat reference returned by the remote session tools."));
 		}
