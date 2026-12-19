@@ -4,10 +4,14 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
-import { Emitter } from '../../../../../../base/common/event.js';
+import { Emitter, Event } from '../../../../../../base/common/event.js';
 import { toDisposable } from '../../../../../../base/common/lifecycle.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
 import { URI } from '../../../../../../base/common/uri.js';
+import { extUri } from '../../../../../../base/common/resources.js';
+import { isLocation } from '../../../../../../editor/common/languages.js';
+import { IChatAttachmentMoveEvent } from '../../../browser/attachments/chatAttachmentModel.js';
+import { getMovedResource } from '../../../common/attachments/chatAttachmentMove.js';
 import { ICodeEditorService } from '../../../../../../editor/browser/services/codeEditorService.js';
 import { Range } from '../../../../../../editor/common/core/range.js';
 import { TrackedRangeStickiness } from '../../../../../../editor/common/model.js';
@@ -232,7 +236,7 @@ suite('inline attachment references', () => {
 suite('ChatDynamicVariableModel', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
 
-	function createDynamicVariableModel(text: string, updateAttachmentsBeforeReferences = false): { editor: ReturnType<typeof createTestCodeEditor>; model: ChatDynamicVariableModel } {
+	function createDynamicVariableModel(text: string, updateAttachmentsBeforeReferences = false): { editor: ReturnType<typeof createTestCodeEditor>; model: ChatDynamicVariableModel; attachments: IChatRequestVariableEntry[]; onDidMoveResource: Emitter<IChatAttachmentMoveEvent> } {
 		const textModel = store.add(createTextModel(text));
 		const codeEditorService = store.add(new TestCodeEditorService(new TestThemeService()));
 		store.add(codeEditorService.registerDecorationType('test', dynamicVariableDecorationType, {
@@ -248,11 +252,14 @@ suite('ChatDynamicVariableModel', () => {
 				onDidChangeAttachments.fire({ deleted: [], added: [], updated: [createMockAttachment()] });
 			}));
 		}
+		const attachments: IChatRequestVariableEntry[] = [];
+		const onDidMoveResource = store.add(new Emitter<IChatAttachmentMoveEvent>());
 		const widget = {
 			input: {
 				attachmentModel: {
-					attachments: [],
+					attachments,
 					onDidChange: onDidChangeAttachments.event,
+					onDidMoveResource: onDidMoveResource.event,
 				},
 			},
 			inputEditor: editor,
@@ -262,8 +269,84 @@ suite('ChatDynamicVariableModel', () => {
 		const model = store.add(new ChatDynamicVariableModel(widget, {
 			getUriLabel: () => '',
 		} as unknown as ILabelService));
-		return { editor, model };
+		return { editor, model, attachments, onDidMoveResource };
 	}
+
+	test('a reference to a file that was moved onto an attached file stands for that attachment', () => {
+		const { model, attachments, onDidMoveResource } = createDynamicVariableModel('#file:a.ts');
+		const source = URI.file('/ws/a.ts');
+		const target = URI.file('/ws/b.ts');
+		model.addReference({ id: source.toString(), isFile: true, range: new Range(1, 1, 1, 11), data: source });
+		// The file that was attached stays attached when the reference to the moved file goes.
+		attachments.push({ kind: 'file', id: target.toString(), name: 'b.ts', value: target });
+
+		onDidMoveResource.fire({
+			getMovedResource: resource => getMovedResource(resource, source, target, extUri),
+			renamed: new Map(),
+			isReservedId: () => false,
+		});
+
+		assert.deepStrictEqual(model.variables, [toAttachedContextDynamicVariable(attachments[0], new Range(1, 1, 1, 11))]);
+	});
+
+	test('another reference to a file that was moved onto the path of a removed image refers to the same file', () => {
+		const { model, onDidMoveResource } = createDynamicVariableModel('#file:logo.png #file:logo.png #file:other.png');
+		const source = URI.file('/ws/src/logo.png');
+		const target = URI.file('/ws/dst/logo.png');
+		const other = URI.file('/ws/other.png');
+		model.addReference({ id: source.toString(), isFile: true, range: new Range(1, 1, 1, 15), data: source });
+		// The snapshot of an image at the target, which undo can restore, keeps the id of the target.
+		onDidMoveResource.fire({
+			getMovedResource: resource => getMovedResource(resource, source, target, extUri),
+			renamed: new Map(),
+			isReservedId: id => id === target.toString(),
+		});
+
+		model.addReference({ id: target.toString(), isFile: true, range: new Range(1, 16, 1, 30), data: target });
+		model.addReference({ id: other.toString(), isFile: true, range: new Range(1, 31, 1, 46), data: other });
+
+		assert.deepStrictEqual(model.variables.map(reference => reference.id), ['vscode.file/file:///ws/dst/logo.png', 'vscode.file/file:///ws/dst/logo.png', 'file:///ws/other.png']);
+	});
+
+	test('references to a file that was moved refer to where it is now', () => {
+		const { model, attachments, onDidMoveResource } = createDynamicVariableModel('#file:a.ts #file:a.ts:1-2 #attachment:a.ts #file:b.ts');
+		const source = URI.file('/ws/a.ts');
+		const target = URI.file('/ws/renamed.ts');
+		const other = URI.file('/ws/b.ts');
+		model.addReference({ id: source.toString(), isFile: true, range: new Range(1, 1, 1, 11), data: source });
+		model.addReference({ id: 'vscode.selection', isFile: true, range: new Range(1, 12, 1, 26), data: { uri: source, range: new Range(1, 1, 2, 1) } });
+		model.addReference(toAttachedContextDynamicVariable({ kind: 'file', id: source.toString(), name: 'a.ts', value: source }, new Range(1, 27, 1, 43)));
+		model.addReference({ id: other.toString(), isFile: true, range: new Range(1, 44, 1, 54), data: other });
+		let changes = 0;
+		store.add(model.onDidChangeReferences(() => changes++));
+
+		// The attachments follow a move before the references do.
+		attachments.push({ kind: 'file', id: target.toString(), name: 'renamed.ts', value: target });
+		onDidMoveResource.fire({
+			getMovedResource: resource => getMovedResource(resource, source, target, extUri),
+			renamed: new Map([[source.toString(), target.toString()]]),
+			isReservedId: () => false,
+		});
+
+		assert.deepStrictEqual({
+			changes,
+			references: model.variables.map(reference => ({
+				id: reference.id,
+				name: reference.fullName,
+				data: isLocation(reference.data) ? `${reference.data.uri.path}@${Range.lift(reference.data.range)}` : URI.isUri(reference.data) ? reference.data.path : reference.data,
+				range: Range.lift(reference.range).toString(),
+			})),
+		}, {
+			changes: 1,
+			references: [
+				// The typed reference to the attached file stands for the attachment, as one that is added does.
+				{ id: 'file:///ws/renamed.ts', name: 'renamed.ts', data: undefined, range: '[1,1 -> 1,11]' },
+				{ id: 'vscode.selection', name: undefined, data: '/ws/renamed.ts@[1,1 -> 2,1]', range: '[1,12 -> 1,26]' },
+				{ id: 'file:///ws/renamed.ts', name: 'renamed.ts', data: undefined, range: '[1,27 -> 1,43]' },
+				{ id: 'file:///ws/b.ts', name: undefined, data: '/ws/b.ts', range: '[1,44 -> 1,54]' },
+			],
+		});
+	});
 
 	test('replaces covered references only when requested and publishes once after disposing them', () => {
 		const { model } = createDynamicVariableModel('/mcp enable /mcp');
@@ -469,6 +552,7 @@ suite('ChatDynamicVariableModel', () => {
 				attachmentModel: {
 					attachments,
 					onDidChange: onDidChangeAttachments.event,
+					onDidMoveResource: Event.None,
 				},
 			},
 			inputEditor: {
@@ -530,6 +614,7 @@ suite('ChatDynamicVariableModel', () => {
 				attachmentModel: {
 					attachments,
 					onDidChange: onDidChangeAttachments.event,
+					onDidMoveResource: Event.None,
 				},
 			},
 			inputEditor: {

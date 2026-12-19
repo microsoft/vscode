@@ -9,6 +9,9 @@ import { Event } from '../../../../../base/common/event.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { IFileService, IFileStatWithMetadata } from '../../../../../platform/files/common/files.js';
+import { IUriIdentityService } from '../../../../../platform/uriIdentity/common/uriIdentity.js';
+import { IWorkingCopyFileService } from '../../../../services/workingCopy/common/workingCopyFileService.js';
+import { extUri } from '../../../../../base/common/resources.js';
 import { TestInstantiationService } from '../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { ILogService, NullLogService } from '../../../../../platform/log/common/log.js';
 import { ITextModelService } from '../../../../../editor/common/services/resolverService.js';
@@ -220,11 +223,14 @@ suite('ChatAttachmentResolveService', () => {
 				return createFileStat(resource, false, false, true, false, [
 					{ resource: URI.parse('test:/draft/a.png'), isFile: true },
 				]);
-			}
+			},
+			onDidRunOperation: Event.None,
 		});
 		service = instantiationService.createInstance(ChatAttachmentResolveService);
 		instantiationService.stub(IChatAttachmentResolveService, service);
 		instantiationService.stub(ISharedWebContentExtractorService, {});
+		instantiationService.stub(IWorkingCopyFileService, { onWillRunWorkingCopyFileOperation: Event.None, onDidRunWorkingCopyFileOperation: Event.None, onDidFailWorkingCopyFileOperation: Event.None });
+		instantiationService.stub(IUriIdentityService, { extUri });
 		const model = testDisposables.add(instantiationService.createInstance(ChatAttachmentModel));
 		const attachment: IChatRequestVariableEntry = { kind: 'directory', id: 'session-folder:test:/draft', name: 'draft', value: root };
 		model.addContext(attachment);
@@ -247,11 +253,14 @@ suite('ChatAttachmentResolveService', () => {
 			resolve: async (resource: URI) => {
 				await barrier.wait();
 				return createFileStat(resource, false, false, true, false, []);
-			}
+			},
+			onDidRunOperation: Event.None,
 		});
 		service = instantiationService.createInstance(ChatAttachmentResolveService);
 		instantiationService.stub(IChatAttachmentResolveService, service);
 		instantiationService.stub(ISharedWebContentExtractorService, {});
+		instantiationService.stub(IWorkingCopyFileService, { onWillRunWorkingCopyFileOperation: Event.None, onDidRunWorkingCopyFileOperation: Event.None, onDidFailWorkingCopyFileOperation: Event.None });
+		instantiationService.stub(IUriIdentityService, { extUri });
 		const model = testDisposables.add(instantiationService.createInstance(ChatAttachmentModel));
 		const attachment: IChatRequestVariableEntry = { kind: 'directory', id: 'draft', name: 'draft', value: root };
 		model.addContext(attachment);
