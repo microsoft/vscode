@@ -52,7 +52,7 @@ import type { IAgentFileToolInventoryEntry } from '../../../common/customization
 import { isUntitledChatSession } from '../../../common/model/chatUri.js';
 import { IAgentHostUntitledProvisionalSessionService } from './agentHostUntitledProvisionalSessionService.js';
 import { IAgentHostActiveClientService } from './agentHostActiveClientService.js';
-import { IAgentHostMcpServer, setSessionMcpServerEnabled } from '../../../../sessions/common/agentHostSessionsProvider.js';
+import { IAgentHostMcpServer, setSessionMcpServerEnabled } from '../../../common/agentHostMcpServer.js';
 import { resolveMcpServerAuthentication, agentHostMcpServerId, autoAuthenticateMcpServer, authenticateCopilotConnectorCredential, type IAgentHostAuthenticateRequest } from './agentHostAuth.js';
 import { IOutputService } from '../../../../../services/output/common/output.js';
 import { IMcpService } from '../../../../../contrib/mcp/common/mcpTypes.js';

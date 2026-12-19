@@ -900,6 +900,8 @@ export const ATTACH_APP_WINDOW_SCREENSHOT_COMMAND_ID = 'workbench.action.chat.at
 export const TURN_ON_COMPUTER_USE_COMMAND_ID = 'workbench.action.chat.turnOnComputerUse';
 /** Turns on the setting that offers Computer Use to Copilot chats on the Agent Host, which takes effect after a restart. */
 export const ENABLE_COMPUTER_USE_COMMAND_ID = 'workbench.action.chat.enableComputerUse';
+export const SEND_IN_BACKGROUND_COMMAND_ID = 'sessions.sendInBackground';
+export const SESSIONS_SEND_LATER_ENABLED_SETTING = 'sessions.sendLater.enabled';
 export { AGENTS_WINDOW_TOTAL_SESSIONS_STORAGE_KEY } from '../../../../platform/chat/common/agentsWindowInvitation.js';
 export const OPEN_AGENTS_WINDOW_PRECONDITION = ContextKeyExpr.and(
 	ChatEntitlementContextKeys.Setup.hidden.negate(),
