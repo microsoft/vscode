@@ -22,6 +22,15 @@ UI text is not prose. Optimize for scanning, consistency, and translation.
 - Different concepts need different terms. Don't reuse a term for something that behaves differently.
 - In dense UI such as lists, badges, and status rows, prefer the shortest clear label over a grammatically complete sentence.
 - Errors say what happened and how to recover.
+- Distinguish an action from its result.
+
+## Write actionable error messages
+
+Say what failed or what is at risk in terms of the user's task. Give the cause when it's known and helps the user act. Make the next step clear in the message or action label.
+
+Use action labels that name what the user can do. For example, pair "The export can't be saved to this read-only folder." with "Choose Another Folder".
+
+See [Help users recover](../patterns/status.design.md#help-users-recover) for guidance on choosing and placing recovery actions.
 
 ## Capitalization
 
@@ -60,3 +69,7 @@ See [Microsoft's pluralization guidance](https://learn.microsoft.com/en-us/globa
 - Count labels use one plural string.
 - Every string is localized and uses placeholders.
 - Accessible names match the visible text.
+- The next action and its result are clear without unexplained jargon.
+- Error, warning, and unavailable-state messages explain the impact and make the next step clear when one is available.
+
+Review the complete interaction and its accessible names, not only the isolated string.
