@@ -23,6 +23,35 @@ suite('CodeBlockProcessor', () => {
 		);
 	}
 
+	test('flush right after an opening fence does not emit the fence twice', () => {
+		const reportedCodeblocks: CodeBlock[] = [];
+		const reportedMarkdown: ReportedMarkdown[] = [];
+		const tracker = newCodeBlockProcessor(reportedCodeblocks, reportedMarkdown);
+
+		tracker.processMarkdown('```ts\n', undefined);
+		tracker.flush(); // e.g. a reference or progress part arrives mid-stream
+		tracker.flush(); // e.g. a usage part, then finish
+		tracker.processMarkdown('const x = 1;\n```\n', undefined);
+		tracker.flush();
+
+		assert.deepEqual(reportedMarkdown.map(m => m.markdown), ['```ts\n', 'const x = 1;\n', '```\n']);
+		assert.deepEqual(reportedCodeblocks, [{ code: 'const x = 1;\n', markdownBeforeBlock: '', language: 'ts', resource: undefined }]);
+	});
+
+	test('a file path line after a mid-stream flush is still recognized', () => {
+		const reportedCodeblocks: CodeBlock[] = [];
+		const reportedMarkdown: ReportedMarkdown[] = [];
+		const tracker = newCodeBlockProcessor(reportedCodeblocks, reportedMarkdown);
+
+		tracker.processMarkdown('```ts\n', undefined);
+		tracker.flush();
+		tracker.processMarkdown('// filepath: /a/b.ts\nconst x = 1;\n```\n', undefined);
+		tracker.flush();
+
+		assert.deepEqual(reportedMarkdown.map(m => m.markdown), ['```ts\n', 'const x = 1;\n', '```\n']);
+		assert.strictEqual(reportedCodeblocks[0].resource?.path, '/a/b.ts');
+	});
+
 	test('append multi line text', () => {
 		const reportedCodeblocks: CodeBlock[] = [];
 		const reportedMarkdown: ReportedMarkdown[] = [];

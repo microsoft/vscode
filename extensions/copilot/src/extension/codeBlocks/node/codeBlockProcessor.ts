@@ -182,6 +182,8 @@ export class CodeBlockProcessor {
 		readonly fence: string;
 		readonly vulnerabilities?: ChatVulnerability[];
 		readonly firstLine: MarkdownString;
+		/** Set once the opening fence line has been emitted, so it is never emitted twice. */
+		firstLineEmitted?: boolean;
 	} | undefined;
 	private readonly _code: string[] = [];
 	private readonly _markdownBeforeBlock: string[] = [];
@@ -273,11 +275,11 @@ export class CodeBlockProcessor {
 					codeBlock.info.resource = this._resolveCodeblockPath(filePath);
 				}
 				this._state = State.LineAfterFilePath;
-				this._emitMarkdown(codeBlock.firstLine, codeBlock.info, codeBlock.vulnerabilities);
+				this._emitFirstLine(codeBlock);
 				return;
 			} else {
 				this._state = State.InCodeBlock;
-				this._emitMarkdown(codeBlock.firstLine, codeBlock.info, codeBlock.vulnerabilities);
+				this._emitFirstLine(codeBlock);
 				// this was a normal line, not a file path. Continue handling the line
 			}
 		} else if (this._state === State.LineAfterFilePath) {
@@ -347,8 +349,16 @@ export class CodeBlockProcessor {
 			this._lastIncompleteLine = undefined;
 		}
 		if (this._state === State.LineAfterFence && this._currentBlock) {
-			this._emitMarkdown(this._currentBlock.firstLine, this._currentBlock.info, this._currentBlock.vulnerabilities);
+			this._emitFirstLine(this._currentBlock);
 		}
+	}
+
+	private _emitFirstLine(codeBlock: NonNullable<typeof this._currentBlock>): void {
+		if (codeBlock.firstLineEmitted) {
+			return;
+		}
+		codeBlock.firstLineEmitted = true;
+		this._emitMarkdown(codeBlock.firstLine, codeBlock.info, codeBlock.vulnerabilities);
 	}
 }
 
