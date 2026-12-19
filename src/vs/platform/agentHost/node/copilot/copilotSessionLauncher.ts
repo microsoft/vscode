@@ -2115,6 +2115,7 @@ export class CopilotSessionLauncher implements ICopilotSessionLauncher {
 			},
 			instructions: {
 				directories: plan.workspace?.kind === 'virtual' ? [] : instructionDirectories,
+				includeAdditionalDirectories: false,
 				...(plan.workspace?.kind === 'virtual' ? { onDemandDiscovery: false } : {}),
 			},
 			filesystem: { additionalDirectories },
