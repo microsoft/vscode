@@ -318,10 +318,14 @@ export class MarkersTable extends Disposable implements IProblemsWidget {
 	) {
 		super();
 
-		// Adjacent links can have identical text and URLs while the previous hover is still visible.
-		const linkHoverDelegate = this._register(this.instantiationService.createInstance(WorkbenchHoverDelegate, 'element', { instantHover: true }, ({ target, position }) => {
+		const modifierKeys = DOM.ModifierKeyEmitter.getInstance();
+		const linkHoverDelegate = this._register(this.instantiationService.createInstance(WorkbenchHoverDelegate, 'element', {
+			// While Alt locks the previous hover, an instant request for the next link would be rejected.
+			get instantHover() { return !modifierKeys.keyStatus.altKey; }
+		}, ({ target, position }) => {
 			const link = DOM.isHTMLElement(target) ? target : target.targetElements[0];
 			return {
+				// Adjacent links can have identical text and URLs while the previous hover is still visible.
 				id: generateUuid(),
 				// The inline link can extend beyond the visible part of the Code cell.
 				position: { ...position, clippingElement: link.parentElement ?? undefined }

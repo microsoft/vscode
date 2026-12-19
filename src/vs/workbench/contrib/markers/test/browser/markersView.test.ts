@@ -205,6 +205,33 @@ suite('MarkersView', () => {
 		}
 	});
 
+	test('shows the next diagnostic link after releasing Alt during the hover delay', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+		const { view, markerService } = createView(MarkersViewMode.Table, true);
+		const changed = Event.toPromise(view['markersModel'].onDidChange);
+		markerService.changeOne('test', resources[0], ['A', 'B'].map(value => ({
+			...marker(value), code: { value, target: URI.parse(`https://example.com/${value}`) }
+		})));
+		await changed;
+		view.element.style.cssText = 'position: fixed; top: 0; left: 0;';
+		view.element.querySelector<HTMLElement>('.monaco-list')!.focus();
+		const [first, second] = view.element.querySelectorAll<HTMLElement>('.code a');
+		await timeout(300);
+		first.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
+		await timeout(300);
+
+		document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Alt', altKey: true }));
+		try {
+			first.dispatchEvent(new MouseEvent('mouseleave', { relatedTarget: second, altKey: true }));
+			second.dispatchEvent(new MouseEvent('mouseover', { bubbles: true, relatedTarget: first, altKey: true }));
+			await timeout(75);
+			assert.strictEqual(document.querySelector<HTMLElement>('.workbench-hover-container.locked .monaco-hover')?.innerText, `${first.textContent}\n${first.getAttribute('href')}`);
+		} finally {
+			document.dispatchEvent(new KeyboardEvent('keyup', { key: 'Alt' }));
+		}
+		await timeout(300);
+		assert.strictEqual(document.querySelector<HTMLElement>('.monaco-hover')?.innerText, `${second.textContent}\n${second.getAttribute('href')}`);
+	}));
+
 	test('requests distinct hovers when moving between identical diagnostic links', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
 		const { view, markerService, hoverService } = createView(MarkersViewMode.Table, true);
 		const code = { value: 'IDE0270', target: URI.parse('https://example.com/IDE0270') };
