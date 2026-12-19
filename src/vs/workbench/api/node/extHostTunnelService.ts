@@ -106,11 +106,12 @@ export function loadConnectionTable(stdout: string): Record<string, string>[] {
 }
 
 function knownExcludeCmdline(command: string): boolean {
-	if (command.length > 500) {
-		return false;
-	}
-	return !!command.match(/.*\.vscode-server-[a-zA-Z]+\/bin.*/)
+	// Command lines can be very long (e.g. Java classpaths), so only use checks that
+	// run in linear time. Avoid leading/trailing wildcards in regular expressions.
+	return /\.vscode-server-[a-zA-Z]+\/bin/.test(command)
+		|| command.startsWith('/vscode/bin/') // GitHub Codespaces install location
 		|| (command.indexOf('out/server-main.js') !== -1)
+		|| (command.indexOf('out/bootstrap-fork') !== -1)
 		|| (command.indexOf('_productName=VSCode') !== -1);
 }
 
