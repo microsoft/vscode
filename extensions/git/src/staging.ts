@@ -13,40 +13,7 @@ export interface LineChange {
 	readonly modifiedEndLineNumber: number;
 }
 
-/**
- * A line-addressable view over a string, providing the subset of `TextDocument`
- * behavior that {@link applyLineChanges} relies on.
- */
-class LineIndex {
-	private readonly lineStarts: number[] = [0];
-	private readonly lineEnds: number[] = [];
-
-	constructor(private readonly text: string) {
-		for (const match of text.matchAll(/\r\n|\r|\n/g)) {
-			this.lineEnds.push(match.index);
-			this.lineStarts.push(match.index + match[0].length);
-		}
-		this.lineEnds.push(text.length);
-	}
-
-	get lineCount(): number {
-		return this.lineStarts.length;
-	}
-
-	lineLength(line: number): number {
-		return this.lineEnds[line] - this.lineStarts[line];
-	}
-
-	getText(startLine: number, startCharacter: number, endLine: number, endCharacter: number): string {
-		// Lines past the end clamp to the end of the content, like TextDocument.getText.
-		const offset = (line: number, character: number) => line < this.lineStarts.length ? this.lineStarts[line] + character : this.text.length;
-		return this.text.slice(offset(startLine, startCharacter), offset(endLine, endCharacter));
-	}
-}
-
-export function applyLineChanges(original: string, modified: string, diffs: LineChange[]): string {
-	const originalContent = new LineIndex(original);
-	const modifiedContent = new LineIndex(modified);
+export function applyLineChanges(original: TextDocument, modified: TextDocument, diffs: LineChange[]): string {
 	const result: string[] = [];
 	let currentLine = 0;
 
@@ -60,12 +27,12 @@ export function applyLineChanges(original: string, modified: string, diffs: Line
 		// if this is a deletion at the very end of the document,then we need to account
 		// for a newline at the end of the last line which may have been deleted
 		// https://github.com/microsoft/vscode/issues/59670
-		if (isDeletion && diff.originalEndLineNumber === originalContent.lineCount) {
+		if (isDeletion && diff.originalEndLineNumber === original.lineCount) {
 			endLine -= 1;
-			endCharacter = originalContent.lineLength(endLine);
+			endCharacter = original.lineAt(endLine).range.end.character;
 		}
 
-		result.push(originalContent.getText(currentLine, 0, endLine, endCharacter));
+		result.push(original.getText(new Range(currentLine, 0, endLine, endCharacter)));
 
 		if (!isDeletion) {
 			let fromLine = diff.modifiedStartLineNumber - 1;
@@ -74,48 +41,20 @@ export function applyLineChanges(original: string, modified: string, diffs: Line
 			// if this is an insertion at the very end of the document,
 			// then we must start the next range after the last character of the
 			// previous line, in order to take the correct eol
-			if (isInsertion && diff.originalStartLineNumber === originalContent.lineCount) {
+			if (isInsertion && diff.originalStartLineNumber === original.lineCount) {
 				fromLine -= 1;
-				fromCharacter = modifiedContent.lineLength(fromLine);
+				fromCharacter = modified.lineAt(fromLine).range.end.character;
 			}
 
-			result.push(modifiedContent.getText(fromLine, fromCharacter, diff.modifiedEndLineNumber, 0));
+			result.push(modified.getText(new Range(fromLine, fromCharacter, diff.modifiedEndLineNumber, 0)));
 		}
 
 		currentLine = isInsertion ? diff.originalStartLineNumber : diff.originalEndLineNumber;
 	}
 
-	result.push(originalContent.getText(currentLine, 0, originalContent.lineCount, 0));
+	result.push(original.getText(new Range(currentLine, 0, original.lineCount, 0)));
 
 	return result.join('');
-}
-
-/**
- * Returns whether replacing the lines of `original` that `changes` cover gives the lines of `modified`.
- * Lines are compared without their line endings and leading or trailing whitespace, which the diff can ignore.
- */
-export function areLineChangesUpToDate(original: string, modified: string, changes: LineChange[]): boolean {
-	const toLines = (text: string) => text.split(/\r\n|\r|\n/).map(line => line.trim());
-	const originalLines = toLines(original);
-	const modifiedLines = toLines(modified);
-	const result: string[] = [];
-	let currentLine = 0;
-
-	for (const change of changes) {
-		const isInsertion = change.originalEndLineNumber === 0;
-		const start = isInsertion ? change.originalStartLineNumber : change.originalStartLineNumber - 1;
-		const end = isInsertion ? start : change.originalEndLineNumber;
-
-		if (start < currentLine || end > originalLines.length || change.modifiedEndLineNumber > modifiedLines.length) {
-			return false;
-		}
-
-		result.push(...originalLines.slice(currentLine, start), ...modifiedLines.slice(change.modifiedStartLineNumber - 1, change.modifiedEndLineNumber));
-		currentLine = end;
-	}
-
-	result.push(...originalLines.slice(currentLine));
-	return result.length === modifiedLines.length && result.every((line, i) => line === modifiedLines[i]);
 }
 
 export function toLineRanges(selections: readonly Selection[], textDocument: TextDocument): Range[] {
@@ -282,6 +221,11 @@ export function getWorkingTreeDiffInformation(textEditor: TextEditor): TextEdito
 
 export function getWorkingTreeAndIndexDiffInformation(textEditor: TextEditor): TextEditorDiffInformation | undefined {
 	return getDiffInformation(textEditor, 'HEAD');
+}
+
+export function getQuickDiffInformation(textEditor: TextEditor): TextEditorDiffInformation | undefined {
+	// Text Editor (Working Tree)
+	return getDiffInformation(textEditor, '');
 }
 
 function getDiffInformation(textEditor: TextEditor, ref: string): TextEditorDiffInformation | undefined {

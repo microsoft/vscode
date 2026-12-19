@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
-import { workspace, commands, window, Uri, ConfigurationTarget, WorkspaceEdit, Range, Selection, TextDocument, TextEditor, extensions, TabInputTextDiff, TabInputCustom, TabInputNotebook, TabInputNotebookDiff } from 'vscode';
+import { workspace, commands, window, Uri, ConfigurationTarget, WorkspaceEdit, Range, Selection, TextDocument, TextEditor, ViewColumn, extensions, TabInputTextDiff, TabInputCustom, TabInputNotebook, TabInputNotebookDiff } from 'vscode';
 import * as cp from 'child_process';
 import * as fs from 'fs';
 import * as os from 'os';
@@ -12,7 +12,7 @@ import * as path from 'path';
 import * as sinon from 'sinon';
 import type { GitExtension, API, Repository } from '../api/git';
 import { Status } from '../api/git.constants';
-import { getWorkingTreeDiffInformation, toLineChanges } from '../staging';
+import { getIndexDiffInformation, getWorkingTreeAndIndexDiffInformation, getWorkingTreeDiffInformation, toLineChanges } from '../staging';
 import { eventToPromise, filterEvent } from '../util';
 import { Git, findGit } from '../git';
 import { GitIgnoreDecorationProvider } from '../decorationProvider';
@@ -44,9 +44,9 @@ suite('git smoke test', function () {
 		await workspace.applyEdit(edit);
 	}
 
-	async function waitForWorkingTreeDiff(editor: TextEditor, changes: number) {
+	async function waitForDiff(editor: TextEditor, changes: number, getDiffInformation = getWorkingTreeDiffInformation) {
 		const isReady = () => {
-			const diff = getWorkingTreeDiffInformation(editor);
+			const diff = getDiffInformation(editor);
 			return diff?.isStale === false && diff.changes.length === changes;
 		};
 
@@ -526,30 +526,15 @@ suite('git smoke test', function () {
 
 	test('does not stage a revert of the previous commit (#64027)', async function () {
 		const name = 'stage-range.txt';
-		fs.writeFileSync(file(name), '1\n2\n3\n4\n5\n6\n', 'utf8');
-		cp.execSync(`git add ${name}`, { cwd });
-		cp.execSync('git commit -m "add stage-range.txt"', { cwd });
-
-		const doc = await open(name);
-		const editor = window.activeTextEditor!;
-
-		const edit = new WorkspaceEdit();
-		edit.replace(doc.uri, new Range(0, 0, 0, 1), '1x');
-		edit.replace(doc.uri, new Range(5, 0, 5, 1), '6x');
-		await workspace.applyEdit(edit);
-		await doc.save();
-
-		await waitForWorkingTreeDiff(editor, 2);
+		const { editor } = await openChanged(name, '1\n2\n3\n4\n5\n6\n', '1x\n2\n3\n4\n5\n6x\n');
+		await waitForDiff(editor, 2);
 		editor.selection = new Selection(0, 0, 0, 0);
 		await commands.executeCommand('git.stageSelectedRanges');
 		await repository.commit('stage first region');
 
-		// The index base must be re-read after the commit, otherwise the just-committed
-		// first region is staged as a revert.
-		await waitForWorkingTreeDiff(editor, 1);
+		await waitForDiff(editor, 1);
 		editor.selection = new Selection(5, 0, 5, 0);
 		await commands.executeCommand('git.stageSelectedRanges');
-
 		assert.strictEqual(staged(name), '1x\n2\n3\n4\n5\n6x\n');
 
 		await repository.commit('stage second region');
@@ -558,56 +543,157 @@ suite('git smoke test', function () {
 	test('does not stage a change at outdated line numbers', async function () {
 		const name = 'stage-moved.txt';
 		const { doc, editor } = await openChanged(name, '1\n2\n3\n4\n5\n6\n', 'A\n1\n2\n3\n4\n5\n6x\n');
-		await waitForWorkingTreeDiff(editor, 2);
+		await waitForDiff(editor, 2);
 		const changes = toLineChanges(getWorkingTreeDiffInformation(editor)!);
 		await commands.executeCommand('git.stageChange', doc.uri, changes, 0);
 
-		// The changes were computed before line A was staged, which moved line 6 down in the index
+		// Staging line A moved line 6 down in the index, before its document and the changes are updated
 		await commands.executeCommand('git.stageChange', doc.uri, changes, 1);
-		assert.strictEqual(staged(name), 'A\n1\n2\n3\n4\n5\n6\n');
+		const beforeUpdate = staged(name);
+		await waitForDiff(editor, 1);
+		await commands.executeCommand('git.stageChange', doc.uri, changes, 1);
+		const afterUpdate = staged(name);
 
-		await waitForWorkingTreeDiff(editor, 1);
 		editor.selection = new Selection(6, 0, 6, 0);
 		await commands.executeCommand('git.stageSelectedRanges');
-		assert.strictEqual(staged(name), 'A\n1\n2\n3\n4\n5\n6x\n');
 
+		assert.deepStrictEqual({ beforeUpdate, afterUpdate, updated: staged(name) }, { beforeUpdate: 'A\n1\n2\n3\n4\n5\n6\n', afterUpdate: 'A\n1\n2\n3\n4\n5\n6\n', updated: 'A\n1\n2\n3\n4\n5\n6x\n' });
 		await repository.commit('stage both changes');
 	});
 
-	test('does not stage a change to the last line at outdated line numbers', async function () {
-		const name = 'stage-last-line.txt';
-		const { doc, editor } = await openChanged(name, 'function f() {\n\tif (a) {\n\t\tfoo();\n\t}\n}\n', 'function f() {\n\tif (a) {\n\t}\n};\n');
-		await waitForWorkingTreeDiff(editor, 2);
-		const changes = toLineChanges(getWorkingTreeDiffInformation(editor)!);
-		await commands.executeCommand('git.stageChange', doc.uri, changes, 0);
-
-		// Staging the deletion moved the last line up, so the outdated change to it points at the empty line after it
-		await commands.executeCommand('git.stageChange', doc.uri, changes, 1);
-		assert.strictEqual(staged(name), 'function f() {\n\tif (a) {\n\t}\n}\n');
-
-		await waitForWorkingTreeDiff(editor, 1);
-		editor.selection = new Selection(3, 0, 3, 0);
-		await commands.executeCommand('git.stageSelectedRanges');
-		assert.strictEqual(staged(name), 'function f() {\n\tif (a) {\n\t}\n};\n');
-
-		await repository.commit('stage both changes');
-	});
-
-	test('does not revert a change to the last line at outdated line numbers', async function () {
-		const { doc, editor } = await openChanged('revert-last-line.txt', 'function f() {\n\tif (a) {\n\t\tfoo();\n\t}\n}\n', 'function f() {\n\tif (a) {\n\t}\n};\n');
-		await waitForWorkingTreeDiff(editor, 2);
+	test('does not revert a change at outdated line numbers', async function () {
+		const { doc, editor } = await openChanged('revert-moved.txt', 'function f() {\n\tif (a) {\n\t\tfoo();\n\t}\n}\n', 'function f() {\n\tif (a) {\n\t}\n};\n');
+		await waitForDiff(editor, 2);
 		const changes = toLineChanges(getWorkingTreeDiffInformation(editor)!);
 		await commands.executeCommand('git.stageChange', doc.uri, changes, 0);
 
 		await commands.executeCommand('git.revertChange', doc.uri, changes, 1);
-		assert.strictEqual(doc.getText(), 'function f() {\n\tif (a) {\n\t}\n};\n');
+		const beforeUpdate = doc.getText();
+		await waitForDiff(editor, 1);
+		await commands.executeCommand('git.revertChange', doc.uri, changes, 1);
+		const afterUpdate = doc.getText();
 
-		await waitForWorkingTreeDiff(editor, 1);
 		editor.selection = new Selection(3, 0, 3, 0);
 		await commands.executeCommand('git.revertSelectedRanges');
-		assert.strictEqual(doc.getText(), 'function f() {\n\tif (a) {\n\t}\n}\n');
 
+		assert.deepStrictEqual({ beforeUpdate, afterUpdate, updated: doc.getText() }, { beforeUpdate: 'function f() {\n\tif (a) {\n\t}\n};\n', afterUpdate: 'function f() {\n\tif (a) {\n\t}\n};\n', updated: 'function f() {\n\tif (a) {\n\t}\n}\n' });
 		await repository.commit('stage the deletion');
+	});
+
+	test('stages and reverts a change of the quick diff while a diff editor of the file is open', async function () {
+		const name = 'quick-diff-change.txt';
+		const { doc } = await openChanged(name, '1\n2\n3\n', '1\n 2\n3\nX\n');
+		await commands.executeCommand('git.openChange', doc.uri);
+		const editor = await window.showTextDocument(doc, ViewColumn.Beside);
+
+		// The diff editor, opened first, ignores the whitespace change that the quick diff passes
+		await waitForDiff(editor, 2);
+		await commands.executeCommand('git.stageChange', doc.uri, toLineChanges(getWorkingTreeDiffInformation(editor)!), 1);
+		assert.strictEqual(staged(name), '1\n2\n3\nX\n');
+
+		await waitForDiff(editor, 1);
+		await commands.executeCommand('git.revertChange', doc.uri, toLineChanges(getWorkingTreeDiffInformation(editor)!), 0);
+		assert.strictEqual(doc.getText(), '1\n2\n3\nX\n');
+
+		await repository.commit('stage the added line');
+	});
+
+	test('does not unstage a change at outdated line numbers', async function () {
+		const name = 'unstage-moved.txt';
+		const { doc, editor } = await openChanged(name, '1\n2\n3\n4\n5\n6\n', 'A\n1\n2\n3\n4\n5\n6x\n');
+		cp.execSync(`git add ${name}`, { cwd });
+		await repository.status();
+		await waitForDiff(editor, 0);
+		await waitForDiff(editor, 2, getWorkingTreeAndIndexDiffInformation);
+		const changes = toLineChanges(getWorkingTreeAndIndexDiffInformation(editor)!);
+		await commands.executeCommand('git.unstageChange', doc.uri, changes, 0);
+
+		// Unstaging line A moved line 6 up in the index, before its document and the changes are updated
+		await commands.executeCommand('git.unstageChange', doc.uri, changes, 1);
+		const beforeUpdate = staged(name);
+		await waitForDiff(editor, 1);
+		await commands.executeCommand('git.unstageChange', doc.uri, changes, 1);
+
+		assert.deepStrictEqual({ beforeUpdate, updated: staged(name) }, { beforeUpdate: '1\n2\n3\n4\n5\n6x\n', updated: '1\n2\n3\n4\n5\n6\n' });
+		await repository.commit('commit the changes', { all: true });
+	});
+
+	test('does not unstage selected ranges at outdated line numbers', async function () {
+		const name = 'unstage-ranges-moved.txt';
+		const { doc } = await openChanged(name, '1\n2\n3\n4\n5\n6\n', 'A\n1\n2\n3\n4\n5\n6x\n');
+		cp.execSync(`git add ${name}`, { cwd });
+		await repository.status();
+		await commands.executeCommand('vscode.diff', toGitUri(doc.uri, 'HEAD'), toGitUri(doc.uri, ''), 'staged');
+		const editor = window.activeTextEditor!;
+		await waitForDiff(editor, 2, getIndexDiffInformation);
+		editor.selection = new Selection(0, 0, 0, 0);
+		await commands.executeCommand('git.unstageSelectedRanges');
+
+		// Unstaging line A moved line 6 up in the index, before its document and the changes are updated
+		editor.selection = new Selection(6, 0, 6, 0);
+		await commands.executeCommand('git.unstageSelectedRanges');
+		const beforeUpdate = staged(name);
+		await waitForDiff(editor, 1, getIndexDiffInformation);
+		editor.selection = new Selection(5, 0, 5, 0);
+		await commands.executeCommand('git.unstageSelectedRanges');
+
+		assert.deepStrictEqual({ beforeUpdate, updated: staged(name) }, { beforeUpdate: '1\n2\n3\n4\n5\n6x\n', updated: '1\n2\n3\n4\n5\n6\n' });
+		await repository.commit('commit the changes', { all: true });
+	});
+
+	test('does not stage changes computed before the index changed', async function () {
+		const stageAfterIndexDocumentUpdate = async (name: string, editorKind: 'text' | 'diff' | 'new') => {
+			const { doc } = await openChanged(name, '1\n2\n3\n4\n5\n6\n', 'A\n1\n2\n3\n4\n5\n6x\n');
+			if (editorKind === 'diff') {
+				await commands.executeCommand('git.openChange', doc.uri);
+			}
+
+			let editor = window.activeTextEditor!;
+			await waitForDiff(editor, 2);
+			const original = await workspace.openTextDocument(getWorkingTreeDiffInformation(editor)!.original!);
+			const originalChanged = eventToPromise(filterEvent(workspace.onDidChangeTextDocument, e => e.document === original));
+			editor.selection = new Selection(0, 0, 0, 0);
+			await commands.executeCommand('git.stageSelectedRanges');
+
+			// The document of the index is updated before the changes are, also those of an editor opened meanwhile
+			await originalChanged;
+			if (editorKind === 'new') {
+				editor = await window.showTextDocument(doc, ViewColumn.Two);
+				if (!getWorkingTreeDiffInformation(editor)) {
+					await eventToPromise(filterEvent(window.onDidChangeTextEditorDiffInformation, e => e.textEditor === editor && !!getWorkingTreeDiffInformation(editor)));
+				}
+			}
+
+			editor.selection = new Selection(6, 0, 6, 0);
+			await commands.executeCommand('git.stageSelectedRanges');
+			return staged(name);
+		};
+
+		const inTextEditor = await stageAfterIndexDocumentUpdate('stage-index-text.txt', 'text');
+		const inDiffEditor = await stageAfterIndexDocumentUpdate('stage-index-diff.txt', 'diff');
+		const inNewEditor = await stageAfterIndexDocumentUpdate('stage-index-new.txt', 'new');
+
+		assert.deepStrictEqual({ inTextEditor, inDiffEditor, inNewEditor }, { inTextEditor: 'A\n1\n2\n3\n4\n5\n6\n', inDiffEditor: 'A\n1\n2\n3\n4\n5\n6\n', inNewEditor: 'A\n1\n2\n3\n4\n5\n6\n' });
+		await repository.commit('stage the files', { all: true });
+	});
+
+	test('stages a change after the index changed without changing the changes', async function () {
+		const name = 'stage-same-changes.txt';
+		const { editor } = await openChanged(name, '1\n2\n3\n', '1\n2\nx\n');
+		await waitForDiff(editor, 1);
+		const original = await workspace.openTextDocument(getWorkingTreeDiffInformation(editor)!.original!);
+		const originalChanged = eventToPromise(filterEvent(workspace.onDidChangeTextDocument, e => e.document === original));
+		const blob = cp.execSync('git hash-object -w --stdin', { cwd, input: '1\n2\ny\n' }).toString().trim();
+		cp.execSync(`git update-index --cacheinfo 100644,${blob},${name}`, { cwd });
+		await repository.status();
+		await originalChanged;
+
+		await waitForDiff(editor, 1);
+		editor.selection = new Selection(2, 0, 2, 0);
+		await commands.executeCommand('git.stageSelectedRanges');
+		assert.strictEqual(staged(name), '1\n2\nx\n');
+
+		await repository.commit('stage the change');
 	});
 
 	test('a closed repository runs the operations of an extension that still holds it', async function () {

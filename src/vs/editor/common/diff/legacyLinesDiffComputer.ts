@@ -94,6 +94,11 @@ export interface IDiffComputationResult {
 	 * The changes as (modern) line range mapping array.
 	 */
 	changes2: readonly DetailedLineRangeMapping[];
+
+	/**
+	 * The version of the original model that the changes were computed against.
+	 */
+	originalVersionId?: number;
 }
 
 /**
