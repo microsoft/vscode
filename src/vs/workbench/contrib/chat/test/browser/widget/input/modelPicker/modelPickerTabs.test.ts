@@ -836,6 +836,25 @@ suite('Model picker destinations', () => {
 		assert.strictEqual(variants.has(orphan.identifier), false);
 	});
 
+	test('a nested speed suffix stays selectable regardless of catalog order', () => {
+		const standard = createModel('example', 'Example');
+		const ultrafast = createModel('example-ultrafast', 'Example Ultrafast');
+		const nested = createModel('example-ultrafast-fast', 'Example Ultrafast Fast');
+		for (const models of [[ultrafast, standard, nested], [nested, standard, ultrafast]]) {
+			const groups = buildSpeedVariants(models);
+			const rows = collapseSpeedVariants(models, groups, ultrafast.identifier);
+			assert.deepStrictEqual({
+				rows: rows.map(model => model.identifier).sort(),
+				standard: groups.get(ultrafast.identifier)?.standard.identifier,
+				nestedGrouped: groups.has(nested.identifier),
+			}, {
+				rows: [ultrafast.identifier, nested.identifier],
+				standard: standard.identifier,
+				nestedGrouped: false,
+			});
+		}
+	});
+
 	test('a pair remembers its speed without overriding an explicit selection', () => {
 		const standard = createModel('example-2.5', 'Example 2.5');
 		const fast = createModel('example-2.5-fast', 'Example 2.5 (fast mode)');

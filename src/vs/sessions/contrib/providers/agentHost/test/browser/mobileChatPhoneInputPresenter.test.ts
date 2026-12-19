@@ -121,6 +121,7 @@ suite('Mobile workbench - MobileChatPhoneInputPresenter', () => {
 		readonly cloud?: boolean;
 		readonly approvals?: boolean;
 		readonly speed?: boolean;
+		readonly ultrafast?: boolean;
 		readonly confirmPermissions?: boolean;
 		readonly customAgents?: boolean;
 		readonly customAgentUri?: string;
@@ -159,6 +160,9 @@ suite('Mobile workbench - MobileChatPhoneInputPresenter', () => {
 		}));
 		if (options.speed) {
 			models[1] = { ...models[0], identifier: 'copilot:model-0-fast', metadata: { ...models[0].metadata, id: 'model-0-fast', name: 'Model 0 Fast' } };
+		}
+		if (options.ultrafast) {
+			models[options.speed ? 2 : 1] = { ...models[0], identifier: 'copilot:model-0-ultrafast', metadata: { ...models[0].metadata, id: 'model-0-ultrafast', name: 'Model 0 Ultrafast' } };
 		}
 		const mode = upcastPartial<IChatMode>({ id: 'agent', label: constObservable('Agent'), icon: constObservable(Codicon.copilot) });
 		const currentModel = observableValue<ILanguageModelChatMetadataAndIdentifier | undefined>('model', models[0]);
@@ -993,6 +997,24 @@ suite('Mobile workbench - MobileChatPhoneInputPresenter', () => {
 		await closed;
 		assert.deepStrictEqual(disabled, [false, true, true]);
 	});
+
+	for (const speed of [false, true]) {
+		test(`Cloud draft offers Ultrafast ${speed ? 'with' : 'without'} Fast`, async () => {
+			const harness = createHarness(speed ? 3 : 2, { cloud: true, speed, ultrafast: true });
+			const closed = harness.open({ ...harness.session, initialSection: 'modelConfiguration' });
+			const labels = Array.from(harness.currentSheet()?.querySelectorAll('.mobile-picker-sheet-label') ?? [], item => item.textContent)
+				.filter(label => label === 'Standard' || label === 'Fast' || label === 'Ultrafast');
+			harness.row('Ultrafast').click();
+			await harness.waitForSelection();
+			const checked = harness.row('Ultrafast').getAttribute('aria-current');
+			harness.close();
+			await closed;
+			assert.deepStrictEqual({ labels, checked, model: harness.currentModel.get()?.identifier }, {
+				labels: speed ? ['Standard', 'Fast', 'Ultrafast'] : ['Standard', 'Ultrafast'],
+				checked: 'true', model: 'copilot:model-0-ultrafast',
+			});
+		});
+	}
 
 	test('Cloud draft speed and model configuration use the owning model delegate', async () => {
 		const harness = createHarness(2, { cloud: true, speed: true });

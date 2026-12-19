@@ -25,7 +25,7 @@ import { formatModelCost, getCreditsPerMillionTokensLabel, getMaxContextLabel, g
 import { createMessageBanner, HYDRA_FUSION_LEARN_MORE_URL, repeatsMessageBanner } from './modelPickerHover.js';
 import { getChangedModelConfigProperties, getModelConfigChoices, getModelConfigProperty, getModelConfigValueLabel, IModelConfigProperty, IModelConfigurationAccess, isExtendedContext, MODEL_CONFIG_GROUP_CONTEXT, MODEL_CONFIG_GROUP_EFFORT, ModelConfigChangeListener, setModelConfigValues } from './modelPickerModelConfig.js';
 import { getCategoryLabel, getPriceCategoryLabel, getRoutingModelBadge, isAutoModel, isHighCostCategory, isHydraFusionModel, isMultiplierPricing } from './modelPickerPresentation.js';
-import { IModelSpeedVariants } from './modelPickerVariants.js';
+import { getSpeedChoices, IModelSpeedVariants } from './modelPickerVariants.js';
 import { getOrganizationDefaultDescription, IOrganizationDefaultModel } from './modelPickerBadges.js';
 import { IModelPickerComparisonVariant } from './modelPickerComparison.js';
 
@@ -733,14 +733,7 @@ export class ModelCard extends DisposableStore {
 			return;
 		}
 		const speed = localize('models.speed', "Speed");
-		const choices = [{ label: localize('models.speed.standard', "Standard"), model: variants.standard }];
-		if (variants.fast) {
-			choices.push({ label: localize('models.speed.fast', "Fast"), model: variants.fast });
-		}
-		if (variants.ultrafast) {
-			choices.push({ label: localize('models.speed.ultrafast', "Ultrafast"), model: variants.ultrafast });
-		}
-		this._renderModelChoiceSection(speed, choices, 'speed', speed);
+		this._renderModelChoiceSection(speed, getSpeedChoices(variants), 'speed', speed);
 	}
 
 	/** A setting whose choices are separate models. Picking one selects that model. Without a title, it shows no heading. */
