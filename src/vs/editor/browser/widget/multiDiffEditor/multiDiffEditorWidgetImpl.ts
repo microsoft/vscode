@@ -347,16 +347,24 @@ export class MultiDiffEditorWidgetImpl extends Disposable {
 			_element.replaceChildren();
 		}));
 
-		// Automatically select the first change in the first file when items are loaded
+		// Automatically select the first change when items are loaded or refreshed.
+		let initializedViewModel: MultiDiffEditorViewModel | undefined;
 		this._register(autorun(reader => {
 			/** @description Initialize first change */
 			const viewModel = this._viewModel.read(reader);
+			if (viewModel !== initializedViewModel) {
+				initializedViewModel = undefined;
+			}
 			if (!viewModel) {
 				return;
 			}
 
 			// Only initialize when loading is complete
 			if (!viewModel.isLoading.read(reader)) {
+				// A refresh can leave the model without an active item again. Only
+				// the initial load may move focus based on the editor's open options.
+				const focusOnInitialLoad = !initializedViewModel && !this._preserveFocusOnLoad;
+				initializedViewModel = viewModel;
 				const items = viewModel.items.read(reader);
 				if (items.length === 0) {
 					return;
@@ -370,20 +378,13 @@ export class MultiDiffEditorWidgetImpl extends Disposable {
 
 				// Restore the persisted active item instead of selecting the first
 				// change, so the restored scroll/collapsed state is preserved.
-				if (this._restorePendingActiveDiffItem(viewModel, items)) {
+				if (this._restorePendingActiveDiffItem(viewModel, items, focusOnInitialLoad)) {
 					return;
 				}
 
 				this._logger.log('no active diff item after loading, selecting first change', { items: items.length });
 
-				// Navigate to the first change using the existing navigation
-				// logic. Whether this also moves keyboard focus into the editor
-				// is driven by the last `setViewModel` call: an editor opened
-				// with `preserveFocus` (e.g. restored in the background or on a
-				// session switch) must not steal focus from wherever the user is
-				// (such as the chat input), while a normal user-initiated open
-				// focuses the first change so the editor is ready to use.
-				this._navigateToChange('next', !this._preserveFocusOnLoad);
+				this._navigateToChange('next', focusOnInitialLoad);
 			}
 		}));
 
@@ -712,7 +713,7 @@ export class MultiDiffEditorWidgetImpl extends Disposable {
 	 * open it also moves focus into the restored item's editor, mirroring the
 	 * first-change navigation it replaces. Returns whether it was applied.
 	 */
-	private _restorePendingActiveDiffItem(viewModel: MultiDiffEditorViewModel, items: readonly DocumentDiffItemViewModel[]): boolean {
+	private _restorePendingActiveDiffItem(viewModel: MultiDiffEditorViewModel, items: readonly DocumentDiffItemViewModel[], focusEditor = !this._preserveFocusOnLoad): boolean {
 		const key = this._lastActiveDiffItemKey;
 		if (key === undefined || items.length === 0) {
 			return false;
@@ -728,10 +729,10 @@ export class MultiDiffEditorWidgetImpl extends Disposable {
 			}
 			return false;
 		}
-		this._logger.log('restored active diff item', { file: target.modifiedUri ?? target.originalUri, preserveFocus: this._preserveFocusOnLoad });
+		this._logger.log('restored active diff item', { file: target.modifiedUri ?? target.originalUri, focusEditor });
 		viewModel.activeDiffItem.setCache(target, undefined);
 
-		if (!this._preserveFocusOnLoad) {
+		if (focusEditor) {
 			this._viewItemsInfo.get().getItem(target).binding.get()?.focus();
 		}
 		return true;
