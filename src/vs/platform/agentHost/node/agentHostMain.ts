@@ -76,6 +76,7 @@ import { FileAccess } from '../../../base/common/network.js';
 import ErrorTelemetry from '../../telemetry/node/errorTelemetry.js';
 import { ITelemetryService } from '../../telemetry/common/telemetry.js';
 import { AgentHostLaunchKind, AgentHostLaunchKindEnvVar, readAgentHostLaunchKind } from '../common/agentHostTelemetry.js';
+import { arcDiffTreatment } from '../../telemetry/common/arcDiffExperiment.js';
 import { markNodeCompileCacheReady } from '../../../base/node/nodeCompileCache.js';
 import { AgentHostReplacedExitCode, AgentHostRestartRequestedExitCode, AgentHostStartupPhase, formatAgentHostExit, formatAgentHostStartupFailure, formatAgentHostStartupPhase, identifyAgentHostExitCaller, toAgentHostHeartbeatMessage } from '../common/agentHostProcessExit.js';
 import { AgentHostExitHeartbeat } from './agentHostExitHeartbeat.js';
@@ -223,6 +224,9 @@ async function startAgentHost(): Promise<void> {
 			clientConnections: accessor.get(IAgentHostClientConnectionService),
 		}));
 		const agentConfigurationService = runtimeServices.configurationService;
+		if (hostLaunchKind === AgentHostLaunchKind.VSCodeMainProcess) {
+			agentConfigurationService.publishRootTransientValues?.({ [arcDiffTreatment]: undefined });
+		}
 		// The starter forwards the multiple-chat-providers setting when it is on: seeded before the first handshake, so the
 		// first `initialize` advertises the capability and the client needn't re-initialize. The client's mirror of the
 		// setting stays authoritative afterwards; with the setting off nothing is forwarded and nothing changes.

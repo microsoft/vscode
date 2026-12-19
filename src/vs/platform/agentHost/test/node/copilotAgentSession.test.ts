@@ -2019,10 +2019,10 @@ async function createAgentSession(disposables: DisposableStore, options?: {
 	services.set(IAgentHostFileEditCoordinator, options?.fileEditCoordinator ?? disposables.add(new AgentHostFileEditCoordinator()));
 	const terminalManager = disposables.add(new TestAgentHostTerminalManager());
 	services.set(IAgentHostTerminalManager, terminalManager);
+	services.set(IEditArcReporterService, new NullEditArcReporterService());
 	if (options?.editServices) {
 		services.set(IAgentEditAttributionService, options.editServices.attribution);
 		services.set(IEditSurvivalReporterFactory, options.editServices.survival);
-		services.set(IEditArcReporterService, new NullEditArcReporterService());
 	}
 	const instantiationService = disposables.add(new InstantiationService(services));
 

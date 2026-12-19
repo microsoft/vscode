@@ -4,15 +4,44 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { parentPort } from 'worker_threads';
+import { createPackageDiffComputer, IPackageDiffComputer } from '../../../editor/common/diff/externalLinesDiffComputer.js';
 import { IArcTextReplacement } from '../../../base/common/editArcTracker.js';
 import { DateTimeout, InfiniteTimeout, type ITimeout } from '../../../editor/common/diff/defaultLinesDiffComputer/algorithms/diffAlgorithm.js';
 import { DefaultLinesDiffComputer } from '../../../editor/common/diff/defaultLinesDiffComputer/defaultLinesDiffComputer.js';
 import type { RangeMapping } from '../../../editor/common/diff/rangeMapping.js';
 import type { IDetailedDiffResult, IDiffCountResult, IDiffHunk, IDiffHunksResult } from '../common/diffComputeService.js';
 
-export function computeDiffCounts(originalText: string, modifiedText: string, timeoutMs: number): IDiffCountResult {
+let packageComputer: { url: string; value: Promise<IPackageDiffComputer> } | undefined;
+
+export async function computeWasmDiffCounts(original: string, modified: string, timeoutMs: number, moduleUrl: string): Promise<IDiffCountResult> {
+	const start = Date.now();
+	if (packageComputer?.url !== moduleUrl) {
+		packageComputer = {
+			url: moduleUrl,
+			value: import(moduleUrl).then((module: typeof import('@vscode/diff')) => createPackageDiffComputer(useWasm => module.createDiffComputer({ useWasm }))),
+		};
+	}
+	const loading = packageComputer;
+	try {
+		return computeDiffCounts(original, modified, timeoutMs, await loading.value);
+	} catch {
+		if (packageComputer === loading) {
+			packageComputer = undefined;
+		}
+		// The caller reports the fallback via usedWasm. Never let a package failure drop an ARC sample.
+		const remaining = timeoutMs === 0 ? 0 : Math.max(1, timeoutMs - (Date.now() - start));
+		return { ...computeDiffCounts(original, modified, remaining), usedWasm: false };
+	}
+}
+
+export function computeDiffCounts(originalText: string, modifiedText: string, timeoutMs: number, backend?: IPackageDiffComputer): IDiffCountResult {
 	const startTime = Date.now();
 	const { added, removed, hitTimeout } = countLineChanges(originalText, modifiedText, timeoutMs === 0 ? InfiniteTimeout.instance : new DateTimeout(timeoutMs));
+	if (backend) {
+		const result = backend.computer.computeDiff(originalText, modifiedText, { mode: 'raw', maxComputationTimeMs: timeoutMs === 0 ? 0 : Math.max(1, timeoutMs - (Date.now() - startTime)) });
+		const changes = result.edits.replacements.map(r => ({ startOffset: r.range.start, endOffsetExclusive: r.range.endExclusive, newText: r.newText }));
+		return { added, removed, changes, hitTimeout: hitTimeout || result.hitTimeout, usedWasm: backend.wasm };
+	}
 	const originalLines = originalText.split(/\r\n|\r|\n/);
 	const modifiedLines = modifiedText.split(/\r\n|\r|\n/);
 	const result = new DefaultLinesDiffComputer().computeDiffWithRawChanges(originalLines, modifiedLines, {
@@ -215,16 +244,16 @@ function main() {
 		throw new Error('This module should only be used in a worker thread.');
 	}
 
-	port.on('message', ({ id, fn, args }: { id: number; fn: string; args: unknown[] }) => {
+	port.on('message', async ({ id, fn, args }: { id: number; fn: string; args: [string, string, number, string?] }) => {
 		try {
 			if (fn === 'computeDiffCounts') {
-				const res = computeDiffCounts(args[0] as string, args[1] as string, args[2] as number);
+				const res = args[3] ? await computeWasmDiffCounts(args[0], args[1], args[2], args[3]) : computeDiffCounts(args[0], args[1], args[2]);
 				port.postMessage({ id, res });
 			} else if (fn === 'computeDetailedDiff') {
-				const res = computeDetailedDiff(args[0] as string, args[1] as string, args[2] as number);
+				const res = computeDetailedDiff(args[0], args[1], args[2]);
 				port.postMessage({ id, res });
 			} else if (fn === 'computeDiffHunks') {
-				const res = computeDiffHunks(args[0] as string, args[1] as string, args[2] as number);
+				const res = computeDiffHunks(args[0], args[1], args[2]);
 				port.postMessage({ id, res });
 			} else {
 				port.postMessage({ id, err: { message: `Unknown function: ${fn}` } });

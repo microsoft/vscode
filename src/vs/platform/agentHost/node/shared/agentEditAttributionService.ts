@@ -85,6 +85,7 @@ interface ITrackedResource {
 	readonly filePath: string;
 	readonly startedAt: number;
 	currentContent: string | undefined;
+	readonly useRawWasm?: boolean;
 	intervals: IAttributedInterval[];
 	readonly sources: Map<string, ISourceStatistics>;
 	coverageGap: IAttributionCoverageGap | undefined;
@@ -222,6 +223,7 @@ export class AgentEditAttributionService extends Disposable implements IAgentEdi
 				filePath: edit.filePath,
 				startedAt: this._now(),
 				currentContent: undefined,
+				useRawWasm: edit.useRawWasm,
 				intervals: [],
 				sources: new Map(),
 				coverageGap: undefined,
@@ -289,6 +291,7 @@ export class AgentEditAttributionService extends Disposable implements IAgentEdi
 				filePath: edit.filePath,
 				startedAt: this._now(),
 				currentContent: edit.beforeText,
+				useRawWasm: edit.useRawWasm,
 				intervals: [],
 				sources: new Map(),
 				coverageGap: undefined,
@@ -310,7 +313,7 @@ export class AgentEditAttributionService extends Disposable implements IAgentEdi
 			resource.currentContent = edit.beforeText;
 			this._trackedTextLength += edit.beforeText.length;
 		} else if (resource.currentContent !== edit.beforeText) {
-			const bridge = await this._diffComputeService.computeDiffCounts(resource.currentContent, edit.beforeText);
+			const bridge = await this._diffComputeService.computeDiffCounts(resource.currentContent, edit.beforeText, undefined, resource.useRawWasm);
 			if (!this._isCurrentGeneration(generation)) {
 				return undefined;
 			}
@@ -767,7 +770,7 @@ export class AgentEditAttributionService extends Disposable implements IAgentEdi
 				if (currentContent !== resource.currentContent) {
 					const remainingTime = getRemainingReconciliationTime(reconciliationDeadline, this._now());
 					const diff = await raceTimeout(
-						this._diffComputeService.computeDiffCounts(resource.currentContent, currentContent, remainingTime),
+						this._diffComputeService.computeDiffCounts(resource.currentContent, currentContent, remainingTime, resource.useRawWasm),
 						remainingTime
 					);
 					if (!diff) {
@@ -979,7 +982,7 @@ export class AgentEditAttributionService extends Disposable implements IAgentEdi
 			if (candidateContent !== currentContent) {
 				const remainingTime = getRemainingReconciliationTime(deadline, this._now());
 				const diff = await raceTimeout(
-					this._diffComputeService.computeDiffCounts(candidateContent, currentContent, remainingTime),
+					this._diffComputeService.computeDiffCounts(candidateContent, currentContent, remainingTime, candidate.useRawWasm),
 					remainingTime
 				);
 				if (!diff) {
