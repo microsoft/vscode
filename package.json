@@ -7,7 +7,7 @@
     "runtime": "electron",
     "target": "43.8.13",
     "disturl": "https://electronjs.org/headers",
-    "msBuildId": "16141353",
+    "msBuildId": "16373930",
     "buildFromSource": true
   },
   "author": {
