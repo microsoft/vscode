@@ -656,18 +656,10 @@ export abstract class BaseLayoutController extends Disposable {
 		this._register(this._sessionManagementService.onDidChangeSessions(e => {
 			const archivedSessions = e.changed.filter(session => session.isArchived.read(undefined));
 			for (const session of [...e.removed, ...archivedSessions]) {
-				this._forgetStashLeases(session.resource);
-				this._deleteWorkingSet(session.resource);
-				this._viewStateBySession.delete(session.resource);
-				this._editorPartHiddenBySession.delete(session.resource);
-				this._panelViewBySession.delete(session.resource);
-				this._panelVisibilityBySession.delete(session.resource);
-				this._onOwnerKeysForgotten([session.resource]);
-				if (this._chatLayoutEnabled) {
-					this._forgetPeerChatState(this._chatLayoutOwnerKeys.forgetSession(session.resource));
-				}
+				this._forgetSessionLayout(session.resource);
 			}
 		}));
+		this._register(this._sessionManagementService.onDidDiscardNewSession(session => this._forgetSessionLayout(session.resource)));
 		this._register(this._sessionManagementService.onDidReplaceSession(({ from, to }) => this._onSessionReplaced(from, to)));
 
 		this._register(this._sessionManagementService.onDidDeleteChat(({ sessionResource, chatResource, session }) => {
@@ -678,7 +670,7 @@ export abstract class BaseLayoutController extends Disposable {
 				? sessionResource
 				: this._chatLayoutOwnerKeys.forgetChat(sessionResource, chatResource);
 			if (key) {
-				this._forgetPeerChatState([key]);
+				this._forgetOwnerState([key]);
 			}
 		}));
 
@@ -972,7 +964,14 @@ export abstract class BaseLayoutController extends Disposable {
 		this._onOwnerKeyRemapped(oldKey, newKey);
 	}
 
-	private _forgetPeerChatState(keys: readonly URI[]): void {
+	private _forgetSessionLayout(resource: URI): void {
+		this._forgetOwnerState([resource]);
+		if (this._chatLayoutEnabled) {
+			this._forgetOwnerState(this._chatLayoutOwnerKeys.forgetSession(resource));
+		}
+	}
+
+	private _forgetOwnerState(keys: readonly URI[]): void {
 		for (const key of keys) {
 			this._forgetStashLeases(key);
 			this._deleteWorkingSet(key);
