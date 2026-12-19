@@ -1121,8 +1121,8 @@ export class ViewModel extends Disposable implements IViewModel {
 		const endColumn = modelRange.endColumn;
 
 		const tabSize = this.getTabSize();
-
-		let result = '';
+		const lines: string[] = [];
+		const lineTag = platform.isLinux ? 'span' : 'div';
 
 		for (let lineNumber = startLineNumber; lineNumber <= endLineNumber; lineNumber++) {
 			const lineTokens = this.model.tokenization.getLineTokens(lineNumber);
@@ -1130,14 +1130,15 @@ export class ViewModel extends Disposable implements IViewModel {
 			const startOffset = (lineNumber === startLineNumber ? startColumn - 1 : 0);
 			const endOffset = (lineNumber === endLineNumber ? endColumn - 1 : lineContent.length);
 
-			if (lineContent === '') {
-				result += '<br>';
+			if (lineContent === '' && !platform.isLinux) {
+				lines.push('<br>');
 			} else {
-				result += tokenizeLineToHTML(lineContent, lineTokens.inflate(), colorMap, startOffset, endOffset, tabSize, platform.isWindows);
+				lines.push(tokenizeLineToHTML(lineContent, lineTokens.inflate(), colorMap, startOffset, endOffset, tabSize, platform.isWindows, lineTag));
 			}
 		}
 
-		return result;
+		// Some rich-text importers ignore CSS white-space; <pre> preserves spaces without inserting non-breaking characters.
+		return platform.isLinux ? `<pre style="margin: 0; font: inherit;">${lines.join('\n')}</pre>` : lines.join('');
 	}
 
 	private _getColorMap(): string[] {
