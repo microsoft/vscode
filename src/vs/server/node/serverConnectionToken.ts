@@ -11,6 +11,7 @@ import { generateUuid } from '../../base/common/uuid.js';
 import { connectionTokenCookieName, connectionTokenQueryName } from '../../base/common/network.js';
 import { ServerParsedArgs } from './serverEnvironmentService.js';
 import { Promises } from '../../base/node/pfs.js';
+import { timingSafeTokenEqual } from '../../base/node/crypto.js';
 
 const connectionTokenRegex = /^[0-9A-Za-z_-]+$/;
 
@@ -35,7 +36,7 @@ export class MandatoryServerConnectionToken {
 	}
 
 	public validate(connectionToken: unknown): boolean {
-		return (connectionToken === this.value);
+		return timingSafeTokenEqual(this.value, connectionToken);
 	}
 }
 
