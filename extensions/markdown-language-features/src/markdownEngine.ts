@@ -5,6 +5,7 @@
 
 import type MarkdownIt from 'markdown-it';
 import * as vscode from 'vscode';
+import { GithubAlertsOptions, pluginGithubAlerts } from './extensions/githubAlerts/githubAlerts';
 import { extendMarkdownIt as extendMarkdownItWithFrontMatter } from './extensions/yamlPreamble/yamlPreamble';
 import { ILogger } from './logging';
 import { MarkdownContributionProvider } from './markdownExtensions';
@@ -42,7 +43,7 @@ const pluginSourceMap: MarkdownIt.PluginSimple = (md): void => {
 /**
  * The markdown-it options that we expose in the settings.
  */
-type MarkdownItConfig = Readonly<Required<Pick<MarkdownIt.Options, 'breaks' | 'linkify' | 'typographer'>>>;
+type MarkdownItConfig = Readonly<Required<Pick<MarkdownIt.Options, 'breaks' | 'linkify' | 'typographer'>> & Required<GithubAlertsOptions>>;
 
 class TokenCache {
 	#cachedDocument?: {
@@ -58,6 +59,7 @@ class TokenCache {
 			&& document.version >= 0 && this.#cachedDocument.version === document.version
 			&& this.#cachedDocument.config.breaks === config.breaks
 			&& this.#cachedDocument.config.linkify === config.linkify
+			&& this.#cachedDocument.config.githubAlerts === config.githubAlerts
 		) {
 			return this.#tokens;
 		}
@@ -153,6 +155,7 @@ export class MarkdownItEngine implements IMdParser {
 				this.#addLinkValidator(md);
 				this.#addNamedHeaders(md);
 				this.#addLinkRenderer(md);
+				md.use(pluginGithubAlerts);
 				md.use(pluginSourceMap);
 				return md;
 			})();
@@ -235,6 +238,7 @@ export class MarkdownItEngine implements IMdParser {
 			breaks: config.previewLineBreaks,
 			linkify: config.previewLinkify,
 			typographer: config.previewTypographer,
+			githubAlerts: config.previewGithubAlerts,
 		};
 	}
 
