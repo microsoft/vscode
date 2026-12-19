@@ -52,7 +52,7 @@ export class ElectronServiceConfigurationProvider extends BaseServiceConfigurati
 		return this.validatePath(this.readLocalNodePathWorker(configuration));
 	}
 
-	private readLocalNodePathWorker(configuration: vscode.WorkspaceConfiguration): string | null {
+	protected readLocalNodePathWorker(configuration: vscode.WorkspaceConfiguration): string | null {
 		const unifiedInspect = configuration.inspect('js/ts.tsserver.node.path');
 		const inspect = (unifiedInspect?.workspaceValue && typeof unifiedInspect.workspaceValue === 'string')
 			? unifiedInspect
@@ -64,7 +64,14 @@ export class ElectronServiceConfigurationProvider extends BaseServiceConfigurati
 			const fixedPath = this.fixPathPrefixes(inspect.workspaceValue);
 			if (!path.isAbsolute(fixedPath)) {
 				const workspacePath = RelativeWorkspacePathResolver.asAbsoluteWorkspacePath(fixedPath);
-				return workspacePath || null;
+				if (workspacePath) {
+					return workspacePath;
+				}
+				const workspaceFolders = vscode.workspace.workspaceFolders;
+				if (workspaceFolders && workspaceFolders.length === 1) {
+					return path.join(workspaceFolders[0].uri.fsPath, fixedPath);
+				}
+				return null;
 			}
 			return fixedPath;
 		}
