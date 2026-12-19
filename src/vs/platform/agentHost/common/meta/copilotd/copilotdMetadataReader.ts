@@ -5,7 +5,7 @@
 
 import type { Message, MessageAttachment, ToolDefinition, UsageInfo } from '../../state/protocol/state.js';
 import type { CopilotErrorDetail, CopilotToolAvailability, CopilotToolDefer, CopilotUsageDetail } from './generated/copilotdMetadata.js';
-import { isBoolean, isNumber, isObject, isString } from '../../../../../base/common/types.js';
+import { hasKey, isBoolean, isNumber, isObject, isString } from '../../../../../base/common/types.js';
 import { hasAgentMetadata } from '../metadata.js';
 
 interface IMetadataSource {
@@ -125,8 +125,37 @@ export function readCopilotAutoTierSwitchFailure(source: IMetadataSource): Reado
 	return value && ['requestedAutoTier', 'effectiveAutoTier', 'reason', 'eventId'].every(key => typeof value[key] === 'string') ? value : undefined;
 }
 
-export function readCopilotContextUsage(source: IMetadataSource): IAgentContextUsage | undefined {
-	const value = payload(source, 'copilot.usageInfo');
+const copilotChatUsageInfoKey = 'copilot.chatUsageInfo';
+
+export function withCopilotChatUsageInfo(meta: Record<string, unknown> | undefined, chat: string, usageInfo: IAgentContextUsage | Record<string, unknown> | undefined): Record<string, unknown> | undefined {
+	const previous = meta?.[copilotChatUsageInfoKey];
+	const entries = { ...(isObject(previous) ? previous as Record<string, unknown> : {}) };
+	if (usageInfo) {
+		entries[chat] = { ...usageInfo };
+	} else {
+		delete entries[chat];
+	}
+	if (Object.keys(entries).length > 0) {
+		return { ...meta, [copilotChatUsageInfoKey]: entries };
+	}
+	if (!meta || !hasKey(meta, { [copilotChatUsageInfoKey]: true })) {
+		return meta;
+	}
+	const rest: Record<string, unknown> = {};
+	for (const [key, value] of Object.entries(meta)) {
+		if (key !== copilotChatUsageInfoKey) {
+			rest[key] = value;
+		}
+	}
+	return Object.keys(rest).length > 0 ? rest : undefined;
+}
+
+export function readCopilotChatContextUsage(source: IMetadataSource, chat: string): IAgentContextUsage | undefined {
+	const map = object(source._meta?.[copilotChatUsageInfoKey]);
+	if (!map) {
+		return undefined;
+	}
+	const value = object(map[chat]);
 	if (!value) {
 		return undefined;
 	}
