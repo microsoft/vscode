@@ -3298,7 +3298,7 @@ suite('ClaudeAgent', () => {
 		});
 	}
 
-	test('cold resume auth failure currently retries as a fresh launch with a baseline checkpoint (F3)', async () => {
+	test('cold resume auth failure leaves nothing live and the retry resumes without a baseline checkpoint', async () => {
 		const checkpointService = new RecordingCheckpointService();
 		const { agent, sdk } = createTestContext(disposables, { checkpointService });
 		const workspace = URI.file('/work');
@@ -3323,16 +3323,59 @@ suite('ClaudeAgent', () => {
 		sdk.nextQueryMessages = [makeSystemInitMessage(sessionId), makeResultSuccess(sessionId)];
 		await agent.chats.sendMessage(chat, 'retry', [workspace], undefined, 'turn-retry', undefined, undefined, chatContext(chat));
 
-		// Documents current behavior; Phase 3 follow-up F3 will fix the fresh-path retry.
 		assert.deepStrictEqual({
 			afterFailure,
 			launches: sdk.capturedStartupOptions.map(options => ({ sessionId: options.sessionId, resume: options.resume })),
 			baselines: checkpointService.baselineCalls,
 			materialized: materialized.map(event => event.chat.toString()),
 		}, {
+			afterFailure: { startups: 0, liveChats: [], materialized: 0, baselines: 0 },
+			launches: [{ sessionId: undefined, resume: sessionId }],
+			baselines: [],
+			materialized: [chat.toString()],
+		});
+	});
+
+	test('first launch auth failure keeps the provisional chat and the retry launches it fresh with its creation settings', async () => {
+		const checkpointService = new RecordingCheckpointService();
+		const { agent, sdk } = createTestContext(disposables, { checkpointService });
+		await agent.authenticate(GITHUB_COPILOT_PROTECTED_RESOURCE.resource, 'tok');
+		const workspace = URI.file('/work');
+		const created = await createSession(agent, {
+			workingDirectories: [workspace],
+			model: { id: 'claude-sonnet-4.6' },
+			config: { permissionMode: 'plan' },
+		});
+		const chat = defaultChatUri(created.session);
+		const sessionId = created.sdkSessionId;
+		await agent.authenticate(GITHUB_COPILOT_PROTECTED_RESOURCE.resource, '');
+		const materialized: IAgentMaterializeChatEvent[] = [];
+		disposables.add(agent.onDidMaterializeChat(event => materialized.push(event)));
+		await assert.rejects(
+			agent.chats.sendMessage(chat, 'signed out', [workspace], undefined, 'turn-failed', undefined, undefined, chatContext(chat)),
+			error => error instanceof ProtocolError && error.code === AHP_AUTH_REQUIRED,
+		);
+		const afterFailure = {
+			startups: sdk.startupCallCount,
+			liveChats: listLiveChats(agent),
+			materialized: materialized.length,
+			baselines: checkpointService.baselineCalls.length,
+		};
+		await agent.authenticate(GITHUB_COPILOT_PROTECTED_RESOURCE.resource, 'tok');
+		sdk.nextQueryMessages = [makeSystemInitMessage(sessionId), makeResultSuccess(sessionId)];
+		await agent.chats.sendMessage(chat, 'retry', [workspace], undefined, 'turn-retry', undefined, undefined, chatContext(chat));
+
+		assert.deepStrictEqual({
+			afterFailure,
+			launches: sdk.capturedStartupOptions.map(options => ({
+				sessionId: options.sessionId, resume: options.resume, model: options.model, permissionMode: options.permissionMode,
+			})),
+			baselines: checkpointService.baselineCalls,
+			materialized: materialized.map(event => event.chat.toString()),
+		}, {
 			afterFailure: { startups: 0, liveChats: [chat.toString()], materialized: 0, baselines: 0 },
-			launches: [{ sessionId, resume: undefined }],
-			baselines: [{ session: session.toString(), workingDirectories: [workspace.toString()] }],
+			launches: [{ sessionId, resume: undefined, model: 'claude-sonnet-4-6', permissionMode: 'plan' }],
+			baselines: [{ session: created.session.toString(), workingDirectories: [workspace.toString()] }],
 			materialized: [chat.toString()],
 		});
 	});
