@@ -37,6 +37,13 @@ export class MdLinkOpener {
 		if (absoluteUri && absoluteUri.scheme !== 'file') {
 			return { kind: 'external', uri: absoluteUri };
 		}
+
+		// The language service joins drive paths to the document folder and does not resolve `file:` links
+		const localFileUri = getAbsoluteLocalFileUri(linkText);
+		if (localFileUri) {
+			return resolveLocalFileTarget(localFileUri);
+		}
+
 		return this.#client.resolveLinkTarget(linkText, fromResource);
 	}
 
@@ -189,10 +196,54 @@ async function openExternal(uri: vscode.Uri, viewColumn?: vscode.ViewColumn, ope
 }
 
 /**
+ * Parses a Windows drive path (`c:/a.md`, `C:\a.md`, `/c:/a.md`) or `file:` link into a URI.
+ */
+export function getAbsoluteLocalFileUri(linkText: string): vscode.Uri | undefined {
+	if (/^file:/i.test(linkText)) {
+		try {
+			return vscode.Uri.parse(linkText, true);
+		} catch {
+			return undefined;
+		}
+	}
+
+	const match = /^\/?(?<path>[a-z]:(?:[\\/]|%5c)[^?#]*)(?:\?[^#]*)?(?:#(?<fragment>.*))?$/is.exec(linkText);
+	if (!match?.groups) {
+		return undefined;
+	}
+
+	let path = match.groups.path;
+	try {
+		path = decodeURIComponent(path);
+	} catch {
+		// Keep a literal `%` that is not percent-encoding
+	}
+	path = '/' + path.replace(/\\/g, '/');
+	return vscode.Uri.file('/').with({ path, fragment: match.groups.fragment ?? '' });
+}
+
+/**
+ * Resolves a local file URI to a folder or file target. Like the language server, only a heading fragment is kept as `fragment`.
+ */
+async function resolveLocalFileTarget(uri: vscode.Uri): Promise<proto.ResolvedDocumentLinkTarget> {
+	const target = uri.with({ fragment: '' });
+	try {
+		const stat = await vscode.workspace.fs.stat(target);
+		if (stat.type & vscode.FileType.Directory) {
+			return { kind: 'folder', uri: target };
+		}
+	} catch {
+		// Open missing files too, as relative links do
+	}
+	const headingFragment = uri.fragment && !getSelectionFromLocationFragment(uri.fragment) ? uri.fragment : undefined;
+	return { kind: 'file', uri: target, fragment: headingFragment };
+}
+
+/**
  * Parses URI-like absolute links while leaving Windows drive paths unresolved.
  */
 export function getAbsoluteUri(linkText: string): vscode.Uri | undefined {
-	return !/^[a-z]:[\\/]/i.test(linkText) && /^[a-z][a-z0-9+.-]*:/i.test(linkText)
+	return !/^[a-z]:(?:[\\/]|%5c)/i.test(linkText) && /^[a-z][a-z0-9+.-]*:/i.test(linkText)
 		? vscode.Uri.parse(linkText, true)
 		: undefined;
 }
