@@ -337,15 +337,14 @@ export class ViewModel extends Disposable implements IViewModel {
 	 */
 	onDidChangeContentOrInjectedText(e: textModelEvents.InternalModelContentChangeEvent | textModelEvents.ModelInjectedTextChangedEvent): void {
 
-		this._emitViewEvent(eventsCollector => {
+		const viewportToRestore = this._emitViewEvent(eventsCollector => {
 			const isContentChange = e instanceof textModelEvents.InternalModelContentChangeEvent;
 			const isFlush = isContentChange && e.contentChangedEvent.isFlush;
 			const stableViewport = isContentChange ? undefined : this._captureStableViewport();
 			if (!isFlush && this._lines.updateWrappingStrategy()) {
 				this._onWrappingChanged(eventsCollector);
 				this.viewLayout.onHeightMaybeChanged();
-				stableViewport?.recoverViewportStart(this.coordinatesConverter, this.viewLayout);
-				return;
+				return stableViewport;
 			}
 
 			let hadOtherModelChange = false;
@@ -460,6 +459,7 @@ export class ViewModel extends Disposable implements IViewModel {
 				this._cursor.onLineMappingChanged(eventsCollector);
 				this._decorations.onLineMappingChanged();
 			}
+			return undefined;
 		});
 
 		// Update the configuration and reset the centered view line
@@ -468,8 +468,10 @@ export class ViewModel extends Disposable implements IViewModel {
 		this._configuration.setModelLineCount(this.model.getLineCount());
 		this._updateConfigurationViewLineCountNow();
 
-		// Recover viewport
-		if (!this._hasFocus && this.model.getAttachedEditorCount() >= 2 && viewportStartWasValid) {
+		// View zones remap their whitespace when the line mapping change is delivered.
+		if (viewportToRestore) {
+			viewportToRestore.recoverViewportStart(this.coordinatesConverter, this.viewLayout);
+		} else if (!this._hasFocus && this.model.getAttachedEditorCount() >= 2 && viewportStartWasValid) {
 			const modelRange = this.model._getTrackedRange(this._viewportStart.modelTrackedRange);
 			if (modelRange) {
 				const viewPosition = this.coordinatesConverter.convertModelPositionToViewPosition(modelRange.getStartPosition());

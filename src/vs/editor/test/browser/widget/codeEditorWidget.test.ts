@@ -481,11 +481,11 @@ suite('CodeEditorWidget', () => {
 		const atLimit = firstLineLength();
 		editor.executeEdits('test', [{ range: new Range(1, 1, 1, 1), text: 'W' }]);
 		const afterPaste = firstLineLength();
-		editor.setValue(text + '\n'.repeat(1_000));
+		editor.setValue(text + '\n'.repeat(500));
 		const manyLines = firstLineLength();
-		editor.executeEdits('test', [{ range: new Range(1_000, 1, 1_001, 1), text: '' }]);
+		editor.executeEdits('test', [{ range: new Range(500, 1, 501, 1), text: '' }]);
 		const afterDelete = firstLineLength();
-		editor.executeEdits('test', [{ range: new Range(1_000, 1, 1_000, 1), text: '\n' }]);
+		editor.executeEdits('test', [{ range: new Range(500, 1, 500, 1), text: '\n' }]);
 		const afterInsert = firstLineLength();
 		editor.updateOptions({ wrappingStrategy: 'advanced' });
 		const explicit = firstLineLength();
@@ -541,8 +541,9 @@ suite('CodeEditorWidget', () => {
 		});
 	});
 
-	test('automatic wrapping preserves the scrolled viewport when injected text changes the strategy', () => {
+	test('automatic wrapping preserves the scrolled viewport across view zone remapping when injected text changes the strategy', () => {
 		const { editor } = createProportionalFontEditor(('W'.repeat(100) + '\n').repeat(10) + 'line\n'.repeat(50));
+		editor.changeViewZones(accessor => accessor.addZone({ afterLineNumber: 10, heightInPx: 40, domNode: document.createElement('div') }));
 		const anchor = 15;
 		const offset = () => editor.getScrollTop() - editor.getTopForLineNumber(anchor);
 		editor.setScrollTop(editor.getTopForLineNumber(anchor) + 5);

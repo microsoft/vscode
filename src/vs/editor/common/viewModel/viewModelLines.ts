@@ -323,7 +323,7 @@ export class ViewModelLinesFromProjectedModel implements IViewModelLines {
 		if (this.wrappingStrategy !== 'auto') {
 			return this.wrappingStrategy === 'advanced';
 		}
-		if (this.model.getLineCount() > 1_000) {
+		if (this.model.getLineCount() > 500) {
 			return false;
 		}
 
