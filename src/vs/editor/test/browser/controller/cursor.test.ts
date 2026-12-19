@@ -5115,6 +5115,50 @@ suite('Editor Controller', () => {
 		});
 	});
 
+	test('issue #349372: stray `>` should not suppress auto-closing', () => {
+		const languageId = 'angleColorizedLanguage';
+		disposables.add(languageService.registerLanguage({ id: languageId }));
+		disposables.add(languageConfigurationService.register(languageId, {
+			brackets: [
+				['{', '}'],
+				['[', ']'],
+				['(', ')'],
+			],
+			colorizedBracketPairs: [
+				['{', '}'],
+				['[', ']'],
+				['(', ')'],
+				['<', '>'],
+			],
+			autoClosingPairs: [
+				{ open: '{', close: '}' },
+				{ open: '[', close: ']' },
+				{ open: '(', close: ')' },
+			],
+		}));
+
+		usingCursor({
+			text: [''],
+			languageId,
+		}, (editor, model, viewModel) => {
+			model.bracketPairs.getBracketsInRange(model.getFullModelRange()).toArray();
+			const testCases = [
+				{ text: '\nf<{\n\ta: () => b;\n}>();', expected: '{}' },
+				{ text: '\nf<{\n\ta: b;\n}>();', expected: '{}' },
+				{ text: '\n}', expected: '{' },
+				{ text: '\na > b\n}', expected: '{' },
+			];
+			const actual = testCases.map(testCase => {
+				model.setValue(testCase.text);
+				model.bracketPairs.getBracketsInRange(model.getFullModelRange()).toArray();
+				viewModel.setSelections('test', [new Selection(1, 1, 1, 1)]);
+				viewModel.type('{', 'keyboard');
+				return model.getLineContent(1);
+			});
+			assert.deepStrictEqual(actual, testCases.map(testCase => testCase.expected));
+		});
+	});
+
 	test('issue #6841: Auto closing brackets should balance brackets', () => {
 		const languageId = 'balancedAutoClosingLanguage';
 		disposables.add(languageService.registerLanguage({ id: languageId }));
@@ -6494,3 +6538,5 @@ suite('Overtype Mode', () => {
 		model.dispose();
 	});
 });
+
+
