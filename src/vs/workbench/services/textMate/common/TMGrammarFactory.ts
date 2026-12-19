@@ -3,10 +3,10 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { Disposable } from '../../../../base/common/lifecycle.js';
+import { Disposable, DisposableMap } from '../../../../base/common/lifecycle.js';
 import { URI } from '../../../../base/common/uri.js';
 import { IValidEmbeddedLanguagesMap, IValidGrammarDefinition, TMScopeRegistry } from './TMScopeRegistry.js';
-import type { IGrammar, IOnigLib, IRawTheme, Registry, StateStack } from 'vscode-textmate';
+import type { IGrammar, IOnigLib, IRawTheme, Registry, RegistryOptions, StateStack } from 'vscode-textmate';
 
 interface ITMGrammarFactoryHost {
 	logTrace(msg: string): void;
@@ -32,7 +32,17 @@ export class TMGrammarFactory extends Disposable {
 	private readonly _injections: { [scopeName: string]: string[] };
 	private readonly _injectedEmbeddedLanguages: { [scopeName: string]: IValidEmbeddedLanguagesMap[] };
 	private readonly _languageToScope: Map<string, string>;
+	private readonly _vscodeTextmate: typeof import('vscode-textmate');
+	private readonly _registryOptions: RegistryOptions;
 	private readonly _grammarRegistry: Registry;
+	/**
+	 * vscode-textmate caches grammars by scope name only, so the first language to load a
+	 * scope name fixes the language id encoded in its tokens. Languages that share a scope
+	 * name with another language (e.g. `ini` and `properties`) get their own registry.
+	 */
+	private readonly _languagesWithSharedScope = new Set<string>();
+	private readonly _languageGrammarRegistries = this._register(new DisposableMap<string, Registry>());
+	private _theme: { theme: IRawTheme; colorMap: string[] } | undefined;
 
 	constructor(host: ITMGrammarFactoryHost, grammarDefinitions: IValidGrammarDefinition[], vscodeTextmate: typeof import('vscode-textmate'), onigLib: Promise<IOnigLib>) {
 		super();
@@ -42,7 +52,8 @@ export class TMGrammarFactory extends Disposable {
 		this._injections = {};
 		this._injectedEmbeddedLanguages = {};
 		this._languageToScope = new Map<string, string>();
-		this._grammarRegistry = this._register(new vscodeTextmate.Registry({
+		this._vscodeTextmate = vscodeTextmate;
+		this._registryOptions = {
 			onigLib: onigLib,
 			loadGrammar: async (scopeName: string) => {
 				const grammarDefinition = this._scopeRegistry.getGrammarDefinition(scopeName);
@@ -68,7 +79,8 @@ export class TMGrammarFactory extends Disposable {
 				}
 				return injections;
 			}
-		}));
+		};
+		this._grammarRegistry = this._register(new vscodeTextmate.Registry(this._registryOptions));
 
 		for (const validGrammar of grammarDefinitions) {
 			this._scopeRegistry.register(validGrammar);
@@ -97,6 +109,35 @@ export class TMGrammarFactory extends Disposable {
 				this._languageToScope.set(validGrammar.language, validGrammar.scopeName);
 			}
 		}
+
+		const languagesByScope = new Map<string, string[]>();
+		for (const [language, scopeName] of this._languageToScope) {
+			const languages = languagesByScope.get(scopeName) ?? [];
+			languages.push(language);
+			languagesByScope.set(scopeName, languages);
+		}
+		for (const languages of languagesByScope.values()) {
+			if (languages.length > 1) {
+				for (const language of languages) {
+					this._languagesWithSharedScope.add(language);
+				}
+			}
+		}
+	}
+
+	private _getGrammarRegistry(languageId: string): Registry {
+		if (!this._languagesWithSharedScope.has(languageId)) {
+			return this._grammarRegistry;
+		}
+		let registry = this._languageGrammarRegistries.get(languageId);
+		if (!registry) {
+			registry = new this._vscodeTextmate.Registry(this._registryOptions);
+			if (this._theme) {
+				registry.setTheme(this._theme.theme, this._theme.colorMap);
+			}
+			this._languageGrammarRegistries.set(languageId, registry);
+		}
+		return registry;
 	}
 
 	public has(languageId: string): boolean {
@@ -104,7 +145,11 @@ export class TMGrammarFactory extends Disposable {
 	}
 
 	public setTheme(theme: IRawTheme, colorMap: string[]): void {
+		this._theme = { theme, colorMap };
 		this._grammarRegistry.setTheme(theme, colorMap);
+		for (const registry of this._languageGrammarRegistries.values()) {
+			registry.setTheme(theme, colorMap);
+		}
 	}
 
 	public getColorMap(): string[] {
@@ -139,7 +184,7 @@ export class TMGrammarFactory extends Disposable {
 		let grammar: IGrammar | null;
 
 		try {
-			grammar = await this._grammarRegistry.loadGrammarWithConfiguration(
+			grammar = await this._getGrammarRegistry(languageId).loadGrammarWithConfiguration(
 				scopeName,
 				encodedLanguageId,
 				{
