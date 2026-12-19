@@ -124,6 +124,12 @@ export class QuickDiffModel extends Disposable {
 	get changesVersionId(): number { return this._changesVersionId; }
 
 	/**
+	 * The version ids of the original text models that {@link changes} were
+	 * computed against.
+	 */
+	private _originalVersionIds = new ResourceMap<number>();
+
+	/**
 	 * Map of quick diff name to the index of the change in `this.changes`
 	 */
 	private _quickDiffChanges: Map<string, number[]> = new Map();
@@ -163,7 +169,7 @@ export class QuickDiffModel extends Disposable {
 			this._quickDiffs = [];
 			this._originalEditorModels.clear();
 			this._quickDiffsPromise = undefined;
-			this.setChanges([], [], new Map(), this._model.textEditorModel.getVersionId());
+			this.setChanges([], [], new Map(), this._model.textEditorModel.getVersionId(), new ResourceMap());
 			this.triggerDiff();
 		}));
 
@@ -197,6 +203,7 @@ export class QuickDiffModel extends Disposable {
 				providerKind: quickDiff.kind,
 				original: quickDiff.originalResource,
 				modified: this._model.resource,
+				originalVersionId: this._originalVersionIds.get(quickDiff.originalResource),
 				changes: changes.map(change => change.change),
 				changes2: changes.map(change => change.change2)
 			} satisfies QuickDiffResult;
@@ -232,28 +239,29 @@ export class QuickDiffModel extends Disposable {
 
 		this._diffDelayer
 			.trigger(async () => {
-				const result: { allChanges: QuickDiffChange[]; changes: QuickDiffChange[]; mapChanges: Map<string, number[]>; versionId: number } | null = await this.diff();
+				const result: { allChanges: QuickDiffChange[]; changes: QuickDiffChange[]; mapChanges: Map<string, number[]>; versionId: number; originalVersionIds: ResourceMap<number> } | null = await this.diff();
 
 				const editorModels = Array.from(this._originalEditorModels.values());
 				if (!result || this._disposed || this._model.isDisposed() || editorModels.some(editorModel => editorModel.isDisposed())) {
 					return; // disposed
 				}
 
-				this.setChanges(result.allChanges, result.changes, result.mapChanges, result.versionId);
+				this.setChanges(result.allChanges, result.changes, result.mapChanges, result.versionId, result.originalVersionIds);
 			})
 			.catch(err => onUnexpectedError(err));
 	}
 
-	private setChanges(allChanges: QuickDiffChange[], changes: QuickDiffChange[], mapChanges: Map<string, number[]>, versionId: number): void {
+	private setChanges(allChanges: QuickDiffChange[], changes: QuickDiffChange[], mapChanges: Map<string, number[]>, versionId: number, originalVersionIds: ResourceMap<number>): void {
 		const diff = sortedDiff(this.changes, changes, (a, b) => compareChanges(a.change, b.change));
 		this._allChanges = allChanges;
 		this._changes = changes;
 		this._quickDiffChanges = mapChanges;
 		this._changesVersionId = versionId;
+		this._originalVersionIds = originalVersionIds;
 		this._onDidChange.fire({ changes, diff });
 	}
 
-	private diff(): Promise<{ allChanges: QuickDiffChange[]; changes: QuickDiffChange[]; mapChanges: Map<string, number[]>; versionId: number } | null> {
+	private diff(): Promise<{ allChanges: QuickDiffChange[]; changes: QuickDiffChange[]; mapChanges: Map<string, number[]>; versionId: number; originalVersionIds: ResourceMap<number> } | null> {
 		const location = this.environmentService.isSessionsWindow ? ProgressLocation.Window : ProgressLocation.Scm;
 		return this.progressService.withProgress({ location, delay: 250 }, async () => {
 			if (this._disposed || this._model.isDisposed()) {
@@ -264,14 +272,14 @@ export class QuickDiffModel extends Disposable {
 			const originalURIs = await this.getQuickDiffsPromise();
 			if (this._disposed || this._model.isDisposed() || (originalURIs.length === 0)) {
 				// Disposed
-				return Promise.resolve({ allChanges: [], changes: [], mapChanges: new Map(), versionId });
+				return Promise.resolve({ allChanges: [], changes: [], mapChanges: new Map(), versionId, originalVersionIds: new ResourceMap() });
 			}
 
 			const quickDiffs = originalURIs
 				.filter(quickDiff => this.editorWorkerService.canComputeDirtyDiff(quickDiff.originalResource, this._model.resource));
 			if (quickDiffs.length === 0) {
 				// All files are too large
-				return Promise.resolve({ allChanges: [], changes: [], mapChanges: new Map(), versionId });
+				return Promise.resolve({ allChanges: [], changes: [], mapChanges: new Map(), versionId, originalVersionIds: new ResourceMap() });
 			}
 
 			const quickDiffPrimary = quickDiffs.find(quickDiff => quickDiff.kind === 'primary');
@@ -283,8 +291,14 @@ export class QuickDiffModel extends Disposable {
 
 			const diffs: QuickDiffChange[] = [];
 			const secondaryDiffs: QuickDiffChange[] = [];
+			const originalVersionIds = new ResourceMap<number>();
 
 			for (const quickDiff of quickDiffs) {
+				const originalVersionId = this._originalEditorModels.get(quickDiff.originalResource)?.textEditorModel.getVersionId();
+				if (originalVersionId !== undefined) {
+					originalVersionIds.set(quickDiff.originalResource, originalVersionId);
+				}
+
 				const diff = await this._diff(quickDiff.originalResource, this._model.resource, ignoreTrimWhitespace);
 				if (diff.changes && diff.changes2 && diff.changes.length === diff.changes2.length) {
 					for (let index = 0; index < diff.changes.length; index++) {
@@ -345,7 +359,7 @@ export class QuickDiffModel extends Disposable {
 				map.get(providerId)!.push(i);
 			}
 
-			return { allChanges: allDiffsSorted, changes: diffsSorted, mapChanges: map, versionId };
+			return { allChanges: allDiffsSorted, changes: diffsSorted, mapChanges: map, versionId, originalVersionIds };
 		});
 	}
 

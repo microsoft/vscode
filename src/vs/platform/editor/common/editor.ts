@@ -637,6 +637,10 @@ export type ITextEditorChange = [
 export interface ITextEditorDiffInformation {
 	readonly documentVersion: number;
 	readonly original: URI | undefined;
+	/**
+	 * The version of the original model that the changes were computed against.
+	 */
+	readonly originalVersion?: number;
 	readonly modified: URI;
 	readonly changes: readonly ITextEditorChange[];
 }
@@ -646,6 +650,7 @@ export function isTextEditorDiffInformationEqual(
 	diff1: ITextEditorDiffInformation | undefined,
 	diff2: ITextEditorDiffInformation | undefined): boolean {
 	return diff1?.documentVersion === diff2?.documentVersion &&
+		diff1?.originalVersion === diff2?.originalVersion &&
 		uriIdentityService.extUri.isEqual(diff1?.original, diff2?.original) &&
 		uriIdentityService.extUri.isEqual(diff1?.modified, diff2?.modified) &&
 		equals<ITextEditorChange>(diff1?.changes, diff2?.changes, (a, b) => {

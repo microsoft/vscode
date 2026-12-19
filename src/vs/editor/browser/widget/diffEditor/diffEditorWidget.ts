@@ -689,6 +689,7 @@ export class DiffEditorWidget extends DelegatingEditor implements IDiffEditor {
 			changes2: diffState.mappings.map(m => m.lineRangeMapping),
 			identical: diffState.identical,
 			quitEarly: diffState.quitEarly,
+			originalVersionId: diffState.originalVersionId,
 		};
 	}
 

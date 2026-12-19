@@ -2607,6 +2607,7 @@ export type ITextEditorChange = [
 export interface ITextEditorDiffInformation {
 	readonly documentVersion: number;
 	readonly original: UriComponents | undefined;
+	readonly originalVersion?: number;
 	readonly modified: UriComponents;
 	readonly changes: readonly ITextEditorChange[];
 }

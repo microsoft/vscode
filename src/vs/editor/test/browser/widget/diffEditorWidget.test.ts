@@ -5,6 +5,7 @@
 
 import assert from 'assert';
 import { Dimension } from '../../../../base/browser/dom.js';
+import { Event } from '../../../../base/common/event.js';
 import { toDisposable } from '../../../../base/common/lifecycle.js';
 import { mock } from '../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
@@ -21,7 +22,7 @@ import { RefCounted } from '../../../browser/widget/diffEditor/utils.js';
 import { CodeEditorWidget } from '../../../browser/widget/codeEditor/codeEditorWidget.js';
 import { LineRange } from '../../../common/core/ranges/lineRange.js';
 import { DetailedLineRangeMapping } from '../../../common/diff/rangeMapping.js';
-import { instantiateTextModel } from '../../common/testTextModel.js';
+import { createTextModel, instantiateTextModel } from '../../common/testTextModel.js';
 import { TestDiffProviderFactoryService } from '../diff/testDiffProviderFactoryService.js';
 import { createCodeEditorServices, instantiateTestCodeEditor } from '../testCodeEditor.js';
 
@@ -168,6 +169,30 @@ suite('DiffEditorWidget2', () => {
 				wideAfterLayoutChange: true,
 			});
 		});
+	});
+
+	test('keeps the version of the original model that the diff was computed against', async () => {
+		const original = disposables.add(createTextModel('a\nb'));
+		const modified = disposables.add(createTextModel('a\nc'));
+		const diffProvider = new TestDiffProviderFactoryService().createDiffProvider();
+		const viewModel = disposables.add(new DiffEditorViewModel({ original, modified }, new DiffEditorOptions({}, new TestAccessibilityService()), {
+			_serviceBrand: undefined,
+			createDiffProvider: () => ({
+				onDidChange: Event.None,
+				computeDiff: async (original, modified, options, cancellationToken) => {
+					const diff = await diffProvider.computeDiff(original, modified, options, cancellationToken);
+					// The original changes while the diff is computed
+					if (original.getValue() === 'a\nb') {
+						original.setValue('a\nd');
+					}
+					return diff;
+				},
+			}),
+		}));
+		const computedVersion = original.getVersionId();
+		await viewModel.waitForDiff();
+
+		assert.deepStrictEqual({ diff: viewModel.diff.get()?.originalVersionId, original: original.getVersionId() }, { diff: computedVersion, original: computedVersion + 1 });
 	});
 
 	suite('UnchangedRegion', () => {

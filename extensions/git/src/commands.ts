@@ -5,14 +5,14 @@
 
 import * as os from 'os';
 import * as path from 'path';
-import { Command, commands, Disposable, MessageOptions, Position, QuickPickItem, Range, SourceControlResourceState, TextDocumentShowOptions, TextEditor, Uri, ViewColumn, window, workspace, WorkspaceEdit, WorkspaceFolder, TimelineItem, env, Selection, TextDocumentContentProvider, InputBoxValidationSeverity, TabInputText, TabInputTextDiff, TabInputTextMerge, QuickPickItemKind, TextDocument, LogOutputChannel, l10n, Memento, UIKind, QuickInputButton, ThemeIcon, SourceControlHistoryItem, SourceControl, InputBoxValidationMessage, Tab, TabInputCustom, TabInputNotebook, TabInputNotebookDiff, QuickInputButtonLocation, languages, SourceControlArtifact, ProgressLocation } from 'vscode';
+import { Command, commands, Disposable, MessageOptions, Position, QuickPickItem, Range, SourceControlResourceState, TextDocumentShowOptions, TextEditor, TextEditorDiffInformation, Uri, ViewColumn, window, workspace, WorkspaceEdit, WorkspaceFolder, TimelineItem, env, Selection, TextDocumentContentProvider, InputBoxValidationSeverity, TabInputText, TabInputTextDiff, TabInputTextMerge, QuickPickItemKind, TextDocument, LogOutputChannel, l10n, Memento, UIKind, QuickInputButton, ThemeIcon, SourceControlHistoryItem, SourceControl, InputBoxValidationMessage, Tab, TabInputCustom, TabInputNotebook, TabInputNotebookDiff, QuickInputButtonLocation, languages, SourceControlArtifact, ProgressLocation } from 'vscode';
 import TelemetryReporter from '@vscode/extension-telemetry';
 import type { CommitOptions, RemoteSourcePublisher, Remote, Branch, Ref } from './api/git';
 import { ForcePushMode, GitErrorCodes, RefType, Status } from './api/git.constants';
 import { Git, GitError, Repository as GitRepository, Stash, Worktree } from './git';
 import { Model } from './model';
 import { GitResourceGroup, Repository, Resource, ResourceGroupType } from './repository';
-import { DiffEditorSelectionHunkToolbarContext, LineChange, applyLineChanges, getIndexDiffInformation, getModifiedRange, getWorkingTreeDiffInformation, intersectDiffWithRange, invertLineChange, toLineChanges, toLineRanges, compareLineChanges } from './staging';
+import { DiffEditorSelectionHunkToolbarContext, LineChange, applyLineChanges, getIndexDiffInformation, getModifiedRange, getQuickDiffInformation, getWorkingTreeAndIndexDiffInformation, getWorkingTreeDiffInformation, intersectDiffWithRange, invertLineChange, toLineChanges, toLineRanges, compareLineChanges } from './staging';
 import { fromGitUri, toGitUri, isGitUri, toMergeUris, toMultiFileDiffEditorUris } from './uri';
 import { coalesce, DiagnosticSeverityConfig, dispose, fromNow, getHistoryItemDisplayName, getStashDescription, grep, isDefined, isDescendant, isLinuxSnap, isRemote, isWindows, pathEquals, relativePath, subject, toDiagnosticSeverity, truncate } from './util';
 import { GitTimelineItem } from './timelineProvider';
@@ -1721,13 +1721,13 @@ export class CommandCenter {
 			return;
 		}
 
-		const textEditor = window.visibleTextEditors.filter(e => e.document.uri.toString() === uri.toString())[0];
+		const textEditor = this.getQuickDiffTextEditor(uri);
 
 		if (!textEditor) {
 			return;
 		}
 
-		await this._stageChanges(textEditor, [changes[index]]);
+		await this._stageChanges(textEditor, [changes[index]], changes);
 
 		const firstStagedLine = changes[index].modifiedStartLineNumber;
 		textEditor.selections = [new Selection(firstStagedLine, 0, firstStagedLine, 0)];
@@ -1804,7 +1804,7 @@ export class CommandCenter {
 			return;
 		}
 
-		await this._stageChanges(textEditor, [hunkAtCursor]);
+		await this._stageChanges(textEditor, [hunkAtCursor], workingTreeLineChanges);
 	}
 
 	@command('git.stageSelectedRanges')
@@ -1838,7 +1838,7 @@ export class CommandCenter {
 			return;
 		}
 
-		await this._stageChanges(textEditor, selectedChanges);
+		await this._stageChanges(textEditor, selectedChanges, workingTreeLineChanges);
 	}
 
 	@command('git.stageFile')
@@ -1970,7 +1970,7 @@ export class CommandCenter {
 		await workspace.applyEdit(e);
 	}
 
-	private async _stageChanges(textEditor: TextEditor, changes: LineChange[]): Promise<void> {
+	private async _stageChanges(textEditor: TextEditor, changes: LineChange[], allChanges: LineChange[]): Promise<void> {
 		const modifiedDocument = textEditor.document;
 		const modifiedUri = modifiedDocument.uri;
 
@@ -1978,8 +1978,16 @@ export class CommandCenter {
 			return;
 		}
 
-		const originalUri = toGitUri(modifiedUri, '~');
-		const originalDocument = await workspace.openTextDocument(originalUri);
+		const diffInformation = getWorkingTreeDiffInformation(textEditor);
+		if (!diffInformation) {
+			return;
+		}
+
+		const originalDocument = await workspace.openTextDocument(diffInformation.original!);
+		if (!await this.isUpToDate(allChanges, [diffInformation], [originalDocument, toGitUri(modifiedUri, '')])) {
+			return;
+		}
+
 		const result = applyLineChanges(originalDocument, modifiedDocument, changes);
 
 		await this.runByRepository(modifiedUri, async (repository, resource) =>
@@ -1992,13 +2000,13 @@ export class CommandCenter {
 			return;
 		}
 
-		const textEditor = window.visibleTextEditors.filter(e => e.document.uri.toString() === uri.toString())[0];
+		const textEditor = this.getQuickDiffTextEditor(uri);
 
 		if (!textEditor) {
 			return;
 		}
 
-		await this._revertChanges(textEditor, [...changes.slice(0, index), ...changes.slice(index + 1)]);
+		await this._revertChanges(textEditor, [...changes.slice(0, index), ...changes.slice(index + 1)], changes);
 
 		const firstStagedLine = changes[index].modifiedStartLineNumber;
 		textEditor.selections = [new Selection(firstStagedLine, 0, firstStagedLine, 0)];
@@ -2037,11 +2045,11 @@ export class CommandCenter {
 		this.logger.trace(`[CommandCenter][revertSelectedRanges] selectedChanges: ${JSON.stringify(selectedChanges)}`);
 
 		const selectionsBeforeRevert = textEditor.selections;
-		await this._revertChanges(textEditor, selectedChanges);
+		await this._revertChanges(textEditor, selectedChanges, workingTreeLineChanges);
 		textEditor.selections = selectionsBeforeRevert;
 	}
 
-	private async _revertChanges(textEditor: TextEditor, changes: LineChange[]): Promise<void> {
+	private async _revertChanges(textEditor: TextEditor, changes: LineChange[], allChanges: LineChange[]): Promise<void> {
 		const modifiedDocument = textEditor.document;
 		const modifiedUri = modifiedDocument.uri;
 
@@ -2049,14 +2057,22 @@ export class CommandCenter {
 			return;
 		}
 
-		const originalUri = toGitUri(modifiedUri, '~');
-		const originalDocument = await workspace.openTextDocument(originalUri);
+		const diffInformation = getWorkingTreeDiffInformation(textEditor);
+		if (!diffInformation) {
+			return;
+		}
+
+		const originalDocument = await workspace.openTextDocument(diffInformation.original!);
+		if (!await this.isUpToDate(allChanges, [diffInformation], [originalDocument, toGitUri(modifiedUri, '')])) {
+			return;
+		}
+
 		const visibleRangesBeforeRevert = textEditor.visibleRanges;
 		const result = applyLineChanges(originalDocument, modifiedDocument, changes);
 
 		const edit = new WorkspaceEdit();
 		edit.replace(modifiedUri, new Range(new Position(0, 0), modifiedDocument.lineAt(modifiedDocument.lineCount - 1).range.end), result);
-		workspace.applyEdit(edit);
+		await workspace.applyEdit(edit);
 
 		await modifiedDocument.save();
 
@@ -2126,8 +2142,11 @@ export class CommandCenter {
 		this.logger.trace(`[CommandCenter][unstageSelectedRanges] diffInformation: ${JSON.stringify(indexDiffInformation)}`);
 		this.logger.trace(`[CommandCenter][unstageSelectedRanges] diffInformation changes: ${JSON.stringify(indexLineChanges)}`);
 
-		const originalUri = toGitUri(resource.original, 'HEAD');
-		const originalDocument = await workspace.openTextDocument(originalUri);
+		const originalDocument = await workspace.openTextDocument(indexDiffInformation.original!);
+		if (!await this.isUpToDate(indexLineChanges, [indexDiffInformation], [originalDocument, toGitUri(resource.original, 'HEAD')], [modifiedDocument, modifiedUri])) {
+			return;
+		}
+
 		const selectedLines = toLineRanges(textEditor.selections, modifiedDocument);
 
 		const selectedDiffs = indexLineChanges
@@ -2190,10 +2209,10 @@ export class CommandCenter {
 			return;
 		}
 
-		await this._unstageChanges(textEditor, [changes[index]]);
+		await this._unstageChanges(textEditor, [changes[index]], changes);
 	}
 
-	private async _unstageChanges(textEditor: TextEditor, changes: LineChange[]): Promise<void> {
+	private async _unstageChanges(textEditor: TextEditor, changes: LineChange[], allChanges: LineChange[]): Promise<void> {
 		const modifiedDocument = textEditor.document;
 		const modifiedUri = modifiedDocument.uri;
 
@@ -2202,7 +2221,8 @@ export class CommandCenter {
 		}
 
 		const workingTreeDiffInformation = getWorkingTreeDiffInformation(textEditor);
-		if (!workingTreeDiffInformation) {
+		const workingTreeAndIndexDiffInformation = getWorkingTreeAndIndexDiffInformation(textEditor);
+		if (!workingTreeDiffInformation || !workingTreeAndIndexDiffInformation) {
 			return;
 		}
 
@@ -2215,8 +2235,11 @@ export class CommandCenter {
 		const changesInverted = changes.map(invertLineChange);
 		const diffsInverted = [...changesInverted, ...workingTreeDiffsInverted].sort(compareLineChanges);
 
-		const originalUri = toGitUri(modifiedUri, 'HEAD');
-		const originalDocument = await workspace.openTextDocument(originalUri);
+		const [indexDocument, originalDocument] = await Promise.all([workingTreeDiffInformation.original!, workingTreeAndIndexDiffInformation.original!].map(uri => workspace.openTextDocument(uri)));
+		if (!await this.isUpToDate(allChanges, [workingTreeAndIndexDiffInformation, workingTreeDiffInformation], [indexDocument, toGitUri(modifiedUri, '')], [originalDocument, toGitUri(modifiedUri, 'HEAD')])) {
+			return;
+		}
+
 		const result = applyLineChanges(modifiedDocument, originalDocument, diffsInverted);
 
 		await this.runByRepository(modifiedUri, async (repository, resource) =>
@@ -5752,6 +5775,36 @@ export class CommandCenter {
 
 			resultFn?.();
 		}
+	}
+
+	/**
+	 * Documents opened for git can lag behind it, and diff information behind its documents. Returns
+	 * whether the changes are those of the first diff information, no diff information is stale, and
+	 * each document has the content git has at its URI. Otherwise shows a message.
+	 */
+	private async isUpToDate(changes: LineChange[], diffs: TextEditorDiffInformation[], ...documents: [TextDocument, Uri][]): Promise<boolean> {
+		const contents = await Promise.all(documents.map(async ([document, uri]) => workspace.decode(await workspace.fs.readFile(uri), { encoding: document.encoding })));
+		const normalizeEol = (text: string) => text.replace(/\r\n|\r/g, '\n');
+		const lineChanges = toLineChanges(diffs[0]);
+
+		const isUpToDate = diffs.every(diff => !diff.isStale) &&
+			changes.length === lineChanges.length && changes.every((change, i) => compareLineChanges(change, lineChanges[i]) === 0) &&
+			documents.every(([document], i) => normalizeEol(document.getText()) === normalizeEol(contents[i]));
+
+		if (!isUpToDate) {
+			window.showInformationMessage(l10n.t('The changes are not up to date yet. Please try again in a moment.'));
+		}
+
+		return isUpToDate;
+	}
+
+	/**
+	 * Returns the text editor whose quick diff has the changes that the gutter peek passes. A diff
+	 * editor of the same file has its own changes, which ignore trim whitespace by default.
+	 */
+	private getQuickDiffTextEditor(uri: Uri): TextEditor | undefined {
+		const textEditors = window.visibleTextEditors.filter(e => e.document.uri.toString() === uri.toString());
+		return textEditors.find(e => getQuickDiffInformation(e)) ?? textEditors[0];
 	}
 
 	/**
