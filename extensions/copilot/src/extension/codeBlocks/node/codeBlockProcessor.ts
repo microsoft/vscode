@@ -40,6 +40,12 @@ export class CodeBlockTrackingChatResponseStream implements ChatResponseStream {
 		@IPromptPathRepresentationService _promptPathRepresentationService: IPromptPathRepresentationService,
 	) {
 		let uriReportedForIndex = -1;
+		const reportCodeblockUri = (codeBlockInfo: CodeBlockInfo | undefined) => {
+			if (codeBlockInfo && codeBlockInfo.resource && codeBlockInfo.index !== uriReportedForIndex) {
+				this._wrapped.codeblockUri(codeBlockInfo.resource, codeblocksRepresentEdits);
+				uriReportedForIndex = codeBlockInfo.index;
+			}
+		};
 		this._codeBlockProcessor = new CodeBlockProcessor(
 			path => {
 				return _promptPathRepresentationService.resolveFilePath(path);
@@ -50,14 +56,13 @@ export class CodeBlockTrackingChatResponseStream implements ChatResponseStream {
 				} else {
 					this._wrapped.markdown(text);
 				}
-				if (codeBlockInfo && codeBlockInfo.resource && codeBlockInfo.index !== uriReportedForIndex) {
-					this._wrapped.codeblockUri(codeBlockInfo.resource, codeblocksRepresentEdits);
-					uriReportedForIndex = codeBlockInfo.index;
-				}
+				reportCodeblockUri(codeBlockInfo);
 			},
 			codeblock => {
 				this._codeBlocks.push(codeblock);
-			}
+			},
+			undefined,
+			reportCodeblockUri
 		);
 	}
 
@@ -196,6 +201,11 @@ export class CodeBlockProcessor {
 		private readonly _emitMarkdown: (markdown: MarkdownString, codeBlockInfo: CodeBlockInfo | undefined, vulnerabilities?: ChatVulnerability[]) => void,
 		private readonly _emitCodeblock: (codeblock: CodeBlock) => void,
 		private readonly _lineProcessor?: LineProcessor,
+		/**
+		 * Called when a code block's file path is resolved after its opening fence was already emitted,
+		 * so the resource can be reported without emitting the fence again.
+		 */
+		private readonly _emitCodeblockResource?: (codeBlockInfo: CodeBlockInfo) => void,
 	) {
 	}
 
@@ -275,7 +285,14 @@ export class CodeBlockProcessor {
 					codeBlock.info.resource = this._resolveCodeblockPath(filePath);
 				}
 				this._state = State.LineAfterFilePath;
-				this._emitFirstLine(codeBlock);
+				if (codeBlock.firstLineEmitted) {
+					// The fence was flushed before the file path was known: report the resource on its own
+					if (codeBlock.info.resource) {
+						this._emitCodeblockResource?.(codeBlock.info);
+					}
+				} else {
+					this._emitFirstLine(codeBlock);
+				}
 				return;
 			} else {
 				this._state = State.InCodeBlock;

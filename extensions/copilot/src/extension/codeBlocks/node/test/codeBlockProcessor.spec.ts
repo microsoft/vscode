@@ -8,7 +8,7 @@ import type { ChatVulnerability } from 'vscode';
 import { URI } from '../../../../util/vs/base/common/uri';
 import { MarkdownString } from '../../../../vscodeTypes';
 import { CodeBlock } from '../../../prompt/common/conversation';
-import { CodeBlockInfo, CodeBlockProcessor, LineProcessor } from '../codeBlockProcessor';
+import { CodeBlockInfo, CodeBlockProcessor, CodeBlockTrackingChatResponseStream, LineProcessor } from '../codeBlockProcessor';
 
 suite('CodeBlockProcessor', () => {
 
@@ -50,6 +50,123 @@ suite('CodeBlockProcessor', () => {
 
 		assert.deepEqual(reportedMarkdown.map(m => m.markdown), ['```ts\n', 'const x = 1;\n', '```\n']);
 		assert.strictEqual(reportedCodeblocks[0].resource?.path, '/a/b.ts');
+	});
+
+	test('reports the resource of a file path resolved after the fence was flushed', () => {
+		const reportedMarkdown: ReportedMarkdown[] = [];
+		const reportedResources: { index: number; path: string | undefined }[] = [];
+		const tracker = new CodeBlockProcessor(
+			(path) => URI.file(path),
+			(markdown, codeBlock, vulnerabilities) => reportedMarkdown.push({ markdown: markdown.value, codeBlock, vulnerabilities }),
+			() => { },
+			undefined,
+			// capture the values when the callback runs, the info object is updated later
+			(codeBlock) => reportedResources.push({ index: codeBlock.index, path: codeBlock.resource?.path })
+		);
+
+		tracker.processMarkdown('```ts\n', undefined);
+		tracker.flush();
+		tracker.processMarkdown('// filepath: /a/b.ts\n', undefined);
+		tracker.flush(); // the stream ends right after the file path
+
+		assert.deepEqual(reportedMarkdown.map(m => m.markdown), ['```ts\n']);
+		assert.deepEqual(reportedResources, [{ index: 0, path: '/a/b.ts' }]);
+	});
+
+	test('does not report the resource separately when the fence was not flushed early', () => {
+		const reportedResources: string[] = [];
+		const tracker = new CodeBlockProcessor(
+			(path) => URI.file(path),
+			() => { },
+			() => { },
+			undefined,
+			(codeBlock) => reportedResources.push(codeBlock.resource!.path)
+		);
+
+		tracker.processMarkdown('```ts\n// filepath: /a/b.ts\nconst x = 1;\n```\n', undefined);
+		tracker.flush();
+
+		assert.deepEqual(reportedResources, []);
+	});
+
+	test('reports the resource of a file path that arrives without a trailing newline after a flush', () => {
+		const reportedResources: (string | undefined)[] = [];
+		const tracker = new CodeBlockProcessor((path) => URI.file(path), () => { }, () => { }, undefined, (codeBlock) => reportedResources.push(codeBlock.resource?.path));
+
+		tracker.processMarkdown('```ts\n', undefined);
+		tracker.flush();
+		tracker.processMarkdown('// filepath: /a/b.ts', undefined);
+		tracker.flush();
+
+		assert.deepEqual(reportedResources, ['/a/b.ts']);
+	});
+
+	test('reports nothing when a flushed block names a file path that cannot be resolved', () => {
+		const reportedMarkdown: ReportedMarkdown[] = [];
+		const reportedResources: unknown[] = [];
+		const tracker = new CodeBlockProcessor(
+			() => undefined,
+			(markdown, codeBlock, vulnerabilities) => reportedMarkdown.push({ markdown: markdown.value, codeBlock, vulnerabilities }),
+			() => { },
+			undefined,
+			(codeBlock) => reportedResources.push(codeBlock)
+		);
+
+		tracker.processMarkdown('```ts\n', undefined);
+		tracker.flush();
+		tracker.processMarkdown('// filepath: /a/b.ts\nconst x = 1;\n```\n', undefined);
+		tracker.flush();
+
+		assert.deepEqual(reportedMarkdown.map(m => m.markdown), ['```ts\n', 'const x = 1;\n', '```\n']);
+		assert.deepEqual(reportedResources, []);
+	});
+
+	suite('CodeBlockTrackingChatResponseStream', () => {
+		function newTrackingStream() {
+			const calls: string[] = [];
+			const wrapped = new Proxy({}, {
+				get: (_target, name) => (...args: unknown[]) => {
+					const arg = args[0];
+					const value = URI.isUri(arg) ? arg.path : typeof arg === 'object' && arg && 'value' in arg ? (arg as { value: unknown }).value : arg;
+					calls.push(`${String(name)}:${typeof value === 'string' ? value : ''}`);
+				}
+			});
+			const pathService = { resolveFilePath: (path: string) => URI.file(path) };
+			const stream = new CodeBlockTrackingChatResponseStream(wrapped as any, false, pathService as any);
+			return { stream, calls };
+		}
+
+		test('reports the code block uri once when the stream ends right after a file path that follows a flush', () => {
+			const { stream, calls } = newTrackingStream();
+
+			stream.markdown('```ts\n');
+			stream.thinkingProgress({ text: '' } as any);
+			stream.markdown('// filepath: /a/b.ts\n');
+			stream.finish();
+
+			assert.deepEqual(calls, ['markdown:```ts\n', 'thinkingProgress:', 'codeblockUri:/a/b.ts']);
+		});
+
+		test('does not report the code block uri twice when the block continues after the file path', () => {
+			const { stream, calls } = newTrackingStream();
+
+			stream.markdown('```ts\n');
+			stream.thinkingProgress({ text: '' } as any);
+			stream.markdown('// filepath: /a/b.ts\nconst x = 1;\n```\n');
+			const metadata = stream.finish();
+
+			assert.deepEqual(calls, ['markdown:```ts\n', 'thinkingProgress:', 'codeblockUri:/a/b.ts', 'markdown:const x = 1;\n', 'markdown:```\n']);
+			assert.strictEqual(metadata.codeBlocks[0].resource?.path, '/a/b.ts');
+		});
+
+		test('reports the code block uri with the fence when nothing flushes in between', () => {
+			const { stream, calls } = newTrackingStream();
+
+			stream.markdown('```ts\n// filepath: /a/b.ts\nconst x = 1;\n```\n');
+			stream.finish();
+
+			assert.deepEqual(calls, ['markdown:```ts\n', 'codeblockUri:/a/b.ts', 'markdown:const x = 1;\n', 'markdown:```\n']);
+		});
 	});
 
 	test('append multi line text', () => {
