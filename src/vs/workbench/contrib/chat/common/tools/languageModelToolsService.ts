@@ -407,6 +407,8 @@ export interface IToolConfirmationMessages {
 	/** Whether this confirmation is eligible for automatic approval. */
 	allowAutoConfirm?: boolean;
 	externalReadTarget?: IExternalReadTarget;
+	/** The working directory used for the tool's confirmation decision, even if the session changes directories later. */
+	workingDirectory?: URI;
 	terminalCustomActions?: ToolConfirmationAction[];
 	/** If true, confirmation will be requested after the tool executes and before results are sent to the model */
 	confirmResults?: boolean;
