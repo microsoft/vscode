@@ -177,13 +177,17 @@ class MarkerCodeColumnRenderer implements ITableRenderer<MarkerTableItem, IMarke
 			const hoverId = generateUuid();
 			const hover = templateData.elementDisposables.add(new MutableDisposable<IHoverWidget>());
 			templateData.elementDisposables.add(DOM.addDisposableListener(hoverTarget, DOM.EventType.MOUSE_ENTER, e => {
-				hover.value = this.hoverService.showDelayedHover({
+				const newHover = this.hoverService.showDelayedHover({
 					id: hoverId,
 					content: title,
 					target: { targetElements: [hoverTarget], x: e.x + 10 },
 					style: HoverStyle.Mouse,
 					persistence: { hideOnKeyDown: true }
 				}, this.hoverLifecycle);
+				// Re-entering while Alt is held can leave the current hover locked and reject the request.
+				if (newHover) {
+					hover.value = newHover;
+				}
 			}));
 		}
 

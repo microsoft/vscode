@@ -148,6 +148,32 @@ suite('MarkersView', () => {
 		assert.notStrictEqual(second.id, first.id);
 	});
 
+	test('keeps a locked code hover when the pointer returns with Alt held', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+		const { view, markerService } = createView(MarkersViewMode.Table, true);
+		await update(view, markerService, resources[0], 'first', { code: 'IDE0270' });
+		// Keep the target in the viewport so the hover survives intersection checks.
+		view.element.style.cssText = 'position: fixed; top: 0; left: 0;';
+		view.element.querySelector<HTMLElement>('.monaco-list')!.focus();
+		const cell = view.element.querySelector<HTMLElement>('.code')!;
+		cell.dispatchEvent(new MouseEvent('mouseenter'));
+		await timeout(300);
+
+		document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Alt', altKey: true }));
+		cell.dispatchEvent(new MouseEvent('mouseleave', { altKey: true }));
+		await timeout(300);
+		const hover = document.querySelector('.workbench-hover-container.locked');
+		assert.ok(hover);
+
+		cell.dispatchEvent(new MouseEvent('mouseover', { bubbles: true, altKey: true }));
+		cell.dispatchEvent(new MouseEvent('mouseenter', { altKey: true }));
+		assert.ok(hover.isConnected);
+
+		document.dispatchEvent(new KeyboardEvent('keyup', { key: 'Alt' }));
+		cell.dispatchEvent(new MouseEvent('mouseleave'));
+		await timeout(300);
+		assert.ok(!hover.isConnected);
+	}));
+
 	test('updates the code hover target and clears stale hovers when diagnostics change', async () => {
 		const { view, markerService, hoverService } = createView(MarkersViewMode.Table, true);
 		const show = stub(hoverService, 'showDelayedHover').callsFake(() => new DisposableStore());
