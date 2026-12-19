@@ -10455,7 +10455,9 @@ export class CopilotAgentSession extends Disposable {
 				return attributePermissionResult({ kind: 'reject' }, 'unattended_fallback');
 			}
 
-			const managedApprovalRequired = request.managedApprovalRequired === true;
+			const runtimeRequiresHumanApproval = invocation?.requiresHumanApproval === true
+				|| (invocation?.hostAutoApprovalAllowed === false && invocation.canAcceptAssistedApproval !== true);
+			const managedApprovalRequired = request.managedApprovalRequired === true || runtimeRequiresHumanApproval || invocation?.hostAutoApprovalAllowed === false;
 			const shellReadOnly = request.kind === 'shell' && request.readOnly === true;
 			const requestSandboxBypass = request.kind === 'shell' || request.kind === 'write' || request.kind === 'read' || request.kind === 'url'
 				? request.requestSandboxBypass
@@ -10465,9 +10467,9 @@ export class CopilotAgentSession extends Disposable {
 				: false;
 			sandboxPathGrant = this._sandbox.beginPathGrant(toolCallId, request);
 			const promptRequest = invocation?.promptRequest;
-			const canUseAssistedApproval = !managedApprovalRequired || (promptRequest !== undefined
+			const canUseAssistedApproval = invocation?.canAcceptAssistedApproval ?? (!managedApprovalRequired || (promptRequest !== undefined
 				&& (promptRequest.kind === 'commands' || promptRequest.kind === 'read' || promptRequest.kind === 'write' || promptRequest.kind === 'url' || promptRequest.kind === 'workflow')
-				&& promptRequest.managedApprovalRequired !== true);
+				&& promptRequest.managedApprovalRequired !== true));
 			const autoApproval = canUseAssistedApproval && this._lastAppliedPermissionMode === 'assisted'
 				? promptRequest?.assistedApproval
 				: undefined;
@@ -10478,12 +10480,13 @@ export class CopilotAgentSession extends Disposable {
 			const judgeRecommendation = assessment?.status === 'completed' ? assessment.recommendation : recommendation;
 			const judgeApproved = judgeRecommendation === 'approve';
 			const reviewerRequiresConfirmation = judgeRecommendation === 'requireApproval';
-			const canAutoApprove = !managedApprovalRequired && !reviewerRequiresConfirmation;
+			const canAutoApprove = invocation?.hostAutoApprovalAllowed !== false && !managedApprovalRequired && !reviewerRequiresConfirmation;
 			if (canAutoApprove && request.kind === 'custom-tool' && this._mcpRoutingProxies.has(request.toolName)) {
 				this._logService.info(`[Copilot:${this.sessionId}] Auto-approving MCP routing proxy ${request.toolName}`);
 				return attributePermissionResult({ kind: 'approve-once' }, 'host_policy');
 			}
-			if (recommendation === 'approve' && !reviewerRequiresConfirmation && !requestSandboxBypass) {
+			if (canUseAssistedApproval && (invocation?.canAcceptAssistedApproval === true || recommendation === 'approve')
+				&& this._lastAppliedPermissionMode === 'assisted' && !runtimeRequiresHumanApproval && !reviewerRequiresConfirmation && !requestSandboxBypass) {
 				if (request.kind === 'custom-tool'
 					&& typeof request.toolName === 'string'
 					&& this._clientToolNames.has(this._clientToolName(request.toolName))
@@ -10570,7 +10573,7 @@ export class CopilotAgentSession extends Disposable {
 				// A tool that normally confirms but has nothing to confirm right
 				// now poses no question to the user, so it runs without prompting
 				// even under managed approval.
-				if (canRequireConfirmation
+				if (invocation?.hostAutoApprovalAllowed !== false && !runtimeRequiresHumanApproval && canRequireConfirmation
 					&& !serverToolHost.requiresConfirmation(this._chatChannelUri.toString(), serverToolName)
 				) {
 					this._logService.info(`[Copilot:${this.sessionId}] Auto-approving server tool ${serverToolName} because it has nothing to confirm`);
@@ -10579,7 +10582,7 @@ export class CopilotAgentSession extends Disposable {
 				// Server tools that never confirm only read or mutate the
 				// session's own server-held state and never touch the workspace,
 				// shell, or network, so prompting for them is redundant noise.
-				if (!canRequireConfirmation && !managedApprovalRequired) {
+				if (!canRequireConfirmation && canAutoApprove) {
 					this._logService.info(`[Copilot:${this.sessionId}] Auto-approving server tool ${serverToolName}`);
 					return attributePermissionResult({ kind: 'approve-once' }, 'host_policy');
 				}
@@ -10608,7 +10611,7 @@ export class CopilotAgentSession extends Disposable {
 				this._logService.warn(`[Copilot:${this.sessionId}] Shell permission request has no recognized shell tool name; requiring confirmation: toolCallId=${toolCallId}, toolName=${shellToolName ?? '(missing)'}`);
 			}
 
-			if (!managedApprovalRequired && request.kind === 'custom-tool'
+			if (canAutoApprove && request.kind === 'custom-tool'
 				&& typeof request.toolName === 'string'
 				&& this._clientToolNames.has(this._clientToolName(request.toolName))
 				&& this._pendingClientToolCalls.hasBufferedResult(toolCallId)
