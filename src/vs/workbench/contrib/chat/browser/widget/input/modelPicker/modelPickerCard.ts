@@ -74,13 +74,13 @@ export interface IModelCardOptions {
 	readonly onDidChangeConfiguration?: ModelConfigChangeListener;
 	/** Whether the model is pinned, when pinning is offered here. */
 	readonly isPinned?: boolean;
-	/** The organization default represented by this card, including either speed variant. */
+	/** The organization default represented by this card, including any speed variant. */
 	readonly organizationDefault?: IOrganizationDefaultModel;
 	/** The caller mounts the header separately from the scrollable card body. */
 	readonly externalHeader?: boolean;
 	readonly onTogglePin?: (pinned: boolean) => void;
 	readonly pricingDisclosure?: IPricingDisclosure;
-	/** The faster twin of this model, when the provider offers one. */
+	/** The speeds offered for this model, when more than one is available. */
 	readonly speedVariants?: IModelSpeedVariants;
 	/** Separate models offered as tiers of one, such as HydraFusion's Default and Max. Choosing one selects that model. */
 	readonly modelChoices?: IModelCardModelChoices;
@@ -411,7 +411,7 @@ export class ModelCard extends DisposableStore {
 			this._renderContextWindow(metadata);
 		}
 		// After the settings every model has, so those keep one position whether or not
-		// this model happens to have a faster twin.
+		// this model offers multiple speeds.
 		if (!isAuto) {
 			this._renderSpeedSection();
 		}
@@ -726,20 +726,21 @@ export class ModelCard extends DisposableStore {
 		}
 	}
 
-	/**
-	 * The two speeds the provider offers the same model at. Picking one selects that
-	 * model, since the twins are separate models with their own prices.
-	 */
+	/** Picking a speed selects the corresponding provider model. */
 	private _renderSpeedSection(): void {
 		const variants = this._options.speedVariants;
 		if (!variants) {
 			return;
 		}
 		const speed = localize('models.speed', "Speed");
-		this._renderModelChoiceSection(speed, [
-			{ label: localize('models.speed.standard', "Standard"), model: variants.standard },
-			{ label: localize('models.speed.fast', "Fast"), model: variants.fast },
-		], 'speed', speed);
+		const choices = [{ label: localize('models.speed.standard', "Standard"), model: variants.standard }];
+		if (variants.fast) {
+			choices.push({ label: localize('models.speed.fast', "Fast"), model: variants.fast });
+		}
+		if (variants.ultrafast) {
+			choices.push({ label: localize('models.speed.ultrafast', "Ultrafast"), model: variants.ultrafast });
+		}
+		this._renderModelChoiceSection(speed, choices, 'speed', speed);
 	}
 
 	/** A setting whose choices are separate models. Picking one selects that model. Without a title, it shows no heading. */
@@ -761,7 +762,7 @@ export class ModelCard extends DisposableStore {
 		section.appendChild(control.domNode);
 	}
 
-	/** Selects a separate model: a faster twin, a tier that is a model of its own, or one of Auto's routing alternatives. */
+	/** Selects a separate model: a speed variant, a tier that is a model of its own, or one of Auto's routing alternatives. */
 	private async _selectVariant(model: ILanguageModelChatMetadataAndIdentifier, control: Radio): Promise<void> {
 		const options = this._options;
 		const version = ++this._configurationChangeVersion;

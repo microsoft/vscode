@@ -773,7 +773,7 @@ suite('Model picker destinations', () => {
 
 		assert.deepStrictEqual(
 			{
-				fromStandard: variants.get(standard.identifier)?.fast.metadata.id,
+				fromStandard: variants.get(standard.identifier)?.fast?.metadata.id,
 				fromFast: variants.get(fast.identifier)?.standard.metadata.id,
 				unpaired: [gpt, orphan].map(model => variants.has(model.identifier)),
 			},
@@ -802,6 +802,38 @@ suite('Model picker destinations', () => {
 				fastSelected: ['GPT-5.5', 'Example 2.5 (fast mode)'],
 			},
 		);
+	});
+
+	test('Ultrafast shares a row with Standard and Fast regardless of catalog order', () => {
+		const standard = createModel('example', 'Example');
+		const fast = createModel('example-fast', 'Example Fast');
+		const ultrafast = createModel('example-ultrafast', 'Example Ultrafast');
+		const models = [ultrafast, standard, fast];
+		const variants = buildSpeedVariants(models);
+		const preferred = new Map([[standard.identifier, ultrafast.identifier]]);
+
+		assert.deepStrictEqual(collapseSpeedVariants(models, variants, undefined), [standard]);
+		assert.deepStrictEqual(collapseSpeedVariants(models, variants, undefined, preferred), [ultrafast]);
+		assert.deepStrictEqual(collapseSpeedVariants(models, variants, fast.identifier, preferred), [fast]);
+		const sections = buildModelPickerSections({
+			models, selectedModelId: ultrafast.identifier, pinnedModelIds: [fast.identifier, ultrafast.identifier],
+			controlModels: {}, showSuggested: true,
+		});
+		assert.deepStrictEqual(sections.pinned.map(model => model.identifier), [ultrafast.identifier]);
+		assert.deepStrictEqual(sections.other, []);
+
+		const remaining = [standard, fast];
+		assert.deepStrictEqual(collapseSpeedVariants(remaining, buildSpeedVariants(remaining), undefined, preferred), [standard]);
+	});
+
+	test('Ultrafast can be offered without Fast and only groups within a vendor', () => {
+		const standard = createModel('example', 'Example');
+		const ultrafast = createModel('example-ultrafast', 'Example Ultrafast');
+		const orphan = createModel('example-ultrafast', 'Example Ultrafast', { vendor: 'other' });
+		const models = [standard, ultrafast, orphan];
+		const variants = buildSpeedVariants(models);
+		assert.deepStrictEqual(collapseSpeedVariants(models, variants, ultrafast.identifier), [ultrafast, orphan]);
+		assert.strictEqual(variants.has(orphan.identifier), false);
 	});
 
 	test('a pair remembers its speed without overriding an explicit selection', () => {

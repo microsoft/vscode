@@ -3690,6 +3690,20 @@ suite('TabbedModelPicker', () => {
 		}, { visible: true, details: false, selections: [] });
 	});
 
+	test('the mounted speed control follows the available variants', () => {
+		const standard = model('test-model');
+		const fast = model('test-model-fast');
+		const ultrafast = model('test-model-ultrafast');
+		const result = createPicker({ models: [standard, fast, ultrafast], details: standard.identifier });
+		const speeds = () => Array.from(result.popup.querySelectorAll('[aria-label="Speed"] [role="radio"]'), radio => radio.textContent);
+
+		assert.deepStrictEqual(speeds(), ['Standard', 'Fast', 'Ultrafast']);
+		result.picker.refresh([standard, ultrafast]);
+		assert.deepStrictEqual(speeds(), ['Standard', 'Ultrafast']);
+		result.picker.refresh([standard, fast]);
+		assert.deepStrictEqual(speeds(), ['Standard', 'Fast']);
+	});
+
 	test('removing a speed variant updates the mounted page instead of retaining an unavailable choice', () => {
 		const standard = model('test-model');
 		const fast = model('test-model-fast');

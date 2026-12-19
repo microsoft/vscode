@@ -5,63 +5,56 @@
 
 import { ILanguageModelChatMetadataAndIdentifier } from '../../../../common/languageModels.js';
 
-/**
- * The suffix the provider adds to a model id to name its faster twin, e.g.
- * `example-2.5` and `example-2.5-fast`.
- */
-const FAST_VARIANT_SUFFIX = '-fast';
-
-/** A model and the faster twin of it that the provider also offers. */
+/** A provider's available speeds for the same model. */
 export interface IModelSpeedVariants {
 	readonly standard: ILanguageModelChatMetadataAndIdentifier;
-	readonly fast: ILanguageModelChatMetadataAndIdentifier;
+	readonly fast?: ILanguageModelChatMetadataAndIdentifier;
+	readonly ultrafast?: ILanguageModelChatMetadataAndIdentifier;
 }
 
 /**
- * Pairs each model with its faster twin, keyed by both of their identifiers. Reads
- * model ids rather than display names, since only the id is the provider's own
- * identifier. A stopgap until models describe the relationship themselves.
+ * Group speeds by provider model id rather than display name. Keep a suffixed
+ * model independent when its provider does not offer the standard model.
  */
 export function buildSpeedVariants(
 	models: readonly ILanguageModelChatMetadataAndIdentifier[],
 ): ReadonlyMap<string, IModelSpeedVariants> {
-	// Keyed by vendor as well, so two providers offering the same model id are not paired.
 	const key = (model: ILanguageModelChatMetadataAndIdentifier, id: string) => `${model.metadata.vendor}/${id}`;
 	const byModelId = new Map<string, ILanguageModelChatMetadataAndIdentifier>();
 	for (const model of models) {
 		byModelId.set(key(model, model.metadata.id), model);
 	}
 
-	const pairs = new Map<string, IModelSpeedVariants>();
-	for (const model of models) {
-		const id = model.metadata.id;
-		if (!id.endsWith(FAST_VARIANT_SUFFIX)) {
+	const groups = new Map<string, IModelSpeedVariants>();
+	for (const standard of models) {
+		const id = standard.metadata.id;
+		const fast = byModelId.get(key(standard, id + '-fast'));
+		const ultrafast = byModelId.get(key(standard, id + '-ultrafast'));
+		if (!fast && !ultrafast) {
 			continue;
 		}
-		const standard = byModelId.get(key(model, id.slice(0, -FAST_VARIANT_SUFFIX.length)));
-		if (!standard) {
-			continue;
+		const group = { standard, fast, ultrafast };
+		for (const model of [standard, fast, ultrafast]) {
+			if (model) {
+				groups.set(model.identifier, group);
+			}
 		}
-		const pair: IModelSpeedVariants = { standard, fast: model };
-		pairs.set(standard.identifier, pair);
-		pairs.set(model.identifier, pair);
 	}
-	return pairs;
+	return groups;
 }
 
-/** Resolves a pair's selected speed, falling back to its remembered choice and then Standard. */
+/** Prefer the active speed, then the remembered speed, then Standard. */
 export function getPreferredSpeedVariant(
-	pair: IModelSpeedVariants,
+	group: IModelSpeedVariants,
 	selectedModelId: string | undefined,
 	preferredModelId: string | undefined,
 ): ILanguageModelChatMetadataAndIdentifier {
-	const preferred = selectedModelId === pair.standard.identifier || selectedModelId === pair.fast.identifier
-		? selectedModelId
-		: preferredModelId;
-	return preferred === pair.fast.identifier ? pair.fast : pair.standard;
+	const models = [group.standard, group.fast, group.ultrafast];
+	const find = (id: string | undefined) => models.find(model => model && model.identifier === id);
+	return find(selectedModelId) ?? find(preferredModelId) ?? group.standard;
 }
 
-/** Keeps one row per pair, preserving the current selection or the pair's remembered speed. */
+/** Keep one row per group, preserving the active or remembered speed. */
 export function collapseSpeedVariants(
 	models: readonly ILanguageModelChatMetadataAndIdentifier[],
 	variants: ReadonlyMap<string, IModelSpeedVariants>,
@@ -72,11 +65,11 @@ export function collapseSpeedVariants(
 		return [...models];
 	}
 	return models.filter(model => {
-		const pair = variants.get(model.identifier);
-		if (!pair) {
+		const group = variants.get(model.identifier);
+		if (!group) {
 			return true;
 		}
-		const inUse = getPreferredSpeedVariant(pair, selectedModelId, preferredVariants?.get(pair.standard.identifier));
+		const inUse = getPreferredSpeedVariant(group, selectedModelId, preferredVariants?.get(group.standard.identifier));
 		return model.identifier === inUse.identifier;
 	});
 }

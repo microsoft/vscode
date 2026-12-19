@@ -1432,6 +1432,19 @@ suite('ModelCard', () => {
 		});
 	});
 
+	test('the speed control lists the offered speeds and selects Ultrafast', () => {
+		const standard = createModel();
+		const fast = { ...standard, identifier: 'copilot/test-model-fast' };
+		const ultrafast = { ...standard, identifier: 'copilot/test-model-ultrafast' };
+		const selected: string[] = [];
+		const result = createCard({}, { speedVariants: { standard, fast, ultrafast }, onSelect: model => selected.push(model.identifier) });
+		const group = element(result.card.element, '[role="radiogroup"][aria-label="Speed"]');
+		const radios = Array.from(group.querySelectorAll<HTMLElement>('[role="radio"]'));
+		assert.deepStrictEqual(radios.map(radio => radio.textContent), ['Standard', 'Fast', 'Ultrafast']);
+		radios[2].click();
+		assert.deepStrictEqual(selected, [ultrafast.identifier]);
+	});
+
 	test('speed changes apply immediately and accept after the selection animation', async () => {
 		const standard = createModel();
 		const fast = { ...standard, identifier: 'copilot/test-model-fast' };
