@@ -52,6 +52,9 @@ suite('claudeTransportMode', () => {
 			// An API key reports through `apiKeySource` and leaves `tokenSource`
 			// at its `'none'` sentinel, so testing `tokenSource` alone misses it.
 			['api key', { tokenSource: 'none', apiKeySource: 'ANTHROPIC_API_KEY', apiProvider: 'firstParty' }, true],
+			// A claude.ai `claude login` (OAuth): the SDK reports only the subscription,
+			// with no source fields, on Windows, macOS and Linux.
+			['claude.ai subscription login', { subscriptionType: 'Claude Team', apiProvider: 'firstParty' }, true],
 			// The rows a later "simplification" silently breaks: for third-party
 			// backends the SDK documents the credential fields as absent, because
 			// auth is external (AWS creds, gcloud ADC).

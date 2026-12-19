@@ -92,6 +92,9 @@ export function isClaudeAccountSetUp(account: AccountInfo | undefined): boolean 
 	}
 	// `tokenSource` spells "no credential" as `'none'` rather than absence;
 	// `apiKeySource` has only ever been observed absent in that case.
+	// A claude.ai `claude login` (OAuth) is reported with `subscriptionType` alone, with
+	// both source fields absent, on every platform (SDK 0.3.304).
 	return (account.tokenSource !== undefined && account.tokenSource !== 'none')
-		|| account.apiKeySource !== undefined;
+		|| account.apiKeySource !== undefined
+		|| account.subscriptionType !== undefined;
 }
