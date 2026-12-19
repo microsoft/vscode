@@ -132,16 +132,18 @@ export class WorkerBasedDocumentDiffProvider implements IDocumentDiffProvider, I
 			ignoreTrimWhitespace: boolean;
 			validity: string;
 			fallback: string;
+			diffBackend: string;
 		}, {
 			owner: 'hediet';
 
 			timeMs: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'To understand if the new diff algorithm is slower/faster than the old one' };
 			timedOut: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'To understand how often the new diff algorithm times out' };
 			detectedMoves: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'To understand how often the new diff algorithm detects moves' };
-			diffAlgorithm: { classification: 'SystemMetaData'; purpose: 'PerformanceAndHealth'; comment: 'The diff algorithm that computed the diff, to compare algorithms.' };
+			diffAlgorithm: { classification: 'SystemMetaData'; purpose: 'PerformanceAndHealth'; comment: 'The diff algorithm that was requested, to compare algorithms.' };
 			ignoreTrimWhitespace: { classification: 'SystemMetaData'; purpose: 'PerformanceAndHealth'; isMeasurement: true; comment: 'Whether leading/trailing whitespace changes were ignored.' };
-			validity: { classification: 'SystemMetaData'; purpose: 'PerformanceAndHealth'; comment: 'Whether the diff reproduces the modified text (valid, invalid, unverified, or notChecked if not sampled), to measure how often an algorithm produces incorrect diffs. Includes verification time in timeMs when checked. After a fallback, this is the validity of the built-in algorithm\'s diff.' };
-			fallback: { classification: 'SystemMetaData'; purpose: 'PerformanceAndHealth'; comment: 'Whether the result of the built-in algorithm was shown instead of the @vscode/diff result, and why (none, load, compute, invalid), to measure how often the package fails. Includes the time of the fallback computation in timeMs.' };
+			validity: { classification: 'SystemMetaData'; purpose: 'PerformanceAndHealth'; comment: 'Whether the diff reproduces the modified text (valid, invalid, unverified, or notChecked if not sampled), to measure how often an algorithm produces incorrect diffs. Includes verification time in timeMs when checked. This is the validity of the shown diff, which was computed by diffBackend.' };
+			fallback: { classification: 'SystemMetaData'; purpose: 'PerformanceAndHealth'; comment: 'Whether a fallback backend computed the shown diff instead of the preferred @vscode/diff backend, and why (none, load, compute, invalid), to measure how often a backend fails. Includes the time of the failed attempts in timeMs.' };
+			diffBackend: { classification: 'SystemMetaData'; purpose: 'PerformanceAndHealth'; comment: 'The backend that computed the shown diff (wasm or ts for @vscode/diff, builtin if @vscode/diff could not be loaded at all, legacy, or unknown without a result), to measure how often each backend is used.' };
 
 			comment: 'This event gives insight about the performance of the new diff algorithm.';
 		}>('diffEditor.computeDiff', {
@@ -152,6 +154,7 @@ export class WorkerBasedDocumentDiffProvider implements IDocumentDiffProvider, I
 			ignoreTrimWhitespace: options.ignoreTrimWhitespace,
 			validity: result?.validity ?? 'notChecked',
 			fallback: result?.fallback ?? 'none',
+			diffBackend: result?.backend ?? 'unknown',
 		});
 
 		if (cancellationToken.isCancellationRequested) {
