@@ -283,19 +283,41 @@ class ProcessRenderer implements ITreeRenderer<ProcessItem, void, IProcessItemTe
 	}
 }
 
-class ProcessAccessibilityProvider implements IListAccessibilityProvider<IMachineProcessInformation | ProcessItem | IRemoteDiagnosticError> {
+class ProcessAccessibilityProvider implements IListAccessibilityProvider<IProcessInformation | IMachineProcessInformation | ProcessItem | IRemoteDiagnosticError> {
+
+	constructor(private readonly model: ProcessExplorerModel) { }
 
 	getWidgetAriaLabel(): string {
 		return localize('processExplorer', "Process Explorer");
 	}
 
-	getAriaLabel(element: IMachineProcessInformation | ProcessItem | IRemoteDiagnosticError): string | null {
-		if (isProcessItem(element) || isMachineProcessInformation(element)) {
+	getAriaLabel(element: IProcessInformation | IMachineProcessInformation | ProcessItem | IRemoteDiagnosticError): string | null {
+		if (isProcessItem(element)) {
+			return localize(
+				{ key: 'processAriaLabel', comment: ['{0} is the process name, {1} is the CPU usage in percent, {2} is the memory usage in megabytes, {3} is the process ID'] },
+				"{0}, CPU {1}%, memory {2} MB, PID {3}",
+				this.model.getName(element.pid, element.name),
+				element.load.toFixed(0),
+				(element.mem / ByteSize.MB).toFixed(0),
+				element.pid.toFixed(0)
+			);
+		}
+
+		if (isMachineProcessInformation(element)) {
 			return element.name;
 		}
 
 		if (isRemoteDiagnosticError(element)) {
-			return element.hostName;
+			return localize(
+				{ key: 'processErrorAriaLabel', comment: ['{0} is the name of the remote machine, {1} is the error message'] },
+				"{0}: {1}",
+				element.hostName,
+				element.errorMessage
+			);
+		}
+
+		if (isProcessInformation(element)) {
+			return localize('processHeaderAriaLabel', "Column headers: Process Name, CPU (%), Memory (MB), PID");
 		}
 
 		return null;
@@ -330,6 +352,7 @@ class ProcessIdentityProvider implements IIdentityProvider<IMachineProcessInform
 export abstract class ProcessExplorerControl extends Disposable {
 
 	private dimensions: Dimension | undefined = undefined;
+	private hasSetInitialFocus = false;
 
 	private readonly model: ProcessExplorerModel;
 	private tree: WorkbenchDataTree<IProcessTree, IProcessTree | IMachineProcessInformation | ProcessItem | IProcessInformation | IRemoteDiagnosticError> | undefined;
@@ -376,7 +399,7 @@ export abstract class ProcessExplorerControl extends Disposable {
 			renderers,
 			new ProcessTreeDataSource(),
 			{
-				accessibilityProvider: new ProcessAccessibilityProvider(),
+				accessibilityProvider: new ProcessAccessibilityProvider(this.model),
 				identityProvider: new ProcessIdentityProvider(),
 				expandOnlyOnTwistieClick: true,
 				renderIndentGuides: RenderIndentGuides.OnHover
@@ -507,6 +530,16 @@ export abstract class ProcessExplorerControl extends Disposable {
 
 		this.tree?.updateChildren();
 		this.layoutTree();
+
+		// Focus a row once there is data to show, so that keyboard and
+		// screen reader users have a starting point. Only do this once to
+		// not move focus away from where the user navigated to.
+		if (!this.hasSetInitialFocus && this.tree && processes.length > 0) {
+			this.hasSetInitialFocus = true;
+			if (this.tree.getFocus().length === 0) {
+				this.tree.focusFirst();
+			}
+		}
 
 		this.delayer.trigger(() => this.update());
 	}
