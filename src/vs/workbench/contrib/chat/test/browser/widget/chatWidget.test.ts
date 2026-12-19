@@ -3862,6 +3862,92 @@ suite('ChatWidget - acceptInput submission', () => {
 		assert.deepStrictEqual(fixture.acceptedRequests, []);
 	});
 
+	for (const executeImmediately of [false, true]) {
+		test(`keeps a draft when running a programmatic silent command (immediate: ${executeImmediately})`, async () => {
+			const fixture = createSubmissionWidget(undefined, 'Keep this draft');
+			fixture.original.hasActiveRequest.set(true, undefined);
+			fixture.original.requestInProgress.set(true, undefined);
+			const text = '/maintenance';
+			const part = new ChatRequestSlashCommandPart(new OffsetRange(0, text.length), new Range(1, 1, 1, text.length + 1), {
+				command: 'maintenance', detail: 'Run maintenance', locations: [ChatAgentLocation.Chat],
+				executeImmediately, executeDuringRequest: true, silent: true,
+			});
+			fixture.parser.parseChatRequest = () => ({ text, parts: [part] });
+			const slashCommandService = mockObject<IChatSlashCommandService>()();
+			slashCommandService.executeCommand.resolves();
+			Object.defineProperty(fixture.widget, 'chatSlashCommandService', { value: slashCommandService });
+			const draftFile = { kind: 'file' as const, id: 'draft', name: 'draft.ts', value: URI.file('/workspace/draft.ts') };
+			const requestFile = { kind: 'file' as const, id: 'request', name: 'request.ts', value: URI.file('/workspace/request.ts') };
+			fixture.attachments.add(draftFile);
+
+			await fixture.widget.acceptInput(text, { preserveInput: true, requestAttachments: [requestFile] });
+
+			assert.strictEqual(slashCommandService.executeCommand.callCount, 1);
+			assert.deepStrictEqual(slashCommandService.executeCommand.firstCall.args[7]?.attachedContext, [requestFile]);
+			assert.deepStrictEqual(fixture.attachments.asArray(), [draftFile]);
+			assert.strictEqual(fixture.input.setValue.callCount, 0);
+			assert.strictEqual(fixture.input.acceptInput.callCount, 0);
+		});
+	}
+
+	for (const activeRequest of [false, true]) {
+		test(`sends programmatic request attachments independently of the preserved draft (active request: ${activeRequest})`, async () => {
+			const fixture = createSubmissionWidget(undefined, 'Keep this draft');
+			fixture.original.hasActiveRequest.set(activeRequest, undefined);
+			fixture.original.requestInProgress.set(activeRequest, undefined);
+			const draftFile = { kind: 'file' as const, id: 'draft', name: 'draft.ts', value: URI.file('/workspace/draft.ts') };
+			const requestFile = { kind: 'file' as const, id: 'request', name: 'request.ts', value: URI.file('/workspace/request.ts') };
+			fixture.attachments.add(draftFile);
+			let accepted = false;
+
+			await fixture.widget.acceptInput('/act-on-feedback', {
+				preserveInput: true,
+				requestAttachments: [requestFile],
+				onRequestAccepted: () => { accepted = true; },
+			});
+
+			const [, query, options] = fixture.chatService.sendRequest.firstCall.args;
+			assert.deepStrictEqual({
+				accepted,
+				query,
+				requestAttachments: options?.attachedContext,
+				queue: options?.queue,
+				draft: fixture.widget.getInput(),
+				draftAttachments: fixture.attachments.asArray(),
+				inputAcceptArgs: fixture.input.acceptInput.firstCall.args,
+				inputReplacements: fixture.input.setValue.callCount,
+			}, {
+				accepted: true,
+				query: '/act-on-feedback',
+				requestAttachments: [requestFile],
+				queue: activeRequest ? ChatRequestQueueKind.Queued : undefined,
+				draft: 'Keep this draft',
+				draftAttachments: [draftFile],
+				inputAcceptArgs: [false, undefined, true],
+				inputReplacements: 0,
+			});
+		});
+	}
+
+	for (const preserveInput of [false, true]) {
+		test(`only prefills a response's next question when the input was consumed (preserveInput: ${preserveInput})`, async () => {
+			const fixture = createSubmissionWidget(undefined, 'Keep this draft');
+			const complete = new DeferredPromise<void>();
+			const question = 'Which option should I use?';
+			Object.defineProperty(fixture.original.viewModel, 'getItems', {
+				value: () => [{ setVote: () => { }, result: { nextQuestion: { prompt: question } } }],
+			});
+			fixture.chatService.sendRequest.resolves({
+				...fixture.sent,
+				data: { ...fixture.sent.data, responseCompletePromise: complete.p },
+			});
+
+			await fixture.widget.acceptInput('/act-on-feedback', { preserveInput });
+			await complete.complete();
+
+			assert.deepStrictEqual(fixture.input.setValue.getCalls().map(call => call.args), preserveInput ? [] : [[question, false]]);
+		});
+	}
 	test('a suggested row cannot overwrite the composer and its provenance is confined to the accepted request', async () => {
 		const fixture = createSubmissionWidget(undefined, 'My unsent message');
 		const drafts = store.add(new ChatSuggestedRequestService());
