@@ -830,6 +830,16 @@ suite('PromptInputModel', () => {
 	});
 
 	suite('multi-line wrapped (no continuation prompt)', () => {
+		test('preserves the cursor offset when a space wraps the command', async () => {
+			xterm.resize(5, 10);
+			await writePromise('$ ');
+			fireCommandStart();
+			await assertPromptInput('|');
+
+			await writePromise('cd pac');
+			await assertPromptInput('cd pac|');
+		});
+
 		test('basic wrapped line', async () => {
 			return runWithFakedTimers({}, async () => {
 				xterm.resize(5, 10);
