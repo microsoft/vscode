@@ -1702,7 +1702,7 @@ class SessionItemRenderer implements ITreeRenderer<SessionListItem, FuzzyScore, 
 		// Remote-host marker: a plain remote icon (the list's own remote glyph)
 		// shown when the session's agent executes on another machine. The row's
 		// hover names the environment; the icon is the scannable signal.
-		const remoteIcon = DOM.append(titleRow, $('span.session-remote-icon' + ` ${ThemeIcon.asClassName(Codicon.remote)}`));
+		const remoteIcon = DOM.append(titleRow, $('.session-remote-icon' + ThemeIcon.asCSSSelector(Codicon.remote)));
 		remoteIcon.setAttribute('aria-hidden', 'true');
 		disposables.add(DOM.addDisposableListener(externalApplicationBadge, DOM.EventType.MOUSE_ENTER, () => {
 			externalApplicationBadge.closest('.monaco-list-row')?.classList.add(SESSION_EXTERNAL_APPLICATION_BADGE_HOVERED_CLASS);
@@ -2028,14 +2028,17 @@ class SessionItemRenderer implements ITreeRenderer<SessionListItem, FuzzyScore, 
 			const titleText = comparisonAttemptLabel ?? element.title.read(reader);
 			template.title.set(titleText, matches);
 		}));
-		// Remote-host marker — the environment is fixed for the session's life.
+		// Remote-host marker — the environment is fixed for the session's life,
+		// but the host's label is not: it is resolved when the hover opens so a
+		// renamed host never shows a stale name.
 		const remoteEnvironmentLabel = element.environment !== 'local'
 			? this.sessionsProvidersService.getProvider(element.providerId)?.environment.label
 			: undefined;
 		template.remoteIcon.style.display = remoteEnvironmentLabel ? '' : 'none';
 		if (remoteEnvironmentLabel) {
-			template.elementDisposables.add(this.hoverService.setupDelayedHoverAtMouse(template.remoteIcon, {
-				content: localize('sessionRemoteIconHover', "This session's agent runs on {0}.", remoteEnvironmentLabel),
+			template.elementDisposables.add(this.hoverService.setupDelayedHoverAtMouse(template.remoteIcon, () => {
+				const label = this.sessionsProvidersService.getProvider(element.providerId)?.environment.label ?? remoteEnvironmentLabel;
+				return { content: localize('sessionRemoteIconHover', "This session's agent runs on {0}.", label) };
 			}));
 		}
 		template.elementDisposables.add(autorun(reader => {

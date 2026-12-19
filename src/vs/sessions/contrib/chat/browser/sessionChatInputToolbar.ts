@@ -528,7 +528,10 @@ export class SessionChatInputToolbar extends Disposable {
 		// The host pill names the machine the session's agent executes on. It is
 		// suppressed for local sessions, where a pill would repeat what the user
 		// already knows; remote and cloud hosts are listed under their environment label.
+		// Providers fire when a renamed host updates its label, so the pill re-reads it.
+		const hostProviderChanges = observableSignalFromEvent(this, sessionsProvidersService.onDidChangeProviders);
 		this._hostSections = derived(this, reader => {
+			hostProviderChanges.read(reader);
 			const session = this._session.read(reader);
 			if (!session || session.environment === 'local') {
 				return [];

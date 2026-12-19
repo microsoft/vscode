@@ -162,16 +162,22 @@ export class SessionHeaderBar extends Disposable {
 
 		// Remote-host affordance: a session whose agent executes on a remote host
 		// (WSL/SSH/tunnel/...) says so next to its title, mirroring the remote
-		// grouping icon the sessions list uses for the same fact.
+		// grouping icon the sessions list uses for the same fact. The span itself
+		// carries the accessible name; only the decorative glyph hides from
+		// assistive technology, and the hover opens from the keyboard too.
 		this._remoteEl = $('span.chat-composite-bar-session-remote');
-		this._remoteEl.setAttribute('aria-hidden', 'true');
 		this._remoteEl.tabIndex = 0;
-		this._remoteEl.appendChild(renderIcon(Codicon.remote));
+		const remoteGlyph = renderIcon(Codicon.remote);
+		remoteGlyph.setAttribute('aria-hidden', 'true');
+		this._remoteEl.appendChild(remoteGlyph);
 		header.appendChild(this._remoteEl);
 		this._register(hoverService.setupDelayedHover(this._remoteEl, () => ({
 			content: this._remoteHoverContent ?? '',
 			style: HoverStyle.Pointer,
-		})));
+		}), { setupKeyboardEvents: true }));
+		// Renaming a remote host keeps the session object, so the label is only
+		// fresh if the badge re-reads the provider when providers change.
+		this._register(this._sessionsProvidersService.onDidChangeProviders(() => this._updateRemoteBadge(this._session)));
 
 		const main = $('.chat-composite-bar-header-main');
 		header.appendChild(main);
@@ -386,6 +392,11 @@ export class SessionHeaderBar extends Disposable {
 		this._remoteHoverContent = label
 			? localize('sessionHeaderBar.remoteHover', "This session's agent runs on {0}. Commands and file paths use that machine's operating system and native path syntax.", label)
 			: undefined;
+		if (label) {
+			this._remoteEl.setAttribute('aria-label', localize('sessionHeaderBar.remoteAria', "Runs on {0}", label));
+		} else {
+			this._remoteEl.removeAttribute('aria-label');
+		}
 		this._remoteEl.style.display = label ? '' : 'none';
 	}
 

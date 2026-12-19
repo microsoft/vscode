@@ -405,6 +405,9 @@ suite('AgentHostPromptRegistry', () => {
 			const note = describeRemoteWindowContext(URI.parse('file://wsl.localhost/FedoraLinux-44/home/dev/repo'));
 			assert.ok(note?.includes('WSL: FedoraLinux-44'));
 			assert.ok(note?.includes('forward-slash paths'));
+			// File access stays UNC-addressed: tools run on the client host, where
+			// a bare /home path does not identify the same file.
+			assert.ok(note?.includes('\\\\wsl.localhost\\FedoraLinux-44\\'));
 		});
 
 		test('returns no note for local, remote-scheme, or distribution-less working directories', () => {

@@ -24,7 +24,7 @@ export function describeRemoteWindowContext(workingDirectory: URI | undefined): 
 	if (!wslDistro) {
 		return undefined;
 	}
-	return `This window is a Remote window connected to WSL: ${wslDistro}; tools execute on ${describePlatform(platform())} while the working directory's files live inside that Linux distribution. Use its native forward-slash paths when reading or writing through the working directory.`;
+	return `This window is a Remote window connected to WSL: ${wslDistro}; the working directory's files live inside that Linux distribution, while tools keep running on ${describePlatform(platform())}. Keep the UNC form (\\\\wsl.localhost\\${wslDistro}\\...) for file access, and use that distribution's native forward-slash paths only for commands executed inside it.`;
 }
 
 /**

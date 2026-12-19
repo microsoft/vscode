@@ -31,6 +31,7 @@ suite('SessionChatPills', () => {
 				{ kind: SessionChatPillKind.Canvases, label: 'Canvases', checked: true },
 				{ kind: SessionChatPillKind.Browsers, label: 'Browsers', checked: true },
 				{ kind: SessionChatPillKind.BackgroundShells, label: 'Background Shells', checked: true },
+				{ kind: SessionChatPillKind.Host, label: 'Host', checked: true },
 			],
 		});
 	});
