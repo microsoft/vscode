@@ -22,7 +22,7 @@ import { IChatWidgetService } from '../../../../../../workbench/contrib/chat/bro
 import { IChatService } from '../../../../../../workbench/contrib/chat/common/chatService/chatService.js';
 import { ChatSessionForkError, IChatSession, IChatSessionsService } from '../../../../../../workbench/contrib/chat/common/chatSessionsService.js';
 import { IChatModel, IChatRequestModel } from '../../../../../../workbench/contrib/chat/common/model/chatModel.js';
-import { IChatRequestViewModel } from '../../../../../../workbench/contrib/chat/common/model/chatViewModel.js';
+import { IChatRequestViewModel, IChatResponseViewModel } from '../../../../../../workbench/contrib/chat/common/model/chatViewModel.js';
 import { LOCAL_AGENT_HOST_PROVIDER_ID } from '../../../../../../workbench/contrib/sessions/common/agentHostSessionsProvider.js';
 import { IOpenSessionOptions, ISessionNavigationRequest, ISessionsService } from '../../../../../../workbench/contrib/sessions/browser/sessionsService.js';
 import { IFocusedSessionHostService } from '../../../../../../workbench/services/sessions/browser/sessionHost.js';
@@ -126,7 +126,7 @@ suite('Agent Host fork actions', () => {
 			message: { text: 'second', parts: [] },
 		});
 		return {
-			source, sourceChat, forkChat, forkCalls, forkOptions, opens, recoveryChoices, started, historyStarted, activeSession, activeChat, initialActiveSession, navigationRequest, onDidChangeSessions,
+			instantiationService, source, sourceChat, forkChat, forkCalls, forkOptions, opens, recoveryChoices, started, historyStarted, activeSession, activeChat, initialActiveSession, navigationRequest, onDidChangeSessions,
 			setForkGate: (gate: Promise<void>) => forkGate = gate,
 			setHistoryGate: (gate: Promise<void>) => historyGate = gate,
 			setForkAvailable: (available: boolean) => {
@@ -348,6 +348,15 @@ suite('Agent Host fork actions', () => {
 			forks: [{ kind: 'chat', source: harness.sourceChat.resource, requestId: 'streaming-turn' }],
 			opens: [{ kind: 'chat', resource: harness.forkChat.resource, options: { referenceChatResource: harness.sourceChat.resource } }],
 		});
+	});
+
+	test('keeps the turn of a response when forking it as a chat', async () => {
+		const harness = createHarness(true, true);
+		for (const requestId of ['request-1', 'request-2']) {
+			await harness.instantiationService.invokeFunction(forkCommand.handler, upcastPartial<IChatResponseViewModel>({ requestId, sessionResource: harness.sourceChat.resource, setVote: () => { } }));
+		}
+
+		assert.deepStrictEqual(harness.forkCalls, ['request-1', 'request-2'].map(requestId => ({ kind: 'chat', source: harness.sourceChat.resource, requestId })));
 	});
 
 	test('falls back to the contributed fork when a multiple-chat source has no request history', async () => {

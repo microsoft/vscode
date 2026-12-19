@@ -32,7 +32,7 @@ import { IChatModelReference, IChatService } from '../../../common/chatService/c
 import { ChatSessionForkError, getChatSessionInitialMessageVariables, IChatSession, IChatSessionItem, IChatSessionRequestHistoryItem, IChatSessionsService } from '../../../common/chatSessionsService.js';
 import { ChatAgentLocation, SessionTypeSelectionReason } from '../../../common/constants.js';
 import { IChatModel, IChatRequestModel, ISerializableChatData } from '../../../common/model/chatModel.js';
-import { IChatRequestViewModel, IChatViewModel } from '../../../common/model/chatViewModel.js';
+import { IChatRequestViewModel, IChatResponseViewModel, IChatViewModel } from '../../../common/model/chatViewModel.js';
 import { IChatAgentService } from '../../../common/participants/chatAgents.js';
 import { IChatSlashCallback, IChatSlashCommandService, IChatSlashData } from '../../../common/participants/chatSlashCommands.js';
 
@@ -606,7 +606,7 @@ suite('ForkConversationAction', () => {
 		});
 	}
 
-	test('forwards a checkpoint for an active request absent from contributed history', async () => {
+	test('forwards a checkpoint for an active request absent from contributed history, and keeps the turn of each response', async () => {
 		const instantiationService = disposables.add(new TestInstantiationService());
 		const source = URI.parse('agent-host-copilot:/source');
 		const fork = source.with({ fragment: 'fork' });
@@ -630,10 +630,12 @@ suite('ForkConversationAction', () => {
 			})),
 		};
 		let forkCall: { source: URI; request: IChatSessionRequestHistoryItem | undefined } | undefined;
+		const forkedAt: (string | undefined)[] = [];
+		let sentMeanwhile: string | undefined;
 		let opened: URI | undefined;
 		instantiationService.stub(IChatService, upcastPartial<IChatService>({
 			getSession: resource => resource.toString() === source.toString()
-				? upcastPartial<IChatModel>({ toJSON: () => serializedData })
+				? upcastPartial<IChatModel>({ toJSON: () => serializedData, getRequests: () => serializedData.requests.map(({ requestId }) => upcastPartial<IChatRequestModel>({ id: requestId })) })
 				: undefined,
 		}));
 		instantiationService.stub(IChatWidgetService, upcastPartial<IChatWidgetService>({
@@ -645,27 +647,41 @@ suite('ForkConversationAction', () => {
 		}));
 		instantiationService.stub(IChatSessionsService, upcastPartial<IChatSessionsService>({
 			getContentProviderSchemes: () => [source.scheme],
-			getOrCreateChatSession: async () => upcastPartial<IChatSession>({
-				history: [{ type: 'request', id: 'completed-request', prompt: 'first', participant: '' }],
-			}),
+			getOrCreateChatSession: async () => {
+				if (sentMeanwhile) {
+					serializedData.requests.push({ requestId: sentMeanwhile, message: 'sent meanwhile', variableData: { variables: [] }, response: [] });
+					sentMeanwhile = undefined;
+				}
+				return upcastPartial<IChatSession>({ history: [{ type: 'request', id: 'completed-request', prompt: 'first', participant: '' }] });
+			},
 			forkChatSession: async (resource, request) => {
 				forkCall = { source: resource, request };
+				forkedAt.push(request?.id);
 				return { resource: fork, label: 'Fork', timing: { created: 0, lastRequestStarted: undefined, lastRequestEnded: undefined } };
 			},
 		}));
+		const forkResponse = (requestId: string) => instantiationService.invokeFunction(accessor => new ForkConversationAction().run(accessor, upcastPartial<IChatResponseViewModel>({ requestId, sessionResource: source, setVote: () => { } })));
 
+		// A response forks at the request after it, or the whole conversation when none follows.
+		await forkResponse('completed-request');
+		await forkResponse(checkpoint.id);
+		// A request sent while the history loads still follows the response, so the fork stops before it.
+		sentMeanwhile = 'sent-meanwhile';
+		await forkResponse(checkpoint.id);
 		await instantiationService.invokeFunction(accessor => new ForkConversationAction().run(accessor, checkpoint));
 
 		assert.deepStrictEqual({
 			source: forkCall?.source,
 			requestId: forkCall?.request?.id,
+			forkedAt,
 			opened,
 			sourceRequests: serializedData.requests.map(request => request.requestId),
 		}, {
 			source,
 			requestId: checkpoint.id,
+			forkedAt: [checkpoint.id, undefined, 'sent-meanwhile', checkpoint.id],
 			opened: fork,
-			sourceRequests: ['completed-request', 'active-request'],
+			sourceRequests: ['completed-request', 'active-request', 'sent-meanwhile'],
 		});
 	});
 
