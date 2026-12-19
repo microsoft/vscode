@@ -306,6 +306,34 @@ export async function createTerminalEnvironment(
 	return env;
 }
 
+/** Converts a shell-reported cwd to the path the parent terminal's process host can launch in. */
+export async function getInheritedCwd(cwd: string, parent: IShellLaunchConfig, os: OperatingSystem | undefined, backend: Pick<ITerminalBackend, 'getWslPath'> | undefined): Promise<string> {
+	if (os !== OperatingSystem.Windows || !backend || !cwd.startsWith('/') || cwd.startsWith('//') || !/^wsl(?:\.exe)?$/i.test(path.win32.basename(parent.executable ?? ''))) {
+		return cwd;
+	}
+
+	// Neither a restored terminal's default profile nor a pre-escaped command line reliably identifies the distro.
+	if (parent.attachPersistentProcess || typeof parent.args === 'string') {
+		return cwd;
+	}
+	const args = parent.args ?? [];
+	let distro: string | undefined;
+	for (let i = 0; i < args.length; i++) {
+		const arg = args[i];
+		if (arg === '--distribution' || arg === '-d') {
+			distro = args[++i];
+		} else if (arg === '--user' || arg === '-u' || arg === '--cd' || arg === '--shell-type') {
+			i++;
+		} else if (arg === '--exec' || arg === '-e' || arg === '--' || !arg.startsWith('-')) {
+			break;
+		} else {
+			// Other launch modes (e.g. --system) need not refer to the default distro.
+			return cwd;
+		}
+	}
+	return backend.getWslPath(cwd, 'unix-to-win', distro);
+}
+
 /**
  * Formats and escapes a path for the target shell, translating Windows drive paths for WSL when needed.
  *

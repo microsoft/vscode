@@ -516,7 +516,8 @@ export class PtyService extends Disposable implements IPtyService {
 	}
 
 	@traceRpc
-	async getWslPath(original: string, direction: 'unix-to-win' | 'win-to-unix' | unknown): Promise<string> {
+	async getWslPath(original: string, direction: 'unix-to-win' | 'win-to-unix' | unknown, distro?: string): Promise<string> {
+		const distroArgs = distro ? ['-d', distro] : [];
 		if (direction === 'win-to-unix') {
 			if (isLinux) {
 				// Use this distro's mount configuration; the remote shell handles quoting.
@@ -542,7 +543,7 @@ export class PtyService extends Disposable implements IPtyService {
 				return original;
 			}
 			return new Promise<string>(c => {
-				const proc = execFile(wslExecutable, ['-e', 'wslpath', original], {}, (error, stdout, stderr) => {
+				const proc = execFile(wslExecutable, [...distroArgs, '-e', 'wslpath', original], {}, (error, stdout, stderr) => {
 					c(error ? original : escapeNonWindowsPath(stdout.trim(), PosixShellType.Bash));
 				});
 				proc.stdin!.end();
@@ -560,8 +561,11 @@ export class PtyService extends Disposable implements IPtyService {
 					return original;
 				}
 				return new Promise<string>(c => {
-					const proc = execFile(wslExecutable, ['-e', 'wslpath', '-w', original], {}, (error, stdout, stderr) => {
-						c(error ? original : stdout.trim());
+					const proc = execFile(wslExecutable, [...distroArgs, '-e', 'wslpath', '-w', original], (error, stdout) => {
+						if (error) {
+							this._logService.warn('wslpath failed to convert a Linux path; using the original path', error.code ?? error.signal);
+						}
+						c(error ? original : stdout.replace(/\r?\n$/, ''));
 					});
 					proc.stdin!.end();
 				});
