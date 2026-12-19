@@ -107,6 +107,19 @@ suite('AgentHostSyncOperationContribution', () => {
 		assert.deepStrictEqual(operations?.map(op => op.label), ['Sync Changes 1\u2193 2\u2191']);
 	});
 
+	test('advertises sync only for a remote-tracking upstream', () => {
+		const provider = createContribution();
+
+		const operations = ['refs/remotes/origin/feature/test', 'refs/heads/main', undefined].map(upstreamBranchRef => provider.getOperations({
+			sessionKey,
+			changesetUri: sessionChangesetUri,
+			changesetKind: ChangesetKind.Session,
+			gitState: { ...gitStateWithOutgoingChanges, upstreamBranchRef },
+		})?.map(op => op.id));
+
+		assert.deepStrictEqual(operations, [['sync'], undefined, ['sync']]);
+	});
+
 	test('does not advertise sync without incoming or outgoing changes', () => {
 		const provider = createContribution();
 

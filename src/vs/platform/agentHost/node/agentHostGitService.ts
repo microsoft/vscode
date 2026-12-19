@@ -1868,9 +1868,13 @@ export class AgentHostGitService implements IAgentHostGitService {
 		// `gh pr checkout` can create a local branch whose head lives on a fork but
 		// has no upstream tracking ref; Git still reports the branch's push remote,
 		// which can be a remote name or the literal fork URL.
-		const [pushRemote, baseBranchDivergence, defaultRemoteBranchExists] = await Promise.all([
+		const [pushRemote, upstreamBranchRef, baseBranchDivergence, defaultRemoteBranchExists] = await Promise.all([
 			!upstreamRemote && status.branchName
 				? this._getPushRemote(repositoryRoot, status.branchName)
+				: undefined,
+			// `git status` shortens the upstream, so a local upstream (`main`) looks like a remote one (`origin/main`).
+			upstreamRemote && status.branchName
+				? this._getUpstreamRef(repositoryRoot, status.branchName)
 				: undefined,
 			parsedBaseBranch && status.branchName && status.branchName !== parsedBaseBranch.branch
 				? this._computeBaseBranchDivergence(repositoryRoot, parsedBaseBranch, status.outgoingChanges === undefined)
@@ -1901,6 +1905,7 @@ export class AgentHostGitService implements IAgentHostGitService {
 			baseBranchName,
 			baseBranchRef: parsedBaseBranch?.ref ?? (baseBranch?.startsWith('refs/') ? baseBranch : undefined),
 			upstreamBranchName: status.upstreamBranchName,
+			upstreamBranchRef,
 			defaultBranchName: defaultBranch?.branchName,
 			defaultRemoteBranchName: defaultRemoteBranchExists
 				? defaultBranch?.remoteBranchName
@@ -1916,6 +1921,10 @@ export class AgentHostGitService implements IAgentHostGitService {
 		// Strip undefined fields so the resulting object is the same regardless
 		// of which probes succeeded — easier to compare in tests.
 		return stripUndefined(result);
+	}
+
+	private async _getUpstreamRef(repositoryRoot: URI, branchName: string): Promise<string | undefined> {
+		return (await this._runGit(repositoryRoot, ['for-each-ref', '--format=%(upstream)', `refs/heads/${branchName}`]))?.trim() || undefined;
 	}
 
 	private async _getPushRemote(repositoryRoot: URI, branchName: string): Promise<string | undefined> {
