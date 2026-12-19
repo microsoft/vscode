@@ -158,17 +158,20 @@ suite('MarkersView', () => {
 		cell.dispatchEvent(new MouseEvent('mouseenter'));
 		await timeout(300);
 
+		let hover: Element | null;
 		document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Alt', altKey: true }));
-		cell.dispatchEvent(new MouseEvent('mouseleave', { altKey: true }));
-		await timeout(300);
-		const hover = document.querySelector('.workbench-hover-container.locked');
-		assert.ok(hover);
+		try {
+			cell.dispatchEvent(new MouseEvent('mouseleave', { altKey: true }));
+			await timeout(300);
+			hover = document.querySelector('.workbench-hover-container.locked');
+			assert.ok(hover);
 
-		cell.dispatchEvent(new MouseEvent('mouseover', { bubbles: true, altKey: true }));
-		cell.dispatchEvent(new MouseEvent('mouseenter', { altKey: true }));
-		assert.ok(hover.isConnected);
-
-		document.dispatchEvent(new KeyboardEvent('keyup', { key: 'Alt' }));
+			cell.dispatchEvent(new MouseEvent('mouseover', { bubbles: true, altKey: true }));
+			cell.dispatchEvent(new MouseEvent('mouseenter', { altKey: true }));
+			assert.ok(hover.isConnected);
+		} finally {
+			document.dispatchEvent(new KeyboardEvent('keyup', { key: 'Alt' }));
+		}
 		cell.dispatchEvent(new MouseEvent('mouseleave'));
 		await timeout(300);
 		assert.ok(!hover.isConnected);
