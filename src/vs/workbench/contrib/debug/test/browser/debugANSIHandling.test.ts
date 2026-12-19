@@ -1050,6 +1050,25 @@ suite('Debug - ANSI Handling', () => {
 		assert.deepStrictEqual([...link.querySelectorAll('.highlight')].map(highlight => highlight.textContent), ['host:', '51']);
 	});
 
+	test('highlights trailing text after ANSI escape sequences', () => {
+		const hoverBehavior = { type: DebugLinkHoverBehavior.None, store: new DisposableStore() };
+		try {
+			const plainTrailing = handleANSIOutput('\x1b[31mERROR\x1b[0m: something failed', linkDetector, session.root, [{ start: 17, end: 23 }], hoverBehavior);
+			assert.deepStrictEqual([...plainTrailing.querySelectorAll('.highlight')].map(h => h.textContent), ['failed']);
+
+			const linkTrailing = handleANSIOutput('http://localhost:\x1b[1m5173\x1b[22m/', linkDetector, session.root, [{ start: 17, end: 22 }], hoverBehavior);
+			assert.deepStrictEqual([...linkTrailing.querySelectorAll('.highlight')].map(h => h.textContent), ['5173', '/']);
+
+			const afterLink = handleANSIOutput('  Local:   \x1b[36mhttp://localhost:\x1b[1m5173\x1b[22m/\x1b[39m done', linkDetector, session.root, [{ start: 34, end: 38 }], hoverBehavior);
+			assert.deepStrictEqual([...afterLink.querySelectorAll('.highlight')].map(h => h.textContent), ['done']);
+
+			const afterTruncatedLine = handleANSIOutput('\x1b[31mabcdef123456\n\x1b[0mhi', linkDetector, session.root, [{ start: 13, end: 15 }], hoverBehavior, 5);
+			assert.deepStrictEqual([...afterTruncatedLine.querySelectorAll('.highlight')].map(h => h.textContent), ['hi']);
+		} finally {
+			hoverBehavior.store.dispose();
+		}
+	});
+
 	test('path at the end of a line is not joined with the next line', () => {
 		const hoverBehavior = { type: DebugLinkHoverBehavior.None, store: new DisposableStore() };
 		const path = isWindows ? 'C:/foo/bar.js' : '/Users/foo/bar.js';
