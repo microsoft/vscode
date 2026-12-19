@@ -9,6 +9,7 @@ import { CancellationError } from '../../../../../../base/common/errors.js';
 import { Emitter, Event } from '../../../../../../base/common/event.js';
 import { Disposable, toDisposable } from '../../../../../../base/common/lifecycle.js';
 import { constObservable, observableValue } from '../../../../../../base/common/observable.js';
+import { URI } from '../../../../../../base/common/uri.js';
 import { mock } from '../../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
 import { IAgentConnection, type AuthenticateParams } from '../../../../../../platform/agentHost/common/agentService.js';
@@ -16,7 +17,9 @@ import { IAgentHostAdvertisedAuthenticationResolver } from '../../../../../../pl
 import { IAgentHostConnectionsService } from '../../../../../../platform/agentHost/common/agentHostConnectionsService.js';
 import { IAgentHostMcpAuthenticationRequest } from '../../../../../../platform/agentHost/common/agentHostExtensionProtocol.js';
 import { ICloudSandboxAgentHostService } from '../../../../../../platform/agentHost/common/cloudSandboxAgentHost.js';
-import { IRemoteAgentHostConnectionInfo, type IRemoteAgentHostEntry, IRemoteAgentHostService, RemoteAgentHostConnectionStatus, RemoteAgentHostEntryType } from '../../../../../../platform/agentHost/common/remoteAgentHostService.js';
+import { agentHostAuthority } from '../../../../../../platform/agentHost/common/agentHostUri.js';
+import { remoteAgentHostSessionTypeId } from '../../../../../../platform/agentHost/common/agentHostSessionType.js';
+import { getEntryAddress, IRemoteAgentHostConnectionInfo, type IRemoteAgentHostEntry, IRemoteAgentHostService, RemoteAgentHostConnectionStatus, RemoteAgentHostEntryType } from '../../../../../../platform/agentHost/common/remoteAgentHostService.js';
 import { AuthenticateTargetKind } from '../../../../../../platform/agentHost/common/state/sessionProtocol.js';
 import { McpAuthRequiredReason } from '../../../../../../platform/agentHost/common/state/protocol/channels-session/state.js';
 import type { InitializeResult } from '../../../../../../platform/agentHost/common/state/protocol/common/commands.js';
@@ -47,13 +50,15 @@ import { IAgentHostClientCustomizationsService } from '../../../browser/agentSes
 import { AgentCustomizationItemProvider } from '../../../browser/agentSessions/agentHost/agentCustomizationItemProvider.js';
 import { AgentHostCustomizationMarketplaceInstallProvider } from '../../../browser/agentSessions/agentHost/agentHostCustomizationMarketplaceInstallProvider.js';
 import { AgentHostSessionHandler } from '../../../browser/agentSessions/agentHost/agentHostSessionHandler.js';
-import { IAgentHostSessionWorkingDirectoryResolver } from '../../../browser/agentSessions/agentHost/agentHostSessionWorkingDirectoryResolver.js';
+import { AgentHostSessionListController } from '../../../browser/agentSessions/agentHost/agentHostSessionListController.js';
+import { IAgentHostSessionWorkingDirectoryResolver, type RequestedWorkingDirectory } from '../../../browser/agentSessions/agentHost/agentHostSessionWorkingDirectoryResolver.js';
 import { createCloudSandboxConnectionCustomization } from '../../../browser/remoteAgentHost/cloudSandboxConnectionCustomization.js';
 import { RemoteAgentHostAuthenticationService, IRemoteAgentHostAuthenticationService } from '../../../browser/remoteAgentHost/remoteAgentHostAuthentication.js';
 import { RemoteAgentHostContribution } from '../../../browser/remoteAgentHost/remoteAgentHostChatContribution.js';
 import { IRemoteAgentHostConnectionCustomization, IRemoteAgentHostConnectionCustomizationService } from '../../../browser/remoteAgentHost/remoteAgentHostConnectionCustomization.js';
 import { RemoteAgentHostLogForwarder } from '../../../browser/remoteAgentHost/remoteAgentHostLogForwarder.js';
 import { IChatSessionsService } from '../../../common/chatSessionsService.js';
+import { IChatViewSessionsListService } from '../../../common/chatViewSessionsListService.js';
 import { ICustomizationHarnessService, type IHarnessDescriptor } from '../../../common/customizationHarnessService.js';
 import { ILanguageModelsService } from '../../../common/languageModels.js';
 
@@ -88,6 +93,7 @@ suite('Remote Agent Host silent MCP authentication', () => {
 		let pluginManagementDisposals = 0;
 		let gate: ((params: AuthenticateParams) => Promise<void> | undefined) | undefined;
 		const providersRegistered = store.add(new Emitter<{ id: string; label: string }>());
+		const workingDirectoryResolvers = new Map<string, (sessionResource: URI) => RequestedWorkingDirectory>();
 		const connection = new class extends mock<IAgentConnection>() {
 			override readonly clientId = 'client';
 			override readonly initializeResult = initializeResult;
@@ -111,6 +117,8 @@ suite('Remote Agent Host silent MCP authentication', () => {
 			override readonly onDidChangeConnections = connectionsChanged.event;
 			override readonly onDidChangeDisplayName = Event.None;
 			override readonly configuredEntries = configuredEntries;
+			override readonly onDidChangeConfiguredEntries = Event.None;
+			override getEntryByAddress(value: string) { return configuredEntries.find(entry => getEntryAddress(entry) === value); }
 			override get connections() {
 				return registered ? [new class extends mock<IRemoteAgentHostConnectionInfo>() {
 					override readonly address = address;
@@ -157,14 +165,25 @@ suite('Remote Agent Host silent MCP authentication', () => {
 		instantiation.stub(IChatSessionsService, {
 			registerChatSessionContribution: () => Disposable.None,
 			registerChatSessionContentProvider: () => Disposable.None,
+			registerChatSessionItemController: () => Disposable.None,
 		});
+		instantiation.stubInstance(AgentHostSessionListController, new class extends mock<AgentHostSessionListController>() {
+			override readonly onDidMoveChat = Event.None;
+			override dispose() { }
+		}());
+		instantiation.stub(IChatViewSessionsListService, { listsAllSessions: constObservable(false) });
 		instantiation.stub(ILanguageModelsService, {
 			deltaLanguageModelChatProviderDescriptors: () => { },
 			registerLanguageModelProvider: () => Disposable.None,
 			onDidChangeLanguageModels: Event.None,
 			getLanguageModelIds: () => [],
 		});
-		instantiation.stub(IAgentHostSessionWorkingDirectoryResolver, {});
+		instantiation.stub(IAgentHostSessionWorkingDirectoryResolver, {
+			registerResolver: (sessionType, resolver) => {
+				workingDirectoryResolvers.set(sessionType, resolver);
+				return toDisposable(() => workingDirectoryResolvers.delete(sessionType));
+			},
+		});
 		instantiation.stub(ICustomizationHarnessService, {
 			registerExternalHarness: descriptor => {
 				harnesses.set(descriptor.id, descriptor);
@@ -206,7 +225,7 @@ suite('Remote Agent Host silent MCP authentication', () => {
 		instantiation.stub(IAgentHostConnectionsService, {});
 		store.add(instantiation.createInstance(RemoteAgentHostContribution));
 		return {
-			initializeResult, harnesses, pluginManagementDisposals: () => pluginManagementDisposals,
+			initializeResult, harnesses, pluginManagementDisposals: () => pluginManagementDisposals, workingDirectoryResolvers,
 			authenticate: (value: IAgentHostMcpAuthenticationRequest) => { assert.ok(handler); return handler(value); }, sent, sessionOptions,
 			notifications, opened, authenticationSent: authenticationSent.p, authenticationError: authenticationError.p, errors,
 			removeConnection: () => { registered = false; connectionsChanged.fire(); },
@@ -296,6 +315,22 @@ suite('Remote Agent Host silent MCP authentication', () => {
 		}, {
 			registeredByAnExtension: true,
 			neitherRegisteredNorListed: false,
+		});
+	});
+
+	test('an editor window lets new chats of a host that shares its file system work in its folder, and other hosts choose their own', () => {
+		const address = 'remote.example:8081';
+		const sessionType = remoteAgentHostSessionTypeId(agentHostAuthority(address), 'copilotcli');
+		const requested = (sharesFileSystem: boolean | undefined) => {
+			const registered: IRemoteAgentHostEntry = { name: 'Jobs', ...(sharesFileSystem !== undefined ? { sharesFileSystem } : {}), connection: { type: RemoteAgentHostEntryType.Extension, address, extensionId: 'publisher.jobs', extensionDisplayName: 'Jobs' } };
+			const context = fixture(undefined, true, false, address, [registered], [{ provider: 'copilotcli', displayName: 'Copilot', description: '', models: [] }]);
+			// `undefined` falls back to the window's folder; `null` lets the host choose
+			return [...context.workingDirectoryResolvers].map(([type, resolve]) => ({ type, directory: resolve(URI.from({ scheme: sessionType, path: '/untitled-1' })) }));
+		};
+		assert.deepStrictEqual({ sharesFileSystem: requested(true), notShared: requested(false), unset: requested(undefined) }, {
+			sharesFileSystem: [{ type: sessionType, directory: undefined }],
+			notShared: [{ type: sessionType, directory: null }],
+			unset: [{ type: sessionType, directory: null }],
 		});
 	});
 
