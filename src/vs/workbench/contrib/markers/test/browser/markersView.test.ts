@@ -5,6 +5,7 @@
 
 import assert from 'assert';
 import { spy, stub } from 'sinon';
+import { mainWindow } from '../../../../../base/browser/window.js';
 import { timeout } from '../../../../../base/common/async.js';
 import { Event, Relay } from '../../../../../base/common/event.js';
 import { DisposableStore, toDisposable } from '../../../../../base/common/lifecycle.js';
@@ -207,6 +208,28 @@ suite('MarkersView', () => {
 		assert.notStrictEqual(second.id, first.id);
 		assert.ok(!(second.target instanceof HTMLElement) && second.target.targetElements[0] === links[1]);
 	}));
+
+	for (const source of [undefined, 'C#']) {
+		test(`keeps the hover pointer over a truncated diagnostic link ${source ? 'with' : 'without'} a source`, () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+			const { view, markerService } = createView(MarkersViewMode.Table, true);
+			const code = { value: 'very-long-diagnostic-code-that-extends-into-the-next-column', target: URI.parse('https://example.com/doc') };
+			await update(view, markerService, resources[0], 'first', { source, code });
+
+			const cell = view.element.querySelector<HTMLElement>('.code')!;
+			const link = cell.querySelector('a')!;
+			const cellBounds = cell.getBoundingClientRect();
+			const linkBounds = link.getBoundingClientRect();
+			assert.ok(linkBounds.left + linkBounds.width / 2 > cellBounds.right);
+
+			link.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
+			await timeout(300);
+			const pointer = document.querySelector<HTMLElement>('.workbench-hover-pointer');
+			assert.ok(pointer);
+			const caret = mainWindow.getComputedStyle(pointer, '::after');
+			const x = pointer.getBoundingClientRect().left + Number.parseFloat(caret.width) / 2;
+			assert.ok(x >= linkBounds.left && x <= cellBounds.right, `Expected hover pointer at ${x} to be over the visible link (${linkBounds.left}–${cellBounds.right})`);
+		}));
+	}
 
 	test('reveals a truncated diagnostic code without a source on focus and opens it once on Enter', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
 		const { view, markerService, open } = createView(MarkersViewMode.Table, true);
