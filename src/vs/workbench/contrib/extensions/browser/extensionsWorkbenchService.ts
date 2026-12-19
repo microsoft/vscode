@@ -1873,7 +1873,17 @@ export class ExtensionsWorkbenchService extends Disposable implements IExtension
 		return undefined;
 	}
 
-	async updateRunningExtensions(message = nls.localize('restart', "Changing extension enablement"), auto: boolean = false): Promise<void> {
+	async restartExtensions(message?: string): Promise<void> {
+		await this.whenInitialized;
+		// Unlike queryLocal, reconciliation must not treat a failed inventory query as an empty installation.
+		const productVersion = this.getProductVersion();
+		for (const extensions of this.extensionsServers) {
+			await extensions.queryInstalled(productVersion);
+		}
+		await this.updateRunningExtensions(message, false, true);
+	}
+
+	async updateRunningExtensions(message = nls.localize('restart', "Changing extension enablement"), auto: boolean = false, forceRestart: boolean = false): Promise<void> {
 		const toAdd: ILocalExtension[] = [];
 		const toRemove: string[] = [];
 
@@ -1913,7 +1923,7 @@ export class ExtensionsWorkbenchService extends Disposable implements IExtension
 			toRemove.push(extension.identifier.value);
 		}
 
-		if (toAdd.length || toRemove.length) {
+		if (forceRestart || toAdd.length || toRemove.length) {
 			if (await this.extensionService.stopExtensionHosts(message, auto)) {
 				await this.extensionService.startExtensionHosts({ toAdd, toRemove });
 				if (auto) {

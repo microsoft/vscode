@@ -20,6 +20,9 @@ import { IUserDataSyncWorkbenchService } from '../../../../services/userDataSync
 import { IHostService } from '../../../../services/host/browser/host.js';
 import { IWorkbenchEnvironmentService } from '../../../../services/environment/common/environmentService.js';
 import { IExtensionService } from '../../../../services/extensions/common/extensions.js';
+import { IExtensionsWorkbenchService } from '../../../extensions/common/extensions.js';
+import { mock } from '../../../../../base/test/common/mock.js';
+import { isNative } from '../../../../../base/common/platform.js';
 import { SettingsChangeRelauncher, WorkspaceChangeExtHostRelauncher } from '../../browser/relauncher.contribution.js';
 
 suite('SettingsChangeRelauncher', () => {
@@ -169,8 +172,8 @@ suite('SettingsChangeRelauncher', () => {
 suite('WorkspaceChangeExtHostRelauncher', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
 
-	async function createRelauncher() {
-		const state = { mode: WorkbenchMode.Editor, workbenchState: WorkbenchState.WORKSPACE, workspace: testWorkspace(URI.file('/first')), restarts: 0 };
+	async function createRelauncher(environmentOverrides: Partial<IWorkbenchEnvironmentService> = {}) {
+		const state = { mode: WorkbenchMode.Editor, workbenchState: WorkbenchState.WORKSPACE, workspace: testWorkspace(URI.file('/first')), restarts: 0, restartCalls: [] as string[] };
 		const foldersChanged = store.add(new Emitter<IWorkspaceFoldersChangeEvent>());
 		const workbenchStateChanged = store.add(new Emitter<WorkbenchState>());
 		const contextService = {
@@ -182,8 +185,13 @@ suite('WorkspaceChangeExtHostRelauncher', () => {
 			onDidChangeWorkspaceFolders: foldersChanged.event,
 		} as Partial<IWorkspaceContextService> as IWorkspaceContextService;
 		const hostService = { reload: async () => { state.restarts++; } } as Partial<IHostService> as IHostService;
-		const environmentService = { remoteAuthority: 'test' } as Partial<IWorkbenchEnvironmentService> as IWorkbenchEnvironmentService;
-		store.add(new WorkspaceChangeExtHostRelauncher(contextService, {} as IExtensionService, hostService, environmentService));
+		const environmentService = { remoteAuthority: 'test', ...environmentOverrides } as Partial<IWorkbenchEnvironmentService> as IWorkbenchEnvironmentService;
+		const extensions = new class extends mock<IExtensionService & IExtensionsWorkbenchService>() {
+			override async stopExtensionHosts() { state.restartCalls.push('stop'); return true; }
+			override async startExtensionHosts() { state.restartCalls.push('start'); }
+			override async restartExtensions() { state.restartCalls.push('reconcile'); }
+		};
+		store.add(new WorkspaceChangeExtHostRelauncher(contextService, extensions, hostService, environmentService));
 		await timeout(0);
 		const changeFolder = async (path: string | undefined, mode: WorkbenchMode, workbenchState = WorkbenchState.WORKSPACE) => {
 			state.mode = mode;
@@ -195,6 +203,12 @@ suite('WorkspaceChangeExtHostRelauncher', () => {
 		};
 		return { state, changeFolder, foldersChanged };
 	}
+
+	(isNative ? test : test.skip)('reconciles pending extension changes when the first local folder changes', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+		const { state, changeFolder } = await createRelauncher({ remoteAuthority: undefined });
+		await changeFolder('/second', WorkbenchMode.Editor);
+		assert.deepStrictEqual(state.restartCalls, ['reconcile']);
+	}));
 
 	test('preserves the editor folder through Agents mode and restarts only for a real editor folder change', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
 		const { changeFolder } = await createRelauncher();
