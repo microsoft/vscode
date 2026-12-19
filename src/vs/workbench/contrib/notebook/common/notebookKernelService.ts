@@ -100,10 +100,17 @@ export interface INotebookSourceActionChangeEvent {
 	viewType: string;
 }
 
+/**
+ * Kernel source actions whose commands stay executable until the list is disposed.
+ */
+export interface INotebookKernelSourceActionList extends IDisposable {
+	readonly actions: readonly INotebookKernelSourceAction[];
+}
+
 export interface IKernelSourceActionProvider {
 	readonly viewType: string;
 	onDidChangeSourceActions?: Event<void>;
-	provideKernelSourceActions(): Promise<INotebookKernelSourceAction[]>;
+	provideKernelSourceActions(): Promise<INotebookKernelSourceActionList>;
 }
 
 export interface INotebookTextModelLike { uri: URI; notebookType: string }
@@ -154,7 +161,7 @@ export interface INotebookKernelService {
 	getSourceActions(notebook: INotebookTextModelLike, contextKeyService: IContextKeyService | undefined): ISourceAction[];
 	getRunningSourceActions(notebook: INotebookTextModelLike): ISourceAction[];
 	registerKernelSourceActionProvider(viewType: string, provider: IKernelSourceActionProvider): IDisposable;
-	getKernelSourceActions2(notebook: INotebookTextModelLike): Promise<INotebookKernelSourceAction[]>;
+	getKernelSourceActions2(notebook: INotebookTextModelLike): Promise<INotebookKernelSourceActionList>;
 	//#endregion
 
 	notifyVariablesChange(notebookUri: URI): void;
