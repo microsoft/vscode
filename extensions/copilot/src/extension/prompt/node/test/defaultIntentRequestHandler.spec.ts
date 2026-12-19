@@ -30,6 +30,7 @@ import { ChatLocation, ChatResponseConfirmationPart, ChatResponseMarkdownPart, C
 import { Intent } from '../../../common/constants';
 import { ToolCallingLoop } from '../../../intents/node/toolCallingLoop';
 import { ToolResultMetadata } from '../../../prompts/node/panel/toolCalling';
+import { IContributedLinkifierFactory } from '../../../linkify/common/linkifyService';
 import { createExtensionUnitTestingServices } from '../../../test/node/services';
 import { ToolName } from '../../../tools/common/toolNames';
 import { Conversation, Turn } from '../../common/conversation';
@@ -314,6 +315,38 @@ suite('defaultIntentRequestHandler', () => {
 				response: 'response to tool call',
 			},
 		]);
+	});
+
+	test('disposes a tool calling round linkifiers when the next round starts', async () => {
+		let disposed = 0;
+		const disposedWhenLinkifying: number[] = [];
+		const additionaLinkifiers: IContributedLinkifierFactory[] = [{
+			create: () => ({
+				linkify: async () => {
+					disposedWhenLinkifying.push(disposed);
+					return undefined;
+				},
+				dispose: () => disposed++,
+			}),
+		}];
+		const handler = makeHandler({
+			intent: new class extends TestIntent {
+				override invoke(): Promise<IIntentInvocation> {
+					return Promise.resolve(Object.assign(new TestIntentInvocation(this, this.locations[0], endpoint), { linkification: { additionaLinkifiers } }));
+				}
+			}(),
+		});
+		chatResponse[0] = [{ text: 'first', copilotToolCalls: [{ arguments: 'some args here', name: 'my_func', id: 'tool_call_id' }] }];
+		chatResponse[1] = 'second';
+		promptResult = {
+			...nullRenderPromptResult(),
+			messages: [{ role: Raw.ChatRole.User, content: [toTextPart('hello world!')] }],
+			metadata: promptResultMetadata([new ToolResultMetadata('tool_call_id__vscode-0', new LanguageModelToolResult([new LanguageModelTextPart('tool-result')]))])
+		};
+
+		await handler.getResult();
+
+		expect({ disposedWhenLinkifying, disposed }).toEqual({ disposedWhenLinkifying: [0, 1], disposed: 2 });
 	});
 
 	test('toolCallDetails keeps task_complete readable and hashes only the standard custom counts', () => {
