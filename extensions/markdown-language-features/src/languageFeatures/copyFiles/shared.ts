@@ -217,10 +217,13 @@ export function createUriListSnippet(
 				const mediaSnippet = insertAsVideo
 					? config.get<string>('editor.filePaste.videoSnippet', '<video controls src="${src}" title="${title}"></video>')
 					: config.get<string>('editor.filePaste.audioSnippet', '<audio controls src="${src}" title="${title}"></audio>');
+				// The resolved text is added to the snippet as is, so escape the path and the
+				// title, which can be the selected text, as `SnippetString.appendText` would.
+				// The path is escaped after any transform in the template has been applied to it.
 				snippet.value += resolveSnippet(mediaSnippet, new Map<string, string>([
 					['src', mdPath],
-					['title', `\${${placeholderIndex++}:${title}}`],
-				]));
+					['title', `\${${placeholderIndex++}:${escapeSnippetText(title)}}`],
+				]), (name, value) => name === 'src' ? escapeSnippetText(value) : value);
 			} else {
 				insertedImageCount++;
 				snippet.appendText('![');
@@ -299,6 +302,10 @@ function escapeMarkdownLinkPath(mdPath: string): string {
 	}
 
 	return mdPath;
+}
+
+function escapeSnippetText(value: string): string {
+	return value.replace(/[\\$}]/g, '\\$&');
 }
 
 function escapeBrackets(value: string): string {
