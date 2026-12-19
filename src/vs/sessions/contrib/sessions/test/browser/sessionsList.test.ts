@@ -43,6 +43,7 @@ import { TestConfigurationService } from '../../../../../platform/configuration/
 import { ContextKeyService } from '../../../../../platform/contextkey/browser/contextKeyService.js';
 import { CommandsRegistry, ICommandService } from '../../../../../platform/commands/common/commands.js';
 import { IContextKeyService } from '../../../../../platform/contextkey/common/contextkey.js';
+import { ByteSize } from '../../../../../platform/files/common/files.js';
 import { IContextMenuDelegate } from '../../../../../base/browser/contextmenu.js';
 import { IContextMenuMenuDelegate, IContextMenuService, IContextViewDelegate, IContextViewService } from '../../../../../platform/contextview/browser/contextView.js';
 import { AppearanceCustomization } from '../../../../../workbench/browser/appearanceCustomization/appearanceCustomization.js';
@@ -18906,6 +18907,36 @@ suite('Sessions - SessionsList', () => {
 			assert.deepStrictEqual({ before, after: sessionRowSnapshot(container) }, {
 				before: { inProgress: false, needsInput: false, ariaLabel: 'Session, updated now, State: Completed, in Workspace' },
 				after: { inProgress: false, needsInput: true, ariaLabel: 'Session, updated now, State: Needs input' },
+			});
+		});
+
+		test('large history size follows the exact chat in regular and compact rows', () => {
+			const mainBytes = observableValue('main', ByteSize.GB);
+			const peerBytes = observableValue<number | undefined>('peer', undefined);
+			const refresh = sinon.stub().resolves();
+			const main = { ...createChat('Main'), historySize: { bytes: mainBytes, refresh } };
+			const peer = { ...createChat('Peer', ChatOriginKind.User), historySize: { bytes: peerBytes, refresh } };
+			const session = {
+				...createTestSession('Session').session, chats: constObservable([main, peer]), mainChat: constObservable(main),
+				capabilities: constObservable({ supportsMultipleChats: true }),
+			};
+			const rows = [false, true].map(compact => renderSessionChatsList(session, undefined, false, true, compact).container);
+			const warnings = () => rows.map(container => [...container.querySelectorAll<HTMLElement>('.session-history-size')].map(item => {
+				const row = item.closest('.monaco-list-row')!;
+				row.classList.add('hovered');
+				return {
+					peer: !!item.closest('.session-chat-item'), size: item.textContent, visible: item.offsetWidth > 0,
+					announced: row.getAttribute('aria-label')?.includes('large chat history'),
+				};
+			}));
+			const initial = warnings();
+			peerBytes.set(2 * ByteSize.GB, undefined);
+			const largePeer = warnings();
+			peerBytes.set(ByteSize.GB, undefined);
+			mainBytes.set(2 * ByteSize.GB, undefined);
+			const expected = (peer: boolean) => [{ peer, size: ByteSize.formatSize(2 * ByteSize.GB), visible: true, announced: true }];
+			assert.deepStrictEqual({ initial, largePeer, largeMain: warnings(), checks: refresh.callCount }, {
+				initial: [[], []], largePeer: [expected(true), expected(true)], largeMain: [expected(false), expected(false)], checks: 0,
 			});
 		});
 

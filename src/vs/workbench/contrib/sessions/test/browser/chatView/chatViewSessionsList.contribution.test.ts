@@ -33,6 +33,7 @@ import { FindAgentSessionInViewerAction, RefreshAgentSessionsViewerAction } from
 import { ChatViewPane } from '../../../../chat/browser/widgetHosts/viewPane/chatViewPane.js';
 import { ChatViewContainerId, ChatViewId } from '../../../../chat/browser/chat.js';
 import { IChatViewHostService, IChatViewHostShownSession } from '../../../../chat/browser/chatViewHost.js';
+import { IChatInputNotificationService } from '../../../../chat/browser/widget/input/chatInputNotificationService.js';
 import { autorun, constObservable, derived, ISettableObservable, observableValue, transaction } from '../../../../../../base/common/observable.js';
 import { extUri } from '../../../../../../base/common/resources.js';
 import { URI } from '../../../../../../base/common/uri.js';
@@ -161,6 +162,7 @@ suite('ChatViewSessionsGate', () => {
 		instantiationService.stub(IWorkbenchEnvironmentService, upcastPartial<IWorkbenchEnvironmentService>({ remoteAuthority }));
 		instantiationService.stub(ISessionsViewLocator, upcastPartial<ISessionsViewLocator>({ onDidChange: Event.None, getEmbeddedView: () => undefined }));
 		instantiationService.stub(IChatViewSessionsListService, new ChatViewSessionsListService(configurationService, upcastPartial<IWorkbenchEnvironmentService>({ remoteAuthority, isSessionsWindow: false }), new NullAgentsModeService()));
+		instantiationService.stub(IChatInputNotificationService, {});
 		contextKeyService = new MockContextKeyService();
 		instantiationService.stub(IContextKeyService, contextKeyService);
 		instantiationService.stub(IChatViewHostService, upcastPartial<IChatViewHostService>({

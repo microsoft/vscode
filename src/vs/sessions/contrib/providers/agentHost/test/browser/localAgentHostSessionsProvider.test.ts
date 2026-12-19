@@ -66,6 +66,7 @@ import { ConfigurationTarget, IConfigurationChangeEvent, IConfigurationOverrides
 import { TestConfigurationService } from '../../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { AgentSandboxSettingId } from '../../../../../../platform/sandbox/common/settings.js';
 import { IDialogService, IFileDialogService } from '../../../../../../platform/dialogs/common/dialogs.js';
+import { ByteSize, IFileService } from '../../../../../../platform/files/common/files.js';
 import { ExtensionIdentifier } from '../../../../../../platform/extensions/common/extensions.js';
 import { TestInstantiationService } from '../../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { InMemoryStorageService, IStorageService, StorageScope, StorageTarget } from '../../../../../../platform/storage/common/storage.js';
@@ -130,7 +131,7 @@ import { TestCopilotHomeService } from '../../../../../../platform/environment/t
 import { MockLabelService } from '../../../../../../workbench/services/label/test/common/mockLabelService.js';
 import { TestPathService } from '../../../../../../workbench/test/browser/workbenchTestServices.js';
 import { IUserDataProfileService } from '../../../../../../workbench/services/userDataProfile/common/userDataProfile.js';
-import { TestUserDataProfileService } from '../../../../../../workbench/test/common/workbenchTestServices.js';
+import { createFileStat, TestFileService, TestUserDataProfileService } from '../../../../../../workbench/test/common/workbenchTestServices.js';
 import type { CanvasState } from '../../../../../../platform/agentHost/common/state/protocol/channels-canvas/state.js';
 import { buildOpenSessionLinkForChat } from '../../../../../../platform/agentHost/common/openSessionLink.js';
 import { requireMintedTestChatOwner } from '../../../../../../platform/agentHost/test/common/mintedChatUri.js';
@@ -166,6 +167,7 @@ function createVSCodeSessionConfigSchema(overrides: SessionConfigSchema['propert
 }
 
 class MockAgentHostService extends mock<IAgentHostService>() {
+	readonly files = new TestFileService();
 	override resourceUris = identityAgentHostResourceUriMapper;
 	declare readonly _serviceBrand: undefined;
 
@@ -818,6 +820,7 @@ function createProvider(disposables: DisposableStore, agentHostService: MockAgen
 
 	instantiationService.stubInstance(AgentHostArtifactIntegrations, { setConnection: () => { }, dispose: () => { } });
 	instantiationService.stub(IAgentHostService, agentHostService);
+	instantiationService.stub(IFileService, agentHostService.files);
 	instantiationService.stub(IAgentHostConnectionsService, new class extends mock<IAgentHostConnectionsService>() {
 		private readonly _resources = new ResourceMap<URI>();
 		private readonly _changed = disposables.add(new Emitter<void>());
@@ -13763,6 +13766,34 @@ suite('LocalAgentHostSessionsProvider', () => {
 				peerStatus: SessionStatus.InProgress,
 				chatReadState: [true, false],
 				supportsMultipleChats: false,
+			});
+		});
+
+		test('history sizes use the requested Copilot chat backing without reading or subscribing on list', async () => {
+			const sessionUri = AgentSession.uri('copilotcli', 'sizes');
+			const peer = URI.parse(buildChatUri(sessionUri, 'peer'));
+			agentHost.addSession(createSession('sizes', {
+				chats: [
+					{ chat: URI.parse(buildDefaultChatUri(sessionUri)), kind: 'default', summary: 'Main' },
+					{ chat: peer, kind: 'peer', summary: 'Peer' },
+					{ chat: URI.parse(buildChatUri(sessionUri, 'other')), kind: 'peer', summary: 'Other', provider: 'claude' },
+				]
+			}));
+			const lookup = spy(async (_session: URI, chat?: URI) => URI.file(chat ? '/sdk-peer/events.jsonl' : '/sdk-main/events.jsonl'));
+			agentHost.getSessionStateFile = lookup;
+			agentHost.files.stat = async resource => ({ ...createFileStat(resource), size: resource.path.startsWith('/sdk-peer/') ? 2 * ByteSize.GB : 42 });
+			const provider = createProvider(disposables, agentHost);
+			provider.getSessions();
+			await timeout(0);
+			const chats = provider.getSessions()[0].chats.get();
+			assert.ok(lookup.notCalled);
+			await Promise.all(chats.map(chat => chat.historySize?.refresh()));
+			assert.deepStrictEqual({
+				lookups: lookup.args, sizes: chats.map(chat => chat.historySize?.bytes.get()),
+				reads: agentHost.files.readOperations, subscriptions: agentHost.sessionSubscribeCounts.size,
+			}, {
+				lookups: [[sessionUri, undefined], [sessionUri, peer]],
+				sizes: [42, 2 * ByteSize.GB, undefined], reads: [], subscriptions: 0,
 			});
 		});
 

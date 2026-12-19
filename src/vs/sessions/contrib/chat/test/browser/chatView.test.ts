@@ -17,6 +17,7 @@ import { DisposableStore, MutableDisposable, toDisposable } from '../../../../..
 import { ResourceMap } from '../../../../../base/common/map.js';
 import { KeyCode } from '../../../../../base/common/keyCodes.js';
 import { autorun, constObservable, derived, IObservable, IReader, ISettableObservable, observableValue, transaction } from '../../../../../base/common/observable.js';
+import { isEqual } from '../../../../../base/common/resources.js';
 import { Codicon } from '../../../../../base/common/codicons.js';
 import { MarkdownString } from '../../../../../base/common/htmlContent.js';
 import { ThemeIcon } from '../../../../../base/common/themables.js';
@@ -25,6 +26,7 @@ import { mock, upcastPartial } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { runWithFakedTimers } from '../../../../../base/test/common/virtualScheduling/index.js';
 import { Selection } from '../../../../../editor/common/core/selection.js';
+import { CommandsRegistry } from '../../../../../platform/commands/common/commands.js';
 import { ExtensionIdentifier } from '../../../../../platform/extensions/common/extensions.js';
 import { IInstantiationService } from '../../../../../platform/instantiation/common/instantiation.js';
 import { NullHoverService } from '../../../../../platform/hover/test/browser/nullHoverService.js';
@@ -36,6 +38,7 @@ import { ILogService, NullLogService } from '../../../../../platform/log/common/
 import { InMemoryStorageService } from '../../../../../platform/storage/common/storage.js';
 import { TestColorTheme, TestThemeService } from '../../../../../platform/theme/test/common/testThemeService.js';
 import { CHAT_WIDGET_VIEW_STATE_CACHE_LIMIT } from '../../../../../workbench/contrib/chat/browser/chat.js';
+import { ChatInputNotificationActionKind } from '../../../../../workbench/contrib/chat/browser/widget/input/chatInputNotificationService.js';
 import { getCompactCodicon } from '../../../../../workbench/contrib/chat/browser/chatIcons.js';
 import { IChatRequestTranscriptContextVariableEntry } from '../../../../../workbench/contrib/chat/common/attachments/chatVariableEntries.js';
 import { ChatInputNoticeHost, ChatInputNoticeLane } from '../../../../../workbench/contrib/chat/browser/widget/input/chatInputNoticeHost.js';
@@ -70,13 +73,15 @@ import { ChatInteractivity, IChat, ISession, ISessionPreparationProgress, Sessio
 import { ISessionComparison, SessionComparisonParticipantRole } from '../../../../../workbench/contrib/sessions/common/sessionComparison.js';
 import { ISessionsProvidersChangeEvent, ISessionsProvidersService, observeSessionSandboxToggle } from '../../../../../workbench/contrib/sessions/browser/sessionsProvidersService.js';
 import { TestSessionWorkspacesService } from '../../../../../workbench/contrib/sessions/test/browser/testSessionWorkspacesService.js';
-import { ISessionHost } from '../../../../../workbench/services/sessions/browser/sessionHost.js';
+import { ISessionHost, ISessionHostService } from '../../../../../workbench/services/sessions/browser/sessionHost.js';
 import { ISessionsService } from '../../../../../workbench/contrib/sessions/browser/sessionsService.js';
 import { SessionsChatBackgroundRenderer, SessionsChatBackgroundReplica } from '../../../../../workbench/contrib/sessions/browser/chatBackgroundRenderer.js';
 import { ISessionsChatBackground, ISessionsChatBackgroundService } from '../../../../../workbench/contrib/sessions/browser/chatBackgroundService.js';
 import { DefaultChatViewFactory } from '../../../../../workbench/contrib/sessions/browser/chat/defaultChatViewFactory.js';
 import { defaultNewSessionPresentation } from '../../../../../workbench/contrib/sessions/browser/chat/defaultNewSessionPresentation.js';
 import { ChatView, EXPERIMENTAL_SESSION_CHAT_INPUT_TRAILING_SPACE, findInitialTranscriptContextEntry, getChatRespondent, getInputOnlyProgressMessage, getInputOnlyResponseState, getInputOnlyResponseText, IInputOnlyStatus, needsConversationForInput, findTranscriptContextEntry, getSessionChatItemHorizontalPadding, getSessionComparisonRequestSummary, getTranscriptProgress, isFocusChatPillsKeyDown, NewChatView, observeTranslucentSessionViewBackground, shouldRenderRunningSessionSecondaryToolbar, shouldShowSessionChatTip, shouldShowTranscriptPreparationCompletion, shouldShowTranscriptPreparationProgress, TRANSLUCENT_SESSION_VIEW_BACKGROUND_CLASS } from '../../../../../workbench/contrib/sessions/browser/chat/chatView.js';
+import { watchChatHistorySize } from '../../../../../workbench/contrib/sessions/browser/chat/chatWidgetUtils.js';
+import { createChatInputNotificationService } from '../../../../../workbench/contrib/chat/test/browser/agentSessions/localModelTestUtils.js';
 import { activeSessionViewBackground, inactiveSessionViewBackground } from '../../../../../workbench/contrib/sessions/common/theme.js';
 import { SessionsChatViewStateService } from '../../../../../workbench/contrib/sessions/browser/chat/chatViewStateService.js';
 import { NewChatInSessionWidget } from '../../../../../workbench/contrib/sessions/browser/chat/newChatInSessionWidget.js';
@@ -85,7 +90,7 @@ import { IChatDraft } from '../../../../../workbench/contrib/chat/common/attachm
 import { INotificationService } from '../../../../../platform/notification/common/notification.js';
 import { ISessionsRecentWorkspacesService } from '../../../../../workbench/contrib/sessions/browser/sessionsRecentWorkspacesService.js';
 import { IFileDialogService } from '../../../../../platform/dialogs/common/dialogs.js';
-import { IFileService } from '../../../../../platform/files/common/files.js';
+import { ByteSize, IFileService } from '../../../../../platform/files/common/files.js';
 import { SharedChatInputComposer } from '../../../../../workbench/contrib/sessions/browser/chat/sharedChatInputComposer.js';
 import { INewChatComposerInputOptions } from '../../../../../workbench/contrib/sessions/browser/chat/newChatComposerInput.js';
 import { NewChatWidget } from '../../../../../workbench/contrib/sessions/browser/chat/newChatWidget.js';
@@ -113,6 +118,78 @@ suite('Sessions - Chat View', () => {
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
 
 	teardown(() => sinon.restore());
+
+	test('large history warning refreshes on bind and turn completion, and stays dismissed as history grows', () => {
+		const notifications = disposables.add(createChatInputNotificationService());
+		const resource = URI.parse('agent-host-copilotcli:/session#peer');
+		const input = URI.parse('vscode-chat-input:input-1');
+		const hasActiveRequest = observableValue('hasActiveRequest', false);
+		const bytes = observableValue('size', ByteSize.GB - 1);
+		const refresh = sinon.stub().resolves();
+		const chat = upcastPartial<IChat>({ resource, historySize: { bytes, refresh } });
+		const binding = disposables.add(new DisposableStore());
+		const model = upcastPartial<IChatModel>({ sessionResource: resource, hasActiveRequest });
+		watchChatHistorySize(undefined, chat, model, input, notifications, binding);
+		const active = () => notifications.getActiveNotification();
+		const before = [refresh.callCount, active()];
+		hasActiveRequest.set(true, undefined);
+		bytes.set(ByteSize.GB, undefined);
+		const during = [refresh.callCount, active()];
+		hasActiveRequest.set(false, undefined);
+		bytes.set(ByteSize.GB + 1, undefined);
+		const warning = active();
+		assert.ok(warning);
+		notifications.dismissNotification(warning.id);
+		bytes.set(ByteSize.GB, undefined);
+		bytes.set(2 * ByteSize.GB, undefined);
+		assert.deepStrictEqual({
+			before, during, checks: refresh.callCount, input: warning.inputUri, targets: warning.sessionResources,
+			dismissible: warning.dismissible, actions: warning.actions, afterDismiss: active(),
+		}, {
+			before: [1, undefined], during: [1, undefined], checks: 2, input, targets: [resource],
+			dismissible: true, actions: [], afterDismiss: undefined,
+		});
+	});
+
+	test('Continue in New Chat opens a fresh draft linked to the exact large peer without sending', async () => {
+		const services = disposables.add(new TestInstantiationService());
+		const notifications = disposables.add(createChatInputNotificationService());
+		const session = upcastPartial<ISession>({ harness: 'other', capabilities: constObservable({ supportsMultipleChats: true }), isArchived: constObservable(false) });
+		const resource = URI.parse('agent-host-copilotcli:/session#peer');
+		const chat = upcastPartial<IChat>({ resource, harness: 'copilot', historySize: { bytes: constObservable(2 * ByteSize.GB), refresh: async () => { } } });
+		const next = resource.with({ fragment: 'new' });
+		const link = 'agent-host-session://copilotcli/session?chat=peer';
+		const drafts = new SessionsChatViewStateService();
+		drafts.setDraft(resource, { inputText: 'Unsent follow-up', attachments: [] });
+		const host = upcastPartial<ISessionHost>({ id: 'detached' });
+		const opens: object[] = [];
+		services.stub(ISessionsManagementService, { getSessionContextReference: uri => isEqual(uri, resource) ? link : undefined });
+		services.stub(ISessionHostService, { getHostOfChat: uri => isEqual(uri, resource) ? host : undefined });
+		services.stub(ISessionsService, {
+			openNewChatInSession: async (target, options) => {
+				opens.push({ sameSession: target === session, from: options?.from?.id, forceNew: options?.forceNew, harness: options?.harness });
+				options?.onWillOpen?.(upcastPartial<IChat>({ resource: next }));
+			},
+		});
+		const editorChat = createChatModel(next);
+		services.stub(IChatService, { getSession: uri => isEqual(uri, next) ? editorChat : undefined });
+		services.stub(INotificationService, {});
+		const model = createChatModel(resource);
+		for (const viewState of [drafts, undefined]) {
+			const binding = disposables.add(new DisposableStore());
+			watchChatHistorySize(session, chat, model, URI.parse('vscode-chat-input:input-1'), notifications, binding, viewState);
+			const action = notifications.getActiveNotification()?.actions[0];
+			assert.ok(action?.kind === ChatInputNotificationActionKind.Command);
+			const command = CommandsRegistry.getCommand(action.commandId)!;
+			await Promise.all([services.invokeFunction(command.handler), services.invokeFunction(command.handler)]);
+			binding.dispose();
+		}
+		const prompt = `Review the last few messages in ${link} and continue where we left off.`;
+		assert.deepStrictEqual({ opens, original: drafts.getDraft(resource)?.inputText, draft: drafts.getDraft(next), editor: editorChat.inputModel.state.get()?.inputText }, {
+			opens: Array(2).fill({ sameSession: true, from: 'detached', forceNew: true, harness: 'copilot' }),
+			original: 'Unsent follow-up', draft: { inputText: prompt, attachments: [] }, editor: prompt,
+		});
+	});
 
 	test('a chat answered by another harness than its session\'s presents that harness and selects from its models once resolved', () => {
 		const sessionResource = URI.parse('agent-host-copilotcli:/session');
