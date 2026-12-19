@@ -45,6 +45,7 @@ import { SessionTypeAvailability } from '../../../../browser/agentSessions/sessi
 import { IChatSessionsService, ResolvedChatSessionsExtensionPoint, SessionType } from '../../../../common/chatSessionsService.js';
 import { ILanguageModelsService } from '../../../../common/languageModels.js';
 import { IChatHarnessSwitchFeedbackSurveyService } from '../../../../browser/feedbackSurvey/chatHarnessSwitchFeedbackSurveyService.js';
+import { ILocalHarnessDeprecationNoticeService } from '../../../../browser/agentSessions/localHarnessDeprecationNotice.js';
 import { createSessionTypePickerAction, getConfiguredSessionTypePickerAvailability, ISessionTypeItem, SessionTypePickerActionItem } from '../../../../browser/widget/input/sessionTargetPickerActionItem.js';
 import { ChatConfiguration, CopilotHarnessIntroductionMode } from '../../../../common/constants.js';
 import { ILocalChatAvailabilityService } from '../../../../common/localChatAvailability.js';
@@ -240,6 +241,7 @@ suite('SessionTypePickerActionItem', () => {
 		instantiation.stub(IAgentSdkSetupService, { setups: [] });
 		instantiation.stub(ICodexAccountService, { account: { status: 'unknown' } });
 		instantiation.stub(IChatHarnessSwitchFeedbackSurveyService, { prompt: () => { } });
+		instantiation.stub(ILocalHarnessDeprecationNoticeService, { showSwitchNotice: () => { } });
 		const action = instantiation.createInstance(MenuItemAction, { id: 'test.harnessPicker', title: 'Harness' }, undefined, undefined, undefined, undefined);
 		const picker = store.add(instantiation.createInstance(SessionTypePickerActionItem, action, position, {
 			getActiveSessionProvider: () => AgentSessionProviders.AgentHostCopilot,
@@ -521,47 +523,56 @@ suite('SessionTypePickerActionItem', () => {
 		});
 	});
 
-	test('prompts for feedback when switching from Copilot to Local', () => {
-		const prompts: { readonly inputUri: string; readonly context: unknown }[] = [];
+	test('after switching from Copilot to Local, offers the survey and then the deprecation notice', () => {
+		const calls: unknown[] = [];
 		const inputUri = URI.parse('vscode-chat-input://input-1');
 		const prompt = Reflect.get(SessionTypePickerActionItem.prototype, '_promptForCopilotToLocalSwitch') as (this: {
 			readonly chatSessionsService: IChatSessionsService;
 			readonly configurationService: IConfigurationService;
 			readonly harnessSwitchFeedbackSurveyService: { prompt(inputUri: URI, context: unknown): void };
+			readonly localHarnessDeprecationNoticeService: { showSwitchNotice(inputUri: URI, copilotTarget: AgentSessionTarget): void };
 			readonly inputUri: URI;
 			readonly chatSessionPosition: 'sidebar' | 'editor';
 			readonly delegate: { getSessionResource(): URI };
 		}, previousTarget: AgentSessionTarget, target: AgentSessionTarget) => void;
 
-		prompt.call({
-			chatSessionsService: new class extends mock<IChatSessionsService>() {
-				override getChatSessionContribution(): undefined {
-					return undefined;
-				}
-			}(),
-			configurationService: new TestConfigurationService({
-				'chat.copilotHarnessIntroduction.mode': CopilotHarnessIntroductionMode.AfterRequest,
-			}),
-			harnessSwitchFeedbackSurveyService: {
-				prompt: (surveyInputUri, context) => prompts.push({ inputUri: surveyInputUri.toString(), context }),
-			},
-			inputUri,
-			chatSessionPosition: 'editor',
-			delegate: {
-				getSessionResource: () => URI.from({ scheme: SessionType.AgentHostCopilot, path: '/untitled-draft' }),
-			},
-		}, AgentSessionProviders.AgentHostCopilot, AgentSessionProviders.Local);
+		for (const target of [AgentSessionProviders.Local, AgentSessionProviders.AgentHostClaude]) {
+			prompt.call({
+				chatSessionsService: new class extends mock<IChatSessionsService>() {
+					override getChatSessionContribution(): undefined {
+						return undefined;
+					}
+				}(),
+				configurationService: new TestConfigurationService({
+					'chat.copilotHarnessIntroduction.mode': CopilotHarnessIntroductionMode.AfterRequest,
+				}),
+				harnessSwitchFeedbackSurveyService: {
+					prompt: (surveyInputUri, context) => calls.push({ survey: surveyInputUri.toString(), context }),
+				},
+				localHarnessDeprecationNoticeService: {
+					showSwitchNotice: (noticeInputUri, copilotTarget) => calls.push({ notice: noticeInputUri.toString(), copilotTarget }),
+				},
+				inputUri,
+				chatSessionPosition: 'editor',
+				delegate: {
+					getSessionResource: () => URI.from({ scheme: SessionType.AgentHostCopilot, path: '/untitled-draft' }),
+				},
+			}, AgentSessionProviders.AgentHostCopilot, target);
+		}
 
-		assert.deepStrictEqual(prompts, [{
-			inputUri: inputUri.toString(),
-			context: {
-				mode: CopilotHarnessIntroductionMode.AfterRequest,
-				surface: 'editor',
-				chatSessionId: 'agent-host-copilotcli:/untitled-draft',
-				sessionType: SessionType.AgentHostCopilot,
-				harness: undefined,
+		assert.deepStrictEqual(calls, [
+			{
+				survey: inputUri.toString(),
+				context: {
+					mode: CopilotHarnessIntroductionMode.AfterRequest,
+					surface: 'editor',
+					chatSessionId: 'agent-host-copilotcli:/untitled-draft',
+					sessionType: SessionType.AgentHostCopilot,
+					harness: undefined,
+				},
 			},
-		}]);
+			{ notice: inputUri.toString(), copilotTarget: AgentSessionProviders.AgentHostCopilot },
+		]);
 	});
 
 	test('creates plain accessible text for an unavailable Codex action', () => {

@@ -10,7 +10,8 @@ import { IChatSessionsService, SessionType } from '../../common/chatSessionsServ
 import { ILanguageModelsService } from '../../common/languageModels.js';
 import { MODEL_GATEWAY_VENDOR } from '../../common/modelGateway.js';
 
-const copilotHarnessPolicyUrl = 'https://aka.ms/vscode-copilot-harness-policy';
+/** Explains to members of an organization which harnesses its policies allow, and why. */
+export const copilotHarnessPolicyUrl = 'https://aka.ms/vscode-copilot-harness-policy';
 
 /**
  * Why a session type cannot currently be selected, or
