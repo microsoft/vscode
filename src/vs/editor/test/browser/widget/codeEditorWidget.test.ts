@@ -415,6 +415,151 @@ suite('CodeEditorWidget', () => {
 		});
 	});
 
+	function createProportionalFontEditor(text: string) {
+		const container = document.body.appendChild(document.createElement('div'));
+		disposables.add(toDisposable(() => container.remove()));
+		const instantiationService = createCodeEditorServices(disposables);
+		const editor = disposables.add(instantiationService.createInstance(CodeEditorWidget, container, {
+			fontFamily: 'sans-serif',
+			minimap: { enabled: false },
+			dimension: { width: 400, height: 300 },
+		}, { contributions: [] }));
+		editor.setModel(disposables.add(createTextModel(text)));
+		editor.updateOptions({ wordWrap: 'on' });
+		return { editor, container };
+	}
+
+	test('issue #353970: viewport wrapping fits wide glyphs in a proportional font', () => {
+		const text = 'W'.repeat(100) + '漢W'.repeat(30);
+		const { editor, container } = createProportionalFontEditor(text);
+		editor.render(true);
+
+		function assertFits() {
+			const lines = container.querySelectorAll('.view-line');
+			const { contentWidth, verticalScrollbarWidth } = editor.getLayoutInfo();
+			assert.strictEqual(Array.from(lines, line => line.textContent).join(''), text);
+			for (const line of lines) {
+				const range = document.createRange();
+				range.selectNodeContents(line);
+				assert.ok(range.getBoundingClientRect().width <= contentWidth - verticalScrollbarWidth, 'each wrapped line must fit beside the scrollbar');
+			}
+			assert.strictEqual(editor.getScrollWidth(), contentWidth);
+		}
+
+		assertFits();
+		editor.layout({ width: 350, height: 300 });
+		editor.render(true);
+		assertFits();
+	});
+
+	test('automatic proportional-font wrapping preserves escaped line feeds and explicit strategy overrides', () => {
+		const { editor } = createProportionalFontEditor('"a\\nb"');
+		const viewModel = editor._getViewModel()!;
+		const lineCounts = [viewModel.getLineCount()];
+		editor.updateOptions({ wrapOnEscapedLineFeeds: true });
+		lineCounts.push(viewModel.getLineCount());
+		editor.layout({ width: 350, height: 300 });
+		lineCounts.push(viewModel.getLineCount());
+		editor.updateOptions({ wrappingStrategy: 'advanced' });
+		lineCounts.push(viewModel.getLineCount());
+		editor.updateOptions({ wrappingStrategy: 'simple' });
+		lineCounts.push(viewModel.getLineCount());
+		assert.deepStrictEqual(lineCounts, [1, 2, 2, 1, 2]);
+	});
+
+	test('automatic wrapping avoids DOM measurement for large models, including after a paste', () => {
+		const text = 'W'.repeat(100);
+		const { editor } = createProportionalFontEditor(text);
+		const viewModel = editor._getViewModel()!;
+		const firstLineLength = () => viewModel.getLineLength(1);
+		const measured = firstLineLength();
+		editor.updateOptions({ wrappingStrategy: 'simple' });
+		const simple = firstLineLength();
+		assert.ok(measured < simple);
+		editor.updateOptions({ wrappingStrategy: 'auto' });
+		editor.executeEdits('test', [{ range: new Range(1, 1, 1, 1), text: 'W'.repeat(10_000 - text.length) }]);
+		const atLimit = firstLineLength();
+		editor.executeEdits('test', [{ range: new Range(1, 1, 1, 1), text: 'W' }]);
+		const afterPaste = firstLineLength();
+		editor.setValue(text + '\n'.repeat(500));
+		const manyLines = firstLineLength();
+		editor.executeEdits('test', [{ range: new Range(500, 1, 501, 1), text: '' }]);
+		const afterDelete = firstLineLength();
+		editor.executeEdits('test', [{ range: new Range(500, 1, 500, 1), text: '\n' }]);
+		const afterInsert = firstLineLength();
+		editor.updateOptions({ wrappingStrategy: 'advanced' });
+		const explicit = firstLineLength();
+		editor.updateOptions({ wrappingStrategy: 'simple', accessibilitySupport: 'on' });
+		assert.deepStrictEqual({ atLimit, afterPaste, manyLines, afterDelete, afterInsert, explicit, accessible: firstLineLength() }, {
+			atLimit: measured, afterPaste: simple, manyLines: simple, afterDelete: measured, afterInsert: simple, explicit: measured, accessible: measured
+		});
+	});
+
+	test('automatic wrapping measures a line only once for a batch of replacements', () => {
+		const { editor } = createProportionalFontEditor('start\n' + 'W'.repeat(9_000));
+		const viewModel = editor._getViewModel()!;
+		const getLineContent = sinon.spy(viewModel.model, 'getLineContent');
+		try {
+			viewModel.model.applyEdits(Array.from({ length: 999 }, (_, i) => ({
+				range: new Range(2, 2 * i + 1, 2, 2 * i + 2),
+				text: 'i'
+			})));
+			assert.deepStrictEqual({ reads: getLineContent.withArgs(2).callCount, wrapped: viewModel.getLineCount() > 2 }, {
+				reads: 1, wrapped: true
+			});
+		} finally {
+			getLineContent.restore();
+		}
+	});
+
+	test('automatic wrapping includes injected text and rewraps untouched lines when decorations change', () => {
+		const { editor } = createProportionalFontEditor('W'.repeat(100) + '\nx');
+		const viewModel = editor._getViewModel()!;
+		const firstLineLength = () => viewModel.getLineLength(1);
+		const measured = firstLineLength();
+		editor.updateOptions({ wrappingStrategy: 'simple' });
+		const simple = firstLineLength();
+		assert.ok(measured < simple);
+		editor.updateOptions({ wrappingStrategy: 'auto' });
+
+		const range = new Range(2, 1, 2, 2);
+		const remaining = 10_000 - viewModel.model.getValueLength();
+		editor.createDecorationsCollection([{ range, options: { description: 'test', before: { content: 'W'.repeat(remaining) } } }]);
+		const atLimit = firstLineLength();
+		const after = editor.createDecorationsCollection([{ range, options: { description: 'test', after: { content: 'W' } } }]);
+		const aboveLimit = firstLineLength();
+		after.clear();
+		const restored = firstLineLength();
+
+		editor.setValue('W');
+		editor.createDecorationsCollection([{
+			range: new Range(1, 1, 1, 2),
+			options: { description: 'test', after: { content: 'W'.repeat(100_000) } }
+		}]);
+		assert.deepStrictEqual({ atLimit, aboveLimit, restored, largeInjection: firstLineLength() }, {
+			atLimit: measured, aboveLimit: simple, restored: measured, largeInjection: simple
+		});
+	});
+
+	test('automatic wrapping preserves the scrolled viewport across view zone remapping when injected text changes the strategy', () => {
+		const { editor } = createProportionalFontEditor(('W'.repeat(100) + '\n').repeat(10) + 'line\n'.repeat(50));
+		editor.changeViewZones(accessor => accessor.addZone({ afterLineNumber: 10, heightInPx: 40, domNode: document.createElement('div') }));
+		const anchor = 15;
+		const offset = () => editor.getScrollTop() - editor.getTopForLineNumber(anchor);
+		editor.setScrollTop(editor.getTopForLineNumber(anchor) + 5);
+		editor.render(true);
+
+		const decorations = editor.createDecorationsCollection([{
+			range: new Range(55, 1, 55, 2),
+			options: { description: 'test', after: { content: 'W'.repeat(10_000) } }
+		}]);
+		editor.render(true);
+		const afterAdd = offset();
+		decorations.clear();
+		editor.render(true);
+		assert.deepStrictEqual({ afterAdd, afterRemove: offset() }, { afterAdd: 5, afterRemove: 5 });
+	});
+
 	test('issue #146841: widgets do not keep the DOM of a detached view alive', () => {
 		const disposables = new DisposableStore();
 		const container = document.createElement('div');

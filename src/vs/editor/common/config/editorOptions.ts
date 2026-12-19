@@ -377,9 +377,9 @@ export interface IEditorOptions {
 	wrappingIndent?: 'none' | 'same' | 'indent' | 'deepIndent';
 	/**
 	 * Controls the wrapping strategy to use.
-	 * Defaults to 'simple'.
+	 * Defaults to 'auto', which uses browser measurements for viewport wrapping in small documents with proportional fonts.
 	 */
-	wrappingStrategy?: 'simple' | 'advanced';
+	wrappingStrategy?: 'auto' | 'simple' | 'advanced';
 	/**
 	 * Create a softwrap on every quoted "\n" literal.
 	 * Defaults to false.
@@ -3222,30 +3222,33 @@ export class EditorLayoutInfoComputer extends ComputedEditorOption<EditorOption.
 //#endregion
 
 //#region WrappingStrategy
-class WrappingStrategy extends BaseEditorOption<EditorOption.wrappingStrategy, 'simple' | 'advanced', 'simple' | 'advanced'> {
+export type EditorWrappingStrategy = NonNullable<IEditorOptions['wrappingStrategy']>;
+
+class WrappingStrategy extends BaseEditorOption<EditorOption.wrappingStrategy, EditorWrappingStrategy, EditorWrappingStrategy> {
 
 	constructor() {
-		super(EditorOption.wrappingStrategy, 'wrappingStrategy', 'simple',
+		super(EditorOption.wrappingStrategy, 'wrappingStrategy', 'auto',
 			{
 				'editor.wrappingStrategy': {
 					enumDescriptions: [
+						nls.localize('wrappingStrategy.auto', "Uses the advanced strategy for viewport wrapping in small documents with proportional fonts, unless wrapping on escaped line feeds. Otherwise, uses the simple strategy."),
 						nls.localize('wrappingStrategy.simple', "Assumes that all characters are of the same width. This is a fast algorithm that works correctly for monospace fonts and certain scripts (like Latin characters) where glyphs are of equal width."),
 						nls.localize('wrappingStrategy.advanced', "Delegates wrapping points computation to the browser. This is a slow algorithm, that might cause freezes for large files, but it works correctly in all cases.")
 					],
 					type: 'string',
-					enum: ['simple', 'advanced'],
-					default: 'simple',
+					enum: ['auto', 'simple', 'advanced'],
+					default: 'auto',
 					description: nls.localize('wrappingStrategy', "Controls the algorithm that computes wrapping points. Note that when in accessibility mode, advanced will be used for the best experience.")
 				}
 			}
 		);
 	}
 
-	public validate(input: unknown): 'simple' | 'advanced' {
-		return stringSet<'simple' | 'advanced'>(input, 'simple', ['simple', 'advanced']);
+	public validate(input: unknown): EditorWrappingStrategy {
+		return stringSet<EditorWrappingStrategy>(input, this.defaultValue, ['auto', 'simple', 'advanced']);
 	}
 
-	public override compute(env: IEnvironmentalOptions, options: IComputedEditorOptions, value: 'simple' | 'advanced'): 'simple' | 'advanced' {
+	public override compute(env: IEnvironmentalOptions, options: IComputedEditorOptions, value: EditorWrappingStrategy): EditorWrappingStrategy {
 		const accessibilitySupport = options.get(EditorOption.accessibilitySupport);
 		if (accessibilitySupport === AccessibilitySupport.Enabled) {
 			// if we know for a fact that a screen reader is attached, we switch our strategy to advanced to

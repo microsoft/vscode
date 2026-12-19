@@ -3530,9 +3530,9 @@ declare namespace monaco.editor {
 		wrappingIndent?: 'none' | 'same' | 'indent' | 'deepIndent';
 		/**
 		 * Controls the wrapping strategy to use.
-		 * Defaults to 'simple'.
+		 * Defaults to 'auto', which uses browser measurements for viewport wrapping in small documents with proportional fonts.
 		 */
-		wrappingStrategy?: 'simple' | 'advanced';
+		wrappingStrategy?: 'auto' | 'simple' | 'advanced';
 		/**
 		 * Create a softwrap on every quoted "\n" literal.
 		 * Defaults to false.
@@ -4480,6 +4480,8 @@ declare namespace monaco.editor {
 		readonly minimapCanvasOuterWidth: number;
 		readonly minimapCanvasOuterHeight: number;
 	}
+
+	export type EditorWrappingStrategy = NonNullable<IEditorOptions['wrappingStrategy']>;
 
 	export enum ShowLightbulbIconMode {
 		Off = 'off',
@@ -5495,7 +5497,7 @@ declare namespace monaco.editor {
 		layoutInfo: IEditorOption<EditorOption.layoutInfo, EditorLayoutInfo>;
 		wrappingInfo: IEditorOption<EditorOption.wrappingInfo, EditorWrappingInfo>;
 		wrappingIndent: IEditorOption<EditorOption.wrappingIndent, WrappingIndent>;
-		wrappingStrategy: IEditorOption<EditorOption.wrappingStrategy, 'simple' | 'advanced'>;
+		wrappingStrategy: IEditorOption<EditorOption.wrappingStrategy, EditorWrappingStrategy>;
 		effectiveEditContextEnabled: IEditorOption<EditorOption.effectiveEditContext, boolean>;
 		effectiveAllowVariableFonts: IEditorOption<EditorOption.effectiveAllowVariableFonts, boolean>;
 		effectiveFullwidthCharacterWidth: IEditorOption<EditorOption.effectiveFullwidthCharacterWidth, 'font' | 'twoCells'>;
