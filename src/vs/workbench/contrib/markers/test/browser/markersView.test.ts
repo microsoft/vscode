@@ -323,6 +323,24 @@ suite('MarkersView', () => {
 		assert.strictEqual(open.firstCall.args[0], code.target.toString());
 	}));
 
+	test('keeps a sourced diagnostic link focusable and opens it once when its code value is empty', async () => {
+		const { view, markerService, open } = createView(MarkersViewMode.Table);
+		const code = { value: '', target: URI.parse('https://example.com/doc') };
+		await update(view, markerService, resources[0], 'first', { source: 'C#', code });
+
+		const cell = view.element.querySelector<HTMLElement>('.code')!;
+		const link = cell.querySelector('a')!;
+		link.focus();
+		assert.deepStrictEqual({
+			source: cell.querySelector<HTMLElement>('.source-label')?.innerText,
+			focused: document.activeElement === link,
+			opens: open.callCount
+		}, { source: 'C#', focused: true, opens: 0 });
+
+		link.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, bubbles: true, cancelable: true }));
+		assert.deepStrictEqual(open.getCalls().map(call => call.args[0]), [code.target.toString()]);
+	});
+
 	test('shows plain and linked diagnostic codes in the table with or without a source', async () => {
 		const { view, markerService } = createView(MarkersViewMode.Table);
 		const target = URI.parse('https://example.com/IDE0270');

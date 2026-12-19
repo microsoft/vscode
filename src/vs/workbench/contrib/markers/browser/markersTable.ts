@@ -163,8 +163,8 @@ class MarkerCodeColumnRenderer implements ITableRenderer<MarkerTableItem, IMarke
 		templateData.codeColumn.classList.remove('code-link');
 
 		const { source, code } = element.marker;
-		const value = typeof code === 'string' ? code : code?.value;
-		if (!code || !value) {
+		const value = typeof code === 'string' ? code : code?.value ?? '';
+		if (!code || (!value && !source)) {
 			templateData.sourceLabel.set('-');
 			return;
 		}
