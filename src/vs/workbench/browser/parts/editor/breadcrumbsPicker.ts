@@ -3,6 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import * as dom from '../../../../base/browser/dom.js';
 import { compareFileNames } from '../../../../base/common/comparers.js';
 import { onUnexpectedError } from '../../../../base/common/errors.js';
 import { Emitter, Event } from '../../../../base/common/event.js';
@@ -16,13 +17,23 @@ import './media/breadcrumbscontrol.css';
 import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
 import { FileKind, FileSystemProviderCapabilities, IFileService, IFileStat } from '../../../../platform/files/common/files.js';
 import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
-import { WorkbenchDataTree, WorkbenchAsyncDataTree } from '../../../../platform/list/browser/listService.js';
+import { IContextMenuService } from '../../../../platform/contextview/browser/contextView.js';
+import { IContextKeyService } from '../../../../platform/contextkey/common/contextkey.js';
+import { IClipboardService } from '../../../../platform/clipboard/common/clipboardService.js';
+import { IEditorResolverService } from '../../../services/editor/common/editorResolverService.js';
+import { IFilesConfigurationService } from '../../../services/filesConfiguration/common/filesConfigurationService.js';
+import { ILanguageService } from '../../../../editor/common/languages/language.js';
+import { IModelService } from '../../../../editor/common/services/model.js';
+import { IUriIdentityService } from '../../../../platform/uriIdentity/common/uriIdentity.js';
+import { MenuId } from '../../../../platform/actions/common/actions.js';
+import { ResourceContextKey, ExplorerFolderContext, ExplorerRootContext, ExplorerResourceReadonlyContext, ExplorerResourceParentReadOnlyContext, ExplorerResourceAvailableEditorIdsContext, ExplorerResourceMoveableToTrash, ExplorerResourceCut, FilesExplorerFocusedContext, ExplorerFocusedContext, ExplorerCompressedFocusContext, ExplorerCompressedFirstFocusContext, ExplorerCompressedLastFocusContext } from '../../../common/contextkeys.js';
+import { WorkbenchDataTree, WorkbenchAsyncDataTree, WorkbenchListDoubleSelection, WorkbenchListMultiSelection } from '../../../../platform/list/browser/listService.js';
 import { breadcrumbsPickerBackground, widgetBorder } from '../../../../platform/theme/common/colorRegistry.js';
 import { isWorkspace, isWorkspaceFolder, IWorkspace, IWorkspaceContextService, IWorkspaceFolder } from '../../../../platform/workspace/common/workspace.js';
 import { ResourceLabels, IResourceLabel, DEFAULT_LABELS_CONTAINER } from '../../labels.js';
 import { BreadcrumbsConfig } from './breadcrumbs.js';
 import { OutlineElement2, FileElement } from './breadcrumbsModel.js';
-import { IAsyncDataSource, ITreeRenderer, ITreeNode, ITreeFilter, TreeVisibility, ITreeSorter } from '../../../../base/browser/ui/tree/tree.js';
+import { IAsyncDataSource, ITreeRenderer, ITreeNode, ITreeFilter, ITreeContextMenuEvent, TreeVisibility, ITreeSorter } from '../../../../base/browser/ui/tree/tree.js';
 import { IIdentityProvider, IListVirtualDelegate, IKeyboardNavigationLabelProvider } from '../../../../base/browser/ui/list/list.js';
 import { IFileIconTheme, IThemeService } from '../../../../platform/theme/common/themeService.js';
 import { IListAccessibilityProvider } from '../../../../base/browser/ui/list/listWidget.js';
@@ -378,6 +389,15 @@ export class BreadcrumbsFilePicker extends BreadcrumbsPicker<IWorkspace | URI, I
 		@IConfigurationService configService: IConfigurationService,
 		@IWorkspaceContextService private readonly _workspaceService: IWorkspaceContextService,
 		@IEditorService private readonly _editorService: IEditorService,
+		@IFileService private readonly _fileService: IFileService,
+		@IContextKeyService private readonly _contextKeyService: IContextKeyService,
+		@IContextMenuService private readonly _contextMenuService: IContextMenuService,
+		@IClipboardService private readonly _clipboardService: IClipboardService,
+		@IEditorResolverService private readonly _editorResolverService: IEditorResolverService,
+		@IFilesConfigurationService private readonly _filesConfigurationService: IFilesConfigurationService,
+		@ILanguageService private readonly _languageService: ILanguageService,
+		@IModelService private readonly _modelService: IModelService,
+		@IUriIdentityService private readonly _uriIdentityService: IUriIdentityService,
 	) {
 		super(parent, resource, instantiationService, themeService, configService);
 	}
@@ -397,7 +417,7 @@ export class BreadcrumbsFilePicker extends BreadcrumbsPicker<IWorkspace | URI, I
 		const labels = this._instantiationService.createInstance(ResourceLabels, DEFAULT_LABELS_CONTAINER /* TODO@Jo visibility propagation */);
 		this._disposables.add(labels);
 
-		return this._instantiationService.createInstance(
+		const tree = this._instantiationService.createInstance(
 			WorkbenchAsyncDataTree<IWorkspace | URI, IWorkspaceFolder | IFileStat, FuzzyScore>,
 			'BreadcrumbsFilePicker',
 			container,
@@ -416,6 +436,119 @@ export class BreadcrumbsFilePicker extends BreadcrumbsPicker<IWorkspace | URI, I
 					listBackground: breadcrumbsPickerBackground
 				},
 			});
+		this._disposables.add(tree.onContextMenu(event => { this._showContextMenu(event).catch(onUnexpectedError); }));
+		return tree;
+	}
+
+	private async _showContextMenu(event: ITreeContextMenuEvent<IWorkspaceFolder | IFileStat>): Promise<void> {
+		event.browserEvent.preventDefault();
+		event.browserEvent.stopPropagation();
+		const element = event.element;
+		if (!element) {
+			return;
+		}
+
+		const anchor = dom.isHTMLElement(event.anchor)
+			? (() => {
+				const position = dom.getDomNodePagePosition(event.anchor);
+				return { x: position.left, y: position.top, width: position.width, height: position.height };
+			})()
+			: event.anchor;
+
+		const resource = isWorkspaceFolder(element) ? element.uri : element.resource;
+		const isDirectory = isWorkspaceFolder(element) || (element as IFileStat).isDirectory;
+		const isRoot = isWorkspaceFolder(element) || this._workspaceService.getWorkspace().folders.some(folder => this._uriIdentityService.extUri.isEqual(folder.uri, resource));
+
+		let hasCopiedResources = false;
+		const statPromise = this._fileService.stat(resource).then(stat => stat, () => undefined);
+		const parentResource = isRoot ? undefined : dirname(resource);
+		const parentStatPromise = parentResource ? this._fileService.stat(parentResource).then(stat => stat, () => undefined) : Promise.resolve(undefined);
+		try {
+			hasCopiedResources = await this._clipboardService.hasResources();
+		} catch {
+			// Treat clipboard access failures as an empty clipboard.
+		}
+		const [stat, parentStat] = await Promise.all([statPromise, parentStatPromise]);
+		if (this._disposables.isDisposed) {
+			return;
+		}
+
+		const isReadonly = !!this._filesConfigurationService.isReadonly(resource, stat);
+		const parentIsReadonly = !!parentResource && !!this._filesConfigurationService.isReadonly(parentResource, parentStat);
+		const availableEditorIds = this._editorResolverService.getEditors(resource).map(editor => editor.id).join(',');
+		const enableTrash = this._configurationService.getValue<boolean>('files.enableTrash') !== false;
+		const moveableToTrash = enableTrash && this._fileService.hasCapability(resource, FileSystemProviderCapabilities.Trash);
+
+		// Use the main window realm: auxiliary windows disable document.createElement on their own document.
+		const scopedContext = this._contextKeyService.createScoped(dom.$('div'));
+		const resourceContext = new ResourceContextKey(scopedContext, this._fileService, this._languageService, this._modelService);
+		const disposables = new DisposableStore();
+		disposables.add(scopedContext);
+		disposables.add(resourceContext);
+
+		const folderKey = ExplorerFolderContext.bindTo(scopedContext);
+		const rootKey = ExplorerRootContext.bindTo(scopedContext);
+		const readonlyKey = ExplorerResourceReadonlyContext.bindTo(scopedContext);
+		const parentReadonlyKey = ExplorerResourceParentReadOnlyContext.bindTo(scopedContext);
+		const availableEditorIdsKey = ExplorerResourceAvailableEditorIdsContext.bindTo(scopedContext);
+		const moveableToTrashKey = ExplorerResourceMoveableToTrash.bindTo(scopedContext);
+		const cutKey = ExplorerResourceCut.bindTo(scopedContext);
+		const filesExplorerFocusedKey = FilesExplorerFocusedContext.bindTo(scopedContext);
+		const explorerFocusedKey = ExplorerFocusedContext.bindTo(scopedContext);
+		const compressedFocusKey = ExplorerCompressedFocusContext.bindTo(scopedContext);
+		const compressedFirstFocusKey = ExplorerCompressedFirstFocusContext.bindTo(scopedContext);
+		const compressedLastFocusKey = ExplorerCompressedLastFocusContext.bindTo(scopedContext);
+		const doubleSelectionKey = WorkbenchListDoubleSelection.bindTo(scopedContext);
+		const multiSelectionKey = WorkbenchListMultiSelection.bindTo(scopedContext);
+		const fileCopiedKey = scopedContext.createKey<boolean>('fileCopied', false);
+
+		scopedContext.bufferChangeEvents(() => {
+			resourceContext.set(resource);
+			folderKey.set(isDirectory);
+			rootKey.set(isRoot);
+			readonlyKey.set(isReadonly);
+			parentReadonlyKey.set(parentIsReadonly);
+			availableEditorIdsKey.set(availableEditorIds);
+			moveableToTrashKey.set(moveableToTrash);
+			cutKey.set(false);
+			filesExplorerFocusedKey.set(true);
+			explorerFocusedKey.set(true);
+			compressedFocusKey.set(false);
+			compressedFirstFocusKey.set(false);
+			compressedLastFocusKey.set(false);
+			doubleSelectionKey.set(false);
+			multiSelectionKey.set(false);
+			fileCopiedKey.set(hasCopiedResources);
+		});
+
+		let cleanedUp = false;
+		const cleanup = () => {
+			if (!cleanedUp) {
+				cleanedUp = true;
+				disposables.dispose();
+			}
+		};
+		let menuShown = false;
+		const didShowListener = this._contextMenuService.onDidShowContextMenu(() => menuShown = true);
+		try {
+			this._contextMenuService.showContextMenu({
+				menuId: MenuId.ExplorerContext,
+				menuActionOptions: { arg: resource, shouldForwardArgs: true },
+				contextKeyService: scopedContext,
+				getAnchor: () => anchor,
+				getActionsContext: () => [resource],
+				onHide: () => {
+					cleanup();
+					// The picker closes when the menu opens; return focus to the editor rather than to the removed picker node.
+					this._editorService.activeEditorPane?.focus();
+				}
+			});
+		} finally {
+			didShowListener.dispose();
+			if (!menuShown) {
+				cleanup();
+			}
+		}
 	}
 
 	protected async _setInput(element: FileElement | OutlineElement2): Promise<void> {

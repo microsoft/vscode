@@ -17,9 +17,12 @@ import { mock, upcastPartial } from '../../../../../base/test/common/mock.js';
 import { runWithFakedTimers } from '../../../../../base/test/common/timeTravelScheduler.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { CommandsRegistry } from '../../../../../platform/commands/common/commands.js';
+import { MenuId } from '../../../../../platform/actions/common/actions.js';
+import { IClipboardService } from '../../../../../platform/clipboard/common/clipboardService.js';
+import { TestClipboardService } from '../../../../../platform/clipboard/test/common/testClipboardService.js';
 import { IConfigurationChangeEvent } from '../../../../../platform/configuration/common/configuration.js';
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
-import { IContextViewService } from '../../../../../platform/contextview/browser/contextView.js';
+import { IContextMenuService, IContextViewService, IContextMenuMenuDelegate } from '../../../../../platform/contextview/browser/contextView.js';
 import { IFileService, IFileStatWithMetadata } from '../../../../../platform/files/common/files.js';
 import { IQuickAccessController } from '../../../../../platform/quickinput/common/quickAccess.js';
 import { IQuickInputService } from '../../../../../platform/quickinput/common/quickInput.js';
@@ -29,6 +32,8 @@ import { BreadcrumbsPicker } from '../../../../browser/parts/editor/breadcrumbsP
 import { IEditorGroupsView, IEditorGroupView } from '../../../../browser/parts/editor/editor.js';
 import { IEditorPartOptions, IVisibleEditorPane } from '../../../../common/editor.js';
 import { IEditorGroupsService } from '../../../../services/editor/common/editorGroupsService.js';
+import { IFilesConfigurationService } from '../../../../services/filesConfiguration/common/filesConfigurationService.js';
+import { dirname } from '../../../../../base/common/resources.js';
 import { ACTIVE_GROUP, IEditorService, SIDE_GROUP } from '../../../../services/editor/common/editorService.js';
 import { IOutline, IOutlineService } from '../../../../services/outline/browser/outline.js';
 import { IWorkspaceFolderLabelService, WorkspaceFolderLabelService } from '../../../../services/workspaces/common/workspaceFolderLabelService.js';
@@ -77,6 +82,7 @@ suite('BreadcrumbsControl', () => {
 			})
 		}, disposables);
 		contextViewService = instantiationService.get(IContextViewService);
+		instantiationService.stub(IClipboardService, new TestClipboardService());
 		instantiationService.stub(IBreadcrumbsService, new BreadcrumbsService());
 		instantiationService.stub(IWorkspaceFolderLabelService, new WorkspaceFolderLabelService());
 		instantiationService.stub(IQuickInputService, new class extends mock<IQuickInputService>() {
@@ -452,4 +458,113 @@ suite('BreadcrumbsControl', () => {
 			await timeout(0);
 		}
 	}));
+	test('right-clicking a file in the picker opens the Explorer context menu for that file', async () => {
+		await createControl();
+		widget.setSelection(widget.getItems().at(-1), BreadcrumbsControl.Payload_Pick);
+		await fileRead.complete();
+		await waitForPicker();
+
+		let observed: unknown;
+		stub(instantiationService.get(IContextMenuService), 'showContextMenu').callsFake(delegate => {
+			const menuDelegate = delegate as IContextMenuMenuDelegate;
+			const contextKeyService = menuDelegate.contextKeyService!;
+			observed = {
+				menuId: menuDelegate.menuId,
+				arg: menuDelegate.menuActionOptions?.arg,
+				actionsContext: menuDelegate.getActionsContext?.(),
+				folder: contextKeyService.getContextKeyValue('explorerResourceIsFolder'),
+				root: contextKeyService.getContextKeyValue('explorerResourceIsRoot'),
+				readonly: contextKeyService.getContextKeyValue('explorerResourceReadonly'),
+				resource: contextKeyService.getContextKeyValue('resource'),
+				resourceScheme: contextKeyService.getContextKeyValue('resourceScheme'),
+				fileCopied: contextKeyService.getContextKeyValue('fileCopied'),
+				doubleSelection: contextKeyService.getContextKeyValue('listDoubleSelection'),
+				multiSelection: contextKeyService.getContextKeyValue('listMultiSelection'),
+			};
+		});
+
+		const row = contextViewService.getContextViewElement().querySelector<HTMLElement>('.monaco-list-row')!;
+		row.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, button: 2, clientX: 12, clientY: 34 }));
+		await timeout(0);
+
+		assert.deepStrictEqual(observed, {
+			menuId: MenuId.ExplorerContext,
+			arg: resource,
+			actionsContext: [resource],
+			folder: false,
+			root: false,
+			readonly: false,
+			resource: resource.toString(),
+			resourceScheme: 'file',
+			fileCopied: false,
+			doubleSelection: false,
+			multiSelection: false,
+		});
+	});
+
+	test('right-clicking a file resolves stats for readonly checks', async () => {
+		await createControl();
+		widget.setSelection(widget.getItems().at(-1), BreadcrumbsControl.Payload_Pick);
+		await fileRead.complete();
+		await waitForPicker();
+
+		const fileService = instantiationService.get(IFileService);
+		stub(fileService, 'stat').callsFake(async uri => createFileStat(uri, uri.path === resource.path));
+		const readonlyCalls: { resource: string; statReadonly: boolean | undefined }[] = [];
+		stub(instantiationService.get(IFilesConfigurationService), 'isReadonly').callsFake((uri, stat) => {
+			const statReadonly = (stat as { readonly?: boolean } | undefined)?.readonly;
+			readonlyCalls.push({ resource: uri.toString(), statReadonly });
+			return uri.toString() === resource.toString() && !!statReadonly;
+		});
+
+		let observed: unknown;
+		stub(instantiationService.get(IContextMenuService), 'showContextMenu').callsFake(delegate => {
+			const menuDelegate = delegate as IContextMenuMenuDelegate;
+			const contextKeyService = menuDelegate.contextKeyService!;
+			observed = {
+				readonly: contextKeyService.getContextKeyValue('explorerResourceReadonly'),
+				parentReadonly: contextKeyService.getContextKeyValue('explorerResourceParentReadonly'),
+			};
+		});
+
+		const row = contextViewService.getContextViewElement().querySelector<HTMLElement>('.monaco-list-row')!;
+		row.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, button: 2, clientX: 12, clientY: 34 }));
+		await timeout(0);
+
+		assert.deepStrictEqual({ observed, readonlyCalls }, {
+			observed: { readonly: true, parentReadonly: false },
+			readonlyCalls: [
+				{ resource: resource.toString(), statReadonly: true },
+				{ resource: dirname(resource).toString(), statReadonly: false },
+			]
+		});
+	});
+
+	test('right-clicking a folder in the picker marks it as an Explorer folder instead of a root', async () => {
+		const folder = URI.file('/path/folder');
+		stub(instantiationService.get(IFileService), 'resolve').callsFake(async uri => createFileStat(uri, false, false, true, false,
+			uri.path === folder.path ? [{ resource }] : [{ resource: folder, isFile: false, isDirectory: true }]));
+		await createControl();
+		widget.setSelection(widget.getItems().at(-1), BreadcrumbsControl.Payload_Pick);
+		await waitForPicker();
+
+		let observed: unknown;
+		stub(instantiationService.get(IContextMenuService), 'showContextMenu').callsFake(delegate => {
+			const menuDelegate = delegate as IContextMenuMenuDelegate;
+			const contextKeyService = menuDelegate.contextKeyService!;
+			observed = {
+				arg: menuDelegate.menuActionOptions?.arg,
+				folder: contextKeyService.getContextKeyValue('explorerResourceIsFolder'),
+				root: contextKeyService.getContextKeyValue('explorerResourceIsRoot'),
+			};
+		});
+
+		const row = contextViewService.getContextViewElement().querySelector<HTMLElement>('.monaco-list-row')!;
+		row.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, button: 2, clientX: 12, clientY: 34 }));
+		await timeout(0);
+
+		assert.deepStrictEqual(observed, { arg: folder, folder: true, root: false });
+	});
+
+
 });

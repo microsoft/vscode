@@ -173,50 +173,68 @@ class OpenImagesInCarouselFromExplorerAction extends Action2 {
 		});
 	}
 
-	async run(accessor: ServicesAccessor, resource?: URI): Promise<void> {
+	async run(accessor: ServicesAccessor, resource?: URI, selectionArg?: unknown): Promise<void> {
 		const explorerService = accessor.get(IExplorerService);
 		const fileService = accessor.get(IFileService);
 		const editorService = accessor.get(IEditorService);
 		const notificationService = accessor.get(INotificationService);
 		const contextService = accessor.get(IWorkspaceContextService);
 
-		const context = explorerService.getContext(true);
+		const explicitResources = Array.isArray(selectionArg) && selectionArg.length > 0 && selectionArg.every(URI.isUri)
+			? selectionArg
+			: URI.isUri(resource) ? [resource] : undefined;
+		const targetResources = explicitResources && explorerService.hasViewFocus?.() === false
+			? explicitResources
+			: undefined;
 
 		let imageUris: URI[] = [];
 		let startUri: URI | undefined;
 
 		try {
-			if (context.length === 0) {
-				// Empty-space right-click: the explorer passes the workspace root
-				// as the resource argument. Fall back to the first workspace folder
-				// when no resource is available.
-				let folderUri: URI | undefined;
-				if (URI.isUri(resource)) {
-					folderUri = resource;
-				} else {
-					const folders = contextService.getWorkspace().folders;
-					if (folders.length > 0) {
-						folderUri = folders[0].uri;
-					}
-				}
-
-				if (folderUri) {
-					imageUris = await collectImageFilesFromFolder(fileService, folderUri);
-				}
+			let targets: { resource: URI; isDirectory: boolean }[] | undefined;
+			if (targetResources) {
+				targets = await Promise.all(targetResources.map(async targetResource => {
+					const stat = await fileService.stat(targetResource);
+					return { resource: stat.resource, isDirectory: stat.isDirectory };
+				}));
 			} else {
-				const hasSingleImageFile = context.length === 1 && !context[0].isDirectory && isMediaResource(context[0].resource);
+				const context = explorerService.getContext(true);
+				if (context.length === 0) {
+					// Empty-space right-click: the explorer passes the workspace root
+					// as the resource argument. Fall back to the first workspace folder
+					// when no resource is available.
+					let folderUri: URI | undefined;
+					if (URI.isUri(resource)) {
+						folderUri = resource;
+					} else {
+						const folders = contextService.getWorkspace().folders;
+						if (folders.length > 0) {
+							folderUri = folders[0].uri;
+						}
+					}
+
+					if (folderUri) {
+						imageUris = await collectImageFilesFromFolder(fileService, folderUri);
+					}
+				} else {
+					targets = context.map(item => ({ resource: item.resource, isDirectory: item.isDirectory }));
+				}
+			}
+
+			if (targets) {
+				const hasSingleImageFile = targets.length === 1 && !targets[0].isDirectory && isMediaResource(targets[0].resource);
 
 				if (hasSingleImageFile) {
 					// Single image: show all sibling images in the same folder with
 					// the selected image focused
-					startUri = context[0].resource;
-					const parentUri = dirname(context[0].resource);
+					startUri = targets[0].resource;
+					const parentUri = dirname(targets[0].resource);
 					imageUris = await collectImageFilesFromFolder(fileService, parentUri);
 				} else {
 					// Multiple items or a folder: collect images from selection,
 					// deduplicating in case a folder and its children are both selected
 					const seen = new ResourceSet();
-					for (const item of context) {
+					for (const item of targets) {
 						if (item.isDirectory) {
 							const folderImages = await collectImageFilesFromFolder(fileService, item.resource);
 							for (const uri of folderImages) {
