@@ -1671,7 +1671,8 @@ per-word capitalization does not survive translation. */
 
 .ai-customization-management-editor .mcp-detail-editor-scrollable,
 .ai-customization-management-editor .marketplace-detail-scrollable,
-.ai-customization-management-editor .plugin-detail-editor-scrollable {
+.ai-customization-management-editor .plugin-detail-editor-scrollable,
+.ai-customization-management-editor .connector-detail-editor-scrollable {
 	position: relative;
 	flex: 1;
 	min-height: 0;
@@ -1679,7 +1680,8 @@ per-word capitalization does not survive translation. */
 }
 
 .ai-customization-management-editor .marketplace-detail-scrollable > .scrollbar > .slider,
-.ai-customization-management-editor .plugin-detail-editor-scrollable > .scrollbar > .slider {
+.ai-customization-management-editor .plugin-detail-editor-scrollable > .scrollbar > .slider,
+.ai-customization-management-editor .connector-detail-editor-scrollable > .scrollbar > .slider {
 	border-radius: var(--vscode-cornerRadius-circle);
 }
 
@@ -1812,20 +1814,13 @@ per-word capitalization does not survive translation. */
 	object-fit: contain;
 }
 
-.ai-customization-management-editor .plugin-detail-editor-container {
+.ai-customization-management-editor .plugin-detail-editor-container,
+.ai-customization-management-editor .connector-detail-editor-container {
 	position: absolute;
 	inset: 0;
 	box-sizing: border-box;
 	display: flex;
 	justify-content: center;
-}
-
-.ai-customization-management-editor .connector-detail-container {
-	overflow: auto;
-}
-
-.ai-customization-management-editor .connector-detail-container .ai-customization-embedded-detail {
-	margin-inline: auto;
 }
 
 /* While an installation is configured, its form takes the place of the current page. */

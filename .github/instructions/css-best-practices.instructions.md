@@ -5,6 +5,10 @@ applyTo: "**/*.css"
 
 # CSS Best Practices
 
+## Scrollable content
+
+- When adding or changing overflow in VS Code-owned UI, follow the [scrollable content guidance](../skills/ux-css-layout/SKILL.md#7-scrollable-content). Reuse the owning widget's VS Code scrollbar or use `DomScrollableElement` for custom DOM; do not expose or restyle a browser-native scrollbar.
+
 ## Selectors
 
 - Avoid `:has()` selectors. Because their result depends on descendant state, DOM mutations can invalidate styles on ancestors and cause expensive style recalculation, especially when selectors are broadly scoped. Instead, represent the state explicitly with a class or data attribute on the smallest container you own, and scope selectors to that marker. Add and remove the marker together with the state it represents.
