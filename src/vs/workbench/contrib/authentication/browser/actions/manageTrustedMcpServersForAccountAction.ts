@@ -39,7 +39,6 @@ export class ManageTrustedMcpServersForAccountAction extends Action2 {
 
 interface TrustedMcpServersQuickPickItem extends IQuickPickItem {
 	mcpServer: AllowedMcpServer;
-	lastUsed?: number;
 }
 
 class ManageTrustedMcpServersForAccountActionImpl {

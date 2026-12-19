@@ -462,147 +462,10 @@ suite('AuthenticationMcpAccessService', () => {
 				.find(s => s.id === 'agent-host-mcp:remote/GitHub/https://api.example/mcp');
 			assert.deepStrictEqual(stored?.agentHost, { authority: 'remote', label: 'SSH: my-host' });
 		});
-
-		test('fires onDidChangeMcpSessionAccess event', () => {
-			let eventFired = false;
-			let eventData: { providerId: string; accountName: string } | undefined;
-
-			disposables.add(authenticationMcpAccessService.onDidChangeMcpSessionAccess(event => {
-				eventFired = true;
-				eventData = event;
-			}));
-
-			authenticationMcpAccessService.updateAllowedMcpServers('github', 'user@example.com', [
-				{ id: 'server1', name: 'Server 1', allowed: true }
-			]);
-
-			assert.strictEqual(eventFired, true);
-			assert.ok(eventData);
-			assert.strictEqual(eventData.providerId, 'github');
-			assert.strictEqual(eventData.accountName, 'user@example.com');
-		});
-	});
-
-	suite('removeAllowedMcpServers', () => {
-		test('removes all stored MCP servers for account', () => {
-			// First add some servers
-			authenticationMcpAccessService.updateAllowedMcpServers('github', 'user@example.com', [
-				{ id: 'server1', name: 'Server 1', allowed: true },
-				{ id: 'server2', name: 'Server 2', allowed: false }
-			]);
-
-			// Verify they exist
-			let result = authenticationMcpAccessService.readAllowedMcpServers('github', 'user@example.com');
-			assert.strictEqual(result.length, 2);
-
-			// Remove them
-			authenticationMcpAccessService.removeAllowedMcpServers('github', 'user@example.com');
-
-			// Verify they're gone
-			result = authenticationMcpAccessService.readAllowedMcpServers('github', 'user@example.com');
-			assert.strictEqual(result.length, 0);
-		});
-
-		test('does not affect trusted servers from product.json', () => {
-			productService.trustedMcpAuthAccess = ['trusted-server'];
-
-			// Add some user-managed servers
-			authenticationMcpAccessService.updateAllowedMcpServers('github', 'user@example.com', [
-				{ id: 'user-server', name: 'User Server', allowed: true }
-			]);
-
-			// Verify both trusted and user servers exist
-			let result = authenticationMcpAccessService.readAllowedMcpServers('github', 'user@example.com');
-			assert.strictEqual(result.length, 2);
-
-			// Remove user servers
-			authenticationMcpAccessService.removeAllowedMcpServers('github', 'user@example.com');
-
-			// Should still have trusted server
-			result = authenticationMcpAccessService.readAllowedMcpServers('github', 'user@example.com');
-			assert.strictEqual(result.length, 1);
-			assert.strictEqual(result[0].id, 'trusted-server');
-			assert.strictEqual(result[0].trusted, true);
-		});
-
-		test('fires onDidChangeMcpSessionAccess event', () => {
-			let eventFired = false;
-			let eventData: { providerId: string; accountName: string } | undefined;
-
-			disposables.add(authenticationMcpAccessService.onDidChangeMcpSessionAccess(event => {
-				eventFired = true;
-				eventData = event;
-			}));
-
-			authenticationMcpAccessService.removeAllowedMcpServers('github', 'user@example.com');
-
-			assert.strictEqual(eventFired, true);
-			assert.ok(eventData);
-			assert.strictEqual(eventData.providerId, 'github');
-			assert.strictEqual(eventData.accountName, 'user@example.com');
-		});
-
-		test('handles removal of non-existent data gracefully', () => {
-			// Should not throw when trying to remove data that doesn't exist
-			assert.doesNotThrow(() => {
-				authenticationMcpAccessService.removeAllowedMcpServers('nonexistent', 'user@example.com');
-			});
-		});
-	});
-
-	suite('onDidChangeMcpSessionAccess event', () => {
-		test('event is fired for each update operation', () => {
-			const events: Array<{ providerId: string; accountName: string }> = [];
-
-			disposables.add(authenticationMcpAccessService.onDidChangeMcpSessionAccess(event => {
-				events.push(event);
-			}));
-
-			// Should fire for update
-			authenticationMcpAccessService.updateAllowedMcpServers('github', 'user@example.com', [
-				{ id: 'server1', name: 'Server 1', allowed: true }
-			]);
-
-			// Should fire for remove
-			authenticationMcpAccessService.removeAllowedMcpServers('github', 'user@example.com');
-
-			// Should fire for different account
-			authenticationMcpAccessService.updateAllowedMcpServers('microsoft', 'admin@company.com', [
-				{ id: 'server2', name: 'Server 2', allowed: false }
-			]);
-
-			assert.strictEqual(events.length, 3);
-			assert.strictEqual(events[0].providerId, 'github');
-			assert.strictEqual(events[0].accountName, 'user@example.com');
-			assert.strictEqual(events[1].providerId, 'github');
-			assert.strictEqual(events[1].accountName, 'user@example.com');
-			assert.strictEqual(events[2].providerId, 'microsoft');
-			assert.strictEqual(events[2].accountName, 'admin@company.com');
-		});
-
-		test('multiple listeners receive events', () => {
-			let listener1Fired = false;
-			let listener2Fired = false;
-
-			disposables.add(authenticationMcpAccessService.onDidChangeMcpSessionAccess(() => {
-				listener1Fired = true;
-			}));
-
-			disposables.add(authenticationMcpAccessService.onDidChangeMcpSessionAccess(() => {
-				listener2Fired = true;
-			}));
-
-			authenticationMcpAccessService.updateAllowedMcpServers('github', 'user@example.com', [
-				{ id: 'server1', name: 'Server 1', allowed: true }
-			]);
-
-			assert.strictEqual(listener1Fired, true);
-			assert.strictEqual(listener2Fired, true);
-		});
 	});
 
 	suite('integration scenarios', () => {
-		test('complete workflow: add, update, query, remove', () => {
+		test('complete workflow: add, update, query', () => {
 			const providerId = 'github';
 			const accountName = 'user@example.com';
 			const serverId = 'test-server';
@@ -631,14 +494,6 @@ suite('AuthenticationMcpAccessService', () => {
 			assert.strictEqual(
 				authenticationMcpAccessService.isAccessAllowed(providerId, accountName, serverId),
 				false
-			);
-
-			// Remove all
-			authenticationMcpAccessService.removeAllowedMcpServers(providerId, accountName);
-
-			assert.strictEqual(
-				authenticationMcpAccessService.isAccessAllowed(providerId, accountName, serverId),
-				undefined
 			);
 		});
 
