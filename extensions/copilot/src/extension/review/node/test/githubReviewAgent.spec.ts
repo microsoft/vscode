@@ -518,6 +518,18 @@ suite('githubReviewAgent', () => {
 	});
 
 	describe('reversePatch', () => {
+		test('reverses a replacement with implicit counts', () => {
+			assert.strictEqual(reversePatch('after', '@@ -1 +1 @@\n-before\n+after'), 'before');
+		});
+
+		test('reverses a zero-context insertion after the given line', () => {
+			assert.strictEqual(reversePatch('first\nadded\nlast', '@@ -1,0 +2,1 @@\n+added'), 'first\nlast');
+		});
+
+		test('does not advance on a missing final newline marker', () => {
+			assert.strictEqual(reversePatch('new', '@@ -1,1 +1,1 @@\n-old\n\\ No newline at end of file\n+new\n\\ No newline at end of file'), 'old');
+		});
+
 
 		test('reverses simple addition', () => {
 			const after = 'line1\nadded\nline2';

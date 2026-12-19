@@ -3,6 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import { patchCoordinates } from '@mattbusel/throng-review/coordinates';
 import { RequestType } from '@vscode/copilot-api';
 import * as l10n from '@vscode/l10n';
 import * as readline from 'readline';
@@ -641,26 +642,32 @@ export interface LineChange {
 
 export function parsePatch(patchLines: string[]): LineChange[] {
 	const changes: LineChange[] = [];
-	let beforeLineNumber = -1;
-
-	for (const line of patchLines) {
-		if (line.startsWith('@@')) {
-			const match = /@@ -(\d+),\d+ \+\d+,\d+ @@/.exec(line);
-			if (match) {
-				beforeLineNumber = parseInt(match[1], 10);
+	let offset = 0;
+	// A patch may contain file headers, multiple hunks, and no-newline markers.
+	// Process one hunk at a time to retain its exact removed/added text.
+	for (const hunk of patchLines.join('\n').split(/(?=^@@ )/m)) {
+		if (!hunk.startsWith('@@ ')) {
+			continue;
+		}
+		const lines = hunk.split('\n');
+		let index = 1;
+		for (const row of patchCoordinates(hunk)) {
+			while (lines[index]?.startsWith('\\')) {
+				index++;
 			}
-		} else if (beforeLineNumber !== -1) {
-			if (line.startsWith('+')) {
-				changes.push({ beforeLineNumber, content: line.slice(1), type: 'add' });
-			} else if (line.startsWith('-')) {
-				changes.push({ beforeLineNumber, content: line.slice(1), type: 'remove' });
-				beforeLineNumber++;
+			const line = lines[index++];
+			if (row.type === 'context') {
+				continue;
+			}
+			if (row.type === 'removed') {
+				changes.push({ beforeLineNumber: row.oldLine, content: line.slice(1), type: 'remove' });
 			} else {
-				beforeLineNumber++;
+				// Earlier splice operations already restored any removed lines.
+				changes.push({ beforeLineNumber: row.newLine + offset, content: line.slice(1), type: 'add' });
 			}
+			offset += row.type === 'removed' ? 1 : -1;
 		}
 	}
-
 	return changes;
 }
 
