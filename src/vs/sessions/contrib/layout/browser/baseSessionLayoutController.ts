@@ -1317,6 +1317,7 @@ export abstract class BaseLayoutController extends Disposable {
 		// steal it from the chat input whenever the target session has editors
 		// open.
 		const preserveFocus = true;
+		const workingSetOptions = { preserveFocus, scope: 'mainWindow' } as const;
 		const workingSet: IEditorWorkingSet | 'empty' = sessionResource
 			? (this._workingSets.get(sessionResource) ?? 'empty')
 			: 'empty';
@@ -1343,7 +1344,7 @@ export abstract class BaseLayoutController extends Disposable {
 			if (this._sessionsService.slotPanes.get().length > 1) {
 				const suppression = this._layoutService.suppressEditorPartAutoVisibility();
 				try {
-					await this._editorGroupsService.applyWorkingSet(workingSet, { preserveFocus });
+					await this._editorGroupsService.applyWorkingSet(workingSet, workingSetOptions);
 				} finally {
 					suppression.dispose();
 				}
@@ -1370,7 +1371,7 @@ export abstract class BaseLayoutController extends Disposable {
 				&& this._shouldHideEditorPartOnApply(editorPartHidden);
 
 			if (workingSet === 'empty') {
-				await this._editorGroupsService.applyWorkingSet(workingSet, { preserveFocus });
+				await this._editorGroupsService.applyWorkingSet(workingSet, workingSetOptions);
 				if (isStaleChatOwner()) {
 					return;
 				}
@@ -1387,7 +1388,7 @@ export abstract class BaseLayoutController extends Disposable {
 			if (options?.isInitialRestore) {
 				const suppression = this._layoutService.suppressEditorPartAutoVisibility();
 				try {
-					await this._editorGroupsService.applyWorkingSet(workingSet, { preserveFocus });
+					await this._editorGroupsService.applyWorkingSet(workingSet, workingSetOptions);
 				} finally {
 					suppression.dispose();
 				}
@@ -1406,7 +1407,7 @@ export abstract class BaseLayoutController extends Disposable {
 				this._hideEditorPartForWorkingSet();
 			}
 
-			const result = await this._editorGroupsService.applyWorkingSet(workingSet, { preserveFocus });
+			const result = await this._editorGroupsService.applyWorkingSet(workingSet, workingSetOptions);
 			if (isStaleChatOwner()) {
 				return;
 			}
@@ -1431,10 +1432,23 @@ export abstract class BaseLayoutController extends Disposable {
 	 * working set is serialized. Untitled editors with content are never discarded.
 	 */
 	private _discardEmptyUntitledEditorsWithPath(): void {
+		const mainGroups = this._editorGroupsService.mainPart.groups;
+		const mainGroupIds = new Set(mainGroups.map(group => group.id));
+		const externalResources = new ResourceSet();
 		for (const group of this._editorGroupsService.groups) {
+			if (mainGroupIds.has(group.id)) {
+				continue;
+			}
+			for (const editor of group.editors) {
+				if (editor.resource) {
+					externalResources.add(editor.resource);
+				}
+			}
+		}
+		for (const group of mainGroups) {
 			for (const editor of group.editors) {
 				const resource = editor.resource;
-				if (!resource || !this._untitledTextEditorService.isUntitledWithAssociatedResource(resource)) {
+				if (!resource || externalResources.has(resource) || !this._untitledTextEditorService.isUntitledWithAssociatedResource(resource)) {
 					continue;
 				}
 				const model = this._untitledTextEditorService.get(resource);
@@ -1461,9 +1475,9 @@ export abstract class BaseLayoutController extends Disposable {
 		// re-reading it lazily at switch-away time races with the incoming
 		// session's async layout restore and could record the wrong value.
 
-		if (this._editorService.visibleEditors.length > 0) {
+		if (mainEditors.length > 0) {
 			const workingSetName = `session-working-set:${sessionResource.toString()}`;
-			const workingSet = this._editorGroupsService.saveWorkingSet(workingSetName);
+			const workingSet = this._editorGroupsService.saveWorkingSet(workingSetName, { scope: 'mainWindow' });
 			this._workingSets.set(sessionResource, workingSet);
 			this._unappliedWorkingSets.add(sessionResource);
 		}
