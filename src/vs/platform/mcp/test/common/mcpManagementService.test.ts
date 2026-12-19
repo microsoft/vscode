@@ -401,6 +401,26 @@ suite('McpManagementService - getMcpServerConfigurationFromManifest', () => {
 			}
 		});
 
+		test('Python package with the default PyPI registry URL', () => {
+			const manifest: IGalleryMcpServerConfiguration = {
+				packages: [{
+					registryType: RegistryType.PYTHON,
+					registryBaseUrl: 'https://pypi.org',
+					transport: { type: TransportType.STDIO },
+					identifier: 'weather-mcp-server',
+					version: '0.5.0'
+				}]
+			};
+
+			const result = service.getMcpServerConfigurationFromManifest(manifest, RegistryType.PYTHON);
+
+			assert.strictEqual(result.mcpServerConfiguration.config.type, McpServerType.LOCAL);
+			if (result.mcpServerConfiguration.config.type === McpServerType.LOCAL) {
+				assert.strictEqual(result.mcpServerConfiguration.config.command, 'uvx');
+				assert.deepStrictEqual(result.mcpServerConfiguration.config.args, ['weather-mcp-server@0.5.0']);
+			}
+		});
+
 		test('Python package without version', () => {
 			const manifest: IGalleryMcpServerConfiguration = {
 				packages: [{
