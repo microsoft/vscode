@@ -95,7 +95,7 @@ suite('ChatAutoModeResolutionContentPart', () => {
 		const rows = ([
 			{ kind: 'autoModeResolution', resolved: { id: 'claude-opus-5.5', name: 'Claude Opus 5.5' }, fusion: true },
 			// The routing service wrote this sentence, so the logo cannot go inside it.
-			{ kind: 'autoModeResolution', resolved: { id: 'gpt-5.4-mini', name: 'GPT-5.4 mini', reason: 'Auto selected gpt-5.4-mini for its fit to your request.' } },
+			{ kind: 'autoModeResolution', resolved: { id: 'gpt-6.2-sol', name: 'GPT-6.2 Sol', reason: 'Copilot Fusion selected GPT-6.2 Sol.' }, fusion: true },
 			{ kind: 'autoModeResolution', resolved: { id: 'deepseek-v4-pro', name: 'DeepSeek V4 Pro' } },
 			// A model router's line leads with the router's icon instead.
 			{ kind: 'autoModeResolution', router: 'Daily Driver', resolved: { id: 'claude-haiku-5.5', name: 'Claude Haiku 5.5' } },
@@ -109,12 +109,12 @@ suite('ChatAutoModeResolutionContentPart', () => {
 		const on = snapshot();
 		showModelLogos(false);
 
-		const withoutLogos = ['Copilot Fusion routed task to Claude Opus 5.5', 'Auto selected gpt-5.4-mini for its fit to your request.', 'Auto routed task to DeepSeek V4 Pro', 'Daily Driver picked Claude Haiku 5.5'];
+		const withoutLogos = ['Copilot Fusion routed task to Claude Opus 5.5', 'Copilot Fusion selected GPT-6.2 Sol', 'Auto routed task to DeepSeek V4 Pro', 'Daily Driver picked Claude Haiku 5.5'];
 		assert.deepStrictEqual({ off, on, offAgain: snapshot() }, {
 			off: withoutLogos,
 			on: [
 				'chat-model-provider-logo codicon codicon-chat-model-provider-claude | Copilot Fusion routed task to Claude Opus 5.5',
-				'chat-model-provider-logo codicon codicon-chat-model-provider-openai | Auto selected gpt-5.4-mini for its fit to your request.',
+				'chat-model-provider-logo codicon codicon-chat-model-provider-openai | Copilot Fusion selected GPT-6.2 Sol',
 				'Auto routed task to DeepSeek V4 Pro',
 				'Daily Driver picked Claude Haiku 5.5',
 			],
