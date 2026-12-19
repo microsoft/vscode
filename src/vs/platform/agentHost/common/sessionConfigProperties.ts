@@ -120,6 +120,18 @@ export function getEffectiveSessionApprovalValue(property: ISessionConfigPropert
 		? values.effectiveApprovalMode : values[property.key] ?? property.schema.default;
 }
 
+/** Returns the approval level for a host-owned approval report, defaulting to manual if it is incomplete. */
+export function getReportedSessionApprovalLevel(config: SessionConfigState | undefined): SessionApprovalLevel | undefined {
+	if (config?.schema.properties.availableApprovalModes?.readOnly !== true) {
+		return undefined;
+	}
+	const { schema, values } = config;
+	const approval = getSessionApprovalProperty(schema);
+	const effective = approval && getEffectiveSessionApprovalValue(approval, schema, values);
+	return approval && isString(effective) && Array.isArray(values.availableApprovalModes) && getAvailableSessionApprovalValues(approval, schema, values).includes(effective)
+		? readSessionApprovalLevel(approval, effective) ?? 'default' : 'default';
+}
+
 /**
  * Whether a picker in a chat may change a property: before the session is
  * created, or afterwards when the session's value may change or the chat may

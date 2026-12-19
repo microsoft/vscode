@@ -19,7 +19,7 @@ import { AgentWorkingDirectoryChangedError, type IAgent } from '../../common/age
 import type { IAgentHostChatContributionContext } from '../../common/agentHostChatContributionsService.js';
 import type { IAgentHostGitStateService } from '../../common/agentHostGitStateService.js';
 import { META_DIFF_BASE_BRANCH } from '../../common/agentHostGitService.js';
-import { AgentHostGlobalAutoApproveEnabledConfigKey, platformSessionSchema, schemaProperty } from '../../common/agentHostSchema.js';
+import { AgentHostAutoApprovePolicyRestrictedConfigKey, AgentHostGlobalAutoApproveEnabledConfigKey, platformSessionSchema, schemaProperty } from '../../common/agentHostSchema.js';
 import { AgentSystemNotificationKind, AgentSystemNotificationWorkspaceKind, readAgentSystemNotificationMeta, serializeAgentWorkspaceTransition } from '../../common/meta/agentSystemNotificationMeta.js';
 import { isAgentWorkspaceContinuationMessage } from '../../common/meta/agentWorkspaceContinuationMeta.js';
 import type { ISessionDatabase } from '../../common/sessionDataService.js';
@@ -3196,6 +3196,66 @@ suite('SessionWorkspaceConversionService', () => {
 			createdWorktrees: [worktreeIsolation.worktree],
 			workingDirectories: [worktreeIsolation.worktree.toString()],
 		});
+	});
+
+	for (const globalAutoApprove of [false, true]) {
+		test(`requires workspace trust under managed approval restrictions (global auto-approve: ${globalAutoApprove})`, async () => {
+			const workspaceFolder = URI.file('/workspace/project');
+			const isolation = new TestWorktreeIsolation(URI.file('/workspace/project.worktrees/feature'), workspaceFolder);
+			const harness = createHarness(isolation, async () => false);
+			setSessionConfig(harness, { [SessionConfigKey.AutoApprove]: 'default' });
+			harness.configurationService.updateChatConfig({ session: harness.session.toString(), chat: harness.chat.toString() }, { [SessionConfigKey.AutoApprove]: 'autoApprove' });
+			harness.configurationService.updateRootConfig({
+				[AgentHostAutoApprovePolicyRestrictedConfigKey]: true,
+				[AgentHostGlobalAutoApproveEnabledConfigKey]: globalAutoApprove,
+			});
+			startTurn(harness.stateManager, harness.chat);
+			harness.service.requestSessionWorkspaceUpdate(harness.chat, 'turn-1', workspaceFolder, true, 'client-1');
+			completeTurn(harness.stateManager, harness.chat);
+
+			await updateSessionWorkspace(harness);
+
+			assert.deepStrictEqual({
+				trustRequests: harness.trustRequests,
+				createdWorktrees: isolation.createdWorktrees,
+			}, {
+				trustRequests: [{ clientId: 'client-1', workspace: workspaceFolder.toString() }],
+				createdWorktrees: [],
+			});
+		});
+	}
+
+	test('uses the host approval report for workspace trust', async () => {
+		const workspaceFolder = URI.file('/workspace/project');
+		const schema = platformSessionSchema.toProtocol();
+		const trustRequests: ReturnType<typeof createHarness>['trustRequests'][] = [];
+		for (const [availableApprovalModes, effectiveApprovalMode] of [
+			[['default'], 'default'],
+			[['default', 'autoApprove'], 'autoApprove'],
+		] as const) {
+			const harness = createHarness();
+			harness.agent.setWorkingDirectory = async () => { };
+			harness.configurationService.updateRootConfig({ [AgentHostGlobalAutoApproveEnabledConfigKey]: true });
+			harness.stateManager.setSessionConfig(harness.session.toString(), {
+				schema: {
+					...schema,
+					properties: {
+						...schema.properties,
+						availableApprovalModes: { type: 'array', title: 'Available', readOnly: true },
+						effectiveApprovalMode: { type: 'string', title: 'Effective', readOnly: true },
+					},
+				},
+				values: { autoApprove: 'autoApprove', availableApprovalModes, effectiveApprovalMode },
+			});
+
+			await changeWorkspaceViaTool(harness, harness.chat, workspaceFolder);
+			trustRequests.push(harness.trustRequests);
+		}
+
+		assert.deepStrictEqual(trustRequests, [
+			[{ clientId: 'client', workspace: workspaceFolder.toString() }],
+			[],
+		]);
 	});
 
 	test('still requests workspace trust outside Allow All mode', async () => {
