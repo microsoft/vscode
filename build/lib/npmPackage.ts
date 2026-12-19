@@ -9,7 +9,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { stripVTControlCharacters } from 'util';
-import { extract } from 'tar';
+import { extractSync } from 'tar';
 import { collectImporterPackages, parsePackageKey, readPnpmLockfile } from './pnpmLock.ts';
 
 type NpmPackError = NodeJS.ErrnoException & Partial<SpawnSyncReturns<string | Buffer>>;
@@ -53,7 +53,7 @@ export function ensureNpmPackage(packageName: string, nodeModulesRoot = 'node_mo
 		verifyNpmIntegrity(tarballPath, lockPackage.integrity);
 
 		fs.mkdirSync(packageDir, { recursive: true });
-		extract({ file: tarballPath, cwd: packageDir, strip: 1, sync: true });
+		extractSync({ file: tarballPath, cwd: packageDir, strip: 1 });
 		console.log(`[ensureNpmPackage] Materialized ${packageName}@${lockPackage.version} in ${packageDir}`);
 	} catch (err) {
 		fs.rmSync(packageDir, { recursive: true, force: true });
@@ -79,7 +79,7 @@ export function materializeNpmPackageVersion(packageName: string, version: strin
 
 		fs.rmSync(targetDir, { recursive: true, force: true });
 		fs.mkdirSync(targetDir, { recursive: true });
-		extract({ file: tarballPath, cwd: targetDir, strip: 1, sync: true });
+		extractSync({ file: tarballPath, cwd: targetDir, strip: 1 });
 		console.log(`[materializeNpmPackageVersion] Materialized ${packageName}@${version} in ${targetDir}`);
 	} catch (err) {
 		fs.rmSync(targetDir, { recursive: true, force: true });
