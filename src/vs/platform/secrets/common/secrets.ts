@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { SequencerByKey } from '../../../base/common/async.js';
-import { IEncryptionService } from '../../encryption/common/encryptionService.js';
+import { IEncryptionService, KEYRING_DECRYPTION_ERROR } from '../../encryption/common/encryptionService.js';
 import { createDecorator } from '../../instantiation/common/instantiation.js';
 import { IStorageService, IStorageValueChangeEvent, InMemoryStorageService, StorageScope, StorageTarget } from '../../storage/common/storage.js';
 import { Emitter, Event } from '../../../base/common/event.js';
@@ -150,6 +150,11 @@ export class BaseSecretStorageService extends Disposable implements ISecretStora
 				);
 			} catch (e) {
 				this._logService.error(e);
+				if (e instanceof Error && e.name === KEYRING_DECRYPTION_ERROR) {
+					// The keyring may be locked. Keep the encrypted value for a later read.
+					return undefined;
+				}
+
 				const fullKey = secretStorageKey(key);
 				this._logService.trace('[secrets] deleting invalid secret for key:', fullKey);
 				try {
