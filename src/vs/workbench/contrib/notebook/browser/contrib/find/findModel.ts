@@ -6,6 +6,7 @@
 import { findFirstIdxMonotonousOrArrLen } from '../../../../../../base/common/arraysFind.js';
 import { CancelablePromise, createCancelablePromise, Delayer } from '../../../../../../base/common/async.js';
 import { CancellationToken } from '../../../../../../base/common/cancellation.js';
+import { isCancellationError } from '../../../../../../base/common/errors.js';
 import { Disposable, DisposableStore } from '../../../../../../base/common/lifecycle.js';
 import { Range } from '../../../../../../editor/common/core/range.js';
 import { FindMatch } from '../../../../../../editor/common/model.js';
@@ -63,6 +64,8 @@ export class FindModel extends Disposable {
 	private _currentMatch: number = -1;
 
 	private readonly _throttledDelayer: Delayer<void>;
+	private _researchPromise: Promise<void> | undefined;
+	private _replaceAllRequestId = 0;
 	private _computePromise: CancelablePromise<CellFindMatchWithIndex[] | null> | null = null;
 	private readonly _modelDisposable = this._register(new DisposableStore());
 	private _findMatchDecorationModel: FindMatchDecorationModel;
@@ -312,12 +315,29 @@ export class FindModel extends Disposable {
 		this.research();
 	}
 
-	async research() {
-		return this._throttledDelayer.trigger(async () => {
+	async getMatchesForReplaceAll(): Promise<CellFindMatchWithIndex[]> {
+		// Several requests can share a debounced search. Only the latest may apply its ranges.
+		const requestId = ++this._replaceAllRequestId;
+		try {
+			await this._researchPromise;
+		} catch (error) {
+			if (!isCancellationError(error)) {
+				throw error;
+			}
+			return [];
+		}
+
+		return requestId === this._replaceAllRequestId && this._state.isRevealed ? this._findMatches : [];
+	}
+
+	research() {
+		this._replaceAllRequestId++;
+		this._researchPromise = this._throttledDelayer.trigger(async () => {
 			this._state.change({ isSearching: true }, false);
 			await this._research();
 			this._state.change({ isSearching: false }, false);
 		});
+		return this._researchPromise;
 	}
 
 	async _research() {
@@ -548,12 +568,14 @@ export class FindModel extends Disposable {
 	}
 
 	clear() {
+		this._replaceAllRequestId++;
 		this._computePromise?.cancel();
 		this._throttledDelayer.cancel();
 		this.set([], false);
 	}
 
 	override dispose() {
+		this._replaceAllRequestId++;
 		this._findMatchDecorationModel.dispose();
 		super.dispose();
 	}
