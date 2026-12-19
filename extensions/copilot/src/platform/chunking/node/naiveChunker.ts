@@ -80,17 +80,11 @@ export class NaiveChunker {
 				return;
 			}
 
-			if (longestCommonWhitespaceInChunk === undefined || longestCommonWhitespaceInChunk.length > 0) {
-				const leadingWhitespaceMatches = line.match(/^\s+/);
-				const currentLeadingWhitespace = leadingWhitespaceMatches ? leadingWhitespaceMatches[0] : '';
-
-				longestCommonWhitespaceInChunk = longestCommonWhitespaceInChunk
-					? commonLeadingStr(longestCommonWhitespaceInChunk, currentLeadingWhitespace)
-					: currentLeadingWhitespace;
-			}
+			const leadingWhitespaceMatches = line.match(/^\s+/);
+			const currentLeadingWhitespace = leadingWhitespaceMatches ? leadingWhitespaceMatches[0] : '';
 
 			if (usedTokensInChunk + lineTokenCount > maxTokenLength) {
-				// Emit previous chunk and reset state
+				// Emit previous chunk, dedented only by the whitespace its own lines share, and reset state
 				const chunk = this.finalizeChunk(uri, accumulatingChunk, shouldDedent, longestCommonWhitespaceInChunk ?? '', false);
 				if (chunk) {
 					yield chunk;
@@ -100,6 +94,11 @@ export class NaiveChunker {
 				usedTokensInChunk = 0;
 				longestCommonWhitespaceInChunk = undefined;
 			}
+
+			// The current line starts or joins the chunk, so it counts towards the shared whitespace
+			longestCommonWhitespaceInChunk = longestCommonWhitespaceInChunk === undefined
+				? currentLeadingWhitespace
+				: commonLeadingStr(longestCommonWhitespaceInChunk, currentLeadingWhitespace);
 
 			accumulatingChunk.push({
 				text: lineText,
