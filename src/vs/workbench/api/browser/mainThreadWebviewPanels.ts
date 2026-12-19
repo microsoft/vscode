@@ -82,9 +82,15 @@ class WebviewViewTypeTransformer {
 	}
 }
 
+/**
+ * Maps the `viewType` of extension webview panels to and from the internal `viewType`
+ * used by their editor inputs.
+ */
+export const webviewPanelViewType = new WebviewViewTypeTransformer('mainThreadWebview-');
+
 export class MainThreadWebviewPanels extends Disposable implements extHostProtocol.MainThreadWebviewPanelsShape {
 
-	private readonly webviewPanelViewType = new WebviewViewTypeTransformer('mainThreadWebview-');
+	private readonly webviewPanelViewType = webviewPanelViewType;
 
 	private readonly _proxy: extHostProtocol.ExtHostWebviewPanelsShape;
 

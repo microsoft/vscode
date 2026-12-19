@@ -29,6 +29,7 @@ import { columnToEditorGroup, EditorGroupColumn, editorGroupToColumn } from '../
 import { GroupDirection, IEditorGroup, IEditorGroupsService, preferredSideBySideGroupDirection } from '../../services/editor/common/editorGroupsService.js';
 import { IEditorsChangeEvent, IEditorService, SIDE_GROUP } from '../../services/editor/common/editorService.js';
 import { extHostNamedCustomer, IExtHostContext } from '../../services/extensions/common/extHostCustomers.js';
+import { webviewPanelViewType } from './mainThreadWebviewPanels.js';
 
 interface TabInfo {
 	tab: IEditorTabDto;
@@ -182,7 +183,8 @@ export class MainThreadEditorTabs implements MainThreadEditorTabsShape {
 		if (editor instanceof WebviewInput) {
 			return {
 				kind: TabInputKind.WebviewEditorInput,
-				viewType: editor.viewType
+				// Report the view type the extension used to create the panel, not the internal one
+				viewType: webviewPanelViewType.toExternal(editor.viewType) ?? editor.viewType
 			};
 		}
 
