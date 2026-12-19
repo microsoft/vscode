@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { localize, localize2 } from '../../../../../../nls.js';
-import { Action2 } from '../../../../../../platform/actions/common/actions.js';
+import { Action2, MenuId } from '../../../../../../platform/actions/common/actions.js';
 import { ServicesAccessor } from '../../../../../../platform/instantiation/common/instantiation.js';
 import { KeybindingWeight } from '../../../../../../platform/keybinding/common/keybindingsRegistry.js';
 import { KeyCode } from '../../../../../../base/common/keyCodes.js';
@@ -18,6 +18,7 @@ import { ToggleTitleBarConfigAction } from '../../../../../browser/parts/titleba
 import { IsCompactTitleBarContext } from '../../../../../common/contextkeys.js';
 import { inAgentSessionProjection } from './agentSessionProjection.js';
 import { ChatConfiguration } from '../../../common/constants.js';
+import { IConfigurationService } from '../../../../../../platform/configuration/common/configuration.js';
 
 //#region Enter Agent Session Projection
 
@@ -105,6 +106,38 @@ export class ToggleUnifiedAgentsBarAction extends ToggleTitleBarConfigAction {
 				ContextKeyExpr.has('config.window.commandCenter'),
 			)
 		);
+	}
+}
+
+//#endregion
+
+//#region Toggle Agent Status
+
+export class ToggleAgentStatusAction extends Action2 {
+	constructor() {
+		const when = ContextKeyExpr.and(
+			ChatContextKeys.enabled,
+			IsCompactTitleBarContext.negate(),
+			ContextKeyExpr.has('config.window.commandCenter'),
+		);
+		super({
+			id: `toggle.${ChatConfiguration.AgentStatusEnabled}`,
+			title: localize2('toggle.agentStatus', "Agent Status"),
+			toggled: ContextKeyExpr.and(
+				ContextKeyExpr.notEquals(`config.${ChatConfiguration.AgentStatusEnabled}`, 'hidden'),
+				ContextKeyExpr.notEquals(`config.${ChatConfiguration.AgentStatusEnabled}`, false),
+			),
+			menu: [
+				{ id: MenuId.TitleBarContext, when, order: 8, group: '2_config' },
+				{ id: MenuId.TitleBarTitleContext, when, order: 8, group: '2_config' },
+			],
+		});
+	}
+
+	override async run(accessor: ServicesAccessor): Promise<void> {
+		const configurationService = accessor.get(IConfigurationService);
+		const value = configurationService.getValue<string | boolean>(ChatConfiguration.AgentStatusEnabled);
+		await configurationService.updateValue(ChatConfiguration.AgentStatusEnabled, value === 'hidden' || value === false ? 'compact' : 'hidden');
 	}
 }
 
