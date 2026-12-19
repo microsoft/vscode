@@ -449,9 +449,9 @@ export class ExternalFileImport {
 		// Pass focus to window
 		this.hostService.focus(targetWindow);
 
-		// Handle folders by adding to workspace if we are in workspace context and if dropped on top
+		// Offer to add external folders when dropped on a registered workspace folder.
 		const folders = resolvedFiles.filter(resolvedFile => resolvedFile.success && resolvedFile.stat?.isDirectory).map(resolvedFile => ({ uri: resolvedFile.stat!.resource }));
-		if (folders.length > 0 && target.isRoot) {
+		if (folders.length > 0 && target.isWorkspaceFolder) {
 			enum ImportChoice {
 				Copy = 1,
 				Add = 2

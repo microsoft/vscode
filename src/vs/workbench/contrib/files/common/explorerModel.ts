@@ -72,7 +72,8 @@ export class ExplorerModel extends Disposable {
 
 	private setRoots(changedScheme?: string): void {
 		const { extUri } = this.uriIdentityService;
-		const key = (uri: URI) => extUri.getComparisonKey(extUri.removeTrailingPathSeparator(uri));
+		// URI dirname can return /C: for children of a remote /C:/ drive root.
+		const key = (uri: URI) => extUri.getComparisonKey(uri.path.length > 1 && uri.path.endsWith('/') ? uri.with({ path: uri.path.slice(0, -1) }) : uri);
 		const workspaceFolders = this.contextService.getWorkspace().folders;
 		const layout = workspaceFolders.length > 1 ? this.configService.getValue<WorkspaceFolderLayout>('explorer.workspaceFolderLayout') : 'default';
 		const deduplicate = layout === 'nested' || layout === 'topLevel';
@@ -167,13 +168,16 @@ export class ExplorerModel extends Disposable {
 	}
 
 	private getFolderForReveal(resource: URI): IExplorerFolder | undefined {
+		if (!this.roots[0]?.layout) {
+			// Default rows retain the registered path, so prefer the workspace's original lookup.
+			const workspaceFolder = this.contextService.getWorkspaceFolder(resource);
+			if (workspaceFolder && (resource.scheme === Schemas.file || (workspaceFolder.uri.query === resource.query && workspaceFolder.uri.fragment === resource.fragment))) {
+				return this.registrations.get(workspaceFolder.uri);
+			}
+		}
 		const folder = this.getWorkspaceFolder(resource);
 		if (folder) {
 			return folder;
-		}
-		if (!this.roots[0]?.layout && resource.scheme === Schemas.file) {
-			const workspaceFolder = this.contextService.getWorkspaceFolder(resource);
-			return workspaceFolder ? this.registrations.get(workspaceFolder.uri) : undefined;
 		}
 		// Editor locations may add a fragment. Virtual providers can use the query as identity.
 		const unfragmented = resource.fragment ? this.getWorkspaceFolder(resource.with({ fragment: '' })) : undefined;
@@ -729,16 +733,23 @@ export class ExplorerItem {
 			this.resource = joinPath(this._parent.resource, this.name);
 		}
 
-		if (recursive) {
-			if (this.isDirectory) {
-				this.children.forEach(child => {
-					if (resetNesting) {
-						child.nestedParent = undefined;
-						child.nestedChildren = undefined;
-					}
-					child.updateResource(true, resetNesting);
-				});
+		if (recursive && this.isDirectory) {
+			// In-place project boundaries can appear or disappear anywhere in a renamed subtree.
+			resetNesting ||= !!this.root.layout?.children;
+			if (resetNesting) {
+				this._fileNester = undefined;
 			}
+			this.children.forEach(child => {
+				if (child.isWorkspaceFolderLink) {
+					this.removeChild(child);
+					return;
+				}
+				if (resetNesting) {
+					child.nestedParent = undefined;
+					child.nestedChildren = undefined;
+				}
+				child.updateResource(true, resetNesting);
+			});
 		}
 	}
 
@@ -764,9 +775,10 @@ export class ExplorerItem {
 		// Return if path found
 		// For performance reasons try to do the comparison as fast as possible
 		const ignoreCase = !this.fileService.hasCapability(resource, FileSystemProviderCapabilities.PathCaseSensitive);
+		const path = rtrim(this.resource.path, posix.sep);
 		if (resource && this.resource.scheme === resource.scheme && equalsIgnoreCase(this.resource.authority, resource.authority) &&
-			(ignoreCase ? startsWithIgnoreCase(resource.path, this.resource.path) : resource.path.startsWith(this.resource.path))) {
-			return this.findByPath(rtrim(resource.path, posix.sep), this.resource.path.length, ignoreCase);
+			(ignoreCase ? startsWithIgnoreCase(resource.path, path) : resource.path.startsWith(path))) {
+			return this.findByPath(rtrim(resource.path, posix.sep), path.length, ignoreCase);
 		}
 
 		return null; //Unable to find

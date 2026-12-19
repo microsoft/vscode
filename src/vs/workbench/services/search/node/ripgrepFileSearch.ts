@@ -57,9 +57,11 @@ function getRgArgs(config: IFileQuery, folderQuery: IFolderQuery, includePattern
 		// includePattern can't have siblingClauses
 		foldersToIncludeGlobs([folderQuery], includePattern, false).forEach(globArg => pushGlob(anchorGlob(globArg)));
 		rgGlobs.globArgs.forEach(globArg => pushGlob(`!${anchorGlob(globArg)}`));
-		// These are literal relative paths, not user globs. Only exclude directories.
-		for (const folder of folderQuery.nestedFolders ?? []) {
-			pushGlob(`!/${escapeGlobPattern(folder).replaceAll('\\', '\\\\')}/`);
+		// Sibling clauses need the directory names, so the walker prunes those trees instead.
+		if (!Object.keys(rgGlobs.siblingClauses).length) {
+			for (const folder of folderQuery.nestedFolders ?? []) {
+				pushGlob(`!/${escapeGlobPattern(folder).replaceAll('\\', '\\\\')}/`);
+			}
 		}
 	}
 

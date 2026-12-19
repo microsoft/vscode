@@ -211,11 +211,20 @@ flakySuite('FileSearch-integration', function () {
 			excludePattern: { 'MORE': true },
 		}, TEST_FIXTURES);
 
-		assert.deepStrictEqual({ withFolderInclude, withNestedRoot, withSeparateSearch, literalExcludes }, {
+		const withSibling = await getRelativePaths({
+			type: QueryType.File,
+			folderQueries: [{ folder: URI.file(TEST_FIXTURES), nestedFolders: ['examples'] }],
+			excludePattern: { 'site.css': { when: 'examples' } },
+			filePattern: '**/{site.css,small.js}',
+			shouldGlobMatchFilePattern: true,
+		}, TEST_FIXTURES);
+
+		assert.deepStrictEqual({ withFolderInclude, withNestedRoot, withSeparateSearch, literalExcludes, withSibling }, {
 			withFolderInclude: ['more/file.txt'],
 			withNestedRoot: ['examples/small.js'],
 			withSeparateSearch: ['more/file.txt'],
 			literalExcludes: ['examples/subfolder/subfile.txt', 'more/file.txt'],
+			withSibling: [],
 		});
 	});
 

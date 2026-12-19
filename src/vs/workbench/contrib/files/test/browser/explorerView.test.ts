@@ -211,6 +211,18 @@ suite('Files - ExplorerView', () => {
 			});
 		});
 
+		test('a remote drive root owns its direct files and nested projects', async () => {
+			const { context, model, setLayout } = createExplorer();
+			const drive = URI.parse('vscode-remote://ssh-remote+test/C:/');
+			const child = joinPath(drive, 'repo');
+			context.setWorkspace(testWorkspace(drive, child));
+			const owners = () => [child, joinPath(drive, 'file.txt')].map(uri => model.findClosestRoot(uri)?.resource.path);
+			await setLayout('nested');
+			const nested = owners();
+			await setLayout('topLevel');
+			assert.deepStrictEqual({ nested, topLevel: owners() }, { nested: ['/C:/', '/C:/'], topLevel: ['/C:/repo', '/C:/'] });
+		});
+
 		test('top level suppresses the duplicate in both the tree and file operations', async () => {
 			const { model, createFilter, setLayout, add, configuration, fileService } = createExplorer();
 			const filter = createFilter();
@@ -238,6 +250,23 @@ suite('Files - ExplorerView', () => {
 			const defaults = { visible: [true, true, true, true], destinations: [project, repo] };
 			assert.deepStrictEqual({ before, topLevel, sources, revealFrom, expandable, after: visible() }, {
 				before: defaults, topLevel: { visible: [true, false, true, true], destinations: [project] }, sources: [true], revealFrom: repo, expandable: true, after: defaults
+			});
+		});
+
+		test('renaming a folder into or out of a project invalidates its file nests and missing links', () => {
+			const { model, add } = createExplorer('nested');
+			const packages = add(model.roots[1], 'packages');
+			const old = add(packages, 'old');
+			const parent = add(old, 'a.ts', false);
+			const sibling = add(old, 'a.js', false);
+			parent.nestedChildren = [sibling];
+			sibling.nestedParent = parent;
+			old.rename({ name: 'app' });
+			const restored = { project: isEqual(parent.workspaceFolder.resource, project), children: parent.nestedChildren, parent: sibling.nestedParent };
+			old.ensureWorkspaceFolderChildren();
+			packages.rename({ name: 'other' });
+			assert.deepStrictEqual({ restored, children: [...old.children.keys()] }, {
+				restored: { project: true, children: undefined, parent: undefined }, children: ['a.ts', 'a.js']
 			});
 		});
 

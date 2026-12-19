@@ -14,6 +14,7 @@ import { IClipboardService } from '../../../../../platform/clipboard/common/clip
 import { TestClipboardService } from '../../../../../platform/clipboard/test/common/testClipboardService.js';
 import { CommandsRegistry } from '../../../../../platform/commands/common/commands.js';
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
+import { IDialogService } from '../../../../../platform/dialogs/common/dialogs.js';
 import { FileOperationError, FileOperationResult, IFileService } from '../../../../../platform/files/common/files.js';
 import { InMemoryFileSystemProvider } from '../../../../../platform/files/common/inMemoryFilesystemProvider.js';
 import { INotificationService } from '../../../../../platform/notification/common/notification.js';
@@ -24,7 +25,7 @@ import { IViewsService } from '../../../../services/views/common/viewsService.js
 import { workbenchInstantiationService } from '../../../../test/browser/workbenchTestServices.js';
 import { NullFilesConfigurationService, TestContextService, TestFileService } from '../../../../test/common/workbenchTestServices.js';
 import { ExplorerService } from '../../browser/explorerService.js';
-import { copyFileHandler, cutFileHandler, deleteFileHandler, incrementFileName, moveFileToTrashHandler, NEW_FILE_COMMAND_ID, pasteFileHandler } from '../../browser/fileActions.js';
+import { copyFileHandler, cutFileHandler, deleteFileHandler, findValidPasteFileTarget, incrementFileName, moveFileToTrashHandler, NEW_FILE_COMMAND_ID, pasteFileHandler } from '../../browser/fileActions.js';
 import { IExplorerService, IExplorerView } from '../../browser/files.js';
 import { ExplorerItem } from '../../common/explorerModel.js';
 
@@ -59,6 +60,26 @@ suite('Files - Delete', () => {
 
 suite('Files - Paste', () => {
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
+
+	for (const repo of [URI.file('/repo'), URI.parse('vscode-remote://ssh-remote+test/repo')]) {
+		test(`duplicating a file skips existing names under a noncanonical ${repo.scheme} workspace registration`, async () => {
+			const instantiation = workbenchInstantiationService(undefined, disposables);
+			const workspace = testWorkspace(repo, repo.with({ path: '/repo/other/../app' }));
+			instantiation.stub(IWorkspaceContextService, new TestContextService(workspace));
+			instantiation.stub(IHostService, { onDidChangeFocus: Event.None });
+			instantiation.stub(IBulkEditService, {});
+			const explorer = disposables.add(instantiation.createInstance(ExplorerService));
+			const files = instantiation.get(IFileService);
+			const config = new TestConfigurationService();
+			const folder = new ExplorerItem(joinPath(repo, 'app'), files, config, NullFilesConfigurationService, explorer.roots[0], true);
+			explorer.roots[0].addChild(folder);
+			folder.addChild(new ExplorerItem(joinPath(folder.resource, 'a copy.txt'), files, config, NullFilesConfigurationService, folder, false));
+			const target = await findValidPasteFileTarget(explorer, files, instantiation.get(IDialogService), folder, {
+				resource: joinPath(folder.resource, 'a.txt'), allowOverwrite: false
+			}, 'simple');
+			assert.strictEqual(target?.path, '/repo/app/a copy 2.txt');
+		});
+	}
 
 	test('replacing an Explorer cut never moves a subsequent copy', async () => {
 		const configuration = new TestConfigurationService({ explorer: { incrementalNaming: 'simple' } });

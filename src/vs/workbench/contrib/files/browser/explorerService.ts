@@ -598,7 +598,7 @@ export class ExplorerService implements IExplorerService {
 		// When nesting, changes to one file in a folder may impact the rendered structure
 		// of all the folder's immediate children, thus a recursive refresh is needed.
 		// Ideally the tree would be able to recusively refresh just one level but that does not yet exist.
-		const shouldDeepRefresh = this.config.fileNesting.enabled;
+		const shouldDeepRefresh = this.config.fileNesting.enabled || (this.config.workspaceFolderLayout === 'nested' && e.isOperation(FileOperation.MOVE) && e.target.isDirectory);
 
 		// Add
 		if (e.isOperation(FileOperation.CREATE) || e.isOperation(FileOperation.COPY)) {

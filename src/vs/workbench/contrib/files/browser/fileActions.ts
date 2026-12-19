@@ -338,9 +338,10 @@ export async function findValidPasteFileTarget(
 		}
 	}
 
-	while (true && !fileToPaste.allowOverwrite) {
+	while (!fileToPaste.allowOverwrite) {
 		const existing = explorerService.findClosest(candidate);
-		if (!existing || (existing.isWorkspaceFolderLink && !await fileService.exists(candidate))) {
+		const sameFile = URI.isUri(fileToPaste.resource) && resources.isEqual(candidate, fileToPaste.resource);
+		if (!sameFile && (!existing || (existing.isWorkspaceFolderLink && !await fileService.exists(candidate)))) {
 			break;
 		}
 

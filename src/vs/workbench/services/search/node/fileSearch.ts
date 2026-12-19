@@ -559,6 +559,7 @@ export class FileWalker {
 		const excludePattern = this.folderExcludePatterns.get(rootFolder)!;
 		const filePattern = this.filePattern;
 		const ignoreGlobCase = this.config.ignoreGlobCase;
+		const nestedFolders = this.nestedRootFolders.get(rootFolder);
 		function matchDirectory(entries: IDirectoryEntry[], isParentExcluded: boolean) {
 			self.directoriesWalked++;
 			const hasSibling = hasSiblingFn(() => entries.map(entry => entry.basename));
@@ -571,6 +572,9 @@ export class FileWalker {
 				// to ignore filtering by siblings because the user seems to know what they
 				// are searching for and we want to include the result in that case anyway
 				const sub = pathToEntries[relativePath];
+				if (sub && nestedFolders?.some(folder => strings.equals(relativePath + path.sep, folder, ignoreGlobCase))) {
+					continue;
+				}
 				const { isExcluded, isVisited } = glob.evaluateExcludeTreeEntry(excludePattern, {
 					path: relativePath,
 					basename,
