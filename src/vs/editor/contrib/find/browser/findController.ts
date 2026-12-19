@@ -15,7 +15,7 @@ import { overviewRulerRangeHighlight } from '../../../common/core/editorColorReg
 import { IRange } from '../../../common/core/range.js';
 import { IEditorContribution } from '../../../common/editorCommon.js';
 import { EditorContextKeys } from '../../../common/editorContextKeys.js';
-import { OverviewRulerLane } from '../../../common/model.js';
+import { EndOfLinePreference, OverviewRulerLane } from '../../../common/model.js';
 import { CONTEXT_FIND_INPUT_FOCUSED, CONTEXT_FIND_WIDGET_VISIBLE, CONTEXT_REPLACE_INPUT_FOCUSED, FindModelBoundToEditorModel, FIND_IDS, ToggleCaseSensitiveKeybinding, TogglePreserveCaseKeybinding, ToggleRegexKeybinding, ToggleSearchScopeKeybinding, ToggleWholeWordKeybinding } from './findModel.js';
 import { FindOptionsWidget } from './findOptionsWidget.js';
 import { FindReplaceState, FindReplaceStateChangedEvent, INewFindReplaceState } from './findState.js';
@@ -57,7 +57,8 @@ export function getSelectionSearchString(editor: ICodeEditor, seedSearchStringFr
 			}
 		} else {
 			if (editor.getModel().getValueLengthInRange(selection) < SEARCH_STRING_MAX_LENGTH) {
-				return editor.getModel().getValueInRange(selection);
+				// searching happens on text with \n line breaks
+				return editor.getModel().getValueInRange(selection, EndOfLinePreference.LF);
 			}
 		}
 	}
