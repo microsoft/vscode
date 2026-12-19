@@ -329,6 +329,7 @@ const funWorkingMessages = [
 	localize('chat.working.fun.8', "Baking the ideas"),
 	localize('chat.working.fun.9', "Consulting the oracle"),
 	localize('chat.working.fun.10', "Stirring the solution"),
+	localize('chat.working.fun.11', "The process is processing"),
 
 	// Minecraft
 	localize('chat.working.fun.minecraft.1', "Mining diamonds"),
