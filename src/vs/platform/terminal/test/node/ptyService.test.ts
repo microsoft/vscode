@@ -7,6 +7,7 @@ import { deepStrictEqual, rejects, strictEqual } from 'assert';
 import { SerializeAddon } from '@xterm/addon-serialize';
 import pkg from '@xterm/headless';
 import { createSandbox } from 'sinon';
+import { Emitter, Event } from '../../../../base/common/event.js';
 import { toDisposable } from '../../../../base/common/lifecycle.js';
 import { isLinux } from '../../../../base/common/platform.js';
 import { findExecutable } from '../../../../base/node/processes.js';
@@ -14,7 +15,8 @@ import { upcastPartial } from '../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import { NullLogService } from '../../../log/common/log.js';
 import { IProductService } from '../../../product/common/productService.js';
-import { PtyService, XtermSerializer } from '../../node/ptyService.js';
+import { PersistentTerminalProcess, PtyService, XtermSerializer } from '../../node/ptyService.js';
+import { TerminalProcess } from '../../node/terminalProcess.js';
 
 suite('XtermSerializer', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
@@ -65,6 +67,61 @@ suite('XtermSerializer', () => {
 		const serialize = sandbox.spy(SerializeAddon.prototype, 'serialize');
 		const replay = await serializer.generateReplayEvent(true, true);
 		deepStrictEqual({ disposed: dispose.callCount, serialized: serialize.callCount, screen: replay.events[0].data }, { disposed: 1, serialized: 0, screen: 'saved screen' });
+	});
+});
+
+suite('PersistentTerminalProcess', () => {
+	const store = ensureNoDisposablesAreLeakedInTestSuite();
+	const sandbox = createSandbox();
+	teardown(() => sandbox.restore());
+
+	test('a disconnected terminal drains to scrollback and hands output back to the new renderer in order', async () => {
+		const data = store.add(new Emitter<string>());
+		const acks: number[] = [];
+		const process = upcastPartial<TerminalProcess>({
+			onProcessData: data.event, onProcessReady: Event.None, onProcessExit: Event.None, onDidChangeProperty: Event.None,
+			start: async () => undefined, resize: () => { }, getWindowsPty: () => undefined,
+			clearUnacknowledgedChars: () => { }, acknowledgeDataEvent: count => acks.push(count)
+		});
+		const loadAddon = sandbox.spy(pkg.Terminal.prototype, 'loadAddon');
+		const pty = store.add(new PersistentTerminalProcess(1, process, 'workspace', 'workspace', true, 80, 24, {
+			env: {}, executableEnv: {}, options: {
+				shellIntegration: { enabled: false, suggestEnabled: false, nonce: '' },
+				windowsUseConptyDll: false, environmentVariableCollections: undefined, workspaceFolder: undefined, isScreenReaderOptimized: false
+			}
+		}, '6', { graceTime: 60000, shortGraceTime: 6000, scrollback: 100 }, new NullLogService(), undefined, undefined));
+		const terminal: pkg.Terminal = loadAddon.firstCall.thisValue;
+		store.add(toDisposable(() => terminal.dispose()));
+		const events: string[] = [];
+		store.add(pty.onProcessData(value => events.push(value)));
+		store.add(pty.onProcessReplay(event => events.push(`replay: ${event.events.map(e => e.data).join('')}`)));
+		const write = (value: string) => {
+			data.fire(value);
+			pty.resize(80, 24); // Flush the PTY's data buffer.
+		};
+
+		await pty.start(1);
+		pty.releaseRemoteConnection(2);
+		write('live ');
+		pty.releaseRemoteConnection(1);
+		write('offline');
+		const acksBeforeParsing = [...acks];
+		await new Promise<void>(resolve => terminal.write('', resolve));
+		pty.acknowledgeDataEvent(11, 1);
+
+		const reattached = pty.start(2);
+		write('during replay');
+		await reattached;
+		pty.releaseRemoteConnection(1);
+		write('live again');
+		pty.acknowledgeDataEvent(12, 1);
+		pty.acknowledgeDataEvent(13, 2);
+
+		deepStrictEqual({ events, acksBeforeParsing, acks }, {
+			events: ['live ', 'replay: live offline', 'during replay', 'live again'],
+			acksBeforeParsing: [],
+			acks: [7, 13]
+		});
 	});
 });
 

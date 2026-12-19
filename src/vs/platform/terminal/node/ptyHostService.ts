@@ -239,8 +239,11 @@ export class PtyHostService extends Disposable implements IPtyHostService {
 	async reduceConnectionGraceTime(): Promise<void> {
 		return this._optionalProxy?.reduceConnectionGraceTime();
 	}
-	start(id: number): Promise<ITerminalLaunchError | ITerminalLaunchResult | undefined> {
-		return this._proxy.start(id);
+	start(id: number, remoteConnectionId?: number): Promise<ITerminalLaunchError | ITerminalLaunchResult | undefined> {
+		return this._proxy.start(id, remoteConnectionId);
+	}
+	async releaseRemoteConnection(remoteConnectionId: number): Promise<void> {
+		await this._optionalProxy?.releaseRemoteConnection(remoteConnectionId);
 	}
 	shutdown(id: number, immediate: boolean): Promise<void> {
 		return this._proxy.shutdown(id, immediate);
@@ -263,8 +266,8 @@ export class PtyHostService extends Disposable implements IPtyHostService {
 	setParentWindow(id: number, handle: VSBuffer): Promise<void> {
 		return this._proxy.setParentWindow(id, handle);
 	}
-	acknowledgeDataEvent(id: number, charCount: number): Promise<void> {
-		return this._proxy.acknowledgeDataEvent(id, charCount);
+	acknowledgeDataEvent(id: number, charCount: number, remoteConnectionId?: number): Promise<void> {
+		return this._proxy.acknowledgeDataEvent(id, charCount, remoteConnectionId);
 	}
 	setUnicodeVersion(id: number, version: '6' | '11'): Promise<void> {
 		return this._proxy.setUnicodeVersion(id, version);
