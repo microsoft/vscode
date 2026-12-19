@@ -72,4 +72,21 @@ suite('gitDiffContent', () => {
 		}).toString();
 		assert.deepStrictEqual(parseGitBlobUri(legacy), { sessionUri: 'copilot:/abc', sha: 'cafe1234', repoRelativePath: 'src/app.ts', absolutePath: '' });
 	});
+
+	test('rejects option-like or malformed sha values in git-blob URIs', () => {
+		for (const badSha of ['', '-p', '--output=/tmp/out', 'HEAD:file', 'HEAD\n--output=x', 'HEAD\0', 'HEAD main']) {
+			const raw = URI.from({
+				scheme: 'git-blob',
+				path: '/work/repo/src/app.ts',
+				query: JSON.stringify({ sessionUri: 'copilot:/abc', sha: badSha, repoRelativePath: 'src/app.ts' }),
+			}).toString();
+			assert.strictEqual(parseGitBlobUri(raw), undefined, `Expected sha ${JSON.stringify(badSha)} to be rejected`);
+		}
+		const nulPath = URI.from({
+			scheme: 'git-blob',
+			path: '/work/repo/src/app.ts',
+			query: JSON.stringify({ sessionUri: 'copilot:/abc', sha: 'cafe1234', repoRelativePath: 'src/app.ts\0' }),
+		}).toString();
+		assert.strictEqual(parseGitBlobUri(nulPath), undefined);
+	});
 });
