@@ -491,6 +491,22 @@ suite('FindModel', () => {
 		findState.dispose();
 	});
 
+	// The closing brace on line 10 fits entirely inside the first column of the block.
+	for (const { selection, lines } of [
+		{ selection: 'a block', lines: [9, 10, 11] },
+		{ selection: 'a block with one nonempty row', lines: [10] },
+	]) {
+		findTest(`find scope highlights only the selected columns of ${selection} (#214243)`, (editor) => {
+			const findState = disposables.add(new FindReplaceState());
+			disposables.add(new FindModelBoundToEditorModel(editor, findState));
+			const scopes = lines.map(line => new Range(line, 1, line, 2));
+			findState.change({ searchScope: scopes }, false);
+
+			const highlights = editor.getModel().getAllDecorations().filter(decoration => decoration.options.className === 'findScope');
+			assert.deepStrictEqual(highlights.map(({ range, options }) => [range, options.isWholeLine]), scopes.map(range => [range, false]));
+		});
+	}
+
 	findTest('multi-selection find model next stays in scope (overlap)', (editor) => {
 		const findState = disposables.add(new FindReplaceState());
 		findState.change({ searchString: 'hello', wholeWord: true, searchScope: [new Range(7, 1, 8, 2), new Range(8, 1, 9, 1)] }, false);
