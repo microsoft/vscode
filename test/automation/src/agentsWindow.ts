@@ -91,7 +91,7 @@ export class AgentsWindow {
 	/**
 	 * Wait for a new Electron window to appear beyond the current count,
 	 * then switch the driver to it. Returns once the Agents Window's
-	 * workbench DOM is present so the caller can immediately drive UI.
+	 * workbench is restored so the caller can immediately drive UI.
 	 */
 	async switchToAgentsWindow(previousWindowCount: number, timeoutMs: number = 30_000): Promise<void> {
 		const deadline = Date.now() + timeoutMs;
@@ -103,6 +103,10 @@ export class AgentsWindow {
 				// Wait for the Agents workbench DOM to be installed instead of
 				// sleeping a fixed amount — Copilot review feedback #317545.
 				await this.code.waitForElement(AGENTS_WORKBENCH);
+				// Client tools such as create_dev_container are registered by
+				// AfterRestored contributions, and a turn only gets the tools
+				// registered when it starts.
+				await this.code.whenWorkbenchRestored();
 				return;
 			}
 			await new Promise(r => setTimeout(r, 300));
