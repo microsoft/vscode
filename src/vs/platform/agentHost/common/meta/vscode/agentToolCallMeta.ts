@@ -132,7 +132,32 @@ export interface IFusionPhaseMeta {
 	readonly status: AgentFusionPhaseStatus;
 	readonly startedAt: number;
 	readonly duration?: number;
+	/**
+	 * Set when the host shows Copilot Fusion passes inline, for a client that shows passes: the pass is a row in the
+	 * transcript and its output follows it, instead of a phase pill with a child chat.
+	 */
+	readonly presentation?: 'pass';
+	/** The runtime's kind of pass, such as `primary`, `judge`, `repair`, `draft`, `critic`, `revision` or `follow_up`. */
+	readonly phaseKind?: string;
+	/** The workflow pattern of the run, such as `cascade` or `critique`. */
+	readonly pattern?: string;
+	/** Whether the pass ran in the root conversation or an isolated, read-only review conversation. */
+	readonly scope?: 'root' | 'review';
+	/** A review's outcome. */
+	readonly verdict?: FusionPassVerdict;
+	/** A review's score out of 5. */
+	readonly score?: number;
+	/** Why a failed pass failed, as the runtime reported it. */
+	readonly failureReason?: string;
+	/** The AI credits the pass used, in nano-AIU. */
+	readonly nanoAiu?: number;
+	/** Markdown the row shows as the pass's own output: a review's verdict, or a pass's saved final output after a reload. */
+	readonly output?: string;
+	/** The output is the pass's saved final output, read back after a reload. */
+	readonly outputSaved?: boolean;
 }
+
+export type FusionPassVerdict = 'approved' | 'changesRequested';
 
 /** The hook that denied a tool call, under {@link IToolCallMeta}'s `vscode.deniedByHook`. */
 export interface IToolCallHookDenialMeta {
@@ -195,7 +220,23 @@ function readFusionPhase(value: unknown): IFusionPhaseMeta | undefined {
 		|| (data.duration !== undefined && (typeof data.duration !== 'number' || !Number.isFinite(data.duration) || data.duration < 0))) {
 		return undefined;
 	}
-	return data as IFusionPhaseMeta;
+	const isText = (field: unknown, maxLength: number): field is string => typeof field === 'string' && field.length > 0 && field.length <= maxLength;
+	const isCount = (field: unknown): field is number => typeof field === 'number' && Number.isFinite(field) && field >= 0;
+	const result: Mutable<IFusionPhaseMeta> = {
+		fusionId: data.fusionId, phaseId: data.phaseId, model: data.model, status: data.status as AgentFusionPhaseStatus, startedAt: data.startedAt,
+		...(data.duration !== undefined ? { duration: data.duration } : {}),
+	};
+	if (data.presentation === 'pass') { result.presentation = 'pass'; }
+	if (isText(data.phaseKind, 64)) { result.phaseKind = data.phaseKind; }
+	if (isText(data.pattern, 64)) { result.pattern = data.pattern; }
+	if (data.scope === 'root' || data.scope === 'review') { result.scope = data.scope; }
+	if (data.verdict === 'approved' || data.verdict === 'changesRequested') { result.verdict = data.verdict; }
+	if (isCount(data.score)) { result.score = data.score; }
+	if (isText(data.failureReason, 1024)) { result.failureReason = data.failureReason; }
+	if (isCount(data.nanoAiu)) { result.nanoAiu = data.nanoAiu; }
+	if (isText(data.output, 100_000)) { result.output = data.output; }
+	if (data.outputSaved === true) { result.outputSaved = true; }
+	return result;
 }
 
 function readToolCallUiMeta(value: unknown): IToolCallUiMeta | undefined {

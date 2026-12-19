@@ -279,6 +279,18 @@ suite('ChatFindModel', () => {
 		model.dispose();
 	});
 
+	test('indexes a completed Copilot Fusion run in the order the renderer draws it, around the answer found before session outcomes move', () => {
+		const pass = (phaseId: string, phaseStatus?: 'failed') => ({ kind: 'toolInvocationSerialized', toolCallId: phaseId, invocationMessage: phaseId, isComplete: true, toolSpecificData: { kind: 'subagent', ...(phaseStatus ? { phaseStatus } : {}), fusionPass: { fusionId: 'run', phaseId, scope: 'root' } } });
+		const outcome = { kind: 'toolInvocationSerialized', toolCallId: 'created', toolId: 'create_session', invocationMessage: 'created', isComplete: true, toolSpecificData: { kind: 'sessionCreated', openLink: 'agent-host-session://local/created', label: 'Created session' } };
+		// Rendered as [references, draft, revision, needle partial, needle answer, reasoning, needle summary, created session].
+		const items = [{ ...fakeResponse('resp1', [pass('draft'), markdown('needle answer'), outcome, thinking('Reasoning'), markdown('needle summary'), pass('revision', 'failed'), markdown('needle partial')]), isComplete: true } as unknown as ChatTreeItem];
+		const model = new ChatFindModel(() => items);
+		model.setQuery('needle', { isRegex: false, matchCase: false, wholeWord: false });
+
+		assert.deepStrictEqual(model.matches.map(match => match.partIndex).sort((a, b) => a - b), [3, 4, 6]);
+		model.dispose();
+	});
+
 	test('tracks occurrences across response parts merged by the renderer', () => {
 		const items = [fakeResponse('resp1', [markdown('first needle '), markdown('second needle')])];
 		const model = new ChatFindModel(() => items);

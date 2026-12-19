@@ -74,7 +74,7 @@ import { getCompactCodicon } from '../../../browser/chatIcons.js';
 import { IChatToolRiskAssessmentService } from '../../../browser/tools/chatToolRiskAssessmentService.js';
 import { completedToolCallToSerialized, finalizeToolInvocation, toolCallStateToInvocation, toolCallStateToPreparedInvocation, updateRunningToolSpecificData } from '../../../browser/agentSessions/agentHost/stateToProgressAdapter.js';
 import { AcceptToolConfirmationActionId, registerChatToolActions, SkipToolConfirmationActionId } from '../../../browser/actions/chatToolActions.js';
-import { buildPlanReviewProgressContent, ChatListItemRenderer, endsWithActiveSubagentContent, endsWithCompletedQuestionInteraction, formatCompletedResponseDisclosureLabel, formatResponseTokenStats, getCompletedResponseCollapseEndIndex, getFinalResponseStartIndex, getFinalResponseStartIndexAfterMovingResponseOutcomeTools, getPersistentActivityLabel, getPersistentBackgroundActivity, getPersistentProgressState, getTrailingProgressLabel, getVisibleCompletedResponseItemCount, getWorkingProgressRelevantParts, IChatListItemTemplate, isAnchorTarget, isBlockingToolState, isFinalResponseRendered, isWaitingForMcpServers, moveResponseOutcomeToolsAfterFinalResponse, reconcileChatItemHeight, renderChatRequestTimestamp, renderChatResponseDetails, shouldCollapseCompletedResponsePart, shouldHideChatUserIdentity, shouldPinToolInvocationToThinking, shouldRenderInitialProgressiveContentImmediately, shouldScheduleInitialHeightChange, shouldShowFileChangesSummaryForSettings, shouldShowTurnPillsSummary } from '../../../browser/widget/chatListRenderer.js';
+import { buildPlanReviewProgressContent, ChatListItemRenderer, endsWithActiveSubagentContent, endsWithCompletedQuestionInteraction, formatCompletedResponseDisclosureLabel, formatResponseTokenStats, renderFusionPassCreditsWidget, getCompletedResponseCollapseEndIndex, getFinalResponseStartIndex, getFinalResponseStartIndexAfterMovingResponseOutcomeTools, getRenderedFinalResponseStartIndex, orderCompletedResponseContent, getPersistentActivityLabel, getPersistentBackgroundActivity, getPersistentProgressState, getTrailingProgressLabel, getVisibleCompletedResponseItemCount, getWorkingProgressRelevantParts, IChatListItemTemplate, isAnchorTarget, isBlockingToolState, isFinalResponseRendered, isWaitingForMcpServers, moveFusionPassRowsBeforeFinalResponse, moveResponseOutcomeToolsAfterFinalResponse, reconcileChatItemHeight, renderChatRequestTimestamp, renderChatResponseDetails, shouldCollapseCompletedResponsePart, shouldHideChatUserIdentity, shouldPinToolInvocationToThinking, shouldRenderInitialProgressiveContentImmediately, shouldScheduleInitialHeightChange, shouldShowFileChangesSummaryForSettings, shouldShowTurnPillsSummary } from '../../../browser/widget/chatListRenderer.js';
 import { ChatWidget } from '../../../browser/widget/chatWidget.js';
 import { ChatContextKeys } from '../../../common/actions/chatContextKeys.js';
 import { ChatAttachmentWidgetRegistry, IChatAttachmentWidgetRegistry } from '../../../browser/attachments/chatAttachmentWidgetRegistry.js';
@@ -331,6 +331,85 @@ suite('ChatListRenderer', () => {
 				});
 			});
 
+			test('moves the Copilot Fusion passes after the answer\'s pass, with their output, to before the whole answer', async () => {
+				const tool = async (id: string, scope?: 'root' | 'review', phaseStatus?: 'failed' | 'cancelled') => {
+					const invocation = new ChatToolInvocation(
+						{ invocationMessage: id, toolSpecificData: scope ? { kind: 'subagent', ...(phaseStatus ? { phaseStatus } : {}), fusionPass: { fusionId: 'run', phaseId: id, scope } } : undefined },
+						{ id: 'test_tool', displayName: 'Test Tool', modelDescription: 'Test tool', source: ToolDataSource.Internal },
+						id, undefined, {},
+					);
+					await invocation.didExecuteTool(undefined);
+					return invocation;
+				};
+				const draft = await tool('draft', 'root');
+				const review = await tool('review', 'review');
+				const stoppedRevision = await tool('revision', 'root', 'cancelled');
+				const read = await tool('read');
+				const check = await tool('check');
+				const thinking = { kind: 'thinking', value: 'Reasoning' } as const;
+				const answer = { kind: 'markdownContent', content: new MarkdownString('Detailed answer') } as const;
+				const closing = { kind: 'markdownContent', content: new MarkdownString('Closing line') } as const;
+				assert.deepStrictEqual([
+					moveFusionPassRowsBeforeFinalResponse([draft, read, thinking, answer, review]),
+					moveFusionPassRowsBeforeFinalResponse([draft, thinking, answer, check, closing, review]),
+					// Stopped while revising, before the revision wrote any text: its row keeps its reasoning under it, among the steps.
+					moveFusionPassRowsBeforeFinalResponse([draft, read, answer, review, stoppedRevision, thinking]),
+				], [
+					[draft, read, thinking, review, answer],
+					[draft, thinking, review, answer, check, closing],
+					[draft, read, review, stoppedRevision, thinking, answer],
+				]);
+			});
+
+			test('keeps the text of the Copilot Fusion pass that became the answer as the final response, not a later pass\'s', async () => {
+				const tool = async (id: string, toolSpecificData?: IPreparedToolInvocation['toolSpecificData']) => {
+					const invocation = new ChatToolInvocation(
+						{ invocationMessage: id, toolSpecificData },
+						{ id: 'test_tool', displayName: 'Test Tool', modelDescription: 'Test tool', source: ToolDataSource.Internal },
+						id, undefined, {},
+					);
+					await invocation.didExecuteTool(undefined);
+					return invocation;
+				};
+				const pass = (id: string, scope: 'root' | 'review', phaseStatus?: 'failed' | 'cancelled') => tool(id, { kind: 'subagent', ...(phaseStatus ? { phaseStatus } : {}), fusionPass: { fusionId: 'run', phaseId: id, scope } });
+				const markdown = (text: string) => ({ kind: 'markdownContent', content: new MarkdownString(text) } as const);
+				const draft = await pass('draft', 'root');
+				const critique = await pass('critique', 'review');
+				const failedRevision = await pass('revision', 'root', 'failed');
+				const emptyRevision = await pass('revision', 'root');
+				const stoppedDraft = await pass('draft', 'root', 'cancelled');
+				const check = await tool('check');
+				const outcome = await tool('created-session', { kind: 'sessionCreated', openLink: 'agent-host-session://local/created', label: 'Created session' });
+				const notice = { kind: 'warning', content: new MarkdownString('Closing notice') } as const;
+				const thinking = { kind: 'thinking', value: 'Reasoning' } as const;
+				const draftText = markdown('Draft answer');
+				const draftSummary = markdown('Draft summary');
+				const revisionText = markdown('Partial revision');
+				const render = (content: IChatRendererContent[]) => ({
+					rendered: orderCompletedResponseContent(content),
+					finalResponseStartIndex: getRenderedFinalResponseStartIndex(content),
+				});
+				assert.deepStrictEqual({
+					// A revision that streamed text and then failed: the draft's text stays the answer, the revision is a step.
+					failedRevision: render([draft, draftText, critique, failedRevision, revisionText]),
+					// An answer split by a tool, with a created session and a closing notice after it.
+					toolSeparatedAnswer: render([draft, draftText, check, draftSummary, outcome, failedRevision, revisionText, notice]),
+					// A created session between the answer's paragraphs moves after the answer, which still starts where it did before the move.
+					outcomeInReasoningGap: render([draft, draftText, outcome, thinking, draftSummary, failedRevision, revisionText]),
+					outcomeInToolGap: render([draft, draftText, check, outcome, draftSummary, failedRevision, revisionText]),
+					// The answer pass wrote no text, so no other pass's text stands in for it.
+					emptyAnswer: render([draft, draftText, emptyRevision, check]),
+					stoppedOnlyPass: render([stoppedDraft, draftText]),
+				}, {
+					failedRevision: { rendered: [draft, critique, failedRevision, revisionText, draftText], finalResponseStartIndex: 5 },
+					toolSeparatedAnswer: { rendered: [draft, failedRevision, revisionText, draftText, check, draftSummary, outcome, notice], finalResponseStartIndex: 4 },
+					outcomeInReasoningGap: { rendered: [draft, failedRevision, revisionText, draftText, thinking, draftSummary, outcome], finalResponseStartIndex: 4 },
+					outcomeInToolGap: { rendered: [draft, draftText, check, failedRevision, revisionText, draftSummary, outcome], finalResponseStartIndex: 6 },
+					emptyAnswer: { rendered: [draft, draftText, emptyRevision, check], finalResponseStartIndex: undefined },
+					stoppedOnlyPass: { rendered: [stoppedDraft, draftText], finalResponseStartIndex: undefined },
+				});
+			});
+
 			test('finds the trailing markdown response while leaving trailing adjuncts in place', () => {
 				assert.deepStrictEqual([
 					getFinalResponseStartIndex([
@@ -395,6 +474,14 @@ suite('ChatListRenderer', () => {
 				const summaries = getVisibleCompletedResponseItemCount([chain]);
 				chain.classList.remove('chat-tool-chain');
 				assert.deepStrictEqual({ tools, summaries, legacyGroups: getVisibleCompletedResponseItemCount([chain]) }, { tools: 2, summaries: 1, legacyGroups: 1 });
+			});
+
+			test('counts a Copilot Fusion pass as one step, without the output under its row', () => {
+				const pass = dom.$('.chat-thinking-box.chat-fusion-pass');
+				const passTools = dom.$('.chat-thinking-box.chat-tool-chain-collapsible.chat-fusion-pass-owned');
+				const passText = dom.$('.chat-markdown-part.chat-fusion-pass-owned');
+				const nextPass = dom.$('.chat-thinking-box.chat-fusion-pass');
+				assert.strictEqual(getVisibleCompletedResponseItemCount([pass, passTools, passText, nextPass]), 2);
 			});
 
 			test('keeps MCP apps outside completed response disclosure', () => {
@@ -955,6 +1042,58 @@ suite('ChatListRenderer', () => {
 				undefined,
 				undefined,
 			]);
+		});
+
+		test('lists a Copilot Fusion response\'s AI credits per step and model before the token usage', () => {
+			const stats = formatResponseTokenStats([
+				{ model: 'GPT-6.1 Sol', inputTokens: 40, cachedTokens: 0, outputTokens: 12 },
+			], undefined, {
+				rows: [
+					{ label: 'Answer', model: 'gpt-6.1-sol', modelName: 'GPT-6.1 Sol', credits: 9.1 },
+					{ label: 'Review', model: 'claude-opus-5.5', modelName: 'Claude | Opus', credits: 0.1 },
+					{ label: 'Routing', model: '', modelName: 'Copilot Fusion', credits: 0.2, isRouting: true },
+				],
+				total: 9.4,
+			});
+			const markdown = stats?.markdown.value ?? '';
+			assert.deepStrictEqual({
+				table: markdown.slice(markdown.indexOf('| Step'), markdown.indexOf('Model: GPT-6.1 Sol')).replace(/\$\([^)]+\) /g, ''),
+				icons: stats?.markdown.supportThemeIcons,
+				routingIcon: markdown.includes('$(copilot) Copilot Fusion'),
+				footerAriaLabel: stats?.footerAriaLabel,
+			}, {
+				table: '| Step | Model | AI credits |\n|:--|:--|--:|\n| Answer | GPT-6.1 Sol | 9.1 |\n| Review | Claude \\| Opus | 0.1 |\n| Routing | Copilot Fusion | 0.2 |\n\n**AI credits: 9.4**\n\n',
+				icons: true,
+				routingIcon: true,
+				footerAriaLabel: 'Response details. Answer, GPT-6.1 Sol: 9.1 credits. Review, Claude | Opus: 0.1 credits. Routing, Copilot Fusion: 0.2 credits. AI credits: 9.4. Model: GPT-6.1 Sol. Input tokens: 40. Output tokens: 12',
+			});
+		});
+
+		test('opens a Copilot Fusion response\'s AI credits as a table of steps that adds up to the total', () => {
+			const widget = renderFusionPassCreditsWidget({
+				rows: [
+					{ label: 'Draft', model: 'claude-opus-5.5', modelName: 'Claude Opus 5.5', credits: 19.7 },
+					{ label: 'Critique (failed)', model: 'gpt-6-luna', modelName: 'GPT-6 Luna', credits: 0.2 },
+					{ label: 'Routing', model: '', modelName: 'Copilot Fusion', credits: 0.1, isRouting: true },
+				],
+				total: 20,
+			});
+			const text = (selector: string) => [...widget.querySelectorAll(selector)].map(element => element.textContent);
+			assert.deepStrictEqual({
+				header: text('.chat-fusion-credits-title, .chat-fusion-credits-column'),
+				steps: text('.chat-fusion-credits-step'),
+				models: text('.chat-fusion-credits-model-name'),
+				credits: text('.chat-fusion-credits-amount'),
+				total: text('.chat-fusion-credits-total-label, .chat-fusion-credits-total'),
+				logos: widget.querySelectorAll('.chat-fusion-credits-model .chat-model-provider-logo').length,
+			}, {
+				header: ['Response details', 'AI credits'],
+				steps: ['Draft', 'Critique (failed)', 'Routing'],
+				models: ['Claude Opus 5.5', 'GPT-6 Luna', 'Copilot Fusion'],
+				credits: ['19.7', '0.2', '0.1'],
+				total: ['Total', '20'],
+				logos: 3,
+			});
 		});
 
 		test('folds the token usage summary into the footer accessible name without duplicating the completion time', () => {
@@ -10927,6 +11066,142 @@ suite('ChatListRenderer', () => {
 			}
 		}
 	}
+
+	test('keeps a Copilot Fusion answer split by a tool, and a created session, out of the passes\' output without the completed response disclosure', async () => {
+		const { instantiationService, configurationService, model, request, renderer, template, node } = createPersistentProgressRenderer({ chatMode: ChatModeKind.Agent });
+		instantiationService.stub(ILanguageModelsService, { onDidChangeLanguageModels: Event.None, lookupLanguageModel: () => undefined, getLanguageModelIds: () => [] });
+		instantiationService.stub(ILinkPresentationService, upcastPartial<ILinkPresentationService>({ getLinkPresentationRule: () => undefined }));
+		configurationService.setUserConfiguration(ChatConfiguration.CollapseCompletedResponses, false);
+		const addTool = async (toolCallId: string, toolId: string, toolSpecificData?: IPreparedToolInvocation['toolSpecificData']) => {
+			const tool = new ChatToolInvocation(
+				{ invocationMessage: toolCallId, toolSpecificData },
+				{ id: toolId, displayName: toolId, modelDescription: toolId, source: ToolDataSource.Internal },
+				toolCallId, undefined, {},
+			);
+			model.acceptResponseProgress(request, tool);
+			await tool.didExecuteTool(undefined);
+		};
+		const addPass = (phaseId: string, phaseStatus?: 'failed') => addTool(phaseId, 'fusion_pass', { kind: 'subagent', ...(phaseStatus ? { phaseStatus } : {}), fusionPass: { fusionId: 'run', phaseId, phaseKind: phaseId, scope: 'root' } });
+		const addText = (text: string) => model.acceptResponseProgress(request, { kind: 'markdownContent', content: new MarkdownString(text) });
+		await addTool('created-session', 'create_session', { kind: 'sessionCreated', openLink: 'agent-host-session://local/created', label: 'Created session' });
+		await addPass('draft');
+		await addTool('read', 'read_file');
+		addText('Detailed answer.');
+		await addTool('check', 'run_check');
+		addText('Closing summary.');
+		await addPass('revision', 'failed');
+		addText('Partial revision.');
+		request.response?.complete();
+		renderer.renderElement(node, 0, template);
+
+		const labels = new Map<Element, string>();
+		template.renderedContent?.forEach((part, index) => {
+			const domNode = template.renderedParts?.[index]?.domNode;
+			const label = part.kind === 'markdownContent' ? part.content.value : part.kind === 'toolInvocation' || part.kind === 'toolInvocationSerialized' ? part.toolCallId : undefined;
+			if (domNode && label) {
+				labels.set(domNode, label);
+			}
+		});
+		assert.deepStrictEqual([...template.value.children].filter(child => labels.has(child)).map(child => ({
+			part: labels.get(child),
+			owned: child.classList.contains('chat-fusion-pass-owned'),
+			hidden: child.classList.contains('chat-fusion-pass-output-hidden'),
+		})), [
+			{ part: 'draft', owned: false, hidden: false },
+			{ part: 'read', owned: true, hidden: true },
+			{ part: 'revision', owned: false, hidden: false },
+			{ part: 'Partial revision.', owned: true, hidden: true },
+			{ part: 'Detailed answer.', owned: false, hidden: false },
+			{ part: 'check', owned: false, hidden: false },
+			{ part: 'Closing summary.', owned: false, hidden: false },
+			{ part: 'created-session', owned: false, hidden: false },
+		]);
+	});
+
+	/** Adds a Copilot Fusion run whose draft answer is split by a tool, followed by a revision that failed after writing text. */
+	async function addFusionRunWithFailedRevision({ model, request }: Pick<ReturnType<typeof createPersistentProgressRenderer>, 'model' | 'request'>): Promise<void> {
+		const addTool = async (toolCallId: string, toolId: string, toolSpecificData?: IPreparedToolInvocation['toolSpecificData']) => {
+			const tool = new ChatToolInvocation(
+				{ invocationMessage: toolCallId, toolSpecificData },
+				{ id: toolId, displayName: toolId, modelDescription: toolId, source: ToolDataSource.Internal },
+				toolCallId, undefined, {},
+			);
+			model.acceptResponseProgress(request, tool);
+			await tool.didExecuteTool(undefined);
+		};
+		const addPass = (phaseId: string, phaseStatus?: 'failed') => addTool(phaseId, 'fusion_pass', { kind: 'subagent', ...(phaseStatus ? { phaseStatus } : {}), fusionPass: { fusionId: 'run', phaseId, phaseKind: phaseId, scope: 'root' } });
+		const addText = (text: string) => model.acceptResponseProgress(request, { kind: 'markdownContent', content: new MarkdownString(text) });
+		await addPass('draft');
+		await addTool('read', 'read_file');
+		addText('Detailed answer.');
+		await addTool('check', 'run_check');
+		addText('Closing summary.');
+		await addPass('revision', 'failed');
+		addText('Partial revision.');
+	}
+
+	/** Which of a response's rendered parts a Copilot Fusion pass owns or hides, in their order in the row. */
+	function getFusionPassOwnership(template: IChatListItemTemplate): { part: string | undefined; owned: boolean; hidden: boolean }[] {
+		const labels = new Map<Element, string>();
+		template.renderedContent?.forEach((part, index) => {
+			const domNode = template.renderedParts?.[index]?.domNode;
+			const label = part.kind === 'markdownContent' ? part.content.value : part.kind === 'toolInvocation' || part.kind === 'toolInvocationSerialized' ? part.toolCallId : undefined;
+			if (domNode && label) {
+				labels.set(domNode, label);
+			}
+		});
+		return [...template.value.children].filter(child => labels.has(child)).map(child => ({
+			part: labels.get(child),
+			owned: child.classList.contains('chat-fusion-pass-owned'),
+			hidden: child.classList.contains('chat-fusion-pass-output-hidden'),
+		}));
+	}
+
+	const placedFusionRunOwnership = [
+		{ part: 'draft', owned: false, hidden: false },
+		{ part: 'read', owned: true, hidden: true },
+		{ part: 'revision', owned: false, hidden: false },
+		{ part: 'Partial revision.', owned: true, hidden: true },
+		{ part: 'Detailed answer.', owned: false, hidden: false },
+		{ part: 'check', owned: false, hidden: false },
+		{ part: 'Closing summary.', owned: false, hidden: false },
+	];
+
+	test('keeps the Copilot Fusion answer pass from hiding anything until the renderer places the answer', async () => {
+		const setup = createPersistentProgressRenderer({ chatMode: ChatModeKind.Agent });
+		const { instantiationService, configurationService, request, renderer, template, node } = setup;
+		instantiationService.stub(ILanguageModelsService, { onDidChangeLanguageModels: Event.None, lookupLanguageModel: () => undefined, getLanguageModelIds: () => [] });
+		configurationService.setUserConfiguration(ChatConfiguration.CollapseCompletedResponses, false);
+		await addFusionRunWithFailedRevision(setup);
+		renderer.renderElement(node, 0, template);
+		// The run ends before the renderer reorders the response and marks its answer.
+		request.response?.complete();
+		const beforePlacement = [...template.value.querySelectorAll('.chat-fusion-pass-output-hidden')].map(hidden => hidden.textContent?.trim()).filter(text => text?.includes('Detailed answer.') || text?.includes('Closing summary.'));
+		renderer.renderElement(node, 0, template);
+		assert.deepStrictEqual({ beforePlacement, placed: getFusionPassOwnership(template) }, { beforePlacement: [], placed: placedFusionRunOwnership });
+	});
+
+	test('places the Copilot Fusion answer when held progress flushes, without leaving the answer pass open', async () => {
+		const setup = await createExpandedPersistentPreview('thinking');
+		const { disposables, instantiationService, configurationService, request, response, renderer, template, node } = setup;
+		instantiationService.stub(ILanguageModelsService, { onDidChangeLanguageModels: Event.None, lookupLanguageModel: () => undefined, getLanguageModelIds: () => [] });
+		configurationService.setUserConfiguration(ChatConfiguration.CollapseCompletedResponses, false);
+		const thinking = template.renderedParts?.find(part => part instanceof ChatThinkingContentPart);
+		assert.ok(thinking instanceof ChatThinkingContentPart);
+		const collapse = new DeferredPromise<void>();
+		const collapseAnimation = sinon.stub(thinking, 'getPendingCollapseAnimation').returns(collapse.p);
+		disposables.add(toDisposable(() => collapseAnimation.restore()));
+		await addFusionRunWithFailedRevision(setup);
+		request.response?.complete();
+		renderer.renderElement(node, 0, template);
+		const held = {
+			pending: renderer.hasPendingProgressContent(response),
+			hiddenInRow: template.value.querySelectorAll('.chat-fusion-pass-output-hidden').length,
+		};
+		await collapse.complete();
+		await timeout(0);
+		assert.deepStrictEqual({ held, flushed: getFusionPassOwnership(template) }, { held: { pending: true, hiddenInRow: 0 }, flushed: placedFusionRunOwnership });
+	});
 
 	async function addCompletedProgressResponse({ model, request }: ReturnType<typeof createPersistentProgressRenderer>, finalText = 'Final review.\n\nAll checks passed.'): Promise<void> {
 		model.acceptResponseProgress(request, { kind: 'thinking', id: 'first', value: '**Checking the implementation**\nReview the current changes.' });

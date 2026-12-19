@@ -120,6 +120,8 @@ export const enum CopilotCliConfigKey {
 	IncludeCoAuthoredBy = 'includeCoAuthoredBy',
 	/** Ask in chat for the answers that `sudo -A`, `ssh`, and `git` prompts in agent shell commands need. Off by default. */
 	ShellAuthentication = 'shellAuthentication',
+	/** Show each Copilot Fusion pass as a row with its output inline in the transcript, instead of phase pills with child chats. Set by clients that show passes, such as VS Code; off for clients that don't. */
+	FusionInlinePasses = 'fusionInlinePasses',
 }
 
 export const CopilotCliVSCodeAssignmentContextKey = 'copilotCliVSCodeAssignmentContext';
@@ -392,6 +394,12 @@ export const copilotCliConfigSchema = createSchema({
 		title: localize('agentHost.config.indexedSearch.title', "Indexed Search"),
 		description: localize('agentHost.config.indexedSearch.description', "When enabled, Copilot SDK sessions can use the runtime's indexed search (tgrep) for code search in large local Git repositories. When disabled, searches read files directly with ripgrep. Changing this value restarts the Copilot SDK client after active turns finish."),
 		default: true,
+	}),
+	[CopilotCliConfigKey.FusionInlinePasses]: schemaProperty<boolean>({
+		type: 'boolean',
+		title: localize('agentHost.config.fusionInlinePasses.title', "Copilot Fusion Passes Inline"),
+		description: localize('agentHost.config.fusionInlinePasses.description', "Set by clients that show each Copilot Fusion pass as a row with its output inline in the response. Clients that don't get phase pills that open child chats. Applies to Copilot Fusion runs that start after it changes."),
+		default: false,
 	}),
 	[CopilotCliConfigKey.SearchSubagent]: schemaProperty<boolean>({
 		type: 'boolean',

@@ -164,6 +164,12 @@ export class AgentHostCopilotCliSettingsContribution extends Disposable implemen
 				registerTriggers: (store, push) => this._pushOnSettingChange(store, push, CopilotIndexedSearchEnabledSettingId),
 			},
 			{
+				// VS Code shows Copilot Fusion passes as rows. A host keeps phase pills for clients that don't say so.
+				key: CopilotCliConfigKey.FusionInlinePasses,
+				computeValue: () => true,
+				registerTriggers: () => { },
+			},
+			{
 				key: CopilotCliConfigKey.SearchSubagent,
 				computeValue: () => this._configurationService.getValue<boolean>(CopilotSearchSubagentEnabledSettingId) === true,
 				registerTriggers: (store, push) => this._pushOnSettingChange(store, push, CopilotSearchSubagentEnabledSettingId),

@@ -67,6 +67,14 @@ suite('CopilotFusionPhaseTelemetry', () => {
 		});
 	});
 
+	test('reports a pass shown inline as a pass', () => {
+		const telemetryService = new CapturingTelemetryService();
+		const phase = fusionTestEvent('assistant.fusion_phase_completed', { ...fusionTestData.phaseCompleted, phaseKind: 'judge', conversationScope: 'review' });
+		reportCopilotFusionPhase(telemetryService, phase, { syntheticModel: 'hydrafusion', pattern: 'cascade', inlinePasses: true }, correlation);
+		reportCopilotFusionPhase(telemetryService, phase, { syntheticModel: 'hydrafusion', pattern: 'cascade' }, correlation);
+		assert.deepStrictEqual(telemetryService.events.map(event => event.data?.presentation), ['pass', 'childChat']);
+	});
+
 	test('reports failure reason without the raw error message', () => {
 		const telemetryService = new CapturingTelemetryService();
 		reportCopilotFusionPhase(telemetryService, fusionTestEvent('assistant.fusion_phase_failed', fusionTestData.phaseFailed), { syntheticModel: 'hydrafusion', pattern: 'cascade' }, correlation);

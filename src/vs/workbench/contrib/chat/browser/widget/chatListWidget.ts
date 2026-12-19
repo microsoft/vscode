@@ -213,6 +213,8 @@ class UserToggleResizeTracker extends Disposable {
 		target: HTMLElement,
 		private restoreScrollPosition: (() => void) | undefined,
 		private readonly onDidSettle: () => void,
+		/** Set when the resize is an automatic collapse whose reserved scroll height must stay, not a reader's toggle. */
+		readonly keepsReservation = false,
 	) {
 		super();
 
@@ -840,6 +842,17 @@ export class ChatListWidget extends Disposable {
 				this.trackUserToggleResize(element, e.target);
 			}
 		}));
+		this._register(dom.addDisposableListener(this._container, ChatCollapsibleContentPart.keepReaderPlaceEvent, e => {
+			const hiding = (e as CustomEvent<{ readonly hiding?: readonly HTMLElement[] }>).detail?.hiding ?? [];
+			if (!dom.isHTMLElement(e.target)) {
+				return;
+			}
+
+			const element = this._renderer.getElementFromNode(e.target);
+			if (element) {
+				this.keepReaderPlace(element, e.target, hiding);
+			}
+		}));
 		this._register(dom.addDisposableListener(this._tree.getHTMLElement(), dom.EventType.WHEEL, e => {
 			this.cancelUserToggleScrollRestoration();
 			if (e.deltaY < 0 && !e.ctrlKey && !e.shiftKey) {
@@ -1458,7 +1471,7 @@ export class ChatListWidget extends Disposable {
 				const previousContentHeight = this._tree.contentHeight;
 				const reservation = this._scrollHeightReservation;
 				this._tree.updateElementHeight(element, height);
-				if (reservation && this._scrollHeightReservation === reservation) {
+				if (reservation && this._scrollHeightReservation === reservation && !userToggleResizeTracker.keepsReservation) {
 					// Manual collapses must not refill the space reserved by an automatic collapse.
 					reservation.height -= Math.max(0, previousContentHeight - this._tree.contentHeight);
 				}
@@ -1553,6 +1566,67 @@ export class ChatListWidget extends Disposable {
 		for (const tracker of this._userToggleResizeTrackers.values()) {
 			tracker.cancelScrollRestoration();
 		}
+	}
+
+	/**
+	 * Keeps the reader's place while a row hides or shows content that follows it: the bottom stays
+	 * pinned, or the row at the top of the view stays put. When that row is about to be hidden, the
+	 * row hiding it takes its place at the top of the view.
+	 */
+	private keepReaderPlace(element: ChatTreeItem, row: HTMLElement, hiding: readonly HTMLElement[]): void {
+		const container = row.parentElement;
+		if (!container || this.isScrolledToBottom) {
+			return;
+		}
+		const viewport = this._tree.getHTMLElement().getBoundingClientRect();
+		const sticky = this._tree.stickyScrollDomNode?.getBoundingClientRect();
+		const viewportTop = sticky?.height ? Math.max(viewport.top, sticky.bottom) : viewport.top;
+		let anchor: HTMLElement | undefined;
+		let anchorTop = 0;
+		for (const child of container.children) {
+			if (!dom.isHTMLElement(child)) {
+				continue;
+			}
+			const bounds = child.getBoundingClientRect();
+			if (bounds.height === 0 || bounds.bottom <= viewportTop) {
+				continue;
+			}
+			if (hiding.includes(child)) {
+				anchor = row;
+				anchorTop = Math.max(viewportTop, row.getBoundingClientRect().top);
+			} else {
+				anchor = child;
+				anchorTop = bounds.top;
+			}
+			break;
+		}
+		if (!anchor || anchorTop >= viewport.bottom) {
+			return;
+		}
+		const anchorTargetTop = anchorTop - this._scrollAlignment;
+		const isStreaming = isResponseVM(element) && !element.isComplete && !element.isCanceled;
+		if (hiding.length && isStreaming) {
+			// While the response streams, what follows a closed pass is often shorter than the view, so the scroll height
+			// is reserved until the response completes, as for the list's other automatic collapses; otherwise the view
+			// would settle elsewhere instead of keeping the reader's row in place.
+			const height = this._tree.scrollTop + this.getScrolledTop(anchor) - anchorTargetTop + this._tree.renderHeight;
+			if (this._scrollHeightReservation?.response !== element || this._scrollHeightReservation.height < height) {
+				this._scrollHeightReservation = { response: element, height };
+			}
+			this._pendingScrollHeightRelease.clear();
+		}
+		const target = anchor;
+		const tracker: UserToggleResizeTracker = new UserToggleResizeTracker(container, () => {
+			if (target.isConnected) {
+				this._tree.scrollTop = getAnchoredScrollTop(this._tree.scrollTop, this.getScrolledTop(target), anchorTargetTop);
+			}
+		}, () => {
+			if (this._userToggleResizeTrackers.get(element) === tracker) {
+				this._userToggleResizeTrackers.deleteAndDispose(element);
+				this.updateBottomPadding();
+			}
+		}, isStreaming);
+		this._userToggleResizeTrackers.set(element, tracker);
 	}
 
 	/**

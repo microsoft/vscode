@@ -4,21 +4,30 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import { addDisposableListener } from '../../../../../../base/browser/dom.js';
 import { mainWindow } from '../../../../../../base/browser/window.js';
 import { DeferredPromise, retry, timeout } from '../../../../../../base/common/async.js';
 import { Emitter, Event as BaseEvent } from '../../../../../../base/common/event.js';
+import { MarkdownString } from '../../../../../../base/common/htmlContent.js';
 import { DisposableStore, toDisposable } from '../../../../../../base/common/lifecycle.js';
 import { observableValue } from '../../../../../../base/common/observable.js';
 import { createRegExp } from '../../../../../../base/common/strings.js';
+import { URI } from '../../../../../../base/common/uri.js';
 import { upcastPartial } from '../../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
+import { IMarkdownRenderer } from '../../../../../../platform/markdown/browser/markdownRenderer.js';
 import { workbenchInstantiationService } from '../../../../../test/browser/workbenchTestServices.js';
 import { ChatTreeItem } from '../../../browser/chat.js';
+import { ChatCollapsibleContentPart } from '../../../browser/widget/chatContentParts/chatCollapsibleContentPart.js';
+import { IChatContentPart, IChatContentPartRenderContext } from '../../../browser/widget/chatContentParts/chatContentParts.js';
+import { ChatFusionPassContentPart } from '../../../browser/widget/chatContentParts/chatFusionPassContentPart.js';
 import { IChatListItemTemplate } from '../../../browser/widget/chatListRenderer.js';
 import { ChatFindModel } from '../../../browser/widget/chatFind/chatFindModel.js';
 import { ChatFindWidget, computeRevealScrollTop, findMatchRangesInDom, IChatFindHost, openAncestorDisclosures, rangesEqual, shouldCaptureFocusBeforeShow } from '../../../browser/widget/chatFind/chatFindWidget.js';
+import { IChatMarkdownContent, IChatToolInvocationSerialized } from '../../../common/chatService/chatService.js';
+import { ILanguageModelsService } from '../../../common/languageModels.js';
 import { IChatModel } from '../../../common/model/chatModel.js';
-import { IChatRequestViewModel } from '../../../common/model/chatViewModel.js';
+import { IChatRequestViewModel, IChatResponseViewModel } from '../../../common/model/chatViewModel.js';
 
 suite('ChatFindWidget', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
@@ -45,7 +54,7 @@ suite('ChatFindWidget', () => {
 		};
 		const widget = disposables.add(instantiationService.createInstance(ChatFindWidget, host));
 		const model = Reflect.get(widget, '_model') as ChatFindModel;
-		return { disposables, model, widget, container };
+		return { disposables, instantiationService, model, widget, container };
 	}
 
 	test('uses overlay corner radii only in the Agents window', async () => {
@@ -176,6 +185,56 @@ suite('ChatFindWidget', () => {
 		});
 		next.disposables.dispose();
 		previous.disposables.dispose();
+	});
+
+	test('opens the closed Copilot Fusion pass over the active match and keeps it open when the pass renders again', async () => {
+		const pass = (toolCallId: string) => upcastPartial<IChatToolInvocationSerialized>({
+			kind: 'toolInvocationSerialized',
+			toolCallId,
+			toolSpecificData: { kind: 'subagent', phaseStatus: 'succeeded', fusionPass: { fusionId: 'run', phaseId: toolCallId } },
+		});
+		const markdown = (text: string): IChatMarkdownContent => ({ kind: 'markdownContent', content: new MarkdownString(text) });
+		const draft = pass('draft');
+		// The run ended with the revision as its answer, so the draft's row closes over the draft's output.
+		const content = [draft, markdown('needle'), pass('revision'), markdown('answer')];
+		const response = upcastPartial<IChatResponseViewModel>({
+			id: 'response',
+			sessionResource: URI.parse('chat-session://test/session'),
+			setVote: () => { },
+			isComplete: true,
+			isCanceled: false,
+			model: upcastPartial<IChatResponseViewModel['model']>({ onDidChange: BaseEvent.None }),
+			response: upcastPartial<IChatResponseViewModel['response']>({ value: content }),
+		});
+		const template: { value?: IChatListItemTemplate } = {};
+		const { disposables, instantiationService, widget, container } = createWidget([response], {
+			getTemplateDataForRequestId: id => id === response.id ? template.value : undefined,
+		});
+		instantiationService.stub(ILanguageModelsService, upcastPartial<ILanguageModelsService>({ onDidChangeLanguageModels: BaseEvent.None, getLanguageModelIds: () => [] }));
+		const renderDraft = () => disposables.add(instantiationService.createInstance(ChatFusionPassContentPart, draft, upcastPartial<IChatContentPartRenderContext>({ element: response, content, contentIndex: 0 }), upcastPartial<IMarkdownRenderer>({})));
+		const draftPart = renderDraft();
+		const output = document.createElement('div');
+		output.dataset.chatPartKind = 'markdownContent';
+		output.textContent = 'needle';
+		const row = container.firstElementChild!.appendChild(document.createElement('div'));
+		row.append(draftPart.domNode, output);
+		// The rendered parts start with the references slot, then follow the response's content.
+		template.value = upcastPartial<IChatListItemTemplate>({ value: row, renderedParts: [upcastPartial<IChatContentPart>({}), draftPart, upcastPartial<IChatContentPart>({ domNode: output })] });
+		let heldReaderPlace = false;
+		disposables.add(addDisposableListener(row, ChatCollapsibleContentPart.keepReaderPlaceEvent, () => { heldReaderPlace = true; }));
+		const isHidden = () => output.classList.contains('chat-fusion-pass-output-hidden');
+		await retry(async () => assert.ok(isHidden()), 10, 100);
+
+		widget.show('needle', false);
+		const count = widget.getDomNode().querySelector<HTMLElement>('.matchesCount')!;
+		await retry(async () => assert.strictEqual(count.textContent, '1 of 1'), 10, 100);
+
+		assert.deepStrictEqual({
+			hidden: isHidden(),
+			expanded: draftPart.expanded.get(),
+			heldReaderPlace,
+			expandedWhenRenderedAgain: renderDraft().expanded.get(),
+		}, { hidden: false, expanded: true, heldReaderPlace: false, expandedWhenRenderedAgain: true });
 	});
 
 	suite('older history', () => {
