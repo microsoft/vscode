@@ -95,7 +95,7 @@ suite('SuggestMemories', function () {
 		mem.memorize(buffer, pos, items[1]);
 
 		assert.strictEqual(mem.select(buffer, pos, items), 1);
-		assert.strictEqual(mem.select(buffer, { lineNumber: 1, column: 3 }, items), 0);
+		assert.strictEqual(mem.select(buffer, { lineNumber: 1, column: 6 }, items), 0); // This |is some text.
 
 		mem.memorize(buffer, pos, items[0]);
 		assert.strictEqual(mem.select(buffer, pos, items), 0);
@@ -143,8 +143,8 @@ suite('SuggestMemories', function () {
 		mem.memorize(buffer, pos, items[1]);
 		assert.strictEqual(mem.select(buffer, pos, items), 1);
 
-		assert.strictEqual(mem.select(buffer, { lineNumber: 3, column: 5 }, items), 0); // foo: |,
-		assert.strictEqual(mem.select(buffer, { lineNumber: 3, column: 6 }, items), 1); // foo: ,|
+		assert.strictEqual(mem.select(buffer, { lineNumber: 3, column: 6 }, items), 0); // foo: |,
+		assert.strictEqual(mem.select(buffer, { lineNumber: 3, column: 7 }, items), 1); // foo: ,|
 	});
 
 	test('PrefixMemory', () => {
