@@ -5,6 +5,8 @@
 
 @@COPILOT_LINK_HELPER@@
 
+@@APT_SOURCE_HELPER@@
+
 # Symlink bin command to /usr/bin
 rm -f /usr/bin/@@NAME@@
 ln -s /usr/share/@@NAME@@/bin/@@NAME@@ /usr/bin/@@NAME@@
@@ -53,28 +55,6 @@ if [ "@@NAME@@" != "code-oss" ]; then
 	CODE_TRUSTED_PART=/usr/share/keyrings/microsoft.gpg
 	CODE_TRUSTED_PART_OLD="/etc/apt/trusted.gpg.d/microsoft.gpg"
 
-	has_existing_repo_source() {
-		for source_file in "${APT_SOURCE_PARTS}"*.list "${APT_SOURCE_PARTS}"*.sources "$APT_SOURCES_LIST"; do
-			if [ ! -f "$source_file" ]; then
-				continue
-			fi
-
-			# Classic apt source list entry, for example:
-			# deb [arch=amd64] https://packages.microsoft.com/repos/code stable main
-			if grep -Eiq "^[[:space:]]*deb[[:space:]].*https://packages\\.microsoft\\.com/repos/code/?([[:space:]]|$)" "$source_file"; then
-				return 0
-			fi
-
-			# DEB822 source entry, for example:
-			# URIs: https://packages.microsoft.com/repos/code
-			if grep -Eiq "^[[:space:]]*URIs:[[:space:]]*https://packages\\.microsoft\\.com/repos/code/?([[:space:]]|$)" "$source_file"; then
-				return 0
-			fi
-		done
-
-		return 1
-	}
-
 	# RET seems to be true by default even after db_get is called on a first install.
 	RET='true'
 	if [ -e '/usr/share/debconf/confmodule' ]; then
@@ -82,62 +62,29 @@ if [ "@@NAME@@" != "code-oss" ]; then
 		db_get @@NAME@@/add-microsoft-repo || true
 	fi
 
-	# Determine whether to write the Microsoft repository source list
-	WRITE_SOURCE='no'
-	WRITE_KEY='no'
 	if [ "$RET" = 'false' ]; then
-		# The user specified in debconf not to add the Microsoft repository
-		WRITE_SOURCE='no'
-	elif [ -f "$CODE_SOURCE_PART" ]; then
-		# The user is not on the new DEB822 format
-		WRITE_SOURCE='yes'
-		WRITE_KEY='yes'
-	elif [ -f "$CODE_SOURCE_PART_DEB822" ]; then
-		# The user is on the new DEB822 format, but refresh the file contents
-		WRITE_SOURCE='yes'
-		WRITE_KEY='yes'
-	elif [ -f /etc/rpi-issue ]; then
-		# Do not write on Raspberry Pi OS
-		# https://github.com/microsoft/vscode/issues/118825
-		WRITE_SOURCE='no'
-	else
-		WRITE_SOURCE='ask'
+		exit 0
 	fi
 
-	if [ "$WRITE_SOURCE" = 'ask' ]; then
-		if ! [ -t 1 ]; then
-			# By default, write sources in a non-interactive terminal
-			# to match old behavior.
-			WRITE_SOURCE='yes'
-			WRITE_KEY='yes'
-		elif [ -e '/usr/share/debconf/confmodule' ]; then
-			# Ask the user whether to actually write the source list
+	if [ ! -f "$CODE_SOURCE_PART" ] && [ ! -f "$CODE_SOURCE_PART_DEB822" ]; then
+		# Do not add a new source on Raspberry Pi OS (https://github.com/microsoft/vscode/issues/118825).
+		if [ -f /etc/rpi-issue ]; then
+			exit 0
+		fi
+
+		# Non-interactive installs and systems without debconf retain the default.
+		if [ -t 1 ] && [ -e '/usr/share/debconf/confmodule' ]; then
 			db_input high @@NAME@@/add-microsoft-repo || true
 			db_go || true
-
 			db_get @@NAME@@/add-microsoft-repo
 			if [ "$RET" = false ]; then
-				WRITE_SOURCE='no'
-				WRITE_KEY='no'
-			else
-				WRITE_SOURCE='yes'
-				WRITE_KEY='yes'
+				exit 0
 			fi
-		else
-			# The terminal is interactive but there is no debconf.
-			# Write sources to match old behavior.
-			WRITE_SOURCE='yes'
-			WRITE_KEY='yes'
 		fi
 	fi
 
-	if has_existing_repo_source; then
-		# Another source list file already maps to this repository.
-		# Keep key writing behavior, but do not write our own source entry.
-		WRITE_SOURCE='no'
-	fi
-
-	if [ "$WRITE_SOURCE" != 'no' ]; then
+	WRITE_SOURCE=$(vscode_prepare_apt_source "$APT_SOURCE_PARTS" "$APT_SOURCES_LIST") || exit $?
+	if [ "$WRITE_SOURCE" = 'yes' ]; then
 		# Write repository in deb822 format with Signed-By.
 		echo "### THIS FILE IS AUTOMATICALLY CONFIGURED ###
 # You may comment out this entry, but any other modifications may be lost." > "$CODE_SOURCE_PART_DEB822"
@@ -154,10 +101,10 @@ EOF
 		fi
 	fi
 
-	if [ "$WRITE_KEY" != 'no' ]; then
-		# Sourced from https://packages.microsoft.com/keys/microsoft.asc
-		if [ ! -f $CODE_TRUSTED_PART ]; then
-			echo "-----BEGIN PGP PUBLIC KEY BLOCK-----
+	# Repair a missing key even when the source file was preserved.
+	# Sourced from https://packages.microsoft.com/keys/microsoft.asc
+	if [ ! -f "$CODE_TRUSTED_PART" ]; then
+		echo "-----BEGIN PGP PUBLIC KEY BLOCK-----
 Version: BSN Pgp v1.1.0.0
 
 mQENBFYxWIwBCADAKoZhZlJxGNGWzqV+1OG1xiQeoowKhssGAKvd+buXCGISZJwT
@@ -176,10 +123,9 @@ nPsBxyK4wW0AvAhed2qldBPTipgzPhqB2gu0jSryil95bKrSmlYJd1Y1XfNHno5D
 xfn5JwgySBIdWWvtOI05gw==
 =zPfd
 -----END PGP PUBLIC KEY BLOCK-----
-" | gpg --dearmor > $CODE_TRUSTED_PART
-			if [ -f "$CODE_TRUSTED_PART_OLD" ]; then
-				rm -f "$CODE_TRUSTED_PART_OLD"
-			fi
+" | gpg --dearmor > "$CODE_TRUSTED_PART"
+		if [ -f "$CODE_TRUSTED_PART_OLD" ]; then
+			rm -f "$CODE_TRUSTED_PART_OLD"
 		fi
 	fi
 fi
