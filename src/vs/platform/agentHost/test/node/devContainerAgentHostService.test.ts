@@ -19,6 +19,7 @@ import { VSBuffer } from '../../../../base/common/buffer.js';
 import { Schemas } from '../../../../base/common/network.js';
 import { isLinux, isWindows } from '../../../../base/common/platform.js';
 import { getCaseInsensitive } from '../../../../base/common/objects.js';
+import { extUriBiasedIgnorePathCase } from '../../../../base/common/resources.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import { mock } from '../../../../base/test/common/mock.js';
 import { runWithFakedTimers } from '../../../../base/test/common/timeTravelScheduler.js';
@@ -185,6 +186,13 @@ class TestDevContainerAgentHostMainService extends DevContainerAgentHostMainServ
 	cliCacheSetupError: Error | undefined;
 	/** The `--version` output of a fallback CLI, used because installing the client's own CLI fails. */
 	fallbackCliVersion: string | undefined;
+	/** Whether downloading the CLI in the container fails, as without `curl` and `wget`. */
+	containerCliDownloadFails = false;
+	/** The CLI archive downloaded outside the container, which fails if unset. */
+	hostCliArchive: VSBuffer | undefined;
+	readonly hostCliDownloads: string[] = [];
+	/** The input of each of {@link devContainerArgs}. */
+	readonly devContainerInputs: (string | undefined)[] = [];
 	/** The exit code and error output of a failing Agent Host start command. */
 	startFailure: ((command: string) => { readonly code: number; readonly stderr: string } | undefined) | undefined;
 	cacheMountConfigured = false;
@@ -368,9 +376,10 @@ class TestDevContainerAgentHostMainService extends DevContainerAgentHostMainServ
 		return this._getCertificatesDirectory();
 	}
 
-	protected override _runDevContainer(connectionId: string, args: readonly string[], _token: CancellationToken, environment?: NodeJS.ProcessEnv): Promise<{ stdout: string; stderr: string; code: number }> {
+	protected override _runDevContainer(connectionId: string, args: readonly string[], _token: CancellationToken, environment?: NodeJS.ProcessEnv, input?: VSBuffer): Promise<{ stdout: string; stderr: string; code: number }> {
 		this.devContainerArgs.push([...args]);
 		this.devContainerEnvironments.push(environment);
+		this.devContainerInputs.push(input?.toString());
 		if (args[0] === 'read-configuration') {
 			if (this.configurationReadError) {
 				return Promise.reject(this.configurationReadError);
@@ -486,6 +495,11 @@ class TestDevContainerAgentHostMainService extends DevContainerAgentHostMainServ
 		return super._runDevContainer(connectionId, args, CancellationToken.None, process.env);
 	}
 
+	protected override _downloadCliArchive(url: string): Promise<VSBuffer> {
+		this.hostCliDownloads.push(url);
+		return this.hostCliArchive ? Promise.resolve(this.hostCliArchive) : Promise.reject(new Error('Host download failed'));
+	}
+
 	protected override _createExec(_connectionId: string, workspaceFolder: string | readonly string[], _token: CancellationToken, environment?: NodeJS.ProcessEnv): ISshExec {
 		const exec = this._createMockExec(environment);
 		return (command, options) => {
@@ -530,6 +544,9 @@ class TestDevContainerAgentHostMainService extends DevContainerAgentHostMainServ
 			}
 			if (command.includes('/etc/alpine-release')) {
 				return { stdout: this._libc, stderr: '', code: 0 };
+			}
+			if (this.containerCliDownloadFails && command.includes('curl -fsSL')) {
+				throw new Error('Dev Container command failed (exit 127): Neither curl nor wget is available to download the VS Code CLI.');
 			}
 			if (this.fallbackCliVersion !== undefined) {
 				if (command.startsWith('test -x ')) {
@@ -2018,6 +2035,30 @@ suite('Dev Container Agent Host Main Service', () => {
 		}, { sharedServer: true, warning: true, cacheCommands: 0, privateDownloads: 1 });
 	});
 
+	test('installs the CLI downloaded outside a container that cannot download it', async () => {
+		const results: Record<string, unknown> = {};
+		for (const [label, hostCliArchive] of [['downloaded', VSBuffer.fromString('archive')], ['failed', undefined]] as const) {
+			const service = store.add(new TestDevContainerAgentHostMainService('', true, undefined, process.env, true, [], new Set(), '/tmp', new NullLogService(), 'a'.repeat(40)));
+			service.containerCliDownloadFails = true;
+			service.hostCliArchive = hostCliArchive;
+			const failures: string[] = [];
+			store.add(service.onDidFailConnect(failure => failures.push(`${failure.stage}:${failure.cause}:${failure.cliInstallStep}`)));
+			const connected = await service.connect({ connectionId: label, workspaceFolder: '/workspace', name: 'Project' }).then(() => true, () => false);
+			results[label] = {
+				connected,
+				failures,
+				hostDownloads: service.hostCliDownloads,
+				uploads: service.devContainerArgs.flatMap((args, index) => args[0] === 'exec' && args.at(-1)?.startsWith('cat > ') ? [{ command: args.at(-1)?.replace(/\.cli-install-[0-9a-f-]{36}/, '.cli-install-<id>'), input: service.devContainerInputs[index] }] : []),
+				extracted: service.execCommands.some(command => !command.includes('flock 9') && command.includes('tar xzf')),
+			};
+		}
+		const url = `https://update.code.visualstudio.com/commit:${'a'.repeat(40)}/cli-linux-x64/insider`;
+		assert.deepStrictEqual(results, {
+			downloaded: { connected: true, failures: [], hostDownloads: [url], uploads: [{ command: 'cat > ~/.vscode-server-oss/.cli-install-<id>/archive.tar.gz', input: 'archive' }], extracted: true },
+			failed: { connected: false, failures: ['agentHostStart:cliInstall:localDownload'], hostDownloads: [url], uploads: [], extracted: false },
+		});
+	});
+
 	test('starts an Agent Host that forwards what its clients offer, unless the CLI cannot', async () => {
 		const commit = 'a'.repeat(40);
 		const version = (minor: number) => `code-insiders 1.${minor}.0 (commit ${'0'.repeat(40)})`;
@@ -2758,7 +2799,8 @@ suite('Dev Container Agent Host Main Service', () => {
 	});
 
 	test('stops and removes the container after disconnecting its relay', async () => {
-		const service = store.add(new TestDevContainerAgentHostMainService());
+		const log = new TestLogService();
+		const service = store.add(new TestDevContainerAgentHostMainService('', false, undefined, process.env, true, [], new Set(), '/tmp', log));
 		await service.connect({
 			connectionId: 'connection',
 			workspaceFolder: '/workspace',
@@ -2779,16 +2821,24 @@ suite('Dev Container Agent Host Main Service', () => {
 		});
 		await service.removeContainer('/workspace');
 
+		const workspaceKey = extUriBiasedIgnorePathCase.getComparisonKey(URI.file('/workspace'));
 		assert.deepStrictEqual({
 			relayDisposed: service.relay.disposed,
 			dockerOperations: service.dockerCommands.map(command => command[0]),
 			sessionChecksUseMarker: service.dockerCommands
 				.filter(command => command[0] === 'exec')
 				.every(command => command.at(-1)?.includes(VSCODE_REMOTE_CONTAINERS_SESSION_ENV)),
+			lifecycleLogs: log.infoMessages.filter(message => / container (stop|removal) /.test(message)),
 		}, {
 			relayDisposed: true,
 			dockerOperations: ['context', 'exec', 'stop', 'context', 'exec', 'rm'],
 			sessionChecksUseMarker: true,
+			lifecycleLogs: [
+				`[DevContainerAgentHost] Requesting container stop for ${workspaceKey} (container container-id, docker).`,
+				`[DevContainerAgentHost] Completed container stop for ${workspaceKey} (container container-id).`,
+				`[DevContainerAgentHost] Requesting container removal for ${workspaceKey} (container container-id, docker).`,
+				`[DevContainerAgentHost] Completed container removal for ${workspaceKey} (container container-id).`,
+			],
 		});
 	});
 

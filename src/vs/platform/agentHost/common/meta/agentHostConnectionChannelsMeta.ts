@@ -3,6 +3,8 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+export { AgentHostWindowedChatHistoryCapability, supportsWindowedChatHistory } from './vscode/agentHostWindowedChatHistoryMeta.js';
+
 /**
  * `InitializeResult._meta` key listing the implementation-defined (`x-`) connection channel schemes a host serves to
  * the client. Protocol-defined connection channels, such as `ahp-search:`, are advertised by their own capability

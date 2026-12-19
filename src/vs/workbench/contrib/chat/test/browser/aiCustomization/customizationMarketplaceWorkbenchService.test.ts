@@ -217,7 +217,7 @@ suite('CustomizationMarketplaceWorkbenchService', () => {
 	});
 
 	test('reports when each Browse source settles from the start of the query', async () => {
-		const clock = sinon.useFakeTimers({ now: 1_000 });
+		const clock = sinon.useFakeTimers({ now: 1_000, toFake: ['Date'] });
 		store.add(toDisposable(() => clock.restore()));
 		const configuration = createConfiguration([]);
 		const telemetryService = new TestDataTelemetryService();
@@ -846,7 +846,7 @@ suite('CustomizationMarketplaceWorkbenchService', () => {
 	});
 
 	test('times out each curated feed independently and reports bounded health telemetry', async () => {
-		const clock = sinon.useFakeTimers();
+		const clock = sinon.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
 		store.add(toDisposable(() => clock.restore()));
 		const configuration = createConfiguration([CustomizationMarketplaceSources.AgentFinderPublicFeed.id]);
 		const telemetryService = new TestDataTelemetryService();

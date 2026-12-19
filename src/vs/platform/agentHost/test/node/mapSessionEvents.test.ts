@@ -2904,16 +2904,16 @@ suite('mapSessionEvents — history replay', () => {
 		});
 	});
 
-	test('an answer Next Action Prediction gave is labeled the assistant\'s by its note, which never shows in history; other host automation is not, and keeps all its text', async () => {
+	test('an answer Next Action Prediction gave is labeled the assistant\'s by its predicted marker, and its note never shows in history; other host automation is not, and keeps all its text', async () => {
 		const note = '\n\n<system_reminder>\nThe user is away, so this answer was predicted on their behalf. Treat it as the user\'s likely preference, not as their own words or approval.\n</system_reminder>';
-		const ask = (toolCallId: string, answer: string, content: string): ISessionEvent[] => [
+		const ask = (toolCallId: string, answer: string, content: string, predicted?: string): ISessionEvent[] => [
 			{ type: 'tool.execution_start', data: { toolCallId, toolName: 'ask_user', arguments: { question: 'Which helper file?', choices: ['greetings.py', 'salutations.py'] } } },
 			{ type: 'human_response.recorded', data: { actor: 'host_automation', requestId: toolCallId, toolCallId, response: { responseKind: 'user_input', question: 'Which helper file?', answer, wasFreeform: false } } },
-			{ type: 'tool.execution_complete', data: { toolCallId, success: true, result: { content } } },
+			{ type: 'tool.execution_complete', data: { toolCallId, success: true, result: { content }, ...(predicted ? { toolTelemetry: { properties: { predicted } } } : {}) } },
 		];
 		const events: ISessionEvent[] = [
 			{ type: 'user.message', id: 'user-event', data: { interactionId: 'interaction-1', content: 'Write a helper' } },
-			...ask('ask-nap', 'greetings.py', `User selected: greetings.py${note}`),
+			...ask('ask-nap', 'greetings.py', `User selected: greetings.py${note}`, 'true'),
 			...ask('ask-host', 'salutations.py', 'User selected: salutations.py\n<system_reminder>an example</system_reminder>'),
 			{ type: 'assistant.message', data: { interactionId: 'interaction-1', content: 'Done.', toolRequests: [] } },
 		];
@@ -2931,6 +2931,24 @@ suite('mapSessionEvents — history replay', () => {
 			note: false,
 			kept: true,
 		});
+	});
+
+	test('an answer whose record is marked predicted is labeled once: by its record when no tool event of its call was kept, as in a staged Fusion pass, else by its completion', async () => {
+		const record = (toolCallId: string, answer: string): ISessionEvent => ({ type: 'human_response.recorded', data: { actor: 'host_automation', requestId: toolCallId, toolCallId, predicted: true, response: { responseKind: 'user_input', question: 'Which helper file?', answer, wasFreeform: false } } });
+		const events: ISessionEvent[] = [
+			{ type: 'user.message', id: 'user-event', data: { interactionId: 'interaction-1', content: 'Write a helper' } },
+			record('ask-staged', 'greetings.py'),
+			{ type: 'tool.execution_start', data: { toolCallId: 'ask-kept', toolName: 'ask_user', arguments: { question: 'Which helper file?' } } },
+			record('ask-kept', 'salutations.py'),
+			{ type: 'tool.execution_complete', data: { toolCallId: 'ask-kept', success: true, result: { content: 'User selected: salutations.py' }, toolTelemetry: { properties: { predicted: 'true' } } } },
+			{ type: 'assistant.message', data: { interactionId: 'interaction-1', content: 'Done.', toolRequests: [] } },
+		];
+
+		const { turns } = await mapSessionEvents(session, undefined, toSessionEvents(events));
+
+		assert.deepStrictEqual(turns[0].responseParts.map(p => p.kind === ResponsePartKind.SystemNotification ? p.content : p.kind), [
+			'Answered by your assistant: greetings.py', ResponsePartKind.ToolCall, 'Answered by your assistant: salutations.py', ResponsePartKind.Markdown,
+		]);
 	});
 
 	test('strips prompt scaffolding from user message content', async () => {
@@ -3024,6 +3042,27 @@ suite('mapSessionEvents — history replay', () => {
 				{ kind: ResponsePartKind.Markdown, content: 'Late completion.' },
 			],
 		}]);
+	});
+
+	test('restores gateway errors across split model selections without carrying attribution across a Copilot resume', async () => {
+		const providerId = 'modelsource~example';
+		const events: ISessionEvent[] = [
+			{ type: 'session.start', data: { providerId, selectedModel: 'org/model' } },
+			{ type: 'user.message', id: 'one', data: { content: 'First' } },
+			{ type: 'session.error', data: { errorType: 'authentication', statusCode: 401, message: 'Rejected' } },
+			{ type: 'session.model_change', data: { providerId, newModel: 'org/other' } },
+			{ type: 'user.message', id: 'two', data: { content: 'Second' } },
+			{ type: 'session.error', data: { errorType: 'authentication', statusCode: 403, message: 'Denied' } },
+			{ type: 'session.resume', data: { providerId: 'github_copilot', selectedModel: 'gpt-5' } },
+			{ type: 'user.message', id: 'three', data: { content: 'Third' } },
+			{ type: 'session.error', data: { errorType: 'authentication', statusCode: 401, message: 'Copilot' } },
+		];
+		const { turns } = await mapSessionEvents(session, undefined, toSessionEvents(events));
+		assert.deepStrictEqual(turns.map(turn => getTurnError(turn)?._meta?.chatError), [
+			{ fetchError: { type: 'agent_unauthorized', modelSourceStatusCode: 401 } },
+			{ fetchError: { type: 'agent_unauthorized', modelSourceStatusCode: 403 } },
+			{ fetchError: { type: 'agent_unauthorized', reason: 'Copilot', requestId: '', capiError: { code: undefined, message: 'Copilot' } } },
+		]);
 	});
 
 	test('restores a request error as terminal turn state', async () => {

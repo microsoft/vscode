@@ -22,13 +22,15 @@ import { ConfigurationModelParser } from '../../../configuration/common/configur
 import { FileOperationResult, toFileOperationResult, type IFileService } from '../../../files/common/files.js';
 import { getGitHubRepositoryId } from '../../../github/common/githubUrls.js';
 import type { ILogService } from '../../../log/common/log.js';
+import type { ITelemetryService } from '../../../telemetry/common/telemetry.js';
 import { AgentSession, type IAgentSessionSyncWorkspace } from '../../common/agent.js';
 import type { IAgentHostGitService } from '../../common/agentHostGitService.js';
 import { CopilotCliConfigKey, copilotCliConfigSchema } from '../../common/copilotCliConfig.js';
 import type { ISessionDataService } from '../../common/sessionDataService.js';
 import type { IAgentConfigurationService } from '../agentConfigurationService.js';
 import { parseGitHubOwnerRepoFromUrl } from '../agentHostGitService.js';
-import { getCopilotRuntimeWorkingDirectory } from './copilotSessionLauncher.js';
+import { isAgentHostTelemetryService } from '../agentHostTelemetryService.js';
+import { getCopilotRuntimeWorkingDirectory, isCopilotSessionTelemetryEnabled } from './copilotSessionLauncher.js';
 
 // Forks can copy metadata, but they must not inherit the source session's export gate.
 function syncStateKey(resource: URI): string {
@@ -71,6 +73,7 @@ export class CopilotSessionSync {
 		private readonly _git: IAgentHostGitService,
 		private readonly _log: ILogService,
 		private readonly _fileService: IFileService,
+		private readonly _telemetryService: ITelemetryService,
 		private readonly _requireWorkspace: boolean,
 	) { }
 
@@ -208,6 +211,9 @@ export class CopilotSessionSync {
 		this._exports.set(sdk, { start, stop });
 		lifetime.add(toDisposable(() => this._exports.delete(sdk)));
 		lifetime.add(this._configuration.onDidRootConfigChange(onConsentChanged));
+		if (isAgentHostTelemetryService(this._telemetryService)) {
+			lifetime.add(this._telemetryService.onDidChangeTelemetryLevel(onConsentChanged));
+		}
 		lifetime.add(onDidChangeOwner(onConsentChanged));
 		start();
 	}
@@ -366,7 +372,9 @@ export class CopilotSessionSync {
 	}
 
 	private _isEnabled(settings: ICopilotSessionSyncSettings | undefined): boolean {
-		if (settings?.unavailable || this._configuration.getRootValue(copilotCliConfigSchema, CopilotCliConfigKey.LocalIndexEnabled) === false) {
+		if (settings?.unavailable
+			|| !isCopilotSessionTelemetryEnabled(this._configuration, this._telemetryService)
+			|| this._configuration.getRootValue(copilotCliConfigSchema, CopilotCliConfigKey.LocalIndexEnabled) === false) {
 			return false;
 		}
 		const global = this._configuration.getRootValue(copilotCliConfigSchema, CopilotCliConfigKey.SessionSyncEnabled);

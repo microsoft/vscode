@@ -10,14 +10,16 @@ import { CancellationTokenSource } from '../../../base/common/cancellation.js';
 import { CancellationError, isCancellationError } from '../../../base/common/errors.js';
 import { isEqualOrParent } from '../../../base/common/extpath.js';
 import { Disposable, DisposableMap, IDisposable } from '../../../base/common/lifecycle.js';
-import { basename, dirname, join, normalize, resolve, win32 } from '../../../base/common/path.js';
+import { basename, dirname, join, normalize, posix, resolve, win32 } from '../../../base/common/path.js';
 import { isLinux } from '../../../base/common/platform.js';
 import { extUriBiasedIgnorePathCase } from '../../../base/common/resources.js';
 import { URI } from '../../../base/common/uri.js';
 import { generateUuid } from '../../../base/common/uuid.js';
 import { localize } from '../../../nls.js';
 import { IConfigurationService } from '../../configuration/common/configuration.js';
+import { INativeEnvironmentService } from '../../environment/common/environment.js';
 import { ILogService } from '../../log/common/log.js';
+import { getResolvedShellEnv } from '../../shell/node/shellEnv.js';
 import { isGitObjectId } from '../common/gitObjectId.js';
 import { IGitCommitOptions, IGitNetworkOptions, IGitPullOptions, ILocalGitRemote, ILocalGitService } from '../common/localGitService.js';
 
@@ -38,10 +40,12 @@ export class LocalGitService extends Disposable implements ILocalGitService {
 	private readonly _activeOperations = this._register(new DisposableMap<string, IActiveOperation>());
 	private _supportsAuthenticationEnvironment = false;
 	private _resolvedGitExecutable: { readonly hintsKey: string; readonly path: string } | undefined;
+	private _shellEnv: Promise<NodeJS.ProcessEnv> | undefined;
 
 	constructor(
 		@ILogService private readonly _logService: ILogService,
 		@IConfigurationService private readonly _configurationService?: IConfigurationService,
+		@INativeEnvironmentService private readonly _environmentService?: INativeEnvironmentService,
 		private readonly _execFile: typeof cp.execFile = cp.execFile,
 		private readonly _lockRetryDelayMs: number = 250,
 		private readonly _platform: NodeJS.Platform = process.platform,
@@ -114,12 +118,31 @@ export class LocalGitService extends Disposable implements ILocalGitService {
 		return undefined;
 	}
 
+	private _getPathEntries(): readonly string[] {
+		const pathValue = this._getEnvValue('PATH');
+		if (!pathValue) {
+			return [];
+		}
+		const delimiter = this._platform === 'win32' ? ';' : ':';
+		return pathValue
+			.split(delimiter)
+			.map(entry => {
+				const trimmed = entry.trim();
+				return this._platform === 'win32' ? trimmed.replace(/^"(.*)"$/, '$1').trim() : trimmed;
+			})
+			.filter(Boolean);
+	}
+
 	private _getGitExecutableCandidates(hints: readonly string[]): readonly string[] {
 		const candidates: string[] = [];
 		const seen = new Set<string>();
 		const add = (candidate: string | undefined) => {
-			if (candidate && !seen.has(candidate)) {
-				seen.add(candidate);
+			if (!candidate) {
+				return;
+			}
+			const key = this._platform === 'win32' ? win32.normalize(candidate).toLowerCase() : candidate;
+			if (!seen.has(key)) {
+				seen.add(key);
 				candidates.push(candidate);
 			}
 		};
@@ -138,6 +161,12 @@ export class LocalGitService extends Disposable implements ILocalGitService {
 			if (localAppData) {
 				add(win32.join(localAppData, 'Programs', 'Git', 'cmd', 'git.exe'));
 			}
+			for (const entry of this._getPathEntries()) {
+				if (win32.isAbsolute(entry)) {
+					add(win32.join(entry, 'git.exe'));
+				}
+			}
+			return candidates;
 		}
 
 		add('git');
@@ -250,10 +279,16 @@ export class LocalGitService extends Disposable implements ILocalGitService {
 				throw new CancellationError();
 			}
 
+			// Git helpers such as git-lfs are often only on the user's shell PATH.
+			const shellEnv = await raceCancellationError(this._shellEnv ??= this._resolveShellEnv(), operation.cts.token);
+			if (operation.cts.token.isCancellationRequested) {
+				throw new CancellationError();
+			}
+
 			return new Promise((resolvePromise, rejectPromise) => {
 				this._logService.trace(`[LocalGitService] ${executable} ${args.join(' ')}${cwd ? ` (cwd: ${cwd})` : ''}`);
 				let settled = false;
-				const proc = this._execFile(executable, args, { cwd, encoding: 'utf8', env: this._getEnvironment(options) }, (err, stdout, stderr) => {
+				const proc = this._execFile(executable, args, { cwd, encoding: 'utf8', env: this._getEnvironment(shellEnv, options) }, (err, stdout, stderr) => {
 					settled = true;
 					operation.processes.delete(proc);
 					if (operation.cts.token.isCancellationRequested) {
@@ -333,8 +368,20 @@ export class LocalGitService extends Disposable implements ILocalGitService {
 		this._logService.error(`[LocalGitService] git ${command} failed:`, error.message, error.stderr ?? '');
 	}
 
-	private _getEnvironment(options: IGitNetworkOptions | undefined): NodeJS.ProcessEnv {
-		const environment: NodeJS.ProcessEnv = { ...this._env };
+	protected async _resolveShellEnv(): Promise<NodeJS.ProcessEnv> {
+		if (!this._configurationService || !this._environmentService) {
+			return {};
+		}
+		try {
+			return await getResolvedShellEnv(this._configurationService, this._logService, this._environmentService.args, this._env);
+		} catch (error) {
+			this._logService.error('[LocalGitService] Unable to resolve shell environment', error);
+			return {};
+		}
+	}
+
+	private _getEnvironment(shellEnv: NodeJS.ProcessEnv, options: IGitNetworkOptions | undefined): NodeJS.ProcessEnv {
+		const environment: NodeJS.ProcessEnv = { ...this._env, ...shellEnv };
 		for (const key of Object.keys(environment)) {
 			const normalizedKey = key.toUpperCase();
 			if (normalizedKey === 'LC_ALL' || normalizedKey === 'LANG' || normalizedKey === 'LANGUAGE') {
@@ -590,21 +637,62 @@ export class LocalGitService extends Disposable implements ILocalGitService {
 	}
 
 	async getRepositoryRoot(operationId: string, dirPath: string): Promise<string | undefined> {
-		try {
-			const root = (await this._exec(operationId, ['rev-parse', '--show-toplevel'], dirPath, { logErrors: false })).replace(/[\r\n]+$/, '');
-			return root ? normalize(root) : undefined;
-		} catch (error) {
-			if (isCancellationError(error)) {
+		return this._runOperation(operationId, async () => {
+			try {
+				const rawRoot = (await this._exec(operationId, ['rev-parse', '--show-toplevel'], dirPath, { logErrors: false })).replace(/[\r\n]+$/, '');
+				if (!rawRoot) {
+					return undefined;
+				}
+				const repositoryRootPath = normalize(rawRoot);
+				const pathModule = this._platform === 'win32' ? win32 : posix;
+				const ignoreCase = this._platform !== 'linux';
+				const toComparisonPath = (value: string) => this._platform === 'win32' ? value.replace(/\\/g, '/') : value;
+				const normalizedDirPath = pathModule.normalize(dirPath);
+				const normalizedRepoRoot = pathModule.normalize(rawRoot);
+
+				// Preserve the logical root when `dirPath` traverses a symlink (e.g. `/link/repo` -> `/real/repo`),
+				// matching `extensions/git/src/git.ts`.
+				if (
+					!isEqualOrParent(toComparisonPath(normalizedDirPath), toComparisonPath(normalizedRepoRoot), ignoreCase, true)
+					&& !isEqualOrParent(toComparisonPath(normalizedRepoRoot), toComparisonPath(normalizedDirPath), ignoreCase, true)
+				) {
+					try {
+						const relativeRoot = (await this._exec(operationId, ['rev-parse', '--path-format=relative', '--show-toplevel'], dirPath, { logErrors: false })).replace(/[\r\n]+$/, '');
+						if (relativeRoot) {
+							const logicalRoot = pathModule.resolve(normalizedDirPath, relativeRoot);
+							const [canonicalLogical, canonicalPhysical] = await Promise.all([
+								realpath(logicalRoot).catch(() => undefined),
+								realpath(repositoryRootPath).catch(() => undefined),
+							]);
+							const sameCanonicalRoot = !!canonicalLogical && !!canonicalPhysical
+								&& isEqualOrParent(toComparisonPath(canonicalLogical), toComparisonPath(canonicalPhysical), ignoreCase, true)
+								&& isEqualOrParent(toComparisonPath(canonicalPhysical), toComparisonPath(canonicalLogical), ignoreCase, true);
+							if (sameCanonicalRoot || (!canonicalLogical && !canonicalPhysical)) {
+								return normalize(logicalRoot);
+							}
+						}
+					} catch (relativeError) {
+						if (isCancellationError(relativeError)) {
+							throw relativeError;
+						}
+						// Git < 2.31 does not support --path-format=relative; fall back to physical path.
+					}
+				}
+
+				return repositoryRootPath;
+			} catch (error) {
+				if (isCancellationError(error)) {
+					throw error;
+				}
+				if (this._isNotAGitRepositoryError(error)) {
+					return undefined;
+				}
+				if (this._isMissingDirectoryError(error) && !(await this._isExistingDirectory(dirPath))) {
+					return undefined;
+				}
 				throw error;
 			}
-			if (this._isNotAGitRepositoryError(error)) {
-				return undefined;
-			}
-			if (this._isMissingDirectoryError(error) && !(await this._isExistingDirectory(dirPath))) {
-				return undefined;
-			}
-			throw error;
-		}
+		});
 	}
 
 	async getFetchRemotes(operationId: string, repoPath: string): Promise<readonly ILocalGitRemote[]> {

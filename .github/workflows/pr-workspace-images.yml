@@ -147,8 +147,6 @@ jobs:
             fi
             echo "pnpm install failed $i, trying again..."
           done
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       # The sysroots, compilers and headers of setup-env.sh stay in .build, for the install steps of
       # the jobs

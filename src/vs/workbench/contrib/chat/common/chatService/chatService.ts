@@ -614,9 +614,13 @@ export interface IChatQuestion {
 	title: string;
 	message?: string | IMarkdownString;
 	description?: string;
-	options?: { id: string; label: string; value: string }[];
+	options?: { id: string; label: string; value: string; description?: string }[];
 	defaultValue?: string | string[];
 	allowFreeformInput?: boolean;
+	/** Whether selecting an option also advances the question. Defaults to true. */
+	submitOnOptionSelection?: boolean;
+	/** Whether to include the question's detailed message in its conversational summary. */
+	showDetailedMessageInSummary?: boolean;
 	required?: boolean;
 	validation?: IChatQuestionValidation;
 	detailedMessage?: string | IMarkdownString;
@@ -993,6 +997,11 @@ export interface IChatToolInputInvocationData {
 	 * edit and then running the original is worse than showing none.
 	 */
 	editable?: boolean;
+	/**
+	 * Whether the user changed {@link rawInput} in the confirmation. What the
+	 * confirmation says was prepared for the input it had before.
+	 */
+	userEdited?: boolean;
 }
 
 export const enum ToolConfirmKind {

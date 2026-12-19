@@ -33,6 +33,7 @@ import { AgentHostTerminalContribution } from './agentHostTerminalContribution.j
 import { CopilotConfigSlashSubmitHandlerContribution } from './copilotConfigSlashSubmitHandler.js';
 import { CopilotAgentSlashSubmitHandler } from './copilotAgentSlashSubmitHandler.js';
 import './agentHostManagedPluginRetry.js';
+import './agentHostModelGateway.contribution.js';
 import './agentHostSettings.contribution.js';
 import './agentSessionSettings.contribution.js';
 

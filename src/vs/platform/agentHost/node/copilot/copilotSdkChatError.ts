@@ -7,6 +7,7 @@ import { localize } from '../../../../nls.js';
 import type { ErrorInfo } from '../../common/state/sessionState.js';
 import { httpStatusToChatFetchType, type IForwardedChatError, stripProxyErrorMarker, toChatErrorMeta, tryBuildChatErrorMeta } from '../shared/proxyChatError.js';
 import { getCopilotRuntimeOpenSslErrorMessage } from './copilotRuntimeOpenSsl.js';
+import { isModelSourceModelId } from './copilotModelSources.js';
 
 /** Structured fields exposed by the Copilot CLI SDK's `session.error` event. */
 export interface ICopilotSdkChatErrorFields {
@@ -44,10 +45,14 @@ function copilotSdkErrorTypeToFetchType(errorType: string, statusCode: number | 
 }
 
 /** Converts a classifiable Copilot SDK error into rich chat error metadata. */
-export function buildForwardedChatErrorFromCopilotSdkFields(data: ICopilotSdkChatErrorFields): IForwardedChatError | undefined {
+export function buildForwardedChatErrorFromCopilotSdkFields(data: ICopilotSdkChatErrorFields, modelId?: string): IForwardedChatError | undefined {
 	const type = copilotSdkErrorTypeToFetchType(data.errorType, data.statusCode);
 	if (!type) {
 		return undefined;
+	}
+	if (type === 'agent_unauthorized' && (data.statusCode === 401 || data.statusCode === 403)
+		&& modelId && isModelSourceModelId(modelId) && !data.serviceRequestId && !data.providerCallId) {
+		return { fetchError: { type, modelSourceStatusCode: data.statusCode } };
 	}
 	const code = data.errorCode ?? (type === 'quotaExceeded' ? 'quota_exceeded' : undefined);
 	const capiError = (code || data.message) ? { code, message: data.message } : undefined;
@@ -81,12 +86,12 @@ export function createStaticContextBlockedError(): ErrorInfo {
 }
 
 /** Converts a Copilot SDK error into the provider-neutral protocol shape. */
-export function buildChatErrorInfoFromCopilotSdkFields(data: ICopilotSdkChatErrorFields): ErrorInfo {
+export function buildChatErrorInfoFromCopilotSdkFields(data: ICopilotSdkChatErrorFields, modelId?: string): ErrorInfo {
 	const openSslMessage = getCopilotRuntimeOpenSslErrorMessage(data.message);
 	if (openSslMessage) {
 		return { errorType: data.errorType, message: openSslMessage, stack: data.stack };
 	}
-	const forwarded = buildForwardedChatErrorFromCopilotSdkFields(data);
+	const forwarded = buildForwardedChatErrorFromCopilotSdkFields(data, modelId);
 	const meta = forwarded ? toChatErrorMeta(forwarded) : tryBuildChatErrorMeta(data.message);
 	return {
 		errorType: data.errorType,
