@@ -152,6 +152,10 @@ export class UriTemplate {
 				continue;
 			}
 			if (typeof value === 'object' && !Array.isArray(value)) {
+				if (Object.keys(value).length === 0) {
+					// A map with no members is undefined (RFC 6570 section 2.3)
+					continue;
+				}
 				if (v.explodable) {
 					const pairs: string[] = [];
 					for (const k in value) {
