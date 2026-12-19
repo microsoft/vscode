@@ -283,6 +283,7 @@ suite('MarkersView', () => {
 	for (const source of [undefined, 'C#']) {
 		test(`keeps the hover pointer over a truncated diagnostic link ${source ? 'with' : 'without'} a source`, () => runWithFakedTimers({ useFakeTimers: true }, async () => {
 			const { view, markerService } = createView(MarkersViewMode.Table, true);
+			view.element.style.cssText = 'position: fixed; top: 0; left: 0;';
 			const code = { value: 'very-long-diagnostic-code-that-extends-into-the-next-column', target: URI.parse('https://example.com/doc') };
 			await update(view, markerService, resources[0], 'first', { source, code });
 
