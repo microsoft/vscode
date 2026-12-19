@@ -297,6 +297,40 @@ suite('Notebook cell editor overflow widgets', () => {
 			});
 		});
 
+		test(`${name}: resizing a detached hover keeps it open when the mouse leaves the cell editor`, async () => {
+			await withFixture(kind, async (fixture, cell, store) => {
+				cell.layoutChange({ outerWidth: 600 });
+				let editor: ICodeEditor;
+				if (cell instanceof CodeCellViewModel) {
+					const template = ownTemplate(fixture.codeRenderer.renderTemplate(DOM.append(fixture.root, DOM.$('.cell-row'))), store);
+					template.cellParts = template.templateDisposables.add(new CellPartsCollection(mainWindow, [], []));
+					fixture.codeRenderer.renderElement(cell, 0, template, { height: 100 });
+					editor = template.editor;
+				} else {
+					const markupCell = cell as MarkupCellViewModel;
+					markupCell.updateEditState(CellEditState.Editing, 'test');
+					const template = ownTemplate(fixture.markupRenderer.renderTemplate(DOM.append(fixture.root, DOM.$('.cell-row'))), store);
+					template.cellParts = template.templateDisposables.add(new CellPartsCollection(mainWindow, [], []));
+					fixture.markupRenderer.renderElement(markupCell, 0, template, { height: 100 });
+					editor = template.currentEditor!;
+				}
+				editor.setModel(await cell.resolveTextModel());
+				const hover = await showHover(editor, fixture.services, store, HoverStartSource.Mouse);
+				const editorBounds = editor.getDomNode()!.getBoundingClientRect();
+				const popup = editor.getOverflowWidgetsDomNode()!.querySelector<HTMLElement>('.monaco-resizable-hover')!;
+				const sash = popup.querySelector<HTMLElement>('.monaco-sash.vertical:not(.disabled)')!;
+				const sashBounds = sash.getBoundingClientRect();
+				const outside = { clientX: editorBounds.right + 100, clientY: editorBounds.bottom + 100, relatedTarget: mainWindow.document.body };
+
+				sash.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, clientX: sashBounds.left + 1, clientY: sashBounds.top + 1 }));
+				popup.dispatchEvent(new MouseEvent('mouseleave', outside));
+				const whileResizing = hover.isHoverVisible;
+				mainWindow.document.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, ...outside }));
+				popup.dispatchEvent(new MouseEvent('mouseleave', outside));
+				assert.deepStrictEqual({ whileResizing, afterResize: hover.isHoverVisible }, { whileResizing: true, afterResize: false });
+			});
+		});
+
 		test(`${name}: external content widgets inherit editor context and widget focus`, async () => {
 			await withFixture(kind, async (fixture, cell, store) => {
 				cell.layoutChange({ outerWidth: 600 });
