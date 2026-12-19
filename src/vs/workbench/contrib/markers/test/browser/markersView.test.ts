@@ -260,14 +260,18 @@ suite('MarkersView', () => {
 		await timeout(300);
 		links[0].dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
 		await timeout(299);
-		assert.strictEqual(show.callCount, 0, 'The first link should wait for the hover delay');
+		const beforeDelay = show.callCount;
 		await timeout(1);
-		assert.strictEqual(show.callCount, 1, 'The first link should request a hover after 300 ms');
+		const afterDelay = show.callCount;
 
 		links[0].dispatchEvent(new MouseEvent('mouseleave', { relatedTarget: links[1] }));
 		links[1].dispatchEvent(new MouseEvent('mouseover', { bubbles: true, relatedTarget: links[0] }));
 		await timeout(0);
-		assert.strictEqual(show.callCount, 2, 'Moving to the second link should request its hover immediately');
+		const afterHandoff = show.callCount;
+		assert.deepStrictEqual(
+			{ beforeDelay, afterDelay, afterHandoff },
+			{ beforeDelay: 0, afterDelay: 1, afterHandoff: 2 }
+		);
 		const [first, second] = show.getCalls().map(call => call.args[0]);
 		assert.strictEqual(first.content, 'IDE0270\nhttps://example.com/IDE0270');
 		assert.strictEqual(second.content, first.content);
