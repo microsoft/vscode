@@ -411,6 +411,14 @@ async function categorizeResourceByResolution(resources: Resource[]): Promise<{ 
 	return { merge, resolved, unresolved, deletionConflicts };
 }
 
+function getStageFileConflictMessage(resource: Resource, selectionSize: number): string {
+	if (selectionSize === 1 && (resource.type === Status.ADDED_BY_US || resource.type === Status.ADDED_BY_THEM)) {
+		return l10n.t('Stage "{0}" to accept this path and mark the conflict as resolved?', workspace.asRelativePath(resource.resourceUri));
+	}
+
+	return l10n.t('Are you sure you want to stage {0} with merge conflicts?', path.basename(resource.resourceUri.fsPath));
+}
+
 async function createCheckoutItems(repository: Repository, detached = false): Promise<QuickPickItem[]> {
 	const config = workspace.getConfiguration('git');
 	const checkoutTypeConfig = config.get<string | string[]>('checkoutType');
@@ -1576,7 +1584,7 @@ export class CommandCenter {
 		if (unresolved.length > 0) {
 			const message = unresolved.length > 1
 				? l10n.t('Are you sure you want to stage {0} files with merge conflicts?', unresolved.length)
-				: l10n.t('Are you sure you want to stage {0} with merge conflicts?', path.basename(unresolved[0].resourceUri.fsPath));
+				: getStageFileConflictMessage(unresolved[0], selection.length);
 
 			const yes = l10n.t('Yes');
 			const pick = await window.showWarningMessage(message, { modal: true }, yes);
@@ -1698,7 +1706,7 @@ export class CommandCenter {
 		if (unresolved.length > 0) {
 			const message = unresolved.length > 1
 				? l10n.t('Are you sure you want to stage {0} files with merge conflicts?', merge.length)
-				: l10n.t('Are you sure you want to stage {0} with merge conflicts?', path.basename(merge[0].resourceUri.fsPath));
+				: getStageFileConflictMessage(merge[0], merge.length);
 
 			const yes = l10n.t('Yes');
 			const pick = await window.showWarningMessage(message, { modal: true }, yes);
