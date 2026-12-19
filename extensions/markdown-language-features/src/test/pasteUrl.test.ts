@@ -150,6 +150,21 @@ suite('createEditAddingLinksForUriList', () => {
 			});
 			assert.strictEqual(edit?.edits?.[0].snippet.value, '![${1:alt text}](https://www.example.com/)');
 		});
+
+		test('Should ignore empty lines and support LF line endings in URI lists', () => {
+			assert.deepStrictEqual(
+				{
+					trailingCRLF: UriList.from('https://www.example.com/\r\n').entries.map(e => e.str),
+					lfSeparated: UriList.from('https://a.example.com\nhttps://b.example.com\n').entries.map(e => e.str),
+					commentAndBlank: UriList.from('# comment\r\n\r\nhttps://www.example.com/\r\n').entries.map(e => e.str),
+				},
+				{
+					trailingCRLF: ['https://www.example.com/'],
+					lfSeparated: ['https://a.example.com', 'https://b.example.com'],
+					commentAndBlank: ['https://www.example.com/'],
+				}
+			);
+		});
 	});
 
 
