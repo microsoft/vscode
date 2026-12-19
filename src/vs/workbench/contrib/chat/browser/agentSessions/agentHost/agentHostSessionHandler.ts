@@ -682,6 +682,14 @@ function confirmedReasonToDecisionSource(reason: ConfirmedReason, cancellationTo
 	}
 }
 
+function settleUnobservedToolInvocation(invocation: ChatToolInvocation): void {
+	if (invocation.state.get().type === IChatToolInvocation.StateKind.WaitingForConfirmation) {
+		invocation.didCancelTool({ type: ToolConfirmKind.Denied });
+	} else if (!IChatToolInvocation.isComplete(invocation)) {
+		void invocation.didExecuteTool(undefined);
+	}
+}
+
 /**
  * Takes the feedback typed with a confirmation answer. It goes only with a
  * person's answer, and only to a host that offered to take it.
@@ -5366,11 +5374,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 			}
 		}));
 
-		store.add(toDisposable(() => {
-			if (!IChatToolInvocation.isComplete(invocation)) {
-				invocation.didExecuteTool(undefined);
-			}
-		}));
+		store.add(toDisposable(() => settleUnobservedToolInvocation(invocation)));
 	}
 
 	private _otherClientToolInvocationOptions(backendSession: URI, chatURI: string, turnId: string): IAgentHostToolInvocationOptions {
@@ -5576,11 +5580,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 
 		// If the turn ends with the tool still mid-flight (e.g. external
 		// cancellation), settle the invocation so the UI does not get stuck.
-		store.add(toDisposable(() => {
-			if (!IChatToolInvocation.isComplete(invocation)) {
-				invocation.didExecuteTool(undefined);
-			}
-		}));
+		store.add(toDisposable(() => settleUnobservedToolInvocation(invocation)));
 		this._refreshToolAuthenticationServerName(invocation, opts.sessionResource);
 		// Server names matter only while the tool waits for authentication. Listening for every
 		// tool call would keep one listener per call on the shared emitter until the turn ends.
