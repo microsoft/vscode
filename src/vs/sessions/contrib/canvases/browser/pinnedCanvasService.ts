@@ -495,7 +495,12 @@ export class PinnedCanvasService extends Disposable implements IPinnedCanvasServ
 				}
 			}
 		}));
-		this._register(sessionsManagementService.onDidArchiveSession(session => this.removeWhere(identity => isPinnedCanvasOwnedBy(identity, session), false)));
+		// A pending archive, which its host may still reject, removes its pins once confirmed, see isOwnerGone.
+		this._register(sessionsManagementService.onDidArchiveSession(session => {
+			if (!session.archivePending?.get()) {
+				this.removeWhere(identity => isPinnedCanvasOwnedBy(identity, session), false);
+			}
+		}));
 		this._register(sessionsManagementService.onDidUnarchiveSession(session => {
 			this.archivedOrPendingHiddenSessions.delete(session.sessionId);
 			if (!session.isArchived.get() && !session.archivePending?.get()
