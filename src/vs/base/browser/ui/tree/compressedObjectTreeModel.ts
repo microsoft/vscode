@@ -362,7 +362,7 @@ type CompressedNodeWeakMapper<T, TFilterData> = WeakMapper<ITreeNode<ICompressed
 class CompressedTreeNodeWrapper<T, TFilterData> implements ITreeNode<T | null, TFilterData> {
 
 	get element(): T | null { return this.node.element === null ? null : this.unwrapper(this.node.element); }
-	get children(): ITreeNode<T | null, TFilterData>[] { return this.node.children.map(node => new CompressedTreeNodeWrapper(this.unwrapper, node)); }
+	get children(): ITreeNode<T | null, TFilterData>[] { return this.node.children.map(node => this.nodeMapper.map(node)); }
 	get depth(): number { return this.node.depth; }
 	get visibleChildrenCount(): number { return this.node.visibleChildrenCount; }
 	get visibleChildIndex(): number { return this.node.visibleChildIndex; }
@@ -373,6 +373,7 @@ class CompressedTreeNodeWrapper<T, TFilterData> implements ITreeNode<T | null, T
 
 	constructor(
 		private unwrapper: CompressedNodeUnwrapper<T>,
+		private nodeMapper: CompressedNodeWeakMapper<T, TFilterData>,
 		private node: ITreeNode<ICompressedTreeNode<T> | null, TFilterData>
 	) { }
 }
@@ -451,7 +452,7 @@ export class CompressibleObjectTreeModel<T, TFilterData = void> implements IObje
 	) {
 		this.elementMapper = options.elementMapper || (DefaultElementMapper as ElementMapper<T>);
 		const compressedNodeUnwrapper: CompressedNodeUnwrapper<T> = node => this.elementMapper(node.elements);
-		this.nodeMapper = new WeakMapper(node => new CompressedTreeNodeWrapper(compressedNodeUnwrapper, node));
+		this.nodeMapper = new WeakMapper(node => new CompressedTreeNodeWrapper(compressedNodeUnwrapper, this.nodeMapper, node));
 
 		this.model = new CompressedObjectTreeModel(user, mapOptions(compressedNodeUnwrapper, options));
 	}
