@@ -8,8 +8,8 @@ import { isCancellationError } from '../../../../base/common/errors.js';
 import { DisposableStore } from '../../../../base/common/lifecycle.js';
 import { IGitHubCredentials, withGitHubCredentialDeadline } from '../githubCredentialService.js';
 import { normalizeReadApiBaseUri, resolveReadApiUrl } from '../githubEndpoints.js';
-import { IGitHubTransport } from '../githubTransport.js';
-import { GitHubRequestError } from '../githubTypes.js';
+import { IGitHubTransport, validateSsoAuthorizationUrl } from '../githubTransport.js';
+import { GitHubRequestError, GitHubResponseMetadata } from '../githubTypes.js';
 import { AccountHandle, RequestError } from '../types.js';
 import { ApiRequest, ApiResponse, BufferedApiRequestProvider, parseRequest } from './request.js';
 import { pathSegment } from './routing.js';
@@ -18,6 +18,38 @@ export function connectorsAccount(host: string, account: AccountHandle): Account
 	return account.host.toLowerCase() === host.toLowerCase() ? account : {
 		host, accountId: JSON.stringify([account.host.toLowerCase(), account.accountId]),
 	};
+}
+
+/** Keep only documented recovery signals, never the service's error text or account details. */
+function connectorErrorMetadata(error: RequestError, method: string): GitHubResponseMetadata | undefined {
+	if (method === 'PUT' && error.statusCode === 409) {
+		switch (error.responseBody?.trim()) {
+			case 'Connection changed; retry the request': return { connectorConflict: 'connectionChanged' };
+			case 'Consent already in progress': return { connectorConflict: 'consentInProgress' };
+		}
+	}
+	if (error.statusCode !== 403 || error.kind !== 'authorization') {
+		return undefined;
+	}
+	const metadata = error instanceof GitHubRequestError ? error.responseMetadata : undefined;
+	let body: unknown;
+	if (error.responseBody && error.responseBody.length <= 16 * 1024) {
+		try {
+			body = JSON.parse(error.responseBody);
+		} catch (error) {
+			if (!(error instanceof SyntaxError)) {
+				throw error;
+			}
+		}
+	}
+	const record = body && typeof body === 'object' ? body as Record<string, unknown> : undefined;
+	const ssoRequired = record?.error === 'sso_required' || (record?.error === undefined && metadata?.ssoRequired);
+	if (!ssoRequired) {
+		return undefined;
+	}
+	const url = typeof record?.sso_url === 'string' ? record.sso_url : undefined;
+	const ssoAuthorizationUrl = validateSsoAuthorizationUrl(metadata?.ssoAuthorizationUrl, 'https://github.com') ?? validateSsoAuthorizationUrl(url, 'https://github.com');
+	return ssoAuthorizationUrl ? { ssoRequired: true, ssoAuthorizationUrl } : { ssoRequired: true };
 }
 
 /** Enforces Connector routes and bounds while leaving credential authorization to the service. */
@@ -97,7 +129,7 @@ export class LocalConnectorsRequestProvider extends BufferedApiRequestProvider {
 			}
 			this.credentials.handleRequestError(credential, error);
 			if (error instanceof RequestError) {
-				throw new GitHubRequestError('Copilot connectors request failed', error.kind, error.statusCode);
+				throw new GitHubRequestError('Copilot connectors request failed', error.kind, error.statusCode, undefined, undefined, undefined, connectorErrorMetadata(error, metadata.method));
 			}
 			throw error;
 		} finally {
