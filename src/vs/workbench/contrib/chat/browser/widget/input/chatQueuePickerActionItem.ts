@@ -29,7 +29,7 @@ import { IChatSideChatService } from '../../../common/chatSideChatService.js';
 import { ChatConfiguration } from '../../../common/constants.js';
 import { IChatWidgetService } from '../../chat.js';
 import { ChatSubmitAction, type IChatExecuteActionContext } from '../../actions/chatExecuteActions.js';
-import { ChatAskInSideChatAction, ChatQueueMessageAction, ChatSteerWithMessageAction } from '../../actions/chatQueueActions.js';
+import { ChatAskInSideChatAction, ChatQueueMessageAction, ChatRemovePendingRequestAction, ChatSteerWithMessageAction, type IChatRemovePendingRequestContext } from '../../actions/chatQueueActions.js';
 
 interface IChatQueuePickerActionItemOptions extends IActionViewItemOptions {
 	readonly primaryAction?: ActionViewItem;
@@ -262,11 +262,16 @@ export class ChatQueuePickerActionItem extends BaseActionViewItem {
 			}
 		};
 
+		// The dropdown stays available for an edited queued or steering message whose content was cleared, so that
+		// the message can be removed. Nothing can be sent from there.
+		const removeAction = this._getRemoveFromQueueAction();
+		const canSend = !removeAction || this._primaryActionAction.enabled || !!this.contextKeyService.getContextKeyValue(ChatContextKeys.inputHasSendableContent.key);
+
 		const sendAction: IActionWidgetDropdownAction = {
 			id: '_' + ChatSubmitAction.ID, // _ to avoid showing a keybinding which is not valid in this context
 			label: localize('chat.sendImmediately', "Stop and Send"),
 			tooltip: '',
-			enabled: true,
+			enabled: canSend,
 			icon: Codicon.arrowRight,
 			class: undefined,
 			hover: {
@@ -295,7 +300,42 @@ export class ChatQueuePickerActionItem extends BaseActionViewItem {
 		return [
 			...coalesce([sendAction, queueAction, steerAction, askInSideChatAction]),
 			...secondaryActions,
+			...coalesce([removeAction]),
 		];
+	}
+
+	/**
+	 * Offered while the widget of this toolbar edits a queued or steering request.
+	 * The request is the one edited when the dropdown opened: the entry does nothing
+	 * once that edit ended or the request left the queue, for example because it was sent.
+	 */
+	private _getRemoveFromQueueAction(): IActionWidgetDropdownAction | undefined {
+		const widget = this._executeContext?.widget;
+		const editing = widget?.viewModel?.editing;
+		if (!widget || !editing || editing.pendingKind === undefined) {
+			return undefined;
+		}
+		const pendingRequestId = editing.id;
+		return {
+			id: ChatRemovePendingRequestAction.ID,
+			label: localize('chat.removePendingRequest', "Remove from Queue"),
+			tooltip: '',
+			enabled: true,
+			icon: Codicon.close,
+			class: undefined,
+			hover: {
+				content: localize('chat.removePendingRequest.hover', "Remove this message from the queue without sending it."),
+			},
+			run: () => {
+				const viewModel = widget.viewModel;
+				if (viewModel?.editing?.id !== pendingRequestId || !viewModel.model.getPendingRequests().some(pending => pending.request.id === pendingRequestId)) {
+					return;
+				}
+				// The removed request has nothing left to edit: this also returns focus to the widget's input.
+				widget.finishedEditing();
+				this.commandService.executeCommand(ChatRemovePendingRequestAction.ID, { sessionResource: viewModel.sessionResource, pendingRequestId } satisfies IChatRemovePendingRequestContext);
+			}
+		};
 	}
 
 	/**
