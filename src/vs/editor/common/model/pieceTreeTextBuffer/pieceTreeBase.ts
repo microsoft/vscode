@@ -150,51 +150,32 @@ export class StringBuffer {
 	}
 }
 
-/**
- * Readonly snapshot for piece tree.
- * In a real multiple thread environment, to make snapshot reading always work correctly, we need to
- * 1. Make TreeNode.piece immutable, then reading and writing can run in parallel.
- * 2. TreeNode/Buffers normalization should not happen during snapshot reading.
- */
-class PieceTreeSnapshot implements ITextSnapshot {
-	private readonly _pieces: Piece[];
-	private _index: number;
-	private readonly _tree: PieceTreeBase;
-	private readonly _BOM: string;
+interface SnapshotPiece {
+	readonly buffer: string;
+	readonly start: number;
+	readonly end: number;
+}
 
-	constructor(tree: PieceTreeBase, BOM: string) {
-		this._pieces = [];
-		this._tree = tree;
-		this._BOM = BOM;
-		this._index = 0;
-		if (tree.root !== SENTINEL) {
-			tree.iterate(tree.root, node => {
-				if (node !== SENTINEL) {
-					this._pieces.push(node.piece);
-				}
-				return true;
-			});
-		}
-	}
+class PieceTreeSnapshot implements ITextSnapshot {
+	private _index = 0;
+
+	constructor(
+		private readonly _pieces: readonly SnapshotPiece[],
+		private readonly _BOM: string
+	) { }
 
 	read(): string | null {
-		if (this._pieces.length === 0) {
+		const piece = this._pieces[this._index];
+		if (!piece) {
 			if (this._index === 0) {
 				this._index++;
 				return this._BOM;
-			} else {
-				return null;
 			}
-		}
-
-		if (this._index > this._pieces.length - 1) {
 			return null;
 		}
 
-		if (this._index === 0) {
-			return this._BOM + this._tree.getPieceContent(this._pieces[this._index++]);
-		}
-		return this._tree.getPieceContent(this._pieces[this._index++]);
+		const text = piece.buffer.substring(piece.start, piece.end);
+		return this._index++ === 0 ? this._BOM + text : text;
 	}
 }
 
@@ -363,7 +344,21 @@ export class PieceTreeBase {
 	}
 
 	public createSnapshot(BOM: string): ITextSnapshot {
-		return new PieceTreeSnapshot(this, BOM);
+		const pieces: SnapshotPiece[] = [];
+		this.iterate(this.root, node => {
+			if (node !== SENTINEL) {
+				const piece = node.piece;
+				// Normalizing EOLs replaces the buffers, and edits can change their
+				// line starts. Capture the string and offsets now, but slice on read.
+				pieces.push({
+					buffer: this._buffers[piece.bufferIndex].buffer,
+					start: this.offsetInBuffer(piece.bufferIndex, piece.start),
+					end: this.offsetInBuffer(piece.bufferIndex, piece.end)
+				});
+			}
+			return true;
+		});
+		return new PieceTreeSnapshot(pieces, BOM);
 	}
 
 	public equal(other: PieceTreeBase): boolean {
@@ -1793,14 +1788,6 @@ export class PieceTreeBase {
 		}
 		const buffer = this._buffers[node.piece.bufferIndex];
 		const piece = node.piece;
-		const startOffset = this.offsetInBuffer(piece.bufferIndex, piece.start);
-		const endOffset = this.offsetInBuffer(piece.bufferIndex, piece.end);
-		const currentContent = buffer.buffer.substring(startOffset, endOffset);
-		return currentContent;
-	}
-
-	getPieceContent(piece: Piece) {
-		const buffer = this._buffers[piece.bufferIndex];
 		const startOffset = this.offsetInBuffer(piece.bufferIndex, piece.start);
 		const endOffset = this.offsetInBuffer(piece.bufferIndex, piece.end);
 		const currentContent = buffer.buffer.substring(startOffset, endOffset);
