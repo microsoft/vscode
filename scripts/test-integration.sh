@@ -99,7 +99,7 @@ while [[ $# -gt 0 ]]; do
 done
 
 # Known suite names (used for help text and validation)
-KNOWN_SUITES="api-folder api-workspace colorize terminal-suggest typescript markdown emmet git git-base ipynb notebook-renderers configuration-editing github-authentication copilot css html json"
+KNOWN_SUITES="api-folder api-workspace colorize terminal-suggest typescript markdown emmet git git-base merge-conflict ipynb notebook-renderers configuration-editing github-authentication copilot css html json"
 
 if $HELP; then
 	echo "Usage: $0 [options]"
@@ -328,6 +328,11 @@ suite_git_base() {
 	kill_app
 }
 
+suite_merge_conflict() {
+	pnpm run test-extension -l merge-conflict "${GREP_ARGS[@]}"
+	kill_app
+}
+
 suite_ipynb() {
 	pnpm run test-extension -l ipynb "${GREP_ARGS[@]}"
 	kill_app
@@ -383,6 +388,7 @@ should_run_suite markdown && add_suite markdown markdown 14 "Markdown tests" sui
 should_run_suite emmet && add_suite emmet emmet 21 "Emmet tests" suite_emmet
 should_run_suite git && add_suite git git 12 "Git tests" suite_git
 should_run_suite git-base && add_suite git-base git-base 5 "Git Base tests" suite_git_base
+should_run_suite merge-conflict && add_suite merge-conflict merge-conflict 5 "Merge Conflict tests" suite_merge_conflict
 should_run_suite ipynb && add_suite ipynb ipynb 5 "Ipynb tests" suite_ipynb
 should_run_suite notebook-renderers && add_suite notebook-renderers notebook-renderers 6 "Notebook Output tests" suite_notebook_renderers
 should_run_suite configuration-editing && add_suite configuration-editing configuration-editing 6 "Configuration editing tests" suite_configuration_editing
