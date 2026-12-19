@@ -624,6 +624,8 @@ export class AgentHostContribution extends Disposable implements IWorkbenchContr
 		this._instantiationService.invokeFunction(accessor => this._authRecovery.recover(accessor, protectedResource, {
 			authTokenCache: this._authTokenCache,
 			logPrefix: '[AgentHost]',
+			// The local agent host runs the same build as this window, so it reads an empty token for a service as "no credential" and not as a sign-out.
+			canDeclineCredential: true,
 			isCurrent: () => this._isAuthenticationCurrent(generation),
 			authenticate: request => this._authenticateIfCurrent(request, generation),
 		}, reason))

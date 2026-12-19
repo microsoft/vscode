@@ -14,7 +14,7 @@ import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/c
 import { runWithFakedTimers } from '../../../../base/test/common/virtualScheduling/index.js';
 import { NullLogService } from '../../../log/common/log.js';
 import type { AuthenticateParams, IAgent } from '../../common/agent.js';
-import { copilotEntraAuthorizationServer, copilotEntraClientId, copilotEntraDiscoveryResource, copilotEntraEmuAudience, copilotEntraM365Audience, copilotEntraResources } from '../../common/copilotEntraAuthentication.js';
+import { copilotEntraAuthorizationServer, copilotEntraClientId, copilotEntraDiscoveryResource, copilotEntraEmuAudience, copilotEntraM365Audience, copilotEntraResources, createCopilotEntraNoCredentialAnswer } from '../../common/copilotEntraAuthentication.js';
 import { AuthRequiredReason } from '../../common/state/sessionActions.js';
 import { AuthenticateTargetKind } from '../../common/state/sessionProtocol.js';
 import { AgentHostAuthenticationService } from '../../node/agentHostAuthenticationService.js';
@@ -405,6 +405,78 @@ suite('Copilot Entra authentication', () => {
 			identity: await f.acquire(identity),
 			storedAccount: f.authentication.getAuthCredential({ resource: copilotEntraDiscoveryResource, scopes: ['User.Read'] })?.accountId,
 		}, { reason: AuthRequiredReason.Expired, identity: { kind: 'identity', accountId: 'replacement', tenantId: 'tenant' }, storedAccount: 'replacement' });
+	});
+
+	test('an empty token keeps the account signed in only when it names the host\'s account and the host is waiting for that service credential', async () => {
+		const emu = tokenRequest();
+		const m365 = tokenRequest(copilotEntraM365Audience);
+		const emuResource = copilotEntraResources.get(copilotEntraEmuAudience)!;
+		const m365Resource = copilotEntraResources.get(copilotEntraM365Audience)!;
+		const signedIn = async () => {
+			const f = fixture();
+			await f.signIn();
+			let revoked = 0;
+			store.add(f.bridge.onDidRevoke(() => revoked++));
+			let authenticated = 0;
+			store.add(f.authentication.onDidAuthenticate(() => authenticated++));
+			const state = async () => ({
+				revoked, identity: (await f.acquire({ ...identity, accountId: 'selected', reason: 'renewal' })).kind,
+				askedFor: f.bridge.getProtectedResources().map(resource => resource.resource),
+			});
+			const refused = (params: AuthenticateParams) => f.authenticate(params).then(() => ({ refused: undefined, authenticated }), error => ({ refused: error.message, authenticated }));
+			return { ...f, state, refused };
+		};
+
+		const askedFor = await signedIn();
+		askedFor.acquire(emu);
+		const declined = await askedFor.authenticate(createCopilotEntraNoCredentialAnswer(emuResource, emu.scopes, 'selected'));
+
+		// The host rejects an empty token that names another account, and keeps the credential it holds.
+		const otherAccount = await signedIn();
+		otherAccount.acquire(emu);
+		otherAccount.acquire(m365);
+		await otherAccount.authenticate(otherAccount.credential(m365Resource, m365.scopes));
+		const otherAccountRefused = [
+			await otherAccount.refused(createCopilotEntraNoCredentialAnswer(emuResource, emu.scopes, 'other')),
+			await otherAccount.refused(createCopilotEntraNoCredentialAnswer(m365Resource, m365.scopes, 'other')),
+		];
+
+		// An empty token that names no account still signs the account out.
+		const unidentified = await signedIn();
+		unidentified.acquire(emu);
+		await unidentified.authenticate({ resource: emuResource, scopes: emu.scopes, token: '' });
+
+		// The host is also waiting for the identity credential here, and its empty token still signs the account out.
+		const identityEnded = await signedIn();
+		identityEnded.acquire(emu);
+		identityEnded.acquire({ ...identity, reason: 'forceInteractive' });
+		await identityEnded.authenticate({ resource: copilotEntraDiscoveryResource, scopes: ['User.Read'], token: '' });
+
+		const held = await signedIn();
+		held.acquire(m365);
+		await held.authenticate(held.credential(m365Resource, m365.scopes));
+		await held.authenticate(createCopilotEntraNoCredentialAnswer(m365Resource, m365.scopes, 'selected'));
+
+		const signedOut = await signedIn();
+		signedOut.acquire(emu);
+		await signedOut.authenticate({ resource: copilotEntraDiscoveryResource, scopes: ['User.Read'], token: '' });
+		await signedOut.authenticate({ resource: emuResource, scopes: emu.scopes, token: '' });
+
+		const ended = { revoked: 1, identity: 'unavailable', askedFor: [copilotEntraDiscoveryResource] };
+		const refused = { refused: 'Microsoft authentication requires the original account.', authenticated: 1 };
+		assert.deepStrictEqual({
+			declined, askedFor: await askedFor.state(), stillAnswered: askedFor.acquire(emu),
+			otherAccountRefused, otherAccount: await otherAccount.state(), otherAccountHeld: otherAccount.acquire(m365),
+			unidentified: await unidentified.state(), identityEnded: await identityEnded.state(), held: await held.state(), signedOut: await signedOut.state(),
+		}, {
+			declined: { authenticated: true },
+			askedFor: { revoked: 0, identity: 'identity', askedFor: [copilotEntraDiscoveryResource, emuResource] },
+			stillAnswered: { kind: 'unavailable' },
+			otherAccountRefused: [refused, refused],
+			otherAccount: { revoked: 0, identity: 'identity', askedFor: [copilotEntraDiscoveryResource, emuResource] },
+			otherAccountHeld: { kind: 'token', accountId: 'selected', accessToken: 'synthetic-resource-credential' },
+			unidentified: ended, identityEnded: ended, held: ended, signedOut: ended,
+		});
 	});
 
 	test('an expired credential stays quarantined until the same account supplies a replacement', async () => {

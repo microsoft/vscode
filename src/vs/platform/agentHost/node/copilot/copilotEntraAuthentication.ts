@@ -12,7 +12,7 @@ import { Disposable, toDisposable } from '../../../../base/common/lifecycle.js';
 import { getClaimsFromJWT } from '../../../../base/common/oauth.js';
 import { derived, observableValue, transaction, type IReader } from '../../../../base/common/observable.js';
 import type { AuthenticateParams } from '../../common/agent.js';
-import { copilotEntraAuthorizationServer, copilotEntraClientId, copilotEntraDiscoveryResource, copilotEntraResources } from '../../common/copilotEntraAuthentication.js';
+import { copilotEntraAuthorizationServer, copilotEntraClientId, copilotEntraDiscoveryResource, copilotEntraResources, isCopilotEntraNoCredentialAnswer } from '../../common/copilotEntraAuthentication.js';
 import { AuthRequiredReason, type AuthRequiredParams } from '../../common/state/sessionActions.js';
 import { AhpErrorCodes, ProtocolError } from '../../common/state/sessionProtocol.js';
 import type { ProtectedResourceMetadata } from '../../common/state/protocol/state.js';
@@ -99,6 +99,12 @@ export class CopilotEntraAuthentication extends Disposable {
 		}
 		this.validateAuthentication(params, resource);
 		if (!params.token) {
+			// A client sends an empty token that names the host's account when it has no credential for a Copilot service.
+			// If the host is still waiting for that credential, it stops waiting and the account stays signed in.
+			if (isCopilotEntraNoCredentialAnswer(params) && this._requirements.get().some(requirement => requirement.resource.resource === params.resource)) {
+				return true;
+			}
+			// Any other empty token signs the account out.
 			this.revoke(advertiseOnRevoke);
 			return true;
 		}
@@ -114,6 +120,9 @@ export class CopilotEntraAuthentication extends Disposable {
 		}
 		if (params.token) {
 			this.validateCredential(params, resource);
+		} else if (isCopilotEntraNoCredentialAnswer(params)) {
+			// The host rejects an empty token that names another account, as it rejects a credential from another account.
+			validateEntraAccount(params.accountId, this._authority.get()?.accountId);
 		}
 	}
 
