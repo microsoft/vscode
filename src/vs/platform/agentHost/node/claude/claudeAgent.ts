@@ -1745,6 +1745,9 @@ export class ClaudeAgent extends Disposable implements IAgent {
 				serverToolHost: this._serverToolHost,
 			});
 			await this._persistSessionOverlay(resource, owner.get(), chatSession, transport.kind);
+			if (chatSession.abortController.signal.aborted) {
+				throw new CancellationError();
+			}
 		} catch (err) {
 			this._deleteLiveChat(chatKey);
 			throw err;
