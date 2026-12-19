@@ -339,7 +339,7 @@ class InsertFinalNewLineParticipant extends NotebookSaveParticipant {
 	}
 }
 
-class CodeActionOnSaveParticipant implements IStoredFileWorkingCopySaveParticipant {
+export class CodeActionOnSaveParticipant implements IStoredFileWorkingCopySaveParticipant {
 	constructor(
 		@IConfigurationService private readonly configurationService: IConfigurationService,
 		@ILogService private readonly logService: ILogService,
@@ -393,13 +393,15 @@ class CodeActionOnSaveParticipant implements IStoredFileWorkingCopySaveParticipa
 			const nbDisposable = new DisposableStore();
 			progress.report({ message: localize('notebookSaveParticipants.notebookCodeActions', "Running 'Notebook' code actions") });
 			try {
-				const cell = notebookModel.cells[0];
-				const ref = await this.textModelService.createModelReference(cell.uri);
-				nbDisposable.add(ref);
+				const cell = getFirstCodeCell(notebookModel);
+				if (cell) {
+					const ref = await this.textModelService.createModelReference(cell.uri);
+					nbDisposable.add(ref);
 
-				const textEditorModel = ref.object.textEditorModel;
+					const textEditorModel = ref.object.textEditorModel;
 
-				await this.instantiationService.invokeFunction(CodeActionParticipantUtils.applyOnSaveGenericCodeActions, textEditorModel, notebookCodeActionsOnSave, excludedActions, progress, token);
+					await this.instantiationService.invokeFunction(CodeActionParticipantUtils.applyOnSaveGenericCodeActions, textEditorModel, notebookCodeActionsOnSave, excludedActions, progress, token);
+				}
 			} catch {
 				this.logService.error('Failed to apply notebook code action on save');
 			} finally {
@@ -456,6 +458,15 @@ class CodeActionOnSaveParticipant implements IStoredFileWorkingCopySaveParticipa
 	}
 }
 
+/**
+ * Notebook-level code actions (`notebook.*`) are requested against the text model of one cell, and code action
+ * providers are selected by that model's language. Use the first code cell so that a leading markdown cell
+ * doesn't hide the notebook from the providers of its language.
+ */
+function getFirstCodeCell(notebookModel: NotebookTextModel) {
+	return notebookModel.cells.find(cell => cell.cellKind === CellKind.Code);
+}
+
 export class CodeActionParticipantUtils {
 
 	static async checkAndRunFormatCodeAction(
@@ -473,13 +484,15 @@ export class CodeActionParticipantUtils {
 		let formatResult: boolean = false;
 		progress.report({ message: localize('notebookSaveParticipants.formatCodeActions', "Running 'Format' code actions") });
 		try {
-			const cell = notebookModel.cells[0];
-			const ref = await textModelService.createModelReference(cell.uri);
-			formatDisposable.add(ref);
-			const textEditorModel = ref.object.textEditorModel;
+			const cell = getFirstCodeCell(notebookModel);
+			if (cell) {
+				const ref = await textModelService.createModelReference(cell.uri);
+				formatDisposable.add(ref);
+				const textEditorModel = ref.object.textEditorModel;
 
-			const defaultFormatterExtId = configurationService.getValue<string | undefined>(NotebookSetting.defaultFormatter);
-			formatResult = await instantiationService.invokeFunction(CodeActionParticipantUtils.applyOnSaveFormatCodeAction, textEditorModel, new HierarchicalKind('notebook.format'), [], defaultFormatterExtId, progress, token);
+				const defaultFormatterExtId = configurationService.getValue<string | undefined>(NotebookSetting.defaultFormatter);
+				formatResult = await instantiationService.invokeFunction(CodeActionParticipantUtils.applyOnSaveFormatCodeAction, textEditorModel, new HierarchicalKind('notebook.format'), [], defaultFormatterExtId, progress, token);
+			}
 		} catch {
 			logService.error('Failed to apply notebook format action on save');
 		} finally {
