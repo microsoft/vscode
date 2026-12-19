@@ -7,9 +7,12 @@ import { localize } from '../../../../nls.js';
 import * as DOM from '../../../../base/browser/dom.js';
 import { Event } from '../../../../base/common/event.js';
 import { ITableContextMenuEvent, ITableEvent, ITableRenderer, ITableVirtualDelegate } from '../../../../base/browser/ui/table/table.js';
-import { Disposable, DisposableStore } from '../../../../base/common/lifecycle.js';
+import { Disposable, DisposableStore, MutableDisposable } from '../../../../base/common/lifecycle.js';
 import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
 import { IOpenEvent, IWorkbenchTableOptions, WorkbenchTable } from '../../../../platform/list/browser/listService.js';
+import { HoverStyle, IHoverWidget } from '../../../../base/browser/ui/hover/hover.js';
+import { IHoverDelegate } from '../../../../base/browser/ui/hover/hoverDelegate.js';
+import { generateUuid } from '../../../../base/common/uuid.js';
 import { HighlightedLabel } from '../../../../base/browser/ui/highlightedlabel/highlightedLabel.js';
 import { compareMarkersByUri, Marker, MarkerTableItem, ResourceMarkers } from './markersModel.js';
 import { MarkerSeverity } from '../../../../platform/markers/common/markers.js';
@@ -30,7 +33,7 @@ import { IContextKeyService } from '../../../../platform/contextkey/common/conte
 import { Range } from '../../../../editor/common/core/range.js';
 import { unsupportedSchemas } from '../../../../platform/markers/common/markerService.js';
 import Severity from '../../../../base/common/severity.js';
-import { IHoverService } from '../../../../platform/hover/browser/hover.js';
+import { IHoverService, WorkbenchHoverDelegate } from '../../../../platform/hover/browser/hover.js';
 import { IListElementRenderDetails } from '../../../../base/browser/ui/list/list.js';
 
 const $ = DOM.$;
@@ -130,8 +133,10 @@ class MarkerCodeColumnRenderer implements ITableRenderer<MarkerTableItem, IMarke
 	static readonly TEMPLATE_ID = 'code';
 
 	readonly templateId: string = MarkerCodeColumnRenderer.TEMPLATE_ID;
+	private readonly hoverLifecycle = { groupId: generateUuid() };
 
 	constructor(
+		private readonly linkHoverDelegate: IHoverDelegate,
 		@IHoverService private readonly hoverService: IHoverService,
 		@IOpenerService private readonly openerService: IOpenerService
 	) { }
@@ -148,7 +153,7 @@ class MarkerCodeColumnRenderer implements ITableRenderer<MarkerTableItem, IMarke
 		const codeLabel = templateDisposables.add(new HighlightedLabel(codeColumn));
 		codeLabel.element.classList.add('code-label');
 
-		const codeLink = templateDisposables.add(new Link(codeColumn, { href: '', label: '' }, {}, this.hoverService, this.openerService));
+		const codeLink = templateDisposables.add(new Link(codeColumn, { href: '', label: '' }, { hoverDelegate: this.linkHoverDelegate }, this.hoverService, this.openerService));
 
 		return { codeColumn, sourceLabel, codeLabel, codeLink, templateDisposables, elementDisposables };
 	}
@@ -157,29 +162,45 @@ class MarkerCodeColumnRenderer implements ITableRenderer<MarkerTableItem, IMarke
 		templateData.codeColumn.classList.remove('code-label');
 		templateData.codeColumn.classList.remove('code-link');
 
-		if (element.marker.source && element.marker.code) {
-			if (typeof element.marker.code === 'string') {
-				templateData.codeColumn.classList.add('code-label');
-				templateData.codeColumn.title = `${element.marker.source} (${element.marker.code})`;
-				templateData.sourceLabel.set(element.marker.source, element.sourceMatches);
-				templateData.codeLabel.set(element.marker.code, element.codeMatches);
-			} else {
-				templateData.codeColumn.classList.add('code-link');
-				templateData.codeColumn.title = `${element.marker.source} (${element.marker.code.value})`;
-				templateData.sourceLabel.set(element.marker.source, element.sourceMatches);
-
-				const codeLinkLabel = templateData.elementDisposables.add(new HighlightedLabel($('.code-link-label')));
-				codeLinkLabel.set(element.marker.code.value, element.codeMatches);
-
-				templateData.codeLink.link = {
-					href: element.marker.code.target.toString(true),
-					title: element.marker.code.target.toString(true),
-					label: codeLinkLabel.element,
-				};
-			}
-		} else {
-			templateData.codeColumn.title = '';
+		const { source, code } = element.marker;
+		const value = typeof code === 'string' ? code : code?.value ?? '';
+		if (!code || (!value && !source)) {
 			templateData.sourceLabel.set('-');
+			return;
+		}
+
+		const title = source ? `${source} (${value})` : value;
+		templateData.sourceLabel.set(source, element.sourceMatches);
+		const hoverTarget = typeof code === 'string' ? templateData.codeColumn : source && templateData.sourceLabel.element;
+		if (hoverTarget) {
+			// A row can be reused while the pointer is still over the code.
+			const hoverId = generateUuid();
+			const hover = templateData.elementDisposables.add(new MutableDisposable<IHoverWidget>());
+			templateData.elementDisposables.add(DOM.addDisposableListener(hoverTarget, DOM.EventType.MOUSE_ENTER, e => {
+				const newHover = this.hoverService.showDelayedHover({
+					id: hoverId,
+					content: title,
+					target: { targetElements: [hoverTarget], x: e.x + 10 },
+					style: HoverStyle.Mouse,
+					persistence: { hideOnKeyDown: true }
+				}, this.hoverLifecycle);
+				// Re-entering while Alt is held can leave the current hover locked and reject the request.
+				if (newHover) {
+					hover.value = newHover;
+				}
+			}));
+		}
+
+		if (typeof code === 'string') {
+			templateData.codeColumn.classList.add('code-label');
+			templateData.codeLabel.set(value, element.codeMatches);
+		} else {
+			templateData.codeColumn.classList.add('code-link');
+			const codeLinkLabel = templateData.elementDisposables.add(new HighlightedLabel($('.code-link-label')));
+			codeLinkLabel.set(value, element.codeMatches);
+
+			const href = code.target.toString(true);
+			templateData.codeLink.link = { href, title: `${title}\n${href}`, label: codeLinkLabel.element };
 		}
 	}
 
@@ -297,6 +318,19 @@ export class MarkersTable extends Disposable implements IProblemsWidget {
 	) {
 		super();
 
+		const modifierKeys = DOM.ModifierKeyEmitter.getInstance();
+		const linkHoverDelegate = this._register(this.instantiationService.createInstance(WorkbenchHoverDelegate, 'element', {
+			// While Alt locks the previous hover, an instant request for the next link would be rejected.
+			get instantHover() { return !modifierKeys.keyStatus.altKey; }
+		}, ({ target, position }) => {
+			const link = DOM.isHTMLElement(target) ? target : target.targetElements[0];
+			return {
+				// Adjacent links can have identical text and URLs while the previous hover is still visible.
+				id: generateUuid(),
+				// The inline link can extend beyond the visible part of the Code cell.
+				position: { ...position, clippingElement: link.parentElement ?? undefined }
+			};
+		}));
 		this.table = this._register(this.instantiationService.createInstance(WorkbenchTable,
 			'Markers',
 			this.container,
@@ -346,7 +380,7 @@ export class MarkersTable extends Disposable implements IProblemsWidget {
 			],
 			[
 				this.instantiationService.createInstance(MarkerSeverityColumnRenderer, this.markersViewModel),
-				this.instantiationService.createInstance(MarkerCodeColumnRenderer),
+				this.instantiationService.createInstance(MarkerCodeColumnRenderer, linkHoverDelegate),
 				this.instantiationService.createInstance(MarkerMessageColumnRenderer),
 				this.instantiationService.createInstance(MarkerFileColumnRenderer),
 				this.instantiationService.createInstance(MarkerSourceColumnRenderer),
