@@ -132,17 +132,25 @@ suite('MarkersView', () => {
 
 		const show = stub(hoverService, 'showDelayedHover');
 		disposables.add(toDisposable(() => show.restore()));
-		const cells = view.element.querySelectorAll<HTMLElement>('.code');
-		assert.strictEqual(cells.length, 2);
-		for (const [index, cell] of cells.entries()) {
+		const cells = Array.from(view.element.querySelectorAll<HTMLElement>('.code'));
+		const requestCounts = cells.map(cell => {
 			cell.dispatchEvent(new MouseEvent('mouseenter'));
-			assert.strictEqual(show.callCount, index + 1);
-			const [options] = show.lastCall.args;
-			assert.strictEqual(options.content, 'IDE0270');
-			assert.ok(!(options.target instanceof HTMLElement) && options.target.targetElements[0] === cell);
-		}
+			return show.callCount;
+		});
+		const calls = show.getCalls().map(call => call.args);
+		const requests = calls.map(([{ content, target }]) => ({
+			content,
+			targetCell: target instanceof HTMLElement ? 'direct element' : cells.indexOf(target.targetElements[0])
+		}));
+		assert.deepStrictEqual({ requestCounts, requests }, {
+			requestCounts: [1, 2],
+			requests: [
+				{ content: 'IDE0270', targetCell: 0 },
+				{ content: 'IDE0270', targetCell: 1 }
+			]
+		});
 
-		const [[first, firstGroup], [second, secondGroup]] = show.getCalls().map(call => call.args);
+		const [[first, firstGroup], [second, secondGroup]] = calls;
 		assert.ok(firstGroup.groupId);
 		assert.strictEqual(secondGroup.groupId, firstGroup.groupId);
 		assert.notStrictEqual(second.id, first.id);
@@ -190,20 +198,22 @@ suite('MarkersView', () => {
 			{ source: 'C#', code: undefined, target: undefined, content: undefined },
 			{ source: undefined, code: 'IDE0270', target: '.code', content: 'IDE0270' }
 		]) {
+			const scenario = content ?? (code ? 'linked code without a source' : 'no code');
 			const previous = show.lastCall?.returnValue;
 			show.resetHistory();
 			await update(view, markerService, resources[0], 'first', { source, code });
-			assert.ok(!previous || previous.isDisposed);
-			assert.strictEqual(show.callCount, 0);
+			assert.ok(!previous || previous.isDisposed, `Previous hover should be disposed when switching to ${scenario}`);
+			assert.strictEqual(show.callCount, 0, `Updating to ${scenario} should not request a hover`);
 
 			const cell = view.element.querySelector<HTMLElement>('.code')!;
 			cell.dispatchEvent(new MouseEvent('mouseenter'));
 			cell.querySelector('.source-label')!.dispatchEvent(new MouseEvent('mouseenter'));
-			assert.strictEqual(show.callCount, target ? 1 : 0);
+			assert.strictEqual(show.callCount, target ? 1 : 0, `Expected ${target ?? 'no delayed hover'} for ${scenario}`);
 			if (target) {
 				const [options] = show.firstCall.args;
 				assert.strictEqual(options.content, content);
-				assert.ok(!(options.target instanceof HTMLElement) && options.target.targetElements[0] === view.element.querySelector(target));
+				assert.ok(!(options.target instanceof HTMLElement), `Expected a mouse hover target for ${scenario}`);
+				assert.ok(options.target.targetElements[0] === view.element.querySelector(target), `Expected hover on ${target} for ${scenario}`);
 			}
 		}
 	});
@@ -250,19 +260,20 @@ suite('MarkersView', () => {
 		await timeout(300);
 		links[0].dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
 		await timeout(299);
-		assert.strictEqual(show.callCount, 0);
+		assert.strictEqual(show.callCount, 0, 'The first link should wait for the hover delay');
 		await timeout(1);
-		assert.strictEqual(show.callCount, 1);
+		assert.strictEqual(show.callCount, 1, 'The first link should request a hover after 300 ms');
 
 		links[0].dispatchEvent(new MouseEvent('mouseleave', { relatedTarget: links[1] }));
 		links[1].dispatchEvent(new MouseEvent('mouseover', { bubbles: true, relatedTarget: links[0] }));
 		await timeout(0);
-		assert.strictEqual(show.callCount, 2);
+		assert.strictEqual(show.callCount, 2, 'Moving to the second link should request its hover immediately');
 		const [first, second] = show.getCalls().map(call => call.args[0]);
 		assert.strictEqual(first.content, 'IDE0270\nhttps://example.com/IDE0270');
 		assert.strictEqual(second.content, first.content);
 		assert.notStrictEqual(second.id, first.id);
-		assert.ok(!(second.target instanceof HTMLElement) && second.target.targetElements[0] === links[1]);
+		assert.ok(!(second.target instanceof HTMLElement), 'Expected a hover target with target elements');
+		assert.ok(second.target.targetElements[0] === links[1], 'The second hover should be anchored to the second link');
 	}));
 
 	for (const source of [undefined, 'C#']) {
