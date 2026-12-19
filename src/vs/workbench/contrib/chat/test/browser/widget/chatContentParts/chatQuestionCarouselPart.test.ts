@@ -27,6 +27,8 @@ import { IChatInputSuggestionService } from '../../../../common/sessionObserver/
 import { CHAT_QUESTION_ANSWER_SCHEME } from '../../../../browser/widget/chatContentParts/chatQuestionAnswerEditor.js';
 import { AgentHostAutoReplyAnswer } from '../../../../../../../platform/agentHost/common/agentHostSchema.js';
 import { IAccessibilityService } from '../../../../../../../platform/accessibility/common/accessibility.js';
+import { IClipboardService } from '../../../../../../../platform/clipboard/common/clipboardService.js';
+import { TestClipboardService } from '../../../../../../../platform/clipboard/test/common/testClipboardService.js';
 import { TestAccessibilityService } from '../../../../../../../platform/accessibility/test/common/testAccessibilityService.js';
 import { IHoverService } from '../../../../../../../platform/hover/browser/hover.js';
 import { NullHoverService } from '../../../../../../../platform/hover/test/browser/nullHoverService.js';
@@ -243,7 +245,7 @@ suite('ChatQuestionCarouselPart', () => {
 					const element = widget.domNode.querySelector(selector)!;
 					return {
 						breaks: element.querySelectorAll('br').length,
-						items: [...element.querySelectorAll('li')].map(item => item.textContent),
+						items: [...element.querySelectorAll('li:not(.action-item)')].map(item => item.textContent),
 					};
 				}),
 				codeBlocks,
@@ -253,6 +255,69 @@ suite('ChatQuestionCarouselPart', () => {
 					items: ['First item', 'Second item'],
 				})),
 				codeBlocks: Array<string>(3).fill('first code line\nsecond code line'),
+			});
+		});
+
+		test('copies each question code block without fences or surrounding markdown', async () => {
+			const clipboard = new TestClipboardService();
+			const commands = ["printf 'copy-test\\n'", '  printf "<>&\t"\n    printf "second line"  ', 'echo $(pwd)'];
+			const message = `Review **these commands**:\n\n\`\`\`bash\n${commands[0]}\n\`\`\`\n\n\`\`\`\n${commands[1]}\n\`\`\`\n\n\`\`\`bash\n${commands[2]}\n\`\`\``;
+			const carousel = createMockCarousel([{
+				id: 'q1', type: 'text', title: 'Question',
+				message: `Question ${message}`,
+				detailedMessage: new MarkdownString(`Detailed ${message}`, { supportThemeIcons: true }),
+			}]);
+			carousel.message = new MarkdownString(`Carousel ${message}`, { supportThemeIcons: true });
+			createWidget(carousel, undefined, mainWindow.document.body, instantiationService => {
+				instantiationService.stub(IClipboardService, clipboard);
+			});
+
+			const copied: string[] = [];
+			for (const button of widget.domNode.querySelectorAll<HTMLElement>('.chat-question-code-block-actions .action-label')) {
+				button.click();
+				copied.push(await clipboard.readText());
+			}
+			assert.deepStrictEqual({ copied, submittedAnswers }, {
+				copied: Array.from({ length: 3 }, () => commands).flat(),
+				submittedAnswers: null,
+			});
+		});
+
+		test('keeps copy actions after syntax highlighting and makes them keyboard operable', async () => {
+			const clipboard = new TestClipboardService();
+			const command = "printf 'copy-test\\n'";
+			const carousel = createMockCarousel([{
+				id: 'q1', type: 'text', title: 'Question',
+				message: `\`\`\`bash\n${command}\n\`\`\``,
+			}]);
+			createWidget(carousel, undefined, mainWindow.document.body, instantiationService => {
+				instantiationService.stub(IClipboardService, clipboard);
+				instantiationService.get(IMarkdownRendererService).setDefaultCodeBlockRenderer({
+					renderCodeBlock: async () => {
+						const highlighted = mainWindow.document.createElement('span');
+						highlighted.textContent = 'Highlighted presentation';
+						return highlighted;
+					},
+				});
+			});
+			await new Promise<void>(resolve => mainWindow.requestAnimationFrame(() => resolve()));
+
+			const button = widget.domNode.querySelector<HTMLElement>('.chat-question-code-block-actions .action-label')!;
+			button.focus();
+			button.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', keyCode: 13, bubbles: true, cancelable: true }));
+			button.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', keyCode: 13, bubbles: true, cancelable: true }));
+			assert.deepStrictEqual({
+				codePresentation: widget.domNode.querySelector('.code')?.textContent,
+				focused: mainWindow.document.activeElement === button,
+				label: button.getAttribute('aria-label'),
+				copied: await clipboard.readText(),
+				submittedAnswers,
+			}, {
+				codePresentation: 'Highlighted presentation',
+				focused: true,
+				label: 'Copy Code',
+				copied: command,
+				submittedAnswers: null,
 			});
 		});
 
