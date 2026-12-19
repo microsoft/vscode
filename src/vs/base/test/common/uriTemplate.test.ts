@@ -456,6 +456,35 @@ suite('UriTemplate', () => {
 		testResolution('{&defined,undef,null,empty}', variables, '&defined=value&undef=&null=&empty=');
 	});
 
+	test('empty maps are treated as undefined', () => {
+		// RFC 6570 section 2.3: a map with no members is undefined
+		const variables = { x: '1024', y: '768', empty_keys: {} };
+
+		// Simple string, reserved and fragment expansion
+		testResolution('{empty_keys}', variables, '');
+		testResolution('{x,empty_keys}', variables, '1024');
+		testResolution('{+x,empty_keys*}', variables, '1024');
+		testResolution('{#empty_keys}', variables, '');
+		testResolution('{#empty_keys*}', variables, '');
+		testResolution('{#x,empty_keys}', variables, '#1024');
+
+		// Label expansion
+		testResolution('X{.empty_keys}', variables, 'X');
+		testResolution('X{.empty_keys*}', variables, 'X');
+
+		// Path-style parameters
+		testResolution('{;empty_keys}', variables, '');
+		testResolution('{;empty_keys*}', variables, '');
+		testResolution('{;x,empty_keys*,y}', variables, ';x=1024;y=768');
+
+		// Form-style query and continuation
+		testResolution('{?empty_keys}', variables, '');
+		testResolution('{?empty_keys*}', variables, '');
+		testResolution('{?x,empty_keys*,y}', variables, '?x=1024&y=768');
+		testResolution('{&empty_keys*}', variables, '');
+		testResolution('?fixed=yes{&x,empty_keys}', variables, '?fixed=yes&x=1024');
+	});
+
 	test('complex templates', () => {
 		// Test more complex template combinations
 		const variables = {
