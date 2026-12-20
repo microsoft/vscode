@@ -10350,6 +10350,49 @@ suite('CopilotAgentSession', () => {
 		});
 	});
 
+	test('automatic compaction preserves usage-event tokens when completion only reports credits', async () => {
+		const { session, mockSession, signals } = await createAgentSession(disposables);
+
+		session.resetTurnState('turn-compaction-token-fallback');
+		mockSession.fire('assistant.usage', {
+			model: 'claude-sonnet-4.6',
+			inputTokens: 10,
+			outputTokens: 20,
+			copilotUsage: { totalNanoAiu: 500_000_000 },
+		} as unknown as SessionEventPayload<'assistant.usage'>['data']);
+		mockSession.fire('assistant.usage', {
+			model: 'claude-sonnet-4.6',
+			inputTokens: 100,
+			outputTokens: 5,
+			apiCallId: 'compaction-token-call',
+			interactionType: 'conversation-compaction',
+		} as unknown as SessionEventPayload<'assistant.usage'>['data']);
+		mockSession.fire('session.compaction_complete', {
+			success: true,
+			compactionTokensUsed: {
+				model: 'claude-sonnet-4.6',
+				copilotUsage: { totalNanoAiu: 250_000_000 },
+			},
+		} as unknown as SessionEventPayload<'session.compaction_complete'>['data']);
+		await timeout(0);
+
+		const usage = (getActions(signals).filter(action => action.type === ActionType.ChatUsage) as ChatUsageAction[]).at(-1)?.usage;
+		const meta = usage?._meta as UsageInfoMeta | undefined;
+		assert.deepStrictEqual({
+			context: [usage?.inputTokens, usage?.outputTokens],
+			turnTokens: meta?.turnTokenTotals,
+			directTokens: meta?.directTurnTokenTotals,
+			credits: meta?.copilotUsage?.totalNanoAiu,
+			directCredits: meta?.directCopilotUsage?.totalNanoAiu,
+		}, {
+			context: [10, 20],
+			turnTokens: [{ model: 'claude-sonnet-4.6', inputTokens: 110, cachedTokens: 0, outputTokens: 25 }],
+			directTokens: [{ model: 'claude-sonnet-4.6', inputTokens: 110, cachedTokens: 0, outputTokens: 25 }],
+			credits: 750_000_000,
+			directCredits: 750_000_000,
+		});
+	});
+
 	test('failed compaction does not report credits', async () => {
 		const { session, mockSession, signals } = await createAgentSession(disposables);
 
