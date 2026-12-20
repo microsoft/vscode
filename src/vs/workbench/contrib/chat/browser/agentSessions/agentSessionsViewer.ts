@@ -14,7 +14,7 @@ import { ICompressedTreeNode } from '../../../../../base/browser/ui/tree/compres
 import { ICompressibleKeyboardNavigationLabelProvider, ICompressibleTreeRenderer } from '../../../../../base/browser/ui/tree/objectTree.js';
 import { ITreeNode, ITreeElementRenderDetails, IAsyncDataSource, ITreeSorter, ITreeDragAndDrop, ITreeDragOverReaction } from '../../../../../base/browser/ui/tree/tree.js';
 import { Disposable, DisposableStore, IDisposable, MutableDisposable, toDisposable } from '../../../../../base/common/lifecycle.js';
-import { AgentSessionSection, AgentSessionStatus, getAgentChangesSummary, hasValidDiff, IAgentSession, IAgentSessionSection, IAgentSessionShowLess, IAgentSessionShowMore, IAgentSessionsModel, isAgentSession, isAgentSessionChild, isAgentSessionSection, isAgentSessionShowLess, isAgentSessionShowMore, isAgentSessionsModel, isSessionInProgressStatus } from './agentSessionsModel.js';
+import { AgentSessionSection, AgentSessionStatus, getNonEmptyAgentChangesSummary, IAgentSession, IAgentSessionSection, IAgentSessionShowLess, IAgentSessionShowMore, IAgentSessionsModel, isAgentSession, isAgentSessionChild, isAgentSessionSection, isAgentSessionShowLess, isAgentSessionShowMore, isAgentSessionsModel, isSessionInProgressStatus } from './agentSessionsModel.js';
 import { IconLabel } from '../../../../../base/browser/ui/iconLabel/iconLabel.js';
 import { ThemeIcon, themeColorFromId } from '../../../../../base/common/themables.js';
 import { Codicon } from '../../../../../base/common/codicons.js';
@@ -451,27 +451,13 @@ export class AgentSessionRenderer extends Disposable implements ICompressibleTre
 		const hasBadge = this.renderBadge(session, template);
 
 		// Diff information
-		let hasDiff = false;
-		const { changes: diff } = session.element;
-		if (!isSessionInProgressStatus(session.element.status) && diff && hasValidDiff(diff)) {
-			if (this.renderDiff(session, template)) {
-				hasDiff = true;
-			}
-		}
+		const { changes, providerType } = session.element;
+		const hasDiff = !isSessionInProgressStatus(session.element.status) && this.renderDiff(changes, template);
 
-		let hasAgentSessionChanges = false;
-		if (
-			session.element.providerType === AgentSessionProviders.Background ||
-			session.element.providerType === AgentSessionProviders.Cloud
-		) {
-			// Background and Cloud agents provide the list of changes directly,
-			// so we have to use the list of changes to determine whether to show
-			// the "View All Changes" action
-			hasAgentSessionChanges = Array.isArray(diff) && diff.length > 0;
-		} else {
-			hasAgentSessionChanges = hasDiff;
-		}
-
+		// Background and Cloud need actual files for "View All Changes".
+		const hasAgentSessionChanges = providerType === AgentSessionProviders.Background || providerType === AgentSessionProviders.Cloud
+			? Array.isArray(changes) && changes.length > 0
+			: hasDiff;
 		ChatContextKeys.hasAgentSessionChanges.bindTo(template.contextKeyService).set(hasAgentSessionChanges);
 
 
@@ -595,13 +581,9 @@ export class AgentSessionRenderer extends Disposable implements ICompressibleTre
 		}
 	}
 
-	private renderDiff(session: ITreeNode<IAgentSession, FuzzyScore>, template: IAgentSessionItemTemplate): boolean {
-		const diff = getAgentChangesSummary(session.element.changes);
-		if (!diff) {
-			return false;
-		}
-
-		if (diff.insertions === 0 && diff.deletions === 0) {
+	private renderDiff(changes: IAgentSession['changes'], template: IAgentSessionItemTemplate): boolean {
+		const diff = getNonEmptyAgentChangesSummary(changes);
+		if (!diff || (diff.insertions === 0 && diff.deletions === 0)) {
 			return false;
 		}
 

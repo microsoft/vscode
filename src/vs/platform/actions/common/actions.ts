@@ -295,7 +295,7 @@ export class MenuId {
 	static readonly ChatMessageTitle = new MenuId('ChatMessageTitle');
 	static readonly ChatWelcomeContext = new MenuId('ChatWelcomeContext');
 	static readonly ChatMessageFooter = new MenuId('ChatMessageFooter');
-	/** The Share menu in {@link ChatMessageFooter}, such as Copy. A single action shows as its own button. */
+	/** The Share menu in {@link ChatMessageFooter}, next to Copy, such as Continue on Web. A single action shows as its own button. */
 	static readonly ChatMessageFooterShare = new MenuId('ChatMessageFooterShare');
 	static readonly ChatSubagentContent = new MenuId('ChatSubagentContent');
 	static readonly ChatExecute = new MenuId('ChatExecute');

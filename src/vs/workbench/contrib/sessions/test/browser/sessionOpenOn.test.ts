@@ -123,8 +123,8 @@ suite('Continue on', () => {
 		const continuable = (providerId: string, scheme: string) => ({ 'sessions.continuableRemoteProviderIds': [providerId], 'sessions.continuableRemoteSessionTypes': [scheme] });
 
 		// Whether the window is a web page is a constant of the platform. The web app already shows the session, and has no local sessions.
-		// The last response's toolbar shows them in its Share menu, after Copy.
-		const footerWeb = isWeb ? [] : ['ChatMessageFooterShare Continue on Web 2_continueOn 1 globe'];
+		// The last response's toolbar shows them in its Share menu, right of Copy.
+		const footerWeb = isWeb ? [] : ['ChatMessageFooterShare Continue on Web navigation 1 globe'];
 		const everywhere = [
 			'SessionItemContextMenu Continue on navigation 2',
 			'SessionsSessionHeaderContext Continue on secondary/4_pin 15',
@@ -132,7 +132,7 @@ suite('Continue on', () => {
 			'AgentSessionsContext Continue on navigation 4',
 			'EditorTitle Continue on 3_open 5',
 			...footerWeb,
-			'ChatMessageFooterShare Continue on Mobile 2_continueOn 2 device-mobile',
+			'ChatMessageFooterShare Continue on Mobile navigation 2 device-mobile',
 		];
 		const webOnly = isWeb ? [] : [
 			'SessionItemContextMenu Continue on Web navigation 2',

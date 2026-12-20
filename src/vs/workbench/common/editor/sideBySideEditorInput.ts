@@ -192,6 +192,10 @@ export class SideBySideEditorInput extends EditorInput implements ISideBySideEdi
 		return this.primary.isSaving();
 	}
 
+	override joinPendingSave(): Promise<void> | undefined {
+		return this.primary.joinPendingSave();
+	}
+
 	override async save(group: GroupIdentifier, options?: ISaveOptions): Promise<EditorInput | IUntypedEditorInput | undefined> {
 		const primarySaveResult = await this.primary.save(group, options);
 

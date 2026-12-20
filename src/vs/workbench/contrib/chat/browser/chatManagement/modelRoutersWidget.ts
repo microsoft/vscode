@@ -5,20 +5,21 @@
 
 import './media/modelRoutersWidget.css';
 import * as DOM from '../../../../../base/browser/dom.js';
-import { IContextMenuDelegate } from '../../../../../base/browser/contextmenu.js';
+import { IContextMenuDelegate, IContextMenuProvider } from '../../../../../base/browser/contextmenu.js';
 import { ActionBar } from '../../../../../base/browser/ui/actionbar/actionbar.js';
 import { status } from '../../../../../base/browser/ui/aria/aria.js';
-import { Button } from '../../../../../base/browser/ui/button/button.js';
+import { Button, ButtonWithDropdown } from '../../../../../base/browser/ui/button/button.js';
+import { IHoverDelegate } from '../../../../../base/browser/ui/hover/hoverDelegate.js';
+import { createInstantHoverDelegate } from '../../../../../base/browser/ui/hover/hoverDelegateFactory.js';
 import { InputBox } from '../../../../../base/browser/ui/inputbox/inputBox.js';
 import { IListVirtualDelegate } from '../../../../../base/browser/ui/list/list.js';
 import { DomScrollableElement } from '../../../../../base/browser/ui/scrollbar/scrollableElement.js';
-import { Switch } from '../../../../../base/browser/ui/toggle/switch.js';
 import { RenderIndentGuides } from '../../../../../base/browser/ui/tree/abstractTree.js';
 import { ITreeNode, ITreeRenderer, ObjectTreeElementCollapseState } from '../../../../../base/browser/ui/tree/tree.js';
 import { Action, Separator } from '../../../../../base/common/actions.js';
 import { Codicon } from '../../../../../base/common/codicons.js';
 import { getErrorMessage, onUnexpectedError } from '../../../../../base/common/errors.js';
-import { Disposable, DisposableStore, disposeIfDisposable, MutableDisposable } from '../../../../../base/common/lifecycle.js';
+import { Disposable, DisposableStore, disposeIfDisposable, MutableDisposable, toDisposable } from '../../../../../base/common/lifecycle.js';
 import { basename, isEqual } from '../../../../../base/common/resources.js';
 import { ScrollbarVisibility } from '../../../../../base/common/scrollable.js';
 import { ThemeIcon } from '../../../../../base/common/themables.js';
@@ -26,7 +27,6 @@ import { isDefined } from '../../../../../base/common/types.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { localize } from '../../../../../nls.js';
 import { ModelRouterSkillName } from '../../../../../platform/agentHost/common/modelRouterConfig.js';
-import { ModelRouterSwitching } from '../../../../../platform/agentHost/common/modelRouter.js';
 import { COPILOT_CLI_AGENT_PROVIDER_ID } from '../../../../../platform/agentHost/common/agent.js';
 import { ICommandService } from '../../../../../platform/commands/common/commands.js';
 import { IContextMenuService, IContextViewService } from '../../../../../platform/contextview/browser/contextView.js';
@@ -46,12 +46,35 @@ import type { ModelRouterOpenResult } from './modelRoutersEditorInput.js';
 import { IOpenedModelRouter, IModelRouterItem, ModelRoutersViewModel } from './modelRoutersViewModel.js';
 
 const $ = DOM.$;
-const ROUTER_ROW_HEIGHT = 48;
+const ROUTER_ROW_HEIGHT = 62;
 const ROUTE_ROW_HEIGHT = 44;
 const ROUTER_TEMPLATE_ID = 'modelRouter';
 const ROUTE_TEMPLATE_ID = 'modelRouterRoute';
 /** The page is padded on its right as much as the editor pads it on its left. */
 const PADDING_RIGHT = 24;
+/** The room the routers keep in a page too short for what is above them, which then scrolls. */
+const MIN_TREE_HEIGHT = 3 * ROUTER_ROW_HEIGHT;
+
+/**
+ * Makes `viewport` scroll with the workbench's scrollbar, which sits in the page's right padding rather than over
+ * what the page holds. `sync` brings the scrollbar up to date once the viewport, or what it holds, has changed size.
+ */
+function appendScrollable(parent: HTMLElement, viewport: HTMLElement, className: string, store: DisposableStore): { readonly element: HTMLElement; sync(): void } {
+	const scrollable = store.add(new DomScrollableElement(viewport, { horizontal: ScrollbarVisibility.Hidden, vertical: ScrollbarVisibility.Auto, useShadows: false, className }));
+	parent.appendChild(scrollable.getDomNode());
+	// The viewport still scrolls natively, by touch, by the paging keys and to reveal the focus; the stylesheet hides its native scrollbar.
+	viewport.style.overflowY = 'auto';
+	// The scrollbar follows where the browser scrolled to. Measuring first would put back an offset that a shorter page no longer has.
+	const sync = () => {
+		const scrollTop = viewport.scrollTop;
+		scrollable.scanDomNode();
+		scrollable.setScrollPosition({ scrollTop });
+	};
+	store.add(DOM.addDisposableListener(viewport, DOM.EventType.SCROLL, sync));
+	return { element: scrollable.getDomNode(), sync };
+}
+/** How many routers there are before the page offers to search them. Fewer are all in sight. */
+const SEARCH_MIN_ROUTERS = 4;
 
 interface IModelRouterEntry {
 	readonly type: 'router';
@@ -90,7 +113,9 @@ function getDetail(entry: ModelRouterTreeEntry): string {
 }
 
 function getAriaLabel(entry: ModelRouterTreeEntry): string {
-	return [getLabel(entry), getDetail(entry)].filter(Boolean).join('. ');
+	// A router's row says when its chats can move to another route, as it does to the eye.
+	const switching = entry.type === 'router' && entry.item.switching === 'auto' ? localize('modelRouters.accessibleSwitchingOn', "Route switching on") : undefined;
+	return [getLabel(entry), switching, getDetail(entry)].filter(Boolean).join('. ');
 }
 
 class ModelRouterTreeDelegate implements IListVirtualDelegate<ModelRouterTreeEntry> {
@@ -103,68 +128,105 @@ class ModelRouterTreeDelegate implements IListVirtualDelegate<ModelRouterTreeEnt
 	}
 }
 
-/** A row of the tree: a name over a line of detail. */
-interface IModelRouterRowTemplate {
-	readonly container: HTMLElement;
-	readonly label: HTMLElement;
-	readonly detail: HTMLElement;
+/** A line that is cut short says the rest when it is hovered. */
+function setText(element: HTMLElement, text: string, store: DisposableStore, hoverService: IHoverService): void {
+	element.textContent = text;
+	if (text) {
+		store.add(hoverService.setupDelayedHoverAtMouse(element, { content: text }));
+	}
+}
+
+/** A route's row: its name, when it is used, and the model it runs on with its settings. */
+interface IModelRouterRouteTemplate {
+	readonly name: HTMLElement;
+	/** Says that the route is the one used when no route clearly fits. */
+	readonly note: HTMLElement;
+	readonly when: HTMLElement;
+	readonly model: HTMLElement;
+	readonly settings: HTMLElement;
 	readonly elementDisposables: DisposableStore;
 }
 
-function renderRowTemplate(container: HTMLElement, className: string): IModelRouterRowTemplate {
-	container.classList.add('model-router-row', className);
-	const text = DOM.append(container, $('.model-router-row-text'));
-	return { container, label: DOM.append(text, $('.model-router-row-label')), detail: DOM.append(text, $('.model-router-row-detail')), elementDisposables: new DisposableStore() };
-}
-
-function renderRow(entry: ModelRouterTreeEntry, template: IModelRouterRowTemplate, hoverService: IHoverService): void {
-	template.elementDisposables.clear();
-	const label = getLabel(entry);
-	const detail = getDetail(entry);
-	template.label.textContent = label;
-	template.detail.textContent = detail;
-	// Each is cut to one line, so the rest is in its hover.
-	template.elementDisposables.add(hoverService.setupDelayedHoverAtMouse(template.label, { content: label }));
-	template.elementDisposables.add(hoverService.setupDelayedHoverAtMouse(template.detail, { content: detail }));
-}
-
-class ModelRouterRouteRenderer implements ITreeRenderer<ModelRouterTreeEntry, void, IModelRouterRowTemplate> {
+class ModelRouterRouteRenderer implements ITreeRenderer<ModelRouterTreeEntry, void, IModelRouterRouteTemplate> {
 	readonly templateId = ROUTE_TEMPLATE_ID;
 
 	constructor(private readonly hoverService: IHoverService) { }
 
-	renderTemplate(container: HTMLElement): IModelRouterRowTemplate {
-		return renderRowTemplate(container, 'model-router-route-row');
+	renderTemplate(container: HTMLElement): IModelRouterRouteTemplate {
+		container.classList.add('model-router-row', 'model-router-route-row');
+		const route = DOM.append(container, $('.model-router-route-name'));
+		const name = DOM.append(route, $('.model-router-row-label'));
+		const note = DOM.append(route, $('.model-router-route-note'));
+		const when = DOM.append(container, $('.model-router-route-when'));
+		const model = DOM.append(container, $('.model-router-route-model'));
+		return { name, note, when, model: DOM.append(model, $('.model-router-row-label')), settings: DOM.append(model, $('.model-router-route-settings')), elementDisposables: new DisposableStore() };
 	}
 
-	renderElement(node: ITreeNode<ModelRouterTreeEntry>, _index: number, template: IModelRouterRowTemplate): void {
-		renderRow(node.element, template, this.hoverService);
+	renderElement(node: ITreeNode<ModelRouterTreeEntry>, _index: number, template: IModelRouterRouteTemplate): void {
+		template.elementDisposables.clear();
+		if (node.element.type !== 'route') {
+			return;
+		}
+		const { item, index } = node.element;
+		const route = item.routes[index];
+		const name = route.name ?? route.model;
+		template.name.textContent = name;
+		// A narrow page leaves out when the route is used, so the name's hover says it too.
+		template.elementDisposables.add(this.hoverService.setupDelayedHoverAtMouse(template.name, { content: route.when ? localize('modelRouters.routeHover', "{0}: {1}", name, route.when) : name }));
+		template.note.textContent = index === 0 && item.routes.length > 1 ? localize('modelRouters.routeDefaultNote', "Default") : '';
+		setText(template.when, route.when ?? '', template.elementDisposables, this.hoverService);
+		// A route without a name is named after its model, which is then not said twice.
+		setText(template.model, route.name ? route.model : '', template.elementDisposables, this.hoverService);
+		template.settings.textContent = getRouteSettingsLabel(route) ?? '';
 	}
 
-	disposeTemplate(template: IModelRouterRowTemplate): void {
+	disposeElement(_node: ITreeNode<ModelRouterTreeEntry>, _index: number, template: IModelRouterRouteTemplate): void {
+		template.elementDisposables.clear();
+	}
+
+	disposeTemplate(template: IModelRouterRouteTemplate): void {
 		template.elementDisposables.dispose();
 	}
 }
 
-interface IModelRouterTemplate extends IModelRouterRowTemplate {
-	readonly switchingLabel: HTMLElement;
-	readonly switching: Switch;
+/** A router's row: its name and how many routes it has over what it is for, then what can be done with it. */
+interface IModelRouterTemplate {
+	readonly container: HTMLElement;
+	readonly label: HTMLElement;
+	readonly count: HTMLElement;
+	readonly detail: HTMLElement;
+	/** Holds the button that changes the router, which a router that can't be changed has none of. */
+	readonly edit: HTMLElement;
 	readonly moreActions: ActionBar;
+	readonly elementDisposables: DisposableStore;
 	readonly templateDisposables: DisposableStore;
 	routerId: string | undefined;
+	/** The button that changes the router, then the arrow beside it when it has more ways to. */
+	editButtons: readonly Button[];
+}
+
+/** The controls of a router's row that take the keyboard focus, in the order Tab reaches them. */
+const enum ModelRouterRowControl {
+	/** The button that changes the router. */
+	Edit,
+	/** The arrow beside that button. */
+	EditOptions,
+	Menu,
 }
 
 /** A control of a router's row that has the keyboard focus. */
 interface IModelRouterFocusedControl {
 	readonly routerId: string;
-	/** The route switching switch. Otherwise the router's menu. */
-	readonly isSwitch: boolean;
+	readonly control: ModelRouterRowControl;
 }
 
 /** What a router's row can do. */
 interface IModelRouterRowActions {
-	canSetSwitching(item: IModelRouterItem): boolean;
-	setSwitching(item: IModelRouterItem, switching: ModelRouterSwitching): void;
+	/**
+	 * The ways to change the router. Its button does the first, and the others are under the arrow beside it.
+	 * Each is named for the row, and its tooltip also names the router. None for a router that can't be changed.
+	 */
+	getEditActions(item: IModelRouterItem): Action[];
 	showMenu(item: IModelRouterItem, anchor: HTMLElement): void;
 }
 
@@ -177,16 +239,19 @@ class ModelRouterRenderer implements ITreeRenderer<ModelRouterTreeEntry, void, I
 	constructor(
 		private readonly actions: IModelRouterRowActions,
 		private readonly hoverService: IHoverService,
+		private readonly contextMenuProvider: IContextMenuProvider,
 	) { }
 
 	renderTemplate(container: HTMLElement): IModelRouterTemplate {
 		const templateDisposables = new DisposableStore();
-		const row = renderRowTemplate(container, 'model-router-router-row');
+		container.classList.add('model-router-row', 'model-router-router-row');
+		const text = DOM.append(container, $('.model-router-row-text'));
+		const title = DOM.append(text, $('.model-router-row-title'));
+		const label = DOM.append(title, $('.model-router-row-label'));
+		const count = DOM.append(title, $('.model-router-row-count'));
+		const detail = DOM.append(text, $('.model-router-row-detail'));
 		const actions = DOM.append(container, $('.model-router-row-actions'));
-		// Named, as a bare switch would read as turning the router itself on and off.
-		const switchingLabel = DOM.append(actions, $('span.model-router-switching-label', { 'aria-hidden': 'true' }, localize('modelRouters.switching', "Route switching")));
-		const switching = templateDisposables.add(new Switch({ ariaLabel: '' }));
-		actions.appendChild(switching.domNode);
+		const edit = DOM.append(actions, $('.model-router-row-edit'));
 		const moreActions = templateDisposables.add(new ActionBar(actions));
 		// A click or a key press on an action is not one on the row, which would open the router's file.
 		templateDisposables.add(DOM.addDisposableListener(actions, DOM.EventType.MOUSE_DOWN, event => event.stopPropagation()));
@@ -197,26 +262,24 @@ class ModelRouterRenderer implements ITreeRenderer<ModelRouterTreeEntry, void, I
 				event.stopPropagation();
 			}
 		}));
-		const template: IModelRouterTemplate = { ...row, switchingLabel, switching, moreActions, templateDisposables, routerId: undefined };
+		const template: IModelRouterTemplate = { container, label, count, detail, edit, moreActions, elementDisposables: new DisposableStore(), templateDisposables, routerId: undefined, editButtons: [] };
 		this.templates.add(template);
 		return template;
 	}
 
 	renderElement(node: ITreeNode<ModelRouterTreeEntry>, _index: number, template: IModelRouterTemplate): void {
 		const item = node.element.item;
-		renderRow(node.element, template, this.hoverService);
+		template.elementDisposables.clear();
+		setText(template.label, item.name, template.elementDisposables, this.hoverService);
+		const count = item.routes.length === 1
+			? localize('modelRouters.routeCountOne', "1 route")
+			: item.routes.length ? localize('modelRouters.routeCount', "{0} routes", item.routes.length) : '';
+		// Route switching is set where the router is edited. The row says so only when it is on, as it is off unless asked for.
+		template.count.textContent = item.switching === 'auto' ? localize('modelRouters.routeCountSwitching', "{0} \u00b7 Route switching on", count) : count;
+		setText(template.detail, item.description, template.elementDisposables, this.hoverService);
 		template.container.classList.toggle('has-warning', item.hasWarning);
 		template.routerId = item.id;
-
-		const canSwitch = this.actions.canSetSwitching(item);
-		template.switching.checked = item.switching === 'auto';
-		template.switching.disabled = !canSwitch;
-		template.switchingLabel.classList.toggle('disabled', !canSwitch);
-		this.describeSwitching(template.switching, item);
-		template.elementDisposables.add(template.switching.onChange(checked => {
-			this.describeSwitching(template.switching, item);
-			this.actions.setSwitching(item, checked ? 'auto' : 'first-turn');
-		}));
+		this.renderEdit(item, template);
 
 		template.moreActions.clear();
 		template.moreActions.push(template.elementDisposables.add(new Action(
@@ -229,15 +292,32 @@ class ModelRouterRenderer implements ITreeRenderer<ModelRouterTreeEntry, void, I
 		this.updateTabOrder(template);
 	}
 
-	private describeSwitching(control: Switch, item: IModelRouterItem): void {
-		control.setAriaLabel(
-			control.checked
-				? localize('modelRouters.switchingOff', "Turn Off Route Switching for {0}", item.name)
-				: localize('modelRouters.switchingOn', "Turn On Route Switching for {0}", item.name),
-			item.switching === undefined
-				? localize('modelRouters.switchingUnavailable', "This router has no routes to switch between.")
-				: localize('modelRouters.switchingHover', "When on, a chat moves to another route when a message starts other work, which resets the prompt cache when the model changes. When off, it keeps the route picked for its first message."),
-		);
+	/** The button that changes the router. More ways to change it are under an arrow beside it. */
+	private renderEdit(item: IModelRouterItem, template: IModelRouterTemplate): void {
+		const [primary, ...others] = this.actions.getEditActions(item).map(action => template.elementDisposables.add(action));
+		template.editButtons = [];
+		if (!primary) {
+			return;
+		}
+		const options = { ...defaultButtonStyles, secondary: true, small: true };
+		if (others.length) {
+			const button = template.elementDisposables.add(new ButtonWithDropdown(template.edit, { ...options, contextMenuProvider: this.contextMenuProvider, addPrimaryActionToDropdown: false, actions: others }));
+			button.label = primary.label;
+			// Named after the label is set, which would name the button after itself.
+			button.primaryButton.setAriaLabel(primary.tooltip);
+			const moreWays = localize('modelRouters.editOptions', "More Ways to Edit {0}", item.name);
+			button.dropdownButton.setTitle(moreWays);
+			button.dropdownButton.setAriaLabel(moreWays);
+			template.elementDisposables.add(button.onDidClick(() => primary.run().catch(onUnexpectedError)));
+			template.editButtons = [button.primaryButton, button.dropdownButton];
+		} else {
+			const button = template.elementDisposables.add(new Button(template.edit, options));
+			button.label = primary.label;
+			button.setAriaLabel(primary.tooltip);
+			template.elementDisposables.add(button.onDidClick(() => primary.run().catch(onUnexpectedError)));
+			template.elementDisposables.add(toDisposable(() => button.element.remove()));
+			template.editButtons = [button];
+		}
 	}
 
 	/** Puts only the focused router's actions in the tab order. */
@@ -248,25 +328,29 @@ class ModelRouterRenderer implements ITreeRenderer<ModelRouterTreeEntry, void, I
 		}
 	}
 
-	/** The router whose switch or menu has the keyboard focus. */
+	/** The router that has the keyboard focus in one of its row's controls, and which control that is. */
 	getFocusedControl(): IModelRouterFocusedControl | undefined {
 		const focused = DOM.getActiveElement();
 		for (const template of this.templates) {
 			if (template.routerId !== undefined && DOM.isAncestor(focused, template.container)) {
-				return { routerId: template.routerId, isSwitch: DOM.isAncestor(focused, template.switching.domNode) };
+				const editButton = template.editButtons.findIndex(button => button.hasFocus());
+				const control = editButton === 0 ? ModelRouterRowControl.Edit
+					: editButton === 1 ? ModelRouterRowControl.EditOptions
+						: ModelRouterRowControl.Menu;
+				return { routerId: template.routerId, control };
 			}
 		}
 		return undefined;
 	}
 
-	/** Gives the keyboard focus to a router's switch or menu. False when it did not take it: the router has no row, or its switch is turned off. */
-	focusControl({ routerId, isSwitch }: IModelRouterFocusedControl): boolean {
+	/** Gives the keyboard focus to a control of a router's row. False when it did not take it: the router has no row, or no longer has that control. */
+	focusControl({ routerId, control }: IModelRouterFocusedControl): boolean {
 		for (const template of this.templates) {
 			if (template.routerId === routerId) {
-				if (isSwitch) {
-					template.switching.domNode.focus();
-				} else {
-					template.moreActions.focus();
+				switch (control) {
+					case ModelRouterRowControl.Edit: template.editButtons.at(0)?.focus(); break;
+					case ModelRouterRowControl.EditOptions: template.editButtons.at(1)?.focus(); break;
+					case ModelRouterRowControl.Menu: template.moreActions.focus(); break;
 				}
 				return DOM.isAncestor(DOM.getActiveElement(), template.container);
 			}
@@ -276,12 +360,15 @@ class ModelRouterRenderer implements ITreeRenderer<ModelRouterTreeEntry, void, I
 
 	private updateTabOrder(template: IModelRouterTemplate): void {
 		const focused = template.routerId !== undefined && template.routerId === this.focusedRouterId;
-		template.switching.domNode.tabIndex = focused ? 0 : -1;
+		for (const button of template.editButtons) {
+			button.element.tabIndex = focused ? 0 : -1;
+		}
 		template.moreActions.setFocusable(focused);
 	}
 
 	disposeElement(_node: ITreeNode<ModelRouterTreeEntry>, _index: number, template: IModelRouterTemplate): void {
 		template.elementDisposables.clear();
+		template.editButtons = [];
 		template.routerId = undefined;
 	}
 
@@ -310,16 +397,26 @@ interface IModelRoutersWidgetHost {
  */
 export class ModelRoutersWidget extends Disposable {
 
+	/** Numbers the widgets, so that each names its own heading. */
+	private static ids = 0;
+
 	readonly element = $('.model-routers-widget');
 
 	private readonly viewModel: ModelRoutersViewModel;
+	/** What the page lists, which scrolls in `listContainer` when the page is too short for it. */
 	private readonly listPage: HTMLElement;
+	private readonly listContainer: HTMLElement;
+	private readonly syncListScrollbar: () => void;
+	/** The ways to start a new router, which lead the page whether or not it lists any. */
+	private readonly startButtons: Button[] = [];
+	/** The routers, under their heading. Hidden while there are none to list. */
+	private readonly routersSection: HTMLElement;
+	private readonly searchRow: HTMLElement;
 	private readonly searchInput: InputBox;
 	private readonly treeContainer: HTMLElement;
 	private readonly tree: WorkbenchObjectTree<ModelRouterTreeEntry>;
 	private readonly emptyState: HTMLElement;
 	private readonly emptyTitle: HTMLElement;
-	private readonly emptyDetail: HTMLElement;
 	/** Takes the place of the list while a new router is being entered. */
 	private readonly formPage: HTMLElement;
 	private readonly form = this._register(new MutableDisposable<DisposableStore>());
@@ -348,30 +445,59 @@ export class ModelRoutersWidget extends Disposable {
 		super();
 		this.viewModel = this._register(instantiationService.createInstance(ModelRoutersViewModel));
 
-		this.listPage = DOM.append(this.element, $('.model-routers-list'));
-		DOM.append(this.listPage, $('p.model-routers-description')).textContent = localize({ key: 'modelRouters.description', comment: ['{0} is the name of a skill, which follows a slash as a chat command does'] }, "A model router sends each chat to the route that best matches your request. Vague or overlapping routes send chats to the wrong model, so run the /{0} skill on a new router to tighten its wording.", ModelRouterSkillName);
+		this.listPage = $('.model-routers-list');
+		const list = appendScrollable(this.element, this.listPage, 'model-routers-list-scrollable', this._store);
+		this.listContainer = list.element;
+		this.syncListScrollbar = list.sync;
+		DOM.append(this.listPage, $('p.model-routers-description')).textContent = localize('modelRouters.description', "A model router picks the model for each chat from routes you write, such as Claude for building and GPT for reviews. A decision model reads your message and picks the route.");
 
-		const searchRow = DOM.append(this.listPage, $('.model-routers-search-and-button-container'));
-		this.searchInput = this._register(new InputBox(DOM.append(searchRow, $('.model-routers-search-container')), contextViewService, {
+		const createTitle = DOM.append(this.listPage, $('h3.model-routers-section-title', undefined, localize('modelRouters.createTitle', "Create a Router")));
+		createTitle.id = `model-routers-create-${ModelRoutersWidget.ids++}`;
+		const starts = DOM.append(this.listPage, $('.model-routers-starts', { role: 'group', 'aria-labelledby': createTitle.id }));
+		// One delegate for the buttons, so that moving from one to the next shows its hover at once.
+		const startHoverDelegate = this._register(createInstantHoverDelegate());
+		// The first two start a chat with the model router skill, which writes the router with the user.
+		this.appendStart(starts, startHoverDelegate, {
+			title: localize('modelRouters.startFromChats', "From Your Recent Chats"),
+			description: localize('modelRouters.startFromChatsDescription', "The agent reads your recent requests and suggests routes for the work you do."),
+			withSkill: true,
+			run: () => this.runModelRouterSkill(localize('modelRouters.createFromChatsRequest', "Create a router. Look at my recent chats to see what kinds of work I do, and suggest routes for them.")),
+		});
+		this.appendStart(starts, startHoverDelegate, {
+			title: localize('modelRouters.startDescribe', "Describe It"),
+			description: localize('modelRouters.startDescribeDescription', "Say which model to use for which kind of work, in your own words."),
+			withSkill: true,
+			run: () => this.runModelRouterSkill(localize({ key: 'modelRouters.createRequest', comment: ['The user finishes the sentence, so it ends with a colon and a space.'] }, "Create a router: ")),
+		});
+		// The routers of a remote agent are files on its machine, which only a chat with the skill can write.
+		if (this.viewModel.canWriteFiles) {
+			this.appendStart(starts, startHoverDelegate, {
+				title: localize('modelRouters.startBlank', "Start Blank"),
+				description: localize('modelRouters.startBlankDescription', "Write the name and routes yourself."),
+				run: async () => this.showForm(undefined),
+			});
+		}
+		this.routersSection = DOM.append(this.listPage, $('.model-routers-section'));
+		DOM.append(this.routersSection, $('h3.model-routers-section-title', undefined, localize('modelRouters.routersTitle', "Your Routers")));
+		this.searchRow = DOM.append(this.routersSection, $('.model-routers-search-container'));
+		this.searchInput = this._register(new InputBox(this.searchRow, contextViewService, {
 			placeholder: localize('modelRouters.search', "Type to search..."),
 			ariaLabel: localize('modelRouters.searchAriaLabel', "Search Model Routers"),
 			inputBoxStyles: getInputBoxStyle({ inputBorder: settingsTextInputBorder }),
 		}));
 		this._register(this.searchInput.onDidChange(() => this.render()));
-		const addButton = this._register(new Button(searchRow, { ...defaultButtonStyles, supportIcons: true }));
-		addButton.label = `$(add) ${localize('modelRouters.add', "Add Router")}`;
-		addButton.element.classList.add('model-routers-add-button');
-		if (!this.viewModel.canWriteFiles) {
-			addButton.setTitle(localize('modelRouters.addWithSkill', "The routers of a remote agent are files on its machine, so a chat with the model router skill adds one there."));
-		}
-		this._register(addButton.onDidClick(() => this.viewModel.canWriteFiles ? this.showForm(undefined) : this.runModelRouterSkill('').catch(onUnexpectedError)));
 
-		this.treeContainer = DOM.append(this.listPage, $('.model-routers-tree'));
+		this.treeContainer = DOM.append(this.routersSection, $('.model-routers-tree'));
 		const routerRenderer = this.routerRenderer = new ModelRouterRenderer({
-			canSetSwitching: item => this.viewModel.canSetSwitching(item),
-			setSwitching: (item, switching) => this.setSwitching(item, switching),
+			getEditActions: item => this.getEditActions(item),
 			showMenu: (item, anchor) => this.showRouterMenu(item, anchor).catch(onUnexpectedError),
-		}, hoverService);
+		}, hoverService, {
+			// The menu under an Edit button is asked for after any router menu that is still reading its file, which then does not open over it.
+			showContextMenu: delegate => {
+				this.menuRequest++;
+				contextMenuService.showContextMenu(delegate);
+			},
+		});
 		this.tree = this._register(instantiationService.createInstance(
 			WorkbenchObjectTree<ModelRouterTreeEntry>,
 			'ModelRoutersTree',
@@ -384,6 +510,8 @@ export class ModelRoutersWidget extends Disposable {
 				multipleSelectionSupport: false,
 				setRowLineHeight: false,
 				horizontalScrolling: false,
+				// At either end of the routers the wheel scrolls the page, which a short page needs to reach what is above them.
+				alwaysConsumeMouseWheel: false,
 				openOnSingleClick: false,
 				identityProvider: { getId: entry => entry.type === 'router' ? entry.item.id : `${entry.item.id}/${entry.index}` },
 				accessibilityProvider: {
@@ -409,9 +537,9 @@ export class ModelRoutersWidget extends Disposable {
 			routerRenderer.setFocusedRouter(entry?.type === 'router' ? entry.item.id : undefined);
 		}));
 
-		this.emptyState = DOM.append(this.listPage, $('.model-routers-empty'));
-		this.emptyTitle = DOM.append(this.emptyState, $('.model-routers-empty-title'));
-		this.emptyDetail = DOM.append(this.emptyState, $('.model-routers-empty-detail'));
+		this.emptyState = DOM.append(this.routersSection, $('.model-routers-empty'));
+		this.emptyTitle = DOM.append(this.emptyState, $('.model-routers-empty-title', undefined, localize('modelRouters.noMatches', "No Matching Model Routers")));
+		DOM.append(this.emptyState, $('.model-routers-empty-detail', undefined, localize('modelRouters.noMatchesDetail', "Try a different search.")));
 		this.formPage = DOM.append(this.element, $('.model-routers-form-page'));
 		this.formPage.style.display = 'none';
 
@@ -422,25 +550,59 @@ export class ModelRoutersWidget extends Disposable {
 	layout(height: number, width: number): void {
 		this.size = { height, width };
 		this.formPage.style.height = `${height}px`;
+		this.listContainer.style.height = `${height}px`;
 		if (this.openForm) {
 			this.openForm.layout();
 			return;
 		}
-		if (this.treeContainer.style.display === 'none') {
-			return;
+		if (this.treeContainer.style.display !== 'none') {
+			if (this.searchRow.style.display !== 'none') {
+				this.searchInput.layout();
+			}
+			// What is above the routers, wherever the page is scrolled to.
+			const above = this.treeContainer.getBoundingClientRect().top - this.listPage.getBoundingClientRect().top + this.listPage.scrollTop;
+			// The routers get what the page has left. A page too short for what is above them keeps room for some, and scrolls.
+			const treeHeight = Math.max(MIN_TREE_HEIGHT, Math.floor(height - above));
+			this.treeContainer.style.height = `${treeHeight}px`;
+			this.tree.layout(treeHeight, width - PADDING_RIGHT);
 		}
-		this.searchInput.layout();
-		const treeHeight = Math.max(0, height - (this.treeContainer.getBoundingClientRect().top - this.element.getBoundingClientRect().top));
-		this.treeContainer.style.height = `${treeHeight}px`;
-		this.tree.layout(treeHeight, width - PADDING_RIGHT);
+		this.syncListScrollbar();
 	}
 
 	focus(): void {
 		if (this.openForm) {
 			this.openForm.focus();
-		} else {
+		} else if (this.searchRow.style.display !== 'none') {
 			this.searchInput.focus();
+		} else if (this.treeContainer.style.display !== 'none') {
+			this.tree.domFocus();
+		} else {
+			this.startButtons[0].focus();
 		}
+	}
+
+	/** A way to start a new router: a button with what it does under its name. */
+	private appendStart(parent: HTMLElement, hoverDelegate: IHoverDelegate, start: { readonly title: string; readonly description: string; readonly withSkill?: boolean; run(): Promise<void> }): void {
+		// What starts a chat says so when it is hovered, and to a screen reader, so that a click is known not to send anything.
+		const opensChat = start.withSkill
+			? localize({ key: 'modelRouters.startOpensChat', comment: ['{0} is the name of a skill, which follows a slash as a chat command does'] }, "Opens a new chat with /{0} filled in. Nothing is sent until you press Enter.", ModelRouterSkillName)
+			: undefined;
+		const button = this._register(new Button(parent, {
+			...defaultButtonStyles,
+			secondary: true,
+			supportIcons: true,
+			hoverDelegate,
+			...(opensChat ? { title: opensChat } : {}),
+			ariaLabel: opensChat
+				? localize({ key: 'modelRouters.startChatAriaLabel', comment: ['{0} is what a button is named, {1} says what it does, and {2} what a click on it does. {1} and {2} are sentences.'] }, "{0}. {1} {2}", start.title, start.description, opensChat)
+				: localize({ key: 'modelRouters.startAriaLabel', comment: ['{0} is what a button is named, and {1} says what it does'] }, "{0}. {1}", start.title, start.description),
+		}));
+		// The sparkle marks what starts a chat, as it does where customizations are generated.
+		button.label = start.withSkill ? `$(${Codicon.sparkle.id}) ${start.title}` : start.title;
+		button.element.classList.add('model-routers-start');
+		DOM.append(button.element, $('span.model-routers-start-description', undefined, start.description));
+		this._register(button.onDidClick(() => start.run().catch(onUnexpectedError)));
+		this.startButtons.push(button);
 	}
 
 	/** Whether the form for a router is showing in place of the routers. */
@@ -450,15 +612,13 @@ export class ModelRoutersWidget extends Disposable {
 
 	/** The routers that are listed, which a search narrows down, as text. */
 	getAccessibilityContent(): string {
-		const routers = this.viewModel.search(this.searchInput.value.trim());
+		const query = this.searchInput.value.trim();
+		const routers = this.viewModel.search(query);
 		return [
 			localize('modelRouters.title', "Model Routers"),
-			...(routers.length ? [] : [this.emptyTitle.textContent ?? '']),
+			...(routers.length ? [] : [query ? this.emptyTitle.textContent ?? '' : localize('modelRouters.none', "No Model Routers")]),
 			...routers.flatMap(item => [
 				getAriaLabel({ type: 'router', item }),
-				...(item.switching ? [item.switching === 'auto'
-					? localize('modelRouters.accessibleSwitchingOn', "Route switching is on.")
-					: localize('modelRouters.accessibleSwitchingOff', "Route switching is off.")] : []),
 				...item.routes.map((_route, index) => getAriaLabel({ type: 'route', item, index })),
 			]),
 		].join('\n\n');
@@ -471,14 +631,16 @@ export class ModelRoutersWidget extends Disposable {
 		const query = this.searchInput.value.trim();
 		const routers = this.viewModel.search(query);
 		const isEmpty = routers.length === 0;
-		// A tree that is hidden can't keep the keyboard focus, as when the last router it lists is deleted.
-		const hidesFocus = isEmpty && DOM.isAncestorOfActiveElement(this.treeContainer);
+		// With no routers at all, the ways to start one are the whole page. A search that finds none says so.
+		const hasRouters = this.viewModel.routers.length > 0 || !!query;
+		// A search that is typed in stays, so that what it hides can be shown again.
+		const showSearch = this.viewModel.routers.length >= SEARCH_MIN_ROUTERS || !!query;
+		// What is hidden can't keep the keyboard focus, as when the last router the tree lists is deleted.
+		const hidesFocus = isEmpty && DOM.isAncestorOfActiveElement(this.treeContainer) || !showSearch && this.searchInput.hasFocus();
+		this.routersSection.style.display = hasRouters ? '' : 'none';
+		this.searchRow.style.display = showSearch ? '' : 'none';
 		this.emptyState.style.display = isEmpty ? '' : 'none';
 		this.treeContainer.style.display = isEmpty ? 'none' : '';
-		if (isEmpty) {
-			this.emptyTitle.textContent = query ? localize('modelRouters.noMatches', "No Matching Model Routers") : localize('modelRouters.none', "No Model Routers");
-			this.emptyDetail.textContent = query ? localize('modelRouters.noMatchesDetail', "Try a different search.") : localize('modelRouters.noneDetail', "Add a router to pick the model for a chat from routes you write.");
-		}
 		// Rows are reused as the tree is rebuilt, so a focused switch or menu could end up being another router's.
 		const focusedControl = this.routerRenderer.getFocusedControl();
 		this.tree.setChildren(null, routers.map(item => ({
@@ -489,7 +651,7 @@ export class ModelRoutersWidget extends Disposable {
 			children: item.routes.map((_route, index) => ({ element: { type: 'route', item, index } })),
 		})));
 		if (hidesFocus) {
-			this.searchInput.focus();
+			this.focus();
 		} else if (focusedControl && !this.routerRenderer.focusControl(focusedControl)) {
 			this.tree.domFocus();
 		}
@@ -503,31 +665,20 @@ export class ModelRoutersWidget extends Disposable {
 		this.formRequest++;
 		const store = this.form.value = new DisposableStore();
 		DOM.clearNode(this.formPage);
-		// The form scrolls with the workbench's scrollbar, which sits in the page's right padding rather than over the fields.
 		const viewport = $('.model-routers-form-viewport');
-		const scrollable = store.add(new DomScrollableElement(viewport, { horizontal: ScrollbarVisibility.Hidden, vertical: ScrollbarVisibility.Auto, useShadows: false, className: 'model-routers-form-scrollable' }));
-		this.formPage.appendChild(scrollable.getDomNode());
-		// The viewport still scrolls natively, by touch, by the paging keys and to reveal the focus; the stylesheet hides its native scrollbar.
-		viewport.style.overflowY = 'auto';
+		const { sync } = appendScrollable(this.formPage, viewport, 'model-routers-form-scrollable', store);
 		const form = this.openForm = store.add(this.instantiationService.createInstance(ModelRouterForm, viewport, this.viewModel, existing));
 		this.formFile = existing?.file;
-		// The scrollbar follows where the browser scrolled to. Measuring the form first would put back an offset that a shorter form no longer has.
-		const sync = () => {
-			const scrollTop = viewport.scrollTop;
-			scrollable.scanDomNode();
-			scrollable.setScrollPosition({ scrollTop });
-		};
 		// The form grows as routes are added and as its fields wrap, and shrinks with the page.
 		const resizeObserver = store.add(new DOM.DisposableResizeObserver('ModelRoutersWidget.form', sync, DOM.getWindow(this.formPage)));
 		store.add(resizeObserver.observe(viewport));
 		store.add(resizeObserver.observe(form.element));
-		store.add(DOM.addDisposableListener(viewport, DOM.EventType.SCROLL, sync));
 		store.add(form.onDidCancel(() => this.hideForm()));
 		store.add(form.onDidSave(file => {
 			this.hideForm();
 			status(existing ? localize('modelRouters.saved', "Saved {0}", basename(file)) : localize('modelRouters.created', "Created {0}", basename(file)));
 		}));
-		this.listPage.style.display = 'none';
+		this.listContainer.style.display = 'none';
 		this.formPage.style.display = '';
 		form.focus();
 	}
@@ -539,9 +690,9 @@ export class ModelRoutersWidget extends Disposable {
 		this.form.clear();
 		DOM.clearNode(this.formPage);
 		this.formPage.style.display = 'none';
-		this.listPage.style.display = '';
+		this.listContainer.style.display = '';
 		this.render();
-		this.searchInput.focus();
+		this.focus();
 	}
 
 	/** A router's menu: changing it here or in its file, what the model router skill can do with it, then deleting it. A router without a file has none. */
@@ -557,12 +708,8 @@ export class ModelRoutersWidget extends Disposable {
 		if (menuRequest !== this.menuRequest || formRequest !== this.formRequest || this._store.isDisposed) {
 			return;
 		}
-		const fileName = basename(item.file);
 		const action = (id: string, label: string, run: () => Promise<void>): Action => new Action(id, label, undefined, true, run);
-		const withSkill = [action('modelRouter.editWithAI', localize('modelRouters.editWithAI', "Edit with AI..."), () => this.runModelRouterSkill(localize({ key: 'modelRouters.editRequest', comment: ['{0} is a file name. The user finishes the sentence, so it ends with a comma and a space.'] }, "In {0}, ", fileName), item))];
-		if (item.hasWarning) {
-			withSkill.push(action('modelRouter.fix', localize('modelRouters.fix', "Fix with AI"), () => this.runModelRouterSkill(localize({ key: 'modelRouters.fixRequest', comment: ['{0} is a file name'] }, "Fix {0}", fileName), item)));
-		}
+		const withSkill = this.getSkillActions(item);
 		const open = [action('modelRouter.openFile', localize('modelRouters.openFile', "Open File"), () => this.openRouterFile(item))];
 		if (canEdit) {
 			open.unshift(action('modelRouter.edit', localize('modelRouters.edit', "Edit..."), () => this.editRouter(item)));
@@ -575,6 +722,36 @@ export class ModelRoutersWidget extends Disposable {
 			getActions: () => actions,
 			onHide: () => disposeIfDisposable(actions),
 		});
+	}
+
+	/** What the model router skill can do with a router: change it in a chat, and put it right when the agent warns about it. None for a router without a file. */
+	private getSkillActions(item: IModelRouterItem): Action[] {
+		if (!item.file) {
+			return [];
+		}
+		const fileName = basename(item.file);
+		const editWithAI = new Action('modelRouter.editWithAI', localize('modelRouters.editWithAI', "Edit with AI..."), undefined, true, () => this.runModelRouterSkill(localize({ key: 'modelRouters.editRequest', comment: ['{0} is a file name. The user finishes the sentence, so it ends with a comma and a space.'] }, "In {0}, ", fileName), item));
+		editWithAI.tooltip = localize('modelRouters.editWithAITooltip', "Edit {0} with AI...", item.name);
+		if (!item.hasWarning) {
+			return [editWithAI];
+		}
+		const fix = new Action('modelRouter.fix', localize('modelRouters.fix', "Fix with AI"), undefined, true, () => this.runModelRouterSkill(localize({ key: 'modelRouters.fixRequest', comment: ['{0} is a file name'] }, "Fix {0}", fileName), item));
+		fix.tooltip = localize('modelRouters.fixTooltip', "Fix {0} with AI", item.name);
+		return [editWithAI, fix];
+	}
+
+	/**
+	 * The ways to change a router from its row. One this window can change opens as Enter on its row opens it: in the
+	 * form, or as its file when the form can't show it. The skill's ways follow, and are all a router has when its file is not on this machine.
+	 */
+	private getEditActions(item: IModelRouterItem): Action[] {
+		const withSkill = this.getSkillActions(item);
+		if (!this.viewModel.canEdit(item)) {
+			return withSkill;
+		}
+		const edit = new Action('modelRouter.edit', localize('modelRouters.edit', "Edit..."), undefined, true, async () => { await this.openRouter(item); });
+		edit.tooltip = localize('modelRouters.editTooltip', "Edit {0}...", item.name);
+		return [edit, ...withSkill];
 	}
 
 	/** Deletes a router's file once the user agrees. The row goes once the agent has read its folder again. */
@@ -597,16 +774,6 @@ export class ModelRoutersWidget extends Disposable {
 			status(localize('modelRouters.deleted', "Deleted {0}", item.name));
 		} catch (error) {
 			this.notificationService.error(localize('modelRouters.deleteFailed', "{0} could not be deleted. {1}", item.name, getErrorMessage(error)));
-		}
-	}
-
-	/** The row follows once the agent has read the file again. When the file cannot be written, the row goes back to what the file says. */
-	private async setSwitching(item: IModelRouterItem, switching: ModelRouterSwitching): Promise<void> {
-		try {
-			await this.viewModel.setSwitching(item, switching);
-		} catch (error) {
-			this.notificationService.error(localize('modelRouters.switchingFailed', "Route switching could not be changed for {0}. {1}", item.name, getErrorMessage(error)));
-			this.render();
 		}
 	}
 

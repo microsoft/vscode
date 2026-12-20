@@ -4,7 +4,6 @@
  *--------------------------------------------------------------------------------------------*/
 
 import '../../browser/media/sessionsList.css';
-import '../../browser/media/customizationsToolbar.css';
 import '../../browser/media/disclosure.css';
 import assert from 'assert';
 import { $, append } from '../../../../../base/browser/dom.js';
@@ -42,8 +41,6 @@ suite('Sessions Disclosure Styles', () => {
 		const pointerList = append(pointerControl, $('.monaco-list'));
 		const pointerFocusedRow = append(pointerList, $('.monaco-list-row.session-list-inset-row.sessions-disclosure-row.hovered.focused'));
 		const pointerFocusedTree = append(pointerFocusedRow, $('.monaco-tl-row'));
-		const customizationToolbar = append(root, $('.ai-customization-toolbar'));
-		const customizationHeader = append(customizationToolbar, $('.ai-customization-header.sessions-disclosure.hovered', { 'aria-expanded': 'true' }));
 		list.focus();
 		const readOutline = (element: HTMLElement) => {
 			const style = mainWindow.getComputedStyle(element);
@@ -55,7 +52,6 @@ suite('Sessions Disclosure Styles', () => {
 				width: hasOutline ? style.outlineWidth : '0px',
 			};
 		};
-		const customizationFill = mainWindow.getComputedStyle(customizationHeader, '::before');
 
 		assert.deepStrictEqual({
 			direct: readOutline(direct),
@@ -66,10 +62,6 @@ suite('Sessions Disclosure Styles', () => {
 			focusedDirect: readOutline(focusedDirect),
 			focusedTree: readOutline(focusedTree),
 			pointerFocusedTree: readOutline(pointerFocusedTree),
-			customization: {
-				header: readOutline(customizationHeader),
-				fillOutline: customizationFill.outlineStyle,
-			},
 		}, {
 			direct: { color: 'rgb(243, 133, 24)', offset: '-1px', style: 'dashed', width: '1px' },
 			expandedDirect: { color: 'rgb(243, 133, 24)', offset: '-1px', style: 'solid', width: '1px' },
@@ -79,10 +71,6 @@ suite('Sessions Disclosure Styles', () => {
 			focusedDirect: { color: 'none', offset: '0px', style: 'none', width: '0px' },
 			focusedTree: { color: 'rgb(0, 122, 204)', offset: '-1px', style: 'solid', width: '1px' },
 			pointerFocusedTree: { color: 'rgb(243, 133, 24)', offset: '-1px', style: 'dashed', width: '1px' },
-			customization: {
-				header: { color: 'rgb(243, 133, 24)', offset: '-1px', style: 'solid', width: '1px' },
-				fillOutline: 'none',
-			},
 		});
 	});
 });

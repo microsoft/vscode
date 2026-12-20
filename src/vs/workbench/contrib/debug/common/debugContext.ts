@@ -25,3 +25,14 @@ export function getContextForVariable(parentContext: IContextKeyService, variabl
 
 	return parentContext.createOverlay(contextKeys);
 }
+
+/**
+ * Whether the value of the given element can be set, matching the enablement of the "Set Value" menu item.
+ */
+export function canSetVariableValue(element: unknown): element is Variable {
+	if (!(element instanceof Variable) || element.presentationHint?.lazy || element.presentationHint?.attributes?.includes('readOnly')) {
+		return false;
+	}
+	const capabilities = element.getSession()?.capabilities;
+	return !!capabilities?.supportsSetVariable || (!!capabilities?.supportsSetExpression && !!element.evaluateName);
+}

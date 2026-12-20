@@ -21,6 +21,7 @@ import { ComponentFixtureContext, createEditorServices, defineComponentFixture, 
 import { ThisComputerSection } from '../../../../../../workbench/contrib/sessions/providers/remoteAgentHost/electron-browser/thisComputerSection.js';
 import { SegmentedThisComputerSection } from '../../../../../../workbench/contrib/sessions/providers/remoteAgentHost/electron-browser/segmentedThisComputerSection.js';
 import { RemoteConnectionsOfferDevTunnelSettingId } from '../../../../../../workbench/contrib/chat/electron-browser/remoteConnectionsSharing.js';
+import { ChatEntitlement, IChatEntitlementService } from '../../../../../../workbench/services/chat/common/chatEntitlementService.js';
 import '../../../../../../workbench/browser/media/style.css';
 import '../../../../../../workbench/contrib/sessions/providers/remoteAgentHost/browser/media/remotesWidget.css';
 
@@ -31,6 +32,8 @@ interface IThisComputerFixtureState {
 	readonly starting?: boolean;
 	readonly width?: number;
 	readonly policyDisabled?: boolean;
+	/** Whether the account has no GitHub Copilot plan. */
+	readonly copilotRequired?: boolean;
 	readonly failSharing?: boolean;
 	/** Whether Dev Tunnel is offered next to GitHub Environment. */
 	readonly offerDevTunnel?: boolean;
@@ -69,6 +72,8 @@ async function render({ container, disposableStore, theme }: ComponentFixtureCon
 				override async stopTunnel(): Promise<void> { }
 			}());
 			reg.definePartialInstance(IMissionControlAvailabilityService, { hostPolicy: observableValue('hostPolicy', undefined) });
+			const entitlement = state.copilotRequired ? ChatEntitlement.Available : ChatEntitlement.Pro;
+			reg.definePartialInstance(IChatEntitlementService, { entitlement, entitlementObs: observableValue('entitlement', entitlement) });
 			reg.defineInstance(IMissionControlSharingService, new class extends mock<IMissionControlSharingService>() {
 				override readonly state = observableValue<'disabled' | 'connecting' | 'enabled'>(this, !github ? 'disabled' : state.starting ? 'connecting' : 'enabled');
 				override readonly enabled = observableValue<boolean>(this, github);
@@ -118,6 +123,7 @@ export default defineThemedFixtureGroup({ path: 'sessions/remotes/' }, {
 	GitHubEnvironmentsStarting: defineComponentFixture({ labels: { kind: 'screenshot' }, render: context => render(context, { method: 'githubEnvironment', starting: true }) }),
 	Narrow: defineComponentFixture({ labels: { kind: 'screenshot' }, render: context => render(context, { method: 'githubEnvironment', width: 360 }) }),
 	PolicyDisabled: defineComponentFixture({ labels: { kind: 'screenshot' }, render: context => render(context, { method: 'off', policyDisabled: true }) }),
+	CopilotRequired: defineComponentFixture({ labels: { kind: 'screenshot' }, render: context => render(context, { method: 'off', copilotRequired: true }) }),
 	DescribedOff: defineComponentFixture({
 		labels: { kind: 'screenshot' }, additionalThemes: ['darkHighContrast', 'lightHighContrast'],
 		render: context => render(context, { describeMethods: true, method: 'off' }),
@@ -130,6 +136,7 @@ export default defineThemedFixtureGroup({ path: 'sessions/remotes/' }, {
 		render: context => render(context, { describeMethods: true, method: 'githubEnvironment', width: 360 }),
 	}),
 	DescribedPolicyDisabled: defineComponentFixture({ labels: { kind: 'screenshot' }, render: context => render(context, { describeMethods: true, method: 'off', policyDisabled: true }) }),
+	DescribedCopilotRequired: defineComponentFixture({ labels: { kind: 'screenshot' }, render: context => render(context, { describeMethods: true, method: 'off', copilotRequired: true }) }),
 	DescribedFailed: defineComponentFixture({
 		labels: { kind: 'screenshot' }, additionalThemes: ['darkHighContrast', 'lightHighContrast'],
 		render: context => render(context, { describeMethods: true, method: 'off', failSharing: true }),

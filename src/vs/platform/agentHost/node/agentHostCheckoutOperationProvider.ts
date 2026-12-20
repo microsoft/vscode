@@ -3,7 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { Disposable, DisposableStore, IDisposable } from '../../../base/common/lifecycle.js';
+import { Disposable, IDisposable } from '../../../base/common/lifecycle.js';
 import { localize } from '../../../nls.js';
 import { IInstantiationService } from '../../instantiation/common/instantiation.js';
 import type { IChangesetOperationContribution, IChangesetOperationContext, IChangesetOperationRegistry } from '../common/agentHostChangesetOperationService.js';
@@ -22,11 +22,9 @@ export class AgentHostCheckoutOperationContribution extends Disposable implement
 	}
 
 	registerHandlers(registry: IChangesetOperationRegistry): IDisposable {
-		const store = new DisposableStore();
 		const getSessionState = (sessionKey: string) => this._stateManager.getSessionState(sessionKey);
 		const handler = this._instantiationService.createInstance(AgentHostCheckoutOperationHandler, getSessionState);
-		store.add(registry.registerChangesetOperationHandler(AgentHostCheckoutOperationHandler.OPERATION_CHECKOUT, handler));
-		return store;
+		return registry.registerChangesetOperationHandler(AgentHostCheckoutOperationHandler.OPERATION_CHECKOUT, handler);
 	}
 
 	getOperations({ sessionKey, changesetKind }: IChangesetOperationContext): ChangesetOperation[] | undefined {
@@ -45,6 +43,6 @@ export class AgentHostCheckoutOperationContribution extends Disposable implement
 			group: 'checkout',
 			scopes: [ChangesetOperationScope.Changeset],
 			status: ChangesetOperationStatus.Idle,
-		} satisfies ChangesetOperation];
+		}];
 	}
 }

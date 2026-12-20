@@ -997,6 +997,11 @@ export interface IChatToolInputInvocationData {
 	 * edit and then running the original is worse than showing none.
 	 */
 	editable?: boolean;
+	/**
+	 * Whether the user changed {@link rawInput} in the confirmation. What the
+	 * confirmation says was prepared for the input it had before.
+	 */
+	userEdited?: boolean;
 }
 
 export const enum ToolConfirmKind {
