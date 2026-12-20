@@ -407,6 +407,7 @@ class MockCopilotSession {
 	usageMetricsGate: Promise<unknown> | undefined;
 	contextAttributionResult: Awaited<ReturnType<CopilotSession['rpc']['metadata']['getContextAttribution']>> | undefined;
 	contextAttributionCalls = 0;
+	onContextAttributionRead: (() => void) | undefined;
 	readonly contextAttributionGates: Array<Promise<unknown>> = [];
 	disconnectCalls = 0;
 	disconnectGate: Promise<void> | undefined;
@@ -710,6 +711,7 @@ class MockCopilotSession {
 		metadata: {
 			getContextAttribution: async () => {
 				this.contextAttributionCalls++;
+				this.onContextAttributionRead?.();
 				const result = this.contextAttributionResult;
 				await this.contextAttributionGates.shift();
 				return result;
@@ -15006,7 +15008,7 @@ suite('CopilotAgentSession', () => {
 			const { session, mockSession, signals, waitForSignal } = await createAgentSession(disposables);
 			const contextAttribution = {
 				totalTokens: 12,
-				entries: [{ kind: 'file', id: 'root-file', label: 'root.ts', tokens: 12 }],
+				entries: [{ kind: 'system', id: 'root-file', label: 'root.ts', tokens: 12, parentId: undefined, attributes: undefined }],
 				compactions: { count: 0 },
 			};
 			mockSession.contextAttributionResult = { contextAttribution };
@@ -15037,11 +15039,13 @@ suite('CopilotAgentSession', () => {
 		const { session, mockSession, signals, waitForSignal } = await createAgentSession(disposables);
 		const contextAttribution = {
 			totalTokens: 12,
-			entries: [{ kind: 'file', id: 'root-file', label: 'root.ts', tokens: 12 }],
+			entries: [{ kind: 'system', id: 'root-file', label: 'root.ts', tokens: 12, parentId: undefined, attributes: undefined }],
 			compactions: { count: 0 },
 		};
 		mockSession.contextAttributionResult = { contextAttribution };
 		const attributionRead = new DeferredPromise<void>();
+		const attributionReadStarted = new DeferredPromise<void>();
+		mockSession.onContextAttributionRead = () => attributionReadStarted.complete();
 		mockSession.contextAttributionGates.push(attributionRead.p);
 		session.resetTurnState('turn-root');
 		mockSession.fire('assistant.usage', {
@@ -15049,7 +15053,7 @@ suite('CopilotAgentSession', () => {
 			inputTokens: 10,
 			outputTokens: 2,
 		} as unknown as SessionEventPayload<'assistant.usage'>['data']);
-		await waitForSignal(() => mockSession.contextAttributionCalls === 1);
+		await attributionReadStarted.p;
 		mockSession.fire('subagent.started', {
 			toolCallId: 'tc-child',
 			agentName: 'explore',
@@ -15082,17 +15086,19 @@ suite('CopilotAgentSession', () => {
 		const { session, mockSession, signals, waitForSignal } = await createAgentSession(disposables);
 		const oldAttribution = {
 			totalTokens: 12,
-			entries: [{ kind: 'file', id: 'old-root-file', label: 'old.ts', tokens: 12 }],
+			entries: [{ kind: 'system', id: 'old-root-file', label: 'old.ts', tokens: 12, parentId: undefined, attributes: undefined }],
 			compactions: { count: 0 },
 		};
 		const currentAttribution = {
 			totalTokens: 20,
-			entries: [{ kind: 'file', id: 'current-root-file', label: 'current.ts', tokens: 20 }],
+			entries: [{ kind: 'system', id: 'current-root-file', label: 'current.ts', tokens: 20, parentId: undefined, attributes: undefined }],
 			compactions: { count: 0 },
 		};
 		mockSession.contextAttributionResult = { contextAttribution: oldAttribution };
 		const oldRead = new DeferredPromise<void>();
 		const currentRead = new DeferredPromise<void>();
+		const oldReadStarted = new DeferredPromise<void>();
+		mockSession.onContextAttributionRead = () => oldReadStarted.complete();
 		mockSession.contextAttributionGates.push(oldRead.p);
 		session.resetTurnState('turn-root');
 		mockSession.fire('assistant.usage', {
@@ -15100,9 +15106,11 @@ suite('CopilotAgentSession', () => {
 			inputTokens: 10,
 			outputTokens: 2,
 		} as unknown as SessionEventPayload<'assistant.usage'>['data']);
-		await waitForSignal(() => mockSession.contextAttributionCalls === 1);
+		await oldReadStarted.p;
 
 		mockSession.contextAttributionResult = { contextAttribution: currentAttribution };
+		const currentReadStarted = new DeferredPromise<void>();
+		mockSession.onContextAttributionRead = () => currentReadStarted.complete();
 		mockSession.contextAttributionGates.push(currentRead.p);
 		mockSession.fire('assistant.usage', {
 			model: 'claude-opus-4.8',
@@ -15110,7 +15118,7 @@ suite('CopilotAgentSession', () => {
 			outputTokens: 3,
 		} as unknown as SessionEventPayload<'assistant.usage'>['data']);
 		oldRead.complete();
-		await waitForSignal(() => mockSession.contextAttributionCalls === 2);
+		await currentReadStarted.p;
 		assert.strictEqual(getActions(signals).some(action =>
 			action.type === ActionType.ChatUsage
 			&& readUsageInfoMeta(action.usage).contextAttribution?.entries[0]?.id === 'old-root-file'), false);
@@ -29382,36 +29390,35 @@ Use the attached image as context.
 						usageScope: 'direct-model', usageStatus: 'notReported', usageRecordCount: 0,
 						inputKnownRecordCount: 0, outputKnownRecordCount: 0, cacheKnownRecordCount: 0,
 					}],
-
-					test('does not charge unmapped child usage to a replacement turn after cancellation', async () => {
-					const { session, mockSession, signals } = await createAgentSession(disposables);
-					session.resetTurnState('cancelled-root');
-					await session.abort();
-					session.resetTurnState('replacement-root');
-					mockSession.fire('assistant.usage', {
-						model: 'child-model', inputTokens: 100, outputTokens: 20,
-						copilotUsage: { totalNanoAiu: 500_000_000, tokenDetails: [] },
-					} as unknown as SessionEventPayload<'assistant.usage'>['data'], { agentId: 'unmapped-agent' });
-					mockSession.fire('assistant.turn_start', { turnId: 'sdk-replacement' });
-					mockSession.fire('assistant.usage', {
-						model: 'root-model', inputTokens: 10, outputTokens: 2,
-						copilotUsage: { totalNanoAiu: 250_000_000, tokenDetails: [] },
-					} as unknown as SessionEventPayload<'assistant.usage'>['data']);
-					const usage = getActions(signals).filter((action): action is ChatUsageAction =>
-						action.type === ActionType.ChatUsage && action.turnId === 'replacement-root'
-					).at(-1)!.usage;
-					assert.deepStrictEqual({
-						tokens: readUsageInfoMeta(usage).turnTokenTotals,
-						cost: readUsageInfoMeta(usage).copilotUsage?.totalNanoAiu,
-					}, {
-						tokens: [{ model: 'root-model', inputTokens: 10, cachedTokens: 0, outputTokens: 2 }],
-						cost: 250_000_000,
-					});
 				});
+			});
+		}
 
+		test('does not charge unmapped child usage to a replacement turn after cancellation', async () => {
+			const { session, mockSession, signals } = await createAgentSession(disposables);
+			session.resetTurnState('cancelled-root');
+			await session.abort();
+			session.resetTurnState('replacement-root');
+			mockSession.fire('assistant.usage', {
+				model: 'child-model', inputTokens: 100, outputTokens: 20,
+				copilotUsage: { totalNanoAiu: 500_000_000, tokenDetails: [] },
+			} as unknown as SessionEventPayload<'assistant.usage'>['data'], { agentId: 'unmapped-agent' });
+			mockSession.fire('assistant.turn_start', { turnId: 'sdk-replacement' });
+			mockSession.fire('assistant.usage', {
+				model: 'root-model', inputTokens: 10, outputTokens: 2,
+				copilotUsage: { totalNanoAiu: 250_000_000, tokenDetails: [] },
+			} as unknown as SessionEventPayload<'assistant.usage'>['data']);
+			const usage = getActions(signals).filter((action): action is ChatUsageAction =>
+				action.type === ActionType.ChatUsage && action.turnId === 'replacement-root'
+			).at(-1)!.usage;
+			assert.deepStrictEqual({
+				tokens: readUsageInfoMeta(usage).turnTokenTotals,
+				cost: readUsageInfoMeta(usage).copilotUsage?.totalNanoAiu,
+			}, {
+				tokens: [{ model: 'root-model', inputTokens: 10, cachedTokens: 0, outputTokens: 2 }],
+				cost: 250_000_000,
 			});
 		});
-}
 
 		test('reports the accounting turn only for joinable direct root model usage', async () => {
 	const telemetryService = new CapturingTelemetryService();

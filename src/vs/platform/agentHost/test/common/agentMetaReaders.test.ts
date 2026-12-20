@@ -870,7 +870,7 @@ suite('Agent host _meta readers', () => {
 				turnTokenTotals: [
 					null,
 					'nope',
-					{ inputTokens: 1, cachedTokens: 0, outputTokens: 1 },
+					{ model: null, inputTokens: 1, cachedTokens: 0, outputTokens: 1 },
 					{ model: '', inputTokens: 1, cachedTokens: 0, outputTokens: 1 },
 					{ model: 'gpt-5', inputTokens: 'bad', cachedTokens: 0, outputTokens: 1 },
 					{ model: 'gpt-5', inputTokens: -1, cachedTokens: 0, outputTokens: 1 },
