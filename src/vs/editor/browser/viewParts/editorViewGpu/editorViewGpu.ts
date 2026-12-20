@@ -9,7 +9,7 @@ import { addDisposableListener, EventType, getComputedStyle, getWindow, onDidUnr
 import { createFastDomNode, type FastDomNode } from '../../../../base/browser/fastDomNode.js';
 import { Color } from '../../../../base/common/color.js';
 import { equals } from '../../../../base/common/arrays.js';
-import { onUnexpectedError } from '../../../../base/common/errors.js';
+import { getErrorMessage, onUnexpectedError } from '../../../../base/common/errors.js';
 import { Emitter, type Event } from '../../../../base/common/event.js';
 import { markAsSingleton, toDisposable, type IDisposable } from '../../../../base/common/lifecycle.js';
 import { resolveAmdNodeModulePath } from '../../../../amdX.js';
@@ -226,21 +226,6 @@ export function inlineDecorationMouseCursors(lineNumber: number, lineData: Pick<
 	return runs;
 }
 
-let editorViewFailureReported = false;
-
-/**
- * Render the window's editors with the DOM from now on, after the renderer
- * failed, and report why. A window's editors often fail together, for example
- * in a build without the package, so only the first failure is reported.
- */
-function failEditorView(error: unknown): void {
-	editorGpuAcceleration.disableEditorView();
-	if (!editorViewFailureReported) {
-		editorViewFailureReported = true;
-		onUnexpectedError(error);
-	}
-}
-
 /**
  * Experimental integration of the `@vscode/editor-view` (Rust/WASM) GPU renderer.
  *
@@ -254,6 +239,8 @@ function failEditorView(error: unknown): void {
  * `'editorView'` or `'on'`; with `'off'` nothing here runs.
  */
 export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvider, IViewLineHitTestProvider, IViewLines {
+
+	private static _failureReported = false;
 
 	public readonly canvas: FastDomNode<HTMLCanvasElement>;
 
@@ -276,7 +263,6 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 	/** Folding control of each 0-based view line in {@link _decorationWindow} that has one. */
 	private _foldingControls = new Map<number, FoldingControlInput>();
 	private _bracketGuideColors: EditorViewBracketGuideColors | undefined;
-	private _unsupportedRendererReported = false;
 	/** Last vertical layout sent to the renderer: `[paddingTop, beforeLine0, height0, ...]`. */
 	private _verticalLayout: number[] = [0];
 	/** Last line heights sent to the renderer (`IViewLayout.getCustomLineHeights`). */
@@ -549,11 +535,24 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 		}
 	}
 
+	protected async _loadEditorViewModule(): Promise<EditorViewModule> {
+		const url = resolveAmdNodeModulePath('@vscode/editor-view', 'dist/index.js');
+		// Runtime-computed URL to keep bundlers from rewriting the import (same as @vscode/diff).
+		return import(/* webpackIgnore: true */ /* @vite-ignore */ `${url}`);
+	}
+
+	/** A window's editors often fail together. Switch them all to DOM rendering but report only the first failure. */
+	protected _disableEditorView(error: unknown): void {
+		editorGpuAcceleration.disableEditorView();
+		if (!EditorViewGpu._failureReported) {
+			EditorViewGpu._failureReported = true;
+			onUnexpectedError(error);
+		}
+	}
+
 	private async _initialize(): Promise<void> {
 		try {
-			const url = resolveAmdNodeModulePath('@vscode/editor-view', 'dist/index.js');
-			// Runtime-computed URL to keep bundlers from rewriting the import (same as @vscode/diff).
-			const mod = await import(/* webpackIgnore: true */ /* @vite-ignore */ `${url}`) as EditorViewModule;
+			const mod = await this._loadEditorViewModule();
 			if (this._disposed) {
 				return;
 			}
@@ -594,13 +593,13 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 			this._present();
 			// Only now let the canvas show through the DOM editor and gutter
 			// backgrounds, so loading never shows an unpainted editor.
-			this._setReady(true);
+			this._setReady(!!this._editorView);
 		} catch (err) {
 			if (this._disposed) {
 				return;
 			}
 			this._setReady(false);
-			failEditorView(err);
+			this._disableEditorView(err);
 		}
 	}
 
@@ -611,7 +610,7 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 	 * DOM rendering.
 	 */
 	private _onRendererLost(): void {
-		if (this._disposed) {
+		if (this._disposed || !this._editorView) {
 			return;
 		}
 		this._setReady(false);
@@ -631,12 +630,12 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 			}
 			// The retained model survives; glyphs re-rasterize into the new atlas.
 			this._present();
-			this._setReady(true);
+			this._setReady(!!this._editorView);
 		} catch (err) {
 			if (this._disposed || loss !== this._rendererLosses) {
 				return;
 			}
-			failEditorView(err);
+			this._disableEditorView(err);
 		}
 	}
 
@@ -1880,14 +1879,21 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 
 	// --- rendering -----------------------------------------------------------
 
-	private _reportUnsupportedRenderer(message: string): void {
-		if (this._unsupportedRendererReported) {
-			return;
+	private _failRenderer(error: unknown): void {
+		// A WASM trap can leave the renderer borrowed, even when reading its capabilities or disposing it.
+		const editorView = this._editorView;
+		this._editorView = undefined;
+		this._setReady(false);
+		try {
+			editorView?.dispose();
+		} catch (disposeError) {
+			error = new AggregateError([error, disposeError], getErrorMessage(error), { cause: error });
 		}
-		this._unsupportedRendererReported = true;
+
+		// Switch renderers outside the current render pass.
 		queueMicrotask(() => {
 			if (!this._disposed) {
-				failEditorView(new Error(message));
+				this._disableEditorView(error);
 			}
 		});
 	}
@@ -1936,11 +1942,11 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 			return;
 		}
 		if (this._context.configuration.options.get(EditorOption.guides).bracketPairs !== false && !this._editorView.setBracketGuides) {
-			this._reportUnsupportedRenderer(localize('editorView.bracketGuidesUnsupported', "The installed @vscode/editor-view package does not support bracket-pair guides. Update the package to use GPU rendering with bracket-pair guides. Using DOM rendering instead."));
+			this._failRenderer(new Error(localize('editorView.bracketGuidesUnsupported', "The installed @vscode/editor-view package does not support bracket-pair guides. Update the package to use GPU rendering with bracket-pair guides. Using DOM rendering instead.")));
 			return;
 		}
 		if (!this._syncVerticalLayout()) {
-			this._reportUnsupportedRenderer(localize('editorView.verticalLayoutUnsupported', "The installed @vscode/editor-view package does not support view zones or editor padding. Update the package to use GPU rendering with them. Using DOM rendering instead."));
+			this._failRenderer(new Error(localize('editorView.verticalLayoutUnsupported', "The installed @vscode/editor-view package does not support view zones or editor padding. Update the package to use GPU rendering with them. Using DOM rendering instead.")));
 			return;
 		}
 
@@ -1954,7 +1960,12 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 		this.canvas.setHeight(canvas.height);
 		this._canvasCssSize = { width, height: canvas.height };
 		if (this.canvas.domNode.width !== backing.width || this.canvas.domNode.height !== backing.height) {
-			this._editorView.resize(backing.width, backing.height);
+			try {
+				this._editorView.resize(backing.width, backing.height);
+			} catch (err) {
+				this._failRenderer(err);
+				return;
+			}
 		}
 		this._offsetCanvas(canvas.top, scrollTop, dpr);
 
@@ -1974,11 +1985,12 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 		});
 		this._presentedScrollTop = scrollTop;
 
-		let shown = false;
+		let shown: boolean;
 		try {
 			shown = this._editorView.render();
 		} catch (err) {
-			onUnexpectedError(err);
+			this._failRenderer(err);
+			return;
 		}
 		this._presentedSize = { width, height, dpr };
 		// Until a frame shows, scrolling draws, so the next frame shows.

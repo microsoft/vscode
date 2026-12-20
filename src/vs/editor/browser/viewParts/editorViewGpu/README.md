@@ -46,7 +46,7 @@ package until an editor renders with `editorView`; it then loads like other
 optional node modules, through `resolveAmdNodeModulePath`: from
 `node_modules.asar` in built apps and from `node_modules` in development runs.
 
-- Missing package, import or initialization failure, or a lost GPU device that
+- Missing package, import or initialization failure, an exception from `resize` or `render`, or a lost GPU device that
   cannot be recovered: make `editorView` validate to `off` in that renderer
   window (`disableEditorView()`), so its editors switch to the DOM renderer in
   place, keeping their view zones, folded regions and widgets, and report the
