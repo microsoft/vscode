@@ -264,7 +264,8 @@ suite('git smoke test', function () {
 					fs.writeFileSync(file('new/x.py'), markers);
 					await commands.executeCommand('git.stage', resource);
 
-					const prompt = ['Stage "new/x.py" to accept this path and mark the conflict as resolved?', { modal: true }, 'Yes'];
+					const expectedPath = workspace.asRelativePath(uri('new/x.py'));
+					const prompt = [`Stage "${expectedPath}" to accept this path and mark the conflict as resolved?`, { modal: true }, 'Yes'];
 					assert.deepStrictEqual({
 						warnings: warning.getCalls().map(call => call.args),
 						index: cp.execSync('git ls-files --stage', { cwd, encoding: 'utf8' })
