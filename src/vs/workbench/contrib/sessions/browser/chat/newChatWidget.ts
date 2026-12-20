@@ -274,6 +274,7 @@ export class NewChatWidget extends Disposable {
 	 */
 	private readonly _pendingWorktreePlacement = observableValue<IPendingWorktreePlacement | undefined>(this, undefined);
 	private _savedDraftTargetSessionId: string | undefined;
+	private _pendingScheduledConfigSessionId: string | undefined;
 	private _inputContentElement: HTMLElement | undefined;
 	private readonly _preserveCustomView: boolean;
 	/** The host of a composer outside the main window's grid, which holds its drafts ({@link IChatViewOptions.newSessionDraft}). */
@@ -1648,6 +1649,9 @@ export class NewChatWidget extends Disposable {
 		}
 		const provider = this.sessionsProvidersService.getProvider(session.providerId, session.sessionId);
 		const isQuickChat = session.isQuickChat?.get();
+		const restoringConfig = !restorationComplete && this._pendingScheduledConfigSessionId === session.sessionId;
+		const pending = (restorationComplete || restoringConfig) && composer.preview.get() && provider?.isDraftSessionConfigurationPending?.(session.sessionId);
+		this._pendingScheduledConfigSessionId = pending ? session.sessionId : undefined;
 		composer.updateTarget({
 			folderUri: isQuickChat ? undefined : this._workspacePicker.selectedFolderUri,
 			sessionWorkspaceUri: isQuickChat ? undefined : this._workspacePicker.selectedSessionWorkspace?.uri,
@@ -1662,7 +1666,7 @@ export class NewChatWidget extends Disposable {
 			applicationId: session.application.get().id,
 			requireDevContainer: this._environment.get()?.kind === 'container',
 			groupId: composer.target.groupId,
-		});
+		}, restoringConfig && !pending);
 		this._savedDraftTargetSessionId = session.sessionId;
 	}
 

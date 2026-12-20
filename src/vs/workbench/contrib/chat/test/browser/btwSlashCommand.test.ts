@@ -170,12 +170,18 @@ suite('BtwSlashCommandContribution', () => {
 	}
 
 	test('registers one silent concurrent command in either window', () => {
-		const editor = setup().registration?.data;
+		const supported = setup();
+		const editor = supported.registration?.data;
+		const unsupported = setup({ supported: false }).registration?.data;
 		assert.deepStrictEqual({
 			command: editor?.command,
 			silent: editor?.silent,
 			executeImmediately: editor?.executeImmediately,
 			executeDuringRequest: editor?.executeDuringRequest,
+			hasOptimisticInput: !!editor?.optimisticInput?.progressLabel,
+			appliesToPrompt: editor?.optimisticInput?.appliesTo?.({ sessionResource: source, argument: ' why?' }),
+			appliesToEmpty: editor?.optimisticInput?.appliesTo?.({ sessionResource: source, argument: '   ' }),
+			appliesToUnsupported: unsupported?.optimisticInput?.appliesTo?.({ sessionResource: source, argument: ' why?' }),
 			locations: editor?.locations,
 			keys: editor?.when?.keys().sort(),
 			agentsWindowCommand: setup({ isSessionsWindow: true }).registration?.data.command,
@@ -184,6 +190,10 @@ suite('BtwSlashCommandContribution', () => {
 			silent: true,
 			executeImmediately: false,
 			executeDuringRequest: true,
+			hasOptimisticInput: true,
+			appliesToPrompt: true,
+			appliesToEmpty: false,
+			appliesToUnsupported: false,
 			locations: [ChatAgentLocation.Chat],
 			keys: ['chatIsEnabled', 'chatSessionSupportsSideChat', 'chatIsReadonly', 'quickChatHasFocus'].sort(),
 			agentsWindowCommand: 'btw',

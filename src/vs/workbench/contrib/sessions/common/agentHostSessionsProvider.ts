@@ -72,6 +72,20 @@ export interface IAgentHostConnectionLabels {
 	readonly incompatible: string;
 }
 
+/**
+ * Explains why a host that is not running was stopped, such as after a period of inactivity.
+ * Replaces the generic not-running copy on connection banners and recovery screens.
+ */
+export interface IAgentHostStoppedState {
+	/** Title of the empty state shown in place of a session that has no transcript. */
+	readonly title: string;
+	/** Empty-state description. The chat input is hidden there, so this points at the empty state's Start action. */
+	readonly description: string;
+	/** Banner shown above a visible transcript. This points at the banner's Start action. */
+	readonly message: string;
+	readonly icon: ThemeIcon;
+}
+
 /** How the computer running this window is registered for remote access. */
 export type LocalAgentHostRegistration = 'devTunnel' | 'githubEnvironment';
 
@@ -322,6 +336,8 @@ export interface IAgentHostSessionsProvider extends ISessionsProvider {
 
 	/** Optional labels for providers whose display name does not name the host. */
 	readonly connectionLabels?: IAgentHostConnectionLabels;
+	/** Set while the host is not running for a known reason that is not a failure. */
+	readonly stoppedState?: IObservable<IAgentHostStoppedState | undefined>;
 	readonly hostDescription?: IObservable<string>;
 	/** Availability before applying a user's hidden preference. Defaults to available. */
 	readonly isAvailableInEnvironmentPicker?: IObservable<boolean>;
@@ -429,10 +445,14 @@ export interface IAgentHostSessionsProvider extends ISessionsProvider {
 	 */
 	replaceSessionConfig(sessionId: string, values: Record<string, unknown>): Promise<void>;
 	/**
-	 * Returns dynamic completions; new-session branch lists reuse the request started when their workspace was selected.
+	 * Returns dynamic completions; concurrent new-session branch requests share an in-flight load.
 	 * Pass `workingDirectory`, a session folder, for the branches of the repository of that folder rather than of the default folder.
 	 */
 	getSessionConfigCompletions(sessionId: string, property: string, query?: string, workingDirectory?: URI): Promise<readonly SessionConfigValueItem[]>;
+	/** Returns richer HEAD, branch, remote and tag descriptions for branch creation. */
+	getBranchCreationSources(sessionId: string): Promise<readonly SessionConfigValueItem[]>;
+	/** Returns the workspace of a draft, including drafts not listed in the session switcher. */
+	getDraftWorkspaceUri(sessionId: string): URI | undefined;
 	/**
 	 * The base branch picked for the worktree of `folder`, a folder after the first of the new session `sessionId`, when
 	 * it gets a worktree of its own; `undefined` when none was picked, and the worktree starts from its repository's
@@ -443,6 +463,13 @@ export interface IAgentHostSessionsProvider extends ISessionsProvider {
 	setWorktreeFolderBranch(sessionId: string, chat: URI, folder: URI, branch: string): Promise<void>;
 	/** Returns the resolved config that should be sent to createSession. */
 	getCreateSessionConfig(sessionId: string): Record<string, unknown> | undefined;
+	/**
+	 * Whether the host can start a new session from a pull request picked after the session's draft was created: in a
+	 * new worktree of it, taking the pull request with the first request, or by checking its head branch out in the
+	 * session's folder with its Checkout changeset operation.
+	 */
+	readonly supportsPullRequestCheckout?: boolean;
+	readonly supportsCreateBranch?: boolean;
 	/** Clears dynamic configuration state for an abandoned new session. */
 	clearSessionConfig(sessionId: string): void;
 	/**

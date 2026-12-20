@@ -546,6 +546,58 @@ suite('SessionWorkspaceEditor', () => {
 		});
 	});
 
+	test('the color dot renders as a centered CSS dot for default, theme, and custom colors, including at larger font sizes', () => {
+		const { container } = createWidget({ kind: 'newGroup' });
+		const colorButton = container.querySelector<HTMLElement>('.session-workspace-editor-color-button')!;
+		const inspectDot = () => {
+			const dot = colorButton.firstElementChild as HTMLElement;
+			const buttonRect = colorButton.getBoundingClientRect();
+			const dotRect = dot.getBoundingClientRect();
+			const buttonMidY = (buttonRect.top + buttonRect.bottom) / 2;
+			const dotMidY = (dotRect.top + dotRect.bottom) / 2;
+			return {
+				className: dot.className,
+				backgroundColor: dot.style.backgroundColor,
+				width: Math.round(dotRect.width),
+				height: Math.round(dotRect.height),
+				centered: Math.abs(dotMidY - buttonMidY) < 0.5,
+			};
+		};
+
+		const defaultState = inspectDot();
+		container.style.fontSize = '20px';
+		const largeFontState = inspectDot();
+		container.style.fontSize = '';
+
+		pickColor(container, 'Green');
+		const themeState = inspectDot();
+
+		openColors(container);
+		const defaultSwatch = container.querySelector<HTMLElement>('.session-workspace-editor-swatch[aria-label="Default"] > span')!;
+		const greenSwatch = container.querySelector<HTMLElement>('.session-workspace-editor-swatch[aria-label="Green"] > span')!;
+		const customSwatch = container.querySelector<HTMLElement>('.session-workspace-editor-swatch.custom > span')!;
+
+		assert.deepStrictEqual({
+			defaultState,
+			largeFontState,
+			themeState,
+			swatches: {
+				defaultIsSlashIcon: defaultSwatch.classList.contains('codicon-circle-slash'),
+				green: { className: greenSwatch.className, backgroundColor: greenSwatch.style.backgroundColor },
+				custom: customSwatch.className,
+			},
+		}, {
+			defaultState: { className: 'session-workspace-editor-color-dot default', backgroundColor: '', width: 8, height: 8, centered: true },
+			largeFontState: { className: 'session-workspace-editor-color-dot default', backgroundColor: '', width: 8, height: 8, centered: true },
+			themeState: { className: 'session-workspace-editor-color-dot', backgroundColor: 'var(--vscode-terminal-ansiGreen)', width: 8, height: 8, centered: true },
+			swatches: {
+				defaultIsSlashIcon: true,
+				green: { className: 'session-workspace-editor-color-dot', backgroundColor: 'var(--vscode-terminal-ansiGreen)' },
+				custom: 'session-workspace-editor-color-dot custom',
+			},
+		});
+	});
+
 	test('the swatches are the original six colors, which a color from them checks, and with the appearance setting the eight appearance presets', () => {
 		const shownSwatches = (appearanceEnabled: boolean) => {
 			const { container } = createWidget({ kind: 'edit', workspace: agents }, [], undefined, undefined, undefined, appearanceEnabled);

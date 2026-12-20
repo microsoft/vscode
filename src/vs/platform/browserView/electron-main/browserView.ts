@@ -3,7 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { nativeImage, screen, WebContentsView, webContents } from 'electron';
+import { nativeImage, nativeTheme, screen, WebContentsView, webContents } from 'electron';
 import { randomUUID } from 'crypto';
 import { Disposable, DisposableStore, MutableDisposable, toDisposable } from '../../../base/common/lifecycle.js';
 import { Emitter, Event } from '../../../base/common/event.js';
@@ -11,7 +11,7 @@ import { VSBuffer } from '../../../base/common/buffer.js';
 import { Schemas } from '../../../base/common/network.js';
 import { BrowserViewCaptureGate } from '../common/browserViewCaptureGate.js';
 import { BrowserViewDevToolsDockSide, composeDevToolsScreenshot } from '../common/browserViewCompositor.js';
-import { IBrowserViewAudience, IBrowserViewBounds, IBrowserViewDevToolsStateEvent, IBrowserViewFocusEvent, IBrowserViewKeyDownEvent, IBrowserViewState, IBrowserViewNavigationEvent, IBrowserViewLoadingEvent, IBrowserViewLoadError, IBrowserViewTitleChangeEvent, IBrowserViewFaviconChangeEvent, IBrowserViewCaptureScreenshotOptions, IBrowserViewFindInPageOptions, IBrowserViewFindInPageResult, IBrowserViewVisibilityEvent, browserViewIsolatedWorldId, browserZoomFactors, browserZoomDefaultIndex, IBrowserViewOwner, IBrowserViewEditorOpenOptions, IBrowserViewPermissionRequestEvent, equalsBrowserViewAudience, isBrowserViewAssociatedResourceNavigation, remoteUrlToFileUrl, matchesBrowserViewAudience, IBrowserViewHost, BrowserViewPresentation, getBrowserViewPopupAction, BROWSER_REMOTE_FILE_SCHEMES, getBrowserViewPathComparer, getBrowserViewAuthenticationOrigin } from '../common/browserView.js';
+import { IBrowserViewAudience, IBrowserViewBounds, IBrowserViewDevToolsStateEvent, IBrowserViewFocusEvent, IBrowserViewKeyDownEvent, IBrowserViewState, IBrowserViewNavigationEvent, IBrowserViewLoadingEvent, IBrowserViewLoadError, IBrowserViewTitleChangeEvent, IBrowserViewFaviconChangeEvent, IBrowserViewCaptureScreenshotOptions, IBrowserViewFindInPageOptions, IBrowserViewFindInPageResult, IBrowserViewVisibilityEvent, browserViewIsolatedWorldId, browserZoomFactors, browserZoomDefaultIndex, IBrowserViewOwner, IBrowserViewEditorOpenOptions, IBrowserViewPermissionRequestEvent, equalsBrowserViewAudience, isBrowserViewAssociatedResourceNavigation, remoteUrlToFileUrl, matchesBrowserViewAudience, IBrowserViewHost, BrowserViewPresentation, BrowserViewColorScheme, getBrowserViewPopupAction, BROWSER_REMOTE_FILE_SCHEMES, getBrowserViewPathComparer, getBrowserViewAuthenticationOrigin } from '../common/browserView.js';
 import { BrowserViewEmulator } from './browserViewEmulator.js';
 import { BrowserViewInspector } from './browserViewInspector.js';
 import { IWindowsMainService } from '../../windows/electron-main/windows.js';
@@ -30,8 +30,13 @@ import { BrowserViewReportedFocus } from '../common/browserViewFocus.js';
 import { URI } from '../../../base/common/uri.js';
 import { BrowserViewFavicon } from './browserViewFavicon.js';
 import { BrowserViewDialogs } from './browserViewDialogs.js';
-import { RunOnceScheduler } from '../../../base/common/async.js';
+import { RunOnceScheduler, Sequencer } from '../../../base/common/async.js';
 import { getPermissionOrigin } from './browserSessionPermissions.js';
+
+const nativeColorScheme = {
+	get shouldUseDarkColors() { return nativeTheme.shouldUseDarkColors; },
+	onDidChange: Event.fromNodeEventEmitter<void>(nativeTheme, 'updated'),
+};
 
 enum NewPageLocation {
 	Foreground = 'foreground',
@@ -46,7 +51,6 @@ enum NewPageLocation {
 export class BrowserView extends Disposable {
 	private readonly _view: WebContentsView;
 	private readonly _dialogProbeToken = randomUUID();
-	private readonly _faviconRequestCache = new Map<string, Promise<string>>();
 	presentation = BrowserViewPresentation.Listed;
 
 	private _lastScreenshot: VSBuffer | undefined = undefined;
@@ -75,6 +79,8 @@ export class BrowserView extends Disposable {
 	private readonly _reportedFocus: BrowserViewReportedFocus;
 	private readonly _hostWindowFocusListeners = this._register(new MutableDisposable<DisposableStore>());
 	private _isDisposed = false;
+	private readonly _frameCaptureCommands = new Sequencer();
+	private _capturingFrames = false;
 	private _audiences: readonly IBrowserViewAudience[] = [];
 
 	private _wantsVisibility = false;
@@ -146,6 +152,7 @@ export class BrowserView extends Disposable {
 		owner: IBrowserViewOwner,
 		public readonly associatedResource: URI | undefined,
 		public readonly session: BrowserSession,
+		colorScheme: BrowserViewColorScheme | undefined,
 		private readonly _createChildView: (owner: IBrowserViewOwner, url: string, electronOptions: Electron.WebContentsViewConstructorOptions | undefined, editorOptions: IBrowserViewEditorOpenOptions) => BrowserView,
 		openContextMenu: (view: BrowserView, params: Electron.ContextMenuParams) => void,
 		options: Electron.WebContentsViewConstructorOptions | undefined,
@@ -179,13 +186,8 @@ export class BrowserView extends Disposable {
 			// Passing an `undefined` webContents triggers an error in Electron.
 			...(options?.webContents ? { webContents: options.webContents } : {})
 		});
-		this._favicon = new BrowserViewFavicon(this._view.webContents.getURL(), favicon => this._onDidChangeFavicon.fire({ favicon }));
-		this._updateBackgroundThrottling();
-		this._register(this.onDidChangeAudiences(() => this._updateBackgroundThrottling()));
-		this._register(this.onDidChangeOwner(() => this._updateBackgroundThrottling()));
-		// Electron only keeps a never-shown view rendering if the setting is applied once its frame exists,
-		// so re-apply it whenever a new document is ready (this also covers renderer swaps on navigation).
-		this._view.webContents.on('dom-ready', () => this._updateBackgroundThrottling());
+		this._favicon = this._register(new BrowserViewFavicon(this));
+		this._register(this._favicon.onDidChange(favicon => this._onDidChangeFavicon.fire({ favicon })));
 		if (this.session.network) {
 			this._view.webContents.setWebRTCIPHandlingPolicy('disable_non_proxied_udp');
 		}
@@ -275,8 +277,9 @@ export class BrowserView extends Disposable {
 		});
 
 		this.debugger = new BrowserViewDebugger(this);
+		this._registerRenderThrottling();
 		this._registerDialogs();
-		this.emulator = this._register(new BrowserViewEmulator(this, this.logService));
+		this.emulator = this._register(new BrowserViewEmulator(this, this.logService, colorScheme, nativeColorScheme));
 		this.inspector = this._register(new BrowserViewInspector(this));
 
 		this._register(this.session.permissions.onDidRequestPermission(e => {
@@ -343,44 +346,8 @@ export class BrowserView extends Disposable {
 
 		// Favicon events
 		webContents.on('page-favicon-updated', async (_event, favicons) => {
-			// try each url in order until one works
-			for (const url of favicons) {
-				if (!this._faviconRequestCache.has(url)) {
-					this._faviconRequestCache.set(url, (async () => {
-						if (url.startsWith('data:image/')) {
-							return url;
-						}
-						const response = await webContents.session.fetch(url, {
-							cache: 'force-cache'
-						});
-						if (!response.ok) {
-							throw new Error(`Failed to fetch favicon: ${response.status} ${response.statusText}`);
-						}
-						const type = await response.headers.get('content-type');
-						if (!type?.startsWith('image/')) {
-							throw new Error(`Favicon is not an image: ${type}`);
-						}
-						const buffer = await response.arrayBuffer();
-
-						return `data:${type};base64,${Buffer.from(buffer).toString('base64')}`;
-					})());
-				}
-
-				try {
-					const favicon = await this._faviconRequestCache.get(url)!;
-					if (this._favicon.update(favicon)) {
-						this._currentHistoryHandle?.update({ favicon });
-					}
-					// On success, stop searching
-					return;
-				} catch (e) {
-					// On failure, just try the next one
-				}
-			}
-
-			// If we searched all favicons and none worked, clear the favicon
-			if (this._favicon.value && this._favicon.update(undefined)) {
-				this._currentHistoryHandle?.update({ favicon: null });
+			if (await this._favicon.load(favicons)) {
+				this._currentHistoryHandle?.update({ favicon: this._favicon.value ?? null });
 			}
 		});
 		webContents.on('will-navigate', (event) => {
@@ -401,8 +368,8 @@ export class BrowserView extends Disposable {
 			this._currentHistoryHandle?.update({ title });
 		});
 
-		const fireNavigationEvent = (url: string) => {
-			this._favicon.didNavigate(url);
+		const fireNavigationEvent = async (url: string, isSameDocument = false) => {
+			const faviconLoad = this._favicon.didNavigate(url, isSameDocument);
 			this._onDidNavigate.fire({
 				url,
 				title: webContents.getTitle(),
@@ -411,6 +378,9 @@ export class BrowserView extends Disposable {
 				certificateError: this.session.trust.getCertificateError(url)
 			});
 			this._recordNavigation(url);
+			if (await faviconLoad) {
+				this._currentHistoryHandle?.update({ favicon: this._favicon.value ?? null });
+			}
 		};
 
 		const fireLoadingEvent = (loading: boolean) => {
@@ -514,7 +484,7 @@ export class BrowserView extends Disposable {
 			// Ignore subframe (iframe) navigations: they must not rewrite the
 			// main frame's URL bar or its history entry.
 			if (isMainFrame) {
-				fireNavigationEvent(url);
+				fireNavigationEvent(url, true);
 			}
 		});
 
@@ -727,6 +697,7 @@ export class BrowserView extends Disposable {
 			elementSelectionState: this.inspector.elementSelectionState,
 			isAreaSelectionActive: this.inspector.isAreaSelectionActive,
 			device: this.emulator.device,
+			colorScheme: this.emulator.colorScheme,
 			audiences: [...this._audiences]
 		};
 	}
@@ -804,6 +775,16 @@ export class BrowserView extends Disposable {
 		}
 	}
 
+	private _registerRenderThrottling(): void {
+		this._updateBackgroundThrottling();
+		this._register(this.onDidChangeAudiences(() => this._updateBackgroundThrottling()));
+		this._register(this.onDidChangeOwner(() => this._updateBackgroundThrottling()));
+		// Electron only keeps a never-shown view rendering if the setting is applied once its frame exists,
+		// so re-apply it whenever a new document is ready (this also covers renderer swaps on navigation).
+		this._view.webContents.on('dom-ready', () => this._updateBackgroundThrottling());
+		this._register(this.debugger.onDidChangeAutomationActive(() => this._updateFrameCapture()));
+	}
+
 	/**
 	 * Views shared with agents must keep rendering while hidden so that rAF-based
 	 * automation (e.g. Playwright's stability checks) doesn't stall. Other views stay throttled.
@@ -811,6 +792,36 @@ export class BrowserView extends Disposable {
 	private _updateBackgroundThrottling(): void {
 		const sharedWithAgent = this._owner.type === 'agent' || this._audiences.some(audience => audience.type === 'agent');
 		this._view.webContents.setBackgroundThrottling(!sharedWithAgent);
+	}
+
+	/**
+	 * Viz throttles a hidden view's frames because they are never drawn, even with background throttling
+	 * disabled. While automation acts on a hidden view, a tiny screencast on the private debugger session
+	 * keeps its frames drawn. Frames are never acknowledged, which bounds JPEG delivery to a few frames.
+	 * Disposing the debugger destroys that session, which also stops the screencast.
+	 */
+	private _updateFrameCapture(): Promise<void> {
+		return this._frameCaptureCommands.queue(async () => {
+			if (this._isDisposed) {
+				return;
+			}
+			const capture = this.debugger.isAutomationActive && !this._view.getVisible();
+			if (capture === this._capturingFrames) {
+				return;
+			}
+			try {
+				if (capture) {
+					await this.debugger.sendCommand('Page.startScreencast', { format: 'jpeg', quality: 1, maxWidth: 32, maxHeight: 32 });
+				} else {
+					await this.debugger.sendCommand('Page.stopScreencast');
+				}
+				this._capturingFrames = capture;
+			} catch (error) {
+				if (!this._isDisposed) {
+					this.logService.warn(`Browser view failed to ${capture ? 'start' : 'stop'} frame capture`, error);
+				}
+			}
+		});
 	}
 
 	setAudiences(audiences: readonly IBrowserViewAudience[]): void {
@@ -863,6 +874,7 @@ export class BrowserView extends Disposable {
 		this._hasBeenLaidOut = true;
 		if (this._wantsVisibility && !this._view.getVisible()) {
 			this._view.setVisible(true);
+			void this._updateFrameCapture();
 		}
 	}
 
@@ -900,6 +912,7 @@ export class BrowserView extends Disposable {
 		}
 
 		this._wantsVisibility = visible;
+		void this._updateFrameCapture();
 		this._onDidChangeVisibility.fire({ visible });
 	}
 

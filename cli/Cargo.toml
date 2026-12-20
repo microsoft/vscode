@@ -24,16 +24,16 @@ sysinfo = { version = "0.29.0", default-features = false }
 serde = { version = "1.0.163", features = ["derive"] }
 serde_json = "1.0.96"
 rmp-serde = "1.1.1"
-uuid = { version = "1.4", features = ["serde", "v4"] }
+uuid = { version = "1.4", features = ["v4"] }
 dirs = "5.0.1"
 rand = "0.8.6"
 serde_bytes = "0.11.9"
 jiff = { version = "0.2", default-features = false, features = ["std", "serde"] }
 http = "1"
 gethostname = "0.4.3"
-tunnels = { git = "https://github.com/microsoft/dev-tunnels", rev = "b73b0eb774b86a5b519c300f2f41c9072a66f663", default-features = false, features = ["connections"] }
+tunnels = { git = "https://github.com/microsoft/dev-tunnels", rev = "3e1f421f9216da6aaafea1e58d4b174ac090087e", default-features = false, features = ["connections"] }
 keyring = { version = "2.0.3", default-features = false, features = ["linux-secret-service-rt-tokio-crypto-openssl", "platform-windows", "platform-macos", "linux-keyutils"] }
-dialoguer = "0.10.4"
+dialoguer = { version = "0.10.4", default-features = false }
 hyper = { version = "1", features = ["server", "http1", "client"] }
 hyper-util = { version = "0.1", features = ["tokio", "server-auto"] }
 http-body-util = "0.1"
@@ -50,7 +50,7 @@ thiserror = "2"
 cfg-if = "1.0.0"
 console = "0.15.7"
 bytes = "1.11.1"
-tar = "0.4.46"
+tar = { version = "0.4.46", default-features = false }
 local-ip-address = "0.6"
 ahp = "1.0.0"
 ahp-types = "1.0.0"
@@ -78,11 +78,6 @@ core-foundation = "0.9.3"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 zbus = { version = "3.13.1", default-features = false, features = ["tokio"] }
-
-[patch.crates-io]
-russh = { git = "https://github.com/microsoft/vscode-russh", branch = "main" }
-russh-cryptovec = { git = "https://github.com/microsoft/vscode-russh", branch = "main" }
-russh-keys = { git = "https://github.com/microsoft/vscode-russh", branch = "main" }
 
 [profile.release]
 opt-level = "z"
