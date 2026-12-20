@@ -1037,7 +1037,7 @@ export class McpGalleryService extends Disposable implements IMcpGalleryService 
 			callSite: 'mcpGalleryService.getReadme'
 		}, token);
 
-		const result = await asText(context);
+		const result = isSuccess(context) ? await asText(context) : null;
 		if (!result) {
 			throw new Error(`Failed to fetch README from ${readmeUrl}`);
 		}
