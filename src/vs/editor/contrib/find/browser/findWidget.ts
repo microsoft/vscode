@@ -14,7 +14,7 @@ import { ReplaceInput } from '../../../../base/browser/ui/findinput/replaceInput
 import { IMessage as InputBoxMessage } from '../../../../base/browser/ui/inputbox/inputBox.js';
 import { ISashEvent, IVerticalSashLayoutProvider, Orientation, Sash } from '../../../../base/browser/ui/sash/sash.js';
 import { Widget } from '../../../../base/browser/ui/widget.js';
-import { Delayer, disposableTimeout } from '../../../../base/common/async.js';
+import { Delayer, disposableTimeout, RunOnceScheduler } from '../../../../base/common/async.js';
 import { Codicon } from '../../../../base/common/codicons.js';
 import { onUnexpectedError } from '../../../../base/common/errors.js';
 import { KeyCode, KeyMod } from '../../../../base/common/keyCodes.js';
@@ -133,6 +133,11 @@ export class FindWidget extends Widget implements IOverlayWidget, IVerticalSashL
 	private _cachedHeight: number | null = null;
 	private _findInput!: FindInput;
 	private _replaceInput!: ReplaceInput;
+	private readonly _selectFindInputScheduler = platform.isLinux && platform.isNative ? this._register(new RunOnceScheduler(() => {
+		if (this._findInput.inputBox.hasFocus()) {
+			this._findInput.select();
+		}
+	}, 0)) : undefined;
 
 	private _toggleReplaceBtn!: SimpleButton;
 	private _matchesCount!: HTMLElement;
@@ -830,6 +835,12 @@ export class FindWidget extends Widget implements IOverlayWidget, IVerticalSashL
 	// ----- Public
 
 	public focusFindInput(): void {
+		if (this._selectFindInputScheduler) {
+			// Chromium publishes even a restored selection to X11 PRIMARY during the opening key event.
+			this._findInput.inputBox.select({ start: 0, end: 0 });
+			this._selectFindInputScheduler.schedule();
+			return;
+		}
 		this._findInput.select();
 		// Edge browser requires focus() in addition to select()
 		this._findInput.focus();
@@ -876,6 +887,7 @@ export class FindWidget extends Widget implements IOverlayWidget, IVerticalSashL
 	}
 
 	private _onFindInputMouseDown(e: IMouseEvent): void {
+		this._selectFindInputScheduler?.cancel();
 		// on linux, middle key does pasting.
 		if (e.middleButton) {
 			e.stopPropagation();
@@ -883,6 +895,8 @@ export class FindWidget extends Widget implements IOverlayWidget, IVerticalSashL
 	}
 
 	private _onFindInputKeyDown(e: IKeyboardEvent): void {
+		// A key queued immediately after Ctrl+F must still act on the whole search term.
+		this._selectFindInputScheduler?.flush();
 		if (e.equals(ctrlKeyMod | KeyCode.Enter)) {
 			if (this._keybindingService.dispatchEvent(e, e.target)) {
 				e.preventDefault();
@@ -1017,6 +1031,7 @@ export class FindWidget extends Widget implements IOverlayWidget, IVerticalSashL
 			this._onFindInputKeyDown(e);
 		}));
 		this._register(this._findInput.inputBox.onDidChange(() => {
+			this._selectFindInputScheduler?.cancel();
 			if (this._ignoreChangeEvent || !this._codeEditor.getOption(EditorOption.find).findOnType) {
 				return;
 			}

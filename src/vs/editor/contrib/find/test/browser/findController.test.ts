@@ -4,11 +4,13 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
-import { Delayer } from '../../../../../base/common/async.js';
+import { Delayer, timeout } from '../../../../../base/common/async.js';
+import { toDisposable } from '../../../../../base/common/lifecycle.js';
 import * as platform from '../../../../../base/common/platform.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { ICodeEditor } from '../../../../browser/editorBrowser.js';
-import { EditorAction } from '../../../../browser/editorExtensions.js';
+import { EditorAction, EditorExtensionsRegistry } from '../../../../browser/editorExtensions.js';
+import { CodeEditorWidget } from '../../../../browser/widget/codeEditor/codeEditorWidget.js';
 import { EditOperation } from '../../../../common/core/editOperation.js';
 import { Position } from '../../../../common/core/position.js';
 import { Range } from '../../../../common/core/range.js';
@@ -16,9 +18,11 @@ import { Selection } from '../../../../common/core/selection.js';
 import { CommonFindController, FindStartFocusAction, IFindStartOptions, NextMatchFindAction, NextSelectionMatchFindAction, StartFindAction, StartFindReplaceAction, StartFindWithArgsAction, StartFindWithSelectionAction } from '../../browser/findController.js';
 import { CONTEXT_FIND_INPUT_FOCUSED } from '../../browser/findModel.js';
 import { INewFindReplaceState } from '../../browser/findState.js';
-import { withAsyncTestCodeEditor } from '../../../../test/browser/testCodeEditor.js';
+import { createCodeEditorServices, withAsyncTestCodeEditor } from '../../../../test/browser/testCodeEditor.js';
+import { createTextModel } from '../../../../test/common/testTextModel.js';
 import { IClipboardService } from '../../../../../platform/clipboard/common/clipboardService.js';
 import { IContextKey, IContextKeyService } from '../../../../../platform/contextkey/common/contextkey.js';
+import { IContextViewService } from '../../../../../platform/contextview/browser/contextView.js';
 import { IHoverService } from '../../../../../platform/hover/browser/hover.js';
 import { IInstantiationService } from '../../../../../platform/instantiation/common/instantiation.js';
 import { ServiceCollection } from '../../../../../platform/instantiation/common/serviceCollection.js';
@@ -158,6 +162,37 @@ suite('FindController', () => {
 			findController.dispose();
 		});
 	}); */
+
+	(platform.isLinux && platform.isNative ? test : test.skip)('issue #130208: focus Find immediately but select the seed outside the opening input event', async () => {
+		const container = document.body.appendChild(document.createElement('div'));
+		disposables.add(toDisposable(() => container.remove()));
+		const services = createCodeEditorServices(disposables);
+		services.stub(IContextViewService, {});
+		services.stub(IStorageService, disposables.add(new InMemoryStorageService()));
+		const editor = disposables.add(services.createInstance(CodeEditorWidget, container, {}, {
+			contributions: EditorExtensionsRegistry.getSomeEditorContributions([CommonFindController.ID])
+		}));
+		editor.setModel(disposables.add(createTextModel('needle')));
+		editor.layout({ width: 600, height: 300 });
+
+		await executeAction(services, editor, StartFindAction);
+		const input = container.querySelector<HTMLTextAreaElement>('.find-widget textarea')!;
+		const focused = document.activeElement === input;
+		const selected = () => input.value.slice(input.selectionStart, input.selectionEnd);
+		const duringShortcut = selected();
+		await timeout(0);
+		const afterShortcut = selected();
+
+		CommonFindController.get(editor)!.closeFindWidget();
+		await executeAction(services, editor, StartFindAction);
+		const onReopen = selected();
+		input.dispatchEvent(new MouseEvent('mousedown', { button: 1 }));
+		input.setSelectionRange(2, 2);
+		await timeout(0);
+		assert.deepStrictEqual({ focused, duringShortcut, afterShortcut, onReopen, afterClick: selected() }, {
+			focused: true, duringShortcut: '', afterShortcut: 'needle', onReopen: '', afterClick: ''
+		});
+	});
 
 	for (const searchString of [undefined, '', 'explicit']) {
 		test(`issue #151311: findWithArgs respects searchString ${JSON.stringify(searchString)}`, async () => {
