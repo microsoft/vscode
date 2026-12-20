@@ -1966,7 +1966,31 @@ function getValueInSnapshot(snapshot: ITextSnapshot) {
 	return ret;
 }
 suite('snapshot', () => {
-	ensureNoDisposablesAreLeakedInTestSuite();
+	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
+
+	test('snapshot preserves unread chunks after EOL normalization (#150837)', () => {
+		const buffer = disposables.add(createTextBuffer(['\uFEFFabc\n', 'def\n', 'ghi']));
+		const snapshot = buffer.createSnapshot(true);
+		assert.strictEqual(snapshot.read(), '\uFEFFabc\n');
+
+		buffer.setEOL('\r\n');
+
+		assert.strictEqual(getValueInSnapshot(snapshot), 'def\nghi');
+		assert.strictEqual(snapshot.read(), null);
+		assert.strictEqual(getValueInSnapshot(buffer.createSnapshot(true)), '\uFEFFabc\r\ndef\r\nghi');
+	});
+
+	test('snapshot preserves a trailing CR when an edit appends LF', () => {
+		const buffer = disposables.add(createTextBuffer([''], false));
+		const tree = buffer.getPieceTree();
+		tree.insert(0, 'abc\r');
+		const snapshot = buffer.createSnapshot(false);
+
+		tree.insert(4, '\ndef');
+
+		assert.strictEqual(getValueInSnapshot(snapshot), 'abc\r');
+		assert.strictEqual(getValueInSnapshot(buffer.createSnapshot(false)), 'abc\r\ndef');
+	});
 
 	test('bug #45564, piece tree pieces should be immutable', () => {
 		const model = createTextModel('\n');
