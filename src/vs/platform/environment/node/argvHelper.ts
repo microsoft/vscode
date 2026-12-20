@@ -12,10 +12,10 @@ import { ErrorReporter, NATIVE_CLI_COMMANDS, OPTIONS, parseArgs } from './argv.j
 
 /**
  * Validates a `--goto` argument in the format `FILE(:LINE(:CHARACTER))`.
- * The optional prefix accepts Windows extended-length and device paths (`\\?\`, `\\.\`, `//?/`) (#348552).
+ * The optional prefix accepts Windows extended-length and device paths (`\\?\`, `\\.\`, `//?/`, `//./`) (#348552).
  */
 export function isValidGotoArgument(arg: string): boolean {
-	return /^(?:[\\/]{2}[?.][\\/])?(\w:)?[^:]+(:\d*){0,2}:?$/.test(arg);
+	return /^(?:\\\\[?.]\\|\/\/[?.]\/)?(\w:)?[^:]+(:\d*){0,2}:?$/.test(arg);
 }
 
 function parseAndValidate(cmdLineArgs: string[], reportWarnings: boolean): NativeParsedArgs {
