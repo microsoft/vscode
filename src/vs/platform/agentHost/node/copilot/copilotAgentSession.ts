@@ -447,6 +447,8 @@ interface ICopilotActiveToolCall {
 	readonly contributor: ToolCallContributor | undefined;
 	readonly intention: string | undefined;
 	readonly autoTier: AutoTierSnapshot;
+	/** The model attributed to this subagent when the tool starts. */
+	readonly subagentModel: string | undefined;
 	/** The HydraFusion model (`hydrafusion` or `hydrafusion-max`) that routed this call, when the runtime attributed it to one. */
 	readonly fusionModel: string | undefined;
 	/** The concrete model the runtime attributed this call to within a HydraFusion phase. */
@@ -13146,6 +13148,9 @@ export class CopilotAgentSession extends Disposable {
 				autoTier: isSubagent
 					? this._committedAutoTierBySubagentToolCallId.get(parentToolCallId)
 					: this._committedAutoTier,
+				subagentModel: isSubagent
+					? this._lastSubagentUsageByToolCallId.get(parentToolCallId)?.model ?? this._autoModeResolvedByToolCallId.get(parentToolCallId)?.chosenModel
+					: undefined,
 				fusionModel: getHydraFusionModel(e.data.fusion?.syntheticModel ?? (this._fusionPhaseToolCallId(e.agentId, e.data.fusion) !== undefined || (parentToolCallId && this._fusionPhases.has(parentToolCallId)) ? this._fusionProgress.syntheticModel : undefined)),
 				fusionSourceModel: getHydraFusionModel(e.data.fusion?.syntheticModel) ? e.data.fusion?.sourceModel || undefined : undefined,
 				meta: undefined,
@@ -13356,7 +13361,7 @@ export class CopilotAgentSession extends Disposable {
 				this._subagents.recordInvocationTurn(e.data.toolCallId, invocationTurnId);
 			}
 			const chatUri = parentToolCallId ? this._subagentChatUri(parentToolCallId) : this._chatChannelUri.toString();
-			const modelId = tracked.fusionSourceModel ?? (isSubagent ? this._lastSubagentUsageByToolCallId.get(parentToolCallId)?.model : this._lastSeenModelId);
+			const modelId = tracked.fusionSourceModel ?? (isSubagent ? tracked.subagentModel : this._lastSeenModelId);
 			if (isSubagent && editTurnId === undefined && filePaths.length > 0) {
 				this._logService.trace(`[Copilot:${sessionId}] Storing edit without root turn attribution for subagent tool ${e.data.toolCallId}`);
 			}
@@ -14154,7 +14159,9 @@ export class CopilotAgentSession extends Disposable {
 			if (!e.agentId && this._shouldDropLateRootTurnEvent('session.auto_mode_resolved')) {
 				return;
 			}
-			this._lastSeenModelId = e.data.chosenModel;
+			if (!e.agentId) {
+				this._lastSeenModelId = e.data.chosenModel;
+			}
 			const turnId = this._turnId;
 			this._logService.info(`[Copilot:${sessionId}] Auto mode resolved to ${e.data.chosenModel}${e.data.reasoningBucket ? ` (${e.data.reasoningBucket})` : ''}${formatAutoModeRoutingForLog(e.data)}`);
 			// A subagent's routing is recorded against its tool call, so unlike the
@@ -14217,8 +14224,16 @@ export class CopilotAgentSession extends Disposable {
 		}));
 
 		store.add(wrapper.onUsage(e => {
+			const isSubagentUsage = !!e.agentId || e.data.interactionType === 'conversation-subagent' || e.data.initiator === 'sub-agent';
+			const parentToolCallId = this._parentToolCallIdForSubagentEvent(e);
+			// Child usage without an owner cannot safely be assigned to a replacement turn
+			// while late root events are quarantined after cancellation.
+			if (isSubagentUsage && !parentToolCallId && this._dropLateRootTurnEvents) {
+				this._shouldDropLateRootTurnEvent('assistant.usage', true);
+				return;
+			}
 			this._resumeSubagentForEvent(e);
-			if (!e.agentId && this._shouldDropLateRootTurnEvent('assistant.usage')) {
+			if (!isSubagentUsage && this._shouldDropLateRootTurnEvent('assistant.usage')) {
 				return;
 			}
 			// Usage events for a subagent's model calls carry the subagent's
@@ -14227,12 +14242,11 @@ export class CopilotAgentSession extends Disposable {
 			// needs only the subagent's own running component total emitted to its
 			// child session (via `parentToolCallId`) for the subagent tool to show
 			// its own cost.
-			const parentToolCallId = this._parentToolCallIdForSubagentEvent(e);
-			const isUnmappedSubagent = !!e.agentId && !parentToolCallId;
+			const isUnmappedSubagent = isSubagentUsage && !parentToolCallId;
 			if (isUnmappedSubagent) {
 				this._logService.warn(`[Copilot:${sessionId}] Unable to attribute direct assistant.usage for unknown subagent agentId=${e.agentId}; retaining inclusive root usage`);
 			}
-			if (!parentToolCallId && !e.agentId) {
+			if (!parentToolCallId && !isSubagentUsage) {
 				this._promptCacheRefreshGeneration++;
 				if (e.data.model && e.data.cacheExpiresAt) {
 					this._setPromptCacheState({ modelId: e.data.model, cacheExpiresAt: e.data.cacheExpiresAt });
@@ -14249,7 +14263,7 @@ export class CopilotAgentSession extends Disposable {
 			const quotaSnapshots = normalizeQuotaSnapshots((e.data as unknown as Record<string, unknown>).quotaSnapshots);
 			const turn = isUnmappedSubagent ? this._currentTurn.value : this._owningRootTurn(parentToolCallId);
 
-			if (!e.agentId && typeof e.data.model === 'string' && e.data.model) {
+			if (!isSubagentUsage && typeof e.data.model === 'string' && e.data.model) {
 				this._lastSeenModelId = e.data.model;
 			}
 
@@ -14276,7 +14290,7 @@ export class CopilotAgentSession extends Disposable {
 
 			// Record the parent agent's own context usage so subagent events
 			// don't overwrite the model/context tokens shown for the parent turn.
-			if (!parentToolCallId && !e.agentId && turn) {
+			if (!parentToolCallId && !isSubagentUsage && turn) {
 				turn.parentContextUsage = eventContext;
 			}
 
@@ -14287,7 +14301,7 @@ export class CopilotAgentSession extends Disposable {
 			turn?.addTokenTotals(eventContext.model, eventContext);
 			// Usage identifies calls from every Fusion phase, including review phases with no committed message.
 			const fusion = e.data.fusion;
-			if (turn && !e.agentId && !parentToolCallId && fusion?.phaseId && e.data.apiCallId && e.data.interactionType !== 'conversation-compaction') {
+			if (turn && !isSubagentUsage && !parentToolCallId && fusion?.phaseId && e.data.apiCallId && e.data.interactionType !== 'conversation-compaction') {
 				const ownerTurnId = this.getFusionTurnId(fusion.fusionId);
 				if (ownerTurnId !== undefined) {
 					this._emitModelCallCompleted(ownerTurnId, e.data.apiCallId);
@@ -14295,11 +14309,10 @@ export class CopilotAgentSession extends Disposable {
 			}
 			const directUsage = isUnmappedSubagent ? undefined : this._directUsageFor(parentToolCallId, true);
 			directUsage?.add(eventContext.model, eventContext, copilotUsage?.totalNanoAiu);
-			const isChildUsage = e.data.interactionType === 'conversation-subagent' || e.data.initiator === 'sub-agent';
 			// Compaction is counted from compaction_complete only; assistant.usage can report the same work.
-			if (!isUnmappedSubagent && (!isChildUsage || parentToolCallId) && e.data.interactionType !== 'conversation-compaction') {
+			if (!isUnmappedSubagent && (!isSubagentUsage || parentToolCallId) && e.data.interactionType !== 'conversation-compaction') {
 				this._observeTokenUsage(parentToolCallId, e.id, eventContext.model, 'direct-model', eventContext, e.data.reasoningEffort, e.data.apiCallId);
-				if (turn && !e.agentId && !parentToolCallId && e.data.apiCallId) {
+				if (turn && !isSubagentUsage && !parentToolCallId && e.data.apiCallId) {
 					this._telemetryReporter.modelCallUsageCounted({ sdkSessionId: wrapper.sessionId, modelCallId: e.data.apiCallId, usageCountedInTurnId: turn.id });
 				}
 			}
@@ -14369,7 +14382,12 @@ export class CopilotAgentSession extends Disposable {
 			// Parent turn aggregate: a subagent event must not replace the parent
 			// turn's own model/context-token usage, so preserve the parent's context.
 			if (turn) {
-				const parentContext = (parentToolCallId || isUnmappedSubagent) ? (turn.parentContextUsage ?? {}) : eventContext;
+				// Auto Mode can establish the root model before the first root usage event.
+				// Keep that root usage as the fallback when child usage arrives first.
+				const previousParentUsage = lastParentUsageTurnId === turn.id ? lastParentUsage : undefined;
+				const parentContext = (parentToolCallId || isUnmappedSubagent)
+					? (turn.parentContextUsage ?? previousParentUsage ?? {})
+					: eventContext;
 				const parentUsage = buildUsage(parentContext, this._parentCopilotUsageMeta(), true, undefined);
 				lastParentUsage = parentUsage;
 				lastParentUsageTurnId = this._turnId;
@@ -14409,10 +14427,15 @@ export class CopilotAgentSession extends Disposable {
 		// Losing this re-emit to a turn that ended mid-flight costs only the session
 		// total's freshness; the turn's own cost was already reported synchronously.
 		store.add(wrapper.onUsage(async e => {
-			if (!e.agentId && this._shouldDropLateRootTurnEvent('assistant.usage')) {
+			const isSubagentEvent = !!e.agentId || !!this._parentToolCallIdForSubagentEvent(e) || e.data.interactionType === 'conversation-subagent' || e.data.initiator === 'sub-agent';
+			const parentToolCallId = this._parentToolCallIdForSubagentEvent(e);
+			if (isSubagentEvent && !parentToolCallId && this._dropLateRootTurnEvents) {
+				this._shouldDropLateRootTurnEvent('assistant.usage', true);
 				return;
 			}
-			const isSubagentEvent = !!this._parentToolCallIdForSubagentEvent(e);
+			if (!isSubagentEvent && this._shouldDropLateRootTurnEvent('assistant.usage')) {
+				return;
+			}
 			const turnId = this._turnId;
 			// Capture the base usage before the await boundary so concurrent
 			// usage events don't overwrite what we merge into.
@@ -14468,10 +14491,16 @@ export class CopilotAgentSession extends Disposable {
 		// response footer by what is often the session's single most expensive call.
 		store.add(wrapper.onSessionCompactionComplete(async e => {
 			this._recordCompactionTurn(e);
+			const compactionTokens = e.data.compactionTokensUsed;
+			const compactionModel = (parentToolCallId: string | undefined): string | undefined => compactionTokens?.model ?? (
+				parentToolCallId
+					? this._lastSubagentUsageByToolCallId.get(parentToolCallId)?.model ?? this._autoModeResolvedByToolCallId.get(parentToolCallId)?.chosenModel
+					: this._lastSeenModelId
+			);
 			const observeUsage = () => {
 				const observedParentToolCallId = this._parentToolCallIdForSubagentEvent(e);
 				if ((!e.agentId || observedParentToolCallId) && !this._dropLateRootTurnEvents) {
-					this._observeTokenUsage(observedParentToolCallId, e.id, e.data.compactionTokensUsed?.model, 'compaction', {
+					this._observeTokenUsage(observedParentToolCallId, e.id, compactionModel(observedParentToolCallId), 'compaction', {
 						inputTokens: e.data.compactionTokensUsed?.inputTokens,
 						outputTokens: e.data.compactionTokensUsed?.outputTokens,
 						cacheReadTokens: e.data.compactionTokensUsed?.cacheReadTokens,
@@ -14490,8 +14519,7 @@ export class CopilotAgentSession extends Disposable {
 			}
 			const copilotUsage = readCopilotUsage(e.data.compactionTokensUsed);
 			const turn = this._owningRootTurn(parentToolCallId);
-			const compactionTokens = e.data.compactionTokensUsed;
-			const model = compactionTokens?.model ?? this._lastSeenModelId;
+			const model = compactionModel(parentToolCallId);
 			const usageContext: UsageContext = {
 				inputTokens: compactionTokens?.inputTokens,
 				outputTokens: compactionTokens?.outputTokens,
