@@ -24,14 +24,15 @@ import { ISizeService } from '../../../../../platform/theme/common/sizeService.j
 import { workbenchInstantiationService } from '../../../../test/browser/workbenchTestServices.js';
 import { ICommentService } from '../../../comments/browser/commentService.js';
 import { IWebviewElement, IWebviewService, WebviewMessageReceivedEvent } from '../../../webview/browser/webview.js';
-import { ICommonCellInfo, IInsetRenderOutput, INotebookEditorViewState, RenderOutputType } from '../../browser/notebookBrowser.js';
+import { ICommonCellInfo, IDisplayOutputViewModel, IInsetRenderOutput, INotebookEditorViewState, RenderOutputType } from '../../browser/notebookBrowser.js';
 import { getDefaultNotebookCreationOptions, NotebookEditorWidget } from '../../browser/notebookEditorWidget.js';
 import { INotebookEditorService } from '../../browser/services/notebookEditorService.js';
 import { BackLayerWebView, INotebookDelegateForWebview, IResolvedBackLayerWebview } from '../../browser/view/renderers/backLayerWebView.js';
-import { IMarkupCellInitialization } from '../../browser/view/renderers/webviewMessages.js';
+import { IMarkupCellInitialization, IReturnOutputItemMessage, ToWebviewMessage } from '../../browser/view/renderers/webviewMessages.js';
 import { CodeCellViewModel } from '../../browser/viewModel/codeCellViewModel.js';
+import { NotebookCellOutputTextModel } from '../../common/model/notebookCellOutputTextModel.js';
 import { NotebookTextModel } from '../../common/model/notebookTextModel.js';
-import { CellEditType, CellKind, ICellDto2, IOutputDto } from '../../common/notebookCommon.js';
+import { CellEditType, CellKind, ICellDto2, INotebookRendererInfo, IOutputDto } from '../../common/notebookCommon.js';
 import { NotebookPerfMarks } from '../../common/notebookPerformance.js';
 import { VSBuffer } from '../../../../../base/common/buffer.js';
 import { INotebookExecutionService } from '../../common/notebookExecutionService.js';
@@ -184,14 +185,19 @@ class TestNotebookEditorWidget extends NotebookEditorWidget {
 	}
 }
 
-suite.skip('NotebookEditorWidget markdown renderer warmup', () => { // TODO: re-enable after fixing fake rAF teardown (#353530)
+/** Warmup places the first cell at zero; live layout translates it by the webview boundary. */
+function preAttachScrollTopUpdates(recorded: IRecordedWebview): { id: string; top: number }[] {
+	return recorded.updateScrollTopsCalls.flat().filter(update => update.top === 0);
+}
+
+suite('NotebookEditorWidget markdown renderer warmup', () => {
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
 	let clock: sinon.SinonFakeTimers;
 	let services: TestInstantiationService;
 	let widget: TestNotebookEditorWidget;
 
 	setup(() => {
-		clock = sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date', 'requestAnimationFrame', 'cancelAnimationFrame'] });
+		clock = sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
 		services = createServices();
 		widget = disposables.add(services.createInstance(TestNotebookEditorWidget, {
 			...getDefaultNotebookCreationOptions(),
@@ -337,7 +343,7 @@ suite.skip('NotebookEditorWidget markdown renderer warmup', () => { // TODO: re-
 				visibilityAtInitializeMarkup: recorded.visibilityAtInitializeMarkup,
 				visibilityAfterAttach: recorded.element.style.visibility,
 				initializeMarkupCellCounts: recorded.initializeMarkupCalls.map(c => c.length),
-				updateScrollTopsCount: recorded.updateScrollTopsCalls.length,
+				updateScrollTopsCount: preAttachScrollTopUpdates(recorded).length,
 			},
 			{
 				attachCount: 1,
@@ -379,7 +385,7 @@ suite.skip('NotebookEditorWidget markdown renderer warmup', () => { // TODO: re-
 				attachedAfterTimeout,
 				visibilityAtCreateWebview: recorded.visibilityAtCreateWebview,
 				initializeMarkupCallsAfterLateResolve: recorded.initializeMarkupCalls.length,
-				updateScrollTopsCallsAfterLateResolve: recorded.updateScrollTopsCalls.length,
+				updateScrollTopsCallsAfterLateResolve: preAttachScrollTopUpdates(recorded).length,
 				visibilityAfterLateResolve: recorded.element.style.visibility,
 			},
 			{
@@ -407,6 +413,7 @@ suite.skip('NotebookEditorWidget markdown renderer warmup', () => { // TODO: re-
 		const setModelPromise = widget.setModel(textModel, undefined);
 		await clock.tickAsync(2000);
 		await setModelPromise;
+		await new Promise<void>(resolve => mainWindow.requestAnimationFrame(() => resolve()));
 
 		const visibilityAfterTimeout = recorded.element.style.visibility;
 
@@ -419,7 +426,7 @@ suite.skip('NotebookEditorWidget markdown renderer warmup', () => { // TODO: re-
 				attachCount,
 				visibilityAfterTimeout,
 				initializeMarkupCalls: recorded.initializeMarkupCalls.length,
-				updateScrollTopsCallsAfterLateAck: recorded.updateScrollTopsCalls.length,
+				updateScrollTopsCallsAfterLateAck: preAttachScrollTopUpdates(recorded).length,
 			},
 			{
 				attachCount: 1,
@@ -475,7 +482,7 @@ suite.skip('NotebookEditorWidget markdown renderer warmup', () => { // TODO: re-
 		);
 	});
 
-	test('BackLayerWebView.isResolved stays false until initialized message arrives and resets on dispose', async () => {
+	function createBackLayer(postMessage?: (message: ToWebviewMessage) => void) {
 		const onMessage = disposables.add(new Emitter<WebviewMessageReceivedEvent>());
 		const onFatalError = disposables.add(new Emitter<{ readonly message: string }>());
 		const fakeWebviewElement = new class extends mock<IWebviewElement>() {
@@ -484,7 +491,10 @@ suite.skip('NotebookEditorWidget markdown renderer warmup', () => { // TODO: re-
 			override setHtml(): void { }
 			override setContextKeyService(): void { }
 			override mountTo(): void { }
-			override postMessage(): Promise<boolean> { return Promise.resolve(true); }
+			override async postMessage(message: ToWebviewMessage): Promise<boolean> {
+				postMessage?.(message);
+				return true;
+			}
 			override dispose(): void { }
 		};
 		services.stub(IWebviewService, new class extends mock<IWebviewService>() {
@@ -493,6 +503,8 @@ suite.skip('NotebookEditorWidget markdown renderer warmup', () => { // TODO: re-
 
 		const delegate = new class extends mock<INotebookDelegateForWebview>() {
 			override readonly creationOptions = getDefaultNotebookCreationOptions();
+			override updateOutputHeight(): void { }
+			override scheduleOutputHeightAck(): void { }
 		};
 		const backLayer = disposables.add(services.createInstance(
 			BackLayerWebView,
@@ -506,7 +518,11 @@ suite.skip('NotebookEditorWidget markdown renderer warmup', () => { // TODO: re-
 
 		document.body.appendChild(backLayer.element);
 		disposables.add({ dispose: () => backLayer.element.remove() });
+		return { backLayer, onMessage };
+	}
 
+	test('BackLayerWebView.isResolved stays false until initialized message arrives and resets on dispose', async () => {
+		const { backLayer, onMessage } = createBackLayer();
 		const createPromise = backLayer.createWebview(mainWindow);
 		const resolvedBeforeInit = backLayer.isResolved();
 
@@ -521,6 +537,61 @@ suite.skip('NotebookEditorWidget markdown renderer warmup', () => { // TODO: re-
 			{ resolvedBeforeInit, resolvedAfterInit, resolvedAfterDispose },
 			{ resolvedBeforeInit: false, resolvedAfterInit: true, resolvedAfterDispose: false }
 		);
+	});
+
+	test('BackLayerWebView supplies fallback data before an idle output reports its initial height', async () => {
+		const created = new DeferredPromise<void>();
+		const responses: IReturnOutputItemMessage[] = [];
+		const { backLayer, onMessage } = createBackLayer(message => {
+			if (message.type === 'html') {
+				created.complete();
+			} else if (message.type === 'returnOutputItem') {
+				responses.push(message);
+			}
+		});
+		const ready = backLayer.createWebview(mainWindow);
+		onMessage.fire({ message: { __vscode_notebook_message: true, type: 'initialized' } });
+		await ready;
+
+		const mimeType = 'application/vnd.jupyter.widget-view+json';
+		const text = VSBuffer.fromString('0/100');
+		const source = new class extends mock<IDisplayOutputViewModel>() {
+			override model = disposables.add(new NotebookCellOutputTextModel({
+				outputId: 'widget',
+				outputs: [{ mime: mimeType, data: VSBuffer.fromString('{}') }, { mime: 'text/plain', data: text }]
+			}));
+		};
+		const renderer = new class extends mock<INotebookRendererInfo>() {
+			override readonly id = 'widget-renderer';
+		};
+		backLayer.requestCreateOutputWhenWebviewIdle(
+			{ cellId: 'cell', cellHandle: 0, cellUri: URI.parse('test://cell') },
+			{ type: RenderOutputType.Extension, source, mimeType, renderer }, 0, 0
+		);
+		await clock.tickAsync(0);
+		await created.p;
+
+		const request = (requestId: number, outputId: string, mime: string) => onMessage.fire({
+			message: { __vscode_notebook_message: true, type: 'getOutputItem', requestId, outputId, mime }
+		});
+		request(1, 'widget', 'text/plain');
+		request(2, 'widget', 'image/png');
+		request(3, 'missing', 'text/plain');
+		const activeBeforeHeight = backLayer.insetMapping.has(source);
+		onMessage.fire({ message: { __vscode_notebook_message: true, type: 'dimension', updates: [{ id: 'widget', isOutput: true, init: true, height: 20 }] } });
+		request(4, 'widget', 'text/plain');
+
+		const output = { mime: 'text/plain', valueBytes: text.buffer };
+		assert.deepStrictEqual({ activeBeforeHeight, initialized: backLayer.insetMapping.get(source)?.initialized, responses }, {
+			activeBeforeHeight: false,
+			initialized: true,
+			responses: [
+				{ type: 'returnOutputItem', requestId: 1, output },
+				{ type: 'returnOutputItem', requestId: 2, output: undefined },
+				{ type: 'returnOutputItem', requestId: 3, output: undefined },
+				{ type: 'returnOutputItem', requestId: 4, output }
+			]
+		});
 	});
 
 	test('propagates webview creation failure during warmup before timeout', async () => {

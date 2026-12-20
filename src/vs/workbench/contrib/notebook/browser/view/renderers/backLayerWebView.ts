@@ -931,8 +931,9 @@ export class BackLayerWebView<T extends ICommonCellInfo> extends Themable {
 					break;
 				}
 				case 'getOutputItem': {
-					const resolvedResult = this.resolveOutputId(data.outputId);
-					const output = resolvedResult?.output.model.outputs.find(output => output.mime === data.mime);
+					// Idle renderers can request fallback data before their first dimension update.
+					const source = this.reversedInsetMapping.get(data.outputId) ?? this.reversedPendingWebviewIdleInsetMapping.get(data.outputId);
+					const output = source?.model.outputs.find(output => output.mime === data.mime);
 
 					this._sendMessageToWebview({
 						type: 'returnOutputItem',

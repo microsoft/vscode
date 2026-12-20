@@ -47,6 +47,7 @@ export function toChatMicrosoftAuthenticationMode(value: unknown): ChatMicrosoft
 export const ChatEditAutoApproveSettingId = 'chat.tools.edits.autoApprove';
 export const ChatAgentFilesLocationsSettingId = 'chat.agentFilesLocations';
 export const ChatHookFilesLocationsSettingId = 'chat.hookFilesLocations';
+export const ChatAgentSkillsLocationsSettingId = 'chat.agentSkillsLocations';
 
 export type ChatEditAutoApprovePatterns = Readonly<Record<string, boolean>>;
 
@@ -87,10 +88,11 @@ function addSensitiveEditLocations(locations: Map<string, IChatSensitiveEditLoca
 }
 
 /** Protects configured locations and descendants without inferring filesystem types from names. */
-export function getChatSensitiveEditLocations(hookLocations: unknown, agentLocations: unknown): readonly IChatSensitiveEditLocation[] {
+export function getChatSensitiveEditLocations(...configuredLocationSets: readonly unknown[]): readonly IChatSensitiveEditLocation[] {
 	const locations = new Map<string, IChatSensitiveEditLocation>();
-	addSensitiveEditLocations(locations, hookLocations);
-	addSensitiveEditLocations(locations, agentLocations);
+	for (const configuredLocations of configuredLocationSets) {
+		addSensitiveEditLocations(locations, configuredLocations);
+	}
 	return [...locations.values()].sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : Number(b.isDirectory) - Number(a.isDirectory));
 }
 
@@ -142,6 +144,11 @@ export const ALWAYS_CHECKED_EDIT_PATTERNS: ChatEditAutoApprovePatterns = {
 	'**/.codex/agents/**': false,
 	'**/.codex/config.toml': false,
 	'**/.codex/hooks.json': false,
+	// Skill folders can carry hook frontmatter and scripts that agents run.
+	'**/.agents/skills/**': false,
+	'**/.github/skills/**': false,
+	'**/.claude/skills/**': false,
+	'**/.codex/skills/**': false,
 };
 
 export const DEFAULT_EDIT_AUTO_APPROVE_PATTERNS: ChatEditAutoApprovePatterns = {

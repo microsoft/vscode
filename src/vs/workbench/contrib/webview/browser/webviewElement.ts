@@ -249,8 +249,8 @@ export class WebviewElement extends Disposable implements IWebviewElement, Webvi
 			this._onDidWheel.fire(event);
 		}));
 
-		this._register(this.on('did-mouse-move', ({ screenX, screenY }) => {
-			this.window?.dispatchEvent(new CustomEvent(webviewMouseActivityEvent, { detail: { screenX, screenY } }));
+		this._register(this.on('did-mouse-move', ({ screenX, screenY, buttons }) => {
+			this.window?.dispatchEvent(new CustomEvent(webviewMouseActivityEvent, { detail: { screenX, screenY, buttons } }));
 		}));
 
 		this._register(this.on('did-find', ({ didFind }) => {
@@ -273,6 +273,8 @@ export class WebviewElement extends Disposable implements IWebviewElement, Webvi
 			this.handleKeyEvent('keyup', data);
 		}));
 
+		// A native menu can close after its replacement has already opened.
+		let openContextMenus = 0;
 		this._register(this.on('did-context-menu', (data) => {
 			if (!this.element) {
 				return;
@@ -294,9 +296,18 @@ export class WebviewElement extends Disposable implements IWebviewElement, Webvi
 				getAnchor: () => ({
 					x: elementBox.x + data.clientX,
 					y: elementBox.y + data.clientY
-				})
+				}),
+				onShow: () => {
+					if (++openContextMenus === 1) {
+						this._send('set-context-menu-visible', { visible: true });
+					}
+				},
+				onHide: () => {
+					if (--openContextMenus === 0) {
+						this._send('set-context-menu-visible', { visible: false });
+					}
+				},
 			});
-			this._send('set-context-menu-visible', { visible: true });
 		}));
 
 		this._register(this.on('load-resource', async (entry) => {
@@ -324,7 +335,6 @@ export class WebviewElement extends Disposable implements IWebviewElement, Webvi
 		this._register(Event.runAndSubscribe(webviewThemeDataProvider.onThemeDataChanged, () => this.style()));
 		this._register(_accessibilityService.onDidChangeReducedMotion(() => this.style()));
 		this._register(_accessibilityService.onDidChangeScreenReaderOptimized(() => this.style()));
-		this._register(contextMenuService.onDidHideContextMenu(() => this._send('set-context-menu-visible', { visible: false })));
 
 		this._confirmBeforeClose = configurationService.getValue<string>('window.confirmBeforeClose');
 

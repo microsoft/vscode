@@ -19,7 +19,7 @@ export interface IAgentHostShortcutsWidgetOptions {
 /**
  * Sidebar toolbar that hosts the agent host picker (with embedded
  * connect/disconnect indicator) on web desktop. Always expanded — there is
- * no collapse affordance, unlike `AICustomizationShortcutsWidget`.
+ * no collapse affordance.
  *
  * Mounted only when `isWeb && !isPhoneLayout` (electron desktop has no host
  * picker today, and phone layout uses the mobile titlebar pill instead).

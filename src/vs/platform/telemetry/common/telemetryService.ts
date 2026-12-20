@@ -36,8 +36,8 @@ export interface ITelemetryServiceConfig {
 	 */
 	telemetryLevel?: TelemetryLevel;
 	/**
-	 * If true, telemetry events will be buffered until setExperimentProperty is called
-	 * (up to 10 seconds) to ensure experiment context is attached to all events.
+	 * If true, telemetry events will be buffered until the primary experiment assignment
+	 * property is set (up to 10 seconds) to ensure experiment context is attached to all events.
 	 */
 	waitForExperimentProperties?: boolean;
 	/**
@@ -162,8 +162,11 @@ export class TelemetryService implements ITelemetryService {
 	setExperimentProperty(name: string, value: string): void {
 		this._experimentProperties[name] = new TelemetryTrustedValue(value);
 
-		// On first call, flush all pending events that were buffered waiting for experiment properties
-		if (!this._isExperimentPropertySet) {
+		// Flush buffered startup events only once the primary ExP assignment context is set,
+		// so additive properties (e.g. secondary.assignmentcontext or capi.assignmentcontext)
+		// cannot prematurely release startup events without abexp.assignmentcontext.
+		const primaryAssignmentProperty = this._productService.tasConfig?.assignmentContextTelemetryPropertyName || ASSIGNMENT_CONTEXT_TELEMETRY_PROPERTY;
+		if (!this._isExperimentPropertySet && name === primaryAssignmentProperty) {
 			this._flushPendingEvents();
 		}
 	}

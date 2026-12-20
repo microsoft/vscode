@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import { spy } from 'sinon';
 import { DeferredPromise, timeout } from '../../../../../base/common/async.js';
 import { ITreeNode } from '../../../../../base/browser/ui/tree/tree.js';
 import { mainWindow } from '../../../../../base/browser/window.js';
@@ -12,6 +13,10 @@ import { ensureNoDisposablesAreLeakedInTestSuite, toResource } from '../../../..
 import { ExplorerItem, LargeFolderExplorerItem } from '../../common/explorerModel.js';
 import { ExplorerView, getContext, shouldPreserveWorkspaceNameCase } from '../../browser/views/explorerView.js';
 import { listInvalidItemForeground } from '../../../../../platform/theme/common/colorRegistry.js';
+import { Registry } from '../../../../../platform/registry/common/platform.js';
+import { Extensions as ThemeServiceExtensions, IThemingRegistry } from '../../../../../platform/theme/common/themeService.js';
+import { generateColorThemeCSS } from '../../../../services/themes/browser/colorThemeCss.js';
+import { ColorThemeData } from '../../../../services/themes/common/colorThemeData.js';
 import { CompressedNavigationController, ExplorerCompressionDelegate, ExplorerDataSource, ExplorerDelegate, ExplorerFindProvider, FileDragAndDrop, FilesFilter, FilesRenderer, FileSorter, ICompressedNavigationController } from '../../browser/views/explorerViewer.js';
 import * as dom from '../../../../../base/browser/dom.js';
 import { DisposableStore, toDisposable } from '../../../../../base/common/lifecycle.js';
@@ -29,7 +34,9 @@ import { FuzzyScore } from '../../../../../base/common/filters.js';
 import { IClipboardService } from '../../../../../platform/clipboard/common/clipboardService.js';
 import { TestClipboardService } from '../../../../../platform/clipboard/test/common/testClipboardService.js';
 import { IContextMenuMenuDelegate, IContextMenuService } from '../../../../../platform/contextview/browser/contextView.js';
-import { WorkbenchCompressibleAsyncDataTree } from '../../../../../platform/list/browser/listService.js';
+import { getSelectionKeyboardEvent, WorkbenchCompressibleAsyncDataTree } from '../../../../../platform/list/browser/listService.js';
+import { ACTIVE_GROUP, IEditorService, SIDE_GROUP } from '../../../../services/editor/common/editorService.js';
+import { isResourceEditorInput } from '../../../../common/editor.js';
 import { IOpenerService } from '../../../../../platform/opener/common/opener.js';
 import { IViewContainerModel, IViewDescriptorService, ViewContainer, ViewContainerLocation } from '../../../../common/views.js';
 import { IEditorResolverService } from '../../../../services/editor/common/editorResolverService.js';
@@ -292,7 +299,9 @@ suite('Files - ExplorerView', () => {
 		assert.deepStrictEqual(getContext([], [s3, s1, s4], true, noNavigationController), [s3, s1, s4]);
 	});
 
-	suite('context menu', () => {
+	suite('Explorer tree', () => {
+		let configuration: TestConfigurationService;
+		let editorService: IEditorService;
 		let view: TestExplorerView;
 		let tree: WorkbenchCompressibleAsyncDataTree<ExplorerItem | ExplorerItem[], ExplorerItem, FuzzyScore>;
 		let menu: IContextMenuMenuDelegate | undefined;
@@ -325,9 +334,11 @@ suite('Files - ExplorerView', () => {
 			controllers = new Map();
 			refreshGate = undefined;
 
+			configuration = new TestConfigurationService({ explorer: { autoReveal: false, compactFolders: false } });
 			const instantiationService = workbenchInstantiationService({
-				configurationService: () => new TestConfigurationService({ explorer: { autoReveal: false, compactFolders: false } }),
+				configurationService: () => configuration,
 			}, ds);
+			editorService = instantiationService.get(IEditorService);
 			instantiationService.stub(IViewDescriptorService, {
 				onDidChangeLocation: Event.None,
 				getViewLocationById: () => ViewContainerLocation.Sidebar,
@@ -421,6 +432,76 @@ suite('Files - ExplorerView', () => {
 				dispose: () => { },
 			});
 			view.renderForTesting(container);
+		});
+
+		test('keeps focus visible without a selection fill after deselecting a focused row', () => {
+			const list = tree.getHTMLElement();
+			const container = list.parentElement!;
+			container.classList.add('monaco-workbench');
+			container.style.color = '#222222';
+			container.querySelector('.explorer-folders-view')!.appendChild(list);
+			// The hidden test window never matches :focus, so mirror the loaded production stylesheets with it mapped to a class.
+			const emulateFocus = (css: string) => css.replace(/:focus(?![-\w])/g, '.explorer-test-focus');
+			const productionSheets = [...mainWindow.document.styleSheets].filter(sheet => {
+				try {
+					return !sheet.disabled && !!sheet.cssRules;
+				} catch {
+					return false;
+				}
+			});
+			const flatten = (sheet: CSSStyleSheet): string => [...sheet.cssRules].map(rule => rule instanceof CSSImportRule ? (rule.styleSheet ? flatten(rule.styleSheet) : '') : rule.cssText).join('\n');
+			const production = document.head.appendChild($('style'));
+			production.textContent = emulateFocus(productionSheets.map(flatten).join('\n'));
+			productionSheets.forEach(sheet => sheet.disabled = true);
+			const style = document.head.appendChild($('style'));
+			ds.add(toDisposable(() => {
+				style.remove();
+				production.remove();
+				productionSheets.forEach(sheet => sheet.disabled = false);
+			}));
+			const registry = Registry.as<IThemingRegistry>(ThemeServiceExtensions.ThemingContribution);
+			const applyTheme = (colors: { focusBackground: string; focusOutline: string; sideBarBackground?: string }) => {
+				const theme = ColorThemeData.createUnloadedTheme('vs', {
+					'list.activeSelectionBackground': '#555555',
+					'list.activeSelectionForeground': '#ffffff',
+					'list.focusBackground': colors.focusBackground,
+					'list.focusForeground': '#ffffff',
+					'list.focusOutline': colors.focusOutline,
+					'list.highlightForeground': '#0066bf',
+					'list.focusHighlightForeground': '#aaddff',
+					'list.inactiveSelectionIconForeground': '#ffffff',
+					'sideBar.background': colors.sideBarBackground ?? '#f3f3f3',
+					'panel.background': '#ffffff',
+				});
+				style.textContent = emulateFocus(generateColorThemeCSS(theme, '.explorer-context-menu-test', registry.getThemingParticipants(), TestEnvironmentService).code);
+			};
+			tree.setFocus([target]);
+			tree.setSelection([target]);
+			tree.domFocus();
+			list.classList.add('explorer-test-focus');
+			const row = list.querySelector<HTMLElement>('.monaco-list-row.focused')!;
+			const highlight = row.appendChild($('span.monaco-highlighted-label')).appendChild($('span.highlight', undefined, 'tar'));
+			const twistie = row.appendChild($('span.monaco-tl-twistie.codicon'));
+			const read = () => {
+				const { backgroundColor, color, outlineColor, outlineStyle, outlineWidth } = mainWindow.getComputedStyle(row);
+				return { backgroundColor, color, outline: `${outlineColor} ${outlineStyle} ${outlineWidth}`, highlight: mainWindow.getComputedStyle(highlight).color, twistie: mainWindow.getComputedStyle(twistie).color };
+			};
+
+			applyTheme({ focusBackground: '#555555', focusOutline: '#007acc' });
+			const selected = read();
+			tree.setSelection([]);
+			const deselected = read();
+			applyTheme({ focusBackground: '#333333', focusOutline: '#007acc' });
+			const distinctFocusFill = read();
+			applyTheme({ focusBackground: '#555555', focusOutline: '#ffffff', sideBarBackground: '#ffffff' });
+			const invisibleOutline = read();
+
+			assert.deepStrictEqual({ selected, deselected, distinctFocusFill, invisibleOutline }, {
+				selected: { backgroundColor: 'rgb(85, 85, 85)', color: 'rgb(255, 255, 255)', outline: 'rgb(0, 122, 204) solid 1px', highlight: 'rgb(170, 221, 255)', twistie: 'rgb(255, 255, 255)' },
+				deselected: { backgroundColor: 'rgba(0, 0, 0, 0)', color: 'rgb(34, 34, 34)', outline: 'rgb(0, 122, 204) solid 1px', highlight: 'rgb(0, 102, 191)', twistie: 'rgb(34, 34, 34)' },
+				distinctFocusFill: { backgroundColor: 'rgb(51, 51, 51)', color: 'rgb(255, 255, 255)', outline: 'rgb(0, 122, 204) solid 1px', highlight: 'rgb(170, 221, 255)', twistie: 'rgb(255, 255, 255)' },
+				invisibleOutline: { backgroundColor: 'rgb(85, 85, 85)', color: 'rgb(255, 255, 255)', outline: 'rgb(255, 255, 255) solid 1px', highlight: 'rgb(170, 221, 255)', twistie: 'rgb(255, 255, 255)' },
+			});
 		});
 
 		test('shows the roots or the single folder when only the workbench state changes, as when a window shows another workspace of the same folder', async () => {
@@ -560,7 +641,7 @@ suite('Files - ExplorerView', () => {
 			});
 		});
 
-		function getContextMenuTarget(item: ExplorerItem | null): HTMLElement {
+		function getTreeTarget(item: ExplorerItem | null): HTMLElement {
 			if (!item) {
 				return tree.getHTMLElement();
 			}
@@ -570,10 +651,37 @@ suite('Files - ExplorerView', () => {
 			return element;
 		}
 
+		test('only plain single-clicks opt into editor focus without pinning previews', async () => {
+			const openEditor = spy(editorService, 'openEditor');
+			ds.add(toDisposable(() => openEditor.restore()));
+			const click = (item: ExplorerItem, options: MouseEventInit = {}) => getTreeTarget(item).dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1, ...options }));
+
+			click(first);
+			await configuration.setUserConfiguration('explorer.focusEditorOnSingleClick', true);
+			click(second);
+			tree.setSelection([first], getSelectionKeyboardEvent());
+			getTreeTarget(first).dispatchEvent(new MouseEvent('dblclick', { bubbles: true, detail: 2 }));
+			click(second, { altKey: true });
+			getTreeTarget(first).dispatchEvent(new MouseEvent('auxclick', { bubbles: true, detail: 1, button: 1 }));
+			click(second, { shiftKey: true });
+
+			assert.deepStrictEqual(openEditor.args.map(([input, group]) => {
+				assert.ok(isResourceEditorInput(input));
+				return { preserveFocus: input.options?.preserveFocus, pinned: input.options?.pinned, group };
+			}), [
+				{ preserveFocus: true, pinned: false, group: ACTIVE_GROUP },
+				{ preserveFocus: false, pinned: false, group: ACTIVE_GROUP },
+				{ preserveFocus: true, pinned: false, group: ACTIVE_GROUP },
+				{ preserveFocus: false, pinned: true, group: ACTIVE_GROUP },
+				{ preserveFocus: true, pinned: false, group: SIDE_GROUP },
+				{ preserveFocus: true, pinned: true, group: ACTIVE_GROUP }
+			]);
+		});
+
 		async function showContextMenu(item: ExplorerItem | null, browserEvent: UIEvent = new MouseEvent('contextmenu', { button: 2, bubbles: true })): Promise<void> {
 			tree.setFocus(item ? [item] : []);
 			const shown = Event.toPromise(menuShown.event);
-			getContextMenuTarget(item).dispatchEvent(browserEvent);
+			getTreeTarget(item).dispatchEvent(browserEvent);
 			await shown;
 		}
 
@@ -698,7 +806,7 @@ suite('Files - ExplorerView', () => {
 		test('leaves the selection unchanged for an editable input', () => {
 			tree.setSelection([first, second]);
 
-			const input = dom.append(getContextMenuTarget(target), $('input'));
+			const input = dom.append(getTreeTarget(target), $('input'));
 			input.dispatchEvent(new MouseEvent('contextmenu', { button: 2, bubbles: true }));
 
 			assert.deepStrictEqual({ selection: tree.getSelection(), menu }, { selection: [first, second], menu: undefined });
