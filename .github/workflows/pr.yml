@@ -116,7 +116,7 @@ jobs:
       - name: Find the base of the changes
         id: base
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ github.event_name == 'merge_group' && github.token || '' }}
           MERGE_GROUP_BASE_REF: ${{ github.event.merge_group.base_ref }}
           MERGE_GROUP_HEAD_SHA: ${{ github.event.merge_group.head_sha }}
         run: |
@@ -665,32 +665,37 @@ jobs:
           tar -xzf js-yaml.tgz
           echo "DEPENDENCY_RELEASE_AGE_JS_YAML=$RUNNER_TEMP/js-yaml/package/dist/js-yaml.mjs" >> "$GITHUB_ENV"
 
-      - name: Check the release age of the added dependencies
+      # Only the merge queue needs the compare API. Keep its token out of the dependency checker.
+      - name: Find the base of the merge group
+        id: base
+        if: github.event_name == 'merge_group'
         env:
           GH_TOKEN: ${{ github.token }}
           MERGE_GROUP_BASE_REF: ${{ github.event.merge_group.base_ref }}
           MERGE_GROUP_HEAD_SHA: ${{ github.event.merge_group.head_sha }}
         run: |
           set -e
-          base=HEAD^1
-          if [ "$GITHUB_EVENT_NAME" = merge_group ]; then
-            # The commit of the base branch that the group forks from, like Detect Changes finds it. Never the merge group
-            # ahead in the queue, which would leave out the dependencies of the pull requests ahead of this one. The compare
-            # API sometimes answers with an empty body, so it gets three tries.
-            for delay in 10 20 0; do
-              if base=$(gh api "repos/$GITHUB_REPOSITORY/compare/${MERGE_GROUP_BASE_REF#refs/heads/}...$MERGE_GROUP_HEAD_SHA" --jq .merge_base_commit.sha) && [ -n "$base" ]; then
-                break
-              fi
-              base=
-              sleep "$delay"
-            done
-            if [ -z "$base" ]; then
-              echo "::error::Could not find the commit of $MERGE_GROUP_BASE_REF that the merge group forks from."
-              exit 1
+          # The commit of the base branch that the group forks from, like Detect Changes finds it. Never the merge group
+          # ahead in the queue, which would leave out the dependencies of the pull requests ahead of this one. The compare
+          # API sometimes answers with an empty body, so it gets three tries.
+          for delay in 10 20 0; do
+            if base=$(gh api "repos/$GITHUB_REPOSITORY/compare/${MERGE_GROUP_BASE_REF#refs/heads/}...$MERGE_GROUP_HEAD_SHA" --jq .merge_base_commit.sha) && [ -n "$base" ]; then
+              break
             fi
-            git cat-file -e "$base^{commit}" 2>/dev/null || git fetch --no-tags --depth=1 origin "$base"
+            base=
+            sleep "$delay"
+          done
+          if [ -z "$base" ]; then
+            echo "::error::Could not find the commit of $MERGE_GROUP_BASE_REF that the merge group forks from."
+            exit 1
           fi
-          node build/lib/dependencyReleaseAge.ts --base "$base" --head HEAD
+          git cat-file -e "$base^{commit}" 2>/dev/null || git fetch --no-tags --depth=1 origin "$base"
+          echo "sha=$base" >> "$GITHUB_OUTPUT"
+
+      - name: Check the release age of the added dependencies
+        env:
+          BASE: ${{ github.event_name == 'pull_request' && 'HEAD^1' || steps.base.outputs.sha }}
+        run: node build/lib/dependencyReleaseAge.ts --base "$BASE" --head HEAD
 
   # The test jobs below report "<OS> / <job>" checks, for example "Windows / Electron-Unit (electron)", whether
   # they run or not. Each calls the reusable workflow of its OS, whose jobs have fixed names, run on

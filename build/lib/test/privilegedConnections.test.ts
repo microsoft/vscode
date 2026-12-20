@@ -75,28 +75,33 @@ test('build installs, native packaging and runtime downloads only receive the re
 	assert.deepStrictEqual(violations, []);
 });
 
-test('GitHub workflows keep the job token out of build-only and script-free installs, Playwright downloads and telemetry extraction', async () => {
+test('GitHub workflows keep the job token out of installs and checks that do not use it', async () => {
 	const root = new URL('../../../.github/workflows/', import.meta.url);
-	const violations = new Set<string>();
+	const violations: string[] = [];
 	for (const file of await readdir(root)) {
 		if (!/\.ya?ml$/.test(file)) {
 			continue;
 		}
-		const workflow = load(await readFile(new URL(file, root), 'utf8')) as YamlNode;
-		visit(workflow, step => {
-			const env = step.env as YamlObject | undefined;
-			if (typeof step.run !== 'string' || !env?.GITHUB_TOKEN) {
-				return;
+		const workflow = load(await readFile(new URL(file, root), 'utf8')) as {
+			env?: YamlObject;
+			jobs: Record<string, { env?: YamlObject; steps?: YamlObject[] }>;
+		};
+		for (const [id, job] of Object.entries(workflow.jobs)) {
+			for (const step of job.steps ?? []) {
+				const env = { ...workflow.env, ...job.env, ...step.env as YamlObject | undefined };
+				if (typeof step.run !== 'string' || (!env.GITHUB_TOKEN && !env.GH_TOKEN)) {
+					continue;
+				}
+				// Only package install scripts need the token, not pnpm itself.
+				const install = step.run.includes('pnpm install') && (step['working-directory'] === 'build' || step.run.includes('--ignore-scripts'));
+				const playwright = step.run.includes('playwright-install') || env.DOWNLOAD_SCRIPT === 'playwright-install';
+				if (install || playwright || step.run.includes('extract-telemetry.ts') || step.run.includes('dependencyReleaseAge.ts')) {
+					violations.push(`${file}: ${id}: ${step.name}`);
+				}
 			}
-			const install = step.run.includes('pnpm install') && (step['working-directory'] === 'build'
-				// pnpm itself never reads the token, only the install scripts of the packages do
-				|| step.run.includes('--ignore-scripts'));
-			if (install || step.run.includes('playwright-install') || env.DOWNLOAD_SCRIPT === 'playwright-install' || step.run.includes('extract-telemetry.ts')) {
-				violations.add(`${file}: ${step.name}`);
-			}
-		});
+		}
 	}
-	assert.deepStrictEqual([...violations], []);
+	assert.deepStrictEqual(violations, []);
 });
 
 test('the CLI and Copilot shim download their sysroot with the GitHub token but run Cargo without it', () => {
