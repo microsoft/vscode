@@ -39,7 +39,7 @@ import { writeNewChatDraftState } from '../../../../../workbench/contrib/session
 import { ITestSessionsService, ITestSessionWithChat, stubFocusedSessionHostFromSessionsService, withCreatedStatus } from '../../../../../workbench/contrib/sessions/test/browser/sessionHostTestUtils.js';
 import { IRemoteWorkspaceFolder, IRemoteWorkspaceHandoffService, RemoteWorkspaceHandoffResult } from '../../../../common/remoteWorkspaceHandoff.js';
 import { AGENT_HOST_SCHEME } from '../../../../../platform/agentHost/common/agentHostUri.js';
-import { IWorkspaceTrustManagementService } from '../../../../../platform/workspace/common/workspaceTrust.js';
+import { IWorkspaceTrustManagementService, IWorkspaceTrustRequestService } from '../../../../../platform/workspace/common/workspaceTrust.js';
 import { IWorkbenchEnvironmentService } from '../../../../../workbench/services/environment/common/environmentService.js';
 import { ITelemetryService } from '../../../../../platform/telemetry/common/telemetry.js';
 import { NullTelemetryService } from '../../../../../platform/telemetry/common/telemetryUtils.js';
@@ -71,6 +71,14 @@ suite('Agents Window workspace handoff', () => {
 		let providerId = 'local';
 		let acceptsWorkspace = (_folder: URI) => true;
 		let requiresWorkspaceTrust = false;
+		const trustRequests: URI[] = [];
+		let grantTrust = false;
+		instantiationService.stub(IWorkspaceTrustRequestService, upcastPartial<IWorkspaceTrustRequestService>({
+			requestResourcesTrust: async request => {
+				trustRequests.push(...(request.uris ?? []));
+				return grantTrust;
+			},
+		}));
 		let isTrustedUri = (_uri: URI) => true;
 		let viewReady = true;
 		let applies = true;
@@ -198,6 +206,8 @@ suite('Agents Window workspace handoff', () => {
 			set providerReady(value: boolean) { providerReady = value; },
 			set providerId(value: string) { providerId = value; },
 			set acceptsWorkspace(value: (folder: URI) => boolean) { acceptsWorkspace = value; },
+			trustRequests,
+			set grantTrust(value: boolean) { grantTrust = value; },
 			set requiresWorkspaceTrust(value: boolean) { requiresWorkspaceTrust = value; },
 			set isTrustedUri(value: (uri: URI) => boolean) { isTrustedUri = value; },
 			set viewReady(value: boolean) { viewReady = value; },
@@ -902,6 +912,19 @@ suite('Agents Window workspace handoff', () => {
 			superseded: { opened: 0, selections: 0 },
 		});
 	});
+
+	for (const grant of [true, false]) {
+		test(`explicit folder selection requests trust and respects the answer (grant: ${grant})`, async () => {
+			const harness = createHarness();
+			harness.requiresWorkspaceTrust = true;
+			harness.isTrustedUri = () => false;
+			harness.grantTrust = grant;
+			await harness.handoff.selectWorkspace({ folderUri, preferDevContainer: false, isDefault: false, revealNewSession: true, promptForTrust: true }, () => { });
+			assert.deepStrictEqual(harness.trustRequests, [folderUri]);
+			assert.deepStrictEqual(harness.selections.map(s => s.folder), grant ? [folderUri] : []);
+			assert.strictEqual(harness.noWorkspaceSelections.length, grant ? 0 : 1);
+		});
+	}
 
 	test('picks quick chat instead of pre-selecting an untrusted local, remote, or multi-root workspace, while keeping trusted folders and drafts', async () => {
 		const untrustedLocal = createHarness();

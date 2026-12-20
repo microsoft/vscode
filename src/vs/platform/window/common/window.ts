@@ -235,6 +235,7 @@ export const enum AgentsWindowOpenSource {
 	ChatTip = 'chatTip',
 	CommandLine = 'commandLine',
 	Link = 'link',
+	Dock = 'dock',
 	AgentsLauncher = 'agentsLauncher',
 	Unknown = 'unknown',
 }
@@ -269,6 +270,7 @@ export function isAgentsWindowOpenSource(value: unknown): value is AgentsWindowO
 		case AgentsWindowOpenSource.ChatTip:
 		case AgentsWindowOpenSource.CommandLine:
 		case AgentsWindowOpenSource.Link:
+		case AgentsWindowOpenSource.Dock:
 		case AgentsWindowOpenSource.AgentsLauncher:
 		case AgentsWindowOpenSource.Unknown:
 			return true;

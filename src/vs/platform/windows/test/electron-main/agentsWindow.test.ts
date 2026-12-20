@@ -41,7 +41,7 @@ suite('Agents window reveal intent', () => {
 		assert.ok(focused);
 		assert.deepStrictEqual(messages, [{
 			channel: 'vscode:selectAgentsFolder',
-			args: [folder.toJSON(), 'new', AgentsWindowOpenSource.Unknown, false, undefined, undefined, undefined],
+			args: [folder.toJSON(), 'new', AgentsWindowOpenSource.Dock, false, undefined, undefined, undefined],
 		}]);
 	});
 

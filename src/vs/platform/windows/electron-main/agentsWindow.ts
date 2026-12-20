@@ -19,7 +19,7 @@ export function tryOpenDockFolderInAgentsWindow(window: ICodeWindow, openConfig:
 	}
 
 	window.focus();
-	sendAgentsWindowOpenIntent(window, true, openConfig, { folderUri: workspace.uri, reveal: 'new' });
+	sendAgentsWindowOpenIntent(window, true, openConfig, { folderUri: workspace.uri, reveal: 'new', source: AgentsWindowOpenSource.Dock });
 	return true;
 }
 
