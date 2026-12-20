@@ -128,13 +128,15 @@ end
 # as in the bash and zsh scripts. A newline left as is would split the value into
 # separate arguments, and a BEL would end the sequence.
 function __vsc_escape_value
-	set -l value (string replace --all -- '\\' '\\\\' $argv | string replace --all -- ';' '\\x3b' | string collect)
+	# string collect trims trailing newlines, so a sentinel is added to the end
+	# and removed after everything has been escaped.
+	set -l value (string replace --all -- '\\' '\\\\' "$argv." | string replace --all -- ';' '\\x3b' | string collect)
 	if string match --quiet --regex -- '[\x01-\x1f]' $value
 		for code in 01 02 03 04 05 06 07 08 09 0a 0b 0c 0d 0e 0f 10 11 12 13 14 15 16 17 18 19 1a 1b 1c 1d 1e 1f
 			set value (string replace --all --regex -- "\\x$code" "\\\\x$code" $value | string collect)
 		end
 	end
-	printf '%s\n' $value
+	string replace --regex -- '\.$' '' $value
 end
 
 # Sent right after an interactive command has finished executing.
