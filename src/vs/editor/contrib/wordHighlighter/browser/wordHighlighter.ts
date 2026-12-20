@@ -612,6 +612,25 @@ class WordHighlighter {
 		});
 	}
 
+	private _isWhitespaceEnclosed(position: Position): boolean {
+		const line = this.model.getLineContent(position.lineNumber);
+		if (line.length === 0) {
+			return true;
+		}
+		if (position.column === 1) {
+			return /\s/.test(line[0]);
+		}
+		if (position.column === this.model.getLineMaxColumn(position.lineNumber)) {
+			return /\s/.test(line[line.length - 1]);
+		}
+		return /\s/.test(line[position.column - 2]) && /\s/.test(line[position.column - 1]);
+	}
+
+	private _hasNonTextualProvider(model: ITextModel): boolean {
+		const registry = this.getOtherModelsToHighlight(model).length > 0 ? this.multiDocumentProviders : this.providers;
+		return registry.ordered(model).some(provider => !(provider instanceof TextualDocumentHighlightProvider));
+	}
+
 	private getOtherModelsToHighlight(model: ITextModel): ITextModel[] {
 		if (!model) {
 			return [];
@@ -695,8 +714,12 @@ class WordHighlighter {
 
 			const word = this._getWord();
 
-			// The selection must be inside a word or surround one word at most
-			if (!word || word.startColumn > startColumn || word.endColumn < endColumn) {
+			// The selection must be inside a word or surround one word at most. A collapsed
+			// cursor on a non-word position can still be interesting for semantic providers,
+			// for example punctuation like `?` in Rust.
+			const isWordQuery = !!word && word.startColumn <= startColumn && word.endColumn >= endColumn;
+			const isSemanticQuery = !word && editorSelection.isEmpty() && !this._isWhitespaceEnclosed(editorSelection.getPosition()) && this._hasNonTextualProvider(this.editor.getModel());
+			if (!isWordQuery && !isSemanticQuery) {
 				// no previous query, nothing to highlight
 				WordHighlighter.query = null;
 				this._stopAll();

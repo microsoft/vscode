@@ -21,6 +21,7 @@ import { TestInstantiationService } from '../../../../../platform/instantiation/
 import { IEditorOptions } from '../../../../common/config/editorOptions.js';
 import { Position } from '../../../../common/core/position.js';
 import { Range } from '../../../../common/core/range.js';
+import { Selection } from '../../../../common/core/selection.js';
 import { LanguageFeatureRegistry } from '../../../../common/languageFeatureRegistry.js';
 import { DocumentHighlight, DocumentHighlightKind, DocumentHighlightProvider } from '../../../../common/languages.js';
 import { ITextModel } from '../../../../common/model.js';
@@ -386,6 +387,78 @@ suite('WordHighlighterContribution', () => {
 				{ cancelled: initialToken?.isCancellationRequested, column: editor.getPosition().column },
 				{ cancelled: true, column: 6 }
 			);
+		});
+	});
+
+	test('queries providers on a collapsed cursor at a non-word position', async () => {
+		await withHighlighter({}, async (editor, contribution, services) => {
+			const model = editor.getModel();
+			model.setValue('foo()?');
+			editor.setPosition(new Position(1, 6));
+
+			const calls: Position[] = [];
+			store.add(services.get(ILanguageFeaturesService).documentHighlightProvider.register('*', {
+				provideDocumentHighlights: (_model, position) => {
+					calls.push(position);
+					return [first];
+				}
+			}));
+
+			contribution.wordHighlighter?.trigger();
+			await timeout(0);
+
+			assert.deepStrictEqual(calls.map(position => position.column), [6]);
+		});
+	});
+
+	test('does not query providers on a whitespace-enclosed cursor position', async () => {
+		await withHighlighter({}, async (editor, contribution, services) => {
+			const model = editor.getModel();
+			model.setValue('foo  bar');
+			editor.setPosition(new Position(1, 5));
+
+			let calls = 0;
+			store.add(services.get(ILanguageFeaturesService).documentHighlightProvider.register('*', {
+				provideDocumentHighlights: () => { calls++; return [first]; }
+			}));
+
+			contribution.wordHighlighter?.trigger();
+			await timeout(0);
+
+			assert.strictEqual(calls, 0);
+		});
+	});
+
+	test('does not query a non-word position when only the textual provider applies', async () => {
+		await withHighlighter({}, async (editor, contribution, services) => {
+			const model = editor.getModel();
+			model.setValue('foo()?');
+			editor.setPosition(new Position(1, 6));
+
+			store.add(services.get(ILanguageFeaturesService).documentHighlightProvider.register('*', new TextualDocumentHighlightProvider()));
+
+			contribution.wordHighlighter?.trigger();
+			await timeout(0);
+
+			assert.strictEqual(contribution.saveViewState(), false);
+		});
+	});
+
+	test('keeps the single-word bound for non-empty selections', async () => {
+		await withHighlighter({}, async (editor, contribution, services) => {
+			const model = editor.getModel();
+			model.setValue('foo bar');
+			editor.setSelection(new Selection(1, 1, 1, 8));
+
+			let calls = 0;
+			store.add(services.get(ILanguageFeaturesService).documentHighlightProvider.register('*', {
+				provideDocumentHighlights: () => { calls++; return [first]; }
+			}));
+
+			contribution.wordHighlighter?.trigger();
+			await timeout(0);
+
+			assert.strictEqual(calls, 0);
 		});
 	});
 });
