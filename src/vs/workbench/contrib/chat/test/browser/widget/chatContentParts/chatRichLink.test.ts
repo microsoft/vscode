@@ -15,6 +15,49 @@ suite('ChatRichLink', () => {
 
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
 
+	function mountLink(label: string, href: string): ChatRichLink {
+		const anchor = mainWindow.document.body.appendChild(mainWindow.document.createElement('a'));
+		store.add({ dispose: () => anchor.remove() });
+		anchor.dataset.href = href;
+		const authoredLabel = mainWindow.document.createElement('span');
+		authoredLabel.textContent = label;
+		return store.add(ChatRichLink.mount(anchor, authoredLabel));
+	}
+
+	test('keeps distinct comment labels and targets when the pull request resolves', () => {
+		const pr = 'https://github.com/owner/repo/pull/7';
+		const links = [
+			mountLink('Handle missing schemas', `${pr}#discussion_r101`),
+			mountLink('Test invalid input', `${pr}#discussion_r202`),
+		];
+		for (const link of links) {
+			link.update({ kind: 'resource', status: { kind: 'pending', label: 'Loading' } });
+			link.update({ kind: 'pullRequest', title: 'Validate schemas', reference: '#7', ariaLabel: 'Pull request 7, Draft: Validate schemas' });
+		}
+
+		assert.deepStrictEqual(links.map(({ element }) => ({
+			text: element.innerText,
+			target: element.dataset.href,
+			name: element.ariaLabel,
+		})), [
+			{ text: 'Handle missing schemas', target: `${pr}#discussion_r101`, name: 'Handle missing schemas, Pull request 7, Draft: Validate schemas' },
+			{ text: 'Test invalid input', target: `${pr}#discussion_r202`, name: 'Test invalid input, Pull request 7, Draft: Validate schemas' },
+		]);
+	});
+
+	test('preserves custom issue text but uses titles for URLs, issue references and sessions', () => {
+		const href = 'https://github.com/owner/repo/issues/7';
+		const issues = ['Read the proposal', href, '#7', '7', 'owner/repo#7', 'Issue #7'].map(label => mountLink(label, href));
+		for (const link of issues) {
+			link.update({ kind: 'issue', title: 'Proposal', reference: '#7' });
+		}
+		const session = mountLink('Continue here', 'agent-host-session://copilotcli/session-1');
+		session.update({ kind: 'session', title: 'Implementation' });
+
+		assert.deepStrictEqual([...issues, session].map(link => link.element.innerText),
+			['Read the proposal', 'Proposal', 'Proposal', 'Proposal', 'Proposal', 'Proposal', 'Implementation']);
+	});
+
 	test('renders semantic icons for session and chat pills', () => {
 		const sessionAnchor = mainWindow.document.createElement('a');
 		const chatAnchor = mainWindow.document.createElement('a');
