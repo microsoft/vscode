@@ -3,6 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import { isAncestorOfActiveElement } from '../../../../../../base/browser/dom.js';
 import { localize2 } from '../../../../../../nls.js';
 import { Action2, MenuId, registerAction2 } from '../../../../../../platform/actions/common/actions.js';
 import { ClaudeSessionConfigKey } from '../../../../../../platform/agentHost/common/claudeSessionConfigKeys.js';
@@ -123,7 +124,8 @@ export class OpenAgentHostAutoApprovePickerAction extends Action2 {
 	}
 
 	override async run(accessor: ServicesAccessor, context?: IChatExecuteActionContext): Promise<void> {
-		const widget = accessor.get(IChatWidgetService).lastFocusedWidget;
+		// Toolbar focus does not necessarily update lastFocusedWidget.
+		const widget = accessor.get(IChatWidgetService).getAllWidgets().find(candidate => isAncestorOfActiveElement(candidate.domNode));
 		const input = widget?.input;
 		if (!input || (context?.widget && context.widget !== widget)) {
 			return;

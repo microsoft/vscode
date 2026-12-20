@@ -1673,7 +1673,7 @@ suite('AgentHostChatInputPicker - combined mode and permissions', () => {
 				return property === SessionConfigKey.Mode ? modePicker : permissionPicker;
 			}
 		}();
-		instantiationService.stub(IChatWidgetService, { lastFocusedWidget: widget });
+		instantiationService.stub(IChatWidgetService, { lastFocusedWidget: widget, getAllWidgets: () => [widget] });
 		const input = dom.append(widget.domNode, dom.$('input'));
 		widget.domNode.append(modeContainer, permissionContainer);
 		dom.append(document.body, widget.domNode);
@@ -1728,6 +1728,26 @@ suite('AgentHostChatInputPicker - combined mode and permissions', () => {
 		other.input.focus();
 		await opening;
 		assert.deepStrictEqual([first, other].map(rig => [rig.actionWidget.showCount, rig.configChannels]), [[0, []], [0, []]]);
+	});
+
+	test('permission command follows toolbar focus even when another chat had the last focused editor', async () => {
+		const first = setupPermissionCommand(false);
+		const other = setupPermissionCommand(true);
+		other.instantiationService.stub(IChatWidgetService, {
+			lastFocusedWidget: first.widget,
+			getAllWidgets: () => [first.widget, other.widget],
+		});
+		first.input.focus();
+		const button = other.modeContainer.querySelector<HTMLElement>('.agent-host-permissions-button')!;
+		const shown = Event.toPromise(other.onDidShow);
+		button.click();
+		await shown;
+		other.actionWidget.hide();
+		await other.run();
+		assert.deepStrictEqual({
+			first: first.actionWidget.showCount, other: other.actionWidget.showCount,
+			anchor: other.actionWidget.anchor === button, changes: [...first.configChannels, ...other.configChannels],
+		}, { first: 0, other: 2, anchor: true, changes: [] });
 	});
 
 	test('showSection opens a section, moves the open menu between sections, and hands off between separate pickers', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
