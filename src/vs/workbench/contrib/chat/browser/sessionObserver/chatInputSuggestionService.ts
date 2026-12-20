@@ -559,7 +559,12 @@ export class ChatInputSuggestionService extends Disposable implements IChatInput
 			session,
 			...(question ? { answerRequestId: question.requestId } : {}),
 		};
-		return { items: [item], enableForwardStability: true };
+		return {
+			items: [item],
+			enableForwardStability: true,
+			// A partial accept can happen after this list is returned. Clearing that prefix must not revive the reply.
+			get keepOnSelectionChange() { return !question && !item.entry.accepted; },
+		};
 	}
 
 	private answerBox(session: URI, requestId: string): IAnswerSurface | undefined {
