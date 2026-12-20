@@ -471,7 +471,7 @@ export class Model implements IRepositoryResolver, IBranchProtectionProviderRegi
 				children.push(...await fs.promises.readdir(currentFolder.path, { withFileTypes: true }));
 
 				// Every result spawns `git rev-parse`, so skip folders that are not a repository root
-				if (currentFolder.depth !== 0 && children.some(dirent => dirent.name === '.git')) {
+				if (currentFolder.depth !== 0 && children.some(dirent => pathEquals(dirent.name, '.git'))) {
 					result.push(currentFolder.path);
 				}
 			}
