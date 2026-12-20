@@ -14431,6 +14431,7 @@ export class CopilotAgentSession extends Disposable {
 			const parentToolCallId = this._parentToolCallIdForSubagentEvent(e);
 			if (isSubagentEvent && !parentToolCallId && this._dropLateRootTurnEvents) {
 				this._shouldDropLateRootTurnEvent('assistant.usage', true);
+				await this._refreshSessionUsageMetrics();
 				return;
 			}
 			if (!isSubagentEvent && this._shouldDropLateRootTurnEvent('assistant.usage')) {
