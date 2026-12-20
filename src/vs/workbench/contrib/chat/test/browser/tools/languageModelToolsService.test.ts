@@ -15,7 +15,7 @@ import { IAccessibilityService } from '../../../../../../platform/accessibility/
 import { TestAccessibilityService } from '../../../../../../platform/accessibility/test/common/testAccessibilityService.js';
 import { AccessibilitySignal, IAccessibilitySignalService } from '../../../../../../platform/accessibilitySignal/browser/accessibilitySignalService.js';
 import { ICommandService } from '../../../../../../platform/commands/common/commands.js';
-import { ConfigurationTarget, IConfigurationChangeEvent, IConfigurationOverrides, IConfigurationValue } from '../../../../../../platform/configuration/common/configuration.js';
+import { ConfigurationTarget, IConfigurationChangeEvent, IConfigurationInspectOverrides, IConfigurationOverrides, IConfigurationValue } from '../../../../../../platform/configuration/common/configuration.js';
 import { TestConfigurationService } from '../../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { ContextKeyService } from '../../../../../../platform/contextkey/browser/contextKeyService.js';
 import { ContextKeyEqualsExpr, ContextKeyExpr, IContextKeyService } from '../../../../../../platform/contextkey/common/contextkey.js';
@@ -3366,6 +3366,33 @@ suite('LanguageModelToolsService', () => {
 			CancellationToken.None
 		);
 		assert.strictEqual(result.content[0].value, 'workspace result');
+	});
+
+	test('shouldAutoConfirm ignores workspace global auto-approve values excluded from the effective configuration', async () => {
+		const config = new class extends TestConfigurationService {
+			override inspect<T>(key: string, overrides?: IConfigurationInspectOverrides): IConfigurationValue<T> {
+				const value = super.inspect<T>(key, overrides);
+				return key === ChatConfiguration.GlobalAutoApprove && overrides?.includeFilteredWorkspaceSettings !== false
+					? { ...value, workspaceValue: { workspaceTool: true } as T }
+					: value;
+			}
+		}();
+		config.setUserConfiguration(ChatConfiguration.GlobalAutoApprove, false);
+		const { service: testService, chatService: testChatService } = createTestToolsService(store, { configurationService: config });
+		const workspaceTool = registerToolForTest(testService, store, 'workspaceTool', {
+			prepareToolInvocation: async () => ({ confirmationMessages: { title: 'Test', message: 'Workspace tool' } }),
+			invoke: async () => ({ content: [{ kind: 'text', value: 'workspace result' }] })
+		}, { runsInWorkspace: true });
+		const sessionId = 'filtered-workspace-auto-approve';
+		const capture: { invocation?: ChatToolInvocation } = {};
+		stubGetSession(testChatService, sessionId, { requestId: 'req1', capture });
+
+		const promise = testService.invokeTool(workspaceTool.makeDto({ test: 1 }, { sessionId }), async () => 0, CancellationToken.None);
+		const published = await waitForPublishedInvocation(capture);
+		assert.ok(published, 'Expected the tool invocation to wait for confirmation');
+		IChatToolInvocation.confirmWith(published, { type: ToolConfirmKind.Skipped });
+		const result = await promise;
+		assert.strictEqual(result.content[0].value, 'The user chose to skip the tool call, they want to proceed without running it');
 	});
 
 	test('getFullReferenceNames', () => {

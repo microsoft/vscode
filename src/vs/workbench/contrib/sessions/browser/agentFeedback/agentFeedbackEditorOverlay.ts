@@ -6,7 +6,6 @@
 import { DisposableMap, DisposableStore, MutableDisposable, combinedDisposable, toDisposable } from '../../../../../base/common/lifecycle.js';
 import { autorun, derived, IObservable, observableFromEvent, observableSignalFromEvent } from '../../../../../base/common/observable.js';
 import { Event } from '../../../../../base/common/event.js';
-import { Schemas } from '../../../../../base/common/network.js';
 import { isEqual } from '../../../../../base/common/resources.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { isCodeEditor, isDiffEditor } from '../../../../../editor/browser/editorBrowser.js';
@@ -22,7 +21,7 @@ import { AgentEditorCommentsOverlayWidget } from '../../../../services/agentEdit
 import { shouldIncludeRawPRReviewComments } from './agentFeedbackService.js';
 import { IAgentFeedbackService } from '../agentFeedback.js';
 import { hasUnsubmittedAgentFeedback, hasSessionEditorComments, navigateNextFeedbackActionId, navigatePreviousFeedbackActionId, navigationBearingFakeActionId, submitFeedbackActionId } from './agentFeedbackEditorActions.js';
-import { getActiveResourceCandidates, getFeedbackSessionCandidates } from './agentFeedbackEditorUtils.js';
+import { getActiveResourceCandidates, getFeedbackSessionCandidates, isSyntheticDiffResource } from './agentFeedbackEditorUtils.js';
 import { Menus } from '../menus.js';
 import { ICodeReviewService } from '../codeReviewService.js';
 import { EmptyFileEditorInput } from '../emptyFileEditorInput.js';
@@ -64,7 +63,7 @@ export function getNavigationAnchorForResource(comments: readonly ISessionEditor
  */
 export function getDiffEditorResource(model: { readonly original: { readonly uri: URI }; readonly modified: { readonly uri: URI } }): URI {
 	const modified = model.modified.uri;
-	return modified.scheme === Schemas.inMemory && modified.path.startsWith('/synthetic/') ? model.original.uri : modified;
+	return isSyntheticDiffResource(modified) ? model.original.uri : modified;
 }
 
 export class AgentFeedbackOverlayController {

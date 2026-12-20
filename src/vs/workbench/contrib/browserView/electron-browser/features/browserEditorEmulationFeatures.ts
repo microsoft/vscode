@@ -42,6 +42,12 @@ const CONTEXT_BROWSER_EMULATION_IS_MOBILE = new RawContextKey<boolean>(
 	localize('browser.emulationIsMobile', "Whether the browser emulation is in mobile mode")
 );
 
+const CONTEXT_BROWSER_EMULATION_HAS_COLOR_SCHEME = new RawContextKey<boolean>(
+	'browserEmulationHasColorScheme',
+	false,
+	localize('browser.emulationHasColorScheme', "Whether the Integrated Browser tab emulates a color scheme")
+);
+
 const CONTEXT_BROWSER_EMULATION_HAS_USER_AGENT = new RawContextKey<boolean>(
 	'browserEmulationHasUserAgent',
 	false,
@@ -337,6 +343,7 @@ export class BrowserEditorEmulationSupport extends BrowserEditorContribution {
 	private readonly _toolbar: BrowserEmulationToolbar;
 	private readonly _toolbarVisible: IContextKey<boolean>;
 	private readonly _isMobile: IContextKey<boolean>;
+	private readonly _hasColorScheme: IContextKey<boolean>;
 	private readonly _hasUserAgent: IContextKey<boolean>;
 
 	/** Committed renderer-side scale; undefined = auto-fit. Not persisted in the device model (rides on the layout call). */
@@ -358,6 +365,7 @@ export class BrowserEditorEmulationSupport extends BrowserEditorContribution {
 		super(editor);
 		this._toolbarVisible = CONTEXT_BROWSER_EMULATION_TOOLBAR_VISIBLE.bindTo(contextKeyService);
 		this._isMobile = CONTEXT_BROWSER_EMULATION_IS_MOBILE.bindTo(contextKeyService);
+		this._hasColorScheme = CONTEXT_BROWSER_EMULATION_HAS_COLOR_SCHEME.bindTo(contextKeyService);
 		this._hasUserAgent = CONTEXT_BROWSER_EMULATION_HAS_USER_AGENT.bindTo(contextKeyService);
 
 		const actionsContainer = $('.browser-emulation-toolbar-actions');
@@ -447,6 +455,8 @@ export class BrowserEditorEmulationSupport extends BrowserEditorContribution {
 	protected override onModelAttached(model: IBrowserViewModel, store: DisposableStore): void {
 		this._toolbar.refresh();
 		this._syncContextKeys(model.device);
+		this._hasColorScheme.set(!!model.colorScheme);
+		store.add(model.onDidChangeColorScheme(scheme => this._hasColorScheme.set(!!scheme)));
 		this._updateSashState();
 		this._setToolbarVisible(!!model.device);
 		store.add(model.onDidChangeDevice(device => {
@@ -472,6 +482,7 @@ export class BrowserEditorEmulationSupport extends BrowserEditorContribution {
 		this._scale = undefined;
 		this._toolbar.refresh();
 		this._syncContextKeys(undefined);
+		this._hasColorScheme.reset();
 		this._setToolbarVisible(false);
 	}
 
@@ -497,7 +508,7 @@ export class BrowserEditorEmulationSupport extends BrowserEditorContribution {
 
 	/**
 	 * Toggle the toolbar. Entering toolbar mode engages device emulation
-	 * (responsive viewport, default device); exiting disables it.
+	 * (responsive viewport, default device); exiting disables it and clears the color scheme override.
 	 */
 	setVisible(visible: boolean): void {
 		if (visible === this._toolbar.isVisible) {
@@ -512,6 +523,7 @@ export class BrowserEditorEmulationSupport extends BrowserEditorContribution {
 			this._setToolbarVisible(true);
 		} else {
 			void model?.setDevice(undefined);
+			void model?.setColorScheme(undefined);
 			this._setToolbarVisible(false);
 		}
 	}
@@ -525,13 +537,14 @@ export class BrowserEditorEmulationSupport extends BrowserEditorContribution {
 		void model.setDevice(preset.device ?? {});
 	}
 
-	/** Reset all device + scale overrides to defaults while keeping emulation engaged. */
+	/** Reset emulation overrides to defaults while keeping the toolbar open. */
 	resetAll(): void {
 		const model = this.editor.model;
 		if (!model) {
 			return;
 		}
 		void model.setDevice({});
+		void model.setColorScheme(undefined);
 		this.setScale(undefined);
 	}
 
@@ -572,6 +585,23 @@ export class BrowserEditorEmulationSupport extends BrowserEditorContribution {
 		}
 		const device = model.device;
 		void model.setDevice({ ...(device ?? {}), mobile: !device?.mobile });
+	}
+
+	get colorScheme(): 'light' | 'dark' | undefined {
+		return this.editor.model?.colorScheme;
+	}
+
+	/** Override the tab's color scheme, or follow the view's default again when `undefined`. Engages emulation if not already active. */
+	setColorScheme(scheme: 'light' | 'dark' | undefined): void {
+		const model = this.editor.model;
+		if (!model) {
+			return;
+		}
+		// Like `setUserAgent`, engage plain emulation rather than restoring the last device profile.
+		if (scheme && !model.device) {
+			void model.setDevice({});
+		}
+		void model.setColorScheme(scheme);
 	}
 
 	// -- Internal helpers ---------------------------------------------------
@@ -776,6 +806,57 @@ MenuRegistry.appendMenuItem(MenuId.BrowserEmulationToolbar, {
 	order: 20,
 });
 
+class SetBrowserColorSchemeAction extends Action2 {
+	static readonly ID = 'workbench.action.browser.setColorScheme';
+
+	constructor() {
+		super({
+			id: SetBrowserColorSchemeAction.ID,
+			title: localize2('browser.setColorScheme', "Emulate Color Scheme..."),
+			category: BrowserActionCategory,
+			icon: Codicon.colorMode,
+			f1: true,
+			toggled: CONTEXT_BROWSER_EMULATION_HAS_COLOR_SCHEME,
+			precondition: BROWSER_EDITOR_ACTIVE,
+		});
+	}
+
+	override async run(accessor: ServicesAccessor, browserEditor = accessor.get(IEditorService).activeEditorPane): Promise<void> {
+		if (!(browserEditor instanceof BrowserEditor)) {
+			return;
+		}
+		const support = browserEditor.getContribution(BrowserEditorEmulationSupport);
+		if (!support) {
+			return;
+		}
+		const quickInputService = accessor.get(IQuickInputService);
+		const current = support.colorScheme;
+		type SchemeItem = IQuickPickItem & { scheme: 'light' | 'dark' | undefined };
+		const schemes: SchemeItem[] = [
+			{ scheme: undefined, label: localize('browser.colorScheme.pick.default', "Default") },
+			{ scheme: 'light', label: localize('browser.colorScheme.pick.light', "Light") },
+			{ scheme: 'dark', label: localize('browser.colorScheme.pick.dark', "Dark") },
+		];
+		const items = schemes.map(item => ({ ...item, description: item.scheme === current ? localize('browser.colorScheme.pick.current', "Current") : undefined }));
+		const picked = await quickInputService.pick(items, {
+			placeHolder: localize('browser.colorScheme.pick.placeholder', "Select the color scheme this tab reports to pages"),
+			activeItem: items.find(item => item.scheme === current),
+		});
+		if (picked) {
+			support.setColorScheme(picked.scheme);
+		}
+	}
+}
+MenuRegistry.appendMenuItem(MenuId.BrowserEmulationToolbar, {
+	command: {
+		id: SetBrowserColorSchemeAction.ID,
+		title: localize('browser.emulationToolbar.colorScheme', "Emulate Color Scheme..."),
+		icon: Codicon.colorMode,
+		toggled: CONTEXT_BROWSER_EMULATION_HAS_COLOR_SCHEME,
+	},
+	order: 30,
+});
+
 const DEFAULT_BROWSER_DEVICE_PRESETS: readonly IBrowserDevicePreset[] = [
 	{
 		name: 'iPhone 15 Pro',
@@ -923,4 +1004,5 @@ registerAction2(ToggleBrowserEmulationAction);
 registerAction2(PickBrowserDevicePresetAction);
 registerAction2(SetBrowserUserAgentAction);
 registerAction2(ToggleBrowserMobileEmulationAction);
+registerAction2(SetBrowserColorSchemeAction);
 registerAction2(ResetBrowserEmulationAction);

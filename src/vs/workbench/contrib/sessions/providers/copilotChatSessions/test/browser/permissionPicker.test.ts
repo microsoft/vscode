@@ -185,7 +185,7 @@ suite('Copilot PermissionPicker', () => {
 					{ label: 'Assisted permissions', badge: policyRestricted ? undefined : 'Recommended', disabled: policyRestricted, description: policyRestricted ? POLICY_DESCRIPTION : undefined },
 					{ label: 'Allow all', badge: undefined, disabled: policyRestricted, description: policyRestricted ? POLICY_DESCRIPTION : undefined },
 				],
-				hover: policyRestricted ? POLICY_HOVER : 'An LLM judge evaluates each tool call. Tools it doesn\'t approve require your approval.',
+				hover: policyRestricted ? POLICY_HOVER : 'An LLM judge evaluates each tool call. If it doesn\'t approve the call, you decide whether to run it.',
 				writes: policyRestricted ? [] : [ChatPermissionLevel.Assisted],
 			});
 		});

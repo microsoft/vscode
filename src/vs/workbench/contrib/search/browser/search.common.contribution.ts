@@ -7,9 +7,13 @@
 
 import * as nls from '../../../../nls.js';
 import { EXCLUDE_EXCEPTION_KEY_PATTERN } from '../../../../base/common/glob.js';
+import { ConfigurationTarget, getConfigValueInTarget, IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
 import { InstantiationType, registerSingleton } from '../../../../platform/instantiation/common/extensions.js';
 import { ConfigurationScope, Extensions as ConfigurationExtensions, IConfigurationRegistry } from '../../../../platform/configuration/common/configurationRegistry.js';
+import { ILogService } from '../../../../platform/log/common/log.js';
 import { Registry } from '../../../../platform/registry/common/platform.js';
+import { IWorkbenchContribution, registerWorkbenchContribution2, WorkbenchPhase } from '../../../common/contributions.js';
+import { APPLY_ALL_PROFILES_SETTING } from '../../../services/configuration/common/configuration.js';
 import { registerContributions as replaceContributions } from './replaceContributions.js';
 import { registerContributions as notebookSearchContributions } from './notebookSearch/notebookSearchContributions.js';
 import { ISearchHistoryService, SearchHistoryService } from '../common/searchHistoryService.js';
@@ -19,6 +23,8 @@ import { DEFAULT_MAX_SEARCH_RESULTS, SEARCH_EXCLUDE_CONFIG, SearchSortOrder } fr
 replaceContributions();
 notebookSearchContributions();
 registerSingleton(ISearchHistoryService, SearchHistoryService, InstantiationType.Delayed);
+
+const findFilesIgnoreSetting = 'search.useIgnoreFilesInFindFiles';
 
 Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration).registerConfiguration({
 	...searchConfigurationNode,
@@ -59,6 +65,11 @@ Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration).regis
 			markdownDescription: nls.localize('useIgnoreFiles', "Controls whether to use `.gitignore` and `.ignore` files when searching for files."),
 			default: true,
 			scope: ConfigurationScope.RESOURCE
+		},
+		[findFilesIgnoreSetting]: {
+			type: 'boolean',
+			default: false,
+			markdownDescription: nls.localize('search.useIgnoreFilesInFindFiles', "Controls whether the `workspace.findFiles` extension API honors `#search.useIgnoreFiles#`. Extensions that explicitly pass `null` as the `exclude` argument still get unfiltered results. Telemetry is emitted regardless of this setting."),
 		},
 		'search.useGlobalIgnoreFiles': {
 			type: 'boolean',
@@ -118,3 +129,51 @@ Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration).regis
 		},
 	}
 });
+
+/** The migration registry writes pairs concurrently. Keep the old opt-in until its replacement is saved. */
+export async function migrateFindFilesIgnoreSetting(configurationService: IConfigurationService): Promise<void> {
+	const legacy = 'search.experimental.useIgnoreFilesInFindFiles';
+	const update = (key: string, value: boolean | string[] | undefined, target: ConfigurationTarget) =>
+		configurationService.updateValue(key, value, {}, target, { donotNotifyError: true });
+	const migrate = async (target: ConfigurationTarget) => {
+		const value = getConfigValueInTarget(configurationService.inspect<boolean>(legacy), target);
+		if (typeof value !== 'boolean') {
+			return;
+		}
+		if (getConfigValueInTarget(configurationService.inspect<boolean>(findFilesIgnoreSetting), target) === undefined) {
+			await update(findFilesIgnoreSetting, value, target);
+		}
+		await update(legacy, undefined, target);
+	};
+
+	// A window setting can be written to a workspace, but not an individual folder in a multi-root workspace.
+	await migrate(ConfigurationTarget.WORKSPACE);
+	await migrate(ConfigurationTarget.USER_REMOTE);
+
+	const profiles = configurationService.inspect<string[]>(APPLY_ALL_PROFILES_SETTING);
+	const shared = Array.isArray(profiles.value) ? profiles.value : [];
+	if (!shared.includes(legacy)) {
+		if (!profiles.applicationValue || !shared.includes(findFilesIgnoreSetting)) {
+			await migrate(ConfigurationTarget.USER_LOCAL);
+		}
+		return;
+	}
+
+	// In a named profile both keys must be shared for both writes to reach the default profile.
+	if (!shared.includes(findFilesIgnoreSetting)) {
+		await update(APPLY_ALL_PROFILES_SETTING, [...shared, findFilesIgnoreSetting], ConfigurationTarget.USER_LOCAL);
+	}
+	await migrate(profiles.applicationValue ? ConfigurationTarget.APPLICATION : ConfigurationTarget.USER_LOCAL);
+	const current = configurationService.getValue<string[]>(APPLY_ALL_PROFILES_SETTING);
+	await update(APPLY_ALL_PROFILES_SETTING, current.filter(key => key !== legacy), ConfigurationTarget.USER_LOCAL);
+}
+
+class FindFilesIgnoreSettingMigration implements IWorkbenchContribution {
+	static readonly ID = 'workbench.contrib.findFilesIgnoreSettingMigration';
+
+	constructor(@IConfigurationService configurationService: IConfigurationService, @ILogService logService: ILogService) {
+		migrateFindFilesIgnoreSetting(configurationService).catch(error => logService.error('Failed to migrate search.useIgnoreFilesInFindFiles', error));
+	}
+}
+
+registerWorkbenchContribution2(FindFilesIgnoreSettingMigration.ID, FindFilesIgnoreSettingMigration, WorkbenchPhase.Eventually);

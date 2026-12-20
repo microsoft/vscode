@@ -65,6 +65,9 @@ import { IWorkspaceTrustManagementService, IWorkspaceTrustRequestService } from 
 import { IChatWidget, IChatWidgetService } from '../../../../../../workbench/contrib/chat/browser/chat.js';
 import { IChatService, type ChatSendResult, type IChatSendRequestData, type IChatSendRequestOptions, type IChatRequestAcceptedEvent } from '../../../../../../workbench/contrib/chat/common/chatService/chatService.js';
 import type { IChatModel, IChatResponseModel } from '../../../../../../workbench/contrib/chat/common/model/chatModel.js';
+import type { IChatViewModel } from '../../../../../../workbench/contrib/chat/common/model/chatViewModel.js';
+import type { ICodeEditor } from '../../../../../../editor/browser/editorBrowser.js';
+import type { IModelContentChangedEvent } from '../../../../../../editor/common/textModelEvents.js';
 import { IChatSessionsService } from '../../../../../../workbench/contrib/chat/common/chatSessionsService.js';
 import { ILanguageModelsService } from '../../../../../../workbench/contrib/chat/common/languageModels.js';
 import { ISessionChangeEvent, ISessionsProvider, ISessionsProviderCreateSessionOptions } from '../../../../../../workbench/contrib/sessions/common/sessionsProvider.js';
@@ -356,7 +359,7 @@ function createSession(id: string, opts?: { session?: URI; provider?: string; su
 	};
 }
 
-function createProvider(disposables: DisposableStore, connection: MockAgentConnection, overrides?: { fileService?: IFileService; fileDialogService?: IFileDialogService; address?: string; preferenceKey?: string; connectionName?: string | undefined; chatService?: IChatService; sendRequest?: (resource: URI, message: string, options?: IChatSendRequestOptions) => Promise<ChatSendResult>; onDidAcceptRequest?: Event<IChatRequestAcceptedEvent>; openSession?: boolean; storageService?: IStorageService; localAgentHostService?: IAgentHostService; remoteAgentHostService?: IRemoteAgentHostService; noConnection?: boolean; connectOnDemand?: () => Promise<void>; isWebPlatform?: boolean; workspaceTrusted?: boolean; setUrisTrust?: (uris: URI[], trusted: boolean) => Promise<void>; configurationService?: IConfigurationService; composerService?: INewSessionComposerService; omitHostFromWorkspaceLabel?: boolean; workspaceTypeIcon?: ThemeIcon; sessionSchemeAlias?: IAgentHostSessionSchemeAlias; defaultChangesetKind?: IRemoteAgentHostSessionsProviderConfig['defaultChangesetKind']; sessionResolutionPolicies?: Array<{ authority: string; policy: IAgentHostSessionResolutionPolicy }>; devContainerWorktreeScope?: string; devContainerLifecycle?: IRemoteAgentHostSessionsProviderConfig['devContainerLifecycle']; devContainerSourceWorkspace?: URI; resolveDevContainerWorktreeConnection?: IRemoteAgentHostSessionsProviderConfig['resolveDevContainerWorktreeConnection']; readOnlyWhenDisconnected?: boolean; ctor?: typeof RemoteAgentHostSessionsProvider; labelService?: ILabelService; logService?: ILogService; defaultDirectory?: string; activeSession?: IObservable<ITestSessionWithChat | undefined>; deleteSessionsOnDemand?: IRemoteAgentHostSessionsProviderConfig['deleteSessionsOnDemand']; telemetryService?: ITelemetryService; workingDirectoryResolver?: IAgentHostSessionWorkingDirectoryResolver; notificationService?: Pick<INotificationService, 'error' | 'info'> }, configOverrides: Partial<IRemoteAgentHostSessionsProviderConfig> = {}): RemoteAgentHostSessionsProvider {
+function createProvider(disposables: DisposableStore, connection: MockAgentConnection, overrides?: { fileService?: IFileService; fileDialogService?: IFileDialogService; address?: string; preferenceKey?: string; connectionName?: string | undefined; chatService?: IChatService; sendRequest?: (resource: URI, message: string, options?: IChatSendRequestOptions) => Promise<ChatSendResult>; onDidAcceptRequest?: Event<IChatRequestAcceptedEvent>; openSession?: boolean; storageService?: IStorageService; localAgentHostService?: IAgentHostService; remoteAgentHostService?: IRemoteAgentHostService; noConnection?: boolean; connectOnDemand?: () => Promise<void>; isWebPlatform?: boolean; workspaceTrusted?: boolean; setUrisTrust?: (uris: URI[], trusted: boolean) => Promise<void>; configurationService?: IConfigurationService; composerService?: INewSessionComposerService; omitHostFromWorkspaceLabel?: boolean; workspaceTypeIcon?: ThemeIcon; sessionSchemeAlias?: IAgentHostSessionSchemeAlias; defaultChangesetKind?: IRemoteAgentHostSessionsProviderConfig['defaultChangesetKind']; sessionResolutionPolicies?: Array<{ authority: string; policy: IAgentHostSessionResolutionPolicy }>; devContainerWorktreeScope?: string; devContainerLifecycle?: IRemoteAgentHostSessionsProviderConfig['devContainerLifecycle']; devContainerSourceWorkspace?: URI; resolveDevContainerWorktreeConnection?: IRemoteAgentHostSessionsProviderConfig['resolveDevContainerWorktreeConnection']; readOnlyWhenDisconnected?: boolean; ctor?: typeof RemoteAgentHostSessionsProvider; labelService?: ILabelService; logService?: ILogService; defaultDirectory?: string; activeSession?: IObservable<ITestSessionWithChat | undefined>; deleteSessionsOnDemand?: IRemoteAgentHostSessionsProviderConfig['deleteSessionsOnDemand']; telemetryService?: ITelemetryService; workingDirectoryResolver?: IAgentHostSessionWorkingDirectoryResolver; notificationService?: Pick<INotificationService, 'error' | 'info'>; chatWidgetService?: Pick<IChatWidgetService, 'lastFocusedWidget' | 'onDidChangeFocusedWidget'> }, configOverrides: Partial<IRemoteAgentHostSessionsProviderConfig> = {}): RemoteAgentHostSessionsProvider {
 	const instantiationService = disposables.add(new TestInstantiationService());
 
 	instantiationService.stub(IRemoteAgentHostAuthenticationService, new RemoteAgentHostAuthenticationService());
@@ -389,6 +392,8 @@ function createProvider(disposables: DisposableStore, connection: MockAgentConne
 	});
 	instantiationService.stub(IChatWidgetService, {
 		openSession: async () => overrides?.openSession ? new class extends mock<IChatWidget>() { }() : undefined,
+		lastFocusedWidget: overrides?.chatWidgetService?.lastFocusedWidget,
+		onDidChangeFocusedWidget: overrides?.chatWidgetService?.onDidChangeFocusedWidget ?? Event.None,
 	});
 	instantiationService.stub(ILanguageModelsService, {
 		onDidChangeLanguageModels: Event.None,
@@ -505,8 +510,21 @@ function createProvider(disposables: DisposableStore, connection: MockAgentConne
 	const provider = disposables.add(instantiationService.createInstance(providerCtor, config));
 	if (!overrides?.noConnection) {
 		provider.setConnection(connection, overrides?.defaultDirectory);
+		if (overrides?.devContainerLifecycle) {
+			// Like the Dev Container service, which reports the connected status with each connection.
+			provider.setConnectionStatus(RemoteAgentHostConnectionStatus.connected);
+		}
 	}
 	return provider;
+}
+
+/** A chat widget whose input reports user edits through `onDidChangeDraft` and every edit through `onDidChangeModelContent`. */
+function createTypingChatWidget(onDidChangeDraft: Event<void>, sessionResource: URI, onDidChangeModelContent: Event<IModelContentChangedEvent> = Event.None): IChatWidget {
+	return upcastPartial<IChatWidget>({
+		onDidChangeDraft,
+		inputEditor: upcastPartial<ICodeEditor>({ onDidChangeModelContent }),
+		viewModel: upcastPartial<IChatViewModel>({ sessionResource }),
+	});
 }
 
 /** Waits until the config of `session`'s main chat satisfies `predicate`. */
@@ -2733,6 +2751,89 @@ suite('RemoteAgentHostSessionsProvider', () => {
 		]);
 	});
 
+	test('neither restoring nor opening starts a Dev Container stopped after inactivity', async () => {
+		let connectCalls = 0;
+		const idleStopped = observableValue('idleStopped', true);
+		const provider = createProvider(disposables, connection, {
+			noConnection: true,
+			connectOnDemand: async () => { connectCalls++; },
+			devContainerLifecycle: {
+				connect: async () => { },
+				stop: async () => true,
+				remove: async () => true,
+				idleStopped,
+			},
+		});
+		provider.seedSessions([createSession('cached-session')]);
+		const session = provider.getSessions()[0];
+
+		const steps: string[] = [];
+		for (const { reason, stopped } of [
+			{ reason: 'restore', stopped: true },
+			{ reason: 'open', stopped: true },
+			{ reason: 'open', stopped: false },
+		] as const) {
+			idleStopped.set(stopped, undefined);
+			const before = connectCalls;
+			await provider.prepareSessionForOpen(session, reason);
+			steps.push(`${reason}${stopped ? ' after idle stop' : ''}: ${connectCalls > before ? 'connects' : 'stays stopped'}`);
+		}
+
+		assert.deepStrictEqual(steps, [
+			'restore after idle stop: stays stopped',
+			'open after idle stop: stays stopped',
+			'open: connects',
+		]);
+	});
+
+	test('starts a Dev Container stopped after inactivity once per stop when input is typed in one of its sessions', async () => {
+		const idleStopped = observableValue('idleStopped', true);
+		const typedElsewhere = disposables.add(new Emitter<void>());
+		const typedInSession = disposables.add(new Emitter<void>());
+		const inputChangedInSession = disposables.add(new Emitter<IModelContentChangedEvent>());
+		const focusedWidget = disposables.add(new Emitter<IChatWidget | undefined>());
+		let connectCalls = 0;
+		const provider = createProvider(disposables, connection, {
+			noConnection: true,
+			chatWidgetService: {
+				lastFocusedWidget: createTypingChatWidget(typedElsewhere.event, URI.parse('other:///session')),
+				onDidChangeFocusedWidget: focusedWidget.event,
+			},
+			devContainerLifecycle: {
+				// The container stays stopped, so the next send retries.
+				connect: async () => { connectCalls++; throw new Error('Container did not start'); },
+				stop: async () => true,
+				remove: async () => true,
+				idleStopped,
+			},
+		});
+		provider.seedSessions([createSession('cached-session')]);
+
+		typedElsewhere.fire();
+		await timeout(0);
+		const afterTypingElsewhere = connectCalls;
+		focusedWidget.fire(createTypingChatWidget(typedInSession.event, provider.getSessions()[0].mainChat.get().resource, inputChangedInSession.event));
+		// Restoring the draft changes the input without the user typing.
+		inputChangedInSession.fire(upcastPartial<IModelContentChangedEvent>({}));
+		await timeout(0);
+		const afterRestoringInput = connectCalls;
+		typedInSession.fire();
+		typedInSession.fire();
+		await timeout(0);
+		const afterTypingInSession = connectCalls;
+		idleStopped.set(false, undefined);
+		idleStopped.set(true, undefined);
+		typedInSession.fire();
+		await timeout(0);
+
+		assert.deepStrictEqual({ afterTypingElsewhere, afterRestoringInput, afterTypingInSession, afterNextStop: connectCalls }, {
+			afterTypingElsewhere: 0,
+			afterRestoringInput: 0,
+			afterTypingInSession: 1,
+			afterNextStop: 2,
+		});
+	});
+
 	test('declines to adopt a session until its cache is listed over the current connection, and then prompts the retry', async () => {
 		connection.addSession(createSession('handed-off'));
 		const provider = createProvider(disposables, connection, { noConnection: true });
@@ -4463,8 +4564,8 @@ suite('RemoteAgentHostSessionsProvider', () => {
 				configurationService: new TestConfigurationService({ [DevContainerIdleTimeoutSettingId]: 0 }),
 				devContainerLifecycle: {
 					connect: async () => { },
-					stop: async () => { operations.push('stop'); return true; },
-					remove: async () => { operations.push('remove'); return true; },
+					stop: async reason => { operations.push(`stop:${reason}`); return true; },
+					remove: async reason => { operations.push(`remove:${reason}`); return true; },
 				},
 			});
 			await timeout(10 * 60 * 1000);
@@ -4475,7 +4576,7 @@ suite('RemoteAgentHostSessionsProvider', () => {
 			} else {
 				await provider.deleteSession(session.sessionId);
 			}
-			assert.deepStrictEqual({ operationsWhileIdle, operations }, { operationsWhileIdle: [], operations: [action === 'archive' ? 'stop' : 'remove'] });
+			assert.deepStrictEqual({ operationsWhileIdle, operations }, { operationsWhileIdle: [], operations: [action === 'archive' ? 'stop:archive' : 'remove:delete'] });
 		}));
 	}
 
@@ -4584,14 +4685,20 @@ suite('RemoteAgentHostSessionsProvider', () => {
 
 	test('stops a Dev Container after all sessions have been idle for five minutes', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
 		const lifecycleCalls: string[] = [];
+		const logs: string[] = [];
+		const logService = new class extends NullLogService {
+			override trace(message: string): void { logs.push(`trace: ${message}`); }
+			override info(message: string): void { logs.push(`info: ${message}`); }
+		}();
 		const provider = createProvider(disposables, connection, {
+			logService,
 			devContainerLifecycle: {
 				connect: async () => { lifecycleCalls.push('connect'); },
-				stop: async () => {
-					lifecycleCalls.push('stop');
+				stop: async reason => {
+					lifecycleCalls.push(`stop:${reason}`);
 					return true;
 				},
-				remove: async () => { lifecycleCalls.push('remove'); return true; },
+				remove: async reason => { lifecycleCalls.push(`remove:${reason}`); return true; },
 			},
 		});
 		await timeout(0);
@@ -4619,11 +4726,45 @@ suite('RemoteAgentHostSessionsProvider', () => {
 			lifecycleCalls,
 			status: session.status.get(),
 			statuses: provider.getSessions().map(candidate => candidate.status.get()),
+			logs: logs.filter(line => line.includes('Dev Container')),
 		}, {
 			callsBeforeDeadline: [],
-			lifecycleCalls: ['stop'],
+			lifecycleCalls: ['stop:idle'],
 			status: SessionStatus.Completed,
 			statuses: [SessionStatus.Completed, SessionStatus.Completed],
+			logs: [
+				`trace: [${provider.id}] Dev Container is idle; stopping it after 300s without an active session.`,
+				`trace: [${provider.id}] Dev Container is idle; stopping it after 300s without an active session.`,
+				`info: [${provider.id}] Stopping the Dev Container after 300s without an active session (idle timeout 300s).`,
+			],
+		});
+	}));
+
+	test('postpones the Dev Container idle stop while input is typed in one of its sessions', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
+		connection.addSession(createSession('typed-container', { status: ProtocolSessionStatus.Idle }));
+		const typedInSession = disposables.add(new Emitter<void>());
+		const focusedWidget = disposables.add(new Emitter<IChatWidget | undefined>());
+		const start = Date.now();
+		const stopSeconds: number[] = [];
+		const provider = createProvider(disposables, connection, {
+			chatWidgetService: { lastFocusedWidget: undefined, onDidChangeFocusedWidget: focusedWidget.event },
+			devContainerLifecycle: {
+				connect: async () => { },
+				stop: async () => { stopSeconds.push((Date.now() - start) / 1000); return true; },
+				remove: async () => true,
+			},
+		});
+		await timeout(0);
+		focusedWidget.fire(createTypingChatWidget(typedInSession.event, provider.getSessions()[0].mainChat.get().resource));
+		await timeout(270 * 1000);
+		typedInSession.fire();
+		await timeout(300 * 1000 - 1);
+		const stopsBeforeDeadline = [...stopSeconds];
+		await timeout(1);
+
+		assert.deepStrictEqual({ stopsBeforeDeadline, stopSeconds }, {
+			stopsBeforeDeadline: [],
+			stopSeconds: [570],
 		});
 	}));
 
@@ -5081,6 +5222,27 @@ suite('RemoteAgentHostSessionsProvider', () => {
 		const attemptsBeforeRetry = attempts;
 		await timeout(1);
 		assert.deepStrictEqual({ blockedAttempts, attemptsBeforeRetry, attempts }, { blockedAttempts: 1, attemptsBeforeRetry: 1, attempts: 2 });
+	}));
+
+	test('does not count a Dev Container as idle while its connection is lost', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
+		let stops = 0;
+		const provider = createProvider(disposables, connection, {
+			devContainerLifecycle: {
+				connect: async () => { },
+				stop: async () => { stops++; return true; },
+				remove: async () => true,
+			},
+		});
+		await timeout(4 * 60 * 1000);
+		// A lost connection keeps the provider's connection; stopping would have to reach the unreachable host.
+		provider.setConnectionStatus(RemoteAgentHostConnectionStatus.disconnected);
+		await timeout(60 * 60 * 1000);
+		const stopsWhileDisconnected = stops;
+		provider.setConnectionStatus(RemoteAgentHostConnectionStatus.connected);
+		await timeout(5 * 60 * 1000 - 1);
+		const stopsBeforeDeadline = stops;
+		await timeout(1);
+		assert.deepStrictEqual({ stopsWhileDisconnected, stopsBeforeDeadline, stops }, { stopsWhileDisconnected: 0, stopsBeforeDeadline: 0, stops: 1 });
 	}));
 
 	test('stops an empty container five minutes after its only draft is discarded', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {

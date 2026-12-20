@@ -105,6 +105,8 @@ export type CopilotServiceKind = 'github' | 'm365';
 
 export interface IDefaultAccount {
 	readonly authenticationProvider: IDefaultAccountAuthenticationProvider;
+	/** Stable provider account ID, when available, independent of the current session. */
+	readonly accountId?: string;
 	readonly accountName: string;
 	readonly sessionId: string;
 	readonly enterprise: boolean;
@@ -121,7 +123,7 @@ export interface IDefaultAccount {
 }
 
 /** The fields of a default account that identify its GitHub account and the authentication session to use for it. */
-export type IGitHubDefaultAccount = Pick<IDefaultAccount, 'authenticationProvider' | 'accountName' | 'sessionId' | 'enterprise'>;
+export type IGitHubDefaultAccount = Pick<IDefaultAccount, 'authenticationProvider' | 'accountId' | 'accountName' | 'sessionId' | 'enterprise'>;
 
 /** The id of the Microsoft authentication provider, whose account can be the default account when the user chose it. */
 export const MICROSOFT_DEFAULT_ACCOUNT_PROVIDER_ID = 'microsoft';
