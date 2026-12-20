@@ -77,7 +77,7 @@ export class AgentFeedbackEditorWidgetContribution extends Disposable implements
 			}
 		}));
 
-		let previousModel = this._editor.getModel();
+		let previousModel: ReturnType<ICodeEditor['getModel']> | undefined;
 		this._store.add(autorun(reader => {
 			rebuildSignal.read(reader);
 			const model = this._editor.getModel();
