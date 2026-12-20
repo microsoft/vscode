@@ -426,6 +426,21 @@ suite('applyPatch parser', () => {
 		await expect(Object.values(commit.changes).at(0)?.newContent).toMatchFileSnapshot(`${__dirname}/corpus/262549-output.txt`);
 	});
 
+	it.each([
+		{ original: 2, removed: 2, added: 3, expected: 3 },
+		{ original: 3, removed: 3, added: 2, expected: 2 },
+		// A patch that omits the original indentation still needs to be reindented.
+		{ original: 2, removed: 0, added: 2, expected: 4 },
+	])('applies an indentation-only edit ($original spaces, patch $removed to $added)', ({ original, removed, added, expected }) => {
+		const command = (spaces: number) => ' '.repeat(spaces) + 'example-command';
+		const markdown = (spaces: number) => ['```text', command(spaces), '```'].join('\n');
+		const docs = { 'a.md': new StringTextDocumentWithLanguageId(markdown(original), 'markdown') };
+		const patch = ['*** Begin Patch', '*** Update File: a.md', '@@', '-' + command(removed), '+' + command(added), '*** End Patch'].join('\n');
+
+		const [parsed] = text_to_patch(patch, docs);
+		expect(patch_to_commit(parsed, docs).changes['a.md'].newContent).toBe(markdown(expected));
+	});
+
 	it('reindents unindented code', async () => {
 		const input = await fs.readFile(`${__dirname}/corpus/reindent-input.txt`, 'utf-8');
 		const patch = await fs.readFile(`${__dirname}/corpus/reindent-call.txt`, 'utf-8');

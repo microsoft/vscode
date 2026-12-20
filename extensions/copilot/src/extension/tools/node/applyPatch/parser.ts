@@ -395,7 +395,13 @@ export class Parser {
 					ch.insLines = ch.insLines.map(replace_explicit_tabs);
 				}
 
-				ch.insLines = ch.insLines.map(ins => isFalsyOrWhitespace(ins) ? ins : additionalIndentation + transformIndentation(ins, srcIndentStyle, targetIndentStyle));
+				// When a patch matches the original lines and only changes indentation, the new whitespace is intentional.
+				const indentationOnly = ch.delLines.length === ch.insLines.length && ch.delLines.every((line, i) =>
+					line === fileLines[ch.origIndex + i] && line.trimStart() === ch.insLines[i].trimStart()
+				);
+				if (!indentationOnly) {
+					ch.insLines = ch.insLines.map(ins => isFalsyOrWhitespace(ins) ? ins : additionalIndentation + transformIndentation(ins, srcIndentStyle, targetIndentStyle));
+				}
 
 				if (match.fuzz & Fuzz.NormalizedExplicitTab) {
 					ch.delLines = ch.delLines.map(replace_explicit_tabs);
