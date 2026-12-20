@@ -362,8 +362,9 @@ function configureCommandlineSwitchesSync(cliArgs: NativeParsedArgs) {
 	// `EstablishGpuChannelAsync` - Refs https://issues.chromium.org/issues/40208065
 	// `GlobalShortcutsPortal` - Enables Electron's `globalShortcut` (system-wide keybindings) on Linux Wayland via the XDG global shortcuts portal (no-op elsewhere)
 	// `UpdateCompositorMemoryPolicyOnScreenChange` - Recompute the compositor memory budget on display changes (https://chromium-review.googlesource.com/c/chromium/src/+/8594621)
+	// `V8Flag_cppgc_decommit_free_memory` - Decommit free cppgc pages during memory-reducing GCs on Windows (https://issues.chromium.org/issues/578309740, refs https://github.com/microsoft/vscode/issues/337444)
 	const featuresToEnable =
-		`NetAdapterMaxBufSizeFeature:NetAdapterMaxBufSize/8192,DocumentPolicyIncludeJSCallStacksInCrashReports,EarlyEstablishGpuChannel,EstablishGpuChannelAsync,UpdateCompositorMemoryPolicyOnScreenChange${process.platform === 'linux' ? ',GlobalShortcutsPortal' : ''},${app.commandLine.getSwitchValue('enable-features')}`;
+		`NetAdapterMaxBufSizeFeature:NetAdapterMaxBufSize/8192,DocumentPolicyIncludeJSCallStacksInCrashReports,EarlyEstablishGpuChannel,EstablishGpuChannelAsync,UpdateCompositorMemoryPolicyOnScreenChange${process.platform === 'linux' ? ',GlobalShortcutsPortal' : ''}${process.platform === 'win32' ? ',V8Flag_cppgc_decommit_free_memory' : ''},${app.commandLine.getSwitchValue('enable-features')}`;
 	app.commandLine.appendSwitch('enable-features', featuresToEnable);
 
 	// Following features are disabled from the runtime:
@@ -577,6 +578,15 @@ function configureCrashReporter(): void {
 
 function getJSFlags(cliArgs: NativeParsedArgs, argvConfig: IArgvConfig): string | null {
 	const jsFlags: string[] = [];
+
+	// macOS x64 under Rosetta: `--short-builtin-calls` remaps the embedded builtins
+	// into the JIT code range, so Rosetta JIT-translates them instead of using its
+	// ahead-of-time translation. `--sparkplug-plus` implies `--short-builtin-calls`
+	// and patches baseline code in place, so both must be disabled. Added first so
+	// that flags from the command line or argv.json can override them.
+	if (process.platform === 'darwin' && app.runningUnderARM64Translation) {
+		jsFlags.push('--no-sparkplug-plus', '--no-short-builtin-calls');
+	}
 
 	// Add any existing JS flags we already got from the command line
 	if (cliArgs['js-flags']) {

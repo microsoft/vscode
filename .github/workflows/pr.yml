@@ -76,6 +76,7 @@ jobs:
       unit-tests: ${{ steps.detect.outputs.unit-tests }}
       browser-integration: ${{ steps.detect.outputs.browser-integration }}
       product-tests: ${{ steps.detect.outputs.product-tests }}
+      component-fixtures: ${{ steps.detect.outputs.component-fixtures }}
       monaco-editor: ${{ steps.detect.outputs.monaco-editor }}
       telemetry: ${{ steps.detect.outputs.telemetry }}
       agent-host-e2e: ${{ steps.detect-agent-host-e2e.outputs.affected }}
@@ -497,8 +498,6 @@ jobs:
     permissions:
       contents: read
       actions: read
-    env:
-      GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
     steps:
       - *image-scripts
       - *image-node
@@ -523,6 +522,7 @@ jobs:
         env:
           PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: 1
           ELECTRON_SKIP_BINARY_DOWNLOAD: 1
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           pnpm install --frozen-lockfile
 

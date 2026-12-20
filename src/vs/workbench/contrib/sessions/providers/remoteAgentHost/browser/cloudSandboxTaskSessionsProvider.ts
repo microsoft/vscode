@@ -3,16 +3,17 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import { distinct } from '../../../../../../base/common/arrays.js';
 import { CancellationToken } from '../../../../../../base/common/cancellation.js';
 import { Codicon } from '../../../../../../base/common/codicons.js';
-import { Emitter } from '../../../../../../base/common/event.js';
+import { Emitter, Event } from '../../../../../../base/common/event.js';
 import { AgentSession } from '../../../../../../platform/agentHost/common/agent.js';
 import { agentHostAuthority } from '../../../../../../platform/agentHost/common/agentHostUri.js';
 import { remoteAgentHostSessionTypeId } from '../../../../../../platform/agentHost/common/agentHostSessionType.js';
 import { getAgentHostSessionResource } from '../../../../../../platform/agentHost/common/agentHostSessionIdentity.js';
 import { DisposableMap, DisposableStore } from '../../../../../../base/common/lifecycle.js';
 import { ResourceMap } from '../../../../../../base/common/map.js';
-import { autorun, constObservable, derived, IObservable, IReader, observableValue, transaction } from '../../../../../../base/common/observable.js';
+import { autorun, constObservable, derived, derivedOpts, IObservable, IReader, observableSignalFromEvent, observableValue, transaction } from '../../../../../../base/common/observable.js';
 import { isWeb } from '../../../../../../base/common/platform.js';
 import { isEqual } from '../../../../../../base/common/resources.js';
 import { URI } from '../../../../../../base/common/uri.js';
@@ -24,7 +25,7 @@ import { discoveredSessionProject } from '../../../../chat/browser/remoteAgentHo
 import { getSessionApplication } from '../../../../../services/sessions/common/sessionApplication.js';
 import { ChatInteractivity, DEFAULT_CHAT_CAPABILITIES, IChat, ISession, ISessionCapabilities, ISessionWorkspace, SessionRemoteConnectionFailureReason, SessionStatus } from '../../../../../services/sessions/common/session.js';
 import { ISendRequestOptions } from '../../../common/sessionsManagement.js';
-import { IChatMovedEvent, ISessionChangeEvent, SessionResourceResolveReason } from '../../../common/sessionsProvider.js';
+import { IChatMovedEvent, ISessionChangeEvent, ISessionCreationTarget, SessionResourceResolveReason } from '../../../common/sessionsProvider.js';
 import { BaseAgentHostSessionsProvider } from '../../agentHost/browser/baseAgentHostSessionsProvider.js';
 import { CloudSandboxSessionsProvider } from './cloudSandboxSessionsProvider.js';
 import { RemoteAgentHostSessionsProvider } from './remoteAgentHostSessionsProvider.js';
@@ -71,7 +72,7 @@ export function createCloudSandboxTaskSession(task: ICloudSandboxTask) {
 				: status === ProtocolSessionStatus.Error ? SessionStatus.Error : SessionStatus.Completed;
 	});
 	const workspace = property(session => session.workspace, reader =>
-		RemoteAgentHostSessionsProvider.buildWorkspace(discoveredSessionProject(summary.read(reader).repoName), undefined, undefined, constObservable(undefined), undefined, undefined, undefined, Codicon.cloudCompact));
+		RemoteAgentHostSessionsProvider.buildWorkspace(discoveredSessionProject(summary.read(reader).repoName), undefined, undefined, constObservable(undefined), undefined, undefined, Codicon.cloudCompact));
 	const isRead = property(session => session.isRead, reader => read.read(reader));
 	const isArchived = derived(reader => summary.read(reader).isArchived === true);
 	const modelId = property(session => session.modelId, () => undefined);
@@ -84,6 +85,17 @@ export function createCloudSandboxTaskSession(task: ICloudSandboxTask) {
 			const value = chat && select(chat);
 			return value ? value.read(reader) : fallback(reader);
 		});
+	const runtimeCanvasDefinitionsChanged = derived<IObservable<void> | undefined>(reader => {
+		const onDidChange = runtime.read(reader)?.mainChat.read(reader).onDidChangeCanvasDefinitions;
+		return onDidChange ? observableSignalFromEvent('cloudSandboxCanvasDefinitionsChanged', onDidChange) : undefined;
+	});
+	const canvasDefinitionsChanged = derivedOpts<number | undefined>({
+		equalsFn: (_previous, next) => next === undefined,
+	}, reader => {
+		const signal = runtimeCanvasDefinitionsChanged.read(reader);
+		signal?.read(reader);
+		return signal ? 0 : undefined;
+	});
 	const mainChat: IChat = {
 		resource, createdAt: new Date(task.updatedAt ?? 0),
 		title: chatProperty(chat => chat.title, reader => title.read(reader)),
@@ -103,6 +115,7 @@ export function createCloudSandboxTaskSession(task: ICloudSandboxTask) {
 		lastTurnChanges: chatProperty(chat => chat.lastTurnChanges, () => []),
 		customizations: chatProperty(chat => chat.customizations, () => []),
 		canvases: chatProperty(chat => chat.canvases, () => undefined),
+		onDidChangeCanvasDefinitions: Event.fromObservableLight(canvasDefinitionsChanged),
 		backgroundShells: chatProperty(chat => chat.backgroundShells, () => []),
 		checkpoints: chatProperty(chat => chat.checkpoints, () => undefined),
 		completedStateIcon: chatProperty(chat => chat.completedStateIcon, () => undefined),
@@ -270,6 +283,15 @@ export class CloudSandboxTaskSessionsProvider extends BaseAgentHostSessionsProvi
 	getNewSessionTarget(resource: URI) {
 		const task = this._tasks.get(resource.path.slice(1))?.summary.get();
 		return task?.repoName ? CloudSandboxSessionsProvider.creationTarget(task.repoName, isWeb) : undefined;
+	}
+
+	getRecentSessionTargets(): readonly ISessionCreationTarget[] {
+		const repositories = [...this._tasks.values()]
+			.filter(({ session }) => !session.isArchived.get() && !session.isQuickChat?.get())
+			.sort((a, b) => b.session.updatedAt.get().getTime() - a.session.updatedAt.get().getTime())
+			.map(({ summary }) => summary.get().repoName)
+			.filter((repo): repo is string => !!repo);
+		return distinct(repositories, repo => repo.toLowerCase()).map(repo => CloudSandboxSessionsProvider.creationTarget(repo, isWeb));
 	}
 
 	setTasks(tasks: readonly ICloudSandboxTask[], announce = true): void {

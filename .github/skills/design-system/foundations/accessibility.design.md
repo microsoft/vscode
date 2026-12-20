@@ -19,6 +19,7 @@ The [accessibility skill](../../accessibility/SKILL.md) owns VS Code's shared ac
 | Design question | Authoritative guidance |
 | --- | --- |
 | Can someone reach, operate, and leave the surface without a mouse? | [Keyboard navigation and focus](../../accessibility/SKILL.md#6-keyboard-navigation) |
+| Is keyboard focus distinguishable from the control's own fill, content, and state? | [Visible focus and state precedence](../../accessibility/SKILL.md#visible-focus-and-state-precedence) |
 | Are purpose, state, and available actions understandable without seeing the control? | [Names, roles, and states](../../accessibility/SKILL.md#7-aria-labels-and-roles) |
 | How will someone discover the feature's interactions? | [Accessibility Help](../../accessibility/SKILL.md#1-accessibility-help-dialog) and [verbosity settings](../../accessibility/SKILL.md#3-accessibility-verbosity-setting) |
 | How will someone read rich or visual content? | [Accessible View](../../accessibility/SKILL.md#2-accessible-view) |

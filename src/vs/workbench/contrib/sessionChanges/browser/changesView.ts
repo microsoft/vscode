@@ -926,7 +926,6 @@ export class ChangesViewPane extends ViewPane {
 	private rebalanceSectionPanes: (() => void) | undefined;
 	private sectionPanesUserResized = false;
 
-	private readonly isMergeBaseBranchProtectedContextKey: IContextKey<boolean>;
 	private readonly isolationModeContextKey: IContextKey<IsolationMode>;
 	private readonly hasGitRepositoryContextKey: IContextKey<boolean>;
 	private readonly hasUpstreamContextKey: IContextKey<boolean>;
@@ -989,7 +988,6 @@ export class ChangesViewPane extends ViewPane {
 		});
 
 		// Context keys
-		this.isMergeBaseBranchProtectedContextKey = ActiveSessionContextKeys.IsMergeBaseBranchProtected.bindTo(this.scopedContextKeyService);
 		this.isolationModeContextKey = ActiveSessionContextKeys.IsolationMode.bindTo(this.scopedContextKeyService);
 		this.hasGitRepositoryContextKey = ActiveSessionContextKeys.HasGitRepository.bindTo(this.scopedContextKeyService);
 		this.hasUpstreamContextKey = ActiveSessionContextKeys.HasUpstream.bindTo(this.scopedContextKeyService);
@@ -1478,7 +1476,6 @@ export class ChangesViewPane extends ViewPane {
 			this.scopedContextKeyService.bufferChangeEvents(() => {
 				this.isolationModeContextKey.set(state.isolationMode);
 				this.hasGitRepositoryContextKey.set(state.hasGitRepository);
-				this.isMergeBaseBranchProtectedContextKey.set(state.isMergeBaseBranchProtected === true);
 				this.hasGitHubRemoteContextKey.set(state.hasGitHubRemote === true);
 				this.hasPullRequestContextKey.set(state.hasPullRequest === true);
 				this.hasOpenPullRequestContextKey.set(state.hasOpenPullRequest === true);
@@ -1880,6 +1877,8 @@ export class ChangesViewPane extends ViewPane {
 		const treeInstantiationService = contextKeyService
 			? disposables.add(this.instantiationService.createChild(new ServiceCollection([IContextKeyService, contextKeyService])))
 			: this.instantiationService;
+		// Scope row toolbars to the sidebar or view so each row doesn't add a listener to the window context.
+		const rendererInstantiationService = contextKeyService ? treeInstantiationService : this.scopedInstantiationService;
 
 		const resourceLabels = disposables.add(this.instantiationService.createInstance(ResourceLabels, { onDidChangeVisibility }));
 		const actionRunner = disposables.add(new ChangesViewActionRunner(
@@ -1902,7 +1901,7 @@ export class ChangesViewPane extends ViewPane {
 			'ChangesViewTree',
 			container,
 			new ChangesTreeDelegate(),
-			[this.instantiationService.createInstance(ChangesTreeRenderer, resourceLabels, actionRunner,
+			[rendererInstantiationService.createInstance(ChangesTreeRenderer, resourceLabels, actionRunner,
 				// Pass in the tree root to be used to compute the label description
 				() => labelRoot.get().uri, this.scope), new ChangesSectionRenderer()],
 			{

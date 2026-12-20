@@ -23,14 +23,39 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  changes:
+    name: Detect Changes
+    if: github.event_name != 'push'
+    # The merge queue and release PRs use dedicated runners, like pr.yml.
+    runs-on: &runner ${{ (github.event_name == 'merge_group' || startsWith(github.base_ref, 'release/')) && 'vscode-large-runners-ubuntu-8-core-merge-queue' || 'vscode-large-runners-ubuntu-8-core' }}
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      component-fixtures: ${{ steps.detect.outputs.component-fixtures }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Detect changes
+        id: detect
+        uses: ./.github/actions/detect-changes
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+  # Pushes always produce baseline screenshots; skip only after successful change detection.
   playwright:
     name: Playwright Fixture Tests
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.component-fixtures != 'false') }}
     permissions:
       contents: read
       # Finds and downloads the workspace image (see .github/workflows/workspace_image/README.md)
       actions: read
-    # The merge queue and the pull requests to release branches run on dedicated runners, like pr.yml (see the comment at the top of its jobs)
-    runs-on: &runner ${{ (github.event_name == 'merge_group' || startsWith(github.base_ref, 'release/')) && 'vscode-large-runners-ubuntu-8-core-merge-queue' || 'vscode-large-runners-ubuntu-8-core' }}
+    runs-on: *runner
     steps:
       # The jobs start from a workspace image of main, like the test jobs of pr.yml (see
       # .github/workflows/workspace_image/README.md): its dependencies are installed, and its .git
@@ -157,12 +182,11 @@ jobs:
 
   screenshots:
     name: Screenshots
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.component-fixtures != 'false') }}
     permissions:
       contents: read
       actions: read
-      # Only this job posts PR comments and authenticates uploads to the screenshot service.
-      pull-requests: write
-      id-token: write
     runs-on: *runner
     steps:
       - *image-scripts
@@ -321,40 +345,6 @@ jobs:
           echo "base_sha=$BASE_SHA" >> "$GITHUB_OUTPUT"
           echo "Using base SHA: $BASE_SHA (base for $EVENT_SHA)"
 
-      - name: Get OIDC token (non-fork only)
-        id: oidc
-        if: github.event_name == 'push' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)
-        run: |
-          TOKEN=$(curl -sS -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
-            "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=https://hediet-screenshots.azurewebsites.net" \
-            | jq -r .value)
-          echo "::add-mask::$TOKEN"
-          echo "token=$TOKEN" >> "$GITHUB_OUTPUT"
-
-      - name: Upload screenshots to service
-        if: steps.oidc.outputs.token
-        run: |
-          cd test/componentFixtures/.screenshots/current
-          zip -qr "$GITHUB_WORKSPACE/screenshots.zip" .
-          set +e
-          STATUS=$(curl -sS -o /tmp/screenshot-upload.out -w '%{http_code}' \
-            -X POST "https://hediet-screenshots.azurewebsites.net/upload" \
-            -H "Content-Type: application/zip" \
-            -H "Authorization: Bearer $SCREENSHOT_SERVICE_TOKEN" \
-            --data-binary @"$GITHUB_WORKSPACE/screenshots.zip")
-          CURL_EXIT=$?
-          set -e
-          if [ "$CURL_EXIT" -ne 0 ]; then
-            echo "::warning::Screenshot service unreachable (curl exit $CURL_EXIT) -- skipping upload."
-          elif [ "${STATUS:0:1}" != "2" ]; then
-            echo "::warning::Screenshot service returned HTTP $STATUS -- skipping upload."
-            cat /tmp/screenshot-upload.out || true
-          else
-            echo "Uploaded screenshots (HTTP $STATUS)."
-          fi
-        env:
-          SCREENSHOT_SERVICE_TOKEN: ${{ steps.oidc.outputs.token }}
-
       - name: Fetch base commit manifest
         id: base_manifest
         if: steps.base.outputs.base_sha != ''
@@ -401,9 +391,9 @@ jobs:
 
       - name: Build comment body
         id: comment_body
-        if: always() && (steps.diff.outputs.has_changes == 'true' || steps.blocks-ci.outputs.match == 'false')
-        # Single source of truth for the markdown body shared by the job
-        # summary (the only surface fork PRs see) and the non-fork PR comment.
+        if: always()
+        # Single source of truth for the markdown body shared by the job summary
+        # (the only surface fork PRs see) and the trusted publication workflow.
         # Fixture rendering errors are already part of the screenshot diff via the
         # "Errored" section emitted by screenshotDiffReport.ts, so reporting
         # errors is not tied to blocks-ci here.
@@ -436,74 +426,20 @@ jobs:
         if: always() && steps.comment_body.outputs.path
         run: cat "${{ steps.comment_body.outputs.path }}" >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Post PR comment (non-fork PR only)
-        if: always() && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
-        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+      - name: Prepare publication metadata
+        if: always()
+        run: |
+          mkdir -p "$RUNNER_TEMP/screenshot-publication"
+          cp /tmp/comment-body.md "$RUNNER_TEMP/screenshot-publication/comment-body.md"
+          printf '%s' "${{ github.sha }}" > "$RUNNER_TEMP/screenshot-publication/tested-sha.txt"
+
+      - name: Upload publication metadata
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          script: |
-            const fs = require('fs');
-            const { pathToFileURL } = require('url');
-            const { COMMENT_MARKER: marker, formatScreenshotComment } = await import(
-              pathToFileURL(`${process.env.GITHUB_WORKSPACE}/build/lib/screenshotComment.ts`).href
-            );
-            const bodyPath = process.env.COMMENT_BODY_PATH;
-            let body = bodyPath && fs.existsSync(bodyPath)
-              ? fs.readFileSync(bodyPath, 'utf8').replace(/\s+$/, '')
-              : '';
-
-            const { data: comments } = await github.rest.issues.listComments({
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              issue_number: context.issue.number,
-              per_page: 100,
-            });
-            const existing = comments.find(c => c.body?.startsWith(marker));
-
-            if (!body) {
-              // No changes to report — update existing comment if present, otherwise do nothing
-              if (existing) {
-                const baseSha = (process.env.BASE_SHA || '').slice(0, 8);
-                const currentSha = (process.env.CURRENT_SHA || '').slice(0, 8);
-                let noChangesBody = '~No screenshot changes.~';
-                if (baseSha && currentSha) {
-                  noChangesBody = `**Base:** \`${baseSha}\` **Current:** \`${currentSha}\`\n\n` + noChangesBody;
-                }
-                await github.rest.issues.updateComment({
-                  owner: context.repo.owner,
-                  repo: context.repo.repo,
-                  comment_id: existing.id,
-                  body: marker + '\n' + noChangesBody,
-                });
-              }
-              return;
-            }
-
-            body = formatScreenshotComment(body, {
-              runUrl: process.env.WORKFLOW_RUN_URL,
-              baseSha: process.env.BASE_SHA,
-              currentSha: process.env.CURRENT_SHA,
-            });
-
-            if (existing) {
-              await github.rest.issues.updateComment({
-                owner: context.repo.owner,
-                repo: context.repo.repo,
-                comment_id: existing.id,
-                body,
-              });
-            } else {
-              await github.rest.issues.createComment({
-                owner: context.repo.owner,
-                repo: context.repo.repo,
-                issue_number: context.issue.number,
-                body,
-              });
-            }
-        env:
-          COMMENT_BODY_PATH: ${{ steps.comment_body.outputs.path }}
-          WORKFLOW_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-          BASE_SHA: ${{ steps.base.outputs.base_sha }}
-          CURRENT_SHA: ${{ github.sha }}
+          name: screenshot-publication
+          path: ${{ runner.temp }}/screenshot-publication/
+          retention-days: 1
 
       - name: Fail if blocks-ci hashes changed
         if: steps.blocks-ci.outputs.match == 'false'
@@ -553,20 +489,81 @@ jobs:
       #     {"state":"$STATE","target_url":"$DETAILS_URL","description":"$TITLE","context":"Component Screenshots"}
       #     EOF
 
+  publish-screenshots:
+    name: Publish Screenshots
+    if: always() && github.event_name == 'push'
+    needs:
+      - screenshots
+    permissions:
+      id-token: write
+    runs-on: *runner
+    steps:
+      - name: Download screenshots
+        id: download
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: screenshots
+          path: screenshots
+
+      - name: Get OIDC token
+        id: oidc
+        if: steps.download.outcome == 'success'
+        run: |
+          TOKEN=$(curl -sS -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+            "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=https://hediet-screenshots.azurewebsites.net" \
+            | jq -r .value)
+          echo "::add-mask::$TOKEN"
+          echo "token=$TOKEN" >> "$GITHUB_OUTPUT"
+
+      - name: Upload screenshots to service
+        if: steps.oidc.outputs.token
+        run: |
+          cd screenshots
+          zip -qr "$RUNNER_TEMP/screenshots.zip" .
+          set +e
+          STATUS=$(curl -sS -o /tmp/screenshot-upload.out -w '%{http_code}' \
+            -X POST "https://hediet-screenshots.azurewebsites.net/upload" \
+            -H "Content-Type: application/zip" \
+            -H "Authorization: Bearer $SCREENSHOT_SERVICE_TOKEN" \
+            --data-binary @"$RUNNER_TEMP/screenshots.zip")
+          CURL_EXIT=$?
+          set -e
+          if [ "$CURL_EXIT" -ne 0 ]; then
+            echo "::warning::Screenshot service unreachable (curl exit $CURL_EXIT) -- skipping upload."
+          elif [ "${STATUS:0:1}" != "2" ]; then
+            echo "::warning::Screenshot service returned HTTP $STATUS -- skipping upload."
+            cat /tmp/screenshot-upload.out || true
+          else
+            echo "Uploaded screenshots (HTTP $STATUS)."
+          fi
+        env:
+          SCREENSHOT_SERVICE_TOKEN: ${{ steps.oidc.outputs.token }}
+
   component-fixtures:
     name: Screenshots & Tests
     if: ${{ always() }}
     needs:
+      - changes
       - playwright
       - screenshots
     runs-on: *runner
     steps:
       - name: Verify fixture test results
+        env:
+          CHANGES_RESULT: ${{ needs.changes.result }}
+          FIXTURES_CHANGED: ${{ needs.changes.outputs.component-fixtures }}
+          PLAYWRIGHT_RESULT: ${{ needs.playwright.result }}
+          SCREENSHOTS_RESULT: ${{ needs.screenshots.result }}
         run: |
-          if [[ '${{ needs.playwright.result }}' != 'success' ||
-                '${{ needs.screenshots.result }}' != 'success' ]]; then
+          if [[ "$CHANGES_RESULT" == 'success' && "$FIXTURES_CHANGED" == 'false' &&
+                "$PLAYWRIGHT_RESULT" == 'skipped' && "$SCREENSHOTS_RESULT" == 'skipped' ]]; then
+            echo "No changes affect component fixtures."
+            exit 0
+          fi
+          if [[ "$PLAYWRIGHT_RESULT" != 'success' || "$SCREENSHOTS_RESULT" != 'success' ]]; then
             echo "::error::Component fixture checks failed."
-            echo "Playwright: ${{ needs.playwright.result }}"
-            echo "Screenshots: ${{ needs.screenshots.result }}"
+            echo "Playwright: $PLAYWRIGHT_RESULT"
+            echo "Screenshots: $SCREENSHOTS_RESULT"
             exit 1
           fi

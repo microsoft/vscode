@@ -3,7 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { IContextMenuProvider } from '../../contextmenu.js';
+import { IContextMenuDelegate, IContextMenuProvider } from '../../contextmenu.js';
 import * as DOM from '../../dom.js';
 import { ActionBar, ActionsOrientation, IActionViewItem, IActionViewItemProvider } from '../actionbar/actionbar.js';
 import { BaseActionViewItem } from '../actionbar/actionViewItems.js';
@@ -14,7 +14,8 @@ import { Codicon } from '../../../common/codicons.js';
 import { ThemeIcon } from '../../../common/themables.js';
 import { EventMultiplexer } from '../../../common/event.js';
 import { ResolvedKeybinding } from '../../../common/keybindings.js';
-import { Disposable, DisposableMap, toDisposable } from '../../../common/lifecycle.js';
+import { disposableTimeout } from '../../../common/async.js';
+import { combinedDisposable, Disposable, DisposableMap, IDisposable, MutableDisposable, toDisposable } from '../../../common/lifecycle.js';
 import './toolbar.css';
 import * as nls from '../../../../nls.js';
 import { IHoverDelegate } from '../hover/hoverDelegate.js';
@@ -59,9 +60,10 @@ export interface IToolBarOptions {
 	/**
 	 * Host dropdown menus as popovers inside the dropdown element, see {@link IContextMenuDelegate.hostAsPopover}.
 	 */
-	renderDropdownAsPopover?: boolean;
+	renderDropdownAsPopover?: IContextMenuDelegate['hostAsPopover'];
 	moreIcon?: ThemeIcon;
 	allowContextMenu?: boolean;
+	focusOnlyEnabledItems?: boolean;
 	skipTelemetry?: boolean;
 	hoverDelegate?: IHoverDelegate;
 	trailingSeparator?: boolean;
@@ -117,6 +119,14 @@ export class ToolBar extends Disposable {
 	private hiddenActions: IAction[] = [];
 	private minItemsWidth = 0;
 	private readonly dropdownMenuDisposables = this._register(new DisposableMap<IActionViewItem>());
+	private readonly visibleDropdowns = new Set<DropdownMenuActionViewItem>();
+	private pendingUpdate: (() => void) | undefined;
+	private readonly pendingUpdateTimeout = this._register(new MutableDisposable());
+	/**
+	 * The actions that view items were created for, where they render another action, such as a picker. Such an item
+	 * still counts for the positions of the actions after it.
+	 */
+	private readonly viewItemSourceActions = new WeakMap<IActionViewItem, IAction>();
 
 	constructor(private readonly container: HTMLElement, contextMenuProvider: IContextMenuProvider, options: IToolBarOptions = { orientation: ActionsOrientation.HORIZONTAL }) {
 		super();
@@ -135,6 +145,7 @@ export class ToolBar extends Disposable {
 			ariaLabel: options.ariaLabel,
 			actionRunner: options.actionRunner,
 			allowContextMenu: options.allowContextMenu,
+			focusOnlyEnabledItems: options.focusOnlyEnabledItems,
 			highlightToggledItems: options.highlightToggledItems,
 			hoverDelegate: options.hoverDelegate,
 			actionViewItemProvider: (action, viewItemOptions) => {
@@ -152,13 +163,13 @@ export class ToolBar extends Disposable {
 							closeAnimation: this.options.dropdownMenuCloseAnimation,
 							anchorAlignmentProvider: this.options.anchorAlignmentProvider,
 							menuAsChild: !!this.options.renderDropdownAsChildElement,
-							menuAsPopover: !!this.options.renderDropdownAsPopover,
+							menuAsPopover: this.options.renderDropdownAsPopover,
 							skipTelemetry: this.options.skipTelemetry,
 							isMenu: true,
 							hoverDelegate: this.options.hoverDelegate
 						}
 					);
-					this.dropdownMenuDisposables.set(this.toggleMenuActionViewItem, this._onDidChangeDropdownVisibility.add(this.toggleMenuActionViewItem.onDidChangeVisibility));
+					this.dropdownMenuDisposables.set(this.toggleMenuActionViewItem, this.trackDropdown(this.toggleMenuActionViewItem));
 
 					return this.toggleMenuActionViewItem;
 				}
@@ -167,6 +178,12 @@ export class ToolBar extends Disposable {
 					const result = options.actionViewItemProvider(action, viewItemOptions);
 
 					if (result) {
+						if (result.action !== action) {
+							this.viewItemSourceActions.set(result, action);
+						}
+						if (result instanceof DropdownMenuActionViewItem) {
+							this.dropdownMenuDisposables.set(result, this.trackDropdown(result));
+						}
 						return result;
 					}
 				}
@@ -185,12 +202,12 @@ export class ToolBar extends Disposable {
 							closeAnimation: this.options.dropdownMenuCloseAnimation,
 							anchorAlignmentProvider: this.options.anchorAlignmentProvider,
 							menuAsChild: !!this.options.renderDropdownAsChildElement,
-							menuAsPopover: !!this.options.renderDropdownAsPopover,
+							menuAsPopover: this.options.renderDropdownAsPopover,
 							skipTelemetry: this.options.skipTelemetry,
 							hoverDelegate: this.options.hoverDelegate
 						}
 					);
-					this.dropdownMenuDisposables.set(result, this._onDidChangeDropdownVisibility.add(result.onDidChangeVisibility));
+					this.dropdownMenuDisposables.set(result, this.trackDropdown(result));
 
 					return result;
 				}
@@ -293,6 +310,11 @@ export class ToolBar extends Disposable {
 		return this.originalPrimaryActions.some(action => action.id === id);
 	}
 
+	/** Like {@link hasPrimaryAction}, but also finds the actions of primary submenus, which show as dropdowns. */
+	hasPrimaryOrSubmenuAction(id: string): boolean {
+		return this.originalPrimaryActions.some(action => action.id === id || action instanceof SubmenuAction && action.actions.some(child => child.id === id));
+	}
+
 	hasOverflow(): boolean {
 		return this.actionBar.hasAction(this.toggleMenuAction);
 	}
@@ -315,7 +337,52 @@ export class ToolBar extends Disposable {
 		}
 	}
 
+	private trackDropdown(item: DropdownMenuActionViewItem): IDisposable {
+		return combinedDisposable(
+			this._onDidChangeDropdownVisibility.add(item.onDidChangeVisibility),
+			item.onDidChangeVisibility(visible => this.setDropdownVisible(item, visible)),
+			toDisposable(() => this.setDropdownVisible(item, false))
+		);
+	}
+
+	private setDropdownVisible(item: DropdownMenuActionViewItem, visible: boolean): void {
+		if (visible) {
+			this.visibleDropdowns.add(item);
+		} else if (this.visibleDropdowns.delete(item) && this.visibleDropdowns.size === 0 && this.pendingUpdate) {
+			// Apply after the menu has finished closing and returned focus
+			this.pendingUpdateTimeout.value = disposableTimeout(() => this.flushPendingUpdate(), 0);
+		}
+	}
+
+	private flushPendingUpdate(): void {
+		if (this.visibleDropdowns.size > 0) {
+			return;
+		}
+		const update = this.pendingUpdate;
+		this.pendingUpdate = undefined;
+		update?.();
+	}
+
+	/**
+	 * Runs `update` now, or once no dropdown of this toolbar is open anymore: replacing the
+	 * items while a dropdown is open would dispose it and close its menu. Only the latest
+	 * update is kept.
+	 */
+	protected updateWhenDropdownsClosed(update: () => void): void {
+		if (this.visibleDropdowns.size > 0) {
+			this.pendingUpdate = update;
+			return;
+		}
+		this.pendingUpdate = undefined;
+		this.pendingUpdateTimeout.clear();
+		update();
+	}
+
 	setActions(primaryActions: ReadonlyArray<IAction>, secondaryActions?: ReadonlyArray<IAction>): void {
+		this.updateWhenDropdownsClosed(() => this.doSetActions(primaryActions, secondaryActions));
+	}
+
+	private doSetActions(primaryActions: ReadonlyArray<IAction>, secondaryActions?: ReadonlyArray<IAction>): void {
 		this.clear();
 
 		// Store primary and secondary actions as rendered initially
@@ -457,8 +524,12 @@ export class ToolBar extends Disposable {
 	}
 
 	private updateSeparatorVisibility(): void {
+		const separatorIndexes = this.getPrimarySeparatorIndexes();
+		if (separatorIndexes.length === 0) {
+			return; // finding the shown separators reads the style of every action
+		}
 		const shown = this.getShownSeparators(this.hiddenActions, this.hasOverflow());
-		for (const index of this.getPrimarySeparatorIndexes()) {
+		for (const index of separatorIndexes) {
 			const element = this.getItemElement(index);
 			if (element) {
 				element.style.display = shown.has(this.actionBar.getAction(index)!) ? '' : 'none';
@@ -490,7 +561,7 @@ export class ToolBar extends Disposable {
 	}
 
 	private getRenderedPrimaryActionCountBefore(position: number): number {
-		const renderedActions = new Set(this.actionBar.viewItems.map(item => item.action));
+		const renderedActions = new Set(this.actionBar.viewItems.map(item => this.viewItemSourceActions.get(item) ?? item.action));
 		return this.originalPrimaryActions
 			.slice(0, position)
 			.reduce((count, action) => count + (renderedActions.has(action) ? 1 : 0), 0);
@@ -592,6 +663,22 @@ export class ToolBar extends Disposable {
 		}
 	}
 
+	/**
+	 * The minimum width of all rendered items, including those hidden by styles, or `undefined`
+	 * when it depends on layout because there are separators.
+	 */
+	private getMinimumWidthWithoutLayout(): number | undefined {
+		let width = 0;
+		for (let i = 0; i < this.actionBar.length(); i++) {
+			const action = this.actionBar.getAction(i);
+			if (action instanceof Separator) {
+				return undefined;
+			}
+			width += this.getActionMinWidth(action);
+		}
+		return width;
+	}
+
 	private updateActions(containerWidth: number) {
 		// Actions bar is empty
 		if (this.actionBar.isEmpty()) {
@@ -607,6 +694,13 @@ export class ToolBar extends Disposable {
 		// element which is set based on the `responsiveBehavior.minItems` option
 		const parsedMinWidth = parseInt(this.element.style.minWidth);
 		containerWidth = Math.max(containerWidth, Number.isNaN(parsedMinWidth) ? 0 : parsedMinWidth);
+
+		// Nothing changes when no action is hidden and all items fit at their minimum width,
+		// which is checked here without forcing a style or layout computation
+		const minimumWidthWithoutLayout = this.options.responsiveBehavior?.kind === 'all' && this.hiddenActions.length === 0 ? this.getMinimumWidthWithoutLayout() : undefined;
+		if (minimumWidthWithoutLayout !== undefined && minimumWidthWithoutLayout <= containerWidth) {
+			return;
+		}
 
 		// Without a reserved minimum width the toolbar can be narrower than the
 		// width of its minimum items, in which case they overflow too.
@@ -936,6 +1030,7 @@ export class ToolBar extends Disposable {
 	}
 
 	override dispose(): void {
+		this.pendingUpdate = undefined;
 		this.clear();
 		this.element.remove();
 		super.dispose();

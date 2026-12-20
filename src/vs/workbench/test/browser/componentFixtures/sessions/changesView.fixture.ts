@@ -199,7 +199,6 @@ class FixtureChangesViewService extends Disposable implements IChangesViewServic
 			branchName: 'feature/changes-view-fixtures',
 			baseBranchName: 'main',
 			upstreamBranchName: 'origin/feature/changes-view-fixtures',
-			isMergeBaseBranchProtected: true,
 			incomingChanges: 0,
 			outgoingChanges: 2,
 			uncommittedChanges: 0,
@@ -270,6 +269,7 @@ class FixtureViewContainerModel extends mock<IViewContainerModel>() {
 	override readonly onDidAddVisibleViewDescriptors = Event.None;
 	override readonly onDidRemoveVisibleViewDescriptors = Event.None;
 	override readonly onDidMoveVisibleViewDescriptors = Event.None;
+	override readonly onDidChangeVisibleViewDescriptorStates = Event.None;
 
 	override isVisible(): boolean { return true; }
 	override setVisible(): void { }
@@ -378,7 +378,6 @@ function createWorkspace(): ISessionWorkspace {
 		workTreeUri: URI.file('/workspace/.worktrees/changes-view-fixtures'),
 		branchName: 'feature/changes-view-fixtures',
 		baseBranchName: 'main',
-		baseBranchProtected: true,
 		hasGitHubRemote: true,
 		upstreamBranchName: 'origin/feature/changes-view-fixtures',
 		outgoingChanges: 2,

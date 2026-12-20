@@ -7,6 +7,7 @@ import { Codicon } from '../../../../../base/common/codicons.js';
 import { ThemeIcon } from '../../../../../base/common/themables.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { localize } from '../../../../../nls.js';
+import type { IAgentModelRouterDecisionMatch, ModelRouterDecisionAction, ModelRouterDecisionReason } from '../../../../../platform/agentHost/common/meta/agentSystemNotificationMeta.js';
 import { IEditorOptions, IModalEditorOptions, IModalEditorOptionsProvider } from '../../../../../platform/editor/common/editor.js';
 import { Registry } from '../../../../../platform/registry/common/platform.js';
 import { registerIcon } from '../../../../../platform/theme/common/iconRegistry.js';
@@ -62,23 +63,19 @@ export class ModelRoutersEditorInput extends EditorInput implements IModalEditor
 }
 
 export const EDIT_DECISION_MODEL_ROUTER_COMMAND_ID = 'workbench.action.chat.editDecisionModelRouter';
-export const ADD_DECISION_TO_MODEL_ROUTE_COMMAND_ID = 'workbench.action.chat.addDecisionToModelRoute';
+export const TUNE_DECISION_MODEL_ROUTER_COMMAND_ID = 'workbench.action.chat.tuneDecisionModelRouter';
 
-/** The router of a routing decision, and the route and message it was about, which the decision's buttons act on. */
+/** A routing decision: its router, what the router did with the message and why, which the decision's buttons act on. */
 export interface IModelRouterDecisionTarget {
 	/** The router's id as a language model, in the provider of the chat the decision was made in. */
 	readonly model: string;
-	/** The route the turn ran on: its name, or the entry of its `model` that matched, or its model's id. */
-	readonly routeName?: string;
-	readonly routeModel?: string;
+	readonly action: ModelRouterDecisionAction;
+	readonly reason: ModelRouterDecisionReason;
+	/** The route the turn ran on, as the decision names it: its name, or its model's id when it has none. */
+	readonly route: string;
+	/** The routes that matched the message best on its own, best first, when any matched. */
+	readonly matches?: readonly IAgentModelRouterDecisionMatch[];
 	/** The message the decision was about. */
-	readonly text: string;
-}
-
-/** A request to add to a route of a router as one of its examples as the form opens it, for the user to change and save. */
-export interface IModelRouteAddition {
-	/** The route's position in the router as read. */
-	readonly route: number;
 	readonly text: string;
 }
 

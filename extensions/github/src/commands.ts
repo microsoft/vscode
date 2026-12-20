@@ -11,9 +11,13 @@ import { DisposableStore, getRepositoryFromUrl } from './util.js';
 import { LinkContext, getCommitLink, getLink, getVscodeDevHost } from './links.js';
 import { GitHubService } from './auth.js';
 
-async function copyVscodeDevLink(gitAPI: GitAPI, useSelection: boolean, context: LinkContext, includeRange = true) {
+/**
+ * Copies the vscode.dev link of the resource of `context`, or else of the active editor.
+ * Without `useSelection`, as in File > Share, the link is to the repository, so it is copied whatever editor is active.
+ */
+export async function copyVscodeDevLink(gitAPI: GitAPI, useSelection: boolean, context: LinkContext, includeRange = true) {
 	try {
-		const permalink = await getLink(gitAPI, useSelection, true, getVscodeDevHost(), 'headlink', context, includeRange);
+		const permalink = await getLink(gitAPI, useSelection, true, getVscodeDevHost(), 'headlink', context, includeRange, !useSelection);
 		if (permalink) {
 			return vscode.env.clipboard.writeText(permalink);
 		}
@@ -26,7 +30,7 @@ async function copyVscodeDevLink(gitAPI: GitAPI, useSelection: boolean, context:
 
 async function openVscodeDevLink(gitAPI: GitAPI): Promise<vscode.Uri | undefined> {
 	try {
-		const headlink = await getLink(gitAPI, true, false, getVscodeDevHost(), 'headlink');
+		const headlink = await getLink(gitAPI, true, false, getVscodeDevHost(), 'headlink', undefined, undefined, true);
 		return headlink ? vscode.Uri.parse(headlink) : undefined;
 	} catch (err) {
 		if (!(err instanceof vscode.CancellationError)) {

@@ -16,7 +16,6 @@ export interface ActiveSessionState {
 	readonly branchName: string | undefined;
 	readonly baseBranchName: string | undefined;
 	readonly upstreamBranchName: string | undefined;
-	readonly isMergeBaseBranchProtected: boolean | undefined;
 	readonly incomingChanges: number | undefined;
 	readonly outgoingChanges: number | undefined;
 	readonly uncommittedChanges: number | undefined;

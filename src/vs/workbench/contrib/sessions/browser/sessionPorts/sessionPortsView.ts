@@ -25,7 +25,8 @@ import { IViewDescriptorService } from '../../../../common/views.js';
 import { AccessibilityVerbositySettingId } from '../../../accessibility/browser/accessibilityConfiguration.js';
 import { AccessibilityCommandId } from '../../../accessibility/common/accessibilityCommands.js';
 import { appendPortsTableContainer, getPortsTableAddressHover, hasPortsTableOpenLinkModifier, IPortsTableCell, PORTS_TABLE_CELL_TEMPLATE_ID, PORTS_TABLE_ROW_HEIGHT, PortsTableCellRenderer } from '../../../remote/browser/portsTable.js';
-import { ISessionPortItem, ISessionPortsService, SessionPortsCommandId } from '../../common/sessionPorts.js';
+import { ISessionPortItem, ISessionPortsService } from '../../../../services/sessions/common/sessionPorts.js';
+import { SessionPortsCommandId } from '../../common/sessionPorts.js';
 import { Menus } from '../menus.js';
 
 const $ = dom.$;
@@ -99,7 +100,7 @@ export class SessionPortsView extends ViewPane {
 
 		const tableContainer = appendPortsTableContainer(dom.append(container, $('.tree-explorer-viewlet-tree-view')));
 		const renderer = this.instantiationService.createInstance(PortsTableCellRenderer<ISessionPortItem>, {
-			getContextKeys: () => [],
+			getContextKeys: row => [['sessionPort', row.port]],
 			getActionContext: row => row,
 		});
 		const table = this.table = this._register(this.instantiationService.createInstance(WorkbenchTable, 'SessionPorts', tableContainer, new SessionPortsDelegate(), [new PortColumn(), new AddressColumn()], [renderer], {
@@ -240,7 +241,7 @@ export class SessionPortsView extends ViewPane {
 		this.contextMenuService.showContextMenu({
 			menuId: Menus.SessionPortContext,
 			menuActionOptions: { shouldForwardArgs: true },
-			contextKeyService: table.contextKeyService,
+			contextKeyService: table.contextKeyService.createOverlay([['sessionPort', item.port]]),
 			getAnchor: () => e.anchor,
 			getActionsContext: () => item,
 			actionRunner,

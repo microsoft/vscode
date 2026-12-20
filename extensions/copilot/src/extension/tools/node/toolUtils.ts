@@ -3,6 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import * as l10n from '@vscode/l10n';
 import { lstat, readlink, realpath } from 'fs/promises';
 import * as path from 'path';
 import type * as vscode from 'vscode';
@@ -21,7 +22,7 @@ import { CancellationToken } from '../../../util/vs/base/common/cancellation';
 import { CancellationError } from '../../../util/vs/base/common/errors';
 import { Schemas } from '../../../util/vs/base/common/network';
 import { isAbsolute } from '../../../util/vs/base/common/path';
-import { extUriBiasedIgnorePathCase, isEqual, normalizePath } from '../../../util/vs/base/common/resources';
+import { basename, dirname, extUriBiasedIgnorePathCase, isEqual, joinPath, normalizePath } from '../../../util/vs/base/common/resources';
 import { isString } from '../../../util/vs/base/common/types';
 import { URI } from '../../../util/vs/base/common/uri';
 import { IInstantiationService, ServicesAccessor } from '../../../util/vs/platform/instantiation/common/instantiation';
@@ -146,6 +147,27 @@ export function resolveToolInputPath(path: string, promptPathRepresentationServi
 	}
 
 	return uri;
+}
+
+export async function resolveExternalReadTarget(fileSystemService: Pick<IFileSystemService, 'realpath'>, requested: URI, isDirectory: boolean): Promise<vscode.PreparedToolInvocation['externalReadTarget']> {
+	if (!fileSystemService.realpath) {
+		// Standalone tool hosts do not use VS Code's remembered folder approvals.
+		return undefined;
+	}
+	const [resolved, resolvedParent] = await Promise.all([fileSystemService.realpath(requested), fileSystemService.realpath(dirname(requested))]);
+	if (!resolved || !resolvedParent) {
+		// The provider cannot resolve paths, so the read is confirmed every time without a reusable grant.
+		return undefined;
+	}
+	// Resolve the parent folder so that only a redirecting final path segment differs from the resolved target.
+	return { requested: joinPath(resolvedParent, basename(requested)), resolved, isDirectory };
+}
+
+export async function getApprovedReadPath(fileSystemService: Pick<IFileSystemService, 'realpath'>, approved: URI): Promise<URI> {
+	if (!isEqual(await fileSystemService.realpath?.(approved), approved)) {
+		throw new Error(l10n.t`The filesystem location of ${approved.toString(true)} changed after it was checked. Please retry.`);
+	}
+	return approved;
 }
 
 interface FileExternalConfirmationOptions {
