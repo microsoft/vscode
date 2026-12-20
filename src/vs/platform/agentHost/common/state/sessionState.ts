@@ -363,6 +363,8 @@ export function hasReportedUsage(usage: UsageInfo | undefined): boolean {
 		// was active advances it without any per-event billing payload — and that is
 		// still consumption worth showing.
 		|| (typeof meta.copilotUsage?.sessionTotalNanoAiu === 'number' && meta.copilotUsage.sessionTotalNanoAiu >= 0)
+		|| (meta.turnTokenTotals?.length ?? 0) > 0
+		|| (meta.directTurnTokenTotals?.length ?? 0) > 0
 		|| (typeof meta.cost === 'number' && meta.cost >= 0);
 }
 

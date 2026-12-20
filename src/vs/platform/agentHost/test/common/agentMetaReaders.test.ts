@@ -887,11 +887,9 @@ suite('Agent host _meta readers', () => {
 			assert.strictEqual(readUsageInfoMeta(usage({})).turnTokenTotals, undefined);
 		});
 
-		test('totals alone do not make a usage report count as reported consumption', () => {
-			// Totals always accompany per-call tokens or credits, and treating them as
-			// consumption on their own would make the restore path skip merging the
-			// richer persisted usage over a token-less stub.
-			assert.strictEqual(hasReportedUsage(usage({ turnTokenTotals: [{ model: 'gpt-5', inputTokens: 7, cachedTokens: 0, outputTokens: 3 }] })), false);
+		test('validated whole-turn totals count as reported consumption', () => {
+			assert.strictEqual(hasReportedUsage(usage({ turnTokenTotals: [{ model: 'gpt-5', inputTokens: 7, cachedTokens: 0, outputTokens: 3 }] })), true);
+			assert.strictEqual(hasReportedUsage(usage({ directTurnTokenTotals: [{ inputTokens: 7, cachedTokens: 0, outputTokens: 3 }] })), true);
 		});
 	});
 

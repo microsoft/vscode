@@ -1194,6 +1194,12 @@ class DirectUsageAccumulator {
 	private _copilotNanoAiu: number | undefined;
 
 	add(model: string | undefined, tokens: UsageContext, copilotNanoAiu: number | undefined, includeUnattributed = false): void {
+		if (includeUnattributed && !hasValidTokenCounter(tokens)) {
+			if (typeof copilotNanoAiu === 'number') {
+				this._copilotNanoAiu = (this._copilotNanoAiu ?? 0) + copilotNanoAiu;
+			}
+			return;
+		}
 		const tokenModel = model || undefined;
 		if (tokenModel || includeUnattributed) {
 			let total = this._tokenTotalsByModel.get(tokenModel);
@@ -1269,6 +1275,9 @@ class CopilotTurn extends Disposable {
 	}
 
 	private _addTokenTotals(totals: Map<string | undefined, Mutable<ITurnTokenTotal>>, model: string | undefined, tokens: { inputTokens?: number; outputTokens?: number; cacheReadTokens?: number }, includeUnattributed: boolean): void {
+		if (includeUnattributed && !hasValidTokenCounter(tokens)) {
+			return;
+		}
 		const tokenModel = model || undefined;
 		if (!tokenModel && !includeUnattributed) {
 			return;
@@ -2387,6 +2396,7 @@ export class CopilotAgentSession extends Disposable {
 	private _requiresRestartAfterWorkingDirectoryChange = false;
 	private _requiresRestartAfterModelChange = false;
 	private _requiresRestartAfterTelemetryRevocation = false;
+	private _rootContextAttributionGeneration = 0;
 	private _requiresRestartAfterProjectExtensionRevocation = false;
 	private readonly _slashCommandProvider: CopilotSlashCommandProvider;
 	/** Last agent mode pushed to the SDK via {@link applyMode}, to elide redundant `rpc.mode.set` calls. */
@@ -14294,13 +14304,14 @@ export class CopilotAgentSession extends Disposable {
 			// don't overwrite the model/context tokens shown for the parent turn.
 			if (!parentToolCallId && !isSubagentUsage && turn) {
 				turn.parentContextUsage = eventContext;
+				this._rootContextAttributionGeneration++;
 			}
 
 			// Fold this model call into the turn's whole-turn per-model totals.
 			// Done once per event, before the usage objects are built, so a
 			// subagent call counts toward the turn under its own model without
 			// being counted twice by the parent and subagent emits below.
-			turn?.addTokenTotals(eventContext.model, eventContext);
+			turn?.addTokenTotals(eventContext.model, eventContext, true);
 			// Usage identifies calls from every Fusion phase, including review phases with no committed message.
 			const fusion = e.data.fusion;
 			if (turn && !isSubagentUsage && !parentToolCallId && fusion?.phaseId && e.data.apiCallId && e.data.interactionType !== 'conversation-compaction') {
@@ -14310,7 +14321,7 @@ export class CopilotAgentSession extends Disposable {
 				}
 			}
 			const directUsage = isUnmappedSubagent ? undefined : this._directUsageFor(parentToolCallId, true);
-			directUsage?.add(eventContext.model, eventContext, copilotUsage?.totalNanoAiu);
+			directUsage?.add(eventContext.model, eventContext, copilotUsage?.totalNanoAiu, true);
 			// Compaction is counted from compaction_complete only; assistant.usage can report the same work.
 			if (!isUnmappedSubagent && (!isSubagentUsage || parentToolCallId) && e.data.interactionType !== 'conversation-compaction') {
 				this._observeTokenUsage(parentToolCallId, e.id, eventContext.model, 'direct-model', eventContext, e.data.reasoningEffort, e.data.apiCallId);
@@ -14450,6 +14461,7 @@ export class CopilotAgentSession extends Disposable {
 			}
 			const turnId = this._turnId;
 			const rootContextUsage = isSubagentEvent ? undefined : this._currentTurn.value?.parentContextUsage;
+			const rootContextAttributionGeneration = this._rootContextAttributionGeneration;
 			await this._refreshSessionUsageMetrics();
 			const attribution = isSubagentEvent ? undefined : await this._readContextAttribution();
 			if (!turnId) {
@@ -14459,7 +14471,8 @@ export class CopilotAgentSession extends Disposable {
 			// read is pending. Apply that result to the latest aggregate only if
 			// the root context it describes is still current.
 			if (turnId !== this._turnId || lastParentUsageTurnId !== turnId
-				|| (!isSubagentEvent && this._currentTurn.value?.parentContextUsage !== rootContextUsage)) {
+				|| (!isSubagentEvent && (this._currentTurn.value?.parentContextUsage !== rootContextUsage
+					|| this._rootContextAttributionGeneration !== rootContextAttributionGeneration))) {
 				return;
 			}
 			const currentUsage = lastParentUsage;
@@ -14525,6 +14538,9 @@ export class CopilotAgentSession extends Disposable {
 			const parentToolCallId = this._parentToolCallIdForSubagentEvent(e);
 			if (e.agentId && !parentToolCallId) {
 				return;
+			}
+			if (!e.agentId && !parentToolCallId) {
+				this._rootContextAttributionGeneration++;
 			}
 			const copilotUsage = readCopilotUsage(e.data.compactionTokensUsed);
 			const turn = this._owningRootTurn(parentToolCallId);
@@ -16916,6 +16932,12 @@ function readCopilotUsage(raw: unknown): { totalNanoAiu: number } & Record<strin
  */
 function toTokenCount(value: number | undefined): number {
 	return typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? value : 0;
+}
+
+function hasValidTokenCounter(tokens: { inputTokens?: number; outputTokens?: number; cacheReadTokens?: number }): boolean {
+	return [tokens.inputTokens, tokens.outputTokens, tokens.cacheReadTokens].some(value =>
+		typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
+	);
 }
 
 /**
