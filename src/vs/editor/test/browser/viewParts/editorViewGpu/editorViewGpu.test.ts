@@ -6,10 +6,34 @@
 import assert from 'assert';
 import { mainWindow } from '../../../../../base/browser/window.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
-import { editorViewFontSmoothing, inlineDecorationMouseCursors } from '../../../../browser/viewParts/editorViewGpu/editorViewGpu.js';
+import { editorViewFontSmoothing, inlineDecorationMouseCursors, resizeEditorView } from '../../../../browser/viewParts/editorViewGpu/editorViewGpu.js';
 import { EditorViewDecorationResolver } from '../../../../browser/viewParts/editorViewGpu/editorViewDecorations.js';
 import { Range } from '../../../../common/core/range.js';
 import { InlineDecoration, InlineDecorationType } from '../../../../common/viewModel/inlineDecorations.js';
+
+suite('resizeEditorView', () => {
+
+	ensureNoDisposablesAreLeakedInTestSuite();
+
+	test('rejects oversized WebGL2 surfaces before resize without limiting WebGPU', () => {
+		const calls: number[][] = [];
+		const resize = (width: number, height: number) => calls.push([width, height]);
+		const gl = { backend: 'Gl', resize };
+		assert.deepStrictEqual({
+			atLimit: resizeEditorView(gl, 2048, 2048),
+			tooWide: resizeEditorView(gl, 2049, 1659),
+			tooTall: resizeEditorView(gl, 1600, 2049),
+			webGPU: resizeEditorView({ backend: 'BrowserWebGpu', resize }, 3840, 2160),
+			calls
+		}, {
+			atLimit: true,
+			tooWide: false,
+			tooTall: false,
+			webGPU: true,
+			calls: [[2048, 2048], [3840, 2160]]
+		});
+	});
+});
 
 suite('editorViewFontSmoothing', () => {
 

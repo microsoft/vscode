@@ -53,6 +53,7 @@ optional node modules, through `resolveAmdNodeModulePath`: from
   window's first failure; its editors often fail together. That report goes to
   the logs and error telemetry; no notification is shown. User settings are
   not rewritten; reloading the window tries the renderer again.
+- WebGL2 in `@vscode/editor-view` 0.0.8 limits each surface dimension to 2,048 device pixels, even on adapters reporting larger textures. Standalone views start within this limit until the backend is known. If the initial or resized backing store exceeds it on WebGL2, the window falls back to DOM rendering before the renderer traps. WebGPU is not subject to this guard.
 - Older renderer without `setBracketGuides`: ordinary GPU rendering still works
   with bracket guides disabled. Enabling bracket guides reports an unsupported
   package error and returns to DOM rendering instead of hiding the guides.
