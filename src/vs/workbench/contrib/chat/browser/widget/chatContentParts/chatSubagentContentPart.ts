@@ -414,7 +414,8 @@ export class ChatSubagentContentPart extends ChatThinkingStyleContentPart implem
 			}
 		}));
 
-		this.setExpanded(false);
+		this.bindUserExpandedModel(toolInvocation);
+		this.setExpanded(!!(this.progressPolicy?.preserveUserExpandedOnComplete && this.isUserExpanded));
 
 		// Track user manual expansion
 		// If the user expands (not via auto-expand for confirmation), mark it as manual
@@ -665,8 +666,8 @@ export class ChatSubagentContentPart extends ChatThinkingStyleContentPart implem
 			this.description = localize('chat.subagent.completedDefaultDescription', 'Ran subagent');
 		}
 		this._updateOpenChatToolbarContext();
-		// Collapse when done
-		this.setExpanded(false);
+		// Collapse when done unless the active progress policy preserves manual expansion.
+		this.autoCollapse();
 	}
 
 	private markAsActive(): void {

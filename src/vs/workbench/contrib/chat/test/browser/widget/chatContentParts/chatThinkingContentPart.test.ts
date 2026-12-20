@@ -4685,6 +4685,19 @@ suite('ChatThinkingContentPart', () => {
 			assert.strictEqual(part.expanded.get(), false, 'Finalizing title should keep Folded accordion collapsed');
 			assert.ok((button?.textContent?.trim().length ?? 0) > 0, 'Finalized Folded row should keep a non-empty header');
 			assert.strictEqual(part.domNode.isConnected, true, 'Finalizing a single-item Folded accordion should keep it wrapped in place');
+
+			// Re-opening and rebuilding the part against the same model preserves manual expansion (N1)
+			button?.click();
+			assert.strictEqual(part.isUserExpanded, true, 'Manual click should re-mark user-expanded');
+			const rebuilt = disposables.add(instantiationService.createInstance(
+				ChatThinkingContentPart,
+				content,
+				context,
+				mockMarkdownRenderer,
+				false
+			));
+			assert.strictEqual(rebuilt.expanded.get(), true, 'Rebuilt Folded thinking part should remount expanded');
+			assert.strictEqual(rebuilt.isUserExpanded, true, 'Rebuilt Folded thinking part should retain isUserExpanded');
 		});
 	});
 });

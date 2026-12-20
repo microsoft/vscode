@@ -33,6 +33,7 @@ suite('ChatProgressPresentation', () => {
 			groupSingleTool: true,
 			fadeInAppendedItems: true,
 			preserveUserExpandedOnComplete: true,
+			promoteSingleItemOnComplete: false,
 		});
 	});
 
@@ -50,6 +51,7 @@ suite('ChatProgressPresentation', () => {
 				groupSingleTool: false,
 				fadeInAppendedItems: false,
 				preserveUserExpandedOnComplete: false,
+				promoteSingleItemOnComplete: true,
 			}
 		);
 		assert.deepStrictEqual(
@@ -65,6 +67,7 @@ suite('ChatProgressPresentation', () => {
 				groupSingleTool: true,
 				fadeInAppendedItems: false,
 				preserveUserExpandedOnComplete: false,
+				promoteSingleItemOnComplete: true,
 			}
 		);
 		assert.deepStrictEqual(
@@ -80,6 +83,7 @@ suite('ChatProgressPresentation', () => {
 				groupSingleTool: true,
 				fadeInAppendedItems: false,
 				preserveUserExpandedOnComplete: false,
+				promoteSingleItemOnComplete: true,
 			}
 		);
 	});
@@ -92,6 +96,7 @@ suite('ChatProgressPresentation', () => {
 		assert.strictEqual(fixed.autoCollapseMidTurn, true);
 		assert.strictEqual(fixed.fadeInAppendedItems, false);
 		assert.strictEqual(fixed.preserveUserExpandedOnComplete, false);
+		assert.strictEqual(fixed.promoteSingleItemOnComplete, true);
 
 		const preview = getChatProgressPresentationPolicy(false, ChatProgressVerbosity.Folded, ThinkingDisplayMode.CollapsedPreview);
 		assert.strictEqual(preview.thinkingDisplayMode, ThinkingDisplayMode.CollapsedPreview);

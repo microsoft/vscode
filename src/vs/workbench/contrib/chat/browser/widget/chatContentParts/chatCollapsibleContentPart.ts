@@ -17,6 +17,8 @@ import { AccessibilityWorkbenchSettingId } from '../../../../accessibility/brows
 import { IChatRendererContent } from '../../../common/model/chatViewModel.js';
 import { ChatTreeItem } from '../../chat.js';
 import { IChatContentPart, IChatContentPartRenderContext } from './chatContentParts.js';
+import { getChatProgressPresentationPolicy, IChatProgressPresentationPolicy } from './chatProgressPresentation.js';
+import { ChatProgressVerbosity, ThinkingDisplayMode } from '../../../common/constants.js';
 import { renderFileWidgets } from './chatInlineAnchorWidget.js';
 import { IChatMarkdownAnchorService } from './chatMarkdownAnchorService.js';
 import { IInstantiationService } from '../../../../../../platform/instantiation/common/instantiation.js';
@@ -30,6 +32,8 @@ import './media/chatCollapsibleContentPart.css';
 export abstract class ChatCollapsibleContentPart extends Disposable implements IChatContentPart {
 
 	public static readonly userToggleEvent = 'chatCollapsibleUserToggle';
+	/** Preserves explicit manual expansion across part recreation and list virtualization. */
+	private static readonly _userExpandedByModel = new WeakMap<object, boolean>();
 
 	private _domNode?: HTMLElement;
 	private readonly _renderedTitleWithWidgets = this._register(new MutableDisposable<IRenderedMarkdown>());
@@ -38,6 +42,8 @@ export abstract class ChatCollapsibleContentPart extends Disposable implements I
 	protected readonly hasFollowingContent: boolean;
 	protected _isExpanded = observableValue<boolean>(this, false);
 	private _isUserExpanded = false;
+	private _userExpandedModelKey: object | undefined;
+	protected readonly progressPolicy: IChatProgressPresentationPolicy | undefined;
 	protected _collapseButton: ButtonWithIcon | undefined;
 	protected _hoverChevron: HTMLElement | undefined;
 
@@ -73,6 +79,11 @@ export abstract class ChatCollapsibleContentPart extends Disposable implements I
 		this.element = context.element;
 		this.hasFollowingContent = context.contentIndex + 1 < context.content.length;
 		this.onWillCollapse = context.suppressProgressShimmer ? context.onWillCollapse : undefined;
+		this.progressPolicy = context.progressPolicy ?? (
+			context.suppressProgressShimmer && context.isFoldedProgress
+				? getChatProgressPresentationPolicy(true, ChatProgressVerbosity.Folded, ThinkingDisplayMode.FixedScrolling)
+				: undefined
+		);
 		this._showCheckmarks = observableConfigValue(AccessibilityWorkbenchSettingId.ShowChatCheckmarks, false, this._collapsibleConfigurationService);
 	}
 
@@ -182,6 +193,9 @@ export abstract class ChatCollapsibleContentPart extends Disposable implements I
 		this.logUserToggle();
 		const nextExpanded = !this._isExpanded.get();
 		this._isUserExpanded = nextExpanded;
+		if (this._userExpandedModelKey) {
+			ChatCollapsibleContentPart._userExpandedByModel.set(this._userExpandedModelKey, nextExpanded);
+		}
 		this._domNode?.dispatchEvent(new CustomEvent(ChatCollapsibleContentPart.userToggleEvent, { bubbles: true }));
 		this._isExpanded.set(nextExpanded, undefined);
 	}
@@ -307,9 +321,34 @@ export abstract class ChatCollapsibleContentPart extends Disposable implements I
 		return this._isExpanded.get();
 	}
 
+	/**
+	 * Associates this collapsible part with a stable model object so manual expansion
+	 * survives virtualized re-rendering and part recreation.
+	 */
+	protected bindUserExpandedModel(key: object): void {
+		this._userExpandedModelKey = key;
+		if (ChatCollapsibleContentPart._userExpandedByModel.get(key) === true) {
+			this._isUserExpanded = true;
+		}
+	}
+
+	/**
+	 * Collapses this part unless the active presentation policy preserves rows the
+	 * user explicitly expanded.
+	 */
+	protected autoCollapse(): void {
+		if (this.progressPolicy?.preserveUserExpandedOnComplete && this._isUserExpanded) {
+			return;
+		}
+		this.setExpanded(false);
+	}
+
 	protected setExpanded(value: boolean): void {
 		if (!value) {
 			this._isUserExpanded = false;
+			if (this._userExpandedModelKey) {
+				ChatCollapsibleContentPart._userExpandedByModel.delete(this._userExpandedModelKey);
+			}
 			if (this._isExpanded.get() && this._domNode) {
 				this.onWillCollapse?.(this._domNode);
 			}
@@ -323,6 +362,9 @@ export abstract class ChatCollapsibleContentPart extends Disposable implements I
 	 */
 	protected restoreUserExpanded(): void {
 		this._isUserExpanded = true;
+		if (this._userExpandedModelKey) {
+			ChatCollapsibleContentPart._userExpandedByModel.set(this._userExpandedModelKey, true);
+		}
 	}
 
 	protected setTitle(title: string): void {

@@ -28,6 +28,11 @@ export abstract class BaseChatToolInvocationSubPart extends Disposable {
 		this.primaryAction?.();
 	}
 
+	/** Whether the user explicitly expanded this sub-part and it remains expanded. */
+	public get isUserExpanded(): boolean {
+		return false;
+	}
+
 	private readonly _codeBlocksPartId = 'tool-' + (BaseChatToolInvocationSubPart.idPool++);
 
 	public get codeblocksPartId() {

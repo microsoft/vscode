@@ -16171,6 +16171,7 @@ suite('ChatListRenderer', () => {
 		request.response?.complete();
 		renderer.renderElement(node, 0, template);
 
+		assert.strictEqual(template.rowContainer.classList.contains('chat-progress-folded'), false, 'Completed Folded response should drop fade-in class so re-insertion does not replay animation');
 		assert.strictEqual(container.querySelector('.completed-response-disclosure')?.contains(firstAccordion) ?? false, false, 'Manually opened accordion should stay outside completed disclosure');
 		assert.strictEqual(firstAccordion.classList.contains('chat-used-context-collapsed'), false, 'Manually opened accordion should remain expanded after completion');
 
@@ -16216,6 +16217,103 @@ suite('ChatListRenderer', () => {
 		assert.strictEqual(rebuiltDisclosure.contains(innerAccordion), true, 'Rebuilding disclosure must keep user-expanded inner row inside it');
 		assert.strictEqual(innerAccordion.classList.contains('chat-used-context-collapsed'), false, 'User-expanded inner row should stay expanded across rebuild');
 		secondSetup.disposables.dispose();
+
+		disposables.dispose();
+	});
+
+	test('Folded mode keeps manually opened standalone terminal wrapper outside completed disclosure', async () => {
+		const setup = createPersistentProgressRenderer({
+			chatMode: ChatModeKind.Agent,
+			progressVerbosity: ChatProgressVerbosity.Folded,
+		});
+		configureTerminalProgressRenderer(setup);
+		const { disposables, container, configurationService, model, request, renderer, template, node } = setup;
+		configurationService.setUserConfiguration(ChatConfiguration.CollapseCompletedResponses, true);
+		configurationService.setUserConfiguration(ChatConfiguration.TerminalToolsInThinking, false);
+		configurationService.setUserConfiguration(ChatConfiguration.SimpleTerminalCollapsible, true);
+
+		const terminalTool = new ChatToolInvocation({
+			invocationMessage: 'Running command',
+			pastTenseMessage: 'Ran command',
+		}, {
+			id: 'run_in_terminal',
+			displayName: 'Run in Terminal',
+			modelDescription: 'Run shell command',
+			source: ToolDataSource.Internal,
+		}, 'term-standalone-1', undefined, {}, {}, request.id);
+		terminalTool.toolSpecificData = {
+			kind: 'terminal',
+			commandLine: { original: 'echo hi' },
+			language: 'shellscript',
+			isPty: false,
+		};
+		model.acceptResponseProgress(request, terminalTool);
+		await terminalTool.didExecuteTool(undefined);
+		model.acceptResponseProgress(request, { kind: 'thinking', id: 'think-term-1', value: 'Checking output' });
+		const otherTool = new ChatToolInvocation({
+			invocationMessage: 'Reading file',
+			pastTenseMessage: 'Read file',
+		}, {
+			id: 'read_file',
+			displayName: 'Read File',
+			modelDescription: 'Read file',
+			source: ToolDataSource.Internal,
+		}, 'other-tool-1', undefined, {}, {}, request.id);
+		model.acceptResponseProgress(request, otherTool);
+		await otherTool.didExecuteTool(undefined);
+		renderer.renderElement(node, 0, template);
+
+		const wrapper = container.querySelector<HTMLElement>('.chat-terminal-thinking-collapsible');
+		assert.ok(wrapper, 'Standalone terminal collapsible wrapper should render');
+		wrapper.querySelector<HTMLElement>('.monaco-button')?.click();
+		assert.strictEqual(wrapper.classList.contains('chat-used-context-collapsed'), false, 'Manual click should expand terminal wrapper');
+
+		model.acceptResponseProgress(request, { kind: 'markdownContent', content: new MarkdownString('Done') });
+		request.response?.complete();
+		renderer.renderElement(node, 0, template);
+
+		const disclosure = container.querySelector<HTMLDetailsElement>('.completed-response-disclosure');
+		assert.ok(disclosure, 'Unopened steps should collapse into completed disclosure');
+		assert.strictEqual(disclosure.contains(wrapper), false, 'Manually opened standalone terminal wrapper should stay outside disclosure');
+		assert.strictEqual(wrapper.classList.contains('chat-used-context-collapsed'), false, 'Manually opened standalone terminal wrapper should remain expanded');
+
+		disposables.dispose();
+	});
+
+	test('Folded mode keeps isTerminalCommand terminal standalone and expanded', async () => {
+		const setup = createPersistentProgressRenderer({
+			chatMode: ChatModeKind.Agent,
+			progressVerbosity: ChatProgressVerbosity.Folded,
+		});
+		configureTerminalProgressRenderer(setup);
+		const { disposables, container, configurationService, model, request, renderer, template, node } = setup;
+		configurationService.setUserConfiguration(ChatConfiguration.TerminalToolsInThinking, true);
+		configurationService.setUserConfiguration(ChatConfiguration.SimpleTerminalCollapsible, true);
+		Object.defineProperty(request, 'isTerminalCommand', { value: true });
+
+		const terminalTool = new ChatToolInvocation({
+			invocationMessage: 'Running ls',
+			pastTenseMessage: 'Ran ls',
+		}, {
+			id: 'run_in_terminal',
+			displayName: 'Run in Terminal',
+			modelDescription: 'Run shell command',
+			source: ToolDataSource.Internal,
+		}, 'term-cmd-1', undefined, {}, {}, request.id);
+		terminalTool.toolSpecificData = {
+			kind: 'terminal',
+			commandLine: { original: 'ls' },
+			language: 'shellscript',
+			isPty: false,
+		};
+		model.acceptResponseProgress(request, terminalTool);
+		await terminalTool.didExecuteTool(undefined);
+		renderer.renderElement(node, 0, template);
+
+		const wrapper = container.querySelector<HTMLElement>('.chat-terminal-thinking-collapsible');
+		assert.ok(wrapper, 'Terminal command output wrapper should render immediately');
+		assert.strictEqual(wrapper.closest('.chat-tool-chain'), null, 'isTerminalCommand terminal should stay standalone outside tool chains');
+		assert.strictEqual(wrapper.classList.contains('chat-used-context-collapsed'), false, 'isTerminalCommand terminal should render expanded');
 
 		disposables.dispose();
 	});

@@ -18,6 +18,7 @@ import { ILanguageSelection } from '../../../../../../editor/common/languages/la
 import { IModelService } from '../../../../../../editor/common/services/model.js';
 import { URI } from '../../../../../../base/common/uri.js';
 import { IChatThinkingTitleRequest } from '../../../common/chatThinkingTitleService.js';
+import { IChatProgressPresentationPolicy } from './chatProgressPresentation.js';
 
 export interface IChatContentPart extends IDisposable {
 	domNode: HTMLElement | undefined;
@@ -45,6 +46,9 @@ export interface IChatContentPart extends IDisposable {
 	onDidRemount?(): void;
 
 	addDisposable?(disposable: IDisposable): void;
+
+	/** Whether the user explicitly expanded this part and it remains expanded. */
+	readonly isUserExpanded?: boolean;
 }
 
 /** Diff resource emitted by an edit-rendering content part. */
@@ -137,6 +141,8 @@ export interface IChatContentPartRenderContext {
 	readonly isConversation?: boolean;
 	/** Reasoning and tool-call groups append collapsed and stay height-stable mid-turn in the Folded persistent progress layout. */
 	readonly isFoldedProgress?: boolean;
+	/** Cohesive presentation policy shared by the renderer and content parts for this render. */
+	readonly progressPolicy?: IChatProgressPresentationPolicy;
 	/**
 	 * The part is hosted by the tool confirmation carousel above the chat input rather than by a
 	 * transcript row, so it renders the confirmation that transcript copies defer to it.

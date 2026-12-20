@@ -21,6 +21,7 @@ export interface IChatProgressPresentationPolicy {
 	readonly groupSingleTool: boolean;
 	readonly fadeInAppendedItems: boolean;
 	readonly preserveUserExpandedOnComplete: boolean;
+	readonly promoteSingleItemOnComplete: boolean;
 }
 
 /**
@@ -59,6 +60,7 @@ export function getChatProgressPresentationPolicy(
 			groupSingleTool: true,
 			fadeInAppendedItems: false,
 			preserveUserExpandedOnComplete: false,
+			promoteSingleItemOnComplete: true,
 		};
 	}
 
@@ -76,6 +78,7 @@ export function getChatProgressPresentationPolicy(
 				groupSingleTool: true,
 				fadeInAppendedItems: false,
 				preserveUserExpandedOnComplete: false,
+				promoteSingleItemOnComplete: true,
 			};
 		case ChatProgressVerbosity.Conversation:
 			return {
@@ -89,6 +92,7 @@ export function getChatProgressPresentationPolicy(
 				groupSingleTool: true,
 				fadeInAppendedItems: false,
 				preserveUserExpandedOnComplete: false,
+				promoteSingleItemOnComplete: true,
 			};
 		case ChatProgressVerbosity.Folded:
 			return {
@@ -102,6 +106,7 @@ export function getChatProgressPresentationPolicy(
 				groupSingleTool: true,
 				fadeInAppendedItems: true,
 				preserveUserExpandedOnComplete: true,
+				promoteSingleItemOnComplete: false,
 			};
 		case ChatProgressVerbosity.Compact:
 			return {
@@ -115,6 +120,7 @@ export function getChatProgressPresentationPolicy(
 				groupSingleTool: false,
 				fadeInAppendedItems: false,
 				preserveUserExpandedOnComplete: false,
+				promoteSingleItemOnComplete: true,
 			};
 	}
 }

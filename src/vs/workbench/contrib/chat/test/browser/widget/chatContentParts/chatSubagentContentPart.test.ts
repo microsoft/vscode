@@ -5145,5 +5145,40 @@ suite('ChatSubagentContentPart', () => {
 			const modelHover = setupDelayedHoverCalls.find(c => c.content.includes('Claude Sonnet 4'));
 			assert.ok(modelHover, 'Should set up hover with model name after it arrives');
 		});
+
+		test('Folded mode preserves manually opened subagent across markAsInactive while Compact collapses it', () => {
+			const foldedTool = createMockToolInvocation({
+				toolSpecificData: { kind: 'subagent', description: 'Working on task', agentName: 'TestAgent' },
+				stateType: IChatToolInvocation.StateKind.Executing,
+			});
+			const foldedContext = { ...createMockRenderContext(false), suppressProgressShimmer: true, isFoldedProgress: true };
+			const foldedPart = createPart(foldedTool, foldedContext);
+			const foldedButton = foldedPart.domNode.querySelector<HTMLElement>('.chat-subagent-pill-content');
+			foldedButton?.click();
+			assert.strictEqual(foldedPart.expanded.get(), true, 'Folded subagent should expand on manual click');
+			assert.strictEqual(foldedPart.isUserExpanded, true, 'Folded subagent should record manual expansion');
+
+			foldedPart.markAsInactive(true);
+			assert.strictEqual(foldedPart.expanded.get(), true, 'Folded subagent should stay expanded after completion');
+			assert.strictEqual(foldedPart.isUserExpanded, true, 'Folded subagent should retain manual expansion flag');
+
+			// Virtualized/recreated part bound to the same invocation model should remount expanded
+			const rebuiltFoldedPart = createPart(foldedTool, foldedContext);
+			assert.strictEqual(rebuiltFoldedPart.expanded.get(), true, 'Rebuilt Folded subagent should remount expanded');
+			assert.strictEqual(rebuiltFoldedPart.isUserExpanded, true, 'Rebuilt Folded subagent should retain isUserExpanded');
+
+			const compactTool = createMockToolInvocation({
+				toolSpecificData: { kind: 'subagent', description: 'Working on task', agentName: 'TestAgent' },
+				stateType: IChatToolInvocation.StateKind.Executing,
+			});
+			const compactContext = { ...createMockRenderContext(false), suppressProgressShimmer: true, isFoldedProgress: false };
+			const compactPart = createPart(compactTool, compactContext);
+			compactPart.domNode.querySelector<HTMLElement>('.chat-subagent-pill-content')?.click();
+			assert.strictEqual(compactPart.expanded.get(), true, 'Compact subagent should expand on manual click');
+
+			compactPart.markAsInactive(true);
+			assert.strictEqual(compactPart.expanded.get(), false, 'Compact subagent should collapse on completion');
+			assert.strictEqual(compactPart.isUserExpanded, false, 'Compact subagent should clear manual expansion flag on collapse');
+		});
 	});
 });

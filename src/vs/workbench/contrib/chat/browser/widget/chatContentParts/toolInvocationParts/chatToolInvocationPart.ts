@@ -104,6 +104,10 @@ export class ChatToolInvocationPart extends Disposable implements IChatContentPa
 		return this.subPart?.codeblocksPartId;
 	}
 
+	public get isUserExpanded(): boolean {
+		return this.subPart?.isUserExpanded ?? false;
+	}
+
 	public acceptConfirmation(): void {
 		if (this.toolInvocation.kind === 'toolInvocation' && this.toolInvocation.state.get().type === IChatToolInvocation.StateKind.WaitingForConfirmation) {
 			this.subPart?.acceptConfirmation();

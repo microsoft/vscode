@@ -9,7 +9,7 @@ import { isMarkdownString, MarkdownString } from '../../../../../../../base/comm
 import { hash } from '../../../../../../../base/common/hash.js';
 import { IConfigurationService } from '../../../../../../../platform/configuration/common/configuration.js';
 import { IInstantiationService } from '../../../../../../../platform/instantiation/common/instantiation.js';
-import { ChatConfiguration } from '../../../../common/constants.js';
+import { ChatConfiguration, ChatProgressVerbosity } from '../../../../common/constants.js';
 import { migrateLegacyTerminalToolSpecificData } from '../../../../common/chat.js';
 import { IChatToolInvocation, IChatToolInvocationSerialized, ToolConfirmKind, type IChatMarkdownContent, type IChatTerminalToolInvocationData, type ILegacyChatTerminalToolInvocationData } from '../../../../common/chatService/chatService.js';
 import { ChatTreeItem, IChatCodeBlockInfo, IChatWidgetService } from '../../../chat.js';
@@ -342,6 +342,14 @@ export class ChatTerminalToolProgressPart extends BaseChatToolInvocationSubPart 
 	private readonly _isFoldedProgress: boolean;
 
 	private markdownPart: ChatMarkdownContentPart | undefined;
+	private get _mayAutoReveal(): boolean {
+		return !this._isFoldedProgress || this._forceExpandTerminalOutput;
+	}
+
+	public override get isUserExpanded(): boolean {
+		return userToggledInvocations.has(this.toolInvocation) && expandedStateByInvocation.get(this.toolInvocation) === true;
+	}
+
 	public get codeblocks(): IChatCodeBlockInfo[] {
 		return this.markdownPart?.codeblocks ?? [];
 	}
@@ -384,7 +392,9 @@ export class ChatTerminalToolProgressPart extends BaseChatToolInvocationSubPart 
 		this._contentIndex = context.contentIndex;
 		this._sessionResource = context.element.sessionResource;
 		this._forceExpandTerminalOutput = isResponseVM(context.element) && context.element.isTerminalCommand;
-		this._isFoldedProgress = !!context.suppressProgressShimmer && !!context.isFoldedProgress;
+		this._isFoldedProgress = context.progressPolicy
+			? context.progressPolicy.verbosity === ChatProgressVerbosity.Folded
+			: (!!context.suppressProgressShimmer && !!context.isFoldedProgress);
 
 		terminalData = migrateLegacyTerminalToolSpecificData(terminalData);
 		this._terminalData = terminalData;
@@ -622,8 +632,8 @@ export class ChatTerminalToolProgressPart extends BaseChatToolInvocationSubPart 
 		const isComplete = toolInvocationComplete && !isRunningInBackground;
 		const isSkipped = IChatToolInvocation.executionConfirmedOrDenied(toolInvocation)?.type === ToolConfirmKind.Skipped;
 		const autoExpandFailures = this._configurationService.getValue<boolean>(ChatConfiguration.AutoExpandToolFailures);
-		const hasError = autoExpandFailures && this._terminalData.terminalCommandState?.exitCode !== undefined && this._terminalData.terminalCommandState.exitCode !== 0;
-		const initialExpanded = expandedStateByInvocation.get(toolInvocation) ?? (this._forceExpandTerminalOutput || (!this._isFoldedProgress && (!isComplete || hasError)));
+		const hasError = !!autoExpandFailures && this._terminalData.terminalCommandState?.exitCode !== undefined && this._terminalData.terminalCommandState.exitCode !== 0;
+		const initialExpanded = expandedStateByInvocation.get(toolInvocation) ?? (this._forceExpandTerminalOutput || (this._mayAutoReveal && (!isComplete || hasError)));
 
 		const wrapper = this._register(this._instantiationService.createInstance(
 			ChatTerminalThinkingCollapsibleWrapper,
@@ -765,7 +775,7 @@ export class ChatTerminalToolProgressPart extends BaseChatToolInvocationSubPart 
 			if (hasOutput && !this._outputView.isExpanded) {
 				const autoExpandFailures = this._configurationService.getValue<boolean>(ChatConfiguration.AutoExpandToolFailures);
 				const exitCode = resolvedCommand?.exitCode ?? this._outputSource?.exitCode ?? this._terminalData.terminalCommandState?.exitCode;
-				if (exitCode !== undefined && exitCode !== 0 && autoExpandFailures && expandedStateByInvocation.get(this.toolInvocation) !== false) {
+				if (this._mayAutoReveal && exitCode !== undefined && exitCode !== 0 && autoExpandFailures && expandedStateByInvocation.get(this.toolInvocation) !== false) {
 					this._restoreOutputWhenVisible();
 				}
 			}
@@ -929,7 +939,7 @@ export class ChatTerminalToolProgressPart extends BaseChatToolInvocationSubPart 
 	 * (to preserve state across re-renders).
 	 */
 	private _shouldAutoExpand(): boolean {
-		return (!this._isFoldedProgress || this._forceExpandTerminalOutput) &&
+		return this._mayAutoReveal &&
 			!this._outputView.isExpanded &&
 			!userToggledInvocations.has(this.toolInvocation) &&
 			!this._store.isDisposed &&
@@ -1132,7 +1142,7 @@ export class ChatTerminalToolProgressPart extends BaseChatToolInvocationSubPart 
 		}
 
 		const autoExpandFailures = this._configurationService.getValue<boolean>(ChatConfiguration.AutoExpandToolFailures);
-		if (!this._isFoldedProgress) {
+		if (this._mayAutoReveal) {
 			if (autoExpandFailures && exitCode !== undefined && exitCode !== 0) {
 				this.expandCollapsibleWrapper();
 			} else if (this._awaitsCompletion) {

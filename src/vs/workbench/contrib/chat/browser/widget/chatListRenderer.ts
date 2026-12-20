@@ -2310,7 +2310,7 @@ export class ChatListItemRenderer extends Disposable implements ITreeRenderer<Ch
 		templateData.rowContainer.classList.toggle('show-detail-progress', isResponseVM(element) && !element.isComplete && !element.progressMessages.length && !progressMessageAtBottomOfResponse);
 		templateData.rowContainer.classList.toggle('chat-progress-reservable', isResponseVM(element) && !element.isComplete && !!progressMessageAtBottomOfResponse);
 		templateData.rowContainer.classList.toggle('chat-persistent-progress', persistentProgressEnabled);
-		templateData.rowContainer.classList.toggle('chat-progress-folded', persistentProgressEnabled && this.getProgressPresentationPolicy().fadeInAppendedItems);
+		templateData.rowContainer.classList.toggle('chat-progress-folded', persistentProgressEnabled && isResponseVM(element) && !element.isComplete && this.getProgressPresentationPolicy().fadeInAppendedItems);
 
 		// Toggle show-checkmarks class at the container level for the accessibility setting,
 		// so child content parts can use CSS descendant selectors instead of each subscribing individually.
@@ -4356,6 +4356,7 @@ export class ChatListItemRenderer extends Disposable implements ITreeRenderer<Ch
 				registerThinkingTitle: (header, getRequest, acceptTitle, newlyCompleted) => this._thinkingTitles.register(header, getRequest, acceptTitle, newlyCompleted),
 				isConversation: this.isConversationProgress(),
 				isFoldedProgress: this.isFoldedProgress(),
+				progressPolicy: this.getProgressPresentationPolicy(),
 				progressMessageAction: this.rendererOptions.progressMessageAction,
 				backgroundActivityPillSections: this.rendererOptions.backgroundActivityPillSections,
 				onWillCollapse: this.delegate.preserveScrollPosition,
@@ -4478,11 +4479,7 @@ export class ChatListItemRenderer extends Disposable implements ITreeRenderer<Ch
 			}
 			for (const { expanded, userExpanded, replacements } of invalidatedThinkingParts.values()) {
 				for (const part of replacements) {
-					if (expanded) {
-						part.expandContent(userExpanded);
-					} else {
-						part.collapseContent();
-					}
+					part.restoreExpansion(expanded, userExpanded);
 				}
 			}
 			if (replacementFocusPart || regroupedTool) {
@@ -4631,8 +4628,8 @@ export class ChatListItemRenderer extends Disposable implements ITreeRenderer<Ch
 		const preserveUserExpanded = disclosurePolicy.preserveUserExpandedOnComplete;
 		const isKeptUserExpandedPart = (part: IChatContentPart | undefined) =>
 			preserveUserExpanded
-			&& part instanceof ChatCollapsibleContentPart
-			&& part.isUserExpanded
+			&& !!part?.isUserExpanded
+			&& !this.thinkingPartOwners.has(part)
 			&& !partsInsideExistingDisclosure.has(part);
 		const keepPartVisible = (part: IChatContentPart | undefined) => isKeptVisiblePart(part) || isKeptUserExpandedPart(part);
 
@@ -5077,8 +5074,8 @@ export class ChatListItemRenderer extends Disposable implements ITreeRenderer<Ch
 			&& (element.sessionResource.scheme !== Schemas.vscodeChatInput && getChatSessionType(element.sessionResource) !== localChatSessionType) // contributed sessions
 			&& part.kind === 'toolInvocationSerialized' && part.toolSpecificData?.kind === 'terminal'; // contributed serialized terminal tool invocations data
 		if (isTerminalTool && !isContributedTerminalToolInvocation) {
-			// don't pin terminals with confirmation
-			if (part.kind === 'toolInvocation' && IChatToolInvocation.getConfirmationMessages(part)) {
+			// don't pin terminals with confirmation or user-typed `!cmd` responses whose output is the answer
+			if ((part.kind === 'toolInvocation' && IChatToolInvocation.getConfirmationMessages(part)) || element?.isTerminalCommand) {
 				return false;
 			}
 			const terminalToolsInThinking = this.configService.getValue<boolean>(ChatConfiguration.TerminalToolsInThinking);

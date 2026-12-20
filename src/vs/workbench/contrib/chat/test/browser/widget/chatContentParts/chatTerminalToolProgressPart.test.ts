@@ -277,6 +277,8 @@ interface ITerminalFullOutputPartOptions {
 	readonly invocation?: IChatToolInvocationSerialized;
 	readonly exitCode?: number;
 	readonly runningInBackground?: boolean;
+	readonly isFoldedProgress?: boolean;
+	readonly isTerminalCommand?: boolean;
 }
 
 async function createTerminalFullOutputHarness(store: Pick<DisposableStore, 'add'>, outputSource?: IChatTerminalOutputSource) {
@@ -424,7 +426,7 @@ async function createTerminalFullOutputHarness(store: Pick<DisposableStore, 'add
 		const element = Object.assign(Object.create(null) as IChatResponseViewModel, {
 			id: `response-${toolCallId}`,
 			isComplete: true,
-			isTerminalCommand: false,
+			isTerminalCommand: options.isTerminalCommand ?? false,
 			sessionResource,
 			setVote() { },
 			get model() { return {} as IChatResponseViewModel['model']; },
@@ -435,6 +437,8 @@ async function createTerminalFullOutputHarness(store: Pick<DisposableStore, 'add
 			container: host,
 			content: [invocation],
 			contentIndex: 0,
+			suppressProgressShimmer: options.isFoldedProgress,
+			isFoldedProgress: options.isFoldedProgress,
 			inlineTextModels: Object.create(InlineTextModelCollection.prototype) as InlineTextModelCollection,
 			editorPool,
 			codeBlockStartIndex: 0,
@@ -724,6 +728,19 @@ suite('ChatTerminalToolProgressPart full output', () => {
 		assert.deepStrictEqual({ before, after: harness.terminalCreationCount, output: snapshotText(harness.raw(part)) }, {
 			before: 0, after: 1, output: 'Plain failure output',
 		});
+	});
+
+	test('Folded mode suppresses plain failure auto-expand unless isTerminalCommand is true', async () => {
+		const harness = await createTerminalFullOutputHarness(store);
+		harness.configurationService.setUserConfiguration(ChatConfiguration.AutoExpandToolFailures, true);
+
+		const folded = harness.createPart({ mode: 'plain', hasReference: false, exitCode: 1, fallback: 'Folded failure output', isFoldedProgress: true, toolCallId: 'folded-plain-fail' });
+		await timeout(0);
+		assert.strictEqual(folded.part.domNode.querySelector('.chat-terminal-output-container.expanded'), null, 'Folded plain failure should stay collapsed without isTerminalCommand');
+		assert.strictEqual(folded.part.isUserExpanded, false, 'Auto-suppressed Folded failure should not mark isUserExpanded');
+
+		const forced = harness.createPart({ mode: 'plain', hasReference: false, exitCode: 1, fallback: 'Explicit command output', isFoldedProgress: true, isTerminalCommand: true, toolCallId: 'folded-plain-forced' });
+		await retry(async () => assert.ok(forced.part.domNode.querySelector('.chat-terminal-output-container.expanded')), 10, 100);
 	});
 
 	for (const mode of ['thinking', 'simple', 'plain'] as const) {

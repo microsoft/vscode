@@ -434,7 +434,7 @@ export class ChatThinkingContentPart extends ChatThinkingStyleContentPart implem
 	/** Reasoning and tool calls share this collapsed section in the Conversation progress layout. */
 	private readonly isConversation: boolean;
 	/** Cohesive progress presentation policy for this section. */
-	private readonly progressPolicy: IChatProgressPresentationPolicy;
+	protected override readonly progressPolicy: IChatProgressPresentationPolicy;
 	/** The latest reasoning or tool call in a conversation section, which its collapsed title names. */
 	private conversationActivity: IConversationActivity | undefined;
 	/** Wipes a conversation section's header between the activities it names and its summary. */
@@ -586,7 +586,9 @@ export class ChatThinkingContentPart extends ChatThinkingStyleContentPart implem
 				? ChatProgressVerbosity.Conversation
 				: normalizePersistentProgressVerbosity(configurationService.getValue<ChatProgressVerbosity>(ChatConfiguration.PersistentProgressVerbosity));
 		const fallbackThinkingMode = getEffectiveThinkingDisplayMode(contextKeyService, context.readOnly);
-		this.progressPolicy = getChatProgressPresentationPolicy(!!context.suppressProgressShimmer, verbosity, fallbackThinkingMode);
+		this.progressPolicy = context.suppressProgressShimmer && context.progressPolicy
+			? context.progressPolicy
+			: getChatProgressPresentationPolicy(!!context.suppressProgressShimmer, verbosity, fallbackThinkingMode);
 		this.isVerboseToolChain = this.isToolChain && this.progressPolicy.expandToolChainByDefault;
 		this.isConversation = !!context.suppressProgressShimmer && this.progressPolicy.groupIntoConversationSection && !this.isToolChain;
 		this.isPersistentReasoning = !!context.suppressProgressShimmer && !this.isToolChain && !this.isConversation;
@@ -631,10 +633,11 @@ export class ChatThinkingContentPart extends ChatThinkingStyleContentPart implem
 			alert(localize('chat.thinking.started', 'Thinking'));
 		}
 
+		this.bindUserExpandedModel(content);
 		if (this.isVerboseToolChain || this.isVerboseReasoning) {
 			this.setExpanded(true);
 		} else if (!this.progressPolicy.autoExpandWhileStreaming) {
-			this.setExpanded(false);
+			this.setExpanded(!!(this.progressPolicy.preserveUserExpandedOnComplete && this.isUserExpanded));
 		} else if (configuredMode === ThinkingDisplayMode.CollapsedPreview) {
 			// Start expanded if still in progress.
 			// streamingCompleted is true when look-ahead finds subsequent non-pinnable
@@ -1773,8 +1776,8 @@ export class ChatThinkingContentPart extends ChatThinkingStyleContentPart implem
 	}
 
 	public collapseContent(): void {
-		if (!this.isVerboseToolChain && !(this.progressPolicy.preserveUserExpandedOnComplete && this.isUserExpanded)) {
-			this.setExpanded(false);
+		if (!this.isVerboseToolChain) {
+			this.autoCollapse();
 		}
 	}
 
@@ -1829,10 +1832,22 @@ export class ChatThinkingContentPart extends ChatThinkingStyleContentPart implem
 		}
 	}
 
-	public expandContent(preserveUserExpanded = false): void {
+	public expandContent(): void {
 		this.setExpanded(true);
-		if (preserveUserExpanded && this.isExpanded()) {
-			this.restoreUserExpanded();
+	}
+
+	/**
+	 * Restores expansion state across thinking-group rebuilds, preserving explicit
+	 * user expansion only when the rebuilt section remains expanded.
+	 */
+	public restoreExpansion(expanded: boolean, userExpanded: boolean): void {
+		if (expanded) {
+			this.setExpanded(true);
+			if (userExpanded && this.isExpanded()) {
+				this.restoreUserExpanded();
+			}
+		} else {
+			this.collapseContent();
 		}
 	}
 
@@ -2036,7 +2051,7 @@ export class ChatThinkingContentPart extends ChatThinkingStyleContentPart implem
 			return;
 		}
 
-		if (this.isToolChain && !this.progressPolicy.preserveUserExpandedOnComplete && this.restoreSingleItemToOriginalPosition()) {
+		if (this.isToolChain && this.progressPolicy.promoteSingleItemOnComplete && this.restoreSingleItemToOriginalPosition()) {
 			return;
 		}
 
@@ -2045,7 +2060,7 @@ export class ChatThinkingContentPart extends ChatThinkingStyleContentPart implem
 			return;
 		}
 
-		if (!this.containsReasoning && !this.progressPolicy.preserveUserExpandedOnComplete && this.restoreSingleItemToOriginalPosition()) {
+		if (!this.containsReasoning && this.progressPolicy.promoteSingleItemOnComplete && this.restoreSingleItemToOriginalPosition()) {
 			return;
 		}
 		if (this.isConversation) {
