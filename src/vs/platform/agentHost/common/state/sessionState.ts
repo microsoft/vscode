@@ -189,11 +189,11 @@ function mergeTurnTokenTotals(previous: UsageInfoMeta['turnTokenTotals'], curren
 	if (!previous && !current) {
 		return undefined;
 	}
-	const totals = new Map<string, ITurnTokenTotal>();
+	const totals = new Map<string | undefined, ITurnTokenTotal>();
 	for (const total of [...previous ?? [], ...current ?? []]) {
 		const existing = totals.get(total.model);
 		totals.set(total.model, existing ? {
-			model: total.model,
+			...(total.model ? { model: total.model } : {}),
 			inputTokens: existing.inputTokens + total.inputTokens,
 			cachedTokens: existing.cachedTokens + total.cachedTokens,
 			outputTokens: existing.outputTokens + total.outputTokens,
@@ -261,9 +261,10 @@ export function lastAttributableTurnId(turns: readonly { readonly id: string; re
 	return undefined;
 }
 
-/** Whole-turn token consumption attributed to a single model. */
+/** Whole-turn token consumption attributed to a model, or unattributed when the model is unknown. */
 export interface ITurnTokenTotal {
-	readonly model: string;
+	/** Missing when usage is known but its model could not be identified. */
+	readonly model?: string;
 	readonly inputTokens: number;
 	readonly cachedTokens: number;
 	readonly outputTokens: number;

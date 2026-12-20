@@ -163,13 +163,15 @@ export interface IChatUsagePromptTokenDetail {
 }
 
 /**
- * Whole-turn token consumption attributed to a single model. Unlike
+ * Whole-turn token consumption attributed to a model, or unattributed when the
+ * model is unknown. Unlike
  * {@link IChatUsage.promptTokens}, which describes only the most recent model
  * call, these are sums across every model call the response made — including
  * calls made by subagents, which may run on a different model.
  */
 export interface IChatUsageModelTotal {
-	readonly model: string;
+	/** Missing when usage is known but its model could not be identified. */
+	readonly model?: string;
 	readonly inputTokens: number;
 	readonly cachedTokens: number;
 	readonly outputTokens: number;

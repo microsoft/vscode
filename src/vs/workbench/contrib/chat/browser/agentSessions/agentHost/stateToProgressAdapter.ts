@@ -1301,7 +1301,7 @@ export function usageInfoToChatUsage(usage: UsageInfo | undefined, modelDisplayN
 		promptTokenDetails: contextAttributionToPromptTokenDetails(usage),
 		modelTotals: turnTokenTotals?.map(total => ({
 			...total,
-			model: modelDisplayNameResolver?.(total.model) ?? total.model,
+			...(total.model ? { model: modelDisplayNameResolver?.(total.model) ?? total.model } : {}),
 		})),
 		...(latestModelCall ? { latestModelCall } : {}),
 		...(contextUsage ? { contextUsage: { currentTokens: contextUsage.currentTokens, tokenLimit: contextUsage.tokenLimit } } : {}),

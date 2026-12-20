@@ -946,7 +946,7 @@ function combineTurnUsage(usages: readonly (UsageInfo | undefined)[]): UsageInfo
 	const last = usages.at(-1);
 	const metas = usages.map(usage => usage && readUsageInfoMeta(usage));
 	let nanoAiu: number | undefined = 0;
-	let turnTokenTotals: Map<string, ITurnTokenTotal> | undefined = new Map();
+	let turnTokenTotals: Map<string | undefined, ITurnTokenTotal> | undefined = new Map();
 	for (const meta of metas) {
 		const responseNanoAiu = meta?.copilotUsage?.totalNanoAiu;
 		nanoAiu = nanoAiu !== undefined && responseNanoAiu !== undefined ? nanoAiu + responseNanoAiu : undefined;
@@ -957,7 +957,7 @@ function combineTurnUsage(usages: readonly (UsageInfo | undefined)[]): UsageInfo
 		for (const total of meta.turnTokenTotals) {
 			const current = turnTokenTotals.get(total.model);
 			turnTokenTotals.set(total.model, current ? {
-				model: total.model,
+				...(total.model ? { model: total.model } : {}),
 				inputTokens: current.inputTokens + total.inputTokens,
 				cachedTokens: current.cachedTokens + total.cachedTokens,
 				outputTokens: current.outputTokens + total.outputTokens,

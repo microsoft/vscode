@@ -6,7 +6,8 @@
 import { IChatUsage } from './chatService/chatService.js';
 
 export interface IChatUsageModelSummary {
-	readonly model: string;
+	/** Missing when usage is known but its model could not be identified. */
+	readonly model?: string;
 	readonly inputTokens: number;
 	readonly cachedTokens: number;
 	readonly outputTokens: number;
@@ -21,7 +22,7 @@ export interface IChatUsageSummary {
 }
 
 export function aggregateChatUsage(usages: readonly (IChatUsage | undefined)[]): IChatUsageSummary | undefined {
-	const models = new Map<string, IChatUsageModelSummary>();
+	const models = new Map<string | undefined, IChatUsageModelSummary>();
 	let inputTokens = 0;
 	let cachedTokens = 0;
 	let outputTokens = 0;
@@ -42,7 +43,7 @@ export function aggregateChatUsage(usages: readonly (IChatUsage | undefined)[]):
 				outputTokens += total.outputTokens;
 				const current = models.get(total.model);
 				models.set(total.model, {
-					model: total.model,
+					...(total.model ? { model: total.model } : {}),
 					inputTokens: (current?.inputTokens ?? 0) + total.inputTokens,
 					cachedTokens: (current?.cachedTokens ?? 0) + total.cachedTokens,
 					outputTokens: (current?.outputTokens ?? 0) + total.outputTokens,
@@ -82,7 +83,7 @@ function isPositive(value: number | undefined): value is number {
 }
 
 function isValidModelTotal(total: IChatUsageModelSummary): boolean {
-	return !!total.model
+	return (total.model === undefined || (typeof total.model === 'string' && total.model.length > 0))
 		&& isTokenCount(total.inputTokens)
 		&& isTokenCount(total.cachedTokens)
 		&& isTokenCount(total.outputTokens);

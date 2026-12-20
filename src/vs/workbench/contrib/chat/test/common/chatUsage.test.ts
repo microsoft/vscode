@@ -34,6 +34,18 @@ suite('Chat usage aggregation', () => {
 		});
 	});
 
+	test('keeps token totals that have no model attribution', () => {
+		assert.deepStrictEqual(aggregateChatUsage([
+			usage([{ inputTokens: 40, cachedTokens: 0, outputTokens: 5 }]),
+		]), {
+			inputTokens: 40,
+			cachedTokens: 0,
+			outputTokens: 5,
+			models: [{ inputTokens: 40, cachedTokens: 0, outputTokens: 5 }],
+			isComplete: true,
+		});
+	});
+
 	test('marks response-level fallback as partial', () => {
 		assert.deepStrictEqual(aggregateChatUsage([
 			{ kind: 'usage', promptTokens: 10, completionTokens: 2 },
@@ -71,7 +83,10 @@ suite('Chat usage aggregation', () => {
 				kind: 'usage',
 				promptTokens: Number.NaN,
 				completionTokens: 1,
-				modelTotals: [{ model: 'Claude', inputTokens: Number.NaN, cachedTokens: 0, outputTokens: 2 }],
+				modelTotals: [
+					{ model: '', inputTokens: 1, cachedTokens: 0, outputTokens: 2 },
+					{ model: 'Claude', inputTokens: Number.NaN, cachedTokens: 0, outputTokens: 2 },
+				],
 			},
 		]), undefined);
 	});

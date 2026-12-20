@@ -1190,15 +1190,16 @@ function getEffectiveMcpServerEnablement(enabled: boolean | undefined, status: S
 }
 
 class DirectUsageAccumulator {
-	private readonly _tokenTotalsByModel = new Map<string, Mutable<ITurnTokenTotal>>();
+	private readonly _tokenTotalsByModel = new Map<string | undefined, Mutable<ITurnTokenTotal>>();
 	private _copilotNanoAiu: number | undefined;
 
-	add(model: string | undefined, tokens: UsageContext, copilotNanoAiu: number | undefined): void {
-		if (model) {
-			let total = this._tokenTotalsByModel.get(model);
+	add(model: string | undefined, tokens: UsageContext, copilotNanoAiu: number | undefined, includeUnattributed = false): void {
+		const tokenModel = model || undefined;
+		if (tokenModel || includeUnattributed) {
+			let total = this._tokenTotalsByModel.get(tokenModel);
 			if (!total) {
-				total = { model, inputTokens: 0, cachedTokens: 0, outputTokens: 0 };
-				this._tokenTotalsByModel.set(model, total);
+				total = { ...(tokenModel ? { model: tokenModel } : {}), inputTokens: 0, cachedTokens: 0, outputTokens: 0 };
+				this._tokenTotalsByModel.set(tokenModel, total);
 			}
 			total.inputTokens += toTokenCount(tokens.inputTokens);
 			total.cachedTokens += toTokenCount(tokens.cacheReadTokens);
@@ -1256,25 +1257,26 @@ class CopilotTurn extends Disposable {
 	 * the turn as a whole consumed rather than just its last call. Subagents may
 	 * run on a different model than the parent, hence the per-model keying.
 	 */
-	private readonly _tokenTotalsByModel = new Map<string, Mutable<ITurnTokenTotal>>();
+	private readonly _tokenTotalsByModel = new Map<string | undefined, Mutable<ITurnTokenTotal>>();
 
 	/**
 	 * Folds one model call's token counts into the turn's per-model totals.
-	 * Calls without a model id are ignored: they cannot be attributed, and every
-	 * usage-reporting path this session has carries one.
+	 * Calls without a model id are ignored unless the caller keeps them as
+	 * unattributed usage.
 	 */
-	addTokenTotals(model: string | undefined, tokens: { inputTokens?: number; outputTokens?: number; cacheReadTokens?: number }): void {
-		this._addTokenTotals(this._tokenTotalsByModel, model, tokens);
+	addTokenTotals(model: string | undefined, tokens: { inputTokens?: number; outputTokens?: number; cacheReadTokens?: number }, includeUnattributed = false): void {
+		this._addTokenTotals(this._tokenTotalsByModel, model, tokens, includeUnattributed);
 	}
 
-	private _addTokenTotals(totals: Map<string, Mutable<ITurnTokenTotal>>, model: string | undefined, tokens: { inputTokens?: number; outputTokens?: number; cacheReadTokens?: number }): void {
-		if (!model) {
+	private _addTokenTotals(totals: Map<string | undefined, Mutable<ITurnTokenTotal>>, model: string | undefined, tokens: { inputTokens?: number; outputTokens?: number; cacheReadTokens?: number }, includeUnattributed: boolean): void {
+		const tokenModel = model || undefined;
+		if (!tokenModel && !includeUnattributed) {
 			return;
 		}
-		let total = totals.get(model);
+		let total = totals.get(tokenModel);
 		if (!total) {
-			total = { model, inputTokens: 0, cachedTokens: 0, outputTokens: 0 };
-			totals.set(model, total);
+			total = { ...(tokenModel ? { model: tokenModel } : {}), inputTokens: 0, cachedTokens: 0, outputTokens: 0 };
+			totals.set(tokenModel, total);
 		}
 		total.inputTokens += toTokenCount(tokens.inputTokens);
 		total.cachedTokens += toTokenCount(tokens.cacheReadTokens);
@@ -1291,7 +1293,7 @@ class CopilotTurn extends Disposable {
 		return this._cloneTokenTotals(this._tokenTotalsByModel);
 	}
 
-	private _cloneTokenTotals(totals: ReadonlyMap<string, ITurnTokenTotal> | undefined): readonly ITurnTokenTotal[] | undefined {
+	private _cloneTokenTotals(totals: ReadonlyMap<string | undefined, ITurnTokenTotal> | undefined): readonly ITurnTokenTotal[] | undefined {
 		return totals?.size
 			? [...totals.values()].map(total => ({ ...total }))
 			: undefined;
@@ -14388,7 +14390,16 @@ export class CopilotAgentSession extends Disposable {
 				const parentContext = (parentToolCallId || isUnmappedSubagent)
 					? (turn.parentContextUsage ?? previousParentUsage ?? {})
 					: eventContext;
-				const parentUsage = buildUsage(parentContext, this._parentCopilotUsageMeta(), true, undefined);
+				const parentUsageBase = buildUsage(parentContext, this._parentCopilotUsageMeta(), true, undefined);
+				const parentUsage = (parentToolCallId || isUnmappedSubagent) && previousParentUsage?._meta?.contextAttribution
+					? {
+						...parentUsageBase,
+						_meta: {
+							...(parentUsageBase._meta ?? {}),
+							contextAttribution: previousParentUsage._meta.contextAttribution,
+						},
+					}
+					: parentUsageBase;
 				lastParentUsage = parentUsage;
 				lastParentUsageTurnId = this._turnId;
 				this._emitAction({
@@ -14438,24 +14449,21 @@ export class CopilotAgentSession extends Disposable {
 				return;
 			}
 			const turnId = this._turnId;
-			// Capture the base usage before the await boundary so concurrent
-			// usage events don't overwrite what we merge into.
-			const baseUsage = lastParentUsageTurnId === turnId ? lastParentUsage : undefined;
-			const usage: UsageInfo = baseUsage ?? {
-				inputTokens: e.data.inputTokens,
-				outputTokens: e.data.outputTokens,
-				model: e.data.model,
-				cacheReadTokens: e.data.cacheReadTokens,
-			};
+			const rootContextUsage = isSubagentEvent ? undefined : this._currentTurn.value?.parentContextUsage;
 			await this._refreshSessionUsageMetrics();
 			const attribution = isSubagentEvent ? undefined : await this._readContextAttribution();
 			if (!turnId) {
 				return;
 			}
-			// If the turn changed while we were awaiting, don't pollute the
-			// new turn's state with stale data. Likewise, guard against a newer
-			// usage event having arrived — only enrich if baseUsage is current.
-			if (turnId !== this._turnId || usage !== lastParentUsage || lastParentUsageTurnId !== turnId) {
+			// A child report may replace the aggregate while a root attribution
+			// read is pending. Apply that result to the latest aggregate only if
+			// the root context it describes is still current.
+			if (turnId !== this._turnId || lastParentUsageTurnId !== turnId
+				|| (!isSubagentEvent && this._currentTurn.value?.parentContextUsage !== rootContextUsage)) {
+				return;
+			}
+			const currentUsage = lastParentUsage;
+			if (!currentUsage) {
 				return;
 			}
 			const copilotUsage = this._parentCopilotUsageMeta();
@@ -14463,9 +14471,9 @@ export class CopilotAgentSession extends Disposable {
 				return;
 			}
 			const enriched: UsageInfo = {
-				...usage,
+				...currentUsage,
 				_meta: {
-					...(usage._meta ?? {}),
+					...(currentUsage._meta ?? {}),
 					...(copilotUsage ? { copilotUsage } : {}),
 					...(attribution ? { contextAttribution: attribution } : {}),
 				},
@@ -14525,9 +14533,9 @@ export class CopilotAgentSession extends Disposable {
 				outputTokens: compactionTokens?.outputTokens,
 				cacheReadTokens: compactionTokens?.cacheReadTokens,
 			};
-			turn?.addTokenTotals(model, usageContext);
+			turn?.addTokenTotals(model, usageContext, true);
 			const directUsage = this._directUsageFor(parentToolCallId, true);
-			directUsage?.add(model, usageContext, copilotUsage?.totalNanoAiu);
+			directUsage?.add(model, usageContext, copilotUsage?.totalNanoAiu, true);
 			if (turn && copilotUsage) {
 				turn.copilotNanoAiu += copilotUsage.totalNanoAiu;
 			}

@@ -859,6 +859,12 @@ suite('Agent host _meta readers', () => {
 			);
 		});
 
+		test('keeps token totals whose model was not reported', () => {
+			const totals = [{ inputTokens: 40, cachedTokens: 0, outputTokens: 5 }];
+			assert.deepStrictEqual(readUsageInfoMeta(usage({ turnTokenTotals: totals })).turnTokenTotals, totals);
+			assert.deepStrictEqual(readUsageInfoMeta(usage({ directTurnTokenTotals: totals })).directTurnTokenTotals, totals);
+		});
+
 		test('drops rows that are not fully formed, and reports nothing when none survive', () => {
 			const meta = readUsageInfoMeta(usage({
 				turnTokenTotals: [
