@@ -9730,7 +9730,7 @@ suite('CopilotAgentSession', () => {
 		assert.deepStrictEqual(usage.usage._meta?.directTurnTokenTotals, [
 			{ model: 'claude-opus-4.6', inputTokens: 20, outputTokens: 0, cachedTokens: 0 },
 			{ model: 'gpt-5', inputTokens: 0, outputTokens: 0, cachedTokens: 7 },
-			{ model: 'summarizer', inputTokens: 200, outputTokens: 0, cachedTokens: 0 },
+			{ model: 'summarizer', inputTokens: 100, outputTokens: 0, cachedTokens: 0 },
 		]);
 	});
 
@@ -12996,7 +12996,7 @@ suite('CopilotAgentSession', () => {
 		]);
 	});
 
-	test('subagent model updates preserve prior usage without charging again', async () => {
+	test('subagent model updates preserve the last known model through model-less usage without charging again', async () => {
 		const { session, mockSession, signals } = await createAgentSession(disposables);
 		session.resetTurnState('turn-parent');
 		mockSession.fire('subagent.started', {
@@ -13005,13 +13005,17 @@ suite('CopilotAgentSession', () => {
 		mockSession.fire('assistant.usage', {
 			model: 'gpt-5.5', inputTokens: 5, outputTokens: 7,
 		}, { agentId: 'agent-1' });
+		mockSession.fire('assistant.usage', {
+			inputTokens: 6, outputTokens: 8,
+		} as SessionEventPayload<'assistant.usage'>['data'], { agentId: 'agent-1' });
 		const childUsage = () => signals.flatMap(signal => signal.kind === 'action'
 			&& signal.action.type === ActionType.ChatUsage && signal.parentToolCallId === 'tc-subagent'
 			? [signal.action.usage] : []);
 		const before = childUsage().at(-1);
+		assert.strictEqual(before?.model, 'gpt-5.5');
 		mockSession.fire('subagent.configured', { model: 'claude-sonnet-4.6', multiTurn: true }, { agentId: 'agent-1' });
 
-		assert.deepStrictEqual(childUsage(), [before, { ...before, model: 'claude-sonnet-4.6' }]);
+		assert.deepStrictEqual(childUsage().slice(-2), [before, { ...before, model: 'claude-sonnet-4.6' }]);
 	});
 
 	test('does not attribute an unknown subagent model to the parent', async () => {
@@ -29422,20 +29426,20 @@ Use the attached image as context.
 		});
 
 		test('reports the accounting turn only for joinable direct root model usage', async () => {
-		const telemetryService = new CapturingTelemetryService();
-		const { session, mockSession } = await createAgentSession(disposables, { telemetryService });
-		const usage = { model: 'model-a', inputTokens: 10, outputTokens: 5 };
-		session.resetTurnState('root');
-		mockSession.fire('assistant.usage', { ...usage, apiCallId: 'root-call' });
-		mockSession.fire('assistant.usage', usage);
-		mockSession.fire('assistant.usage', { ...usage, apiCallId: 'compaction-call', interactionType: 'conversation-compaction' });
-		mockSession.fire('assistant.usage', { ...usage, apiCallId: 'child-call' }, { agentId: 'unmapped' });
-		mockSession.fire('assistant.usage', { ...usage, apiCallId: 'child-without-agent-id', initiator: 'sub-agent' });
-		mockSession.fire('session.idle', {});
-		mockSession.fire('assistant.usage', { ...usage, apiCallId: 'after-idle' });
-		assert.deepStrictEqual(telemetryService.events.filter(event => event.eventName === 'agentHost.modelCallUsageCounted').map(event => event.data), [
-			{ sdkSessionId: mockSession.sessionId, modelCallId: 'root-call', usageCountedInTurnId: 'root' },
-		]);
+			const telemetryService = new CapturingTelemetryService();
+			const { session, mockSession } = await createAgentSession(disposables, { telemetryService });
+			const usage = { model: 'model-a', inputTokens: 10, outputTokens: 5 };
+			session.resetTurnState('root');
+			mockSession.fire('assistant.usage', { ...usage, apiCallId: 'root-call' });
+			mockSession.fire('assistant.usage', usage);
+			mockSession.fire('assistant.usage', { ...usage, apiCallId: 'compaction-call', interactionType: 'conversation-compaction' });
+			mockSession.fire('assistant.usage', { ...usage, apiCallId: 'child-call' }, { agentId: 'unmapped' });
+			mockSession.fire('assistant.usage', { ...usage, apiCallId: 'child-without-agent-id', initiator: 'sub-agent' });
+			mockSession.fire('session.idle', {});
+			mockSession.fire('assistant.usage', { ...usage, apiCallId: 'after-idle' });
+			assert.deepStrictEqual(telemetryService.events.filter(event => event.eventName === 'agentHost.modelCallUsageCounted').map(event => event.data), [
+				{ sdkSessionId: mockSession.sessionId, modelCallId: 'root-call', usageCountedInTurnId: 'root' },
+			]);
 		});
 		test('steering during a Fusion phase hands the in-flight workflow to the steering turn', async () => {
 			const { session, mockSession, signals } = await createAgentSession(disposables);

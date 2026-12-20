@@ -1290,16 +1290,14 @@ export function usageInfoToChatUsage(usage: UsageInfo | undefined, modelDisplayN
 	}
 	const metadata = readUsageInfoMeta(usage);
 	// A child (for example a compaction whose model was not reported) can carry its counts only in the totals
-	// for its own turn. Use them when the inclusive totals are absent, so those counts are not dropped.
+	// for its own turn. Preserve those totals for the cost breakdown, but do not
+	// present them as the current context-window counters.
 	const turnTokenTotals = metadata.turnTokenTotals ?? metadata.directTurnTokenTotals;
-	const fallbackCounters = metadata.turnTokenTotals === undefined && usage?.inputTokens === undefined && usage?.outputTokens === undefined
-		? sumTurnTokenTotals(metadata.directTurnTokenTotals)
-		: undefined;
 	const latestModelCall = metadata.latestModelCall ?? readTimedModelCall(usage);
 	return {
 		kind: 'usage',
-		promptTokens: usage?.inputTokens ?? fallbackCounters?.inputTokens ?? 0,
-		completionTokens: usage?.outputTokens ?? fallbackCounters?.outputTokens ?? 0,
+		promptTokens: usage?.inputTokens ?? 0,
+		completionTokens: usage?.outputTokens ?? 0,
 		copilotCredits: getCopilotCredits(usage),
 		sessionCopilotCredits: getSessionCopilotCredits(usage),
 		...(metadata.copilotUsage?.sessionAiCreditsStatus !== undefined ? { sessionCopilotCreditsStatus: metadata.copilotUsage.sessionAiCreditsStatus } : {}),
@@ -1311,17 +1309,6 @@ export function usageInfoToChatUsage(usage: UsageInfo | undefined, modelDisplayN
 		...(latestModelCall ? { latestModelCall } : {}),
 		...(contextUsage ? { contextUsage: { currentTokens: contextUsage.currentTokens, tokenLimit: contextUsage.tokenLimit } } : {}),
 	};
-}
-
-/** Sums per-model token totals into one set of prompt and completion counters, or `undefined` when there are none. */
-function sumTurnTokenTotals(totals: readonly ITurnTokenTotal[] | undefined): { readonly inputTokens: number; readonly outputTokens: number } | undefined {
-	if (!totals?.length) {
-		return undefined;
-	}
-	return totals.reduce((sum, total) => ({
-		inputTokens: sum.inputTokens + total.inputTokens,
-		outputTokens: sum.outputTokens + total.outputTokens,
-	}), { inputTokens: 0, outputTokens: 0 });
 }
 
 /** The duration and output of the model call a VS Code host's report describes, which can be a subagent's. */

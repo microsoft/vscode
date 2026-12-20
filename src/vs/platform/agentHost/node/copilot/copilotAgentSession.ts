@@ -14307,11 +14307,15 @@ export class CopilotAgentSession extends Disposable {
 				this._rootContextAttributionGeneration++;
 			}
 
+			const isCompactionUsage = e.data.interactionType === 'conversation-compaction';
 			// Fold this model call into the turn's whole-turn per-model totals.
 			// Done once per event, before the usage objects are built, so a
 			// subagent call counts toward the turn under its own model without
-			// being counted twice by the parent and subagent emits below.
-			turn?.addTokenTotals(eventContext.model, eventContext, true);
+			// being counted twice by the parent and subagent emits below. Compaction
+			// usage is counted from compaction_complete instead.
+			if (!isCompactionUsage) {
+				turn?.addTokenTotals(eventContext.model, eventContext, true);
+			}
 			// Usage identifies calls from every Fusion phase, including review phases with no committed message.
 			const fusion = e.data.fusion;
 			if (turn && !isSubagentUsage && !parentToolCallId && fusion?.phaseId && e.data.apiCallId && e.data.interactionType !== 'conversation-compaction') {
@@ -14321,9 +14325,11 @@ export class CopilotAgentSession extends Disposable {
 				}
 			}
 			const directUsage = isUnmappedSubagent ? undefined : this._directUsageFor(parentToolCallId, true);
-			directUsage?.add(eventContext.model, eventContext, copilotUsage?.totalNanoAiu, true);
+			if (!isCompactionUsage) {
+				directUsage?.add(eventContext.model, eventContext, copilotUsage?.totalNanoAiu, true);
+			}
 			// Compaction is counted from compaction_complete only; assistant.usage can report the same work.
-			if (!isUnmappedSubagent && (!isSubagentUsage || parentToolCallId) && e.data.interactionType !== 'conversation-compaction') {
+			if (!isUnmappedSubagent && (!isSubagentUsage || parentToolCallId) && !isCompactionUsage) {
 				this._observeTokenUsage(parentToolCallId, e.id, eventContext.model, 'direct-model', eventContext, e.data.reasoningEffort, e.data.apiCallId);
 				if (turn && !isSubagentUsage && !parentToolCallId && e.data.apiCallId) {
 					this._telemetryReporter.modelCallUsageCounted({ sdkSessionId: wrapper.sessionId, modelCallId: e.data.apiCallId, usageCountedInTurnId: turn.id });
@@ -14424,11 +14430,15 @@ export class CopilotAgentSession extends Disposable {
 			// total to its child session. The SDK's session metrics carry no
 			// per-agent breakdown, so this is the only source for it.
 			if (parentToolCallId) {
+				const previousSubagentUsage = this._lastSubagentUsageByToolCallId.get(parentToolCallId);
 				const scopedTotal = directUsage?.copilotNanoAiu;
 				const subagentCopilotUsage = copilotUsage && scopedTotal !== undefined
 					? { ...copilotUsage, totalNanoAiu: scopedTotal }
 					: undefined;
-				const subagentUsage = buildUsage(eventContext, subagentCopilotUsage, false, parentToolCallId);
+				const subagentUsage = {
+					...buildUsage(eventContext, subagentCopilotUsage, false, parentToolCallId),
+					model: eventContext.model ?? previousSubagentUsage?.model,
+				};
 				this._lastSubagentUsageByToolCallId.set(parentToolCallId, subagentUsage);
 				this._emitAction({
 					type: ActionType.ChatUsage,

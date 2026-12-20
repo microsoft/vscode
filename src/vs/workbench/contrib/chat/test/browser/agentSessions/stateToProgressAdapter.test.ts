@@ -6945,13 +6945,13 @@ suite('stateToProgressAdapter', () => {
 			assert.strictEqual(usageInfoToChatUsage({ inputTokens: 30, outputTokens: 40 })?.modelTotals, undefined);
 		});
 
-		test('falls back to the turn\'s own token totals when a child reports no inclusive totals', () => {
+		test('keeps a child\'s own token totals out of context counters when it reports no inclusive totals', () => {
 			const directTurnTokenTotals = [{ inputTokens: 12, cachedTokens: 5, outputTokens: 34 }];
 
 			assert.deepStrictEqual(usageInfoToChatUsage({ _meta: { directTurnTokenTotals } }), {
 				kind: 'usage',
-				promptTokens: 12,
-				completionTokens: 34,
+				promptTokens: 0,
+				completionTokens: 0,
 				copilotCredits: undefined,
 				sessionCopilotCredits: undefined,
 				promptTokenDetails: undefined,
@@ -6959,7 +6959,7 @@ suite('stateToProgressAdapter', () => {
 			} satisfies IChatUsage);
 		});
 
-		test('sums the turn\'s own token totals across models when falling back', () => {
+		test('keeps multi-model child totals out of context counters', () => {
 			const usage = usageInfoToChatUsage({
 				_meta: {
 					directTurnTokenTotals: [
@@ -6969,7 +6969,7 @@ suite('stateToProgressAdapter', () => {
 				},
 			});
 
-			assert.deepStrictEqual({ promptTokens: usage?.promptTokens, completionTokens: usage?.completionTokens, modelCount: usage?.modelTotals?.length }, { promptTokens: 11, completionTokens: 22, modelCount: 2 });
+			assert.deepStrictEqual({ promptTokens: usage?.promptTokens, completionTokens: usage?.completionTokens, modelCount: usage?.modelTotals?.length }, { promptTokens: 0, completionTokens: 0, modelCount: 2 });
 		});
 
 		test('prefers inclusive totals and reported counters over the turn\'s own token totals', () => {
