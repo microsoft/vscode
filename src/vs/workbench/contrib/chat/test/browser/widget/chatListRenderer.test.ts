@@ -11104,17 +11104,17 @@ suite('ChatListRenderer', () => {
 				const hook = mainWindow.getComputedStyle(sectionHeader, '::after');
 				const open = {
 					pointsDownWhenOpen: pointsDown(),
-					sharesSectionGutter: same(center(chevron, summary), center(sectionChevron, section)) && same(offset(label, summary), offset(sectionLabel, section)),
+					sharesSectionGutter: same(center(chevron, disclosure), center(sectionChevron, section)) && same(offset(label, disclosure), offset(sectionLabel, section)),
 					sharesSectionChevronColor: mainWindow.getComputedStyle(chevron).color === mainWindow.getComputedStyle(sectionChevron).color,
-					stepsUnderLabel: same(offset(section, summary), offset(label, summary)),
-					railUnderChevron: same(parseFloat(rail.marginInlineStart) + parseFloat(rail.borderInlineStartWidth) / 2, center(chevron, summary)),
+					stepsUnderLabel: same(offset(section, disclosure), offset(label, disclosure)),
+					railUnderChevron: same(parseFloat(rail.marginInlineStart) + parseFloat(rail.borderInlineStartWidth) / 2, center(chevron, disclosure)),
 					hookUnderSectionChevron: same(parseFloat(hook.left) + parseFloat(hook.borderLeftWidth) / 2, center(sectionChevron, section)),
 				};
 				container.style.width = '140px';
 				renderer.layout(140);
 				return {
 					...closed, ...open,
-					containedWhenNarrow: summary.scrollWidth <= summary.clientWidth + 1 && same(offset(label, summary), offset(sectionLabel, section)),
+					containedWhenNarrow: summary.scrollWidth <= summary.clientWidth + 1 && same(offset(label, disclosure), offset(sectionLabel, section)),
 				};
 			};
 
@@ -11154,14 +11154,23 @@ suite('ChatListRenderer', () => {
 					renderer.layout(width);
 					renderer.renderElement(node, 0, template);
 					await timeout(0);
-					const summary = template.completedResponseDisclosure?.querySelector<HTMLElement>('summary');
+					const disclosure = template.completedResponseDisclosure;
+					const summary = disclosure?.querySelector<HTMLElement>('summary');
 					const label = summary?.querySelector<HTMLElement>('.monaco-button-mdlabel');
 					const chevron = summary?.querySelector('.chat-collapsible-hover-chevron');
-					assert.ok(summary && label && chevron);
+					assert.ok(disclosure && summary && label && chevron);
 					const style = mainWindow.getComputedStyle(label);
 					const range = mainWindow.document.createRange();
 					range.selectNodeContents(label);
+					const bounds = summary.getBoundingClientRect();
+					const leftInset = label.getBoundingClientRect().left - bounds.left;
+					const rightInset = bounds.right - chevron.getBoundingClientRect().right;
+					disclosure.open = true;
+					const openHeight = summary.getBoundingClientRect().height;
+					disclosure.open = false;
 					snapshots.push({
+						balancedInsets: leftInset > 1 && Math.abs(leftInset - rightInset) < 0.1,
+						stableHeight: bounds.height === openHeight,
 						noWrap: style.whiteSpace === 'nowrap',
 						singleLine: range.getBoundingClientRect().height < fontSize * 1.5,
 						ellipsis: style.textOverflow === 'ellipsis' && style.overflow === 'hidden',
@@ -11173,7 +11182,7 @@ suite('ChatListRenderer', () => {
 					});
 				}
 				assert.deepStrictEqual(snapshots, Array.from({ length: 3 }, () => ({
-					noWrap: true, singleLine: true, ellipsis: true, contained: true, fitsWhenWide: true, chevronContained: true, hasDuration: true, hasFullTextHover: true,
+					balancedInsets: true, stableHeight: true, noWrap: true, singleLine: true, ellipsis: true, contained: true, fitsWhenWide: true, chevronContained: true, hasDuration: true, hasFullTextHover: true,
 				})));
 			});
 		}

@@ -663,9 +663,11 @@
 .interactive-item-container .completed-response-summary {
 	display: flex;
 	align-items: center;
+	box-sizing: border-box;
 	width: fit-content;
 	max-width: 100%;
-	padding: 0;
+	margin-inline-start: calc(-1 * var(--vscode-spacing-size40));
+	padding: 0 var(--vscode-spacing-size40);
 	border-radius: var(--vscode-cornerRadius-small);
 	cursor: pointer;
 	font-variant-numeric: tabular-nums;
@@ -674,7 +676,7 @@
 
 	> .monaco-button.monaco-icon-button {
 		margin-left: 0;
-		padding-left: 0;
+		padding-inline: 0;
 	}
 
 	> .monaco-button .monaco-button-mdlabel {
@@ -701,6 +703,7 @@
 	display: inline-flex;
 	align-items: center;
 	justify-content: center;
+	margin-right: 0;
 	width: var(--vscode-codiconFontSize-compact);
 	height: var(--vscode-codiconFontSize-compact);
 	font-size: var(--vscode-codiconFontSize-compact);
@@ -718,7 +721,7 @@
 }
 
 .interactive-item-container .completed-response-disclosure[open] .completed-response-summary {
-	padding-bottom: var(--vscode-spacing-size80);
+	margin-bottom: var(--vscode-spacing-size80);
 }
 
 .interactive-item-container .completed-response-disclosure > :last-child,
