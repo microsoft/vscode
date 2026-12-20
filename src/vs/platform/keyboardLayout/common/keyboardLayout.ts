@@ -26,6 +26,8 @@ export interface ILinuxKeyMapping {
 	withShift: string;
 	withAltGr: string;
 	withShiftAltGr: string;
+	/** ISO_Level5_Shift (e.g. Neo Mod4) has no corresponding KeyboardEvent modifier flag. */
+	withLevel5?: string;
 }
 export interface ILinuxKeyboardMapping {
 	[code: string]: ILinuxKeyMapping;
