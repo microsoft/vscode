@@ -634,6 +634,21 @@ export class SessionCustomizationDiscovery extends Disposable {
 
 
 	public async discover(client: CopilotClient, token: CancellationToken, sessionPlugins?: SessionPluginInventory): Promise<readonly SessionDiscoveredCustomization[]> {
+		throwIfCancelled(token);
+		// A session can outlive its worktree. Each discovery RPC would otherwise
+		// ask the runtime to find a Git root in the deleted directory.
+		const [workspace] = this._workingDirectories;
+		if (this._workingDirectories.length === 1 && workspace.scheme === Schemas.file) {
+			const missing = await raceCancellationError(this._fileService.stat(workspace).then(stat => !stat.isDirectory, error => {
+				const result = toFileOperationResult(error);
+				return result === FileOperationResult.FILE_NOT_FOUND || result === FileOperationResult.FILE_NOT_DIRECTORY;
+			}), token);
+			if (missing) {
+				this._discoveryPaths = undefined;
+				return [];
+			}
+		}
+
 		await this.writeCustomizationDiscoveryDebugLog({
 			method: 'discover',
 			workingDirectories: this._workingDirectories.map(d => d.toString()),

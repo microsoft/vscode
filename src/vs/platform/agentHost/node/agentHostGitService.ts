@@ -1822,6 +1822,13 @@ export class AgentHostGitService implements IAgentHostGitService {
 			return undefined;
 		}
 
+		// A checkout removed outside the agent host can still have a cached root.
+		// Forget it before probing so a recreated checkout is discovered normally.
+		if (await this._isMissingDirectory(repositoryRoot.fsPath)) {
+			await this._forgetRepositoryRoots(repositoryRoot);
+			return undefined;
+		}
+
 		// Run all probes in parallel. Each handles its own errors and returns
 		// undefined on failure so we can populate fields independently.
 		// `origin/HEAD` is always probed: besides the fallback base branch, it

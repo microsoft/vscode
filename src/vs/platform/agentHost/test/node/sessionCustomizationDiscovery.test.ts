@@ -112,6 +112,29 @@ suite('SessionCustomizationDiscovery', () => {
 		return directory?.type === CustomizationType.Directory ? directory.load : undefined;
 	}
 
+	test('skips runtime discovery while a worktree is missing and resumes when it returns', async () => {
+		const files = createInMemoryFileService(disposables, Schemas.file);
+		const checkout = URI.file('/checkout');
+		const discovery = disposables.add(new SessionCustomizationDiscovery([checkout], userHome, URI.file, files, new NullLogService(), configurationService, new TestCopilotHomeService(userHome)));
+		let calls = 0;
+		const client = hookDiscoveryClient(async () => {
+			calls++;
+			return { hooks: [], warnings: [], errors: [] };
+		});
+		const discover = () => discovery.discover(client, CancellationToken.None);
+
+		await files.createFolder(checkout);
+		await discover();
+		assert.strictEqual(calls, 1);
+		await files.del(checkout);
+		assert.deepStrictEqual(await discover(), []);
+		assert.deepStrictEqual(await discover(), []);
+		assert.strictEqual(calls, 1);
+		await files.createFolder(checkout);
+		await discover();
+		assert.strictEqual(calls, 2);
+	});
+
 	test('groups discovered customizations by parent folder', async () => {
 		await seed('/workspace/.github/agents/one.agent.md', '---\nmodel-policy: required\nvscode:\n  welcome-message: Hello\n---\n');
 		await seed('/workspace/.github/agents/two.agent.md', '---\nreasoning-effort: medium\n---\n');
