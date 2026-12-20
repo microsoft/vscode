@@ -6945,6 +6945,42 @@ suite('stateToProgressAdapter', () => {
 			assert.strictEqual(usageInfoToChatUsage({ inputTokens: 30, outputTokens: 40 })?.modelTotals, undefined);
 		});
 
+		test('falls back to the turn\'s own token totals when a child reports no inclusive totals', () => {
+			const directTurnTokenTotals = [{ inputTokens: 12, cachedTokens: 5, outputTokens: 34 }];
+
+			assert.deepStrictEqual(usageInfoToChatUsage({ _meta: { directTurnTokenTotals } }), {
+				kind: 'usage',
+				promptTokens: 12,
+				completionTokens: 34,
+				copilotCredits: undefined,
+				sessionCopilotCredits: undefined,
+				promptTokenDetails: undefined,
+				modelTotals: directTurnTokenTotals,
+			} satisfies IChatUsage);
+		});
+
+		test('sums the turn\'s own token totals across models when falling back', () => {
+			const usage = usageInfoToChatUsage({
+				_meta: {
+					directTurnTokenTotals: [
+						{ model: 'claude-opus-4.8', inputTokens: 10, cachedTokens: 2, outputTokens: 20 },
+						{ inputTokens: 1, cachedTokens: 0, outputTokens: 2 },
+					],
+				},
+			});
+
+			assert.deepStrictEqual({ promptTokens: usage?.promptTokens, completionTokens: usage?.completionTokens, modelCount: usage?.modelTotals?.length }, { promptTokens: 11, completionTokens: 22, modelCount: 2 });
+		});
+
+		test('prefers inclusive totals and reported counters over the turn\'s own token totals', () => {
+			const turnTokenTotals = [{ model: 'claude-opus-4.8', inputTokens: 110, cachedTokens: 4, outputTokens: 220 }];
+			const directTurnTokenTotals = [{ model: 'claude-opus-4.8', inputTokens: 10, cachedTokens: 1, outputTokens: 20 }];
+
+			const usage = usageInfoToChatUsage({ inputTokens: 30, outputTokens: 40, _meta: { turnTokenTotals, directTurnTokenTotals } });
+
+			assert.deepStrictEqual({ promptTokens: usage?.promptTokens, completionTokens: usage?.completionTokens, modelTotals: usage?.modelTotals }, { promptTokens: 30, completionTokens: 40, modelTotals: turnTokenTotals });
+		});
+
 		test('renders compacted context attribution identically to the full provider breakdown', () => {
 			const attribution = {
 				totalTokens: 20_000,
