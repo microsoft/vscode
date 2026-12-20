@@ -10,6 +10,14 @@ import { localize } from '../../../nls.js';
 import { NativeParsedArgs } from '../common/argv.js';
 import { ErrorReporter, NATIVE_CLI_COMMANDS, OPTIONS, parseArgs } from './argv.js';
 
+/**
+ * Validates a `--goto` argument in the format `FILE(:LINE(:CHARACTER))`.
+ * The optional prefix accepts Windows extended-length and device paths (`\\?\`, `\\.\`, `//?/`) (#348552).
+ */
+export function isValidGotoArgument(arg: string): boolean {
+	return /^(?:[\\/]{2}[?.][\\/])?(\w:)?[^:]+(:\d*){0,2}:?$/.test(arg);
+}
+
 function parseAndValidate(cmdLineArgs: string[], reportWarnings: boolean): NativeParsedArgs {
 	const onMultipleValues = (id: string, val: string) => {
 		console.warn(localize('multipleValues', "Option '{0}' is defined more than once. Using value '{1}'.", id, val));
@@ -43,7 +51,7 @@ function parseAndValidate(cmdLineArgs: string[], reportWarnings: boolean): Nativ
 
 	const args = parseArgs(cmdLineArgs, OPTIONS, reportWarnings ? errorReporter : undefined);
 	if (args.goto) {
-		args._.forEach(arg => assert(/^(?:[\\/]{2}[?.][\\/])?(\w:)?[^:]+(:\d*){0,2}:?$/.test(arg), localize('gotoValidation', "Arguments in `--goto` mode should be in the format of `FILE(:LINE(:CHARACTER))`.")));
+		args._.forEach(arg => assert(isValidGotoArgument(arg), localize('gotoValidation', "Arguments in `--goto` mode should be in the format of `FILE(:LINE(:CHARACTER))`.")));
 	}
 
 	return args;
