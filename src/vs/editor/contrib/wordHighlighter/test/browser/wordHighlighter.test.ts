@@ -435,12 +435,116 @@ suite('WordHighlighterContribution', () => {
 			model.setValue('foo()?');
 			editor.setPosition(new Position(1, 6));
 
-			store.add(services.get(ILanguageFeaturesService).documentHighlightProvider.register('*', new TextualDocumentHighlightProvider()));
+			const textualProvider = new TextualDocumentHighlightProvider();
+			let calls = 0;
+			const provideDocumentHighlights = textualProvider.provideDocumentHighlights.bind(textualProvider);
+			textualProvider.provideDocumentHighlights = (targetModel, position, token) => {
+				calls++;
+				return provideDocumentHighlights(targetModel, position, token);
+			};
+			store.add(services.get(ILanguageFeaturesService).documentHighlightProvider.register('*', textualProvider));
 
 			contribution.wordHighlighter?.trigger();
 			await timeout(0);
 
-			assert.strictEqual(contribution.saveViewState(), false);
+			const query = Reflect.get(contribution.wordHighlighter!.constructor, 'query');
+			assert.deepStrictEqual(
+				{ calls, hasHighlights: contribution.saveViewState(), query },
+				{ calls: 0, hasHighlights: false, query: null }
+			);
+		});
+	});
+
+	test('re-queries providers when moving across adjacent punctuation ranges', async () => {
+		await withHighlighter({}, async (editor, contribution, services) => {
+			const model = editor.getModel();
+			model.setValue('foo()?;');
+			editor.setPosition(new Position(1, 6));
+
+			const calls: number[] = [];
+			store.add(services.get(ILanguageFeaturesService).documentHighlightProvider.register('*', {
+				provideDocumentHighlights: (_model, position) => {
+					calls.push(position.column);
+					return position.column === 6
+						? [{ range: new Range(1, 6, 1, 7), kind: DocumentHighlightKind.Read }]
+						: [];
+				}
+			}));
+
+			contribution.wordHighlighter?.trigger();
+			await timeout(0);
+			assert.deepStrictEqual({ calls: [...calls], hasHighlights: contribution.saveViewState() }, { calls: [6], hasHighlights: true });
+
+			editor.setPosition(new Position(1, 7));
+			contribution.wordHighlighter?.trigger();
+			await timeout(0);
+
+			assert.deepStrictEqual({ calls, hasHighlights: contribution.saveViewState() }, { calls: [6, 7], hasHighlights: false });
+		});
+	});
+
+	test('queries a wildcard semantic provider registered before the textual provider at a non-word position', async () => {
+		await withHighlighter({}, async (editor, contribution, services) => {
+			const model = editor.getModel();
+			model.setValue('foo()?');
+			editor.setPosition(new Position(1, 6));
+
+			let semanticCalls = 0;
+			let textualCalls = 0;
+			const providers = services.get(ILanguageFeaturesService).documentHighlightProvider;
+			store.add(providers.register('*', {
+				provideDocumentHighlights: () => {
+					semanticCalls++;
+					return [{ range: new Range(1, 6, 1, 7), kind: DocumentHighlightKind.Read }];
+				}
+			}));
+			const textualProvider = new TextualDocumentHighlightProvider();
+			const provideDocumentHighlights = textualProvider.provideDocumentHighlights.bind(textualProvider);
+			textualProvider.provideDocumentHighlights = (targetModel, position, token) => {
+				textualCalls++;
+				return provideDocumentHighlights(targetModel, position, token);
+			};
+			store.add(providers.register('*', textualProvider));
+
+			contribution.wordHighlighter?.trigger();
+			await timeout(0);
+
+			assert.deepStrictEqual({ semanticCalls, textualCalls, hasHighlights: contribution.saveViewState() }, { semanticCalls: 1, textualCalls: 0, hasHighlights: true });
+		});
+	});
+
+	test('queries a wildcard multi-document semantic provider registered before the textual provider at a non-word position', async () => {
+		await withHighlighter({ occurrencesHighlight: 'multiFile' }, async (editor, contribution, services) => {
+			const model = editor.getModel();
+			model.setValue('foo()?');
+			editor.setPosition(new Position(1, 6));
+			const otherModel = store.add(services.get(IModelService).createModel('bar', null));
+			store.add(instantiateTestCodeEditor(services, otherModel));
+
+			let semanticCalls = 0;
+			let textualCalls = 0;
+			const multiProviders = services.get(ILanguageFeaturesService).multiDocumentHighlightProvider;
+			store.add(multiProviders.register('*', {
+				selector: '*',
+				provideMultiDocumentHighlights: () => {
+					semanticCalls++;
+					const result = new ResourceMap<DocumentHighlight[]>();
+					result.set(model.uri, [{ range: new Range(1, 6, 1, 7), kind: DocumentHighlightKind.Read }]);
+					return result;
+				}
+			}));
+			const textualProvider = new TextualDocumentHighlightProvider();
+			const provideMultiDocumentHighlights = textualProvider.provideMultiDocumentHighlights.bind(textualProvider);
+			textualProvider.provideMultiDocumentHighlights = (primaryModel, position, otherModels, token) => {
+				textualCalls++;
+				return provideMultiDocumentHighlights(primaryModel, position, otherModels, token);
+			};
+			store.add(multiProviders.register('*', textualProvider));
+
+			contribution.wordHighlighter?.trigger();
+			await timeout(0);
+
+			assert.deepStrictEqual({ semanticCalls, textualCalls, hasHighlights: contribution.saveViewState() }, { semanticCalls: 1, textualCalls: 0, hasHighlights: true });
 		});
 	});
 

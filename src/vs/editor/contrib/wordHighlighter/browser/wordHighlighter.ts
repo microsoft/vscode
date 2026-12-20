@@ -43,8 +43,10 @@ import { TextualDocumentHighlightProvider, TextualMultiDocumentHighlightFeature 
 
 const ctxHasWordHighlights = new RawContextKey<boolean>('hasWordHighlights', false);
 
-export function getOccurrencesAtPosition(registry: LanguageFeatureRegistry<DocumentHighlightProvider>, model: ITextModel, position: Position, token: CancellationToken, mergeProviders: boolean): Promise<ResourceMap<DocumentHighlight[]> | null | undefined> {
-	const orderedByScore = registry.ordered(model);
+export function getOccurrencesAtPosition(registry: LanguageFeatureRegistry<DocumentHighlightProvider>, model: ITextModel, position: Position, token: CancellationToken, mergeProviders: boolean, excludeTextualProviders = false): Promise<ResourceMap<DocumentHighlight[]> | null | undefined> {
+	const orderedByScore = excludeTextualProviders
+		? registry.ordered(model).filter(provider => !(provider instanceof TextualDocumentHighlightProvider))
+		: registry.ordered(model);
 	if (mergeProviders) {
 		const providers = orderedByScore.filter(provider => !(provider instanceof TextualDocumentHighlightProvider));
 		return Promise.all((providers.length > 0 ? providers : orderedByScore).map(async provider => {
@@ -88,8 +90,10 @@ function mergeHighlights(results: DocumentHighlight[][]): DocumentHighlight[] {
 	});
 }
 
-export function getOccurrencesAcrossMultipleModels(registry: LanguageFeatureRegistry<MultiDocumentHighlightProvider>, model: ITextModel, position: Position, token: CancellationToken, otherModels: ITextModel[]): Promise<ResourceMap<DocumentHighlight[]> | null | undefined> {
-	const orderedByScore = registry.ordered(model);
+export function getOccurrencesAcrossMultipleModels(registry: LanguageFeatureRegistry<MultiDocumentHighlightProvider>, model: ITextModel, position: Position, token: CancellationToken, otherModels: ITextModel[], excludeTextualProviders = false): Promise<ResourceMap<DocumentHighlight[]> | null | undefined> {
+	const orderedByScore = excludeTextualProviders
+		? registry.ordered(model).filter(provider => !(provider instanceof TextualDocumentHighlightProvider))
+		: registry.ordered(model);
 
 	// in order of score ask the occurrences provider
 	// until someone response with a good result
@@ -116,6 +120,7 @@ interface IWordHighlighterQuery {
 	modelInfo: {
 		modelURI: URI;
 		selection: Selection;
+		isWordQuery: boolean;
 	} | null;
 }
 
@@ -178,15 +183,17 @@ class SemanticOccurenceAtPositionRequest extends OccurenceAtPositionRequest {
 
 	private readonly _mergeProviders: boolean;
 	private readonly _providers: LanguageFeatureRegistry<DocumentHighlightProvider>;
+	private readonly _excludeTextualProviders: boolean;
 
-	constructor(model: ITextModel, selection: Selection, wordSeparators: string, providers: LanguageFeatureRegistry<DocumentHighlightProvider>, mergeProviders: boolean) {
+	constructor(model: ITextModel, selection: Selection, wordSeparators: string, providers: LanguageFeatureRegistry<DocumentHighlightProvider>, mergeProviders: boolean, excludeTextualProviders: boolean) {
 		super(model, selection, wordSeparators);
 		this._providers = providers;
 		this._mergeProviders = mergeProviders;
+		this._excludeTextualProviders = excludeTextualProviders;
 	}
 
 	protected _compute(model: ITextModel, selection: Selection, wordSeparators: string, token: CancellationToken): Promise<ResourceMap<DocumentHighlight[]>> {
-		return getOccurrencesAtPosition(this._providers, model, selection.getPosition(), token, this._mergeProviders).then(value => {
+		return getOccurrencesAtPosition(this._providers, model, selection.getPosition(), token, this._mergeProviders, this._excludeTextualProviders).then(value => {
 			if (!value) {
 				return new ResourceMap<DocumentHighlight[]>();
 			}
@@ -198,15 +205,17 @@ class SemanticOccurenceAtPositionRequest extends OccurenceAtPositionRequest {
 class MultiModelOccurenceRequest extends OccurenceAtPositionRequest {
 	private readonly _providers: LanguageFeatureRegistry<MultiDocumentHighlightProvider>;
 	private readonly _otherModels: ITextModel[];
+	private readonly _excludeTextualProviders: boolean;
 
-	constructor(model: ITextModel, selection: Selection, wordSeparators: string, providers: LanguageFeatureRegistry<MultiDocumentHighlightProvider>, otherModels: ITextModel[]) {
+	constructor(model: ITextModel, selection: Selection, wordSeparators: string, providers: LanguageFeatureRegistry<MultiDocumentHighlightProvider>, otherModels: ITextModel[], excludeTextualProviders: boolean) {
 		super(model, selection, wordSeparators);
 		this._providers = providers;
 		this._otherModels = otherModels;
+		this._excludeTextualProviders = excludeTextualProviders;
 	}
 
 	protected override _compute(model: ITextModel, selection: Selection, wordSeparators: string, token: CancellationToken): Promise<ResourceMap<DocumentHighlight[]>> {
-		return getOccurrencesAcrossMultipleModels(this._providers, model, selection.getPosition(), token, this._otherModels).then(value => {
+		return getOccurrencesAcrossMultipleModels(this._providers, model, selection.getPosition(), token, this._otherModels, this._excludeTextualProviders).then(value => {
 			if (!value) {
 				return new ResourceMap<DocumentHighlight[]>();
 			}
@@ -216,12 +225,12 @@ class MultiModelOccurenceRequest extends OccurenceAtPositionRequest {
 }
 
 
-function computeOccurencesAtPosition(registry: LanguageFeatureRegistry<DocumentHighlightProvider>, model: ITextModel, selection: Selection, wordSeparators: string, mergeProviders: boolean): IOccurenceAtPositionRequest {
-	return new SemanticOccurenceAtPositionRequest(model, selection, wordSeparators, registry, mergeProviders);
+function computeOccurencesAtPosition(registry: LanguageFeatureRegistry<DocumentHighlightProvider>, model: ITextModel, selection: Selection, wordSeparators: string, mergeProviders: boolean, excludeTextualProviders: boolean): IOccurenceAtPositionRequest {
+	return new SemanticOccurenceAtPositionRequest(model, selection, wordSeparators, registry, mergeProviders, excludeTextualProviders);
 }
 
-function computeOccurencesMultiModel(registry: LanguageFeatureRegistry<MultiDocumentHighlightProvider>, model: ITextModel, selection: Selection, wordSeparators: string, otherModels: ITextModel[]): IOccurenceAtPositionRequest {
-	return new MultiModelOccurenceRequest(model, selection, wordSeparators, registry, otherModels);
+function computeOccurencesMultiModel(registry: LanguageFeatureRegistry<MultiDocumentHighlightProvider>, model: ITextModel, selection: Selection, wordSeparators: string, otherModels: ITextModel[], excludeTextualProviders: boolean): IOccurenceAtPositionRequest {
+	return new MultiModelOccurenceRequest(model, selection, wordSeparators, registry, otherModels, excludeTextualProviders);
 }
 
 registerModelAndPositionCommand('_executeDocumentHighlights', async (accessor, model, position) => {
@@ -693,6 +702,7 @@ class WordHighlighter {
 
 	private async _run(multiFileConfigChange?: boolean, delay?: number): Promise<void> {
 
+		const previousQueryWasWord = WordHighlighter.query?.modelInfo?.isWordQuery ?? false;
 		const hasTextFocus = this.editor.hasTextFocus();
 		if (!hasTextFocus) { // new nb cell scrolled in, didChangeModel fires
 			if (!WordHighlighter.query) { // no previous query, nothing to highlight off of
@@ -730,6 +740,7 @@ class WordHighlighter {
 				modelInfo: {
 					modelURI: this.model.uri,
 					selection: editorSelection,
+					isWordQuery,
 				}
 			};
 		}
@@ -741,7 +752,7 @@ class WordHighlighter {
 			// case d)
 
 			// check if the new queried word is contained in the range of a stored decoration for this model
-			if (!multiFileConfigChange) {
+			if (!multiFileConfigChange && previousQueryWasWord && WordHighlighter.query.modelInfo?.isWordQuery) {
 				const currentModelDecorationRanges = this.decorations.getRanges();
 				for (const storedRange of currentModelDecorationRanges) {
 					if (storedRange.containsPosition(this.editor.getPosition())) {
@@ -769,7 +780,7 @@ class WordHighlighter {
 
 			const queryModelRef = await this.textModelService.createModelReference(WordHighlighter.query.modelInfo.modelURI);
 			try {
-				this.workerRequest = this.computeWithModel(queryModelRef.object.textEditorModel, WordHighlighter.query.modelInfo.selection, otherModelsToHighlight);
+				this.workerRequest = this.computeWithModel(queryModelRef.object.textEditorModel, WordHighlighter.query.modelInfo.selection, otherModelsToHighlight, !WordHighlighter.query.modelInfo.isWordQuery);
 				this.workerRequest?.result.then(data => {
 					if (myRequestId === this.workerRequestTokenId) {
 						this.workerRequestCompleted = true;
@@ -795,7 +806,7 @@ class WordHighlighter {
 
 			const queryModelRef = await this.textModelService.createModelReference(WordHighlighter.query.modelInfo.modelURI);
 			try {
-				this.workerRequest = this.computeWithModel(queryModelRef.object.textEditorModel, WordHighlighter.query.modelInfo.selection, [this.model]);
+				this.workerRequest = this.computeWithModel(queryModelRef.object.textEditorModel, WordHighlighter.query.modelInfo.selection, [this.model], !WordHighlighter.query.modelInfo.isWordQuery);
 				this.workerRequest?.result.then(data => {
 					if (myRequestId === this.workerRequestTokenId) {
 						this.workerRequestCompleted = true;
@@ -811,11 +822,11 @@ class WordHighlighter {
 		}
 	}
 
-	private computeWithModel(model: ITextModel, selection: Selection, otherModels: ITextModel[]): IOccurenceAtPositionRequest | null {
+	private computeWithModel(model: ITextModel, selection: Selection, otherModels: ITextModel[], excludeTextualProviders: boolean): IOccurenceAtPositionRequest | null {
 		if (!otherModels.length) {
-			return computeOccurencesAtPosition(this.providers, model, selection, this.editor.getOption(EditorOption.wordSeparators), this.occurrencesHighlightFromAllProvidersEnablement);
+			return computeOccurencesAtPosition(this.providers, model, selection, this.editor.getOption(EditorOption.wordSeparators), this.occurrencesHighlightFromAllProvidersEnablement, excludeTextualProviders);
 		} else {
-			return computeOccurencesMultiModel(this.multiDocumentProviders, model, selection, this.editor.getOption(EditorOption.wordSeparators), otherModels);
+			return computeOccurencesMultiModel(this.multiDocumentProviders, model, selection, this.editor.getOption(EditorOption.wordSeparators), otherModels, excludeTextualProviders);
 		}
 	}
 
