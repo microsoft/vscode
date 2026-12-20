@@ -131,6 +131,55 @@ suite('Sessions - Workbench', () => {
 		]);
 	});
 
+	test('constrains main container height to the visual viewport for phone and tablet classes only', () => {
+		const viewportClasses: readonly ('phone' | 'tablet' | 'desktop')[] = ['phone', 'tablet', 'desktop'];
+		const results = viewportClasses.map(viewportClass => {
+			const fakeWindow: { document: { body: object }; visualViewport: { height: number }; window?: object } = {
+				document: { body: {} },
+				visualViewport: { height: 860 },
+			};
+			fakeWindow.window = fakeWindow;
+			const mainContainer = document.createElement('div');
+			let laidOutDimension: { width: number; height: number } | undefined;
+			const workbench: { layout(): void } = Object.assign(Object.create(Workbench.prototype), {
+				parent: {
+					clientWidth: 800,
+					clientHeight: 1280,
+					ownerDocument: { defaultView: fakeWindow },
+				},
+				mainContainer,
+				mainWindowFullscreen: false,
+				_previousViewportClass: viewportClass,
+				layoutPolicy: {
+					update: () => { },
+					viewportClass: { get: () => viewportClass },
+				},
+				isModernUICompact: () => false,
+				logService: { trace: () => { } },
+				_layoutGrid: () => { },
+				_attachSidePane: () => { },
+				_layoutSidePane: () => { },
+				layoutMobileSidebar: () => { },
+				handleContainerDidLayout: (_container: HTMLElement, dimension: { width: number; height: number }) => {
+					laidOutDimension = { width: dimension.width, height: dimension.height };
+				},
+			});
+			workbench.layout();
+			return {
+				viewportClass,
+				width: laidOutDimension?.width,
+				height: laidOutDimension?.height,
+				styleHeight: mainContainer.style.height,
+				phoneLayout: mainContainer.classList.contains('phone-layout'),
+			};
+		});
+		assert.deepStrictEqual(results, [
+			{ viewportClass: 'phone', width: 800, height: 860, styleHeight: '860px', phoneLayout: true },
+			{ viewportClass: 'tablet', width: 800, height: 860, styleHeight: '860px', phoneLayout: false },
+			{ viewportClass: 'desktop', width: 800, height: 1280, styleHeight: '1280px', phoneLayout: false },
+		]);
+	});
+
 	// Real Workbench methods invoked against a prototype-chained fake harness so
 	// the protected layout hooks dispatch to the base (grid) or DesktopWorkbench
 	// (docked) override, exactly as at runtime.
