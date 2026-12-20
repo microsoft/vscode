@@ -1639,7 +1639,7 @@ export class SessionsList extends Disposable implements ISessionsList {
 		const focusedGroupContext = SessionsListFocusedGroupContext.bindTo(listContextKeyService);
 		this.focusedChatCanMoveUpContext = SessionChatItemCanMoveUpContext.bindTo(listContextKeyService);
 		this.focusedChatCanMoveDownContext = SessionChatItemCanMoveDownContext.bindTo(listContextKeyService);
-		this.tree.updateOptions({ indent: 0, defaultIndent: 0, expandOnDoubleClick: false });
+		this.tree.updateOptions({ indent: 0, defaultIndent: 0, expandOnDoubleClick: element => isSessionGroupItem(element) });
 		// Row CSS owns the hierarchy indent, including `workbench.tree.indent`. Keep the tree from also padding twisties away from their titles.
 		treeDisposables.add(this.tree.onDidUpdateOptions(options => {
 			if (options.indent !== 0) {
@@ -1737,7 +1737,7 @@ export class SessionsList extends Disposable implements ISessionsList {
 			this.focusedChatCanMoveDownContext.reset();
 		}));
 
-		// Double-clicking a workspace row edits its workspace, and a custom group's row edits or renames the group
+		// Double-clicking a workspace row edits its workspace
 		this._register(this.tree.onMouseDblClick(({ element, browserEvent }) => {
 			// A double-click on a header's inline action or its rename box is not one on the header
 			if (!element || DOM.isHTMLElement(browserEvent.target) && browserEvent.target.closest('.monaco-toolbar, .monaco-action-bar, input')) {
@@ -1745,12 +1745,6 @@ export class SessionsList extends Disposable implements ISessionsList {
 			}
 			if (isSessionSection(element) && element.workspace?.known && this.canOpenWorkspaceEditor()) {
 				this.commandService.executeCommand(EDIT_SESSION_WORKSPACE_COMMAND_ID, element.workspace.uri, 'sessionsList' satisfies SessionWorkspaceActionSource);
-			} else if (isSessionGroupItem(element) && !element.comparison) {
-				if (this.canOpenWorkspaceEditor()) {
-					this.commandService.executeCommand(EDIT_SESSION_GROUP_COMMAND_ID, element.group.id, 'sessionsList' satisfies SessionWorkspaceActionSource);
-				} else if (this.appearanceCustomization.enabled) {
-					this.beginRenameGroup(element.group.id);
-				}
 			}
 		}));
 		const openNotification = async (element: ISessionPlaceholder) => {
