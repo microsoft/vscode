@@ -297,7 +297,7 @@ const DELETE_BUTTON: IQuickInputButton = {
  */
 const RENAME_BUTTON: IQuickInputButton = {
 	tooltip: localize('rename', "Move and/or Rename"),
-	iconClass: ThemeIcon.asClassName(Codicon.replace),
+	iconClass: ThemeIcon.asClassName(Codicon.edit),
 };
 
 /**
