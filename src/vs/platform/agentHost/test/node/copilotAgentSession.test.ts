@@ -10393,8 +10393,7 @@ suite('CopilotAgentSession', () => {
 		});
 	});
 
-
-	test('does not carry pending root compaction usage across a turn reset', async () => {
+	test('does not carry pending root compaction usage across a cancelled turn and reset', async () => {
 		const { session, mockSession, signals } = await createAgentSession(disposables);
 
 		session.resetTurnState('turn-before-compaction-reset');
@@ -10405,7 +10404,7 @@ suite('CopilotAgentSession', () => {
 			copilotUsage: { totalNanoAiu: 300_000_000 },
 			interactionType: 'conversation-compaction',
 		} as unknown as SessionEventPayload<'assistant.usage'>['data']);
-
+		session.cancelTurnBeforeSend();
 		session.resetTurnState('turn-after-compaction-reset');
 		mockSession.fire('assistant.usage', {
 			model: 'gpt-5.5',
@@ -10426,7 +10425,7 @@ suite('CopilotAgentSession', () => {
 		assert.deepStrictEqual({
 			model: usage?.model,
 			turnTokens: meta?.turnTokenTotals,
-		directTokens: meta?.directTurnTokenTotals,
+			directTokens: meta?.directTurnTokenTotals,
 			credits: meta?.copilotUsage?.totalNanoAiu,
 			directCredits: meta?.directCopilotUsage?.totalNanoAiu,
 		}, {
@@ -15543,7 +15542,6 @@ suite('CopilotAgentSession', () => {
 		assert.deepStrictEqual(meta?.directCopilotUsage, { totalNanoAiu: 5_100_000_000 });
 		assert.strictEqual(meta?.copilotUsage?.totalNanoAiu, 5_100_000_000);
 	});
-
 
 	test('preserves pending background child compaction usage across a root turn reset', async () => {
 		const { session, mockSession, signals } = await createAgentSession(disposables);
