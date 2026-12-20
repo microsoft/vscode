@@ -9,7 +9,7 @@ import { joinPath } from '../../../../../base/common/resources.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { mock } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
-import { IBulkEditService } from '../../../../../editor/browser/services/bulkEditService.js';
+import { IBulkEditService, ResourceFileEdit } from '../../../../../editor/browser/services/bulkEditService.js';
 import { IClipboardService } from '../../../../../platform/clipboard/common/clipboardService.js';
 import { TestClipboardService } from '../../../../../platform/clipboard/test/common/testClipboardService.js';
 import { CommandsRegistry } from '../../../../../platform/commands/common/commands.js';
@@ -17,11 +17,15 @@ import { TestConfigurationService } from '../../../../../platform/configuration/
 import { FileOperationError, FileOperationResult, IFileService } from '../../../../../platform/files/common/files.js';
 import { INotificationService } from '../../../../../platform/notification/common/notification.js';
 import { IHostService } from '../../../../services/host/browser/host.js';
+import { IWorkingCopyFileService } from '../../../../services/workingCopy/common/workingCopyFileService.js';
+import { IDialogService } from '../../../../../platform/dialogs/common/dialogs.js';
+import { IWorkspaceContextService } from '../../../../../platform/workspace/common/workspace.js';
+import { stub } from 'sinon';
 import { IViewsService } from '../../../../services/views/common/viewsService.js';
 import { workbenchInstantiationService } from '../../../../test/browser/workbenchTestServices.js';
-import { NullFilesConfigurationService } from '../../../../test/common/workbenchTestServices.js';
+import { createFileStat, NullFilesConfigurationService } from '../../../../test/common/workbenchTestServices.js';
 import { ExplorerService } from '../../browser/explorerService.js';
-import { cutFileHandler, incrementFileName, NEW_FILE_COMMAND_ID, pasteFileHandler } from '../../browser/fileActions.js';
+import { copyFileHandler, cutFileHandler, deleteFileHandler, findValidPasteFileTarget, incrementFileName, NEW_FILE_COMMAND_ID, pasteFileHandler } from '../../browser/fileActions.js';
 import { IExplorerService, IExplorerView } from '../../browser/files.js';
 import { ExplorerItem } from '../../common/explorerModel.js';
 
@@ -54,6 +58,38 @@ suite('Files - Paste', () => {
 		await instantiationService.invokeFunction(pasteFileHandler);
 
 		assert.deepStrictEqual(notification.args, [[error.message]]);
+	});
+
+	test('pasting a copied folder onto itself creates a sibling copy instead of a nested folder', async () => {
+		const configurationService = new TestConfigurationService({ explorer: { incrementalNaming: 'simple', confirmUndo: 'default' } });
+		const instantiationService = workbenchInstantiationService({ configurationService: () => configurationService }, disposables);
+		const folder = URI.file('/workspace/foo');
+		const fileService = instantiationService.get(IFileService);
+		stub(fileService, 'stat').callsFake(async uri => createFileStat(uri, false, false, true));
+		stub(fileService, 'exists').callsFake(async uri => uri.path === '/workspace/foo');
+		const clipboardService = new TestClipboardService();
+		await clipboardService.writeResources([folder]);
+		instantiationService.stub(IClipboardService, clipboardService);
+		const applied: ResourceFileEdit[] = [];
+		instantiationService.stub(IExplorerService, new class extends mock<IExplorerService>() {
+			override hasViewFocus(): boolean { return false; }
+			override getEditable(): undefined { return undefined; }
+			override findClosest(): null { return null; }
+			override async select(): Promise<void> { }
+			override async setToCopy(): Promise<void> { }
+			override async applyBulkEdit(edit: ResourceFileEdit[]): Promise<void> { applied.push(...edit); }
+		});
+		const notification = instantiationService.spy(INotificationService, 'error');
+
+		await instantiationService.invokeFunction(pasteFileHandler, folder, [folder]);
+
+		assert.deepStrictEqual({
+			newResources: applied.map(edit => edit.newResource?.toString()),
+			notificationErrors: notification.args
+		}, {
+			newResources: [URI.file('/workspace/foo copy').toString()],
+			notificationErrors: []
+		});
 	});
 });
 
@@ -94,6 +130,38 @@ suite('Files - New File', () => {
 			parent: 'src',
 			children: ['second'],
 		});
+	});
+
+	test('New File from an explicit context target uses the clicked folder even when opening Explorer focuses it', async () => {
+		const configurationService = new TestConfigurationService({ explorer: { autoReveal: false } });
+		const instantiationService = workbenchInstantiationService({ configurationService: () => configurationService }, disposables);
+		let viewFocused = false;
+		instantiationService.stub(IHostService, { onDidChangeFocus: Event.None });
+		instantiationService.stub(IBulkEditService, {});
+		instantiationService.stub(IViewsService, {
+			isViewVisible: () => true,
+			openView: async <T>() => {
+				viewFocused = true;
+				return {} as T;
+			}
+		});
+		const explorerService = disposables.add(instantiationService.createInstance(ExplorerService));
+		instantiationService.stub(IExplorerService, explorerService);
+		explorerService.registerView(new class extends mock<IExplorerView>() {
+			override hasFocus(): boolean { return viewFocused; }
+			override async setEditable(): Promise<void> { }
+			override async refresh(): Promise<void> { }
+			override async selectResource(): Promise<void> { }
+			override getContext(): ExplorerItem[] { return []; }
+		});
+		const root = explorerService.roots[0];
+		const folder = new ExplorerItem(joinPath(root.resource, 'src'), instantiationService.get(IFileService), configurationService, NullFilesConfigurationService, root, true);
+		root.addChild(folder);
+
+		const handler = CommandsRegistry.getCommand(NEW_FILE_COMMAND_ID)!.handler;
+		await instantiationService.invokeFunction(handler, folder.resource, [folder.resource]);
+
+		assert.strictEqual(explorerService.getEditable()?.stat.parent, folder);
 	});
 });
 
@@ -417,4 +485,97 @@ suite('Files - Increment file name smart', () => {
 	});
 
 	ensureNoDisposablesAreLeakedInTestSuite();
+});
+
+suite('Files - Context menu resource arguments', () => {
+	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
+
+	test('copy and cut use explicit resources instead of the current Explorer selection', async () => {
+		const configurationService = new TestConfigurationService();
+		const instantiationService = workbenchInstantiationService({ configurationService: () => configurationService }, disposables);
+		const resource = URI.file('/workspace/explicit.txt');
+		let copied: { resources: string[]; cut: boolean } | undefined;
+		let explorerContextReads = 0;
+		instantiationService.stub(IExplorerService, new class extends mock<IExplorerService>() {
+			override hasViewFocus(): boolean {
+				return false;
+			}
+			override getContext(): ExplorerItem[] {
+				explorerContextReads++;
+				return [];
+			}
+			override async setToCopy(items: readonly { readonly resource: URI }[], cut: boolean): Promise<void> {
+				copied = { resources: items.map(item => item.resource.toString()), cut };
+			}
+		});
+
+		await instantiationService.invokeFunction(copyFileHandler, resource, [resource]);
+		assert.deepStrictEqual({ copied, explorerContextReads }, {
+			copied: { resources: [resource.toString()], cut: false },
+			explorerContextReads: 0
+		});
+
+		await instantiationService.invokeFunction(cutFileHandler, resource, [resource]);
+		assert.deepStrictEqual({ copied, explorerContextReads }, {
+			copied: { resources: [resource.toString()], cut: true },
+			explorerContextReads: 0
+		});
+	});
+
+	test('delete uses explicit resources and ignores workspace roots', async () => {
+		const configurationService = new TestConfigurationService();
+		const instantiationService = workbenchInstantiationService({ configurationService: () => configurationService }, disposables);
+		const resource = URI.file('/workspace/explicit.txt');
+		const rootResource = instantiationService.get(IWorkspaceContextService).getWorkspace().folders[0].uri;
+		const appliedEdits: ResourceFileEdit[] = [];
+		let explorerContextReads = 0;
+		instantiationService.stub(IExplorerService, new class extends mock<IExplorerService>() {
+			override hasViewFocus(): boolean {
+				return false;
+			}
+			override getContext(): ExplorerItem[] {
+				explorerContextReads++;
+				return [];
+			}
+			override async applyBulkEdit(edit: ResourceFileEdit[]): Promise<void> {
+				appliedEdits.push(...edit);
+			}
+		});
+		instantiationService.stub(IWorkingCopyFileService, new class extends mock<IWorkingCopyFileService>() {
+			override getDirty(): never[] {
+				return [];
+			}
+		});
+		stub(instantiationService.get(IDialogService), 'confirm').resolves({ confirmed: true });
+
+		await instantiationService.invokeFunction(deleteFileHandler, resource, [resource]);
+		assert.deepStrictEqual({
+			edits: appliedEdits.map(edit => edit.oldResource?.toString()),
+			explorerContextReads
+		}, {
+			edits: [resource.toString()],
+			explorerContextReads: 0
+		});
+
+		await instantiationService.invokeFunction(deleteFileHandler, rootResource, [rootResource]);
+		assert.strictEqual(appliedEdits.length, 1);
+	});
+
+	test('paste collision detection checks the file system instead of the Explorer model', async () => {
+		const instantiationService = workbenchInstantiationService(undefined, disposables);
+		const fileService = instantiationService.get(IFileService);
+		const existsStub = stub(fileService, 'exists').callsFake(async uri => uri.path === '/workspace/some-file.txt');
+		try {
+			const result = await findValidPasteFileTarget(
+				fileService,
+				instantiationService.get(IDialogService),
+				URI.file('/workspace'),
+				{ resource: URI.file('/source/some-file.txt'), isDirectory: false, allowOverwrite: false },
+				'simple'
+			);
+			assert.strictEqual(result?.toString(), URI.file('/workspace/some-file copy.txt').toString());
+		} finally {
+			existsStub.restore();
+		}
+	});
 });

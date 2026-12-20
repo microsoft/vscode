@@ -1992,10 +1992,9 @@ export class FileDragAndDrop implements ITreeDragAndDrop<ExplorerItem> {
 		const resourceFileEdits: ResourceFileEdit[] = [];
 		for (const { resource, isDirectory } of sources) {
 			const allowOverwrite = explorerConfig.incrementalNaming === 'disabled';
-			const newResource = await findValidPasteFileTarget(this.explorerService,
-				this.fileService,
+			const newResource = await findValidPasteFileTarget(this.fileService,
 				this.dialogService,
-				target,
+				target.resource,
 				{ resource, isDirectory, allowOverwrite },
 				explorerConfig.incrementalNaming
 			);
