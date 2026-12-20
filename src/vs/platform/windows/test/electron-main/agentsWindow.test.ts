@@ -8,10 +8,10 @@ import { URI } from '../../../../base/common/uri.js';
 import { upcastPartial } from '../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import { NativeParsedArgs } from '../../../environment/common/argv.js';
-import { AgentsWindowOpenSource } from '../../../window/common/window.js';
+import { AgentsWindowOpenSource, INativeWindowConfiguration } from '../../../window/common/window.js';
 import { ICodeWindow } from '../../../window/electron-main/window.js';
 import { ISingleFolderWorkspaceIdentifier, IWorkspaceIdentifier } from '../../../workspace/common/workspace.js';
-import { resolveAgentsWindowFolder, sendAgentsWindowOpenIntent } from '../../electron-main/agentsWindow.js';
+import { resolveAgentsWindowFolder, sendAgentsWindowOpenIntent, tryOpenDockFolderInAgentsWindow } from '../../electron-main/agentsWindow.js';
 import { IOpenConfiguration, OpenContext } from '../../electron-main/windows.js';
 
 suite('Agents window reveal intent', () => {
@@ -27,6 +27,36 @@ suite('Agents window reveal intent', () => {
 		});
 		return { window, messages };
 	}
+
+	test('a folder dropped on the Dock focuses Agents and selects it for a new session', () => {
+		const { window, messages } = createHarness();
+		let focused = false;
+		const agents = upcastPartial<ICodeWindow>({
+			config: upcastPartial<INativeWindowConfiguration>({ isSessionsWindow: true }),
+			focus: () => { focused = true; },
+			sendWhenReady: window.sendWhenReady,
+		});
+		const config = { context: OpenContext.DOCK, cli, urisToOpen: [{ fileUri: folder }] };
+		assert.ok(tryOpenDockFolderInAgentsWindow(agents, config, { id: 'project', uri: folder }));
+		assert.ok(focused);
+		assert.deepStrictEqual(messages, [{
+			channel: 'vscode:selectAgentsFolder',
+			args: [folder.toJSON(), 'new', AgentsWindowOpenSource.Unknown, false, undefined, undefined, undefined],
+		}]);
+	});
+
+	test('keeps other opens on the editor path', () => {
+		const agents = upcastPartial<ICodeWindow>({ config: upcastPartial<INativeWindowConfiguration>({ isSessionsWindow: true }) });
+		const file = { fileUri: folder };
+		const config = { context: OpenContext.DOCK, cli, urisToOpen: [file] };
+		const workspace = { id: 'project', uri: folder };
+		assert.strictEqual(tryOpenDockFolderInAgentsWindow(createHarness().window, config, workspace), false);
+		assert.strictEqual(tryOpenDockFolderInAgentsWindow(agents, config, undefined), false);
+		assert.strictEqual(tryOpenDockFolderInAgentsWindow(agents, config, { id: 'workspace', configPath: folder }), false);
+		assert.strictEqual(tryOpenDockFolderInAgentsWindow(agents, { ...config, initialStartup: true }, workspace), false);
+		assert.strictEqual(tryOpenDockFolderInAgentsWindow(agents, { ...config, context: OpenContext.API }, workspace), false);
+		assert.strictEqual(tryOpenDockFolderInAgentsWindow(agents, { ...config, urisToOpen: [file, file] }, workspace), false);
+	});
 
 	for (const initiallyOpen of [false, true]) {
 		for (const reveal of [undefined, session, 'new'] as const) {

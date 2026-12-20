@@ -60,7 +60,7 @@ import { IAuxiliaryWindow } from '../../auxiliaryWindow/electron-main/auxiliaryW
 import { ICSSDevelopmentService } from '../../cssDev/node/cssDevService.js';
 import { ResourceSet } from '../../../base/common/map.js';
 import { VSBuffer } from '../../../base/common/buffer.js';
-import { resolveAgentsWindowFolder, sendAgentsWindowOpenIntent } from './agentsWindow.js';
+import { resolveAgentsWindowFolder, sendAgentsWindowOpenIntent, tryOpenDockFolderInAgentsWindow } from './agentsWindow.js';
 
 //#region Helper Interfaces
 
@@ -367,6 +367,13 @@ export class WindowsMainService extends Disposable implements IWindowsMainServic
 		// Identify things to open from open config
 		const { pathsToOpen, requestedPaths } = await this.getPathsToOpen(openConfig);
 		this.logService.trace('windowsManager#open pathsToOpen', pathsToOpen);
+		if (openConfig.context === OpenContext.DOCK && pathsToOpen.length === 1) {
+			const lastActive = this.getLastActiveWindow();
+			if (lastActive && tryOpenDockFolderInAgentsWindow(lastActive, openConfig, pathsToOpen[0].workspace)) {
+				return [lastActive];
+			}
+		}
+
 		for (const path of pathsToOpen) {
 			if (isSingleFolderWorkspacePathToOpen(path)) {
 				if (openConfig.addMode) {

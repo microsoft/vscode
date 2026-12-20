@@ -12,6 +12,17 @@ import { ICodeWindow } from '../../window/electron-main/window.js';
 import { ISingleFolderWorkspaceIdentifier, IWorkspaceIdentifier, isSingleFolderWorkspaceIdentifier } from '../../workspace/common/workspace.js';
 import { IOpenConfiguration, OpenContext } from './windows.js';
 
+export function tryOpenDockFolderInAgentsWindow(window: ICodeWindow, openConfig: IOpenConfiguration, workspace: ISingleFolderWorkspaceIdentifier | IWorkspaceIdentifier | undefined): boolean {
+	// Finder also sends open-file events. Keep files, workspaces and batches on the normal editor path.
+	if (openConfig.context !== OpenContext.DOCK || openConfig.initialStartup || openConfig.urisToOpen?.length !== 1 || !window.config?.isSessionsWindow || !isSingleFolderWorkspaceIdentifier(workspace)) {
+		return false;
+	}
+
+	window.focus();
+	sendAgentsWindowOpenIntent(window, true, openConfig, { folderUri: workspace.uri, reveal: 'new' });
+	return true;
+}
+
 export function sendAgentsWindowOpenIntent(window: ICodeWindow, isExistingWindow: boolean, openConfig: IOpenConfiguration, options: IOpenAgentsWindowOptions): void {
 	// A focus-only open must not navigate or cancel a pending reveal in an existing window.
 	if (isExistingWindow && openConfig.context === OpenContext.API && options.reveal === undefined) {
