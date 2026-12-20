@@ -396,9 +396,10 @@ export class Parser {
 				}
 
 				// When a patch matches the original lines and only changes indentation, the new whitespace is intentional.
-				const indentationOnly = ch.delLines.length === ch.insLines.length && ch.delLines.every((line, i) =>
-					line === fileLines[ch.origIndex + i] && line.trimStart() === ch.insLines[i].trimStart()
-				);
+				const indentationOnly = ch.delLines.length === ch.insLines.length && ch.delLines.every((line, i) => {
+					const original = fileLines[ch.origIndex + i];
+					return (original === line || original === line + '\r') && line.trimStart() === ch.insLines[i].trimStart();
+				});
 				if (!indentationOnly) {
 					ch.insLines = ch.insLines.map(ins => isFalsyOrWhitespace(ins) ? ins : additionalIndentation + transformIndentation(ins, srcIndentStyle, targetIndentStyle));
 				}

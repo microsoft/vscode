@@ -426,19 +426,25 @@ suite('applyPatch parser', () => {
 		await expect(Object.values(commit.changes).at(0)?.newContent).toMatchFileSnapshot(`${__dirname}/corpus/262549-output.txt`);
 	});
 
-	it.each([
-		{ original: 2, removed: 2, added: 3, expected: 3 },
-		{ original: 3, removed: 3, added: 2, expected: 2 },
-		// A patch that omits the original indentation still needs to be reindented.
-		{ original: 2, removed: 0, added: 2, expected: 4 },
-	])('applies an indentation-only edit ($original spaces, patch $removed to $added)', ({ original, removed, added, expected }) => {
-		const command = (spaces: number) => ' '.repeat(spaces) + 'example-command';
-		const markdown = (spaces: number) => ['```text', command(spaces), '```'].join('\n');
-		const docs = { 'a.md': new StringTextDocumentWithLanguageId(markdown(original), 'markdown') };
-		const patch = ['*** Begin Patch', '*** Update File: a.md', '@@', '-' + command(removed), '+' + command(added), '*** End Patch'].join('\n');
+	suite.each([
+		{ name: 'LF', eol: '\n' },
+		{ name: 'CRLF', eol: '\r\n' },
+	])('indentation-only edits in a $name document', ({ eol }) => {
+		it.each([
+			{ original: 2, removed: 2, added: 3, expected: 3 },
+			{ original: 3, removed: 3, added: 2, expected: 2 },
+			// A patch that omits the original indentation still needs to be reindented.
+			{ original: 2, removed: 0, added: 2, expected: 4 },
+		])('applies a change from $removed to $added spaces with $original in the file', ({ original, removed, added, expected }) => {
+			const command = (spaces: number) => ' '.repeat(spaces) + 'example-command';
+			const markdown = (spaces: number) => ['```text', command(spaces), '```'].join(eol);
+			const docs = { 'a.md': new StringTextDocumentWithLanguageId(markdown(original), 'markdown') };
+			const patch = ['*** Begin Patch', '*** Update File: a.md', '@@', '-' + command(removed), '+' + command(added), '*** End Patch'].join('\n');
 
-		const [parsed] = text_to_patch(patch, docs);
-		expect(patch_to_commit(parsed, docs).changes['a.md'].newContent).toBe(markdown(expected));
+			const [parsed] = text_to_patch(patch, docs);
+			const output = patch_to_commit(parsed, docs).changes['a.md'].newContent;
+			expect(output?.split(/\r?\n/)).toEqual(markdown(expected).split(eol));
+		});
 	});
 
 	it('reindents unindented code', async () => {
