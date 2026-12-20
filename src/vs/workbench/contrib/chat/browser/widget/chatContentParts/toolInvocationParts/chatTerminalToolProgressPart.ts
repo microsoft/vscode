@@ -339,6 +339,7 @@ export class ChatTerminalToolProgressPart extends BaseChatToolInvocationSubPart 
 	private _usesCollapsibleWrapper: boolean = false;
 	private _thinkingCollapsibleWrapper: ChatTerminalThinkingCollapsibleWrapper | undefined;
 	private readonly _forceExpandTerminalOutput: boolean;
+	private readonly _isFoldedProgress: boolean;
 
 	private markdownPart: ChatMarkdownContentPart | undefined;
 	public get codeblocks(): IChatCodeBlockInfo[] {
@@ -383,6 +384,7 @@ export class ChatTerminalToolProgressPart extends BaseChatToolInvocationSubPart 
 		this._contentIndex = context.contentIndex;
 		this._sessionResource = context.element.sessionResource;
 		this._forceExpandTerminalOutput = isResponseVM(context.element) && context.element.isTerminalCommand;
+		this._isFoldedProgress = !!context.suppressProgressShimmer && !!context.isFoldedProgress;
 
 		terminalData = migrateLegacyTerminalToolSpecificData(terminalData);
 		this._terminalData = terminalData;
@@ -621,7 +623,7 @@ export class ChatTerminalToolProgressPart extends BaseChatToolInvocationSubPart 
 		const isSkipped = IChatToolInvocation.executionConfirmedOrDenied(toolInvocation)?.type === ToolConfirmKind.Skipped;
 		const autoExpandFailures = this._configurationService.getValue<boolean>(ChatConfiguration.AutoExpandToolFailures);
 		const hasError = autoExpandFailures && this._terminalData.terminalCommandState?.exitCode !== undefined && this._terminalData.terminalCommandState.exitCode !== 0;
-		const initialExpanded = expandedStateByInvocation.get(toolInvocation) ?? (!isComplete || hasError || this._forceExpandTerminalOutput);
+		const initialExpanded = expandedStateByInvocation.get(toolInvocation) ?? (this._forceExpandTerminalOutput || (!this._isFoldedProgress && (!isComplete || hasError)));
 
 		const wrapper = this._register(this._instantiationService.createInstance(
 			ChatTerminalThinkingCollapsibleWrapper,
@@ -921,12 +923,14 @@ export class ChatTerminalToolProgressPart extends BaseChatToolInvocationSubPart 
 
 	/**
 	 * Determines whether the terminal output should auto-expand.
-	 * Returns false if already expanded, user has manually toggled, component is disposed,
+	 * Returns false in Folded progress mode (unless explicitly forced open),
+	 * if already expanded, user has manually toggled, component is disposed,
 	 * the command is no longer running, or if the invocation was previously expanded
 	 * (to preserve state across re-renders).
 	 */
 	private _shouldAutoExpand(): boolean {
-		return !this._outputView.isExpanded &&
+		return (!this._isFoldedProgress || this._forceExpandTerminalOutput) &&
+			!this._outputView.isExpanded &&
 			!userToggledInvocations.has(this.toolInvocation) &&
 			!this._store.isDisposed &&
 			(!this._forceExpandTerminalOutput || !expandedStateByInvocation.has(this.toolInvocation)) &&
@@ -1128,10 +1132,12 @@ export class ChatTerminalToolProgressPart extends BaseChatToolInvocationSubPart 
 		}
 
 		const autoExpandFailures = this._configurationService.getValue<boolean>(ChatConfiguration.AutoExpandToolFailures);
-		if (autoExpandFailures && exitCode !== undefined && exitCode !== 0) {
-			this.expandCollapsibleWrapper();
-		} else if (this._awaitsCompletion) {
-			this._collapseWhenUnfocused();
+		if (!this._isFoldedProgress) {
+			if (autoExpandFailures && exitCode !== undefined && exitCode !== 0) {
+				this.expandCollapsibleWrapper();
+			} else if (this._awaitsCompletion) {
+				this._collapseWhenUnfocused();
+			}
 		}
 		this._awaitsCompletion = false;
 	}

@@ -46,11 +46,13 @@ export const chatProgressConfigurationProperties = {
 			localize('chat.progressVerbosity.verbose.label', "Verbose"),
 			localize('chat.progressVerbosity.compact.label', "Compact"),
 			localize('chat.progressVerbosity.conversation.label', "Conversation"),
+			localize('chat.progressVerbosity.folded.label', "Folded"),
 		],
 		enumDescriptions: [
 			localize('chat.progressVerbosity.verbose', "Keep reasoning and tool calls expanded."),
 			localize('chat.progressVerbosity.compact', "Preview reasoning and tool calls while they run, then collapse each group into one row that you can expand."),
 			localize('chat.progressVerbosity.conversation', "Collapse the reasoning and tool calls between response text into one section. Its header names the current step while it runs, then summarizes what the section did."),
+			localize('chat.progressVerbosity.folded', "Append each reasoning and tool-call group as a collapsed row while the response runs to avoid mid-turn layout shifts, then collapse intermediate steps once it finishes while keeping manually expanded items open."),
 		],
 		markdownDescription: localize('chat.experimental.persistentProgressVerbosity', "Controls how much detail reasoning and tool calls show in a response. Has no effect when {0} is Off.", `\`#${ChatConfiguration.PersistentProgress}#\``),
 		tags: ['preview'],

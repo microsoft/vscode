@@ -16125,6 +16125,101 @@ suite('ChatListRenderer', () => {
 		disposables.dispose();
 	});
 
+	test('Folded mode appends collapsed rows mid-turn and keeps manually opened items outside completed disclosure', async () => {
+		const { disposables, container, configurationService, model, request, renderer, template, node } = createPersistentProgressRenderer({
+			chatMode: ChatModeKind.Agent,
+			progressVerbosity: ChatProgressVerbosity.Folded,
+		});
+		configurationService.setUserConfiguration(ChatConfiguration.CollapseCompletedResponses, true);
+		configurationService.setUserConfiguration(ChatConfiguration.IncrementalRendering, false);
+
+		model.acceptResponseProgress(request, { kind: 'thinking', id: 'think-1', value: 'First reasoning step with detail' });
+		renderer.renderElement(node, 0, template);
+		assert.ok(template.rowContainer.classList.contains('chat-progress-folded'), 'Should apply chat-progress-folded class');
+
+		const firstAccordion = container.querySelector<HTMLElement>('.chat-persistent-reasoning');
+		assert.ok(firstAccordion, 'First reasoning group should render');
+		assert.ok(firstAccordion.classList.contains('chat-used-context-collapsed'), 'Should start collapsed mid-turn');
+		assert.ok((firstAccordion.querySelector<HTMLElement>('.monaco-button')?.textContent?.trim().length ?? 0) > 0, 'Collapsed Folded reasoning row should have a non-empty header');
+
+		// User manually opens the first accordion mid-turn
+		firstAccordion.querySelector<HTMLElement>('.monaco-button')?.click();
+		assert.strictEqual(firstAccordion.classList.contains('chat-used-context-collapsed'), false, 'User-opened accordion should expand');
+
+		// Subsequent tool calls append collapsed without collapsing the user-opened item
+		for (const callId of ['call-1', 'call-2']) {
+			const toolInvocation = new ChatToolInvocation({
+				invocationMessage: 'Running tool...',
+				pastTenseMessage: 'Tool completed',
+			}, {
+				id: 'my-tool',
+				displayName: 'My Tool',
+				modelDescription: 'Test tool',
+				source: ToolDataSource.Internal,
+			}, callId, undefined, {}, {}, request.id);
+			model.acceptResponseProgress(request, toolInvocation);
+			await toolInvocation.didExecuteTool(undefined);
+		}
+		renderer.renderElement(node, 0, template);
+		assert.strictEqual(firstAccordion.classList.contains('chat-used-context-collapsed'), false, 'User-opened accordion should stay open mid-turn');
+		const toolChain = container.querySelector<HTMLElement>('.chat-tool-chain');
+		assert.ok(toolChain?.classList.contains('chat-used-context-collapsed'), 'Tool chain should append collapsed');
+		assert.ok((toolChain?.querySelector<HTMLElement>('.monaco-button')?.textContent?.trim().length ?? 0) > 0, 'Collapsed Folded tool-chain row should have a non-empty header');
+
+		// Finish turn with final markdown answer
+		model.acceptResponseProgress(request, { kind: 'markdownContent', content: new MarkdownString('Final answer') });
+		request.response?.complete();
+		renderer.renderElement(node, 0, template);
+
+		assert.strictEqual(container.querySelector('.completed-response-disclosure')?.contains(firstAccordion) ?? false, false, 'Manually opened accordion should stay outside completed disclosure');
+		assert.strictEqual(firstAccordion.classList.contains('chat-used-context-collapsed'), false, 'Manually opened accordion should remain expanded after completion');
+
+		// Confirm unopened items collapse into disclosure when >= 2 steps remain, and rebuilding keeps user-expanded inner rows inside it
+		const secondSetup = createPersistentProgressRenderer({
+			chatMode: ChatModeKind.Agent,
+			progressVerbosity: ChatProgressVerbosity.Folded,
+		});
+		secondSetup.configurationService.setUserConfiguration(ChatConfiguration.CollapseCompletedResponses, true);
+		secondSetup.configurationService.setUserConfiguration(ChatConfiguration.IncrementalRendering, false);
+		secondSetup.model.acceptResponseProgress(secondSetup.request, { kind: 'thinking', id: 'think-a', value: 'First unopened reasoning' });
+		for (const cid of ['unopened-1', 'unopened-2']) {
+			const toolInvocation = new ChatToolInvocation({
+				invocationMessage: 'Running tool...',
+				pastTenseMessage: 'Tool completed',
+			}, {
+				id: 'my-tool',
+				displayName: 'My Tool',
+				modelDescription: 'Test tool',
+				source: ToolDataSource.Internal,
+			}, cid, undefined, {}, {}, secondSetup.request.id);
+			secondSetup.model.acceptResponseProgress(secondSetup.request, toolInvocation);
+			await toolInvocation.didExecuteTool(undefined);
+		}
+		secondSetup.model.acceptResponseProgress(secondSetup.request, { kind: 'thinking', id: 'think-b', value: 'Second unopened reasoning' });
+		secondSetup.model.acceptResponseProgress(secondSetup.request, { kind: 'markdownContent', content: new MarkdownString('Final answer') });
+		secondSetup.request.response?.complete();
+		secondSetup.renderer.renderElement(secondSetup.node, 0, secondSetup.template);
+		const firstDisclosure = secondSetup.container.querySelector<HTMLDetailsElement>('.completed-response-disclosure');
+		assert.ok(firstDisclosure, 'Unopened intermediate steps should collapse into completed disclosure');
+		firstDisclosure.open = true;
+		const innerAccordion = firstDisclosure.querySelector<HTMLElement>('.chat-persistent-reasoning');
+		assert.ok(innerAccordion, 'First unopened reasoning row should live inside the disclosure');
+		innerAccordion.querySelector<HTMLElement>('.monaco-button')?.click();
+		assert.strictEqual(innerAccordion.classList.contains('chat-used-context-collapsed'), false, 'Inner accordion should expand on user click');
+		const secondInnerAccordion = firstDisclosure.querySelectorAll<HTMLElement>('.chat-persistent-reasoning')[1];
+		assert.ok(secondInnerAccordion, 'Second unopened reasoning row should live inside the disclosure');
+		secondInnerAccordion.hidden = true;
+		secondSetup.renderer.renderElement(secondSetup.node, 0, secondSetup.template);
+		const rebuiltDisclosure = secondSetup.container.querySelector<HTMLDetailsElement>('.completed-response-disclosure');
+		assert.ok(rebuiltDisclosure, 'Rebuilt disclosure should still exist with >= 2 visible steps');
+		assert.notStrictEqual(rebuiltDisclosure, firstDisclosure, 'Step-count mismatch should trigger disclosure rebuild');
+		assert.strictEqual(rebuiltDisclosure.contains(innerAccordion), true, 'Rebuilding disclosure must keep user-expanded inner row inside it');
+		assert.strictEqual(innerAccordion.classList.contains('chat-used-context-collapsed'), false, 'User-expanded inner row should stay expanded across rebuild');
+		secondSetup.disposables.dispose();
+
+		disposables.dispose();
+	});
+
 	test('keeps a workspace transition outside collapsed completed steps', async () => {
 		const disposables = store.add(new DisposableStore());
 		const instantiationService = workbenchInstantiationService(undefined, disposables);

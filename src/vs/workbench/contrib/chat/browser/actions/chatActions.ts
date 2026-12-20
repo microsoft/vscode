@@ -767,6 +767,7 @@ export function registerChatViewModeActions(): IDisposable {
 		{ mode: ChatProgressVerbosity.Compact, title: localize2('chat.viewMode.compact', "Compact") },
 		{ mode: ChatProgressVerbosity.Verbose, title: localize2('chat.viewMode.verbose', "Verbose") },
 		{ mode: ChatProgressVerbosity.Conversation, title: localize2('chat.viewMode.conversation', "Conversation") },
+		{ mode: ChatProgressVerbosity.Folded, title: localize2('chat.viewMode.folded', "Folded") },
 	].entries()) {
 		store.add(registerAction2(class extends Action2 {
 			constructor() {

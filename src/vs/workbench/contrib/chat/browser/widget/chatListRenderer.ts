@@ -129,6 +129,7 @@ import { ChatSystemNotificationContentPart } from './chatContentParts/chatSystem
 import { hasPersistentChatResponseFooterAction } from './chatResponseFooterActions.js';
 import { ChatTextEditContentPart } from './chatContentParts/chatTextEditContentPart.js';
 import { ChatThinkingContentPart, getEffectiveThinkingDisplayMode } from './chatContentParts/chatThinkingContentPart.js';
+import { getChatProgressPresentationPolicy, IChatProgressPresentationPolicy, normalizePersistentProgressVerbosity } from './chatContentParts/chatProgressPresentation.js';
 import { ChatThinkingTitleController } from './chatThinkingTitleController.js';
 import { ChatLayoutTrace, ChatLayoutTraceMethod } from './chatLayoutTrace.js';
 import { aggregateChatEditDiffs, ChatEditStatsButton } from './chatContentParts/chatEditStatsButton.js';
@@ -2309,6 +2310,7 @@ export class ChatListItemRenderer extends Disposable implements ITreeRenderer<Ch
 		templateData.rowContainer.classList.toggle('show-detail-progress', isResponseVM(element) && !element.isComplete && !element.progressMessages.length && !progressMessageAtBottomOfResponse);
 		templateData.rowContainer.classList.toggle('chat-progress-reservable', isResponseVM(element) && !element.isComplete && !!progressMessageAtBottomOfResponse);
 		templateData.rowContainer.classList.toggle('chat-persistent-progress', persistentProgressEnabled);
+		templateData.rowContainer.classList.toggle('chat-progress-folded', persistentProgressEnabled && this.getProgressPresentationPolicy().fadeInAppendedItems);
 
 		// Toggle show-checkmarks class at the container level for the accessibility setting,
 		// so child content parts can use CSS descendant selectors instead of each subscribing individually.
@@ -2751,13 +2753,22 @@ export class ChatListItemRenderer extends Disposable implements ITreeRenderer<Ch
 
 	/** The persistent progress verbosity setting, treating unknown values as the Compact default. */
 	private getPersistentProgressVerbosity(): ChatProgressVerbosity {
-		const verbosity = this.configService.getValue<ChatProgressVerbosity>(ChatConfiguration.PersistentProgressVerbosity);
-		return verbosity === ChatProgressVerbosity.Verbose || verbosity === ChatProgressVerbosity.Conversation ? verbosity : ChatProgressVerbosity.Compact;
+		return normalizePersistentProgressVerbosity(this.configService.getValue<ChatProgressVerbosity>(ChatConfiguration.PersistentProgressVerbosity));
+	}
+
+	/** Cohesive progress presentation policy for the current renderer configuration. */
+	private getProgressPresentationPolicy(): IChatProgressPresentationPolicy {
+		return getChatProgressPresentationPolicy(this.isPersistentProgressEnabled(), this.getPersistentProgressVerbosity(), ThinkingDisplayMode.FixedScrolling);
 	}
 
 	/** Whether persistent progress collapses reasoning and tool calls together into conversation sections. */
 	private isConversationProgress(): boolean {
-		return this.isPersistentProgressEnabled() && this.getPersistentProgressVerbosity() === ChatProgressVerbosity.Conversation;
+		return this.getProgressPresentationPolicy().groupIntoConversationSection;
+	}
+
+	/** Whether persistent progress appends reasoning and tool-call groups folded and stays height-stable mid-turn. */
+	private isFoldedProgress(): boolean {
+		return this.getProgressPresentationPolicy().verbosity === ChatProgressVerbosity.Folded;
 	}
 
 	private shouldRenderProgressAtBottomOfResponse(): boolean {
@@ -4184,12 +4195,12 @@ export class ChatListItemRenderer extends Disposable implements ITreeRenderer<Ch
 		const appendContent = (node: HTMLElement) => this.appendResponseContent(templateData, node, retainedProgress);
 		const activeElement = dom.getActiveElement();
 		const focusedContent = dom.isHTMLElement(activeElement) && templateData.value.contains(activeElement) ? activeElement : undefined;
-		const invalidatedThinkingParts = new Map<ChatThinkingContentPart, { expanded: boolean; hadFocus: boolean; replacements: Set<ChatThinkingContentPart> }>();
+		const invalidatedThinkingParts = new Map<ChatThinkingContentPart, { expanded: boolean; userExpanded: boolean; hadFocus: boolean; replacements: Set<ChatThinkingContentPart> }>();
 		for (const [index, part] of partsToRender.entries()) {
 			if (part && (part.kind === 'toolInvocation' || part.kind === 'toolInvocationSerialized') && isParentSubagentTool(part)) {
 				const owner = this.getThinkingPartOwner(renderedParts[index]);
 				if (owner && !invalidatedThinkingParts.has(owner)) {
-					invalidatedThinkingParts.set(owner, { expanded: owner.expanded.get(), hadFocus: owner.domNode.contains(activeElement), replacements: new Set() });
+					invalidatedThinkingParts.set(owner, { expanded: owner.expanded.get(), userExpanded: owner.isUserExpanded, hadFocus: owner.domNode.contains(activeElement), replacements: new Set() });
 				}
 			}
 		}
@@ -4344,6 +4355,7 @@ export class ChatListItemRenderer extends Disposable implements ITreeRenderer<Ch
 				suppressProgressShimmer: this.isPersistentProgressEnabled() && this.rendererOptions.renderStyle !== 'minimal',
 				registerThinkingTitle: (header, getRequest, acceptTitle, newlyCompleted) => this._thinkingTitles.register(header, getRequest, acceptTitle, newlyCompleted),
 				isConversation: this.isConversationProgress(),
+				isFoldedProgress: this.isFoldedProgress(),
 				progressMessageAction: this.rendererOptions.progressMessageAction,
 				backgroundActivityPillSections: this.rendererOptions.backgroundActivityPillSections,
 				onWillCollapse: this.delegate.preserveScrollPosition,
@@ -4464,10 +4476,10 @@ export class ChatListItemRenderer extends Disposable implements ITreeRenderer<Ch
 			if (element.isComplete) {
 				this.finalizeAllSubagentParts(templateData);
 			}
-			for (const { expanded, replacements } of invalidatedThinkingParts.values()) {
+			for (const { expanded, userExpanded, replacements } of invalidatedThinkingParts.values()) {
 				for (const part of replacements) {
 					if (expanded) {
-						part.expandContent();
+						part.expandContent(userExpanded);
 					} else {
 						part.collapseContent();
 					}
@@ -4591,6 +4603,16 @@ export class ChatListItemRenderer extends Disposable implements ITreeRenderer<Ch
 		}
 
 		let existingDisclosure = templateData.completedResponseDisclosure;
+		// Snapshot parts already inside the disclosure before tearing it down (including when
+		// collapseEndNode lands inside it), so rebuilding never ejects an inner row the user opened.
+		const partsInsideExistingDisclosure = new Set<IChatContentPart>();
+		if (existingDisclosure) {
+			for (const part of templateData.renderedParts ?? []) {
+				if (part?.domNode && existingDisclosure.contains(part.domNode)) {
+					partsInsideExistingDisclosure.add(part);
+				}
+			}
+		}
 		if (existingDisclosure?.contains(collapseEndNode)) {
 			this.removeCompletedResponseDisclosure(templateData);
 			existingDisclosure = undefined;
@@ -4605,11 +4627,20 @@ export class ChatListItemRenderer extends Disposable implements ITreeRenderer<Ch
 			return;
 		}
 
+		const disclosurePolicy = getChatProgressPresentationPolicy(!!templateData.renderedPersistentProgress, templateData.renderedProgressVerbosity, ThinkingDisplayMode.FixedScrolling);
+		const preserveUserExpanded = disclosurePolicy.preserveUserExpandedOnComplete;
+		const isKeptUserExpandedPart = (part: IChatContentPart | undefined) =>
+			preserveUserExpanded
+			&& part instanceof ChatCollapsibleContentPart
+			&& part.isUserExpanded
+			&& !partsInsideExistingDisclosure.has(part);
+		const keepPartVisible = (part: IChatContentPart | undefined) => isKeptVisiblePart(part) || isKeptUserExpandedPart(part);
+
 		if (existingDisclosure
 			&& templateData.completedResponseCollapseStartIndex === collapseStartIndex
 			&& templateData.completedResponseCollapseEndIndex === collapseEndIndex
 			&& existingDisclosure.nextSibling === collapseEndRoot
-			&& templateData.renderedParts?.slice(collapseStartIndex, collapseEndIndex).every((part, offset) => !part?.domNode || isKeptVisiblePart(part) || existingDisclosure.contains(part.domNode) !== warningIndexes.has(collapseStartIndex + offset))
+			&& templateData.renderedParts?.slice(collapseStartIndex, collapseEndIndex).every((part, offset) => !part?.domNode || keepPartVisible(part) || existingDisclosure.contains(part.domNode) !== warningIndexes.has(collapseStartIndex + offset))
 			// Chain rows can be removed after completion (hidden tools flush on the next frame), so the
 			// label must follow the rows that are actually left.
 			&& getVisibleCompletedResponseItemCount(Array.from(existingDisclosure.children).filter(child => child.tagName !== 'SUMMARY')) === templateData.completedResponseStepCount
@@ -4632,10 +4663,10 @@ export class ChatListItemRenderer extends Disposable implements ITreeRenderer<Ch
 				collapseStartChildIndex = workspaceTransitionChildIndex + 1;
 			}
 		}
-		// Router lines and router notices stay visible above the disclosure, wherever the live turn drew them.
+		// Router lines, router notices, and (in Folded mode) items the user manually opened stay visible outside the disclosure.
 		const keepVisible = new Set<Node>();
 		templateData.renderedParts?.forEach(part => {
-			let node = isKeptVisiblePart(part) ? part.domNode : undefined;
+			let node = keepPartVisible(part) ? part.domNode : undefined;
 			while (node?.parentElement && node.parentElement !== templateData.value) {
 				node = node.parentElement;
 			}
@@ -4656,7 +4687,7 @@ export class ChatListItemRenderer extends Disposable implements ITreeRenderer<Ch
 		const details = document.createElement('details');
 		details.classList.add('completed-response-disclosure');
 		// Conversation progress discloses the steps like one of its sections, with the chevron leading the label.
-		const leadingChevron = templateData.renderedProgressVerbosity === ChatProgressVerbosity.Conversation;
+		const leadingChevron = disclosurePolicy.groupIntoConversationSection;
 		details.classList.toggle('completed-response-conversation', leadingChevron);
 		const summary = details.appendChild(document.createElement('summary'));
 		summary.classList.add('completed-response-summary', 'chat-used-context-label');
@@ -4943,8 +4974,7 @@ export class ChatListItemRenderer extends Disposable implements ITreeRenderer<Ch
 			const promotesStandaloneTool = (content.kind === 'toolInvocation' || content.kind === 'toolInvocationSerialized')
 				&& (isParentSubagentTool(content) || isImageGenerationToolInvocation(content)) && !!this.getThinkingPartOwner(renderedPart);
 			const groupsStandaloneTool = renderedPart instanceof ChatToolInvocationPart
-				&& this.isPersistentProgressEnabled()
-				&& this.getPersistentProgressVerbosity() === ChatProgressVerbosity.Compact
+				&& !this.getProgressPresentationPolicy().groupSingleTool
 				&& this.shouldGroupToolInvocation(contentToRender, i, element);
 			const groupsImageTool = renderedPart instanceof ChatToolInvocationPart
 				&& (content.kind === 'toolInvocation' || content.kind === 'toolInvocationSerialized')
@@ -5076,7 +5106,7 @@ export class ChatListItemRenderer extends Disposable implements ITreeRenderer<Ch
 			return false;
 		}
 		// Only Compact leaves a lone tool standalone; other layouts group every pinnable tool.
-		if (!this.isPersistentProgressEnabled() || this.getPersistentProgressVerbosity() !== ChatProgressVerbosity.Compact) {
+		if (this.getProgressPresentationPolicy().groupSingleTool) {
 			return true;
 		}
 

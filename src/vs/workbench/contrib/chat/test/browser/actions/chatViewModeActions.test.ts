@@ -20,7 +20,7 @@ import { ChatConfiguration, ChatProgressAnimation, ChatProgressVerbosity } from 
 
 suite('Chat View Mode', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
-	const modes = [ChatProgressVerbosity.Compact, ChatProgressVerbosity.Verbose, ChatProgressVerbosity.Conversation];
+	const modes = [ChatProgressVerbosity.Compact, ChatProgressVerbosity.Verbose, ChatProgressVerbosity.Conversation, ChatProgressVerbosity.Folded];
 
 	// Register only the view mode actions, and unregister them afterwards, so that other suites in the
 	// same test run don't see global chat commands such as `workbench.action.chat.open`.
@@ -58,7 +58,7 @@ suite('Chat View Mode', () => {
 		return { configuration, instantiation, updates };
 	}
 
-	test('contributes a shared three-choice submenu only to the enabled chat view', () => {
+	test('contributes a shared four-choice submenu only to the enabled chat view', () => {
 		const { configuration } = createConfiguration(ChatProgressAnimation.Draw, ChatProgressVerbosity.Compact);
 		const context = store.add(new ContextKeyService(configuration));
 		const enabled = ChatContextKeys.enabled.bindTo(context);
@@ -88,7 +88,7 @@ suite('Chat View Mode', () => {
 			})),
 		}, {
 			title: 'View Mode', group: '3_configure', order: 14, visible: true, otherView: false, hidden: true,
-			choices: ['Compact', 'Verbose', 'Conversation'].map((title, order) => ({ title, order, hidden: true, disabled: true })),
+			choices: ['Compact', 'Verbose', 'Conversation', 'Folded'].map((title, order) => ({ title, order, hidden: true, disabled: true })),
 		});
 	});
 
@@ -144,7 +144,7 @@ suite('Chat View Mode', () => {
 		assert.deepStrictEqual(MenuRegistry.getMenuItems(MenuId.ChatViewMode).filter(isIMenuItem).map(item => {
 			const toggled = isICommandActionToggleInfo(item.command.toggled) ? item.command.toggled.condition : item.command.toggled;
 			return context.contextMatchesRules(toggled);
-		}), [false, false, false]);
+		}), [false, false, false, false]);
 	});
 
 	test('propagates configuration write failures without enabling persistent progress', async () => {

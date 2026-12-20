@@ -3869,6 +3869,42 @@ suite('ChatThinkingContentPart', () => {
 			});
 		});
 
+		test('Folded mode keeps a single tool wrapped in its accordion on finalizeTitleIfDefault', () => {
+			const content = createThinkingPart('');
+			const context = { ...createMockRenderContext(false), suppressProgressShimmer: true, isFoldedProgress: true };
+
+			const part = disposables.add(instantiationService.createInstance(
+				ChatThinkingContentPart,
+				content,
+				context,
+				mockMarkdownRenderer,
+				false
+			));
+
+			mainWindow.document.body.appendChild(part.domNode);
+			disposables.add(toDisposable(() => part.domNode.remove()));
+
+			const originalParent = $('div.original-parent');
+			mainWindow.document.body.appendChild(originalParent);
+			disposables.add(toDisposable(() => originalParent.remove()));
+
+			const executingTool = createMockExecutingToolInvocation('copilot_readFile', 'Reading file', 'call-1');
+			const toolDom = $('div.chat-tool-invocation-part');
+			toolDom.textContent = 'Reading file';
+			part.appendItem(() => ({ domNode: toolDom }), executingTool.toolId, executingTool, originalParent);
+			executingTool.isAttachedToThinking = true;
+
+			part.finalizeTitleIfDefault();
+
+			assert.notStrictEqual(toolDom.parentElement, originalParent, 'Folded mode should not unwrap single tool to originalParent');
+			assert.strictEqual(originalParent.childElementCount, 0, 'originalParent should remain empty when Folded keeps single tool wrapped');
+			assert.strictEqual(part.domNode.isConnected, true, 'Folded accordion should remain connected');
+			assert.strictEqual(executingTool.isAttachedToThinking, true, 'Single tool should remain attached to Folded accordion');
+			assert.strictEqual(part.expanded.get(), false, 'Folded accordion should remain collapsed');
+			const button = part.domNode.querySelector<HTMLElement>('.monaco-button');
+			assert.ok((button?.textContent?.trim().length ?? 0) > 0, 'Folded accordion should keep a non-empty header');
+		});
+
 		test('finalizeTitleIfDefault should promote a lazy single tool without its thinking icon', () => {
 			const content = createThinkingPart('');
 			const part = createCollapsedPreviewPart(content);
@@ -4608,6 +4644,47 @@ suite('ChatThinkingContentPart', () => {
 			part.dispose();
 
 			assert.strictEqual(disposed, true, 'Factory disposable should be disposed with thinking part');
+		});
+
+		test('Folded mode mounts collapsed, tracks user expansion, and ignores mid-turn auto-collapse', () => {
+			const content = createThinkingPart('**Working**\nSome detailed analysis');
+			const context = { ...createMockRenderContext(false), suppressProgressShimmer: true, isFoldedProgress: true };
+
+			const part = disposables.add(instantiationService.createInstance(
+				ChatThinkingContentPart,
+				content,
+				context,
+				mockMarkdownRenderer,
+				false
+			));
+
+			mainWindow.document.body.appendChild(part.domNode);
+			disposables.add(toDisposable(() => part.domNode.remove()));
+
+			assert.strictEqual(part.expanded.get(), false, 'Folded mode should mount collapsed during active streaming');
+			assert.strictEqual(part.isUserExpanded, false, 'Programmatic collapse should not mark user-expanded');
+
+			part.appendItem(() => ({ domNode: $('div.test-item') }), 'tool-1');
+			assert.strictEqual(part.expanded.get(), false, 'Appending items should not auto-expand in Folded mode');
+
+			const button = part.domNode.querySelector<HTMLElement>('.monaco-button');
+			assert.ok((button?.textContent?.trim().length ?? 0) > 0, 'Collapsed Folded row should display a non-empty header');
+			button?.click();
+			assert.strictEqual(part.expanded.get(), true, 'Manual click should expand the accordion');
+			assert.strictEqual(part.isUserExpanded, true, 'Manual expand should record user-expanded state');
+
+			part.collapseContent();
+			part.collapseContentWhenUnfocused();
+			assert.strictEqual(part.expanded.get(), true, 'Folded mode should not auto-collapse manually opened item mid-turn');
+
+			button?.click();
+			assert.strictEqual(part.expanded.get(), false, 'Manual click should collapse the accordion');
+			assert.strictEqual(part.isUserExpanded, false, 'Manual collapse should clear user-expanded state');
+
+			part.finalizeTitleIfDefault();
+			assert.strictEqual(part.expanded.get(), false, 'Finalizing title should keep Folded accordion collapsed');
+			assert.ok((button?.textContent?.trim().length ?? 0) > 0, 'Finalized Folded row should keep a non-empty header');
+			assert.strictEqual(part.domNode.isConnected, true, 'Finalizing a single-item Folded accordion should keep it wrapped in place');
 		});
 	});
 });

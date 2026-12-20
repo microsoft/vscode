@@ -516,7 +516,7 @@ suite('Chat configuration', () => {
 		{
 			legacyKey: 'chat.experimental.persistentProgressVerbosity',
 			key: ChatConfiguration.PersistentProgressVerbosity,
-			values: [['compact', 'compact'], ['verbose', 'verbose'], ['conversation', 'conversation'], ['notVerbose', 'compact'], ['unsupported', 'unsupported']],
+			values: [['compact', 'compact'], ['verbose', 'verbose'], ['conversation', 'conversation'], ['folded', 'folded'], ['notVerbose', 'compact'], ['unsupported', 'unsupported']],
 		},
 	]) {
 		test(`migrates explicit ${legacyKey} values to the renamed setting`, async () => {
@@ -568,9 +568,9 @@ suite('Chat configuration', () => {
 		}, {
 			type: 'string',
 			default: 'compact',
-			values: ['verbose', 'compact', 'conversation'],
-			labels: ['Verbose', 'Compact', 'Conversation'],
-			descriptions: 3,
+			values: ['verbose', 'compact', 'conversation', 'folded'],
+			labels: ['Verbose', 'Compact', 'Conversation', 'Folded'],
+			descriptions: 4,
 			tags: ['preview'],
 		});
 	});
@@ -581,8 +581,8 @@ suite('Chat configuration', () => {
 
 	test('does not migrate explicit progress verbosity or absent settings', async () => {
 		assert.deepStrictEqual(await Promise.all(
-			['verbose', 'compact', 'conversation', undefined, 'unsupported'].map(value => legacyProgressVerbosityMigration?.migrateFn(value, () => undefined)),
-		), [[], [], [], [], []]);
+			['verbose', 'compact', 'conversation', 'folded', undefined, 'unsupported'].map(value => legacyProgressVerbosityMigration?.migrateFn(value, () => undefined)),
+		), [[], [], [], [], [], []]);
 	});
 
 	test('migrates the auto archive setting to auto mark as done', async () => {

@@ -37,6 +37,7 @@ export abstract class ChatCollapsibleContentPart extends Disposable implements I
 
 	protected readonly hasFollowingContent: boolean;
 	protected _isExpanded = observableValue<boolean>(this, false);
+	private _isUserExpanded = false;
 	protected _collapseButton: ButtonWithIcon | undefined;
 	protected _hoverChevron: HTMLElement | undefined;
 
@@ -179,9 +180,10 @@ export abstract class ChatCollapsibleContentPart extends Disposable implements I
 			return;
 		}
 		this.logUserToggle();
-		const value = this._isExpanded.get();
+		const nextExpanded = !this._isExpanded.get();
+		this._isUserExpanded = nextExpanded;
 		this._domNode?.dispatchEvent(new CustomEvent(ChatCollapsibleContentPart.userToggleEvent, { bubbles: true }));
-		this._isExpanded.set(!value, undefined);
+		this._isExpanded.set(nextExpanded, undefined);
 	}
 
 	/**
@@ -293,15 +295,34 @@ export abstract class ChatCollapsibleContentPart extends Disposable implements I
 		return this._isExpanded;
 	}
 
+	/**
+	 * Whether the user explicitly expanded this part and it remains expanded.
+	 * Programmatic `setExpanded(false)` clears this state.
+	 */
+	public get isUserExpanded(): boolean {
+		return this._isUserExpanded;
+	}
+
 	protected isExpanded(): boolean {
 		return this._isExpanded.get();
 	}
 
 	protected setExpanded(value: boolean): void {
-		if (!value && this._isExpanded.get() && this._domNode) {
-			this.onWillCollapse?.(this._domNode);
+		if (!value) {
+			this._isUserExpanded = false;
+			if (this._isExpanded.get() && this._domNode) {
+				this.onWillCollapse?.(this._domNode);
+			}
 		}
 		this._isExpanded.set(value, undefined);
+	}
+
+	/**
+	 * Marks this part as expanded by the user (used when rebuilding an invalidated
+	 * part whose prior instance was manually opened).
+	 */
+	protected restoreUserExpanded(): void {
+		this._isUserExpanded = true;
 	}
 
 	protected setTitle(title: string): void {

@@ -135,6 +135,8 @@ export interface IChatContentPartRenderContext {
 	readonly isToolChain?: boolean;
 	/** Reasoning and tool calls share one collapsed section in the Conversation persistent progress layout. */
 	readonly isConversation?: boolean;
+	/** Reasoning and tool-call groups append collapsed and stay height-stable mid-turn in the Folded persistent progress layout. */
+	readonly isFoldedProgress?: boolean;
 	/**
 	 * The part is hosted by the tool confirmation carousel above the chat input rather than by a
 	 * transcript row, so it renders the confirmation that transcript copies defer to it.

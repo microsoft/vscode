@@ -51,6 +51,7 @@ import { getToolGroupSummary } from './chatToolGroupSummary.js';
 import { ChatActivityLabelTransition } from './chatActivityLabelTransition.js';
 import { ChatConversationReasoningPart } from './chatConversationReasoningPart.js';
 import { formatElapsedTime } from '../../../common/chatProgressFormatting.js';
+import { getChatProgressPresentationPolicy, IChatProgressPresentationPolicy, normalizePersistentProgressVerbosity } from './chatProgressPresentation.js';
 
 
 // Context key id mirrored from `vs/sessions/common/contextkeys` (`IsPhoneLayoutContext`).
@@ -432,6 +433,8 @@ export class ChatThinkingContentPart extends ChatThinkingStyleContentPart implem
 	private readonly isVerboseReasoning: boolean;
 	/** Reasoning and tool calls share this collapsed section in the Conversation progress layout. */
 	private readonly isConversation: boolean;
+	/** Cohesive progress presentation policy for this section. */
+	private readonly progressPolicy: IChatProgressPresentationPolicy;
 	/** The latest reasoning or tool call in a conversation section, which its collapsed title names. */
 	private conversationActivity: IConversationActivity | undefined;
 	/** Wipes a conversation section's header between the activities it names and its summary. */
@@ -577,11 +580,17 @@ export class ChatThinkingContentPart extends ChatThinkingStyleContentPart implem
 		super(initialTitle, context, undefined, hoverService, configurationService, telemetryService);
 
 		this.isToolChain = !!context.suppressProgressShimmer && !!context.isToolChain;
-		const isVerbose = configurationService.getValue<ChatProgressVerbosity>(ChatConfiguration.PersistentProgressVerbosity) === ChatProgressVerbosity.Verbose;
-		this.isVerboseToolChain = this.isToolChain && isVerbose;
-		this.isConversation = !!context.suppressProgressShimmer && !!context.isConversation && !this.isToolChain;
+		const verbosity = context.isFoldedProgress
+			? ChatProgressVerbosity.Folded
+			: context.isConversation
+				? ChatProgressVerbosity.Conversation
+				: normalizePersistentProgressVerbosity(configurationService.getValue<ChatProgressVerbosity>(ChatConfiguration.PersistentProgressVerbosity));
+		const fallbackThinkingMode = getEffectiveThinkingDisplayMode(contextKeyService, context.readOnly);
+		this.progressPolicy = getChatProgressPresentationPolicy(!!context.suppressProgressShimmer, verbosity, fallbackThinkingMode);
+		this.isVerboseToolChain = this.isToolChain && this.progressPolicy.expandToolChainByDefault;
+		this.isConversation = !!context.suppressProgressShimmer && this.progressPolicy.groupIntoConversationSection && !this.isToolChain;
 		this.isPersistentReasoning = !!context.suppressProgressShimmer && !this.isToolChain && !this.isConversation;
-		this.isVerboseReasoning = this.isPersistentReasoning && isVerbose;
+		this.isVerboseReasoning = this.isPersistentReasoning && this.progressPolicy.expandReasoningByDefault;
 		this.conversationTitleTransition = this.isConversation ? this._register(this.instantiationService.createInstance(ChatActivityLabelTransition, {
 			getElement: () => this.getConversationTitleElement(),
 			shouldAnimate: () => {
@@ -596,9 +605,7 @@ export class ChatThinkingContentPart extends ChatThinkingStyleContentPart implem
 		this.id = content.id;
 		this.content = content;
 		this.allThinkingParts.push(content);
-		const configuredMode = this.isConversation
-			? ThinkingDisplayMode.Collapsed
-			: context.suppressProgressShimmer ? ThinkingDisplayMode.CollapsedPreview : getEffectiveThinkingDisplayMode(contextKeyService, context.readOnly);
+		const configuredMode = this.progressPolicy.thinkingDisplayMode;
 		this.fixedScrollingMode = configuredMode === ThinkingDisplayMode.FixedScrolling;
 
 		this.currentTitle = initialTitle;
@@ -626,7 +633,7 @@ export class ChatThinkingContentPart extends ChatThinkingStyleContentPart implem
 
 		if (this.isVerboseToolChain || this.isVerboseReasoning) {
 			this.setExpanded(true);
-		} else if (configuredMode === ThinkingDisplayMode.Collapsed) {
+		} else if (!this.progressPolicy.autoExpandWhileStreaming) {
 			this.setExpanded(false);
 		} else if (configuredMode === ThinkingDisplayMode.CollapsedPreview) {
 			// Start expanded if still in progress.
@@ -1766,17 +1773,17 @@ export class ChatThinkingContentPart extends ChatThinkingStyleContentPart implem
 	}
 
 	public collapseContent(): void {
-		if (!this.isVerboseToolChain) {
+		if (!this.isVerboseToolChain && !(this.progressPolicy.preserveUserExpandedOnComplete && this.isUserExpanded)) {
 			this.setExpanded(false);
 		}
 	}
 
 	/**
 	 * Collapses the content once keyboard focus leaves it, so an auto-collapse never makes the
-	 * element a user is interacting with inert. Verbose progress never collapses on its own.
+	 * element a user is interacting with inert. Verbose and Folded progress never collapse on their own.
 	 */
 	public collapseContentWhenUnfocused(): void {
-		if (this.isVerboseToolChain || this.isVerboseReasoning || this._store.isDisposed) {
+		if (!this.progressPolicy.autoCollapseMidTurn || this._store.isDisposed) {
 			return;
 		}
 		if (!isAncestorOfActiveElement(this.domNode)) {
@@ -1822,8 +1829,11 @@ export class ChatThinkingContentPart extends ChatThinkingStyleContentPart implem
 		}
 	}
 
-	public expandContent(): void {
+	public expandContent(preserveUserExpanded = false): void {
 		this.setExpanded(true);
+		if (preserveUserExpanded && this.isExpanded()) {
+			this.restoreUserExpanded();
+		}
 	}
 
 	public updateReasoningTiming(content: IChatThinkingPart): void {
@@ -2026,7 +2036,7 @@ export class ChatThinkingContentPart extends ChatThinkingStyleContentPart implem
 			return;
 		}
 
-		if (this.isToolChain && this.restoreSingleItemToOriginalPosition()) {
+		if (this.isToolChain && !this.progressPolicy.preserveUserExpandedOnComplete && this.restoreSingleItemToOriginalPosition()) {
 			return;
 		}
 
@@ -2035,7 +2045,7 @@ export class ChatThinkingContentPart extends ChatThinkingStyleContentPart implem
 			return;
 		}
 
-		if (!this.containsReasoning && this.restoreSingleItemToOriginalPosition()) {
+		if (!this.containsReasoning && !this.progressPolicy.preserveUserExpandedOnComplete && this.restoreSingleItemToOriginalPosition()) {
 			return;
 		}
 		if (this.isConversation) {

@@ -459,6 +459,7 @@ export enum ChatProgressVerbosity {
 	Verbose = 'verbose',
 	Compact = 'compact',
 	Conversation = 'conversation',
+	Folded = 'folded',
 }
 
 /** Whether, and where, a running response's working time and output speed show. */
