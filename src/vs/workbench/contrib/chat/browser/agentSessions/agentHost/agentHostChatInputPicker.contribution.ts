@@ -9,7 +9,10 @@ import { ClaudeSessionConfigKey } from '../../../../../../platform/agentHost/com
 import { CodexSessionConfigKey } from '../../../../../../platform/agentHost/common/codexSessionConfigKeys.js';
 import { SessionConfigKey } from '../../../../../../platform/agentHost/common/sessionConfigKeys.js';
 import { ContextKeyExpr } from '../../../../../../platform/contextkey/common/contextkey.js';
+import { ServicesAccessor } from '../../../../../../platform/instantiation/common/instantiation.js';
 import { IsSessionsWindowContext, WorkspaceFolderCountContext } from '../../../../../common/contextkeys.js';
+import type { IChatExecuteActionContext } from '../../actions/chatExecuteActions.js';
+import { IChatWidgetService } from '../../chat.js';
 import { ChatContextKeys, ChatContextKeyExprs } from '../../../common/actions/chatContextKeys.js';
 import { agentHostWorktreeChoicesWhen, ChatAgentHostFolderChipVisible } from './agentHostNewWorktreeToggle.js';
 import { SessionType } from '../../../common/chatSessionsService.js';
@@ -118,7 +121,17 @@ export class OpenAgentHostAutoApprovePickerAction extends Action2 {
 			}],
 		});
 	}
-	override async run(): Promise<void> { /* the action view item handles interaction */ }
+
+	override async run(accessor: ServicesAccessor, context?: IChatExecuteActionContext): Promise<void> {
+		const widget = accessor.get(IChatWidgetService).lastFocusedWidget;
+		const input = widget?.input;
+		if (!input || (context?.widget && context.widget !== widget)) {
+			return;
+		}
+		const mode = input.getAgentHostPicker(SessionConfigKey.Mode);
+		const picker = mode?.combinesPermissions ? mode : input.getAgentHostPicker(SessionConfigKey.AutoApprove);
+		await picker?.showPermissions();
+	}
 }
 
 export class OpenAgentHostPermissionModePickerAction extends Action2 {

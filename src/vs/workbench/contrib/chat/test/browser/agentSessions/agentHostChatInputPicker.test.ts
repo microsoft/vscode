@@ -29,6 +29,7 @@ import { remoteAgentHostSessionTypeId } from '../../../../../../platform/agentHo
 import { IAgentSubscription } from '../../../../../../platform/agentHost/common/state/agentSubscription.js';
 import { SessionState } from '../../../../../../platform/agentHost/common/state/protocol/state.js';
 import { ChatOriginKind, SessionStatus, type ChatState, type ChatSummary } from '../../../../../../platform/agentHost/common/state/sessionState.js';
+import { CommandsRegistry } from '../../../../../../platform/commands/common/commands.js';
 import { getLocalAgentHostSessionProvider, toAgentHostBackendSessionUri } from '../../../browser/agentSessions/agentHost/agentHostSessionUri.js';
 import { TestConfigurationService } from '../../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { ConfigurationTarget, IConfigurationService, IConfigurationValue } from '../../../../../../platform/configuration/common/configuration.js';
@@ -50,7 +51,7 @@ import { IWorkspaceTrustManagementService } from '../../../../../../platform/wor
 import { IAgentHostNewSessionFolderService } from '../../../browser/agentSessions/agentHost/agentHostNewSessionFolderService.js';
 import { IAgentHostSessionWorkingDirectoryResolver } from '../../../browser/agentSessions/agentHost/agentHostSessionWorkingDirectoryResolver.js';
 import { IAgentHostUntitledProvisionalSessionService } from '../../../browser/agentSessions/agentHost/agentHostUntitledProvisionalSessionService.js';
-import { IChatAcceptInputOptions, IChatWidget } from '../../../browser/chat.js';
+import { IChatAcceptInputOptions, IChatWidget, IChatWidgetService } from '../../../browser/chat.js';
 import { IChatRequestModel } from '../../../common/model/chatModel.js';
 import { IChatViewModel } from '../../../common/model/chatViewModel.js';
 import { TestStorageService, TestWorkspaceTrustManagementService } from '../../../../../test/common/workbenchTestServices.js';
@@ -147,6 +148,9 @@ suite('AgentHostChatInputPicker - combined mode and permissions', () => {
 		const submissions: { query: string | undefined; options: IChatAcceptInputOptions | undefined }[] = [];
 		const widget = new class extends mock<IChatWidget>() {
 			override readonly onDidChangeViewModel = Event.None;
+			override readonly domNode = dom.$('div');
+			override readonly isReadOnly = false;
+			override input!: IChatWidget['input'];
 			override viewModel: IChatViewModel | undefined;
 			override async acceptInput(query?: string, options?: IChatAcceptInputOptions) { submissions.push({ query, options }); return undefined; }
 		}();
@@ -1659,6 +1663,71 @@ suite('AgentHostChatInputPicker - combined mode and permissions', () => {
 			{ anchorMatches: true, above: true, initialFocusItem: 'interactive', collapsed: ['agentHostModePicker.permissions'], expanded: 'true', rowOpen: 'true', rowClosed: true },
 			{ anchorMatches: true, above: true, initialFocusItem: 'agentHostPermissions.assisted', collapsed: ['agentHostModePicker.mode'], expanded: 'true', rowOpen: 'true', rowClosed: true },
 		]);
+	});
+
+	function setupPermissionCommand(combined: boolean) {
+		const rig = setup(combined);
+		const { widget, instantiationService, modePicker, permissionPicker, modeContainer, permissionContainer } = rig;
+		widget.input = new class extends mock<IChatWidget['input']>() {
+			override getAgentHostPicker(property: string) {
+				return property === SessionConfigKey.Mode ? modePicker : permissionPicker;
+			}
+		}();
+		instantiationService.stub(IChatWidgetService, { lastFocusedWidget: widget });
+		const input = dom.append(widget.domNode, dom.$('input'));
+		widget.domNode.append(modeContainer, permissionContainer);
+		dom.append(document.body, widget.domNode);
+		store.add(toDisposable(() => widget.domNode.remove()));
+		input.focus();
+		const command = CommandsRegistry.getCommand(OpenAgentHostAutoApprovePickerAction.ID)!;
+		return { ...rig, input, run: (target?: IChatWidget) => instantiationService.invokeFunction(command.handler, target && { widget: target }) };
+	}
+
+	for (const combined of [true, false]) {
+		test(`permission command opens the same menu as a click without changing permissions (${combined ? 'combined' : 'separate'})`, async () => {
+			const { run, actionWidget, modeContainer, permissionPicker, onDidShow, configChannels, resolvedRefreshes } = setupPermissionCommand(combined);
+			const button = combined ? modeContainer.querySelector<HTMLElement>('.agent-host-permissions-button')! : permissionPicker.triggerElement!;
+			const menu = () => ({
+				anchor: actionWidget.anchor === button,
+				labels: actionWidget.items.map(item => item.label),
+				collapsed: [...actionWidget.options?.collapsedByDefault ?? []],
+				focus: actionWidget.options?.initialFocusItemId,
+			});
+			await run();
+			const keyboard = menu();
+			actionWidget.hide();
+			const restored = document.activeElement === button;
+			const shown = Event.toPromise(onDidShow);
+			button.click();
+			await shown;
+			assert.deepStrictEqual({ keyboard, restored, configChannels, resolvedRefreshes }, { keyboard: menu(), restored: true, configChannels: [], resolvedRefreshes: [] });
+		});
+	}
+
+	test('permission command ignores a hidden, inert or read-only picker', async () => {
+		const { run, permissionContainer, config, permissionPicker, actionWidget, configChannels } = setupPermissionCommand(false);
+		permissionContainer.style.display = 'none';
+		await run();
+		permissionContainer.style.display = '';
+		permissionContainer.inert = true;
+		await run();
+		permissionContainer.inert = false;
+		config.schema.properties.autoApprove = { ...config.schema.properties.autoApprove, readOnly: true };
+		permissionPicker.render(permissionContainer);
+		await run();
+		assert.deepStrictEqual({ opens: actionWidget.showCount, configChannels }, { opens: 0, configChannels: [] });
+	});
+
+	test('permission command ignores a stale widget and a focus change while loading', async () => {
+		const first = setupPermissionCommand(true);
+		const other = setupPermissionCommand(false);
+		await first.run();
+		await other.run(first.widget);
+		first.input.focus();
+		const opening = first.run();
+		other.input.focus();
+		await opening;
+		assert.deepStrictEqual([first, other].map(rig => [rig.actionWidget.showCount, rig.configChannels]), [[0, []], [0, []]]);
 	});
 
 	test('showSection opens a section, moves the open menu between sections, and hands off between separate pickers', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
