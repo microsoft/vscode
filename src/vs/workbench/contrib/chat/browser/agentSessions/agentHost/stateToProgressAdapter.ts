@@ -19,7 +19,7 @@ import { Schemas } from '../../../../../../base/common/network.js';
 import { posix, win32 } from '../../../../../../base/common/path.js';
 import { URI } from '../../../../../../base/common/uri.js';
 import { generateUuid } from '../../../../../../base/common/uuid.js';
-import { getTurnError, MessageKind, ToolCallCancellationReason, ToolCallContributorKind, ToolCallRiskAssessmentStatus, ToolCallStatus, ResponsePartKind, TurnState, getInlineToolInput, getToolFileEdits, getToolOutputText, getToolSubagentContent, hasReportedUsage, ChatInputAnswerState, ChatInputAnswerValueKind, ChatInputQuestionKind, ChatInputResponseKind, type ActiveTurn, type ChatInputAnswer, type ChatInputQuestion, type ChatInputRequest, type ICompletedToolCall, type InputRequestResponsePart, type Message, type TerminalCommandResult, type ToolCallPendingConfirmationState, type ToolCallState, type ToolResultSubagentContent, type Turn, FileEditKind, ToolResultContentType, type ToolResultContent, type UsageInfo, AHP_CHAT_SCHEME, type IModelRoutedInfo } from '../../../../../../platform/agentHost/common/state/sessionState.js';
+import { getTurnError, MessageKind, ToolCallCancellationReason, ToolCallContributorKind, ToolCallRiskAssessmentStatus, ToolCallStatus, ResponsePartKind, TurnState, getInlineToolInput, getToolFileEdits, getToolOutputText, getToolSubagentContent, hasReportedUsage, ChatInputAnswerState, ChatInputAnswerValueKind, ChatInputQuestionKind, ChatInputResponseKind, type ActiveTurn, type ChatInputAnswer, type ChatInputQuestion, type ChatInputRequest, type ICompletedToolCall, type InputRequestResponsePart, type Message, type TerminalCommandResult, type ToolCallPendingConfirmationState, type ToolCallState, type ToolResultSubagentContent, type Turn, FileEditKind, ToolResultContentType, type ToolResultContent, type UsageInfo, AHP_CHAT_SCHEME, type IModelRoutedInfo, type ITurnTokenTotal } from '../../../../../../platform/agentHost/common/state/sessionState.js';
 import { readAgentPlanReview, type IAgentPlanReview } from '../../../../../../platform/agentHost/common/meta/agentPlanReview.js';
 import { ChatInputRequestPurpose, readChatInputRequestPurpose } from '../../../../../../platform/agentHost/common/meta/agentChatInputRequestMeta.js';
 import { getShellAuthenticationTitle, readShellAuthentication, type IShellAuthenticationPrompt } from '../../../../../../platform/agentHost/common/meta/agentShellAuthenticationMeta.js';
@@ -1289,12 +1289,17 @@ export function usageInfoToChatUsage(usage: UsageInfo | undefined, modelDisplayN
 		return undefined;
 	}
 	const metadata = readUsageInfoMeta(usage);
-	const turnTokenTotals = metadata.turnTokenTotals;
+	// A child (for example a compaction whose model was not reported) can carry its counts only in the totals
+	// for its own turn. Use them when the inclusive totals are absent, so those counts are not dropped.
+	const turnTokenTotals = metadata.turnTokenTotals ?? metadata.directTurnTokenTotals;
+	const fallbackCounters = metadata.turnTokenTotals === undefined && usage?.inputTokens === undefined && usage?.outputTokens === undefined
+		? sumTurnTokenTotals(metadata.directTurnTokenTotals)
+		: undefined;
 	const latestModelCall = metadata.latestModelCall ?? readTimedModelCall(usage);
 	return {
 		kind: 'usage',
-		promptTokens: usage?.inputTokens ?? 0,
-		completionTokens: usage?.outputTokens ?? 0,
+		promptTokens: usage?.inputTokens ?? fallbackCounters?.inputTokens ?? 0,
+		completionTokens: usage?.outputTokens ?? fallbackCounters?.outputTokens ?? 0,
 		copilotCredits: getCopilotCredits(usage),
 		sessionCopilotCredits: getSessionCopilotCredits(usage),
 		...(metadata.copilotUsage?.sessionAiCreditsStatus !== undefined ? { sessionCopilotCreditsStatus: metadata.copilotUsage.sessionAiCreditsStatus } : {}),
@@ -1306,6 +1311,17 @@ export function usageInfoToChatUsage(usage: UsageInfo | undefined, modelDisplayN
 		...(latestModelCall ? { latestModelCall } : {}),
 		...(contextUsage ? { contextUsage: { currentTokens: contextUsage.currentTokens, tokenLimit: contextUsage.tokenLimit } } : {}),
 	};
+}
+
+/** Sums per-model token totals into one set of prompt and completion counters, or `undefined` when there are none. */
+function sumTurnTokenTotals(totals: readonly ITurnTokenTotal[] | undefined): { readonly inputTokens: number; readonly outputTokens: number } | undefined {
+	if (!totals?.length) {
+		return undefined;
+	}
+	return totals.reduce((sum, total) => ({
+		inputTokens: sum.inputTokens + total.inputTokens,
+		outputTokens: sum.outputTokens + total.outputTokens,
+	}), { inputTokens: 0, outputTokens: 0 });
 }
 
 /** The duration and output of the model call a VS Code host's report describes, which can be a subagent's. */
