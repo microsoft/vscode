@@ -10393,6 +10393,51 @@ suite('CopilotAgentSession', () => {
 		});
 	});
 
+
+	test('does not carry pending root compaction usage across a turn reset', async () => {
+		const { session, mockSession, signals } = await createAgentSession(disposables);
+
+		session.resetTurnState('turn-before-compaction-reset');
+		mockSession.fire('assistant.usage', {
+			model: 'claude-opus-4.6',
+			inputTokens: 100,
+			outputTokens: 5,
+			copilotUsage: { totalNanoAiu: 300_000_000 },
+			interactionType: 'conversation-compaction',
+		} as unknown as SessionEventPayload<'assistant.usage'>['data']);
+
+		session.resetTurnState('turn-after-compaction-reset');
+		mockSession.fire('assistant.usage', {
+			model: 'gpt-5.5',
+			inputTokens: 10,
+			outputTokens: 3,
+			copilotUsage: { totalNanoAiu: 200_000_000 },
+		} as unknown as SessionEventPayload<'assistant.usage'>['data']);
+		// A late completion with no usage metadata must not claim the cancelled turn's
+		// counters, credits, or model for the replacement turn.
+		mockSession.fire('session.compaction_complete', {
+			success: true,
+			compactionTokensUsed: {},
+		} as unknown as SessionEventPayload<'session.compaction_complete'>['data']);
+		await timeout(0);
+
+		const usage = (getActions(signals).filter(action => action.type === ActionType.ChatUsage) as ChatUsageAction[]).at(-1)?.usage;
+		const meta = usage?._meta as UsageInfoMeta | undefined;
+		assert.deepStrictEqual({
+			model: usage?.model,
+			turnTokens: meta?.turnTokenTotals,
+		directTokens: meta?.directTurnTokenTotals,
+			credits: meta?.copilotUsage?.totalNanoAiu,
+			directCredits: meta?.directCopilotUsage?.totalNanoAiu,
+		}, {
+			model: 'gpt-5.5',
+			turnTokens: [{ model: 'gpt-5.5', inputTokens: 10, cachedTokens: 0, outputTokens: 3 }],
+			directTokens: [{ model: 'gpt-5.5', inputTokens: 10, cachedTokens: 0, outputTokens: 3 }],
+			credits: 200_000_000,
+			directCredits: 200_000_000,
+		});
+	});
+
 	test('failed compaction does not report credits', async () => {
 		const { session, mockSession, signals } = await createAgentSession(disposables);
 
@@ -15497,6 +15542,50 @@ suite('CopilotAgentSession', () => {
 		]);
 		assert.deepStrictEqual(meta?.directCopilotUsage, { totalNanoAiu: 5_100_000_000 });
 		assert.strictEqual(meta?.copilotUsage?.totalNanoAiu, 5_100_000_000);
+	});
+
+
+	test('preserves pending background child compaction usage across a root turn reset', async () => {
+		const { session, mockSession, signals } = await createAgentSession(disposables);
+
+		session.resetTurnState('turn-before-child-compaction-reset');
+		mockSession.fire('subagent.started', {
+			toolCallId: 'tc-background-compaction',
+			agentName: 'explore',
+			agentDisplayName: 'Explore',
+			agentDescription: 'Background compaction test',
+		} as SessionEventPayload<'subagent.started'>['data'], { agentId: 'agent-background-compaction' });
+		mockSession.fire('assistant.usage', {
+			model: 'gpt-5.5',
+			inputTokens: 40,
+			outputTokens: 7,
+			cacheReadTokens: 2,
+			interactionType: 'conversation-compaction',
+		} as unknown as SessionEventPayload<'assistant.usage'>['data'], { agentId: 'agent-background-compaction' });
+
+		// Replacing the root turn must not discard a still-running child's own report.
+		session.resetTurnState('turn-after-child-compaction-reset');
+		mockSession.fire('session.compaction_complete', {
+			success: true,
+			compactionTokensUsed: { copilotUsage: { totalNanoAiu: 500_000_000 } },
+		} as unknown as SessionEventPayload<'session.compaction_complete'>['data'], { agentId: 'agent-background-compaction' });
+
+		const childUsage = signals.filter((signal): signal is IAgentActionSignal =>
+			signal.kind === 'action'
+			&& signal.parentToolCallId === 'tc-background-compaction'
+			&& signal.action.type === ActionType.ChatUsage
+		).at(-1);
+		assert.ok(childUsage?.action.type === ActionType.ChatUsage);
+		const meta = childUsage.action.usage._meta as UsageInfoMeta | undefined;
+		assert.deepStrictEqual({
+			model: childUsage.action.usage.model,
+			directTokens: meta?.directTurnTokenTotals,
+			directCredits: meta?.directCopilotUsage?.totalNanoAiu,
+		}, {
+			model: 'gpt-5.5',
+			directTokens: [{ model: 'gpt-5.5', inputTokens: 40, cachedTokens: 2, outputTokens: 7 }],
+			directCredits: 500_000_000,
+		});
 	});
 
 	test('forwards account quota snapshots on usage metadata', async () => {
