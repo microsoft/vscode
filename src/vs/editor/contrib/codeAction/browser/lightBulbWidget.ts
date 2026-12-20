@@ -5,6 +5,7 @@
 
 import * as dom from '../../../../base/browser/dom.js';
 import { Gesture } from '../../../../base/browser/touch.js';
+import { HoverStyle } from '../../../../base/browser/ui/hover/hover.js';
 import { Codicon } from '../../../../base/common/codicons.js';
 import { Emitter, Event } from '../../../../base/common/event.js';
 import { Disposable } from '../../../../base/common/lifecycle.js';
@@ -20,6 +21,7 @@ import { computeIndentLevel } from '../../../common/model/utils.js';
 import { autoFixCommandId, quickFixCommandId } from './codeAction.js';
 import { CodeActionSet, CodeActionTrigger } from '../common/types.js';
 import * as nls from '../../../../nls.js';
+import { IHoverService } from '../../../../platform/hover/browser/hover.js';
 import { IKeybindingService } from '../../../../platform/keybinding/common/keybinding.js';
 import { registerIcon } from '../../../../platform/theme/common/iconRegistry.js';
 import { Range } from '../../../common/core/range.js';
@@ -162,13 +164,19 @@ export class LightBulbWidget extends Disposable implements IContentWidget {
 
 	constructor(
 		private readonly _editor: ICodeEditor,
-		@IKeybindingService private readonly _keybindingService: IKeybindingService
+		@IKeybindingService private readonly _keybindingService: IKeybindingService,
+		@IHoverService hoverService: IHoverService
 	) {
 		super();
 
 		this._domNode = dom.$('div.lightBulbWidget');
 		this._domNode.role = 'listbox';
 		this._register(Gesture.ignoreTarget(this._domNode));
+		this._register(hoverService.setupDelayedHover(this._domNode, () => ({
+			content: this._domNode.ariaLabel ?? '',
+			style: HoverStyle.Pointer,
+			persistence: { hideOnKeyDown: true },
+		})));
 
 		this._editor.addContentWidget(this);
 
@@ -443,9 +451,10 @@ export class LightBulbWidget extends Disposable implements IContentWidget {
 		this._domNode.classList.remove(...this._iconClasses);
 		this._iconClasses = [];
 		if (!info || info.isGutter) {
+			this._domNode.ariaLabel = null;
 			return;
 		}
-		this._domNode.title = info.title;
+		this._domNode.ariaLabel = info.title;
 		this._iconClasses = ThemeIcon.asClassNameArray(info.icon);
 		this._domNode.classList.add(...this._iconClasses);
 	}
