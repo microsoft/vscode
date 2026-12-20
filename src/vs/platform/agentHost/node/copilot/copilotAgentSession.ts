@@ -1166,6 +1166,7 @@ interface UsageContext {
 
 interface PendingCompactionUsage extends UsageContext {
 	readonly identity: string;
+	readonly turnId?: string;
 	readonly copilotNanoAiu?: number;
 }
 
@@ -3769,13 +3770,13 @@ export class CopilotAgentSession extends Disposable {
 		}
 	}
 
-	private _recordCompactionUsage(parentToolCallId: string | undefined, eventId: string, apiCallId: string | undefined, usage: UsageContext, copilotNanoAiu: number | undefined): void {
+	private _recordCompactionUsage(parentToolCallId: string | undefined, turnId: string | undefined, eventId: string, apiCallId: string | undefined, usage: UsageContext, copilotNanoAiu: number | undefined): void {
 		const identity = apiCallId ? `api:${apiCallId}` : `event:${eventId}`;
 		const records = this._pendingCompactionUsageByToolCallId.get(parentToolCallId) ?? [];
 		if (records.some(record => record.identity === identity)) {
 			return;
 		}
-		records.push({ identity, ...usage, ...(copilotNanoAiu !== undefined ? { copilotNanoAiu } : {}) });
+		records.push({ identity, ...(parentToolCallId === undefined ? { turnId } : {}), ...usage, ...(copilotNanoAiu !== undefined ? { copilotNanoAiu } : {}) });
 		if (records.length > 32) {
 			records.shift();
 		}
@@ -3785,14 +3786,43 @@ export class CopilotAgentSession extends Disposable {
 		this._pendingCompactionUsageByToolCallId.set(parentToolCallId, records);
 	}
 
-	private _takePendingCompactionUsage(parentToolCallId: string | undefined): PendingCompactionUsage | undefined {
+	/** Root compaction records belong to one turn; child records are keyed by their unique parent tool call and may outlive it. */
+	private _discardPendingRootCompactionUsage(turnId?: string): void {
+		const records = this._pendingCompactionUsageByToolCallId.get(undefined);
+		if (!records?.length) {
+			return;
+		}
+		if (turnId === undefined) {
+			this._pendingCompactionUsageByToolCallId.delete(undefined);
+			return;
+		}
+		const remaining = records.filter(record => record.turnId !== turnId);
+		if (remaining.length) {
+			this._pendingCompactionUsageByToolCallId.set(undefined, remaining);
+		} else {
+			this._pendingCompactionUsageByToolCallId.delete(undefined);
+		}
+	}
+
+	private _takePendingCompactionUsage(parentToolCallId: string | undefined, turnId: string | undefined): PendingCompactionUsage | undefined {
 		const records = this._pendingCompactionUsageByToolCallId.get(parentToolCallId);
 		if (!records?.length) {
 			return undefined;
 		}
-		this._pendingCompactionUsageByToolCallId.delete(parentToolCallId);
+		// Child records are already scoped by their unique parent tool-call id. Root records
+		// share the undefined key, so only consume records emitted by this root turn.
+		const matchingRecords = parentToolCallId ? records : records.filter(record => record.turnId === turnId);
+		if (!matchingRecords.length) {
+			return undefined;
+		}
+		if (matchingRecords.length === records.length) {
+			this._pendingCompactionUsageByToolCallId.delete(parentToolCallId);
+		} else {
+			const matching = new Set(matchingRecords);
+			this._pendingCompactionUsageByToolCallId.set(parentToolCallId, records.filter(record => !matching.has(record)));
+		}
 		const merged: PendingCompactionUsage = { identity: 'merged' };
-		for (const record of records) {
+		for (const record of matchingRecords) {
 			merged.model ??= record.model;
 			if (isValidTokenCounter(record.inputTokens)) {
 				merged.inputTokens = (merged.inputTokens ?? 0) + record.inputTokens;
@@ -4253,6 +4283,7 @@ export class CopilotAgentSession extends Disposable {
 	}
 
 	private _startTurn(turnId: string, senderClientId: string | undefined, clientContext = createUnknownAgentHostClientTelemetryContext(AgentHostClientType.Unknown), providerInitiated = false): void {
+		this._discardPendingRootCompactionUsage();
 		this._reasoningTiming.clear(undefined);
 		this._clearActivity();
 		this._setManagedPluginActivity(undefined);
@@ -4488,6 +4519,9 @@ export class CopilotAgentSession extends Disposable {
 	 */
 	private _clearActiveTurn(preservesFusionState = false): void {
 		const turn = this._currentTurn.value;
+		if (turn && turn.state !== 'completed') {
+			this._discardPendingRootCompactionUsage(turn.id);
+		}
 		this._cancelHeldClientToolCalls(false);
 		if (!preservesFusionState) {
 			this._clearPendingFusionEvents();
@@ -9579,6 +9613,7 @@ export class CopilotAgentSession extends Disposable {
 		const abortTarget = abortingTurn ?? resumingTurn;
 		this._abortingTurn = abortTarget;
 		if (abortTarget) {
+			this._discardPendingRootCompactionUsage(abortTarget.id);
 			this._cancelFusionEvents(abortTarget.id);
 		}
 		let droppedBackgroundTaskReads = false;
@@ -14303,7 +14338,7 @@ export class CopilotAgentSession extends Disposable {
 				// can be merged without counting the same summarization call twice.
 				if (!isSubagentUsage || parentToolCallId) {
 					const copilotUsage = readCopilotUsage(e.data);
-					this._recordCompactionUsage(parentToolCallId, e.id, e.data.apiCallId, {
+					this._recordCompactionUsage(parentToolCallId, parentToolCallId ? undefined : this._currentTurn.value?.id, e.id, e.data.apiCallId, {
 						model: e.data.model,
 						inputTokens: e.data.inputTokens,
 						outputTokens: e.data.outputTokens,
@@ -14584,7 +14619,7 @@ export class CopilotAgentSession extends Disposable {
 			const parentToolCallId = this._parentToolCallIdForSubagentEvent(e);
 			const pendingCompactionUsage = e.agentId && !parentToolCallId
 				? undefined
-				: this._takePendingCompactionUsage(parentToolCallId);
+				: this._takePendingCompactionUsage(parentToolCallId, parentToolCallId ? undefined : this._currentTurn.value?.id);
 			const compactionModel = (toolCallId: string | undefined): string | undefined => compactionTokens?.model ?? pendingCompactionUsage?.model ?? (
 				toolCallId
 					? this._lastSubagentUsageByToolCallId.get(toolCallId)?.model ?? this._autoModeResolvedByToolCallId.get(toolCallId)?.chosenModel
@@ -16637,6 +16672,7 @@ export class CopilotAgentSession extends Disposable {
 		store.add(wrapper.onAbort(e => {
 			this._logService.trace(`[Copilot:${sessionId}] Aborted: ${e.data.reason}`);
 			if (!e.agentId) {
+				this._discardPendingRootCompactionUsage(this._currentTurn.value?.id);
 				this._pendingTaskCompletion = undefined;
 				// A queued turn can start before the runtime acknowledges the abort; the acknowledgement still belongs to the aborted turn.
 				this._cancelFusionEvents(this._abortingTurn?.id);
