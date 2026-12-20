@@ -14501,8 +14501,7 @@ export class CopilotAgentSession extends Disposable {
 			const observeUsage = () => {
 				const observedParentToolCallId = this._parentToolCallIdForSubagentEvent(e);
 				if ((!e.agentId || observedParentToolCallId) && !this._dropLateRootTurnEvents) {
-					this._observeTokenUsage(observedParentToolCallId, e.id, compactionModel(observedParentToolCallId), 'compaction', {
-						inputTokens: e.data.compactionTokensUsed?.inputTokens,
+					this._observeTokenUsage(observedParentToolCallId, e.id, compactionTokens?.model, 'compaction', {
 						outputTokens: e.data.compactionTokensUsed?.outputTokens,
 						cacheReadTokens: e.data.compactionTokensUsed?.cacheReadTokens,
 					});
