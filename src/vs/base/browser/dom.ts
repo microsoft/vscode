@@ -2033,18 +2033,25 @@ export class ModifierKeyEmitter extends event.Emitter<IModifierKeyStatus> {
 
 	private registerListeners(window: Window, disposables: DisposableStore): void {
 		disposables.add(addDisposableListener(window, 'keydown', e => {
+			const event = new StandardKeyboardEvent(e);
 			if (e.defaultPrevented) {
+				// A handled shortcut can move focus before its keyup reaches this window.
+				// The remaining Alt release must not count as an Alt-only press.
+				if (e.altKey && this._keyStatus.lastKeyPressed === 'alt' && event.keyCode !== KeyCode.Alt) {
+					this._keyStatus.lastKeyPressed = undefined;
+				}
 				return;
 			}
 
-			const event = new StandardKeyboardEvent(e);
 			// If Alt-key keydown event is repeated, ignore it #112347
 			// Only known to be necessary for Alt-Key at the moment #115810
 			if (event.keyCode === KeyCode.Alt && e.repeat) {
 				return;
 			}
 
-			if (e.altKey && !this._keyStatus.altKey) {
+			// If the old target also received Alt keyup, the next non-repeating Alt
+			// keydown starts a fresh press even though our modifier state is stale.
+			if (e.altKey && (!this._keyStatus.altKey || event.keyCode === KeyCode.Alt)) {
 				this._keyStatus.lastKeyPressed = 'alt';
 			} else if (e.ctrlKey && !this._keyStatus.ctrlKey) {
 				this._keyStatus.lastKeyPressed = 'ctrl';
