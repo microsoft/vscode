@@ -28,6 +28,31 @@ import { ExplorerItem } from '../../common/explorerModel.js';
 suite('Files - Paste', () => {
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
 
+	test('only a focused Explorer context menu requests a native paste for external files', async () => {
+		const configurationService = new TestConfigurationService({ explorer: { incrementalNaming: 'simple' } });
+		const instantiationService = workbenchInstantiationService({ configurationService: () => configurationService }, disposables);
+		const folder = new ExplorerItem(URI.file('/workspace'), instantiationService.get(IFileService), configurationService, NullFilesConfigurationService, undefined, true);
+		let focused = true;
+		let pastes = 0;
+		instantiationService.stub(IClipboardService, new class extends TestClipboardService {
+			async hasNativeFiles(): Promise<boolean> { return true; }
+			override async triggerPaste(): Promise<void> { pastes++; }
+		});
+		instantiationService.stub(IExplorerService, {
+			hasViewFocus: () => focused,
+			getEditable: () => undefined,
+			getContext: () => [folder]
+		});
+
+		await instantiationService.invokeFunction(pasteFileHandler, folder.resource);
+		const fromMenu = pastes;
+		await instantiationService.invokeFunction(pasteFileHandler);
+		const afterKeyboard = pastes;
+		focused = false;
+		await instantiationService.invokeFunction(pasteFileHandler, folder.resource);
+		assert.deepStrictEqual({ fromMenu, afterKeyboard, afterBlur: pastes }, { fromMenu: 1, afterKeyboard: 1, afterBlur: 1 });
+	});
+
 	test('cut reports an existing destination without claiming the source was deleted (#206471)', async () => {
 		const configurationService = new TestConfigurationService({ explorer: { incrementalNaming: 'simple' } });
 		const instantiationService = workbenchInstantiationService({ configurationService: () => configurationService }, disposables);

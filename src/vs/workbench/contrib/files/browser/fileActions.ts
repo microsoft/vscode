@@ -34,7 +34,7 @@ import { Constants } from '../../../../base/common/uint.js';
 import { CLOSE_EDITORS_AND_GROUP_COMMAND_ID } from '../../../browser/parts/editor/editorCommands.js';
 import { coalesce } from '../../../../base/common/arrays.js';
 import { ExplorerItem, NewExplorerItem } from '../common/explorerModel.js';
-import { triggerUpload } from '../../../../base/browser/dom.js';
+import { getActiveWindow, triggerUpload } from '../../../../base/browser/dom.js';
 import { IFilesConfigurationService } from '../../../services/filesConfiguration/common/filesConfigurationService.js';
 import { IWorkingCopyService } from '../../../services/workingCopy/common/workingCopyService.js';
 import { IWorkingCopy } from '../../../services/workingCopy/common/workingCopy.js';
@@ -1123,7 +1123,7 @@ CommandsRegistry.registerCommand({
 	handler: uploadFileHandler
 });
 
-export const pasteFileHandler = async (accessor: ServicesAccessor, fileList?: FileList) => {
+export const pasteFileHandler = async (accessor: ServicesAccessor, arg?: FileList | URI) => {
 	const clipboardService = accessor.get(IClipboardService);
 	const explorerService = accessor.get(IExplorerService);
 	const fileService = accessor.get(IFileService);
@@ -1134,8 +1134,20 @@ export const pasteFileHandler = async (accessor: ServicesAccessor, fileList?: Fi
 	const dialogService = accessor.get(IDialogService);
 	const hostService = accessor.get(IHostService);
 
+	// Only the context menu passes a resource. Ctrl+V already dispatches a native paste event.
+	const fromContextMenu = URI.isUri(arg);
+	if (fromContextMenu && await clipboardService.hasNativeFiles?.()) {
+		if (explorerService.hasViewFocus() && !explorerService.getEditable()) {
+			return clipboardService.triggerPaste(getActiveWindow().vscodeWindowId);
+		}
+		return;
+	}
+
+	const fileList = fromContextMenu ? undefined : arg;
 	const context = explorerService.getContext(false);
 	const hasNativeFilesToPaste = fileList && fileList.length > 0;
+	// A previous Explorer cut must not turn files copied from another application into a move.
+	const shouldMove = pasteShouldMove && !hasNativeFilesToPaste;
 	const confirmPasteNative = hasNativeFilesToPaste && configurationService.getValue<boolean>('explorer.confirmPasteNative');
 
 	const toPaste = await getFilesToPaste(fileList, clipboardService, hostService);
@@ -1210,7 +1222,7 @@ export const pasteFileHandler = async (accessor: ServicesAccessor, fileList?: Fi
 					fileService,
 					dialogService,
 					target,
-					{ resource: fileToPaste, isDirectory: fileToPasteStat.isDirectory, allowOverwrite: pasteShouldMove || incrementalNaming === 'disabled' },
+					{ resource: fileToPaste, isDirectory: fileToPasteStat.isDirectory, allowOverwrite: shouldMove || incrementalNaming === 'disabled' },
 					incrementalNaming
 				);
 
@@ -1223,7 +1235,7 @@ export const pasteFileHandler = async (accessor: ServicesAccessor, fileList?: Fi
 
 			if (sourceTargetPairs.length >= 1) {
 				// Move/Copy File
-				if (pasteShouldMove) {
+				if (shouldMove) {
 					const resourceFileEdits = sourceTargetPairs.map(pair => new ResourceFileEdit(pair.source, pair.target, { overwrite: incrementalNaming === 'disabled' }));
 					const options = {
 						confirmBeforeUndo: configurationService.getValue<IFilesConfiguration>().explorer.confirmUndo === UndoConfirmLevel.Verbose,
@@ -1250,7 +1262,7 @@ export const pasteFileHandler = async (accessor: ServicesAccessor, fileList?: Fi
 					fileService,
 					dialogService,
 					target,
-					{ resource: file.name, isDirectory: false, allowOverwrite: pasteShouldMove || incrementalNaming === 'disabled' },
+					{ resource: file.name, isDirectory: false, allowOverwrite: shouldMove || incrementalNaming === 'disabled' },
 					incrementalNaming
 				);
 				if (!targetFile) {
