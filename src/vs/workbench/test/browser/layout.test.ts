@@ -11,19 +11,22 @@ import { mainWindow } from '../../../base/browser/window.js';
 import { DeferredPromise, timeout } from '../../../base/common/async.js';
 import { errorHandler, setUnexpectedErrorHandler } from '../../../base/common/errors.js';
 import { Emitter, Event } from '../../../base/common/event.js';
-import { toDisposable } from '../../../base/common/lifecycle.js';
+import { DisposableMap, toDisposable } from '../../../base/common/lifecycle.js';
 import { mock, upcastPartial } from '../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../base/test/common/utils.js';
 import { Layout } from '../../browser/layout.js';
 import { Part, updateSashEndpoints } from '../../browser/part.js';
-import { IPartsLayoutState, PanelAlignment, Parts, Position, positionToString } from '../../services/layout/browser/layoutService.js';
+import { IPartsLayoutState, PanelAlignment, Parts, Position, positionToString, ZenModeSettings } from '../../services/layout/browser/layoutService.js';
 import { NullExtensionService } from '../../services/extensions/common/extensions.js';
 import { NullTelemetryService } from '../../../platform/telemetry/common/telemetryUtils.js';
 import { Registry } from '../../../platform/registry/common/platform.js';
 import { Extensions as ViewExtensions, IViewDescriptor, IViewsRegistry, ViewContainer, ViewContainerLocation } from '../../common/views.js';
 import { ZenModeLineNumbers } from '../../browser/zenModeLineNumbers.js';
 import { IEditorService, IVisibleEditorsChangeEvent } from '../../services/editor/common/editorService.js';
+import { IConfigurationChangeEvent } from '../../../platform/configuration/common/configuration.js';
 import { TestConfigurationService } from '../../../platform/configuration/test/common/testConfigurationService.js';
+import { TestNotificationService } from '../../../platform/notification/test/common/testNotificationService.js';
+import { TestContextService, TestStorageService } from '../common/workbenchTestServices.js';
 import { IActiveCodeEditor, ICodeEditor } from '../../../editor/browser/editorBrowser.js';
 import { EditorType } from '../../../editor/common/editorCommon.js';
 import { IEditorOptions } from '../../../editor/common/config/editorOptions.js';
@@ -274,6 +277,7 @@ suite('Workbench layout chat part', () => {
 			override layout() { (Reflect.get(this, 'workbenchGrid') as SerializableGrid<ISerializableView>).layout(configuration.widths?.window ?? 1600, 900); }
 			protected override getPart(id: Parts) { return views.get(id)!; }
 			listenToParts() { this.listenToGridPartVisibility(); }
+			useLayoutStateModel() { this.initLayoutStateModel(); }
 		}(mainWindow.document.body));
 		Object.assign(layout, {
 			...parts,
@@ -481,6 +485,103 @@ suite('Workbench layout chat part', () => {
 			onDidChangeLayoutState.call(layout, { key: keys.get('statusBar.hidden'), value: true });
 			onDidChangeLayoutState.call(layout, { key: keys.get('activityBar.hidden'), value: true });
 			onDidChangeLayoutState.call(layout, { key: keys.get('sideBar.position'), value: Position.RIGHT });
+		});
+	});
+
+	suite('Zen Mode bar visibility', () => {
+		function createZenLayout() {
+			const { layout, grid, views, visibility } = createGridLayout({ sideBar: Position.LEFT, panel: Position.BOTTOM, alignment: 'center' });
+			const settings = {
+				'workbench.activityBar.location': 'default',
+				'workbench.statusBar.visible': true,
+				zenMode: { hideActivityBar: true, hideStatusBar: true, hideBreadcrumbs: false }
+			};
+			const configurationService = new TestConfigurationService(settings);
+			const overrides = new Set<{ showBreadcrumbs?: boolean }>();
+			const mainPart = {
+				enforcePartOptions: (options: { showBreadcrumbs?: boolean }) => {
+					overrides.add(options);
+					return toDisposable(() => overrides.delete(options));
+				}
+			};
+			Object.assign(layout, {
+				configurationService,
+				contextService: new TestContextService(),
+				storageService: store.add(new TestStorageService()),
+				environmentService: {},
+				state: { runtime: { menuBar: { toggled: false }, zenMode: { transitionDisposables: store.add(new DisposableMap()) } } },
+				notificationService: { getFilter: () => undefined },
+				editorGroupService: { mainPart, partOptions: {}, whenRestored: Promise.resolve() },
+				centerMainEditorLayout: () => { },
+				zenModeLineNumbers: { restore: () => { } }
+			});
+			layout.useLayoutStateModel();
+			const change = (...keys: string[]) => configurationService.onDidChangeConfigurationEmitter.fire(upcastPartial<IConfigurationChangeEvent>({ affectsConfiguration: key => keys.includes(key) }));
+			const bars = [Parts.ACTIVITYBAR_PART, Parts.STATUSBAR_PART];
+			const visible = () => ({
+				model: bars.map(part => layout.isVisible(part, mainWindow)),
+				grid: bars.map(part => grid.isViewVisible(views.get(part)!))
+			});
+			return { layout, settings, change, visible, visibility, overrides };
+		}
+
+		test('Zen Mode suppresses breadcrumbs only while opted in, including on restore', () => {
+			const { layout, settings, change, overrides } = createZenLayout();
+			layout.toggleZenMode();
+			const initial = [...overrides];
+			const live = [true, false, true].map(hidden => {
+				settings.zenMode.hideBreadcrumbs = hidden;
+				change(ZenModeSettings.HIDE_BREADCRUMBS);
+				return [...overrides];
+			});
+			layout.toggleZenMode();
+			const afterExit = [...overrides];
+			layout.toggleZenMode(false, true);
+			const restored = [...overrides];
+			layout.toggleZenMode();
+
+			const hidden = [{ showBreadcrumbs: false }];
+			assert.deepStrictEqual({ initial, live, afterExit, restored, afterRestoreExit: [...overrides] }, {
+				initial: [], live: [hidden, [], hidden], afterExit: [], restored: hidden, afterRestoreExit: []
+			});
+		});
+
+		test('disabling Zen hiding keeps normally hidden bars out of the grid, including on exit', () => {
+			const { layout, settings, change, visible } = createZenLayout();
+			settings['workbench.activityBar.location'] = 'hidden';
+			settings['workbench.statusBar.visible'] = false;
+			change('workbench.activityBar.location', 'workbench.statusBar.visible');
+			layout.toggleZenMode();
+			settings.zenMode.hideActivityBar = settings.zenMode.hideStatusBar = false;
+			change('zenMode.hideActivityBar', 'zenMode.hideStatusBar');
+			const during = visible();
+			layout.toggleZenMode();
+			assert.deepStrictEqual({ during, after: visible() }, {
+				during: { model: [false, false], grid: [false, false] },
+				after: { model: [false, false], grid: [false, false] }
+			});
+		});
+
+		test('normal settings changed in Zen Mode take effect once Zen stops hiding each bar', () => {
+			const { layout, settings, change, visible, visibility } = createZenLayout();
+			layout.toggleZenMode();
+			visibility.length = 0;
+			settings['workbench.activityBar.location'] = 'top';
+			settings['workbench.statusBar.visible'] = false;
+			change('workbench.activityBar.location', 'workbench.statusBar.visible');
+			settings['workbench.activityBar.location'] = 'default';
+			settings['workbench.statusBar.visible'] = true;
+			change('workbench.activityBar.location', 'workbench.statusBar.visible');
+			const transitions = visibility.filter(event => /^(activitybar|statusbar) /.test(event));
+			settings.zenMode.hideActivityBar = false;
+			change('zenMode.hideActivityBar');
+			const during = visible();
+			layout.toggleZenMode();
+			assert.deepStrictEqual({ transitions, during, after: visible() }, {
+				transitions: [],
+				during: { model: [true, false], grid: [true, false] },
+				after: { model: [true, true], grid: [true, true] }
+			});
 		});
 	});
 
@@ -1949,6 +2050,92 @@ suite('Workbench layout chat part', () => {
 
 			assert.deepStrictEqual({ stateApplied: await restore(true), noState: await restore(false) }, { stateApplied: 'workbench.view.search', noState: 'extensionViewContainer' });
 		});
+	});
+});
+
+suite('Workbench layout Zen Mode centering', () => {
+	const store = ensureNoDisposablesAreLeakedInTestSuite();
+
+	function createLayout(centered: boolean, centerLayout = false) {
+		const zenMode = { centerLayout, fullScreen: false };
+		const configurationService = new TestConfigurationService({ zenMode });
+		const runtime = new Map<string, unknown>();
+		const layout = store.add(new class extends Layout {
+			override isVisible() { return false; }
+			override focus() { }
+			override isMainEditorLayoutCentered() { return centered; }
+			override centerMainEditorLayout(active: boolean) { centered = active; }
+		}(mainWindow.document.body));
+		Object.assign(layout, {
+			configurationService,
+			notificationService: new TestNotificationService(),
+			state: { runtime: { zenMode: { transitionDisposables: store.add(new DisposableMap()) } } },
+			stateModel: {
+				getRuntimeValue: (key: { name: string; defaultValue: unknown }) => runtime.get(key.name) ?? structuredClone(key.defaultValue),
+				setRuntimeValue: (key: { name: string }, value: unknown) => runtime.set(key.name, value),
+			},
+			editorGroupService: { partOptions: {} },
+			zenModeLineNumbers: { restore() { } },
+			setPanelHidden() { },
+			setAuxiliaryBarHidden() { },
+			setSideBarHidden() { },
+			setActivityBarHidden() { },
+			setStatusBarHidden() { },
+		});
+		const changeSetting = (enabled: boolean) => {
+			zenMode.centerLayout = enabled;
+			configurationService.onDidChangeConfigurationEmitter.fire(upcastPartial<IConfigurationChangeEvent>({ affectsConfiguration: key => key === ZenModeSettings.CENTER_LAYOUT }));
+			return layout.isMainEditorLayoutCentered();
+		};
+		return { layout, changeSetting, runtime };
+	}
+
+	test('restores the original width after enabling centering while in Zen Mode', () => {
+		const { layout, changeSetting } = createLayout(false);
+		layout.toggleZenMode(true);
+		const inZenMode = [changeSetting(true), changeSetting(false), changeSetting(true)];
+		layout.toggleZenMode(true);
+		assert.deepStrictEqual({ inZenMode, after: layout.isMainEditorLayoutCentered() }, { inZenMode: [true, false, true], after: false });
+	});
+
+	test('restores a previously centered editor after disabling centering while in Zen Mode', () => {
+		const { layout, changeSetting } = createLayout(true);
+		layout.toggleZenMode(true);
+		const inZenMode = [changeSetting(true), changeSetting(false)];
+		layout.toggleZenMode(true);
+		assert.deepStrictEqual({ inZenMode, after: layout.isMainEditorLayoutCentered() }, { inZenMode: [true, false], after: true });
+	});
+
+	test('restores centering after live changes in a Zen Mode session saved before the original layout was tracked', () => {
+		function restore(transitionedToCenteredEditorLayout: boolean) {
+			const { layout, changeSetting, runtime } = createLayout(true, true);
+			runtime.set('zenMode.exitInfo', { transitionedToCenteredEditorLayout, wasVisible: {} });
+			layout.toggleZenMode(true, true);
+			changeSetting(false);
+			changeSetting(true);
+			layout.toggleZenMode(true);
+			return layout.isMainEditorLayoutCentered();
+		}
+
+		assert.deepStrictEqual({ alreadyCentered: restore(false), centeredByZen: restore(true) }, { alreadyCentered: true, centeredByZen: false });
+	});
+
+	test('a manual toggle does not replace the pre-Zen layout when the setting changes', () => {
+		const { layout, changeSetting } = createLayout(false);
+		layout.toggleZenMode(true);
+		layout.centerMainEditorLayout(true);
+		changeSetting(true);
+		changeSetting(false);
+		layout.toggleZenMode(true);
+		assert.strictEqual(layout.isMainEditorLayoutCentered(), false);
+	});
+
+	test('keeps manual centering when Zen Mode did not change the layout', () => {
+		const { layout } = createLayout(false);
+		layout.toggleZenMode(true);
+		layout.centerMainEditorLayout(true);
+		layout.toggleZenMode(true);
+		assert.strictEqual(layout.isMainEditorLayoutCentered(), true);
 	});
 });
 

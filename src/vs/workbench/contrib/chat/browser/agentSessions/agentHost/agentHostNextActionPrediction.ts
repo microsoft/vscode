@@ -34,11 +34,8 @@ import { ChatSessionObserver } from '../../sessionObserver/chatSessionObserver.j
 const PRESENCE_DEBOUNCE_MS = 50;
 /** The steer this client last notified of, by chat session, kept across reloads and resumes so it never notifies of one twice. */
 const NOTIFIED_STEERS_KEY = 'chat.nextActionPrediction.notifiedSteers';
-const SUBMISSION_ATTRIBUTION_MS = 10_000;
 
-const norm = (s: string) => s.replace(/\s+/g, ' ').trimStart().toLowerCase();
-
-/** Next Action Prediction runs only in the windows that ship its setting: VS Code and the Agents window, not the phone's. */
+/** Next Action Prediction runs only in the windows that ship its setting. */
 export function shipsAgentHostNextActionPrediction(): boolean {
 	return !!Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration).getConfigurationProperties()[NextActionPredictionEnabledSettingId];
 }
@@ -164,14 +161,6 @@ function sessionRun(summary: Pick<Partial<SessionSummary>, 'status' | 'defaultCh
 	};
 }
 
-interface ISubmission {
-	readonly entry: ChatEntry;
-	readonly resource: URI;
-	readonly text: string;
-	readonly take: INextActionSuggestionTake;
-	readonly at: number;
-}
-
 /** Next Action Prediction for the chats of one agent host connection, owned by its Copilot session handler. */
 export class AgentHostNextActionPrediction extends Disposable {
 	/** Draft IDs are window-wide, and another host can have the same chat URIs. */
@@ -183,7 +172,8 @@ export class AgentHostNextActionPrediction extends Disposable {
 	private readonly _reported = new Set<string>();
 	/** `shown` reports of suggestions that came while the window was in the background, until the user returns to it. */
 	private readonly _unseen = new Map<string, { readonly entry: ChatEntry; readonly report: IAgentHostNextActionPredictionReport }>();
-	private readonly _submissions: ISubmission[] = [];
+	/** The take each composer send carries, by the chat request it became, until its turn starts. */
+	private readonly _takesByRequest = new Map<string, { readonly entry: ChatEntry; readonly take: INextActionSuggestionTake }>();
 	/** Each chat's channel, by chat: while the window shows the chat or it runs. */
 	private readonly _channels = this._register(new DisposableMap<string, IChatChannel>());
 	/** What each session runs, while the host has channels. */
@@ -219,18 +209,18 @@ export class AgentHostNextActionPrediction extends Disposable {
 				// One the runtime withdrew after its surface showed it is no longer here: its surface matched it to the request.
 				const answers = reply?.answers;
 				if (fromSuggestion !== undefined && s.requestId !== undefined && (!reply || (answers?.requestId === s.requestId && (answers.request === 'exit_plan_mode') === (s.kind === 'planDecision')))) {
-					// Before the answer completes the request (`chat/inputCompleted`), so the host links the two. Exactly the
-					// suggestion's words, untaken, only apply it.
-					if (!s.fromSuggestion?.identical) {
-						this._report(entry, { suggestionId: fromSuggestion, action: 'accepted' });
-					}
+					// Before the answer completes the request (`chat/inputCompleted`), so the host links the two.
+					this._report(entry, { suggestionId: fromSuggestion, action: 'accepted' });
 					this._report(entry, { suggestionId: fromSuggestion, action: 'applied', requestId: s.requestId }, true);
 				}
 				return;
 			}
 			const id = !reply?.answers ? fromSuggestion : undefined;
-			if (id) {
-				this._submissions.push({ entry, resource: s.session, text: s.text, take: { id, ...(s.fromSuggestion?.identical ? { identical: true } : {}) }, at: Date.now() });
+			if (id && s.requestId !== undefined) {
+				this._takesByRequest.set(s.requestId, { entry, take: { id } });
+				if (this._takesByRequest.size > 64) {
+					this._takesByRequest.delete(this._takesByRequest.keys().next().value!);
+				}
 			}
 		}));
 		this._register(this._drafts.onDidChangeSuggestedRequestState(({ draft, state }) => {
@@ -274,7 +264,7 @@ export class AgentHostNextActionPrediction extends Disposable {
 			if (aiChanged || e.affectsConfiguration(NextActionPredictionEnabledSettingId)) {
 				if (aiChanged && !this._aiFeaturesEnabled()) {
 					this._presenceScheduler.cancel();
-					this._submissions.length = 0;
+					this._takesByRequest.clear();
 					this._attention.clear();
 				}
 				for (const entry of this._entries.values()) {
@@ -282,10 +272,10 @@ export class AgentHostNextActionPrediction extends Disposable {
 					this._updateServed(entry, resource);
 					if (aiChanged && resource) {
 						this._render(entry, resource);
-						const editing = this._drafts.editingSuggestedRequest(resource);
-						if (!this._aiFeaturesEnabled() && editing && entry.suggestionId(editing.id) !== undefined) {
-							this._drafts.resolveSuggestedRequest(editing.id, 'expired', { reason: 'withdrawn' });
-						}
+					}
+					const editing = resource && !this._enabled() ? this._drafts.editingSuggestedRequest(resource) : undefined;
+					if (editing && entry.suggestionId(editing.id) !== undefined) {
+						this._drafts.resolveSuggestedRequest(editing.id, 'expired', { reason: 'withdrawn' });
 					}
 				}
 				this._sendPresence();
@@ -334,10 +324,6 @@ export class AgentHostNextActionPrediction extends Disposable {
 		const entry = this._entries.get(chat);
 		if (entry) {
 			this._render(entry, resource);
-			const draft = this._drafts.editingSuggestedRequest(resource);
-			if (draft && entry.suggestionId(draft.id) !== undefined) {
-				this._drafts.resolveSuggestedRequest(draft.id, 'expired', { reason: 'withdrawn' });
-			}
 			entry.servedResource = undefined;
 			this._sendPresence();
 		}
@@ -617,7 +603,7 @@ export class AgentHostNextActionPrediction extends Disposable {
 		// A chat the window doesn't show has a channel only while it runs: its steer marks the session and notifies.
 		const steer = this._aiFeaturesEnabled() ? entry.steer : undefined;
 
-		const replySuggestion = reply && { ...toInputSuggestion(reply), id: entry.localId(reply.id) };
+		const replySuggestion = reply && { ...toInputSuggestion(reply), id: entry.localId(reply.id), sourceId: reply.id };
 		const replyKey = replySuggestion && JSON.stringify(replySuggestion);
 		if (reply && replySuggestion && (reply.id !== entry.replyId || replyKey !== entry.replyKey)) {
 			entry.replyId = reply.id;
@@ -638,7 +624,7 @@ export class AgentHostNextActionPrediction extends Disposable {
 		} else if (!steer && entry.steerId) {
 			const id = entry.localId(entry.steerId);
 			entry.steerId = undefined;
-			// One the user took to edit here stays theirs, with its id, until they send or clear it.
+			// One the user took to edit stays theirs, with its id, until they send it or take another.
 			if (this._drafts.editingSuggestedRequest(resource)?.id !== id && this._drafts.getSuggestedRequest(id)) {
 				this._drafts.resolveSuggestedRequest(id, 'expired', { reason: 'withdrawn' });
 			}
@@ -725,31 +711,24 @@ export class AgentHostNextActionPrediction extends Disposable {
 		channel.subscription.dispatch({ type: NextActionPredictionActionType.InteractionReported, report });
 	}
 
-	attributionFor(resource: URI, text: string): INextActionSuggestionTake | undefined {
+	/** The take a turn or a queued message carries: the composer send's, by its chat request, or for a message the composer queues, the take it holds. */
+	attributionFor(resource: URI, requestId: string, fromInput = false): INextActionSuggestionTake | undefined {
 		if (!this._aiFeaturesEnabled()) {
 			return undefined;
-		}
-		const now = Date.now();
-		while (this._submissions.length && now - this._submissions[0].at > SUBMISSION_ATTRIBUTION_MS) {
-			this._submissions.shift();
 		}
 		const entry = this._entryForResource(resource);
 		if (!entry) {
 			return undefined;
 		}
-		const recorded = this._submissions.findIndex(s => s.entry === entry && isEqual(s.resource, resource) && norm(s.text) === norm(text));
-		if (recorded >= 0) {
-			return this._submissions.splice(recorded, 1)[0].take;
+		const recorded = this._takesByRequest.get(requestId);
+		if (recorded?.entry === entry) {
+			this._takesByRequest.delete(requestId);
+			return recorded.take;
 		}
-		const taken = this._suggestions.getTakenSuggestion(resource);
-		if (taken !== undefined) {
-			const id = entry.suggestionId(taken);
-			return id !== undefined ? { id } : undefined;
-		}
-		// A queued or steering message is attributed before its send is accepted, so before its exact words are recorded.
-		const identical = this._suggestions.getIdenticalSuggestion(resource, text);
-		const id = identical !== undefined ? entry.suggestionId(identical) : undefined;
-		return id !== undefined && !entry.suggestions.find(s => s.id === id)?.answers ? { id, identical: true } : undefined;
+		// A message the composer queues is attributed before its send is accepted: with the take the composer holds.
+		const taken = fromInput ? this._suggestions.getTakenSuggestion(resource) : undefined;
+		const id = taken !== undefined ? entry.suggestionId(taken) : undefined;
+		return id !== undefined ? { id } : undefined;
 	}
 
 	/** Tells each chat's host what the window shows of it, on the chat's channel, when that changed. */

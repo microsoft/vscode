@@ -2429,6 +2429,76 @@ suite('ChatListRenderer', () => {
 		});
 	}
 
+	test('streaming text and tool updates leave unrelated background observers and completed tools alone', async () => {
+		const { disposables, model, request } = createPersistentProgressRenderer();
+		const previous = new ChatToolInvocation(undefined, { id: 'shell', displayName: 'Shell', modelDescription: 'Shell', source: ToolDataSource.Internal }, 'previous', undefined, {});
+		await previous.didExecuteTool({ content: [] });
+		model.acceptResponseProgress(request, previous);
+		const data: IChatSubagentToolInvocationData = { kind: 'subagent', isActive: true };
+		const agent = createSubagentTool('agent', data);
+		model.acceptResponseProgress(request, agent);
+		model.acceptResponseProgress(request, { kind: 'thinking', value: 'First' });
+
+		const observed = sinon.spy(previous.state, 'addObserver');
+		const metadata = sinon.spy(previous, 'toolSpecificData', ['get']);
+		disposables.add(toDisposable(() => sinon.restore()));
+		model.acceptResponseProgress(request, { kind: 'thinking', value: ' thought' });
+		model.acceptResponseProgress(request, { kind: 'markdownContent', content: new MarkdownString('First') });
+		model.acceptResponseProgress(request, { kind: 'markdownContent', content: new MarkdownString(' answer') });
+		data.isActive = false;
+		agent.notifyToolSpecificDataChanged();
+
+		assert.deepStrictEqual({ newObservers: observed.callCount, historyReads: metadata.get.callCount }, { newObservers: 0, historyReads: 0 });
+	});
+
+	test('background activity deduplicates live tools and releases them when a response is reopened', async () => {
+		const { model, request, renderer, container } = createPersistentProgressRenderer();
+		const sticky = dom.append(container, dom.$('.chat-sticky-progress.interactive-item-container.chat-persistent-progress'));
+		renderer.setWorkingProgressContainer(sticky, () => true);
+		const label = () => sticky.textContent?.replace(/\u00a0/g, ' ').trim();
+		const first = createSubagentTool('shared', { kind: 'subagent', isActive: true });
+		const second = createSubagentTool('shared', { kind: 'subagent', isActive: true });
+		model.acceptResponseProgress(request, first);
+		model.acceptResponseProgress(request, second);
+		await timeout(0);
+		const both = label();
+		first.toolSpecificData = { kind: 'subagent', isActive: false };
+		first.notifyToolSpecificDataChanged();
+		await timeout(0);
+		const one = label();
+		request.response!.complete();
+		request.response!.reopen();
+		first.toolSpecificData = { kind: 'subagent', isActive: true };
+		first.notifyToolSpecificDataChanged();
+		await timeout(0);
+		assert.deepStrictEqual({ both, one, reopened: label() }, { both: '1 subagent running', one: '1 subagent running', reopened: 'Working' });
+	});
+
+	test('background activity follows in-place updates to restored tools', async () => {
+		const { model, request, renderer, container } = createPersistentProgressRenderer();
+		const sticky = dom.append(container, dom.$('.chat-sticky-progress.interactive-item-container.chat-persistent-progress'));
+		renderer.setWorkingProgressContainer(sticky, () => true);
+		const label = () => sticky.textContent?.replace(/\u00a0/g, ' ').trim();
+		const agent = createSubagentTool('restored', { kind: 'subagent', isActive: false }).toJSON();
+		const terminal: IChatToolInvocationSerialized = {
+			...agent, toolId: 'bash', toolCallId: 'shell',
+			toolSpecificData: { kind: 'terminal', commandLine: { original: 'build' }, language: 'shellscript', terminalToolSessionId: 'shell' },
+		};
+		model.acceptResponseProgress(request, agent);
+		model.acceptResponseProgress(request, terminal);
+		assert.ok(agent.toolSpecificData?.kind === 'subagent' && terminal.toolSpecificData?.kind === 'terminal');
+		agent.toolSpecificData.isActive = true;
+		terminal.toolSpecificData.didContinueInBackground = true;
+		model.acceptResponseProgress(request, { kind: 'markdownContent', content: new MarkdownString('Progress') });
+		await timeout(0);
+		const running = label();
+		agent.toolSpecificData.isActive = false;
+		terminal.toolSpecificData.terminalCommandState = { exitCode: 0 };
+		model.acceptResponseProgress(request, { kind: 'markdownContent', content: new MarkdownString(' continued') });
+		await timeout(0);
+		assert.deepStrictEqual({ running, settled: label() }, { running: '1 subagent and 1 background command running', settled: 'Working' });
+	});
+
 	test('unchanged persistent footer avoids height measurements when background activity changes', async () => {
 		const { disposables, model, viewModel, request, renderer, template } = createPersistentProgressRenderer({ chatMode: ChatModeKind.Agent });
 		const backgroundData: IChatSubagentToolInvocationData = { kind: 'subagent', hasStarted: true, isActive: true };
@@ -2740,6 +2810,22 @@ suite('ChatListRenderer', () => {
 		return { disposables, instantiationService, configurationService, model, viewModel, request, response, container, renderer, template, node, createRenderer };
 	}
 
+	test('rerendering a long response shares one content array across comparisons', () => {
+		const { disposables, request, renderer, template, node } = createPersistentProgressRenderer();
+		for (let i = 0; i < 100; i++) {
+			request.response!.addUndoStop({ kind: 'undoStop', id: `edit-${i}` });
+		}
+		request.response!.complete();
+		renderer.renderElement(node, 0, template);
+		disposables.add(toDisposable(() => sinon.restore()));
+		const comparisons = template.renderedParts!.map(part => sinon.spy(part, 'hasSameContent'));
+		renderer.renderElement(node, 0, template);
+		const arrays = comparisons.flatMap(spy => spy.getCalls().map(call => call.args[1]));
+		assert.deepStrictEqual({ comparedHistory: arrays.length >= 100, arrays: new Set(arrays).size }, {
+			comparedHistory: true, arrays: 1,
+		});
+	});
+
 	test('transcript notice precedes the first Agent Host response without duplicating on rerender or later turns', () => {
 		const chatWidgetService = new class extends MockChatWidgetService {
 			override getWidgetBySessionResource() { return widget; }
@@ -3002,6 +3088,31 @@ suite('ChatListRenderer', () => {
 			beforeFrame: { measurements: 0, sticky: false },
 			measurements: 1,
 			sticky: true,
+		});
+	});
+
+	test('sticky progress tracks new approvals without rereading completed tool states', async () => {
+		const { model, request, container, renderer } = createPersistentProgressRenderer();
+		const toolData = { id: 'shell', displayName: 'Shell', modelDescription: 'Shell', source: ToolDataSource.Internal };
+		const completed = new ChatToolInvocation(undefined, toolData, 'completed', undefined, {});
+		model.acceptResponseProgress(request, completed);
+		await completed.didExecuteTool({ content: [] });
+		const sticky = dom.append(container, dom.$('.chat-sticky-progress.interactive-item-container.chat-persistent-progress'));
+		renderer.setWorkingProgressContainer(sticky, () => true);
+		await timeout(0);
+		const read = sinon.spy(completed.state, 'read');
+		const get = sinon.spy(completed.state, 'get');
+		store.add(toDisposable(() => sinon.restore()));
+		const tool = new ChatToolInvocation(undefined, toolData, 'current', undefined, {});
+		model.acceptResponseProgress(request, tool);
+		tool.requestConfirmation({ confirmationMessages: { title: 'Run command?' } });
+		await timeout(0);
+		const label = () => sticky.textContent?.replace(/\u00a0/g, ' ').trim();
+		const pending = label();
+		tool.didCancelTool({ type: ToolConfirmKind.Denied });
+		await timeout(0);
+		assert.deepStrictEqual({ pending, settled: label(), completedReads: read.callCount + get.callCount }, {
+			pending: '1 confirmation pending', settled: 'Working', completedReads: 0,
 		});
 	});
 
@@ -7146,7 +7257,10 @@ suite('ChatListRenderer', () => {
 	 * widget service makes the first widget it registers the last focused one.
 	 */
 	function createInputRequestWidgets(session: URI, names: readonly string[]) {
-		type Docked<T> = { readonly submit: T; readonly store: DisposableStore; readonly part: IChatContentPart };
+		const createDockedPart = (partStore: DisposableStore) => ({
+			domNode: dom.$('div'), dispose: () => partStore.dispose(), hasSameContent: () => false, addDisposable: disposable => partStore.add(disposable),
+		} satisfies IChatContentPart);
+		type Docked<T> = { readonly submit: T; readonly store: DisposableStore; readonly part: ReturnType<typeof createDockedPart> };
 		const questions = new Map<string, Map<string, Docked<IChatQuestionCarouselOptions['onSubmit']>>>();
 		const plans = new Map<string, Map<string, Docked<IChatPlanReviewPartOptions['onSubmit']>>>();
 		const sessions = new Map<string, URI>();
@@ -7162,13 +7276,13 @@ suite('ChatListRenderer', () => {
 		const onDidFocus = new Map<string, Emitter<void>>();
 		const onDidChangeViewModel = new Map<string, Emitter<IChatWidgetViewModelChangeEvent>>();
 		const onDidShow = new Map<string, Emitter<void>>();
-		const dock = <T>(docked: Map<string, Docked<T>>, key: string, submit: T): IChatContentPart => {
+		const dock = <T>(docked: Map<string, Docked<T>>, key: string, submit: T) => {
 			const existing = docked.get(key);
 			if (existing) {
 				return existing.part;
 			}
 			const partStore = store.add(new DisposableStore());
-			const part: IChatContentPart = { domNode: dom.$('div'), dispose: () => partStore.dispose(), hasSameContent: () => false, addDisposable: disposable => partStore.add(disposable) };
+			const part = createDockedPart(partStore);
 			docked.set(key, { submit, store: partStore, part });
 			return part;
 		};
@@ -17396,6 +17510,63 @@ suite('ChatListRenderer', () => {
 			}, {
 				explained: ['Explain what this terminal command will do. Do not run it.\n\n`cd packages/server && npm ci`'],
 				state: IChatToolInvocation.StateKind.WaitingForConfirmation,
+			});
+		});
+
+		test('Accept and Skip do not fall through to a tool behind a question', () => {
+			const context = createConfirmationRenderer();
+			store.add(registerChatToolActions());
+			const tool = createPendingTool('check');
+			context.model.acceptResponseProgress(context.request, tool);
+			const carousel = context.carousel!;
+			const question = store.add(context.instantiationService.createInstance(ChatQuestionCarouselPart,
+				new ChatQuestionCarouselData([{ id: 'q', type: 'text', title: 'Which file?' }], true, 'question'), undefined,
+				{ shouldAutoFocus: false, onSubmit: () => assert.fail('Question submitted') }));
+			carousel.addQuestion(question);
+			carousel.domNode.querySelector<HTMLElement>('[aria-label="Next Request"]')!.click();
+			for (const id of [AcceptToolConfirmationActionId, SkipToolConfirmationActionId]) {
+				const command = CommandsRegistry.getCommand(id)!;
+				context.instantiationService.invokeFunction(accessor => command.handler(accessor, { sessionResource: context.model.sessionResource }));
+			}
+			const visible = question.domNode.isConnected;
+			carousel.removeQuestion(question);
+			assert.deepStrictEqual({
+				visible, pending: tool.state.get().type, active: carousel.activeToolConfirmation?.toolCallId,
+			}, { visible: true, pending: IChatToolInvocation.StateKind.WaitingForConfirmation, active: 'check' });
+		});
+
+		test('paging past a multi-question draft preserves its position and limits bulk approval to a tools-only carousel', () => {
+			const context = createConfirmationRenderer();
+			const first = createPendingTool('first');
+			const second = createPendingTool('second');
+			context.model.acceptResponseProgress(context.request, first);
+			const carousel = context.carousel!;
+			const question = store.add(context.instantiationService.createInstance(ChatQuestionCarouselPart,
+				new ChatQuestionCarouselData([
+					{ id: 'file', type: 'text', title: 'Which file?' },
+					{ id: 'reason', type: 'text', title: 'Why?' },
+				], true, 'form'), undefined, { shouldAutoFocus: false, onSubmit: () => assert.fail('Question submitted') }));
+			carousel.addQuestion(question);
+			context.model.acceptResponseProgress(context.request, second);
+			const next = () => carousel.domNode.querySelector<HTMLElement>('[aria-label="Next Request"]')!.click();
+			const allowAll = () => carousel.domNode.querySelector<HTMLElement>('.chat-tool-carousel-allow-all-button')!;
+			const mixedBulkHidden = allowAll().offsetHeight === 0;
+			next();
+			question.navigateToNextQuestion();
+			context.getConfirmationEditor().setValue('In progress');
+			next();
+			const active = carousel.activeToolConfirmation?.toolCallId;
+			carousel.domNode.querySelector<HTMLElement>('[aria-label="Previous Request"]')!.click();
+			const draft = context.getConfirmationEditor().getValue();
+			const title = question.domNode.querySelector('.chat-question-title')?.textContent?.trim();
+			carousel.removeQuestion(question);
+			const bulkVisible = allowAll().offsetHeight > 0;
+			allowAll().click();
+			assert.deepStrictEqual({
+				mixedBulkHidden, active, title, draft, bulkVisible, states: [first, second].map(tool => tool.state.get().type),
+			}, {
+				mixedBulkHidden: true, active: 'second', title: 'Why?', draft: 'In progress', bulkVisible: true,
+				states: [IChatToolInvocation.StateKind.Executing, IChatToolInvocation.StateKind.Executing],
 			});
 		});
 

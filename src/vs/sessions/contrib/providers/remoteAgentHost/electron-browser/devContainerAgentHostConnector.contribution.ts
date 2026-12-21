@@ -37,6 +37,7 @@ import { IInstantiationService } from '../../../../../platform/instantiation/com
 import { ISharedProcessService } from '../../../../../platform/ipc/electron-browser/services.js';
 import { ILogService } from '../../../../../platform/log/common/log.js';
 import { IConfigurationService, isConfigured } from '../../../../../platform/configuration/common/configuration.js';
+import { IContextKeyService } from '../../../../../platform/contextkey/common/contextkey.js';
 import { IRequestService } from '../../../../../platform/request/common/request.js';
 import { ConfigurationScope, Extensions as ConfigurationExtensions, getConfigurationExperimentName, IConfigurationRegistry } from '../../../../../platform/configuration/common/configurationRegistry.js';
 import { IEnvironmentService } from '../../../../../platform/environment/common/environment.js';
@@ -44,6 +45,7 @@ import { IFileService } from '../../../../../platform/files/common/files.js';
 import { IQuickInputService, IQuickPickItem } from '../../../../../platform/quickinput/common/quickInput.js';
 import { Registry } from '../../../../../platform/registry/common/platform.js';
 import { ITelemetryService, TelemetryLevel } from '../../../../../platform/telemetry/common/telemetry.js';
+import { IWorkspaceTrustManagementService } from '../../../../../platform/workspace/common/workspaceTrust.js';
 import { IWorkbenchContribution, registerWorkbenchContribution2, WorkbenchPhase } from '../../../../../workbench/common/contributions.js';
 import { Extensions, IOutputChannelRegistry, IOutputService } from '../../../../../workbench/services/output/common/output.js';
 import { IHostService } from '../../../../../workbench/services/host/browser/host.js';
@@ -648,6 +650,7 @@ export class DevContainerAgentHostConnector extends Disposable implements IDevCo
 		@ITelemetryService private readonly _telemetryService: ITelemetryService,
 		@IQuickInputService private readonly _quickInputService: IQuickInputService,
 		@IWorkbenchAssignmentService private readonly _assignmentService: IWorkbenchAssignmentService,
+		@IWorkspaceTrustManagementService private readonly _workspaceTrustManagementService: IWorkspaceTrustManagementService,
 	) {
 		super();
 		this._mainService = ProxyChannel.toService<IDevContainerAgentHostMainService>(
@@ -899,6 +902,16 @@ export class DevContainerAgentHostConnector extends Disposable implements IDevCo
 				const stateVolume = resolveDevContainerStateVolume(this._configurationService, stateVolumeTreatment, DevContainerStateVolumeAssignmentTimeoutMs);
 				({ enabled: persistUserState, source: stateVolumeSource } = await (reconnect ? stateVolume : raceCancellationError(stateVolume, token)));
 				connectionIds.set(config.connectionId, persistUserState);
+				// Connecting can run the folder's lifecycle commands on its host, e.g., initializeCommand. Checked right before every
+				// connection, including relay reconnects, since the folder's trust can be revoked after its sessions started.
+				// Environments have no folder, they start from a fixed image.
+				if (!environment) {
+					const trust = this._workspaceTrustManagementService.getUriTrustInfo(workspaceUri);
+					// Cancelling meanwhile must not start the container; relay reconnects outlive the initial connection's token.
+					if (!(await (reconnect ? trust : raceCancellationError(trust, token))).trusted) {
+						throw new NonReconnectableTransportError(localize('devContainerAgentHost.untrustedFolder', "Cannot connect to the Dev Container of '{0}' because its folder is not trusted.", basename(workspaceUri)));
+					}
+				}
 				// Docker is omitted for hosts that predate other engines.
 				const connected = await mainService.connect({ ...config, ...(persistUserState ? { persistUserState } : {}), ...(engine !== 'docker' ? { engine } : {}) });
 				report(true, false);
@@ -1100,6 +1113,7 @@ class DevContainerAgentHostConnectorContribution extends Disposable implements I
 		@ILogService logService: ILogService,
 		@ILanguageModelToolsService toolsService: ILanguageModelToolsService,
 		@IHostService hostService: IHostService,
+		@IContextKeyService contextKeyService: IContextKeyService,
 	) {
 		super();
 		const connector = this._register(instantiationService.createInstance(DevContainerAgentHostConnector));
@@ -1111,6 +1125,7 @@ class DevContainerAgentHostConnectorContribution extends Disposable implements I
 			}
 		}));
 		const createDevContainer = instantiationService.createInstance(CreateDevContainerTool);
+		this._register(createDevContainer.bindHostAvailableContext(contextKeyService));
 		this._register(toolsService.registerTool(createDevContainer.getToolData(), createDevContainer));
 		void reportDevContainerEnvironment(
 			recentWorkspacesService,

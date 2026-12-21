@@ -47,28 +47,39 @@ export function withoutAutomaticAnswerNote(text: string): string {
 	return text.endsWith(automaticAnswerNote) ? text.slice(0, -automaticAnswerNote.length) : text;
 }
 
+function answeredByAssistant(answer: string): ResponsePart {
+	return {
+		kind: ResponsePartKind.SystemNotification,
+		content: localize('copilot.answeredByAssistant', "Answered by your assistant: {0}", answer),
+		_meta: toAgentSystemNotificationMeta({ kind: AgentSystemNotificationKind.AutomaticAnswer }),
+	};
+}
+
 /**
  * Labels the answers Next Action Prediction gave as the assistant's, by their tool result's `predicted` marker, with the
- * answer their record holds. Its actor, host automation, is other host automation's too.
+ * answer their record holds. Its actor, host automation, is other host automation's too. A record marked `predicted` whose
+ * call has no tool events here, as in a staged Fusion pass that is never committed, is labeled by itself.
  */
 export class AutomaticAnswers {
 	private readonly _answers = new Map<string, string>();
 
-	recorded(e: SessionEventPayload<'human_response.recorded'>): void {
+	recorded(e: SessionEventPayload<'human_response.recorded'>, hasToolCall: (toolCallId: string) => boolean): ResponsePart | undefined {
 		const r = e.data.response;
-		if (!e.agentId && e.data.toolCallId) {
-			setBounded(this._answers, e.data.toolCallId, r.responseKind === 'user_input' ? r.answer : r.responseKind === 'ask_user' ? Object.values(r.content).flat().join(', ') : '');
+		if (e.agentId || !e.data.toolCallId) {
+			return undefined;
 		}
+		const answer = r.responseKind === 'user_input' ? r.answer : r.responseKind === 'ask_user' ? Object.values(r.content).flat().join(', ') : '';
+		if (e.data.predicted && !hasToolCall(e.data.toolCallId)) {
+			return answeredByAssistant(answer);
+		}
+		setBounded(this._answers, e.data.toolCallId, answer);
+		return undefined;
 	}
 
 	completed(e: SessionEventPayload<'tool.execution_complete'>): ResponsePart | undefined {
 		const answer = this._answers.get(e.data.toolCallId);
 		this._answers.delete(e.data.toolCallId);
-		return answer !== undefined && (e.data.toolTelemetry?.properties as Record<string, unknown> | undefined)?.predicted === 'true' ? {
-			kind: ResponsePartKind.SystemNotification,
-			content: localize('copilot.answeredByAssistant', "Answered by your assistant: {0}", answer),
-			_meta: toAgentSystemNotificationMeta({ kind: AgentSystemNotificationKind.AutomaticAnswer }),
-		} : undefined;
+		return answer !== undefined && (e.data.toolTelemetry?.properties as Record<string, unknown> | undefined)?.predicted === 'true' ? answeredByAssistant(answer) : undefined;
 	}
 }
 
@@ -184,6 +195,9 @@ export class CopilotNextActionPredictionBridge extends Disposable {
 
 	private readonly _presence = new Map<string, IPresenceEntry>();
 	private readonly _inputs = new Map<string, ITrackedInput>();
+	/** Whether the runtime session took the options, before which it is sent no input or report. */
+	private _installed = false;
+	private readonly _unsentRequests: NextActionPredictionReportInteractionRequest[] = [];
 	private _lastVersion = 0;
 	/** The runtime's answers to the inputs sent: it may handle a later call first, so a request for a suggestion waits for them all. */
 	private _inputSent: Promise<unknown> = Promise.resolve();
@@ -259,11 +273,22 @@ export class CopilotNextActionPredictionBridge extends Disposable {
 	async updateOptions(nextActionPrediction: NextActionPredictionOptions): Promise<boolean> {
 		try {
 			const { success } = await this._rpc.options.update({ execution: { nextActionPrediction } });
+			if (this._store.isDisposed) {
+				return false;
+			}
 			if (!success) {
 				this._logService.warn('[Next Action Prediction] runtime did not apply options.update');
 			} else {
-				// Turning it on starts the runtime's prediction without the reported sessions.
+				this._installed = true;
+				for (const request of this.takeUnsentRequests()) {
+					this.sendInteraction(request);
+				}
+				// Turning it on starts the runtime's prediction without the reported sessions, or the input sent before then. The
+				// input reaches the runtime before the update counts as applied, so a suggestion waiting for the update follows it.
 				void this._reportSessions();
+				if (nextActionPrediction.enabled) {
+					await Promise.all([...this._inputs.values()].map(({ clientId, box, text, focused }) => this._sendInput(clientId, box, text, focused)));
+				}
 			}
 			return success;
 		} catch (error) {
@@ -363,10 +388,22 @@ export class CopilotNextActionPredictionBridge extends Disposable {
 		}
 	}
 
-	private _reportInteraction(request: NextActionPredictionReportInteractionRequest): Promise<unknown> {
+	private _reportInteraction(request: NextActionPredictionReportInteractionRequest): void {
 		const suggestedText = request.action === 'applied' ? this._texts.get(request.suggestionId) : undefined;
-		return this._rpc.nextActionPrediction.reportInteraction(suggestedText !== undefined ? { ...request, suggestedText } : request)
+		this.sendInteraction(suggestedText !== undefined ? { ...request, suggestedText } : request);
+	}
+
+	sendInteraction(request: NextActionPredictionReportInteractionRequest): void {
+		if (!this._installed) {
+			this._unsentRequests.push(request);
+			return;
+		}
+		void this._rpc.nextActionPrediction.reportInteraction(request)
 			.catch(error => this._logService.trace(`[NAP] report ${request.action} dropped`, error));
+	}
+
+	takeUnsentRequests(): NextActionPredictionReportInteractionRequest[] {
+		return this._unsentRequests.splice(0);
 	}
 
 	/** Reports a take before its send, which doesn't wait for it: the runtime credits an accept that comes after the send. */
@@ -376,8 +413,7 @@ export class CopilotNextActionPredictionBridge extends Disposable {
 		if (take && take.id === taken?.id) {
 			return;
 		}
-		// A message that is exactly the suggestion's words, untaken, only applies it: `sent` reports that.
-		if (take && !take.identical) {
+		if (take) {
 			void this._reportInteraction({ suggestionId: take.id, action: 'accepted' });
 		}
 	}
@@ -468,7 +504,7 @@ export class CopilotNextActionPredictionBridge extends Disposable {
 		}
 	}
 
-	private _sendInput(clientId: string, box: IAnswerBox | undefined, text: string, focused: boolean): void {
+	private _sendInput(clientId: string, box: IAnswerBox | undefined, text: string, focused: boolean): Promise<unknown> {
 		const inputId = box ? answerInputId(clientId, box.requestId, box.questionId) : composerInputId(clientId);
 		// Versions only grow for the connection's life, across bridges: a relaunched session's start below the old one's would be ignored.
 		this._lastVersion = Math.max(this._lastVersion + 1, Date.now());
@@ -487,9 +523,13 @@ export class CopilotNextActionPredictionBridge extends Disposable {
 		} else {
 			this._inputs.delete(inputId);
 		}
+		if (!this._installed) {
+			return Promise.resolve();
+		}
 		const sent = this._rpc.nextActionPrediction.updateInput(request)
 			.catch(error => this._logService.trace('[NAP] updateInput dropped', error));
 		this._inputSent = this._inputSent.then(() => sent);
+		return sent;
 	}
 
 	settleRequest(runtimeRequestId: string | undefined): void {
@@ -534,7 +574,7 @@ export class CopilotNextActionPredictionHub extends Disposable implements IAgent
 	private readonly _dormant = new ResourceMap<IAgentNextActionPredictionChange>();
 	private _enabled = true;
 	/** What the user took of a released chat's suggestions, and did with them until the chat resumes. */
-	private readonly _carried = new ResourceMap<{ readonly taken: CopilotNextActionPredictionBridge['taken']; readonly reports: IAgentHostNextActionPredictionReport[] }>();
+	private readonly _carried = new ResourceMap<{ readonly taken: CopilotNextActionPredictionBridge['taken']; readonly reports: IAgentHostNextActionPredictionReport[]; readonly requests: NextActionPredictionReportInteractionRequest[] }>();
 	private readonly _inputs = new ResourceMap<Map<string, AgentHostNextActionPredictionInput>>();
 	/** The take of each turn the host is about to send, until the turn's session sends it. */
 	private readonly _takes = new Map<string, INextActionSuggestionTake>();
@@ -576,6 +616,9 @@ export class CopilotNextActionPredictionHub extends Disposable implements IAgent
 		for (const [clientId, input] of this._inputs.get(chat) ?? []) {
 			bridge.updateInput(clientId, input);
 		}
+		for (const request of bridge.served ? carried?.requests ?? [] : []) {
+			bridge.sendInteraction(request);
+		}
 		for (const report of bridge.served ? carried?.reports ?? [] : []) {
 			bridge.report(report);
 		}
@@ -590,8 +633,9 @@ export class CopilotNextActionPredictionHub extends Disposable implements IAgent
 				if (served) {
 					this._released.set(chat, released);
 					const taken = bridge.taken;
-					if (released.suggestions.length || taken) {
-						this._carried.set(chat, { taken, reports: [] });
+					const requests = bridge.takeUnsentRequests();
+					if (released.suggestions.length || taken || requests.length) {
+						this._carried.set(chat, { taken, reports: [], requests });
 					}
 				}
 				this._onDidChange.fire(released);

@@ -3,7 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { $, addDisposableListener, Dimension, DragAndDropObserver, EventType, getWindow, isAncestor } from '../../../../base/browser/dom.js';
+import { $, addDisposableListener, Dimension, DragAndDropObserver, EventType, getActiveElement, getWindow, isAncestor, isHTMLElement } from '../../../../base/browser/dom.js';
 import { StandardMouseEvent } from '../../../../base/browser/mouseEvent.js';
 import { EventType as TouchEventType, Gesture } from '../../../../base/browser/touch.js';
 import { IActionViewItem } from '../../../../base/browser/ui/actionbar/actionbar.js';
@@ -19,6 +19,7 @@ import './media/paneviewlet.css';
 import * as nls from '../../../../nls.js';
 import { createActionViewItem } from '../../../../platform/actions/browser/menuEntryActionViewItem.js';
 import { Action2, IAction2Options, ISubmenuItem, MenuId, MenuRegistry, registerAction2 } from '../../../../platform/actions/common/actions.js';
+import { CommandsRegistry } from '../../../../platform/commands/common/commands.js';
 import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
 import { IContextKeyService } from '../../../../platform/contextkey/common/contextkey.js';
 import { IContextMenuService } from '../../../../platform/contextview/browser/contextView.js';
@@ -305,6 +306,8 @@ export class ViewPaneContainer<MementoType extends object = object> extends Comp
 	private areExtensionsReady: boolean = false;
 
 	private didLayout = false;
+	/** Whether the panes get the sizes of their views as the view pane container next lays out, rather than keep theirs, as a stored state of the views applied while it did not show. */
+	private restoreViewSizesOnLayout = false;
 	private dimension: Dimension | undefined;
 	private _boundarySashes: IBoundarySashes | undefined;
 
@@ -519,6 +522,7 @@ export class ViewPaneContainer<MementoType extends object = object> extends Comp
 		this._register(this.onDidSashChange(() => this.saveViewSizes()));
 		this._register(this.viewContainerModel.onDidAddVisibleViewDescriptors(added => this.onDidAddViewDescriptors(added)));
 		this._register(this.viewContainerModel.onDidRemoveVisibleViewDescriptors(removed => this.onDidRemoveViewDescriptors(removed)));
+		this._register(this.viewContainerModel.onDidChangeVisibleViewDescriptorStates(() => this.onDidChangeViewDescriptorStates()));
 		const addedViews: IAddedViewDescriptorRef[] = this.viewContainerModel.visibleViewDescriptors.map((viewDescriptor, index) => {
 			const size = this.viewContainerModel.getSize(viewDescriptor.id);
 			const collapsed = this.viewContainerModel.isCollapsed(viewDescriptor.id);
@@ -651,10 +655,11 @@ export class ViewPaneContainer<MementoType extends object = object> extends Comp
 		}
 
 		this.dimension = dimension;
-		if (this.didLayout) {
+		if (this.didLayout && !this.restoreViewSizesOnLayout) {
 			this.saveViewSizes();
 		} else {
 			this.didLayout = true;
+			this.restoreViewSizesOnLayout = false;
 			this.restoreViewSizes();
 		}
 	}
@@ -1124,6 +1129,50 @@ export class ViewPaneContainer<MementoType extends object = object> extends Comp
 		assertReturnsDefined(this.paneview).resizePane(pane, size);
 	}
 
+	/**
+	 * Shows the panes in the order of their views, collapsed and with the sizes that their views have, as the stored state of the views
+	 * changed, such as when the window switches named layouts.
+	 */
+	private onDidChangeViewDescriptorStates(): void {
+		const paneview = assertReturnsDefined(this.paneview);
+		// Moving a pane takes it out of the DOM, which takes the focus from what has it in the pane, so that gets it back afterwards
+		const focused = getActiveElement();
+		// A view that is visible can have no pane, as its pane failed to render
+		const ids = this.viewContainerModel.visibleViewDescriptors.map(({ id }) => id).filter(id => this.paneItems.some(({ pane }) => pane.id === id));
+		ids.forEach((id, index) => {
+			const fromIndex = this.paneItems.findIndex(({ pane }) => pane.id === id);
+			if (fromIndex !== index) {
+				const to = this.paneItems[index].pane;
+				const [paneItem] = this.paneItems.splice(fromIndex, 1);
+				this.paneItems.splice(index, 0, paneItem);
+				paneview.movePane(paneItem.pane, to);
+			}
+		});
+		if (isHTMLElement(focused) && focused.isConnected && getActiveElement() !== focused) {
+			focused.focus();
+		}
+		for (const { pane } of this.paneItems) {
+			pane.setExpanded(!this.viewContainerModel.isCollapsed(pane.id));
+		}
+		// A view that collapses takes away what has the focus in it, so its header gets the focus, as when the user collapses it with the keyboard
+		const active = getActiveElement();
+		if (isHTMLElement(active)) {
+			const header = this.paneItems.find(({ pane }) => !pane.isExpanded() && isAncestor(active, pane.element))?.pane.draggableElement;
+			if (header && !isAncestor(active, header)) {
+				header.focus();
+			}
+		}
+		// A single pane that merges with the view pane container has no header to expand it with, so it stays expanded
+		this.updateViewHeaders();
+		// A view pane container that does not show has the size that it had as it showed last, which can differ as it shows again
+		if (this.isVisible()) {
+			this.restoreViewSizes();
+		} else {
+			this.restoreViewSizesOnLayout = true;
+		}
+		this.updateTitleArea();
+	}
+
 	getPaneSize(pane: ViewPane): number {
 		return assertReturnsDefined(this.paneview).getPaneSize(pane);
 	}
@@ -1338,6 +1387,33 @@ registerAction2(
 	}
 );
 
+
+for (const { id, description, expanded } of [
+	{ id: 'vscode.collapseView', description: nls.localize2('collapseView', "Collapse a visible view without hiding its header."), expanded: false },
+	{ id: 'vscode.expandView', description: nls.localize2('expandView', "Expand a collapsed view without moving focus."), expanded: true },
+	{ id: 'vscode.toggleViewExpansion', description: nls.localize2('toggleViewExpansion', "Toggle the expansion of a visible view."), expanded: undefined }
+]) {
+	CommandsRegistry.registerCommand({
+		id,
+		metadata: { description, args: [{ name: 'viewId', schema: { type: 'string' } }] },
+		handler: (accessor, viewId: string) => {
+			if (typeof viewId !== 'string' || !viewId) {
+				throw new Error('Expected a view ID');
+			}
+
+			const view = accessor.get(IViewsService).getActiveViewWithId<ViewPane>(viewId);
+			if (view?.isVisible() && view.headerVisible) {
+				const shouldExpand = expanded ?? !view.isExpanded();
+				const active = shouldExpand ? null : getActiveElement();
+				const header = view.draggableElement;
+				const bodyHadFocus = header && isAncestor(active, view.element) && !isAncestor(active, header);
+				if (view.setExpanded(shouldExpand) && bodyHadFocus) {
+					header.focus();
+				}
+			}
+		}
+	});
+}
 
 registerAction2(class MoveViews extends Action2 {
 	constructor() {

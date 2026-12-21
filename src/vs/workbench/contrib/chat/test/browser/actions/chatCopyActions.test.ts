@@ -25,9 +25,40 @@ import { EditorInput } from '../../../../../common/editor/editorInput.js';
 import { IEditorGroup, IEditorGroupsService } from '../../../../../services/editor/common/editorGroupsService.js';
 import { IEditorService } from '../../../../../services/editor/common/editorService.js';
 import { IAgentHostUntitledProvisionalSessionService } from '../../../browser/agentSessions/agentHost/agentHostUntitledProvisionalSessionService.js';
+import { stringifyItem } from '../../../browser/actions/chatActions.js';
 import { ChatCopyActionViewItem, CopyChatSessionLinkAction } from '../../../browser/actions/chatCopyActions.js';
 import { ChatEditorInput } from '../../../browser/widgetHosts/editor/chatEditorInput.js';
+import { IChatRequestViewModel } from '../../../common/model/chatViewModel.js';
 import { workbenchInstantiationService } from '../../../../../test/browser/workbenchTestServices.js';
+
+suite('Chat request copy', () => {
+	ensureNoDisposablesAreLeakedInTestSuite();
+
+	test('includes submitted comments, ranges and replies instead of the restored attachment label', () => {
+		const request = upcastPartial<IChatRequestViewModel>({
+			username: 'User',
+			message: { text: '/act-on-feedback', parts: [] },
+			messageText: '/act-on-feedback',
+			variables: [{
+				kind: 'agentFeedback', id: 'feedback', name: '2 comments', value: '2 comments',
+				sessionResource: URI.parse('agent-host-copilot:/session'),
+				feedbackItems: [
+					{
+						id: 'one', text: 'Explain the port.\r\nAdd an example.', replies: ['Use 8080.\nInclude the URL.'],
+						resourceUri: URI.file('/docs/setup.md'), range: { startLineNumber: 4, startColumn: 1, endLineNumber: 6, endColumn: 14 },
+						codeSelection: 'not part of the comment', diffHunks: 'not part of the comment',
+					},
+					{
+						id: 'two', text: 'Show the build command.', resourceUri: URI.parse('vscode-remote://host/project/README.md'),
+						range: { startLineNumber: 18, startColumn: 3, endLineNumber: 18, endColumn: 26 },
+					},
+				],
+			}],
+		});
+		const expected = '/act-on-feedback\n- Explain the port.\n  Add an example. (setup.md:4:1-6:14)\n  - reply: Use 8080.\n    Include the URL.\n- Show the build command. (README.md:18:3-18:26)';
+		assert.deepStrictEqual([stringifyItem(request, false), stringifyItem(request)], [expected, `User: ${expected}`]);
+	});
+});
 
 suite('Chat editor Copy Link', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();

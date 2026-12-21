@@ -14,6 +14,7 @@ import type { GitExtension, API, Repository } from '../api/git';
 import { Status } from '../api/git.constants';
 import { eventToPromise } from '../util';
 import { Git, findGit } from '../git';
+import { GitIgnoreDecorationProvider } from '../decorationProvider';
 import type { GitExtensionImpl } from '../api/extension';
 import type { Model } from '../model';
 import { toGitUri } from '../uri';
@@ -75,6 +76,88 @@ suite('git smoke test', function () {
 
 		repository = git.repositories[0];
 	});
+
+	test('updates ignored decorations when a nested .gitignore changes outside the editor', async function () {
+		const directory = await fs.promises.mkdtemp(file('ignore-test-'));
+		const target = Uri.file(path.join(directory, 'generated.txt'));
+		const ignoreFile = path.join(directory, '.gitignore');
+		const provider = new GitIgnoreDecorationProvider(getModel());
+		const isIgnored = async () => !!(await provider.provideFileDecoration(target));
+		const afterChange = async (change: () => Promise<void>) => {
+			const invalidated = eventToPromise(provider.onDidChangeFileDecorations);
+			await change();
+			assert.strictEqual(await invalidated, undefined);
+			return isIgnored();
+		};
+
+		try {
+			await fs.promises.writeFile(target.fsPath, '');
+			const before = await isIgnored();
+			const created = await afterChange(() => fs.promises.writeFile(ignoreFile, '/other.txt\n'));
+			const edited = await afterChange(() => fs.promises.appendFile(ignoreFile, '/generated.txt\n'));
+			const deleted = await afterChange(() => fs.promises.unlink(ignoreFile));
+
+			assert.deepStrictEqual({ before, created, edited, deleted }, { before: false, created: false, edited: true, deleted: false });
+		} finally {
+			provider.dispose();
+			await fs.promises.rm(directory, { recursive: true, force: true });
+		}
+	});
+
+	test('invalidates ignored decorations on Git: Refresh but not on ordinary status', async function () {
+		const provider = new GitIgnoreDecorationProvider(getModel());
+		const changes: (Uri | Uri[] | undefined)[] = [];
+		const listener = provider.onDidChangeFileDecorations(e => changes.push(e));
+		try {
+			await repository.status();
+			const status = changes.splice(0);
+			await commands.executeCommand('git.refresh', repository.rootUri);
+			assert.deepStrictEqual({ status, refresh: changes }, { status: [], refresh: [undefined] });
+		} finally {
+			listener.dispose();
+			provider.dispose();
+		}
+	});
+
+	for (const untrackedChanges of ['mixed', 'separate']) {
+		test(`updates the resource group menu contexts when staging and unstaging a file (untrackedChanges: ${untrackedChanges})`, async function () {
+			const config = workspace.getConfiguration('git');
+			const previous = config.inspect<string>('untrackedChanges')?.globalValue;
+			const { indexGroup, workingTreeGroup, untrackedGroup } = getModel().getRepository(repository.rootUri)!.sourceControl;
+			const read = () => ({
+				index: indexGroup.contextValue,
+				workingTree: workingTreeGroup.contextValue,
+				untracked: untrackedGroup.resourceStates.length
+			});
+			const newFile = file('group-context.txt');
+
+			try {
+				await config.update('untrackedChanges', untrackedChanges, ConfigurationTarget.Global);
+				await repository.status();
+				const initial = read();
+				await fs.promises.writeFile(newFile, 'new file');
+				await repository.status();
+				const created = read();
+				await repository.add([newFile]);
+				const staged = read();
+				await repository.revert([newFile]);
+				const unstaged = read();
+
+				const empty = { index: 'gitEmpty', workingTree: 'gitEmpty', untracked: 0 };
+				const pending = untrackedChanges === 'mixed' ? { ...empty, workingTree: 'gitNonEmpty' } : { ...empty, untracked: 1 };
+				assert.deepStrictEqual({ initial, created, staged, unstaged }, {
+					initial: empty,
+					created: pending,
+					staged: { ...empty, index: 'gitNonEmpty' },
+					unstaged: pending
+				});
+			} finally {
+				await config.update('untrackedChanges', previous, ConfigurationTarget.Global);
+				await fs.promises.rm(newFile, { force: true });
+				await repository.status();
+			}
+		});
+	}
 
 	test('reflects working tree changes', async function () {
 		await commands.executeCommand('workbench.view.scm');

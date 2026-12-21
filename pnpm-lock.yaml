@@ -219,8 +219,8 @@ importers:
         specifier: ^3.2.13
         version: 3.2.13(tslib@2.8.1)
       '@microsoft/copilot-sdk':
-        specifier: 2.0.14
-        version: 2.0.14
+        specifier: 2.0.15-preview.1
+        version: 2.0.15-preview.1
       '@microsoft/dev-tunnels-connections':
         specifier: ^1.3.61
         version: 1.3.61(@microsoft/dev-tunnels-ssh-tcp@3.12.22)(@microsoft/dev-tunnels-ssh@3.12.22)
@@ -243,8 +243,8 @@ importers:
         specifier: ^2.5.6
         version: 2.5.6
       '@vscode/codicons':
-        specifier: ^0.0.46-54
-        version: 0.0.46-54
+        specifier: ^0.0.46-62
+        version: 0.0.46-62
       '@vscode/copilot-api':
         specifier: ^0.5.2
         version: 0.5.2
@@ -252,8 +252,8 @@ importers:
         specifier: ^0.1.1
         version: 0.1.5
       '@vscode/diff':
-        specifier: 0.0.2-176
-        version: 0.0.2-176
+        specifier: 0.0.2-184
+        version: 0.0.2-184
       '@vscode/fs-copyfile':
         specifier: 2.0.0
         version: 2.0.0
@@ -270,8 +270,8 @@ importers:
         specifier: ^1.7.0
         version: 1.7.0
       '@vscode/proxy-agent':
-        specifier: ^0.47.0
-        version: 0.47.0
+        specifier: ^0.48.0
+        version: 0.48.0
       '@vscode/ripgrep-universal':
         specifier: ^1.18.0
         version: 1.18.0
@@ -870,9 +870,6 @@ importers:
       best-effort-json-parser:
         specifier: ^1.2.1
         version: 1.2.1
-      diff:
-        specifier: ^8.0.4
-        version: 8.0.4
       express:
         specifier: ^5.2.1
         version: 5.2.1
@@ -1500,8 +1497,8 @@ importers:
         specifier: ^0.9.8
         version: 0.9.8(tslib@2.8.1)
       '@vscode/markdown-editor':
-        specifier: 0.0.2-198
-        version: 0.0.2-198
+        specifier: 0.0.2-205
+        version: 0.0.2-205
       '@vscode/observables':
         specifier: ^0.1.1-0
         version: 0.1.1-0
@@ -1578,9 +1575,6 @@ importers:
       playwright:
         specifier: ^1.61.1
         version: 1.61.1
-      vscode-languageserver-types:
-        specifier: ^3.17.2
-        version: 3.17.5
       vscode-markdown-languageservice:
         specifier: 0.5.0
         version: 0.5.0
@@ -3942,52 +3936,52 @@ packages:
   '@microsoft/applicationinsights-web-snippet@1.0.1':
     resolution: {integrity: sha512-2IHAOaLauc8qaAitvWS+U931T+ze+7MNWrDHY47IENP5y2UA0vqJDu67kWZDdpCN1fFC77sfgfB+HV7SrKshnQ==}
 
-  '@microsoft/copilot-sdk-darwin-arm64@2.0.14':
-    resolution: {integrity: sha512-m+7gDHmWhfSnUcK9NaJbRyVUeZmvi96Q/AYikptfzAmEsC9BZIoNZfzN1Drj32oD41Ib0WiMy/9uMxVrtObnWg==}
+  '@microsoft/copilot-sdk-darwin-arm64@2.0.15-preview.1':
+    resolution: {integrity: sha512-TSnbLzCUEV4GLFSOnUtMw+xF5KhNudQNqPAAs3jLpoWxQLnUe6Vp0YlDEhBxi7KcuYZ2q7wKFuDE6i3uUmAP8w==}
     cpu: [arm64]
     os: [darwin]
 
-  '@microsoft/copilot-sdk-darwin-x64@2.0.14':
-    resolution: {integrity: sha512-S45d9B4YWSLfno3PA0sodOoqdjY5SpRqP6hf1nxSPYhUNcQrADC9DQkYdGRQewcdhsKxKhoVhg84oFJ/V1EUGA==}
+  '@microsoft/copilot-sdk-darwin-x64@2.0.15-preview.1':
+    resolution: {integrity: sha512-HBeh206wGTqVpTfSZacNKjDJgqmrsBCbwmRzAu3qstGuRliecj++eAYllyI6BuuOgbPu4Q+8+QkT4bqX58KHRw==}
     cpu: [x64]
     os: [darwin]
 
-  '@microsoft/copilot-sdk-linux-arm64@2.0.14':
-    resolution: {integrity: sha512-R16nlIwUI01GxRlbXm/QiTrNLtjVeR33S8JPA9as5algpW1ywF00SS4eLteo0eyVO87RFB2AR0CJL91EmeM80A==}
+  '@microsoft/copilot-sdk-linux-arm64@2.0.15-preview.1':
+    resolution: {integrity: sha512-mX2rMhvxLg7d2DCdGYC/NJ+5mtVFbmh2+Qjb+CRc8wjRkxMQnpGtAuNe7nsQ4r2qCTK0FY/k0qBbjWDKN1kfFQ==}
     cpu: [arm64]
     os: [linux]
     libc: [glibc]
 
-  '@microsoft/copilot-sdk-linux-x64@2.0.14':
-    resolution: {integrity: sha512-5i2JHqKfhdQUYPfmqcwha6mQqdOLBL4DOVyszEpUH8yDaeHkZ8M70bFRzclcmsHqFAodysTGGuudiWGU0bqC+Q==}
+  '@microsoft/copilot-sdk-linux-x64@2.0.15-preview.1':
+    resolution: {integrity: sha512-w5BY4xnIBmF62PtJmNZZdIfneroaBXaBLyABbQ6U9G1sgYxYqLtUA0qzKP1fYRs8Ve4KohOMYU+IVnHkr3y/tw==}
     cpu: [x64]
     os: [linux]
     libc: [glibc]
 
-  '@microsoft/copilot-sdk-linuxmusl-arm64@2.0.14':
-    resolution: {integrity: sha512-wOsHgSxWMtmzpkvU5L0TOEFC7Ue1ntS+45a0s76GUEXLaMSUHIrR289PU12w++S+aDKt9Dh/eXLzEXwSdPSPwQ==}
+  '@microsoft/copilot-sdk-linuxmusl-arm64@2.0.15-preview.1':
+    resolution: {integrity: sha512-u8W9k0edGPNGO38xFltYxAScP1LF/Ko8uF7ZrcByAD8eT5JioESJmOhf7n4+yRc968rz+aSg0qGR/Ck8Zb7odg==}
     cpu: [arm64]
     os: [linux]
     libc: [musl]
 
-  '@microsoft/copilot-sdk-linuxmusl-x64@2.0.14':
-    resolution: {integrity: sha512-nRzZoGiJWuKjecPXGq45dX4ma1zUaIPxcmA/xg9DYcJ27D9ojPnZnkOax+pCtCsEJj/r3c2fwjh072vW5Q5HFA==}
+  '@microsoft/copilot-sdk-linuxmusl-x64@2.0.15-preview.1':
+    resolution: {integrity: sha512-1X6CKTISQ7yNEjNW2p+CH+7l6I19J/PRYx4MShuP2CvypKYcZHkNUsF4tFNEC6o7sByCNpgJbGPp/t/SXxkRfg==}
     cpu: [x64]
     os: [linux]
     libc: [musl]
 
-  '@microsoft/copilot-sdk-win32-arm64@2.0.14':
-    resolution: {integrity: sha512-uWPK5e4KSB0eYI2/RI2D/RZlrx2i2zU3pcl3RIgHnHcpyOGpsoQAqIfkKnijFuIZYNaLBdFYM+/KzLAx68xZ1Q==}
+  '@microsoft/copilot-sdk-win32-arm64@2.0.15-preview.1':
+    resolution: {integrity: sha512-FKFc0mwSyqW8hoxFxWi+lZttAuZ7wjaVWmVoo/PEc5hIMw+2rMut+ibnarlKfhXpou2/HuOtJ2gRGX1N/YkI4A==}
     cpu: [arm64]
     os: [win32]
 
-  '@microsoft/copilot-sdk-win32-x64@2.0.14':
-    resolution: {integrity: sha512-gXZoXAdlp+K/B3uznt94TBTRsn93WsGTSUfcFc1gphXcQSt+yECUSoEIhPO51LaDqgPN8Ik8MDdcC8VG08hqiA==}
+  '@microsoft/copilot-sdk-win32-x64@2.0.15-preview.1':
+    resolution: {integrity: sha512-xlEr744Ck9vdbERg3dMj529JVOGiyvn4r9qSfKZF4ilhZygSoelK32Rn+pD9DHzYzJ8ba67OgcpuxQeXPfIPug==}
     cpu: [x64]
     os: [win32]
 
-  '@microsoft/copilot-sdk@2.0.14':
-    resolution: {integrity: sha512-qppBKZQh1pqNKX4iwVS8qectn9p/DTCWR2anLVMV9N5qPBXxU/bdVicu51kSCYtdgzOOoE9n3irQ16X43hQ5TQ==}
+  '@microsoft/copilot-sdk@2.0.15-preview.1':
+    resolution: {integrity: sha512-2lK5CpTVcsIEWW9CUK50jNDDpiLrg3Bu7PtjMt8Whodajemu6qhXTzJrT7XVYNExNmJtn1QQZhBuaGx8z8PMZA==}
     engines: {node: ^20.19.0 || >=22.12.0}
 
   '@microsoft/dev-tunnels-connections@1.3.61':
@@ -5140,9 +5134,6 @@ packages:
   '@types/d3@7.4.3':
     resolution: {integrity: sha512-lZXZ9ckh5R8uiFVt8ogUNf+pIrK4EsWrx2Np75WvF/eTpJ0FMHNhjXk8CKEx/+gpHbNQyJWehbFaTvqmHWB3ww==}
 
-  '@types/debug@4.1.13':
-    resolution: {integrity: sha512-KSVgmQmzMwPlmtljOomayoR89W4FynCAi3E8PPs7vmDVPe84hT+vGPKkJfThkmXs0x0jAaa9U8uW8bbfyS2fWw==}
-
   '@types/deep-eql@4.0.2':
     resolution: {integrity: sha512-c9h9dVVMigMPc4bwTvC5dxqtqJZwQPePsWjPlpSOnojbor6pGqdk541lfA7AqFQr5pB1BRdq0juY9db81BwyFw==}
 
@@ -5206,9 +5197,6 @@ packages:
   '@types/junit-report-builder@3.0.2':
     resolution: {integrity: sha512-R5M+SYhMbwBeQcNXYWNCZkl09vkVfAtcPIaCGdzIkkbeaTrVbGQ7HVgi4s+EmM/M1K4ZuWQH0jGcvMvNePfxYA==}
 
-  '@types/katex@0.16.8':
-    resolution: {integrity: sha512-trgaNyfU+Xh2Tc+ABIb44a5AYUpicB3uwirOioeOkNPPbmgRNtcWyDeeFRzjPZENO9Vq8gvVqfhaaXWLlevVwg==}
-
   '@types/kerberos@1.1.2':
     resolution: {integrity: sha512-cLixfcXjdj7qohLasmC1G4fh+en4e4g7mFZiG38D+K9rS9BRKFlq1JH5dGkQzICckbu4wM+RcwSa4VRHlBg7Rg==}
 
@@ -5259,9 +5247,6 @@ packages:
 
   '@types/mocha@10.0.6':
     resolution: {integrity: sha512-dJvrYWxP/UcXm36Qn36fxhUKu8A/xMRXVT2cliFF1Z7UA9liG5Psj3ezNSZw+5puH2czDXRLcXQxf8JbJt0ejg==}
-
-  '@types/ms@2.1.0':
-    resolution: {integrity: sha512-GsCCIZDE/p3i96vtEqx+7dBUGXrc7zeSK3wwPHIaRThS+9OhWIXRqzs4d6k1SVU8g91DrNRWxWUGhp5KXQb2VA==}
 
   '@types/ncp@2.0.1':
     resolution: {integrity: sha512-TeiJ7uvv/92ugSqZ0v9l0eNXzutlki0aK+R1K5bfA5SYUil46ITlxLW4iNTCf55P4L5weCmaOdtxGeGWvudwPg==}
@@ -5507,8 +5492,8 @@ packages:
   '@vscode/codicons@0.0.46-36':
     resolution: {integrity: sha512-K030Z2AGo4P1gIZfT8X6dNyjficRhA3mDbBfuTObHY4M8+QdyIocc7c2nLfLhZC629oUVVPflJery0CjSfrrUw==}
 
-  '@vscode/codicons@0.0.46-54':
-    resolution: {integrity: sha512-TscdbBK+qTBVd2e3VWm5rlnlm0zG4PR8UpCeMaxBln62mgxYe7bkw8xn1neJPxzKw589qKBeHb8E/PCG9ul3BA==}
+  '@vscode/codicons@0.0.46-62':
+    resolution: {integrity: sha512-mp775sXp3Qj7OTpaMsMSuUNPkJdSlKyTwUCcNCnX7IQzqNV//CbS6nLqrMSKHMHLx0leQgU9TD6QcWCXkeVTRg==}
 
   '@vscode/component-explorer-cli@0.2.1-220':
     resolution: {integrity: sha512-saXV1FfQlamXSz9h8pjHgtSj52AJ454ZRC5csyenWmd5uQMiZ6Hox39qsGpemgwbk1L4kWOmaOGR3N6PQECXbA==}
@@ -5529,8 +5514,8 @@ packages:
   '@vscode/diff@0.0.2-0':
     resolution: {integrity: sha512-gmwM9W6mLnqNxcCd0u9WTuL3JJjaAuicoNcPWNEbHFe8OS8SvdQ6q+txVQTwLT6ezUnXQ6e8sQwmjPSE384yxQ==}
 
-  '@vscode/diff@0.0.2-176':
-    resolution: {integrity: sha512-3XqtfKAesjjXJcAzMO50yuyIlL0jc8UZPCsX/2zhS6HjfCvT39NoODUHKnSMcmXiU2wIDWxMdf9/ANj9P76oIA==}
+  '@vscode/diff@0.0.2-184':
+    resolution: {integrity: sha512-nXo5j4nXkiXm/R48SzZ0bfiYD+Bg6cxFOr9U+n7jF4nMUlXHlrWUmk3r2JYwevN93lZG9/87D37ICp/LGAoWJA==}
 
   '@vscode/emmet-helper@2.11.0':
     resolution: {integrity: sha512-QLxjQR3imPZPQltfbWRnHU6JecWTF1QSWhx3GAKQpslx7y3Dp6sIIXhKjiUJ/BR9FX8PVthjr9PD6pNwOJfAzw==}
@@ -5586,8 +5571,8 @@ packages:
   '@vscode/l10n@0.0.18':
     resolution: {integrity: sha512-KYSIHVmslkaCDyw013pphY+d7x1qV8IZupYfeIfzNA+nsaWHbn5uPuQRvdRFsa9zFzGeudPuoGoZ1Op4jrJXIQ==}
 
-  '@vscode/markdown-editor@0.0.2-198':
-    resolution: {integrity: sha512-QU52UshVbO4LeNDAX3gl06nIUkkDh5hah85FYI2dCqxFCRMxcQRsGPWODunH2q1mIfl4jCm9uQnSVfA7U4Ezrg==}
+  '@vscode/markdown-editor@0.0.2-205':
+    resolution: {integrity: sha512-OHiSWozGF/K8Dfkjp2U+KL6Fp8uHJqffyHHumUrc7plifaHk9bxys2Swps1+0D7m0TlN2Y3jg/JerUFlRv06ew==}
 
   '@vscode/markdown-it-katex@1.1.1':
     resolution: {integrity: sha512-3KTlbsRBPJQLE2YmLL7K6nunTlU+W9T5+FjfNdWuIUKgxSS6HWLQHaO3L4MkJi7z7MpIPpY+g4N+cWNBPE/MSA==}
@@ -5662,8 +5647,8 @@ packages:
   '@vscode/prompt-tsx@0.4.0-alpha.8':
     resolution: {integrity: sha512-AJbRUgrGpJNl59uiV0lRa2FsZnO74Fjm4KVt7dQT0PN+ghQjFGJ6lY+w4kF8Gj+2HbOIXNpJvDdGBwa7yuL1+w==}
 
-  '@vscode/proxy-agent@0.47.0':
-    resolution: {integrity: sha512-TEIpPCMoJ76sguNFW62d3b+8KPyU00UqZQhQDUQ7vk23Nbc5TJkIGfkpJXxnDmu72WdWnHylO3wUg4bNHXfUgA==}
+  '@vscode/proxy-agent@0.48.0':
+    resolution: {integrity: sha512-0lLNXErV26zME35Y9umuTMmi8pU/ePhYFd5R4QIBcjiqWHUkJ0zRPNVgS0y2Uqai1+0Lj9vhn1UfcJBsRCPbjQ==}
     engines: {node: '>=22.15.0'}
 
   '@vscode/ripgrep-universal@1.18.0':
@@ -6554,9 +6539,6 @@ packages:
     resolution: {integrity: sha512-7NzBL0rN6fMUW+f7A6Io4h40qQlG+xGmtMxfbnH/K7TAtt8JQWVQK+6g0UXKMeVJoyV5EkkNsErQ8pVD3bLHbA==}
     engines: {node: ^12.17.0 || ^14.13 || >=16.0.0}
 
-  character-entities@2.0.2:
-    resolution: {integrity: sha512-shx7oQ0Awen/BRIdkjkvz54PnEEI/EjwXDSIZp86/KKdbafHh1Df/RYGBhn4hbe2+uKC9FnT5UCEdyPz3ai9hQ==}
-
   charenc@0.0.2:
     resolution: {integrity: sha512-yrLQ/yVUFXkzg7EDQsPieE/53+0RlaWTs+wBrvW36cyilJ2SaDWfl4Yj7MtLTXleV9uEKefbAGUPv2/iWSooRA==}
 
@@ -7160,9 +7142,6 @@ packages:
   decimal.js@10.6.0:
     resolution: {integrity: sha512-YpgQiITW3JXGntzdUmyUR1V812Hn8T1YVXhCu+wO3OpS4eU9l4YdD3qjyiKdV6mvV29zapkMeD390UVEf2lkUg==}
 
-  decode-named-character-reference@1.3.0:
-    resolution: {integrity: sha512-GtpQYB283KrPp6nRw50q3U9/VfOutZOe103qlN7BPP6Ad27xYnOIWv4lPzo8HCAL+mMZofJ9KEy30fq6MfaK6Q==}
-
   decode-uri-component@0.2.2:
     resolution: {integrity: sha512-FqUYQ+8o158GyGTrMFJms9qh3CqTKvAqgqsTnkLI8sKu0028orqBhxNMFkFen0zGyg6epACD32pjVk58ngIErQ==}
     engines: {node: '>=0.10'}
@@ -7265,10 +7244,6 @@ packages:
   deprecation@2.3.1:
     resolution: {integrity: sha512-xmHIy4F3scKVwMsQ4WnVaS8bHOx0DmVwRywosKhaILI0ywMDWPtBSku2HNxRvF7jtwDRsoEwYQSfbxj8b7RlJQ==}
 
-  dequal@2.0.3:
-    resolution: {integrity: sha512-0je+qPKHEMohvfRTCEo3CrPG6cAzAYgmzKyxRiYSSDkS6eGJdyVJm7WaYA5ECaAD9wLB2T4EEeymA5aFVcYXCA==}
-    engines: {node: '>=6'}
-
   destroy@1.2.0:
     resolution: {integrity: sha512-2sJGJTaXIIaR1w4iJSNoN0hnMY7Gpc/n8D4qSCJw8QqFWXf7cuAgnEHxBpweaVcPevC2l3KpjYCx3NypQQgaJg==}
     engines: {node: '>= 0.8', npm: 1.2.8000 || >= 1.4.16}
@@ -7292,9 +7267,6 @@ packages:
   detect-newline@2.1.0:
     resolution: {integrity: sha512-CwffZFvlJffUg9zZA0uqrjQayUTC8ob94pnr5sFwaVv3IOmkfUHcWH+jXaQK3askE51Cqe8/9Ql/0uXNwqZ8Zg==}
     engines: {node: '>=0.10.0'}
-
-  devlop@1.1.0:
-    resolution: {integrity: sha512-RWmIqhcFf1lRYBvNmr7qTNuyCt/7/ns2jbpp1+PalgE/rDQcBT0fioSMUpJ93irlUhC5hrg4cYqe6U+0ImW0rA==}
 
   devtools-protocol@0.0.1173815:
     resolution: {integrity: sha512-CmsjkudmgCMeae8FSJB4GV8COZwOk6dJKyE9HS2F/ih/sA8uTdbPKHg5F7DsrOYLEET/QKK00LJCU4YoyG+uHg==}
@@ -7688,9 +7660,6 @@ packages:
   fastq@1.20.1:
     resolution: {integrity: sha512-GGToxJ/w1x32s/D2EKND7kTil4n8OVk/9mycTc4VDza13lOvpUZTGX3mFSCtV9ksdGBVzvsyAVLM6mHFThxXxw==}
 
-  fault@2.0.1:
-    resolution: {integrity: sha512-WtySTkS4OKev5JtpHXnib4Gxiurzh5NCGvWrFaZ34m6JehfTUhKZvn9njTfw48t6JumVQOmrKqpmGcdwxnhqBQ==}
-
   fdir@6.5.0:
     resolution: {integrity: sha512-tIbYtZbucOs0BRGqPJkshJUYdL+SDH7dVM8gjy+ERp3WAUjLEFJE+02kanyHtwjWOnwrKYBiwAmM0p4kLJAnXg==}
     engines: {node: '>=12.0.0'}
@@ -7812,10 +7781,6 @@ packages:
   form-data@4.0.6:
     resolution: {integrity: sha512-vKatAh4SlVfgbv+YtmhiRjhEMJsYpsG1Y2rMQtR+SVSbytsSD1YGzDIcrAJmdFec88u/+VoGmxnl+80gL1tRCQ==}
     engines: {node: '>= 6'}
-
-  format@0.2.2:
-    resolution: {integrity: sha512-wzsgA6WOq+09wrU1tsJ09udeR/YZRaeArL9e1wPbFg3GG2yDnC2ldKpxs4xunpFF9DgqCqOIra3bc1HWrJ37Ww==}
-    engines: {node: '>=0.4.x'}
 
   formdata-polyfill@4.0.10:
     resolution: {integrity: sha512-buewHzMvYL29jdeQTVILecSaZKnt/RJWjoZCF5OW60Z67/GmSLBkOFM7qh1PI3zFNtJbaZL5eQu1vLfazOwj4g==}
@@ -9224,96 +9189,6 @@ packages:
   mermaid@12.2.0:
     resolution: {integrity: sha512-w7nr/SFrLO7BaVTs3dQTvYSV6nYSBj0Yy9DjBhsIJtAcHqRzXSq4Pg32ujHZ/AdWsAMNEvvhbm5dt9E2tOiHzw==}
     engines: {node: '>=22.12.0'}
-
-  micromark-core-commonmark@2.0.3:
-    resolution: {integrity: sha512-RDBrHEMSxVFLg6xvnXmb1Ayr2WzLAWjeSATAoxwKYJV94TeNavgoIdA0a9ytzDSVzBy2YKFK+emCPOEibLeCrg==}
-
-  micromark-extension-frontmatter@2.0.0:
-    resolution: {integrity: sha512-C4AkuM3dA58cgZha7zVnuVxBhDsbttIMiytjgsM2XbHAB2faRVaHRle40558FBN+DJcrLNCoqG5mlrpdU4cRtg==}
-
-  micromark-extension-gfm-autolink-literal@2.1.0:
-    resolution: {integrity: sha512-oOg7knzhicgQ3t4QCjCWgTmfNhvQbDDnJeVu9v81r7NltNCVmhPy1fJRX27pISafdjL+SVc4d3l48Gb6pbRypw==}
-
-  micromark-extension-gfm-footnote@2.1.0:
-    resolution: {integrity: sha512-/yPhxI1ntnDNsiHtzLKYnE3vf9JZ6cAisqVDauhp4CEHxlb4uoOTxOCJ+9s51bIB8U1N1FJ1RXOKTIlD5B/gqw==}
-
-  micromark-extension-gfm-strikethrough@2.1.0:
-    resolution: {integrity: sha512-ADVjpOOkjz1hhkZLlBiYA9cR2Anf8F4HqZUO6e5eDcPQd0Txw5fxLzzxnEkSkfnD0wziSGiv7sYhk/ktvbf1uw==}
-
-  micromark-extension-gfm-table@2.1.1:
-    resolution: {integrity: sha512-t2OU/dXXioARrC6yWfJ4hqB7rct14e8f7m0cbI5hUmDyyIlwv5vEtooptH8INkbLzOatzKuVbQmAYcbWoyz6Dg==}
-
-  micromark-extension-gfm-tagfilter@2.0.0:
-    resolution: {integrity: sha512-xHlTOmuCSotIA8TW1mDIM6X2O1SiX5P9IuDtqGonFhEK0qgRI4yeC6vMxEV2dgyr2TiD+2PQ10o+cOhdVAcwfg==}
-
-  micromark-extension-gfm-task-list-item@2.1.0:
-    resolution: {integrity: sha512-qIBZhqxqI6fjLDYFTBIa4eivDMnP+OZqsNwmQ3xNLE4Cxwc+zfQEfbs6tzAo2Hjq+bh6q5F+Z8/cksrLFYWQQw==}
-
-  micromark-extension-gfm@3.0.0:
-    resolution: {integrity: sha512-vsKArQsicm7t0z2GugkCKtZehqUm31oeGBV/KVSorWSy8ZlNAv7ytjFhvaryUiCUJYqs+NoE6AFhpQvBTM6Q4w==}
-
-  micromark-extension-math@3.1.0:
-    resolution: {integrity: sha512-lvEqd+fHjATVs+2v/8kg9i5Q0AP2k85H0WUOwpIVvUML8BapsMvh1XAogmQjOCsLpoKRCVQqEkQBB3NhVBcsOg==}
-
-  micromark-factory-destination@2.0.1:
-    resolution: {integrity: sha512-Xe6rDdJlkmbFRExpTOmRj9N3MaWmbAgdpSrBQvCFqhezUn4AHqJHbaEnfbVYYiexVSs//tqOdY/DxhjdCiJnIA==}
-
-  micromark-factory-label@2.0.1:
-    resolution: {integrity: sha512-VFMekyQExqIW7xIChcXn4ok29YE3rnuyveW3wZQWWqF4Nv9Wk5rgJ99KzPvHjkmPXF93FXIbBp6YdW3t71/7Vg==}
-
-  micromark-factory-space@2.0.1:
-    resolution: {integrity: sha512-zRkxjtBxxLd2Sc0d+fbnEunsTj46SWXgXciZmHq0kDYGnck/ZSGj9/wULTV95uoeYiK5hRXP2mJ98Uo4cq/LQg==}
-
-  micromark-factory-title@2.0.1:
-    resolution: {integrity: sha512-5bZ+3CjhAd9eChYTHsjy6TGxpOFSKgKKJPJxr293jTbfry2KDoWkhBb6TcPVB4NmzaPhMs1Frm9AZH7OD4Cjzw==}
-
-  micromark-factory-whitespace@2.0.1:
-    resolution: {integrity: sha512-Ob0nuZ3PKt/n0hORHyvoD9uZhr+Za8sFoP+OnMcnWK5lngSzALgQYKMr9RJVOWLqQYuyn6ulqGWSXdwf6F80lQ==}
-
-  micromark-util-character@2.1.1:
-    resolution: {integrity: sha512-wv8tdUTJ3thSFFFJKtpYKOYiGP2+v96Hvk4Tu8KpCAsTMs6yi+nVmGh1syvSCsaxz45J6Jbw+9DD6g97+NV67Q==}
-
-  micromark-util-chunked@2.0.1:
-    resolution: {integrity: sha512-QUNFEOPELfmvv+4xiNg2sRYeS/P84pTW0TCgP5zc9FpXetHY0ab7SxKyAQCNCc1eK0459uoLI1y5oO5Vc1dbhA==}
-
-  micromark-util-classify-character@2.0.1:
-    resolution: {integrity: sha512-K0kHzM6afW/MbeWYWLjoHQv1sgg2Q9EccHEDzSkxiP/EaagNzCm7T/WMKZ3rjMbvIpvBiZgwR3dKMygtA4mG1Q==}
-
-  micromark-util-combine-extensions@2.0.1:
-    resolution: {integrity: sha512-OnAnH8Ujmy59JcyZw8JSbK9cGpdVY44NKgSM7E9Eh7DiLS2E9RNQf0dONaGDzEG9yjEl5hcqeIsj4hfRkLH/Bg==}
-
-  micromark-util-decode-numeric-character-reference@2.0.2:
-    resolution: {integrity: sha512-ccUbYk6CwVdkmCQMyr64dXz42EfHGkPQlBj5p7YVGzq8I7CtjXZJrubAYezf7Rp+bjPseiROqe7G6foFd+lEuw==}
-
-  micromark-util-decode-string@2.0.1:
-    resolution: {integrity: sha512-nDV/77Fj6eH1ynwscYTOsbK7rR//Uj0bZXBwJZRfaLEJ1iGBR6kIfNmlNqaqJf649EP0F3NWNdeJi03elllNUQ==}
-
-  micromark-util-encode@2.0.1:
-    resolution: {integrity: sha512-c3cVx2y4KqUnwopcO9b/SCdo2O67LwJJ/UyqGfbigahfegL9myoEFoDYZgkT7f36T0bLrM9hZTAaAyH+PCAXjw==}
-
-  micromark-util-html-tag-name@2.0.1:
-    resolution: {integrity: sha512-2cNEiYDhCWKI+Gs9T0Tiysk136SnR13hhO8yW6BGNyhOC4qYFnwF1nKfD3HFAIXA5c45RrIG1ub11GiXeYd1xA==}
-
-  micromark-util-normalize-identifier@2.0.1:
-    resolution: {integrity: sha512-sxPqmo70LyARJs0w2UclACPUUEqltCkJ6PhKdMIDuJ3gSf/Q+/GIe3WKl0Ijb/GyH9lOpUkRAO2wp0GVkLvS9Q==}
-
-  micromark-util-resolve-all@2.0.1:
-    resolution: {integrity: sha512-VdQyxFWFT2/FGJgwQnJYbe1jjQoNTS4RjglmSjTUlpUMa95Htx9NHeYW4rGDJzbjvCsl9eLjMQwGeElsqmzcHg==}
-
-  micromark-util-sanitize-uri@2.0.1:
-    resolution: {integrity: sha512-9N9IomZ/YuGGZZmQec1MbgxtlgougxTodVwDzzEouPKo3qFWvymFHWcnDi2vzV1ff6kas9ucW+o3yzJK9YB1AQ==}
-
-  micromark-util-subtokenize@2.1.0:
-    resolution: {integrity: sha512-XQLu552iSctvnEcgXw6+Sx75GflAPNED1qx7eBJ+wydBb2KCbRZe+NwvIEEMM83uml1+2WSXpBAcp9IUCgCYWA==}
-
-  micromark-util-symbol@2.0.1:
-    resolution: {integrity: sha512-vs5t8Apaud9N28kgCrRUdEed4UJ+wWNvicHLPxCa9ENlYuAY31M0ETy5y1vA33YoNPDFTghEbnh6efaE8h4x0Q==}
-
-  micromark-util-types@2.0.2:
-    resolution: {integrity: sha512-Yw0ECSpJoViF1qTU4DC6NwtC4aWGt1EkzaQB8KPPyCRR8z9TWeV0HbEFGTO+ZY1wB22zmxnJqhPyTpOVCpeHTA==}
-
-  micromark@4.0.2:
-    resolution: {integrity: sha512-zpe98Q6kvavpCr1NPVSCMebCKfD7CA2NqZ+rykeNhONIJBpc1tFKt9hucLGwha3jNTNI8lHpctWJWoimVF4PfA==}
 
   micromatch@3.1.10:
     resolution: {integrity: sha512-MWikgl9n9M3w+bpsY3He8L+w9eF9338xRl8IAO5viDizwSzziFEyUzo2xrrloB64ADbTf8uA8vRqqttDTOmccg==}
@@ -14427,45 +14302,45 @@ snapshots:
 
   '@microsoft/applicationinsights-web-snippet@1.0.1': {}
 
-  '@microsoft/copilot-sdk-darwin-arm64@2.0.14':
+  '@microsoft/copilot-sdk-darwin-arm64@2.0.15-preview.1':
     optional: true
 
-  '@microsoft/copilot-sdk-darwin-x64@2.0.14':
+  '@microsoft/copilot-sdk-darwin-x64@2.0.15-preview.1':
     optional: true
 
-  '@microsoft/copilot-sdk-linux-arm64@2.0.14':
+  '@microsoft/copilot-sdk-linux-arm64@2.0.15-preview.1':
     optional: true
 
-  '@microsoft/copilot-sdk-linux-x64@2.0.14':
+  '@microsoft/copilot-sdk-linux-x64@2.0.15-preview.1':
     optional: true
 
-  '@microsoft/copilot-sdk-linuxmusl-arm64@2.0.14':
+  '@microsoft/copilot-sdk-linuxmusl-arm64@2.0.15-preview.1':
     optional: true
 
-  '@microsoft/copilot-sdk-linuxmusl-x64@2.0.14':
+  '@microsoft/copilot-sdk-linuxmusl-x64@2.0.15-preview.1':
     optional: true
 
-  '@microsoft/copilot-sdk-win32-arm64@2.0.14':
+  '@microsoft/copilot-sdk-win32-arm64@2.0.15-preview.1':
     optional: true
 
-  '@microsoft/copilot-sdk-win32-x64@2.0.14':
+  '@microsoft/copilot-sdk-win32-x64@2.0.15-preview.1':
     optional: true
 
-  '@microsoft/copilot-sdk@2.0.14':
+  '@microsoft/copilot-sdk@2.0.15-preview.1':
     dependencies:
       koffi: 3.2.1
       lossless-json: 4.3.3
       vscode-jsonrpc: 10.0.0
       zod: 4.6.7
     optionalDependencies:
-      '@microsoft/copilot-sdk-darwin-arm64': 2.0.14
-      '@microsoft/copilot-sdk-darwin-x64': 2.0.14
-      '@microsoft/copilot-sdk-linux-arm64': 2.0.14
-      '@microsoft/copilot-sdk-linux-x64': 2.0.14
-      '@microsoft/copilot-sdk-linuxmusl-arm64': 2.0.14
-      '@microsoft/copilot-sdk-linuxmusl-x64': 2.0.14
-      '@microsoft/copilot-sdk-win32-arm64': 2.0.14
-      '@microsoft/copilot-sdk-win32-x64': 2.0.14
+      '@microsoft/copilot-sdk-darwin-arm64': 2.0.15-preview.1
+      '@microsoft/copilot-sdk-darwin-x64': 2.0.15-preview.1
+      '@microsoft/copilot-sdk-linux-arm64': 2.0.15-preview.1
+      '@microsoft/copilot-sdk-linux-x64': 2.0.15-preview.1
+      '@microsoft/copilot-sdk-linuxmusl-arm64': 2.0.15-preview.1
+      '@microsoft/copilot-sdk-linuxmusl-x64': 2.0.15-preview.1
+      '@microsoft/copilot-sdk-win32-arm64': 2.0.15-preview.1
+      '@microsoft/copilot-sdk-win32-x64': 2.0.15-preview.1
 
   '@microsoft/dev-tunnels-connections@1.3.61(@microsoft/dev-tunnels-ssh-tcp@3.12.22)(@microsoft/dev-tunnels-ssh@3.12.22)':
     dependencies:
@@ -15534,10 +15409,6 @@ snapshots:
       '@types/d3-transition': 3.0.9
       '@types/d3-zoom': 3.0.8
 
-  '@types/debug@4.1.13':
-    dependencies:
-      '@types/ms': 2.1.0
-
   '@types/deep-eql@4.0.2': {}
 
   '@types/eslint-scope@3.7.7':
@@ -15612,8 +15483,6 @@ snapshots:
 
   '@types/junit-report-builder@3.0.2': {}
 
-  '@types/katex@0.16.8': {}
-
   '@types/kerberos@1.1.2': {}
 
   '@types/linkify-it@3.0.2': {}
@@ -15655,8 +15524,6 @@ snapshots:
   '@types/mocha@10.0.10': {}
 
   '@types/mocha@10.0.6': {}
-
-  '@types/ms@2.1.0': {}
 
   '@types/ncp@2.0.1':
     dependencies:
@@ -15912,7 +15779,7 @@ snapshots:
 
   '@vscode/codicons@0.0.46-36': {}
 
-  '@vscode/codicons@0.0.46-54': {}
+  '@vscode/codicons@0.0.46-62': {}
 
   '@vscode/component-explorer-cli@0.2.1-220(playwright@1.61.1)(typanion@3.14.0)':
     dependencies:
@@ -15946,7 +15813,7 @@ snapshots:
 
   '@vscode/diff@0.0.2-0': {}
 
-  '@vscode/diff@0.0.2-176': {}
+  '@vscode/diff@0.0.2-184': {}
 
   '@vscode/emmet-helper@2.11.0':
     dependencies:
@@ -16073,24 +15940,13 @@ snapshots:
 
   '@vscode/l10n@0.0.18': {}
 
-  '@vscode/markdown-editor@0.0.2-198':
+  '@vscode/markdown-editor@0.0.2-205':
     dependencies:
       '@vscode/codicons': 0.0.46-36
       '@vscode/diff': 0.0.2-0
       '@vscode/observables': 0.1.1-0
       entities: 6.0.1
       katex: 0.16.47
-      micromark: 4.0.2
-      micromark-extension-frontmatter: 2.0.0
-      micromark-extension-gfm: 3.0.0
-      micromark-extension-gfm-autolink-literal: 2.1.0
-      micromark-extension-gfm-strikethrough: 2.1.0
-      micromark-extension-gfm-table: 2.1.1
-      micromark-extension-gfm-task-list-item: 2.1.0
-      micromark-extension-math: 3.1.0
-      micromark-util-decode-string: 2.0.1
-    transitivePeerDependencies:
-      - supports-color
 
   '@vscode/markdown-it-katex@1.1.1':
     dependencies:
@@ -16150,7 +16006,7 @@ snapshots:
 
   '@vscode/prompt-tsx@0.4.0-alpha.8': {}
 
-  '@vscode/proxy-agent@0.47.0':
+  '@vscode/proxy-agent@0.48.0':
     dependencies:
       '@tootallnate/once': 3.0.1
       agent-base: 7.1.4
@@ -17164,8 +17020,6 @@ snapshots:
 
   chalk@5.6.2: {}
 
-  character-entities@2.0.2: {}
-
   charenc@0.0.2: {}
 
   check-error@1.0.2: {}
@@ -17812,10 +17666,6 @@ snapshots:
 
   decimal.js@10.6.0: {}
 
-  decode-named-character-reference@1.3.0:
-    dependencies:
-      character-entities: 2.0.2
-
   decode-uri-component@0.2.2: {}
 
   decompress-response@10.0.0:
@@ -17899,8 +17749,6 @@ snapshots:
 
   deprecation@2.3.1: {}
 
-  dequal@2.0.3: {}
-
   destroy@1.2.0: {}
 
   detect-file@1.0.0: {}
@@ -17912,10 +17760,6 @@ snapshots:
   detect-libc@2.1.2: {}
 
   detect-newline@2.1.0: {}
-
-  devlop@1.1.0:
-    dependencies:
-      dequal: 2.0.3
 
   devtools-protocol@0.0.1173815: {}
 
@@ -18462,10 +18306,6 @@ snapshots:
     dependencies:
       reusify: 1.0.4
 
-  fault@2.0.1:
-    dependencies:
-      format: 0.2.2
-
   fdir@6.5.0(picomatch@4.0.5):
     optionalDependencies:
       picomatch: 4.0.5
@@ -18611,8 +18451,6 @@ snapshots:
       es-set-tostringtag: 2.1.0
       hasown: 2.0.4
       mime-types: 2.1.35
-
-  format@0.2.2: {}
 
   formdata-polyfill@4.0.10:
     dependencies:
@@ -20190,214 +20028,6 @@ snapshots:
       stylis: 4.3.6
       ts-dedent: 2.2.0
       uuid: 14.0.3
-
-  micromark-core-commonmark@2.0.3:
-    dependencies:
-      decode-named-character-reference: 1.3.0
-      devlop: 1.1.0
-      micromark-factory-destination: 2.0.1
-      micromark-factory-label: 2.0.1
-      micromark-factory-space: 2.0.1
-      micromark-factory-title: 2.0.1
-      micromark-factory-whitespace: 2.0.1
-      micromark-util-character: 2.1.1
-      micromark-util-chunked: 2.0.1
-      micromark-util-classify-character: 2.0.1
-      micromark-util-html-tag-name: 2.0.1
-      micromark-util-normalize-identifier: 2.0.1
-      micromark-util-resolve-all: 2.0.1
-      micromark-util-subtokenize: 2.1.0
-      micromark-util-symbol: 2.0.1
-      micromark-util-types: 2.0.2
-
-  micromark-extension-frontmatter@2.0.0:
-    dependencies:
-      fault: 2.0.1
-      micromark-util-character: 2.1.1
-      micromark-util-symbol: 2.0.1
-      micromark-util-types: 2.0.2
-
-  micromark-extension-gfm-autolink-literal@2.1.0:
-    dependencies:
-      micromark-util-character: 2.1.1
-      micromark-util-sanitize-uri: 2.0.1
-      micromark-util-symbol: 2.0.1
-      micromark-util-types: 2.0.2
-
-  micromark-extension-gfm-footnote@2.1.0:
-    dependencies:
-      devlop: 1.1.0
-      micromark-core-commonmark: 2.0.3
-      micromark-factory-space: 2.0.1
-      micromark-util-character: 2.1.1
-      micromark-util-normalize-identifier: 2.0.1
-      micromark-util-sanitize-uri: 2.0.1
-      micromark-util-symbol: 2.0.1
-      micromark-util-types: 2.0.2
-
-  micromark-extension-gfm-strikethrough@2.1.0:
-    dependencies:
-      devlop: 1.1.0
-      micromark-util-chunked: 2.0.1
-      micromark-util-classify-character: 2.0.1
-      micromark-util-resolve-all: 2.0.1
-      micromark-util-symbol: 2.0.1
-      micromark-util-types: 2.0.2
-
-  micromark-extension-gfm-table@2.1.1:
-    dependencies:
-      devlop: 1.1.0
-      micromark-factory-space: 2.0.1
-      micromark-util-character: 2.1.1
-      micromark-util-symbol: 2.0.1
-      micromark-util-types: 2.0.2
-
-  micromark-extension-gfm-tagfilter@2.0.0:
-    dependencies:
-      micromark-util-types: 2.0.2
-
-  micromark-extension-gfm-task-list-item@2.1.0:
-    dependencies:
-      devlop: 1.1.0
-      micromark-factory-space: 2.0.1
-      micromark-util-character: 2.1.1
-      micromark-util-symbol: 2.0.1
-      micromark-util-types: 2.0.2
-
-  micromark-extension-gfm@3.0.0:
-    dependencies:
-      micromark-extension-gfm-autolink-literal: 2.1.0
-      micromark-extension-gfm-footnote: 2.1.0
-      micromark-extension-gfm-strikethrough: 2.1.0
-      micromark-extension-gfm-table: 2.1.1
-      micromark-extension-gfm-tagfilter: 2.0.0
-      micromark-extension-gfm-task-list-item: 2.1.0
-      micromark-util-combine-extensions: 2.0.1
-      micromark-util-types: 2.0.2
-
-  micromark-extension-math@3.1.0:
-    dependencies:
-      '@types/katex': 0.16.8
-      devlop: 1.1.0
-      katex: 0.16.47
-      micromark-factory-space: 2.0.1
-      micromark-util-character: 2.1.1
-      micromark-util-symbol: 2.0.1
-      micromark-util-types: 2.0.2
-
-  micromark-factory-destination@2.0.1:
-    dependencies:
-      micromark-util-character: 2.1.1
-      micromark-util-symbol: 2.0.1
-      micromark-util-types: 2.0.2
-
-  micromark-factory-label@2.0.1:
-    dependencies:
-      devlop: 1.1.0
-      micromark-util-character: 2.1.1
-      micromark-util-symbol: 2.0.1
-      micromark-util-types: 2.0.2
-
-  micromark-factory-space@2.0.1:
-    dependencies:
-      micromark-util-character: 2.1.1
-      micromark-util-types: 2.0.2
-
-  micromark-factory-title@2.0.1:
-    dependencies:
-      micromark-factory-space: 2.0.1
-      micromark-util-character: 2.1.1
-      micromark-util-symbol: 2.0.1
-      micromark-util-types: 2.0.2
-
-  micromark-factory-whitespace@2.0.1:
-    dependencies:
-      micromark-factory-space: 2.0.1
-      micromark-util-character: 2.1.1
-      micromark-util-symbol: 2.0.1
-      micromark-util-types: 2.0.2
-
-  micromark-util-character@2.1.1:
-    dependencies:
-      micromark-util-symbol: 2.0.1
-      micromark-util-types: 2.0.2
-
-  micromark-util-chunked@2.0.1:
-    dependencies:
-      micromark-util-symbol: 2.0.1
-
-  micromark-util-classify-character@2.0.1:
-    dependencies:
-      micromark-util-character: 2.1.1
-      micromark-util-symbol: 2.0.1
-      micromark-util-types: 2.0.2
-
-  micromark-util-combine-extensions@2.0.1:
-    dependencies:
-      micromark-util-chunked: 2.0.1
-      micromark-util-types: 2.0.2
-
-  micromark-util-decode-numeric-character-reference@2.0.2:
-    dependencies:
-      micromark-util-symbol: 2.0.1
-
-  micromark-util-decode-string@2.0.1:
-    dependencies:
-      decode-named-character-reference: 1.3.0
-      micromark-util-character: 2.1.1
-      micromark-util-decode-numeric-character-reference: 2.0.2
-      micromark-util-symbol: 2.0.1
-
-  micromark-util-encode@2.0.1: {}
-
-  micromark-util-html-tag-name@2.0.1: {}
-
-  micromark-util-normalize-identifier@2.0.1:
-    dependencies:
-      micromark-util-symbol: 2.0.1
-
-  micromark-util-resolve-all@2.0.1:
-    dependencies:
-      micromark-util-types: 2.0.2
-
-  micromark-util-sanitize-uri@2.0.1:
-    dependencies:
-      micromark-util-character: 2.1.1
-      micromark-util-encode: 2.0.1
-      micromark-util-symbol: 2.0.1
-
-  micromark-util-subtokenize@2.1.0:
-    dependencies:
-      devlop: 1.1.0
-      micromark-util-chunked: 2.0.1
-      micromark-util-symbol: 2.0.1
-      micromark-util-types: 2.0.2
-
-  micromark-util-symbol@2.0.1: {}
-
-  micromark-util-types@2.0.2: {}
-
-  micromark@4.0.2:
-    dependencies:
-      '@types/debug': 4.1.13
-      debug: 4.4.3
-      decode-named-character-reference: 1.3.0
-      devlop: 1.1.0
-      micromark-core-commonmark: 2.0.3
-      micromark-factory-space: 2.0.1
-      micromark-util-character: 2.1.1
-      micromark-util-chunked: 2.0.1
-      micromark-util-combine-extensions: 2.0.1
-      micromark-util-decode-numeric-character-reference: 2.0.2
-      micromark-util-encode: 2.0.1
-      micromark-util-normalize-identifier: 2.0.1
-      micromark-util-resolve-all: 2.0.1
-      micromark-util-sanitize-uri: 2.0.1
-      micromark-util-subtokenize: 2.1.0
-      micromark-util-symbol: 2.0.1
-      micromark-util-types: 2.0.2
-    transitivePeerDependencies:
-      - supports-color
 
   micromatch@3.1.10:
     dependencies:

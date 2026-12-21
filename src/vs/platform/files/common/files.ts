@@ -137,9 +137,10 @@ export interface IFileService {
 	 * Attempts to resolve the real path of the provided resource. The real path can be
 	 * different from the resource path for example when it is a symlink.
 	 *
-	 * Will return `undefined` if the real path cannot be resolved.
+	 * Returns `undefined` if the provider does not support realpath. Use `strict`
+	 * when callers need resolution errors instead of a best-effort path.
 	 */
-	realpath(resource: URI): Promise<URI | undefined>;
+	realpath(resource: URI, options?: IFileRealpathOptions): Promise<URI | undefined>;
 
 	/**
 	 * Finds out if a file/folder identified by the resource exists.

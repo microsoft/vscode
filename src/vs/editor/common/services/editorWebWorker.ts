@@ -329,7 +329,7 @@ export class EditorWorker implements IDisposable, IWorkerTextModelSyncChannelSer
 		const computeChanges = (original: string, modified: string): readonly IStringDiffChange[] => {
 			if (resolved.computer && !packageFailed) {
 				try {
-					const result = computePackageStringDiff(resolved.computer.computer, original, modified, 1000);
+					const result = computePackageStringDiff(resolved.computer.computer, original, modified, 1000, pretty);
 					timedOut ||= result.hitTimeout;
 					return result.changes;
 				} catch (e) {

@@ -384,6 +384,12 @@ export interface IEditorGroupsContainer {
 	setSize(group: IEditorGroup | GroupIdentifier, size: { width: number; height: number }): void;
 
 	/**
+	 * Grow a group towards a direction by an amount in CSS pixels, or shrink that edge
+	 * when the amount is negative. Does nothing at an outer edge of the editor area.
+	 */
+	resizeGroup(group: IEditorGroup | GroupIdentifier, direction: GroupDirection, amount: number): void;
+
+	/**
 	 * Arrange all groups in the container according to the provided arrangement.
 	 */
 	arrangeGroups(arrangement: GroupsArrangement, target?: IEditorGroup | GroupIdentifier): void;
@@ -806,7 +812,18 @@ export interface IResolvedEditorWorkingSet extends IDisposable {
 	dispose(): void;
 }
 
-export interface IEditorWorkingSetOptions {
+export type EditorWorkingSetScope = 'all' | 'mainWindow';
+
+export interface IEditorWorkingSetScopeOptions {
+
+	/**
+	 * Defaults to all windows. With `'mainWindow'`, floating windows are excluded and left untouched;
+	 * main-window modal parts retain their existing working-set lifecycle.
+	 */
+	readonly scope?: EditorWorkingSetScope;
+}
+
+export interface IEditorWorkingSetOptions extends IEditorWorkingSetScopeOptions {
 
 	/**
 	 * Keeps the focus where it is: focus outside of the editor parts is not touched,
@@ -920,7 +937,7 @@ export interface IEditorGroupsService extends IEditorGroupsContainer {
 	 * Save a new editor working set from the currently opened
 	 * editors and group layout.
 	 */
-	saveWorkingSet(name: string): IEditorWorkingSet;
+	saveWorkingSet(name: string, options?: IEditorWorkingSetScopeOptions): IEditorWorkingSet;
 
 	/**
 	 * Returns all known editor working sets.

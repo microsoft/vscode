@@ -1440,6 +1440,11 @@ export interface IAgentCreateChatForkSource {
 	 * avoid blocking their own creation behind that turn.
 	 */
 	readonly independentQueue?: boolean;
+	/**
+	 * Defer resuming the forked SDK runtime until the chat's first send,
+	 * returning as soon as the SDK fork and database copy complete.
+	 */
+	readonly deferRuntime?: boolean;
 	/** Zero-based source turn index, when the provider needs it for import/fork mapping. */
 	readonly turnIndex?: number;
 	/**
@@ -1778,6 +1783,7 @@ export class AgentModelSourceUnavailableError extends Error {
 export interface IAgentChatConfigCompletionsParams extends IAgentResolveChatConfigParams {
 	readonly property: string;
 	readonly query?: string;
+	readonly _meta?: Record<string, unknown>;
 }
 
 export type IAgentResolveSessionConfigParams = IAgentResolveChatConfigParams;

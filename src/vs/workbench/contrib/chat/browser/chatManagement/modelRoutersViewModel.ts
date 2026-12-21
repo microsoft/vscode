@@ -15,7 +15,7 @@ import { URI } from '../../../../../base/common/uri.js';
 import { localize } from '../../../../../nls.js';
 import { ContextSizeConfigKey } from '../../../../../platform/agentHost/common/agentModelConfiguration.js';
 import { IAgentModelRouterRoute } from '../../../../../platform/agentHost/common/meta/agentModelMeta.js';
-import { editModelRouter, IModelRouter, isRoutableModel, ModelRouterContextSize, ModelRouterDiagnosticSeverity, ModelRouterEffortLevel, modelRouterFile, modelRouterNameFromDisplayName, modelRouterNameFromFileName, modelRouterNameFromModelId, ModelRouterSwitching, parseModelRouter, userModelRouterFolder, withModelRouterSwitching, writeModelRouter } from '../../../../../platform/agentHost/common/modelRouter.js';
+import { editModelRouter, IModelRouter, isRoutableModel, ModelRouterContextSize, ModelRouterDiagnosticSeverity, ModelRouterEffortLevel, modelRouterFile, modelRouterNameFromDisplayName, modelRouterNameFromFileName, modelRouterNameFromModelId, ModelRouterSwitching, parseModelRouter, userModelRouterFolder, writeModelRouter } from '../../../../../platform/agentHost/common/modelRouter.js';
 import { ReasoningEffortConfigKey, reasoningEffortLevels } from '../../../../../platform/agentHost/common/reasoningEffort.js';
 import { FileOperationResult, FileSystemProviderCapabilities, IFileService, toFileOperationResult } from '../../../../../platform/files/common/files.js';
 import { IWorkbenchEnvironmentService } from '../../../../services/environment/common/environmentService.js';
@@ -60,6 +60,8 @@ interface IModelRouterInput {
 	/** As typed, such as "Daily Driver". A new router's file is named after it, and it is the name the router shows. */
 	readonly name: string;
 	readonly description: string;
+	/** Whether a chat can move to another route after its first message. */
+	readonly switching: ModelRouterSwitching;
 	readonly routes: readonly IModelRouterRouteInput[];
 }
 
@@ -204,30 +206,6 @@ export class ModelRoutersViewModel extends Disposable {
 				...(contextSizes.length > 1 ? { longContextTokens: contextSizes[contextSizes.length - 1] } : {}),
 			};
 		}).filter(isDefined);
-	}
-
-	canSetSwitching(router: IModelRouterItem): boolean {
-		return this.canWriteFiles && !!router.file && router.switching !== undefined;
-	}
-
-	/** Writes route switching to the router's file, leaving the rest of the file as it is. */
-	async setSwitching(router: IModelRouterItem, switching: ModelRouterSwitching): Promise<void> {
-		const file = router.file;
-		if (!file) {
-			return;
-		}
-		await this.writes.queue(async () => {
-			this.assertSaved(file);
-			const { value, etag, mtime } = await this.fileService.readFile(file);
-			const content = withModelRouterSwitching(value.toString(), switching);
-			// A file written in a way the change does not fit is left as it is, not broken.
-			if (parseModelRouter(content, basename(file)).router?.switching !== switching) {
-				throw new Error(localize('modelRouters.error.switching', "Change `switching` in {0} instead.", basename(file)));
-			}
-			// An editor can have changed the file while it was read. The write is also refused when the file itself has changed since.
-			this.assertSaved(file);
-			await this.fileService.writeFile(file, VSBuffer.fromString(content), { etag, mtime });
-		});
 	}
 
 	/** Deletes a router's file, to the trash where there is one. Rejects with what is wrong, in words for the user. */
@@ -376,7 +354,8 @@ export class ModelRoutersViewModel extends Disposable {
 		}
 		const displayName = input.name.trim();
 		const draft = {
-			...(read ? { effort: read.router.effort, contextSize: read.router.contextSize, switching: read.router.switching, guidance: read.router.guidance } : {}),
+			...(read ? { effort: read.router.effort, contextSize: read.router.contextSize, guidance: read.router.guidance } : {}),
+			switching: input.switching,
 			// A router named in its file keeps that name, which the chats that chose it know it by.
 			...(name !== modelRouterNameFromFileName(basename(file)) ? { name } : {}),
 			// A display name the file gives is kept, even one that is the router's name.

@@ -69,6 +69,7 @@ import { ChatWidget, layoutChatWidgetForInputHeight } from '../../widget/chatWid
 import { ChatViewWelcomeController, IViewWelcomeDelegate } from '../../viewsWelcome/chatViewWelcomeController.js';
 import { IChatViewsWelcomeDescriptor } from '../../viewsWelcome/chatViewsWelcome.js';
 import { IWorkbenchLayoutService, LayoutSettings, Position } from '../../../../../services/layout/browser/layoutService.js';
+import { IPaneCompositePartService } from '../../../../../services/panecomposite/browser/panecomposite.js';
 import { AgentSessionsViewerOrientation, AgentSessionsViewerPosition } from '../../agentSessions/agentSessions.js';
 import { IChatViewSessionsListControl } from './chatViewSessionsList.js';
 import { IProgressService } from '../../../../../../platform/progress/common/progress.js';
@@ -208,6 +209,7 @@ export class ChatViewPane extends ViewPane implements IViewWelcomeDelegate {
 		@ILogService private readonly logService: ILogService,
 		@INotificationService private readonly notificationService: INotificationService,
 		@IWorkbenchLayoutService private readonly layoutService: IWorkbenchLayoutService,
+		@IPaneCompositePartService private readonly paneCompositeService: IPaneCompositePartService,
 		@IChatSessionsService private readonly chatSessionsService: IChatSessionsService,
 		@ITelemetryService private readonly telemetryService: ITelemetryService,
 		@ILifecycleService lifecycleService: ILifecycleService,
@@ -363,7 +365,11 @@ export class ChatViewPane extends ViewPane implements IViewWelcomeDelegate {
 		this._register(Event.any(
 			Event.filter(this.configurationService.onDidChangeConfiguration, e => e.affectsConfiguration('workbench.sideBar.location')),
 			this.layoutService.onDidChangePanelPosition,
-			this.layoutService.onDidChangePartVisibility,
+			// Other parts can resize Chat, but the grid already calls layoutBody when that happens.
+			Event.filter(this.layoutService.onDidChangePartVisibility, e => {
+				const location = this.viewDescriptorService.getViewLocationById(this.id);
+				return location !== null && this.paneCompositeService.getPartId(location) === e.partId;
+			}),
 			Event.filter(this.viewDescriptorService.onDidChangeContainerLocation, e => e.viewContainer === this.viewDescriptorService.getViewContainerByViewId(this.id))
 		)(() => {
 			this.updateContextKeys();
@@ -1348,7 +1354,7 @@ export class ChatViewPane extends ViewPane implements IViewWelcomeDelegate {
 
 	override createActionViewItem(action: IAction, options?: IDropdownMenuActionViewItemOptions): IActionViewItem | undefined {
 		if (action.id === AICustomizationManagementCommands.OpenEditor && action instanceof MenuItemAction) {
-			return this.instantiationService.createInstance(ChatCustomizationsActionViewItem, action, options, this.instantiationService.createInstance(ChatCustomizationsHover), 'chatToolbar', this.customizationMigrationsAvailable, false, undefined);
+			return this.instantiationService.createInstance(ChatCustomizationsActionViewItem, action, options, this.instantiationService.createInstance(ChatCustomizationsHover), 'chatToolbar', this.customizationMigrationsAvailable, undefined);
 		}
 		return this.sessionsControl?.createActionViewItem?.(action, options, this.titleFitsWidths()) ?? super.createActionViewItem(action, options);
 	}
@@ -2203,15 +2209,12 @@ export class ChatViewPane extends ViewPane implements IViewWelcomeDelegate {
 			reservedChatWidgetHeight = sessionsOnly ? 0 : Math.max(ChatViewPane.MIN_CHAT_WIDGET_HEIGHT, this._widget?.input?.height.get() ?? 0);
 			availableSessionsHeight -= reservedChatWidgetHeight;
 
-			// With content in the center of the empty chat, the Chat view's own list only takes the height of its rows,
-			// so the content centers on the whole view, but it keeps some rows when the view is short. A provided list
-			// takes the height it gets
+			// Fit the built-in list to its rows, leaving room for the filter message when there are no rows.
 			const welcomeContentHeight = this._widget?.welcomeContentHeight.get() ?? 0;
-			const sessionsContentHeight = this.agentSessionsControl?.contentHeight ?? 0;
-			if (welcomeContentHeight > 0 && sessionsContentHeight > 0) {
+			if (!sessionsOnly && welcomeContentHeight > 0 && this.agentSessionsControl) {
 				availableSessionsHeight = Math.min(
 					availableSessionsHeight,
-					sessionsContentHeight,
+					this.agentSessionsControl.contentHeight || ChatViewPane.MIN_SESSIONS_HEIGHT_WITH_WELCOME_CONTENT,
 					Math.max(ChatViewPane.MIN_SESSIONS_HEIGHT_WITH_WELCOME_CONTENT, availableSessionsHeight - welcomeContentHeight - ChatViewPane.WELCOME_CONTENT_PADDING)
 				);
 			}

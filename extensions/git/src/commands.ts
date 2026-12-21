@@ -20,7 +20,7 @@ import { ApiRepository } from './api/api1';
 import { getRemoteSourceActions, pickRemoteSource } from './remoteSource';
 import { RemoteSourceAction } from './typings/git-base';
 import { CloneManager } from './cloneManager';
-import { getSafeNotificationMessage } from './notification';
+import { getGitErrorHint, getSafeNotificationMessage } from './notification';
 
 abstract class CheckoutCommandItem implements QuickPickItem {
 	abstract get label(): string;
@@ -3500,11 +3500,11 @@ export class CommandCenter {
 
 	@command('git.migrateWorktreeChanges', { repository: true, repositoryFilter: ['repository', 'submodule'] })
 	async migrateWorktreeChanges(repository: Repository): Promise<void> {
-		let worktreeRepository: Repository | undefined;
+		let worktreePath: string;
 
-		const worktrees = await repository.getWorktrees();
+		const worktrees = (await repository.getWorktrees()).filter(worktree => !worktree.main);
 		if (worktrees.length === 1) {
-			worktreeRepository = this.model.getRepository(worktrees[0].path);
+			worktreePath = worktrees[0].path;
 		} else {
 			const worktreePicks = async (): Promise<WorktreeItem[] | QuickPickItem[]> => {
 				return worktrees.length === 0
@@ -3519,7 +3519,15 @@ export class CommandCenter {
 				return;
 			}
 
-			worktreeRepository = this.model.getRepository(choice.worktree.path);
+			worktreePath = choice.worktree.path;
+		}
+
+		// The worktree is not open when it was created outside of VS Code
+		// and `git.detectWorktrees` is disabled, so open it to read its changes
+		let worktreeRepository = this.model.getRepository(worktreePath);
+		if (!worktreeRepository || worktreeRepository.kind !== 'worktree') {
+			worktreeRepository = await this.model.openRepository(worktreePath, { openIfClosed: true, openIfParent: true });
+			await worktreeRepository?.status();
 		}
 
 		if (!worktreeRepository || worktreeRepository.kind !== 'worktree') {
@@ -3819,18 +3827,24 @@ export class CommandCenter {
 	}
 
 	@command('git.deleteWorktree2', { repository: true, repositoryFilter: ['worktree'] })
-	async deleteWorktree(repository: Repository): Promise<void> {
-		if (!repository.dotGit.commonPath) {
-			return;
-		}
+	async deleteWorktree(repository: Repository, ...args: SourceControl[]): Promise<void> {
+		const otherRepositories = args
+			.map(sourceControl => this.model.getRepository(sourceControl))
+			.filter(isDefined);
 
-		const mainRepository = this.model.getRepository(path.dirname(repository.dotGit.commonPath));
-		if (!mainRepository) {
-			await window.showErrorMessage(l10n.t('You cannot delete the worktree you are currently in. Please switch to the main repository first.'), { modal: true });
-			return;
-		}
+		for (const worktree of [repository, ...otherRepositories]) {
+			if (!worktree.dotGit.commonPath) {
+				continue;
+			}
 
-		await mainRepository.deleteWorktree(repository.root);
+			const mainRepository = this.model.getRepository(path.dirname(worktree.dotGit.commonPath));
+			if (!mainRepository) {
+				await window.showErrorMessage(l10n.t('You cannot delete the worktree you are currently in. Please switch to the main repository first.'), { modal: true });
+				return;
+			}
+
+			await mainRepository.deleteWorktree(worktree.root);
+		}
 	}
 
 	@command('git.openWorktree', { repository: true })
@@ -5693,16 +5707,8 @@ export class CommandCenter {
 						options.modal = false;
 						break;
 					default: {
-						const hintLines = (err.stderr || err.stdout || err.message || String(err))
-							.replace(/^error: /mi, '')
-							.replace(/^> husky.*$/mi, '')
-							.split(/[\r\n]/)
-							.filter((line: string) => !!line);
-
-						message = hintLines.length > 0
-							? l10n.t('Git: {0}', err.stdout ? hintLines[hintLines.length - 1] : hintLines[0])
-							: l10n.t('Git error');
-
+						const hint = getGitErrorHint(id, err);
+						message = hint ? l10n.t('Git: {0}', hint) : l10n.t('Git error');
 						break;
 					}
 				}

@@ -22,8 +22,6 @@ steps:
       displayName: Wait for CLI and Copilot shim artifacts (background)
 
     - script: pnpm exec deemon --attach -- node build/azure-pipelines/common/waitForArtifacts.ts "--producer=$(ARTIFACT_PREFIX)vscode_cli_linux_$(VSCODE_ARCH)_cli=Linux (${{ upper(parameters.VSCODE_ARCH) }}) - CLI" "--producer=$(ARTIFACT_PREFIX)unsigned_copilot_shim_linux_$(VSCODE_ARCH)=Linux (${{ upper(parameters.VSCODE_ARCH) }}) - CLI"
-      env:
-        SYSTEM_ACCESSTOKEN: $(System.AccessToken)
       displayName: Wait for CLI and Copilot shim artifacts
 
   - template: product-build-linux-mixin-cli.yml@self
@@ -128,7 +126,7 @@ steps:
         displayName: Download openssl prebuilt for snap
         inputs:
           command: custom
-          customCommand: pack @vscode-internal/openssl-prebuilt@0.0.11
+          customCommand: pack @vscode-internal/openssl-prebuilt@0.0.12
           customRegistry: useFeed
           customFeed: "Monaco/openssl-prebuilt"
           workingDir: $(Build.ArtifactStagingDirectory)
@@ -136,7 +134,7 @@ steps:
       - script: |
           set -e
           mkdir -p .build/linux/snap/openssl
-          tar -xzf $(Build.ArtifactStagingDirectory)/vscode-internal-openssl-prebuilt-0.0.11.tgz --strip-components=3 --directory=.build/linux/snap/openssl package/x64-linux/lib/libcrypto.a package/x64-linux/lib/libssl.a
+          tar -xzf $(Build.ArtifactStagingDirectory)/vscode-internal-openssl-prebuilt-0.0.12.tgz --strip-components=3 --directory=.build/linux/snap/openssl package/x64-linux/lib/libcrypto.a package/x64-linux/lib/libssl.a
           pnpm run gulp "vscode-linux-$(VSCODE_ARCH)-prepare-snap"
           sudo -E docker run -e VSCODE_ARCH -e VSCODE_QUALITY -v $(pwd):/work -w /work vscodehub.azurecr.io/vscode-linux-build-agent:snapcraft-x64@sha256:c4b0e8d1f636367e60adf7fcd14c340e674ad513ad09645944035f917fbbf2f4 /bin/bash -c "./build/azure-pipelines/linux/build-snap.sh"
 

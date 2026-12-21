@@ -6,6 +6,7 @@
 import assert from 'assert';
 import * as sinon from 'sinon';
 import { DeferredPromise, timeout } from '../../../../../base/common/async.js';
+import { CancellationTokenSource } from '../../../../../base/common/cancellation.js';
 import { constObservable, observableValue } from '../../../../../base/common/observable.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { getColorRegistry } from '../../../../../platform/theme/common/colorRegistry.js';
@@ -20,11 +21,40 @@ import { IThemeService } from '../../../../../platform/theme/common/themeService
 import { TestColorTheme } from '../../../../../platform/theme/test/common/testThemeService.js';
 import { InlineEditsOnboardingExperience } from '../../browser/view/inlineEdits/inlineEditsNewUsers.js';
 import { InlineSuggestionsView } from '../../browser/view/inlineSuggestionsView.js';
+import { RenameWidget } from '../../../rename/browser/renameWidget.js';
 import { AnnotatedText, InlineEditContext, IWithAsyncTestCodeEditorAndInlineCompletionsModel, MockInlineCompletionsProvider, MockSearchReplaceCompletionsProvider, withAsyncTestCodeEditorAndInlineCompletionsModel } from './utils.js';
 
 suite('Inline Edits', () => {
 	ensureNoDisposablesAreLeakedInTestSuite();
 	teardown(() => sinon.restore());
+
+	test('Rename hides existing and retriggered inline edits until the input closes', async () => {
+		const provider = new MockInlineCompletionsProvider();
+		provider.setReturnValue({ insertText: 'breadth', isInlineEdit: true });
+		await withAsyncTestCodeEditorAndInlineCompletionsModel('w',
+			{ fakeClock: true, provider, inlineSuggest: { enabled: true } },
+			async ({ model, editor, instantiationService, store }) => {
+				const widget = store.add(instantiationService.createInstance(RenameWidget, editor, ['acceptRenameInput', 'acceptRenameInputWithPreview']));
+				widget.getDomNode();
+				const edit = () => model.inlineEditState.get()?.edits[0].text;
+				await model.trigger();
+				const before = edit();
+				const input = widget.getInput(model.textModel.getFullModelRange(), 'w', false, undefined, new CancellationTokenSource());
+				const opened = edit();
+
+				model.stop();
+				provider.setReturnValue({ insertText: 'length', isInlineEdit: true });
+				await model.trigger();
+				const retriggered = edit();
+				widget.cancelInput(true, 'test');
+				await input;
+
+				assert.deepStrictEqual({ before, opened, retriggered, closed: edit() }, {
+					before: 'breadth', opened: undefined, retriggered: undefined, closed: 'length'
+				});
+			}
+		);
+	});
 
 	for (const showInlineEditMenu of [false, true, undefined]) {
 		test(`inline edit gutter menu: ${showInlineEditMenu}`, async () => {

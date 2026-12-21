@@ -1029,6 +1029,24 @@ suite('ExtensionsWorkbenchServiceTest', () => {
 		assert.strictEqual(installFromGallery.callCount, 0);
 	});
 
+	test('install with enable does not wait for registration when Restricted Mode disables the extension', async () => {
+		const local = aLocalExtension('viewer');
+		const gallery = aGalleryExtension('viewer');
+		instantiationService.stub(IProgressService, { withProgress: (_options, task) => task({ report() { } }) });
+		instantiationService.stub(IExtensionService, 'canAddExtension', () => true);
+		instantiationService.stub(IWorkbenchExtensionEnablementService, 'getEnablementState', () => EnablementState.DisabledByTrustRequirement);
+		instantiationService.stub(IWorkbenchExtensionManagementService, 'installFromGallery', async () => {
+			didInstallEvent.fire([{ identifier: local.identifier, source: gallery, local, operation: InstallOperation.Install, profileLocation: null! }]);
+			return local;
+		});
+		testObject = await aWorkbenchService();
+		instantiationService.stubPromise(IExtensionGalleryService, 'query', aPage(gallery));
+		const [viewer] = (await testObject.queryGallery(CancellationToken.None)).firstPage;
+
+		const installed = await testObject.install(viewer, { enable: true });
+		assert.strictEqual(installed.enablementState, EnablementState.DisabledByTrustRequirement);
+	});
+
 	test('test extension state computation', async () => {
 		const gallery = aGalleryExtension('gallery1');
 		testObject = await aWorkbenchService();

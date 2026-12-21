@@ -29,14 +29,12 @@ import { IListService } from '../../../../platform/list/browser/listService.js';
 import { INotificationService } from '../../../../platform/notification/common/notification.js';
 import { IQuickInputService, IQuickPickItem } from '../../../../platform/quickinput/common/quickInput.js';
 import { ActiveEditorContext, PanelFocusContext, ResourceContextKey, WorkbenchStateContext } from '../../../common/contextkeys.js';
-import { ViewContainerLocation } from '../../../common/views.js';
 import { IEditorService } from '../../../services/editor/common/editorService.js';
-import { IPaneCompositePartService } from '../../../services/panecomposite/browser/panecomposite.js';
 import { IViewsService } from '../../../services/views/common/viewsService.js';
 import { ChatContextKeys } from '../../chat/common/actions/chatContextKeys.js';
 import { IExtensionsWorkbenchService } from '../../extensions/common/extensions.js';
 import { TEXT_FILE_EDITOR_ID } from '../../files/common/files.js';
-import { CONTEXT_BREAKPOINTS_FOCUSED, CONTEXT_DEBUG_STATE, CONTEXT_DEBUG_UX, CONTEXT_DEBUGGERS_AVAILABLE, CONTEXT_DISASSEMBLY_VIEW_FOCUS, CONTEXT_EDITOR_SUPPORTS_BREAKPOINTS, CONTEXT_EXPRESSION_SELECTED, CONTEXT_FOCUSED_SESSION_IS_ATTACH, CONTEXT_THREAD_HAS_MULTIPLE_STACK_FRAMES, CONTEXT_IN_DEBUG_MODE, CONTEXT_IN_DEBUG_REPL, CONTEXT_JUMP_TO_CURSOR_SUPPORTED, CONTEXT_STEP_INTO_TARGETS_SUPPORTED, CONTEXT_WATCH_EXPRESSIONS_FOCUSED, DataBreakpointSetType, EDITOR_CONTRIBUTION_ID, getStateLabel, IConfig, IDataBreakpointInfoResponse, IDebugConfiguration, IDebugEditorContribution, IDebugService, IDebugSession, IEnablement, IExceptionBreakpoint, isFrameDeemphasized, IStackFrame, IThread, REPL_VIEW_ID, State, VIEWLET_ID } from '../common/debug.js';
+import { CONTEXT_BREAKPOINTS_FOCUSED, CONTEXT_DEBUG_STATE, CONTEXT_DEBUG_UX, CONTEXT_DEBUGGERS_AVAILABLE, CONTEXT_DISASSEMBLY_VIEW_FOCUS, CONTEXT_EDITOR_SUPPORTS_BREAKPOINTS, CONTEXT_EXPRESSION_SELECTED, CONTEXT_FOCUSED_SESSION_IS_ATTACH, CONTEXT_THREAD_HAS_MULTIPLE_STACK_FRAMES, CONTEXT_IN_DEBUG_MODE, CONTEXT_IN_DEBUG_REPL, CONTEXT_JUMP_TO_CURSOR_SUPPORTED, CONTEXT_STEP_INTO_TARGETS_SUPPORTED, CONTEXT_WATCH_EXPRESSIONS_FOCUSED, DataBreakpointSetType, EDITOR_CONTRIBUTION_ID, getStateLabel, IConfig, IDataBreakpointInfoResponse, IDebugConfiguration, IDebugEditorContribution, IDebugService, IDebugSession, IEnablement, IExceptionBreakpoint, IStackFrame, IThread, REPL_VIEW_ID, State, VIEWLET_ID } from '../common/debug.js';
 import { canSetVariableValue } from '../common/debugContext.js';
 import { Breakpoint, Expression, Thread, Variable } from '../common/debugModel.js';
 import { saveAllBeforeDebugStart, resolveChildSession } from '../common/debugUtils.js';
@@ -60,6 +58,7 @@ export const STEP_OUT_ID = 'workbench.action.debug.stepOut';
 export const PAUSE_ID = 'workbench.action.debug.pause';
 export const DISCONNECT_ID = 'workbench.action.debug.disconnect';
 export const DISCONNECT_AND_SUSPEND_ID = 'workbench.action.debug.disconnectAndSuspend';
+export const DISCONNECT_SINGLE_SESSION_ID = 'workbench.action.debug.disconnectSingleSession';
 export const STOP_ID = 'workbench.action.debug.stop';
 export const RESTART_FRAME_ID = 'workbench.action.debug.restartFrame';
 export const CONTINUE_ID = 'workbench.action.debug.continue';
@@ -101,6 +100,7 @@ export const STEP_OUT_LABEL = nls.localize2('stepOutDebug', "Step Out");
 export const PAUSE_LABEL = nls.localize2('pauseDebug', "Pause");
 export const DISCONNECT_LABEL = nls.localize2('disconnect', "Disconnect");
 export const DISCONNECT_AND_SUSPEND_LABEL = nls.localize2('disconnectSuspend', "Disconnect and Suspend");
+export const DISCONNECT_SINGLE_SESSION_LABEL = nls.localize2('disconnectSingleSession', "Disconnect Single Session");
 export const STOP_LABEL = nls.localize2('stop', "Stop");
 export const CONTINUE_LABEL = nls.localize2('continueDebug', "Continue");
 export const FOCUS_SESSION_LABEL = nls.localize2('focusSession', "Focus Session");
@@ -280,9 +280,10 @@ function goToTopOfCallStack(debugService: IDebugService) {
 }
 
 /**
- * Finds next frame that is not skipped by SkipFiles. Skips frame at index and starts searching at next.
+ * Finds the next frame that can be focused, skipping label frames. Deemphasized frames are
+ * not skipped, since they can be focused from the Call Stack view as well. Skips frame at index and starts searching at next.
  * Must satisfy `0 <= startIndex <= callStack - 1`
- * @param down specifies whether to search downwards if the current file is skipped.
+ * @param down specifies whether to search downwards if the current frame is skipped.
  * @param callStack the call stack to search
  * @param startIndex the index to start the search at
  */
@@ -313,7 +314,7 @@ function findNextVisibleFrame(down: boolean, callStack: readonly IStackFrame[], 
 		}
 
 		currFrame = callStack[index];
-		if (!isFrameDeemphasized(currFrame)) {
+		if (currFrame.presentationHint !== 'label') {
 			return currFrame;
 		}
 	} while (index !== startIndex); // end loop when we've just checked the start index, since that should be the last one checked
@@ -521,8 +522,8 @@ KeybindingsRegistry.registerCommandAndKeybindingRule({
 	id: STEP_INTO_ID,
 	weight: KeybindingWeight.WorkbenchContrib + 10, // Have a stronger weight to have priority over full screen when debugging
 	primary: STEP_INTO_KEYBINDING,
-	// Use a more flexible when clause to not allow full screen command to take over when F11 pressed a lot of times
-	when: CONTEXT_DEBUG_STATE.notEqualsTo('inactive'),
+	// Keep F11 between steps, but leave it to Toggle Full Screen in windows where debugState is unbound.
+	when: ContextKeyExpr.and(CONTEXT_DEBUG_STATE, CONTEXT_DEBUG_STATE.notEqualsTo('inactive')),
 	handler: async (accessor: ServicesAccessor, _: string, context: CallStackContext | unknown) => {
 		const contextKeyService = accessor.get(IContextKeyService);
 		if (CONTEXT_DISASSEMBLY_VIEW_FOCUS.getValue(contextKeyService)) {
@@ -626,7 +627,7 @@ KeybindingsRegistry.registerCommandAndKeybindingRule({
 	}
 });
 
-async function stopHandler(accessor: ServicesAccessor, _: unknown, context: CallStackContext | unknown, disconnect: boolean, suspend?: boolean): Promise<void> {
+async function stopHandler(accessor: ServicesAccessor, _: unknown, context: CallStackContext | unknown, disconnect: boolean, suspend?: boolean, stopCompound?: boolean): Promise<void> {
 	const debugService = accessor.get(IDebugService);
 	let session: IDebugSession | undefined;
 	if (isSessionContext(context)) {
@@ -642,7 +643,7 @@ async function stopHandler(accessor: ServicesAccessor, _: unknown, context: Call
 		session = session.parentSession;
 	}
 
-	await debugService.stopSession(session, disconnect, suspend);
+	await debugService.stopSession(session, disconnect, suspend, stopCompound);
 }
 
 KeybindingsRegistry.registerCommandAndKeybindingRule({
@@ -656,6 +657,11 @@ KeybindingsRegistry.registerCommandAndKeybindingRule({
 CommandsRegistry.registerCommand({
 	id: DISCONNECT_AND_SUSPEND_ID,
 	handler: (accessor, _, context) => stopHandler(accessor, _, context, true, true)
+});
+
+CommandsRegistry.registerCommand({
+	id: DISCONNECT_SINGLE_SESSION_ID,
+	handler: (accessor, _, context) => stopHandler(accessor, _, context, true, false, false)
 });
 
 KeybindingsRegistry.registerCommandAndKeybindingRule({
@@ -775,6 +781,14 @@ KeybindingsRegistry.registerCommandAndKeybindingRule({
 		const configOrName = config ? Object.assign(deepClone(config), debugStartOptions?.config) : name;
 		await debugService.startDebugging(launch, configOrName, { noDebug: debugStartOptions?.noDebug, startedByUser: true }, false);
 	}
+});
+
+// Claim F5 while debugging unless a state-specific debug action takes precedence
+KeybindingsRegistry.registerKeybindingRule({
+	id: 'noop',
+	weight: KeybindingWeight.WorkbenchContrib,
+	primary: KeyCode.F5,
+	when: CONTEXT_IN_DEBUG_MODE
 });
 
 export const DEBUG_LAUNCHER_VISIBLE = ContextKeyExpr.and(
@@ -975,7 +989,8 @@ registerAction2(class AddConfigurationAction extends Action2 {
 				id: MenuId.EditorContent,
 				when: ContextKeyExpr.and(
 					ContextKeyExpr.regex(ResourceContextKey.Path.key, /\.vscode[/\\]launch\.json$/),
-					ActiveEditorContext.isEqualTo(TEXT_FILE_EDITOR_ID))
+					ActiveEditorContext.isEqualTo(TEXT_FILE_EDITOR_ID),
+					EditorContextKeys.inDiffEditor.negate())
 			}
 		});
 	}
@@ -1150,8 +1165,7 @@ KeybindingsRegistry.registerCommandAndKeybindingRule({
 	primary: KeyCode.F5,
 	secondary: [KeyMod.CtrlCmd | KeyCode.F5],
 	handler: async (accessor) => {
-		const paneCompositeService = accessor.get(IPaneCompositePartService);
-		await paneCompositeService.openPaneComposite(VIEWLET_ID, ViewContainerLocation.Sidebar, true);
+		await accessor.get(IViewsService).openViewContainer(VIEWLET_ID, true);
 	}
 });
 

@@ -9,7 +9,7 @@ import type { IAgentModelInfo } from '../../common/agent.js';
 import { createAgentModelByokMeta } from '../../common/agentModelByokMeta.js';
 import { ContextSizeConfigKey, createContextSizeConfigSchemaPropertyFromLimits } from '../../common/agentModelConfiguration.js';
 import { readAgentModelRouterRoutesMeta, withAgentModelExperimentalMeta, withAgentModelRouterRoutesMeta } from '../../common/meta/agentModelMeta.js';
-import { editModelRouter, IModelRouter, IModelRouterDiagnostic, IModelRouterEditRoute, matchModelReference, ModelReferenceMatch, MODEL_ROUTER_MAX_DECISION_TEXT_BYTES, MODEL_ROUTER_MAX_FILE_BYTES, ModelRouterDiagnosticSeverity, modelRouterDecisionTextBytes, modelRouterNameFromDisplayName, modelRouterNameFromFileName, modelRouterNameFromModelId, parseModelRouter, resolveModelRouter, summarizeModelRouterRoutes, withModelRouterSwitching, writeModelRouter } from '../../common/modelRouter.js';
+import { editModelRouter, IModelRouter, IModelRouterDiagnostic, IModelRouterEditRoute, matchModelReference, ModelReferenceMatch, MODEL_ROUTER_MAX_DECISION_TEXT_BYTES, MODEL_ROUTER_MAX_FILE_BYTES, ModelRouterDiagnosticSeverity, modelRouterDecisionTextBytes, modelRouterNameFromDisplayName, modelRouterNameFromFileName, modelRouterNameFromModelId, parseModelRouter, resolveModelRouter, summarizeModelRouterRoutes, writeModelRouter } from '../../common/modelRouter.js';
 import { ReasoningEffortConfigKey } from '../../common/reasoningEffort.js';
 import { PolicyState } from '../../common/state/protocol/channels-root/state.js';
 
@@ -187,27 +187,6 @@ suite('modelRouter', () => {
 				full: { router: full, diagnostics: [], name: 'daily-driver' },
 				plain: 'version: 1\ndescription: Two models.\nroutes:\n  - model: a\n    when: One.\n  - model: b\n    when: Two.\n',
 				plainRead: { name, ...plain },
-			});
-		});
-
-		test('sets `switching` in a file without changing anything else in it', () => {
-			const withoutKey = '# My routes\ndescription: d\nroutes:\n  - model: a\n';
-			const withKey = 'switching: first-turn # stay put\r\nroutes: []\r\n';
-			assert.deepStrictEqual({
-				added: withModelRouterSwitching(withoutKey, 'auto'),
-				changed: withModelRouterSwitching(withKey, 'auto'),
-				unchanged: withModelRouterSwitching(withKey, 'first-turn'),
-				quotedKey: withModelRouterSwitching('"switching": \'first-turn\'\n"routes": []\n', 'auto'),
-				byteOrderMark: withModelRouterSwitching('\uFEFFswitching: first-turn\nroutes: []\n', 'auto'),
-				read: parseModelRouter(withModelRouterSwitching(valid, 'auto'), 'daily-driver.model-router.yaml').router?.switching,
-			}, {
-				added: '# My routes\ndescription: d\nswitching: true\nroutes:\n  - model: a\n',
-				changed: 'switching: true # stay put\r\nroutes: []\r\n',
-				// The earlier word for `false` already says so.
-				unchanged: withKey,
-				quotedKey: '"switching": true\n"routes": []\n',
-				byteOrderMark: '\uFEFFswitching: true\nroutes: []\n',
-				read: 'auto',
 			});
 		});
 

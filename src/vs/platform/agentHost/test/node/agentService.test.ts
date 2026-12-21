@@ -4559,6 +4559,7 @@ suite('AgentService (node dispatcher)', () => {
 		gitService.getRepositoryRoot = async () => workingDirectory;
 		gitService.revParse = async () => 'head';
 		gitService.getCurrentBranch = async () => 'feature';
+		gitService.getCurrentBranchName = async () => 'feature';
 		gitService.getHEAD = async () => ({ ref: 'refs/heads/feature', name: 'feature', kind: GitRefType.Head });
 		gitService.getDefaultBranch = async () => ({ name: 'main', startPoint: 'origin/main' });
 		gitService.getDefaultBranch2 = async () => ({
@@ -4661,8 +4662,19 @@ suite('AgentService (node dispatcher)', () => {
 			workingDirectory,
 			property: SessionConfigKey.Branch,
 		});
+		let sourceRequests = 0;
+		gitService.getBranchCreationSources = async () => { sourceRequests++; return []; };
+		const sourceResults = [];
+		for (const metadata of [undefined, { 'vscode.branchCreationSources': 'true' }, { 'unknown.branchCreationSources': true }, { 'vscode.branchCreationSources': true }]) {
+			const result = await localService.sessionConfigCompletions({
+				provider: 'codex', workingDirectory, property: SessionConfigKey.Branch, _meta: metadata,
+			});
+			sourceResults.push(result.items.map(item => item.value));
+		}
 
 		assert.deepStrictEqual({
+			sourceRequests,
+			sourceResults,
 			providerResolveConfigs,
 			providerCompletionConfigs,
 			branchesWithQuery: branchesWithQuery.items,
@@ -4690,6 +4702,8 @@ suite('AgentService (node dispatcher)', () => {
 				providerSetting: folder.values.providerSetting,
 			},
 		}, {
+			sourceRequests: 1,
+			sourceResults: [['feature', 'main'], ['feature', 'main'], ['feature', 'main'], []],
 			providerResolveConfigs: [
 				{ providerSetting: 'initial' },
 				{ providerSetting: 'selected' },
@@ -27576,6 +27590,63 @@ suite('AgentService (node dispatcher)', () => {
 			svc.unsubscribe(session, 'surviving-client');
 		});
 
+		test('restoring worktree isolation during a branch diff updates the live, persisted and listed counts', async () => {
+			const db = new TestSessionDatabase();
+			const workingDirectory = URI.file('/restored-worktree');
+			const file = URI.joinPath(workingDirectory, 'branch.txt').toString();
+			copilotAgent.resolvedWorkingDirectory = workingDirectory;
+			copilotAgent.sessionMetadataOverrides = { workingDirectories: [workingDirectory] };
+			const git = createNoopGitService();
+			const branchStarted = new Barrier();
+			const finishBranch = new Barrier();
+			git.getBranchDiffFingerprint = async () => 'tree-1';
+			git.computeSessionFileDiffs = async () => {
+				branchStarted.open();
+				await finishBranch.wait();
+				return [{ after: { uri: file, content: { uri: file } }, diff: { added: 7, removed: 2 } }];
+			};
+			const svc = disposables.add(createTestAgentService(new NullLogService(), fileService, createSessionDataService(db), { _serviceBrand: undefined } as IProductService, git));
+			registerTestAgentProvider(svc, copilotAgent);
+			const session = await svc.createSession({
+				legacyChatUris: undefined,
+				provider: copilotAgent.id, workingDirectories: [workingDirectory], config: { [SessionConfigKey.Isolation]: 'worktree' },
+			});
+			const sessionKey = session.toString();
+			const stateManager = getStateManager(svc);
+			const store = getTestSessionStateStore(svc);
+			await store.whenIdle(session);
+			stateManager.deleteSession(sessionKey);
+
+			// The session is observable before restore finishes applying its isolation config.
+			const restoring = new Barrier();
+			copilotAgent.getChatCustomizations = async () => {
+				restoring.open();
+				await branchStarted.wait();
+				return [];
+			};
+			const restore = svc.restoreSession(session);
+			await restoring.wait();
+			const branch = buildBranchChangesetUri(buildFolderChangesetOwnerUri(sessionKey, getWorkingDirectoryScopeId([workingDirectory.toString()])));
+			try {
+				await svc.subscribe(session, 'window');
+				await waitForCondition(stateManager.onDidEmitEnvelope, () => stateManager.getChangesetState(buildSessionChangesetUri(sessionKey))?.status === ChangesetStatus.Ready, 'Session Changes should resolve before isolation is known');
+				await svc.subscribe(URI.parse(branch), 'window');
+				await restore;
+			} finally {
+				finishBranch.open();
+			}
+			await waitForCondition(stateManager.onDidEmitEnvelope, () => stateManager.getChangesetState(branch)?.status === ChangesetStatus.Ready, 'Branch Changes should resolve after isolation is restored');
+			await store.whenIdle(session);
+			const expected = { additions: 7, deletions: 2, files: 1 };
+			assert.deepStrictEqual({
+				live: stateManager.getSessionSummary(sessionKey)?.changes,
+				persisted: JSON.parse((await db.getMetadata(META_CHANGES_SUMMARY))!),
+				listed: (await svc.listSessions()).find(entry => isEqual(entry.session, session))?.changes,
+			}, { live: expected, persisted: expected, listed: expected });
+			svc.unsubscribe(URI.parse(branch), 'window');
+			svc.unsubscribe(session, 'window');
+		});
+
 		for (const [isolation, cold] of [['folder', true], ['folder', false], ['worktree', true], ['worktree', false]] as const) {
 			test(`session selection replaces cached counts from the selected source for a ${cold ? 'cold' : 'warm'} ${isolation} session`, async () => {
 				const db = new TestSessionDatabase();
@@ -35246,11 +35317,12 @@ suite('AgentService (node dispatcher)', () => {
 					source: agent.lastCreateOptions.fork.source.toString(),
 					turnId: agent.lastCreateOptions.fork.turnId,
 					independentQueue: agent.lastCreateOptions.fork.independentQueue,
+					deferRuntime: agent.lastCreateOptions.fork.deferRuntime,
 				},
 			}, {
 				origin: { kind: ChatOriginKind.SideChat, chat: defaultChatUri, turnId: 't1', selection },
 				copiedTurns: 0,
-				forkForwarded: { source: defaultChatUri, turnId: 't1', independentQueue: true },
+				forkForwarded: { source: defaultChatUri, turnId: 't1', independentQueue: true, deferRuntime: true },
 			});
 		});
 

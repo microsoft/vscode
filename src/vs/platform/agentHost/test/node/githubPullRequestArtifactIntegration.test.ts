@@ -1188,6 +1188,29 @@ suite('GitHub pull request artifact integration', () => {
 		});
 	}));
 
+	test('shows a queue block without a merge estimate until GitHub reports a removal reason', () => run(async store => {
+		const base = removedFromQueue(undefined);
+		const f = await fixture(store, {
+			...base, mergeability: {
+				...base.mergeability, complete: false, value: {
+					...base.mergeability.value!, mergeable: 'UNKNOWN', mergeStateStatus: 'UNKNOWN',
+					mergeQueueEntryId: 'MQE1', mergeQueueEntryState: 'UNMERGEABLE', mergeQueuePosition: 2, mergeQueueEstimatedTimeToMerge: 899,
+				},
+			},
+		});
+		const main = store.add(await f.model.acquireDetails(gitHubPullRequestArtifactIntegrationId, 'main'));
+		const sections = () => f.model.snapshot.get().contributions[0].view.sections;
+		const blocked = sections().find(section => section.id === 'mergeQueue');
+		const details = main.details.get().description;
+		f.snapshot.set(removedFromQueue({ id: 'R1', reason: 'merge_conflict', removedAt: '2026-11-17T07:09:23Z' }), undefined);
+		const description = 'Blocked in queue. This pull request may conflict with changes ahead of it or fail checks when combined with them. The block may clear as the queue moves. Position 2 in the queue.';
+		assert.deepStrictEqual({ blocked, details, removed: sections().map(section => [section.id, section.label]) }, {
+			blocked: { id: 'mergeQueue', detailsId: 'main', icon: { id: 'warning', colorId: 'editorWarning.foreground' }, label: 'Blocked in queue', description },
+			details: description,
+			removed: [['mergeQueue', 'Removed: conflict'], ['checks', '1/1']],
+		});
+	}));
+
 	test('waits for loaded section data and retains it during same-head polling', () => run(async store => {
 		const base = createPullRequestArtifactSnapshot();
 		const ready = {

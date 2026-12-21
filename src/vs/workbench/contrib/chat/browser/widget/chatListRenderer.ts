@@ -16,7 +16,7 @@ import { IStickyScrollNodeSourceRange } from '../../../../../base/browser/ui/tre
 import { ITreeNode, ITreeRenderer } from '../../../../../base/browser/ui/tree/tree.js';
 import { ActionRunner, IAction, toAction } from '../../../../../base/common/actions.js';
 import { coalesce, distinct } from '../../../../../base/common/arrays.js';
-import { findLast } from '../../../../../base/common/arraysFind.js';
+import { findFirst, findLast } from '../../../../../base/common/arraysFind.js';
 import { Codicon } from '../../../../../base/common/codicons.js';
 import { renderScheduledRequestAbsoluteTime, renderScheduledRequestTime } from './chatScheduledRequestTime.js';
 import { toErrorMessage } from '../../../../../base/common/errorMessage.js';
@@ -65,7 +65,7 @@ import { ChatContextKeys } from '../../common/actions/chatContextKeys.js';
 import { IChatProgressResponseContent, IChatTextEditGroup } from '../../common/model/chatModel.js';
 import { chatSubcommandLeader, IParsedChatRequest } from '../../common/requestParser/chatParserTypes.js';
 import { TerminalToolId } from '../../common/tools/terminalToolIds.js';
-import { ChatAgentVoteDirection, ChatErrorLevel, ChatRequestQueueKind, ElicitationState, IChatConfirmation, IChatContentReference, IChatDisabledClaudeHooksPart, IChatElicitationRequest, IChatElicitationRequestSerialized, IChatExtensionsContent, IChatExternalEdit, IChatFollowup, IChatHookPart, IChatMarkdownContent, IChatMcpServersStarting, IChatMcpServersStartingSerialized, IChatMultiDiffData, IChatMultiDiffDataSerialized, IChatPlanReview, IChatPlanReviewResult, IChatPullRequestContent, IChatQuestionAnswerValue, IChatQuestionAnswers, IChatQuestionCarousel, IChatService, IChatTask, IChatTaskSerialized, IChatThinkingPart, IChatToolInvocation, IChatToolInvocationSerialized, IChatTreeData, IChatUndoStop, IChatUsageModelTotal, isChatFollowup } from '../../common/chatService/chatService.js';
+import { ChatAgentVoteDirection, ChatErrorLevel, ChatRequestQueueKind, ElicitationState, IChatConfirmation, IChatContentReference, IChatDisabledClaudeHooksPart, IChatElicitationRequest, IChatElicitationRequestSerialized, IChatExtensionsContent, IChatExternalEdit, IChatFollowup, IChatHookPart, IChatMarkdownContent, IChatMcpServersStarting, IChatMcpServersStartingSerialized, IChatMultiDiffData, IChatMultiDiffDataSerialized, IChatPlanReview, IChatPlanReviewResult, IChatPullRequestContent, IChatQuestionAnswerValue, IChatQuestionAnswers, IChatQuestionCarousel, IChatService, IChatTask, IChatTaskSerialized, IChatThinkingPart, IChatToolInvocation, IChatToolInvocationSerialized, IChatTreeData, IChatUndoStop, IChatUsageModelTotal, isChatFollowup, isLegacyChatTerminalToolInvocationData } from '../../common/chatService/chatService.js';
 import { ChatPlanReviewData } from '../../common/model/chatProgressTypes/chatPlanReviewData.js';
 import { ChatQuestionCarouselData, maskPasswordAnswers } from '../../common/model/chatProgressTypes/chatQuestionCarouselData.js';
 import { localChatSessionType } from '../../common/chatSessionsService.js';
@@ -812,18 +812,11 @@ export function isAnchorTarget(target: EventTarget | null): boolean {
 
 type PersistentBackgroundToolInvocation = IChatToolInvocation | IChatToolInvocationSerialized;
 
-interface IPersistentBackgroundToolCacheEntry {
-	processedPartCount: number;
-	lastProcessedPart: IChatProgressResponseContent | undefined;
-	readonly toolInvocations: PersistentBackgroundToolInvocation[];
-}
-
 class PersistentBackgroundResponseActivity extends Disposable {
-	private readonly cache: IPersistentBackgroundToolCacheEntry = {
-		processedPartCount: 0,
-		lastProcessedPart: undefined,
-		toolInvocations: [],
-	};
+	private parts: readonly IChatProgressResponseContent[] | undefined;
+	private processedPartCount = 0;
+	private lastProcessedPart: IChatProgressResponseContent | undefined;
+	private readonly backgroundTools = new Set<PersistentBackgroundToolInvocation>();
 	private readonly toolObservers = this._register(new DisposableMap<IChatToolInvocation>());
 	activity: IPersistentBackgroundActivity = { activeSubagentCount: 0, activeBackgroundTerminalCount: 0 };
 
@@ -838,35 +831,38 @@ class PersistentBackgroundResponseActivity extends Disposable {
 
 	private refresh(notify: boolean): void {
 		const parts = this.response.response.value;
-		const retainedPrefix = this.cache.processedPartCount <= parts.length
-			&& (this.cache.processedPartCount === 0 || this.cache.lastProcessedPart === parts[this.cache.processedPartCount - 1]);
-		if (!retainedPrefix) {
-			this.cache.processedPartCount = 0;
-			this.cache.lastProcessedPart = undefined;
-			this.cache.toolInvocations.length = 0;
+		const boundary = parts[this.processedPartCount - 1];
+		// Streaming replaces the last text object in place, without replacing any tools.
+		const mergedText = this.processedPartCount === parts.length
+			&& (boundary?.kind === 'markdownContent' || boundary?.kind === 'thinking')
+			&& boundary.kind === this.lastProcessedPart?.kind;
+		if (parts !== this.parts || (boundary !== this.lastProcessedPart && !mergedText)) {
+			this.processedPartCount = 0;
+			this.backgroundTools.clear();
 			this.toolObservers.clearAndDisposeAll();
 		}
-		for (let index = this.cache.processedPartCount; index < parts.length; index++) {
+		for (let index = this.processedPartCount; index < parts.length; index++) {
 			const part = parts[index];
-			if (part.kind === 'toolInvocation' || part.kind === 'toolInvocationSerialized') {
-				this.cache.toolInvocations.push(part);
-				if (part.kind === 'toolInvocation') {
-					let initialized = false;
-					this.toolObservers.set(part, autorun(reader => {
-						part.state.read(reader);
-						part.toolSpecificDataKind.read(reader);
-						if (initialized) {
-							this.refresh(true);
-						}
-						initialized = true;
-					}));
-				}
+			if (part.kind === 'toolInvocationSerialized') {
+				this.updateBackgroundTool(part);
+			} else if (part.kind === 'toolInvocation' && !this.toolObservers.has(part)) {
+				let initialized = false;
+				this.toolObservers.set(part, autorun(reader => {
+					part.state.read(reader);
+					part.toolSpecificDataKind.read(reader);
+					this.updateBackgroundTool(part);
+					if (initialized) {
+						this.refresh(true);
+					}
+					initialized = true;
+				}));
 			}
 		}
-		this.cache.processedPartCount = parts.length;
-		this.cache.lastProcessedPart = parts.at(-1);
+		this.parts = parts;
+		this.processedPartCount = parts.length;
+		this.lastProcessedPart = parts.at(-1);
 		const previous = this.activity;
-		const current = getPersistentBackgroundActivity(this.cache.toolInvocations);
+		const current = getPersistentBackgroundActivity(this.backgroundTools);
 		if (previous.activeSubagentCount === current.activeSubagentCount
 			&& previous.activeBackgroundTerminalCount === current.activeBackgroundTerminalCount) {
 			return;
@@ -874,6 +870,19 @@ class PersistentBackgroundResponseActivity extends Disposable {
 		this.activity = current;
 		if (notify) {
 			this.onDidChange(previous, current);
+		}
+	}
+
+	private updateBackgroundTool(tool: PersistentBackgroundToolInvocation): void {
+		// Restored subagent metadata and running terminals can change in place without a tool event.
+		const data = tool.toolSpecificData;
+		const canContinueInBackground = data?.kind === 'terminal' && !isLegacyChatTerminalToolInvocationData(data)
+			&& data.terminalCommandState?.exitCode === undefined && (!!data.terminalToolSessionId || !IChatToolInvocation.isComplete(tool));
+		if (isActiveSubagentToolInvocation(tool) || isActiveBackgroundTerminalToolInvocation(tool)
+			|| (tool.kind === 'toolInvocationSerialized' && data?.kind === 'subagent') || canContinueInBackground) {
+			this.backgroundTools.add(tool);
+		} else {
+			this.backgroundTools.delete(tool);
 		}
 	}
 }
@@ -962,8 +971,8 @@ class ChatWorkingProgressAnchor implements IChatContentPart {
 		return this._part;
 	}
 
-	hasSameContent(other: IChatRendererContent, followingContent: IChatRendererContent[], element: ChatTreeItem): boolean {
-		return this._part?.hasSameContent(other, followingContent, element) ?? false;
+	hasSameContent(other: IChatRendererContent): boolean {
+		return this._part?.hasSameContent(other) ?? false;
 	}
 
 	dispose(): void {
@@ -1493,9 +1502,10 @@ export class ChatListItemRenderer extends Disposable implements ITreeRenderer<Ch
 			changed.read(reader);
 			const response = viewModel.getItems().findLast(isResponseVM);
 			response?.model.isIncomplete.read(reader);
+			response?.model.pendingToolInvocations.read(reader);
 			viewModel.model.backgroundShellCount?.read(reader);
 			for (const part of response?.response.value ?? []) {
-				if (part.kind === 'toolInvocation' || part.kind === 'elicitation2') {
+				if (part.kind === 'elicitation2') {
 					part.state.read(reader);
 				}
 			}
@@ -1521,7 +1531,7 @@ export class ChatListItemRenderer extends Disposable implements ITreeRenderer<Ch
 			this.clearStickyProgress();
 			return;
 		}
-		const progress = this.getPersistentWorkingProgress(response, annotateSpecialMarkdownContent(response.response.value));
+		const progress = this.getPersistentWorkingProgress(response);
 		const responseChanged = this.stickyProgressResponse !== response;
 		if (responseChanged) {
 			this.clearStickyProgress();
@@ -2871,8 +2881,7 @@ export class ChatListItemRenderer extends Disposable implements ITreeRenderer<Ch
 
 		if (this.isPersistentProgressEnabled()) {
 			// Inline and pinned presentations share progress state, not the markdown reveal budget.
-			const progressContent = this.isStickyProgressEnabled() ? annotateSpecialMarkdownContent(element.response.value) : partsToRender;
-			return element.isCanceled ? undefined : this.getPersistentWorkingProgress(element, progressContent);
+			return element.isCanceled ? undefined : this.getPersistentWorkingProgress(element, this.isStickyProgressEnabled() ? undefined : partsToRender);
 		}
 
 		if (element.agentOrSlashCommandDetected || !checkModeOption(this.delegate.currentChatMode(), this.rendererOptions.progressMessageAtBottomOfResponse)) {
@@ -2973,8 +2982,10 @@ export class ChatListItemRenderer extends Disposable implements ITreeRenderer<Ch
 		return undefined;
 	}
 
-	private getPersistentWorkingProgress(element: IChatResponseViewModel, partsToRender: readonly IChatRendererContent[]): IChatWorkingProgress {
-		const pendingConfirmationCount = partsToRender.filter(part => {
+	private getPersistentWorkingProgress(element: IChatResponseViewModel, renderedParts?: readonly IChatRendererContent[]): IChatWorkingProgress {
+		// Only the full response can use the model's indexes. A partial render must not reveal future tools.
+		const partsToRender = renderedParts ?? annotateSpecialMarkdownContent(element.response.value);
+		const pendingConfirmationCount = (renderedParts ?? element.model.pendingToolInvocations.get()).filter(part => {
 			if (part.kind !== 'toolInvocation' || part.presentation === 'hidden') {
 				return false;
 			}
@@ -2982,7 +2993,7 @@ export class ChatListItemRenderer extends Disposable implements ITreeRenderer<Ch
 			return state === IChatToolInvocation.StateKind.WaitingForConfirmation || state === IChatToolInvocation.StateKind.WaitingForPostApproval;
 		}).length;
 		const widget = this.getInputRequestWidget(element.sessionResource);
-		const state = getPersistentProgressState(partsToRender, pendingConfirmationCount, !!widget?.inputPart.hasActiveToolConfirmationCarousel);
+		const state = getPersistentProgressState(partsToRender, pendingConfirmationCount, !!widget?.inputPart.hasActiveToolConfirmationCarousel, renderedParts ?? element.response.imageGenerationTools);
 		switch (state) {
 			case 'planReview':
 				return {
@@ -3112,7 +3123,7 @@ export class ChatListItemRenderer extends Disposable implements ITreeRenderer<Ch
 		}
 		const workingProgressPart = this.getWorkingProgressContentPart(templateData);
 		if (persistentProgress) {
-			const progress = this.getPersistentWorkingProgress(element, annotateSpecialMarkdownContent(element.response.value));
+			const progress = this.getPersistentWorkingProgress(element);
 			if (!workingProgressPart || workingProgressPart.updateWorkingContent(progress.content, progress.isActive, progress.announce, progress.progressStep, progress.showDelayedProgressMessage, progress.imageGeneration, progress.backgroundActivity)) {
 				this.fireItemHeightChange(templateData);
 			}
@@ -4194,6 +4205,7 @@ export class ChatListItemRenderer extends Disposable implements ITreeRenderer<Ch
 		let codeBlockStartIndex = 0;
 		let treeStartIndex = 0;
 		let displacedWorkingPart: IChatContentPart | undefined;
+		const lastNonProgressIndex = contentForThisTurn.findLastIndex(part => part.kind !== 'progressMessage');
 		const thinkingRenderPass: { endIndex: number; active: ChatThinkingContentPart[] } = { endIndex: 0, active: [] };
 		const renderParts = () => partsToRender.forEach((partToRender, contentIndex) => {
 			// Accumulate counts from the part that ended up at the previous index
@@ -4213,7 +4225,7 @@ export class ChatListItemRenderer extends Disposable implements ITreeRenderer<Ch
 
 			const alreadyRenderedPart = templateData.renderedParts?.[contentIndex];
 			if (partToRender?.kind === 'progressMessage' && alreadyRenderedPart instanceof ChatProgressContentPart
-				&& alreadyRenderedPart.tryUpdateProgress(partToRender, contentForThisTurn.slice(contentIndex + 1), element)) {
+				&& alreadyRenderedPart.tryUpdateProgress(partToRender, contentForThisTurn, element, contentIndex, lastNonProgressIndex)) {
 				renderedParts[contentIndex] = alreadyRenderedPart;
 				return;
 			}
@@ -4255,7 +4267,7 @@ export class ChatListItemRenderer extends Disposable implements ITreeRenderer<Ch
 				}
 			}
 
-			if (partToRender.kind === 'working' && displacedWorkingPart?.hasSameContent(partToRender, contentForThisTurn.slice(contentIndex + 1), element)) {
+			if (partToRender.kind === 'working' && displacedWorkingPart?.hasSameContent(partToRender, contentForThisTurn, element, contentIndex, lastNonProgressIndex)) {
 				renderedParts[contentIndex] = displacedWorkingPart;
 				displacedWorkingPart = undefined;
 				return;
@@ -4264,7 +4276,7 @@ export class ChatListItemRenderer extends Disposable implements ITreeRenderer<Ch
 			// keep existing thinking part instance during streaming and update it in place
 			const workingPartToPreserve = this.asWorkingProgressPart(alreadyRenderedPart)
 				&& partToRender.kind !== 'working'
-				&& contentForThisTurn.slice(contentIndex + 1).some(part => part.kind === 'working')
+				&& findFirst(contentForThisTurn, part => part.kind === 'working', contentIndex + 1)
 				? alreadyRenderedPart : undefined;
 			if (alreadyRenderedPart) {
 				if (!rebuildThinkingGroup && partToRender.kind === 'thinking' && alreadyRenderedPart instanceof ChatThinkingContentPart && !alreadyRenderedPart.isToolChain) {
@@ -4328,6 +4340,7 @@ export class ChatListItemRenderer extends Disposable implements ITreeRenderer<Ch
 				elementIndex: elementIndex,
 				content: contentForThisTurn,
 				contentIndex: contentIndex,
+				lastNonProgressIndex,
 				suppressProgressShimmer: this.isPersistentProgressEnabled() && this.rendererOptions.renderStyle !== 'minimal',
 				registerThinkingTitle: (header, getRequest, acceptTitle, newlyCompleted) => this._thinkingTitles.register(header, getRequest, acceptTitle, newlyCompleted),
 				isConversation: this.isConversationProgress(),
@@ -4506,8 +4519,7 @@ export class ChatListItemRenderer extends Disposable implements ITreeRenderer<Ch
 	}
 
 	private insertRebuiltContentPart(node: HTMLElement, contentIndex: number, templateData: IChatListItemTemplate, retainedProgress?: HTMLElement): void {
-		const followingPart = templateData.renderedParts?.slice(contentIndex + 1)
-			.find(part => part?.domNode && templateData.value.contains(part.domNode));
+		const followingPart = templateData.renderedParts && findFirst(templateData.renderedParts, part => part?.domNode && templateData.value.contains(part.domNode), contentIndex + 1);
 		let anchor = followingPart?.domNode;
 		while (anchor?.parentElement && anchor.parentElement !== templateData.value) {
 			anchor = anchor.parentElement;
@@ -4816,13 +4828,9 @@ export class ChatListItemRenderer extends Disposable implements ITreeRenderer<Ch
 					partsToRender.push(part);
 
 					// Consumed full markdown chunk- need to ensure that all following non-markdown parts are rendered
-					for (const nextPart of renderableResponse.slice(i + 1)) {
-						if (nextPart.kind !== 'markdownContent') {
-							i++;
-							partsToRender.push(nextPart);
-						} else {
-							break;
-						}
+					while (i + 1 < renderableResponse.length && renderableResponse[i + 1].kind !== 'markdownContent') {
+						i++;
+						partsToRender.push(renderableResponse[i]);
 					}
 				} else {
 					// Only taking part of this markdown part
@@ -4839,7 +4847,7 @@ export class ChatListItemRenderer extends Disposable implements ITreeRenderer<Ch
 
 				if (numNeededWords <= 0) {
 					// Collected all words and following non-markdown parts if needed, done
-					if (renderableResponse.slice(i + 1).some(part => part.kind === 'markdownContent')) {
+					if (findFirst(renderableResponse, part => part.kind === 'markdownContent', i + 1)) {
 						moreContentAvailable = true;
 					}
 					break;
@@ -4925,6 +4933,7 @@ export class ChatListItemRenderer extends Disposable implements ITreeRenderer<Ch
 	private diff(renderedParts: ReadonlyArray<IChatContentPart>, contentToRender: ReadonlyArray<IChatRendererContent>, element: ChatTreeItem): ReadonlyArray<IChatRendererContent | null> {
 		const diff: (IChatRendererContent | null)[] = [];
 		const imageContent = isResponseVM(element) ? element.response.value : contentToRender;
+		const lastNonProgressIndex = contentToRender.findLastIndex(part => part.kind !== 'progressMessage');
 		for (let i = 0; i < contentToRender.length; i++) {
 			const content = contentToRender[i];
 			const renderedPart = renderedParts[i];
@@ -4942,7 +4951,7 @@ export class ChatListItemRenderer extends Disposable implements ITreeRenderer<Ch
 				&& isImageGenerationToolInvocation(content)
 				&& getImageGenerationBatch(imageContent, content.toolCallId).length > 1;
 
-			if (promotesStandaloneTool || groupsStandaloneTool || groupsImageTool || !renderedPart || !renderedPart.hasSameContent(content, contentToRender.slice(i + 1), element)) {
+			if (promotesStandaloneTool || groupsStandaloneTool || groupsImageTool || !renderedPart || !renderedPart.hasSameContent(content, contentToRender, element, i, lastNonProgressIndex)) {
 				diff.push(content);
 			} else {
 				// null -> no change
@@ -5724,7 +5733,7 @@ export class ChatListItemRenderer extends Disposable implements ITreeRenderer<Ch
 		return this.renderNoContent(other => other.kind === content.kind && other.id === content.id);
 	}
 
-	private renderNoContent(equals: (other: IChatRendererContent, followingContent: IChatRendererContent[], element: ChatTreeItem) => boolean, thinkingPartOwner?: ChatThinkingContentPart): IChatContentPart {
+	private renderNoContent(equals: IChatContentPart['hasSameContent'], thinkingPartOwner?: ChatThinkingContentPart): IChatContentPart {
 		const part: IChatContentPart = {
 			dispose: () => { },
 			domNode: undefined,
@@ -5953,8 +5962,8 @@ export class ChatListItemRenderer extends Disposable implements ITreeRenderer<Ch
 					lastThinking.appendItem(createToolPart, toolInvocation.toolId, toolInvocation, templateData.value, undefined, partToReuse);
 					retainedToolParts?.deleteAndLeak(toolInvocation.toolCallId);
 					this.setupConfirmationTransitionWatcher(toolInvocation, lastThinking, () => lazilyCreatedPart, createToolPart, context, templateData);
-					return this.renderNoContent((other, followingContent, element) => lazilyCreatedPart ?
-						lazilyCreatedPart.hasSameContent(other, followingContent, element) :
+					return this.renderNoContent((other, content, element, contentIndex) => lazilyCreatedPart ?
+						lazilyCreatedPart.hasSameContent(other, content, element, contentIndex) :
 						toolInvocation.kind === other.kind, lastThinking);
 				}
 			} else {
@@ -6262,8 +6271,6 @@ export class ChatListItemRenderer extends Disposable implements ITreeRenderer<Ch
 
 		// If carousel is already used or response is complete/canceled, render summary inline in the list
 		const responseIsComplete = isResponseVM(context.element) && context.element.isComplete;
-		const inputPartHasCarousel = widget?.input.questionCarousel !== undefined;
-
 		if (carousel.isUsed || responseIsComplete) {
 			if (responseIsComplete && !carousel.isUsed && isResponseVM(context.element) && carousel.resolveId) {
 				carousel.data = {};
@@ -6280,12 +6287,10 @@ export class ChatListItemRenderer extends Disposable implements ITreeRenderer<Ch
 			// Clear the carousel from the input area once it has been answered or when the
 			// whole response completes. `carousel.isUsed` covers externally completed
 			// flows (for example, a remote answer winning over the local input UI).
-			if (inputPartHasCarousel) {
-				if (carousel.isUsed) {
-					widget?.input.clearQuestionCarousel(undefined, carouselKey);
-				} else if (responseIsComplete && responseId) {
-					widget?.input.clearQuestionCarousel(responseId);
-				}
+			if (carousel.isUsed) {
+				widget?.input.clearQuestionCarousel(undefined, carouselKey);
+			} else if (responseIsComplete && responseId) {
+				widget?.input.clearQuestionCarousel(responseId);
 			}
 
 			const part = this.instantiationService.createInstance(ChatQuestionCarouselPart, carousel, context, {
@@ -6614,8 +6619,8 @@ export class ChatListItemRenderer extends Disposable implements ITreeRenderer<Ch
 			const subagentPart = this.getSubagentPart(templateData.renderedParts, content.subAgentInvocationId);
 			if (subagentPart) {
 				subagentPart.appendEditItem(() => ({ domNode: editPart.domNode, disposable: editPart }), partId, editPart, editPart);
-				const shim = this.renderNoContent((other, followingContent, element) =>
-					other.kind === 'externalEdit' && other.undoStopId === content.undoStopId && editPart.hasSameContent(other, followingContent, element));
+				const shim = this.renderNoContent((other, parts, element) =>
+					other.kind === 'externalEdit' && other.undoStopId === content.undoStopId && editPart.hasSameContent(other, parts, element));
 				this.subagentEditItems.set(shim, { subagentPart, partId });
 				return shim;
 			}
@@ -7045,7 +7050,7 @@ export function isBlockingToolState(state: IChatToolInvocation.StateKind): boole
 		|| state === IChatToolInvocation.StateKind.WaitingForAuthentication;
 }
 
-export function getPersistentProgressState(parts: readonly IChatRendererContent[], pendingConfirmationCount: number, hasActiveConfirmationCarousel: boolean): PersistentProgressState {
+export function getPersistentProgressState(parts: readonly IChatRendererContent[], pendingConfirmationCount: number, hasActiveConfirmationCarousel: boolean, imageCandidates: readonly IChatRendererContent[] = parts): PersistentProgressState {
 	if (parts.some(part => part.kind === 'planReview' && !part.isUsed)) {
 		return 'planReview';
 	}
@@ -7071,7 +7076,7 @@ export function getPersistentProgressState(parts: readonly IChatRendererContent[
 		|| parts.some(part => part.kind === 'confirmation' && !part.isUsed)) {
 		return 'confirmation';
 	}
-	if (getWorkingProgressRelevantParts(parts).some(part => part.kind === 'toolInvocation' && isImageGenerationToolInProgress(part))) {
+	if (imageCandidates.some(part => part.kind === 'toolInvocation' && isImageGenerationToolInProgress(part) && !isSubagentToolInvocation(part))) {
 		return 'imageGeneration';
 	}
 	return 'active';
@@ -7100,7 +7105,7 @@ export interface IPersistentBackgroundActivity {
 	readonly activeBackgroundTerminalCount: number;
 }
 
-export function getPersistentBackgroundActivity(parts: readonly IChatRendererContent[]): IPersistentBackgroundActivity {
+export function getPersistentBackgroundActivity(parts: Iterable<IChatRendererContent>): IPersistentBackgroundActivity {
 	const activeSubagents = new Set<string>();
 	const activeBackgroundTerminals = new Set<string>();
 	for (const part of parts) {

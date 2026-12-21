@@ -90,7 +90,7 @@ import { IAgentHostOTelService } from '../../common/otel/agentHostOTelService.js
 import { BackgroundWorkKind, ConfirmationOptionKind, MessageAttachmentKind, ToolCallContributorKind, type BackgroundWork, type FileEdit, type MessageAttachment, type MessageResourceAttachment, type ModelSelection, type SystemNotificationResponsePart, type ToolCallContributor, type ToolDefinition } from '../../common/state/protocol/state.js';
 import { ActionType, isChatAction, type ChatAction, type ChatToolCallReadyAction, type SessionAction } from '../../common/state/sessionActions.js';
 import { subagentChatUri } from '../../common/agentHostChatMinting.js';
-import { MessageKind, ResponsePartKind, ChatInputAnswerState, ChatInputAnswerValueKind, ChatInputQuestionKind, ChatInputResponseKind, ToolCallCancellationReason, ToolCallConfirmationReason, ToolCallRiskAssessmentKind, ToolCallRiskAssessmentStatus, ToolCallStatus, ToolResultContentType, TurnState, buildSubagentSessionUri, createErrorResponsePart, isHostNoticeTurn, isSubagentSession, lastAttributableTurnId, type CanvasState, type Customization, type Message, type PendingMessage, type ChatInputAnswer, type ChatInputOption, type ChatInputQuestion, type ChatInputRequest, type ToolCallResult, type ToolResultContent, type ToolResultTerminalContent, type Turn, type ITurnTokenTotal, type UsageInfo, type IContextAttributionData, type ISessionPromptCacheState } from '../../common/state/sessionState.js';
+import { MessageKind, ResponsePartKind, ChatInputAnswerState, ChatInputAnswerValueKind, ChatInputQuestionKind, ChatInputResponseKind, ToolCallCancellationReason, ToolCallConfirmationReason, ToolCallRiskAssessmentKind, ToolCallRiskAssessmentStatus, ToolCallStatus, ToolResultContentType, TurnState, buildSubagentSessionUri, createErrorResponsePart, isHostNoticeTurn, isSubagentSession, lastAttributableTurnId, type CanvasState, type Customization, type Message, type PendingMessage, type ResponsePart, type ChatInputAnswer, type ChatInputOption, type ChatInputQuestion, type ChatInputRequest, type ToolCallResult, type ToolResultContent, type ToolResultTerminalContent, type Turn, type ITurnTokenTotal, type UsageInfo, type IContextAttributionData, type ISessionPromptCacheState } from '../../common/state/sessionState.js';
 import { buildCanvasUri } from '../../common/canvasUri.js';
 import { IAgentConfigurationService, type IAgentChatConfigurationChangeEvent, type IAgentChatConfigurationTarget } from '../agentConfigurationService.js';
 import { CopilotSessionWrapper, type CopilotProvisionalFusionStreamEvent, type ICopilotByokSessionConfig, type ICopilotModelCallFinishedEvent } from './copilotSessionWrapper.js';
@@ -936,6 +936,7 @@ export interface ICopilotAgentSessionOptions {
 	readonly clientSnapshot?: IActiveClientSnapshot;
 	/** Called when the runtime rewrites this session's history in place: a compaction, a truncation or a rewind. */
 	readonly onHistoryRewritten?: () => void;
+	readonly onDidAttachWrapper?: () => void;
 	/** Called when the host instructions of a send reach the agent: the runtime has taken the prompt that carries them. */
 	readonly onHostInstructionsDelivered?: () => void;
 	/** Built-in plugin directories registered with the runtime, whose resources the agent reads like applied plugins. */
@@ -1880,6 +1881,15 @@ export class CopilotAgentSession extends Disposable {
 	 */
 	get hasActiveSubagents(): boolean { return this._subagents.hasActiveAgents; }
 	get usesStaticGitHubToken(): boolean { return this._launchPlan.accountContext === undefined && this._launchPlan.githubCredentials.usesStaticToken; }
+	get heldGitHubToken(): string | undefined { return this._wrapper?.githubToken; }
+	get launchClient(): CopilotSessionLaunchPlan['client'] { return this._launchPlan.client; }
+
+	/** Whether the SDK session holds its GitHub credential, which Next Action Prediction's options must follow. */
+	private _holdsRuntimeCredential(wrapper: CopilotSessionWrapper): boolean {
+		const credentials = this._launchPlan.githubCredentials;
+		return this._launchPlan.accountContext !== undefined
+			|| (credentials.clientAuthenticated ?? (credentials.usesStaticToken ? wrapper.githubToken !== undefined : credentials.token !== undefined));
+	}
 
 	installSandboxCertificate(scopeId: string): Promise<void> {
 		return this._sandbox.installCertificate(scopeId);
@@ -2565,6 +2575,7 @@ export class CopilotAgentSession extends Disposable {
 	 */
 	private _reasoningSummaryOmitted = false;
 	private readonly _onSessionEvent: ((event: SessionEvent) => void) | undefined;
+	private readonly _onDidAttachWrapper: (() => void) | undefined;
 	private readonly _startSessionSync: ICopilotAgentSessionOptions['startSessionSync'];
 	private readonly _stopSessionSync: ICopilotAgentSessionOptions['stopSessionSync'];
 	private readonly _canvasByInstanceId = new Map<string, ICanvasProjectionEntry>();
@@ -2831,6 +2842,7 @@ export class CopilotAgentSession extends Disposable {
 			this._register(directRequestWaits(event => this._showLocalModelDirectRequestWait(event)));
 		}
 		this._onSessionEvent = options.onSessionEvent;
+		this._onDidAttachWrapper = options.onDidAttachWrapper;
 		this._startSessionSync = options.startSessionSync;
 		this._stopSessionSync = options.stopSessionSync;
 		this._sandbox = this._register(this._instantiationService.createInstance(CopilotSessionSandbox, {
@@ -5805,9 +5817,11 @@ export class CopilotAgentSession extends Disposable {
 			this._subscribeToEvents(this._wrapperDisposables);
 			this._subscribeToSdkEvents(this._wrapperDisposables);
 			this._attachNextActionPrediction(wrapper);
+			this._onDidAttachWrapper?.();
 			this._readCommittedAutoTier(wrapper);
 			this._subscribeForMemoInvalidation(this._wrapperDisposables);
 			this._subscribeForInstructionsCollectedTelemetry(this._wrapperDisposables);
+			await this._nextActionPredictionSync;
 			this._appliedImageGenerationEnabled = wrapper.launchImageGenerationEnabled;
 			this._appliedImageGenerationWatermark = wrapper.launchImageGenerationWatermark;
 			await this._syncImageGeneration();
@@ -7031,11 +7045,17 @@ export class CopilotAgentSession extends Disposable {
 		if (!this.usesStaticGitHubToken) {
 			throw new Error('Cannot replace isolated or provider-backed GitHub credentials');
 		}
-		const result = await this._wrapper.session.rpc.gitHubAuth.setCredentials({
+		const wrapper = this._wrapper;
+		const result = await wrapper.session.rpc.gitHubAuth.setCredentials({
 			credentials: { type: 'token', host, token },
 		});
 		if (result.success) {
+			wrapper.githubToken = token;
 			this._launchPlan.githubCredentials.updateStaticToken(token);
+			if (wrapper === this._wrapper) {
+				this._syncNextActionPredictionOptions();
+				await this._nextActionPredictionSync;
+			}
 		}
 		return result;
 	}
@@ -8217,6 +8237,14 @@ export class CopilotAgentSession extends Disposable {
 		return execution ? { kind: 'executed', value: await execution.result } : { kind: 'skipped' };
 	}
 
+	private _getChronicleReindexDisabledMessage(command: string, input: string): string | undefined {
+		if (command.toLowerCase() === 'chronicle' && /^reindex(?:\s|$)/.test(input.trimStart())
+			&& !isCopilotSessionTelemetryEnabled(this._configurationService, this._telemetryService)) {
+			return localize('copilotSlashCommand.reindexRequiresUsageTelemetry', "Session reindexing is unavailable when usage telemetry is off because it can upload past sessions to GitHub.");
+		}
+		return undefined;
+	}
+
 	private async _send(prompt: string, attachments: readonly MessageAttachment[] | undefined, mode: CopilotSdkMode | undefined, stageRecorder?: IAgentProviderSendStageRecorder, messageSource?: MessageSource, nextActionSuggestion?: INextActionSuggestionTake): Promise<void> {
 		this._logService.info(`[Copilot:${this.sessionId}] sendMessage called: "${prompt.substring(0, 100)}${prompt.length > 100 ? '...' : ''}" (${attachments?.length ?? 0} attachments)`);
 
@@ -8228,6 +8256,14 @@ export class CopilotAgentSession extends Disposable {
 		let displayPrompt = rewrittenPrompt !== prompt ? prompt : undefined;
 		prompt = rewrittenPrompt;
 		const slashCommand = parseLeadingSlashCommand(prompt);
+		if (slashCommand) {
+			const disabledMessage = this._getChronicleReindexDisabledMessage(slashCommand.command, slashCommand.rest);
+			if (disabledMessage) {
+				this._emitSlashCommandOutput(disabledMessage);
+				this._completeActiveTurn(true);
+				return;
+			}
+		}
 		if (slashCommand?.command === 'compact') {
 			try {
 				if (!this._canSendTurn(sendingTurn, abortToken)) {
@@ -8350,7 +8386,13 @@ export class CopilotAgentSession extends Disposable {
 					: undefined;
 				commandProgressScheduler?.schedule();
 				try {
-					const execution = await this._executeSdkOperation(() => measureAgentProviderOperation(stageRecorder, 'command', async () => await runtimeSlashCommand.invoke?.(slashCommand.rawRest) ?? this._wrapper.session.rpc.commands.invoke(invocation)), sendingTurn, abortToken);
+					const execution = await this._executeSdkOperation(() => measureAgentProviderOperation(stageRecorder, 'command', async (): Promise<typeof result> => {
+						const disabledMessage = this._getChronicleReindexDisabledMessage(invocation.name, invocation.input ?? '');
+						if (disabledMessage) {
+							return { kind: 'text', text: disabledMessage };
+						}
+						return await runtimeSlashCommand.invoke?.(slashCommand.rawRest) ?? this._wrapper.session.rpc.commands.invoke(invocation);
+					}), sendingTurn, abortToken);
 					if (execution.kind === 'skipped') {
 						return;
 					}
@@ -9169,11 +9211,11 @@ export class CopilotAgentSession extends Disposable {
 	}
 
 	private _attachNextActionPrediction(wrapper: CopilotSessionWrapper): void {
+		this._nextActionPredictionSync = Promise.resolve();
 		const launched = this._launchedNextActionPredictionChange;
 		this._launchedNextActionPredictionChange = undefined;
 		this._nextActionPrediction = undefined;
-		// What this launch asked for; a setting changed while it launched, or options the runtime didn't take, are applied below.
-		this._nextActionPredictionApplied = wrapper.launchNextActionPrediction;
+		this._nextActionPredictionApplied = undefined;
 		if (!this._nextActionPredictionHub) {
 			return;
 		}
@@ -9188,18 +9230,18 @@ export class CopilotAgentSession extends Disposable {
 		this._wrapperDisposables.add(this._nextActionPredictionHub.register(bridge));
 		this._wrapperDisposables.add(wrapper.onUserMessage(e => !e.agentId && bridge.messageRecorded(e.data.messageId)));
 		const automaticAnswers = new AutomaticAnswers();
+		const emitAutomaticAnswer = (part: ResponsePart | undefined) => {
+			if (part && this._turnId) {
+				this._emitAction({ type: ActionType.ChatResponsePart, turnId: this._turnId, part });
+			}
+		};
 		this._wrapperDisposables.add(wrapper.onHumanResponseRecorded(e => {
-			automaticAnswers.recorded(e);
+			emitAutomaticAnswer(automaticAnswers.recorded(e, toolCallId => this._activeToolCalls.has(toolCallId)));
 			if (!e.agentId && e.data.actor === 'human_response') {
 				bridge.answerRecorded(e.data.requestId);
 			}
 		}));
-		this._wrapperDisposables.add(wrapper.onToolComplete(e => {
-			const part = automaticAnswers.completed(e);
-			if (part && this._turnId) {
-				this._emitAction({ type: ActionType.ChatResponsePart, turnId: this._turnId, part });
-			}
-		}));
+		this._wrapperDisposables.add(wrapper.onToolComplete(e => emitAutomaticAnswer(automaticAnswers.completed(e))));
 		this._nextActionPrediction = bridge;
 		bridge.start(launched);
 		this._syncNextActionPredictionOptions();
@@ -9231,14 +9273,14 @@ export class CopilotAgentSession extends Disposable {
 	private _syncNextActionPredictionOptions(): void {
 		// Revocation must not wait for a queued SDK update or depend on its success.
 		this._nextActionPrediction?.setShareClientData(this._nextActionPredictionOptionsNow().enabled === true);
-		this._nextActionPredictionSync = this._nextActionPredictionSync.then(() => this._applyNextActionPredictionOptions());
+		const wrapper = this._wrapper as CopilotSessionWrapper | undefined;
+		this._nextActionPredictionSync = this._nextActionPredictionSync.then(() => this._applyNextActionPredictionOptions(wrapper));
 	}
 
-	private async _applyNextActionPredictionOptions(): Promise<void> {
-		const wrapper = this._wrapper as CopilotSessionWrapper | undefined;
+	private async _applyNextActionPredictionOptions(wrapper: CopilotSessionWrapper | undefined): Promise<void> {
 		const applied = this._nextActionPredictionApplied;
 		const bridge = this._nextActionPrediction;
-		if (!bridge || !wrapper || this._store.isDisposed) {
+		if (!bridge || !wrapper || wrapper !== this._wrapper || !this._holdsRuntimeCredential(wrapper) || this._store.isDisposed) {
 			return;
 		}
 		const now = this._nextActionPredictionOptionsNow();
@@ -13993,11 +14035,12 @@ export class CopilotAgentSession extends Disposable {
 					this._attributeLocalModelTurn(turn.id);
 				}
 			}
+			const errorModel = !e.agentId ? this._requestedModel?.id : parentToolCallId ? this._lastSubagentUsageByToolCallId.get(parentToolCallId)?.model : undefined;
 			this._emitAction({
 				type: ActionType.ChatError,
 				turnId: this._turnId,
 				duration: turn?.duration ?? 0,
-				part: createErrorResponsePart(buildChatErrorInfoFromCopilotSdkFields(e.data), !e.agentId && turn !== undefined),
+				part: createErrorResponsePart(buildChatErrorInfoFromCopilotSdkFields(e.data, errorModel), !e.agentId && turn !== undefined),
 			}, parentToolCallId);
 			if (!parentToolCallId) {
 				if (!e.agentId) {

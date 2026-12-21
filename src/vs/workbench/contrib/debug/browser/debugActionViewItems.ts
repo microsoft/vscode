@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import * as nls from '../../../../nls.js';
-import { getActionForAltMode, IAction } from '../../../../base/common/actions.js';
+import { getActionForAltMode, IAction, toAction } from '../../../../base/common/actions.js';
 import { KeyCode } from '../../../../base/common/keyCodes.js';
 import * as dom from '../../../../base/browser/dom.js';
 import { StandardKeyboardEvent } from '../../../../base/browser/keyboardEvent.js';
@@ -19,7 +19,7 @@ import { IWorkspaceContextService, WorkbenchState } from '../../../../platform/w
 import { DisposableStore, IDisposable, MutableDisposable, dispose, toDisposable } from '../../../../base/common/lifecycle.js';
 import { ADD_CONFIGURATION_ID, DEBUG_START_COMMAND_ID } from './debugCommands.js';
 import { BaseActionViewItem, IBaseActionViewItemOptions, SelectActionViewItem } from '../../../../base/browser/ui/actionbar/actionViewItems.js';
-import { debugContinue, debugStart } from './debugIcons.js';
+import { debugConfigure, debugContinue, debugRemoveConfig, debugStart } from './debugIcons.js';
 import { IKeybindingService } from '../../../../platform/keybinding/common/keybinding.js';
 import { UILabelProvider } from '../../../../base/common/keybindingLabels.js';
 import { OS } from '../../../../base/common/platform.js';
@@ -46,10 +46,10 @@ export class StartDebugActionViewItem extends BaseActionViewItem {
 	private dropdownLabel: HTMLElement | undefined;
 	private dropdown!: ActionWidgetDropdown;
 	private currentStartAction: IAction | undefined;
-	private debugOptions: { label: string; handler: (() => Promise<boolean>) }[] = [];
+	private debugOptions: { label: string; description?: string; handler: (() => Promise<boolean>); toolbarActions?: IAction[] }[] = [];
 	private toDispose: IDisposable[];
 	private selected = 0;
-	private providers: { label: string; type: string; pick: () => Promise<{ launch: ILaunch; config: IConfig } | undefined> }[] = [];
+	private providers: { label: string; type: string; extensionId?: string; extensionDisplayName?: string; pick: () => Promise<{ launch: ILaunch; config: IConfig; extensionId?: string } | undefined> }[] = [];
 
 	constructor(
 		private context: unknown,
@@ -175,7 +175,11 @@ export class StartDebugActionViewItem extends BaseActionViewItem {
 				this.renderDropdownLabel();
 				return null;
 			},
-			actionProvider: { getActions: () => this.getDropdownActions() },
+			actionProvider: {
+				getActions: () => this.getDropdownActions(),
+				// Options are rebuilt by updateOptions() on the same event, which is subscribed first.
+				onDidChangeActions: this.debugService.getConfigurationManager().onDidSelectConfiguration,
+			},
 			listOptions: {
 				showFilter: true,
 				filterPlaceholder: nls.localize('debugLaunchConfigurations.search', "Search configurations"),
@@ -206,10 +210,8 @@ export class StartDebugActionViewItem extends BaseActionViewItem {
 
 		const configManager = this.debugService.getConfigurationManager();
 		const updateDynamicConfigs = () => configManager.getDynamicProviders().then(providers => {
-			if (providers.length !== this.providers.length) {
-				this.providers = providers;
-				this.updateOptions();
-			}
+			this.providers = providers;
+			this.updateOptions();
 		});
 
 		this.toDispose.push(configManager.onDidChangeConfigurationProviders(updateDynamicConfigs));
@@ -283,11 +285,13 @@ export class StartDebugActionViewItem extends BaseActionViewItem {
 			actions.push({
 				id: `debug.config.${i}`,
 				label: option.label,
+				description: option.description,
 				tooltip: option.label,
 				class: undefined,
 				enabled: true,
 				checked: i === this.selected,
 				category,
+				toolbarActions: option.toolbarActions,
 				run: async () => {
 					// Selection state and label are reconciled by updateOptions(),
 					// triggered by manager.onDidSelectConfiguration.
@@ -312,7 +316,7 @@ export class StartDebugActionViewItem extends BaseActionViewItem {
 		let lastGroup: string | undefined;
 		let groupOrder = 0;
 
-		const pushOption = (option: { label: string; handler: (() => Promise<boolean>) }, category: { label: string; order: number } | undefined) => {
+		const pushOption = (option: typeof this.debugOptions[number], category: { label: string; order: number } | undefined) => {
 			this.debugOptions.push(option);
 			this.optionCategories.push(category);
 		};
@@ -333,21 +337,37 @@ export class StartDebugActionViewItem extends BaseActionViewItem {
 				label, handler: async () => {
 					await manager.selectConfiguration(launch, name);
 					return true;
-				}
+				},
+				toolbarActions: launch.hidden ? undefined : [toAction({
+					id: 'debug.openLaunchConfiguration',
+					label: nls.localize('customizeLaunchConfig', "Configure Launch Configuration"),
+					class: ThemeIcon.asClassName(debugConfigure),
+					run: async () => {
+						this.dropdown.hide();
+						await launch.openConfigFile({ preserveFocus: false, name });
+					},
+				})],
 			}, { label: `configurations-${groupOrder}`, order: groupOrder });
 		});
 
 		// Only take 3 elements from the recent dynamic configurations to not clutter the dropdown
-		manager.getRecentDynamicConfigurations().slice(0, 3).forEach(({ name, type }) => {
+		manager.getRecentDynamicConfigurations().slice(0, 3).forEach(({ name, type, extensionId, extensionDisplayName }) => {
 			if (type === manager.selectedConfiguration.type && manager.selectedConfiguration.name === name) {
 				this.selected = this.debugOptions.length;
 			}
 			pushOption({
 				label: name,
+				description: extensionDisplayName,
 				handler: async () => {
-					await manager.selectConfiguration(undefined, name, undefined, { type });
+					await manager.selectConfiguration(undefined, name, undefined, { type, extensionId });
 					return true;
-				}
+				},
+				toolbarActions: [toAction({
+					id: 'debug.removeRecentDynamicConfiguration',
+					label: nls.localize('removeLaunchConfig', "Remove Launch Configuration"),
+					class: ThemeIcon.asClassName(debugRemoveConfig),
+					run: () => manager.removeRecentDynamicConfigurations(name, type, extensionId),
+				})],
 			}, { label: 'recent-dynamic', order: 100 });
 		});
 
@@ -358,10 +378,11 @@ export class StartDebugActionViewItem extends BaseActionViewItem {
 		this.providers.forEach(p => {
 			pushOption({
 				label: `${p.label}...`,
+				description: p.extensionDisplayName,
 				handler: async () => {
 					const picked = await p.pick();
 					if (picked) {
-						await manager.selectConfiguration(picked.launch, picked.config.name, picked.config, { type: p.type });
+						await manager.selectConfiguration(picked.launch, picked.config.name, picked.config, { type: p.type, extensionId: picked.extensionId });
 						return true;
 					}
 					return false;

@@ -114,7 +114,6 @@ suite('AgentHostNextActionPrediction', () => {
 			}
 			getSuggestion(session: URI) { return this.current.get(session); }
 			getTakenSuggestion(session: URI) { return this.taken.get(session); }
-			getIdenticalSuggestion(session: URI, text: string) { const s = this.current.get(session); return s?.text === text ? s.id : undefined; }
 			readonly requestedShows: string[] = [];
 			showRequested(_session: URI, id: string) { this.requestedShows.push(id); return false; }
 			dispose() { this.state.dispose(); this.submit.dispose(); this.focusChanged.dispose(); }
@@ -353,7 +352,7 @@ suite('AgentHostNextActionPrediction', () => {
 			await timeout(80);
 			assert.strictEqual(host.presence.at(-1)?.[0]?.shareClientData, true);
 			const [draft] = host.drafts.getSuggestedRequests(host.resource);
-			host.drafts.takeForEditing(draft.id, URI.parse('vscode-chat-input:composer'));
+			host.drafts.takeForEditing(draft.id);
 			assert.strictEqual(host.feeder.isServed(host.resource), true);
 
 			await host.setAIDisabled(true);
@@ -378,6 +377,14 @@ suite('AgentHostNextActionPrediction', () => {
 			assert.strictEqual(host.presence.at(-1)?.[0]?.shareClientData, true);
 		}));
 
+		test('turning Next Action Prediction off ends the steer the user took to edit', async () => {
+			const host = setup();
+			host.push([suggestion('steer', { kind: 'steer' })]);
+			host.drafts.takeForEditing(host.drafts.getSuggestedRequests(host.resource)[0].id);
+			await host.setEnabled(false);
+			assert.strictEqual(host.drafts.editingSuggestedRequest(host.resource), undefined);
+		});
+
 		test('an answer from the suggestion is reported accepted, then applied, before it completes the request', () => {
 			const { resource, feeder, reports, suggestions, push, fire } = setup();
 			push([suggestion('q', { text: '', answers: { request: 'user_input', requestId: 'ahp-1', fields: [{ selectedOptions: ['Blue'] }] } })]);
@@ -388,21 +395,6 @@ suite('AgentHostNextActionPrediction', () => {
 			suggestions.submit.fire({ ...submission, kind: 'planDecision' });
 			suggestions.submit.fire(submission);
 			assert.deepStrictEqual(reports, [{ suggestionId: 'q', action: 'accepted' }, { suggestionId: 'q', action: 'applied', requestId: 'ahp-1' }]);
-		});
-
-		test('a queued or steering message of exactly a reply\'s words is attributed to it before its send is accepted', () => {
-			const { resource, feeder, push } = setup();
-			push([suggestion('r')]);
-			assert.deepStrictEqual([feeder.attributionFor(resource, 'text r'), feeder.attributionFor(resource, 'text r please')], [{ id: 'r', identical: true }, undefined]);
-		});
-
-		test('exactly the suggestion\'s words, untaken, are reported applied only: an answer at once, a message through its take', () => {
-			const { resource, feeder, reports, suggestions, push } = setup();
-			push([suggestion('q', { text: '', answers: { request: 'user_input', requestId: 'ahp-1', fields: [{ text: 'Blue' }] } })]);
-			suggestions.submit.fire({ session: resource, requestId: 'ahp-1', text: 'Blue', kind: 'answer', fromSuggestion: { id: suggestions.getSuggestion(resource)!.id, identical: true } });
-			push([suggestion('r')]);
-			suggestions.submit.fire({ session: resource, text: 'text r', kind: 'send', fromSuggestion: { id: suggestions.getSuggestion(resource)!.id, identical: true } });
-			assert.deepStrictEqual({ reports, take: feeder.attributionFor(resource, 'text r') }, { reports: [{ suggestionId: 'q', action: 'applied', requestId: 'ahp-1' }], take: { id: 'r', identical: true } });
 		});
 
 		test('an answer from a suggestion the runtime withdrew after its surface showed it is still reported accepted, then applied', () => {
@@ -418,19 +410,33 @@ suite('AgentHostNextActionPrediction', () => {
 			const { resource, feeder, reports, suggestions, push, fire } = setup();
 			push([suggestion('r', { text: 'Run the tests' })]);
 			const local = suggestions.getSuggestion(resource)!.id;
-			assert.deepStrictEqual(feeder.attributionFor(resource, 'Run the tests'), { id: 'r', identical: true });
+			assert.strictEqual(feeder.attributionFor(resource, 'Run the tests'), undefined, 'exactly its words, untaken, are the user\'s own');
 			fire({ state: 'accepted' });
 			assert.deepStrictEqual(reports, [{ suggestionId: 'r', action: 'accepted' }]);
 			suggestions.submit.fire({ session: resource, requestId: 'other-question', text: 'Blue', kind: 'answer' });
 			// A queued message is built before the chat service accepts it: from the services' state. The runtime decides.
-			assert.deepStrictEqual(feeder.attributionFor(resource, 'run the tests please'), { id: 'r' });
+			assert.deepStrictEqual(feeder.attributionFor(resource, 'run the tests please', true), { id: 'r' });
+			assert.strictEqual(feeder.attributionFor(resource, 'Sent by a command'), undefined, 'a send not from the composer takes nothing');
 			push([]);
-			assert.deepStrictEqual(feeder.attributionFor(resource, 'Run the tests again'), { id: 'r' });
+			assert.deepStrictEqual(feeder.attributionFor(resource, 'Run the tests again', true), { id: 'r' });
 			suggestions.submit.fire({ session: resource, requestId: 'x', text: 'Run the tests again', kind: 'send', fromSuggestion: { id: local } });
 			suggestions.taken.delete(resource);
-			assert.deepStrictEqual(feeder.attributionFor(resource, 'Run the tests again'), { id: 'r' });
-			assert.strictEqual(feeder.attributionFor(resource, 'Run the tests again'), undefined);
+			assert.deepStrictEqual(feeder.attributionFor(resource, 'x'), { id: 'r' });
+			assert.strictEqual(feeder.attributionFor(resource, 'x'), undefined);
 		});
+
+		test('a composer send\'s take goes with the turn of the chat request it became, however late it starts and whatever its words, and no other turn takes it', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+			const { resource, feeder, suggestions, push, fire } = setup();
+			push([suggestion('r', { text: 'Run the tests' })]);
+			fire({ state: 'accepted' });
+			const id = suggestions.getSuggestion(resource)!.id;
+			suggestions.submit.fire({ session: resource, requestId: 'request-1', text: 'Run the tests', kind: 'send', fromSuggestion: { id } });
+			// A queued or steering one carries its take on its pending message instead: a command that queues the same words later takes nothing.
+			suggestions.submit.fire({ session: resource, text: 'Run the tests', kind: 'queue', fromSuggestion: { id } });
+			suggestions.submit.fire({ session: resource, text: 'Run the tests', kind: 'steer', fromSuggestion: { id } });
+			await timeout(11_000);
+			assert.deepStrictEqual([feeder.attributionFor(resource, 'sent-by-a-command'), feeder.attributionFor(resource, 'queued-by-a-command'), feeder.attributionFor(resource, 'request-1'), feeder.attributionFor(resource, 'request-1')], [undefined, undefined, { id: 'r' }, undefined]);
+		}));
 
 		test('renders the steer and marks the session with its text, notifies of it, and reports each outcome', async () => {
 			const { resource, feeder, reports, drafts, notifications, push, attention } = setup();
@@ -443,7 +449,7 @@ suite('AgentHostNextActionPrediction', () => {
 			assert.deepStrictEqual(notifications, [{ body: 'text s1' }]);
 
 			drafts.reportSuggestedRequestShown(draft.id);
-			drafts.takeForEditing(draft.id, URI.parse('vscode-chat-input:composer'));
+			drafts.takeForEditing(draft.id);
 			assert.deepStrictEqual(reports.slice(-2), [{ suggestionId: 's1', action: 'shown' }, { suggestionId: 's1', action: 'accepted' }]);
 			// The runtime withdraws an edited steer from every client; here it stays the input's, with its id.
 			push([]);
@@ -561,7 +567,7 @@ suite('AgentHostNextActionPrediction', () => {
 			const local = setup();
 			local.addHost('remote');
 			local.push([suggestion('s1', { kind: 'steer' })]);
-			local.drafts.takeForEditing(local.drafts.getSuggestedRequests(local.resource)[0].id, URI.parse('vscode-chat-input:composer'));
+			local.drafts.takeForEditing(local.drafts.getSuggestedRequests(local.resource)[0].id);
 			// The host moves on to another steer while the user edits the first.
 			local.push([suggestion('s2', { kind: 'steer' })]);
 			const offered = local.attention.getAttention(local.resource)?.tooltip;
@@ -593,13 +599,13 @@ suite('AgentHostNextActionPrediction', () => {
 				local.fire({ state: 'shown', session: host.resource });
 			}
 			local.fire({ state: 'accepted' });
-			local.drafts.takeForEditing(local.drafts.getSuggestedRequests(remote.resource)[0].id, URI.parse('vscode-chat-input:composer'));
+			local.drafts.takeForEditing(local.drafts.getSuggestedRequests(remote.resource)[0].id);
 			assert.deepStrictEqual(hosts.map(host => host.reports.map(r => [r.suggestionId, r.action])), [
 				[['reply', 'shown'], ['reply', 'accepted']],
 				[['reply', 'shown'], ['steer', 'accepted']],
 			]);
-			assert.deepStrictEqual(hosts.map(host => host.feeder.attributionFor(host.resource, 'edited')), [{ id: 'reply' }, undefined]);
-			assert.strictEqual(remote.feeder.attributionFor(local.resource, 'edited'), undefined);
+			assert.deepStrictEqual(hosts.map(host => host.feeder.attributionFor(host.resource, 'edited', true)), [{ id: 'reply' }, undefined]);
+			assert.strictEqual(remote.feeder.attributionFor(local.resource, 'edited', true), undefined);
 			remote.push([]);
 			assert.deepStrictEqual(hosts.map(host => [local.suggestions.getSuggestion(host.resource)?.text, local.drafts.getSuggestedRequests(host.resource).length]), [['reply 0', 1], [undefined, 0]]);
 		}));

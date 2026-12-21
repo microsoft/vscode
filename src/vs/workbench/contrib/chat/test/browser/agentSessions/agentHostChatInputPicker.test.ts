@@ -2379,7 +2379,7 @@ suite('AgentHostChatInputPicker - resolveConfigChipValue', () => {
 				auto: getConfigPickerItemHover(SessionConfigKey.AutoApprove, { value: 'assisted', label: 'Assisted permissions', description: 'Evaluates risk before running tools' }, false),
 				bypass: getConfigPickerItemHover(SessionConfigKey.AutoApprove, { value: 'autoApprove', label: 'Allow all', description: 'Runs tool calls without asking' }, false),
 			}, {
-				auto: 'An LLM judge evaluates each tool call. Tools it doesn\'t approve require your approval.',
+				auto: 'An LLM judge evaluates each tool call. If it doesn\'t approve the call, you decide whether to run it.',
 				bypass: 'Copilot runs all tools without asking for approval.',
 			});
 		});

@@ -261,4 +261,37 @@ suite('Debug - Debugger', () => {
 		});
 		assert.deepStrictEqual(attributes![0].properties!['type'].enum, ['mock']);
 	});
+
+	test('configurationSnippets preserve snippet variables and escape launch variables by syntax', () => {
+		const snippetDebugger = new Debugger(adapterManager, {
+			...debuggerContribution,
+			configurationSnippets: [{
+				label: 'Mock',
+				body: {
+					name: '${1:Mock}',
+					program: '${command:pickProgram}',
+					args: ['${workspaceFolder}/${2:file}'],
+					choice: '${1|${workspaceFolder}/a,${workspaceFolder}/b|}',
+					default: '${1:${workspaceFolder}/app}',
+					filename: '${TM_FILENAME_BASE}',
+					year: '${CURRENT_YEAR}',
+					cwd: '^"\\${workspaceFolder}"',
+					port: 9229
+				}
+			}]
+		}, extensionDescriptor0, configurationService, testResourcePropertiesService, undefined!, undefined!, undefined!, undefined!, undefined!, new NullLogService());
+
+		const body = snippetDebugger.configurationSnippets![0].body;
+		assert.deepStrictEqual(body, {
+			name: '${1:Mock}',
+			program: '^"\\${command:pickProgram}"',
+			args: ['^"\\${workspaceFolder}/${2:file}"'],
+			choice: '${1|${workspaceFolder}/a,${workspaceFolder}/b|}',
+			default: '^"${1:\\${workspaceFolder\\}/app}"',
+			filename: '${TM_FILENAME_BASE}',
+			year: '${CURRENT_YEAR}',
+			cwd: '^"\\${workspaceFolder}"',
+			port: 9229
+		});
+	});
 });

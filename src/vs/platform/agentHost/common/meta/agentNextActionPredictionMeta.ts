@@ -10,13 +10,12 @@ export const NextActionSuggestionIdenticalMetaKey = 'copilot.nextActionSuggestio
 
 export interface INextActionSuggestionTake {
 	readonly id: string;
-	/** The message is exactly the suggestion's words, which the user didn't take: it applies the suggestion without accepting it. */
-	readonly identical?: true;
 }
 
 export function readNextActionSuggestion(meta: Readonly<Record<string, unknown>> | undefined): INextActionSuggestionTake | undefined {
 	const id = meta?.[NextActionSuggestionIdMetaKey];
-	return typeof id === 'string' && id ? { id, ...(meta?.[NextActionSuggestionIdenticalMetaKey] === true ? { identical: true } : {}) } : undefined;
+	// An older window marks a message that only matches the suggestion, untaken: that is the user's own.
+	return typeof id === 'string' && id && meta?.[NextActionSuggestionIdenticalMetaKey] !== true ? { id } : undefined;
 }
 
 export function withNextActionSuggestion(meta: Readonly<Record<string, unknown>> | undefined, take: INextActionSuggestionTake | undefined): Record<string, unknown> | undefined {
@@ -27,7 +26,7 @@ export function withNextActionSuggestion(meta: Readonly<Record<string, unknown>>
 		}
 		return Object.keys(rest).length ? rest : undefined;
 	}
-	return { ...rest, [NextActionSuggestionIdMetaKey]: take.id, ...(take.identical ? { [NextActionSuggestionIdenticalMetaKey]: true } : {}) };
+	return { ...rest, [NextActionSuggestionIdMetaKey]: take.id };
 }
 
 export const NextActionPredictionSourceMetaKey = 'copilot.source';

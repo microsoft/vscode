@@ -1598,6 +1598,7 @@ async function createAgentSession(disposables: DisposableStore, options?: {
 	/** Called the first time the session starts root work. */
 	onHistoryRewritten?: () => void;
 	onHostInstructionsDelivered?: () => void;
+	onDidAttachWrapper?: () => void;
 	/** The shared Computer Use permission setup the agent hands to the session. */
 	computerUsePermissionSetup?: () => CopilotComputerUsePermissionSetup | undefined;
 	/** The client's plugins, as `plugins.list` reports them. */
@@ -1718,7 +1719,7 @@ async function createAgentSession(disposables: DisposableStore, options?: {
 	let launchedRuntime: ICopilotSessionRuntime | undefined;
 	const logService = options?.logService ?? new NullLogService();
 	const sessionLauncher: ICopilotSessionLauncher = {
-		launch: async (_plan, runtime) => {
+		launch: async (plan, runtime) => {
 			const imageGenerationEnabled = rootValues[CopilotCliConfigKey.ImageGeneration] === true;
 			const imageGenerationWatermark = rootValues[CopilotCliConfigKey.ImageGenerationWatermark] === true;
 			options?.beforeLaunch?.(rootValues);
@@ -1731,8 +1732,7 @@ async function createAgentSession(disposables: DisposableStore, options?: {
 				await duringLaunch;
 			}
 			const wrapper = new CopilotSessionWrapper(mockSession as unknown as CopilotSession, options?.canvasRuntimeEnabled ?? true, options?.launchByokConfig ?? {}, imageGenerationEnabled, imageGenerationWatermark, undefined, true, true, options?.sessionTelemetryEnabled ?? true, rootValues[AgentHostMcpSkillsEnabledConfigKey] !== false, rootValues[AgentHostMcpConnectorsEnabledConfigKey] === true, logService);
-			// As the launcher leaves it when the runtime takes the default-off option.
-			wrapper.launchNextActionPrediction = { enabled: false };
+			wrapper.githubToken = plan.githubCredentials.usesStaticToken ? plan.githubCredentials.sdkSessionOptions.token : undefined;
 			return wrapper;
 		},
 		resolveByokSessionConfig: async () => options?.resolveByokSessionConfig?.() ?? {},
@@ -2044,6 +2044,7 @@ async function createAgentSession(disposables: DisposableStore, options?: {
 			shellManager: options?.shellManager,
 			clientSnapshot: options?.clientSnapshot,
 			onHistoryRewritten: options?.onHistoryRewritten,
+			onDidAttachWrapper: options?.onDidAttachWrapper,
 			onHostInstructionsDelivered: options?.onHostInstructionsDelivered,
 			builtinPluginDirectories: options?.builtinPluginDirectories,
 			getUserMcpServers: options?.getUserMcpServers ?? (options?.getUserMcpServerNames ? async () => Object.fromEntries(
@@ -4648,6 +4649,31 @@ suite('CopilotAgentSession', () => {
 			result: { success: true, copilotUserResolved: true },
 			updates: [{ credentials: { type: 'token', host: 'github.com', token: 'updated-token' } }],
 		});
+	});
+
+	test('a relaunched SDK session holds the token it launched with, not one its replaced session took later, and asks to be reconciled', async () => {
+		let attaches = 0;
+		const { session, mockSession } = await createAgentSession(disposables, { githubToken: 'T0', onDidAttachWrapper: () => attaches++ });
+		const setCredentials = mockSession.rpc.gitHubAuth.setCredentials;
+		const replacedSessionTakes = new DeferredPromise<void>();
+		let calls = 0;
+		mockSession.rpc.gitHubAuth.setCredentials = async params => {
+			if (calls++ === 0) {
+				await replacedSessionTakes.p;
+			}
+			return setCredentials(params);
+		};
+		const late = session.updateGitHubCredentials('github.com', 'T1');
+		session.markTelemetryRevocationRequiresRestart();
+		await session.revalidateTelemetryBeforeRegistration();
+		replacedSessionTakes.complete();
+		await late;
+		const held = session.heldGitHubToken;
+		// As the agent's reconcile does for each attached SDK session.
+		if (session.heldGitHubToken !== 'T1') {
+			await session.updateGitHubCredentials('github.com', 'T1');
+		}
+		assert.deepStrictEqual({ attaches, held, updates: mockSession.gitHubCredentialUpdates.map(update => update.credentials?.token), now: session.heldGitHubToken }, { attaches: 2, held: 'T0', updates: ['T1', 'T1'], now: 'T1' });
 	});
 
 	test('a session signed in with a Microsoft account takes no GitHub token replacement', async () => {
@@ -11256,8 +11282,8 @@ suite('CopilotAgentSession', () => {
 	});
 
 	suite('Chronicle commands', () => {
-		async function createChronicleSession() {
-			const context = await createAgentSession(disposables);
+		async function createChronicleSession(telemetryService?: ITelemetryService) {
+			const context = await createAgentSession(disposables, { telemetryService });
 			context.mockSession.commandListResult = {
 				commands: [{
 					name: 'chronicle',
@@ -11319,7 +11345,7 @@ suite('CopilotAgentSession', () => {
 		});
 
 		test('completes /chronicle reindex without sending a model prompt', async () => {
-			const { session, mockSession, signals } = await createChronicleSession();
+			const { session, mockSession, signals } = await createChronicleSession(new CapturingTelemetryService());
 			mockSession.commandInvokeResult = { kind: 'text', text: 'Session store reindexed.' };
 
 			await session.send('/chronicle reindex', undefined, 'turn-chronicle');
@@ -11337,6 +11363,37 @@ suite('CopilotAgentSession', () => {
 				completed: ['turn-chronicle'],
 			});
 		});
+
+		for (const [prompt, revokeDuringLookup] of [
+			['/chronicle reindex', false],
+			['/CHRONICLE\t reindex --extra', false],
+			['/chronicle reindex', true],
+		] as const) {
+			test(`blocks ${JSON.stringify(prompt)} ${revokeDuringLookup ? 'if consent is revoked during command lookup' : 'when usage telemetry is off'}`, async () => {
+				const telemetry = new CapturingTelemetryService();
+				const { session, mockSession, signals } = await createChronicleSession(telemetry);
+				if (revokeDuringLookup) {
+					mockSession.onCommandList = () => { telemetry.telemetryLevel = TelemetryLevel.NONE; };
+				} else {
+					telemetry.telemetryLevel = TelemetryLevel.NONE;
+				}
+
+				await session.send(prompt, undefined, 'turn-chronicle');
+
+				assert.deepStrictEqual({
+					invocations: mockSession.commandInvokeCalls,
+					sends: mockSession.sendRequests,
+					responses: getActions(signals).filter(a => a.type === ActionType.ChatResponsePart)
+						.map(a => a.part.kind === ResponsePartKind.Markdown ? a.part.content : a.part.kind),
+					completed: getActions(signals).filter(a => a.type === ActionType.ChatTurnComplete).map(a => a.turnId),
+				}, {
+					invocations: [],
+					sends: [],
+					responses: ['Session reindexing is unavailable when usage telemetry is off because it can upload past sessions to GitHub.'],
+					completed: ['turn-chronicle'],
+				});
+			});
+		}
 
 		test('surfaces Chronicle failures instead of sending the command as a prompt', async () => {
 			const { session, mockSession } = await createChronicleSession();
@@ -20946,6 +21003,19 @@ Use the attached image as context.
 			assert.deepStrictEqual(labels, ['Answered by your assistant: stdout']);
 		});
 
+		test('an answer whose record is marked predicted is labeled once: by its record when its call shows no tool events, as in a staged Fusion pass, else by its completion', async () => {
+			const { session, mockSession, signals, waitForSignal } = await createAgentSession(disposables, { nextActionPrediction: disposables.add(new CopilotNextActionPredictionHub()) });
+			session.resetTurnState('turn-ask');
+			const record = (toolCallId: string, answer: string) => mockSession.fire('human_response.recorded', { actor: 'host_automation', requestId: toolCallId, toolCallId, predicted: true, response: { responseKind: 'user_input', question: 'stdout or stderr?', answer, wasFreeform: true } } as SessionEventPayload<'human_response.recorded'>['data']);
+			record('staged', 'stdout');
+			mockSession.fire('tool.execution_start', { toolCallId: 'kept', toolName: 'ask_user', arguments: { question: 'stdout or stderr?' } } as SessionEventPayload<'tool.execution_start'>['data']);
+			record('kept', 'stderr');
+			mockSession.fire('tool.execution_complete', { toolCallId: 'kept', success: true, result: { content: 'User responded: stderr' }, toolTelemetry: { properties: { predicted: 'true' } } } as SessionEventPayload<'tool.execution_complete'>['data']);
+			const labels = () => getActions(signals).flatMap(a => a.type === ActionType.ChatResponsePart && a.part.kind === ResponsePartKind.SystemNotification ? [a.part.content] : []);
+			await waitForSignal(() => labels().length === 2);
+			assert.deepStrictEqual(labels(), ['Answered by your assistant: stdout', 'Answered by your assistant: stderr']);
+		});
+
 		test('the offers the runtime published while the session launched, as a resume restores them, reach the windows', async () => {
 			const hub = disposables.add(new CopilotNextActionPredictionHub());
 			const published: IAgentNextActionPredictionChange[] = [];
@@ -20965,6 +21035,7 @@ Use the attached image as context.
 			const hub = disposables.add(new CopilotNextActionPredictionHub());
 			const order: string[] = [];
 			const { session } = await createAgentSession(disposables, {
+				githubToken: 'token',
 				nextActionPrediction: hub,
 				configureMockSession: value => {
 					// The runtime has not answered the reports yet.
@@ -20989,6 +21060,7 @@ Use the attached image as context.
 			const hub = disposables.add(new CopilotNextActionPredictionHub());
 			const updates: unknown[] = [];
 			const { session } = await createAgentSession(disposables, {
+				githubToken: 'token',
 				nextActionPrediction: hub,
 				configureMockSession: value => {
 					const update = value.rpc.options.update;
@@ -21010,7 +21082,155 @@ Use the attached image as context.
 			await timeout(0);
 			configuration.updateRootConfig({ [AgentHostNextActionPredictionEnabledConfigKey]: false, [AgentHostNextActionPredictionHarnessApplySteersConfigKey]: false });
 			await timeout(0);
-			assert.deepStrictEqual(updates, [{ enabled: true, applySteers: true }, { enabled: false }, { enabled: true }, { enabled: false, applySteers: false }]);
+			assert.deepStrictEqual(updates, [
+				{ enabled: false, workIq: false, answerQuestions: false, applySteers: false, suggestReplies: true, suggestSteers: true, suggestRedrafts: true, suggestAnswers: true, suggestPlanReviews: true },
+				{ enabled: true, applySteers: true }, { enabled: false }, { enabled: true }, { enabled: false, applySteers: false },
+			]);
+		});
+
+		suite('Next Action Prediction options follow the runtime session\'s GitHub credential', () => {
+			const optionsUpdates = (calls: unknown[], hold?: () => Promise<void> | undefined) => (value: MockCopilotSession) => {
+				const update = value.rpc.options.update;
+				value.rpc.options.update = async params => {
+					if (params.execution) {
+						calls.push({ options: params.execution.nextActionPrediction });
+						await hold?.();
+					}
+					return update(params);
+				};
+			};
+			const recordCredentials = (mockSession: MockCopilotSession, calls: unknown[], replacedSessionTakes?: Promise<void>) => {
+				const setCredentials = mockSession.rpc.gitHubAuth.setCredentials;
+				let credentialCalls = 0;
+				mockSession.rpc.gitHubAuth.setCredentials = async params => {
+					calls.push({ credential: params.credentials?.token });
+					if (credentialCalls++ === 0) {
+						await replacedSessionTakes;
+					}
+					return setCredentials(params);
+				};
+			};
+			const off = { enabled: false, workIq: false, answerQuestions: false, applySteers: false, suggestReplies: true, suggestSteers: true, suggestRedrafts: true, suggestAnswers: true, suggestPlanReviews: true };
+
+			test('a session starts, and sends its first message, only once the runtime session has the options', async () => {
+				const calls: unknown[] = [];
+				const optionsTaken = new DeferredPromise<void>();
+				let initialized = false;
+				const created = createAgentSession(disposables, {
+					githubToken: 'token',
+					nextActionPrediction: disposables.add(new CopilotNextActionPredictionHub()),
+					configureMockSession: value => {
+						optionsUpdates(calls, () => optionsTaken.p)(value);
+						const send = value.send.bind(value);
+						value.send = async request => { calls.push('send'); return send(request); };
+					},
+				}).then(rig => { initialized = true; return rig; });
+				await timeout(100);
+				const whileOptionsPending = initialized;
+				optionsTaken.complete();
+				const { session } = await created;
+				await session.send('hello', undefined, 'turn-1');
+				assert.deepStrictEqual({ whileOptionsPending, calls }, { whileOptionsPending: false, calls: [{ options: off }, 'send'] });
+			});
+
+			test('sends the options at attach only to a runtime session that holds its credential', () => runWithFakedTimers({}, async () => {
+				const provider = disposables.add(new CopilotGitHubCredentials());
+				provider.update('token', 3600);
+				const scoped = (expiresAt: number | undefined) => CopilotGitHubSessionCredentials.fromCredential({ resource: 'https://api.github.com', token: 'scoped', expiresAt, revision: 1 });
+				const byokProvider = { name: 'private-provider', type: 'openai' as const, wireApi: 'responses' as const, baseUrl: 'http://127.0.0.1:1/v/private-provider', bearerToken: 'nonce.test-session-1' };
+				const rows: Record<string, Parameters<typeof createAgentSession>[1]> = {
+					'static token': { githubToken: 'token' },
+					'provider': { githubCredentials: CopilotGitHubSessionCredentials.fromProvider(provider) },
+					'usable scoped credential': { githubCredentials: scoped(undefined) },
+					'Microsoft account': { githubCredentials: CopilotGitHubSessionCredentials.fromClientAuthentication(undefined), accountContext: { kind: 'ready' } as CopilotSessionLaunchPlan['accountContext'] },
+					'Enterprise, client signed in with the token': { githubCredentials: CopilotGitHubSessionCredentials.fromClientAuthentication('token', 'token') },
+					'no token': {},
+					'scoped credential that expired while launching': { githubCredentials: scoped(Date.now() + 1_000), duringLaunch: () => timeout(1_001) },
+					'Enterprise, client signed in with another token': { githubCredentials: CopilotGitHubSessionCredentials.fromClientAuthentication('token', 'old') },
+					'Enterprise, client started signed out': { githubCredentials: CopilotGitHubSessionCredentials.fromClientAuthentication('token', undefined) },
+					'BYOK without a token': { launchByokConfig: { providers: [byokProvider], models: [{ id: 'model', provider: byokProvider.name }] } },
+				};
+				const sent: Record<string, boolean> = {};
+				for (const [row, options] of Object.entries(rows)) {
+					const calls: unknown[] = [];
+					await createAgentSession(disposables, { ...options, nextActionPrediction: disposables.add(new CopilotNextActionPredictionHub()), configureMockSession: optionsUpdates(calls) });
+					sent[row] = calls.length > 0;
+				}
+				assert.deepStrictEqual(sent, Object.fromEntries(Object.keys(rows).map((row, index) => [row, index < 5])));
+			}));
+
+			test('a credential a replaced runtime session took late sends no options to its replacement, which gets them once it takes its own', async () => {
+				const calls: unknown[] = [];
+				const { session, mockSession } = await createAgentSession(disposables, { nextActionPrediction: disposables.add(new CopilotNextActionPredictionHub()), configureMockSession: optionsUpdates(calls) });
+				const replacedSessionTakes = new DeferredPromise<void>();
+				recordCredentials(mockSession, calls, replacedSessionTakes.p);
+				const late = session.updateGitHubCredentials('github.com', 'token');
+				session.markTelemetryRevocationRequiresRestart();
+				await session.revalidateTelemetryBeforeRegistration();
+				replacedSessionTakes.complete();
+				await late;
+				const beforeItsOwn = [...calls];
+				await session.updateGitHubCredentials('github.com', 'token');
+				assert.deepStrictEqual({ beforeItsOwn, calls }, { beforeItsOwn: [{ credential: 'token' }], calls: [{ credential: 'token' }, { credential: 'token' }, { options: off }] });
+			});
+
+			test('a runtime session attached while its replaced one still updates the options asks for its credential only once its own options are bound', async () => {
+				const calls: unknown[] = [];
+				let hold: Promise<void> | undefined;
+				let attaches = 0;
+				let session: CopilotAgentSession | undefined;
+				let reconciled: Promise<unknown> | undefined;
+				const hub = disposables.add(new CopilotNextActionPredictionHub());
+				const rig = await createAgentSession(disposables, {
+					githubToken: 'T0',
+					nextActionPrediction: hub,
+					configureMockSession: value => {
+						optionsUpdates(calls, () => hold)(value);
+						(value.rpc.nextActionPrediction as { updateInput(request: { text?: string }): Promise<void> }).updateInput = async request => { calls.push({ input: request.text }); };
+					},
+					onSessionCreated: created => session = created,
+					// As the agent's reconcile does for an attached runtime session holding an older token.
+					onDidAttachWrapper: () => {
+						if (attaches++ === 1) {
+							reconciled = session!.updateGitHubCredentials('github.com', 'T1');
+						}
+					},
+				});
+				recordCredentials(rig.mockSession, calls);
+				const oldUpdate = new DeferredPromise<void>();
+				hold = oldUpdate.p;
+				rig.setRootValue(AgentHostNextActionPredictionEnabledConfigKey, true);
+				rig.fireRootConfigChange();
+				await timeout(0);
+				hold = undefined;
+				// A draft the replaced runtime session would send again once its update lands.
+				const chat = rig.session.chatChannelUri;
+				hub.updatePresence('w', [{ chat: chat.toString(), clientFocused: true, sessionVisible: true, inputFocused: true, shareClientData: true }]);
+				hub.updateInput(chat, 'w', { kind: 'composer', text: 'then update the docs' });
+				const interestEntered = new DeferredPromise<void>();
+				const interest = new DeferredPromise<void>();
+				rig.mockSession.registerEventInterestGate = interest.p;
+				rig.mockSession.onRegisterEventInterest = () => { void interestEntered.complete(); };
+				rig.session.markTelemetryRevocationRequiresRestart();
+				const relaunched = rig.session.revalidateTelemetryBeforeRegistration();
+				try {
+					await interestEntered.p;
+					const attachesDuringGap = attaches;
+					await interest.complete();
+					await relaunched;
+					const credentialTaken = await raceTimeout(reconciled!.then(() => true), 100) ?? false;
+					await oldUpdate.complete();
+					await timeout(0);
+					assert.deepStrictEqual({ attachesDuringGap, credentialTaken, calls }, {
+						attachesDuringGap: 1,
+						credentialTaken: true,
+						calls: [{ options: off }, { options: { enabled: true } }, { input: 'then update the docs' }, { credential: 'T1' }, { options: { ...off, enabled: true } }, { input: 'then update the docs' }],
+					});
+				} finally {
+					await interest.complete();
+					await oldUpdate.complete();
+				}
+			});
 		});
 
 		test('does not flip turns for subagent user messages', async () => {

@@ -122,9 +122,64 @@ const KEY_ELEMENT_HOVER_COMPUTED_STYLE_PROPERTIES = [
 	'background-color'
 ];
 
+/**
+ * Appends the container for an attachment pill's actions, which show while the pill is hovered or focused,
+ * or while its host marks it with `chat-attachment-pin-actions`, see {@link updateChatAttachmentActions}.
+ */
+export function appendChatAttachmentActions(element: HTMLElement, store: DisposableStore): HTMLElement {
+	element.classList.add('chat-attachment-has-actions');
+	const actions = dom.append(element, $('span.chat-attachment-actions'));
+	store.add(dom.addDisposableListener(element, dom.EventType.MOUSE_ENTER, () => updateChatAttachmentActions(element, true)));
+	store.add(dom.addDisposableListener(element, dom.EventType.FOCUS_IN, () => updateChatAttachmentActions(element, true)));
+	store.add(dom.addDisposableListener(element, dom.EventType.MOUSE_LEAVE, () => updateChatAttachmentActions(element)));
+	store.add(dom.addDisposableListener(element, dom.EventType.FOCUS_OUT, () => updateChatAttachmentActions(element)));
+	return actions;
+}
+
+/**
+ * Shows the actions of an attachment pill while it is hovered, focused or pinned, and hides them otherwise.
+ */
+export function updateChatAttachmentActions(element: HTMLElement, show = false): void {
+	show ||= element.matches(':hover') || dom.isAncestorOfActiveElement(element) || element.classList.contains('chat-attachment-pin-actions');
+	if (show === element.classList.contains('chat-attachment-show-actions')) {
+		return;
+	}
+	if (show) {
+		// The pill keeps its width while it shows its actions, so it doesn't wrap to the next row away from the pointer.
+		// Its label is shortened to make room for them instead.
+		element.style.setProperty('--chat-attachment-width', dom.getWindow(element).getComputedStyle(element).width);
+		element.classList.add('chat-attachment-show-actions');
+	} else {
+		element.classList.remove('chat-attachment-show-actions');
+		element.style.removeProperty('--chat-attachment-width');
+	}
+}
+
+/**
+ * Adds an action button before the actions that the container already has. Actions are not tab stops.
+ */
+export function addChatAttachmentAction(actions: HTMLElement, store: DisposableStore, className: string, title: string, icon: ThemeIcon): Button {
+	const button = store.add(new Button(actions, {
+		supportIcons: true,
+		hoverDelegate: store.add(createInstantHoverDelegate()),
+		title,
+	}));
+	actions.prepend(button.element);
+	button.element.classList.add('chat-attachment-action', className);
+	button.element.tabIndex = -1;
+	button.icon = icon;
+	return button;
+}
+
 abstract class AbstractChatAttachmentWidget extends Disposable {
 	public readonly element: HTMLElement;
 	public readonly label: IResourceLabel;
+
+	private _actions: HTMLElement | undefined;
+	protected get actions(): HTMLElement {
+		this._actions ??= appendChatAttachmentActions(this.element, this._store);
+		return this._actions;
+	}
 
 	private readonly _onDidDelete: event.Emitter<Event> = this._register(new event.Emitter<Event>());
 	get onDidDelete(): event.Event<Event> {
@@ -190,14 +245,7 @@ abstract class AbstractChatAttachmentWidget extends Disposable {
 
 		this._hasClearButton = true;
 
-		const clearButton = new Button(this.element, {
-			supportIcons: true,
-			hoverDelegate: createInstantHoverDelegate(),
-			title: localize('chat.attachment.clearButton', "Remove from context")
-		});
-		clearButton.element.tabIndex = -1;
-		clearButton.icon = Codicon.closeCompact;
-		this._register(clearButton);
+		const clearButton = addChatAttachmentAction(this.actions, this._store, 'chat-attachment-remove', localize('chat.attachment.clearButton', "Remove from context"), Codicon.closeCompact);
 		this._register(event.Event.once(clearButton.onDidClick)((e) => {
 			this._onDidDelete.fire(e);
 		}));
@@ -525,6 +573,7 @@ export interface IChatImageBase64Data {
 }
 
 export class ImageAttachmentWidget extends AbstractChatAttachmentWidget {
+	readonly canOpen: boolean;
 
 	constructor(
 		resource: URI | undefined,
@@ -557,6 +606,7 @@ export class ImageAttachmentWidget extends AbstractChatAttachmentWidget {
 		const canPreview = (!!resource || !!imageData) && configurationService.getValue<boolean>(ChatConfiguration.ImageCarouselEnabled);
 		const clickMarksUp = !canPreview && !resource && !!options.markUp;
 		const clickOffersMarkUp = canPreview && !!options.markUp;
+		this.canOpen = canPreview || !!resource || clickMarksUp;
 		let ariaLabel: string;
 		if (omittedState === OmittedState.Full && modelName && !modelSupportsVision(currentLanguageModel)) {
 			ariaLabel = localize('chat.unsupportedImageAttachment', "Image not sent because {0} does not support images: {1}", modelName, attachment.name);
@@ -621,8 +671,7 @@ export class ImageAttachmentWidget extends AbstractChatAttachmentWidget {
 		}
 
 		// Wire up click + keyboard (Enter/Space) open handlers
-		const canOpenCarousel = !!imageData && configurationService.getValue<boolean>(ChatConfiguration.ImageCarouselEnabled);
-		if (clickMarksUp || canOpenCarousel || resource) {
+		if (this.canOpen) {
 			this.element.style.cursor = 'pointer';
 			this._register(registerOpenEditorListeners(this.element, async () => {
 				await clickHandler();
@@ -790,19 +839,11 @@ export class ImageAttachmentWidget extends AbstractChatAttachmentWidget {
 	}
 
 	/**
-	 * Ends the pill with a Mark Up button, as the remove button starts it, which marks up the image right away. Like the
-	 * remove button, it is no tab stop: Enter on the pill opens the Images Preview, where the image can be marked up too.
+	 * Adds a direct Mark Up action. Like Remove, it is not a tab stop:
+	 * Enter on the pill opens Images Preview, which has its own Mark Up action.
 	 */
 	private attachMarkUpButton(markUp: () => Promise<void>): void {
-		const markUpButton = this._register(new Button(this.element, {
-			supportIcons: true,
-			hoverDelegate: this._register(createInstantHoverDelegate()),
-			title: localize('chat.attachment.markUpButton', "Mark Up")
-		}));
-		this.element.classList.add('can-mark-up');
-		markUpButton.element.classList.add('chat-attached-context-mark-up-button');
-		markUpButton.element.tabIndex = -1;
-		markUpButton.icon = Codicon.editCompact;
+		const markUpButton = addChatAttachmentAction(this.actions, this._store, 'chat-attached-context-mark-up-button', localize('chat.attachment.markUpButton', "Mark Up"), Codicon.editCompact);
 		let markingUp = false;
 		this._register(markUpButton.onDidClick(async e => {
 			e.preventDefault();

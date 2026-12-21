@@ -87,7 +87,7 @@ import { ICustomViewService, ICustomViewDescriptor } from '../../workbench/contr
 import { ICustomViewGridPartService } from '../services/customView/browser/customViewGridPartService.js';
 import { ISessionsSetUpService } from './sessionsSetUpService.js';
 import { AGENTS_FLOATING_PANEL_GAP } from '../../workbench/contrib/sessions/common/layoutConstants.js';
-import { DetailsPosition, SESSION_ACTIVITY_BAR_FIXED_COLUMN_SETTING } from '../../workbench/contrib/sessions/common/sessionConfig.js';
+import { DetailsPosition, SESSION_ACTIVITY_BAR_FIXED_COLUMN_SETTING, SessionsListAutoHide } from '../../workbench/contrib/sessions/common/sessionConfig.js';
 import { observableConfigValue } from '../../platform/observable/common/platformObservableUtils.js';
 import { logSettingExperimentTrigger } from '../../platform/telemetry/common/experimentTrigger.js';
 import { IThemeService } from '../../platform/theme/common/themeService.js';
@@ -168,8 +168,10 @@ interface IPartSizesState {
 	editor?: number;
 	auxiliaryBarHeight?: number;
 	panel?: number;
-	/** The chat's share of the width it shares with the side pane, as the user last set it while the Sessions list auto-hid. */
+	/** The chat's share of the width it shares with the side pane, as the user last dragged it while the Sessions list auto-hid. */
 	sidePaneChatShare?: number;
+	/** Whether the user last chose the side pane's panel stop, rather than the editor stop or a width they dragged. */
+	sidePanePanelStop?: boolean;
 }
 
 /** Opaque per-transition capture returned by `Workbench._prepareSideBarResize`. */
@@ -189,6 +191,36 @@ export interface ISidePaneToggleEvent {
 
 type AgentPanelAlignment = 'center' | 'justify';
 
+/**
+ * A stop of the side pane beside the chat, named by its width: narrow at the panel stop, which suits Details, and wide
+ * at the editor stop, which suits editor content.
+ */
+export type SidePaneWidth = 'wide' | 'narrow';
+
+export interface ISidePaneToggleOptions {
+	/** Whether reopening a side pane that closed while its editor area was maximized maximizes it again. Defaults to true. */
+	readonly restoreMaximized?: boolean;
+	/**
+	 * The stop that a closed side pane opens at, as {@link IAgentWorkbenchLayoutService.setSidePaneWidth} moves it there.
+	 * The Sessions list makes room for the side pane at that stop.
+	 */
+	readonly stop?: SidePaneWidth;
+}
+
+/** A change of the Sessions list or the side pane that the other can follow, as `sessions.sidePane.autoHideSessionsList` links them. */
+export type LinkedLayoutChange =
+	| 'showSessionsList'
+	| 'hideSessionsList'
+	| 'openSidePane'
+	| 'openSidePaneAtPanelStop'
+	| 'openSidePaneAtEditorStop'
+	| 'moveSidePaneToPanelStop'
+	| 'moveSidePaneToEditorStop'
+	| 'closeSidePane';
+
+/** What the other of the Sessions list and the side pane does along with a {@link LinkedLayoutChange}. */
+export type LinkedLayoutEffect = 'hideSessionsList' | 'showSessionsList' | 'narrowSidePane' | 'widenSidePane' | 'closeSidePane' | 'reopenSidePane';
+
 //#endregion
 
 export interface IAgentWorkbenchLayoutService extends IWorkbenchLayoutService, IDockedEditorLayout {
@@ -199,10 +231,11 @@ export interface IAgentWorkbenchLayoutService extends IWorkbenchLayoutService, I
 	readonly onDidChangeAuxiliaryBarFloating: Event<boolean>;
 
 	/**
-	 * Sets whether a user opening the side pane hides the Sessions list and widens the side pane.
-	 * A Sessions list hidden this way shows again when the side pane closes, even after this is turned off.
+	 * Sets how a user opening the side pane and showing the Sessions list make room for each other, as
+	 * {@link SessionsListAutoHide} describes. A Sessions list hidden this way shows again when the side pane closes, even
+	 * after this is set to `never`.
 	 */
-	setAutoHideSessionsList(enabled: boolean): void;
+	setAutoHideSessionsList(mode: SessionsListAutoHide): void;
 
 	isEditorMaximized(): boolean;
 	setEditorMaximized(maximized: boolean): void;
@@ -224,17 +257,45 @@ export interface IAgentWorkbenchLayoutService extends IWorkbenchLayoutService, I
 	 * are never revealed, and a maximized desktop editor collapses fully.
 	 * Returns whether the side pane is now visible.
 	 */
-	toggleSidePane(): boolean;
+	toggleSidePane(options?: ISidePaneToggleOptions): boolean;
 
 	/** Hides the side pane as one semantic transition. */
 	hideSidePane(): void;
 
 	/**
 	 * Toggles the Sessions list as a user action and returns whether it is now visible. While the Sessions list
-	 * auto-hides for the side pane, showing it closes the side pane, and hiding it again reopens a side pane that
-	 * showing it closed.
+	 * auto-hides for the side pane, showing it makes room by closing the side pane, or in the adaptive link by narrowing
+	 * it to its panel stop or leaving it where the chat keeps enough width; hiding it again reopens or widens the side
+	 * pane that showing it closed or narrowed.
 	 */
 	toggleSessionsList(): boolean;
+
+	/**
+	 * What `change` also does to the other of the Sessions list and the side pane in the current layout, if anything, so
+	 * that the controls making it can say so.
+	 */
+	getLinkedLayoutEffect(change: LinkedLayoutChange): LinkedLayoutEffect | undefined;
+
+	/**
+	 * Which of its two stops the side pane is nearer. At the panel stop, it is as wide as its Details when it shows only
+	 * Details, or as narrow as its editor content allows. At the editor stop, the chat keeps the share of their width that
+	 * the user last dragged while it is less than half and leaves the stops apart, else 30% and at least 420px. Undefined while
+	 * the side pane is closed or maximized, or the two stops are too close.
+	 */
+	getSidePaneWidth(): SidePaneWidth | undefined;
+
+	/**
+	 * Moves the side pane to one of its two stops, as {@link getSidePaneWidth} describes. Later openings keep the choice:
+	 * the panel stop as such, and the editor stop at its automatic width, which a width that the user dragged no longer moves.
+	 */
+	setSidePaneWidth(width: SidePaneWidth): void;
+
+	/**
+	 * Whether opening the closed side pane can give it either stop of {@link getSidePaneWidth}: the stops are not too
+	 * close for what it reopens with and the width it will share with the chat. Session layouts can still change what
+	 * shows once it opens.
+	 */
+	canOpenSidePaneAtEitherWidth(): boolean;
 
 	captureSidePaneComposition(): ISidePaneState;
 
@@ -308,7 +369,11 @@ export interface IDockedEditorLayout {
 	setDockedAuxiliaryBarWidth(width: number): void;
 	getDockedAuxiliaryBarHeight(): number;
 	setDockedAuxiliaryBarHeight(height: number): void;
-	/** Returns the preferred editor-part width for an outer sash reset. */
+	/**
+	 * Resets the side pane's boundary with the chat, as double-clicking it does: where Swap Chat and Side Panel Widths is
+	 * available and the side pane has its two stops, moves it to the other stop, as the command does. Returns the
+	 * editor-part width that the grid resizes it to.
+	 */
 	getPreferredEditorPartWidth(): number | undefined;
 }
 
@@ -538,13 +603,33 @@ export abstract class Workbench extends Disposable implements IAgentWorkbenchLay
 	protected _hasAppliedInitialEditorSplit = false;
 	private _sidePaneStateBeforeHide: ISidePaneState | undefined;
 	private _restoreSidePaneEditorMaximizedOnShow = false;
-	protected _autoHideSessionsList = false;
+	protected _sessionsListAutoHide: SessionsListAutoHide = 'never';
 	/** Whether the Sessions list is hidden only because the side pane opened, so it shows again when the side pane closes. */
-	private _sidebarHiddenForSidePane = false;
+	protected _sidebarHiddenForSidePane = false;
 	private _updatingSidebarForSidePane = false;
-	/** Whether the side pane is closed only because the user showed the Sessions list, so it reopens when the list hides again. */
+	/**
+	 * Whether the side pane is closed only because the Sessions list took its place, as the user showed the list or
+	 * closing the side pane showed it, so it reopens when the list hides again.
+	 */
 	private _sidePaneHiddenForSidebar = false;
+	/**
+	 * The editor node width of a side pane that showing the Sessions list narrowed to its panel stop (`to`), and the width
+	 * it had before (`from`), which hiding the list again restores. Only the adaptive link narrows the side pane.
+	 */
+	protected _sidePaneNarrowedForSidebar: { readonly from: number; readonly to: number } | undefined;
+	/** While Details hide, editor content that their hiding reveals waits to fit the side pane until they are gone. */
+	private _deferringSidePaneEditorContentFit = false;
+	/** The stop that the side pane that is opening goes to, which the Sessions list makes room for. */
+	private _sidePaneOpeningStop: SidePaneWidth | undefined;
 	private _togglingSessionsList = false;
+	/** The Sessions list width when the side pane last started to open from closed, before revealing it could squeeze the list. */
+	private _sidebarWidthBeforeSidePaneReveal: number | undefined;
+	/**
+	 * The width the user gave the Sessions list while it is hidden only because the side pane opened. In a single row, as
+	 * with the center panel alignment, the opening side pane shrinks the chat and then the Sessions list before it hides,
+	 * so the grid would show the list again at the squeezed width.
+	 */
+	private _sidebarWidthHiddenForSidePane: number | undefined;
 	protected readonly _defaultSidePaneState: ISidePaneState = { editor: true, auxiliaryBar: true };
 
 	private readonly restoredPromise = new DeferredPromise<void>();
@@ -573,7 +658,7 @@ export abstract class Workbench extends Disposable implements IAgentWorkbenchLay
 	private customViewGridPartService!: ICustomViewGridPartService;
 	private instantiationService!: IInstantiationService;
 	private storageService!: IStorageService;
-	private configurationService!: IConfigurationService;
+	protected configurationService!: IConfigurationService;
 	private telemetryService!: ITelemetryService;
 
 	//#endregion
@@ -1007,13 +1092,14 @@ export abstract class Workbench extends Disposable implements IAgentWorkbenchLay
 		}
 
 		const sizes: IPartSizesState = {
-			sidebar: this._persistedGridViewSize(this.sideBarPartView, 'width', this.partVisibility.sidebar),
+			sidebar: this._sidebarWidthHiddenForSidePane ?? this._persistedGridViewSize(this.sideBarPartView, 'width', this.partVisibility.sidebar),
 			auxiliaryBar: this._persistedGridViewSize(this.auxiliaryBarPartView, 'width', this._effectiveVisible(Parts.AUXILIARYBAR_PART)),
 			sessions: this._persistedGridViewSize(this.sessionsPartView, 'width', this._effectiveVisible(Parts.SESSIONS_PART)),
 			editor: editorWidth,
 			auxiliaryBarHeight: this.agentWorkbenchLayout === AgentWorkbenchLayout.Desktop ? this.getDockedAuxiliaryBarHeight() : undefined,
 			panel: this._persistedGridViewSize(this.panelPartView, 'height', this._effectiveVisible(Parts.PANEL_PART)),
 			sidePaneChatShare: this._savedPartSizes.sidePaneChatShare,
+			sidePanePanelStop: this._savedPartSizes.sidePanePanelStop,
 		};
 
 		this.storageService.store(Workbench._PART_SIZES_KEY, JSON.stringify(sizes), StorageScope.WORKSPACE, StorageTarget.MACHINE);
@@ -1043,6 +1129,9 @@ export abstract class Workbench extends Disposable implements IAgentWorkbenchLay
 		// grid descriptor so editor/sidebar/auxbar/panel restore to their previous
 		// dimensions across reloads.
 		this._savedPartSizes = this._loadPartSizes(storageService);
+		if (this._sidebarHiddenForSidePane) {
+			this._sidebarWidthHiddenForSidePane = this._savedPartSizes.sidebar;
+		}
 		if (this._savedPartSizes.auxiliaryBar !== undefined) {
 			this._restoreAuxiliaryBarWidth(this._savedPartSizes.auxiliaryBar);
 		}
@@ -1269,11 +1358,16 @@ export abstract class Workbench extends Disposable implements IAgentWorkbenchLay
 			return;
 		}
 
-		if (this._isEditorPartAtDefaultWidth) {
+		if (this._isEditorPartAtDefaultWidth || this._isSidePaneMinimumWidthAStop()) {
 			return;
 		}
 
 		this._restoreMinimizedPartOnActivation(this.editorPartView, this.sessionsPartView);
+	}
+
+	/** Whether the side pane rests at its minimum width as a stop, which activating it there keeps instead of widening it. */
+	protected _isSidePaneMinimumWidthAStop(): boolean {
+		return false;
 	}
 
 	private _restoreMinimizedPartOnActivation(target: ISerializableView, sibling: ISerializableView): void {
@@ -2649,7 +2743,22 @@ export abstract class Workbench extends Disposable implements IAgentWorkbenchLay
 		return editor || auxiliaryBar;
 	}
 
-	toggleSidePane(): boolean {
+	toggleSidePane(options?: ISidePaneToggleOptions): boolean {
+		const stop = options?.stop && !this.isSidePaneVisible() ? options.stop : undefined;
+		this._sidePaneOpeningStop = stop;
+		let visible: boolean;
+		try {
+			visible = this._toggleSidePaneComposition(options);
+		} finally {
+			this._sidePaneOpeningStop = undefined;
+		}
+		if (stop && visible) {
+			this.setSidePaneWidth(stop);
+		}
+		return visible;
+	}
+
+	private _toggleSidePaneComposition(options: ISidePaneToggleOptions | undefined): boolean {
 		const sidePaneHadFocus = this.hasFocus(Parts.EDITOR_PART) || this.hasFocus(Parts.AUXILIARYBAR_PART);
 		const stateBeforeToggle = this._getSidePaneState();
 		const editorWasMaximized = this.isEditorMaximized();
@@ -2690,16 +2799,20 @@ export abstract class Workbench extends Disposable implements IAgentWorkbenchLay
 			if (visible) {
 				const restoreEditorMaximized = this._restoreSidePaneEditorMaximizedOnShow;
 				this._restoreSidePaneEditorMaximizedOnShow = false;
-				if (restoreEditorMaximized) {
+				if (restoreEditorMaximized && options?.restoreMaximized !== false) {
 					this.setEditorMaximized(true);
 				}
 			}
 		} finally {
 			this._onDidToggleSidePane.fire({ before: stateBeforeToggle, after: this._getSidePaneState() });
 		}
-		if (revealedWithoutEditor && this.partVisibility.editor && !this.partVisibility.sidebar && this._isSessionsListLinkedToSidePane()) {
+		if (revealedWithoutEditor && this.partVisibility.editor) {
 			// Listeners can reopen the focused chat's own composition, revealing editor content after the Details-only reveal.
-			this._sizeRevealedSidePane();
+			if (this._sessionsListAutoHide === 'adaptive') {
+				this._fitSidePaneEditorContent();
+			} else if (!this.partVisibility.sidebar && this._isSessionsListLinkedToSidePane()) {
+				this._sizeRevealedSidePane();
+			}
 		}
 
 		const visible = this.isSidePaneVisible();
@@ -2713,6 +2826,11 @@ export abstract class Workbench extends Disposable implements IAgentWorkbenchLay
 		if (this.isSidePaneVisible()) {
 			this.toggleSidePane();
 		}
+	}
+
+	/** The parts that toggling the closed side pane reopens. */
+	protected _getSidePaneReopenState(): ISidePaneState {
+		return this._sidePaneStateBeforeHide ?? this._defaultSidePaneState;
 	}
 
 	captureSidePaneComposition(): ISidePaneState {
@@ -2755,6 +2873,7 @@ export abstract class Workbench extends Disposable implements IAgentWorkbenchLay
 		}
 		if (!this._togglingSessionsList) {
 			this._sidePaneHiddenForSidebar = false;
+			this._sidePaneNarrowedForSidebar = undefined;
 		}
 
 		const resizeContext = this._prepareSideBarResize(hidden);
@@ -2767,6 +2886,9 @@ export abstract class Workbench extends Disposable implements IAgentWorkbenchLay
 			this.sideBarPartView,
 			!hidden,
 		);
+		if (!hidden && !this._togglingSessionsList) {
+			this._restoreSidebarWidthHiddenForSidePane();
+		}
 
 		this._applySideBarResize(hidden, resizeContext);
 
@@ -2803,12 +2925,22 @@ export abstract class Workbench extends Disposable implements IAgentWorkbenchLay
 		}
 
 		const sidePaneWasClosed = !this.partVisibility.editor && !this.partVisibility.auxiliaryBar;
+		if (!hidden && sidePaneWasClosed) {
+			this._captureSidebarWidthBeforeSidePaneReveal();
+		}
 
 		if (hidden) {
 			this._restoreAttachedEditorMaximizedOnShow = false;
 		}
 
-		this._onWillHideAuxiliaryBar(hidden);
+		// Hiding Details can reveal editor content in their place, which fits the side pane once only it remains.
+		const editorHiddenBefore = !this.partVisibility.editor;
+		this._deferringSidePaneEditorContentFit = hidden;
+		try {
+			this._onWillHideAuxiliaryBar(hidden);
+		} finally {
+			this._deferringSidePaneEditorContentFit = false;
+		}
 
 		this.partVisibility.auxiliaryBar = !hidden;
 		this.mainContainer.classList.toggle(LayoutClasses.AUXILIARYBAR_HIDDEN, !this._effectiveVisible(Parts.AUXILIARYBAR_PART));
@@ -2839,6 +2971,9 @@ export abstract class Workbench extends Disposable implements IAgentWorkbenchLay
 		}
 		if (hidden) {
 			this._showSidebarIfSidePaneClosed();
+			if (editorHiddenBefore && this.partVisibility.editor) {
+				this._fitSidePaneEditorContent();
+			}
 		}
 	}
 
@@ -2865,6 +3000,9 @@ export abstract class Workbench extends Disposable implements IAgentWorkbenchLay
 		}
 
 		const sidePaneWasClosed = !this.partVisibility.editor && !this.partVisibility.auxiliaryBar;
+		if (!hidden && sidePaneWasClosed) {
+			this._captureSidebarWidthBeforeSidePaneReveal();
+		}
 		const panelSizeBeforeEditorReveal = !hidden && this.agentWorkbenchLayout === AgentWorkbenchLayout.Desktop && this._effectiveVisible(Parts.PANEL_PART)
 			? this.workbenchGrid.getViewSize(this.panelPartView)
 			: undefined;
@@ -2894,9 +3032,13 @@ export abstract class Workbench extends Disposable implements IAgentWorkbenchLay
 
 		if (!hidden && sidePaneWasClosed && !skipSidePaneReveal) {
 			this._onSidePaneRevealed();
+		} else if (!hidden && !sidePaneWasClosed) {
+			// Editor content appears beside Details in a side pane that is already open.
+			this._fitSidePaneEditorContent();
 		}
 		if (hidden) {
 			this._showSidebarIfSidePaneClosed();
+			this._fitSidePaneWithoutEditorContent();
 		}
 	}
 
@@ -2907,33 +3049,50 @@ export abstract class Workbench extends Disposable implements IAgentWorkbenchLay
 	protected _onSidePaneRevealed(): void {
 		this._sidePaneHiddenForSidebar = false;
 		this._hideSidebarForRevealedSidePane();
+		this._sidebarWidthBeforeSidePaneReveal = undefined;
 		this._onDidRevealSidePane.fire();
 	}
 
-	setAutoHideSessionsList(enabled: boolean): void {
-		this._autoHideSessionsList = enabled;
+	private _captureSidebarWidthBeforeSidePaneReveal(): void {
+		this._sidebarWidthBeforeSidePaneReveal = this.partVisibility.sidebar && this.workbenchGrid
+			? this.workbenchGrid.getViewSize(this.sideBarPartView).width
+			: undefined;
+	}
+
+	setAutoHideSessionsList(mode: SessionsListAutoHide): void {
+		this._sessionsListAutoHide = mode;
+		if (mode !== 'adaptive') {
+			this._sidePaneNarrowedForSidebar = undefined;
+		}
 	}
 
 	toggleSessionsList(): boolean {
 		const visible = !this.partVisibility.sidebar;
 		const linked = this._isSessionsListLinkedToSidePane();
 		const sidePaneVisible = this.isSidePaneVisible();
+		// Read before the grid lays out the side pane at the width that the Sessions list gives up or takes.
+		const narrowedForSidebar = this._sidePaneNarrowedForSidebar;
+		// Planned before the Sessions list takes its width from the chat, and from the side pane where the grid gives it some.
+		const room = linked && visible && sidePaneVisible ? this._roomForSessionsList() : undefined;
+		const sidePaneWidth = room === 'narrow' ? this.workbenchGrid.getViewSize(this.editorPartView).width : undefined;
 		this._togglingSessionsList = true;
 		try {
 			this.setSideBarHidden(!visible);
 		} finally {
 			this._togglingSessionsList = false;
 		}
-		if (!linked) {
-			return visible;
-		}
-		if (visible && sidePaneVisible) {
+		if (room === 'close') {
 			this.toggleSidePane();
 			this._sidePaneHiddenForSidebar = !this.isSidePaneVisible();
 			if (this._sidePaneHiddenForSidebar) {
 				status(localize('sidePaneHiddenForSessionsList', "Side panel closed while the Sessions list is shown"));
 			}
-		} else if (!visible && this._sidePaneHiddenForSidebar && !sidePaneVisible) {
+		} else if (room === 'narrow' && sidePaneWidth !== undefined) {
+			this._sidePaneNarrowedForSidebar = this._narrowSidePaneForSessionsList(sidePaneWidth);
+			if (this._sidePaneNarrowedForSidebar) {
+				status(localize('sidePaneNarrowedForSessionsList', "Side panel narrowed while the Sessions list is shown"));
+			}
+		} else if (linked && !visible && this._sidePaneHiddenForSidebar && !sidePaneVisible) {
 			this._sidePaneHiddenForSidebar = false;
 			if (this.toggleSidePane()) {
 				// Closing this side pane shows the Sessions list again, as when the user opened it.
@@ -2941,13 +3100,85 @@ export abstract class Workbench extends Disposable implements IAgentWorkbenchLay
 				this._savePartVisibility();
 				status(localize('sidePaneShownForHiddenSessionsList', "Side panel reopened"));
 			}
+		} else if (linked && !visible && sidePaneVisible && narrowedForSidebar) {
+			this._sidePaneNarrowedForSidebar = undefined;
+			this._widenSidePaneForSessionsList(narrowedForSidebar.from);
+			// Closing this side pane shows the Sessions list again, as when it hid for the side pane.
+			this._sidebarHiddenForSidePane = true;
+			this._savePartVisibility();
+			status(localize('sidePaneWidenedForHiddenSessionsList', "Side panel widened"));
+		}
+		if (visible) {
+			// Once the side pane that showing the list closed or narrowed gave its width back.
+			this._restoreSidebarWidthHiddenForSidePane();
 		}
 		return visible;
 	}
 
-	/** Whether toggling the Sessions list and opening the side pane hide each other, as `sessions.sidePane.autoHideSessionsList` sets. */
-	private _isSessionsListLinkedToSidePane(): boolean {
-		return this._autoHideSessionsList
+	/** How the open side pane makes room for the Sessions list to show beside it: as it is, at its panel stop, or closed. */
+	private _roomForSessionsList(): 'keep' | 'narrow' | 'close' {
+		return this._sessionsListAutoHide === 'adaptive' ? this._sidePaneRoomForSessionsList() : 'close';
+	}
+
+	getLinkedLayoutEffect(change: LinkedLayoutChange): LinkedLayoutEffect | undefined {
+		const sessionsListVisible = this.partVisibility.sidebar;
+		const sidePaneVisible = this.isSidePaneVisible();
+		if (change === 'closeSidePane') {
+			return sidePaneVisible && this._sidebarHiddenForSidePane ? 'showSessionsList' : undefined;
+		}
+		if (!this._isSessionsListLinkedToSidePane()) {
+			return undefined;
+		}
+		const adaptive = this._sessionsListAutoHide === 'adaptive';
+		switch (change) {
+			case 'showSessionsList': {
+				const room = !sessionsListVisible && sidePaneVisible ? this._roomForSessionsList() : 'keep';
+				return room === 'close' ? 'closeSidePane' : room === 'narrow' ? 'narrowSidePane' : undefined;
+			}
+			case 'hideSessionsList':
+				if (sessionsListVisible && !sidePaneVisible && this._sidePaneHiddenForSidebar) {
+					return 'reopenSidePane';
+				}
+				return sessionsListVisible && sidePaneVisible && this._sidePaneNarrowedForSidebar ? 'widenSidePane' : undefined;
+			case 'openSidePane':
+			case 'openSidePaneAtPanelStop':
+			case 'openSidePaneAtEditorStop': {
+				const stop = change === 'openSidePaneAtPanelStop' ? 'narrow' : change === 'openSidePaneAtEditorStop' ? 'wide' : undefined;
+				return sessionsListVisible && !sidePaneVisible && (!adaptive || this._closedSidePaneNeedsSessionsListWidth(stop)) ? 'hideSessionsList' : undefined;
+			}
+			case 'moveSidePaneToPanelStop':
+				return adaptive && sidePaneVisible && !sessionsListVisible && this._sidebarHiddenForSidePane && this._sessionsListFitsBesidePanelStop() ? 'showSessionsList' : undefined;
+			case 'moveSidePaneToEditorStop':
+				return adaptive && sidePaneVisible && sessionsListVisible && this._sidePaneNeedsSessionsListWidth('wide') ? 'hideSessionsList' : undefined;
+		}
+	}
+
+	/** The width that the Sessions list has, or that it takes when it shows. */
+	protected _sessionsListWidthToShow(): number {
+		if (this.partVisibility.sidebar) {
+			return this.workbenchGrid.getViewSize(this.sideBarPartView).width;
+		}
+		return this._sidebarWidthHiddenForSidePane
+			?? this.workbenchGrid.getViewCachedVisibleSize(this.sideBarPartView)
+			?? this._defaultSideBarSize(this.layoutPolicy.getPartSizes(this.mainContainerDimension.width, this.mainContainerDimension.height).sideBarSize);
+	}
+
+	/** Gives the Sessions list back the width it had when the side pane hid it, once it shows again. */
+	private _restoreSidebarWidthHiddenForSidePane(): void {
+		const width = this._sidebarWidthHiddenForSidePane;
+		this._sidebarWidthHiddenForSidePane = undefined;
+		if (width === undefined || !this.partVisibility.sidebar || !this.workbenchGrid) {
+			return;
+		}
+		const size = this.workbenchGrid.getViewSize(this.sideBarPartView);
+		if (size.width < width) {
+			this._runWithEditorResizeSyncSuspended(() => this.workbenchGrid.resizeView(this.sideBarPartView, { width, height: size.height }));
+		}
+	}
+
+	/** Whether toggling the Sessions list and opening the side pane make room for each other, as `sessions.sidePane.autoHideSessionsList` sets. */
+	protected _isSessionsListLinkedToSidePane(): boolean {
+		return this._sessionsListAutoHide !== 'never'
 			&& this.agentWorkbenchLayout === AgentWorkbenchLayout.Desktop
 			&& this.isRestored()
 			&& !!this.workbenchGrid
@@ -2957,28 +3188,77 @@ export abstract class Workbench extends Disposable implements IAgentWorkbenchLay
 	}
 
 	/**
-	 * Makes room for a side pane the user opened: hides the Sessions list and lets the layout
-	 * size the side pane. Session-switch restores, which suppress editor auto-visibility, do not
-	 * hide the Sessions list.
+	 * Makes room for a side pane the user opened: hides the Sessions list, in the adaptive link only where the side pane
+	 * needs its width, and lets the layout size the side pane. Session-switch restores, which suppress editor
+	 * auto-visibility, do not hide the Sessions list.
 	 */
 	private _hideSidebarForRevealedSidePane(): void {
 		if (!this._isSessionsListLinkedToSidePane() || this._isEditorPartAutoVisibilitySuppressed) {
 			return;
 		}
-		if (this.partVisibility.sidebar) {
-			const sidebarHadFocus = this.hasFocus(Parts.SIDEBAR_PART);
-			this._sidebarHiddenForSidePane = true;
-			this._setSideBarHiddenForSidePane(true);
-			if (sidebarHadFocus) {
-				if (this.partVisibility.editor) {
-					this.focusPart(Parts.EDITOR_PART, mainWindow);
-				} else {
-					this.focusPart(Parts.AUXILIARYBAR_PART);
-				}
-			}
-			status(localize('sessionsListHiddenForSidePane', "Sessions list hidden while the side panel is open"));
+		// The side pane that the user opens, or opens editor content in, is sized afresh.
+		this._sidePaneNarrowedForSidebar = undefined;
+		if (this.partVisibility.sidebar && (this._sessionsListAutoHide !== 'adaptive' || this._sidePaneNeedsSessionsListWidth(this._sidePaneOpeningStop))) {
+			this._hideSidebarForSidePane();
 		}
 		this._sizeRevealedSidePane();
+	}
+
+	/**
+	 * In the adaptive link, makes room for editor content that appears in an open side pane, such as a file opened from
+	 * the Files view beside it, as if the side pane opened with it.
+	 */
+	private _fitSidePaneEditorContent(): void {
+		if (this._sessionsListAutoHide !== 'adaptive' || !this.partVisibility.editor || this._deferringSidePaneEditorContentFit) {
+			return;
+		}
+		this._hideSidebarForRevealedSidePane();
+	}
+
+	/**
+	 * In the adaptive link, shows the Sessions list that the side pane hid once editor content closes in it and the
+	 * remaining Details leave the chat its width beside the list, as wide as the side pane stays. Session-switch restores
+	 * leave the list alone.
+	 */
+	private _fitSidePaneWithoutEditorContent(): void {
+		if (this._sessionsListAutoHide !== 'adaptive' || this.partVisibility.editor || !this.partVisibility.auxiliaryBar || this._isEditorPartAutoVisibilitySuppressed || !this._isSessionsListLinkedToSidePane()) {
+			return;
+		}
+		// A width that the Sessions list narrowed the side pane from was for its editor content.
+		this._sidePaneNarrowedForSidebar = undefined;
+		// Details docked above or below editor content keep the side pane's width when it closes.
+		if (this._sidebarHiddenForSidePane && this._sidePaneRoomForSessionsList() === 'keep') {
+			this._showSidebarHiddenForSidePane();
+		}
+	}
+
+	/** Hides the Sessions list to make room for the side pane, until the side pane closes or leaves it the width. */
+	protected _hideSidebarForSidePane(): void {
+		if (!this.partVisibility.sidebar) {
+			return;
+		}
+		const sidebarHadFocus = this.hasFocus(Parts.SIDEBAR_PART);
+		this._sidebarWidthHiddenForSidePane = Math.max(this.workbenchGrid.getViewSize(this.sideBarPartView).width, this._sidebarWidthBeforeSidePaneReveal ?? 0);
+		this._sidebarHiddenForSidePane = true;
+		this._setSideBarHiddenForSidePane(true);
+		if (sidebarHadFocus) {
+			if (this.partVisibility.editor) {
+				this.focusPart(Parts.EDITOR_PART, mainWindow);
+			} else {
+				this.focusPart(Parts.AUXILIARYBAR_PART);
+			}
+		}
+		status(localize('sessionsListHiddenForSidePane', "Sessions list hidden while the side panel is open"));
+	}
+
+	/** Shows the Sessions list that the side pane hid, now that the side pane leaves it the width. */
+	protected _showSidebarHiddenForSidePane(): void {
+		if (!this._sidebarHiddenForSidePane || this.partVisibility.sidebar) {
+			return;
+		}
+		this._sidebarHiddenForSidePane = false;
+		this._setSideBarHiddenForSidePane(false);
+		status(localize('sessionsListShownBesideSidePane', "Sessions list shown beside the side panel"));
 	}
 
 	/**
@@ -2986,6 +3266,10 @@ export abstract class Workbench extends Disposable implements IAgentWorkbenchLay
 	 * session switch: switching never reopens a closed side pane, so the list would stay hidden.
 	 */
 	private _showSidebarIfSidePaneClosed(): void {
+		// Compositions that pass through a closed side pane while they apply, such as switching sessions, keep it.
+		if (!this.partVisibility.editor && !this.partVisibility.auxiliaryBar && !this._isEditorPartAutoVisibilitySuppressed) {
+			this._sidePaneNarrowedForSidebar = undefined;
+		}
 		if (!this._sidebarHiddenForSidePane
 			|| this._isEditorPartAutoVisibilitySuppressed
 			|| this.partVisibility.editor
@@ -2996,6 +3280,8 @@ export abstract class Workbench extends Disposable implements IAgentWorkbenchLay
 		}
 		this._sidebarHiddenForSidePane = false;
 		this._setSideBarHiddenForSidePane(false);
+		// While linked, the Sessions list took the side pane's place, so hiding it reopens the side pane.
+		this._sidePaneHiddenForSidebar = this._isSessionsListLinkedToSidePane();
 		status(localize('sessionsListShownForClosedSidePane', "Sessions list shown"));
 	}
 
@@ -3010,6 +3296,52 @@ export abstract class Workbench extends Disposable implements IAgentWorkbenchLay
 
 	/** Sizes a side pane the user opened while the Sessions list auto-hides for it. */
 	protected _sizeRevealedSidePane(): void { }
+
+	// The adaptive link of the Sessions list and the side pane measures them; layouts without it make room as `always`.
+
+	/**
+	 * Whether the open side pane needs the Sessions list's width beside a readable chat: at `stop`, or else as it shows,
+	 * where editor content goes to the editor stop.
+	 */
+	protected _sidePaneNeedsSessionsListWidth(_stop?: SidePaneWidth): boolean {
+		return true;
+	}
+
+	/** Like {@link _sidePaneNeedsSessionsListWidth} for the closed side pane, with what it reopens with. */
+	protected _closedSidePaneNeedsSessionsListWidth(_stop?: SidePaneWidth): boolean {
+		return true;
+	}
+
+	/** How the open side pane makes room for the hidden Sessions list to show beside it in the adaptive link. */
+	protected _sidePaneRoomForSessionsList(): 'keep' | 'narrow' | 'close' {
+		return 'close';
+	}
+
+	/** Whether the hidden Sessions list fits beside the open side pane once the side pane moves to its panel stop. */
+	protected _sessionsListFitsBesidePanelStop(): boolean {
+		return false;
+	}
+
+	/**
+	 * Narrows the open side pane to its panel stop to make room for the Sessions list, and returns the width it had before
+	 * the list showed, `from`, and its width now.
+	 */
+	protected _narrowSidePaneForSessionsList(_from: number): { readonly from: number; readonly to: number } | undefined {
+		return undefined;
+	}
+
+	/** Gives the side pane back the width that {@link _narrowSidePaneForSessionsList} took for the Sessions list. */
+	protected _widenSidePaneForSessionsList(_width: number): void { }
+
+	getSidePaneWidth(): SidePaneWidth | undefined {
+		return undefined;
+	}
+
+	setSidePaneWidth(_width: SidePaneWidth): void { }
+
+	canOpenSidePaneAtEitherWidth(): boolean {
+		return false;
+	}
 
 	/**
 	 * Sizes the editor part when it is first revealed from a hidden state, so it

@@ -870,16 +870,19 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
 		this.doUpdateLayoutConfiguration();
 	}
 
-	private initLayoutState(lifecycleService: ILifecycleService, fileService: IFileService): void {
-		this._mainContainerDimension = getClientArea(this.parent, this.contextService.getWorkbenchState() === WorkbenchState.EMPTY ? DEFAULT_EMPTY_WINDOW_DIMENSIONS : DEFAULT_WORKSPACE_WINDOW_DIMENSIONS); // running with fallback to ensure no error is thrown (https://github.com/microsoft/vscode/issues/240242)
-
-		this.stateModel = new LayoutStateModel(this.storageService, this.configurationService, this.contextService, this.environmentService);
+	protected initLayoutStateModel(): void {
+		this.stateModel = this._register(new LayoutStateModel(this.storageService, this.configurationService, this.contextService, this.environmentService));
 		this.stateModel.load({
 			mainContainerDimension: this._mainContainerDimension,
 			resetLayout: Boolean(this.layoutOptions?.resetLayout)
 		});
 
 		this._register(this.stateModel.onDidChangeState(change => this.onDidChangeLayoutState(change)));
+	}
+
+	private initLayoutState(lifecycleService: ILifecycleService, fileService: IFileService): void {
+		this._mainContainerDimension = getClientArea(this.parent, this.contextService.getWorkbenchState() === WorkbenchState.EMPTY ? DEFAULT_EMPTY_WINDOW_DIMENSIONS : DEFAULT_WORKSPACE_WINDOW_DIMENSIONS); // running with fallback to ensure no error is thrown (https://github.com/microsoft/vscode/issues/240242)
+		this.initLayoutStateModel();
 
 		// Layout Initialization State
 		const initialEditorsState = this.getInitialEditorsState();
@@ -1616,6 +1619,11 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
 		const config = getZenModeConfiguration(this.configurationService);
 		const zenModeExitInfo = this.stateModel.getRuntimeValue(LayoutStateKeys.ZEN_MODE_EXIT_INFO);
 
+		if (restoring) {
+			// Older sessions only recorded whether Zen Mode turned centering on.
+			zenModeExitInfo.wasEditorCentered ??= !zenModeExitInfo.transitionedToCenteredEditorLayout && this.isMainEditorLayoutCentered();
+		}
+
 		// Zen Mode Active
 		if (this.isZenModeActive()) {
 
@@ -1623,7 +1631,9 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
 
 			if (!restoring) {
 				zenModeExitInfo.transitionedToFullScreen = toggleMainWindowFullScreen;
-				zenModeExitInfo.transitionedToCenteredEditorLayout = !this.isMainEditorLayoutCentered() && config.centerLayout;
+				zenModeExitInfo.wasEditorCentered = this.isMainEditorLayoutCentered();
+				zenModeExitInfo.transitionedToCenteredEditorLayout = !zenModeExitInfo.wasEditorCentered && config.centerLayout;
+				zenModeExitInfo.centerLayoutChangedInZenMode = false;
 				zenModeExitInfo.handleNotificationsDoNotDisturbMode = this.notificationService.getFilter() === NotificationsFilter.OFF;
 				zenModeExitInfo.wasVisible.sideBar = this.isVisible(Parts.SIDEBAR_PART);
 				zenModeExitInfo.wasVisible.panel = this.isVisible(Parts.PANEL_PART);
@@ -1649,6 +1659,16 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
 				this.zenModeLineNumbers.restore();
 			}
 
+			const setBreadcrumbsHidden = (hidden: boolean) => {
+				const { transitionDisposables } = this.state.runtime.zenMode;
+				if (hidden) {
+					transitionDisposables.set(ZenModeSettings.HIDE_BREADCRUMBS, this.editorGroupService.mainPart.enforcePartOptions({ showBreadcrumbs: false }));
+				} else {
+					transitionDisposables.deleteAndDispose(ZenModeSettings.HIDE_BREADCRUMBS);
+				}
+			};
+			setBreadcrumbsHidden(config.hideBreadcrumbs);
+
 			if (config.showTabs !== this.editorGroupService.partOptions.showTabs) {
 				this.state.runtime.zenMode.transitionDisposables.set(ZenModeSettings.SHOW_TABS, this.editorGroupService.mainPart.enforcePartOptions({ showTabs: config.showTabs }));
 			}
@@ -1664,23 +1684,15 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
 			// Zen Mode Configuration Changes
 			this.state.runtime.zenMode.transitionDisposables.set('configurationChange', this.configurationService.onDidChangeConfiguration(e => {
 
-				// Activity Bar
-				if (e.affectsConfiguration(ZenModeSettings.HIDE_ACTIVITYBAR) || e.affectsConfiguration(LayoutSettings.ACTIVITY_BAR_LOCATION)) {
-					const zenModeHideActivityBar = this.configurationService.getValue<boolean>(ZenModeSettings.HIDE_ACTIVITYBAR);
-					const activityBarLocation = this.configurationService.getValue<ActivityBarPosition>(LayoutSettings.ACTIVITY_BAR_LOCATION);
-					this.setActivityBarHidden(zenModeHideActivityBar ? true : (activityBarLocation === ActivityBarPosition.TOP || activityBarLocation === ActivityBarPosition.BOTTOM));
-				}
-
-				// Status Bar
-				if (e.affectsConfiguration(ZenModeSettings.HIDE_STATUSBAR)) {
-					const zenModeHideStatusBar = this.configurationService.getValue<boolean>(ZenModeSettings.HIDE_STATUSBAR);
-					this.setStatusBarHidden(zenModeHideStatusBar);
-				}
-
 				// Center Layout
 				if (e.affectsConfiguration(ZenModeSettings.CENTER_LAYOUT)) {
 					const zenModeCenterLayout = this.configurationService.getValue<boolean>(ZenModeSettings.CENTER_LAYOUT);
+					zenModeExitInfo.centerLayoutChangedInZenMode ||= zenModeCenterLayout !== this.isMainEditorLayoutCentered();
 					this.centerMainEditorLayout(zenModeCenterLayout, true);
+				}
+
+				if (e.affectsConfiguration(ZenModeSettings.HIDE_BREADCRUMBS)) {
+					setBreadcrumbsHidden(this.configurationService.getValue<boolean>(ZenModeSettings.HIDE_BREADCRUMBS));
 				}
 
 				// Show Tabs
@@ -1722,16 +1734,11 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
 				this.setSideBarHidden(false);
 			}
 
-			if (!this.stateModel.getRuntimeValue(LayoutStateKeys.ACTIVITYBAR_HIDDEN, true)) {
-				this.setActivityBarHidden(false);
-			}
+			this.setActivityBarHidden(this.stateModel.getRuntimeValue(LayoutStateKeys.ACTIVITYBAR_HIDDEN, true));
+			this.setStatusBarHidden(this.stateModel.getRuntimeValue(LayoutStateKeys.STATUSBAR_HIDDEN, true));
 
-			if (!this.stateModel.getRuntimeValue(LayoutStateKeys.STATUSBAR_HIDDEN, true)) {
-				this.setStatusBarHidden(false);
-			}
-
-			if (zenModeExitInfo.transitionedToCenteredEditorLayout) {
-				this.centerMainEditorLayout(false, true);
+			if (zenModeExitInfo.transitionedToCenteredEditorLayout || zenModeExitInfo.centerLayoutChangedInZenMode) {
+				this.centerMainEditorLayout(zenModeExitInfo.wasEditorCentered, true);
 			}
 
 			if (zenModeExitInfo.handleNotificationsDoNotDisturbMode) {
@@ -3919,6 +3926,7 @@ type ZenModeConfiguration = {
 	centerLayout: boolean;
 	fullScreen: boolean;
 	hideActivityBar: boolean;
+	hideBreadcrumbs: boolean;
 	hideLineNumbers: boolean;
 	hideStatusBar: boolean;
 	showTabs: 'multiple' | 'single' | 'none';
@@ -3973,7 +3981,9 @@ const LayoutStateKeys = {
 	// Zen Mode
 	ZEN_MODE_ACTIVE: new RuntimeStateKey<boolean>('zenMode.active', StorageScope.WORKSPACE, StorageTarget.MACHINE, false),
 	ZEN_MODE_EXIT_INFO: new RuntimeStateKey('zenMode.exitInfo', StorageScope.WORKSPACE, StorageTarget.MACHINE, {
+		wasEditorCentered: false,
 		transitionedToCenteredEditorLayout: false,
+		centerLayoutChangedInZenMode: false,
 		transitionedToFullScreen: false,
 		handleNotificationsDoNotDisturbMode: false,
 		wasVisible: {
@@ -4080,12 +4090,15 @@ class LayoutStateModel extends Disposable {
 	}
 
 	private updateStateFromLegacySettings(configurationChangeEvent: IConfigurationChangeEvent): void {
-		if (configurationChangeEvent.affectsConfiguration(LayoutSettings.ACTIVITY_BAR_LOCATION)) {
-			this.setRuntimeValueAndFire(LayoutStateKeys.ACTIVITYBAR_HIDDEN, this.isActivityBarHidden());
+		const inZenMode = this.getRuntimeValue(LayoutStateKeys.ZEN_MODE_ACTIVE);
+		if (configurationChangeEvent.affectsConfiguration(LayoutSettings.ACTIVITY_BAR_LOCATION) || (inZenMode && configurationChangeEvent.affectsConfiguration(ZenModeSettings.HIDE_ACTIVITYBAR))) {
+			const hidden = this.isActivityBarHidden() || (inZenMode && this.configurationService.getValue<boolean>(ZenModeSettings.HIDE_ACTIVITYBAR));
+			this.setRuntimeValueAndFire(LayoutStateKeys.ACTIVITYBAR_HIDDEN, hidden);
 		}
 
-		if (configurationChangeEvent.affectsConfiguration(LegacyWorkbenchLayoutSettings.STATUSBAR_VISIBLE)) {
-			this.setRuntimeValueAndFire(LayoutStateKeys.STATUSBAR_HIDDEN, !this.configurationService.getValue(LegacyWorkbenchLayoutSettings.STATUSBAR_VISIBLE));
+		if (configurationChangeEvent.affectsConfiguration(LegacyWorkbenchLayoutSettings.STATUSBAR_VISIBLE) || (inZenMode && configurationChangeEvent.affectsConfiguration(ZenModeSettings.HIDE_STATUSBAR))) {
+			const hidden = !this.configurationService.getValue(LegacyWorkbenchLayoutSettings.STATUSBAR_VISIBLE) || (inZenMode && this.configurationService.getValue<boolean>(ZenModeSettings.HIDE_STATUSBAR));
+			this.setRuntimeValueAndFire(LayoutStateKeys.STATUSBAR_HIDDEN, hidden);
 		}
 
 		if (configurationChangeEvent.affectsConfiguration(LegacyWorkbenchLayoutSettings.SIDEBAR_POSITION)) {

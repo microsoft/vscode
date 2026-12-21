@@ -192,6 +192,14 @@ if (crashReporterDirectory) {
 
 if (!args.dev) {
 	app.setPath('userData', path.join(tmpdir(), `vscode-tests-${Date.now()}-${process.pid}`));
+	// Parallel test workers show overlapping windows on headless CI displays; prevent Chromium from
+	// throttling requestAnimationFrame and timers when a worker window is occluded.
+	app.commandLine.appendSwitch('disable-backgrounding-occluded-windows');
+	app.commandLine.appendSwitch('disable-renderer-backgrounding');
+	if (process.platform === 'win32') {
+		const existingDisabledFeatures = app.commandLine.getSwitchValue('disable-features');
+		app.commandLine.appendSwitch('disable-features', existingDisabledFeatures ? `CalculateNativeWinOcclusion,${existingDisabledFeatures}` : 'CalculateNativeWinOcclusion');
+	}
 }
 
 function deserializeSuite(suite) {
@@ -614,7 +622,7 @@ app.on('ready', async () => {
 			remote: { proxy: undefined },
 			history: { add() { } },
 		};
-		const view = new BrowserView('frame-capture-test', { windowId: win.id }, { type: 'agent', sessionId: 'test' }, undefined, browserSession,
+		const view = new BrowserView('frame-capture-test', { windowId: win.id }, { type: 'agent', sessionId: 'test' }, undefined, browserSession, undefined,
 			() => { throw new Error('Not supported'); }, () => { }, undefined,
 			{ getWindowById: () => codeWindow }, {}, new NullLogService(), NullTelemetryService);
 		/** @type {unknown[]} */

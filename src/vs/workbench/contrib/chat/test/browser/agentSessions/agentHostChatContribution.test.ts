@@ -76,7 +76,7 @@ import { SAVE_SANDBOX_PATH, SAVE_SESSION_SANDBOX_PATH, SAVE_WORKSPACE_SANDBOX_PA
 import { readAgentPermissionResponseMeta } from '../../../../../../platform/agentHost/common/meta/agentPermissionResponseMeta.js';
 import { withMcpServerConnectorNameMeta } from '../../../../../../platform/agentHost/common/meta/mcpCustomizationMeta.js';
 import { AgentSandboxSettingId } from '../../../../../../platform/sandbox/common/settings.js';
-import { ChatHookFilesLocationsSettingId, type IChatSensitiveEditLocation } from '../../../../../../platform/chat/common/chatSettings.js';
+import { ChatAgentSkillsLocationsSettingId, ChatHookFilesLocationsSettingId, type IChatSensitiveEditLocation } from '../../../../../../platform/chat/common/chatSettings.js';
 import { AgentHostProtocolClient } from '../../../../../../platform/agentHost/browser/agentHostProtocolClient.js';
 import { IAgentHostResourceService } from '../../../../../../platform/agentHost/common/agentHostResourceService.js';
 import { type IProtocolTransport } from '../../../../../../platform/agentHost/common/state/sessionTransport.js';
@@ -2015,6 +2015,67 @@ suite('AgentHostChatContribution', () => {
 			const provided = await sessionHandler.provideChatSessionContent(URI.parse('agent-host-copilot:/no-membership'), CancellationToken.None);
 			disposables.add(provided);
 			assert.deepStrictEqual(provided.canvasContext?.get()?.canvases.get(), []);
+		});
+
+		test('does not re-emit canvases for unchanged membership updates while still invalidating definitions and emitting state or membership changes', async () => {
+			const { sessionHandler, agentHostService } = createContribution(disposables, { provider: 'copilotcli' });
+			const backend = AgentSession.uri('copilotcli', 'stable-canvases');
+			const defaultChat = buildDefaultChatUri(backend.toString());
+			const summary: SessionSummary = {
+				resource: backend.toString(), provider: 'copilotcli', title: 'Stable Canvases', status: SessionStatus.Idle,
+				createdAt: new Date().toISOString(), modifiedAt: new Date().toISOString(),
+			};
+			const chatSummary = createDefaultChatSummary(summary, defaultChat);
+			agentHostService.sessionStates.set(backend.toString(), {
+				...createSessionState(summary), lifecycle: SessionLifecycle.Ready, defaultChat,
+				chats: [chatSummary],
+			});
+			agentHostService.chatStates.set(defaultChat, createChatState(chatSummary));
+			const canvasResource = URI.parse('ahp-canvas:/stable-canvas-resource');
+			const state: CanvasState = {
+				instanceId: 'preview', extensionId: 'project:preview', canvasId: 'preview', uri: 'https://example.test/canvas',
+			};
+			agentHostService.listSessionCanvases = async () => [];
+			agentHostService.openSessionCanvas = async () => ({ kind: 'opened' });
+			agentHostService.setCanvasState(canvasResource, state);
+
+			const provided = await sessionHandler.provideChatSessionContent(URI.parse('agent-host-copilot:/stable-canvases'), CancellationToken.None);
+			disposables.add(provided);
+			const context = provided.canvasContext?.get();
+			assert.ok(context?.definitionProvider);
+			const emissions: (readonly string[] | undefined)[] = [];
+			disposables.add(autorun(reader => {
+				emissions.push(context.canvases.read(reader)?.map(canvas => `${canvas.resource.toString()}@${canvas.source?.toString() ?? 'none'}`));
+			}));
+			let definitionChanges = 0;
+			disposables.add(context.definitionProvider.onDidChangeDefinitions(() => definitionChanges++));
+
+			// Fresh empty array and registry-only invalidations do not recompute or re-emit canvases.
+			const initialEmpty = context.canvases.get();
+			agentHostService.fireAction({ channel: defaultChat, action: { type: ActionType.ChatCanvasesChanged, canvases: [] }, serverSeq: 1, origin: undefined });
+			agentHostService.fireAction({ channel: defaultChat, action: { type: ActionType.ChatCanvasesChanged, canvases: undefined }, serverSeq: 2, origin: undefined });
+			const retainedEmpty = context.canvases.get() === initialEmpty;
+			// Membership addition emits; re-publishing the same resource or unrelated chat updates do not recompute or re-emit.
+			agentHostService.fireAction({ channel: defaultChat, action: { type: ActionType.ChatCanvasesChanged, canvases: [{ resource: canvasResource.toString() }] }, serverSeq: 3, origin: undefined });
+			const initialPopulated = context.canvases.get();
+			agentHostService.fireAction({ channel: defaultChat, action: { type: ActionType.ChatCanvasesChanged, canvases: [{ resource: canvasResource.toString() }] }, serverSeq: 4, origin: undefined });
+			agentHostService.fireAction({ channel: defaultChat, action: { type: ActionType.ChatDraftChanged, draft: { text: 'hello', origin: { kind: MessageKind.User } } }, serverSeq: 5, origin: undefined });
+			const retainedPopulated = context.canvases.get() === initialPopulated;
+			// Canvas state update and membership removal both emit.
+			agentHostService.setCanvasState(canvasResource, { ...state, uri: 'https://example.test/updated' });
+			agentHostService.fireAction({ channel: defaultChat, action: { type: ActionType.ChatCanvasesChanged, canvases: [] }, serverSeq: 6, origin: undefined });
+
+			assert.deepStrictEqual({ retainedEmpty, retainedPopulated, emissions, definitionChanges }, {
+				retainedEmpty: true,
+				retainedPopulated: true,
+				emissions: [
+					[],
+					[`${canvasResource.toString()}@https://example.test/canvas`],
+					[`${canvasResource.toString()}@https://example.test/updated`],
+					[],
+				],
+				definitionChanges: 5,
+			});
 		});
 	});
 
@@ -13350,6 +13411,28 @@ suite('AgentHostChatContribution', () => {
 			await turnPromise;
 		}));
 
+		test('a plan review shares the overall comment the user types as a draft of its question', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+			const sessionResource = URI.from({ scheme: 'agent-host-copilot', path: '/new-plan-feedback-draft-sync' });
+			const { sessionHandler, agentHostService, chatAgentService } = createContribution(disposables, {
+				nextActionPrediction: { isServed: () => true },
+			});
+			const { turnPromise, collected, turnId, fire } = await startTurn(sessionHandler, agentHostService, chatAgentService, disposables, { sessionResource });
+			fire({
+				type: ActionType.ChatInputRequested,
+				request: { id: 'plan', planReview: { title: 'Review Plan', content: 'Plan', canProvideFeedback: true, answerQuestionId: 'action', actions: [{ id: 'interactive', label: 'Implement Plan', default: true }] } },
+			} as ChatAction);
+			await timeout(10);
+			const review = collected.flat().find((part): part is ChatPlanReviewData => part instanceof ChatPlanReviewData)!;
+			agentHostService.dispatchedActions.length = 0;
+			review.onDidChangeDraftFeedback!('Split step two');
+			await timeout(500);
+			assert.deepStrictEqual(agentHostService.dispatchedActions.flatMap(({ action }) => action.type === ActionType.ChatInputAnswerChanged ? [[action.requestId, action.questionId, action.answer]] : []), [
+				['plan', 'action', { state: ChatInputAnswerState.Draft, value: { kind: ChatInputAnswerValueKind.Text, value: 'Split step two' } }],
+			]);
+			fire({ type: ActionType.ChatTurnComplete, turnId, endedAt: '2025-01-01T00:00:00.000Z' } as ChatAction);
+			await turnPromise;
+		}));
+
 		test('input request cancellation does not show draft answers as submitted', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
 			const { sessionHandler, agentHostService, chatAgentService, chatWidgetService } = createContribution(disposables);
 			const sessionResource = URI.from({ scheme: 'agent-host-copilot', path: '/new-cancelled-input-request-test' });
@@ -15975,6 +16058,7 @@ suite('AgentHostChatContribution', () => {
 									feedbackItems: [{
 										id: 'feedback-1',
 										text: 'Please simplify this.',
+										replies: ['Keep the guard.\nExplain why.'],
 										resourceUri: feedbackFile.toString(),
 										range: {
 											start: { line: 1, character: 2 },
@@ -16018,6 +16102,7 @@ suite('AgentHostChatContribution', () => {
 					feedbackItems: [{
 						id: 'feedback-1',
 						text: 'Please simplify this.',
+						replies: ['Keep the guard.\nExplain why.'],
 						resourceUri: feedbackFile.toString(),
 						range: { startLineNumber: 2, startColumn: 3, endLineNumber: 4, endColumn: 5 },
 					}],
@@ -16027,6 +16112,7 @@ suite('AgentHostChatContribution', () => {
 							feedbackItems: [{
 								id: 'feedback-1',
 								text: 'Please simplify this.',
+								replies: ['Keep the guard.\nExplain why.'],
 								resourceUri: feedbackFile.toString(),
 								range: {
 									start: { line: 1, character: 2 },
@@ -17117,8 +17203,8 @@ suite('AgentHostChatContribution', () => {
 	suite('history with tool events', () => {
 
 		suite('subagent subscription lifecycle', () => {
-			function seed(count = 3, status = SessionStatus.Idle, activeParent = false, configOverrides?: Record<string, unknown>) {
-				const services = createContribution(disposables, { configOverrides });
+			function seed(count = 3, status = SessionStatus.Idle, activeParent = false, options?: Parameters<typeof createContribution>[1]) {
+				const services = createContribution(disposables, options);
 				const { agentHostService, sessionHandler } = services;
 				agentHostService.setInitializeResult({ _meta: {} });
 				const backend = AgentSession.uri('copilot', 'lazy-subagents');
@@ -17315,6 +17401,56 @@ suite('AgentHostChatContribution', () => {
 					});
 				});
 			}
+
+			test('shows the last known model of an opened settled child without timing or credits', async () => {
+				const { children, agentHostService, sessionHandler, resource, open, childSubscriptions } = seed(1);
+				const child = children[0].resource;
+				const childState = agentHostService.chatStates.get(child);
+				assert.ok(childState);
+				childState.turns[0].message.model = { id: 'gpt-5.5' };
+				childState.turns.push({ ...childState.turns[0], id: 'followup', usage: { model: 'gemini-4-neon' } });
+				const { pills } = await open();
+				const childResource = getSubagentEditorResource({ chatResource: child, parentSessionResource: resource.toString() });
+				assert.ok(childResource);
+				const childSession = await sessionHandler.provideChatSessionContent(childResource, CancellationToken.None);
+				childSession.dispose();
+				const data = pills[0].toolSpecificData;
+				assert.deepStrictEqual({
+					model: data?.kind === 'subagent' ? [data.modelId, data.modelName] : undefined,
+					subscriptions: childSubscriptions(),
+				}, { model: ['agent-host-copilot:gemini-4-neon', 'gemini-4-neon'], subscriptions: [child] });
+			});
+
+			test('refreshes a restored completed subagent when its model registers without reopening the child', async () => {
+				const modelId = 'agent-host-copilot:claude-sonnet-4.6';
+				const languageModels = new Map<string, ILanguageModelChatMetadata>();
+				const modelsChanged = disposables.add(new Emitter<string>());
+				const { children, agentHostService, sessionHandler, resource, open, childSubscriptions } = seed(1, SessionStatus.Idle, false, {
+					languageModels, languageModelsServiceOverride: { onDidChangeLanguageModels: modelsChanged.event },
+				});
+				const child = children[0].resource;
+				const childState = agentHostService.chatStates.get(child);
+				assert.ok(childState);
+				childState.turns[0].usage = { model: 'claude-sonnet-4.6' };
+				const childResource = getSubagentEditorResource({ chatResource: child, parentSessionResource: resource.toString() });
+				assert.ok(childResource);
+				const childSession = await sessionHandler.provideChatSessionContent(childResource, CancellationToken.None);
+				childSession.dispose();
+
+				const { pills } = await open();
+				const pill = pills[0];
+				const names: (string | undefined)[] = [];
+				disposables.add(autorun(reader => {
+					pill.state.read(reader);
+					names.push(pill.toolSpecificData?.kind === 'subagent' ? pill.toolSpecificData.modelName : undefined);
+				}));
+				languageModels.set(modelId, upcastPartial<ILanguageModelChatMetadata>({ name: 'Claude Sonnet 4.6' }));
+				modelsChanged.fire(modelId);
+
+				assert.deepStrictEqual({ names, subscriptions: childSubscriptions() }, {
+					names: ['claude-sonnet-4.6', 'Claude Sonnet 4.6'], subscriptions: [child],
+				});
+			});
 
 			for (const duration of [undefined, 0]) {
 				test(`restores metadata from a child opened before its parent (duration: ${duration})`, async () => {
@@ -17732,7 +17868,7 @@ suite('AgentHostChatContribution', () => {
 
 			for (const activeParent of [false, true]) {
 				test(`preserves subagent credits across repeated view recreation and child resumption (active parent: ${activeParent})`, () => runWithFakedTimers({ useFakeTimers: true }, async () => {
-					const scenario = seed(2, SessionStatus.InProgress, activeParent, { [ChatConfiguration.SubagentsShowCreditUsage]: true });
+					const scenario = seed(2, SessionStatus.InProgress, activeParent, { configOverrides: { [ChatConfiguration.SubagentsShowCreditUsage]: true } });
 					const { agentHostService, children, fire, sessionHandler, resource, parentChat } = scenario;
 					for (const [index, child] of children.entries()) {
 						const state = agentHostService.chatStates.get(child.resource);
@@ -17810,14 +17946,14 @@ suite('AgentHostChatContribution', () => {
 				}, { presentation: { credits: 2.5, startedAt: undefined, duration: undefined }, subscriptions: [child] });
 			}));
 
-			test('retains observed credits and zero duration but not after the child catalog changes', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+			test('retains the observed model, credits and zero duration until the child catalog changes', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
 				const scenario = seed(1, SessionStatus.InProgress);
 				await scenario.open();
 				const { children, agentHostService, fire, sessionHandler, resource, parentChat } = scenario;
 				const child = children[0].resource;
 				agentHostService.fireAction({
 					channel: child,
-					action: { type: ActionType.ChatUsage, turnId: 'child-turn', usage: { inputTokens: 10, outputTokens: 5, _meta: { copilotUsage: { totalNanoAiu: 2_500_000_000 } } } },
+					action: { type: ActionType.ChatUsage, turnId: 'child-turn', usage: { model: 'claude-sonnet-4.6', inputTokens: 10, outputTokens: 5, _meta: { copilotUsage: { totalNanoAiu: 2_500_000_000 } } } },
 					serverSeq: 99, origin: undefined,
 				});
 				fire({ type: ActionType.SessionChatUpdated, chat: child, changes: { status: SessionStatus.Idle } });
@@ -17829,23 +17965,28 @@ suite('AgentHostChatContribution', () => {
 				await timeout(0);
 				const primaryChatResource = getSubagentEditorResource({ parentSessionResource: resource.toString(), chatResource: parentChat });
 				assert.ok(primaryChatResource);
-				const readTiming = async () => {
+				const readPresentation = async () => {
 					const session = await sessionHandler.provideChatSessionContent(primaryChatResource, CancellationToken.None);
 					const pill = session.history.flatMap(item => item.type === 'response' ? item.parts : [])
 						.find((part): part is ChatToolInvocation => part instanceof ChatToolInvocation && part.toolCallId === 'launch-0');
 					const data = pill?.toolSpecificData;
-					const result = data?.kind === 'subagent' ? { startedAt: data.startedAt, duration: data.duration, credits: data.credits } : undefined;
+					const result = data?.kind === 'subagent' ? {
+						startedAt: data.startedAt, duration: data.duration, credits: data.credits, modelId: data.modelId, modelName: data.modelName,
+					} : undefined;
 					session.dispose();
 					return result;
 				};
-				const sameSnapshot = await readTiming();
+				const sameSnapshot = await readPresentation();
 				fire({ type: ActionType.SessionChatUpdated, chat: child, changes: { modifiedAt: '2026-10-19T00:02:00.000Z' } });
-				const changedSnapshot = await readTiming();
+				const changedSnapshot = await readPresentation();
 				assert.deepStrictEqual({
 					sameSnapshot, changedSnapshot, subscriptions: scenario.childSubscriptions(),
 				}, {
-					sameSnapshot: { startedAt: Date.parse(children[0].modifiedAt), duration: 0, credits: 2.5 },
-					changedSnapshot: { startedAt: undefined, duration: undefined, credits: undefined },
+					sameSnapshot: {
+						startedAt: Date.parse(children[0].modifiedAt), duration: 0, credits: 2.5,
+						modelId: 'agent-host-copilot:claude-sonnet-4.6', modelName: 'claude-sonnet-4.6',
+					},
+					changedSnapshot: { startedAt: undefined, duration: undefined, credits: undefined, modelId: undefined, modelName: undefined },
 					subscriptions: [child],
 				});
 			}));
@@ -21821,6 +21962,10 @@ suite('AgentHostChatContribution', () => {
 						'disabled-hooks': false,
 						'~/personal-hooks': true,
 					},
+					[ChatAgentSkillsLocationsSettingId]: {
+						'custom-skills': true,
+						'disabled-skills': false,
+					},
 				},
 			});
 
@@ -21833,6 +21978,7 @@ suite('AgentHostChatContribution', () => {
 
 			assert.deepStrictEqual(agentHostService.createSessionCalls.at(-1)?.config?.[SessionConfigKey.SensitiveEditLocations], [
 				{ path: 'custom-hooks/hooks.json', isDirectory: true },
+				{ path: 'custom-skills', isDirectory: true },
 			]);
 		});
 
@@ -24235,7 +24381,8 @@ suite('AgentHostChatContribution', () => {
 
 		test('a send, a queued message or a steering message of a taken suggestion carries the take its chat\'s Next Action Prediction attributes', async () => {
 			const { sessionHandler, agentHostService, chatAgentService, chatService } = createContribution(disposables, {
-				nextActionPrediction: { attributionFor: (_resource, text) => text === 'Run the tests' ? { id: 'taken' } : undefined },
+				// By the chat request a send became and the pending request a queued message is, never by its words.
+				nextActionPrediction: { attributionFor: (_resource, requestId) => requestId === 'req-1' || requestId === 'taken' || requestId === 'steered' ? { id: 'taken' } : undefined },
 			});
 			const metas = () => agentHostService.dispatchedActions.flatMap(({ action }) =>
 				action.type === ActionType.ChatTurnStarted || action.type === ActionType.ChatPendingMessageSet ? [[action.type, action.message._meta?.['copilot.nextActionSuggestionId']]] : []);
