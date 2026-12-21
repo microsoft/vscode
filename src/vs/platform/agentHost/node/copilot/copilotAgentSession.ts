@@ -3805,7 +3805,17 @@ export class CopilotAgentSession extends Disposable {
 
 	/** Root compaction records belong to one turn; child records are keyed by tool call or agent until they can be routed. */
 	private _peekPendingRootCompactionOwner(): { readonly attemptId?: string; readonly turnId?: string } | undefined {
-		return this._pendingRootCompactionOwners[0];
+		// A cancelled compaction can remain queued while a replacement turn starts
+		// another one. Associate usage with the newest attempt owned by the active
+		// turn, rather than letting the late attempt claim the replacement's tokens.
+		const currentTurnId = this._currentTurn.value?.id;
+		for (let index = this._pendingRootCompactionOwners.length - 1; index >= 0; index--) {
+			const owner = this._pendingRootCompactionOwners[index];
+			if (owner.turnId === currentTurnId) {
+				return owner;
+			}
+		}
+		return this._pendingRootCompactionOwners.at(-1);
 	}
 
 	private _takePendingRootCompactionOwner(attemptId?: string): { readonly attemptId?: string; readonly turnId?: string } | undefined {
