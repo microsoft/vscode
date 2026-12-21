@@ -11,6 +11,7 @@ import { LRUCache } from '../../../util/common/cache';
 import { createServiceIdentifier } from '../../../util/common/services';
 import { Emitter, Event } from '../../../util/vs/base/common/event';
 import { Disposable } from '../../../util/vs/base/common/lifecycle';
+import { equals } from '../../../util/vs/base/common/objects';
 import { IObservable, ObservableMap } from '../../../util/vs/base/common/observable';
 import { ToolName } from './toolNames';
 import { ICopilotModelSpecificTool, ICopilotTool } from './toolsRegistry';
@@ -296,7 +297,7 @@ export abstract class BaseToolsService extends Disposable implements IToolsServi
 
 	private readonly ajv = new Ajv({ coerceTypes: true });
 	private didWarnAboutValidationError?: Set<string>;
-	private readonly schemaCache = new LRUCache<{ readonly schema: object; readonly fn: ValidateFunction }>(16);
+	private readonly schemaCache = new LRUCache<{ readonly compiledSchema: object; readonly lastSchema: object; readonly fn: ValidateFunction }>(16);
 
 	protected readonly _modelSpecificTools = new ObservableMap</* tool name */string, { definition: vscode.LanguageModelToolDefinition; tool: ICopilotModelSpecificTool<unknown> }>();
 	public get modelSpecificTools() {
@@ -340,10 +341,17 @@ export abstract class BaseToolsService extends Disposable implements IToolsServi
 		}
 
 		const cached = this.schemaCache.get(tool.name);
-		let fn = cached?.schema === tool.inputSchema ? cached.fn : undefined;
+		let fn: ValidateFunction | undefined;
+		if (cached?.lastSchema === tool.inputSchema) {
+			fn = cached.fn;
+		} else if (cached && equals(cached.compiledSchema, tool.inputSchema)) {
+			// The tool list was rebuilt with an equal copy of the schema.
+			fn = cached.fn;
+			this.schemaCache.put(tool.name, { ...cached, lastSchema: tool.inputSchema });
+		}
 		if (fn === undefined) {
 			if (cached) {
-				this.ajv.removeSchema(cached.schema);
+				this.ajv.removeSchema(cached.compiledSchema);
 			}
 			try {
 				fn = this.ajv.compile(tool.inputSchema);
@@ -357,7 +365,7 @@ export abstract class BaseToolsService extends Disposable implements IToolsServi
 				return { inputObj };
 			}
 
-			this.schemaCache.put(tool.name, { schema: tool.inputSchema, fn });
+			this.schemaCache.put(tool.name, { compiledSchema: tool.inputSchema, lastSchema: tool.inputSchema, fn });
 		}
 
 		return ajvValidateForTool(tool.name, fn, inputObj);

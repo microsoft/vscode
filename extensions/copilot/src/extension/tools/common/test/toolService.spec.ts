@@ -485,6 +485,10 @@ describe('Tool Service', () => {
 					toolsService.validateToolInput('mcpTool', '{"path": "b.txt"}');
 					expect(removeSchema).not.toHaveBeenCalled();
 
+					setTool('mcpTool', v1());
+					toolsService.validateToolInput('mcpTool', '{"path": "c.txt"}');
+					expect(removeSchema).not.toHaveBeenCalled();
+
 					setTool('mcpTool', v2());
 					toolsService.validateToolInput('mcpTool', '{"uri": "file:///a.txt"}');
 					expect(removeSchema).toHaveBeenCalledExactlyOnceWith(first);
@@ -499,6 +503,17 @@ describe('Tool Service', () => {
 					setTool('mcpTool', v1());
 					toolsService.validateToolInput('mcpTool', '{"path": "a.txt"}');
 					toolsService.validateToolInput('mcpTool', '{"path": "b.txt"}');
+					expect(compile).toHaveBeenCalledTimes(1);
+
+					// A tool list refresh hands back an equal schema as a new object.
+					setTool('mcpTool', v1());
+					expect(toolsService.validateToolInput('mcpTool', '{"path": "c.txt"}')).toEqual({ inputObj: { path: 'c.txt' } });
+					expect(toolsService.validateToolInput('mcpTool', '{"uri": "file:///c.txt"}')).toMatchObject({
+						error: expect.stringContaining('ERROR: Your input to the tool was invalid')
+					});
+					const { required, additionalProperties, properties, type } = v1();
+					setTool('mcpTool', { additionalProperties, required, properties, type });
+					toolsService.validateToolInput('mcpTool', '{"path": "d.txt"}');
 					expect(compile).toHaveBeenCalledTimes(1);
 
 					setTool('mcpTool', v2());
