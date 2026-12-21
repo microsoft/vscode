@@ -1168,6 +1168,8 @@ interface PendingCompactionUsage extends UsageContext {
 	readonly identity: string;
 	readonly turnId?: string;
 	readonly copilotNanoAiu?: number;
+	/** Pending token counters grouped by the model that reported each call. */
+	readonly modelUsages?: readonly UsageContext[];
 }
 
 /** Which SDK source produced an MCP lifecycle log record. */
@@ -3872,20 +3874,34 @@ export class CopilotAgentSession extends Disposable {
 			return undefined;
 		}
 		const merged: Mutable<PendingCompactionUsage> = { identity: 'merged', turnId: matchingRecords[0].turnId };
+		const modelUsages = new Map<string | undefined, UsageContext>();
 		for (const record of matchingRecords) {
-			merged.model ??= record.model;
-			if (isValidTokenCounter(record.inputTokens)) {
-				merged.inputTokens = (merged.inputTokens ?? 0) + record.inputTokens;
-			}
-			if (isValidTokenCounter(record.outputTokens)) {
-				merged.outputTokens = (merged.outputTokens ?? 0) + record.outputTokens;
-			}
-			if (isValidTokenCounter(record.cacheReadTokens)) {
-				merged.cacheReadTokens = (merged.cacheReadTokens ?? 0) + record.cacheReadTokens;
+			if (hasValidTokenCounter(record)) {
+				let modelUsage = modelUsages.get(record.model);
+				if (!modelUsage) {
+					modelUsage = { model: record.model };
+					modelUsages.set(record.model, modelUsage);
+				}
+				if (isValidTokenCounter(record.inputTokens)) {
+					modelUsage.inputTokens = (modelUsage.inputTokens ?? 0) + record.inputTokens;
+				}
+				if (isValidTokenCounter(record.outputTokens)) {
+					modelUsage.outputTokens = (modelUsage.outputTokens ?? 0) + record.outputTokens;
+				}
+				if (isValidTokenCounter(record.cacheReadTokens)) {
+					modelUsage.cacheReadTokens = (modelUsage.cacheReadTokens ?? 0) + record.cacheReadTokens;
+				}
 			}
 			if (typeof record.copilotNanoAiu === 'number' && Number.isFinite(record.copilotNanoAiu) && record.copilotNanoAiu >= 0) {
 				merged.copilotNanoAiu = (merged.copilotNanoAiu ?? 0) + record.copilotNanoAiu;
 			}
+		}
+		const perModelUsage = [...modelUsages.values()];
+		if (perModelUsage.length === 1) {
+			Object.assign(merged, perModelUsage[0]);
+		}
+		if (perModelUsage.length > 0) {
+			merged.modelUsages = perModelUsage;
 		}
 		return merged;
 	}
@@ -14717,6 +14733,32 @@ export class CopilotAgentSession extends Disposable {
 				outputTokens: preferTokenCounter(compactionTokens?.outputTokens, pendingCompactionUsage?.outputTokens),
 				cacheReadTokens: preferTokenCounter(compactionTokens?.cacheReadTokens, pendingCompactionUsage?.cacheReadTokens),
 			};
+			const pendingModelUsages = pendingCompactionUsage?.modelUsages ?? (
+				pendingCompactionUsage && hasValidTokenCounter(pendingCompactionUsage)
+					? [{ model: pendingCompactionUsage.model, inputTokens: pendingCompactionUsage.inputTokens, outputTokens: pendingCompactionUsage.outputTokens, cacheReadTokens: pendingCompactionUsage.cacheReadTokens }]
+					: []
+			);
+			const accountingUsageContexts = [...pendingModelUsages];
+			let completionUsage: UsageContext | undefined;
+			if (hasValidTokenCounter(compactionTokens ?? {})) {
+				// Reconcile completion counters with the matching model only. Pending
+				// calls from other models remain separate instead of being relabelled.
+				const completionModel = compactionTokens?.model
+					?? (pendingModelUsages.length === 1 ? pendingModelUsages[0].model : pendingModelUsages.length === 0 ? model : undefined);
+				const matchingIndex = accountingUsageContexts.findIndex(candidate => candidate.model === completionModel);
+				const previous = matchingIndex >= 0 ? accountingUsageContexts[matchingIndex] : undefined;
+				completionUsage = {
+					model: completionModel,
+					inputTokens: preferTokenCounter(compactionTokens?.inputTokens, previous?.inputTokens),
+					outputTokens: preferTokenCounter(compactionTokens?.outputTokens, previous?.outputTokens),
+					cacheReadTokens: preferTokenCounter(compactionTokens?.cacheReadTokens, previous?.cacheReadTokens),
+				};
+				if (matchingIndex >= 0) {
+					accountingUsageContexts[matchingIndex] = completionUsage;
+				} else {
+					accountingUsageContexts.push(completionUsage);
+				}
+			}
 			const compactionCopilotUsage = readCopilotUsage(compactionTokens) ?? (pendingCompactionUsage?.copilotNanoAiu !== undefined
 				? { totalNanoAiu: pendingCompactionUsage.copilotNanoAiu }
 				: undefined);
@@ -14726,7 +14768,14 @@ export class CopilotAgentSession extends Disposable {
 			const observeUsage = () => {
 				const observedParentToolCallId = parentToolCallId;
 				if ((!e.agentId || observedParentToolCallId) && (e.agentId || isOwningCurrentTurn) && !this._dropLateRootTurnEvents) {
-					this._observeTokenUsage(observedParentToolCallId, e.id, model, 'compaction', usageContext);
+					const observedContexts = accountingUsageContexts.length ? accountingUsageContexts : [usageContext];
+					for (let index = 0; index < observedContexts.length; index++) {
+						const context = observedContexts[index];
+						// A display fallback is not evidence of the model that actually
+						// performed a model-less compaction.
+						const observedModel = context === completionUsage ? compactionTokens?.model : context.model;
+						this._observeTokenUsage(observedParentToolCallId, `${e.id}:compaction:${index}`, observedModel, 'compaction', context);
+					}
 				}
 			};
 			if (e.data.success !== false) {
@@ -14737,11 +14786,17 @@ export class CopilotAgentSession extends Disposable {
 				this._rootContextAttributionGeneration++;
 			}
 			const turn = isOwningCurrentTurn ? this._owningRootTurn(parentToolCallId) : undefined;
-			turn?.addTokenTotals(model, usageContext, true);
+			for (const context of accountingUsageContexts) {
+				turn?.addTokenTotals(context.model, context, true);
+			}
 			const directUsage = !this._dropLateRootTurnEvents && (parentToolCallId || (isOwningCurrentTurn && !e.agentId))
 				? this._directUsageFor(parentToolCallId, true)
 				: undefined;
-			directUsage?.add(model, usageContext, copilotUsage?.totalNanoAiu, true);
+			const directUsageContexts = accountingUsageContexts.length ? accountingUsageContexts : [usageContext];
+			for (let index = 0; index < directUsageContexts.length; index++) {
+				const context = directUsageContexts[index];
+				directUsage?.add(context.model, context, index === 0 ? copilotUsage?.totalNanoAiu : undefined, true);
+			}
 			if (turn && copilotUsage) {
 				turn.copilotNanoAiu += copilotUsage.totalNanoAiu;
 			}
