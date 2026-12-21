@@ -14756,6 +14756,7 @@ export class CopilotAgentSession extends Disposable {
 				// Reconcile completion counters with the matching model only. Pending
 				// calls from other models remain separate instead of being relabelled.
 				const completionModel = compactionTokens?.model
+					?? pendingCompactionUsage?.model
 					?? (pendingModelUsages.length === 1 ? pendingModelUsages[0].model : pendingModelUsages.length === 0 ? model : undefined);
 				// The usage event and the completion can describe one call while only
 				// the completion names its model. Equal counters identify that
