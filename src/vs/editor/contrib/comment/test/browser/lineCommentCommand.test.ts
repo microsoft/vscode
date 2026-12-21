@@ -17,9 +17,10 @@ import { NullState } from '../../../../common/languages/nullTokenize.js';
 import { ILinePreflightData, IPreflightData, ISimpleModel, LineCommentCommand, Type } from '../../browser/lineCommentCommand.js';
 import { testCommand } from '../../../../test/browser/testCommand.js';
 import { TestLanguageConfigurationService } from '../../../../test/common/modes/testLanguageConfigurationService.js';
+import { IRelaxedTextModelCreationOptions } from '../../../../test/common/testTextModel.js';
 import { IInstantiationService, ServicesAccessor } from '../../../../../platform/instantiation/common/instantiation.js';
 
-function createTestCommandHelper(commentsConfig: CommentRule, commandFactory: (accessor: ServicesAccessor, selection: Selection) => ICommand): (lines: string[], selection: Selection, expectedLines: string[], expectedSelection: Selection) => void {
+function createTestCommandHelper(commentsConfig: CommentRule, commandFactory: (accessor: ServicesAccessor, selection: Selection) => ICommand, modelOptions?: IRelaxedTextModelCreationOptions): (lines: string[], selection: Selection, expectedLines: string[], expectedSelection: Selection) => void {
 	return (lines: string[], selection: Selection, expectedLines: string[], expectedSelection: Selection) => {
 		const languageId = 'commentMode';
 		const prepare = (accessor: ServicesAccessor, disposables: DisposableStore) => {
@@ -30,7 +31,7 @@ function createTestCommandHelper(commentsConfig: CommentRule, commandFactory: (a
 				comments: commentsConfig
 			}));
 		};
-		testCommand(lines, languageId, selection, commandFactory, expectedLines, expectedSelection, false, prepare);
+		testCommand(lines, languageId, selection, commandFactory, expectedLines, expectedSelection, false, prepare, modelOptions);
 	};
 }
 
@@ -774,17 +775,25 @@ suite('Editor Contrib - Line Comment Command', () => {
 	});
 });
 
-suite('lineCommentSpaceCharacter tab', () => {
+suite('lineCommentSpaceCharacter indentation', () => {
 
 	ensureNoDisposablesAreLeakedInTestSuite();
 
-	const testLineCommentCommand = createTestCommandHelper(
-		{ lineComment: '!@#', blockComment: ['<!@#', '#@!>'] },
-		(accessor, sel) => new LineCommentCommand(accessor.get(ILanguageConfigurationService), sel, 4, Type.Toggle, true, true, false, 'tab')
-	);
+	const indentWithTabs: IRelaxedTextModelCreationOptions = { insertSpaces: false };
 
-	test('comment single line', () => {
-		testLineCommentCommand(
+	function createIndentationHelper(commentsConfig: CommentRule, insertSpace: boolean, modelOptions?: IRelaxedTextModelCreationOptions) {
+		return createTestCommandHelper(
+			commentsConfig,
+			(accessor, sel) => new LineCommentCommand(accessor.get(ILanguageConfigurationService), sel, 4, Type.Toggle, insertSpace, true, false, 'indentation'),
+			modelOptions
+		);
+	}
+
+	const testTabIndented = createIndentationHelper({ lineComment: '!@#', blockComment: ['<!@#', '#@!>'] }, true, indentWithTabs);
+	const testSpaceIndented = createIndentationHelper({ lineComment: '!@#', blockComment: ['<!@#', '#@!>'] }, true);
+
+	test('inserts a tab when indenting with tabs', () => {
+		testTabIndented(
 			[
 				'some text',
 				'\tsome more text'
@@ -798,8 +807,72 @@ suite('lineCommentSpaceCharacter tab', () => {
 		);
 	});
 
-	test('uncomment single line', () => {
-		testLineCommentCommand(
+	test('keeps the shape of commented-out tab-indented code', () => {
+		testTabIndented(
+			[
+				'\tx = 1',
+				'\tif x:',
+				'\t\ty = 2'
+			],
+			new Selection(1, 1, 3, 8),
+			[
+				'\t!@#\tx = 1',
+				'\t!@#\tif x:',
+				'\t!@#\t\ty = 2'
+			],
+			new Selection(1, 1, 3, 12)
+		);
+
+		testTabIndented(
+			[
+				'\t!@#\tx = 1',
+				'\t!@#\tif x:',
+				'\t!@#\t\ty = 2'
+			],
+			new Selection(1, 1, 3, 12),
+			[
+				'\tx = 1',
+				'\tif x:',
+				'\t\ty = 2'
+			],
+			new Selection(1, 1, 3, 8)
+		);
+	});
+
+	test('inserts a space when indenting with spaces', () => {
+		testSpaceIndented(
+			[
+				'some text'
+			],
+			new Selection(1, 1, 1, 1),
+			[
+				'!@# some text'
+			],
+			new Selection(1, 5, 1, 5)
+		);
+	});
+
+	test('setting space inserts a space when indenting with tabs', () => {
+		const testCommand = createTestCommandHelper(
+			{ lineComment: '!@#' },
+			(accessor, sel) => new LineCommentCommand(accessor.get(ILanguageConfigurationService), sel, 4, Type.Toggle, true, true, false, 'space'),
+			indentWithTabs
+		);
+
+		testCommand(
+			[
+				'some text'
+			],
+			new Selection(1, 1, 1, 1),
+			[
+				'!@# some text'
+			],
+			new Selection(1, 5, 1, 5)
+		);
+	});
+
+	test('uncommenting removes a tab or a space', () => {
+		testTabIndented(
 			[
 				'!@#\tsome text'
 			],
@@ -809,38 +882,8 @@ suite('lineCommentSpaceCharacter tab', () => {
 			],
 			new Selection(1, 1, 1, 1)
 		);
-	});
 
-	test('comment and uncomment multiple lines', () => {
-		testLineCommentCommand(
-			[
-				'first',
-				'second'
-			],
-			new Selection(1, 1, 2, 7),
-			[
-				'!@#\tfirst',
-				'!@#\tsecond'
-			],
-			new Selection(1, 5, 2, 11)
-		);
-
-		testLineCommentCommand(
-			[
-				'!@#\tfirst',
-				'!@#\tsecond'
-			],
-			new Selection(1, 5, 2, 11),
-			[
-				'first',
-				'second'
-			],
-			new Selection(1, 1, 2, 7)
-		);
-	});
-
-	test('removes a space too', () => {
-		testLineCommentCommand(
+		testTabIndented(
 			[
 				'!@# some text'
 			],
@@ -852,11 +895,8 @@ suite('lineCommentSpaceCharacter tab', () => {
 		);
 	});
 
-	test('insertSpace false ignores the tab setting', () => {
-		const testCommand = createTestCommandHelper(
-			{ lineComment: '!@#' },
-			(accessor, sel) => new LineCommentCommand(accessor.get(ILanguageConfigurationService), sel, 4, Type.Toggle, false, true, false, 'tab')
-		);
+	test('insertSpace false inserts nothing', () => {
+		const testCommand = createIndentationHelper({ lineComment: '!@#' }, false, indentWithTabs);
 
 		testCommand(
 			[
@@ -871,10 +911,7 @@ suite('lineCommentSpaceCharacter tab', () => {
 	});
 
 	test('comment token ending with a space does not get a tab', () => {
-		const testCommand = createTestCommandHelper(
-			{ lineComment: '@REM ' },
-			(accessor, sel) => new LineCommentCommand(accessor.get(ILanguageConfigurationService), sel, 4, Type.Toggle, true, true, false, 'tab')
-		);
+		const testCommand = createIndentationHelper({ lineComment: '@REM ' }, true, indentWithTabs);
 
 		testCommand(
 			[
@@ -889,10 +926,7 @@ suite('lineCommentSpaceCharacter tab', () => {
 	});
 
 	test('block comment fallback keeps using spaces', () => {
-		const testCommand = createTestCommandHelper(
-			{ blockComment: ['<!@#', '#@!>'] },
-			(accessor, sel) => new LineCommentCommand(accessor.get(ILanguageConfigurationService), sel, 4, Type.Toggle, true, true, false, 'tab')
-		);
+		const testCommand = createIndentationHelper({ blockComment: ['<!@#', '#@!>'] }, true, indentWithTabs);
 
 		testCommand(
 			[

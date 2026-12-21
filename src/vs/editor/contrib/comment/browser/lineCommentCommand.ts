@@ -53,7 +53,8 @@ export class LineCommentCommand implements ICommand {
 	private readonly _indentSize: number;
 	private readonly _type: Type;
 	private readonly _insertSpace: boolean;
-	private readonly _spaceCharacter: string;
+	private readonly _lineCommentSpaceCharacter: 'space' | 'indentation';
+	private _spaceCharacter: string;
 	private readonly _ignoreEmptyLines: boolean;
 	private _selectionId: string | null;
 	private _deltaColumn: number;
@@ -68,13 +69,14 @@ export class LineCommentCommand implements ICommand {
 		insertSpace: boolean,
 		ignoreEmptyLines: boolean,
 		ignoreFirstLine?: boolean,
-		lineCommentSpaceCharacter: 'space' | 'tab' = 'space',
+		lineCommentSpaceCharacter: 'space' | 'indentation' = 'space',
 	) {
 		this._selection = selection;
 		this._indentSize = indentSize;
 		this._type = type;
 		this._insertSpace = insertSpace;
-		this._spaceCharacter = lineCommentSpaceCharacter === 'tab' ? '\t' : ' ';
+		this._lineCommentSpaceCharacter = lineCommentSpaceCharacter;
+		this._spaceCharacter = ' ';
 		this._selectionId = null;
 		this._deltaColumn = 0;
 		this._moveEndPositionDown = false;
@@ -342,6 +344,7 @@ export class LineCommentCommand implements ICommand {
 
 		let s = this._selection;
 		this._moveEndPositionDown = false;
+		this._spaceCharacter = this._lineCommentSpaceCharacter === 'indentation' && !model.getOptions().insertSpaces ? '\t' : ' ';
 
 		if (s.startLineNumber === s.endLineNumber && this._ignoreFirstLine) {
 			builder.addEditOperation(new Range(s.startLineNumber, model.getLineMaxColumn(s.startLineNumber), s.startLineNumber + 1, 1), s.startLineNumber === model.getLineCount() ? '' : '\n');
