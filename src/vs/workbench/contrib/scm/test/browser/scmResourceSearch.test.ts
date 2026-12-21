@@ -12,7 +12,7 @@ import { Disposable, IDisposable } from '../../../../../base/common/lifecycle.js
 import { URI } from '../../../../../base/common/uri.js';
 import { mock } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
-import { Range } from '../../../../../editor/common/core/range.js';
+import { IRange, Range } from '../../../../../editor/common/core/range.js';
 import { FindMatch, ITextModel } from '../../../../../editor/common/model.js';
 import { IModelService } from '../../../../../editor/common/services/model.js';
 import { IFileContent, IFileService } from '../../../../../platform/files/common/files.js';
@@ -90,7 +90,7 @@ suite('SCM resource search', () => {
 					override getLineMaxColumn(lineNumber: number): number {
 						return (lines[lineNumber - 1]?.length ?? 0) + 1;
 					}
-					override findMatches(searchString: string, _searchOnlyEditableRange: boolean, _isRegex: boolean, _matchCase: boolean, _wordSeparators: string | null, _captureMatches: boolean, limitResultCount?: number): FindMatch[] {
+					override findMatches(searchString: string, _searchScopeOrOnlyEditableRange: boolean | IRange | IRange[], _isRegex: boolean, _matchCase: boolean, _wordSeparators: string | null, _captureMatches: boolean, limitResultCount?: number): FindMatch[] {
 						const result: FindMatch[] = [];
 						const lowerQuery = searchString.toLowerCase();
 						const limit = limitResultCount ?? Infinity;
@@ -208,7 +208,7 @@ suite('SCM resource search', () => {
 		const { repository, provider, resources } = createRepository([openUri, diskUri]);
 		const services = createServices({
 			models: new Map([[openUri.toString(), '    const first = needle + needle;\nconst second = 1;\n    return needle;']]),
-			files: new Map([[diskUri.toString(), 'const prefixTextThatIsVeryLongBeforeTheTarget = needle + "end";\nsecond line with Needle']])
+			files: new Map([[diskUri.toString(), VSBuffer.fromString('const prefixTextThatIsVeryLongBeforeTheTarget = needle + "end";\nsecond line with Needle')]])
 		});
 
 		const model = store.add(new SCMResourceSearchModel(services.fileService, services.modelService, services.labelService, services.scmService));
