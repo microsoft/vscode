@@ -356,7 +356,9 @@ suite('AgentHostClientForwarding', () => {
 			const socket = connect(environment.SSH_AUTH_SOCK!);
 			socket.once('error', reject);
 			socket.once('data', reply => {
-				socket.end();
+				// Close both directions so the forwarded server socket emits
+				// 'close' and the client receives its matching sendClose event.
+				socket.destroy();
 				resolve(reply);
 			});
 			socket.write(data);
