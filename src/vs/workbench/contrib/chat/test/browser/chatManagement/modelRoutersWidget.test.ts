@@ -664,26 +664,28 @@ suite('ModelRoutersWidget', () => {
 		}, { firstRoute: `${harnessId}:claude-opus`, markedRoute: `${harnessId}:claude-haiku`, noModelId: undefined, modelGone: undefined, noRouter: undefined });
 	});
 
-	test('a route\'s Fallback box makes it the route used when none clearly fits, and the file names it unless it is the first', async () => {
+	test('the form\'s Fallback picks the route used when none clearly fits, and the file names it unless it is the first', async () => {
 		const { container, fileService, button, type, start } = createWidget();
 		start('Start Blank').click();
-		const boxes = () => [...container.querySelectorAll<HTMLElement>('.model-router-form-route-fallback .monaco-custom-toggle')];
+		// The first group offers the fallback. The levels of Copilot Fusion are in another.
+		const choices = () => [...container.querySelector('.model-router-form-fallback .monaco-custom-radio')!.querySelectorAll<HTMLElement>('.monaco-button')];
 		const fallback = () => ({
-			ticked: boxes().map(box => box.getAttribute('aria-checked') === 'true'),
-			shown: [...container.querySelectorAll<HTMLElement>('.model-router-form-route-fallback')].map(element => element.style.display !== 'none'),
+			// The route that is chosen is starred.
+			offered: choices().map(choice => `${choice.textContent}${choice.classList.contains('active') ? ' *' : ''}`),
+			shown: container.querySelector<HTMLElement>('.model-router-form-fallback')!.parentElement!.style.display !== 'none',
+			// Which routes say that they are the fallback.
+			marked: [...container.querySelectorAll<HTMLElement>('.model-router-form-route-note')].map(note => note.style.display !== 'none'),
 		});
-		const opened = { ...fallback(), named: boxes().map(box => box.getAttribute('aria-label')) };
-		boxes()[1].click();
-		const second = fallback();
-		// One route always is the fallback, so its box stays ticked.
-		boxes()[1].click();
-		const again = fallback();
+		const opened = fallback();
+		type('Route 2 name', 'Quick');
+		choices()[1].click();
+		const named = fallback();
 		// Without the route, the first is the fallback again, and one route has no other to fall back from.
 		container.querySelector<HTMLElement>('[aria-label="Remove Route 2"]')!.click();
 		const removed = fallback();
 		button('Add Route').click();
 		type('Route 2 name', 'Quick');
-		boxes()[1].click();
+		choices()[1].click();
 		type('Router name', 'Work Day');
 		type('Router description', 'Opus for features, Haiku for the rest.');
 		type('When to use route 1', 'Building a feature.');
@@ -691,52 +693,48 @@ suite('ModelRoutersWidget', () => {
 		const written = Event.toPromise(fileService.onDidRunOperation);
 		button('Create').click();
 		await written;
-		assert.deepStrictEqual({ opened, second, again, removed, content: (await fileService.readFile(URI.file('/.agents/model-routers/work-day.model-router.yaml'))).value.toString() }, {
-			opened: { ticked: [true, false], shown: [true, true], named: ['Use route 1 when a chat\'s first message clearly fits no route', 'Use route 2 when a chat\'s first message clearly fits no route'] },
-			second: { ticked: [false, true], shown: [true, true] },
-			again: { ticked: [false, true], shown: [true, true] },
-			removed: { ticked: [true], shown: [false] },
+		assert.deepStrictEqual({ opened, named, removed, content: (await fileService.readFile(URI.file('/.agents/model-routers/work-day.model-router.yaml'))).value.toString() }, {
+			opened: { offered: ['Route 1 *', 'Route 2'], shown: true, marked: [true, false] },
+			named: { offered: ['Route 1', 'Quick *'], shown: true, marked: [false, true] },
+			removed: { offered: ['Route 1 *'], shown: false, marked: [false] },
 			content: 'version: 1\ndisplay-name: Work Day\ndescription: Opus for features, Haiku for the rest.\nfallback: quick\nroutes:\n  - model: claude-opus\n    when: Building a feature.\n  - name: quick\n    model: claude-haiku\n    when: Quick questions.\n',
 		});
 	});
 
-	test('a new router falls back to Copilot Fusion where the agent has it, and to a route once that is turned off', async () => {
+	test('a new router falls back to Copilot Fusion where the agent has it, at a level of the account\'s, or to a route', async () => {
 		const { container, fileService, button, type, start, listModels } = createWidget();
 		// The agent's Auto, as a host that has Copilot Fusion presents it, with the levels the account can run it at.
 		listModels(model('fusion', 'Copilot Fusion', { autoModelFusion: true, configurationSchema: { properties: { tier: { enum: ['balance', 'hydrafusion'], enumItemLabels: ['Standard', 'High'] } } } }));
 		start('Start Blank').click();
-		const toggle = (selector: string) => [...container.querySelectorAll<HTMLElement>(`${selector} .monaco-custom-toggle`)];
-		const level = () => container.querySelector<HTMLSelectElement>('.model-router-form-fallback-level select')!;
+		const groups = () => [...container.querySelectorAll<HTMLElement>('.model-router-form-fallback .monaco-custom-radio')];
+		const choices = (group: HTMLElement) => [...group.querySelectorAll<HTMLElement>('.monaco-button')];
+		// What is chosen is starred. The levels show while Copilot Fusion is the fallback.
+		const read = (group: HTMLElement) => group.style.display === 'none' ? undefined : choices(group).map(choice => `${choice.textContent}${choice.classList.contains('active') ? ' *' : ''}`);
 		const state = () => ({
-			fusion: toggle('.model-router-form-switching')[1].getAttribute('aria-checked') === 'true',
-			level: level().disabled ? undefined : level().selectedOptions[0]?.textContent,
-			routes: toggle('.model-router-form-route-fallback').map(box => `${box.getAttribute('aria-checked') === 'true' ? 'ticked' : 'unticked'}${box.classList.contains('disabled') ? ', disabled' : ''}`),
+			fallback: read(groups()[0]),
+			level: read(groups()[1]),
 			canCreate: !button('Create').classList.contains('disabled'),
-			canSwitch: !toggle('.model-router-form-switching')[0].classList.contains('disabled'),
+			canSwitch: !container.querySelector('.model-router-form-switching .monaco-custom-toggle')!.classList.contains('disabled'),
 		});
-		const levels = [...level().options].map(option => option.textContent);
 		container.querySelector<HTMLElement>('[aria-label="Remove Route 2"]')!.click();
 		type('Router name', 'Work Day');
 		type('Router description', 'Opus for features, Copilot Fusion for the rest.');
 		// The one route is routed to beside Copilot Fusion, so it says when, and a chat can move between the two.
 		const opened = state();
 		type('When to use route 1', 'Building a feature.');
-		// No route is the fallback while Copilot Fusion is. Without it one is, and with one route there is nothing to route between.
-		toggle('.model-router-form-route-fallback')[0].click();
-		const whileFusion = state().routes;
-		toggle('.model-router-form-switching')[1].click();
+		// With the route as the fallback there is nothing to route between.
+		choices(groups()[0])[1].click();
 		const route = state();
-		toggle('.model-router-form-switching')[1].click();
-		const fusion = state();
+		choices(groups()[0])[0].click();
+		choices(groups()[1])[1].click();
+		const high = state();
 		const written = Event.toPromise(fileService.onDidRunOperation);
 		button('Create').click();
 		await written;
-		assert.deepStrictEqual({ levels, opened, whileFusion, route, fusion, content: (await fileService.readFile(URI.file('/.agents/model-routers/work-day.model-router.yaml'))).value.toString() }, {
-			levels: ['Standard', 'High'],
-			opened: { fusion: true, level: 'High', routes: ['unticked, disabled'], canCreate: false, canSwitch: true },
-			whileFusion: ['unticked, disabled'],
-			route: { fusion: false, level: undefined, routes: ['ticked'], canCreate: true, canSwitch: false },
-			fusion: { fusion: true, level: 'High', routes: ['unticked, disabled'], canCreate: true, canSwitch: true },
+		assert.deepStrictEqual({ opened, route, high, content: (await fileService.readFile(URI.file('/.agents/model-routers/work-day.model-router.yaml'))).value.toString() }, {
+			opened: { fallback: ['Copilot Fusion *', 'Route 1'], level: ['Standard *', 'High'], canCreate: false, canSwitch: true },
+			route: { fallback: ['Copilot Fusion', 'Route 1 *'], level: undefined, canCreate: true, canSwitch: false },
+			high: { fallback: ['Copilot Fusion *', 'Route 1'], level: ['Standard', 'High *'], canCreate: true, canSwitch: true },
 			content: 'version: 1\ndisplay-name: Work Day\ndescription: Opus for features, Copilot Fusion for the rest.\nfallback: copilot-fusion-high\nroutes:\n  - model: claude-opus\n    when: Building a feature.\n',
 		});
 	});
