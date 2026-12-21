@@ -17,7 +17,6 @@ import { Iterable } from '../../../../base/common/iterator.js';
 import { DisposableStore, IDisposable, Disposable } from '../../../../base/common/lifecycle.js';
 import { Schemas } from '../../../../base/common/network.js';
 import { ILabelService } from '../../../../platform/label/common/label.js';
-import { escapeRegExpCharacters } from '../../../../base/common/strings.js';
 import { URI } from '../../../../base/common/uri.js';
 import { basenameOrAuthority } from '../../../../base/common/resources.js';
 import { IResourceLabel, ResourceLabels } from '../../../browser/labels.js';
@@ -255,6 +254,7 @@ export const TimelineExcludeSources = new RawContextKey<string>('timelineExclude
 export const TimelineViewFocusedContext = new RawContextKey<boolean>('timelineFocused', true);
 export const TimelineForWorkspaceContext = new RawContextKey<boolean>('timelineForWorkspace', false, localize('timelineForWorkspace', "Whether the Timeline view shows the workspace timeline instead of the timeline of a file or folder."));
 const TimelineCanCompareSelectionContext = new RawContextKey<boolean>('timelineCanCompareSelection', false);
+const excludedSourcesStorageKey = 'timeline.excludeSources';
 
 interface IPendingRequest extends IDisposable {
 	readonly request: TimelineRequest;
@@ -319,11 +319,11 @@ export class TimelinePane extends ViewPane {
 		this.timelineExcludeSourcesContext = TimelineExcludeSources.bindTo(this.contextKeyService);
 		this.workspaceContext = TimelineForWorkspaceContext.bindTo(this.contextKeyService);
 
-		const excludedSourcesString = storageService.get('timeline.excludeSources', StorageScope.PROFILE, '[]');
+		const excludedSourcesString = storageService.get(excludedSourcesStorageKey, StorageScope.PROFILE, '[]');
 		this.timelineExcludeSourcesContext.set(excludedSourcesString);
 		this.excludedSources = new Set(JSON.parse(excludedSourcesString));
 
-		this._register(storageService.onDidChangeValue(StorageScope.PROFILE, 'timeline.excludeSources', this._store)(this.onStorageServiceChanged, this));
+		this._register(storageService.onDidChangeValue(StorageScope.PROFILE, excludedSourcesStorageKey, this._store)(this.onStorageServiceChanged, this));
 		this._register(configurationService.onDidChangeConfiguration(this.onConfigurationChanged, this));
 		this._register(timelineService.onDidChangeProviders(this.onProvidersChanged, this));
 		this._register(timelineService.onDidChangeTimeline(this.onTimelineChanged, this));
@@ -415,7 +415,7 @@ export class TimelinePane extends ViewPane {
 	}
 
 	private onStorageServiceChanged() {
-		const excludedSourcesString = this.storageService.get('timeline.excludeSources', StorageScope.PROFILE, '[]');
+		const excludedSourcesString = this.storageService.get(excludedSourcesStorageKey, StorageScope.PROFILE, '[]');
 		this.timelineExcludeSourcesContext.set(excludedSourcesString);
 		this.excludedSources = new Set(JSON.parse(excludedSourcesString));
 
@@ -803,6 +803,10 @@ export class TimelinePane extends ViewPane {
 		pendingRequest.dispose();
 
 		if (response === undefined || request.uri !== this.uri) {
+			// Refresh even without a timeline, to stop showing that it is loading, and to remove the items the provider had before a change
+			if (response === undefined && request.uri === this.uri) {
+				this._pendingRefresh = true;
+			}
 			if (this.pendingRequests.size === 0 && this._pendingRefresh) {
 				this.refresh();
 			}
@@ -1604,6 +1608,7 @@ export class TimelinePaneCommands extends Disposable {
 		})));
 
 		this._register(timelineService.onDidChangeProviders(() => this.updateTimelineSourceFilters()));
+		this._register(storageService.onDidChangeValue(StorageScope.PROFILE, excludedSourcesStorageKey, this._store)(() => this.updateTimelineSourceFilters()));
 		this.updateTimelineSourceFilters();
 	}
 
@@ -1646,7 +1651,7 @@ export class TimelinePaneCommands extends Disposable {
 	private updateTimelineSourceFilters() {
 		this.sourceDisposables.clear();
 
-		const excluded = new Set(JSON.parse(this.storageService.get('timeline.excludeSources', StorageScope.PROFILE, '[]')));
+		const excluded = new Set(this.storageService.getObject<string[]>(excludedSourcesStorageKey, StorageScope.PROFILE, []));
 		for (const source of this.timelineService.getSources()) {
 			this.sourceDisposables.add(registerAction2(class extends Action2 {
 				constructor() {
@@ -1657,7 +1662,7 @@ export class TimelinePaneCommands extends Disposable {
 							id: MenuId.TimelineFilterSubMenu,
 							group: 'navigation',
 						},
-						toggled: ContextKeyExpr.regex(`timelineExcludeSources`, new RegExp(`\\b${escapeRegExpCharacters(source.id)}\\b`)).negate()
+						toggled: excluded.has(source.id) ? ContextKeyExpr.false() : ContextKeyExpr.true()
 					});
 				}
 				run(accessor: ServicesAccessor, ...args: unknown[]) {
@@ -1666,7 +1671,7 @@ export class TimelinePaneCommands extends Disposable {
 					}
 
 					const storageService = accessor.get(IStorageService);
-					storageService.store('timeline.excludeSources', JSON.stringify([...excluded.keys()]), StorageScope.PROFILE, StorageTarget.USER);
+					storageService.store(excludedSourcesStorageKey, [...excluded], StorageScope.PROFILE, StorageTarget.USER);
 				}
 			}));
 		}

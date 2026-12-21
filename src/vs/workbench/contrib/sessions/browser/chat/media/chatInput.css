@@ -9,11 +9,10 @@
 	margin-top: 12px;
 	box-sizing: border-box;
 	display: none;
-	/* The reveal animation leaves a transform behind (`animation-fill-mode: both`),
-	 * which makes this a stacking context that overlays opened inside the input —
-	 * context menus, the post-paste selector — cannot escape. Raise it above the
-	 * later siblings, such as the session controls row, that would otherwise paint
-	 * through those overlays. */
+	/* The reveal animation makes this a stacking context while it runs, which
+	 * overlays opened inside the input — context menus, the post-paste selector —
+	 * cannot escape. Raise it above the later siblings, such as the session
+	 * controls row, that would otherwise paint through those overlays. */
 	position: relative;
 	z-index: 1;
 }
@@ -56,6 +55,12 @@
 
 .new-chat-input-container .interactive-input-part .monaco-editor {
 	min-height: 0;
+	/* The focused editor's hidden edit context has a composited caret at a negative z-index. Contained here, the
+	 * caret paints with the editor rather than below the whole input in this container's stacking context, which
+	 * would composite the input above it and render its text without subpixel antialiasing. A positive z-index,
+	 * rather than `isolation: isolate`, also paints the editor after the input's toolbars, whose action items are
+	 * positioned: painted after the editor, they can join the caret's transparent layer in a narrow input. */
+	z-index: 1;
 }
 
 .new-chat-input-container .interactive-input-part .monaco-editor .view-lines {

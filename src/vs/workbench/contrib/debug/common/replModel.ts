@@ -23,6 +23,8 @@ export class ReplOutputElement implements INestingReplElement {
 
 	private _count = 1;
 	private _onDidChangeCount = new Emitter<void>();
+	private _endsWithNewline: boolean | undefined;
+	private _containsNewline: boolean | undefined;
 
 	constructor(
 		public session: IDebugSession,
@@ -45,6 +47,25 @@ export class ReplOutputElement implements INestingReplElement {
 
 	getId(): string {
 		return this.id;
+	}
+
+	get endsWithNewline(): boolean {
+		return this._endsWithNewline ??= this.value.endsWith('\n');
+	}
+
+	get containsNewline(): boolean {
+		return this._containsNewline ??= this.value.includes('\n');
+	}
+
+	/**
+	 * Returns a new element that continues this line with `output`. Only `output` is
+	 * inspected, since reading an ever-growing concatenated value makes each append slower.
+	 */
+	continueWith(session: IDebugSession, output: string): ReplOutputElement {
+		const element = new ReplOutputElement(session, getUniqueId(), this.value + output, this.severity, this.sourceData);
+		element._endsWithNewline = output ? output.endsWith('\n') : this.endsWithNewline;
+		element._containsNewline = this.containsNewline || output.includes('\n');
+		return element;
 	}
 
 	getChildren(): Promise<IReplElement[]> {
@@ -313,25 +334,20 @@ export class ReplModel {
 
 		// Handle concatenation of incomplete lines first
 		if (previousElement instanceof ReplOutputElement && previousElement.severity === sev && areSourcesEqual(previousElement.sourceData, source)) {
-			if (!previousElement.value.endsWith('\n') && !previousElement.value.endsWith('\r\n') && previousElement.count === 1) {
+			if (!previousElement.endsWithNewline && previousElement.count === 1) {
 				// Concatenate with previous incomplete line
-				const combinedOutput = previousElement.value + output;
-				this.replElements[this.replElements.length - 1] = new ReplOutputElement(
-					session, getUniqueId(), combinedOutput, sev, source);
+				const element = previousElement.continueWith(session, output);
+				this.replElements[this.replElements.length - 1] = element;
 				this._onDidChangeElements.fire(undefined);
 
 				// If the combined output now forms a complete line and collapsing is enabled,
 				// check if it can be collapsed with previous elements
-				if (config.console.collapseIdenticalLines && combinedOutput.endsWith('\n')) {
+				if (config.console.collapseIdenticalLines && element.endsWithNewline) {
 					this.tryCollapseCompleteLine(sev, source);
 				}
 
-				// If the combined output contains multiple lines, apply line-level collapsing
-				if (config.console.collapseIdenticalLines && combinedOutput.includes('\n')) {
-					const lines = this.splitIntoLines(combinedOutput);
-					if (lines.length > 1) {
-						this.applyLineLevelCollapsing(session, sev, source);
-					}
+				if (config.console.collapseIdenticalLines && element.containsNewline) {
+					this.applyLineLevelCollapsing(session, sev, source);
 				}
 				return;
 			}

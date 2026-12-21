@@ -4,6 +4,11 @@ parameters:
   - name: VSCODE_POOL_NAME
     type: string
     default: 1es-ubuntu-22.04-x64
+  # Whether to include the steps that need a privileged service connection
+  # (CDN uploads). Required: only builds of main and release/* branches
+  # pass true.
+  - name: VSCODE_PRIVILEGED_CONNECTIONS
+    type: boolean
 
 jobs:
   - job: Alpine_${{ parameters.VSCODE_ARCH }}
@@ -110,16 +115,13 @@ jobs:
 
       - template: ../common/install-pnpm.yml@self
 
-      - task: NuGetAuthenticate@1
-        displayName: Setup NuGet Authentication
-
       - template: ../common/setup-qemu.yml@self
         parameters:
           condition: and(succeeded(), eq(variables['NPM_ARCH'], 'arm64'))
 
       - task: Docker@1
         inputs:
-          azureSubscriptionEndpoint: vscode
+          azureSubscriptionEndpoint: vscodehub-ro
           azureContainerRegistry: vscodehub.azurecr.io
           command: "Run an image"
           imageName: "vscode-linux-build-agent:alpine-$(VSCODE_ARCH)"
@@ -153,6 +155,9 @@ jobs:
 
       - script: pnpm run preinstall
         displayName: Install Electron headers
+
+      - task: NuGetAuthenticate@1
+        displayName: Setup NuGet Authentication
 
       - script: |
           set -e
@@ -211,6 +216,7 @@ jobs:
       - template: ../common/agent-sdk-produce.yml@self
         parameters:
           vscodePlatform: alpine
+          VSCODE_PRIVILEGED_CONNECTIONS: ${{ parameters.VSCODE_PRIVILEGED_CONNECTIONS }}
 
       - template: ../common/mixin-vscode-capi.yml@self
 
@@ -222,8 +228,6 @@ jobs:
       - template: ../copilot/builtin-steps.yml@self
 
       - script: pnpm exec deemon --attach -- node build/azure-pipelines/common/waitForArtifacts.ts "--producer=unsigned_copilot_shim_alpine_$(VSCODE_ARCH)=Alpine CLI (${{ upper(parameters.VSCODE_ARCH) }})"
-        env:
-          SYSTEM_ACCESSTOKEN: $(System.AccessToken)
         displayName: Wait for Copilot shim artifact
 
       - task: DownloadPipelineArtifact@2
@@ -247,7 +251,6 @@ jobs:
           echo "##vso[task.setvariable variable=SERVER_DIR_PATH]$DIR_PATH"
           echo "##vso[task.setvariable variable=SERVER_PATH]$ARCHIVE_PATH"
         env:
-          GITHUB_TOKEN: "$(github-token-code-oss)"
           AZURE_DEVOPS_EXT_PAT: $(System.AccessToken)
         displayName: Build server
 
@@ -262,9 +265,6 @@ jobs:
           tar --owner=0 --group=0 -czf $ARCHIVE_PATH -C .. vscode-server-$TARGET-web
           echo "##vso[task.setvariable variable=WEB_DIR_PATH]$DIR_PATH"
           echo "##vso[task.setvariable variable=WEB_PATH]$ARCHIVE_PATH"
-        env:
-          GITHUB_TOKEN: "$(github-token-code-oss)"
-          AZURE_DEVOPS_EXT_PAT: $(System.AccessToken)
         displayName: Build server (web)
 
       # Pipeline artifacts can't be overwritten, so a retry of this job must skip

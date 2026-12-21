@@ -71,7 +71,7 @@ export const listHoverForeground = registerColor('list.hoverForeground',
 	nls.localize('listHoverForeground', "List/Tree foreground when hovering over items using the mouse."));
 
 export const listDropOverBackground = registerColor('list.dropBackground',
-	{ dark: '#062F4A', light: '#D6EBFF', hcDark: null, hcLight: null },
+	{ dark: '#062F4A', light: '#D6EBFF', hcDark: listHoverBackground, hcLight: listHoverBackground },
 	nls.localize('listDropBackground', "List/Tree drag and drop background when moving items over other items when using the mouse."));
 
 export const listDropBetweenBackground = registerColor('list.dropBetweenBackground',

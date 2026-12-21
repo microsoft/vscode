@@ -4,15 +4,11 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { localize } from '../../../../../nls.js';
-import { getActiveElement, isHTMLElement } from '../../../../../base/browser/dom.js';
-import { isEqual } from '../../../../../base/common/resources.js';
-import { URI } from '../../../../../base/common/uri.js';
 import { AccessibleContentProvider, AccessibleViewProviderId, AccessibleViewType } from '../../../../../platform/accessibility/browser/accessibleView.js';
-import { AccessibleViewRegistry, IAccessibleViewImplementation } from '../../../../../platform/accessibility/browser/accessibleViewRegistry.js';
+import { IAccessibleViewImplementation } from '../../../../../platform/accessibility/browser/accessibleViewRegistry.js';
 import { getAutomationAfterDate } from '../../../../../platform/agentHost/common/automationDisableConditions.js';
 import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
-import { IMissionControlEnvironmentService } from '../../../../../platform/agentHost/common/missionControlEnvironment.js';
-import { IRemoteAgentHostService, RemoteAgentHostsEnabledSettingId } from '../../../../../platform/agentHost/common/remoteAgentHostService.js';
+import { IContextKeyService } from '../../../../../platform/contextkey/common/contextkey.js';
 import { ServicesAccessor } from '../../../../../platform/instantiation/common/instantiation.js';
 import { IStorageService } from '../../../../../platform/storage/common/storage.js';
 import { AccessibilityVerbositySettingId } from '../../../../../workbench/contrib/accessibility/browser/accessibilityConfiguration.js';
@@ -24,16 +20,15 @@ import { automationTriggerSummary } from '../../../../../workbench/contrib/chat/
 import { IAgentPluginService } from '../../../../../workbench/contrib/chat/common/plugins/agentPluginService.js';
 import { IChatService } from '../../../../../workbench/contrib/chat/common/chatService/chatService.js';
 import { IChatModel } from '../../../../../workbench/contrib/chat/common/model/chatModel.js';
-import { IWorkbenchLayoutService, Parts } from '../../../../../workbench/services/layout/browser/layoutService.js';
-import { AutomationsCustomViewFocusContext } from '../../../../common/agentsWindowContextKeys.js';
+import { IWorkbenchLayoutService } from '../../../../../workbench/services/layout/browser/layoutService.js';
+import { AutomationsCustomViewFocusContext, CustomViewAllowsPanelContext } from '../../../../common/agentsWindowContextKeys.js';
 import { SESSIONS_LIST_SHOW_AUTOMATION_SESSIONS_SETTING, SESSIONS_SEND_LATER_ENABLED_SETTING } from '../../../../../workbench/contrib/sessions/common/sessionConfig.js';
 import { ISessionsManagementService } from '../../../../../workbench/contrib/sessions/common/sessionsManagement.js';
-import { ENVIRONMENT_PICKER_MANAGE_REMOTES_SETTING, ENVIRONMENT_PICKER_SETTING } from '../../../../../workbench/contrib/sessions/common/chatConstants.js';
 import { IAutomationTemplate, readAutomationTemplates } from './automationTemplates.js';
-import { formatAutomationRunStatus as formatRunStatus, formatUnavailableAutomationsMessage, getAutomationsViewContent, getAutomationOwnershipGroups, getAutomationRemoteStatusPresentation, hasEmptyAutomationSection } from './automationCataloguePresentation.js';
-import { automationRunWithLocalProgress, isLocalAutomationRunStarting } from './automationRunProgress.js';
+import { formatUnavailableAutomationsMessage, getAutomationsViewContent, getAutomationOwnershipGroups, hasEmptyAutomationSection } from './automationCataloguePresentation.js';
+import { createAutomationsFocusRestorer, getAccessibleAutomationRuns, getAccessibleRunLines } from './automationAccessibleContent.js';
 
-class AutomationsCustomViewAccessibilityHelp implements IAccessibleViewImplementation {
+export class AutomationsCustomViewAccessibilityHelp implements IAccessibleViewImplementation {
 	readonly type = AccessibleViewType.Help;
 	readonly priority = 106;
 	readonly name = 'sessions-automations-help';
@@ -44,7 +39,7 @@ class AutomationsCustomViewAccessibilityHelp implements IAccessibleViewImplement
 		const automationService = accessor.get(IAutomationService);
 		const agentPluginService = accessor.get(IAgentPluginService);
 		const configurationService = accessor.get(IConfigurationService);
-		const restoreFocus = createFocusRestorer(layoutService);
+		const restoreFocus = createAutomationsFocusRestorer(layoutService);
 		const templates = readAutomationTemplates(agentPluginService.plugins.get());
 		const { automations } = getAutomationsViewContent(
 			automationService.automations.get(), [],
@@ -53,11 +48,15 @@ class AutomationsCustomViewAccessibilityHelp implements IAccessibleViewImplement
 		);
 		const builtInTemplatesVisible = hasEmptyAutomationSection(automations) && templates.some(template => !template.source);
 		const pluginTemplatesVisible = templates.some(template => !!template.source);
+		const panelAvailable = accessor.get(IContextKeyService).getContextKeyValue<boolean>(CustomViewAllowsPanelContext.key) === true;
 		const content = [
 			localize('automationsCustomView.help.overview', "You are in the Automations view. It contains available automation cards followed by run history. Loading, unavailable, and error messages indicate that the catalogue may be incomplete."),
+			...(panelAvailable ? [
+				localize('automationsCustomView.help.panel', "Use {0} to open or close the Terminal below Automations. Use {1} to open or close Output. New local terminals start in your user profile because this view has no active session workspace.", '<keybinding:workbench.action.terminal.toggleTerminal>', '<keybinding:workbench.action.output.toggleOutput>'),
+			] : []),
 			localize('automationsCustomView.help.settings', "By default, Shared automations and run history only include shared automations you created. When cloud automations are enabled, the View options menu in the view header offers Refresh cloud automations to reload definitions and history. When shared automations created by others or with unknown creators are discovered, this menu also offers Show automations created by others to include their automations and runs. This preference is remembered on this machine. Use the arrow keys to reach View options, Enter or Space to open its menu, and Escape to close it."),
-			localize('automationsCustomView.help.manageRemotes', "When a dev tunnel is disconnected and remote management is enabled, the unavailable message shows how many dev tunnels are detected followed by Manage Remotes. Tab to this link and press Enter or Space to open Remote Environments, where you can manage dev tunnels. GitHub Environments do not appear in Automations warnings or this count."),
-			localize('automationsCustomView.help.disabled', "Disabled automations are shown by default and sort last within Your automations or Shared automations. The View options menu always offers Show disabled automations, even when cloud automations are disabled. Activate it to show or hide disabled automations in both sections. Your choice is remembered on this machine. When disabled automations are hidden and no cards remain visible in a section, its empty state offers Show disabled at the end of the description. Tab to this text action and press Enter or Space to reveal them. The empty state and Built-in Templates are shown when no cards remain visible. Run history and the Accessible View are not filtered."),
+			localize('automationsCustomView.help.manageRemotes', "When a dev tunnel is disconnected and remote management is enabled, the remote status shows how many dev tunnels are detected followed by Manage Remotes. Tab to this link and press Enter or Space to open Remote Environments, where you can manage dev tunnels. GitHub Environments do not appear in this count."),
+			localize('automationsCustomView.help.disabled', "Disabled automations are shown by default and sort last within Your automations or Shared automations. The View options menu always offers Show disabled automations, even when cloud automations are disabled. Activate it to show or hide disabled automations in both sections. Your choice is remembered on this machine. Shared automations is hidden when none of its cards remain visible; use View options to reveal disabled shared automations. Empty states offer Show disabled at the end of the description only when they represent automations hidden by this filter. Tab to this text action and press Enter or Space to reveal them. The empty state and Built-in Templates are shown when no cards remain visible. Run history and the Accessible View are not filtered."),
 			localize('automationsCustomView.help.authority', "Automations run on their selected provider, not in this window. Creation and changes require an available provider that supports automations. Run now requests execution from that provider; a disconnected or unsupported provider never falls back to local execution. To use another provider, duplicate the automation. The original history stays with its provider, and an enabled original keeps scheduling until you disable it."),
 			localize('automationsCustomView.help.conditions', "For Agent Host automations, expand Advanced Settings in the automation dialog with Enter or Space, then Tab to Disable after. Advanced Settings starts collapsed. Select End Date opens the shared calendar and time picker. A saved end date appears on that button; activate it to change the date, or choose Clear to remove it. You can also ask an agent in chat to set an end date and time. Manual runs remain available after the end date. Use Remove end date in a card's More menu to clear the end date. Removing the end date does not enable a disabled automation."),
 			localize('automationsCustomView.help.endDatePicker', "In the end date calendar, Left and Right Arrow move by day, Up and Down Arrow move by week, Home and End move to the start or end of the week, and Page Up and Page Down change month. Enter or Space selects the focused day. Tab reaches the month buttons, time dropdown, Select, and Cancel. Exact Time allows a time outside the fifteen-minute steps. Select confirms a future date and time in this device's time zone. Cancel or Escape leaves the end date unchanged and returns focus to its button. Existing timestamps are preserved until changed. Cloud automations do not support end dates."),
@@ -101,7 +100,7 @@ class AutomationsCustomViewAccessibilityHelp implements IAccessibleViewImplement
 	}
 }
 
-class AutomationsCustomViewAccessibleView implements IAccessibleViewImplementation {
+export class AutomationsCustomViewAccessibleView implements IAccessibleViewImplementation {
 	readonly type = AccessibleViewType.View;
 	readonly priority = 106;
 	readonly name = 'sessions-automations-view';
@@ -114,10 +113,8 @@ class AutomationsCustomViewAccessibleView implements IAccessibleViewImplementati
 		const chatService = accessor.get(IChatService);
 		const agentPluginService = accessor.get(IAgentPluginService);
 		const configurationService = accessor.get(IConfigurationService);
-		const remoteAgentHostService = accessor.get(IRemoteAgentHostService);
-		const missionControlEnvironmentService = accessor.get(IMissionControlEnvironmentService);
 		const storageService = accessor.get(IStorageService);
-		const restoreFocus = createFocusRestorer(layoutService);
+		const restoreFocus = createAutomationsFocusRestorer(layoutService);
 		return new AccessibleContentProvider(
 			AccessibleViewProviderId.Automations,
 			{ type: AccessibleViewType.View },
@@ -127,38 +124,15 @@ class AutomationsCustomViewAccessibleView implements IAccessibleViewImplementati
 					getShowSharedAutomationsByOthers(storageService),
 					configurationService.getValue<boolean>(SESSIONS_SEND_LATER_ENABLED_SETTING) === true,
 				);
-				const sessions = sessionsManagementService.getSessions();
-				const hasCatalogedSession = (resource: URI) => sessions.some(session => isEqual(session.resource, resource));
-				const hasSession = (resource: URI) => sessionsManagementService.getSession(resource) !== undefined;
-				const startingAutomationIds = new Set(runs
-					.filter(run => isLocalAutomationRunStarting(run, hasCatalogedSession, hasSession))
-					.map(run => run.automationId));
+				const { historyRuns, startingAutomationIds } = getAccessibleAutomationRuns(runs, automationService, sessionsManagementService);
 				const catalogueState = automationService.catalogueState.get();
 				const unavailableProviders = automationService.unavailableProviders.get();
-				const remoteManagementEnabled = configurationService.getValue<boolean>(RemoteAgentHostsEnabledSettingId)
-					&& configurationService.getValue<boolean>(ENVIRONMENT_PICKER_SETTING)
-					&& configurationService.getValue<boolean>(ENVIRONMENT_PICKER_MANAGE_REMOTES_SETTING);
-				const remoteStatusPresentation = getAutomationRemoteStatusPresentation(
-					unavailableProviders,
-					remoteAgentHostService.configuredEntries,
-					missionControlEnvironmentService.hosts.get().map(host => host.id),
-					remoteManagementEnabled,
-				);
 				return buildAutomationsAccessibleContent(
 					automations,
-					runs.filter(run => {
-						const retainedHistory = automationService.getAutomationHistoryState?.(run.automationId) !== undefined;
-						return retainedHistory || (
-							!isLocalAutomationRunStarting(run, hasCatalogedSession, hasSession)
-							&& (
-								!!run.externalResource
-								|| (!!run.sessionResource && hasCatalogedSession(run.sessionResource))
-							)
-						);
-					}),
-					catalogueState === 'unavailable' && remoteStatusPresentation.suppressedAllReasons ? 'ready' : catalogueState,
+					historyRuns,
+					catalogueState,
 					readAutomationTemplates(agentPluginService.plugins.get()),
-					remoteStatusPresentation.visibleUnavailableProviders,
+					unavailableProviders,
 					automationService.historyState?.get(),
 					chatService.chatModels.get(),
 					id => automationService.getAutomationHistoryName?.(id),
@@ -171,17 +145,6 @@ class AutomationsCustomViewAccessibleView implements IAccessibleViewImplementati
 			AccessibilityVerbositySettingId.Automations,
 		);
 	}
-}
-
-function createFocusRestorer(layoutService: IWorkbenchLayoutService): () => void {
-	const focusedElement = getActiveElement();
-	return () => {
-		if (isHTMLElement(focusedElement) && focusedElement.isConnected) {
-			focusedElement.focus();
-		} else {
-			layoutService.focusPart(Parts.CUSTOM_VIEW_GRID_PART);
-		}
-	};
 }
 
 export function buildAutomationsAccessibleContent(automations: readonly IAutomationDescriptor[], runs: readonly IAutomationRun[], catalogueState: AutomationCatalogueState, templates: readonly IAutomationTemplate[] = readAutomationTemplates([]), unavailableProviders: readonly IAutomationProviderDescriptor[] = [], historyState?: AutomationCatalogueState, chatModels: Iterable<IChatModel> = [], historyName?: (id: string) => string | undefined, retainedHistoryState?: (id: string) => AutomationHistoryState | undefined, canDeleteRetainedHistory?: (id: string) => boolean, startingAutomationIds: ReadonlySet<string> = new Set()): string {
@@ -242,8 +205,8 @@ export function buildAutomationsAccessibleContent(automations: readonly IAutomat
 		lines.push(localize('automationsAccessibleView.loading', "Loading automations."));
 	} else if (catalogueState === 'unavailable') {
 		lines.push(unavailableProviders.length > 0
-			? formatUnavailableAutomationsMessage(unavailableProviders)
-			: localize('automationsAccessibleView.unavailable', "Some automations are unavailable. One or more providers are disconnected, disabled, or do not support automations."));
+			? formatUnavailableAutomationsMessage(unavailableProviders) || localize('automationsAccessibleView.noneAvailable', "No available automations.")
+			: localize('automationsAccessibleView.unavailable', "Some automations are unavailable. One or more providers are disabled or do not support automations."));
 	} else if (catalogueState === 'error') {
 		lines.push(localize('automationsAccessibleView.loadError', "Unable to load automations."));
 	} else {
@@ -272,45 +235,10 @@ export function buildAutomationsAccessibleContent(automations: readonly IAutomat
 	} else if (historyState === 'error') {
 		lines.push(localize('automationsAccessibleView.historyError', "Run history could not be refreshed. Use Refresh to try again."));
 	}
-	if (runs.length === 0) {
-		if (catalogueState === 'ready' && (historyState === undefined || historyState === 'ready') && automations.length > 0) {
-			lines.push(localize('automationsAccessibleView.noRuns', "No runs."));
-		}
-	} else {
-		const automationNames = new Map(automations.map(automation => [automation.id, automation.name]));
-		const announcedHistoryOwners = new Set<string>();
-		for (const historyRun of runs) {
-			const run = automationRunWithLocalProgress(historyRun, chatModels);
-			const name = automationNames.get(run.automationId) ?? historyName?.(run.automationId) ?? localize('automationsAccessibleView.unknown', "Unknown automation");
-			lines.push(localize(
-				'automationsAccessibleView.run',
-				"{0}, {1}, started {2}",
-				name,
-				formatRunStatus(run),
-				new Date(run.startedAt).toLocaleString(),
-			));
-			if (run.errorMessage) {
-				lines.push(localize('automationsAccessibleView.runError', "Error: {0}", run.errorMessage));
-			}
-			if (run.externalResource) {
-				lines.push(localize('automationsAccessibleView.externalRun', "Open on GitHub: {0}", run.externalResource.toString()));
-			}
-			const retainedState = retainedHistoryState?.(run.automationId);
-			if (retainedState && !announcedHistoryOwners.has(run.automationId)) {
-				announcedHistoryOwners.add(run.automationId);
-				const available = canDeleteRetainedHistory?.(run.automationId) === true;
-				lines.push(retainedState === 'deleting'
-					? localize('automationsAccessibleView.historyDeleting', "Deleting run history for {0}.", name)
-					: retainedState === 'interrupted'
-						? available
-							? localize('automationsAccessibleView.historyDeleteRetry', "Run history deletion for {0} was interrupted. Use the run context menu to retry.", name)
-							: localize('automationsAccessibleView.historyDeleteRetryUnavailable', "Run history deletion for {0} was interrupted. Retry is currently unavailable.", name)
-						: available
-							? localize('automationsAccessibleView.historyRetained', "Run history for {0} is retained. Use the run context menu to delete it.", name)
-							: localize('automationsAccessibleView.historyRetainedUnavailable', "Run history for {0} is retained. Deletion is currently unavailable.", name));
-			}
-		}
+	if (runs.length === 0 && catalogueState === 'ready' && (historyState === undefined || historyState === 'ready') && automations.length > 0) {
+		lines.push(localize('automationsAccessibleView.noRuns', "No runs."));
 	}
+	lines.push(...getAccessibleRunLines(automations, runs, chatModels, historyName, retainedHistoryState, canDeleteRetainedHistory));
 	return lines.join('\n');
 }
 
@@ -347,5 +275,3 @@ function formatTime(hour: number, minute: number): string {
 	return date.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit', timeZone: 'UTC' });
 }
 
-AccessibleViewRegistry.register(new AutomationsCustomViewAccessibilityHelp());
-AccessibleViewRegistry.register(new AutomationsCustomViewAccessibleView());

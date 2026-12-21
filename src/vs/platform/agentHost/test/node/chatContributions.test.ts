@@ -28,7 +28,7 @@ import { IAgentHostChangesetService } from '../../common/agentHostChangesetServi
 import { AgentHostClientType } from '../../common/agentHostClientInfo.js';
 import { IAgentHostGitStateService } from '../../common/agentHostGitStateService.js';
 import { IAgentHostGitService } from '../../common/agentHostGitService.js';
-import { AgentHostLaunchKind, createUnknownAgentHostClientTelemetryContext } from '../../common/agentHostTelemetry.js';
+import { AgentHostLaunchKind, createUnknownAgentHostClientTelemetryContext, type IAgentHostClientTelemetryContext } from '../../common/agentHostTelemetry.js';
 import { createChatMementoKey, createSessionMementoKey, IAgentHostChatContributions, type IAgentHostChatContribution, type IAgentHostChatContributionContext, type IAgentHostChatContributionHost, type IHydrationContext, type IIncomingRequest, type IAppliedClientAction, type IDispatchedAction, type IOutgoingTurn, type IOutgoingTurnContributionResult, type IRestoredChat, type ITurnEnd, type IncomingRequestDisposition } from '../../common/agentHostChatContributionsService.js';
 import { AgentHostArtifactIntegrationsConfigKey, AgentHostArtifactToolsConfigKey, AgentHostMarkdownPlanRichLinksEnabledConfigKey, AgentHostWorkspaceSnapshotEnabledConfigKey, type ISchema, type SchemaDefinition, type SchemaValue } from '../../common/agentHostSchema.js';
 import { createEditorInlineChatInstruction, type IChatSurfaceMeta, withChatSurfaceMeta } from '../../common/meta/agentChatSurfaceMeta.js';
@@ -36,15 +36,17 @@ import { readAgentMessageDelegationMeta, toAgentMessageDelegationMeta } from '..
 import { readSessionSandboxState, withSessionSandboxState } from '../../common/meta/agentSandboxStateMeta.js';
 import { SendRemoteMessageToolReferenceName, withRemoteSessionOrigin } from '../../common/meta/agentRemoteSessionMeta.js';
 import { ISessionDataService } from '../../common/sessionDataService.js';
+import { SessionServerToolName } from '../../common/serverToolNames.js';
 import { IAgentHostSessionStateStore } from '../../common/agentHostSessionStateStore.js';
 import { AgentHostDatabase } from '../../node/agentHostDatabase.js';
-import { AH_CHAT_CONFIG_VALUES_DB_KEY } from '../../node/agentHostChatRowStore.js';
+import { AH_CHAT_CONFIG_VALUES_DB_KEY, AH_CHAT_MODIFIED_TIME_DB_KEY } from '../../node/agentHostChatRowStore.js';
 import { ActionType } from '../../common/state/sessionActions.js';
 import { chatTurnComplete, chatTurnStarted } from '../common/chatActionBuilders.js';
 import { SessionConfigKey } from '../../common/sessionConfigKeys.js';
 import { gitHubPullRequestArtifactWorkspaceSettingsKey } from '../../common/githubPullRequestArtifact.js';
+import { toToolCallMeta } from '../../common/meta/agentToolCallMeta.js';
 import { ChatOriginKind, MessageAttachmentKind } from '../../common/state/protocol/state.js';
-import { AH_META_AUTO_ARCHIVED_AT_DB_KEY, AH_META_IS_ARCHIVED_DB_KEY, AH_META_IS_READ_DB_KEY, buildChatUri, buildDefaultChatUri, buildSubagentChatUri, ChatInteractivity, MessageKind, PendingMessageKind, ResponsePartKind, SessionStatus, TurnState, withSessionExternal, type ISessionGitHubState, type Message, type PendingMessage, type Turn } from '../../common/state/sessionState.js';
+import { AH_META_AUTO_ARCHIVED_AT_DB_KEY, AH_META_IS_ARCHIVED_DB_KEY, AH_META_IS_READ_DB_KEY, buildChatUri, buildDefaultChatUri, buildSubagentChatUri, ChatInteractivity, MessageKind, PendingMessageKind, ResponsePartKind, SessionStatus, ToolCallConfirmationReason, ToolCallStatus, TurnState, withSessionExternal, type ISessionGitHubState, type Message, type PendingMessage, type ResponsePart, type Turn } from '../../common/state/sessionState.js';
 import { AgentConfigurationService, IAgentConfigurationService } from '../../node/agentConfigurationService.js';
 import { AgentHostClientConnectionService, IAgentHostClientConnectionService } from '../../node/agentHostClientConnectionService.js';
 import { AgentHostChatContributions } from '../../node/agentHostChatContributionsService.js';
@@ -60,9 +62,14 @@ import { IAgentHostTerminalManager } from '../../node/agentHostTerminalManager.j
 import { AgentHostLocalTurns, IAgentHostLocalTurns } from '../../node/agentHostLocalTurns.js';
 import { AgentHostTelemetryReporter, IAgentHostTelemetryReporter } from '../../node/agentHostTelemetryReporter.js';
 import { AgentHostToolCallTracker, IAgentHostToolCallTracker } from '../../node/agentHostToolCallTracker.js';
+import { IFolderIsolationService } from '../../node/chatContributions/folderIsolation/folderIsolation.js';
 import { AgentHostTurnTracker, IAgentHostTurnTracker } from '../../node/agentHostTurnTracker.js';
 import { AgentHostLocalCommands, IAgentHostLocalCommands } from '../../node/localCommands/localChatCommand.js';
 import { registerBuiltInChatContributions } from '../../node/chatContributions/builtInChatContributions.js';
+import { IAgentServiceNextActionPrediction } from '../../node/agentServiceNextActionPrediction.js';
+import { withNextActionSuggestion } from '../../common/meta/agentNextActionPredictionMeta.js';
+import { NextActionPredictionContribution } from '../../node/chatContributions/nextActionPrediction/nextActionPredictionContribution.js';
+import { nullNextActionPrediction } from './agentServiceTestUtils.js';
 import { IAgentHostPullRequestAutopilotService } from '../../node/agentHostPullRequestAutopilot.js';
 import { nullPullRequestAutopilotService } from './pullRequestAutopilotTestUtils.js';
 import { AgentHostChatInputService, IAgentHostChatInputService } from '../../node/agentHostChatInputService.js';
@@ -79,6 +86,7 @@ import { MarkUnreadContribution } from '../../node/chatContributions/markUnread/
 import { QueueDrainContribution } from '../../node/chatContributions/queueDrain/queueDrainContribution.js';
 import { ISessionWorkspaceConversionService } from '../../node/chatContributions/sessionWorkspaceConversion/sessionWorkspaceConversionService.js';
 import { IAgentHostScheduledChatMoves } from '../../node/chatContributions/scheduledChatMoves/scheduledChatMovesService.js';
+import { IAgentHostResumeAfterRestart } from '../../node/chatContributions/resumeAfterRestart/resumeAfterRestartService.js';
 import { IAgentHostArchivedChatWorkspaceService } from '../../node/chatContributions/chatArchive/archivedChatWorkspaceService.js';
 import { SessionWorkspaceConversionContribution } from '../../node/chatContributions/sessionWorkspaceConversion/sessionWorkspaceConversionContribution.js';
 import { SessionTitleContribution } from '../../node/chatContributions/sessionTitle/sessionTitleContribution.js';
@@ -89,7 +97,8 @@ import { createArtifactIntegrationsInstruction } from '../../node/shared/artifac
 import { constObservable } from '../../../../base/common/observable.js';
 import { AGENT_HOST_TITLE_SOURCE_USER, customChatTitleMetadataKey, customChatTitleSourceMetadataKey, SESSION_CUSTOM_TITLE_KEY, SESSION_CUSTOM_TITLE_SOURCE_KEY } from '../../node/shared/persistSessionMetadata.js';
 import { ADDITIONAL_WORKTREES_METADATA_KEY, writeSessionAdditionalWorktrees } from '../../node/shared/sessionAdditionalWorktrees.js';
-import { buildWorktreeAnnouncementText, detachedWorktreeRecordUri, IAgentHostWorktreeIsolation, type IWorktreeMetadata, NullAgentHostWorktreeIsolation, prependAnnouncementToFirstTurn } from '../../node/shared/worktreeIsolation.js';
+import { buildWorktreeAnnouncementText, buildWorktreeGitLfsNotification, detachedWorktreeRecordUri, IAgentHostWorktreeIsolation, type IWorktreeMetadata, NullAgentHostWorktreeIsolation, prependAnnouncementToFirstTurn } from '../../node/shared/worktreeIsolation.js';
+import { gitLfsPointerFilesInstruction } from '../../node/chatContributions/worktreeGitLfs/worktreeGitLfsContribution.js';
 import { createNoopGitService, createSessionDataService, TestSessionDatabase } from '../common/sessionTestHelpers.js';
 import { createLegacyChatMetadataPersistence, createTestSessionStateStore, seedSessionAdditionalWorktrees, createTestChatRows } from './chatMetadataTestHelpers.js';
 import { MockAgent } from './mockAgent.js';
@@ -160,19 +169,19 @@ class RecordingGitStateService implements IAgentHostGitStateService {
 	readonly onDidRefreshSessionGitState = Event.None;
 	readonly onDidChangeSessionGitHubState = Event.None;
 
-	readonly pullRequestAttachments: { readonly sessionKey: string; readonly workingDirectory: string | undefined }[] = [];
+	readonly pullRequestAttachments: string[] = [];
 	readonly pendingPullRequestReconciliations: string[] = [];
 
 	constructor(private readonly _observed: string[] | undefined) { }
 
-	async refreshSessionGitState(_sessionKey: string, _workingDirectory?: URI): Promise<void> { }
+	async refreshSessionGitState(_sessionKey: string): Promise<void> { }
 	getMaterializedWorktreeMeta(_sessionKey: string, _branchName: string): undefined { return undefined; }
 	async setFolderGitState(): Promise<void> { }
-	async resolveSessionBaseBranchName(_sessionKey: string): Promise<string | undefined> { return undefined; }
+	async resolveSessionBaseBranchRef(_sessionKey: string): Promise<string | undefined> { return undefined; }
 	async setSessionGitHubState(_sessionKey: string, _state: ISessionGitHubState): Promise<void> { }
 	async recordSessionMerge(_sessionKey: string, _commit: string): Promise<void> { }
-	async attachSessionGitHubPullRequest(sessionKey: string, workingDirectory?: URI): Promise<void> {
-		this.pullRequestAttachments.push({ sessionKey, workingDirectory: workingDirectory?.toString() });
+	async attachSessionGitHubPullRequest(sessionKey: string): Promise<void> {
+		this.pullRequestAttachments.push(sessionKey);
 		this._observed?.push('githubReferences');
 	}
 	async reconcilePendingRecordedPullRequests(chat: string): Promise<void> {
@@ -993,7 +1002,9 @@ function createBuiltInContributions(disposables: ReturnType<typeof ensureNoDispo
 		updateSessionWorkspace: async () => { observed?.push('sessionWorkspaceConversion'); },
 	});
 	services.set(IAgentHostScheduledChatMoves, { _serviceBrand: undefined, schedule: () => { }, turnEnded: () => { observed?.push('scheduledChatMoves'); } } satisfies IAgentHostScheduledChatMoves);
+	services.set(IAgentHostResumeAfterRestart, { _serviceBrand: undefined, recordWorkingChats: () => { }, willResumeWorkingChats: () => false } satisfies IAgentHostResumeAfterRestart);
 	services.set(IAgentHostSessionTitleController, new RecordingTitleController(observed, enableSendInstructions ? 'rename instruction' : undefined));
+	services.set(IFolderIsolationService, { _serviceBrand: undefined, request: () => { }, onTurnEnd: () => { }, isMoving: () => false, isRequested: () => false } satisfies IFolderIsolationService);
 	const queueAgent = new MockAgent();
 	const providerService = createTestAgentHostProviderService(() => queueAgent);
 	services.set(IAgentHostProviderService, providerService);
@@ -1023,6 +1034,7 @@ function createBuiltInContributions(disposables: ReturnType<typeof ensureNoDispo
 		sendTurnMessage: () => observed?.push('queueDrain'),
 	};
 	disposables.add(service.registerHost(host));
+	services.set(IAgentServiceNextActionPrediction, nullNextActionPrediction);
 	disposables.add(registerBuiltInChatContributions(service));
 	return { service, stateManager, database: usageDatabase, sessionDataService, fileService, session: 'agent-host-session://test', worktree, worktreeCleanup, additionalWorktreeLifecycle, sessionRegistry, changesets, checkpointService, logService, gitStateService, gitService, agentConfigService, localTurns, chatRows, sessionStateStore, artifactIntegrationDirectory, providerService };
 }
@@ -1090,6 +1102,7 @@ function createQueueDrainContributions(disposables: ReturnType<typeof ensureNoDi
 		updateSessionWorkspace: async () => { },
 	});
 	services.set(IAgentHostScheduledChatMoves, { _serviceBrand: undefined, schedule: () => { }, turnEnded: () => { } } satisfies IAgentHostScheduledChatMoves);
+	services.set(IAgentHostResumeAfterRestart, { _serviceBrand: undefined, recordWorkingChats: () => { }, willResumeWorkingChats: () => false } satisfies IAgentHostResumeAfterRestart);
 	const mockAgent = new MockAgent();
 	let agent: MockAgent | undefined = mockAgent;
 	const pendingMessages: (PendingMessage | undefined)[] = [];
@@ -1119,18 +1132,20 @@ function createQueueDrainContributions(disposables: ReturnType<typeof ensureNoDi
 	const localCommands = disposables.add(instantiationService.createInstance(AgentHostLocalCommands));
 	services.set(IAgentHostLocalCommands, localCommands);
 	const admitted: { channel: string; message: Message; clientId: string | undefined; hostLaunchKind: AgentHostLaunchKind }[] = [];
+	const admittedClientContexts: IAgentHostClientTelemetryContext[] = [];
 	const admittedCredentials: (IAgentHostCredentialSource | undefined)[] = [];
 	disposables.add(service.registerHost({
 		hostLaunchKind: AgentHostLaunchKind.VSCodeMainProcess,
 		sendTurnMessage: options => {
 			admitted.push({ channel: options.turnChannel, message: options.message, clientId: options.senderClientId, hostLaunchKind: options.clientContext.hostLaunchKind });
+			admittedClientContexts.push(options.clientContext);
 			admittedCredentials.push(options.credentials);
 		},
 	}));
 	disposables.add(service.registerContribution(LocalCommandContribution as unknown as IConstructorSignature<IAgentHostChatContribution, [IAgentHostChatContributionContext]> & { readonly id: string }));
 	disposables.add(service.registerContribution(SessionWorkspaceConversionContribution as unknown as IConstructorSignature<IAgentHostChatContribution, [IAgentHostChatContributionContext]> & { readonly id: string }));
 	disposables.add(service.registerContribution(QueueDrainContribution as unknown as IConstructorSignature<IAgentHostChatContribution, [IAgentHostChatContributionContext]> & { readonly id: string }));
-	return { service, stateManager, session, chat, agent: mockAgent, pendingMessages, pendingMessageSenders, admitted, admittedCredentials, titleController, telemetryService, clearAgent: () => agent = undefined, setConversionPending: (pending: boolean) => conversionPending = pending, setSteeringReady: (ready: boolean) => steeringReady = ready };
+	return { service, stateManager, session, chat, agent: mockAgent, turnTracker, pendingMessages, pendingMessageSenders, admitted, admittedClientContexts, admittedCredentials, titleController, telemetryService, clearAgent: () => agent = undefined, setConversionPending: (pending: boolean) => conversionPending = pending, setSteeringReady: (ready: boolean) => steeringReady = ready };
 }
 
 function appliedClientAction(channel: string, session: string, action: IAppliedClientAction['action'], clientId = 'client'): IAppliedClientAction {
@@ -1265,6 +1280,7 @@ suite('AgentHostChatContributions', () => {
 			}
 		}('test');
 		disposables.add(toDisposable(() => agent.dispose()));
+		const database = new TestSessionDatabase();
 		const services = new ServiceCollection(
 			[ILogService, logService],
 			[IAgentHostStateManager, stateManager],
@@ -1275,6 +1291,7 @@ suite('AgentHostChatContributions', () => {
 				_serviceBrand: undefined,
 				setChatWorkspaceAttached: async (session: URI, chat: URI, attached: boolean) => { workspace.push({ session: session.toString(), chat: chat.toString(), attached }); },
 			} satisfies IAgentHostArchivedChatWorkspaceService],
+			[IAgentHostSessionStateStore, createTestSessionStateStore(new AgentHostDatabase(':memory:'), createSessionDataService(database))],
 		);
 		const instantiationService = disposables.add(new InstantiationService(services, /*strict*/ true));
 		const contributions = disposables.add(new AgentHostChatContributions(logService, instantiationService));
@@ -1286,12 +1303,19 @@ suite('AgentHostChatContributions', () => {
 		contributions.didDispatchAction(dispatchedAction(buildDefaultChatUri(session), session, { type: ActionType.ChatIsArchivedChanged, isArchived: true }));
 		contributions.didDispatchAction(dispatchedAction(failingChat, session, { type: ActionType.ChatIsArchivedChanged, isArchived: true }));
 		await timeout(25);
+		// Each chat's modified time is written in the background through its own database, which can take longer.
+		const modifiedTimes = () => database.setMetadataCalls.filter(call => call.key === AH_CHAT_MODIFIED_TIME_DB_KEY).map(call => JSON.parse(call.value));
+		while (modifiedTimes().length < 3) {
+			await Event.toPromise(database.onDidChangeMetadata);
+		}
 
+		const modifiedTime = Date.parse('2025-01-01T00:00:00.000Z');
 		assert.deepStrictEqual({
 			persisted,
 			workspace,
 			cleared,
 			errors,
+			modifiedTimes: modifiedTimes(),
 			peerRead: !!((stateManager.getChatState(peerChat)?.status ?? 0) & SessionStatus.IsRead),
 			failingRead: !!((stateManager.getChatState(failingChat)?.status ?? 0) & SessionStatus.IsRead),
 		}, {
@@ -1309,6 +1333,12 @@ suite('AgentHostChatContributions', () => {
 				{ session, chat: failingChat },
 			],
 			errors: [`Error: write failed [ChatArchiveContribution] Failed to persist archived state for ${failingChat}`],
+			// The actions here are not reduced, so each chat keeps its creation time.
+			modifiedTimes: [
+				{ chat: peerChat, modifiedTime },
+				{ chat: peerChat, modifiedTime },
+				{ chat: failingChat, modifiedTime },
+			],
 			peerRead: true,
 			failingRead: true,
 		});
@@ -1337,6 +1367,7 @@ suite('AgentHostChatContributions', () => {
 				setArchived: async (_session: URI, chat: URI, archived: boolean) => { persisted.push({ chat: chat.toString(), archived }); },
 			} satisfies IAgentHostPeerChatPersistenceService],
 			[IAgentHostArchivedChatWorkspaceService, { _serviceBrand: undefined, setChatWorkspaceAttached: async () => { } } satisfies IAgentHostArchivedChatWorkspaceService],
+			[IAgentHostSessionStateStore, createTestSessionStateStore(new AgentHostDatabase(':memory:'), createSessionDataService(new TestSessionDatabase()))],
 		);
 		const instantiationService = disposables.add(new InstantiationService(services, /*strict*/ true));
 		const contributions = disposables.add(new AgentHostChatContributions(logService, instantiationService));
@@ -2365,6 +2396,27 @@ suite('AgentHostChatContributions', () => {
 		});
 	});
 
+	test('queue drain forwards a handoff as prompt text with the initiating client', () => {
+		const queue = createQueueDrainContributions(disposables);
+		const clientContext = { ...createUnknownAgentHostClientTelemetryContext(AgentHostClientType.EditorWindow), assignmentContext: 'caller-context' };
+		queue.turnTracker.turnStarted(queue.agent, queue.chat, queue.session, 'active-turn', undefined, undefined, 'default', undefined, undefined, clientContext, 'initiating-client');
+		startTurn(queue, 'active-turn');
+		const message = { text: '/rename Suggested title', origin: { kind: MessageKind.Tool } };
+		const queued = { ...queuedMessage('handoff', message.text), message };
+		queue.stateManager.dispatchServerAction(queue.chat, queued);
+		queue.service.didDispatchAction(dispatchedAction(queue.chat, queue.session, queued));
+		completeTurn(queue, 'active-turn');
+
+		assert.deepStrictEqual({
+			admitted: queue.admitted.map(({ clientId, message }) => ({ clientId, message })),
+			clientContext: queue.admittedClientContexts[0],
+		}, {
+			admitted: [{ clientId: 'initiating-client', message }],
+			clientContext,
+		});
+		queue.turnTracker.turnCompleted(queue.chat, 'active-turn', 'success');
+	});
+
 	test('queue drain does not consume queued work when server steering cleanup follows cancellation', () => {
 		const queue = createQueueDrainContributions(disposables);
 		queue.stateManager.dispatchServerAction(queue.chat, chatTurnStarted('active-turn', 'running', '2025-01-01T00:00:00.000Z'));
@@ -2589,6 +2641,21 @@ suite('AgentHostChatContributions', () => {
 		await contributions.outgoingTurn(outgoingTurn('ordered'));
 
 		assert.deepStrictEqual(calls, ['second', 'first', 'third']);
+	});
+
+	test('a queued suggestion that starts its turn at once leaves no record of its take behind', () => {
+		const contributions = createBuiltInContributions(disposables);
+		const chat = buildDefaultChatUri(contributions.session);
+		const action = { ...queuedMessage('taken', 'Yes, go ahead'), message: { text: 'Yes, go ahead', origin: { kind: MessageKind.User }, _meta: withNextActionSuggestion(undefined, { id: 'suggestion' }) } };
+		contributions.stateManager.dispatchServerAction(chat, action);
+		// As the host does: every dispatched envelope reaches the contributions.
+		disposables.add(contributions.stateManager.onDidEmitEnvelope(envelope => contributions.service.didDispatchAction(dispatchedAction(envelope.channel, contributions.session, envelope.action))));
+		contributions.service.didApplyClientAction(appliedClientAction(chat, contributions.session, action));
+		const nap = [...(contributions.service as unknown as { _registeredContributions: Map<unknown, { readonly id: string; readonly context: IAgentHostChatContributionContext }> })._registeredContributions.values()].find(r => r.id === NextActionPredictionContribution.id)!;
+		assert.deepStrictEqual({
+			started: contributions.stateManager.getChatState(chat)?.activeTurn?.message.text,
+			queuedTake: nap.context.memento(createChatMementoKey<boolean, [messageId: string]>('nextActionPrediction.queuedTake', () => false), chat, 'taken').get(),
+		}, { started: 'Yes, go ahead', queuedTake: false });
 	});
 
 	test('runs built-in turn-end contributions in the original sequence', () => {
@@ -2820,12 +2887,8 @@ suite('AgentHostChatContributions', () => {
 			attachments: contributions.gitStateService.pullRequestAttachments,
 			pending: contributions.gitStateService.pendingPullRequestReconciliations,
 		}, {
-			attachments: [
-				{ sessionKey: session, workingDirectory: sessionFolder },
-				{ sessionKey: session, workingDirectory: sessionFolder },
-				{ sessionKey: session, workingDirectory: sessionFolder },
-				{ sessionKey: peerFolderChat, workingDirectory: peerFolder },
-			],
+			// The session reconciles the session folder's pull request; the peer chat reconciles its own folder's.
+			attachments: [session, session, session, peerFolderChat],
 			pending: [],
 		});
 	});
@@ -2989,10 +3052,15 @@ suite('AgentHostChatContributions', () => {
 			title: 'Side Chat',
 			origin: { kind: ChatOriginKind.SideChat, chat: buildDefaultChatUri(contributions.session), turnId: 'source-turn' },
 		});
+		contributions.stateManager.dispatchServerAction(contributions.session, {
+			type: ActionType.SessionServerToolsChanged,
+			tools: [{ name: SessionServerToolName.CheckoutPullRequestSession, description: 'Check out', inputSchema: { type: 'object' } }],
+		});
+		const text = 'built-in-send-order https://github.com/owner/repo/pull/1';
 		const result = await contributions.service.outgoingTurn({
 			session: contributions.session,
 			chat: sideChat,
-			message: { text: 'built-in-send-order', origin: { kind: MessageKind.User } },
+			message: { text, origin: { kind: MessageKind.User } },
 			turnId: 'built-in-send-order',
 		});
 
@@ -3009,9 +3077,12 @@ suite('AgentHostChatContributions', () => {
 			if (instruction === 'rename instruction') {
 				return 'sessionTitle';
 			}
+			if (instruction.includes('<pull_request_references>')) {
+				return 'pullRequestCheckoutHint';
+			}
 			return undefined;
-		}), ['markdownPlanRichLinks', 'chatSurface', 'remoteSessionOrigin', 'sessionTitle']);
-		assert.deepStrictEqual(result.message, { text: injectSideChatContext('built-in-send-order'), origin: { kind: MessageKind.User } });
+		}), ['markdownPlanRichLinks', 'chatSurface', 'remoteSessionOrigin', 'sessionTitle', 'pullRequestCheckoutHint']);
+		assert.deepStrictEqual(result.message, { text: injectSideChatContext(text), origin: { kind: MessageKind.User } });
 	});
 
 	test('supplies stable remote reply instructions on every turn without changing the task text', async () => {
@@ -3057,6 +3128,26 @@ suite('AgentHostChatContributions', () => {
 			noImplicitForwarding: true, requiredBeforeFinishing: true, followUps: true, noReminderRequired: true,
 			blockers: true, explicitOptOut: true, noAcknowledgementLoop: true, honestDelivery: true, visibleFailure: true,
 		});
+	});
+
+	test('a restored turn loses a model router decision call whose decisions chat is gone', async () => {
+		const { service, stateManager, session } = createBuiltInContributions(disposables);
+		const defaultChat = buildDefaultChatUri(session);
+		const kept = buildSubagentChatUri(session, 'kept');
+		stateManager.addChat(session, kept, kept, { origin: { kind: ChatOriginKind.Tool, chat: defaultChat, toolCallId: 'kept' }, interactivity: ChatInteractivity.ReadOnly });
+		const decision = (toolCallId: string, chat: string): ResponsePart => ({
+			kind: ResponsePartKind.ToolCall,
+			toolCall: {
+				status: ToolCallStatus.Completed, toolCallId, toolName: 'model_router_decision', displayName: 'Model Router Decision', invocationMessage: 'Daily: Picked quick',
+				confirmed: ToolCallConfirmationReason.NotNeeded, success: true, pastTenseMessage: 'Daily: Picked quick', _meta: toToolCallMeta({ toolKind: 'modelRouterDecision', subagentChatUri: chat }),
+			},
+		});
+		// A failed turn is saved whole, so it comes back with the decision calls it had.
+		const turns = await service.hydrateTurns(
+			{ session, chat: defaultChat, isDefaultChat: true, storageResource: creationTimeChatStorageResource(session, defaultChat, defaultChat) },
+			[{ ...hydrationTurn('failed'), responseParts: [decision('kept', kept), decision('lost', buildSubagentChatUri(session, 'lost'))] }],
+		);
+		assert.deepStrictEqual(turns.map(turn => turn.responseParts.map(part => part.kind === ResponsePartKind.ToolCall ? part.toolCall.toolCallId : part.kind)), [['kept']]);
 	});
 
 	test('restores remote reply guidance from session metadata independently of compacted history', async () => {
@@ -3521,6 +3612,91 @@ suite('AgentHostChatContributions', () => {
 		assert.deepStrictEqual(observed, ['persistedTurnUsage', 'persistedFailedTurns']);
 		assert.deepStrictEqual(calls, ['beforeSideChat:seed', 'afterSideChat:plain']);
 		assert.deepStrictEqual(turns.map(turn => [turn.id, turn.message.text]), [['built-in-hydration-order', 'side question']]);
+	});
+
+	test('tells each chat in a worktree with Git LFS pointer files until a turn that carries it succeeds, and warns once where the worktree is announced', async () => {
+		const contributions = createBuiltInContributions(disposables);
+		const defaultChat = buildDefaultChatUri(contributions.session);
+		const peerChat = buildChatUri(contributions.session, 'peer');
+		const restoredChat = buildChatUri(contributions.session, 'restored');
+		const folder = URI.file('/workspace/repository');
+		const worktreeDirectory = URI.file('/workspace/repository.worktrees/feature');
+		for (const chat of [peerChat, restoredChat]) {
+			contributions.stateManager.addChat(contributions.session, chat, creationTimeChatStorageResource(contributions.session, chat, defaultChat), {
+				title: 'Peer Chat',
+				origin: { kind: ChatOriginKind.User },
+				workingDirectories: [worktreeDirectory.toString()],
+			});
+		}
+		contributions.worktree.metadata.set(URI.parse(contributions.session).toString(), { branchName: 'agents/feature', worktreePath: worktreeDirectory, gitLfsPointerFiles: true });
+		const warnings: string[] = [];
+		disposables.add(contributions.stateManager.onDidEmitEnvelope(envelope => {
+			if (envelope.action.type === ActionType.ChatResponsePart && envelope.action.part.kind === ResponsePartKind.SystemNotification) {
+				warnings.push(envelope.channel);
+			}
+		}));
+		await contributions.service.hydrateTurns({ session: contributions.session, chat: restoredChat, isDefaultChat: false, storageResource: creationTimeChatStorageResource(contributions.session, restoredChat, defaultChat) }, [hydrationTurn('restored-turn')]);
+		contributions.stateManager.dispatchServerAction(defaultChat, chatTurnStarted('default-turn', 'Fix it', '2025-01-01T00:00:00.000Z'));
+		const instructed = async (chat: string, workingDirectory: URI, turnId = 'default-turn') => {
+			const result = await contributions.service.outgoingTurn({ session: contributions.session, chat, message: { text: 'Fix it', origin: { kind: MessageKind.User } }, turnId, workingDirectories: [workingDirectory] });
+			return result.instructions?.includes(gitLfsPointerFilesInstruction) ?? false;
+		};
+		const defaultFirst = await instructed(defaultChat, worktreeDirectory, 'failed-turn');
+		contributions.service.turnEnd({ session: contributions.session, channel: defaultChat, turnId: 'failed-turn', reason: { kind: 'error', error: { errorType: 'requestFailed', message: 'Provider setup failed' }, resumable: false } });
+		const defaultRetry = await instructed(defaultChat, worktreeDirectory);
+		contributions.service.turnEnd({ session: contributions.session, channel: defaultChat, turnId: 'default-turn', reason: { kind: 'success' } });
+
+		assert.deepStrictEqual({
+			instructed: {
+				defaultFirst,
+				defaultRetry,
+				defaultAfterSuccess: await instructed(defaultChat, worktreeDirectory),
+				peerInFolder: await instructed(peerChat, folder),
+				peerConvertedToWorktree: await instructed(peerChat, URI.joinPath(worktreeDirectory, 'src')),
+				restored: await instructed(restoredChat, worktreeDirectory),
+			},
+			warnings,
+		}, {
+			instructed: { defaultFirst: true, defaultRetry: true, defaultAfterSuccess: false, peerInFolder: false, peerConvertedToWorktree: true, restored: true },
+			warnings: [defaultChat],
+		});
+	});
+
+	test('tells a restored chat about Git LFS pointer files after its worktree is recreated with them, and warns unless its history shows the warning', async () => {
+		const contributions = createBuiltInContributions(disposables);
+		const defaultChat = buildDefaultChatUri(contributions.session);
+		const worktreeDirectory = URI.file('/workspace/repository.worktrees/feature');
+		const metadataKey = URI.parse(contributions.session).toString();
+		const warnedTurns: string[] = [];
+		disposables.add(contributions.stateManager.onDidEmitEnvelope(envelope => {
+			if (envelope.action.type === ActionType.ChatResponsePart && envelope.action.part.kind === ResponsePartKind.SystemNotification) {
+				warnedTurns.push(envelope.action.turnId);
+			}
+		}));
+		const restore = async (history: Turn) => {
+			contributions.service.disposeChatState(defaultChat);
+			await contributions.service.hydrateTurns({ session: contributions.session, chat: defaultChat, isDefaultChat: true, storageResource: creationTimeChatStorageResource(contributions.session, defaultChat, defaultChat) }, [history]);
+		};
+		const instructed = async (turnId: string) => {
+			contributions.stateManager.dispatchServerAction(defaultChat, chatTurnStarted(turnId, 'Fix it', '2025-01-01T00:00:00.000Z'));
+			const result = await contributions.service.outgoingTurn({ session: contributions.session, chat: defaultChat, message: { text: 'Fix it', origin: { kind: MessageKind.User } }, turnId, workingDirectories: [worktreeDirectory] });
+			contributions.service.turnEnd({ session: contributions.session, channel: defaultChat, turnId, reason: { kind: 'success' } });
+			contributions.stateManager.dispatchServerAction(defaultChat, chatTurnComplete(turnId, 1));
+			return result.instructions?.includes(gitLfsPointerFilesInstruction) ?? false;
+		};
+
+		contributions.worktree.metadata.set(metadataKey, { branchName: 'agents/feature', worktreePath: worktreeDirectory });
+		await restore(hydrationTurn('with-contents'));
+		contributions.worktree.metadata.set(metadataKey, { branchName: 'agents/feature', worktreePath: worktreeDirectory, gitLfsPointerFiles: true });
+		const afterRecreation = await instructed('after-recreation');
+		await restore({ ...hydrationTurn('with-warning'), responseParts: [buildWorktreeGitLfsNotification()] });
+		const afterRestoreWithWarning = await instructed('after-restore');
+
+		assert.deepStrictEqual({ afterRecreation, afterRestoreWithWarning, warnedTurns }, {
+			afterRecreation: true,
+			afterRestoreWithWarning: true,
+			warnedTurns: ['after-recreation'],
+		});
 	});
 
 	test('shows the created worktree announcement in its owning peer chat', async () => {

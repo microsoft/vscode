@@ -12,12 +12,82 @@ import { NullLogService } from '../../../../../platform/log/common/log.js';
 import { ITextFileService } from '../../../../services/textfile/common/textfiles.js';
 import { TestStorageService } from '../../../../test/common/workbenchTestServices.js';
 import { IDebugSession, IInstructionBreakpoint, IStackFrame } from '../../common/debug.js';
-import { DebugModel, ExceptionBreakpoint, FunctionBreakpoint, Thread } from '../../common/debugModel.js';
+import { DebugModel, ExceptionBreakpoint, ExpressionContainer, FunctionBreakpoint, Thread, Variable } from '../../common/debugModel.js';
+import { Source } from '../../common/debugSource.js';
 import { MockDebugStorage } from './mockDebug.js';
 import { runWithFakedTimers } from '../../../../../base/test/common/timeTravelScheduler.js';
 
 suite('DebugModel', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
+
+	suite('Lazy variables', () => {
+		function createVariable(variables: IDebugSession['variables']) {
+			const session = upcastPartial<IDebugSession>({ variables });
+			const parent = new ExpressionContainer(session, 1, 1, 'parent');
+			return new Variable(session, 1, parent, 2, 'lazyThrow', undefined, '<lazy>', 0, 0, undefined, { lazy: true });
+		}
+
+		test('displays a lazy Variables error and permits retry', async () => {
+			let fail = true;
+			const variable = createVariable(async () => {
+				if (fail) {
+					throw new Error('Cannot evaluate variable');
+				}
+				return { seq: 1, type: 'response', request_seq: 1, success: true, command: 'variables', body: { variables: [{ name: 'resolved', value: '42', variablesReference: 0 }] } };
+			});
+			ExpressionContainer.allValues.set(variable.getId(), variable.value);
+			variable.valueChanged = false;
+			await variable.evaluateLazy();
+			assert.deepStrictEqual({ value: variable.value, failed: variable.lazyEvaluationFailed, reference: variable.reference, lazy: variable.presentationHint?.lazy, valueChanged: variable.valueChanged, trackedValue: ExpressionContainer.allValues.get(variable.getId()) }, { value: 'Cannot evaluate variable', failed: true, reference: 2, lazy: true, valueChanged: false, trackedValue: '<lazy>' });
+			fail = false;
+			await variable.evaluateLazy();
+			assert.deepStrictEqual({ value: variable.value, failed: variable.lazyEvaluationFailed, reference: variable.reference, lazy: variable.presentationHint?.lazy, valueChanged: variable.valueChanged, trackedValue: ExpressionContainer.allValues.get(variable.getId()) }, { value: '42', failed: false, reference: 0, lazy: undefined, valueChanged: false, trackedValue: '<lazy>' });
+		});
+
+		for (const staleFailure of [true, false]) {
+			test(`ignores stale lazy evaluation completions (stale failure: ${staleFailure})`, async () => {
+				const requests = [new DeferredPromise<DebugProtocol.VariablesResponse>(), new DeferredPromise<DebugProtocol.VariablesResponse>()];
+				let request = 0;
+				const variable = createVariable(() => requests[request++].p);
+				const first = variable.evaluateLazy();
+				const second = variable.evaluateLazy();
+				const response: DebugProtocol.VariablesResponse = { seq: 1, type: 'response', request_seq: 1, success: true, command: 'variables', body: { variables: [{ name: 'resolved', value: '42', variablesReference: 0 }] } };
+				if (staleFailure) {
+					await requests[1].complete(response);
+				} else {
+					await requests[1].error(new Error('Current failure'));
+				}
+				await second;
+				if (staleFailure) {
+					await requests[0].error(new Error('Stale failure'));
+				} else {
+					await requests[0].complete(response);
+				}
+				await first;
+				assert.deepStrictEqual({ value: variable.value, reference: variable.reference, lazy: variable.presentationHint?.lazy }, staleFailure ? { value: '42', reference: 0, lazy: undefined } : { value: 'Current failure', reference: 2, lazy: true });
+			});
+		}
+
+		test('preserves sibling variables when automatic lazy expansion fails', async () => {
+			const session = upcastPartial<IDebugSession>({
+				autoExpandLazyVariables: true,
+				variables: async reference => {
+					if (reference === 2) {
+						throw new Error('Cannot evaluate variable');
+					}
+					return { seq: 1, type: 'response', request_seq: 1, success: true, command: 'variables', body: { variables: [{ name: 'lazy', value: '<lazy>', variablesReference: 2, presentationHint: { lazy: true } }, { name: 'sibling', value: '42', variablesReference: 0 }] } };
+				}
+			});
+			const parent = new ExpressionContainer(session, 1, 1, 'parent');
+			assert.deepStrictEqual((await parent.getChildren()).map(v => [v.name, v.value]), [['lazy', 'Cannot evaluate variable'], ['sibling', '42']]);
+		});
+
+		test('does not replace a value when the lazy response has no variable', async () => {
+			const variable = createVariable(async () => ({ seq: 1, type: 'response', request_seq: 1, success: true, command: 'variables', body: { variables: [] } }));
+			await variable.evaluateLazy();
+			assert.strictEqual(variable.value, '<lazy>');
+		});
+	});
 
 	suite('FunctionBreakpoint', () => {
 		test('Id is saved', () => {
@@ -143,6 +213,34 @@ suite('DebugModel', () => {
 			const parsed = JSON.parse(strigified);
 			const newEbp = new ExceptionBreakpoint(parsed);
 			assert.ok(ebp.matches(newEbp));
+		});
+	});
+
+	suite('Thread', () => {
+		async function fetchCallStack(supportsDelayedStackTraceLoading: boolean) {
+			const requests: { startFrame: number; levels: number | undefined }[] = [];
+			const session = upcastPartial<IDebugSession>({
+				capabilities: { supportsDelayedStackTraceLoading },
+				getSource: () => upcastPartial<Source>({}),
+				stackTrace: async (_threadId: number, startFrame: number, levels: number | undefined) => {
+					requests.push({ startFrame, levels });
+					const count = Math.min(levels || 30, 30 - startFrame);
+					const stackFrames = Array.from({ length: count }, (_, i) => ({ id: startFrame + i, name: `frame${startFrame + i}`, line: 1, column: 1 }));
+					return upcastPartial<DebugProtocol.StackTraceResponse>({ body: { stackFrames } });
+				},
+			});
+			const thread = new Thread(session, 'thread', 1);
+			thread.stopped = true;
+			await thread.fetchCallStack();
+			return { requests, frames: thread.getCallStack().length, reachedEnd: thread.reachedEndOfCallStack };
+		}
+
+		test('fetchCallStack pages the stack when the adapter supports delayed stack trace loading', async () => {
+			assert.deepStrictEqual(await fetchCallStack(true), { requests: [{ startFrame: 0, levels: 20 }], frames: 20, reachedEnd: false });
+		});
+
+		test('fetchCallStack requests the whole stack when the adapter does not support delayed stack trace loading', async () => {
+			assert.deepStrictEqual(await fetchCallStack(false), { requests: [{ startFrame: 0, levels: undefined }], frames: 30, reachedEnd: true });
 		});
 	});
 

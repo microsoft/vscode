@@ -103,7 +103,7 @@ export async function handleCanUseTool(
 		return { behavior: 'deny', message: 'SDK aborted the tool request' };
 	}
 	const abortHandler = () => {
-		session.respondToPermissionRequest(options.toolUseID, false);
+		session.respondToPermissionRequest(options.toolUseID, false, { decisionSource: 'unattended_fallback' });
 		session.respondToUserInputRequest(options.toolUseID, ChatInputResponseKind.Cancel);
 	};
 	options.signal.addEventListener('abort', abortHandler);
@@ -164,6 +164,7 @@ async function dispatchCanUseTool(
 	};
 
 	const parentToolCallId = resolveSubagentParent(session, options);
+	const skippedResult = serverToolName ? serverToolHost?.getSkippedResult?.(serverToolName, input) : undefined;
 
 	const approved = await session.requestPermission({
 		toolUseID: options.toolUseID,
@@ -173,6 +174,7 @@ async function dispatchCanUseTool(
 		...(permissionUrl !== undefined ? { permissionUrl } : {}),
 		...(permissionKind === AgentPermissionKind.Shell ? { shellLanguage: 'bash', shellCommand: typeof input.command === 'string' ? input.command : undefined } : {}),
 		...(parentToolCallId !== undefined ? { parentToolCallId } : {}),
+		...(skippedResult !== undefined ? { skippedResult } : {}),
 	});
 	return approved
 		? { behavior: 'allow', updatedInput: input }

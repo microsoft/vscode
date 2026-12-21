@@ -42,12 +42,16 @@ export enum NotificationTelemetryId {
 	PluginManagedRetryComplete = 'plugins.managed.retry.complete',
 	PluginManagedRetryError = 'plugins.managed.retry.error',
 	CustomizationMigration = 'customizations.migration',
+	ComputerUseTurnOn = 'computerUse.turnOn',
 	DictationModelPrepare = 'dictation.model.prepare',
 	DictationModelImport = 'dictation.model.import',
 	FileSaveParticipants = 'files.saveParticipants',
 	WorkingCopySaveParticipants = 'files.workingCopySaveParticipants',
 	FileOperationParticipants = 'files.operationParticipants',
 	UpdateOutdatedBuildReminder = 'update.outdatedBuildReminder',
+	AppleContainerInstall = 'appleContainer.install',
+	AppleContainerInstallResult = 'appleContainer.install.result',
+	AppleContainerInstallError = 'appleContainer.install.error',
 }
 
 export enum NotificationActionTelemetryId {

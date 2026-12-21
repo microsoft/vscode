@@ -42,6 +42,10 @@ function getIconUri(iconName: string, theme: string): Uri {
 	return Uri.file(path.join(iconsRootPath, theme, `${iconName}.svg`));
 }
 
+export function isGitIgnoreFile(uri: Uri): boolean {
+	return uri.path.endsWith('/.gitignore') || uri.path.endsWith('/.git/info/exclude');
+}
+
 export const enum RepositoryState {
 	Idle,
 	Disposed
@@ -555,6 +559,10 @@ class ResourceCommandResolver {
 	}
 
 	private getRightResource(resource: Resource): ModifiedOrOriginal {
+		if (resource.type === Status.TYPE_CHANGED && resource.resourceGroupType === ResourceGroupType.Index) {
+			return { modified: toGitUri(resource.resourceUri, '') };
+		}
+
 		switch (resource.type) {
 			case Status.INDEX_MODIFIED:
 			case Status.INDEX_ADDED:
@@ -655,6 +663,9 @@ export class Repository implements Disposable {
 	private _onDidChangeRepository = new EventEmitter<Uri>();
 	readonly onDidChangeRepository: Event<Uri> = this._onDidChangeRepository.event;
 
+	private readonly _onDidChangeIgnoreRules = new EventEmitter<void>();
+	readonly onDidChangeIgnoreRules = this._onDidChangeIgnoreRules.event;
+
 	private _onDidChangeState = new EventEmitter<RepositoryState>();
 	readonly onDidChangeState: Event<RepositoryState> = this._onDidChangeState.event;
 
@@ -663,13 +674,6 @@ export class Repository implements Disposable {
 
 	private _onDidChangeCommitTemplate = new EventEmitter<void>();
 	readonly onDidChangeCommitTemplate: Event<void> = this._onDidChangeCommitTemplate.event;
-
-	private _onDidResetCommitMessage = new EventEmitter<string>();
-	/**
-	 * Fires with the message that the next commit starts from: the message of the rebase commit when a rebase stops at
-	 * a commit, an empty message when the rebase ends, and the commit template after a commit with a message.
-	 */
-	readonly onDidResetCommitMessage: Event<string> = this._onDidResetCommitMessage.event;
 
 	private _onDidCheckStatusLimit = new EventEmitter<void>();
 	/**
@@ -702,10 +706,34 @@ export class Repository implements Disposable {
 			this.onDidRunOperation as Event<unknown>) as Event<void>;
 	}
 
-	// Set by attachSourceControl, which the constructor calls
+	// Set by attach. A detached repository keeps returning its last source control, which is disposed.
 	private _sourceControl!: GitSourceControl;
-	private sourceControlDisposables: IDisposable[] = [];
+
+	// What attach created, undefined while the repository is detached
+	private sourceControlDisposables: IDisposable[] | undefined;
+
+	// Whether the model can miss changes since the repository was detached
+	private didDetach = false;
+
+	// The commit message in the input box when the repository was detached, which a source control loses when it is disposed
+	private commitMessage: string | undefined;
+
+	private readonly _onDidAttach = new EventEmitter<void>();
+
+	private readonly _onDidChangeSourceControlSelection = new EventEmitter<boolean>();
+
+	/**
+	 * Fires when the source control is selected or unselected, also the one created by a later {@link attach}.
+	 */
+	readonly onDidChangeSourceControlSelection: Event<boolean> = this._onDidChangeSourceControlSelection.event;
+
 	get sourceControl(): GitSourceControl { return this._sourceControl; }
+
+	/**
+	 * Whether the repository has a source control. {@link attach} creates it, with the file watchers and auto fetch
+	 * that keep the model current, and {@link detach} disposes them.
+	 */
+	get isAttached(): boolean { return this.sourceControlDisposables !== undefined; }
 
 	private _EMPTY_TREE: string | undefined;
 
@@ -770,9 +798,9 @@ export class Repository implements Disposable {
 
 	set rebaseCommit(rebaseCommit: Commit | undefined) {
 		if (this._rebaseCommit && !rebaseCommit) {
-			this._onDidResetCommitMessage.fire('');
+			this.inputBoxValue = '';
 		} else if (rebaseCommit && (!this._rebaseCommit || this._rebaseCommit.hash !== rebaseCommit.hash)) {
-			this._onDidResetCommitMessage.fire(rebaseCommit.message);
+			this.inputBoxValue = rebaseCommit.message;
 		}
 
 		const shouldUpdateContext = !!this._rebaseCommit !== !!rebaseCommit;
@@ -785,6 +813,24 @@ export class Repository implements Disposable {
 
 	get rebaseCommit(): Commit | undefined {
 		return this._rebaseCommit;
+	}
+
+	/**
+	 * The commit message in the input box of the source control, or while the repository is detached, the one that the
+	 * next source control starts with. The repository also resets it to the message that the next commit starts from:
+	 * the message of the rebase commit when a rebase stops at a commit, an empty message when the rebase ends, and the
+	 * commit template after a commit with a message.
+	 */
+	get inputBoxValue(): string {
+		return this.isAttached ? this._sourceControl.inputBox.value : this.commitMessage ?? '';
+	}
+
+	set inputBoxValue(value: string) {
+		if (this.isAttached) {
+			this._sourceControl.inputBox.value = value;
+		} else {
+			this.commitMessage = value;
+		}
 	}
 
 	private _mergeInProgress: boolean = false;
@@ -863,32 +909,6 @@ export class Repository implements Disposable {
 	private _historyProvider: GitHistoryProvider;
 	get historyProvider(): GitHistoryProvider { return this._historyProvider; }
 
-	get isHidden(): boolean { return this._sourceControl.isHidden || this._isWarm; }
-
-	/**
-	 * Whether the repository is kept open, hidden, at a known location of a workspace folder other
-	 * than its current one, so that switching to that location is instant. A warm repository does
-	 * not run git status, autofetch or refresh while it is warm: the changes it sees are applied
-	 * once it is shown.
-	 */
-	private _isWarm: boolean;
-	get isWarm(): boolean { return this._isWarm; }
-
-	/**
-	 * The root of the repository that this repository is shown under, if any. Closing that one closes this one too.
-	 */
-	get parentRoot(): string | undefined { return this._sourceControl.parentRoot; }
-
-	private _onDidChangeWarm = new EventEmitter<boolean>();
-	readonly onDidChangeWarm: Event<boolean> = this._onDidChangeWarm.event;
-
-	private didRunFirstStatus!: () => void;
-
-	/**
-	 * Resolves once git status ran for the first time.
-	 */
-	readonly whenFirstStatus = new Promise<void>(resolve => this.didRunFirstStatus = resolve);
-
 	private isRepositoryHuge: false | { limit: number } = false;
 	private didWarnAboutLimit = false;
 
@@ -910,12 +930,10 @@ export class Repository implements Disposable {
 		private readonly globalState: Memento,
 		private readonly logger: LogOutputChannel,
 		private telemetryReporter: TelemetryReporter,
-		private readonly repositoryCache: RepositoryCache,
-		isWarm = false
+		private readonly repositoryCache: RepositoryCache
 	) {
-		this._isWarm = isWarm;
-		this.disposables.push(this._onDidChangeWarm);
 		this._operations = new OperationManager(this.logger);
+		this.disposables.push(this._onDidAttach, this._onDidChangeSourceControlSelection, this._onDidChangeIgnoreRules);
 
 		const root = Uri.file(repository.root);
 
@@ -941,29 +959,40 @@ export class Repository implements Disposable {
 
 		this.commitCommandCenter = new CommitCommandsCenter(globalState, this, postCommitCommandsProviderRegistry);
 		this.disposables.push(this.commitCommandCenter);
-
-		this.attachSourceControl();
 	}
 
 	/**
 	 * Creates the source control, which shows the model, and the file watchers, auto fetch and configuration listeners
-	 * that keep the model current. For now, only the constructor calls it.
+	 * that keep the model current. A repository that was detached runs git status, as its model can miss changes made
+	 * while it was detached. Does nothing if the repository is attached.
+	 *
+	 * @param isFolderLocation Whether the repository is the one of a workspace folder location that a switch of the
+	 * folder shows, which is not shown under another repository.
 	 */
-	private attachSourceControl(): void {
+	attach(isFolderLocation = false): void {
+		if (this.sourceControlDisposables) {
+			return;
+		}
+
 		const root = Uri.file(this.repository.root);
+		const sourceControlDisposables: IDisposable[] = [];
+		this.sourceControlDisposables = sourceControlDisposables;
 
 		const repositoryWatcher = workspace.createFileSystemWatcher(new RelativePattern(root, '**'));
-		this.sourceControlDisposables.push(repositoryWatcher);
+		sourceControlDisposables.push(repositoryWatcher);
 
 		const onRepositoryFileChange = anyEvent(repositoryWatcher.onDidChange, repositoryWatcher.onDidCreate, repositoryWatcher.onDidDelete);
 		const onRepositoryWorkingTreeFileChange = filterEvent(onRepositoryFileChange, uri => !/\.git($|\\|\/)/.test(relativePath(this.repository.root, uri.fsPath)));
+
+		// Include .git/info/exclude, which is neither a working tree file nor a top-level .git file.
+		filterEvent(onRepositoryFileChange, isGitIgnoreFile)(() => this._onDidChangeIgnoreRules.fire(), undefined, sourceControlDisposables);
 
 		let onRepositoryDotGitFileChange: Event<Uri>;
 
 		try {
 			const dotGitFileWatcher = new DotGitWatcher(this, this.logger);
 			onRepositoryDotGitFileChange = dotGitFileWatcher.event;
-			this.sourceControlDisposables.push(dotGitFileWatcher);
+			sourceControlDisposables.push(dotGitFileWatcher);
 		} catch (err) {
 			this.logger.error(`Failed to watch path:'${this.dotGit.path}' or commonPath:'${this.dotGit.commonPath}', reverting to legacy API file watched. Some events might be lost.\n${err.stack || err}`);
 
@@ -974,23 +1003,25 @@ export class Repository implements Disposable {
 		// 	- any change inside the repository working tree
 		//	- any change within the first level of the `.git` folder, except the folder itself and `index.lock` (repository and worktree)
 		const onFileChange = anyEvent(onRepositoryWorkingTreeFileChange, onRepositoryDotGitFileChange);
-		onFileChange(this.onFileChange, this, this.sourceControlDisposables);
+		onFileChange(this.onFileChange, this, sourceControlDisposables);
 
 		// Relevate repository changes should trigger virtual document change events
-		onRepositoryDotGitFileChange(this._onDidChangeRepository.fire, this._onDidChangeRepository, this.sourceControlDisposables);
+		onRepositoryDotGitFileChange(this._onDidChangeRepository.fire, this._onDidChangeRepository, sourceControlDisposables);
 
-		this.sourceControlDisposables.push(new FileEventLogger(onRepositoryWorkingTreeFileChange, onRepositoryDotGitFileChange, this.logger));
+		sourceControlDisposables.push(new FileEventLogger(onRepositoryWorkingTreeFileChange, onRepositoryDotGitFileChange, this.logger));
 
 		// Created after the file watchers, as before, so that their watch requests are not queued behind the source control's
-		this._sourceControl = new GitSourceControl(this, this.repositoryResolver, this.remoteSourcePublisherRegistry, this.commitCommandCenter, this.logger);
-		this.sourceControlDisposables.push(this._sourceControl);
+		this._sourceControl = new GitSourceControl(this, this.repositoryResolver, this.remoteSourcePublisherRegistry, this.commitCommandCenter, this.logger, { isFolderLocation, commitMessage: this.commitMessage });
+		this.commitMessage = undefined;
+		sourceControlDisposables.push(this._sourceControl);
+		this._sourceControl.sourceControl.onDidChangeSelection(selected => this._onDidChangeSourceControlSelection.fire(selected), undefined, sourceControlDisposables);
 
 		workspace.onDidChangeConfiguration(e => {
 			if (e.affectsConfiguration('git.mergeEditor')) {
 				this._mergeChanges = this._mergeChanges.map(r => r.clone());
 				this._onDidChangeResources.fire();
 			}
-		}, undefined, this.sourceControlDisposables);
+		}, undefined, sourceControlDisposables);
 
 		filterEvent(workspace.onDidChangeConfiguration, e =>
 			e.affectsConfiguration('git.branchSortOrder', root)
@@ -999,27 +1030,40 @@ export class Repository implements Disposable {
 			|| e.affectsConfiguration('git.openDiffOnClick', root)
 			|| e.affectsConfiguration('git.showActionButton', root)
 			|| e.affectsConfiguration('git.similarityThreshold', root)
-		)(() => this.updateModelState(), this, this.sourceControlDisposables);
+		)(() => this.updateModelState(), this, sourceControlDisposables);
 
 		// Don't allow auto-fetch in untrusted workspaces
 		if (workspace.isTrusted) {
-			this.sourceControlDisposables.push(new AutoFetcher(this, this.globalState));
+			sourceControlDisposables.push(new AutoFetcher(this, this.globalState));
 		} else {
 			const trustDisposable = workspace.onDidGrantWorkspaceTrust(() => {
 				trustDisposable.dispose();
-				this.sourceControlDisposables.push(new AutoFetcher(this, this.globalState));
+				sourceControlDisposables.push(new AutoFetcher(this, this.globalState));
 			});
-			this.sourceControlDisposables.push(trustDisposable);
+			sourceControlDisposables.push(trustDisposable);
 		}
 
+		this._onDidAttach.fire();
+
+		if (this.didDetach) {
+			this.didDetach = false;
+			this.status();
+		}
 	}
 
 	/**
-	 * Disposes what `attachSourceControl` created. For now, only `dispose` calls it, and the repository keeps returning the
-	 * disposed source control, as it did before.
+	 * Disposes what {@link attach} created. The repository keeps its model, and keeps running the git operations that
+	 * extensions ask for. Does nothing if the repository is detached.
 	 */
-	private detachSourceControl(): void {
-		this.sourceControlDisposables = dispose(this.sourceControlDisposables);
+	detach(): void {
+		if (!this.sourceControlDisposables) {
+			return;
+		}
+
+		this.commitMessage = this._sourceControl.inputBox.value;
+		dispose(this.sourceControlDisposables);
+		this.sourceControlDisposables = undefined;
+		this.didDetach = true;
 	}
 
 	validateInput(text: string, _: number): SourceControlInputBoxValidation | undefined {
@@ -1090,6 +1134,7 @@ export class Repository implements Disposable {
 	@throttle
 	async refresh(): Promise<void> {
 		await this.run(Operation.Refresh);
+		this._onDidChangeIgnoreRules.fire();
 	}
 
 	diff(cached?: boolean): Promise<string> {
@@ -1398,7 +1443,7 @@ export class Repository implements Disposable {
 
 	private async commitOperationCleanup(message: string | undefined, indexResources: string[], workingGroupResources: string[]) {
 		if (message) {
-			this._onDidResetCommitMessage.fire(await this.getInputTemplate());
+			this.inputBoxValue = await this.getInputTemplate();
 		}
 		this.closeDiffEditors(indexResources, workingGroupResources);
 
@@ -2175,7 +2220,12 @@ export class Repository implements Disposable {
 
 	async deleteWorktree(path: string, options?: { force?: boolean; label?: string }): Promise<void> {
 		await this.run(Operation.Worktree(false), async () => {
-			const worktree = this.repositoryResolver.getRepository(path);
+			// The resolver also returns the repository that contains a path, such as the main
+			// repository of a worktree that lies inside it, so only take an exact match.
+			const repository = this.repositoryResolver.getRepository(path);
+			const worktree = repository && (pathEquals(repository.root, path) || (repository.rootRealPath !== undefined && pathEquals(repository.rootRealPath, path)))
+				? repository
+				: undefined;
 
 			const deleteWorktree = async (options?: { force?: boolean }): Promise<void> => {
 				await this.repository.deleteWorktree(path, options);
@@ -2997,7 +3047,6 @@ export class Repository implements Disposable {
 			this._updateResourceGroupsState(resourceGroups);
 
 			this._onDidChangeStatus.fire();
-			this.didRunFirstStatus();
 		}
 		catch (err) {
 			if (err instanceof CancellationError) {
@@ -3034,11 +3083,20 @@ export class Repository implements Disposable {
 		const limit = scopedConfig.get<number>('statusLimit', 10000);
 		const similarityThreshold = scopedConfig.get<number>('similarityThreshold', 50);
 
+		const isIndexLockedAtStart = await this.isIndexLocked();
 		const start = new Date().getTime();
 		const { status, statusLength, didHitLimit } = await this.repository.getStatus({ limit, ignoreSubmodules, similarityThreshold, untrackedChanges, cancellationToken });
 		const totalTime = new Date().getTime() - start;
 
-		this.isRepositoryHuge = didHitLimit ? { limit } : false;
+		// Another git operation, such as the checkout of `git worktree add`, can hold the index lock while git status runs:
+		// until it writes the index, every file shows up as changed. Such a result neither warns nor marks the repository
+		// as huge, which would ignore the file changes that refresh it once the operation is done.
+		const isLimitTransient = didHitLimit && (isIndexLockedAtStart || await this.isIndexLocked());
+		if (isLimitTransient) {
+			this.logger.info('[Repository][getStatus] Ignoring the status limit because another git operation held the index lock');
+		}
+
+		this.isRepositoryHuge = didHitLimit && !isLimitTransient ? { limit } : false;
 
 		if (didHitLimit) {
 			/* __GDPR__
@@ -3075,7 +3133,7 @@ export class Repository implements Disposable {
 		const shouldIgnore = config.get<boolean>('ignoreLimitWarning') === true;
 		const useIcons = !config.get<boolean>('decorations.enabled', true);
 
-		if (didHitLimit && !shouldIgnore && !this.didWarnAboutLimit) {
+		if (didHitLimit && !isLimitTransient && !shouldIgnore && !this.didWarnAboutLimit) {
 			const knownHugeFolderPaths = await this.findKnownHugeFolderPathsToIgnore();
 			const gitWarn = getSafeNotificationMessage(
 				l10n.t('The git repository at "{0}" has too many active changes, only a subset of Git features will be enabled.', this.repository.root),
@@ -3154,6 +3212,7 @@ export class Repository implements Disposable {
 				case 'D': indexGroup.push(new Resource(this.resourceCommandResolver, ResourceGroupType.Index, uri, Status.INDEX_DELETED, useIcons, undefined, this.kind)); break;
 				case 'R': indexGroup.push(new Resource(this.resourceCommandResolver, ResourceGroupType.Index, uri, Status.INDEX_RENAMED, useIcons, renameUri, this.kind)); break;
 				case 'C': indexGroup.push(new Resource(this.resourceCommandResolver, ResourceGroupType.Index, uri, Status.INDEX_COPIED, useIcons, renameUri, this.kind)); break;
+				case 'T': indexGroup.push(new Resource(this.resourceCommandResolver, ResourceGroupType.Index, uri, Status.TYPE_CHANGED, useIcons, undefined, this.kind)); break;
 			}
 
 			switch (raw.y) {
@@ -3201,6 +3260,11 @@ export class Repository implements Disposable {
 		return new Promise<boolean>(resolve => fs.exists(cherryPickHeadPath, resolve));
 	}
 
+	private isIndexLocked(): Promise<boolean> {
+		const indexLockPath = path.join(this.repository.dotGit.path, 'index.lock');
+		return new Promise<boolean>(resolve => fs.exists(indexLockPath, resolve));
+	}
+
 	private async maybeAutoStash<T>(runOperation: () => Promise<T>): Promise<T> {
 		const config = workspace.getConfiguration('git', Uri.file(this.root));
 		const shouldAutoStash = config.get<boolean>('autoStash')
@@ -3231,14 +3295,17 @@ export class Repository implements Disposable {
 			return;
 		}
 
-		// A change to the repository root or to its git folder (e.g. the worktree being
-		// removed) must still run git status, so that a deleted repository gets disposed
-		if (this.isRepositoryHuge && !pathEquals(uri.fsPath, this.root) && !pathEquals(uri.fsPath, this.dotGit.path)) {
+		// A checkout or re-clone can replace the index after a transient status hit the limit.
+		// Root and git folder changes still need to dispose removed worktrees.
+		const isIndexChange = uri.path.endsWith('/index') && pathEquals(path.dirname(uri.fsPath), this.dotGit.path);
+		if (this.isRepositoryHuge && !isIndexChange && !pathEquals(uri.fsPath, this.root) && !pathEquals(uri.fsPath, this.dotGit.path)) {
 			this.logger.trace('[Repository][onFileChange] Skip running git status because repository is huge.');
 			return;
 		}
 
-		if (!this.operations.isIdle()) {
+		// Status and Refresh can have read the old index. Queue a follow-up once they finish.
+		const refreshAfterStatus = isIndexChange && (this.operations.isRunning(OperationKind.Status) || this.operations.isRunning(OperationKind.Refresh));
+		if (!refreshAfterStatus && !this.operations.isIdle()) {
 			this.logger.trace('[Repository][onFileChange] Skip running git status because an operation is running.');
 			return;
 		}
@@ -3259,22 +3326,12 @@ export class Repository implements Disposable {
 	}
 
 	/**
-	 * Hides or shows the repository as a warm repository, see {@link isWarm}.
+	 * Resolves once the repository is attached and idle, and its window is focused.
 	 */
-	setWarm(isWarm: boolean): void {
-		if (this._isWarm === isWarm) {
-			return;
-		}
-
-		this.logger.trace(`[Repository][setWarm] ${isWarm ? 'Keeping repository warm' : 'Showing repository'}: ${this.root}`);
-		this._isWarm = isWarm;
-		this._onDidChangeWarm.fire(isWarm);
-	}
-
 	async whenIdleAndFocused(): Promise<void> {
 		while (true) {
-			if (this._isWarm) {
-				await eventToPromise(filterEvent(this.onDidChangeWarm, isWarm => !isWarm));
+			if (!this.isAttached) {
+				await eventToPromise(this._onDidAttach.event);
 				continue;
 			}
 
@@ -3552,7 +3609,7 @@ export class Repository implements Disposable {
 	}
 
 	dispose(): void {
-		this.detachSourceControl();
+		this.detach();
 		this.disposables = dispose(this.disposables);
 	}
 }
