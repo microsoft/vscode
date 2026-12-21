@@ -15,7 +15,8 @@ import { URI } from '../../../../../base/common/uri.js';
 import { localize } from '../../../../../nls.js';
 import { ContextSizeConfigKey } from '../../../../../platform/agentHost/common/agentModelConfiguration.js';
 import { IAgentModelRouterRoute } from '../../../../../platform/agentHost/common/meta/agentModelMeta.js';
-import { editModelRouter, IModelRouter, isRoutableModel, MODEL_ROUTER_FUSION_FALLBACK, ModelRouterContextSize, ModelRouterDiagnosticSeverity, ModelRouterEffortLevel, modelRouterFile, modelRouterNameFromDisplayName, modelRouterNameFromFileName, modelRouterNameFromModelId, ModelRouterSwitching, parseModelRouter, userModelRouterFolder, writeModelRouter } from '../../../../../platform/agentHost/common/modelRouter.js';
+import { getFusionAutoModeTierLabel } from '../../../../../platform/agentHost/common/autoModeTiers.js';
+import { editModelRouter, IModelRouter, isRoutableModel, MODEL_ROUTER_FUSION_FALLBACK, ModelRouterFusionFallback, modelRouterFusionFallbacks, ModelRouterContextSize, ModelRouterDiagnosticSeverity, ModelRouterEffortLevel, modelRouterFile, modelRouterNameFromDisplayName, modelRouterNameFromFileName, modelRouterNameFromModelId, ModelRouterSwitching, parseModelRouter, userModelRouterFolder, writeModelRouter } from '../../../../../platform/agentHost/common/modelRouter.js';
 import { ReasoningEffortConfigKey, reasoningEffortLevels } from '../../../../../platform/agentHost/common/reasoningEffort.js';
 import { FileOperationResult, FileSystemProviderCapabilities, IFileService, toFileOperationResult } from '../../../../../platform/files/common/files.js';
 import { IWorkbenchEnvironmentService } from '../../../../services/environment/common/environmentService.js';
@@ -51,6 +52,19 @@ export interface IRoutableModel {
 	readonly longContextTokens?: number;
 }
 
+/** Copilot Fusion as a router can fall back to it. */
+export interface IModelRouterFusion {
+	/** The name the agent lists it by. */
+	readonly name: string;
+	/** The levels the account can run it at, lowest first, as a router file names them. */
+	readonly levels: readonly IModelRouterFusionLevel[];
+}
+
+export interface IModelRouterFusionLevel {
+	readonly fallback: ModelRouterFusionFallback;
+	readonly label: string;
+}
+
 function getExistsMessage(name: string): string {
 	return localize('modelRouters.error.exists', "A router named {0} already exists.", name);
 }
@@ -64,7 +78,7 @@ interface IModelRouterInput {
 	readonly switching: ModelRouterSwitching;
 	readonly routes: readonly IModelRouterRouteInput[];
 	/** What a chat runs on when no route clearly fits: the index of a route, or Copilot Fusion. The first route when left out. */
-	readonly fallback?: number | typeof MODEL_ROUTER_FUSION_FALLBACK;
+	readonly fallback?: number | ModelRouterFusionFallback;
 }
 
 interface IModelRouterRouteInput {
@@ -191,14 +205,24 @@ export class ModelRoutersViewModel extends Disposable {
 		]));
 	}
 
-	/** The models of the agent that a route can run on. */
-	/** The name this window's own agent lists Copilot Fusion by, when it has it. A router can then fall back to it. */
-	getFusionName(): string | undefined {
-		return this.languageModelsService.getLanguageModelIds()
+	/** Copilot Fusion among this window's own agent's models, when it has it. A router can then fall back to it. */
+	getFusion(): IModelRouterFusion | undefined {
+		const fusion = this.languageModelsService.getLanguageModelIds()
 			.map(id => this.languageModelsService.lookupLanguageModel(id))
-			.find(metadata => metadata?.targetChatSessionType === SessionType.AgentHostCopilot && metadata.autoModelFusion && metadata.isUserSelectable !== false)?.name;
+			.find(metadata => metadata?.targetChatSessionType === SessionType.AgentHostCopilot && metadata.autoModelFusion && metadata.isUserSelectable !== false);
+		if (!fusion) {
+			return undefined;
+		}
+		const settings = Object.values(fusion.configurationSchema?.properties ?? {});
+		const levels = modelRouterFusionFallbacks.flatMap(({ fallback, tier }) => {
+			const setting = settings.find(candidate => candidate.enum?.includes(tier));
+			return setting?.enum ? [{ fallback, label: setting.enumItemLabels?.[setting.enum.indexOf(tier)] ?? getFusionAutoModeTierLabel(tier) }] : [];
+		});
+		// An agent that offers no levels runs it at its own.
+		return { name: fusion.name, levels: levels.length ? levels : [{ fallback: MODEL_ROUTER_FUSION_FALLBACK, label: getFusionAutoModeTierLabel(modelRouterFusionFallbacks[0].tier) }] };
 	}
 
+	/** The models of the agent that a route can run on. */
 	getRoutableModels(): IRoutableModel[] {
 		return this.languageModelsService.getLanguageModelIds().map(id => {
 			const metadata = this.languageModelsService.lookupLanguageModel(id);
@@ -358,7 +382,7 @@ export class ModelRoutersViewModel extends Disposable {
 	 */
 	private getContent(input: IModelRouterInput, file: URI, name: string, read?: IOpenedModelRouter): string {
 		// Copilot Fusion is one more to route between.
-		const routeCount = input.routes.length + (input.fallback === MODEL_ROUTER_FUSION_FALLBACK ? 1 : 0);
+		const routeCount = input.routes.length + (typeof input.fallback === 'string' ? 1 : 0);
 		const missing = this.getDescriptionProblem(input.description) ?? input.routes.map(route => this.getWhenProblem(route.when, routeCount)).find(isDefined);
 		if (missing) {
 			throw new Error(missing);

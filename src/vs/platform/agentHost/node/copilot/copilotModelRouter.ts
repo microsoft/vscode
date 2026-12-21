@@ -7,7 +7,6 @@ import { localize } from '../../../../nls.js';
 import { ILogService } from '../../../log/common/log.js';
 import { AgentModelSourceUnavailableError, type IAgentModelInfo, type IAgentTurnModelResolution } from '../../common/agent.js';
 import { ContextSizeConfigKey } from '../../common/agentModelConfiguration.js';
-import { defaultAutoModeTier } from '../../common/autoModeTiers.js';
 import type { AgentModelRouterDecisionInstruction, ModelRouterDecisionReason } from '../../common/meta/agentSystemNotificationMeta.js';
 import { isPresentationOnlyToolCall } from '../../common/meta/agentToolCallMeta.js';
 import { readUsageInfoMeta } from '../../common/meta/agentUsageMeta.js';
@@ -528,8 +527,8 @@ function decision(context: IRouteContext, route: IResolvedModelRoute, routed: Pa
 	const config = {
 		...(effort ? { [ReasoningEffortConfigKey]: effort } : {}),
 		...(contextTokens ? { [ContextSizeConfigKey]: contextTokens } : {}),
-		// Copilot Fusion runs at its Standard level, where the account has it. Without it the runtime picks the level.
-		...(route.isFusion && route.model.configSchema?.properties[AutoTierConfigKey]?.enum?.includes(defaultAutoModeTier) ? { [AutoTierConfigKey]: defaultAutoModeTier } : {}),
+		// Copilot Fusion runs at the level the router names, where the account has it. Without it the runtime picks the level.
+		...(route.fusionTier && route.model.configSchema?.properties[AutoTierConfigKey]?.enum?.includes(route.fusionTier) ? { [AutoTierConfigKey]: route.fusionTier } : {}),
 	};
 	const selection: ModelSelection = Object.keys(config).length ? { id: route.model.id, config } : { id: route.model.id };
 	const routedInfo: IModelRoutedInfo = {

@@ -15,7 +15,8 @@ import { ContextSizeConfigKey } from './agentModelConfiguration.js';
 import { readAgentModelNoticesMeta } from './agentModelNotices.js';
 import { isAgentModelExperimental, isAgentModelFusion, type IAgentModelRouterRoute } from './meta/agentModelMeta.js';
 import { readUsageInfoMeta } from './meta/agentUsageMeta.js';
-import { isCopilotHydraFusionModelId } from './copilotCliConfig.js';
+import { defaultAutoModeTier } from './autoModeTiers.js';
+import { COPILOT_HYDRA_FUSION_MAX_MODEL_ID, COPILOT_HYDRA_FUSION_MODEL_ID, isCopilotHydraFusionModelId } from './copilotCliConfig.js';
 import { ReasoningEffortConfigKey, reasoningEffortLevels } from './reasoningEffort.js';
 import { PolicyState } from './state/protocol/channels-root/state.js';
 import type { ChatState, ModelSelection } from './state/protocol/state.js';
@@ -71,6 +72,7 @@ import type { ChatState, ModelSelection } from './state/protocol/state.js';
  * `fallback: copilot-fusion` sends such a chat to Copilot Fusion instead, which then picks the
  * model itself. Copilot Fusion is one of the answers the decision model can give, for a request
  * that no route clearly covers, so a router with one route of its own routes between the two.
+ * `copilot-fusion-high` and `copilot-fusion-max` run it at its High and Max levels.
  *
  * Earlier versions wrote example requests as a route's `examples` list. A file that has one is
  * read with them at the end of the route's `when`, which is how the decision model was given them.
@@ -115,8 +117,22 @@ export type IModelRouterDefinition = {
 	readonly fileName: string;
 	readonly content: string;
 };
-/** What a router file's `fallback` names Copilot Fusion by. No route can have it as its name. */
+/** What a router file's `fallback` names Copilot Fusion by, at its Standard level. */
 export const MODEL_ROUTER_FUSION_FALLBACK = 'copilot-fusion';
+/**
+ * What a router file's `fallback` names Copilot Fusion by, with the level of the host's Auto model each runs
+ * it at, lowest first. No route can have one as its name.
+ */
+export const modelRouterFusionFallbacks = [
+	{ fallback: MODEL_ROUTER_FUSION_FALLBACK, tier: defaultAutoModeTier },
+	{ fallback: 'copilot-fusion-high', tier: COPILOT_HYDRA_FUSION_MODEL_ID },
+	{ fallback: 'copilot-fusion-max', tier: COPILOT_HYDRA_FUSION_MAX_MODEL_ID },
+] as const;
+export type ModelRouterFusionFallback = typeof modelRouterFusionFallbacks[number]['fallback'];
+
+export function isModelRouterFusionFallback(value: unknown): value is ModelRouterFusionFallback {
+	return modelRouterFusionFallbacks.some(candidate => candidate.fallback === value);
+}
 /** The model id of the host's Auto model, which is Copilot Fusion when the host presents it as that. */
 const AUTO_MODEL_ID = 'auto';
 /** When Copilot Fusion is used, in the words the decision model is given a route's `when` in. */
@@ -176,7 +192,7 @@ export interface IModelRouter {
 	 * What a chat runs on when no route clearly fits: the index of the route the file's `fallback` names,
 	 * or Copilot Fusion. Without it that is the first route.
 	 */
-	readonly fallback?: number | typeof MODEL_ROUTER_FUSION_FALLBACK;
+	readonly fallback?: number | ModelRouterFusionFallback;
 	readonly routes: readonly IModelRouterRoute[];
 }
 
@@ -241,7 +257,7 @@ export const modelRouterKeys: readonly IModelRouterKey[] = [
 	{ name: 'switching', values: switchingValues },
 	{ name: 'guidance' },
 	// One of the routes can be named too, which a file's own routes say.
-	{ name: 'fallback', values: [MODEL_ROUTER_FUSION_FALLBACK] },
+	{ name: 'fallback', values: modelRouterFusionFallbacks.map(candidate => candidate.fallback) },
 	{ name: 'routes', isList: true },
 ];
 /** The keys of a route. */
@@ -516,7 +532,7 @@ function editModelRouterText(text: string, current: IModelRouter, target: IModel
 	// named can have another name by now, and another route the name they use.
 	const fallback = root.properties.find(property => property.key.value === 'fallback');
 	const reference = fallback ? scalar(fallback.value)?.trim() : undefined;
-	const named = reference === undefined ? 0 : reference === MODEL_ROUTER_FUSION_FALLBACK ? reference : findFallbackRoute(target.routes, reference);
+	const named = reference === undefined ? 0 : isModelRouterFusionFallback(reference) ? reference : findFallbackRoute(target.routes, reference);
 	if (named !== (target.fallback ?? 0) && !setProperty(root, 'fallback', routerTexts.get('fallback'), lineStart(routes.key.startOffset), rootIndent)) {
 		return undefined;
 	}
@@ -809,7 +825,8 @@ function parseModelRouterText(content: string, fileName: string, maxBytes: numbe
 	const fallbackProperty = values.get('fallback');
 	const fallbackReference = fallbackProperty ? scalar(fallbackProperty.value)?.trim() : undefined;
 	// Copilot Fusion is one more answer for the decision model, beside the router's own routes.
-	const fallsBackToFusion = fallbackReference === MODEL_ROUTER_FUSION_FALLBACK;
+	const fusionFallback = isModelRouterFusionFallback(fallbackReference) ? fallbackReference : undefined;
+	const fallsBackToFusion = fusionFallback !== undefined;
 	const maxRoutes = fallsBackToFusion ? MODEL_ROUTER_MAX_ROUTES - 1 : MODEL_ROUTER_MAX_ROUTES;
 
 	const routes: IModelRouterRoute[] = [];
@@ -832,7 +849,7 @@ function parseModelRouterText(content: string, fileName: string, maxBytes: numbe
 			if (effort === 'off' && route.effort) {
 				report.warning(`${label}'s \`effort\` is ignored because the router's \`effort\` is \`off\`.`, item);
 			}
-			if (route.name === MODEL_ROUTER_FUSION_FALLBACK) {
+			if (isModelRouterFusionFallback(route.name)) {
 				report.error(`The name \`${route.name}\` is Copilot Fusion's; give the route another name.`, item);
 			}
 			if (route.name) {
@@ -863,7 +880,7 @@ function parseModelRouterText(content: string, fileName: string, maxBytes: numbe
 
 	let fallback: IModelRouter['fallback'];
 	if (fallsBackToFusion) {
-		fallback = MODEL_ROUTER_FUSION_FALLBACK;
+		fallback = fusionFallback;
 	} else if (fallbackProperty) {
 		const index = fallbackReference ? findFallbackRoute(routes, fallbackReference) : -1;
 		if (index === -1) {
@@ -930,8 +947,8 @@ function findFallbackRoute(routes: readonly Pick<IModelRouterRoute, 'name' | 'mo
  * Undefined for a router that names none, which falls back to its first route.
  */
 function fallbackReference(router: Pick<IModelRouter, 'fallback' | 'routes'>): string | undefined {
-	if (router.fallback === MODEL_ROUTER_FUSION_FALLBACK) {
-		return MODEL_ROUTER_FUSION_FALLBACK;
+	if (typeof router.fallback === 'string') {
+		return router.fallback;
 	}
 	const route = router.fallback !== undefined ? router.routes.at(router.fallback) : undefined;
 	if (!route || route.name) {
@@ -1424,6 +1441,8 @@ export interface IResolvedModelRoute {
 	readonly merged?: readonly IModelRouterRoute[];
 	/** Copilot Fusion as a router's fallback, which is no route of the router's file: its name and its `when` are not the user's. */
 	readonly isFusion?: boolean;
+	/** The level of the host's Auto model that Copilot Fusion runs at. */
+	readonly fusionTier?: string;
 }
 
 /** Why a model that a route names was found but cannot be used. `candidates` are the ids or families to name instead. */
@@ -1562,10 +1581,11 @@ export function resolveModelRouter(router: IModelRouter, models: readonly IAgent
 	}
 	const usable = merged.size === 0 ? routes : routes.map(route => route.route.name || !merged.has(route.model.id) ? route : { ...route, merged: merged.get(route.model.id) });
 	const label = (route: IModelRouterRoute) => modelRouterRouteLabel(route, router.routes.indexOf(route));
-	if (router.fallback === MODEL_ROUTER_FUSION_FALLBACK) {
+	if (typeof router.fallback === 'string') {
+		const fusionTier = modelRouterFusionFallbacks.find(candidate => candidate.fallback === router.fallback)?.tier;
 		const fusion = models.find(model => model.id === AUTO_MODEL_ID && isAgentModelFusion(model) && model.policyState !== PolicyState.Disabled);
 		if (fusion) {
-			const route: IResolvedModelRoute = { route: { name: MODEL_ROUTER_FUSION_FALLBACK, models: [AUTO_MODEL_ID], when: FUSION_WHEN }, model: fusion, reference: AUTO_MODEL_ID, supportedEfforts: [], isFusion: true };
+			const route: IResolvedModelRoute = { route: { name: MODEL_ROUTER_FUSION_FALLBACK, models: [AUTO_MODEL_ID], when: FUSION_WHEN }, model: fusion, reference: AUTO_MODEL_ID, supportedEfforts: [], isFusion: true, ...(fusionTier ? { fusionTier } : {}) };
 			return { routes: [...usable, route], fallback: route, diagnostics, skipped };
 		}
 		if (usable.length > 0) {
@@ -1608,6 +1628,8 @@ export function summarizeModelRouterRoutes(router: IModelRouter, routes: readonl
 			// Copilot Fusion's `when` is the decision model's, not the user's.
 			...(route.when && !resolved.isFusion ? { when: route.when } : {}),
 			...(effort ? { effort } : choosesEffort && supportedEfforts.length ? { effort: 'auto' } : {}),
+			// Copilot Fusion's High and Max levels read as an effort, as they do where it is picked.
+			...(resolved.fusionTier === COPILOT_HYDRA_FUSION_MODEL_ID ? { effort: 'high' } : resolved.fusionTier === COPILOT_HYDRA_FUSION_MAX_MODEL_ID ? { effort: 'max' } : {}),
 			...(contextTokens ? { contextTokens } : {}),
 			...(resolved === fallback && index > 0 ? { fallback: true } : {}),
 		};

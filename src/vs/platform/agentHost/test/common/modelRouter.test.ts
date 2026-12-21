@@ -212,6 +212,8 @@ suite('modelRouter', () => {
 			};
 			assert.deepStrictEqual({
 				read: read(twoRoutes),
+				// At its High level.
+				high: parseModelRouter(`version: 1\ndescription: Test.\nfallback: copilot-fusion-high\nroutes:\n${twoRoutes}\n`, 'r.model-router.yaml').router?.fallback,
 				written: writeModelRouter({ description: 'Test.', fallback: 'copilot-fusion', routes: [{ models: ['a'], when: 'A.' }] }),
 				// Written over a file, beside what the file has.
 				edited: editModelRouter(`# Mine\n${withRoutes(twoRoutes)}`, 'r.model-router.yaml', { description: 'Test.', fallback: 'copilot-fusion', routes: [{ models: ['a'], when: 'A.', from: 0 }, { models: ['b'], when: 'B.', from: 1 }] }),
@@ -221,6 +223,7 @@ suite('modelRouter', () => {
 				tooMany: read(Array.from({ length: 10 }, (_, index) => `  - model: m${index}\n    when: W.`).join('\n')),
 			}, {
 				read: 'copilot-fusion',
+				high: 'copilot-fusion-high',
 				written: 'version: 1\ndescription: Test.\nfallback: copilot-fusion\nroutes:\n  - model: a\n    when: A.\n',
 				edited: `# Mine\nversion: 1\ndescription: Test.\nfallback: copilot-fusion\nroutes:\n${twoRoutes}\n`,
 				oneRoute: ['Route 1 needs `when`: when to use this model.'],
@@ -654,7 +657,7 @@ suite('modelRouter', () => {
 		});
 
 		test('a router that falls back to Copilot Fusion has it as its last route, where the account has it', () => {
-			const candidate: IModelRouter = { ...router([{ models: ['a'], when: 'A.', name: 'build' }]), fallback: 'copilot-fusion' };
+			const candidate: IModelRouter = { ...router([{ models: ['a'], when: 'A.', name: 'build' }]), fallback: 'copilot-fusion-high' };
 			const resolve = (auto: IAgentModelInfo) => {
 				const resolution = resolveModelRouter(candidate, [model('a'), auto]);
 				return { routes: summarizeModelRouterRoutes(candidate, resolution.routes, resolution.fallback), fallback: resolution.fallback?.model.id, warnings: messages(resolution.diagnostics) };
@@ -664,7 +667,7 @@ suite('modelRouter', () => {
 				// Auto that the host does not present as Copilot Fusion is not it.
 				auto: resolve(model('auto')),
 			}, {
-				fusion: { routes: [{ name: 'build', model: 'a', modelId: 'a', when: 'A.' }, { model: 'Copilot Fusion', modelId: 'auto', fallback: true }], fallback: 'auto', warnings: [] },
+				fusion: { routes: [{ name: 'build', model: 'a', modelId: 'a', when: 'A.' }, { model: 'Copilot Fusion', modelId: 'auto', effort: 'high', fallback: true }], fallback: 'auto', warnings: [] },
 				auto: { routes: [{ name: 'build', model: 'a', modelId: 'a', when: 'A.' }], fallback: 'a', warnings: ['Copilot Fusion is not available on this account, so route `build` is used when no route clearly fits.'] },
 			});
 		});
