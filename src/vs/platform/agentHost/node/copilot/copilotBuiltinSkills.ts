@@ -412,7 +412,7 @@ ${modelRouterNamedRoutesExample}
 - \`name\` (optional) is what the chat shows for the route: lowercase letters, digits and single hyphens, each used once. Routes with a name may use the same model, for example the same model at two effort levels.
 - \`guidance\` on a route (optional, at most 4000 characters) is given to the chat's main agent, not to the decision model. Write it as instructions for that kind of work: the steps to take, and the skills and custom agents to use, by name. The agent already has the user's skills and custom agents, so naming one is enough; a custom agent runs on the model its own file names, else the chat's.
 - A chat has the guidance of the route it is on. With \`switching: false\` that is the route of its first routed message. With \`switching: true\`, a chat that moves to another route gets that route's guidance in place of the earlier one. A router chosen in a chat that already has messages brings the guidance of the route it picks.
-- One route is enough, with \`guidance\` or without. Nothing is decided for a router with one route, so the route needs no \`when\`, and the router does not choose an effort either: give the route an \`effort\` when the user wants one.
+- One route is enough, with \`guidance\` or without. Nothing is decided for a router with one route, so the route needs no \`when\`, and the router does not choose an effort either: give the route an \`effort\` when the user wants one. With Copilot Fusion as the \`fallback\` that is not so: the router decides between the route and Copilot Fusion, so the route needs a \`when\`.
 - The router's own \`guidance\`, at the top of the file, is different: it is for the routing decision.
 
 ## YAML rules

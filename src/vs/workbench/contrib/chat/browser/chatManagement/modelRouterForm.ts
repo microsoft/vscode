@@ -445,12 +445,16 @@ export class ModelRouterForm extends Disposable {
 		this.updateFallbackDetails();
 	}
 
-	/** Draws what a group offers, unless it offers that already. */
+	/** Draws what a group offers, unless it offers that already. Focus stays in a group that is drawn again. */
 	private setRadioItems(radio: Radio, items: IRadioOptionItem[]): void {
 		const drawn = JSON.stringify(items);
 		if (drawn !== this.drawnRadios.get(radio)) {
 			this.drawnRadios.set(radio, drawn);
+			const focused = DOM.isAncestorOfActiveElement(radio.domNode);
 			radio.setItems(items);
+			if (focused) {
+				radio.focusActiveItem();
+			}
 		}
 	}
 
@@ -479,8 +483,14 @@ export class ModelRouterForm extends Disposable {
 	/** Shows the levels of Copilot Fusion while it is the fallback, and marks the route that is otherwise. */
 	private updateFallbackDetails(): void {
 		const levels = this.drawnLevels = this.getFusionLevels();
+		const focused = DOM.isAncestorOfActiveElement(this.fusionLevelRadio.domNode);
 		this.setRadioItems(this.fusionLevelRadio, levels.map(level => ({ text: level.label, isActive: level.fallback === this.fusionLevel })));
-		this.fusionLevelRadio.domNode.style.display = this.usesFusion && levels.length > 1 ? '' : 'none';
+		const shown = this.usesFusion && levels.length > 1;
+		this.fusionLevelRadio.domNode.style.display = shown ? '' : 'none';
+		// Focus that was on a level goes to the fallback when the levels go.
+		if (focused && !shown) {
+			this.fallbackRadio.focusActiveItem();
+		}
 		this.routeNotes.forEach((note, index) => note.style.display = !this.usesFusion && this.routes.length > 1 && this.routes[index] === this.fallbackRoute ? '' : 'none');
 	}
 
