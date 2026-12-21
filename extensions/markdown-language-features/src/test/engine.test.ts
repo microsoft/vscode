@@ -47,6 +47,70 @@ suite('markdown.engine', () => {
 
 			assert.deepStrictEqual([...result.containingImages], ['img.png', 'http://example.org/img.png', './img2.png']);
 		});
+
+		test('Extracts images from HTML img tags', async () => {
+			const htmlInput = [
+				'![md](md.png)',
+				'',
+				'<img src="block.svg" width="200">',
+				'',
+				'Inline <img src=\'single.png\' alt="single"> and <IMG SRC=unquoted.gif /> and <img src="self-closing.png"/> and <img\n  alt="a > b"\n  src = "multiline.webp" />',
+				'',
+				'<img src="entity.png?a=1&amp;b=2" src="ignored-duplicate.png">',
+				'<img src="block.svg" width="100">',
+			].join('\n');
+
+			const engine = createNewMarkdownEngine();
+			const result = await engine.render(htmlInput);
+			assert.deepStrictEqual([...result.containingImages], [
+				'md.png',
+				'block.svg',
+				'single.png',
+				'unquoted.gif',
+				'self-closing.png',
+				'multiline.webp',
+				'entity.png?a=1&b=2',
+			]);
+			assert.ok(result.html.includes('<img src="block.svg" width="200">'));
+		});
+
+		test('Ignores non-image HTML constructs and code blocks', async () => {
+			const nonImageInput = [
+				'<!-- <img src="comment.png"> -->',
+				'',
+				'<!--',
+				'<img src="multiline-comment.png">',
+				'-->',
+				'',
+				'<script>const markup = \'<img src="script.png">\';</script>',
+				'',
+				'<style>/* <img src="style.png"> */</style>',
+				'',
+				'<textarea><img src="textarea.png"></textarea>',
+				'',
+				'<title><img src="title.png"></title>',
+				'',
+				'<div title="<img src=\'attr.png\'>"></div>',
+				'',
+				'<img data-src="data-src.png" srcset="srcset.png 1x" src="">',
+				'',
+				'<img src="   ">',
+				'',
+				'<image src="image-tag.png">',
+				'<img-custom src="custom-tag.png">',
+				'<img src="unclosed.png"',
+				'',
+				'```html',
+				'<img src="fenced.png">',
+				'```',
+				'',
+				'`<img src="inline-code.png">`',
+			].join('\n');
+
+			const engine = createNewMarkdownEngine();
+			const result = await engine.render(nonImageInput);
+			assert.deepStrictEqual([...result.containingImages], []);
+		});
 	});
 
 	suite('front-matter', () => {

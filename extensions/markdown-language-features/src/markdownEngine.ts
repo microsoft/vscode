@@ -258,6 +258,21 @@ export class MarkdownItEngine implements IMdParser {
 				return self.renderToken(tokens, idx, options);
 			}
 		};
+
+		for (const rule of ['html_block', 'html_inline'] as const) {
+			const originalHtml = md.renderer.rules[rule];
+			md.renderer.rules[rule] = (tokens: MarkdownIt.Token[], idx: number, options, env: RenderEnv | undefined, self) => {
+				if (env?.containingImages) {
+					collectHtmlImageSources(tokens[idx].content, env.containingImages);
+				}
+
+				if (originalHtml) {
+					return originalHtml(tokens, idx, options, env, self);
+				} else {
+					return self.renderToken(tokens, idx, options);
+				}
+			};
+		}
 	}
 
 	#addFencedRenderer(md: MarkdownIt): void {
@@ -392,6 +407,207 @@ export class MarkdownItEngine implements IMdParser {
 		} catch {
 			return href;
 		}
+	}
+}
+
+const rawTextElements = new Set(['script', 'style', 'textarea', 'title', 'xmp']);
+
+const htmlEntityPattern = /&(#x[0-9a-fA-F]+|#[0-9]+|amp|lt|gt|quot|apos);/gi;
+
+function isAsciiWhitespace(ch: number): boolean {
+	return ch === 0x20 || ch === 0x09 || ch === 0x0a || ch === 0x0d || ch === 0x0c;
+}
+
+function isAsciiAlpha(ch: number): boolean {
+	return (ch >= 0x41 && ch <= 0x5a) || (ch >= 0x61 && ch <= 0x7a);
+}
+
+function decodeHtmlEntities(value: string): string {
+	if (!value.includes('&')) {
+		return value;
+	}
+
+	return value.replace(htmlEntityPattern, (match, entity: string) => {
+		const lower = entity.toLowerCase();
+		switch (lower) {
+			case 'amp': return '&';
+			case 'lt': return '<';
+			case 'gt': return '>';
+			case 'quot': return '"';
+			case 'apos': return '\'';
+		}
+
+		const code = lower.startsWith('#x')
+			? parseInt(lower.slice(2), 16)
+			: parseInt(lower.slice(1), 10);
+		if (code >= 0 && code <= 0x10ffff) {
+			return String.fromCodePoint(code);
+		}
+		return match;
+	});
+}
+
+function findRawTextElementEnd(html: string, start: number, tagName: string): number {
+	const needle = `</${tagName}`;
+	const lower = html.toLowerCase();
+	let pos = start;
+	while (pos < html.length) {
+		const closeStart = lower.indexOf(needle, pos);
+		if (closeStart === -1) {
+			return html.length;
+		}
+		const afterName = closeStart + needle.length;
+		if (afterName < html.length) {
+			const next = html.charCodeAt(afterName);
+			if (isAsciiWhitespace(next) || next === 0x2f /* / */ || next === 0x3e /* > */) {
+				const closeEnd = html.indexOf('>', afterName);
+				return closeEnd === -1 ? html.length : closeEnd + 1;
+			}
+		}
+		pos = afterName;
+	}
+	return html.length;
+}
+
+/**
+ * Extracts `src` values from HTML `<img>` start tags into `containingImages` in linear time,
+ * skipping HTML comments, declarations, and raw-text elements such as `<script>` and `<style>`.
+ */
+function collectHtmlImageSources(html: string, containingImages: Set<string>): void {
+	const len = html.length;
+	let i = 0;
+
+	while (i < len) {
+		const lt = html.indexOf('<', i);
+		if (lt === -1 || lt + 1 >= len) {
+			break;
+		}
+
+		if (html.startsWith('<!--', lt)) {
+			const commentEnd = html.indexOf('-->', lt + 4);
+			i = commentEnd === -1 ? len : commentEnd + 3;
+			continue;
+		}
+
+		if (html.startsWith('<![CDATA[', lt)) {
+			const cdataEnd = html.indexOf(']]>', lt + 9);
+			i = cdataEnd === -1 ? len : cdataEnd + 3;
+			continue;
+		}
+
+		const second = html.charCodeAt(lt + 1);
+		if (second === 0x21 /* ! */ || second === 0x3f /* ? */ || second === 0x2f /* / */) {
+			const tagEnd = html.indexOf('>', lt + 2);
+			i = tagEnd === -1 ? len : tagEnd + 1;
+			continue;
+		}
+
+		if (!isAsciiAlpha(second)) {
+			i = lt + 1;
+			continue;
+		}
+
+		let pos = lt + 1;
+		while (pos < len) {
+			const ch = html.charCodeAt(pos);
+			if (isAsciiWhitespace(ch) || ch === 0x2f /* / */ || ch === 0x3e /* > */) {
+				break;
+			}
+			pos++;
+		}
+		const tagName = html.slice(lt + 1, pos).toLowerCase();
+		const isImg = tagName === 'img';
+		let imgSrc: string | undefined;
+		let closed = false;
+
+		while (pos < len) {
+			while (pos < len && isAsciiWhitespace(html.charCodeAt(pos))) {
+				pos++;
+			}
+			if (pos >= len) {
+				break;
+			}
+
+			const ch = html.charCodeAt(pos);
+			if (ch === 0x3e /* > */) {
+				pos++;
+				closed = true;
+				break;
+			}
+			if (ch === 0x2f /* / */) {
+				pos++;
+				continue;
+			}
+
+			const nameStart = pos;
+			while (pos < len) {
+				const nc = html.charCodeAt(pos);
+				if (isAsciiWhitespace(nc) || nc === 0x3d /* = */ || nc === 0x3e /* > */ || nc === 0x2f /* / */) {
+					break;
+				}
+				pos++;
+			}
+			if (pos === nameStart) {
+				pos++;
+				continue;
+			}
+			const attrName = isImg ? html.slice(nameStart, pos).toLowerCase() : '';
+
+			while (pos < len && isAsciiWhitespace(html.charCodeAt(pos))) {
+				pos++;
+			}
+
+			let value: string | undefined;
+			if (pos < len && html.charCodeAt(pos) === 0x3d /* = */) {
+				pos++;
+				while (pos < len && isAsciiWhitespace(html.charCodeAt(pos))) {
+					pos++;
+				}
+				if (pos < len) {
+					const quote = html.charCodeAt(pos);
+					if (quote === 0x22 /* " */ || quote === 0x27 /* ' */) {
+						pos++;
+						const valueStart = pos;
+						const quoteEnd = html.indexOf(html[pos - 1], pos);
+						if (quoteEnd === -1) {
+							pos = len;
+							break;
+						}
+						if (isImg && attrName === 'src') {
+							value = html.slice(valueStart, quoteEnd);
+						}
+						pos = quoteEnd + 1;
+					} else {
+						const valueStart = pos;
+						while (pos < len) {
+							const vc = html.charCodeAt(pos);
+							if (isAsciiWhitespace(vc) || vc === 0x3e /* > */) {
+								break;
+							}
+							pos++;
+						}
+						if (isImg && attrName === 'src') {
+							value = html.slice(valueStart, pos);
+						}
+					}
+				}
+			}
+
+			if (isImg && attrName === 'src' && value !== undefined && imgSrc === undefined) {
+				imgSrc = value;
+			}
+		}
+
+		if (closed && isImg && imgSrc) {
+			const decoded = decodeHtmlEntities(imgSrc).trim();
+			if (decoded) {
+				containingImages.add(decoded);
+			}
+		}
+
+		i = closed && rawTextElements.has(tagName)
+			? findRawTextElementEnd(html, pos, tagName)
+			: pos;
 	}
 }
 
