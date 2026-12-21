@@ -11,10 +11,10 @@ import { ViewPane, IViewPaneOptions, ViewAction } from '../../../browser/parts/v
 import { append, $, clearNode, isPointerEvent, isActiveElement, DisposableResizeObserver, getWindow } from '../../../../base/browser/dom.js';
 import { asCSSUrl } from '../../../../base/browser/cssValue.js';
 import { IListVirtualDelegate, IIdentityProvider } from '../../../../base/browser/ui/list/list.js';
-import { ISCMResourceGroup, ISCMResource, ISCMRepository, ISCMInput, ISCMViewService, ISCMViewVisibleRepositoryChangeEvent, ISCMService, VIEW_PANE_ID, ISCMActionButton, ISCMActionButtonDescriptor, ISCMRepositorySortKey, ViewMode, ISCMRepositorySelectionMode, ISCMRepositoryNotice, ISCMRepositoryNoticeElement } from '../common/scm.js';
+import { ISCMResourceGroup, ISCMResource, ISCMRepository, ISCMInput, ISCMViewService, ISCMViewVisibleRepositoryChangeEvent, ISCMService, VIEW_PANE_ID, ISCMActionButton, ISCMActionButtonDescriptor, ISCMRepositorySortKey, ViewMode, ISCMRepositorySelectionMode, ISCMRepositoryNotice, ISCMRepositoryNoticeElement, ISCMResourceSearchElement, ISCMResourceSearchMatchElement, SCM_RESOURCE_SEARCH_MATCH_ID_PREFIX } from '../common/scm.js';
 import { ResourceLabels, IResourceLabel, IFileLabelOptions } from '../../../browser/labels.js';
 import { CountBadge } from '../../../../base/browser/ui/countBadge/countBadge.js';
-import { IEditorService } from '../../../services/editor/common/editorService.js';
+import { IEditorService, SIDE_GROUP } from '../../../services/editor/common/editorService.js';
 import { IInstantiationService, ServicesAccessor } from '../../../../platform/instantiation/common/instantiation.js';
 import { IContextMenuService } from '../../../../platform/contextview/browser/contextView.js';
 import { IContextKeyService, IContextKey, ContextKeyExpr, RawContextKey } from '../../../../platform/contextkey/common/contextkey.js';
@@ -24,7 +24,7 @@ import { MenuItemAction, IMenuService, registerAction2, MenuId, IAction2Options,
 import { Action, IAction, ActionRunner, Separator, IActionRunner, toAction } from '../../../../base/common/actions.js';
 import { ActionBar, IActionViewItemProvider } from '../../../../base/browser/ui/actionbar/actionbar.js';
 import { IThemeService, IFileIconTheme } from '../../../../platform/theme/common/themeService.js';
-import { isSCMResource, isSCMResourceGroup, isSCMRepository, isSCMInput, collectContextMenuActions, getActionViewItemProvider, isSCMActionButton, isSCMViewService, isSCMResourceNode, connectPrimaryMenu, isSCMRepositoryNotice } from './util.js';
+import { isSCMResource, isSCMResourceGroup, isSCMRepository, isSCMInput, collectContextMenuActions, getActionViewItemProvider, isSCMActionButton, isSCMViewService, isSCMResourceNode, connectPrimaryMenu, isSCMRepositoryNotice, isSCMResourceSearch, isSCMResourceSearchMatch } from './util.js';
 import { WorkbenchCompressibleAsyncDataTree, IOpenEvent } from '../../../../platform/list/browser/listService.js';
 import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
 import { disposableTimeout, Sequencer, Throttler } from '../../../../base/common/async.js';
@@ -68,6 +68,8 @@ import { IUriIdentityService } from '../../../../platform/uriIdentity/common/uri
 import { WorkbenchToolBar } from '../../../../platform/actions/browser/toolbar.js';
 import { rot } from '../../../../base/common/numbers.js';
 import { IHoverService } from '../../../../platform/hover/browser/hover.js';
+import { HoverStyle } from '../../../../base/browser/ui/hover/hover.js';
+import { TextEditorSelectionRevealType, TextEditorSelectionSource } from '../../../../platform/editor/common/editor.js';
 import { OpenScmGroupAction } from '../../multiDiffEditor/browser/scmMultiDiffSourceResolver.js';
 import { autorun, runOnChange } from '../../../../base/common/observable.js';
 import { bindContextKey, observableConfigValue } from '../../../../platform/observable/common/platformObservableUtils.js';
@@ -75,6 +77,7 @@ import { AccessibilityVerbositySettingId } from '../../accessibility/browser/acc
 import { IAccessibilityService } from '../../../../platform/accessibility/common/accessibility.js';
 import { AccessibilityCommandId } from '../../accessibility/common/accessibilityCommands.js';
 import { SCMInputWidget } from './scmInput.js';
+import { SCMResourceSearchModel, SCMResourceSearchWidget } from './scmResourceSearch.js';
 import { SCM_STRUCTURAL_DIFF_ID_PREFIX, SCMStructuralDiffElement, SCMStructuralDiffModel, getSCMStructuralDiffAriaLabel, getSCMStructuralDiffLabel, isSCMStructuralDiffElement } from '../common/scmStructuralDiff.js';
 import { SCMStructuralDiffRenderer, openSCMStructuralDiff } from './scmStructuralDiffRenderer.js';
 import { onUnexpectedError } from '../../../../base/common/errors.js';
@@ -82,7 +85,7 @@ import { IMarkdownRendererService } from '../../../../platform/markdown/browser/
 import { renderAsPlaintext } from '../../../../base/browser/markdownRenderer.js';
 import { getDefaultHoverDelegate } from '../../../../base/browser/ui/hover/hoverDelegateFactory.js';
 
-type TreeElement = ISCMRepository | ISCMInput | ISCMActionButton | ISCMRepositoryNoticeElement | ISCMResourceGroup | ISCMResource | IResourceNode<ISCMResource, ISCMResourceGroup> | SCMStructuralDiffElement;
+type TreeElement = ISCMRepository | ISCMInput | ISCMActionButton | ISCMRepositoryNoticeElement | ISCMResourceSearchElement | ISCMResourceGroup | ISCMResource | IResourceNode<ISCMResource, ISCMResourceGroup> | SCMStructuralDiffElement | ISCMResourceSearchMatchElement;
 
 export function isSCMTreeElementCollapsedByDefault(element: unknown): boolean {
 	return !(isSCMRepository(element) || isSCMResourceGroup(element) || isSCMResourceNode(element) || isSCMStructuralDiffElement(element));
@@ -95,7 +98,7 @@ export function isSCMTreeElementCollapsedByDefault(element: unknown): boolean {
  * indent children under their parent's icon like in the Outline view.
  */
 export function getSCMTreeTwistieCssClass(element: unknown, dataSource: SCMTreeDataSource): string | undefined {
-	if (isSCMActionButton(element) || isSCMInput(element) || isSCMRepositoryNotice(element)) {
+	if (isSCMActionButton(element) || isSCMInput(element) || isSCMRepositoryNotice(element) || isSCMResourceSearch(element) || isSCMResourceSearchMatch(element)) {
 		return 'force-no-twistie';
 	}
 	if (isSCMStructuralDiffElement(element) || (isSCMResource(element) && dataSource.hasChildren(element))) {
@@ -338,6 +341,128 @@ class RepositoryNoticeRenderer implements ICompressibleTreeRenderer<ISCMReposito
 	}
 }
 
+interface ResourceSearchTemplate {
+	readonly widget: SCMResourceSearchWidget;
+	readonly elementDisposables: DisposableStore;
+}
+
+class ResourceSearchRenderer implements ICompressibleTreeRenderer<ISCMResourceSearchElement, FuzzyScore, ResourceSearchTemplate> {
+
+	static readonly DEFAULT_HEIGHT = 34;
+
+	static readonly TEMPLATE_ID = 'resourceSearch';
+	get templateId(): string { return ResourceSearchRenderer.TEMPLATE_ID; }
+
+	private readonly searchWidgets = new Map<ISCMRepository, SCMResourceSearchWidget>();
+
+	constructor(
+		private readonly resourceSearchModel: SCMResourceSearchModel,
+		@IInstantiationService private readonly instantiationService: IInstantiationService
+	) { }
+
+	renderTemplate(container: HTMLElement): ResourceSearchTemplate {
+		// Use default cursor & disable hover for list item
+		container.parentElement!.parentElement!.classList.add('cursor-default', 'force-no-hover');
+
+		const searchContainer = append(container, $('.scm-search'));
+		const widget = this.instantiationService.createInstance(SCMResourceSearchWidget, searchContainer, this.resourceSearchModel);
+
+		return { widget, elementDisposables: new DisposableStore() };
+	}
+
+	renderElement(node: ITreeNode<ISCMResourceSearchElement, FuzzyScore>, _index: number, templateData: ResourceSearchTemplate): void {
+		const repository = node.element.repository;
+		templateData.widget.setRepository(repository);
+
+		this.searchWidgets.set(repository, templateData.widget);
+		templateData.elementDisposables.add(toDisposable(() => {
+			if (this.searchWidgets.get(repository) === templateData.widget) {
+				this.searchWidgets.delete(repository);
+			}
+		}));
+	}
+
+	renderCompressedElements(): void {
+		throw new Error('Should never happen since node is incompressible');
+	}
+
+	focusSearch(repository: ISCMRepository): void {
+		this.searchWidgets.get(repository)?.focus();
+	}
+
+	getFocusedSearch(): ISCMRepository | undefined {
+		for (const [repository, widget] of this.searchWidgets) {
+			if (widget.hasFocus()) {
+				return repository;
+			}
+		}
+		return undefined;
+	}
+
+	disposeElement(_node: ITreeNode<ISCMResourceSearchElement, FuzzyScore>, _index: number, templateData: ResourceSearchTemplate): void {
+		templateData.elementDisposables.clear();
+	}
+
+	disposeTemplate(templateData: ResourceSearchTemplate): void {
+		templateData.elementDisposables.dispose();
+		templateData.widget.dispose();
+	}
+}
+
+interface ResourceSearchMatchTemplate {
+	readonly row: HTMLElement;
+	readonly lineNumber: HTMLElement;
+	readonly before: HTMLElement;
+	readonly highlight: HTMLElement;
+	readonly after: HTMLElement;
+	readonly elementDisposables: DisposableStore;
+}
+
+class ResourceSearchMatchRenderer implements ICompressibleTreeRenderer<ISCMResourceSearchMatchElement, FuzzyScore, ResourceSearchMatchTemplate> {
+
+	static readonly TEMPLATE_ID = 'resourceSearchMatch';
+	get templateId(): string { return ResourceSearchMatchRenderer.TEMPLATE_ID; }
+
+	constructor(@IHoverService private readonly hoverService: IHoverService) { }
+
+	renderTemplate(container: HTMLElement): ResourceSearchMatchTemplate {
+		const row = append(container, $('.scm-search-match'));
+		const lineNumber = append(row, $('span.scm-search-match-line-num'));
+		const preview = append(row, $('span.scm-search-match-preview'));
+		const before = append(preview, $('span.scm-search-match-before'));
+		const highlight = append(preview, $('span.scm-search-match-highlight'));
+		const after = append(preview, $('span.scm-search-match-after'));
+
+		return { row, lineNumber, before, highlight, after, elementDisposables: new DisposableStore() };
+	}
+
+	renderElement(node: ITreeNode<ISCMResourceSearchMatchElement, FuzzyScore>, _index: number, templateData: ResourceSearchMatchTemplate): void {
+		templateData.elementDisposables.clear();
+		const match = node.element;
+		templateData.lineNumber.textContent = `${match.lineNumber}:`;
+		templateData.before.textContent = match.previewBefore;
+		templateData.highlight.textContent = match.previewMatch;
+		templateData.after.textContent = match.previewAfter;
+
+		templateData.elementDisposables.add(this.hoverService.setupDelayedHoverAtMouse(templateData.row, {
+			content: localize('scmSearchMatchHover', "Line {0}: {1}", match.lineNumber, match.fullLine.trim()),
+			style: HoverStyle.Mouse,
+		}, { groupId: 'scm-resource-search-match' }));
+	}
+
+	renderCompressedElements(): void {
+		throw new Error('Should never happen since node is incompressible');
+	}
+
+	disposeElement(_node: ITreeNode<ISCMResourceSearchMatchElement, FuzzyScore>, _index: number, templateData: ResourceSearchMatchTemplate): void {
+		templateData.elementDisposables.clear();
+	}
+
+	disposeTemplate(templateData: ResourceSearchMatchTemplate): void {
+		templateData.elementDisposables.dispose();
+	}
+}
+
 class SCMTreeDragAndDrop implements ITreeDragAndDrop<TreeElement> {
 	constructor(private readonly instantiationService: IInstantiationService) { }
 
@@ -536,6 +661,7 @@ class ResourceGroupRenderer implements ICompressibleTreeRenderer<ISCMResourceGro
 	constructor(
 		private actionViewItemProvider: IActionViewItemProvider,
 		private actionRunner: ActionRunner,
+		private readonly resourceSearchModel: SCMResourceSearchModel,
 		@ICommandService private commandService: ICommandService,
 		@IContextKeyService private contextKeyService: IContextKeyService,
 		@IContextMenuService private contextMenuService: IContextMenuService,
@@ -563,7 +689,7 @@ class ResourceGroupRenderer implements ICompressibleTreeRenderer<ISCMResourceGro
 	renderElement(node: ITreeNode<ISCMResourceGroup, FuzzyScore>, index: number, template: ResourceGroupTemplate): void {
 		const group = node.element;
 		template.name.textContent = group.label;
-		template.count.setCount(group.resources.length);
+		template.count.setCount(this.resourceSearchModel.getMatchingResourceCount(group));
 
 		const menus = this.scmViewService.menus.getRepositoryMenus(group.provider);
 		template.elementDisposables.add(connectPrimaryMenu(menus.getResourceGroupMenu(group), primary => {
@@ -821,6 +947,8 @@ class ListDelegate implements IListVirtualDelegate<TreeElement> {
 			return ActionButtonRenderer.DEFAULT_HEIGHT + 8;
 		} else if (isSCMRepositoryNotice(element)) {
 			return this.noticeRenderer.getHeight(element);
+		} else if (isSCMResourceSearch(element)) {
+			return ResourceSearchRenderer.DEFAULT_HEIGHT;
 		} else {
 			return 22;
 		}
@@ -835,10 +963,14 @@ class ListDelegate implements IListVirtualDelegate<TreeElement> {
 			return ActionButtonRenderer.TEMPLATE_ID;
 		} else if (isSCMRepositoryNotice(element)) {
 			return RepositoryNoticeRenderer.TEMPLATE_ID;
+		} else if (isSCMResourceSearch(element)) {
+			return ResourceSearchRenderer.TEMPLATE_ID;
 		} else if (isSCMResourceGroup(element)) {
 			return ResourceGroupRenderer.TEMPLATE_ID;
 		} else if (isSCMStructuralDiffElement(element)) {
 			return SCMStructuralDiffRenderer.TEMPLATE_ID;
+		} else if (isSCMResourceSearchMatch(element)) {
+			return ResourceSearchMatchRenderer.TEMPLATE_ID;
 		} else if (isSCMResource(element) || isSCMResourceNode(element)) {
 			return ResourceRenderer.TEMPLATE_ID;
 		} else {
@@ -861,9 +993,21 @@ class SCMTreeCompressionDelegate implements ITreeCompressionDelegate<TreeElement
 
 class SCMTreeFilter implements ITreeFilter<TreeElement> {
 
+	constructor(private readonly resourceSearchModel: SCMResourceSearchModel) { }
+
 	filter(element: TreeElement): boolean {
 		if (isSCMResourceGroup(element)) {
+			if (this.resourceSearchModel.isFiltering(element.provider)) {
+				return element.resources.some(resource => this.resourceSearchModel.matchesResource(resource));
+			}
 			return element.resources.length > 0 || !element.hideWhenEmpty;
+		} else if (isSCMResource(element)) {
+			return this.resourceSearchModel.matchesResource(element);
+		} else if (isSCMResourceNode(element)) {
+			if (!this.resourceSearchModel.isFiltering(element.context.provider)) {
+				return true;
+			}
+			return ResourceTree.collect(element).some(resource => this.resourceSearchModel.matchesResource(resource));
 		} else {
 			return true;
 		}
@@ -903,6 +1047,12 @@ export class SCMTreeSorter implements ITreeSorter<TreeElement> {
 			return 1;
 		}
 
+		if (isSCMResourceSearch(one)) {
+			return -1;
+		} else if (isSCMResourceSearch(other)) {
+			return 1;
+		}
+
 		if (isSCMResourceGroup(one)) {
 			return isSCMResourceGroup(other) ? 0 : -1;
 		}
@@ -911,6 +1061,12 @@ export class SCMTreeSorter implements ITreeSorter<TreeElement> {
 			return isSCMStructuralDiffElement(one) && isSCMStructuralDiffElement(other)
 				? one.order - other.order
 				: isSCMStructuralDiffElement(one) ? 1 : -1;
+		}
+
+		if (isSCMResourceSearchMatch(one) || isSCMResourceSearchMatch(other)) {
+			return isSCMResourceSearchMatch(one) && isSCMResourceSearchMatch(other)
+				? one.order - other.order
+				: isSCMResourceSearchMatch(one) ? 1 : -1;
 		}
 
 		// Resource (List)
@@ -965,9 +1121,11 @@ export class SCMTreeKeyboardNavigationLabelProvider implements ICompressibleKeyb
 	getKeyboardNavigationLabel(element: TreeElement): { toString(): string } | { toString(): string }[] | undefined {
 		if (isSCMStructuralDiffElement(element)) {
 			return getSCMStructuralDiffLabel(element);
+		} else if (isSCMResourceSearchMatch(element)) {
+			return element.fullLine.trim();
 		} else if (ResourceTree.isResourceNode(element)) {
 			return element.name;
-		} else if (isSCMRepository(element) || isSCMInput(element) || isSCMActionButton(element) || isSCMRepositoryNotice(element)) {
+		} else if (isSCMRepository(element) || isSCMInput(element) || isSCMActionButton(element) || isSCMRepositoryNotice(element) || isSCMResourceSearch(element)) {
 			return undefined;
 		} else if (isSCMResourceGroup(element)) {
 			return element.label;
@@ -995,7 +1153,7 @@ export class SCMTreeKeyboardNavigationLabelProvider implements ICompressibleKeyb
 }
 
 function getSCMResourceId(element: TreeElement): string {
-	if (isSCMStructuralDiffElement(element)) {
+	if (isSCMStructuralDiffElement(element) || isSCMResourceSearchMatch(element)) {
 		return element.id;
 	} else if (isSCMRepository(element)) {
 		const provider = element.provider;
@@ -1009,6 +1167,9 @@ function getSCMResourceId(element: TreeElement): string {
 	} else if (isSCMRepositoryNotice(element)) {
 		const provider = element.repository.provider;
 		return `repositoryNotice:${provider.id}/${element.notice.id}`;
+	} else if (isSCMResourceSearch(element)) {
+		const provider = element.repository.provider;
+		return `resourceSearch:${provider.id}`;
 	} else if (isSCMResourceGroup(element)) {
 		const provider = element.provider;
 		return `resourceGroup:${provider.id}/${element.id}`;
@@ -1047,6 +1208,8 @@ export class SCMAccessibilityProvider implements IListAccessibilityProvider<Tree
 	getAriaLabel(element: TreeElement): string {
 		if (isSCMStructuralDiffElement(element)) {
 			return getSCMStructuralDiffAriaLabel(element);
+		} else if (isSCMResourceSearchMatch(element)) {
+			return localize('scmResourceSearchMatchAria', "Line {0}, column {1}: {2}", element.lineNumber, element.startColumn, element.fullLine.trim());
 		} else if (ResourceTree.isResourceNode(element)) {
 			return this.labelService.getUriLabel(element.uri, { relative: true, noPrefix: true }) || element.name;
 		} else if (isSCMRepository(element)) {
@@ -1067,6 +1230,8 @@ export class SCMAccessibilityProvider implements IListAccessibilityProvider<Tree
 		} else if (isSCMRepositoryNotice(element)) {
 			const message = renderAsPlaintext(element.notice.message);
 			return element.notice.action ? `${message} ${element.notice.action.label}` : message;
+		} else if (isSCMResourceSearch(element)) {
+			return localize('scmResourceSearch', "Search Source Control Changes");
 		} else if (isSCMResourceGroup(element)) {
 			return element.label;
 		} else {
@@ -1612,6 +1777,7 @@ export class SCMViewPane extends ViewPane {
 	private inputRenderer!: InputRenderer;
 	private actionButtonRenderer!: ActionButtonRenderer;
 	private noticeRenderer!: RepositoryNoticeRenderer;
+	private searchRenderer!: ResourceSearchRenderer;
 
 	private _viewMode: ViewMode;
 	get viewMode(): ViewMode { return this._viewMode; }
@@ -1693,6 +1859,7 @@ export class SCMViewPane extends ViewPane {
 
 	private readonly disposables = new DisposableStore();
 	private readonly structuralDiff: SCMStructuralDiffModel;
+	private readonly resourceSearchModel: SCMResourceSearchModel;
 
 	constructor(
 		options: IViewPaneOptions,
@@ -1716,6 +1883,13 @@ export class SCMViewPane extends ViewPane {
 		super({ ...options, titleMenuId: MenuId.SCMTitle }, keybindingService, contextMenuService, configurationService, contextKeyService, viewDescriptorService, instantiationService, openerService, themeService, hoverService);
 
 		this.structuralDiff = this.disposables.add(instantiationService.createInstance(SCMStructuralDiffModel));
+		this.resourceSearchModel = this.disposables.add(instantiationService.createInstance(SCMResourceSearchModel));
+		this.disposables.add(this.resourceSearchModel.onDidChangeFilter(provider => {
+			const repository = this.scmViewService.visibleRepositories.find(r => r.provider === provider);
+			if (repository) {
+				this.updateChildren(repository, true);
+			}
+		}));
 
 		// View mode and sort key
 		this._viewMode = this.getViewMode();
@@ -1830,6 +2004,9 @@ export class SCMViewPane extends ViewPane {
 					this.editorService.onDidActiveEditorChange(this.onDidActiveEditorChange, this, this.visibilityDisposables);
 					this.scmViewService.onDidChangeVisibleRepositories(this.onDidChangeVisibleRepositories, this, this.visibilityDisposables);
 					this.onDidChangeVisibleRepositories({ added: this.scmViewService.visibleRepositories, removed: Iterable.empty() });
+					for (const repository of this.scmViewService.visibleRepositories) {
+						this.resourceSearchModel.refreshContentSearch(repository);
+					}
 
 					// Restore scroll position
 					if (typeof this.treeScrollTop === 'number') {
@@ -1841,6 +2018,7 @@ export class SCMViewPane extends ViewPane {
 				});
 			} else {
 				this.visibilityDisposables.clear();
+				this.resourceSearchModel.onDidHideView();
 				this.onDidChangeVisibleRepositories({ added: Iterable.empty(), removed: [...this.items.keys()] });
 				this.treeScrollTop = this.tree.scrollTop;
 
@@ -1875,6 +2053,7 @@ export class SCMViewPane extends ViewPane {
 			}
 			catch { }
 		});
+		this.searchRenderer = this.instantiationService.createInstance(ResourceSearchRenderer, this.resourceSearchModel);
 
 		this.listLabels = this.instantiationService.createInstance(ResourceLabels, { onDidChangeVisibility: this.onDidChangeBodyVisibility });
 		this.disposables.add(this.listLabels);
@@ -1884,6 +2063,7 @@ export class SCMViewPane extends ViewPane {
 		this.disposables.add(resourceActionRunner);
 
 		const treeDataSource = this.instantiationService.createInstance(SCMTreeDataSource, () => this.viewMode, this.structuralDiff);
+		treeDataSource.setResourceSearchModel(this.resourceSearchModel);
 		this.disposables.add(treeDataSource);
 
 		const compressionEnabled = observableConfigValue('scm.compactFolders', true, this.configurationService);
@@ -1898,17 +2078,19 @@ export class SCMViewPane extends ViewPane {
 				this.inputRenderer,
 				this.actionButtonRenderer,
 				this.noticeRenderer,
+				this.searchRenderer,
 				this.instantiationService.createInstance(RepositoryRenderer, MenuId.SCMTitle, getActionViewItemProvider(this.instantiationService)),
-				this.instantiationService.createInstance(ResourceGroupRenderer, getActionViewItemProvider(this.instantiationService), resourceActionRunner),
+				this.instantiationService.createInstance(ResourceGroupRenderer, getActionViewItemProvider(this.instantiationService), resourceActionRunner, this.resourceSearchModel),
 				this.disposables.add(this.instantiationService.createInstance(ResourceRenderer, () => this.viewMode, this.listLabels, getActionViewItemProvider(this.instantiationService), resourceActionRunner)),
 				this.instantiationService.createInstance(SCMStructuralDiffRenderer),
+				this.instantiationService.createInstance(ResourceSearchMatchRenderer),
 			],
 			treeDataSource,
 			{
 				horizontalScrolling: false,
 				setRowLineHeight: false,
 				transformOptimization: false,
-				filter: new SCMTreeFilter(),
+				filter: new SCMTreeFilter(this.resourceSearchModel),
 				dnd: new SCMTreeDragAndDrop(this.instantiationService),
 				identityProvider: new SCMResourceIdentityProvider(),
 				sorter: new SCMTreeSorter(() => this.viewMode, () => this.viewSortKey),
@@ -1982,6 +2164,17 @@ export class SCMViewPane extends ViewPane {
 			this.tree.setFocus([], e.browserEvent);
 
 			return;
+		} else if (isSCMResourceSearch(e.element)) {
+			this.scmViewService.focus(e.element.repository);
+			this.searchRenderer.focusSearch(e.element.repository);
+			this.tree.setFocus([], e.browserEvent);
+
+			const selection = this.tree.getSelection();
+			if (selection.length === 1 && selection[0] === e.element) {
+				setTimeout(() => this.tree.setSelection([]));
+			}
+
+			return;
 		} else if (isSCMResourceGroup(e.element)) {
 			const provider = e.element.provider;
 			const repository = Iterable.find(this.scmService.repositories, r => r.provider === provider);
@@ -1997,6 +2190,27 @@ export class SCMViewPane extends ViewPane {
 			const resource = element.resource;
 			await openSCMStructuralDiff(element, e.editorOptions, this.editorService, () => this.structuralDiff.isCurrent(element), e.sideBySide);
 			const repository = Iterable.find(this.scmService.repositories, repository => repository.provider === resource.resourceGroup.provider);
+			if (repository) {
+				this.scmViewService.focus(repository);
+			}
+			return;
+		} else if (isSCMResourceSearchMatch(e.element)) {
+			const match = e.element;
+			await this.editorService.openEditor({
+				resource: match.resource.sourceUri,
+				options: {
+					...e.editorOptions,
+					selection: {
+						startLineNumber: match.lineNumber,
+						startColumn: match.startColumn,
+						endLineNumber: match.lineNumber,
+						endColumn: match.endColumn
+					},
+					selectionRevealType: TextEditorSelectionRevealType.CenterIfOutsideViewport,
+					selectionSource: TextEditorSelectionSource.NAVIGATION
+				}
+			}, e.sideBySide ? SIDE_GROUP : undefined);
+			const repository = Iterable.find(this.scmService.repositories, r => r.provider === match.resource.resourceGroup.provider);
 			if (repository) {
 				this.scmViewService.focus(repository);
 			}
@@ -2104,6 +2318,9 @@ export class SCMViewPane extends ViewPane {
 					?? groupItem.resources.find(r => this.matchesUri(r, uri));
 
 				if (resource) {
+					if (!this.tree.hasNode(resource)) {
+						continue;
+					}
 					if (!expandCollapsed && this.isHiddenByCollapsedAncestor(resource)) {
 						continue;
 					}
@@ -2149,7 +2366,10 @@ export class SCMViewPane extends ViewPane {
 			}));
 
 			repositoryDisposables.add(repository.input.onDidChangeVisibility(() => this.updateChildren(repository)));
-			repositoryDisposables.add(repository.provider.onDidChangeResourceGroups(() => this.updateChildren(repository)));
+			repositoryDisposables.add(repository.provider.onDidChangeResourceGroups(() => {
+				this.resourceSearchModel.refreshContentSearch(repository);
+				this.updateChildren(repository);
+			}));
 
 			const resourceGroupDisposables = repositoryDisposables.add(new DisposableMap<ISCMResourceGroup, IDisposable>());
 
@@ -2168,6 +2388,7 @@ export class SCMViewPane extends ViewPane {
 						disposableStore.add(resourceGroup.onDidChange(() => this.updateChildren(repository)));
 						disposableStore.add(resourceGroup.onDidChangeResources(() => {
 							this.structuralDiff.releaseRemovedResources(resourceGroup);
+							this.resourceSearchModel.refreshContentSearch(repository);
 							this.updateChildren(repository);
 						}));
 						resourceGroupDisposables.set(resourceGroup, disposableStore);
@@ -2204,7 +2425,7 @@ export class SCMViewPane extends ViewPane {
 		}
 
 		const element = e.element;
-		if (isSCMStructuralDiffElement(element)) {
+		if (isSCMStructuralDiffElement(element) || isSCMResourceSearchMatch(element)) {
 			return;
 		}
 		let context: unknown = element;
@@ -2221,7 +2442,7 @@ export class SCMViewPane extends ViewPane {
 			actionRunner = new RepositoryActionRunner(() => this.getSelectedRepositories());
 			disposables.add(actionRunner);
 			actions = collectContextMenuActions(menu);
-		} else if (isSCMInput(element) || isSCMActionButton(element) || isSCMRepositoryNotice(element)) {
+		} else if (isSCMInput(element) || isSCMActionButton(element) || isSCMRepositoryNotice(element) || isSCMResourceSearch(element)) {
 			// noop
 		} else if (isSCMResourceGroup(element)) {
 			const menus = this.scmViewService.menus.getRepositoryMenus(element.provider);
@@ -2321,7 +2542,7 @@ export class SCMViewPane extends ViewPane {
 	private storeTreeViewState() {
 		if (this.tree) {
 			const state = this.tree.getViewState();
-			const isPersistent = (id: string) => !id.startsWith(SCM_STRUCTURAL_DIFF_ID_PREFIX);
+			const isPersistent = (id: string) => !id.startsWith(SCM_STRUCTURAL_DIFF_ID_PREFIX) && !id.startsWith(SCM_RESOURCE_SEARCH_MATCH_ID_PREFIX);
 			this.storageService.store('scm.viewState2', JSON.stringify({
 				...state,
 				focus: state.focus?.filter(isPersistent),
@@ -2346,11 +2567,12 @@ export class SCMViewPane extends ViewPane {
 		}).catch(onUnexpectedError);
 	}
 
-	private updateChildren(element?: ISCMRepository) {
+	private updateChildren(element?: ISCMRepository, expandSearchMatches = false) {
 		this.updateChildrenThrottler.queue(
 			() => this.treeOperationSequencer.queue(
 				async () => {
 					const focusedInput = this.inputRenderer.getFocusedInput();
+					const focusedSearch = this.searchRenderer.getFocusedSearch();
 
 					if (element && this.tree.hasNode(element)) {
 						// Refresh specific repository
@@ -2360,8 +2582,35 @@ export class SCMViewPane extends ViewPane {
 						await this.tree.updateChildren(undefined);
 					}
 
+					this.updateIndentStyles(this.themeService.getFileIconTheme());
+
+					const repositoriesToRerender = element ? [element] : this.scmViewService.visibleRepositories;
+					for (const repository of repositoriesToRerender) {
+						for (const group of repository.provider.groups) {
+							if (this.tree.hasNode(group)) {
+								this.tree.rerender(group);
+							}
+						}
+					}
+
+					if (expandSearchMatches) {
+						for (const repository of repositoriesToRerender) {
+							if (this.resourceSearchModel.isContentSearchActive(repository.provider)) {
+								for (const group of repository.provider.groups) {
+									for (const resource of group.resources) {
+										if (this.tree.hasNode(resource) && this.resourceSearchModel.hasResourceMatches(resource)) {
+											await this.tree.expand(resource);
+										}
+									}
+								}
+							}
+						}
+					}
+
 					if (focusedInput) {
 						this.inputRenderer.getRenderedInputWidget(focusedInput)?.focus();
+					} else if (focusedSearch) {
+						this.searchRenderer.focusSearch(focusedSearch);
 					}
 
 					this.updateScmProviderContextKeys();
@@ -2370,7 +2619,7 @@ export class SCMViewPane extends ViewPane {
 	}
 
 	private updateIndentStyles(theme: IFileIconTheme): void {
-		const canExpandFiles = this.structuralDiff.enabled && this.structuralDiff.hasProvider.get();
+		const canExpandFiles = (this.structuralDiff.enabled && this.structuralDiff.hasProvider.get()) || this.resourceSearchModel.hasAnyActiveContentSearch();
 		this.treeContainer.classList.toggle('list-view-mode', this.viewMode === ViewMode.List);
 		this.treeContainer.classList.toggle('tree-view-mode', this.viewMode === ViewMode.Tree);
 		this.treeContainer.classList.toggle('align-icons-and-twisties', shouldAlignSCMTreeIconsAndTwisties(this.viewMode, theme, canExpandFiles));
@@ -2559,6 +2808,8 @@ export class SCMViewPane extends ViewPane {
 export class SCMTreeDataSource extends Disposable implements IAsyncDataSource<ISCMViewService, TreeElement> {
 
 	private readonly noticeElements = new WeakMap<ISCMRepositoryNotice, ISCMRepositoryNoticeElement>();
+	private readonly resourceSearchElements = new WeakMap<ISCMRepository, ISCMResourceSearchElement>();
+	private resourceSearchModel: SCMResourceSearchModel | undefined;
 
 	constructor(
 		private readonly viewMode: () => ViewMode,
@@ -2567,6 +2818,10 @@ export class SCMTreeDataSource extends Disposable implements IAsyncDataSource<IS
 		@ISCMViewService private readonly scmViewService: ISCMViewService
 	) {
 		super();
+	}
+
+	setResourceSearchModel(model: SCMResourceSearchModel): void {
+		this.resourceSearchModel = model;
 	}
 
 	async getChildren(inputOrElement: ISCMViewService | TreeElement): Promise<Iterable<TreeElement>> {
@@ -2604,6 +2859,9 @@ export class SCMTreeDataSource extends Disposable implements IAsyncDataSource<IS
 				} satisfies ISCMActionButton);
 			}
 
+			// Resource Search
+			children.push(this.getResourceSearchElement(inputOrElement));
+
 			// ResourceGroups
 			const hasSomeChanges = resourceGroups.some(group => group.resources.length > 0);
 			if (hasSomeChanges || (repositoryCount === 1 && (!showActionButton || !actionButton))) {
@@ -2633,7 +2891,12 @@ export class SCMTreeDataSource extends Disposable implements IAsyncDataSource<IS
 
 			return children;
 		} else if (isSCMResource(inputOrElement)) {
+			if (this.resourceSearchModel?.isContentSearchActive(inputOrElement.resourceGroup.provider)) {
+				return this.resourceSearchModel.getResourceMatchElements(inputOrElement);
+			}
 			return this.structuralDiff.getChildren(inputOrElement);
+		} else if (isSCMResourceSearchMatch(inputOrElement)) {
+			return [];
 		} else if (isSCMStructuralDiffElement(inputOrElement)) {
 			return this.structuralDiff.enabled && inputOrElement.type === 'structuralDiff' ? inputOrElement.children : [];
 		}
@@ -2651,8 +2914,20 @@ export class SCMTreeDataSource extends Disposable implements IAsyncDataSource<IS
 		return element;
 	}
 
+	/** The same element for a repository's search box, keeping focus and DOM state across tree refreshes. */
+	private getResourceSearchElement(repository: ISCMRepository): ISCMResourceSearchElement {
+		let element = this.resourceSearchElements.get(repository);
+		if (!element) {
+			element = { type: 'resourceSearch', repository };
+			this.resourceSearchElements.set(repository, element);
+		}
+		return element;
+	}
+
 	getParent(element: TreeElement): ISCMViewService | TreeElement {
-		if (isSCMStructuralDiffElement(element)) {
+		if (isSCMResourceSearchMatch(element)) {
+			return element.resource;
+		} else if (isSCMStructuralDiffElement(element)) {
 			return element.parent;
 		} else if (isSCMResourceNode(element)) {
 			if (element.parent === element.context.resourceTree.root) {
@@ -2681,7 +2956,7 @@ export class SCMTreeDataSource extends Disposable implements IAsyncDataSource<IS
 			return result;
 		} else if (isSCMInput(element)) {
 			return element.repository;
-		} else if (isSCMActionButton(element) || isSCMRepositoryNotice(element)) {
+		} else if (isSCMActionButton(element) || isSCMRepositoryNotice(element) || isSCMResourceSearch(element)) {
 			return element.repository;
 		} else if (isSCMResourceGroup(element)) {
 			const repository = this.scmViewService.visibleRepositories.find(r => r.provider === element.provider);
@@ -2704,12 +2979,14 @@ export class SCMTreeDataSource extends Disposable implements IAsyncDataSource<IS
 			return true;
 		} else if (isSCMInput(inputOrElement)) {
 			return false;
-		} else if (isSCMActionButton(inputOrElement) || isSCMRepositoryNotice(inputOrElement)) {
+		} else if (isSCMActionButton(inputOrElement) || isSCMRepositoryNotice(inputOrElement) || isSCMResourceSearch(inputOrElement)) {
 			return false;
 		} else if (isSCMResourceGroup(inputOrElement)) {
 			return true;
 		} else if (isSCMResource(inputOrElement)) {
-			return this.structuralDiff.hasChildren(inputOrElement);
+			return (this.resourceSearchModel?.hasResourceMatches(inputOrElement) ?? false) || this.structuralDiff.hasChildren(inputOrElement);
+		} else if (isSCMResourceSearchMatch(inputOrElement)) {
+			return false;
 		} else if (isSCMStructuralDiffElement(inputOrElement)) {
 			return this.structuralDiff.enabled && inputOrElement.type === 'structuralDiff' && inputOrElement.children.length > 0;
 		} else if (ResourceTree.isResourceNode(inputOrElement)) {

@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { ISCMHistoryItem, SCMHistoryItemChangeViewModelTreeElement, SCMHistoryItemLoadMoreTreeElement, SCMHistoryItemViewModelTreeElement } from '../common/history.js';
-import { ISCMResource, ISCMRepository, ISCMResourceGroup, ISCMInput, ISCMActionButton, ISCMViewService, ISCMProvider, ISCMRepositoryNoticeElement } from '../common/scm.js';
+import { ISCMResource, ISCMRepository, ISCMResourceGroup, ISCMInput, ISCMActionButton, ISCMViewService, ISCMProvider, ISCMRepositoryNoticeElement, ISCMResourceSearchElement, ISCMResourceSearchMatchElement } from '../common/scm.js';
 import { IMenu, MenuItemAction } from '../../../../platform/actions/common/actions.js';
 import { IActionViewItemProvider } from '../../../../base/browser/ui/actionbar/actionbar.js';
 import { IDisposable } from '../../../../base/common/lifecycle.js';
@@ -40,6 +40,14 @@ export function isSCMActionButton(element: unknown): element is ISCMActionButton
 
 export function isSCMRepositoryNotice(element: unknown): element is ISCMRepositoryNoticeElement {
 	return (element as ISCMRepositoryNoticeElement).type === 'repositoryNotice';
+}
+
+export function isSCMResourceSearch(element: unknown): element is ISCMResourceSearchElement {
+	return (element as ISCMResourceSearchElement).type === 'resourceSearch';
+}
+
+export function isSCMResourceSearchMatch(element: unknown): element is ISCMResourceSearchMatchElement {
+	return (element as ISCMResourceSearchMatchElement).type === 'resourceSearchMatch';
 }
 
 export function isSCMResourceGroup(element: unknown): element is ISCMResourceGroup {

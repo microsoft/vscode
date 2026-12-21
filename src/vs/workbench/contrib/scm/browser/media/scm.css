@@ -587,6 +587,381 @@
 	white-space: nowrap;
 }
 
+/* Resource search bar with liquid / Venom flow mode toggle */
+.scm-view .scm-search {
+	height: 100%;
+	display: flex;
+	align-items: center;
+	padding-left: 11px;
+	box-sizing: border-box;
+}
+
+.scm-view .scm-search-box {
+	display: flex;
+	align-items: center;
+	box-sizing: border-box;
+	width: 100%;
+	height: 26px;
+	padding: 0 var(--vscode-spacing-size20) 0 var(--vscode-spacing-size60);
+	border: var(--vscode-strokeThickness) solid var(--vscode-input-border, transparent);
+	border-radius: var(--vscode-cornerRadius-small);
+	background-color: var(--vscode-input-background);
+}
+
+.scm-view .scm-search-box:focus-within {
+	outline: var(--vscode-strokeThickness) solid var(--vscode-focusBorder);
+	outline-offset: calc(-1 * var(--vscode-strokeThickness));
+}
+
+.monaco-workbench .part.panel .scm-view .scm-search-box {
+	outline: var(--vscode-strokeThickness) solid var(--vscode-panelInput-border);
+}
+
+.scm-view .scm-search-box.searching .scm-search-mode-content.active .codicon {
+	animation: scm-search-pulse 900ms ease-in-out infinite;
+}
+
+.scm-view .scm-search-input {
+	flex: 1;
+	min-width: 0;
+	height: 100%;
+	padding: 0 var(--vscode-spacing-size40) 0 0;
+	border: none;
+	outline: none;
+	background: transparent;
+	color: var(--vscode-input-foreground);
+	font-family: inherit;
+	font-size: var(--vscode-fontSize-body1);
+}
+
+.scm-view .scm-search-input::placeholder {
+	color: var(--vscode-input-placeholderForeground);
+}
+
+.scm-view .scm-search-mode-switch {
+	position: relative;
+	display: flex;
+	align-items: center;
+	gap: var(--vscode-spacing-size20);
+	flex-shrink: 0;
+	width: 42px;
+	height: var(--vscode-spacing-size200);
+	isolation: isolate;
+}
+
+.scm-view .scm-search-liquid-svg {
+	position: absolute;
+	width: 0;
+	height: 0;
+	pointer-events: none;
+}
+
+.scm-view .scm-search-liquid-layer {
+	position: absolute;
+	inset: -4px;
+	z-index: 1;
+	pointer-events: none;
+}
+
+.scm-view .scm-search-liquid-blob {
+	position: absolute;
+	top: 4px;
+	left: 4px;
+	width: var(--vscode-spacing-size200);
+	height: var(--vscode-spacing-size200);
+	border-radius: var(--vscode-cornerRadius-small);
+	background-color: var(--vscode-button-background);
+	will-change: transform;
+	transform-origin: center center;
+}
+
+.scm-view .scm-search-mode-switch:has(.scm-search-mode-button.active:hover) .scm-search-liquid-blob {
+	background-color: var(--vscode-button-hoverBackground);
+}
+
+.scm-view .scm-search-mode-switch.mode-path .scm-search-liquid-main {
+	transform: translateX(0px) scale(1);
+}
+
+.scm-view .scm-search-mode-switch.mode-path .scm-search-liquid-trail {
+	transform: translateX(0px) scale(0.72);
+}
+
+.scm-view .scm-search-mode-switch.mode-path .scm-search-liquid-tendril {
+	transform: translateX(0px) scale(0.5);
+}
+
+.scm-view .scm-search-mode-switch.mode-content .scm-search-liquid-main {
+	transform: translateX(22px) scale(1);
+}
+
+.scm-view .scm-search-mode-switch.mode-content .scm-search-liquid-trail {
+	transform: translateX(22px) scale(0.72);
+}
+
+.scm-view .scm-search-mode-switch.mode-content .scm-search-liquid-tendril {
+	transform: translateX(22px) scale(0.5);
+}
+
+.scm-view .scm-search-mode-switch.animate-right .scm-search-liquid-main {
+	animation: scm-liquid-main-right 360ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.scm-view .scm-search-mode-switch.animate-right .scm-search-liquid-trail {
+	animation: scm-liquid-trail-right 390ms cubic-bezier(0.2, 0.9, 0.3, 1) forwards;
+}
+
+.scm-view .scm-search-mode-switch.animate-right .scm-search-liquid-tendril {
+	animation: scm-liquid-tendril-right 420ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.scm-view .scm-search-mode-switch.animate-left .scm-search-liquid-main {
+	animation: scm-liquid-main-left 360ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.scm-view .scm-search-mode-switch.animate-left .scm-search-liquid-trail {
+	animation: scm-liquid-trail-left 390ms cubic-bezier(0.2, 0.9, 0.3, 1) forwards;
+}
+
+.scm-view .scm-search-mode-switch.animate-left .scm-search-liquid-tendril {
+	animation: scm-liquid-tendril-left 420ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.scm-view .scm-search-mode-button {
+	position: relative;
+	z-index: 2;
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	width: var(--vscode-spacing-size200);
+	height: var(--vscode-spacing-size200);
+	aspect-ratio: 1 / 1;
+	padding: 0;
+	margin: 0;
+	border: none;
+	border-radius: var(--vscode-cornerRadius-small);
+	background: transparent;
+	color: var(--vscode-icon-foreground);
+	opacity: 0.72;
+	cursor: pointer;
+	transition: color 180ms ease, opacity 180ms ease, background-color 140ms ease;
+}
+
+.scm-view .scm-search-mode-button:hover:not(.active) {
+	opacity: 1;
+	background-color: var(--vscode-inputOption-hoverBackground);
+}
+
+.scm-view .scm-search-mode-button.active {
+	color: var(--vscode-button-foreground);
+	opacity: 1;
+}
+
+.scm-view .scm-search-mode-button:focus-visible {
+	outline: var(--vscode-strokeThickness) solid var(--vscode-focusBorder);
+	outline-offset: calc(-1 * var(--vscode-strokeThickness));
+}
+
+.monaco-workbench .scm-view .scm-search-mode-button .codicon[class*='codicon-'] {
+	font-size: 14px;
+	line-height: 1;
+	color: inherit;
+}
+
+@keyframes scm-liquid-main-right {
+	0% {
+		transform: translateX(0px) scale(1, 1);
+	}
+	32% {
+		transform: translateX(9px) scale(1.38, 0.74);
+	}
+	64% {
+		transform: translateX(23px) scale(0.92, 1.09);
+	}
+	82% {
+		transform: translateX(21.5px) scale(1.04, 0.97);
+	}
+	100% {
+		transform: translateX(22px) scale(1, 1);
+	}
+}
+
+@keyframes scm-liquid-trail-right {
+	0% {
+		transform: translateX(0px) scale(0.76, 0.76);
+	}
+	38% {
+		transform: translateX(4px) scale(1.18, 0.56);
+	}
+	68% {
+		transform: translateX(14px) scale(0.86, 0.62);
+	}
+	100% {
+		transform: translateX(22px) scale(0.72, 0.72);
+	}
+}
+
+@keyframes scm-liquid-tendril-right {
+	0% {
+		transform: translateX(0px) scale(0.56, 0.56);
+	}
+	46% {
+		transform: translateX(2px) scale(0.78, 0.42);
+	}
+	78% {
+		transform: translateX(18px) scale(0.9, 0.46);
+	}
+	100% {
+		transform: translateX(22px) scale(0.5, 0.5);
+	}
+}
+
+@keyframes scm-liquid-main-left {
+	0% {
+		transform: translateX(22px) scale(1, 1);
+	}
+	32% {
+		transform: translateX(13px) scale(1.38, 0.74);
+	}
+	64% {
+		transform: translateX(-1px) scale(0.92, 1.09);
+	}
+	82% {
+		transform: translateX(0.5px) scale(1.04, 0.97);
+	}
+	100% {
+		transform: translateX(0px) scale(1, 1);
+	}
+}
+
+@keyframes scm-liquid-trail-left {
+	0% {
+		transform: translateX(22px) scale(0.76, 0.76);
+	}
+	38% {
+		transform: translateX(18px) scale(1.18, 0.56);
+	}
+	68% {
+		transform: translateX(8px) scale(0.86, 0.62);
+	}
+	100% {
+		transform: translateX(0px) scale(0.72, 0.72);
+	}
+}
+
+@keyframes scm-liquid-tendril-left {
+	0% {
+		transform: translateX(22px) scale(0.56, 0.56);
+	}
+	46% {
+		transform: translateX(20px) scale(0.78, 0.42);
+	}
+	78% {
+		transform: translateX(4px) scale(0.9, 0.46);
+	}
+	100% {
+		transform: translateX(0px) scale(0.5, 0.5);
+	}
+}
+
+@keyframes scm-search-pulse {
+	0%, 100% {
+		opacity: 1;
+	}
+	50% {
+		opacity: 0.45;
+	}
+}
+
+.monaco-workbench.hc-black .scm-view .scm-search-box,
+.monaco-workbench.hc-light .scm-view .scm-search-box {
+	border-color: var(--vscode-contrastBorder);
+}
+
+.monaco-workbench.hc-black .scm-view .scm-search-mode-button.active,
+.monaco-workbench.hc-light .scm-view .scm-search-mode-button.active {
+	outline: var(--vscode-strokeThickness) solid var(--vscode-contrastActiveBorder);
+	outline-offset: calc(-1 * var(--vscode-strokeThickness));
+}
+
+.monaco-reduce-motion .scm-view .scm-search-liquid-blob,
+.monaco-reduce-motion .scm-view .scm-search-mode-button,
+.monaco-reduce-motion .scm-view .scm-search-box.searching .scm-search-mode-content.active .codicon {
+	animation: none !important;
+	transition: none !important;
+}
+
+.monaco-reduce-motion .scm-view .scm-search-liquid-layer {
+	filter: none !important;
+}
+
+.monaco-reduce-motion .scm-view .scm-search-liquid-trail,
+.monaco-reduce-motion .scm-view .scm-search-liquid-tendril {
+	display: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+	.scm-view .scm-search-liquid-blob,
+	.scm-view .scm-search-mode-button,
+	.scm-view .scm-search-box.searching .scm-search-mode-content.active .codicon {
+		animation: none !important;
+		transition: none !important;
+	}
+
+	.scm-view .scm-search-liquid-layer {
+		filter: none !important;
+	}
+
+	.scm-view .scm-search-liquid-trail,
+	.scm-view .scm-search-liquid-tendril {
+		display: none;
+	}
+}
+
+/* Content search line match preview rows */
+.scm-view .monaco-list-row .scm-search-match {
+	display: flex;
+	align-items: center;
+	height: 100%;
+	overflow: hidden;
+	line-height: 22px;
+}
+
+.scm-view .monaco-list-row .scm-search-match-line-num {
+	flex-shrink: 0;
+	margin-right: var(--vscode-spacing-size60);
+	color: var(--vscode-descriptionForeground);
+	font-size: var(--vscode-fontSize-label2);
+	font-variant-numeric: tabular-nums;
+}
+
+.scm-view .monaco-list:focus .monaco-list-row.selected .scm-search-match-line-num {
+	color: inherit;
+	opacity: 0.85;
+}
+
+.scm-view .monaco-list-row .scm-search-match-preview {
+	flex: 1;
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: pre;
+}
+
+.scm-view .monaco-list-row .scm-search-match-highlight {
+	background-color: var(--vscode-editor-findMatchHighlightBackground);
+	border: var(--vscode-strokeThickness) solid var(--vscode-editor-findMatchHighlightBorder);
+	border-radius: var(--vscode-cornerRadius-xSmall);
+	white-space: pre;
+}
+
+.monaco-workbench.hc-black .scm-view .monaco-list-row .scm-search-match-highlight,
+.monaco-workbench.hc-light .scm-view .monaco-list-row .scm-search-match-highlight {
+	background: none !important;
+	border-style: dashed;
+	box-sizing: border-box;
+}
+
 .scm-view .scm-editor.hidden {
 	display: none;
 }

@@ -162,6 +162,34 @@ export interface ISCMRepositoryNoticeElement {
 	readonly notice: ISCMRepositoryNotice;
 }
 
+/**
+ * A search input row for filtering changed resources in a repository,
+ * rendered below the action button and above resource groups.
+ */
+export interface ISCMResourceSearchElement {
+	readonly type: 'resourceSearch';
+	readonly repository: ISCMRepository;
+}
+
+export const SCM_RESOURCE_SEARCH_MATCH_ID_PREFIX = 'resourceSearchMatch:';
+
+/**
+ * A single string match row under a changed file during content search in Source Control.
+ */
+export interface ISCMResourceSearchMatchElement {
+	readonly type: 'resourceSearchMatch';
+	readonly id: string;
+	readonly resource: ISCMResource;
+	readonly lineNumber: number;
+	readonly startColumn: number;
+	readonly endColumn: number;
+	readonly previewBefore: string;
+	readonly previewMatch: string;
+	readonly previewAfter: string;
+	readonly fullLine: string;
+	readonly order: number;
+}
+
 export interface ISCMInput {
 	readonly repository: ISCMRepository;
 
