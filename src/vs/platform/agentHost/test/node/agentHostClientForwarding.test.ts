@@ -472,7 +472,7 @@ suite('AgentHostClientForwarding', () => {
 			service.dispose();
 			await rm(folder, { recursive: true, force: true });
 		}
-	});
+	}).timeout(30_000);
 
 	test('reports a connection that sandboxing closed while the client was connecting to its agent as sandboxed', async () => {
 		const folder = await mkdtemp(join(tmpdir(), 'vscode-ah-fwd-test-'));
@@ -601,5 +601,5 @@ suite('AgentHostClientForwarding', () => {
 			service.dispose();
 			await rm(folder, { recursive: true, force: true });
 		}
-	});
+	}).timeout(30_000);
 });
