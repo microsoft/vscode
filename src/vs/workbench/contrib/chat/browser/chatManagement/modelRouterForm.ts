@@ -121,6 +121,8 @@ export class ModelRouterForm extends Disposable {
 	private routeNotes: HTMLElement[] = [];
 	/** The fields of the routes that take text, in the order they are drawn. */
 	private routeInputs: InputBox[] = [];
+	/** Each route's "When to use it", which Copilot Fusion as the fallback makes one route need. */
+	private routeWhenInputs: { readonly route: IModelRouterFormRoute; readonly input: InputBox }[] = [];
 	private readonly changedContext: IContextKey<boolean>;
 	/** The routes the form opened with, which can be given a model when the agent lists its models. */
 	private readonly initialRoutes: readonly IModelRouterFormRoute[];
@@ -210,8 +212,9 @@ export class ModelRouterForm extends Disposable {
 			this.drawnRadios.set(this.fallbackRadio, JSON.stringify(this.getFallbackItems()));
 			this.updateAddRoute();
 			this.updateFallbackDetails();
-			// Copilot Fusion is one more to route between.
+			// Copilot Fusion is one more to route between, which a route's "When to use it" is checked by.
 			this.updateSwitching();
+			this.routeWhenInputs.forEach(({ route, input }) => this.checkedRoutes.has(route) && input.validate());
 			this.updateChanged();
 		}));
 		// As the model picker offers the level where Copilot Fusion is picked.
@@ -403,6 +406,7 @@ export class ModelRouterForm extends Disposable {
 		DOM.clearNode(this.routesElement);
 		this.routeNameInputs = [];
 		this.routeInputs = [];
+		this.routeWhenInputs = [];
 		this.routeNotes = [];
 		this.routes.forEach((route, index) => this.renderRoute(route, index));
 		this.updateFallback();
@@ -602,6 +606,7 @@ export class ModelRouterForm extends Disposable {
 		}));
 		this.routeDisposables.add(DOM.addDisposableListener(whenInput.inputElement, DOM.EventType.BLUR, () => this.checkedRoutes.add(route)));
 		this.routeInputs.push(whenInput);
+		this.routeWhenInputs.push({ route, input: whenInput });
 
 		const guidanceInput = this.appendInput(this.appendRouteField(card, localize('modelRouterForm.route.guidance', "Guidance"), true), localize('modelRouterForm.route.guidance.placeholder', "How you want this work done, such as: Plan first, then run the tests"), localize('modelRouterForm.route.guidance.aria', "Guidance for route {0}", position), this.routeDisposables, true);
 		guidanceInput.value = route.guidance;
