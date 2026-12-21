@@ -16672,7 +16672,7 @@ export class CopilotAgentSession extends Disposable {
 		store.add(wrapper.onAbort(e => {
 			this._logService.trace(`[Copilot:${sessionId}] Aborted: ${e.data.reason}`);
 			if (!e.agentId) {
-				this._discardPendingRootCompactionUsage(this._currentTurn.value?.id);
+				this._discardPendingRootCompactionUsage(this._abortingTurn?.id ?? this._currentTurn.value?.id);
 				this._pendingTaskCompletion = undefined;
 				// A queued turn can start before the runtime acknowledges the abort; the acknowledgement still belongs to the aborted turn.
 				this._cancelFusionEvents(this._abortingTurn?.id);
