@@ -3884,13 +3884,16 @@ export class CopilotAgentSession extends Disposable {
 			return undefined;
 		}
 		const merged: Mutable<PendingCompactionUsage> = { identity: 'merged', turnId: matchingRecords[0].turnId };
-		const modelUsages = new Map<string | undefined, UsageContext>();
+		const modelUsages = new Map<string | PendingCompactionUsage, UsageContext>();
 		for (const record of matchingRecords) {
 			if (record.model !== undefined || hasValidTokenCounter(record)) {
-				let modelUsage = modelUsages.get(record.model);
+				// Model-less calls stay separate: the completion may name the
+				// model of just one of them.
+				const key = record.model ?? record;
+				let modelUsage = modelUsages.get(key);
 				if (!modelUsage) {
 					modelUsage = { model: record.model };
-					modelUsages.set(record.model, modelUsage);
+					modelUsages.set(key, modelUsage);
 				}
 				if (isValidTokenCounter(record.inputTokens)) {
 					modelUsage.inputTokens = (modelUsage.inputTokens ?? 0) + record.inputTokens;
@@ -3907,8 +3910,14 @@ export class CopilotAgentSession extends Disposable {
 			}
 		}
 		const perModelUsage = [...modelUsages.values()];
-		if (perModelUsage.length === 1) {
-			Object.assign(merged, perModelUsage[0]);
+		if (perModelUsage.length > 0 && perModelUsage.every(usage => usage.model === perModelUsage[0].model)) {
+			merged.model = perModelUsage[0].model;
+			for (const counter of ['inputTokens', 'outputTokens', 'cacheReadTokens'] as const) {
+				const values = perModelUsage.map(usage => usage[counter]).filter(isValidTokenCounter);
+				if (values.length) {
+					merged[counter] = values.reduce((sum, value) => sum + value, 0);
+				}
+			}
 		}
 		if (perModelUsage.length > 0) {
 			merged.modelUsages = perModelUsage;
@@ -14756,10 +14765,20 @@ export class CopilotAgentSession extends Disposable {
 				// calls from other models remain separate instead of being relabelled.
 				const completionModel = compactionTokens?.model
 					?? (pendingModelUsages.length === 1 ? pendingModelUsages[0].model : pendingModelUsages.length === 0 ? model : undefined);
-				const matchingIndex = accountingUsageContexts.findIndex(candidate => candidate.model === completionModel);
+				// The usage event and the completion can describe one call while only
+				// the completion names its model. Equal counters identify that
+				// restatement, so it is preferred over a same-model row that differs.
+				const restatesCall = (candidate: UsageContext) => hasSameTokenCounters(candidate, compactionTokens ?? {});
+				let matchingIndex = accountingUsageContexts.findIndex(candidate => candidate.model === completionModel && restatesCall(candidate));
+				if (matchingIndex < 0) {
+					matchingIndex = accountingUsageContexts.findIndex(candidate => candidate.model === undefined && restatesCall(candidate));
+				}
+				if (matchingIndex < 0) {
+					matchingIndex = accountingUsageContexts.findIndex(candidate => candidate.model === completionModel);
+				}
 				const previous = matchingIndex >= 0 ? accountingUsageContexts[matchingIndex] : undefined;
 				completionUsage = {
-					model: completionModel,
+					model: completionModel ?? previous?.model,
 					inputTokens: preferTokenCounter(compactionTokens?.inputTokens, previous?.inputTokens),
 					outputTokens: preferTokenCounter(compactionTokens?.outputTokens, previous?.outputTokens),
 					cacheReadTokens: preferTokenCounter(compactionTokens?.cacheReadTokens, previous?.cacheReadTokens),
@@ -17199,6 +17218,13 @@ function toTokenCount(value: number | undefined): number {
 
 function isValidTokenCounter(value: number | undefined): value is number {
 	return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
+}
+
+/** Whether two reports share an input or output count and disagree on no counter both carry. */
+function hasSameTokenCounters(first: UsageContext, second: UsageContext): boolean {
+	const isShared = (counter: 'inputTokens' | 'outputTokens' | 'cacheReadTokens') => isValidTokenCounter(first[counter]) && isValidTokenCounter(second[counter]);
+	return (isShared('inputTokens') || isShared('outputTokens'))
+		&& (['inputTokens', 'outputTokens', 'cacheReadTokens'] as const).every(counter => !isShared(counter) || first[counter] === second[counter]);
 }
 
 function preferTokenCounter(primary: number | undefined, fallback: number | undefined): number | undefined {

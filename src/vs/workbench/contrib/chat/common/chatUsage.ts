@@ -53,7 +53,7 @@ export function aggregateChatUsage(usages: readonly (IChatUsage | undefined)[]):
 		}
 
 		isComplete = false;
-		if (isTokenCount(usage.promptTokens) && isTokenCount(usage.completionTokens)) {
+		if (usage.contextUsageKnown !== false && isTokenCount(usage.promptTokens) && isTokenCount(usage.completionTokens)) {
 			hasUsage = true;
 			inputTokens += usage.promptTokens;
 			outputTokens += usage.completionTokens;

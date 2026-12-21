@@ -1919,7 +1919,7 @@ export class ChatResponseModel extends Disposable implements IChatResponseModel 
 			return;
 		}
 		this._subagentCopilotCredits.set(subagentCallId, copilotCredits);
-		const usage = this._parentUsage ?? { kind: 'usage', promptTokens: 0, completionTokens: 0 };
+		const usage = this._parentUsage ?? { kind: 'usage', promptTokens: 0, completionTokens: 0, contextUsageKnown: false };
 		this._setUsage(this._withSubagentCopilotCredits(usage), false);
 	}
 
@@ -1974,7 +1974,8 @@ export class ChatResponseModel extends Disposable implements IChatResponseModel 
 	}
 
 	private isSameUsage(currentUsage: IChatUsage, usage: IChatUsage): boolean {
-		return currentUsage.promptTokens === usage.promptTokens
+		return currentUsage.actualModelId === usage.actualModelId
+			&& currentUsage.promptTokens === usage.promptTokens
 			&& currentUsage.completionTokens === usage.completionTokens
 			&& currentUsage.outputBuffer === usage.outputBuffer
 			&& currentUsage.copilotCredits === usage.copilotCredits

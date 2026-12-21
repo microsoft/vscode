@@ -10438,6 +10438,66 @@ suite('CopilotAgentSession', () => {
 		});
 	});
 
+	test('counts a compaction call once when only its completion names the model', async () => {
+		const { session, mockSession, signals } = await createAgentSession(disposables);
+
+		session.resetTurnState('turn-compaction-late-model');
+		mockSession.fire('assistant.usage', {
+			inputTokens: 40,
+			outputTokens: 5,
+			interactionType: 'conversation-compaction',
+			apiCallId: 'compaction-restated',
+		} as unknown as SessionEventPayload<'assistant.usage'>['data']);
+		mockSession.fire('session.compaction_complete', {
+			success: true,
+			compactionTokensUsed: { model: 'model-a', inputTokens: 40, outputTokens: 5 },
+		} as unknown as SessionEventPayload<'session.compaction_complete'>['data']);
+		await timeout(0);
+
+		const usage = (getActions(signals).filter(action => action.type === ActionType.ChatUsage) as ChatUsageAction[]).at(-1)?.usage;
+		const meta = usage?._meta as UsageInfoMeta | undefined;
+		assert.deepStrictEqual({
+			turnTokens: meta?.turnTokenTotals,
+			directTokens: meta?.directTurnTokenTotals,
+		}, {
+			turnTokens: [{ model: 'model-a', inputTokens: 40, cachedTokens: 0, outputTokens: 5 }],
+			directTokens: [{ model: 'model-a', inputTokens: 40, cachedTokens: 0, outputTokens: 5 }],
+		});
+	});
+
+	test('keeps an unrelated model-less compaction call when the completion restates another', async () => {
+		const { session, mockSession, signals } = await createAgentSession(disposables);
+
+		session.resetTurnState('turn-compaction-unrelated');
+		mockSession.fire('assistant.usage', {
+			inputTokens: 40,
+			outputTokens: 5,
+			interactionType: 'conversation-compaction',
+			apiCallId: 'compaction-restated',
+		} as unknown as SessionEventPayload<'assistant.usage'>['data']);
+		mockSession.fire('assistant.usage', {
+			inputTokens: 10,
+			outputTokens: 1,
+			interactionType: 'conversation-compaction',
+			apiCallId: 'compaction-other',
+		} as unknown as SessionEventPayload<'assistant.usage'>['data']);
+		mockSession.fire('session.compaction_complete', {
+			success: true,
+			compactionTokensUsed: { model: 'model-a', inputTokens: 40, outputTokens: 5 },
+		} as unknown as SessionEventPayload<'session.compaction_complete'>['data']);
+		await timeout(0);
+
+		const usage = (getActions(signals).filter(action => action.type === ActionType.ChatUsage) as ChatUsageAction[]).at(-1)?.usage;
+		const meta = usage?._meta as UsageInfoMeta | undefined;
+		assert.deepStrictEqual({
+			turnTokens: meta?.turnTokenTotals,
+			directTokens: meta?.directTurnTokenTotals,
+		}, {
+			turnTokens: [{ inputTokens: 10, cachedTokens: 0, outputTokens: 1 }, { model: 'model-a', inputTokens: 40, cachedTokens: 0, outputTokens: 5 }],
+			directTokens: [{ inputTokens: 10, cachedTokens: 0, outputTokens: 1 }, { model: 'model-a', inputTokens: 40, cachedTokens: 0, outputTokens: 5 }],
+		});
+	});
+
 	test('late root compaction without an attempt id is not charged to the replacement turn', async () => {
 		const { session, mockSession, signals } = await createAgentSession(disposables);
 
