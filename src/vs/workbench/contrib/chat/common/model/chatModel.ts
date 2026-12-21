@@ -1982,6 +1982,7 @@ export class ChatResponseModel extends Disposable implements IChatResponseModel 
 			&& currentUsage.sessionCopilotCreditsStatus === usage.sessionCopilotCreditsStatus
 			&& equals(currentUsage.promptTokenDetails, usage.promptTokenDetails)
 			&& equals(currentUsage.contextUsage, usage.contextUsage)
+			&& currentUsage.contextUsageKnown === usage.contextUsageKnown
 			&& equals(currentUsage.latestModelCall, usage.latestModelCall)
 			&& equals(currentUsage.modelTotals, usage.modelTotals);
 	}
@@ -2135,6 +2136,7 @@ export class ChatResponseModel extends Disposable implements IChatResponseModel 
 			promptTokenDetails: this.usage?.promptTokenDetails,
 			...(this.usage?.latestModelCall ? { latestModelCall: this.usage.latestModelCall } : {}),
 			...(this.usage?.contextUsage ? { contextUsage: this.usage.contextUsage } : {}),
+			contextUsageKnown: this.usage?.contextUsageKnown,
 			copilotCredits: this.usage?.copilotCredits,
 			modelTotals: this.usage?.modelTotals,
 			sessionCopilotCredits: this.usage?.sessionCopilotCredits,
@@ -2267,6 +2269,7 @@ interface ISerializableChatResponseData {
 	promptTokenDetails?: readonly IChatUsagePromptTokenDetail[];
 	latestModelCall?: IChatUsage['latestModelCall'];
 	contextUsage?: IChatUsage['contextUsage'];
+	contextUsageKnown?: IChatUsage['contextUsageKnown'];
 	copilotCredits?: number;
 	modelTotals?: readonly IChatUsageModelTotal[];
 	sessionCopilotCredits?: number;
@@ -3561,6 +3564,7 @@ export class ChatModel extends Disposable implements IChatModel {
 					promptTokenDetails: raw.promptTokenDetails,
 					latestModelCall: raw.latestModelCall,
 					contextUsage: raw.contextUsage,
+					contextUsageKnown: raw.contextUsageKnown,
 					copilotCredits: raw.copilotCredits,
 					modelTotals: raw.modelTotals,
 					sessionCopilotCredits: raw.sessionCopilotCredits,
