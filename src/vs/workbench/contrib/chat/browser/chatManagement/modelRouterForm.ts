@@ -110,6 +110,8 @@ export class ModelRouterForm extends Disposable {
 	private readonly drawnRadios = new Map<Radio, string>();
 	/** Whether the fallback was chosen in the form, which a default that comes later leaves alone. */
 	private fallbackTouched = false;
+	/** The levels of Copilot Fusion as they were last drawn, which a click on one is among. */
+	private drawnLevels: readonly IModelRouterFusionLevel[] = [];
 	/** Whether the form has offered Copilot Fusion, which it then keeps offering, so that the choices keep their places. */
 	private offeredFusion = false;
 	/** The level of Copilot Fusion the router's file names, which stays offered when the agent has no such level. */
@@ -195,9 +197,8 @@ export class ModelRouterForm extends Disposable {
 		// One of several, as the kinds of an MCP server are in its form.
 		this.fallbackRadio = this._register(new Radio({ className: 'segmented', ariaLabel: fallbackLabel, items: [] }));
 		fallbackRow.appendChild(this.fallbackRadio.domNode);
-		// Choosing what is chosen already is a choice too, which the group does not tell of.
-		this._register(DOM.addDisposableListener(fallbackRow, DOM.EventType.CLICK, () => this.fallbackTouched = true));
-		this._register(DOM.addDisposableListener(fallbackRow, DOM.EventType.KEY_DOWN, event => this.fallbackTouched ||= event.key === 'Enter' || event.key === ' '));
+		// Choosing what is chosen already is a choice too.
+		this._register(this.fallbackRadio.onDidActivate(() => this.fallbackTouched = true));
 		this._register(this.fallbackRadio.onDidSelect(index => {
 			const fusion = this.offersFusion() ? 1 : 0;
 			this.usesFusion = index < fusion;
@@ -217,7 +218,8 @@ export class ModelRouterForm extends Disposable {
 		this.fusionLevelRadio = this._register(new Radio({ className: 'segmented', ariaLabel: localize('modelRouterForm.fallback.level', "Copilot Fusion level"), items: [] }));
 		fallbackRow.appendChild(this.fusionLevelRadio.domNode);
 		this._register(this.fusionLevelRadio.onDidSelect(index => {
-			const levels = this.getFusionLevels();
+			// The levels as they are drawn, which the agent's can differ from by now.
+			const levels = this.drawnLevels;
 			this.fusionLevel = levels[index].fallback;
 			this.fallbackTouched = true;
 			// The group has drawn the choice itself.
@@ -415,15 +417,13 @@ export class ModelRouterForm extends Disposable {
 		return this.offeredFusion || !!this.fusion || this.usesFusion;
 	}
 
-	/** The levels Copilot Fusion is offered at: the agent's, and the one the router's file names when the agent has none such, whichever is chosen. */
+	/** The levels Copilot Fusion is offered at, lowest first: the agent's, and the one the router's file names and the one that is chosen when the agent has none such. */
 	private getFusionLevels(): readonly IModelRouterFusionLevel[] {
 		const levels = this.fusion?.levels ?? [];
-		const named = this.namedFusionLevel;
-		if (!named || levels.some(level => level.fallback === named)) {
-			return levels;
-		}
-		const tier = modelRouterFusionFallbacks.find(candidate => candidate.fallback === named)?.tier;
-		return [...levels, { fallback: named, label: tier ? getFusionAutoModeTierLabel(tier) : named }];
+		return modelRouterFusionFallbacks.flatMap(({ fallback, tier }) => {
+			const level = levels.find(candidate => candidate.fallback === fallback);
+			return level ? [level] : fallback === this.namedFusionLevel || fallback === this.fusionLevel ? [{ fallback, label: getFusionAutoModeTierLabel(tier) }] : [];
+		});
 	}
 
 	/** How many there are to route between: the routes, and Copilot Fusion when it is the fallback. */
@@ -478,7 +478,7 @@ export class ModelRouterForm extends Disposable {
 
 	/** Shows the levels of Copilot Fusion while it is the fallback, and marks the route that is otherwise. */
 	private updateFallbackDetails(): void {
-		const levels = this.getFusionLevels();
+		const levels = this.drawnLevels = this.getFusionLevels();
 		this.setRadioItems(this.fusionLevelRadio, levels.map(level => ({ text: level.label, isActive: level.fallback === this.fusionLevel })));
 		this.fusionLevelRadio.domNode.style.display = this.usesFusion && levels.length > 1 ? '' : 'none';
 		this.routeNotes.forEach((note, index) => note.style.display = !this.usesFusion && this.routes.length > 1 && this.routes[index] === this.fallbackRoute ? '' : 'none');
