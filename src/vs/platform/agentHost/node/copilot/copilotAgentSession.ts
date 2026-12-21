@@ -1842,6 +1842,8 @@ export class CopilotAgentSession extends Disposable {
 	/** Compaction usage events are reconciled with their completion payload before token totals are updated. */
 	private readonly _pendingCompactionUsageByToolCallId = new Map<string | undefined, PendingCompactionUsage[]>();
 	private readonly _pendingCompactionUsageByAgentId = new Map<string, PendingCompactionUsage[]>();
+	/** Root compaction owners survive turn cancellation until their completion arrives. */
+	private readonly _pendingRootCompactionOwners: { readonly attemptId?: string; readonly turnId?: string }[] = [];
 	private _resumingTurnAwaitingProviderStart: CopilotTurn | undefined;
 	private _abortingTurn: CopilotTurn | undefined;
 	private _developmentRecoverableError: { readonly turnId: string; remainingFailures: number; readonly totalFailures: number } | undefined;
@@ -3800,6 +3802,17 @@ export class CopilotAgentSession extends Disposable {
 	}
 
 	/** Root compaction records belong to one turn; child records are keyed by tool call or agent until they can be routed. */
+	private _peekPendingRootCompactionOwner(): { readonly attemptId?: string; readonly turnId?: string } | undefined {
+		return this._pendingRootCompactionOwners[0];
+	}
+
+	private _takePendingRootCompactionOwner(attemptId?: string): { readonly attemptId?: string; readonly turnId?: string } | undefined {
+		const index = attemptId
+			? this._pendingRootCompactionOwners.findIndex(owner => owner.attemptId === attemptId)
+			: 0;
+		return index >= 0 ? this._pendingRootCompactionOwners.splice(index, 1)[0] : undefined;
+	}
+
 	private _discardPendingRootCompactionUsage(turnId?: string): void {
 		const records = this._pendingCompactionUsageByToolCallId.get(undefined);
 		if (!records?.length) {
@@ -4144,8 +4157,17 @@ export class CopilotAgentSession extends Disposable {
 		return turn;
 	}
 
-	private _recordCompactionTurn(e: { readonly agentId?: string; readonly data: { readonly compactionAttemptId?: string } }): void {
+	private _recordCompactionTurn(e: { readonly agentId?: string; readonly data: { readonly compactionAttemptId?: string } }, isStart = false): void {
 		const attemptId = e.data.compactionAttemptId;
+		if (isStart && !e.agentId) {
+			const alreadyQueued = attemptId && this._pendingRootCompactionOwners.some(owner => owner.attemptId === attemptId);
+			if (!alreadyQueued) {
+				this._pendingRootCompactionOwners.push({ attemptId, turnId: this._currentTurn.value?.id });
+				if (this._pendingRootCompactionOwners.length > 64) {
+					this._pendingRootCompactionOwners.shift();
+				}
+			}
+		}
 		if (!attemptId) {
 			return;
 		}
@@ -14378,7 +14400,12 @@ export class CopilotAgentSession extends Disposable {
 				// Keep the usage-event counters until that event arrives so the two payloads
 				// can be merged without counting the same summarization call twice.
 				const copilotUsage = readCopilotUsage(e.data);
-				const turnId = parentToolCallId ? this._owningRootTurn(parentToolCallId)?.id : this._currentTurn.value?.id;
+				const pendingRootOwner = isCompactionUsage && !parentToolCallId && !e.agentId
+					? this._peekPendingRootCompactionOwner()
+					: undefined;
+				const turnId = parentToolCallId
+					? this._owningRootTurn(parentToolCallId)?.id
+					: pendingRootOwner ? pendingRootOwner.turnId : this._currentTurn.value?.id;
 				if (!isSubagentUsage || parentToolCallId || e.agentId) {
 					this._recordCompactionUsage(parentToolCallId, isSubagentUsage ? e.agentId : undefined, turnId, e.id, e.data.apiCallId, {
 						model: e.data.model,
@@ -14646,7 +14673,7 @@ export class CopilotAgentSession extends Disposable {
 
 		// Attribute each compaction attempt to the turn that owned it when it started, so the
 		// runtime's forwarded compaction telemetry can carry the same turn id as response telemetry.
-		store.add(wrapper.onSessionCompactionStart(e => this._recordCompactionTurn(e)));
+		store.add(wrapper.onSessionCompactionStart(e => this._recordCompactionTurn(e, true)));
 
 		// Compaction (manual `/compact` or automatic) runs its own summarization model call, which the
 		// SDK bills on `session.compaction_complete` rather than as an `assistant.usage` event.
@@ -14664,11 +14691,14 @@ export class CopilotAgentSession extends Disposable {
 			const compactionTokens = e.data.compactionTokensUsed;
 			const parentToolCallId = this._parentToolCallIdForSubagentEvent(e);
 			const attemptOwner = e.data.compactionAttemptId ? this._compactionAccountingTurnIds.get(e.data.compactionAttemptId) : undefined;
+			const pendingRootOwner = !e.agentId && !parentToolCallId
+				? this._takePendingRootCompactionOwner(e.data.compactionAttemptId)
+				: undefined;
 			const fallbackTurnId = parentToolCallId
 				? this._owningRootTurn(parentToolCallId)?.id
 				: this._currentTurn.value?.id;
-			const pendingCompactionUsage = this._takePendingCompactionUsage(parentToolCallId, attemptOwner?.turnId ?? fallbackTurnId, e.agentId, !attemptOwner);
-			const turnId = attemptOwner ? attemptOwner.turnId : pendingCompactionUsage?.turnId ?? fallbackTurnId;
+			const pendingCompactionUsage = this._takePendingCompactionUsage(parentToolCallId, pendingRootOwner?.turnId ?? attemptOwner?.turnId ?? fallbackTurnId, e.agentId, !attemptOwner && !pendingRootOwner);
+			const turnId = pendingRootOwner ? pendingRootOwner.turnId : attemptOwner ? attemptOwner.turnId : pendingCompactionUsage?.turnId ?? fallbackTurnId;
 			const compactionModel = (toolCallId: string | undefined): string | undefined => compactionTokens?.model ?? pendingCompactionUsage?.model ?? (
 				toolCallId
 					? this._lastSubagentUsageByToolCallId.get(toolCallId)?.model ?? this._autoModeResolvedByToolCallId.get(toolCallId)?.chosenModel
