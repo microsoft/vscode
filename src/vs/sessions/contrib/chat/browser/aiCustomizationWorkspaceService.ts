@@ -4,31 +4,26 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { derived, IObservable, observableSignalFromEvent, observableValue, ISettableObservable } from '../../../../base/common/observable.js';
+import { Schemas } from '../../../../base/common/network.js';
 import { relativePath, basename } from '../../../../base/common/resources.js';
 import { URI } from '../../../../base/common/uri.js';
+import { generateUuid } from '../../../../base/common/uuid.js';
 import { CancellationToken } from '../../../../base/common/cancellation.js';
 import { IAICustomizationWorkspaceService, AICustomizationManagementSection, IAICustomizationTargetLabels } from '../../../../workbench/contrib/chat/common/aiCustomizationWorkspaceService.js';
 import { IChatPromptSlashCommand, IPromptsService } from '../../../../workbench/contrib/chat/common/promptSyntax/service/promptsService.js';
-import { IFocusedSessionHostService } from '../../../../workbench/services/sessions/browser/sessionHost.js';
+import { IChatSessionContext, IActiveChatSessionService } from '../../../../workbench/contrib/chat/common/activeChatSessionService.js';
+import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
 import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
 import { CustomizationCreatorService } from '../../../../workbench/contrib/chat/browser/aiCustomization/customizationCreatorService.js';
 import { PromptsType } from '../../../../workbench/contrib/chat/common/promptSyntax/promptTypes.js';
-import { IGitService } from '../../../../workbench/contrib/git/common/gitService.js';
+import { ILocalGitService } from '../../../../platform/git/common/localGitService.js';
 import { ILogService } from '../../../../platform/log/common/log.js';
 import { IFileService } from '../../../../platform/files/common/files.js';
 import { INotificationService, Severity } from '../../../../platform/notification/common/notification.js';
 import { localize } from '../../../../nls.js';
 import { AGENT_HOST_SCHEME } from '../../../../platform/agentHost/common/agentHostUri.js';
+import { ISessionFolder } from '../../../../workbench/services/sessions/common/session.js';
 import { ILabelService } from '../../../../platform/label/common/label.js';
-import { ISessionsProvidersService } from '../../../../workbench/contrib/sessions/browser/sessionsProvidersService.js';
-import { getHarnessPresentationOrDefault } from '../../../../workbench/contrib/sessions/common/sessionsProvider.js';
-import { INewSessionComposerService, INewSessionTargetLabels } from '../../../../workbench/contrib/sessions/browser/newSessionComposerService.js';
-import { ISessionsManagementService } from '../../../../workbench/contrib/sessions/common/sessionsManagement.js';
-import { getChatHarness, IChat, ISession, ISessionFolder, ISessionWorkspace } from '../../../../workbench/services/sessions/common/session.js';
-
-type ActiveCustomizationTarget =
-	| { readonly kind: 'chat'; readonly session: ISession; readonly chat: IChat }
-	| { readonly kind: 'composer'; readonly labels: INewSessionTargetLabels };
 
 /**
  * Agent Sessions override of IAICustomizationWorkspaceService.
@@ -53,45 +48,24 @@ export class SessionsAICustomizationWorkspaceService implements IAICustomization
 	 * returns this value instead of the session-derived root.
 	 */
 	private readonly _overrideRoot: ISettableObservable<URI | undefined>;
-	private readonly _activeSessionResource: ISettableObservable<URI | undefined>;
-	private readonly _activeTarget: IObservable<ActiveCustomizationTarget | undefined>;
+	private readonly _pinnedTarget = observableValue<{ readonly context: IChatSessionContext | undefined } | undefined>(this, undefined);
+	private readonly _activeTarget: IObservable<IChatSessionContext | undefined>;
 
 	constructor(
-		@IFocusedSessionHostService private readonly _focusedSessionHostService: IFocusedSessionHostService,
+		@IActiveChatSessionService private readonly activeChatSessionService: IActiveChatSessionService,
 		@IInstantiationService private readonly instantiationService: IInstantiationService,
 		@IPromptsService private readonly promptsService: IPromptsService,
-		@IGitService private readonly gitService: IGitService,
+		@ILocalGitService private readonly localGitService: ILocalGitService,
+		@IConfigurationService private readonly configurationService: IConfigurationService,
 		@ILogService private readonly logService: ILogService,
 		@IFileService private readonly fileService: IFileService,
 		@INotificationService private readonly notificationService: INotificationService,
 		@ILabelService private readonly labelService: ILabelService,
-		@ISessionsProvidersService private readonly sessionsProvidersService: ISessionsProvidersService,
-		@INewSessionComposerService private readonly newSessionComposerService: INewSessionComposerService,
-		@ISessionsManagementService private readonly sessionsManagementService: ISessionsManagementService,
 	) {
 		this._overrideRoot = observableValue(this, undefined);
-		this._activeSessionResource = observableValue(this, undefined);
-
 		this._activeTarget = derived(this, reader => {
-			const explicitResource = this._activeSessionResource.read(reader);
-			if (explicitResource) {
-				const ownedChat = this.sessionsManagementService.getSessionForChatResource(explicitResource);
-				if (ownedChat) {
-					return { kind: 'chat', ...ownedChat };
-				}
-				const explicitSession = this.sessionsManagementService.getSession(explicitResource);
-				if (explicitSession) {
-					return { kind: 'chat', session: explicitSession, chat: explicitSession.mainChat.read(reader) };
-				}
-			}
-
-			const host = this._focusedSessionHostService.focusedHost.read(reader);
-			const focusedSession = host.session.read(reader);
-			if (focusedSession) {
-				return { kind: 'chat', session: focusedSession, chat: host.chat.read(reader) ?? focusedSession.mainChat.read(reader) };
-			}
-			const labels = this.newSessionComposerService.getComposer(host, reader)?.targetLabels?.read(reader);
-			return labels ? { kind: 'composer', labels } : undefined;
+			const pinned = this._pinnedTarget.read(reader);
+			return pinned ? pinned.context : this.activeChatSessionService.activeContext.read(reader);
 		});
 
 		const fileSystemProvidersChanged = observableSignalFromEvent(this, this.fileService.onDidChangeFileSystemProviderRegistrations);
@@ -104,7 +78,7 @@ export class SessionsAICustomizationWorkspaceService implements IAICustomization
 			if (!target) {
 				return undefined;
 			}
-			const root = target.kind === 'composer' ? target.labels.projectRoot : target.chat.workspace.read(reader)?.folders[0]?.workingDirectory;
+			const root = target.projectRoot;
 			if (!root || root.scheme === AGENT_HOST_SCHEME) {
 				return undefined;
 			}
@@ -122,24 +96,12 @@ export class SessionsAICustomizationWorkspaceService implements IAICustomization
 			if (!target) {
 				return undefined;
 			}
-			return target.kind === 'composer' ? target.labels.workspace : this.getWorkspaceLabel(target.chat.workspace.read(reader));
+			return target.labels?.workspace;
 		});
 
 		this.activeTargetLabels = derived(this, reader => {
 			const target = this._activeTarget.read(reader);
-			if (!target) {
-				return {};
-			}
-			if (target.kind === 'composer') {
-				const { harness, workspace, environment } = target.labels;
-				return { harness, workspace, environment };
-			}
-			const provider = this.sessionsProvidersService.getProvider(target.session.providerId, target.session.sessionId);
-			return {
-				harness: getHarnessPresentationOrDefault(provider, getChatHarness(target.session, target.chat), reader).label,
-				workspace: this.getWorkspaceLabel(target.chat.workspace.read(reader)),
-				environment: provider?.environment.label ?? target.session.environment,
-			};
+			return target?.labels ?? {};
 		});
 
 		this.hasOverrideProjectRoot = derived(reader => {
@@ -151,8 +113,17 @@ export class SessionsAICustomizationWorkspaceService implements IAICustomization
 		return this.activeProjectRoot.get();
 	}
 
+	ensureCustomizationTarget(resource?: URI): boolean {
+		const context = resource ? this.activeChatSessionService.getContext(resource) : this.activeChatSessionService.activeContext.get();
+		if (!context?.sessionResource) {
+			this.notificationService.info(localize('customizationsTargetRequired', "Choose a workspace or a chat before managing customizations."));
+			return false;
+		}
+		return true;
+	}
+
 	setActiveSessionResource(resource: URI | undefined): void {
-		this._activeSessionResource.set(resource, undefined);
+		this._pinnedTarget.set(resource ? { context: this.activeChatSessionService.getContext(resource) } : undefined, undefined);
 	}
 
 	setOverrideProjectRoot(root: URI): void {
@@ -163,21 +134,14 @@ export class SessionsAICustomizationWorkspaceService implements IAICustomization
 		this._overrideRoot.set(undefined, undefined);
 	}
 
-	private getWorkspaceLabel(workspace: ISessionWorkspace | undefined): string | undefined {
-		return workspace?.isVirtualWorkspace ? workspace.label : workspace?.folders[0]?.name;
-	}
-
 	private getActiveFolder(): Pick<ISessionFolder, 'root' | 'workingDirectory'> | undefined {
 		const target = this._activeTarget.get();
 		if (!target) {
 			return undefined;
 		}
-		if (target.kind === 'chat') {
-			return target.chat.workspace.get()?.folders[0];
-		}
-		return target.labels.repositoryRoot ? {
-			root: target.labels.repositoryRoot,
-			workingDirectory: target.labels.projectRoot ?? target.labels.repositoryRoot,
+		return target.repositoryRoot ? {
+			root: target.repositoryRoot,
+			workingDirectory: target.projectRoot ?? target.repositoryRoot,
 		} : undefined;
 	}
 
@@ -361,20 +325,23 @@ export class SessionsAICustomizationWorkspaceService implements IAICustomization
 
 	/**
 	 * Stages and commits a single customization file (or its deletion) in the
-	 * git repository rooted at `repositoryRoot`. Does nothing when the folder
-	 * is not a git repository or the file has no changes to commit.
+	 * git repository rooted at `repositoryRoot`. Does nothing when the URI is
+	 * not a local file, the folder is not a git repository, or the file has no
+	 * changes to commit.
 	 */
 	private async commitToGit(repositoryRoot: URI, fileUri: URI): Promise<void> {
-		const repository = await this.gitService.openRepository(repositoryRoot);
-		if (!repository) {
-			this.logService.debug(`[SessionsAICustomizationWorkspaceService] Not a git repository, skipping commit: ${repositoryRoot.toString()}`);
+		if (repositoryRoot.scheme !== Schemas.file || fileUri.scheme !== Schemas.file) {
+			this.logService.debug(`[SessionsAICustomizationWorkspaceService] Non-file URI, skipping commit: ${repositoryRoot.toString()}`);
 			return;
 		}
 
-		await repository.commitFiles(
-			[fileUri],
+		const requireUserConfig = this.configurationService.getValue<boolean>('git.requireGitUserConfig', { resource: repositoryRoot }) ?? true;
+		await this.localGitService.commitFiles(
+			generateUuid(),
+			repositoryRoot.fsPath,
+			[fileUri.fsPath],
 			localize('commitCustomizationMessage', "Update customization: {0}", basename(fileUri)),
-			{ noVerify: true, signCommit: false }
+			{ noVerify: true, signCommit: false, requireUserConfig }
 		);
 	}
 

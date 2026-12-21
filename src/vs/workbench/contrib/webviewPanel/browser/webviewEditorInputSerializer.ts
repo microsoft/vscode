@@ -23,6 +23,7 @@ export interface SerializedWebview {
 	readonly origin: string | undefined;
 	readonly viewType: string;
 	readonly providedId: string | undefined;
+	readonly resourceId?: string;
 	readonly title: string;
 	readonly options: SerializedWebviewOptions;
 	readonly extensionLocation: UriComponents | undefined;
@@ -36,6 +37,7 @@ export interface DeserializedWebview {
 	readonly origin: string | undefined;
 	readonly viewType: string;
 	readonly providedId: string | undefined;
+	readonly resourceId: string | undefined;
 	readonly title: string;
 	readonly webviewOptions: WebviewOptions;
 	readonly contentOptions: WebviewContentOptions;
@@ -88,13 +90,16 @@ export class WebviewEditorInputSerializer implements IEditorSerializer {
 			title: data.title,
 			iconPath: data.iconPath,
 			state: data.state,
-			group: data.group
+			group: data.group,
+			resourceId: data.resourceId,
 		});
 	}
 
 	protected fromJson(data: SerializedWebview): DeserializedWebview {
 		return {
 			...data,
+			// Kept, so that the webview has the same resource after the window reloads
+			resourceId: typeof data.resourceId === 'string' ? data.resourceId : undefined,
 			extension: reviveWebviewExtensionDescription(data.extensionId, data.extensionLocation),
 			iconPath: reviveWebviewIconPath(data.iconPath),
 			state: reviveState(data.state),
@@ -108,6 +113,7 @@ export class WebviewEditorInputSerializer implements IEditorSerializer {
 			origin: input.webview.origin,
 			viewType: input.viewType,
 			providedId: input.providerId,
+			resourceId: input.resourceId,
 			title: input.getName(),
 			options: { ...input.webview.options, ...input.webview.contentOptions },
 			extensionLocation: input.extension?.location,

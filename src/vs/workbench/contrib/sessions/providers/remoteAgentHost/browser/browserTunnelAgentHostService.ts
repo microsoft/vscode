@@ -315,8 +315,11 @@ export class BrowserTunnelAgentHostService extends Disposable implements ITunnel
 	}
 
 	getAutoConnectMode(tunnel: ITunnelInfo): TunnelAutoConnectMode {
+		const hostKey = `${TUNNEL_ADDRESS_PREFIX}${tunnel.tunnelId}`;
+		// An editor-bound tunnel selects its editor without asking.
 		return tunnel.protocolVersion >= TUNNEL_GATEWAY_MIN_PROTOCOL_VERSION
-			&& this._locationPreferenceService.getPreference(`${TUNNEL_ADDRESS_PREFIX}${tunnel.tunnelId}`) === undefined
+			&& this._locationPreferenceService.getPreference(hostKey) === undefined
+			&& !this._locationPreferenceService.isEditorBound(hostKey)
 			? 'prompt'
 			: 'background';
 	}

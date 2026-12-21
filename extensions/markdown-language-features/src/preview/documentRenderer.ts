@@ -8,7 +8,7 @@ import * as uri from 'vscode-uri';
 import { ILogger } from '../logging';
 import { MarkdownItEngine } from '../markdownEngine';
 import { MarkdownContributionProvider } from '../markdownExtensions';
-import { escapeAttribute } from '../util/dom';
+import { escapeAttribute, escapeHtml } from '../util/dom';
 import { WebviewResourceProvider } from '../util/resources';
 import { generateUuid } from '../util/uuid';
 import { MarkdownPreviewConfiguration, MarkdownPreviewConfigurationManager } from './previewConfig';
@@ -162,7 +162,7 @@ export class MdDocumentRenderer {
 		return `<!DOCTYPE html>
 			<html>
 			<body class="vscode-body">
-				${body}
+				${escapeHtml(body)}
 			</body>
 			</html>`;
 	}

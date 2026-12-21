@@ -15,9 +15,6 @@ parameters:
     type: string
   - name: artifacts
     type: object
-  - name: keyVaultDisplayName
-    type: string
-    default: "Azure Key Vault: Get Secrets"
   - name: display
     type: string
     default: ""
@@ -82,13 +79,6 @@ jobs:
 
       - template: ./setup-node.yml@self
 
-      - task: AzureKeyVault@2
-        displayName: ${{ parameters.keyVaultDisplayName }}
-        inputs:
-          azureSubscription: vscode-oss-build-secrets
-          KeyVaultName: vscode-oss-build-secrets
-          SecretsFilter: "github-token-code-oss"
-
       - template: ./install-pnpm.yml@self
         parameters:
           setupRegistry: true
@@ -96,20 +86,7 @@ jobs:
       - ${{ each step in parameters.setupSteps }}:
         - ${{ step }}
 
-      - ${{ if eq(parameters.platform, 'windows') }}:
-        - powershell: pnpm exec npm-run-all2 -lp "electron $(VSCODE_ARCH)" "playwright-install"
-          env:
-            GITHUB_TOKEN: "$(github-token-code-oss)"
-            AZURE_DEVOPS_EXT_PAT: $(System.AccessToken)
-          displayName: Download Electron and Playwright
-          retryCountOnTaskFailure: 3
-      - ${{ else }}:
-        - script: pnpm exec npm-run-all2 -lp "electron $(VSCODE_ARCH)" "playwright-install"
-          env:
-            GITHUB_TOKEN: "$(github-token-code-oss)"
-            AZURE_DEVOPS_EXT_PAT: $(System.AccessToken)
-          displayName: Download Electron and Playwright
-          retryCountOnTaskFailure: 3
+      - template: ./download-test-runtimes.yml@self
 
       - ${{ each step in parameters.postSetupSteps }}:
         - ${{ step }}

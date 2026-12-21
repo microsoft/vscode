@@ -67,6 +67,21 @@ export interface ICodeReviewService {
 	getPRReviewState(sessionResource: URI): IObservable<IPRReviewState>;
 	getPRReviewCommentPullRequests(sessionResource: URI, resource: URI): readonly IGitHubPullRequestRef[];
 	getPRReviewCommentTargets(sessionResource: URI, resource: URI, range: IRange, currentContent: string, pullRequest?: Pick<IGitHubPullRequestRef, 'owner' | 'repo' | 'number'>): Promise<readonly IPRReviewCommentTarget[]>;
+
+	/**
+	 * The targets that {@link getPRReviewCommentTargets} finds, from what is already known of the pull requests rather
+	 * than by asking GitHub: their head and base commits, and their changes to the file between those commits that
+	 * {@link prefetchPRReviewCommentTargets} loaded. `undefined` when any of that isn't known yet.
+	 */
+	peekPRReviewCommentTargets(sessionResource: URI, resource: URI, range: IRange, currentContent: string): readonly IPRReviewCommentTarget[] | undefined;
+
+	/**
+	 * Loads the changes to a file of the pull requests, for {@link peekPRReviewCommentTargets}, once their head commits are
+	 * known, loading the pull requests when they haven't loaded. Changes that failed to load are only asked for again by
+	 * {@link getPRReviewCommentTargets}.
+	 */
+	prefetchPRReviewCommentTargets(sessionResource: URI, resource: URI): void;
+
 	createPRReviewComment(target: IPRReviewCommentTarget, body: string): Promise<void>;
 
 	/**

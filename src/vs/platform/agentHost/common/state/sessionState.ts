@@ -71,6 +71,11 @@ import {
 	type Message,
 } from './protocol/state.js';
 
+import {
+	MODEL_RESPONSE_CHANNEL_SCHEME,
+	type ModelResponseState,
+} from './protocol/extensions/ext-model-responses/state.js';
+
 // Re-export everything from the protocol state module
 export {
 	ChangesetFileStatus, ChangesetOperationScope, ChangesetOperationStatus, ChangesetStatus, CustomizationLoadStatus,
@@ -265,8 +270,9 @@ export interface ITurnTokenTotal {
 }
 
 export interface IModelRoutedInfo {
+	/** The key of the router in its model id: its name, for a router in the host's folders. */
 	readonly router: string;
-	/** The router's display name, when its file gives one. */
+	/** What the router is shown as, when that is not {@link router}: its display name, or the name of a router a client registered. */
 	readonly routerLabel?: string;
 	/** The chosen route's name, when it has one. A chat stays on a named route by this name. */
 	readonly routeName?: string;
@@ -482,6 +488,49 @@ export function isAhpResourceWatchChannel(uri: string): boolean {
 	} catch {
 		return false;
 	}
+}
+
+export {
+	AGENT_UTILITY_MODEL_META_KEY,
+	MODEL_IS_HIDDEN_META_KEY,
+	MODEL_RESPONSE_CHANNEL_SCHEME,
+	MODEL_RESPONSES_META_KEY,
+	ModelInputPartKind,
+	ModelMessageRole,
+	ModelResponseErrorType,
+	ModelResponseLifecycleStatus,
+	ModelStopReason,
+	type ModelAssistantMessage,
+	type ModelAssistantPart,
+	type ModelDataPart,
+	type ModelMessage,
+	type ModelResponseCompletedLifecycleState,
+	type ModelResponseFailedLifecycleState,
+	type ModelResponseLifecycleState,
+	type ModelResponseRunningLifecycleState,
+	type ModelResponseState,
+	type ModelResponsesAgentMeta,
+	type ModelResponsesCapability,
+	type ModelResponsesModelMeta,
+	type ModelSystemMessage,
+	type ModelTextPart,
+	type ModelToolCall,
+	type ModelToolCallResponsePart,
+	type ModelToolResultContent,
+	type ModelToolResultPart,
+	type ModelUserMessage,
+	type ModelUserPart,
+} from './protocol/extensions/ext-model-responses/state.js';
+
+/** Scheme of model response channels (`x-model-response:/<id>`), which a client creates with `x-createModelResponse`. */
+export const AHP_MODEL_RESPONSE_SCHEME = MODEL_RESPONSE_CHANNEL_SCHEME;
+
+/**
+ * Returns `true` when `uri` identifies a model response channel. Such a channel is private to the connection that
+ * created it and never survives the loss of that connection, so it is never part of `reconnect`.
+ */
+export function isAhpModelResponseChannel(uri: string): boolean {
+	return uri.startsWith(`${AHP_MODEL_RESPONSE_SCHEME}:`);
 }
 
 /**
@@ -872,6 +921,7 @@ export const enum StateComponents {
 	AutomationCatalog,
 	AutomationRun,
 	Canvas,
+	ModelResponse,
 }
 
 export type ComponentToState = {
@@ -884,6 +934,7 @@ export type ComponentToState = {
 	[StateComponents.AutomationCatalog]: AutomationState;
 	[StateComponents.AutomationRun]: AutomationRunState;
 	[StateComponents.Canvas]: CanvasState;
+	[StateComponents.ModelResponse]: ModelResponseState;
 };
 
 // ---- Default chat URI helpers ----------------------------------------------

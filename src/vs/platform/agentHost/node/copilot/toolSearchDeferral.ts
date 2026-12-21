@@ -3,8 +3,6 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { isAutoModel, isGpt56Model } from './modelIdentifiers.js';
-import { isCopilotHydraFusionModelId } from '../../common/copilotCliConfig.js';
 import type { IToolSearchCandidate } from '../../common/meta/agentToolCallMeta.js';
 
 export { CLIENT_TOOL_SEARCH_REFERENCE_NAME, RUNTIME_TOOL_SEARCH_TOOL_NAME } from '../../common/toolSearchConstants.js';
@@ -48,29 +46,4 @@ export function searchToolsWithoutClient(query: string, candidates: readonly ITo
 		toolNames: [],
 		textResultForLlm: `${HOST_TOOL_SEARCH_PREAMBLE} No tool name matched. Search again with the exact name of one of these tools: ${candidates.map(candidate => candidate.name).join(', ')}.`,
 	};
-}
-
-/** Mirrors the Copilot extension's string-form `modelSupportsToolSearch`. */
-export function agentHostModelSupportsToolSearch(modelId: string | undefined): boolean {
-	if (!modelId) {
-		return false;
-	}
-	if (isAutoModel(modelId)) {
-		return true;
-	}
-	const id = modelId.toLowerCase();
-	const normalizedId = id.replace(/\./g, '-');
-	if (isCopilotHydraFusionModelId(normalizedId) || normalizedId === 'gpt-5-4' || normalizedId === 'gpt-5-5' || isGpt56Model(id) || normalizedId.startsWith('gpt-6')) {
-		return true;
-	}
-	if (!normalizedId.startsWith('claude')) {
-		return false;
-	}
-	const isPre45 =
-		normalizedId.startsWith('claude-1') ||
-		normalizedId.startsWith('claude-2') ||
-		normalizedId.startsWith('claude-3') ||
-		normalizedId === 'claude-sonnet-4' || normalizedId.startsWith('claude-sonnet-4-2') ||
-		normalizedId === 'claude-opus-4' || normalizedId.startsWith('claude-opus-4-1') || normalizedId.startsWith('claude-opus-4-2');
-	return !isPre45;
 }

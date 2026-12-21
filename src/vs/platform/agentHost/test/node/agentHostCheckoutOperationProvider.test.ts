@@ -38,14 +38,14 @@ suite('AgentHostCheckoutOperationContribution', () => {
 		return { contribution, stateManager };
 	}
 
-	test('advertises Checkout only for the uncommitted changeset on a new session', () => {
+	test('advertises only Checkout on the unused draft uncommitted changeset', () => {
 		const { contribution, stateManager } = createContribution();
 
-		const checkoutOperation = contribution.getOperations({
+		const checkoutOperations = contribution.getOperations({
 			sessionKey,
 			changesetUri: uncommittedChangesetUri,
 			changesetKind: ChangesetKind.Uncommitted,
-		})?.[0];
+		});
 		const branchOperations = contribution.getOperations({
 			sessionKey,
 			changesetUri: branchChangesetUri,
@@ -59,14 +59,14 @@ suite('AgentHostCheckoutOperationContribution', () => {
 			changesetKind: ChangesetKind.Uncommitted,
 		});
 
-		assert.deepStrictEqual({ checkoutOperation, branchOperations, readySessionOperations }, {
-			checkoutOperation: {
+		assert.deepStrictEqual({ checkoutOperations, branchOperations, readySessionOperations }, {
+			checkoutOperations: [{
 				id: 'checkout',
 				label: 'Checkout',
 				group: 'checkout',
 				scopes: [ChangesetOperationScope.Changeset],
 				status: ChangesetOperationStatus.Idle,
-			},
+			}],
 			branchOperations: undefined,
 			readySessionOperations: undefined,
 		});

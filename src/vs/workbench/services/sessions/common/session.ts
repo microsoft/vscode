@@ -5,6 +5,7 @@
 
 import { CancellationToken } from '../../../../base/common/cancellation.js';
 import { arrayEquals } from '../../../../base/common/equals.js';
+import { Event } from '../../../../base/common/event.js';
 import { IMarkdownString } from '../../../../base/common/htmlContent.js';
 import { IDisposable } from '../../../../base/common/lifecycle.js';
 import { Schemas } from '../../../../base/common/network.js';
@@ -156,7 +157,7 @@ export function getSessionStatusMessage(status: SessionStatus, description: IMar
 		case SessionStatus.InProgress:
 			return description ?? localize('working', "Working...");
 		case SessionStatus.NeedsInput:
-			return description ?? localize('needsInput', "Attention needed");
+			return description ?? localize('needsInput', "Needs input");
 		case SessionStatus.Error:
 			return description ?? localize('failed', "Failed");
 		default:
@@ -214,8 +215,6 @@ export interface ISessionGitRepository {
 	readonly baseBranchName: string | undefined;
 	/** Full ref of the base branch Branch Changes compares against (e.g. `refs/remotes/origin/main`), shown without its `refs/heads/` or `refs/remotes/` prefix. {@link baseBranchName} is the branch it names, without its remote. Absent when the host does not report it. */
 	readonly baseBranchRef?: string;
-	/** Whether the base branch is protected (drives PR vs merge workflow). */
-	readonly baseBranchProtected?: boolean;
 	/** Whether the repository has any Git remote. */
 	readonly hasGitRemote?: boolean;
 	/** Whether the repository has a github.com remote. */
@@ -1013,6 +1012,8 @@ export interface IChat {
 	readonly customizations?: IObservable<readonly ISessionChatCustomization[]>;
 	/** Server-published live canvases owned by this chat; undefined while membership is unknown. */
 	readonly canvases?: IObservable<readonly ISessionCanvas[] | undefined>;
+	/** Fires when the chat's registered canvas definitions may have changed, including when no canvas is open. */
+	readonly onDidChangeCanvasDefinitions?: Event<void>;
 	/** Keep canvas channels observed while this chat's session is inactive. Dispose when the external presentation closes. */
 	observeCanvases?(): IDisposable;
 	/** Keep {@link changesets} and their changes observed while no window shows this chat's session. Dispose when the external presentation, such as a Changes editor of the chat, closes. */
@@ -1364,7 +1365,8 @@ export function getUntitledSessionTitle(isQuickChat: boolean): string {
 }
 
 export interface ISessionWorkspaceBrowseOptions {
-	readonly recentFolders: readonly URI[];
+	/** Reads this target's current suggestions after authentication, without fetching session history. */
+	getRecentFolders(): readonly URI[];
 	readonly token: CancellationToken;
 }
 
@@ -1576,7 +1578,6 @@ export function sessionGitRepositoryEqual(a: ISessionGitRepository | undefined, 
 		&& a.branchName === b.branchName
 		&& a.baseBranchName === b.baseBranchName
 		&& a.baseBranchRef === b.baseBranchRef
-		&& a.baseBranchProtected === b.baseBranchProtected
 		&& a.hasGitRemote === b.hasGitRemote
 		&& a.hasGitHubRemote === b.hasGitHubRemote
 		&& a.upstreamBranchName === b.upstreamBranchName

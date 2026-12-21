@@ -19,6 +19,7 @@ import { DisposableStore, ImmortalReference, IReference } from '../../../../../b
 import { Emitter, Event } from '../../../../../base/common/event.js';
 import { mock, upcastPartial } from '../../../../../base/test/common/mock.js';
 import { ILogService, NullLogService } from '../../../../../platform/log/common/log.js';
+import { ApiRequestOptions } from '../../../../../platform/github/common/client/request.js';
 import { ActiveEditorContext, IsAuxiliaryWindowContext, IsSessionsWindowContext, IsTopRightEditorGroupContext, MainEditorAreaVisibleContext } from '../../../../../workbench/common/contextkeys.js';
 import { Menus } from '../../../../../workbench/contrib/sessions/browser/menus.js';
 import { SessionHasChangesContext, SessionIsCreatedContext, DesktopLayoutContext } from '../../../../../workbench/contrib/sessions/common/contextkeys.js';
@@ -202,6 +203,16 @@ suite('CodeReviewService', () => {
 
 		getPullRequestCalls = 0;
 		getPullRequestReviewThreadsCalls = 0;
+		changedFilesRequests = 0;
+		fileContentRequests = 0;
+		changedFilesError: Error | undefined;
+		/** Whether the details of pull requests, such as their head commits, have loaded. */
+		readonly pullRequestsLoaded = observableValue('test.pullRequestsLoaded', true);
+		/** The base commit that GitHub compares pull requests with. */
+		readonly baseSha = observableValue('test.baseSha', 'base123');
+		changedFilePatch = '@@ -3,2 +4,4 @@\n context\n+added\n+also added\n context';
+		/** The priorities that pull requests were refreshed with. */
+		readonly pullRequestRefreshes: ApiRequestOptions['priority'][] = [];
 		readonly failingPullRequestNumbers = new Set<number>();
 		readonly postedReviewComments: { owner: string; repo: string; number: number; body: string; commitId: string; path: string; startLine: number | undefined; line: number }[] = [];
 
@@ -250,8 +261,11 @@ suite('CodeReviewService', () => {
 			this.getPullRequestCalls++;
 			const postedReviewComments = this.postedReviewComments;
 			const shouldFail = this.failingPullRequestNumbers.has(prNumber);
+			const pullRequestsLoaded = this.pullRequestsLoaded;
+			const baseSha = this.baseSha;
+			const pullRequestRefreshes = this.pullRequestRefreshes;
 			return new ImmortalReference(new class extends mock<GitHubPullRequestModel>() {
-				override readonly pullRequest = constObservable({
+				override readonly pullRequest = derived(reader => pullRequestsLoaded.read(reader) ? {
 					number: prNumber,
 					title: 'Test PR',
 					body: '',
@@ -260,14 +274,16 @@ suite('CodeReviewService', () => {
 					headRef: 'feature',
 					headSha: 'abc123',
 					baseRef: 'main',
+					baseSha: baseSha.read(reader),
 					isDraft: false,
 					createdAt: '',
 					updatedAt: '',
 					mergedAt: undefined,
 					mergeable: true,
 					mergeableState: 'clean',
-				});
-				override refresh(): Promise<void> {
+				} : undefined);
+				override refresh(options?: ApiRequestOptions): Promise<void> {
+					pullRequestRefreshes.push(options?.priority);
 					return shouldFail ? Promise.reject(new Error('not found')) : Promise.resolve();
 				}
 				override async postReviewComment(body: string, commitId: string, path: string, line: number, startLine: number | undefined): Promise<void> {
@@ -277,17 +293,22 @@ suite('CodeReviewService', () => {
 		}
 
 		override getPullRequestChangedFiles() {
+			this.changedFilesRequests++;
+			if (this.changedFilesError) {
+				return Promise.reject(this.changedFilesError);
+			}
 			return Promise.resolve([{
 				filename: 'src/a.ts',
 				previous_filename: undefined,
 				status: 'modified' as const,
 				additions: 2,
 				deletions: 1,
-				patch: '@@ -3,2 +4,4 @@\n context\n+added\n+also added\n context',
+				patch: this.changedFilePatch,
 			}]);
 		}
 
 		override getFileContent(): Promise<string> {
+			this.fileContentRequests++;
 			return Promise.resolve([
 				'one',
 				'two',
@@ -568,6 +589,98 @@ suite('CodeReviewService', () => {
 		}, {
 			targets: [1],
 			pullRequestModelCalls: 1,
+		});
+	});
+
+	test('peeks at comment targets once they are prefetched, which loads the pull request first, without asking GitHub again', async () => {
+		const resource = URI.file('/workspace/src/a.ts');
+		sessionsManagement.addSession(session);
+		sessionsManagement.setGitHubInfo(session, makeGitHubInfo());
+		const currentContent = ['one', 'two', 'three', 'context', 'added', 'also added', 'context'].join('\n');
+		const peek = (startLine: number, endLine: number) => service.peekPRReviewCommentTargets(session, resource, new Range(startLine, 1, endLine, 1), currentContent)
+			?.map(target => `#${target.pullRequest.number}:${target.startLine ?? target.line}-${target.line}`);
+
+		// The editor asks for the comments of a file as it opens, which can be before the pull request has loaded, and again as it is edited.
+		gitHubService.pullRequestsLoaded.set(false, undefined);
+		service.prefetchPRReviewCommentTargets(session, resource);
+		service.prefetchPRReviewCommentTargets(session, resource);
+		await tick();
+		const beforePullRequestLoads = { peek: peek(4, 7), changedFilesRequests: gitHubService.changedFilesRequests, refreshes: [...gitHubService.pullRequestRefreshes] };
+		gitHubService.pullRequestsLoaded.set(true, undefined);
+		await tick();
+		const inDiff = peek(4, 7);
+		const outsideDiff = peek(1, 1);
+		const targets = await service.getPRReviewCommentTargets(session, resource, new Range(5, 1, 5, 1), currentContent);
+
+		assert.deepStrictEqual({
+			beforePullRequestLoads,
+			inDiff,
+			outsideDiff,
+			targets: targets.map(target => `#${target.pullRequest.number}:${target.line}`),
+			requests: { changedFiles: gitHubService.changedFilesRequests, fileContents: gitHubService.fileContentRequests },
+		}, {
+			beforePullRequestLoads: { peek: undefined, changedFilesRequests: 0, refreshes: ['visible'] },
+			inDiff: ['#1:4-7'],
+			outsideDiff: [],
+			targets: ['#1:5'],
+			requests: { changedFiles: 1, fileContents: 1 },
+		});
+	});
+
+	test('loads the changes of a pull request again once the base commit that it is compared with moves', async () => {
+		const resource = URI.file('/workspace/src/a.ts');
+		sessionsManagement.addSession(session);
+		sessionsManagement.setGitHubInfo(session, makeGitHubInfo());
+		const currentContent = ['one', 'two', 'three', 'context', 'added', 'also added', 'context'].join('\n');
+		const range = new Range(4, 1, 4, 1);
+
+		service.prefetchPRReviewCommentTargets(session, resource);
+		await tick();
+		const beforeBaseMoves = service.peekPRReviewCommentTargets(session, resource, range, currentContent)?.map(target => target.line);
+		// Merging an earlier commit of a stacked pull request into its base moves the merge base, which leaves the
+		// changes of that commit out of the pull request, without changing its head commit or base branch.
+		gitHubService.baseSha.set('base456', undefined);
+		gitHubService.changedFilePatch = '@@ -5,0 +6 @@\n+also added';
+		const afterBaseMoves = service.peekPRReviewCommentTargets(session, resource, range, currentContent)?.map(target => target.line);
+		const targets = await service.getPRReviewCommentTargets(session, resource, range, currentContent);
+
+		assert.deepStrictEqual({
+			beforeBaseMoves,
+			afterBaseMoves,
+			targets: targets.map(target => target.line),
+			requests: { changedFiles: gitHubService.changedFilesRequests, fileContents: gitHubService.fileContentRequests },
+		}, {
+			beforeBaseMoves: [4],
+			afterBaseMoves: undefined,
+			targets: [],
+			requests: { changedFiles: 2, fileContents: 2 },
+		});
+	});
+
+	test('loads the changes of a pull request that failed to prefetch again only when comment targets are asked for', async () => {
+		const resource = URI.file('/workspace/src/a.ts');
+		sessionsManagement.addSession(session);
+		sessionsManagement.setGitHubInfo(session, makeGitHubInfo());
+		const currentContent = ['one', 'two', 'three', 'context', 'added', 'also added', 'context'].join('\n');
+		gitHubService.changedFilesError = new Error('offline');
+
+		// The editor asks for the comments of a file often, such as as it is edited.
+		service.prefetchPRReviewCommentTargets(session, resource);
+		await tick();
+		service.prefetchPRReviewCommentTargets(session, resource);
+		await tick();
+		const requestsAfterPrefetches = gitHubService.changedFilesRequests;
+		gitHubService.changedFilesError = undefined;
+		const targets = await service.getPRReviewCommentTargets(session, resource, new Range(5, 1, 5, 1), currentContent);
+
+		assert.deepStrictEqual({
+			requestsAfterPrefetches,
+			targets: targets.map(target => `#${target.pullRequest.number}:${target.line}`),
+			requests: gitHubService.changedFilesRequests,
+		}, {
+			requestsAfterPrefetches: 1,
+			targets: ['#1:5'],
+			requests: 2,
 		});
 	});
 

@@ -8,6 +8,8 @@ import { Disposable, DisposableStore, IReference, toDisposable } from '../../../
 import { constObservable, IObservable, observableValue } from '../../../../../base/common/observable.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { mock } from '../../../../../base/test/common/mock.js';
+import { IChatSuggestedRequestService, IChatInputSuggestionService } from '../../../../contrib/chat/common/sessionObserver/chatSessionObserver.js';
+import { ChatSuggestedRequestService } from '../../../../contrib/chat/browser/sessionObserver/chatSuggestedRequestService.js';
 import { ICommandService } from '../../../../../platform/commands/common/commands.js';
 import { IContextKeyService } from '../../../../../platform/contextkey/common/contextkey.js';
 import { IMenu, IMenuItem, IMenuService, MenuId, MenuItemAction } from '../../../../../platform/actions/common/actions.js';
@@ -112,7 +114,7 @@ import { OpenSubagentChatActionViewItem } from '../../../../contrib/chat/browser
 import { CHAT_OPEN_AGENT_HOST_CHAT_COMMAND_ID } from '../../../../contrib/chat/common/constants.js';
 import { IExtensionsWorkbenchService } from '../../../../contrib/extensions/common/extensions.js';
 import { ILifecycleService } from '../../../../services/lifecycle/common/lifecycle.js';
-import { IChatLayoutService } from '../../../../contrib/chat/common/widget/chatLayoutService.js';
+import { CHAT_DEFAULT_MAX_CONTENT_WIDTH, IChatLayoutService } from '../../../../contrib/chat/common/widget/chatLayoutService.js';
 import { IAgentHostPolicyContinuationService } from '../../../../contrib/chat/browser/agentSessions/agentHost/agentHostPolicyContinuation.js';
 import { IChatSlashCommandService } from '../../../../contrib/chat/common/participants/chatSlashCommands.js';
 import { IChatGoalSummaryService } from '../../../../contrib/chat/browser/chatGoalSummaryService.js';
@@ -194,6 +196,10 @@ export interface IChatFixtureServicesOptions {
 export function registerChatFixtureServices(reg: ServiceRegistration, options: IChatFixtureServicesOptions = {}): void {
 	registerWorkbenchServices(reg);
 	reg.define(IMenuService, FixtureMenuService);
+	reg.define(IChatSuggestedRequestService, ChatSuggestedRequestService);
+	reg.defineInstance(IChatInputSuggestionService, new class extends mock<IChatInputSuggestionService>() {
+		override claimAnswerSurface() { return { answer: undefined, onDidChangeAnswer: Event.None, reportInteraction: () => { }, submit: () => { }, bindAnswerBox: () => Disposable.None, focusAnswer: () => { }, dispose: () => { } }; }
+	}());
 	reg.define(ISessionChatPillVisibilityService, SessionChatPillVisibility);
 	reg.define(IChatSessionReviewPreferencesService, ChatSessionReviewPreferencesService);
 	reg.define(IChatEditPresentationService, DefaultChatEditPresentationService);
@@ -283,6 +289,7 @@ export function registerChatFixtureServices(reg: ServiceRegistration, options: I
 	reg.defineInstance(IChatLayoutService, new class extends mock<IChatLayoutService>() {
 		override readonly fontFamily = observableValue<string | null>('fontFamily', null);
 		override readonly fontSize = observableValue('fontSize', 13);
+		override readonly maxContentWidth = observableValue('maxContentWidth', CHAT_DEFAULT_MAX_CONTENT_WIDTH);
 	}());
 	reg.defineInstance(IChatSlashCommandService, new class extends mock<IChatSlashCommandService>() {
 		override readonly onDidChangeCommands = Event.None;

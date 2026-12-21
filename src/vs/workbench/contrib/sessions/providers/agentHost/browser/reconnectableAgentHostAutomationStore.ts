@@ -5,7 +5,7 @@
 
 import { Disposable, DisposableStore } from '../../../../../../base/common/lifecycle.js';
 import { CancellationToken } from '../../../../../../base/common/cancellation.js';
-import { autorun, derived, disposableObservableValue, observableSignalFromEvent, observableValue, transaction, type IObservable } from '../../../../../../base/common/observable.js';
+import { autorun, derived, derivedOpts, disposableObservableValue, observableSignalFromEvent, observableValue, transaction, type IObservable } from '../../../../../../base/common/observable.js';
 import { localize } from '../../../../../../nls.js';
 import { IInstantiationService } from '../../../../../../platform/instantiation/common/instantiation.js';
 import { IConfigurationService } from '../../../../../../platform/configuration/common/configuration.js';
@@ -13,10 +13,13 @@ import { supportsAgentHostAutonomousAutomations } from '../../../../../../platfo
 import type { AutomationTarget, IAutomationDescriptor, IAutomationRun } from '../../../../chat/common/automations/automation.js';
 import { AutomationUnavailableError, type AutomationCatalogueState, type AutomationMutationGuard, type AutomationUnavailableReasonCode, type IAutomationCustomizationChoice, type IAutomationRunRequestResult, type ICreateAutomationOptions, type IDeleteAutomationOptions, type IGuardedAutomationUpdateResult, type IUpdateAutomationOptions } from '../../../../chat/common/automations/automationService.js';
 import type { ISessionsProviderAutomations } from '../../../common/sessionsProvider.js';
-import { AgentHostAutomationStore, type IAgentHostAutomationBoundaryMapper, type IAgentHostAutomationConnection } from './agentHostAutomationStore.js';
+import { AgentHostAutomationStore, automationRunsEqual, emptyOrSameArray, type IAgentHostAutomationBoundaryMapper, type IAgentHostAutomationConnection } from './agentHostAutomationStore.js';
 import { CHAT_AUTOMATIONS_ENABLED_SETTING } from '../../../../chat/common/automations/automationsEnabled.js';
 
 type AutomationConnectionState = AutomationUnavailableReasonCode | 'connected';
+
+const EMPTY_AUTOMATIONS: readonly IAutomationDescriptor[] = [];
+const EMPTY_RUNS: readonly IAutomationRun[] = [];
 
 /**
  * Stable Automation facade for one Sessions provider across connection, capability, and enablement changes.
@@ -31,25 +34,41 @@ export class ReconnectableAgentHostAutomationStore extends Disposable implements
 	private readonly configurationChanged;
 	private readonly connectionState = observableValue<AutomationConnectionState>(this, 'disconnected');
 
-	readonly automations = derived(this, reader => this.currentStore.read(reader)?.automations.read(reader) ?? []);
-	readonly runs = derived(this, reader => this.currentStore.read(reader)?.runs.read(reader) ?? []);
+	readonly automations = derivedOpts<readonly IAutomationDescriptor[]>({ owner: this, equalsFn: emptyOrSameArray }, reader => this.currentStore.read(reader)?.automations.read(reader) ?? EMPTY_AUTOMATIONS);
+	readonly runs = derivedOpts<readonly IAutomationRun[]>({ owner: this, equalsFn: emptyOrSameArray }, reader => this.currentStore.read(reader)?.runs.read(reader) ?? EMPTY_RUNS);
 	readonly catalogueState: IObservable<AutomationCatalogueState> = derived(this, reader => this.currentStore.read(reader)?.catalogueState.read(reader)
 		?? (this.connectionState.read(reader) === 'initializing' ? 'loading' : 'unavailable'));
 	readonly canCreateAutomation = derived(this, reader => this.currentStore.read(reader)?.canCreateAutomation.read(reader) ?? false);
 	readonly supportsOneTimeAutomation = derived(this, reader => this.currentStore.read(reader)?.supportsOneTimeAutomation.read(reader) ?? false);
 	readonly supportsExistingChatAutomation = derived(this, reader => this.currentStore.read(reader)?.supportsExistingChatAutomation.read(reader) ?? false);
+	/**
+	 * A host that does not offer Automations is omitted from Automation surfaces rather than reported as unavailable.
+	 * A provider behind its own opt-in is omitted the same way while opted out.
+	 */
+	readonly enabled = derived(this, reader => {
+		if (this.connectionState.read(reader) === 'unsupported') {
+			return false;
+		}
+		if (this.additionalEnablementSetting === undefined) {
+			return true;
+		}
+		this.configurationChanged.read(reader);
+		return this._isEnabled();
+	});
 	readonly unavailableReasonCode = derived(this, reader => {
 		const state = this.connectionState.read(reader);
 		return state === 'connected' ? undefined : state;
 	});
 	readonly unavailableReason = derived(this, reader => {
+		this.configurationChanged.read(reader);
 		switch (this.connectionState.read(reader)) {
 			case 'disconnected':
 				return localize('automationHostDisconnected', "The Agent Host is disconnected. Reconnect to the host and try again.");
 			case 'initializing':
 				return localize('automationHostInitializing', "The Agent Host is still connecting. Wait for the connection to finish, then try again.");
 			case 'disabled':
-				return localize('automationFeatureDisabled', "Automations are disabled. Enable the {0} setting and try again.", CHAT_AUTOMATIONS_ENABLED_SETTING);
+				return localize('automationFeatureDisabled', "Automations are disabled. Enable the {0} setting and try again.", this.configurationService.getValue<boolean>(CHAT_AUTOMATIONS_ENABLED_SETTING) === true
+					? this.additionalEnablementSetting ?? CHAT_AUTOMATIONS_ENABLED_SETTING : CHAT_AUTOMATIONS_ENABLED_SETTING);
 			case 'unsupported':
 				return localize('automationHostUnsupported', "This Agent Host does not support automations. Update the host or use an Agent Host with Automation support.");
 			case 'incompatible':
@@ -62,11 +81,17 @@ export class ReconnectableAgentHostAutomationStore extends Disposable implements
 	constructor(
 		private readonly providerId: string,
 		private readonly boundaryMapper: IAgentHostAutomationBoundaryMapper | undefined,
+		private readonly additionalEnablementSetting: string | undefined,
 		@IInstantiationService private readonly instantiationService: IInstantiationService,
 		@IConfigurationService private readonly configurationService: IConfigurationService,
 	) {
 		super();
 		this.configurationChanged = observableSignalFromEvent(this, this.configurationService.onDidChangeConfiguration);
+	}
+
+	private _isEnabled(): boolean {
+		return this.configurationService.getValue<boolean>(CHAT_AUTOMATIONS_ENABLED_SETTING) === true
+			&& (this.additionalEnablementSetting === undefined || this.configurationService.getValue<boolean>(this.additionalEnablementSetting) === true);
 	}
 
 	/**
@@ -82,7 +107,7 @@ export class ReconnectableAgentHostAutomationStore extends Disposable implements
 		this.boundConnection = connection;
 		this.connectionBinding.add(autorun(reader => {
 			this.configurationChanged.read(reader);
-			const enabled = this.configurationService.getValue<boolean>(CHAT_AUTOMATIONS_ENABLED_SETTING) === true;
+			const enabled = this._isEnabled();
 			const capabilities = connection.initializeResult.read(reader);
 			const current = this.currentStore.read(reader);
 			let state: AutomationConnectionState;
@@ -169,7 +194,7 @@ export class ReconnectableAgentHostAutomationStore extends Disposable implements
 	runsFor(automationId: string): IObservable<readonly IAutomationRun[]> {
 		let result = this.runsForCache.get(automationId);
 		if (!result) {
-			result = derived(this, reader => this.runs.read(reader).filter(run => run.automationId === automationId));
+			result = derivedOpts({ owner: this, equalsFn: automationRunsEqual }, reader => this.runs.read(reader).filter(run => run.automationId === automationId));
 			this.runsForCache.set(automationId, result);
 		}
 		return result;

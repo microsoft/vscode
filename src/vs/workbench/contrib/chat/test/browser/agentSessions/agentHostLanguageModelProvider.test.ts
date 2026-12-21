@@ -10,14 +10,21 @@ import { Emitter } from '../../../../../../base/common/event.js';
 import { URI } from '../../../../../../base/common/uri.js';
 import { upcastPartial } from '../../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
+import { getByokModelSourceId } from '../../../../../../platform/agentHost/common/byokModelSource.js';
+import { ModelSourceAuthRequiredReason, ModelSourceStatus } from '../../../../../../platform/agentHost/common/state/protocol/state.js';
 import { createModelRouterModelMeta } from '../../../../../../platform/agentHost/common/modelRouter.js';
 import { agentHostConnectionKinds } from '../../../../../../platform/agentHost/test/common/testAgentHostResourceUriMappers.js';
-import { PolicyState, SessionModelInfo } from '../../../../../../platform/agentHost/common/state/sessionState.js';
+import { PolicyState, SessionModelInfo, MODEL_IS_HIDDEN_META_KEY } from '../../../../../../platform/agentHost/common/state/sessionState.js';
 import { withAgentModelAutoTierPromotionsMeta, withAgentModelAutoTiersMeta, withAgentModelFusionMeta, withAgentModelRouterRoutesMeta, withAgentModelRouterSwitchingMeta, type IAgentModelAutoTierPromotion, type IAgentModelRouterRoute } from '../../../../../../platform/agentHost/common/meta/agentModelMeta.js';
 import { createLocalModelRowMeta } from '../../../../../../platform/agentHost/common/meta/localModelStatus.js';
+import { withModelHiddenMeta, withModelResponsesCapabilityMeta } from '../../../../../../platform/agentHost/common/meta/agentModelResponsesMeta.js';
 import { withAgentManagedModelDefaults, withAgentModelConfigurationDefaults } from '../../../../../../platform/agentHost/common/meta/agentModelConfigurationMeta.js';
-import { ILanguageModelChatMetadata } from '../../../common/languageModels.js';
+import { ILanguageModelChatMetadata, ILanguageModelsService } from '../../../common/languageModels.js';
+import { MODEL_GATEWAY_VENDOR } from '../../../common/modelGateway.js';
+import { languageModelSourcePresentationRegistry } from '../../../common/languageModelSourcePresentation.js';
+import { hasVisibleByokModelsTargetingSessionType } from '../../../browser/agentSessions/sessionTypeAvailability.js';
 import { AgentHostLanguageModelProvider } from '../../../browser/agentSessions/agentHost/agentHostLanguageModelProvider.js';
+import { AgentHostModelRouterStatusService, getModelRouterModelSourceId } from '../../../browser/agentSessions/agentHost/agentHostModelRouterStatusService.js';
 
 suite('AgentHostLanguageModelProvider', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
@@ -55,9 +62,12 @@ suite('AgentHostLanguageModelProvider', () => {
 		]);
 	});
 	for (const kind of agentHostConnectionKinds) {
-		test(`a model router's row carries its file, its routes and whether it switches, and a host that sends only its file still gets a router row: ${kind.name}`, async () => {
-			const provider = store.add(new AgentHostLanguageModelProvider('agent-host-copilotcli', 'copilotcli', undefined, uri => kind.resourceUris.fromAgentHost(uri)));
+		test(`a model router's row carries its file when it has one, its routes and whether it switches, and a host that sends only its file still gets a router row: ${kind.name}`, async () => {
+			// The routers this window registers with the host, and their files on this machine.
+			const registered = store.add(new AgentHostModelRouterStatusService());
+			const provider = store.add(new AgentHostLanguageModelProvider('agent-host-copilotcli', 'copilotcli', undefined, uri => kind.resourceUris.fromAgentHost(uri), registered));
 			const file = URI.file('/routers/daily.model-router.yaml');
+			const localFile = URI.file('/home/.agents/model-routers/review.model-router.yaml');
 			// As it arrives over the wire.
 			const wire = (meta: Record<string, unknown> | undefined) => JSON.parse(JSON.stringify(meta));
 			const routes: IAgentModelRouterRoute[] = [{ name: 'build', model: 'Claude Opus 5.5', effort: 'high', contextTokens: 1_000_000 }, { model: 'Claude Haiku 5.5' }];
@@ -66,15 +76,26 @@ suite('AgentHostLanguageModelProvider', () => {
 				// A router is one by what its row carries, not by how this host names it.
 				makeModel('opaque-router-id', wire(withAgentModelRouterSwitchingMeta(withAgentModelRouterRoutesMeta(row, routes), 'auto'))),
 				makeModel('router-from-a-host-that-sends-only-its-file', wire(row)),
+				// A router a client registered with the host has no file there.
+				makeModel('router-a-client-registered', wire(withAgentModelRouterRoutesMeta(createModelRouterModelMeta('A router.', undefined), routes))),
+				// One this window registers has its file on this machine, once the window read it.
+				{ ...makeModel('router-this-window-registered', wire(createModelRouterModelMeta('A router.', undefined))), modelSourceId: getModelRouterModelSourceId('copilotcli', 'review') },
 				// A way of switching this window does not know is not shown.
 				makeModel('router-from-a-newer-host', wire({ ...row, 'vscode.chat.modelRouterSwitching': 'mid-turn' })),
 				makeModel('not-a-router'),
 			]);
-			const infos = await provider.provideLanguageModelChatInfo(undefined, CancellationToken.None);
+			const read = async () => (await provider.provideLanguageModelChatInfo(undefined, CancellationToken.None)).map(({ metadata }) => [metadata.id, metadata.detailsResource && URI.revive(metadata.detailsResource).toString(), metadata.modelRouterRoutes, metadata.modelRouterSwitching]);
+			const beforeItsFileIsRead = (await read()).find(([id]) => id === 'router-this-window-registered');
+			let changes = 0;
+			store.add(provider.onDidChange(() => changes++));
+			registered.setRegistered(new Set(), new Map([['review', localFile]]));
 			const clientFile = kind.toClient(file).toString();
-			assert.deepStrictEqual(infos.map(({ metadata }) => [metadata.id, metadata.detailsResource && URI.revive(metadata.detailsResource).toString(), metadata.modelRouterRoutes, metadata.modelRouterSwitching]), [
+			assert.deepStrictEqual({ beforeItsFileIsRead, changes }, { beforeItsFileIsRead: ['router-this-window-registered', undefined, [], undefined], changes: 1 });
+			assert.deepStrictEqual(await read(), [
 				['opaque-router-id', clientFile, routes, 'auto'],
 				['router-from-a-host-that-sends-only-its-file', clientFile, [], undefined],
+				['router-a-client-registered', undefined, routes, undefined],
+				['router-this-window-registered', localFile.toString(), [], undefined],
 				['router-from-a-newer-host', clientFile, [], undefined],
 				['not-a-router', undefined, undefined, undefined],
 			]);
@@ -91,6 +112,16 @@ suite('AgentHostLanguageModelProvider', () => {
 			observations.push(changes);
 		}
 		assert.deepStrictEqual(observations, [1, 1, 2, 2, 3]);
+	});
+	test('offers no model marked hidden via _meta, and treats a malformed marker as absent', async () => {
+		const provider = createProvider();
+		provider.updateModels([
+			makeModel('gpt-5', withModelResponsesCapabilityMeta(undefined)),
+			makeModel('gpt-4o-mini', withModelHiddenMeta(withModelResponsesCapabilityMeta(undefined))),
+			makeModel('malformed-marker', { [MODEL_IS_HIDDEN_META_KEY]: 'yes' }),
+		]);
+		const models = await provider.provideLanguageModelChatInfo(undefined, CancellationToken.None);
+		assert.deepStrictEqual(models.map(model => model.metadata.id), ['gpt-5', 'malformed-marker']);
 	});
 	test('retains cloud-service models omitted from the host catalog across root updates', async () => {
 		const provider = createProvider();
@@ -922,6 +953,35 @@ suite('AgentHostLanguageModelProvider', () => {
 			{ identifier: 'claude:@provider=copilot:claude-opus-4.6', name: 'Claude Opus 4.6', group: { id: 'copilot' } },
 			{ identifier: 'claude:@provider=anthropic:claude-opus-4.6', name: 'Claude Opus 4.6', group: { id: 'anthropic' } },
 		]);
+	});
+
+	test('gateway groups use the source name and show sign-in guidance after rejection', async () => {
+		const provider = createProvider();
+		const id = getByokModelSourceId('copilotcli', { vendor: MODEL_GATEWAY_VENDOR, group: 'example' });
+		const models = [{ ...makeModel('gateway/model'), modelSourceId: id }];
+		const source = { id, provider: 'copilotcli', displayName: 'Enterprise' };
+		provider.updateModels(models, [{ ...source, state: { kind: ModelSourceStatus.Ready } }]);
+		const [ready] = await provider.provideLanguageModelChatInfo(undefined, CancellationToken.None);
+		const label = languageModelSourcePresentationRegistry.get(ready.metadata.vendor, ready.metadata.modelGroup!.sourceId!)?.label;
+		provider.updateModels(models, [{ ...source, state: { kind: ModelSourceStatus.AuthRequired, reason: ModelSourceAuthRequiredReason.Rejected } }]);
+		const [rejected] = await provider.provideLanguageModelChatInfo(undefined, CancellationToken.None);
+		provider.updateModels([]);
+		assert.deepStrictEqual([label, ready.metadata.warningText, rejected.metadata.warningText?.gateway, languageModelSourcePresentationRegistry.get(ready.metadata.vendor, id)], [
+			'Enterprise', undefined, 'Run Chat: Manage Model Gateways to sign in again.', undefined,
+		]);
+	});
+
+	test('a visible gateway model needs no extension model alias to satisfy signed-out chat', async () => {
+		const provider = createProvider();
+		const modelSourceId = getByokModelSourceId('copilotcli', { vendor: MODEL_GATEWAY_VENDOR, group: 'gateway' });
+		provider.updateModels([{ ...makeModel('gateway/model'), modelSourceId }]);
+		const [model] = await provider.provideLanguageModelChatInfo(undefined, CancellationToken.None);
+		const visible = (hidden: boolean) => hasVisibleByokModelsTargetingSessionType(upcastPartial<ILanguageModelsService>({
+			getLanguageModelIds: () => [model.identifier],
+			lookupLanguageModel: id => id === model.identifier ? model.metadata : undefined,
+			isModelHidden: () => hidden,
+		}), 'agent-host-copilotcli');
+		assert.deepStrictEqual([visible(false), visible(true)], [true, false]);
 	});
 
 	test('carries the BYOK model identifier from _meta so the Manage Models toggle can be honoured', async () => {

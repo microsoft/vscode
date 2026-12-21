@@ -294,7 +294,7 @@ export class OutlinePane extends ViewPane implements IOutlinePane {
 			}
 		};
 		updateTree();
-		this._editorControlDisposables.add(newOutline.onDidChange(updateTree));
+		this._editorControlDisposables.add(newOutline.onDidChange(e => !e.affectOnlyActiveElement && updateTree()));
 
 		// feature: apply panel background to tree
 		this._editorControlDisposables.add(this.viewDescriptorService.onDidChangeLocation(({ views }) => {

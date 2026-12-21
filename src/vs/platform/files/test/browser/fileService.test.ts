@@ -180,6 +180,19 @@ suite('File Service', () => {
 		});
 	});
 
+	test('strict realpath converts native Windows paths from disk-backed providers', async () => {
+		const service = disposables.add(new FileService(new NullLogService()));
+		const realpaths = new Map([['/c:/link', 'C:\\real\\file.txt'], ['/posix/link', '/posix/a\\b']]);
+		disposables.add(service.registerProvider('remote-test', new class extends NullFileSystemProvider {
+			override capabilities = FileSystemProviderCapabilities.FileRealpath;
+			async realpath(resource: URI) { return realpaths.get(resource.path)!; }
+		}));
+		assert.deepStrictEqual([
+			(await service.realpath(URI.parse('remote-test://host/c:/link'), { strict: true }))?.path,
+			(await service.realpath(URI.parse('remote-test://host/posix/link'), { strict: true }))?.path,
+		], ['/C:/real/file.txt', '/posix/a\\b']);
+	});
+
 	test('resolveAll does not trace missing resources', async () => {
 		const traces: (string | Error)[] = [];
 		const logService = new class extends NullLogService {

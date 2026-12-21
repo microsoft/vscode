@@ -18,6 +18,7 @@ export function sessionActivityBarChatActionContext(commandId: string): RawConte
 
 /** The size of the Session Activity Bar in the main window's column: `default` or `compact`, a `MenuActivityBarSize`. */
 export const SessionActivityBarSizeContext = new RawContextKey<string>('sessionActivityBarSize', 'compact');
+export const SessionActivityBarFloatingContext = new RawContextKey<boolean>('sessionActivityBarFloating', true);
 
 export const IsNewChatSessionContext = new RawContextKey<boolean>('isNewChatSession', true);
 export const NewSessionComposerFocusContext = new RawContextKey<boolean>('newSessionComposerFocus', false, localize('newSessionComposerFocus', "Whether focus is within the new-session composer or its pickers"));
@@ -74,6 +75,7 @@ export const SessionHasWorkspaceContext = new RawContextKey<boolean>('sessionHas
 export const SessionsChatBackgroundAvailableContext = new RawContextKey<boolean>('sessionsChatBackgroundAvailable', false, localize('sessionsChatBackgroundAvailable', "Whether chat background customization is available for the current color theme"));
 export const SessionWorkspaceEditorIsGroupContext = new RawContextKey<boolean>('sessionWorkspaceEditorIsGroup', false, localize('sessionWorkspaceEditorIsGroup', "Whether the Workspace editor edits a custom group of sessions rather than a workspace"));
 export const SessionWorkspaceEditorFocusedContext = new RawContextKey<boolean>('sessionWorkspaceEditorFocused', false, localize('sessionWorkspaceEditorFocused', "Whether the Workspace editor is focused"));
+export const SessionWorkspaceEditorColorsVisibleContext = new RawContextKey<boolean>('sessionWorkspaceEditorColorsVisible', false, localize('sessionWorkspaceEditorColorsVisible', "Whether the Workspace editor shows its colors, which Escape closes"));
 export const SessionWorktreeCleanupEditorFocusedContext = new RawContextKey<boolean>('sessionWorktreeCleanupEditorFocused', false, localize('sessionWorktreeCleanupEditorFocused', "Whether the Open worktree cleanup editor is focused"));
 export const SessionsChatBackgroundConfiguredContext = new RawContextKey<boolean>('sessionsChatBackgroundConfigured', false, localize('sessionsChatBackgroundConfigured', "Whether a chat background is configured for the current color theme"));
 export const SessionsChatBackgroundImageConfiguredContext = new RawContextKey<boolean>('sessionsChatBackgroundImageConfigured', false, localize('sessionsChatBackgroundImageConfigured', "Whether a chat background image is configured for the current color theme"));
@@ -143,7 +145,6 @@ export const SessionsWelcomeVisibleContext = new RawContextKey<boolean>('session
 
 export const SESSIONS_LIST_PROMOTE_NEW_CHAT_ACTION_DEFAULT = true;
 export const SessionsListPromoteNewChatActionContext = new RawContextKey<boolean>('sessionsListPromoteNewChatAction', SESSIONS_LIST_PROMOTE_NEW_CHAT_ACTION_DEFAULT, localize('sessionsListPromoteNewChatAction', "Whether New Nested Session replaces Pin or Unpin as the primary action on session rows (A/B experiment)"));
-export const SessionsListRearrangeContext = new RawContextKey<boolean>('sessionsListRearrange', false, localize('sessionsListRearrange', "Whether the sessions list uses the experimental navigation arrangement"));
 
 //#endregion
 

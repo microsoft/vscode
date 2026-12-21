@@ -264,6 +264,11 @@ export interface IEditorOptions {
 	 */
 	cursorStyle?: 'line' | 'block' | 'underline' | 'line-thin' | 'block-outline' | 'underline-thin';
 	/**
+	 * Control whether line cursors have square or rounded corners.
+	 * Defaults to 'square'.
+	 */
+	cursorShape?: 'square' | 'rounded';
+	/**
 	 * Control the cursor style in overtype mode.
 	 * Defaults to 'block'.
 	 */
@@ -6203,7 +6208,8 @@ export const enum EditorOption {
 	doubleClickSelectsBlock,
 	fullwidthCharacterWidth,
 	// Must come after `fullwidthCharacterWidth`, which it is computed from.
-	effectiveFullwidthCharacterWidth
+	effectiveFullwidthCharacterWidth,
+	cursorShape
 }
 
 /** @internal */
@@ -6455,6 +6461,12 @@ export const EditorOptions = {
 		['line', 'block', 'underline', 'line-thin', 'block-outline', 'underline-thin'],
 		cursorStyleFromString,
 		{ description: nls.localize('cursorStyle', "Controls the cursor style in insert input mode.") }
+	)),
+	cursorShape: register(new EditorStringEnumOption(
+		EditorOption.cursorShape, 'cursorShape',
+		'square' as 'square' | 'rounded',
+		['square', 'rounded'] as const,
+		{ description: nls.localize('cursorShape', "Controls whether line cursors have square or rounded corners.") }
 	)),
 	overtypeCursorStyle: register(new EditorEnumOption(
 		EditorOption.overtypeCursorStyle, 'overtypeCursorStyle',

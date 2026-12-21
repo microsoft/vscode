@@ -17,11 +17,17 @@ export type ConversationalBaseTelemetryData = ConversationalTelemetryData<{ mess
 
 const builtInToolNames = new Set<string>([...Object.values(ToolName), ...Object.values(ContributedToolName)]);
 
+export function getStandardTelemetryToolName(name: string): string {
+	return builtInToolNames.has(name) ? name : `sha256:${createHash('sha256').update(name).digest('hex')}`;
+}
+
 export function getStandardToolCounts(counts: ReadonlyMap<string, number>): Record<string, number> {
-	return Object.fromEntries(Array.from(counts, ([name, count]) => [
-		builtInToolNames.has(name) ? name : `sha256:${createHash('sha256').update(name).digest('hex')}`,
-		count,
-	]));
+	const normalized = new Map<string, number>();
+	for (const [name, count] of counts) {
+		const key = getStandardTelemetryToolName(name);
+		normalized.set(key, (normalized.get(key) ?? 0) + count);
+	}
+	return Object.fromEntries(normalized);
 }
 
 export function createTelemetryWithId(): ConversationalBaseTelemetryData {

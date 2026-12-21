@@ -90,4 +90,17 @@ suite('Debug Colors', () => {
 			...['info', 'warn'].map(severity => css.match(new RegExp(`\\.value\\.${severity} \\{\\s*color: (?<color>[^;]+);`))?.groups?.color)
 		], ['#112233', '#445566', '#123456', '#abcdef', '#123456', '#abcdef']);
 	});
+
+	test('hovered console output inherits list.hoverForeground only when it is defined', () => {
+		const environment = new class extends mock<IEnvironmentService>() { };
+		const hasHoverRule = (customColors: Record<string, string>) => {
+			const theme = ColorThemeData.createUnloadedThemeForThemeType(ColorScheme.DARK);
+			theme.setCustomColors(customColors);
+			const rules: string[] = [];
+			debugThemingParticipant(theme, { addRule: rule => rules.push(rule) }, environment);
+			return /\.monaco-list-row:hover[^{]*\.output[^{]*\{\s*color: inherit;/.test(rules.join('\n'));
+		};
+
+		assert.deepStrictEqual([hasHoverRule({}), hasHoverRule({ 'list.hoverForeground': '#ffffff' })], [false, true]);
+	});
 });

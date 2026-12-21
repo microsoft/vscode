@@ -14,10 +14,11 @@ import { TestInstantiationService } from '../../../../../platform/instantiation/
 import { IExtensionService } from '../../../../services/extensions/common/extensions.js';
 import { SimpleSettingRenderer } from '../../../markdown/browser/markdownSettingRenderer.js';
 import { IPreferencesService } from '../../../../services/preferences/common/preferences.js';
-import { processConditionalBlocks, renderReleaseNotesMarkdown } from '../../browser/releaseNotesEditor.js';
+import { processConditionalBlocks, renderReleaseNotesMarkdown, getStandaloneModifierLabel } from '../../browser/releaseNotesEditor.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { Emitter } from '../../../../../base/common/event.js';
 import { mainWindow } from '../../../../../base/browser/window.js';
+import { OperatingSystem } from '../../../../../base/common/platform.js';
 import { releaseNotesWithHighlightsVideo } from './releaseNotesTestUtils.js';
 
 
@@ -288,6 +289,23 @@ Navigation End -->
 		const content = `Here is a setting: \`setting(${testSettingId}:on)\` and another \`setting(${testSettingId}:off)\``;
 		const result = await renderReleaseNotesMarkdown(content, extensionService, languageService, instantiationService.createInstance(SimpleSettingRenderer));
 		await assertSnapshot(result.toString());
+	});
+});
+
+suite('Standalone modifiers', () => {
+
+	ensureNoDisposablesAreLeakedInTestSuite();
+
+	test('use the modifier labels of keybindings on each OS and leave other keybindings to the parser', () => {
+		const bindings = ['Cmd', 'ctrl', ' Shift ', 'Alt', 'Meta', 'Win', 'Ctrl+F', 'F', 'Option'];
+		assert.deepStrictEqual(
+			[OperatingSystem.Macintosh, OperatingSystem.Windows, OperatingSystem.Linux].map(os => bindings.map(binding => getStandaloneModifierLabel(binding, os))),
+			[
+				['⌘', '⌃', '⇧', '⌥', '⌘', '⌘', undefined, undefined, undefined],
+				['Windows', 'Ctrl', 'Shift', 'Alt', 'Windows', 'Windows', undefined, undefined, undefined],
+				['Super', 'Ctrl', 'Shift', 'Alt', 'Super', 'Super', undefined, undefined, undefined],
+			]
+		);
 	});
 });
 

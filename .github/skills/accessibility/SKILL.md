@@ -267,6 +267,7 @@ Every interactive UI element must be fully operable via the keyboard.
 - **Tab order**: All interactive elements must be reachable via `Tab` / `Shift+Tab` in a logical order.
 - **Arrow key navigation**: Lists, trees, grids, and toolbars must support arrow key navigation following WAI-ARIA patterns.
 - **Focus visibility**: Focused elements must have a visible focus indicator (VS Code's theme system provides this via `focusBorder`).
+- **Focus restoration**: Before hiding or disposing a focused widget, move focus to a meaningful surviving action. Only move focus when the outgoing widget owns it; preserve external focus and user visibility preferences through empty/populated transitions.
 - **No mouse-only interactions**: Every action reachable by click or hover must also be reachable via keyboard (context menus, buttons, toggles, etc.).
 - **Escape to dismiss**: Overlays, dialogs, and popups must be dismissable with `Escape`, returning focus to the previous element.
 - **Focus trapping**: Modal dialogs must trap focus within the dialog until dismissed.
@@ -274,6 +275,7 @@ Every interactive UI element must be fully operable via the keyboard.
 ### Visible Focus and State Precedence
 
 - Keyboard focus must remain visible when hover, selection, open state, or a nested control is also active. Test the combined state, not just focus and hover separately.
+- Separate the theme-owned focus stroke from visually competing fills or content with a narrow surface-colored gap. Use the standard stroke rather than thickening it to compensate, and verify that the gap survives clipping and the production stylesheet cascade.
 - Focus the real production target. A synthetic class on a non-focusable wrapper can hide lifecycle bugs and does not prove that `:focus-visible`, focus restoration, or screen-reader navigation works.
 - Identify which element paints the focus ring. Lists and trees may suppress the outer row and draw on an inner `.monaco-tl-row`; do not clear that inner outline unless another visible solid ring remains.
 - Pointer modality begins only when the pointer resolves to an actionable target. Moving through menu padding, blank list space, or a filter input must not convert a keyboard-focused row into pointer-hover styling.
@@ -282,6 +284,15 @@ Every interactive UI element must be fully operable via the keyboard.
 - Native `<details>/<summary>` already exposes disclosure semantics to assistive technology, but `<summary>` does not receive an `aria-expanded` attribute. Use the native `open` state for visual styling rather than adding redundant ARIA.
 
 For deterministic component fixtures, focus the actual element through the fixture focus API and render any focus-triggered tooltip/hover through the production hover service. Do not replace the service with a no-op merely to simplify a screenshot; the omitted content may be part of the keyboard experience.
+
+### Scrollable Regions
+
+- **Keyboard access**: Test wide, text-only content without links. Browser engines differ in whether overflow containers become focusable automatically; use the widget's supported keyboard-scrolling behavior.
+- **Accessible state**: Give custom scroll regions a localized name, appropriate role and tab stop when needed for overflow. Update that state after layout, content changes and resizing.
+- **Key handling**: Verify Tab entry, horizontal navigation and exit. Handle scrolling keys without stealing them from nested inputs or links.
+- **Scroll synchronization**: Keep native focus-induced scrolling and custom scrollbar positions synchronized. Verify keyboard and wheel scrolling after focusing an offscreen link.
+
+See [Nested Scroll Regions](../ux-css-layout/SKILL.md#nested-scroll-regions) for layout and wheel-event handling.
 
 ### Explaining unavailable options
 

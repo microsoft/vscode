@@ -16,7 +16,7 @@ import { toAction } from '../../../../../../base/common/actions.js';
 import { DeferredPromise, retry, timeout } from '../../../../../../base/common/async.js';
 import { decodeBase64 } from '../../../../../../base/common/buffer.js';
 import { Codicon } from '../../../../../../base/common/codicons.js';
-import { Event } from '../../../../../../base/common/event.js';
+import { Emitter, Event } from '../../../../../../base/common/event.js';
 import { MarkdownString } from '../../../../../../base/common/htmlContent.js';
 import { DisposableStore, IDisposable, MutableDisposable, toDisposable } from '../../../../../../base/common/lifecycle.js';
 import { constObservable } from '../../../../../../base/common/observable.js';
@@ -37,12 +37,12 @@ import { ChatAIDisabledSettingId } from '../../../../../../platform/chat/common/
 import { IAccessibilityService } from '../../../../../../platform/accessibility/common/accessibility.js';
 import { TestAccessibilityService } from '../../../../../../platform/accessibility/test/common/testAccessibilityService.js';
 import { AGENT_HOST_SCHEME, toAgentHostUri } from '../../../../../../platform/agentHost/common/agentHostUri.js';
-import { IMenuService, MenuId } from '../../../../../../platform/actions/common/actions.js';
+import { Action2, IMenuService, MenuId, MenuRegistry, registerAction2 } from '../../../../../../platform/actions/common/actions.js';
 import { MenuService } from '../../../../../../platform/actions/common/menuService.js';
 import { ICommandService } from '../../../../../../platform/commands/common/commands.js';
 import { IConfigurationChangeEvent, IConfigurationService } from '../../../../../../platform/configuration/common/configuration.js';
 import { TestConfigurationService } from '../../../../../../platform/configuration/test/common/testConfigurationService.js';
-import { IContextKeyService } from '../../../../../../platform/contextkey/common/contextkey.js';
+import { ContextKeyExpr, IContextKeyService } from '../../../../../../platform/contextkey/common/contextkey.js';
 import { ContextKeyService } from '../../../../../../platform/contextkey/browser/contextKeyService.js';
 import { IContextMenuMenuDelegate, IContextMenuService } from '../../../../../../platform/contextview/browser/contextView.js';
 import { IFileService } from '../../../../../../platform/files/common/files.js';
@@ -53,6 +53,7 @@ import { IViewDescriptorService } from '../../../../../common/views.js';
 import { IEditorResolverService, RegisteredEditorPriority } from '../../../../../services/editor/common/editorResolverService.js';
 import { IWorkbenchEnvironmentService } from '../../../../../services/environment/common/environmentService.js';
 import { TestFileService, workbenchInstantiationService } from '../../../../../test/browser/workbenchTestServices.js';
+import { TestInstantiationService } from '../../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { IChatAccessibilityService, IChatWidgetService, isChatContextMenuActionContext } from '../../../browser/chat.js';
 import { IWebviewElement, IWebviewService } from '../../../../webview/browser/webview.js';
 import { IChatOutputRendererService } from '../../../browser/chatOutputItemRenderer.js';
@@ -65,11 +66,12 @@ import { ChatAttachmentWidgetRegistry, IChatAttachmentWidgetRegistry } from '../
 import { computeScrollDownState, getAnchoredScrollTop, AutoScrollHolds, UserToggleResizeState, ChatListWidget, IChatListWidgetOptions, getChatContextMenuTargetContext, isChatBackgroundContextMenuTarget, shouldShowChatLinkOpenWith } from '../../../browser/widget/chatListWidget.js';
 import { ChatEditorOptions } from '../../../browser/widget/chatOptions.js';
 import { ChatListItemRenderer, IChatListItemTemplate } from '../../../browser/widget/chatListRenderer.js';
+import { registerPersistentChatResponseFooterCommand } from '../../../browser/widget/chatResponseFooterActions.js';
 import { ChatWidget } from '../../../browser/widget/chatWidget.js';
 import { ChatRequestQueueKind, IChatService } from '../../../common/chatService/chatService.js';
 import { IChatSessionsService, SessionType } from '../../../common/chatSessionsService.js';
 import { IChatSideChatService } from '../../../common/chatSideChatService.js';
-import { ChatAgentLocation, ChatConfiguration, ChatModeKind, ChatProgressAnimation, ChatProgressVerbosity, ThinkingDisplayMode } from '../../../common/constants.js';
+import { ChatAgentLocation, ChatConfiguration, ChatModeKind, ChatProgressAnimation, ChatProgressVerbosity } from '../../../common/constants.js';
 import { ChatModel, ChatRequestModel } from '../../../common/model/chatModel.js';
 import { ChatToolInvocation } from '../../../common/model/chatProgressTypes/chatToolInvocation.js';
 import { ChatViewModel, IChatScheduledRequestEditing, IChatScheduledRequestViewModel, isRequestVM, isResponseVM, isScheduledRequestVM } from '../../../common/model/chatViewModel.js';
@@ -180,6 +182,97 @@ suite('ChatListWidget', () => {
 		});
 	});
 
+	for (const persistent of [undefined, 'command', 'submenu'] as const) {
+		test(`names the last complete response that shows its toolbar, and keeps that toolbar visible while it has a persistent action (persistent=${persistent})`, async () => {
+			// The footer's menu needs to evaluate the context of each row.
+			const { model, viewModel, container, widget, contextKeyService } = createWidget({}, (_configurationService, instantiationService) => {
+				instantiationService.stub(IContextKeyService, store.add(instantiationService.createInstance(ContextKeyService)));
+				instantiationService.stub(IMenuService, store.add(instantiationService.createInstance(MenuService)));
+			});
+			// Like the setting that turns Continue on on and off.
+			const enabled = contextKeyService.createKey<boolean>('test.persistentFooterActionEnabled', true);
+			// Like Continue on, offered only on the last complete response.
+			const when = ContextKeyExpr.and(ContextKeyExpr.has('test.persistentFooterActionEnabled'), ContextKeyExpr.in(ChatContextKeys.itemId.key, ChatContextKeys.lastCompleteResponseId.key));
+			if (persistent === 'command') {
+				store.add(registerAction2(class extends Action2 {
+					constructor() {
+						super({ id: 'test.persistentFooterAction', title: 'Persistent', icon: Codicon.globe, menu: { id: MenuId.ChatMessageFooter, group: 'navigation', when } });
+					}
+					run() { }
+				}));
+				store.add(registerPersistentChatResponseFooterCommand('test.persistentFooterAction'));
+			} else if (persistent === 'submenu') {
+				// Like Continue on Web in the Share menu, which shows as a dropdown with Continue on Mobile.
+				const submenu = new MenuId('test.persistentFooterSubmenu');
+				for (const id of ['test.persistentFooterAction', 'test.persistentFooterOther']) {
+					store.add(registerAction2(class extends Action2 {
+						constructor() {
+							super({ id, title: id, menu: { id: submenu, group: 'navigation' } });
+						}
+						run() { }
+					}));
+				}
+				store.add(MenuRegistry.appendMenuItem(MenuId.ChatMessageFooter, { submenu, title: 'Share', icon: Codicon.share, group: 'navigation', when }));
+				store.add(registerPersistentChatResponseFooterCommand('test.persistentFooterAction'));
+			}
+			const addRequest = (text: string) => model.addRequest({ text, parts: [] }, { variables: [] }, 0);
+			const responseOf = (request: ChatRequestModel) => viewModel.getItems().filter(isResponseVM).find(response => response.requestId === request.id)!;
+			const requestOf = (responseId: string | undefined) => {
+				const response = viewModel.getItems().filter(isResponseVM).find(response => response.id === responseId);
+				return model.getRequests().find(request => request.id === response?.requestId)?.message.text;
+			};
+			const state = async () => {
+				// The toolbars update their menus after a delay.
+				await timeout(100);
+				const [id] = contextKeyService.getContextKeyValue<string[]>(ChatContextKeys.lastCompleteResponseId.key) ?? [];
+				// The responses whose toolbar shows without hover or focus, see chat.css.
+				const visible = Array.from(container.querySelectorAll<HTMLElement>('.interactive-response:is(.chat-most-recent-response, .chat-persistent-footer):not(.chat-response-loading):not(.chat-system-notification-response)'))
+					.map(row => row.textContent?.includes('Working') ? 'Running' : row.textContent?.includes('Done') ? 'Answer' : row.textContent);
+				return { key: requestOf(id), visible };
+			};
+			const states: { key: string | undefined; visible: (string | null | undefined)[] }[] = [];
+			widget.layout(500, 500);
+
+			const answer = addRequest('Answer');
+			model.acceptResponseProgress(answer, { kind: 'markdownContent', content: new MarkdownString('Done') });
+			answer.response!.complete();
+			widget.refresh();
+			states.push(await state());
+
+			const running = addRequest('Running');
+			model.acceptResponseProgress(running, { kind: 'markdownContent', content: new MarkdownString('Working') });
+			widget.refresh();
+			states.push(await state());
+
+			// Completing a response changes only that response.
+			running.response!.complete();
+			widget.refresh([{ kind: 'changeResponse', response: responseOf(running) }]);
+			states.push(await state());
+
+			const notification = addRequest('Notification');
+			model.acceptResponseProgress(notification, { kind: 'systemNotification', content: new MarkdownString('Agent Merge started'), icon: Codicon.gitMerge, renderInlineTiming: true });
+			notification.response!.complete();
+			viewModel.setScheduledRequests([{ id: 'later', text: 'Scheduled', description: 'Tomorrow', attachments: [], actions: [] }]);
+			widget.refresh();
+			states.push(await state());
+
+			// The rendered response follows its toolbar's menu, without a refresh of the list.
+			enabled.set(false);
+			states.push(await state());
+			enabled.set(true);
+			states.push(await state());
+
+			// Without a persistent action, only the last row's toolbar shows.
+			assert.deepStrictEqual(states, [
+				{ key: 'Answer', visible: ['Answer'] },
+				{ key: 'Answer', visible: persistent ? ['Answer'] : [] },
+				{ key: 'Running', visible: ['Running'] },
+				{ key: 'Running', visible: persistent ? ['Running'] : [] },
+				{ key: 'Running', visible: [] },
+				{ key: 'Running', visible: persistent ? ['Running'] : [] },
+			]);
+		});
+	}
 	test('scheduled messages expose their inline actions in the context menu', async () => {
 		let contextMenuDelegate: IContextMenuDelegate | IContextMenuMenuDelegate | undefined;
 		const contextMenuService: IContextMenuService = {
@@ -613,7 +706,7 @@ suite('ChatListWidget', () => {
 		});
 	}
 
-	function createWidget(options: IChatListWidgetOptions = {}, configure?: (configurationService: TestConfigurationService) => void, isSessionsWindow = false, contextMenuService?: IContextMenuService, editorResolverService?: IEditorResolverService, sessionResource?: URI) {
+	function createWidget(options: IChatListWidgetOptions = {}, configure?: (configurationService: TestConfigurationService, instantiationService: TestInstantiationService) => void, isSessionsWindow = false, contextMenuService?: IContextMenuService, editorResolverService?: IEditorResolverService, sessionResource?: URI) {
 		const disposables = store.add(new DisposableStore());
 		const instantiationService = workbenchInstantiationService(undefined, disposables);
 		const configurationService = new TestConfigurationService();
@@ -627,8 +720,8 @@ suite('ChatListWidget', () => {
 		configurationService.setUserConfiguration('chat.checkpoints.enabled', false);
 		configurationService.setUserConfiguration('chat.checkpoints.showFileChanges', false);
 		configurationService.setUserConfiguration(ChatConfiguration.Verbose, false);
-		configure?.(configurationService);
 		instantiationService.stub(IConfigurationService, configurationService);
+		configure?.(configurationService, instantiationService);
 		instantiationService.stub(IChatService, new MockChatService());
 		instantiationService.stub(ILanguageModelToolsService, disposables.add(new MockLanguageModelToolsService()));
 		instantiationService.stub(IChatSessionsService, new MockChatSessionsService());
@@ -701,6 +794,29 @@ suite('ChatListWidget', () => {
 		widget.setVisible(true);
 		return { disposables, instantiationService, configurationService, model, viewModel, container, widget, contextKeyService: instantiationService.get(IContextKeyService) };
 	}
+
+	test('renders a suggested request as a row of its own, not a pending request, and updates it when its contents change', async () => {
+		const { model, viewModel, container, widget, disposables } = createWidget();
+		const changed = disposables.add(new Emitter<URI>());
+		let drafts = [{ id: 'd', session: model.sessionResource, text: 'Before text', label: 'Before label', warning: 'Before warning', createdAt: 0 }];
+		viewModel.setSuggestedRequestSource({ getSuggestedRequests: () => drafts, onDidChangeSuggestedRequests: changed.event });
+		widget.layout(300, 500);
+		widget.refresh();
+		await waitForStableLayout(widget);
+		const row = () => container.querySelector('.interactive-item-container.suggested-request');
+		assert.deepStrictEqual({
+			text: row()?.querySelector('.suggested-request-text')?.textContent, label: row()?.querySelector('.suggested-request-label')?.textContent,
+			pending: row()?.classList.contains('pending-request'), dividers: container.querySelectorAll('.pending-divider').length,
+			actionsInRow: !!row()?.querySelector('.suggested-request-header .suggested-request-actions'),
+		}, { text: 'Before text', label: 'Before label', pending: false, dividers: 0, actionsInRow: true });
+
+		drafts = [{ ...drafts[0], text: 'After text', label: 'After label', warning: 'After warning' }];
+		changed.fire(model.sessionResource);
+		widget.refresh();
+		await waitForStableLayout(widget);
+		assert.deepStrictEqual([row()?.querySelector('.suggested-request-text')?.textContent, row()?.querySelector('.suggested-request-label')?.textContent, row()?.querySelector('.suggested-request-warning')?.getAttribute('aria-label')],
+			['After text', 'After label', 'After warning']);
+	});
 
 	for (const complete of [false, true]) {
 		test(`renders a newly opened large response once when measured preceding rows push it out of the initial viewport (complete=${complete})`, async () => {
@@ -3277,7 +3393,8 @@ suite('ChatListWidget', () => {
 	/** A transcript scrolled to the bottom, whose last response ends in a collapsed completed-response disclosure. */
 	async function createCompletedDisclosureAtBottom(options: IChatListWidgetOptions = {}) {
 		const { disposables, model, container, widget } = createWidget(options, configurationService => {
-			configurationService.setUserConfiguration(ChatConfiguration.PersistentProgress, ChatProgressAnimation.Off);
+			configurationService.setUserConfiguration(ChatConfiguration.PersistentProgress, ChatProgressAnimation.Draw);
+			configurationService.setUserConfiguration(ChatConfiguration.PersistentProgressVerbosity, ChatProgressVerbosity.Verbose);
 		});
 
 		// Enough completed turns for the transcript to overflow the viewport, each with enough
@@ -4483,7 +4600,6 @@ suite('ChatListWidget', () => {
 			const context = createWidget({ paddingBottom }, configurationService => {
 				configurationService.setUserConfiguration(ChatConfiguration.PersistentProgress, ChatProgressAnimation.Draw);
 				configurationService.setUserConfiguration(ChatConfiguration.PersistentProgressVerbosity, ChatProgressVerbosity.Compact);
-				configurationService.setUserConfiguration(ChatConfiguration.ThinkingStyle, ThinkingDisplayMode.CollapsedPreview);
 				configurationService.setUserConfiguration(ChatConfiguration.CollapseCompletedResponses, false);
 				configurationService.setUserConfiguration(ChatConfiguration.IncrementalRendering, incrementalRendering);
 				configurationService.setUserConfiguration(ChatConfiguration.ExperimentalStickyScrollEnabled, stickyScroll);

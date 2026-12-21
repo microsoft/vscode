@@ -60,7 +60,7 @@ export class GitBlobResourceProvider implements IAgentHostResourceProvider {
 				throw new ProtocolError(AhpErrorCodes.NotFound, `No session repository resolves git-blob path: ${fields.absolutePath || fields.repoRelativePath}`);
 			}
 			const submoduleRoot = fields.absolutePath
-				? await this._gitService.getSubmoduleRoot?.(workingDirectory, workingDirectory.with({ path: fields.absolutePath }))
+				? await this._gitService.getSubmoduleRoot(workingDirectory, workingDirectory.with({ path: fields.absolutePath }))
 				: undefined;
 			const blob = await this._gitService.showBlob(submoduleRoot ?? workingDirectory, fields.sha, fields.repoRelativePath);
 			if (!blob) {

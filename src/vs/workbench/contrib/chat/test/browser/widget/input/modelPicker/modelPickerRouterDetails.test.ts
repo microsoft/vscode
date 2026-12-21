@@ -69,7 +69,8 @@ suite('ModelRouterDetails', () => {
 				routes: [
 					{ name: 'build (default)', model: 'Claude Opus 5.5', settings: 'High \u00b7 1M' },
 					{ name: 'quick', model: 'Claude Haiku 5.5', settings: undefined },
-					{ name: undefined, model: 'GPT-6.1 Sol', settings: 'Auto' },
+					// The router picks this route's effort, which the route then has none of to say.
+					{ name: undefined, model: 'GPT-6.1 Sol', settings: undefined },
 				],
 				explanations: ['Used when no route clearly fits.', 'A chat moves to another route when a message starts other work, which resets the prompt cache when the model changes.'],
 				events: ['close picker', { resource: file }],

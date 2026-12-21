@@ -974,10 +974,11 @@ suite('RemotesWidget', () => {
 		const connected = snapshot();
 		const expected = [
 			{ name: 'devContainer', metadata: ['Linux', 'Dev Containers'] },
-			{ name: 'environment', metadata: ['Linux', 'GitHub Environment (Preview)'] },
+			{ name: 'environment', metadata: ['Linux', 'GitHub Environment'] },
 			{ name: 'extension', metadata: ['Linux', 'Extensions'] },
 			{ name: 'ssh', metadata: ['Linux', 'SSH'] },
 			{ name: 'tunnel', metadata: ['Linux', 'Dev Tunnel'] },
+			{ name: 'webSocket', metadata: ['Linux', 'WebSocket'] },
 			{ name: 'wsl', metadata: ['Linux', 'WSL'] },
 		].map(row => ({ ...row, status: undefined, height: 28 }));
 		assert.deepStrictEqual({ offline, byType, restored, unknown, available, connected }, {
@@ -1091,10 +1092,10 @@ suite('RemotesWidget', () => {
 			commands, devContainerCreations: model.devContainerCreations, signIns: model.signInCalls, refreshes: model.refreshCalls, connections: model.connectionChanges,
 		}, {
 			headerButtons: 1,
-			initial: ['Add SSH Host...'],
-			available: ['Add SSH Host...', 'Create Dev Container...', '---', 'Sign In to Dev Tunnels...'],
-			afterSignIn: ['Add SSH Host...', 'Create Dev Container...'],
-			commands: ['workbench.action.sessions.addSSHHost'], devContainerCreations: [undefined], signIns: 1, refreshes: 1, connections: [],
+			initial: ['Add SSH Host...', 'Add WebSocket Host...'],
+			available: ['Add SSH Host...', 'Create Dev Container...', 'Add WebSocket Host...', '---', 'Sign In to Dev Tunnels...'],
+			afterSignIn: ['Add SSH Host...', 'Create Dev Container...', 'Add WebSocket Host...'],
+			commands: ['workbench.action.sessions.addSSHHost', 'sessions.remoteAgentHost.add'], devContainerCreations: [undefined], signIns: 1, refreshes: 1, connections: [],
 		});
 	});
 
@@ -2248,6 +2249,29 @@ suite('RemotesWidget', () => {
 		});
 	});
 
+	test('centers the sandbox profile sync icon in a square button aligned with the picker', async () => {
+		const { parent, storageService, addHost } = createWidget();
+		await renderIcons(parent);
+		parent.style.setProperty('--vscode-button-secondaryBorder', 'currentColor');
+		const profile: ISandboxProfile = { id: 'strict', name: 'Strict', settings: { [AgentSandboxSettingId.AgentSandboxAllowNetwork]: false }, updatedAt: 200 };
+		writeSandboxProfiles(storageService, [profile]);
+		const host = addHost('tunnel:laptop', new TestSandboxProfilesHost());
+		assignHostSandboxProfile(host, { ...profile, settings: { [AgentSandboxSettingId.AgentSandboxAllowNetwork]: true }, updatedAt: 100 });
+
+		const cell = parent.querySelector('[data-remote-id="tunnel:laptop"] .remotes-sandboxProfile-column')!;
+		const sync = cell.querySelector('.remotes-sandbox-profile-sync')!;
+		const button = sync.getBoundingClientRect();
+		const icon = sync.querySelector('.codicon-sync')!.getBoundingClientRect();
+		const picker = cell.querySelector('select')!.getBoundingClientRect();
+		assert.deepStrictEqual({
+			iconVisible: icon.width > 0 && icon.height > 0,
+			centeredX: Math.abs((icon.left - button.left) - (button.right - icon.right)) < 1,
+			centeredY: Math.abs((icon.top - button.top) - (button.bottom - icon.bottom)) < 1,
+			square: button.width === button.height,
+			alignedWithPicker: Math.abs(button.top - picker.top) < 1 && Math.abs(button.bottom - picker.bottom) < 1,
+		}, { iconVisible: true, centeredX: true, centeredY: true, square: true, alignedWithPicker: true });
+	});
+
 	test('hides the sync button when neither copy is known to be newer, while the picker still reports the profile as out of sync', () => {
 		const host = store.add(new TestSandboxProfilesHost());
 		const { parent, storageService, addHost } = createWidget();
@@ -3141,7 +3165,9 @@ suite('RemotesWidget', () => {
 				saveLabel: id === 'ssh:build' ? 'Save and Reconnect' : 'Save',
 				actionFlow: ['hint', 'buttons', 'feedback'],
 				saveDescribedByHintAndFeedback: true,
-				saveEffects: 'Your choice applies on the next connection. Existing sessions are not moved.',
+				saveEffects: id === 'ssh:build'
+					? 'Saving reconnects this environment so your choice applies right away. Existing sessions are not moved.'
+					: 'Your choice applies the next time you connect. Existing sessions are not moved.',
 				computerRequirements: 'Choose how agents run on this remote computer. Keep it awake and online while they work.',
 				tunnelLimits: id === 'tunnel:laptop' ? 'If this Dev Tunnel is shared by VS Code, keep that remote window open to stay connected.' : null,
 				explanationsAccessible: true,
@@ -3880,6 +3906,50 @@ suite('RemotesWidget', () => {
 		});
 	});
 
+	test('the troubleshooting page keeps explaining a failure while an automatic retry is in flight', async () => {
+		const { parent, model } = createWidget(OperatingSystem.Windows);
+		const setConnection = (connectionStatus: ICustomizationRemote['connectionStatus'], lastConnectionError: string) =>
+			model.remotes.set(model.remotes.get().map(remote => remote.id === 'wsl:Ubuntu' ? { ...remote, connectionStatus, lastConnectionError } : remote), undefined);
+		const withLastStep = (outcome: 'started' | 'failed', timestamp: number, error?: string): IRemoteTroubleshootingInfo => ({
+			canRestartDistribution: true,
+			lastStep: { phase: 'factory.wsl', outcome, timestamp, ...(error ? { error } : {}) },
+		});
+		const time = (timestamp: number) => new Date(timestamp).toLocaleTimeString();
+		setConnection(RemoteAgentHostConnectionStatus.disconnected, 'The agent host exited');
+		model.troubleshootingInfo = withLastStep('failed', 1000, 'The agent host exited');
+		runMenuAction(parent, 'wsl:Ubuntu', 'troubleshoot');
+		await timeout(0);
+		const failed = readTroubleshooting(parent);
+		model.troubleshootingInfo = withLastStep('started', 2000);
+		setConnection(RemoteAgentHostConnectionStatus.connecting, 'The agent host exited');
+		await timeout(0);
+		const retrying = readTroubleshooting(parent);
+		// The retry's transport drops during the handshake while the protocol client restores it.
+		model.troubleshootingInfo = withLastStep('started', 2500);
+		setConnection(RemoteAgentHostConnectionStatus.reconnectingUntil(undefined), 'The agent host exited');
+		await timeout(0);
+		const reconnecting = readTroubleshooting(parent);
+		model.troubleshootingInfo = withLastStep('failed', 3000, 'The agent host exited again');
+		setConnection(RemoteAgentHostConnectionStatus.disconnected, 'The agent host exited again');
+		await timeout(0);
+		const failedAgain = readTroubleshooting(parent);
+		const page = (status: string, step: string, error: string) => ({
+			title: 'Troubleshoot connection',
+			facts: ['Environment: Ubuntu', `Status: ${status}`, 'Connection type: WSL', 'Distribution: Ubuntu', `Last connection step: ${step}`, 'Distribution state: Running'],
+			feedback: `Connection failed: ${error}`,
+			guidance: ['Restart the distribution to stop its agent host, then connect again to start a new one.'],
+			command: undefined,
+			actions: ['Retry Connection', 'Restart Distribution...'],
+			links: ['WSL troubleshooting', 'Open Diagnostic Report'],
+		});
+		assert.deepStrictEqual({ failed, retrying, reconnecting, failedAgain }, {
+			failed: page('Connection failed', `factory.wsl failed at ${time(1000)}: The agent host exited`, 'The agent host exited'),
+			retrying: page('Connecting', `factory.wsl failed at ${time(1000)}: The agent host exited`, 'The agent host exited'),
+			reconnecting: page('Reconnecting', `factory.wsl failed at ${time(1000)}: The agent host exited`, 'The agent host exited'),
+			failedAgain: page('Connection failed', `factory.wsl failed at ${time(3000)}: The agent host exited again`, 'The agent host exited again'),
+		});
+	});
+
 	test('the troubleshooting page shows failed refreshes and deletions on the page instead of notifying', async () => {
 		const { parent, model, errors } = createWidget();
 		model.troubleshootingInfo = { tunnel: { inLastDiscovery: false } };
@@ -4146,6 +4216,29 @@ suite('RemotesWidget', () => {
 		});
 	});
 
+	test('WebSocket hosts appear in their own group, which opens their settings, and connected rows offer Copy Address and Remove Host', async () => {
+		const { widget, parent, model, settings } = createWidget();
+		const groups = () => [...parent.querySelectorAll('.remotes-group-row .remotes-name')].map(node => node.textContent);
+		const hidden = groups();
+		model.remotes.set([...model.remotes.get(), {
+			id: 'desktop:8089', kind: 'webSocket', name: 'Kith', detail: 'desktop:8089', copyableAddress: 'desktop:8089', canRemove: true,
+			availability: 'unknown', connectionStatus: RemoteAgentHostConnectionStatus.connected,
+		}], undefined);
+		widget.setVisible(true);
+		await timeout(0);
+		const shown = groups();
+		const menu = menuLabels(getMenuActions(parent, 'desktop:8089'));
+		const accessible = widget.getAccessibilityContent().includes('Address: desktop:8089.');
+		parent.querySelector<HTMLElement>('[aria-label="Open WebSocket Host Settings"]')!.click();
+		runMenuAction(parent, 'desktop:8089', 'delete');
+		await timeout(0);
+		assert.deepStrictEqual({ hidden, shown, menu, accessible, settings, changes: model.managementChanges, removed: groups() }, {
+			hidden: ['Dev Tunnels', 'SSH'], shown: ['Dev Tunnels', 'SSH', 'WebSocket'],
+			menu: ['New Session', 'Disconnect', '---', 'Hide from Environment Picker', '---', 'Copy Address', '---', 'Rename...', 'Troubleshoot Connection...', 'Remove Host...'],
+			accessible: true, settings: [{ query: 'chat.remoteAgentHosts' }], changes: [{ id: 'desktop:8089', action: 'remove' }], removed: ['Dev Tunnels', 'SSH'],
+		});
+	});
+
 	test('GitHub Environments setup guidance remains in its enabled method group', async () => {
 		const { widget, parent, model, settings } = createWidget();
 		const groups = () => [...parent.querySelectorAll('.remotes-group-row .remotes-name')].map(node => node.textContent);
@@ -4394,6 +4487,13 @@ suite('RemotesWidget', () => {
 			group: ['Open SSH Configuration', '---', 'Open Setup Guide'],
 			changes: [{ id: 'ssh:build', action: 'rename' }],
 		});
+	});
+
+	test('an editor-bound Dev Tunnel does not offer its run behavior', () => {
+		const { parent, model } = createWidget();
+		model.remotes.set(model.remotes.get().map(item => item.id === 'tunnel:laptop' ? { ...item, editorBound: true } : item), undefined);
+		assert.deepStrictEqual(menuLabels(getMenuActions(parent, 'tunnel:laptop')),
+			['Connect', '---', 'Hide from Environment Picker', '---', 'Rename...', 'Troubleshoot Connection...', 'Delete Dev Tunnel...']);
 	});
 
 	test('Shift+F10 on a focused row scrolled out of view reveals the row and anchors its context menu there', () => {
