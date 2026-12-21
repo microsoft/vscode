@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
-import { workspace, commands, window, Uri, ConfigurationTarget, WorkspaceEdit, Range, TextDocument, extensions, TabInputTextDiff, TabInputCustom, TabInputNotebook, TabInputNotebookDiff } from 'vscode';
+import { workspace, commands, window, Uri, ConfigurationTarget, WorkspaceEdit, Range, TextDocument, extensions, env, TabInputTextDiff, TabInputCustom, TabInputNotebook, TabInputNotebookDiff } from 'vscode';
 import * as cp from 'child_process';
 import * as fs from 'fs';
 import * as os from 'os';
@@ -12,8 +12,9 @@ import * as path from 'path';
 import * as sinon from 'sinon';
 import type { GitExtension, API, Repository } from '../api/git';
 import { Status } from '../api/git.constants';
-import { eventToPromise } from '../util';
+import { eventToPromise, pathEquals } from '../util';
 import { Git, findGit } from '../git';
+import { Repository as GitRepository } from '../repository';
 import { GitIgnoreDecorationProvider } from '../decorationProvider';
 import type { GitExtensionImpl } from '../api/extension';
 import type { Model } from '../model';
@@ -671,6 +672,43 @@ suite('git smoke test', function () {
 		} finally {
 			// On Windows, the closed repositories' watchers can hold the folder for a moment
 			await fs.promises.rm(base, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+		}
+	});
+
+	test('autofetch waits for local changes to appear when opening a repository', async function () {
+		if (env.isMeteredConnection) {
+			this.skip();
+		}
+
+		const model = getModel();
+		const config = workspace.getConfiguration('git');
+		const previous = config.inspect<boolean | 'all'>('autofetch')?.globalValue;
+		const repositoryPath = await fs.promises.realpath(await fs.promises.mkdtemp(path.join(os.tmpdir(), 'git-smoke-')));
+		const sandbox = sinon.createSandbox();
+		try {
+			await model.git.exec(repositoryPath, ['init', '-b', 'main']);
+			await fs.promises.writeFile(path.join(repositoryPath, 'untracked.txt'), 'new');
+			await config.update('autofetch', true, ConfigurationTarget.Global);
+
+			// Model an idle, focused window even when the test host is in the background.
+			sandbox.stub(GitRepository.prototype, 'whenIdleAndFocused').resolves();
+			const changesAtFetch = Promise.withResolvers<string[]>();
+			sandbox.stub(GitRepository.prototype, 'fetchDefault').callsFake(async function (this: GitRepository) {
+				if (pathEquals(this.root, repositoryPath)) {
+					changesAtFetch.resolve(this.workingTreeChanges.map(r => path.basename(r.resourceUri.fsPath)));
+				}
+			});
+
+			await git.openRepository(Uri.file(repositoryPath));
+			assert.deepStrictEqual(await changesAtFetch.promise, ['untracked.txt']);
+		} finally {
+			sandbox.restore();
+			const repository = model.getRepository(repositoryPath);
+			if (repository) {
+				model.close(repository);
+			}
+			await config.update('autofetch', previous, ConfigurationTarget.Global);
+			await fs.promises.rm(repositoryPath, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
 		}
 	});
 

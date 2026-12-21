@@ -23,10 +23,15 @@ export class AutoFetcher {
 	private disposables: Disposable[] = [];
 
 	constructor(private repository: Repository, private globalState: Memento) {
+		// The repository can appear idle before the initial status is queued.
+		onceEvent(repository.onDidRunGitStatus)(this.onFirstGitStatus, this, this.disposables);
+	}
+
+	private onFirstGitStatus(): void {
 		workspace.onDidChangeConfiguration(this.onConfiguration, this, this.disposables);
 		this.onConfiguration();
 
-		const onGoodRemoteOperation = filterEvent(repository.onDidRunOperation, ({ operation, error }) => !error && operation.remote);
+		const onGoodRemoteOperation = filterEvent(this.repository.onDidRunOperation, ({ operation, error }) => !error && operation.remote);
 		const onFirstGoodRemoteOperation = onceEvent(onGoodRemoteOperation);
 		onFirstGoodRemoteOperation(this.onFirstGoodRemoteOperation, this, this.disposables);
 
