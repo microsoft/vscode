@@ -386,14 +386,9 @@ export class ModelRoutersViewModel extends Disposable {
 			routes,
 		};
 		const content = read ? editModelRouter(read.content, basename(file), draft) : writeModelRouter(draft);
-		const written = parseModelRouter(content, basename(file));
-		const problem = written.diagnostics.find(diagnostic => diagnostic.severity === ModelRouterDiagnosticSeverity.Error);
+		const problem = parseModelRouter(content, basename(file)).diagnostics.find(diagnostic => diagnostic.severity === ModelRouterDiagnosticSeverity.Error);
 		if (problem) {
 			throw new Error(problem.message);
-		}
-		// A file names a route without a name by its model, which names another route when that is its name.
-		if (written.router && typeof input.fallback === 'number' && input.fallback > 0 && written.router.fallback !== input.fallback) {
-			throw new Error(localize('modelRouters.error.fallbackName', "Give route {0} a name to make it the fallback: its model is also the name of another route.", input.fallback + 1));
 		}
 		return content;
 	}

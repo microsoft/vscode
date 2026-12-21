@@ -171,7 +171,7 @@ suite('modelRouter', () => {
 			const router = parseModelRouter(file, name).router!;
 			const from = router.routes.map((route, index) => ({ ...route, from: index }));
 			const named = editModelRouter(file, name, { ...router, routes: from, fallback: 1 });
-			// A model that is also a route's name names that route, so the route on it is written by another model it lists.
+			// A model that is also a route's name names that route, so the route on it is written with the model's vendor.
 			const shared = parseModelRouter('version: 1\ndescription: Test.\nfallback: sonnet\nroutes:\n  - name: opus\n    model: [opus, haiku]\n    when: A.\n  - model: [opus, sonnet]\n    when: B.\n', name).router!;
 			assert.deepStrictEqual({
 				byName: read('quick'),
@@ -182,6 +182,10 @@ suite('modelRouter', () => {
 				// The form writes the key over the file, and takes it out again.
 				named,
 				firstAgain: editModelRouter(named, name, { ...router, routes: from }),
+				// What the file names its fallback by stays, as its other text does, while it names the route it did.
+				keptFirst: editModelRouter(file.replace('routes:', 'fallback: build\nroutes:'), name, { ...router, description: 'Changed.', routes: from }),
+				// Another route that takes the name the file uses leaves the fallback where it was.
+				nameTaken: editModelRouter(file.replace('routes:', 'fallback: c\nroutes:'), name, { ...router, fallback: 2, routes: from.map((route, index) => index === 1 ? { ...route, name: 'c' } : route) }),
 				// A file that names its first route has the key taken out with the name it no longer has.
 				renamed: editModelRouter(file.replace('routes:', 'fallback: build\nroutes:'), name, { ...router, routes: from.map((route, index) => index === 0 ? { ...route, name: 'make' } : route) }),
 				written: writeModelRouter({ ...router, fallback: 2 }),
@@ -193,6 +197,8 @@ suite('modelRouter', () => {
 				unknown: ['`fallback` is the `name` of one of the routes, the `model` of one that has no name, or `copilot-fusion`.'],
 				named: `# Mine\nversion: 1\ndescription: Test.\nfallback: quick\nroutes: # the routes\n${routes}\n`,
 				firstAgain: file,
+				keptFirst: file.replace('routes:', 'fallback: build\nroutes:').replace('Test.', 'Changed.'),
+				nameTaken: file.replace('routes:', 'fallback: b\nroutes:').replace('name: quick', 'name: c'),
 				renamed: file.replace('name: build', 'name: make'),
 				written: `version: 1\nname: r\ndescription: Test.\nfallback: b\nroutes:\n${routes}\n`,
 				shared: [1, 1],
@@ -207,6 +213,8 @@ suite('modelRouter', () => {
 			assert.deepStrictEqual({
 				read: read(twoRoutes),
 				written: writeModelRouter({ description: 'Test.', fallback: 'copilot-fusion', routes: [{ models: ['a'], when: 'A.' }] }),
+				// Written over a file, beside what the file has.
+				edited: editModelRouter(`# Mine\n${withRoutes(twoRoutes)}`, 'r.model-router.yaml', { description: 'Test.', fallback: 'copilot-fusion', routes: [{ models: ['a'], when: 'A.', from: 0 }, { models: ['b'], when: 'B.', from: 1 }] }),
 				// A single route is routed to, so it says when.
 				oneRoute: read('  - model: a'),
 				reservedName: read('  - name: copilot-fusion\n    model: a\n    when: A.'),
@@ -214,6 +222,7 @@ suite('modelRouter', () => {
 			}, {
 				read: 'copilot-fusion',
 				written: 'version: 1\ndescription: Test.\nfallback: copilot-fusion\nroutes:\n  - model: a\n    when: A.\n',
+				edited: `# Mine\nversion: 1\ndescription: Test.\nfallback: copilot-fusion\nroutes:\n${twoRoutes}\n`,
 				oneRoute: ['Route 1 needs `when`: when to use this model.'],
 				reservedName: ['The name `copilot-fusion` is Copilot Fusion\'s; give the route another name.'],
 				tooMany: ['A router that falls back to Copilot Fusion has 1 to 9 routes of its own; this one has 10.'],
