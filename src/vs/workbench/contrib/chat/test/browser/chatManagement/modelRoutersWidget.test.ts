@@ -680,6 +680,8 @@ suite('ModelRoutersWidget', () => {
 			select().dispatchEvent(new UIEvent('change'));
 		};
 		const opened = fallback();
+		// What a screen reader says the field is for.
+		const described = select().getAttribute('aria-description');
 		type('Route 2 name', 'Quick');
 		choose(1);
 		const named = fallback();
@@ -696,8 +698,9 @@ suite('ModelRoutersWidget', () => {
 		const written = Event.toPromise(fileService.onDidRunOperation);
 		button('Create').click();
 		await written;
-		assert.deepStrictEqual({ opened, named, removed, content: (await fileService.readFile(URI.file('/.agents/model-routers/work-day.model-router.yaml'))).value.toString() }, {
+		assert.deepStrictEqual({ opened, described, named, removed, content: (await fileService.readFile(URI.file('/.agents/model-routers/work-day.model-router.yaml'))).value.toString() }, {
 			opened: { offered: ['Route 1: Opus', 'Route 2: Haiku'], chosen: 'Route 1: Opus', disabled: false, marked: [true, false] },
+			described: 'The route a chat runs on when its first message clearly fits no route.',
 			named: { offered: ['Route 1: Opus', 'Route 2: Quick'], chosen: 'Route 2: Quick', disabled: false, marked: [false, true] },
 			removed: { offered: ['Route 1: Opus'], chosen: 'Route 1: Opus', disabled: true, marked: [false] },
 			content: 'version: 1\ndisplay-name: Work Day\ndescription: Opus for features, Haiku for the rest.\nfallback: quick\nroutes:\n  - model: claude-opus\n    when: Building a feature.\n  - name: quick\n    model: claude-haiku\n    when: Quick questions.\n',

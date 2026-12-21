@@ -135,7 +135,7 @@ function check(name: string, uri: URI | undefined, router: IModelRouterFile['rou
 				supportedEfforts: resolved.supportedEfforts,
 				...(resolved.contextSize ? { contextSize: resolved.contextSize } : {}),
 				...(resolved.retiring ? { retiring: resolved.retiring } : {}),
-				...(resolved === resolution.fallback && resolution.routes.length > 1 ? { fallback: true } : {}),
+				...(resolved === resolution.fallback ? { fallback: true } : {}),
 			})),
 		} : {}),
 	};

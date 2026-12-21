@@ -164,11 +164,12 @@ export class ModelRouterForm extends Disposable {
 		this.switchingCheckbox.domNode.setAttribute('aria-describedby', this.switchingHint.id);
 
 		const fallbackField = this.appendField(this.element, localize('modelRouterForm.fallback', "Fallback"));
+		const fallbackHint = localize('modelRouterForm.fallback.hint', "The route a chat runs on when its first message clearly fits no route.");
 		this.fallbackSelect = this.appendSelect(fallbackField, [{ text: '' }], 0, localize('modelRouterForm.fallback.aria', "Fallback route"), selected => {
 			this.fallbackRoute = this.routes[selected];
 			this.updateFallbackNotes();
-		}, this._store);
-		DOM.append(fallbackField, $('.mcp-config-form-hint', undefined, localize('modelRouterForm.fallback.hint', "The route a chat runs on when its first message clearly fits no route.")));
+		}, this._store, fallbackHint);
+		DOM.append(fallbackField, $('.mcp-config-form-hint', { 'aria-hidden': 'true' }, fallbackHint));
 
 		const routesField = this.appendField(this.element, localize('modelRouterForm.routes', "Routes"));
 		DOM.append(routesField, $('.mcp-config-form-hint', undefined, localize('modelRouterForm.routes.hint', "A chat runs on the route that fits its first message. For each route, describe the work a request involves, not just its topic.")));
@@ -303,8 +304,8 @@ export class ModelRouterForm extends Disposable {
 		return field;
 	}
 
-	private appendSelect(parent: HTMLElement, options: ISelectOptionItem[], selected: number, ariaLabel: string, onSelect: (index: number) => void, store: DisposableStore = this.routeDisposables): SelectBox {
-		const select = store.add(new SelectBox(options, selected, this.contextViewService, defaultSelectBoxStyles, { useCustomDrawn: !hasNativeContextMenu(this.configurationService), ariaLabel }));
+	private appendSelect(parent: HTMLElement, options: ISelectOptionItem[], selected: number, ariaLabel: string, onSelect: (index: number) => void, store: DisposableStore = this.routeDisposables, ariaDescription?: string): SelectBox {
+		const select = store.add(new SelectBox(options, selected, this.contextViewService, defaultSelectBoxStyles, { useCustomDrawn: !hasNativeContextMenu(this.configurationService), ariaLabel, ...(ariaDescription ? { ariaDescription } : {}) }));
 		select.render(DOM.append(parent, $('.model-router-form-route-select')));
 		this.setSelectOptions(select, options, selected);
 		store.add(select.onDidSelect(event => {

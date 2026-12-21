@@ -166,7 +166,7 @@ suite('modelRouter', () => {
 			const file = `# Mine\nversion: 1\ndescription: Test.\nroutes: # the routes\n${routes}\n`;
 			const read = (fallback: string) => {
 				const result = parseModelRouter(file.replace('routes:', `fallback: ${fallback}\nroutes:`), name);
-				return result.router ? result.router.fallback ?? 'the first' : messages(result.diagnostics);
+				return result.router ? result.router.fallback : messages(result.diagnostics);
 			};
 			const router = parseModelRouter(file, name).router!;
 			const from = router.routes.map((route, index) => ({ ...route, from: index }));
@@ -182,15 +182,18 @@ suite('modelRouter', () => {
 				// The form writes the key over the file, and takes it out again.
 				named,
 				firstAgain: editModelRouter(named, name, { ...router, routes: from }),
+				// A file that names its first route has the key taken out with the name it no longer has.
+				renamed: editModelRouter(file.replace('routes:', 'fallback: build\nroutes:'), name, { ...router, routes: from.map((route, index) => index === 0 ? { ...route, name: 'make' } : route) }),
 				written: writeModelRouter({ ...router, fallback: 2 }),
 				shared: [shared.fallback, parseModelRouter(writeModelRouter(shared), name).router?.fallback],
 			}, {
 				byName: 1,
 				byModel: 2,
-				first: 'the first',
+				first: 0,
 				unknown: ['`fallback` is the `name` of one of the routes, or the `model` of one that has no name.'],
 				named: `# Mine\nversion: 1\ndescription: Test.\nfallback: quick\nroutes: # the routes\n${routes}\n`,
 				firstAgain: file,
+				renamed: file.replace('name: build', 'name: make'),
 				written: `version: 1\nname: r\ndescription: Test.\nfallback: b\nroutes:\n${routes}\n`,
 				shared: [1, 1],
 			});
@@ -603,17 +606,20 @@ suite('modelRouter', () => {
 
 		test('falls back to the route `fallback` names, and to the first usable route when that one is left out', () => {
 			const routes: IModelRouter['routes'] = [{ models: ['a'], when: 'A.' }, { models: ['b'], when: 'B.', name: 'quick' }, { models: ['gone'], when: 'C.' }];
-			const resolve = (fallback?: number) => {
-				const candidate = { ...router(routes), ...(fallback ? { fallback } : {}) };
+			const resolve = (fallback?: number, of = routes) => {
+				const candidate = { ...router(of), ...(fallback !== undefined ? { fallback } : {}) };
 				const resolution = resolveModelRouter(candidate, [model('a'), model('b')]);
 				// As a client reads the router's row.
 				const row = readAgentModelRouterRoutesMeta({ ...model('row'), _meta: withAgentModelRouterRoutesMeta(undefined, summarizeModelRouterRoutes(candidate, resolution.routes, resolution.fallback)) });
 				return { fallback: resolution.fallback?.model.id, marked: row.map((route, index) => isAgentModelRouterFallbackRoute(row, index)), warnings: messages(resolution.diagnostics).filter(message => message.includes('fallback')) };
 			};
-			assert.deepStrictEqual({ none: resolve(), named: resolve(1), leftOut: resolve(2) }, {
+			// A route without a name that lands on an earlier route's model is that route.
+			const sameModel = resolve(1, [{ models: ['a'], when: 'A.' }, { models: ['gone', 'a'], when: 'B.' }, { models: ['b'], when: 'C.' }]);
+			assert.deepStrictEqual({ none: resolve(), named: resolve(1), leftOut: resolve(2), sameModel }, {
 				none: { fallback: 'a', marked: [true, false], warnings: [] },
 				named: { fallback: 'b', marked: [false, true], warnings: [] },
 				leftOut: { fallback: 'a', marked: [true, false], warnings: ['Route 3 is the `fallback` and is skipped, so route 1 is used when no route clearly fits.'] },
+				sameModel: { fallback: 'a', marked: [true, false], warnings: ['Route 2 is the `fallback` and runs on the same model as route 1, whose settings and guidance are used when no route clearly fits. Give it a `name` to keep its own.'] },
 			});
 		});
 
