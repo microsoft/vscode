@@ -263,7 +263,12 @@ export class MarkdownItEngine implements IMdParser {
 			const originalHtml = md.renderer.rules[rule];
 			md.renderer.rules[rule] = (tokens: MarkdownIt.Token[], idx: number, options, env: RenderEnv | undefined, self) => {
 				if (env?.containingImages) {
-					collectHtmlImageSources(tokens[idx].content, env.containingImages);
+					let scanState = htmlScanStates.get(env);
+					if (!scanState) {
+						scanState = {};
+						htmlScanStates.set(env, scanState);
+					}
+					collectHtmlImageSources(tokens[idx].content, env.containingImages, md.utils.unescapeAll, scanState);
 				}
 
 				if (originalHtml) {
@@ -412,7 +417,11 @@ export class MarkdownItEngine implements IMdParser {
 
 const rawTextElements = new Set(['script', 'style', 'textarea', 'title', 'xmp']);
 
-const htmlEntityPattern = /&(#x[0-9a-fA-F]+|#[0-9]+|amp|lt|gt|quot|apos);/gi;
+interface HtmlScanState {
+	rawTextTag?: string;
+}
+
+const htmlScanStates = new WeakMap<object, HtmlScanState>();
 
 function isAsciiWhitespace(ch: number): boolean {
 	return ch === 0x20 || ch === 0x09 || ch === 0x0a || ch === 0x0d || ch === 0x0c;
@@ -422,60 +431,79 @@ function isAsciiAlpha(ch: number): boolean {
 	return (ch >= 0x41 && ch <= 0x5a) || (ch >= 0x61 && ch <= 0x7a);
 }
 
-function decodeHtmlEntities(value: string): string {
+function toAsciiLower(ch: number): number {
+	return ch >= 0x41 && ch <= 0x5a ? ch + 0x20 : ch;
+}
+
+function decodeHtmlEntities(value: string, unescapeAll: (str: string) => string): string {
 	if (!value.includes('&')) {
 		return value;
 	}
-
-	return value.replace(htmlEntityPattern, (match, entity: string) => {
-		const lower = entity.toLowerCase();
-		switch (lower) {
-			case 'amp': return '&';
-			case 'lt': return '<';
-			case 'gt': return '>';
-			case 'quot': return '"';
-			case 'apos': return '\'';
-		}
-
-		const code = lower.startsWith('#x')
-			? parseInt(lower.slice(2), 16)
-			: parseInt(lower.slice(1), 10);
-		if (code >= 0 && code <= 0x10ffff) {
-			return String.fromCodePoint(code);
-		}
-		return match;
-	});
+	// Double backslashes so markdown-it's unescapeAll decodes HTML character references
+	// without interpreting backslashes as Markdown escapes.
+	return unescapeAll(value.replace(/\\/g, '\\\\'));
 }
 
+/**
+ * Finds the offset immediately after the matching closing tag for `tagName`, or `-1` if absent.
+ * Scans forward in the original string without lowercasing it so UTF-16 offsets stay exact
+ * and repeated raw-text elements remain linear time.
+ */
 function findRawTextElementEnd(html: string, start: number, tagName: string): number {
-	const needle = `</${tagName}`;
-	const lower = html.toLowerCase();
+	const len = html.length;
+	const nameLen = tagName.length;
 	let pos = start;
-	while (pos < html.length) {
-		const closeStart = lower.indexOf(needle, pos);
+
+	while (pos < len) {
+		const closeStart = html.indexOf('</', pos);
 		if (closeStart === -1) {
-			return html.length;
+			return -1;
 		}
-		const afterName = closeStart + needle.length;
-		if (afterName < html.length) {
-			const next = html.charCodeAt(afterName);
-			if (isAsciiWhitespace(next) || next === 0x2f /* / */ || next === 0x3e /* > */) {
-				const closeEnd = html.indexOf('>', afterName);
-				return closeEnd === -1 ? html.length : closeEnd + 1;
+		const nameStart = closeStart + 2;
+		const afterName = nameStart + nameLen;
+		if (afterName < len) {
+			let matches = true;
+			for (let j = 0; j < nameLen; j++) {
+				if (toAsciiLower(html.charCodeAt(nameStart + j)) !== tagName.charCodeAt(j)) {
+					matches = false;
+					break;
+				}
+			}
+			if (matches) {
+				const next = html.charCodeAt(afterName);
+				if (isAsciiWhitespace(next) || next === 0x2f /* / */ || next === 0x3e /* > */) {
+					const closeEnd = html.indexOf('>', afterName);
+					return closeEnd === -1 ? -1 : closeEnd + 1;
+				}
 			}
 		}
-		pos = afterName;
+		pos = nameStart;
 	}
-	return html.length;
+	return -1;
 }
 
 /**
  * Extracts `src` values from HTML `<img>` start tags into `containingImages` in linear time,
- * skipping HTML comments, declarations, and raw-text elements such as `<script>` and `<style>`.
+ * preserving raw-text element state across inline tokens and skipping HTML comments,
+ * declarations, and raw-text elements such as `<script>` and `<style>`.
  */
-function collectHtmlImageSources(html: string, containingImages: Set<string>): void {
+function collectHtmlImageSources(
+	html: string,
+	containingImages: Set<string>,
+	unescapeAll: (str: string) => string,
+	state: HtmlScanState,
+): void {
 	const len = html.length;
 	let i = 0;
+
+	if (state.rawTextTag) {
+		const end = findRawTextElementEnd(html, i, state.rawTextTag);
+		if (end === -1) {
+			return;
+		}
+		state.rawTextTag = undefined;
+		i = end;
+	}
 
 	while (i < len) {
 		const lt = html.indexOf('<', i);
@@ -599,15 +627,22 @@ function collectHtmlImageSources(html: string, containingImages: Set<string>): v
 		}
 
 		if (closed && isImg && imgSrc) {
-			const decoded = decodeHtmlEntities(imgSrc).trim();
+			const decoded = decodeHtmlEntities(imgSrc, unescapeAll).trim();
 			if (decoded) {
 				containingImages.add(decoded);
 			}
 		}
 
-		i = closed && rawTextElements.has(tagName)
-			? findRawTextElementEnd(html, pos, tagName)
-			: pos;
+		if (closed && rawTextElements.has(tagName)) {
+			const end = findRawTextElementEnd(html, pos, tagName);
+			if (end === -1) {
+				state.rawTextTag = tagName;
+				return;
+			}
+			i = end;
+		} else {
+			i = pos;
+		}
 	}
 }
 
