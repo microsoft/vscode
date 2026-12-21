@@ -4379,6 +4379,8 @@ class NewSession extends Disposable {
 	 * {@link _isResolvingConfig} for why this is distinct from {@link ISession.loading}.
 	 */
 	get isResolvingConfig(): IObservable<boolean> { return this._isResolvingConfig; }
+
+	get hasResolvedConfig(): boolean { return this._hasResolvedConfig; }
 	get cancellationToken(): CancellationToken { return this._lifetimeCts.token; }
 
 	/** Mark a resolve as starting before the optimistic event fires. */
@@ -7117,6 +7119,11 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 		}
 		const { sessionTemplate, modelId, mode, permissionLevel } = this.getDraftSessionConfiguration(sessionId)!;
 		return { sessionTemplate, modelId, mode, permissionLevel };
+	}
+
+	isDraftSessionConfigurationPending(sessionId: string): boolean {
+		const session = this._getNewSession(sessionId);
+		return !!session && !session.hasResolvedConfig && (this.authenticationPending.get() || session.isResolvingConfig.get());
 	}
 
 	getDraftSessionConfiguration(sessionId: string): ISessionDraftConfiguration | undefined {

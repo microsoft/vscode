@@ -479,6 +479,28 @@ suite('SettingsEditor2', () => {
 				{ beforeFlush: 0, rebuilds: 1, keys: ['test.assigned', 'test.unassigned'], count: '2 Settings Found' });
 		});
 
+		test('the workspace trust query includes restricted advanced settings only while the filter is active', async () => {
+			const { editor, settings, viewState, read } = createEditor('', true, ['editor.ordinary', 'editor.advanced', 'editor.application', 'editor.unrelated']);
+			const [ordinary, advanced, application] = settings;
+			ordinary.tags = [];
+			ordinary.restricted = true;
+			advanced.restricted = true;
+			application.restricted = true;
+			application.scope = ConfigurationScope.APPLICATION;
+			viewState.settingsTarget = ConfigurationTarget.WORKSPACE;
+			await editor['onConfigUpdate']();
+
+			viewState.query = '@tag:requireTrustedWorkspace';
+			await editor['triggerSearch'](viewState.query, true);
+			const linked = read();
+			viewState.query = '';
+			await editor['triggerSearch'](viewState.query, true);
+
+			assert.deepStrictEqual({ count: linked.count, linked: linked.renderedKeys.sort(), cleared: read().renderedKeys }, {
+				count: '2 Settings Found', linked: [advanced.key, ordinary.key], cleared: [ordinary.key],
+			});
+		});
+
 		test('advanced assigned settings survive editor filtering while unassigned settings do not', async () => {
 			const { assignments, searchModel, read } = createEditor('@tag:expassigned', true);
 			assignments.setAssignment('test.assigned', true);

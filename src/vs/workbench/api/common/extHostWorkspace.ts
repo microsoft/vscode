@@ -41,7 +41,7 @@ import { toDecodeStream, toEncodeReadable, UTF8 } from '../../services/textfile/
 import { consumeStream } from '../../../base/common/stream.js';
 import { stringToSnapshot } from '../../services/textfile/common/textfiles.js';
 // Type-only import to avoid a runtime cycle with extHostConfiguration.ts.
-import type { ExtHostConfigProvider } from './extHostConfiguration.js';
+import type { ConfigurationInspect, ExtHostConfigProvider } from './extHostConfiguration.js';
 
 export interface IExtHostWorkspaceProvider {
 	getWorkspaceFolder2(uri: vscode.Uri, resolveParent?: boolean): Promise<vscode.WorkspaceFolder | undefined>;
@@ -266,7 +266,17 @@ export class ExtHostWorkspace implements ExtHostWorkspaceShape, IExtHostWorkspac
 	}
 
 	private _useIgnoreFilesInFindFiles(): boolean {
-		return this._configProvider?.getConfiguration('search').get<boolean>('experimental.useIgnoreFilesInFindFiles') ?? false;
+		const search = this._configProvider?.getConfiguration('search');
+		if (!search?.has('experimental.useIgnoreFilesInFindFiles')) {
+			return search?.get<boolean>('useIgnoreFilesInFindFiles') ?? false;
+		}
+
+		// Extensions can search before the workbench migrates settings. Prefer the stable key at each scope, not its default.
+		const current: ConfigurationInspect<boolean> | undefined = search.inspect('useIgnoreFilesInFindFiles');
+		const legacy: ConfigurationInspect<boolean> | undefined = search.inspect('experimental.useIgnoreFilesInFindFiles');
+		return current?.workspaceValue ?? legacy?.workspaceValue
+			?? current?.globalRemoteValue ?? legacy?.globalRemoteValue
+			?? current?.globalValue ?? legacy?.globalValue ?? false;
 	}
 
 	private _userIgnoreFilesSetting(): boolean {
@@ -569,7 +579,7 @@ export class ExtHostWorkspace implements ExtHostWorkspaceShape, IExtHostWorkspac
 		const useIgnoreFilesOptIn = this._useIgnoreFilesInFindFiles();
 		// `useIgnoreFiles.local` semantics: `false` means "do not respect local .gitignore" (--no-ignore to rg).
 		// Default (PR #204845): hardcoded `false` for every legacy findFiles caller, regardless of `search.useIgnoreFiles`.
-		// Opt-in (`search.experimental.useIgnoreFilesInFindFiles: true`): honor the user's `search.useIgnoreFiles`,
+		// Opt-in (`search.useIgnoreFilesInFindFiles: true`): honor the user's `search.useIgnoreFiles`,
 		// while keeping `exclude === null` as the documented escape hatch (no excludes => bypass .gitignore).
 		const localIgnoreFiles = useIgnoreFilesOptIn && exclude !== null ? undefined : false;
 
@@ -759,10 +769,10 @@ export class ExtHostWorkspace implements ExtHostWorkspaceShape, IExtHostWorkspac
 		};
 		type FindFilesEventClassification = {
 			owner: 'osortega';
-			comment: 'Telemetry for the extension API workspace.findFiles / findFiles2 calls. Used to assess the impact of flipping the default for search.experimental.useIgnoreFilesInFindFiles by comparing result counts and durations between calls that respected .gitignore and those that did not.';
+			comment: 'Compares result counts and durations for workspace.findFiles and findFiles2 calls that respected .gitignore and those that did not.';
 			extensionId: { classification: 'SystemMetaData'; purpose: 'PerformanceAndHealth'; comment: 'Id of the extension that issued the findFiles call.' };
 			apiKind: { classification: 'SystemMetaData'; purpose: 'PerformanceAndHealth'; comment: 'Which API entry point: findFiles (legacy) or findFiles2.' };
-			respectedIgnoreFiles: { classification: 'SystemMetaData'; purpose: 'PerformanceAndHealth'; comment: 'Whether the underlying search respected local .gitignore for this call (effective value after applying the experimental setting and any escape hatches).' };
+			respectedIgnoreFiles: { classification: 'SystemMetaData'; purpose: 'PerformanceAndHealth'; comment: 'Whether the underlying search respected local .gitignore for this call after applying settings and explicit overrides.' };
 			useIgnoreFilesLocalRequested: { classification: 'SystemMetaData'; purpose: 'PerformanceAndHealth'; comment: 'What the extension explicitly passed for useIgnoreFiles.local (findFiles2 only): "true", "false", or "unspecified" (always "unspecified" for legacy findFiles since that API does not expose the option).' };
 			excludeWasNull: { classification: 'SystemMetaData'; purpose: 'PerformanceAndHealth'; comment: 'Whether the extension passed null as the exclude argument to legacy findFiles (the documented escape hatch for unfiltered results). Always false for findFiles2.' };
 			resultCount: { classification: 'SystemMetaData'; purpose: 'PerformanceAndHealth'; isMeasurement: true; comment: 'Number of unique results returned to the extension.' };

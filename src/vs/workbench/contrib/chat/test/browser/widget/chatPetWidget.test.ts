@@ -27,7 +27,7 @@ import { TestStorageService } from '../../../../../test/common/workbenchTestServ
 import { workbenchInstantiationService } from '../../../../../test/browser/workbenchTestServices.js';
 import { IWorkbenchEnvironmentService } from '../../../../../services/environment/common/environmentService.js';
 import { IHostService } from '../../../../../services/host/browser/host.js';
-import { ChatResponseModelChangeReason, IChatModel, IChatProgressResponseContent, IChatRequestModel, IChatResponseModel, IResponse } from '../../../common/model/chatModel.js';
+import { ChatResponseModelChangeReason, IChatModel, IChatRequestModel, IChatResponseModel, Response } from '../../../common/model/chatModel.js';
 import { ChatToolInvocation } from '../../../common/model/chatProgressTypes/chatToolInvocation.js';
 import { ChatPetJumpGameModel, IChatPetJumpPlatform, IChatPetJumpWall } from '../../../common/chatPetJumpGame.js';
 import { IChatToolInvocation, ToolConfirmKind } from '../../../common/chatService/chatService.js';
@@ -2974,14 +2974,13 @@ suite('ChatPetWidget', () => {
 			test(`paints only while a visible image-generation tool is active (${variant}, ${reducedMotion ? 'reduced motion' : 'animated'})`, async () => {
 				const { widget, firstHost, button } = createHostTransitionHarness(reducedMotion, 'teleport', variant);
 				const responseChanged = disposables.add(new Emitter<ChatResponseModelChangeReason>());
-				const parts: IChatProgressResponseContent[] = [];
+				const content = disposables.add(new Response([]));
+				disposables.add(content.onDidChangeValue(() => responseChanged.fire({ reason: 'other' })));
 				const hasActiveRequest = observableValue('hasActiveRequest', true);
 				const response = new class extends mock<IChatResponseModel>() {
 					override readonly onDidChange = responseChanged.event;
 					override readonly isPendingConfirmation = constObservable(undefined);
-					override readonly response = new class extends mock<IResponse>() {
-						override readonly value = parts;
-					}();
+					override readonly response = content;
 				}();
 				const request = new class extends mock<IChatRequestModel>() {
 					override readonly response = response;
@@ -3003,12 +3002,13 @@ suite('ChatPetWidget', () => {
 					displayName: id,
 					modelDescription: 'Test tool',
 					source: ToolDataSource.Internal,
-				}, `call-${parts.length}`, undefined, {}, { startInStreaming: streaming });
-				const addTool = (tool: ChatToolInvocation) => {
-					parts.push(tool);
-					responseChanged.fire({ reason: 'other' });
-				};
+				}, `call-${content.value.length}`, undefined, {}, { startInStreaming: streaming });
+				const addTool = (tool: ChatToolInvocation) => content.updateContent(tool);
 
+				const previous = createTool('shell');
+				addTool(previous);
+				await previous.didExecuteTool({ content: [] });
+				const previousState = sinon.spy(previous.state, 'read');
 				await recordState('rendering');
 				const nativeTool = createTool('image_generation', true);
 				addTool(nativeTool);
@@ -3066,7 +3066,7 @@ suite('ChatPetWidget', () => {
 				modelValue.set(undefined, undefined);
 				await recordState('idle');
 
-				assert.deepStrictEqual({ painting, preparingLabelDescribesPainting: preparingLabel?.startsWith('Painting an image.'), states, observingOldResponse: responseChanged.hasListeners() }, {
+				assert.deepStrictEqual({ painting, preparingLabelDescribesPainting: preparingLabel?.startsWith('Painting an image.'), states, observingOldResponse: responseChanged.hasListeners(), previousStateReads: previousState.callCount }, {
 					painting: {
 						source: true,
 						imageSize: [192 * (reducedMotion ? 1 : 8), 96],
@@ -3078,6 +3078,7 @@ suite('ChatPetWidget', () => {
 					preparingLabelDescribesPainting: false,
 					states: ['rendering', 'rendering', 'rendering', 'painting', 'painting', 'rendering', 'rendering', 'painting', 'rendering', 'painting', 'rendering', 'painting', 'idle', 'painting', 'idle'],
 					observingOldResponse: false,
+					previousStateReads: 0,
 				});
 			});
 		}

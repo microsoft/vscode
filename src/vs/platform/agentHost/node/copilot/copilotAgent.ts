@@ -1778,6 +1778,8 @@ export class CopilotAgent extends Disposable implements IAgent {
 	private readonly _readOnlyChatInputErrors = new Map<string, ErrorInfo>();
 	/** Live session -> the turn whose `prepareTurn` launched it; dropped with the session. */
 	private readonly _preparedTurnLaunches = new WeakMap<CopilotAgentSession, string>();
+	/** Each session's latest queued GitHub token update, which its next turn waits for. */
+	private readonly _githubReconciles = new WeakMap<CopilotAgentSession, Promise<void>>();
 	/** Chats an import is resuming, whose launch keeps the permission mode the runtime restored. */
 	private readonly _chatsKeepingRestoredPermissionMode = new Set<string>();
 	/**
@@ -2244,7 +2246,7 @@ export class CopilotAgent extends Disposable implements IAgent {
 		const credentials = this._githubCredentials.forSession();
 		return {
 			githubCredentials: this._getEnterpriseHost() && !scoped?.workspace
-				? CopilotGitHubSessionCredentials.fromClientAuthentication(credentials.token)
+				? CopilotGitHubSessionCredentials.fromClientAuthentication(credentials.token, this._clientStartupAuthentication?.enterpriseHost === this._getEnterpriseHost() ? this._clientStartupAuthentication?.token : undefined)
 				: credentials,
 			internalAccount: () => this._resolveInternalAccount(credentials.token),
 		};
@@ -4973,7 +4975,6 @@ export class CopilotAgent extends Disposable implements IAgent {
 			void this._scheduleModelRefresh();
 			return;
 		}
-		const host = this._getGitHubHostUri();
 		const clientAuthenticationReason = this._getEnterpriseHost() !== undefined
 			? 'GitHub Enterprise authentication updated'
 			: undefined;
@@ -4983,22 +4984,7 @@ export class CopilotAgent extends Disposable implements IAgent {
 		try {
 			if (!tokenProviderModeChanged && !useClientAuthentication) {
 				for (const session of this._allLiveSessions()) {
-					// Provider-backed SDK sessions receive this token through their registered callback.
-					if (!session.usesStaticGitHubToken) {
-						continue;
-					}
-					try {
-						const result = await session.updateGitHubCredentials(host, token);
-						if (!result.success) {
-							restartRequired = true;
-							this._logService.warn(`[Copilot:${session.sessionId}] GitHub credential update was rejected; scheduling a safe CopilotClient restart`);
-						} else if (result.copilotUserResolved === false) {
-							this._logService.warn(`[Copilot:${session.sessionId}] GitHub credentials were updated, but Copilot user metadata could not be resolved; plan, quota, and billing metadata may be degraded. Reauthenticate to restore it.`);
-						}
-					} catch (error) {
-						restartRequired = true;
-						this._logService.warn(`[Copilot:${session.sessionId}] Failed to update GitHub credentials; scheduling a safe CopilotClient restart: ${getErrorMessage(error)}`);
-					}
+					restartRequired = await this._reconcileSessionGitHubToken(session, token) || restartRequired;
 				}
 			}
 		} finally {
@@ -5018,6 +5004,55 @@ export class CopilotAgent extends Disposable implements IAgent {
 		if (!useClientAuthentication || !restartWillRefreshModels) {
 			void this._scheduleModelRefresh();
 		}
+	}
+
+	/** Gives a live session that runs on the agent's GitHub token the current one. Returns whether the client must restart. */
+	private async _reconcileSessionGitHubToken(session: CopilotAgentSession, token: string | undefined): Promise<boolean> {
+		// Provider-backed SDK sessions receive this token through their registered callback.
+		if (!token || !session.usesStaticGitHubToken || this._getEnterpriseHost() !== undefined || session.heldGitHubToken === token) {
+			return false;
+		}
+		try {
+			const result = await session.updateGitHubCredentials(this._getGitHubHostUri(), token);
+			if (!result.success) {
+				this._logService.warn(`[Copilot:${session.sessionId}] GitHub credential update was rejected; scheduling a safe CopilotClient restart`);
+				return true;
+			}
+			if (result.copilotUserResolved === false) {
+				this._logService.warn(`[Copilot:${session.sessionId}] GitHub credentials were updated, but Copilot user metadata could not be resolved; plan, quota, and billing metadata may be degraded. Reauthenticate to restore it.`);
+			}
+		} catch (error) {
+			this._logService.warn(`[Copilot:${session.sessionId}] Failed to update GitHub credentials; scheduling a safe CopilotClient restart: ${getErrorMessage(error)}`);
+			return true;
+		}
+		return false;
+	}
+
+	/** Gives a session the token it missed while it launched, once the sign-ins queued before have run. */
+	private _queueGitHubReconcile(session: CopilotAgentSession): void {
+		if (!session.usesStaticGitHubToken) {
+			return;
+		}
+		const isCurrent = () => !this._shutdownPromise && this._isOwningClient(session.launchClient, session) && this._chatEntriesBySdkId.get(session.sessionId)?.chatSession === session;
+		this._githubReconciles.set(session, this._authenticationSequencer.queue(async () => {
+			if (isCurrent() && await this._reconcileSessionGitHubToken(session, this._githubCredentials.token) && isCurrent()) {
+				await this._requestClientRestart('GitHub credential update failed');
+			}
+		}).catch(error => this._logService.warn(`[Copilot:${session.sessionId}] Failed to reconcile GitHub credentials: ${getErrorMessage(error)}`)));
+	}
+
+	/** Waits for the session's queued GitHub token update. One that failed restarted the runtime, so the turn then runs on the chat's session resolved again. */
+	private async _afterGitHubReconcile(current: IResolvedCopilotChatContext, entry: CopilotAgentSession, token: CancellationToken, workingDirectories?: readonly URI[], stageRecorder?: IAgentProviderSendStageRecorder, operationContext?: URI | IAgentChatContext): Promise<CopilotAgentSession> {
+		await raceCancellationError(this._githubReconciles.get(entry) ?? Promise.resolve(), token);
+		if (!entry.isDisposed) {
+			return entry;
+		}
+		const replacement = await this._ensureResolvedChatSession({ ...current, target: undefined }, workingDirectories, stageRecorder, token, operationContext);
+		if (!replacement) {
+			throw new Error(`[Copilot] Couldn't resolve chat ${current.chat.toString()} again after its runtime restarted`);
+		}
+		await this._assertTurnWorkingDirectory(current, replacement);
+		return replacement;
 	}
 
 	private _handleCopilotSessionAuthRequired(credentialInvalid = true): void {
@@ -8289,6 +8324,7 @@ export class CopilotAgent extends Disposable implements IAgent {
 			if (entry !== cachedEntry) {
 				await this._assertTurnWorkingDirectory(current, entry);
 			}
+			entry = await this._afterGitHubReconcile(current, entry, token);
 			if (token.isCancellationRequested) {
 				throw new CancellationError();
 			}
@@ -10462,6 +10498,7 @@ export class CopilotAgent extends Disposable implements IAgent {
 			if (entry !== current.target) {
 				await this._assertTurnWorkingDirectory(current, entry);
 			}
+			entry = await this._afterGitHubReconcile(current, entry, token, workingDirectories, stageRecorder, operationContext);
 			if (token.isCancellationRequested) {
 				throw new CancellationError();
 			}
@@ -10557,10 +10594,11 @@ export class CopilotAgent extends Disposable implements IAgent {
 		await this._destroyLiveSession(entry, true);
 		this._persistedChatHistory.delete(current.chatKey);
 		this._modelRouterGuidance.historyChangedElsewhere(current.chatKey);
-		const resumed = await this._ensureResolvedChatSession({ ...current, target: undefined }, turn.workingDirectories, turn.stageRecorder, token, turn.operationContext);
-		if (!resumed) {
+		const reloaded = await this._ensureResolvedChatSession({ ...current, target: undefined }, turn.workingDirectories, turn.stageRecorder, token, turn.operationContext);
+		if (!reloaded) {
 			throw new Error(`[Copilot] Couldn't reload session ${sdkSessionId} to take it over`);
 		}
+		const resumed = await this._afterGitHubReconcile(current, reloaded, token, turn.workingDirectories, turn.stageRecorder, turn.operationContext);
 		if (selection) {
 			await this._applyModelSelection(current, resumed, selection, token);
 		}
@@ -12531,6 +12569,7 @@ export class CopilotAgent extends Disposable implements IAgent {
 				customizationDirectory,
 				clientSnapshot: launchPlan.snapshot,
 				onHistoryRewritten: () => this._modelRouterGuidance.historyRewritten(chatKey),
+				onDidAttachWrapper: () => this._queueGitHubReconcile(agentSession),
 				// An ephemeral session does none of the chat's work and is sent no note.
 				onHostInstructionsDelivered: launchPlan.isEphemeral ? undefined : () => {
 					if (this._modelRouterGuidance.noteDelivered(chatKey)) {
@@ -12715,10 +12754,13 @@ export class CopilotAgent extends Disposable implements IAgent {
 		this._chatEntriesBySdkId.set(session.sessionId, entry);
 	}
 
+	private _isOwningClient(client: CopilotSessionLaunchPlan['client'], session: CopilotAgentSession): boolean {
+		return this._usesScopedClient(session) ? this._scopedClients.get(session.chatChannelUri.toString())?.client === client : this._client === client;
+	}
+
 	/** Rejects a session initialized by a client that was stopped or replaced during launch. */
 	private _throwIfClientReplaced(client: CopilotSessionLaunchPlan['client'], agentSession: CopilotAgentSession): void {
-		const scoped = this._usesScopedClient(agentSession);
-		if (this._shutdownPromise || !scoped && this._client !== client || scoped && this._scopedClients.get(agentSession.chatChannelUri.toString())?.client !== client) {
+		if (this._shutdownPromise || !this._isOwningClient(client, agentSession)) {
 			agentSession.dispose();
 			throw new CancellationError();
 		}
@@ -12804,6 +12846,7 @@ export class CopilotAgent extends Disposable implements IAgent {
 			}
 			runtimePluginsListener.dispose();
 			register();
+			this._queueGitHubReconcile(session);
 			const changeBeforeRegistration = this._projectExtensionLaunchPolicy.trustChangeSince(reconciledTrustState);
 			if (session.canvasRuntimeEnabled && changeBeforeRegistration) {
 				try {

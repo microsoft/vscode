@@ -2,12 +2,12 @@
   "name": "code-oss-dev",
   "version": "1.152.0",
   "packageManager": "pnpm@12.26.0",
-  "distro": "5b99643927e0f824c4a9910634a94cf57835fdcf",
+  "distro": "68e9372622ada6bf0eae5004d8039dde8e497a13",
   "nativeBuild": {
     "runtime": "electron",
-    "target": "45.7.0",
+    "target": "45.8.2",
     "disturl": "https://electronjs.org/headers",
-    "msBuildId": "16349625",
+    "msBuildId": "16369607",
     "buildFromSource": true
   },
   "author": {
@@ -134,7 +134,7 @@
     "@vscode/native-watchdog": "^1.4.6",
     "@vscode/os-proxy-resolver": "^0.4.0",
     "@vscode/policy-watcher": "^1.7.0",
-    "@vscode/proxy-agent": "^0.47.0",
+    "@vscode/proxy-agent": "^0.48.0",
     "@vscode/ripgrep-universal": "^1.18.0",
     "@vscode/sandbox-runtime": "0.0.1",
     "@vscode/spdlog": "^0.15.8",

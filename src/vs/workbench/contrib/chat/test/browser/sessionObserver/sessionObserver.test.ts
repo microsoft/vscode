@@ -11,8 +11,10 @@ import { IChatSuggestedRequestResolution, IChatInputAnswerSurface, IChatInputSug
 import { Emitter, Event } from '../../../../../../base/common/event.js';
 import { CancellationToken } from '../../../../../../base/common/cancellation.js';
 import { Schemas } from '../../../../../../base/common/network.js';
+import { CoreNavigationCommands } from '../../../../../../editor/browser/coreCommands.js';
 import { InlineCompletionEndOfLifeReasonKind, InlineCompletionTriggerKind } from '../../../../../../editor/common/languages.js';
 import { LanguageFeaturesService } from '../../../../../../editor/common/services/languageFeaturesService.js';
+import { withAsyncTestCodeEditorAndInlineCompletionsModel } from '../../../../../../editor/contrib/inlineCompletions/test/browser/utils.js';
 import { createTextModel } from '../../../../../../editor/test/common/testTextModel.js';
 import { TestConfigurationService } from '../../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { ConfigurationTarget } from '../../../../../../platform/configuration/common/configuration.js';
@@ -493,6 +495,50 @@ suite('chatSessionObserver', () => {
 		assert.strictEqual(await provide(), undefined);
 		noId.submit([], 'Answer');
 		assert.strictEqual((await provide())?.insertText, 'Follow up');
+	});
+
+	test('input suggestions: selecting and deleting a typed prefix never blanks the suggestion', async () => {
+		const session = URI.parse('agent-host-copilotcli:/select-all');
+		const { service, input, provider } = suggestionHarness(session);
+		service.setSuggestion(session, { id: 'r1', text: 'can you run the tests?' });
+
+		await withAsyncTestCodeEditorAndInlineCompletionsModel(input, { fakeClock: true, provider }, async ({ editor, model, context }) => {
+			await model.trigger();
+			context.keyboardType('can yo');
+			await timeout(1000);
+			editor.runCommand(CoreNavigationCommands.SelectAll);
+			context.cursorRight();
+			editor.runCommand(CoreNavigationCommands.SelectAll);
+			context.leftDelete();
+			await timeout(1000);
+
+			assert.deepStrictEqual(context.getAndClearViewStates(), [
+				'',
+				'[can you run the tests?]',
+				'can yo[u run the tests?]',
+				'[can you run the tests?]',
+			]);
+		});
+	});
+
+	test('input suggestions: clearing a partially accepted reply does not bring it back', async () => {
+		const session = URI.parse('agent-host-copilotcli:/partial-accept');
+		const { service, input, provider } = suggestionHarness(session);
+		service.setSuggestion(session, { id: 'r1', text: 'Run the tests' });
+
+		await withAsyncTestCodeEditorAndInlineCompletionsModel(input, { fakeClock: true, provider }, async ({ editor, model, context }) => {
+			await model.trigger();
+			await model.acceptNextWord();
+			const accepted = input.getValue();
+			editor.runCommand(CoreNavigationCommands.SelectAll);
+			context.getAndClearViewStates();
+			context.leftDelete();
+			await timeout(1000);
+
+			assert.deepStrictEqual({ accepted, cleared: input.getValue(), updates: context.getAndClearViewStates() }, {
+				accepted: 'Run', cleared: '', updates: [],
+			});
+		});
 	});
 
 	test('input suggestions: only Esc dismisses it, for good; only a newer one shows again', async () => {

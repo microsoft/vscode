@@ -1354,7 +1354,7 @@ export class ChatViewPane extends ViewPane implements IViewWelcomeDelegate {
 
 	override createActionViewItem(action: IAction, options?: IDropdownMenuActionViewItemOptions): IActionViewItem | undefined {
 		if (action.id === AICustomizationManagementCommands.OpenEditor && action instanceof MenuItemAction) {
-			return this.instantiationService.createInstance(ChatCustomizationsActionViewItem, action, options, this.instantiationService.createInstance(ChatCustomizationsHover), 'chatToolbar', this.customizationMigrationsAvailable, false, undefined);
+			return this.instantiationService.createInstance(ChatCustomizationsActionViewItem, action, options, this.instantiationService.createInstance(ChatCustomizationsHover), 'chatToolbar', this.customizationMigrationsAvailable, undefined);
 		}
 		return this.sessionsControl?.createActionViewItem?.(action, options, this.titleFitsWidths()) ?? super.createActionViewItem(action, options);
 	}
@@ -2209,15 +2209,12 @@ export class ChatViewPane extends ViewPane implements IViewWelcomeDelegate {
 			reservedChatWidgetHeight = sessionsOnly ? 0 : Math.max(ChatViewPane.MIN_CHAT_WIDGET_HEIGHT, this._widget?.input?.height.get() ?? 0);
 			availableSessionsHeight -= reservedChatWidgetHeight;
 
-			// With content in the center of the empty chat, the Chat view's own list only takes the height of its rows,
-			// so the content centers on the whole view, but it keeps some rows when the view is short. A provided list
-			// takes the height it gets
+			// Fit the built-in list to its rows, leaving room for the filter message when there are no rows.
 			const welcomeContentHeight = this._widget?.welcomeContentHeight.get() ?? 0;
-			const sessionsContentHeight = this.agentSessionsControl?.contentHeight ?? 0;
-			if (welcomeContentHeight > 0 && sessionsContentHeight > 0) {
+			if (!sessionsOnly && welcomeContentHeight > 0 && this.agentSessionsControl) {
 				availableSessionsHeight = Math.min(
 					availableSessionsHeight,
-					sessionsContentHeight,
+					this.agentSessionsControl.contentHeight || ChatViewPane.MIN_SESSIONS_HEIGHT_WITH_WELCOME_CONTENT,
 					Math.max(ChatViewPane.MIN_SESSIONS_HEIGHT_WITH_WELCOME_CONTENT, availableSessionsHeight - welcomeContentHeight - ChatViewPane.WELCOME_CONTENT_PADDING)
 				);
 			}

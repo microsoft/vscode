@@ -119,6 +119,46 @@ suite('git smoke test', function () {
 		}
 	});
 
+	for (const untrackedChanges of ['mixed', 'separate']) {
+		test(`updates the resource group menu contexts when staging and unstaging a file (untrackedChanges: ${untrackedChanges})`, async function () {
+			const config = workspace.getConfiguration('git');
+			const previous = config.inspect<string>('untrackedChanges')?.globalValue;
+			const { indexGroup, workingTreeGroup, untrackedGroup } = getModel().getRepository(repository.rootUri)!.sourceControl;
+			const read = () => ({
+				index: indexGroup.contextValue,
+				workingTree: workingTreeGroup.contextValue,
+				untracked: untrackedGroup.resourceStates.length
+			});
+			const newFile = file('group-context.txt');
+
+			try {
+				await config.update('untrackedChanges', untrackedChanges, ConfigurationTarget.Global);
+				await repository.status();
+				const initial = read();
+				await fs.promises.writeFile(newFile, 'new file');
+				await repository.status();
+				const created = read();
+				await repository.add([newFile]);
+				const staged = read();
+				await repository.revert([newFile]);
+				const unstaged = read();
+
+				const empty = { index: 'gitEmpty', workingTree: 'gitEmpty', untracked: 0 };
+				const pending = untrackedChanges === 'mixed' ? { ...empty, workingTree: 'gitNonEmpty' } : { ...empty, untracked: 1 };
+				assert.deepStrictEqual({ initial, created, staged, unstaged }, {
+					initial: empty,
+					created: pending,
+					staged: { ...empty, index: 'gitNonEmpty' },
+					unstaged: pending
+				});
+			} finally {
+				await config.update('untrackedChanges', previous, ConfigurationTarget.Global);
+				await fs.promises.rm(newFile, { force: true });
+				await repository.status();
+			}
+		});
+	}
+
 	test('reflects working tree changes', async function () {
 		await commands.executeCommand('workbench.view.scm');
 
@@ -197,6 +237,74 @@ suite('git smoke test', function () {
 
 		assert.strictEqual(repository.state.workingTreeChanges.length, 0);
 		assert.strictEqual(repository.state.indexChanges.length, 0);
+	});
+
+	suite('staging merge changes', () => {
+		const markers = '<<<<<<< HEAD\nours\n=======\ntheirs\n>>>>>>> branch\n';
+
+		function addConflict(name: string, stages: number[], contents: string) {
+			fs.writeFileSync(file(name), contents);
+			const blob = cp.execFileSync('git', ['hash-object', '-w', name], { cwd, encoding: 'utf8' }).trim();
+			const input = stages.map(stage => `100644 ${blob} ${stage}\t${name}\n`).join('');
+			cp.execSync('git update-index --index-info', { cwd, input });
+		}
+
+		for (const [side, stage] of [['us', 2], ['them', 3]] as const) {
+			test(`confirms the path for a file added by ${side} and leaves it unmerged on cancel`, async () => {
+				fs.mkdirSync(file('new'), { recursive: true });
+				const warning = sinon.stub(window, 'showWarningMessage').resolves(undefined);
+				try {
+					addConflict('new/x.py', [stage], 'print(42)\n');
+					await repository.status();
+					const resource = getModel().getRepository(repository.rootUri)!.mergeChanges[0];
+					const index = cp.execSync('git ls-files --stage', { cwd, encoding: 'utf8' });
+
+					await commands.executeCommand('git.stage', resource);
+					await commands.executeCommand('git.stageAllMerge', repository.rootUri);
+					fs.writeFileSync(file('new/x.py'), markers);
+					await commands.executeCommand('git.stage', resource);
+
+					const expectedPath = workspace.asRelativePath(uri('new/x.py'));
+					const prompt = [`Stage "${expectedPath}" to accept this path and mark the conflict as resolved?`, { modal: true }, 'Yes'];
+					assert.deepStrictEqual({
+						warnings: warning.getCalls().map(call => call.args),
+						index: cp.execSync('git ls-files --stage', { cwd, encoding: 'utf8' })
+					}, { warnings: [prompt, prompt, prompt], index });
+				} finally {
+					warning.restore();
+					cp.execSync('git rm -f -- new/x.py', { cwd });
+					await repository.status();
+				}
+			});
+		}
+
+		test('keeps the merge warning for ordinary conflicts and mixed selections', async () => {
+			const warning = sinon.stub(window, 'showWarningMessage').resolves(undefined);
+			try {
+				addConflict('added.txt', [2], 'added\n');
+				addConflict('both.txt', [2, 3], markers);
+				addConflict('modified.txt', [1, 2, 3], markers);
+				await repository.status();
+				const [added, bothAdded, modified] = getModel().getRepository(repository.rootUri)!.mergeChanges;
+
+				await commands.executeCommand('git.stage', bothAdded);
+				await commands.executeCommand('git.stage', modified);
+				await commands.executeCommand('git.stage', added, modified);
+				fs.writeFileSync(file('modified.txt'), 'resolved\n');
+				await commands.executeCommand('git.stage', added, modified);
+
+				assert.deepStrictEqual(warning.getCalls().map(call => call.args[0]), [
+					'Are you sure you want to stage both.txt with merge conflicts?',
+					'Are you sure you want to stage modified.txt with merge conflicts?',
+					'Are you sure you want to stage 2 files with merge conflicts?',
+					'Are you sure you want to stage added.txt with merge conflicts?'
+				]);
+			} finally {
+				warning.restore();
+				cp.execSync('git rm -f -- added.txt both.txt modified.txt', { cwd });
+				await repository.status();
+			}
+		});
 	});
 
 	test('Commit & Push finishes without waiting for a response to the no-remotes warning', async function () {

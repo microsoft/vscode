@@ -18431,11 +18431,13 @@ suite('LocalAgentHostSessionsProvider', () => {
 		// Providers such as Codex reject those calls with AuthRequired before the
 		// first auth pass settles.
 		assert.deepStrictEqual({
+			draftConfigPending: provider.isDraftSessionConfigurationPending(session.sessionId),
 			loading: session.loading.get(),
 			createdSessions: agentHost.createdSessionUris.length,
 			resolveRequests: agentHost.resolveSessionConfigRequests.length,
 			config: provider.getSessionConfig(session.sessionId, session.mainChat.get().resource),
 		}, {
+			draftConfigPending: true,
 			loading: true,
 			createdSessions: 0,
 			resolveRequests: 0,
@@ -18446,11 +18448,13 @@ suite('LocalAgentHostSessionsProvider', () => {
 		await waitForSessionConfig(provider, session, () => !provider.isSessionConfigResolving(session.sessionId, session.mainChat.get().resource).get());
 
 		assert.deepStrictEqual({
+			draftConfigPending: provider.isDraftSessionConfigurationPending(session.sessionId),
 			loading: session.loading.get(),
 			createdSessions: agentHost.createdSessionUris.length,
 			resolveRequests: agentHost.resolveSessionConfigRequests.length,
 			config: provider.getSessionConfig(session.sessionId, session.mainChat.get().resource),
 		}, {
+			draftConfigPending: false,
 			loading: false,
 			createdSessions: 1,
 			resolveRequests: 1,
