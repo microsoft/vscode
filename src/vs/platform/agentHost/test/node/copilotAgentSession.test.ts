@@ -15445,6 +15445,11 @@ suite('CopilotAgentSession', () => {
 				entries: [{ kind: 'system', id: 'root-file', label: 'root.ts', tokens: 12, parentId: undefined, attributes: undefined }],
 				compactions: { count: 0 },
 			};
+			const expectedContextAttribution = {
+				totalTokens: contextAttribution.totalTokens,
+				entries: contextAttribution.entries,
+				compactions: contextAttribution.compactions,
+			};
 			mockSession.contextAttributionResult = { contextAttribution };
 			session.resetTurnState('turn-root');
 			mockSession.fire('assistant.usage', {
@@ -15466,7 +15471,7 @@ suite('CopilotAgentSession', () => {
 
 			const latestRootUsage = getActions(signals).filter(action => action.type === ActionType.ChatUsage && action.turnId === 'turn-root').at(-1);
 			assert.ok(latestRootUsage?.type === ActionType.ChatUsage);
-			assert.deepStrictEqual(readUsageInfoMeta(latestRootUsage.usage).contextAttribution, contextAttribution);
+			assert.deepStrictEqual(readUsageInfoMeta(latestRootUsage.usage).contextAttribution, expectedContextAttribution);
 		});
 	}
 
@@ -15491,6 +15496,11 @@ suite('CopilotAgentSession', () => {
 			},
 			entries: [{ kind: 'system', id: 'root-file', label: 'root.ts', tokens: 12, parentId: undefined, attributes: undefined }],
 			compactions: { count: 0 },
+		};
+		const expectedContextAttribution = {
+			totalTokens: contextAttribution.totalTokens,
+			entries: contextAttribution.entries,
+			compactions: contextAttribution.compactions,
 		};
 		mockSession.contextAttributionResult = { contextAttribution };
 		const attributionRead = new DeferredPromise<void>();
@@ -15525,7 +15535,7 @@ suite('CopilotAgentSession', () => {
 
 		const latestRootUsage = getActions(signals).filter(action => action.type === ActionType.ChatUsage && action.turnId === 'turn-root').at(-1);
 		assert.ok(latestRootUsage?.type === ActionType.ChatUsage);
-		assert.deepStrictEqual(readUsageInfoMeta(latestRootUsage.usage).contextAttribution, contextAttribution);
+		assert.deepStrictEqual(readUsageInfoMeta(latestRootUsage.usage).contextAttribution, expectedContextAttribution);
 		assert.deepStrictEqual(readUsageInfoMeta(latestRootUsage.usage).turnTokenTotals, [
 			{ model: 'claude-opus-4.8', inputTokens: 10, cachedTokens: 0, outputTokens: 2 },
 			{ model: 'gpt-5.5', inputTokens: 5, cachedTokens: 0, outputTokens: 1 },
