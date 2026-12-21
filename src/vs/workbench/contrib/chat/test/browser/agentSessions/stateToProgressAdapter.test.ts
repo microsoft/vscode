@@ -6945,7 +6945,6 @@ suite('stateToProgressAdapter', () => {
 			assert.strictEqual(usageInfoToChatUsage({ inputTokens: 30, outputTokens: 40 })?.modelTotals, undefined);
 		});
 
-
 		test('keeps inclusive token totals visible without treating them as context counters', () => {
 			const turnTokenTotals = [{ model: 'child-model', inputTokens: 100, cachedTokens: 0, outputTokens: 5 }];
 			const usage = usageInfoToChatUsage({ _meta: { turnTokenTotals } });
