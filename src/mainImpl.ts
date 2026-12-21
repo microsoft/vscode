@@ -356,7 +356,7 @@ function configureCommandlineSwitchesSync(cliArgs: NativeParsedArgs) {
 	});
 
 	// On Linux, --disable-gpu alone still lets Chromium load VA-API drivers at startup (#204159).
-	if (process.platform === 'linux' && app.commandLine.hasSwitch('disable-gpu') && !app.commandLine.hasSwitch('disable-accelerated-video-decode')) {
+	if (process.platform === 'linux' && app.commandLine.hasSwitch('disable-gpu')) {
 		app.commandLine.appendSwitch('disable-accelerated-video-decode');
 	}
 
