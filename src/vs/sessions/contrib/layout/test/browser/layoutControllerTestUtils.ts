@@ -8,6 +8,7 @@ import { DisposableStore, IDisposable, toDisposable } from '../../../../../base/
 import { IDimension } from '../../../../../base/browser/dom.js';
 import { constObservable, derived, IObservable, ISettableObservable, observableValue } from '../../../../../base/common/observable.js';
 import { URI } from '../../../../../base/common/uri.js';
+import { mainWindow } from '../../../../../base/browser/window.js';
 import { isEqual } from '../../../../../base/common/resources.js';
 import { mock } from '../../../../../base/test/common/mock.js';
 import { IChatWindowService } from '../../../../../workbench/contrib/chatWindow/browser/chatWindow.js';
@@ -21,7 +22,7 @@ import { IStorageService, StorageScope } from '../../../../../platform/storage/c
 import { ITelemetryService } from '../../../../../platform/telemetry/common/telemetry.js';
 import { IWorkspace, IWorkspaceContextService } from '../../../../../platform/workspace/common/workspace.js';
 import { IViewContainerModel, IViewDescriptorService, ViewContainer, ViewContainerLocation } from '../../../../../workbench/common/views.js';
-import { ICloseEditorOptions, IEditorGroup, IEditorGroupContextKeyProvider, IEditorGroupsService, IEditorReplacement, IEditorWorkingSet } from '../../../../../workbench/services/editor/common/editorGroupsService.js';
+import { EditorWorkingSetScope, ICloseEditorOptions, IEditorGroup, IEditorGroupContextKeyProvider, IEditorGroupsService, IEditorPart, IEditorReplacement, IEditorWorkingSet, IEditorWorkingSetOptions, IEditorWorkingSetScopeOptions } from '../../../../../workbench/services/editor/common/editorGroupsService.js';
 import { IEditorsChangeEvent, IEditorService } from '../../../../../workbench/services/editor/common/editorService.js';
 import { IResolvedUntitledTextEditorModel, IUntitledTextEditorModel } from '../../../../../workbench/services/untitled/common/untitledTextEditorModel.js';
 import { IUntitledTextEditorService } from '../../../../../workbench/services/untitled/common/untitledTextEditorService.js';
@@ -302,7 +303,12 @@ export interface ITestLayoutHarness {
 	editorGroupsHaveContent: boolean;
 	/** Records every `applyWorkingSet` call made by the controller. */
 	applyWorkingSetCalls: (IEditorWorkingSet | 'empty')[];
+	applyWorkingSetScopes: (EditorWorkingSetScope | undefined)[];
 	saveWorkingSetCalls: string[];
+	saveWorkingSetScopes: (EditorWorkingSetScope | undefined)[];
+	/** Editors in a non-main group (e.g. a floating auxiliary window). */
+	externalGroupEditors: EditorInput[];
+	additionalEditorParts: IEditorPart[];
 	/** Untitled editors bound to a file path and their text; reverting one removes it from the active group. */
 	untitledWithPath: { readonly resource: URI; readonly content: string }[];
 	revertedUntitledResources: URI[];
@@ -431,7 +437,11 @@ export function createTestHarness(store: DisposableStore, options: ICreateOption
 		activeEditorInput: undefined,
 		editorGroupsHaveContent: true,
 		applyWorkingSetCalls: [],
+		applyWorkingSetScopes: [],
 		saveWorkingSetCalls: [],
+		saveWorkingSetScopes: [],
+		externalGroupEditors: [],
+		additionalEditorParts: [],
 		untitledWithPath: [],
 		revertedUntitledResources: [],
 		deleteWorkingSetCalls: [],
@@ -847,24 +857,39 @@ export function createTestHarness(store: DisposableStore, options: ICreateOption
 
 	instaService.stub(IEditorGroupsService, new class extends mock<IEditorGroupsService>() {
 		override get mainPart() {
-			const groups = this.groups;
+			const mainGroup = {
+				id: 1,
+				isEmpty: !harness.editorGroupsHaveContent,
+				editors: harness.activeGroupEditors,
+				onWillCloseEditor: harness.onWillCloseEditor.event,
+			};
 			return new class extends mock<IEditorGroupsService['mainPart']>() {
-				override get groups() { return groups; }
+				override readonly windowId = mainWindow.vscodeWindowId;
+				override get groups() { return [mainGroup] as unknown as IEditorGroupsService['groups']; }
 				override get activeGroup() { return testActiveGroup; }
 				override getGroup(id: number) { return id === testActiveGroup.id ? testActiveGroup : undefined; }
 				override readonly onDidAddGroup = Event.None;
 			};
 		}
-		override get groups() {
-			return [{
-				id: 1,
-				isEmpty: !harness.editorGroupsHaveContent,
-				editors: harness.activeGroupEditors,
-				onWillCloseEditor: harness.onWillCloseEditor.event,
-			}] as unknown as IEditorGroupsService['groups'];
+		override get parts() {
+			const parts: IEditorPart[] = [this.mainPart, ...harness.additionalEditorParts];
+			if (harness.externalGroupEditors.length > 0) {
+				parts.push(new class extends mock<IEditorPart>() {
+					override readonly windowId = mainWindow.vscodeWindowId + 1;
+					override readonly groups = [new class extends mock<IEditorGroup>() {
+						override readonly id = 2;
+						override readonly editors = harness.externalGroupEditors;
+					}()];
+				}());
+			}
+			return parts;
 		}
-		override saveWorkingSet(name: string): IEditorWorkingSet {
+		override get groups() {
+			return this.parts.flatMap(part => part.groups);
+		}
+		override saveWorkingSet(name: string, options?: IEditorWorkingSetScopeOptions): IEditorWorkingSet {
 			harness.saveWorkingSetCalls.push(name);
+			harness.saveWorkingSetScopes.push(options?.scope);
 			const resources = harness.activeGroupEditors.map(editor => editor.resource).filter((resource): resource is URI => resource !== undefined);
 			workingSetContents.set(name, { resources, activeResource: harness.activeEditorInput?.resource });
 			return { id: name, name };
@@ -877,8 +902,9 @@ export function createTestHarness(store: DisposableStore, options: ICreateOption
 			const editors = contents.resources.map(resource => store.add(new TestStubEditorInput(resource)));
 			return { editors, activeEditor: editors.find(editor => isEqual(editor.resource, contents.activeResource)), dispose: () => editors.forEach(editor => editor.dispose()) };
 		}
-		override async applyWorkingSet(workingSet: IEditorWorkingSet | 'empty') {
+		override async applyWorkingSet(workingSet: IEditorWorkingSet | 'empty', options?: IEditorWorkingSetOptions) {
 			harness.applyWorkingSetCalls.push(workingSet);
+			harness.applyWorkingSetScopes.push(options?.scope);
 			const contents = workingSet === 'empty' ? { resources: [], activeResource: undefined } : workingSetContents.get(workingSet.id);
 			if (contents) {
 				harness.activeGroupEditors = contents.resources.map(resource => store.add(new TestStubEditorInput(resource)));

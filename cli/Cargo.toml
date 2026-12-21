@@ -12,7 +12,7 @@ path = "src/lib.rs"
 name = "code"
 
 [dependencies]
-futures = "0.3.28"
+futures = { version = "0.3.28", default-features = false, features = ["std"] }
 clap = { version = "4.3.0", features = ["derive", "env"] }
 reqwest = { version = "0.13", default-features = false, features = ["json", "stream", "native-tls"] }
 tokio = { version = "1.52", features = ["fs", "io-util", "io-std", "macros", "net", "process", "rt", "rt-multi-thread", "signal", "sync", "time"] }

@@ -75,7 +75,7 @@ test('build installs, native packaging and runtime downloads only receive the re
 	assert.deepStrictEqual(violations, []);
 });
 
-test('GitHub workflows keep the job token out of build-only installs and Playwright downloads', async () => {
+test('GitHub workflows keep the job token out of build-only and script-free installs, Playwright downloads and telemetry extraction', async () => {
 	const root = new URL('../../../.github/workflows/', import.meta.url);
 	const violations = new Set<string>();
 	for (const file of await readdir(root)) {
@@ -88,8 +88,10 @@ test('GitHub workflows keep the job token out of build-only installs and Playwri
 			if (typeof step.run !== 'string' || !env?.GITHUB_TOKEN) {
 				return;
 			}
-			const install = step['working-directory'] === 'build' && step.run.includes('pnpm install');
-			if (install || step.run.includes('playwright-install') || env.DOWNLOAD_SCRIPT === 'playwright-install') {
+			const install = step.run.includes('pnpm install') && (step['working-directory'] === 'build'
+				// pnpm itself never reads the token, only the install scripts of the packages do
+				|| step.run.includes('--ignore-scripts'));
+			if (install || step.run.includes('playwright-install') || env.DOWNLOAD_SCRIPT === 'playwright-install' || step.run.includes('extract-telemetry.ts')) {
 				violations.add(`${file}: ${step.name}`);
 			}
 		});
