@@ -7,6 +7,7 @@ import * as nls from '../../../../nls.js';
 import { isWindows, OperatingSystem, OS } from '../../../../base/common/platform.js';
 import { extname, basename, isAbsolute } from '../../../../base/common/path.js';
 import * as resources from '../../../../base/common/resources.js';
+import { hasKey, isEmptyObject, isObject } from '../../../../base/common/types.js';
 import { URI } from '../../../../base/common/uri.js';
 import { toErrorMessage } from '../../../../base/common/errorMessage.js';
 import { Action } from '../../../../base/common/actions.js';
@@ -1123,7 +1124,7 @@ CommandsRegistry.registerCommand({
 	handler: uploadFileHandler
 });
 
-export const pasteFileHandler = async (accessor: ServicesAccessor, arg?: FileList | URI) => {
+export const pasteFileHandler = async (accessor: ServicesAccessor, arg?: FileList | URI | Record<string, never>, getFilePath = getPathForFile) => {
 	const clipboardService = accessor.get(IClipboardService);
 	const explorerService = accessor.get(IExplorerService);
 	const fileService = accessor.get(IFileService);
@@ -1132,10 +1133,10 @@ export const pasteFileHandler = async (accessor: ServicesAccessor, arg?: FileLis
 	const configurationService = accessor.get(IConfigurationService);
 	const uriIdentityService = accessor.get(IUriIdentityService);
 	const dialogService = accessor.get(IDialogService);
-	const hostService = accessor.get(IHostService);
 
-	// Only the context menu passes a resource. Ctrl+V already dispatches a native paste event.
-	const fromContextMenu = URI.isUri(arg);
+	// The menu passes a URI or {} on a multi-root background. Even an empty FileList is a paste event.
+	const fileList = isObject(arg) && hasKey(arg, { length: true, item: true }) ? arg : undefined;
+	const fromContextMenu = !fileList && (URI.isUri(arg) || isEmptyObject(arg));
 	if (fromContextMenu && await clipboardService.hasNativeFiles?.()) {
 		if (explorerService.hasViewFocus() && !explorerService.getEditable()) {
 			return clipboardService.triggerPaste(getActiveWindow().vscodeWindowId);
@@ -1143,14 +1144,13 @@ export const pasteFileHandler = async (accessor: ServicesAccessor, arg?: FileLis
 		return;
 	}
 
-	const fileList = fromContextMenu ? undefined : arg;
 	const context = explorerService.getContext(false);
 	const hasNativeFilesToPaste = fileList && fileList.length > 0;
 	// A previous Explorer cut must not turn files copied from another application into a move.
 	const shouldMove = pasteShouldMove && !hasNativeFilesToPaste;
 	const confirmPasteNative = hasNativeFilesToPaste && configurationService.getValue<boolean>('explorer.confirmPasteNative');
 
-	const toPaste = await getFilesToPaste(fileList, clipboardService, hostService);
+	const toPaste = await getFilesToPaste(fileList, clipboardService, getFilePath);
 
 	if (confirmPasteNative && toPaste.files.length >= 1) {
 		const message = toPaste.files.length > 1 ?
@@ -1162,7 +1162,7 @@ export const pasteFileHandler = async (accessor: ServicesAccessor, arg?: FileLis
 			}
 
 			if (toPaste.type === 'paths') {
-				const path = getPathForFile(item);
+				const path = getFilePath(item);
 				if (path) {
 					return path;
 				}
@@ -1318,16 +1318,16 @@ type FilesToPaste =
 	| { type: 'paths'; files: URI[] }
 	| { type: 'data'; files: File[] };
 
-async function getFilesToPaste(fileList: FileList | undefined, clipboardService: IClipboardService, hostService: IHostService): Promise<FilesToPaste> {
+async function getFilesToPaste(fileList: FileList | undefined, clipboardService: IClipboardService, getFilePath: typeof getPathForFile): Promise<FilesToPaste> {
 	if (fileList && fileList.length > 0) {
 		// with a `fileList` we support natively pasting file from disk from clipboard
-		const resources = [...fileList].map(file => getPathForFile(file)).filter(filePath => !!filePath && isAbsolute(filePath)).map((filePath) => URI.file(filePath!));
+		const resources = [...fileList].map(getFilePath).filter(filePath => !!filePath && isAbsolute(filePath)).map((filePath) => URI.file(filePath!));
 		if (resources.length) {
 			return { type: 'paths', files: resources, };
 		}
 
 		// Support pasting files that we can't read from disk
-		return { type: 'data', files: [...fileList].filter(file => !getPathForFile(file)) };
+		return { type: 'data', files: [...fileList].filter(file => !getFilePath(file)) };
 	} else {
 		// otherwise we fallback to reading resources from our clipboard service
 		return { type: 'paths', files: resources.distinctParents(await clipboardService.readResources(), resource => resource) };
