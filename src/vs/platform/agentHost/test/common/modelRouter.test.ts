@@ -170,7 +170,9 @@ suite('modelRouter', () => {
 			};
 			const router = parseModelRouter(file, name).router!;
 			const from = router.routes.map((route, index) => ({ ...route, from: index }));
-			const named = editModelRouter(file, name, { ...router, routes: from, fallback: 'quick' });
+			const named = editModelRouter(file, name, { ...router, routes: from, fallback: 1 });
+			// A model that is also a route's name names that route, so the route on it is written by another model it lists.
+			const shared = parseModelRouter('version: 1\ndescription: Test.\nfallback: sonnet\nroutes:\n  - name: opus\n    model: [opus, haiku]\n    when: A.\n  - model: [opus, sonnet]\n    when: B.\n', name).router!;
 			assert.deepStrictEqual({
 				byName: read('quick'),
 				// A route without a name is named by a model it lists, and known by its first.
@@ -180,15 +182,17 @@ suite('modelRouter', () => {
 				// The form writes the key over the file, and takes it out again.
 				named,
 				firstAgain: editModelRouter(named, name, { ...router, routes: from }),
-				written: writeModelRouter({ ...router, fallback: 'b' }),
+				written: writeModelRouter({ ...router, fallback: 2 }),
+				shared: [shared.fallback, parseModelRouter(writeModelRouter(shared), name).router?.fallback],
 			}, {
-				byName: 'quick',
-				byModel: 'b',
+				byName: 1,
+				byModel: 2,
 				first: 'the first',
 				unknown: ['`fallback` is the `name` of one of the routes, or the `model` of one that has no name.'],
 				named: `# Mine\nversion: 1\ndescription: Test.\nfallback: quick\nroutes: # the routes\n${routes}\n`,
 				firstAgain: file,
 				written: `version: 1\nname: r\ndescription: Test.\nfallback: b\nroutes:\n${routes}\n`,
+				shared: [1, 1],
 			});
 		});
 
@@ -599,14 +603,14 @@ suite('modelRouter', () => {
 
 		test('falls back to the route `fallback` names, and to the first usable route when that one is left out', () => {
 			const routes: IModelRouter['routes'] = [{ models: ['a'], when: 'A.' }, { models: ['b'], when: 'B.', name: 'quick' }, { models: ['gone'], when: 'C.' }];
-			const resolve = (fallback?: string) => {
+			const resolve = (fallback?: number) => {
 				const candidate = { ...router(routes), ...(fallback ? { fallback } : {}) };
 				const resolution = resolveModelRouter(candidate, [model('a'), model('b')]);
 				// As a client reads the router's row.
 				const row = readAgentModelRouterRoutesMeta({ ...model('row'), _meta: withAgentModelRouterRoutesMeta(undefined, summarizeModelRouterRoutes(candidate, resolution.routes, resolution.fallback)) });
 				return { fallback: resolution.fallback?.model.id, marked: row.map((route, index) => isAgentModelRouterFallbackRoute(row, index)), warnings: messages(resolution.diagnostics).filter(message => message.includes('fallback')) };
 			};
-			assert.deepStrictEqual({ none: resolve(), named: resolve('quick'), leftOut: resolve('gone') }, {
+			assert.deepStrictEqual({ none: resolve(), named: resolve(1), leftOut: resolve(2) }, {
 				none: { fallback: 'a', marked: [true, false], warnings: [] },
 				named: { fallback: 'b', marked: [false, true], warnings: [] },
 				leftOut: { fallback: 'a', marked: [true, false], warnings: ['Route 3 is the `fallback` and is skipped, so route 1 is used when no route clearly fits.'] },

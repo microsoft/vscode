@@ -20,7 +20,7 @@ import { equals } from '../../../../../base/common/objects.js';
 import { ThemeIcon } from '../../../../../base/common/themables.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { localize } from '../../../../../nls.js';
-import { isSameModelReference, MODEL_ROUTER_MAX_ROUTES, ModelRouterContextSize, modelRouterFallbackIndex, ModelRouterEffortLevel, ModelRouterSwitching } from '../../../../../platform/agentHost/common/modelRouter.js';
+import { isSameModelReference, MODEL_ROUTER_MAX_ROUTES, ModelRouterContextSize, ModelRouterEffortLevel, ModelRouterSwitching } from '../../../../../platform/agentHost/common/modelRouter.js';
 import { getReasoningEffortLabel, reasoningEffortLevels } from '../../../../../platform/agentHost/common/reasoningEffort.js';
 import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { IContextKey, IContextKeyService, RawContextKey } from '../../../../../platform/contextkey/common/contextkey.js';
@@ -125,7 +125,7 @@ export class ModelRouterForm extends Disposable {
 			? existing.router.routes.map((route, from) => ({ name: route.name ?? '', models: route.models, effort: route.effort, contextSize: route.contextSize, when: route.when, guidance: route.mainAgentGuidance ?? '', from }))
 			: [newRoute(this.models[0]), newRoute(this.models[1] ?? this.models[0])];
 		this.initialRoutes = [...this.routes];
-		this.fallbackRoute = this.routes[existing ? modelRouterFallbackIndex(existing.router) : 0];
+		this.fallbackRoute = this.routes[existing?.router.fallback ?? 0];
 		const title = existing ? localize('modelRouterForm.editTitle', "Edit Model Router") : localize('modelRouterForm.title', "New Model Router");
 		this.element = DOM.append(parent, $('.mcp-config-form.model-router-form', { role: 'form', 'aria-label': title }));
 		this.changedContext = ModelRouterFormChangedContext.bindTo(this._register(contextKeyService.createScoped(this.element)));

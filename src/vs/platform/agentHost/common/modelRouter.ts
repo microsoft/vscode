@@ -163,10 +163,10 @@ export interface IModelRouter {
 	/** Sent with every routing decision; empty when the file has none. */
 	readonly guidance: string;
 	/**
-	 * The route a chat runs on when none clearly fits, as {@link modelRouterRouteKey} names it.
-	 * Without it that is the first route, which a `fallback` is never read as.
+	 * The index of the route a chat runs on when none clearly fits. Without it that is the first
+	 * route, which a `fallback` is never read as.
 	 */
-	readonly fallback?: string;
+	readonly fallback?: number;
 	readonly routes: readonly IModelRouterRoute[];
 }
 
@@ -302,7 +302,7 @@ function yamlProperty([key, value]: YamlProperty): string {
 }
 
 /** The keys of a router file other than `version` and `routes`, for keys `indent` into their lines. */
-function routerProperties(draft: Omit<IModelRouterDraft, 'routes'>, indent: string): YamlProperty[] {
+function routerProperties(draft: IModelRouterDraft, indent: string): YamlProperty[] {
 	const properties: YamlProperty[] = [];
 	if (draft.name) {
 		properties.push(['name', draft.name]);
@@ -324,8 +324,9 @@ function routerProperties(draft: Omit<IModelRouterDraft, 'routes'>, indent: stri
 	if (draft.guidance) {
 		properties.push(['guidance', yamlText(draft.guidance, `${indent}  `)]);
 	}
-	if (draft.fallback) {
-		properties.push(['fallback', yamlText(draft.fallback)]);
+	const fallback = fallbackReference(draft);
+	if (fallback) {
+		properties.push(['fallback', yamlText(fallback)]);
 	}
 	return properties;
 }
@@ -369,7 +370,8 @@ const routerValues: readonly (readonly [string, (router: IModelRouter) => unknow
 	['context-size', router => router.contextSize],
 	['switching', router => router.switching],
 	['guidance', router => router.guidance],
-	['fallback', router => router.fallback],
+	// A route is named by what it is known by, which can change while its place stays.
+	['fallback', router => fallbackReference(router)],
 ];
 const routeValues: readonly (readonly [string, (route: IModelRouterRoute) => unknown])[] = [
 	['name', route => route.name],
@@ -827,17 +829,17 @@ function parseModelRouterText(content: string, fileName: string, maxBytes: numbe
 	}
 
 	const fallbackProperty = values.get('fallback');
-	let fallback: string | undefined;
+	let fallback: number | undefined;
 	if (fallbackProperty) {
 		const reference = scalar(fallbackProperty.value)?.trim();
-		const index = reference ? findRouteByKey(routes, reference) : -1;
+		const index = reference ? findFallbackRoute(routes, reference) : -1;
 		if (index === -1) {
 			// A route that could not be read has said so, and can be the one named.
 			if (routesProperty?.value.type === 'sequence' && routes.length === routesProperty.value.items.length) {
 				report.error('`fallback` is the `name` of one of the routes, or the `model` of one that has no name.', fallbackProperty.value);
 			}
 		} else if (index > 0) {
-			fallback = modelRouterRouteKey(routes[index]);
+			fallback = index;
 		}
 	}
 
@@ -883,20 +885,20 @@ export function modelRouterRouteLabel(route: Pick<IModelRouterRoute, 'name'>, in
 	return route.name ? `Route \`${route.name}\`` : `Route ${index + 1}`;
 }
 
-/** What a router's `fallback` names a route by: its name, or its first model when it has none. */
-export function modelRouterRouteKey(route: Pick<IModelRouterRoute, 'name' | 'models'>): string {
-	return route.name ?? route.models[0];
+/** The index of the route a file's `fallback` names: the one with that name, else the one without a name that lists that model. -1 when there is none. */
+function findFallbackRoute(routes: readonly Pick<IModelRouterRoute, 'name' | 'models'>[], reference: string): number {
+	const named = routes.findIndex(route => route.name === reference);
+	return named !== -1 ? named : routes.findIndex(route => !route.name && route.models.some(model => isSameModelReference(model, reference)));
 }
 
-/** The index of the route that `key` names: the one with that name, else the one without a name that lists that model. -1 when there is none. */
-function findRouteByKey(routes: readonly Pick<IModelRouterRoute, 'name' | 'models'>[], key: string): number {
-	const named = routes.findIndex(route => route.name === key);
-	return named !== -1 ? named : routes.findIndex(route => !route.name && route.models.some(model => isSameModelReference(model, key)));
-}
-
-/** The index of the route a chat runs on when none clearly fits: the one the router's `fallback` names, else the first. */
-export function modelRouterFallbackIndex(router: Pick<IModelRouter, 'fallback' | 'routes'>): number {
-	return router.fallback === undefined ? 0 : Math.max(0, findRouteByKey(router.routes, router.fallback));
+/**
+ * What a file's `fallback` names the router's fallback route by: its name, or a model it lists when it has none.
+ * A model that is also the name of a route would name that route, so another of the route's models is used.
+ * Undefined for the first route, which a file without the key falls back to.
+ */
+function fallbackReference(router: Pick<IModelRouter, 'fallback' | 'routes'>): string | undefined {
+	const route = router.fallback ? router.routes.at(router.fallback) : undefined;
+	return route && (route.name ?? route.models.find(model => !router.routes.some(other => other.name === model)) ?? route.models[0]);
 }
 
 function parseRoute(item: YamlNode, index: number, isOnlyRoute: boolean, report: IReporter): IModelRouterRoute | undefined {
@@ -1517,7 +1519,7 @@ export function resolveModelRouter(router: IModelRouter, models: readonly IAgent
 		warning(`Only ${routes.length} of this router's models ${routes.length === 1 ? 'is' : 'are'} available, so there is nothing to route between.`);
 	}
 	const usable = merged.size === 0 ? routes : routes.map(route => route.route.name || !merged.has(route.model.id) ? route : { ...route, merged: merged.get(route.model.id) });
-	const named = router.routes[modelRouterFallbackIndex(router)];
+	const named = router.routes[router.fallback ?? 0] ?? router.routes[0];
 	// A route without a name that landed on an earlier route's model is that route.
 	let fallback = usable.find(route => route.route === named || route.merged?.includes(named));
 	if (!fallback && usable.length > 0) {

@@ -15,7 +15,7 @@ import { URI } from '../../../../../base/common/uri.js';
 import { localize } from '../../../../../nls.js';
 import { ContextSizeConfigKey } from '../../../../../platform/agentHost/common/agentModelConfiguration.js';
 import { IAgentModelRouterRoute } from '../../../../../platform/agentHost/common/meta/agentModelMeta.js';
-import { editModelRouter, IModelRouter, isRoutableModel, ModelRouterContextSize, ModelRouterDiagnosticSeverity, ModelRouterEffortLevel, modelRouterFile, modelRouterNameFromDisplayName, modelRouterNameFromFileName, modelRouterNameFromModelId, modelRouterRouteKey, ModelRouterSwitching, parseModelRouter, userModelRouterFolder, writeModelRouter } from '../../../../../platform/agentHost/common/modelRouter.js';
+import { editModelRouter, IModelRouter, isRoutableModel, ModelRouterContextSize, ModelRouterDiagnosticSeverity, ModelRouterEffortLevel, modelRouterFile, modelRouterNameFromDisplayName, modelRouterNameFromFileName, modelRouterNameFromModelId, ModelRouterSwitching, parseModelRouter, userModelRouterFolder, writeModelRouter } from '../../../../../platform/agentHost/common/modelRouter.js';
 import { ReasoningEffortConfigKey, reasoningEffortLevels } from '../../../../../platform/agentHost/common/reasoningEffort.js';
 import { FileOperationResult, FileSystemProviderCapabilities, IFileService, toFileOperationResult } from '../../../../../platform/files/common/files.js';
 import { IWorkbenchEnvironmentService } from '../../../../services/environment/common/environmentService.js';
@@ -364,8 +364,6 @@ export class ModelRoutersViewModel extends Disposable {
 			...(route.guidance.trim() ? { mainAgentGuidance: route.guidance.trim() } : {}),
 			...(route.from !== undefined ? { from: route.from } : {}),
 		}));
-		// The first route is the fallback of a file that names none.
-		const fallback = input.fallback ? routes.at(input.fallback) : undefined;
 		const draft = {
 			...(read ? { effort: read.router.effort, contextSize: read.router.contextSize, guidance: read.router.guidance } : {}),
 			switching: input.switching,
@@ -374,13 +372,19 @@ export class ModelRoutersViewModel extends Disposable {
 			// A display name the file gives is kept, even one that is the router's name.
 			...(displayName !== name || read?.router.displayName === displayName ? { displayName } : {}),
 			description: input.description.trim(),
-			...(fallback?.models.length ? { fallback: modelRouterRouteKey(fallback) } : {}),
+			// The first route is the fallback of a file that names none.
+			...(input.fallback ? { fallback: input.fallback } : {}),
 			routes,
 		};
 		const content = read ? editModelRouter(read.content, basename(file), draft) : writeModelRouter(draft);
-		const problem = parseModelRouter(content, basename(file)).diagnostics.find(diagnostic => diagnostic.severity === ModelRouterDiagnosticSeverity.Error);
+		const written = parseModelRouter(content, basename(file));
+		const problem = written.diagnostics.find(diagnostic => diagnostic.severity === ModelRouterDiagnosticSeverity.Error);
 		if (problem) {
 			throw new Error(problem.message);
+		}
+		// A file names a route without a name by its model, which names another route when that is its name.
+		if (written.router && input.fallback && written.router.fallback !== input.fallback) {
+			throw new Error(localize('modelRouters.error.fallbackName', "Give route {0} a name to make it the fallback: its model is also the name of another route.", input.fallback + 1));
 		}
 		return content;
 	}
