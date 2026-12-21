@@ -226,6 +226,9 @@ export function inlineDecorationMouseCursors(lineNumber: number, lineData: Pick<
 	return runs;
 }
 
+// @vscode/editor-view 0.0.8 uses wgpu's downlevel WebGL2 limit, not the adapter's MAX_TEXTURE_SIZE.
+const webGL2MaxSurfaceDimension = 2048;
+
 /**
  * Experimental integration of the `@vscode/editor-view` (Rust/WASM) GPU renderer.
  *
@@ -567,18 +570,24 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 			const targetWindow = getWindow(this._editorRoot);
 			const fontSmoothing = editorViewFontSmoothing(this._editorRoot);
 			const group = editorViewGroup(mod, targetWindow, fontSmoothing);
+			// Standalone views may select WebGL2. The first present sizes them once the backend is known.
+			const createStandalone = () => mod.EditorView.create(this.canvas.domNode, {
+				...options,
+				width: Math.min(options.width, webGL2MaxSurfaceDimension),
+				height: Math.min(options.height, webGL2MaxSurfaceDimension),
+				fontSmoothing
+			});
 			try {
-				this._editorView = await mod.EditorView.create(this.canvas.domNode, group ? { ...options, group } : { ...options, fontSmoothing });
+				this._editorView = group ? await mod.EditorView.create(this.canvas.domNode, { ...options, group }) : await createStandalone();
 			} catch (err) {
 				if (!group || this._disposed) {
 					throw err;
 				}
-				// The window's later editors render with devices of their own,
-				// which can fall back to WebGL2; its earlier ones keep the group.
+				// Earlier editors keep the group; later ones use standalone devices.
 				if (editorViewGroups.get(targetWindow) === group) {
 					editorViewGroups.set(targetWindow, null);
 				}
-				this._editorView = await mod.EditorView.create(this.canvas.domNode, { ...options, fontSmoothing });
+				this._editorView = await createStandalone();
 			}
 			if (this._disposed) {
 				this._editorView.dispose();
@@ -1887,7 +1896,10 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 		try {
 			editorView?.dispose();
 		} catch (disposeError) {
-			error = new AggregateError([error, disposeError], getErrorMessage(error), { cause: error });
+			const failure = new AggregateError([error, disposeError], getErrorMessage(error), { cause: error });
+			// Logging and error telemetry read the stack, not AggregateError.errors.
+			failure.stack = failure.errors.map(e => e instanceof Error && e.stack ? e.stack : getErrorMessage(e)).join('\nDuring editor view disposal:\n');
+			error = failure;
 		}
 
 		// Switch renderers outside the current render pass.
@@ -1960,6 +1972,10 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 		this.canvas.setHeight(canvas.height);
 		this._canvasCssSize = { width, height: canvas.height };
 		if (this.canvas.domNode.width !== backing.width || this.canvas.domNode.height !== backing.height) {
+			if ((backing.width > webGL2MaxSurfaceDimension || backing.height > webGL2MaxSurfaceDimension) && this._editorView.backend === 'Gl') {
+				this._failRenderer(new Error(localize('editorView.webGL2SurfaceTooLarge', "The editor surface ({0} x {1} device pixels) exceeds the WebGL2 renderer's limit of {2} pixels per dimension. Using DOM rendering instead.", backing.width, backing.height, webGL2MaxSurfaceDimension)));
+				return;
+			}
 			try {
 				this._editorView.resize(backing.width, backing.height);
 			} catch (err) {
