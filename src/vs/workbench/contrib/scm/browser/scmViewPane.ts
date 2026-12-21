@@ -56,6 +56,7 @@ import { API_OPEN_DIFF_EDITOR_COMMAND_ID, API_OPEN_EDITOR_COMMAND_ID } from '../
 import { getFlatContextMenuActions } from '../../../../platform/actions/browser/menuEntryActionViewItem.js';
 import { Button, ButtonWithDescription, ButtonWithDropdown } from '../../../../base/browser/ui/button/button.js';
 import { INotificationService } from '../../../../platform/notification/common/notification.js';
+import { IDialogService } from '../../../../platform/dialogs/common/dialogs.js';
 import { RepositoryContextKeys } from './scmViewService.js';
 import { defaultButtonStyles, getCountBadgeStyle } from '../../../../platform/theme/browser/defaultStyles.js';
 import { Schemas } from '../../../../base/common/network.js';
@@ -77,7 +78,7 @@ import { AccessibilityVerbositySettingId } from '../../accessibility/browser/acc
 import { IAccessibilityService } from '../../../../platform/accessibility/common/accessibility.js';
 import { AccessibilityCommandId } from '../../accessibility/common/accessibilityCommands.js';
 import { SCMInputWidget } from './scmInput.js';
-import { SCMResourceSearchModel, SCMResourceSearchWidget } from './scmResourceSearch.js';
+import { ISCMResourceSearchService, SCMResourceSearchWidget, ensureResourceSearchClearedBeforeCommit, isSCMCommitCommand } from './scmResourceSearch.js';
 import { SCM_STRUCTURAL_DIFF_ID_PREFIX, SCMStructuralDiffElement, SCMStructuralDiffModel, getSCMStructuralDiffAriaLabel, getSCMStructuralDiffLabel, isSCMStructuralDiffElement } from '../common/scmStructuralDiff.js';
 import { SCMStructuralDiffRenderer, openSCMStructuralDiff } from './scmStructuralDiffRenderer.js';
 import { onUnexpectedError } from '../../../../base/common/errors.js';
@@ -194,6 +195,8 @@ export class ActionButtonRenderer implements ICompressibleTreeRenderer<ISCMActio
 		@ICommandService private commandService: ICommandService,
 		@IContextMenuService private contextMenuService: IContextMenuService,
 		@INotificationService private notificationService: INotificationService,
+		@ISCMResourceSearchService private resourceSearchService: ISCMResourceSearchService,
+		@IDialogService private dialogService: IDialogService,
 	) { }
 
 	renderTemplate(container: HTMLElement): ActionButtonTemplate {
@@ -201,7 +204,7 @@ export class ActionButtonRenderer implements ICompressibleTreeRenderer<ISCMActio
 		container.parentElement!.parentElement!.classList.add('cursor-default', 'force-no-hover');
 
 		const buttonContainer = append(container, $('.button-container'));
-		const actionButton = new SCMActionButton(buttonContainer, this.contextMenuService, this.commandService, this.notificationService);
+		const actionButton = new SCMActionButton(buttonContainer, this.contextMenuService, this.commandService, this.notificationService, this.resourceSearchService, this.dialogService);
 
 		return { actionButton, disposable: Disposable.None, templateDisposable: actionButton };
 	}
@@ -211,7 +214,7 @@ export class ActionButtonRenderer implements ICompressibleTreeRenderer<ISCMActio
 
 		const disposables = new DisposableStore();
 		const actionButton = node.element;
-		templateData.actionButton.setButton(node.element.button);
+		templateData.actionButton.setButton(node.element.button, node.element.repository);
 
 		// Remember action button
 		this.actionButtons.set(actionButton, templateData.actionButton);
@@ -356,7 +359,6 @@ class ResourceSearchRenderer implements ICompressibleTreeRenderer<ISCMResourceSe
 	private readonly searchWidgets = new Map<ISCMRepository, SCMResourceSearchWidget>();
 
 	constructor(
-		private readonly resourceSearchModel: SCMResourceSearchModel,
 		@IInstantiationService private readonly instantiationService: IInstantiationService
 	) { }
 
@@ -365,7 +367,7 @@ class ResourceSearchRenderer implements ICompressibleTreeRenderer<ISCMResourceSe
 		container.parentElement!.parentElement!.classList.add('cursor-default', 'force-no-hover');
 
 		const searchContainer = append(container, $('.scm-search'));
-		const widget = this.instantiationService.createInstance(SCMResourceSearchWidget, searchContainer, this.resourceSearchModel);
+		const widget = this.instantiationService.createInstance(SCMResourceSearchWidget, searchContainer);
 
 		return { widget, elementDisposables: new DisposableStore() };
 	}
@@ -661,7 +663,7 @@ class ResourceGroupRenderer implements ICompressibleTreeRenderer<ISCMResourceGro
 	constructor(
 		private actionViewItemProvider: IActionViewItemProvider,
 		private actionRunner: ActionRunner,
-		private readonly resourceSearchModel: SCMResourceSearchModel,
+		@ISCMResourceSearchService private readonly resourceSearchModel: ISCMResourceSearchService,
 		@ICommandService private commandService: ICommandService,
 		@IContextKeyService private contextKeyService: IContextKeyService,
 		@IContextMenuService private contextMenuService: IContextMenuService,
@@ -993,7 +995,7 @@ class SCMTreeCompressionDelegate implements ITreeCompressionDelegate<TreeElement
 
 class SCMTreeFilter implements ITreeFilter<TreeElement> {
 
-	constructor(private readonly resourceSearchModel: SCMResourceSearchModel) { }
+	constructor(private readonly resourceSearchModel: ISCMResourceSearchService) { }
 
 	filter(element: TreeElement): boolean {
 		if (isSCMResourceGroup(element)) {
@@ -1859,7 +1861,6 @@ export class SCMViewPane extends ViewPane {
 
 	private readonly disposables = new DisposableStore();
 	private readonly structuralDiff: SCMStructuralDiffModel;
-	private readonly resourceSearchModel: SCMResourceSearchModel;
 
 	constructor(
 		options: IViewPaneOptions,
@@ -1868,6 +1869,7 @@ export class SCMViewPane extends ViewPane {
 		@IMenuService private readonly menuService: IMenuService,
 		@ISCMService private readonly scmService: ISCMService,
 		@ISCMViewService private readonly scmViewService: ISCMViewService,
+		@ISCMResourceSearchService private readonly resourceSearchModel: ISCMResourceSearchService,
 		@IStorageService private readonly storageService: IStorageService,
 		@IUriIdentityService private readonly uriIdentityService: IUriIdentityService,
 		@IKeybindingService keybindingService: IKeybindingService,
@@ -1883,7 +1885,6 @@ export class SCMViewPane extends ViewPane {
 		super({ ...options, titleMenuId: MenuId.SCMTitle }, keybindingService, contextMenuService, configurationService, contextKeyService, viewDescriptorService, instantiationService, openerService, themeService, hoverService);
 
 		this.structuralDiff = this.disposables.add(instantiationService.createInstance(SCMStructuralDiffModel));
-		this.resourceSearchModel = this.disposables.add(instantiationService.createInstance(SCMResourceSearchModel));
 		this.disposables.add(this.resourceSearchModel.onDidChangeFilter(provider => {
 			const repository = this.scmViewService.visibleRepositories.find(r => r.provider === provider);
 			if (repository) {
@@ -2053,7 +2054,7 @@ export class SCMViewPane extends ViewPane {
 			}
 			catch { }
 		});
-		this.searchRenderer = this.instantiationService.createInstance(ResourceSearchRenderer, this.resourceSearchModel);
+		this.searchRenderer = this.instantiationService.createInstance(ResourceSearchRenderer);
 
 		this.listLabels = this.instantiationService.createInstance(ResourceLabels, { onDidChangeVisibility: this.onDidChangeBodyVisibility });
 		this.disposables.add(this.listLabels);
@@ -2080,7 +2081,7 @@ export class SCMViewPane extends ViewPane {
 				this.noticeRenderer,
 				this.searchRenderer,
 				this.instantiationService.createInstance(RepositoryRenderer, MenuId.SCMTitle, getActionViewItemProvider(this.instantiationService)),
-				this.instantiationService.createInstance(ResourceGroupRenderer, getActionViewItemProvider(this.instantiationService), resourceActionRunner, this.resourceSearchModel),
+				this.instantiationService.createInstance(ResourceGroupRenderer, getActionViewItemProvider(this.instantiationService), resourceActionRunner),
 				this.disposables.add(this.instantiationService.createInstance(ResourceRenderer, () => this.viewMode, this.listLabels, getActionViewItemProvider(this.instantiationService), resourceActionRunner)),
 				this.instantiationService.createInstance(SCMStructuralDiffRenderer),
 				this.instantiationService.createInstance(ResourceSearchMatchRenderer),
@@ -2809,7 +2810,7 @@ export class SCMTreeDataSource extends Disposable implements IAsyncDataSource<IS
 
 	private readonly noticeElements = new WeakMap<ISCMRepositoryNotice, ISCMRepositoryNoticeElement>();
 	private readonly resourceSearchElements = new WeakMap<ISCMRepository, ISCMResourceSearchElement>();
-	private resourceSearchModel: SCMResourceSearchModel | undefined;
+	private resourceSearchModel: ISCMResourceSearchService | undefined;
 
 	constructor(
 		private readonly viewMode: () => ViewMode,
@@ -2820,7 +2821,7 @@ export class SCMTreeDataSource extends Disposable implements IAsyncDataSource<IS
 		super();
 	}
 
-	setResourceSearchModel(model: SCMResourceSearchModel): void {
+	setResourceSearchModel(model: ISCMResourceSearchService): void {
 		this.resourceSearchModel = model;
 	}
 
@@ -2999,13 +3000,16 @@ export class SCMTreeDataSource extends Disposable implements IAsyncDataSource<IS
 
 export class SCMActionButton implements IDisposable {
 	private button: Button | ButtonWithDescription | ButtonWithDropdown | undefined;
+	private repository: ISCMRepository | undefined;
 	private readonly disposables = new MutableDisposable<DisposableStore>();
 
 	constructor(
 		private readonly container: HTMLElement,
 		private readonly contextMenuService: IContextMenuService,
 		private readonly commandService: ICommandService,
-		private readonly notificationService: INotificationService
+		private readonly notificationService: INotificationService,
+		private readonly resourceSearchService?: ISCMResourceSearchService,
+		private readonly dialogService?: IDialogService
 	) {
 	}
 
@@ -3013,12 +3017,13 @@ export class SCMActionButton implements IDisposable {
 		this.disposables?.dispose();
 	}
 
-	setButton(button: ISCMActionButtonDescriptor | undefined): void {
+	setButton(button: ISCMActionButtonDescriptor | undefined, repository?: ISCMRepository): void {
 		// Clear old button
 		this.clear();
 		if (!button) {
 			return;
 		}
+		this.repository = repository;
 
 		if (button.secondaryCommands?.length) {
 			const actions: IAction[] = [];
@@ -3072,10 +3077,20 @@ export class SCMActionButton implements IDisposable {
 	private clear(): void {
 		this.disposables.value = new DisposableStore();
 		this.button = undefined;
+		this.repository = undefined;
 		clearNode(this.container);
 	}
 
 	private async executeCommand(commandId: string, ...args: unknown[]): Promise<void> {
+		if (
+			this.resourceSearchService &&
+			this.dialogService &&
+			isSCMCommitCommand(commandId, this.repository) &&
+			!await ensureResourceSearchClearedBeforeCommit(this.repository, this.resourceSearchService, this.dialogService)
+		) {
+			return;
+		}
+
 		try {
 			await this.commandService.executeCommand(commandId, ...args);
 		} catch (ex) {

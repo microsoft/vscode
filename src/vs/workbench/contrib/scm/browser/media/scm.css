@@ -642,6 +642,45 @@
 	outline: none;
 }
 
+.scm-view .scm-search-clear-button {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	flex-shrink: 0;
+	width: var(--vscode-spacing-size200);
+	height: var(--vscode-spacing-size200);
+	aspect-ratio: 1 / 1;
+	padding: 0;
+	margin: 0 var(--vscode-spacing-size20) 0 0;
+	border: none;
+	border-radius: var(--vscode-cornerRadius-small);
+	background: transparent;
+	color: var(--vscode-icon-foreground);
+	opacity: 0.72;
+	cursor: pointer;
+	transition: color 180ms ease, opacity 180ms ease, background-color 140ms ease;
+}
+
+.scm-view .scm-search-clear-button.hidden {
+	display: none;
+}
+
+.scm-view .scm-search-clear-button:hover {
+	opacity: 1;
+	background-color: var(--vscode-inputOption-hoverBackground);
+}
+
+.scm-view .scm-search-clear-button:focus-visible {
+	outline: var(--vscode-strokeThickness) solid var(--vscode-focusBorder);
+	outline-offset: calc(-1 * var(--vscode-strokeThickness));
+}
+
+.monaco-workbench .scm-view .scm-search-clear-button .codicon[class*='codicon-'] {
+	font-size: 14px;
+	line-height: 1;
+	color: inherit;
+}
+
 .scm-view .scm-search-mode-switch {
 	position: relative;
 	display: flex;
@@ -902,6 +941,7 @@
 
 .monaco-reduce-motion .scm-view .scm-search-liquid-blob,
 .monaco-reduce-motion .scm-view .scm-search-mode-button,
+.monaco-reduce-motion .scm-view .scm-search-clear-button,
 .monaco-reduce-motion .scm-view .scm-search-box.searching .scm-search-mode-content.active .codicon {
 	animation: none !important;
 	transition: none !important;
@@ -919,6 +959,7 @@
 @media (prefers-reduced-motion: reduce) {
 	.scm-view .scm-search-liquid-blob,
 	.scm-view .scm-search-mode-button,
+	.scm-view .scm-search-clear-button,
 	.scm-view .scm-search-box.searching .scm-search-mode-content.active .codicon {
 		animation: none !important;
 		transition: none !important;

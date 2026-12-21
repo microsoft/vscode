@@ -17,7 +17,9 @@ import { URI } from '../../../../base/common/uri.js';
 import { IModelService } from '../../../../editor/common/services/model.js';
 import { localize } from '../../../../nls.js';
 import { IFileService } from '../../../../platform/files/common/files.js';
+import { IDialogService } from '../../../../platform/dialogs/common/dialogs.js';
 import { IHoverService } from '../../../../platform/hover/browser/hover.js';
+import { createDecorator } from '../../../../platform/instantiation/common/instantiation.js';
 import { ILabelService } from '../../../../platform/label/common/label.js';
 import { ISCMProvider, ISCMRepository, ISCMResource, ISCMResourceGroup, ISCMResourceSearchMatchElement, ISCMService, SCM_RESOURCE_SEARCH_MATCH_ID_PREFIX } from '../common/scm.js';
 
@@ -99,11 +101,58 @@ function isBinaryBuffer(bytes: Uint8Array): boolean {
 	return false;
 }
 
+export const ISCMResourceSearchService = createDecorator<ISCMResourceSearchService>('scmResourceSearch');
+
+export interface ISCMResourceSearchService {
+	readonly _serviceBrand: undefined;
+	readonly onDidChangeState: Event<ISCMProvider>;
+	readonly onDidChangeFilter: Event<ISCMProvider>;
+
+	getState(provider: ISCMProvider): ISCMResourceSearchState;
+	hasSearchQuery(provider: ISCMProvider): boolean;
+	isFiltering(provider: ISCMProvider): boolean;
+	setQuery(repository: ISCMRepository, value: string): void;
+	setMode(repository: ISCMRepository, mode: SCMResourceSearchMode): void;
+	refreshContentSearch(repository: ISCMRepository): void;
+	onDidHideView(): void;
+	matchesResource(resource: ISCMResource): boolean;
+	isContentSearchActive(provider: ISCMProvider): boolean;
+	hasAnyActiveContentSearch(): boolean;
+	hasResourceMatches(resource: ISCMResource): boolean;
+	getResourceMatchElements(resource: ISCMResource): readonly ISCMResourceSearchMatchElement[];
+	getMatchingResourceCount(group: ISCMResourceGroup): number;
+}
+
+export function isSCMCommitCommand(commandId: string, repository?: ISCMRepository): boolean {
+	if (repository?.provider.acceptInputCommand?.id === commandId) {
+		return true;
+	}
+	return commandId.startsWith('git.commit') && !commandId.startsWith('git.commitMessage');
+}
+
+export async function ensureResourceSearchClearedBeforeCommit(
+	repository: ISCMRepository | undefined,
+	searchService: ISCMResourceSearchService,
+	dialogService: IDialogService
+): Promise<boolean> {
+	if (!repository || !searchService.hasSearchQuery(repository.provider)) {
+		return true;
+	}
+
+	await dialogService.warn(
+		localize('scmClearSearchBeforeCommitMessage', "Clear the search field before committing."),
+		localize('scmClearSearchBeforeCommitDetail', "The Source Control file list is currently filtered by your search. Clear the search field first so you can review all staged and changed files before committing.")
+	);
+	return false;
+}
+
 /**
  * Tracks per-repository search queries, active search mode, and content match results
  * for changed resources in the Source Control view.
  */
-export class SCMResourceSearchModel extends Disposable {
+export class SCMResourceSearchModel extends Disposable implements ISCMResourceSearchService {
+
+	declare readonly _serviceBrand: undefined;
 
 	private readonly _onDidChangeState = this._register(new Emitter<ISCMProvider>());
 	readonly onDidChangeState: Event<ISCMProvider> = this._onDidChangeState.event;
@@ -172,6 +221,11 @@ export class SCMResourceSearchModel extends Disposable {
 			mode: entry.mode,
 			isSearching: entry.isSearching
 		};
+	}
+
+	hasSearchQuery(provider: ISCMProvider): boolean {
+		const entry = this.entries.get(provider);
+		return entry !== undefined && entry.value.length > 0;
 	}
 
 	isFiltering(provider: ISCMProvider): boolean {
@@ -511,6 +565,7 @@ export class SCMResourceSearchModel extends Disposable {
 export class SCMResourceSearchWidget extends Disposable {
 
 	private readonly inputElement: HTMLInputElement;
+	private readonly clearButton: HTMLButtonElement;
 	private readonly modeSwitchElement: HTMLElement;
 	private readonly liquidLayer: HTMLElement;
 	private readonly liquidFilterId: string;
@@ -523,7 +578,7 @@ export class SCMResourceSearchWidget extends Disposable {
 
 	constructor(
 		container: HTMLElement,
-		private readonly searchModel: SCMResourceSearchModel,
+		@ISCMResourceSearchService private readonly searchModel: ISCMResourceSearchService,
 		@IHoverService hoverService: IHoverService
 	) {
 		super();
@@ -536,6 +591,14 @@ export class SCMResourceSearchWidget extends Disposable {
 			'aria-label': localize('scmSearchInputAriaLabel', "Search Source Control Changes"),
 			placeholder: this.getPlaceholder(SCMResourceSearchMode.Path)
 		})) as HTMLInputElement;
+
+		const clearTitle = localize('scmSearchClearTitle', "Clear Search");
+		this.clearButton = append(searchBox, $('button.scm-search-clear-button.hidden', {
+			type: 'button',
+			'aria-label': clearTitle
+		})) as HTMLButtonElement;
+		append(this.clearButton, $(ThemeIcon.asCSSSelector(Codicon.close)));
+		this._register(hoverService.setupDelayedHover(this.clearButton, { content: clearTitle }, { groupId: 'scm-resource-search-mode' }));
 
 		this.modeSwitchElement = append(searchBox, $('.scm-search-mode-switch.mode-path', {
 			role: 'radiogroup',
@@ -609,6 +672,19 @@ export class SCMResourceSearchWidget extends Disposable {
 			if (this.repository) {
 				this.searchModel.setQuery(this.repository, this.inputElement.value);
 			}
+		}));
+
+		this._register(addDisposableListener(this.clearButton, 'mousedown', (e: MouseEvent) => {
+			EventHelper.stop(e, false);
+		}));
+
+		this._register(addDisposableListener(this.clearButton, 'click', (e: MouseEvent) => {
+			EventHelper.stop(e, false);
+			this.inputElement.value = '';
+			if (this.repository) {
+				this.searchModel.setQuery(this.repository, '');
+			}
+			this.inputElement.focus();
 		}));
 
 		this._register(addStandardDisposableListener(this.inputElement, EventType.KEY_DOWN, e => {
@@ -711,6 +787,7 @@ export class SCMResourceSearchWidget extends Disposable {
 
 		this.inputElement.placeholder = this.getPlaceholder(state.mode);
 		this.inputElement.parentElement?.classList.toggle('searching', state.isSearching);
+		this.clearButton.classList.toggle('hidden', state.value.length === 0);
 
 		const isPath = state.mode === SCMResourceSearchMode.Path;
 		this.modeSwitchElement.classList.toggle('mode-path', isPath);

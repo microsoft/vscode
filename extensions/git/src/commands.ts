@@ -2614,7 +2614,20 @@ export class CommandCenter {
 		await repository.commit(message, opts);
 	}
 
+	private async checkResourceSearchBeforeCommit(repository: Repository): Promise<boolean> {
+		try {
+			const canCommit = await commands.executeCommand<boolean>('_scm.checkResourceSearchBeforeCommit', Uri.file(repository.root));
+			return canCommit !== false;
+		} catch {
+			return true;
+		}
+	}
+
 	private async commitWithAnyInput(repository: Repository, opts: CommitOptions): Promise<void> {
+		if (!await this.checkResourceSearchBeforeCommit(repository)) {
+			return;
+		}
+
 		const message = repository.inputBoxValue;
 		const root = Uri.file(repository.root);
 		const config = workspace.getConfiguration('git', root);
@@ -2745,6 +2758,10 @@ export class CommandCenter {
 	}
 
 	private async _commitEmpty(repository: Repository, noVerify?: boolean): Promise<void> {
+		if (!await this.checkResourceSearchBeforeCommit(repository)) {
+			return;
+		}
+
 		const root = Uri.file(repository.root);
 		const config = workspace.getConfiguration('git', root);
 		const shouldPrompt = config.get<boolean>('confirmEmptyCommits') === true;

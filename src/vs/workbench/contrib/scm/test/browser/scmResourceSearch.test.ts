@@ -15,10 +15,11 @@ import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/tes
 import { IRange, Range } from '../../../../../editor/common/core/range.js';
 import { FindMatch, ITextModel } from '../../../../../editor/common/model.js';
 import { IModelService } from '../../../../../editor/common/services/model.js';
+import { IDialogService } from '../../../../../platform/dialogs/common/dialogs.js';
 import { IFileContent, IFileService } from '../../../../../platform/files/common/files.js';
 import { IHoverService } from '../../../../../platform/hover/browser/hover.js';
 import { ILabelService } from '../../../../../platform/label/common/label.js';
-import { SCMResourceSearchMode, SCMResourceSearchModel, SCMResourceSearchWidget } from '../../browser/scmResourceSearch.js';
+import { ensureResourceSearchClearedBeforeCommit, isSCMCommitCommand, SCMResourceSearchMode, SCMResourceSearchModel, SCMResourceSearchWidget } from '../../browser/scmResourceSearch.js';
 import { ISCMProvider, ISCMRepository, ISCMResource, ISCMResourceGroup, ISCMService } from '../../common/scm.js';
 
 suite('SCM resource search', () => {
@@ -315,6 +316,7 @@ suite('SCM resource search', () => {
 		widget.setRepository(repository);
 
 		const input = host.querySelector<HTMLInputElement>('input.scm-search-input')!;
+		const clearBtn = host.querySelector<HTMLButtonElement>('button.scm-search-clear-button')!;
 		const modeSwitch = host.querySelector<HTMLElement>('.scm-search-mode-switch')!;
 		const pathBtn = host.querySelector<HTMLButtonElement>('button.scm-search-mode-path')!;
 		const contentBtn = host.querySelector<HTMLButtonElement>('button.scm-search-mode-content')!;
@@ -323,12 +325,14 @@ suite('SCM resource search', () => {
 		const contentIconClass = contentBtn.querySelector('.codicon')!.className;
 		assert.notStrictEqual(pathIconClass, contentIconClass);
 
-		// Hover titles registered for both buttons
-		assert.strictEqual(hovers.length, 2);
-		assert.strictEqual(hovers[0].target, pathBtn);
-		assert.strictEqual(hovers[1].target, contentBtn);
+		// Hover titles registered for clear button and both mode buttons
+		assert.strictEqual(hovers.length, 3);
+		assert.strictEqual(hovers[0].target, clearBtn);
+		assert.strictEqual(hovers[1].target, pathBtn);
+		assert.strictEqual(hovers[2].target, contentBtn);
 		assert.ok(String(hovers[0].content).length > 0);
 		assert.ok(String(hovers[1].content).length > 0);
+		assert.ok(String(hovers[2].content).length > 0);
 
 		// Default Path mode state & placeholder
 		const pathPlaceholder = input.placeholder;
@@ -351,5 +355,119 @@ suite('SCM resource search', () => {
 		assert.ok(modeSwitch.classList.contains('mode-path'));
 		assert.ok(modeSwitch.classList.contains('animate-left'));
 		assert.strictEqual(input.placeholder, pathPlaceholder);
+	});
+
+	test('clear button shows only when search field is non-empty and clears input and model state', () => {
+		const { provider, repository } = createRepository([URI.file('/repo/src/app.ts')]);
+		const services = createServices();
+		const model = store.add(new SCMResourceSearchModel(services.fileService, services.modelService, services.labelService, services.scmService));
+		const hoverService = new class extends mock<IHoverService>() {
+			override setupDelayedHover(): IDisposable {
+				return Disposable.None;
+			}
+		};
+
+		const host = $('.scm-search');
+		const body = getWindow(host).document.body;
+		body.appendChild(host);
+		store.add({ dispose: () => host.remove() });
+
+		const widget = store.add(new SCMResourceSearchWidget(host, model, hoverService));
+		widget.setRepository(repository);
+
+		const input = host.querySelector<HTMLInputElement>('input.scm-search-input')!;
+		const clearBtn = host.querySelector<HTMLButtonElement>('button.scm-search-clear-button')!;
+
+		// Hidden initially when empty
+		assert.ok(clearBtn.classList.contains('hidden'));
+
+		// Shown when typing non-empty text
+		input.value = 'app';
+		input.dispatchEvent(new (getWindow(host).Event)('input'));
+		assert.ok(!clearBtn.classList.contains('hidden'));
+		assert.strictEqual(model.getState(provider).value, 'app');
+
+		// Clicking clear button clears input, resets model state, hides button, and keeps focus on input
+		clearBtn.click();
+		assert.strictEqual(input.value, '');
+		assert.strictEqual(model.getState(provider).value, '');
+		assert.ok(clearBtn.classList.contains('hidden'));
+		assert.strictEqual(getWindow(host).document.activeElement, input);
+
+		// Also shown for whitespace-only input
+		input.value = '   ';
+		input.dispatchEvent(new (getWindow(host).Event)('input'));
+		assert.ok(!clearBtn.classList.contains('hidden'));
+		assert.strictEqual(model.getState(provider).value, '   ');
+
+		clearBtn.click();
+		assert.strictEqual(input.value, '');
+		assert.ok(clearBtn.classList.contains('hidden'));
+	});
+
+	test('hasSearchQuery reflects non-empty query state', () => {
+		const { provider, repository } = createRepository([URI.file('/repo/src/app.ts')]);
+		const services = createServices();
+		const model = store.add(new SCMResourceSearchModel(services.fileService, services.modelService, services.labelService, services.scmService));
+
+		assert.strictEqual(model.hasSearchQuery(provider), false);
+
+		model.setQuery(repository, 'app');
+		assert.strictEqual(model.hasSearchQuery(provider), true);
+
+		model.setQuery(repository, '   ');
+		assert.strictEqual(model.hasSearchQuery(provider), true);
+
+		model.setQuery(repository, '');
+		assert.strictEqual(model.hasSearchQuery(provider), false);
+	});
+
+	test('isSCMCommitCommand identifies commit commands accurately', () => {
+		const customProvider = new class extends mock<ISCMProvider>() {
+			override readonly id = 'custom-1';
+			override readonly acceptInputCommand = { id: 'custom.commitAction', title: 'Commit' };
+		};
+		const customRepository = new class extends mock<ISCMRepository>() {
+			override readonly id = 'repo-custom';
+			override readonly provider = customProvider;
+		};
+
+		assert.strictEqual(isSCMCommitCommand('git.commit'), true);
+		assert.strictEqual(isSCMCommitCommand('git.commitAmend'), true);
+		assert.strictEqual(isSCMCommitCommand('git.commitStaged'), true);
+		assert.strictEqual(isSCMCommitCommand('custom.commitAction', customRepository), true);
+
+		assert.strictEqual(isSCMCommitCommand('git.publish'), false);
+		assert.strictEqual(isSCMCommitCommand('git.sync'), false);
+		assert.strictEqual(isSCMCommitCommand('git.commitMessageAccept'), false);
+		assert.strictEqual(isSCMCommitCommand('git.commitMessageDiscard'), false);
+	});
+
+	test('ensureResourceSearchClearedBeforeCommit warns and blocks commit only when search field is non-empty', async () => {
+		const { repository } = createRepository([URI.file('/repo/src/app.ts')]);
+		const services = createServices();
+		const model = store.add(new SCMResourceSearchModel(services.fileService, services.modelService, services.labelService, services.scmService));
+
+		const warnings: Array<{ message: string; detail?: string }> = [];
+		const dialogService = new class extends mock<IDialogService>() {
+			override async warn(message: string, detail?: string): Promise<void> {
+				warnings.push({ message, detail });
+			}
+		};
+
+		// Empty search field -> allows commit without warning
+		assert.strictEqual(await ensureResourceSearchClearedBeforeCommit(repository, model, dialogService), true);
+		assert.strictEqual(warnings.length, 0);
+
+		// Non-empty search field -> warns and blocks commit
+		model.setQuery(repository, 'app');
+		assert.strictEqual(await ensureResourceSearchClearedBeforeCommit(repository, model, dialogService), false);
+		assert.strictEqual(warnings.length, 1);
+		assert.ok(warnings[0].message.toLowerCase().includes('clear'));
+
+		// After clearing search field -> allows commit without further warning
+		model.setQuery(repository, '');
+		assert.strictEqual(await ensureResourceSearchClearedBeforeCommit(repository, model, dialogService), true);
+		assert.strictEqual(warnings.length, 1);
 	});
 });
