@@ -164,7 +164,7 @@ function resolveCopyDestinationSetting(documentUri: vscode.Uri, fileName: string
 			return match;
 		}
 
-		if (pattern && replacement) {
+		if (pattern && replacement !== undefined) {
 			try {
 				return entry.replace(new RegExp(replaceTransformEscapes(pattern)), replaceTransformEscapes(replacement));
 			} catch (e) {

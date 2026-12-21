@@ -74,6 +74,13 @@ suite('resolveCopyDestination', () => {
 		assert.strictEqual(dest.toString(), 'test://projects/project/sub/png.img');
 	});
 
+	test('Transforms should support an empty replacement', async () => {
+		const documentUri = vscode.Uri.parse('test://projects/project/sub/readme.md');
+		const dest = resolveCopyDestination(documentUri, 'my-img.png', '${fileName/my-//}', () => undefined);
+
+		assert.strictEqual(dest.toString(), 'test://projects/project/sub/img.png');
+	});
+
 	test('Should support escaping snippet variables ', async () => {
 		const documentUri = vscode.Uri.parse('test://projects/project/sub/readme.md');
 
