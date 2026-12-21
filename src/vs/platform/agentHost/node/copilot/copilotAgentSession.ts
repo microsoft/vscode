@@ -1168,7 +1168,7 @@ interface PendingCompactionUsage extends UsageContext {
 	readonly identity: string;
 	readonly turnId?: string;
 	readonly copilotNanoAiu?: number;
-	/** Pending token counters grouped by the model that reported each call. */
+	/** Pending token counters kept per call until the completion is reconciled. */
 	readonly modelUsages?: readonly UsageContext[];
 }
 
@@ -3884,32 +3884,21 @@ export class CopilotAgentSession extends Disposable {
 			return undefined;
 		}
 		const merged: Mutable<PendingCompactionUsage> = { identity: 'merged', turnId: matchingRecords[0].turnId };
-		const modelUsages = new Map<string | PendingCompactionUsage, UsageContext>();
+		const modelUsages: UsageContext[] = [];
 		for (const record of matchingRecords) {
 			if (record.model !== undefined || hasValidTokenCounter(record)) {
-				// Model-less calls stay separate: the completion may name the
-				// model of just one of them.
-				const key = record.model ?? record;
-				let modelUsage = modelUsages.get(key);
-				if (!modelUsage) {
-					modelUsage = { model: record.model };
-					modelUsages.set(key, modelUsage);
-				}
-				if (isValidTokenCounter(record.inputTokens)) {
-					modelUsage.inputTokens = (modelUsage.inputTokens ?? 0) + record.inputTokens;
-				}
-				if (isValidTokenCounter(record.outputTokens)) {
-					modelUsage.outputTokens = (modelUsage.outputTokens ?? 0) + record.outputTokens;
-				}
-				if (isValidTokenCounter(record.cacheReadTokens)) {
-					modelUsage.cacheReadTokens = (modelUsage.cacheReadTokens ?? 0) + record.cacheReadTokens;
-				}
+				modelUsages.push({
+					model: record.model,
+					inputTokens: record.inputTokens,
+					outputTokens: record.outputTokens,
+					cacheReadTokens: record.cacheReadTokens,
+				});
 			}
 			if (typeof record.copilotNanoAiu === 'number' && Number.isFinite(record.copilotNanoAiu) && record.copilotNanoAiu >= 0) {
 				merged.copilotNanoAiu = (merged.copilotNanoAiu ?? 0) + record.copilotNanoAiu;
 			}
 		}
-		const perModelUsage = [...modelUsages.values()];
+		const perModelUsage = modelUsages;
 		if (perModelUsage.length > 0 && perModelUsage.every(usage => usage.model === perModelUsage[0].model)) {
 			merged.model = perModelUsage[0].model;
 			for (const counter of ['inputTokens', 'outputTokens', 'cacheReadTokens'] as const) {
@@ -14726,10 +14715,10 @@ export class CopilotAgentSession extends Disposable {
 				await this._refreshSessionUsageMetrics();
 				return;
 			}
-			this._recordCompactionTurn(e);
 			const compactionTokens = e.data.compactionTokensUsed;
 			const parentToolCallId = this._parentToolCallIdForSubagentEvent(e);
 			const attemptOwner = e.data.compactionAttemptId ? this._compactionAccountingTurnIds.get(e.data.compactionAttemptId) : undefined;
+			this._recordCompactionTurn(e);
 			const pendingRootOwner = !e.agentId && !parentToolCallId
 				? this._takePendingRootCompactionOwner(e.data.compactionAttemptId)
 				: undefined;

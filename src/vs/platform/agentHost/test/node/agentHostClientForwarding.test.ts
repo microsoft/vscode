@@ -305,13 +305,6 @@ suite('AgentHostClientForwarding', () => {
 		};
 		delete environment.SSH_AUTH_SOCK;
 		delete environment.GIT_CONFIG_GLOBAL;
-		// Do not inherit unrelated Git helpers or interactive askpass programs from the host.
-		delete environment.GIT_CONFIG_PARAMETERS;
-		delete environment.GIT_ASKPASS;
-		delete environment.SSH_ASKPASS;
-		delete environment.SSH_ASKPASS_REQUIRE;
-		delete environment.VSCODE_GIT_ASKPASS_NODE;
-		delete environment.VSCODE_GIT_ASKPASS_EXTRA_ARGS;
 		const stateManager = store.add(new AgentHostStateManager(new NullLogService()));
 		const configuration = store.add(new AgentConfigurationService(stateManager, new NullLogService()));
 		const events: { eventName: string; data: ITelemetryData | undefined }[] = [];
@@ -363,9 +356,7 @@ suite('AgentHostClientForwarding', () => {
 			const socket = connect(environment.SSH_AUTH_SOCK!);
 			socket.once('error', reject);
 			socket.once('data', reply => {
-				// Close both directions so the forwarded server socket emits
-				// 'close' and the client receives its matching sendClose event.
-				socket.destroy();
+				socket.end();
 				resolve(reply);
 			});
 			socket.write(data);
@@ -417,10 +408,8 @@ suite('AgentHostClientForwarding', () => {
 				});
 				configuration.setChatSandboxEnabled({ session, chat: buildDefaultChatUri(session) }, true);
 			};
-			const sandboxedGitOutput = await run('git', ['credential', 'fill'], 'protocol=https\nhost=example.com\n\n');
 			const sandboxed = {
-				// Git may print empty username/password fields when no helper supplies a credential. They are not credentials.
-				hasGitCredential: sandboxedGitOutput.split(/\r?\n/).some(line => /^(?:username|password)=.+$/.test(line)),
+				gitOutput: await run('git', ['credential', 'fill'], 'protocol=https\nhost=example.com\n\n'),
 				heldReply,
 				heldClosed: await heldClosed,
 				reply: [...await request(requestIdentities)],
@@ -450,7 +439,7 @@ suite('AgentHostClientForwarding', () => {
 				agentReply: 'agent:request',
 				gitOutput: 'protocol=https\nhost=example.com\nusername=user\npassword=secret\n',
 				identity: 'user.name Client User\nuser.email client@example.com\n',
-				sandboxed: { hasGitCredential: false, heldReply: 'agent:held', heldClosed: true, reply: [0, 0, 0, 5, 12, 0, 0, 0, 0] },
+				sandboxed: { gitOutput: '', heldReply: 'agent:held', heldClosed: true, reply: [0, 0, 0, 5, 12, 0, 0, 0, 0] },
 				requests: [['gitConfig'], ['open', 'ssh-agent'], ['gitCredential', 'get', true], ['open', 'ssh-agent'], ['gitCredential', 'get', true]],
 				afterClient: { sshAuthSock: true, reply: [0, 0, 0, 5, 12, 0, 0, 0, 0] },
 				// The second connection to the client's SSH agent is the same use.
@@ -479,7 +468,7 @@ suite('AgentHostClientForwarding', () => {
 			service.dispose();
 			await rm(folder, { recursive: true, force: true });
 		}
-	}).timeout(30_000);
+	});
 
 	test('reports a connection that sandboxing closed while the client was connecting to its agent as sandboxed', async () => {
 		const folder = await mkdtemp(join(tmpdir(), 'vscode-ah-fwd-test-'));
@@ -541,16 +530,9 @@ suite('AgentHostClientForwarding', () => {
 
 	test('reports why the client could not connect to its agent or answer a Git credential request, with fixed values only', async () => {
 		const folder = await mkdtemp(join(tmpdir(), 'vscode-ah-fwd-test-'));
-		const environment: NodeJS.ProcessEnv = { ...process.env, [AgentHostClientForwardingEnvVar]: '1', HOME: folder, XDG_CONFIG_HOME: join(folder, '.config'), GIT_CONFIG_NOSYSTEM: '1', GIT_TERMINAL_PROMPT: '0', GIT_CONFIG_COUNT: '0' };
+		const environment: NodeJS.ProcessEnv = { ...process.env, [AgentHostClientForwardingEnvVar]: '1', HOME: folder, XDG_CONFIG_HOME: join(folder, '.config'), GIT_CONFIG_NOSYSTEM: '1', GIT_TERMINAL_PROMPT: '0' };
 		delete environment.SSH_AUTH_SOCK;
 		delete environment.GIT_CONFIG_GLOBAL;
-		// Do not inherit unrelated Git helpers or interactive askpass programs from the host.
-		delete environment.GIT_CONFIG_PARAMETERS;
-		delete environment.GIT_ASKPASS;
-		delete environment.SSH_ASKPASS;
-		delete environment.SSH_ASKPASS_REQUIRE;
-		delete environment.VSCODE_GIT_ASKPASS_NODE;
-		delete environment.VSCODE_GIT_ASKPASS_EXTRA_ARGS;
 		const stateManager = store.add(new AgentHostStateManager(new NullLogService()));
 		const configuration = store.add(new AgentConfigurationService(stateManager, new NullLogService()));
 		const uses: (ITelemetryData | undefined)[] = [];
@@ -586,7 +568,6 @@ suite('AgentHostClientForwarding', () => {
 			gitConfig: async () => ({ user: {} }),
 		});
 		try {
-			await service.whenEnvironmentReady();
 			await service.settled();
 			while (openErrors.length) {
 				const socket = connect(environment.SSH_AUTH_SOCK!);
@@ -615,5 +596,5 @@ suite('AgentHostClientForwarding', () => {
 			service.dispose();
 			await rm(folder, { recursive: true, force: true });
 		}
-	}).timeout(30_000);
+	});
 });

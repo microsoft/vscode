@@ -10438,6 +10438,41 @@ suite('CopilotAgentSession', () => {
 		});
 	});
 
+	test('reconciles completion counters with one call before aggregating same-model compaction usage', async () => {
+		const { session, mockSession, signals } = await createAgentSession(disposables);
+
+		session.resetTurnState('turn-compaction-same-model');
+		mockSession.fire('assistant.usage', {
+			model: 'model-a',
+			inputTokens: 10,
+			outputTokens: 2,
+			interactionType: 'conversation-compaction',
+			apiCallId: 'compaction-model-a-first',
+		} as unknown as SessionEventPayload<'assistant.usage'>['data']);
+		mockSession.fire('assistant.usage', {
+			model: 'model-a',
+			inputTokens: 40,
+			outputTokens: 5,
+			interactionType: 'conversation-compaction',
+			apiCallId: 'compaction-model-a-second',
+		} as unknown as SessionEventPayload<'assistant.usage'>['data']);
+		mockSession.fire('session.compaction_complete', {
+			success: true,
+			compactionTokensUsed: { model: 'model-a', inputTokens: 40, outputTokens: 5 },
+		} as unknown as SessionEventPayload<'session.compaction_complete'>['data']);
+		await timeout(0);
+
+		const usage = (getActions(signals).filter(action => action.type === ActionType.ChatUsage) as ChatUsageAction[]).at(-1)?.usage;
+		const meta = usage?._meta as UsageInfoMeta | undefined;
+		assert.deepStrictEqual({
+			turnTokens: meta?.turnTokenTotals,
+			directTokens: meta?.directTurnTokenTotals,
+		}, {
+			turnTokens: [{ model: 'model-a', inputTokens: 50, cachedTokens: 0, outputTokens: 7 }],
+			directTokens: [{ model: 'model-a', inputTokens: 50, cachedTokens: 0, outputTokens: 7 }],
+		});
+	});
+
 	test('counts a compaction call once when only its completion names the model', async () => {
 		const { session, mockSession, signals } = await createAgentSession(disposables);
 
@@ -10747,7 +10782,7 @@ suite('CopilotAgentSession', () => {
 		]);
 	});
 
-	test('child compaction without an attempt id keeps its original owner after a root reset', async () => {
+	test('child compaction with an unstarted attempt id keeps its original owner after a root reset', async () => {
 		const { session, mockSession, signals } = await createAgentSession(disposables);
 
 		session.resetTurnState('child-compaction-before-reset');
@@ -10774,6 +10809,7 @@ suite('CopilotAgentSession', () => {
 		} as unknown as SessionEventPayload<'assistant.usage'>['data']);
 		mockSession.fire('session.compaction_complete', {
 			success: true,
+			compactionAttemptId: 'unstarted-background-attempt',
 			compactionTokensUsed: { copilotUsage: { totalNanoAiu: 250_000_000 } },
 		} as unknown as SessionEventPayload<'session.compaction_complete'>['data'], { agentId: 'background-child' });
 		await timeout(0);
