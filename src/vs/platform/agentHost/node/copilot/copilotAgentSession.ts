@@ -3876,7 +3876,7 @@ export class CopilotAgentSession extends Disposable {
 		const merged: Mutable<PendingCompactionUsage> = { identity: 'merged', turnId: matchingRecords[0].turnId };
 		const modelUsages = new Map<string | undefined, UsageContext>();
 		for (const record of matchingRecords) {
-			if (hasValidTokenCounter(record)) {
+			if (record.model !== undefined || hasValidTokenCounter(record)) {
 				let modelUsage = modelUsages.get(record.model);
 				if (!modelUsage) {
 					modelUsage = { model: record.model };
@@ -14773,7 +14773,11 @@ export class CopilotAgentSession extends Disposable {
 						const context = observedContexts[index];
 						// A display fallback is not evidence of the model that actually
 						// performed a model-less compaction.
-						const observedModel = context === completionUsage ? compactionTokens?.model : context.model;
+						const observedModel = context === completionUsage
+							? compactionTokens?.model
+							: accountingUsageContexts.length > 0
+								? context.model
+								: compactionTokens?.model ?? (pendingModelUsages.length === 1 ? pendingModelUsages[0].model : undefined);
 						this._observeTokenUsage(observedParentToolCallId, `${e.id}:compaction:${index}`, observedModel, 'compaction', context);
 					}
 				}
