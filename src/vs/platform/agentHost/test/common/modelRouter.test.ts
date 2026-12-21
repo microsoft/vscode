@@ -8,7 +8,7 @@ import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/c
 import type { IAgentModelInfo } from '../../common/agent.js';
 import { createAgentModelByokMeta } from '../../common/agentModelByokMeta.js';
 import { ContextSizeConfigKey, createContextSizeConfigSchemaPropertyFromLimits } from '../../common/agentModelConfiguration.js';
-import { readAgentModelRouterRoutesMeta, withAgentModelExperimentalMeta, withAgentModelRouterRoutesMeta } from '../../common/meta/agentModelMeta.js';
+import { isAgentModelRouterFallbackRoute, readAgentModelRouterRoutesMeta, withAgentModelExperimentalMeta, withAgentModelRouterRoutesMeta } from '../../common/meta/agentModelMeta.js';
 import { editModelRouter, IModelRouter, IModelRouterDiagnostic, IModelRouterEditRoute, matchModelReference, ModelReferenceMatch, MODEL_ROUTER_MAX_DECISION_TEXT_BYTES, MODEL_ROUTER_MAX_FILE_BYTES, ModelRouterDiagnosticSeverity, modelRouterDecisionTextBytes, modelRouterNameFromDisplayName, modelRouterNameFromFileName, modelRouterNameFromModelId, parseModelRouter, resolveModelRouter, summarizeModelRouterRoutes, writeModelRouter } from '../../common/modelRouter.js';
 import { ReasoningEffortConfigKey } from '../../common/reasoningEffort.js';
 import { PolicyState } from '../../common/state/protocol/channels-root/state.js';
@@ -157,6 +157,38 @@ suite('modelRouter', () => {
 				longGuidance: ['Route 1\'s `guidance` is too long: at most 4000 characters.'],
 				playbooks: ['Write `playbooks` as `routes`: a list where each route has `model` and `when`, and can have a `name` and `guidance`.'],
 				roles: ['`roles` are no longer read. To have a custom agent used, name it in a route\'s `guidance`.'],
+			});
+		});
+
+		test('`fallback` names the route used when none clearly fits, which without it is the first', () => {
+			const name = 'r.model-router.yaml';
+			const routes = '  - name: build\n    model: a\n    when: A.\n  - name: quick\n    model: a\n    when: B.\n  - model: [b, c]\n    when: C.';
+			const file = `# Mine\nversion: 1\ndescription: Test.\nroutes: # the routes\n${routes}\n`;
+			const read = (fallback: string) => {
+				const result = parseModelRouter(file.replace('routes:', `fallback: ${fallback}\nroutes:`), name);
+				return result.router ? result.router.fallback ?? 'the first' : messages(result.diagnostics);
+			};
+			const router = parseModelRouter(file, name).router!;
+			const from = router.routes.map((route, index) => ({ ...route, from: index }));
+			const named = editModelRouter(file, name, { ...router, routes: from, fallback: 'quick' });
+			assert.deepStrictEqual({
+				byName: read('quick'),
+				// A route without a name is named by a model it lists, and known by its first.
+				byModel: read('c'),
+				first: read('build'),
+				unknown: read('nope'),
+				// The form writes the key over the file, and takes it out again.
+				named,
+				firstAgain: editModelRouter(named, name, { ...router, routes: from }),
+				written: writeModelRouter({ ...router, fallback: 'b' }),
+			}, {
+				byName: 'quick',
+				byModel: 'b',
+				first: 'the first',
+				unknown: ['`fallback` is the `name` of one of the routes, or the `model` of one that has no name.'],
+				named: `# Mine\nversion: 1\ndescription: Test.\nfallback: quick\nroutes: # the routes\n${routes}\n`,
+				firstAgain: file,
+				written: `version: 1\nname: r\ndescription: Test.\nfallback: b\nroutes:\n${routes}\n`,
 			});
 		});
 
@@ -562,6 +594,22 @@ suite('modelRouter', () => {
 				oneRoute: [{ model: 'b', modelId: 'b', when: 'B.' }],
 				malformed: [{ model: 'A' }],
 				otherModel: [],
+			});
+		});
+
+		test('falls back to the route `fallback` names, and to the first usable route when that one is left out', () => {
+			const routes: IModelRouter['routes'] = [{ models: ['a'], when: 'A.' }, { models: ['b'], when: 'B.', name: 'quick' }, { models: ['gone'], when: 'C.' }];
+			const resolve = (fallback?: string) => {
+				const candidate = { ...router(routes), ...(fallback ? { fallback } : {}) };
+				const resolution = resolveModelRouter(candidate, [model('a'), model('b')]);
+				// As a client reads the router's row.
+				const row = readAgentModelRouterRoutesMeta({ ...model('row'), _meta: withAgentModelRouterRoutesMeta(undefined, summarizeModelRouterRoutes(candidate, resolution.routes, resolution.fallback)) });
+				return { fallback: resolution.fallback?.model.id, marked: row.map((route, index) => isAgentModelRouterFallbackRoute(row, index)), warnings: messages(resolution.diagnostics).filter(message => message.includes('fallback')) };
+			};
+			assert.deepStrictEqual({ none: resolve(), named: resolve('quick'), leftOut: resolve('gone') }, {
+				none: { fallback: 'a', marked: [true, false], warnings: [] },
+				named: { fallback: 'b', marked: [false, true], warnings: [] },
+				leftOut: { fallback: 'a', marked: [true, false], warnings: ['Route 3 is the `fallback` and is skipped, so route 1 is used when no route clearly fits.'] },
 			});
 		});
 
