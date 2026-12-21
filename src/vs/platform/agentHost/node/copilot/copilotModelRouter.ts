@@ -313,7 +313,7 @@ export class CopilotModelRouter {
 
 	/** Whether the router asks for effort at all: only when it picks effort and some route leaves it open. */
 	private _asksEffort({ router, routes }: IRouteContext): boolean {
-		return router.effort === 'auto' && routes.some(route => !route.effort);
+		return router.effort === 'auto' && routes.some(route => !route.effort && !route.isFusion);
 	}
 
 	/** The effort for a route: its checked fixed level, or the picker's score. Undefined leaves the model's default. */

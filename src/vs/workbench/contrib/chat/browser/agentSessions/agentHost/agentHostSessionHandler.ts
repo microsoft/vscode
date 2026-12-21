@@ -165,7 +165,7 @@ import { AgentHostSandboxSource } from '../../../../../services/agentHost/common
 import { IChatEditingService } from '../../../common/editing/chatEditingService.js';
 import { IChatSessionReviewPreferencesService } from '../../../common/editing/chatSessionReviewPreferences.js';
 import { HIDE_AUTO_EXPLAINABILITY_TREATMENT } from '../../../common/chatAutoModeExplainability.js';
-import { isModelRouterModelId, modelRouterNameFromModelId } from '../../../../../../platform/agentHost/common/modelRouter.js';
+import { isModelRouterModelId, MODEL_ROUTER_FUSION_FALLBACK, modelRouterNameFromModelId } from '../../../../../../platform/agentHost/common/modelRouter.js';
 import { isByokLmAgentModelId, resolveByokLmReportedModelId } from '../../../../../../platform/agentHost/common/agentHostByokLm.js';
 import { AUTO_RAW_MODEL_ID, getLanguageModelDisplayNameWithProvider, ILanguageModelChatMetadata, ILanguageModelsService } from '../../../common/languageModels.js';
 import { getLanguageModelDisplayNameWithSubscriptionSource } from '../../../common/languageModelSourcePresentation.js';
@@ -8558,7 +8558,8 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 						kind: 'autoModeResolution',
 						resolved: { id: routed.chosenModel, name: routedModel ? displayName(routedModel) : routed.chosenModel },
 						router: routed.routerLabel ?? routed.router,
-						...(routed.routeName ? { routeName: routed.routeName } : {}),
+						// Copilot Fusion as a router's fallback is known by its own name, which the model has.
+						...(routed.routeName && routed.routeName !== MODEL_ROUTER_FUSION_FALLBACK ? { routeName: routed.routeName } : {}),
 						preference: routed.preference,
 						effort: routed.effort,
 						...(routed.contextTokens ? { contextSize: routed.contextTokens } : {}),
