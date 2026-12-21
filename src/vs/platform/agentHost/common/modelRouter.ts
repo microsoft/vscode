@@ -367,8 +367,6 @@ const routerValues: readonly (readonly [string, (router: IModelRouter) => unknow
 	['context-size', router => router.contextSize],
 	['switching', router => router.switching],
 	['guidance', router => router.guidance],
-	// A route is named by what it is known by, which can change while its place stays.
-	['fallback', router => fallbackReference(router)],
 ];
 const routeValues: readonly (readonly [string, (route: IModelRouterRoute) => unknown])[] = [
 	['name', route => route.name],
@@ -400,7 +398,12 @@ export function editModelRouter(content: string, fileName: string, draft: Omit<I
 	const start = content.charCodeAt(0) === 0xFEFF ? 1 : 0;
 	const edited = editModelRouterText(content.slice(start), current, target, draft.routes.map(route => route.from));
 	// Only text that reads back as the router `draft` is is kept: anything else is written anew.
-	return edited !== undefined && equals(parseModelRouter(edited, fileName).router, target) ? `${content.slice(0, start)}${edited}` : written;
+	return edited !== undefined && isSameRouter(parseModelRouter(edited, fileName).router, target) ? `${content.slice(0, start)}${edited}` : written;
+}
+
+/** Whether two routers are the same. One that names its first route as the fallback is the one that names none. */
+function isSameRouter(a: IModelRouter | undefined, b: IModelRouter): boolean {
+	return !!a && equals({ ...a, fallback: a.fallback || undefined }, { ...b, fallback: b.fallback || undefined });
 }
 
 interface ITextEdit {
@@ -494,6 +497,14 @@ function editModelRouterText(text: string, current: IModelRouter, target: IModel
 		if (!equals(read(current), read(target)) && !setProperty(root, key, routerTexts.get(key), lineStart(routes.key.startOffset), rootIndent)) {
 			return undefined;
 		}
+	}
+	// The file names its fallback in its own words, which stay while they name the route they are to. A route they
+	// named can have another name by now, and another route the name they use.
+	const fallback = root.properties.find(property => property.key.value === 'fallback');
+	const reference = fallback ? scalar(fallback.value)?.trim() : undefined;
+	const named = reference === undefined ? 0 : findFallbackRoute(target.routes, reference);
+	if (named !== (target.fallback ?? 0) && !setProperty(root, 'fallback', routerTexts.get('fallback'), lineStart(routes.key.startOffset), rootIndent)) {
+		return undefined;
 	}
 
 	const itemMaps = items as YamlMapNode[];
@@ -889,13 +900,17 @@ function findFallbackRoute(routes: readonly Pick<IModelRouterRoute, 'name' | 'mo
 }
 
 /**
- * What a file's `fallback` names the router's fallback route by: its name, or a model it lists when it has none.
- * A model that is also the name of a route would name that route, so another of the route's models is used.
+ * What a file's `fallback` names the router's fallback route by: its name, or its first model when it has none.
+ * A model that is also the name of a route would name that route, so it is written with its vendor, which no name has.
  * Undefined for a router that names none, which falls back to its first route.
  */
 function fallbackReference(router: Pick<IModelRouter, 'fallback' | 'routes'>): string | undefined {
 	const route = router.fallback !== undefined ? router.routes.at(router.fallback) : undefined;
-	return route && (route.name ?? route.models.find(model => !router.routes.some(other => other.name === model)) ?? route.models[0]);
+	if (!route || route.name) {
+		return route?.name;
+	}
+	const model = route.models[0];
+	return router.routes.some(other => other.name === model) ? `${COPILOT_VENDOR}/${model}` : model;
 }
 
 function parseRoute(item: YamlNode, index: number, isOnlyRoute: boolean, report: IReporter): IModelRouterRoute | undefined {
