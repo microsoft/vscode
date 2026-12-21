@@ -413,7 +413,7 @@ suite('AgentHostClientForwarding', () => {
 			const sandboxedGitOutput = await run('git', ['credential', 'fill'], 'protocol=https\nhost=example.com\n\n');
 			const sandboxed = {
 				// Git may print empty username/password fields when no helper supplies a credential. They are not credentials.
-				hasGitCredential: /^(?:username|password)=.+$/m.test(sandboxedGitOutput),
+				hasGitCredential: sandboxedGitOutput.split(/\r?\n/).some(line => /^(?:username|password)=.+$/.test(line)),
 				heldReply,
 				heldClosed: await heldClosed,
 				reply: [...await request(requestIdentities)],
