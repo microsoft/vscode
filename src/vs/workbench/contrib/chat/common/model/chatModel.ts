@@ -2142,7 +2142,7 @@ export class ChatResponseModel extends Disposable implements IChatResponseModel 
 			sessionCopilotCredits: this.usage?.sessionCopilotCredits,
 			sessionCopilotCreditsStatus: this.usage?.sessionCopilotCreditsStatus,
 			elapsedMs: this.elapsedMs ?? (this.completionTimestamp ? Math.max(0, this.completionTimestamp - this.confirmationAdjustedTimestamp.get()) : undefined),
-		} satisfies WithDefinedProps<Omit<ISerializableChatResponseData, 'timestamp' | 'latestModelCall' | 'contextUsage'>> & Pick<ISerializableChatResponseData, 'latestModelCall' | 'contextUsage'>;
+		} satisfies WithDefinedProps<Omit<ISerializableChatResponseData, 'timestamp' | 'latestModelCall' | 'contextUsage' | 'contextUsageKnown'>> & Pick<ISerializableChatResponseData, 'latestModelCall' | 'contextUsage'>;
 	}
 }
 
