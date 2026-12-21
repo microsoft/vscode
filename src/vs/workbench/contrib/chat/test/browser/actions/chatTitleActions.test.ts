@@ -267,4 +267,64 @@ suite('RetryChatAction', () => {
 		assert.deepStrictEqual(resendOptions?.userSelectedModelConfiguration, { reasoningEffort: 'high' });
 		assert.ok(acceptRequestCalled, 'acceptRequest should have been called');
 	});
+
+	test('retry action in Ask mode should restore snapshot before resending', async () => {
+		const sessionResource = URI.parse('test://session');
+		const requestId = 'test-request-ask-1';
+		const mockRequest = createMockRequest(requestId);
+		const mockResponse = createMockResponseVM(sessionResource, requestId);
+		const restoredSnapshots: Array<{ requestId: string; stopId: string | undefined }> = [];
+		const editingSession = {
+			entries: observableValue('entries', [] as IModifiedFileEntry[]),
+			restoreSnapshot: async (id: string, stopId: string | undefined) => {
+				restoredSnapshots.push({ requestId: id, stopId });
+			},
+		} as unknown as IChatEditingSession;
+		const mockWidget = createMockWidget(ChatModeKind.Ask, editingSession, mockResponse);
+		const mockChatModel: Partial<IChatModel> = {
+			getRequests: () => [mockRequest as IChatRequestModel],
+		};
+		const mockChatWidgetService = new class extends MockChatWidgetService {
+			override getWidgetBySessionResource(_resource: URI) {
+				return mockWidget as IChatWidget;
+			}
+		};
+		let resendCalled = false;
+		const mockChatService = new class extends MockChatService {
+			override getSession(_sessionResource: URI) {
+				return mockChatModel as IChatModel;
+			}
+			override async resendRequest() {
+				assert.deepStrictEqual(restoredSnapshots, [{ requestId, stopId: undefined }]);
+				resendCalled = true;
+			}
+		};
+		const mockConfigService = new TestConfigurationService();
+		const mockDialogService = new class extends mock<IDialogService>() {
+			override async confirm(_confirmation: IConfirmation): Promise<IConfirmationResult> {
+				return { confirmed: true };
+			}
+		};
+		let acceptRequestCalled = false;
+		const mockChatAccessibilityService = new class extends mock<IChatAccessibilityService>() {
+			override acceptRequest(_resource: URI) {
+				acceptRequestCalled = true;
+			}
+		};
+
+		instantiationService.set(IChatWidgetService, mockChatWidgetService);
+		instantiationService.set(IChatService, mockChatService);
+		instantiationService.set(IConfigurationService, mockConfigService);
+		instantiationService.set(IDialogService, mockDialogService);
+		instantiationService.set(IChatAccessibilityService, mockChatAccessibilityService);
+
+		const commandHandler = CommandsRegistry.getCommand('workbench.action.chat.retry')?.handler;
+		assert.ok(commandHandler, 'Command handler should be registered');
+
+		await commandHandler(instantiationService, mockResponse);
+
+		assert.deepStrictEqual(restoredSnapshots, [{ requestId, stopId: undefined }]);
+		assert.ok(resendCalled, 'resendRequest should have been called');
+		assert.ok(acceptRequestCalled, 'acceptRequest should have been called');
+	});
 });

@@ -32,7 +32,7 @@ import { ChatContextKeys } from '../../../common/actions/chatContextKeys.js';
 import { IChatSideChatService } from '../../../common/chatSideChatService.js';
 import { ChatConfiguration } from '../../../common/constants.js';
 import { IChatModel, IChatRequestModel } from '../../../common/model/chatModel.js';
-import { ChatViewModelItem, IChatSuggestedRequestViewModel, IChatViewModel } from '../../../common/model/chatViewModel.js';
+import { ChatViewModelItem, IChatRequestViewModel, IChatSuggestedRequestViewModel, IChatViewModel } from '../../../common/model/chatViewModel.js';
 import { ChatRequestQueueKind } from '../../../common/chatService/chatService.js';
 import { IChatSuggestedRequestService } from '../../../common/sessionObserver/chatSessionObserver.js';
 
@@ -192,10 +192,10 @@ suite('ChatSteerWithMessageAction', () => {
 						return undefined;
 					},
 					viewModel: upcastPartial<IChatViewModel>({
-						editing: upcastPartial<IChatRequestModel>({ id: 'req-1', pendingKind }),
+						editing: upcastPartial<IChatRequestViewModel>({ id: 'req-1', pendingKind }),
 						model: upcastPartial<IChatModel>({
 							requestInProgress: constObservable(false),
-							requestNeedsInput: constObservable(false),
+							requestNeedsInput: constObservable(undefined),
 						}),
 					}),
 				});

@@ -252,6 +252,12 @@ export function registerChatTitleActions(): DisposableStore {
 				if (snapshotRequest) {
 					await currentEditingSession.restoreSnapshot(snapshotRequest.id, undefined);
 				}
+			} else if (chatModel) {
+				const snapshotRequest = chatRequests[itemIndex];
+				const currentEditingSession = widget?.viewModel?.model.editingSession ?? chatModel.editingSession;
+				if (snapshotRequest && currentEditingSession) {
+					await currentEditingSession.restoreSnapshot(snapshotRequest.id, undefined);
+				}
 			}
 			const request = chatModel?.getRequests().find(candidate => candidate.id === item.requestId);
 

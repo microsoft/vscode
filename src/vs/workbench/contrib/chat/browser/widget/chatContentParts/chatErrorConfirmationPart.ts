@@ -72,9 +72,14 @@ export class ChatErrorConfirmationContentPart extends Disposable implements ICha
 					Object.assign(options, widget?.getModeRequestOptions());
 					this.chatAccessibilityService.acceptRequest(element.sessionResource);
 					if (buttonData.resend) {
-						const request = chatService.getSession(element.sessionResource)?.getRequests().find(request => request.id === element.requestId);
+						const chatModel = chatService.getSession(element.sessionResource);
+						const request = chatModel?.getRequests().find(request => request.id === element.requestId);
 						if (!request) {
 							throw new Error(`Cannot resend missing chat request: ${element.requestId}`);
+						}
+						if (!buttonData.preserveRequestId) {
+							const editingSession = widget?.viewModel?.model.editingSession ?? chatModel?.editingSession;
+							await editingSession?.restoreSnapshot(request.id, undefined);
 						}
 						await chatService.resendRequest(request, options, buttonData.preserveRequestId);
 					} else {
