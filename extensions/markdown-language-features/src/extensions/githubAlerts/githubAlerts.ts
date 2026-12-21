@@ -59,6 +59,13 @@ export const pluginGithubAlerts: MarkdownIt.PluginSimple = (md): void => {
 				continue;
 			}
 
+			// Block parsing can skip lines without emitting a token (e.g. a link reference definition),
+			// so the paragraph has to start on the first line of the blockquote.
+			const quoteLine = tokens[i].map?.[0];
+			if (quoteLine === undefined || paragraphOpen.map?.[0] !== quoteLine) {
+				continue;
+			}
+
 			const match = alertMarker.exec(inline.content);
 			if (!match) {
 				continue;

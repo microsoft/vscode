@@ -200,6 +200,18 @@ suite('markdown.engine', () => {
 			assert.ok(!html.includes('markdown-alert'), `Expected no alert. Got: ${html}`);
 		});
 
+		test('Ignores a marker after a link reference definition', async () => {
+			await setEnabled(true);
+			const html = (await createNewMarkdownEngine().render('> [ref]: https://example.com\n> [!NOTE]\n> Body')).html;
+			assert.ok(!html.includes('markdown-alert'), `Expected no alert. Got: ${html}`);
+		});
+
+		test('Ignores a marker after an empty first line', async () => {
+			await setEnabled(true);
+			const html = (await createNewMarkdownEngine().render('>\n> [!NOTE]\n> Body')).html;
+			assert.ok(!html.includes('markdown-alert'), `Expected no alert. Got: ${html}`);
+		});
+
 		test('Does not change a regular blockquote', async () => {
 			await setEnabled(true);
 			const html = (await createNewMarkdownEngine().render('> Hello')).html;
