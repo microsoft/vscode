@@ -766,7 +766,8 @@ export class ExplorerView extends ViewPane implements IExplorerView {
 		}
 
 		// update dynamic contexts
-		this.fileCopiedContextKey.set(await this.clipboardService.hasResources());
+		const hasFiles = await this.clipboardService.hasResources() || await this.clipboardService.hasNativeFiles?.();
+		this.fileCopiedContextKey.set(!!hasFiles);
 		this.setContextKeys(stat);
 
 		const selection = this.tree.getSelection().filter(item => !(item instanceof LargeFolderExplorerItem));
