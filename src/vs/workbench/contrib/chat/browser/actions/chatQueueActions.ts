@@ -12,6 +12,7 @@ import { InlineCompletionContextKeys } from '../../../../../editor/contrib/inlin
 import { Context as SuggestContext } from '../../../../../editor/contrib/suggest/browser/suggest.js';
 import { localize, localize2 } from '../../../../../nls.js';
 import { Action2, MenuId, MenuRegistry, registerAction2 } from '../../../../../platform/actions/common/actions.js';
+import { ICommandService } from '../../../../../platform/commands/common/commands.js';
 import { ContextKeyExpr } from '../../../../../platform/contextkey/common/contextkey.js';
 import { KeybindingWeight } from '../../../../../platform/keybinding/common/keybindingsRegistry.js';
 import { ILogService } from '../../../../../platform/log/common/log.js';
@@ -98,7 +99,7 @@ export class ChatQueueMessageAction extends Action2 {
 		});
 	}
 
-	override run(accessor: ServicesAccessor, ...args: unknown[]): void {
+	override run(accessor: ServicesAccessor, ...args: unknown[]): Promise<unknown> | void {
 		const widgetService = accessor.get(IChatWidgetService);
 		const widget = widgetService.lastFocusedWidget;
 		if (!widget?.viewModel || widget.isTranscriptProgressActive) {
@@ -112,8 +113,8 @@ export class ChatQueueMessageAction extends Action2 {
 
 		// If no request is active, send as a normal message instead of queuing
 		if (!widget.viewModel.model.requestInProgress.get() && !widget.viewModel.model.requestNeedsInput.get()) {
-			widget.acceptInput();
-			return;
+			const commandService = accessor.get(ICommandService);
+			return commandService.executeCommand('workbench.action.chat.submit', { widget });
 		}
 
 		widget.acceptInput(undefined, { queue: ChatRequestQueueKind.Queued });

@@ -2330,6 +2330,129 @@ suite('AgentHostChatContribution', () => {
 				assert.deepStrictEqual(context.dispatched, []);
 			});
 
+			for (const localTurnIds of [[], ['turn-1']]) {
+				test(`sending without disabled checkpoints never truncates host history (local turns: ${localTurnIds.length})`, async () => {
+					const turns = ['turn-1', 'turn-2', 'turn-3'].map(id => ({
+						id, message: { text: id, origin: { kind: MessageKind.User } },
+						responseParts: [], usage: undefined, state: TurnState.Complete,
+					}));
+					const context = await openWireSession({ chat: { turns } });
+					const controller = disposables.add(new AgentHostSnapshotController(context.sessionResource, context.client, 'local', undefined, new NullLogService(), disposables.add(new TestFileService()), new MockWorkingCopyService()));
+					for (const turn of turns) {
+						controller.ensureRequestCheckpoint(turn.id);
+					}
+					const requests = [...localTurnIds, 'new-request']
+						.map(id => upcastPartial<ChatRequestModel>({ id }));
+					context.chatService.setSession(context.sessionResource, upcastPartial<IChatModel>({
+						sessionResource: context.sessionResource, editingSession: controller,
+						getRequests: () => requests, getPendingRequests: () => [], onDidChangePendingRequests: Event.None,
+					}));
+					const registered = context.chatAgentService.registeredAgents.get('agent-host-copilot');
+					assert.ok(registered);
+					const dispatched: DispatchActionParams[] = [];
+					let resolveFirst!: (action: DispatchActionParams) => void;
+					const firstDispatch = new Promise<DispatchActionParams>(resolve => { resolveFirst = resolve; });
+					disposables.add(context.peer.onDispatch(action => {
+						if (action.action.type === ActionType.ChatTruncated || action.action.type === ActionType.ChatTurnStarted) {
+							dispatched.push(action);
+							if (dispatched.length === 1) {
+								resolveFirst(action);
+							}
+						}
+					}));
+					const invoking = registered.impl.invoke(makeRequest({
+						sessionResource: context.sessionResource, requestId: 'new-request',
+					}), () => { }, [], CancellationToken.None);
+					const first = await Promise.race([
+						firstDispatch,
+						invoking.then(() => { throw new Error('Invocation finished before dispatching any action.'); }),
+					]);
+					assert.strictEqual(first.action.type, ActionType.ChatTurnStarted);
+					context.echo(first);
+					context.fire(chatTurnComplete('new-request', 1));
+					await invoking;
+					assert.deepStrictEqual(dispatched.map(sent => sent.action.type), [ActionType.ChatTurnStarted]);
+				});
+			}
+
+			test('restoring past a rejected local-only checkpoint resolves the host boundary', async () => {
+				const turns = ['turn-1', 'turn-2'].map(id => ({
+					id, message: { text: id, origin: { kind: MessageKind.User } },
+					responseParts: [], usage: undefined, state: TurnState.Complete,
+				}));
+				const context = await openWireSession({ chat: { turns } });
+				const controller = disposables.add(new AgentHostSnapshotController(context.sessionResource, context.client, 'local', undefined, new NullLogService(), disposables.add(new TestFileService()), new MockWorkingCopyService()));
+				controller.ensureRequestCheckpoint('rejected-turn');
+				controller.ensureRequestCheckpoint('turn-1');
+				controller.ensureRequestCheckpoint('turn-2');
+				await controller.restoreSnapshot('rejected-turn', undefined);
+				const requests = [upcastPartial<ChatRequestModel>({ id: 'replacement' })];
+				context.chatService.setSession(context.sessionResource, upcastPartial<IChatModel>({
+					sessionResource: context.sessionResource, editingSession: controller,
+					getRequests: () => requests, getPendingRequests: () => [], onDidChangePendingRequests: Event.None,
+				}));
+				const registered = context.chatAgentService.registeredAgents.get('agent-host-copilot');
+				assert.ok(registered);
+				const dispatched: DispatchActionParams[] = [];
+				let resolveFirst!: (action: DispatchActionParams) => void;
+				const firstDispatch = new Promise<DispatchActionParams>(resolve => { resolveFirst = resolve; });
+				disposables.add(context.peer.onDispatch(action => {
+					if (action.action.type === ActionType.ChatTruncated || action.action.type === ActionType.ChatTurnStarted) {
+						dispatched.push(action);
+						if (dispatched.length === 1) {
+							resolveFirst(action);
+						}
+					}
+				}));
+				const starting = context.peer.nextDispatch(ActionType.ChatTurnStarted);
+				const invoking = registered.impl.invoke(makeRequest({
+					sessionResource: context.sessionResource, requestId: 'replacement',
+				}), () => { }, [], CancellationToken.None);
+				const truncate = await Promise.race([
+					firstDispatch,
+					invoking.then(() => { throw new Error('Invocation finished before dispatching ChatTruncated.'); }),
+				]);
+				assert.deepStrictEqual(truncate.action, { type: ActionType.ChatTruncated });
+				context.echo(truncate);
+				context.echo(await starting);
+				context.fire(chatTurnComplete('replacement', 1));
+				await invoking;
+				const state = context.client.getSubscriptionUnmanaged<ChatState>(StateComponents.Chat, URI.parse(context.chatUri))?.verifiedValue;
+				assert.ok(state && !(state instanceof Error));
+				assert.deepStrictEqual(state.turns.map(t => t.id), ['replacement']);
+			});
+
+			test('a missing checkpoint boundary with no cursor never sends a truncate-all action', async () => {
+				const turns = ['turn-1', 'turn-2', 'turn-3'].map(id => ({
+					id, message: { text: id, origin: { kind: MessageKind.User } },
+					responseParts: [], usage: undefined, state: TurnState.Complete,
+				}));
+				const context = await openWireSession({ chat: { turns } });
+				const controller = disposables.add(new AgentHostSnapshotController(context.sessionResource, context.client, 'local', undefined, new NullLogService(), disposables.add(new TestFileService()), new MockWorkingCopyService()));
+				controller.ensureRequestCheckpoint('missing-turn');
+				await controller.restoreSnapshot('missing-turn', undefined);
+				const requests = [upcastPartial<ChatRequestModel>({ id: 'replacement' })];
+				context.chatService.setSession(context.sessionResource, upcastPartial<IChatModel>({
+					sessionResource: context.sessionResource, editingSession: controller,
+					getRequests: () => requests, getPendingRequests: () => [], onDidChangePendingRequests: Event.None,
+				}));
+				const registered = context.chatAgentService.registeredAgents.get('agent-host-copilot');
+				assert.ok(registered);
+				const dispatched: DispatchActionParams[] = [];
+				disposables.add(context.peer.onDispatch(action => {
+					if (action.action.type === ActionType.ChatTruncated || action.action.type === ActionType.ChatTurnStarted) {
+						dispatched.push(action);
+					}
+				}));
+				await assert.rejects(
+					registered.impl.invoke(makeRequest({
+						sessionResource: context.sessionResource, requestId: 'replacement',
+					}), () => { }, [], CancellationToken.None),
+					/checkpoint boundary is not loaded/i,
+				);
+				assert.deepStrictEqual(dispatched, []);
+			});
+
 			for (const modelAlreadyOpen of [false, true]) {
 				test(`fetched turns become restorable checkpoints (model already open: ${modelAlreadyOpen})`, async () => {
 					const turn = (id: string) => ({ id, message: { text: id, origin: { kind: MessageKind.User } }, responseParts: [], usage: undefined, state: TurnState.Complete });
