@@ -2136,7 +2136,7 @@ export class ChatResponseModel extends Disposable implements IChatResponseModel 
 			promptTokenDetails: this.usage?.promptTokenDetails,
 			...(this.usage?.latestModelCall ? { latestModelCall: this.usage.latestModelCall } : {}),
 			...(this.usage?.contextUsage ? { contextUsage: this.usage.contextUsage } : {}),
-			contextUsageKnown: this.usage?.contextUsageKnown,
+			...(this.usage?.contextUsageKnown !== undefined ? { contextUsageKnown: this.usage.contextUsageKnown } : {}),
 			copilotCredits: this.usage?.copilotCredits,
 			modelTotals: this.usage?.modelTotals,
 			sessionCopilotCredits: this.usage?.sessionCopilotCredits,
