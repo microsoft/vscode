@@ -1166,6 +1166,42 @@ suite('WorktreeIsolation', () => {
 		});
 	});
 
+	test('checks out a fork pull request from refs/pull/<n>/head without tracking', async () => {
+		const fetched: { branch: string; ref: string; sourceRef: string | undefined; timeout: number | undefined }[] = [];
+		const gitService: IAgentHostGitService = {
+			...createGitService(),
+			branchExists: async () => false,
+			getFetchRemotes: async () => [{ name: 'origin', url: 'git@github.com:microsoft/vscode.git' }],
+			fetch: async (_root, branch, options) => { fetched.push({ branch: branch.name, ref: branch.ref, sourceRef: options?.sourceRef, timeout: options?.timeout }); },
+		};
+		const isolation = createIsolation(disposables, {
+			gitService,
+			pullRequestResolver: createPullRequestResolver({ isFork: true }),
+		});
+
+		const worktree = await isolation.resolveWorkingDirectory({
+			sessionUri,
+			sessionId,
+			workingDirectory: repoRoot,
+			config: { [SessionConfigKey.PullRequestUrl]: 'https://github.com/microsoft/vscode/pull/42' },
+		});
+
+		assert.deepStrictEqual({
+			worktree: worktree?.toString(),
+			fetched,
+			addWorktreeArgs: addWorktreeCalls.map(call => ({ commitish: call.commitish, newBranchName: call.newBranchName, track: call.track })),
+			diffBaseBranch: await db.getMetadata(META_DIFF_BASE_BRANCH),
+		}, {
+			worktree: URI.joinPath(worktreesRoot, 'pr-42-s1').toString(),
+			fetched: [
+				{ branch: 'origin/pr/42', ref: 'refs/remotes/origin/pr/42', sourceRef: 'refs/pull/42/head', timeout: 60_000 },
+				{ branch: 'origin/main', ref: 'refs/remotes/origin/main', sourceRef: undefined, timeout: 60_000 },
+			],
+			addWorktreeArgs: [{ commitish: 'refs/remotes/origin/pr/42', newBranchName: 'agents/pr-42-s1', track: false }],
+			diffBaseBranch: 'refs/remotes/origin/main',
+		});
+	});
+
 	test('takes a numbered pull request branch when an earlier checkout took its branch or worktree folder', async () => {
 		// An earlier checkout's worktree folder is left over, and the branch after it exists too.
 		mkdirSync(URI.joinPath(worktreesRoot, 'pr-42-s1').fsPath, { recursive: true });
@@ -1407,6 +1443,39 @@ suite('WorktreeIsolation', () => {
 				'fetch upstream/feature/pr', 'fetch upstream/main', 'create pr-42 at refs/remotes/upstream/feature/pr track=true checkout=true', 'hidden changes',
 				// A checkout that failed after it switched is undone, also when the hook fails switching back
 				'fetch upstream/feature/pr', 'fetch upstream/main', 'create pr-42 at refs/remotes/upstream/feature/pr track=true checkout=true', 'checkout main', 'delete refs/heads/pr-42',
+			],
+		});
+	});
+
+	test('checks out a fork pull request in place from refs/pull/<n>/head without tracking', async () => {
+		const calls: string[] = [];
+		const gitService: IAgentHostGitService = {
+			...createGitService(),
+			getCurrentBranch: async () => 'main',
+			getDefaultBranch2: async () => localBranch('main'),
+			revParse: async (_root, expression) => expression === 'HEAD' ? 'main-commit' : undefined,
+			hasUncommittedChanges: async () => false,
+			branchExists: async () => false,
+			fetch: async (_root, branch, options) => { calls.push(`fetch ${branch.name} source=${options?.sourceRef ?? 'default'}`); },
+			createBranch: async (_root, name, options) => { calls.push(`create ${name} at ${options?.startPoint} track=${options?.track} checkout=${options?.checkout}`); },
+		};
+		const isolation = createIsolation(disposables, { gitService });
+		const clone: IPullRequestClone = { repositoryRoot: repoRoot, remote: { name: 'origin', url: 'git@github.com:microsoft/vscode.git' } };
+		const resolved: IResolvedPullRequest = { url: 'https://github.com/microsoft/vscode/pull/42', webHost: 'github.com', owner: 'microsoft', repo: 'vscode', number: 42, headRef: 'feature/pr', baseRef: 'main', isFork: true };
+
+		const checkout = await isolation.checkOutPullRequestInPlace(clone, resolved);
+
+		assert.deepStrictEqual({
+			branchName: checkout.branchName,
+			baseBranch: checkout.baseBranch,
+			calls,
+		}, {
+			branchName: 'pr-42',
+			baseBranch: 'refs/remotes/origin/main',
+			calls: [
+				'fetch origin/pr/42 source=refs/pull/42/head',
+				'fetch origin/main source=default',
+				'create pr-42 at refs/remotes/origin/pr/42 track=false checkout=true',
 			],
 		});
 	});

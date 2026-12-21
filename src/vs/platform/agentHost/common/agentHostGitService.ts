@@ -458,8 +458,8 @@ export interface IAgentHostGitService {
 	 */
 	hasUpstream(workingDirectory: URI, branchName: string): Promise<boolean>;
 
-	/** Fetches the selected remote branch without changing the working tree; defaults to a five-second timeout. */
-	fetch(workingDirectory: URI, branch: IRemoteBranch, options?: { readonly timeout?: number }): Promise<void>;
+	/** Fetches the selected remote branch (or `options.sourceRef` into `branch.ref`) without changing the working tree; defaults to a five-second timeout. */
+	fetch(workingDirectory: URI, branch: IRemoteBranch, options?: { readonly timeout?: number; readonly sourceRef?: string }): Promise<void>;
 
 	/**
 	 * Moves the local branch `branchName` to `target` when that only adds commits to it and no worktree has the branch

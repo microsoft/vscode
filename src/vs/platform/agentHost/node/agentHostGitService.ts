@@ -969,9 +969,10 @@ export class AgentHostGitService implements IAgentHostGitService {
 		return output !== undefined && output.trim().length > 0;
 	}
 
-	async fetch(workingDirectory: URI, branch: IRemoteBranch, options?: { readonly timeout?: number }): Promise<void> {
+	async fetch(workingDirectory: URI, branch: IRemoteBranch, options?: { readonly timeout?: number; readonly sourceRef?: string }): Promise<void> {
 		const branchName = branch.name.substring(branch.remote.length + 1);
-		const refspec = `+refs/heads/${branchName}:${branch.ref}`;
+		const sourceRef = options?.sourceRef ?? `refs/heads/${branchName}`;
+		const refspec = `+${sourceRef}:${branch.ref}`;
 		await this._runGit(workingDirectory, ['fetch', branch.remote, refspec], { timeout: options?.timeout, throwOnError: true });
 	}
 
