@@ -351,6 +351,27 @@ suite('ProgressService notification messages', () => {
 		assert.deepStrictEqual(state, [['Copying', 20]]);
 	}));
 
+	test('an explicitly cleared message is not restored by an increment-only report', () => runWithFakedTimers({}, async () => {
+		const { notifications, progressService } = createServices();
+		const deferred = new DeferredPromise<void>();
+		let reporter: IProgress<IProgressStep> | undefined;
+		const options = { location: ProgressLocation.Notification, title: 'Working' };
+		const promise = progressService.withProgress(options, progress => {
+			reporter = progress;
+			return deferred.p;
+		});
+		await timeout(0);
+		reporter!.report({ message: 'stale detail' });
+		reporter!.report({ message: '' });
+		reporter!.report({ increment: 20 });
+		const state = notifications.model.notifications.map(notification => [notification.message.raw, notification.progress.state.worked]);
+		await deferred.complete();
+		await promise;
+		await timeout(1000);
+
+		assert.deepStrictEqual(state, [['Working', 20]]);
+	}));
+
 	test('a message-only update between numeric reports preserves the progress', () => runWithFakedTimers({}, async () => {
 		const { notifications, progressService } = createServices();
 		const deferred = new DeferredPromise<void>();

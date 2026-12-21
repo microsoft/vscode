@@ -243,8 +243,8 @@ export class ProgressService extends Disposable implements IProgressService {
 				if (typeof step.increment === 'number') {
 					this._worked = step.increment >= 0 ? (this._worked ?? 0) + step.increment : undefined;
 				}
-				if (step.message) {
-					this._message = step.message;
+				if (typeof step.message === 'string') {
+					this._message = step.message; // an empty string stays cached: it cleared the message
 				}
 
 				this._onDidReport.fire(step);
