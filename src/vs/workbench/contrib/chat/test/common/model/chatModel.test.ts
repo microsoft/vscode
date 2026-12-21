@@ -375,7 +375,6 @@ suite('ChatModel', () => {
 		});
 	});
 
-
 	test('context availability changes notify the response model when token totals stay unchanged', () => {
 		const model = testDisposables.add(instantiationService.createInstance(ChatModel, undefined, { initialLocation: ChatAgentLocation.Chat, canUseTools: true }));
 		const request = model.addRequest({ text: 'display', parts: [] }, { variables: [] }, 0);
