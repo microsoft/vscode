@@ -21,6 +21,7 @@ import { ColorThemeData } from '../../../../services/themes/common/colorThemeDat
 import { CompressedNavigationController, ExplorerCompressionDelegate, ExplorerDataSource, ExplorerDelegate, ExplorerFindProvider, FileDragAndDrop, FilesFilter, FilesRenderer, FileSorter, ICompressedNavigationController } from '../../browser/views/explorerViewer.js';
 import * as dom from '../../../../../base/browser/dom.js';
 import { DisposableStore, toDisposable } from '../../../../../base/common/lifecycle.js';
+import { Schemas } from '../../../../../base/common/network.js';
 import { provideDecorations } from '../../browser/views/explorerDecorationsProvider.js';
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { CodeDataTransfers } from '../../../../../platform/dnd/browser/dnd.js';
@@ -258,7 +259,7 @@ suite('Files - ExplorerView', () => {
 		return { container, edited, input: edited.querySelector<HTMLInputElement>('input')!, templateDisposables };
 	}
 
-	test('rename input keeps native text drops but leaves file and editor drags to the Explorer', async () => {
+	test('rename input keeps native text drops but leaves resource and editor drags to the Explorer', async () => {
 		const { container, input, templateDisposables } = renderRenameInput();
 		const types = [dom.EventType.DRAG_OVER, dom.EventType.DROP];
 		for (const type of types) {
@@ -275,10 +276,20 @@ suite('Files - ExplorerView', () => {
 		const editor = new DataTransfer();
 		editor.setData(DataTransfers.TEXT, 'editor.txt');
 		editor.setData(CodeDataTransfers.EDITORS, '[]');
-		assert.deepStrictEqual({ text: nativeDefaults(text), file: nativeDefaults(file), editor: nativeDefaults(editor) }, {
+		const folder = URI.from({ scheme: Schemas.vscodeRemote, authority: 'remote', path: '/workspace/folder' });
+		const remoteFolder = new DataTransfer();
+		remoteFolder.setData(DataTransfers.TEXT, folder.path);
+		remoteFolder.setData(DataTransfers.INTERNAL_URI_LIST, folder.toString());
+		assert.deepStrictEqual({
+			text: nativeDefaults(text),
+			file: nativeDefaults(file),
+			editor: nativeDefaults(editor),
+			remoteFolder: nativeDefaults(remoteFolder),
+		}, {
 			text: [true, true],
 			file: [false, false],
 			editor: [false, false],
+			remoteFolder: [false, false],
 		});
 		templateDisposables.dispose();
 		await timeout(0);

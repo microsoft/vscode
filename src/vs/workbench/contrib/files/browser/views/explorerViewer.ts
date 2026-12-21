@@ -1094,7 +1094,7 @@ export class FilesRenderer implements ICompressibleTreeRenderer<ExplorerItem, Fu
 		// Let the browser insert dropped text before the tree and workbench cancel the native drop.
 		for (const type of [DOM.EventType.DRAG_ENTER, DOM.EventType.DRAG_OVER, DOM.EventType.DRAG_LEAVE, DOM.EventType.DROP]) {
 			disposables.add(DOM.addDisposableListener(inputBox.inputElement, type, (e: DragEvent) => {
-				if (containsDragType(e, DataTransfers.TEXT) && !containsDragType(e, DataTransfers.FILES, CodeDataTransfers.FILES, DataTransfers.RESOURCES, CodeDataTransfers.EDITORS)) {
+				if (containsDragType(e, DataTransfers.TEXT) && !containsDragType(e, DataTransfers.FILES, CodeDataTransfers.FILES, DataTransfers.RESOURCES, DataTransfers.INTERNAL_URI_LIST, CodeDataTransfers.EDITORS)) {
 					e.stopPropagation();
 				}
 			}));
