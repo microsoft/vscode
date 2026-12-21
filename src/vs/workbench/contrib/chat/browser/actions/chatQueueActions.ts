@@ -66,6 +66,15 @@ function isRemovePendingRequestContext(context: unknown): context is IChatRemove
 		typeof (context as IChatRemovePendingRequestContext).pendingRequestId === 'string';
 }
 
+function submitIdleWidget(accessor: ServicesAccessor, widget: IChatWidget): Promise<unknown> | void {
+	if (widget.viewModel?.editing?.pendingKind !== undefined) {
+		widget.acceptInput();
+		return;
+	}
+	const commandService = accessor.get(ICommandService);
+	return commandService.executeCommand('workbench.action.chat.submit', { widget });
+}
+
 export class ChatQueueMessageAction extends Action2 {
 	static readonly ID = 'workbench.action.chat.queueMessage';
 
@@ -113,8 +122,7 @@ export class ChatQueueMessageAction extends Action2 {
 
 		// If no request is active, send as a normal message instead of queuing
 		if (!widget.viewModel.model.requestInProgress.get() && !widget.viewModel.model.requestNeedsInput.get()) {
-			const commandService = accessor.get(ICommandService);
-			return commandService.executeCommand('workbench.action.chat.submit', { widget });
+			return submitIdleWidget(accessor, widget);
 		}
 
 		widget.acceptInput(undefined, { queue: ChatRequestQueueKind.Queued });
@@ -153,7 +161,7 @@ export class ChatSteerWithMessageAction extends Action2 {
 		});
 	}
 
-	override run(accessor: ServicesAccessor, ...args: unknown[]): void {
+	override run(accessor: ServicesAccessor, ...args: unknown[]): Promise<unknown> | void {
 		const widgetService = accessor.get(IChatWidgetService);
 		const widget = widgetService.lastFocusedWidget;
 		if (!widget?.viewModel || widget.isTranscriptProgressActive) {
@@ -167,8 +175,7 @@ export class ChatSteerWithMessageAction extends Action2 {
 
 		// If no request is in progress, send as a normal message instead of steering
 		if (!widget.viewModel.model.requestInProgress.get()) {
-			widget.acceptInput();
-			return;
+			return submitIdleWidget(accessor, widget);
 		}
 
 		widget.acceptInput(undefined, {

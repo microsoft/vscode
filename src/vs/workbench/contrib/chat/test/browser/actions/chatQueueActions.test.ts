@@ -14,6 +14,7 @@ import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/
 import { ICodeEditor } from '../../../../../../editor/browser/editorBrowser.js';
 import { EditorContextKeys } from '../../../../../../editor/common/editorContextKeys.js';
 import { TestConfigurationService } from '../../../../../../platform/configuration/test/common/testConfigurationService.js';
+import { ICommandService } from '../../../../../../platform/commands/common/commands.js';
 import { isISubmenuItem, MenuId, MenuRegistry } from '../../../../../../platform/actions/common/actions.js';
 import { ContextKeyService } from '../../../../../../platform/contextkey/browser/contextKeyService.js';
 import { TestInstantiationService } from '../../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
@@ -172,6 +173,53 @@ suite('ChatSteerWithMessageAction', () => {
 			queue: run(false, true, new ChatQueueMessageAction()),
 		}, { steer: undefined, queue: undefined });
 	});
+
+	for (const [label, createAction] of [
+		['queue', () => new ChatQueueMessageAction()],
+		['steer', () => new ChatSteerWithMessageAction()],
+	] as const) {
+		test(`idle ${label} action routes sent edits through submit with the widget and keeps pending edits direct`, async () => {
+			for (const pendingKind of [undefined, ChatRequestQueueKind.Queued] as const) {
+				const store = disposables.add(new DisposableStore());
+				const instantiationService = store.add(new TestInstantiationService());
+				const submitted: Array<{ command: string; args: unknown[] }> = [];
+				let acceptedCount = 0;
+				const widget = upcastPartial<IChatWidget>({
+					isTranscriptProgressActive: false,
+					getInput: () => 'edited message',
+					acceptInput: async () => {
+						acceptedCount++;
+						return undefined;
+					},
+					viewModel: upcastPartial<IChatViewModel>({
+						editing: upcastPartial<IChatRequestModel>({ id: 'req-1', pendingKind }),
+						model: upcastPartial<IChatModel>({
+							requestInProgress: constObservable(false),
+							requestNeedsInput: constObservable(false),
+						}),
+					}),
+				});
+				instantiationService.stub(IChatWidgetService, upcastPartial<IChatWidgetService>({ lastFocusedWidget: widget }));
+				instantiationService.stub(ICommandService, upcastPartial<ICommandService>({
+					executeCommand: async (command: string, ...args: unknown[]) => {
+						submitted.push({ command, args });
+					},
+				}));
+
+				await instantiationService.invokeFunction(accessor => createAction().run(accessor));
+
+				if (pendingKind === undefined) {
+					assert.strictEqual(acceptedCount, 0);
+					assert.strictEqual(submitted.length, 1);
+					assert.strictEqual(submitted[0].command, 'workbench.action.chat.submit');
+					assert.deepStrictEqual(submitted[0].args, [{ widget }]);
+				} else {
+					assert.strictEqual(acceptedCount, 1);
+					assert.deepStrictEqual(submitted, []);
+				}
+			}
+		});
+	}
 });
 
 suite('ChatAskInSideChatAction', () => {

@@ -2330,6 +2330,24 @@ suite('AgentHostChatContribution', () => {
 				assert.deepStrictEqual(context.dispatched, []);
 			});
 
+			test('restoring an earlier checkpoint while paging aborts before truncating', async () => {
+				const context = await openRestoredSession(false, 'previous-page');
+				const controller = context.chatService.getSession(context.sessionResource)?.editingSession;
+				assert.ok(controller instanceof AgentHostSnapshotController);
+				const fetching = context.peer.nextRequest('fetchTurns');
+				const invoking = assert.rejects(context.invoke(), /chat history changed/i);
+				const page = await fetching;
+				context.fire({
+					type: ActionType.ChatTurnsLoaded,
+					turns: [{ id: 'previous-turn', message: { text: 'Previous', origin: { kind: MessageKind.User } }, responseParts: [], usage: undefined, state: TurnState.Complete }],
+					turnsNextCursor: 'even-earlier',
+				});
+				await controller.restoreSnapshot('previous-turn', undefined);
+				context.peer.deliver({ jsonrpc: '2.0', id: page.id, result: {} });
+				await invoking;
+				assert.deepStrictEqual(context.dispatched, []);
+			});
+
 			for (const localTurnIds of [[], ['turn-1']]) {
 				test(`sending without disabled checkpoints never truncates host history (local turns: ${localTurnIds.length})`, async () => {
 					const turns = ['turn-1', 'turn-2', 'turn-3'].map(id => ({
