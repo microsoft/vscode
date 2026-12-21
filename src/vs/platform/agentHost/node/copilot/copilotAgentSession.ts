@@ -14369,12 +14369,14 @@ export class CopilotAgentSession extends Disposable {
 				// can be merged without counting the same summarization call twice.
 				const copilotUsage = readCopilotUsage(e.data);
 				const turnId = parentToolCallId ? this._owningRootTurn(parentToolCallId)?.id : this._currentTurn.value?.id;
-				this._recordCompactionUsage(parentToolCallId, isSubagentUsage ? e.agentId : undefined, turnId, e.id, e.data.apiCallId, {
-					model: e.data.model,
-					inputTokens: e.data.inputTokens,
-					outputTokens: e.data.outputTokens,
-					cacheReadTokens: e.data.cacheReadTokens,
-				}, copilotUsage?.totalNanoAiu);
+				if (!isSubagentUsage || parentToolCallId || e.agentId) {
+					this._recordCompactionUsage(parentToolCallId, isSubagentUsage ? e.agentId : undefined, turnId, e.id, e.data.apiCallId, {
+						model: e.data.model,
+						inputTokens: e.data.inputTokens,
+						outputTokens: e.data.outputTokens,
+						cacheReadTokens: e.data.cacheReadTokens,
+					}, copilotUsage?.totalNanoAiu);
+				}
 				return;
 			}
 			// Usage events for a subagent's model calls carry the subagent's
