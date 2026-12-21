@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
-import { workspace, commands, window, Uri, ConfigurationTarget, WorkspaceEdit, Range, TextDocument, extensions, env, TabInputTextDiff, TabInputCustom, TabInputNotebook, TabInputNotebookDiff } from 'vscode';
+import { workspace, commands, window, Uri, ConfigurationTarget, WorkspaceEdit, Range, TextDocument, extensions, env, EventEmitter, TabInputTextDiff, TabInputCustom, TabInputNotebook, TabInputNotebookDiff } from 'vscode';
 import * as cp from 'child_process';
 import * as fs from 'fs';
 import * as os from 'os';
@@ -12,6 +12,7 @@ import * as path from 'path';
 import * as sinon from 'sinon';
 import type { GitExtension, API, Repository } from '../api/git';
 import { Status } from '../api/git.constants';
+import { AutoFetcher } from '../autofetch';
 import { eventToPromise, pathEquals } from '../util';
 import { Git, findGit } from '../git';
 import { Repository as GitRepository } from '../repository';
@@ -709,6 +710,34 @@ suite('git smoke test', function () {
 			}
 			await config.update('autofetch', previous, ConfigurationTarget.Global);
 			await fs.promises.rm(repositoryPath, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+		}
+	});
+
+	test('autofetch starts without another status when workspace trust is granted after status', async function () {
+		if (env.isMeteredConnection) {
+			this.skip();
+		}
+
+		const model = getModel();
+		const repository = model.getRepository(cwd)!;
+		const config = workspace.getConfiguration('git');
+		const previous = config.inspect<boolean | 'all'>('autofetch')?.globalValue;
+		const grantTrust = new EventEmitter<void>();
+		const trust = { isTrusted: false, onDidGrantWorkspaceTrust: grantTrust.event };
+		const fetch = sinon.stub(repository, 'fetchDefault').resolves();
+		const autoFetcher = new AutoFetcher(repository, model.workspaceState, trust);
+		try {
+			await config.update('autofetch', true, ConfigurationTarget.Global);
+			await repository.status();
+			const beforeTrust = autoFetcher.enabled;
+			trust.isTrusted = true;
+			grantTrust.fire();
+			assert.deepStrictEqual({ beforeTrust, afterTrust: autoFetcher.enabled }, { beforeTrust: false, afterTrust: true });
+		} finally {
+			autoFetcher.dispose();
+			grantTrust.dispose();
+			await config.update('autofetch', previous, ConfigurationTarget.Global);
+			fetch.restore();
 		}
 	});
 

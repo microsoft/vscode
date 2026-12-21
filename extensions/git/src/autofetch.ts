@@ -22,12 +22,18 @@ export class AutoFetcher {
 
 	private disposables: Disposable[] = [];
 
-	constructor(private repository: Repository, private globalState: Memento) {
-		// The repository can appear idle before the initial status is queued.
-		onceEvent(repository.onDidRunGitStatus)(this.onFirstGitStatus, this, this.disposables);
+	constructor(private repository: Repository, private globalState: Memento, workspaceTrust: Pick<typeof workspace, 'isTrusted' | 'onDidGrantWorkspaceTrust'> = workspace) {
+		// Status can finish before trust is granted, so listen for it from the start.
+		onceEvent(repository.onDidRunGitStatus)(() => {
+			if (workspaceTrust.isTrusted) {
+				this.initialize();
+			} else {
+				onceEvent(workspaceTrust.onDidGrantWorkspaceTrust)(this.initialize, this, this.disposables);
+			}
+		}, undefined, this.disposables);
 	}
 
-	private onFirstGitStatus(): void {
+	private initialize(): void {
 		workspace.onDidChangeConfiguration(this.onConfiguration, this, this.disposables);
 		this.onConfiguration();
 
