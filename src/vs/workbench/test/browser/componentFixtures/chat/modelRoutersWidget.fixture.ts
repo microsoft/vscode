@@ -11,6 +11,12 @@ import { Schemas } from '../../../../../base/common/network.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { mock } from '../../../../../base/test/common/mock.js';
 import { IAgentModelRouterRoute } from '../../../../../platform/agentHost/common/meta/agentModelMeta.js';
+import { IMenuService } from '../../../../../platform/actions/common/actions.js';
+import { MenuService } from '../../../../../platform/actions/common/menuService.js';
+import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
+import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
+import { ContextKeyService } from '../../../../../platform/contextkey/browser/contextKeyService.js';
+import { IContextKeyService } from '../../../../../platform/contextkey/common/contextkey.js';
 import { IContextViewService } from '../../../../../platform/contextview/browser/contextView.js';
 import { ContextViewService } from '../../../../../platform/contextview/browser/contextViewService.js';
 import { ExtensionIdentifier } from '../../../../../platform/extensions/common/extensions.js';
@@ -21,7 +27,6 @@ import { ILayoutService } from '../../../../../platform/layout/browser/layoutSer
 import { IListService, ListService } from '../../../../../platform/list/browser/listService.js';
 import { NullLogService } from '../../../../../platform/log/common/log.js';
 import { IChatWidgetService } from '../../../../contrib/chat/browser/chat.js';
-import '../../../../contrib/chat/browser/chatManagement/media/chatManagementEditor.css';
 import { ModelRoutersWidget } from '../../../../contrib/chat/browser/chatManagement/modelRoutersWidget.js';
 import { SessionType } from '../../../../contrib/chat/common/chatSessionsService.js';
 import { ILanguageModelChatMetadata, ILanguageModelsService } from '../../../../contrib/chat/common/languageModels.js';
@@ -135,8 +140,8 @@ async function renderRouters(context: ComponentFixtureContext, options: IRenderO
 	container.style.height = `${height}px`;
 	container.style.overflow = 'hidden';
 	container.style.backgroundColor = 'var(--vscode-editor-background)';
-	// The frame the Model Routers editor gives the page.
-	const frame = dom.append(container, dom.$('.ai-models-management-editor'));
+	// The frame the editor gives the page.
+	const frame = dom.append(container, dom.$('.model-routers-editor'));
 
 	const routers = options.routers ?? [];
 	const models = [
@@ -155,6 +160,9 @@ async function renderRouters(context: ComponentFixtureContext, options: IRenderO
 		colorTheme: theme,
 		additionalServices: registration => {
 			registerWorkbenchServices(registration);
+			registration.define(IContextKeyService, ContextKeyService);
+			registration.define(IMenuService, MenuService);
+			registration.defineInstance(IConfigurationService, new TestConfigurationService());
 			registration.define(IListService, ListService);
 			registration.defineInstance(ILayoutService, new class extends mock<ILayoutService>() {
 				override readonly mainContainer = container;
@@ -190,14 +198,17 @@ async function renderRouters(context: ComponentFixtureContext, options: IRenderO
 
 	const widget = disposableStore.add(instantiationService.createInstance(ModelRoutersWidget, { beforeNavigate: async () => true, openFile: async () => { } }));
 	frame.appendChild(widget.element);
-	widget.layout(height - 15, frame.clientWidth - 24);
+	widget.layout(height, width);
 	await options.interact?.(container, context);
 }
 
-/** Opens the first router to be changed, as Enter on its row does. */
-async function openFirstRouter(container: HTMLElement, { disposableStore }: ComponentFixtureContext): Promise<void> {
-	container.querySelector<HTMLElement>('.monaco-list-row')?.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
-	await waitForFixtureDomCondition(container, () => !!container.querySelector('.model-router-form'), disposableStore);
+/** Picks a router's row, which shows the router beside the table. */
+function openDetails(container: HTMLElement, name: string): void {
+	const row = [...container.querySelectorAll<HTMLElement>('.monaco-list-row')].find(candidate => candidate.textContent?.includes(name));
+	if (!row) {
+		throw new Error(`No row for ${name}`);
+	}
+	row.dispatchEvent(new MouseEvent('click', { bubbles: true }));
 }
 
 function clickButton(container: HTMLElement, label: string): void {
@@ -208,67 +219,60 @@ function clickButton(container: HTMLElement, label: string): void {
 	button.click();
 }
 
+/** Opens a router to be changed, from its details. */
+async function editRouter(container: HTMLElement, { disposableStore }: ComponentFixtureContext, name: string): Promise<void> {
+	openDetails(container, name);
+	clickButton(container.querySelector<HTMLElement>('.model-router-details-actions')!, 'Edit');
+	await waitForFixtureDomCondition(container, () => !!container.querySelector('.model-router-form'), disposableStore);
+}
+
 export default defineThemedFixtureGroup({ path: 'chat/modelRouters/' }, {
-	/** With no routers, the ways to start one are the whole page. */
+	/** With no routers, the page says how to start one. */
 	Empty: defineComponentFixture({
 		labels: { kind: 'screenshot' },
 		additionalThemes: ['darkHighContrast', 'lightHighContrast'],
-		render: context => renderRouters(context, { height: 300 }),
+		render: context => renderRouters(context, { width: 960, height: 420 }),
 	}),
-	/** The ways to start a router stay above the routers, each of which lists its routes. */
+	/** The routers as a table. */
 	Routers: defineComponentFixture({
 		labels: { kind: 'screenshot' },
 		additionalThemes: ['darkHighContrast', 'lightHighContrast'],
-		render: context => renderRouters(context, { routers: [dailyDriver, teamDemo, broken], height: 640 }),
+		render: context => renderRouters(context, { routers: many, width: 960, height: 520 }),
 	}),
-	/** A router's row with the keyboard focus, as the tree draws it. */
-	RouterFocused: defineComponentFixture({
+	/** A router that is picked shows beside the table, with its routes. */
+	Details: defineComponentFixture({
 		labels: { kind: 'screenshot' },
-		render: context => renderRouters(context, {
-			routers: [dailyDriver, teamDemo],
-			height: 600,
-			interact: container => {
-				container.querySelector<HTMLElement>('.monaco-list-row')?.dispatchEvent(new MouseEvent('click', { bubbles: true }));
-				context.focus({ focus: () => container.querySelector<HTMLElement>('.monaco-list')?.focus() });
-			},
-		}),
+		additionalThemes: ['darkHighContrast', 'lightHighContrast'],
+		render: context => renderRouters(context, { routers: many, width: 960, height: 640, interact: container => openDetails(container, 'Daily Driver') }),
 	}),
-	/** From four routers up, the page offers to search them. */
-	ManyRouters: defineComponentFixture({
+	/** A router that can change route says so, and what that means. */
+	DetailsRouteSwitching: defineComponentFixture({
 		labels: { kind: 'screenshot' },
-		render: context => renderRouters(context, { routers: many, height: 640 }),
+		render: context => renderRouters(context, { routers: many, width: 960, height: 520, interact: container => openDetails(container, 'Team Demo') }),
 	}),
-	/** A narrow page stacks the ways to start a router. */
+	/** A router the agent warns about says what is wrong, and offers to put it right. */
+	DetailsWarning: defineComponentFixture({
+		labels: { kind: 'screenshot' },
+		render: context => renderRouters(context, { routers: many, width: 960, height: 520, interact: container => openDetails(container, 'reviews') }),
+	}),
+	/** In a narrow page the table and the details stack. */
 	Narrow: defineComponentFixture({
 		labels: { kind: 'screenshot' },
-		render: context => renderRouters(context, { routers: [dailyDriver], width: 420, height: 700 }),
-	}),
-	/** A page too short for the stacked ways to start a router keeps room for routers, and scrolls. Shown scrolled to its routers. */
-	Short: defineComponentFixture({
-		labels: { kind: 'screenshot' },
-		render: context => renderRouters(context, {
-			routers: [dailyDriver], width: 400, height: 300,
-			interact: container => {
-				const list = container.querySelector<HTMLElement>('.model-routers-list');
-				if (list) {
-					list.scrollTop = list.scrollHeight;
-				}
-			},
-		}),
+		render: context => renderRouters(context, { routers: [dailyDriver, teamDemo], width: 420, height: 700, interact: container => openDetails(container, 'Team Demo') }),
 	}),
 	/** A remote agent's routers are files on its machine, so they are written and changed in a chat. */
 	Remote: defineComponentFixture({
 		labels: { kind: 'screenshot' },
-		render: context => renderRouters(context, { routers: [dailyDriver], remote: true, height: 520 }),
+		render: context => renderRouters(context, { routers: [dailyDriver, teamDemo], remote: true, width: 960, height: 520, interact: container => openDetails(container, 'Team Demo') }),
 	}),
 	/** A new router, written by hand. */
 	NewRouter: defineComponentFixture({
 		labels: { kind: 'screenshot' },
-		render: context => renderRouters(context, { height: 760, interact: container => clickButton(container, 'Start Blank') }),
+		render: context => renderRouters(context, { width: 960, height: 760, interact: container => clickButton(container.querySelector<HTMLElement>('.management-modal-actions')!, 'Create Manually') }),
 	}),
 	/** A router opened to be changed. */
 	EditRouter: defineComponentFixture({
 		labels: { kind: 'screenshot' },
-		render: context => renderRouters(context, { routers: [dailyDriver, teamDemo], height: 760, interact: openFirstRouter }),
+		render: context => renderRouters(context, { routers: [dailyDriver, teamDemo], width: 960, height: 760, interact: (container, fixtureContext) => editRouter(container, fixtureContext, 'Daily Driver') }),
 	}),
 });

@@ -43,7 +43,7 @@ The content of a [management modal](../../../../../.github/skills/design-system/
 - Use it when the collection reads best as a table. Lists with collapsible groups, cards, or details that replace the list aren't supported yet.
 - Host it in a modal editor that asks for a compact header; the host owns the task title and Close.
 - The consumer owns the data. It filters the rows, renders cells, details and pages, and supplies the menus. The widget owns layout, sorting, selection, the detail panel, the draft form, Escape order and view state.
-- Use collection destinations for scopes of one collection, and page destinations for different content, such as history or templates.
+- Use collection destinations for scopes of one collection, and page destinations for different content, such as history or templates. With a single destination the navigation is left out and the collection takes its space.
 - Give each sortable column a comparator that takes the direction, so its tie-breaks stay stable both ways. Leave `sort` out of a column that shouldn't sort.
 - Treat row actions as shortcuts: the row's context menu offers the same actions, for keyboard and screen reader users.
 - Call `selectNavigation` once the consumer is ready, or `restoreViewState` to reopen where it was.

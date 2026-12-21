@@ -124,7 +124,7 @@ export class ModelRouterForm extends Disposable {
 		DOM.append(this.element, $('h2.model-router-form-title', undefined, title));
 		DOM.append(this.element, $('p.model-router-form-intro', undefined, existing
 			? localize('modelRouterForm.editIntro', "Change the router's name, what it is for, and when to use each model.")
-			: localize('modelRouterForm.intro', "Name the router and say when to use each model. Edit with AI, under the arrow of the router's Edit button, can improve the wording later.")));
+			: localize('modelRouterForm.intro', "Name the router and say when to use each model. Edit with AI, in the router's details, can improve the wording later.")));
 
 		const nameField = this.appendField(this.element, localize('modelRouterForm.name', "Name"));
 		this.nameInput = this.appendInput(nameField, localize('modelRouterForm.name.placeholder', "Daily Driver"), localize('modelRouterForm.name.aria', "Router name"), this._store, false, value => viewModel.getNameProblem(value, existing));

@@ -694,6 +694,16 @@
 	min-height: 0;
 }
 
+/* A page takes the focus only when there is no navigation to take it, and what it holds shows where the focus goes next. */
+.management-modal .management-modal-page:focus {
+	outline: none;
+}
+
+.management-modal .management-modal-nav[hidden],
+.management-modal.narrow .management-modal-nav[hidden] {
+	display: none;
+}
+
 /* Narrow: stack the navigation, collection and details so every control stays reachable. */
 
 .management-modal.narrow {
