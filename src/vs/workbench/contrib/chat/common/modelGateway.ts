@@ -36,6 +36,11 @@ function isEntraScope(scope: string): boolean {
 	if (/^api:\/\/[\w.-]+(?:\/[\w.-]+)+$/.test(scope)) {
 		return true;
 	}
+	// Resources without an identifier URI, such as Azure Databricks, are addressed by their application ID.
+	const appIdScope = /^(?<resource>[^/]+)\/[\w.-]+$/.exec(scope);
+	if (appIdScope?.groups && isUUID(appIdScope.groups.resource)) {
+		return true;
+	}
 	return isPublicHttpsUrl(scope) && new URL(scope).pathname.length > 1;
 }
 
@@ -66,7 +71,7 @@ export function readModelGateways(value: unknown): IModelGateway[] {
 		if (providerId === 'microsoft') {
 			if (authorizationServer !== undefined || typeof tenantId !== 'string' || !isUUID(tenantId) || !isUUID(clientId)
 				|| !scopes.every(isEntraScope)) {
-				throw new Error(localize('modelGateway.entra', "Specify a Microsoft tenant ID, client ID and delegated API scopes such as api://<resource-app-id>/access_as_user."));
+				throw new Error(localize('modelGateway.entra', "Specify a Microsoft tenant ID, client ID and delegated API scopes such as api://<resource-app-id>/access_as_user or <resource-app-id>/user_impersonation."));
 			}
 			issuer = `https://login.microsoftonline.com/${tenantId}`;
 		} else {
