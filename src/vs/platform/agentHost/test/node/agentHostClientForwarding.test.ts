@@ -305,6 +305,13 @@ suite('AgentHostClientForwarding', () => {
 		};
 		delete environment.SSH_AUTH_SOCK;
 		delete environment.GIT_CONFIG_GLOBAL;
+		// Do not inherit unrelated Git helpers or interactive askpass programs from the host.
+		delete environment.GIT_CONFIG_PARAMETERS;
+		delete environment.GIT_ASKPASS;
+		delete environment.SSH_ASKPASS;
+		delete environment.SSH_ASKPASS_REQUIRE;
+		delete environment.VSCODE_GIT_ASKPASS_NODE;
+		delete environment.VSCODE_GIT_ASKPASS_EXTRA_ARGS;
 		const stateManager = store.add(new AgentHostStateManager(new NullLogService()));
 		const configuration = store.add(new AgentConfigurationService(stateManager, new NullLogService()));
 		const events: { eventName: string; data: ITelemetryData | undefined }[] = [];
@@ -534,9 +541,16 @@ suite('AgentHostClientForwarding', () => {
 
 	test('reports why the client could not connect to its agent or answer a Git credential request, with fixed values only', async () => {
 		const folder = await mkdtemp(join(tmpdir(), 'vscode-ah-fwd-test-'));
-		const environment: NodeJS.ProcessEnv = { ...process.env, [AgentHostClientForwardingEnvVar]: '1', HOME: folder, XDG_CONFIG_HOME: join(folder, '.config'), GIT_CONFIG_NOSYSTEM: '1', GIT_TERMINAL_PROMPT: '0' };
+		const environment: NodeJS.ProcessEnv = { ...process.env, [AgentHostClientForwardingEnvVar]: '1', HOME: folder, XDG_CONFIG_HOME: join(folder, '.config'), GIT_CONFIG_NOSYSTEM: '1', GIT_TERMINAL_PROMPT: '0', GIT_CONFIG_COUNT: '0' };
 		delete environment.SSH_AUTH_SOCK;
 		delete environment.GIT_CONFIG_GLOBAL;
+		// Do not inherit unrelated Git helpers or interactive askpass programs from the host.
+		delete environment.GIT_CONFIG_PARAMETERS;
+		delete environment.GIT_ASKPASS;
+		delete environment.SSH_ASKPASS;
+		delete environment.SSH_ASKPASS_REQUIRE;
+		delete environment.VSCODE_GIT_ASKPASS_NODE;
+		delete environment.VSCODE_GIT_ASKPASS_EXTRA_ARGS;
 		const stateManager = store.add(new AgentHostStateManager(new NullLogService()));
 		const configuration = store.add(new AgentConfigurationService(stateManager, new NullLogService()));
 		const uses: (ITelemetryData | undefined)[] = [];
