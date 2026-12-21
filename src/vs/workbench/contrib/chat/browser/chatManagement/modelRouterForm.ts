@@ -180,7 +180,8 @@ export class ModelRouterForm extends Disposable {
 			this.updateFallbackDetails();
 			this.updateChanged();
 		}));
-		DOM.append(this.fallbackField, $('.mcp-config-form-hint', undefined, localize('modelRouterForm.fallback.hint', "What a chat runs on when its first message clearly fits no route.")));
+		const fallbackHint = DOM.append(this.fallbackField, $('.mcp-config-form-hint', { id: `model-router-form-fallback-hint-${ModelRouterForm.lastId++}` }, localize('modelRouterForm.fallback.hint', "What a chat runs on when its first message clearly fits no route.")));
+		this.fallbackRadio.domNode.setAttribute('aria-describedby', fallbackHint.id);
 
 		const routesField = this.appendField(this.element, localize('modelRouterForm.routes', "Routes"));
 		DOM.append(routesField, $('.mcp-config-form-hint', undefined, localize('modelRouterForm.routes.hint', "A chat runs on the route that fits its first message. For each route, describe the work a request involves, not just its topic.")));
