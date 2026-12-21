@@ -14684,6 +14684,9 @@ export class CopilotAgentSession extends Disposable {
 		// response footer by what is often the session's single most expensive call.
 		store.add(wrapper.onSessionCompactionComplete(async e => {
 			if (!e.agentId && this._shouldDropLateRootTurnEvent('session.compaction_complete', true)) {
+				// Consume the matching start so a completion dropped during the
+				// cancellation quarantine cannot steal the next compaction's owner.
+				this._takePendingRootCompactionOwner(e.data.compactionAttemptId);
 				await this._refreshSessionUsageMetrics();
 				return;
 			}
@@ -14697,7 +14700,10 @@ export class CopilotAgentSession extends Disposable {
 			const fallbackTurnId = parentToolCallId
 				? this._owningRootTurn(parentToolCallId)?.id
 				: this._currentTurn.value?.id;
-			const pendingCompactionUsage = this._takePendingCompactionUsage(parentToolCallId, pendingRootOwner?.turnId ?? attemptOwner?.turnId ?? fallbackTurnId, e.agentId, !attemptOwner && !pendingRootOwner);
+			const compactionOwnerTurnId = pendingRootOwner
+				? pendingRootOwner.turnId
+				: attemptOwner ? attemptOwner.turnId : fallbackTurnId;
+			const pendingCompactionUsage = this._takePendingCompactionUsage(parentToolCallId, compactionOwnerTurnId, e.agentId, !attemptOwner && !pendingRootOwner);
 			const turnId = pendingRootOwner ? pendingRootOwner.turnId : attemptOwner ? attemptOwner.turnId : pendingCompactionUsage?.turnId ?? fallbackTurnId;
 			const compactionModel = (toolCallId: string | undefined): string | undefined => compactionTokens?.model ?? pendingCompactionUsage?.model ?? (
 				toolCallId

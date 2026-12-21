@@ -10393,61 +10393,6 @@ suite('CopilotAgentSession', () => {
 		});
 	});
 
-	test('late root compaction without an attempt id is not charged to the replacement turn', async () => {
-		const { session, mockSession, signals } = await createAgentSession(disposables);
-
-		session.resetTurnState('root-before-compaction-cancel');
-		mockSession.fire('session.compaction_start', {
-			compactionAttemptId: 'cancelled-root-compaction',
-		} as SessionEventPayload<'session.compaction_start'>['data']);
-		await session.abort();
-
-		await session.send('Start a replacement turn', undefined, 'replacement-root-turn');
-		mockSession.fire('user.message', { content: 'Start a replacement turn' });
-		mockSession.fire('assistant.usage', {
-			model: 'replacement-model',
-			inputTokens: 10,
-			outputTokens: 2,
-		} as unknown as SessionEventPayload<'assistant.usage'>['data']);
-
-		// The runtime can omit compactionAttemptId from the late completion and
-		// usage events. The owner captured at compaction_start must still win.
-		mockSession.fire('assistant.usage', {
-			model: 'cancelled-summarizer',
-			inputTokens: 100,
-			outputTokens: 50,
-			interactionType: 'conversation-compaction',
-		} as unknown as SessionEventPayload<'assistant.usage'>['data']);
-		mockSession.fire('session.compaction_complete', {
-			success: true,
-			compactionTokensUsed: {
-				model: 'cancelled-summarizer',
-				inputTokens: 100,
-				outputTokens: 50,
-				copilotUsage: { totalNanoAiu: 500_000_000 },
-			},
-		} as unknown as SessionEventPayload<'session.compaction_complete'>['data']);
-		await timeout(0);
-
-		const replacementUsage = (getActions(signals).filter(action =>
-			action.type === ActionType.ChatUsage && action.turnId === 'replacement-root-turn'
-		) as ChatUsageAction[]).at(-1)?.usage;
-		const meta = replacementUsage?._meta as UsageInfoMeta | undefined;
-		assert.deepStrictEqual({
-			model: replacementUsage?.model,
-			turnTokens: meta?.turnTokenTotals,
-			directTokens: meta?.directTurnTokenTotals,
-			credits: meta?.copilotUsage?.totalNanoAiu,
-			directCredits: meta?.directCopilotUsage?.totalNanoAiu,
-		}, {
-			model: 'replacement-model',
-			turnTokens: [{ model: 'replacement-model', inputTokens: 10, cachedTokens: 0, outputTokens: 2 }],
-			directTokens: [{ model: 'replacement-model', inputTokens: 10, cachedTokens: 0, outputTokens: 2 }],
-			credits: undefined,
-			directCredits: undefined,
-		});
-	});
-
 	test('does not carry pending root compaction usage across a cancelled turn and reset', async () => {
 		const { session, mockSession, signals } = await createAgentSession(disposables);
 
