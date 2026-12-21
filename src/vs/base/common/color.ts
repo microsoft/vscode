@@ -82,7 +82,7 @@ export class HSLA {
 
 	/**
 	 * Converts an RGB color value to HSL. Conversion formula
-	 * adapted from http://en.wikipedia.org/wiki/HSL_color_space.
+	 * adapted from https://en.wikipedia.org/wiki/HSL_color_space.
 	 * Assumes r, g, and b are contained in the set [0, 255] and
 	 * returns h in the set [0, 360], s, and l in the set [0, 1].
 	 */
@@ -135,7 +135,7 @@ export class HSLA {
 
 	/**
 	 * Converts an HSL color value to RGB. Conversion formula
-	 * adapted from http://en.wikipedia.org/wiki/HSL_color_space.
+	 * adapted from https://en.wikipedia.org/wiki/HSL_color_space.
 	 * Assumes h in the set [0, 360] s, and l are contained in the set [0, 1] and
 	 * returns r, g, and b in the set [0, 255].
 	 */
