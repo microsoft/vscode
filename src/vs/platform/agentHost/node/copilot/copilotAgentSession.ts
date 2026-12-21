@@ -14759,6 +14759,9 @@ export class CopilotAgentSession extends Disposable {
 					: []
 			);
 			const accountingUsageContexts = [...pendingModelUsages];
+			if (compactionTokens?.model && !hasValidTokenCounter(compactionTokens) && accountingUsageContexts.length === 1 && accountingUsageContexts[0].model === undefined) {
+				accountingUsageContexts[0] = { ...accountingUsageContexts[0], model: compactionTokens.model };
+			}
 			let completionUsage: UsageContext | undefined;
 			if (hasValidTokenCounter(compactionTokens ?? {})) {
 				// Reconcile completion counters with the matching model only. Pending
