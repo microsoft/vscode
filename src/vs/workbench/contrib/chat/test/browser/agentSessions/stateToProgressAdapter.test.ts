@@ -6945,6 +6945,24 @@ suite('stateToProgressAdapter', () => {
 			assert.strictEqual(usageInfoToChatUsage({ inputTokens: 30, outputTokens: 40 })?.modelTotals, undefined);
 		});
 
+
+		test('keeps inclusive token totals visible without treating them as context counters', () => {
+			const turnTokenTotals = [{ model: 'child-model', inputTokens: 100, cachedTokens: 0, outputTokens: 5 }];
+			const usage = usageInfoToChatUsage({ _meta: { turnTokenTotals } });
+
+			assert.deepStrictEqual({
+				promptTokens: usage?.promptTokens,
+				completionTokens: usage?.completionTokens,
+				contextUsageKnown: usage?.contextUsageKnown,
+				modelTotals: usage?.modelTotals,
+			}, {
+				promptTokens: 0,
+				completionTokens: 0,
+				contextUsageKnown: false,
+				modelTotals: turnTokenTotals,
+			});
+		});
+
 		test('keeps a child\'s own token totals out of context counters when it reports no inclusive totals', () => {
 			const directTurnTokenTotals = [{ inputTokens: 12, cachedTokens: 5, outputTokens: 34 }];
 
