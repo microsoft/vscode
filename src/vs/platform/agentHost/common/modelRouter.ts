@@ -503,7 +503,9 @@ function editModelRouterText(text: string, current: IModelRouter, target: IModel
 	const fallback = root.properties.find(property => property.key.value === 'fallback');
 	const reference = fallback ? scalar(fallback.value)?.trim() : undefined;
 	const named = reference === undefined ? 0 : findFallbackRoute(target.routes, reference);
-	if (named !== (target.fallback ?? 0) && !setProperty(root, 'fallback', routerTexts.get('fallback'), lineStart(routes.key.startOffset), rootIndent)) {
+	// A route that became the first, as the routes before it were removed, is the fallback without being named.
+	const becameFirst = !!current.fallback && target.fallback === undefined;
+	if ((becameFirst || named !== (target.fallback ?? 0)) && !setProperty(root, 'fallback', routerTexts.get('fallback'), lineStart(routes.key.startOffset), rootIndent)) {
 		return undefined;
 	}
 

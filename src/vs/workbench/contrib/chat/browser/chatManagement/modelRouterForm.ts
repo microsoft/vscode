@@ -9,7 +9,7 @@ import { ActionBar } from '../../../../../base/browser/ui/actionbar/actionbar.js
 import { Button } from '../../../../../base/browser/ui/button/button.js';
 import { InputBox, MessageType } from '../../../../../base/browser/ui/inputbox/inputBox.js';
 import { ISelectOptionItem, SelectBox } from '../../../../../base/browser/ui/selectBox/selectBox.js';
-import { Radio } from '../../../../../base/browser/ui/radio/radio.js';
+import { IRadioOptionItem, Radio } from '../../../../../base/browser/ui/radio/radio.js';
 import { Checkbox } from '../../../../../base/browser/ui/toggle/toggle.js';
 import { Action } from '../../../../../base/common/actions.js';
 import { Codicon } from '../../../../../base/common/codicons.js';
@@ -98,6 +98,8 @@ export class ModelRouterForm extends Disposable {
 	private readonly fallbackField: HTMLElement;
 	/** Chooses the route that is the fallback. */
 	private readonly fallbackRadio: Radio;
+	/** What the Fallback group offers, as it was last drawn. The group is drawn again only when that changes, as doing so takes the keyboard focus from it. */
+	private fallbackItems = '';
 	/** What marks each route as the fallback, in the order the routes are drawn. One of them shows. */
 	private routeNotes: HTMLElement[] = [];
 	/** The fields of the routes that take text, in the order they are drawn. */
@@ -173,6 +175,8 @@ export class ModelRouterForm extends Disposable {
 		DOM.append(this.fallbackField, $('.model-router-form-fallback')).appendChild(this.fallbackRadio.domNode);
 		this._register(this.fallbackRadio.onDidSelect(index => {
 			this.fallbackRoute = this.routes[index];
+			// The group has drawn the choice itself.
+			this.fallbackItems = JSON.stringify(this.getFallbackItems());
 			this.updateFallbackDetails();
 			this.updateChanged();
 		}));
@@ -351,8 +355,18 @@ export class ModelRouterForm extends Disposable {
 			this.fallbackRoute = this.routes[0];
 		}
 		this.fallbackField.style.display = this.routes.length > 1 ? '' : 'none';
-		this.fallbackRadio.setItems(this.routes.map((route, index) => ({ text: route.name.trim() || localize('modelRouterForm.route.title', "Route {0}", index + 1), isActive: route === this.fallbackRoute })));
+		const items = this.getFallbackItems();
+		const drawn = JSON.stringify(items);
+		if (drawn !== this.fallbackItems) {
+			this.fallbackItems = drawn;
+			this.fallbackRadio.setItems(items);
+		}
 		this.updateFallbackDetails();
+	}
+
+	/** What the Fallback group offers: each route by its name or its place, with the one that is the fallback chosen. */
+	private getFallbackItems(): IRadioOptionItem[] {
+		return this.routes.map((route, index) => ({ text: route.name.trim() || localize('modelRouterForm.route.title', "Route {0}", index + 1), isActive: route === this.fallbackRoute }));
 	}
 
 	/** Marks the route that is the fallback. */

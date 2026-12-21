@@ -186,6 +186,8 @@ suite('modelRouter', () => {
 				keptFirst: editModelRouter(file.replace('routes:', 'fallback: build\nroutes:'), name, { ...router, description: 'Changed.', routes: from }),
 				// Another route that takes the name the file uses leaves the fallback where it was.
 				nameTaken: editModelRouter(file.replace('routes:', 'fallback: c\nroutes:'), name, { ...router, fallback: 2, routes: from.map((route, index) => index === 1 ? { ...route, name: 'c' } : route) }),
+				// A fallback that became the first route, as the one before it was removed, is no longer named.
+				becameFirst: editModelRouter(file.replace('routes:', 'fallback: quick\nroutes:'), name, { ...router, routes: from.slice(1) }),
 				// A file that names its first route has the key taken out with the name it no longer has.
 				renamed: editModelRouter(file.replace('routes:', 'fallback: build\nroutes:'), name, { ...router, routes: from.map((route, index) => index === 0 ? { ...route, name: 'make' } : route) }),
 				written: writeModelRouter({ ...router, fallback: 2 }),
@@ -199,6 +201,7 @@ suite('modelRouter', () => {
 				firstAgain: file,
 				keptFirst: file.replace('routes:', 'fallback: build\nroutes:').replace('Test.', 'Changed.'),
 				nameTaken: file.replace('routes:', 'fallback: b\nroutes:').replace('name: quick', 'name: c'),
+				becameFirst: file.replace('  - name: build\n    model: a\n    when: A.\n', ''),
 				renamed: file.replace('name: build', 'name: make'),
 				written: `version: 1\nname: r\ndescription: Test.\nfallback: b\nroutes:\n${routes}\n`,
 				shared: [1, 1],
