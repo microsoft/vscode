@@ -217,6 +217,12 @@ export class ProgressService extends Disposable implements IProgressService {
 			private _step: IProgressStep | undefined = undefined;
 			get step() { return this._step; }
 
+			private _worked: number | undefined = undefined;
+			get worked() { return this._worked; }
+
+			private _message: string | NotificationText | undefined = undefined;
+			get message() { return this._message; }
+
 			private _done = false;
 			get done() { return this._done; }
 
@@ -234,6 +240,12 @@ export class ProgressService extends Disposable implements IProgressService {
 
 			report(step: IProgressStep): void {
 				this._step = step;
+				if (typeof step.increment === 'number') {
+					this._worked = step.increment >= 0 ? (this._worked ?? 0) + step.increment : undefined;
+				}
+				if (step.message) {
+					this._message = step.message;
+				}
 
 				this._onDidReport.fire(step);
 			}
@@ -275,9 +287,11 @@ export class ProgressService extends Disposable implements IProgressService {
 					}
 				}
 
-				// Apply any progress that was made already
-				if (progressStateModel.step) {
-					reportProgress(progressStateModel.step);
+				// Apply any progress that was made already. The last reported
+				// message is retained separately, since the last raw step may
+				// have been an increment-only update without one.
+				if (progressStateModel.message) {
+					reportProgress({ message: progressStateModel.message });
 				}
 
 				// Continue to report progress as it happens
@@ -294,7 +308,7 @@ export class ProgressService extends Disposable implements IProgressService {
 			return toDisposable(() => promise.complete());
 		};
 
-		const createNotification = (message: string | NotificationText, priority?: NotificationPriority, increment?: number): INotificationHandle => {
+		const createNotification = (message: string | NotificationText, priority?: NotificationPriority, worked?: number): INotificationHandle => {
 			const notificationDisposables = new DisposableStore();
 
 			const primaryActions = options.primaryActions ? Array.from(options.primaryActions) : [];
@@ -340,7 +354,7 @@ export class ProgressService extends Disposable implements IProgressService {
 				legacyExtensionLinkParsing: options.legacyExtensionLinkParsing,
 				source: options.source,
 				actions: { primary: primaryActions, secondary: secondaryActions },
-				progress: typeof increment === 'number' && increment >= 0 ? { total: 100, worked: increment } : { infinite: true },
+				progress: typeof worked === 'number' && worked >= 0 ? { total: 100, worked } : { infinite: true },
 				priority
 			});
 
@@ -388,28 +402,29 @@ export class ProgressService extends Disposable implements IProgressService {
 
 		const updateNotification = (step?: IProgressStep): void => {
 
-			// full message (inital or update)
-			if (step?.message && options.title) {
-				titleAndMessage = typeof options.title === 'string' && typeof step.message === 'string'
-					? `${options.title}: ${step.message}`
-					: NotificationText.concat(options.title, ': ', step.message);
+			// full message (initial or update). An increment-only step falls
+			// back to the last reported message instead of wiping it.
+			const message = step?.message ?? progressStateModel.message;
+			if (message && options.title) {
+				titleAndMessage = typeof options.title === 'string' && typeof message === 'string'
+					? `${options.title}: ${message}`
+					: NotificationText.concat(options.title, ': ', message);
 			} else {
-				titleAndMessage = options.title || step?.message;
+				titleAndMessage = options.title || message;
 			}
 
 			if (!notificationHandle && titleAndMessage) {
 
-				// create notification now or after a delay
+				// create notification now or after a delay, initialized with all
+				// progress that was reported while the notification did not exist
 				if (typeof options.delay === 'number' && options.delay > 0) {
 					if (notificationTimeout === undefined) {
-						notificationTimeout = setTimeout(() => notificationHandle = createNotification(titleAndMessage!, options.priority, step?.increment), options.delay);
+						notificationTimeout = setTimeout(() => notificationHandle = createNotification(titleAndMessage!, options.priority, progressStateModel.worked), options.delay);
 					}
 				} else {
-					notificationHandle = createNotification(titleAndMessage, options.priority, step?.increment);
+					notificationHandle = createNotification(titleAndMessage, options.priority, progressStateModel.worked);
 				}
-			}
-
-			if (notificationHandle) {
+			} else if (notificationHandle) {
 				if (titleAndMessage) {
 					notificationHandle.updateMessage(titleAndMessage);
 				}

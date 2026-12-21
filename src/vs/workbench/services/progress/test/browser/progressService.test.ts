@@ -256,6 +256,200 @@ suite('ProgressService notification messages', () => {
 			statusText: 'Show Logs: Check details',
 		});
 	}));
+
+	test('a delayed notification shows the progress that was reported before it appeared', () => runWithFakedTimers({}, async () => {
+		const { notifications, progressService } = createServices();
+		const deferred = new DeferredPromise<void>();
+		let reporter: IProgress<IProgressStep> | undefined;
+		const options = { location: ProgressLocation.Notification, title: 'Transferring', delay: 500 };
+		const promise = progressService.withProgress(options, progress => {
+			reporter = progress;
+			return deferred.p;
+		});
+		reporter!.report({ increment: 30 });
+		reporter!.report({ increment: 20 });
+		const beforeDelay = notifications.model.notifications.length;
+		await timeout(600);
+		const earlyState = { ...notifications.model.notifications[0].progress.state };
+		reporter!.report({ increment: 25 });
+		const updatedState = { ...notifications.model.notifications[0].progress.state };
+		await deferred.complete();
+		await promise;
+		await timeout(1000);
+
+		assert.deepStrictEqual({ beforeDelay, earlyState, updatedState }, {
+			beforeDelay: 0,
+			earlyState: { infinite: undefined, total: 100, worked: 50, done: undefined },
+			updatedState: { infinite: undefined, total: 100, worked: 75, done: undefined },
+		});
+	}));
+
+	test('the report that creates a notification is not counted twice', () => runWithFakedTimers({}, async () => {
+		const { notifications, progressService } = createServices();
+		const deferred = new DeferredPromise<void>();
+		let reporter: IProgress<IProgressStep> | undefined;
+		const promise = progressService.withProgress({
+			location: ProgressLocation.Notification // no title: the first report creates the notification
+		}, progress => {
+			reporter = progress;
+			return deferred.p;
+		});
+		reporter!.report({ message: 'Transferring', increment: 40 });
+		const state = { ...notifications.model.notifications[0].progress.state };
+		await deferred.complete();
+		await promise;
+		await timeout(1000);
+
+		assert.deepStrictEqual(state, { infinite: undefined, total: 100, worked: 40, done: undefined });
+	}));
+
+	test('concurrent operations keep independent progress', () => runWithFakedTimers({}, async () => {
+		const { notifications, progressService } = createServices();
+		const firstDeferred = new DeferredPromise<void>();
+		const secondDeferred = new DeferredPromise<void>();
+		let firstReporter: IProgress<IProgressStep> | undefined;
+		let secondReporter: IProgress<IProgressStep> | undefined;
+		const firstOptions = { location: ProgressLocation.Notification, title: 'First', delay: 500 };
+		const first = progressService.withProgress(firstOptions, progress => {
+			firstReporter = progress;
+			return firstDeferred.p;
+		});
+		const secondOptions = { location: ProgressLocation.Notification, title: 'Second', delay: 500 };
+		const second = progressService.withProgress(secondOptions, progress => {
+			secondReporter = progress;
+			return secondDeferred.p;
+		});
+		firstReporter!.report({ increment: 10 });
+		secondReporter!.report({ increment: 60 });
+		await timeout(600);
+		const states = notifications.model.notifications.map(notification => [notification.message.raw, notification.progress.state.worked]);
+		await firstDeferred.complete();
+		await secondDeferred.complete();
+		await Promise.all([first, second]);
+		await timeout(1000);
+
+		assert.deepStrictEqual(states.sort(), [['First', 10], ['Second', 60]]);
+	}));
+
+	test('an increment-only report before a delayed title-less notification keeps the last message', () => runWithFakedTimers({}, async () => {
+		const { notifications, progressService } = createServices();
+		const deferred = new DeferredPromise<void>();
+		let reporter: IProgress<IProgressStep> | undefined;
+		const options = { location: ProgressLocation.Notification, delay: 500 };
+		const promise = progressService.withProgress(options, progress => {
+			reporter = progress;
+			return deferred.p;
+		});
+		reporter!.report({ message: 'Copying' });
+		reporter!.report({ increment: 20 });
+		await timeout(600);
+		const state = notifications.model.notifications.map(notification => [notification.message.raw, notification.progress.state.worked]);
+		await deferred.complete();
+		await promise;
+		await timeout(1000);
+
+		assert.deepStrictEqual(state, [['Copying', 20]]);
+	}));
+
+	test('a message-only update between numeric reports preserves the progress', () => runWithFakedTimers({}, async () => {
+		const { notifications, progressService } = createServices();
+		const deferred = new DeferredPromise<void>();
+		let reporter: IProgress<IProgressStep> | undefined;
+		const options = { location: ProgressLocation.Notification, title: 'Transferring' };
+		const promise = progressService.withProgress(options, progress => {
+			reporter = progress;
+			return deferred.p;
+		});
+		reporter!.report({ increment: 40 });
+		reporter!.report({ message: 'halfway there' });
+		reporter!.report({ increment: 20 });
+		const state = notifications.model.notifications.map(notification => [notification.message.raw, notification.progress.state.worked]);
+		await deferred.complete();
+		await promise;
+		await timeout(1000);
+
+		assert.deepStrictEqual(state, [['Transferring: halfway there', 60]]);
+	}));
+
+	test('synchronous reports before the task returns are all counted once', () => runWithFakedTimers({}, async () => {
+		const { notifications, progressService } = createServices();
+		const deferred = new DeferredPromise<void>();
+		const promise = progressService.withProgress({
+			location: ProgressLocation.Notification // no title: the first report creates the notification
+		}, progress => {
+			progress.report({ message: 'Transferring', increment: 10 });
+			progress.report({ increment: 20 });
+			return deferred.p;
+		});
+		const state = notifications.model.notifications.map(notification => [notification.message.raw, notification.progress.state.worked]);
+		await deferred.complete();
+		await promise;
+		await timeout(1000);
+
+		assert.deepStrictEqual(state, [['Transferring', 30]]);
+	}));
+
+	test('a negative increment resets accumulated progress to indeterminate before the notification appears', () => runWithFakedTimers({}, async () => {
+		const { notifications, progressService } = createServices();
+		const deferred = new DeferredPromise<void>();
+		let reporter: IProgress<IProgressStep> | undefined;
+		const options = { location: ProgressLocation.Notification, title: 'Transferring', delay: 500 };
+		const promise = progressService.withProgress(options, progress => {
+			reporter = progress;
+			return deferred.p;
+		});
+		reporter!.report({ increment: 30 });
+		reporter!.report({ increment: -1 });
+		reporter!.report({ increment: 20 });
+		await timeout(600);
+		const state = { ...notifications.model.notifications[0].progress.state };
+		await deferred.complete();
+		await promise;
+		await timeout(1000);
+
+		assert.deepStrictEqual(state, { infinite: undefined, total: 100, worked: 20, done: undefined });
+	}));
+
+	test('a negative increment resets shown progress to indeterminate and restarts cleanly', () => runWithFakedTimers({}, async () => {
+		const { notifications, progressService } = createServices();
+		const deferred = new DeferredPromise<void>();
+		let reporter: IProgress<IProgressStep> | undefined;
+		const options = { location: ProgressLocation.Notification, title: 'Transferring' };
+		const promise = progressService.withProgress(options, progress => {
+			reporter = progress;
+			return deferred.p;
+		});
+		reporter!.report({ increment: 30 });
+		reporter!.report({ increment: -1 });
+		const resetState = { ...notifications.model.notifications[0].progress.state };
+		reporter!.report({ increment: 20 });
+		const restartedState = { ...notifications.model.notifications[0].progress.state };
+		await deferred.complete();
+		await promise;
+		await timeout(1000);
+
+		assert.deepStrictEqual({ resetState, restartedState }, {
+			resetState: { infinite: true, total: undefined, worked: undefined, done: undefined },
+			restartedState: { infinite: undefined, total: 100, worked: 20, done: undefined },
+		});
+	}));
+
+	test('completion before the delay never creates a notification', () => runWithFakedTimers({}, async () => {
+		const { notifications, progressService } = createServices();
+		const deferred = new DeferredPromise<void>();
+		let reporter: IProgress<IProgressStep> | undefined;
+		const options = { location: ProgressLocation.Notification, title: 'Transferring', delay: 500 };
+		const promise = progressService.withProgress(options, progress => {
+			reporter = progress;
+			return deferred.p;
+		});
+		reporter!.report({ increment: 30 });
+		await deferred.complete();
+		await promise;
+		await timeout(2000);
+
+		assert.deepStrictEqual(notifications.model.notifications.length, 0);
+	}));
 });
 
 suite('ProgressService view progress', () => {
