@@ -638,6 +638,10 @@
 	color: var(--vscode-input-placeholderForeground);
 }
 
+.monaco-workbench .scm-view .scm-search-input:focus {
+	outline: none;
+}
+
 .scm-view .scm-search-mode-switch {
 	position: relative;
 	display: flex;
@@ -701,6 +705,18 @@
 
 .scm-view .scm-search-mode-switch.mode-content .scm-search-liquid-tendril {
 	transform: translateX(22px) scale(0.5);
+}
+
+.scm-view .scm-search-mode-switch .scm-search-liquid-trail,
+.scm-view .scm-search-mode-switch .scm-search-liquid-tendril {
+	opacity: 0;
+}
+
+.scm-view .scm-search-mode-switch.animate-right .scm-search-liquid-trail,
+.scm-view .scm-search-mode-switch.animate-right .scm-search-liquid-tendril,
+.scm-view .scm-search-mode-switch.animate-left .scm-search-liquid-trail,
+.scm-view .scm-search-mode-switch.animate-left .scm-search-liquid-tendril {
+	opacity: 1;
 }
 
 .scm-view .scm-search-mode-switch.animate-right .scm-search-liquid-main {

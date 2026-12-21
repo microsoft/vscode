@@ -512,6 +512,8 @@ export class SCMResourceSearchWidget extends Disposable {
 
 	private readonly inputElement: HTMLInputElement;
 	private readonly modeSwitchElement: HTMLElement;
+	private readonly liquidLayer: HTMLElement;
+	private readonly liquidFilterId: string;
 	private readonly pathButton: HTMLButtonElement;
 	private readonly contentButton: HTMLButtonElement;
 
@@ -541,7 +543,7 @@ export class SCMResourceSearchWidget extends Disposable {
 		}));
 
 		// Hidden SVG goo filter for liquid / Venom flow transition between active buttons
-		const filterId = `scm-search-liquid-goo-${++nextLiquidFilterId}`;
+		this.liquidFilterId = `scm-search-liquid-goo-${++nextLiquidFilterId}`;
 		const doc = getWindow(container).document;
 		const svg = doc.createElementNS(SVG_NS, 'svg');
 		svg.setAttribute('class', 'scm-search-liquid-svg');
@@ -551,7 +553,7 @@ export class SCMResourceSearchWidget extends Disposable {
 
 		const defs = doc.createElementNS(SVG_NS, 'defs');
 		const filter = doc.createElementNS(SVG_NS, 'filter');
-		filter.setAttribute('id', filterId);
+		filter.setAttribute('id', this.liquidFilterId);
 		filter.setAttribute('color-interpolation-filters', 'sRGB');
 		filter.setAttribute('x', '-25%');
 		filter.setAttribute('y', '-25%');
@@ -575,11 +577,10 @@ export class SCMResourceSearchWidget extends Disposable {
 		svg.appendChild(defs);
 		this.modeSwitchElement.appendChild(svg);
 
-		const liquidLayer = append(this.modeSwitchElement, $('.scm-search-liquid-layer', { 'aria-hidden': 'true' }));
-		liquidLayer.style.filter = `url(#${filterId})`;
-		append(liquidLayer, $('span.scm-search-liquid-blob.scm-search-liquid-main'));
-		append(liquidLayer, $('span.scm-search-liquid-blob.scm-search-liquid-trail'));
-		append(liquidLayer, $('span.scm-search-liquid-blob.scm-search-liquid-tendril'));
+		this.liquidLayer = append(this.modeSwitchElement, $('.scm-search-liquid-layer', { 'aria-hidden': 'true' }));
+		append(this.liquidLayer, $('span.scm-search-liquid-blob.scm-search-liquid-main'));
+		append(this.liquidLayer, $('span.scm-search-liquid-blob.scm-search-liquid-trail'));
+		append(this.liquidLayer, $('span.scm-search-liquid-blob.scm-search-liquid-tendril'));
 
 		const pathTitle = localize('scmSearchByPathTitle', "Search by File Name, Folder, or Path");
 		this.pathButton = append(this.modeSwitchElement, $('button.scm-search-mode-button.scm-search-mode-path.active', {
@@ -649,9 +650,10 @@ export class SCMResourceSearchWidget extends Disposable {
 			}
 		}));
 
-		this._register(addDisposableListener(liquidLayer, 'animationend', (e: AnimationEvent) => {
+		this._register(addDisposableListener(this.liquidLayer, 'animationend', (e: AnimationEvent) => {
 			if (isHTMLElement(e.target) && e.target.classList.contains('scm-search-liquid-tendril')) {
 				this.modeSwitchElement.classList.remove('animate-left', 'animate-right');
+				this.liquidLayer.style.filter = '';
 			}
 		}));
 	}
@@ -674,6 +676,7 @@ export class SCMResourceSearchWidget extends Disposable {
 
 	private triggerLiquidAnimation(animationClass: 'animate-left' | 'animate-right'): void {
 		this.modeSwitchElement.classList.remove('animate-left', 'animate-right');
+		this.liquidLayer.style.filter = `url(#${this.liquidFilterId})`;
 		// Force reflow so rapid toggling interrupts and restarts the liquid transition cleanly
 		void this.modeSwitchElement.offsetWidth;
 		this.modeSwitchElement.classList.add(animationClass);
@@ -688,6 +691,7 @@ export class SCMResourceSearchWidget extends Disposable {
 		this.repository = repository;
 		this.repositoryDisposables.clear();
 		this.modeSwitchElement.classList.remove('animate-left', 'animate-right');
+		this.liquidLayer.style.filter = '';
 
 		this.repositoryDisposables.add(this.searchModel.onDidChangeState(provider => {
 			if (this.repository?.provider === provider) {
