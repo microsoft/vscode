@@ -412,7 +412,7 @@ export class ChatContextUsageWidget extends Disposable {
 			&& Number.isFinite(usage.contextUsage.currentTokens) && usage.contextUsage.currentTokens >= 0
 			&& Number.isFinite(usage.contextUsage.tokenLimit) && usage.contextUsage.tokenLimit > 0
 			? usage.contextUsage : undefined;
-		if (!usage || (!contextWindow && !reportedContext)) {
+		if (!usage || (!contextWindow && !reportedContext) || (usage.contextUsageKnown === false && !reportedContext)) {
 			if (!this._currentData.get()) {
 				this.hide();
 			}

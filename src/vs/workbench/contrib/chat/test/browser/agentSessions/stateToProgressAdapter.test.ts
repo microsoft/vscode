@@ -6956,6 +6956,7 @@ suite('stateToProgressAdapter', () => {
 				sessionCopilotCredits: undefined,
 				promptTokenDetails: undefined,
 				modelTotals: directTurnTokenTotals,
+				contextUsageKnown: false,
 			} satisfies IChatUsage);
 		});
 

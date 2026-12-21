@@ -179,6 +179,12 @@ export interface IChatUsageModelTotal {
 
 export interface IChatUsage {
 	readonly contextUsage?: { readonly currentTokens: number; readonly tokenLimit: number };
+	/**
+	 * False when this report contains consumption totals but no counters for the
+	 * current context window. Consumers must not interpret the fallback zeroes
+	 * in promptTokens/completionTokens as an empty context.
+	 */
+	readonly contextUsageKnown?: boolean;
 	/** Optional latest-call diagnostics; costs here must not be added as turn totals. */
 	latestModelCall?: {
 		readonly cost?: number;

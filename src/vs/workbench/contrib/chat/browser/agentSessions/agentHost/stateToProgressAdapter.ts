@@ -1294,8 +1294,10 @@ export function usageInfoToChatUsage(usage: UsageInfo | undefined, modelDisplayN
 	// present them as the current context-window counters.
 	const turnTokenTotals = metadata.turnTokenTotals ?? metadata.directTurnTokenTotals;
 	const latestModelCall = metadata.latestModelCall ?? readTimedModelCall(usage);
+	const hasContextCounters = typeof usage?.inputTokens === 'number' || typeof usage?.outputTokens === 'number';
 	return {
 		kind: 'usage',
+		...(contextUsage || hasContextCounters ? {} : { contextUsageKnown: false }),
 		promptTokens: usage?.inputTokens ?? 0,
 		completionTokens: usage?.outputTokens ?? 0,
 		copilotCredits: getCopilotCredits(usage),

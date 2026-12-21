@@ -10587,6 +10587,55 @@ suite('CopilotAgentSession', () => {
 		]);
 	});
 
+	test('child compaction without an attempt id keeps its original owner after a root reset', async () => {
+		const { session, mockSession, signals } = await createAgentSession(disposables);
+
+		session.resetTurnState('child-compaction-before-reset');
+		mockSession.fire('subagent.started', {
+			toolCallId: 'background-child-tool-call',
+			agentName: 'explore',
+			agentDisplayName: 'Explore',
+			agentDescription: 'Explore codebase',
+		} as SessionEventPayload<'subagent.started'>['data'], { agentId: 'background-child' });
+		mockSession.fire('assistant.usage', {
+			model: 'child-model',
+			inputTokens: 100,
+			outputTokens: 5,
+			interactionType: 'conversation-compaction',
+		} as unknown as SessionEventPayload<'assistant.usage'>['data'], { agentId: 'background-child', id: 'background-child-compaction-usage' });
+
+		// The child is still running when a new root turn starts. Its completion
+		// must use the child-scoped pending record, not the replacement turn.
+		session.resetTurnState('replacement-root');
+		mockSession.fire('assistant.usage', {
+			model: 'replacement-model',
+			inputTokens: 7,
+			outputTokens: 2,
+		} as unknown as SessionEventPayload<'assistant.usage'>['data']);
+		mockSession.fire('session.compaction_complete', {
+			success: true,
+			compactionTokensUsed: { copilotUsage: { totalNanoAiu: 250_000_000 } },
+		} as unknown as SessionEventPayload<'session.compaction_complete'>['data'], { agentId: 'background-child' });
+		await timeout(0);
+
+		const rootUsage = (getActions(signals).filter(action => action.type === ActionType.ChatUsage && action.turnId === 'replacement-root') as ChatUsageAction[]).at(-1)?.usage;
+		const rootMeta = rootUsage?._meta as UsageInfoMeta | undefined;
+		assert.deepStrictEqual(rootMeta?.turnTokenTotals, [
+			{ model: 'replacement-model', inputTokens: 7, cachedTokens: 0, outputTokens: 2 },
+		]);
+
+		const childUsage = signals.flatMap(signal => signal.kind === 'action'
+			&& signal.action.type === ActionType.ChatUsage
+			&& signal.parentToolCallId === 'background-child-tool-call'
+			? [signal.action]
+			: []).at(-1)?.usage;
+		const childMeta = childUsage?._meta as UsageInfoMeta | undefined;
+		assert.deepStrictEqual(childMeta?.directTurnTokenTotals, [
+			{ model: 'child-model', inputTokens: 100, cachedTokens: 0, outputTokens: 5 },
+		]);
+		assert.strictEqual(childMeta?.directCopilotUsage?.totalNanoAiu, 250_000_000);
+	});
+
 	test('late failed compaction completion preserves replacement-turn pending usage', async () => {
 		const { session, mockSession, signals } = await createAgentSession(disposables);
 

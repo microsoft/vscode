@@ -3789,7 +3789,10 @@ export class CopilotAgentSession extends Disposable {
 			}
 			recordsById.set(id, records);
 		};
-		if (agentId && !parentToolCallId) {
+		// Keep child records keyed by the SDK agent id even after a tool-call mapping
+		// becomes available. A background child can outlive the root turn that
+		// originally owned its compaction.
+		if (agentId) {
 			recordIn(this._pendingCompactionUsageByAgentId, agentId);
 		} else {
 			recordIn(this._pendingCompactionUsageByToolCallId, parentToolCallId);
@@ -3814,7 +3817,7 @@ export class CopilotAgentSession extends Disposable {
 		}
 	}
 
-	private _takePendingCompactionUsage(parentToolCallId: string | undefined, turnId: string | undefined, agentId?: string): PendingCompactionUsage | undefined {
+	private _takePendingCompactionUsage(parentToolCallId: string | undefined, turnId: string | undefined, agentId?: string, allowStaleChildOwner = true): PendingCompactionUsage | undefined {
 		const matchingRecords: PendingCompactionUsage[] = [];
 		const seenIdentities = new Set<string>();
 		const takeMatching = <TKey extends string | undefined>(recordsById: Map<TKey, PendingCompactionUsage[]>, id: TKey): void => {
@@ -3822,7 +3825,15 @@ export class CopilotAgentSession extends Disposable {
 			if (!records?.length) {
 				return;
 			}
-			const matches = records.filter(record => record.turnId === turnId);
+			const exactMatches = records.filter(record => record.turnId === turnId);
+			// Without an attempt id, a background child can complete after its root
+			// turn has changed. Its stable agent id still identifies the pending
+			// compaction; consume the oldest owner group rather than charging it to
+			// the replacement root turn.
+			const ownerTurnId = exactMatches.length || !agentId || !allowStaleChildOwner
+				? turnId
+				: records[0].turnId;
+			const matches = records.filter(record => record.turnId === ownerTurnId);
 			if (!matches.length) {
 				return;
 			}
@@ -3839,16 +3850,15 @@ export class CopilotAgentSession extends Disposable {
 				recordsById.set(id, records.filter(record => !matching.has(record)));
 			}
 		};
-		if (parentToolCallId || !agentId) {
-			takeMatching(this._pendingCompactionUsageByToolCallId, parentToolCallId);
-		}
 		if (agentId) {
 			takeMatching(this._pendingCompactionUsageByAgentId, agentId);
+		} else {
+			takeMatching(this._pendingCompactionUsageByToolCallId, parentToolCallId);
 		}
 		if (!matchingRecords.length) {
 			return undefined;
 		}
-		const merged: Mutable<PendingCompactionUsage> = { identity: 'merged' };
+		const merged: Mutable<PendingCompactionUsage> = { identity: 'merged', turnId: matchingRecords[0].turnId };
 		for (const record of matchingRecords) {
 			merged.model ??= record.model;
 			if (isValidTokenCounter(record.inputTokens)) {
@@ -14654,10 +14664,11 @@ export class CopilotAgentSession extends Disposable {
 			const compactionTokens = e.data.compactionTokensUsed;
 			const parentToolCallId = this._parentToolCallIdForSubagentEvent(e);
 			const attemptOwner = e.data.compactionAttemptId ? this._compactionAccountingTurnIds.get(e.data.compactionAttemptId) : undefined;
-			const turnId = attemptOwner
-				? attemptOwner.turnId
-				: parentToolCallId ? this._owningRootTurn(parentToolCallId)?.id : this._currentTurn.value?.id;
-			const pendingCompactionUsage = this._takePendingCompactionUsage(parentToolCallId, turnId, e.agentId);
+			const fallbackTurnId = parentToolCallId
+				? this._owningRootTurn(parentToolCallId)?.id
+				: this._currentTurn.value?.id;
+			const pendingCompactionUsage = this._takePendingCompactionUsage(parentToolCallId, attemptOwner?.turnId ?? fallbackTurnId, e.agentId, !attemptOwner);
+			const turnId = attemptOwner ? attemptOwner.turnId : pendingCompactionUsage?.turnId ?? fallbackTurnId;
 			const compactionModel = (toolCallId: string | undefined): string | undefined => compactionTokens?.model ?? pendingCompactionUsage?.model ?? (
 				toolCallId
 					? this._lastSubagentUsageByToolCallId.get(toolCallId)?.model ?? this._autoModeResolvedByToolCallId.get(toolCallId)?.chosenModel
