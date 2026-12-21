@@ -17,6 +17,7 @@ import { mark } from '../../../base/common/performance.js';
 import { extUri, extUriIgnorePathCase, IExtUri, isAbsolutePath } from '../../../base/common/resources.js';
 import { consumeStream, isReadableBufferedStream, isReadableStream, listenStream, newWriteableStream, peekReadable, peekStream, transform } from '../../../base/common/stream.js';
 import { URI } from '../../../base/common/uri.js';
+import { generateUuid } from '../../../base/common/uuid.js';
 import { localize } from '../../../nls.js';
 import { ensureFileSystemProviderError, etag, ETAG_DISABLED, FileChangesEvent, IFileDeleteOptions, FileOperation, FileOperationError, FileOperationEvent, FileOperationResult, FilePermission, FileSystemProviderCapabilities, FileSystemProviderErrorCode, FileType, hasFileAppendCapability, hasFileAtomicReadCapability, hasFileFolderCopyCapability, hasFileReadStreamCapability, hasOpenReadWriteCloseCapability, hasReadWriteCapability, ICreateFileOptions, IFileContent, IFileService, IFileStat, IFileStatWithMetadata, IFileStreamContent, IFileSystemProvider, IFileSystemProviderActivationEvent, IFileSystemProviderCapabilitiesChangeEvent, IFileSystemProviderRegistrationEvent, IFileSystemProviderWithFileAtomicReadCapability, IFileSystemProviderWithFileReadStreamCapability, IFileSystemProviderWithFileReadWriteCapability, IFileSystemProviderWithOpenReadWriteCloseCapability, IReadFileOptions, IReadFileStreamOptions, IResolveFileOptions, IFileStatResult, IFileStatResultWithMetadata, IResolveMetadataFileOptions, IStat, IFileStatWithPartialMetadata, IWatchOptions, IWriteFileOptions, NotModifiedSinceFileOperationError, toFileOperationResult, toFileSystemProviderErrorCode, hasFileCloneCapability, TooLargeFileOperationError, hasFileAtomicDeleteCapability, hasFileAtomicWriteCapability, IWatchOptionsWithCorrelation, IFileSystemWatcher, IWatchOptionsWithoutCorrelation, hasFileRealpathCapability, hasFileAtomicRenameCapability } from './files.js';
 import { readFileIntoStream } from './io.js';
@@ -863,8 +864,18 @@ export class FileService extends Disposable implements IFileService {
 
 		throwIfCancelled(token);
 
-		// delete as needed (unless target is same resurce with different path case)
-		if (exists && !isSameResourceWithDifferentPathCase && overwrite && !atomic) {
+		// When this service copies the contents itself, an existing target is not
+		// deleted upfront: the replacement is staged in a temporary sibling and only
+		// renamed into place once the copy completed, so that a cancelled or failed
+		// copy never loses the existing target (see doCopyManualStaged). A move
+		// across providers delegates the replacement to its inner copy the same way.
+		const manualCopy = mode === 'copy' && !(sourceProvider === targetProvider && hasFileFolderCopyCapability(sourceProvider));
+		const crossProviderMove = mode === 'move' && sourceProvider !== targetProvider;
+		const stagedReplace = exists && !isSameResourceWithDifferentPathCase && overwrite && !atomic && manualCopy;
+
+		// delete as needed (unless target is same resource with different path case
+		// or the replacement is handled by a staged copy)
+		if (exists && !isSameResourceWithDifferentPathCase && overwrite && !atomic && !stagedReplace && !crossProviderMove) {
 			// Ensure the source exists before deleting the target.
 			await sourceProvider.stat(source);
 			await this.del(target, { recursive: true });
@@ -889,7 +900,9 @@ export class FileService extends Disposable implements IFileService {
 			else {
 				const sourceFile = await this.resolve(source);
 				try {
-					if (sourceFile.isDirectory) {
+					if (stagedReplace) {
+						await this.doCopyManualStaged(sourceProvider, sourceFile, targetProvider, target, token);
+					} else if (sourceFile.isDirectory) {
 						await this.doCopyFolder(sourceProvider, sourceFile, targetProvider, target, token);
 					} else {
 						await this.doCopyFile(sourceProvider, source, targetProvider, target, token);
@@ -923,9 +936,11 @@ export class FileService extends Disposable implements IFileService {
 				return mode;
 			}
 
-			// across providers: copy to target & delete at source. Cancellation
-			// only applies while copying: once the copy completed, the source is
-			// always deleted to not end up with the contents in both locations.
+			// across providers: copy to target & delete at source. The copy stages
+			// the replacement of an existing target (see above), so the outer move
+			// did not delete it upfront. Cancellation only applies while copying:
+			// once the copy completed, the source is always deleted to not end up
+			// with the contents in both locations.
 			else {
 				await this.doMoveCopy(sourceProvider, source, targetProvider, target, 'copy', overwrite, false, token);
 				await this.del(source, { recursive: true });
@@ -989,9 +1004,163 @@ export class FileService extends Disposable implements IFileService {
 	}
 
 	/**
-	 * Removes a file or folder that a cancelled copy created. Callers must only pass a
-	 * target that the copy created and, for files, call this from the write queue of
-	 * the target so that no other write to it can run concurrently.
+	 * Copies into a temporary sibling of the target and only replaces the existing
+	 * target by renaming the staged copy into place once the copy has completed.
+	 * When the provider supports renaming the target aside, a cancelled or failed
+	 * copy never loses it: it is either left in place or fully replaced. Providers
+	 * that cannot rename the target aside (for example directory renames on browser
+	 * file systems) have it deleted only once the replacement is fully staged, so a
+	 * subsequent failure can at worst lose the target to a preserved, complete copy.
+	 */
+	private async doCopyManualStaged(sourceProvider: IFileSystemProvider, sourceFile: IFileStat, targetProvider: IFileSystemProvider, target: URI, token: CancellationToken): Promise<void> {
+		const { providerExtUri } = this.getExtUri(targetProvider);
+		const stagedTarget = providerExtUri.joinPath(providerExtUri.dirname(target), `.${generateUuid()}.vsctmp`);
+
+		// Copy into the temporary sibling first. It is exclusively owned by this
+		// copy, so remove it on every failure or cancellation before the replacement
+		// was committed (the pipe and folder copies may already have removed it when
+		// they were cancelled; removing it twice is harmless).
+		try {
+			if (sourceFile.isDirectory) {
+				await this.doCopyFolder(sourceProvider, sourceFile, targetProvider, stagedTarget, token);
+			} else {
+				await this.doCopyFile(sourceProvider, sourceFile.resource, targetProvider, stagedTarget, token);
+			}
+
+			throwIfCancelled(token); // last check before the replacement commits
+		} catch (error) {
+			await this.deleteCancelledCopy(targetProvider, stagedTarget);
+
+			throw error;
+		}
+
+		// Commit the replacement while holding the write queue of the target, so
+		// that concurrent replacements or writes of the same target are serialized
+		// with the backup and rename steps and cannot observe an intermediate state.
+		return this.writeQueue.queueFor(target, () => this.doCommitStagedCopy(targetProvider, stagedTarget, target, providerExtUri), providerExtUri);
+	}
+
+	private async doCommitStagedCopy(targetProvider: IFileSystemProvider, stagedTarget: URI, target: URI, providerExtUri: IExtUri): Promise<void> {
+
+		// Revalidate the target inside the commit scope: it may have changed while
+		// the copy was staging, and replacing it has the same constraints that
+		// deleting it would have.
+		let targetStat: IStat | undefined = undefined;
+		try {
+			targetStat = await targetProvider.stat(target);
+		} catch (error) {
+			if (toFileSystemProviderErrorCode(error) !== FileSystemProviderErrorCode.FileNotFound) {
+				await this.deleteCancelledCopy(targetProvider, stagedTarget);
+
+				throw ensureFileSystemProviderError(error);
+			}
+
+			// The target disappeared while staging: nothing to preserve
+		}
+
+		if (targetStat) {
+			try {
+				this.throwIfFileIsReadonly(target, targetStat);
+			} catch (error) {
+				await this.deleteCancelledCopy(targetProvider, stagedTarget);
+
+				throw error;
+			}
+		}
+
+		// Move the existing target aside. Providers that cannot rename it aside
+		// (for example directory renames on browser file systems) have it deleted
+		// instead - only now, when the replacement is fully staged.
+		const backupTarget = providerExtUri.joinPath(providerExtUri.dirname(target), `.${generateUuid()}.vsctmp`);
+		let backedUp = false;
+		let deletedForReplace = false;
+		if (targetStat) {
+			try {
+				await targetProvider.rename(target, backupTarget, { overwrite: false });
+				backedUp = true;
+			} catch (error) {
+				if (toFileSystemProviderErrorCode(error) !== FileSystemProviderErrorCode.FileNotFound) {
+					try {
+						await targetProvider.delete(target, { recursive: true, useTrash: false, atomic: false });
+						deletedForReplace = true;
+					} catch (deleteError) {
+						await this.deleteCancelledCopy(targetProvider, stagedTarget);
+
+						throw ensureFileSystemProviderError(deleteError);
+					}
+				}
+			}
+		}
+
+		// Rename the staged copy into place
+		try {
+			await targetProvider.rename(stagedTarget, target, { overwrite: false });
+		} catch (error) {
+
+			// Restore the backup, tolerating a partially created target. A failed
+			// restore surfaces the backup location instead of hiding the loss.
+			if (backedUp) {
+				try {
+					try {
+						await targetProvider.delete(target, { recursive: true, useTrash: false, atomic: false });
+					} catch (deleteError) {
+						if (toFileSystemProviderErrorCode(deleteError) !== FileSystemProviderErrorCode.FileNotFound) {
+							throw deleteError;
+						}
+					}
+					await targetProvider.rename(backupTarget, target, { overwrite: false });
+				} catch (restoreError) {
+					this.logService.error(`[File Service] Failed to restore the original target of a failed replace: ${target.toString()} (from ${backupTarget.toString()})`, restoreError);
+
+					throw new FileOperationError(localize('replaceRestoreFailed', "Unable to replace '{0}' and restoring its original contents failed too. They were kept at '{1}'.", this.resourceForError(target), this.resourceForError(backupTarget)), FileOperationResult.FILE_OTHER_ERROR);
+				}
+
+				await this.deleteCancelledCopy(targetProvider, stagedTarget);
+
+				throw ensureFileSystemProviderError(error);
+			}
+
+			// The target had to be deleted for the replacement because the provider
+			// could not rename it aside, and renaming the staged copy into place
+			// failed too (for example directory renames on browser file systems):
+			// copy the staged contents into place instead. Only when even that
+			// fails is the staged copy the sole remaining data: keep it and
+			// surface where it is.
+			if (deletedForReplace) {
+				try {
+					const stagedStat = await this.resolve(stagedTarget);
+					if (stagedStat.isDirectory) {
+						await this.doCopyFolder(targetProvider, stagedStat, targetProvider, target, CancellationToken.None);
+					} else {
+						await this.doCopyFile(targetProvider, stagedTarget, targetProvider, target, CancellationToken.None);
+					}
+				} catch (copyError) {
+					this.logService.error(`[File Service] Failed to publish the staged copy of a replace: ${target.toString()} (staged at ${stagedTarget.toString()})`, copyError);
+
+					throw new FileOperationError(localize('replacePublishFailed', "Unable to replace '{0}'. The fully copied contents were kept at '{1}'.", this.resourceForError(target), this.resourceForError(stagedTarget)), FileOperationResult.FILE_OTHER_ERROR);
+				}
+
+				await this.deleteCancelledCopy(targetProvider, stagedTarget);
+
+				return;
+			}
+
+			await this.deleteCancelledCopy(targetProvider, stagedTarget);
+
+			throw ensureFileSystemProviderError(error);
+		}
+
+		// Discard the old target only once the replacement is in place
+		if (backedUp) {
+			await this.deleteCancelledCopy(targetProvider, backupTarget);
+		}
+	}
+
+	/**
+	 * Removes a file or folder that a copy created but no longer needs, such as the
+	 * partial target of a cancelled copy or a staged temporary. Callers must only pass
+	 * a target that the copy created and, for files being written, call this from the
+	 * write queue of the target so that no other write to it can run concurrently.
 	 */
 	private async deleteCancelledCopy(provider: IFileSystemProvider, target: URI): Promise<void> {
 		try {

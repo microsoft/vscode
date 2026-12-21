@@ -8,6 +8,8 @@ import { createReadStream, existsSync, readdirSync, readFileSync, statSync, writ
 import { tmpdir } from 'os';
 import { timeout } from '../../../../base/common/async.js';
 import { bufferToReadable, bufferToStream, streamToBuffer, streamToBufferReadableStream, VSBuffer, VSBufferReadable, VSBufferReadableStream } from '../../../../base/common/buffer.js';
+import { CancellationTokenSource } from '../../../../base/common/cancellation.js';
+import { CancellationError } from '../../../../base/common/errors.js';
 import { DisposableStore } from '../../../../base/common/lifecycle.js';
 import { FileAccess, Schemas } from '../../../../base/common/network.js';
 import { basename, dirname, join, posix } from '../../../../base/common/path.js';
@@ -1038,6 +1040,33 @@ flakySuite('Disk File Service', function () {
 		setCapabilities(fileProvider, FileSystemProviderCapabilities.FileOpenReadWriteClose);
 
 		await doTestCopy('lorem.txt');
+	});
+
+	test('copy - cancelling an overwrite-copy keeps the existing target on disk', async () => {
+		const logService = new NullLogService();
+		const cts = new CancellationTokenSource();
+		const cancellingProvider = disposables.add(new class extends TestDiskFileSystemProvider {
+			constructor() {
+				super(logService);
+			}
+
+			override async read(fd: number, pos: number, data: Uint8Array, offset: number, length: number): Promise<number> {
+				cts.cancel();
+				return super.read(fd, pos, data, offset, length);
+			}
+		}());
+		disposables.add(service.registerProvider('cancelsource', cancellingProvider));
+
+		const source = URI.from({ scheme: 'cancelsource', path: join(testDir, 'lorem.txt') });
+		const target = URI.file(join(testDir, 'precious.txt'));
+		writeFileSync(target.fsPath, 'precious contents');
+
+		await assert.rejects(service.copy(source, target, true, cts.token), CancellationError);
+
+		assert.deepStrictEqual({
+			content: readFileSync(target.fsPath).toString(),
+			temporaries: readdirSync(testDir).filter(name => name.endsWith('.vsctmp')),
+		}, { content: 'precious contents', temporaries: [] });
 	});
 
 	function setCapabilities(provider: TestDiskFileSystemProvider, capabilities: FileSystemProviderCapabilities): void {

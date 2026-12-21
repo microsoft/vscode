@@ -173,7 +173,9 @@ export interface IFileService {
 	 *
 	 * The optional cancellation token can stop a move across file system providers while
 	 * the contents are being copied. A cancelled move leaves the source in place, removes
-	 * the partially copied target and rejects with a `CancellationError`.
+	 * the partially copied contents and rejects with a `CancellationError`. When the move
+	 * replaces an existing target across providers, the existing target is preserved
+	 * until the copied contents are complete, as with `copy`.
 	 *
 	 * Emits a `FileOperation.MOVE` file operation event when successful.
 	 */
@@ -191,8 +193,13 @@ export interface IFileService {
 	 *
 	 * The optional cancellation token can stop a copy that is performed by reading and
 	 * writing the contents, such as a copy across file system providers. A cancelled copy
-	 * removes the partially copied target and rejects with a `CancellationError`. Copies
-	 * that a file system provider performs natively cannot be stopped once started.
+	 * removes the partially copied contents and rejects with a `CancellationError`. When
+	 * such a copy replaces an existing target, the replacement is staged in a temporary
+	 * sibling and only renamed into place once the copy completed: a cancelled or failed
+	 * replace preserves the existing target when the provider supports renaming it
+	 * aside; otherwise the target is only replaced after the new contents are fully
+	 * staged. Copies that a file system provider performs natively cannot be stopped
+	 * once started.
 	 *
 	 * Emits a `FileOperation.COPY` file operation event when successful.
 	 */
