@@ -664,26 +664,27 @@ suite('ModelRoutersWidget', () => {
 		}, { firstRoute: `${harnessId}:claude-opus`, markedRoute: `${harnessId}:claude-haiku`, noModelId: undefined, modelGone: undefined, noRouter: undefined });
 	});
 
-	test('a route\'s Fallback box makes it the route used when none clearly fits, and the file names it unless it is the first', async () => {
+	test('the form\'s Fallback picks the route used when none clearly fits, and the file names it unless it is the first', async () => {
 		const { container, fileService, button, type, start } = createWidget();
 		start('Start Blank').click();
-		const boxes = () => [...container.querySelectorAll<HTMLElement>('.model-router-form-route-fallback .monaco-custom-toggle')];
+		const choices = () => [...container.querySelectorAll<HTMLElement>('.model-router-form-fallback .monaco-button')];
 		const fallback = () => ({
-			ticked: boxes().map(box => box.getAttribute('aria-checked') === 'true'),
-			shown: [...container.querySelectorAll<HTMLElement>('.model-router-form-route-fallback')].map(element => element.style.display !== 'none'),
+			// The route that is chosen is starred.
+			offered: choices().map(choice => `${choice.textContent}${choice.classList.contains('active') ? ' *' : ''}`),
+			shown: container.querySelector<HTMLElement>('.model-router-form-fallback')!.parentElement!.style.display !== 'none',
+			// Which routes say that they are the fallback.
+			marked: [...container.querySelectorAll<HTMLElement>('.model-router-form-route-note')].map(note => note.style.display !== 'none'),
 		});
-		const opened = { ...fallback(), named: boxes().map(box => box.getAttribute('aria-label')) };
-		boxes()[1].click();
-		const second = fallback();
-		// One route always is the fallback, so its box stays ticked.
-		boxes()[1].click();
-		const again = fallback();
+		const opened = fallback();
+		type('Route 2 name', 'Quick');
+		choices()[1].click();
+		const named = fallback();
 		// Without the route, the first is the fallback again, and one route has no other to fall back from.
 		container.querySelector<HTMLElement>('[aria-label="Remove Route 2"]')!.click();
 		const removed = fallback();
 		button('Add Route').click();
 		type('Route 2 name', 'Quick');
-		boxes()[1].click();
+		choices()[1].click();
 		type('Router name', 'Work Day');
 		type('Router description', 'Opus for features, Haiku for the rest.');
 		type('When to use route 1', 'Building a feature.');
@@ -691,11 +692,10 @@ suite('ModelRoutersWidget', () => {
 		const written = Event.toPromise(fileService.onDidRunOperation);
 		button('Create').click();
 		await written;
-		assert.deepStrictEqual({ opened, second, again, removed, content: (await fileService.readFile(URI.file('/.agents/model-routers/work-day.model-router.yaml'))).value.toString() }, {
-			opened: { ticked: [true, false], shown: [true, true], named: ['Use route 1 when a chat\'s first message clearly fits no route', 'Use route 2 when a chat\'s first message clearly fits no route'] },
-			second: { ticked: [false, true], shown: [true, true] },
-			again: { ticked: [false, true], shown: [true, true] },
-			removed: { ticked: [true], shown: [false] },
+		assert.deepStrictEqual({ opened, named, removed, content: (await fileService.readFile(URI.file('/.agents/model-routers/work-day.model-router.yaml'))).value.toString() }, {
+			opened: { offered: ['Route 1 *', 'Route 2'], shown: true, marked: [true, false] },
+			named: { offered: ['Route 1', 'Quick *'], shown: true, marked: [false, true] },
+			removed: { offered: ['Route 1 *'], shown: false, marked: [false] },
 			content: 'version: 1\ndisplay-name: Work Day\ndescription: Opus for features, Haiku for the rest.\nfallback: quick\nroutes:\n  - model: claude-opus\n    when: Building a feature.\n  - name: quick\n    model: claude-haiku\n    when: Quick questions.\n',
 		});
 	});

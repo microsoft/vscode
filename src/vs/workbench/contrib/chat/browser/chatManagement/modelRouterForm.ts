@@ -9,6 +9,7 @@ import { ActionBar } from '../../../../../base/browser/ui/actionbar/actionbar.js
 import { Button } from '../../../../../base/browser/ui/button/button.js';
 import { InputBox, MessageType } from '../../../../../base/browser/ui/inputbox/inputBox.js';
 import { ISelectOptionItem, SelectBox } from '../../../../../base/browser/ui/selectBox/selectBox.js';
+import { Radio } from '../../../../../base/browser/ui/radio/radio.js';
 import { Checkbox } from '../../../../../base/browser/ui/toggle/toggle.js';
 import { Action } from '../../../../../base/common/actions.js';
 import { Codicon } from '../../../../../base/common/codicons.js';
@@ -94,8 +95,11 @@ export class ModelRouterForm extends Disposable {
 	/** The route a chat runs on when none clearly fits. */
 	private fallbackRoute: IModelRouterFormRoute | undefined;
 	private routeNameInputs: InputBox[] = [];
-	/** The box that makes each route the fallback, in the order the routes are drawn. One of them is ticked. */
-	private routeFallbacks: { readonly element: HTMLElement; readonly checkbox: Checkbox }[] = [];
+	private readonly fallbackField: HTMLElement;
+	/** Chooses the route that is the fallback. */
+	private readonly fallbackRadio: Radio;
+	/** What marks each route as the fallback, in the order the routes are drawn. One of them shows. */
+	private routeNotes: HTMLElement[] = [];
 	/** The fields of the routes that take text, in the order they are drawn. */
 	private routeInputs: InputBox[] = [];
 	private readonly changedContext: IContextKey<boolean>;
@@ -162,8 +166,20 @@ export class ModelRouterForm extends Disposable {
 		this.switchingHint = DOM.append(switchingField, $('.mcp-config-form-hint', { id: `model-router-form-switching-hint-${ModelRouterForm.lastId++}` }));
 		this.switchingCheckbox.domNode.setAttribute('aria-describedby', this.switchingHint.id);
 
+		const fallbackLabel = localize('modelRouterForm.fallback', "Fallback");
+		this.fallbackField = this.appendField(this.element, fallbackLabel);
+		// One of several, as the kinds of an MCP server are in its form.
+		this.fallbackRadio = this._register(new Radio({ className: 'segmented', ariaLabel: fallbackLabel, items: [] }));
+		DOM.append(this.fallbackField, $('.model-router-form-fallback')).appendChild(this.fallbackRadio.domNode);
+		this._register(this.fallbackRadio.onDidSelect(index => {
+			this.fallbackRoute = this.routes[index];
+			this.updateFallbackDetails();
+			this.updateChanged();
+		}));
+		DOM.append(this.fallbackField, $('.mcp-config-form-hint', undefined, localize('modelRouterForm.fallback.hint', "What a chat runs on when its first message clearly fits no route.")));
+
 		const routesField = this.appendField(this.element, localize('modelRouterForm.routes', "Routes"));
-		DOM.append(routesField, $('.mcp-config-form-hint', undefined, localize('modelRouterForm.routes.hint', "A chat runs on the route that fits its first message, and on the route marked as the fallback when none clearly fits. For each route, describe the work a request involves, not just its topic.")));
+		DOM.append(routesField, $('.mcp-config-form-hint', undefined, localize('modelRouterForm.routes.hint', "A chat runs on the route that fits its first message. For each route, describe the work a request involves, not just its topic.")));
 		this.routesElement = DOM.append(routesField, $('.model-router-form-routes'));
 		this.addRouteButton = this._register(new Button(DOM.append(routesField, $('.mcp-config-form-kv-add')), { ...defaultButtonStyles, secondary: true, small: true, supportIcons: true }));
 		this.addRouteButton.label = `$(add) ${localize('modelRouterForm.addRoute', "Add Route")}`;
@@ -317,7 +333,7 @@ export class ModelRouterForm extends Disposable {
 		DOM.clearNode(this.routesElement);
 		this.routeNameInputs = [];
 		this.routeInputs = [];
-		this.routeFallbacks = [];
+		this.routeNotes = [];
 		this.addRouteButton.enabled = this.routes.length < MODEL_ROUTER_MAX_ROUTES;
 		this.routes.forEach((route, index) => this.renderRoute(route, index));
 		this.updateFallback();
@@ -326,22 +342,22 @@ export class ModelRouterForm extends Disposable {
 		this.updateChanged();
 	}
 
-	/** Ticks the box of the route that is the fallback. A route that was removed leaves the first as the fallback, and one route has no other to fall back from. */
+	/**
+	 * Offers each route as the fallback, by its name or its place. A route that was removed leaves the first as
+	 * the fallback, and one route has no other to fall back from.
+	 */
 	private updateFallback(): void {
 		if (!this.fallbackRoute || !this.routes.includes(this.fallbackRoute)) {
 			this.fallbackRoute = this.routes[0];
 		}
-		this.routeFallbacks.forEach(({ element, checkbox }, index) => {
-			checkbox.checked = this.routes[index] === this.fallbackRoute;
-			element.style.display = this.routes.length > 1 ? '' : 'none';
-		});
+		this.fallbackField.style.display = this.routes.length > 1 ? '' : 'none';
+		this.fallbackRadio.setItems(this.routes.map((route, index) => ({ text: route.name.trim() || localize('modelRouterForm.route.title', "Route {0}", index + 1), isActive: route === this.fallbackRoute })));
+		this.updateFallbackDetails();
 	}
 
-	/** Makes `route` the fallback. One route always is, so the box of the route that is stays ticked. */
-	private setFallback(route: IModelRouterFormRoute): void {
-		this.fallbackRoute = route;
-		this.updateFallback();
-		this.updateChanged();
+	/** Marks the route that is the fallback. */
+	private updateFallbackDetails(): void {
+		this.routeNotes.forEach((note, index) => note.style.display = this.routes.length > 1 && this.routes[index] === this.fallbackRoute ? '' : 'none');
 	}
 
 	/** A router with one route has nothing to switch between. What its file says about it is kept. */
@@ -381,14 +397,7 @@ export class ModelRouterForm extends Disposable {
 
 		const header = DOM.append(card, $('.model-router-form-route-header'));
 		DOM.append(header, $('span.model-router-form-route-title', undefined, localize('modelRouterForm.route.title', "Route {0}", position)));
-		const fallback = DOM.append(header, $('.model-router-form-route-fallback'));
-		// A checkbox, as the route's other settings are with the route, though one route is always the fallback.
-		const fallbackCheckbox = this.routeDisposables.add(new Checkbox(localize('modelRouterForm.route.fallback.title', "Use route {0} when a chat's first message clearly fits no route", position), route === this.fallbackRoute, defaultCheckboxStyles));
-		fallback.appendChild(fallbackCheckbox.domNode);
-		const fallbackLabel = DOM.append(fallback, $('span.model-router-form-route-fallback-label', { 'aria-hidden': 'true' }, localize('modelRouterForm.route.fallback', "Fallback")));
-		this.routeDisposables.add(DOM.addDisposableListener(fallbackLabel, DOM.EventType.CLICK, () => this.setFallback(route)));
-		this.routeDisposables.add(fallbackCheckbox.onChange(() => this.setFallback(route)));
-		this.routeFallbacks.push({ element: fallback, checkbox: fallbackCheckbox });
+		this.routeNotes.push(DOM.append(header, $('span.model-router-form-route-note', undefined, localize('modelRouterForm.route.fallback', "Fallback"))));
 		const removeAction = this.routeDisposables.add(new Action('modelRouterForm.removeRoute', localize('modelRouterForm.route.remove', "Remove Route {0}", position), ThemeIcon.asClassName(Codicon.close), this.routes.length > 1, () => {
 			this.routes.splice(index, 1);
 			this.renderRoutes();
@@ -405,7 +414,11 @@ export class ModelRouterForm extends Disposable {
 		const settings = DOM.append(card, $('.model-router-form-route-settings'));
 		const nameInput = this.appendInput(this.appendRouteField(settings, localize('modelRouterForm.route.name', "Name")), localize('modelRouterForm.route.name.placeholder', "Short name, such as: feature"), localize('modelRouterForm.route.name.aria', "Route {0} name", position), this.routeDisposables);
 		nameInput.value = route.name;
-		this.routeDisposables.add(nameInput.onDidChange(value => route.name = value));
+		this.routeDisposables.add(nameInput.onDidChange(value => {
+			route.name = value;
+			// The route is offered as the fallback by its name.
+			this.updateFallback();
+		}));
 		this.routeNameInputs.push(nameInput);
 		this.routeInputs.push(nameInput);
 
