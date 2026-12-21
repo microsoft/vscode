@@ -90,7 +90,7 @@ suite('Files - Merge folders', () => {
 			const instantiationService = workbenchInstantiationService({ fileService: () => fileService }, store);
 			const edits = await getMergeFileEdits(fileService, [uri('/source/folder'), uri('/source/file.txt')], uri('/target'), copy);
 
-			await instantiationService.createInstance(BulkFileEdits, 'Merge', 'merge', new UndoRedoGroup(), undefined, false, Progress.None, CancellationToken.None, edits).apply();
+			await instantiationService.createInstance(BulkFileEdits, 'Merge', 'merge', new UndoRedoGroup(), undefined, false, Progress.None, CancellationToken.None, undefined, edits).apply();
 
 			const source = copy ? [
 				'/source/file.txt = /source/file.txt',

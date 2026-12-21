@@ -459,7 +459,7 @@ suite('Files - ExplorerService', () => {
 					...events.map(event => new ResourceFileEdit(event.resource, event.target!.resource)),
 					new ResourceFileEdit(joinPath(source.resource, 'copy'), joinPath(target.resource, 'copy'), { copy: true }),
 				];
-				const bulk = instantiation.createInstance(BulkFileEdits, 'Move', 'move', new UndoRedoGroup(), undefined, false, Progress.None, tokenSource.token, edits);
+				const bulk = instantiation.createInstance(BulkFileEdits, 'Move', 'move', new UndoRedoGroup(), undefined, false, Progress.None, tokenSource.token, undefined, edits);
 				if (failure) {
 					await assert.rejects(bulk.apply(), candidate => candidate === error);
 				} else {
