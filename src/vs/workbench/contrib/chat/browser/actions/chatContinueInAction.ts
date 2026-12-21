@@ -653,11 +653,9 @@ export class CreateRemoteAgentJobAction {
 					? importedTurnsFromChatModel(chatModel, { resourceUris: agentHostService.resourceUris, resolveModel: identifier => resolveImportedCopilotModel(languageModelsService, identifier), stats: importStats })
 					: undefined;
 				// Carry the source session's selected model so the imported session
-				// resumes on the same model rather than the host default. The raw
-				// model id (`metadata.id`) matches the Copilot catalog shared by the
-				// local models and Copilot CLI.
-				const importConversationModelId = importConversationTurns ? widget.input.selectedLanguageModel.get()?.metadata.id : undefined;
-				const importConversationModel: ModelSelection | undefined = importConversationModelId ? { id: importConversationModelId } : undefined;
+				// resumes on the same model rather than the host default.
+				const selectedModelIdentifier = importConversationTurns ? widget.input.selectedLanguageModel.get()?.identifier : undefined;
+				const importConversationModel = selectedModelIdentifier ? resolveImportedCopilotModel(languageModelsService, selectedModelIdentifier) : undefined;
 				if (transcript && !importConversationTurns) {
 					if (isAgentHostTarget(continuationTargetType)) {
 						const transcriptAttachment = createDelegationTranscriptAttachment(transcript, sourceName);
