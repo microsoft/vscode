@@ -3821,7 +3821,7 @@ export class CopilotAgentSession extends Disposable {
 			const matching = new Set(matchingRecords);
 			this._pendingCompactionUsageByToolCallId.set(parentToolCallId, records.filter(record => !matching.has(record)));
 		}
-		const merged: PendingCompactionUsage = { identity: 'merged' };
+		const merged: Mutable<PendingCompactionUsage> = { identity: 'merged' };
 		for (const record of matchingRecords) {
 			merged.model ??= record.model;
 			if (isValidTokenCounter(record.inputTokens)) {
