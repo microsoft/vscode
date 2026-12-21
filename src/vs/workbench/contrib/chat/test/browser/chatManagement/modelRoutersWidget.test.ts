@@ -85,6 +85,9 @@ suite('ModelRoutersWidget', () => {
 		}
 	}
 
+	/** The agent's Auto, as a host that has Copilot Fusion presents it. The account can run it at two of its levels. */
+	const fusion = model('fusion', 'Copilot Fusion', { autoModelFusion: true, configurationSchema: { properties: { tier: { enum: ['balance', 'hydrafusion', 'hydrafusion-max'], enumItemLabels: ['Standard', 'High', 'Max'], enumItemDisabled: [false, false, true] } } } });
+
 	function createWidget(hasUnsavedChanges = false, hasListedModels = true, provider = new InMemoryFileSystemProvider(), remoteAuthority?: string) {
 		const container = DOM.append(mainWindow.document.body, DOM.$('div'));
 		container.style.width = '900px';
@@ -703,8 +706,7 @@ suite('ModelRoutersWidget', () => {
 
 	test('a new router falls back to Copilot Fusion where the agent has it, at a level of the account\'s, or to a route', async () => {
 		const { container, fileService, button, type, start, listModels } = createWidget();
-		// The agent's Auto, as a host that has Copilot Fusion presents it, with the levels the account can run it at.
-		listModels(model('fusion', 'Copilot Fusion', { autoModelFusion: true, configurationSchema: { properties: { tier: { enum: ['balance', 'hydrafusion'], enumItemLabels: ['Standard', 'High'] } } } }));
+		listModels(fusion);
 		start('Start Blank').click();
 		const groups = () => [...container.querySelectorAll<HTMLElement>('.model-router-form-fallback .monaco-custom-radio')];
 		const choices = (group: HTMLElement) => [...group.querySelectorAll<HTMLElement>('.monaco-button')];
@@ -736,6 +738,38 @@ suite('ModelRoutersWidget', () => {
 			route: { fallback: ['Copilot Fusion', 'Route 1 *'], level: undefined, canCreate: true, canSwitch: false },
 			high: { fallback: ['Copilot Fusion *', 'Route 1'], level: ['Standard', 'High *'], canCreate: true, canSwitch: true },
 			content: 'version: 1\ndisplay-name: Work Day\ndescription: Opus for features, Copilot Fusion for the rest.\nfallback: copilot-fusion-high\nroutes:\n  - model: claude-opus\n    when: Building a feature.\n',
+		});
+	});
+
+	test('Copilot Fusion as the fallback takes the room of one route, and is the fallback of a new router whenever the agent lists it', () => {
+		const choices = (container: HTMLElement) => [...container.querySelector('.model-router-form-fallback .monaco-custom-radio')!.querySelectorAll<HTMLElement>('.monaco-button')];
+		const read = (container: HTMLElement) => choices(container).map(choice => `${choice.textContent}${choice.classList.contains('active') ? ' *' : ''}${choice.classList.contains('disabled') ? ', off' : ''}`);
+		const full = createWidget();
+		full.listModels(fusion);
+		full.start('Start Blank').click();
+		const add = () => full.button('Add Route');
+		for (let routes = 2; routes < 9; routes++) {
+			add().click();
+		}
+		const canAddToNine = !add().classList.contains('disabled');
+		// With a route as the fallback there is room for a tenth, and then none for Copilot Fusion.
+		choices(full.container)[1].click();
+		add().click();
+		// A form that opened before the agent listed its models.
+		const untouched = createWidget(false, false);
+		untouched.start('Start Blank').click();
+		const before = read(untouched.container);
+		untouched.listModels(fusion);
+		const chosen = createWidget(false, false);
+		chosen.start('Start Blank').click();
+		choices(chosen.container)[1].click();
+		chosen.listModels(fusion);
+		assert.deepStrictEqual({ canAddToNine, full: read(full.container).slice(0, 2), before, untouched: read(untouched.container), chosen: read(chosen.container) }, {
+			canAddToNine: false,
+			full: ['Copilot Fusion, off', 'Route 1 *'],
+			before: ['Route 1 *', 'Route 2'],
+			untouched: ['Copilot Fusion *', 'Route 1', 'Route 2'],
+			chosen: ['Copilot Fusion', 'Route 1', 'Route 2 *'],
 		});
 	});
 

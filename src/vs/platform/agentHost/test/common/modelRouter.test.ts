@@ -186,6 +186,8 @@ suite('modelRouter', () => {
 				keptFirst: editModelRouter(file.replace('routes:', 'fallback: build\nroutes:'), name, { ...router, description: 'Changed.', routes: from }),
 				// Another route that takes the name the file uses leaves the fallback where it was.
 				nameTaken: editModelRouter(file.replace('routes:', 'fallback: c\nroutes:'), name, { ...router, fallback: 2, routes: from.map((route, index) => index === 1 ? { ...route, name: 'c' } : route) }),
+				// A fallback that became the first route, as the one before it was removed, is no longer named.
+				becameFirst: editModelRouter(file.replace('routes:', 'fallback: quick\nroutes:'), name, { ...router, routes: from.slice(1) }),
 				// A file that names its first route has the key taken out with the name it no longer has.
 				renamed: editModelRouter(file.replace('routes:', 'fallback: build\nroutes:'), name, { ...router, routes: from.map((route, index) => index === 0 ? { ...route, name: 'make' } : route) }),
 				written: writeModelRouter({ ...router, fallback: 2 }),
@@ -199,6 +201,7 @@ suite('modelRouter', () => {
 				firstAgain: file,
 				keptFirst: file.replace('routes:', 'fallback: build\nroutes:').replace('Test.', 'Changed.'),
 				nameTaken: file.replace('routes:', 'fallback: b\nroutes:').replace('name: quick', 'name: c'),
+				becameFirst: file.replace('  - name: build\n    model: a\n    when: A.\n', ''),
 				renamed: file.replace('name: build', 'name: make'),
 				written: `version: 1\nname: r\ndescription: Test.\nfallback: b\nroutes:\n${routes}\n`,
 				shared: [1, 1],
@@ -657,18 +660,21 @@ suite('modelRouter', () => {
 		});
 
 		test('a router that falls back to Copilot Fusion has it as its last route, where the account has it', () => {
-			const candidate: IModelRouter = { ...router([{ models: ['a'], when: 'A.', name: 'build' }]), fallback: 'copilot-fusion-high' };
-			const resolve = (auto: IAgentModelInfo) => {
+			const fusion: IAgentModelInfo = { ...model('auto'), name: 'Copilot Fusion', configSchema: { type: 'object', properties: { tier: { type: 'string', title: 'Effort', enum: ['balance', 'hydrafusion'] } } }, _meta: withAgentModelFusionMeta(undefined) };
+			const resolve = (fallback: IModelRouter['fallback'], auto: IAgentModelInfo) => {
+				// One of the router's own routes is on a model the account does not have.
+				const candidate: IModelRouter = { ...router([{ models: ['a'], when: 'A.', name: 'build' }, { models: ['gone'], when: 'B.' }]), fallback };
 				const resolution = resolveModelRouter(candidate, [model('a'), auto]);
-				return { routes: summarizeModelRouterRoutes(candidate, resolution.routes, resolution.fallback), fallback: resolution.fallback?.model.id, warnings: messages(resolution.diagnostics) };
+				return { routes: summarizeModelRouterRoutes(candidate, resolution.routes, resolution.fallback), fallback: resolution.fallback?.model.id, warnings: messages(resolution.diagnostics).filter(message => !message.includes('is skipped')) };
 			};
-			assert.deepStrictEqual({
-				fusion: resolve({ ...model('auto'), name: 'Copilot Fusion', _meta: withAgentModelFusionMeta(undefined) }),
+			const build = { name: 'build', model: 'a', modelId: 'a', when: 'A.' };
+			assert.deepStrictEqual({ high: resolve('copilot-fusion-high', fusion), max: resolve('copilot-fusion-max', fusion), auto: resolve('copilot-fusion', model('auto')) }, {
+				// Copilot Fusion is one more to route between, so the one route that is left is not alone.
+				high: { routes: [build, { model: 'Copilot Fusion', modelId: 'auto', effort: 'high', fallback: true }], fallback: 'auto', warnings: [] },
+				// A level the account does not have is left to the service, and is not shown as the router's.
+				max: { routes: [build, { model: 'Copilot Fusion', modelId: 'auto', fallback: true }], fallback: 'auto', warnings: ['`copilot-fusion-max` names a level of Copilot Fusion that is not available on this account, so Copilot Fusion runs at the level the service picks.'] },
 				// Auto that the host does not present as Copilot Fusion is not it.
-				auto: resolve(model('auto')),
-			}, {
-				fusion: { routes: [{ name: 'build', model: 'a', modelId: 'a', when: 'A.' }, { model: 'Copilot Fusion', modelId: 'auto', effort: 'high', fallback: true }], fallback: 'auto', warnings: [] },
-				auto: { routes: [{ name: 'build', model: 'a', modelId: 'a', when: 'A.' }], fallback: 'a', warnings: ['Copilot Fusion is not available on this account, so route `build` is used when no route clearly fits.'] },
+				auto: { routes: [build], fallback: 'a', warnings: ['Only 1 of this router\'s models is available, so there is nothing to route between.', 'Copilot Fusion is not available on this account, so route `build` is used when no route clearly fits.'] },
 			});
 		});
 

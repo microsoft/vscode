@@ -216,7 +216,9 @@ export class ModelRoutersViewModel extends Disposable {
 		const settings = Object.values(fusion.configurationSchema?.properties ?? {});
 		const levels = modelRouterFusionFallbacks.flatMap(({ fallback, tier }) => {
 			const setting = settings.find(candidate => candidate.enum?.includes(tier));
-			return setting?.enum ? [{ fallback, label: setting.enumItemLabels?.[setting.enum.indexOf(tier)] ?? getFusionAutoModeTierLabel(tier) }] : [];
+			const index = setting?.enum?.indexOf(tier) ?? -1;
+			// A level the account can't run is listed too, turned off.
+			return setting && index !== -1 && setting.enumItemDisabled?.[index] !== true ? [{ fallback, label: setting.enumItemLabels?.[index] ?? getFusionAutoModeTierLabel(tier) }] : [];
 		});
 		// An agent that offers no levels runs it at its own.
 		return { name: fusion.name, levels: levels.length ? levels : [{ fallback: MODEL_ROUTER_FUSION_FALLBACK, label: getFusionAutoModeTierLabel(modelRouterFusionFallbacks[0].tier) }] };

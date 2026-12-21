@@ -533,7 +533,9 @@ function editModelRouterText(text: string, current: IModelRouter, target: IModel
 	const fallback = root.properties.find(property => property.key.value === 'fallback');
 	const reference = fallback ? scalar(fallback.value)?.trim() : undefined;
 	const named = reference === undefined ? 0 : isModelRouterFusionFallback(reference) ? reference : findFallbackRoute(target.routes, reference);
-	if (named !== (target.fallback ?? 0) && !setProperty(root, 'fallback', routerTexts.get('fallback'), lineStart(routes.key.startOffset), rootIndent)) {
+	// A route that became the first, as the routes before it were removed, is the fallback without being named.
+	const becameFirst = !!current.fallback && target.fallback === undefined;
+	if ((becameFirst || named !== (target.fallback ?? 0)) && !setProperty(root, 'fallback', routerTexts.get('fallback'), lineStart(routes.key.startOffset), rootIndent)) {
 		return undefined;
 	}
 
@@ -1441,7 +1443,7 @@ export interface IResolvedModelRoute {
 	readonly merged?: readonly IModelRouterRoute[];
 	/** Copilot Fusion as a router's fallback, which is no route of the router's file: its name and its `when` are not the user's. */
 	readonly isFusion?: boolean;
-	/** The level of the host's Auto model that Copilot Fusion runs at. */
+	/** The level of the host's Auto model that Copilot Fusion runs at, when the account has the level the router names. */
 	readonly fusionTier?: string;
 }
 
@@ -1575,16 +1577,22 @@ export function resolveModelRouter(router: IModelRouter, models: readonly IAgent
 	if (router.contextSize === 'long' && routes.length > 0 && !routes.some(route => route.contextSize)) {
 		warning('None of this router\'s models has a larger context size, so `context-size: long` is ignored.');
 	}
+	// Copilot Fusion as the fallback is one more to route between, where the account has it.
+	const fusion = typeof router.fallback === 'string' ? models.find(model => model.id === AUTO_MODEL_ID && isAgentModelFusion(model) && model.policyState !== PolicyState.Disabled) : undefined;
 	// A router written with one route never had anything to route between.
-	if (routes.length <= 1 && router.routes.length > 1) {
+	if (routes.length <= 1 && router.routes.length > 1 && !fusion) {
 		warning(`Only ${routes.length} of this router's models ${routes.length === 1 ? 'is' : 'are'} available, so there is nothing to route between.`);
 	}
 	const usable = merged.size === 0 ? routes : routes.map(route => route.route.name || !merged.has(route.model.id) ? route : { ...route, merged: merged.get(route.model.id) });
 	const label = (route: IModelRouterRoute) => modelRouterRouteLabel(route, router.routes.indexOf(route));
 	if (typeof router.fallback === 'string') {
-		const fusionTier = modelRouterFusionFallbacks.find(candidate => candidate.fallback === router.fallback)?.tier;
-		const fusion = models.find(model => model.id === AUTO_MODEL_ID && isAgentModelFusion(model) && model.policyState !== PolicyState.Disabled);
 		if (fusion) {
+			// A level the account can't run it at is left to the runtime, which is said.
+			const tier = modelRouterFusionFallbacks.find(candidate => candidate.fallback === router.fallback)?.tier;
+			const fusionTier = tier && Object.values(fusion.configSchema?.properties ?? {}).some(setting => setting.enum?.includes(tier)) ? tier : undefined;
+			if (!fusionTier) {
+				warning(`\`${router.fallback}\` names a level of Copilot Fusion that is not available on this account, so Copilot Fusion runs at the level the service picks.`);
+			}
 			const route: IResolvedModelRoute = { route: { name: MODEL_ROUTER_FUSION_FALLBACK, models: [AUTO_MODEL_ID], when: FUSION_WHEN }, model: fusion, reference: AUTO_MODEL_ID, supportedEfforts: [], isFusion: true, ...(fusionTier ? { fusionTier } : {}) };
 			return { routes: [...usable, route], fallback: route, diagnostics, skipped };
 		}

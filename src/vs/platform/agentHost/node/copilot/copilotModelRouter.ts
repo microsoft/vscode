@@ -528,7 +528,7 @@ function decision(context: IRouteContext, route: IResolvedModelRoute, routed: Pa
 		...(effort ? { [ReasoningEffortConfigKey]: effort } : {}),
 		...(contextTokens ? { [ContextSizeConfigKey]: contextTokens } : {}),
 		// Copilot Fusion runs at the level the router names, where the account has it. Without it the runtime picks the level.
-		...(route.fusionTier && route.model.configSchema?.properties[AutoTierConfigKey]?.enum?.includes(route.fusionTier) ? { [AutoTierConfigKey]: route.fusionTier } : {}),
+		...(route.fusionTier ? { [AutoTierConfigKey]: route.fusionTier } : {}),
 	};
 	const selection: ModelSelection = Object.keys(config).length ? { id: route.model.id, config } : { id: route.model.id };
 	const routedInfo: IModelRoutedInfo = {
