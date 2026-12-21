@@ -19,6 +19,8 @@
 .chat-confirmation-widget-message {
 	-webkit-user-select: text;
 	user-select: text;
+	/* Literal text is rendered with non-breaking spaces. A chat response already wraps it; the confirmation carousel is outside one. */
+	overflow-wrap: anywhere;
 }
 
 .chat-tool-output-metadata {

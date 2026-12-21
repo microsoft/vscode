@@ -15,8 +15,8 @@ import { Codicon } from '../../../../base/common/codicons.js';
 import { FuzzyScore, createMatches } from '../../../../base/common/filters.js';
 import { createSingleCallFunction } from '../../../../base/common/functional.js';
 import { KeyCode } from '../../../../base/common/keyCodes.js';
-import { DisposableStore, IDisposable, dispose, toDisposable } from '../../../../base/common/lifecycle.js';
-import { removeAnsiEscapeCodes } from '../../../../base/common/strings.js';
+import { DisposableStore, IDisposable, MutableDisposable, dispose, toDisposable } from '../../../../base/common/lifecycle.js';
+import { removeAnsiEscapeCodes, truncateLongLines } from '../../../../base/common/strings.js';
 import { ThemeIcon } from '../../../../base/common/themables.js';
 import { localize } from '../../../../nls.js';
 import { ICommandService } from '../../../../platform/commands/common/commands.js';
@@ -51,6 +51,23 @@ export interface IVariableTemplateData {
 	lazyButton: HTMLElement;
 }
 
+/**
+ * Lines longer than this are truncated when rendered in debug views: a single huge
+ * line can run text shaping out of memory and crash the window. Copy and Copy All keep the full value.
+ */
+export const MAX_LINE_RENDER_LENGTH = 10_000;
+
+/**
+ * Gets the hover text for an expression's name and type, describing the whole
+ * row as `name: type = value` so it stays readable when the row is truncated.
+ */
+export function getExpressionHoverText(expression: IExpression): string {
+	const supportsANSI = expression.getSession()?.rememberedCapabilities?.supportsANSIStyling;
+	const value = supportsANSI ? removeAnsiEscapeCodes(expression.value) : expression.value;
+	const nameAndType = expression.type ? `${expression.name}: ${expression.type}` : expression.name;
+	return truncateLongLines(value ? `${nameAndType} = ${value}` : nameAndType, MAX_LINE_RENDER_LENGTH);
+}
+
 export function renderViewTree(container: HTMLElement): HTMLElement {
 	const treeContainer = $('.');
 	treeContainer.classList.add('debug-view-content', 'file-icon-themable-tree');
@@ -78,6 +95,7 @@ export interface IExpressionTemplateData {
 	label: HighlightedLabel;
 	lazyButton: HTMLElement;
 	currentElement: IExpression | undefined;
+	typeHover: MutableDisposable<IDisposable>;
 }
 
 /** Splits highlights based on matching of the {@link expressionAndScopeLabelProvider} */
@@ -169,7 +187,8 @@ export abstract class AbstractExpressionsRenderer<T = IExpression> implements IT
 			actionBar = templateDisposable.add(new ActionBar(expression));
 		}
 
-		const template: IExpressionTemplateData = { expression, name, type, value, label, inputBoxContainer, actionBar, elementDisposable: new DisposableStore(), templateDisposable, lazyButton, currentElement: undefined };
+		const typeHover = templateDisposable.add(new MutableDisposable<IDisposable>());
+		const template: IExpressionTemplateData = { expression, name, type, value, label, inputBoxContainer, actionBar, elementDisposable: new DisposableStore(), templateDisposable, lazyButton, currentElement: undefined, typeHover };
 
 		templateDisposable.add(dom.addDisposableListener(lazyButton, dom.EventType.CLICK, () => {
 			if (template.currentElement) {
@@ -184,6 +203,7 @@ export abstract class AbstractExpressionsRenderer<T = IExpression> implements IT
 
 	protected renderExpressionElement(element: IExpression, node: ITreeNode<T, FuzzyScore>, data: IExpressionTemplateData): void {
 		data.currentElement = element;
+		data.typeHover.value = this.hoverService.setupManagedHover(getDefaultHoverDelegate('mouse'), data.type, () => getExpressionHoverText(element));
 		this.renderExpression(node.element, data, createMatches(node.filterData));
 		if (data.actionBar) {
 			this.renderActionBar!(data.actionBar, element, data);
@@ -255,6 +275,7 @@ export abstract class AbstractExpressionsRenderer<T = IExpression> implements IT
 
 	disposeElement(node: ITreeNode<T, FuzzyScore>, index: number, templateData: IExpressionTemplateData): void {
 		templateData.elementDisposable.clear();
+		templateData.typeHover.clear();
 	}
 
 	disposeTemplate(templateData: IExpressionTemplateData): void {

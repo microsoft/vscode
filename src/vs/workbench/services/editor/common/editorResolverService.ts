@@ -14,6 +14,7 @@ import { URI } from '../../../../base/common/uri.js';
 import { localize } from '../../../../nls.js';
 import { workbenchConfigurationNodeBase, Extensions as WorkbenchExtensions, IConfigurationMigrationRegistry } from '../../../common/configuration.js';
 import { Extensions as ConfigurationExtensions, IConfigurationNode, IConfigurationRegistry } from '../../../../platform/configuration/common/configurationRegistry.js';
+import { ContextKeyExpression } from '../../../../platform/contextkey/common/contextkey.js';
 import { IResourceEditorInput, ITextResourceEditorInput } from '../../../../platform/editor/common/editor.js';
 import { createDecorator } from '../../../../platform/instantiation/common/instantiation.js';
 import { Registry } from '../../../../platform/registry/common/platform.js';
@@ -218,6 +219,11 @@ export interface IEditorResolverServiceGetAllEditorsOptions {
 	 * Excludes registrations that cannot create a diff editor.
 	 */
 	readonly isDiffEditor?: boolean;
+
+	/**
+	 * Excludes registrations that cannot open the given untitled resource.
+	 */
+	readonly untitledResource?: URI;
 }
 
 export const enum EditorMatchRuleSource {
@@ -319,6 +325,16 @@ export type RegisteredEditorInfo = {
 	readonly label: string;
 	readonly detail?: string;
 	readonly priority: RegisteredEditorPriorityInfo;
+	/**
+	 * Condition under which the editor is available. Unavailable editors are not offered, and
+	 * associations with them fall back to the default text editor.
+	 */
+	readonly when?: ContextKeyExpression;
+	/**
+	 * Maximum size in bytes of resources the editor is used for automatically. Larger resources
+	 * open in the default text editor unless the editor is chosen explicitly.
+	 */
+	readonly maxFileSize?: number;
 };
 
 export type RegisteredEditorRegistrationInfo = Omit<RegisteredEditorInfo, 'priority'> & {

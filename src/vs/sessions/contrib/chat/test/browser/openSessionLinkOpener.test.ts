@@ -4,8 +4,6 @@
  *--------------------------------------------------------------------------------------------*/
 
 import * as assert from 'assert';
-import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
-import { CHAT_WINDOWS_ENABLED_SETTING } from '../../../chatWindow/common/chatWindows.js';
 import { CancellationToken } from '../../../../../base/common/cancellation.js';
 import { Event } from '../../../../../base/common/event.js';
 import { Disposable, IDisposable } from '../../../../../base/common/lifecycle.js';
@@ -181,7 +179,6 @@ suite('OpenSessionLinkOpenerContribution', () => {
 			sessionSummaryHoverService,
 			new class extends mock<ILabelService>() { },
 			new NullChatWindowService(),
-			new TestConfigurationService({ [CHAT_WINDOWS_ENABLED_SETTING]: true }),
 		));
 
 		if (!registeredOpener) {
@@ -240,7 +237,6 @@ suite('OpenSessionLinkOpenerContribution', () => {
 			}
 		};
 		const chatWindow = upcastPartial<IChatWindow>({ windowId: 42, chat: observableValue('chat', clickedChat) });
-		const configurationService = new TestConfigurationService({ [CHAT_WINDOWS_ENABLED_SETTING]: true });
 		const chatWindowService = new class extends mock<IChatWindowService>() {
 			override getWindow(windowId: number): IChatWindow | undefined {
 				return windowId === 42 ? chatWindow : undefined;
@@ -274,7 +270,6 @@ suite('OpenSessionLinkOpenerContribution', () => {
 			createSessionSummaryHoverService().service,
 			new class extends mock<ILabelService>() { },
 			chatWindowService,
-			configurationService,
 		));
 		if (!registeredOpener) {
 			throw new Error('Expected the contribution to register an opener');
@@ -310,9 +305,6 @@ suite('OpenSessionLinkOpenerContribution', () => {
 		unresolved = true;
 		await registeredOpener.open(link, { fromUserGesture: true, sourceWindowId: 42 });
 		unresolved = false;
-		// A link of a chat window while chat windows are off
-		await configurationService.setUserConfiguration(CHAT_WINDOWS_ENABLED_SETTING, false);
-		await registeredOpener.open(link, { fromUserGesture: true, sourceWindowId: 42 });
 
 		assert.deepStrictEqual(log, [
 			`window:copilotcli:/session-1#chat-2:tabOf=${clickedChat}:beside=undefined:in=true:exact=true`,
@@ -325,7 +317,6 @@ suite('OpenSessionLinkOpenerContribution', () => {
 			'main:copilotcli:/session-1',
 			`window:copilotcli:/session-1:tabOf=${clickedChat}:beside=undefined:in=true:exact=true`,
 			`window:copilotcli:/session-1#chat-2:tabOf=${clickedChat}:beside=undefined:in=true:exact=true`,
-			'main:copilotcli:/session-1#chat-2',
 			'main:copilotcli:/session-1#chat-2',
 		]);
 	});
@@ -377,7 +368,6 @@ suite('OpenSessionLinkOpenerContribution', () => {
 					return chatWindow;
 				}
 			},
-			new TestConfigurationService({ [CHAT_WINDOWS_ENABLED_SETTING]: true }),
 		));
 
 		const link = buildOpenSessionLinkUri(sessionResource, 'peer-1');
@@ -446,7 +436,6 @@ suite('OpenSessionLinkOpenerContribution', () => {
 			sessionSummaryHoverService,
 			new class extends mock<ILabelService>() { },
 			new class extends mock<IChatWindowService>() { },
-			new TestConfigurationService(),
 		));
 
 		if (!registeredOpener) {
@@ -493,7 +482,6 @@ suite('OpenSessionLinkOpenerContribution', () => {
 				createSessionSummaryHoverService().service,
 				new class extends mock<ILabelService>() { },
 				new class extends mock<IChatWindowService>() { },
-				new TestConfigurationService(),
 			));
 			const results = [
 				await registeredOpener!.open(buildOpenSessionLinkUri(sessionResource, defaultId)),
@@ -569,7 +557,6 @@ suite('OpenSessionLinkOpenerContribution', () => {
 			sessionSummaryHoverService,
 			new class extends mock<ILabelService>() { },
 			new class extends mock<IChatWindowService>() { },
-			new TestConfigurationService(),
 		));
 
 		const watcher = presentationProvider?.createLinkPresentationWatcher(URI.parse(buildOpenSessionLinkUri(sessionResource, 'chat-2')));
@@ -634,7 +621,6 @@ suite('OpenSessionLinkOpenerContribution', () => {
 			hover.service,
 			new class extends mock<ILabelService>() { },
 			new class extends mock<IChatWindowService>() { },
-			new TestConfigurationService(),
 		));
 
 		const provider = hover.provider();

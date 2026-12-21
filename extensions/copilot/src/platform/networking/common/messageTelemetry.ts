@@ -41,6 +41,39 @@ interface TelemetryContentMetadata {
 	readonly format: 'text' | 'json' | 'opaque';
 }
 
+/** Retains separately logged provider system prompts in input telemetry only. */
+export function withRequestSystemMessage(messages: TelemetryMessage[], rawSystem: string | undefined, isOutput: boolean): TelemetryMessage[] {
+	if (isOutput || !rawSystem || messages.length === 0) {
+		return messages;
+	}
+
+	let system: unknown;
+	try {
+		system = JSON.parse(rawSystem);
+	} catch {
+		return messages;
+	}
+
+	let content: string | readonly TelemetryContentPart[];
+	if (typeof system === 'string') {
+		content = system;
+	} else if (Array.isArray(system) && system.every(block => block?.type === 'text' && typeof block.text === 'string')) {
+		content = system;
+	} else {
+		return messages;
+	}
+
+	const text = typeof content === 'string' ? content : content.map(block => block.text).join('\n\n');
+	const existing = messages.filter(message => message.role === 'system' || message.role === 'developer')
+		.map(message => typeof message.content === 'string' ? message.content
+			: message.content?.every(block => block.type === 'text' && typeof block.text === 'string')
+				? message.content.map(block => block.text).join('\n\n') : undefined);
+	if (!text.trim() || existing.includes(text) || existing.join('\n\n') === text) {
+		return messages;
+	}
+	return [{ role: 'system', content }, ...messages];
+}
+
 /** Adds classification without changing or parsing any provider-authored content. */
 export function withMessageContentMetadata(message: TelemetryMessage): TelemetryMessage {
 	const metadata: TelemetryContentMetadata[] = [];

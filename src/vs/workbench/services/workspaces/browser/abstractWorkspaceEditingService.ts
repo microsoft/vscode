@@ -11,7 +11,6 @@ import { localize } from '../../../../nls.js';
 import { hasWorkspaceFileExtension, IAnyWorkspaceIdentifier, isSavedWorkspace, isUntitledWorkspace, isWorkspaceIdentifier, IWorkspaceContextService, IWorkspaceIdentifier, toWorkspaceIdentifier, WorkbenchState, WORKSPACE_EXTENSION, WORKSPACE_FILTER } from '../../../../platform/workspace/common/workspace.js';
 import { IJSONEditingService, JSONEditingError, JSONEditingErrorCode } from '../../configuration/common/jsonEditing.js';
 import { IWorkspaceFolderCreationData, IWorkspacesService, rewriteWorkspaceFileForNewLocation, IEnterWorkspaceResult, IStoredWorkspace } from '../../../../platform/workspaces/common/workspaces.js';
-import { WorkspaceService } from '../../configuration/browser/configurationService.js';
 import { ConfigurationScope, IConfigurationRegistry, Extensions as ConfigurationExtensions, IConfigurationPropertySchema } from '../../../../platform/configuration/common/configurationRegistry.js';
 import { Registry } from '../../../../platform/registry/common/platform.js';
 import { ICommandService } from '../../../../platform/commands/common/commands.js';
@@ -28,7 +27,7 @@ import { Schemas } from '../../../../base/common/network.js';
 import { SaveReason } from '../../../common/editor.js';
 import { IUriIdentityService } from '../../../../platform/uriIdentity/common/uriIdentity.js';
 import { IWorkspaceTrustEnablementService, IWorkspaceTrustManagementService } from '../../../../platform/workspace/common/workspaceTrust.js';
-import { IWorkbenchConfigurationService } from '../../configuration/common/configuration.js';
+import { IEditableWorkspaceContextService, IWorkbenchConfigurationService } from '../../configuration/common/configuration.js';
 import { IUserDataProfilesService } from '../../../../platform/userDataProfile/common/userDataProfile.js';
 import { IUserDataProfileService } from '../../userDataProfile/common/userDataProfile.js';
 import { Disposable } from '../../../../base/common/lifecycle.js';
@@ -66,7 +65,7 @@ export abstract class AbstractWorkspaceEditingService extends Disposable impleme
 
 	constructor(
 		@IJSONEditingService private readonly jsonEditingService: IJSONEditingService,
-		@IWorkspaceContextService protected readonly contextService: WorkspaceService,
+		@IWorkspaceContextService protected readonly contextService: IEditableWorkspaceContextService,
 		@IWorkbenchConfigurationService protected readonly configurationService: IWorkbenchConfigurationService,
 		@INotificationService private readonly notificationService: INotificationService,
 		@ICommandService private readonly commandService: ICommandService,
@@ -231,47 +230,14 @@ export abstract class AbstractWorkspaceEditingService extends Disposable impleme
 
 		// Settle the trust of the destination before switching, so its settings are never applied under another trust.
 		// This also applies to returning to the primary location, which has its own trust.
-		// A request superseded before its trust grant starts persists no trust: freshness is checked right before each grant.
-		// Once a grant has started (a built-in provider vouched for the location, or the user said yes) it completes,
-		// but the superseded switch itself is not applied.
 		let trusted: boolean | undefined;
-		const destinationIsCurrent = this.uriIdentityService.extUri.isEqual(location, currentFolder.uri);
-		if (!destinationIsCurrent && this.workspaceTrustEnablementService.isWorkspaceTrustEnabled()) {
-			const wasTrusted = this.workspaceTrustManagementService.isWorkspaceTrusted();
-			let destinationTrusted = (await this.workspaceTrustManagementService.getUriTrustInfo(location)).trusted;
-			if (!isFresh()) {
+		if (!this.uriIdentityService.extUri.isEqual(location, currentFolder.uri)) {
+			const trust = await this.settleFolderLocationTrust(location, identity, resolved, isFresh,
+				localize('trustFolderLocationDetail', "You are switching a trusted workspace to a location whose files are not currently trusted. If you do not trust them, the workspace switches in Restricted Mode."));
+			if (!trust) {
 				return;
 			}
-
-			if (!destinationTrusted) {
-				if (resolved?.builtIn) {
-					// A built-in provider vouches for its locations: they inherit the trust of the primary location
-					const primaryTrusted = (await this.workspaceTrustManagementService.getUriTrustInfo(identity)).trusted;
-					if (!isFresh()) {
-						return;
-					}
-					if (primaryTrusted) {
-						await this.workspaceTrustManagementService.setUrisTrust([location], true);
-						destinationTrusted = true;
-					}
-				} else if (wasTrusted) {
-					const { confirmed } = await this.dialogService.confirm({
-						type: Severity.Info,
-						message: localize('trustFolderLocationMessage', "Do you trust the authors of the files in this folder?"),
-						detail: localize('trustFolderLocationDetail', "You are switching a trusted workspace to a location whose files are not currently trusted. If you do not trust them, the workspace switches in Restricted Mode."),
-						cancelButton: localize('no', "No"),
-						custom: { icon: Codicon.shield }
-					});
-					if (!isFresh()) {
-						return; // a superseded request does not persist trust
-					}
-					if (confirmed) {
-						await this.workspaceTrustManagementService.setUrisTrust([location], true);
-						destinationTrusted = true;
-					}
-				}
-			}
-			trusted = destinationTrusted;
+			trusted = trust.trusted;
 		}
 
 		if (!isFresh()) {
@@ -290,6 +256,56 @@ export abstract class AbstractWorkspaceEditingService extends Disposable impleme
 				}
 			}
 		});
+	}
+
+	/**
+	 * Settles the trust of `location`, a folder location that is about to replace the current one of `primary`:
+	 * a location of a built-in provider inherits the trust of `primary`, and the user is asked about any other untrusted
+	 * location while the workspace is trusted. A request superseded before its trust grant starts persists no trust:
+	 * `isFresh` is checked right before each grant. Once a grant has started (a built-in provider vouched for the location,
+	 * or the user said yes) it completes. Returns `undefined` when superseded, otherwise the trust of `location`, which is
+	 * `undefined` when workspace trust is disabled.
+	 */
+	private async settleFolderLocationTrust(location: URI, primary: URI, resolved: IResolvedFolderLocation | undefined, isFresh: () => boolean, untrustedDetail: string): Promise<{ readonly trusted: boolean | undefined } | undefined> {
+		if (!this.workspaceTrustEnablementService.isWorkspaceTrustEnabled()) {
+			return { trusted: undefined };
+		}
+
+		const wasTrusted = this.workspaceTrustManagementService.isWorkspaceTrusted();
+		let trusted = (await this.workspaceTrustManagementService.getUriTrustInfo(location)).trusted;
+		if (!isFresh()) {
+			return undefined;
+		}
+
+		if (!trusted) {
+			if (resolved?.builtIn) {
+				// A built-in provider vouches for its locations: they inherit the trust of the primary location
+				const primaryTrusted = (await this.workspaceTrustManagementService.getUriTrustInfo(primary)).trusted;
+				if (!isFresh()) {
+					return undefined;
+				}
+				if (primaryTrusted) {
+					await this.workspaceTrustManagementService.setUrisTrust([location], true);
+					trusted = true;
+				}
+			} else if (wasTrusted) {
+				const { confirmed } = await this.dialogService.confirm({
+					type: Severity.Info,
+					message: localize('trustFolderLocationMessage', "Do you trust the authors of the files in this folder?"),
+					detail: untrustedDetail,
+					cancelButton: localize('no', "No"),
+					custom: { icon: Codicon.shield }
+				});
+				if (!isFresh()) {
+					return undefined; // a superseded request does not persist trust
+				}
+				if (confirmed) {
+					await this.workspaceTrustManagementService.setUrisTrust([location], true);
+					trusted = true;
+				}
+			}
+		}
+		return { trusted };
 	}
 
 	/**

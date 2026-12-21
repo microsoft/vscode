@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import { hasKey } from '../../../../../base/common/types.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { upcastPartial } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
@@ -13,8 +14,7 @@ import { SessionServerToolName } from '../../../common/serverToolNames.js';
 import { ActionType } from '../../../common/state/sessionActions.js';
 import { createCodexSessionMapState, mapItemCompleted, mapItemStarted } from '../../../node/codex/codexMapAppServerEvents.js';
 import { replayThreadToTurns, type ICodexReplayedCommand } from '../../../node/codex/codexReplayMapper.js';
-import type { Thread } from '../../../node/codex/protocol/generated/v2/Thread.js';
-import type { ThreadItem } from '../../../node/codex/protocol/generated/v2/ThreadItem.js';
+import type { Thread, ThreadItem } from '../../../node/codex/protocol/generated/codexProtocol.js';
 import { getTurnError, MessageAttachmentKind, MessageKind, ResponsePartKind, ToolCallStatus, ToolResultContentType, TurnState, type ModelSelection } from '../../../common/state/sessionState.js';
 
 suite('codexReplayMapper', () => {
@@ -49,6 +49,28 @@ suite('codexReplayMapper', () => {
 		const part = turns[0].responseParts[0];
 		assert.strictEqual(part.kind, ResponsePartKind.Markdown);
 		assert.strictEqual((part as { content: string }).content, 'hello back');
+	});
+
+	test('restores the proposed plan of a Plan mode turn as markdown', () => {
+		const turns = replayThreadToTurns({
+			id: 'thr',
+			turns: [{
+				id: 'turn_a',
+				items: [
+					{ type: 'userMessage', id: 'u1', content: [{ type: 'text', text: 'plan it', text_elements: [] }] },
+					{ type: 'agentMessage', id: 'a1', text: 'Here is my plan.', phase: null, memoryCitation: null },
+					{ type: 'plan', id: 'p1', text: '# Plan\n\n1. Read the code' },
+				],
+				itemsView: { type: 'full' } as never,
+				status: 'completed' as never,
+				error: null,
+				startedAt: null, completedAt: null, durationMs: null,
+			}],
+		} as never);
+		assert.deepStrictEqual(turns[0].responseParts.map(part => part.kind === ResponsePartKind.Markdown ? part.content : part.kind), [
+			'Here is my plan.',
+			'\n\n# Plan\n\n1. Read the code',
+		]);
 	});
 
 	test('restores localImage user input as an image attachment', () => {
@@ -570,7 +592,7 @@ suite('codexReplayMapper', () => {
 			turns: [{
 				id: 'turn_a',
 				items: [
-					{ type: 'plan', id: 'p', text: 'planning' } as never,
+					{ type: 'reasoning', id: 'r', summary: ['thinking'], content: [] } as never,
 				],
 				itemsView: { type: 'full' } as never,
 				status: 'completed' as never,
@@ -673,14 +695,17 @@ suite('codexReplayMapper', () => {
 		});
 	});
 
-	for (const [status, result, success] of [
-		['completed', 'aW1hZ2U=', true],
-		['failed', 'aW1hZ2U=', false],
-		['completed', '', false],
-		['incomplete', '', false],
+	for (const [status, output, success] of [
+		['completed', { result: 'aW1hZ2U=' }, true],
+		['failed', { result: 'aW1hZ2U=' }, false],
+		['completed', { result: '' }, false],
+		['incomplete', { result: '' }, false],
+		['completed', { fileId: 'file-image' }, true],
+		['failed', { fileId: 'file-image' }, false],
+		['completed', { fileId: '' }, false],
 	] as const) {
 		for (const revisedPrompt of [null, 'A watercolor fox']) {
-			test(`imageGeneration restores ${status} with ${result ? 'image data' : 'no image'} and ${revisedPrompt ? 'a prompt' : 'no prompt'}`, () => {
+			test(`imageGeneration restores ${status} with ${JSON.stringify(output)} and ${revisedPrompt ? 'a prompt' : 'no prompt'}`, () => {
 				const turns = replayThreadToTurns(upcastPartial<Thread>({
 					id: 'thr',
 					turns: [{
@@ -688,7 +713,7 @@ suite('codexReplayMapper', () => {
 						rootTurnId: null,
 						items: [
 							{ type: 'userMessage', id: 'u', clientId: null, content: [{ type: 'text', text: 'draw it', text_elements: [] }] },
-							{ type: 'imageGeneration', id: 'image_1', status, revisedPrompt, result, failure: null },
+							{ type: 'imageGeneration', id: 'image_1', status, revisedPrompt, ...output, failure: null, generationId: null },
 						],
 						itemsView: 'full',
 						status: 'completed',
@@ -710,7 +735,7 @@ suite('codexReplayMapper', () => {
 					toolInput: revisedPrompt ? '{"prompt":"A watercolor fox"}' : undefined,
 					success,
 					pastTenseMessage: success ? 'Generated image' : 'Failed to generate image',
-					content: success ? [{ type: ToolResultContentType.EmbeddedResource, data: result, contentType: 'image/png' }] : undefined,
+					content: success && hasKey(output, { result: true }) ? [{ type: ToolResultContentType.EmbeddedResource, data: output.result, contentType: 'image/png' }] : undefined,
 					error: success ? undefined : { message: `Image generation ${status}` },
 				});
 			});

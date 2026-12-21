@@ -54,6 +54,7 @@
 
 /* The group owns the connected frame; the outer card only reserves its space. */
 .monaco-workbench.agent-sessions-workbench.modern-ui-tabs.modern-ui-connected-editor-tabs.dock-detail-panel:not(.phone-layout) .part.editor.editor-tabs-multiple:not(.modal-editor-part) {
+	background-clip: padding-box;
 	border-color: transparent;
 	border-width: var(--agents-side-pane-frame-inset);
 }
@@ -258,10 +259,6 @@
 	align-items: center;
 	padding: 0 var(--vscode-spacing-size80);
 	box-sizing: border-box;
-}
-
-.agent-sessions-workbench .part.editor > .content .editor-group-container.empty > .sessions-empty-group-add-tab > .tabs-bar-add-tab.hidden {
-	display: none;
 }
 
 .agent-sessions-workbench .part.editor > .content .editor-group-container.empty.sessions-has-add-tab-watermark > .editor-group-watermark-wrapper > .editor-group-watermark {

@@ -18,13 +18,15 @@ import { Action2, MenuId, registerAction2 } from '../../../../../../platform/act
 import { ContextKeyExpr } from '../../../../../../platform/contextkey/common/contextkey.js';
 import { IInstantiationService, ServicesAccessor } from '../../../../../../platform/instantiation/common/instantiation.js';
 import { IWorkspaceContextService } from '../../../../../../platform/workspace/common/workspace.js';
-import { IsSessionsWindowContext, RemoteNameContext, WorkbenchStateContext } from '../../../../../common/contextkeys.js';
+import { getWindowLocalFolder, WindowHasLocalFolderContext } from './agentHostWindowFolder.js';
+import { IAgentsModeService } from '../../../../../services/agentsMode/common/agentsMode.js';
+import { IsSessionsWindowContext, RemoteNameContext } from '../../../../../common/contextkeys.js';
 import { CHAT_CATEGORY } from '../../actions/chatActions.js';
+import { EditorWindowWorktreeSupportEnabled } from '../agentsModeActions.js';
 import { ChatSessionPosition, getResourceForNewChatSession, openChatSession } from '../../chatSessions/chatSessions.contribution.js';
 import { IChatViewHostService } from '../../chatViewHost.js';
 import { ChatContextKeys } from '../../../common/actions/chatContextKeys.js';
 import { IChatSessionsService, SessionType } from '../../../common/chatSessionsService.js';
-import { ChatConfiguration } from '../../../common/constants.js';
 import { IAgentHostNewSessionFolderService } from './agentHostNewSessionFolderService.js';
 import { getSessionIsolationProperty } from '../../../../../../platform/agentHost/common/sessionConfigProperties.js';
 import { IAgentHostUntitledProvisionalSessionService } from './agentHostUntitledProvisionalSessionService.js';
@@ -163,8 +165,8 @@ export class NewChatInWorktreeAction extends Action2 {
 				// With worktree support, in a window with a single local folder
 				when: ContextKeyExpr.and(
 					localAgentHostWhen,
-					ContextKeyExpr.equals(`config.${ChatConfiguration.EditorWindowEnableWorktree}`, true),
-					WorkbenchStateContext.isEqualTo('folder'),
+					EditorWindowWorktreeSupportEnabled,
+					WindowHasLocalFolderContext,
 				),
 			}],
 		});
@@ -185,11 +187,12 @@ export class NewChatInWorktreeAction extends Action2 {
 		const connectionsService = accessor.get(IAgentHostConnectionsService);
 		const chatViewHostService = accessor.get(IChatViewHostService);
 		const workspaceContextService = accessor.get(IWorkspaceContextService);
+		const agentsModeService = accessor.get(IAgentsModeService);
 		if (!contribution || !enablementService.enabled.get()) {
 			notificationService.warn(localize('chat.newAgentHostChat.unavailable', "A new chat cannot start here, as the agent host is not available in this window."));
 			return undefined;
 		}
-		const folder = workspaceContextService.getWorkspace().folders.at(0)?.uri;
+		const folder = getWindowLocalFolder(workspaceContextService, agentsModeService);
 		// As New Chat: a host that replaces the Chat view starts it, of the local agent host, whatever session type its
 		// new chats start with otherwise. Where none does or it does not take it, the Chat view does, prepared here: not as
 		// a new chat of its own (`ownChat`), which the service would leave to the Chat view's default new chat.
@@ -202,7 +205,13 @@ export class NewChatInWorktreeAction extends Action2 {
 			return undefined;
 		}
 		const openOptions = { type: contribution.type, displayName: contribution.displayName, position: ChatSessionPosition.Sidebar };
-		const resource = await prepareNewAgentHostChat(getResourceForNewChatSession(openOptions), folderService, provisional, connectionsService, notificationService);
+		const newResource = getResourceForNewChatSession(openOptions);
+		// In Agents mode the window shows the folders of the session it shows, which can be of another folder: the new chat works
+		// in the window's own folder. Before the new worktree is asked for, as choosing a folder forgets it
+		if (folder && agentsModeService.isActive) {
+			folderService.setFolder(newResource, folder, { updateDefault: false });
+		}
+		const resource = await prepareNewAgentHostChat(newResource, folderService, provisional, connectionsService, notificationService);
 		return resource && openPreparedAgentHostChat(resource, () => instantiationService.invokeFunction(accessor => openChatSession(accessor, { ...openOptions, sessionResource: resource })), folderService, provisional);
 	}
 }
