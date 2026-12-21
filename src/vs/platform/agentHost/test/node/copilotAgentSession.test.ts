@@ -10393,6 +10393,52 @@ suite('CopilotAgentSession', () => {
 		});
 	});
 
+
+	test('keeps pending compaction tokens attributed to each reported model', async () => {
+		const { session, mockSession, signals } = await createAgentSession(disposables);
+
+		session.resetTurnState('turn-compaction-multiple-models');
+		mockSession.fire('assistant.usage', {
+			model: 'model-a',
+			inputTokens: 100,
+			interactionType: 'conversation-compaction',
+			apiCallId: 'compaction-model-a',
+		} as unknown as SessionEventPayload<'assistant.usage'>['data']);
+		mockSession.fire('assistant.usage', {
+			model: 'model-b',
+			inputTokens: 200,
+			interactionType: 'conversation-compaction',
+			apiCallId: 'compaction-model-b',
+		} as unknown as SessionEventPayload<'assistant.usage'>['data']);
+		mockSession.fire('session.compaction_complete', {
+			success: true,
+			compactionTokensUsed: {
+				copilotUsage: { totalNanoAiu: 250_000_000 },
+			},
+		} as unknown as SessionEventPayload<'session.compaction_complete'>['data']);
+		await timeout(0);
+
+		const usage = (getActions(signals).filter(action => action.type === ActionType.ChatUsage) as ChatUsageAction[]).at(-1)?.usage;
+		const meta = usage?._meta as UsageInfoMeta | undefined;
+		assert.deepStrictEqual({
+			turnTokens: meta?.turnTokenTotals,
+			directTokens: meta?.directTurnTokenTotals,
+			credits: meta?.copilotUsage?.totalNanoAiu,
+			directCredits: meta?.directCopilotUsage?.totalNanoAiu,
+		}, {
+			turnTokens: [
+				{ model: 'model-a', inputTokens: 100, cachedTokens: 0, outputTokens: 0 },
+				{ model: 'model-b', inputTokens: 200, cachedTokens: 0, outputTokens: 0 },
+			],
+			directTokens: [
+				{ model: 'model-a', inputTokens: 100, cachedTokens: 0, outputTokens: 0 },
+				{ model: 'model-b', inputTokens: 200, cachedTokens: 0, outputTokens: 0 },
+			],
+			credits: 250_000_000,
+			directCredits: 250_000_000,
+		});
+	});
+
 	test('late root compaction without an attempt id is not charged to the replacement turn', async () => {
 		const { session, mockSession, signals } = await createAgentSession(disposables);
 
@@ -15382,6 +15428,21 @@ suite('CopilotAgentSession', () => {
 			const { session, mockSession, signals, waitForSignal } = await createAgentSession(disposables);
 			const contextAttribution = {
 				totalTokens: 12,
+				modelId: 'claude-opus-4.8',
+				modelSource: 'selected',
+				promptTokenLimit: 128_000,
+				limit: 128_000,
+				bufferTokens: 4_000,
+				compactionThreshold: 100_000,
+				categories: {
+					systemPrompt: 0,
+					customInstructions: 0,
+					systemTools: 0,
+					mcpTools: 0,
+					messages: 12,
+					freeSpace: 100_000,
+					buffer: 4_000,
+				},
 				entries: [{ kind: 'system', id: 'root-file', label: 'root.ts', tokens: 12, parentId: undefined, attributes: undefined }],
 				compactions: { count: 0 },
 			};
@@ -15414,6 +15475,21 @@ suite('CopilotAgentSession', () => {
 		const { session, mockSession, signals, waitForSignal } = await createAgentSession(disposables);
 		const contextAttribution = {
 			totalTokens: 12,
+			modelId: 'claude-opus-4.8',
+			modelSource: 'selected',
+			promptTokenLimit: 128_000,
+			limit: 128_000,
+			bufferTokens: 4_000,
+			compactionThreshold: 100_000,
+			categories: {
+				systemPrompt: 0,
+				customInstructions: 0,
+				systemTools: 0,
+				mcpTools: 0,
+				messages: 12,
+				freeSpace: 100_000,
+				buffer: 4_000,
+			},
 			entries: [{ kind: 'system', id: 'root-file', label: 'root.ts', tokens: 12, parentId: undefined, attributes: undefined }],
 			compactions: { count: 0 },
 		};
@@ -15446,7 +15522,7 @@ suite('CopilotAgentSession', () => {
 			&& signal.action.type === ActionType.ChatUsage
 			&& signal.action.turnId === 'turn-root'
 			&& readUsageInfoMeta(signal.action.usage).contextAttribution !== undefined
-			&& readUsageInfoMeta(signal.action.usage).turnTokenTotals?.some(total => total.model === 'gpt-5.5'));
+			&& (readUsageInfoMeta(signal.action.usage).turnTokenTotals?.some(total => total.model === 'gpt-5.5') ?? false));
 
 		const latestRootUsage = getActions(signals).filter(action => action.type === ActionType.ChatUsage && action.turnId === 'turn-root').at(-1);
 		assert.ok(latestRootUsage?.type === ActionType.ChatUsage);
@@ -15461,11 +15537,41 @@ suite('CopilotAgentSession', () => {
 		const { session, mockSession, signals, waitForSignal } = await createAgentSession(disposables);
 		const oldAttribution = {
 			totalTokens: 12,
+			modelId: 'claude-opus-4.8',
+			modelSource: 'selected',
+			promptTokenLimit: 128_000,
+			limit: 128_000,
+			bufferTokens: 4_000,
+			compactionThreshold: 100_000,
+			categories: {
+				systemPrompt: 0,
+				customInstructions: 0,
+				systemTools: 0,
+				mcpTools: 0,
+				messages: 12,
+				freeSpace: 100_000,
+				buffer: 4_000,
+			},
 			entries: [{ kind: 'system', id: 'old-root-file', label: 'old.ts', tokens: 12, parentId: undefined, attributes: undefined }],
 			compactions: { count: 0 },
 		};
 		const currentAttribution = {
 			totalTokens: 20,
+			modelId: 'claude-opus-4.8',
+			modelSource: 'selected',
+			promptTokenLimit: 128_000,
+			limit: 128_000,
+			bufferTokens: 4_000,
+			compactionThreshold: 100_000,
+			categories: {
+				systemPrompt: 0,
+				customInstructions: 0,
+				systemTools: 0,
+				mcpTools: 0,
+				messages: 20,
+				freeSpace: 100_000,
+				buffer: 4_000,
+			},
 			entries: [{ kind: 'system', id: 'current-root-file', label: 'current.ts', tokens: 20, parentId: undefined, attributes: undefined }],
 			compactions: { count: 0 },
 		};
