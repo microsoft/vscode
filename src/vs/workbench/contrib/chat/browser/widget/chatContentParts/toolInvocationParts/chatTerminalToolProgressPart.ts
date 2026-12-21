@@ -392,9 +392,7 @@ export class ChatTerminalToolProgressPart extends BaseChatToolInvocationSubPart 
 		this._contentIndex = context.contentIndex;
 		this._sessionResource = context.element.sessionResource;
 		this._forceExpandTerminalOutput = isResponseVM(context.element) && context.element.isTerminalCommand;
-		this._isFoldedProgress = context.progressPolicy
-			? context.progressPolicy.verbosity === ChatProgressVerbosity.Folded
-			: (!!context.suppressProgressShimmer && !!context.isFoldedProgress);
+		this._isFoldedProgress = !!context.suppressProgressShimmer && context.progressPolicy?.verbosity === ChatProgressVerbosity.Folded;
 
 		terminalData = migrateLegacyTerminalToolSpecificData(terminalData);
 		this._terminalData = terminalData;
@@ -1390,6 +1388,8 @@ export class ChatTerminalToolProgressPart extends BaseChatToolInvocationSubPart 
 
 	public async toggleOutputFromAction(): Promise<void> {
 		userToggledInvocations.add(this.toolInvocation);
+		const targetExpanded = !this._outputView.isExpanded;
+		expandedStateByInvocation.set(this.toolInvocation, targetExpanded);
 
 		type ToggleChatTerminalOutputTelemetryEvent = {
 			previousExpanded: boolean;
@@ -1403,16 +1403,14 @@ export class ChatTerminalToolProgressPart extends BaseChatToolInvocationSubPart 
 			previousExpanded: this._outputView.isExpanded
 		});
 
-		if (!this._outputView.isExpanded) {
-			await this._toggleOutput(true);
-			return;
-		}
-		await this._toggleOutput(false);
+		await this._toggleOutput(targetExpanded);
 	}
 
 	public async toggleOutputFromKeyboard(): Promise<void> {
 		userToggledInvocations.add(this.toolInvocation);
-		if (!this._outputView.isExpanded) {
+		const targetExpanded = !this._outputView.isExpanded;
+		expandedStateByInvocation.set(this.toolInvocation, targetExpanded);
+		if (targetExpanded) {
 			await this._toggleOutput(true);
 			this.focusOutput();
 			return;

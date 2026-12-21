@@ -50,7 +50,7 @@
 	}
 }
 
-.chat-progress-folded .value > .chat-used-context {
+.chat-progress-folded .value > .chat-used-context.chat-folded-fade-in {
 	animation: chat-folded-accordion-fade-in 160ms cubic-bezier(0.2, 0, 0, 1);
 }
 
@@ -59,8 +59,8 @@
 	transition: none !important;
 }
 
-.monaco-reduce-motion .chat-progress-folded .value > .chat-used-context,
-.monaco-workbench.monaco-reduce-motion .chat-progress-folded .value > .chat-used-context {
+.monaco-reduce-motion .chat-progress-folded .value > .chat-used-context.chat-folded-fade-in,
+.monaco-workbench.monaco-reduce-motion .chat-progress-folded .value > .chat-used-context.chat-folded-fade-in {
 	animation: none !important;
 }
 
@@ -83,7 +83,7 @@
 		transition: none !important;
 	}
 
-	.chat-progress-folded .value > .chat-used-context:not(.monaco-enable-motion *) {
+	.chat-progress-folded .value > .chat-used-context.chat-folded-fade-in:not(.monaco-enable-motion *) {
 		animation: none !important;
 	}
 }

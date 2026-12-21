@@ -45,6 +45,10 @@ export class ChatInputOutputMarkdownProgressPart extends BaseChatToolInvocationS
 		return this.collapsibleListPart.codeblocks;
 	}
 
+	public override get isUserExpanded(): boolean {
+		return this.collapsibleListPart.expanded;
+	}
+
 	public updateInput(input: string): void {
 		this.collapsibleListPart.updateInput(input);
 	}

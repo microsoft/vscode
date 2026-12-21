@@ -129,7 +129,7 @@ import { ChatSystemNotificationContentPart } from './chatContentParts/chatSystem
 import { hasPersistentChatResponseFooterAction } from './chatResponseFooterActions.js';
 import { ChatTextEditContentPart } from './chatContentParts/chatTextEditContentPart.js';
 import { ChatThinkingContentPart, getEffectiveThinkingDisplayMode } from './chatContentParts/chatThinkingContentPart.js';
-import { getChatProgressPresentationPolicy, IChatProgressPresentationPolicy, normalizePersistentProgressVerbosity } from './chatContentParts/chatProgressPresentation.js';
+import { getChatProgressPresentationPolicy, getProgressPartPersistenceKey, IChatProgressPresentationPolicy, normalizePersistentProgressVerbosity } from './chatContentParts/chatProgressPresentation.js';
 import { ChatThinkingTitleController } from './chatThinkingTitleController.js';
 import { ChatLayoutTrace, ChatLayoutTraceMethod } from './chatLayoutTrace.js';
 import { aggregateChatEditDiffs, ChatEditStatsButton } from './chatContentParts/chatEditStatsButton.js';
@@ -1015,6 +1015,13 @@ export class ChatListItemRenderer extends Disposable implements ITreeRenderer<Ch
 	private readonly pendingProgressContent = this._register(new DisposableMap<IChatListItemTemplate, IPendingProgressContent>());
 	private readonly pendingWorkingProgressUpdates = new WeakMap<IChatListItemTemplate, { element: IChatResponseViewModel }>();
 	private readonly thinkingPartOwners = new WeakMap<IChatContentPart, ChatThinkingContentPart>();
+	/** Per-renderer manual expansion state so separate widgets viewing the same model stay isolated. */
+	private readonly userExpandedStateByElement = new WeakMap<ChatTreeItem, Map<string, boolean>>();
+	/** Fixed disclosure membership per completed response so collapsing a kept row or virtualizing never shifts items across the boundary. */
+	private readonly completedResponseDisclosureState = new WeakMap<IChatResponseViewModel, { readonly keptOutsideKeys: Set<string>; readonly collapsedInsideKeys: Set<string> }>();
+	/** Tracks which Folded progress rows have already played their one-shot append fade-in. */
+	private readonly fadedInFoldedKeys = new WeakMap<ChatTreeItem, Set<string>>();
+	private _thinkingIdSeq = 0;
 	/** Active thinking in the prefix already visited by each synchronous render pass. */
 	private readonly thinkingRenderPasses = new WeakMap<readonly IChatContentPart[], { endIndex: number; active: ChatThinkingContentPart[] }>();
 	/** Subagent markdown items by the no-content shim that stands in for them, so a re-render can retire the previous revision. */
@@ -2766,9 +2773,39 @@ export class ChatListItemRenderer extends Disposable implements ITreeRenderer<Ch
 		return this.getProgressPresentationPolicy().groupIntoConversationSection;
 	}
 
-	/** Whether persistent progress appends reasoning and tool-call groups folded and stays height-stable mid-turn. */
-	private isFoldedProgress(): boolean {
-		return this.getProgressPresentationPolicy().verbosity === ChatProgressVerbosity.Folded;
+	private getOrCreateUserExpandedState(element: ChatTreeItem): Map<string, boolean> {
+		let state = this.userExpandedStateByElement.get(element);
+		if (!state) {
+			state = new Map();
+			this.userExpandedStateByElement.set(element, state);
+		}
+		return state;
+	}
+
+	private applyOneShotFoldedFadeIn(element: ChatTreeItem, part: IChatContentPart, content: IChatRendererContent, contentIndex: number): void {
+		const domNode = part.domNode;
+		if (!domNode) {
+			return;
+		}
+		const fadeKey = getProgressPartPersistenceKey(content, contentIndex, part instanceof ChatThinkingContentPart && part.isToolChain);
+		let fadedKeys = this.fadedInFoldedKeys.get(element);
+		if (!fadedKeys) {
+			fadedKeys = new Set();
+			this.fadedInFoldedKeys.set(element, fadedKeys);
+		}
+		if (fadedKeys.has(fadeKey)) {
+			return;
+		}
+		fadedKeys.add(fadeKey);
+		domNode.classList.add('chat-folded-fade-in');
+		const onAnimationEnd = () => {
+			domNode.classList.remove('chat-folded-fade-in');
+		};
+		domNode.addEventListener('animationend', onAnimationEnd, { once: true });
+		part.addDisposable?.(toDisposable(() => {
+			domNode.removeEventListener('animationend', onAnimationEnd);
+			domNode.classList.remove('chat-folded-fade-in');
+		}));
 	}
 
 	private shouldRenderProgressAtBottomOfResponse(): boolean {
@@ -4355,8 +4392,8 @@ export class ChatListItemRenderer extends Disposable implements ITreeRenderer<Ch
 				suppressProgressShimmer: this.isPersistentProgressEnabled() && this.rendererOptions.renderStyle !== 'minimal',
 				registerThinkingTitle: (header, getRequest, acceptTitle, newlyCompleted) => this._thinkingTitles.register(header, getRequest, acceptTitle, newlyCompleted),
 				isConversation: this.isConversationProgress(),
-				isFoldedProgress: this.isFoldedProgress(),
 				progressPolicy: this.getProgressPresentationPolicy(),
+				userExpandedState: this.getOrCreateUserExpandedState(element),
 				progressMessageAction: this.rendererOptions.progressMessageAction,
 				backgroundActivityPillSections: this.rendererOptions.backgroundActivityPillSections,
 				onWillCollapse: this.delegate.preserveScrollPosition,
@@ -4406,6 +4443,9 @@ export class ChatListItemRenderer extends Disposable implements ITreeRenderer<Ch
 						} else {
 							appendContent(newPart.domNode);
 						}
+						if (!alreadyRenderedPart && !rebuildThinkingGroup && !element.isComplete && context.progressPolicy?.fadeInAppendedItems) {
+							this.applyOneShotFoldedFadeIn(element, newPart, partToRender, contentIndex);
+						}
 					}
 					if (!toolPartToPreserve && (!this.isPersistentProgressEnabled() || !workingPartToPreserve)) {
 						alreadyRenderedPart?.domNode?.remove();
@@ -4427,6 +4467,9 @@ export class ChatListItemRenderer extends Disposable implements ITreeRenderer<Ch
 						}
 					} else if (this.pendingProgressContent.has(templateData) && newPart.domNode && !newPart.domNode.parentElement) {
 						appendContent(newPart.domNode);
+						if (!alreadyRenderedPart && !rebuildThinkingGroup && !element.isComplete && context.progressPolicy?.fadeInAppendedItems) {
+							this.applyOneShotFoldedFadeIn(element, newPart, partToRender, contentIndex);
+						}
 						if (!workingPartToPreserve) {
 							alreadyRenderedPart?.domNode?.remove();
 						}
@@ -4448,6 +4491,9 @@ export class ChatListItemRenderer extends Disposable implements ITreeRenderer<Ch
 							this.insertRebuiltContentPart(newPart.domNode, contentIndex, templateData, retainedProgress);
 						} else {
 							appendContent(newPart.domNode);
+							if (!alreadyRenderedPart && !element.isComplete && context.progressPolicy?.fadeInAppendedItems) {
+								this.applyOneShotFoldedFadeIn(element, newPart, partToRender, contentIndex);
+							}
 						}
 					}
 
@@ -4546,6 +4592,9 @@ export class ChatListItemRenderer extends Disposable implements ITreeRenderer<Ch
 			? activeElement
 			: undefined;
 		if (!element.isComplete || !this.configService.getValue<boolean>(ChatConfiguration.CollapseCompletedResponses)) {
+			if (!element.isComplete) {
+				this.completedResponseDisclosureState.delete(element);
+			}
 			this.removeCompletedResponseDisclosure(templateData);
 			templateData.completedResponseDisclosureOpen = undefined;
 			return;
@@ -4626,22 +4675,58 @@ export class ChatListItemRenderer extends Disposable implements ITreeRenderer<Ch
 
 		const disclosurePolicy = getChatProgressPresentationPolicy(!!templateData.renderedPersistentProgress, templateData.renderedProgressVerbosity, ThinkingDisplayMode.FixedScrolling);
 		const preserveUserExpanded = disclosurePolicy.preserveUserExpandedOnComplete;
-		const isKeptUserExpandedPart = (part: IChatContentPart | undefined) =>
-			preserveUserExpanded
-			&& !!part?.isUserExpanded
-			&& !this.thinkingPartOwners.has(part)
-			&& !partsInsideExistingDisclosure.has(part);
-		const keepPartVisible = (part: IChatContentPart | undefined) => isKeptVisiblePart(part) || isKeptUserExpandedPart(part);
+		const disclosureState = preserveUserExpanded ? this.completedResponseDisclosureState.get(element) : undefined;
+		const getDisclosurePartKey = (part: IChatContentPart, index: number): string =>
+			getProgressPartPersistenceKey(content[index], index, part instanceof ChatThinkingContentPart && part.isToolChain);
+		const isKeptUserExpandedPart = (part: IChatContentPart | undefined, index: number): boolean => {
+			if (!preserveUserExpanded || !part || this.thinkingPartOwners.has(part)) {
+				return false;
+			}
+			const key = getDisclosurePartKey(part, index);
+			if (disclosureState?.keptOutsideKeys.has(key)) {
+				return true;
+			}
+			if (disclosureState?.collapsedInsideKeys.has(key)) {
+				return false;
+			}
+			return !!part.isUserExpanded && !partsInsideExistingDisclosure.has(part);
+		};
+		const keepPartVisible = (part: IChatContentPart | undefined, index: number) => isKeptVisiblePart(part) || isKeptUserExpandedPart(part, index);
+		const recordDisclosurePartition = () => {
+			if (!preserveUserExpanded) {
+				return;
+			}
+			let state = this.completedResponseDisclosureState.get(element);
+			if (!state) {
+				state = { keptOutsideKeys: new Set(), collapsedInsideKeys: new Set() };
+				this.completedResponseDisclosureState.set(element, state);
+			}
+			for (let index = collapseStartIndex; index < collapseEndIndex; index++) {
+				const part = templateData.renderedParts?.[index];
+				if (!part || this.thinkingPartOwners.has(part) || warningIndexes.has(index) || isKeptVisiblePart(part)) {
+					continue;
+				}
+				const key = getDisclosurePartKey(part, index);
+				if (!state.keptOutsideKeys.has(key) && !state.collapsedInsideKeys.has(key)) {
+					if (isKeptUserExpandedPart(part, index)) {
+						state.keptOutsideKeys.add(key);
+					} else {
+						state.collapsedInsideKeys.add(key);
+					}
+				}
+			}
+		};
 
 		if (existingDisclosure
 			&& templateData.completedResponseCollapseStartIndex === collapseStartIndex
 			&& templateData.completedResponseCollapseEndIndex === collapseEndIndex
 			&& existingDisclosure.nextSibling === collapseEndRoot
-			&& templateData.renderedParts?.slice(collapseStartIndex, collapseEndIndex).every((part, offset) => !part?.domNode || keepPartVisible(part) || existingDisclosure.contains(part.domNode) !== warningIndexes.has(collapseStartIndex + offset))
+			&& templateData.renderedParts?.slice(collapseStartIndex, collapseEndIndex).every((part, offset) => !part?.domNode || keepPartVisible(part, collapseStartIndex + offset) || existingDisclosure.contains(part.domNode) !== warningIndexes.has(collapseStartIndex + offset))
 			// Chain rows can be removed after completion (hidden tools flush on the next frame), so the
 			// label must follow the rows that are actually left.
 			&& getVisibleCompletedResponseItemCount(Array.from(existingDisclosure.children).filter(child => child.tagName !== 'SUMMARY')) === templateData.completedResponseStepCount
 		) {
+			recordDisclosurePartition();
 			return;
 		}
 
@@ -4662,8 +4747,8 @@ export class ChatListItemRenderer extends Disposable implements ITreeRenderer<Ch
 		}
 		// Router lines, router notices, and (in Folded mode) items the user manually opened stay visible outside the disclosure.
 		const keepVisible = new Set<Node>();
-		templateData.renderedParts?.forEach(part => {
-			let node = keepPartVisible(part) ? part.domNode : undefined;
+		templateData.renderedParts?.forEach((part, index) => {
+			let node = keepPartVisible(part, index) ? part?.domNode : undefined;
 			while (node?.parentElement && node.parentElement !== templateData.value) {
 				node = node.parentElement;
 			}
@@ -4680,6 +4765,7 @@ export class ChatListItemRenderer extends Disposable implements ITreeRenderer<Ch
 			}
 			return;
 		}
+		recordDisclosurePartition();
 
 		const details = document.createElement('details');
 		details.classList.add('completed-response-disclosure');
@@ -5070,12 +5156,18 @@ export class ChatListItemRenderer extends Disposable implements ITreeRenderer<Ch
 
 		// only pin terminal tools based on settings
 		const isTerminalTool = (part.kind === 'toolInvocation' || part.kind === 'toolInvocationSerialized') && part.toolSpecificData?.kind === 'terminal';
+		// In Folded mode, user-typed `!cmd` output is the answer itself, so keep it
+		// standalone (including serialized contributed/Agent Host sessions) instead of
+		// hiding it inside a collapsed lazy tool chain.
+		if (isTerminalTool && element?.isTerminalCommand && this.getProgressPresentationPolicy().verbosity === ChatProgressVerbosity.Folded) {
+			return false;
+		}
 		const isContributedTerminalToolInvocation = element
 			&& (element.sessionResource.scheme !== Schemas.vscodeChatInput && getChatSessionType(element.sessionResource) !== localChatSessionType) // contributed sessions
 			&& part.kind === 'toolInvocationSerialized' && part.toolSpecificData?.kind === 'terminal'; // contributed serialized terminal tool invocations data
 		if (isTerminalTool && !isContributedTerminalToolInvocation) {
-			// don't pin terminals with confirmation or user-typed `!cmd` responses whose output is the answer
-			if ((part.kind === 'toolInvocation' && IChatToolInvocation.getConfirmationMessages(part)) || element?.isTerminalCommand) {
+			// don't pin terminals with confirmation
+			if (part.kind === 'toolInvocation' && IChatToolInvocation.getConfirmationMessages(part)) {
 				return false;
 			}
 			const terminalToolsInThinking = this.configService.getValue<boolean>(ChatConfiguration.TerminalToolsInThinking);
@@ -6834,7 +6926,9 @@ export class ChatListItemRenderer extends Disposable implements ITreeRenderer<Ch
 	renderThinkingPart(content: IChatThinkingPart, context: IChatContentPartRenderContext, templateData: IChatListItemTemplate): IChatContentPart {
 		// TODO @justschen @karthiknadig: remove this when OSWE moves off commentary channel
 		if (!content.id) {
-			content.id = Date.now().toString();
+			content.id = context.content[context.contentIndex]?.kind === 'thinking'
+				? `${Date.now()}-${++this._thinkingIdSeq}`
+				: Date.now().toString();
 		}
 
 		// Determine if this thinking part is already complete based on look-ahead

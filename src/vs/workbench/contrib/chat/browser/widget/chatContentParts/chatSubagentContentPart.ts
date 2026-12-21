@@ -29,6 +29,7 @@ import { ChatCollapsibleMarkdownContentPart } from './chatCollapsibleMarkdownCon
 import { EditorPool } from './chatContentCodePools.js';
 import { IChatContentPart, IChatContentPartDiffData, IChatContentPartDiffSource, IChatContentPartRenderContext } from './chatContentParts.js';
 import { aggregateChatEditDiffs } from './chatEditStatsButton.js';
+import { getProgressPartPersistenceKey } from './chatProgressPresentation.js';
 import { CollapsibleListPool } from './chatReferencesContentPart.js';
 import { buildPhrasePool } from './chatThinkingContentPart.js';
 import { ChatThinkingStyleContentPart, createThinkingIcon, setThinkingIcon } from './chatThinkingStyleContentPart.js';
@@ -150,7 +151,6 @@ export class ChatSubagentContentPart extends ChatThinkingStyleContentPart implem
 
 	// Confirmation auto-expand tracking
 	private toolsWaitingForConfirmation: number = 0;
-	private userManuallyExpanded: boolean = false;
 	private autoExpandedForConfirmation: boolean = false;
 
 	// Carousel confirmation placeholder
@@ -375,6 +375,8 @@ export class ChatSubagentContentPart extends ChatThinkingStyleContentPart implem
 			: !this.isInitiallyComplete;
 		this.subagentActivity = toolInvocation.toolSpecificData?.kind === 'subagent' ? toolInvocation.toolSpecificData.activity : undefined;
 		this._subagentToolInvocation = toolInvocation;
+		// Bind before finalizeOnTerminal so autoCollapse honors restored manual expansion.
+		this.bindUserExpandedKey(getProgressPartPersistenceKey(toolInvocation, context.contentIndex));
 		if (isResponseVM(context.element)) {
 			const response = context.element;
 			const finalizeOnTerminal = () => {
@@ -414,27 +416,12 @@ export class ChatSubagentContentPart extends ChatThinkingStyleContentPart implem
 			}
 		}));
 
-		this.bindUserExpandedModel(toolInvocation);
 		this.setExpanded(!!(this.progressPolicy?.preserveUserExpandedOnComplete && this.isUserExpanded));
 
-		// Track user manual expansion
-		// If the user expands (not via auto-expand for confirmation), mark it as manual
-		// Only clear autoExpandedForConfirmation when user collapses, so re-expand is detected as manual
+		// Clear autoExpandedForConfirmation once collapsed so a later confirmation cycle can auto-collapse again.
 		this._register(autorun(r => {
-			const expanded = this._isExpanded.read(r);
-			if (expanded) {
-				if (!this.autoExpandedForConfirmation) {
-					this.userManuallyExpanded = true;
-				}
-			} else {
-				// User collapsed - reset flags so next confirmation cycle can auto-collapse again
-				if (this.autoExpandedForConfirmation) {
-					this.autoExpandedForConfirmation = false;
-				}
-				// Reset manual expansion flag when user collapses, so future confirmation cycles can auto-collapse
-				if (this.userManuallyExpanded) {
-					this.userManuallyExpanded = false;
-				}
+			if (!this._isExpanded.read(r) && this.autoExpandedForConfirmation) {
+				this.autoExpandedForConfirmation = false;
 			}
 		}));
 
@@ -875,7 +862,7 @@ export class ChatSubagentContentPart extends ChatThinkingStyleContentPart implem
 						this.mostRecentToolPresentation = undefined;
 					}
 				}
-				if (this.toolsWaitingForConfirmation === 0 && this.autoExpandedForConfirmation && !this.userManuallyExpanded) {
+				if (this.toolsWaitingForConfirmation === 0 && this.autoExpandedForConfirmation && !this.isUserExpanded) {
 					// Auto-collapse only if we auto-expanded and user didn't manually expand
 					this.autoExpandedForConfirmation = false;
 					this.setExpanded(false);

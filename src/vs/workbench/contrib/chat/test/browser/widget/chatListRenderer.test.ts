@@ -16318,6 +16318,263 @@ suite('ChatListRenderer', () => {
 		disposables.dispose();
 	});
 
+	test('Folded mode persists manual expansion for streamed reasoning, array reasoning, and tool chains across virtualization', async () => {
+		const { disposables, container, configurationService, model, request, renderer, template, node } = createPersistentProgressRenderer({
+			chatMode: ChatModeKind.Agent,
+			progressVerbosity: ChatProgressVerbosity.Folded,
+		});
+		configurationService.setUserConfiguration(ChatConfiguration.CollapseCompletedResponses, true);
+		configurationService.setUserConfiguration(ChatConfiguration.IncrementalRendering, false);
+
+		// Multi-delta streamed reasoning (merged into new object copies by ChatModel)
+		model.acceptResponseProgress(request, { kind: 'thinking', id: 'think-stream', value: 'First chunk ' });
+		model.acceptResponseProgress(request, { kind: 'thinking', id: 'think-stream', value: 'second chunk' });
+		// Tool chain (rendered via synthetic { kind: 'thinking' } literal; also separates thinking parts)
+		for (const callId of ['virt-call-1', 'virt-call-2']) {
+			const toolInvocation = new ChatToolInvocation({
+				invocationMessage: 'Running tool...',
+				pastTenseMessage: 'Tool completed',
+			}, {
+				id: 'my-tool',
+				displayName: 'My Tool',
+				modelDescription: 'Test tool',
+				source: ToolDataSource.Internal,
+			}, callId, undefined, {}, {}, request.id);
+			model.acceptResponseProgress(request, toolInvocation);
+			await toolInvocation.didExecuteTool(undefined);
+		}
+		// Array-valued reasoning (rendered via shallow itemContent clones)
+		model.acceptResponseProgress(request, { kind: 'thinking', id: 'think-arr', value: ['Array part 1', 'Array part 2'] });
+		renderer.renderElement(node, 0, template);
+
+		const reasoningRows = container.querySelectorAll<HTMLElement>('.chat-persistent-reasoning');
+		assert.strictEqual(reasoningRows.length, 2, 'Should render streamed and array reasoning rows');
+		const toolChain = container.querySelector<HTMLElement>('.chat-tool-chain');
+		assert.ok(toolChain, 'Should render tool chain row');
+
+		for (const row of [reasoningRows[0], reasoningRows[1], toolChain]) {
+			row.querySelector<HTMLElement>('.monaco-button')?.click();
+			assert.strictEqual(row.classList.contains('chat-used-context-collapsed'), false, 'Manual click should expand row');
+		}
+
+		// Simulate list virtualization with a fresh template and container
+		renderer.disposeElement(node, 0, template);
+		const freshContainer = dom.append(mainWindow.document.body, dom.$('.interactive-session.monaco-enable-motion'));
+		disposables.add(toDisposable(() => freshContainer.remove()));
+		const freshTemplate = renderer.renderTemplate(freshContainer);
+		disposables.add(toDisposable(() => renderer.disposeTemplate(freshTemplate)));
+		renderer.renderElement(node, 0, freshTemplate);
+
+		const rebuiltReasoning = freshContainer.querySelectorAll<HTMLElement>('.chat-persistent-reasoning');
+		assert.strictEqual(rebuiltReasoning.length, 2, 'Should rebuild both reasoning rows');
+		const rebuiltToolChain = freshContainer.querySelector<HTMLElement>('.chat-tool-chain');
+		assert.ok(rebuiltToolChain, 'Should rebuild tool chain row');
+		for (const row of [rebuiltReasoning[0], rebuiltReasoning[1], rebuiltToolChain]) {
+			assert.strictEqual(row.classList.contains('chat-used-context-collapsed'), false, 'Manually opened row must stay expanded after virtualization');
+		}
+
+		model.acceptResponseProgress(request, { kind: 'markdownContent', content: new MarkdownString('Final answer') });
+		request.response?.complete();
+		renderer.renderElement(node, 0, freshTemplate);
+		assert.strictEqual(freshContainer.querySelector('.completed-response-disclosure'), null, 'All 3 user-opened rows should stay outside completed disclosure');
+
+		disposables.dispose();
+	});
+
+	test('Folded mode keeps a collapsed kept-outside row outside disclosure across rebuilds', async () => {
+		const { disposables, container, configurationService, model, request, renderer, template, node } = createPersistentProgressRenderer({
+			chatMode: ChatModeKind.Agent,
+			progressVerbosity: ChatProgressVerbosity.Folded,
+		});
+		configurationService.setUserConfiguration(ChatConfiguration.CollapseCompletedResponses, true);
+		configurationService.setUserConfiguration(ChatConfiguration.IncrementalRendering, false);
+
+		model.acceptResponseProgress(request, { kind: 'thinking', id: 'kept-think', value: 'Opened reasoning' });
+		renderer.renderElement(node, 0, template);
+		const keptRow = container.querySelector<HTMLElement>('.chat-persistent-reasoning');
+		assert.ok(keptRow);
+		keptRow.querySelector<HTMLElement>('.monaco-button')?.click();
+		assert.strictEqual(keptRow.classList.contains('chat-used-context-collapsed'), false);
+
+		const addTool = async (callId: string) => {
+			const toolInvocation = new ChatToolInvocation({
+				invocationMessage: 'Running tool...',
+				pastTenseMessage: 'Tool completed',
+			}, {
+				id: 'my-tool',
+				displayName: 'My Tool',
+				modelDescription: 'Test tool',
+				source: ToolDataSource.Internal,
+			}, callId, undefined, {}, {}, request.id);
+			model.acceptResponseProgress(request, toolInvocation);
+			await toolInvocation.didExecuteTool(undefined);
+		};
+
+		// Three unopened intermediate steps inside the disclosure so hiding one triggers a disclosure rebuild
+		await addTool('b-tool-1');
+		model.acceptResponseProgress(request, { kind: 'thinking', id: 'inner-1', value: 'Inner reasoning 1' });
+		await addTool('b-tool-2');
+		model.acceptResponseProgress(request, { kind: 'markdownContent', content: new MarkdownString('Done') });
+		request.response?.complete();
+		renderer.renderElement(node, 0, template);
+
+		const initialDisclosure = container.querySelector<HTMLDetailsElement>('.completed-response-disclosure');
+		assert.ok(initialDisclosure, 'Unopened steps should collapse into disclosure');
+		assert.strictEqual(initialDisclosure.contains(keptRow), false, 'Manually opened row should start outside disclosure');
+
+		// Collapse the kept-outside row, then force a disclosure rebuild via step-count change
+		keptRow.querySelector<HTMLElement>('.monaco-button')?.click();
+		assert.strictEqual(keptRow.classList.contains('chat-used-context-collapsed'), true, 'Row should collapse on user click');
+		const innerChildren = Array.from(initialDisclosure.children).filter(child => child.classList.contains('chat-persistent-reasoning') || child.classList.contains('chat-tool-chain')) as HTMLElement[];
+		assert.strictEqual(innerChildren.length, 3, 'Should have 3 inner rows');
+		innerChildren[2].hidden = true;
+		renderer.renderElement(node, 0, template);
+
+		const rebuiltDisclosure = container.querySelector<HTMLDetailsElement>('.completed-response-disclosure');
+		assert.ok(rebuiltDisclosure, 'Rebuilt disclosure should exist');
+		assert.notStrictEqual(rebuiltDisclosure, initialDisclosure, 'Step-count mismatch should trigger rebuild');
+		assert.strictEqual(rebuiltDisclosure.contains(keptRow), false, 'Collapsing a kept-outside row must not pull it into the disclosure on later updates');
+		assert.strictEqual(rebuiltDisclosure.querySelector('.monaco-button-mdlabel')?.textContent, 'Completed 2 steps');
+
+		disposables.dispose();
+	});
+
+	test('Folded mode keeps user-expanded inner rows inside completed disclosure after virtualization', async () => {
+		const { disposables, container, configurationService, model, request, renderer, template, node } = createPersistentProgressRenderer({
+			chatMode: ChatModeKind.Agent,
+			progressVerbosity: ChatProgressVerbosity.Folded,
+		});
+		configurationService.setUserConfiguration(ChatConfiguration.CollapseCompletedResponses, true);
+		configurationService.setUserConfiguration(ChatConfiguration.IncrementalRendering, false);
+
+		model.acceptResponseProgress(request, { kind: 'thinking', id: 'disc-1', value: 'First step' });
+		const toolInvocation = new ChatToolInvocation({
+			invocationMessage: 'Running tool...',
+			pastTenseMessage: 'Tool completed',
+		}, {
+			id: 'my-tool',
+			displayName: 'My Tool',
+			modelDescription: 'Test tool',
+			source: ToolDataSource.Internal,
+		}, 'disc-tool-1', undefined, {}, {}, request.id);
+		model.acceptResponseProgress(request, toolInvocation);
+		await toolInvocation.didExecuteTool(undefined);
+		model.acceptResponseProgress(request, { kind: 'thinking', id: 'disc-2', value: 'Third step' });
+		model.acceptResponseProgress(request, { kind: 'markdownContent', content: new MarkdownString('Final answer') });
+		request.response?.complete();
+		renderer.renderElement(node, 0, template);
+
+		const disclosure = container.querySelector<HTMLDetailsElement>('.completed-response-disclosure');
+		assert.ok(disclosure, 'Unopened steps should collapse into completed disclosure');
+		disclosure.open = true;
+		const innerRow = disclosure.querySelector<HTMLElement>('.chat-persistent-reasoning');
+		assert.ok(innerRow);
+		innerRow.querySelector<HTMLElement>('.monaco-button')?.click();
+		assert.strictEqual(innerRow.classList.contains('chat-used-context-collapsed'), false, 'Inner row should expand');
+
+		// Simulate list virtualization where templateData.completedResponseDisclosure starts undefined
+		renderer.disposeElement(node, 0, template);
+		const freshContainer = dom.append(mainWindow.document.body, dom.$('.interactive-session.monaco-enable-motion'));
+		disposables.add(toDisposable(() => freshContainer.remove()));
+		const freshTemplate = renderer.renderTemplate(freshContainer);
+		disposables.add(toDisposable(() => renderer.disposeTemplate(freshTemplate)));
+		renderer.renderElement(node, 0, freshTemplate);
+
+		const rebuiltDisclosure = freshContainer.querySelector<HTMLDetailsElement>('.completed-response-disclosure');
+		assert.ok(rebuiltDisclosure, 'Disclosure should rebuild after virtualization');
+		const rebuiltInner = rebuiltDisclosure.querySelector<HTMLElement>('.chat-persistent-reasoning');
+		assert.ok(rebuiltInner, 'Inner user-expanded row must stay inside disclosure after virtualization');
+		assert.strictEqual(rebuiltInner.classList.contains('chat-used-context-collapsed'), false, 'Inner row should remain expanded after virtualization');
+
+		disposables.dispose();
+	});
+
+	test('isTerminalCommand exemption covers contributed serialized terminals in Folded mode without changing Conversation mode', async () => {
+		const contributedSession = URI.from({ scheme: 'copilot-agent-host', path: '/session-1' });
+		const foldedSetup = createPersistentProgressRenderer({
+			chatMode: ChatModeKind.Agent,
+			progressVerbosity: ChatProgressVerbosity.Folded,
+			sessionResource: contributedSession,
+		});
+		configureTerminalProgressRenderer(foldedSetup);
+		foldedSetup.configurationService.setUserConfiguration(ChatConfiguration.TerminalToolsInThinking, true);
+		foldedSetup.configurationService.setUserConfiguration(ChatConfiguration.SimpleTerminalCollapsible, true);
+		Object.defineProperty(foldedSetup.request, 'isTerminalCommand', { value: true });
+
+		const serializedTerminal: IChatToolInvocationSerialized = {
+			kind: 'toolInvocationSerialized',
+			presentation: undefined,
+			invocationMessage: 'Running pwd',
+			pastTenseMessage: 'Ran pwd',
+			originMessage: undefined,
+			isConfirmed: { type: ToolConfirmKind.ConfirmationNotNeeded },
+			isComplete: true,
+			source: ToolDataSource.Internal,
+			toolSpecificData: {
+				kind: 'terminal',
+				commandLine: { original: 'pwd' },
+				language: 'shellscript',
+				isPty: false,
+			},
+			toolCallId: 'contributed-term-1',
+			toolId: 'run_in_terminal',
+		};
+		foldedSetup.model.acceptResponseProgress(foldedSetup.request, serializedTerminal);
+		foldedSetup.renderer.renderElement(foldedSetup.node, 0, foldedSetup.template);
+
+		const foldedWrapper = foldedSetup.container.querySelector<HTMLElement>('.chat-terminal-thinking-collapsible');
+		assert.ok(foldedWrapper, 'Contributed serialized !cmd terminal should render immediately in Folded mode');
+		assert.strictEqual(foldedWrapper.closest('.chat-tool-chain'), null, 'Contributed serialized !cmd terminal should stay outside tool chains in Folded mode');
+		assert.strictEqual(foldedWrapper.classList.contains('chat-used-context-collapsed'), false, 'Contributed serialized !cmd terminal should render expanded in Folded mode');
+		foldedSetup.disposables.dispose();
+
+		const convSetup = createPersistentProgressRenderer({
+			chatMode: ChatModeKind.Agent,
+			progressVerbosity: ChatProgressVerbosity.Conversation,
+			sessionResource: contributedSession,
+		});
+		configureTerminalProgressRenderer(convSetup);
+		convSetup.configurationService.setUserConfiguration(ChatConfiguration.TerminalToolsInThinking, true);
+		convSetup.configurationService.setUserConfiguration(ChatConfiguration.SimpleTerminalCollapsible, true);
+		Object.defineProperty(convSetup.request, 'isTerminalCommand', { value: true });
+		convSetup.model.acceptResponseProgress(convSetup.request, serializedTerminal);
+		convSetup.renderer.renderElement(convSetup.node, 0, convSetup.template);
+
+		assert.ok(convSetup.container.querySelector('.chat-thinking-conversation'), 'Conversation mode should keep pre-existing pinning behavior for contributed serialized !cmd terminals');
+		assert.strictEqual(convSetup.container.querySelector('.chat-terminal-thinking-collapsible'), null, 'Conversation mode should keep contributed serialized !cmd terminal inside its collapsed section');
+		convSetup.disposables.dispose();
+	});
+
+	test('Folded mode isolates manual expansion state per renderer widget', () => {
+		const { disposables, container, model, request, renderer, template, node, createRenderer } = createPersistentProgressRenderer({
+			chatMode: ChatModeKind.Agent,
+			progressVerbosity: ChatProgressVerbosity.Folded,
+		});
+		const secondContainer = dom.append(mainWindow.document.body, dom.$('.interactive-session.monaco-enable-motion'));
+		disposables.add(toDisposable(() => secondContainer.remove()));
+		const second = createRenderer(undefined, secondContainer);
+
+		model.acceptResponseProgress(request, { kind: 'thinking', id: 'shared-think', value: 'Shared reasoning' });
+		renderer.renderElement(node, 0, template);
+		second.renderer.renderElement(node, 0, second.template);
+
+		const row1 = container.querySelector<HTMLElement>('.chat-persistent-reasoning');
+		const row2 = secondContainer.querySelector<HTMLElement>('.chat-persistent-reasoning');
+		assert.ok(row1 && row2);
+		row1.querySelector<HTMLElement>('.monaco-button')?.click();
+		assert.strictEqual(row1.classList.contains('chat-used-context-collapsed'), false, 'Renderer 1 row should expand');
+		assert.strictEqual(row2.classList.contains('chat-used-context-collapsed'), true, 'Renderer 2 row must stay collapsed');
+
+		second.renderer.disposeElement(node, 0, second.template);
+		const rebuiltSecond = second.renderer.renderTemplate(secondContainer);
+		disposables.add(toDisposable(() => second.renderer.disposeTemplate(rebuiltSecond)));
+		second.renderer.renderElement(node, 0, rebuiltSecond);
+		const rebuiltRow2 = secondContainer.querySelector<HTMLElement>('.chat-persistent-reasoning');
+		assert.strictEqual(rebuiltRow2?.classList.contains('chat-used-context-collapsed'), true, 'Renderer 2 must not inherit renderer 1 expansion after re-render');
+
+		disposables.dispose();
+	});
+
 	test('keeps a workspace transition outside collapsed completed steps', async () => {
 		const disposables = store.add(new DisposableStore());
 		const instantiationService = workbenchInstantiationService(undefined, disposables);

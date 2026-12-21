@@ -29,6 +29,10 @@ export class ChatSimpleToolProgressPart extends BaseChatToolInvocationSubPart {
 		return this.collapsibleListPart.codeblocks;
 	}
 
+	public override get isUserExpanded(): boolean {
+		return this.collapsibleListPart.expanded;
+	}
+
 	constructor(
 		toolInvocation: IChatToolInvocation | IChatToolInvocationSerialized,
 		context: IChatContentPartRenderContext,

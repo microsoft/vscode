@@ -49,7 +49,8 @@ import { ChatTerminalThinkingCollapsibleWrapper, ChatTerminalToolOutputSection, 
 import { ChatContextKeys } from '../../../../common/actions/chatContextKeys.js';
 import { IChatSessionsService } from '../../../../common/chatSessionsService.js';
 import { IChatTerminalToolInvocationData, IChatToolInvocationSerialized, ToolConfirmKind } from '../../../../common/chatService/chatService.js';
-import { ChatConfiguration } from '../../../../common/constants.js';
+import { ChatConfiguration, ChatProgressVerbosity, ThinkingDisplayMode } from '../../../../common/constants.js';
+import { getChatProgressPresentationPolicy } from '../../../../browser/widget/chatContentParts/chatProgressPresentation.js';
 import { IChatResponseViewModel } from '../../../../common/model/chatViewModel.js';
 import { TerminalToolAutoExpand, TerminalToolAutoExpandTimeout } from '../../../../browser/widget/chatContentParts/toolInvocationParts/terminalToolAutoExpand.js';
 import { IChatTerminalToolProgressPart, ITerminalChatService, ITerminalConfigurationService, ITerminalInstance, ITerminalService, type IChatTerminalOutputSource, type IDetachedXTermOptions } from '../../../../../terminal/browser/terminal.js';
@@ -438,7 +439,9 @@ async function createTerminalFullOutputHarness(store: Pick<DisposableStore, 'add
 			content: [invocation],
 			contentIndex: 0,
 			suppressProgressShimmer: options.isFoldedProgress,
-			isFoldedProgress: options.isFoldedProgress,
+			progressPolicy: options.isFoldedProgress
+				? getChatProgressPresentationPolicy(true, ChatProgressVerbosity.Folded, ThinkingDisplayMode.Collapsed)
+				: undefined,
 			inlineTextModels: Object.create(InlineTextModelCollection.prototype) as InlineTextModelCollection,
 			editorPool,
 			codeBlockStartIndex: 0,

@@ -45,7 +45,8 @@ import { IActionViewItemFactory, IActionViewItemService } from '../../../../../.
 import { IMenuActionOptions, IMenuService, MenuId, MenuItemAction } from '../../../../../../../platform/actions/common/actions.js';
 import { IContextKeyService } from '../../../../../../../platform/contextkey/common/contextkey.js';
 import { CommandsRegistry, ICommandService } from '../../../../../../../platform/commands/common/commands.js';
-import { CHAT_OPEN_AGENT_HOST_CHAT_COMMAND_ID, CHAT_SUBAGENT_RESOURCE_QUERY_PARAM, ChatConfiguration, ChatProgressAnimation } from '../../../../common/constants.js';
+import { CHAT_OPEN_AGENT_HOST_CHAT_COMMAND_ID, CHAT_SUBAGENT_RESOURCE_QUERY_PARAM, ChatConfiguration, ChatProgressAnimation, ChatProgressVerbosity, ThinkingDisplayMode } from '../../../../common/constants.js';
+import { getChatProgressPresentationPolicy } from '../../../../browser/widget/chatContentParts/chatProgressPresentation.js';
 import { formatCompactSubagentDuration, getSubagentEditorResource, IOpenSubagentChatContext, OpenSubagentChatActionViewItem, shouldAnimateSubagentToolTransition } from '../../../../browser/widget/chatContentParts/chatSubagentOpenChat.js';
 import { FusionPhasePillActionViewItem, ISubagentPhaseContext } from '../../../../browser/widget/chatContentParts/fusionPhasePillActionViewItem.js';
 import { ACTIVE_GROUP, SIDE_GROUP } from '../../../../../../services/editor/common/editorService.js';
@@ -5151,7 +5152,11 @@ suite('ChatSubagentContentPart', () => {
 				toolSpecificData: { kind: 'subagent', description: 'Working on task', agentName: 'TestAgent' },
 				stateType: IChatToolInvocation.StateKind.Executing,
 			});
-			const foldedContext = { ...createMockRenderContext(false), suppressProgressShimmer: true, isFoldedProgress: true };
+			const foldedContext = {
+				...createMockRenderContext(false),
+				suppressProgressShimmer: true,
+				progressPolicy: getChatProgressPresentationPolicy(true, ChatProgressVerbosity.Folded, ThinkingDisplayMode.Collapsed),
+			};
 			const foldedPart = createPart(foldedTool, foldedContext);
 			const foldedButton = foldedPart.domNode.querySelector<HTMLElement>('.chat-subagent-pill-content');
 			foldedButton?.click();
@@ -5171,7 +5176,11 @@ suite('ChatSubagentContentPart', () => {
 				toolSpecificData: { kind: 'subagent', description: 'Working on task', agentName: 'TestAgent' },
 				stateType: IChatToolInvocation.StateKind.Executing,
 			});
-			const compactContext = { ...createMockRenderContext(false), suppressProgressShimmer: true, isFoldedProgress: false };
+			const compactContext = {
+				...createMockRenderContext(false),
+				suppressProgressShimmer: true,
+				progressPolicy: getChatProgressPresentationPolicy(true, ChatProgressVerbosity.Compact, ThinkingDisplayMode.CollapsedPreview),
+			};
 			const compactPart = createPart(compactTool, compactContext);
 			compactPart.domNode.querySelector<HTMLElement>('.chat-subagent-pill-content')?.click();
 			assert.strictEqual(compactPart.expanded.get(), true, 'Compact subagent should expand on manual click');

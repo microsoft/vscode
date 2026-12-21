@@ -18,6 +18,11 @@ import { getToolApprovalMessage } from './chatToolPartUtilities.js';
 export class ChatResultListSubPart extends BaseChatToolInvocationSubPart {
 	public readonly domNode: HTMLElement;
 	public readonly codeblocks: IChatCodeBlockInfo[] = [];
+	private readonly collapsibleListPart: ChatCollapsibleListContentPart;
+
+	public override get isUserExpanded(): boolean {
+		return this.collapsibleListPart.isUserExpanded;
+	}
 
 	constructor(
 		toolInvocation: IChatToolInvocation | IChatToolInvocationSerialized,
@@ -29,7 +34,7 @@ export class ChatResultListSubPart extends BaseChatToolInvocationSubPart {
 	) {
 		super(toolInvocation);
 
-		const collapsibleListPart = this._register(instantiationService.createInstance(
+		const collapsibleListPart = this.collapsibleListPart = this._register(instantiationService.createInstance(
 			ChatCollapsibleListContentPart,
 			toolDetails.map<IChatCollapsibleListItem>(detail => ({
 				kind: 'reference',

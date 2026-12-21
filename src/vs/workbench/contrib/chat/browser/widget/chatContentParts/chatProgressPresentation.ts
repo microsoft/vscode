@@ -4,6 +4,38 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { ChatProgressVerbosity, ThinkingDisplayMode } from '../../../common/constants.js';
+import { IChatRendererContent } from '../../../common/model/chatViewModel.js';
+
+/**
+ * Computes a stable per-response persistence key for a collapsible progress row
+ * so manual expansion and completed-disclosure membership survive streaming deltas,
+ * synthetic tool-chain containers, and list virtualization.
+ */
+export function getProgressPartPersistenceKey(
+	part: IChatRendererContent | undefined,
+	contentIndex: number,
+	isToolChain = false,
+): string {
+	const prefix = isToolChain ? 'chain:' : '';
+	if (!part) {
+		return `${prefix}unknown:${contentIndex}`;
+	}
+	switch (part.kind) {
+		case 'toolInvocation':
+		case 'toolInvocationSerialized':
+			return `${prefix}tool:${part.toolCallId}`;
+		case 'thinking':
+			return `thinking:${part.id ?? contentIndex}`;
+		case 'externalEdit':
+			return `${prefix}externalEdit:${part.uri.toString()}:${part.undoStopId ?? contentIndex}`;
+		case 'hook':
+			return `${prefix}hook:${part.hookType}:${part.toolDisplayName ?? ''}:${contentIndex}`;
+		case 'markdownContent':
+			return `${prefix}markdown:${part.codeblockUri?.uri.toString() ?? contentIndex}`;
+		default:
+			return `${prefix}${part.kind}:${contentIndex}`;
+	}
+}
 
 /**
  * Presentation decisions derived from `chat.persistentProgress` and

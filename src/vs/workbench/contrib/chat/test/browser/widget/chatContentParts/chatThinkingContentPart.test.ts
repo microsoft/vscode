@@ -35,7 +35,8 @@ import { IChatThinkingTitleRequest } from '../../../../common/chatThinkingTitleS
 import { IMarkdownRenderer } from '../../../../../../../platform/markdown/browser/markdownRenderer.js';
 import { IRenderedMarkdown, MarkdownRenderOptions, renderMarkdown } from '../../../../../../../base/browser/markdownRenderer.js';
 import { IMarkdownString, MarkdownString } from '../../../../../../../base/common/htmlContent.js';
-import { ChatConfiguration, ChatProgressVerbosity } from '../../../../common/constants.js';
+import { ChatConfiguration, ChatProgressVerbosity, ThinkingDisplayMode } from '../../../../common/constants.js';
+import { getChatProgressPresentationPolicy } from '../../../../browser/widget/chatContentParts/chatProgressPresentation.js';
 import { EditorPool, DiffEditorPool } from '../../../../browser/widget/chatContentParts/chatContentCodePools.js';
 import { IHoverService } from '../../../../../../../platform/hover/browser/hover.js';
 import { ILanguageModelsService } from '../../../../common/languageModels.js';
@@ -3871,7 +3872,11 @@ suite('ChatThinkingContentPart', () => {
 
 		test('Folded mode keeps a single tool wrapped in its accordion on finalizeTitleIfDefault', () => {
 			const content = createThinkingPart('');
-			const context = { ...createMockRenderContext(false), suppressProgressShimmer: true, isFoldedProgress: true };
+			const context = {
+				...createMockRenderContext(false),
+				suppressProgressShimmer: true,
+				progressPolicy: getChatProgressPresentationPolicy(true, ChatProgressVerbosity.Folded, ThinkingDisplayMode.Collapsed),
+			};
 
 			const part = disposables.add(instantiationService.createInstance(
 				ChatThinkingContentPart,
@@ -4648,7 +4653,11 @@ suite('ChatThinkingContentPart', () => {
 
 		test('Folded mode mounts collapsed, tracks user expansion, and ignores mid-turn auto-collapse', () => {
 			const content = createThinkingPart('**Working**\nSome detailed analysis');
-			const context = { ...createMockRenderContext(false), suppressProgressShimmer: true, isFoldedProgress: true };
+			const context = {
+				...createMockRenderContext(false),
+				suppressProgressShimmer: true,
+				progressPolicy: getChatProgressPresentationPolicy(true, ChatProgressVerbosity.Folded, ThinkingDisplayMode.Collapsed),
+			};
 
 			const part = disposables.add(instantiationService.createInstance(
 				ChatThinkingContentPart,

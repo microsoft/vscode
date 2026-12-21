@@ -51,7 +51,7 @@ import { getToolGroupSummary } from './chatToolGroupSummary.js';
 import { ChatActivityLabelTransition } from './chatActivityLabelTransition.js';
 import { ChatConversationReasoningPart } from './chatConversationReasoningPart.js';
 import { formatElapsedTime } from '../../../common/chatProgressFormatting.js';
-import { getChatProgressPresentationPolicy, IChatProgressPresentationPolicy, normalizePersistentProgressVerbosity } from './chatProgressPresentation.js';
+import { getChatProgressPresentationPolicy, getProgressPartPersistenceKey, IChatProgressPresentationPolicy, normalizePersistentProgressVerbosity } from './chatProgressPresentation.js';
 
 
 // Context key id mirrored from `vs/sessions/common/contextkeys` (`IsPhoneLayoutContext`).
@@ -519,6 +519,7 @@ export class ChatThinkingContentPart extends ChatThinkingStyleContentPart implem
 	private readonly _diffData = observableValue<IChatContentPartDiffData>(this, { added: 0, removed: 0, resources: [] });
 	readonly diffData: IObservable<IChatContentPartDiffData> = this._diffData;
 	private readonly diffButtonStore = this._register(new DisposableStore());
+	private readonly _contentIndex: number;
 	private diffButton: ChatEditStatsButton | undefined;
 	private containsReasoning: boolean;
 
@@ -580,11 +581,10 @@ export class ChatThinkingContentPart extends ChatThinkingStyleContentPart implem
 		super(initialTitle, context, undefined, hoverService, configurationService, telemetryService);
 
 		this.isToolChain = !!context.suppressProgressShimmer && !!context.isToolChain;
-		const verbosity = context.isFoldedProgress
-			? ChatProgressVerbosity.Folded
-			: context.isConversation
-				? ChatProgressVerbosity.Conversation
-				: normalizePersistentProgressVerbosity(configurationService.getValue<ChatProgressVerbosity>(ChatConfiguration.PersistentProgressVerbosity));
+		this._contentIndex = context.contentIndex;
+		const verbosity = context.isConversation
+			? ChatProgressVerbosity.Conversation
+			: normalizePersistentProgressVerbosity(configurationService.getValue<ChatProgressVerbosity>(ChatConfiguration.PersistentProgressVerbosity));
 		const fallbackThinkingMode = getEffectiveThinkingDisplayMode(contextKeyService, context.readOnly);
 		this.progressPolicy = context.suppressProgressShimmer && context.progressPolicy
 			? context.progressPolicy
@@ -633,7 +633,10 @@ export class ChatThinkingContentPart extends ChatThinkingStyleContentPart implem
 			alert(localize('chat.thinking.started', 'Thinking'));
 		}
 
-		this.bindUserExpandedModel(content);
+		const persistenceKey = this.isToolChain
+			? getProgressPartPersistenceKey(context.content[context.contentIndex], context.contentIndex, true)
+			: getProgressPartPersistenceKey(content, context.contentIndex, false);
+		this.bindUserExpandedKey(persistenceKey);
 		if (this.isVerboseToolChain || this.isVerboseReasoning) {
 			this.setExpanded(true);
 		} else if (!this.progressPolicy.autoExpandWhileStreaming) {
@@ -1902,6 +1905,10 @@ export class ChatThinkingContentPart extends ChatThinkingStyleContentPart implem
 			}
 		}
 		this.content = content;
+		if (!this.isToolChain && content.id && content.id !== this.id) {
+			this.id = content.id;
+			this.rebindUserExpandedKey(getProgressPartPersistenceKey(content, this._contentIndex, false));
+		}
 
 		// Update any pending lazy thinking item with matching ID so that
 		// when materialized, it will have the latest streaming content
