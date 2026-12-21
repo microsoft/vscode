@@ -67,7 +67,8 @@ abstract class CommentLineAction extends EditorAction {
 				this._type,
 				commentsOptions.insertSpace,
 				commentsOptions.ignoreEmptyLines,
-				selection.ignoreFirstLine
+				selection.ignoreFirstLine,
+				commentsOptions.lineCommentSpaceCharacter
 			));
 		}
 

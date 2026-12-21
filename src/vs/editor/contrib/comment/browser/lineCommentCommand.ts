@@ -53,6 +53,7 @@ export class LineCommentCommand implements ICommand {
 	private readonly _indentSize: number;
 	private readonly _type: Type;
 	private readonly _insertSpace: boolean;
+	private readonly _spaceCharacter: string;
 	private readonly _ignoreEmptyLines: boolean;
 	private _selectionId: string | null;
 	private _deltaColumn: number;
@@ -67,11 +68,13 @@ export class LineCommentCommand implements ICommand {
 		insertSpace: boolean,
 		ignoreEmptyLines: boolean,
 		ignoreFirstLine?: boolean,
+		lineCommentSpaceCharacter: 'space' | 'tab' = 'space',
 	) {
 		this._selection = selection;
 		this._indentSize = indentSize;
 		this._type = type;
 		this._insertSpace = insertSpace;
+		this._spaceCharacter = lineCommentSpaceCharacter === 'tab' ? '\t' : ' ';
 		this._selectionId = null;
 		this._deltaColumn = 0;
 		this._moveEndPositionDown = false;
@@ -164,9 +167,11 @@ export class LineCommentCommand implements ICommand {
 			}
 
 			if (shouldRemoveComments && insertSpace && !lineData.commentStr.endsWith(' ')) {
-				// Remove a following space if present, unless the comment token brings its own (e.g. `@REM `)
+				// Remove a following space or tab if present, unless the comment token brings its own (e.g. `@REM `).
+				// Both are accepted regardless of `editor.comments.lineCommentSpaceCharacter`, so comments written with either setting can be removed.
 				const commentStrEndOffset = lineContentStartOffset + lineData.commentStrLength;
-				if (commentStrEndOffset < lineContent.length && lineContent.charCodeAt(commentStrEndOffset) === CharCode.Space) {
+				const charCodeAfterCommentStr = commentStrEndOffset < lineContent.length ? lineContent.charCodeAt(commentStrEndOffset) : -1;
+				if (charCodeAfterCommentStr === CharCode.Space || charCodeAfterCommentStr === CharCode.Tab) {
 					lineData.commentStrLength += 1;
 				}
 			}
@@ -418,7 +423,7 @@ export class LineCommentCommand implements ICommand {
 			}
 
 			// A comment token that already ends with whitespace (e.g. `@REM `) brings its own separator
-			const afterCommentStr = this._insertSpace && !lineData.commentStr.endsWith(' ') ? ' ' : '';
+			const afterCommentStr = this._insertSpace && !lineData.commentStr.endsWith(' ') ? this._spaceCharacter : '';
 			res.push(EditOperation.insert(new Position(startLineNumber + i, lineData.commentStrOffset + 1), lineData.commentStr + afterCommentStr));
 		}
 

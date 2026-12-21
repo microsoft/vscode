@@ -759,6 +759,163 @@ suite('Editor Contrib - Line Comment Command', () => {
 			new Selection(1, 1, 2, 16)
 		);
 	});
+
+	test('lineCommentSpaceCharacter space (default) removes a tab too', () => {
+		testLineCommentCommand(
+			[
+				'!@#\tsome text'
+			],
+			new Selection(1, 1, 1, 1),
+			[
+				'some text'
+			],
+			new Selection(1, 1, 1, 1)
+		);
+	});
+});
+
+suite('lineCommentSpaceCharacter tab', () => {
+
+	ensureNoDisposablesAreLeakedInTestSuite();
+
+	const testLineCommentCommand = createTestCommandHelper(
+		{ lineComment: '!@#', blockComment: ['<!@#', '#@!>'] },
+		(accessor, sel) => new LineCommentCommand(accessor.get(ILanguageConfigurationService), sel, 4, Type.Toggle, true, true, false, 'tab')
+	);
+
+	test('comment single line', () => {
+		testLineCommentCommand(
+			[
+				'some text',
+				'\tsome more text'
+			],
+			new Selection(1, 1, 1, 1),
+			[
+				'!@#\tsome text',
+				'\tsome more text'
+			],
+			new Selection(1, 5, 1, 5)
+		);
+	});
+
+	test('uncomment single line', () => {
+		testLineCommentCommand(
+			[
+				'!@#\tsome text'
+			],
+			new Selection(1, 5, 1, 5),
+			[
+				'some text'
+			],
+			new Selection(1, 1, 1, 1)
+		);
+	});
+
+	test('comment and uncomment multiple lines', () => {
+		testLineCommentCommand(
+			[
+				'first',
+				'second'
+			],
+			new Selection(1, 1, 2, 7),
+			[
+				'!@#\tfirst',
+				'!@#\tsecond'
+			],
+			new Selection(1, 5, 2, 11)
+		);
+
+		testLineCommentCommand(
+			[
+				'!@#\tfirst',
+				'!@#\tsecond'
+			],
+			new Selection(1, 5, 2, 11),
+			[
+				'first',
+				'second'
+			],
+			new Selection(1, 1, 2, 7)
+		);
+	});
+
+	test('removes a space too', () => {
+		testLineCommentCommand(
+			[
+				'!@# some text'
+			],
+			new Selection(1, 1, 1, 1),
+			[
+				'some text'
+			],
+			new Selection(1, 1, 1, 1)
+		);
+	});
+
+	test('insertSpace false ignores the tab setting', () => {
+		const testCommand = createTestCommandHelper(
+			{ lineComment: '!@#' },
+			(accessor, sel) => new LineCommentCommand(accessor.get(ILanguageConfigurationService), sel, 4, Type.Toggle, false, true, false, 'tab')
+		);
+
+		testCommand(
+			[
+				'some text'
+			],
+			new Selection(1, 1, 1, 1),
+			[
+				'!@#some text'
+			],
+			new Selection(1, 4, 1, 4)
+		);
+	});
+
+	test('comment token ending with a space does not get a tab', () => {
+		const testCommand = createTestCommandHelper(
+			{ lineComment: '@REM ' },
+			(accessor, sel) => new LineCommentCommand(accessor.get(ILanguageConfigurationService), sel, 4, Type.Toggle, true, true, false, 'tab')
+		);
+
+		testCommand(
+			[
+				'echo hello'
+			],
+			new Selection(1, 1, 1, 1),
+			[
+				'@REM echo hello'
+			],
+			new Selection(1, 6, 1, 6)
+		);
+	});
+
+	test('block comment fallback keeps using spaces', () => {
+		const testCommand = createTestCommandHelper(
+			{ blockComment: ['<!@#', '#@!>'] },
+			(accessor, sel) => new LineCommentCommand(accessor.get(ILanguageConfigurationService), sel, 4, Type.Toggle, true, true, false, 'tab')
+		);
+
+		testCommand(
+			[
+				'some text'
+			],
+			new Selection(1, 1, 1, 1),
+			[
+				'<!@# some text #@!>'
+			],
+			new Selection(1, 6, 1, 6)
+		);
+
+		testCommand(
+			[
+				'<!@# some text #@!>'
+			],
+			new Selection(1, 6, 1, 6),
+			[
+				'some text'
+			],
+			new Selection(1, 1, 1, 1)
+		);
+	});
 });
 
 suite('ignoreEmptyLines false', () => {
