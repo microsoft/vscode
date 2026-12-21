@@ -4,23 +4,25 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { addDisposableListener, addStandardDisposableListener, append, $, EventHelper, EventType, getWindow, isActiveElement, isHTMLElement } from '../../../../base/browser/dom.js';
+import * as aria from '../../../../base/browser/ui/aria/aria.js';
+import { HoverStyle } from '../../../../base/browser/ui/hover/hover.js';
 import { Delayer, Limiter } from '../../../../base/common/async.js';
 import { CancellationTokenSource } from '../../../../base/common/cancellation.js';
 import { Codicon } from '../../../../base/common/codicons.js';
 import { isCancellationError, onUnexpectedError } from '../../../../base/common/errors.js';
 import { Emitter, Event } from '../../../../base/common/event.js';
 import { KeyCode } from '../../../../base/common/keyCodes.js';
-import { Disposable, DisposableStore } from '../../../../base/common/lifecycle.js';
+import { Disposable, DisposableMap, DisposableStore, IDisposable } from '../../../../base/common/lifecycle.js';
 import { basename } from '../../../../base/common/resources.js';
 import { ThemeIcon } from '../../../../base/common/themables.js';
 import { URI } from '../../../../base/common/uri.js';
 import { IModelService } from '../../../../editor/common/services/model.js';
 import { localize } from '../../../../nls.js';
-import { IFileService } from '../../../../platform/files/common/files.js';
 import { IDialogService } from '../../../../platform/dialogs/common/dialogs.js';
 import { IHoverService } from '../../../../platform/hover/browser/hover.js';
 import { createDecorator } from '../../../../platform/instantiation/common/instantiation.js';
 import { ILabelService } from '../../../../platform/label/common/label.js';
+import { ITextFileService } from '../../../services/textfile/common/textfiles.js';
 import { ISCMProvider, ISCMRepository, ISCMResource, ISCMResourceGroup, ISCMResourceSearchMatchElement, ISCMService, SCM_RESOURCE_SEARCH_MATCH_ID_PREFIX } from '../common/scm.js';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
@@ -30,7 +32,6 @@ const CONTENT_SEARCH_MAX_FILE_SIZE = 5 * 1024 * 1024;
 const CONTENT_SEARCH_MAX_MATCHES_PER_FILE = 200;
 const PREVIEW_BEFORE_MAX_CHARS = 24;
 const PREVIEW_AFTER_MAX_CHARS = 120;
-const BINARY_CHECK_BYTES = 8192;
 
 let nextLiquidFilterId = 0;
 
@@ -62,6 +63,7 @@ interface ISCMContentMatch {
 }
 
 interface IRepositorySearchEntry {
+	repository: ISCMRepository;
 	value: string;
 	mode: SCMResourceSearchMode;
 	isSearching: boolean;
@@ -89,16 +91,6 @@ function getDefaultState(): ISCMResourceSearchState {
 		mode: SCMResourceSearchMode.Path,
 		isSearching: false
 	};
-}
-
-function isBinaryBuffer(bytes: Uint8Array): boolean {
-	const limit = Math.min(bytes.byteLength, BINARY_CHECK_BYTES);
-	for (let i = 0; i < limit; i++) {
-		if (bytes[i] === 0) {
-			return true;
-		}
-	}
-	return false;
 }
 
 export const ISCMResourceSearchService = createDecorator<ISCMResourceSearchService>('scmResourceSearch');
@@ -161,9 +153,10 @@ export class SCMResourceSearchModel extends Disposable implements ISCMResourceSe
 	readonly onDidChangeFilter: Event<ISCMProvider> = this._onDidChangeFilter.event;
 
 	private readonly entries = new Map<ISCMProvider, IRepositorySearchEntry>();
+	private readonly trackedModelDisposables = this._register(new DisposableMap<string, IDisposable>());
 
 	constructor(
-		@IFileService private readonly fileService: IFileService,
+		@ITextFileService private readonly textFileService: ITextFileService,
 		@IModelService private readonly modelService: IModelService,
 		@ILabelService private readonly labelService: ILabelService,
 		@ISCMService scmService: ISCMService
@@ -173,12 +166,21 @@ export class SCMResourceSearchModel extends Disposable implements ISCMResourceSe
 		this._register(scmService.onDidRemoveRepository(repository => {
 			this.deleteEntry(repository.provider);
 		}));
+		this._register(this.modelService.onModelAdded(model => {
+			this.onDidAddOrRemoveModel(model.uri, true);
+		}));
+		this._register(this.modelService.onModelRemoved(model => {
+			this.trackedModelDisposables.deleteAndDispose(model.uri.toString());
+			this.onDidAddOrRemoveModel(model.uri, false);
+		}));
 	}
 
-	private getOrCreateEntry(provider: ISCMProvider): IRepositorySearchEntry {
+	private getOrCreateEntry(repository: ISCMRepository): IRepositorySearchEntry {
+		const provider = repository.provider;
 		let entry = this.entries.get(provider);
 		if (!entry) {
 			entry = {
+				repository,
 				value: '',
 				mode: SCMResourceSearchMode.Path,
 				isSearching: false,
@@ -188,6 +190,8 @@ export class SCMResourceSearchModel extends Disposable implements ISCMResourceSe
 				delayer: new Delayer<void>(CONTENT_SEARCH_DEBOUNCE_MS)
 			};
 			this.entries.set(provider, entry);
+		} else {
+			entry.repository = repository;
 		}
 		return entry;
 	}
@@ -200,6 +204,71 @@ export class SCMResourceSearchModel extends Disposable implements ISCMResourceSe
 		this.cancelSearch(entry);
 		entry.delayer.dispose();
 		this.entries.delete(provider);
+		this.updateModelSubscriptions();
+	}
+
+	private updateModelSubscriptions(): void {
+		const activeUris = new Map<string, URI>();
+		for (const entry of this.entries.values()) {
+			if (entry.mode !== SCMResourceSearchMode.Content || entry.value.length === 0) {
+				continue;
+			}
+			for (const group of entry.repository.provider.groups) {
+				for (const resource of group.resources) {
+					const key = resource.sourceUri.toString();
+					if (!activeUris.has(key)) {
+						activeUris.set(key, resource.sourceUri);
+					}
+				}
+			}
+		}
+
+		for (const key of [...this.trackedModelDisposables.keys()]) {
+			if (!activeUris.has(key)) {
+				this.trackedModelDisposables.deleteAndDispose(key);
+			}
+		}
+
+		for (const [key, uri] of activeUris) {
+			if (this.trackedModelDisposables.has(key)) {
+				continue;
+			}
+			const model = this.modelService.getModel(uri);
+			if (model) {
+				this.trackedModelDisposables.set(key, model.onDidChangeContent(() => {
+					this.onDidChangeModelContent(key);
+				}));
+			}
+		}
+	}
+
+	private onDidChangeModelContent(uriKey: string): void {
+		for (const entry of this.entries.values()) {
+			if (entry.mode !== SCMResourceSearchMode.Content || entry.value.length === 0) {
+				continue;
+			}
+			if (this.entryContainsUri(entry, uriKey)) {
+				this.refreshContentSearch(entry.repository);
+			}
+		}
+	}
+
+	private onDidAddOrRemoveModel(uri: URI, added: boolean): void {
+		if (added) {
+			this.updateModelSubscriptions();
+		}
+		this.onDidChangeModelContent(uri.toString());
+	}
+
+	private entryContainsUri(entry: IRepositorySearchEntry, uriKey: string): boolean {
+		for (const group of entry.repository.provider.groups) {
+			for (const resource of group.resources) {
+				if (resource.sourceUri.toString() === uriKey) {
+					return true;
+				}
+			}
+		}
+		return false;
 	}
 
 	private cancelSearch(entry: IRepositorySearchEntry): void {
@@ -240,7 +309,7 @@ export class SCMResourceSearchModel extends Disposable implements ISCMResourceSe
 
 	setQuery(repository: ISCMRepository, value: string): void {
 		const provider = repository.provider;
-		const entry = this.getOrCreateEntry(provider);
+		const entry = this.getOrCreateEntry(repository);
 		entry.value = value;
 		this.cancelSearch(entry);
 
@@ -248,6 +317,7 @@ export class SCMResourceSearchModel extends Disposable implements ISCMResourceSe
 			entry.matchesByUri = undefined;
 			entry.matchElementsCache = new WeakMap();
 			entry.isSearching = false;
+			this.updateModelSubscriptions();
 			this._onDidChangeState.fire(provider);
 			this._onDidChangeFilter.fire(provider);
 			return;
@@ -257,12 +327,14 @@ export class SCMResourceSearchModel extends Disposable implements ISCMResourceSe
 			entry.matchesByUri = undefined;
 			entry.matchElementsCache = new WeakMap();
 			entry.isSearching = false;
+			this.updateModelSubscriptions();
 			this._onDidChangeState.fire(provider);
 			this._onDidChangeFilter.fire(provider);
 			return;
 		}
 
 		entry.isSearching = true;
+		this.updateModelSubscriptions();
 		this._onDidChangeState.fire(provider);
 		entry.delayer.trigger(() => this.runContentSearch(repository, entry, value)).catch(err => {
 			if (!isCancellationError(err)) {
@@ -273,7 +345,7 @@ export class SCMResourceSearchModel extends Disposable implements ISCMResourceSe
 
 	setMode(repository: ISCMRepository, mode: SCMResourceSearchMode): void {
 		const provider = repository.provider;
-		const entry = this.getOrCreateEntry(provider);
+		const entry = this.getOrCreateEntry(repository);
 		if (entry.mode === mode) {
 			return;
 		}
@@ -285,6 +357,7 @@ export class SCMResourceSearchModel extends Disposable implements ISCMResourceSe
 			entry.matchesByUri = undefined;
 			entry.matchElementsCache = new WeakMap();
 			entry.isSearching = false;
+			this.updateModelSubscriptions();
 			this._onDidChangeState.fire(provider);
 			return;
 		}
@@ -293,6 +366,7 @@ export class SCMResourceSearchModel extends Disposable implements ISCMResourceSe
 			entry.matchesByUri = undefined;
 			entry.matchElementsCache = new WeakMap();
 			entry.isSearching = false;
+			this.updateModelSubscriptions();
 			this._onDidChangeState.fire(provider);
 			this._onDidChangeFilter.fire(provider);
 			return;
@@ -301,6 +375,7 @@ export class SCMResourceSearchModel extends Disposable implements ISCMResourceSe
 		entry.matchesByUri = undefined;
 		entry.matchElementsCache = new WeakMap();
 		entry.isSearching = true;
+		this.updateModelSubscriptions();
 		this._onDidChangeState.fire(provider);
 		void this.runContentSearch(repository, entry, entry.value);
 	}
@@ -311,8 +386,10 @@ export class SCMResourceSearchModel extends Disposable implements ISCMResourceSe
 			return;
 		}
 
+		entry.repository = repository;
 		this.cancelSearch(entry);
 		entry.isSearching = true;
+		this.updateModelSubscriptions();
 		this._onDidChangeState.fire(repository.provider);
 		entry.delayer.trigger(() => this.runContentSearch(repository, entry, entry.value)).catch(err => {
 			if (!isCancellationError(err)) {
@@ -338,6 +415,7 @@ export class SCMResourceSearchModel extends Disposable implements ISCMResourceSe
 				this._onDidChangeState.fire(provider);
 			}
 		}
+		this.updateModelSubscriptions();
 	}
 
 	matchesResource(resource: ISCMResource): boolean {
@@ -460,6 +538,7 @@ export class SCMResourceSearchModel extends Disposable implements ISCMResourceSe
 				}
 			}
 		}
+		this.updateModelSubscriptions();
 
 		const matchesByUri = new Map<string, ISCMContentMatch[]>();
 		const limiter = new Limiter<void>(CONTENT_SEARCH_CONCURRENCY);
@@ -495,11 +574,14 @@ export class SCMResourceSearchModel extends Disposable implements ISCMResourceSe
 					}
 
 					try {
-						const content = await this.fileService.readFile(uri, { limits: { size: CONTENT_SEARCH_MAX_FILE_SIZE } }, token);
-						if (token.isCancellationRequested || isBinaryBuffer(content.value.buffer)) {
+						const content = await this.textFileService.read(uri, {
+							acceptTextOnly: true,
+							limits: { size: CONTENT_SEARCH_MAX_FILE_SIZE }
+						});
+						if (token.isCancellationRequested) {
 							return;
 						}
-						const lines = content.value.toString().split(/\r\n|\r|\n/);
+						const lines = content.value.split(/\r\n|\r|\n/);
 						const fileMatches: ISCMContentMatch[] = [];
 						const advance = Math.max(1, lowerQuery.length);
 						for (let lineIndex = 0; lineIndex < lines.length && fileMatches.length < CONTENT_SEARCH_MAX_MATCHES_PER_FILE; lineIndex++) {
@@ -574,6 +656,7 @@ export class SCMResourceSearchWidget extends Disposable {
 
 	private repository: ISCMRepository | undefined;
 	private currentMode: SCMResourceSearchMode = SCMResourceSearchMode.Path;
+	private lastAnnouncedKey: string | undefined;
 	private readonly repositoryDisposables = this._register(new DisposableStore());
 
 	constructor(
@@ -598,7 +681,7 @@ export class SCMResourceSearchWidget extends Disposable {
 			'aria-label': clearTitle
 		})) as HTMLButtonElement;
 		append(this.clearButton, $(ThemeIcon.asCSSSelector(Codicon.close)));
-		this._register(hoverService.setupDelayedHover(this.clearButton, { content: clearTitle }, { groupId: 'scm-resource-search-mode' }));
+		this._register(hoverService.setupDelayedHover(this.clearButton, { content: clearTitle, style: HoverStyle.Pointer }, { groupId: 'scm-resource-search-mode' }));
 
 		this.modeSwitchElement = append(searchBox, $('.scm-search-mode-switch.mode-path', {
 			role: 'radiogroup',
@@ -665,8 +748,8 @@ export class SCMResourceSearchWidget extends Disposable {
 		})) as HTMLButtonElement;
 		append(this.contentButton, $(ThemeIcon.asCSSSelector(Codicon.search)));
 
-		this._register(hoverService.setupDelayedHover(this.pathButton, { content: pathTitle }, { groupId: 'scm-resource-search-mode' }));
-		this._register(hoverService.setupDelayedHover(this.contentButton, { content: contentTitle }, { groupId: 'scm-resource-search-mode' }));
+		this._register(hoverService.setupDelayedHover(this.pathButton, { content: pathTitle, style: HoverStyle.Pointer }, { groupId: 'scm-resource-search-mode' }));
+		this._register(hoverService.setupDelayedHover(this.contentButton, { content: contentTitle, style: HoverStyle.Pointer }, { groupId: 'scm-resource-search-mode' }));
 
 		this._register(addDisposableListener(this.inputElement, 'input', () => {
 			if (this.repository) {
@@ -685,6 +768,12 @@ export class SCMResourceSearchWidget extends Disposable {
 				this.searchModel.setQuery(this.repository, '');
 			}
 			this.inputElement.focus();
+		}));
+
+		this._register(addStandardDisposableListener(this.clearButton, EventType.KEY_DOWN, e => {
+			if (e.equals(KeyCode.Enter) || e.equals(KeyCode.Space)) {
+				e.stopPropagation();
+			}
 		}));
 
 		this._register(addStandardDisposableListener(this.inputElement, EventType.KEY_DOWN, e => {
@@ -723,6 +812,8 @@ export class SCMResourceSearchWidget extends Disposable {
 				e.stopPropagation();
 				this.selectMode(SCMResourceSearchMode.Content);
 				this.contentButton.focus();
+			} else if (e.equals(KeyCode.Enter) || e.equals(KeyCode.Space)) {
+				e.stopPropagation();
 			}
 		}));
 
@@ -765,6 +856,7 @@ export class SCMResourceSearchWidget extends Disposable {
 		}
 
 		this.repository = repository;
+		this.lastAnnouncedKey = undefined;
 		this.repositoryDisposables.clear();
 		this.modeSwitchElement.classList.remove('animate-left', 'animate-right');
 		this.liquidLayer.style.filter = '';
@@ -774,8 +866,44 @@ export class SCMResourceSearchWidget extends Disposable {
 				this.syncState(this.searchModel.getState(provider));
 			}
 		}));
+		this.repositoryDisposables.add(this.searchModel.onDidChangeFilter(provider => {
+			if (this.repository?.provider === provider) {
+				this.announceSearchResults(provider);
+			}
+		}));
 
 		this.syncState(this.searchModel.getState(repository.provider));
+	}
+
+	private announceSearchResults(provider: ISCMProvider): void {
+		if (!this.searchModel.isFiltering(provider)) {
+			this.lastAnnouncedKey = undefined;
+			return;
+		}
+
+		const state = this.searchModel.getState(provider);
+		if (state.isSearching) {
+			return;
+		}
+
+		let matchingCount = 0;
+		for (const group of provider.groups) {
+			matchingCount += this.searchModel.getMatchingResourceCount(group);
+		}
+
+		const key = `${state.mode}:${state.value}:${matchingCount}`;
+		if (key === this.lastAnnouncedKey) {
+			return;
+		}
+
+		this.lastAnnouncedKey = key;
+		if (matchingCount === 0) {
+			aria.status(localize('scmSearchNoResults', "No matching changed files found."));
+		} else if (matchingCount === 1) {
+			aria.status(localize('scmSearchOneResult', "1 matching changed file found."));
+		} else {
+			aria.status(localize('scmSearchMultipleResults', "{0} matching changed files found.", matchingCount));
+		}
 	}
 
 	private syncState(state: ISCMResourceSearchState): void {

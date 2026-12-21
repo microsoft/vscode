@@ -2598,8 +2598,35 @@ export class SCMViewPane extends ViewPane {
 						for (const repository of repositoriesToRerender) {
 							if (this.resourceSearchModel.isContentSearchActive(repository.provider)) {
 								for (const group of repository.provider.groups) {
+									let expandedGroup = false;
 									for (const resource of group.resources) {
-										if (this.tree.hasNode(resource) && this.resourceSearchModel.hasResourceMatches(resource)) {
+										if (!this.resourceSearchModel.hasResourceMatches(resource)) {
+											continue;
+										}
+										if (!expandedGroup) {
+											if (this.tree.hasNode(repository)) {
+												await this.tree.expand(repository);
+											}
+											if (this.tree.hasNode(group)) {
+												await this.tree.expand(group);
+											}
+											expandedGroup = true;
+										}
+										if (this.viewMode === ViewMode.Tree) {
+											const ancestors: IResourceNode<ISCMResource, ISCMResourceGroup>[] = [];
+											let parent = group.resourceTree.getNode(resource.sourceUri)?.parent;
+											while (parent && parent !== group.resourceTree.root) {
+												ancestors.push(parent);
+												parent = parent.parent;
+											}
+											for (let i = ancestors.length - 1; i >= 0; i--) {
+												const ancestor = ancestors[i];
+												if (this.tree.hasNode(ancestor)) {
+													await this.tree.expand(ancestor);
+												}
+											}
+										}
+										if (this.tree.hasNode(resource)) {
 											await this.tree.expand(resource);
 										}
 									}

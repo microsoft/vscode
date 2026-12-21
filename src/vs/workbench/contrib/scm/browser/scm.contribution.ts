@@ -449,13 +449,13 @@ KeybindingsRegistry.registerCommandAndKeybindingRule({
 
 		const resourceSearchService = accessor.get(ISCMResourceSearchService);
 		const dialogService = accessor.get(IDialogService);
+		const commandService = accessor.get(ICommandService);
 		if (!await ensureResourceSearchClearedBeforeCommit(repository, resourceSearchService, dialogService)) {
 			return null;
 		}
 
 		const id = repository.provider.acceptInputCommand.id;
 		const args = repository.provider.acceptInputCommand.arguments;
-		const commandService = accessor.get(ICommandService);
 
 		return commandService.executeCommand(id, ...(args || []));
 	}

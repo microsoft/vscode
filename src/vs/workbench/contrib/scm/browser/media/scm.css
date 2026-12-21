@@ -613,7 +613,7 @@
 	outline-offset: calc(-1 * var(--vscode-strokeThickness));
 }
 
-.monaco-workbench .part.panel .scm-view .scm-search-box {
+.monaco-workbench .part.panel .scm-view .scm-search-box:not(:focus-within) {
 	outline: var(--vscode-strokeThickness) solid var(--vscode-panelInput-border);
 }
 
