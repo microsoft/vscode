@@ -31,7 +31,7 @@ import { INotificationService } from '../../../../../platform/notification/commo
 import { ChatContextKeys } from '../../../../../workbench/contrib/chat/common/actions/chatContextKeys.js';
 import { SessionWorkspacesEnabledContext } from '../../../../../workbench/contrib/sessions/common/contextkeys.js';
 import { IsSessionsWindowContext } from '../../../../../workbench/common/contextkeys.js';
-import { EDIT_SESSION_GROUP_COMMAND_ID, NEW_SESSION_GROUP_COMMAND_ID, NEW_SESSION_WORKSPACE_COMMAND_ID, SessionWorkspaceEditorAvailableContext } from '../../../../../workbench/contrib/sessions/browser/workspaceEditor/sessionWorkspaceEditorCommands.js';
+import { NEW_SESSION_GROUP_COMMAND_ID, NEW_SESSION_WORKSPACE_COMMAND_ID, SessionWorkspaceEditorAvailableContext } from '../../../../../workbench/contrib/sessions/browser/workspaceEditor/sessionWorkspaceEditorCommands.js';
 import { AppearanceCustomizationSettings } from '../../../../../workbench/browser/appearanceCustomization/appearanceCustomizationModel.js';
 import { TestInstantiationService } from '../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { IEnvironmentService } from '../../../../../platform/environment/common/environment.js';
@@ -95,7 +95,7 @@ suite('Sessions rename', () => {
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
 
 	suite('list interaction', () => {
-		test('group double-click opens the group editor, falls back to inline rename with the appearance setting, and preserves subgroup creation', async () => {
+		test('group double-click does not open the group editor or start inline rename, and preserves subgroup creation', async () => {
 			const group = { id: 'group', name: 'Group', createdAt: 1 };
 			const results = [];
 			for (const [appearanceEnabled, editorAvailable] of [[true, true], [true, false], [false, true], [false, false]]) {
@@ -116,38 +116,30 @@ suite('Sessions rename', () => {
 					onSessionOpen: () => { },
 				}));
 				list.layout(300, 400);
-				const header = container.querySelector<HTMLElement>('.session-group')!;
-				dispatchDoubleClick(header.querySelector<HTMLElement>('.monaco-toolbar')!);
+				const header = () => container.querySelector<HTMLElement>('.session-group')!;
+				dispatchDoubleClick(header().querySelector<HTMLElement>('.monaco-toolbar')!);
 				const toolbarOpenedEditor = harness.commandService.calls.length > 0;
 				const toolbarStartedRename = !!container.querySelector('.session-group-editing input');
-				dispatchDoubleClick(header.querySelector<HTMLElement>('.session-section-label')!);
-				const input = container.querySelector<HTMLInputElement>('.session-group-editing input');
-				const inputValue = input?.value;
-				const inputFocused = !!input && mainWindow.document.activeElement === input;
-				if (input) {
-					dispatchDoubleClick(input);
-				}
-				const inputSurvivedDoubleClick = !!input && container.querySelector('.session-group-editing input') === input;
-				if (input) {
-					input.value = ' Renamed ';
-					input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', keyCode: 13, bubbles: true, cancelable: true }));
-				}
+				dispatchDoubleClick(header().querySelector<HTMLElement>('.session-section-label')!);
+				const labelOpenedEditor = harness.commandService.calls.length > 0;
+				const labelStartedRename = !!container.querySelector('.session-group-editing input');
+				const expanded = header().closest<HTMLElement>('.monaco-list-row')?.getAttribute('aria-expanded');
 				if (editorAvailable) {
 					list.createSubgroup(group.id);
 				}
 				await timeout(0);
 				results.push({
-					appearanceEnabled, editorAvailable, toolbarOpenedEditor, toolbarStartedRename, inputValue, inputFocused, inputSurvivedDoubleClick, renamed,
+					appearanceEnabled, editorAvailable, toolbarOpenedEditor, toolbarStartedRename, labelOpenedEditor, labelStartedRename, expanded, renamed,
 					commands: harness.commandService.calls,
 				});
 			}
 
 			const newSubgroup = { commandId: NEW_SESSION_GROUP_COMMAND_ID, args: [{ sessionIds: [], parentId: group.id, source: 'sessionsList' }] };
 			assert.deepStrictEqual(results, [
-				{ appearanceEnabled: true, editorAvailable: true, toolbarOpenedEditor: false, toolbarStartedRename: false, inputValue: undefined, inputFocused: false, inputSurvivedDoubleClick: false, renamed: [], commands: [{ commandId: EDIT_SESSION_GROUP_COMMAND_ID, args: [group.id, 'sessionsList'] }, newSubgroup] },
-				{ appearanceEnabled: true, editorAvailable: false, toolbarOpenedEditor: false, toolbarStartedRename: false, inputValue: 'Group', inputFocused: true, inputSurvivedDoubleClick: true, renamed: [{ groupId: group.id, name: 'Renamed' }], commands: [] },
-				{ appearanceEnabled: false, editorAvailable: true, toolbarOpenedEditor: false, toolbarStartedRename: false, inputValue: undefined, inputFocused: false, inputSurvivedDoubleClick: false, renamed: [], commands: [{ commandId: EDIT_SESSION_GROUP_COMMAND_ID, args: [group.id, 'sessionsList'] }, newSubgroup] },
-				{ appearanceEnabled: false, editorAvailable: false, toolbarOpenedEditor: false, toolbarStartedRename: false, inputValue: undefined, inputFocused: false, inputSurvivedDoubleClick: false, renamed: [], commands: [] },
+				{ appearanceEnabled: true, editorAvailable: true, toolbarOpenedEditor: false, toolbarStartedRename: false, labelOpenedEditor: false, labelStartedRename: false, expanded: 'true', renamed: [], commands: [newSubgroup] },
+				{ appearanceEnabled: true, editorAvailable: false, toolbarOpenedEditor: false, toolbarStartedRename: false, labelOpenedEditor: false, labelStartedRename: false, expanded: 'true', renamed: [], commands: [] },
+				{ appearanceEnabled: false, editorAvailable: true, toolbarOpenedEditor: false, toolbarStartedRename: false, labelOpenedEditor: false, labelStartedRename: false, expanded: 'true', renamed: [], commands: [newSubgroup] },
+				{ appearanceEnabled: false, editorAvailable: false, toolbarOpenedEditor: false, toolbarStartedRename: false, labelOpenedEditor: false, labelStartedRename: false, expanded: 'true', renamed: [], commands: [] },
 			]);
 		});
 

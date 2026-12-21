@@ -104,6 +104,13 @@ function selectRow(target: HTMLElement, additive = false): void {
 	target.dispatchEvent(new MouseEvent('click', options));
 }
 
+function dispatchClick(target: HTMLElement, detail: number): void {
+	const options = { bubbles: true, cancelable: true, button: 0, detail };
+	target.dispatchEvent(new MouseEvent('mousedown', options));
+	target.dispatchEvent(new MouseEvent('mouseup', options));
+	target.dispatchEvent(new MouseEvent('click', options));
+}
+
 function snapshotActions(actions: readonly IAction[]): { ids: string[]; disposableIds: string[] } {
 	const allActions = actions.flatMap(action => action instanceof SubmenuAction ? [action, ...action.actions] : [action]);
 	return {
@@ -822,31 +829,39 @@ suite('Sessions list context menus', () => {
 		});
 	});
 
-	test('with the appearance setting, a window with the Group editor offers Edit Group from the menu and double-click instead of the Appearance flyout', async () => {
+	test('with the appearance setting, a window with the Group editor offers Edit Group from the menu and keeps group-header clicks toggling', async () => {
 		const { container, contextMenuService, contextKeyService, commandService } = createList(true, false);
 		for (const key of [SessionWorkspaceEditorAvailableContext, ChatContextKeys.enabled, SessionWorkspacesEnabledContext]) {
 			key.bindTo(contextKeyService).set(true);
 		}
-		const groupHeader = [...container.querySelectorAll<HTMLElement>('.session-group')]
+		const getGroupHeader = () => [...container.querySelectorAll<HTMLElement>('.session-group')]
 			.find(header => header.querySelector('.session-section-label')?.textContent === group.name)!;
-		dispatchContextMenu(groupHeader);
+		const expanded = () => getGroupHeader().closest<HTMLElement>('.monaco-list-row')?.getAttribute('aria-expanded');
+
+		dispatchContextMenu(getGroupHeader());
 		const actions = contextMenuService.delegate!.getActions();
 		await actions.find(action => action.id === 'sessions.editGroupAction')!.run();
 		contextMenuService.delegate!.onHide?.(false);
-		groupHeader.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, cancelable: true }));
+		const initial = expanded();
+		dispatchClick(getGroupHeader(), 1);
+		const afterFirstClick = expanded();
+		dispatchClick(getGroupHeader(), 2);
+		const afterSecondClick = expanded();
+		getGroupHeader().dispatchEvent(new MouseEvent('dblclick', { bubbles: true, cancelable: true, button: 0, detail: 2 }));
 
 		assert.deepStrictEqual({
 			actions: snapshotActions(actions),
 			commands: commandService.calls,
+			expanded: { initial, afterFirstClick, afterSecondClick },
+			editing: !!container.querySelector('.session-group-editing input'),
 		}, {
 			actions: {
 				ids: ['sessionsViewPane.markAllInSectionRead', 'vs.actions.separator', 'sessions.pinHeader', 'sessions.createSubgroup', 'vs.actions.separator', 'sessions.editGroupAction', 'sessions.deleteGroupAction'],
 				disposableIds: [],
 			},
-			commands: [
-				{ commandId: EDIT_SESSION_GROUP_COMMAND_ID, args: [group.id, 'sessionsList'] },
-				{ commandId: EDIT_SESSION_GROUP_COMMAND_ID, args: [group.id, 'sessionsList'] },
-			],
+			commands: [{ commandId: EDIT_SESSION_GROUP_COMMAND_ID, args: [group.id, 'sessionsList'] }],
+			expanded: { initial: 'true', afterFirstClick: 'false', afterSecondClick: 'true' },
+			editing: false,
 		});
 	});
 
@@ -1361,12 +1376,20 @@ suite('Sessions list context menus', () => {
 				key.bindTo(contextKeyService).set(true);
 			}
 			const header = container.querySelector<HTMLElement>('.session-comparison-group')!;
+			const row = header.closest<HTMLElement>('.monaco-list-row')!;
+			const expandedBefore = row.getAttribute('aria-expanded');
+			dispatchClick(header, 2);
 			header.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, cancelable: true }));
-			return { commands: commandService.calls, editing: !!container.querySelector('.session-group-editing input') };
+			return {
+				editCommands: commandService.calls.filter(call => call.commandId === EDIT_SESSION_GROUP_COMMAND_ID),
+				editing: !!container.querySelector('.session-group-editing input'),
+				expandedBefore,
+				expandedAfter: row.getAttribute('aria-expanded'),
+			};
 		});
 		assert.deepStrictEqual(results, [
-			{ commands: [], editing: false },
-			{ commands: [], editing: false },
+			{ editCommands: [], editing: false, expandedBefore: 'true', expandedAfter: 'true' },
+			{ editCommands: [], editing: false, expandedBefore: 'true', expandedAfter: 'true' },
 		]);
 	});
 

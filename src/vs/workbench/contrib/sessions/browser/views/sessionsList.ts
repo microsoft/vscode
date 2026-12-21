@@ -1639,7 +1639,7 @@ export class SessionsList extends Disposable implements ISessionsList {
 		const focusedGroupContext = SessionsListFocusedGroupContext.bindTo(listContextKeyService);
 		this.focusedChatCanMoveUpContext = SessionChatItemCanMoveUpContext.bindTo(listContextKeyService);
 		this.focusedChatCanMoveDownContext = SessionChatItemCanMoveDownContext.bindTo(listContextKeyService);
-		this.tree.updateOptions({ indent: 0, defaultIndent: 0, expandOnDoubleClick: element => isSessionGroupItem(element) });
+		this.tree.updateOptions({ indent: 0, defaultIndent: 0, expandOnDoubleClick: element => isSessionGroupItem(element) && element.comparison === undefined });
 		// Row CSS owns the hierarchy indent, including `workbench.tree.indent`. Keep the tree from also padding twisties away from their titles.
 		treeDisposables.add(this.tree.onDidUpdateOptions(options => {
 			if (options.indent !== 0) {

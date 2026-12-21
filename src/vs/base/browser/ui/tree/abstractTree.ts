@@ -2731,8 +2731,9 @@ class TreeNodeListMouseController<T, TFilterData, TRef> extends MouseController<
 
 	protected override onDoubleClick(e: IListMouseEvent<ITreeNode<T, TFilterData>>): void {
 		const onTwistie = (e.browserEvent.target as HTMLElement).classList.contains('monaco-tl-twistie');
+		const element = e.element?.element;
 
-		if (onTwistie || !this.shouldExpandOnDoubleClick(e.element)) {
+		if (onTwistie || !element || !this.shouldExpandOnDoubleClick(element)) {
 			return;
 		}
 
@@ -2741,6 +2742,11 @@ class TreeNodeListMouseController<T, TFilterData, TRef> extends MouseController<
 		}
 
 		super.onDoubleClick(e);
+	}
+
+	private shouldExpandOnDoubleClick(element: T): boolean {
+		const expandOnDoubleClick = this.tree.expandOnDoubleClick;
+		return typeof expandOnDoubleClick === 'function' ? expandOnDoubleClick(element) : expandOnDoubleClick;
 	}
 
 	// to make sure dom focus is not stolen (for example with context menu)
@@ -2930,9 +2936,6 @@ export abstract class AbstractTree<T, TFilterData, TRef> implements IDisposable 
 
 	get expandOnDoubleClick(): boolean | ((e: T) => boolean) { return typeof this._options.expandOnDoubleClick === 'undefined' ? true : this._options.expandOnDoubleClick; }
 	get expandOnlyOnTwistieClick(): boolean | ((e: T) => boolean) { return typeof this._options.expandOnlyOnTwistieClick === 'undefined' ? true : this._options.expandOnlyOnTwistieClick; }
-	private shouldExpandOnDoubleClick(element: T): boolean {
-		return typeof this.tree.expandOnDoubleClick === 'function' ? this.tree.expandOnDoubleClick(element) : this.tree.expandOnDoubleClick;
-	}
 
 	private readonly _onDidUpdateOptions = new Emitter<IAbstractTreeOptions<T, TFilterData>>();
 	readonly onDidUpdateOptions: Event<IAbstractTreeOptions<T, TFilterData>> = this._onDidUpdateOptions.event;
