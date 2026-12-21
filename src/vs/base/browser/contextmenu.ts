@@ -39,6 +39,8 @@ export interface IContextMenuDelegate {
 	getActionsContext?(event?: IContextMenuEvent): unknown;
 	getKeyBinding?(action: IAction): ResolvedKeybinding | undefined;
 	getMenuClassName?(): string;
+	/** Called only if this menu is shown, not when it has no actions. */
+	onShow?(): void;
 	onHide?(didCancel: boolean): void;
 	closeAnimation?: IContextViewCloseAnimation;
 	actionRunner?: IActionRunner;

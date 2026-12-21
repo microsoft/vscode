@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import { spy } from 'sinon';
 import { DeferredPromise, timeout } from '../../../../../base/common/async.js';
 import { ITreeNode } from '../../../../../base/browser/ui/tree/tree.js';
 import { mainWindow } from '../../../../../base/browser/window.js';
@@ -33,7 +34,9 @@ import { FuzzyScore } from '../../../../../base/common/filters.js';
 import { IClipboardService } from '../../../../../platform/clipboard/common/clipboardService.js';
 import { TestClipboardService } from '../../../../../platform/clipboard/test/common/testClipboardService.js';
 import { IContextMenuMenuDelegate, IContextMenuService } from '../../../../../platform/contextview/browser/contextView.js';
-import { WorkbenchCompressibleAsyncDataTree } from '../../../../../platform/list/browser/listService.js';
+import { getSelectionKeyboardEvent, WorkbenchCompressibleAsyncDataTree } from '../../../../../platform/list/browser/listService.js';
+import { ACTIVE_GROUP, IEditorService, SIDE_GROUP } from '../../../../services/editor/common/editorService.js';
+import { isResourceEditorInput } from '../../../../common/editor.js';
 import { IOpenerService } from '../../../../../platform/opener/common/opener.js';
 import { IViewContainerModel, IViewDescriptorService, ViewContainer, ViewContainerLocation } from '../../../../common/views.js';
 import { IEditorResolverService } from '../../../../services/editor/common/editorResolverService.js';
@@ -296,7 +299,9 @@ suite('Files - ExplorerView', () => {
 		assert.deepStrictEqual(getContext([], [s3, s1, s4], true, noNavigationController), [s3, s1, s4]);
 	});
 
-	suite('context menu', () => {
+	suite('Explorer tree', () => {
+		let configuration: TestConfigurationService;
+		let editorService: IEditorService;
 		let view: TestExplorerView;
 		let tree: WorkbenchCompressibleAsyncDataTree<ExplorerItem | ExplorerItem[], ExplorerItem, FuzzyScore>;
 		let menu: IContextMenuMenuDelegate | undefined;
@@ -329,9 +334,11 @@ suite('Files - ExplorerView', () => {
 			controllers = new Map();
 			refreshGate = undefined;
 
+			configuration = new TestConfigurationService({ explorer: { autoReveal: false, compactFolders: false } });
 			const instantiationService = workbenchInstantiationService({
-				configurationService: () => new TestConfigurationService({ explorer: { autoReveal: false, compactFolders: false } }),
+				configurationService: () => configuration,
 			}, ds);
+			editorService = instantiationService.get(IEditorService);
 			instantiationService.stub(IViewDescriptorService, {
 				onDidChangeLocation: Event.None,
 				getViewLocationById: () => ViewContainerLocation.Sidebar,
@@ -634,7 +641,7 @@ suite('Files - ExplorerView', () => {
 			});
 		});
 
-		function getContextMenuTarget(item: ExplorerItem | null): HTMLElement {
+		function getTreeTarget(item: ExplorerItem | null): HTMLElement {
 			if (!item) {
 				return tree.getHTMLElement();
 			}
@@ -644,10 +651,37 @@ suite('Files - ExplorerView', () => {
 			return element;
 		}
 
+		test('only plain single-clicks opt into editor focus without pinning previews', async () => {
+			const openEditor = spy(editorService, 'openEditor');
+			ds.add(toDisposable(() => openEditor.restore()));
+			const click = (item: ExplorerItem, options: MouseEventInit = {}) => getTreeTarget(item).dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1, ...options }));
+
+			click(first);
+			await configuration.setUserConfiguration('explorer.focusEditorOnSingleClick', true);
+			click(second);
+			tree.setSelection([first], getSelectionKeyboardEvent());
+			getTreeTarget(first).dispatchEvent(new MouseEvent('dblclick', { bubbles: true, detail: 2 }));
+			click(second, { altKey: true });
+			getTreeTarget(first).dispatchEvent(new MouseEvent('auxclick', { bubbles: true, detail: 1, button: 1 }));
+			click(second, { shiftKey: true });
+
+			assert.deepStrictEqual(openEditor.args.map(([input, group]) => {
+				assert.ok(isResourceEditorInput(input));
+				return { preserveFocus: input.options?.preserveFocus, pinned: input.options?.pinned, group };
+			}), [
+				{ preserveFocus: true, pinned: false, group: ACTIVE_GROUP },
+				{ preserveFocus: false, pinned: false, group: ACTIVE_GROUP },
+				{ preserveFocus: true, pinned: false, group: ACTIVE_GROUP },
+				{ preserveFocus: false, pinned: true, group: ACTIVE_GROUP },
+				{ preserveFocus: true, pinned: false, group: SIDE_GROUP },
+				{ preserveFocus: true, pinned: true, group: ACTIVE_GROUP }
+			]);
+		});
+
 		async function showContextMenu(item: ExplorerItem | null, browserEvent: UIEvent = new MouseEvent('contextmenu', { button: 2, bubbles: true })): Promise<void> {
 			tree.setFocus(item ? [item] : []);
 			const shown = Event.toPromise(menuShown.event);
-			getContextMenuTarget(item).dispatchEvent(browserEvent);
+			getTreeTarget(item).dispatchEvent(browserEvent);
 			await shown;
 		}
 
@@ -772,7 +806,7 @@ suite('Files - ExplorerView', () => {
 		test('leaves the selection unchanged for an editable input', () => {
 			tree.setSelection([first, second]);
 
-			const input = dom.append(getContextMenuTarget(target), $('input'));
+			const input = dom.append(getTreeTarget(target), $('input'));
 			input.dispatchEvent(new MouseEvent('contextmenu', { button: 2, bubbles: true }));
 
 			assert.deepStrictEqual({ selection: tree.getSelection(), menu }, { selection: [first, second], menu: undefined });

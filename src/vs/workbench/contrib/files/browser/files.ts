@@ -4,7 +4,8 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { URI } from '../../../../base/common/uri.js';
-import { IListService } from '../../../../platform/list/browser/listService.js';
+import { IListService, IOpenEvent } from '../../../../platform/list/browser/listService.js';
+import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
 import { OpenEditor, ISortOrderConfiguration } from '../common/files.js';
 import { EditorResourceAccessor, SideBySideEditor, IEditorIdentifier } from '../../../common/editor.js';
 import { List } from '../../../../base/browser/ui/list/listWidget.js';
@@ -17,7 +18,7 @@ import { IEditableData } from '../../../common/views.js';
 import { createDecorator, ServicesAccessor } from '../../../../platform/instantiation/common/instantiation.js';
 import { ResourceFileEdit } from '../../../../editor/browser/services/bulkEditService.js';
 import { ProgressLocation } from '../../../../platform/progress/common/progress.js';
-import { isActiveElement } from '../../../../base/browser/dom.js';
+import { isActiveElement, isMouseEvent } from '../../../../base/browser/dom.js';
 import { CancellationToken } from '../../../../base/common/cancellation.js';
 
 export interface IExplorerService {
@@ -75,6 +76,14 @@ export interface IExplorerView {
 	focusNext(): void;
 	focusLast(): void;
 	hasPhantomElements(): boolean;
+}
+
+export function shouldPreserveFocusOnOpen({ browserEvent, editorOptions, sideBySide }: IOpenEvent<unknown>, configurationService: IConfigurationService): boolean | undefined {
+	if (!sideBySide && isMouseEvent(browserEvent) && browserEvent.button === 0 && browserEvent.detail === 1 && configurationService.getValue<boolean>('explorer.focusEditorOnSingleClick')) {
+		return false;
+	}
+
+	return editorOptions.preserveFocus;
 }
 
 function getFocus(listService: IListService): unknown | undefined {

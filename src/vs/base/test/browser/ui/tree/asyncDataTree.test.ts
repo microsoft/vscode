@@ -139,6 +139,60 @@ suite('AsyncDataTree', function () {
 		assert.strictEqual(container.querySelectorAll('.monaco-list-row').length, 1);
 	});
 
+	test('copies a virtualized user selection through the tree API', async () => {
+		const container = document.body.appendChild(document.createElement('div'));
+		const root: Element = { id: 'root', children: Array.from({ length: 1000 }, (_, index) => ({ id: String(index) })) };
+		const renderer = new class extends Renderer {
+			override renderTemplate(container: HTMLElement): HTMLElement {
+				container.style.userSelect = 'text';
+				container.style.setProperty('-webkit-user-select', 'text');
+				return container;
+			}
+		};
+		const tree = store.add(new AsyncDataTree<Element, Element>('test', container, new VirtualDelegate(), [renderer], new DataSource(), { identityProvider: new IdentityProvider(), userSelection: true }));
+		const selection = document.getSelection()!;
+		const row = (index: number) => container.querySelector<HTMLElement>(`.monaco-list-row[data-index="${index}"]`)!;
+		const contents = (index: number) => row(index).querySelector<HTMLElement>('.monaco-tl-contents')!;
+		const text = (index: number) => {
+			let node: Node = contents(index);
+			while (node.firstChild) {
+				node = node.firstChild;
+			}
+			return node;
+		};
+
+		try {
+			tree.layout(60);
+			await tree.setInput(root);
+			row(0).dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+			selection.setBaseAndExtent(text(0), 0, text(0), text(0).textContent!.length);
+			document.dispatchEvent(new Event('selectionchange'));
+
+			tree.scrollTop = 900 * 20;
+			selection.extend(text(900), text(900).textContent!.length);
+			document.dispatchEvent(new Event('selectionchange'));
+			document.dispatchEvent(new MouseEvent('mouseup'));
+			tree.scrollTop = 500 * 20;
+
+			const selectedText = tree.getUserSelectionText().replace(/\s/g, '');
+			const renderedIndexes = () => [...container.querySelectorAll<HTMLElement>('.monaco-list-row')].map(element => Number(element.dataset.index));
+			let renderedDuringCopy: number[] = [];
+			container.addEventListener('copy', () => renderedDuringCopy = renderedIndexes(), { once: true });
+			row(500).dispatchEvent(new ClipboardEvent('copy', { bubbles: true }));
+			await timeout(0);
+
+			assert.deepStrictEqual({ selectedText, renderedDuringCopy, renderedAfterCopy: renderedIndexes() }, {
+				selectedText: Array.from({ length: 901 }, (_, index) => String(index)).join(''),
+				renderedDuringCopy: Array.from({ length: 901 }, (_, index) => index),
+				renderedAfterCopy: [0, 500, 501, 502, 900]
+			});
+		} finally {
+			selection.removeAllRanges();
+			document.dispatchEvent(new Event('selectionchange'));
+			container.remove();
+		}
+	});
+
 	test('issue #68648', async () => {
 		const container = document.createElement('div');
 

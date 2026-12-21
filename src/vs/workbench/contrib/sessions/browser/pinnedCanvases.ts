@@ -89,6 +89,21 @@ export type PinnedCanvasTarget = IPinnedCanvas | ICanvasReference;
 
 export const IPinnedCanvasService = createDecorator<IPinnedCanvasService>('pinnedCanvasService');
 
+/** Adds the unpinned canvases in order, stopping at the first failure. Returns whether any were added. */
+export function pinCanvases(service: IPinnedCanvasService, references: readonly ICanvasReference[]): boolean {
+	let added = false;
+	for (const reference of references) {
+		if (service.isPinned(reference)) {
+			continue;
+		}
+		if (!service.pin(reference)) {
+			break;
+		}
+		added = true;
+	}
+	return added;
+}
+
 /**
  * Canvases pinned to the Agents window sidebar. A pinned canvas stays owned by its
  * chat but is kept live while another chat is shown, and can be shown full-page.
