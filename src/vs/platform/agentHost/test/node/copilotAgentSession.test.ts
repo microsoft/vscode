@@ -10393,7 +10393,6 @@ suite('CopilotAgentSession', () => {
 		});
 	});
 
-
 	test('keeps pending compaction tokens attributed to each reported model', async () => {
 		const { session, mockSession, signals } = await createAgentSession(disposables);
 
