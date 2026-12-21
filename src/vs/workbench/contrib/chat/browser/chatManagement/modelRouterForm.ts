@@ -104,8 +104,8 @@ export class ModelRouterForm extends Disposable {
 	private readonly fusionCheckbox: Checkbox;
 	private readonly fusionLevelSelect: SelectBox;
 	private routeNameInputs: InputBox[] = [];
-	/** The box that makes each route the fallback, in the order the routes are drawn. One of them is ticked. */
-	private routeFallbacks: { readonly element: HTMLElement; readonly checkbox: Checkbox }[] = [];
+	/** The box that makes each route the fallback, with its label, in the order the routes are drawn. One of them is ticked, unless Copilot Fusion is the fallback. */
+	private routeFallbacks: { readonly element: HTMLElement; readonly checkbox: Checkbox; readonly label: HTMLElement }[] = [];
 	/** The fields of the routes that take text, in the order they are drawn. */
 	private routeInputs: InputBox[] = [];
 	private readonly changedContext: IContextKey<boolean>;
@@ -178,7 +178,10 @@ export class ModelRouterForm extends Disposable {
 		this.switchingHint = DOM.append(switchingField, $('.mcp-config-form-hint', { id: `model-router-form-switching-hint-${ModelRouterForm.lastId++}` }));
 		this.switchingCheckbox.domNode.setAttribute('aria-describedby', this.switchingHint.id);
 
-		this.fusionField = this.appendField(this.element, localize('modelRouterForm.fallback', "Fallback"));
+		const routesField = this.appendField(this.element, localize('modelRouterForm.routes', "Routes"));
+		DOM.append(routesField, $('.mcp-config-form-hint', undefined, localize('modelRouterForm.routes.hint', "A chat runs on the route that fits its first message, and on the route marked as the fallback when none clearly fits. For each route, describe the work a request involves, not just its topic.")));
+		// With the routes, as it says what a chat that fits none of them runs on.
+		this.fusionField = DOM.append(routesField, $('.model-router-form-fusion'));
 		const fusionRow = DOM.append(this.fusionField, $('.model-router-form-switching'));
 		const fusionLabel = localize('modelRouterForm.fallback.fusion', "Fall back to Copilot Fusion");
 		this.fusionCheckbox = this._register(new Checkbox(fusionLabel, this.usesFusion, defaultCheckboxStyles));
@@ -191,10 +194,8 @@ export class ModelRouterForm extends Disposable {
 			this.fusionLevel = this.getFusionLevels()[event.index].fallback;
 			this.updateChanged();
 		}));
-		DOM.append(this.fusionField, $('.mcp-config-form-hint', undefined, localize('modelRouterForm.fallback.hint', "When on, a chat whose first message clearly fits no route runs on Copilot Fusion, which picks the model itself. When off, it runs on the route marked as the fallback.")));
-
-		const routesField = this.appendField(this.element, localize('modelRouterForm.routes', "Routes"));
-		DOM.append(routesField, $('.mcp-config-form-hint', undefined, localize('modelRouterForm.routes.hint', "A chat runs on the route that fits its first message, and on the route marked as the fallback when none clearly fits. For each route, describe the work a request involves, not just its topic.")));
+		const fusionHint = DOM.append(this.fusionField, $('.mcp-config-form-hint', { id: `model-router-form-fusion-hint-${ModelRouterForm.lastId++}` }, localize('modelRouterForm.fallback.hint', "When on, a chat whose first message clearly fits no route runs on Copilot Fusion instead, which picks the model itself.")));
+		this.fusionCheckbox.domNode.setAttribute('aria-describedby', fusionHint.id);
 		this.routesElement = DOM.append(routesField, $('.model-router-form-routes'));
 		this.addRouteButton = this._register(new Button(DOM.append(routesField, $('.mcp-config-form-kv-add')), { ...defaultButtonStyles, secondary: true, small: true, supportIcons: true }));
 		this.addRouteButton.label = `$(add) ${localize('modelRouterForm.addRoute', "Add Route")}`;
@@ -396,23 +397,26 @@ export class ModelRouterForm extends Disposable {
 		const levels = this.getFusionLevels();
 		this.fusionLevelSelect.setOptions(levels.map(level => ({ text: level.label })), Math.max(0, levels.findIndex(level => level.fallback === this.fusionLevel)));
 		this.fusionLevelSelect.setEnabled(this.usesFusion && levels.length > 1);
-		this.routeFallbacks.forEach(({ element, checkbox }, index) => {
+		this.routeFallbacks.forEach(({ element, checkbox, label }, index) => {
 			checkbox.checked = !this.usesFusion && this.routes[index] === this.fallbackRoute;
+			// No route is the fallback while Copilot Fusion is.
+			if (this.usesFusion) {
+				checkbox.disable();
+			} else {
+				checkbox.enable();
+			}
+			label.classList.toggle('disabled', this.usesFusion);
 			element.style.display = this.routes.length > 1 || offersFusion ? '' : 'none';
 		});
 	}
 
-	/**
-	 * Makes `route` the fallback. Its box is unticked for Copilot Fusion, where the router can fall back to that.
-	 * Otherwise one route always is the fallback, and the box of the route that is stays ticked.
-	 */
+	/** Makes `route` the fallback, unless Copilot Fusion is. One route always is then, so the box of the route that is stays ticked. */
 	private setFallback(route: IModelRouterFormRoute): void {
-		if (!this.usesFusion && this.fallbackRoute === route && this.offersFusion()) {
-			this.setUsesFusion(true);
-			return;
+		if (!this.usesFusion) {
+			this.fallbackRoute = route;
 		}
-		this.fallbackRoute = route;
-		this.setUsesFusion(false);
+		this.updateFallback();
+		this.updateChanged();
 	}
 
 	/** Falls back to Copilot Fusion, or to the route that was the fallback before. */
@@ -468,7 +472,7 @@ export class ModelRouterForm extends Disposable {
 		const fallbackLabel = DOM.append(fallback, $('span.model-router-form-route-fallback-label', { 'aria-hidden': 'true' }, localize('modelRouterForm.route.fallback', "Fallback")));
 		this.routeDisposables.add(DOM.addDisposableListener(fallbackLabel, DOM.EventType.CLICK, () => this.setFallback(route)));
 		this.routeDisposables.add(fallbackCheckbox.onChange(() => this.setFallback(route)));
-		this.routeFallbacks.push({ element: fallback, checkbox: fallbackCheckbox });
+		this.routeFallbacks.push({ element: fallback, checkbox: fallbackCheckbox, label: fallbackLabel });
 		const removeAction = this.routeDisposables.add(new Action('modelRouterForm.removeRoute', localize('modelRouterForm.route.remove', "Remove Route {0}", position), ThemeIcon.asClassName(Codicon.close), this.routes.length > 1, () => {
 			this.routes.splice(index, 1);
 			this.renderRoutes();

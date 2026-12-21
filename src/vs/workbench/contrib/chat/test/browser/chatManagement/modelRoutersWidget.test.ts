@@ -700,7 +700,7 @@ suite('ModelRoutersWidget', () => {
 		});
 	});
 
-	test('a new router falls back to Copilot Fusion where the agent has it, until a route\'s Fallback box is ticked', async () => {
+	test('a new router falls back to Copilot Fusion where the agent has it, and to a route once that is turned off', async () => {
 		const { container, fileService, button, type, start, listModels } = createWidget();
 		// The agent's Auto, as a host that has Copilot Fusion presents it, with the levels the account can run it at.
 		listModels(model('fusion', 'Copilot Fusion', { autoModelFusion: true, configurationSchema: { properties: { tier: { enum: ['balance', 'hydrafusion'], enumItemLabels: ['Standard', 'High'] } } } }));
@@ -710,7 +710,7 @@ suite('ModelRoutersWidget', () => {
 		const state = () => ({
 			fusion: toggle('.model-router-form-switching')[1].getAttribute('aria-checked') === 'true',
 			level: level().disabled ? undefined : level().selectedOptions[0]?.textContent,
-			routes: toggle('.model-router-form-route-fallback').map(box => box.getAttribute('aria-checked') === 'true'),
+			routes: toggle('.model-router-form-route-fallback').map(box => `${box.getAttribute('aria-checked') === 'true' ? 'ticked' : 'unticked'}${box.classList.contains('disabled') ? ', disabled' : ''}`),
 			canCreate: !button('Create').classList.contains('disabled'),
 			canSwitch: !toggle('.model-router-form-switching')[0].classList.contains('disabled'),
 		});
@@ -721,19 +721,22 @@ suite('ModelRoutersWidget', () => {
 		// The one route is routed to beside Copilot Fusion, so it says when, and a chat can move between the two.
 		const opened = state();
 		type('When to use route 1', 'Building a feature.');
-		// A route that is the fallback takes it from Copilot Fusion, and gives it back.
+		// No route is the fallback while Copilot Fusion is. Without it one is, and with one route there is nothing to route between.
 		toggle('.model-router-form-route-fallback')[0].click();
+		const whileFusion = state().routes;
+		toggle('.model-router-form-switching')[1].click();
 		const route = state();
-		toggle('.model-router-form-route-fallback')[0].click();
+		toggle('.model-router-form-switching')[1].click();
 		const fusion = state();
 		const written = Event.toPromise(fileService.onDidRunOperation);
 		button('Create').click();
 		await written;
-		assert.deepStrictEqual({ levels, opened, route, fusion, content: (await fileService.readFile(URI.file('/.agents/model-routers/work-day.model-router.yaml'))).value.toString() }, {
+		assert.deepStrictEqual({ levels, opened, whileFusion, route, fusion, content: (await fileService.readFile(URI.file('/.agents/model-routers/work-day.model-router.yaml'))).value.toString() }, {
 			levels: ['Standard', 'High'],
-			opened: { fusion: true, level: 'High', routes: [false], canCreate: false, canSwitch: true },
-			route: { fusion: false, level: undefined, routes: [true], canCreate: true, canSwitch: false },
-			fusion: { fusion: true, level: 'High', routes: [false], canCreate: true, canSwitch: true },
+			opened: { fusion: true, level: 'High', routes: ['unticked, disabled'], canCreate: false, canSwitch: true },
+			whileFusion: ['unticked, disabled'],
+			route: { fusion: false, level: undefined, routes: ['ticked'], canCreate: true, canSwitch: false },
+			fusion: { fusion: true, level: 'High', routes: ['unticked, disabled'], canCreate: true, canSwitch: true },
 			content: 'version: 1\ndisplay-name: Work Day\ndescription: Opus for features, Copilot Fusion for the rest.\nfallback: copilot-fusion-high\nroutes:\n  - model: claude-opus\n    when: Building a feature.\n',
 		});
 	});

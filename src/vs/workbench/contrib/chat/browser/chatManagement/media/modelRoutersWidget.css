@@ -309,6 +309,10 @@
 	font-weight: var(--vscode-fontWeight-semiBold);
 }
 
+.model-routers-widget .model-router-form-fusion {
+	margin-bottom: var(--vscode-spacing-size120);
+}
+
 /* The level beside the box that turns it on. */
 .model-routers-widget .model-router-form-fallback-level {
 	width: 140px;
@@ -329,6 +333,11 @@
 .model-routers-widget .model-router-form-route-fallback-label {
 	cursor: pointer;
 	font-size: var(--vscode-fontSize-body2);
+}
+
+.model-routers-widget .model-router-form-route-fallback-label.disabled {
+	cursor: default;
+	opacity: 0.6;
 }
 
 .model-routers-widget .model-router-form-route-actions {
