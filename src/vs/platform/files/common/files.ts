@@ -175,7 +175,8 @@ export interface IFileService {
 	 * the contents are being copied. A cancelled move leaves the source in place, removes
 	 * the partially copied contents and rejects with a `CancellationError`. When the move
 	 * replaces an existing target across providers, the existing target is preserved
-	 * until the copied contents are complete, as with `copy`.
+	 * as with `copy`. Once the queued replacement commit starts, cancellation no longer
+	 * stops the move, including removal of the source after a successful copy.
 	 *
 	 * Emits a `FileOperation.MOVE` file operation event when successful.
 	 */
@@ -195,11 +196,13 @@ export interface IFileService {
 	 * writing the contents, such as a copy across file system providers. A cancelled copy
 	 * removes the partially copied contents and rejects with a `CancellationError`. When
 	 * such a copy replaces an existing target, the replacement is staged in a temporary
-	 * sibling and only renamed into place once the copy completed: a cancelled or failed
-	 * replace preserves the existing target when the provider supports renaming it
-	 * aside; otherwise the target is only replaced after the new contents are fully
-	 * staged. Copies that a file system provider performs natively cannot be stopped
-	 * once started.
+	 * sibling and only renamed into place once the copy completed. Cancellation is
+	 * checked again when the queued replacement commit starts; the commit then runs
+	 * without cancellation. A cancelled or failed replace preserves the existing
+	 * contents: failure to rename the target aside rejects without deleting it, and
+	 * failure to publish restores it. If restoration fails too, the error reports
+	 * the backup and staging paths for recovery. Copies that a file system
+	 * provider performs natively cannot be stopped once started.
 	 *
 	 * Emits a `FileOperation.COPY` file operation event when successful.
 	 */

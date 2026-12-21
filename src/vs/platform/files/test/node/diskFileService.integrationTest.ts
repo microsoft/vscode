@@ -1044,7 +1044,7 @@ flakySuite('Disk File Service', function () {
 
 	test('copy - cancelling an overwrite-copy keeps the existing target on disk', async () => {
 		const logService = new NullLogService();
-		const cts = new CancellationTokenSource();
+		const cts = disposables.add(new CancellationTokenSource());
 		const cancellingProvider = disposables.add(new class extends TestDiskFileSystemProvider {
 			constructor() {
 				super(logService);
@@ -1057,12 +1057,14 @@ flakySuite('Disk File Service', function () {
 		}());
 		disposables.add(service.registerProvider('cancelsource', cancellingProvider));
 
-		const source = URI.from({ scheme: 'cancelsource', path: join(testDir, 'lorem.txt') });
+		const source = URI.file(join(testDir, 'lorem.txt')).with({ scheme: 'cancelsource' });
 		const target = URI.file(join(testDir, 'precious.txt'));
 		writeFileSync(target.fsPath, 'precious contents');
 
 		await assert.rejects(service.copy(source, target, true, cts.token), CancellationError);
 
+		assert.strictEqual(cts.token.isCancellationRequested, true);
+		assert.ok(cancellingProvider.totalBytesRead > 0);
 		assert.deepStrictEqual({
 			content: readFileSync(target.fsPath).toString(),
 			temporaries: readdirSync(testDir).filter(name => name.endsWith('.vsctmp')),
