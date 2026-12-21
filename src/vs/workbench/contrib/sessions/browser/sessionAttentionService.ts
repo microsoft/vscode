@@ -226,6 +226,7 @@ export class SessionAttentionService extends Disposable implements ISessionAtten
 			priority: notifications[0]?.priority ?? InboxNotificationPriority.Later,
 			notificationIds: notifications.map(item => item.id).sort(),
 			...(pendingInput?.provisionalId ? { pendingInput: { notificationId: pendingInput.id, provisionalId: pendingInput.provisionalId } } : {}),
+			...(pendingInput?.timestamp !== undefined ? { needsInputSince: pendingInput.timestamp } : {}),
 			isHistoricalCompletion: status === SessionStatus.Completed && Number.isFinite(attentionStartTime) && timestamp < attentionStartTime
 				&& !notifications.some(item => item.kind !== AttentionKind.PullRequestMerged || item.timestamp !== undefined && item.timestamp >= attentionStartTime),
 		};
@@ -280,10 +281,13 @@ export class SessionAttentionService extends Disposable implements ISessionAtten
 		if (status === SessionStatus.NeedsInput) {
 			// Only input identities depend on which chat models are loaded.
 			this.chatService.chatModels.read(reader);
-			const key = this.getNeedsInputKey(session, reader) ?? `${updatedAt}`;
+			const pending = this.getNeedsInputKey(session, reader);
+			const key = pending?.key ?? `${updatedAt}`;
 			notifications.push({
 				id: `${session.sessionId}:needsInput:${key}`, kind: AttentionKind.NeedsInput, priority: InboxNotificationPriority.Now,
 				provisionalId: `${session.sessionId}:needsInput:${updatedAt}`,
+				// The oldest pending prompt of the session, or its last activity while no chat model is loaded.
+				timestamp: pending?.startedWaitingAt ?? session.lastTurnEnd.read(reader)?.getTime() ?? updatedAt,
 			});
 		}
 		if (status !== SessionStatus.InProgress) {
@@ -418,7 +422,7 @@ export class SessionAttentionService extends Disposable implements ISessionAtten
 		return waiting.length ? waiting : chats;
 	}
 
-	private getNeedsInputKey(session: ISession, reader: IReaderWithStore): string | undefined {
+	private getNeedsInputKey(session: ISession, reader: IReaderWithStore): { readonly key: string; readonly startedWaitingAt: number } | undefined {
 		let candidate: { key: string; startedWaitingAt: number } | undefined;
 		for (const chat of this.getNeedsInputChats(session, reader)) {
 			const model = this.chatService.getSession(chat.resource);
@@ -457,7 +461,7 @@ export class SessionAttentionService extends Disposable implements ISessionAtten
 				break;
 			}
 		}
-		return candidate?.key;
+		return candidate;
 	}
 
 	private getResponseInputKey(response: IChatResponseModel, reader: IReader): string | undefined {

@@ -5,7 +5,7 @@
 
 import { IPendingSessionItem, isPendingSessionItem } from './pendingSessions.js';
 import { CANVASES_SECTION_ID, ISessionGroupItem, ISessionPlaceholder, ISessionSection, SessionChatItem, SessionGroupConnectorPosition, SessionListItem, SessionsGrouping, SessionsSorting, isSessionChatItem, isSessionGroupItem, isSessionItem, isSessionPlaceholder, isSessionSection, isSessionShowMore } from './sessionsListCommon.js';
-import { AUTOMATIONS_SECTION_ID, CUSTOMIZATIONS_SECTION_ID, DATE_SECTION_IDS, ENVIRONMENT_SECTION_PREFIX, EXTERNAL_SESSIONS_SECTION_ID, GROUPS_SECTION_ID, NEW_SESSION_SECTION_ID, QUICK_CHATS_SECTION_ID, RECENTLY_UPDATED_SESSION_THRESHOLD_MS, REPOSITORY_SECTION_PREFIX, WORKSPACES_SECTION_ID, IInboxRowOrder, IListedSessionWorkspace, ISessionLabelWorkspaces, ISessionListWorkspaces, compareInboxRows, compareWorkspaceRows, createWorkspaceRow, getComparisonGroupSummary, getLabelSectionWorkspace, getRepositorySectionId, getSessionListChats, getSessionRepository, getSessionSectionType, getSessionWorkspaceUri, getSessionsRootFolder, getSessionsWorkspaceRoot, groupSessionsForList, groupingHasQuickChatsSection, isComparisonLaunchPending, isQuickChatSession, isSessionGroupingSection, isSessionWorkspaceFolder, isShortcutSection, keepDateSectionOrder, labelRepositorySections, limitSessionsForList, partitionByDate, sessionMatchesFolder, sessionWorkspaceLabel, sortComparisonGroupMembers, sortSessionListChats, sortSessions, IInboxPlacement } from './sessionsListHelpers.js';
+import { AUTOMATIONS_SECTION_ID, CUSTOMIZATIONS_SECTION_ID, DATE_SECTION_IDS, ENVIRONMENT_SECTION_PREFIX, EXTERNAL_SESSIONS_SECTION_ID, GROUPS_SECTION_ID, NEEDS_INPUT_SECTION_ID, NEW_SESSION_SECTION_ID, QUICK_CHATS_SECTION_ID, RECENTLY_UPDATED_SESSION_THRESHOLD_MS, REPOSITORY_SECTION_PREFIX, WORKSPACES_SECTION_ID, IInboxRowOrder, IListedSessionWorkspace, ISessionLabelWorkspaces, ISessionListWorkspaces, compareInboxRows, compareWorkspaceRows, createWorkspaceRow, getComparisonGroupSummary, getLabelSectionWorkspace, getRepositorySectionId, getSessionListChats, getSessionRepository, getSessionSectionType, getSessionWorkspaceUri, getSessionsRootFolder, getSessionsWorkspaceRoot, groupSessionsForList, groupingHasQuickChatsSection, isComparisonLaunchPending, isQuickChatSession, isSessionGroupingSection, isSessionWorkspaceFolder, isShortcutSection, keepDateSectionOrder, labelRepositorySections, limitSessionsForList, partitionByDate, sessionMatchesFolder, sessionWorkspaceLabel, sortComparisonGroupMembers, sortSessionListChats, sortSessions, IInboxPlacement } from './sessionsListHelpers.js';
 import { compareSessionEnvironments, getWorktreeFilterKeys } from './sessionsListFilters.js';
 import { IObjectTreeElement, ObjectTreeElementCollapseState } from '../../../../../base/browser/ui/tree/tree.js';
 import { distinct } from '../../../../../base/common/arrays.js';
@@ -111,6 +111,7 @@ export function computeInboxPlacements(
 			matchesPriority: decisions?.get(session.sessionId)?.focusArea !== undefined,
 			inferredNeedsYou: !!decisions?.get(session.sessionId)?.needsYou,
 			updatedAt: session.updatedAt.read(reader).getTime(),
+			needsInputSince: sessionAttention?.needsInputSince,
 		});
 	}
 	return placements;
@@ -317,6 +318,8 @@ export interface ISessionsListModelInput {
 	readonly inboxSection?: typeof sessionInboxSections[number];
 	readonly getInboxState: (session: ISession) => SessionInboxState | undefined;
 	readonly inboxPriorityOrder: InboxPriorityOrder;
+	/** Lists sessions waiting for input in their own section directly below Pinned, outside Inbox. */
+	readonly needsInputFirst?: boolean;
 	readonly highPrioritySessionIds?: ReadonlySet<string>;
 	readonly savedSectionCollapseState: ReadonlyMap<string, boolean>;
 	readonly collapsedSessionResources: ReadonlySet<string>;
@@ -503,6 +506,7 @@ export function buildSessionsListModel(input: ISessionsListModelInput, precomput
 		inboxDecisions,
 		getInboxState,
 		inboxPriorityOrder,
+		needsInputFirst,
 		collapsedSessionResources,
 		sessionGroupExpansion,
 		hasFindPattern,
@@ -553,6 +557,9 @@ export function buildSessionsListModel(input: ISessionsListModelInput, precomput
 	const isInferredNeedsYou = (session: ISession): boolean =>
 		inboxPlacements?.get(session.sessionId)?.inferredNeedsYou
 		?? !!inboxDecisions?.get(session.sessionId)?.needsYou;
+	const getNeedsInputSince = (session: ISession): number | undefined =>
+		inboxPlacements?.get(session.sessionId)?.needsInputSince
+		?? inboxAttention.get(session.sessionId)?.needsInputSince;
 
 	const comparisonsByGroupId = new Map(comparisons.map(comparison => [comparison.groupId, comparison]));
 	const getRenderedSessionGroup = (session: ISession): ISessionGroup | undefined => {
@@ -623,6 +630,8 @@ export function buildSessionsListModel(input: ISessionsListModelInput, precomput
 		labelWorkspaces,
 		matchesInboxPriority,
 		isInferredNeedsYou,
+		getNeedsInputSince,
+		needsInputFirst,
 	);
 
 	// Standalone done chats of sessions that are not done render in the Done section.
@@ -1008,6 +1017,16 @@ export function buildSessionsListModel(input: ISessionsListModelInput, precomput
 			const entry = getEntry(element);
 			return (sorting === SessionsSorting.Created ? entry.createdAt : entry.updatedAt.get()).getTime();
 		};
+		const minNeedsInputSince = (sessions: readonly ISession[]): number | undefined => {
+			let min: number | undefined;
+			for (const session of sessions) {
+				const since = getNeedsInputSince(session);
+				if (since !== undefined && (min === undefined || since < min)) {
+					min = since;
+				}
+			}
+			return min;
+		};
 		const row = (child: IObjectTreeElement<SessionListItem>): IInboxRowOrder => ({
 			time: time(child.element),
 			matchesPriority: isSessionItem(child.element) ? matchesInboxPriority(child.element)
@@ -1019,6 +1038,9 @@ export function buildSessionsListModel(input: ISessionsListModelInput, precomput
 			priority: isSessionItem(child.element) ? getInboxPriority(child.element)
 				: isSessionGroupItem(child.element) ? Math.min(InboxNotificationPriority.Later, ...child.element.sessions.map(session => getInboxPriority(session)))
 					: InboxNotificationPriority.Later,
+			needsInputSince: isSessionItem(child.element) ? getNeedsInputSince(child.element)
+				: isSessionGroupItem(child.element) ? minNeedsInputSince(child.element.sessions)
+					: undefined,
 		});
 		return nodes.sort((a, b) => compareInboxRows(row(a), row(b), sorting, inboxPriorityOrder));
 	};
@@ -1212,6 +1234,12 @@ export function buildSessionsListModel(input: ISessionsListModelInput, precomput
 		};
 		const rendered = renderSection(pinnedSection);
 		children.push({ ...rendered, children: [...pinnedHeaderChildren, ...rendered.children ?? []] });
+	}
+
+	// Sessions waiting for the user render directly below Pinned, above Chats and the groups.
+	const needsInputSection = sections.find(s => s.id === NEEDS_INPUT_SECTION_ID);
+	if (needsInputSection) {
+		children.push(renderSection(needsInputSection));
 	}
 
 	if (pendingDraftItems.length > 0) {

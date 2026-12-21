@@ -48,9 +48,10 @@ Outside [Inbox](#inbox), each visible session has one primary placement. The fir
 1. **Archived.** Archived sessions appear only in the final section.
 2. **Pinned.** Pinning a session overrides its group without removing membership.
 3. **Custom group.** A session belongs to at most one group, at any depth. This includes quick chats and external sessions.
-4. **External.** A dedicated External section takes remaining external sessions when enabled.
-5. **Chats.** Use `ISession.isQuickChat`. Workspace and repository grouping can provide a Chats section. Editor lists can also request one for date grouping. Without that section, quick chats follow the selected grouping.
-6. **Automatic section.** Group by workspace, repository, environment, or date. Repository grouping combines the same GitHub repository across environments and falls back to workspace grouping. Environment grouping uses stable environment identity.
+4. **Needs your input.** With `sessions.list.needsInputFirst.enabled`, a session waiting for input (`SessionStatus.NeedsInput`) renders in a Needs your input section directly below Pinned, above Chats and the groups, ordered by when its oldest pending prompt started waiting, most recent first. Inbox keeps its own sections; the section reads attention without Inbox Mode.
+5. **External.** A dedicated External section takes remaining external sessions when enabled.
+6. **Chats.** Use `ISession.isQuickChat`. Workspace and repository grouping can provide a Chats section. Editor lists can also request one for date grouping. Without that section, quick chats follow the selected grouping.
+7. **Automatic section.** Group by workspace, repository, environment, or date. Repository grouping combines the same GitHub repository across environments and falls back to workspace grouping. Environment grouping uses stable environment identity.
 
 [Model tests](../workbench/contrib/sessions/test/browser/views/sessionsListModel.test.ts) cover placement, capping, and snapshot contents. [List tests](contrib/sessions/test/browser/sessionsList.test.ts) cover the resulting rows and interactions.
 
@@ -71,6 +72,7 @@ Inbox preserves session pins and archived placement. It ignores ordinary groups,
 - Reading or opening a session does not acknowledge it. New activity or notifications can return an acknowledged session to Inbox.
 - An explicit hold survives new activity until resumed. A snooze ends at its deadline or on activity, according to its kind. Neither pauses execution.
 - Without explicit triage, a working session or eligible working chat keeps the session in Working. Priority affects order within a category, not the category itself.
+- Rows waiting for input sort first and, among themselves, by when their oldest pending prompt started waiting, most recent first (`IInboxSessionAttention.needsInputSince`). Without that timestamp they keep their update order.
 
 See [attention tests](../workbench/contrib/sessions/test/browser/sessionAttentionService.test.ts) and [triage and listing tests](../workbench/contrib/sessions/test/browser/sessionsListModelService.test.ts).
 

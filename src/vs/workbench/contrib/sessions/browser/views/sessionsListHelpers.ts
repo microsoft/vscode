@@ -35,6 +35,8 @@ export const CUSTOMIZATIONS_SECTION_ID = 'customizations';
 /** Prefixes the rows of canvases pinned to the sidebar, which the Canvases section lists. */
 export const PINNED_CANVAS_SECTION_PREFIX = 'pinnedCanvas:';
 export const EXTERNAL_SESSIONS_SECTION_ID = 'external';
+/** The section that lists sessions waiting for the user's permission or review ahead of their usual group. */
+export const NEEDS_INPUT_SECTION_ID = 'needs-input';
 /** Ungrouped sessions sectioned by date share one sort order across these sections, in display order. */
 export const DATE_SECTION_IDS: readonly string[] = ['recent', 'older'];
 /** The header whose rows are the custom groups, while Group by Workspace separates groups and workspaces. */
@@ -646,21 +648,27 @@ export function groupSessionsForList(
 	labelWorkspaces?: Pick<ISessionListWorkspaces, 'getWorkspace'>,
 	matchesInboxPriority: (session: ISession) => boolean = () => false,
 	isInferredNeedsYou: (session: ISession) => boolean = () => false,
+	getNeedsInputSince: (session: ISession) => number | undefined = () => undefined,
+	needsInputSection = false,
 ): ISessionSection[] {
 	const sorted = sortSessions(sessions, sorting, getSortKey);
 
 	// Archived and explicit pins take precedence over the automatic buckets.
 	const pinned: ISession[] = [];
 	const archived: ISession[] = [];
+	const needsInput: ISession[] = [];
 	const external: ISession[] = [];
 	const quickChats: ISession[] = [];
 	const regular: ISession[] = [];
 	const hasQuickChatsSection = groupingHasQuickChatsSection(grouping, quickChatsInTimeGrouping, quickChatsSection);
+	const showNeedsInputSection = needsInputSection && grouping !== SessionsGrouping.Inbox;
 	for (const session of sorted) {
 		if (session.isArchived.get()) {
 			archived.push(session);
 		} else if (isSessionPinned(session)) {
 			pinned.push(session);
+		} else if (showNeedsInputSection && session.status.get() === SessionStatus.NeedsInput) {
+			needsInput.push(session);
 		} else if (grouping !== SessionsGrouping.Inbox && groupExternalSessions && session.isExternal?.get()) {
 			external.push(session);
 		} else if (hasQuickChatsSection && isQuickChatSession(session)) {
@@ -675,6 +683,18 @@ export function groupSessionsForList(
 		sections.push({ id: 'pinned', label: localize('pinned', "Pinned"), sessions: pinned });
 	}
 
+	// Sessions waiting for the user render directly below Pinned (above Chats
+	// and the workspace/repository groups), ordered by when their pending
+	// prompt started waiting, newest first.
+	if (needsInput.length > 0) {
+		const time = getSortKey ?? defaultSortKey;
+		sections.push({
+			id: NEEDS_INPUT_SECTION_ID,
+			label: localize('needsInputSection', "Needs your input"),
+			sessions: needsInput.sort((a, b) => (getNeedsInputSince(b) ?? time(b, sorting)) - (getNeedsInputSince(a) ?? time(a, sorting))),
+		});
+	}
+
 	// Quick chats render as a single "Chats" entry directly below Pinned (above
 	// the workspace/repository groups).
 	if (quickChats.length > 0) {
@@ -685,7 +705,7 @@ export function groupSessionsForList(
 		if (grouping === SessionsGrouping.Workspace && workspaces) {
 			return groupByWorkspaces(regular, workspaces);
 		} else if (grouping === SessionsGrouping.Inbox) {
-			return groupByInboxSection(regular, sorting, getInboxSection, getInboxPriority, inboxPriorityOrder, matchesInboxPriority, isInferredNeedsYou);
+			return groupByInboxSection(regular, sorting, getInboxSection, getInboxPriority, inboxPriorityOrder, matchesInboxPriority, isInferredNeedsYou, getNeedsInputSince);
 		} else if (grouping === SessionsGrouping.Workspace) {
 			return groupByWorkspace(regular, listedWorkspaces, labelWorkspaces);
 		} else if (grouping === SessionsGrouping.Repository) {
@@ -728,11 +748,14 @@ export interface IInboxRowOrder {
 	/** A decision model inferred that a session that would otherwise wait for later needs the user: a tier of its own, below notifications. */
 	readonly inferredNeedsYou: boolean;
 	readonly time: number;
+	/** Epoch ms at which the oldest pending prompt of a row waiting for input started waiting. */
+	readonly needsInputSince?: number;
 }
 
 /**
- * Orders Inbox rows, newest first. Rows waiting for input always sort first. Sorted by update time with
- * {@link InboxPriorityOrder.HeadStart}, any other higher priority counts as extra recency; otherwise it always sorts first.
+ * Orders Inbox rows, newest first. Rows waiting for input always sort first and, among themselves, by when their
+ * oldest pending prompt started waiting, newest first. Sorted by update time with {@link InboxPriorityOrder.HeadStart},
+ * any other higher priority counts as extra recency; otherwise it always sorts first.
  * Shared by session rows and comparison groups so they cannot disagree.
  */
 export function compareInboxRows(a: IInboxRowOrder, b: IInboxRowOrder, sorting: SessionsSorting, priorityOrder: InboxPriorityOrder): number {
@@ -742,9 +765,17 @@ export function compareInboxRows(a: IInboxRowOrder, b: IInboxRowOrder, sorting: 
 	}
 	if (sorting === SessionsSorting.Updated && priorityOrder === InboxPriorityOrder.HeadStart) {
 		return Number(b.needsInput) - Number(a.needsInput)
+			|| compareNeedsInputSince(a, b)
 			|| (b.time + inboxHeadStart(b)) - (a.time + inboxHeadStart(a));
 	}
-	return a.priority - b.priority || Number(isInferredLater(b)) - Number(isInferredLater(a)) || b.time - a.time;
+	return a.priority - b.priority || Number(isInferredLater(b)) - Number(isInferredLater(a)) || compareNeedsInputSince(a, b) || b.time - a.time;
+}
+
+/** Orders two rows that both wait for input by when their oldest pending prompt started waiting, newest first. */
+function compareNeedsInputSince(a: IInboxRowOrder, b: IInboxRowOrder): number {
+	return a.needsInput && b.needsInput
+		? (b.needsInputSince ?? b.time) - (a.needsInputSince ?? a.time)
+		: 0;
 }
 
 function isInferredLater(row: IInboxRowOrder): boolean {
@@ -756,14 +787,14 @@ function inboxHeadStart(row: IInboxRowOrder): number {
 }
 
 /** Buckets sessions into the Inbox sections the list renders, classifying each session once. */
-function groupByInboxSection(sessions: ISession[], sorting: SessionsSorting, getInboxSection: (session: ISession) => SessionInboxSection, getInboxPriority: (session: ISession) => InboxNotificationPriority, priorityOrder: InboxPriorityOrder, matchesInboxPriority: (session: ISession) => boolean, isInferredNeedsYou: (session: ISession) => boolean): ISessionSection[] {
+function groupByInboxSection(sessions: ISession[], sorting: SessionsSorting, getInboxSection: (session: ISession) => SessionInboxSection, getInboxPriority: (session: ISession) => InboxNotificationPriority, priorityOrder: InboxPriorityOrder, matchesInboxPriority: (session: ISession) => boolean, isInferredNeedsYou: (session: ISession) => boolean, getNeedsInputSince: (session: ISession) => number | undefined): ISessionSection[] {
 	const buckets = new Map<SessionInboxSection, ISession[]>(sessionInboxSections.map(id => [id, []]));
 	const rows = new Map<ISession, IInboxRowOrder>();
 	for (const session of sessions) {
 		const bucket = buckets.get(getInboxSection(session));
 		if (bucket) {
 			bucket.push(session);
-			rows.set(session, { matchesPriority: matchesInboxPriority(session), needsInput: session.status.get() === SessionStatus.NeedsInput, priority: getInboxPriority(session), inferredNeedsYou: isInferredNeedsYou(session), time: defaultSortKey(session, sorting) });
+			rows.set(session, { matchesPriority: matchesInboxPriority(session), needsInput: session.status.get() === SessionStatus.NeedsInput, priority: getInboxPriority(session), inferredNeedsYou: isInferredNeedsYou(session), time: defaultSortKey(session, sorting), needsInputSince: getNeedsInputSince(session) });
 		}
 	}
 	return sessionInboxSections.map(id => ({
@@ -780,6 +811,8 @@ export interface IInboxPlacement {
 	readonly matchesPriority: boolean;
 	readonly inferredNeedsYou: boolean;
 	readonly updatedAt: number;
+	/** Epoch ms at which the session's oldest pending prompt started waiting, when it waits for input. */
+	readonly needsInputSince?: number;
 }
 
 export function inboxPlacementsEqual(a: ReadonlyMap<string, IInboxPlacement>, b: ReadonlyMap<string, IInboxPlacement>): boolean {
@@ -788,7 +821,7 @@ export function inboxPlacementsEqual(a: ReadonlyMap<string, IInboxPlacement>, b:
 	}
 	for (const [id, placement] of a) {
 		const other = b.get(id);
-		if (!other || other.section !== placement.section || other.priority !== placement.priority || other.matchesPriority !== placement.matchesPriority || other.inferredNeedsYou !== placement.inferredNeedsYou || other.updatedAt !== placement.updatedAt) {
+		if (!other || other.section !== placement.section || other.priority !== placement.priority || other.matchesPriority !== placement.matchesPriority || other.inferredNeedsYou !== placement.inferredNeedsYou || other.updatedAt !== placement.updatedAt || other.needsInputSince !== placement.needsInputSince) {
 			return false;
 		}
 	}

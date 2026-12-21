@@ -582,6 +582,27 @@ suite('SessionAttentionService', () => {
 		});
 	});
 
+	test('exposes when a session waiting for input started waiting, from its oldest pending prompt', () => {
+		const session = createSession('input', SessionStatus.NeedsInput);
+		const fixture = createFixture([session]);
+		const first = session.chats.get()[0];
+		const second = upcastPartial<IChat>({ resource: URI.parse('test:///chat/second'), status: observableValue('second.status', SessionStatus.NeedsInput) });
+		(session.chats as ISettableObservable<readonly IChat[]>).set([first, second], undefined);
+		store.add(fixture.service.acquireSessionAttention());
+		const since = () => fixture.service.sessionAttention.get().get('input')?.needsInputSince;
+		const withoutModel = since();
+		fixture.chat.setRequests(first.resource, [pendingRequest('new', [question('new')], 20)]);
+		const newest = since();
+		fixture.chat.setRequests(second.resource, [pendingRequest('old', [question('old')], 10)]);
+		const oldest = since();
+		fixture.chat.setRequests(second.resource, []);
+		const remaining = since();
+		(session.lastTurnEnd as ISettableObservable<Date | undefined>).set(new Date(150), undefined);
+		fixture.chat.setRequests(first.resource, []);
+		const withoutPrompt = since();
+		assert.deepStrictEqual({ withoutModel, newest, oldest, remaining, withoutPrompt }, { withoutModel: 100, newest: 20, oldest: 10, remaining: 20, withoutPrompt: 150 });
+	});
+
 	test('PR attention tracks CI, drafts, Copilot review identities, merging and new completions', () => {
 		const session = createSession('pr', SessionStatus.Completed, 100, [{ number: 42 }]);
 		const fixture = createFixture([session]);
