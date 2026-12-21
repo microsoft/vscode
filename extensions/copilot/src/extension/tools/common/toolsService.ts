@@ -296,7 +296,7 @@ export abstract class BaseToolsService extends Disposable implements IToolsServi
 
 	private readonly ajv = new Ajv({ coerceTypes: true });
 	private didWarnAboutValidationError?: Set<string>;
-	private readonly schemaCache = new LRUCache<ValidateFunction>(16);
+	private readonly schemaCache = new LRUCache<{ readonly schema: object; readonly fn: ValidateFunction }>(16);
 
 	protected readonly _modelSpecificTools = new ObservableMap</* tool name */string, { definition: vscode.LanguageModelToolDefinition; tool: ICopilotModelSpecificTool<unknown> }>();
 	public get modelSpecificTools() {
@@ -339,8 +339,12 @@ export abstract class BaseToolsService extends Disposable implements IToolsServi
 			return { inputObj: inputObj };
 		}
 
-		let fn = this.schemaCache.get(tool.name);
+		const cached = this.schemaCache.get(tool.name);
+		let fn = cached?.schema === tool.inputSchema ? cached.fn : undefined;
 		if (fn === undefined) {
+			if (cached) {
+				this.ajv.removeSchema(cached.schema);
+			}
 			try {
 				fn = this.ajv.compile(tool.inputSchema);
 			} catch (e) {
@@ -353,7 +357,7 @@ export abstract class BaseToolsService extends Disposable implements IToolsServi
 				return { inputObj };
 			}
 
-			this.schemaCache.put(tool.name, fn);
+			this.schemaCache.put(tool.name, { schema: tool.inputSchema, fn });
 		}
 
 		return ajvValidateForTool(tool.name, fn, inputObj);

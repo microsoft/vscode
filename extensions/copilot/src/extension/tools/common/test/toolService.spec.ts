@@ -3,7 +3,8 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { beforeEach, describe, expect, test } from 'vitest';
+import Ajv from 'ajv';
+import { beforeEach, describe, expect, test, vi } from 'vitest';
 import type * as vscode from 'vscode';
 import { TestLogService } from '../../../../platform/testing/common/testLogService';
 import { NullToolsService } from '../toolsService';
@@ -406,6 +407,106 @@ describe('Tool Service', () => {
 			const result = toolsService.validateToolInput('indexTool', huge);
 			expect(result).toMatchObject({
 				error: expect.stringContaining('ERROR: Your input to the tool was invalid')
+			});
+		});
+		describe('when a tool\'s schema changes', () => {
+			function setTool(name: string, inputSchema: object | undefined) {
+				const tools = toolsService.tools as vscode.LanguageModelToolInformation[];
+				const index = tools.findIndex(t => t.name === name);
+				const tool: vscode.LanguageModelToolInformation = { name, description: name, inputSchema, tags: [], source: undefined };
+				if (index === -1) {
+					tools.push(tool);
+				} else {
+					tools[index] = tool;
+				}
+			}
+
+			const v1 = () => ({ type: 'object', properties: { path: { type: 'string' } }, required: ['path'], additionalProperties: false });
+			const v2 = () => ({ type: 'object', properties: { uri: { type: 'string' } }, required: ['uri'], additionalProperties: false });
+
+			test('should validate against the new schema', () => {
+				setTool('mcpTool', v1());
+				expect(toolsService.validateToolInput('mcpTool', '{"path": "a.txt"}')).toEqual({ inputObj: { path: 'a.txt' } });
+
+				setTool('mcpTool', v2());
+				expect(toolsService.validateToolInput('mcpTool', '{"uri": "file:///a.txt"}')).toEqual({ inputObj: { uri: 'file:///a.txt' } });
+				expect(toolsService.validateToolInput('mcpTool', '{"path": "a.txt"}')).toMatchObject({
+					error: expect.stringContaining('ERROR: Your input to the tool was invalid')
+				});
+			});
+
+			test('should go back to the old schema when it returns', () => {
+				setTool('mcpTool', v1());
+				toolsService.validateToolInput('mcpTool', '{"path": "a.txt"}');
+				setTool('mcpTool', v2());
+				toolsService.validateToolInput('mcpTool', '{"uri": "file:///a.txt"}');
+				setTool('mcpTool', v1());
+				expect(toolsService.validateToolInput('mcpTool', '{"path": "a.txt"}')).toEqual({ inputObj: { path: 'a.txt' } });
+			});
+
+			test('should replace a schema that keeps the same $id', () => {
+				setTool('mcpTool', { $id: 'urn:test:mcpTool', ...v1() });
+				toolsService.validateToolInput('mcpTool', '{"path": "a.txt"}');
+
+				setTool('mcpTool', { $id: 'urn:test:mcpTool', ...v2() });
+				expect(toolsService.validateToolInput('mcpTool', '{"uri": "file:///a.txt"}')).toEqual({ inputObj: { uri: 'file:///a.txt' } });
+				expect(toolsService.validateToolInput('mcpTool', '{"path": "a.txt"}')).toMatchObject({
+					error: expect.stringContaining('ERROR: Your input to the tool was invalid')
+				});
+			});
+
+			test('should not validate when the new schema does not compile, and recover once it does', () => {
+				setTool('mcpTool', v1());
+				toolsService.validateToolInput('mcpTool', '{"path": "a.txt"}');
+
+				setTool('mcpTool', { type: 'not-a-type' });
+				expect(toolsService.validateToolInput('mcpTool', '{"anything": 1}')).toEqual({ inputObj: { anything: 1 } });
+
+				setTool('mcpTool', v2());
+				expect(toolsService.validateToolInput('mcpTool', '{"path": "a.txt"}')).toMatchObject({
+					error: expect.stringContaining('ERROR: Your input to the tool was invalid')
+				});
+			});
+
+			test('should accept any input when the new version has no schema', () => {
+				setTool('mcpTool', v1());
+				toolsService.validateToolInput('mcpTool', '{"path": "a.txt"}');
+
+				setTool('mcpTool', undefined);
+				expect(toolsService.validateToolInput('mcpTool', '{"other": true}')).toEqual({ inputObj: { other: true } });
+			});
+
+			test('should release the old compiled schema when the schema changes', () => {
+				const removeSchema = vi.spyOn(Ajv.prototype, 'removeSchema');
+				try {
+					const first = v1();
+					setTool('mcpTool', first);
+					toolsService.validateToolInput('mcpTool', '{"path": "a.txt"}');
+					toolsService.validateToolInput('mcpTool', '{"path": "b.txt"}');
+					expect(removeSchema).not.toHaveBeenCalled();
+
+					setTool('mcpTool', v2());
+					toolsService.validateToolInput('mcpTool', '{"uri": "file:///a.txt"}');
+					expect(removeSchema).toHaveBeenCalledExactlyOnceWith(first);
+				} finally {
+					removeSchema.mockRestore();
+				}
+			});
+
+			test('should compile an unchanged schema only once', () => {
+				const compile = vi.spyOn(Ajv.prototype, 'compile');
+				try {
+					setTool('mcpTool', v1());
+					toolsService.validateToolInput('mcpTool', '{"path": "a.txt"}');
+					toolsService.validateToolInput('mcpTool', '{"path": "b.txt"}');
+					expect(compile).toHaveBeenCalledTimes(1);
+
+					setTool('mcpTool', v2());
+					toolsService.validateToolInput('mcpTool', '{"uri": "file:///a.txt"}');
+					expect(compile).toHaveBeenCalledTimes(2);
+				} finally {
+					compile.mockRestore();
+				}
 			});
 		});
 	});
