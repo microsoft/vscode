@@ -15,7 +15,6 @@ import { Status } from '../api/git.constants';
 import { AutoFetcher } from '../autofetch';
 import { eventToPromise, pathEquals } from '../util';
 import { Git, findGit } from '../git';
-import { Repository as GitRepository } from '../repository';
 import { GitIgnoreDecorationProvider } from '../decorationProvider';
 import type { GitExtensionImpl } from '../api/extension';
 import type { Model } from '../model';
@@ -686,28 +685,34 @@ suite('git smoke test', function () {
 		const previous = config.inspect<boolean | 'all'>('autofetch')?.globalValue;
 		const repositoryPath = await fs.promises.realpath(await fs.promises.mkdtemp(path.join(os.tmpdir(), 'git-smoke-')));
 		const sandbox = sinon.createSandbox();
+		const changesAtFetch = Promise.withResolvers<string[]>();
+		// On Windows, the test and extension can load separate copies of the Repository class.
+		const listener = model.onDidOpenRepository(repository => {
+			if (!pathEquals(repository.root, repositoryPath)) {
+				return;
+			}
+
+			sandbox.stub(repository, 'whenIdleAndFocused').resolves();
+			sandbox.stub(repository, 'fetchDefault').callsFake(async () => {
+				changesAtFetch.resolve(repository.workingTreeChanges.map(r => path.basename(r.resourceUri.fsPath)));
+			});
+		});
 		try {
 			await model.git.exec(repositoryPath, ['init', '-b', 'main']);
 			await fs.promises.writeFile(path.join(repositoryPath, 'untracked.txt'), 'new');
+			sandbox.stub(model.getRepository(cwd)!, 'fetchDefault').resolves();
 			await config.update('autofetch', true, ConfigurationTarget.Global);
 
-			// Model an idle, focused window even when the test host is in the background.
-			sandbox.stub(GitRepository.prototype, 'whenIdleAndFocused').resolves();
-			const changesAtFetch = Promise.withResolvers<string[]>();
-			sandbox.stub(GitRepository.prototype, 'fetchDefault').callsFake(async function (this: GitRepository) {
-				if (pathEquals(this.root, repositoryPath)) {
-					changesAtFetch.resolve(this.workingTreeChanges.map(r => path.basename(r.resourceUri.fsPath)));
-				}
-			});
-
-			await git.openRepository(Uri.file(repositoryPath));
-			assert.deepStrictEqual(await changesAtFetch.promise, ['untracked.txt']);
+			assert.ok(await git.openRepository(Uri.file(repositoryPath)));
+			const timeout = setTimeout(() => changesAtFetch.reject(new Error('Timed out waiting for autofetch')), 10000);
+			assert.deepStrictEqual(await changesAtFetch.promise.finally(() => clearTimeout(timeout)), ['untracked.txt']);
 		} finally {
-			sandbox.restore();
+			listener.dispose();
 			const repository = model.getRepository(repositoryPath);
 			if (repository) {
 				model.close(repository);
 			}
+			sandbox.restore();
 			await config.update('autofetch', previous, ConfigurationTarget.Global);
 			await fs.promises.rm(repositoryPath, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
 		}
