@@ -410,6 +410,21 @@ suite('changesetUri', () => {
 		});
 	});
 
+	test('lists the Uncommitted changes of repositories inside the folders of a chat without Git state of its own, after its checkpoints so its default does not change', () => {
+		const defaultChatUri = buildDefaultChatUri(sessionUri);
+		const sessionCatalogue = buildDefaultChangesetCatalog(sessionUri, false, false, state());
+		const project = (hasNestedRepositories: boolean) => {
+			const changesets = resolveChatChangesetCatalogue(defaultChatUri, buildDefaultChangesetCatalog(defaultChatUri, true, false, state(), defaultChatUri, undefined, undefined, hasNestedRepositories), sessionCatalogue, defaultChatUri)
+				?.map(({ changeset }) => changeset) ?? [];
+			return { kinds: changesets.map(changeset => changeset.changeKind), defaultKind: selectDefaultChangeset(changesets)?.changeKind };
+		};
+
+		assert.deepStrictEqual({ withRepositoriesInside: project(true), without: project(false) }, {
+			withRepositoriesInside: { kinds: [ChangesetKind.Session, ChangesetKind.Turn, ChangesetKind.Uncommitted], defaultKind: ChangesetKind.Session },
+			without: { kinds: [ChangesetKind.Session, ChangesetKind.Turn], defaultKind: ChangesetKind.Session },
+		});
+	});
+
 	test('allows chat catalogues to share the session branch changeset without sharing chat-scoped changesets', () => {
 		const peerChatUri = buildChatUri(sessionUri, 'peer');
 		const readyState = {

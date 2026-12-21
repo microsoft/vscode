@@ -6,7 +6,8 @@
 import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { ISpotlightStep } from '../../../../../workbench/contrib/onboarding/browser/spotlight/spotlightTypes.js';
-import { GetStartedItemId } from '../../common/getStartedChecklist.js';
+import { AgentsWindowGetStartedTour } from '../../../../../workbench/contrib/chat/common/onboarding/agentsWindowTryouts.js';
+import { GET_STARTED_ITEM_IDS, GetStartedItemId } from '../../common/getStartedChecklist.js';
 import { createGetStartedTourSteps, IGetStartedTourContext, IGetStartedTourNavigation } from '../../browser/getStartedTours.js';
 
 suite('GetStartedTours', () => {
@@ -135,5 +136,10 @@ suite('GetStartedTours', () => {
 				'createAutomation: showAutomations, advancesOnClick, interactive',
 			],
 		});
+	});
+
+	test('tryouts from the editor window name items of the checklist', () => {
+		// The editor window cannot import the Agents window, so its tryouts repeat these IDs
+		assert.deepStrictEqual(Object.values(AgentsWindowGetStartedTour).filter(item => !(GET_STARTED_ITEM_IDS as readonly string[]).includes(item)), []);
 	});
 });

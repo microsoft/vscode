@@ -1,4 +1,5 @@
 webview-out
+.screenshots
 
 # Legacy output folders before #349698.
 /chat-webview-out

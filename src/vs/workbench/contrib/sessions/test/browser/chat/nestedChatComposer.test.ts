@@ -25,7 +25,9 @@ import { IConfigurationService } from '../../../../../../platform/configuration/
 import { TestConfigurationService } from '../../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { createFileSystemProviderError, FileSystemProviderErrorCode } from '../../../../../../platform/files/common/files.js';
 import { IActionWidgetService } from '../../../../../../platform/actionWidget/browser/actionWidget.js';
-import { ActionListItemKind, IActionListDelegate, IActionListItem, IActionListOptions } from '../../../../../../platform/actionWidget/browser/actionList.js';
+import { ActionListItemKind, ActionListWidget, IActionListDelegate, IActionListItem, IActionListOptions } from '../../../../../../platform/actionWidget/browser/actionList.js';
+import { IOpenerService } from '../../../../../../platform/opener/common/opener.js';
+import { NullOpenerService } from '../../../../../../platform/opener/test/common/nullOpenerService.js';
 import { TestInstantiationService } from '../../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { ILabelService } from '../../../../../../platform/label/common/label.js';
 import { IHoverService } from '../../../../../../platform/hover/browser/hover.js';
@@ -61,20 +63,25 @@ suite('Sessions - New Nested Session composer', () => {
 		};
 	}
 
-	/** Picks the list entry whose label matches, the way a user does in the action widget. */
-	function createControls(value: IObservable<INestedChatWorkspaceSupport | undefined>, folderInfo: INestedChatFolderInfo = git, host: Partial<Pick<INestedChatWorkspaceHost, 'describeFolder' | 'describeNoWorkspace' | 'folderExists' | 'resolveFolder'>> & { recentFolders?: readonly URI[] } = {}) {
+	/** Picks the list entry whose label matches, the way a user does in the action widget; with `realList`, shows the entries in a real action list instead. */
+	function createControls(value: IObservable<INestedChatWorkspaceSupport | undefined>, folderInfo: INestedChatFolderInfo = git, host: Partial<Pick<INestedChatWorkspaceHost, 'describeFolder' | 'describeNoWorkspace' | 'folderExists' | 'resolveFolder' | 'sessionWorkspace'>> & { chatFolders?: readonly URI[]; recentFolders?: readonly URI[]; realList?: boolean } = {}) {
 		let pick: string | undefined;
 		const shown: string[][] = [];
+		const updates: string[][] = [];
 		const accessibilityProviderKeys: string[][] = [];
 		const lists: { rows: string[]; icons: (string | undefined)[]; options: { className: string | undefined; inlineDescription: boolean | undefined } }[] = [];
+		let realList: { focusRow(label: string): void; focusedRow(): string | undefined; update(items: readonly IActionListItem<unknown>[]): void } | undefined;
 		const instantiationService = store.add(new TestInstantiationService());
 		const hoverDelegate: IHoverDelegate = { placement: 'element', delay: 500, showHover: () => undefined };
 		const hovers = new Map<HTMLElement, { delegate: IHoverDelegate; content: IManagedHoverContentOrFactory }>();
 		instantiationService.stub(IActionWidgetService, {
 			isVisible: false,
 			hide: () => { },
-			updateItems: () => { },
-			show: <T>(_user: string, _supportsPreview: boolean, items: readonly IActionListItem<T>[], delegate: IActionListDelegate<T>, _anchor: HTMLElement, _container: HTMLElement | undefined, _actionBarActions: unknown, accessibilityProvider: object | undefined, listOptions?: IActionListOptions) => {
+			updateItems: <T>(items: readonly IActionListItem<T>[]) => {
+				updates.push(items.map(item => item.kind === ActionListItemKind.Separator ? '---' : item.label ?? ''));
+				realList?.update(items);
+			},
+			show: <T>(user: string, supportsPreview: boolean, items: readonly IActionListItem<T>[], delegate: IActionListDelegate<T>, _anchor: HTMLElement, _container: HTMLElement | undefined, _actionBarActions: unknown, accessibilityProvider: object | undefined, listOptions?: IActionListOptions) => {
 				accessibilityProviderKeys.push(Object.keys(accessibilityProvider ?? {}));
 				shown.push(items.map(item => item.label ?? ''));
 				lists.push({
@@ -82,12 +89,32 @@ suite('Sessions - New Nested Session composer', () => {
 					icons: items.map(item => item.group?.icon?.id),
 					options: { className: listOptions?.className, inlineDescription: listOptions?.inlineDescription },
 				});
+				if (host.realList) {
+					const widget = store.add(instantiationService.createInstance(ActionListWidget<T>, user, supportsPreview, items, delegate, undefined, listOptions));
+					const wrapper = mainWindow.document.body.appendChild(mainWindow.document.createElement('div'));
+					wrapper.classList.add('action-widget');
+					wrapper.append(widget.domNode);
+					store.add(toDisposable(() => wrapper.remove()));
+					widget.layout(400, 400);
+					widget.domNode.querySelector<HTMLElement>('.monaco-list')?.focus();
+					realList = {
+						focusRow: label => {
+							for (let i = 0; i < items.length && widget.getFocusedElement()?.label !== label; i++) {
+								widget.focusNext();
+							}
+						},
+						focusedRow: () => widget.getFocusedElement()?.label,
+						update: updated => widget.updateItems(updated as readonly IActionListItem<T>[]),
+					};
+					return;
+				}
 				const item = items.find(candidate => candidate.label === pick);
 				if (item?.item) {
 					delegate.onSelect(item.item);
 				}
 			},
 		} as Partial<IActionWidgetService>);
+		instantiationService.set(IOpenerService, NullOpenerService);
 		instantiationService.stub(IMenuService, { getMenuActions: () => [] });
 		instantiationService.stub(IContextKeyService, new MockContextKeyService());
 		instantiationService.stub(IKeybindingService, new MockKeybindingService());
@@ -113,9 +140,10 @@ suite('Sessions - New Nested Session composer', () => {
 			support: value,
 			resolveFolder: host.resolveFolder ?? (async () => folderInfo),
 			getBranches: async () => ['main', 'release'],
-			getFolderSources: () => ({ recentFolders: host.recentFolders ?? [URI.file('/recent')], canOpenLocalFolder: true }),
+			getFolderSources: () => ({ chatFolders: host.chatFolders ?? [], recentFolders: host.recentFolders ?? [URI.file('/recent')], canOpenLocalFolder: true }),
 			describeNoWorkspace: host.describeNoWorkspace ?? (() => getNoWorkspaceChoicePresentation(undefined)),
 			describeFolder: host.describeFolder ?? (() => undefined),
+			sessionWorkspace: host.sessionWorkspace,
 			folderExists: host.folderExists ?? (async () => true),
 			openLocalFolder: async () => URI.file('/opened'),
 		}));
@@ -125,7 +153,9 @@ suite('Sessions - New Nested Session composer', () => {
 		const repositoryControls = store.add(controls.renderRepositoryControls(repositoryContainer, hoverDelegate));
 		const trigger = () => row.querySelector<HTMLElement>('.nested-chat-folder-picker .action-label')!;
 		return {
-			controls, shown, lists, accessibilityProviderKeys, trigger,
+			controls, shown, updates, lists, accessibilityProviderKeys, trigger,
+			focusRow: (label: string) => realList!.focusRow(label),
+			focusedRow: () => realList!.focusedRow(),
 			tooltip() {
 				const content = hovers.get(trigger().closest<HTMLElement>('.action-item')!)?.content;
 				const resolved = typeof content === 'function' ? content() : content;
@@ -198,15 +228,84 @@ suite('Sessions - New Nested Session composer', () => {
 		});
 	});
 
-	test('lists the session folder, recent folders and Chat like New Session', async () => {
-		const recentFolders = ['a', 'repo', 'b', 'c', 'd', 'e', 'f'].map(name => URI.file(`/work/${name}`));
-		const h = createControls(constObservable(support(URI.file('/work/repo'))), git, { recentFolders, describeFolder: folder => folder.path === '/work/a' ? { label: 'a [host]', description: '/work' } : undefined });
+	test('lists the session folder, the nested chats\' folders, recent folders and Chat like New Session, each folder once', async () => {
+		const recentFolders = ['a', 'repo', 'b', 'c', 'd', 'e', 'f', 'g'].map(name => URI.file(`/work/${name}`));
+		const chatFolders = ['wt', 'repo', 'b', 'wt'].map(name => URI.file(`/work/${name}`));
+		const h = createControls(constObservable(support(URI.file('/work/repo'))), git, { chatFolders, recentFolders, describeFolder: folder => folder.path === '/work/a' ? { label: 'a [host]', description: '/work' } : undefined });
 		await h.pickFolder('nothing');
 		assert.deepStrictEqual(h.lists, [{
-			icons: ['folder', 'folder', 'folder', 'folder', 'folder', 'folder', 'comment', undefined, 'folder-opened', 'folder-opened'],
-			rows: ['repo · /work', 'a [host] · /work', 'b · /work', 'c · /work', 'd · /work', 'e · /work', 'Chat · Start without a backing workspace', '---', 'Browse...', 'Open Folder...'],
+			icons: ['folder', 'folder', 'folder', 'folder', 'folder', 'folder', 'folder', 'folder', 'comment', undefined, 'folder-opened', 'folder-opened'],
+			rows: ['repo · /work', 'wt · /work', 'b · /work', 'a [host] · /work', 'c · /work', 'd · /work', 'e · /work', 'f · /work', 'Chat · Start without a backing workspace', '---', 'Browse...', 'Open Folder...'],
 			options: { className: 'sessions-new-chat-picker-list', inlineDescription: true },
 		}]);
+	});
+
+	test('drops the folders of nested sessions that no longer exist from the open picker, and keeps those it can\'t check', async () => {
+		const [gone, cannotTell, kept] = ['gone', 'cannotTell', 'kept'].map(name => URI.file(`/work/${name}`));
+		const checked: string[] = [];
+		const h = createControls(constObservable(support(URI.file('/work/repo'))), git, {
+			chatFolders: [gone, cannotTell, URI.file('/work/repo'), kept],
+			recentFolders: [gone, URI.file('/work/recent')],
+			folderExists: async folder => {
+				checked.push(folder.path);
+				return folder.path === '/work/gone' ? false : folder.path === '/work/cannotTell' ? undefined : true;
+			},
+		});
+		await new Promise(resolve => setTimeout(resolve, 0));
+		checked.length = 0;
+		await h.pickFolder('nothing');
+		const firstChecks = [...checked];
+		await h.pickFolder('nothing');
+		assert.deepStrictEqual({ shown: h.shown, updates: h.updates, firstChecks, recheckedOnReopen: checked.slice(firstChecks.length) }, {
+			shown: [
+				['repo', 'gone', 'cannotTell', 'kept', 'recent', 'Chat', '', 'Browse...', 'Open Folder...'],
+				['repo', 'cannotTell', 'kept', 'recent', 'Chat', '', 'Browse...', 'Open Folder...'],
+			],
+			updates: [['repo', 'cannotTell', 'kept', 'recent', 'Chat', '---', 'Browse...', 'Open Folder...']],
+			firstChecks: ['/work/gone', '/work/cannotTell', '/work/kept'],
+			recheckedOnReopen: ['/work/cannotTell', '/work/kept'],
+		});
+	});
+
+	test('keeps the row the user moved to focused when the open picker drops a missing folder', async () => {
+		let answerGone: ((exists: boolean) => void) | undefined;
+		const h = createControls(constObservable(support(URI.file('/work/repo'))), git, {
+			realList: true,
+			chatFolders: [URI.file('/work/gone'), URI.file('/work/kept')],
+			recentFolders: [URI.file('/work/recent')],
+			folderExists: folder => folder.path === '/work/gone' ? new Promise(resolve => { answerGone = resolve; }) : Promise.resolve(true),
+		});
+		await new Promise(resolve => setTimeout(resolve, 0));
+		h.trigger().click();
+		h.focusRow('kept');
+		const beforeCheck = h.focusedRow();
+		answerGone!(false);
+		await new Promise(resolve => setTimeout(resolve, 0));
+		assert.deepStrictEqual({ beforeCheck, updates: h.updates, afterCheck: h.focusedRow() }, {
+			beforeCheck: 'kept',
+			updates: [['repo', 'kept', 'recent', 'Chat', '---', 'Browse...', 'Open Folder...']],
+			afterCheck: 'kept',
+		});
+	});
+
+	test('the default of a session created in a workspace reads as the workspace, which the chat works in when kept', async () => {
+		const h = createControls(constObservable(support(URI.file('/work/api'))), git, {
+			recentFolders: [URI.file('/work/web'), URI.file('/work/tools')],
+			sessionWorkspace: constObservable({ label: 'Product', description: 'api, web', icon: Codicon.rocket }),
+		});
+		await new Promise(resolve => setTimeout(resolve, 0));
+		const trigger = () => {
+			const workspace = h.controls.getWorkspace();
+			return { label: h.state().folder, icon: h.trigger().querySelector('.codicon')?.classList.contains(`codicon-${Codicon.rocket.id}`), ariaLabel: h.trigger().getAttribute('aria-label'), workspace: workspace?.kind === 'folder' ? `${workspace.isolation} ${workspace.folder.path}` : workspace };
+		};
+		const asWorkspace = trigger();
+		await h.pickFolder('web');
+		const otherFolder = trigger();
+		assert.deepStrictEqual({ asWorkspace, list: { rows: h.lists[0].rows.slice(0, 3), icons: h.lists[0].icons.slice(0, 3) }, otherFolder }, {
+			asWorkspace: { label: 'Product', icon: true, ariaLabel: 'Pick Folder for the Nested Session, Product', workspace: undefined },
+			list: { rows: ['Product · api, web', 'web · /work', 'tools · /work'], icons: [Codicon.rocket.id, 'folder', 'folder'] },
+			otherFolder: { label: 'web', icon: false, ariaLabel: 'Pick Folder for the Nested Session, web', workspace: 'folder /work/web' },
+		});
 	});
 
 	test('leaves the row\'s accessible label to the action list so the worktree note is announced', async () => {
@@ -368,7 +467,7 @@ suite('Sessions - New Nested Session composer', () => {
 			support: value,
 			resolveFolder: async () => { resolves++; return git; },
 			getBranches: async () => [],
-			getFolderSources: () => ({ recentFolders: [], canOpenLocalFolder: false }),
+			getFolderSources: () => ({ chatFolders: [], recentFolders: [], canOpenLocalFolder: false }),
 			describeNoWorkspace: () => getNoWorkspaceChoicePresentation(undefined),
 			describeFolder: () => undefined,
 			folderExists: async () => true,
@@ -392,7 +491,7 @@ suite('Sessions - New Nested Session composer', () => {
 			support: value,
 			resolveFolder: async () => { resolves++; return info; },
 			getBranches: async () => [],
-			getFolderSources: () => ({ recentFolders: [], canOpenLocalFolder: false }),
+			getFolderSources: () => ({ chatFolders: [], recentFolders: [], canOpenLocalFolder: false }),
 			describeNoWorkspace: () => getNoWorkspaceChoicePresentation(undefined),
 			describeFolder: () => undefined,
 			folderExists: async () => true,
@@ -432,7 +531,7 @@ suite('Sessions - New Nested Session composer', () => {
 			support: constObservable(support(repo)),
 			resolveFolder: () => new Promise<INestedChatFolderInfo>(resolve => answers.push(() => resolve(git))),
 			getBranches: async () => [],
-			getFolderSources: () => ({ recentFolders: [], canOpenLocalFolder: false }),
+			getFolderSources: () => ({ chatFolders: [], recentFolders: [], canOpenLocalFolder: false }),
 			describeNoWorkspace: () => getNoWorkspaceChoicePresentation(undefined),
 			describeFolder: () => undefined,
 			folderExists: async () => true,

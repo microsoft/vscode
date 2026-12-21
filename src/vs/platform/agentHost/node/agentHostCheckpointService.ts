@@ -565,8 +565,8 @@ export class AgentHostCheckpointService extends Disposable implements IAgentHost
 
 	private async _adoptLegacyCheckpoints(sessionUri: URI, workingDirectory: URI, rawSessionId: string, turnIds: readonly string[]): Promise<void> {
 		const repoRoot = await this._gitService.getRepositoryRoot(workingDirectory);
-		if (!repoRoot || !this._gitService.listRefNamesWithOids) {
-			return; // non-git session (no checkpoints existed) or capability unavailable
+		if (!repoRoot) {
+			return; // non-git session (no checkpoints existed)
 		}
 		// Legacy EH checkpoint refs are `refs/sessions/<id>/checkpoints/turn/<N>`.
 		// Pass the id prefix (no glob) so git's for-each-ref prefix match returns

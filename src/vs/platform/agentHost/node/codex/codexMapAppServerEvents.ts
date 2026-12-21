@@ -19,28 +19,30 @@ import { parseCodexDelegation } from './codexDelegation.js';
 import { unwrapShellInvocation } from './codexShellCommand.js';
 import { codexInlineCommandOutput, codexRetainedCommandOutputContent } from './codexTerminalOutput.js';
 import { CodexItemToolName, codexCollabAgentToolName } from './codexToolNames.js';
-import type { AgentMessageDeltaNotification } from './protocol/generated/v2/AgentMessageDeltaNotification.js';
-import type { CommandExecutionOutputDeltaNotification } from './protocol/generated/v2/CommandExecutionOutputDeltaNotification.js';
-import type { FileChangeOutputDeltaNotification } from './protocol/generated/v2/FileChangeOutputDeltaNotification.js';
-import type { FileChangePatchUpdatedNotification } from './protocol/generated/v2/FileChangePatchUpdatedNotification.js';
-import type { FileUpdateChange } from './protocol/generated/v2/FileUpdateChange.js';
-import type { ItemCompletedNotification } from './protocol/generated/v2/ItemCompletedNotification.js';
-import type { ItemStartedNotification } from './protocol/generated/v2/ItemStartedNotification.js';
-import type { McpToolCallProgressNotification } from './protocol/generated/v2/McpToolCallProgressNotification.js';
-import type { McpToolCallResult } from './protocol/generated/v2/McpToolCallResult.js';
-import type { ReasoningSummaryPartAddedNotification } from './protocol/generated/v2/ReasoningSummaryPartAddedNotification.js';
-import type { ReasoningSummaryTextDeltaNotification } from './protocol/generated/v2/ReasoningSummaryTextDeltaNotification.js';
-import type { ReasoningTextDeltaNotification } from './protocol/generated/v2/ReasoningTextDeltaNotification.js';
-import type { ThreadTokenUsageUpdatedNotification } from './protocol/generated/v2/ThreadTokenUsageUpdatedNotification.js';
-import type { TurnCompletedNotification } from './protocol/generated/v2/TurnCompletedNotification.js';
-import type { TurnError } from './protocol/generated/v2/TurnError.js';
-import type { TurnStartedNotification } from './protocol/generated/v2/TurnStartedNotification.js';
-import type { UserInput } from './protocol/generated/v2/UserInput.js';
-import type { WebSearchAction } from './protocol/generated/v2/WebSearchAction.js';
-import type { DynamicToolCallOutputContentItem } from './protocol/generated/v2/DynamicToolCallOutputContentItem.js';
-import type { JsonValue } from './protocol/generated/serde_json/JsonValue.js';
-import type { CollabAgentTool } from './protocol/generated/v2/CollabAgentTool.js';
-import type { CollabAgentState } from './protocol/generated/v2/CollabAgentState.js';
+import type {
+	AgentMessageDeltaNotification,
+	CollabAgentState,
+	CollabAgentTool,
+	CommandExecutionOutputDeltaNotification,
+	DynamicToolCallOutputContentItem,
+	FileChangeOutputDeltaNotification,
+	FileChangePatchUpdatedNotification,
+	FileUpdateChange,
+	ItemCompletedNotification,
+	ItemStartedNotification,
+	JsonValue,
+	McpToolCallProgressNotification,
+	McpToolCallResult,
+	ReasoningSummaryPartAddedNotification,
+	ReasoningSummaryTextDeltaNotification,
+	ReasoningTextDeltaNotification,
+	ThreadTokenUsageUpdatedNotification,
+	TurnCompletedNotification,
+	TurnError,
+	TurnStartedNotification,
+	UserInput,
+	V2WebSearchAction as WebSearchAction,
+} from './protocol/generated/codexProtocol.js';
 
 /**
  * Per-session mutable state held by the mapper. Carries the bookkeeping
@@ -92,6 +94,11 @@ export interface ICodexSessionMapState {
 	 * result instead. Drained on completion and cleared per turn.
 	 */
 	readonly declinedToolCalls: Set<string>;
+	/**
+	 * The {@link declinedToolCalls} a person declined, which a server tool that keeps working without its
+	 * confirmation completes with its skip result. Drained when the call reads it and cleared per turn.
+	 */
+	readonly userDeclinedToolCalls: Set<string>;
 	/**
 	 * Assistant response actions received while a tool call is still open. Codex
 	 * can publish the following response item before the preceding tool item
@@ -172,6 +179,7 @@ export function createCodexSessionMapState(serverToolNames: ReadonlySet<string> 
 		serverToolNames,
 		mcpCustomizationIds: new Map(),
 		declinedToolCalls: new Set(),
+		userDeclinedToolCalls: new Set(),
 		deferredResponseActions: [],
 		pendingPreflight: undefined,
 		agentMessagePartCount: 0,
@@ -191,6 +199,7 @@ export function resetCodexTurnMapState(state: ICodexSessionMapState): void {
 	state.itemToToolCall.clear();
 	state.itemToReasoningPartId.clear();
 	state.declinedToolCalls.clear();
+	state.userDeclinedToolCalls.clear();
 	state.deferredResponseActions.length = 0;
 	state.pendingPreflight = undefined;
 	state.agentMessagePartCount = 0;
@@ -1077,6 +1086,30 @@ export function mapAgentMessageDelta(
 }
 
 /**
+ * A completed `plan` item (the proposed plan of Plan mode, which codex strips
+ * out of the agent message) becomes a markdown part with the item's final
+ * text. `item/plan/delta` is not streamed: codex documents that concatenated
+ * plan deltas may differ from the completed item, and a markdown part can't be
+ * replaced once emitted.
+ */
+function mapPlanItemCompleted(state: ICodexSessionMapState, turnId: string, text: string): (SessionAction | ChatAction)[] {
+	if (text.trim().length === 0) {
+		return [];
+	}
+	const separator = state.agentMessagePartCount > 0 ? '\n\n' : '';
+	state.agentMessagePartCount++;
+	return deferResponseWhileToolCallIsOpen(state, [{
+		type: ActionType.ChatResponsePart,
+		turnId,
+		part: {
+			kind: ResponsePartKind.Markdown,
+			id: generateUuid(),
+			content: separator + text,
+		},
+	}]);
+}
+
+/**
  * `item/completed` for an `agentMessage` — the part is finalized server
  * side. For Phase 2 we don't need to emit an extra action: the deltas
  * already updated the part's content. We just drop the mapping so the
@@ -1098,6 +1131,9 @@ export function mapItemCompleted(
 	if (params.item.type === 'agentMessage') {
 		state.itemToPartId.delete(params.item.id);
 		return [];
+	}
+	if (params.item.type === 'plan') {
+		return mapPlanItemCompleted(state, params.turnId, params.item.text);
 	}
 	if (params.item.type === 'reasoning') {
 		clearReasoningForItem(state, params.item.id);

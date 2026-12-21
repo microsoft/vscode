@@ -3,7 +3,6 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import 'mocha';
 import * as assert from 'assert';
 import * as fs from 'fs';
 import * as os from 'os';
@@ -11,6 +10,7 @@ import * as path from 'path';
 import { commands, extensions, LogOutputChannel, Uri, window, workspace } from 'vscode';
 import type { API, GitExtension, Repository } from '../api/git';
 import { findGit, Git } from '../git';
+import { toGitUri } from '../uri';
 
 suite('git file system provider', () => {
 	let git: Git;
@@ -32,6 +32,13 @@ suite('git file system provider', () => {
 		await exec(root, ['add', '.']);
 		await exec(root, ['commit', '-m', 'initial commit']);
 		return exec(root, ['rev-parse', 'HEAD']);
+	}
+
+	async function openRepository(root: string): Promise<void> {
+		const repository = await api.openRepository(Uri.file(root));
+		assert.ok(repository);
+		repositories.push(repository);
+		await repository.status();
 	}
 
 	suiteSetup(async () => {
@@ -66,6 +73,54 @@ suite('git file system provider', () => {
 		}
 		repositories = [];
 		await fs.promises.rm(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+	});
+
+	test('resolves relative links in the index without changing quick diff or revision aliases', async () => {
+		const root = path.join(directory, 'app');
+		const note = Uri.file(path.join(root, 'note.md'));
+		const target = Uri.file(path.join(root, 'target.cs'));
+		await createRepository(root, 'target.cs', 'committed');
+		await fs.promises.writeFile(note.fsPath, '[Go](target.cs)');
+		await fs.promises.writeFile(target.fsPath, 'class StagedTarget {}');
+		await fs.promises.writeFile(path.join(root, 'other.git'), 'real suffix');
+		await exec(root, ['add', '.']);
+		await fs.promises.writeFile(target.fsPath, 'class WorkingCopy {}');
+
+		await openRepository(root);
+
+		const source = api.toGitUri(note, '');
+		async function assertFile(uri: Uri, expected: string): Promise<void> {
+			const { size } = await workspace.fs.stat(uri);
+			const text = new TextDecoder().decode(await workspace.fs.readFile(uri));
+			assert.deepStrictEqual({ size, text }, { size: Buffer.byteLength(expected), text: expected });
+		}
+
+		await assertFile(Uri.joinPath(source, '..', 'target.cs'), 'class StagedTarget {}');
+		await assertFile(Uri.joinPath(source, '..', 'other.git'), 'real suffix');
+		await assertFile(toGitUri(note, '', { replaceFileExtension: true }), '[Go](target.cs)');
+		await assertFile(api.toGitUri(target, 'HEAD').with({ path: note.path }), 'committed');
+	});
+
+	test('rejects missing index links and links outside the source repository', async () => {
+		const root = path.join(directory, 'app');
+		const nested = path.join(root, 'nested');
+		await createRepository(root, 'note.md', '[Go](target.cs)');
+		// The same path exists in both indexes, so looking it up in either would succeed.
+		await fs.promises.mkdir(nested);
+		await fs.promises.writeFile(path.join(nested, 'target.cs'), 'tracked');
+		await exec(root, ['add', '.']);
+		await git.init(nested, { defaultBranch: 'main' });
+		await exec(nested, ['add', '.']);
+		await fs.promises.writeFile(path.join(root, 'target.cs'), 'working copy only');
+		await openRepository(root);
+		await openRepository(nested);
+
+		const source = api.toGitUri(Uri.file(path.join(root, 'note.md')), '');
+		for (const link of ['target.cs', 'nested/target.cs', '../outside.cs']) {
+			const uri = Uri.joinPath(source, '..', link);
+			await assert.rejects(async () => workspace.fs.stat(uri), { code: 'FileNotFound' });
+			await assert.rejects(async () => workspace.fs.readFile(uri), { code: 'FileNotFound' });
+		}
 	});
 
 	test('reads the commit of a submodule at a commit', async () => {

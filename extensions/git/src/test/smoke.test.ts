@@ -3,17 +3,18 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import 'mocha';
 import assert from 'assert';
 import { workspace, commands, window, Uri, ConfigurationTarget, WorkspaceEdit, Range, TextDocument, extensions, TabInputTextDiff, TabInputCustom, TabInputNotebook, TabInputNotebookDiff } from 'vscode';
 import * as cp from 'child_process';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
+import * as sinon from 'sinon';
 import type { GitExtension, API, Repository } from '../api/git';
 import { Status } from '../api/git.constants';
 import { eventToPromise } from '../util';
 import { Git, findGit } from '../git';
+import { GitIgnoreDecorationProvider } from '../decorationProvider';
 import type { GitExtensionImpl } from '../api/extension';
 import type { Model } from '../model';
 import { toGitUri } from '../uri';
@@ -75,6 +76,88 @@ suite('git smoke test', function () {
 
 		repository = git.repositories[0];
 	});
+
+	test('updates ignored decorations when a nested .gitignore changes outside the editor', async function () {
+		const directory = await fs.promises.mkdtemp(file('ignore-test-'));
+		const target = Uri.file(path.join(directory, 'generated.txt'));
+		const ignoreFile = path.join(directory, '.gitignore');
+		const provider = new GitIgnoreDecorationProvider(getModel());
+		const isIgnored = async () => !!(await provider.provideFileDecoration(target));
+		const afterChange = async (change: () => Promise<void>) => {
+			const invalidated = eventToPromise(provider.onDidChangeFileDecorations);
+			await change();
+			assert.strictEqual(await invalidated, undefined);
+			return isIgnored();
+		};
+
+		try {
+			await fs.promises.writeFile(target.fsPath, '');
+			const before = await isIgnored();
+			const created = await afterChange(() => fs.promises.writeFile(ignoreFile, '/other.txt\n'));
+			const edited = await afterChange(() => fs.promises.appendFile(ignoreFile, '/generated.txt\n'));
+			const deleted = await afterChange(() => fs.promises.unlink(ignoreFile));
+
+			assert.deepStrictEqual({ before, created, edited, deleted }, { before: false, created: false, edited: true, deleted: false });
+		} finally {
+			provider.dispose();
+			await fs.promises.rm(directory, { recursive: true, force: true });
+		}
+	});
+
+	test('invalidates ignored decorations on Git: Refresh but not on ordinary status', async function () {
+		const provider = new GitIgnoreDecorationProvider(getModel());
+		const changes: (Uri | Uri[] | undefined)[] = [];
+		const listener = provider.onDidChangeFileDecorations(e => changes.push(e));
+		try {
+			await repository.status();
+			const status = changes.splice(0);
+			await commands.executeCommand('git.refresh', repository.rootUri);
+			assert.deepStrictEqual({ status, refresh: changes }, { status: [], refresh: [undefined] });
+		} finally {
+			listener.dispose();
+			provider.dispose();
+		}
+	});
+
+	for (const untrackedChanges of ['mixed', 'separate']) {
+		test(`updates the resource group menu contexts when staging and unstaging a file (untrackedChanges: ${untrackedChanges})`, async function () {
+			const config = workspace.getConfiguration('git');
+			const previous = config.inspect<string>('untrackedChanges')?.globalValue;
+			const { indexGroup, workingTreeGroup, untrackedGroup } = getModel().getRepository(repository.rootUri)!.sourceControl;
+			const read = () => ({
+				index: indexGroup.contextValue,
+				workingTree: workingTreeGroup.contextValue,
+				untracked: untrackedGroup.resourceStates.length
+			});
+			const newFile = file('group-context.txt');
+
+			try {
+				await config.update('untrackedChanges', untrackedChanges, ConfigurationTarget.Global);
+				await repository.status();
+				const initial = read();
+				await fs.promises.writeFile(newFile, 'new file');
+				await repository.status();
+				const created = read();
+				await repository.add([newFile]);
+				const staged = read();
+				await repository.revert([newFile]);
+				const unstaged = read();
+
+				const empty = { index: 'gitEmpty', workingTree: 'gitEmpty', untracked: 0 };
+				const pending = untrackedChanges === 'mixed' ? { ...empty, workingTree: 'gitNonEmpty' } : { ...empty, untracked: 1 };
+				assert.deepStrictEqual({ initial, created, staged, unstaged }, {
+					initial: empty,
+					created: pending,
+					staged: { ...empty, index: 'gitNonEmpty' },
+					unstaged: pending
+				});
+			} finally {
+				await config.update('untrackedChanges', previous, ConfigurationTarget.Global);
+				await fs.promises.rm(newFile, { force: true });
+				await repository.status();
+			}
+		});
+	}
 
 	test('reflects working tree changes', async function () {
 		await commands.executeCommand('workbench.view.scm');
@@ -154,6 +237,26 @@ suite('git smoke test', function () {
 
 		assert.strictEqual(repository.state.workingTreeChanges.length, 0);
 		assert.strictEqual(repository.state.indexChanges.length, 0);
+	});
+
+	test('Commit & Push finishes without waiting for a response to the no-remotes warning', async function () {
+		const staged = file('local.txt');
+		fs.writeFileSync(staged, 'local change');
+		await repository.add([staged]);
+		repository.inputBox.value = 'local commit';
+
+		try {
+			await commands.executeCommand('git.commit', repository.rootUri, 'git.push');
+
+			const button = getModel().getRepository(repository.rootUri)!.sourceControl.sourceControl.actionButton;
+			assert.deepStrictEqual({
+				message: (await repository.getCommit('HEAD')).message,
+				command: button?.command.command,
+				enabled: button?.enabled
+			}, { message: 'local commit', command: 'git.publish', enabled: true });
+		} finally {
+			await commands.executeCommand('notifications.clearAll');
+		}
 	});
 
 	test('reads non-UTF-8 encoded commit messages as UTF-8', async function () {
@@ -328,6 +431,44 @@ suite('git smoke test', function () {
 		}
 	});
 
+	test('checkout with an explicit ref offers to stash, migrate or discard local changes', async function () {
+		const ref = { id: 'refs/heads/feature', name: 'feature' };
+		const target = file('index.pug');
+		await repository.createBranch(ref.name, true);
+		fs.writeFileSync(target, 'feature');
+		await repository.commit('change on feature', { all: true });
+		await repository.checkout('main');
+		fs.writeFileSync(target, 'local edit');
+		await repository.status();
+
+		const sandbox = sinon.createSandbox();
+		try {
+			const error = sandbox.stub(window, 'showErrorMessage').resolves(undefined);
+			const warning = sandbox.stub(window, 'showWarningMessage').resolves(undefined);
+
+			await commands.executeCommand('git.checkout', repository, ref.name);
+			await commands.executeCommand('git.repositories.checkout', repository.rootUri, ref);
+			await commands.executeCommand('git.graph.checkout', repository.rootUri, { references: [ref] }, ref.id);
+
+			const prompt = ['Your local changes would be overwritten by checkout.', { modal: true }, 'Stash & Checkout', 'Migrate Changes', 'Force Checkout'];
+			assert.deepStrictEqual({
+				errors: error.getCalls().map(call => call.args[0]),
+				warnings: warning.getCalls().map(call => call.args),
+				branch: repository.state.HEAD?.name,
+				content: fs.readFileSync(target, 'utf8')
+			}, {
+				errors: [],
+				warnings: [prompt, prompt, prompt],
+				branch: 'main',
+				content: 'local edit'
+			});
+		} finally {
+			sandbox.restore();
+			cp.execSync('git checkout -- index.pug', { cwd });
+			await repository.deleteBranch(ref.name, true);
+		}
+	});
+
 	// diabled because of https://github.com/microsoft/vscode/issues/327142
 	test.skip('opens notebook diff and file from active notebook editor', async function () {
 		const committed = JSON.stringify({ cells: [{ cell_type: 'code', source: ['x = 1'], metadata: {}, outputs: [], execution_count: null }], metadata: {}, nbformat: 4, nbformat_minor: 5 });
@@ -378,6 +519,50 @@ suite('git smoke test', function () {
 		} finally {
 			// On Windows, the closed repository's watchers can hold the folder for a moment
 			await fs.promises.rm(repositoryPath, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+		}
+	});
+
+	test('reports branch and detached worktree refs in a reftable repository', async function () {
+		const model = getModel();
+		if (model.git.compareGitVersionTo('2.45.0') < 0) {
+			this.skip();
+		}
+
+		const base = await fs.promises.realpath(await fs.promises.mkdtemp(path.join(os.tmpdir(), 'git-smoke-')));
+		const parentPath = path.join(base, 'parent');
+		const worktreePath = path.join(base, '.git-worktrees', 'linked checkout');
+		const worktrees = async (repository: Repository) => {
+			await repository.status();
+			return repository.state.worktrees.map(({ ref, detached, main }) => ({ ref, detached, main }));
+		};
+
+		try {
+			await model.git.exec(base, ['init', '--ref-format=reftable', '-b', 'main', parentPath]);
+			const parent = await git.openRepository(Uri.file(parentPath));
+			assert.ok(parent);
+			const unborn = await worktrees(parent);
+
+			await model.git.exec(parentPath, ['-c', 'user.name=testuser', '-c', 'user.email=test@example.com', 'commit', '--no-gpg-sign', '--allow-empty', '-m', 'initial']);
+			await model.git.exec(parentPath, ['worktree', 'add', '-b', 'feature', worktreePath]);
+			const attached = await worktrees(parent);
+
+			await model.git.exec(worktreePath, ['checkout', '--detach']);
+			const linked = await git.openRepository(Uri.file(worktreePath));
+			assert.ok(linked);
+			const main = { ref: 'refs/heads/main', detached: false, main: true };
+			assert.deepStrictEqual({ unborn, attached, detached: await worktrees(linked) }, {
+				unborn: [main],
+				attached: [main, { ref: 'refs/heads/feature', detached: false, main: false }],
+				detached: [main, { ref: (await linked.getCommit('HEAD')).hash, detached: true, main: false }]
+			});
+		} finally {
+			for (const repositoryPath of [worktreePath, parentPath]) {
+				const repository = model.getRepository(repositoryPath);
+				if (repository) {
+					model.close(repository);
+				}
+			}
+			await fs.promises.rm(base, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
 		}
 	});
 
