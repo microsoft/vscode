@@ -509,6 +509,69 @@ flakySuite('SQLite Storage Library', function () {
 		await testDBBasics(storagePath);
 	});
 
+	test('basics (torn page in ItemTable restores from previous backup)', async () => {
+		const storagePath = join(testdir, 'storage.db');
+		let storage = new SQLiteStorageDatabase(storagePath);
+
+		const items = new Map<string, string>();
+		for (let i = 0; i < 20; i++) {
+			items.set(`key-${i}`, `value-${i}-`.padEnd(512, 'x'));
+		}
+
+		await storage.updateItems({ insert: items });
+		await storage.close();
+
+		// Leave page 1 (header + sqlite_schema) intact so doConnect() succeeds,
+		// while corrupting ItemTable data pages (>= 4096 bytes) so SELECT * throws SQLITE_CORRUPT.
+		const buffer = await fs.promises.readFile(storagePath);
+		ok(buffer.length > 4096);
+		buffer.fill(0xff, 4096);
+		await fs.promises.writeFile(storagePath, buffer);
+
+		storage = new SQLiteStorageDatabase(storagePath);
+
+		const storedItems = await storage.getItems();
+		strictEqual(storedItems.size, items.size);
+		for (const [key, value] of items) {
+			strictEqual(storedItems.get(key), value);
+		}
+
+		let recoveryCalled = false;
+		await storage.close(() => {
+			recoveryCalled = true;
+
+			return new Map();
+		});
+
+		strictEqual(recoveryCalled, false);
+	});
+
+	test('basics (torn page in both DB and backup falls back to empty DB)', async () => {
+		const storagePath = join(testdir, 'storage.db');
+		let storage = new SQLiteStorageDatabase(storagePath);
+
+		const items = new Map<string, string>();
+		for (let i = 0; i < 20; i++) {
+			items.set(`key-${i}`, `value-${i}-`.padEnd(512, 'x'));
+		}
+
+		await storage.updateItems({ insert: items });
+		await storage.close();
+
+		const buffer = await fs.promises.readFile(storagePath);
+		ok(buffer.length > 4096);
+		buffer.fill(0xff, 4096);
+		await fs.promises.writeFile(storagePath, buffer);
+		await fs.promises.writeFile(`${storagePath}.backup`, buffer);
+
+		storage = new SQLiteStorageDatabase(storagePath);
+
+		const storedItems = await storage.getItems();
+		strictEqual(storedItems.size, 0);
+
+		await storage.close();
+	});
+
 	(isWindows ? test.skip /* Windows will fail to write to open DB due to locking */ : test)('basics (DB that becomes corrupt during runtime stores all state from cache on close)', async () => {
 		const storagePath = join(testdir, 'storage.db');
 		let storage = new SQLiteStorageDatabase(storagePath);

@@ -52,7 +52,8 @@ export class SQLiteStorageDatabase implements IStorageDatabase {
 	private readonly useWAL: boolean;
 	private readonly busyTimeout: number | undefined;
 
-	private readonly whenConnected: Promise<IDatabaseConnection>;
+	private whenConnected: Promise<IDatabaseConnection>;
+	private didAttemptBackupRecovery = false;
 
 	constructor(
 		private readonly path: string,
@@ -66,11 +67,32 @@ export class SQLiteStorageDatabase implements IStorageDatabase {
 	}
 
 	async getItems(): Promise<Map<string, string>> {
-		const connection = await this.whenConnected;
+		let connection = await this.whenConnected;
 
 		const items = new Map<string, string>();
 
-		const rows = await this.all(connection, 'SELECT * FROM ItemTable');
+		let rows: { key: string; value: string }[];
+		try {
+			rows = await this.all(connection, 'SELECT * FROM ItemTable');
+		} catch (error) {
+			if (!this.didAttemptBackupRecovery && !connection.isInMemory && this.isCorruptError(error)) {
+				this.didAttemptBackupRecovery = true;
+				connection = await this.replaceConnection(connection, () => this.recoverFromBackup(this.path));
+				try {
+					rows = await this.all(connection, 'SELECT * FROM ItemTable');
+				} catch (backupError) {
+					if (!connection.isInMemory && this.isCorruptError(backupError)) {
+						connection = await this.replaceConnection(connection, () => this.doConnect(SQLiteStorageDatabase.IN_MEMORY_PATH));
+						rows = [];
+					} else {
+						throw backupError;
+					}
+				}
+			} else {
+				throw error;
+			}
+		}
+
 		rows.forEach(row => items.set(row.key, row.value));
 
 		if (this.logger.isTracing) {
@@ -293,28 +315,51 @@ export class SQLiteStorageDatabase implements IStorageDatabase {
 			}
 
 			// Otherwise, best we can do is to recover from a backup if that exists, as such we
-			// move the DB to a different filename and try to load from backup. If that fails,
-			// a new empty DB is being created automatically.
+			// delete the DB and try to load from backup. If that fails, a new empty DB is
+			// being created automatically.
 			//
 			// The final fallback is to use an in-memory DB which should only happen if the target
 			// folder is really not writeable for us.
 			//
+			return this.recoverFromBackup(path);
+		}
+	}
+
+	private isCorruptError(error: unknown): boolean {
+		return typeof error === 'object' && error !== null && (error as { code?: string }).code === 'SQLITE_CORRUPT';
+	}
+
+	private replaceConnection(connection: IDatabaseConnection, reconnect: () => Promise<IDatabaseConnection>): Promise<IDatabaseConnection> {
+		const nextConnection = (async () => {
+			await new Promise<void>(resolve => connection.db.close(() => resolve()));
+
+			return reconnect();
+		})();
+		this.whenConnected = nextConnection;
+
+		return nextConnection;
+	}
+
+	private async recoverFromBackup(path: string): Promise<IDatabaseConnection> {
+		try {
+			await fs.promises.unlink(path);
+			await Promise.allSettled([
+				fs.promises.unlink(`${path}-wal`),
+				fs.promises.unlink(`${path}-shm`)
+			]);
 			try {
-				await fs.promises.unlink(path);
-				try {
-					await Promises.rename(this.toBackupPath(path), path, false /* no retry */);
-				} catch {
-					// ignore
-				}
-
-				return await this.doConnect(path);
-			} catch (error) {
-				this.logger.error(`[storage ${this.name}] open(): Unable to use backup due to ${error}`);
-
-				// In case of any error to open the DB, use an in-memory
-				// DB so that we always have a valid DB to talk to.
-				return this.doConnect(SQLiteStorageDatabase.IN_MEMORY_PATH);
+				await Promises.rename(this.toBackupPath(path), path, false /* no retry */);
+			} catch {
+				// ignore
 			}
+
+			return await this.doConnect(path);
+		} catch (error) {
+			this.logger.error(`[storage ${this.name}] open(): Unable to use backup due to ${error}`);
+
+			// In case of any error to open the DB, use an in-memory
+			// DB so that we always have a valid DB to talk to.
+			return this.doConnect(SQLiteStorageDatabase.IN_MEMORY_PATH);
 		}
 	}
 
