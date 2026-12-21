@@ -700,10 +700,38 @@ suite('ModelRoutersWidget', () => {
 		await written;
 		assert.deepStrictEqual({ opened, described, named, removed, content: (await fileService.readFile(URI.file('/.agents/model-routers/work-day.model-router.yaml'))).value.toString() }, {
 			opened: { offered: ['Route 1: Opus', 'Route 2: Haiku'], chosen: 'Route 1: Opus', disabled: false, marked: [true, false] },
-			described: 'The route a chat runs on when its first message clearly fits no route.',
+			described: 'What a chat runs on when its first message clearly fits no route.',
 			named: { offered: ['Route 1: Opus', 'Route 2: Quick'], chosen: 'Route 2: Quick', disabled: false, marked: [false, true] },
 			removed: { offered: ['Route 1: Opus'], chosen: 'Route 1: Opus', disabled: true, marked: [false] },
 			content: 'version: 1\ndisplay-name: Work Day\ndescription: Opus for features, Haiku for the rest.\nfallback: quick\nroutes:\n  - model: claude-opus\n    when: Building a feature.\n  - name: quick\n    model: claude-haiku\n    when: Quick questions.\n',
+		});
+	});
+
+	test('a new router falls back to Copilot Fusion where the agent has it, which one route is then routed beside', async () => {
+		const { container, fileService, button, type, start, listModels } = createWidget();
+		// The agent's Auto, as a host that has Copilot Fusion presents it.
+		listModels(model('fusion', 'Copilot Fusion', { autoModelFusion: true }));
+		start('Start Blank').click();
+		const select = () => container.querySelector<HTMLSelectElement>('.model-router-form select')!;
+		const offered = [...select().options].map(option => option.textContent);
+		const chosen = select().selectedOptions[0]?.textContent;
+		container.querySelector<HTMLElement>('[aria-label="Remove Route 2"]')!.click();
+		type('Router name', 'Work Day');
+		type('Router description', 'Opus for features, Copilot Fusion for the rest.');
+		const state = () => ({ canCreate: !button('Create').classList.contains('disabled'), canSwitch: !container.querySelector('.model-router-form-switching .monaco-custom-toggle')!.classList.contains('disabled') });
+		// The one route is routed to, so it says when, and a chat can move between it and Copilot Fusion.
+		const withoutWhen = state();
+		type('When to use route 1', 'Building a feature.');
+		const withWhen = state();
+		const written = Event.toPromise(fileService.onDidRunOperation);
+		button('Create').click();
+		await written;
+		assert.deepStrictEqual({ offered, chosen, withoutWhen, withWhen, content: (await fileService.readFile(URI.file('/.agents/model-routers/work-day.model-router.yaml'))).value.toString() }, {
+			offered: ['Copilot Fusion', 'Route 1: Opus', 'Route 2: Haiku'],
+			chosen: 'Copilot Fusion',
+			withoutWhen: { canCreate: false, canSwitch: true },
+			withWhen: { canCreate: true, canSwitch: true },
+			content: 'version: 1\ndisplay-name: Work Day\ndescription: Opus for features, Copilot Fusion for the rest.\nfallback: copilot-fusion\nroutes:\n  - model: claude-opus\n    when: Building a feature.\n',
 		});
 	});
 

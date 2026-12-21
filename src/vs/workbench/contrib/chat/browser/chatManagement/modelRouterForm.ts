@@ -20,7 +20,7 @@ import { equals } from '../../../../../base/common/objects.js';
 import { ThemeIcon } from '../../../../../base/common/themables.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { localize } from '../../../../../nls.js';
-import { isSameModelReference, MODEL_ROUTER_MAX_ROUTES, ModelRouterContextSize, ModelRouterEffortLevel, ModelRouterSwitching } from '../../../../../platform/agentHost/common/modelRouter.js';
+import { isSameModelReference, MODEL_ROUTER_FUSION_FALLBACK, MODEL_ROUTER_MAX_ROUTES, ModelRouterContextSize, ModelRouterEffortLevel, ModelRouterSwitching } from '../../../../../platform/agentHost/common/modelRouter.js';
 import { getReasoningEffortLabel, reasoningEffortLevels } from '../../../../../platform/agentHost/common/reasoningEffort.js';
 import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { IContextKey, IContextKeyService, RawContextKey } from '../../../../../platform/contextkey/common/contextkey.js';
@@ -57,8 +57,8 @@ interface IModelRouterFormInput {
 	readonly description: string;
 	readonly switching: ModelRouterSwitching;
 	readonly routes: IModelRouterFormRoute[];
-	/** The index of the route a chat runs on when none clearly fits. */
-	readonly fallback: number;
+	/** What a chat runs on when no route clearly fits: the index of a route, or Copilot Fusion. */
+	readonly fallback: number | typeof MODEL_ROUTER_FUSION_FALLBACK;
 }
 
 function newRoute(model: IRoutableModel | undefined): IModelRouterFormRoute {
@@ -93,7 +93,9 @@ export class ModelRouterForm extends Disposable {
 	private models: readonly IRoutableModel[];
 	private readonly routes: IModelRouterFormRoute[];
 	/** The route a chat runs on when none clearly fits. */
-	private fallbackRoute: IModelRouterFormRoute | undefined;
+	private fallbackRoute: IModelRouterFormRoute | typeof MODEL_ROUTER_FUSION_FALLBACK | undefined;
+	/** The name the agent lists Copilot Fusion by, when it has it. */
+	private fusionName: string | undefined;
 	private routeNameInputs: InputBox[] = [];
 	/** What marks each route as the fallback, in the order the routes are drawn. One of them shows. */
 	private routeNotes: HTMLElement[] = [];
@@ -125,7 +127,10 @@ export class ModelRouterForm extends Disposable {
 			? existing.router.routes.map((route, from) => ({ name: route.name ?? '', models: route.models, effort: route.effort, contextSize: route.contextSize, when: route.when, guidance: route.mainAgentGuidance ?? '', from }))
 			: [newRoute(this.models[0]), newRoute(this.models[1] ?? this.models[0])];
 		this.initialRoutes = [...this.routes];
-		this.fallbackRoute = this.routes[existing?.router.fallback ?? 0];
+		this.fusionName = viewModel.getFusionName();
+		// A new router falls back to Copilot Fusion, where the agent has it.
+		const fallback = existing ? existing.router.fallback ?? 0 : this.fusionName ? MODEL_ROUTER_FUSION_FALLBACK : 0;
+		this.fallbackRoute = fallback === MODEL_ROUTER_FUSION_FALLBACK ? fallback : this.routes[fallback];
 		const title = existing ? localize('modelRouterForm.editTitle', "Edit Model Router") : localize('modelRouterForm.title', "New Model Router");
 		this.element = DOM.append(parent, $('.mcp-config-form.model-router-form', { role: 'form', 'aria-label': title }));
 		this.changedContext = ModelRouterFormChangedContext.bindTo(this._register(contextKeyService.createScoped(this.element)));
@@ -164,10 +169,12 @@ export class ModelRouterForm extends Disposable {
 		this.switchingCheckbox.domNode.setAttribute('aria-describedby', this.switchingHint.id);
 
 		const fallbackField = this.appendField(this.element, localize('modelRouterForm.fallback', "Fallback"));
-		const fallbackHint = localize('modelRouterForm.fallback.hint', "The route a chat runs on when its first message clearly fits no route.");
-		this.fallbackSelect = this.appendSelect(fallbackField, [{ text: '' }], 0, localize('modelRouterForm.fallback.aria', "Fallback route"), selected => {
-			this.fallbackRoute = this.routes[selected];
+		const fallbackHint = localize('modelRouterForm.fallback.hint', "What a chat runs on when its first message clearly fits no route.");
+		this.fallbackSelect = this.appendSelect(fallbackField, [{ text: '' }], 0, localize('modelRouterForm.fallback.aria', "Fallback"), selected => {
+			this.fallbackRoute = this.offersFusion() ? selected === 0 ? MODEL_ROUTER_FUSION_FALLBACK : this.routes[selected - 1] : this.routes[selected];
 			this.updateFallbackNotes();
+			// Copilot Fusion is one more to route between.
+			this.updateSwitching();
 		}, this._store, fallbackHint);
 		DOM.append(fallbackField, $('.mcp-config-form-hint', { 'aria-hidden': 'true' }, fallbackHint));
 
@@ -189,6 +196,11 @@ export class ModelRouterForm extends Disposable {
 				this.nameInput.validate();
 			}
 			this.updateChanged();
+			const fusionName = viewModel.getFusionName();
+			if (fusionName !== this.fusionName) {
+				this.fusionName = fusionName;
+				this.updateFallback();
+			}
 			const models = viewModel.getRoutableModels();
 			if (equals(models, this.models)) {
 				return;
@@ -236,7 +248,7 @@ export class ModelRouterForm extends Disposable {
 	private isValid(): boolean {
 		return !this.viewModel.getNameProblem(this.nameInput.value, this.existing)
 			&& !this.viewModel.getDescriptionProblem(this.descriptionInput.value)
-			&& this.routes.every(route => !this.viewModel.getWhenProblem(route.when, this.routes.length));
+			&& this.routes.every(route => !this.viewModel.getWhenProblem(route.when, this.getRouteCount()));
 	}
 
 	focus(): void {
@@ -335,16 +347,27 @@ export class ModelRouterForm extends Disposable {
 		this.updateChanged();
 	}
 
-	/** Offers each route as the fallback by what it is known by, and marks the one that is. A route that was removed leaves the first as the fallback. */
+	/** Whether Copilot Fusion is offered as the fallback: the agent has it, or the router's file names it. */
+	private offersFusion(): boolean {
+		return !!this.fusionName || this.fallbackRoute === MODEL_ROUTER_FUSION_FALLBACK;
+	}
+
+	/** How many there are to route between: the routes, and Copilot Fusion when it is the fallback. */
+	private getRouteCount(): number {
+		return this.routes.length + (this.fallbackRoute === MODEL_ROUTER_FUSION_FALLBACK ? 1 : 0);
+	}
+
+	/** Offers Copilot Fusion and each route as the fallback, by what it is known by, and marks the route that is. A route that was removed leaves the first as the fallback. */
 	private updateFallback(): void {
-		if (!this.fallbackRoute || !this.routes.includes(this.fallbackRoute)) {
+		if (this.fallbackRoute !== MODEL_ROUTER_FUSION_FALLBACK && (!this.fallbackRoute || !this.routes.includes(this.fallbackRoute))) {
 			this.fallbackRoute = this.routes[0];
 		}
 		const fallback = this.fallbackRoute;
-		this.setSelectOptions(this.fallbackSelect, this.routes.map((route, index) => {
+		const fusion = this.offersFusion() ? [{ text: this.fusionName ?? localize('modelRouterForm.fallback.fusion', "Copilot Fusion") }] : [];
+		this.setSelectOptions(this.fallbackSelect, [...fusion, ...this.routes.map((route, index) => {
 			const known = route.name.trim() || this.models.find(model => model.reference === route.models[0])?.name || route.models[0];
 			return { text: known ? localize({ key: 'modelRouterForm.fallback.route', comment: ['{0} is the position of a route in the list of routes', '{1} is the name of the route, or of its model'] }, "Route {0}: {1}", index + 1, known) : localize('modelRouterForm.route.title', "Route {0}", index + 1) };
-		}), Math.max(0, this.routes.indexOf(fallback)));
+		})], fallback === MODEL_ROUTER_FUSION_FALLBACK ? 0 : fusion.length + Math.max(0, this.routes.indexOf(fallback)));
 		this.updateFallbackNotes();
 	}
 
@@ -354,7 +377,7 @@ export class ModelRouterForm extends Disposable {
 
 	/** A router with one route has nothing to switch between. What its file says about it is kept. */
 	private updateSwitching(): void {
-		const canSwitch = this.routes.length > 1;
+		const canSwitch = this.getRouteCount() > 1;
 		if (canSwitch) {
 			this.switchingCheckbox.enable();
 		} else {
@@ -450,7 +473,7 @@ export class ModelRouterForm extends Disposable {
 		});
 		updateModelSettings();
 
-		const whenInput = this.appendInput(this.appendRouteField(card, localize('modelRouterForm.route.when', "When to use it")), localize('modelRouterForm.route.when.placeholder', "Building a feature or fixing a bug"), localize('modelRouterForm.route.when.aria', "When to use route {0}", position), this.routeDisposables, true, value => this.viewModel.getWhenProblem(value, this.routes.length));
+		const whenInput = this.appendInput(this.appendRouteField(card, localize('modelRouterForm.route.when', "When to use it")), localize('modelRouterForm.route.when.placeholder', "Building a feature or fixing a bug"), localize('modelRouterForm.route.when.aria', "When to use route {0}", position), this.routeDisposables, true, value => this.viewModel.getWhenProblem(value, this.getRouteCount()));
 		whenInput.value = route.when;
 		if (this.checkedRoutes.has(route)) {
 			whenInput.validate();
@@ -479,7 +502,7 @@ export class ModelRouterForm extends Disposable {
 			description: this.descriptionInput.value,
 			switching: this.switchingCheckbox.checked ? 'auto' : 'first-turn',
 			routes: this.routes.map(route => ({ name: route.name, models: route.models, effort: route.effort, contextSize: route.contextSize, when: route.when, guidance: route.guidance, from: route.from })),
-			fallback: Math.max(0, this.fallbackRoute ? this.routes.indexOf(this.fallbackRoute) : 0),
+			fallback: this.fallbackRoute === MODEL_ROUTER_FUSION_FALLBACK ? this.fallbackRoute : Math.max(0, this.fallbackRoute ? this.routes.indexOf(this.fallbackRoute) : 0),
 		};
 	}
 

@@ -15,7 +15,7 @@ import { URI } from '../../../../../base/common/uri.js';
 import { localize } from '../../../../../nls.js';
 import { ContextSizeConfigKey } from '../../../../../platform/agentHost/common/agentModelConfiguration.js';
 import { IAgentModelRouterRoute } from '../../../../../platform/agentHost/common/meta/agentModelMeta.js';
-import { editModelRouter, IModelRouter, isRoutableModel, ModelRouterContextSize, ModelRouterDiagnosticSeverity, ModelRouterEffortLevel, modelRouterFile, modelRouterNameFromDisplayName, modelRouterNameFromFileName, modelRouterNameFromModelId, ModelRouterSwitching, parseModelRouter, userModelRouterFolder, writeModelRouter } from '../../../../../platform/agentHost/common/modelRouter.js';
+import { editModelRouter, IModelRouter, isRoutableModel, MODEL_ROUTER_FUSION_FALLBACK, ModelRouterContextSize, ModelRouterDiagnosticSeverity, ModelRouterEffortLevel, modelRouterFile, modelRouterNameFromDisplayName, modelRouterNameFromFileName, modelRouterNameFromModelId, ModelRouterSwitching, parseModelRouter, userModelRouterFolder, writeModelRouter } from '../../../../../platform/agentHost/common/modelRouter.js';
 import { ReasoningEffortConfigKey, reasoningEffortLevels } from '../../../../../platform/agentHost/common/reasoningEffort.js';
 import { FileOperationResult, FileSystemProviderCapabilities, IFileService, toFileOperationResult } from '../../../../../platform/files/common/files.js';
 import { IWorkbenchEnvironmentService } from '../../../../services/environment/common/environmentService.js';
@@ -63,8 +63,8 @@ interface IModelRouterInput {
 	/** Whether a chat can move to another route after its first message. */
 	readonly switching: ModelRouterSwitching;
 	readonly routes: readonly IModelRouterRouteInput[];
-	/** The index of the route a chat runs on when none clearly fits. The first when left out. */
-	readonly fallback?: number;
+	/** What a chat runs on when no route clearly fits: the index of a route, or Copilot Fusion. The first route when left out. */
+	readonly fallback?: number | typeof MODEL_ROUTER_FUSION_FALLBACK;
 }
 
 interface IModelRouterRouteInput {
@@ -192,6 +192,13 @@ export class ModelRoutersViewModel extends Disposable {
 	}
 
 	/** The models of the agent that a route can run on. */
+	/** The name this window's own agent lists Copilot Fusion by, when it has it. A router can then fall back to it. */
+	getFusionName(): string | undefined {
+		return this.languageModelsService.getLanguageModelIds()
+			.map(id => this.languageModelsService.lookupLanguageModel(id))
+			.find(metadata => metadata?.targetChatSessionType === SessionType.AgentHostCopilot && metadata.autoModelFusion && metadata.isUserSelectable !== false)?.name;
+	}
+
 	getRoutableModels(): IRoutableModel[] {
 		return this.languageModelsService.getLanguageModelIds().map(id => {
 			const metadata = this.languageModelsService.lookupLanguageModel(id);
@@ -350,7 +357,9 @@ export class ModelRoutersViewModel extends Disposable {
 	 * its comments stay. Throws what is wrong, in words for the user.
 	 */
 	private getContent(input: IModelRouterInput, file: URI, name: string, read?: IOpenedModelRouter): string {
-		const missing = this.getDescriptionProblem(input.description) ?? input.routes.map(route => this.getWhenProblem(route.when, input.routes.length)).find(isDefined);
+		// Copilot Fusion is one more to route between.
+		const routeCount = input.routes.length + (input.fallback === MODEL_ROUTER_FUSION_FALLBACK ? 1 : 0);
+		const missing = this.getDescriptionProblem(input.description) ?? input.routes.map(route => this.getWhenProblem(route.when, routeCount)).find(isDefined);
 		if (missing) {
 			throw new Error(missing);
 		}
@@ -383,7 +392,7 @@ export class ModelRoutersViewModel extends Disposable {
 			throw new Error(problem.message);
 		}
 		// A file names a route without a name by its model, which names another route when that is its name.
-		if (written.router && input.fallback && written.router.fallback !== input.fallback) {
+		if (written.router && typeof input.fallback === 'number' && input.fallback > 0 && written.router.fallback !== input.fallback) {
 			throw new Error(localize('modelRouters.error.fallbackName', "Give route {0} a name to make it the fallback: its model is also the name of another route.", input.fallback + 1));
 		}
 		return content;

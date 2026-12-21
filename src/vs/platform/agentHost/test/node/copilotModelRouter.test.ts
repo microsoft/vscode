@@ -12,6 +12,7 @@ import type { IAgentModelInfo, IAgentTurnModelResolution } from '../../common/ag
 import { ContextSizeConfigKey, createContextSizeConfigSchemaPropertyFromLimits } from '../../common/agentModelConfiguration.js';
 import { readAgentSystemNotificationMeta } from '../../common/meta/agentSystemNotificationMeta.js';
 import { toToolCallMeta } from '../../common/meta/agentToolCallMeta.js';
+import { withAgentModelFusionMeta } from '../../common/meta/agentModelMeta.js';
 import { ModelRouterDiagnosticSeverity, parseModelRouter } from '../../common/modelRouter.js';
 import type { IModelRouterSituation } from '../../common/modelRouterSituation.js';
 import { ReasoningEffortConfigKey } from '../../common/reasoningEffort.js';
@@ -88,6 +89,28 @@ suite('CopilotModelRouter', () => {
 			},
 			// A pick the router is not sure of goes to the fallback too.
 			unsure: { router: 'daily', chosenModel: 'opus', defaulted: true, firstTurnOnly: true },
+		});
+	});
+
+	test('a router that falls back to Copilot Fusion sends it what no route clearly covers, at its Standard level, and keeps a chat on it', async () => {
+		const fusion: IAgentModelInfo = { ...model('auto'), name: 'Copilot Fusion', configSchema: { type: 'object', properties: { tier: { type: 'string', title: 'Effort', enum: ['balance', 'hydrafusion'] } } }, _meta: withAgentModelFusionMeta(undefined) };
+		const file = routerFile('fallback: copilot-fusion\n');
+		const picker = new FakePicker({ model: 'copilot-fusion', confidence: 0.8, probabilities: { 'copilot-fusion': 0.8, haiku: 0.1, opus: 0.1 } });
+		const all = [...models, fusion];
+		const unrouted = await resolve({ file, models: all });
+		const picked = await resolve({ file, models: all, picker });
+		const followUp = await resolve({ file, models: all, picker, previousTurns: [routedTurn(picked.routed!)] });
+		assert.deepStrictEqual({ unrouted, picked, offered: picker.requests[0].candidates.map(candidate => `${candidate.id}: ${candidate.when}`), followUp: followUp.routed, asked: picker.requests.length }, {
+			unrouted: {
+				selection: { id: 'auto', config: { tier: 'balance' } },
+				routed: { router: 'daily', chosenModel: 'auto', routeName: 'copilot-fusion', defaulted: true, firstTurnOnly: true },
+				notices: ['The model router daily used Copilot Fusion, its fallback, because routing was unavailable.'],
+			},
+			// Its `when` is not the user's, so the pick has no preference of theirs to show.
+			picked: { selection: { id: 'auto', config: { tier: 'balance' } }, routed: { router: 'daily', chosenModel: 'auto', routeName: 'copilot-fusion', firstTurnOnly: true }, notices: [] },
+			offered: ['haiku: Small edits.', 'opus: Planning.', 'copilot-fusion: Requests that none of the other routes clearly covers.'],
+			followUp: { router: 'daily', chosenModel: 'auto', routeName: 'copilot-fusion', kept: true, firstTurnOnly: true },
+			asked: 1,
 		});
 	});
 
