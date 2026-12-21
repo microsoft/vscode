@@ -7,6 +7,7 @@ import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { ByteSize } from '../../../../../platform/files/common/files.js';
 import { IProgressStep } from '../../../../../platform/progress/common/progress.js';
+import { downloadProgressMessages, importProgressMessages, uploadProgressMessages } from '../../browser/fileImportExport.js';
 import { ITransferProgressMessages, TransferProgressReporter } from '../../browser/transferProgressReporter.js';
 
 suite('Files - TransferProgressReporter', () => {
@@ -238,5 +239,45 @@ suite('Files - TransferProgressReporter', () => {
 			{ message: 'a.txt' }, // no increments: the remaining total is unknown
 			{}
 		]);
+	});
+
+	test('production messages distinguish small from large files at the 1 MiB boundary', () => {
+		const { reporter, steps, setTime } = createReporter(2, undefined, uploadProgressMessages);
+
+		reporter.startFile();
+		setTime(1000);
+		reporter.report('a.bin', ByteSize.MB, ByteSize.MB, ByteSize.MB); // exactly 1 MiB: large
+		reporter.flush();
+
+		reporter.startFile();
+		setTime(2000);
+		reporter.report('b.bin', ByteSize.MB - 1, ByteSize.MB - 1, ByteSize.MB - 1); // one byte less: small
+		reporter.flush();
+
+		assert.deepStrictEqual(steps, [
+			{ message: 'a.bin (1.00MB of 1.00MB, 1.00MB/s)' },
+			{ message: '2 of 2 files (1024.00KB/s)' }
+		]);
+	});
+
+	test('production download and import messages format counts and byte progress', () => {
+		for (const productionMessages of [downloadProgressMessages, importProgressMessages]) {
+			const { reporter, steps, setTime } = createReporter(2, undefined, productionMessages);
+
+			reporter.startFile();
+			setTime(1000);
+			reporter.report('small.txt', 100, 100, 100);
+			reporter.flush();
+
+			reporter.startFile();
+			setTime(2000);
+			reporter.report('big.bin', 2 * ByteSize.MB, ByteSize.MB, ByteSize.MB);
+			reporter.flush();
+
+			assert.deepStrictEqual(steps, [
+				{ message: '1 of 2 files (100B/s)' },
+				{ message: 'big.bin (1.00MB of 2.00MB, 512.05KB/s)' }
+			]);
+		}
 	});
 });
