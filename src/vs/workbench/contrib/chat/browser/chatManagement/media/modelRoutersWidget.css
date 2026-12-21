@@ -309,8 +309,19 @@
 	font-weight: var(--vscode-fontWeight-semiBold);
 }
 
-.model-routers-widget .model-router-form-route-note {
-	color: var(--vscode-descriptionForeground);
+.model-routers-widget .model-router-form-route-fallback {
+	display: flex;
+	align-items: center;
+	gap: var(--vscode-spacing-size60);
+}
+
+.model-routers-widget .model-router-form-route-fallback .monaco-custom-toggle {
+	flex: none;
+	margin: 0;
+}
+
+.model-routers-widget .model-router-form-route-fallback-label {
+	cursor: pointer;
 	font-size: var(--vscode-fontSize-body2);
 }
 
