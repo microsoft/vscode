@@ -297,11 +297,15 @@
 	box-sizing: border-box;
 }
 
+/* A name wider than the form goes on more lines rather than being cut. */
 .model-routers-widget .model-router-form-fallback > .monaco-custom-radio.segmented > .monaco-button {
 	flex: none;
 	width: auto;
 	max-width: 100%;
-	overflow: hidden;
+	height: auto;
+	min-height: var(--vscode-spacing-size240);
+	white-space: normal;
+	overflow-wrap: anywhere;
 }
 
 .model-routers-widget .model-router-form-routes {
