@@ -10437,14 +10437,14 @@ suite('CopilotAgentSession', () => {
 			model: replacementUsage?.model,
 			turnTokens: meta?.turnTokenTotals,
 			directTokens: meta?.directTurnTokenTotals,
-			credits: meta?.copilotUsage?.totalNanoAiu,
-			directCredits: meta?.directCopilotUsage?.totalNanoAiu,
+			includesCancelledCredits: meta?.copilotUsage?.totalNanoAiu === 500_000_000,
+			directIncludesCancelledCredits: meta?.directCopilotUsage?.totalNanoAiu === 500_000_000,
 		}, {
 			model: 'replacement-model',
 			turnTokens: [{ model: 'replacement-model', inputTokens: 10, cachedTokens: 0, outputTokens: 2 }],
 			directTokens: [{ model: 'replacement-model', inputTokens: 10, cachedTokens: 0, outputTokens: 2 }],
-			credits: undefined,
-			directCredits: undefined,
+			includesCancelledCredits: false,
+			directIncludesCancelledCredits: false,
 		});
 	});
 
