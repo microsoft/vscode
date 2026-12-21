@@ -170,6 +170,7 @@ const requestSchema = Adapt.object<IChatRequestModel, ISerializableChatRequestDa
 	promptTokenDetails: Adapt.v(m => m.response?.usage?.promptTokenDetails, objectsEqual),
 	latestModelCall: Adapt.v(m => m.response?.usage?.latestModelCall, objectsEqual),
 	contextUsage: Adapt.v(m => m.response?.usage?.contextUsage, objectsEqual),
+	contextUsageKnown: Adapt.v(m => m.response?.usage?.contextUsageKnown),
 	copilotCredits: Adapt.v(m => m.response?.usage?.copilotCredits),
 	modelTotals: Adapt.v(m => m.response?.usage?.modelTotals, objectsEqual),
 	sessionCopilotCredits: Adapt.v(m => m.response?.usage?.sessionCopilotCredits),
