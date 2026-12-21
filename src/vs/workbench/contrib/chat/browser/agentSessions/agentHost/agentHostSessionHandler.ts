@@ -4853,7 +4853,8 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 					// without comparing the whole-turn totals its contribution never lands.
 					&& equals(lastUsage.modelTotals, usage.modelTotals)
 					&& equals(lastUsage.latestModelCall, usage.latestModelCall)
-					&& equals(lastUsage.contextUsage, usage.contextUsage)) {
+					&& equals(lastUsage.contextUsage, usage.contextUsage)
+					&& lastUsage.contextUsageKnown === usage.contextUsageKnown) {
 					return;
 				}
 				lastUsage = usage;
