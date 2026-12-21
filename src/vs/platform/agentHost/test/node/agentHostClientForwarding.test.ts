@@ -570,6 +570,7 @@ suite('AgentHostClientForwarding', () => {
 			gitConfig: async () => ({ user: {} }),
 		});
 		try {
+			await service.whenEnvironmentReady();
 			await service.settled();
 			while (openErrors.length) {
 				const socket = connect(environment.SSH_AUTH_SOCK!);
