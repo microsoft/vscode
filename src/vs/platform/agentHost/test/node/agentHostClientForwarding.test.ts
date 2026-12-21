@@ -410,8 +410,10 @@ suite('AgentHostClientForwarding', () => {
 				});
 				configuration.setChatSandboxEnabled({ session, chat: buildDefaultChatUri(session) }, true);
 			};
+			const sandboxedGitOutput = await run('git', ['credential', 'fill'], 'protocol=https\nhost=example.com\n\n');
 			const sandboxed = {
-				gitOutput: await run('git', ['credential', 'fill'], 'protocol=https\nhost=example.com\n\n'),
+				// Git may print empty username/password fields when no helper supplies a credential. They are not credentials.
+				hasGitCredential: /^(?:username|password)=.+$/m.test(sandboxedGitOutput),
 				heldReply,
 				heldClosed: await heldClosed,
 				reply: [...await request(requestIdentities)],
@@ -441,7 +443,7 @@ suite('AgentHostClientForwarding', () => {
 				agentReply: 'agent:request',
 				gitOutput: 'protocol=https\nhost=example.com\nusername=user\npassword=secret\n',
 				identity: 'user.name Client User\nuser.email client@example.com\n',
-				sandboxed: { gitOutput: '', heldReply: 'agent:held', heldClosed: true, reply: [0, 0, 0, 5, 12, 0, 0, 0, 0] },
+				sandboxed: { hasGitCredential: false, heldReply: 'agent:held', heldClosed: true, reply: [0, 0, 0, 5, 12, 0, 0, 0, 0] },
 				requests: [['gitConfig'], ['open', 'ssh-agent'], ['gitCredential', 'get', true], ['open', 'ssh-agent'], ['gitCredential', 'get', true]],
 				afterClient: { sshAuthSock: true, reply: [0, 0, 0, 5, 12, 0, 0, 0, 0] },
 				// The second connection to the client's SSH agent is the same use.
