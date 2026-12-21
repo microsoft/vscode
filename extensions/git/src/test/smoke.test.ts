@@ -239,6 +239,30 @@ suite('git smoke test', function () {
 		assert.strictEqual(repository.state.indexChanges.length, 0);
 	});
 
+	test('offers only local commit actions on a detached HEAD', async function () {
+		const staged = file('detached.txt');
+		await fs.promises.writeFile(staged, 'local change');
+		await repository.add([staged]);
+
+		try {
+			await repository.checkout((await repository.getCommit('HEAD')).hash);
+			const button = getModel().getRepository(repository.rootUri)!.sourceControl.sourceControl.actionButton;
+			assert.deepStrictEqual({
+				enabled: button?.enabled,
+				primary: button?.command.command,
+				secondary: button?.secondaryCommands?.map(group => group.map(c => [c.command, c.arguments?.[1]]))
+			}, {
+				enabled: true,
+				primary: 'git.commit',
+				secondary: [[['git.commit', null], ['git.commitAmend', null]]]
+			});
+		} finally {
+			await repository.revert([staged]);
+			await fs.promises.rm(staged, { force: true });
+			await repository.checkout('main');
+		}
+	});
+
 	test('Commit & Push finishes without waiting for a response to the no-remotes warning', async function () {
 		const staged = file('local.txt');
 		fs.writeFileSync(staged, 'local change');
