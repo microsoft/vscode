@@ -14646,6 +14646,10 @@ export class CopilotAgentSession extends Disposable {
 		// only, rather than being carried onto whatever runs next and inflating an unrelated
 		// response footer by what is often the session's single most expensive call.
 		store.add(wrapper.onSessionCompactionComplete(async e => {
+			if (!e.agentId && this._shouldDropLateRootTurnEvent('session.compaction_complete', true)) {
+				await this._refreshSessionUsageMetrics();
+				return;
+			}
 			this._recordCompactionTurn(e);
 			const compactionTokens = e.data.compactionTokensUsed;
 			const parentToolCallId = this._parentToolCallIdForSubagentEvent(e);
@@ -14687,9 +14691,9 @@ export class CopilotAgentSession extends Disposable {
 			}
 			const turn = isOwningCurrentTurn ? this._owningRootTurn(parentToolCallId) : undefined;
 			turn?.addTokenTotals(model, usageContext, true);
-			const directUsage = !isOwningCurrentTurn || (e.agentId && !parentToolCallId)
-				? undefined
-				: this._directUsageFor(parentToolCallId, true);
+			const directUsage = !this._dropLateRootTurnEvents && (parentToolCallId || (isOwningCurrentTurn && !e.agentId))
+				? this._directUsageFor(parentToolCallId, true)
+				: undefined;
 			directUsage?.add(model, usageContext, copilotUsage?.totalNanoAiu, true);
 			if (turn && copilotUsage) {
 				turn.copilotNanoAiu += copilotUsage.totalNanoAiu;
