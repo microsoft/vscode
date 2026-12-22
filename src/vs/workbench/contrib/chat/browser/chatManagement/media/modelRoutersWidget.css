@@ -282,6 +282,32 @@
 	opacity: 0.6;
 }
 
+/* The fallback, with room beside it for what the choice brings. */
+.model-routers-widget .model-router-form-fallback {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: var(--vscode-spacing-size120);
+}
+
+/* The choices go on more lines when the router has many routes or the form is narrow, each as wide as its name. */
+.model-routers-widget .model-router-form-fallback > .monaco-custom-radio.segmented {
+	flex-wrap: wrap;
+	max-width: 100%;
+	box-sizing: border-box;
+}
+
+/* A name wider than the form goes on more lines rather than being cut. */
+.model-routers-widget .model-router-form-fallback > .monaco-custom-radio.segmented > .monaco-button {
+	flex: none;
+	width: auto;
+	max-width: 100%;
+	height: auto;
+	min-height: var(--vscode-spacing-size240);
+	white-space: normal;
+	overflow-wrap: anywhere;
+}
+
 .model-routers-widget .model-router-form-routes {
 	display: flex;
 	flex-direction: column;
