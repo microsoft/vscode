@@ -124,16 +124,28 @@ function doAfterImagesLoaded(cb: () => void) {
 	}
 }
 
+function parseMarkdownContent(content: string): Document {
+	// A title element is only meaningful in the document head. In a Markdown preview, treat it as
+	// body content so that it cannot hide the rest of the document. This also handles an unclosed
+	// title element, which would otherwise consume all following content during HTML parsing.
+	content = content.replace(/<(script|style|textarea)\b[^>]*>[\s\S]*?<\/\1\s*>|<\/?title\b[^>]*>/gi, match => (
+		/^<\/?title\b/i.test(match) ? (match.startsWith('</') ? '</span>' : '<span>') : match
+	));
+
+	// Parse the rendered Markdown inside a body-level wrapper. Parsing the fragment as a complete
+	// document causes elements such as <title> to be treated as document metadata and moved out of
+	// the preview body.
+	const htmlParser = new DOMParser();
+	return htmlParser.parseFromString(`<div data-vscode-markdown-content>${content}</div>`, 'text/html');
+}
+
 onceDocumentLoaded(() => {
 	// Load initial html
-	const htmlParser = new DOMParser();
-	const markDownHtml = htmlParser.parseFromString(
-		getRawData('data-initial-md-content'),
-		'text/html'
-	);
+	const markDownHtml = parseMarkdownContent(getRawData('data-initial-md-content'));
 	setAutoDirection(markDownHtml);
 
-	const newElements = [...markDownHtml.body.children];
+	const content = markDownHtml.body.firstElementChild!;
+	const newElements = [...markDownHtml.body.children].flatMap(element => element === content ? [...content.children] : [element]);
 	document.body.append(...newElements);
 	for (const el of newElements) {
 		if (el instanceof HTMLElement) {
@@ -384,8 +396,7 @@ window.addEventListener('message', async event => {
 			}
 			const root = document.querySelector('.markdown-body')!;
 
-			const parser = new DOMParser();
-			const newContent = parser.parseFromString(data.content, 'text/html'); // CodeQL [SM03712] This renderers content from the workspace into the Markdown preview. Webviews (and the markdown preview) have many other security measures in place to make this safe
+			const newContent = parseMarkdownContent(data.content); // CodeQL [SM03712] This renders content from the workspace into the Markdown preview. Webviews (and the markdown preview) have many other security measures in place to make this safe
 
 			// Strip out meta http-equiv tags
 			for (const metaElement of Array.from(newContent.querySelectorAll('meta'))) {
