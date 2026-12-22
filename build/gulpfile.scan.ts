@@ -29,6 +29,11 @@ const excludedCheckList = [
 	'dxcompiler.dll',
 ];
 
+// The following files are renamed by Electron, while their PDBs keep the name the binary records for them.
+const renamedPdbs: { [file: string]: string } = {
+	'electron_wer.dll': 'crashpad_wer.dll.pdb',
+};
+
 BUILD_TARGETS.forEach(buildTarget => {
 	const dashed = (str: string | null) => (str ? `-${str}` : ``);
 	const platform = buildTarget.platform;
@@ -124,7 +129,7 @@ function confirmPdbsExist(destinationExe: string, destinationPdb: string) {
 		}
 
 		if (file.endsWith('.dll') || file.endsWith('.exe')) {
-			const pdb = `${file}.pdb`;
+			const pdb = renamedPdbs[file] ?? `${file}.pdb`;
 			if (!existsSync(path.join(destinationPdb, pdb))) {
 				throw new Error(`Missing pdb file for ${file}. Tried searching for ${pdb} in ${destinationPdb}.`);
 			}

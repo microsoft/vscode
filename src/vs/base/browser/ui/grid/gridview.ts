@@ -598,6 +598,10 @@ class BranchNode implements ISplitView<ILayoutContext>, IDisposable {
 		this.splitview.resizeView(index, size);
 	}
 
+	resizeSash(index: number, delta: number): void {
+		this.splitview.resizeSash(index, delta);
+	}
+
 	isChildExpanded(index: number): boolean {
 		return this.splitview.isViewExpanded(index);
 	}
@@ -1483,6 +1487,82 @@ export class GridView implements IDisposable {
 		}
 
 		this.trySet2x2();
+	}
+
+	/**
+	 * Resize the nearest ancestor boundary on the requested side of a view.
+	 * Positive amounts grow the view; negative amounts shrink it.
+	 */
+	resizeViewInDirection(location: GridLocation, orientation: Orientation, before: boolean, amount: number): void {
+		if (!Number.isFinite(amount) || amount === 0) {
+			return;
+		}
+
+		const [ancestors] = this.getNode(location);
+		for (let depth = ancestors.length - 1; depth >= 0; depth--) {
+			const parent = ancestors[depth];
+			const index = location[depth];
+			if (parent.orientation !== orientation || (before ? index === 0 : index === parent.children.length - 1)) {
+				continue;
+			}
+
+			if (this.hasMaximizedView()) {
+				this.exitMaximizedView();
+			}
+
+			// In a linked 2x2 grid, move both halves of the shared sash like a mouse drag does
+			const linked = depth === 1 && this.disposable2x2.value ? this.root.children[1 - location[0]] : undefined;
+			const sashIndex = before ? index - 1 : index;
+			const delta = before ? -amount : amount;
+
+			// Nested splits would otherwise scale with their side of the boundary and move their own boundaries
+			const restoreNestedSizes: (() => void)[] = [];
+			this.keepNestedSizes(parent.children[sashIndex], true, restoreNestedSizes);
+			this.keepNestedSizes(parent.children[sashIndex + 1], false, restoreNestedSizes);
+
+			parent.resizeSash(sashIndex, delta);
+			if (linked instanceof BranchNode) {
+				linked.resizeSash(sashIndex, delta);
+			}
+			for (const restore of restoreNestedSizes) {
+				restore();
+			}
+			this.trySet2x2();
+			return;
+		}
+	}
+
+	/**
+	 * Remember the sizes of the splits inside a node next to a moving boundary, and add how to restore
+	 * them afterwards, so that only the views along the moving edge change size. The restores are added
+	 * outermost first, as restoring a split lays out the splits inside it again.
+	 *
+	 * @param node A node next to the boundary, whose children are laid out across it.
+	 * @param atEnd Whether the boundary is at the end of the node, rather than its start.
+	 */
+	private keepNestedSizes(node: Node, atEnd: boolean, restores: (() => void)[]): void {
+		if (!(node instanceof BranchNode)) {
+			return;
+		}
+
+		for (const split of node.children) {
+			if (!(split instanceof BranchNode)) {
+				continue;
+			}
+
+			const sizes = split.children.map((_, index) => split.getChildSize(index));
+			restores.push(() => {
+				// Move the sashes back starting at the far edge, leaving the change to the child at the boundary
+				for (let i = 0; i < sizes.length - 1; i++) {
+					const sash = atEnd ? i : sizes.length - 2 - i;
+					const delta = atEnd ? sizes[sash] - split.getChildSize(sash) : split.getChildSize(sash + 1) - sizes[sash + 1];
+					if (delta !== 0) {
+						split.resizeSash(sash, delta);
+					}
+				}
+			});
+			this.keepNestedSizes(split.children[atEnd ? sizes.length - 1 : 0], atEnd, restores);
+		}
 	}
 
 	/**

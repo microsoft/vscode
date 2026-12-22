@@ -18,7 +18,7 @@ import { ElementsDragAndDropData, ListViewTargetSector } from '../list/listView.
 import { IListAccessibilityProvider, IListOptions, IListStyles, isActionItem, isButton, isMonacoCustomToggle, isMonacoEditor, isStickyScrollContainer, isStickyScrollElement, List, MouseController, TypeNavigationMode } from '../list/listWidget.js';
 import { IToggleStyles, Toggle, unthemedToggleStyles } from '../toggle/toggle.js';
 import { getVisibleState, isFilterResult } from './indexTreeModel.js';
-import { ICollapseStateChangeEvent, ITreeContextMenuEvent, ITreeDragAndDrop, ITreeEvent, ITreeFilter, ITreeModel, ITreeModelSpliceEvent, ITreeMouseEvent, ITreeNavigator, ITreeNode, ITreeRenderer, TreeDragOverBubble, TreeError, TreeFilterResult, TreeMouseEventTarget, TreeVisibility } from './tree.js';
+import { forEachNodeInSubtree, ICollapseStateChangeEvent, ITreeContextMenuEvent, ITreeDragAndDrop, ITreeEvent, ITreeFilter, ITreeModel, ITreeModelSpliceEvent, ITreeMouseEvent, ITreeNavigator, ITreeNode, ITreeRenderer, TreeDragOverBubble, TreeError, TreeFilterResult, TreeMouseEventTarget, TreeVisibility } from './tree.js';
 import { Action } from '../../../common/actions.js';
 import { distinct, equals, insertInto, range } from '../../../common/arrays.js';
 import { Delayer, disposableTimeout, timeout } from '../../../common/async.js';
@@ -2464,6 +2464,7 @@ export interface IAbstractTreeOptionsUpdate<T> extends ITreeRendererOptions<T> {
 	readonly fastScrollSensitivity?: number;
 	readonly expandOnDoubleClick?: boolean;
 	readonly expandOnlyOnTwistieClick?: boolean | ((e: T) => boolean);
+	readonly collapseRecursive?: boolean;
 	readonly enableStickyScroll?: boolean;
 	readonly stickyScrollMaxItemCount?: number;
 	readonly stickyScrollMaxNodeHeight?: number;
@@ -2484,11 +2485,6 @@ export interface IAbstractTreeOptions<T, TFilterData = void> extends IAbstractTr
 	readonly stickyScrollDelegate?: IStickyScrollDelegate<T, TFilterData>;
 	readonly stickyScrollNodeSourceRangeProvider?: (element: T, defaultRange: IStickyScrollNodeSourceRange) => IStickyScrollNodeSourceRange | undefined;
 	readonly disableExpandOnSpacebar?: boolean; // defaults to false
-}
-
-function dfs<T, TFilterData>(node: ITreeNode<T, TFilterData>, fn: (node: ITreeNode<T, TFilterData>) => void): void {
-	fn(node);
-	node.children.forEach(child => dfs(child, fn));
 }
 
 /**
@@ -2563,7 +2559,7 @@ class Trait<T> {
 		if (!this.identityProvider) {
 			const set = this.createNodeSet();
 			const visit = (node: ITreeNode<T, unknown>) => set.delete(node);
-			deletedNodes.forEach(node => dfs(node, visit));
+			deletedNodes.forEach(node => forEachNodeInSubtree(node, visit));
 			this.set([...set.values()]);
 			return;
 		}
@@ -2579,7 +2575,7 @@ class Trait<T> {
 				deletedIds.add(id);
 			}
 		};
-		deletedNodes.forEach(node => dfs(node, deletedNodesVisitor));
+		deletedNodes.forEach(node => forEachNodeInSubtree(node, deletedNodesVisitor));
 
 		if (deletedIds.size === 0) {
 			return;
@@ -2592,7 +2588,7 @@ class Trait<T> {
 				insertedNodesMap.set(id, node);
 			}
 		};
-		insertedNodes.forEach(node => dfs(node, insertedNodesVisitor));
+		insertedNodes.forEach(node => forEachNodeInSubtree(node, insertedNodesVisitor));
 
 		const nodes: ITreeNode<T, unknown>[] = [];
 
@@ -2631,6 +2627,10 @@ class Trait<T> {
 
 		return set;
 	}
+}
+
+function isRecursiveToggle(node: ITreeNode<unknown, unknown>, altKey: boolean, collapseRecursive = false): boolean {
+	return collapseRecursive && !node.collapsed ? !altKey : altKey;
 }
 
 class TreeNodeListMouseController<T, TFilterData, TRef> extends MouseController<ITreeNode<T, TFilterData>> {
@@ -2694,7 +2694,7 @@ class TreeNodeListMouseController<T, TFilterData, TRef> extends MouseController<
 
 		if (node.collapsible && (!isStickyElement || onTwistie)) {
 			const location = this.tree.getNodeLocation(node);
-			const recursive = e.browserEvent.altKey;
+			const recursive = isRecursiveToggle(node, e.browserEvent.altKey, this.tree.options.collapseRecursive);
 			this.tree.setFocus([location]);
 			this.tree.toggleCollapsed(location, recursive);
 
@@ -3053,6 +3053,10 @@ export abstract class AbstractTree<T, TFilterData, TRef> implements IDisposable 
 
 	getHTMLElement(): HTMLElement {
 		return this.view.getHTMLElement();
+	}
+
+	getUserSelectionText(): string {
+		return this.view.getUserSelectionText();
 	}
 
 	get contentHeight(): number {
@@ -3488,7 +3492,8 @@ export abstract class AbstractTree<T, TFilterData, TRef> implements IDisposable 
 
 		const node = nodes[0];
 		const location = this.model.getNodeLocation(node);
-		const didChange = this.model.setCollapsed(location, true);
+		const recursive = this.options.collapseRecursive && !node.collapsed && !e.altKey;
+		const didChange = this.model.setCollapsed(location, true, recursive);
 
 		if (!didChange) {
 			const parentLocation = this.model.getParentNodeLocation(location);
@@ -3543,7 +3548,7 @@ export abstract class AbstractTree<T, TFilterData, TRef> implements IDisposable 
 
 		const node = nodes[0];
 		const location = this.model.getNodeLocation(node);
-		const recursive = e.browserEvent.altKey;
+		const recursive = isRecursiveToggle(node, e.browserEvent.altKey, this.options.collapseRecursive);
 
 		this.model.setCollapsed(location, undefined, recursive);
 	}

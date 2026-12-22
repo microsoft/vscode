@@ -29,9 +29,7 @@ import { IListService } from '../../../../platform/list/browser/listService.js';
 import { INotificationService } from '../../../../platform/notification/common/notification.js';
 import { IQuickInputService, IQuickPickItem } from '../../../../platform/quickinput/common/quickInput.js';
 import { ActiveEditorContext, PanelFocusContext, ResourceContextKey, WorkbenchStateContext } from '../../../common/contextkeys.js';
-import { ViewContainerLocation } from '../../../common/views.js';
 import { IEditorService } from '../../../services/editor/common/editorService.js';
-import { IPaneCompositePartService } from '../../../services/panecomposite/browser/panecomposite.js';
 import { IViewsService } from '../../../services/views/common/viewsService.js';
 import { ChatContextKeys } from '../../chat/common/actions/chatContextKeys.js';
 import { IExtensionsWorkbenchService } from '../../extensions/common/extensions.js';
@@ -524,8 +522,8 @@ KeybindingsRegistry.registerCommandAndKeybindingRule({
 	id: STEP_INTO_ID,
 	weight: KeybindingWeight.WorkbenchContrib + 10, // Have a stronger weight to have priority over full screen when debugging
 	primary: STEP_INTO_KEYBINDING,
-	// Use a more flexible when clause to not allow full screen command to take over when F11 pressed a lot of times
-	when: CONTEXT_DEBUG_STATE.notEqualsTo('inactive'),
+	// Keep F11 between steps, but leave it to Toggle Full Screen in windows where debugState is unbound.
+	when: ContextKeyExpr.and(CONTEXT_DEBUG_STATE, CONTEXT_DEBUG_STATE.notEqualsTo('inactive')),
 	handler: async (accessor: ServicesAccessor, _: string, context: CallStackContext | unknown) => {
 		const contextKeyService = accessor.get(IContextKeyService);
 		if (CONTEXT_DISASSEMBLY_VIEW_FOCUS.getValue(contextKeyService)) {
@@ -783,6 +781,14 @@ KeybindingsRegistry.registerCommandAndKeybindingRule({
 		const configOrName = config ? Object.assign(deepClone(config), debugStartOptions?.config) : name;
 		await debugService.startDebugging(launch, configOrName, { noDebug: debugStartOptions?.noDebug, startedByUser: true }, false);
 	}
+});
+
+// Claim F5 while debugging unless a state-specific debug action takes precedence
+KeybindingsRegistry.registerKeybindingRule({
+	id: 'noop',
+	weight: KeybindingWeight.WorkbenchContrib,
+	primary: KeyCode.F5,
+	when: CONTEXT_IN_DEBUG_MODE
 });
 
 export const DEBUG_LAUNCHER_VISIBLE = ContextKeyExpr.and(
@@ -1159,8 +1165,7 @@ KeybindingsRegistry.registerCommandAndKeybindingRule({
 	primary: KeyCode.F5,
 	secondary: [KeyMod.CtrlCmd | KeyCode.F5],
 	handler: async (accessor) => {
-		const paneCompositeService = accessor.get(IPaneCompositePartService);
-		await paneCompositeService.openPaneComposite(VIEWLET_ID, ViewContainerLocation.Sidebar, true);
+		await accessor.get(IViewsService).openViewContainer(VIEWLET_ID, true);
 	}
 });
 

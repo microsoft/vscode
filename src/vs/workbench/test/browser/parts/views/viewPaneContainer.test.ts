@@ -11,7 +11,7 @@ import { Pane, PaneView } from '../../../../../base/browser/ui/splitview/panevie
 import { mainWindow } from '../../../../../base/browser/window.js';
 import { Action, toAction } from '../../../../../base/common/actions.js';
 import { timeout } from '../../../../../base/common/async.js';
-import { Event } from '../../../../../base/common/event.js';
+import { Emitter, Event } from '../../../../../base/common/event.js';
 import { KeyCodeChord } from '../../../../../base/common/keybindings.js';
 import { KeyCode } from '../../../../../base/common/keyCodes.js';
 import { toDisposable } from '../../../../../base/common/lifecycle.js';
@@ -22,6 +22,7 @@ import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/tes
 import { DropdownWithPrimaryActionViewItem } from '../../../../../platform/actions/browser/dropdownWithPrimaryActionViewItem.js';
 import { MenuEntryActionViewItem } from '../../../../../platform/actions/browser/menuEntryActionViewItem.js';
 import { IMenuService, MenuId, MenuItemAction, SubmenuItemAction } from '../../../../../platform/actions/common/actions.js';
+import { CommandsRegistry } from '../../../../../platform/commands/common/commands.js';
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { ContextKeyService } from '../../../../../platform/contextkey/browser/contextKeyService.js';
 import { ContextKeyExpr, IContextKeyService } from '../../../../../platform/contextkey/common/contextkey.js';
@@ -31,15 +32,22 @@ import { KeybindingResolver, ResultKind } from '../../../../../platform/keybindi
 import { ResolvedKeybindingItem } from '../../../../../platform/keybinding/common/resolvedKeybindingItem.js';
 import { USLayoutResolvedKeybinding } from '../../../../../platform/keybinding/common/usLayoutResolvedKeybinding.js';
 import { ViewPaneContainer } from '../../../../browser/parts/views/viewPaneContainer.js';
+import { FilterViewPaneContainer } from '../../../../browser/parts/views/viewsViewlet.js';
 import { IViewPaneOptions, ViewPane, ViewPaneShowActions } from '../../../../browser/parts/views/viewPane.js';
-import { IViewContainerModel, IViewDescriptorService, ViewContainer, ViewContainerLocation } from '../../../../common/views.js';
+import { IAddedViewDescriptorRef, IViewContainerModel, IViewContainersRegistry, IViewDescriptor, IViewDescriptorService, IViewsRegistry, Extensions as ViewExtensions, ViewContainer, ViewContainerLocation } from '../../../../common/views.js';
 import { Codicon } from '../../../../../base/common/codicons.js';
 import { IConstructorSignature } from '../../../../../platform/instantiation/common/instantiation.js';
+import { Registry } from '../../../../../platform/registry/common/platform.js';
+import { IStorageService, StorageScope, StorageTarget } from '../../../../../platform/storage/common/storage.js';
+import { runWithFakedTimers } from '../../../../../base/test/common/timeTravelScheduler.js';
 import { IActivityService } from '../../../../services/activity/common/activity.js';
 import { ActivityService } from '../../../../services/activity/browser/activityService.js';
 import { IExtensionService } from '../../../../services/extensions/common/extensions.js';
 import { IWorkbenchLayoutService, Position } from '../../../../services/layout/browser/layoutService.js';
-import { TestLayoutService, TestMenuService, workbenchInstantiationService } from '../../workbenchTestServices.js';
+import { ViewDescriptorService } from '../../../../services/views/browser/viewDescriptorService.js';
+import { WINDOW_VIEW_STATES_STORAGE_KEY } from '../../../../services/views/common/viewContainerModel.js';
+import { IViewsService } from '../../../../services/views/common/viewsService.js';
+import { TestLayoutService, TestMenuService, TestViewsService, workbenchInstantiationService } from '../../workbenchTestServices.js';
 
 suite('ViewPaneContainer', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
@@ -249,6 +257,7 @@ suite('ViewPaneContainer', () => {
 			override readonly visibleViewDescriptors = [];
 			override readonly onDidAddVisibleViewDescriptors = Event.None;
 			override readonly onDidRemoveVisibleViewDescriptors = Event.None;
+			override readonly onDidChangeVisibleViewDescriptorStates = Event.None;
 			override readonly onDidChangeActiveViewDescriptors = Event.None;
 			override setSizes() { }
 		}();
@@ -302,7 +311,7 @@ suite('ViewPaneContainer', () => {
 		]);
 	});
 
-	test('a view shows the title badge the activity service shows for it after its title and description, and reads it with its header', () => {
+	function createViewPane() {
 		const instantiationService = workbenchInstantiationService(undefined, store);
 		const viewContainer: ViewContainer = {
 			id: 'test.viewPaneContainer',
@@ -329,6 +338,90 @@ suite('ViewPaneContainer', () => {
 		}
 		const pane = store.add(instantiationService.createInstance(TestViewPane as IConstructorSignature<TestViewPane, [IViewPaneOptions]>, { id: 'test.view', title: 'vscode' }));
 		pane.render();
+		instantiationService.stub(IViewsService, new TestViewsService(), 'getActiveViewWithId', (id: string) => id === pane.id ? pane : null);
+		return { instantiationService, pane, activityService };
+	}
+
+	test('view expansion commands keep the header and only change body visibility on transitions', () => {
+		const { instantiationService, pane } = createViewPane();
+		pane.setVisible(true);
+		const changes: boolean[] = [];
+		store.add(pane.onDidChangeBodyVisibility(visible => changes.push(visible)));
+		const run = (command: string, id = pane.id) => {
+			instantiationService.invokeFunction(CommandsRegistry.getCommand(command)!.handler, id);
+			return pane.element.querySelector('.pane-header')?.getAttribute('aria-expanded');
+		};
+
+		const states = [
+			run('vscode.collapseView', 'other.view'),
+			run('vscode.collapseView'),
+			run('vscode.collapseView'),
+			run('vscode.expandView'),
+			run('vscode.expandView'),
+			run('vscode.toggleViewExpansion'),
+			run('vscode.toggleViewExpansion')
+		];
+		assert.deepStrictEqual({ states, changes, visible: pane.isVisible() }, {
+			states: ['true', 'false', 'false', 'true', 'true', 'false', 'true'],
+			changes: [false, true, false, true],
+			visible: true
+		});
+	});
+
+	for (const command of ['vscode.collapseView', 'vscode.toggleViewExpansion']) {
+		test(`${command} moves focus to the header only when collapsing a focused body`, () => {
+			const { instantiationService, pane } = createViewPane();
+			const container = append(mainWindow.document.body, $('.view-pane-container-test'));
+			store.add(toDisposable(() => container.remove()));
+			append(container, pane.element);
+			pane.setVisible(true);
+			const input = append(pane.element.querySelector<HTMLElement>('.pane-body')!, $('input'));
+			const outside = append(container, $('input'));
+			const collapse = () => instantiationService.invokeFunction(CommandsRegistry.getCommand(command)!.handler, pane.id);
+
+			pane.collapsible = false;
+			input.focus();
+			collapse();
+			const blocked = getActiveElement() === input;
+			pane.collapsible = true;
+			collapse();
+			const collapsed = getActiveElement() === pane.draggableElement;
+
+			pane.setExpanded(true);
+			outside.focus();
+			collapse();
+			assert.deepStrictEqual({ blocked, collapsed, outside: getActiveElement() === outside }, { blocked: true, collapsed: true, outside: true });
+		});
+	}
+
+	test('a collapsed view can reopen after its last sibling is hidden', () => {
+		const { instantiationService, pane } = createViewPane();
+		pane.setVisible(true);
+		const changes: boolean[] = [];
+		store.add(pane.onDidChangeBodyVisibility(visible => changes.push(visible)));
+		for (const command of ['vscode.expandView', 'vscode.toggleViewExpansion']) {
+			pane.collapsible = true;
+			pane.setExpanded(false);
+			pane.collapsible = false;
+			instantiationService.invokeFunction(CommandsRegistry.getCommand(command)!.handler, pane.id);
+			instantiationService.invokeFunction(CommandsRegistry.getCommand('vscode.collapseView')!.handler, pane.id);
+		}
+		assert.deepStrictEqual(changes, [false, true, false, true]);
+	});
+
+	test('collapse does not strand a view with a merged header or change an inactive view', () => {
+		const { instantiationService, pane } = createViewPane();
+		const collapse = () => instantiationService.invokeFunction(CommandsRegistry.getCommand('vscode.collapseView')!.handler, pane.id);
+		pane.setVisible(false);
+		collapse();
+		pane.setVisible(true);
+		pane.headerVisible = false;
+		collapse();
+		assert.ok(pane.isExpanded());
+	});
+
+	test('a view shows the title badge the activity service shows for it after its title and description, and reads it with its header', () => {
+		const { pane, activityService } = createViewPane();
 		const header = pane.element.querySelector('.pane-header')!;
 		const state = () => ({
 			badge: header.querySelector('.view-title-badge-container:not(.hidden)')?.textContent ?? null,
@@ -365,4 +458,283 @@ suite('ViewPaneContainer', () => {
 			]
 		});
 	});
+
+	test('the panes follow the order, the collapsed state and the sizes that the views get from their stored state, such as when the window switches named layouts', async () => {
+		const instantiationService = workbenchInstantiationService(undefined, store);
+		const viewContainer: ViewContainer = {
+			id: 'test.viewPaneContainer',
+			title: { value: 'Test', original: 'Test' },
+			ctorDescriptor: new SyncDescriptor(ViewPaneContainer),
+		};
+		class TestViewPane extends ViewPane { }
+		const viewDescriptors: IViewDescriptor[] = ['view1', 'view2', 'view3'].map(id => ({ id, name: { value: id, original: id }, ctorDescriptor: new SyncDescriptor(TestViewPane), canToggleVisibility: true }));
+		let visibleViewDescriptors = viewDescriptors;
+		const collapsed = new Set<string>();
+		const sizes = new Map<string, number>();
+		const onDidChangeVisibleViewDescriptorStates = store.add(new Emitter<void>());
+		const model = new class extends mock<IViewContainerModel>() {
+			override readonly title = 'Test';
+			override get visibleViewDescriptors() { return visibleViewDescriptors; }
+			override readonly onDidAddVisibleViewDescriptors = Event.None;
+			override readonly onDidRemoveVisibleViewDescriptors = Event.None;
+			override readonly onDidChangeVisibleViewDescriptorStates = onDidChangeVisibleViewDescriptorStates.event;
+			override readonly onDidChangeActiveViewDescriptors = Event.None;
+			override readonly onDidChangeContainerInfo = Event.None;
+			override isCollapsed(id: string) { return collapsed.has(id); }
+			override getSize(id: string) { return sizes.get(id); }
+			override setCollapsed() { }
+			override setSizes() { }
+		}();
+		instantiationService.stub(IViewDescriptorService, new class extends mock<IViewDescriptorService>() {
+			override getViewContainerById() { return viewContainer; }
+			override getViewContainerByViewId() { return viewContainer; }
+			override getDefaultContainerById() { return viewContainer; }
+			override getViewDescriptorById(id: string) { return viewDescriptors.find(viewDescriptor => viewDescriptor.id === id) ?? null; }
+			override getViewContainerModel() { return model; }
+			override getViewContainerLocation() { return ViewContainerLocation.Sidebar; }
+			override getViewLocationById() { return ViewContainerLocation.Sidebar; }
+			override canMoveViews() { return false; }
+			override readonly onDidChangeContainerLocation = Event.None;
+			override readonly onDidChangeLocation = Event.None;
+		}());
+		const element = append(mainWindow.document.body, $('.view-pane-container-test'));
+		store.add(toDisposable(() => element.remove()));
+		const container = store.add(instantiationService.createInstance(ViewPaneContainer, viewContainer.id, { mergeViewWithContainerWhenSingleView: false }));
+		container.create(element);
+		container.setVisible(true);
+		container.layout(new Dimension(300, 600));
+		const state = () => container.panes.map(pane => ({ id: pane.id, expanded: pane.isExpanded(), size: container.getPaneSize(pane) }));
+		const before = state();
+		// The focus is in a view whose pane moves, and stays expanded
+		const input = append(container.panes[2].element.querySelector<HTMLElement>('.pane-body')!, $('input'));
+		input.focus();
+
+		visibleViewDescriptors = [viewDescriptors[2], viewDescriptors[0], viewDescriptors[1]];
+		collapsed.add('view1');
+		// With the header of the collapsed view, the sizes fill the container
+		sizes.set('view3', 300).set('view2', 278);
+		onDidChangeVisibleViewDescriptorStates.fire();
+		const after = state();
+		const focused = getActiveElement() === input;
+
+		// The focus is in a view that collapses, whose header then gets it
+		const pane2 = container.panes.find(pane => pane.id === 'view2')!;
+		append(pane2.element.querySelector<HTMLElement>('.pane-body')!, $('input')).focus();
+		collapsed.add('view2');
+		onDidChangeVisibleViewDescriptorStates.fire();
+
+		assert.deepStrictEqual({ before: before.map(({ id, expanded }) => ({ id, expanded })), after, focused, headerFocused: getActiveElement() === pane2.draggableElement }, {
+			before: [{ id: 'view1', expanded: true }, { id: 'view2', expanded: true }, { id: 'view3', expanded: true }],
+			after: [{ id: 'view3', expanded: true, size: 300 }, { id: 'view1', expanded: false, size: 22 }, { id: 'view2', expanded: true, size: 278 }],
+			focused: true,
+			headerFocused: true,
+		});
+	});
+
+	test('a view pane container that filters its views by a target shows the views of its target again as a stored state of the views applies, such as when the window switches named layouts', () => {
+		const instantiationService = workbenchInstantiationService(undefined, store);
+		const viewContainer: ViewContainer = {
+			id: 'test.filterViewPaneContainer',
+			title: { value: 'Test', original: 'Test' },
+			ctorDescriptor: new SyncDescriptor(ViewPaneContainer),
+		};
+		class TestViewPane extends ViewPane { }
+		const viewDescriptors: IViewDescriptor[] = ['local.view', 'remote.view'].map(id => ({ id, name: { value: id, original: id }, ctorDescriptor: new SyncDescriptor(TestViewPane), canToggleVisibility: true }));
+		const visibilityChanges: string[] = [];
+		const onDidChangeVisibleViewDescriptorStates = store.add(new Emitter<void>());
+		const model = new class extends mock<IViewContainerModel>() {
+			override readonly title = 'Test';
+			override readonly activeViewDescriptors = viewDescriptors;
+			override readonly visibleViewDescriptors = [];
+			override readonly onDidChangeActiveViewDescriptors = Event.None;
+			override readonly onDidChangeVisibleViewDescriptorStates = onDidChangeVisibleViewDescriptorStates.event;
+			override readonly onDidChangeContainerInfo = Event.None;
+			override setVisible(id: string, visible: boolean) { visibilityChanges.push(`${id}: ${visible}`); }
+		}();
+		instantiationService.stub(IViewDescriptorService, new class extends mock<IViewDescriptorService>() {
+			override getViewContainerById() { return viewContainer; }
+			override getViewContainerByViewId() { return viewContainer; }
+			override getDefaultContainerById() { return viewContainer; }
+			override getViewContainerModel() { return model; }
+			override getViewContainerLocation() { return ViewContainerLocation.Sidebar; }
+			override readonly onDidChangeContainerLocation = Event.None;
+			override readonly onDidChangeLocation = Event.None;
+		}());
+		/** Filters the views by the part of their identifier before the first dot. */
+		class TestFilterViewPaneContainer extends FilterViewPaneContainer {
+			protected getFilterOn(viewDescriptor: IViewDescriptor): string | undefined { return viewDescriptor.id.split('.')[0]; }
+			protected setFilter(): void { }
+			override getTitle(): string { return 'Test'; }
+		}
+		const onDidChangeFilterValue = store.add(new Emitter<string[]>());
+		store.add(instantiationService.createInstance(TestFilterViewPaneContainer, viewContainer.id, onDidChangeFilterValue.event));
+		onDidChangeFilterValue.fire(['local']);
+		const filtered = visibilityChanges.splice(0);
+
+		onDidChangeVisibleViewDescriptorStates.fire();
+
+		assert.deepStrictEqual({ filtered, applied: visibilityChanges }, { filtered: ['remote.view: false', 'local.view: true'], applied: ['remote.view: false', 'local.view: true'] });
+	});
+
+	test('the panes of a view pane container that does not show get the sizes that their views get from their stored state as it shows again, for the size that it then has', async () => {
+		const instantiationService = workbenchInstantiationService(undefined, store);
+		const viewContainer: ViewContainer = {
+			id: 'test.viewPaneContainer',
+			title: { value: 'Test', original: 'Test' },
+			ctorDescriptor: new SyncDescriptor(ViewPaneContainer),
+		};
+		class TestViewPane extends ViewPane { }
+		const viewDescriptors: IViewDescriptor[] = ['view1', 'view2', 'view3'].map(id => ({ id, name: { value: id, original: id }, ctorDescriptor: new SyncDescriptor(TestViewPane), canToggleVisibility: true }));
+		const sizes = new Map<string, number>([['view1', 200], ['view2', 200], ['view3', 200]]);
+		const onDidChangeVisibleViewDescriptorStates = store.add(new Emitter<void>());
+		const model = new class extends mock<IViewContainerModel>() {
+			override readonly title = 'Test';
+			override readonly visibleViewDescriptors = viewDescriptors;
+			override readonly onDidAddVisibleViewDescriptors = Event.None;
+			override readonly onDidRemoveVisibleViewDescriptors = Event.None;
+			override readonly onDidChangeVisibleViewDescriptorStates = onDidChangeVisibleViewDescriptorStates.event;
+			override readonly onDidChangeActiveViewDescriptors = Event.None;
+			override readonly onDidChangeContainerInfo = Event.None;
+			override isCollapsed() { return false; }
+			override getSize(id: string) { return sizes.get(id); }
+			override setCollapsed() { }
+			override setSizes(newSizes: readonly { id: string; size: number }[]) {
+				for (const { id, size } of newSizes) {
+					sizes.set(id, size);
+				}
+			}
+		}();
+		instantiationService.stub(IViewDescriptorService, new class extends mock<IViewDescriptorService>() {
+			override getViewContainerById() { return viewContainer; }
+			override getViewContainerByViewId() { return viewContainer; }
+			override getDefaultContainerById() { return viewContainer; }
+			override getViewDescriptorById(id: string) { return viewDescriptors.find(viewDescriptor => viewDescriptor.id === id) ?? null; }
+			override getViewContainerModel() { return model; }
+			override getViewContainerLocation() { return ViewContainerLocation.Sidebar; }
+			override getViewLocationById() { return ViewContainerLocation.Sidebar; }
+			override canMoveViews() { return false; }
+			override readonly onDidChangeContainerLocation = Event.None;
+			override readonly onDidChangeLocation = Event.None;
+		}());
+		const element = append(mainWindow.document.body, $('.view-pane-container-test'));
+		store.add(toDisposable(() => element.remove()));
+		const container = store.add(instantiationService.createInstance(ViewPaneContainer, viewContainer.id, { mergeViewWithContainerWhenSingleView: false }));
+		container.create(element);
+		container.setVisible(true);
+		container.layout(new Dimension(300, 600));
+		container.setVisible(false);
+
+		// The window switches to a layout in which the views have sizes for a part of another size, which the view pane container gets as it shows again
+		sizes.set('view1', 200).set('view2', 250).set('view3', 350);
+		onDidChangeVisibleViewDescriptorStates.fire();
+		container.setVisible(true);
+		container.layout(new Dimension(300, 800));
+		const shown = container.panes.map(pane => container.getPaneSize(pane));
+
+		// Laying out again at another size resizes the panes with it, and stores their sizes, as before
+		container.layout(new Dimension(300, 1000));
+		const resized = container.panes.map(pane => container.getPaneSize(pane));
+
+		assert.deepStrictEqual({ shown, grew: resized.every((size, index) => size > shown[index]), stored: resized.every((size, index) => size === sizes.get(viewDescriptors[index].id)) }, { shown: [200, 250, 350], grew: true, stored: true });
+	});
+
+	test('a single pane that merges with the view pane container stays expanded as its view gets collapsed from its stored state, and gets the collapsed state of its view as other views show', async () => {
+		const instantiationService = workbenchInstantiationService(undefined, store);
+		const viewContainer: ViewContainer = {
+			id: 'test.viewPaneContainer',
+			title: { value: 'Test', original: 'Test' },
+			ctorDescriptor: new SyncDescriptor(ViewPaneContainer),
+		};
+		class TestViewPane extends ViewPane { }
+		const viewDescriptors: IViewDescriptor[] = ['view1', 'view2'].map(id => ({ id, name: { value: id, original: id }, ctorDescriptor: new SyncDescriptor(TestViewPane), canToggleVisibility: true }));
+		let visibleViewDescriptors = [viewDescriptors[0]];
+		const collapsed = new Set<string>(['view1']);
+		const onDidAddVisibleViewDescriptors = store.add(new Emitter<IAddedViewDescriptorRef[]>());
+		const onDidChangeVisibleViewDescriptorStates = store.add(new Emitter<void>());
+		const model = new class extends mock<IViewContainerModel>() {
+			override readonly title = 'Test';
+			override get visibleViewDescriptors() { return visibleViewDescriptors; }
+			override readonly onDidAddVisibleViewDescriptors = onDidAddVisibleViewDescriptors.event;
+			override readonly onDidRemoveVisibleViewDescriptors = Event.None;
+			override readonly onDidChangeVisibleViewDescriptorStates = onDidChangeVisibleViewDescriptorStates.event;
+			override readonly onDidChangeActiveViewDescriptors = Event.None;
+			override readonly onDidChangeContainerInfo = Event.None;
+			override isCollapsed(id: string) { return collapsed.has(id); }
+			override getSize() { return undefined; }
+			override setCollapsed() { }
+			override setSizes() { }
+		}();
+		instantiationService.stub(IViewDescriptorService, new class extends mock<IViewDescriptorService>() {
+			override getViewContainerById() { return viewContainer; }
+			override getViewContainerByViewId() { return viewContainer; }
+			override getDefaultContainerById() { return viewContainer; }
+			override getViewDescriptorById(id: string) { return viewDescriptors.find(viewDescriptor => viewDescriptor.id === id) ?? null; }
+			override getViewContainerModel() { return model; }
+			override getViewContainerLocation() { return ViewContainerLocation.Sidebar; }
+			override getViewLocationById() { return ViewContainerLocation.Sidebar; }
+			override canMoveViews() { return false; }
+			override readonly onDidChangeContainerLocation = Event.None;
+			override readonly onDidChangeLocation = Event.None;
+		}());
+		const element = append(mainWindow.document.body, $('.view-pane-container-test'));
+		store.add(toDisposable(() => element.remove()));
+		const container = store.add(instantiationService.createInstance(ViewPaneContainer, viewContainer.id, { mergeViewWithContainerWhenSingleView: true }));
+		container.create(element);
+		await instantiationService.get(IExtensionService).whenInstalledExtensionsRegistered();
+		container.layout(new Dimension(300, 600));
+		const state = () => container.panes.map(pane => ({ id: pane.id, expanded: pane.isExpanded(), header: pane.headerVisible }));
+
+		// The window switches to a layout in which the single view is collapsed, and then to one in which another view shows and it is not
+		onDidChangeVisibleViewDescriptorStates.fire();
+		const merged = state();
+		visibleViewDescriptors = viewDescriptors;
+		collapsed.clear();
+		onDidAddVisibleViewDescriptors.fire([{ viewDescriptor: viewDescriptors[1], index: 1, collapsed: false }]);
+		onDidChangeVisibleViewDescriptorStates.fire();
+
+		assert.deepStrictEqual({ merged, shown: state() }, {
+			merged: [{ id: 'view1', expanded: true, header: false }],
+			shown: [{ id: 'view1', expanded: true, header: true }, { id: 'view2', expanded: true, header: true }],
+		});
+	});
+
+	test('a single pane that merges with the view pane container gets the collapsed state of its view as the window switches to a layout that has it expanded, also when its view already is, as the pane collapsing feeds back into the view, so that it stays expanded as another view shows', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
+		const instantiationService = workbenchInstantiationService(undefined, store);
+		const contextKeyService = store.add(instantiationService.createInstance(ContextKeyService));
+		instantiationService.stub(IContextKeyService, contextKeyService);
+		const viewDescriptorService = store.add(instantiationService.createInstance(ViewDescriptorService));
+		instantiationService.stub(IViewDescriptorService, viewDescriptorService);
+		const viewContainersRegistry = Registry.as<IViewContainersRegistry>(ViewExtensions.ViewContainersRegistry);
+		const viewsRegistry = Registry.as<IViewsRegistry>(ViewExtensions.ViewsRegistry);
+		const viewContainer = viewContainersRegistry.registerViewContainer({ id: 'test.mergedViewPaneContainer', title: { value: 'Test', original: 'Test' }, ctorDescriptor: new SyncDescriptor(ViewPaneContainer) }, ViewContainerLocation.Sidebar);
+		class TestViewPane extends ViewPane { }
+		// The second view shows only once its `when` clause is satisfied, so that the first one merges with the view pane container until then
+		const viewDescriptors: IViewDescriptor[] = [
+			{ id: 'view1', name: { value: 'view1', original: 'view1' }, ctorDescriptor: new SyncDescriptor(TestViewPane), canToggleVisibility: true },
+			{ id: 'view2', name: { value: 'view2', original: 'view2' }, ctorDescriptor: new SyncDescriptor(TestViewPane), canToggleVisibility: true, when: ContextKeyExpr.has('test.view2Active') },
+		];
+		viewsRegistry.registerViews(viewDescriptors, viewContainer);
+		store.add(toDisposable(() => {
+			viewsRegistry.deregisterViews(viewDescriptors, viewContainer);
+			viewContainersRegistry.deregisterViewContainer(viewContainer);
+		}));
+		const view2Active = contextKeyService.createKey<boolean>('test.view2Active', false);
+		const element = append(mainWindow.document.body, $('.view-pane-container-test'));
+		store.add(toDisposable(() => element.remove()));
+		const container = store.add(instantiationService.createInstance(ViewPaneContainer, viewContainer.id, { mergeViewWithContainerWhenSingleView: true }));
+		container.create(element);
+		await instantiationService.get(IExtensionService).whenInstalledExtensionsRegistered();
+		container.layout(new Dimension(300, 600));
+		const applyLayout = (collapsed: boolean) => instantiationService.get(IStorageService).store(WINDOW_VIEW_STATES_STORAGE_KEY, JSON.stringify({
+			[viewContainer.id]: { global: viewDescriptors.map(({ id }) => ({ id, isHidden: false })), workspace: { view1: { collapsed, isHidden: false } } },
+		}), StorageScope.WORKSPACE, StorageTarget.MACHINE);
+
+		// A layout collapses the view of the merged pane, which stays expanded, and then the window switches to a layout that has it expanded
+		applyLayout(true);
+		applyLayout(false);
+		view2Active.set(true);
+		await new Promise(c => setTimeout(c, 30));
+
+		assert.deepStrictEqual(container.panes.map(pane => ({ id: pane.id, expanded: pane.isExpanded() })), [{ id: 'view1', expanded: true }, { id: 'view2', expanded: true }]);
+	}));
 });

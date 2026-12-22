@@ -151,8 +151,8 @@ export class ChatCollapsibleListContentPart extends ChatCollapsibleContentPart {
 		return list.getHTMLElement().parentElement!;
 	}
 
-	hasSameContent(other: IChatRendererContent, followingContent: IChatRendererContent[], element: ChatTreeItem): boolean {
-		return other.kind === 'references' && other.references.length === this.data.length && (!!followingContent.length === this.hasFollowingContent);
+	hasSameContent(other: IChatRendererContent, content: readonly IChatRendererContent[], _element: ChatTreeItem, contentIndex: number): boolean {
+		return other.kind === 'references' && other.references.length === this.data.length && (contentIndex + 1 < content.length) === this.hasFollowingContent;
 	}
 }
 

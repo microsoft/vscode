@@ -118,7 +118,7 @@ class CodeBlockEditorHostTransport implements IframeEmbeddedEditorHostTransport 
 }
 
 class Editor extends Disposable {
-	readonly model = new EditorModel();
+	readonly model = this._register(new EditorModel());
 	readonly #taskProgressProvider: IframeEmbeddedEditorProvider;
 	isUpdatingFromExtension = false;
 	#codeBlockEditorProviders: readonly CodeBlockEditorProviderDefinition[] = [];

@@ -165,7 +165,7 @@ export class ModelPickerWidget extends Disposable {
 	private _localModelsConnection: IAgentConnection | undefined;
 
 	get selectedModel(): ILanguageModelChatMetadataAndIdentifier | undefined {
-		return this._selectedModel;
+		return this._delegate.isSessionLoading?.get() ? undefined : this._selectedModel;
 	}
 
 	/** The selected model's name as Fusion presents it, e.g. "Fusion Max", when Fusion stands for it. */
@@ -535,7 +535,19 @@ export class ModelPickerWidget extends Disposable {
 		this._badgeIcon = dom.$('span.model-picker-badge');
 		this._updateBadge();
 
-		this._renderLabel();
+		const isSessionLoading = this._delegate.isSessionLoading;
+		if (isSessionLoading) {
+			this._register(autorun(reader => {
+				const loading = isSessionLoading.read(reader);
+				if (loading) {
+					this._tabbedPicker.value?.hide();
+				}
+				this.setEnabled(!loading);
+				this._renderLabel();
+			}));
+		} else {
+			this._renderLabel();
+		}
 
 		this._registerButtonAction(this._nameButton, fromKeyboard => this.show(undefined, false, false, { entryPoint: 'modelName', inputMethod: fromKeyboard ? 'keyboard' : 'mouse' }));
 		this._registerButtonAction(this._configButton, fromKeyboard => this.show(undefined, true, true, { entryPoint: 'configuration', inputMethod: fromKeyboard ? 'keyboard' : 'mouse' }));
@@ -758,6 +770,10 @@ export class ModelPickerWidget extends Disposable {
 			this._nameButton?.setAttribute('aria-expanded', 'false');
 			this._configButton?.setAttribute('aria-expanded', 'false');
 			this._domNode?.classList.remove('model-picker-active');
+			const active = dom.getActiveElement(anchor.ownerDocument);
+			if (active && active !== active.ownerDocument.body && !active.closest('.chat-model-picker-widget')) {
+				return;
+			}
 			if (finishedComparison && this._delegate.focusInput) {
 				this._delegate.focusInput();
 				return;
@@ -973,8 +989,10 @@ export class ModelPickerWidget extends Disposable {
 		models ??= this._delegate.getModels();
 		const comparisonSummary = this._delegate.comparison?.summary.get();
 		const comparisonBusy = !!comparisonSummary && (this._delegate.comparisonBusy?.get() ?? false);
-		const routingTier = !comparisonSummary && this._selectedModel ? this._getRoutingTier(this._selectedModel, models) : undefined;
-		const shownModel = routingTier?.shownModel ?? this._selectedModel;
+		const loading = this._delegate.isSessionLoading?.get();
+		const selectedModel = this.selectedModel;
+		const routingTier = !comparisonSummary && selectedModel ? this._getRoutingTier(selectedModel, models) : undefined;
+		const shownModel = routingTier?.shownModel ?? selectedModel;
 		const presentation = this._delegate.getPresentationOptions();
 		const pendingAutoModel = isPendingLegacyAutoModel(shownModel, this._languageModelsService, presentation.hasLiveModelCatalog ? models : undefined);
 		const displayName = shownModel && !pendingAutoModel ? getLanguageModelDisplayNameWithSubscriptionSource(shownModel) : undefined;
@@ -989,7 +1007,7 @@ export class ModelPickerWidget extends Disposable {
 		const { reason, activating, genericNoModels, noModels: noModelsAvailable } = this._availability(models);
 		const restrictedMode = reason === ModelPickerUnavailableReason.Restricted;
 		const setupRequired = reason === ModelPickerUnavailableReason.SetupRequired;
-		const unavailable = reason !== undefined;
+		const unavailable = loading || reason !== undefined;
 		const organizationDefault = !unavailable && !comparisonSummary ? getOrganizationDefaultModel(this._configurationService, this._managedSettingsService.getManagedSettings(), models) : undefined;
 		// Unless enforced, the organization's model is explained only while in use; on another model it would read as a correction.
 		this._organizationDefaultDescription = organizationDefault && (organizationDefault.mode === 'enforced' || organizationDefault.model.identifier === this._selectedModel?.identifier)
@@ -1037,8 +1055,8 @@ export class ModelPickerWidget extends Disposable {
 		if (this._configButton) {
 			this._configButton.setAttribute('aria-haspopup', 'dialog');
 			// An on-device model's readout is its state and settings, and opens its family's detail page.
-			const localModelReadout = this._selectedModel && isLocalModelDirectRow(this._selectedModel)
-				? this._getLocalModels()?.getPresentation()?.getDirectModel(this._selectedModel, configurationAccess)?.readout
+			const localModelReadout = selectedModel && isLocalModelDirectRow(selectedModel)
+				? this._getLocalModels()?.getPresentation()?.getDirectModel(selectedModel, configurationAccess)?.readout
 				: undefined;
 			renderModelConfigurationButton(this._configButton, shownModel, configurationAccess, singleButton || !!comparisonSummary || minimal || compact || noModelsAvailable || pendingAutoModel, routingTier?.label, localModelReadout);
 		}
@@ -1056,7 +1074,7 @@ export class ModelPickerWidget extends Disposable {
 			? localize('chat.modelPicker.ariaLabelRestricted', "Models, unavailable while in Restricted mode")
 			: setupRequired
 				? localize('chat.modelPicker.ariaLabelSetupRequired', "Models, sign in to use Copilot")
-				: localize('chat.modelPicker.ariaLabel', "Models, {0}", modelLabel);
+				: loading ? modelLabel : localize('chat.modelPicker.ariaLabel', "Models, {0}", modelLabel);
 		this._domNode.ariaLabel = ariaLabel;
 		this._nameButton.ariaLabel = ariaLabel;
 		this._nameButton.ariaDescription = this.organizationDefaultDescription ?? '';

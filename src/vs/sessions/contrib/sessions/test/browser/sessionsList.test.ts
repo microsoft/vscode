@@ -19,7 +19,7 @@ import { Color } from '../../../../../base/common/color.js';
 import { IMarkdownString, MarkdownString } from '../../../../../base/common/htmlContent.js';
 import { findOnboardingTarget, markOnboardingTarget, resolveOnboardingTarget } from '../../../../../workbench/contrib/onboarding/browser/spotlight/onboardingTarget.js';
 import { Emitter, Event } from '../../../../../base/common/event.js';
-import { extractChatReferenceDropData } from '../../../../../platform/dnd/browser/dnd.js';
+import { extractChatReferenceDropData, LocalSelectionTransfer } from '../../../../../platform/dnd/browser/dnd.js';
 import { ExtUri, extUriBiasedIgnorePathCase, isEqual } from '../../../../../base/common/resources.js';
 import { DisposableStore, toDisposable } from '../../../../../base/common/lifecycle.js';
 import { KeyCode, KeyMod } from '../../../../../base/common/keyCodes.js';
@@ -46,6 +46,7 @@ import { IContextKeyService } from '../../../../../platform/contextkey/common/co
 import { IContextMenuDelegate } from '../../../../../base/browser/contextmenu.js';
 import { IContextMenuMenuDelegate, IContextMenuService, IContextViewDelegate, IContextViewService } from '../../../../../platform/contextview/browser/contextView.js';
 import { AppearanceCustomization } from '../../../../../workbench/browser/appearanceCustomization/appearanceCustomization.js';
+import { DraggedEditorIdentifier } from '../../../../../workbench/browser/dnd.js';
 import { IConfigurationChangeEvent, IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { IHoverService } from '../../../../../platform/hover/browser/hover.js';
 import { HoverService } from '../../../../../platform/hover/browser/hoverService.js';
@@ -70,12 +71,14 @@ import { TestExperimentTriggerTelemetryService } from '../../../../../platform/t
 import { ColorScheme } from '../../../../../platform/theme/common/theme.js';
 import { IThemeService } from '../../../../../platform/theme/common/themeService.js';
 import { TestColorTheme, TestThemeService } from '../../../../../platform/theme/test/common/testThemeService.js';
+import { CanvasInput, ICanvasContextService } from '../../../../../workbench/contrib/canvases/common/canvas.js';
 import { IAutomationDescriptor, IAutomationRun } from '../../../../../workbench/contrib/chat/common/automations/automation.js';
 import { IAutomationService } from '../../../../../workbench/contrib/chat/common/automations/automationService.js';
 import { ChatAutomationsEnabledContext } from '../../../../../workbench/contrib/chat/common/automations/automationsEnabled.js';
 import { ChatContextKeys } from '../../../../../workbench/contrib/chat/common/actions/chatContextKeys.js';
 import { SessionSummaryHoverWidget } from '../../../../../workbench/contrib/chat/browser/agentSessions/sessionSummaryHover.js';
 import { AICustomizationManagementEditorInput } from '../../../../../workbench/contrib/chat/browser/aiCustomization/aiCustomizationManagementEditorInput.js';
+import { IEditorGroupsService } from '../../../../../workbench/services/editor/common/editorGroupsService.js';
 import { IEditorService } from '../../../../../workbench/services/editor/common/editorService.js';
 import { NotificationService } from '../../../../../workbench/services/notification/common/notificationService.js';
 import { SpotlightPresentation } from '../../../../../workbench/contrib/onboarding/browser/spotlight/spotlightPresentation.js';
@@ -83,7 +86,7 @@ import { ISpotlightPayload, SPOTLIGHT_PRESENTATION_KIND } from '../../../../../w
 import { OnboardingOutcome } from '../../../../../workbench/contrib/onboarding/common/onboardingScenario.js';
 import { onboardingScenarioRegistry } from '../../../../../workbench/contrib/onboarding/common/onboardingRegistry.js';
 import { IOnboardingScenarioService, ONBOARDING_ENABLED_CONFIG } from '../../../../../workbench/contrib/onboarding/common/onboardingScenarioService.js';
-import { TestHostService, TestLayoutService, TestQuickInputService } from '../../../../../workbench/test/browser/workbenchTestServices.js';
+import { TestEditorGroupsService, TestEditorGroupView, TestEditorInput, TestHostService, TestLayoutService, TestQuickInputService } from '../../../../../workbench/test/browser/workbenchTestServices.js';
 import { TestProductService } from '../../../../../workbench/test/common/workbenchTestServices.js';
 import { IPreferencesService } from '../../../../../workbench/services/preferences/common/preferences.js';
 import '../../../../../workbench/browser/actions/listCommands.js';
@@ -91,6 +94,8 @@ import { AgentMergeSessionState } from '../../../../../platform/agentHost/common
 import { MessageKind } from '../../../../../platform/agentHost/common/state/protocol/state.js';
 import { getSessionChatDragData, isSessionChatDrag, SessionsDataTransfers } from '../../../../../workbench/contrib/sessions/browser/dnd.js';
 import { IsPhoneLayoutContext, SessionIsArchivedContext, SessionSupportsMultipleChatsContext } from '../../../../../workbench/contrib/sessions/common/contextkeys.js';
+import { ICanvas, ICanvasReference } from '../../../../../workbench/common/canvasReference.js';
+import { EditorInput } from '../../../../../workbench/common/editor/editorInput.js';
 import { IsSessionsWindowContext, WorkbenchModeContext, WorkbenchScopeContext } from '../../../../../workbench/common/contextkeys.js';
 import { ACKNOWLEDGE_INBOX_SESSION_COMMAND_ID, ARCHIVE_CHAT_COMMAND_ID, ARCHIVE_SESSION_COMMAND_ID, ARCHIVE_SESSION_GROUP_COMMAND_ID, ARCHIVE_SESSIONS_WITH_UNDO_COMMAND_ID, SHOW_SESSION_APPLICATION_FILTERS_COMMAND_ID, UNARCHIVE_CHAT_COMMAND_ID } from '../../../../../workbench/contrib/sessions/common/sessionCommands.js';
 import { getSessionApplication } from '../../../../../workbench/services/sessions/common/sessionApplication.js';
@@ -236,6 +241,16 @@ suite('Sessions - SessionsList', () => {
 		return harness;
 	}
 
+	function centerX(element: Element): number {
+		const { left, width } = element.getBoundingClientRect();
+		return left + width / 2;
+	}
+
+	function guideCenter(item: Element, pseudo?: '::before' | '::after'): number {
+		const style = mainWindow.getComputedStyle(item, pseudo);
+		return item.getBoundingClientRect().left + (pseudo ? parseFloat(style.left) : 0) + parseFloat(style.borderLeftWidth) / 2;
+	}
+
 	suite('nested status rendering', () => {
 		class NestedStatusRendererTestList extends TestSessionsList {
 			get statusConfig() { return this.nestedStatus; }
@@ -271,6 +286,7 @@ suite('Sessions - SessionsList', () => {
 			);
 			const container = harness.createContainer(400, 500);
 			container.style.setProperty('--vscode-spacing-size60', '6px');
+			container.style.setProperty('--vscode-spacing-size80', '8px');
 			container.style.setProperty('--vscode-spacing-size120', '12px');
 			container.style.setProperty('--vscode-spacing-size160', '16px');
 			container.style.setProperty('--vscode-codiconFontSize', '16px');
@@ -289,22 +305,41 @@ suite('Sessions - SessionsList', () => {
 			return { fixture, list, row, opened };
 		}
 
-		for (const compact of [false, true]) {
-			test(`keeps the disclosure visible at rest and clear of the parent title (compact: ${compact})`, () => {
-				const { row } = render(compact, true);
-				const twistie = row.querySelector<HTMLElement>('.session-chat-twistie.collapsible')!;
-				const title = row.querySelector<HTMLElement>('.session-title')!;
-				const state = () => ({
-					visible: mainWindow.getComputedStyle(twistie).opacity === '1' && twistie.offsetWidth > 0,
-					clickable: mainWindow.getComputedStyle(twistie).pointerEvents === 'auto',
-					clearOfTitle: title.getBoundingClientRect().left > twistie.getBoundingClientRect().right,
-				});
-				const collapsed = state();
-				clickRow(twistie);
-				assert.deepStrictEqual([collapsed, state()], Array(2).fill({ visible: true, clickable: true, clearOfTitle: true }));
+		test('compact view keeps the disclosure visible at rest and clear of the parent title', () => {
+			const { row } = render(true, true);
+			const twistie = row.querySelector<HTMLElement>('.session-chat-twistie.collapsible')!;
+			const title = row.querySelector<HTMLElement>('.session-title')!;
+			const state = () => ({
+				visible: mainWindow.getComputedStyle(twistie).opacity === '1' && twistie.offsetWidth > 0,
+				clickable: mainWindow.getComputedStyle(twistie).pointerEvents === 'auto',
+				clearOfTitle: title.getBoundingClientRect().left > twistie.getBoundingClientRect().right,
 			});
+			const collapsed = state();
+			clickRow(twistie);
+			assert.deepStrictEqual([collapsed, state()], Array(2).fill({ visible: true, clickable: true, clearOfTitle: true }));
+		});
 
-			function renderWorkspaceList(compact: boolean) {
+		for (const isQuickChat of [false, true]) {
+			test(`default view shares one leading slot between the status and the disclosure (quick chat: ${isQuickChat})`, () => {
+				const { row } = render(false, true, isQuickChat);
+				const twistie = row.querySelector<HTMLElement>('.session-chat-twistie.collapsible')!;
+				const icon = row.querySelector<HTMLElement>('.session-item > .session-icon')!;
+				const state = () => ({
+					disclosure: mainWindow.getComputedStyle(twistie).opacity === '1' && mainWindow.getComputedStyle(twistie).pointerEvents === 'auto',
+					status: mainWindow.getComputedStyle(icon).visibility === 'visible',
+					sameSlot: Math.abs(icon.getBoundingClientRect().left - twistie.getBoundingClientRect().left) < 1,
+				});
+				const rest = state();
+				row.classList.add('hovered');
+				assert.deepStrictEqual({ rest, hover: state() }, {
+					rest: { disclosure: false, status: true, sameSlot: true },
+					hover: { disclosure: true, status: false, sameSlot: true },
+				});
+			});
+		}
+
+		for (const compact of [false, true]) {
+			function renderWorkspaceList() {
 				const parent = buildTestSession({ id: 'parent', title: 'Parent', workspace: 'project', chats: [{ id: 'peer', title: 'Peer' }] });
 				const sibling = buildTestSession({ id: 'sibling', title: 'Sibling', workspace: 'project' });
 				const harness = createNestedStatusHarness([parent.session, sibling.session]);
@@ -328,17 +363,33 @@ suite('Sessions - SessionsList', () => {
 				return { container, configuration, left };
 			}
 
-			test(`indents session titles below the workspace and chats below their parent (compact: ${compact})`, () => {
-				const { left } = renderWorkspaceList(compact);
+			test(`indents sessions below the workspace and chats below their parent (compact: ${compact})`, () => {
+				const { container, left } = renderWorkspaceList();
+				const start = (selector: string) => container.querySelector(selector)!.getBoundingClientRect().left;
+				const chatStep = left('Peer') - left('Parent');
+				const chatItem = container.querySelector<HTMLElement>('.session-chat-item')!;
 				assert.deepStrictEqual({
-					belowWorkspace: left('Sibling') > left('project'),
+					belowWorkspace: start('.session-item') > start('.session-section'),
 					siblingsAligned: left('Sibling') === left('Parent'),
-					chatStepPastParent: left('Peer') - left('Parent'),
-				}, { belowWorkspace: true, siblingsAligned: true, chatStepPastParent: 12 });
+					belowParent: compact ? chatStep === 12 : chatStep > 0,
+					extraTitleInset: start('.session-chat-title-row') - start('.session-chat-item') - parseFloat(mainWindow.getComputedStyle(chatItem).paddingLeft),
+				}, { belowWorkspace: true, siblingsAligned: true, belowParent: true, extraTitleInset: compact ? 10 : 0 });
+			});
+
+			test(`centers the chat guide below the session chevron (compact: ${compact})`, () => {
+				const { container } = renderWorkspaceList();
+				container.style.setProperty('--vscode-spacing-size200', '20px');
+				container.style.setProperty('--vscode-strokeThickness', '1px');
+				container.style.setProperty('--vscode-tree-inactiveIndentGuidesStroke', 'gray');
+				const twistie = container.querySelector('.session-chat-twistie.collapsible')!;
+				const session = twistie.closest('.monaco-list-row')!.querySelector('.session-item')!;
+				const chat = container.querySelector('.session-chat-item')!;
+				const center = centerX(twistie);
+				assert.deepStrictEqual([guideCenter(session, '::after'), guideCenter(chat, '::after')], [center, center]);
 			});
 
 			test(`grows each step with workbench.tree.indent, as tree levels do, without padding the tree (compact: ${compact})`, () => {
-				const { container, configuration, left } = renderWorkspaceList(compact);
+				const { container, configuration, left } = renderWorkspaceList();
 				const layout = () => ({
 					sessionStep: left('Parent') - left('project'),
 					chatStep: left('Peer') - left('Parent'),
@@ -358,12 +409,28 @@ suite('Sessions - SessionsList', () => {
 			});
 		}
 
-		test('the default quick-chat disclosure does not cover its leading status', () => {
-			const { row } = render(false, true, true);
-			const twistie = row.querySelector<HTMLElement>('.session-chat-twistie.collapsible')!;
-			const icon = row.querySelector<HTMLElement>('.session-icon')!;
-			row.classList.add('hovered');
-			assert.ok(mainWindow.getComputedStyle(icon).visibility === 'visible' && icon.getBoundingClientRect().left > twistie.getBoundingClientRect().right);
+		test('a default quick-chat parent summarizes nested status only while collapsed and idle', () => {
+			const { list, fixture } = render(false, true, true);
+			const describe = () => {
+				const row = list.getItemRow({ session: fixture.session.resource })!;
+				const twistie = row.querySelector('.session-chat-twistie.collapsible')!;
+				const icon = row.querySelector('.session-icon')!;
+				return {
+					singleLine: row.querySelector('.session-item')!.classList.contains('quick-chat'),
+					twistieOffset: twistie.getBoundingClientRect().top - icon.getBoundingClientRect().top,
+					leading: row.querySelector('.session-item > .session-icon .codicon:not([data-icon-fading-out])')?.className,
+					summary: row.querySelector('.session-nested-summary')?.textContent,
+				};
+			};
+			const working = describe();
+			fixture.mainChat.status.set(SessionStatus.Completed, undefined);
+			const collapsed = describe();
+			clickRow(list.getItemRow({ session: fixture.session.resource })!.querySelector<HTMLElement>('.monaco-tl-twistie')!);
+			assert.deepStrictEqual({ working, collapsed, expanded: describe() }, {
+				working: { singleLine: true, twistieOffset: 0, leading: 'codicon codicon-session-in-progress', summary: undefined },
+				collapsed: { singleLine: false, twistieOffset: 0, leading: 'codicon codicon-report-question', summary: '1 needs input' },
+				expanded: { singleLine: true, twistieOffset: 0, leading: 'codicon codicon-circle-small-filled', summary: undefined },
+			});
 		});
 
 		/** Describes a details row as its metadata units, each with its glyph and label, and `·` for each separator. */
@@ -379,7 +446,7 @@ suite('Sessions - SessionsList', () => {
 			});
 		}
 
-		test('default details keep the parent status until it is idle, then summarize collapsed children', () => {
+		test('default details keep the parent status until idle, then summarize collapsed children', () => {
 			const { fixture, list, row, opened } = render(false, true);
 			const units = () => describeUnits(list.getItemRow({ session: fixture.session.resource })?.querySelector('.session-details-row'));
 			const working = units();
@@ -390,10 +457,10 @@ suite('Sessions - SessionsList', () => {
 			const idle = units();
 			list.getItemRow({ session: fixture.session.resource })!.querySelector<HTMLButtonElement>('.session-nested-summary')!.click();
 			assert.deepStrictEqual({ working, workingAnnounced, failed, idle, expanded: list.getItemRow({ session: fixture.session.resource })?.getAttribute('aria-expanded'), opened }, {
-				working: ['session-own-status: glyph Working...'],
+				working: ['session-own-status: Working...'],
 				workingAnnounced: true,
-				failed: ['session-own-status: glyph Failed', '·', 'session-time:', '·', 'session-workspace: glyph project'],
-				idle: ['session-nested-summary: glyph 1 needs input', '·', 'session-time:', '·', 'session-workspace: glyph project'],
+				failed: ['session-own-status: Failed', '·', 'session-time:', '·', 'session-workspace: glyph project'],
+				idle: ['session-nested-summary: 1 needs input', '·', 'session-time:', '·', 'session-workspace: glyph project'],
 				expanded: 'true',
 				opened: [],
 			});
@@ -401,24 +468,25 @@ suite('Sessions - SessionsList', () => {
 
 		test('default details summarize a nested failed PR only when the parent is idle', () => {
 			const { fixture, list } = render(false, true, false, true);
-			const working = describeUnits(list.getItemRow({ session: fixture.session.resource })?.querySelector('.session-details-row'));
-			fixture.mainChat.status.set(SessionStatus.Completed, undefined);
 			const row = list.getItemRow({ session: fixture.session.resource });
 			assert.ok(row);
+			const working = {
+				units: describeUnits(row.querySelector('.session-details-row')),
+				hasWarningIcon: !!row.querySelector('.session-item > .session-icon [class*="codicon-circle-filled"]:not([data-icon-fading-out])'),
+			};
+			fixture.mainChat.status.set(SessionStatus.Completed, undefined);
 			assert.deepStrictEqual({
 				working,
-				units: describeUnits(row.querySelector('.session-details-row')),
-				hasWarningIcon: !!row.querySelector('.session-nested-summary-icon .codicon-circle-filled-compact'),
+				idle: describeUnits(row.querySelector('.session-details-row')),
+				hasWarningIcon: !!row.querySelector('.session-item > .session-icon [class*="codicon-circle-filled"]:not([data-icon-fading-out])'),
 			}, {
-				working: ['session-own-status: glyph Working...'],
-				units: [
-					'session-nested-summary: glyph 1 PRs need attention', '·', 'session-time:', '·', 'session-workspace: glyph project',
-				],
+				working: { units: ['session-own-status: Working...'], hasWarningIcon: false },
+				idle: ['session-nested-summary: 1 PRs need attention', '·', 'session-time:', '·', 'session-workspace: glyph project'],
 				hasWarningIcon: true,
 			});
 		});
 
-		test('default details preserve the parent unread status and summarize children after it is read', () => {
+		test('default details name nested sessions\' status while collapsed, otherwise the parent\'s own, as the parent or child is read', () => {
 			const { fixture, list } = render(false, true);
 			fixture.mainChat.status.set(SessionStatus.Completed, undefined);
 			fixture.mainChat.isRead.set(false, undefined);
@@ -443,12 +511,12 @@ suite('Sessions - SessionsList', () => {
 			const parentWins = snapshot();
 			fixture.mainChat.isRead.set(true, undefined);
 			assert.deepStrictEqual({ bothUnread, childUnread, bothRead, parentUnread, parentWins, childWorking: snapshot() }, {
-				bothUnread: { statuses: ['session-own-status: glyph Unread'], unreadAnnouncements: 1 },
-				childUnread: { statuses: ['session-nested-summary: glyph 1 ready to review'], unreadAnnouncements: 1 },
+				bothUnread: { statuses: ['session-own-status: Unread'], unreadAnnouncements: 1 },
+				childUnread: { statuses: ['session-nested-summary: 1 ready to review'], unreadAnnouncements: 1 },
 				bothRead: { statuses: [], unreadAnnouncements: 0 },
-				parentUnread: { statuses: ['session-own-status: glyph Unread'], unreadAnnouncements: 1 },
-				parentWins: { statuses: ['session-own-status: glyph Unread'], unreadAnnouncements: 1 },
-				childWorking: { statuses: ['session-nested-summary: glyph 1 working'], unreadAnnouncements: 0 },
+				parentUnread: { statuses: ['session-own-status: Unread'], unreadAnnouncements: 1 },
+				parentWins: { statuses: ['session-own-status: Unread'], unreadAnnouncements: 1 },
+				childWorking: { statuses: ['session-nested-summary: 1 working'], unreadAnnouncements: 0 },
 			});
 		});
 
@@ -467,8 +535,8 @@ suite('Sessions - SessionsList', () => {
 			const failed = units();
 			fixture.chats.get('peer')!.status.set(SessionStatus.InProgress, undefined);
 			assert.deepStrictEqual({ failed, working: units() }, {
-				failed: ['session-own-status: glyph Failed', '·', 'session-chat-time:', '·', 'session-chat-folder: glyph web'],
-				working: ['session-own-status: glyph Working...'],
+				failed: ['session-own-status: Failed', '·', 'session-chat-time:', '·', 'session-chat-folder: glyph web'],
+				working: ['session-own-status: Working...'],
 			});
 		});
 
@@ -544,9 +612,9 @@ suite('Sessions - SessionsList', () => {
 				const statusLabel = () => list.getItemRow({ session: fixture.session.resource })!.getAttribute('aria-label')!
 					.split(', ').filter(part => /working|Working|input|Failed/.test(part));
 				peer.status.set(SessionStatus.InProgress, undefined);
-				const tied = statusLabel();
-				peer.status.set(SessionStatus.NeedsInput, undefined);
 				const working = statusLabel();
+				peer.status.set(SessionStatus.NeedsInput, undefined);
+				const stillWorking = statusLabel();
 				fixture.mainChat.status.set(SessionStatus.NeedsInput, undefined);
 				const needsInput = statusLabel();
 				fixture.mainChat.status.set(SessionStatus.Error, undefined);
@@ -558,14 +626,20 @@ suite('Sessions - SessionsList', () => {
 				clickRow(list.getItemRow({ session: fixture.session.resource })!.querySelector<HTMLElement>('.monaco-tl-twistie')!);
 				const recollapsed = statusLabel();
 				fixture.mainChat.status.set(SessionStatus.InProgress, undefined);
-				assert.deepStrictEqual({ tied, working, needsInput, failed, idleCollapsed, idleExpanded, recollapsed, resumed: statusLabel() }, {
-					tied: ['Working'], working: ['Working'], needsInput: ['Needs input'], failed: ['Failed'],
-					idleCollapsed: ['1 needs input'], idleExpanded: [], recollapsed: ['1 needs input'], resumed: ['Working'],
+				assert.deepStrictEqual({ working, stillWorking, needsInput, failed, idleCollapsed, idleExpanded, recollapsed, resumed: statusLabel() }, {
+					working: ['Working'],
+					stillWorking: ['Working'],
+					needsInput: ['Needs input'],
+					failed: ['Failed'],
+					idleCollapsed: ['1 needs input'],
+					idleExpanded: [],
+					recollapsed: ['1 needs input'],
+					resumed: ['Working'],
 				});
 			});
 		}
 
-		test('default details preserve a completed pull request glyph while suppressing the ordinary read dot', () => {
+		test('default leading status preserves a completed pull request glyph and the ordinary read dot', () => {
 			const renderStatus = (withPullRequest: boolean, mainChatStatus = SessionStatus.Completed) => {
 				const fixture = buildTestSession({ id: `completed-${withPullRequest}-${mainChatStatus}`, title: 'Parent', workspace: 'project', mainChatIsRead: true, mainChatStatus });
 				const session: ISession = withPullRequest ? { ...fixture.session, completedStateIcon: constObservable(Codicon.gitPullRequest) } : fixture.session;
@@ -579,16 +653,16 @@ suite('Sessions - SessionsList', () => {
 					onSessionOpen: () => { },
 				}));
 				list.layout(500, 400);
-				return list.getItemRow({ session: session.resource })?.querySelector('.session-details-row .session-inline-status.visible .codicon')?.className;
+				return list.getItemRow({ session: session.resource })?.querySelector('.session-item > .session-icon .codicon:not([data-icon-fading-out])')?.className;
 			};
 			assert.deepStrictEqual({ pullRequest: renderStatus(true), idle: renderStatus(false), untitled: renderStatus(false, SessionStatus.Untitled) }, {
 				pullRequest: 'codicon codicon-git-pull-request',
-				idle: undefined,
-				untitled: undefined,
+				idle: 'codicon codicon-circle-small-filled',
+				untitled: 'codicon codicon-circle-small-filled',
 			});
 		});
 
-		test('a finished session that a decision model finds needs the user shows the input icon in its inline status', () => {
+		test('a finished session that a decision model finds needs the user shows the input icon in its status', () => {
 			const renderStatus = (compact: boolean) => {
 				const fixture = buildTestSession({ id: `decided-needs-you-${compact}`, title: 'Parent', workspace: 'project', mainChatIsRead: true });
 				const harness = createNestedStatusHarness([fixture.session]);
@@ -603,7 +677,8 @@ suite('Sessions - SessionsList', () => {
 					enableNestedStatus: true, grouping: () => SessionsGrouping.Date, sorting: () => SessionsSorting.Created, compact: () => compact, onSessionOpen: () => { },
 				}));
 				list.layout(500, 400);
-				return list.getItemRow({ session: fixture.session.resource })?.querySelector('.session-inline-status.visible .codicon')?.className;
+				const row = list.getItemRow({ session: fixture.session.resource });
+				return row?.querySelector(compact ? '.session-inline-status.visible .codicon' : '.session-item > .session-icon .codicon:not([data-icon-fading-out])')?.className;
 			};
 			assert.deepStrictEqual({ default: renderStatus(false), compact: renderStatus(true) }, {
 				default: 'codicon codicon-report-question',
@@ -627,13 +702,13 @@ suite('Sessions - SessionsList', () => {
 			const read = units();
 			completedStateIcon.set(Codicon.gitPullRequest, undefined);
 			assert.deepStrictEqual({ unread, read, pullRequest: units() }, {
-				unread: ['session-own-status: glyph Unread', '·', 'session-time:', '·', 'session-workspace: glyph project'],
+				unread: ['session-own-status: Unread', '·', 'session-time:', '·', 'session-workspace: glyph project'],
 				read: ['session-time:', '·', 'session-workspace: glyph project'],
-				pullRequest: ['session-own-status: glyph', '·', 'session-time:', '·', 'session-workspace: glyph project'],
+				pullRequest: ['session-time:', '·', 'session-workspace: glyph project'],
 			});
 		});
 
-		test('archived rows preserve the done glyph and title-only quick chats preserve the leading glyph', () => {
+		test('archived rows preserve the done glyph and idle title-only quick chats keep the read dot', () => {
 			const archived = buildTestSession({ id: 'archived-glyph', title: 'Archived', workspace: 'project', isArchived: true });
 			const quick = buildTestSession({ id: 'title-only-glyph', title: 'Quick', isQuickChat: true, mainChatStatus: SessionStatus.InProgress });
 			const idleQuick = buildTestSession({ id: 'title-only-idle', title: 'Idle quick', isQuickChat: true, mainChatIsRead: true });
@@ -650,14 +725,115 @@ suite('Sessions - SessionsList', () => {
 			assert.ok(archivedRow);
 			const quickRow = list.getItemRow({ session: quick.session.resource });
 			assert.deepStrictEqual({
-				archived: !!archivedRow?.querySelector('.session-details-row .session-inline-status.visible .codicon-pass-filled-compact'),
+				archived: !!archivedRow?.querySelector('.session-item > .session-icon [class*="codicon-pass-filled"]:not([data-icon-fading-out])'),
 				titleOnlyInline: quickRow?.querySelector('.session-item')?.classList.contains('nested-status-inline'),
 				titleOnlyGlyph: !!quickRow?.querySelector('.session-icon'),
 				titleOnlySummary: !!quickRow?.querySelector('.session-nested-summary'),
-				titleOnlyQuiet: quickRow?.querySelector('.session-item')?.classList.contains('nested-status-quiet'),
-				idleTitleOnlyQuiet: list.getItemRow({ session: idleQuick.session.resource })?.querySelector('.session-item')?.classList.contains('nested-status-quiet'),
-			}, { archived: true, titleOnlyInline: false, titleOnlyGlyph: true, titleOnlySummary: false, titleOnlyQuiet: false, idleTitleOnlyQuiet: true });
+				idleTitleOnlyGlyph: list.getItemRow({ session: idleQuick.session.resource })?.querySelector('.session-item > .session-icon .codicon:not([data-icon-fading-out])')?.className,
+			}, { archived: true, titleOnlyInline: false, titleOnlyGlyph: true, titleOnlySummary: false, idleTitleOnlyGlyph: 'codicon codicon-circle-small-filled' });
 		});
+
+		for (const compact of [false, true]) {
+			test(`nested chats show Done when their owning session is archived (compact: ${compact})`, async () => {
+				const fixture = buildTestSession({
+					id: 'archived-parent', title: 'Parent', workspace: 'project', isArchived: true,
+					chats: [{ id: 'inherited', title: 'Inherited' }, { id: 'own', title: 'Individually archived', isArchived: true }],
+				});
+				const inherited = fixture.chats.get('inherited')!;
+				const own = fixture.chats.get('own')!;
+				const harness = createNestedStatusHarness([fixture.session]);
+				harness.instantiationService.stub(ISessionsListModelService, 'getStatusIcon', SessionsListModelService.prototype.getStatusIcon);
+				const container = harness.createContainer(400, 500);
+				const list = harness.store.add(harness.instantiationService.createInstance(TestSessionsList, container, {
+					enableNestedStatus: true, grouping: () => SessionsGrouping.Date, sorting: () => SessionsSorting.Created, compact: () => compact, onSessionOpen: () => { },
+				}));
+				list.setExcludeArchived(false);
+				list.layout(500, 400);
+				list.setItemCollapsed({ session: fixture.session.resource }, false);
+
+				const presentation = (chat: IChat) => {
+					const row = list.getItemRow({ session: fixture.session.resource, chat: chat.resource })!;
+					const leading = row.querySelector<HTMLElement>('.session-chat-icon')!;
+					const style = mainWindow.getComputedStyle(leading);
+					const glyph = '.codicon-pass-filled:not([data-icon-fading-out])';
+					return {
+						done: row.querySelector(`.session-chat-title-row .session-status-edge.visible ${glyph}`) ? 'trailing'
+							: style.display !== 'none' && style.visibility === 'visible' && leading.querySelector(glyph) ? 'leading' : undefined,
+						archived: !!row.getAttribute('aria-label')?.includes(', archived'),
+						standalone: !!row.querySelector('.session-chat-item.standalone'),
+					};
+				};
+				const snapshot = () => [presentation(inherited.chat), presentation(own.chat)];
+				const nestedOn = snapshot();
+				inherited.isRead.set(false, undefined);
+				const archivedUnreadLabel = list.getItemRow({ session: fixture.session.resource, chat: inherited.chat.resource })?.querySelector('.session-own-status-label')?.textContent;
+				const configuration = harness.instantiationService.get(IConfigurationService) as TestConfigurationService;
+				await configuration.setUserConfiguration(SESSIONS_LIST_NESTED_STATUS_SETTING, false);
+				configuration.onDidChangeConfigurationEmitter.fire(upcastPartial<IConfigurationChangeEvent>({
+					affectsConfiguration: key => key === SESSIONS_LIST_NESTED_STATUS_SETTING,
+				}));
+				const nestedOff = snapshot();
+				fixture.isArchived.set(false, undefined);
+				list.update();
+				list.setItemCollapsed({ session: fixture.session.resource }, false);
+
+				const leading = { done: 'leading', archived: true, standalone: false };
+				const enabled = { ...leading, done: compact ? 'trailing' : 'leading' };
+				assert.deepStrictEqual({ nestedOn, archivedUnreadLabel, nestedOff, restored: snapshot() }, {
+					nestedOn: [enabled, { ...enabled }],
+					archivedUnreadLabel: undefined,
+					nestedOff: [leading, { ...leading }],
+					restored: [{ done: undefined, archived: false, standalone: false }, { ...leading, standalone: true }],
+				});
+			});
+		}
+
+		for (const enabled of [false, true]) {
+			test(`compact quick chats and regular sessions show status and Done on the same side (nested status: ${enabled})`, () => {
+				const regular = buildTestSession({ id: 'compact-regular', title: 'Regular', workspace: 'project', mainChatStatus: SessionStatus.NeedsInput });
+				const workingQuick = buildTestSession({ id: 'compact-working-quick', title: 'Working quick', isQuickChat: true, mainChatStatus: SessionStatus.InProgress });
+				const done = buildTestSession({ id: 'compact-done', title: 'Done', workspace: 'project', isArchived: true, mainChatIsRead: true });
+				const doneQuick = buildTestSession({ id: 'compact-done-quick', title: 'Done quick', isQuickChat: true, isArchived: true, mainChatIsRead: true });
+				const sessions = [regular.session, workingQuick.session, done.session, doneQuick.session];
+				const harness = enabled ? createNestedStatusHarness(sessions) : createListHarness(disposables, sessions);
+				harness.instantiationService.stub(ISessionsListModelService, 'getStatusIcon', SessionsListModelService.prototype.getStatusIcon);
+				const container = harness.createContainer(400, 700);
+				container.style.setProperty('--vscode-spacing-size60', '6px');
+				container.style.setProperty('--vscode-spacing-size120', '12px');
+				container.style.setProperty('--vscode-spacing-size160', '16px');
+				container.style.setProperty('--vscode-codiconFontSize', '16px');
+				const list = harness.store.add(harness.instantiationService.createInstance(TestSessionsList, container, {
+					enableNestedStatus: enabled, grouping: () => SessionsGrouping.Date, sorting: () => SessionsSorting.Created, compact: () => true, onSessionOpen: () => { },
+				}));
+				list.setExcludeArchived(false);
+				list.setHeaderCollapsed('archived', false);
+				list.layout(700, 400);
+
+				const placement = (session: ISession, glyph: string) => {
+					const row = list.getItemRow({ session: session.resource });
+					assert.ok(row);
+					const edge = row.querySelector('.session-title-row .session-status-edge.visible');
+					if (edge?.querySelector(glyph) && edge.getBoundingClientRect().width > 0) {
+						return edge.getBoundingClientRect().right === row.querySelector('.session-title-row')?.getBoundingClientRect().right ? 'trailing' : 'not aligned';
+					}
+					const leading = row.querySelector('.session-item > .session-icon');
+					if (leading?.querySelector(glyph)) {
+						const style = mainWindow.getComputedStyle(leading);
+						if (style.display !== 'none' && style.visibility === 'visible') {
+							return 'leading';
+						}
+					}
+					return 'missing';
+				};
+				const side = enabled ? 'trailing' : 'leading';
+				assert.deepStrictEqual({
+					regular: placement(regular.session, '.codicon-report-question'),
+					workingQuick: placement(workingQuick.session, '.monaco-pixel-spinner, .codicon-session-in-progress'),
+					done: placement(done.session, '.codicon-pass-filled'),
+					doneQuick: placement(doneQuick.session, '.codicon-pass-filled'),
+				}, { regular: side, workingQuick: side, done: side, doneQuick: side });
+			});
+		}
 
 		test('session accessibility reports pull request attention instead of a duplicate unread status', () => {
 			const { list } = render(false, true);
@@ -727,14 +903,14 @@ suite('Sessions - SessionsList', () => {
 						counts: [...content.querySelectorAll('.nested-status-hover-count .session-summary-hover-text')].map(row => row.textContent),
 						aria: header.closest('.monaco-list-row')?.getAttribute('aria-label'),
 						closed: hideHover.called,
-						// The group keeps its own icon; the hover and the ARIA label convey the aggregate.
+						// The group keeps its own icon and shows the aggregate at the trailing edge.
 						icon: header.querySelector('.session-section-icon')?.className,
 						iconColor: header.querySelector<HTMLElement>('.session-section-icon')?.style.color,
 						leadingStatus: header.querySelector('.session-section-icon')?.childElementCount,
-						trailingStatus: header.querySelector('.session-status-edge'),
+						trailingStatus: header.querySelector('.session-status-edge .codicon')?.className,
 					}, {
 						counts: ['1 sessions need input', '1 failed'], aria: `${grouped ? group.name : 'project'}, 7, Needs input`, closed: false,
-						icon: `session-section-icon codicon codicon-${grouped ? 'rocket' : 'folder'}`, iconColor: grouped ? 'var(--session-group-label-foreground, var(--vscode-terminal-ansiCyan))' : '', leadingStatus: 0, trailingStatus: null,
+						icon: `session-section-icon codicon codicon-${grouped ? 'rocket' : 'folder'}`, iconColor: grouped ? 'var(--session-group-label-foreground, var(--vscode-terminal-ansiCyan))' : '', leadingStatus: 0, trailingStatus: 'codicon codicon-circle-small-filled',
 					});
 					hover.onDidHide?.();
 					list.setHeaderCollapsed(grouped ? `group:${group.id}` : 'workspace:project', false);
@@ -775,7 +951,7 @@ suite('Sessions - SessionsList', () => {
 			});
 		}
 
-		test('reports the collapsed-status experiment trigger only where the setting changes the header', () => {
+		test('reports the collapsed-status experiment trigger wherever a collapsed header shows status', () => {
 			const trigger = [`config.${SESSIONS_LIST_SHOW_UNREAD_IN_COLLAPSED_SECTIONS_SETTING}`];
 			const results = Object.fromEntries(([
 				['default', false, false],
@@ -802,8 +978,7 @@ suite('Sessions - SessionsList', () => {
 				return [name, telemetryService.triggers.filter(treatment => trigger.includes(treatment))];
 			}));
 
-			// Default View conveys the aggregate only through the hover and, for screen readers, the accessible name.
-			assert.deepStrictEqual(results, { 'default': [], 'compact': trigger, 'default with a screen reader': trigger });
+			assert.deepStrictEqual(results, { 'default': trigger, 'compact': trigger, 'default with a screen reader': trigger });
 		});
 
 		function renderKeyboardHover() {
@@ -953,7 +1128,7 @@ suite('Sessions - SessionsList', () => {
 			assert.ok(row);
 			assert.deepStrictEqual({
 				label: row.querySelector('.session-own-status-label')?.textContent,
-				warning: !!row.querySelector('.session-own-status .codicon-circle-filled-compact'),
+				warning: !!row.querySelector('.session-chat-item .session-chat-icon [class*="codicon-circle-filled"]:not([data-icon-fading-out])'),
 			}, { label: 'PR needs attention', warning: true });
 		});
 
@@ -977,8 +1152,8 @@ suite('Sessions - SessionsList', () => {
 			assert.ok(row);
 			assert.deepStrictEqual({
 				label: row.querySelector('.session-own-status-label')?.textContent,
-				warning: !!row.querySelector('.session-own-status .codicon-circle-filled-compact'),
-				working: !!row.querySelector('.session-own-status .codicon-loading'),
+				warning: !!row.querySelector('.session-item > .session-icon [class*="codicon-circle-filled"]:not([data-icon-fading-out])'),
+				working: !!row.querySelector('.session-item > .session-icon :is(.codicon-loading, .monaco-pixel-spinner)'),
 			}, { label: 'PR needs attention', warning: true, working: false });
 		});
 
@@ -1946,7 +2121,7 @@ suite('Sessions - SessionsList', () => {
 			});
 			const label = (row: Element | null | undefined) => row?.querySelector('.session-title, .session-section-label')?.textContent;
 			const results = [];
-			for (const [separateNavigation, nestedStatus] of [[false, false], [true, false], [false, true], [true, true]]) {
+			for (const [navigationRowsShown, nestedStatus] of [[false, false], [true, false], [false, true], [true, true]]) {
 				const title = observableValue('title', 'Session 0');
 				const sessions = ['app', 'app', 'docs', 'web'].map((workspace, index) => createTestSession(`Session ${index}`, {
 					workspaceLabel: workspace,
@@ -1979,7 +2154,7 @@ suite('Sessions - SessionsList', () => {
 					enableNestedStatus: nestedStatus,
 					grouping: () => SessionsGrouping.Workspace,
 					sorting: () => SessionsSorting.Created,
-					showNavigationShortcuts: () => separateNavigation,
+					showNavigationShortcuts: () => navigationRowsShown,
 					navigationContainer,
 					pinnedCanvases: upcastPartial<IPinnedCanvasService>({ enabled: constObservable(true), entries: constObservable([pin]), selected: constObservable(undefined) }),
 					onSessionOpen: () => { },
@@ -2000,15 +2175,15 @@ suite('Sessions - SessionsList', () => {
 				observer.disconnect();
 				// A write outside every row, such as to the tree itself, shows up as `undefined`
 				const writtenRows = [...new Set(records.map(record => label((isHTMLElement(record.target) ? record.target : record.target.parentElement)?.closest('.monaco-list-row'))))];
-				results.push({ separateNavigation, nestedStatus, writtenRows });
+				results.push({ navigationRowsShown, nestedStatus, writtenRows });
 			}
 
 			// The Agents window shows nested status, which every change of sessions computes again
 			assert.deepStrictEqual(results, [
-				{ separateNavigation: false, nestedStatus: false, writtenRows: ['Renamed'] },
-				{ separateNavigation: true, nestedStatus: false, writtenRows: ['Renamed'] },
-				{ separateNavigation: false, nestedStatus: true, writtenRows: ['Renamed'] },
-				{ separateNavigation: true, nestedStatus: true, writtenRows: ['Renamed'] },
+				{ navigationRowsShown: false, nestedStatus: false, writtenRows: ['Renamed'] },
+				{ navigationRowsShown: true, nestedStatus: false, writtenRows: ['Renamed'] },
+				{ navigationRowsShown: false, nestedStatus: true, writtenRows: ['Renamed'] },
+				{ navigationRowsShown: true, nestedStatus: true, writtenRows: ['Renamed'] },
 			]);
 		});
 
@@ -2148,9 +2323,9 @@ suite('Sessions - SessionsList', () => {
 				return { actual: actual.slice(Math.max(0, index - 60), index + 140), expected: expected.slice(Math.max(0, index - 60), index + 140) };
 			};
 			// The Agents window shows nested status, which keeps session row heights in sync itself; other windows don't
-			const configurations = [SessionsGrouping.Workspace, SessionsGrouping.Date, SessionsGrouping.Inbox].flatMap(grouping => [false, true].flatMap(separateNavigation => [false, true].map(nestedStatus => ({ grouping, separateNavigation, nestedStatus }))));
+			const configurations = [SessionsGrouping.Workspace, SessionsGrouping.Date, SessionsGrouping.Inbox].flatMap(grouping => [false, true].flatMap(navigationRowsShown => [false, true].map(nestedStatus => ({ grouping, navigationRowsShown, nestedStatus }))));
 			// The configurations run side by side, as each waits for the menus of its rows to update after every step
-			const results = await Promise.all(configurations.map(async ({ grouping, separateNavigation, nestedStatus }) => {
+			const results = await Promise.all(configurations.map(async ({ grouping, navigationRowsShown, nestedStatus }) => {
 				const mismatches: { step: number; rows: { index: number; label: string; actual: string; expected: string }[] }[] = [];
 				let steps = 0;
 				const built = ['app', 'app', 'docs', 'web', 'docs'].map((workspace, index) => buildTestSession({
@@ -2204,7 +2379,7 @@ suite('Sessions - SessionsList', () => {
 						enableNestedStatus: nestedStatus,
 						grouping: () => grouping,
 						sorting: () => grouping === SessionsGrouping.Inbox ? SessionsSorting.Updated : SessionsSorting.Created,
-						showNavigationShortcuts: () => separateNavigation,
+						showNavigationShortcuts: () => navigationRowsShown,
 						navigationContainer,
 						pinnedCanvases: upcastPartial<IPinnedCanvasService>({ enabled: constObservable(true), entries: constObservable([pin]), selected: constObservable(undefined) }),
 						onSessionOpen: () => { },
@@ -2281,7 +2456,7 @@ suite('Sessions - SessionsList', () => {
 				await change(0, tx => a.chats.get('peer')!.status.set(SessionStatus.Completed, tx));
 				await change(3, tx => d.isArchived.set(true, tx));
 				await change(4, tx => e.title.set('Quick question', tx));
-				return { grouping, separateNavigation, nestedStatus, steps, mismatches };
+				return { grouping, navigationRowsShown, nestedStatus, steps, mismatches };
 			}));
 
 			assert.deepStrictEqual(results, configurations.map(configuration => ({ ...configuration, steps: 16, mismatches: [] })));
@@ -2760,39 +2935,6 @@ suite('Sessions - SessionsList', () => {
 			});
 		});
 
-		test('moves Customizations without moving other navigation shortcuts', () => {
-			const harness = createListHarness(disposables, []);
-			const container = harness.createContainer();
-			const navigationContainer = mainWindow.document.createElement('div');
-			const listContainer = mainWindow.document.createElement('div');
-			container.append(navigationContainer, listContainer);
-			let showCustomizations = true;
-			const list = harness.store.add(harness.instantiationService.createInstance(SessionsList, listContainer, {
-				grouping: () => SessionsGrouping.Date,
-				sorting: () => SessionsSorting.Created,
-				showNavigationShortcuts: () => true,
-				showCustomizations: () => showCustomizations,
-				navigationContainer,
-				onSessionOpen: () => { },
-			}));
-			list.layout(300, 400);
-			const snapshot = () => ({
-				customizations: navigationContainer.querySelectorAll('.session-section-customizations').length,
-				newSession: navigationContainer.querySelectorAll('.session-section-new-session').length,
-			});
-			const shown = snapshot();
-			showCustomizations = false;
-			list.updateNavigationVisibility();
-			const hidden = snapshot();
-			showCustomizations = true;
-			list.updateNavigationVisibility();
-			assert.deepStrictEqual({ shown, hidden, restored: snapshot() }, {
-				shown: { customizations: 1, newSession: 1 },
-				hidden: { customizations: 0, newSession: 1 },
-				restored: { customizations: 1, newSession: 1 },
-			});
-		});
-
 		test('does not expose the retired Inbox canvas with a stale enablement context', () => {
 			const harness = createListHarness(disposables, [], instantiationService => {
 				const contextKeyService = disposables.add(new ContextKeyService(new TestConfigurationService()));
@@ -2819,7 +2961,7 @@ suite('Sessions - SessionsList', () => {
 		});
 
 		for (const navigationShortcuts of [false, true]) {
-			test(`keeps navigation placement unchanged in Inbox (separate navigation: ${navigationShortcuts})`, async () => {
+			test(`keeps navigation placement unchanged in Inbox (navigation rows: ${navigationShortcuts})`, async () => {
 				const harness = createListHarness(disposables, [], instantiationService => {
 					const contextKeyService = disposables.add(new ContextKeyService(new TestConfigurationService()));
 					instantiationService.stub(IContextKeyService, contextKeyService);
@@ -3171,7 +3313,7 @@ suite('Sessions - SessionsList', () => {
 		});
 
 		test('collapses Canvases from its navigation header, preserves canvas activation, and opens canvases only from the add action', async () => {
-			let separateNavigation = true;
+			let navigationRowsShown = true;
 			disposables.add(MenuRegistry.appendMenuItem(SessionSectionToolbarMenuId, {
 				command: { id: NEW_CANVAS_SESSION_COMMAND_ID, title: 'Open Canvas', icon: Codicon.add },
 				when: SessionSectionTypeContext.isEqualTo('canvases'),
@@ -3217,7 +3359,7 @@ suite('Sessions - SessionsList', () => {
 			const list = harness.store.add(harness.instantiationService.createInstance(SessionsList, listContainer, {
 				grouping: () => SessionsGrouping.Date,
 				sorting: () => SessionsSorting.Created,
-				showNavigationShortcuts: () => separateNavigation,
+				showNavigationShortcuts: () => navigationRowsShown,
 				navigationContainer,
 				pinnedCanvases: upcastPartial<IPinnedCanvasService>({
 					enabled,
@@ -3280,10 +3422,10 @@ suite('Sessions - SessionsList', () => {
 			await Promise.resolve();
 			const afterAdd = navigationRows();
 			clickRow(navigationRow('Canvases')!);
-			separateNavigation = false;
+			navigationRowsShown = false;
 			list.updateNavigationVisibility();
 			const treeCollapsed = listContainer.querySelector('[aria-label="Canvases"]')?.getAttribute('aria-expanded');
-			separateNavigation = true;
+			navigationRowsShown = true;
 			list.updateNavigationVisibility();
 			clickRow(navigationRow('Canvases')!);
 			// Right-clicking the header's toolbar focuses the header in the navigation list, which the tree does not contain.
@@ -3364,7 +3506,7 @@ suite('Sessions - SessionsList', () => {
 			});
 		});
 
-		test('lists pinned canvases in a Canvases section below Automations in the sessions tree without separate navigation', async () => {
+		test('lists pinned canvases in a Canvases section below Automations in the sessions tree without navigation rows', async () => {
 			const activeCustomView = observableValue<ICustomViewDescriptor | undefined>(disposables, undefined);
 			const createPin = (id: string, title: string) => upcastPartial<IPinnedCanvas>({
 				id,
@@ -3464,6 +3606,42 @@ suite('Sessions - SessionsList', () => {
 			});
 		});
 
+		test('updates the pinned canvas icon in both sidebar layouts when the canvas supplies an image', () => {
+			const image = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+			for (const navigationRowsShown of [false, true]) {
+				const canvas = observableValue<ICanvas | undefined>(disposables, upcastPartial<ICanvas>({ title: 'Agent Plan' }));
+				const state = observableValue(disposables, PinnedCanvasState.Live);
+				const pin = upcastPartial<IPinnedCanvas>({
+					id: 'plan', title: constObservable('Agent Plan'), chatTitle: constObservable(undefined), state, canvas,
+				});
+				const harness = createListHarness(disposables, [], instantiationService => {
+					ChatContextKeys.enabled.bindTo(instantiationService.get(IContextKeyService)).set(true);
+				});
+				const navigationContainer = harness.createContainer();
+				const listContainer = harness.createContainer();
+				const list = harness.store.add(harness.instantiationService.createInstance(SessionsList, listContainer, {
+					grouping: () => SessionsGrouping.Date,
+					sorting: () => SessionsSorting.Created,
+					showNavigationShortcuts: () => navigationRowsShown,
+					navigationContainer,
+					pinnedCanvases: upcastPartial<IPinnedCanvasService>({ enabled: constObservable(true), entries: constObservable([pin]), selected: constObservable(undefined) }),
+					onSessionOpen: () => { },
+				}));
+				list.layout(300, 400);
+				const icon = (navigationRowsShown ? navigationContainer : listContainer).querySelector('.session-section-pinned-canvas .session-section-icon');
+				assert.ok(icon);
+				const fallback = icon.classList.contains('codicon-preview');
+				canvas.set(upcastPartial<ICanvas>({ title: 'Agent Plan', icon: URI.parse(image) }), undefined);
+				const supplied = mainWindow.getComputedStyle(icon).backgroundImage.includes(image);
+				transaction(tx => {
+					canvas.set(undefined, tx);
+					state.set(PinnedCanvasState.Unavailable, tx);
+				});
+				const unavailable = icon.classList.contains('codicon-circle-slash') && mainWindow.getComputedStyle(icon).backgroundImage === 'none';
+				assert.deepStrictEqual({ fallback, supplied, unavailable }, { fallback: true, supplied: true, unavailable: true });
+			}
+		});
+
 		test('runs a pinned canvas row toolbar action for its pin in both sidebar layouts without opening the canvas', async () => {
 			disposables.add(MenuRegistry.appendMenuItem(Menus.SidebarCanvasToolbar, {
 				command: { id: 'test.removeCanvasFromSidebar', title: 'Remove from Sidebar', icon: Codicon.unpin },
@@ -3477,7 +3655,7 @@ suite('Sessions - SessionsList', () => {
 				canvas: constObservable(undefined),
 			}));
 			const results = [];
-			for (const separateNavigation of [false, true]) {
+			for (const navigationRowsShown of [false, true]) {
 				const opened: string[] = [];
 				const harness = createListHarness(disposables, [], instantiationService => {
 					const contextKeyService = disposables.add(new ContextKeyService(new TestConfigurationService()));
@@ -3496,7 +3674,7 @@ suite('Sessions - SessionsList', () => {
 				const list = harness.store.add(harness.instantiationService.createInstance(SessionsList, listContainer, {
 					grouping: () => SessionsGrouping.Date,
 					sorting: () => SessionsSorting.Created,
-					showNavigationShortcuts: () => separateNavigation,
+					showNavigationShortcuts: () => navigationRowsShown,
 					navigationContainer,
 					pinnedCanvases: upcastPartial<IPinnedCanvasService>({
 						enabled: constObservable(true),
@@ -3515,15 +3693,15 @@ suite('Sessions - SessionsList', () => {
 				clickRow(timelineButton);
 				await timeout(0);
 				results.push({
-					separateNavigation,
+					navigationRowsShown,
 					actions: toolbars.map(toolbar => Array.from(toolbar.querySelectorAll('.action-label')).map(label => label.getAttribute('aria-label'))),
 					calls: harness.commandService.calls,
 					opened,
 				});
 			}
 
-			assert.deepStrictEqual(results, [false, true].map(separateNavigation => ({
-				separateNavigation,
+			assert.deepStrictEqual(results, [false, true].map(navigationRowsShown => ({
+				navigationRowsShown,
 				actions: [['Remove from Sidebar'], ['Remove from Sidebar']],
 				calls: [{ commandId: 'test.removeCanvasFromSidebar', args: ['timeline'] }],
 				opened: [],
@@ -3534,7 +3712,7 @@ suite('Sessions - SessionsList', () => {
 			const hideCanvasSession = 'test.hideCanvasSession';
 			disposables.add(MenuRegistry.appendMenuItem(SessionItemContextMenuId, { command: { id: hideCanvasSession, title: 'Hide Canvas Session' }, when: SessionItemHasPinnedCanvasContext }));
 			const results = [];
-			for (const separateNavigation of [false, true]) {
+			for (const navigationRowsShown of [false, true]) {
 				const now = Date.now();
 				const [listed, hidden, archived, unpinned] = ['Listed', 'Hidden', 'Archived', 'Unpinned'].map((title, index) => createTestSession(title, {
 					isArchived: title === 'Archived',
@@ -3573,7 +3751,7 @@ suite('Sessions - SessionsList', () => {
 				const list = harness.store.add(harness.instantiationService.createInstance(SessionsList, listContainer, {
 					grouping: () => SessionsGrouping.Date,
 					sorting: () => SessionsSorting.Created,
-					showNavigationShortcuts: () => separateNavigation,
+					showNavigationShortcuts: () => navigationRowsShown,
 					navigationContainer,
 					pinnedCanvases: upcastPartial<IPinnedCanvasService>({ enabled: constObservable(true), entries: constObservable(pins), selected: constObservable(undefined) }),
 					onSessionOpen: () => { },
@@ -3587,15 +3765,15 @@ suite('Sessions - SessionsList', () => {
 					return menus.at(-1);
 				};
 				results.push({
-					separateNavigation,
+					navigationRowsShown,
 					sessions: list.getVisibleSessions().map(session => session.sessionId),
 					pins: Object.fromEntries(pins.map(pin => [pin.id, contextMenu(`Canvas ${pin.id}`)])),
 					sessionMenus: Object.fromEntries([listed, unpinned].map(session => [session.sessionId, contextMenu(session.title.get())])),
 				});
 			}
 
-			assert.deepStrictEqual(results, [false, true].map(separateNavigation => ({
-				separateNavigation,
+			assert.deepStrictEqual(results, [false, true].map(navigationRowsShown => ({
+				navigationRowsShown,
 				sessions: ['Listed', 'Unpinned'],
 				pins: {
 					Listed: { canToggle: true, listed: true },
@@ -7217,7 +7395,7 @@ suite('Sessions - SessionsList', () => {
 	});
 
 	suite('repository and environment grouping', () => {
-		function render(sessions: ISession[], options: Parameters<typeof createListHarness>[2] = {}, hostConnected = true, grouping = SessionsGrouping.Repository, separateNavigation?: boolean) {
+		function render(sessions: ISession[], options: Parameters<typeof createListHarness>[2] = {}, hostConnected = true, grouping = SessionsGrouping.Repository, navigationRowsShown?: boolean) {
 			const providers = [
 				{ id: 'local-provider', environment: { id: 'local', label: 'This Computer' } },
 				{ id: 'cloud-provider', environment: { id: 'cloud', label: 'Cloud' } },
@@ -7245,7 +7423,7 @@ suite('Sessions - SessionsList', () => {
 				grouping: () => grouping,
 				sorting: () => SessionsSorting.Created,
 				onSessionOpen: () => { },
-				showNavigationShortcuts: separateNavigation === undefined ? undefined : () => separateNavigation,
+				showNavigationShortcuts: navigationRowsShown === undefined ? undefined : () => navigationRowsShown,
 			}));
 			list.layout(800, 400);
 			const rowOf = (label: string) => {
@@ -7269,11 +7447,11 @@ suite('Sessions - SessionsList', () => {
 
 		test('in an editor window in Agents mode, a repository row with a local folder offers only Open in New Window, and a cloud-only one no Open action, in both sidebar layouts', () => {
 			disposables.add(registerSessionsListActions());
-			const results = [false, true].map(separateNavigation => {
+			const results = [false, true].map(navigationRowsShown => {
 				const { harness, rowOf, contextMenus } = render([
 					createTestSession('Local', { providerId: 'local-provider', environment: 'local', repository: 'microsoft/vscode', workspaceLabel: 'vscode', workspaceResource: URI.file('/work/vscode') }).session,
 					createTestSession('Cloud', { providerId: 'cloud-provider', environment: 'cloud', repository: 'microsoft/vscode-docs', workspaceLabel: 'vscode-docs', workspaceResource: URI.from({ scheme: GITHUB_REMOTE_FILE_SCHEME, path: '/microsoft/vscode-docs' }) }).session,
-				], undefined, undefined, undefined, separateNavigation);
+				], undefined, undefined, undefined, navigationRowsShown);
 				const contextKeyService = harness.instantiationService.get(IContextKeyService);
 				WorkbenchScopeContext.bindTo(contextKeyService).set('all');
 				WorkbenchModeContext.bindTo(contextKeyService).set('agents');
@@ -7281,10 +7459,10 @@ suite('Sessions - SessionsList', () => {
 					rowOf(label).dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
 					return contextMenus.at(-1)?.filter(action => action.label.startsWith('Open')).map(action => action.label);
 				};
-				return { separateNavigation, local: openActions('vscode'), cloud: openActions('vscode-docs') };
+				return { navigationRowsShown, local: openActions('vscode'), cloud: openActions('vscode-docs') };
 			});
 
-			assert.deepStrictEqual(results, [false, true].map(separateNavigation => ({ separateNavigation, local: ['Open in New Window'], cloud: [] })));
+			assert.deepStrictEqual(results, [false, true].map(navigationRowsShown => ({ navigationRowsShown, local: ['Open in New Window'], cloud: [] })));
 		});
 
 		test('does not offer an empty Move to Group submenu when no custom groups exist', () => {
@@ -9378,8 +9556,8 @@ suite('Sessions - SessionsList', () => {
 			assert.deepStrictEqual({ before, scopePreserved: list.filters.hasInboxScope }, { before: [], scopePreserved: true });
 		});
 
-		for (const { separateNavigation, indentItems } of [false, true].flatMap(separateNavigation => [false, true].map(indentItems => ({ separateNavigation, indentItems })))) {
-			test(`Inbox priorities notification reflows and preserves keyboard actions (separate navigation: ${separateNavigation}, indent items: ${indentItems})`, async () => {
+		for (const { navigationRowsShown, indentItems } of [false, true].flatMap(navigationRowsShown => [false, true].map(indentItems => ({ navigationRowsShown, indentItems })))) {
+			test(`Inbox priorities notification reflows and preserves keyboard actions (navigation rows: ${navigationRowsShown}, indent items: ${indentItems})`, async () => {
 				const hasPriorities = observableValue<boolean | undefined>('hasPriorities', false);
 				const dismissed = observableValue('dismissed', false);
 				const session = createTestSession('ready').session;
@@ -9409,13 +9587,13 @@ suite('Sessions - SessionsList', () => {
 				})) {
 					container.style.setProperty(name, value);
 				}
-				const navigationContainer = separateNavigation ? append(container, $('div')) : undefined;
-				const primaryContainer = separateNavigation ? append(container, $('div')) : container;
+				const navigationContainer = navigationRowsShown ? append(container, $('div')) : undefined;
+				const primaryContainer = navigationRowsShown ? append(container, $('div')) : container;
 				const list = disposables.add(harness.instantiationService.createInstance(TestSessionsList, primaryContainer, {
 					grouping: () => SessionsGrouping.Inbox,
 					sorting: () => SessionsSorting.Updated,
 					navigationContainer,
-					showNavigationShortcuts: () => separateNavigation,
+					showNavigationShortcuts: () => navigationRowsShown,
 					onSessionOpen: () => { },
 				}));
 				const layouts: Array<{ fits: boolean; messageFits: boolean; actionFits: boolean; noOverlap: boolean; iconAligned: boolean; guideClear: boolean; height: number }> = [];
@@ -11541,6 +11719,20 @@ suite('Sessions - SessionsList', () => {
 			});
 		});
 
+		test('centers each indent guide below its own group icon', () => {
+			const { container } = render(SessionsGrouping.Workspace, new Map(), false, {
+				'workbench.tree.renderIndentGuides': 'always',
+				[SESSIONS_LIST_INDENT_ITEMS_SETTING]: true,
+			});
+			for (const size of [2, 4, 6, 10, 16]) {
+				container.style.setProperty(`--vscode-spacing-size${size * 10}`, `${size}px`);
+			}
+			container.style.setProperty('--vscode-strokeThickness', '1px');
+			const guides = rowOf(container, 'Patch CVE').querySelectorAll('.monaco-tl-indent > .indent-guide');
+			const icons = ['Release work', 'Hotfixes', 'Urgent'].map(label => rowOf(container, label).querySelector('.session-section-icon')!);
+			assert.deepStrictEqual([...guides].map(guide => guideCenter(guide)), icons.map(centerX));
+		});
+
 		test('draws the indent guide of a custom group with a color in that color, at the group\'s level', () => {
 			const { harness, container } = render(SessionsGrouping.Workspace, new Map(), false, {
 				'workbench.tree.renderIndentGuides': 'onHover',
@@ -12521,6 +12713,31 @@ suite('Sessions - SessionsList', () => {
 			return { harness, container, findWidgetContainer, list, rows, search, closeSearch };
 		}
 
+		test('only a query with words lifts workspace and custom group limits', async () => {
+			const workspaceResource = URI.file('/workspace');
+			const sessions = Array.from({ length: 12 }, (_, index) => createTestSession(`Task ${index}`, { workspaceResource }).session);
+			const { list, search, closeSearch } = renderSearch(sessions, {
+				groups: [perfGroup],
+				memberships: new Map(sessions.slice(0, 6).map(session => [session.sessionId, perfGroup.id])),
+				cappedGroupIds: [perfGroup.id],
+			}, SessionsGrouping.Workspace);
+			const visible = () => list.getVisibleSessions().map(session => session.sessionId);
+			const capped = visible();
+			try {
+				assert.strictEqual(capped.length, 10);
+				list.openFind();
+				assert.deepStrictEqual(visible(), capped);
+				search(' \u0301 ');
+				assert.deepStrictEqual(visible(), capped);
+				search('task');
+				assert.strictEqual(visible().length, 12);
+				search('');
+				assert.deepStrictEqual(visible(), capped);
+			} finally {
+				await closeSearch();
+			}
+		});
+
 		test('phone search keeps the empty result after blur until the results or query change', async () => {
 			const { harness, container, findWidgetContainer, list, search, closeSearch } = renderSearch([createSession('First')], instantiationService => {
 				const context = disposables.add(new ContextKeyService(new TestConfigurationService()));
@@ -12694,12 +12911,11 @@ suite('Sessions - SessionsList', () => {
 			}
 		});
 
-		test('shows a session that only a host search matched, with the matched message as its hint', async () => {
+		function renderHostSearch(sessions: ISession[]) {
 			const results = observableValue<readonly ISessionSearchResult[]>('results', []);
 			const complete = observableValue('complete', false);
 			const queries: string[] = [];
-			const sessions = [createSession('Fix the build'), createSession('Write the docs')];
-			const { rows, search, closeSearch, findWidgetContainer } = renderSearch(sessions, instantiationService => {
+			const view = renderSearch(sessions, instantiationService => {
 				instantiationService.stub(ISessionsProvidersService, new class extends mock<ISessionsProvidersService>() {
 					override readonly onDidChangeProviders = Event.None;
 					override getProviders(): ISessionsProvider[] {
@@ -12710,6 +12926,12 @@ suite('Sessions - SessionsList', () => {
 					override getProvider() { return undefined; }
 				});
 			});
+			return { ...view, results, complete, queries };
+		}
+
+		test('shows a session that only a host search matched, with the matched message as its hint', async () => {
+			const sessions = [createSession('Fix the build'), createSession('Write the docs')];
+			const { rows, search, closeSearch, findWidgetContainer, results, complete, queries } = renderHostSearch(sessions);
 			const showsNoResults = () => !!findWidgetContainer.querySelector('.monaco-inputbox.warning');
 			const local = search('flaky');
 			await timeout(150);
@@ -12728,6 +12950,22 @@ suite('Sessions - SessionsList', () => {
 				host: ['Recent', '  Write the docs [the «flaky» test fails]'],
 				queries: ['flaky', 'disposed'],
 			});
+		});
+
+		test('prefers local matches and drops host hits and pending queries on clear or disposal', async () => {
+			const sessions = [createSession('Fix the build'), createSession('Write the docs')];
+			const { list, rows, search, results, queries } = renderHostSearch(sessions);
+			search('obsolete');
+			search('build');
+			await timeout(150);
+			results.set(sessions.map(session => ({ session, score: 1, match: 'build failed', highlights: [{ start: 0, end: 5 }], matchInTitle: false })), undefined);
+			assert.deepStrictEqual(rows().sort(), ['  Fix the «build»', '  Write the docs [«build» failed]', 'Recent']);
+			search('');
+			assert.deepStrictEqual(queries, ['build', 'disposed']);
+			assert.deepStrictEqual(search('unrelated'), []);
+			list.dispose();
+			await timeout(350);
+			assert.deepStrictEqual(queries, ['build', 'disposed', 'disposed']);
 		});
 
 		test('shows the status of the whole session on a row whose chats a search hides', async () => {
@@ -13071,6 +13309,7 @@ suite('Sessions - SessionsList', () => {
 			}
 			container.style.setProperty('--vscode-descriptionForeground', 'rgb(128, 128, 128)');
 			container.style.setProperty('--vscode-tree-indentGuidesStroke', 'rgb(128, 128, 128)');
+			container.style.setProperty('--vscode-tree-inactiveIndentGuidesStroke', 'rgb(128, 128, 128)');
 			container.style.setProperty('--vscode-cornerRadius-small', '4px');
 			container.style.setProperty('--vscode-strokeThickness', '1px');
 			const list = harness.store.add(harness.instantiationService.createInstance(TestSessionsList, container, {
@@ -13517,7 +13756,7 @@ suite('Sessions - SessionsList', () => {
 		});
 
 		for (const compact of [false, true]) {
-			test(`with nested status, ${compact ? 'shows compact attempt status at the trailing edge like other sessions' : 'shows attempt status in the details row like other sessions'}`, () => {
+			test(`with nested status, ${compact ? 'shows compact attempt status at the trailing edge like other sessions' : 'shows attempt status in the leading slot and names it in the details row like other sessions'}`, () => {
 				const { attempt1, container } = renderComparison(undefined, 'all', new Set(), false, SessionsGrouping.Workspace, undefined, undefined, false, { compact, nestedStatus: true });
 				attempt1.status.set(SessionStatus.NeedsInput, undefined);
 				const attempt = container.querySelector<HTMLElement>('.session-comparison-attempt.needs-input');
@@ -13531,7 +13770,7 @@ suite('Sessions - SessionsList', () => {
 					attentionRow: attempt?.querySelector('.session-input-needed-row.visible')?.textContent,
 				}, compact
 					? { titleOnly: true, inline: true, trailingStatus: true, details: undefined, label: undefined, attentionRow: 'Needs input' }
-					: { titleOnly: false, inline: true, trailingStatus: false, details: 'Needs input', label: undefined, attentionRow: undefined });
+					: { titleOnly: false, inline: false, trailingStatus: false, details: 'Needs input', label: undefined, attentionRow: undefined });
 			});
 		}
 
@@ -13577,15 +13816,18 @@ suite('Sessions - SessionsList', () => {
 			}, { quickChat: false, titleOnly: false, status: 'Needs input', detailsVisible: true });
 		});
 
-		test('uses only the branch inset for leaf comparison attempts with inline status', () => {
-			const { attempt1, container } = renderComparison(undefined, 'all', new Set(), false, SessionsGrouping.Workspace, undefined, harness => {
-				(harness.instantiationService.get(IConfigurationService) as TestConfigurationService).setUserConfiguration(SESSIONS_LIST_INDENT_ITEMS_SETTING, true);
-			}, false, { nestedStatus: true });
-			attempt1.status.set(SessionStatus.NeedsInput, undefined);
-
-			const insets = [...container.querySelectorAll('.session-comparison-attempt')].map(attempt =>
-				attempt.querySelector('.session-title')!.getBoundingClientRect().left - attempt.getBoundingClientRect().left);
-			assert.deepStrictEqual(insets, [36, 36]);
+		test('places leaf comparison attempt status in the same leading slot with or without nested status', () => {
+			const insets = (nestedStatus: boolean) => {
+				const { attempt1, container } = renderComparison(undefined, 'all', new Set(), false, SessionsGrouping.Workspace, undefined, harness => {
+					(harness.instantiationService.get(IConfigurationService) as TestConfigurationService).setUserConfiguration(SESSIONS_LIST_INDENT_ITEMS_SETTING, true);
+				}, false, { nestedStatus });
+				attempt1.status.set(SessionStatus.NeedsInput, undefined);
+				const result = [...container.querySelectorAll('.session-comparison-attempt')].map(attempt =>
+					attempt.querySelector('.session-title')!.getBoundingClientRect().left - attempt.getBoundingClientRect().left);
+				container.remove();
+				return result;
+			};
+			assert.deepStrictEqual(insets(true), insets(false));
 		});
 
 		test('renders synthesis and Judge before connected compact attempts', () => {
@@ -13792,7 +14034,7 @@ suite('Sessions - SessionsList', () => {
 					const style = trunk && mainWindow.getComputedStyle(trunk);
 					return {
 						title: chat.querySelector('.session-chat-title')?.textContent,
-						left: style?.left,
+						center: trunk && guideCenter(trunk) - chat.getBoundingClientRect().left,
 						top: style?.top,
 						bottom: style?.bottom,
 						border: style?.borderLeftWidth,
@@ -13800,7 +14042,7 @@ suite('Sessions - SessionsList', () => {
 						decorative: trunk?.getAttribute('aria-hidden'),
 					};
 				}), ['First chat', 'Last chat'].map(title => ({
-					title, left: '20px', top: '0px', bottom: '-2px', border: '1px', pointerEvents: 'none', decorative: 'true',
+					title, center: 20, top: '0px', bottom: '-2px', border: '1px', pointerEvents: 'none', decorative: 'true',
 				})));
 			});
 
@@ -13837,29 +14079,30 @@ suite('Sessions - SessionsList', () => {
 				const chatIcon = chat.querySelector<HTMLElement>('.session-chat-icon')!;
 				const elbow = mainWindow.getComputedStyle(chat, '::after');
 				const chatIconLeft = chatIcon.getBoundingClientRect().left - chat.getBoundingClientRect().left;
+				const row = participant.closest<HTMLElement>('.monaco-list-row')!;
+				const twistie = row.querySelector<HTMLElement>('.session-comparison-attempt-twistie')!;
+				const center = centerX(twistie);
 				assert.deepStrictEqual({
-					outgoingGuide: mainWindow.getComputedStyle(participant, '::after').left,
-					chatTrunk: mainWindow.getComputedStyle(chat, '::before').left,
-					chatElbow: elbow.left,
+					outgoingGuide: guideCenter(participant, '::after'),
+					chatTrunk: guideCenter(chat, '::before'),
+					chatElbow: guideCenter(chat, '::after'),
 					guideBeforeIcon: parseFloat(elbow.left) + parseFloat(elbow.width) <= chatIconLeft,
 					outerTrunk: chat.querySelector('.session-comparison-chat-connector'),
 				}, {
-					outgoingGuide: presentation.phone ? '20px' : '44px',
-					chatTrunk: presentation.phone ? '20px' : '44px',
-					chatElbow: presentation.phone ? '20px' : '44px',
+					outgoingGuide: center,
+					chatTrunk: center,
+					chatElbow: center,
 					guideBeforeIcon: true,
 					outerTrunk: null,
 				});
 
 				if (!presentation.phone) {
-					const row = participant.closest<HTMLElement>('.monaco-list-row')!;
-					const twistie = row.querySelector<HTMLElement>('.session-comparison-attempt-twistie')!;
 					const icon = participant.querySelector<HTMLElement>('.session-icon')!;
 					row.classList.add('hovered');
 					assert.deepStrictEqual({
-						outgoingGuide: mainWindow.getComputedStyle(participant, '::after').left,
-						chatTrunk: mainWindow.getComputedStyle(chat, '::before').left,
-						chatElbow: mainWindow.getComputedStyle(chat, '::after').left,
+						outgoingGuide: guideCenter(participant, '::after'),
+						chatTrunk: guideCenter(chat, '::before'),
+						chatElbow: guideCenter(chat, '::after'),
 						chatIndent: mainWindow.getComputedStyle(chat).paddingLeft,
 						twistieLeft: twistie.getBoundingClientRect().left,
 						twistieTop: twistie.getBoundingClientRect().top,
@@ -13867,9 +14110,9 @@ suite('Sessions - SessionsList', () => {
 						twistiePointerEvents: mainWindow.getComputedStyle(twistie).pointerEvents,
 						iconVisibility: mainWindow.getComputedStyle(icon).visibility,
 					}, {
-						outgoingGuide: '44px',
-						chatTrunk: '44px',
-						chatElbow: '44px',
+						outgoingGuide: center,
+						chatTrunk: center,
+						chatElbow: center,
 						chatIndent: '60px',
 						twistieLeft: icon.getBoundingClientRect().left,
 						twistieTop: icon.getBoundingClientRect().top,
@@ -14565,6 +14808,110 @@ suite('Sessions - SessionsList', () => {
 			assert.ok(target);
 			return drag(source, target, container);
 		}
+
+		suite('dragging canvas tabs', () => {
+			function renderCanvases(navigation: boolean, maxPins: number) {
+				const harness = createListHarness(disposables, [], instantiationService => {
+					ChatContextKeys.enabled.bindTo(instantiationService.get(IContextKeyService)).set(true);
+					void (instantiationService.get(IConfigurationService) as TestConfigurationService).setUserConfiguration(SESSIONS_LIST_CANVASES_SECTION_SETTING, true);
+					const otherWindowGroup = new TestEditorGroupView(2);
+					otherWindowGroup.windowId = mainWindow.vscodeWindowId + 1;
+					instantiationService.stub(IEditorGroupsService, new TestEditorGroupsService([new TestEditorGroupView(1), otherWindowGroup]));
+					instantiationService.stub(ICanvasContextService, {});
+				});
+				const canvas = (id: string) => harness.store.add(harness.instantiationService.createInstance(CanvasInput, {
+					providerId: 'test', session: URI.parse('test-session:/one'), chat: URI.parse('test-chat:/main'), canvas: URI.parse(`ahp-canvas:/${id}`),
+				}, undefined));
+				const file = harness.store.add(new TestEditorInput(URI.file('/file.txt'), 'test'));
+				const attempts: ICanvasReference[] = [];
+				const entries = observableValue<readonly IPinnedCanvas[]>(disposables, []);
+				const navigationContainer = harness.createContainer();
+				const listContainer = harness.createContainer();
+				const list = harness.store.add(harness.instantiationService.createInstance(SessionsList, listContainer, {
+					grouping: () => SessionsGrouping.Date,
+					sorting: () => SessionsSorting.Created,
+					showNavigationShortcuts: () => navigation,
+					navigationContainer,
+					pinnedCanvases: upcastPartial<IPinnedCanvasService>({
+						enabled: constObservable(true),
+						entries,
+						selected: constObservable(undefined),
+						isPinned: reference => entries.get().some(pin => pin.reference.get() === reference),
+						pin: reference => {
+							attempts.push(reference);
+							if (entries.get().length >= maxPins) {
+								return false;
+							}
+							const pin = upcastPartial<IPinnedCanvas>({
+								id: reference.canvas.path, title: constObservable(reference.canvas.path), reference: constObservable(reference),
+								state: constObservable(PinnedCanvasState.Live), chatTitle: constObservable(undefined), canvas: constObservable(undefined),
+							});
+							entries.set([...entries.get(), pin], undefined);
+							return true;
+						},
+					}),
+					onSessionOpen: () => { },
+				}));
+				list.layout(300, 400);
+				const container = navigation ? navigationContainer : listContainer;
+				return { canvas, file, attempts, container, header: () => sectionRow(container, 'Canvases') };
+			}
+
+			function dragEditors(target: HTMLElement, editors: EditorInput[], options: { groupId?: number; cancel?: boolean } = {}): boolean {
+				const transfer = LocalSelectionTransfer.getInstance<DraggedEditorIdentifier>();
+				const list = target.closest('.monaco-list')!;
+				const init = { bubbles: true, cancelable: true, dataTransfer: new DataTransfer() };
+				transfer.setData(editors.map(editor => new DraggedEditorIdentifier({ editor, groupId: options.groupId ?? 1 })), DraggedEditorIdentifier.prototype);
+				try {
+					target.dispatchEvent(new DragEvent('dragover', init));
+					const highlighted = !!target.closest('.monaco-list-row.drop-target');
+					if (!options.cancel) {
+						target.dispatchEvent(new DragEvent('drop', init));
+					}
+					return highlighted;
+				} finally {
+					transfer.clearData(DraggedEditorIdentifier.prototype);
+					list.dispatchEvent(new DragEvent('dragend', init));
+				}
+			}
+
+			for (const navigation of [true, false]) {
+				const layout = navigation ? 'navigation' : 'tree';
+
+				test(`${layout}: pins onto the empty section, skips duplicate tabs and expands on partial success`, () => {
+					const { canvas, file, attempts, container, header } = renderCanvases(navigation, 3);
+					const [plan, notes, preview, rejected, skipped] = ['plan', 'notes', 'preview', 'rejected', 'skipped'].map(canvas);
+					dragEditors(navigation ? header() : container.querySelector<HTMLElement>('.session-placeholder-label')!, [plan]);
+					const pinRow = container.querySelector<HTMLElement>('.session-section-pinned-canvas')!;
+					const feedback = [dragEditors(pinRow, [file]), dragEditors(pinRow, [plan]), dragEditors(pinRow, [notes])];
+					clickRow(header());
+					const collapsed = header().getAttribute('aria-expanded');
+					dragEditors(header(), [file, plan, preview, preview, rejected, skipped]);
+
+					assert.deepStrictEqual({
+						feedback, attempts, collapsed, expanded: header().getAttribute('aria-expanded'),
+						pins: container.querySelectorAll('.session-section-pinned-canvas').length,
+					}, {
+						feedback: [false, false, true],
+						attempts: [plan.reference, notes.reference, preview.reference, rejected.reference],
+						collapsed: 'false', expanded: 'true', pins: 3,
+					});
+				});
+
+				test(`${layout}: ignores missing or foreign groups and cancelled drags, and stays collapsed when pinning fails`, () => {
+					const { canvas, attempts, header } = renderCanvases(navigation, 0);
+					const plan = canvas('plan');
+					clickRow(header());
+					dragEditors(header(), [plan], { groupId: 2 });
+					dragEditors(header(), [plan], { groupId: 3 });
+					dragEditors(header(), [plan], { cancel: true });
+					assert.deepStrictEqual(attempts, []);
+					dragEditors(header(), [plan]);
+
+					assert.deepStrictEqual({ attempts, expanded: header().getAttribute('aria-expanded') }, { attempts: [plan.reference], expanded: 'false' });
+				});
+			}
+		});
 
 		suite('dragging a grouped session out of its group', () => {
 			const group: ISessionGroup = { id: 'group-1', name: 'My Group', createdAt: 1 };
