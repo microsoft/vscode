@@ -102,6 +102,27 @@ suite('AgentHostLanguageModelProvider', () => {
 		});
 	}
 
+	test('a model router\'s row carries the icon the user gave the router, by the name the user knows it by', async () => {
+		const icons = new Map([['daily', 'rocket'], ['review', 'beaker']]);
+		const onDidChangeIcons = store.add(new Emitter<void>());
+		const provider = store.add(new AgentHostLanguageModelProvider('agent-host-copilotcli', 'copilotcli', undefined, undefined, undefined, { onDidChange: onDidChangeIcons.event, getIcon: name => icons.get(name) }));
+		const row = createModelRouterModelMeta('A router.', undefined);
+		provider.updateModels([
+			makeModel('model-router:daily', row),
+			// A router this window registered with the host is known there by another name.
+			{ ...makeModel('model-router:source~0123', row), modelSourceId: getModelRouterModelSourceId('copilotcli', 'review') },
+			makeModel('model-router:plain', row),
+			makeModel('not-a-router'),
+		]);
+		let changes = 0;
+		store.add(provider.onDidChange(() => changes++));
+		const read = async () => (await provider.provideLanguageModelChatInfo(undefined, CancellationToken.None)).map(({ metadata }) => metadata.modelRouterIcon);
+		const before = await read();
+		icons.set('plain', 'heart');
+		onDidChangeIcons.fire();
+		assert.deepStrictEqual({ before, after: await read(), changes }, { before: ['rocket', 'beaker', undefined, undefined], after: ['rocket', 'beaker', 'heart', undefined], changes: 1 });
+	});
+
 	test('announces the first models, even none, and later only models that changed', () => {
 		const provider = createProvider();
 		let changes = 0;
