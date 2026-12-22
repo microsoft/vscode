@@ -277,7 +277,7 @@ suite('ChatToolProgressSubPart', () => {
 		const part = renderToolInvocation(invocation);
 		(invocation as { toolSpecificData: IChatToolInvocation['toolSpecificData'] }).toolSpecificData = { kind: 'subagent' };
 
-		assert.strictEqual(part.hasSameContent(invocation, [], {} as never), false);
+		assert.strictEqual(part.hasSameContent(invocation, [invocation], createRenderContext().element, 0), false);
 	});
 
 	test('confirmation carousel reports the active subagent title and invokes its reference action', () => {
@@ -400,7 +400,7 @@ suite('ChatToolProgressSubPart', () => {
 			createRenderContext(),
 			mockMarkdownRenderer,
 		));
-		const link = part.domNode.querySelector<HTMLAnchorElement>('a.monaco-link');
+		const link = part.domNode.querySelector<HTMLAnchorElement>('a.chat-rich-link');
 
 		assert.deepStrictEqual({
 			title: link?.querySelector('.chat-rich-link-title')?.textContent,
@@ -450,7 +450,7 @@ suite('ChatToolProgressSubPart', () => {
 			createRenderContext(),
 			mockMarkdownRenderer,
 		));
-		const pill = part.domNode.querySelector<HTMLAnchorElement>('a.monaco-link')!;
+		const pill = part.domNode.querySelector<HTMLAnchorElement>('a.chat-rich-link')!;
 
 		pill.dispatchEvent(new mainWindow.MouseEvent('click', { bubbles: true, cancelable: true }));
 		pill.dispatchEvent(new mainWindow.KeyboardEvent('keydown', { key: 'Enter', keyCode: 13, bubbles: true, cancelable: true }));
@@ -468,6 +468,7 @@ suite('ChatToolProgressSubPart', () => {
 	});
 
 	test('renders codicon syntax in an automation name as literal text', () => {
+		instantiationService.stub(IWorkbenchEnvironmentService, { isSessionsWindow: true });
 		const render = (automationName: string) => {
 			const part = disposables.add(instantiationService.createInstance(
 				ChatAutomationConfiguredResultSubPart,
@@ -507,6 +508,22 @@ suite('ChatToolProgressSubPart', () => {
 				injectedIcons: ['codicon-calendar'],
 			},
 		]);
+	});
+
+	test('renders configured automations as literal text without navigation in the editor window', () => {
+		instantiationService.stub(IWorkbenchEnvironmentService, { isSessionsWindow: false });
+		const part = disposables.add(instantiationService.createInstance(
+			ChatAutomationConfiguredResultSubPart,
+			createSerializedToolInvocation({ isComplete: true }),
+			{ kind: 'automationConfigured', automationId: 'automation-1', automationName: '$(error)', operation: 'updated' } satisfies IChatAutomationConfiguredData,
+			createRenderContext(),
+			mockMarkdownRenderer,
+		));
+		assert.deepStrictEqual({
+			text: part.domNode.textContent,
+			button: part.domNode.querySelector('.chat-open-session-button'),
+			icon: part.domNode.querySelector('.codicon'),
+		}, { text: 'Edited an automation: $(error)', button: null, icon: null });
 	});
 
 	test('rerenders when terminal metadata changes without changing data kind', () => {
@@ -655,6 +672,24 @@ suite('ChatToolProgressSubPart', () => {
 		});
 		return calls;
 	}
+
+	test('progress lookahead ignores earlier markdown and detects a new spinner or later markdown', () => {
+		const context = createRenderContext();
+		const markdown = { kind: 'markdownContent' as const, content: new MarkdownString('Earlier') };
+		const progress = { kind: 'progressMessage' as const, content: new MarkdownString('Reading') };
+		const next = { kind: 'progressMessage' as const, content: new MarkdownString('Searching') };
+		const content = [markdown, progress, next];
+		const part = disposables.add(instantiationService.createInstance(
+			ChatProgressContentPart, progress, mockMarkdownRenderer, { ...context, content, contentIndex: 1 },
+			undefined, undefined, undefined, undefined, undefined, undefined,
+		));
+
+		assert.deepStrictEqual({
+			stillFollowedByProgress: part.hasSameContent(progress, content, context.element, 1, 0),
+			nowLast: part.hasSameContent(progress, [markdown, progress], context.element, 1, 0),
+			nowHidden: part.hasSameContent(progress, [...content, markdown], context.element, 1, 3),
+		}, { stillFollowedByProgress: true, nowLast: false, nowHidden: false });
+	});
 
 	test('renders read and write recipients through the agent host adapter as navigable pills', async () => {
 		const calls = stubSubagentNavigation();

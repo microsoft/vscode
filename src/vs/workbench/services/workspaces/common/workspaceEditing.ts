@@ -112,6 +112,13 @@ export interface IWorkspaceEditingService {
 	setFolderLocation(location: URI, options?: { readonly ifIdle?: boolean; readonly reason?: FolderLocationChangeReason; readonly folder?: URI; readonly force?: boolean }): Promise<void>;
 
 	/**
+	 * Names the workspace after what its folders follow, such as the workspace file of the session whose folders the
+	 * Agents window's workspace mounts; `undefined` gives it its own name back. Only the Agents window's workspace can
+	 * be named.
+	 */
+	setWorkspaceName?(name: string | undefined): void;
+
+	/**
 	 * Enters the workspace with the provided path.
 	 */
 	enterWorkspace(path: URI): Promise<void>;

@@ -1377,13 +1377,17 @@ describe('agent definition files require confirmation', () => {
 		workspaceService = new TestWorkspaceService([URI.file('/workspace')], []);
 	});
 
-	test('requires confirmation for files in agent folders', async () => {
+	test('requires confirmation for files in agent and skill folders', async () => {
 		const checker = makeUriConfirmationChecker(configService, workspaceService.getWorkspaceFolder.bind(workspaceService), workspaceService.getWorkspaceFolders());
 		const files = [
 			'/workspace/.github/agents/dev-helper.md',
 			'/workspace/.github/agents/dev-helper.agent.md',
 			'/workspace/.claude/agents/reviewer.md',
 			'/workspace/.github/agents/nested/deep.md',
+			'/workspace/.agents/skills/helper/SKILL.md',
+			'/workspace/.github/skills/helper/SKILL.md',
+			'/workspace/.claude/skills/helper/scripts/run.sh',
+			'/workspace/.codex/skills/helper/SKILL.md',
 		];
 		for (const file of files) {
 			expect(await checker(URI.file(file))).toBe(ConfirmationCheckResult.Sensitive);
@@ -1394,5 +1398,6 @@ describe('agent definition files require confirmation', () => {
 		const checker = makeUriConfirmationChecker(configService, workspaceService.getWorkspaceFolder.bind(workspaceService), workspaceService.getWorkspaceFolders());
 		expect(await checker(URI.file('/workspace/src/agents/agent.md'))).toBe(ConfirmationCheckResult.NoConfirmation);
 		expect(await checker(URI.file('/workspace/.github/workflows/ci.md'))).toBe(ConfirmationCheckResult.NoConfirmation);
+		expect(await checker(URI.file('/workspace/docs/skills/SKILL.md'))).toBe(ConfirmationCheckResult.NoConfirmation);
 	});
 });

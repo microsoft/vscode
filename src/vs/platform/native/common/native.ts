@@ -436,11 +436,6 @@ export interface ICommonNativeHostService {
 	setRepresentedFilename(path: string, options?: INativeHostOptions): Promise<void>;
 	setDocumentEdited(edited: boolean, options?: INativeHostOptions): Promise<void>;
 	/**
-	 * Remembers whether the window is in Agents mode, so that a reload
-	 * or a restart of the window comes back in the same mode.
-	 */
-	setWindowAgentsMode(active: boolean, options?: INativeHostOptions): Promise<void>;
-	/**
 	 * Renders a count badge on the application icon. Passing `undefined` or a
 	 * badge with a count of `0` clears it again.
 	 */
@@ -546,6 +541,13 @@ export interface ICommonNativeHostService {
 	closeWindow(options?: INativeHostOptions): Promise<void>;
 	quit(): Promise<void>;
 	exit(code: number): Promise<void>;
+
+	// Telemetry
+	/**
+	 * Tells the main process the experiment assignment context this window puts on its
+	 * telemetry, so that main-process events about the window carry the same one.
+	 */
+	setWindowAssignmentContext(assignmentContext: string | undefined): Promise<void>;
 
 	// Development
 	openDevTools(options?: Partial<OpenDevToolsOptions> & INativeHostOptions): Promise<void>;

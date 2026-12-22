@@ -670,6 +670,25 @@ suite('PluginInstallService', () => {
 	// installPlugin — npm
 	// =========================================================================
 
+	suite('archive plugins', () => {
+		for (const operation of ['installPlugin', 'updatePlugin'] as const) {
+			test(`${operation} explains that archive plugins require the Copilot harness without installing`, async () => {
+				const { service, state } = createService({ marketplaceTrusted: false });
+				const plugin = createPlugin({ sourceDescriptor: { kind: PluginSourceKind.Archive } });
+
+				await assert.rejects(service[operation](plugin), /Archive-based plugins cannot be installed by the Local harness\. Switch to the Copilot harness/);
+
+				assert.deepStrictEqual({
+					addedPlugins: state.addedPlugins,
+					trustedMarketplaces: state.trustedMarketplaces,
+					sources: state.ensurePluginSourceDescriptors,
+					updates: state.updatePluginSourceCalls,
+					terminalCommands: state.terminalCommands,
+				}, { addedPlugins: [], trustedMarketplaces: [], sources: [], updates: [], terminalCommands: [] });
+			});
+		}
+	});
+
 	suite('installPlugin — npm', () => {
 
 		test('runs npm install and registers plugin on success', async () => {
@@ -1231,6 +1250,22 @@ suite('PluginInstallService', () => {
 				});
 			}
 		}
+
+		test('keeps an installed plugin whose marketplace entry became an archive', async () => {
+			const plugin = createPlugin({ sourceDescriptor: { kind: PluginSourceKind.GitHub, repo: 'owner/repo', ref: 'main' } });
+			const { service, state } = createService({
+				installedPlugins: [{ pluginUri: URI.file('/cache/agentPlugins/github/default'), plugin }],
+				fetchedMarketplacePlugins: [createPlugin({ sourceDescriptor: { kind: PluginSourceKind.Archive } })],
+			});
+
+			const result = await service.updateAllPlugins({ silent: true }, CancellationToken.None);
+
+			assert.deepStrictEqual({
+				result,
+				updates: state.updatePluginSourceCalls,
+				notifications: state.notifications,
+			}, { result: { updatedNames: [], failedNames: [] }, updates: [], notifications: [] });
+		});
 
 		test('reports a Git update failure without replacing the installed entry', async () => {
 			const plugin = createPlugin({ sourceDescriptor: { kind: PluginSourceKind.GitHub, repo: 'owner/repo', ref: 'main' } });

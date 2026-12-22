@@ -384,6 +384,12 @@ export interface IEditorGroupsContainer {
 	setSize(group: IEditorGroup | GroupIdentifier, size: { width: number; height: number }): void;
 
 	/**
+	 * Grow a group towards a direction by an amount in CSS pixels, or shrink that edge
+	 * when the amount is negative. Does nothing at an outer edge of the editor area.
+	 */
+	resizeGroup(group: IEditorGroup | GroupIdentifier, direction: GroupDirection, amount: number): void;
+
+	/**
 	 * Arrange all groups in the container according to the provided arrangement.
 	 */
 	arrangeGroups(arrangement: GroupsArrangement, target?: IEditorGroup | GroupIdentifier): void;
@@ -400,8 +406,12 @@ export interface IEditorGroupsContainer {
 
 	/**
 	 * Applies the provided layout by either moving existing groups or creating new groups.
+	 * When the layout has fewer groups, the editors of the other groups move into the last group
+	 * that remains: if one of them cannot move, the groups stay as they are and the user is told why.
+	 *
+	 * @returns whether the layout applied.
 	 */
-	applyLayout(layout: EditorGroupLayout): void;
+	applyLayout(layout: EditorGroupLayout): boolean;
 
 	/**
 	 * Returns an editor layout of the container.
@@ -518,6 +528,13 @@ export interface IEditorPart extends IEditorGroupsContainer {
 	 * An event for when the editor part is scrolled.
 	 */
 	readonly onDidScroll: Event<void>;
+
+	/**
+	 * An event that fires before a group gets maximized (`true`) or before
+	 * the maximized group gets restored (`false`), while the groups still
+	 * have their previous layout.
+	 */
+	readonly onWillChangeGroupMaximized: Event<boolean>;
 
 	/**
 	 * An event for when the editor part is disposed.
@@ -795,7 +812,18 @@ export interface IResolvedEditorWorkingSet extends IDisposable {
 	dispose(): void;
 }
 
-export interface IEditorWorkingSetOptions {
+export type EditorWorkingSetScope = 'all' | 'mainWindow';
+
+export interface IEditorWorkingSetScopeOptions {
+
+	/**
+	 * Defaults to all windows. With `'mainWindow'`, floating windows are excluded and left untouched;
+	 * main-window modal parts retain their existing working-set lifecycle.
+	 */
+	readonly scope?: EditorWorkingSetScope;
+}
+
+export interface IEditorWorkingSetOptions extends IEditorWorkingSetScopeOptions {
 
 	/**
 	 * Keeps the focus where it is: focus outside of the editor parts is not touched,
@@ -909,7 +937,7 @@ export interface IEditorGroupsService extends IEditorGroupsContainer {
 	 * Save a new editor working set from the currently opened
 	 * editors and group layout.
 	 */
-	saveWorkingSet(name: string): IEditorWorkingSet;
+	saveWorkingSet(name: string, options?: IEditorWorkingSetScopeOptions): IEditorWorkingSet;
 
 	/**
 	 * Returns all known editor working sets.
@@ -1196,6 +1224,8 @@ export interface IEditorGroup {
 
 	/**
 	 * Move editors from this group either within this group or to another group.
+	 * Editors moved to another group without an explicit `index` keep the order
+	 * in which they are given, each placed right after the previous one.
 	 *
 	 * @returns whether all editors were moved or not.
 	 */
@@ -1209,7 +1239,9 @@ export interface IEditorGroup {
 	copyEditor(editor: EditorInput, target: IEditorGroup, options?: IEditorOptions): void;
 
 	/**
-	 * Copy editors from this group to another group.
+	 * Copy editors from this group to another group. Editors without an explicit
+	 * `index` keep the order in which they are given, each placed right after the
+	 * previous one.
 	 *
 	 * Note: It is currently not supported to show the same editor more than once in the same group.
 	 */

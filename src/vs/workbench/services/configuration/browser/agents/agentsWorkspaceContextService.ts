@@ -21,6 +21,12 @@ import { IWorkbenchWorkspaceContextService } from '../../../workspaces/common/wo
  * The Agents workspace keeps its identity when folders are mounted: its uri is its workspace file, if any, and never
  * the only mounted folder, so `toWorkspaceIdentifier` doesn't turn it into a single-folder workspace.
  */
+/** The name a mount gives the workspace with its folders; `onlyWithFolders` names it only when the folders change. */
+export interface IMountName {
+	readonly value: string | undefined;
+	readonly onlyWithFolders?: boolean;
+}
+
 class AgentsWorkspace extends Workspace {
 	override get uri(): URI | undefined {
 		return this.configuration ?? undefined;
@@ -35,7 +41,8 @@ export class AgentsWorkspaceContextService extends Disposable implements IWorkbe
 	private readonly _onDidChangeWorkbenchScope = this._register(new Emitter<URI | undefined>());
 	readonly onDidChangeWorkbenchScope = this._onDidChangeWorkbenchScope.event;
 	readonly onDidChangeWorkbenchMode: Event<WorkbenchMode> = Event.None;
-	readonly onDidChangeWorkspaceName = Event.None;
+	private readonly _onDidChangeWorkspaceName = this._register(new Emitter<void>());
+	readonly onDidChangeWorkspaceName = this._onDidChangeWorkspaceName.event;
 	readonly onDidEnterWorkspace = Event.None;
 	readonly onWillRemoveFolders = Event.None;
 
@@ -45,7 +52,16 @@ export class AgentsWorkspaceContextService extends Disposable implements IWorkbe
 	private readonly _onDidChangeWorkspaceFolders = this._register(new Emitter<IWorkspaceFoldersChangeEvent>());
 	readonly onDidChangeWorkspaceFolders = this._onDidChangeWorkspaceFolders.event;
 
+	private readonly _onDidDropWorkspaceFoldersChange = this._register(new Emitter<IWorkspaceFoldersChangeEvent>());
+	/**
+	 * Fired, instead of {@link onDidChangeWorkspaceFolders}, with the changes of a {@link onWillChangeWorkspaceFolders}
+	 * whose folders change was dropped because it was no longer current, so that what was prepared for it is undone.
+	 */
+	readonly onDidDropWorkspaceFoldersChange = this._onDidDropWorkspaceFoldersChange.event;
+
 	private workspace: Workspace;
+	private readonly defaultName: string | undefined;
+	private readonly mountChanges = new WeakSet<IWorkspaceFoldersWillChangeEvent>();
 	private readonly _updateFoldersQueue = this._register(new Queue<void>());
 
 	/** The workspace the window is scoped to, if any; see {@link setWorkbenchScope}. */
@@ -55,16 +71,39 @@ export class AgentsWorkspaceContextService extends Disposable implements IWorkbe
 	private readonly primaryLocations: ResourceMap<URI>;
 
 	/**
-	 * @param workspaceIdentifier the Agents window's workspace, or the empty
-	 * identifier of an editor window in Agents mode.
+	 * @param workspaceIdentifier the Agents window's workspace. An editor window in Agents mode
+	 * passes its own id with the Agents window's workspace file.
+	 * @param defaultName the name of the workspace while it has no name of its own for its folders. The Agents window is
+	 * named so; an editor window in Agents mode passes its own name, or `null` for none, so that it is never named the
+	 * Agents window.
 	 */
 	constructor(
 		workspaceIdentifier: IWorkspaceIdentifier | IEmptyWorkspaceIdentifier,
 		private readonly uriIdentityService: IUriIdentityService,
+		defaultName: string | null = localize('agentsWindow', "Agents Window"),
 	) {
 		super();
+		this.defaultName = defaultName ?? undefined;
 		this.primaryLocations = new ResourceMap<URI>(uri => uriIdentityService.extUri.getComparisonKey(uri));
-		this.workspace = new AgentsWorkspace(workspaceIdentifier.id, [], false, isWorkspaceIdentifier(workspaceIdentifier) ? workspaceIdentifier.configPath : null, uri => uriIdentityService.extUri.ignorePathCasing(uri), localize('agentsWindow', "Agents Window"));
+		this.workspace = new AgentsWorkspace(workspaceIdentifier.id, [], false, isWorkspaceIdentifier(workspaceIdentifier) ? workspaceIdentifier.configPath : null, uri => uriIdentityService.extUri.ignorePathCasing(uri), this.defaultName);
+	}
+
+	/**
+	 * Names the workspace after the workspace file of the session whose folders it mounts; `undefined` gives it its
+	 * default name back.
+	 */
+	setWorkspaceName(name: string | undefined): void {
+		const newName = name ?? this.defaultName;
+		if (newName === this.workspace.name) {
+			return;
+		}
+		this.workspace.update(new AgentsWorkspace(this.workspace.id, this.workspace.folders, false, this.workspace.configuration, uri => this.uriIdentityService.extUri.ignorePathCasing(uri), newName));
+		this._onDidChangeWorkspaceName.fire();
+	}
+
+	/** The name the workspace gets from `name`, as {@link setWorkspaceName} names it; no `name` keeps the current one. */
+	private resolveName(name: IMountName | undefined): string | undefined {
+		return name ? name.value ?? this.defaultName : this.workspace.name;
 	}
 
 	getCompleteWorkspace(): Promise<IWorkspace> {
@@ -143,6 +182,22 @@ export class AgentsWorkspaceContextService extends Disposable implements IWorkbe
 	 */
 	public applyFolderChanges(foldersToAdd: IWorkspaceFolderCreationData[], foldersToRemove: URI[], index?: number): Promise<void> {
 		return this.doUpdateFolders(foldersToAdd.map(folder => ({ uri: removeTrailingPathSeparator(folder.uri), name: folder.name })), foldersToRemove, index);
+	}
+
+	/**
+	 * Like {@link applyFolderChanges}, for the folders Agents mode mounts by itself rather than at the user's request:
+	 * {@link isMountChange} tells its {@link onWillChangeWorkspaceFolders} event apart, and a change that is no longer
+	 * `isCurrent` once its participants are done changes no folders and fires {@link onDidDropWorkspaceFoldersChange}.
+	 * A `name` names the workspace in the same change as its folders, as {@link setWorkspaceName} does, also when the
+	 * folders already show unless it names it `onlyWithFolders`; a dropped change doesn't name it.
+	 */
+	public mountFolders(foldersToAdd: IWorkspaceFolderCreationData[], foldersToRemove: URI[], index: number | undefined, isCurrent: () => boolean, name?: IMountName): Promise<void> {
+		return this._updateFoldersQueue.queue(() => this._doUpdateFolders(foldersToAdd.map(folder => ({ uri: removeTrailingPathSeparator(folder.uri), name: folder.name })), foldersToRemove, index, isCurrent, true, name));
+	}
+
+	/** Whether `e` is the event of a change made by {@link mountFolders}. */
+	public isMountChange(e: IWorkspaceFoldersWillChangeEvent): boolean {
+		return this.mountChanges.has(e);
 	}
 
 	async setFolderLocation(_location: URI, _options?: { readonly folder?: URI }): Promise<void> { }
@@ -238,11 +293,17 @@ export class AgentsWorkspaceContextService extends Disposable implements IWorkbe
 	}
 
 	private doUpdateFolders(foldersToAdd: IWorkspaceFolderCreationData[], foldersToRemove: URI[], index?: number): Promise<void> {
-		return this._updateFoldersQueue.queue(() => this._doUpdateFolders(foldersToAdd, foldersToRemove, index));
+		return this._updateFoldersQueue.queue(() => this._doUpdateFolders(foldersToAdd, foldersToRemove, index, () => true, false));
 	}
 
-	private async _doUpdateFolders(foldersToAdd: IWorkspaceFolderCreationData[], foldersToRemove: URI[], index?: number): Promise<void> {
+	private async _doUpdateFolders(foldersToAdd: IWorkspaceFolderCreationData[], foldersToRemove: URI[], index: number | undefined, isCurrent: () => boolean, isMount: boolean, name?: IMountName): Promise<void> {
+		if (!isCurrent()) {
+			return;
+		}
 		if (foldersToAdd.length === 0 && foldersToRemove.length === 0) {
+			if (name && !name.onlyWithFolders) {
+				this.setWorkspaceName(name.value);
+			}
 			return;
 		}
 
@@ -273,33 +334,65 @@ export class AgentsWorkspaceContextService extends Disposable implements IWorkbe
 		newFolders = newFolders.map((f, i) => new WorkspaceFolder({ uri: f.uri, name: f.name, index: i }, f.raw));
 
 		// Compute change event
-		const added = newFolders.filter(folder => !currentFolders.some(existing => this.uriIdentityService.extUri.isEqual(existing.uri, folder.uri)));
-		const removed = currentFolders.filter(folder => !newFolders.some(existing => this.uriIdentityService.extUri.isEqual(existing.uri, folder.uri)));
+		const notKept = new ResourceMap<IWorkspaceFolder>(currentFolders.map(folder => [folder.uri, folder] as const), uri => this.uriIdentityService.extUri.getComparisonKey(uri));
+		const added: IWorkspaceFolder[] = [];
+		// A kept folder changes when it is re-mounted with another name or at another index, as in an editor window
 		const changed: IWorkspaceFolder[] = [];
+		for (const folder of newFolders) {
+			const current = notKept.get(folder.uri);
+			if (!current) {
+				added.push(folder);
+				continue;
+			}
+			notKept.delete(folder.uri);
+			if (folder.name !== current.name || folder.index !== current.index) {
+				changed.push(current);
+			}
+		}
+		const removed = [...notKept.values()];
 		const changes: IWorkspaceFoldersChangeEvent = { added, removed, changed };
 
-		if (added.length === 0 && removed.length === 0) {
+		if (added.length === 0 && removed.length === 0 && changed.length === 0) {
+			if (name && !name.onlyWithFolders) {
+				this.setWorkspaceName(name.value);
+			}
 			return;
 		}
 
 		// Fire will change event
 		const joinPromises: Promise<void>[] = [];
-		this._onWillChangeWorkspaceFolders.fire({
+		const willChange: IWorkspaceFoldersWillChangeEvent = {
 			changes,
 			fromCache: false,
 			join(promise: Promise<void>) { joinPromises.push(promise); }
-		});
+		};
+		if (isMount) {
+			this.mountChanges.add(willChange);
+		}
+		this._onWillChangeWorkspaceFolders.fire(willChange);
 		await Promise.allSettled(joinPromises);
+
+		// The participants can take a while, such as to load the settings of the added folders, during which the change
+		// can go stale: a stale change changes no folders.
+		if (!isCurrent()) {
+			this._onDidDropWorkspaceFoldersChange.fire(changes);
+			return;
+		}
 
 		for (const folder of removed) {
 			this.primaryLocations.delete(folder.uri);
 		}
 
 		// Update workspace
-		const workspace = new AgentsWorkspace(this.workspace.id, newFolders, false, this.workspace.configuration, uri => this.uriIdentityService.extUri.ignorePathCasing(uri), this.workspace.name);
+		const newName = this.resolveName(name);
+		const nameChanged = newName !== this.workspace.name;
+		const workspace = new AgentsWorkspace(this.workspace.id, newFolders, false, this.workspace.configuration, uri => this.uriIdentityService.extUri.ignorePathCasing(uri), newName);
 		this.workspace.update(workspace);
 
 		// Fire did change event
 		this._onDidChangeWorkspaceFolders.fire(changes);
+		if (nameChanged) {
+			this._onDidChangeWorkspaceName.fire();
+		}
 	}
 }

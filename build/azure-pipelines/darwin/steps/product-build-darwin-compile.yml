@@ -65,7 +65,8 @@ steps:
   - ${{ if ne(parameters.VSCODE_CIBUILD, true) }}:
     - script: pnpm exec deemon --detach --wait -- node build/azure-pipelines/common/downloadNotice.ts
       env:
-        SYSTEM_ACCESSTOKEN: $(System.AccessToken)
+        ${{ if ne(variables.VSCODE_OVERWRITE_TPN, 'false') }}:
+          SYSTEM_ACCESSTOKEN: $(System.AccessToken)
         VSCODE_OVERWRITE_TPN: $(VSCODE_OVERWRITE_TPN)
       displayName: Pull CG NOTICE (background)
 
@@ -80,10 +81,15 @@ steps:
         vscodePlatform: darwin
         VSCODE_PRIVILEGED_CONNECTIONS: ${{ parameters.VSCODE_PRIVILEGED_CONNECTIONS }}
 
-    - template: ../../common/dictation-runtime-produce.yml@self
-      parameters:
-        vscodePlatform: darwin
-        VSCODE_PRIVILEGED_CONNECTIONS: ${{ parameters.VSCODE_PRIVILEGED_CONNECTIONS }}
+    # Both Universal slices need the stamp, but only arm64 downloads and publishes a payload.
+    - ${{ if eq(parameters.VSCODE_ARCH, 'x64') }}:
+      - script: node build/dictation-runtime/produce.ts --vscode-platform=darwin --arch=x64
+        displayName: "Dictation runtime: stamp metadata"
+    - ${{ else }}:
+      - template: ../../common/dictation-runtime-produce.yml@self
+        parameters:
+          vscodePlatform: darwin
+          VSCODE_PRIVILEGED_CONNECTIONS: ${{ parameters.VSCODE_PRIVILEGED_CONNECTIONS }}
 
   - template: ../../common/mixin-vscode-capi.yml@self
 
@@ -123,7 +129,8 @@ steps:
           node build/azure-pipelines/common/downloadNotice.ts
         }
       env:
-        SYSTEM_ACCESSTOKEN: $(System.AccessToken)
+        ${{ if ne(variables.VSCODE_OVERWRITE_TPN, 'false') }}:
+          SYSTEM_ACCESSTOKEN: $(System.AccessToken)
         VSCODE_OVERWRITE_TPN: $(VSCODE_OVERWRITE_TPN)
       displayName: Apply CG NOTICE
       # downloadNotice.ts never fails; keep the step non-fatal for any other problem.
@@ -134,7 +141,6 @@ steps:
         set -e
         pnpm run gulp vscode-darwin-$(VSCODE_ARCH)-min-ci
       env:
-        GITHUB_TOKEN: "$(github-token-code-oss)"
         AZURE_DEVOPS_EXT_PAT: $(System.AccessToken)
       displayName: Build client
 
@@ -144,7 +150,6 @@ steps:
         pnpm run gulp vscode-reh-darwin-$(VSCODE_ARCH)-min-ci
         mv ../vscode-reh-darwin-$(VSCODE_ARCH) ../vscode-server-darwin-$(VSCODE_ARCH) # TODO@joaomoreno
       env:
-        GITHUB_TOKEN: "$(github-token-code-oss)"
         AZURE_DEVOPS_EXT_PAT: $(System.AccessToken)
       displayName: Build server
 
@@ -158,17 +163,16 @@ steps:
         set -e
         pnpm run gulp vscode-reh-web-darwin-$(VSCODE_ARCH)-min-ci
         mv ../vscode-reh-web-darwin-$(VSCODE_ARCH) ../vscode-server-darwin-$(VSCODE_ARCH)-web # TODO@joaomoreno
-      env:
-        GITHUB_TOKEN: "$(github-token-code-oss)"
-        AZURE_DEVOPS_EXT_PAT: $(System.AccessToken)
+      # Both server packages use the same Node.js download.
+      ${{ if not(parameters.VSCODE_BUILD_SERVER) }}:
+        env:
+          AZURE_DEVOPS_EXT_PAT: $(System.AccessToken)
       displayName: Build server (web)
 
   # The unsigned client is published as soon as it is built, since the macOS
   # (UNIVERSAL) job only waits a limited amount of time for it.
   - ${{ if ne(parameters.VSCODE_CIBUILD, true) }}:
     - script: pnpm exec deemon --attach -- node build/azure-pipelines/common/waitForArtifacts.ts "--producer=unsigned_vscode_cli_darwin_$(VSCODE_ARCH)_cli=macOS (${{ upper(parameters.VSCODE_ARCH) }}) - CLI" "--producer=unsigned_copilot_shim_darwin_$(VSCODE_ARCH)=macOS (${{ upper(parameters.VSCODE_ARCH) }}) - CLI"
-      env:
-        SYSTEM_ACCESSTOKEN: $(System.AccessToken)
       displayName: Wait for CLI and Copilot shim artifacts
 
     - template: product-build-darwin-mixin-cli.yml@self

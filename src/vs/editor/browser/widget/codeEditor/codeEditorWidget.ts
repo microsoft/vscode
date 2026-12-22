@@ -25,7 +25,7 @@ import { DOMLineBreaksComputerFactory } from '../../view/domLineBreaksComputer.j
 import { ICommandDelegate } from '../../view/viewController.js';
 import { ViewUserInputEvents } from '../../view/viewUserInputEvents.js';
 import { CodeEditorContributions } from './codeEditorContributions.js';
-import { IEditorConfiguration } from '../../../common/config/editorConfiguration.js';
+import { IEditorConfiguration, IEditorViewBackgrounds } from '../../../common/config/editorConfiguration.js';
 import { ConfigurationChangedEvent, EditorLayoutInfo, EditorOption, FindComputedEditorOptionValueById, IComputedEditorOptions, IEditorOptions, filterFontDecorations, filterValidationDecorations } from '../../../common/config/editorOptions.js';
 import { CursorColumns } from '../../../common/core/cursorColumns.js';
 import { IDimension } from '../../../common/core/2d/dimension.js';
@@ -160,6 +160,9 @@ export class CodeEditorWidget extends Disposable implements editorBrowser.ICodeE
 
 	private readonly _onMouseUp: Emitter<editorBrowser.IEditorMouseEvent> = this._register(new InteractionEmitter<editorBrowser.IEditorMouseEvent>(this._contributions, this._deliveryQueue));
 	public readonly onMouseUp: Event<editorBrowser.IEditorMouseEvent> = this._onMouseUp.event;
+
+	private readonly _onDidEndMouseSelection = this._register(new Emitter<void>({ deliveryQueue: this._deliveryQueue }));
+	public readonly onDidEndMouseSelection = this._onDidEndMouseSelection.event;
 
 	private readonly _onMouseDown: Emitter<editorBrowser.IEditorMouseEvent> = this._register(new InteractionEmitter<editorBrowser.IEditorMouseEvent>(this._contributions, this._deliveryQueue));
 	public readonly onMouseDown: Event<editorBrowser.IEditorMouseEvent> = this._onMouseDown.event;
@@ -299,7 +302,7 @@ export class CodeEditorWidget extends Disposable implements editorBrowser.ICodeE
 
 		this._configuration = this._register(this._createConfiguration(codeEditorWidgetOptions.isSimpleWidget || false,
 			codeEditorWidgetOptions.contextMenuId ?? (codeEditorWidgetOptions.isSimpleWidget ? MenuId.SimpleEditorContext : MenuId.EditorContext),
-			options, accessibilityService));
+			options, accessibilityService, codeEditorWidgetOptions.editorViewBackgrounds));
 		this._domElement.style?.setProperty('--editor-font-size', this._configuration.options.get(EditorOption.fontSize) + 'px');
 		this._register(this._configuration.onDidChange((e) => {
 			this._onDidChangeConfiguration.fire(e);
@@ -411,8 +414,8 @@ export class CodeEditorWidget extends Disposable implements editorBrowser.ICodeE
 		this._modelData?.view.writeScreenReaderContent(reason);
 	}
 
-	protected _createConfiguration(isSimpleWidget: boolean, contextMenuId: MenuId, options: Readonly<IEditorConstructionOptions>, accessibilityService: IAccessibilityService): EditorConfiguration {
-		return new EditorConfiguration(isSimpleWidget, contextMenuId, options, this._domElement, accessibilityService);
+	protected _createConfiguration(isSimpleWidget: boolean, contextMenuId: MenuId, options: Readonly<IEditorConstructionOptions>, accessibilityService: IAccessibilityService, editorViewBackgrounds?: IEditorViewBackgrounds): EditorConfiguration {
+		return new EditorConfiguration(isSimpleWidget, contextMenuId, options, this._domElement, editorViewBackgrounds, accessibilityService);
 	}
 
 	public getId(): string {
@@ -1988,6 +1991,7 @@ export class CodeEditorWidget extends Disposable implements editorBrowser.ICodeE
 		viewUserInputEvents.onMouseLeave = (e) => this._onMouseLeave.fire(e);
 		viewUserInputEvents.onMouseDown = (e) => this._onMouseDown.fire(e);
 		viewUserInputEvents.onMouseUp = (e) => this._onMouseUp.fire(e);
+		viewUserInputEvents.onMouseSelectionEnd = () => this._onDidEndMouseSelection.fire();
 		viewUserInputEvents.onMouseDrag = (e) => this._onMouseDrag.fire(e);
 		viewUserInputEvents.onMouseDrop = (e) => this._onMouseDrop.fire(e);
 		viewUserInputEvents.onMouseDropCanceled = (e) => this._onMouseDropCanceled.fire(e);
@@ -2116,6 +2120,13 @@ export interface ICodeEditorWidgetOptions {
 	 * Defaults to MenuId.SimpleEditorContext or MenuId.EditorContext depending on whether the widget is simple.
 	 */
 	contextMenuId?: MenuId;
+
+	/**
+	 * Theme colors for the content and gutter backgrounds, when the embedder's
+	 * CSS repaints them (a peek view, for example). The `editorView` renderer
+	 * paints these instead of the theme's editor colors.
+	 */
+	editorViewBackgrounds?: IEditorViewBackgrounds;
 
 	/**
 	 * Define extra context keys that will be defined in the context service

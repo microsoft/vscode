@@ -111,7 +111,14 @@
 .action-widget .monaco-list .monaco-list-row.action.focused:not(.option-disabled) {
 	background-color: var(--vscode-list-hoverBackground) !important;
 	color: var(--vscode-list-hoverForeground);
-	outline: var(--vscode-strokeThickness, 1px) solid var(--vscode-menu-selectionBorder, transparent);
+	outline: var(--vscode-strokeThickness, 1px) solid var(--action-widget-focus-border, var(--vscode-menu-selectionBorder, transparent));
+	outline-offset: calc(-1 * var(--vscode-strokeThickness, 1px));
+}
+
+/* A disabled row that keyboard users can reach to hear why it is unavailable shows where focus is,
+ * overriding the outline that disabled rows otherwise remove. */
+.action-widget .monaco-list .monaco-list-row.action.focused.option-focusable-disabled {
+	outline: var(--vscode-strokeThickness, 1px) solid var(--vscode-focusBorder) !important;
 	outline-offset: calc(-1 * var(--vscode-strokeThickness, 1px));
 }
 

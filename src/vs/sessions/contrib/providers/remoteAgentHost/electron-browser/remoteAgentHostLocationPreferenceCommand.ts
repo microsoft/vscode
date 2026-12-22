@@ -157,9 +157,14 @@ registerAction2(class extends Action2 {
 		const progressService = accessor.get(IProgressService);
 		const sessionsProvidersService = accessor.get(ISessionsProvidersService);
 
-		const targets = collectRemoteAgentHostLocationTargets(remoteAgentHostService.configuredEntries, tunnelAgentHostService.getCachedTunnels());
-		if (targets.length === 0) {
+		const knownTargets = collectRemoteAgentHostLocationTargets(remoteAgentHostService.configuredEntries, tunnelAgentHostService.getCachedTunnels());
+		if (knownTargets.length === 0) {
 			notificationService.info(localize('remoteAgentHostLocation.noHosts', "No remote agent hosts are configured yet. Connect to one first, then change its preferred agent run location."));
+			return;
+		}
+		const targets = knownTargets.filter(target => !locationPreferenceService.isEditorBound(target.preferenceKey));
+		if (targets.length === 0) {
+			notificationService.info(localize('remoteAgentHostLocation.onlyEditorBound', "Agents on your remote hosts run in the VS Code window that shares them. To let agents run in the background, turn on Remote Tunnel Access with Install as a service on the remote computer."));
 			return;
 		}
 

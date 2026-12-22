@@ -20,19 +20,6 @@ suite('ConfigurationRegistry', () => {
 	setup(() => reset());
 	teardown(() => reset());
 
-	test('Agents mode metadata leaves ordinary and registered override defaults unchanged', () => {
-		configurationRegistry.registerConfiguration({
-			id: 'agentsModeMetadataTest',
-			properties: {
-				'test.agentsModeDefault': { type: 'string', default: 'ordinary', agentsMode: { default: 'agentsMode' } },
-			},
-		});
-		const ordinary = configurationRegistry.getConfigurationProperties()['test.agentsModeDefault'].default;
-		configurationRegistry.registerDefaultConfigurations([{ overrides: { 'test.agentsModeDefault': 'overridden' } }]);
-		const property = configurationRegistry.getConfigurationProperties()['test.agentsModeDefault'];
-		assert.deepStrictEqual({ ordinary, overridden: property.default, agentsMode: property.agentsMode?.default }, { ordinary: 'ordinary', overridden: 'overridden', agentsMode: 'agentsMode' });
-	});
-
 	test('configuration override', async () => {
 		configurationRegistry.registerConfiguration({
 			'id': '_test_default',
@@ -66,6 +53,30 @@ suite('ConfigurationRegistry', () => {
 		configurationRegistry.registerDefaultConfigurations([{ overrides: { 'config.preventDefaultValueOverride': { a: 1, b: 2 } } }]);
 
 		assert.deepStrictEqual(configurationRegistry.getConfigurationProperties()['config.preventDefaultValueOverride'].default, { a: 0 });
+	});
+
+	test('configuration override defaults - experiments override a default that extensions cannot', async () => {
+		configurationRegistry.registerConfiguration({
+			'id': '_test_default',
+			'type': 'object',
+			'properties': {
+				'config.preventDefaultValueOverride': {
+					'type': 'boolean',
+					default: false,
+					'disallowConfigurationDefault': true
+				}
+			}
+		});
+		const fromExtension = { overrides: { 'config.preventDefaultValueOverride': true }, source: { id: 'ext', displayName: 'Extension' } };
+		const fromExperiments = { overrides: { 'config.preventDefaultValueOverride': true }, source: 'experiments' };
+		const defaultValue = () => configurationRegistry.getConfigurationProperties()['config.preventDefaultValueOverride'].default;
+
+		configurationRegistry.registerDefaultConfigurations([fromExtension]);
+		const extension = defaultValue();
+		configurationRegistry.deregisterDefaultConfigurations([fromExtension]);
+		configurationRegistry.registerDefaultConfigurations([fromExperiments]);
+
+		assert.deepStrictEqual({ extension, experiments: defaultValue() }, { extension: false, experiments: true });
 	});
 
 	test('configuration override defaults - merges defaults', async () => {

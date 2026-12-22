@@ -4,13 +4,27 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { decodeBase64, encodeBase64, encodeHex, VSBuffer } from '../../../base/common/buffer.js';
-import type { IMissionControlCredentialSealingRequest } from './agentService.js';
+import { stableStringify } from '../../../base/common/objects.js';
+import type { IAgentHostModelSourceRegistration, IMissionControlCredentialSealingRequest } from './agentService.js';
 
 interface ICredentialCipherSuite {
 	createSenderContext(options: { recipientPublicKey: CryptoKey }): Promise<{
 		readonly enc: ArrayBuffer;
 		seal(plaintext: Uint8Array): Promise<ArrayBuffer>;
 	}>;
+}
+
+/** A model source registration's digest: SHA-256 of its canonical JSON, base64url without padding. */
+const modelSourceRegistrationDigestPattern = /^[A-Za-z0-9_-]{43}$/;
+
+/**
+ * Identifies a model source by its ID, agent, format and whole definition, so a sealed credential names the source it
+ * is for: a relay can neither move it to another source nor change the source's registration, such as an endpoint.
+ */
+export async function getModelSourceRegistrationDigest(id: string, { provider, registration }: IAgentHostModelSourceRegistration): Promise<string> {
+	const canonical = stableStringify({ id, provider, format: registration.format, definition: registration.definition });
+	const digest = await crypto.subtle.digest('SHA-256', Uint8Array.from(VSBuffer.fromString(canonical).buffer));
+	return encodeBase64(VSBuffer.wrap(new Uint8Array(digest)), false, true);
 }
 
 /** Seals a credential for an authenticated recipient using the portable Mission Control envelope. */
@@ -21,8 +35,11 @@ export async function sealAgentHostCredential(
 ): Promise<string> {
 	if (!request.token || request.token.length > 32 * 1024 || request.resource.length > 8192
 		|| (request.key.algorithm !== 'x25519-sealedbox' && request.key.algorithm !== 'hpke-x25519-hkdf-sha256-aes256gcm')
-		|| (request.key.use !== 'auth-token' && request.key.use !== 'mcp-auth-token')
-		|| (request.challenge !== undefined && !/^[0-9a-f]{32}$/.test(request.challenge))) {
+		|| (request.key.use !== 'auth-token' && request.key.use !== 'mcp-auth-token' && request.key.use !== 'model-source-token')
+		|| (request.challenge !== undefined && !/^[0-9a-f]{32}$/.test(request.challenge))
+		// A model source key is bound to its registration and to this connection.
+		|| (request.key.use === 'model-source-token') !== (request.registration !== undefined)
+		|| (request.registration !== undefined && (request.challenge === undefined || !modelSourceRegistrationDigestPattern.test(request.registration)))) {
 		throw new Error('Invalid Mission Control credential sealing request');
 	}
 	new URL(request.resource);
@@ -39,6 +56,7 @@ export async function sealAgentHostCredential(
 		cty: 'text', value: request.token,
 		ctx: {
 			purpose: request.key.use, resource: request.resource,
+			...(request.registration ? { registration: request.registration } : {}),
 			...(request.challenge ? {
 				connection: {
 					challenge: request.challenge,

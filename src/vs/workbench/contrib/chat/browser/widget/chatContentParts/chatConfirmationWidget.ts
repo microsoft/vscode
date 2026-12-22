@@ -315,6 +315,8 @@ export class SimpleChatConfirmationWidget<T> extends BaseSimpleChatConfirmationW
 export interface IChatConfirmationWidget2Options<T> {
 	title: string | IMarkdownString;
 	message: string | IMarkdownString | HTMLElement;
+	/** Plain text that describes an element `message` in the accessible label, instead of its text content. */
+	messageAriaLabel?: string;
 	icon?: ThemeIcon;
 	subtitle?: string | IMarkdownString;
 	footerBanner?: HTMLElement;
@@ -390,7 +392,7 @@ abstract class BaseChatConfirmationWidget<T> extends Disposable {
 				]),
 			]),]);
 
-		configureAccessibilityContainer(elements.container, title, message, footerBanner);
+		configureAccessibilityContainer(elements.container, title, options.messageAriaLabel ?? message, footerBanner);
 		this._domNode = elements.root;
 		this._buttonsDomNode = elements.buttons;
 

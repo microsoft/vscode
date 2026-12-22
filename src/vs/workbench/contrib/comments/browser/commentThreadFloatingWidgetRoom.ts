@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import * as dom from '../../../../base/browser/dom.js';
-import { Disposable, toDisposable } from '../../../../base/common/lifecycle.js';
+import { Disposable, MutableDisposable, toDisposable } from '../../../../base/common/lifecycle.js';
 import { ICodeEditor, IViewZone } from '../../../../editor/browser/editorBrowser.js';
 import { EditorOption } from '../../../../editor/common/config/editorOptions.js';
 import { EDGE_MARGIN, getViewZoneOffset, IRect } from './commentThreadFloatingWidgetLayout.js';
@@ -21,6 +21,8 @@ export class FloatingWidgetRoom extends Disposable {
 	private readonly _zone: IViewZone = { afterLineNumber: 0, heightInPx: 0, domNode: dom.$('div'), showInHiddenAreas: true };
 	private _zoneId: string | undefined;
 	private readonly _scheduler: dom.AnimationFrameScheduler;
+	/** The rest of a scroll that the view couldn't make yet, which is made at the next animation frame. */
+	private readonly _pendingScroll = this._register(new MutableDisposable());
 
 	/**
 	 * @param _getWidgets The areas, in document coordinates, of the widgets that are shown in the editor.
@@ -50,14 +52,32 @@ export class FloatingWidgetRoom extends Disposable {
 	 * position, in document coordinates. The multi diff editor moves the native scrolling of its content, such as when
 	 * the browser reveals a focused element in it, into its own scroll position. The content is scrolled that way, which
 	 * can't scroll it up: its native scroll position is always back at the top.
+	 *
+	 * The view scrolls no further than the end of what it knows of the editor. The multi diff editor learns at the next
+	 * animation frame that the editor became taller, such as when space was just made below the code that a widget is
+	 * docked to, so the rest of the scroll is made after the multi diff editor's layout in that frame.
 	 */
 	scrollDownTo(top: number): void {
+		this._pendingScroll.clear();
+		if (!this._scrollDownTo(top)) {
+			this._pendingScroll.value = dom.modify(dom.getWindow(this._editor.getContainerDomNode()), () => this._scrollDownTo(top));
+		}
+	}
+
+	/**
+	 * @returns Whether the view scrolled as far as requested, or didn't need to scroll.
+	 */
+	private _scrollDownTo(top: number): boolean {
 		const view = this._getView();
 		const content = view && dom.findParentWithClass(this._editor.getContainerDomNode(), 'scrollContent', view);
 		const delta = top - this.getViewport().top;
-		if (content && delta > 0) {
-			content.scrollTop += delta;
+		if (!content || delta <= 0) {
+			return true;
 		}
+		const scrollTop = content.scrollTop;
+		content.scrollTop = scrollTop + delta;
+		// The native scroll position can be rounded to device pixels.
+		return content.scrollTop - scrollTop >= delta - 1;
 	}
 
 	/**

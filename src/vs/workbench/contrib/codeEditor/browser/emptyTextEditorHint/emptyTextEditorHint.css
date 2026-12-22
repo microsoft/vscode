@@ -34,7 +34,6 @@
 }
 
 .monaco-editor .overlayWidgets .empty-editor-hint-actions .watermark-entry,
-.monaco-editor .overlayWidgets .empty-editor-hint-actions .empty-editor-hint-actions-close,
 .monaco-editor .overlayWidgets .empty-editor-hint-actions .empty-editor-hint-actions-footer {
 	/* Dimmed, so that the hint does not compete with the cursor */
 	opacity: 0.6;
@@ -44,8 +43,6 @@
 
 .monaco-editor .overlayWidgets .empty-editor-hint-actions .watermark-entry:hover,
 .monaco-editor .overlayWidgets .empty-editor-hint-actions .watermark-entry:focus,
-.monaco-editor .overlayWidgets .empty-editor-hint-actions .empty-editor-hint-actions-close:hover,
-.monaco-editor .overlayWidgets .empty-editor-hint-actions .empty-editor-hint-actions-close:focus-within,
 .monaco-editor .overlayWidgets .empty-editor-hint-actions .empty-editor-hint-actions-footer:hover,
 .monaco-editor .overlayWidgets .empty-editor-hint-actions .empty-editor-hint-actions-footer:focus-within {
 	opacity: 1;
@@ -57,12 +54,6 @@
 	opacity: 0.6;
 }
 
-.monaco-editor .overlayWidgets .empty-editor-hint-actions .empty-editor-hint-actions-close {
-	position: absolute;
-	top: calc(-1 * var(--vscode-spacing-size160));
-	right: 0;
-}
-
 .monaco-editor .overlayWidgets .empty-editor-hint-actions .empty-editor-hint-actions-footer {
 	display: flex;
 	gap: var(--vscode-spacing-size40);
@@ -72,16 +63,16 @@
 	font-size: var(--vscode-fontSize-body2);
 }
 
-.monaco-editor .overlayWidgets .empty-editor-hint-actions .empty-editor-hint-actions-dont-show {
+.monaco-editor .overlayWidgets .empty-editor-hint-actions .empty-editor-hint-actions-footer-link {
 	color: var(--vscode-textLink-foreground);
 	cursor: pointer;
 }
 
-.monaco-editor .overlayWidgets .empty-editor-hint-actions .empty-editor-hint-actions-dont-show:hover {
+.monaco-editor .overlayWidgets .empty-editor-hint-actions .empty-editor-hint-actions-footer-link:hover {
 	text-decoration: underline;
 }
 
-.monaco-editor .overlayWidgets .empty-editor-hint-actions .empty-editor-hint-actions-dont-show:focus-visible {
+.monaco-editor .overlayWidgets .empty-editor-hint-actions .empty-editor-hint-actions-footer-link:focus-visible {
 	outline: var(--vscode-strokeThickness) solid var(--vscode-focusBorder);
 	outline-offset: var(--vscode-strokeThickness);
 }

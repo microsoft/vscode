@@ -75,8 +75,8 @@ async function main() {
 		const title = sign ? 'Sign setup packages (system, user)' : 'Create setup packages (system, user)';
 		printBanner(title);
 		const task = sign
-			? $`npm exec -- npm-run-all2 -lp "gulp vscode-win32-${arch}-system-setup -- --sign" "gulp vscode-win32-${arch}-user-setup -- --sign"`
-			: $`npm exec -- npm-run-all2 -lp "gulp vscode-win32-${arch}-system-setup" "gulp vscode-win32-${arch}-user-setup"`;
+			? $`pnpm exec npm-run-all2 -lp "gulp vscode-win32-${arch}-system-setup --sign" "gulp vscode-win32-${arch}-user-setup --sign"`
+			: $`pnpm exec npm-run-all2 -lp "gulp vscode-win32-${arch}-system-setup" "gulp vscode-win32-${arch}-user-setup"`;
 		await streamProcessOutputAndCheckResult(title, task);
 	}
 }

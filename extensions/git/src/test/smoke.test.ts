@@ -3,19 +3,22 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import 'mocha';
 import assert from 'assert';
-import { workspace, commands, window, Uri, WorkspaceEdit, Range, TextDocument, extensions, TabInputTextDiff, TabInputCustom, TabInputNotebook, TabInputNotebookDiff } from 'vscode';
+import { workspace, commands, window, Uri, ConfigurationTarget, WorkspaceEdit, Range, TextDocument, extensions, env, EventEmitter, TabInputTextDiff, TabInputCustom, TabInputNotebook, TabInputNotebookDiff } from 'vscode';
 import * as cp from 'child_process';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
+import * as sinon from 'sinon';
 import type { GitExtension, API, Repository } from '../api/git';
 import { Status } from '../api/git.constants';
-import { eventToPromise } from '../util';
+import { AutoFetcher } from '../autofetch';
+import { eventToPromise, pathEquals } from '../util';
 import { Git, findGit } from '../git';
+import { GitIgnoreDecorationProvider } from '../decorationProvider';
 import type { GitExtensionImpl } from '../api/extension';
 import type { Model } from '../model';
+import { toGitUri } from '../uri';
 
 suite('git smoke test', function () {
 	const cwd = workspace.workspaceFolders![0].uri.fsPath;
@@ -74,6 +77,88 @@ suite('git smoke test', function () {
 
 		repository = git.repositories[0];
 	});
+
+	test('updates ignored decorations when a nested .gitignore changes outside the editor', async function () {
+		const directory = await fs.promises.mkdtemp(file('ignore-test-'));
+		const target = Uri.file(path.join(directory, 'generated.txt'));
+		const ignoreFile = path.join(directory, '.gitignore');
+		const provider = new GitIgnoreDecorationProvider(getModel());
+		const isIgnored = async () => !!(await provider.provideFileDecoration(target));
+		const afterChange = async (change: () => Promise<void>) => {
+			const invalidated = eventToPromise(provider.onDidChangeFileDecorations);
+			await change();
+			assert.strictEqual(await invalidated, undefined);
+			return isIgnored();
+		};
+
+		try {
+			await fs.promises.writeFile(target.fsPath, '');
+			const before = await isIgnored();
+			const created = await afterChange(() => fs.promises.writeFile(ignoreFile, '/other.txt\n'));
+			const edited = await afterChange(() => fs.promises.appendFile(ignoreFile, '/generated.txt\n'));
+			const deleted = await afterChange(() => fs.promises.unlink(ignoreFile));
+
+			assert.deepStrictEqual({ before, created, edited, deleted }, { before: false, created: false, edited: true, deleted: false });
+		} finally {
+			provider.dispose();
+			await fs.promises.rm(directory, { recursive: true, force: true });
+		}
+	});
+
+	test('invalidates ignored decorations on Git: Refresh but not on ordinary status', async function () {
+		const provider = new GitIgnoreDecorationProvider(getModel());
+		const changes: (Uri | Uri[] | undefined)[] = [];
+		const listener = provider.onDidChangeFileDecorations(e => changes.push(e));
+		try {
+			await repository.status();
+			const status = changes.splice(0);
+			await commands.executeCommand('git.refresh', repository.rootUri);
+			assert.deepStrictEqual({ status, refresh: changes }, { status: [], refresh: [undefined] });
+		} finally {
+			listener.dispose();
+			provider.dispose();
+		}
+	});
+
+	for (const untrackedChanges of ['mixed', 'separate']) {
+		test(`updates the resource group menu contexts when staging and unstaging a file (untrackedChanges: ${untrackedChanges})`, async function () {
+			const config = workspace.getConfiguration('git');
+			const previous = config.inspect<string>('untrackedChanges')?.globalValue;
+			const { indexGroup, workingTreeGroup, untrackedGroup } = getModel().getRepository(repository.rootUri)!.sourceControl;
+			const read = () => ({
+				index: indexGroup.contextValue,
+				workingTree: workingTreeGroup.contextValue,
+				untracked: untrackedGroup.resourceStates.length
+			});
+			const newFile = file('group-context.txt');
+
+			try {
+				await config.update('untrackedChanges', untrackedChanges, ConfigurationTarget.Global);
+				await repository.status();
+				const initial = read();
+				await fs.promises.writeFile(newFile, 'new file');
+				await repository.status();
+				const created = read();
+				await repository.add([newFile]);
+				const staged = read();
+				await repository.revert([newFile]);
+				const unstaged = read();
+
+				const empty = { index: 'gitEmpty', workingTree: 'gitEmpty', untracked: 0 };
+				const pending = untrackedChanges === 'mixed' ? { ...empty, workingTree: 'gitNonEmpty' } : { ...empty, untracked: 1 };
+				assert.deepStrictEqual({ initial, created, staged, unstaged }, {
+					initial: empty,
+					created: pending,
+					staged: { ...empty, index: 'gitNonEmpty' },
+					unstaged: pending
+				});
+			} finally {
+				await config.update('untrackedChanges', previous, ConfigurationTarget.Global);
+				await fs.promises.rm(newFile, { force: true });
+				await repository.status();
+			}
+		});
+	}
 
 	test('reflects working tree changes', async function () {
 		await commands.executeCommand('workbench.view.scm');
@@ -153,6 +238,94 @@ suite('git smoke test', function () {
 
 		assert.strictEqual(repository.state.workingTreeChanges.length, 0);
 		assert.strictEqual(repository.state.indexChanges.length, 0);
+	});
+
+	suite('staging merge changes', () => {
+		const markers = '<<<<<<< HEAD\nours\n=======\ntheirs\n>>>>>>> branch\n';
+
+		function addConflict(name: string, stages: number[], contents: string) {
+			fs.writeFileSync(file(name), contents);
+			const blob = cp.execFileSync('git', ['hash-object', '-w', name], { cwd, encoding: 'utf8' }).trim();
+			const input = stages.map(stage => `100644 ${blob} ${stage}\t${name}\n`).join('');
+			cp.execSync('git update-index --index-info', { cwd, input });
+		}
+
+		for (const [side, stage] of [['us', 2], ['them', 3]] as const) {
+			test(`confirms the path for a file added by ${side} and leaves it unmerged on cancel`, async () => {
+				fs.mkdirSync(file('new'), { recursive: true });
+				const warning = sinon.stub(window, 'showWarningMessage').resolves(undefined);
+				try {
+					addConflict('new/x.py', [stage], 'print(42)\n');
+					await repository.status();
+					const resource = getModel().getRepository(repository.rootUri)!.mergeChanges[0];
+					const index = cp.execSync('git ls-files --stage', { cwd, encoding: 'utf8' });
+
+					await commands.executeCommand('git.stage', resource);
+					await commands.executeCommand('git.stageAllMerge', repository.rootUri);
+					fs.writeFileSync(file('new/x.py'), markers);
+					await commands.executeCommand('git.stage', resource);
+
+					const expectedPath = workspace.asRelativePath(uri('new/x.py'));
+					const prompt = [`Stage "${expectedPath}" to accept this path and mark the conflict as resolved?`, { modal: true }, 'Yes'];
+					assert.deepStrictEqual({
+						warnings: warning.getCalls().map(call => call.args),
+						index: cp.execSync('git ls-files --stage', { cwd, encoding: 'utf8' })
+					}, { warnings: [prompt, prompt, prompt], index });
+				} finally {
+					warning.restore();
+					cp.execSync('git rm -f -- new/x.py', { cwd });
+					await repository.status();
+				}
+			});
+		}
+
+		test('keeps the merge warning for ordinary conflicts and mixed selections', async () => {
+			const warning = sinon.stub(window, 'showWarningMessage').resolves(undefined);
+			try {
+				addConflict('added.txt', [2], 'added\n');
+				addConflict('both.txt', [2, 3], markers);
+				addConflict('modified.txt', [1, 2, 3], markers);
+				await repository.status();
+				const [added, bothAdded, modified] = getModel().getRepository(repository.rootUri)!.mergeChanges;
+
+				await commands.executeCommand('git.stage', bothAdded);
+				await commands.executeCommand('git.stage', modified);
+				await commands.executeCommand('git.stage', added, modified);
+				fs.writeFileSync(file('modified.txt'), 'resolved\n');
+				await commands.executeCommand('git.stage', added, modified);
+
+				assert.deepStrictEqual(warning.getCalls().map(call => call.args[0]), [
+					'Are you sure you want to stage both.txt with merge conflicts?',
+					'Are you sure you want to stage modified.txt with merge conflicts?',
+					'Are you sure you want to stage 2 files with merge conflicts?',
+					'Are you sure you want to stage added.txt with merge conflicts?'
+				]);
+			} finally {
+				warning.restore();
+				cp.execSync('git rm -f -- added.txt both.txt modified.txt', { cwd });
+				await repository.status();
+			}
+		});
+	});
+
+	test('Commit & Push finishes without waiting for a response to the no-remotes warning', async function () {
+		const staged = file('local.txt');
+		fs.writeFileSync(staged, 'local change');
+		await repository.add([staged]);
+		repository.inputBox.value = 'local commit';
+
+		try {
+			await commands.executeCommand('git.commit', repository.rootUri, 'git.push');
+
+			const button = getModel().getRepository(repository.rootUri)!.sourceControl.sourceControl.actionButton;
+			assert.deepStrictEqual({
+				message: (await repository.getCommit('HEAD')).message,
+				command: button?.command.command,
+				enabled: button?.enabled
+			}, { message: 'local commit', command: 'git.publish', enabled: true });
+		} finally {
+			await commands.executeCommand('notifications.clearAll');
+		}
 	});
 
 	test('reads non-UTF-8 encoded commit messages as UTF-8', async function () {
@@ -270,6 +443,101 @@ suite('git smoke test', function () {
 		}
 	});
 
+	test('shows staged and unstaged type changes', async function () {
+		// Staging a symlink on Windows depends on core.symlinks and elevated permissions
+		if (process.platform === 'win32') {
+			this.skip();
+		}
+
+		const typeChangeFileName = 'typechange.txt';
+		const typeChange = uri(typeChangeFileName);
+
+		fs.writeFileSync(typeChange.fsPath, 'hello', 'utf8');
+		cp.execSync(`git add ${typeChangeFileName}`, { cwd });
+		cp.execSync('git commit -m "add typechange.txt"', { cwd });
+
+		// Replace the regular file with a symlink
+		fs.unlinkSync(typeChange.fsPath);
+		fs.symlinkSync('index.pug', typeChange.fsPath);
+
+		function getChangesAndActiveDiff() {
+			const input = window.tabGroups.activeTabGroup.activeTab?.input;
+			assert(input instanceof TabInputTextDiff);
+
+			return {
+				indexChanges: repository.state.indexChanges.map(change => ({ path: change.uri.path, status: change.status })),
+				workingTreeChanges: repository.state.workingTreeChanges.map(change => ({ path: change.uri.path, status: change.status })),
+				original: input.original.toString(),
+				modified: input.modified.toString()
+			};
+		}
+
+		try {
+			// The staged diff compares HEAD with the index
+			await repository.add([typeChange.fsPath]);
+			await commands.executeCommand('git.openChange', typeChange);
+			assert.deepStrictEqual(getChangesAndActiveDiff(), {
+				indexChanges: [{ path: typeChange.path, status: Status.TYPE_CHANGED }],
+				workingTreeChanges: [],
+				original: toGitUri(typeChange, 'HEAD').toString(),
+				modified: toGitUri(typeChange, '').toString()
+			});
+
+			// The unstaged diff compares HEAD with the working tree
+			await repository.revert([typeChange.fsPath]);
+			await commands.executeCommand('git.openChange', typeChange);
+			assert.deepStrictEqual(getChangesAndActiveDiff(), {
+				indexChanges: [],
+				workingTreeChanges: [{ path: typeChange.path, status: Status.TYPE_CHANGED }],
+				original: toGitUri(typeChange, 'HEAD').toString(),
+				modified: typeChange.toString()
+			});
+		} finally {
+			// Restore the committed file so the following tests start from a clean tree
+			await commands.executeCommand('workbench.action.closeAllEditors');
+			cp.execSync(`git checkout HEAD -- ${typeChangeFileName}`, { cwd });
+			await repository.status();
+		}
+	});
+
+	test('checkout with an explicit ref offers to stash, migrate or discard local changes', async function () {
+		const ref = { id: 'refs/heads/feature', name: 'feature' };
+		const target = file('index.pug');
+		await repository.createBranch(ref.name, true);
+		fs.writeFileSync(target, 'feature');
+		await repository.commit('change on feature', { all: true });
+		await repository.checkout('main');
+		fs.writeFileSync(target, 'local edit');
+		await repository.status();
+
+		const sandbox = sinon.createSandbox();
+		try {
+			const error = sandbox.stub(window, 'showErrorMessage').resolves(undefined);
+			const warning = sandbox.stub(window, 'showWarningMessage').resolves(undefined);
+
+			await commands.executeCommand('git.checkout', repository, ref.name);
+			await commands.executeCommand('git.repositories.checkout', repository.rootUri, ref);
+			await commands.executeCommand('git.graph.checkout', repository.rootUri, { references: [ref] }, ref.id);
+
+			const prompt = ['Your local changes would be overwritten by checkout.', { modal: true }, 'Stash & Checkout', 'Migrate Changes', 'Force Checkout'];
+			assert.deepStrictEqual({
+				errors: error.getCalls().map(call => call.args[0]),
+				warnings: warning.getCalls().map(call => call.args),
+				branch: repository.state.HEAD?.name,
+				content: fs.readFileSync(target, 'utf8')
+			}, {
+				errors: [],
+				warnings: [prompt, prompt, prompt],
+				branch: 'main',
+				content: 'local edit'
+			});
+		} finally {
+			sandbox.restore();
+			cp.execSync('git checkout -- index.pug', { cwd });
+			await repository.deleteBranch(ref.name, true);
+		}
+	});
+
 	// diabled because of https://github.com/microsoft/vscode/issues/327142
 	test.skip('opens notebook diff and file from active notebook editor', async function () {
 		const committed = JSON.stringify({ cells: [{ cell_type: 'code', source: ['x = 1'], metadata: {}, outputs: [], execution_count: null }], metadata: {}, nbformat: 4, nbformat_minor: 5 });
@@ -323,6 +591,50 @@ suite('git smoke test', function () {
 		}
 	});
 
+	test('reports branch and detached worktree refs in a reftable repository', async function () {
+		const model = getModel();
+		if (model.git.compareGitVersionTo('2.45.0') < 0) {
+			this.skip();
+		}
+
+		const base = await fs.promises.realpath(await fs.promises.mkdtemp(path.join(os.tmpdir(), 'git-smoke-')));
+		const parentPath = path.join(base, 'parent');
+		const worktreePath = path.join(base, '.git-worktrees', 'linked checkout');
+		const worktrees = async (repository: Repository) => {
+			await repository.status();
+			return repository.state.worktrees.map(({ ref, detached, main }) => ({ ref, detached, main }));
+		};
+
+		try {
+			await model.git.exec(base, ['init', '--ref-format=reftable', '-b', 'main', parentPath]);
+			const parent = await git.openRepository(Uri.file(parentPath));
+			assert.ok(parent);
+			const unborn = await worktrees(parent);
+
+			await model.git.exec(parentPath, ['-c', 'user.name=testuser', '-c', 'user.email=test@example.com', 'commit', '--no-gpg-sign', '--allow-empty', '-m', 'initial']);
+			await model.git.exec(parentPath, ['worktree', 'add', '-b', 'feature', worktreePath]);
+			const attached = await worktrees(parent);
+
+			await model.git.exec(worktreePath, ['checkout', '--detach']);
+			const linked = await git.openRepository(Uri.file(worktreePath));
+			assert.ok(linked);
+			const main = { ref: 'refs/heads/main', detached: false, main: true };
+			assert.deepStrictEqual({ unborn, attached, detached: await worktrees(linked) }, {
+				unborn: [main],
+				attached: [main, { ref: 'refs/heads/feature', detached: false, main: false }],
+				detached: [main, { ref: (await linked.getCommit('HEAD')).hash, detached: true, main: false }]
+			});
+		} finally {
+			for (const repositoryPath of [worktreePath, parentPath]) {
+				const repository = model.getRepository(repositoryPath);
+				if (repository) {
+					model.close(repository);
+				}
+			}
+			await fs.promises.rm(base, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+		}
+	});
+
 	test('closing a parent repository closes its worktree', async function () {
 		const model = getModel();
 
@@ -360,6 +672,77 @@ suite('git smoke test', function () {
 		} finally {
 			// On Windows, the closed repositories' watchers can hold the folder for a moment
 			await fs.promises.rm(base, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+		}
+	});
+
+	test('autofetch waits for local changes to appear when opening a repository', async function () {
+		if (env.isMeteredConnection) {
+			this.skip();
+		}
+
+		const model = getModel();
+		const config = workspace.getConfiguration('git');
+		const previous = config.inspect<boolean | 'all'>('autofetch')?.globalValue;
+		const repositoryPath = await fs.promises.realpath(await fs.promises.mkdtemp(path.join(os.tmpdir(), 'git-smoke-')));
+		const sandbox = sinon.createSandbox();
+		const changesAtFetch = Promise.withResolvers<string[]>();
+		// On Windows, the test and extension can load separate copies of the Repository class.
+		const listener = model.onDidOpenRepository(repository => {
+			if (!pathEquals(repository.root, repositoryPath)) {
+				return;
+			}
+
+			sandbox.stub(repository, 'whenIdleAndFocused').resolves();
+			sandbox.stub(repository, 'fetchDefault').callsFake(async () => {
+				changesAtFetch.resolve(repository.workingTreeChanges.map(r => path.basename(r.resourceUri.fsPath)));
+			});
+		});
+		try {
+			await model.git.exec(repositoryPath, ['init', '-b', 'main']);
+			await fs.promises.writeFile(path.join(repositoryPath, 'untracked.txt'), 'new');
+			sandbox.stub(model.getRepository(cwd)!, 'fetchDefault').resolves();
+			await config.update('autofetch', true, ConfigurationTarget.Global);
+
+			assert.ok(await git.openRepository(Uri.file(repositoryPath)));
+			const timeout = setTimeout(() => changesAtFetch.reject(new Error('Timed out waiting for autofetch')), 10000);
+			assert.deepStrictEqual(await changesAtFetch.promise.finally(() => clearTimeout(timeout)), ['untracked.txt']);
+		} finally {
+			listener.dispose();
+			const repository = model.getRepository(repositoryPath);
+			if (repository) {
+				model.close(repository);
+			}
+			sandbox.restore();
+			await config.update('autofetch', previous, ConfigurationTarget.Global);
+			await fs.promises.rm(repositoryPath, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+		}
+	});
+
+	test('autofetch starts without another status when workspace trust is granted after status', async function () {
+		if (env.isMeteredConnection) {
+			this.skip();
+		}
+
+		const model = getModel();
+		const repository = model.getRepository(cwd)!;
+		const config = workspace.getConfiguration('git');
+		const previous = config.inspect<boolean | 'all'>('autofetch')?.globalValue;
+		const grantTrust = new EventEmitter<void>();
+		const trust = { isTrusted: false, onDidGrantWorkspaceTrust: grantTrust.event };
+		const fetch = sinon.stub(repository, 'fetchDefault').resolves();
+		const autoFetcher = new AutoFetcher(repository, model.workspaceState, trust);
+		try {
+			await config.update('autofetch', true, ConfigurationTarget.Global);
+			await repository.status();
+			const beforeTrust = autoFetcher.enabled;
+			trust.isTrusted = true;
+			grantTrust.fire();
+			assert.deepStrictEqual({ beforeTrust, afterTrust: autoFetcher.enabled }, { beforeTrust: false, afterTrust: true });
+		} finally {
+			autoFetcher.dispose();
+			grantTrust.dispose();
+			await config.update('autofetch', previous, ConfigurationTarget.Global);
+			fetch.restore();
 		}
 	});
 
@@ -706,4 +1089,54 @@ suite('git smoke test', function () {
 		assert.strictEqual(repository.state.workingTreeChanges.length, 0);
 		assert.strictEqual(repository.state.indexChanges.length, 0);
 	});
+
+	for (const enableSmartCommit of [false, true]) {
+		test(`commits a merge whose resolution matches HEAD without staging unrelated changes (enableSmartCommit: ${enableSmartCommit})`, async function () {
+			const conflictFile = `conflict-${enableSmartCommit}.txt`;
+			const branch = `merge-feature-${enableSmartCommit}`;
+			const config = workspace.getConfiguration('git');
+			await config.update('enableSmartCommit', enableSmartCommit, ConfigurationTarget.Global);
+
+			try {
+				fs.writeFileSync(file(conflictFile), 'base\n', 'utf8');
+				cp.execSync(`git add ${conflictFile}`, { cwd });
+				cp.execSync(`git commit -m "add ${conflictFile}" -- ${conflictFile}`, { cwd });
+
+				cp.execSync(`git checkout -b ${branch}`, { cwd });
+				fs.writeFileSync(file(conflictFile), 'feature\n', 'utf8');
+				cp.execSync(`git commit -m "feature" -- ${conflictFile}`, { cwd });
+
+				cp.execSync('git checkout main', { cwd });
+				fs.writeFileSync(file(conflictFile), 'main\n', 'utf8');
+				cp.execSync(`git commit -m "main" -- ${conflictFile}`, { cwd });
+
+				assert.throws(() => cp.execSync(`git merge ${branch}`, { cwd, stdio: 'ignore' }));
+
+				// Resolve the conflict with the HEAD version and modify an unrelated tracked file
+				fs.writeFileSync(file(conflictFile), 'main\n', 'utf8');
+				cp.execSync(`git add ${conflictFile}`, { cwd });
+				fs.writeFileSync(file('app.js'), 'unrelated change', 'utf8');
+				await repository.status();
+
+				repository.inputBox.value = `Merge branch '${branch}'`;
+				await commands.executeCommand('git.commit');
+				await repository.status();
+
+				const parents = cp.execSync('git rev-list --parents -n 1 HEAD', { cwd }).toString().trim().split(' ').length - 1;
+				assert.deepStrictEqual({
+					parents,
+					indexChanges: repository.state.indexChanges.length,
+					workingTreeChanges: repository.state.workingTreeChanges.map(change => [path.basename(change.uri.fsPath), change.status])
+				}, {
+					parents: 2,
+					indexChanges: 0,
+					workingTreeChanges: [['app.js', Status.MODIFIED]]
+				});
+			} finally {
+				await config.update('enableSmartCommit', undefined, ConfigurationTarget.Global);
+				cp.execSync('git checkout -- app.js', { cwd });
+				await repository.status();
+			}
+		});
+	}
 });

@@ -637,6 +637,7 @@ function makePullRequest(overrides: { readonly state: GitHubPullRequestState; re
 		headRef: '',
 		headSha: overrides.headSha,
 		baseRef: '',
+		baseSha: '',
 		isDraft: overrides.isDraft,
 		createdAt: '',
 		updatedAt: '',

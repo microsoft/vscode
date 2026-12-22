@@ -26,27 +26,20 @@ jobs:
         parameters:
           os: windows
 
-      - task: AzureKeyVault@2
-        displayName: "Azure Key Vault: Get GitHub token"
-        inputs:
-          azureSubscription: vscode-oss-build-secrets
-          KeyVaultName: vscode-oss-build-secrets
-          SecretsFilter: "github-token-code-oss"
-
       - template: ../cli/cli-apply-patches.yml@self
 
       - task: Npm@1
         displayName: Download openssl prebuilt
         inputs:
           command: custom
-          customCommand: pack @vscode-internal/openssl-prebuilt@0.0.11
+          customCommand: pack @vscode-internal/openssl-prebuilt@0.0.12
           customRegistry: useFeed
           customFeed: "Monaco/openssl-prebuilt"
           workingDir: $(Build.ArtifactStagingDirectory)
 
       - powershell: |
           mkdir $(Build.ArtifactStagingDirectory)/openssl
-          tar -xvzf $(Build.ArtifactStagingDirectory)/vscode-internal-openssl-prebuilt-0.0.11.tgz --strip-components=1 --directory=$(Build.ArtifactStagingDirectory)/openssl
+          tar -xvzf $(Build.ArtifactStagingDirectory)/vscode-internal-openssl-prebuilt-0.0.12.tgz --strip-components=1 --directory=$(Build.ArtifactStagingDirectory)/openssl
         displayName: Extract openssl prebuilt
 
       - template: ./steps/product-build-win32-install-rust.yml@self
