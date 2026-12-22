@@ -27,7 +27,7 @@ export function registerEdgeScrollbar(container: HTMLElement): IDisposable {
 		}
 	}
 
-	function findScrollbar(event: PointerEvent): IEdgeScrollbar | undefined {
+	function findScrollbar(event: PointerEvent, preserveFocusedEditor = false): IEdgeScrollbar | undefined {
 		if (!container.classList.contains('floating-panels') || !container.classList.contains('modern-ui') || !isHTMLElement(event.target)) {
 			return undefined;
 		}
@@ -78,11 +78,20 @@ export function registerEdgeScrollbar(container: HTMLElement): IDisposable {
 				const track = element.getBoundingClientRect();
 				const trackContentRight = scrollbarContentRight(element);
 				const edgeStart = part.classList.contains('chat') ? Math.min(contentRight, trackContentRight) : contentRight;
-				if (!scrollbar?.canDelegatePointerDown() || track.width <= 0 || event.clientX < edgeStart || event.clientY < track.top || event.clientY >= track.bottom) {
+				if (!scrollbar || track.width <= 0 || event.clientX < edgeStart || event.clientY < track.top || event.clientY >= track.bottom) {
 					continue;
 				}
 
 				const editor = element.closest('.monaco-editor');
+				const canDelegate = scrollbar.canDelegatePointerDown();
+				// A short document may have no scrollable range. Clicking its outer gutter should
+				// still preserve the focused editor, without pretending there is a draggable thumb.
+				const keepFocus = preserveFocusedEditor && scrollbar.isEnabled() && !scrollbar.isNeeded() && part.classList.contains('editor')
+					&& element.parentElement?.classList.contains('editor-scrollable')
+					&& editor?.classList.contains('focused') && editor.contains(window.document.activeElement);
+				if (!canDelegate && !keepFocus) {
+					continue;
+				}
 				const diffEditor = editor?.classList.contains('modified-in-monaco-diff-editor') ? editor.closest('.monaco-diff-editor') : undefined;
 				const notebookDiff = element.matches('.notebook-text-diff-editor > .notebook-diff-list-view > .monaco-list > .monaco-scrollable-element > .scrollbar.vertical')
 					? element.closest('.notebook-text-diff-editor')
@@ -100,6 +109,14 @@ export function registerEdgeScrollbar(container: HTMLElement): IDisposable {
 				const isEditorMinimap = editor && hit?.closest('.minimap')?.closest('.monaco-editor') === editor;
 				if (!hit || (atOverview ? !overview?.contains(hit) : !element.parentElement?.contains(hit) && !isEditorMinimap)) {
 					continue;
+				}
+
+				if (!canDelegate) {
+					return {
+						element,
+						setHovered: () => { },
+						delegatePointerDown: event => event.preventDefault()
+					};
 				}
 
 				return {
@@ -164,7 +181,7 @@ export function registerEdgeScrollbar(container: HTMLElement): IDisposable {
 
 	store.add(addDisposableListener(container, EventType.POINTER_DOWN, (event: PointerEvent) => {
 		if (event.button === 0 && event.pointerType === 'mouse') {
-			const edgeScrollbar = findScrollbar(event);
+			const edgeScrollbar = findScrollbar(event, true);
 			if (edgeScrollbar) {
 				event.stopPropagation();
 				edgeScrollbar.delegatePointerDown(event);

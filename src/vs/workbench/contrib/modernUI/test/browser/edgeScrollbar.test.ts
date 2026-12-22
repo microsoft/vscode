@@ -418,6 +418,42 @@ suite('Floating panel edge scrollbar', () => {
 		assert.deepStrictEqual({ handled: down.defaultPrevented, moved: top > 0 }, { handled: true, moved: true });
 	});
 
+	test('preserves text focus in the outer gutter of a short code editor', () => {
+		const { root, part, scrollableNode } = createFixture();
+		scrollableNode.remove();
+		const editorContainer = append(part, $('div'));
+		editorContainer.style.cssText = 'width: 100%; height: 100%;';
+		const services = createCodeEditorServices(store);
+		const editor = store.add(services.createInstance(CodeEditorWidget, editorContainer, {
+			dimension: { width: 394, height: 198 },
+			minimap: { enabled: true },
+			scrollBeyondLastLine: false
+		}, { contributions: [] }));
+		editor.setModel(store.add(createTextModel('short document')));
+		editor.layout({ width: 394, height: 198 });
+		editor.render(true);
+		editor.focus();
+		assert.strictEqual(editor.hasTextFocus(), true);
+		const bounds = root.getBoundingClientRect();
+		const x = bounds.right - 0.5;
+		const y = bounds.top + 20;
+
+		const down = pointerDown(x, y);
+		assert.strictEqual(down.defaultPrevented, true);
+		assert.strictEqual(editor.getScrollTop(), 0);
+
+		// A different focused control must not have its pointer events intercepted.
+		const input = append(root, $('input'));
+		input.style.cssText = 'position: absolute; left: 0; top: 0; width: 10px;';
+		input.focus();
+		assert.strictEqual(editor.hasTextFocus(), false);
+		assert.strictEqual(pointerDown(x, y).defaultPrevented, false);
+
+		editor.updateOptions({ scrollbar: { vertical: 'hidden' } });
+		editor.focus();
+		assert.strictEqual(pointerDown(x, y).defaultPrevented, false);
+	});
+
 	for (const renderSideBySide of [true, false]) {
 		test(`drags the modified scrollbar through the diff overview at the edge (side by side: ${renderSideBySide})`, async () => {
 			const { root, part, scrollableNode } = createFixture();
