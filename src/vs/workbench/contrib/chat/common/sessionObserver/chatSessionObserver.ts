@@ -62,6 +62,8 @@ export interface IChatSuggestedOption {
 	readonly label: string;
 	readonly id?: string;
 	readonly value?: string;
+	/** Whether the agent recommends it, which comes before any suggestion. */
+	readonly recommended?: boolean;
 }
 
 /**
@@ -76,6 +78,12 @@ export function suggestedOptionLabels(picks: readonly string[] | undefined, opti
 			?? options.find(o => (truth === 'true' || truth === 'false') && o.id === truth)
 			?? options.find(o => o.label.startsWith(`${p} - `)))?.label ?? [];
 	});
+}
+
+/** What a question shows of its suggested answer: beside the agent's recommendation, which comes first, only the picks it shares. */
+export function shownSuggestedAnswer(answer: IChatInputSuggestionQuestionAnswer | undefined, options: readonly IChatSuggestedOption[]): IChatInputSuggestionQuestionAnswer | undefined {
+	const recommended = options.filter(o => o.recommended).map(o => o.label);
+	return answer && recommended.length ? { selectedOptions: suggestedOptionLabels(answer.selectedOptions, options).filter(label => recommended.includes(label)) } : answer;
 }
 
 export type ChatInputSuggestionState = 'shown' | 'accepted' | 'rejected';
@@ -102,8 +110,8 @@ export interface IChatInputAnswerSurface extends IDisposable {
 	reportInteraction(state: 'shown' | 'accepted'): void;
 	/** With each question's own answer, in order, when there are several. */
 	submit(selected: readonly string[], text: string, questions?: readonly { readonly selected: readonly string[]; readonly words: string; readonly options?: readonly IChatSuggestedOption[] }[]): void;
-	/** Offers the question at `index` of the carousel's `count` its suggested words in the answer box of `model`. */
-	bindAnswerBox(model: ITextModel, index: number, count: number): IDisposable;
+	/** Offers the question at `index` of the carousel's `count`, with `options`, the suggested words it shows in the answer box of `model`. */
+	bindAnswerBox(model: ITextModel, index: number, count: number, options?: readonly IChatSuggestedOption[]): IDisposable;
 	/** Tells that question `index`'s answer box has focus, or with `focused` false that it lost it or went away, which clears the focus only while it is still that question's. */
 	focusAnswer(index: number, focused?: boolean): void;
 }

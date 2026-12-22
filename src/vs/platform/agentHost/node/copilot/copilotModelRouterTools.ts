@@ -46,7 +46,7 @@ export interface IModelRouterCheck {
 	readonly path?: string;
 	readonly valid: boolean;
 	readonly diagnostics: readonly ICheckedDiagnostic[];
-	readonly routes?: readonly { readonly route: number; readonly name?: string; readonly model: string; readonly matched: string; readonly effort?: string; readonly supportedEfforts: readonly string[]; readonly contextSize?: string; readonly retiring?: string }[];
+	readonly routes?: readonly { readonly route: number; readonly name?: string; readonly model: string; readonly matched: string; readonly effort?: string; readonly supportedEfforts: readonly string[]; readonly contextSize?: string; readonly retiring?: string; /** The route used when none clearly fits. */ readonly fallback?: boolean }[];
 }
 
 export function createCopilotModelRouterTools(enabled: boolean, host: IModelRouterToolHost, logService: ILogService): Tool<unknown>[] {
@@ -135,6 +135,7 @@ function check(name: string, uri: URI | undefined, router: IModelRouterFile['rou
 				supportedEfforts: resolved.supportedEfforts,
 				...(resolved.contextSize ? { contextSize: resolved.contextSize } : {}),
 				...(resolved.retiring ? { retiring: resolved.retiring } : {}),
+				...(resolved === resolution.fallback ? { fallback: true } : {}),
 			})),
 		} : {}),
 	};

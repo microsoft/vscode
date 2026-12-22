@@ -339,7 +339,7 @@ export class NativeHostMainService extends Disposable implements INativeHostMain
 	private async doOpenWindow(windowId: number | undefined, toOpen: IWindowOpenable[], options: IOpenWindowOptions = Object.create(null)): Promise<void> {
 		if (toOpen.length > 0) {
 			const windows = await this.windowsMainService.open({
-				context: OpenContext.API,
+				context: options.fromFilePicker ? OpenContext.DIALOG : OpenContext.API,
 				contextWindowId: windowId,
 				urisToOpen: toOpen,
 				cli: this.environmentMainService.args,

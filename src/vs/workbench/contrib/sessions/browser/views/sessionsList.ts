@@ -16,7 +16,7 @@ import { CANVASES_SECTION_ID, SessionItemContextMenuId, SessionItemOrganizeMenuG
 import { NEW_SESSION_SECTION_ID, AUTOMATIONS_SECTION_ID, CUSTOMIZATIONS_SECTION_ID, PINNED_CANVAS_SECTION_PREFIX, EXTERNAL_SESSIONS_SECTION_ID, DATE_SECTION_IDS, getChatTitle, getSessionListChats, getEligibleNestedChats, getChatStatusCategory, isSummarizedNestedStatus, ISessionNestedStatusConfig, NestedStatusCategory, SessionsListNestedStatusEnabledContext, isShortcutSection, REPOSITORY_SECTION_PREFIX, ENVIRONMENT_SECTION_PREFIX, isSessionGroupingSection, getSessionListHeaderGuideColor, getSessionSectionType, computeReorderSortChanges, QUICK_CHATS_SECTION_ID, isQuickChatSession, groupingHasQuickChatsSection, isAutomationSession, IInboxPlacement, inboxPlacementsEqual, sessionWorkspaceLabel, getListedSessionWorkspaceLabel, isGroupingSpecificCollapseStateId, getSessionRepository, getRepositorySectionId, getSessionGroupingSectionId, getNewSessionSources, partitionByDate, getComparisonGroupConfiguration, getSessionWorkspaceUri, ISessionLabelWorkspaces, ISessionListWorkspaces, GROUPS_SECTION_ID, WORKSPACES_SECTION_ID, getSessionInboxSectionLabel } from './sessionsListHelpers.js';
 import { buildSessionsListModel, computeInboxPlacements, EMPTY_SESSIONS_LIST_RENDER_SNAPSHOT, filterSessionsForList, getComparisonSessions, getComparisonSortEntry, getSessionListItemId, IHeaderAliases, IPrecomputedInboxFilter, ISessionsListModelInput, ISessionsListRenderSnapshot, ISessionsListSearchContext, SHOW_MORE_FOLDERS_LABEL, sortingToMode } from './sessionsListModel.js';
 import { SESSION_SHORTCUT_SECTION_TEMPLATE_ID, SESSION_HEADER_GAP, SESSION_SHORTCUT_ROW_HEIGHT, EMPTY_GUIDE_SESSION_IDS, isOpenChat, getSessionRowStatus, INSET_ROW_GAP, DEFAULT_APPROVAL_ROW_MAX_LINES, ISessionRowConfig, SessionsTreeDelegate, withSessionsListHoverPresentation, getCreatorHoverData, SessionChatItemRenderer, SessionItemActionRunner, ISessionOnboardingTarget, SessionItemRenderer, getSessionArchiveOnboardingTargetId, getSessionOnboardingTargetId, getWorkspaceSectionOnboardingTargetId, logDefaultSettingExperimentTrigger, ISessionHeaderStatusTrigger, SessionSectionRenderer, SessionShortcutListDelegate, SessionShortcutListRenderer, SessionGroupRenderer, SessionShowMoreRenderer, SessionPlaceholderRenderer, SessionNotificationRenderer, SessionsAccessibilityProvider, getSessionSectionIcon } from './sessionsListRenderers.js';
-import { SessionListPlacement, getPlacementState, getSectionPlacement, isSamePlacement, getPlacementHeader, ISessionDropAnchor, ISessionDropDestination, SessionDropEffect, ISessionDropTargetHeader, IDraggedHeader, SessionHeaderDrop, SessionsListDragAndDrop, isDateSectionPlacement, sectorToPosition, findLastVisible } from './sessionsListDragAndDrop.js';
+import { SessionListPlacement, getPlacementState, getSectionPlacement, isSamePlacement, getPlacementHeader, ISessionDropAnchor, ISessionDropDestination, SessionDropEffect, ISessionDropTargetHeader, IDraggedHeader, SessionHeaderDrop, SessionsListDragAndDrop, isDateSectionPlacement, sectorToPosition, findLastVisible, resolveCanvasDrop } from './sessionsListDragAndDrop.js';
 import * as DOM from '../../../../../base/browser/dom.js';
 import { StandardKeyboardEvent } from '../../../../../base/browser/keyboardEvent.js';
 import { EventType as TouchEventType, GestureEvent } from '../../../../../base/browser/touch.js';
@@ -109,6 +109,7 @@ import { IChatScheduledRequest } from '../../../chat/common/model/chatViewModel.
 import { ChatAutomationsEnabledContext } from '../../../chat/common/automations/automationsEnabled.js';
 import { AICustomizationManagementEditorInput } from '../../../chat/browser/aiCustomization/aiCustomizationManagementEditorInput.js';
 import { IAutomationService } from '../../../chat/common/automations/automationService.js';
+import { IEditorGroupsService } from '../../../../services/editor/common/editorGroupsService.js';
 import { IEditorService } from '../../../../services/editor/common/editorService.js';
 import { ICustomViewService } from '../customView.js';
 import { IOpenAICustomizationsCommandOptions, OPEN_AI_CUSTOMIZATIONS_COMMAND_ID } from '../customizationsConstants.js';
@@ -908,6 +909,7 @@ export class SessionsList extends Disposable implements ISessionsList {
 		@ISessionAttentionService private readonly sessionAttentionService: ISessionAttentionService,
 		@ISessionInboxDecisionsService private readonly sessionInboxDecisionsService: ISessionInboxDecisionsService,
 		@IEditorService editorService: IEditorService,
+		@IEditorGroupsService editorGroupsService: IEditorGroupsService,
 		@ITelemetryService private readonly telemetryService: ITelemetryService,
 		@IAccessibilityService private readonly accessibilityService: IAccessibilityService,
 		@IChatEntitlementService private readonly chatEntitlementService: IChatEntitlementService,
@@ -1336,6 +1338,9 @@ export class SessionsList extends Disposable implements ISessionsList {
 		});
 		this._delegate = delegate;
 
+		const isLocalGroup = (groupId: number) => editorGroupsService.getGroup(groupId)?.windowId === DOM.getWindowId(DOM.getWindow(this.listContainer));
+		const getCanvasDrop = (target: SessionListItem | undefined) => resolveCanvasDrop(target, this.options.pinnedCanvases, isLocalGroup, () => this.expandCanvasesSection());
+
 		this.options.navigationContainer?.classList.add('empty');
 		this.navigationList = this.options.navigationContainer
 			? this._register(instantiationService.createInstance(
@@ -1357,6 +1362,12 @@ export class SessionsList extends Disposable implements ISessionsList {
 					},
 					multipleSelectionSupport: false,
 					openOnSingleClick: true,
+					dnd: {
+						getDragURI: () => null,
+						onDragOver: (_, target) => getCanvasDrop(target)?.reaction ?? false,
+						drop: (_, target) => getCanvasDrop(target)?.run(),
+						dispose: () => { },
+					},
 					overrideStyles: this.options.overrideStyles,
 				},
 			))
@@ -1436,6 +1447,7 @@ export class SessionsList extends Disposable implements ISessionsList {
 					sessionsWithFailingCI,
 				}),
 				dnd: this._register(new SessionsListDragAndDrop({
+					getCanvasDrop,
 					getRowPlacement: session => this.getRowPlacement(session),
 					getVisibleChatRows: session => this.getVisibleChatRows(session),
 					getDateSections: () => this.getDateSections(),
@@ -4927,6 +4939,20 @@ export class SessionsList extends Disposable implements ISessionsList {
 			this._groupRenderer.setDropTarget(header.id, active);
 		} else {
 			this._sectionRenderer.setDropTarget(header.id, active);
+		}
+	}
+
+	private expandCanvasesSection(): void {
+		if (!this.showsCanvasesSection()) {
+			return;
+		}
+		if (this.options.showNavigationShortcuts?.()) {
+			if (this.stateStorage.getSavedCollapseState(CANVASES_SECTION_ID)) {
+				this.stateStorage.saveSectionCollapseState(CANVASES_SECTION_ID, false);
+				this.update();
+			}
+		} else {
+			this.setHeaderCollapsed(CANVASES_SECTION_ID, false);
 		}
 	}
 
