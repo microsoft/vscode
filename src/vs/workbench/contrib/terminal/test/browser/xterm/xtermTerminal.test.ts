@@ -6,6 +6,7 @@
 import type { IDecoration, IDecorationOptions, Terminal } from '@xterm/xterm';
 import { deepStrictEqual, ok, strictEqual } from 'assert';
 import { importAMDNodeModule } from '../../../../../../amdX.js';
+import { mainWindow } from '../../../../../../base/browser/window.js';
 import { timeout } from '../../../../../../base/common/async.js';
 import { Color, RGBA } from '../../../../../../base/common/color.js';
 import { Emitter } from '../../../../../../base/common/event.js';
@@ -633,6 +634,36 @@ suite('XtermTerminal', () => {
 		await timeout(0);
 
 		deepStrictEqual(TestWebglAddon.customGlyphOptions, [true]);
+	});
+
+	test('refreshes attached WebGL rows on visibility restoration only while the renderer is active', async () => {
+		await configurationService.setUserConfiguration('terminal.integrated', { ...defaultTerminalConfig, gpuAcceleration: 'on' });
+		configurationService.onDidChangeConfigurationEmitter.fire(new class extends mock<IConfigurationChangeEvent>() {
+			override affectsConfiguration(section: string): boolean {
+				return section.startsWith('terminal.integrated');
+			}
+		});
+		const container = mainWindow.document.body.appendChild(mainWindow.document.createElement('div'));
+		store.add(toDisposable(() => container.remove()));
+		xterm.attachToElement(container);
+		await timeout(0);
+		const refresh = stub(xterm.raw, 'refresh');
+		let state: DocumentVisibilityState = 'hidden';
+		const visibility = stub(mainWindow.document, 'visibilityState').get(() => state);
+		try {
+			mainWindow.document.dispatchEvent(new mainWindow.Event('visibilitychange'));
+			strictEqual(refresh.callCount, 0);
+			state = 'visible';
+			mainWindow.document.dispatchEvent(new mainWindow.Event('visibilitychange'));
+			deepStrictEqual(refresh.args, [[0, xterm.raw.rows - 1]]);
+			xterm.dispose();
+			refresh.resetHistory();
+			mainWindow.document.dispatchEvent(new mainWindow.Event('visibilitychange'));
+			strictEqual(refresh.callCount, 0);
+		} finally {
+			visibility.restore();
+			refresh.restore();
+		}
 	});
 
 	test('recreates the WebGL renderer once the terminal shows in another window, whose canvas loses its context', async () => {

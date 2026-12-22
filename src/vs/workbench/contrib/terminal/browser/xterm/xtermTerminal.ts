@@ -149,7 +149,7 @@ export class XtermTerminal extends Disposable implements IXtermTerminal, IDetach
 	private _searchAddon?: SearchAddonType;
 	private _unicode11Addon?: Unicode11AddonType;
 	private _webglAddon?: WebglAddonType;
-	private readonly _webglContextLossListener = this._register(new MutableDisposable());
+	private readonly _webglListeners = this._register(new DisposableStore());
 	private _webglAddonCustomGlyphs?: boolean;
 	private _webglAddonLoading = false;
 	private _webglAddonLoadId = 0;
@@ -984,10 +984,18 @@ export class XtermTerminal extends Disposable implements IXtermTerminal, IDetach
 		try {
 			this.raw.loadAddon(this._webglAddon);
 			this._logService.trace('Webgl was loaded');
-			this._webglContextLossListener.value = this._webglAddon.onContextLoss(() => {
+			this._webglListeners.add(this._webglAddon.onContextLoss(() => {
 				this._logService.info(`Webgl lost context, disposing of webgl renderer`);
 				this._disposeOfWebglRenderer();
-			});
+			}));
+			const targetWindow = this._webglWindow;
+			// A restored window can have a blank canvas even though neither the
+			// WebGL context nor the terminal buffer changed. Keep the glyph atlas.
+			this._webglListeners.add(dom.addDisposableListener(targetWindow.document, 'visibilitychange', () => {
+				if (targetWindow.document.visibilityState === 'visible' && this.raw.element?.isConnected) {
+					this.raw.refresh(0, this.raw.rows - 1);
+				}
+			}));
 			this._refreshImageAddon();
 			// WebGL renderer cell dimensions differ from the DOM renderer, make sure the terminal
 			// gets resized after the webgl addon is loaded
@@ -1098,7 +1106,7 @@ export class XtermTerminal extends Disposable implements IXtermTerminal, IDetach
 		this._webglWindow = undefined;
 		this._webglAddonLoading = false;
 		this._webglAddonCustomGlyphs = undefined;
-		this._webglContextLossListener.clear();
+		this._webglListeners.clear();
 		if (!this._webglAddon) {
 			return;
 		}
