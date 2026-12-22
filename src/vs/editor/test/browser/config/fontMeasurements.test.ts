@@ -213,7 +213,7 @@ suite('FontMeasurements', () => {
 	});
 
 	test('preserves restored untrusted font information through eviction', () => {
-		const clock = sinon.useFakeTimers();
+		const clock = sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
 		const fontMeasurements = store.add(new FontMeasurementsImpl());
 		const initiallySerialized = fontMeasurements.serializeFontInfo(mainWindow);
 		let changeCount = 0;

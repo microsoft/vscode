@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { IDisposable } from '../../../../base/common/lifecycle.js';
+import { IObservable } from '../../../../base/common/observable.js';
 import { OperatingSystem } from '../../../../base/common/platform.js';
 import { BrandedService, IConstructorSignature } from '../../../../platform/instantiation/common/instantiation.js';
 import { ExtensionHostKind } from './extensionHostKind.js';
@@ -19,6 +20,11 @@ export interface IExtHostContext extends IRPCProtocol {
 
 export interface IInternalExtHostContext extends IExtHostContext {
 	readonly internalExtensionService: IInternalExtensionService;
+	/**
+	 * Whether the extension host can be reached. It cannot once it has exited, and while the
+	 * connection to a remote extension host is lost.
+	 */
+	readonly isConnected: IObservable<boolean>;
 	_setExtensionHostProxy(extensionHostProxy: IExtensionHostProxy): void;
 	_setAllMainProxyIdentifiers(mainProxyIdentifiers: ProxyIdentifier<unknown>[]): void;
 }

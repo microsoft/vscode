@@ -3,7 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { CommentModeController, CommentsModel, CommentsView, EditorController, EditorModel, EditorView, GutterMarker, OffsetRange, Selection, StringEdit, StringReplacement, StringValue, commands, findNodeOffsetById, vscodeHostKeyboardProfile, vscodeLocalKeyboardProfile, type CodeBlockAstNode, type InsertAction, type LinkPresentationKind } from '@vscode/markdown-editor';
+import { CommentModeController, CommentThreadsView, EditorController, EditorModel, EditorView, GutterMarker, OffsetRange, Selection, StringEdit, StringReplacement, StringValue, commands, findNodeOffsetById, vscodeHostKeyboardProfile, vscodeLocalKeyboardProfile, type CodeBlockAstNode, type CommentThread, type CommentThreadComment, type LinkPresentationKind } from '@vscode/markdown-editor';
 import type { IframeEmbeddedEditorHostTransport, IframeEmbeddedEditorProvider, ResolvedIframeEmbeddedEditor } from '@vscode/markdown-editor/web-editors';
 import { Disposable, autorun, observableValue, transaction } from '@vscode/observables';
 import { HubRpcConnection } from '@vscode/hubrpc';
@@ -11,11 +11,11 @@ import 'katex/dist/katex.min.css';
 import '@vscode/markdown-editor/editor.css';
 import '@vscode/markdown-editor/themes/vscode-default.css';
 import '@vscode/markdown-editor/commentInput.css';
-import '@vscode/markdown-editor/commentWidget.css';
+import '@vscode/markdown-editor/commentThreads.css';
 import './markdownEditor.css';
 import { WebviewSyntaxHighlighter } from './syntaxHighlighter';
 import { WebviewLinkPresentationProvider } from './linkPresentationProvider';
-import { markdownEditorHost, markdownEditorRenderer, type CodeBlockEditorProviderDefinition, type MarkdownEditorConfiguration, type MarkdownEditorHost, type MarkdownEditorVersion } from '../src/preview/markdownEditorProtocol';
+import { collectExtraBlockInsertActions, markdownEditorHost, markdownEditorRenderer, type CodeBlockEditorProviderDefinition, type MarkdownEditorConfiguration, type MarkdownEditorHost, type MarkdownEditorVersion } from '../src/preview/markdownEditorProtocol';
 import { createMarkdownEditorRpcConnection, MarkdownEditorRpcTransport } from '../src/preview/markdownEditorRpc';
 import { LazyCodeBlockEditorFactory } from '../src/preview/lazyCodeBlockEditorFactory';
 import { TextOperation, WebEditorClient, diffText, type ContentEdit } from '@vscode/web-editors';
@@ -27,6 +27,11 @@ import { ImagePasteController } from './imagePasteController';
 import { createTaskProgressProvider, isTaskProgressLabels } from './taskProgress/taskProgressProvider';
 import { codeBlockEditorTheme } from './codeBlockEditorTheme';
 import type { MarkdownEditorInitialState } from '../src/preview/webviewInitialState';
+
+/** A comment thread of the workbench; its comments keep the action that opens their links. */
+interface WorkbenchCommentThread extends CommentThread {
+	readonly comments: readonly (CommentThreadComment & { readonly openLinkActionId: string })[];
+}
 
 interface VsCodeApi {
 	postMessage(message: unknown): void;
@@ -113,10 +118,9 @@ class CodeBlockEditorHostTransport implements IframeEmbeddedEditorHostTransport 
 }
 
 class Editor extends Disposable {
-	readonly model = new EditorModel();
+	readonly model = this._register(new EditorModel());
 	readonly #taskProgressProvider: IframeEmbeddedEditorProvider;
 	isUpdatingFromExtension = false;
-	#isUpdatingComments = false;
 	#codeBlockEditorProviders: readonly CodeBlockEditorProviderDefinition[] = [];
 	#nextCodeBlockEditorRuntimeId = 1;
 	readonly #codeBlockEditorHostTransports = new Map<string, CodeBlockEditorHostTransport>();
@@ -138,10 +142,10 @@ class Editor extends Disposable {
 	#pendingPaste = false;
 	readonly #scrollHost: HTMLElement;
 
-	readonly #comments = new CommentsModel();
-	#commentsView: CommentsView | undefined;
-	/** Whether the workbench feedback store currently accepts new comments for this resource. */
-	readonly #acceptsComments = observableValue<boolean>('acceptsComments', false);
+	readonly #commentThreads = observableValue<readonly WorkbenchCommentThread[]>('commentThreads', []);
+	#commentThreadsView: CommentThreadsView | undefined;
+	/** Whether a comment controller of the workbench takes new comments on this document. */
+	readonly #canCreateCommentThread = observableValue<boolean>('canCreateCommentThread', false);
 	readonly #vscode = acquireVsCodeApi();
 	readonly #connection: HubRpcConnection;
 	readonly #transport: MarkdownEditorRpcTransport;
@@ -231,22 +235,18 @@ class Editor extends Disposable {
 				}));
 				this.model.gutterMarkers.set(converted, undefined);
 			},
-			comments: ({ version, comments, acceptsComments }) => {
-				this.#isUpdatingComments = true;
-				try {
-					this.#comments.set(comments.map(comment => ({
-						id: comment.id,
-						range: this.#rangeFromHost(version, comment.start, comment.endExclusive),
-						body: comment.body,
-						author: comment.author,
-					})));
-				} finally {
-					this.#isUpdatingComments = false;
-				}
-				this.#acceptsComments.set(acceptsComments, undefined);
+			comments: ({ version, threads, canCreateThread }) => {
+				transaction(tx => {
+					this.#commentThreads.set(threads.map(({ start, endExclusive, comments, ...thread }) => ({
+						...thread,
+						range: this.#rangeFromHost(version, start, endExclusive),
+						comments: comments.map(({ renderedBody, ...comment }) => ({ ...comment, html: renderedBody })),
+					})), tx);
+					this.#canCreateCommentThread.set(canCreateThread, tx);
+				});
 			},
-			revealComment: ({ id }) => {
-				this.#commentsView?.revealComment(id);
+			revealCommentThread: ({ id }) => {
+				this.#commentThreadsView?.reveal(id);
 			},
 			revealLinkTarget: ({ version, start, endExclusive, selectionStart }) => {
 				const range = this.#rangeFromHost(version, start, endExclusive, true);
@@ -692,45 +692,37 @@ class Editor extends Disposable {
 		}
 		postEditorFocus();
 
-		// Render comments as the VS Code V2 markdown cards. The card colours come
-		this.#commentsView = this._register(new CommentsView(this.#comments, view));
-		// The comment input (the gdocs-style "add a comment" affordance) is only
-		// useful when the workbench feedback store will actually accept the comment;
-		// otherwise submitting is a no-op. Mount the controller only while the
-		// resource is in scope for a session, and tear it down when it leaves scope.
+		// Comment threads of all comment controllers of the workbench (agent feedback, pull request reviews, ...),
+		// shown like the floating comment widget of the code editor. Their actions run in the workbench.
+		this.#commentThreadsView = this._register(new CommentThreadsView(view, {
+			threads: this.#commentThreads,
+			host: {
+				runAction: (actionId, text) => this.#host.runCommentAction({ actionId, text }),
+				openLink: (thread, comment, href) => {
+					const actionId = this.#commentThreads.get().find(t => t.id === thread.id)?.comments.find(c => c.id === comment.id)?.openLinkActionId;
+					if (actionId) {
+						void this.#host.runCommentAction({ actionId, text: href });
+					}
+				},
+			},
+			layoutHost: this.#scrollHost,
+		}));
+		// The "add a comment" input is only shown while a comment controller takes new comments on the document.
 		let commentController: CommentModeController | undefined;
 		this._register(autorun((reader) => {
-			const accepts = reader.readObservable(this.#acceptsComments);
-			if (accepts && !commentController) {
+			const canCreate = reader.readObservable(this.#canCreateCommentThread);
+			if (canCreate && !commentController) {
 				commentController = new CommentModeController(model, view, {
 					onSubmit: ({ text, range }) => {
 						this.#send('addComment', this.#host.addComment({ start: range.start, endExclusive: range.endExclusive, text, version: this.#versions.current }));
 					},
 				});
-			} else if (!accepts && commentController) {
+			} else if (!canCreate && commentController) {
 				commentController.dispose();
 				commentController = undefined;
 			}
 		}));
 		this._register({ dispose: () => commentController?.dispose() });
-
-		// The comment card's delete button mutates the local CommentsModel
-		// directly. Mirror those removals back to the extension so the shared
-		// store (and the code editor) stay in sync. Removals coming from an
-		// extension-driven update set `#isUpdatingComments`, so they are not
-		// echoed back.
-		let knownCommentIds = new Set(this.#comments.comments.get().map(comment => comment.id));
-		this._register(autorun((reader) => {
-			const currentIds = new Set(reader.readObservable(this.#comments.comments).map(comment => comment.id));
-			if (!this.#isUpdatingComments) {
-				for (const id of knownCommentIds) {
-					if (!currentIds.has(id)) {
-						this.#send('deleteComment', this.#host.deleteComment({ id }));
-					}
-				}
-			}
-			knownCommentIds = currentIds;
-		}));
 
 		if (savedViewState.selection) {
 			const max = content.length;
@@ -860,30 +852,10 @@ class Editor extends Disposable {
 		if (!this.#controller) {
 			return;
 		}
-		const seen = new Set<string>(['mermaid', 'widget:task-progress']);
-		const actions: InsertAction[] = [];
-		for (const provider of this.#codeBlockEditorProviders) {
-			const language = provider.selector.language;
-			if (!language || seen.has(language)) {
-				continue;
-			}
-			seen.add(language);
-			const entries = provider.insertActions ?? [{}];
-			for (const entry of entries) {
-				const label = entry.label ?? formatCodeBlockEditorLabel(language);
-				// Place the caret on a new line after the closing fence so the embedded editor renders immediately.
-				const text = entry.content !== undefined
-					? `\`\`\`${language}\n${entry.content}\n\`\`\`\n`
-					: `\`\`\`${language}\n\n\`\`\`\n`;
-				actions.push({
-					id: language === 'drawio' ? 'drawio' : 'contributed',
-					label,
-					text,
-					cursorOffset: text.length,
-				});
-			}
-		}
-		this.#controller.insertActions.extraBlockActions.set(actions, undefined);
+		this.#controller.insertActions.extraBlockActions.set(
+			collectExtraBlockInsertActions(this.#codeBlockEditorProviders),
+			undefined,
+		);
 	}
 
 	#createIframeProviders(definitions: readonly CodeBlockEditorProviderDefinition[]): readonly IframeEmbeddedEditorProvider[] {
@@ -1061,18 +1033,6 @@ function toStringEdit(edits: readonly ContentEdit[]): StringEdit | undefined {
 		delta += edit.newText.length - edit.length;
 		return StringReplacement.replace(new OffsetRange(start, start + edit.length), edit.newText);
 	}));
-}
-
-function formatCodeBlockEditorLabel(language: string): string {
-	const normalized = language.toLowerCase();
-	if (normalized === 'drawio') {
-		return 'Draw.io';
-	}
-	return language
-		.split(/[-_:/]+/)
-		.filter(Boolean)
-		.map(part => part.charAt(0).toUpperCase() + part.slice(1))
-		.join(' ');
 }
 
 new Editor(document.getElementById('editor')!, readInitialState());

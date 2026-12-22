@@ -228,6 +228,7 @@ function createContribution(store: Pick<DisposableStore, 'add'>, authenticationS
 			override readonly enabled = gitHubEnvironment.enabled;
 			override readonly state = gitHubEnvironment.state ?? constObservable('enabled');
 			override readonly accountId = gitHubEnvironment.accountId;
+			override readonly nextToDevTunnel = constObservable(false);
 		}(),
 	));
 }

@@ -76,7 +76,6 @@ import { SessionsChatBackgroundRenderer, SessionsChatBackgroundReplica } from '.
 import { ISessionsChatBackground, ISessionsChatBackgroundService } from '../../../../../workbench/contrib/sessions/browser/chatBackgroundService.js';
 import { DefaultChatViewFactory } from '../../../../../workbench/contrib/sessions/browser/chat/defaultChatViewFactory.js';
 import { defaultNewSessionPresentation } from '../../../../../workbench/contrib/sessions/browser/chat/defaultNewSessionPresentation.js';
-import { AGENTS_CENTERED_CONTENT_MAX_WIDTH } from '../../../../../workbench/contrib/sessions/common/layoutConstants.js';
 import { ChatView, EXPERIMENTAL_SESSION_CHAT_INPUT_TRAILING_SPACE, findInitialTranscriptContextEntry, getChatRespondent, getInputOnlyProgressMessage, getInputOnlyResponseState, getInputOnlyResponseText, IInputOnlyStatus, needsConversationForInput, findTranscriptContextEntry, getSessionChatItemHorizontalPadding, getSessionComparisonRequestSummary, getTranscriptProgress, isFocusChatPillsKeyDown, NewChatView, observeTranslucentSessionViewBackground, shouldRenderRunningSessionSecondaryToolbar, shouldShowSessionChatTip, shouldShowTranscriptPreparationCompletion, shouldShowTranscriptPreparationProgress, TRANSLUCENT_SESSION_VIEW_BACKGROUND_CLASS } from '../../../../../workbench/contrib/sessions/browser/chat/chatView.js';
 import { activeSessionViewBackground, inactiveSessionViewBackground } from '../../../../../workbench/contrib/sessions/common/theme.js';
 import { SessionsChatViewStateService } from '../../../../../workbench/contrib/sessions/browser/chat/chatViewStateService.js';
@@ -2295,14 +2294,14 @@ suite('Sessions - Chat View', () => {
 	test('shows the external session banner only in the primary chat group', () => {
 		const session = Object.create(null) as ISession;
 		const bannerSessions: Array<ISession | undefined> = [];
-		const maximumWidths: number[] = [];
+		const maximumWidths: Array<number | undefined> = [];
 		let layouts = 0;
 		const view = Object.assign(Object.create(ChatView.prototype), {
 			_isPrimaryObs: observableValue(disposables, true),
 			_isSplit: false,
 			_currentSessionObs: observableValue<ISession | undefined>(disposables, session),
 			_externalSessionBanner: { setSession: (value: ISession | undefined) => bannerSessions.push(value) },
-			_widget: { setMaximumWidth: (value: number) => maximumWidths.push(value) },
+			_widget: { setMaximumWidth: (value: number | undefined) => maximumWidths.push(value) },
 			_layoutChatWidget: () => layouts++,
 		}) as ChatView;
 
@@ -2312,7 +2311,7 @@ suite('Sessions - Chat View', () => {
 
 		assert.deepStrictEqual({ bannerSessions, maximumWidths, layouts }, {
 			bannerSessions: [undefined, session],
-			maximumWidths: [Number.POSITIVE_INFINITY, AGENTS_CENTERED_CONTENT_MAX_WIDTH],
+			maximumWidths: [Number.POSITIVE_INFINITY, undefined],
 			layouts: 2,
 		});
 	});
@@ -3806,29 +3805,35 @@ suite('Sessions - Chat View', () => {
 		});
 	});
 
-	test('matches the empty composer voice gap without changing other windows', () => {
+	test('spaces session pickers, voice and send evenly without changing other layouts', () => {
 		const layouts = [
-			{ sessions: true, phone: false, gap: 8 },
+			{ sessions: true, phone: false, gap: 4 },
 			{ sessions: true, phone: true, gap: 2 },
 			{ sessions: false, phone: false, gap: 2 },
 		];
+		const gap = (left: HTMLElement, right: HTMLElement) => right.getBoundingClientRect().left - left.getBoundingClientRect().right;
 		const gaps = layouts.map(({ sessions, phone }) => {
 			const workbench = dom.append(document.body, dom.$('.monaco-workbench'));
 			disposables.add(toDisposable(() => workbench.remove()));
 			workbench.classList.toggle('agent-sessions-workbench', sessions);
 			workbench.classList.toggle('phone-layout', phone);
-			workbench.style.setProperty('--vscode-spacing-size80', '8px');
+			workbench.style.cssText = '--vscode-spacing-size20: 2px; --vscode-spacing-size40: 4px; --vscode-spacing-size80: 8px;';
 			const session = dom.append(workbench, dom.$('.interactive-session'));
 			const toolbars = dom.append(session, dom.$('.chat-input-toolbars'));
 			toolbars.style.width = '400px';
 			const pickers = dom.append(toolbars, dom.$('.chat-input-toolbar'));
 			const execute = dom.append(toolbars, dom.$('.chat-execute-toolbar'));
-			execute.style.width = '82px';
+			const actionBar = dom.append(execute, dom.$('.monaco-action-bar'));
+			const actions = dom.append(actionBar, dom.$('ul.actions-container'));
+			const voice = dom.append(actions, dom.$('li.action-item.chat-voice-input-mode-item', undefined, 'Voice'));
+			const send = dom.append(actions, dom.$('li.action-item.chat-submit-button', undefined, 'Send'));
 
-			return execute.getBoundingClientRect().left - pickers.getBoundingClientRect().right;
+			const withVoice = [gap(pickers, voice), gap(voice, send)];
+			voice.remove();
+			return { withVoice, withoutVoice: gap(pickers, send) };
 		});
 
-		assert.deepStrictEqual(gaps, layouts.map(layout => layout.gap));
+		assert.deepStrictEqual(gaps, layouts.map(layout => ({ withVoice: [layout.gap, 4], withoutVoice: layout.gap })));
 	});
 
 	for (const theme of ['vs', 'vs-dark', 'hc-black', 'hc-light']) {
@@ -5250,6 +5255,7 @@ suite('Sessions - Chat View', () => {
 		const requests: DeferredPromise<IChatModelReference | undefined>[] = [];
 		const progressDelays: (number | undefined)[] = [];
 		const loadingStates: boolean[] = [];
+		const loadingResources: (URI | undefined)[] = [];
 		const boundModels: (string | undefined)[] = [];
 		const selectionBindings: { resource: URI | undefined; readOnly: boolean }[] = [];
 		const onDidDisposeSession = disposables.add(new Emitter<{ readonly sessionResources: readonly URI[]; readonly reason: 'cleared' | 'disposed' }>());
@@ -5295,7 +5301,10 @@ suite('Sessions - Chat View', () => {
 				getInputState: () => undefined,
 				clear: () => Promise.resolve(),
 				viewModel: undefined,
-				setLoading: (isLoading: boolean) => loadingStates.push(isLoading),
+				setLoading: (isLoading: boolean, resource?: URI) => {
+					loadingStates.push(isLoading);
+					loadingResources.push(resource);
+				},
 				setModel: (model: IChatModel | undefined) => boundModels.push(model?.sessionResource.path),
 			},
 		});
@@ -5312,7 +5321,7 @@ suite('Sessions - Chat View', () => {
 			view._reloadChatForReplacedProvider(['remote-agent']);
 		};
 		const release = (resource: URI) => onDidDisposeSession.fire({ sessionResources: [resource], reason: 'disposed' });
-		return { open, attach, reload, release, dispose: () => viewStore.dispose(), requests, progressDelays, loadingStates, boundModels, selectionBindings };
+		return { open, attach, reload, release, dispose: () => viewStore.dispose(), requests, progressDelays, loadingStates, loadingResources, boundModels, selectionBindings };
 	}
 
 	test('shows loading progress within 100ms of opening a chat', () => {
@@ -5324,15 +5333,16 @@ suite('Sessions - Chat View', () => {
 	test('keeps loading without an intermediate stop when switching chats mid-load', async () => {
 		const first = URI.parse('remote-agent:/first');
 		const second = URI.parse('remote-agent:/second');
-		const { open, attach, requests, progressDelays, loadingStates, boundModels } = createLoadingFeedbackView();
+		const { open, attach, requests, progressDelays, loadingStates, loadingResources, boundModels } = createLoadingFeedbackView();
 		open(first);
 		open(second);
 		await requests[0].complete(undefined);
 		await timeout(0);
 		await attach(1, second);
-		assert.deepStrictEqual({ progressDelays, loadingStates, boundModels }, {
+		assert.deepStrictEqual({ progressDelays, loadingStates, loadingResources, boundModels }, {
 			progressDelays: [100, 100],
 			loadingStates: [true, true, false],
+			loadingResources: [first, second, undefined],
 			boundModels: ['/second'],
 		});
 	});

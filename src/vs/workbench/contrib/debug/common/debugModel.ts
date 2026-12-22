@@ -12,6 +12,7 @@ import { stringHash } from '../../../../base/common/hash.js';
 import { Disposable } from '../../../../base/common/lifecycle.js';
 import { mixin } from '../../../../base/common/objects.js';
 import { autorun } from '../../../../base/common/observable.js';
+import { Schemas } from '../../../../base/common/network.js';
 import * as resources from '../../../../base/common/resources.js';
 import { isString, isUndefinedOrNull } from '../../../../base/common/types.js';
 import { URI, URI as uri } from '../../../../base/common/uri.js';
@@ -41,7 +42,10 @@ export class ExpressionContainer implements IExpressionContainer {
 
 	public type: string | undefined;
 	public valueChanged = false;
+	/** Whether the value is the error message of a failed lazy evaluation. */
+	public lazyEvaluationFailed = false;
 	private _value: string = '';
+	private lazyEvaluationId = 0;
 	protected children?: Promise<IExpression[]>;
 
 	constructor(
@@ -71,14 +75,25 @@ export class ExpressionContainer implements IExpressionContainer {
 			return;
 		}
 
-		const response = await this.session!.variables(this.reference, this.threadId, undefined, undefined, undefined);
-		if (!response || !response.body || !response.body.variables || response.body.variables.length !== 1) {
+		const evaluationId = ++this.lazyEvaluationId;
+		let response: DebugProtocol.VariablesResponse | undefined;
+		try {
+			response = await this.session!.variables(this.reference, this.threadId, undefined, undefined, undefined);
+		} catch (e) {
+			if (evaluationId === this.lazyEvaluationId) {
+				this._value = e.message;
+				this.lazyEvaluationFailed = true;
+			}
+			return;
+		}
+		if (evaluationId !== this.lazyEvaluationId || !response || !response.body || !response.body.variables || response.body.variables.length !== 1) {
 			return;
 		}
 
 		const dummyVar = response.body.variables[0];
 		this.reference = dummyVar.variablesReference;
 		this._value = dummyVar.value;
+		this.lazyEvaluationFailed = false;
 		this.namedVariables = dummyVar.namedVariables;
 		this.indexedVariables = dummyVar.indexedVariables;
 		this.memoryReference = dummyVar.memoryReference;
@@ -185,6 +200,7 @@ export class ExpressionContainer implements IExpressionContainer {
 
 	set value(value: string) {
 		this._value = value;
+		this.lazyEvaluationFailed = false;
 		this.valueChanged = !!ExpressionContainer.allValues.get(this.getId()) &&
 			ExpressionContainer.allValues.get(this.getId()) !== Expression.DEFAULT_VALUE && ExpressionContainer.allValues.get(this.getId()) !== value;
 		ExpressionContainer.allValues.set(this.getId(), value);
@@ -578,7 +594,8 @@ export class StackFrame implements IStackFrame {
 		if (this.instructionPointerReference &&
 			((threadStopReason === 'instruction breakpoint' && !preserveFocus) ||
 				(threadStopReason === 'step' && this.thread.lastSteppingGranularity === 'instruction' && !preserveFocus) ||
-				editorService.activeEditor instanceof DisassemblyViewInput)) {
+				editorService.activeEditor instanceof DisassemblyViewInput ||
+				(!this.source.available && this.thread.session.capabilities.supportsDisassembleRequest))) {
 			return editorService.openEditor(DisassemblyViewInput.instance, { pinned: true, revealIfOpened: true, preserveFocus });
 		}
 
@@ -631,14 +648,22 @@ export class Thread implements IThread {
 		return this.staleCallStack;
 	}
 
-	getTopStackFrame(): IStackFrame | undefined {
+	getTopStackFrame(preferDisassembly = false): IStackFrame | undefined {
 		const callStack = this.getCallStack();
+		if (preferDisassembly && this.session.capabilities.supportsDisassembleRequest) {
+			return callStack.find(frame => !!frame.instructionPointerReference) ?? this.getTopStackFrame();
+		}
+
 		const stopReason = this.stoppedDetails?.reason;
 		// Allow stack frame without source and with instructionReferencePointer as top stack frame when using disassembly view.
 		const firstAvailableStackFrame = callStack.find(sf => !!(
 			((stopReason === 'instruction breakpoint' || (stopReason === 'step' && this.lastSteppingGranularity === 'instruction')) && sf.instructionPointerReference) ||
 			(sf.source && sf.source.available && (KEEP_SUBTLE_FRAME_AT_TOP_REASONS.includes(stopReason!) || !isFrameDeemphasized(sf)))));
-		return firstAvailableStackFrame;
+		// Keep a usable debug context when a stopped thread has disassembly but
+		// none of its loaded frames has source that can be selected.
+		return firstAvailableStackFrame ?? (this.session.capabilities.supportsDisassembleRequest
+			? callStack.find(frame => !!frame.instructionPointerReference)
+			: undefined);
 	}
 
 	get stateLabel(): string {
@@ -659,9 +684,11 @@ export class Thread implements IThread {
 	 */
 	async fetchCallStack(levels = 20): Promise<void> {
 		if (this.stopped) {
-			const start = this.callStack.length;
-			const callStack = await this.getCallStackImpl(start, levels);
-			this.reachedEndOfCallStack = callStack.length < levels;
+			// Without supportsDelayedStackTraceLoading the adapter may not support paging, so request the whole stack at once
+			const supportsPaging = !!this.session.capabilities.supportsDelayedStackTraceLoading;
+			const start = supportsPaging ? this.callStack.length : 0;
+			const callStack = await this.getCallStackImpl(start, supportsPaging ? levels : undefined);
+			this.reachedEndOfCallStack = !supportsPaging || callStack.length < levels;
 			if (start < this.callStack.length) {
 				// Set the stack frames for exact position we requested. To make sure no concurrent requests create duplicate stack frames #30660
 				this.callStack.splice(start, this.callStack.length - start);
@@ -673,7 +700,7 @@ export class Thread implements IThread {
 		}
 	}
 
-	private async getCallStackImpl(startFrame: number, levels: number): Promise<IStackFrame[]> {
+	private async getCallStackImpl(startFrame: number, levels: number | undefined): Promise<IStackFrame[]> {
 		try {
 			const tokenSource = new CancellationTokenSource();
 			this.callStackCancellationTokens.push(tokenSource);
@@ -997,7 +1024,7 @@ export interface IBreakpointOptions extends IBaseBreakpointOptions {
 
 export class Breakpoint extends BaseBreakpoint implements IBreakpoint {
 	private sessionsDidTrigger?: Set<string>;
-	private readonly _uri: uri;
+	private _uri: uri;
 	private _adapterData: unknown;
 	private _lineNumber: number;
 	private _column: number | undefined;
@@ -1031,6 +1058,10 @@ export class Breakpoint extends BaseBreakpoint implements IBreakpoint {
 
 	get originalUri() {
 		return this._uri;
+	}
+
+	move(uri: uri): void {
+		this._uri = uri;
 	}
 
 	get lineNumber(): number {
@@ -1698,13 +1729,12 @@ export class DebugModel extends Disposable implements IDebugModel {
 
 	getBreakpoints(filter?: { uri?: uri; originalUri?: uri; lineNumber?: number; column?: number; enabledOnly?: boolean; triggeredOnly?: boolean }): IBreakpoint[] {
 		if (filter) {
-			const uriStr = filter.uri?.toString();
-			const originalUriStr = filter.originalUri?.toString();
+			const extUri = this.uriIdentityService.extUri;
 			return this.breakpoints.filter(bp => {
-				if (uriStr && bp.uri.toString() !== uriStr) {
+				if (filter.uri && !extUri.isEqual(bp.uri, filter.uri)) {
 					return false;
 				}
-				if (originalUriStr && bp.originalUri.toString() !== originalUriStr) {
+				if (filter.originalUri && !extUri.isEqual(bp.originalUri, filter.originalUri)) {
 					return false;
 				}
 				if (filter.lineNumber && bp.lineNumber !== filter.lineNumber) {
@@ -1802,6 +1832,7 @@ export class DebugModel extends Disposable implements IDebugModel {
 	}
 
 	addBreakpoints(uri: uri, rawData: IBreakpointData[], fireEvent = true): IBreakpoint[] {
+		uri = this.uriIdentityService.asCanonicalUri(uri);
 		const newBreakpoints = rawData.map(rawBp => {
 			return new Breakpoint({
 				uri,
@@ -1819,10 +1850,10 @@ export class DebugModel extends Disposable implements IDebugModel {
 		});
 		this.breakpoints = this.breakpoints.concat(newBreakpoints);
 		this.breakpointsActivated = true;
-		this.sortAndDeDup();
+		const removed = this.sortAndDeDup();
 
 		if (fireEvent) {
-			this._onDidChangeBreakpoints.fire({ added: newBreakpoints, sessionOnly: false });
+			this._onDidChangeBreakpoints.fire({ added: newBreakpoints.filter(bp => !removed.includes(bp)), removed: removed.length ? removed : undefined, sessionOnly: false });
 		}
 
 		return newBreakpoints;
@@ -1833,8 +1864,37 @@ export class DebugModel extends Disposable implements IDebugModel {
 		this._onDidChangeBreakpoints.fire({ removed: toRemove, sessionOnly: false });
 	}
 
+	/**
+	 * Moves breakpoints at or below `source` to the corresponding location below `target`.
+	 */
+	moveBreakpoints(source: uri, target: uri): void {
+		const extUri = this.uriIdentityService.extUri;
+		if (extUri.isEqual(source, target)) {
+			return;
+		}
+
+		const before = [...this.breakpoints];
+		const moved = before.filter(bp => extUri.isEqualOrParent(bp.originalUri, source));
+		if (!moved.length) {
+			return;
+		}
+
+		const movedSet = new Set(moved);
+		this.breakpoints = [...moved, ...before.filter(bp => !movedSet.has(bp))];
+		const sourcePathSegments = source.path.split('/').filter(Boolean);
+		for (const breakpoint of moved) {
+			const relativeSource = source.scheme === Schemas.file
+				? source.with({ path: `/${breakpoint.originalUri.path.split('/').filter(Boolean).slice(0, sourcePathSegments.length).join('/')}` })
+				: source;
+			const relativePath = extUri.relativePath(relativeSource, breakpoint.originalUri)!;
+			breakpoint.move(extUri.joinPath(target, relativePath));
+		}
+		const removed = this.sortAndDeDup();
+		this._onDidChangeBreakpoints.fire({ changed: moved.filter(bp => !removed.includes(bp)), removed: removed.length ? removed : undefined, sessionOnly: false });
+	}
+
 	updateBreakpoints(data: Map<string, IBreakpointUpdateData>): void {
-		const updated: IBreakpoint[] = [];
+		const updated: Breakpoint[] = [];
 		this.breakpoints.forEach(bp => {
 			const bpData = data.get(bp.getId());
 			if (bpData) {
@@ -1842,8 +1902,8 @@ export class DebugModel extends Disposable implements IDebugModel {
 				updated.push(bp);
 			}
 		});
-		this.sortAndDeDup();
-		this._onDidChangeBreakpoints.fire({ changed: updated, sessionOnly: false });
+		const removed = this.sortAndDeDup();
+		this._onDidChangeBreakpoints.fire({ changed: updated.filter(bp => !removed.includes(bp)), removed: removed.length ? removed : undefined, sessionOnly: false });
 	}
 
 	setBreakpointSessionData(sessionId: string, capabilites: DebugProtocol.Capabilities, data: Map<string, DebugProtocol.Breakpoint> | undefined): void {
@@ -1942,8 +2002,12 @@ export class DebugModel extends Disposable implements IDebugModel {
 		}
 	}
 
-	private sortAndDeDup(): void {
-		this.breakpoints = this.breakpoints.sort((first, second) => {
+	/**
+	 * Sorts breakpoints and removes duplicates at the same location.
+	 * @returns the breakpoints that were removed as duplicates
+	 */
+	private sortAndDeDup(): Breakpoint[] {
+		const before = this.breakpoints.sort((first, second) => {
 			if (first.uri.toString() !== second.uri.toString()) {
 				return resources.basenameOrAuthority(first.uri).localeCompare(resources.basenameOrAuthority(second.uri));
 			}
@@ -1956,7 +2020,9 @@ export class DebugModel extends Disposable implements IDebugModel {
 
 			return first.lineNumber - second.lineNumber;
 		});
-		this.breakpoints = distinct(this.breakpoints, bp => `${bp.uri.toString()}:${bp.lineNumber}:${bp.column}`);
+		this.breakpoints = distinct(before, bp => `${bp.uri.toString()}:${bp.lineNumber}:${bp.column}`);
+		const kept = new Set(this.breakpoints);
+		return before.filter(bp => !kept.has(bp));
 	}
 
 	setEnablement(element: IEnablement, enable: boolean): void {

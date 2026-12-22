@@ -37,6 +37,7 @@ import { AhpJsonlLogger } from '../common/ahpJsonlLogger.js';
 import { AGENT_HOST_CLIENT_COMMANDS_CHANNEL, AgentHostClientCommandsChannel } from '../common/agentHostClientCommandsChannel.js';
 import { AGENT_HOST_CLIENT_BYOK_LM_CHANNEL, AgentHostClientByokLmChannel, NullAgentHostClientByokLmChannel } from '../common/agentHostClientByokLmChannel.js';
 import { AgentHostClientType, getAgentHostClientType } from '../common/agentHostClientInfo.js';
+import { IAgentHostEnablementService } from '../common/agentHostEnablementService.js';
 import { newAgentHostSessionUri } from '../common/agentHostSessionIdentity.js';
 import { AGENT_HOST_CLIENT_PROXY_CHANNEL, AgentHostClientProxyChannel } from '../common/agentHostClientProxyChannel.js';
 import { LOCAL_AGENT_HOST_RESOURCE_IDENTITY } from '../common/agentHostResourceService.js';
@@ -100,6 +101,7 @@ import {
 	readAgentHostOTelPolicySettings,
 	type IAgentHostDebugLogsChunk,
 	type IAgentImportSessionOptions,
+	type IAgentModelResponseParams,
 } from '../common/agentService.js';
 import type { AgentChatMoveDestination } from '../common/agentHostChatMove.js';
 import type { IRemoteWatchHandle } from '../common/agentHostFileSystemProvider.js';
@@ -110,9 +112,10 @@ import { NonReconnectableTransportError } from '../common/state/sessionTransport
 import type { IRemoteAgentHostReconnectPolicy } from '../common/reconnectPolicy.js';
 import type { InvokeChangesetOperationParams, InvokeChangesetOperationResult } from '../common/state/protocol/channels-changeset/commands.js';
 import type { FetchAutomationRunsParams, FetchAutomationRunsResult, ListAutomationTriggerDefinitionsParams, ListAutomationTriggerDefinitionsResult, RunAutomationParams, RunAutomationResult } from '../common/state/protocol/channels-automation/commands.js';
+import type { CreateSearchParams, CreateSearchResult } from '../common/state/protocol/channels-search/commands.js';
 import type { CreateResourceWatchParams, CreateResourceWatchResult, ResourceCopyParams, ResourceCopyResult, ResourceDeleteParams, ResourceDeleteResult, ResourceListResult, ResourceMkdirParams, ResourceMkdirResult, ResourceMoveParams, ResourceMoveResult, ResourceReadResult, ResourceResolveParams, ResourceResolveResult, ResourceWriteParams, ResourceWriteResult } from '../common/state/sessionProtocol.js';
 import type { ActionEnvelope, ChatAction, ClientAnnotationsAction, ClientAutomationAction, ClientAutomationRunAction, ClientChangesetAction, ClientModelSourceAction, INotification, IRootConfigChangedAction, SessionAction, TerminalAction } from '../common/state/sessionActions.js';
-import { readSessionMultiRootMetadata, type ComponentToState, type RootState, type StateComponents } from '../common/state/sessionState.js';
+import { readSessionMultiRootMetadata, type ComponentToState, type ModelResponseState, type RootState, type StateComponents } from '../common/state/sessionState.js';
 
 const LOG_PREFIX = '[AgentHost:renderer]';
 
@@ -300,6 +303,7 @@ export class LocalAgentHostServiceClient extends Disposable implements IAgentHos
 		private readonly _otelPolicyReadiness: IAgentHostOTelPolicyReadiness,
 		private readonly _sendOTelPolicy: (policy: IAgentHostOTelSettings, ready: boolean) => void = (policy, ready) => ipcRenderer.send(AgentHostOTelPolicyIpcChannel, policy, ready),
 		@ILogService private readonly _logService: ILogService,
+		@IAgentHostEnablementService private readonly _enablementService: IAgentHostEnablementService,
 		@IConfigurationService private readonly _configurationService: IConfigurationService,
 		@IEnvironmentService environmentService: IEnvironmentService,
 		@IInstantiationService private readonly _instantiationService: IInstantiationService,
@@ -381,6 +385,11 @@ export class LocalAgentHostServiceClient extends Disposable implements IAgentHos
 	}
 
 	startAgentHost(): void {
+		if (!this._enablementService.enabled.get()) {
+			this._logService.debug(`${LOG_PREFIX} Not starting the agent host because it is disabled.`);
+			return;
+		}
+
 		if (!this._protocolClient) {
 			mark('code/agentHost/willStart');
 			this._startupTelemetry = this._register(this._instantiationService.createInstance(
@@ -528,6 +537,10 @@ export class LocalAgentHostServiceClient extends Disposable implements IAgentHos
 		return this._requireClient().openTcpConnection(target);
 	}
 
+	createModelResponse(params: IAgentModelResponseParams, token: CancellationToken, onDidChange?: (state: ModelResponseState) => void): Promise<ModelResponseState> {
+		return this._requireClient().createModelResponse(params, token, onDidChange);
+	}
+
 	setAuthenticationPending(pending: boolean): void {
 		if (this._authenticationSettled) {
 			return;
@@ -565,6 +578,14 @@ export class LocalAgentHostServiceClient extends Disposable implements IAgentHos
 
 	unsubscribe(resource: URI): void {
 		this._protocolClient?.unsubscribe(resource);
+	}
+
+	subscribeConnectionChannel(channel: string) {
+		return this._requireClient().subscribeConnectionChannel(channel);
+	}
+
+	createSearch(params: CreateSearchParams): Promise<CreateSearchResult> {
+		return this._requireClient().createSearch(params);
 	}
 
 	getActiveSubscriptions(): readonly IActiveSubscriptionInfo[] {
@@ -803,6 +824,7 @@ export class LocalAgentHostServiceClient extends Disposable implements IAgentHos
 	}
 
 	private async _getPluginManagementClient(catalog = false): Promise<AgentHostProtocolClient> {
+		this._throwIfDisabled();
 		this.startAgentHost();
 		const client = this._requireClient();
 		while (client.connectionState !== AgentHostClientState.Connected) {
@@ -836,6 +858,8 @@ export class LocalAgentHostServiceClient extends Disposable implements IAgentHos
 		const client = await this._getPluginManagementClient();
 		return client.setPluginEnabled!(provider, plugin, enabled, scope, session, chat);
 	}
+
+	get setSessionMcpServerEnabled() { return this._protocolClient?.setSessionMcpServerEnabled; }
 
 	listAgentExtensions(session?: URI, chat?: URI): Promise<IAgentExtensionInventory> {
 		return this._getManagementService().listAgentExtensions(session, chat);
@@ -1091,8 +1115,15 @@ export class LocalAgentHostServiceClient extends Disposable implements IAgentHos
 	}
 
 	async restartAgentHost(): Promise<void> {
+		this._throwIfDisabled();
 		this._forwardOTelPolicy();
 		ipcRenderer.send(AgentHostRestartIpcChannel);
+	}
+
+	private _throwIfDisabled(): void {
+		if (!this._enablementService.enabled.get()) {
+			throw new Error(localize('localAgentHostDisabled', "The local agent host is disabled."));
+		}
 	}
 
 	startWebSocketServer(): Promise<IAgentHostSocketInfo> {

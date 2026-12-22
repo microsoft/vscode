@@ -22,6 +22,7 @@ import { ActionsClient } from '../../common/core/actionsClient.js';
 import { ChecksClient } from '../../common/core/checksClient.js';
 import { CoreClient } from '../../common/core/coreClient.js';
 import { IssuesClient } from '../../common/core/issuesClient.js';
+import { OrganizationsClient } from '../../common/core/organizationsClient.js';
 import { PullRequestsClient } from '../../common/core/pullRequestsClient.js';
 import { RepositoriesClient } from '../../common/core/repositoriesClient.js';
 import { ReviewsClient } from '../../common/core/reviewsClient.js';
@@ -835,6 +836,68 @@ suite('LocalApiRequestProvider', () => {
 			const client = new UsersClient(new CoreClient(provider, provider));
 			await assert.rejects(client.listEmails(controller.token, { maxPages: 3, pageLimitBehavior: 'returnPartial' }), isCancellationError);
 			assert.strictEqual(calls, 2);
+		});
+
+		test('collects Copilot seat status across organization pages without summing totals', async () => {
+			const first = { id: 1, login: 'one', name: 'One', copilot_seat_status: 'denied', requested_at: '2026-12-04T20:00:00Z' };
+			const second = { id: 2, login: 'two', name: 'Two', copilot_seat_status: 'requestable', requested_at: null };
+			const provider = authenticated(async input => {
+				const url = new URL(String(input));
+				assert.strictEqual(url.pathname, '/user/copilot/seat_requests');
+				return url.searchParams.has('page')
+					? Response.json({ total_count: 2, organizations: [second] })
+					: Response.json({ total_count: 2, organizations: [first] }, { headers: { link: '<?page=2>; rel="next"' } });
+			});
+			const client = new OrganizationsClient(new CoreClient(provider, provider));
+			assert.deepStrictEqual(await client.listCopilotSeatRequests(cancellationToken(), { maxPages: 2 }), {
+				total_count: 2, organizations: [first, second],
+			});
+		});
+
+		test('leaves retries of failed seat checks to the caller', async () => {
+			let calls = 0;
+			const provider = authenticated(async () => {
+				calls++;
+				return new Response(null, { status: 503 });
+			});
+			const client = new OrganizationsClient(new CoreClient(provider, provider));
+			await assert.rejects(client.listCopilotSeatRequests(cancellationToken(), { maxPages: 10 }), { statusCode: 503 });
+			assert.strictEqual(calls, 1);
+		});
+
+		test('submits a Copilot seat request once, accepting a pending request but not a refusal', async () => {
+			const calls: object[] = [];
+			const provider = authenticated(async (input, init) => {
+				calls.push({ path: new URL(String(input)).pathname, method: init?.method, body: init?.body });
+				return Response.json({}, { status: [201, 303, 422][calls.length - 1] });
+			});
+			const client = new OrganizationsClient(new CoreClient(provider, provider));
+			const submit = () => client.requestCopilotSeat('octo-org', cancellationToken());
+			assert.deepStrictEqual([await submit(), await submit()], ['created', 'alreadyPending']);
+			await assert.rejects(submit(), { statusCode: 422 });
+			assert.deepStrictEqual(calls, Array(3).fill({ path: '/orgs/octo-org/copilot/seat_requests', method: 'POST', body: '{"source":"vscode"}' }));
+		});
+
+		test('surfaces an opaque seat request redirect for reconciliation without resending the POST', async () => {
+			const methods: (string | undefined)[] = [];
+			const provider = authenticated(async (_input, init) => {
+				methods.push(init?.method);
+				return Object.defineProperty(Response.error(), 'type', { value: 'opaqueredirect' });
+			});
+			const client = new OrganizationsClient(new CoreClient(provider, provider));
+			await assert.rejects(client.requestCopilotSeat('octo-org', cancellationToken()), error => error instanceof GitHubRequestError && error.statusCode === 0);
+			assert.deepStrictEqual(methods, ['POST']);
+		});
+
+		test('does not replay a seat request at a redirect target', async () => {
+			const paths: string[] = [];
+			const provider = authenticated(async input => {
+				paths.push(new URL(String(input)).pathname);
+				return paths.length === 1 ? Response.redirect('https://api.github.com/orgs/other/copilot/seat_requests', 307) : new Response(null, { status: 201 });
+			});
+			const client = new OrganizationsClient(new CoreClient(provider, provider));
+			await assert.rejects(client.requestCopilotSeat('octo-org', cancellationToken()));
+			assert.deepStrictEqual(paths, ['/orgs/octo-org/copilot/seat_requests']);
 		});
 
 		test('merges search items without summing totals or losing incomplete-result flags', async () => {

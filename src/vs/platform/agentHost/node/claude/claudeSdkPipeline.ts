@@ -179,6 +179,7 @@ export class ClaudeSdkPipeline extends Disposable {
 	private _bindWarmQuery(): Query {
 		const query = this._warm.query(this._queue.iterable);
 		this._query = query;
+		this._router.resumeEditObservation();
 		return query;
 	}
 
@@ -297,6 +298,15 @@ export class ClaudeSdkPipeline extends Disposable {
 	get hasActiveTurn(): boolean { return !this._queue.isEmpty; }
 
 	/**
+	 * Record a workbench result for a client tool call of the running turn.
+	 * Returns `false` when the turn was aborted or crashed, or when the call
+	 * is unknown or its result was already accepted.
+	 */
+	acceptClientToolResult(toolUseId: string): boolean {
+		return !this._needsRebind && !this.isAborted && this._router.acceptClientToolResult(toolUseId);
+	}
+
+	/**
 	 * Abort the live SDK subprocess and **await its actual exit**.
 	 *
 	 * `WarmQuery[Symbol.asyncDispose]()` calls the query's `close()`, which
@@ -310,12 +320,17 @@ export class ClaudeSdkPipeline extends Disposable {
 	 */
 	async shutdownAndWait(): Promise<void> {
 		this._abortController.abort();
+		await this._router.stopEditObservation();
 		try {
 			await this._warm[Symbol.asyncDispose]();
 			await this._query?.return(undefined);
 		} catch (err) {
 			this._logService.warn(`[ClaudeSdkPipeline:${this.sessionId}] shutdownAndWait: teardown failed`, err);
 		}
+	}
+
+	pruneTurnsAfter(database: ISessionDatabase, turnId: string): Promise<void> {
+		return this._router.pruneTurnsAfter(database, turnId);
 	}
 
 	/**

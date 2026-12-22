@@ -16,8 +16,8 @@ import { ResourceMap, ResourceSet } from '../../../../../../base/common/map.js';
 import { extUriBiasedIgnorePathCase } from '../../../../../../base/common/resources.js';
 import { URI } from '../../../../../../base/common/uri.js';
 import { hasKey } from '../../../../../../base/common/types.js';
-import { constObservable, observableValue, autorun, type IObservable } from '../../../../../../base/common/observable.js';
-import { mock } from '../../../../../../base/test/common/mock.js';
+import { constObservable, observableFromEvent, observableValue, autorun, type IObservable } from '../../../../../../base/common/observable.js';
+import { mock, upcastPartial } from '../../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
 import { runWithFakedTimers } from '../../../../../../base/test/common/timeTravelScheduler.js';
 import { ILogService, NullLogService } from '../../../../../../platform/log/common/log.js';
@@ -60,6 +60,7 @@ import { RunTestTool, TestFailureTool } from '../../../../testing/common/testing
 import { ITestResult } from '../../../../testing/common/testResult.js';
 import { IConfigurationResolverService } from '../../../../../services/configurationResolver/common/configurationResolver.js';
 import { IWorkbenchEnvironmentService } from '../../../../../services/environment/common/environmentService.js';
+import { IExtensionService } from '../../../../../services/extensions/common/extensions.js';
 import { CHAT_SUBAGENT_RESOURCE_QUERY_PARAM } from '../../../../../../platform/agentHost/common/agentHostSessionIdentity.js';
 import { AgentHostSessionHandler, toolDataToDefinition, toolResultToProtocol, UNOBSERVED_CLIENT_TOOL_GRACE_MS } from '../../../browser/agentSessions/agentHost/agentHostSessionHandler.js';
 import { COPILOT_AGENT_HOST_ONLY_TOOL_TAG } from '../../../browser/agentSessions/agentHost/agentHostToolUtils.js';
@@ -246,8 +247,9 @@ suite('AgentHostClientTools', () => {
 			isServerAllowed: () => true,
 			getServerPolicyVariableValues: () => [],
 		});
+		instantiationService.stub(IExtensionService, upcastPartial<IExtensionService>({ extensions: [] }));
 		instantiationService.stub(IAgentHostClientCustomizationsService, instantiationService.createInstance(AgentHostClientCustomizationsService));
-		const service = disposables.add(instantiationService.createInstance(AgentHostActiveClientService));
+		const service = disposables.add(instantiationService.createInstance(AgentHostActiveClientService, undefined));
 		return { service, promptListings, getFullReferenceNameSnapshots: () => fullReferenceNameSnapshots };
 	}
 
@@ -987,7 +989,7 @@ suite('AgentHostClientTools', () => {
 
 	suite('client tools registration', () => {
 
-		function createMockToolsService(disposables: DisposableStore, tools: IToolData[], options?: { requireConfirmation?: boolean; throwBeforeConfirmation?: Error; invokeResult?: DeferredPromise<IToolResult> }) {
+		function createMockToolsService(disposables: DisposableStore, tools: IToolData[], options?: { requireConfirmation?: boolean; throwBeforeConfirmation?: Error; invokeResult?: DeferredPromise<IToolResult>; toolSets?: readonly IToolSet[] }) {
 			const onDidChangeTools = disposables.add(new Emitter<void>());
 			const pendingToolCalls = new Map<string, ChatToolInvocation>();
 			const begunToolCalls: ChatToolInvocation[] = [];
@@ -999,7 +1001,7 @@ suite('AgentHostClientTools', () => {
 			return {
 				onDidChangeTools: onDidChangeTools.event,
 				getToolByName: (name: string) => tools.find(t => !t.sessionResource && t.toolReferenceName === name),
-				observeTools: () => observableValue('tools', tools.filter(t => !t.sessionResource)),
+				observeTools: () => observableFromEvent(onDidChangeTools.event, () => tools.filter(t => !t.sessionResource)),
 				registerToolData: () => toDisposable(() => { }),
 				registerToolImplementation: () => toDisposable(() => { }),
 				registerTool: () => toDisposable(() => { }),
@@ -1096,8 +1098,9 @@ suite('AgentHostClientTools', () => {
 				},
 				updateToolStream: async () => { },
 				cancelToolCallsForRequest: () => { },
-				flushToolUpdates: () => { },
-				toolSets: observableValue('sets', []),
+				// Delivers a debounced registration that the test did not announce with `fireOnDidChangeTools`.
+				flushToolUpdates: () => onDidChangeTools.fire(),
+				toolSets: constObservable(options?.toolSets ?? []),
 				getToolSetsForModel: () => [],
 				getToolSet: () => undefined,
 				getToolSetByName: () => undefined,
@@ -1282,8 +1285,9 @@ suite('AgentHostClientTools', () => {
 		function createHandlerWithMocks(
 			disposables: DisposableStore,
 			tools: IToolData[],
-			toolServiceOptions?: { requireConfirmation?: boolean; throwBeforeConfirmation?: Error; invokeResult?: DeferredPromise<IToolResult> },
+			toolServiceOptions?: { requireConfirmation?: boolean; throwBeforeConfirmation?: Error; invokeResult?: DeferredPromise<IToolResult>; toolSets?: readonly IToolSet[] },
 			sessionType: string = AGENT_HOST_COPILOT_CLI_SESSION_TYPE,
+			startupToolsRegistered?: Promise<void>,
 		) {
 			const instantiationService = disposables.add(new TestInstantiationService());
 			const connection = new MockAgentHostConnection();
@@ -1463,8 +1467,9 @@ suite('AgentHostClientTools', () => {
 				isServerAllowed: () => true,
 				getServerPolicyVariableValues: () => [],
 			});
+			instantiationService.stub(IExtensionService, upcastPartial<IExtensionService>({ extensions: [] }));
 			instantiationService.stub(IAgentHostClientCustomizationsService, instantiationService.createInstance(AgentHostClientCustomizationsService));
-			const activeClientService = disposables.add(instantiationService.createInstance(AgentHostActiveClientService));
+			const activeClientService = disposables.add(instantiationService.createInstance(AgentHostActiveClientService, startupToolsRegistered));
 			instantiationService.stub(IAgentHostActiveClientService, activeClientService);
 			const appTools = observableValue<readonly ToolDefinition[]>('appTools', []);
 			const appToolsBySession = new ResourceMap<Map<string, IToolData>>();
@@ -1724,6 +1729,48 @@ suite('AgentHostClientTools', () => {
 				],
 				invoked: [testRunTaskTool.id, baseTool.id],
 			});
+		});
+
+		suite('tools registered after startup', () => {
+			const lateTool: IToolData = { ...testRunTaskTool, id: 'test.lateTool', toolReferenceName: 'lateTool', displayName: 'Late Tool' };
+			const lateToolSet = new class extends mock<IToolSet>() {
+				override readonly id = 'late';
+				override readonly deprecated = false;
+				override getTools(): Iterable<IToolData> { return [lateTool]; }
+			};
+
+			async function prepareTurn(startupToolsRegistered: Promise<void>, beforeStartupToolsRegistered: (tools: IToolData[]) => Promise<void>) {
+				const tools: IToolData[] = [];
+				const { handler, connection } = createHandlerWithMocks(disposables, tools, { toolSets: [lateToolSet] }, undefined, startupToolsRegistered);
+				const chat = disposables.add(await handler.provideChatSessionContent(URI.parse('agent-host-copilot:/session-1'), CancellationToken.None));
+				assert.ok(chat.prepareForClientTools);
+				const preparingAt = Date.now();
+				const prepared = chat.prepareForClientTools(CancellationToken.None);
+				await beforeStartupToolsRegistered(tools);
+				await prepared;
+				return {
+					published: connection.dispatchedActions.flatMap(({ action }) => action.type === ActionType.SessionActiveClientSet
+						? [action.activeClient.tools.map(tool => tool.name)]
+						: []),
+					waitedMs: Date.now() - preparingAt,
+				};
+			}
+
+			test('a turn started before startup tools are registered publishes them', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+				const startupToolsRegistered = new DeferredPromise<void>();
+				const result = await prepareTurn(startupToolsRegistered.p, async tools => {
+					await timeout(1_000);
+					// Registration announces the change only after a debounce.
+					tools.push(lateTool);
+					startupToolsRegistered.complete();
+				});
+				assert.deepStrictEqual(result, { published: [['lateTool']], waitedMs: 1_000 });
+			}));
+
+			test('a turn stops waiting for startup tools after a bounded time', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+				const result = await prepareTurn(new Promise<void>(() => { }), async () => { });
+				assert.deepStrictEqual(result, { published: [[]], waitedMs: 5_000 });
+			}));
 		});
 
 		for (const disabled of [false, true]) {
@@ -2342,6 +2389,243 @@ suite('AgentHostClientTools', () => {
 				meta: { futureMetadata: { preserve: true } },
 			});
 		});
+
+		async function provideSessionWithPendingToolSearchConfirmation(handler: AgentHostSessionHandler, connection: MockAgentHostConnection): Promise<URI> {
+			const sessionResource = URI.parse('agent-host-copilot:/session-1');
+			const backendSession = AgentSession.uri('copilot', 'session-1').toString();
+			const chatURI = URI.parse(buildDefaultChatUri(backendSession));
+			const pendingCall = {
+				toolCallId: 'tool-search-call-1',
+				invocationMessage: 'Search Tools',
+				toolInput: '{"query":"calculator"}',
+				confirmationTitle: 'Allow Search Tools?',
+				options: [
+					{ id: 'allow-once', label: 'Allow Once', kind: ConfirmationOptionKind.Approve },
+					{ id: 'skip', label: 'Skip', kind: ConfirmationOptionKind.Deny },
+				],
+				_meta: { 'vscode.assistedApprovalFeedbackAccepted': true },
+			};
+
+			connection.applySessionAction(chatURI, chatTurnStarted('turn-1', 'find a calculator', '2025-01-01T00:00:00.000Z'));
+			connection.applySessionAction(chatURI, {
+				type: ActionType.ChatToolCallStart,
+				turnId: 'turn-1',
+				toolCallId: 'tool-search-call-1',
+				toolName: RUNTIME_TOOL_SEARCH_TOOL_NAME,
+				displayName: 'Search Tools',
+				contributor: { kind: ToolCallContributorKind.Client, clientId: connection.clientId },
+			} as ChatAction);
+			connection.applySessionAction(chatURI, { type: ActionType.ChatToolCallReady, turnId: 'turn-1', ...pendingCall } as ChatAction);
+
+			await handler.provideChatSessionContent(sessionResource, CancellationToken.None);
+			connection.applySessionAction(AgentSession.uri('copilot', 'session-1'), {
+				type: ActionType.SessionInputNeededSet,
+				request: {
+					id: 'confirmation-tool-search-call-1',
+					kind: SessionInputRequestKind.ToolConfirmation,
+					chat: chatURI.toString(),
+					turnId: 'turn-1',
+					toolCall: {
+						...pendingCall,
+						status: ToolCallStatus.PendingConfirmation,
+						toolName: RUNTIME_TOOL_SEARCH_TOOL_NAME,
+						displayName: 'Search Tools',
+						contributor: { kind: ToolCallContributorKind.Client, clientId: connection.clientId },
+					},
+				},
+			});
+			await timeout(0);
+			await timeout(0);
+			return chatURI;
+		}
+
+		function getToolSearchConfirmationAndCompletionActions(connection: MockAgentHostConnection) {
+			return connection.dispatchedActions.flatMap((entry): { type: ActionType; approved?: boolean; decisionSource?: string; userFeedback?: string; success?: boolean }[] => {
+				const action = entry.action;
+				if (action.type === ActionType.ChatToolCallConfirmed && action.toolCallId === 'tool-search-call-1') {
+					const { decisionSource, userFeedback } = readAgentPermissionResponseMeta(action);
+					return [{ type: action.type, approved: action.approved, decisionSource, ...(userFeedback ? { userFeedback } : {}) }];
+				}
+				if (action.type === ActionType.ChatToolCallComplete && action.toolCallId === 'tool-search-call-1') {
+					return [{ type: action.type, success: action.result.success }];
+				}
+				return [];
+			});
+		}
+
+		test('asks to approve a tool search before it runs, then searches the candidates that follow', async () => {
+			const { handler, connection, toolsService } = createHandlerWithMocks(disposables, [testToolSearchTool]);
+			const chatURI = await provideSessionWithPendingToolSearchConfirmation(handler, connection);
+			const invocation = toolsService.begunToolCalls[0];
+			const beforeApproval = {
+				state: invocation?.state.get().type,
+				title: invocation?.confirmationMessages?.title,
+				offersFeedback: !!invocation?.confirmationMessages?.feedback,
+				invocations: toolsService.invokedToolCalls.length,
+			};
+
+			invocation.confirmationFeedback = 'Searching tools is fine';
+			IChatToolInvocation.confirmWith(invocation, { type: ToolConfirmKind.UserAction, selectedButton: 'allow-once', selectedButtonKind: ConfirmationOptionKind.Approve });
+			await timeout(0);
+			const afterApproval = {
+				invocations: toolsService.invokedToolCalls.length,
+				actions: getToolSearchConfirmationAndCompletionActions(connection),
+			};
+
+			const toolSearchCandidates = [{ name: 'calculator', description: 'Adds numbers' }];
+			connection.applySessionAction(AgentSession.uri('copilot', 'session-1'), { type: ActionType.SessionInputNeededRemoved, id: 'confirmation-tool-search-call-1' });
+			connection.applySessionAction(chatURI, {
+				type: ActionType.ChatToolCallReady,
+				turnId: 'turn-1',
+				toolCallId: 'tool-search-call-1',
+				invocationMessage: 'Search Tools',
+				toolInput: '{"query":"calculator"}',
+				confirmed: ToolCallConfirmationReason.NotNeeded,
+				_meta: { toolSearchCandidates },
+			} as ChatAction);
+			applyRunningClientExecution(connection, chatURI.toString(), 'turn-1', {
+				toolCallId: 'tool-search-call-1',
+				toolName: RUNTIME_TOOL_SEARCH_TOOL_NAME,
+				displayName: 'Search Tools',
+				invocationMessage: 'Search Tools',
+				toolInput: '{"query":"calculator"}',
+				_meta: { toolSearchCandidates },
+			});
+			await timeout(0);
+			await timeout(0);
+
+			assert.deepStrictEqual({
+				beforeApproval,
+				afterApproval,
+				parameters: toolsService.invokedToolCalls.map(call => call.parameters),
+				actions: getToolSearchConfirmationAndCompletionActions(connection),
+			}, {
+				beforeApproval: { state: IChatToolInvocation.StateKind.WaitingForConfirmation, title: 'Allow Search Tools?', offersFeedback: true, invocations: 0 },
+				afterApproval: {
+					invocations: 0,
+					actions: [{ type: ActionType.ChatToolCallConfirmed, approved: true, decisionSource: 'human_response', userFeedback: 'Searching tools is fine' }],
+				},
+				parameters: [{ query: 'calculator', candidateTools: toolSearchCandidates }],
+				actions: [
+					{ type: ActionType.ChatToolCallConfirmed, approved: true, decisionSource: 'human_response', userFeedback: 'Searching tools is fine' },
+					{ type: ActionType.ChatToolCallComplete, success: true },
+				],
+			});
+		});
+
+		test('settles a tool search confirmation another client approved, then runs the search', async () => {
+			const { handler, connection, toolsService } = createHandlerWithMocks(disposables, [testToolSearchTool]);
+			const chatURI = await provideSessionWithPendingToolSearchConfirmation(handler, connection);
+			const invocation = toolsService.begunToolCalls[0];
+
+			connection.applySessionAction(AgentSession.uri('copilot', 'session-1'), { type: ActionType.SessionInputNeededRemoved, id: 'confirmation-tool-search-call-1' });
+			connection.applySessionAction(chatURI, {
+				type: ActionType.ChatToolCallConfirmed,
+				turnId: 'turn-1',
+				toolCallId: 'tool-search-call-1',
+				approved: true,
+				confirmed: ToolCallConfirmationReason.UserAction,
+			});
+			await timeout(0);
+			const afterRemoteApproval = invocation?.state.get().type;
+
+			const toolSearchCandidates = [{ name: 'calculator', description: 'Adds numbers' }];
+			connection.applySessionAction(chatURI, {
+				type: ActionType.ChatToolCallReady,
+				turnId: 'turn-1',
+				toolCallId: 'tool-search-call-1',
+				invocationMessage: 'Search Tools',
+				toolInput: '{"query":"calculator"}',
+				confirmed: ToolCallConfirmationReason.UserAction,
+				_meta: { toolSearchCandidates },
+			} as ChatAction);
+			applyRunningClientExecution(connection, chatURI.toString(), 'turn-1', {
+				toolCallId: 'tool-search-call-1',
+				toolName: RUNTIME_TOOL_SEARCH_TOOL_NAME,
+				displayName: 'Search Tools',
+				invocationMessage: 'Search Tools',
+				toolInput: '{"query":"calculator"}',
+				confirmed: ToolCallConfirmationReason.UserAction,
+				_meta: { toolSearchCandidates },
+			});
+			await timeout(0);
+			await timeout(0);
+
+			assert.deepStrictEqual({
+				afterRemoteApproval,
+				finalState: invocation?.state.get().type,
+				invocations: toolsService.invokedToolCalls.length,
+				actions: getToolSearchConfirmationAndCompletionActions(connection),
+			}, {
+				afterRemoteApproval: IChatToolInvocation.StateKind.Executing,
+				finalState: IChatToolInvocation.StateKind.Completed,
+				invocations: 1,
+				actions: [{ type: ActionType.ChatToolCallComplete, success: true }],
+			});
+		});
+
+		test('reports a denied tool search confirmation with its feedback without running the search', async () => {
+			const denials: ConfirmedReason[] = [
+				{ type: ToolConfirmKind.UserAction, selectedButton: 'skip', selectedButtonKind: ConfirmationOptionKind.Deny },
+				{ type: ToolConfirmKind.Skipped, source: 'user' },
+			];
+			const results = [];
+			for (const denial of denials) {
+				const local = disposables.add(new DisposableStore());
+				const { handler, connection, toolsService } = createHandlerWithMocks(local, [testToolSearchTool]);
+				await provideSessionWithPendingToolSearchConfirmation(handler, connection);
+				const invocation = toolsService.begunToolCalls[0];
+
+				invocation.confirmationFeedback = 'Not needed';
+				IChatToolInvocation.confirmWith(invocation, denial);
+				await timeout(0);
+				results.push({
+					invocations: toolsService.invokedToolCalls.length,
+					actions: getToolSearchConfirmationAndCompletionActions(connection),
+				});
+			}
+
+			const expected = {
+				invocations: 0,
+				actions: [{ type: ActionType.ChatToolCallConfirmed, approved: false, decisionSource: 'human_response', userFeedback: 'Not needed' }],
+			};
+			assert.deepStrictEqual(results, [expected, expected]);
+		});
+
+		test('rejects a tool search confirmation no chat claims', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+			const { handler, connection, toolsService } = createHandlerWithMocks(disposables, [testToolSearchTool]);
+			const sessionResource = URI.parse('agent-host-copilot:/session-1');
+			const backendSession = AgentSession.uri('copilot', 'session-1').toString();
+			await handler.provideChatSessionContent(sessionResource, CancellationToken.None);
+
+			connection.applySessionAction(URI.parse(backendSession), {
+				type: ActionType.SessionInputNeededSet,
+				request: {
+					id: 'confirmation-tool-search-call-1',
+					kind: SessionInputRequestKind.ToolConfirmation,
+					chat: buildSubagentChatUri(backendSession, 'task-call-1'),
+					turnId: 'subagent-turn-1',
+					toolCall: {
+						status: ToolCallStatus.PendingConfirmation,
+						toolCallId: 'tool-search-call-1',
+						toolName: RUNTIME_TOOL_SEARCH_TOOL_NAME,
+						displayName: 'Search Tools',
+						invocationMessage: 'Search Tools',
+						toolInput: '{"query":"calculator"}',
+						contributor: { kind: ToolCallContributorKind.Client, clientId: connection.clientId },
+					},
+				},
+			});
+			await timeout(UNOBSERVED_CLIENT_TOOL_GRACE_MS + 1);
+
+			assert.deepStrictEqual({
+				invocations: toolsService.invokedToolCalls.length,
+				actions: getToolSearchConfirmationAndCompletionActions(connection),
+			}, {
+				invocations: 0,
+				actions: [{ type: ActionType.ChatToolCallConfirmed, approved: false, decisionSource: 'unattended_fallback' }],
+			});
+		}));
 
 		test('shows another client tool as cancellable progress without invoking or confirming it', async () => {
 			const { handler, connection, toolsService } = createHandlerWithMocks(disposables, [testRunTaskTool]);

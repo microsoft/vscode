@@ -1229,10 +1229,15 @@ export async function renderNewChatWidget(context: ComponentFixtureContext, opti
 		assert(!lastControl || Math.abs(toggleBounds.top + toggleBounds.height / 2 - lastControl.top - lastControl.height / 2) < 1,
 			'The chevron and the picker text must share the same center line.');
 		if (!phoneLayout) {
-			const horizontalPadding = parseFloat(trayStyle.getPropertyValue('--vscode-spacing-size80'));
-			assert(Math.abs(controls[0].getBoundingClientRect().left - trayBounds.left - parseFloat(trayStyle.borderLeftWidth) - horizontalPadding) < 1
-				&& Math.abs(trayBounds.right - toggleBounds.right - parseFloat(trayStyle.borderRightWidth) - horizontalPadding) < 1,
-				'The tray must leave equal design-token padding outside the first and last controls.');
+			const padding = parseFloat(trayStyle.getPropertyValue('--vscode-spacing-size80'));
+			const firstControl = controls[0].getBoundingClientRect();
+			assert([
+				firstControl.top - trayBounds.top - parseFloat(trayStyle.borderTopWidth),
+				trayBounds.bottom - firstControl.bottom,
+				firstControl.left - trayBounds.left - parseFloat(trayStyle.borderLeftWidth),
+				trayBounds.right - toggleBounds.right - parseFloat(trayStyle.borderRightWidth),
+			].every(inset => Math.abs(inset - padding) < 1),
+				'The tray must leave equal visible padding around the controls.');
 		}
 		for (const decoration of optionsTray.querySelectorAll<HTMLElement>('.sessions-chat-dropdown-chevron, .repository-config-separator')) {
 			assert(targetWindow.getComputedStyle(decoration).display === 'none', 'Tray pickers must not show separators or dropdown chevrons.');
@@ -1852,8 +1857,8 @@ export default defineThemedFixtureGroup({ path: 'sessions/chat/newWidget/' }, {
 			const model = context.container.querySelector<HTMLElement>('.model-picker-config');
 			const voice = context.container.querySelector<HTMLElement>('.chat-voice-input-mode');
 			assert(!!model && !!voice && model.checkVisibility() && voice.checkVisibility());
-			assert(voice.getBoundingClientRect().left - model.getBoundingClientRect().right === 8,
-				'The model configuration and voice control must be separated by the same 8px as a running session.');
+			assert(voice.getBoundingClientRect().left - model.getBoundingClientRect().right === 4,
+				'The model configuration and voice control must be separated by the same 4px as a running session.');
 		},
 	}),
 	NewSessionPromptPickersNarrow: defineComponentFixture({

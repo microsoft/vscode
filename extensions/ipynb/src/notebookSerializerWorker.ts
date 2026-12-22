@@ -5,15 +5,22 @@
 
 import { parentPort } from 'worker_threads';
 import { serializeNotebookToString } from './serializers';
+import { hasKey, toSerializedError, type NotebookSerializerWorkerResponse } from './common';
 import type { NotebookData } from 'vscode';
 
 
 if (parentPort) {
 	parentPort.on('message', ({ id, data }: { id: string; data: NotebookData }) => {
 		if (parentPort) {
-			const json = serializeNotebookToString(data);
-			const bytes = new TextEncoder().encode(json);
-			parentPort.postMessage({ id, data: bytes });
+			let response: NotebookSerializerWorkerResponse;
+			try {
+				const json = serializeNotebookToString(data);
+				response = { id, data: new TextEncoder().encode(json) };
+			} catch (error) {
+				response = { id, error: toSerializedError(error) };
+			}
+			const transfer = hasKey(response, { data: true }) ? [response.data.buffer] : [];
+			parentPort.postMessage(response, transfer);
 		}
 	});
 }

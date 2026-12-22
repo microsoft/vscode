@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import { DeferredPromise, timeout } from '../../../../../../../base/common/async.js';
 import { VSBuffer } from '../../../../../../../base/common/buffer.js';
 import { CancellationToken } from '../../../../../../../base/common/cancellation.js';
 import { Emitter, Event } from '../../../../../../../base/common/event.js';
@@ -23,6 +24,7 @@ import { TestInstantiationService } from '../../../../../../../platform/instanti
 import { ILogService, NullLogService } from '../../../../../../../platform/log/common/log.js';
 import { IPathService } from '../../../../../../services/path/common/pathService.js';
 import { AgentHostCustomizationHarness, findAgentHostMcpServerInstallation, IAgentHostCustomizationInstallationsOptions, IAgentHostCustomizationManagement, toMcpServer, toPluginInventory } from '../../../../browser/agentSessions/agentHost/agentHostCustomizationHarness.js';
+import { IAgentHostClientCustomizationsService } from '../../../../browser/agentSessions/agentHost/agentHostClientCustomizationsService.js';
 import { IAgentHostCustomizationService } from '../../../../browser/agentSessions/agentHost/agentHostCustomizationService.js';
 import { ICustomizationInventory } from '../../../../common/customizationHarness/customizationHarnessTypes.js';
 import { CustomizationMcpServerState } from '../../../../common/customizationHarness/customizationMcpServerOperations.js';
@@ -268,6 +270,110 @@ suite('AgentHostCustomizationHarness', () => {
 		});
 	});
 
+	test('shows the requested plugin enablement until the host has applied it to the chat', async () => {
+		const onDidChange = disposables.add(new Emitter<void>());
+		const applied = new DeferredPromise<void>();
+		let installations: IAgentPluginInstallation[] = [inheritedPlugin];
+		const management = new class extends mock<IAgentHostCustomizationManagement>() {
+			override readonly onDidChange = onDidChange.event;
+			override readonly onDidChangeMarketplaces = Event.None;
+			override async listPluginInstallations() {
+				return installations;
+			}
+			override async setPluginInstallationEnabled(_sessionResource: URI, _installation: IAgentPluginUninstallRequest, enabled: boolean | null) {
+				// The host saves the change and reports it before the chat's plugins reload.
+				installations = [{ ...inheritedPlugin, enabled: enabled ?? undefined }];
+				onDidChange.fire();
+				await applied.p;
+				installations = [{ ...inheritedPlugin, enabled: enabled ?? undefined, effectiveEnabled: enabled ?? undefined }];
+			}
+		}();
+		const instantiationService = disposables.add(new TestInstantiationService());
+		instantiationService.stub(IAgentHostCustomizationService, new class extends mock<IAgentHostCustomizationService>() {
+			override readonly onDidChangeCustomizations = Event.None;
+			override getCustomizations() {
+				return [];
+			}
+		}());
+		const harness = disposables.add(instantiationService.createInstance(AgentHostCustomizationHarness, 'agent-host-copilotcli', {
+			management,
+			capabilities: constObservable({ pluginManagement: true, catalogManagement: false }),
+			mcpConfigurationLabel: 'Copilot',
+		}));
+		const reference = harness.acquire(URI.parse('agent-host-copilotcli:/session'));
+		const plugins = reference.object.plugins.get()!;
+		await waitForState(plugins.plugins, inventory => inventory.resolved);
+		const enablement = () => plugins.plugins.get().items.map(plugin => plugin.enablement);
+
+		const change = plugins.setEnabled('docs@awesome', 'global', false);
+		// Lets the inventory reload that the host's change report started complete.
+		await timeout(0);
+		const whileApplying = enablement();
+		applied.complete();
+		await change;
+		const afterApplied = enablement();
+		reference.dispose();
+
+		assert.deepStrictEqual({ whileApplying, afterApplied }, {
+			whileApplying: [{ effective: false, global: false, workspace: null }],
+			afterApplied: [{ effective: false, global: false, workspace: null }],
+		});
+	});
+
+	test('keeps overlapping enablement changes of a plugin until the host has completed all of them, and shows what the host applied when a change fails', async () => {
+		const requests = [new DeferredPromise<void>(), new DeferredPromise<void>()];
+		let installations: IAgentPluginInstallation[] = [{ ...inheritedPlugin, repositoryEnabled: true }];
+		const management = new class extends mock<IAgentHostCustomizationManagement>() {
+			override readonly onDidChange = Event.None;
+			override readonly onDidChangeMarketplaces = Event.None;
+			override async listPluginInstallations() {
+				return installations;
+			}
+			override setPluginInstallationEnabled() {
+				return requests.shift()!.p;
+			}
+		}();
+		const instantiationService = disposables.add(new TestInstantiationService());
+		instantiationService.stub(IAgentHostCustomizationService, new class extends mock<IAgentHostCustomizationService>() {
+			override readonly onDidChangeCustomizations = Event.None;
+			override getCustomizations() {
+				return [];
+			}
+		}());
+		const harness = disposables.add(instantiationService.createInstance(AgentHostCustomizationHarness, 'agent-host-copilotcli', {
+			management,
+			capabilities: constObservable({ pluginManagement: true, catalogManagement: false }),
+			mcpConfigurationLabel: 'Copilot',
+		}));
+		const reference = harness.acquire(URI.parse('agent-host-copilotcli:/session'));
+		const plugins = reference.object.plugins.get()!;
+		await waitForState(plugins.plugins, inventory => inventory.resolved);
+		const enablement = () => plugins.plugins.get().items.map(plugin => plugin.enablement);
+		const [removeOverride, disable] = requests;
+
+		// Removes the workspace override, then disables the plugin globally before the host has applied the first change.
+		const removingOverride = plugins.setEnabled('docs@awesome', 'workspace', null);
+		const disabling = plugins.setEnabled('docs@awesome', 'global', false);
+		const whileApplying = enablement();
+		// The host completes the global change first, while the chat still has the workspace override.
+		installations = [{ ...inheritedPlugin, enabled: false, repositoryEnabled: true }];
+		disable.complete();
+		await disabling;
+		const afterGlobalChange = enablement();
+		// The chat applied the workspace change, but reloading another chat failed.
+		installations = [{ ...inheritedPlugin, enabled: false, effectiveEnabled: false, repositoryEnabled: null }];
+		removeOverride.error(new Error('Could not reload plugins in all active chats'));
+		await assert.rejects(removingOverride);
+		const afterFailure = enablement();
+		reference.dispose();
+
+		assert.deepStrictEqual({ whileApplying, afterGlobalChange, afterFailure }, {
+			whileApplying: [{ effective: false, global: false, workspace: null }],
+			afterGlobalChange: [{ effective: false, global: false, workspace: null }],
+			afterFailure: [{ effective: false, global: false, workspace: null }],
+		});
+	});
+
 	test('installs a marketplace plugin by its plugin spec and resolves with it as the installed plugin\'s ID', async () => {
 		const installs: string[] = [];
 		const management = new class extends mock<IAgentHostCustomizationManagement>() {
@@ -415,7 +521,7 @@ suite('AgentHostCustomizationHarness', () => {
 			override readonly state = { kind: McpServerStatus.Error as const, error: { errorType: 'spawn', message: 'Failed to start.' } };
 		}();
 
-		assert.deepStrictEqual(toMcpServer(server, false), {
+		assert.deepStrictEqual(toMcpServer(server), {
 			id: 'server-id',
 			label: 'Server',
 			scope: 'workspace',
@@ -439,6 +545,7 @@ suite('AgentHostCustomizationHarness', () => {
 			override readonly state = { kind: McpServerStatus.Ready as const };
 		}();
 		const instantiationService = disposables.add(new TestInstantiationService());
+		instantiationService.stub(IAgentHostClientCustomizationsService, new class extends mock<IAgentHostClientCustomizationsService>() { }());
 		instantiationService.stub(IAgentHostCustomizationService, new class extends mock<IAgentHostCustomizationService>() {
 			override readonly onDidChangeCustomizations = changed.event;
 			override async whenCustomizationsReady() {
@@ -451,6 +558,9 @@ suite('AgentHostCustomizationHarness', () => {
 				return undefined;
 			}
 			override getWorkingDirectories() {
+				return [];
+			}
+			override getClientWorkingDirectoryUris() {
 				return [];
 			}
 			override setCustomizationEnablement(_sessionResource: URI, _customizationId: string, _currentEnablement: unknown, kind: CustomizationEnablementKind, enabled: boolean | null) {
@@ -481,6 +591,112 @@ suite('AgentHostCustomizationHarness', () => {
 			unavailable: false,
 			ready: [undefined, ['server-id']],
 			enablementCalls: [[CustomizationEnablementKind.Session, false]],
+		});
+	});
+
+	test('reports where an agent host MCP server applies and who supplies it, with what the catalog and the client know about it', () => {
+		const server = (overrides: Partial<IAgentHostMcpServer>): IAgentHostMcpServer => Object.assign(new class extends mock<IAgentHostMcpServer>() {
+			override readonly id = 'server-id';
+			override readonly name = 'server';
+			override readonly enabled = true;
+			override readonly status = McpServerStatus.Ready;
+			override readonly state = { kind: McpServerStatus.Ready as const };
+		}(), overrides);
+		const unreported = server({ sourceUri: URI.file('/workspace/.mcp.json') });
+		const installation = new class extends mock<IRecordedCustomizationMarketplaceResource>() {
+			override readonly resource = new class extends mock<ICustomizationMarketplaceResource>() {
+				override readonly displayName = 'Fetch';
+				override readonly icon = URI.parse('https://example.com/fetch.png');
+			}();
+		}();
+		const summarize = (mcpServer: ReturnType<typeof toMcpServer>) => ({
+			label: mcpServer.label,
+			scope: mcpServer.scope,
+			...(mcpServer.supplier ? { supplier: mcpServer.supplier } : {}),
+			...(mcpServer.pluginId ? { pluginId: mcpServer.pluginId } : {}),
+			...(mcpServer.definitionUri ? { definitionUri: mcpServer.definitionUri.path } : {}),
+			...(mcpServer.icon ? { icon: mcpServer.icon.toString() } : {}),
+			removable: mcpServer.removable,
+			effective: mcpServer.enablement.effective,
+			global: mcpServer.enablement.global,
+		});
+
+		assert.deepStrictEqual({
+			connector: summarize(toMcpServer(server({ displayName: 'Linear', connectorName: 'linear', source: 'account' }))),
+			managed: summarize(toMcpServer(server({ source: 'managed' }))),
+			builtIn: summarize(toMcpServer(server({ source: 'builtin' }))),
+			plugin: summarize(toMcpServer(server({ source: 'plugin', pluginId: 'docs@awesome', isPluginProvided: true }))),
+			inWorkspace: summarize(toMcpServer(unreported, { workingDirectories: [URI.file('/workspace')] })),
+			outsideWorkspace: summarize(toMcpServer(unreported, { workingDirectories: [URI.file('/other')] })),
+			clientBundled: summarize(toMcpServer(server({ source: 'plugin', pluginId: 'bundle', isPluginProvided: true, isClientBundled: true, sourceUri: URI.file('/bundle/.mcp.json') }), {
+				clientServer: { scope: 'workspace', definitionUri: URI.file('/workspace/.vscode/mcp.json'), supplier: { kind: 'extension', id: 'acme.tools', label: 'Acme Tools' } },
+			})),
+			fromCatalog: summarize(toMcpServer(server({ source: 'user' }), { installation })),
+		}, {
+			connector: { label: 'Linear (Connector)', scope: 'user', supplier: { kind: 'connector', id: 'linear', label: 'Linear' }, removable: false, effective: true, global: true },
+			managed: { label: 'server', scope: 'user', supplier: { kind: 'account', id: 'managed' }, removable: false, effective: true, global: true },
+			builtIn: { label: 'server', scope: 'application', removable: false, effective: true, global: true },
+			plugin: { label: 'server', scope: 'user', pluginId: 'docs@awesome', removable: false, effective: true, global: true },
+			inWorkspace: { label: 'server', scope: 'workspace', definitionUri: '/workspace/.mcp.json', removable: false, effective: true, global: true },
+			outsideWorkspace: { label: 'server', scope: 'user', definitionUri: '/workspace/.mcp.json', removable: false, effective: true, global: true },
+			clientBundled: { label: 'server', scope: 'workspace', supplier: { kind: 'extension', id: 'acme.tools', label: 'Acme Tools' }, definitionUri: '/workspace/.vscode/mcp.json', removable: false, effective: true, global: true },
+			fromCatalog: { label: 'Fetch', scope: 'user', icon: 'https://example.com/fetch.png', removable: true, effective: true, global: true },
+		});
+	});
+
+	test('changes the global enablement of a server the client bundled on the client, and its other levels on the host', async () => {
+		const clientCalls: string[] = [];
+		const bundled = new class extends mock<IAgentHostMcpServer>() {
+			override readonly id = 'session/shared';
+			override readonly name = 'shared';
+			override readonly enabled = true;
+			override readonly isClientBundled = true;
+			override readonly status = McpServerStatus.Ready;
+			override readonly state = { kind: McpServerStatus.Ready as const };
+		}();
+		const hostCalls: [CustomizationEnablementKind, boolean | null][] = [];
+		const instantiationService = disposables.add(new TestInstantiationService());
+		instantiationService.stub(IAgentHostClientCustomizationsService, new class extends mock<IAgentHostClientCustomizationsService>() {
+			override getMcpServer(name: string) {
+				return {
+					scope: 'user' as const,
+					definitionUri: URI.file('/home/test/mcp.json'),
+					setEnabled: async (enabled: boolean) => { clientCalls.push(`${name} ${enabled}`); },
+				};
+			}
+		}());
+		instantiationService.stub(IAgentHostCustomizationService, new class extends mock<IAgentHostCustomizationService>() {
+			override readonly onDidChangeCustomizations = Event.None;
+			override async whenCustomizationsReady() {
+				return true;
+			}
+			override getMcpServers() {
+				return [bundled];
+			}
+			override getClientWorkingDirectoryUris() {
+				return [];
+			}
+			override setCustomizationEnablement(_sessionResource: URI, _customizationId: string, _currentEnablement: unknown, kind: CustomizationEnablementKind, enabled: boolean | null) {
+				hostCalls.push([kind, enabled]);
+			}
+		}());
+		const harness = disposables.add(instantiationService.createInstance(AgentHostCustomizationHarness, 'agent-host-copilotcli', {
+			management: undefined,
+			capabilities: constObservable({ pluginManagement: false, catalogManagement: false }),
+			mcpConfigurationLabel: 'Copilot',
+		}));
+		const reference = harness.acquire(URI.parse('agent-host-copilotcli:/session'));
+		const mcpServers = reference.object.mcpServers.get()!;
+
+		await mcpServers.setEnabled('session/shared', 'global', false);
+		await mcpServers.setEnabled('session/shared', 'session', false);
+		const definitionUri = mcpServers.servers.get().items[0].definitionUri;
+		reference.dispose();
+
+		assert.deepStrictEqual({ clientCalls, hostCalls, definition: definitionUri?.path }, {
+			clientCalls: ['shared false'],
+			hostCalls: [[CustomizationEnablementKind.Session, false]],
+			definition: '/home/test/mcp.json',
 		});
 	});
 

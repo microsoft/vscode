@@ -3,11 +3,14 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import { stat } from 'fs/promises';
 import type { Mutable } from '../../../../base/common/types.js';
 import { SequencerByKey } from '../../../../base/common/async.js';
 import { Event } from '../../../../base/common/event.js';
+import { Schemas } from '../../../../base/common/network.js';
 import { URI } from '../../../../base/common/uri.js';
 import { basename, isEqual } from '../../../../base/common/resources.js';
+import { hasWorkspaceFileExtension } from '../../../workspace/common/workspace.js';
 import { isLocalFolderUri } from '../../common/agentHostWorkingDirectories.js';
 import { findAgentSessionMessage, getPendingSteeringMessages, readOwnedAgentSessionMessage } from '../../common/agentSessionMessage.js';
 import { toAgentMessageDelegationMeta, type IAgentMessageDelegationMeta, type IAgentMessageSessionDelegationMeta } from '../../common/meta/agentMessageDelegationMeta.js';
@@ -35,6 +38,7 @@ import type { AgentHostStateManager } from '../agentHostStateManager.js';
 import type { AutomaticTitleGenerationStrategy } from '../agentHostSessionTitleController.js';
 import type { IServerToolDisplay, IServerToolDisplayResult, IServerToolGroup } from './agentServerToolHost.js';
 import { OrchestrationLimitGate, OrchestrationLimitKind, type IOrchestrationLimitAdmission } from './orchestrationLimitGate.js';
+import { matchServerToolModels } from './serverToolModelMatching.js';
 
 /**
  * Maximum `create_session` recursion depth. A user/top-level session is depth 0;
@@ -855,8 +859,7 @@ function resolveModel(modelName: string | undefined, models: readonly IAgentMode
 		return undefined;
 	}
 	const availableModels = provider === undefined ? models : models.filter(candidate => candidate.provider === provider);
-	const idMatches = availableModels.filter(candidate => candidate.id === modelName);
-	const matches = idMatches.length > 0 ? idMatches : availableModels.filter(candidate => candidate.name === modelName);
+	const matches = matchServerToolModels(modelName, availableModels);
 	if (matches.length === 0) {
 		const providerSuffix = provider === undefined ? '' : ` for provider "${provider}"`;
 		const ids = listAvailable ? getSelectableModels(availableModels).map(model => model.id) : [];
@@ -1387,6 +1390,9 @@ export async function applyCreateSessionTool(accessor: ISessionServerToolAccesso
 	}
 
 	let workspace = args.workspace;
+	if (workspace?.scheme === Schemas.file && hasWorkspaceFileExtension(workspace) && (await stat(workspace.fsPath)).isFile()) {
+		throw new Error(`Invalid ${SessionServerToolName.CreateSession} input: saved .code-workspace files are not supported by this tool. Pass a folder path or URI instead.`);
+	}
 	if (workspace !== undefined && args.worktree === false) {
 		const [primaryRoot, ...linkedRoots] = await accessor.getWorktreeRoots(workspace);
 		if (primaryRoot && linkedRoots.some(root => isEqual(root, workspace))) {
@@ -2113,7 +2119,9 @@ interface ISerializedSessionContext {
 /** Builds the compacted, model-facing session-context payload from a snapshot. */
 export function serializeSessionContext(session: URI, chatId: string | undefined, snapshot: IChatContextSnapshot, detail: SessionContextDetail, transcriptLimit: number, sourceChat?: URI, harness?: string): string {
 	const caps = contextCaps[detail];
-	let truncated = false;
+	const { turns, activeTurn } = snapshot;
+	const windowStart = Math.max(0, turns.length + (activeTurn ? 1 : 0) - transcriptLimit);
+	let truncated = windowStart > 0;
 	const trunc = (text: string, max: number): string | undefined => {
 		if (max <= 0 || !text) {
 			return undefined;
@@ -2124,17 +2132,12 @@ export function serializeSessionContext(session: URI, chatId: string | undefined
 	};
 
 	const entries: { id?: string; message: Message; parts: readonly ResponsePart[]; state: TurnState | 'inProgress' }[] =
-		snapshot.turns.map(t => ({ id: t.id, message: t.message, parts: t.responseParts, state: t.state }));
-	if (snapshot.activeTurn) {
-		entries.push({ message: snapshot.activeTurn.message, parts: snapshot.activeTurn.responseParts, state: 'inProgress' });
+		turns.slice(windowStart).map(t => ({ id: t.id, message: t.message, parts: t.responseParts, state: t.state }));
+	if (activeTurn) {
+		entries.push({ message: activeTurn.message, parts: activeTurn.responseParts, state: 'inProgress' });
 	}
-	if (entries.length > transcriptLimit) {
-		truncated = true;
-	}
-	const windowStart = Math.max(0, entries.length - transcriptLimit);
-	const windowed = entries.slice(windowStart);
 
-	const transcript: ISerializedContextTurn[] = windowed.map((entry, index): ISerializedContextTurn => {
+	const transcript: ISerializedContextTurn[] = entries.map((entry, index): ISerializedContextTurn => {
 		const user = trunc(entry.message.text, caps.user);
 		const assistantText = assistantTextOf(entry.parts);
 		const assistant = trunc(assistantText, caps.assistant);

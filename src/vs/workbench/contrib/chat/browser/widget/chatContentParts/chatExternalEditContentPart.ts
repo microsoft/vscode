@@ -114,7 +114,7 @@ export class ChatExternalEditContentPart extends ChatEditPillElement implements 
 		}
 	}
 
-	hasSameContent(other: IChatRendererContent, _followingContent: IChatRendererContent[], _element: ChatTreeItem): boolean {
+	hasSameContent(other: IChatRendererContent, _content: readonly IChatRendererContent[], _element: ChatTreeItem): boolean {
 		if (other.kind !== 'externalEdit') {
 			return false;
 		}

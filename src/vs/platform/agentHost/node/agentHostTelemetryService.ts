@@ -46,6 +46,8 @@ export interface IAgentHostTelemetryServiceOptions {
 
 export interface IAgentHostTelemetryService extends ITelemetryService, IAgentHostRestrictedTelemetry {
 	readonly onDidChangeTelemetryLevel: Event<TelemetryLevel>;
+	readonly onDidChangeExperimentProperty: Event<{ readonly name: string; readonly value: string }>;
+	getExperimentProperty(name: string): string | undefined;
 	updateTelemetryLevel(telemetryLevel: TelemetryLevel): void;
 	/** Register an account reader with provider-owned lifetime, never process-wide account properties. */
 	registerCopilotTelemetryProvider(provider: string, getContext: () => IAgentTelemetryContext): IDisposable;
@@ -68,6 +70,8 @@ export class AgentHostTelemetryService extends Disposable implements IAgentHostT
 	private _telemetryLevel: TelemetryLevel;
 	private readonly _onDidChangeTelemetryLevel = this._register(new Emitter<TelemetryLevel>());
 	readonly onDidChangeTelemetryLevel: Event<TelemetryLevel> = this._onDidChangeTelemetryLevel.event;
+	private readonly _onDidChangeExperimentProperty = this._register(new Emitter<{ readonly name: string; readonly value: string }>());
+	readonly onDidChangeExperimentProperty: Event<{ readonly name: string; readonly value: string }> = this._onDidChangeExperimentProperty.event;
 
 	/**
 	 * Whether `/copilot_internal/user` enables enhanced/restricted telemetry. Defaults to `false`
@@ -257,8 +261,16 @@ export class AgentHostTelemetryService extends Disposable implements IAgentHostT
 		this._restricted?.setInternalTelemetryContext(context);
 	}
 
+	getExperimentProperty(name: string): string | undefined {
+		return this._experimentProperties.get(name);
+	}
+
 	setExperimentProperty(name: string, value: string): void {
+		if (this._experimentProperties.get(name) === value) {
+			return;
+		}
 		this._experimentProperties.set(name, value);
+		this._onDidChangeExperimentProperty.fire({ name, value });
 	}
 
 	setCommonProperty(name: string, value: string | boolean | undefined): void {
@@ -372,7 +384,10 @@ export function updateAgentHostTelemetryLevelFromConfig(telemetryService: ITelem
 }
 
 export function isAgentHostTelemetryService(telemetryService: ITelemetryService): telemetryService is IAgentHostTelemetryService {
-	return typeof (telemetryService as IAgentHostTelemetryService).updateTelemetryLevel === 'function';
+	const candidate = telemetryService as Partial<IAgentHostTelemetryService>;
+	return typeof candidate.updateTelemetryLevel === 'function'
+		&& typeof candidate.getExperimentProperty === 'function'
+		&& typeof candidate.onDidChangeExperimentProperty === 'function';
 }
 
 async function resolveCopilotExtensionVersion(environmentService: INativeEnvironmentService, fileService: IFileService, logService: ILogService): Promise<string | undefined> {

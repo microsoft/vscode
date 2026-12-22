@@ -7,7 +7,7 @@ import assert from 'assert';
 import { spy } from 'sinon';
 import * as dom from '../../../../../../base/browser/dom.js';
 import { mainWindow } from '../../../../../../base/browser/window.js';
-import { VSBuffer } from '../../../../../../base/common/buffer.js';
+import { decodeBase64, VSBuffer } from '../../../../../../base/common/buffer.js';
 import { Codicon } from '../../../../../../base/common/codicons.js';
 import { Emitter, Event } from '../../../../../../base/common/event.js';
 import { DeferredPromise, timeout } from '../../../../../../base/common/async.js';
@@ -32,6 +32,7 @@ import { TestInstantiationService } from '../../../../../../platform/instantiati
 import { IInstantiationService } from '../../../../../../platform/instantiation/common/instantiation.js';
 import { ILayoutService } from '../../../../../../platform/layout/browser/layoutService.js';
 import { IQuickInputService } from '../../../../../../platform/quickinput/common/quickInput.js';
+import { AnythingQuickAccessProviderRunOptions, IQuickAccessController } from '../../../../../../platform/quickinput/common/quickAccess.js';
 import { ExtensionIdentifier } from '../../../../../../platform/extensions/common/extensions.js';
 import { TestStorageService } from '../../../../../../workbench/test/common/workbenchTestServices.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../../../platform/storage/common/storage.js';
@@ -68,7 +69,7 @@ import { createSessionViewTestServices, createTestActiveSession, testPaneOf } fr
 import { ILabelService } from '../../../../../../platform/label/common/label.js';
 import { IPathService } from '../../../../../../workbench/services/path/common/pathService.js';
 import { MockLabelService } from '../../../../../../workbench/services/label/test/common/mockLabelService.js';
-import { TestPathService } from '../../../../../../workbench/test/browser/workbenchTestServices.js';
+import { TestPathService, workbenchInstantiationService } from '../../../../../../workbench/test/browser/workbenchTestServices.js';
 import { IUriIdentityService } from '../../../../../../platform/uriIdentity/common/uriIdentity.js';
 import { extUri } from '../../../../../../base/common/resources.js';
 import { MockContextKeyService } from '../../../../../../platform/keybinding/test/common/mockKeybindingService.js';
@@ -89,12 +90,20 @@ import { ListModelsResponse } from '../../../../../../platform/github/common/mis
 import { IChatEntitlementService } from '../../../../../../workbench/services/chat/common/chatEntitlementService.js';
 import { IWorkbenchGitHubService } from '../../../../../../workbench/services/github/common/githubService.js';
 import { SessionModelSelection } from '../../../../../../workbench/contrib/sessions/browser/chat/sessionModelSelection.js';
-import { ISessionsProvidersService } from '../../../../../../workbench/contrib/sessions/browser/sessionsProvidersService.js';
+import { ISessionsProvidersService, observeDraftAttachmentCapabilities, SessionsProvidersService } from '../../../../../../workbench/contrib/sessions/browser/sessionsProvidersService.js';
 import { ISessionsRecentWorkspacesService } from '../../../../../../workbench/contrib/sessions/browser/sessionsRecentWorkspacesService.js';
 import { stubSessionsHostLayout } from '../../../../../test/browser/sessionsHostLayoutTestUtils.js';
 import { ITestShownChat, testChatSourceOf } from '../../../../../../workbench/contrib/sessions/test/browser/sessionHostTestUtils.js';
 import { getSessionCreationEnvironments } from '../../../../../../workbench/contrib/sessions/browser/chat/sessionEnvironmentPicker.js';
 import { MobileRepositoryPicker } from '../../../../mobile/browser/mobileRepositoryPicker.js';
+import { MobileFileContextValuePick } from '../../../../mobile/browser/mobileFileContext.js';
+import { AttachContextAction } from '../../../../../../workbench/contrib/chat/browser/actions/chatContextActions.js';
+import { ChatContextContributions } from '../../../../../../workbench/contrib/chat/browser/actions/chatContext.js';
+import { ChatContextPickService, IChatContextPickService } from '../../../../../../workbench/contrib/chat/browser/attachments/chatContextPickService.js';
+import { IQuickChatService } from '../../../../../../workbench/contrib/chat/browser/chat.js';
+import { ChatWidget } from '../../../../../../workbench/contrib/chat/browser/widget/chatWidget.js';
+import { ChatAttachmentResolveService, IChatAttachmentResolveService } from '../../../../../../workbench/contrib/chat/browser/attachments/chatAttachmentResolveService.js';
+import { IBrowserViewWorkbenchService } from '../../../../../../workbench/contrib/browserView/common/browserView.js';
 
 // ---- Helpers ----------------------------------------------------------------
 
@@ -3507,6 +3516,18 @@ suite('CopilotChatSessionsProvider', () => {
 			return { provider, provisionRequests, provisionDrafts, cloudSends, notifications, configurationService, chatContentProviders };
 		}
 
+		test('keeps the chat agent attachment rules for legacy Cloud, automation, and committed sessions', () => {
+			const legacy = createSandboxProvider({ remoteHostsEnabled: false }).provider;
+			const legacyDraft = legacy.createNewSession(repoWorkspace, CopilotCloudSessionType.id);
+			const cloud = createSandboxProvider().provider;
+			const automation = cloud.createNewSession(repoWorkspace, CopilotCloudSessionType.id, { isAutomationDraft: true });
+			assert.deepStrictEqual([
+				legacy.getDraftAttachmentCapabilities(legacyDraft.sessionId),
+				cloud.getDraftAttachmentCapabilities(automation.sessionId),
+				cloud.getDraftAttachmentCapabilities('existing-session'),
+			], [undefined, undefined, undefined]);
+		});
+
 		function createDraftPreparationFixture() {
 			const allocation = new DeferredPromise<string>();
 			const allocationStarted = new DeferredPromise<void>();
@@ -3950,6 +3971,59 @@ suite('CopilotChatSessionsProvider', () => {
 
 		for (const providerMode of ['default', 'sandbox'] as const) {
 			const sessionTypeId = providerMode === 'sandbox' ? CopilotSandboxSessionType.id : CopilotCloudSessionType.id;
+
+			test(`${providerMode} Add Context offers photos, not tools, before the first sandbox send`, async () => {
+				const sent: ISendRequestOptions[] = [];
+				const sandbox = provisionedSession(async (_sessionId, _chat, request) => { sent.push(request); return sandbox.session; });
+				const { provider } = createSandboxProvider({ providerMode, provision: async () => sandbox });
+				const current = observableValue<ISession | undefined>('draft', undefined);
+				const services = workbenchInstantiationService(undefined, disposables);
+				const providers = disposables.add(services.createInstance(SessionsProvidersService));
+				disposables.add(providers.registerProvider(provider));
+				const picks = new ChatContextPickService();
+				disposables.add(new ChatContextContributions(services, picks));
+				const tools = [...picks.items].find(item => item.icon === Codicon.tools);
+				assert.ok(tools);
+				const png = Uint8Array.from(decodeBase64('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a0u8AAAAASUVORK5CYII=').buffer);
+				const upload = new DataTransfer();
+				upload.items.add(new File([png], 'photo.png', { type: 'image/png' }));
+				services.stub(IBrowserViewWorkbenchService, {});
+				services.stub(IChatAttachmentResolveService, services.createInstance(ChatAttachmentResolveService));
+				const photos = services.createInstance(MobileFileContextValuePick, 'photos', async () => upload.files);
+				services.stub(IChatContextPickService, { items: [photos, tools] });
+				services.stub(IQuickChatService, {});
+				const menus: string[][] = [];
+				services.stub(IQuickInputService, {
+					quickAccess: upcastPartial<IQuickAccessController>({
+						show: (_value, options) => {
+							const pickerOptions: AnythingQuickAccessProviderRunOptions | undefined = options?.providerOptions;
+							menus.push(pickerOptions?.additionPicks?.map(item => item.label ?? '') ?? []);
+						},
+					})
+				});
+				const target = observableValue<string | undefined>('creation target', undefined);
+				const draftAttachmentCapabilities = observeDraftAttachmentCapabilities(current, target, providers);
+				const widget: ChatWidget = Object.create(ChatWidget.prototype, {
+					viewOptions: { value: { draftAttachmentCapabilities } },
+					_attachmentCapabilities: { value: { supportsToolAttachments: true } },
+					inputPart: { value: {} },
+					focusInput: { value: () => { } },
+				});
+				const openPicker = () => services.invokeFunction(accessor => new AttachContextAction().run(accessor, { widget }));
+				await openPicker();
+				target.set(provider.id, undefined);
+				await openPicker();
+				const draft = provider.createNewSession(repoWorkspace, sessionTypeId);
+				current.set(draft, undefined);
+				await openPicker();
+				const attachments = await photos.asAttachment(widget);
+				assert.ok(attachments?.length);
+				const chat = await provider.createNewChat(draft.sessionId);
+				await provider.sendRequest(draft.sessionId, chat.resource, { query: 'Describe this photo', attachedContext: attachments });
+				assert.deepStrictEqual({ menus, sent: sent.map(request => request.attachedContext?.map(entry => [entry.kind, entry.name, entry.value])) }, {
+					menus: [[tools.label], [photos.label], [photos.label]], sent: [[['image', 'photo.png', png]]],
+				});
+			});
 
 			for (const quickChat of [false, true]) {
 				for (const { name, query, expectedTitle, title } of [
