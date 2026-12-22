@@ -457,6 +457,28 @@ suite('Sessions - Sessions list tools', () => {
 		assert.deepStrictEqual({ inactive, active: await move() }, { inactive: false, active: true });
 	});
 
+	test('does not pin or group a session once it is stopped while it restores the session', async () => {
+		const archived = createTestSession('Alpha', { workspaceLabel: 'vscode', isArchived: true }).session;
+		const { harness } = setup([archived], { realListModel: true, groups: [{ id: 'release', name: 'Release', createdAt: 1 }] });
+		const listModel = harness.instantiationService.get(ISessionsListModelService);
+		const groups = harness.instantiationService.get(ISessionGroupsService);
+		const tool = harness.instantiationService.createInstance(OrganizeSessionsListTool);
+		const seen: unknown[] = [];
+		for (const to of ['pinned', 'group:release']) {
+			const restoring = new DeferredPromise<void>();
+			const restored = new DeferredPromise<void>();
+			harness.managementService.unarchiveSession = () => { void restoring.complete(); return restored.p; };
+			const source = harness.store.add(new CancellationTokenSource());
+			const result = tool.invoke({ callId: 'call', toolId: 'tool', parameters: { operations: [{ action: 'moveSessions', sessions: ['Alpha'], to }] }, context: undefined }, async () => 0, { report: () => { } }, source.token);
+			await restoring.p;
+			source.cancel();
+			await restored.complete();
+			seen.push({ ok: (parse(await result).results[0] as { ok: boolean }).ok, pinned: listModel.isSessionPinned(archived), group: groups.getGroupOfSession('Alpha') });
+		}
+
+		assert.deepStrictEqual(seen, [{ ok: false, pinned: false, group: undefined }, { ok: false, pinned: false, group: undefined }]);
+	});
+
 	test('refuses to pin a chat of another window that the list does not show, except in Inbox', async () => {
 		const chat = createTestSession('Alpha', { isQuickChat: true }).session;
 		const { organize, configurationService } = setup([chat], { realListModel: true, windowChats: constObservable({ isOwn: () => false }) });

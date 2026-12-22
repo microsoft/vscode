@@ -25,7 +25,8 @@ import { IListBrowserMouseEvent, NotSelectableGroupId } from '../../../../../bas
 import { IListStyles } from '../../../../../base/browser/ui/list/listWidget.js';
 import { ITreeNode, ITreeRenderer, ITreeContextMenuEvent } from '../../../../../base/browser/ui/tree/tree.js';
 import { equalSets, groupByMap } from '../../../../../base/common/collections.js';
-import { onUnexpectedError } from '../../../../../base/common/errors.js';
+import { CancellationToken } from '../../../../../base/common/cancellation.js';
+import { CancellationError, onUnexpectedError } from '../../../../../base/common/errors.js';
 import { Emitter, Event } from '../../../../../base/common/event.js';
 import { FuzzyScore } from '../../../../../base/common/filters.js';
 import { KeyCode } from '../../../../../base/common/keyCodes.js';
@@ -3768,7 +3769,13 @@ export class SessionsList extends Disposable implements ISessionsList {
 	 * Move sessions into the destination by applying only the archive, pin, and
 	 * group changes its placement needs, then position them next to the anchor.
 	 */
-	private async moveSessions(sessions: readonly ISession[], destination: ISessionDropDestination): Promise<void> {
+	private async moveSessions(sessions: readonly ISession[], destination: ISessionDropDestination, token = CancellationToken.None): Promise<void> {
+		const throwIfCancelled = () => {
+			if (token.isCancellationRequested) {
+				throw new CancellationError();
+			}
+		};
+		throwIfCancelled();
 		const inbox = this.isInboxLayout();
 		// Capture the display order before state changes move the rows.
 		const ordered = this.sortInDisplayOrder(sessions);
@@ -3785,6 +3792,7 @@ export class SessionsList extends Disposable implements ISessionsList {
 		for (const session of ordered) {
 			if (session.isArchived.get()) {
 				await this._sessionsManagementService.unarchiveSession(session);
+				throwIfCancelled();
 			}
 		}
 		if (state.pinned) {
@@ -4661,9 +4669,9 @@ export class SessionsList extends Disposable implements ISessionsList {
 	 * a custom group or an ungrouped section, and optionally to a position among
 	 * the sessions there. Without a placement, the sessions move to the placement
 	 * of the session they are positioned against.
-	 * @throws when the sessions cannot move there.
+	 * @throws when the sessions cannot move there, or a {@link CancellationError} once `token` is cancelled, before it changes anything more.
 	 */
-	async moveSessionsTo(sessions: readonly ISession[], placementId: string | undefined, position: SessionsListSessionPosition | undefined): Promise<void> {
+	async moveSessionsTo(sessions: readonly ISession[], placementId: string | undefined, position: SessionsListSessionPosition | undefined, token = CancellationToken.None): Promise<void> {
 		const anchorSession = typeof position === 'object' ? position.session : undefined;
 		if (anchorSession && sessions.some(session => session.sessionId === anchorSession.sessionId)) {
 			throw new Error(`Session "${anchorSession.sessionId}" cannot be positioned relative to itself.`);
@@ -4674,7 +4682,7 @@ export class SessionsList extends Disposable implements ISessionsList {
 		if (placementId === SESSIONS_LIST_UNGROUPED_PLACEMENT && !anchorSession) {
 			// Each session has its own ungrouped section.
 			for (const [sectionId, sectionSessions] of groupByMap([...sessions], session => this.getUngroupedSectionId(session))) {
-				await this.moveSessionsToPlacement(sectionSessions, { kind: 'section', sectionId }, position);
+				await this.moveSessionsToPlacement(sectionSessions, { kind: 'section', sectionId }, position, token);
 			}
 			return;
 		}
@@ -4690,10 +4698,10 @@ export class SessionsList extends Disposable implements ISessionsList {
 		if (anchorSession && !isSamePlacement(this.getSessionPlacement(anchorSession), placement)) {
 			throw new Error(`Session "${anchorSession.sessionId}" is not in "${placementId}".`);
 		}
-		await this.moveSessionsToPlacement(sessions, placement, position);
+		await this.moveSessionsToPlacement(sessions, placement, position, token);
 	}
 
-	private async moveSessionsToPlacement(sessions: readonly ISession[], placement: SessionListPlacement, position: SessionsListSessionPosition | undefined): Promise<void> {
+	private async moveSessionsToPlacement(sessions: readonly ISession[], placement: SessionListPlacement, position: SessionsListSessionPosition | undefined, token: CancellationToken): Promise<void> {
 		// Archived sessions keep a fixed order.
 		const anchor = placement.kind === 'archived' || position === undefined ? undefined
 			: typeof position === 'object' ? { session: position.session, position: position.position, staysInSection: isDateSectionPlacement(placement) }
@@ -4706,7 +4714,7 @@ export class SessionsList extends Disposable implements ISessionsList {
 			const target = placement.kind === 'group' ? getSessionGroupSectionId(placement.groupId) : getPlacementHeader(placement).id;
 			throw new Error(`The sessions cannot move to "${target}"${anchor ? ' at that position' : ''}: comparison groups own their membership, an ungrouped section only takes the sessions that render in it, and date sections only take sessions that their sort order places there.`);
 		}
-		await this.moveSessions(sessions, destination);
+		await this.moveSessions(sessions, destination, token);
 	}
 
 	/** The section a session renders in when it is neither archived, pinned, nor grouped. */

@@ -298,7 +298,7 @@ Placement follows the list's precedence: archived > pinned > custom group > ungr
 				stale = false;
 			}
 			try {
-				const id = await this.applyOperation(view, operation, keys);
+				const id = await this.applyOperation(view, operation, keys, token);
 				results.push(id ? { action, ok: true, id } : { action, ok: true });
 			} catch (error) {
 				results.push({ action, ok: false, error: error instanceof Error ? error.message : String(error) });
@@ -328,7 +328,7 @@ Placement follows the list's precedence: archived > pinned > custom group > ungr
 	}
 
 	/** Applies one operation; returns the ID of the group it creates. */
-	private async applyOperation(view: SessionsView & { readonly sessionsControl: SessionsList }, operation: Record<string, unknown>, keys: Map<string, string>): Promise<string | undefined> {
+	private async applyOperation(view: SessionsView & { readonly sessionsControl: SessionsList }, operation: Record<string, unknown>, keys: Map<string, string>, token: CancellationToken): Promise<string | undefined> {
 		const list = view.sessionsControl;
 		const action = operation.action as SessionsListAction;
 		switch (action) {
@@ -350,7 +350,7 @@ Placement follows the list's precedence: archived > pinned > custom group > ungr
 					keys.set(key, headerId);
 				}
 				if (sessions.length) {
-					await list.moveSessionsTo(sessions, headerId, undefined);
+					await list.moveSessionsTo(sessions, headerId, undefined, token);
 				}
 				return headerId;
 			}
@@ -366,7 +366,7 @@ Placement follows the list's precedence: archived > pinned > custom group > ungr
 					throw new SessionsListToolInputError('"sessions" must list at least one session ID.');
 				}
 				const to = optionalString(operation, 'to');
-				await list.moveSessionsTo(sessions, to === undefined ? undefined : this.resolvePlacement(to, keys), this.readSessionPosition(list, operation));
+				await list.moveSessionsTo(sessions, to === undefined ? undefined : this.resolvePlacement(to, keys), this.readSessionPosition(list, operation), token);
 				return undefined;
 			}
 			case 'moveHeader': {

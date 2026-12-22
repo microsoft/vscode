@@ -8,6 +8,8 @@ description: Merge changes from the topic branch to the merge base branch. Use w
 
 Merge the topic branch (checked out in the current worktree) into the merge base branch (checked out in the main worktree). The context block appended to the prompt contains the source branch, target branch, and main worktree path.
 
+Without a context block, run `git worktree list --porcelain`: the first entry is the main worktree. The topic branch is the one checked out in the current worktree. Ask the user for the base branch unless it is clear.
+
 ## Guidelines
 
 - **Never force-push** (`--force`, `--force-with-lease`) without explicit user approval.
@@ -25,7 +27,17 @@ git status --porcelain
 ```
 If there are uncommitted changes, use the `/commit` skill to commit them before continuing.
 
-### 2. Merge the topic branch into the base branch
+### 2. Check that the main worktree has the base branch checked out
+
+```
+git -C <main-worktree-path> branch --show-current
+```
+If this is not the base branch, **do not merge yet**: the merge would go into the wrong branch. When the session works in the main worktree itself, this is the topic branch, and merging it into itself changes nothing but looks successful. Ask the user whether to check out the base branch there, and stop if they do not agree:
+```
+git -C <main-worktree-path> switch <base-branch>
+```
+
+### 3. Merge the topic branch into the base branch
 
 Use `git -C <main-worktree-path>` to run commands against the main worktree without leaving the current worktree.
 
@@ -33,26 +45,26 @@ Use `git -C <main-worktree-path>` to run commands against the main worktree with
 git -C <main-worktree-path> merge <topic-branch>
 ```
 
-### 3. Handle merge conflicts
+### 4. Handle merge conflicts
 
 If the merge reports conflicts:
 
-3.1. List conflicted files:
+4.1. List conflicted files:
 ```
 git -C <main-worktree-path> diff --name-only --diff-filter=U
 ```
 
-3.2. For each conflicted file, read the file content, resolve the conflict by preserving the intent of both sides, and stage the resolved file:
+4.2. For each conflicted file, read the file content, resolve the conflict by preserving the intent of both sides, and stage the resolved file:
 ```
 git -C <main-worktree-path> add <resolved-file>
 ```
 
-3.3. When in doubt on how to resolve a merge conflict, ask the user for guidance. If the user wants to abort, run:
+4.3. When in doubt on how to resolve a merge conflict, ask the user for guidance. If the user wants to abort, run:
 ```
 git -C <main-worktree-path> merge --abort
 ```
 
-3.4. Once all conflicts are resolved and staged, commit the merge:
+4.4. Once all conflicts are resolved and staged, commit the merge:
 ```
 git -C <main-worktree-path> commit --no-edit
 ```
@@ -68,5 +80,5 @@ git -C <main-worktree-path> status --porcelain
 
 2. Confirm the topic branch is an ancestor of the base branch (i.e. all commits are merged):
 ```
-git -C <main-worktree-path> merge-base --is-ancestor <topic-branch> HEAD
+git -C <main-worktree-path> merge-base --is-ancestor <topic-branch> <base-branch>
 ```
