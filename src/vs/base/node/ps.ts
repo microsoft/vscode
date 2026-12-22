@@ -19,8 +19,18 @@ export async function listChildCommands(pid: number): Promise<string[]> {
 		return (await listProcesses(pid)).children?.map(child => child.cmd) ?? [];
 	}
 
-	const commands = await Promise.all(childPids.map(childPid => promises.readFile(`/proc/${childPid}/cmdline`, 'utf8').catch(() => undefined)));
-	return commands.filter(isDefined).map(command => command.replace(/\0/g, ' ').trimEnd());
+	return (await Promise.all(childPids.map(readLinuxCommand))).filter(isDefined);
+}
+
+async function readLinuxCommand(pid: string): Promise<string | undefined> {
+	try {
+		return (await promises.readFile(`/proc/${pid}/cmdline`, 'utf8')).replace(/\0/g, ' ').trimEnd();
+	} catch (error) {
+		if (error.code === 'ENOENT' || error.code === 'ESRCH') {
+			return undefined;
+		}
+		throw error;
+	}
 }
 
 async function readLinuxChildPids(pid: number): Promise<string[] | undefined> {
