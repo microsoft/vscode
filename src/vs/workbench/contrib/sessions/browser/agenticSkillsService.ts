@@ -3,11 +3,12 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import { coalesce } from '../../../../base/common/arrays.js';
 import { Emitter, Event } from '../../../../base/common/event.js';
 import { Disposable } from '../../../../base/common/lifecycle.js';
 import { ResourceSet } from '../../../../base/common/map.js';
 import { FileAccess } from '../../../../base/common/network.js';
-import { basename, isEqualOrParent, joinPath } from '../../../../base/common/resources.js';
+import { isEqualOrParent, joinPath } from '../../../../base/common/resources.js';
 import { URI } from '../../../../base/common/uri.js';
 import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
 import { IFileService } from '../../../../platform/files/common/files.js';
@@ -16,7 +17,7 @@ import { IStorageService } from '../../../../platform/storage/common/storage.js'
 import { SKILL_FILENAME } from '../../chat/common/promptSyntax/config/promptFileLocations.js';
 import { PromptFileParser } from '../../chat/common/promptSyntax/promptFileParser.js';
 import { PromptsType } from '../../chat/common/promptSyntax/promptTypes.js';
-import { IAgenticSkillsService } from '../../chat/common/promptSyntax/service/agenticSkillsService.js';
+import { BUILTIN_SKILL_NAMES, IAgenticSkillsService } from '../../chat/common/promptSyntax/service/agenticSkillsService.js';
 import { readDisabledPromptFiles, storeDisabledPromptFiles } from '../../chat/common/promptSyntax/service/disabledPromptFilesStorage.js';
 import { IBuiltinPromptPath, PromptsStorage } from '../../chat/common/promptSyntax/service/promptsService.js';
 import { IWorkbenchEnvironmentService } from '../../../services/environment/common/environmentService.js';
@@ -57,7 +58,7 @@ interface IBuiltinSkill {
 }
 
 /**
- * Discovers the built-in skills bundled with the app at
+ * Reads the built-in skills bundled with the app at
  * `vs/workbench/contrib/chat/skills/{folder}/SKILL.md`, hides those whose
  * feature is turned off or missing in this window, and stores which of them
  * the user disabled. The Agents window and editor windows share it.
@@ -72,6 +73,8 @@ export class AgenticSkillsService extends Disposable implements IAgenticSkillsSe
 	private readonly _onDidChange = this._register(new Emitter<void>());
 	readonly onDidChange: Event<void> = this._onDidChange.event;
 
+	readonly offeredToLocalHarness: boolean;
+
 	private _builtinSkillsCache: Promise<readonly IBuiltinSkill[]> | undefined;
 
 	constructor(
@@ -82,6 +85,7 @@ export class AgenticSkillsService extends Disposable implements IAgenticSkillsSe
 		@IWorkbenchEnvironmentService private readonly environmentService: IWorkbenchEnvironmentService,
 	) {
 		super();
+		this.offeredToLocalHarness = this.environmentService.isSessionsWindow;
 		this.migrateLegacyDisabledSkills();
 		this._register(Event.filter(this.configurationService.onDidChangeConfiguration,
 			event => event.affectsConfiguration(AGENT_SESSIONS_APPEARANCE_TOOLS_ENABLED_SETTING)
@@ -140,40 +144,24 @@ export class AgenticSkillsService extends Disposable implements IAgenticSkillsSe
 	}
 
 	private async discoverBuiltinSkills(): Promise<readonly IBuiltinSkill[]> {
-		try {
-			const stat = await this.fileService.resolve(BUILTIN_SKILLS_URI);
-			if (!stat.children) {
-				return [];
-			}
+		return coalesce(await Promise.all(BUILTIN_SKILL_NAMES.map(name => this.readBuiltinSkill(name))));
+	}
 
-			const parser = new PromptFileParser();
-			const skills: IBuiltinSkill[] = [];
-			for (const child of stat.children) {
-				if (!child.isDirectory) {
-					continue;
-				}
-				const skillFileUri = joinPath(child.resource, SKILL_FILENAME);
-				try {
-					const content = await this.fileService.readFile(skillFileUri);
-					const parsed = parser.parse(skillFileUri, content.value.toString());
-					const rawName = parsed.header?.name;
-					const rawDescription = parsed.header?.description;
-					if (!rawName || !rawDescription) {
-						continue;
-					}
-					const name = sanitizeSkillText(rawName, 64);
-					const description = sanitizeSkillText(rawDescription, 1024);
-					if (name !== basename(child.resource)) {
-						continue;
-					}
-					skills.push({ uri: skillFileUri, name, description });
-				} catch (e) {
-					this.logService.warn(`[AgenticSkillsService] Failed to parse built-in skill: ${skillFileUri}`, e instanceof Error ? e.message : String(e));
-				}
+	private async readBuiltinSkill(folderName: string): Promise<IBuiltinSkill | undefined> {
+		const uri = joinPath(BUILTIN_SKILLS_URI, folderName, SKILL_FILENAME);
+		try {
+			const content = await this.fileService.readFile(uri);
+			const parsed = new PromptFileParser().parse(uri, content.value.toString());
+			const rawName = parsed.header?.name;
+			const rawDescription = parsed.header?.description;
+			if (!rawName || !rawDescription) {
+				return undefined;
 			}
-			return skills;
-		} catch {
-			return [];
+			const name = sanitizeSkillText(rawName, 64);
+			return name === folderName ? { uri, name, description: sanitizeSkillText(rawDescription, 1024) } : undefined;
+		} catch (e) {
+			this.logService.warn(`[AgenticSkillsService] Failed to read built-in skill: ${uri}`, e instanceof Error ? e.message : String(e));
+			return undefined;
 		}
 	}
 

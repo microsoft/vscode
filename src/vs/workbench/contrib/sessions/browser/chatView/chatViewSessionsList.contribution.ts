@@ -34,7 +34,7 @@ import { IEditorWindowShownChatService } from '../agentsView/editorWindowMainSes
 import { ChatViewSessionsGroupingState, EditorWindowSessionsList } from '../agentsView/editorWindowSessionsList.js';
 import { ChatViewSessionsListTitleContext } from '../views/sessionsView.js';
 import { registerSessionsListAccessibilityHelp } from '../views/sessionsListActions.js';
-import { SessionsListToolsContribution } from '../views/sessionsListTools.js';
+import { SessionsListTools } from '../views/sessionsListTools.js';
 import { ChatViewSessionsListAccessibilityHelp } from './chatViewSessionsListAccessibilityHelp.js';
 import { AccessibleViewRegistry } from '../../../../../platform/accessibility/browser/accessibleViewRegistry.js';
 import { IEditorWindowSessionsRuntime } from '../editorWindow/editorWindowSessionsRuntime.js';
@@ -142,7 +142,7 @@ class ChatViewSessionsListFeature extends Disposable {
 		// The settings and the actions of the shared sessions list, once the Chat view first shows it
 		this._register(instantiationService.createInstance(EditorWindowSessionsList, () => registerAgentsViewNewSessionActions(), ChatViewId));
 		// The tools with which agents read and organize that list, as in the Agents window
-		this._register(instantiationService.createInstance(SessionsListToolsContribution));
+		this._register(instantiationService.createInstance(SessionsListTools, () => agentsViewProvidersService.acquire()));
 
 		// The sessions list of the Chat view, whose sessions open where the window presents them. While a host replaces the Chat
 		// view, such as the chat part, its chats show there: the Chat view shows only the sessions, unless it hosts the chat

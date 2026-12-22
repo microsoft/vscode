@@ -12,11 +12,33 @@ import { IBuiltinPromptPath } from './promptsService.js';
 
 export const IAgenticSkillsService = createDecorator<IAgenticSkillsService>('agenticSkillsService');
 
+/** The folders of the built-in skills in `vs/workbench/contrib/chat/skills`. Listed here because a browser window reads the app over HTTP, which cannot list a folder. */
+export const BUILTIN_SKILL_NAMES: readonly string[] = [
+	'act-on-feedback',
+	'automate',
+	'code-review',
+	'commit',
+	'create-draft-pr',
+	'create-pr',
+	'dev-container-handoff',
+	'fix-ci',
+	'generate-chat-background',
+	'generate-run-commands',
+	'html-preview',
+	'merge',
+	'present-work',
+	'sync',
+	'sync-upstream',
+	'update-pr',
+	'update-skills',
+	'vscode-ui',
+];
+
 /**
  * Owns the built-in skills that ship with the app (for example `/create-pr` and `/merge`),
  * together with the user's decision to disable them.
  *
- * Independent of any harness: the local chat harness and agent hosts consume it alike. The skills are in
+ * Agent hosts consume it in every window, and the Local harness where {@link offeredToLocalHarness}. The skills are in
  * `vs/workbench/contrib/chat/skills`. The Agents window and editor windows register the service that offers those that
  * work in the window; chat itself, which cannot depend on the sessions code that decides it, registers
  * {@link NullAgenticSkillsService}.
@@ -28,6 +50,12 @@ export interface IAgenticSkillsService {
 	 * Fires when the available built-in skills or their disabled state change.
 	 */
 	readonly onDidChange: Event<void>;
+
+	/**
+	 * Whether the Local harness offers the built-in skills too, rather than only agent hosts. It does not in editor windows:
+	 * its chats have neither the tools that some of the skills need, nor a skill tool that finds built-in skills.
+	 */
+	readonly offeredToLocalHarness: boolean;
 
 	/**
 	 * Returns the built-in skills that are currently available, including disabled ones.
@@ -53,6 +81,7 @@ export interface IAgenticSkillsService {
 export class NullAgenticSkillsService implements IAgenticSkillsService {
 	declare readonly _serviceBrand: undefined;
 	readonly onDidChange = Event.None;
+	readonly offeredToLocalHarness = false;
 	async getSkills(_token: CancellationToken): Promise<readonly IBuiltinPromptPath[]> { return []; }
 	isBuiltinSkill(_uri: URI): boolean { return false; }
 	getDisabledSkills(): ResourceSet { return new ResourceSet(); }

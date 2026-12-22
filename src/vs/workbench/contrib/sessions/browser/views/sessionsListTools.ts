@@ -3,10 +3,11 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import { raceCancellation, raceTimeout } from '../../../../../base/common/async.js';
 import { CancellationToken } from '../../../../../base/common/cancellation.js';
 import { Codicon } from '../../../../../base/common/codicons.js';
 import { IJSONSchema } from '../../../../../base/common/jsonSchema.js';
-import { Disposable } from '../../../../../base/common/lifecycle.js';
+import { Disposable, IDisposable } from '../../../../../base/common/lifecycle.js';
 import { isObject } from '../../../../../base/common/types.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { localize } from '../../../../../nls.js';
@@ -39,6 +40,9 @@ const sessionsListToolsWhen = ContextKeyExpr.and(ContextKeyExpr.or(IsSessionsWin
 
 /** How many sessions each header lists when the whole list is read. */
 const MAX_SESSIONS_PER_HEADER = 25;
+
+/** How long a tool waits for the providers it acquired to list their sessions, before it uses those they know. */
+const SESSIONS_LISTED_TIMEOUT = 10_000;
 
 const sessionStatusNames: Record<SessionStatus, string> = {
 	[SessionStatus.Untitled]: 'untitled',
@@ -322,7 +326,7 @@ Placement follows the list's precedence: archived > pinned > custom group > ungr
 					keys.set(key, headerId);
 				}
 				if (sessions?.length) {
-					await list.moveSessionsTo(this.resolveSessions(sessions), headerId, undefined);
+					await list.moveSessionsTo(this.resolveSessions(list, sessions), headerId, undefined);
 				}
 				return headerId;
 			}
@@ -333,12 +337,12 @@ Placement follows the list's precedence: archived > pinned > custom group > ungr
 				await list.deleteGroup(this.resolveHeader(requiredString(operation, 'id'), keys));
 				return undefined;
 			case 'moveSessions': {
-				const sessions = this.resolveSessions(optionalStringArray(operation, 'sessions') ?? []);
+				const sessions = this.resolveSessions(list, optionalStringArray(operation, 'sessions') ?? []);
 				if (sessions.length === 0) {
 					throw new SessionsListToolInputError('"sessions" must list at least one session ID.');
 				}
 				const to = optionalString(operation, 'to');
-				await list.moveSessionsTo(sessions, to === undefined ? undefined : this.resolvePlacement(to, keys), this.readSessionPosition(operation));
+				await list.moveSessionsTo(sessions, to === undefined ? undefined : this.resolvePlacement(to, keys), this.readSessionPosition(list, operation));
 				return undefined;
 			}
 			case 'moveHeader': {
@@ -446,7 +450,7 @@ Placement follows the list's precedence: archived > pinned > custom group > ungr
 		});
 	}
 
-	private readSessionPosition(operation: Record<string, unknown>): SessionsListSessionPosition | undefined {
+	private readSessionPosition(list: SessionsList, operation: Record<string, unknown>): SessionsListSessionPosition | undefined {
 		const before = optionalString(operation, 'before');
 		const after = optionalString(operation, 'after');
 		const position = optionalEnum(operation, 'position', ['top', 'bottom'] as const);
@@ -454,7 +458,7 @@ Placement follows the list's precedence: archived > pinned > custom group > ungr
 			throw new SessionsListToolInputError('Use only one of "before", "after", and "position".');
 		}
 		if (before !== undefined || after !== undefined) {
-			return { session: this.resolveSessions([before ?? after!])[0], position: before !== undefined ? 'before' : 'after' };
+			return { session: this.resolveSessions(list, [before ?? after!])[0], position: before !== undefined ? 'before' : 'after' };
 		}
 		return position;
 	}
@@ -482,12 +486,16 @@ Placement follows the list's precedence: archived > pinned > custom group > ungr
 		return ref === 'pinned' || ref === 'archived' || ref === SESSIONS_LIST_UNGROUPED_PLACEMENT ? ref : this.resolveHeader(ref, keys);
 	}
 
-	private resolveSessions(ids: readonly string[]): ISession[] {
+	/** The sessions of `ids`, which must be in the scope of the list: it does not show others, such as those of other folders in an editor window. */
+	private resolveSessions(list: SessionsList, ids: readonly string[]): ISession[] {
 		const sessions = this.sessionsManagementService.getSessions();
 		return ids.map(id => {
 			const session = sessions.find(candidate => candidate.sessionId === id || candidate.resource.toString() === id);
 			if (!session) {
 				throw new SessionsListToolInputError(`Session "${id}" does not exist. Use the session IDs that readSessionsList reports.`);
+			}
+			if (!list.isSessionInScope(session)) {
+				throw new SessionsListToolInputError(`Session "${id}" is not in the Sessions list of this window, which shows other workspaces or environments. Use the session IDs that readSessionsList reports.`);
 			}
 			return session;
 		});
@@ -683,18 +691,52 @@ function toNodeOutput(node: SessionsListSnapshotNode, currentSessionId: string |
 	};
 }
 
-/** Registers the tools that read and organize the Sessions list, for as long as it is not disposed. */
+/**
+ * Registers the tools that read and organize the Sessions list. With `acquireProviders`, as in an editor window, which
+ * releases its sessions providers while it shows no sessions, a tool holds them while it runs, and first waits for their
+ * sessions: an agent can use it from a chat editor while the Chat view is hidden.
+ */
+export class SessionsListTools extends Disposable {
+
+	constructor(
+		private readonly acquireProviders: (() => IDisposable) | undefined,
+		@ILanguageModelToolsService toolsService: ILanguageModelToolsService,
+		@IInstantiationService instantiationService: IInstantiationService,
+		@IConfigurationService private readonly configurationService: IConfigurationService,
+		@ISessionsProvidersService private readonly sessionsProvidersService: ISessionsProvidersService,
+	) {
+		super();
+		for (const tool of [instantiationService.createInstance(ReadSessionsListTool), instantiationService.createInstance(OrganizeSessionsListTool)]) {
+			this._register(toolsService.registerTool(tool.getToolData(), {
+				prepareToolInvocation: (context, token) => tool.prepareToolInvocation(context, token),
+				invoke: (invocation, countTokens, progress, token) => this.withProviders(token, () => tool.invoke(invocation, countTokens, progress, token)),
+			}));
+		}
+	}
+
+	private async withProviders<T>(token: CancellationToken, run: () => Promise<T>): Promise<T> {
+		const hold = this.configurationService.getValue<boolean>(SESSIONS_LIST_AGENT_TOOLS_SETTING) === true ? this.acquireProviders?.() : undefined;
+		try {
+			if (hold) {
+				const listed = Promise.allSettled(this.sessionsProvidersService.getProviders().map(provider => provider.whenSessionsListed?.()));
+				await raceCancellation(raceTimeout(listed, SESSIONS_LISTED_TIMEOUT), token);
+			}
+			return await run();
+		} finally {
+			hold?.dispose();
+		}
+	}
+}
+
+/** The {@link SessionsListTools} of the Agents window, whose sessions providers stay registered. */
 export class SessionsListToolsContribution extends Disposable implements IWorkbenchContribution {
 
 	static readonly ID = 'sessions.contrib.sessionsListTools';
 
 	constructor(
-		@ILanguageModelToolsService toolsService: ILanguageModelToolsService,
 		@IInstantiationService instantiationService: IInstantiationService,
 	) {
 		super();
-		for (const tool of [instantiationService.createInstance(ReadSessionsListTool), instantiationService.createInstance(OrganizeSessionsListTool)]) {
-			this._register(toolsService.registerTool(tool.getToolData(), tool));
-		}
+		this._register(instantiationService.createInstance(SessionsListTools, undefined));
 	}
 }

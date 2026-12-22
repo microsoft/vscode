@@ -5,14 +5,17 @@
 
 import assert from 'assert';
 import { CancellationToken } from '../../../../../base/common/cancellation.js';
+import { DeferredPromise } from '../../../../../base/common/async.js';
 import { Event } from '../../../../../base/common/event.js';
+import { Disposable, toDisposable } from '../../../../../base/common/lifecycle.js';
+import { IObservable, observableValue } from '../../../../../base/common/observable.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { upcastPartial } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../../platform/storage/common/storage.js';
-import { IToolImpl, IToolResult } from '../../../../../workbench/contrib/chat/common/tools/languageModelToolsService.js';
+import { ILanguageModelToolsService, IToolImpl, IToolResult } from '../../../../../workbench/contrib/chat/common/tools/languageModelToolsService.js';
 import { ChatViewId } from '../../../../../workbench/contrib/chat/browser/chat.js';
 import { IViewsService } from '../../../../../workbench/services/views/common/viewsService.js';
 import { SESSIONS_LIST_AGENT_TOOLS_SETTING, SESSIONS_LIST_INBOX_ENABLED_SETTING } from '../../../../../workbench/contrib/sessions/common/sessionConfig.js';
@@ -20,9 +23,11 @@ import { ISessionGroup, ISessionGroupsService, SessionGroupsService } from '../.
 import { ISessionsListModelService, SessionsListModelService } from '../../../../../workbench/contrib/sessions/browser/sessionsListModelService.js';
 import { ISessionSectionOrderService, SessionSectionOrderService } from '../../../../../workbench/services/sessions/browser/sessionSectionOrderService.js';
 import { ISession } from '../../../../../workbench/services/sessions/common/session.js';
+import { ISessionsProvider } from '../../../../../workbench/contrib/sessions/common/sessionsProvider.js';
+import { ISessionsProvidersService } from '../../../../../workbench/contrib/sessions/browser/sessionsProvidersService.js';
 import { ISessionsManagementService } from '../../../../../workbench/contrib/sessions/common/sessionsManagement.js';
 import { ISessionComparison, SessionComparisonParticipantRole } from '../../../../../workbench/contrib/sessions/common/sessionComparison.js';
-import { OrganizeSessionsListTool, ReadSessionsListTool } from '../../../../../workbench/contrib/sessions/browser/views/sessionsListTools.js';
+import { OrganizeSessionsListTool, ReadSessionsListTool, SessionsListTools } from '../../../../../workbench/contrib/sessions/browser/views/sessionsListTools.js';
 import { SessionsGrouping, SessionsSorting } from '../../../../../workbench/contrib/sessions/browser/views/sessionsListCommon.js';
 import { DEFAULT_SESSIONS_GROUPINGS, ISessionsViewLocator, SessionsView, SessionsViewGroupingState, SessionsViewId } from '../../../../../workbench/contrib/sessions/browser/views/sessionsView.js';
 import { createListHarness, createTestSession } from './sessionsListTestUtils.js';
@@ -59,7 +64,7 @@ function parse(result: IToolResult): { readonly view: Record<string, unknown>; r
 suite('Sessions - Sessions list tools', () => {
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
 
-	function setup(sessions: ISession[], options: { readonly groups?: readonly ISessionGroup[]; readonly memberships?: Record<string, string>; readonly pinnedSessionIds?: ReadonlySet<string>; readonly realListModel?: boolean; readonly embeddedInChatView?: boolean; readonly offeredGroupings?: readonly SessionsGrouping[]; readonly comparisons?: readonly ISessionComparison[] } = {}) {
+	function setup(sessions: ISession[], options: { readonly groups?: readonly ISessionGroup[]; readonly memberships?: Record<string, string>; readonly pinnedSessionIds?: ReadonlySet<string>; readonly realListModel?: boolean; readonly embeddedInChatView?: boolean; readonly offeredGroupings?: readonly SessionsGrouping[]; readonly sessionScope?: IObservable<ReadonlySet<string> | undefined>; readonly comparisons?: readonly ISessionComparison[] } = {}) {
 		const harness = createListHarness(disposables, sessions, { liveListModel: true, pinnedSessionIds: options.pinnedSessionIds, comparisons: options.comparisons });
 		if (options.realListModel) {
 			harness.instantiationService.stub(ISessionsListModelService, harness.store.add(harness.instantiationService.createInstance(SessionsListModelService)));
@@ -91,6 +96,7 @@ suite('Sessions - Sessions list tools', () => {
 		const list = harness.store.add(harness.instantiationService.createInstance(TestSessionsList, harness.createContainer(400, 800), {
 			grouping: () => state.grouping,
 			sorting: () => state.sorting,
+			sessionScope: options.sessionScope,
 			onSessionOpen: () => { },
 		}));
 		list.layout(800, 400);
@@ -391,6 +397,50 @@ suite('Sessions - Sessions list tools', () => {
 			tree: [{ 'Release': ['Alpha'] }, { 'vscode': ['Beta'] }],
 			openedViews: [SessionsViewId, ChatViewId],
 		});
+	});
+
+	test('refuses to move a session that left the scope of the list, or to position another against it', async () => {
+		const scope = observableValue<ReadonlySet<string> | undefined>('scope', undefined);
+		const { organize, harness } = setup([session('Alpha', 1), session('Beta', 2)], { sessionScope: scope, realListModel: true });
+		scope.set(new Set(['Alpha']), undefined);
+
+		const results = [
+			await organize({ action: 'moveSessions', sessions: ['Beta'], to: 'pinned' }),
+			await organize({ action: 'moveSessions', sessions: ['Alpha'], before: 'Beta' }),
+			await organize({ action: 'moveSessions', sessions: ['Alpha'], to: 'pinned' }),
+		].map(({ results }) => (results as { ok: boolean }[])[0].ok);
+
+		const listModel = harness.instantiationService.get(ISessionsListModelService);
+		assert.deepStrictEqual({ results, pinned: harness.managementService.sessions.filter(session => listModel.isSessionPinned(session)).map(session => session.sessionId) }, {
+			results: [false, false, true],
+			pinned: ['Alpha'],
+		});
+	});
+
+	test('holds the sessions providers of an editor window while a tool runs, once they listed their sessions', async () => {
+		const { harness, configurationService } = setup([]);
+		const listed = new DeferredPromise<void>();
+		const events: string[] = [];
+		const tools: IToolImpl[] = [];
+		harness.instantiationService.stub(ILanguageModelToolsService, upcastPartial<ILanguageModelToolsService>({
+			registerTool: (_data, impl) => { tools.push(impl); return Disposable.None; },
+		}));
+		harness.instantiationService.stub(ISessionsProvidersService, upcastPartial<ISessionsProvidersService>({
+			getProviders: () => [upcastPartial<ISessionsProvider>({ environment: { id: 'local', label: 'Local' }, whenSessionsListed: () => listed.p })],
+		}));
+		harness.store.add(harness.instantiationService.createInstance(SessionsListTools, () => { events.push('acquired'); return toDisposable(() => events.push('released')); }));
+		const read = async () => parse(await tools[0].invoke({ callId: 'call', toolId: 'tool', parameters: {}, context: undefined }, async () => 0, { report: () => { } }, CancellationToken.None));
+
+		const result = read().then(({ tree }) => { events.push('read'); return outline(tree); });
+		// The provider lists its session only now, as one that registers again does
+		harness.managementService.sessions.push(session('Alpha', 1));
+		events.push('listed');
+		await listed.complete();
+		const tree = await result;
+		await configurationService.setUserConfiguration(SESSIONS_LIST_AGENT_TOOLS_SETTING, false);
+		await tools[0].invoke({ callId: 'call', toolId: 'tool', parameters: {}, context: undefined }, async () => 0, { report: () => { } }, CancellationToken.None);
+
+		assert.deepStrictEqual({ tree, events }, { tree: [{ 'vscode': ['Alpha'] }], events: ['acquired', 'listed', 'released', 'read'] });
 	});
 
 	test('reports a grouping that the list of the window does not offer instead of ignoring it', async () => {

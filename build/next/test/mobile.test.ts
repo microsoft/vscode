@@ -427,7 +427,7 @@ suite('isolated mobile package', () => {
 		await assert.rejects(fs.access(path.join(mobileRoot, mobileManifestName)), { code: 'ENOENT' });
 	});
 
-	test('mobile resources package the same built-in skill definitions as desktop', async t => {
+	test('every target with a UI packages the same built-in skill definitions', async t => {
 		const { root, write } = await createFixture(t);
 		const skillFiles = ['code-review', 'commit', 'create-pr', 'generate-chat-background']
 			.map(skill => `vs/workbench/contrib/chat/skills/${skill}/SKILL.md`);
@@ -435,8 +435,8 @@ suite('isolated mobile package', () => {
 			await write(file, '# Test skill');
 		}
 		await write('vs/workbench/contrib/chat/skills/commit/README.md', 'Not a skill definition');
-		assert.deepStrictEqual(await Promise.all((['desktop', 'mobile'] as const)
-			.map(target => getResourcePaths(root, target))), [skillFiles, skillFiles]);
+		assert.deepStrictEqual(await Promise.all((['desktop', 'mobile', 'server-web', 'web', 'server'] as const)
+			.map(target => getResourcePaths(root, target))), [skillFiles, skillFiles, skillFiles, skillFiles, []]);
 	});
 
 	test('mobile resources keep worker frames and accessibility audio without shipping a full workbench shell', async t => {

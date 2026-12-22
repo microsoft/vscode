@@ -28,7 +28,10 @@ const commonResourcePatterns = [
 	'vs/workbench/contrib/chat/browser/widget/media/chatPet/**/*.{gif,png}',
 	'vs/sessions/contrib/chat/browser/media/*.svg',
 	'vs/sessions/services/chatBackground/browser/media/*.webp',
-	'vs/sessions/contrib/welcome/browser/media/themePreviews/*.svg'
+	'vs/sessions/contrib/welcome/browser/media/themePreviews/*.svg',
+
+	// Chat - built-in skills
+	'vs/workbench/contrib/chat/skills/**/SKILL.md',
 ];
 
 // Resources for desktop target
@@ -78,9 +81,6 @@ const desktopResourcePatterns = [
 
 	// Sessions - built-in prompts
 	'vs/sessions/prompts/*.prompt.md',
-
-	// Chat - built-in skills
-	'vs/workbench/contrib/chat/skills/**/SKILL.md',
 ];
 
 // Resources for server target (minimal - no UI)

@@ -11,6 +11,7 @@ import { URI } from '../../../../../base/common/uri.js';
 import { upcastPartial } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
+import { FileType, IStat } from '../../../../../platform/files/common/files.js';
 import { FileService } from '../../../../../platform/files/common/fileService.js';
 import { InMemoryFileSystemProvider } from '../../../../../platform/files/common/inMemoryFilesystemProvider.js';
 import { NullLogService } from '../../../../../platform/log/common/log.js';
@@ -30,10 +31,9 @@ const editorWindow = upcastPartial<IWorkbenchEnvironmentService>({ isSessionsWin
 suite('AgenticSkillsService', () => {
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
 
-	async function createFiles(skills: Record<string, string>): Promise<FileService> {
+	async function createFiles(skills: Record<string, string>, provider = new InMemoryFileSystemProvider()): Promise<FileService> {
 		const files = disposables.add(new FileService(new NullLogService()));
-		const provider = disposables.add(new InMemoryFileSystemProvider());
-		disposables.add(files.registerProvider(BUILTIN_SKILLS_URI.scheme, provider));
+		disposables.add(files.registerProvider(BUILTIN_SKILLS_URI.scheme, disposables.add(provider)));
 		if (/^\/[a-z]:\//i.test(BUILTIN_SKILLS_URI.path)) {
 			await provider.mkdir(BUILTIN_SKILLS_URI.with({ scheme: Schemas.inMemory, path: BUILTIN_SKILLS_URI.path.slice(0, 3) }));
 		}
@@ -98,6 +98,27 @@ suite('AgenticSkillsService', () => {
 			editorWindowWithFeedback: ['act-on-feedback', 'automate', 'code-review', 'commit', 'create-pr', 'update-skills'],
 			remoteEditorWindowWithFeedback: ['automate', 'commit', 'create-pr', 'update-skills'],
 		});
+	});
+
+	test('finds the skills where folders cannot be listed, as a browser window reads the app over HTTP', async () => {
+		const provider = new class extends InMemoryFileSystemProvider {
+			listable = true;
+			override async stat(resource: URI): Promise<IStat> {
+				return this.listable ? super.stat(resource) : { type: FileType.File, size: 0, mtime: 0, ctime: 0 };
+			}
+			override async readdir(resource: URI): Promise<[string, FileType][]> {
+				if (!this.listable) {
+					throw new Error('Not supported');
+				}
+				return super.readdir(resource);
+			}
+		}();
+		const files = await createFiles({ commit: 'Commits.', merge: 'Merges.' }, provider);
+		provider.listable = false;
+
+		const service = disposables.add(new AgenticSkillsService(files, new TestConfigurationService(), disposables.add(new InMemoryStorageService()), new NullLogService(), editorWindow));
+
+		assert.deepStrictEqual((await service.getSkills()).map(skill => skill.name), ['commit', 'merge']);
 	});
 
 	test('keeps skills disabled that were stored at the folder they shipped in before, also under the legacy key and by another installation', () => {

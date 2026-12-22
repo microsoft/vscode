@@ -11700,6 +11700,10 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 		this._storageService.store(this._sessionCacheStorageKey, JSON.stringify(limited), StorageScope.APPLICATION, StorageTarget.USER);
 	}
 
+	whenSessionsListed(): Promise<void> {
+		return this._cacheInitialized ? Promise.resolve() : this._joinSessionRefresh();
+	}
+
 	protected _ensureSessionCache(): void {
 		if (this._cacheInitialized) {
 			return;

@@ -8,7 +8,18 @@ import { promises as fs } from 'fs';
 import { FileAccess } from '../../../../../base/common/network.js';
 import { basename, dirname } from '../../../../../base/common/resources.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
+import { BUILTIN_SKILL_NAMES } from '../../../../../workbench/contrib/chat/common/promptSyntax/service/agenticSkillsService.js';
 import { PromptFileParser } from '../../../../../workbench/contrib/chat/common/promptSyntax/promptFileParser.js';
+
+suite('Built-in skills', () => {
+	ensureNoDisposablesAreLeakedInTestSuite();
+
+	test('lists every skill that ships', async () => {
+		const folders = await fs.readdir(FileAccess.asFileUri('vs/workbench/contrib/chat/skills').fsPath, { withFileTypes: true });
+
+		assert.deepStrictEqual([...BUILTIN_SKILL_NAMES], folders.filter(folder => folder.isDirectory()).map(folder => folder.name).sort());
+	});
+});
 
 suite('Sessions - Generate Chat Background skill', () => {
 	ensureNoDisposablesAreLeakedInTestSuite();
