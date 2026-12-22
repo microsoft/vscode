@@ -85,6 +85,8 @@ export interface ICustomizationMarketplaceEntry {
 	readonly url?: URI;
 	/** Validated original URL for external opening, preserving escaped path separators. */
 	readonly externalUrl?: string;
+	/** Validated original homepage URL, distinct from the source page and publisher URL. */
+	readonly homepage?: string;
 	readonly repository?: URI;
 	readonly readmeUri?: URI;
 	readonly icon?: CustomizationMarketplaceIcon;
@@ -206,6 +208,8 @@ export interface ICustomizationMarketplaceSourceInfo {
 	readonly id: string;
 	readonly displayName?: string;
 	readonly enablementSetting: string;
+	/** Set when the user's GitHub Team provides this source and the organization doesn't manage it. */
+	readonly teamProvided?: boolean;
 	/** Sources without a legacy management surface are unavailable while Marketplace is hidden. */
 	readonly requiresMarketplaceVisibility?: boolean;
 	/** Configuration settings that change the source's availability or query identity. */
@@ -265,6 +269,12 @@ export interface ICustomizationMarketplaceService {
 	getBrowseSections?(options: Pick<ICustomizationMarketplaceQuery, 'sourceIds'>, token: CancellationToken, onProgress?: (progress: ICustomizationMarketplaceBrowseSectionsProgress) => void): Promise<ICustomizationMarketplaceBrowseSections | undefined>;
 	/** Optional renderer-owned recovery; not part of the catalog transport. */
 	getSourceRecoveryAction?(sourceId: string): ICustomizationMarketplaceSourceRecoveryAction | undefined;
+	/**
+	 * The source that lists the plugins of a plugin marketplace that the harness of `sessionResource` configured,
+	 * identified by its ID in that harness and its source. `undefined` when no source lists the marketplace on its
+	 * own, for example because another source includes its plugins. Renderer-owned.
+	 */
+	getPluginMarketplaceSourceId?(sessionResource: URI, marketplace: { readonly id: string; readonly source: string }): string | undefined;
 }
 
 export interface ICustomizationMarketplaceQueryService {
@@ -369,11 +379,19 @@ export class CustomizationMarketplaceService implements ICustomizationMarketplac
 
 	private readonly continuations = new LRUCache<string, IMarketplaceContinuation>(maxContinuations);
 	private readonly browseCache = new LRUCache<string, IMarketplaceBrowseCacheEntry>(maxBrowseCacheEntries);
+	private readonly prioritizedProviderIndexes: ReadonlyMap<string, number>;
 
-	constructor(private readonly sources: readonly ICustomizationMarketplaceProvider[]) {
+	constructor(
+		private readonly sources: readonly ICustomizationMarketplaceProvider[],
+		prioritizedProviderIds: readonly string[] = [],
+	) {
 		if (sources.some(source => !source.id || source.sourceId === '') || new Set(sources.map(source => source.id)).size !== sources.length) {
 			throw new Error('Marketplace sources must have unique, nonempty identifiers.');
 		}
+		if (new Set(prioritizedProviderIds).size !== prioritizedProviderIds.length || prioritizedProviderIds.some(id => !sources.some(source => source.id === id))) {
+			throw new Error('Prioritized marketplace providers must have unique registered identifiers.');
+		}
+		this.prioritizedProviderIndexes = new Map(prioritizedProviderIds.map((id, index) => [id, index]));
 	}
 
 	/** Clears cached Browse pages for the given sources, or for every source when `sourceIds` is undefined. */
@@ -397,6 +415,12 @@ export class CustomizationMarketplaceService implements ICustomizationMarketplac
 		}
 		const requestedSourceIds = new Set(options.sourceIds);
 		const sources = this.sources.filter(source => requestedSourceIds.has(source.sourceId ?? source.id));
+		const providerQueryIndexes = sources
+			.map((_, index) => index)
+			.sort((first, second) =>
+				(this.prioritizedProviderIndexes.get(sources[first].id) ?? Number.MAX_SAFE_INTEGER) -
+				(this.prioritizedProviderIndexes.get(sources[second].id) ?? Number.MAX_SAFE_INTEGER) ||
+				first - second);
 		const selectedSourceIds = new Set(sources.map(source => source.sourceId ?? source.id));
 		const query = options.query?.trim() ?? '';
 		const requestedPageSize = options.pageSize ?? defaultPageSize;
@@ -473,7 +497,8 @@ export class CustomizationMarketplaceService implements ICustomizationMarketplac
 		try {
 			const items: ICustomizationMarketplaceResource[] = [];
 			while (items.length < pageSize) {
-				await raceCancellationError(Promise.all(states.map(async (state, index) => {
+				await raceCancellationError(Promise.all(providerQueryIndexes.map(async index => {
+					const state = states[index];
 					if (state.items.length || state.exhausted) {
 						return;
 					}

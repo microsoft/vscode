@@ -17,7 +17,8 @@ import type { ISessionStateChange, ISessionStateSnapshot } from '../../common/ag
 import { getWorkingDirectoryKey } from '../../common/agentHostWorkingDirectories.js';
 import { SessionConfigKey } from '../../common/sessionConfigKeys.js';
 import { ActionType } from '../../common/state/sessionActions.js';
-import { buildChatUri, buildDefaultChatUri, ChatInteractivity, ChatOriginKind, MessageKind, SessionStatus, withSessionWorkspaceless, type URI as ProtocolURI } from '../../common/state/sessionState.js';
+import { chatTurnComplete, chatTurnStarted } from '../common/chatActionBuilders.js';
+import { buildChatUri, buildDefaultChatUri, ChatInteractivity, ChatOriginKind, SessionStatus, withSessionWorkspaceless, type URI as ProtocolURI } from '../../common/state/sessionState.js';
 import { AgentConfigurationService } from '../../node/agentConfigurationService.js';
 import { AgentHostChatMovability, type IChatMovabilitySources } from '../../node/agentHostChatMovability.js';
 import { ADDITIONAL_WORKTREES_METADATA_KEY } from '../../node/shared/sessionAdditionalWorktrees.js';
@@ -90,7 +91,7 @@ suite('AgentHostChatMovability', () => {
 	/** Adds a chat that has already sent its first message: an unsent chat is never movable. */
 	function addStartedChat(stateManager: AgentHostStateManager, ...args: Parameters<AgentHostStateManager['addChat']>): void {
 		stateManager.addChat(...args);
-		stateManager.dispatchServerAction(args[1], { type: ActionType.ChatTurnStarted, turnId: 'first-turn', startedAt: new Date(0).toISOString(), message: { text: 'Hello', origin: { kind: MessageKind.User } } });
+		stateManager.dispatchServerAction(args[1], chatTurnStarted('first-turn', 'Hello', new Date(0).toISOString()));
 	}
 
 	/** A source session with a peer, both sessions working in `/repo`, and moving chats enabled. */
@@ -192,7 +193,7 @@ suite('AgentHostChatMovability', () => {
 		const movable = () => stateManager.getSessionState(session)?.chats.filter(chat => chat.resource !== buildDefaultChatUri(session)).map(chat => ({ chat: chat.resource === peer ? 'peer' : 'unsent', movable: chat.movable ?? false }));
 		const before = movable();
 
-		stateManager.dispatchServerAction(unsent, { type: ActionType.ChatTurnStarted, turnId: 'first-turn', startedAt: new Date(0).toISOString(), message: { text: 'Hello', origin: { kind: MessageKind.User } } });
+		stateManager.dispatchServerAction(unsent, chatTurnStarted('first-turn', 'Hello', new Date(0).toISOString()));
 
 		const state = stateManager.getChatState(unsent);
 		assert.deepStrictEqual({ before, after: movable(), firstTurn: { completedTurns: state?.turns.length, running: state?.activeTurn?.id } }, {
@@ -208,7 +209,7 @@ suite('AgentHostChatMovability', () => {
 		stateManager.addChat(session, unsent, creationTimeChatStorageResource(session, unsent, buildDefaultChatUri(session)));
 		await timeout(0);
 		const movable = (chat: string) => stateManager.getSessionState(session)?.chats.find(candidate => candidate.resource === chat)?.movable ?? false;
-		stateManager.dispatchServerAction(peer, { type: ActionType.ChatTurnComplete, turnId: 'first-turn', duration: 10 });
+		stateManager.dispatchServerAction(peer, chatTurnComplete('first-turn', 10));
 		const turns = [...stateManager.getChatState(peer)!.turns];
 
 		const before = movable(peer);
@@ -376,6 +377,55 @@ suite('AgentHostChatMovability', () => {
 			ownShared: await ownShared.flip(() => write(ownShared.sources, ADDITIONAL_WORKTREES_METADATA_KEY, additional(ownShared.peer)), () => write(ownShared.sources, ADDITIONAL_WORKTREES_METADATA_KEY, undefined)),
 			own: await own.flip(() => write(own.sources, ADDITIONAL_WORKTREES_METADATA_KEY, additional(own.peer, ownFolder)), () => write(own.sources, ADDITIONAL_WORKTREES_METADATA_KEY, undefined)),
 		}, { primary: shared, sessionLevel: shared, ownShared: flipped, own: shared });
+	});
+
+	async function setupArchivedWorktreePeer() {
+		const { stateManager, sources, peer, flip } = await setupStrict();
+		const worktree = URI.file('/repo.worktrees/peer').toString();
+		const review = buildChatUri(session, 'review');
+		stateManager.dispatchServerAction(session, { type: ActionType.SessionChatUpdated, chat: peer, changes: { workingDirectories: [worktree] } });
+		sources.values.set(ADDITIONAL_WORKTREES_METADATA_KEY, JSON.stringify([{ handle: generateUuid(), workingDirectory: worktree, repositoryRoot: folder, chat: peer }]));
+		stateManager.registerRestoredChatSummary(session, review, { storageResource: review, archived: true, workingDirectories: [`${worktree}/src`] });
+		stateManager.dispatchServerAction(session, { type: ActionType.SessionReady });
+		return { stateManager, review, worktree, flip };
+	}
+
+	test('restoring an archived worktree peer allows the owner to move until the peer is unarchived', async () => {
+		const { stateManager, review, flip } = await setupArchivedWorktreePeer();
+		assert.deepStrictEqual(await flip(
+			() => stateManager.dispatchServerAction(review, { type: ActionType.ChatIsArchivedChanged, isArchived: false }),
+			() => stateManager.dispatchServerAction(review, { type: ActionType.ChatIsArchivedChanged, isArchived: true }),
+		), flipped);
+	});
+
+	test('joining and leaving a worktree updates its owner even when an archived peer stays', async () => {
+		const { stateManager, worktree, flip } = await setupArchivedWorktreePeer();
+		const sibling = buildChatUri(session, 'sibling');
+		assert.deepStrictEqual(await flip(
+			() => addStartedChat(stateManager, session, sibling, creationTimeChatStorageResource(session, sibling, buildDefaultChatUri(session)), { workingDirectories: [worktree] }),
+			() => stateManager.removeChat(session, sibling),
+		), flipped);
+	});
+
+	test('archiving a tool chat or a user of a session-level worktree does not rescan the catalog', () => {
+		const stateManager = disposables.add(new CountingStateManager(new NullLogService()));
+		const configuration = disposables.add(new AgentConfigurationService(stateManager, new NullLogService()));
+		const sources = new TestSources();
+		disposables.add(new AgentHostChatMovability(stateManager, configuration, sources));
+		stateManager.createSession(summary(session));
+		configuration.updateRootConfig({ [ChatMoveConfigKey.Enabled]: true });
+		const peer = buildChatUri(session, 'peer');
+		const tool = buildChatUri(session, 'tool');
+		stateManager.registerRestoredChatSummary(session, peer, { storageResource: peer });
+		stateManager.registerRestoredChatSummary(session, tool, { storageResource: tool, origin: { kind: ChatOriginKind.Tool, chat: peer, toolCallId: 'call' } });
+		const archive = (chat: string, owner: string | undefined) => {
+			sources.values.set(ADDITIONAL_WORKTREES_METADATA_KEY, JSON.stringify([{ handle: generateUuid(), workingDirectory: folder, repositoryRoot: folder, chat: owner }]));
+			stateManager.parentLookups = 0;
+			stateManager.dispatchServerAction(chat, { type: ActionType.ChatIsArchivedChanged, isArchived: true });
+			return stateManager.parentLookups;
+		};
+
+		assert.deepStrictEqual([archive(tool, peer), archive(peer, undefined)], [0, 0]);
 	});
 
 	test('a recompute of every chat is linear in the number of chats, with or without additional worktrees recorded for a chat (perf, Block 5)', async () => {

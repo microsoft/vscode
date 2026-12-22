@@ -84,30 +84,8 @@ export function setup(context: TestContext) {
 		}
 	});
 
-	context.test('desktop-linux-armhf', ['linux', 'arm32', 'desktop'], async () => {
-		let dir = await context.downloadAndUnpack('linux-armhf');
-		if (!context.options.downloadOnly) {
-			dir = context.getFirstSubdirectory(dir);
-			const entryPoint = context.getDesktopEntryPoint(dir);
-			const dataDir = context.createPortableDataDir(dir);
-			await testDesktopApp(entryPoint, dataDir);
-		}
-	});
-
 	context.test('desktop-linux-deb-arm64', ['linux', 'arm64', 'deb', 'desktop'], async () => {
 		const packagePath = await context.downloadTarget('linux-deb-arm64');
-		if (!context.options.downloadOnly) {
-			const entryPoint = await context.installDeb(packagePath);
-			try {
-				await testDesktopApp(entryPoint, undefined, context.options.setuidSandbox);
-			} finally {
-				await context.uninstallDeb();
-			}
-		}
-	});
-
-	context.test('desktop-linux-deb-armhf', ['linux', 'arm32', 'deb', 'desktop'], async () => {
-		const packagePath = await context.downloadTarget('linux-deb-armhf');
 		if (!context.options.downloadOnly) {
 			const entryPoint = await context.installDeb(packagePath);
 			try {
@@ -132,18 +110,6 @@ export function setup(context: TestContext) {
 
 	context.test('desktop-linux-rpm-arm64', ['linux', 'arm64', 'rpm', 'desktop'], async () => {
 		const packagePath = await context.downloadTarget('linux-rpm-arm64');
-		if (!context.options.downloadOnly) {
-			const entryPoint = context.installRpm(packagePath);
-			try {
-				await testDesktopApp(entryPoint, undefined, context.options.setuidSandbox);
-			} finally {
-				await context.uninstallRpm();
-			}
-		}
-	});
-
-	context.test('desktop-linux-rpm-armhf', ['linux', 'arm32', 'rpm', 'desktop'], async () => {
-		const packagePath = await context.downloadTarget('linux-rpm-armhf');
 		if (!context.options.downloadOnly) {
 			const entryPoint = context.installRpm(packagePath);
 			try {
@@ -264,7 +230,8 @@ export function setup(context: TestContext) {
 
 	async function testDesktopApp(entryPoint: string, dataDir?: string, setuidSandbox = false) {
 		const test = new UITest(context, dataDir);
-		const args = dataDir ? [] : [
+		const args = dataDir ? ['--disable-experiments'] : [
+			'--disable-experiments',
 			'--extensions-dir', test.extensionsDir,
 			'--user-data-dir', test.userDataDir,
 		];
@@ -284,6 +251,7 @@ export function setup(context: TestContext) {
 		if (crashDumpsDir) {
 			args.push('--crash-reporter-directory', crashDumpsDir);
 		}
+		args.push(`--log-net-log=${test.netLogPath}`);
 		args.push(test.workspaceDir);
 		if (setuidSandbox) {
 			args.push('--disable-namespace-sandbox');
@@ -291,6 +259,7 @@ export function setup(context: TestContext) {
 
 		context.log(`Starting VS Code ${entryPoint} with args ${args.join(' ')}`);
 		const app = await _electron.launch({ executablePath: entryPoint, args });
+		test.resolveProxy = url => app.evaluate(({ session }, url) => session.defaultSession.resolveProxy(url), url);
 		let failure: { error: unknown } | undefined;
 		try {
 			const window = await context.getPage(app.firstWindow());

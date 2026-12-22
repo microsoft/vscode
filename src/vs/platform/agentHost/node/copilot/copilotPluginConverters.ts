@@ -4,10 +4,12 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { spawn } from 'child_process';
-import type { CustomAgentConfig, MCPServerConfig, SessionHooks } from '@github/copilot-sdk';
+import type { CustomAgentConfig, MCPServerConfig, SessionHooks } from '@microsoft/copilot-sdk';
+import { StringSHA1 } from '../../../../base/common/hash.js';
 import { Schemas } from '../../../../base/common/network.js';
 import { dirname } from '../../../../base/common/path.js';
 import { OperatingSystem, OS } from '../../../../base/common/platform.js';
+import { joinPath, relativePath } from '../../../../base/common/resources.js';
 import { escapeRegExpCharacters } from '../../../../base/common/strings.js';
 import { URI } from '../../../../base/common/uri.js';
 import { parseFrontMatter, type MarkdownNode, type YamlNode } from '../../../../base/common/yaml.js';
@@ -16,6 +18,7 @@ import { toCopilotMcpServerConfiguration } from '../../../mcp/common/mcpCopilotC
 import { McpServerType, type IMcpServerConfiguration } from '../../../mcp/common/mcpPlatformTypes.js';
 import { resolveAgentDisableModelInvocation, type IMcpServerDefinition, type INamedPluginResource, type IParsedHookCommand, type IParsedHookGroup, type IParsedPlugin } from '../../../agentPlugins/common/pluginParsers.js';
 import type { ChildCustomization } from '../../common/state/protocol/state.js';
+import { HandoffServerToolName } from '../../common/serverToolNames.js';
 import { CLIENT_TOOL_SEARCH_REFERENCE_NAME, RUNTIME_TOOL_SEARCH_TOOL_NAME } from '../../common/toolSearchConstants.js';
 import { resolveMcpServerWorkingDirectory } from '../shared/mcpServerWorkingDirectory.js';
 
@@ -27,6 +30,7 @@ type PostToolUseHookResult = Exclude<PostToolUseHookOutput, void>;
 type PostToolUseFailureHookInput = Parameters<NonNullable<SessionHooks['onPostToolUseFailure']>>[0];
 type PostToolUseFailureHookOutput = Exclude<Awaited<ReturnType<NonNullable<SessionHooks['onPostToolUseFailure']>>>, void>;
 type UserPromptSubmittedHookInput = Parameters<NonNullable<SessionHooks['onUserPromptSubmitted']>>[0];
+type UserPromptTransformedHookInput = Parameters<NonNullable<SessionHooks['onUserPromptTransformed']>>[0];
 type SessionStartHookInput = Parameters<NonNullable<SessionHooks['onSessionStart']>>[0];
 type SessionEndHookInput = Parameters<NonNullable<SessionHooks['onSessionEnd']>>[0];
 type ErrorOccurredHookInput = Parameters<NonNullable<SessionHooks['onErrorOccurred']>>[0];
@@ -98,6 +102,21 @@ function toSdkMcpServer(_name: string, config: IMcpServerConfiguration, defaultC
 // Custom agents
 // ---------------------------------------------------------------------------
 
+/** A forwarded definition with an optional SDK name resolved from its logical plugin source. */
+export interface ISdkCustomAgentResource extends INamedPluginResource {
+	readonly sdkName?: string;
+}
+
+/** Keeps forwarded SDK identities independent of authored names and materialized cache locations. */
+export function getSdkCustomAgentName(uri: URI, plugin?: { readonly sourceUri?: URI; readonly pluginDir?: URI; readonly resourceDir?: URI }): string {
+	const root = plugin?.pluginDir ?? plugin?.resourceDir;
+	const relative = root && plugin?.sourceUri ? relativePath(root, uri) : undefined;
+	const identity = relative !== undefined && plugin?.sourceUri ? joinPath(plugin.sourceUri, relative) : uri;
+	const hash = new StringSHA1();
+	hash.update(identity.toString());
+	return `vscode-agent-${hash.digest()}`;
+}
+
 const customAgentReasoningEfforts = ['low', 'medium', 'high', 'xhigh', 'max'] as const satisfies readonly NonNullable<CustomAgentConfig['reasoningEffort']>[];
 type CustomAgentReasoningEffort = (typeof customAgentReasoningEfforts)[number];
 
@@ -168,23 +187,71 @@ function getCustomAgentHooks(md: MarkdownNode): CustomAgentConfig['hooks'] {
 	return hooks.length > 0 ? Object.fromEntries(hooks) : undefined;
 }
 
+/** Whether a custom agent file declares hooks in its frontmatter. */
+export function customAgentFileDeclaresHooks(content: string): boolean {
+	const md = parseFrontMatter(content);
+	return !!md && getCustomAgentHooks(md) !== undefined;
+}
+
+function customAgentDescription(name: string, description?: string): string {
+	return (description ? `${name}: ${description}` : name).replace(/\s+/g, ' ').trim();
+}
+
+function getCustomAgentHandoffInstructions(md: MarkdownNode): string | undefined {
+	if (md.header?.type !== 'map') {
+		return undefined;
+	}
+	const node = md.header.properties.find(property => property.key.value === 'handoffs')?.value;
+	if (node?.type !== 'sequence') {
+		return undefined;
+	}
+	const handoffs: { label: string; agent: string; prompt: string; model?: string }[] = [];
+	for (const item of node.items) {
+		if (item.type !== 'map') {
+			continue;
+		}
+		const getString = (key: string) => {
+			const value = item.properties.find(property => property.key.value === key)?.value;
+			return value?.type === 'scalar' ? value.value : undefined;
+		};
+		const label = getString('label');
+		const agent = getString('agent');
+		const prompt = getString('prompt');
+		const model = getString('model');
+		if (label?.trim() && agent?.trim() && prompt?.trim()) {
+			handoffs.push({ label, agent, prompt, ...(model?.trim() ? { model } : {}) });
+		}
+	}
+	if (!handoffs.length) {
+		return undefined;
+	}
+	return [
+		'## Handoffs',
+		`When your task is complete in a top-level chat (not a subagent task), use the ${HandoffServerToolName.Handoff} tool, if available, to offer these next steps. Pass at most five relevant choices in its handoffs argument, preserving their fields. The user must choose before the selected prompt is sent as the next user message. If accepted, end your turn immediately as instructed by the tool.`,
+		JSON.stringify(handoffs, undefined, '\t'),
+	].join('\n\n');
+}
+
 /**
  * Converts parsed plugin agents into the SDK's `customAgents` config.
  *
  * Each agent file is read and (when present) its YAML frontmatter is parsed:
- *  - `name` falls back to the agent's resource name (filename stem).
- *  - `description` is forwarded verbatim.
+ *  - `name` is derived from the resource URI; `displayName` retains the authored name.
+ *  - `description` includes the authored name on one line so the model can discover the agent.
  *  - Extension-qualified `tools` references are translated to their SDK registration names;
  *    an empty / missing array becomes `null` so the SDK grants the agent access to all tools.
  *  - `reasoning-effort` is forwarded when it is a supported runtime value.
  *  - `prompt` is the markdown body that follows the frontmatter (or the
  *    full file content when there is no frontmatter).
+ *  - When enabled, `handoffs` become body instructions for the host handoff tool.
  */
 export async function toSdkCustomAgents(
-	agents: readonly INamedPluginResource[],
+	agents: readonly ISdkCustomAgentResource[],
 	fileService: IFileService,
 	availableModelIds?: ReadonlySet<string>,
 	clientToolNames?: ReadonlyMap<string, string>,
+	includeHooks = true,
+	includeHandoffs = false,
 ): Promise<ICopilotCustomAgentConfig[]> {
 	const configs: ICopilotCustomAgentConfig[] = [];
 	for (const agent of agents) {
@@ -194,35 +261,39 @@ export async function toSdkCustomAgents(
 			const md = parseFrontMatter(raw);
 			if (!md) {
 				configs.push({
-					name: agent.name,
+					name: agent.sdkName ?? getSdkCustomAgentName(agent.uri),
+					displayName: agent.name,
+					description: customAgentDescription(agent.name),
 					prompt: raw,
 				});
 			} else {
-				// Match `parseAgentFile`'s name derivation (trim + falsy fallback) so
-				// the SDK config name equals the `resolvedAgentName` resolved from the
-				// parsed plugin agent; otherwise a whitespace-padded frontmatter `name`
-				// would make the SDK reject the session-start `agent:` as not found.
-				const name = md.getStringValue('name')?.trim() || agent.name;
+				const displayName = md.getStringValue('name')?.trim() || agent.name;
 				const description = md.getStringValue('description');
 				const tools = md.getStringArrayValue('tools');
 				const skills = md.getStringArrayValue('skills');
-				const hooks = getCustomAgentHooks(md);
+				const hooks = includeHooks ? getCustomAgentHooks(md) : undefined;
 				const reasoningEffort = md.getStringValue('reasoning-effort');
 				let infer = md.getBooleanValue('infer');
 				const disableModelInvocation = resolveAgentDisableModelInvocation(infer, md.getBooleanValue('disable-model-invocation'));
 				if (infer === undefined && disableModelInvocation === true) {
 					infer = false;
 				}
-				const prompt = md.body ?? raw;
+				const handoffInstructions = includeHandoffs ? getCustomAgentHandoffInstructions(md) : undefined;
+				const prompt = handoffInstructions ? `${md.body ?? raw}\n\n${handoffInstructions}` : md.body ?? raw;
+				const sdkTools = tools && tools.length > 0 ? [...tools] : null;
+				if (handoffInstructions && sdkTools && !sdkTools.includes(HandoffServerToolName.Handoff)) {
+					sdkTools.push(HandoffServerToolName.Handoff);
+				}
 				const scalarModel = md.getStringValue('model') || undefined;
 				const models = md.getStringArrayValue('model') ?? undefined;
 				const model = scalarModel ?? models?.find(model => availableModelIds?.has(model)) ?? models?.[0];
 				configs.push({
-					name,
-					...(description ? { description } : {}),
+					name: agent.sdkName ?? getSdkCustomAgentName(agent.uri),
+					displayName,
+					description: customAgentDescription(displayName, description),
 					...(model ? { model } : {}),
 					...(isCustomAgentReasoningEffort(reasoningEffort) ? { reasoningEffort } : {}),
-					tools: tools && tools.length > 0 ? tools : null,
+					tools: sdkTools,
 					...(skills !== undefined ? { skills } : {}),
 					...(hooks ? { hooks } : {}),
 					...(infer !== undefined ? { infer } : {}),
@@ -247,7 +318,7 @@ export function mapCopilotCustomAgentTools<T extends CustomAgentConfig>(agents: 
 
 /** The agents contributed by a plugin. */
 export interface IPluginAgentsForSdk {
-	readonly agents: readonly INamedPluginResource[];
+	readonly agents: readonly ISdkCustomAgentResource[];
 }
 
 /**
@@ -285,6 +356,7 @@ export function toChildCustomizations(plugins: readonly IParsedPlugin[]): ChildC
 		for (const a of plugin.agents) { add(a.customization); }
 		for (const s of plugin.skills) { add(s.customization); }
 		for (const r of plugin.instructions) { add(r.customization); }
+		for (const prompt of plugin.prompts ?? []) { add(prompt); }
 		for (const h of plugin.hooks) { add(h.customization); }
 		for (const m of plugin.mcpServers) { add(m.customization); }
 	}
@@ -433,6 +505,7 @@ const HOOK_TYPE_TO_SDK_KEY: Record<string, keyof SessionHooks> = {
 	'PreToolUse': 'onPreToolUse',
 	'PostToolUse': 'onPostToolUse',
 	'UserPromptSubmit': 'onUserPromptSubmitted',
+	'UserPromptTransformed': 'onUserPromptTransformed',
 	'SessionStart': 'onSessionStart',
 	'SessionEnd': 'onSessionEnd',
 	'ErrorOccurred': 'onErrorOccurred',
@@ -535,6 +608,28 @@ export function toSdkHooks(
 		};
 	}
 
+	// Each hook sees the preceding hook's transformed prompt, while the
+	// original user prompt remains unchanged.
+	const transformedPromptCommands = commandsByKey.get('onUserPromptTransformed');
+	if (transformedPromptCommands?.length) {
+		hooks.onUserPromptTransformed = async (input: UserPromptTransformedHookInput) => {
+			let modifiedTransformedPrompt: string | undefined;
+
+			for (const command of transformedPromptCommands) {
+				const output: { modifiedTransformedPrompt?: unknown } | undefined = await runHookCommands([command], {
+					...input,
+					transformedPrompt: modifiedTransformedPrompt ?? input.transformedPrompt,
+				});
+
+				if (typeof output?.modifiedTransformedPrompt === 'string') {
+					modifiedTransformedPrompt = output.modifiedTransformedPrompt;
+				}
+			}
+
+			return modifiedTransformedPrompt === undefined ? undefined : { modifiedTransformedPrompt };
+		};
+	}
+
 	// Session-start handler
 	const startCommands = commandsByKey.get('onSessionStart');
 	if (startCommands?.length) {
@@ -583,7 +678,7 @@ export function toSdkHooks(
 	return hooks;
 }
 
-type ComparablePlugin = IParsedPlugin & { readonly pluginDir?: URI; readonly resourceDir?: URI; readonly nonce?: string };
+type ComparablePlugin = IParsedPlugin & { readonly sourceUri?: URI; readonly pluginDir?: URI; readonly resourceDir?: URI; readonly nonce?: string };
 
 /**
  * Compares SDK configuration, preserving plugin order. A plugin with a content nonce compares relative to its own
@@ -597,29 +692,32 @@ export function parsedPluginsEqual(a: readonly ComparablePlugin[], b: readonly C
 			const rootPattern = roots.length
 				? new RegExp(`(?<![\\w/\\\\.-])(?:${roots.map(escapeRegExpCharacters).join('|')})(?=$|[/\\\\\\s"'\\x60);|&<>:])`, 'g')
 				: undefined;
-			return JSON.stringify({
-				format: p.format,
-				nonce: p.nonce,
-				hooks: p.hooks.map(h => ({ type: h.type, commands: h.commands.map(c => ({ command: c.command, windows: c.windows, linux: c.linux, osx: c.osx, cwd: c.cwd?.toString(), env: c.env, timeout: c.timeout })) })),
-				mcpServers: p.mcpServers.map(m => ({ name: m.name, configuration: m.configuration, defaultCwd: m.defaultCwd?.toString() })),
-				skills: p.skills.map(s => ({
-					uri: s.uri.toString(),
-					name: s.name,
-					disableModelInvocation: s.disableModelInvocation,
-					disableUserInvocation: s.disableUserInvocation,
-				})),
-				agents: p.agents.map(a => ({ uri: a.uri.toString(), name: a.name })),
-				instructions: p.instructions.map(i => ({ uri: i.uri.toString(), name: i.name })),
-			}, (_key, value) => {
-				// Tagged segments distinguish a relocated root from literal placeholder text.
-				if (rootPattern && typeof value === 'string') {
-					const segments = value.split(rootPattern);
-					if (segments.length > 1) {
-						return { pluginRootRelative: segments };
+			return {
+				sourceUri: p.agents.length > 0 ? p.sourceUri?.toString() : undefined,
+				configuration: JSON.stringify({
+					format: p.format,
+					nonce: p.nonce,
+					hooks: p.hooks.map(h => ({ type: h.type, commands: h.commands.map(c => ({ command: c.command, windows: c.windows, linux: c.linux, osx: c.osx, cwd: c.cwd?.toString(), env: c.env, timeout: c.timeout })) })),
+					mcpServers: p.mcpServers.map(m => ({ name: m.name, configuration: m.configuration, defaultCwd: m.defaultCwd?.toString() })),
+					skills: p.skills.map(s => ({
+						uri: s.uri.toString(),
+						name: s.name,
+						disableModelInvocation: s.disableModelInvocation,
+						disableUserInvocation: s.disableUserInvocation,
+					})),
+					agents: p.agents.map(a => ({ uri: a.uri.toString(), name: a.name })),
+					instructions: p.instructions.map(i => ({ uri: i.uri.toString(), name: i.name })),
+				}, (_key, value) => {
+					// Tagged segments distinguish a relocated root from literal placeholder text.
+					if (rootPattern && typeof value === 'string') {
+						const segments = value.split(rootPattern);
+						if (segments.length > 1) {
+							return { pluginRootRelative: segments };
+						}
 					}
-				}
-				return value;
-			});
+					return value;
+				}),
+			};
 		}));
 	};
 	return serialize(a) === serialize(b);
@@ -632,7 +730,8 @@ export function findRelocatedAgentName(applied: readonly ComparablePlugin[], pub
 		// Applied and published sets can come from different chat anchors, so their plugin positions can differ.
 		const equivalent = index >= 0 ? applied.find(candidate => parsedPluginsEqual([candidate], [plugin])) : undefined;
 		if (equivalent) {
-			return equivalent.agents[index]?.name;
+			const agent = equivalent.agents[index];
+			return agent ? getSdkCustomAgentName(agent.uri, equivalent) : undefined;
 		}
 	}
 	return undefined;

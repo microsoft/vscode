@@ -64,6 +64,13 @@ export interface IQuickInputOptions {
 	 */
 	hoverDelegate: IHoverDelegate;
 	styles: IQuickInputStyles;
+	/** Minimum row height for lists and trees. Omitted values preserve compact rows. */
+	minimumItemHeight?: number;
+	/**
+	 * Docks every quick input to the bottom edge of its container at full width, like a touch
+	 * bottom sheet. Anchors and drag-and-drop placement are ignored.
+	 */
+	dockToBottom?: boolean;
 }
 
 export interface IQuickInputStyles {
@@ -159,7 +166,6 @@ export abstract class QuickInput extends Disposable implements IQuickInput {
 	private _steps: number | undefined;
 	private _totalSteps: number | undefined;
 	private _enabled = true;
-	private _useNeutralSelection = false;
 	private _contextKey: string | undefined;
 	private _busy = false;
 	private _ignoreFocusOut = false;
@@ -168,8 +174,6 @@ export abstract class QuickInput extends Disposable implements IQuickInput {
 	private _inlineButtons: IQuickInputButton[] = [];
 	private _inputButtons: IQuickInputButton[] = [];
 	private buttonsUpdated = false;
-	private _widget: HTMLElement | undefined;
-	private widgetUpdated = false;
 	protected noValidationMessage: string | undefined = QuickInput.noPromptMessage;
 	private _validationMessage: string | undefined;
 	private _lastValidationMessage: string | undefined;
@@ -194,18 +198,6 @@ export abstract class QuickInput extends Disposable implements IQuickInput {
 
 	protected get visible(): boolean {
 		return this._visible.get();
-	}
-
-	get widget(): HTMLElement | undefined {
-		return this._widget;
-	}
-
-	set widget(widget: HTMLElement | undefined) {
-		if (this._widget !== widget) {
-			this._widget = widget;
-			this.widgetUpdated = true;
-			this.update();
-		}
 	}
 
 	get title() {
@@ -250,15 +242,6 @@ export abstract class QuickInput extends Disposable implements IQuickInput {
 
 	set enabled(enabled: boolean) {
 		this._enabled = enabled;
-		this.update();
-	}
-
-	get useNeutralSelection() {
-		return this._useNeutralSelection;
-	}
-
-	set useNeutralSelection(useNeutralSelection: boolean) {
-		this._useNeutralSelection = useNeutralSelection;
 		this.update();
 	}
 
@@ -374,7 +357,6 @@ export abstract class QuickInput extends Disposable implements IQuickInput {
 
 		// update properties in the controller that get reset in the ui.show() call
 		this._visible.set(true, undefined);
-		this.widgetUpdated = true;
 		// This ensures the message/prompt gets rendered
 		this._lastValidationMessage = undefined;
 		// This ensures the input box has the right severity applied
@@ -412,13 +394,6 @@ export abstract class QuickInput extends Disposable implements IQuickInput {
 		if (!this.visible) {
 			return;
 		}
-		if (this.widgetUpdated) {
-			this.widgetUpdated = false;
-			dom.reset(this.ui.widget, ...(this._widget ? [this._widget] : []));
-			this.ui.container.classList.toggle('has-custom-widget', !!this._widget);
-			this.ui.list.setHasCustomWidget(!!this._widget);
-		}
-		this.ui.container.classList.toggle('neutral-selection', this.useNeutralSelection);
 		const title = this.getTitle();
 		if (title && this.ui.title.textContent !== title) {
 			this.ui.title.textContent = title;
@@ -567,6 +542,7 @@ export class QuickPick<T extends IQuickPickItem, O extends { useSeparators: bool
 	private _items: O extends { useSeparators: true } ? Array<T | IQuickPickSeparator> : Array<T> = [];
 	private itemsUpdated = false;
 	private _canSelectMany = false;
+	private canSelectManyUpdated = false;
 	private _canAcceptInBackground = false;
 	private _matchOnDescription = false;
 	private _matchOnDetail = false;
@@ -698,8 +674,15 @@ export class QuickPick<T extends IQuickPickItem, O extends { useSeparators: bool
 	}
 
 	set canSelectMany(canSelectMany: boolean) {
-		this._canSelectMany = canSelectMany;
-		this.update();
+		if (this._canSelectMany !== canSelectMany) {
+			this._canSelectMany = canSelectMany;
+			this.canSelectManyUpdated = true;
+			if (this.visible) {
+				this.activeItemsUpdated = true;
+				this.selectedItemsUpdated = true;
+			}
+			this.update();
+		}
 	}
 
 	get canAcceptInBackground() {
@@ -777,6 +760,7 @@ export class QuickPick<T extends IQuickPickItem, O extends { useSeparators: bool
 
 	set activeItems(activeItems: T[]) {
 		this._activeItems = activeItems;
+		this.activeItemsToConfirm = activeItems;
 		this.activeItemsUpdated = true;
 		this.update();
 	}
@@ -789,6 +773,7 @@ export class QuickPick<T extends IQuickPickItem, O extends { useSeparators: bool
 
 	set selectedItems(selectedItems: T[]) {
 		this._selectedItems = selectedItems;
+		this.selectedItemsToConfirm = selectedItems;
 		this.selectedItemsUpdated = true;
 		this.update();
 	}
@@ -959,6 +944,9 @@ export class QuickPick<T extends IQuickPickItem, O extends { useSeparators: bool
 				this.onDidChangeActiveEmitter.fire(focusedItems as T[]);
 			}));
 			this.visibleDisposables.add(this.ui.list.onDidChangeSelection(({ items: selectedItems, event }) => {
+				if (this.selectedItemsUpdated) {
+					return; // Expect another event.
+				}
 				if (this.canSelectMany && !selectedItems.some(i => i.pickable === false)) {
 					if (selectedItems.length) {
 						this.ui.list.setSelectedElements([]);
@@ -975,7 +963,7 @@ export class QuickPick<T extends IQuickPickItem, O extends { useSeparators: bool
 				}
 			}));
 			this.visibleDisposables.add(this.ui.list.onChangedCheckedElements(checkedItems => {
-				if (!this.canSelectMany || !this.visible) {
+				if (!this.canSelectMany || !this.visible || this.selectedItemsUpdated) {
 					return;
 				}
 				if (this.selectedItemsToConfirm !== this._selectedItems && equals(checkedItems, this._selectedItems, (a, b) => a === b)) {
@@ -1093,16 +1081,14 @@ export class QuickPick<T extends IQuickPickItem, O extends { useSeparators: bool
 		}
 
 		let ariaLabel = this.ariaLabel;
-		// Only set aria label to the input box placeholder if we actually have an input box.
-		if (!ariaLabel && visibilities.inputBox) {
-			ariaLabel = this.placeholder;
-			// If we have a title, include it in the aria label.
+		if (!ariaLabel) {
+			ariaLabel = visibilities.inputBox ? this.placeholder : undefined;
 			if (this.title) {
 				ariaLabel = ariaLabel
 					? `${ariaLabel} - ${this.title}`
 					: this.title;
 			}
-			if (!ariaLabel) {
+			if (!ariaLabel && visibilities.inputBox) {
 				ariaLabel = QuickPick.DEFAULT_ARIA_LABEL;
 			}
 		}
@@ -1117,13 +1103,18 @@ export class QuickPick<T extends IQuickPickItem, O extends { useSeparators: bool
 		this.ui.list.matchOnLabel = this.matchOnLabel;
 		this.ui.list.matchOnLabelMode = this.matchOnLabelMode;
 		this.ui.list.sortByLabel = this.sortByLabel;
-		if (this.itemsUpdated) {
+		if (this.itemsUpdated || this.canSelectManyUpdated) {
+			const itemsUpdated = this.itemsUpdated;
 			this.itemsUpdated = false;
+			this.canSelectManyUpdated = false;
 			this._focusEventBufferer.bufferEvents(() => {
 				this.ui.list.setElements(this.items);
 				// We want focus to exist in the list if there are items so that space can be used to toggle
 				this.ui.list.shouldLoop = !this.canSelectMany;
 				this.ui.list.filter(this.filterValue(this.ui.inputBox.value));
+				if (!itemsUpdated) {
+					return;
+				}
 				switch (this._itemActivation) {
 					case ItemActivation.NONE:
 						this._itemActivation = ItemActivation.FIRST; // only valid once, then unset
@@ -1151,7 +1142,6 @@ export class QuickPick<T extends IQuickPickItem, O extends { useSeparators: bool
 		}
 		if (this.activeItemsUpdated) {
 			this.activeItemsUpdated = false;
-			this.activeItemsToConfirm = this._activeItems;
 			this.ui.list.setFocusedElements(this.activeItems);
 			if (this.activeItemsToConfirm === this._activeItems) {
 				this.activeItemsToConfirm = null;
@@ -1159,7 +1149,6 @@ export class QuickPick<T extends IQuickPickItem, O extends { useSeparators: bool
 		}
 		if (this.selectedItemsUpdated) {
 			this.selectedItemsUpdated = false;
-			this.selectedItemsToConfirm = this._selectedItems;
 			if (this.canSelectMany) {
 				this.ui.list.setCheckedElements(this.selectedItems);
 			} else {
@@ -1173,8 +1162,7 @@ export class QuickPick<T extends IQuickPickItem, O extends { useSeparators: bool
 		this.ui.customButton.label = this.customLabel || '';
 		this.ui.customButton.element.title = this.customHover || '';
 		this.ui.customButton.secondary = this.customButtonSecondary || false;
-		const activeElement = dom.getActiveElement();
-		if (!visibilities.inputBox && !(activeElement && this.widget?.contains(activeElement))) {
+		if (!visibilities.inputBox) {
 			// we need to move focus into the tree to detect keybindings
 			// properly when the input box is not visible (quick nav)
 			this.ui.list.domFocus();
@@ -1360,6 +1348,28 @@ export class InputBox extends QuickInput implements IInputBox {
 export class QuickWidget extends QuickInput implements IQuickWidget {
 	readonly type = QuickInputType.QuickWidget;
 
+	private _widget: HTMLElement | undefined;
+	private widgetUpdated = false;
+
+	get widget(): HTMLElement | undefined {
+		return this._widget;
+	}
+
+	set widget(widget: HTMLElement | undefined) {
+		if (this._widget !== widget) {
+			this._widget = widget;
+			this.widgetUpdated = true;
+			this.update();
+		}
+	}
+
+	override show(): void {
+		if (!this.visible) {
+			this.widgetUpdated = true;
+		}
+		super.show();
+	}
+
 	protected override update() {
 		if (!this.visible) {
 			return;
@@ -1368,6 +1378,10 @@ export class QuickWidget extends QuickInput implements IQuickWidget {
 			title: !!this.title || !!this.step || !!this.titleButtons.length,
 			description: !!this.description || !!this.step
 		});
+		if (this.widgetUpdated) {
+			this.widgetUpdated = false;
+			dom.reset(this.ui.widget, ...(this._widget ? [this._widget] : []));
+		}
 		super.update();
 	}
 }

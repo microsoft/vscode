@@ -100,3 +100,16 @@ export class StopWatch {
 		return Date.now() - this._startTime;
 	}
 }
+
+/**
+ * Runs tasks one at a time, in the order they were queued; a task that fails does not stop the
+ * next. The same as `Sequencer` in `src/vs/base/common/async.ts`.
+ */
+export class Sequencer {
+
+	private current: Promise<unknown> = Promise.resolve(null);
+
+	queue<T>(promiseTask: () => Promise<T>): Promise<T> {
+		return this.current = this.current.then(() => promiseTask(), () => promiseTask());
+	}
+}

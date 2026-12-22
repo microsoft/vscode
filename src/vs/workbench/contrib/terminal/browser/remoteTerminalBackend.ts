@@ -14,6 +14,7 @@ import { IConfigurationService } from '../../../../platform/configuration/common
 import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
 import { Registry } from '../../../../platform/registry/common/platform.js';
 import { IRemoteAuthorityResolverService } from '../../../../platform/remote/common/remoteAuthorityResolver.js';
+import { getRemoteName } from '../../../../platform/remote/common/remoteHosts.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../platform/storage/common/storage.js';
 import { ISerializedTerminalCommand } from '../../../../platform/terminal/common/capabilities/capabilities.js';
 import { IPtyHostLatencyMeasurement, IShellLaunchConfig, IShellLaunchConfigDto, ITerminalBackend, ITerminalBackendRegistry, ITerminalChildProcess, ITerminalEnvironment, ITerminalLogService, ITerminalProcessOptions, ITerminalProfile, ITerminalsLayoutInfo, ITerminalsLayoutInfoById, ProcessPropertyType, TerminalExtensions, TerminalIcon, TerminalSettingId, TitleEventSource, type IProcessPropertyMap } from '../../../../platform/terminal/common/terminal.js';
@@ -306,11 +307,11 @@ class RemoteTerminalBackend extends BaseTerminalBackend implements ITerminalBack
 	}
 
 	async getWslPath(original: string, direction: 'unix-to-win' | 'win-to-unix'): Promise<string> {
-		const env = await this._remoteAgentService.getEnvironment();
-		if (env?.os !== OperatingSystem.Windows) {
+		const toWslGuest = direction === 'win-to-unix' && getRemoteName(this.remoteAuthority) === 'wsl';
+		if (!toWslGuest && (await this._remoteAgentService.getEnvironment())?.os !== OperatingSystem.Windows) {
 			return original;
 		}
-		return this._remoteTerminalChannel.getWslPath(original, direction) || original;
+		return this._remoteTerminalChannel.getWslPath(original, direction);
 	}
 
 	async setTerminalLayoutInfo(layout?: ITerminalsLayoutInfoById): Promise<void> {
@@ -367,11 +368,11 @@ class RemoteTerminalBackend extends BaseTerminalBackend implements ITerminalBack
 		return this._remoteTerminalChannel.getPerformanceMarks();
 	}
 
-	installAutoReply(match: string, reply: string): Promise<void> {
-		return this._remoteTerminalChannel.installAutoReply(match, reply);
+	installAutoReply(match: string, reply: string, ownerId: string): Promise<void> {
+		return this._remoteTerminalChannel.installAutoReply(match, reply, ownerId);
 	}
 
-	uninstallAllAutoReplies(): Promise<void> {
-		return this._remoteTerminalChannel.uninstallAllAutoReplies();
+	uninstallAllAutoReplies(ownerId: string): Promise<void> {
+		return this._remoteTerminalChannel.uninstallAllAutoReplies(ownerId);
 	}
 }

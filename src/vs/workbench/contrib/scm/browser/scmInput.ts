@@ -6,7 +6,7 @@
 import './media/scm.css';
 import { Event, Emitter } from '../../../../base/common/event.js';
 import { Disposable, DisposableStore, MutableDisposable } from '../../../../base/common/lifecycle.js';
-import { append, $, Dimension, trackFocus } from '../../../../base/browser/dom.js';
+import { append, $, AnimationFrameScheduler, Dimension, DisposableResizeObserver, getWindow, trackFocus } from '../../../../base/browser/dom.js';
 import { InputValidationType, ISCMInput, IInputValidation, ISCMViewService, SCMInputChangeReason, ISCMInputValueProviderContext } from '../common/scm.js';
 import { IInstantiationService, ServicesAccessor } from '../../../../platform/instantiation/common/instantiation.js';
 import { IContextViewService, IContextMenuService, IOpenContextView } from '../../../../platform/contextview/browser/contextView.js';
@@ -69,7 +69,7 @@ import { AccessibilityVerbositySettingId } from '../../accessibility/browser/acc
 import { IAccessibilityService } from '../../../../platform/accessibility/common/accessibility.js';
 import { AccessibilityCommandId } from '../../accessibility/common/accessibilityCommands.js';
 import { ChatContextKeys } from '../../chat/common/actions/chatContextKeys.js';
-import product from '../../../../platform/product/common/product.js';
+import { IProductService } from '../../../../platform/product/common/productService.js';
 import { CHAT_SETUP_SUPPORT_ANONYMOUS_ACTION_ID } from '../../chat/browser/actions/chatActions.js';
 
 export const SCMInputContextKeys = {
@@ -85,7 +85,7 @@ const enum SCMInputWidgetStorageKey {
 	LastActionId = 'scm.input.lastActionId'
 }
 
-class SCMInputWidgetActionRunner extends ActionRunner {
+export class SCMInputWidgetActionRunner extends ActionRunner {
 
 	private readonly _runningActions = new Set<IAction>();
 	public get runningActions(): Set<IAction> { return this._runningActions; }
@@ -94,12 +94,17 @@ class SCMInputWidgetActionRunner extends ActionRunner {
 
 	constructor(
 		private readonly input: ISCMInput,
+		@IAccessibilityService private readonly accessibilityService: IAccessibilityService,
+		@IProductService private readonly productService: IProductService,
 		@IStorageService private readonly storageService: IStorageService
 	) {
 		super();
 	}
 
 	protected override async runAction(action: IAction): Promise<void> {
+		const generateCommitMessageCommand = this.productService.defaultChatAgent?.generateCommitMessageCommand;
+		const actionId = action.id === SCMInputWidgetCommandId.SetupAction ? generateCommitMessageCommand ?? action.id : action.id;
+
 		try {
 			// Cancel previous action
 			if (this.runningActions.size !== 0) {
@@ -122,15 +127,18 @@ class SCMInputWidgetActionRunner extends ActionRunner {
 			// Run action
 			this._runningActions.add(action);
 			this._cts = new CancellationTokenSource();
-			await action.run(...[this.input.repository.provider.rootUri, context, this._cts.token]);
+			const token = this._cts.token;
+			const result = await action.run(this.input.repository.provider.rootUri, context, token);
+
+			// The input can also change while generation is pending, so announce only the command's result.
+			if (actionId === generateCommitMessageCommand && !token.isCancellationRequested && typeof result === 'string' && result.trim() && this.accessibilityService.isScreenReaderOptimized()) {
+				this.accessibilityService.alert(result);
+			}
 		} finally {
 			this._runningActions.delete(action);
 
 			// Save last action
 			if (this._runningActions.size === 0) {
-				const actionId = action.id === SCMInputWidgetCommandId.SetupAction
-					? product.defaultChatAgent?.generateCommitMessageCommand ?? action.id
-					: action.id;
 				this.storageService.store(SCMInputWidgetStorageKey.LastActionId, actionId, StorageScope.PROFILE, StorageTarget.USER);
 			}
 		}
@@ -156,6 +164,7 @@ class SCMInputWidgetToolbar extends WorkbenchToolBar {
 	constructor(
 		container: HTMLElement,
 		options: IMenuWorkbenchToolBarOptions | undefined,
+		@IInstantiationService private readonly instantiationService: IInstantiationService,
 		@IMenuService private readonly menuService: IMenuService,
 		@IContextKeyService private readonly contextKeyService: IContextKeyService,
 		@IContextMenuService contextMenuService: IContextMenuService,
@@ -166,10 +175,10 @@ class SCMInputWidgetToolbar extends WorkbenchToolBar {
 	) {
 		super(container, options, menuService, contextKeyService, contextMenuService, keybindingService, commandService, telemetryService);
 
-		this._dropdownAction = new Action(
+		this._dropdownAction = this._register(new Action(
 			'scmInputMoreActions',
 			localize('scmInputMoreActions', "More Actions..."),
-			'codicon-chevron-down');
+			'codicon-chevron-down'));
 
 		this._cancelAction = new MenuItemAction({
 			id: SCMInputWidgetCommandId.CancelAction,
@@ -222,7 +231,7 @@ class SCMInputWidgetToolbar extends WorkbenchToolBar {
 		this._disposables.value.add(input.repository.provider.onDidChangeResources(() => updateToolbar()));
 		this._disposables.value.add(this.storageService.onDidChangeValue(StorageScope.PROFILE, SCMInputWidgetStorageKey.LastActionId, this._disposables.value)(() => updateToolbar()));
 
-		this.actionRunner = this._disposables.value.add(new SCMInputWidgetActionRunner(input, this.storageService));
+		this.actionRunner = this._disposables.value.add(this.instantiationService.createInstance(SCMInputWidgetActionRunner, input));
 		this._disposables.value.add(this.actionRunner.onWillRun(e => {
 			if ((this.actionRunner as SCMInputWidgetActionRunner).runningActions.size === 0) {
 				super.setActions([this._cancelAction], []);
@@ -409,6 +418,9 @@ export class SCMInputWidget {
 
 		const textModel = input.repository.provider.inputBoxTextModel;
 		this.inputEditor.setModel(textModel);
+
+		// The source control was removed, so its pending validation must not run on the disposed text model
+		this.repositoryDisposables.add(textModel.onWillDispose(() => this.input = undefined));
 
 		if (this.configurationService.getValue('editor.wordBasedSuggestions', { resource: textModel.uri }) !== 'off') {
 			this.configurationService.updateValue('editor.wordBasedSuggestions', 'off', { resource: textModel.uri }, ConfigurationTarget.MEMORY);
@@ -677,6 +689,16 @@ export class SCMInputWidget {
 		});
 		this.disposables.add(this.toolbar.onDidChange(() => this.layout()));
 		this.disposables.add(this.toolbar);
+
+		const layoutScheduler = this.disposables.add(new AnimationFrameScheduler(this.element, () => this.layout()));
+		let width: number | undefined;
+		const resizeObserver = this.disposables.add(new DisposableResizeObserver('SCMInputWidget', () => {
+			if (width !== this.element.clientWidth) {
+				width = this.element.clientWidth;
+				layoutScheduler.schedule();
+			}
+		}, getWindow(this.element)));
+		this.disposables.add(resizeObserver.observe(this.element));
 	}
 
 	getContentHeight(): number {
@@ -856,20 +878,16 @@ registerAction2(class extends Action2 {
 		});
 	}
 
-	override async run(accessor: ServicesAccessor, ...args: unknown[]): Promise<void> {
+	override async run(accessor: ServicesAccessor, ...args: unknown[]): Promise<string | undefined> {
 		const commandService = accessor.get(ICommandService);
+		const command = accessor.get(IProductService).defaultChatAgent?.generateCommitMessageCommand;
 
 		const result = await commandService.executeCommand(CHAT_SETUP_SUPPORT_ANONYMOUS_ACTION_ID, { telemetrySource: 'scm' });
-		if (!result) {
+		if (!result || !command) {
 			return;
 		}
 
-		const command = product.defaultChatAgent?.generateCommitMessageCommand;
-		if (!command) {
-			return;
-		}
-
-		await commandService.executeCommand(command, ...args);
+		return commandService.executeCommand<string>(command, ...args);
 	}
 });
 

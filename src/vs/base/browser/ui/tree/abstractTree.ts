@@ -13,12 +13,12 @@ import { ActionBar } from '../actionbar/actionbar.js';
 import { IContextViewProvider } from '../contextview/contextview.js';
 import { FindInput } from '../findinput/findInput.js';
 import { IInputBoxStyles, IMessage, MessageType, unthemedInboxStyles } from '../inputbox/inputBox.js';
-import { IIdentityProvider, IKeyboardNavigationLabelProvider, IListContextMenuEvent, IListDragAndDrop, IListDragOverReaction, IListElementRenderDetails, IListMouseEvent, IListRenderer, IListTouchEvent, IListVirtualDelegate } from '../list/list.js';
+import { IIdentityProvider, IKeyboardNavigationLabelProvider, IListContextMenuEvent, IListDragAndDrop, IListDragOverReaction, IListElementRenderDetails, IListMouseEvent, IListRenderer, IListTouchEvent, IListVirtualDelegate, NotSelectableGroupId } from '../list/list.js';
 import { ElementsDragAndDropData, ListViewTargetSector } from '../list/listView.js';
 import { IListAccessibilityProvider, IListOptions, IListStyles, isActionItem, isButton, isMonacoCustomToggle, isMonacoEditor, isStickyScrollContainer, isStickyScrollElement, List, MouseController, TypeNavigationMode } from '../list/listWidget.js';
 import { IToggleStyles, Toggle, unthemedToggleStyles } from '../toggle/toggle.js';
 import { getVisibleState, isFilterResult } from './indexTreeModel.js';
-import { ICollapseStateChangeEvent, ITreeContextMenuEvent, ITreeDragAndDrop, ITreeEvent, ITreeFilter, ITreeModel, ITreeModelSpliceEvent, ITreeMouseEvent, ITreeNavigator, ITreeNode, ITreeRenderer, TreeDragOverBubble, TreeError, TreeFilterResult, TreeMouseEventTarget, TreeVisibility } from './tree.js';
+import { forEachNodeInSubtree, ICollapseStateChangeEvent, ITreeContextMenuEvent, ITreeDragAndDrop, ITreeEvent, ITreeFilter, ITreeModel, ITreeModelSpliceEvent, ITreeMouseEvent, ITreeNavigator, ITreeNode, ITreeRenderer, TreeDragOverBubble, TreeError, TreeFilterResult, TreeMouseEventTarget, TreeVisibility } from './tree.js';
 import { Action } from '../../../common/actions.js';
 import { distinct, equals, insertInto, range } from '../../../common/arrays.js';
 import { Delayer, disposableTimeout, timeout } from '../../../common/async.js';
@@ -26,6 +26,7 @@ import { Codicon } from '../../../common/codicons.js';
 import { ThemeIcon } from '../../../common/themables.js';
 import { SetMap } from '../../../common/map.js';
 import { Emitter, Event, EventBufferer, Relay } from '../../../common/event.js';
+import { onUnexpectedError } from '../../../common/errors.js';
 import { fuzzyScore, FuzzyScore } from '../../../common/filters.js';
 import { KeyCode } from '../../../common/keyCodes.js';
 import { Disposable, DisposableStore, dispose, IDisposable, toDisposable } from '../../../common/lifecycle.js';
@@ -320,6 +321,10 @@ interface ITreeRendererOptions<T> {
 	readonly twistieAdditionalCssClass?: (element: T) => string | undefined;
 }
 
+interface ITreeRendererConstructionOptions<T> extends ITreeRendererOptions<T> {
+	readonly identityProvider?: IIdentityProvider<T>;
+}
+
 interface Collection<T> {
 	readonly elements: T[];
 	readonly onDidChange: Event<T[]>;
@@ -357,7 +362,9 @@ export class TreeRenderer<T, TFilterData, TRef, TTemplateData> implements IListR
 
 	private shouldRenderIndentGuides: boolean = false;
 	private activeIndentNodes = new Set<ITreeNode<T, TFilterData>>();
+	private activeIndentNodeIds = new Set<string>();
 	private indentGuidesDisposable: IDisposable = Disposable.None;
+	private readonly identityProvider: IIdentityProvider<T> | undefined;
 
 	private readonly disposables = new DisposableStore();
 
@@ -367,9 +374,10 @@ export class TreeRenderer<T, TFilterData, TRef, TTemplateData> implements IListR
 		onDidChangeCollapseState: Event<ICollapseStateChangeEvent<T, TFilterData>>,
 		private readonly activeNodes: Collection<ITreeNode<T, TFilterData>>,
 		private readonly renderedIndentGuides: SetMap<ITreeNode<T, TFilterData>, HTMLDivElement>,
-		options: ITreeRendererOptions<T> = {}
+		options: ITreeRendererConstructionOptions<T> = {}
 	) {
 		this.templateId = renderer.templateId;
+		this.identityProvider = options.identityProvider;
 		this.updateOptions(options);
 
 		Event.map(onDidChangeCollapseState, e => e.node)(this.onDidChangeNodeTwistieState, this, this.disposables);
@@ -548,7 +556,7 @@ export class TreeRenderer<T, TFilterData, TRef, TTemplateData> implements IListR
 			const parent = this.model.getNode(parentRef);
 			const guide = $<HTMLDivElement>('.indent-guide', { style: `width: ${this.indent}px` });
 
-			if (this.activeIndentNodes.has(parent)) {
+			if (this.isActiveIndentNode(parent)) {
 				guide.classList.add('active');
 			}
 
@@ -602,6 +610,34 @@ export class TreeRenderer<T, TFilterData, TRef, TTemplateData> implements IListR
 		});
 
 		this.activeIndentNodes = set;
+		this.activeIndentNodeIds = new Set();
+
+		if (this.identityProvider) {
+			for (const node of set) {
+				if (node.depth > 0) {
+					this.activeIndentNodeIds.add(this.identityProvider.getId(node.element).toString());
+				}
+			}
+		}
+	}
+
+	/**
+	 * Whether the guides of a node's children are active. A node that replaced an active node of the
+	 * same identity, such as when `setChildren` replaces every node, is active too: the active nodes
+	 * only update a tick after the model changes, and until then its guides would hide and fade back in.
+	 */
+	private isActiveIndentNode(node: ITreeNode<T, TFilterData>): boolean {
+		if (this.activeIndentNodes.has(node)) {
+			return true;
+		}
+
+		if (!this.identityProvider || node.depth === 0 || this.activeIndentNodeIds.size === 0 || !this.activeIndentNodeIds.has(this.identityProvider.getId(node.element).toString())) {
+			return false;
+		}
+
+		// Track the node, so that the next update of the active nodes deactivates its guides if it is no longer active.
+		this.activeIndentNodes.add(node);
+		return true;
 	}
 
 	dispose(): void {
@@ -806,7 +842,10 @@ export interface IFindWidgetStyles {
 
 export interface IFindWidgetOptions {
 	readonly history?: string[];
+	readonly ariaDescribedBy?: string;
 	readonly styles?: IFindWidgetStyles;
+	/** Returns focus to the results when they span more than one tree. */
+	readonly focusTree?: () => void;
 }
 
 const unthemedFindWidgetStyles: IFindWidgetStyles = {
@@ -858,7 +897,7 @@ class FindWidget<T, TFilterData> extends Disposable {
 		contextViewProvider: IContextViewProvider,
 		placeholder: string,
 		toggleContributions: ITreeFindToggleContribution[] = [],
-		options?: IFindWidgetOptions
+		options?: IFindWidgetOptions,
 	) {
 		super();
 
@@ -891,11 +930,15 @@ class FindWidget<T, TFilterData> extends Disposable {
 			history: new Set(history),
 			hoverLifecycleOptions,
 		}));
+		if (options?.ariaDescribedBy) {
+			this.findInput.inputBox.inputElement.setAttribute('aria-describedby', options.ariaDescribedBy);
+		}
 
 		this.actionbar = this._register(new ActionBar(this.elements.actionbar));
 
 		const emitter = this._register(new DomEmitter(this.findInput.inputBox.inputElement, 'keydown'));
 		const onKeyDown = Event.chain(emitter.event, $ => $.map(e => new StandardKeyboardEvent(e)));
+		const focusTree = options?.focusTree ?? (() => this.tree.domFocus());
 
 		this._register(onKeyDown((e) => {
 			// Using equals() so we reserve modified keys for future use
@@ -904,7 +947,7 @@ class FindWidget<T, TFilterData> extends Disposable {
 				e.preventDefault();
 				e.stopPropagation();
 				this.findInput.inputBox.addToHistory();
-				this.tree.domFocus();
+				focusTree();
 				return;
 			}
 			if (e.equals(KeyCode.DownArrow)) {
@@ -913,7 +956,7 @@ class FindWidget<T, TFilterData> extends Disposable {
 				if (this.findInput.inputBox.isAtLastInHistory() || this.findInput.inputBox.isNowhereInHistory()) {
 					// Retain original pre-history DownArrow behavior
 					this.findInput.inputBox.addToHistory();
-					this.tree.domFocus();
+					focusTree();
 				} else {
 					// Downward through history
 					this.findInput.inputBox.showNextValue();
@@ -929,7 +972,7 @@ class FindWidget<T, TFilterData> extends Disposable {
 			}
 		}));
 
-		const closeAction = this._register(new Action('close', localize('close', "Close"), 'codicon codicon-close', true, () => this.dispose()));
+		const closeAction = this._register(new Action('close', localize('close', "Close"), 'codicon codicon-close', true, () => this._onDidDisable.fire()));
 		this.actionbar.push(closeAction, { icon: true, label: false });
 
 		this.onDidChangeValue = this.findInput.onDidChange;
@@ -954,8 +997,9 @@ class FindWidget<T, TFilterData> extends Disposable {
 		this.findInput.focus();
 	}
 
-	select() {
-		this.findInput.select();
+	select(atEnd = false) {
+		const end = this.value.length;
+		this.findInput.inputBox.select(atEnd ? { start: end, end } : null);
 
 		// Reposition to last in history
 		this.findInput.inputBox.addToHistory(true);
@@ -969,8 +1013,15 @@ class FindWidget<T, TFilterData> extends Disposable {
 		this.findInput.clearMessage();
 	}
 
+	/**
+	 * Keeps the input's validation message anchored to the input when the
+	 * widget moves with the tree without being resized.
+	 */
+	layout(): void {
+		this.findInput.inputBox.layout();
+	}
+
 	override async dispose(): Promise<void> {
-		this._onDidDisable.fire();
 		this.elements.root.classList.add('disabled');
 		await timeout(300);
 		super.dispose();
@@ -1036,10 +1087,17 @@ export abstract class AbstractFindController<T, TFilterData> implements IDisposa
 		return !!this.widget;
 	}
 
-	open(): void {
+	layout(): void {
+		this.widget?.layout();
+	}
+
+	open(initialPattern?: string): void {
 		if (this.widget) {
 			this.widget.focus();
-			this.widget.select();
+			if (initialPattern !== undefined) {
+				this.widget.value += initialPattern;
+			}
+			this.widget.select(initialPattern !== undefined);
 			return;
 		}
 
@@ -1057,8 +1115,8 @@ export abstract class AbstractFindController<T, TFilterData> implements IDisposa
 
 		this.widget.focus();
 
-		this.widget.value = this.previousPattern;
-		this.widget.select();
+		this.widget.value = initialPattern ?? this.previousPattern;
+		this.widget.select(initialPattern !== undefined);
 
 		this._onDidChangeOpenState.fire(true);
 	}
@@ -1079,7 +1137,11 @@ export abstract class AbstractFindController<T, TFilterData> implements IDisposa
 
 		this.previousPattern = this.pattern;
 		this.onDidChangeValue('');
-		this.tree.domFocus();
+		if (this.options.focusTree) {
+			this.options.focusTree();
+		} else {
+			this.tree.domFocus();
+		}
 
 		this._onDidChangeOpenState.fire(false);
 	}
@@ -1126,6 +1188,7 @@ export abstract class AbstractFindController<T, TFilterData> implements IDisposa
 	dispose() {
 		this._history = undefined;
 		this._onDidChangePattern.dispose();
+		this._onDidChangeOpenState.dispose();
 		this.enabledDisposables.dispose();
 		this.disposables.dispose();
 	}
@@ -1381,6 +1444,7 @@ class StickyScrollController<T, TFilterData, TRef> extends Disposable {
 	private readonly maxWidgetViewRatio = 0.4;
 
 	private readonly _widget: StickyScrollWidget<T, TFilterData, TRef>;
+	private layoutWidth: number | undefined;
 
 	private paddingTop: number;
 
@@ -1710,6 +1774,27 @@ class StickyScrollController<T, TFilterData, TRef> extends Disposable {
 			if (this.stickyScrollMaxItemCount !== validatedOptions.stickyScrollMaxItemCount) {
 				this.stickyScrollMaxItemCount = validatedOptions.stickyScrollMaxItemCount;
 				this.update();
+			}
+		}
+	}
+
+	layout(width: number): void {
+		// Trees with custom source ranges (e.g. chat) manage their sticky layout separately.
+		if (width === this.layoutWidth || !this.tree.options.supportDynamicHeights || this.tree.options.stickyScrollNodeSourceRangeProvider) {
+			return;
+		}
+		this.layoutWidth = width;
+
+		// List layout remeasures visible rows, but an off-screen ancestor may have been
+		// excluded from the sticky widget because it was too tall at the previous width.
+		const firstVisibleNode = this.getNodeAtHeight(0);
+		if (!firstVisibleNode) {
+			return;
+		}
+
+		for (let node = this.getParentNode(firstVisibleNode); node && node.depth > 0; node = this.getParentNode(node)) {
+			if (node.depth <= this.stickyScrollMaxItemCount && this.treeDelegate.hasDynamicHeight?.(node)) {
+				this.view.updateElementHeight(this.getNodeIndex(node), undefined);
 			}
 		}
 	}
@@ -2379,6 +2464,7 @@ export interface IAbstractTreeOptionsUpdate<T> extends ITreeRendererOptions<T> {
 	readonly fastScrollSensitivity?: number;
 	readonly expandOnDoubleClick?: boolean;
 	readonly expandOnlyOnTwistieClick?: boolean | ((e: T) => boolean);
+	readonly collapseRecursive?: boolean;
 	readonly enableStickyScroll?: boolean;
 	readonly stickyScrollMaxItemCount?: number;
 	readonly stickyScrollMaxNodeHeight?: number;
@@ -2399,11 +2485,6 @@ export interface IAbstractTreeOptions<T, TFilterData = void> extends IAbstractTr
 	readonly stickyScrollDelegate?: IStickyScrollDelegate<T, TFilterData>;
 	readonly stickyScrollNodeSourceRangeProvider?: (element: T, defaultRange: IStickyScrollNodeSourceRange) => IStickyScrollNodeSourceRange | undefined;
 	readonly disableExpandOnSpacebar?: boolean; // defaults to false
-}
-
-function dfs<T, TFilterData>(node: ITreeNode<T, TFilterData>, fn: (node: ITreeNode<T, TFilterData>) => void): void {
-	fn(node);
-	node.children.forEach(child => dfs(child, fn));
 }
 
 /**
@@ -2469,30 +2550,54 @@ class Trait<T> {
 	}
 
 	onDidModelSplice({ insertedNodes, deletedNodes }: ITreeModelSpliceEvent<T, unknown>): void {
+		// Splices can contain thousands of nodes, while traits usually contain a handful. Only do work proportional
+		// to the splice when there are nodes with this trait that it could affect.
+		if (this.nodes.length === 0) {
+			return;
+		}
+
 		if (!this.identityProvider) {
 			const set = this.createNodeSet();
 			const visit = (node: ITreeNode<T, unknown>) => set.delete(node);
-			deletedNodes.forEach(node => dfs(node, visit));
+			deletedNodes.forEach(node => forEachNodeInSubtree(node, visit));
 			this.set([...set.values()]);
 			return;
 		}
 
-		const deletedNodesIdSet = new Set<string>();
-		const deletedNodesVisitor = (node: ITreeNode<T, unknown>) => deletedNodesIdSet.add(this.identityProvider!.getId(node.element).toString());
-		deletedNodes.forEach(node => dfs(node, deletedNodesVisitor));
+		const getId = (node: ITreeNode<T, unknown>) => this.identityProvider!.getId(node.element).toString();
+		const ids = this.nodes.map(getId);
+		const idSet = new Set(ids);
+
+		const deletedIds = new Set<string>();
+		const deletedNodesVisitor = (node: ITreeNode<T, unknown>) => {
+			const id = getId(node);
+			if (idSet.has(id)) {
+				deletedIds.add(id);
+			}
+		};
+		deletedNodes.forEach(node => forEachNodeInSubtree(node, deletedNodesVisitor));
+
+		if (deletedIds.size === 0) {
+			return;
+		}
 
 		const insertedNodesMap = new Map<string, ITreeNode<T, unknown>>();
-		const insertedNodesVisitor = (node: ITreeNode<T, unknown>) => insertedNodesMap.set(this.identityProvider!.getId(node.element).toString(), node);
-		insertedNodes.forEach(node => dfs(node, insertedNodesVisitor));
+		const insertedNodesVisitor = (node: ITreeNode<T, unknown>) => {
+			const id = getId(node);
+			if (deletedIds.has(id)) {
+				insertedNodesMap.set(id, node);
+			}
+		};
+		insertedNodes.forEach(node => forEachNodeInSubtree(node, insertedNodesVisitor));
 
 		const nodes: ITreeNode<T, unknown>[] = [];
 
-		for (const node of this.nodes) {
-			const id = this.identityProvider.getId(node.element).toString();
-			const wasDeleted = deletedNodesIdSet.has(id);
+		for (let i = 0; i < this.nodes.length; i++) {
+			const id = ids[i];
+			const wasDeleted = deletedIds.has(id);
 
 			if (!wasDeleted) {
-				nodes.push(node);
+				nodes.push(this.nodes[i]);
 			} else {
 				const insertedNode = insertedNodesMap.get(id);
 
@@ -2502,7 +2607,7 @@ class Trait<T> {
 			}
 		}
 
-		if (this.nodes.length > 0 && nodes.length === 0) {
+		if (nodes.length === 0) {
 			const node = this.getFirstViewElementWithTrait();
 
 			if (node) {
@@ -2522,6 +2627,10 @@ class Trait<T> {
 
 		return set;
 	}
+}
+
+function isRecursiveToggle(node: ITreeNode<unknown, unknown>, altKey: boolean, collapseRecursive = false): boolean {
+	return collapseRecursive && !node.collapsed ? !altKey : altKey;
 }
 
 class TreeNodeListMouseController<T, TFilterData, TRef> extends MouseController<ITreeNode<T, TFilterData>> {
@@ -2585,7 +2694,7 @@ class TreeNodeListMouseController<T, TFilterData, TRef> extends MouseController<
 
 		if (node.collapsible && (!isStickyElement || onTwistie)) {
 			const location = this.tree.getNodeLocation(node);
-			const recursive = e.browserEvent.altKey;
+			const recursive = isRecursiveToggle(node, e.browserEvent.altKey, this.tree.options.collapseRecursive);
 			this.tree.setFocus([location]);
 			this.tree.toggleCollapsed(location, recursive);
 
@@ -2946,6 +3055,10 @@ export abstract class AbstractTree<T, TFilterData, TRef> implements IDisposable 
 		return this.view.getHTMLElement();
 	}
 
+	getUserSelectionText(): string {
+		return this.view.getUserSelectionText();
+	}
+
 	get contentHeight(): number {
 		return this.view.contentHeight;
 	}
@@ -3041,6 +3154,10 @@ export abstract class AbstractTree<T, TFilterData, TRef> implements IDisposable 
 
 	layout(height?: number, width?: number): void {
 		this.view.layout(height, width);
+		if (width !== undefined) {
+			this.stickyScrollController?.layout(width);
+		}
+		this.findController?.layout();
 	}
 
 	withScrollAnchorAtBottom(fn: () => void): void {
@@ -3062,6 +3179,9 @@ export abstract class AbstractTree<T, TFilterData, TRef> implements IDisposable 
 			content.push(`.monaco-list${suffix} .monaco-scrollable-element .monaco-tree-sticky-container { background-color: ${stickyScrollBackground}; }`);
 			content.push(`.monaco-list${suffix} .monaco-scrollable-element .monaco-tree-sticky-container .monaco-tree-sticky-row { background-color: ${stickyScrollBackground}; }`);
 		}
+
+		// Keep hovered sticky rows opaque by inheriting the sticky container background, overriding the list's per-instance hover color, which can be translucent and reveal the rows underneath. The hover color is layered on top in tree.css.
+		content.push(`.monaco-list${suffix}:not(.drop-target):not(.dragging) .monaco-scrollable-element .monaco-tree-sticky-container .monaco-tree-sticky-row.monaco-list-row:hover { background-color: inherit; }`);
 
 		// Sticky Scroll Border
 		if (styles.treeStickyScrollBorder) {
@@ -3205,6 +3325,16 @@ export abstract class AbstractTree<T, TFilterData, TRef> implements IDisposable 
 			const indexes = elements.map(e => this.model.getListIndex(e)).filter(i => i > -1);
 			this.view.setSelection(indexes, browserEvent, true);
 		});
+	}
+
+	/**
+	 * Returns whether a rendered element can be selected, which is not the case when the identity
+	 * provider puts it in the {@link NotSelectableGroupId} group. Elements that are not rendered,
+	 * for example because their parent is collapsed, are considered selectable.
+	 */
+	isSelectable(element: TRef): boolean {
+		const index = this.model.getListIndex(element);
+		return index === -1 || this.view.getElementGroupId(index) !== NotSelectableGroupId;
 	}
 
 	getSelection(): T[] {
@@ -3362,7 +3492,8 @@ export abstract class AbstractTree<T, TFilterData, TRef> implements IDisposable 
 
 		const node = nodes[0];
 		const location = this.model.getNodeLocation(node);
-		const didChange = this.model.setCollapsed(location, true);
+		const recursive = this.options.collapseRecursive && !node.collapsed && !e.altKey;
+		const didChange = this.model.setCollapsed(location, true, recursive);
 
 		if (!didChange) {
 			const parentLocation = this.model.getParentNodeLocation(location);
@@ -3417,7 +3548,7 @@ export abstract class AbstractTree<T, TFilterData, TRef> implements IDisposable 
 
 		const node = nodes[0];
 		const location = this.model.getNodeLocation(node);
-		const recursive = e.browserEvent.altKey;
+		const recursive = isRecursiveToggle(node, e.browserEvent.altKey, this.options.collapseRecursive);
 
 		this.model.setCollapsed(location, undefined, recursive);
 	}
@@ -3459,7 +3590,7 @@ export abstract class AbstractTree<T, TFilterData, TRef> implements IDisposable 
 				}
 
 				activeNodesEmitter.fire([...set.values()]);
-			});
+			}).catch(onUnexpectedError);
 		}));
 
 		this.onDidChangeActiveNodesRelay.input = activeNodesEmitter.event;

@@ -6,3 +6,8 @@
 .katex-error {
 	color: var(--vscode-editorError-foreground);
 }
+
+/* KaTeX clips its accessible MathML to a 1px box. Keep its paint work inside that box as the preview reflows. */
+.katex .katex-mathml {
+	contain: paint;
+}

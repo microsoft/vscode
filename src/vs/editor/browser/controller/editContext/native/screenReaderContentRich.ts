@@ -6,7 +6,7 @@
 import { addDisposableListener, getActiveWindow, isHTMLElement } from '../../../../../base/browser/dom.js';
 import { FastDomNode } from '../../../../../base/browser/fastDomNode.js';
 import { createTrustedTypesPolicy } from '../../../../../base/browser/trustedTypes.js';
-import { IAccessibilityService } from '../../../../../platform/accessibility/common/accessibility.js';
+import { AccessibilitySupport } from '../../../../../platform/accessibility/common/accessibility.js';
 import { EditorFontLigatures, EditorOption, FindComputedEditorOptionValueById, IComputedEditorOptions } from '../../../../common/config/editorOptions.js';
 import { Range } from '../../../../common/core/range.js';
 import { Selection } from '../../../../common/core/selection.js';
@@ -30,6 +30,7 @@ export class RichScreenReaderContent extends Disposable implements IScreenReader
 
 	private readonly _selectionChangeListener = this._register(new MutableDisposable());
 
+	private _accessibilitySupport: AccessibilitySupport = AccessibilitySupport.Unknown;
 	private _accessibilityPageSize: number = 1;
 	private _ignoreSelectionChangeTime: number = 0;
 
@@ -42,8 +43,7 @@ export class RichScreenReaderContent extends Disposable implements IScreenReader
 	constructor(
 		private readonly _domNode: FastDomNode<HTMLElement>,
 		private readonly _context: ViewContext,
-		private readonly _viewController: ViewController,
-		@IAccessibilityService private readonly _accessibilityService: IAccessibilityService
+		private readonly _viewController: ViewController
 	) {
 		super();
 		this.onConfigurationChanged(this._context.configuration.options);
@@ -54,8 +54,7 @@ export class RichScreenReaderContent extends Disposable implements IScreenReader
 		if (!focusedElement || focusedElement !== this._domNode.domNode) {
 			return;
 		}
-		const isScreenReaderOptimized = this._accessibilityService.isScreenReaderOptimized();
-		if (isScreenReaderOptimized) {
+		if (this._accessibilitySupport === AccessibilitySupport.Enabled) {
 			const state = this._getScreenReaderContentLineIntervals(primarySelection);
 			if (!this._state.equals(state)) {
 				this._state = state;
@@ -93,6 +92,7 @@ export class RichScreenReaderContent extends Disposable implements IScreenReader
 	}
 
 	public onConfigurationChanged(options: IComputedEditorOptions): void {
+		this._accessibilitySupport = options.get(EditorOption.accessibilitySupport);
 		this._accessibilityPageSize = options.get(EditorOption.accessibilityPageSize);
 	}
 
@@ -124,8 +124,7 @@ export class RichScreenReaderContent extends Disposable implements IScreenReader
 			if (!isFocused) {
 				return;
 			}
-			const isScreenReaderOptimized = this._accessibilityService.isScreenReaderOptimized();
-			if (!isScreenReaderOptimized || !IME.enabled) {
+			if (this._accessibilitySupport !== AccessibilitySupport.Enabled || !IME.enabled) {
 				return;
 			}
 			const now = Date.now();

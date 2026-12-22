@@ -50,6 +50,9 @@ Always call `sinon.restore()` in `teardown` to avoid leaking mocks.
 - Don't add tests to the wrong suite — find the relevant `suite` block
 - Follow existing patterns (`describe`/`test` or `suite`/`test`) consistently within a file
 - Don't stub globals (e.g., `(mainWindow as any).X = ...`) — make dependencies injectable instead
+- For synchronous timer behavior, advance fake time synchronously and dispose timer-owning fixtures before restoring the real clock. Yielding to the event loop with fake timers installed can intercept cancellation of a native timer.
+- In browser tests (including shared `test/common` tests), give Sinon clocks a non-empty `toFake` list containing only the APIs under test, e.g. `{ toFake: ['setTimeout', 'clearTimeout'] }`; local `const` configs/lists and spreads work. Keep `requestAnimationFrame` and `cancelAnimationFrame` real: restoring fake RAF discards queued frames, stranding `dom.ts`'s `scheduleAtNextAnimationFrame` with `animFrameRequested = true` and hanging later suites (#352995/#353285, #353489/#353546). `local/code-no-unrestricted-fake-timers` enforces this. Any unavoidable frame-by-frame physics exception needs a line-scoped explanation and guaranteed fixture disposal plus a shared RAF drain before clock restoration.
+- When a fake serves both background work and the request under test, match injected errors to the intended request rather than letting whichever caller arrives first consume them.
 - Before restarting or disposing a fixture, await background work whose completion the test asserts; an awaited mutation may only schedule discovery or publication. Prefer a passive completion signal when reading the result could itself initiate the work being tested.
 
 ### Snapshot Testing

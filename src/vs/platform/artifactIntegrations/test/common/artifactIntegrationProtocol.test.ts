@@ -6,10 +6,10 @@
 import assert from 'assert';
 import { DeferredPromise } from '../../../../base/common/async.js';
 import { CancellationToken } from '../../../../base/common/cancellation.js';
-import { Emitter, Relay } from '../../../../base/common/event.js';
+import { Emitter, Event, Relay } from '../../../../base/common/event.js';
 import { isCancellationError } from '../../../../base/common/errors.js';
 import { DisposableStore, toDisposable } from '../../../../base/common/lifecycle.js';
-import { observableValue, waitForState } from '../../../../base/common/observable.js';
+import { autorun, observableValue, waitForState } from '../../../../base/common/observable.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import { NullLogService } from '../../../log/common/log.js';
 import { ArtifactAuthenticationRequest, ArtifactDetails, ArtifactSnapshot, IArtifactIntegrationAccess, IArtifactModel } from '../../common/artifactIntegration.js';
@@ -104,7 +104,9 @@ suite('Artifact Integration Protocol', () => {
 			isArtifactIntegrationRequest({ ...request, notice: { ...request.notice, changes: [{ ...change, details: [1] }], enabledRules } }),
 			isArtifactIntegrationRequest({ ...request, notice: { ...request.notice, changes: [change, change], enabledRules } }),
 			isArtifactIntegrationRequest({ ...request, notice: { ...request.notice, changes: [change], enabledRules: [{ integrationId: 'other', labels: [] }] } }),
-		], [true, false, false, false, true, false, false, false, false, false, false, false]);
+			isArtifactIntegrationRequest({ ...request, notice: { kind: 'status', content: 'Removed from the merge queue.' } }),
+			isArtifactIntegrationRequest({ ...request, notice: { kind: 'status', content: 'Removed from the merge queue.', changes: [change], enabledRules } }),
+		], [true, false, false, false, true, false, false, false, false, false, false, false, true, false]);
 	});
 
 	test('an update arriving before the acquire response is not overwritten by the older response', async () => {
@@ -122,6 +124,67 @@ suite('Artifact Integration Protocol', () => {
 		}, new NullLogService()));
 		const reference = store.add(await client.acquireArtifact('session', 'artifact'));
 		assert.deepStrictEqual(reference.object.snapshot.get().artifact.label, 'New');
+	});
+
+	test('snapshots equal to the current one are neither sent as new revisions nor applied', async () => {
+		const f = model();
+		const server = store.add(new ArtifactIntegrationServer(f.access));
+		const injected = store.add(new Emitter<ArtifactIntegrationUpdate>());
+		const sent: number[] = [];
+		store.add(server.onDidUpdate(update => sent.push(update.revision)));
+		let subscription = '';
+		const client = store.add(new ArtifactIntegrationClient({
+			onDidUpdate: Event.any(server.onDidUpdate, injected.event),
+			request: request => {
+				if (request.kind === 'acquire') {
+					subscription = request.subscription;
+				}
+				return server.request(request);
+			},
+		}, new NullLogService()));
+		const reference = store.add(await client.acquireArtifact('session', 'artifact'));
+		const labels: string[] = [];
+		store.add(autorun(reader => { labels.push(reference.object.snapshot.read(reader).artifact.label); }));
+		const relabel = (label: string) => ({ ...f.snapshot.get(), artifact: { ...f.snapshot.get().artifact, label } });
+		f.snapshot.set(relabel('Old'), undefined);
+		f.snapshot.set(relabel('New'), undefined);
+		injected.fire({ kind: 'artifact', subscription, revision: 3, snapshot: relabel('New') });
+		injected.fire({ kind: 'artifact', subscription, revision: 4, snapshot: relabel('Newer') });
+		assert.deepStrictEqual({ sent, labels }, { sent: [1, 2], labels: ['Old', 'New', 'Newer'] });
+	});
+
+	test('one transport listener routes each update to its own subscription only', async () => {
+		const f = model();
+		const server = store.add(new ArtifactIntegrationServer(f.access));
+		let listeners = 0;
+		const updates = store.add(new Emitter<ArtifactIntegrationUpdate>({ onDidAddListener: () => listeners++, onWillRemoveListener: () => listeners-- }));
+		store.add(server.onDidUpdate(update => updates.fire(update)));
+		const subscriptions: string[] = [];
+		const client = store.add(new ArtifactIntegrationClient({
+			onDidUpdate: updates.event,
+			request: request => {
+				if (request.kind === 'acquire') {
+					subscriptions.push(request.subscription);
+				}
+				return server.request(request);
+			},
+		}, new NullLogService()));
+		const references = [
+			store.add(await client.acquireArtifact('session', 'artifact')),
+			store.add(await client.acquireArtifact('session', 'artifact')),
+			store.add(await client.acquireArtifact('session', 'artifact')),
+		];
+		const details = store.add(await references[0].object.acquireDetails('integration', 'details'));
+		const open = listeners;
+		updates.fire({ kind: 'artifact', subscription: subscriptions[1], revision: 5, snapshot: { ...f.snapshot.get(), artifact: { ...f.snapshot.get().artifact, label: 'Routed' } } });
+		const routed = references.map(reference => reference.object.snapshot.get().artifact.label);
+		f.details.set({ ...f.details.get(), title: 'Updated' }, undefined);
+		const title = details.details.get().title;
+		details.dispose();
+		for (const reference of references) {
+			reference.dispose();
+		}
+		assert.deepStrictEqual({ open, routed, title, closed: listeners }, { open: 1, routed: ['Old', 'Routed', 'Old'], title: 'Updated', closed: 1 });
 	});
 
 	test('details keep their parent subscription alive until the last independent lease closes', async () => {
@@ -384,7 +447,7 @@ suite('Artifact Integration Protocol', () => {
 		], [true, false, false, false, false, false, false, false, false, false, false, true, true]);
 	});
 
-	test('wire snapshots accept an integration group label and per-artifact group icon with a finite priority', () => {
+	test('wire snapshots accept an integration group label and per-artifact group ID and icon with a finite priority', () => {
 		const view = { availability: { kind: 'available' as const }, sections: [], stateActions: [], generalActions: [], automationAvailability: [] };
 		const contribution = { integrationId: 'test', label: 'Test', actions: [], options: [], view, configuration: { revision: 0, values: {}, generations: {}, disablements: {} } };
 		const snapshot = { ...model().snapshot.get(), mainIntegrationId: 'test', contributions: [contribution] };
@@ -398,7 +461,10 @@ suite('Artifact Integration Protocol', () => {
 			isArtifactSnapshot(withGroup({ icon: { id: 'beaker' }, priority: '2' })),
 			isArtifactSnapshot(withGroup({ icon: { id: 'not an icon' }, priority: 1 })),
 			isArtifactSnapshot(withGroup({ priority: 1 })),
-		], [true, false, false, false, false, false, false]);
+			isArtifactSnapshot(withContribution({ view: { ...view, groupId: 'tests' } })),
+			isArtifactSnapshot(withContribution({ view: { ...view, groupId: '' } })),
+			isArtifactSnapshot(withContribution({ view: { ...view, groupId: 1 } })),
+		], [true, false, false, false, false, false, false, true, false, false]);
 	});
 
 	test('detail pages have an explicit bounded shape', () => {
@@ -451,11 +517,47 @@ suite('Artifact Integration Protocol', () => {
 				isArtifactDetails(page([rerun], ['rerun', 'rerun'])),
 				isArtifactDetails(page([rerun, rerun], ['rerun'])),
 				isArtifactDetails(page([{ ...rerun, iconId: 'not an icon' }], ['rerun'])),
+				isArtifactDetails(page([{ ...rerun, actionId: 'fix' }], ['rerun'])),
+				isArtifactDetails(page([{ ...rerun, actionId: '' }], ['rerun'])),
 			],
 		}, {
 			calls: [['checks', 'build', 'rerun']],
 			requests: [true, false, false],
-			details: [true, true, false, false, false, false, false],
+			details: [true, true, false, false, false, false, false, true, false],
+		});
+	});
+
+	test('manual action input crosses the transport and is validated', async () => {
+		const f = model();
+		const invoked: unknown[][] = [];
+		const access: IArtifactIntegrationAccess = {
+			acquireArtifact: async (session, artifactId) => {
+				const reference = await f.access.acquireArtifact(session, artifactId);
+				return {
+					object: {
+						...reference.object,
+						invoke: async (...args) => {
+							invoked.push(args);
+							return { id: 'run', bindingId: 'binding', integrationId: args[0], actionId: args[1], actionKind: 'prompt', actionConsent: '', requestId: args[3], source: 'manual', reason: 'Fix', chat: args[2], state: 'queued', createdAt: 0, updatedAt: 0, dispatched: false, input: args[5] };
+						},
+					},
+					dispose: () => reference.dispose(),
+				};
+			},
+		};
+		const server = store.add(new ArtifactIntegrationServer(access));
+		const client = store.add(new ArtifactIntegrationClient({ onDidUpdate: server.onDidUpdate, request: request => server.request(request) }, new NullLogService()));
+		const reference = store.add(await client.acquireArtifact('session', 'artifact'));
+		const input = { detailsId: 'issues', itemId: 'one' };
+		const run = await reference.object.invoke('integration', 'fix', 'chat', 'request', undefined, input);
+		const request = { kind: 'invoke', subscription: 'sub', integrationId: 'integration', actionId: 'fix', chat: 'chat', requestId: 'request' };
+		assert.deepStrictEqual({
+			invoked, input: run.input,
+			requests: [isArtifactIntegrationRequest({ ...request, input }), isArtifactIntegrationRequest({ ...request, input: () => { } })],
+		}, {
+			invoked: [['integration', 'fix', 'chat', 'request', undefined, input]],
+			input,
+			requests: [true, false],
 		});
 	});
 });

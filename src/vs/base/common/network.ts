@@ -62,6 +62,7 @@ export namespace Schemas {
 	export const vscodeUserData = 'vscode-userdata';
 
 	export const vscodeCustomEditor = 'vscode-custom-editor';
+	export const vscodeWindowCanvas = 'vscode-window-canvas';
 
 	export const vscodeNotebookCell = 'vscode-notebook-cell';
 	export const vscodeNotebookCellMetadata = 'vscode-notebook-cell-metadata';
@@ -72,6 +73,9 @@ export namespace Schemas {
 	export const vscodeInteractiveInput = 'vscode-interactive-input';
 
 	export const vscodeSettings = 'vscode-settings';
+
+	/** Scheme used for the settings files of named layouts. */
+	export const vscodeLayoutSettings = 'vscode-layout-settings';
 
 	export const vscodeWorkspaceTrust = 'vscode-workspace-trust';
 
@@ -101,7 +105,7 @@ export namespace Schemas {
 	/** Scheme used for read-only resources owned by a chat response or attachment */
 	export const vscodeChatResponseResource = 'vscode-chat-response-resource';
 	/** Scheme used for Agent Host terminal channels. */
-	export const agentHostTerminal = 'agenthost-terminal';
+	export const agentHostTerminal = 'ahp-terminal';
 	/** Scheme used for subscription-backed Agent Host terminal output editors. */
 	export const vscodeChatTerminalOutput = 'vscode-chat-terminal-output';
 
@@ -296,6 +300,8 @@ export const VSCODE_AUTHORITY = 'vscode-app';
 interface BrowserUriProvider {
 	uriToBrowserUri?: (uri: URI) => URI;
 	resolve: (uri: URI) => Promise<IReference<URI>>;
+	/** Whether {@link resolve} would have to read the resource, rather than only name it or reuse what it read before. */
+	resolvingReads?: (uri: URI) => boolean;
 }
 
 class FileAccessImpl {
@@ -310,6 +316,14 @@ class FileAccessImpl {
 		}
 		this.browserUriProviders.set(scheme, provider);
 		return toDisposable(() => this.browserUriProviders.delete(scheme));
+	}
+
+	/**
+	 * Whether {@link resolveBrowserUri} would have to read the resource now, as on web hosts without
+	 * a resource endpoint. Callers can put that off for a resource that is not shown yet.
+	 */
+	resolvingBrowserUriReads(uri: URI): boolean {
+		return this.browserUriProviders.get(uri.scheme)?.resolvingReads?.(uri) ?? false;
 	}
 
 	/** Resolves filesystem resources, including scoped object URLs on web hosts without a resource endpoint. */

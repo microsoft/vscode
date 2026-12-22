@@ -5,7 +5,7 @@
 
 import assert from 'assert';
 import * as sinon from 'sinon';
-import { $, EventType } from '../../../../../../../base/browser/dom.js';
+import { $, EventType, isHTMLElement } from '../../../../../../../base/browser/dom.js';
 import { timeout } from '../../../../../../../base/common/async.js';
 import { Emitter, Event } from '../../../../../../../base/common/event.js';
 import { DisposableStore, toDisposable } from '../../../../../../../base/common/lifecycle.js';
@@ -21,7 +21,7 @@ import { IAccessibilityService } from '../../../../../../../platform/accessibili
 import { TestAccessibilityService } from '../../../../../../../platform/accessibility/test/common/testAccessibilityService.js';
 import { TestConfigurationService } from '../../../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { ITelemetryService } from '../../../../../../../platform/telemetry/common/telemetry.js';
-import { NullTelemetryServiceShape } from '../../../../../../../platform/telemetry/common/telemetryUtils.js';
+import { TestTelemetryService } from '../../../../../../../platform/telemetry/test/common/testTelemetryService.js';
 import { ChatCollapsibleContentPart } from '../../../../browser/widget/chatContentParts/chatCollapsibleContentPart.js';
 import { ChatThinkingContentPart, maybePickFunWorkingMessage, splitReasoningSummaryRows } from '../../../../browser/widget/chatContentParts/chatThinkingContentPart.js';
 import { getToolInvocationIcon } from '../../../../browser/widget/chatContentParts/toolInvocationParts/chatToolPartUtilities.js';
@@ -35,7 +35,7 @@ import { IChatThinkingTitleRequest } from '../../../../common/chatThinkingTitleS
 import { IMarkdownRenderer } from '../../../../../../../platform/markdown/browser/markdownRenderer.js';
 import { IRenderedMarkdown, MarkdownRenderOptions, renderMarkdown } from '../../../../../../../base/browser/markdownRenderer.js';
 import { IMarkdownString, MarkdownString } from '../../../../../../../base/common/htmlContent.js';
-import { ChatConfiguration, ChatProgressVerbosity, ThinkingDisplayMode } from '../../../../common/constants.js';
+import { ChatConfiguration, ChatProgressVerbosity } from '../../../../common/constants.js';
 import { EditorPool, DiffEditorPool } from '../../../../browser/widget/chatContentParts/chatContentCodePools.js';
 import { IHoverService } from '../../../../../../../platform/hover/browser/hover.js';
 import { ILanguageModelsService } from '../../../../common/languageModels.js';
@@ -44,7 +44,11 @@ import { ChatToolInvocationSummary } from '../../../../common/tools/toolInvocati
 import { URI } from '../../../../../../../base/common/uri.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../../../../platform/storage/common/storage.js';
 import { chatSessionResourceToId } from '../../../../common/model/chatUri.js';
-import { mock } from '../../../../../../../base/test/common/mock.js';
+import { mock, upcastPartial } from '../../../../../../../base/test/common/mock.js';
+import { IAgentHostService } from '../../../../../../../platform/agentHost/common/agentService.js';
+import { getCompactCodicon } from '../../../../browser/chatIcons.js';
+import { resolveResponseSelection } from '../../../../browser/responseSelectionResolver.js';
+import '../../../../browser/widget/media/chat.css';
 
 suite('ChatThinkingContentPart', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
@@ -81,12 +85,39 @@ suite('ChatThinkingContentPart', () => {
 		};
 	}
 
+	/** Read-only chats preview thinking while it streams and collapse it afterwards, instead of using the fixed scrolling panel. */
+	function createReadOnlyRenderContext(isComplete: boolean = false): IChatContentPartRenderContext {
+		return { ...createMockRenderContext(isComplete), readOnly: true };
+	}
+
 	function createThinkingPart(value?: string, id?: string): IChatThinkingPart {
 		return {
 			kind: 'thinking',
 			value: value ?? '',
 			id: id ?? 'test-thinking-id'
 		};
+	}
+
+	function createThinkingContentPart(
+		content: IChatThinkingPart,
+		context: IChatContentPartRenderContext,
+		markdownRenderer: IMarkdownRenderer = mockMarkdownRenderer,
+		isComplete = false
+	): ChatThinkingContentPart {
+		return store.add(instantiationService.createInstance(
+			ChatThinkingContentPart,
+			content,
+			context,
+			markdownRenderer,
+			isComplete
+		));
+	}
+
+	/** A live read-only preview that was collapsed, so its header follows the current activity and its items stay lazy. */
+	function createCollapsedPreviewPart(content: IChatThinkingPart, markdownRenderer: IMarkdownRenderer = mockMarkdownRenderer): ChatThinkingContentPart {
+		const part = createThinkingContentPart(content, createReadOnlyRenderContext(), markdownRenderer, false);
+		part.collapseContent();
+		return part;
 	}
 
 	function createDiffData(added: number, removed: number, resourceName = 'file.ts', version = '1'): IChatContentPartDiffData {
@@ -155,6 +186,7 @@ suite('ChatThinkingContentPart', () => {
 			computeTokenLength: async () => 0
 		} as unknown as ILanguageModelsService;
 		instantiationService.stub(ILanguageModelsService, mockLanguageModelsService);
+		instantiationService.stub(IAgentHostService, new class extends mock<IAgentHostService>() { }());
 		instantiationService.stub(IChatUtilityModelService, store.add(instantiationService.createInstance(ChatUtilityModelService)));
 	});
 
@@ -208,6 +240,32 @@ suite('ChatThinkingContentPart', () => {
 		});
 	});
 
+	test('uses the compact edit icon for file editing tools', () => {
+		assert.deepStrictEqual(
+			['edit_file', 'create_file', 'replace_string', 'apply_patch'].map(toolId => getCompactCodicon(getToolInvocationIcon(toolId)).id),
+			Array(4).fill(Codicon.editCompact.id),
+		);
+	});
+
+	for (const isToolChain of [false, true]) {
+		test(`uses a compact persistent header icon (isToolChain=${isToolChain})`, () => {
+			const context = { ...createMockRenderContext(), suppressProgressShimmer: true, isToolChain };
+			const part = createThinkingContentPart(createThinkingPart('Reasoning'), context);
+			const iconClass = () => part.domNode.querySelector('.chat-used-context-label .monaco-button > .codicon')?.className;
+			const streaming = iconClass();
+			part.expandContent();
+			const expanded = iconClass();
+			part.finalizeTitleIfDefault();
+
+			const expected = `codicon codicon-${isToolChain ? Codicon.toolsCompact.id : Codicon.thinkingCompact.id}`;
+			assert.deepStrictEqual({ streaming, expanded, completed: iconClass() }, {
+				streaming: expected,
+				expanded: expected,
+				completed: expected,
+			});
+		});
+	}
+
 	test('resolves known tool icons when a provider supplies only the generic tool icon', () => {
 		const tools = ['read', 'read_file', 'view', 'search', 'rg', 'glob', 'terminal', 'bash', 'powershell', 'custom_tool'];
 		const icons = [Codicon.book, Codicon.book, Codicon.book, Codicon.search, Codicon.search, Codicon.search, Codicon.terminal, Codicon.terminal, Codicon.terminal, Codicon.tools];
@@ -236,11 +294,28 @@ suite('ChatThinkingContentPart', () => {
 
 		function createToolChain(complete = false) {
 			const context = { ...createMockRenderContext(complete), suppressProgressShimmer: true, isToolChain: true };
-			const part = store.add(instantiationService.createInstance(ChatThinkingContentPart, createThinkingPart(), context, mockMarkdownRenderer, complete));
+			const part = createThinkingContentPart(createThinkingPart(), context, mockMarkdownRenderer, complete);
 			mainWindow.document.body.appendChild(part.domNode);
 			disposables.add(toDisposable(() => part.domNode.remove()));
 			return part;
 		}
+
+		test('updates a tool row when its MCP icon arrives during execution', () => {
+			const part = createToolChain();
+			const tool = new ChatToolInvocation(
+				{ invocationMessage: 'Search tools' },
+				{ id: 'search', displayName: 'Search tools', modelDescription: 'Search tools', source: ToolDataSource.Internal },
+				'call-mcp', undefined, undefined,
+			);
+			part.appendItem(() => ({ domNode: $('div', undefined, 'Search tools') }), tool.toolId, tool);
+			const icon = () => part.domNode.querySelector('.chat-thinking-tool-wrapper > .chat-thinking-icon')?.className;
+			const before = icon();
+			tool.updateIcon(Codicon.mcp);
+			assert.deepStrictEqual([before, icon()], [
+				'chat-thinking-icon codicon codicon-search-compact',
+				'chat-thinking-icon codicon codicon-mcp-compact',
+			]);
+		});
 
 		function appendVisibilityControlledTool(part: ChatThinkingContentPart, id: string, visible: boolean) {
 			const tool = new ChatToolInvocation(
@@ -659,7 +734,7 @@ suite('ChatThinkingContentPart', () => {
 		});
 
 		test('does not turn legacy thinking groups into persistent tool previews', () => {
-			const part = store.add(instantiationService.createInstance(ChatThinkingContentPart, createThinkingPart('Reviewing the renderer'), createMockRenderContext(), mockMarkdownRenderer, false));
+			const part = createThinkingContentPart(createThinkingPart('Reviewing the renderer'), createMockRenderContext(), mockMarkdownRenderer, false);
 			assert.deepStrictEqual({
 				toolChain: part.isToolChain,
 				preview: part.domNode.classList.contains('chat-tool-chain-preview'),
@@ -668,59 +743,12 @@ suite('ChatThinkingContentPart', () => {
 		});
 	});
 
-	suite('ThinkingDisplayMode.Collapsed', () => {
-		setup(() => {
-			mockConfigurationService.setUserConfiguration('chat.agent.thinkingStyle', ThinkingDisplayMode.Collapsed);
-		});
-
-		test('should start collapsed', () => {
-			const content = createThinkingPart('**Analyzing code**');
-			const context = createMockRenderContext(false);
-
-			const part = store.add(instantiationService.createInstance(
-				ChatThinkingContentPart,
-				content,
-				context,
-				mockMarkdownRenderer,
-				false
-			));
-
-			mainWindow.document.body.appendChild(part.domNode);
-			disposables.add(toDisposable(() => part.domNode.remove()));
-
-			const animationContainer = part.domNode.querySelector('.chat-collapsible-content-animation');
-			const animationContent = part.domNode.querySelector<HTMLElement>('.chat-collapsible-content-animation-inner');
-			assert.deepStrictEqual({
-				collapsed: part.domNode.classList.contains('chat-used-context-collapsed'),
-				hasAnimationContainer: !!animationContainer,
-				animationEnabled: part.domNode.classList.contains('chat-collapsible-content-animated'),
-				contentIsInert: animationContent?.inert,
-			}, {
-				collapsed: true,
-				hasAnimationContainer: true,
-				animationEnabled: true,
-				contentIsInert: true,
-			});
-		});
-
+	suite('Expand and collapse', () => {
 		test('logs telemetry when the user toggles the header', () => {
-			const telemetryService = new class extends NullTelemetryServiceShape {
-				readonly events: { readonly name: string; readonly data: unknown }[] = [];
-				override publicLog2(eventName?: string, data?: unknown): void {
-					if (eventName) {
-						this.events.push({ name: eventName, data });
-					}
-				}
-			}();
+			const telemetryService = new TestTelemetryService();
 			instantiationService.stub(ITelemetryService, telemetryService);
 
-			const part = store.add(instantiationService.createInstance(
-				ChatThinkingContentPart,
-				createThinkingPart('**Analyzing code**'),
-				createMockRenderContext(false),
-				mockMarkdownRenderer,
-				false
-			));
+			const part = createThinkingContentPart(createThinkingPart('**Analyzing code**'), createMockRenderContext(false), mockMarkdownRenderer, false);
 			mainWindow.document.body.appendChild(part.domNode);
 			disposables.add(toDisposable(() => part.domNode.remove()));
 
@@ -730,8 +758,8 @@ suite('ChatThinkingContentPart', () => {
 			button.click();
 
 			assert.deepStrictEqual(telemetryService.events, [
-				{ name: 'chat.collapsibleToggle', data: { kind: 'thinking', previousExpanded: false, thinkingStyle: ThinkingDisplayMode.Collapsed, inThinking: false } },
-				{ name: 'chat.collapsibleToggle', data: { kind: 'thinking', previousExpanded: true, thinkingStyle: ThinkingDisplayMode.Collapsed, inThinking: false } },
+				{ name: 'chat.collapsibleToggle', data: { kind: 'thinking', previousExpanded: false, inThinking: false } },
+				{ name: 'chat.collapsibleToggle', data: { kind: 'thinking', previousExpanded: true, inThinking: false } },
 			]);
 		});
 
@@ -739,13 +767,7 @@ suite('ChatThinkingContentPart', () => {
 			const content = createThinkingPart('**Processing**');
 			const context = createMockRenderContext(false);
 
-			const part = store.add(instantiationService.createInstance(
-				ChatThinkingContentPart,
-				content,
-				context,
-				mockMarkdownRenderer,
-				false
-			));
+			const part = createThinkingContentPart(content, context, mockMarkdownRenderer, false);
 
 			mainWindow.document.body.appendChild(part.domNode);
 			disposables.add(toDisposable(() => part.domNode.remove()));
@@ -757,13 +779,7 @@ suite('ChatThinkingContentPart', () => {
 			const content = createThinkingPart('**Reading configuration files**');
 			const context = createMockRenderContext(false);
 
-			const part = store.add(instantiationService.createInstance(
-				ChatThinkingContentPart,
-				content,
-				context,
-				mockMarkdownRenderer,
-				false
-			));
+			const part = createThinkingContentPart(content, context, mockMarkdownRenderer, false);
 
 			mainWindow.document.body.appendChild(part.domNode);
 			disposables.add(toDisposable(() => part.domNode.remove()));
@@ -776,61 +792,28 @@ suite('ChatThinkingContentPart', () => {
 				'Title should contain extracted text');
 		});
 
-		test('lazy rendering - should not render content until expanded', () => {
-			const content = createThinkingPart('**Initial thinking content**');
-			const context = createMockRenderContext(false);
-
-			const part = store.add(instantiationService.createInstance(
-				ChatThinkingContentPart,
-				content,
-				context,
-				mockMarkdownRenderer,
-				false
-			));
-
-			mainWindow.document.body.appendChild(part.domNode);
-			disposables.add(toDisposable(() => part.domNode.remove()));
-
-			// In collapsed mode, content wrapper should not be initialized
-			const contentList = part.domNode.querySelector('.chat-used-context-list');
-			assert.strictEqual(contentList, null, 'Content should not be rendered when collapsed');
-		});
-
 		test('lazy rendering - should render content when expanded', () => {
 			const content = createThinkingPart('**Thinking content to render**');
-			const context = createMockRenderContext(false);
-
-			const part = store.add(instantiationService.createInstance(
-				ChatThinkingContentPart,
-				content,
-				context,
-				mockMarkdownRenderer,
-				false
-			));
+			const part = createThinkingContentPart(content, createMockRenderContext(true), mockMarkdownRenderer, true);
 
 			mainWindow.document.body.appendChild(part.domNode);
 			disposables.add(toDisposable(() => part.domNode.remove()));
 
-			// Click the button to expand
 			const button = part.domNode.querySelector('.monaco-button') as HTMLElement;
 			assert.ok(button, 'Should have expand button');
+			const renderedBeforeExpanding = !!part.domNode.querySelector('.chat-used-context-list');
 			button.click();
 
-			// Now content should be rendered
-			const contentList = part.domNode.querySelector('.chat-used-context-list');
-			assert.ok(contentList, 'Content should be rendered after expanding');
+			assert.deepStrictEqual({
+				renderedBeforeExpanding,
+				renderedAfterExpanding: !!part.domNode.querySelector('.chat-used-context-list'),
+			}, { renderedBeforeExpanding: false, renderedAfterExpanding: true });
 		});
 
 		test('user toggle event bubbles before expansion changes', () => {
 			const content = createThinkingPart('**Thinking content to render**');
 			const context = createMockRenderContext(false);
-			const part = store.add(instantiationService.createInstance(
-				ChatThinkingContentPart,
-				content,
-				context,
-				mockMarkdownRenderer,
-				false
-			));
+			const part = createThinkingContentPart(content, context, mockMarkdownRenderer, false);
 			const ancestor = mainWindow.document.createElement('div');
 			ancestor.appendChild(part.domNode);
 			mainWindow.document.body.appendChild(ancestor);
@@ -862,80 +845,24 @@ suite('ChatThinkingContentPart', () => {
 	});
 
 	suite('Read-only chats', () => {
-		for (const configuredMode of [ThinkingDisplayMode.Collapsed, ThinkingDisplayMode.CollapsedPreview, ThinkingDisplayMode.FixedScrolling]) {
-			test(`uses collapsed preview instead of ${configuredMode} without changing the setting`, () => {
-				mockConfigurationService.setUserConfiguration(ChatConfiguration.ThinkingStyle, configuredMode);
-				const states = [false, true].map(isComplete => {
-					const part = store.add(instantiationService.createInstance(
-						ChatThinkingContentPart,
-						createThinkingPart('**Reviewing changes**\nChecking the implementation'),
-						{ ...createMockRenderContext(isComplete), readOnly: true },
-						mockMarkdownRenderer,
-						isComplete,
-					));
-					return {
-						collapsed: part.domNode.classList.contains('chat-used-context-collapsed'),
-						fixedScrolling: part.domNode.classList.contains('chat-thinking-fixed-mode'),
-					};
-				});
-
-				assert.deepStrictEqual({
-					states,
-					configuredMode: mockConfigurationService.getValue(ChatConfiguration.ThinkingStyle),
-				}, {
-					states: [
-						{ collapsed: false, fixedScrolling: false },
-						{ collapsed: true, fixedScrolling: false },
-					],
-					configuredMode,
-				});
+		test('previews thinking while it streams and collapses it when finished', () => {
+			const states = [false, true].map(isComplete => {
+				const part = createThinkingContentPart(createThinkingPart('**Reviewing changes**\nChecking the implementation'), createReadOnlyRenderContext(isComplete), mockMarkdownRenderer, isComplete);
+				mainWindow.document.body.appendChild(part.domNode);
+				disposables.add(toDisposable(() => part.domNode.remove()));
+				return {
+					collapsed: part.domNode.classList.contains('chat-used-context-collapsed'),
+					fixedScrolling: part.domNode.classList.contains('chat-thinking-fixed-mode'),
+					hasAnimationContainer: !!part.domNode.querySelector('.chat-collapsible-content-animation'),
+					animationEnabled: part.domNode.classList.contains('chat-collapsible-content-animated'),
+					contentIsInert: part.domNode.querySelector<HTMLElement>('.chat-collapsible-content-animation-inner')?.inert,
+				};
 			});
-		}
-	});
 
-	suite('ThinkingDisplayMode.CollapsedPreview', () => {
-		setup(() => {
-			mockConfigurationService.setUserConfiguration('chat.agent.thinkingStyle', ThinkingDisplayMode.CollapsedPreview);
-		});
-
-		test('should start expanded when streaming (not complete)', () => {
-			const content = createThinkingPart('**Analyzing**\nSome detailed reasoning about the code structure');
-			const context = createMockRenderContext(false);
-
-			const part = store.add(instantiationService.createInstance(
-				ChatThinkingContentPart,
-				content,
-				context,
-				mockMarkdownRenderer,
-				false
-			));
-
-			mainWindow.document.body.appendChild(part.domNode);
-			disposables.add(toDisposable(() => part.domNode.remove()));
-
-			// In CollapsedPreview mode, should be expanded while streaming
-			assert.strictEqual(part.domNode.classList.contains('chat-used-context-collapsed'), false,
-				'Should be expanded during streaming in CollapsedPreview mode');
-		});
-
-		test('should be collapsed when complete', () => {
-			const content = createThinkingPart('**Completed task**');
-			const context = createMockRenderContext(true); // isComplete = true
-
-			const part = store.add(instantiationService.createInstance(
-				ChatThinkingContentPart,
-				content,
-				context,
-				mockMarkdownRenderer,
-				true // streamingCompleted
-			));
-
-			mainWindow.document.body.appendChild(part.domNode);
-			disposables.add(toDisposable(() => part.domNode.remove()));
-
-			// When complete, should be collapsed
-			assert.strictEqual(part.domNode.classList.contains('chat-used-context-collapsed'), true,
-				'Should be collapsed when complete');
+			assert.deepStrictEqual(states, [
+				{ collapsed: false, fixedScrolling: false, hasAnimationContainer: true, animationEnabled: true, contentIsInert: false },
+				{ collapsed: true, fixedScrolling: false, hasAnimationContainer: true, animationEnabled: true, contentIsInert: true },
+			]);
 		});
 
 		test('should be collapsed when streamingCompleted is true even if element.isComplete is false (look-ahead completion)', () => {
@@ -943,15 +870,9 @@ suite('ChatThinkingContentPart', () => {
 			// based on look-ahead (subsequent non-pinnable parts exist), but the
 			// overall response is still in progress
 			const content = createThinkingPart('**Finished analyzing**');
-			const context = createMockRenderContext(false); // element.isComplete = false
+			const context = createReadOnlyRenderContext(false); // element.isComplete = false
 
-			const part = store.add(instantiationService.createInstance(
-				ChatThinkingContentPart,
-				content,
-				context,
-				mockMarkdownRenderer,
-				true // streamingCompleted = true (look-ahead detected this thinking is done)
-			));
+			const part = createThinkingContentPart(content, context, mockMarkdownRenderer, true);
 
 			mainWindow.document.body.appendChild(part.domNode);
 			disposables.add(toDisposable(() => part.domNode.remove()));
@@ -965,15 +886,9 @@ suite('ChatThinkingContentPart', () => {
 		test('should use lazy rendering when streamingCompleted is true even if element.isComplete is false', () => {
 			// Verify lazy rendering is triggered when streamingCompleted=true and element.isComplete=false
 			const content = createThinkingPart('**Looking ahead completed**');
-			const context = createMockRenderContext(false); // element.isComplete = false
+			const context = createReadOnlyRenderContext(false); // element.isComplete = false
 
-			const part = store.add(instantiationService.createInstance(
-				ChatThinkingContentPart,
-				content,
-				context,
-				mockMarkdownRenderer,
-				true // streamingCompleted = true
-			));
+			const part = createThinkingContentPart(content, context, mockMarkdownRenderer, true);
 
 			mainWindow.document.body.appendChild(part.domNode);
 			disposables.add(toDisposable(() => part.domNode.remove()));
@@ -984,22 +899,145 @@ suite('ChatThinkingContentPart', () => {
 		});
 	});
 
-	suite('ThinkingDisplayMode.FixedScrolling', () => {
-		setup(() => {
-			mockConfigurationService.setUserConfiguration('chat.agent.thinkingStyle', ThinkingDisplayMode.FixedScrolling);
+	suite('Fixed scrolling panel', () => {
+		function mountFixedPanel(text: string) {
+			const part = createThinkingContentPart(createThinkingPart(text), createMockRenderContext());
+			const container = $('.interactive-session', undefined, $('.interactive-response', undefined, $('.value', undefined, part.domNode)));
+			container.style.width = '400px';
+			mainWindow.document.body.appendChild(container);
+			disposables.add(toDisposable(() => container.remove()));
+			const viewport = part.domNode.querySelector<HTMLElement>('.monaco-scrollable-element')!;
+			const body = part.domNode.querySelector<HTMLElement>('.chat-thinking-collapsible')!;
+			return { part, viewport, body };
+		}
+
+		const frame = () => new Promise<void>(resolve => mainWindow.requestAnimationFrame(() => resolve()));
+
+		test('overflowing reasoning remains keyboard scrollable through completion without consuming shortcuts', async () => {
+			const { part, viewport, body } = mountFixedPanel('Short');
+			await frame();
+			const short = viewport.tabIndex;
+			part.updateThinking(createThinkingPart('Text without links. '.repeat(300)));
+			await frame();
+			viewport.focus();
+			const scroll = (key: string, keyCode: number) => {
+				viewport.dispatchEvent(new KeyboardEvent('keydown', { key, keyCode, bubbles: true, cancelable: true }));
+				return body.scrollTop;
+			};
+			const live = { tabIndex: viewport.tabIndex, focused: mainWindow.document.activeElement === viewport, named: !!viewport.ariaLabel };
+			const bottom = body.scrollTop;
+			const up = scroll('PageUp', 33);
+			const top = scroll('Home', 36);
+			const down = scroll('ArrowDown', 40);
+			const end = scroll('End', 35);
+			const shortcut = new KeyboardEvent('keydown', { key: 'PageUp', keyCode: 33, ctrlKey: true, bubbles: true, cancelable: true });
+			viewport.dispatchEvent(shortcut);
+			const shortcutIgnored = !shortcut.defaultPrevented && body.scrollTop === end;
+			part.finalizeTitleIfDefault();
+			part.markAsInactive();
+			await frame();
+			const completed = { focused: mainWindow.document.activeElement === viewport, inert: viewport.inert, scrolled: scroll('PageUp', 33) < end && body.scrollTop > 0 };
+			viewport.blur();
+			viewport.dispatchEvent(new FocusEvent('focusout', { bubbles: true }));
+			await timeout(0);
+			assert.deepStrictEqual({
+				short, live, pagedUp: up > 0 && up < bottom, top, movedDown: down > 0 && down < up, atEnd: end === bottom, shortcutIgnored,
+				completed, afterBlur: { tabIndex: viewport.tabIndex, inert: viewport.inert },
+			}, {
+				short: -1, live: { tabIndex: 0, focused: true, named: true }, pagedUp: true, top: 0, movedDown: true, atEnd: true, shortcutIgnored: true,
+				completed: { focused: true, inert: false, scrolled: true }, afterBlur: { tabIndex: -1, inert: true },
+			});
+		});
+
+		test('native scroll clamping on shrink does not unpin subsequent output', async () => {
+			const { part, body } = mountFixedPanel('Reading files');
+			const item = $('div', undefined, 'Tool output');
+			item.style.height = '700px';
+			part.appendItem(() => ({ domNode: item }), 'read');
+			await frame();
+			await frame();
+			const initial = body.scrollTop;
+			item.style.height = '350px';
+			const clamped = body.scrollTop;
+			body.dispatchEvent(new UIEvent('scroll'));
+			await frame();
+			await frame();
+			item.style.height = '900px';
+			await frame();
+			await frame();
+			assert.deepStrictEqual({
+				shrank: clamped > 0 && clamped < initial,
+				followed: body.scrollTop > initial && Math.abs(body.scrollHeight - body.clientHeight - body.scrollTop) < 2,
+			}, { shrank: true, followed: true });
+		});
+
+		test('defers single tool promotion while the scroll viewport owns focus', async () => {
+			const { part, viewport } = mountFixedPanel('');
+			const parent = part.domNode.parentElement!;
+			const tool = new ChatToolInvocation(
+				{ invocationMessage: 'Read file' },
+				{ id: 'read_file', displayName: 'Read file', modelDescription: 'Read file', source: ToolDataSource.Internal },
+				'read', undefined, {},
+			);
+			const output = $('div', undefined, 'Tool output');
+			output.style.height = '500px';
+			part.appendItem(() => ({ domNode: output }), tool.toolId, tool, parent);
+			await frame();
+			await frame();
+			viewport.focus();
+			part.finalizeTitleIfDefault();
+			part.markAsInactive();
+			const disclosure = parent.appendChild($('details', { open: true }));
+			disclosure.appendChild(part.domNode);
+			viewport.focus();
+			await frame();
+			const retained = mainWindow.document.activeElement === viewport && viewport.contains(output) && !viewport.inert;
+			viewport.blur();
+			viewport.dispatchEvent(new FocusEvent('focusout', { bubbles: true }));
+			await timeout(0);
+			assert.deepStrictEqual({ retained, promotedInPlace: output.parentElement === disclosure }, { retained: true, promotedInPlace: true });
+		});
+
+		test('keeps focused tool controls operable until focus leaves the completed panel', async () => {
+			const part = createThinkingContentPart(createThinkingPart('Inspecting files'), createMockRenderContext());
+			const container = mainWindow.document.body.appendChild($('div', undefined, part.domNode));
+			disposables.add(toDisposable(() => container.remove()));
+			const first = $('button', undefined, 'Inspect');
+			const second = $('button', undefined, 'Open');
+			const tool = $('div', undefined, first, second);
+			tool.style.height = '400px';
+			part.appendItem(() => ({ domNode: tool }), 'read');
+			await new Promise<void>(resolve => mainWindow.requestAnimationFrame(() => resolve()));
+			const viewport = part.domNode.querySelector<HTMLElement>('.monaco-scrollable-element')!;
+			first.focus();
+			const pageDown = new KeyboardEvent('keydown', { key: 'PageDown', keyCode: 34, bubbles: true, cancelable: true });
+			first.dispatchEvent(pageDown);
+			part.finalizeTitleIfDefault();
+			part.markAsInactive();
+			await timeout(0);
+			const completed = { expanded: part.expanded.get(), focused: mainWindow.document.activeElement === first, inert: viewport.inert };
+			// The completed response disclosure moves its children and restores focus synchronously.
+			const disclosure = container.appendChild($('details', { open: true }));
+			disclosure.appendChild(part.domNode);
+			first.focus();
+			await timeout(0);
+			second.focus();
+			const movedWithin = mainWindow.document.activeElement === second && part.expanded.get();
+			second.blur();
+			second.dispatchEvent(new FocusEvent('focusout', { bubbles: true, relatedTarget: null }));
+			await timeout(0);
+			assert.deepStrictEqual({
+				consumed: pageDown.defaultPrevented, completed, movedWithin, expanded: part.expanded.get(), inert: viewport.inert,
+			}, {
+				consumed: false, completed: { expanded: true, focused: true, inert: false }, movedWithin: true, expanded: false, inert: true,
+			});
 		});
 
 		test('should have fixed mode class', () => {
 			const content = createThinkingPart('**Scrolling content**');
 			const context = createMockRenderContext(false);
 
-			const part = store.add(instantiationService.createInstance(
-				ChatThinkingContentPart,
-				content,
-				context,
-				mockMarkdownRenderer,
-				false
-			));
+			const part = createThinkingContentPart(content, context, mockMarkdownRenderer, false);
 
 			mainWindow.document.body.appendChild(part.domNode);
 			disposables.add(toDisposable(() => part.domNode.remove()));
@@ -1014,13 +1052,7 @@ suite('ChatThinkingContentPart', () => {
 			const content = createThinkingPart('**Fixed scrolling content**');
 			const context = createMockRenderContext(false);
 
-			const part = store.add(instantiationService.createInstance(
-				ChatThinkingContentPart,
-				content,
-				context,
-				mockMarkdownRenderer,
-				false
-			));
+			const part = createThinkingContentPart(content, context, mockMarkdownRenderer, false);
 
 			mainWindow.document.body.appendChild(part.domNode);
 			disposables.add(toDisposable(() => part.domNode.remove()));
@@ -1035,13 +1067,7 @@ suite('ChatThinkingContentPart', () => {
 			const content = createThinkingPart('**Content with scrolling**');
 			const context = createMockRenderContext(false);
 
-			const part = store.add(instantiationService.createInstance(
-				ChatThinkingContentPart,
-				content,
-				context,
-				mockMarkdownRenderer,
-				false
-			));
+			const part = createThinkingContentPart(content, context, mockMarkdownRenderer, false);
 
 			mainWindow.document.body.appendChild(part.domNode);
 			disposables.add(toDisposable(() => part.domNode.remove()));
@@ -1050,19 +1076,40 @@ suite('ChatThinkingContentPart', () => {
 			assert.ok(scrollable, 'Should have scrollable container');
 		});
 
+		test('fenced thinking content paints the code-block background only once', () => {
+			const container = $('.interactive-session');
+			disposables.add(toDisposable(() => container.remove()));
+			container.style.setProperty('--vscode-textPreformat-background', 'rgba(0, 0, 0, 0.12)');
+			container.style.setProperty('--vscode-textCodeBlock-background', '#ececec');
+			const response = container.appendChild($('.interactive-item-container.interactive-response'));
+			const value = response.appendChild($('.value'));
+			mainWindow.document.body.appendChild(container);
+			const renderer: IMarkdownRenderer = {
+				render: (markdown, options, target) => renderMarkdown(markdown, options, target),
+			};
+			const part = createThinkingContentPart(createThinkingPart('**Inspecting code**\n\nUse `inline`.\n\n```\nblock code\n```'), createMockRenderContext(false), renderer, false);
+			value.appendChild(part.domNode);
+			const block = part.domNode.querySelector<HTMLElement>('[data-code]')!;
+			const code = block.querySelector('code')!;
+			const inline = part.domNode.querySelector('p code')!;
+			assert.deepStrictEqual({
+				block: mainWindow.getComputedStyle(block).backgroundColor,
+				code: mainWindow.getComputedStyle(code).backgroundColor,
+				inline: mainWindow.getComputedStyle(inline).backgroundColor,
+			}, {
+				block: 'rgb(236, 236, 236)',
+				code: 'rgba(0, 0, 0, 0)',
+				inline: 'rgba(0, 0, 0, 0.12)',
+			});
+		});
+
 		test('splits summary headers as they stream without replacing the scroll container', () => {
 			const markdownRenderer: IMarkdownRenderer = {
 				render: (markdown, options, target) => renderMarkdown(markdown, options, target),
 			};
 			const firstSummary = '**Evaluating issue and PR status**';
 			const content = createThinkingPart('**Evaluating issue and PR sta');
-			const part = store.add(instantiationService.createInstance(
-				ChatThinkingContentPart,
-				content,
-				createMockRenderContext(false),
-				markdownRenderer,
-				false
-			));
+			const part = createThinkingContentPart(content, createMockRenderContext(false), markdownRenderer, false);
 
 			mainWindow.document.body.appendChild(part.domNode);
 			disposables.add(toDisposable(() => part.domNode.remove()));
@@ -1109,13 +1156,7 @@ suite('ChatThinkingContentPart', () => {
 				'**Analyzing code fix and lifecycle nuances**',
 				'**Evaluating PR merge status**',
 			].join('\n\n'));
-			const part = store.add(instantiationService.createInstance(
-				ChatThinkingContentPart,
-				content,
-				createMockRenderContext(true),
-				markdownRenderer,
-				true
-			));
+			const part = createThinkingContentPart(content, createMockRenderContext(true), markdownRenderer, true);
 
 			mainWindow.document.body.appendChild(part.domNode);
 			disposables.add(toDisposable(() => part.domNode.remove()));
@@ -1137,13 +1178,7 @@ suite('ChatThinkingContentPart', () => {
 			const content = createThinkingPart('**Content with scrolling**');
 			const context = createMockRenderContext(false);
 
-			const part = store.add(instantiationService.createInstance(
-				ChatThinkingContentPart,
-				content,
-				context,
-				mockMarkdownRenderer,
-				false
-			));
+			const part = createThinkingContentPart(content, context, mockMarkdownRenderer, false);
 
 			mainWindow.document.body.appendChild(part.domNode);
 			disposables.add(toDisposable(() => part.domNode.remove()));
@@ -1188,13 +1223,7 @@ suite('ChatThinkingContentPart', () => {
 		test('should animate the first expansion and subsequent collapse of restored content', async () => {
 			const content = createThinkingPart('**Restored content**');
 			const context = createMockRenderContext(false);
-			const part = store.add(instantiationService.createInstance(
-				ChatThinkingContentPart,
-				content,
-				context,
-				mockMarkdownRenderer,
-				true
-			));
+			const part = createThinkingContentPart(content, context, mockMarkdownRenderer, true);
 
 			mainWindow.document.body.appendChild(part.domNode);
 			disposables.add(toDisposable(() => part.domNode.remove()));
@@ -1235,21 +1264,11 @@ suite('ChatThinkingContentPart', () => {
 	});
 
 	suite('Thinking content updates', () => {
-		setup(() => {
-			mockConfigurationService.setUserConfiguration('chat.agent.thinkingStyle', ThinkingDisplayMode.Collapsed);
-		});
-
 		test('updateThinking should update content', () => {
 			const content = createThinkingPart('**Initial**');
 			const context = createMockRenderContext(false);
 
-			const part = store.add(instantiationService.createInstance(
-				ChatThinkingContentPart,
-				content,
-				context,
-				mockMarkdownRenderer,
-				false
-			));
+			const part = createThinkingContentPart(content, context, mockMarkdownRenderer, false);
 
 			mainWindow.document.body.appendChild(part.domNode);
 			disposables.add(toDisposable(() => part.domNode.remove()));
@@ -1273,13 +1292,7 @@ suite('ChatThinkingContentPart', () => {
 			};
 			const firstSummary = '**Refactoring session policy and cleanup**';
 			const content = createThinkingPart(firstSummary);
-			const part = store.add(instantiationService.createInstance(
-				ChatThinkingContentPart,
-				content,
-				createMockRenderContext(false),
-				markdownRenderer,
-				false
-			));
+			const part = createThinkingContentPart(content, createMockRenderContext(false), markdownRenderer, false);
 
 			mainWindow.document.body.appendChild(part.domNode);
 			disposables.add(toDisposable(() => part.domNode.remove()));
@@ -1304,13 +1317,7 @@ suite('ChatThinkingContentPart', () => {
 			const content = createThinkingPart('**First title**');
 			const context = createMockRenderContext(false);
 
-			const part = store.add(instantiationService.createInstance(
-				ChatThinkingContentPart,
-				content,
-				context,
-				mockMarkdownRenderer,
-				false
-			));
+			const part = createThinkingContentPart(content, context, mockMarkdownRenderer, false);
 
 			mainWindow.document.body.appendChild(part.domNode);
 			disposables.add(toDisposable(() => part.domNode.remove()));
@@ -1329,14 +1336,7 @@ suite('ChatThinkingContentPart', () => {
 
 		test('should restore the descriptive title after expand and collapse', () => {
 			const content = createThinkingPart('**Read chatListRenderer.ts, lines 2230 to 2270**\nInspect grouping logic');
-			const context = createMockRenderContext(false);
-			const part = store.add(instantiationService.createInstance(
-				ChatThinkingContentPart,
-				content,
-				context,
-				mockMarkdownRenderer,
-				false
-			));
+			const part = createCollapsedPreviewPart(content);
 
 			mainWindow.document.body.appendChild(part.domNode);
 			disposables.add(toDisposable(() => part.domNode.remove()));
@@ -1352,21 +1352,11 @@ suite('ChatThinkingContentPart', () => {
 	});
 
 	suite('Reasoning summary rows', () => {
-		setup(() => {
-			mockConfigurationService.setUserConfiguration('chat.agent.thinkingStyle', ThinkingDisplayMode.Collapsed);
-		});
-
 		function expandedSummaryRows(value: string): HTMLElement[] {
 			const markdownRenderer: IMarkdownRenderer = {
 				render: (markdown, options, target) => renderMarkdown(markdown, options, target),
 			};
-			const part = store.add(instantiationService.createInstance(
-				ChatThinkingContentPart,
-				createThinkingPart(value),
-				createMockRenderContext(false),
-				markdownRenderer,
-				false
-			));
+			const part = createThinkingContentPart(createThinkingPart(value), createMockRenderContext(false), markdownRenderer, false);
 			mainWindow.document.body.appendChild(part.domNode);
 			disposables.add(toDisposable(() => part.domNode.remove()));
 			part.domNode.querySelector<HTMLElement>('.monaco-button')?.click();
@@ -1397,13 +1387,7 @@ suite('ChatThinkingContentPart', () => {
 			const markdownRenderer: IMarkdownRenderer = {
 				render: (markdown, options, target) => renderMarkdown(markdown, options, target),
 			};
-			const part = store.add(instantiationService.createInstance(
-				ChatThinkingContentPart,
-				createThinkingPart('**Reviewing the plan**\n\n**Weighing tradeoffs**'),
-				createMockRenderContext(false),
-				markdownRenderer,
-				false
-			));
+			const part = createThinkingContentPart(createThinkingPart('**Reviewing the plan**\n\n**Weighing tradeoffs**'), createMockRenderContext(false), markdownRenderer, false);
 			mainWindow.document.body.appendChild(part.domNode);
 			disposables.add(toDisposable(() => part.domNode.remove()));
 			part.domNode.querySelector<HTMLElement>('.monaco-button')?.click();
@@ -1472,13 +1456,7 @@ suite('ChatThinkingContentPart', () => {
 				render: (markdown, options, target) => renderMarkdown(markdown, options, target),
 			};
 			const content = createThinkingPart('**Reviewing the plan**');
-			const part = store.add(instantiationService.createInstance(
-				ChatThinkingContentPart,
-				content,
-				createMockRenderContext(false),
-				markdownRenderer,
-				false
-			));
+			const part = createThinkingContentPart(content, createMockRenderContext(false), markdownRenderer, false);
 			mainWindow.document.body.appendChild(part.domNode);
 			disposables.add(toDisposable(() => part.domNode.remove()));
 			part.domNode.querySelector<HTMLElement>('.monaco-button')?.click();
@@ -1502,13 +1480,7 @@ suite('ChatThinkingContentPart', () => {
 			};
 			const content = createThinkingPart('**Reviewing the plan**\n\n**Applying the change**');
 			content.generatedTitle = 'Reviewed implementation details';
-			const part = store.add(instantiationService.createInstance(
-				ChatThinkingContentPart,
-				content,
-				createMockRenderContext(true),
-				markdownRenderer,
-				true
-			));
+			const part = createThinkingContentPart(content, createMockRenderContext(true), markdownRenderer, true);
 			mainWindow.document.body.appendChild(part.domNode);
 			disposables.add(toDisposable(() => part.domNode.remove()));
 
@@ -1531,13 +1503,7 @@ suite('ChatThinkingContentPart', () => {
 				render: (markdown, options, target) => renderMarkdown(markdown, options, target),
 			};
 			const content = createThinkingPart('**Analyzing the request**');
-			const part = store.add(instantiationService.createInstance(
-				ChatThinkingContentPart,
-				content,
-				createMockRenderContext(false),
-				markdownRenderer,
-				false
-			));
+			const part = createThinkingContentPart(content, createMockRenderContext(false), markdownRenderer, false);
 			mainWindow.document.body.appendChild(part.domNode);
 			disposables.add(toDisposable(() => part.domNode.remove()));
 			part.domNode.querySelector<HTMLElement>('.monaco-button')?.click();
@@ -1593,13 +1559,7 @@ suite('ChatThinkingContentPart', () => {
 				StorageTarget.MACHINE
 			);
 			const content = createThinkingPart('**Analyzing the request**\n\n**Verifying the result**', thinkingId);
-			const part = store.add(instantiationService.createInstance(
-				ChatThinkingContentPart,
-				content,
-				context,
-				markdownRenderer,
-				true
-			));
+			const part = createThinkingContentPart(content, context, markdownRenderer, true);
 			mainWindow.document.body.appendChild(part.domNode);
 			disposables.add(toDisposable(() => part.domNode.remove()));
 
@@ -1622,13 +1582,7 @@ suite('ChatThinkingContentPart', () => {
 				render: (markdown, options, target) => renderMarkdown(markdown, options, target),
 			};
 			const content = createThinkingPart('**Analyzing the request**');
-			const part = store.add(instantiationService.createInstance(
-				ChatThinkingContentPart,
-				content,
-				createMockRenderContext(false),
-				markdownRenderer,
-				false
-			));
+			const part = createCollapsedPreviewPart(content, markdownRenderer);
 			mainWindow.document.body.appendChild(part.domNode);
 			disposables.add(toDisposable(() => part.domNode.remove()));
 
@@ -1669,13 +1623,7 @@ suite('ChatThinkingContentPart', () => {
 			};
 			// The first block is a single-header block (renders as one block, drops nothing).
 			const content = createThinkingPart('**Reading the file**', 'block-0');
-			const part = store.add(instantiationService.createInstance(
-				ChatThinkingContentPart,
-				content,
-				createMockRenderContext(false),
-				markdownRenderer,
-				false
-			));
+			const part = createCollapsedPreviewPart(content, markdownRenderer);
 			mainWindow.document.body.appendChild(part.domNode);
 			disposables.add(toDisposable(() => part.domNode.remove()));
 
@@ -1693,13 +1641,7 @@ suite('ChatThinkingContentPart', () => {
 			};
 			// Two multi-header summary blocks grouped, collapsed through completion.
 			const content = createThinkingPart('**Analyzing the request**\n\n**Reviewing constraints**', 'block-0');
-			const part = store.add(instantiationService.createInstance(
-				ChatThinkingContentPart,
-				content,
-				createMockRenderContext(false),
-				markdownRenderer,
-				false
-			));
+			const part = createCollapsedPreviewPart(content, markdownRenderer);
 			mainWindow.document.body.appendChild(part.domNode);
 			disposables.add(toDisposable(() => part.domNode.remove()));
 
@@ -1725,7 +1667,7 @@ suite('ChatThinkingContentPart', () => {
 			render: (markdown, options, target) => renderMarkdown(markdown, options, target),
 		}): ChatThinkingContentPart {
 			const context = { ...createMockRenderContext(complete), suppressProgressShimmer: true };
-			const part = store.add(instantiationService.createInstance(ChatThinkingContentPart, content, context, markdownRenderer, complete));
+			const part = createThinkingContentPart(content, context, markdownRenderer, complete);
 			mainWindow.document.body.appendChild(part.domNode);
 			disposables.add(toDisposable(() => part.domNode.remove()));
 			return part;
@@ -1925,6 +1867,18 @@ suite('ChatThinkingContentPart', () => {
 			});
 		}
 
+		test('restores completed reasoning expanded only in Verbose progress and only with text to show', async () => {
+			const isRestoredExpanded = async (verbosity: ChatProgressVerbosity, text: string) => {
+				await mockConfigurationService.setUserConfiguration(ChatConfiguration.PersistentProgressVerbosity, verbosity);
+				return createPersistentReasoning(createThinkingPart(text), true).expanded.get();
+			};
+			assert.deepStrictEqual({
+				compact: await isRestoredExpanded(ChatProgressVerbosity.Compact, 'Check the renderer.'),
+				verbose: await isRestoredExpanded(ChatProgressVerbosity.Verbose, 'Check the renderer.'),
+				verboseWithoutText: await isRestoredExpanded(ChatProgressVerbosity.Verbose, ''),
+			}, { compact: false, verbose: true, verboseWithoutText: false });
+		});
+
 		test('a heading without a body remains available through the completed disclosure', () => {
 			const part = createPersistentReasoning(createThinkingPart('**Reviewed the implementation**'));
 			part.finalizeTitleIfDefault();
@@ -2052,33 +2006,49 @@ suite('ChatThinkingContentPart', () => {
 			});
 		});
 
-		test('does not use reasoning duration in the generic title', async () => {
-			const first = createThinkingPart('Consider how to update the progress renderer.', 'first');
-			first.reasoningStartedAt = 1000;
-			first.reasoningDurationMs = 1200;
-			const part = createPersistentReasoning(first);
-			const second = createThinkingPart('Then check the tests.', 'second');
-			second.reasoningStartedAt = 2500;
-			second.reasoningDurationMs = 2000;
-			part.setupThinkingContainer(second);
+		for (const { name, generatedTitle, secondDuration } of [
+			{ name: 'a fallback title', generatedTitle: undefined, secondDuration: 2000 },
+			{ name: 'a generated title and partial timing', generatedTitle: 'Reviewed results', secondDuration: undefined },
+		]) {
+			test(`never shows inline reasoning durations with ${name}`, async () => {
+				const first = createThinkingPart('Consider how to update the progress renderer.', 'first');
+				first.reasoningTimingSource = 'provider';
+				first.reasoningDurationMs = 400;
+				first.generatedTitle = generatedTitle;
+				const part = createPersistentReasoning(first);
+				const second = createThinkingPart('Then check the tests.', 'second');
+				second.reasoningTimingSource = 'provider';
+				second.reasoningDurationMs = secondDuration;
+				second.generatedTitle = generatedTitle;
+				part.setupThinkingContainer(second);
+				const streamingDurationRows = part.domNode.querySelectorAll('.chat-thinking-run-duration').length;
 
-			part.finalizeTitleIfDefault();
-			await timeout(0);
+				part.finalizeTitleIfDefault();
+				await timeout(0);
+				part.expandContent();
 
-			assert.deepStrictEqual({ title: snapshot(part).title, ariaLabel: snapshot(part).ariaLabel }, {
-				title: 'Finished thinking',
-				ariaLabel: 'Finished thinking',
+				assert.deepStrictEqual({
+					...snapshot(part),
+					streamingDurationRows,
+					completedDurationRows: part.domNode.querySelectorAll('.chat-thinking-run-duration').length,
+				}, {
+					title: generatedTitle ?? 'Finished thinking',
+					ariaLabel: generatedTitle ?? 'Finished thinking',
+					body: ['Consider how to update the progress renderer.', 'Then check the tests.'],
+					streamingDurationRows: 0,
+					completedDurationRows: 0,
+				});
 			});
-		});
+		}
 	});
 
 	suite('Conversation sections', () => {
 		const readFile = { id: 'read_file', displayName: 'Read file', modelDescription: 'Read file', source: ToolDataSource.Internal };
 
-		function createConversationSection(content: IChatThinkingPart, complete = false): ChatThinkingContentPart {
-			const context = { ...createMockRenderContext(complete), suppressProgressShimmer: true, isConversation: true };
+		function createConversationSection(content: IChatThinkingPart, complete = false, registerThinkingTitle?: IChatContentPartRenderContext['registerThinkingTitle']): ChatThinkingContentPart {
+			const context = { ...createMockRenderContext(complete), suppressProgressShimmer: true, isConversation: true, registerThinkingTitle };
 			const markdownRenderer: IMarkdownRenderer = { render: (markdown, options, target) => renderMarkdown(markdown, options, target) };
-			const part = store.add(instantiationService.createInstance(ChatThinkingContentPart, content, context, markdownRenderer, complete));
+			const part = createThinkingContentPart(content, context, markdownRenderer, complete);
 			mainWindow.document.body.appendChild(part.domNode);
 			disposables.add(toDisposable(() => part.domNode.remove()));
 			return part;
@@ -2091,6 +2061,16 @@ suite('ChatThinkingContentPart', () => {
 		function snapshot(part: ChatThinkingContentPart) {
 			const button = getButton(part);
 			return { title: button.textContent?.trim(), ariaLabel: button.ariaLabel, expanded: part.expanded.get() };
+		}
+
+		function getReasoningRowButtons(part: ChatThinkingContentPart): HTMLElement[] {
+			return Array.from(part.domNode.querySelectorAll<HTMLElement>('.chat-thinking-reasoning > .chat-used-context-label .monaco-button'));
+		}
+
+		/** The open section's rows in order: reasoning rows by their title, everything else by its text. */
+		function getRows(part: ChatThinkingContentPart): (string | undefined)[] {
+			return Array.from(part.domNode.querySelectorAll('.chat-thinking-collapsible > *'), row =>
+				(row.querySelector('.chat-thinking-reasoning > .chat-used-context-label .monaco-button') ?? row).textContent?.trim());
 		}
 
 		function appendTool(part: ChatThinkingContentPart, tool: IChatToolInvocation | IChatToolInvocationSerialized, label: string): void {
@@ -2107,48 +2087,49 @@ suite('ChatThinkingContentPart', () => {
 
 		test('collapses reasoning and tool calls into one section that names the current activity', async () => {
 			const clock = sinon.useFakeTimers({ now: 10_000, toFake: ['Date'] });
-			try {
-				const first = createThinkingPart('**Planning the fix**\n\nCheck the renderer.', 'first');
-				const part = createConversationSection(first);
-				const thinking = snapshot(part);
-				first.reasoningStartedAt = 10_000;
-				first.reasoningDurationMs = 1200;
-				clock.tick(1200);
-				const tool = new ChatToolInvocation({ invocationMessage: 'Reading renderer.ts' }, readFile, 'read', undefined, {});
-				appendTool(part, tool, 'Read renderer.ts');
-				const reading = snapshot(part);
-				clock.tick(800);
-				await tool.didExecuteTool(undefined);
-				const second = createThinkingPart('Compare the results.', 'second');
-				part.setupThinkingContainer(second);
-				const thinkingAgain = snapshot(part);
-				second.reasoningStartedAt = 14_000;
-				second.reasoningDurationMs = 1500;
+			store.add(toDisposable(() => clock.restore()));
+			const first: IChatThinkingPart = { ...createThinkingPart('**Planning the fix**\n\nCheck the renderer.', 'first'), reasoningTimingSource: 'provider' };
+			const part = createConversationSection(first);
+			const thinking = snapshot(part);
+			first.reasoningStartedAt = 10_000;
+			first.reasoningDurationMs = 1200;
+			clock.tick(1200);
+			const tool = new ChatToolInvocation({ invocationMessage: 'Reading renderer.ts' }, readFile, 'read', undefined, {});
+			appendTool(part, tool, 'Read renderer.ts');
+			const reading = snapshot(part);
+			clock.tick(800);
+			await tool.didExecuteTool(undefined);
+			const second: IChatThinkingPart = { ...createThinkingPart('Compare the results.', 'second'), reasoningTimingSource: 'provider' };
+			part.setupThinkingContainer(second);
+			const thinkingAgain = snapshot(part);
+			second.reasoningStartedAt = 14_000;
+			second.reasoningDurationMs = 1500;
 
-				part.finalizeTitleIfDefault();
-				const finished = snapshot(part);
-				getButton(part).click();
+			part.finalizeTitleIfDefault();
+			const finished = snapshot(part);
+			getButton(part).click();
+			const rows = getRows(part);
+			getReasoningRowButtons(part)[0].click();
 
-				assert.deepStrictEqual({
-					thinking,
-					reading,
-					thinkingAgain,
-					finished,
-					sectionClasses: ['chat-persistent-reasoning', 'chat-thinking-conversation'].filter(name => part.domNode.classList.contains(name)),
-					headerIcons: Array.from(getButton(part).querySelectorAll('.codicon'), icon => [...icon.classList].filter(name => name !== 'codicon').join(' ')),
-					body: Array.from(part.domNode.querySelectorAll('.chat-thinking-collapsible p, .chat-thinking-collapsible .test-tool'), element => element.textContent?.trim()),
-				}, {
-					thinking: { title: 'Planning the fix', ariaLabel: 'Planning the fix', expanded: false },
-					reading: { title: 'Reading renderer.ts', ariaLabel: 'Reading renderer.ts', expanded: false },
-					thinkingAgain: { title: 'Thinking', ariaLabel: 'Thinking', expanded: false },
-					finished: { title: 'Planning the fix', ariaLabel: 'Planning the fix', expanded: false },
-					sectionClasses: ['chat-thinking-conversation'],
-					headerIcons: ['codicon-chevron-right-compact'],
-					body: ['Planning the fix', 'Check the renderer.', 'Read renderer.ts', 'Compare the results.'],
-				});
-			} finally {
-				clock.restore();
-			}
+			assert.deepStrictEqual({
+				thinking,
+				reading,
+				thinkingAgain,
+				finished,
+				sectionClasses: ['chat-persistent-reasoning', 'chat-thinking-conversation'].filter(name => part.domNode.classList.contains(name)),
+				headerIcons: Array.from(getButton(part).querySelectorAll('.codicon'), icon => [...icon.classList].filter(name => name !== 'codicon').join(' ')),
+				rows,
+				expandedReasoning: Array.from(part.domNode.querySelectorAll('.chat-thinking-reasoning p'), element => element.textContent?.trim()),
+			}, {
+				thinking: { title: 'Planning the fix', ariaLabel: 'Planning the fix', expanded: false },
+				reading: { title: 'Reading renderer.ts', ariaLabel: 'Reading renderer.ts', expanded: false },
+				thinkingAgain: { title: 'Thinking: Compare the results.', ariaLabel: 'Thinking: Compare the results.', expanded: false },
+				finished: { title: 'Finished with 1 step - 4s', ariaLabel: 'Finished with 1 step - 4s', expanded: false },
+				sectionClasses: ['chat-thinking-conversation'],
+				headerIcons: ['codicon-chevron-right-compact'],
+				rows: ['Thought for 2s', 'Read renderer.ts', 'Thought for 2s'],
+				expandedReasoning: ['Planning the fix', 'Check the renderer.'],
+			});
 		});
 
 		test('only the current tool call updates the title, and collapsing shows the latest activity', () => {
@@ -2169,7 +2150,7 @@ suite('ChatThinkingContentPart', () => {
 
 			assert.deepStrictEqual({ searching, thinking, expanded, appendedWhileExpanded, collapsed: snapshot(part) }, {
 				searching: 'Searching for the renderer',
-				thinking: 'Thinking',
+				thinking: 'Thinking: Compare the results.',
 				expanded: { title: 'Working', ariaLabel: 'Working', expanded: true },
 				appendedWhileExpanded: 'Working',
 				collapsed: { title: 'Reading renderer.ts', ariaLabel: 'Reading renderer.ts', expanded: false },
@@ -2219,8 +2200,8 @@ suite('ChatThinkingContentPart', () => {
 				expanded: { title: 'Working', wipe: undefined },
 				collapsed: { title: 'Searching the workspace', wipe: undefined },
 				finishing: { title: 'Searching the workspace', wipe: 'out' },
-				summary: { title: 'Finished thinking', wipe: 'in' },
-				finished: { title: 'Finished thinking', wipe: undefined },
+				summary: { title: '2 unfinished tool calls', wipe: 'in' },
+				finished: { title: '2 unfinished tool calls', wipe: undefined },
 			});
 		});
 
@@ -2275,12 +2256,12 @@ suite('ChatThinkingContentPart', () => {
 				visible,
 				title: snapshot(part).title,
 				movedOut: response.querySelectorAll('.test-tool').length,
-				body: Array.from(part.domNode.querySelectorAll('.chat-thinking-collapsible p, .chat-thinking-collapsible .test-tool'), element => element.textContent?.trim()),
+				rows: getRows(part),
 			}, {
 				visible: true,
-				title: 'Finished thinking',
+				title: 'Finished with 1 step',
 				movedOut: 0,
-				body: ['Read read', 'Compare the results.'],
+				rows: ['Read read', 'Finished thinking'],
 			});
 		});
 
@@ -2293,7 +2274,35 @@ suite('ChatThinkingContentPart', () => {
 
 			assert.deepStrictEqual({ whitespace, text: snapshot(part).title }, {
 				whitespace: 'Reading renderer.ts',
-				text: 'Thinking',
+				text: 'Thinking: Compare the results.',
+			});
+		});
+
+		test('previews the whole first line of reasoning without a summary heading, on a single row', () => {
+			let hoverContent: HTMLElement | undefined;
+			mockHoverService.setupDelayedHover = (_target, options) => {
+				const content = typeof options === 'function' ? options().content : options.content;
+				hoverContent = isHTMLElement(content) ? content : undefined;
+				return toDisposable(() => { });
+			};
+			const part = createConversationSection(createThinkingPart('I need', 'preview'));
+			const getSingleRow = () => getButton(part).querySelector('.chat-thinking-title-single-row');
+			const started = snapshot(part);
+			const startedElement = getSingleRow();
+			part.updateThinking(createThinkingPart('I need to read `chatModel.ts` and **compare** it.\n\nThen run the tests.', 'preview'));
+			// The text streams into one element whose hover follows it, so the hover can be open meanwhile.
+			const firstLine = { ...snapshot(part), streamedInPlace: !!startedElement && startedElement === getSingleRow(), hover: hoverContent?.textContent };
+			// The row ends a line that does not fit; the title itself is not cut short.
+			const longText = `${'word '.repeat(60)}end`;
+			part.setupThinkingContainer(createThinkingPart(`${longText}\n\nNext paragraph.`, 'long'));
+			const longLine = { title: snapshot(part).title, singleRow: !!getSingleRow() };
+			appendTool(part, new ChatToolInvocation({ invocationMessage: 'Reading renderer.ts' }, readFile, 'read', undefined, {}), 'Read renderer.ts');
+
+			assert.deepStrictEqual({ started, firstLine, longLine, tool: { title: snapshot(part).title, singleRow: !!getSingleRow() } }, {
+				started: { title: 'Thinking: I need', ariaLabel: 'Thinking: I need', expanded: false },
+				firstLine: { title: 'Thinking: I need to read chatModel.ts and compare it.', ariaLabel: 'Thinking: I need to read chatModel.ts and compare it.', expanded: false, streamedInPlace: true, hover: 'Thinking: I need to read chatModel.ts and compare it.' },
+				longLine: { title: `Thinking: ${longText}`, singleRow: true },
+				tool: { title: 'Reading renderer.ts', singleRow: false },
 			});
 		});
 
@@ -2340,24 +2349,28 @@ suite('ChatThinkingContentPart', () => {
 			});
 		});
 
-		test('finished sections use the same fallback with or without recorded timing', () => {
-			type Case = { readonly reasoning: readonly { readonly startedAt?: number; readonly durationMs?: number; readonly text?: string }[]; readonly tools: readonly (readonly [startedAt?: number, completedAt?: number])[] };
+		test('finished sections are named by their tool calls, or else their reasoning, with the time only when all of it was recorded', () => {
+			type Case = { readonly reasoning: readonly { readonly startedAt?: number; readonly durationMs?: number; readonly text?: string; readonly provider?: boolean }[]; readonly tools: readonly (readonly [startedAt?: number, completedAt?: number])[] };
 			const cases: Record<string, Case> = {
 				shortReasoning: { reasoning: [{ startedAt: 1000, durationMs: 400 }], tools: [] },
 				reasoningWithoutStart: { reasoning: [{ durationMs: 2600 }], tools: [] },
 				textlessReasoning: { reasoning: [{ startedAt: 1000, durationMs: 2400, text: '\n' }], tools: [] },
 				textlessReasoningAndTools: { reasoning: [{ startedAt: 1000, durationMs: 2000, text: ' ' }], tools: [[3000, 4500]] },
 				toolsOnly: { reasoning: [], tools: [[1000, 2000], [3000, 66_000]] },
-				reasoningAndTools: { reasoning: [{ startedAt: 1000, durationMs: 1500 }], tools: [[2500, 4000]] },
-				reasoningWithoutStartAndTools: { reasoning: [{ durationMs: 2600 }], tools: [[1000, 2000], [3000]] },
-				unfinishedTool: { reasoning: [{ startedAt: 1000, durationMs: 500 }], tools: [[1500]] },
+				reasoningAndTools: { reasoning: [{ startedAt: 1000, durationMs: 1500, provider: true }], tools: [[2500, 4000]] },
+				unattributedReasoningAndTools: { reasoning: [{ startedAt: 1000, durationMs: 1500 }], tools: [[2500, 4000]] },
+				reasoningWithoutStartAndTools: { reasoning: [{ durationMs: 2600, provider: true }], tools: [[1000, 2000], [3000]] },
+				unfinishedTool: { reasoning: [{ startedAt: 1000, durationMs: 500, provider: true }], tools: [[1500]] },
 				restoredReasoning: { reasoning: [{}], tools: [] },
 				restoredTools: { reasoning: [], tools: [[], []] },
-				restoredReasoningThenLiveTool: { reasoning: [{}], tools: [[1000, 2000]] },
-				liveReasoningThenRestoredTool: { reasoning: [{ startedAt: 1000, durationMs: 1500 }], tools: [[]] },
+				restoredReasoningThenLiveTool: { reasoning: [{ provider: true }], tools: [[1000, 2000]] },
+				liveReasoningThenRestoredTool: { reasoning: [{ startedAt: 1000, durationMs: 1500, provider: true }], tools: [[]] },
 			};
 			const titles = Object.fromEntries(Object.entries(cases).map(([name, { reasoning, tools }]) => {
-				const [first, ...rest] = reasoning.length ? reasoning.map(({ startedAt, durationMs, text }, index) => ({ ...createThinkingPart(text ?? `Reasoning ${index}`, `reasoning-${index}`), reasoningStartedAt: startedAt, reasoningDurationMs: durationMs })) : [createThinkingPart()];
+				const [first, ...rest] = reasoning.length ? reasoning.map(({ startedAt, durationMs, text, provider }, index): IChatThinkingPart => ({
+					...createThinkingPart(text ?? `Reasoning ${index}`, `reasoning-${index}`),
+					reasoningTimingSource: provider ? 'provider' : undefined, reasoningStartedAt: startedAt, reasoningDurationMs: durationMs,
+				})) : [createThinkingPart()];
 				const part = createConversationSection(first, true);
 				for (const [index, [startedAt, completedAt]] of tools.entries()) {
 					appendTool(part, createSerializedTool(`tool-${index}`, startedAt, completedAt), `Read tool-${index}`);
@@ -2370,29 +2383,134 @@ suite('ChatThinkingContentPart', () => {
 			}));
 
 			assert.deepStrictEqual(titles, {
-				shortReasoning: 'Finished thinking',
-				reasoningWithoutStart: 'Finished thinking',
+				shortReasoning: 'Thought for 1s',
+				reasoningWithoutStart: 'Thought for 3s',
 				textlessReasoning: 'Finished thinking',
-				textlessReasoningAndTools: 'Finished thinking',
-				toolsOnly: 'Finished thinking',
-				reasoningAndTools: 'Finished thinking',
-				reasoningWithoutStartAndTools: 'Finished thinking',
-				unfinishedTool: 'Finished thinking',
+				textlessReasoningAndTools: 'Finished with 1 step - 2s',
+				toolsOnly: 'Finished with 2 steps - 1m 4s',
+				reasoningAndTools: 'Finished with 1 step - 3s',
+				unattributedReasoningAndTools: 'Finished with 1 step',
+				reasoningWithoutStartAndTools: 'Finished with 2 steps',
+				unfinishedTool: 'Finished with 1 step',
 				restoredReasoning: 'Finished thinking',
-				restoredTools: 'Finished thinking',
-				restoredReasoningThenLiveTool: 'Finished thinking',
-				liveReasoningThenRestoredTool: 'Finished thinking',
+				restoredTools: 'Finished with 2 steps',
+				restoredReasoningThenLiveTool: 'Finished with 1 step',
+				liveReasoningThenRestoredTool: 'Finished with 1 step',
 			});
 		});
 
-		test('split array reasoning uses the same fallback regardless of timing', () => {
-			const cases: Record<string, { parts: IChatThinkingPart[]; title: string }> = {
+		test('finished sections summarize their tool activity and list each reasoning run by its time', () => {
+			const createReasoning = (text: string, id: string, reasoningDurationMs: number): IChatThinkingPart => ({ ...createThinkingPart(text, id), reasoningTimingSource: 'provider', reasoningDurationMs });
+			const part = createConversationSection(createReasoning('Check the terminal.', 'first', 23_000), true);
+			const tools: [ChatToolInvocationSummary, startedAt: number, completedAt: number][] = [
+				[{ kind: 'command' }, 30_000, 32_000],
+				[{ kind: 'unknown' }, 31_000, 33_000],
+				[{ kind: 'read', resources: [{ uri: URI.file('/workspace/File.ts') }] }, 40_000, 41_000],
+			];
+			for (const [index, [summary, startedAt, completedAt]] of tools.entries()) {
+				appendTool(part, { ...createSerializedTool(`tool-${index}`, startedAt, completedAt), summary }, `Tool ${index}`);
+			}
+			part.setupThinkingContainer(createReasoning('Wrap up.', 'second', 4000));
+			part.finalizeTitleIfDefault();
+			const title = snapshot(part).title;
+			getButton(part).click();
+
+			// The first two tool calls overlap, so their time counts once: 23s + 3s + 1s + 4s.
+			assert.deepStrictEqual({ title, rows: getRows(part) }, {
+				title: 'Ran 1 command, read File.ts, 1 other step - 31s',
+				rows: ['Thought for 23s', 'Tool 0', 'Tool 1', 'Tool 2', 'Thought for 4s'],
+			});
+		});
+
+		test('lists reasoning as rows only while the open section has other items', () => {
+			const part = createConversationSection(createThinkingPart('Check the renderer.', 'first'));
+			getButton(part).click();
+			const alone = getRows(part);
+			const tool = new ChatToolInvocation({ invocationMessage: 'Reading renderer.ts' }, readFile, 'read', undefined, {});
+			appendTool(part, tool, 'Read renderer.ts');
+			const withTool = getRows(part);
+			// The renderer moves a tool call out of the section the same way, such as one that needs confirmation.
+			part.domNode.querySelector('.test-tool')?.parentElement?.remove();
+			part.removeMaterializedItem(tool.toolCallId);
+
+			assert.deepStrictEqual({ alone, withTool, aloneAgain: getRows(part) }, {
+				alone: ['Check the renderer.'],
+				withTool: ['Finished thinking', 'Read renderer.ts'],
+				aloneAgain: ['Check the renderer.'],
+			});
+		});
+
+		test('keeps keyboard focus in the section as its reasoning moves into and out of a row', () => {
+			const part = createConversationSection(createThinkingPart('Check [the renderer](https://example.com/renderer).', 'first'));
+			getButton(part).click();
+			const link = part.domNode.querySelector<HTMLElement>('.chat-thinking-collapsible a');
+			assert.ok(link);
+			const isFocused = (element: HTMLElement) => mainWindow.document.activeElement === element;
+			const removeTool = (tool: ChatToolInvocation) => {
+				part.domNode.querySelector('.test-tool')?.parentElement?.remove();
+				part.removeMaterializedItem(tool.toolCallId);
+			};
+			link.focus();
+			const focusedAlone = isFocused(link);
+			const first = new ChatToolInvocation({ invocationMessage: 'Reading renderer.ts' }, readFile, 'first', undefined, {});
+			appendTool(part, first, 'Read renderer.ts');
+			const inRow = { rows: getRows(part), rowsExpanded: getReasoningRowButtons(part).map(button => button.ariaExpanded), linkFocused: isFocused(link) };
+			removeTool(first);
+			const aloneAgain = { rows: getRows(part), linkFocused: isFocused(link) };
+			const second = new ChatToolInvocation({ invocationMessage: 'Reading renderer.ts' }, readFile, 'second', undefined, {});
+			appendTool(part, second, 'Read renderer.ts');
+			getReasoningRowButtons(part)[0].focus();
+			removeTool(second);
+
+			assert.deepStrictEqual({ focusedAlone, inRow, aloneAgain, afterFocusedRowLeft: { rows: getRows(part), sectionHeaderFocused: isFocused(getButton(part)) } }, {
+				focusedAlone: true,
+				inRow: { rows: ['Finished thinking', 'Read renderer.ts'], rowsExpanded: ['true'], linkFocused: true },
+				aloneAgain: { rows: ['Check the renderer.'], linkFocused: true },
+				afterFocusedRowLeft: { rows: ['Check the renderer.'], sectionHeaderFocused: true },
+			});
+		});
+
+		test('a reasoning row says Thinking until its run records how long it thought', () => {
+			const part = createConversationSection(createThinkingPart());
+			appendTool(part, new ChatToolInvocation({ invocationMessage: 'Reading renderer.ts' }, readFile, 'read', undefined, {}), 'Read renderer.ts');
+			getButton(part).click();
+			const reasoning = createThinkingPart('Compare the results.', 'compare');
+			part.setupThinkingContainer(reasoning);
+			const thinking = getRows(part);
+			part.updateReasoningTiming({ ...reasoning, reasoningDurationMs: 2000 });
+
+			assert.deepStrictEqual({ thinking, thought: getRows(part) }, {
+				thinking: ['Read renderer.ts', 'Thinking'],
+				thought: ['Read renderer.ts', 'Thought for 2s'],
+			});
+		});
+
+		test('a finished section adds its time once its last tool call records it', async () => {
+			const clock = sinon.useFakeTimers({ now: 10_000, toFake: ['Date'] });
+			store.add(toDisposable(() => clock.restore()));
+			const part = createConversationSection({ ...createThinkingPart('**Planning the fix**\n\nCheck the renderer.', 'plan'), reasoningTimingSource: 'provider', reasoningDurationMs: 2000 });
+			const tool = new ChatToolInvocation({ invocationMessage: 'Reading renderer.ts' }, readFile, 'read', undefined, {});
+			appendTool(part, tool, 'Read renderer.ts');
+			part.finalizeTitleIfDefault();
+			const running = snapshot(part).title;
+			clock.tick(3000);
+			await tool.didExecuteTool(undefined);
+
+			assert.deepStrictEqual({ running, completed: snapshot(part).title }, {
+				running: '1 unfinished tool call',
+				completed: 'Finished with 1 step - 5s',
+			});
+		});
+
+		test('split array reasoning is one row per source and only combines the durations of provider-recorded runs', () => {
+			const cases: Record<string, { parts: IChatThinkingPart[]; title: string; rows: string[] }> = {
 				equalDurations: {
 					parts: [
 						{ kind: 'thinking', value: ['First', 'Second'], reasoningDurationMs: 1200 },
 						{ kind: 'thinking', value: ['Third', 'Fourth'], reasoningDurationMs: 1200 },
 					],
 					title: 'Finished thinking',
+					rows: ['Thought for 2s', 'Thought for 2s'],
 				},
 				knownSpan: {
 					parts: [
@@ -2400,6 +2518,7 @@ suite('ChatThinkingContentPart', () => {
 						{ kind: 'thinking', value: ['Third', 'Fourth'], reasoningStartedAt: 5000, reasoningDurationMs: 1200 },
 					],
 					title: 'Finished thinking',
+					rows: ['Thought for 2s', 'Thought for 2s'],
 				},
 				unknownTiming: {
 					parts: [
@@ -2407,9 +2526,18 @@ suite('ChatThinkingContentPart', () => {
 						{ kind: 'thinking', value: ['Third', 'Fourth'] },
 					],
 					title: 'Finished thinking',
+					rows: ['Thought for 2s', 'Finished thinking'],
+				},
+				providerRuns: {
+					parts: [
+						{ kind: 'thinking', value: ['First', 'Second'], reasoningTimingSource: 'provider', reasoningDurationMs: 1200 },
+						{ kind: 'thinking', value: ['Third', 'Fourth'], reasoningTimingSource: 'provider', reasoningDurationMs: 1200 },
+					],
+					title: 'Thought for 3s',
+					rows: ['Thought for 2s', 'Thought for 2s'],
 				},
 			};
-			const titles = Object.fromEntries(Object.entries(cases).map(([name, { parts }]) => {
+			const sections = Object.fromEntries(Object.entries(cases).map(([name, { parts }]) => {
 				const [first, ...rest] = parts.flatMap(source => (Array.isArray(source.value) ? source.value : [source.value ?? ''])
 					.map(value => ({ source, rendered: { ...source, value } })));
 				const part = createConversationSection(first.rendered, true);
@@ -2418,13 +2546,15 @@ suite('ChatThinkingContentPart', () => {
 					part.setupThinkingContainer(rendered, source);
 				}
 				part.finalizeTitleIfDefault();
-				return [name, snapshot(part).title];
+				const title = snapshot(part).title;
+				getButton(part).click();
+				return [name, { title, rows: getRows(part) }];
 			}));
 
-			assert.deepStrictEqual(titles, Object.fromEntries(Object.entries(cases).map(([name, { title }]) => [name, title])));
+			assert.deepStrictEqual(sections, Object.fromEntries(Object.entries(cases).map(([name, { title, rows }]) => [name, { title, rows }])));
 		});
 
-		test('replacing a split reasoning fragment preserves the finished fallback', () => {
+		test('replacing a split reasoning fragment updates the recorded duration', () => {
 			const source = { ...createThinkingPart(undefined, 'shared'), value: ['First', 'Second'], reasoningDurationMs: 1200 };
 			const first = { ...source, value: 'First' };
 			const part = createConversationSection(first);
@@ -2434,50 +2564,51 @@ suite('ChatThinkingContentPart', () => {
 			part.finalizeTitleIfDefault();
 
 			assert.deepStrictEqual({ title: snapshot(part).title, ariaLabel: snapshot(part).ariaLabel }, {
-				title: 'Finished thinking',
-				ariaLabel: 'Finished thinking',
+				title: 'Thought for 3s',
+				ariaLabel: 'Thought for 3s',
 			});
 		});
 
-		test('does not request a title without viewport registration or remove reasoning headings', async () => {
-			let modelSelections = 0;
-			mockLanguageModelsService.selectLanguageModels = async () => {
-				modelSelections++;
-				return [];
+		test('a finished section is never named by a reasoning heading or a generated title, and keeps its headings in the details', () => {
+			let registrations = 0;
+			const registerThinkingTitle = () => {
+				registrations++;
+				return toDisposable(() => { });
 			};
-			const part = createConversationSection(createThinkingPart('**Evaluating code**\n\nCheck the renderer.\n\n**Reviewing build processes**\n\nCheck the build.'), true);
-			part.finalizeTitleIfDefault();
-			await timeout(0);
-			part.expandContent();
+			const sections: Record<string, { readonly text: string; readonly generatedTitle?: string }> = {
+				loneHeading: { text: '**Planning the fix**\n\nCheck the renderer.' },
+				severalHeadings: { text: '**Evaluating code**\n\nCheck the renderer.\n\n**Reviewing build processes**\n\nCheck the build.' },
+				savedTitle: { text: 'Check the renderer.', generatedTitle: 'Reviewed the renderer' },
+			};
+			const actual = Object.fromEntries(Object.entries(sections).map(([name, { text, generatedTitle }]) => {
+				const content: IChatThinkingPart = { ...createThinkingPart(text, name), generatedTitle, reasoningTimingSource: 'provider', reasoningDurationMs: 2000 };
+				const part = createConversationSection(content, false, registerThinkingTitle);
+				part.finalizeTitleIfDefault();
+				const title = snapshot(part).title;
+				part.expandContent();
+				return [name, { title, savedTitle: content.generatedTitle, body: Array.from(part.domNode.querySelectorAll('.chat-thinking-collapsible p'), paragraph => paragraph.textContent?.trim()) }];
+			}));
 
-			assert.deepStrictEqual({
-				title: snapshot(part).title,
-				modelSelections,
-				body: Array.from(part.domNode.querySelectorAll('.chat-thinking-collapsible p'), paragraph => paragraph.textContent?.trim()),
-			}, {
-				title: 'Finished thinking',
-				modelSelections: 0,
-				body: ['Evaluating code', 'Check the renderer.', 'Reviewing build processes', 'Check the build.'],
+			assert.deepStrictEqual({ registrations, ...actual }, {
+				registrations: 0,
+				loneHeading: { title: 'Thought for 2s', savedTitle: undefined, body: ['Planning the fix', 'Check the renderer.'] },
+				severalHeadings: { title: 'Thought for 2s', savedTitle: undefined, body: ['Evaluating code', 'Check the renderer.', 'Reviewing build processes', 'Check the build.'] },
+				savedTitle: { title: 'Thought for 2s', savedTitle: 'Reviewed the renderer', body: ['Check the renderer.'] },
 			});
 		});
 
 	});
 
 	suite('Thinking group identity', () => {
-		setup(() => {
-			mockConfigurationService.setUserConfiguration('chat.agent.thinkingStyle', ThinkingDisplayMode.Collapsed);
-		});
-
-		for (const layout of ['legacy', 'persistent', 'conversation']) {
+		for (const layout of ['legacy', 'persistent']) {
 			test(`a single extracted header is the completed title without generation (${layout})`, () => {
 				let registrations = 0;
 				const content = createThinkingPart('**Reviewed implementation details**\n\nThe full reasoning remains here.');
-				const part = store.add(instantiationService.createInstance(ChatThinkingContentPart, content, {
+				const part = createThinkingContentPart(content, {
 					...createMockRenderContext(true),
 					suppressProgressShimmer: layout !== 'legacy',
-					isConversation: layout === 'conversation',
 					registerThinkingTitle: () => { registrations++; return toDisposable(() => { }); },
-				}, mockMarkdownRenderer, true));
+				}, mockMarkdownRenderer, true);
 				part.finalizeTitleIfDefault();
 				part.expandContent();
 				part.collapseContent();
@@ -2494,17 +2625,16 @@ suite('ChatThinkingContentPart', () => {
 				let accept: ((title: string) => void) | undefined;
 				const content = createThinkingPart('**Analyzing the request**\n\nDetailed reasoning.\n\n**Planning the edits**\n\nMore detailed reasoning.');
 				content.generatedTitle = 'Analyzing the request';
-				const part = store.add(instantiationService.createInstance(ChatThinkingContentPart, content, {
+				const part = createThinkingContentPart(content, {
 					...createMockRenderContext(false),
 					suppressProgressShimmer: layout !== 'legacy',
-					isConversation: layout === 'conversation',
 					registerThinkingTitle: (_header, getRequest, acceptTitle, newlyCompleted) => {
 						prepare = getRequest;
 						eligible = newlyCompleted;
 						accept = acceptTitle;
 						return toDisposable(() => { });
 					},
-				}, mockMarkdownRenderer, false));
+				}, mockMarkdownRenderer, false);
 				part.finalizeTitleIfDefault();
 				const input = prepare?.();
 				const before = part.domNode.querySelector('.monaco-button')?.textContent;
@@ -2526,12 +2656,16 @@ suite('ChatThinkingContentPart', () => {
 				let eligible: boolean | undefined;
 				let acceptTitle: ((title: string) => void) | undefined;
 				let prepare: (() => { readonly content: string }) | undefined;
-				const source: IChatThinkingPart = { ...createThinkingPart(undefined, 'array'), value: ['First reasoning', 'Second reasoning'] };
+				const source: IChatThinkingPart = {
+					...createThinkingPart(undefined, 'array'),
+					value: ['First reasoning', 'Second reasoning'],
+					reasoningTimingSource: 'provider',
+					reasoningDurationMs: 2500,
+				};
 				const first = { ...source, value: 'First reasoning' };
-				const part = store.add(instantiationService.createInstance(ChatThinkingContentPart, first, {
+				const part = createThinkingContentPart(first, {
 					...createMockRenderContext(false),
 					suppressProgressShimmer: layout !== 'legacy',
-					isConversation: layout === 'conversation',
 					registerThinkingTitle: (_header, getRequest, accept, newlyCompleted) => {
 						registered++;
 						eligible = newlyCompleted;
@@ -2539,7 +2673,7 @@ suite('ChatThinkingContentPart', () => {
 						acceptTitle = accept;
 						return toDisposable(() => removed++);
 					},
-				}, mockMarkdownRenderer, false));
+				}, mockMarkdownRenderer, false);
 				part.setThinkingPartSource(first, source);
 				part.setupThinkingContainer({ ...source, value: 'Second reasoning' }, source);
 				part.finalizeTitleIfDefault();
@@ -2554,9 +2688,10 @@ suite('ChatThinkingContentPart', () => {
 					initial, registered, removed, eligible, content: prepare?.().content,
 					title: part.domNode.querySelector('.monaco-button')?.textContent,
 					modelTitle: source.generatedTitle,
+					durationRows: part.domNode.querySelectorAll('.chat-thinking-run-duration').length,
 				}, {
-					initial: 'Finished thinking', registered: 1, removed: 1, eligible: true, content: 'First reasoning\nSecond reasoning',
-					title: 'Reviewed both approaches', modelTitle: 'Reviewed both approaches',
+					initial: 'Thought for 3s', registered: 1, removed: 1, eligible: true, content: 'First reasoning\nSecond reasoning',
+					title: 'Reviewed both approaches - 3s', modelTitle: 'Reviewed both approaches', durationRows: 0,
 				});
 			});
 		}
@@ -2568,20 +2703,20 @@ suite('ChatThinkingContentPart', () => {
 		]) {
 			test(`existing sections can only reuse titles (response complete=${responseComplete}, section complete=${sectionComplete})`, () => {
 				const eligibility: boolean[] = [];
-				const part = store.add(instantiationService.createInstance(ChatThinkingContentPart, createThinkingPart('Existing reasoning'), {
+				const part = createThinkingContentPart(createThinkingPart('Existing reasoning'), {
 					...createMockRenderContext(responseComplete),
 					registerThinkingTitle: (_header, _getRequest, _accept, newlyCompleted) => {
 						eligibility.push(newlyCompleted);
 						return toDisposable(() => { });
 					},
-				}, mockMarkdownRenderer, sectionComplete));
+				}, mockMarkdownRenderer, sectionComplete);
 				part.finalizeTitleIfDefault();
 				part.finalizeTitleIfDefault();
 				assert.deepStrictEqual(eligibility, [false]);
 			});
 		}
 
-		test('reuses generated headers in every thinking and progress style without model requests', async () => {
+		test('reuses generated headers with and without persistent progress, without model requests', async () => {
 			let modelSelections = 0;
 			mockLanguageModelsService.selectLanguageModels = async () => {
 				modelSelections++;
@@ -2589,74 +2724,113 @@ suite('ChatThinkingContentPart', () => {
 			};
 			mockConfigurationService.setUserConfiguration(ChatConfiguration.ThinkingGenerateTitles, true);
 			const titles: (string | null | undefined)[] = [];
-			for (const thinkingStyle of Object.values(ThinkingDisplayMode)) {
-				mockConfigurationService.setUserConfiguration(ChatConfiguration.ThinkingStyle, thinkingStyle);
-				for (const progress of ['legacy', 'persistent', 'conversation']) {
-					const context = {
-						...createMockRenderContext(true),
-						suppressProgressShimmer: progress !== 'legacy',
-						isConversation: progress === 'conversation',
+			let durationRows = 0;
+			for (const layout of ['legacy', 'readOnly', 'persistent']) {
+				const context = {
+					...createMockRenderContext(true),
+					readOnly: layout === 'readOnly',
+					suppressProgressShimmer: layout === 'persistent',
+				};
+				for (const split of [false, true]) {
+					const values = ['**Reviewing code**\n\nDetails.', '**Planning tests**\n\nMore details.'];
+					const source: IChatThinkingPart = {
+						...createThinkingPart(),
+						value: split ? values : values.join('\n\n'),
+						reasoningTimingSource: 'provider',
+						reasoningDurationMs: 1200,
+						generatedTitle: 'Previously generated summary',
 					};
-					for (const split of [false, true]) {
-						const values = ['**Reviewing code**\n\nDetails.', '**Planning tests**\n\nMore details.'];
-						const source: IChatThinkingPart = {
-							...createThinkingPart(),
-							value: split ? values : values.join('\n\n'),
-							reasoningDurationMs: 1200,
-							generatedTitle: 'Previously generated summary',
-						};
-						const content = split ? { ...source, value: values[0] } : source;
-						const part = store.add(instantiationService.createInstance(ChatThinkingContentPart, content, context, mockMarkdownRenderer, true));
-						if (split) {
-							part.setThinkingPartSource(content, source);
-							part.setupThinkingContainer({ ...source, value: values[1] }, source);
-						}
-						part.finalizeTitleIfDefault();
-						part.expandContent();
-						part.collapseContent();
-						titles.push(part.domNode.querySelector('.monaco-button')?.textContent);
+					const content = split ? { ...source, value: values[0] } : source;
+					const part = createThinkingContentPart(content, context, mockMarkdownRenderer, true);
+					if (split) {
+						part.setThinkingPartSource(content, source);
+						part.setupThinkingContainer({ ...source, value: values[1] }, source);
 					}
+					part.finalizeTitleIfDefault();
+					part.expandContent();
+					durationRows += part.domNode.querySelectorAll('.chat-thinking-run-duration').length;
+					part.collapseContent();
+					titles.push(part.domNode.querySelector('.monaco-button')?.textContent);
 				}
 			}
 			await timeout(0);
-			assert.deepStrictEqual({ titles, modelSelections }, {
-				titles: Array.from({ length: Object.values(ThinkingDisplayMode).length * 3 * 2 }, () => 'Previously generated summary'),
+			assert.deepStrictEqual({ titles, durationRows, modelSelections }, {
+				titles: Array.from({ length: 3 * 2 }, () => 'Previously generated summary - 2s'),
+				durationRows: 0,
 				modelSelections: 0,
 			});
 		});
 
-		test('distinguishes reasoning from grouped tool content', () => {
-			const part = store.add(instantiationService.createInstance(
-				ChatThinkingContentPart,
-				createThinkingPart('**Reviewed the implementation**'),
-				createMockRenderContext(false),
-				mockMarkdownRenderer,
-				false
-			));
+		test('generated and saved titles drop their closing period', () => {
+			let acceptTitle: ((title: string) => void) | undefined;
+			const createTimedPart = (generatedTitle?: string): IChatThinkingPart => ({
+				...createThinkingPart('Compare both approaches'), generatedTitle, reasoningTimingSource: 'provider', reasoningDurationMs: 2000,
+			});
+			const context = { suppressProgressShimmer: true };
+			const generated = createTimedPart();
+			const generatedPart = createThinkingContentPart(generated, {
+				...createMockRenderContext(false), ...context,
+				registerThinkingTitle: (_header, _getRequest, accept) => {
+					acceptTitle = accept;
+					return toDisposable(() => { });
+				},
+			}, mockMarkdownRenderer, false);
+			generatedPart.finalizeTitleIfDefault();
+			assert.ok(acceptTitle);
+			acceptTitle('Reviewed plan for removing old chat settings and renaming.');
+			const saved = createTimedPart('Reviewed both approaches...');
+			const savedPart = createThinkingContentPart(saved, { ...createMockRenderContext(true), ...context }, mockMarkdownRenderer, true);
+			savedPart.finalizeTitleIfDefault();
 
 			assert.deepStrictEqual({
-				hasReasoning: part.hasReasoningContent(),
-				hasGroupedItems: part.hasGroupedItems(),
+				generated: { header: generatedPart.domNode.querySelector('.monaco-button')?.textContent, title: generated.generatedTitle },
+				saved: { header: savedPart.domNode.querySelector('.monaco-button')?.textContent, title: saved.generatedTitle },
 			}, {
-				hasReasoning: true,
-				hasGroupedItems: false,
+				generated: { header: 'Reviewed plan for removing old chat settings and renaming - 2s', title: 'Reviewed plan for removing old chat settings and renaming' },
+				saved: { header: 'Reviewed both approaches - 2s', title: 'Reviewed both approaches' },
 			});
-
-			part.appendItem(() => ({ domNode: $('div.test-tool-item') }), 'test-tool');
-
-			assert.strictEqual(part.hasGroupedItems(), true);
 		});
 
-		test('shows Finished thinking in untitled finalized headers and accessible labels', () => {
+		test('generated titles use only complete provider-recorded reasoning durations', () => {
+			const cases = [
+				{ name: 'recorded runs', provider: true, durations: [1200, 1800], title: 'Reviewed results - 3s', labels: [] },
+				{ name: 'partially recorded runs', provider: true, durations: [1200, undefined], title: 'Reviewed results', labels: [] },
+				{ name: 'invalid timing', provider: true, durations: [NaN], title: 'Reviewed results', labels: [] },
+				{ name: 'untimed BYOK', provider: false, durations: [undefined], title: 'Reviewed results', labels: [] },
+				{ name: 'unattributed saved timing', provider: false, durations: [2500], title: 'Reviewed results', labels: [] },
+			];
+			const actual = cases.map(({ name, provider, durations }) => {
+				const [first, ...rest] = durations.map((duration, index): IChatThinkingPart => ({
+					...createThinkingPart(`Reasoning ${index}`, `run-${index}`),
+					generatedTitle: 'Reviewed results',
+					reasoningTimingSource: provider ? 'provider' : undefined,
+					reasoningDurationMs: duration,
+				}));
+				const part = createThinkingContentPart(first, {
+					...createMockRenderContext(true),
+					suppressProgressShimmer: true,
+				}, mockMarkdownRenderer, true);
+				for (const content of rest) {
+					part.setupThinkingContainer(content);
+				}
+				part.finalizeTitleIfDefault();
+				part.expandContent();
+				const button = part.domNode.querySelector<HTMLElement>('.monaco-button');
+				return {
+					name,
+					title: button?.textContent,
+					ariaLabel: button?.ariaLabel,
+					labels: Array.from(part.domNode.querySelectorAll('.chat-thinking-run-duration'), label => label.textContent),
+				};
+			});
+
+			assert.deepStrictEqual(actual, cases.map(({ name, title, labels }) => ({ name, title, ariaLabel: title, labels })));
+		});
+
+		test('shows recorded reasoning duration in finalized headers and accessible labels', () => {
 			const content = createThinkingPart('Reviewed the implementation');
 			content.reasoningDurationMs = 1200;
-			const part = store.add(instantiationService.createInstance(
-				ChatThinkingContentPart,
-				content,
-				createMockRenderContext(false),
-				mockMarkdownRenderer,
-				false
-			));
+			const part = createThinkingContentPart(content, createMockRenderContext(false), mockMarkdownRenderer, false);
 
 			mainWindow.document.body.appendChild(part.domNode);
 			disposables.add(toDisposable(() => part.domNode.remove()));
@@ -2671,58 +2845,40 @@ suite('ChatThinkingContentPart', () => {
 				ariaLabel: button?.ariaLabel,
 			}, {
 				generatedTitle: undefined,
-				label: 'Finished thinking',
-				ariaLabel: 'Finished thinking',
+				label: 'Thought for 2s',
+				ariaLabel: 'Thought for 2s',
 			});
 		});
 
-		test('does not display persisted duration when reasoning content is rehydrated', () => {
+		test('displays Thought for 45s when reasoning content is rehydrated', () => {
 			const content = createThinkingPart('Reviewed the implementation');
-			content.reasoningDurationMs = 2300;
-			const part = store.add(instantiationService.createInstance(
-				ChatThinkingContentPart,
-				content,
-				createMockRenderContext(false),
-				mockMarkdownRenderer,
-				true
-			));
+			content.reasoningDurationMs = 45_000;
+			const part = createThinkingContentPart(content, createMockRenderContext(false), mockMarkdownRenderer, true);
 
 			mainWindow.document.body.appendChild(part.domNode);
 			disposables.add(toDisposable(() => part.domNode.remove()));
 			part.finalizeTitleIfDefault();
 
-			assert.strictEqual(part.domNode.querySelector('.monaco-button')?.textContent, 'Finished thinking');
+			assert.strictEqual(part.domNode.querySelector('.monaco-button')?.textContent, 'Thought for 45s');
 		});
 
-		test('uses Finished thinking for zero or unavailable reasoning duration', () => {
-			const titles = [undefined, 0].map(reasoningDurationMs => {
+		test('distinguishes zero reasoning duration from unavailable or invalid timing', () => {
+			const titles = [undefined, 0, 1, 999, 1000, 1001, 83_000, 83_001, -1, NaN, Infinity].map(reasoningDurationMs => {
 				const content = createThinkingPart('Reviewed the implementation');
 				content.reasoningDurationMs = reasoningDurationMs;
-				const part = store.add(instantiationService.createInstance(
-					ChatThinkingContentPart,
-					content,
-					createMockRenderContext(false),
-					mockMarkdownRenderer,
-					true
-				));
+				const part = createThinkingContentPart(content, createMockRenderContext(false), mockMarkdownRenderer, true);
 				part.finalizeTitleIfDefault();
 				return part.domNode.querySelector('.monaco-button')?.textContent;
 			});
 
-			assert.deepStrictEqual(titles, ['Finished thinking', 'Finished thinking']);
+			assert.deepStrictEqual(titles, ['Finished thinking', 'Thought for 1s', 'Thought for 1s', 'Thought for 1s', 'Thought for 1s', 'Thought for 2s', 'Thought for 1m 23s', 'Thought for 1m 24s', 'Finished thinking', 'Finished thinking', 'Finished thinking']);
 		});
 	});
 
 	suite('Tool invocation appending', () => {
-		setup(() => {
-			mockConfigurationService.setUserConfiguration('chat.agent.thinkingStyle', ThinkingDisplayMode.Collapsed);
-		});
-
 		test('does not render intermediate titles or materialize tools in a completed collapsed group', () => {
 			const render = sinon.spy(mockMarkdownRenderer, 'render');
-			const part = store.add(instantiationService.createInstance(
-				ChatThinkingContentPart, createThinkingPart(), createMockRenderContext(false), mockMarkdownRenderer, true
-			));
+			const part = createThinkingContentPart(createThinkingPart(), createMockRenderContext(false), mockMarkdownRenderer, true);
 			let materialized = 0;
 			for (let index = 0; index < 200; index++) {
 				const tool: IChatToolInvocationSerialized = {
@@ -2744,9 +2900,13 @@ suite('ChatThinkingContentPart', () => {
 
 		for (const expanded of [false, true]) {
 			test(`transfers retained tool ownership between rebuilt groups (expanded=${expanded})`, () => {
-				const createGroup = () => disposables.add(instantiationService.createInstance(
-					ChatThinkingContentPart, createThinkingPart('**Working**'), createMockRenderContext(), mockMarkdownRenderer, false,
-				));
+				const createGroup = () => {
+					const group = disposables.add(instantiationService.createInstance(
+						ChatThinkingContentPart, createThinkingPart('**Working**'), createReadOnlyRenderContext(), mockMarkdownRenderer, false,
+					));
+					group.collapseContent();
+					return group;
+				};
 				const first = createGroup();
 				const second = createGroup();
 				const tool = new ChatToolInvocation(
@@ -2792,15 +2952,7 @@ suite('ChatThinkingContentPart', () => {
 
 		test('appendItem should use lazy rendering when collapsed', () => {
 			const content = createThinkingPart('**Working**');
-			const context = createMockRenderContext(false);
-
-			const part = store.add(instantiationService.createInstance(
-				ChatThinkingContentPart,
-				content,
-				context,
-				mockMarkdownRenderer,
-				false
-			));
+			const part = createCollapsedPreviewPart(content);
 
 			mainWindow.document.body.appendChild(part.domNode);
 			disposables.add(toDisposable(() => part.domNode.remove()));
@@ -2825,13 +2977,7 @@ suite('ChatThinkingContentPart', () => {
 			const content = createThinkingPart('**Working**\nSome detailed analysis of the problem');
 			const context = createMockRenderContext(false);
 
-			const part = store.add(instantiationService.createInstance(
-				ChatThinkingContentPart,
-				content,
-				context,
-				mockMarkdownRenderer,
-				false
-			));
+			const part = createThinkingContentPart(content, context, mockMarkdownRenderer, false);
 
 			mainWindow.document.body.appendChild(part.domNode);
 			disposables.add(toDisposable(() => part.domNode.remove()));
@@ -2857,15 +3003,7 @@ suite('ChatThinkingContentPart', () => {
 
 		test('lazy items should materialize when first expanded', () => {
 			const content = createThinkingPart('**Working**');
-			const context = createMockRenderContext(false);
-
-			const part = store.add(instantiationService.createInstance(
-				ChatThinkingContentPart,
-				content,
-				context,
-				mockMarkdownRenderer,
-				false
-			));
+			const part = createCollapsedPreviewPart(content);
 
 			mainWindow.document.body.appendChild(part.domNode);
 			disposables.add(toDisposable(() => part.domNode.remove()));
@@ -2892,15 +3030,7 @@ suite('ChatThinkingContentPart', () => {
 
 		test('removeLazyItem should remove pending lazy items', () => {
 			const content = createThinkingPart('**Working**');
-			const context = createMockRenderContext(false);
-
-			const part = store.add(instantiationService.createInstance(
-				ChatThinkingContentPart,
-				content,
-				context,
-				mockMarkdownRenderer,
-				false
-			));
+			const part = createCollapsedPreviewPart(content);
 
 			mainWindow.document.body.appendChild(part.domNode);
 			disposables.add(toDisposable(() => part.domNode.remove()));
@@ -2925,15 +3055,7 @@ suite('ChatThinkingContentPart', () => {
 			// when expanded. This catches the bug where markdown items render before
 			// tool items because markdown isn't lazy.
 			const content = createThinkingPart('**Working**');
-			const context = createMockRenderContext(false);
-
-			const part = store.add(instantiationService.createInstance(
-				ChatThinkingContentPart,
-				content,
-				context,
-				mockMarkdownRenderer,
-				false
-			));
+			const part = createCollapsedPreviewPart(content);
 
 			mainWindow.document.body.appendChild(part.domNode);
 			disposables.add(toDisposable(() => part.domNode.remove()));
@@ -3007,15 +3129,7 @@ suite('ChatThinkingContentPart', () => {
 			// Expected behavior: tool1, thinking2, tool2 in DOM order
 			// Bug behavior: thinking2 renders before tool1 because its not lazy
 			const initialContent = createThinkingPart('**Initial thinking**', 'thinking-1');
-			const context = createMockRenderContext(false);
-
-			const part = store.add(instantiationService.createInstance(
-				ChatThinkingContentPart,
-				initialContent,
-				context,
-				mockMarkdownRenderer,
-				false
-			));
+			const part = createCollapsedPreviewPart(initialContent);
 
 			mainWindow.document.body.appendChild(part.domNode);
 			disposables.add(toDisposable(() => part.domNode.remove()));
@@ -3104,15 +3218,7 @@ suite('ChatThinkingContentPart', () => {
 			//
 			// Result: DOM order is [markdown, tool1, tool2] instead of [tool1, markdown, tool2]
 			const initialContent = createThinkingPart('', 'thinking-1');
-			const context = createMockRenderContext(false);
-
-			const part = store.add(instantiationService.createInstance(
-				ChatThinkingContentPart,
-				initialContent,
-				context,
-				mockMarkdownRenderer,
-				false
-			));
+			const part = createCollapsedPreviewPart(initialContent);
 
 			mainWindow.document.body.appendChild(part.domNode);
 			disposables.add(toDisposable(() => part.domNode.remove()));
@@ -3191,15 +3297,7 @@ suite('ChatThinkingContentPart', () => {
 			//
 			// Result: Duplicate thinking containers, one with correct content, one with stale
 			const initialContent = createThinkingPart('', 'thinking-1');
-			const context = createMockRenderContext(false);
-
-			const part = store.add(instantiationService.createInstance(
-				ChatThinkingContentPart,
-				initialContent,
-				context,
-				mockMarkdownRenderer,
-				false
-			));
+			const part = createCollapsedPreviewPart(initialContent);
 
 			mainWindow.document.body.appendChild(part.domNode);
 			disposables.add(toDisposable(() => part.domNode.remove()));
@@ -3249,15 +3347,7 @@ suite('ChatThinkingContentPart', () => {
 			// Edge case: setupThinkingContainer is called but no subsequent updateThinking arrives
 			// In this case, the lazy item's content should be used when materializing
 			const initialContent = createThinkingPart('', 'thinking-1');
-			const context = createMockRenderContext(false);
-
-			const part = store.add(instantiationService.createInstance(
-				ChatThinkingContentPart,
-				initialContent,
-				context,
-				mockMarkdownRenderer,
-				false
-			));
+			const part = createCollapsedPreviewPart(initialContent);
 
 			mainWindow.document.body.appendChild(part.domNode);
 			disposables.add(toDisposable(() => part.domNode.remove()));
@@ -3287,21 +3377,11 @@ suite('ChatThinkingContentPart', () => {
 	});
 
 	suite('State management', () => {
-		setup(() => {
-			mockConfigurationService.setUserConfiguration('chat.agent.thinkingStyle', ThinkingDisplayMode.Collapsed);
-		});
-
 		test('markAsInactive should update isActive state', () => {
 			const content = createThinkingPart('**Active thinking**');
 			const context = createMockRenderContext(false);
 
-			const part = store.add(instantiationService.createInstance(
-				ChatThinkingContentPart,
-				content,
-				context,
-				mockMarkdownRenderer,
-				false
-			));
+			const part = createThinkingContentPart(content, context, mockMarkdownRenderer, false);
 
 			assert.strictEqual(part.getIsActive(), true, 'Should start as active');
 
@@ -3331,18 +3411,9 @@ suite('ChatThinkingContentPart', () => {
 
 		test('collapseContent should collapse the part', () => {
 			const content = createThinkingPart('**Content**\nSome detailed reasoning that differs from the title');
-			const context = createMockRenderContext(false);
+			const context = createReadOnlyRenderContext(false);
 
-			// Use CollapsedPreview to start expanded
-			mockConfigurationService.setUserConfiguration('chat.agent.thinkingStyle', ThinkingDisplayMode.CollapsedPreview);
-
-			const part = store.add(instantiationService.createInstance(
-				ChatThinkingContentPart,
-				content,
-				context,
-				mockMarkdownRenderer,
-				false
-			));
+			const part = createThinkingContentPart(content, context, mockMarkdownRenderer, false);
 
 			mainWindow.document.body.appendChild(part.domNode);
 			disposables.add(toDisposable(() => part.domNode.remove()));
@@ -3358,15 +3429,7 @@ suite('ChatThinkingContentPart', () => {
 
 		test('finalizeTitleIfDefault should update button icon to check', () => {
 			const content = createThinkingPart('**Working**');
-			const context = createMockRenderContext(false);
-
-			const part = store.add(instantiationService.createInstance(
-				ChatThinkingContentPart,
-				content,
-				context,
-				mockMarkdownRenderer,
-				false
-			));
+			const part = createCollapsedPreviewPart(content);
 
 			mainWindow.document.body.appendChild(part.domNode);
 			disposables.add(toDisposable(() => part.domNode.remove()));
@@ -3383,13 +3446,7 @@ suite('ChatThinkingContentPart', () => {
 			const content = createThinkingPart('**Reviewed renderer state**\nChecked completed response rendering');
 			const context = createMockRenderContext(true);
 
-			const part = store.add(instantiationService.createInstance(
-				ChatThinkingContentPart,
-				content,
-				context,
-				mockMarkdownRenderer,
-				true
-			));
+			const part = createThinkingContentPart(content, context, mockMarkdownRenderer, true);
 
 			mainWindow.document.body.appendChild(part.domNode);
 			disposables.add(toDisposable(() => part.domNode.remove()));
@@ -3412,13 +3469,7 @@ suite('ChatThinkingContentPart', () => {
 			const content = createThinkingPart('');
 			const context = createMockRenderContext(true);
 
-			const part = store.add(instantiationService.createInstance(
-				ChatThinkingContentPart,
-				content,
-				context,
-				mockMarkdownRenderer,
-				true
-			));
+			const part = createThinkingContentPart(content, context, mockMarkdownRenderer, true);
 
 			mainWindow.document.body.appendChild(part.domNode);
 			disposables.add(toDisposable(() => part.domNode.remove()));
@@ -3476,13 +3527,7 @@ suite('ChatThinkingContentPart', () => {
 			);
 
 			const content = createThinkingPart('', thinkingId);
-			const part = store.add(instantiationService.createInstance(
-				ChatThinkingContentPart,
-				content,
-				context,
-				mockMarkdownRenderer,
-				true
-			));
+			const part = createThinkingContentPart(content, context, mockMarkdownRenderer, true);
 
 			mainWindow.document.body.appendChild(part.domNode);
 			disposables.add(toDisposable(() => part.domNode.remove()));
@@ -3503,21 +3548,11 @@ suite('ChatThinkingContentPart', () => {
 	});
 
 	suite('hasSameContent', () => {
-		setup(() => {
-			mockConfigurationService.setUserConfiguration('chat.agent.thinkingStyle', ThinkingDisplayMode.Collapsed);
-		});
-
 		test('should return true for tool invocations', () => {
 			const content = createThinkingPart('**Working**', 'id-1');
 			const context = createMockRenderContext(false);
 
-			const part = store.add(instantiationService.createInstance(
-				ChatThinkingContentPart,
-				content,
-				context,
-				mockMarkdownRenderer,
-				false
-			));
+			const part = createThinkingContentPart(content, context, mockMarkdownRenderer, false);
 
 			const toolInvocation = {
 				kind: 'toolInvocation' as const,
@@ -3539,13 +3574,7 @@ suite('ChatThinkingContentPart', () => {
 				test(`should replace thinking when a tool becomes a parent subagent (complete=${isComplete}, serialized=${serialized})`, () => {
 					const content = createThinkingPart('**Working**', 'id-1');
 					const context = createMockRenderContext(isComplete);
-					const part = store.add(instantiationService.createInstance(
-						ChatThinkingContentPart,
-						content,
-						context,
-						mockMarkdownRenderer,
-						false
-					));
+					const part = createThinkingContentPart(content, context, mockMarkdownRenderer, false);
 					const invocation = new ChatToolInvocation(
 						{ toolSpecificData: { kind: 'subagent' } },
 						{ id: 'task', displayName: 'Task', modelDescription: 'Delegate work', source: ToolDataSource.Internal },
@@ -3558,13 +3587,7 @@ suite('ChatThinkingContentPart', () => {
 
 			test(`should preserve thinking for ordinary and nested tools (complete=${isComplete})`, () => {
 				const context = createMockRenderContext(isComplete);
-				const part = store.add(instantiationService.createInstance(
-					ChatThinkingContentPart,
-					createThinkingPart('**Working**', 'id-1'),
-					context,
-					mockMarkdownRenderer,
-					false
-				));
+				const part = createThinkingContentPart(createThinkingPart('**Working**', 'id-1'), context, mockMarkdownRenderer, false);
 				const toolData = { id: 'task', displayName: 'Task', modelDescription: 'Delegate work', source: ToolDataSource.Internal };
 				const ordinary = new ChatToolInvocation(undefined, toolData, 'ordinary', undefined, {});
 				const nested = new ChatToolInvocation({ toolSpecificData: { kind: 'subagent' } }, toolData, 'nested', 'parent', {});
@@ -3580,13 +3603,7 @@ suite('ChatThinkingContentPart', () => {
 			const content = createThinkingPart('**Working**', 'id-1');
 			const context = createMockRenderContext(false);
 
-			const part = store.add(instantiationService.createInstance(
-				ChatThinkingContentPart,
-				content,
-				context,
-				mockMarkdownRenderer,
-				false
-			));
+			const part = createThinkingContentPart(content, context, mockMarkdownRenderer, false);
 
 			const markdownContent = {
 				kind: 'markdownContent' as const,
@@ -3601,13 +3618,7 @@ suite('ChatThinkingContentPart', () => {
 			const content = createThinkingPart('**Working**', 'id-1');
 			const context = createMockRenderContext(false);
 
-			const part = store.add(instantiationService.createInstance(
-				ChatThinkingContentPart,
-				content,
-				context,
-				mockMarkdownRenderer,
-				false
-			));
+			const part = createThinkingContentPart(content, context, mockMarkdownRenderer, false);
 
 			const otherThinking: IChatRendererContent = createThinkingPart('**Different**', 'id-1');
 
@@ -3620,13 +3631,7 @@ suite('ChatThinkingContentPart', () => {
 			const content = createThinkingPart('**Working**', 'id-1');
 			const context = createMockRenderContext(false);
 
-			const part = store.add(instantiationService.createInstance(
-				ChatThinkingContentPart,
-				content,
-				context,
-				mockMarkdownRenderer,
-				false
-			));
+			const part = createThinkingContentPart(content, context, mockMarkdownRenderer, false);
 
 			const otherThinking: IChatRendererContent = createThinkingPart('**Different**', 'id-2');
 
@@ -3636,21 +3641,11 @@ suite('ChatThinkingContentPart', () => {
 	});
 
 	suite('DOM structure', () => {
-		setup(() => {
-			mockConfigurationService.setUserConfiguration('chat.agent.thinkingStyle', ThinkingDisplayMode.Collapsed);
-		});
-
 		test('should have proper aria-expanded attribute', () => {
 			const content = createThinkingPart('**Content**\nSome detailed reasoning that differs from the title');
 			const context = createMockRenderContext(false);
 
-			const part = store.add(instantiationService.createInstance(
-				ChatThinkingContentPart,
-				content,
-				context,
-				mockMarkdownRenderer,
-				false
-			));
+			const part = createThinkingContentPart(content, context, mockMarkdownRenderer, false);
 
 			mainWindow.document.body.appendChild(part.domNode);
 			disposables.add(toDisposable(() => part.domNode.remove()));
@@ -3669,13 +3664,7 @@ suite('ChatThinkingContentPart', () => {
 			const content = createThinkingPart('**Streaming content**');
 			const context = createMockRenderContext(false);
 
-			const part = store.add(instantiationService.createInstance(
-				ChatThinkingContentPart,
-				content,
-				context,
-				mockMarkdownRenderer,
-				false // not streaming completed
-			));
+			const part = createThinkingContentPart(content, context, mockMarkdownRenderer, false);
 
 			mainWindow.document.body.appendChild(part.domNode);
 			disposables.add(toDisposable(() => part.domNode.remove()));
@@ -3761,9 +3750,8 @@ suite('ChatThinkingContentPart', () => {
 		}
 
 		test('reuses identical tool titles without reparsing markdown and restores detail after expansion', () => {
-			mockConfigurationService.setUserConfiguration('chat.agent.thinkingStyle', ThinkingDisplayMode.Collapsed);
 			const renderer = sinon.spy(mockMarkdownRenderer, 'render');
-			const part = store.add(instantiationService.createInstance(ChatThinkingContentPart, createThinkingPart(''), createMockRenderContext(), mockMarkdownRenderer, false));
+			const part = createCollapsedPreviewPart(createThinkingPart(''));
 			mainWindow.document.body.appendChild(part.domNode);
 			disposables.add(toDisposable(() => part.domNode.remove()));
 			const append = (index: number) => {
@@ -3798,9 +3786,8 @@ suite('ChatThinkingContentPart', () => {
 		});
 
 		test('invalidates reused titles when markdown rendering metadata or mutable input changes', () => {
-			mockConfigurationService.setUserConfiguration('chat.agent.thinkingStyle', ThinkingDisplayMode.Collapsed);
 			const renderer = sinon.spy(mockMarkdownRenderer, 'render');
-			const part = store.add(instantiationService.createInstance(ChatThinkingContentPart, createThinkingPart(''), createMockRenderContext(), mockMarkdownRenderer, false));
+			const part = createCollapsedPreviewPart(createThinkingPart(''));
 			mainWindow.document.body.appendChild(part.domNode);
 			disposables.add(toDisposable(() => part.domNode.remove()));
 			const title = new MarkdownString('Reading **file**');
@@ -3838,13 +3825,7 @@ suite('ChatThinkingContentPart', () => {
 			const content = createThinkingPart('');
 			const context = createMockRenderContext(false);
 
-			const part = store.add(instantiationService.createInstance(
-				ChatThinkingContentPart,
-				content,
-				context,
-				mockMarkdownRenderer,
-				false
-			));
+			const part = createThinkingContentPart(content, context, mockMarkdownRenderer, false);
 
 			mainWindow.document.body.appendChild(part.domNode);
 			disposables.add(toDisposable(() => part.domNode.remove()));
@@ -3890,15 +3871,7 @@ suite('ChatThinkingContentPart', () => {
 
 		test('finalizeTitleIfDefault should promote a lazy single tool without its thinking icon', () => {
 			const content = createThinkingPart('');
-			const context = createMockRenderContext(false);
-
-			const part = store.add(instantiationService.createInstance(
-				ChatThinkingContentPart,
-				content,
-				context,
-				mockMarkdownRenderer,
-				false
-			));
+			const part = createCollapsedPreviewPart(content);
 
 			mainWindow.document.body.appendChild(part.domNode);
 			disposables.add(toDisposable(() => part.domNode.remove()));
@@ -3931,13 +3904,7 @@ suite('ChatThinkingContentPart', () => {
 			const content = createThinkingPart('');
 			const context = createMockRenderContext(false);
 
-			const part = store.add(instantiationService.createInstance(
-				ChatThinkingContentPart,
-				content,
-				context,
-				mockMarkdownRenderer,
-				false
-			));
+			const part = createThinkingContentPart(content, context, mockMarkdownRenderer, false);
 
 			const originalParent = $('div.original-parent');
 			const toolInvocationPart = $('div.chat-tool-invocation-part');
@@ -3968,13 +3935,7 @@ suite('ChatThinkingContentPart', () => {
 			const content = createThinkingPart('');
 			const context = createMockRenderContext(false);
 
-			const part = store.add(instantiationService.createInstance(
-				ChatThinkingContentPart,
-				content,
-				context,
-				mockMarkdownRenderer,
-				false
-			));
+			const part = createThinkingContentPart(content, context, mockMarkdownRenderer, false);
 
 			const originalParent = $('div.original-parent');
 			const hiddenToolInvocationPart = $('div.chat-tool-invocation-part');
@@ -4012,13 +3973,7 @@ suite('ChatThinkingContentPart', () => {
 			const content = createThinkingPart('');
 			const context = createMockRenderContext(false);
 
-			const part = store.add(instantiationService.createInstance(
-				ChatThinkingContentPart,
-				content,
-				context,
-				mockMarkdownRenderer,
-				false
-			));
+			const part = createThinkingContentPart(content, context, mockMarkdownRenderer, false);
 
 			const originalParent = $('div.original-parent');
 			const originalToolInvocationPart = $('div.chat-tool-invocation-part');
@@ -4052,15 +4007,7 @@ suite('ChatThinkingContentPart', () => {
 
 		test('should show "Editing files" for streaming edit tools instead of generic display name', () => {
 			const content = createThinkingPart('**Working**');
-			const context = createMockRenderContext(false);
-
-			const part = store.add(instantiationService.createInstance(
-				ChatThinkingContentPart,
-				content,
-				context,
-				mockMarkdownRenderer,
-				false
-			));
+			const part = createCollapsedPreviewPart(content);
 
 			mainWindow.document.body.appendChild(part.domNode);
 			disposables.add(toDisposable(() => part.domNode.remove()));
@@ -4084,15 +4031,7 @@ suite('ChatThinkingContentPart', () => {
 
 		test('should show original message for non-edit streaming tools', () => {
 			const content = createThinkingPart('**Working**');
-			const context = createMockRenderContext(false);
-
-			const part = store.add(instantiationService.createInstance(
-				ChatThinkingContentPart,
-				content,
-				context,
-				mockMarkdownRenderer,
-				false
-			));
+			const part = createCollapsedPreviewPart(content);
 
 			mainWindow.document.body.appendChild(part.domNode);
 			disposables.add(toDisposable(() => part.domNode.remove()));
@@ -4115,15 +4054,7 @@ suite('ChatThinkingContentPart', () => {
 
 		test('should show original message for non-streaming edit tools', () => {
 			const content = createThinkingPart('**Working**');
-			const context = createMockRenderContext(false);
-
-			const part = store.add(instantiationService.createInstance(
-				ChatThinkingContentPart,
-				content,
-				context,
-				mockMarkdownRenderer,
-				false
-			));
+			const part = createCollapsedPreviewPart(content);
 
 			mainWindow.document.body.appendChild(part.domNode);
 			disposables.add(toDisposable(() => part.domNode.remove()));
@@ -4149,13 +4080,7 @@ suite('ChatThinkingContentPart', () => {
 			const markdownRenderer: IMarkdownRenderer = {
 				render: (markdown, options) => renderMarkdown(markdown, options),
 			};
-			const part = store.add(instantiationService.createInstance(
-				ChatThinkingContentPart,
-				createThinkingPart('**Working**'),
-				createMockRenderContext(false),
-				markdownRenderer,
-				false
-			));
+			const part = createCollapsedPreviewPart(createThinkingPart('**Working**'), markdownRenderer);
 
 			mainWindow.document.body.appendChild(part.domNode);
 			disposables.add(toDisposable(() => part.domNode.remove()));
@@ -4194,15 +4119,7 @@ suite('ChatThinkingContentPart', () => {
 
 		test('should keep original message for create_file tool even when streaming', () => {
 			const content = createThinkingPart('**Working**');
-			const context = createMockRenderContext(false);
-
-			const part = store.add(instantiationService.createInstance(
-				ChatThinkingContentPart,
-				content,
-				context,
-				mockMarkdownRenderer,
-				false
-			));
+			const part = createCollapsedPreviewPart(content);
 
 			mainWindow.document.body.appendChild(part.domNode);
 			disposables.add(toDisposable(() => part.domNode.remove()));
@@ -4225,15 +4142,7 @@ suite('ChatThinkingContentPart', () => {
 
 		test('should show external resources for serialized image tools when initially collapsed and hide them when expanded', () => {
 			const content = createThinkingPart('**Working**');
-			const context = createMockRenderContext(false);
-
-			const part = store.add(instantiationService.createInstance(
-				ChatThinkingContentPart,
-				content,
-				context,
-				mockMarkdownRenderer,
-				false
-			));
+			const part = createCollapsedPreviewPart(content);
 
 			mainWindow.document.body.appendChild(part.domNode);
 			disposables.add(toDisposable(() => part.domNode.remove()));
@@ -4264,14 +4173,7 @@ suite('ChatThinkingContentPart', () => {
 
 		test('should not show external resources for terminal tools that render their own image pills', () => {
 			const content = createThinkingPart('**Working**');
-			const context = createMockRenderContext(false);
-			const part = store.add(instantiationService.createInstance(
-				ChatThinkingContentPart,
-				content,
-				context,
-				mockMarkdownRenderer,
-				false
-			));
+			const part = createCollapsedPreviewPart(content);
 
 			mainWindow.document.body.appendChild(part.domNode);
 			disposables.add(toDisposable(() => part.domNode.remove()));
@@ -4296,24 +4198,55 @@ suite('ChatThinkingContentPart', () => {
 				attachmentCount: 0,
 			});
 		});
+
+		test('offers only its visible reasoning text to the response selection menu', () => {
+			const markdownRenderer: IMarkdownRenderer = {
+				render: (markdown, options, target) => renderMarkdown(markdown, options, target),
+			};
+			const part = createCollapsedPreviewPart(createThinkingPart('Checking the `getCodeEditor` path'), markdownRenderer);
+			// The response row is what makes its content selectable. Without motion, expanding shows the text at once.
+			const row = $('.interactive-item-container.monaco-reduce-motion', undefined, part.domNode);
+			mainWindow.document.body.appendChild(row);
+			disposables.add(toDisposable(() => row.remove()));
+			const button = part.domNode.querySelector<HTMLElement>('.monaco-button')!;
+			button.click();
+			const tool = createMockExecutingToolInvocation('read_file', 'Reading file', 'read-1');
+			part.appendItem(() => ({ domNode: $('div', undefined, 'Tool content') }), tool.toolId, tool);
+
+			const response = upcastPartial<IChatResponseViewModel>({ setVote: () => undefined });
+			const selection = mainWindow.getSelection()!;
+			disposables.add(toDisposable(() => selection.removeAllRanges()));
+			const selectedText = (selector: string) => {
+				selection.selectAllChildren(part.domNode.querySelector(selector)!);
+				return resolveResponseSelection({ domNode: row, getElementFromNode: () => response })?.text;
+			};
+
+			const expanded = {
+				reasoning: selectedText('.chat-thinking-item.markdown-content'),
+				tool: selectedText('.chat-thinking-tool-wrapper'),
+				title: selectedText('.chat-used-context-label'),
+			};
+			button.click();
+			assert.deepStrictEqual({
+				expanded,
+				collapsedReasoning: selectedText('.chat-thinking-item.markdown-content'),
+			}, {
+				expanded: {
+					reasoning: 'Checking the getCodeEditor path',
+					tool: undefined,
+					title: undefined,
+				},
+				collapsedReasoning: undefined,
+			});
+		});
 	});
 
 	suite('Diff aggregation in thinking header', () => {
-		setup(() => {
-			mockConfigurationService.setUserConfiguration('chat.agent.thinkingStyle', ThinkingDisplayMode.Collapsed);
-		});
-
 		test('should show diff stats in finalized title when onDidChangeDiff fires', () => {
 			const content = createThinkingPart('**Editing files**');
 			const context = createMockRenderContext(true);
 
-			const part = store.add(instantiationService.createInstance(
-				ChatThinkingContentPart,
-				content,
-				context,
-				mockMarkdownRenderer,
-				true
-			));
+			const part = createThinkingContentPart(content, context, mockMarkdownRenderer, true);
 
 			mainWindow.document.body.appendChild(part.domNode);
 			disposables.add(toDisposable(() => part.domNode.remove()));
@@ -4365,13 +4298,7 @@ suite('ChatThinkingContentPart', () => {
 			const content = createThinkingPart('**Editing files**');
 			const context = createMockRenderContext(true);
 
-			const part = store.add(instantiationService.createInstance(
-				ChatThinkingContentPart,
-				content,
-				context,
-				mockMarkdownRenderer,
-				true
-			));
+			const part = createThinkingContentPart(content, context, mockMarkdownRenderer, true);
 
 			mainWindow.document.body.appendChild(part.domNode);
 			disposables.add(toDisposable(() => part.domNode.remove()));
@@ -4410,13 +4337,7 @@ suite('ChatThinkingContentPart', () => {
 			const content = createThinkingPart('**Editing files**');
 			const context = createMockRenderContext(true);
 
-			const part = store.add(instantiationService.createInstance(
-				ChatThinkingContentPart,
-				content,
-				context,
-				mockMarkdownRenderer,
-				true
-			));
+			const part = createThinkingContentPart(content, context, mockMarkdownRenderer, true);
 
 			mainWindow.document.body.appendChild(part.domNode);
 			disposables.add(toDisposable(() => part.domNode.remove()));
@@ -4444,13 +4365,7 @@ suite('ChatThinkingContentPart', () => {
 			const content = createThinkingPart('**Editing files**');
 			const context = createMockRenderContext(true);
 
-			const part = store.add(instantiationService.createInstance(
-				ChatThinkingContentPart,
-				content,
-				context,
-				mockMarkdownRenderer,
-				true
-			));
+			const part = createThinkingContentPart(content, context, mockMarkdownRenderer, true);
 
 			mainWindow.document.body.appendChild(part.domNode);
 			disposables.add(toDisposable(() => part.domNode.remove()));
@@ -4477,13 +4392,7 @@ suite('ChatThinkingContentPart', () => {
 			const content = createThinkingPart('**Analyzing code**');
 			const context = createMockRenderContext(true);
 
-			const part = store.add(instantiationService.createInstance(
-				ChatThinkingContentPart,
-				content,
-				context,
-				mockMarkdownRenderer,
-				true
-			));
+			const part = createThinkingContentPart(content, context, mockMarkdownRenderer, true);
 
 			mainWindow.document.body.appendChild(part.domNode);
 			disposables.add(toDisposable(() => part.domNode.remove()));
@@ -4503,13 +4412,7 @@ suite('ChatThinkingContentPart', () => {
 				}
 			}());
 
-			const part = store.add(instantiationService.createInstance(
-				ChatThinkingContentPart,
-				createThinkingPart('**Editing files**'),
-				createMockRenderContext(true),
-				mockMarkdownRenderer,
-				true
-			));
+			const part = createThinkingContentPart(createThinkingPart('**Editing files**'), createMockRenderContext(true), mockMarkdownRenderer, true);
 			mainWindow.document.body.appendChild(part.domNode);
 			disposables.add(toDisposable(() => part.domNode.remove()));
 
@@ -4558,13 +4461,7 @@ suite('ChatThinkingContentPart', () => {
 			const content = createThinkingPart('**Editing files**');
 			const context = createMockRenderContext(true);
 
-			const part = store.add(instantiationService.createInstance(
-				ChatThinkingContentPart,
-				content,
-				context,
-				mockMarkdownRenderer,
-				true
-			));
+			const part = createThinkingContentPart(content, context, mockMarkdownRenderer, true);
 
 			mainWindow.document.body.appendChild(part.domNode);
 			disposables.add(toDisposable(() => part.domNode.remove()));
@@ -4606,13 +4503,9 @@ suite('ChatThinkingContentPart', () => {
 	});
 
 	suite('eagerDisposable lifecycle', () => {
-		setup(() => {
-			mockConfigurationService.setUserConfiguration('chat.agent.thinkingStyle', ThinkingDisplayMode.Collapsed);
-		});
-
 		test('eagerDisposable is disposed when thinking part is disposed even if factory was never called', () => {
 			const content = createThinkingPart('**Working**');
-			const context = createMockRenderContext(false);
+			const context = createReadOnlyRenderContext();
 
 			const part = instantiationService.createInstance(
 				ChatThinkingContentPart,
@@ -4621,15 +4514,17 @@ suite('ChatThinkingContentPart', () => {
 				mockMarkdownRenderer,
 				false
 			);
+			part.collapseContent();
 
 			mainWindow.document.body.appendChild(part.domNode);
 
 			let disposed = false;
+			let factoryCalled = false;
 			const eagerDisposable = toDisposable(() => { disposed = true; });
-			const factory = () => ({
-				domNode: $('div.test-item'),
-				disposable: eagerDisposable,
-			});
+			const factory = () => {
+				factoryCalled = true;
+				return { domNode: $('div.test-item'), disposable: eagerDisposable };
+			};
 
 			// Append while collapsed — factory is NOT called
 			part.appendItem(factory, 'test-tool', undefined, undefined, undefined, eagerDisposable);
@@ -4640,12 +4535,12 @@ suite('ChatThinkingContentPart', () => {
 			part.domNode.remove();
 			part.dispose();
 
-			assert.strictEqual(disposed, true, 'eagerDisposable should be disposed with the thinking part');
+			assert.deepStrictEqual({ disposed, factoryCalled }, { disposed: true, factoryCalled: false });
 		});
 
 		test('eagerDisposable is disposed when thinking part is disposed after factory was called', () => {
 			const content = createThinkingPart('**Working**\nSome detailed analysis');
-			const context = createMockRenderContext(false);
+			const context = createReadOnlyRenderContext();
 
 			const part = instantiationService.createInstance(
 				ChatThinkingContentPart,
@@ -4654,6 +4549,7 @@ suite('ChatThinkingContentPart', () => {
 				mockMarkdownRenderer,
 				false
 			);
+			part.collapseContent();
 
 			mainWindow.document.body.appendChild(part.domNode);
 

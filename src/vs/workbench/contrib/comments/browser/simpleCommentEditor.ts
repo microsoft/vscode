@@ -155,15 +155,29 @@ export class SimpleCommentEditor extends CodeEditorWidget {
 	}
 }
 
-export function calculateEditorHeight(parentEditor: LayoutableEditor, editor: ICodeEditor, currentHeight: number): number {
+/**
+ * The height of a comment editor that fits its content, within the heights that suit its parent editor.
+ * @param heightLimit The tallest that the editor may grow, when its thread has less room for it than suits the parent
+ * editor, such as a floating thread that is as tall as it can be. The editor stays at least its minimum height.
+ */
+export function calculateEditorHeight(parentEditor: LayoutableEditor, editor: ICodeEditor, currentHeight: number, heightLimit = Number.POSITIVE_INFINITY): number {
+	const viewModel = editor._getViewModel();
+	if (!viewModel) {
+		return currentHeight;
+	}
 	const layoutInfo = editor.getLayoutInfo();
 	const lineHeight = editor.getOption(EditorOption.lineHeight);
-	const contentHeight = (editor._getViewModel()?.getLineCount()! * lineHeight); // Can't just call getContentHeight() because it returns an incorrect, large, value when the editor is first created.
+	const contentHeight = viewModel.getLineCount() * lineHeight; // Can't just call getContentHeight() because it returns an incorrect, large, value when the editor is first created.
+	const maxHeight = clamp(Math.min(parentEditor.getLayoutInfo().height - 90, heightLimit), MIN_EDITOR_HEIGHT, MAX_EDITOR_HEIGHT);
+	const padding = editor.getOption(EditorOption.padding);
+	if (padding.top || padding.bottom) {
+		return clamp(contentHeight + padding.top + padding.bottom, MIN_EDITOR_HEIGHT, maxHeight);
+	}
 	if ((contentHeight > layoutInfo.height) ||
 		(contentHeight < layoutInfo.height && currentHeight > MIN_EDITOR_HEIGHT)) {
 		const linesToAdd = Math.ceil((contentHeight - layoutInfo.height) / lineHeight);
 		const proposedHeight = layoutInfo.height + (lineHeight * linesToAdd);
-		return clamp(proposedHeight, MIN_EDITOR_HEIGHT, clamp(parentEditor.getLayoutInfo().height - 90, MIN_EDITOR_HEIGHT, MAX_EDITOR_HEIGHT));
+		return clamp(proposedHeight, MIN_EDITOR_HEIGHT, maxHeight);
 	}
 	return currentHeight;
 }

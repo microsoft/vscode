@@ -59,7 +59,7 @@ class BrowserURLOpener implements IOpener {
 			resource = URI.parse(resource);
 		}
 
-		return this.urlService.open(resource, { trusted: true });
+		return this.urlService.open(resource);
 	}
 }
 
@@ -77,7 +77,7 @@ export class BrowserURLService extends AbstractURLService {
 		this.provider = environmentService.options?.urlCallbackProvider;
 
 		if (this.provider) {
-			this._register(this.provider.onCallback(uri => this.open(uri, { trusted: true })));
+			this._register(this.provider.onCallback(uri => this.open(uri)));
 		}
 
 		this._register(openerService.registerOpener(new BrowserURLOpener(this, productService)));

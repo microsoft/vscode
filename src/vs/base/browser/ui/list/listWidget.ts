@@ -147,6 +147,11 @@ class Trait<T> implements ISpliceable<boolean>, IDisposable {
 			}
 		}
 
+		// Skip the indexes of the deleted elements, so the indexes after them are preserved
+		while (i < this.sortedIndexes.length && this.sortedIndexes[i] < end) {
+			i++;
+		}
+
 		while (i < this.sortedIndexes.length && this.sortedIndexes[i] >= end) {
 			sortedIndexes.push(this.sortedIndexes[i++] + diff);
 		}
@@ -641,15 +646,27 @@ class DOMFocusController<T> implements IDisposable {
 			return;
 		}
 
-		// eslint-disable-next-line no-restricted-syntax
-		const tabIndexElement = focusedDomElement.querySelector('[tabIndex]');
+		const findTabbableElement = (element: HTMLElement): HTMLElement | undefined => {
+			for (const child of element.children) {
+				if (!isHTMLElement(child)) {
+					continue;
+				}
+				if (child.hasAttribute('tabIndex') && child.tabIndex !== -1 && !child.matches(':disabled')) {
+					const style = getWindow(child).getComputedStyle(child);
+					if (style.visibility !== 'hidden' && style.display !== 'none' && child.getClientRects().length > 0) {
+						return child;
+					}
+				}
+				const descendant = findTabbableElement(child);
+				if (descendant) {
+					return descendant;
+				}
+			}
+			return undefined;
+		};
+		const tabIndexElement = findTabbableElement(focusedDomElement);
 
-		if (!tabIndexElement || !(isHTMLElement(tabIndexElement)) || tabIndexElement.tabIndex === -1) {
-			return;
-		}
-
-		const style = getWindow(tabIndexElement).getComputedStyle(tabIndexElement);
-		if (style.visibility === 'hidden' || style.display === 'none') {
+		if (!tabIndexElement) {
 			return;
 		}
 
@@ -1015,6 +1032,10 @@ export class DefaultStyleController implements IStyleController {
 				.monaco-list${suffix} .monaco-list-rows.drop-target,
 				.monaco-list${suffix} .monaco-list-row.drop-target { background-color: ${styles.listDropOverBackground} !important; color: inherit !important; }
 			`);
+		}
+
+		if (styles.listDropOverBackground && styles.listHoverOutline) {
+			content.push(`.monaco-list${suffix} .monaco-list-row.drop-target { outline: 1px dashed ${styles.listHoverOutline}; outline-offset: -1px; }`);
 		}
 
 		if (styles.listDropBetweenBackground) {
@@ -1411,6 +1432,8 @@ class ListViewDragAndDrop<T> implements IListViewDragAndDrop<T> {
 export class List<T> implements ISpliceable<T>, IDisposable {
 
 	private focus = new Trait<T>('focused');
+	private explicitFocusClearCount = 0;
+	private clearingFocusForPageScroll = false;
 	private selection: Trait<T>;
 	private anchor = new Trait<T>('anchor');
 	private eventBufferer = new EventBufferer();
@@ -1814,6 +1837,11 @@ export class List<T> implements ISpliceable<T>, IDisposable {
 			}
 		}
 
+		if (indexes.length === 0 && !this.clearingFocusForPageScroll) {
+			this.explicitFocusClearCount++;
+		}
+		// A synchronous focus listener can issue its own explicit clear.
+		this.clearingFocusForPageScroll = false;
 		this.focus.set(indexes, browserEvent);
 	}
 
@@ -1839,6 +1867,19 @@ export class List<T> implements ISpliceable<T>, IDisposable {
 		}
 	}
 
+	private async clearFocusAndWaitForScroll(): Promise<boolean> {
+		const clearCount = this.explicitFocusClearCount;
+		this.clearingFocusForPageScroll = true;
+		try {
+			this.setFocus([]);
+		} finally {
+			// Subclasses can ignore the clear without calling super.setFocus.
+			this.clearingFocusForPageScroll = false;
+		}
+		await timeout(0);
+		return !this.disposables.isDisposed && this.explicitFocusClearCount === clearCount;
+	}
+
 	async focusNextPage(browserEvent?: UIEvent, filter?: (element: T) => boolean): Promise<void> {
 		let lastPageIndex = this.view.indexAt(this.view.getScrollTop() + this.view.renderHeight);
 		lastPageIndex = lastPageIndex === 0 ? 0 : lastPageIndex - 1;
@@ -1862,11 +1903,7 @@ export class List<T> implements ISpliceable<T>, IDisposable {
 
 			this.view.setScrollTop(nextpageScrollTop);
 
-			if (this.view.getScrollTop() !== previousScrollTop) {
-				this.setFocus([]);
-
-				// Let the scroll event listener run
-				await timeout(0);
+			if (this.view.getScrollTop() !== previousScrollTop && await this.clearFocusAndWaitForScroll()) {
 				await this.focusNextPage(browserEvent, filter);
 			}
 		}
@@ -1897,11 +1934,7 @@ export class List<T> implements ISpliceable<T>, IDisposable {
 			const previousScrollTop = scrollTop;
 			this.view.setScrollTop(scrollTop - this.view.renderHeight - paddingTop);
 
-			if (this.view.getScrollTop() + getPaddingTop() !== previousScrollTop) {
-				this.setFocus([]);
-
-				// Let the scroll event listener run
-				await timeout(0);
+			if (this.view.getScrollTop() + getPaddingTop() !== previousScrollTop && await this.clearFocusAndWaitForScroll()) {
 				await this.focusPreviousPage(browserEvent, filter, getPaddingTop);
 			}
 		}
@@ -2030,6 +2063,10 @@ export class List<T> implements ISpliceable<T>, IDisposable {
 
 	getHTMLElement(): HTMLElement {
 		return this.view.domNode;
+	}
+
+	getUserSelectionText(): string {
+		return this.view.getUserSelectionText();
 	}
 
 	getScrollableElement(): HTMLElement {

@@ -5,8 +5,9 @@
 
 import { DeferredPromise, SequencerByKey } from '../../../../base/common/async.js';
 import { toDisposable, type IDisposable } from '../../../../base/common/lifecycle.js';
-import { SessionArtifactCollection } from '../../common/sessionArtifactCollection.js';
-import { readSessionArtifacts, withSessionArtifacts, type ISessionArtifact } from '../../common/sessionArtifacts.js';
+import { generateUuid } from '../../../../base/common/uuid.js';
+import { SessionArtifactCollection, type IAddSessionArtifactResult } from '../../common/sessionArtifactCollection.js';
+import { readSessionArtifacts, SessionArtifactType, withSessionArtifacts, type ISessionArtifact } from '../../common/sessionArtifacts.js';
 import { AHP_SESSION_NOT_FOUND, ProtocolError } from '../../common/state/sessionProtocol.js';
 import type { AgentHostStateManager } from '../agentHostStateManager.js';
 
@@ -114,14 +115,42 @@ export class SessionArtifacts {
 		return outcome.result;
 	}
 
-	async remove(artifactId: string, onRemoved?: (artifact: ISessionArtifact) => void | Promise<void>): Promise<void> {
+	/** Removes the entry and resolves to it, as this change found it, or to `undefined` when it was not recorded. */
+	async remove(artifactId: string, onRemoved?: (artifact: ISessionArtifact) => void | Promise<void>): Promise<ISessionArtifact | undefined> {
 		if (!artifactId.trim()) {
 			throw new Error('artifactId must be a non-empty string');
 		}
-		await this.mutate(collection => collection.remove(artifactId), async result => {
+		const result = await this.mutate(collection => collection.remove(artifactId), async result => {
 			if (result.removed) {
 				await onRemoved?.(result.removed);
 			}
 		});
+		return result.removed;
 	}
+
+	/**
+	 * Records a pull request of the chat, such as one created or checked out in it, as its artifact. The chat is the
+	 * origin that the artifact's automation, such as Autopilot's repairs, sends its prompts to: a promoted or already
+	 * recorded entry keeps an origin it has, and one recorded without an origin gets the chat.
+	 */
+	recordPullRequest(link: string, label: string): Promise<IAddSessionArtifactResult> {
+		const origin = { chat: this._chat };
+		return this.mutate(collection => {
+			const result = collection.addOrPromoteArtifact({ type: SessionArtifactType.PullRequest, label, isArtifact: true, link }, generateUuid, origin);
+			if (result.artifact.origin) {
+				return result;
+			}
+			const artifact = { ...result.artifact, origin };
+			return { ...result, artifact, artifacts: result.artifacts.map(candidate => candidate.id === artifact.id ? artifact : candidate) };
+		});
+	}
+}
+
+/**
+ * The session and provider to attribute an artifact change in `chat` to. A change queued while its chat moved applies
+ * to the session that owns the chat afterwards, so read the owner once the change is done; `session` is the fallback.
+ */
+export function getArtifactChangeOwner(stateManager: AgentHostStateManager, chat: string, session: string): { readonly session: string; readonly provider: string | undefined } {
+	const owner = stateManager.getChatOwner(chat) ?? session;
+	return { session: owner, provider: stateManager.getSessionSummary(owner)?.provider };
 }

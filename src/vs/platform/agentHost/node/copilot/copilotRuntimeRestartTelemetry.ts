@@ -6,7 +6,7 @@
 import type { ITelemetryService } from '../../../telemetry/common/telemetry.js';
 import type { IAgentHostEventClassification, IAgentHostEventTelemetry } from '../agentHostTelemetryReporter.js';
 
-export type CopilotSessionRefreshReason = 'workingDirectoryChanged' | 'primaryDirectoryChanged' | 'hydraFusionModelChanged' | 'telemetryRevoked' | 'additionalDirectoriesChanged' | 'clientPluginsChanged' | 'rootMcpServersChanged' | 'clientToolsChanged' | 'disabledRootMcpServersChanged' | 'mcpLaunchConfigurationRefresh' | 'controlPlaneResync' | 'ownerChanged';
+export type CopilotSessionRefreshReason = 'workingDirectoryChanged' | 'primaryDirectoryChanged' | 'hydraFusionModelChanged' | 'telemetryRevoked' | 'projectExtensionTrustRevoked' | 'additionalDirectoriesChanged' | 'clientPluginsChanged' | 'rootMcpServersChanged' | 'clientToolsChanged' | 'disabledRootMcpServersChanged' | 'mcpLaunchConfigurationRefresh' | 'controlPlaneResync' | 'ownerChanged' | 'extensionConsentRetry' | 'canvasesEnabledChanged' | 'hooksEnabledChanged' | 'connectorsEnabledChanged';
 export type CopilotRuntimeMutation = 'sandboxUpdate' | 'mcpEnable' | 'mcpDisable' | 'agentSelect' | 'userRequested' | 'extensionsReload' | 'customizationsChanged';
 type CopilotRuntimeRestartPhase = 'turnPrepare' | 'inTurn' | 'idle';
 
@@ -34,10 +34,13 @@ type CopilotRuntimeRestartClassification = IAgentHostEventClassification & {
 	sdkSessionId: { classification: 'SystemMetaData'; purpose: 'PerformanceAndHealth'; comment: 'The Copilot SDK session identifier.' };
 };
 
-export async function reportCopilotRuntimeRestart(telemetryService: ITelemetryService, event: CopilotRuntimeRestartEvent, completedTurnHistory?: Promise<boolean>): Promise<void> {
-	if (event.firstTurn && completedTurnHistory) {
+export async function reportCopilotRuntimeRestart(telemetryService: ITelemetryService, event: CopilotRuntimeRestartEvent, readCompletedTurnHistory: () => Promise<boolean> | undefined): Promise<void> {
+	if (event.firstTurn) {
 		try {
-			event = { ...event, firstTurn: !await completedTurnHistory };
+			const history = readCompletedTurnHistory();
+			if (history) {
+				event = { ...event, firstTurn: !await history };
+			}
 		} catch {
 			// Retain observed completion state if persisted history is unavailable.
 		}

@@ -5,47 +5,47 @@
 
 import assert from 'assert';
 import sinon from 'sinon';
-import { addDisposableListener, EventType } from '../../../../base/browser/dom.js';
-import { StandardKeyboardEvent } from '../../../../base/browser/keyboardEvent.js';
-import { IconSelectBox } from '../../../../base/browser/ui/icons/iconSelectBox.js';
+import { $, addDisposableListener, append, EventType, registerWindow } from '../../../../base/browser/dom.js';
 import { ObjectTree } from '../../../../base/browser/ui/tree/objectTree.js';
-import { Codicon } from '../../../../base/common/codicons.js';
-import { KeyCodeChord } from '../../../../base/common/keybindings.js';
-import { OS } from '../../../../base/common/platform.js';
 import { unthemedInboxStyles } from '../../../../base/browser/ui/inputbox/inputBox.js';
 import { unthemedButtonStyles } from '../../../../base/browser/ui/button/button.js';
 import { unthemedListStyles } from '../../../../base/browser/ui/list/listWidget.js';
 import { unthemedToggleStyles } from '../../../../base/browser/ui/toggle/toggle.js';
 import { Event } from '../../../../base/common/event.js';
-import { DeferredPromise, raceTimeout } from '../../../../base/common/async.js';
+import { DeferredPromise, raceTimeout, timeout } from '../../../../base/common/async.js';
+import { IMarkdownString, MarkdownString } from '../../../../base/common/htmlContent.js';
 import { unthemedCountStyles } from '../../../../base/browser/ui/countBadge/countBadge.js';
 import { unthemedKeybindingLabelOptions } from '../../../../base/browser/ui/keybindingLabel/keybindingLabel.js';
 import { unthemedProgressBarOptions } from '../../../../base/browser/ui/progressbar/progressbar.js';
 import { QuickInputController } from '../../browser/quickInputController.js';
+import { QuickInputService } from '../../browser/quickInputService.js';
 import { TestThemeService } from '../../../theme/test/common/testThemeService.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import { DisposableStore, toDisposable } from '../../../../base/common/lifecycle.js';
-import { mainWindow } from '../../../../base/browser/window.js';
-import { backButton, QuickPick } from '../../browser/quickInput.js';
-import { IQuickInput, IQuickInputService, IQuickPickItem, ItemActivation, isKeyModified, NO_KEY_MODS, QuickPickFocus } from '../../common/quickInput.js';
-import { CommandsRegistry } from '../../../commands/common/commands.js';
+import { ensureCodeWindow, mainWindow } from '../../../../base/browser/window.js';
+import { backButton, IQuickInputStyles, QuickPick } from '../../browser/quickInput.js';
+import { IQuickPick, IQuickPickItem, ItemActivation, isKeyModified, NO_KEY_MODS, QuickInputType, QuickPickFocus } from '../../common/quickInput.js';
 import { TestInstantiationService } from '../../../instantiation/test/common/instantiationServiceMock.js';
 import { IThemeService } from '../../../theme/common/themeService.js';
 import { IConfigurationService } from '../../../configuration/common/configuration.js';
 import { TestConfigurationService } from '../../../configuration/test/common/testConfigurationService.js';
 import { ILayoutService } from '../../../layout/browser/layoutService.js';
-import { IContextViewService } from '../../../contextview/browser/contextView.js';
+import { IContextMenuService, IContextViewService } from '../../../contextview/browser/contextView.js';
 import { IListService, ListService, WorkbenchListWidget } from '../../../list/browser/listService.js';
 import { IContextKeyService } from '../../../contextkey/common/contextkey.js';
 import { ContextKeyService } from '../../../contextkey/browser/contextKeyService.js';
-import { KeybindingResolver, NoMatchingKb, ResultKind } from '../../../keybinding/common/keybindingResolver.js';
-import { KeybindingsRegistry } from '../../../keybinding/common/keybindingsRegistry.js';
-import { ResolvedKeybindingItem } from '../../../keybinding/common/resolvedKeybindingItem.js';
-import { USLayoutResolvedKeybinding } from '../../../keybinding/common/usLayoutResolvedKeybinding.js';
+import { NoMatchingKb } from '../../../keybinding/common/keybindingResolver.js';
 import { IKeybindingService } from '../../../keybinding/common/keybinding.js';
 import { ContextViewService } from '../../../contextview/browser/contextViewService.js';
 import { IAccessibilityService } from '../../../accessibility/common/accessibility.js';
 import { TestAccessibilityService } from '../../../accessibility/test/common/testAccessibilityService.js';
+import { IMarkdownRendererService } from '../../../markdown/browser/markdownRenderer.js';
+import { HoverService } from '../../../hover/browser/hoverService.js';
+import { IHoverService } from '../../../hover/browser/hover.js';
+import { NullHoverService } from '../../../hover/test/browser/nullHoverService.js';
+import { IOpenerService } from '../../../opener/common/opener.js';
+import { getListStyles } from '../../../theme/browser/defaultStyles.js';
+import { quickInputListFocusBackground, quickInputListFocusForeground, quickInputListFocusIconForeground } from '../../../theme/common/colorRegistry.js';
 
 // Sets up an `onShow` listener to allow us to wait until the quick pick is shown (useful when triggering an `accept()` right after launching a quick pick)
 // kick this off before you launch the picker and then await the promise returned after you launch the picker.
@@ -61,6 +61,27 @@ async function setupWaitTilShownListener(controller: QuickInputController): Prom
 		throw new Error('Cancelled');
 	}
 }
+
+const testQuickInputStyles: IQuickInputStyles = {
+	button: unthemedButtonStyles,
+	countBadge: unthemedCountStyles,
+	inputBox: unthemedInboxStyles,
+	toggle: unthemedToggleStyles,
+	keybindingLabel: unthemedKeybindingLabelOptions,
+	list: unthemedListStyles,
+	progressBar: unthemedProgressBarOptions,
+	widget: {
+		quickInputBackground: undefined,
+		quickInputForeground: undefined,
+		quickInputTitleBackground: undefined,
+		widgetBorder: undefined,
+		widgetShadow: undefined,
+	},
+	pickerGroup: {
+		pickerGroupBorder: undefined,
+		pickerGroupForeground: undefined,
+	}
+};
 
 suite('QuickInput', () => { // https://github.com/microsoft/vscode/issues/147543
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
@@ -119,15 +140,7 @@ suite('QuickInput', () => { // https://github.com/microsoft/vscode/issues/147543
 					inputBox: unthemedInboxStyles,
 					toggle: unthemedToggleStyles,
 					keybindingLabel: unthemedKeybindingLabelOptions,
-					list: {
-						...unthemedListStyles,
-						listFocusBackground: 'var(--vscode-quickInputList-focusBackground)',
-						listFocusForeground: 'var(--vscode-quickInputList-focusForeground)',
-						listInactiveFocusBackground: 'var(--vscode-quickInputList-focusBackground)',
-						listInactiveFocusForeground: 'var(--vscode-quickInputList-focusForeground)',
-						listFocusOutline: 'var(--vscode-list-focusOutline)',
-						listInactiveFocusOutline: 'var(--vscode-list-focusOutline)',
-					},
+					list: unthemedListStyles,
 					progressBar: unthemedProgressBarOptions,
 					widget: {
 						quickInputBackground: undefined,
@@ -152,334 +165,354 @@ suite('QuickInput', () => { // https://github.com/microsoft/vscode/issues/147543
 		sinon.restore();
 	});
 
-	test('custom content stays above standard picker rows through updates and reopen', () => {
-		controller.layout({ height: 500, width: 600 }, 0);
+	test('Quick Input service keeps selected tree rows in the picker palette while keyboard focus moves', () => {
+		instantiationService.stub(ILayoutService, {
+			activeContainer: fixture,
+			activeContainerDimension: { width: 600, height: 500 },
+			activeContainerOffset: { top: 0, quickPickTop: 0 },
+			onDidLayoutContainer: Event.None,
+			onDidLayoutActiveContainer: Event.None,
+			onDidChangeActiveContainer: Event.None,
+			getContainer: () => fixture,
+			focus() { },
+		});
+		instantiationService.stub(IHoverService, NullHoverService);
+		instantiationService.stub(IOpenerService, { open: async () => true });
+		for (const [id, value] of Object.entries({
+			'quickInput-background': '#f8f8f8',
+			'quickInput-foreground': '#3b3b3b',
+			'quickInputList-focusBackground': '#005fb8',
+			'quickInputList-focusForeground': '#ffffff',
+			'quickInputList-focusIconForeground': '#ffffff',
+			'quickInputList-focusHighlightForeground': '#ffffff',
+			'list-activeSelectionBackground': '#e8e8e8',
+			'list-activeSelectionForeground': '#000000',
+			'list-activeSelectionIconForeground': '#000000',
+			'charts-yellow': '#b69500',
+		})) {
+			fixture.style.setProperty(`--vscode-${id}`, value);
+		}
+		const service = store.add(instantiationService.createInstance(QuickInputService));
+		const picker = store.add(service.createQuickTree());
+		picker.setItemTree([
+			{ label: '$(check) First match', iconClass: 'codicon codicon-check', iconColor: { id: 'charts.yellow' } },
+			{ label: '$(check) Second match', iconClass: 'codicon codicon-check', iconColor: { id: 'charts.yellow' } },
+		]);
+		picker.show();
+		picker.value = 'match';
+		const list = fixture.querySelector<HTMLElement>('.quick-input-tree > .monaco-list')!;
+		const colors = () => {
+			const row = list.querySelector<HTMLElement>('.monaco-list-row.focused')!;
+			return {
+				keyboardFocus: mainWindow.document.activeElement === list,
+				selected: row.classList.contains('selected'),
+				background: mainWindow.getComputedStyle(row).backgroundColor,
+				label: mainWindow.getComputedStyle(row.querySelector<HTMLElement>('.label-name')!).color,
+				icons: Array.from(row.querySelectorAll<HTMLElement>('.codicon'), icon => mainWindow.getComputedStyle(icon).color),
+				match: mainWindow.getComputedStyle(row.querySelector<HTMLElement>('.highlight')!).color,
+			};
+		};
+		picker.focus(QuickPickFocus.First);
+		const first = colors();
+		picker.focus(QuickPickFocus.Last);
+		const last = colors();
+		list.querySelector('.monaco-list-row.focused')!.classList.add('hovered');
+		const hovered = colors();
+		picker.focusOnInput();
+		const inactive = colors();
+		const selectedColors = {
+			keyboardFocus: true,
+			selected: true,
+			background: 'rgb(0, 95, 184)',
+			label: 'rgb(255, 255, 255)',
+			icons: ['rgb(255, 255, 255)', 'rgb(255, 255, 255)'],
+			match: 'rgb(255, 255, 255)',
+		};
+
+		assert.deepStrictEqual({ first, last, hovered, inactive }, {
+			first: selectedColors,
+			last: selectedColors,
+			hovered: selectedColors,
+			inactive: { ...selectedColors, keyboardFocus: false },
+		});
+	});
+
+	for (const kind of ['list', 'tree'] as const) {
+		test(`focused ${kind} item icons use the selection foreground instead of their item color`, () => {
+			controller.layout({ height: 500, width: 600 }, 0);
+			controller.applyStyles({
+				...testQuickInputStyles,
+				widget: { ...testQuickInputStyles.widget, quickInputForeground: 'var(--vscode-quickInput-foreground)' },
+				list: getListStyles({
+					listFocusForeground: quickInputListFocusForeground,
+					listInactiveFocusForeground: quickInputListFocusForeground,
+					listInactiveSelectionIconForeground: quickInputListFocusIconForeground,
+					listFocusBackground: quickInputListFocusBackground,
+					listInactiveFocusBackground: quickInputListFocusBackground,
+					listInactiveSelectionForeground: quickInputListFocusForeground,
+					listInactiveSelectionBackground: quickInputListFocusBackground,
+				}),
+			});
+			const items = [
+				{ id: 'first', label: 'First', iconClass: 'codicon codicon-check', iconColor: { id: 'charts.yellow' } },
+				{ id: 'second', label: 'Second', iconClass: 'codicon codicon-check', iconColor: { id: 'charts.yellow' } },
+			];
+			const picker = store.add(kind === 'list' ? controller.createQuickPick() : controller.createQuickTree());
+			if (picker.type === QuickInputType.QuickTree) {
+				picker.setItemTree(items);
+			} else {
+				picker.items = items;
+			}
+			picker.show();
+			fixture.style.setProperty('--vscode-charts-yellow', '#b69500');
+			const colors = () => Array.from(fixture.querySelectorAll<HTMLElement>(`.quick-input-${kind} .monaco-list-row`), row => ({
+				focused: row.classList.contains('focused'),
+				label: mainWindow.getComputedStyle(row.querySelector<HTMLElement>('.label-name')!).color,
+				icon: mainWindow.getComputedStyle(row.querySelector<HTMLElement>(`.quick-input-${kind}-icon`)!).color,
+			}));
+			const states = [];
+			for (const [foreground, background, rest] of [
+				['#ffffff', '#0069cc', '#202020'],
+				['#ffffff', '#297aa0', '#bfbfbf'],
+				['#ffffff', '#000000', '#ffffff'],
+				['#000000', '#ffffff', '#000000'],
+			]) {
+				fixture.style.setProperty('--vscode-quickInput-foreground', rest);
+				fixture.style.setProperty('--vscode-quickInputList-focusForeground', foreground);
+				fixture.style.setProperty('--vscode-quickInputList-focusIconForeground', foreground);
+				fixture.style.setProperty('--vscode-quickInputList-focusBackground', background);
+				fixture.style.setProperty('--vscode-list-activeSelectionForeground', foreground);
+				fixture.style.setProperty('--vscode-list-activeSelectionBackground', background);
+				picker.focus(QuickPickFocus.First);
+				const first = colors();
+				picker.focus(QuickPickFocus.Last);
+				const second = colors();
+				states.push({ first, second });
+			}
+			assert.deepStrictEqual(states, [
+				['rgb(255, 255, 255)', 'rgb(32, 32, 32)'],
+				['rgb(255, 255, 255)', 'rgb(191, 191, 191)'],
+				['rgb(255, 255, 255)', 'rgb(255, 255, 255)'],
+				['rgb(0, 0, 0)', 'rgb(0, 0, 0)'],
+			].map(([focused, rest]) => ({
+				first: [{ focused: true, label: focused, icon: focused }, { focused: false, label: rest, icon: 'rgb(182, 149, 0)' }],
+				second: [{ focused: false, label: rest, icon: 'rgb(182, 149, 0)' }, { focused: true, label: focused, icon: focused }],
+			})));
+
+			fixture.style.setProperty('--vscode-quickInputList-focusIconForeground', '#00ff00');
+			const overridden = colors()[1].icon;
+			fixture.style.removeProperty('--vscode-quickInputList-focusIconForeground');
+			assert.deepStrictEqual({ overridden, inherited: colors()[1].icon }, { overridden: 'rgb(0, 255, 0)', inherited: 'rgb(0, 0, 0)' });
+		});
+
+		test(`filtered ${kind} matches follow the focused highlight color as focus moves`, () => {
+			controller.layout({ height: 500, width: 600 }, 0);
+			fixture.style.setProperty('--vscode-list-highlightForeground', '#0066bf');
+			fixture.style.setProperty('--vscode-list-focusHighlightForeground', '#0066bf');
+			fixture.style.setProperty('--vscode-quickInputList-focusHighlightForeground', '#ffffff');
+			controller.applyStyles({
+				...testQuickInputStyles,
+				list: {
+					...unthemedListStyles,
+					listFocusBackground: '#005fb8',
+					listInactiveFocusBackground: '#005fb8',
+				},
+			});
+			const items = [
+				{ label: 'First match', description: 'Match description' },
+				{ label: 'Second match', description: 'Match description' },
+			];
+			const picker = store.add(kind === 'list' ? controller.createQuickPick() : controller.createQuickTree());
+			if (picker.type === QuickInputType.QuickTree) {
+				picker.setItemTree(items);
+			} else {
+				picker.items = items;
+			}
+			picker.matchOnDescription = true;
+			picker.show();
+			picker.value = 'match';
+			const colors = () => Array.from(fixture.querySelectorAll<HTMLElement>(`.quick-input-${kind} .monaco-list-row`), row =>
+				Array.from(row.querySelectorAll<HTMLElement>('.highlight'), highlight => mainWindow.getComputedStyle(highlight).color));
+			picker.focus(QuickPickFocus.First);
+			const first = colors();
+			picker.focus(QuickPickFocus.Last);
+			const last = colors();
+			fixture.style.setProperty('--vscode-quickInputList-focusHighlightForeground', '#00ff00');
+
+			assert.deepStrictEqual({ first, last, customized: colors() }, {
+				first: [['rgb(255, 255, 255)', 'rgb(255, 255, 255)'], ['rgb(0, 102, 191)', 'rgb(0, 102, 191)']],
+				last: [['rgb(0, 102, 191)', 'rgb(0, 102, 191)'], ['rgb(255, 255, 255)', 'rgb(255, 255, 255)']],
+				customized: [['rgb(0, 102, 191)', 'rgb(0, 102, 191)'], ['rgb(0, 255, 0)', 'rgb(0, 255, 0)']],
+			});
+		});
+	}
+
+	test('tracks the modifier keys of a window registered before it was created, such as an auxiliary window opened before the first quick input, as of the windows registered after', () => {
+		const iframe = mainWindow.document.body.appendChild(mainWindow.document.createElement('iframe'));
+		store.add(toDisposable(() => iframe.remove()));
+		const auxiliaryWindow = iframe.contentWindow!;
+		ensureCodeWindow(auxiliaryWindow, mainWindow.vscodeWindowId + 3000);
+		store.add(registerWindow(auxiliaryWindow));
+		const created = store.add(instantiationService.createInstance(QuickInputController, Reflect.get(controller, 'options')));
+		const pick = store.add(created.createQuickPick());
+
+		auxiliaryWindow.dispatchEvent(new auxiliaryWindow.KeyboardEvent('keydown', { key: 'Alt', altKey: true }));
+		const pressed = pick.keyMods.alt;
+		auxiliaryWindow.dispatchEvent(new auxiliaryWindow.KeyboardEvent('keyup', { key: 'Alt', altKey: false }));
+
+		assert.deepStrictEqual({ pressed, released: pick.keyMods.alt }, { pressed: true, released: false });
+	});
+
+	test('a quick pick with hidden input names the focused list from its title unless explicitly labelled', () => {
 		const picker = store.add(controller.createQuickPick());
-		const content = mainWindow.document.createElement('div');
-		const input = mainWindow.document.createElement('input');
-		content.append(input);
-		const quickInput: IQuickInput = picker;
-		quickInput.widget = content;
+		picker.title = 'When to Send';
+		picker.placeholder = 'Filter times';
 		picker.hideInput = true;
-		picker.items = [{ label: 'Reset to default' }];
+		picker.items = [{ label: 'In 5 Minutes' }];
 		picker.show();
-		input.focus();
-		picker.items = [{ label: 'Updated row' }];
-		const host = fixture.querySelector('.quick-input-html-widget')!;
-		const list = fixture.querySelector('.quick-input-list')!;
-		const focusedDuringUpdate = mainWindow.document.activeElement === input;
-		const aboveList = !!(content.compareDocumentPosition(list) & mainWindow.Node.DOCUMENT_POSITION_FOLLOWING);
-		const row = list.querySelector('.label-name')?.textContent;
-		picker.hide();
+
+		const list = mainWindow.document.activeElement;
+		const titleLabel = list?.getAttribute('aria-label');
+		picker.ariaLabel = 'Delivery options';
+		assert.deepStrictEqual([list?.getAttribute('role'), titleLabel, list?.getAttribute('aria-label')], ['listbox', 'When to Send', 'Delivery options']);
+	});
+
+	test('opening a picker after quick navigation focuses the caret without selecting the prefix', () => {
+		const navigation = store.add(controller.createQuickPick());
+		navigation.hideInput = true;
+		navigation.show();
+		navigation.hide();
+
+		const input = fixture.querySelector<HTMLInputElement>('.quick-input-box input')!;
+		const selectAll = sinon.spy(input, 'select');
+		const picker = store.add(controller.createQuickPick());
+		picker.value = '>';
+		picker.valueSelection = [1, 1];
 		picker.show();
+
+		// A temporary select-all replaces X11 PRIMARY even if the final selection is collapsed.
 		assert.deepStrictEqual({
-			focusedDuringUpdate,
-			aboveList,
-			reattached: host.firstElementChild === content,
-			row,
-		}, { focusedDuringUpdate: true, aboveList: true, reattached: true, row: 'Updated row' });
+			selectedAll: selectAll.called,
+			focused: mainWindow.document.activeElement === input,
+			selection: picker.valueSelection,
+		}, { selectedAll: false, focused: true, selection: [1, 1] });
 	});
 
-	test('quick widgets retain their content when shown again', () => {
-		const picker = store.add(controller.createQuickWidget());
+	test('removes its widget from the container when disposed', () => {
+		const pick = store.add(controller.createQuickPick());
+		pick.show();
+		pick.hide();
+		const attachedBefore = fixture.querySelectorAll('.quick-input-widget').length;
+		controller.dispose();
+		assert.deepStrictEqual({ attachedBefore, attachedAfter: fixture.querySelectorAll('.quick-input-widget').length }, { attachedBefore: 1, attachedAfter: 0 });
+	});
+
+	test('custom content is exclusive to QuickWidget and cleared when switching controls', () => {
+		const widget = store.add(controller.createQuickWidget());
 		const content = mainWindow.document.createElement('div');
-		picker.widget = content;
-		picker.show();
-		picker.hide();
-		picker.show();
-		assert.strictEqual(fixture.querySelector('.quick-input-html-widget')?.firstElementChild, content);
+		widget.widget = content;
+		widget.show();
+		const controls = [
+			store.add(controller.createQuickPick()),
+			store.add(controller.createInputBox()),
+			store.add(controller.createQuickTree()),
+		];
+		const states = controls.map(control => {
+			widget.show();
+			control.show();
+			return { supportsWidget: Reflect.has(control, 'widget'), contentAttached: content.isConnected };
+		});
+		assert.deepStrictEqual(states, controls.map(() => ({ supportsWidget: false, contentAttached: false })));
 	});
 
-	test('modified icon-search caret keys do not activate host quick-pick navigation bindings', () => {
+	test('quick tree checkbox clicks retain focus and selection when listeners replace items', () => {
 		controller.layout({ height: 500, width: 600 }, 0);
-		const picker = store.add(controller.createQuickPick());
-		const grid = store.add(new IconSelectBox({ icons: [Codicon.rocket], inputBoxStyles: unthemedInboxStyles }));
-		picker.widget = grid.domNode;
-		picker.hideInput = true;
-		picker.itemActivation = ItemActivation.NONE;
-		picker.items = [{ label: 'Reset to default' }];
-		instantiationService.stub(IQuickInputService, { currentQuickInput: picker });
-		const contextKeyService = instantiationService.get(IContextKeyService);
-		contextKeyService.createKey('inQuickInput', true);
-		contextKeyService.createKey('quickInputType', 'quickPick');
-		const bindings = KeybindingsRegistry.getDefaultKeybindings().filter(binding =>
-			binding.command === 'quickInput.first' || binding.command === 'quickInput.last');
-		const resolver = new KeybindingResolver(bindings.flatMap(binding => binding.keybinding
-			? USLayoutResolvedKeybinding.resolveKeybinding(binding.keybinding, OS).map(keybinding =>
-				new ResolvedKeybindingItem(keybinding, binding.command, binding.commandArgs, binding.when ?? undefined, true, null, false))
-			: []), [], () => { });
-		const hostCommands: string[] = [];
-		store.add(addDisposableListener(fixture, EventType.KEY_DOWN, event => {
-			const key = new StandardKeyboardEvent(event);
-			const dispatch = USLayoutResolvedKeybinding.getDispatchStr(new KeyCodeChord(key.ctrlKey, key.shiftKey, key.altKey, key.metaKey, key.keyCode));
-			if (!dispatch) {
-				return;
-			}
-			const result = resolver.resolve(contextKeyService.getContext(event.target as HTMLElement), [], dispatch);
-			if (result.kind === ResultKind.KbFound && result.commandId) {
-				const command = CommandsRegistry.getCommand(result.commandId)!;
-				hostCommands.push(result.commandId);
-				instantiationService.invokeFunction(command.handler);
-				event.preventDefault();
-			}
+		const picker = store.add(controller.createQuickTree());
+		picker.sortByLabel = false;
+		picker.setItemTree([
+			{ id: 'first', label: 'First', checked: false },
+			{ id: 'second', label: 'Second', checked: false },
+		]);
+		store.add(picker.onDidChangeCheckboxState(() => {
+			picker.setItemTree(picker.itemTree.map(item => ({ ...item })));
 		}));
 		picker.show();
-		const input = grid.domNode.querySelector<HTMLInputElement>('input')!;
-		input.value = 'rocket';
-		grid.focus();
-		const dispatch = (key: string, keyCode: number) => {
-			const event = new KeyboardEvent('keydown', { key, keyCode, ctrlKey: true, bubbles: true, cancelable: true });
-			input.dispatchEvent(event);
-			return event.defaultPrevented;
-		};
-		const prevented = [dispatch('Home', 36), dispatch('End', 35)];
-		const isolatedCommands = [...hostCommands];
-		const isolatedActive = picker.activeItems.map(item => item.label);
-		const unprotected = mainWindow.document.createElement('input');
-		grid.domNode.parentElement!.append(unprotected);
-		unprotected.dispatchEvent(new KeyboardEvent('keydown', { key: 'Home', keyCode: 36, ctrlKey: true, bubbles: true, cancelable: true }));
-		unprotected.dispatchEvent(new KeyboardEvent('keydown', { key: 'End', keyCode: 35, ctrlKey: true, bubbles: true, cancelable: true }));
-		assert.deepStrictEqual({ prevented, isolatedCommands, isolatedActive, hostCommands, hostActive: picker.activeItems.map(item => item.label) }, {
-			prevented: [false, false],
-			isolatedCommands: [],
-			isolatedActive: [],
-			hostCommands: ['quickInput.first', 'quickInput.last'],
-			hostActive: ['Reset to default'],
-		});
-	});
-
-	test('a leading separator divides custom content from picker rows, but stays hidden without content', () => {
-		controller.layout({ height: 500, width: 600 }, 0);
-		const picker = store.add(controller.createQuickPick({ useSeparators: true }));
-		picker.widget = mainWindow.document.createElement('div');
-		const reset = { label: 'Reset to default' };
-		picker.items = [{ type: 'separator' }, reset];
-		picker.canSelectMany = true;
-		picker.show();
-		picker.activeItems = [reset];
-		picker.selectedItems = [reset];
-		const withContent = fixture.querySelectorAll('.quick-input-list-separator-empty').length;
-		const activeWithContent = picker.activeItems.map(item => item.label);
-		picker.widget = undefined;
-		assert.deepStrictEqual({
-			withContent,
-			activeWithContent,
-			withoutContent: fixture.querySelectorAll('.quick-input-list-separator-empty').length,
-			contentMarker: fixture.querySelector('.quick-input-widget')?.classList.contains('has-custom-widget'),
-			active: picker.activeItems.map(item => item.label),
-			selected: picker.selectedItems.map(item => item.label),
-		}, {
-			withContent: 1,
-			activeWithContent: ['Reset to default'],
-			withoutContent: 0,
-			contentMarker: false,
-			active: ['Reset to default'],
-			selected: ['Reset to default'],
-		});
-	});
-
-	test('custom content changes preserve filtered order, focus and checked items', () => {
-		controller.layout({ height: 500, width: 600 }, 0);
-		const picker = store.add(controller.createQuickPick({ useSeparators: true }));
-		const zap = { label: 'zap' };
-		const apple = { label: 'apple' };
-		picker.items = [{ type: 'separator' }, zap, { type: 'separator' }, apple];
-		picker.canSelectMany = true;
-		picker.value = 'a';
-		picker.show();
-		picker.activeItems = [zap];
-		picker.selectedItems = [apple];
-		const state = () => ({
-			items: [...fixture.querySelectorAll('.quick-input-list-entry .label-name')].map(label => label.textContent),
-			dividers: fixture.querySelectorAll('.quick-input-list-separator-empty').length,
-			active: picker.activeItems.map(item => item.label),
-			selected: picker.selectedItems.map(item => item.label),
-		});
-		const before = state();
-		picker.widget = mainWindow.document.createElement('div');
-		const withContent = state();
-		picker.widget = undefined;
-		const expected = { items: ['apple', 'zap'], dividers: 0, active: ['zap'], selected: ['apple'] };
-		assert.deepStrictEqual([before, withContent, state()], [expected, expected, expected]);
-	});
-
-	test('section navigation wraps across a hidden leading divider', () => {
-		controller.layout({ height: 500, width: 600 }, 0);
-		const picker = store.add(controller.createQuickPick({ useSeparators: true }));
-		picker.items = [
-			{ type: 'separator' }, { label: 'First section' },
-			{ type: 'separator' }, { label: 'Second section' },
-		];
-		picker.show();
-		const active = [picker.activeItems.map(item => item.label)];
-		for (const direction of [QuickPickFocus.NextSeparator, QuickPickFocus.NextSeparator, QuickPickFocus.PreviousSeparator, QuickPickFocus.PreviousSeparator]) {
-			picker.focus(direction);
-			active.push(picker.activeItems.map(item => item.label));
-		}
-		assert.deepStrictEqual(active, [
-			['First section'], ['Second section'], ['First section'], ['Second section'], ['First section'],
-		]);
-	});
-
-	for (const canSelectMany of [false, true]) {
-		test(`dividers do not become keyboard parents (multi-select: ${canSelectMany})`, async () => {
-			controller.layout({ height: 500, width: 600 }, 0);
-			const picker = store.add(controller.createQuickPick({ useSeparators: true }));
-			picker.items = [{ label: 'Red' }, { type: 'separator' }, { label: 'Reset to default' }];
-			picker.canSelectMany = canSelectMany;
-			picker.show();
-			picker.focus(QuickPickFocus.Last);
-			const list = fixture.querySelector<HTMLElement>('.quick-input-list > .monaco-list')!;
-			list.focus();
-			list.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', keyCode: 37, bubbles: true, cancelable: true }));
-			const context = instantiationService.get(IContextKeyService).getContext(list);
-			if (canSelectMany) {
-				controller.toggle();
-			}
-			let accepted: string[] = [];
-			store.add(picker.onDidAccept(() => accepted = picker.activeItems.map(item => item.label)));
-			await controller.accept();
-			const row = list.querySelector('.monaco-list-row.focused')!;
-			assert.deepStrictEqual({
-				hasParent: context.getValue('treeElementHasParent'),
-				canCollapse: context.getValue('treeElementCanCollapse'),
-				active: picker.activeItems.map(item => item.label),
-				selected: picker.selectedItems.map(item => item.label),
-				accepted,
-				position: row.getAttribute('aria-posinset'),
-				size: row.getAttribute('aria-setsize'),
-				level: row.getAttribute('aria-level'),
-			}, {
-				hasParent: false,
-				canCollapse: false,
-				active: ['Reset to default'],
-				selected: ['Reset to default'],
-				accepted: ['Reset to default'],
-				position: '2',
-				size: '2',
-				level: '1',
-			});
-		});
-	}
-
-	test('appearance picker selection is neutral without changing the next ordinary picker', () => {
-		controller.layout({ height: 500, width: 600 }, 0);
-		fixture.style.setProperty('--vscode-quickInputList-focusBackground', '#0000ff');
-		fixture.style.setProperty('--vscode-quickInputList-focusForeground', '#ffffff');
-		fixture.style.setProperty('--vscode-list-inactiveSelectionBackground', '#dddddd');
-		fixture.style.setProperty('--vscode-list-inactiveSelectionForeground', '#111111');
-		fixture.style.setProperty('--vscode-list-focusOutline', '#ff00ff');
-		const picker = store.add(controller.createQuickPick());
-		picker.useNeutralSelection = true;
-		picker.items = [{ label: 'Red' }, { label: 'Reset to default' }];
-		picker.show();
-		const colors = () => {
-			const row = fixture.querySelector<HTMLElement>('.monaco-list-row.focused')!;
-			const style = mainWindow.getComputedStyle(row);
-			return { background: style.backgroundColor, foreground: style.color };
-		};
-		const appearance = colors();
-		picker.focus(QuickPickFocus.Last);
-		const reset = colors();
-		const list = fixture.querySelector<HTMLElement>('.quick-input-list > .monaco-list')!;
-		list.focus();
-		const focusStyle = mainWindow.getComputedStyle(list.querySelector<HTMLElement>('.monaco-list-row.focused')!);
-		const focusOutline = { color: focusStyle.outlineColor, visible: focusStyle.outlineStyle !== 'none', width: focusStyle.outlineWidth };
-		picker.hide();
-		const ordinary = store.add(controller.createQuickPick());
-		ordinary.items = [{ label: 'Ordinary command' }];
-		ordinary.show();
-		assert.deepStrictEqual({ appearance, reset, focusOutline, ordinary: colors() }, {
-			appearance: { background: 'rgb(221, 221, 221)', foreground: 'rgb(17, 17, 17)' },
-			reset: { background: 'rgb(221, 221, 221)', foreground: 'rgb(17, 17, 17)' },
-			focusOutline: { color: 'rgb(255, 0, 255)', visible: true, width: '1px' },
-			ordinary: { background: 'rgb(0, 0, 255)', foreground: 'rgb(255, 255, 255)' },
-		});
-	});
-
-	for (const palette of [
-		{ name: 'Light 2026', background: '#DADADA99', foreground: '#202020', highlight: '#0069CC', focusBackground: '#0069CC', expectedHighlight: 'rgb(0, 105, 204)' },
-		{ name: 'Dark 2026', background: '#2C2D2E', foreground: '#ededed', highlight: '#48A0C7', focusBackground: '#297AA0', expectedHighlight: 'rgb(72, 160, 199)' },
-	]) {
-		test(`neutral search matches retain the normal highlight color (${palette.name} palette)`, () => {
-			controller.layout({ height: 500, width: 600 }, 0);
-			fixture.style.setProperty('--vscode-quickInputList-focusBackground', palette.focusBackground);
-			fixture.style.setProperty('--vscode-quickInputList-focusHighlightForeground', '#ffffff');
-			fixture.style.setProperty('--vscode-list-inactiveSelectionBackground', palette.background);
-			fixture.style.setProperty('--vscode-list-inactiveSelectionForeground', palette.foreground);
-			fixture.style.setProperty('--vscode-list-highlightForeground', palette.highlight);
-			const picker = store.add(controller.createQuickPick());
-			picker.useNeutralSelection = true;
-			picker.items = [{ label: 'Red' }, { label: 'Green' }];
-			picker.value = 're';
-			picker.show();
-			const matches = () => Array.from(
-				fixture.querySelectorAll<HTMLElement>('.monaco-list-row .monaco-highlighted-label .highlight'),
-				element => ({ text: element.textContent, color: mainWindow.getComputedStyle(element).color })
-			);
-			const inputFocused = matches();
-			fixture.querySelector<HTMLElement>('.quick-input-list > .monaco-list')!.focus();
-			const listFocused = matches();
-			picker.hide();
-			const ordinary = store.add(controller.createQuickPick());
-			ordinary.items = picker.items;
-			ordinary.value = 're';
-			ordinary.show();
-			const neutral = [{ text: 'Re', color: palette.expectedHighlight }, { text: 're', color: palette.expectedHighlight }];
-			assert.deepStrictEqual({ inputFocused, listFocused, ordinary: matches() }, {
-				inputFocused: neutral,
-				listFocused: neutral,
-				ordinary: [{ text: 'Re', color: 'rgb(255, 255, 255)' }, { text: 're', color: palette.expectedHighlight }],
-			});
-		});
-	}
-
-	test('direct tree navigation skips decorative dividers while preserving action headers', async () => {
-		controller.layout({ height: 500, width: 600 }, 0);
-		const picker = store.add(controller.createQuickPick({ useSeparators: true }));
-		picker.widget = mainWindow.document.createElement('div');
-		const reset = { label: 'Reset to default' };
-		picker.items = [
-			{ type: 'separator' }, reset,
-			{ type: 'separator', label: 'Actions', buttons: [{ iconClass: 'codicon-add', tooltip: 'Add' }] },
-			{ type: 'separator' }, { label: 'Second' },
-		];
-		picker.show();
-		const list = fixture.querySelector<HTMLElement>('.quick-input-list > .monaco-list')!;
+		const list = fixture.querySelector<HTMLElement>('.quick-input-tree > .monaco-list')!;
 		const tree = getRegisteredLists().find(widget => widget.getHTMLElement() === list);
 		if (!(tree instanceof ObjectTree)) {
 			throw new Error('Expected the Quick Input tree');
 		}
-		const states: { active: string[]; header: boolean }[] = [];
-		const record = () => states.push({
-			active: picker.activeItems.map(item => item.label),
-			header: !!list.querySelector('.monaco-list-row.focused .quick-input-list-separator-as-item.has-actions'),
-		});
-		tree.focusFirst();
-		record();
-		picker.activeItems = [reset];
-		tree.focusNext();
-		record();
-		tree.focusLast();
-		record();
-		tree.focusPrevious();
-		record();
-		tree.focusFirst();
-		record();
-		let accepted: string[] = [];
-		store.add(picker.onDidAccept(() => accepted = picker.activeItems.map(item => item.label)));
-		await controller.accept();
-		assert.deepStrictEqual({ states, accepted }, {
-			states: [
-				{ active: ['Reset to default'], header: false },
-				{ active: [], header: true },
-				{ active: ['Second'], header: false },
-				{ active: [], header: true },
-				{ active: ['Reset to default'], header: false },
-			],
-			accepted: ['Reset to default'],
-		});
+		fixture.querySelectorAll<HTMLElement>('.quick-input-tree-entry .monaco-checkbox')[1].click();
+		const replacement = picker.itemTree[1];
+		assert.deepStrictEqual({
+			checked: picker.checkedLeafItems.map(item => item.id),
+			focused: tree.getFocus()[0] === replacement,
+			selected: tree.getSelection()[0] === replacement,
+		}, { checked: ['second'], focused: true, selected: true });
 	});
+
+	test('quick tree active items follow the tree focus when the focused item is removed', () => {
+		controller.layout({ height: 500, width: 600 }, 0);
+		const picker = store.add(controller.createQuickTree());
+		picker.sortByLabel = false;
+		picker.setItemTree([
+			{ id: 'server', label: 'Server', children: [{ id: 'update', label: 'Update' }] },
+		]);
+		picker.show();
+		picker.focus(QuickPickFocus.Last);
+		const before = picker.activeItems.map(item => item.id);
+		picker.setItemTree([
+			{ id: 'server', label: 'Server', children: [{ id: 'first', label: 'First' }, { id: 'second', label: 'Second' }] },
+		]);
+		assert.deepStrictEqual({ before, after: picker.activeItems.map(item => item.id) }, { before: ['update'], after: [] });
+	});
+
+	test('quick widgets retain their content when shown again without disturbing focus on updates', () => {
+		const picker = store.add(controller.createQuickWidget());
+		const content = mainWindow.document.createElement('input');
+		picker.widget = content;
+		picker.show();
+		content.focus();
+		picker.title = 'Updated title';
+		const focusedDuringUpdate = mainWindow.document.activeElement === content;
+		picker.hide();
+		picker.show();
+		assert.deepStrictEqual({
+			focusedDuringUpdate,
+			reattached: fixture.querySelector('.quick-input-html-widget')?.firstElementChild === content,
+		}, { focusedDuringUpdate: true, reattached: true });
+	});
+
+	for (const action of ['click', 'next', 'previous']) {
+		test(`filtered action headers focus the first visible command (${action})`, async () => {
+			controller.layout({ height: 500, width: 600 }, 0);
+			const picker = store.add(controller.createQuickPick({ useSeparators: true }));
+			picker.sortByLabel = false;
+			const visible = { label: 'hit one' };
+			const other = { label: 'hit two' };
+			picker.items = [
+				{ type: 'separator', label: 'Commands', buttons: [{ iconClass: 'codicon-add', tooltip: 'Add' }] },
+				{ label: 'hidden command' }, visible,
+				{ type: 'separator', label: 'Other commands', buttons: [{ iconClass: 'codicon-add', tooltip: 'Add' }] },
+				other,
+			];
+			picker.value = 'hit';
+			picker.show();
+			if (action === 'click') {
+				fixture.querySelector<HTMLElement>('.quick-input-list-separator-as-item')!.click();
+			} else {
+				picker.activeItems = [other];
+				picker.focus(action === 'next' ? QuickPickFocus.NextSeparator : QuickPickFocus.PreviousSeparator);
+			}
+			let accepted: string[] = [];
+			store.add(picker.onDidAccept(() => accepted = picker.activeItems.map(item => item.label)));
+			await controller.accept();
+			assert.deepStrictEqual({
+				active: picker.activeItems.map(item => item.label),
+				accepted,
+			}, { active: ['hit one'], accepted: ['hit one'] });
+		});
+	}
 
 	test('labelled separators keep their inline labels and button separators keep their header height', () => {
 		controller.layout({ height: 500, width: 600 }, 0);
@@ -497,70 +530,6 @@ suite('QuickInput', () => { // https://github.com/microsoft/vscode/issues/147543
 			dividers: fixture.querySelectorAll('.quick-input-list-separator-empty').length,
 			active: picker.activeItems.map(item => item.label),
 		}, { inline: 'Inline section', headerHeight: 30, dividers: 0, active: ['Second item'] });
-	});
-
-	test('unlabelled dividers have their own geometry outside the centered Reset row', () => {
-		controller.layout({ height: 500, width: 600 }, 0);
-		fixture.style.setProperty('--vscode-strokeThickness', '1px');
-		const picker = store.add(controller.createQuickPick({ useSeparators: true }));
-		picker.items = [{ label: 'Red' }, { type: 'separator' }, { label: 'Reset to default' }];
-		picker.show();
-		const divider = fixture.querySelector<HTMLElement>('.quick-input-list-separator-empty')!;
-		const reset = [...fixture.querySelectorAll<HTMLElement>('.quick-input-list-entry')].find(entry => entry.textContent === 'Reset to default')!;
-		const dividerBounds = divider.getBoundingClientRect();
-		const row = reset.closest<HTMLElement>('.monaco-list-row')!;
-		const rowBounds = row.getBoundingClientRect();
-		const labelBounds = reset.querySelector<HTMLElement>('.quick-input-list-row')!.getBoundingClientRect();
-		picker.focus(QuickPickFocus.Next);
-		const active = picker.activeItems.map(item => item.label);
-		picker.value = 'Reset';
-		const filteredDividers = fixture.querySelectorAll('.quick-input-list-separator-empty').length;
-		picker.value = '';
-		assert.deepStrictEqual({
-			dividerHeight: dividerBounds.height,
-			dividerStroke: mainWindow.getComputedStyle(divider, '::before').borderTopWidth,
-			separate: dividerBounds.bottom <= rowBounds.top,
-			rowHeight: rowBounds.height,
-			entryHeight: reset.getBoundingClientRect().height,
-			contentCentered: Math.abs((labelBounds.top + labelBounds.bottom) - (rowBounds.top + rowBounds.bottom)) <= 1,
-			rowHasDivider: reset.classList.contains('quick-input-list-separator-border'),
-			active,
-			filteredDividers,
-			restoredDividers: fixture.querySelectorAll('.quick-input-list-separator-empty').length,
-		}, {
-			dividerHeight: 8,
-			dividerStroke: '1px',
-			separate: true,
-			rowHeight: 22,
-			entryHeight: 22,
-			contentCentered: true,
-			rowHasDivider: false,
-			active: ['Reset to default'],
-			filteredDividers: 0,
-			restoredDividers: 1,
-		});
-	});
-
-	test('dividers preserve action-bearing section membership', () => {
-		controller.layout({ height: 500, width: 600 }, 0);
-		const picker = store.add(controller.createQuickPick({ useSeparators: true }));
-		picker.items = [
-			{ type: 'separator', label: 'Colors', buttons: [{ iconClass: 'codicon-add', tooltip: 'Add' }] },
-			{ label: 'Red' }, { type: 'separator' }, { label: 'Reset to default' },
-		];
-		picker.show();
-		picker.focus(QuickPickFocus.Last);
-		const list = fixture.querySelector<HTMLElement>('.quick-input-list > .monaco-list')!;
-		list.focus();
-		const row = list.querySelector('.monaco-list-row.focused')!;
-		assert.deepStrictEqual({
-			headers: fixture.querySelectorAll('.quick-input-list-separator-as-item:not(.quick-input-list-separator-empty)').length,
-			headerActive: fixture.querySelector('.quick-input-list-separator-as-item.has-actions')?.classList.contains('focus-inside'),
-			dividers: fixture.querySelectorAll('.quick-input-list-separator-empty').length,
-			hasParent: instantiationService.get(IContextKeyService).getContext(list).getValue('treeElementHasParent'),
-			level: row.getAttribute('aria-level'),
-			active: picker.activeItems.map(item => item.label),
-		}, { headers: 1, headerActive: true, dividers: 1, hasParent: true, level: '2', active: ['Reset to default'] });
 	});
 
 	test('previous section targets visible matches instead of hidden first children', async () => {
@@ -597,75 +566,86 @@ suite('QuickInput', () => { // https://github.com/microsoft/vscode/issues/147543
 		assert.deepStrictEqual(active, [['B1'], ['A1'], ['B1']]);
 	});
 
-	test('action headers followed immediately by dividers navigate and select visible options', () => {
+	test('next section wraps to the first visible item when filtering hides the original first item', () => {
 		controller.layout({ height: 500, width: 600 }, 0);
 		const picker = store.add(controller.createQuickPick({ useSeparators: true }));
-		picker.items = [
-			{ label: 'First' },
-			{ type: 'separator', label: 'Colors', buttons: [{ iconClass: 'codicon-add', tooltip: 'Add' }] },
-			{ type: 'separator' }, { label: 'Reset to default' },
-		];
+		const first = { label: 'hit one' };
+		const last = { label: 'hit two' };
+		picker.items = [{ label: 'hidden' }, first, { type: 'separator' }, last];
+		picker.sortByLabel = false;
+		picker.value = 'hit';
 		picker.show();
-		picker.focus(QuickPickFocus.NextSeparator);
-		const navigated = picker.activeItems.map(item => item.label);
-		const header = fixture.querySelector<HTMLElement>('.quick-input-list-separator-as-item.has-actions')!;
-		header.click();
-		const row = fixture.querySelector('.monaco-list-row.focused')!;
-		assert.deepStrictEqual({
-			navigated,
-			selected: picker.activeItems.map(item => item.label),
-			position: row.getAttribute('aria-posinset'),
-			size: row.getAttribute('aria-setsize'),
-		}, { navigated: ['Reset to default'], selected: ['Reset to default'], position: '1', size: '1' });
+		picker.activeItems = [last];
+		const active: string[][] = [];
+		for (let index = 0; index < 3; index++) {
+			picker.focus(QuickPickFocus.NextSeparator);
+			active.push(picker.activeItems.map(item => item.label));
+		}
+		assert.deepStrictEqual(active, [['hit one'], ['hit two'], ['hit one']]);
 	});
 
-	test('the sole Reset option counts once below a custom widget divider', () => {
+	test('moving up from the first item reveals the final item below an action header', () => {
 		controller.layout({ height: 500, width: 600 }, 0);
 		const picker = store.add(controller.createQuickPick({ useSeparators: true }));
-		picker.widget = mainWindow.document.createElement('div');
-		picker.items = [{ type: 'separator' }, { label: 'Reset to default' }];
-		picker.show();
-		const row = fixture.querySelector('.monaco-list-row.focused')!;
-		assert.deepStrictEqual({
-			position: row.getAttribute('aria-posinset'),
-			size: row.getAttribute('aria-setsize'),
-		}, { position: '1', size: '1' });
-	});
-
-	test('section navigation preserves action-header focus context', () => {
-		controller.layout({ height: 500, width: 600 }, 0);
-		const picker = store.add(controller.createQuickPick({ useSeparators: true }));
-		const first = { label: 'A1' };
-		const middle = { label: 'B1' };
-		const last = { label: 'C1' };
+		const first = { label: 'First' };
+		const last = { label: 'Last' };
 		picker.items = [
-			{ type: 'separator', label: 'A', buttons: [{ iconClass: 'codicon-add', tooltip: 'Add' }] }, first,
-			{ type: 'separator', label: 'B', buttons: [{ iconClass: 'codicon-add', tooltip: 'Add' }] }, middle,
-			{ type: 'separator', label: 'C', buttons: [{ iconClass: 'codicon-add', tooltip: 'Add' }] }, last,
+			first,
+			...Array.from({ length: 30 }, (_, index) => ({ label: `Item ${index}` })),
+			{ type: 'separator', label: 'Actions', buttons: [{ iconClass: 'codicon-add', tooltip: 'Add' }] },
+			last,
 		];
 		picker.show();
 		const list = fixture.querySelector<HTMLElement>('.quick-input-list > .monaco-list')!;
 		const tree = getRegisteredLists().find(widget => widget.getHTMLElement() === list);
 		if (!(tree instanceof ObjectTree)) {
-			throw new Error('Expected the focused Quick Input tree');
+			throw new Error('Expected the Quick Input tree');
 		}
-		const active: string[][] = [];
-		for (const [item, direction] of [
-			[middle, QuickPickFocus.NextSeparator],
-			[middle, QuickPickFocus.PreviousSeparator],
-			[first, QuickPickFocus.PreviousSeparator],
-			[last, QuickPickFocus.NextSeparator],
-		] as const) {
-			picker.activeItems = [item];
-			const header = tree.getParentElement(tree.getFocus()[0]);
-			if (!header) {
-				throw new Error('Expected an action-bearing parent header');
-			}
-			tree.setFocus([header]);
-			picker.focus(direction);
-			active.push(picker.activeItems.map(item => item.label));
+		const initiallyActive = picker.activeItems;
+
+		picker.focus(QuickPickFocus.Previous);
+
+		assert.deepStrictEqual({
+			initiallyActive,
+			active: picker.activeItems,
+			revealed: tree.getRelativeTop(tree.getFocus()[0]) !== null,
+		}, { initiallyActive: [first], active: [last], revealed: true });
+	});
+
+	test('previous section distinguishes an action section interior, first item, and header', () => {
+		controller.layout({ height: 500, width: 600 }, 0);
+		const picker = store.add(controller.createQuickPick({ useSeparators: true }));
+		const first = { label: 'A1' };
+		const second = { label: 'A2' };
+		const third = { label: 'B1' };
+		const fourth = { label: 'B2' };
+		picker.items = [
+			{ type: 'separator', label: 'A', buttons: [{ iconClass: 'codicon-add', tooltip: 'Add' }] }, first, second,
+			{ type: 'separator', label: 'B', buttons: [{ iconClass: 'codicon-add', tooltip: 'Add' }] }, third, fourth,
+		];
+		picker.show();
+		const list = fixture.querySelector<HTMLElement>('.quick-input-list > .monaco-list')!;
+		const tree = getRegisteredLists().find(widget => widget.getHTMLElement() === list);
+		if (!(tree instanceof ObjectTree)) {
+			throw new Error('Expected the Quick Input tree');
 		}
-		assert.deepStrictEqual(active, [['C1'], ['A1'], ['C1'], ['A1']]);
+		picker.activeItems = [fourth];
+		picker.focus(QuickPickFocus.PreviousSeparator);
+		const fromInterior = picker.activeItems.map(item => item.label);
+		picker.focus(QuickPickFocus.PreviousSeparator);
+		const fromFirstItem = picker.activeItems.map(item => item.label);
+		picker.activeItems = [third];
+		const header = tree.getParentElement(tree.getFocus()[0]);
+		if (!header) {
+			throw new Error('Expected an action-bearing section header');
+		}
+		tree.setFocus([header]);
+		picker.focus(QuickPickFocus.PreviousSeparator);
+		assert.deepStrictEqual({
+			fromInterior,
+			fromFirstItem,
+			fromHeader: picker.activeItems.map(item => item.label),
+		}, { fromInterior: ['B1'], fromFirstItem: ['A1'], fromHeader: ['A1'] });
 	});
 
 	test('section navigation starts at the correct boundary with no active item', () => {
@@ -718,8 +698,36 @@ suite('QuickInput', () => { // https://github.com/microsoft/vscode/issues/147543
 		]);
 	});
 
+	test('title-bar corners follow the picker frame across radius changes and keep the bottom square', () => {
+		const picker = store.add(controller.createQuickWidget());
+		picker.title = 'Change group icon';
+		picker.widget = mainWindow.document.createElement('div');
+		picker.show();
+		const frame = fixture.querySelector<HTMLElement>('.quick-input-widget')!;
+		const title = fixture.querySelector<HTMLElement>('.quick-input-titlebar')!;
+		const corners = () => {
+			const frameStyle = mainWindow.getComputedStyle(frame);
+			const titleStyle = mainWindow.getComputedStyle(title);
+			return {
+				left: titleStyle.borderTopLeftRadius === frameStyle.borderTopLeftRadius,
+				right: titleStyle.borderTopRightRadius === frameStyle.borderTopRightRadius,
+				bottomLeft: titleStyle.borderBottomLeftRadius,
+				bottomRight: titleStyle.borderBottomRightRadius,
+			};
+		};
+		const states = [];
+		for (const radius of ['12px', '20px']) {
+			fixture.style.setProperty('--vscode-cornerRadius-xLarge', radius);
+			states.push(corners());
+		}
+		assert.deepStrictEqual(states, [
+			{ left: true, right: true, bottomLeft: '0px', bottomRight: '0px' },
+			{ left: true, right: true, bottomLeft: '0px', bottomRight: '0px' },
+		]);
+	});
+
 	test('close motion requires modern UI with motion enabled', () => {
-		const clock = sinon.useFakeTimers();
+		const clock = sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
 		const quickpick = store.add(controller.createQuickPick());
 		const widget = fixture.querySelector<HTMLElement>('.quick-input-widget')!;
 		const states: { display: string; closing: boolean; inert: boolean; visible: boolean }[] = [];
@@ -833,7 +841,7 @@ suite('QuickInput', () => { // https://github.com/microsoft/vscode/issues/147543
 	});
 
 	test('reopening discards the previous close animation callbacks and timeout', () => {
-		const clock = sinon.useFakeTimers();
+		const clock = sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
 		fixture.classList.add('modern-ui', 'monaco-enable-motion');
 		const quickpick = store.add(controller.createQuickPick());
 		quickpick.show();
@@ -948,6 +956,42 @@ suite('QuickInput', () => { // https://github.com/microsoft/vscode/issues/147543
 		});
 	});
 
+	test('overlay picker follows its anchor when the anchor is resized while open', async () => {
+		fixture.style.width = '600px';
+		fixture.style.height = '400px';
+		controller.layout({ width: 600, height: 400 }, 0);
+
+		const anchor = document.createElement('div');
+		anchor.style.position = 'absolute';
+		anchor.style.left = '80px';
+		anchor.style.top = '40px';
+		anchor.style.width = '300px';
+		anchor.style.height = '26px';
+		fixture.appendChild(anchor);
+
+		const quickpick = store.add(controller.createQuickPick());
+		quickpick.anchor = anchor;
+		quickpick.anchorPosition = 'overlay';
+		quickpick.show();
+
+		const input = fixture.querySelector<HTMLElement>('.quick-input-filter .monaco-inputbox')!;
+		const initialWidth = input.getBoundingClientRect().width;
+
+		anchor.style.width = '200px';
+		let frame = 0;
+		try {
+			await raceTimeout(new Promise<void>(resolve => {
+				const check = () => input.getBoundingClientRect().width === 200 ? resolve() : frame = mainWindow.requestAnimationFrame(check);
+				check();
+			}), 2000);
+		} finally {
+			mainWindow.cancelAnimationFrame(frame);
+		}
+
+		assert.deepStrictEqual({ initialWidth, resizedWidth: input.getBoundingClientRect().width }, { initialWidth: 300, resizedWidth: 200 });
+		quickpick.hide();
+	});
+
 	test('positions an anchored picker below its anchor when requested', () => {
 		fixture.style.width = '600px';
 		fixture.style.height = '400px';
@@ -974,6 +1018,35 @@ suite('QuickInput', () => { // https://github.com/microsoft/vscode/issues/147543
 			top: anchor.getBoundingClientRect().bottom + 4,
 			anchorBottomWithGap: anchor.getBoundingClientRect().bottom + 4,
 		});
+	});
+
+	test('an anchored picker keeps its position when a rerender removes its anchor, including between pickers', () => {
+		fixture.style.cssText = 'position: fixed; top: 0; left: 0; width: 600px; height: 600px';
+		controller.layout({ width: 600, height: 600 }, 0);
+		const anchor = document.createElement('button');
+		anchor.style.cssText = 'position: absolute; left: 80px; top: 220px; width: 300px; height: 26px';
+		fixture.appendChild(anchor);
+		const preset = store.add(controller.createQuickPick());
+		preset.anchor = anchor;
+		preset.show();
+		anchor.remove();
+		preset.hide();
+
+		const picker = store.add(controller.createQuickPick());
+		picker.anchor = anchor;
+		picker.show();
+		const container = fixture.querySelector<HTMLElement>('.quick-input-widget')!;
+		const detachedRect = container.getBoundingClientRect();
+		fixture.appendChild(anchor);
+		controller.layout({ width: 600, height: 600 }, 0);
+		const attachedRect = container.getBoundingClientRect();
+		anchor.remove();
+		controller.layout({ width: 600, height: 600 }, 0);
+		const rerenderedRect = container.getBoundingClientRect();
+		assert.deepStrictEqual(
+			[detachedRect, rerenderedRect].map(rect => ({ top: rect.top, left: rect.left })),
+			[attachedRect, attachedRect].map(rect => ({ top: rect.top, left: rect.left })),
+		);
 	});
 
 	test('scoped anchors apply only to the next unanchored quick pick', async () => {
@@ -1108,11 +1181,7 @@ suite('QuickInput', () => { // https://github.com/microsoft/vscode/issues/147543
 		// Trigger a change
 		quickpick.value = 'changed';
 
-		try {
-			assert.strictEqual(value, quickpick.value);
-		} finally {
-			quickpick.dispose();
-		}
+		assert.strictEqual(value, quickpick.value);
 	});
 
 	test('keepScrollPosition - works with activeItems', async () => {
@@ -1164,6 +1233,25 @@ suite('QuickInput', () => { // https://github.com/microsoft/vscode/issues/147543
 		assert.strictEqual(quickpick.scrollTop, 0);
 	});
 
+	test('double-clicking an item toggle changes it twice without accepting the item', () => {
+		const quickpick = store.add(controller.createQuickPick());
+		const button = { iconClass: 'codicon codicon-check', tooltip: 'Toggle', toggle: { checked: false } };
+		quickpick.items = [{ label: 'item', buttons: [button] }];
+		const checkedStates: boolean[] = [];
+		let accepted = false;
+		store.add(quickpick.onDidTriggerItemButton(() => checkedStates.push(button.toggle.checked)));
+		store.add(quickpick.onDidAccept(() => accepted = true));
+		quickpick.show();
+
+		const toggle = fixture.querySelector('.quick-input-list-entry-action-bar .monaco-custom-toggle');
+		assert.ok(toggle);
+		toggle.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 }));
+		toggle.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 2 }));
+		toggle.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, detail: 2 }));
+		assert.deepStrictEqual(checkedStates, [true, false]);
+		assert.strictEqual(accepted, false);
+	});
+
 	test('selectedItems - verify previous selectedItems does not hang over to next set of items', async () => {
 		const quickpick = store.add(controller.createQuickPick());
 		quickpick.items = [{ label: 'step 1' }];
@@ -1186,6 +1274,324 @@ suite('QuickInput', () => { // https://github.com/microsoft/vscode/issues/147543
 		// Since we don't select any items, the selected items should be empty
 		assert.strictEqual(quickpick.selectedItems.length, 0);
 	});
+
+	for (const disposePrevious of [false, true]) {
+		test(`clears recycled aria-checked between distinct quick picks (dispose previous: ${disposePrevious})`, () => {
+			controller.layout({ height: 400, width: 600 }, 0);
+			const multi = store.add(controller.createQuickPick());
+			multi.canSelectMany = true;
+			multi.items = [{ label: 'checked' }, { label: 'unchecked' }];
+			multi.show();
+			multi.selectedItems = [multi.items[0]];
+			const previousRows = Array.from(fixture.querySelectorAll<HTMLElement>('.quick-input-list .monaco-list-row'));
+			const previousStates = previousRows.map(row => ({
+				role: row.getAttribute('role'),
+				checked: row.getAttribute('aria-checked')
+			}));
+			if (disposePrevious) {
+				multi.dispose();
+			}
+
+			const single = store.add(controller.createQuickPick());
+			single.items = [{ label: 'first option' }, { label: 'second option' }];
+			single.show();
+			const states = Array.from(fixture.querySelectorAll<HTMLElement>('.quick-input-list .monaco-list-row'), row => ({
+				reused: previousRows.includes(row),
+				role: row.getAttribute('role'),
+				checked: row.getAttribute('aria-checked'),
+				checkboxes: row.querySelectorAll('input[type=checkbox]').length
+			}));
+			single.activeItems = [single.items[1]];
+			controller.accept();
+
+			assert.deepStrictEqual({ previousStates, states, selected: single.selectedItems }, {
+				previousStates: [
+					{ role: 'checkbox', checked: 'true' },
+					{ role: 'checkbox', checked: 'false' }
+				],
+				states: [
+					{ reused: true, role: 'option', checked: null, checkboxes: 0 },
+					{ reused: true, role: 'option', checked: null, checkboxes: 0 }
+				],
+				selected: [single.items[1]]
+			});
+		});
+	}
+
+	test('canSelectMany - enables checkboxes for already visible items #209132', async () => {
+		controller.layout({ height: 500, width: 600 }, 0);
+		const quickpick = store.add(controller.createQuickPick());
+		const items = [{ label: 'first' }, { label: 'second' }];
+		quickpick.items = items;
+		quickpick.show();
+		quickpick.canSelectMany = true;
+		quickpick.selectedItems = [items[0]];
+
+		let accepted: readonly IQuickPickItem[] = [];
+		store.add(quickpick.onDidAccept(() => accepted = quickpick.selectedItems));
+		const rows = Array.from(fixture.querySelectorAll<HTMLElement>('.quick-input-list .monaco-list-row'));
+		rows[1].querySelector<HTMLElement>('.quick-input-list-label')!.click();
+		await controller.accept();
+
+		assert.deepStrictEqual({
+			roles: rows.map(row => row.getAttribute('role')),
+			checked: rows.map(row => row.getAttribute('aria-checked')),
+			checkboxes: rows.map(row => !!row.querySelector('.monaco-checkbox')),
+			accepted: accepted.map(item => item.label),
+		}, {
+			roles: ['checkbox', 'checkbox'],
+			checked: ['true', 'true'],
+			checkboxes: [true, true],
+			accepted: ['first', 'second'],
+		});
+	});
+
+	test('canSelectMany - removes checkboxes from already visible items', () => {
+		controller.layout({ height: 500, width: 600 }, 0);
+		const quickpick = store.add(controller.createQuickPick());
+		const items = [{ label: 'first' }, { label: 'second' }];
+		quickpick.canSelectMany = true;
+		quickpick.items = items;
+		quickpick.show();
+		quickpick.selectedItems = [items[0]];
+		quickpick.canSelectMany = false;
+
+		let accepted: readonly IQuickPickItem[] = [];
+		store.add(quickpick.onDidAccept(() => accepted = quickpick.selectedItems));
+		const rows = Array.from(fixture.querySelectorAll<HTMLElement>('.quick-input-list .monaco-list-row'));
+		rows[1].querySelector<HTMLElement>('.quick-input-list-label')!.click();
+
+		assert.deepStrictEqual({
+			roles: rows.map(row => row.getAttribute('role')),
+			checkboxes: rows.map(row => !!row.querySelector('.monaco-checkbox')),
+			accepted: accepted.map(item => item.label),
+		}, {
+			roles: ['option', 'option'],
+			checkboxes: [false, false],
+			accepted: ['second'],
+		});
+	});
+
+	for (const modes of [[true, false], [false, true], [true, false, true]]) {
+		for (const value of ['', 'needle']) {
+			test(`canSelectMany - preserves state during ${modes.join(' -> ')} with filter "${value}"`, async () => {
+				controller.layout({ height: 500, width: 600 }, 0);
+				const quickpick = store.add(controller.createQuickPick());
+				const items = [{ label: 'first needle' }, { label: 'second needle' }, { label: 'other' }];
+				quickpick.canSelectMany = modes[0];
+				quickpick.items = items;
+				quickpick.value = value;
+				quickpick.show();
+				quickpick.activeItems = [items[1]];
+				if (modes[0]) {
+					quickpick.selectedItems = [items[1]];
+				}
+
+				let activeChanges = 0;
+				let selectionChanges = 0;
+				const accepted: string[][] = [];
+				store.add(quickpick.onDidChangeActive(() => activeChanges++));
+				store.add(quickpick.onDidChangeSelection(() => selectionChanges++));
+				store.add(quickpick.onDidAccept(() => accepted.push(quickpick.selectedItems.map(item => item.label))));
+
+				for (const mode of modes.slice(1)) {
+					quickpick.canSelectMany = mode;
+				}
+
+				const stateBeforeAccept = {
+					active: quickpick.activeItems.map(item => item.label),
+					selected: quickpick.selectedItems.map(item => item.label),
+					focused: fixture.querySelector('.quick-input-list .monaco-list-row.focused .quick-input-list-label')?.textContent,
+					checked: fixture.querySelectorAll('.quick-input-list .monaco-checkbox[aria-checked="true"]').length,
+					value: quickpick.value,
+					activeChanges,
+					selectionChanges,
+					accepts: accepted.length,
+				};
+				await controller.accept();
+
+				assert.deepStrictEqual({ stateBeforeAccept, accepted }, {
+					stateBeforeAccept: {
+						active: ['second needle'],
+						selected: modes[0] ? ['second needle'] : [],
+						focused: 'second needle',
+						checked: modes[0] && modes[modes.length - 1] ? 1 : 0,
+						value,
+						activeChanges: 0,
+						selectionChanges: 0,
+						accepts: 0,
+					},
+					accepted: modes[modes.length - 1] && !modes[0] ? [[]] : [['second needle']],
+				});
+			});
+		}
+	}
+
+	for (const itemActivation of [ItemActivation.NONE, ItemActivation.SECOND, ItemActivation.LAST]) {
+		for (const modes of [[true, false], [false, true], [true, false, true]]) {
+			test(`canSelectMany - preserves pending ${ItemActivation[itemActivation]} activation during ${modes.join(' -> ')}`, () => {
+				controller.layout({ height: 500, width: 600 }, 0);
+				const quickpick = store.add(controller.createQuickPick());
+				const initial = { label: 'initial' };
+				const items = [{ label: 'first' }, { label: 'second' }, { label: 'last' }];
+				const expectedActive = itemActivation === ItemActivation.NONE ? [] : [items[itemActivation === ItemActivation.SECOND ? 1 : 2]];
+				quickpick.canSelectMany = modes[0];
+				quickpick.items = [initial];
+				quickpick.show();
+				quickpick.activeItems = [initial];
+				quickpick.itemActivation = itemActivation;
+
+				for (const mode of modes.slice(1)) {
+					quickpick.canSelectMany = mode;
+				}
+				const beforeItems = { active: quickpick.activeItems, itemActivation: quickpick.itemActivation };
+				quickpick.items = items;
+				const afterItems = {
+					active: quickpick.activeItems,
+					focused: fixture.querySelector('.quick-input-list .monaco-list-row.focused .quick-input-list-label')?.textContent,
+				};
+				quickpick.items = items;
+
+				assert.deepStrictEqual({ beforeItems, afterItems, nextActive: quickpick.activeItems }, {
+					beforeItems: { active: [initial], itemActivation },
+					afterItems: { active: expectedActive, focused: expectedActive[0]?.label },
+					nextActive: modes[modes.length - 1] ? [] : [items[0]],
+				});
+			});
+		}
+
+		for (const initiallyHidden of [false, true]) {
+			test(`canSelectMany - preserves pending ${ItemActivation[itemActivation]} activation before async items (hidden: ${initiallyHidden})`, async () => {
+				controller.layout({ height: 500, width: 600 }, 0);
+				const quickpick = store.add(controller.createQuickPick());
+				const items = [{ label: 'first' }, { label: 'second' }, { label: 'last' }];
+				const expectedActive = itemActivation === ItemActivation.NONE ? [] : [items[itemActivation === ItemActivation.SECOND ? 1 : 2]];
+				const pendingItems = new DeferredPromise<IQuickPickItem[]>();
+				const populated = pendingItems.p.then(items => { quickpick.items = items; });
+				quickpick.itemActivation = itemActivation;
+				if (!initiallyHidden) {
+					quickpick.show();
+				}
+				quickpick.canSelectMany = true;
+				quickpick.canSelectMany = false;
+				quickpick.show();
+				const activationBeforeItems = quickpick.itemActivation;
+
+				await pendingItems.complete(items);
+				await populated;
+				const afterItems = {
+					active: quickpick.activeItems,
+					focused: fixture.querySelector('.quick-input-list .monaco-list-row.focused .quick-input-list-label')?.textContent,
+				};
+				quickpick.items = items;
+
+				assert.deepStrictEqual({ activationBeforeItems, afterItems, nextActive: quickpick.activeItems }, {
+					activationBeforeItems: itemActivation,
+					afterItems: { active: expectedActive, focused: expectedActive[0]?.label },
+					nextActive: [items[0]],
+				});
+			});
+		}
+
+		test(`canSelectMany - applies pending ${ItemActivation[itemActivation]} activation to items assigned before showing`, () => {
+			controller.layout({ height: 500, width: 600 }, 0);
+			const quickpick = store.add(controller.createQuickPick());
+			const items = [{ label: 'first' }, { label: 'second' }, { label: 'last' }];
+			const expectedActive = itemActivation === ItemActivation.NONE ? [] : [items[itemActivation === ItemActivation.SECOND ? 1 : 2]];
+			quickpick.itemActivation = itemActivation;
+			quickpick.items = items;
+			quickpick.canSelectMany = true;
+			quickpick.canSelectMany = false;
+			quickpick.show();
+			const afterItems = {
+				active: quickpick.activeItems,
+				focused: fixture.querySelector('.quick-input-list .monaco-list-row.focused .quick-input-list-label')?.textContent,
+			};
+			quickpick.items = items;
+
+			assert.deepStrictEqual({ afterItems, nextActive: quickpick.activeItems }, {
+				afterItems: { active: expectedActive, focused: expectedActive[0]?.label },
+				nextActive: [items[0]],
+			});
+		});
+	}
+
+	for (const canSelectMany of [false, true]) {
+		test(`canSelectMany - retains default focus when configured before showing (${canSelectMany})`, () => {
+			const quickpick = store.add(controller.createQuickPick());
+			const items = [{ label: 'first' }, { label: 'second' }];
+			quickpick.items = items;
+			quickpick.canSelectMany = !canSelectMany;
+			quickpick.canSelectMany = canSelectMany;
+			quickpick.show();
+
+			assert.deepStrictEqual({
+				active: quickpick.activeItems,
+				selected: quickpick.selectedItems,
+			}, {
+				active: canSelectMany ? [] : [items[0]],
+				selected: [],
+			});
+		});
+	}
+
+	test('canSelectMany - confirms explicit state configured before showing', () => {
+		const quickpick = store.add(controller.createQuickPick());
+		const items = [{ label: 'first' }, { label: 'second' }];
+		const activeChanges: IQuickPickItem[][] = [];
+		const selectionChanges: IQuickPickItem[][] = [];
+		let accepts = 0;
+		store.add(quickpick.onDidChangeActive(active => activeChanges.push(active)));
+		store.add(quickpick.onDidChangeSelection(selected => selectionChanges.push(selected)));
+		store.add(quickpick.onDidAccept(() => accepts++));
+		quickpick.items = items;
+		quickpick.activeItems = [items[1]];
+		quickpick.selectedItems = [items[1]];
+		quickpick.canSelectMany = true;
+		quickpick.show();
+
+		assert.deepStrictEqual({
+			active: quickpick.activeItems,
+			selected: quickpick.selectedItems,
+			activeChanges,
+			selectionChanges,
+			accepts,
+		}, {
+			active: [items[1]],
+			selected: [items[1]],
+			activeChanges: [[items[1]]],
+			selectionChanges: [[items[1]]],
+			accepts: 0,
+		});
+	});
+
+	for (const canSelectMany of [false, true]) {
+		test(`canSelectMany - assigning the current mode does not rebuild (${canSelectMany})`, () => {
+			const quickpick = store.add(controller.createQuickPick());
+			const items = [{ label: 'first' }, { label: 'second' }];
+			quickpick.canSelectMany = canSelectMany;
+			quickpick.items = items;
+			quickpick.show();
+			quickpick.activeItems = [items[1]];
+			if (canSelectMany) {
+				quickpick.selectedItems = [items[1]];
+			}
+			const observer = new mainWindow.MutationObserver(() => { });
+			store.add(toDisposable(() => observer.disconnect()));
+			observer.observe(fixture.querySelector('.quick-input-list')!, { childList: true, subtree: true });
+			quickpick.canSelectMany = canSelectMany;
+
+			assert.deepStrictEqual({
+				active: quickpick.activeItems,
+				selected: quickpick.selectedItems,
+				mutations: observer.takeRecords().length,
+			}, {
+				active: [items[1]],
+				selected: canSelectMany ? [items[1]] : [],
+				mutations: 0,
+			});
+		});
+	}
 
 	test('activeItems - verify onDidChangeActive is triggered after setting items', async () => {
 		const quickpick = store.add(controller.createQuickPick());
@@ -1252,5 +1658,470 @@ suite('QuickInput', () => { // https://github.com/microsoft/vscode/issues/147543
 		assert.strictEqual(isKeyModified({ ctrlCmd: false, alt: true, shift: false }), true);
 		assert.strictEqual(isKeyModified({ ctrlCmd: false, alt: false, shift: true }), true);
 		assert.strictEqual(isKeyModified({ ctrlCmd: true, alt: true, shift: true }), true);
+	});
+});
+
+suite('QuickInput item hover layout', () => {
+	const store = ensureNoDisposablesAreLeakedInTestSuite();
+	let controller: QuickInputController;
+	let hoverService: HoverService;
+	let fixture: HTMLElement;
+	let showHoverResult: 'hover' | 'undefined';
+	// Whether the picker stays open when focus leaves it
+	let ignoreFocusOut: boolean;
+	// Where focus returns to when the picker hides without a previously focused element to restore
+	let returnFocusTarget: HTMLElement | undefined;
+	// Quick inputs are disposed (and hidden) before the controller that shows them
+	let inputs: DisposableStore;
+
+	setup(() => {
+		// Modern UI with motion and without frosted glass, where the entrance animation of the
+		// widget makes it a containing block for fixed-position descendants
+		fixture = document.createElement('div');
+		fixture.classList.add('modern-ui', 'monaco-enable-motion');
+		Object.assign(fixture.style, { position: 'fixed', top: '0', left: '0', width: '800px', height: '600px' });
+		mainWindow.document.body.appendChild(fixture);
+		store.add(toDisposable(() => fixture.remove()));
+
+		const instantiationService = store.add(new TestInstantiationService());
+		instantiationService.stub(IThemeService, new TestThemeService());
+		instantiationService.stub(IConfigurationService, new TestConfigurationService());
+		instantiationService.stub(IAccessibilityService, new TestAccessibilityService());
+		instantiationService.stub(IListService, store.add(new ListService()));
+		instantiationService.stub(ILayoutService, {
+			_serviceBrand: undefined,
+			activeContainer: fixture,
+			onDidLayoutContainer: Event.None,
+			getContainer: () => fixture,
+		});
+		instantiationService.stub(IContextViewService, store.add(instantiationService.createInstance(ContextViewService)));
+		instantiationService.stub(IContextKeyService, store.add(instantiationService.createInstance(ContextKeyService)));
+		instantiationService.stub(IContextMenuService, { onDidShowContextMenu: Event.None });
+		instantiationService.stub(IKeybindingService, {
+			mightProducePrintableCharacter() { return false; },
+			softDispatch() { return NoMatchingKb; },
+			lookupKeybinding() { return undefined; },
+			resolveKeyboardEvent() {
+				return {
+					getLabel() { return ''; },
+					getAriaLabel() { return ''; },
+					getElectronGlobalShortcutAccelerator() { return null; },
+					getElectronMenuAccelerator() { return null; },
+					getUserSettingsLabel() { return null; },
+					isWYSIWYG() { return false; },
+					hasMultipleChords() { return false; },
+					getDispatchChords() { return [null]; },
+					getSingleModifierDispatchChords() { return []; },
+					getChords() { return []; }
+				};
+			},
+		});
+		// Link-producing stub of the markdown renderer, so that markdown tooltips contain a focusable link
+		instantiationService.stub(IMarkdownRendererService, {
+			render(markdown: IMarkdownString) {
+				const element = document.createElement('div');
+				const link = document.createElement('a');
+				link.href = '#';
+				link.textContent = markdown.value;
+				element.appendChild(link);
+				return { element, dispose() { } };
+			},
+			setDefaultCodeBlockRenderer() { }
+		});
+		hoverService = store.add(instantiationService.createInstance(HoverService));
+
+		inputs = store.add(new DisposableStore());
+		showHoverResult = 'hover';
+		ignoreFocusOut = true;
+		returnFocusTarget = undefined;
+		controller = store.add(instantiationService.createInstance(QuickInputController, {
+			container: fixture,
+			idPrefix: 'testQuickInputHover',
+			ignoreFocusOut() { return ignoreFocusOut; },
+			returnFocus() { returnFocusTarget?.focus(); },
+			backKeybindingLabel() { return undefined; },
+			setContextKey() { return undefined; },
+			linkOpenerDelegate() { },
+			hoverDelegate: {
+				showHover(options, focus) {
+					return showHoverResult === 'hover' ? hoverService.showInstantHover(options, focus) : undefined;
+				},
+				delay: 0
+			},
+			styles: testQuickInputStyles
+		}));
+		controller.layout({ height: 600, width: 800 }, 0);
+	});
+
+	teardown(() => {
+		hoverService.hideHover(true);
+	});
+
+	function widget(): HTMLElement {
+		const element = fixture.querySelector<HTMLElement>('.quick-input-widget');
+		assert.ok(element);
+		return element;
+	}
+
+	async function showPicker(labels: string[], tooltip: (label: string) => string | IMarkdownString = label => `Tooltip of ${label}`): Promise<IQuickPick<IQuickPickItem>> {
+		const picker = inputs.add(controller.createQuickPick<IQuickPickItem>());
+		picker.items = labels.map(label => ({ label, tooltip: tooltip(label) }));
+		picker.show();
+		const container = widget();
+		// Stands in for `.modern-ui .quick-input-widget { overflow: hidden }` (roundedCorners.css),
+		// which lives in the workbench layer
+		container.style.overflow = 'hidden';
+		// Stylesheets of the test runner load asynchronously
+		const loaded = await raceTimeout(new Promise<boolean>(resolve => {
+			const check = () => mainWindow.getComputedStyle(container).position === 'absolute' ? resolve(true) : setTimeout(check, 10);
+			check();
+		}), 2000);
+		assert.ok(loaded, 'quickInput.css should be loaded');
+		return picker;
+	}
+
+	function runningOpenAnimations(): number {
+		return widget().getAnimations().filter(a => a instanceof CSSAnimation && a.animationName === 'quick-input-widget-open' && a.playState === 'running').length;
+	}
+
+	async function settle(): Promise<void> {
+		await raceTimeout(new Promise<void>(resolve => {
+			const check = () => runningOpenAnimations() === 0 ? resolve() : setTimeout(check, 10);
+			check();
+		}), 1000);
+	}
+
+	/**
+	 * Geometry of the shown item hover relative to the focused row, rounded to whole pixels.
+	 */
+	function hoverGeometry() {
+		const row = fixture.querySelector<HTMLElement>('.quick-input-list .monaco-list-row.focused');
+		const hover = fixture.querySelector<HTMLElement>('.workbench-hover');
+		const pointer = fixture.querySelector<HTMLElement>('.workbench-hover-pointer');
+		if (!row || !hover || !pointer) {
+			return { shown: false };
+		}
+		const rowRect = row.getBoundingClientRect();
+		const hoverRect = hover.getBoundingClientRect();
+		const pointerRect = pointer.getBoundingClientRect();
+		const hit = mainWindow.document.elementFromPoint(hoverRect.left + hoverRect.width / 2, hoverRect.top + hoverRect.height / 2);
+		return {
+			shown: true,
+			besideRow: Math.abs(hoverRect.left - (rowRect.right + 3)) <= 1,
+			// The pointer element anchors a 6px caret drawn by its `:after`, centred 3px below its top
+			pointerOnRow: Math.abs((pointerRect.top + 3) - (rowRect.top + rowRect.height / 2)) <= 1,
+			visible: !!hit && hover.contains(hit),
+			notCollapsed: hover.scrollWidth <= hover.clientWidth + 1,
+		};
+	}
+
+	const expectedGeometry = { shown: true, besideRow: true, pointerOnRow: true, visible: true, notCollapsed: true };
+
+	test('shows the item hover beside its row during and after the entrance animation', async () => {
+		await showPicker(['first']);
+		controller.toggleHover();
+		const duringAnimation = hoverGeometry();
+		controller.toggleHover();
+
+		await settle();
+		controller.toggleHover();
+		const afterAnimation = hoverGeometry();
+
+		assert.deepStrictEqual({ duringAnimation, afterAnimation }, { duringAnimation: expectedGeometry, afterAnimation: expectedGeometry });
+	});
+
+	test('does not replay the entrance animation when item hovers are hidden, replaced, fail to show or lose their items', async () => {
+		const picker = await showPicker(['first', 'second']);
+		const states: { step: string; replaying: boolean; geometry?: ReturnType<typeof hoverGeometry>; hoverShown?: boolean }[] = [];
+		const record = (step: string, geometry = true) => states.push({ step, replaying: runningOpenAnimations() > 0, ...(geometry ? { geometry: hoverGeometry() } : {}) });
+
+		controller.toggleHover();
+		controller.toggleHover();
+		record('toggled off', false);
+		controller.toggleHover();
+		record('toggled on');
+
+		picker.activeItems = [picker.items[1] as IQuickPickItem];
+		record('replaced by next row');
+
+		hoverService.hideHover(true);
+		record('hidden externally', false);
+
+		showHoverResult = 'undefined';
+		controller.toggleHover();
+		controller.toggleHover();
+		record('failed to show', false);
+
+		showHoverResult = 'hover';
+		controller.toggleHover();
+		record('shown before removal');
+		picker.items = [];
+		states.push({ step: 'items removed while shown', replaying: runningOpenAnimations() > 0, hoverShown: !!fixture.querySelector('.workbench-hover') });
+		picker.items = [{ label: 'third', tooltip: 'Tooltip of third' }];
+		controller.toggleHover();
+		record('reopened for new items');
+
+		assert.deepStrictEqual(states, [
+			{ step: 'toggled off', replaying: false },
+			{ step: 'toggled on', replaying: false, geometry: expectedGeometry },
+			{ step: 'replaced by next row', replaying: false, geometry: expectedGeometry },
+			{ step: 'hidden externally', replaying: false },
+			{ step: 'failed to show', replaying: false },
+			{ step: 'shown before removal', replaying: false, geometry: expectedGeometry },
+			{ step: 'items removed while shown', replaying: false, hoverShown: false },
+			{ step: 'reopened for new items', replaying: false, geometry: expectedGeometry },
+		]);
+	});
+
+	test('renders the item hover in a viewport-sized host inside the list that only the hover receives pointer events in', async () => {
+		await showPicker(['first']);
+		await settle();
+		controller.toggleHover();
+
+		const hover = fixture.querySelector<HTMLElement>('.workbench-hover');
+		const contextView = hover?.closest<HTMLElement>('.context-view');
+		const host = contextView?.parentElement;
+		assert.ok(hover && contextView && host);
+		const hostRect = host.getBoundingClientRect();
+		const contextViewStyle = mainWindow.getComputedStyle(contextView);
+		const hostStyle = mainWindow.getComputedStyle(host);
+
+		assert.deepStrictEqual({
+			hostClass: host.classList.contains('quick-input-list-hover-host'),
+			hostInList: !!host.parentElement?.classList.contains('quick-input-list'),
+			hostCoversViewport: hostRect.left === 0 && hostRect.top === 0 && hostRect.width === mainWindow.innerWidth && hostRect.height === mainWindow.innerHeight,
+			hostPointerEvents: hostStyle.pointerEvents,
+			contextViewPosition: contextViewStyle.position,
+			contextViewFixedClass: contextView.classList.contains('fixed'),
+			contextViewPointerEvents: contextViewStyle.pointerEvents,
+		}, {
+			hostClass: true,
+			hostInList: true,
+			hostCoversViewport: true,
+			hostPointerEvents: 'none',
+			contextViewPosition: 'absolute',
+			contextViewFixedClass: false,
+			contextViewPointerEvents: 'auto',
+		});
+	});
+
+	test('keeps the item hover above positioned list contents such as sticky headers and the scrollbar', async () => {
+		await showPicker(['first']);
+		await settle();
+		controller.toggleHover();
+		const hover = fixture.querySelector<HTMLElement>('.workbench-hover');
+		const list = fixture.querySelector<HTMLElement>('.quick-input-list');
+		assert.ok(hover && list);
+
+		// Stands in for the list's sticky headers (z-index: 13) and scrollbar (z-index: 14) overlapping the hover
+		const rect = hover.getBoundingClientRect();
+		const overlay = append(list, $('div'));
+		Object.assign(overlay.style, { position: 'fixed', zIndex: '14', left: `${rect.left}px`, top: `${rect.top}px`, width: `${rect.width}px`, height: `${rect.height}px` });
+		const hit = mainWindow.document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
+		overlay.remove();
+
+		assert.strictEqual(!!hit && hover.contains(hit), true);
+	});
+
+	test('dismisses the item hover when the picker moves and keeps it when relaid out in place', async () => {
+		await showPicker(['first']);
+		await settle();
+		controller.toggleHover();
+		const shown = hoverGeometry();
+
+		controller.layout({ height: 600, width: 800 }, 0);
+		const relaidOutInPlace = hoverGeometry();
+
+		// A different size re-centres the picker, which a viewport-positioned hover would not follow
+		controller.layout({ height: 600, width: 700 }, 0);
+		const afterMove = hoverGeometry();
+
+		controller.toggleHover();
+		const reopened = hoverGeometry();
+
+		assert.deepStrictEqual({ shown, relaidOutInPlace, afterMove, reopened }, {
+			shown: expectedGeometry,
+			relaidOutInPlace: expectedGeometry,
+			afterMove: { shown: false },
+			reopened: expectedGeometry,
+		});
+	});
+
+	test('returns focus to where it was when the picker moves while the item hover has focus', async () => {
+		await showPicker(['first']);
+		await settle();
+		const focusedBeforeHover = mainWindow.document.activeElement;
+		controller.toggleHover();
+		const hover = fixture.querySelector<HTMLElement>('.monaco-hover');
+		assert.ok(hover);
+		hover.focus();
+		const hoverFocused = mainWindow.document.activeElement === hover;
+
+		controller.layout({ height: 600, width: 700 }, 0);
+
+		assert.deepStrictEqual({
+			focusedBeforeHoverInPicker: !!focusedBeforeHover && widget().contains(focusedBeforeHover),
+			hoverFocused,
+			hoverShown: !!fixture.querySelector('.workbench-hover'),
+			focusReturned: mainWindow.document.activeElement === focusedBeforeHover,
+		}, { focusedBeforeHoverInPicker: true, hoverFocused: true, hoverShown: false, focusReturned: true });
+	});
+
+	function pressEscape(target: HTMLElement, shiftKey = false): void {
+		target.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', keyCode: 27, shiftKey, bubbles: true, cancelable: true }));
+	}
+
+	/**
+	 * Focuses an element outside of the picker, as an editor would be, and shows the picker
+	 * from there with the hover of its first item. Escape hides the picker the way the
+	 * `quickInput.hide` keybinding does: in the same dispatch, after the hover handled it.
+	 */
+	async function showPickerFromOutside(): Promise<{ outside: HTMLElement; hidden: () => boolean }> {
+		ignoreFocusOut = false;
+		const outside = append(fixture, $('input'));
+		outside.focus();
+		// The test window may not have focus, in which case focus events carry no related target
+		// for the picker to remember, so it returns focus the way the workbench would
+		returnFocusTarget = outside;
+		const picker = await showPicker(['first'], label => new MarkdownString(`[Link of ${label}](https://example.com)`));
+		await settle();
+		let hidden = false;
+		inputs.add(picker.onDidHide(() => hidden = true));
+		// Stands in for the keybinding dispatcher, which the stubbed keybinding service does not provide
+		inputs.add(addDisposableListener(mainWindow, EventType.KEY_DOWN, e => {
+			if (e.key === 'Escape') {
+				controller.currentQuickInput?.hide();
+			}
+		}));
+		controller.toggleHover();
+		return { outside, hidden: () => hidden };
+	}
+
+	async function pressEscapeOn(target: HTMLElement, outside: HTMLElement, hidden: () => boolean) {
+		target.focus();
+		const targetFocused = mainWindow.document.activeElement === target;
+		pressEscape(target);
+		// The focus tracker of the picker reports blur asynchronously
+		await timeout(50);
+		return {
+			targetFocused,
+			hoverShown: !!fixture.querySelector('.workbench-hover'),
+			pickerHidden: hidden(),
+			focusRestored: mainWindow.document.activeElement === outside,
+		};
+	}
+
+	const escapeDismissedPicker = { targetFocused: true, hoverShown: false, pickerHidden: true, focusRestored: true };
+
+	test('closes the picker and restores focus when Escape is pressed on a link in the item hover', async () => {
+		const { outside, hidden } = await showPickerFromOutside();
+		const link = fixture.querySelector<HTMLElement>('.workbench-hover a');
+		assert.ok(link);
+		assert.deepStrictEqual(await pressEscapeOn(link, outside, hidden), escapeDismissedPicker);
+	});
+
+	test('closes the picker and restores focus when Escape is pressed on the item hover itself', async () => {
+		const { outside, hidden } = await showPickerFromOutside();
+		const hover = fixture.querySelector<HTMLElement>('.monaco-hover');
+		assert.ok(hover);
+		assert.deepStrictEqual(await pressEscapeOn(hover, outside, hidden), escapeDismissedPicker);
+	});
+
+	test('closes the picker and restores focus when Escape is pressed in the picker input while the item hover is shown', async () => {
+		const { outside, hidden } = await showPickerFromOutside();
+		const input = widget().querySelector<HTMLElement>('.quick-input-box input');
+		assert.ok(input);
+		// The hover is not dismissed by Escape here, but hidden along with the picker that contains it
+		const { targetFocused, pickerHidden, focusRestored } = await pressEscapeOn(input, outside, hidden);
+		assert.deepStrictEqual({ targetFocused, pickerHidden, focusRestored }, { targetFocused: true, pickerHidden: true, focusRestored: true });
+	});
+
+	test('keeps focus on a link in the item hover when Shift+Escape is pressed', async () => {
+		ignoreFocusOut = false;
+		await showPicker(['first'], label => new MarkdownString(`[Link of ${label}](https://example.com)`));
+		await settle();
+		controller.toggleHover();
+		const link = fixture.querySelector<HTMLElement>('.workbench-hover a');
+		assert.ok(link);
+		link.focus();
+
+		pressEscape(link, true);
+		await timeout(50);
+
+		assert.deepStrictEqual({
+			hoverShown: !!fixture.querySelector('.workbench-hover'),
+			linkFocused: mainWindow.document.activeElement === link,
+		}, { hoverShown: true, linkFocused: true });
+	});
+
+	test('focuses the list when Escape is pressed in the item hover after the previously focused element was removed', async () => {
+		ignoreFocusOut = false;
+		const picker = await showPicker(['first'], label => new MarkdownString(`[Link of ${label}](https://example.com)`));
+		await settle();
+		let hidden = false;
+		inputs.add(picker.onDidHide(() => hidden = true));
+		// Focused when the hover is shown, so focus would return to it
+		const transient = append(widget(), $('button'));
+		transient.focus();
+		controller.toggleHover();
+		const link = fixture.querySelector<HTMLElement>('.workbench-hover a');
+		assert.ok(link);
+		link.focus();
+		transient.remove();
+		const beforeEscape = { linkFocused: mainWindow.document.activeElement === link, transientConnected: transient.isConnected };
+
+		pressEscape(link);
+		await timeout(50);
+
+		const list = fixture.querySelector<HTMLElement>('.quick-input-list');
+		assert.ok(list);
+		assert.deepStrictEqual({
+			beforeEscape,
+			hoverShown: !!fixture.querySelector('.workbench-hover'),
+			focusInList: list.contains(mainWindow.document.activeElement),
+			pickerHidden: hidden,
+		}, {
+			beforeEscape: { linkFocused: true, transientConnected: false },
+			hoverShown: false,
+			focusInList: true,
+			pickerHidden: false,
+		});
+	});
+
+	test('keeps the widget settled when a visible picker is replaced and animates a new show', async () => {
+		await showPicker(['first']);
+		await settle();
+
+		const pickerB = inputs.add(controller.createQuickPick<IQuickPickItem>());
+		pickerB.items = [{ label: 'second', tooltip: 'Tooltip of second' }];
+		pickerB.show();
+		const replacedByPicker = runningOpenAnimations() > 0;
+		controller.toggleHover();
+		const geometryAfterReplacement = hoverGeometry();
+		controller.toggleHover();
+
+		const inputBox = inputs.add(controller.createInputBox());
+		inputBox.show();
+		const replacedByInputBox = runningOpenAnimations() > 0;
+
+		inputBox.hide();
+		// The settled marker must not suppress the close animation
+		const animatesClose = widget().getAnimations().some(a => a instanceof CSSAnimation && a.animationName === 'quick-input-widget-close');
+		await raceTimeout(new Promise<void>(resolve => {
+			const check = () => widget().style.display === 'none' ? resolve() : setTimeout(check, 10);
+			check();
+		}), 1000);
+		const pickerC = inputs.add(controller.createQuickPick<IQuickPickItem>());
+		pickerC.items = [{ label: 'third' }];
+		pickerC.show();
+		const animatesNewShow = runningOpenAnimations() > 0;
+
+		assert.deepStrictEqual({ replacedByPicker, geometryAfterReplacement, replacedByInputBox, animatesClose, animatesNewShow }, {
+			replacedByPicker: false,
+			geometryAfterReplacement: expectedGeometry,
+			replacedByInputBox: false,
+			animatesClose: true,
+			animatesNewShow: true,
+		});
 	});
 });

@@ -10,10 +10,11 @@ import { DisposableStore } from '../../../../base/common/lifecycle.js';
 import { URI } from '../../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import { buildAnnotationsUri } from '../../common/annotationsUri.js';
-import { ActionType, type ActionEnvelope, type ChatTurnStartedAction, type ClientChangesetAction } from '../../common/state/sessionActions.js';
+import { ActionType, ModelResponseActionType, type ActionEnvelope, type ChatTurnStartedAction, type ClientChangesetAction } from '../../common/state/sessionActions.js';
+import { chatToolCallStart, chatTurnComplete, chatTurnStarted } from './chatActionBuilders.js';
 import { AutomationOperation, AutomationRunOriginKind, AutomationRunStatus, ChangesetStatus, ChatInteractivity, MessageKind, ResponsePartKind, SessionLifecycle, SessionStatus, TerminalClaimKind, TerminalLifecycleStatus, TurnState, type AnnotationsState, type AutomationRunState, type AutomationState, type ChangesetState, type ErrorInfo, type RootState, type SessionState, type SessionSummary, type TerminalState, type Turn } from '../../common/state/protocol/state.js';
-import { AUTOMATION_CATALOG_URI, buildChatUri, buildDefaultChatUri, createChatState, createDefaultChatSummary, getTurnError, ROOT_STATE_URI, StateComponents, type ChatState } from '../../common/state/sessionState.js';
-import { AgentSubscriptionManager, AutomationCatalogSubscription, AutomationRunSubscription, CanvasStateSubscription, ChangesetStateSubscription, ChatStateSubscription, isActionEnvelopeRelevantToSubscriptionUris, RootStateSubscription, SessionStateSubscription, TerminalStateSubscription } from '../../common/state/agentSubscription.js';
+import { AUTOMATION_CATALOG_URI, buildChatUri, buildDefaultChatUri, createChatState, createDefaultChatSummary, getTurnError, ModelResponseLifecycleStatus, ModelStopReason, ROOT_STATE_URI, StateComponents, type ChatState } from '../../common/state/sessionState.js';
+import { AgentSubscriptionManager, AutomationCatalogSubscription, AutomationRunSubscription, CanvasStateSubscription, ChangesetStateSubscription, ChatStateSubscription, isActionEnvelopeRelevantToSubscriptionUris, ModelResponseStateSubscription, RootStateSubscription, SessionStateSubscription, TerminalStateSubscription } from '../../common/state/agentSubscription.js';
 import type { CanvasState } from '../../common/state/protocol/channels-canvas/state.js';
 import { normalizeLegacyActionEnvelope, readLegacyTurnError } from '../../common/state/legacyProtocolCompatibility.js';
 import { chatReducer } from '../../common/state/sessionReducers.js';
@@ -301,16 +302,46 @@ suite('CanvasStateSubscription', () => {
 	test('buffers new canvas source state across initial and reconnect snapshots', () => {
 		const resource = 'ahp-canvas://another-host/documents/preview';
 		const subscription = disposables.add(new CanvasStateSubscription(resource, 'c1', noop));
-		const initial: CanvasState = { instanceId: 'preview', extensionId: 'example:provider', canvasId: 'preview', url: 'https://example.test/old' };
-		const replacement: CanvasState = { ...initial, url: 'https://example.test/new' };
+		const initial: CanvasState = { instanceId: 'preview', extensionId: 'example:provider', canvasId: 'preview', uri: 'https://example.test/old' };
+		const replacement: CanvasState = { ...initial, uri: 'https://example.test/new' };
 		subscription.receiveEnvelope(makeEnvelope({ type: ActionType.CanvasStateChanged, canvas: replacement }, 2, undefined, undefined, resource));
 		subscription.handleSnapshot(initial, 1);
 		const ready = subscription.value;
 		subscription.beginSnapshotRefresh();
-		const { url: _url, ...unavailable } = replacement;
+		const { uri: _uri, ...unavailable } = replacement;
 		subscription.receiveEnvelope(makeEnvelope({ type: ActionType.CanvasStateChanged, canvas: unavailable }, 4, undefined, undefined, resource));
 		subscription.handleSnapshot(replacement, 3);
 		assert.deepStrictEqual({ ready, unavailable: subscription.value }, { ready: replacement, unavailable });
+	});
+});
+
+suite('ModelResponseStateSubscription', () => {
+	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
+
+	test('streams a model response into its parts and stops at the final lifecycle', () => {
+		const resource = 'x-model-response:/r1';
+		const subscription = disposables.add(new ModelResponseStateSubscription(resource, 'c1', noop));
+		const send = (action: ActionEnvelope['action'], serverSeq: number, channel = resource) => subscription.receiveEnvelope(makeEnvelope(action, serverSeq, undefined, undefined, channel));
+		// Arrives before the snapshot, as windowed delivery allows.
+		send({ type: ModelResponseActionType.Part, part: { kind: ResponsePartKind.Reasoning, id: 'r', content: '' } }, 2);
+		subscription.handleSnapshot({ parts: [], lifecycle: { status: ModelResponseLifecycleStatus.Running } }, 1);
+		send({ type: ModelResponseActionType.Reasoning, partId: 'r', content: 'Think', duration: 5 }, 3);
+		send({ type: ModelResponseActionType.Part, part: { kind: ResponsePartKind.Markdown, id: 'm', content: 'Fix ' } }, 4);
+		send({ type: ModelResponseActionType.Delta, partId: 'm', content: 'the test' }, 5);
+		// Another response's actions and a delta to a part of another kind change nothing.
+		send({ type: ModelResponseActionType.Delta, partId: 'm', content: ' elsewhere' }, 6, 'x-model-response:/r2');
+		send({ type: ModelResponseActionType.Delta, partId: 'r', content: ' wrong kind' }, 7);
+		send({ type: ModelResponseActionType.Part, part: { kind: ResponsePartKind.ToolCall, toolCall: { toolCallId: 'call_1', toolName: 'search', input: { query: 'bug' } } } }, 8);
+		send({ type: ModelResponseActionType.LifecycleChanged, lifecycle: { status: ModelResponseLifecycleStatus.Completed, reason: ModelStopReason.ToolCalls, usage: { inputTokens: 10, outputTokens: 4 } } }, 9);
+		send({ type: ModelResponseActionType.Delta, partId: 'm', content: ' after completion' }, 10);
+		assert.deepStrictEqual(subscription.value, {
+			parts: [
+				{ kind: ResponsePartKind.Reasoning, id: 'r', content: 'Think', duration: 5 },
+				{ kind: ResponsePartKind.Markdown, id: 'm', content: 'Fix the test' },
+				{ kind: ResponsePartKind.ToolCall, toolCall: { toolCallId: 'call_1', toolName: 'search', input: { query: 'bug' } } },
+			],
+			lifecycle: { status: ModelResponseLifecycleStatus.Completed, reason: ModelStopReason.ToolCalls, usage: { inputTokens: 10, outputTokens: 4 } },
+		});
 	});
 });
 
@@ -318,17 +349,7 @@ suite('CanvasStateSubscription', () => {
 
 suite('RootStateSubscription', () => {
 
-	let disposables: DisposableStore;
-
-	setup(() => {
-		disposables = new DisposableStore();
-	});
-
-	teardown(() => {
-		disposables.dispose();
-	});
-
-	ensureNoDisposablesAreLeakedInTestSuite();
+	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
 
 	test('value is undefined before snapshot', () => {
 		const sub = disposables.add(new RootStateSubscription('c1', noop));
@@ -471,19 +492,12 @@ suite('RootStateSubscription', () => {
 
 suite('SessionStateSubscription', () => {
 
-	let disposables: DisposableStore;
+	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
 	let seq: number;
 
 	setup(() => {
-		disposables = new DisposableStore();
 		seq = 0;
 	});
-
-	teardown(() => {
-		disposables.dispose();
-	});
-
-	ensureNoDisposablesAreLeakedInTestSuite();
 
 	function createSub(uri: string = sessionUri, clientId: string = 'c1'): SessionStateSubscription {
 		return disposables.add(new SessionStateSubscription(uri, clientId, () => ++seq, noop));
@@ -592,7 +606,7 @@ suite('SessionStateSubscription', () => {
 		sub.handleSnapshot(state, 0);
 
 		sub.receiveEnvelope(makeEnvelope(
-			{ type: ActionType.ChatTurnComplete, turnId: 'turn-1', duration: 1000 },
+			chatTurnComplete('turn-1', 1000),
 			1,
 			undefined,
 		));
@@ -718,30 +732,19 @@ suite('SessionStateSubscription', () => {
 
 suite('ChatStateSubscription', () => {
 	test('session catalog interactivity updates the live chat without changing its draft', () => {
-		const sub = new ChatStateSubscription(chatUri, 'c1', () => 1, noop);
-		try {
-			const draft = { text: 'Draft', origin: { kind: MessageKind.User } };
-			sub.handleSnapshot({ ...createChatState(createDefaultChatSummary(makeSessionSummary(sessionUri), chatUri)), draft }, 0);
-			sub.receiveEnvelope(makeEnvelope({ type: ActionType.SessionChatUpdated, chat: chatUri, changes: { interactivity: ChatInteractivity.ReadOnly } }, 1));
-			assert.deepStrictEqual({ interactivity: (sub.value as ChatState).interactivity, draft: (sub.value as ChatState).draft }, { interactivity: ChatInteractivity.ReadOnly, draft });
-		} finally {
-			sub.dispose();
-		}
+		const sub = disposables.add(new ChatStateSubscription(chatUri, 'c1', () => 1, noop));
+		const draft = { text: 'Draft', origin: { kind: MessageKind.User } };
+		sub.handleSnapshot({ ...createChatState(createDefaultChatSummary(makeSessionSummary(sessionUri), chatUri)), draft }, 0);
+		sub.receiveEnvelope(makeEnvelope({ type: ActionType.SessionChatUpdated, chat: chatUri, changes: { interactivity: ChatInteractivity.ReadOnly } }, 1));
+		assert.deepStrictEqual({ interactivity: (sub.value as ChatState).interactivity, draft: (sub.value as ChatState).draft }, { interactivity: ChatInteractivity.ReadOnly, draft });
 	});
 
-	let disposables: DisposableStore;
+	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
 	let seq: number;
 
 	setup(() => {
-		disposables = new DisposableStore();
 		seq = 0;
 	});
-
-	teardown(() => {
-		disposables.dispose();
-	});
-
-	ensureNoDisposablesAreLeakedInTestSuite();
 
 	function createSub(uri: string = chatUri, clientId: string = 'c1'): ChatStateSubscription {
 		return disposables.add(new ChatStateSubscription(uri, clientId, () => ++seq, noop));
@@ -866,25 +869,14 @@ suite('ChatStateSubscription', () => {
 	for (const bufferedAcknowledgement of [false, true]) {
 		test(`initial snapshot confirms an optimistic turn start (${bufferedAcknowledgement ? 'buffered' : 'missing'} acknowledgement)`, () => {
 			const sub = createSub();
-			const start: ChatTurnStartedAction = {
-				type: ActionType.ChatTurnStarted,
-				turnId: 'turn-1',
-				startedAt: '2025-01-01T00:00:00.000Z',
-				message: { text: 'hello', origin: { kind: MessageKind.User } },
-			};
+			const start: ChatTurnStartedAction = chatTurnStarted('turn-1', 'hello', '2025-01-01T00:00:00.000Z');
 			const clientSeq = sub.applyOptimistic(start);
 			if (bufferedAcknowledgement) {
 				sub.receiveEnvelope(makeEnvelope(start, 1, { clientId: 'c1', clientSeq }));
 			}
 			const snapshot = chatReducer(makeChatState(chatUri), start, noop);
 			sub.handleSnapshot(snapshot, 1);
-			const progress = {
-				type: ActionType.ChatToolCallStart,
-				turnId: start.turnId,
-				toolCallId: 'tool-1',
-				toolName: 'reply',
-				displayName: 'Reply',
-			} as const;
+			const progress = chatToolCallStart(start.turnId, 'tool-1', 'reply', 'Reply');
 			sub.receiveEnvelope(makeEnvelope(progress, 2));
 
 			assert.deepStrictEqual({
@@ -899,18 +891,9 @@ suite('ChatStateSubscription', () => {
 
 	test('snapshot confirms a completed optimistic turn without restarting it', () => {
 		const sub = createSub();
-		const start: ChatTurnStartedAction = {
-			type: ActionType.ChatTurnStarted,
-			turnId: 'turn-1',
-			startedAt: '2025-01-01T00:00:00.000Z',
-			message: { text: 'hello', origin: { kind: MessageKind.User } },
-		};
+		const start: ChatTurnStartedAction = chatTurnStarted('turn-1', 'hello', '2025-01-01T00:00:00.000Z');
 		sub.applyOptimistic(start);
-		const snapshot = chatReducer(chatReducer(makeChatState(chatUri), start, noop), {
-			type: ActionType.ChatTurnComplete,
-			turnId: start.turnId,
-			duration: 1000,
-		}, noop);
+		const snapshot = chatReducer(chatReducer(makeChatState(chatUri), start, noop), chatTurnComplete(start.turnId, 1000), noop);
 		sub.handleSnapshot(snapshot, 2);
 
 		assert.deepStrictEqual({ value: sub.value, pending: sub.getPendingActions() }, { value: snapshot, pending: [] });
@@ -918,12 +901,7 @@ suite('ChatStateSubscription', () => {
 
 	test('snapshot confirming a turn start preserves its pending cancellation', () => {
 		const sub = createSub();
-		const start: ChatTurnStartedAction = {
-			type: ActionType.ChatTurnStarted,
-			turnId: 'turn-1',
-			startedAt: '2025-01-01T00:00:00.000Z',
-			message: { text: 'hello', origin: { kind: MessageKind.User } },
-		};
+		const start: ChatTurnStartedAction = chatTurnStarted('turn-1', 'hello', '2025-01-01T00:00:00.000Z');
 		sub.applyOptimistic(start);
 		const cancellation = {
 			type: ActionType.ChatTurnCancelled,
@@ -945,12 +923,7 @@ suite('ChatStateSubscription', () => {
 
 	test('snapshot without the optimistic turn preserves its pending start', () => {
 		const sub = createSub();
-		const start: ChatTurnStartedAction = {
-			type: ActionType.ChatTurnStarted,
-			turnId: 'turn-1',
-			startedAt: '2025-01-01T00:00:00.000Z',
-			message: { text: 'hello', origin: { kind: MessageKind.User } },
-		};
+		const start: ChatTurnStartedAction = chatTurnStarted('turn-1', 'hello', '2025-01-01T00:00:00.000Z');
 		const clientSeq = sub.applyOptimistic(start);
 		const snapshot = makeChatState(chatUri);
 		sub.handleSnapshot(snapshot, 0);
@@ -968,17 +941,12 @@ suite('ChatStateSubscription', () => {
 		const sub = createSub();
 		sub.handleSnapshot(makeChatState(chatUri), 0);
 
-		sub.applyOptimistic({
-			type: ActionType.ChatTurnStarted,
-			turnId: 'turn-1',
-			startedAt: '2025-01-01T00:00:00.000Z',
-			message: { text: 'hello', origin: { kind: MessageKind.User } },
-		});
+		sub.applyOptimistic(chatTurnStarted('turn-1', 'hello', '2025-01-01T00:00:00.000Z'));
 
 		assert.strictEqual((sub.value as ChatState | undefined)?.activeTurn?.id, 'turn-1');
 
 		sub.receiveEnvelope(makeEnvelope(
-			{ type: ActionType.ChatTurnComplete, turnId: 'turn-1', duration: 1000 },
+			chatTurnComplete('turn-1', 1000),
 			1,
 			undefined,
 		));
@@ -997,17 +965,7 @@ suite('ChatStateSubscription', () => {
 
 suite('TerminalStateSubscription', () => {
 
-	let disposables: DisposableStore;
-
-	setup(() => {
-		disposables = new DisposableStore();
-	});
-
-	teardown(() => {
-		disposables.dispose();
-	});
-
-	ensureNoDisposablesAreLeakedInTestSuite();
+	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
 
 	test('accepts terminal actions matching its URI', () => {
 		const sub = disposables.add(new TerminalStateSubscription(terminalUri, 'c1', noop));
@@ -1116,7 +1074,7 @@ suite('AgentSubscriptionManager', () => {
 	function createManager(subscribe: (resource: URI) => Promise<IStateSnapshot> = async resource => {
 		const key = resource.toString();
 		subscribedResources.push(key);
-		if (key.endsWith('/annotations')) {
+		if (key.startsWith('ahp-annotations:') || key.endsWith('/annotations')) {
 			return { resource: key, state: { annotations: [] }, fromSeq: 0 };
 		}
 		if (key.startsWith('copilot:')) {

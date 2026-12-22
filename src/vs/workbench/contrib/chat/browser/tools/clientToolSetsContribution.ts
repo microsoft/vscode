@@ -9,6 +9,7 @@ import { ThemeIcon } from '../../../../../base/common/themables.js';
 import { localize } from '../../../../../nls.js';
 import { IWorkbenchContribution } from '../../../../common/contributions.js';
 import { browserChatToolReferenceNames } from '../../../../../platform/browserView/common/browserChatToolReferenceNames.js';
+import { CopilotConnectorToolName } from '../../../../../platform/agentHost/common/copilotConnectorToolNames.js';
 import { IAICustomizationWorkspaceService } from '../../common/aiCustomizationWorkspaceService.js';
 import { ILanguageModelToolsService, IToolData, ToolDataSource } from '../../common/tools/languageModelToolsService.js';
 
@@ -58,26 +59,13 @@ export class ClientToolSetsContribution extends Disposable implements IWorkbench
 				referenceName: 'vscodeRemoteSessions',
 				icon: Codicon.remote,
 				description: localize('clientToolSet.remoteSessions.description', "Remote Sessions"),
-				detail: localize('clientToolSet.remoteSessions.detail', "Find remote agent hosts, delegate and inspect work, and send messages between hosts."),
+				detail: localize('clientToolSet.remoteSessions.detail', "Find remote agent hosts, create Dev Containers, delegate and inspect work, and send messages between hosts."),
 				members: [
 					'list_agent_hosts',
+					'create_dev_container',
 					'create_remote_session',
 					'get_remote_session',
 					'send_remote_message',
-				],
-			}));
-
-			this._register(this._registerDynamicToolSet(toolsService, {
-				id: 'vscode-automations',
-				referenceName: 'vscodeAutomations',
-				icon: Codicon.calendar,
-				description: localize('clientToolSet.automations.description', "Automations"),
-				detail: localize('clientToolSet.automations.detail', "List, configure, run, and delete scheduled agent automations."),
-				members: [
-					'listAutomations',
-					'configureAutomation',
-					'runAutomation',
-					'deleteAutomation',
 				],
 			}));
 
@@ -106,6 +94,32 @@ export class ClientToolSetsContribution extends Disposable implements IWorkbench
 				],
 			}));
 		}
+
+		this._register(this._registerDynamicToolSet(toolsService, {
+			id: 'vscode-automations',
+			referenceName: 'vscodeAutomations',
+			icon: Codicon.calendar,
+			description: localize('clientToolSet.automations.description', "Automations"),
+			detail: localize('clientToolSet.automations.detail', "List, configure, run, and delete scheduled agent automations."),
+			members: [
+				'listAutomations',
+				'configureAutomation',
+				'runAutomation',
+				'deleteAutomation',
+			],
+		}));
+
+		this._register(this._registerDynamicToolSet(toolsService, {
+			id: 'vscode-connectors',
+			referenceName: 'vscodeConnectors',
+			icon: Codicon.plug,
+			description: localize('clientToolSet.connectors.description', "Connectors"),
+			detail: localize('clientToolSet.connectors.detail', "List Copilot connectors and suggest connecting a service that would help with a request."),
+			members: [
+				CopilotConnectorToolName.List,
+				CopilotConnectorToolName.Suggest,
+			],
+		}));
 
 		this._register(this._registerDynamicToolSet(toolsService, {
 			id: 'vscode-browser',

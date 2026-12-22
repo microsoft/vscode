@@ -10,20 +10,22 @@ import { equals } from '../../../base/common/objects.js';
 import { dirname } from '../../../base/common/path.js';
 import { hasKey } from '../../../base/common/types.js';
 import { URI } from '../../../base/common/uri.js';
+import { generateUuid } from '../../../base/common/uuid.js';
 import { createDecorator } from '../../instantiation/common/instantiation.js';
 import { ILogService } from '../../log/common/log.js';
 import { AgentSandboxEnabledValue } from '../../sandbox/common/settings.js';
 import { resolveAgentHostSession } from '../common/agentHostSubscriptionService.js';
 import { AgentHostConfigKey, agentHostCustomizationConfigSchema, defaultAgentHostCustomizationConfigValues } from '../common/agentHostCustomizationConfig.js';
 import { getAgentCustomizationSettingsEntries, getProviderBackedRootConfigKeys, withAgentCustomizationSettings, type IAgentCustomizationSettingsRegistration } from '../common/agentCustomizationSettings.js';
-import { copilotCliConfigSchema } from '../common/copilotCliConfig.js';
+import { CopilotCliConfigKey, copilotCliConfigSchema } from '../common/copilotCliConfig.js';
 import { agentMergeRootConfigSchema, readAgentMergeInjectedConfiguration, withoutAgentMergeElevation } from '../common/agentMerge.js';
 import { chatMoveRootConfigSchema } from '../common/agentHostChatMove.js';
 import { ChatProvidersConfigKey, chatProvidersRootConfigSchema } from '../common/agentHostChatProviders.js';
 import { AgentHostMultipleChatProvidersEnabledEnvVar } from '../common/agentService.js';
 import { automationRootConfigSchema } from '../common/automationConfig.js';
 import { sandboxConfigSchema } from '../common/sandboxConfigSchema.js';
-import { agentHostProxyConfigSchema, clientOwnedApprovalRootConfigKeys, platformRootSchema, type ISchema, type SchemaDefinition, type SchemaValue } from '../common/agentHostSchema.js';
+import { ISessionSandboxPaths, SESSION_SANDBOX_PATHS_CHANGED } from '../common/sandboxPathGrant.js';
+import { AgentHostAutoApprovePolicyRestrictedConfigKey, agentHostProxyConfigSchema, clientOwnedApprovalRootConfigKeys, platformRootSchema, type ISchema, type SchemaDefinition, type SchemaValue } from '../common/agentHostSchema.js';
 import { ProtocolError } from '../common/state/sessionProtocol.js';
 import { ActionType, type ActionOrigin } from '../common/state/sessionActions.js';
 import type { ChatConfigChangedAction, SessionConfigChangedAction } from '../common/state/protocol/actions.js';
@@ -39,21 +41,6 @@ import { ISessionSandboxState, readChatSandboxState, readSessionSandboxState, wi
 import { getSessionSandboxOverrides, resolveSandboxEnabled } from './sessionSandbox.js';
 
 export const IAgentConfigurationService = createDecorator<IAgentConfigurationService>('agentConfigurationService');
-
-/**
- * @deprecated Use {@link getEffectiveWorkingDirectories} instead, which preserves every root instead of collapsing to the primary.
- */
-export function getEffectiveWorkingDirectory(stateManager: AgentHostStateManager, session: ProtocolURI): string | undefined {
-	const own = stateManager.getSessionState(session)?.workingDirectories?.[0];
-	if (own !== undefined) {
-		return own;
-	}
-	const parentInfo = parseSubagentSessionUri(session);
-	if (parentInfo) {
-		return stateManager.getSessionState(parentInfo.parentSession.toString())?.workingDirectories?.[0];
-	}
-	return undefined;
-}
 
 export function getEffectiveWorkingDirectories(stateManager: AgentHostStateManager, session: ProtocolURI): string[] | undefined {
 	const state = stateManager.getSessionState(session);
@@ -182,6 +169,8 @@ export interface IAgentChatConfigurationSeed extends IDisposable {
  * malformed value in one layer transparently falls back to the next.
  */
 export interface IAgentConfigurationService {
+	/** Effective for this host lifetime; the root value remains the requested value for the next start. */
+	readonly copilotM365EnabledAtStartup: boolean;
 	readonly _serviceBrand: undefined;
 
 	/**
@@ -304,6 +293,10 @@ export interface IAgentConfigurationService {
 	/** Runtime-resolved sandbox floor for this configuration owner. */
 	getSessionSandboxPolicy(session: ProtocolURI): ISessionSandboxPolicy | undefined;
 	setSessionSandboxPolicy(session: ProtocolURI, policy: ISessionSandboxPolicy): void;
+	/** Personal filesystem edits loaded from the owning session's durable metadata. */
+	getSessionSandboxPaths(session: ProtocolURI): ISessionSandboxPaths | undefined;
+	/** Publishes a loaded or runtime-approved edit to all live chats, without writing client configuration. */
+	setSessionSandboxPaths(session: ProtocolURI, paths: ISessionSandboxPaths, excludeChat?: ProtocolURI): void;
 	/**
 	 * The applied enablement of the session's own sandbox selection: the default
 	 * chat's applied enablement while it uses the session's selection, else the
@@ -314,8 +307,10 @@ export interface IAgentConfigurationService {
 	getChatSandboxEnabled(target: IAgentChatConfigurationTarget): boolean | undefined;
 	/** The sessions and storages whose attachment snapshots the chat may read (see `AgentHostStateManager.getChatAttachmentScopes`). */
 	getChatAttachmentScopes(target: IAgentChatConfigurationTarget): readonly ProtocolURI[];
-	/** Records the enablement a chat's runtime applied, with an optional error for the client that requested it. */
-	setChatSandboxEnabled(target: IAgentChatConfigurationTarget, enabled: boolean, error?: ISessionSandboxState['error']): void;
+	/** Records or transfers applied enablement and errors; enablement can be unknown before the first successful update. */
+	setChatSandboxEnabled(target: IAgentChatConfigurationTarget, enabled: boolean | undefined, error?: ISessionSandboxState['error']): void;
+	/** Reports a background conflict without changing the last confirmed enablement or the requested selection. */
+	reportChatSandboxConflict(target: IAgentChatConfigurationTarget, message: string): void;
 	/**
 	 * Reports that a chat's runtime failed to apply the sandbox selection it read
 	 * as `values` and rolls the selection back where it was set (the chat's own
@@ -367,9 +362,11 @@ export interface IAgentConfigurationService {
 
 export class AgentConfigurationService extends Disposable implements IAgentConfigurationService {
 	declare readonly _serviceBrand: undefined;
+	readonly copilotM365EnabledAtStartup: boolean;
 	private _rootConfigWrite = Promise.resolve();
 	private readonly _rootTransientValueKeys = new Set<string>();
 	private readonly _sessionSandboxPolicies = new Map<ProtocolURI, ISessionSandboxPolicy>();
+	private readonly _sessionSandboxPaths = new Map<ProtocolURI, ISessionSandboxPaths>();
 	/** Sessions and chats whose sandbox selection a client made last; a policy allowing bypass keeps their `off`. */
 	private readonly _sessionSandboxUserSelections = new Set<ProtocolURI>();
 	private readonly _chatSandboxUserSelections = new Set<ProtocolURI>();
@@ -436,9 +433,11 @@ export class AgentConfigurationService extends Disposable implements IAgentConfi
 		for (const registration of providerConfigurations) {
 			this.registerProviderConfiguration(registration);
 		}
+		this.copilotM365EnabledAtStartup = this.getRootValue(copilotCliConfigSchema, CopilotCliConfigKey.M365Enabled) === true;
 		this._wasChatValuesComplete = this._chatValuesComplete;
 		this._register(this._stateManager.onDidRemoveSession(session => {
 			this._sessionSandboxPolicies.delete(session);
+			this._sessionSandboxPaths.delete(session);
 			this._sessionSandboxUserSelections.delete(session);
 		}));
 		// Reduction precedes the envelope and knows the previous values, so a replacement's removed keys are known too.
@@ -1071,6 +1070,30 @@ export class AgentConfigurationService extends Disposable implements IAgentConfi
 		return owner === undefined ? undefined : this._sessionSandboxPolicies.get(owner);
 	}
 
+	getSessionSandboxPaths(session: ProtocolURI): ISessionSandboxPaths | undefined {
+		const owner = this.resolveConfigurationOwner(session);
+		return owner === undefined ? undefined : this._sessionSandboxPaths.get(owner);
+	}
+
+	setSessionSandboxPaths(session: ProtocolURI, paths: ISessionSandboxPaths, excludeChat?: ProtocolURI): void {
+		// Retain a cleared live delta so another chat cannot reload stale paths after a failed save.
+		const value = paths.readonlyPaths.length || paths.readwritePaths.length || paths.removedReadonlyPaths.length || paths.deniedPaths?.length || this._sessionSandboxPaths.has(session) ? paths : undefined;
+		if (equals(this._sessionSandboxPaths.get(session), value)) {
+			return;
+		}
+		if (value) {
+			this._sessionSandboxPaths.set(session, value);
+		} else {
+			this._sessionSandboxPaths.delete(session);
+		}
+		// Launch may load the owner's paths before its session has been published.
+		for (const chat of this._stateManager.getSessionState(session)?.chats ?? []) {
+			if (chat.resource !== excludeChat) {
+				this._onDidChatConfigChange.fire({ session, chat: chat.resource, config: { [SESSION_SANDBOX_PATHS_CHANGED]: paths }, origin: undefined });
+			}
+		}
+	}
+
 	setSessionSandboxPolicy(session: ProtocolURI, policy: ISessionSandboxPolicy): void {
 		const owner = this.resolveConfigurationOwner(session);
 		if (owner === undefined) {
@@ -1094,8 +1117,8 @@ export class AgentConfigurationService extends Disposable implements IAgentConfi
 		}
 		const policyChanged = !equals(previousPolicy, policy);
 		if (policyChanged) {
-			// A previously unmanaged Off is not an authorized bypass of a new floor.
-			const meta = policy?.enabled && !previousPolicy?.enabled
+			// Retain confirmed Off only when the new floor permits bypass.
+			const meta = policy?.enabled && !previousPolicy?.enabled && policy.allowBypass !== true
 				? withSessionSandboxState(state._meta, undefined)
 				: state._meta;
 			this._stateManager.setSessionMeta(session, withSessionSandboxPolicy(meta, policy));
@@ -1140,13 +1163,13 @@ export class AgentConfigurationService extends Disposable implements IAgentConfi
 		return this._readChatSandboxState(target)?.enabled;
 	}
 
-	setChatSandboxEnabled(target: IAgentChatConfigurationTarget, enabled: boolean, error?: ISessionSandboxState['error']): void {
+	setChatSandboxEnabled(target: IAgentChatConfigurationTarget, enabled: boolean | undefined, error?: ISessionSandboxState['error']): void {
 		const state = this._stateManager.getSessionState(target.session);
 		if (!state) {
 			return;
 		}
 		const previous = this._readChatSandboxState(target);
-		if (previous?.enabled === enabled && !previous.error && !error && readChatSandboxState(state, target.chat)) {
+		if (previous && previous.enabled === enabled && !previous.error && !error && readChatSandboxState(state, target.chat)) {
 			return;
 		}
 		// A rejected selection stays reported until a new one is made.
@@ -1164,6 +1187,14 @@ export class AgentConfigurationService extends Disposable implements IAgentConfi
 			meta = withSessionSandboxState(meta, next);
 		}
 		this._stateManager.setSessionMeta(target.session, meta);
+	}
+
+	reportChatSandboxConflict(target: IAgentChatConfigurationTarget, message: string): void {
+		const previous = this._readChatSandboxState(target);
+		if (previous?.error && hasKey(previous.error, { id: true }) && previous.error.message === message) {
+			return;
+		}
+		this._writeChatSandboxState(target, { ...previous, error: { id: generateUuid(), message } });
 	}
 
 	/**
@@ -1194,7 +1225,7 @@ export class AgentConfigurationService extends Disposable implements IAgentConfi
 
 	rejectChatSandboxChange(target: IAgentChatConfigurationTarget, values: Record<string, unknown> | undefined, origin: ActionOrigin, message: string): void {
 		const previous = this._readChatSandboxState(target);
-		if (!previous || this._chatSandboxChanges.get(target.chat) !== values) {
+		if (previous?.enabled === undefined || this._chatSandboxChanges.get(target.chat) !== values) {
 			return;
 		}
 		// Publish the failure before rollback so clients can notify before reconciling the toggle.
@@ -1291,7 +1322,10 @@ export class AgentConfigurationService extends Disposable implements IAgentConfi
 			})
 			.then(async () => {
 				await fs.promises.mkdir(dirname(resource.fsPath), { recursive: true });
-				await fs.promises.writeFile(resource.fsPath, `${content}\n`, 'utf8');
+				// Write then rename so a host starting while another persists never reads a truncated file.
+				const tempPath = `${resource.fsPath}.${process.pid}.tmp`;
+				await fs.promises.writeFile(tempPath, `${content}\n`, 'utf8');
+				await fs.promises.rename(tempPath, resource.fsPath);
 			})
 			.catch(err => {
 				this._logService.error(`[AgentConfigurationService] Failed to persist host config to ${resource.fsPath}`, err);
@@ -1392,11 +1426,18 @@ export class AgentConfigurationService extends Disposable implements IAgentConfi
 	 */
 	private _loadPersistedPlatformRootConfig(parsed: Record<string, unknown>): Record<string, unknown> {
 		const values: Record<string, unknown> = { ...platformRootSchema.validateOrDefault(parsed, {}) };
-		// Approval and policy values are a snapshot of one client's settings and
+		const policyRestricted = values[AgentHostAutoApprovePolicyRestrictedConfigKey] === true;
+		// Approval, consent and policy values are a snapshot of one client's settings and
 		// are re-pushed on every connect, so restoring them could re-grant an
 		// approval that was tightened while the host was stopped.
 		for (const key of clientOwnedApprovalRootConfigKeys) {
 			delete values[key];
+		}
+		// Restoring a policy restriction cannot grant anything. It keeps work that
+		// starts before a client republishes policy, such as due automations, from
+		// running with approval modes the last known policy forbids.
+		if (policyRestricted) {
+			values[AgentHostAutoApprovePolicyRestrictedConfigKey] = true;
 		}
 		return values;
 	}

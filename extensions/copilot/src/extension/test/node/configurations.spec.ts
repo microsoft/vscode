@@ -99,13 +99,6 @@ describe('Configurations', () => {
 				// This setting should be internal, but can't be made TeamInternal because we lose the team and internal flags as part of its testing.
 				return;
 			}
-			if (key === ConfigKey.Advanced.CLISessionEventLoggingEnabled.fullyQualifiedId) {
-				// Test-only diagnostic toggle: enables verbose tool/permission/event
-				// logging from CopilotCLISession. Not surfaced to end users so it
-				// intentionally has no package.json entry. The smoke test enables it
-				// directly in settings.json.
-				return;
-			}
 			expect(advancedConfigurationsInPackageJson, `Advanced setting ${key} should be defined in the advanced section of package.json`).toContain(key);
 		});
 
@@ -113,6 +106,14 @@ describe('Configurations', () => {
 		configurationsInPackageJson.forEach(key => {
 			expect(registered, 'Setting in package.json is not defined in code').toContain(key);
 		});
+	});
+
+	it('Agents window default for github.copilot.enable keeps the catch-all language entry', () => {
+		const setting = packageJson.contributes.configuration.map(section => section.properties[ConfigKey.Enable.fullyQualifiedId]).find(setting => setting !== undefined);
+
+		// `agentsWindow.default` replaces the default instead of merging into it, so it must repeat the
+		// `*` entry. Without it, next edit suggestions are off for every language it does not list.
+		expect(setting?.agentsWindow?.default).toEqual({ ...setting?.default, markdown: true, plaintext: true });
 	});
 
 	it('all localization strings in package.json are present in package.nls.json', async () => {

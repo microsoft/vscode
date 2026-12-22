@@ -40,22 +40,26 @@ steps:
     condition: and(succeeded(), ne(variables['NPM_REGISTRY'], 'none'))
     displayName: Setup NPM Authentication
 
-  - script: npm ci
+  - template: ./common/install-pnpm.yml@self
+
+  - script: pnpm install --frozen-lockfile
     workingDirectory: build
     # A transient registry error here fails the release after ApproveRelease (477747, 478020).
     retryCountOnTaskFailure: 3
     displayName: Install build dependencies
 
   - pwsh: |
-      $publishAuthTokens = (node build/azure-pipelines/common/getPublishAuthTokens.ts)
-      Write-Host "##vso[task.setvariable variable=PUBLISH_AUTH_TOKENS;issecret=true]$publishAuthTokens"
+      $releaseAuthTokens = (node build/azure-pipelines/common/getPublishAuthTokens.ts --release-only)
+      if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      $cosmosDBAccessToken = ($releaseAuthTokens | ConvertFrom-Json).cosmosDBAccessToken.token
+      Write-Host "##vso[task.setvariable variable=COSMOSDB_ACCESS_TOKEN;issecret=true]$cosmosDBAccessToken"
     env:
       AZURE_TENANT_ID: "$(AZURE_TENANT_ID)"
       AZURE_CLIENT_ID: "$(AZURE_CLIENT_ID)"
       AZURE_ID_TOKEN: "$(AZURE_ID_TOKEN)"
-    displayName: Get publish auth tokens
+    displayName: Get release auth token
 
   - script: node build/azure-pipelines/common/releaseBuild.ts ${{ parameters.VSCODE_RELEASE }}
     displayName: Release build
     env:
-      PUBLISH_AUTH_TOKENS: "$(PUBLISH_AUTH_TOKENS)"
+      COSMOSDB_ACCESS_TOKEN: "$(COSMOSDB_ACCESS_TOKEN)"
