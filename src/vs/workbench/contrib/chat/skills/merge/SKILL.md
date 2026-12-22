@@ -27,7 +27,12 @@ git status --porcelain
 ```
 If there are uncommitted changes, use the `/commit` skill to commit them before continuing.
 
-### 2. Check that the main worktree has the base branch checked out
+### 2. Check that the main worktree is clean and has the base branch checked out
+
+```
+git -C <main-worktree-path> status --porcelain
+```
+If this lists changes, stop and tell the user: they are not part of the session, and a switch or a merge could mix them into the base branch.
 
 ```
 git -C <main-worktree-path> branch --show-current
