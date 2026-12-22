@@ -220,7 +220,7 @@ class MockAgentSessionsModel {
 		this._onDidChangeSessions.fire();
 	}
 
-	async resolve(): Promise<void> { }
+	resolve: (provider?: string | string[], onError?: (error: unknown) => void) => Promise<void> = async () => { };
 
 	dispose(): void {
 		this._onDidChangeSessions.dispose();
@@ -574,6 +574,28 @@ suite('CopilotChatSessionsProvider', () => {
 	ensureNoDisposablesAreLeakedInTestSuite();
 
 	// ---- Provider identity -------
+
+	test('tells once its Cloud sessions are listed, and lists them again only after it failed', async () => {
+		const resolves: unknown[] = [];
+		let fails = true;
+		model.resolve = async (provider?: string | string[], onError?: (error: unknown) => void) => {
+			resolves.push(provider);
+			if (fails) {
+				onError?.(new Error('Offline'));
+			} else {
+				model.addSession(createMockAgentSession(URI.from({ scheme: AgentSessionProviders.Cloud, path: '/task' }), { providerType: AgentSessionProviders.Cloud }));
+			}
+		};
+		const provider = createProvider(disposables, model);
+
+		await provider.whenSessionsListed();
+		const failed = provider.getSessions().length;
+		fails = false;
+		await provider.whenSessionsListed();
+		await provider.whenSessionsListed();
+
+		assert.deepStrictEqual({ failed, listed: provider.getSessions().length, resolves }, { failed: 0, listed: 1, resolves: [AgentSessionProviders.Cloud, AgentSessionProviders.Cloud] });
+	});
 
 	test('has correct id and label', () => {
 		const provider = createProvider(disposables, model);

@@ -1411,6 +1411,24 @@ export class CopilotChatSessionsProvider extends Disposable implements ISessions
 		return Array.from(this._sessionCache.values(), chat => this._chatToSession(chat));
 	}
 
+	private _sessionsListed: Promise<void> | undefined;
+
+	whenSessionsListed(): Promise<void> {
+		if (this.providerMode === 'sandbox') {
+			return Promise.resolve();
+		}
+		return this._sessionsListed ??= this._listSessions();
+	}
+
+	/** Has the model load the Cloud sessions, as it does not tell when its own first load is done. A load that fails is repeated for the next caller. */
+	private async _listSessions(): Promise<void> {
+		let failed = false;
+		await this.agentSessionsService.model.resolve(AgentSessionProviders.Cloud, () => { failed = true; }, 'automatic');
+		if (failed) {
+			this._sessionsListed = undefined;
+		}
+	}
+
 	getSession(resource: URI): ISession | undefined {
 		this._ensureSessionCache();
 		const chat = this._sessionCache.get(resource.toString());

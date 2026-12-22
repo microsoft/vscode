@@ -5721,9 +5721,18 @@ export class SessionsList extends Disposable implements ISessionsList {
 			&& (!this.appliesScopeFilters(reader) || this.filters.matchesInboxScope(session, reader, this.workspacesService));
 	}
 
-	/** Whether the session is in the list's scope and in what its scope bar picks, as Inbox narrows it too: the sessions that the list can show, before its source filters apply. */
+	/**
+	 * Whether the session is in the list's scope and in what is picked to narrow it, by its scope bar, as in Inbox, and by the
+	 * host picker, which leaves the active and onboarding sessions: the sessions that the list can show, before its source
+	 * filters apply.
+	 */
 	isSessionInPickedScope(session: ISession): boolean {
-		return this.isSessionInScope(session) && (!this.appliesScopeBarPick() || this.filters.matchesInboxScope(session, undefined, this.workspacesService));
+		if (!this.isSessionInScope(session) || (this.appliesScopeBarPick() && !this.filters.matchesInboxScope(session, undefined, this.workspacesService))) {
+			return false;
+		}
+		const providerIds = this._agentHostFilterService.selectedHost?.providerIds;
+		return !providerIds || providerIds.includes(session.providerId)
+			|| [this._mainWindowShown.get()?.session, this.onboardingTarget.get()?.session].some(revealed => revealed?.sessionId === session.sessionId);
 	}
 
 	private appliesScopeFilters(reader?: IReader): boolean {

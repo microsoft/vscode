@@ -32,6 +32,8 @@ import { OrganizeSessionsListTool, ReadSessionsListTool, SessionsListTools } fro
 import { SessionsGrouping, SessionsSorting } from '../../../../../workbench/contrib/sessions/browser/views/sessionsListCommon.js';
 import { getInboxWorkspaceFilter } from '../../../../../workbench/contrib/sessions/browser/views/sessionsListFilters.js';
 import { DEFAULT_SESSIONS_GROUPINGS, ISessionsViewLocator, SessionsView, SessionsViewGroupingState, SessionsViewId } from '../../../../../workbench/contrib/sessions/browser/views/sessionsView.js';
+import { ITestSessionWithChat } from '../../../../../workbench/contrib/sessions/test/browser/sessionHostTestUtils.js';
+import { IAgentHostFilterEntry, IAgentHostFilterService } from '../../../../../workbench/contrib/sessions/common/agentHostFilter.js';
 import { createListHarness, createTestSession } from './sessionsListTestUtils.js';
 import { TestSessionsList } from '../../../../../workbench/contrib/sessions/test/browser/views/testSessionsList.js';
 import { IWorkbenchEnvironmentService } from '../../../../../workbench/services/environment/common/environmentService.js';
@@ -66,8 +68,14 @@ function parse(result: IToolResult): { readonly view: Record<string, unknown>; r
 suite('Sessions - Sessions list tools', () => {
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
 
-	function setup(sessions: ISession[], options: { readonly groups?: readonly ISessionGroup[]; readonly memberships?: Record<string, string>; readonly pinnedSessionIds?: ReadonlySet<string>; readonly realListModel?: boolean; readonly embeddedInChatView?: boolean; readonly offeredGroupings?: readonly SessionsGrouping[]; readonly sessionScope?: IObservable<ReadonlySet<string> | undefined>; readonly comparisons?: readonly ISessionComparison[] } = {}) {
-		const harness = createListHarness(disposables, sessions, { liveListModel: true, pinnedSessionIds: options.pinnedSessionIds, comparisons: options.comparisons });
+	function setup(sessions: ISession[], options: { readonly groups?: readonly ISessionGroup[]; readonly memberships?: Record<string, string>; readonly pinnedSessionIds?: ReadonlySet<string>; readonly realListModel?: boolean; readonly embeddedInChatView?: boolean; readonly offeredGroupings?: readonly SessionsGrouping[]; readonly selectedHostProviderIds?: readonly string[]; readonly activeSession?: IObservable<ITestSessionWithChat | undefined>; readonly sessionScope?: IObservable<ReadonlySet<string> | undefined>; readonly comparisons?: readonly ISessionComparison[] } = {}) {
+		const harness = createListHarness(disposables, sessions, { liveListModel: true, pinnedSessionIds: options.pinnedSessionIds, comparisons: options.comparisons, activeSession: options.activeSession });
+		if (options.selectedHostProviderIds) {
+			harness.instantiationService.stub(IAgentHostFilterService, upcastPartial<IAgentHostFilterService>({
+				onDidChange: Event.None,
+				selectedHost: upcastPartial<IAgentHostFilterEntry>({ providerIds: options.selectedHostProviderIds }),
+			}));
+		}
 		if (options.realListModel) {
 			harness.instantiationService.stub(ISessionsListModelService, harness.store.add(harness.instantiationService.createInstance(SessionsListModelService)));
 		}
@@ -433,6 +441,32 @@ suite('Sessions - Sessions list tools', () => {
 		].map(({ results }) => (results as { ok: boolean }[])[0].ok);
 
 		assert.deepStrictEqual(results, [false, true]);
+	});
+
+	test('refuses to move a session of another host than the picked one, except the active session', async () => {
+		const alpha = createTestSession('Alpha', { workspaceLabel: 'vscode' }).session;
+		const activeSession = observableValue<ITestSessionWithChat | undefined>('activeSession', undefined);
+		const { organize } = setup([alpha, session('Beta', 2)], { realListModel: true, selectedHostProviderIds: ['another-host'], activeSession });
+		const move = async () => ((await organize({ action: 'moveSessions', sessions: ['Alpha'], to: 'pinned' })).results as { ok: boolean }[])[0].ok;
+
+		const inactive = await move();
+		activeSession.set({ ...alpha, activeChat: alpha.mainChat }, undefined);
+
+		assert.deepStrictEqual({ inactive, active: await move() }, { inactive: false, active: true });
+	});
+
+	test('a tool stopped while a view opens opens no other, and tells that it was cancelled', async () => {
+		const { harness, openedViews } = setup([session('Alpha', 1)], { embeddedInChatView: true });
+		const results: string[] = [];
+		for (const ctor of [ReadSessionsListTool, OrganizeSessionsListTool]) {
+			const source = harness.store.add(new CancellationTokenSource());
+			const tool: IToolImpl = harness.instantiationService.createInstance(ctor as new (...args: never[]) => IToolImpl);
+			const result = tool.invoke({ callId: 'call', toolId: 'tool', parameters: { operations: [{ action: 'createGroup', name: 'Never created' }] }, context: undefined }, async () => 0, { report: () => { } }, source.token);
+			source.cancel();
+			results.push(await result.then(() => 'ran', error => isCancellationError(error) ? 'cancelled' : 'failed'));
+		}
+
+		assert.deepStrictEqual({ results, openedViews }, { results: ['cancelled', 'cancelled'], openedViews: [SessionsViewId, SessionsViewId] });
 	});
 
 	test('holds the sessions providers of an editor window while a tool runs, once they listed their sessions', async () => {

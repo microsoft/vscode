@@ -7,13 +7,13 @@ import { coalesce } from '../../../../base/common/arrays.js';
 import { Emitter, Event } from '../../../../base/common/event.js';
 import { Disposable } from '../../../../base/common/lifecycle.js';
 import { ResourceSet } from '../../../../base/common/map.js';
-import { FileAccess } from '../../../../base/common/network.js';
+import { FileAccess, Schemas } from '../../../../base/common/network.js';
 import { isEqualOrParent, joinPath } from '../../../../base/common/resources.js';
 import { URI } from '../../../../base/common/uri.js';
 import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
 import { IFileService } from '../../../../platform/files/common/files.js';
 import { ILogService } from '../../../../platform/log/common/log.js';
-import { IStorageService } from '../../../../platform/storage/common/storage.js';
+import { IStorageService, StorageScope } from '../../../../platform/storage/common/storage.js';
 import { SKILL_FILENAME } from '../../chat/common/promptSyntax/config/promptFileLocations.js';
 import { PromptFileParser } from '../../chat/common/promptSyntax/promptFileParser.js';
 import { PromptsType } from '../../chat/common/promptSyntax/promptTypes.js';
@@ -42,6 +42,12 @@ const AGENTS_WINDOW_SKILLS: ReadonlySet<string> = new Set(['dev-container-handof
 
 /** Built-in skills that read or write feedback comments, which an editor window shows only while it offers agent feedback. */
 const AGENT_FEEDBACK_SKILLS: ReadonlySet<string> = new Set(['act-on-feedback', 'code-review']);
+
+/** The folder of this installation that shipped the skills before {@link BUILTIN_SKILLS_URI}. */
+const FORMER_BUILTIN_SKILLS_URI = FileAccess.asFileUri('vs/sessions/skills');
+
+/** Matches that folder in a desktop installation, as an update can move it: to the folder of the new version, for one. */
+const PACKAGED_FORMER_BUILTIN_SKILL_PATH = /\/resources\/app\/out\/vs\/sessions\/skills\/[^/]+\/SKILL\.md$/i;
 
 /** Matches a built-in skill in the folder that shipped the skills before {@link BUILTIN_SKILLS_URI}, in any installation. */
 const FORMER_BUILTIN_SKILL_PATH = /\/out\/vs\/sessions\/skills\/(?<name>[^/]+)\/SKILL\.md$/;
@@ -75,7 +81,8 @@ export class AgenticSkillsService extends Disposable implements IAgenticSkillsSe
 
 	readonly offeredToLocalHarness: boolean;
 
-	private _builtinSkillsCache: Promise<readonly IBuiltinSkill[]> | undefined;
+	/** The skills read so far, by folder. One that could not be read is not kept, so that it is read again when next needed. */
+	private readonly _builtinSkills = new Map<string, Promise<IBuiltinSkill | undefined>>();
 
 	constructor(
 		@IFileService private readonly fileService: IFileService,
@@ -87,6 +94,8 @@ export class AgenticSkillsService extends Disposable implements IAgenticSkillsSe
 		super();
 		this.offeredToLocalHarness = this.environmentService.isSessionsWindow;
 		this.migrateLegacyDisabledSkills();
+		// Also as another window of the profile changes them, or as the profile switches
+		this._register(this.storageService.onDidChangeValue(StorageScope.PROFILE, DISABLED_STORAGE_KEY, this._store)(() => this._onDidChange.fire()));
 		this._register(Event.filter(this.configurationService.onDidChangeConfiguration,
 			event => event.affectsConfiguration(AGENT_SESSIONS_APPEARANCE_TOOLS_ENABLED_SETTING)
 				|| event.affectsConfiguration(EDITOR_WINDOW_AGENT_FEEDBACK_SETTING)
@@ -112,23 +121,23 @@ export class AgenticSkillsService extends Disposable implements IAgenticSkillsSe
 
 	setDisabledSkills(uris: ResourceSet): void {
 		storeDisabledPromptFiles(this.storageService, DISABLED_STORAGE_KEY, uris);
-		this._onDidChange.fire();
 	}
 
 	/**
 	 * Moves disabled built-in skills from the prompts service's storage, keeping its other entries. Runs before the
-	 * first read, so no consumer ever sees a migrated skill as enabled.
+	 * first read, so no consumer ever sees a migrated skill as enabled. That storage also has skills of the user and of
+	 * workspaces, so a path that looks like a built-in skill's is not enough.
 	 */
 	private migrateLegacyDisabledSkills(): void {
 		const legacy = readDisabledPromptFiles(this.storageService, LEGACY_DISABLED_SKILLS_STORAGE_KEY);
-		const remaining = [...legacy].filter(uri => !this.isBuiltinSkill(toCurrentSkillUri(uri)));
+		const remaining = [...legacy].filter(uri => !this.isLegacyBuiltinSkill(uri));
 		if (remaining.length === legacy.size) {
 			return;
 		}
 		const disabled = this.getDisabledSkills();
-		for (const uri of [...legacy].map(toCurrentSkillUri)) {
-			if (this.isBuiltinSkill(uri)) {
-				disabled.add(uri);
+		for (const uri of legacy) {
+			if (this.isLegacyBuiltinSkill(uri)) {
+				disabled.add(toCurrentSkillUri(uri));
 			}
 		}
 		// Store here before removing there, so an interruption never loses a decision.
@@ -136,15 +145,23 @@ export class AgenticSkillsService extends Disposable implements IAgenticSkillsSe
 		storeDisabledPromptFiles(this.storageService, LEGACY_DISABLED_SKILLS_STORAGE_KEY, remaining);
 	}
 
-	private async getBuiltinSkills(): Promise<readonly IBuiltinSkill[]> {
-		if (!this._builtinSkillsCache) {
-			this._builtinSkillsCache = this.discoverBuiltinSkills();
-		}
-		return this._builtinSkillsCache;
+	/** Whether `uri` is a built-in skill of this installation, of one that it updated from, or of a web build, whose address changes with each version. */
+	private isLegacyBuiltinSkill(uri: URI): boolean {
+		return this.isBuiltinSkill(uri)
+			|| isEqualOrParent(uri, FORMER_BUILTIN_SKILLS_URI)
+			|| (uri.scheme === Schemas.file && PACKAGED_FORMER_BUILTIN_SKILL_PATH.test(uri.path))
+			|| ((uri.scheme === Schemas.https || uri.scheme === Schemas.http) && FORMER_BUILTIN_SKILL_PATH.test(uri.path));
 	}
 
-	private async discoverBuiltinSkills(): Promise<readonly IBuiltinSkill[]> {
-		return coalesce(await Promise.all(BUILTIN_SKILL_NAMES.map(name => this.readBuiltinSkill(name))));
+	private async getBuiltinSkills(): Promise<readonly IBuiltinSkill[]> {
+		return coalesce(await Promise.all(BUILTIN_SKILL_NAMES.map(name => {
+			let skill = this._builtinSkills.get(name);
+			if (!skill) {
+				skill = this.readBuiltinSkill(name);
+				this._builtinSkills.set(name, skill);
+			}
+			return skill;
+		})));
 	}
 
 	private async readBuiltinSkill(folderName: string): Promise<IBuiltinSkill | undefined> {
@@ -161,6 +178,7 @@ export class AgenticSkillsService extends Disposable implements IAgenticSkillsSe
 			return name === folderName ? { uri, name, description: sanitizeSkillText(rawDescription, 1024) } : undefined;
 		} catch (e) {
 			this.logService.warn(`[AgenticSkillsService] Failed to read built-in skill: ${uri}`, e instanceof Error ? e.message : String(e));
+			this._builtinSkills.delete(folderName);
 			return undefined;
 		}
 	}

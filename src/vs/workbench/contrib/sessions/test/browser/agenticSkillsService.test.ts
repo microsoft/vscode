@@ -5,8 +5,9 @@
 
 import assert from 'assert';
 import { VSBuffer } from '../../../../../base/common/buffer.js';
-import { Schemas } from '../../../../../base/common/network.js';
-import { joinPath } from '../../../../../base/common/resources.js';
+import { ResourceSet } from '../../../../../base/common/map.js';
+import { FileAccess, Schemas } from '../../../../../base/common/network.js';
+import { basename, dirname, joinPath } from '../../../../../base/common/resources.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { upcastPartial } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
@@ -15,7 +16,7 @@ import { FileType, IStat } from '../../../../../platform/files/common/files.js';
 import { FileService } from '../../../../../platform/files/common/fileService.js';
 import { InMemoryFileSystemProvider } from '../../../../../platform/files/common/inMemoryFilesystemProvider.js';
 import { NullLogService } from '../../../../../platform/log/common/log.js';
-import { InMemoryStorageService } from '../../../../../platform/storage/common/storage.js';
+import { InMemoryStorageService, StorageScope, StorageTarget } from '../../../../../platform/storage/common/storage.js';
 import { readDisabledPromptFiles, storeDisabledPromptFiles } from '../../../chat/common/promptSyntax/service/disabledPromptFilesStorage.js';
 import { IWorkbenchEnvironmentService } from '../../../../services/environment/common/environmentService.js';
 import { CHAT_AUTOMATIONS_ENABLED_SETTING } from '../../../chat/common/automations/automationsEnabled.js';
@@ -121,12 +122,18 @@ suite('AgenticSkillsService', () => {
 		assert.deepStrictEqual((await service.getSkills()).map(skill => skill.name), ['commit', 'merge']);
 	});
 
-	test('keeps skills disabled that were stored at the folder they shipped in before, also under the legacy key and by another installation', () => {
+	test('keeps skills disabled that were stored at the folder they shipped in before, also by the version updated from, but not skills of the user at a path like it', () => {
 		const storage = disposables.add(new InMemoryStorageService());
-		const former = (root: string, name: string) => URI.file(`${root}/out/vs/sessions/skills/${name}/SKILL.md`);
-		const repositoryFile = URI.file('/repository/src/vs/sessions/skills/merge/SKILL.md');
-		storeDisabledPromptFiles(storage, 'chat.agenticSkills.disabled', [former('/app-1', 'create-pr')]);
-		storeDisabledPromptFiles(storage, 'chat.disabledPromptFiles.skill', [former('/app-2', 'commit'), repositoryFile]);
+		const skillPath = (name: string) => `/out/vs/sessions/skills/${name}/SKILL.md`;
+		const userSkill = URI.file(`/home/user/project${skillPath('merge')}`);
+		storeDisabledPromptFiles(storage, 'chat.agenticSkills.disabled', [URI.file(`/app${skillPath('create-pr')}`)]);
+		storeDisabledPromptFiles(storage, 'chat.disabledPromptFiles.skill', [
+			FileAccess.asFileUri('vs/sessions/skills/commit/SKILL.md'),
+			URI.file(`/snap/code/191/usr/share/code/resources/app${skillPath('sync')}`),
+			URI.file(`/Applications/Code.app/Contents/Resources/app${skillPath('fix-ci')}`),
+			URI.parse(`https://host/stable-0123456789/static${skillPath('update-pr')}`),
+			userSkill,
+		]);
 
 		const service = disposables.add(new AgenticSkillsService(disposables.add(new FileService(new NullLogService())), new TestConfigurationService(), storage, new NullLogService(), editorWindow));
 
@@ -134,8 +141,48 @@ suite('AgenticSkillsService', () => {
 			builtin: [...service.getDisabledSkills()].map(uri => uri.toString()),
 			legacy: [...readDisabledPromptFiles(storage, 'chat.disabledPromptFiles.skill')].map(uri => uri.toString()),
 		}, {
-			builtin: ['create-pr', 'commit'].map(name => joinPath(BUILTIN_SKILLS_URI, name, 'SKILL.md').toString()),
-			legacy: [repositoryFile.toString()],
+			builtin: ['create-pr', 'commit', 'sync', 'fix-ci', 'update-pr'].map(name => joinPath(BUILTIN_SKILLS_URI, name, 'SKILL.md').toString()),
+			legacy: [userSkill.toString()],
+		});
+	});
+
+	test('tells once as skills are disabled, by itself or by another window of the profile', () => {
+		const storage = disposables.add(new InMemoryStorageService());
+		const service = disposables.add(new AgenticSkillsService(disposables.add(new FileService(new NullLogService())), new TestConfigurationService(), storage, new NullLogService(), editorWindow));
+		const uri = (name: string) => joinPath(BUILTIN_SKILLS_URI, name, 'SKILL.md');
+		const seen: string[][] = [];
+		disposables.add(service.onDidChange(() => seen.push([...service.getDisabledSkills()].map(uri => basename(dirname(uri))))));
+
+		service.setDisabledSkills(new ResourceSet([uri('commit')]));
+		storage.store('chat.agenticSkills.disabled', JSON.stringify([uri('merge').toJSON()]), StorageScope.PROFILE, StorageTarget.USER, true);
+
+		assert.deepStrictEqual(seen, [['commit'], ['merge']]);
+	});
+
+	test('reads a skill again that could not be read, and no other', async () => {
+		const reads: string[] = [];
+		const provider = new class extends InMemoryFileSystemProvider {
+			failing = true;
+			override async readFile(resource: URI): Promise<Uint8Array> {
+				const name = basename(dirname(resource));
+				if (name === 'commit' || name === 'merge') {
+					reads.push(name);
+				}
+				if (this.failing && name === 'merge') {
+					throw new Error('Network error');
+				}
+				return super.readFile(resource);
+			}
+		}();
+		const files = await createFiles({ commit: 'Commits.', merge: 'Merges.' }, provider);
+		const service = disposables.add(new AgenticSkillsService(files, new TestConfigurationService(), disposables.add(new InMemoryStorageService()), new NullLogService(), editorWindow));
+		const names = async () => (await service.getSkills()).map(skill => skill.name);
+
+		const whileFailing = await names();
+		provider.failing = false;
+
+		assert.deepStrictEqual({ whileFailing, after: await names(), again: await names(), reads }, {
+			whileFailing: ['commit'], after: ['commit', 'merge'], again: ['commit', 'merge'], reads: ['commit', 'merge', 'merge'],
 		});
 	});
 });

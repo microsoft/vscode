@@ -5,6 +5,7 @@
 
 import { raceCancellationError, raceTimeout } from '../../../../../base/common/async.js';
 import { CancellationToken, CancellationTokenSource } from '../../../../../base/common/cancellation.js';
+import { CancellationError, isCancellationError } from '../../../../../base/common/errors.js';
 import { Codicon } from '../../../../../base/common/codicons.js';
 import { IJSONSchema } from '../../../../../base/common/jsonSchema.js';
 import { Disposable, IDisposable, toDisposable } from '../../../../../base/common/lifecycle.js';
@@ -92,14 +93,26 @@ class SessionsListToolInputError extends Error { }
 /**
  * Reveals the Sessions list without focusing it, so its list state can be read and changed: the Sessions view of the Agents
  * window, or the one that the Chat view of an editor window embeds.
+ * @throws a {@link CancellationError} once `token` is cancelled, before it opens anything more.
  */
-async function getSessionsView(viewsService: IViewsService, sessionsViewLocator: ISessionsViewLocator, configurationService: IConfigurationService): Promise<SessionsView & { readonly sessionsControl: SessionsList }> {
+async function getSessionsView(viewsService: IViewsService, sessionsViewLocator: ISessionsViewLocator, configurationService: IConfigurationService, token: CancellationToken): Promise<SessionsView & { readonly sessionsControl: SessionsList }> {
 	if (configurationService.getValue<boolean>(SESSIONS_LIST_AGENT_TOOLS_SETTING) !== true) {
 		throw new Error('The Sessions list tools are disabled.');
 	}
-	let view: SessionsView | null | undefined = viewsService.getViewWithId<SessionsView>(SessionsViewId) ?? sessionsViewLocator.getEmbeddedView() ?? await viewsService.openView<SessionsView>(SessionsViewId, false);
+	const throwIfCancelled = () => {
+		if (token.isCancellationRequested) {
+			throw new CancellationError();
+		}
+	};
+	throwIfCancelled();
+	let view: SessionsView | null | undefined = viewsService.getViewWithId<SessionsView>(SessionsViewId) ?? sessionsViewLocator.getEmbeddedView();
+	if (!view) {
+		view = await viewsService.openView<SessionsView>(SessionsViewId, false);
+		throwIfCancelled();
+	}
 	if (!view) {
 		await viewsService.openView(ChatViewId, false);
+		throwIfCancelled();
 		view = sessionsViewLocator.getEmbeddedView();
 	}
 	if (!view?.sessionsControl) {
@@ -162,14 +175,17 @@ export class ReadSessionsListTool implements IToolImpl {
 		};
 	}
 
-	async invoke(invocation: IToolInvocation, _countTokens: CountTokensCallback, _progress: ToolProgress, _token: CancellationToken): Promise<IToolResult> {
+	async invoke(invocation: IToolInvocation, _countTokens: CountTokensCallback, _progress: ToolProgress, token: CancellationToken): Promise<IToolResult> {
 		const headerId = isObject(invocation.parameters) && typeof (invocation.parameters as { headerId?: unknown }).headerId === 'string'
 			? (invocation.parameters as { headerId: string }).headerId
 			: undefined;
 		let view: SessionsView & { readonly sessionsControl: SessionsList };
 		try {
-			view = await getSessionsView(this.viewsService, this.sessionsViewLocator, this.configurationService);
+			view = await getSessionsView(this.viewsService, this.sessionsViewLocator, this.configurationService, token);
 		} catch (error) {
+			if (isCancellationError(error)) {
+				throw error;
+			}
 			return toolError(error instanceof Error ? error.message : String(error));
 		}
 		const currentSessionId = getInvokingSession(this.sessionsManagementService, invocation.context?.sessionResource)?.sessionId;
@@ -257,8 +273,11 @@ Placement follows the list's precedence: archived > pinned > custom group > ungr
 		}
 		let view: SessionsView & { readonly sessionsControl: SessionsList };
 		try {
-			view = await getSessionsView(this.viewsService, this.sessionsViewLocator, this.configurationService);
+			view = await getSessionsView(this.viewsService, this.sessionsViewLocator, this.configurationService, token);
 		} catch (error) {
+			if (isCancellationError(error)) {
+				throw error;
+			}
 			return toolError(error instanceof Error ? error.message : String(error));
 		}
 
