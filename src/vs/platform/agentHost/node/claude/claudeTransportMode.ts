@@ -82,8 +82,8 @@ export function resolveClaudeTransportMode(inputs: IClaudeTransportModeInputs): 
  *
  * For a first-party account the SDK is the judge, not a list of the credentials
  * this host knows of: the account is set up unless the report says that there is
- * no credential. A report that names no source at all is a credential the SDK
- * keeps itself.
+ * no credential. A report that names no source is assumed to be a credential the
+ * SDK keeps itself, which is the only such report observed.
  *
  * Says *configured*, not *working*: verifying would cost a billable request per
  * check, and the failure being fixed here is genuinely set-up users locked out.
