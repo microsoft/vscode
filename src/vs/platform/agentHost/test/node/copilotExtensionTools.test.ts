@@ -3,7 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import type { ToolInvocation } from '@github/copilot-sdk';
+import type { ToolInvocation } from '@microsoft/copilot-sdk';
 import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import { NullLogService } from '../../../log/common/log.js';
@@ -34,6 +34,7 @@ suite('CopilotExtensionTools', () => {
 				name: enabled.name,
 				defer: enabled.defer,
 				overridesBuiltInTool: enabled.overridesBuiltInTool,
+				metadata: enabled.metadata,
 			},
 			missingDescriptionPhrases: requiredDescriptionPhrases.filter(phrase => !enabled.description?.includes(phrase)),
 		}, {
@@ -42,6 +43,7 @@ suite('CopilotExtensionTools', () => {
 				name: CopilotExtensionsReloadToolName,
 				defer: 'never',
 				overridesBuiltInTool: true,
+				metadata: { 'github.com/copilot:safeForTelemetry': { name: true, inputsNames: false } },
 			},
 			missingDescriptionPhrases: [],
 		});

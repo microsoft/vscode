@@ -389,6 +389,10 @@ export class CursorsController extends Disposable {
 		if (opResult.shouldPushStackElementAfter) {
 			this._model.pushStackElement();
 		}
+
+		if (result && opResult.followUp) {
+			this._executeEditOperation(opResult.followUp(this.getSelections()), editReason);
+		}
 	}
 
 	private _interpretCommandResult(cursorState: Selection[] | null): void {
@@ -470,7 +474,7 @@ export class CursorsController extends Disposable {
 
 	public executeEdits(eventsCollector: ViewModelEventsCollector, source: string | null | undefined, edits: IIdentifiedSingleEditOperation[], cursorStateComputer: ICursorStateComputer, reason: TextModelEditSource): void {
 		let autoClosingIndices: [number, number][] | null = null;
-		if (source === 'snippet') {
+		if (source === 'snippet' || source === 'suggest') {
 			autoClosingIndices = this._findAutoClosingPairs(edits);
 		}
 

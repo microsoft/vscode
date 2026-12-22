@@ -4,8 +4,10 @@
  *--------------------------------------------------------------------------------------------*/
 
 import './media/chatInputPicker.css';
-import { $, addDisposableListener, EventType, getActiveWindow, getWindow, reset } from '../../../../../../base/browser/dom.js';
+import { $, addDisposableListener, EventType, getActiveElement, getActiveWindow, getWindow, isHTMLElement, reset } from '../../../../../../base/browser/dom.js';
 import { IAction } from '../../../../../../base/common/actions.js';
+import { renderIcon } from '../../../../../../base/browser/ui/iconLabel/iconLabels.js';
+import { Codicon } from '../../../../../../base/common/codicons.js';
 import { AnchorPosition } from '../../../../../../base/common/layout.js';
 import { DisposableStore, IDisposable, toDisposable } from '../../../../../../base/common/lifecycle.js';
 import { autorun, IObservable } from '../../../../../../base/common/observable.js';
@@ -35,12 +37,6 @@ export interface IChatInputPickerOptions {
 
 	/** Context view layer used when the picker is hosted inside another context view. */
 	readonly contextViewLayer?: number;
-
-	/**
-	 * Forces the provider-tab model picker experience even when the global
-	 * experimental setting is disabled.
-	 */
-	readonly forceTabbedModelPicker?: boolean;
 }
 
 export function withChatInputPickerMotion(listOptions: IActionListOptions | undefined): IActionListOptions {
@@ -48,6 +44,13 @@ export function withChatInputPickerMotion(listOptions: IActionListOptions | unde
 		...withActionWidgetDropdownMotion(listOptions),
 		anchorPosition: AnchorPosition.ABOVE,
 	};
+}
+
+export function renderModelChipChevron(): HTMLElement {
+	const chevron = renderIcon(Codicon.chevronDown);
+	chevron.classList.add('chat-phone-input-chip-chevron');
+	chevron.ariaHidden = 'true';
+	return chevron;
 }
 
 export function renderChatInputPickerSplit(container: HTMLElement, primaryButton = $('a'), secondaryButton = $('a')): { primaryButton: HTMLElement; secondaryButton: HTMLElement } {
@@ -71,12 +74,26 @@ export function renderChatInputPickerSplit(container: HTMLElement, primaryButton
 	return { primaryButton, secondaryButton };
 }
 
-export function trackChatInputPickerFocus(container: HTMLElement): IDisposable {
+export function trackChatInputPickerFocus(container: HTMLElement, input?: { container: HTMLElement; editor: HTMLElement; focus(): void }): IDisposable {
 	const store = new DisposableStore();
 	const targetWindow = getWindow(container);
 	container.classList.add('chat-input-picker-focus-scope');
 	// Popup focus restoration can inherit :focus-visible from an input even after a pointer dismissal.
-	store.add(addDisposableListener(targetWindow, EventType.POINTER_DOWN, () => container.classList.add('pointer-focus'), true));
+	store.add(addDisposableListener(targetWindow, EventType.POINTER_DOWN, e => {
+		container.classList.add('pointer-focus');
+		if (!input || e.button !== 0 || !isHTMLElement(e.target) || !e.target.classList.contains('context-view-block')) {
+			return;
+		}
+		if (!getActiveElement(container.ownerDocument)?.closest('.chat-model-picker-widget')) {
+			return;
+		}
+		// The backdrop consumes the press, so the editor won't receive its usual mousedown.
+		const target = container.ownerDocument.elementsFromPoint(e.clientX, e.clientY).find(element => element !== e.target);
+		if (target && (target === input.container || input.editor.contains(target))) {
+			e.preventDefault();
+			input.focus();
+		}
+	}, true));
 	store.add(addDisposableListener(targetWindow, EventType.KEY_DOWN, () => container.classList.remove('pointer-focus'), true));
 	store.add(toDisposable(() => container.classList.remove('chat-input-picker-focus-scope', 'pointer-focus')));
 	return store;

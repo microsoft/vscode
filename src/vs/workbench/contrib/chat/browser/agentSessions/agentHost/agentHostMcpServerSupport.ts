@@ -9,6 +9,8 @@ import { URI } from '../../../../../../base/common/uri.js';
 import { Location } from '../../../../../../editor/common/languages.js';
 import { ConfigurationTarget } from '../../../../../../platform/configuration/common/configuration.js';
 import { ExtensionIdentifier } from '../../../../../../platform/extensions/common/extensions.js';
+import { IMcpServerIdentity } from '../../../../../../platform/mcp/common/allowedMcpServers.js';
+import { IAllowedMcpServersService } from '../../../../../../platform/mcp/common/mcpManagement.js';
 import { IMcpSandboxConfiguration, IMcpServerConfiguration, McpServerType } from '../../../../../../platform/mcp/common/mcpPlatformTypes.js';
 import { IWorkspaceFolderData } from '../../../../../../platform/workspace/common/workspace.js';
 import { AICustomizationSource, AICustomizationSources } from '../../../common/aiCustomizationWorkspaceService.js';
@@ -68,19 +70,19 @@ export const enum AgentHostMcpServerSourceKind {
 
 export const enum AgentHostMcpSupportReason {
 	UnsupportedSourceLocation = 'unsupportedSourceLocation',
+	CopilotHomeNotForwarded = 'copilotHomeNotForwarded',
 	RequiresUserInteraction = 'requiresUserInteraction',
 	UnresolvedConfiguration = 'unresolvedConfiguration',
 	LaunchNotRepresentable = 'launchNotRepresentable',
 	EnvironmentFileIgnored = 'environmentFileIgnored',
 	WorkingDirectoryNotPortable = 'workingDirectoryNotPortable',
-	GalleryMetadataNotPortable = 'galleryMetadataNotPortable',
-	ServerVersionNotPortable = 'serverVersionNotPortable',
 	SseTransportNotPortable = 'sseTransportNotPortable',
 	SandboxConfigurationIgnored = 'sandboxConfigurationIgnored',
 	DevelopmentModeIgnored = 'developmentModeIgnored',
 	OAuthClientConfigurationIgnored = 'oauthClientConfigurationIgnored',
 	DefinitionNotLoaded = 'definitionNotLoaded',
 	SourceUnknown = 'sourceUnknown',
+	BlockedByPolicy = 'blockedByPolicy',
 }
 
 export type AgentHostMcpServerCompatibility =
@@ -168,6 +170,7 @@ export function agentHostProviderHasBuiltInGitHubMcpServer(provider: string): bo
 export async function assessMcpServersForCopilotAgentHost(
 	servers: readonly IMcpServer[],
 	configurationResolverService: IConfigurationResolverService,
+	allowedMcpServersService: IAllowedMcpServersService,
 	sessionType: string,
 	workingDirectories: readonly URI[] | undefined,
 	lazyCollectionState: LazyCollectionState,
@@ -177,7 +180,7 @@ export async function assessMcpServersForCopilotAgentHost(
 		return undefined;
 	}
 
-	const resolved = await resolveMcpServersForAgentHostDelivery(servers, configurationResolverService, sessionType, workingDirectories, windowRemoteAuthority);
+	const resolved = await resolveMcpServersForAgentHostDelivery(servers, configurationResolverService, allowedMcpServersService, sessionType, workingDirectories, windowRemoteAuthority);
 	return {
 		servers: resolved.map(({ server, source, applicability, delivery, compatibility, projectedConfiguration }) => ({
 			id: server.definition.id,
@@ -227,16 +230,18 @@ export async function mergeInstalledMcpServersIntoAgentHostSupportAssessment(
 export function resolveMcpServersForAgentHostDelivery(
 	servers: readonly IMcpServer[],
 	configurationResolverService: IConfigurationResolverService,
+	allowedMcpServersService: IAllowedMcpServersService,
 	sessionType: string,
 	workingDirectories: readonly URI[] | undefined,
 	windowRemoteAuthority: string | null,
 ): Promise<readonly IAgentHostMcpServerDeliveryResolution[]> {
-	return Promise.all(servers.map(server => resolveMcpServerForAgentHostDelivery(server, configurationResolverService, sessionType, workingDirectories, windowRemoteAuthority)));
+	return Promise.all(servers.map(server => resolveMcpServerForAgentHostDelivery(server, configurationResolverService, allowedMcpServersService, sessionType, workingDirectories, windowRemoteAuthority)));
 }
 
 async function resolveMcpServerForAgentHostDelivery(
 	server: IMcpServer,
 	configurationResolverService: IConfigurationResolverService,
+	allowedMcpServersService: IAllowedMcpServersService,
 	sessionType: string,
 	workingDirectories: readonly URI[] | undefined,
 	windowRemoteAuthority: string | null,
@@ -270,11 +275,13 @@ async function resolveMcpServerForAgentHostDelivery(
 		);
 	}
 
-	// Only the window's own Copilot runtime is known to read the same machine's Copilot-home config.
-	if (source.kind === AgentHostMcpServerSourceKind.CopilotHome
-		&& sessionType === AGENT_HOST_COPILOT_CLI_SESSION_TYPE
-		&& collection?.remoteAuthority === windowRemoteAuthority) {
-		return createResolution(server, definition, source, applicability, AgentHostMcpServerDelivery.RuntimeDiscovered, supported());
+	if (source.kind === AgentHostMcpServerSourceKind.CopilotHome) {
+		// Only the window's own Copilot runtime is known to read the same machine's Copilot-home config.
+		if (sessionType === AGENT_HOST_COPILOT_CLI_SESSION_TYPE && collection?.remoteAuthority === windowRemoteAuthority) {
+			return createResolution(server, definition, source, applicability, AgentHostMcpServerDelivery.RuntimeDiscovered, supported());
+		}
+		// Copilot-home discovery is on by default and its servers may hold literal credentials, so never copy them to another provider or host.
+		return createResolution(server, definition, source, applicability, AgentHostMcpServerDelivery.NotDelivered, unsupported([AgentHostMcpSupportReason.CopilotHomeNotForwarded]));
 	}
 
 	if (collection && McpCollectionDefinition.isWorkspaceDiscovered(collection) && !McpCollectionDefinition.isVscodeMcpJson(collection)) {
@@ -315,7 +322,11 @@ async function resolveMcpServerForAgentHostDelivery(
 		}
 	}
 
-	const partialReasons = getPartialSupportReasons(definition.launch, definition.sandboxEnabled, definition.devMode, definition.gallery, definition.version);
+	if (unsupportedReasons.length === 0 && allowedMcpServersService.isServerAllowed(getMcpServerIdentity(server.definition.label, projectedConfiguration)) !== true) {
+		unsupportedReasons.push(AgentHostMcpSupportReason.BlockedByPolicy);
+	}
+
+	const partialReasons = getPartialSupportReasons(definition.launch, definition.sandboxEnabled, definition.devMode);
 	const unknownReasons = source.kind === AgentHostMcpServerSourceKind.Unknown ? [AgentHostMcpSupportReason.SourceUnknown] : [];
 	const delivery = applicability === AgentHostMcpServerApplicability.Applicable
 		? AgentHostMcpServerDelivery.ClientForwarded
@@ -326,12 +337,19 @@ async function resolveMcpServerForAgentHostDelivery(
 		definition,
 		source,
 		applicability,
-		delivery: unsupportedReasons.length > 0 && collection && McpCollectionDefinition.isVscodeMcpJson(collection)
+		delivery: unsupportedReasons.length > 0
 			? AgentHostMcpServerDelivery.NotDelivered
 			: delivery,
 		compatibility: getCompatibility(unsupportedReasons, partialReasons, unknownReasons),
 		projectedConfiguration,
 	};
+}
+
+function getMcpServerIdentity(name: string, configuration: IMcpServerConfiguration): IMcpServerIdentity {
+	if (configuration.type === McpServerType.REMOTE) {
+		return { name, url: configuration.url };
+	}
+	return { name, command: [configuration.command, ...(configuration.args ?? [])] };
 }
 
 function createResolution(
@@ -615,8 +633,6 @@ async function assessInstalledMcpServerConfiguration(
 		launch,
 		server.configuration.type === McpServerType.LOCAL ? server.configuration.sandboxEnabled : undefined,
 		server.configuration.dev,
-		server.configuration.gallery,
-		server.configuration.version,
 	);
 	const unknownReasons = sourceKind === AgentHostMcpServerSourceKind.Unknown ? [AgentHostMcpSupportReason.SourceUnknown] : [];
 	return {
@@ -722,7 +738,7 @@ function getExpressionUnresolvedReason(expression: ConfigurationResolverExpressi
 	return hasUnresolved ? AgentHostMcpSupportReason.UnresolvedConfiguration : undefined;
 }
 
-function getPartialSupportReasons(launch: McpServerLaunch, sandboxEnabled: boolean | undefined, devMode: McpServerDefinition['devMode'], gallery: McpServerDefinition['gallery'], version: string | undefined): AgentHostMcpSupportReason[] {
+function getPartialSupportReasons(launch: McpServerLaunch, sandboxEnabled: boolean | undefined, devMode: McpServerDefinition['devMode']): AgentHostMcpSupportReason[] {
 	const reasons: AgentHostMcpSupportReason[] = [];
 	if (launch.type === McpServerTransportType.Stdio) {
 		if (launch.envFile) {
@@ -744,12 +760,6 @@ function getPartialSupportReasons(launch: McpServerLaunch, sandboxEnabled: boole
 	}
 	if (devMode) {
 		reasons.push(AgentHostMcpSupportReason.DevelopmentModeIgnored);
-	}
-	if (gallery !== undefined) {
-		reasons.push(AgentHostMcpSupportReason.GalleryMetadataNotPortable);
-	}
-	if (version !== undefined) {
-		reasons.push(AgentHostMcpSupportReason.ServerVersionNotPortable);
 	}
 	return reasons;
 }

@@ -19,6 +19,7 @@ import { IAuthorizationServerMetadata, IAuthorizationProtectedResourceMetadata, 
 import { Emitter } from '../../../base/common/event.js';
 import { raceCancellationError } from '../../../base/common/async.js';
 import { IExtHostProgress } from '../common/extHostProgress.js';
+import { IExtHostExtensionLocks } from '../common/extHostExtensionLock.js';
 import { IProgressStep } from '../../../platform/progress/common/progress.js';
 import { CancellationError, isCancellationError } from '../../../base/common/errors.js';
 import { URI } from '../../../base/common/uri.js';
@@ -32,6 +33,7 @@ export class NodeDynamicAuthProvider extends DynamicAuthProvider {
 		initData: IExtHostInitDataService,
 		extHostProgress: IExtHostProgress,
 		loggerService: ILoggerService,
+		extensionLocks: IExtHostExtensionLocks,
 		proxy: Proxied<MainThreadAuthenticationShape>,
 		authorizationServer: URI,
 		serverMetadata: IAuthorizationServerMetadata,
@@ -39,7 +41,8 @@ export class NodeDynamicAuthProvider extends DynamicAuthProvider {
 		clientId: string,
 		clientSecret: string | undefined,
 		onDidDynamicAuthProviderTokensChange: Emitter<{ authProviderId: string; clientId: string; tokens: any[] }>,
-		initialTokens: any[]
+		initialTokens: any[],
+		providerId?: string
 	) {
 		super(
 			extHostWindow,
@@ -47,6 +50,7 @@ export class NodeDynamicAuthProvider extends DynamicAuthProvider {
 			initData,
 			extHostProgress,
 			loggerService,
+			extensionLocks,
 			proxy,
 			authorizationServer,
 			serverMetadata,
@@ -54,7 +58,8 @@ export class NodeDynamicAuthProvider extends DynamicAuthProvider {
 			clientId,
 			clientSecret,
 			onDidDynamicAuthProviderTokensChange,
-			initialTokens
+			initialTokens,
+			providerId
 		);
 
 		// Prepend Node-specific flows to the existing flows
@@ -104,12 +109,14 @@ export class NodeDynamicAuthProvider extends DynamicAuthProvider {
 		authorizationUrl.searchParams.append('code_challenge', codeChallenge);
 		authorizationUrl.searchParams.append('code_challenge_method', 'S256');
 		const scopeString = scopes.join(' ');
-		if (scopeString) {
-			authorizationUrl.searchParams.append('scope', scopeString);
+		const requestScopeString = this._getRequestScopes(scopes).join(' ');
+		if (requestScopeString) {
+			authorizationUrl.searchParams.append('scope', requestScopeString);
 		}
-		if (this._resourceMetadata?.resource) {
+		const resource = this._resourceIndicator;
+		if (resource) {
 			// If a resource is specified, include it in the request
-			authorizationUrl.searchParams.append('resource', this._resourceMetadata.resource);
+			authorizationUrl.searchParams.append('resource', resource);
 		}
 
 		// Create and start the loopback server
@@ -185,12 +192,14 @@ export class NodeDynamicAuthProvider extends DynamicAuthProvider {
 		// Step 1: Request device and user codes
 		const deviceCodeRequest = new URLSearchParams();
 		deviceCodeRequest.append('client_id', this._clientId);
-		if (scopeString) {
-			deviceCodeRequest.append('scope', scopeString);
+		const requestScopeString = this._getRequestScopes(scopes).join(' ');
+		if (requestScopeString) {
+			deviceCodeRequest.append('scope', requestScopeString);
 		}
-		if (this._resourceMetadata?.resource) {
+		const resource = this._resourceIndicator;
+		if (resource) {
 			// If a resource is specified, include it in the request
-			deviceCodeRequest.append('resource', this._resourceMetadata.resource);
+			deviceCodeRequest.append('resource', resource);
 		}
 
 		let deviceCodeResponse: Response;
@@ -257,8 +266,8 @@ export class NodeDynamicAuthProvider extends DynamicAuthProvider {
 			tokenRequest.append('client_id', this._clientId);
 
 			// Add resource indicator if available (RFC 8707)
-			if (this._resourceMetadata?.resource) {
-				tokenRequest.append('resource', this._resourceMetadata.resource);
+			if (resource) {
+				tokenRequest.append('resource', resource);
 			}
 
 			try {
@@ -302,7 +311,7 @@ export class NodeDynamicAuthProvider extends DynamicAuthProvider {
 						throw new CancellationError();
 					} else if (errorData.error === AuthorizationErrorType.InvalidClient) {
 						this._logger.warn(`Client ID (${this._clientId}) was invalid, generated a new one.`);
-						await this._generateNewClientId();
+						await this._registerNewClient();
 						throw new Error(`Client ID was invalid, generated a new one. Please try again.`);
 					} else {
 						throw new Error(`Token request failed: ${errorData.error_description || errorData.error || 'Unknown error'}`);
@@ -332,8 +341,9 @@ export class NodeExtHostAuthentication extends ExtHostAuthentication implements 
 		extHostUrls: IExtHostUrlsService,
 		extHostProgress: IExtHostProgress,
 		extHostLoggerService: ILoggerService,
-		extHostLogService: ILogService
+		extHostLogService: ILogService,
+		extensionLocks: IExtHostExtensionLocks
 	) {
-		super(extHostRpc, initData, extHostWindow, extHostUrls, extHostProgress, extHostLoggerService, extHostLogService);
+		super(extHostRpc, initData, extHostWindow, extHostUrls, extHostProgress, extHostLoggerService, extHostLogService, extensionLocks);
 	}
 }

@@ -7,11 +7,13 @@ import assert from 'assert';
 import { VSBuffer } from '../../../../base/common/buffer.js';
 import { DisposableStore } from '../../../../base/common/lifecycle.js';
 import { Schemas } from '../../../../base/common/network.js';
+import { OperatingSystem } from '../../../../base/common/platform.js';
 import { URI } from '../../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import { FileService } from '../../../files/common/fileService.js';
 import { FileSystemProviderCapabilities } from '../../../files/common/files.js';
 import { InMemoryFileSystemProvider } from '../../../files/common/inMemoryFilesystemProvider.js';
+import { createInMemoryFileService } from '../../../files/test/common/inMemoryFileService.js';
 import { NullLogService } from '../../../log/common/log.js';
 import { McpServerType } from '../../../mcp/common/mcpPlatformTypes.js';
 import { CustomizationType, McpServerStatus, type McpServerCustomization } from '../../../agentHost/common/state/protocol/state.js';
@@ -29,11 +31,15 @@ import {
 	resolveComponentDirs,
 	normalizeMcpServerConfiguration,
 	shellQuotePluginRootInCommand,
+	interpolateHookPluginRoot,
 	interpolateMcpPluginRoot,
+	parseMcpServerDefinitionMap,
+	type IPluginFormatConfig,
 	convertBareEnvVarsToVsCodeSyntax,
 	toParsedAgent,
 	toParsedSkill,
 	parsePlugin,
+	readAgentComponents,
 	readSkills,
 	PluginFormat,
 } from '../../common/pluginParsers.js';
@@ -383,13 +389,49 @@ suite('pluginParsers', () => {
 		});
 	});
 
+	suite('readAgentComponents', () => {
+		const store = new DisposableStore();
+		let fileService: FileService;
+
+		setup(() => {
+			fileService = createInMemoryFileService(store, Schemas.inMemory);
+		});
+		teardown(() => store.clear());
+
+		test('publishes ordered model and reasoning preferences without reading agent files in the client', async () => {
+			const uri = URI.from({ scheme: Schemas.inMemory, path: '/plugin/review.agent.md' });
+			await fileService.writeFile(uri, VSBuffer.fromString('---\nname: Review\nmodel: [missing, sonnet]\nmodel-policy: required\nreasoning-effort: low\nvscode:\n  welcome-message: |\n    Hello reviewer\n---\nReview.'));
+			const agents = await readAgentComponents([uri], fileService);
+			const customization = toParsedAgent(agents[0]).customization;
+			assert.deepStrictEqual({ model: customization.model, meta: customization._meta }, {
+				model: 'missing', meta: { 'vscode.models': ['missing', 'sonnet'], 'vscode.reasoningEffort': 'low', 'vscode.modelPolicy': 'required', 'vscode.welcomeMessage': 'Hello reviewer\n' },
+			});
+		});
+
+		for (const sameFilename of [true, false]) {
+			test(`deduplicates ${sameFilename ? 'file-derived' : 'authored'} names unless the caller opts out`, async () => {
+				const root = URI.from({ scheme: Schemas.inMemory, path: '/plugin' });
+				const resources = ['first', 'second'].map(name => URI.joinPath(root, name, sameFilename ? 'reviewer.agent.md' : `${name}.agent.md`));
+				await Promise.all(resources.map(resource => fileService.writeFile(resource, VSBuffer.fromString(sameFilename ? 'Review code.' : '---\nname: Reviewer\n---\nReview code.'))));
+				const defaults = await readAgentComponents(resources, fileService);
+				const allAgents = await readAgentComponents([...resources, resources[0]], fileService, { deduplicateByName: false });
+				assert.deepStrictEqual({
+					defaultNames: defaults.map(agent => agent.name),
+					allAgents: allAgents.map(agent => ({ name: agent.name, uri: agent.uri.toString() })),
+				}, {
+					defaultNames: [sameFilename ? 'reviewer' : 'Reviewer'],
+					allAgents: resources.map(resource => ({ name: sameFilename ? 'reviewer' : 'Reviewer', uri: resource.toString() })),
+				});
+			});
+		}
+	});
+
 	suite('readSkills', () => {
 		const store = new DisposableStore();
 		let fileService: FileService;
 
 		setup(() => {
-			fileService = store.add(new FileService(new NullLogService()));
-			store.add(fileService.registerProvider(Schemas.inMemory, store.add(new InMemoryFileSystemProvider())));
+			fileService = createInMemoryFileService(store, Schemas.inMemory);
 		});
 		teardown(() => store.clear());
 
@@ -410,6 +452,27 @@ suite('pluginParsers', () => {
 				defaultNames: ['shared'],
 				allUris: [firstSkill.toString(), lastSkill.toString()],
 			});
+		});
+
+		test('reads the argument-hint frontmatter and omits blank hints', async () => {
+			const root = URI.from({ scheme: Schemas.inMemory, path: '/plugin' });
+			const directory = URI.joinPath(root, 'skills');
+			const hinted = URI.joinPath(directory, 'hinted', 'SKILL.md');
+			const blank = URI.joinPath(directory, 'blank', 'SKILL.md');
+			const plain = URI.joinPath(directory, 'plain', 'SKILL.md');
+			await Promise.all([
+				fileService.writeFile(hinted, VSBuffer.fromString('---\nname: hinted\nargument-hint: "  <problem> [offline]  "\n---\nA skill.')),
+				fileService.writeFile(blank, VSBuffer.fromString('---\nname: blank\nargument-hint: "   "\n---\nA skill.')),
+				fileService.writeFile(plain, VSBuffer.fromString('---\nname: plain\n---\nA skill.')),
+			]);
+
+			const skills = await readSkills(root, [directory], fileService, { childDirectoriesOnly: true });
+
+			assert.deepStrictEqual(skills.map(skill => ({ name: skill.name, argumentHint: skill.argumentHint })), [
+				{ name: 'blank', argumentHint: undefined },
+				{ name: 'hinted', argumentHint: '<problem> [offline]' },
+				{ name: 'plain', argumentHint: undefined },
+			]);
 		});
 	});
 
@@ -497,6 +560,18 @@ suite('pluginParsers', () => {
 				},
 			});
 		});
+
+		test('toParsedSkill carries the argument hint in the customization metadata', () => {
+			const uri = URI.file('/home/.claude/skills/review/SKILL.md');
+			const parsed = toParsedSkill({ uri, name: 'review', argumentHint: '<pr number>' });
+			assert.deepStrictEqual(parsed.customization, {
+				type: CustomizationType.Skill,
+				id: customizationId(uri.toString()),
+				uri: uri.toString(),
+				name: 'review',
+				_meta: { 'vscode.skill.argumentHint': '<pr number>' },
+			});
+		});
 	});
 
 	suite('makeMcpServerCustomization', () => {
@@ -519,8 +594,7 @@ suite('pluginParsers', () => {
 			let fileService: FileService;
 
 			setup(() => {
-				fileService = store.add(new FileService(new NullLogService()));
-				store.add(fileService.registerProvider(Schemas.inMemory, store.add(new InMemoryFileSystemProvider())));
+				fileService = createInMemoryFileService(store, Schemas.inMemory);
 			});
 
 			teardown(() => store.clear());
@@ -576,7 +650,8 @@ suite('pluginParsers', () => {
 					},
 				}));
 				await write('/plugins/example/com.github.copilot/agents/helper.agent.md', '---\nname: helper\ndescription: Helps\n---');
-				await write('/plugins/example/com.github.copilot/rules/project.instructions.md', '---\nname: project-rule\n---');
+				await write('/plugins/example/com.github.copilot/rules/project.instructions.md', '---\nname: project-rule\ndescription: Project conventions\napplyTo: "**/*.ts"\nalwaysApply: false\n---');
+				await write('/plugins/example/com.github.copilot/commands/review.prompt.md', 'Review the changes.');
 				await write('/plugins/example/com.github.copilot/hooks/hooks.json', JSON.stringify({
 					hooks: {
 						PostToolUse: [{ hooks: [{ type: 'command', command: 'echo ${PLUGIN_ROOT}' }] }],
@@ -588,7 +663,8 @@ suite('pluginParsers', () => {
 				const plugin = await parse();
 				assert.deepStrictEqual({
 					agents: plugin.agents.map(agent => agent.name),
-					instructions: plugin.instructions.map(instruction => instruction.name),
+					instructions: plugin.instructions.map(({ customization: { name, description, globs, alwaysApply } }) => ({ name, description, globs, alwaysApply })),
+					prompts: plugin.prompts?.map(({ name, type }) => ({ name, type })),
 					hooks: plugin.hooks.map(hook => ({
 						type: hook.type,
 						commands: hook.commands.map(command => ({
@@ -598,7 +674,8 @@ suite('pluginParsers', () => {
 					})),
 				}, {
 					agents: ['helper'],
-					instructions: ['project'],
+					instructions: [{ name: 'project-rule', description: 'Project conventions', globs: ['**/*.ts'], alwaysApply: false }],
+					prompts: [{ name: 'review', type: CustomizationType.Prompt }],
 					hooks: [{
 						type: 'PostToolUse',
 						commands: [{
@@ -869,10 +946,27 @@ suite('pluginParsers', () => {
 			const groups = parse({
 				hooks: {
 					postToolUse: [{ hooks: [{ type: 'command', command: 'echo a' }] }],
+					preCompact: [{ type: 'command', command: 'echo compact' }],
+					subagentStart: [{ type: 'command', command: 'echo subagent' }],
 					bogusEvent: [{ hooks: [{ type: 'command', command: 'echo b' }] }],
 				},
 			});
-			assert.deepStrictEqual(groups.map(g => g.type), ['PostToolUse']);
+			assert.deepStrictEqual(groups.map(g => ({
+				type: g.type,
+				originalId: g.originalId,
+				commands: g.commands.map(c => c.command),
+			})), [
+				{ type: 'PostToolUse', originalId: 'postToolUse', commands: ['echo a'] },
+				{ type: 'PreCompact', originalId: 'preCompact', commands: ['echo compact'] },
+				{ type: 'SubagentStart', originalId: 'subagentStart', commands: ['echo subagent'] },
+			]);
+		});
+
+		test('recognizes a userPromptTransformed-only hook file', () => {
+			const groups = parse({ hooks: { userPromptTransformed: [{ type: 'command', command: 'echo context' }] } });
+			assert.deepStrictEqual(groups.map(group => ({ type: group.type, originalId: group.originalId, commands: group.commands.map(command => command.command) })), [
+				{ type: 'UserPromptTransformed', originalId: 'userPromptTransformed', commands: ['echo context'] },
+			]);
 		});
 
 		test('extracts commands from the nested matcher form and drops empty groups', () => {
@@ -908,6 +1002,57 @@ suite('pluginParsers', () => {
 				id: customizationId(hookUri.toString()),
 				uri: hookUri.toString(),
 				name: 'settings.json',
+			});
+		});
+	});
+
+	suite('plugin root on a remote with another operating system', () => {
+		const linuxPlugin = URI.from({ scheme: Schemas.vscodeRemote, authority: 'wsl+Ubuntu', path: '/home/user/plugins/demo' });
+		const windowsPlugin = URI.from({ scheme: Schemas.vscodeRemote, authority: 'ssh-remote+box', path: '/c:/Users/me/plugins/demo' });
+
+		test('hook commands use the path separators of the remote', () => {
+			const parse = (pluginUri: URI, targetOs: OperatingSystem) => interpolateHookPluginRoot(
+				URI.joinPath(pluginUri, 'hooks.json'),
+				{ hooks: { PreToolUse: [{ type: 'command', command: '${PLUGIN_ROOT}/run' }] } },
+				pluginUri,
+				undefined,
+				URI.file('/home'),
+				{ token: '${PLUGIN_ROOT}', envVar: 'PLUGIN_ROOT' },
+				targetOs,
+			)[0].commands.map(({ command, env }) => ({ command, env }));
+
+			assert.deepStrictEqual({
+				linux: parse(linuxPlugin, OperatingSystem.Linux),
+				windows: parse(windowsPlugin, OperatingSystem.Windows),
+			}, {
+				linux: [{ command: '/home/user/plugins/demo/run', env: { PLUGIN_ROOT: '/home/user/plugins/demo' } }],
+				windows: [{ command: 'c:\\Users\\me\\plugins\\demo/run', env: { PLUGIN_ROOT: 'c:\\Users\\me\\plugins\\demo' } }],
+			});
+		});
+
+		test('MCP servers use the path separators of the remote', () => {
+			const format: IPluginFormatConfig = {
+				format: PluginFormat.Copilot,
+				manifestPath: 'plugin.json',
+				hookConfigPath: 'hooks.json',
+				pluginRootTokens: ['${PLUGIN_ROOT}'],
+				pluginRootEnvVars: ['PLUGIN_ROOT'],
+				parseHooks: () => [],
+			};
+			const parse = (pluginUri: URI, targetOs: OperatingSystem) => parseMcpServerDefinitionMap(
+				URI.joinPath(pluginUri, '.mcp.json'),
+				{ mcpServers: { demo: { command: 'node', args: ['${PLUGIN_ROOT}/server.js'] } } },
+				pluginUri,
+				format,
+				targetOs,
+			).map(({ configuration }) => configuration.type === McpServerType.LOCAL ? { args: configuration.args, env: configuration.env } : undefined);
+
+			assert.deepStrictEqual({
+				linux: parse(linuxPlugin, OperatingSystem.Linux),
+				windows: parse(windowsPlugin, OperatingSystem.Windows),
+			}, {
+				linux: [{ args: ['/home/user/plugins/demo/server.js'], env: { PLUGIN_ROOT: '/home/user/plugins/demo' } }],
+				windows: [{ args: ['c:\\Users\\me\\plugins\\demo/server.js'], env: { PLUGIN_ROOT: 'c:\\Users\\me\\plugins\\demo' } }],
 			});
 		});
 	});

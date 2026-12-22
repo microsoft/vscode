@@ -9,7 +9,8 @@
 
 import assert from 'assert';
 import { execSync } from 'child_process';
-import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync } from 'fs';
+import { chmodSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync } from 'fs';
+import { rm } from 'fs/promises';
 import { homedir, tmpdir, userInfo } from 'os';
 import { fileURLToPath } from 'url';
 import { timeout } from '../../../../../../base/common/async.js';
@@ -18,8 +19,7 @@ import { removeAnsiEscapeCodes } from '../../../../../../base/common/strings.js'
 import { URI } from '../../../../../../base/common/uri.js';
 import {
 	ResponsePartKind, ChatInputAnswerState, ChatInputAnswerValueKind, ChatInputQuestionKind,
-	ChatInputResponseKind, ToolResultContentType, ToolCallConfirmationReason, ToolCallCancellationReason, buildDefaultChatUri,
-	getInlineToolInput, MessageKind, ROOT_STATE_URI, type MessageAttachment, type ChatInputAnswer, type ChatInputRequest, type RootState, type TerminalState,
+	ChatInputResponseKind, ToolResultContentType, ToolCallConfirmationReason, ToolCallCancellationReason, getInlineToolInput, MessageKind, ROOT_STATE_URI, type MessageAttachment, type ChatInputAnswer, type ChatInputRequest, type RootState, type TerminalState,
 	type ToolResultContent,
 } from '../../../../common/state/sessionState.js';
 import type { SubscribeResult } from '../../../../common/state/protocol/commands.js';
@@ -29,18 +29,21 @@ import {
 	type ChatInputRequestedAction, type ChatToolCallReadyAction,
 	type ChatErrorAction, type ChatToolCallCompleteAction, type ChatToolCallStartAction,
 } from '../../../../common/state/sessionActions.js';
+import type { AhpNotification } from '../../../../common/state/sessionProtocol.js';
 import { CopilotCliConfigKey } from '../../../../common/copilotCliConfig.js';
 import type { SessionMode } from '../../../../common/agentHostSchema.js';
 import { AgentHostSessionResidencyLimitEnvVar } from '../../../../common/agentService.js';
 import { CapiReplayMode, type ICapiReplayResponse, type IReplayVerificationOptions } from './capiReplayProxy.js';
 import {
 	fetchSessionWithChat, getActionEnvelope, getAgentHostE2ETestTimeout, isActionNotification, IServerHandle, killServer, stopServer, TestProtocolClient,
+	defaultChatChannel,
 } from '../../serverIntegrationTestHelpers.js';
 import { defaultAgentHostTarget, type IAgentHostTarget } from './agentHostTarget.js';
 import { createProviderSession, dispatchTurn, dispatchTurnWithAttachments } from '../../providerIntegrationTestHelpers.js';
-import { AgentHostUpdateSnapshotsEnvVar, AhpSnapshotScenario, type IAhpSnapshotOptions } from './ahpSnapshot.js';
+import { AgentHostUpdateSnapshotsEnvVar, AhpSnapshotScenario, waitForChatUnreadAfterTurn, type IAhpSnapshotOptions } from './ahpSnapshot.js';
 import { normalizeShellToolNameForCapture } from './shellToolNames.js';
 import { preserveAgentHostE2ELogs } from './agentHostE2EDiagnostics.js';
+import { createTestDirectory } from './testDirectories.js';
 
 // #region Record/replay
 
@@ -69,22 +72,13 @@ const TEMP_DIR_CLEANUP_TIMEOUT_MS = 30_000;
 export const REPLAY_PLACEHOLDER_TOKEN = 'replay-no-token';
 export type AgentHostE2EModelTraffic = 'recorded' | 'none';
 
-/**
- * Clears read-only attributes across a directory tree.
- *
- * Git marks the files under `.git/objects` read-only, and on Windows a
- * read-only file cannot be deleted — `rmSync`'s `force` option only suppresses
- * `ENOENT`, it does not override the attribute. Without this, any test that
- * creates a git repository in a temp directory fails teardown on Windows after
- * burning the full cleanup timeout, even though the test itself passed.
- *
- * Best-effort throughout: entries can disappear underneath us while the failed
- * removal is still unwinding, and a failure here just means the retry fails the
- * same way it already did.
- */
+/** Repairs owned read-only entries without following symbolic links or directory junctions. */
 function clearReadOnlyAttributes(dir: string): void {
 	let entries: string[];
 	try {
+		if (lstatSync(dir).isSymbolicLink()) {
+			return;
+		}
 		entries = readdirSync(dir);
 	} catch {
 		return;
@@ -92,8 +86,11 @@ function clearReadOnlyAttributes(dir: string): void {
 	for (const entry of entries) {
 		const entryPath = join(dir, entry);
 		try {
-			// Directories need the execute bit to stay traversable.
-			const isDirectory = statSync(entryPath).isDirectory();
+			const stat = lstatSync(entryPath);
+			if (stat.isSymbolicLink()) {
+				continue;
+			}
+			const isDirectory = stat.isDirectory();
 			chmodSync(entryPath, isDirectory ? 0o700 : 0o600);
 			if (isDirectory) {
 				clearReadOnlyAttributes(entryPath);
@@ -104,20 +101,19 @@ function clearReadOnlyAttributes(dir: string): void {
 	}
 }
 
-/**
- * Initializes a git repository for a test, with an identity and no background
- * maintenance.
- *
- * `gc.auto 0` matters on Windows: an auto-triggered `git gc` runs in the
- * background and can still hold handles under `.git` when the test finishes,
- * which makes the temp-directory cleanup fail for a reason unrelated to the
- * behavior under test. Tests here never create enough objects to need gc.
- */
-export function initTestGitRepo(cwd: string): void {
-	execSync('git init', { cwd });
-	execSync('git config user.name "Agent Host Test"', { cwd });
-	execSync('git config user.email "agent-host-test@example.com"', { cwd });
-	execSync('git config gc.auto 0', { cwd });
+/** Initializes a test repository without background Git maintenance that can retain filesystem handles during teardown. */
+export function initTestGitRepo(cwd: string, options?: { readonly bare: boolean }): void {
+	execSync(options?.bare ? 'git init --bare -q' : 'git init', { cwd });
+	const git = options?.bare ? 'git --git-dir=.' : 'git';
+	execSync(`${git} config user.name "Agent Host Test"`, { cwd });
+	execSync(`${git} config user.email "agent-host-test@example.com"`, { cwd });
+	disableTestGitMaintenance(cwd, options);
+}
+
+export function disableTestGitMaintenance(cwd: string, options?: { readonly bare: boolean }): void {
+	const git = options?.bare ? 'git --git-dir=.' : 'git';
+	execSync(`${git} config gc.auto 0`, { cwd });
+	execSync(`${git} config maintenance.auto false`, { cwd });
 }
 
 export async function removeTempDirs(tempDirs: string[]): Promise<void> {
@@ -128,14 +124,12 @@ export async function removeTempDirs(tempDirs: string[]): Promise<void> {
 		for (let index = pendingDirs.length - 1; index >= 0; index--) {
 			const dir = pendingDirs[index];
 			try {
-				rmSync(dir, { recursive: true, force: true });
+				// Per-entry retries multiply with directory depth; the outer loop owns the deadline.
+				await rm(dir, { recursive: true, force: true, maxRetries: 0 });
 				pendingDirs.splice(index, 1);
 				errors.delete(dir);
 			} catch (error) {
 				errors.set(dir, error instanceof Error ? error : new Error(String(error)));
-				// A read-only file never becomes deletable by waiting, so clear the
-				// attributes before the retry rather than spinning until the
-				// deadline. Harmless when the real cause is a transient lock.
 				clearReadOnlyAttributes(dir);
 			}
 		}
@@ -145,7 +139,7 @@ export async function removeTempDirs(tempDirs: string[]): Promise<void> {
 		if (Date.now() >= deadline) {
 			throw new AggregateError(
 				Array.from(errors.values()),
-				`Failed to remove Agent Host E2E temporary directories: ${pendingDirs.join(', ')}`,
+				`Failed to remove Agent Host E2E temporary directories: ${Array.from(errors, ([dir, error]) => `${dir}: ${error.message}`).join('; ')}`,
 			);
 		}
 		await timeout(500);
@@ -187,15 +181,7 @@ const POSIX_COMMAND_EXCEPTIONS = new Set<string>([]);
  * refreshed, and it must have a `KNOWN_ISSUES.md` entry recording why. See
  * `harness/modelRequestProjection.ts`.
  */
-const STALE_RECORDED_REQUEST_EXCEPTIONS = new Set<string>([
-	// Re-recording anchors a side chat on a source turn, which hits the same
-	// anchor-resolution defect that gates `supportsChatForkE2E`: Claude cannot
-	// resolve a client-assigned turn id, so the fork silently degrades to an
-	// injected context preamble. The capture predates that preamble and cannot
-	// be refreshed until the defect is fixed. Claude only: the other providers
-	// fork fine and their captures are current.
-	'claude:side chat receives bounded source context without copied history',
-]);
+const STALE_RECORDED_REQUEST_EXCEPTIONS = new Set<string>();
 
 /** Captures whose providers can issue recorded parent and subagent turns concurrently. */
 const PROJECTED_REQUEST_MATCHING_CAPTURES = new Set<string>([
@@ -343,6 +329,8 @@ export interface IAgentHostE2EProviderConfig {
 	readonly supportsPluginCustomizationDiscoveryE2E?: boolean;
 	/** Provider publishes live workspace-agent file changes through customization state. */
 	readonly supportsWorkspaceAgentWatchE2E?: boolean;
+	/** Provider publishes live workspace instruction file changes through customization state. */
+	readonly supportsWorkspaceInstructionWatchE2E?: boolean;
 	/**
 	 * Whether the suite should be enabled. Returning false skips the suite
 	 * entirely (mirrors `suite.skip(...)`).
@@ -400,11 +388,15 @@ export interface IAgentHostE2EProviderConfig {
 	readonly planModeStyle?: 'session-state' | 'input-request';
 	/** Whether the provider supports additional peer chats and chat forks. */
 	readonly supportsMultipleChats: boolean;
+	/** Whether peer chats can be created with an explicit initial title. */
+	readonly supportsInitialTitle: boolean;
 	/** Whether model-backed multiple-chat parity scenarios have deterministic fixtures. */
 	readonly supportsMultipleChatsE2E?: boolean;
 	readonly supportsChatFork: boolean;
 	/** Whether provider-backed fork context can be tested end-to-end. */
 	readonly supportsChatForkE2E: boolean;
+	/** Provider forks report the source chat's working directories in chat state and run tools there. */
+	readonly supportsChatForkSourceWorkingDirectoriesE2E?: boolean;
 
 	/**
 	 * The github token to use. If not provided, the test will attempt to resolve it from the environment or `gh auth token`.
@@ -451,7 +443,7 @@ export async function runAhpSnapshotTest(
 	options?: IAhpSnapshotOptions,
 ): Promise<void> {
 	const scenario = AhpSnapshotScenario.load(test);
-	const workingDirectory = mkdtempSync(join(tmpdir(), 'ahp-snapshot-'));
+	const workingDirectory = createTestDirectory(join(tmpdir(), 'ahp-snapshot-'));
 	tempDirs.push(workingDirectory);
 	const sessionUri = await createRealSession(c, config, scenario.clientId, trackingList, URI.file(workingDirectory));
 	await scenario.run(c, sessionUri, options);
@@ -541,8 +533,13 @@ export interface IDrivenTurnResult {
 	responseText: string;
 }
 
-export async function driveTurnToCompletion(c: TestProtocolClient, session: string, turnId: string, text: string, clientSeq: number): Promise<IDrivenTurnResult> {
-	return driveTurn(c, buildDefaultChatUri(session), turnId, clientSeq, () => dispatchTurn(c, session, turnId, text, clientSeq));
+export interface IDriveTurnOptions {
+	expectUnread?: boolean;
+	approveToolCall?: (action: ChatToolCallReadyAction) => boolean;
+}
+
+export async function driveTurnToCompletion(c: TestProtocolClient, session: string, turnId: string, text: string, clientSeq: number, options?: IDriveTurnOptions): Promise<IDrivenTurnResult> {
+	return driveTurn(c, defaultChatChannel(session), turnId, clientSeq, () => dispatchTurn(c, session, turnId, text, clientSeq), ChatInputResponseKind.Accept, getAcceptedAnswers, options);
 }
 
 export async function driveChatTurnToCompletion(c: TestProtocolClient, chat: string, turnId: string, text: string, clientSeq: number): Promise<IDrivenTurnResult> {
@@ -559,12 +556,12 @@ export async function driveChatTurnToCompletion(c: TestProtocolClient, chat: str
 }
 
 export async function driveTurnWithAttachmentsToCompletion(c: TestProtocolClient, session: string, turnId: string, text: string, attachments: readonly MessageAttachment[], clientSeq: number): Promise<IDrivenTurnResult> {
-	return driveTurn(c, buildDefaultChatUri(session), turnId, clientSeq, () => dispatchTurnWithAttachments(c, session, turnId, text, attachments, clientSeq));
+	return driveTurn(c, defaultChatChannel(session), turnId, clientSeq, () => dispatchTurnWithAttachments(c, session, turnId, text, attachments, clientSeq));
 }
 
 export async function driveTurnWithModelToCompletion(c: TestProtocolClient, session: string, turnId: string, text: string, model: string, clientSeq: number): Promise<IDrivenTurnResult> {
-	return driveTurn(c, buildDefaultChatUri(session), turnId, clientSeq, () => c.dispatch({
-		channel: buildDefaultChatUri(session),
+	return driveTurn(c, defaultChatChannel(session), turnId, clientSeq, () => c.dispatch({
+		channel: defaultChatChannel(session),
 		clientSeq,
 		action: {
 			type: ActionType.ChatTurnStarted,
@@ -576,14 +573,14 @@ export async function driveTurnWithModelToCompletion(c: TestProtocolClient, sess
 }
 
 export async function driveTurnWithCancelledInputToCompletion(c: TestProtocolClient, session: string, turnId: string, text: string, clientSeq: number): Promise<IDrivenTurnResult> {
-	return driveTurn(c, buildDefaultChatUri(session), turnId, clientSeq, () => dispatchTurn(c, session, turnId, text, clientSeq), ChatInputResponseKind.Cancel);
+	return driveTurn(c, defaultChatChannel(session), turnId, clientSeq, () => dispatchTurn(c, session, turnId, text, clientSeq), ChatInputResponseKind.Cancel);
 }
 
 export async function driveTurnWithAnswersToCompletion(c: TestProtocolClient, session: string, turnId: string, text: string, clientSeq: number, getAnswers: (request: ChatInputRequest) => Record<string, ChatInputAnswer>): Promise<IDrivenTurnResult> {
-	return driveTurn(c, buildDefaultChatUri(session), turnId, clientSeq, () => dispatchTurn(c, session, turnId, text, clientSeq), ChatInputResponseKind.Accept, getAnswers);
+	return driveTurn(c, defaultChatChannel(session), turnId, clientSeq, () => dispatchTurn(c, session, turnId, text, clientSeq), ChatInputResponseKind.Accept, getAnswers);
 }
 
-async function driveTurn(c: TestProtocolClient, chat: string, turnId: string, clientSeq: number, dispatch: () => void, inputResponse = ChatInputResponseKind.Accept, answerProvider = getAcceptedAnswers): Promise<IDrivenTurnResult> {
+async function driveTurn(c: TestProtocolClient, chat: string, turnId: string, clientSeq: number, dispatch: () => void, inputResponse = ChatInputResponseKind.Accept, answerProvider = getAcceptedAnswers, options?: IDriveTurnOptions): Promise<IDrivenTurnResult> {
 	c.clearReceived();
 	dispatch();
 
@@ -591,6 +588,7 @@ async function driveTurn(c: TestProtocolClient, chat: string, turnId: string, cl
 	let nextClientSeq = clientSeq + 1;
 	let sawInputRequest = false;
 	let sawPendingConfirmation = false;
+	let terminalNotification!: AhpNotification;
 
 	while (true) {
 		const notification = await c.waitForNotification(n => {
@@ -627,8 +625,9 @@ async function driveTurn(c: TestProtocolClient, chat: string, turnId: string, cl
 						type: ActionType.ChatToolCallConfirmed,
 						turnId,
 						toolCallId: action.toolCallId,
-						approved: true,
-						confirmed: ToolCallConfirmationReason.UserAction,
+						...(options?.approveToolCall?.(action) === false
+							? { approved: false, reason: ToolCallCancellationReason.Denied } as const
+							: { approved: true, confirmed: ToolCallConfirmationReason.UserAction } as const),
 					},
 				});
 			}
@@ -654,7 +653,12 @@ async function driveTurn(c: TestProtocolClient, chat: string, turnId: string, cl
 
 		const action = getActionEnvelope(notification).action as { turnId: string };
 		assert.strictEqual(action.turnId, turnId);
+		terminalNotification = notification;
 		break;
+	}
+
+	if (options?.expectUnread !== false) {
+		await waitForChatUnreadAfterTurn(c, chat, getActionEnvelope(terminalNotification).serverSeq);
 	}
 
 	return { sawInputRequest, sawPendingConfirmation, responseText: getMarkdownResponseText(c) };
@@ -921,7 +925,7 @@ export class AgentHostE2EServerLease {
 	}
 
 	private _createDataDirectories() {
-		const homeDir = mkdtempSync(join(tmpdir(), 'vscode-agent-host-e2e-'));
+		const homeDir = createTestDirectory(join(tmpdir(), 'vscode-agent-host-e2e-'));
 		this._dataDirs.push(homeDir);
 		const codexHomeDir = join(homeDir, '.codex');
 		mkdirSync(codexHomeDir);
@@ -1179,7 +1183,7 @@ export class AgentHostE2EServerLease {
 				try {
 					const state = await fetchSessionWithChat(client, session, restoreTimeout);
 					if (state.activeTurn) {
-						const chat = buildDefaultChatUri(session);
+						const chat = defaultChatChannel(session);
 						const turnId = state.activeTurn.id;
 						client.dispatch({
 							channel: chat,

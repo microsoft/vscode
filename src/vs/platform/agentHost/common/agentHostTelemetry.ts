@@ -3,8 +3,11 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import { vEnum } from '../../../base/common/validation.js';
 import { TelemetryConfiguration, TelemetryLevel } from '../../telemetry/common/telemetry.js';
 import type { AgentHostClientType } from './agentHostClientInfo.js';
+import { withAgentHostClientAssignmentContext } from './meta/agentHostClientAssignmentContextMeta.js';
+import type { AgentHostProviderMilestone, AgentHostProviderOperation, IAgentProviderOperationTiming } from './agentHostProviderTiming.js';
 
 export const enum AgentHostLaunchKind {
 	VSCodeMainProcess = 'vscode_main_process',
@@ -23,8 +26,22 @@ export const enum AgentHostClientConnectionKind {
 	WSL = 'wsl',
 	RemoteExtensionHost = 'remote_extension_host',
 	WebPubSub = 'web_pub_sub',
+	MissionControl = 'mission_control',
 	Unknown = 'unknown',
 }
+
+export const agentHostClientConnectionKindValidator = vEnum(
+	AgentHostClientConnectionKind.Local,
+	AgentHostClientConnectionKind.DirectWebSocket,
+	AgentHostClientConnectionKind.DevTunnel,
+	AgentHostClientConnectionKind.DevContainer,
+	AgentHostClientConnectionKind.SSH,
+	AgentHostClientConnectionKind.WSL,
+	AgentHostClientConnectionKind.RemoteExtensionHost,
+	AgentHostClientConnectionKind.WebPubSub,
+	AgentHostClientConnectionKind.MissionControl,
+	AgentHostClientConnectionKind.Unknown,
+);
 
 export const enum AgentHostTransportKind {
 	MessagePort = 'message_port',
@@ -101,7 +118,7 @@ export type AgentHostProviderSendStage =
 	| 'refresh'
 	/** Per-turn preparation after the session is ready and before the SDK send. */
 	| 'turnPrepare'
-	/** From the SDK send until the first visible progress (model latency). */
+	/** From the SDK send until the first visible progress, including runtime and model waiting. */
 	| 'modelResponse';
 
 /**
@@ -110,6 +127,8 @@ export type AgentHostProviderSendStage =
  */
 export interface IAgentProviderSendStageRecorder {
 	mark(stage: AgentHostProviderSendStage): void;
+	startOperation?(operation: AgentHostProviderOperation): IAgentProviderOperationTiming | undefined;
+	markMilestone?(milestone: AgentHostProviderMilestone): void;
 }
 
 export interface IAgentHostClientTelemetryContext {
@@ -119,6 +138,13 @@ export interface IAgentHostClientTelemetryContext {
 	readonly hostLaunchKind: AgentHostLaunchKind;
 	readonly machineId?: string;
 	readonly devDeviceId?: string;
+	/** The client's experiment assignment context, which the events it initiates carry instead of the host's. */
+	readonly assignmentContext?: string;
+}
+
+export interface IAgentHostSessionSubscribeTelemetryContext extends IAgentHostClientTelemetryContext {
+	readonly clientId: string;
+	readonly isReconnect: boolean;
 }
 
 /** Bounded account context at Codex turn admission, independent of the turn's model provider. */
@@ -127,12 +153,80 @@ export interface ICodexAccountTelemetryContext {
 	readonly chatgptPlanTier?: 'free' | 'go' | 'plus' | 'pro' | 'business' | 'enterprise' | 'edu' | 'unknown';
 	readonly chatgptWeeklyQuotaState: 'available' | 'unavailable' | 'missing' | 'nonWeekly' | 'stale' | 'expired' | 'invalid';
 	readonly chatgptWeeklyUsedPercentBucket?: number;
+	readonly chatgptFiveHourQuotaState: 'available' | 'unavailable' | 'missing' | 'stale' | 'expired' | 'invalid';
+	readonly chatgptFiveHourUsedPercentBucket?: number;
+}
+
+export type CodexModelProvider = 'openai' | 'copilot' | 'other' | 'unknown';
+
+export interface IAgentTurnTelemetryCorrelation {
+	readonly agentSessionId: string;
+	readonly chatSessionId: string;
+	readonly turnId: string;
 }
 
 /** Provider-owned, immutable context captured without I/O when a turn starts. */
 export interface IAgentProviderTurnTelemetryContext {
 	readonly codex?: ICodexAccountTelemetryContext;
+	/**
+	 * Whether this turn used a pre-warmed provider session instead of
+	 * launching one. Captured as unknown at turn start and set by the provider
+	 * through {@link IAgentChatContext.reportPrewarmedSession}; absent
+	 * otherwise.
+	 */
+	readonly usedPrewarmedSession?: boolean;
+	/**
+	 * Why this turn's send discarded a pre-warmed provider session and
+	 * launched one instead, reported through
+	 * {@link IAgentChatContext.reportPrewarmedSession}; absent otherwise.
+	 */
+	readonly prewarmedSessionDiscardReason?: string;
+	/**
+	 * For a turn that used a pre-warmed session: how long after the turn
+	 * started the session became ready (0 when it was ready before), which
+	 * is time the send spent waiting for it.
+	 */
+	readonly prewarmReadyAfterTurnStartMs?: number;
+	/**
+	 * For a turn that used a pre-warmed session: how long the session had
+	 * been ready before the turn started (0 when it became ready during the turn).
+	 */
+	readonly prewarmReadyBeforeTurnStartMs?: number;
+	/** For a turn that used a pre-warmed session: the draft's warm launches, including the used one. */
+	readonly prewarmLaunchCount?: number;
+	/** For a turn that used a pre-warmed session: whether its background warm-up had finished. */
+	readonly prewarmWarmUpComplete?: boolean;
+	/**
+	 * Why this turn's send materialized a deferred provider session without a
+	 * pre-warmed one to claim or discard, reported through
+	 * {@link IAgentChatContext.reportPrewarmSkipped}; absent otherwise.
+	 */
+	readonly prewarmSkipReason?: AgentHostPrewarmSkipReason;
 }
+
+/**
+ * Why a draft had no pre-warmed provider session when its first send
+ * materialized it:
+ * - `notRequested`: the host never considered warming the draft;
+ * - `awaitingModels`: the send arrived while the warm gate still waited for
+ *   the provider to list a model, as while signed out without a BYOK model;
+ * - `awaitingActiveClient`, `customizationsPending`: the send arrived while
+ *   the warm gate still waited for the client's tools or the customization
+ *   enablement, or enablement stayed pending (as for a worktree draft);
+ * - `untrustedFolder`: one of the draft's folders is not trusted;
+ * - `disabled`: the prewarm experiment setting is off;
+ * - `warmFailed`: the warm launch failed;
+ * - `expired`: the warm launch stayed unclaimed for its lifetime;
+ * - `released`: the runtime that held the warm launch was torn down.
+ */
+export type AgentHostPrewarmSkipReason = 'notRequested' | 'awaitingModels' | 'awaitingActiveClient' | 'customizationsPending' | 'untrustedFolder' | 'disabled' | 'warmFailed' | 'expired' | 'released';
+
+/**
+ * Tool call `error.code` for a call naming a tool the session does not offer,
+ * usually a name the model invented. Tool invocation telemetry reports such a
+ * call apart from a tool that ran and failed.
+ */
+export const TOOL_NOT_FOUND_ERROR_CODE = 'toolNotFound';
 
 export function createUnknownAgentHostClientTelemetryContext(clientType: AgentHostClientType): IAgentHostClientTelemetryContext {
 	return {
@@ -148,7 +242,7 @@ const CLIENT_TELEMETRY_LEVEL_META_KEY = 'vscode.telemetryLevel';
 const CLIENT_MACHINE_ID_META_KEY = 'vscode.clientMachineId';
 const CLIENT_DEV_DEVICE_ID_META_KEY = 'vscode.clientDevDeviceId';
 
-export function toAgentHostClientMeta(connectionKind: AgentHostClientConnectionKind | undefined, telemetryLevel: TelemetryLevel, machineId: string | undefined, devDeviceId: string | undefined): Record<string, unknown> {
+export function toAgentHostClientMeta(connectionKind: AgentHostClientConnectionKind | undefined, telemetryLevel: TelemetryLevel, machineId: string | undefined, devDeviceId: string | undefined, assignmentContext?: string): Record<string, unknown> {
 	const meta: Record<string, unknown> = {
 		[CLIENT_TELEMETRY_LEVEL_META_KEY]: telemetryLevelToAgentHostValue(telemetryLevel),
 	};
@@ -161,24 +255,11 @@ export function toAgentHostClientMeta(connectionKind: AgentHostClientConnectionK
 	if (devDeviceId) {
 		meta[CLIENT_DEV_DEVICE_ID_META_KEY] = devDeviceId;
 	}
-	return meta;
+	return withAgentHostClientAssignmentContext(meta, assignmentContext);
 }
 
 export function readClientConnectionKind(meta: Record<string, unknown> | undefined): AgentHostClientConnectionKind {
-	const value = meta?.[CLIENT_CONNECTION_KIND_META_KEY];
-	switch (value) {
-		case AgentHostClientConnectionKind.Local:
-		case AgentHostClientConnectionKind.DirectWebSocket:
-		case AgentHostClientConnectionKind.DevTunnel:
-		case AgentHostClientConnectionKind.DevContainer:
-		case AgentHostClientConnectionKind.SSH:
-		case AgentHostClientConnectionKind.WSL:
-		case AgentHostClientConnectionKind.RemoteExtensionHost:
-		case AgentHostClientConnectionKind.WebPubSub:
-			return value;
-		default:
-			return AgentHostClientConnectionKind.Unknown;
-	}
+	return agentHostClientConnectionKindValidator.validate(meta?.[CLIENT_CONNECTION_KIND_META_KEY]).content ?? AgentHostClientConnectionKind.Unknown;
 }
 
 export function readClientTelemetryLevel(meta: Record<string, unknown> | undefined): TelemetryLevel | undefined {

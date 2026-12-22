@@ -4,22 +4,25 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { Codicon } from '../../../../../base/common/codicons.js';
+import { IAction } from '../../../../../base/common/actions.js';
 import { Emitter, Event } from '../../../../../base/common/event.js';
 import { IMarkdownString } from '../../../../../base/common/htmlContent.js';
-import { Disposable, DisposableMap, DisposableStore } from '../../../../../base/common/lifecycle.js';
+import { Disposable, DisposableMap, DisposableStore, MutableDisposable } from '../../../../../base/common/lifecycle.js';
 import { BugIndicatingError } from '../../../../../base/common/errors.js';
 import { RunOnceScheduler } from '../../../../../base/common/async.js';
-import { IObservable } from '../../../../../base/common/observable.js';
+import { autorun, IObservable } from '../../../../../base/common/observable.js';
 import { ThemeIcon } from '../../../../../base/common/themables.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { IInstantiationService } from '../../../../../platform/instantiation/common/instantiation.js';
 import { IChatRequestVariableEntry } from '../attachments/chatVariableEntries.js';
+import { IChatDraft } from '../attachments/chatDraft.js';
 import { ChatAgentVoteDirection, ChatRequestQueueKind, IChatCodeCitation, IChatContentReference, IChatDisabledClaudeHooksPart, IChatFollowup, IChatMcpAuthenticationRequired, IChatMcpServersStarting, IChatMcpServersStartingSlow, IChatPlanReview, IChatProgressMessage, IChatQuestionCarousel, IChatResponseErrorDetails, IChatUsage, IChatUsedContext } from '../chatService/chatService.js';
 import { getFullyQualifiedId, IChatAgentCommand, IChatAgentData, IChatAgentNameService, IChatAgentResult } from '../participants/chatAgents.js';
 import { IParsedChatRequest } from '../requestParser/chatParserTypes.js';
 import { IChatModel, IChatProgressRenderableResponseContent, IChatRequestDisablement, IChatRequestModel, IChatResponseModel, IChatTextEditGroup, IResponse } from './chatModel.js';
 import { ChatStreamStatsTracker, IChatStreamStats } from './chatStreamStats.js';
 import { countWords } from './chatWordCounter.js';
+import { IChatSuggestedRequest, IChatSuggestedRequestService } from '../sessionObserver/chatSessionObserver.js';
 
 export function isRequestVM(item: unknown): item is IChatRequestViewModel {
 	return !!item && typeof item === 'object' && 'message' in item;
@@ -33,6 +36,14 @@ export function isPendingDividerVM(item: unknown): item is IChatPendingDividerVi
 	return !!item && typeof item === 'object' && (item as IChatPendingDividerViewModel).kind === 'pendingDivider';
 }
 
+export function isScheduledRequestVM(item: unknown): item is IChatScheduledRequestViewModel {
+	return !!item && typeof item === 'object' && 'kind' in item && item.kind === 'scheduledRequest';
+}
+
+export function isSuggestedRequestVM(item: unknown): item is IChatSuggestedRequestViewModel {
+	return !!item && typeof item === 'object' && 'kind' in item && item.kind === 'suggestedRequest';
+}
+
 interface IChatViewModelItemWithPendingState {
 	readonly id: string;
 	readonly kind?: string;
@@ -40,7 +51,7 @@ interface IChatViewModelItemWithPendingState {
 }
 
 function isPendingChatViewModelItem(item: IChatViewModelItemWithPendingState): boolean {
-	return item.kind === 'pendingDivider' || item.pendingKind !== undefined;
+	return item.kind === 'pendingDivider' || item.kind === 'scheduledRequest' || item.kind === 'suggestedRequest' || item.pendingKind !== undefined;
 }
 
 /**
@@ -68,10 +79,16 @@ export function assertIsResponseVM(item: unknown): asserts item is IChatResponse
 	}
 }
 
-export type IChatViewModelChangeEvent = IChatAddRequestEvent | IChangePlaceholderEvent | IChatSessionInitEvent | IChatSetHiddenEvent | null;
+export type IChatViewModelChangeEvent = IChatAddRequestEvent | IChangePlaceholderEvent | IChatSessionInitEvent | IChatSetHiddenEvent | IChatChangeResponseEvent | null;
 
 export interface IChatAddRequestEvent {
 	kind: 'addRequest';
+}
+
+/** The content or state of an existing response changed. */
+export interface IChatChangeResponseEvent {
+	kind: 'changeResponse';
+	response: IChatResponseViewModel;
 }
 
 export interface IChangePlaceholderEvent {
@@ -93,7 +110,8 @@ export interface IChatViewModel {
 	readonly onDidChange: Event<IChatViewModelChangeEvent>;
 	readonly onDidChangeEditing: Event<void>;
 	readonly inputPlaceholder?: string;
-	getItems(): (IChatRequestViewModel | IChatResponseViewModel | IChatPendingDividerViewModel)[];
+	getItems(): readonly ChatViewModelItem[];
+	setScheduledRequests(requests: readonly IChatScheduledRequest[]): void;
 	setInputPlaceholder(text: string): void;
 	resetInputPlaceholder(): void;
 	editing?: IChatRequestViewModel;
@@ -131,10 +149,14 @@ export interface IChatRequestViewModel {
 	readonly requestTimestamp: number | undefined;
 	/** The kind of pending request, or undefined if not pending */
 	readonly pendingKind?: ChatRequestQueueKind;
+	/** A display-only bridge to a host turn, with no pending-message actions. */
+	readonly isPendingRequestHandoff?: boolean;
 	readonly isSystemInitiated?: boolean;
 	readonly requestSource?: IChatRequestModel['requestSource'];
+	readonly artifactRequest?: IChatRequestModel['artifactRequest'];
 	readonly systemInitiatedLabel?: string;
 	readonly origin?: IChatRequestModel['origin'];
+	readonly agentHostMetadata?: IChatRequestModel['agentHostMetadata'];
 }
 
 export interface IChatResponseRenderData {
@@ -165,6 +187,13 @@ export interface IChatWorkingProgress {
 	progressStep?: number;
 	/** Whether prolonged response inactivity should replace the current phrase with the delayed-progress message. */
 	showDelayedProgressMessage?: boolean;
+	/** Rotates painting-themed phrases while an image tool is running. */
+	imageGeneration?: boolean;
+	/** Separate labels for opening each kind of background activity from the status. */
+	backgroundActivity?: {
+		readonly subagents?: string;
+		readonly backgroundShells?: string;
+	};
 }
 
 
@@ -244,17 +273,68 @@ export interface IChatResponseViewModel {
 	readonly shouldBeBlocked: IObservable<boolean>;
 }
 
+export interface IChatScheduledRequestEditing {
+	text: string;
+	input?: IChatDraft;
+	readonly retainedAttachments?: readonly string[];
+	readonly isSaving?: IObservable<boolean>;
+	runAt: string;
+	description: string;
+	readonly selectTime: IAction;
+	save(): Promise<void>;
+	cancel(): void;
+}
+
+/** Requests owned by a scheduler, never entries in the immediate-send queue. */
+export interface IChatScheduledRequest {
+	readonly id: string;
+	readonly text: string;
+	readonly description: string;
+	readonly runAt?: string;
+	readonly attachments: readonly string[];
+	readonly actions: readonly IAction[];
+	readonly editAction?: IAction;
+	readonly editing?: IChatScheduledRequestEditing;
+}
+
+export interface IChatScheduledRequestViewModel extends IChatScheduledRequest {
+	readonly kind: 'scheduledRequest';
+	readonly sessionResource: URI;
+	readonly dataId: string;
+	readonly isComplete: true;
+	currentRenderedHeight: number | undefined;
+}
+
+/** A suggested message: shown after the pending requests, never one of the model's requests or queued, never sent on its own. */
+export interface IChatSuggestedRequestViewModel {
+	readonly kind: 'suggestedRequest';
+	readonly id: string;
+	readonly sessionResource: URI;
+	readonly dataId: string;
+	readonly isComplete: true;
+	readonly text: string;
+	readonly label: string;
+	readonly warning?: string;
+	currentRenderedHeight: number | undefined;
+}
+
+export type ChatViewModelItem = IChatRequestViewModel | IChatResponseViewModel | IChatPendingDividerViewModel | IChatScheduledRequestViewModel | IChatSuggestedRequestViewModel;
+
 export interface IChatPendingDividerViewModel {
 	readonly kind: 'pendingDivider';
 	readonly id: string; // e.g., 'pending-divider-steering' or 'pending-divider-queued'
 	readonly sessionResource: URI;
 	readonly isComplete: true;
-	readonly dividerKind: ChatRequestQueueKind;
+	readonly dividerKind: ChatRequestQueueKind | 'scheduled';
 	readonly isSystemInitiated?: boolean;
 	currentRenderedHeight: number | undefined;
 }
 
 export interface IChatViewModelOptions {
+	/**
+	 * Only return the latest visible request and its response, excluding queued requests and handoffs.
+	 */
+	latestRequestOnly?: boolean;
 	/**
 	 * Maximum number of items to return from getItems().
 	 * When set, only the last N items are returned (most recent request/response pairs).
@@ -274,6 +354,11 @@ export class ChatViewModel extends Disposable implements IChatViewModel {
 	readonly onDidChangeEditing = this._onDidChangeEditing.event;
 
 	private readonly _items: (ChatRequestViewModel | ChatResponseViewModel)[] = [];
+
+	/** Result of {@link getItems}, rebuilt lazily after any model or view-model change. */
+	private _visibleItemsCache: readonly ChatViewModelItem[] | undefined;
+	private _scheduledRequests: readonly IChatScheduledRequestViewModel[] = [];
+	private _scheduledRequestsVersion = 0;
 	private readonly _responseDisposables = this._register(new DisposableMap<string, DisposableStore>());
 
 	private _inputPlaceholder: string | undefined = undefined;
@@ -306,6 +391,9 @@ export class ChatViewModel extends Disposable implements IChatViewModel {
 	) {
 		super();
 
+		// Registered first so the cache is dropped before any other change listener reads items.
+		this._register(this._onDidChange.event(() => this._visibleItemsCache = undefined));
+
 		_model.getRequests().forEach((request, i) => {
 			const requestModel = this.instantiationService.createInstance(ChatRequestViewModel, request);
 			this._items.push(requestModel);
@@ -315,8 +403,19 @@ export class ChatViewModel extends Disposable implements IChatViewModel {
 			}
 		});
 
-		this._register(_model.onDidDispose(() => this._onDidDisposeModel.fire()));
+		let modelDisposed = false;
+		this._register(_model.onDidDispose(() => {
+			modelDisposed = true;
+			this._onDidDisposeModel.fire();
+		}));
 		this._register(_model.onDidChangePendingRequests(() => this._onDidChange.fire(null)));
+		this._register(this._suggestedRequestListener);
+		this._register(autorun(reader => {
+			_model.pendingRequestHandoffs.read(reader);
+			if (!modelDisposed) {
+				this._onDidChange.fire(null);
+			}
+		}));
 		this._register(_model.onDidChange(e => {
 			if (e.kind === 'addRequest') {
 				if (e.replacedRequest) {
@@ -328,6 +427,7 @@ export class ChatViewModel extends Disposable implements IChatViewModel {
 					throw new BugIndicatingError('Chat request insertion anchor is missing from the view');
 				}
 				const requestModel = this.instantiationService.createInstance(ChatRequestViewModel, e.request);
+				this._visibleItemsCache = undefined;
 				this._items.splice(index, 0, requestModel);
 
 				if (e.request.response) {
@@ -340,7 +440,7 @@ export class ChatViewModel extends Disposable implements IChatViewModel {
 			}
 
 			const modelEventToVmEvent: IChatViewModelChangeEvent =
-				e.kind === 'addRequest' ? { kind: 'addRequest' }
+				e.kind === 'addRequest' && e.index === undefined ? { kind: 'addRequest' }
 					: e.kind === 'initialize' ? { kind: 'initialize' }
 						: e.kind === 'setHidden' ? { kind: 'setHidden' }
 							: null;
@@ -349,6 +449,7 @@ export class ChatViewModel extends Disposable implements IChatViewModel {
 	}
 
 	private removeRequest(requestId: string, responseId: string | undefined): void {
+		this._visibleItemsCache = undefined;
 		const requestIndex = this._items.findIndex(item => isRequestVM(item) && item.id === requestId);
 		if (requestIndex >= 0) {
 			this._items.splice(requestIndex, 1);
@@ -367,32 +468,92 @@ export class ChatViewModel extends Disposable implements IChatViewModel {
 		this._responseDisposables.set(responseModel.id, store);
 		const response = store.add(this.instantiationService.createInstance(ChatResponseViewModel, responseModel, this));
 		store.add(response.onDidChange(() => {
-			return this._onDidChange.fire(null);
+			return this._onDidChange.fire({ kind: 'changeResponse', response });
 		}));
+		this._visibleItemsCache = undefined;
 		this._items.splice(index, 0, response);
 	}
 
-	getItems(): (IChatRequestViewModel | IChatResponseViewModel | IChatPendingDividerViewModel)[] {
-		let items: (IChatRequestViewModel | IChatResponseViewModel | IChatPendingDividerViewModel)[] = this._items.filter((item) => {
+	setScheduledRequests(requests: readonly IChatScheduledRequest[]): void {
+		const version = ++this._scheduledRequestsVersion;
+		this._scheduledRequests = requests.map(request => ({
+			...request,
+			id: `scheduled:${request.id}`,
+			dataId: `scheduled:${request.id}:${version}`,
+			kind: 'scheduledRequest',
+			sessionResource: this.sessionResource,
+			isComplete: true,
+			currentRenderedHeight: undefined,
+		}));
+		this._onDidChange.fire(null);
+	}
+
+	private _suggestedRequestSource: Pick<IChatSuggestedRequestService, 'getSuggestedRequests' | 'onDidChangeSuggestedRequests'> | undefined;
+	private readonly _suggestedRequestListener = new MutableDisposable();
+	private readonly _suggestedRequests = new Map<string, IChatSuggestedRequestViewModel>();
+
+	setSuggestedRequestSource(source: Pick<IChatSuggestedRequestService, 'getSuggestedRequests' | 'onDidChangeSuggestedRequests'> | undefined): void {
+		this._suggestedRequestSource = source;
+		this._suggestedRequestListener.value = source?.onDidChangeSuggestedRequests(uri => {
+			if (uri.toString() === this._model.sessionResource.toString()) {
+				this._onDidChange.fire(null);
+			}
+		});
+		this._onDidChange.fire(null);
+	}
+
+	private suggestedRequest(d: IChatSuggestedRequest): IChatSuggestedRequestViewModel {
+		const dataId = `${d.id}:${JSON.stringify([d.text, d.label, d.warning])}`;
+		let r = this._suggestedRequests.get(d.id);
+		if (r?.dataId !== dataId) {
+			r = { kind: 'suggestedRequest', id: d.id, sessionResource: this._model.sessionResource, dataId, isComplete: true, text: d.text, label: d.label, ...(d.warning ? { warning: d.warning } : {}), currentRenderedHeight: undefined };
+			this._suggestedRequests.set(d.id, r);
+		}
+		return r;
+	}
+
+	getItems(): readonly ChatViewModelItem[] {
+		return this._visibleItemsCache ??= this.computeItems();
+	}
+
+	private computeItems(): ChatViewModelItem[] {
+		let items: ChatViewModelItem[] = this._items.filter((item, index) => {
 			if (item.isHiddenFromTranscript || (isRequestVM(item) && item.isRequestHiddenFromTranscript) || (item.shouldBeRemovedOnSend && !item.shouldBeRemovedOnSend.afterUndoStop)) {
+				return false;
+			}
+			if (isResponseVM(item) && index < this._items.length - 1
+				&& item.isComplete && !item.isCanceled && !item.errorDetails
+				&& item.response.value.length === 0 && item.contentReferences.length === 0 && item.codeCitations.length === 0
+				&& !item.replyFollowups?.length && !item.result?.details) {
 				return false;
 			}
 			return true;
 		});
+		if (this._options?.latestRequestOnly) {
+			const latestItem = items.at(-1);
+			const requestId = latestItem && (isResponseVM(latestItem) ? latestItem.requestId : latestItem.id);
+			items = items.filter(item => (isResponseVM(item) ? item.requestId : item.id) === requestId);
+		}
 		if (this._options?.maxVisibleItems !== undefined && items.length > this._options.maxVisibleItems) {
 			items = items.slice(-this._options.maxVisibleItems);
 		}
 
 		const pendingRequests = this._model.getPendingRequests().filter(pending => !pending.request.isRequestHiddenFromTranscript);
-		if (pendingRequests.length > 0) {
+		const handoffs = this._model.pendingRequestHandoffs.get().filter(request =>
+			!request.isHiddenFromTranscript && !request.isRequestHiddenFromTranscript
+			&& !pendingRequests.some(pending => pending.request.id === request.id));
+		if (pendingRequests.length > 0 || handoffs.length > 0) {
 			// Separate steering and queued requests
 			const steeringRequests = pendingRequests.filter(p => p.kind === ChatRequestQueueKind.Steering);
 			const queuedRequests = pendingRequests.filter(p => p.kind === ChatRequestQueueKind.Queued);
 
 			// Add steering requests with their divider first
-			if (steeringRequests.length > 0) {
-				const isSystemInitiated = steeringRequests.every(p => p.request.isSystemInitiated);
+			if (steeringRequests.length > 0 || handoffs.length > 0) {
+				const isSystemInitiated = steeringRequests.every(p => p.request.isSystemInitiated) && handoffs.every(request => request.isSystemInitiated);
 				items.push({ kind: 'pendingDivider', id: 'pending-divider-steering', sessionResource: this._model.sessionResource, isComplete: true, dividerKind: ChatRequestQueueKind.Steering, isSystemInitiated, currentRenderedHeight: undefined });
+				for (const request of handoffs) {
+					items.push(this.instantiationService.createInstance(ChatRequestViewModel, request, ChatRequestQueueKind.Steering, true));
+				}
 				for (const pending of steeringRequests) {
 					const requestVM = this.instantiationService.createInstance(ChatRequestViewModel, pending.request, pending.kind);
 					items.push(requestVM);
@@ -409,6 +570,21 @@ export class ChatViewModel extends Disposable implements IChatViewModel {
 			}
 		}
 
+		if (this._scheduledRequests.length > 0) {
+			items.push({ kind: 'pendingDivider', id: 'pending-divider-scheduled', sessionResource: this._model.sessionResource, isComplete: true, dividerKind: 'scheduled', currentRenderedHeight: undefined });
+			items.push(...this._scheduledRequests);
+		}
+
+		// Drafts last: never part of the model's queue.
+		const drafts = this._options?.latestRequestOnly ? [] : this._suggestedRequestSource?.getSuggestedRequests(this._model.sessionResource) ?? [];
+		const suggestedRequestIds = new Set(drafts.map(d => d.id));
+		for (const id of this._suggestedRequests.keys()) {
+			if (!suggestedRequestIds.has(id)) {
+				this._suggestedRequests.delete(id);
+			}
+		}
+		items.push(...drafts.map(d => this.suggestedRequest(d)));
+
 		return items;
 	}
 
@@ -419,7 +595,7 @@ export class ChatViewModel extends Disposable implements IChatViewModel {
 	}
 
 	setEditing(editing: IChatRequestViewModel | undefined): void {
-		if (this._editing?.id === editing?.id) {
+		if (editing?.isPendingRequestHandoff || this._editing?.id === editing?.id) {
 			return;
 		}
 
@@ -429,6 +605,7 @@ export class ChatViewModel extends Disposable implements IChatViewModel {
 
 	override dispose() {
 		super.dispose();
+		this._visibleItemsCache = undefined;
 		this._items.length = 0;
 	}
 }
@@ -442,7 +619,7 @@ class ChatRequestViewModel implements IChatRequestViewModel {
 	 * An ID that changes when the request should be re-rendered.
 	 */
 	get dataId() {
-		return `${this.id}_${this._model.response?.id}_${this._model.version + (this._model.response?.isComplete ? 1 : 0)}`;
+		return `${this.id}_${this._model.response?.id}_${this._model.version + (this._model.response?.isComplete ? 1 : 0)}${this.isPendingRequestHandoff ? '_handoff' : ''}`;
 	}
 
 	get sessionResource() {
@@ -560,13 +737,22 @@ class ChatRequestViewModel implements IChatRequestViewModel {
 		return this._model.requestSource;
 	}
 
+	get artifactRequest() {
+		return this._model.artifactRequest;
+	}
+
 	get systemInitiatedLabel() {
 		return this._model.systemInitiatedLabel;
+	}
+
+	get agentHostMetadata() {
+		return this._model.agentHostMetadata;
 	}
 
 	constructor(
 		private readonly _model: IChatRequestModel,
 		private readonly _pendingKind?: ChatRequestQueueKind,
+		readonly isPendingRequestHandoff = false,
 	) { }
 }
 
@@ -586,8 +772,7 @@ export class ChatResponseViewModel extends Disposable implements IChatResponseVi
 
 	get dataId() {
 		return this._model.id +
-			`_${this._modelChangeCount}` +
-			(this.isLast ? '_last' : '');
+			`_${this._modelChangeCount}`;
 	}
 
 	get sessionResource(): URI {
@@ -692,11 +877,8 @@ export class ChatResponseViewModel extends Disposable implements IChatResponseVi
 	}
 
 	get isLast(): boolean {
-		// NOTE: this is used in `dataId` to force a re-render when the response transitions
-		// between being the last row and not, e.g. when a queued/steering row is added below
-		// it. It must reflect the actual last row so the row re-renders and drops the
-		// reserved-space filler class. Progressive rendering targets the streaming response
-		// separately (see `getStickyScrollTargetItem`).
+		// NOTE: this scans the whole transcript, so it must not be part of `dataId`. The list widget
+		// re-renders the old and new tail rows through its own last-item identity suffix.
 		return this.session.getItems().at(-1) === this;
 	}
 

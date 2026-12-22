@@ -4,39 +4,49 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
-import { DeferredPromise } from '../../../../base/common/async.js';
+import { DeferredPromise, timeout } from '../../../../base/common/async.js';
+import type { VSBuffer } from '../../../../base/common/buffer.js';
 import type { CancellationToken } from '../../../../base/common/cancellation.js';
 import { Emitter, Event } from '../../../../base/common/event.js';
 import { Disposable, DisposableStore, IDisposable, toDisposable } from '../../../../base/common/lifecycle.js';
 import { URI } from '../../../../base/common/uri.js';
-import type { IChannel } from '../../../../base/parts/ipc/common/ipc.js';
+import { ChannelClient, ChannelServer, ProxyChannel, type IChannel } from '../../../../base/parts/ipc/common/ipc.js';
+import { LoadEstimator } from '../../../../base/parts/ipc/common/ipc.net.js';
 import { mock } from '../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
+import { runWithFakedTimers } from '../../../../base/test/common/virtualScheduling/index.js';
 import { TestInstantiationService } from '../../../instantiation/test/common/instantiationServiceMock.js';
 import { ILogService, NullLogService } from '../../../log/common/log.js';
 import { IConfigurationService } from '../../../configuration/common/configuration.js';
+import { IDefaultAccountService } from '../../../defaultAccount/common/defaultAccount.js';
 import { IEnvironmentService } from '../../../environment/common/environment.js';
 import { ILabelService } from '../../../label/common/label.js';
 import { ITelemetryService } from '../../../telemetry/common/telemetry.js';
-import { NullTelemetryService } from '../../../telemetry/common/telemetryUtils.js';
+import { NullTelemetryService, NullTelemetryServiceShape } from '../../../telemetry/common/telemetryUtils.js';
 import { IConfirmation, IDialogService } from '../../../dialogs/common/dialogs.js';
 import { INotificationService, Severity, type INotification, type INotificationHandle } from '../../../notification/common/notification.js';
 import { TestNotificationService } from '../../../notification/test/common/testNotificationService.js';
 import { IProductService } from '../../../product/common/productService.js';
 import { IWorkspaceTrustEnablementService, IWorkspaceTrustManagementService, IWorkspaceTrustRequestService } from '../../../workspace/common/workspaceTrust.js';
+import { IAssignmentService } from '../../../assignment/common/assignment.js';
 
 import { ISharedProcessService } from '../../../ipc/electron-browser/services.js';
 import { IQuickInputService } from '../../../quickinput/common/quickInput.js';
-import { addSSHRemoteAgentHostEntry, IRemoteAgentHostService, readSSHRemoteAgentHostEntries, RemoteAgentHostConnectionStatus, RemoteAgentHostEntryType, RemoteAgentHostsEnabledSettingId, RemoteAgentHostsSettingId, type IRawRemoteAgentHostEntry, type IRemoteAgentHostConnectionFactory, type IRemoteAgentHostConnectionInfo } from '../../common/remoteAgentHostService.js';
+import { addSSHRemoteAgentHostEntry, getEntryAddress, IRemoteAgentHostService, readSSHRemoteAgentHostEntries, RemoteAgentHostAutoConnectSettingId, RemoteAgentHostConnectionStatus, RemoteAgentHostEntryType, RemoteAgentHostsEnabledSettingId, RemoteAgentHostsSettingId, removeSSHRemoteAgentHostEntry, type IRawRemoteAgentHostEntry, type IRemoteAgentHostConnectionFactory, type IRemoteAgentHostConnectionInfo, type IRemoteAgentHostEntry } from '../../common/remoteAgentHostService.js';
 import type { IAgentConnection } from '../../common/agentService.js';
 import { AHP_UNSUPPORTED_PROTOCOL_VERSION, JsonRpcErrorCodes, ProtocolError, ReconnectResultType, isJsonRpcRequest, type JsonRpcRequest, type ProtocolMessage } from '../../common/state/sessionProtocol.js';
-import { IRemoteAgentHostLocationPreferenceService, type RemoteAgentHostLocationPreference } from '../../common/remoteAgentHostLocationPreference.js';
+import { IRemoteAgentHostLocationPreferenceChange, IRemoteAgentHostLocationPreferenceService, type RemoteAgentHostLocationPreference } from '../../common/remoteAgentHostLocationPreference.js';
 import { ISSHHostKeyTrustService } from '../../common/sshHostKeyTrust.js';
 import { SSHHostKeyTrustService } from '../../browser/sshHostKeyTrustService.js';
 import { InMemoryStorageService, IStorageService } from '../../../storage/common/storage.js';
 import {
 	SSHAuthMethod,
+	SSHAuthenticationFailedError,
+	SSHConnectFailureCode,
+	SSH_REMOTE_AGENT_HOST_CHANNEL,
 	computeSSHConnectionKey,
+	encodeSSHConnectFailureCode,
+	setSSHConnectFailureCode,
 	type ISSHAgentHostConfig,
 	type ISSHConnectProgress,
 	type ISSHConnectResult,
@@ -55,7 +65,7 @@ import { ISSHRelayClientFactory, SSHRelayClientFactory, SSHRemoteAgentHostServic
 import { AgentHostProtocolClient } from '../../browser/agentHostProtocolClient.js';
 import { EditorWindowRemoteAgentHostService } from '../../browser/remoteAgentHostServiceImpl.js';
 import { IAgentHostResourceService } from '../../common/agentHostResourceService.js';
-import type { IProtocolTransport } from '../../common/state/sessionTransport.js';
+import { AgentHostTransportFailureReason, type IProtocolTransport } from '../../common/state/sessionTransport.js';
 
 /**
  * In-renderer mock of the shared-process SSH service. Exposes the same
@@ -306,6 +316,7 @@ class LifecycleSSHMainService extends Disposable implements ISSHRemoteAgentHostM
 	readonly onDidAnnounceHostKeys = Event.None;
 
 	readonly initializedRelays = new Set<string>();
+	readonly forwardingRequests: Array<boolean | undefined> = [];
 	readonly connectCalls: Array<{ config: ISSHAgentHostConfig; expectedConnectionId: string | undefined }> = [];
 	readonly reconnectCalls: Array<{ sshConfigHost: string; preferredAgentLocation: RemoteAgentHostLocationPreference | undefined; expectedConnectionId: string | undefined }> = [];
 	readonly disconnectCalls: string[] = [];
@@ -315,16 +326,23 @@ class LifecycleSSHMainService extends Disposable implements ISSHRemoteAgentHostM
 	sessionStartCount = 0;
 	sessionCloseCount = 0;
 	selectedEndpoint: string | undefined;
+	nextConnectError: Error | undefined;
 	nextReconnectError: Error | undefined;
 
 	async connect(config: ISSHAgentHostConfig, expectedConnectionId?: string): Promise<ISSHConnectResult> {
 		this.connectCalls.push({ config, expectedConnectionId });
+		const error = this.nextConnectError;
+		this.nextConnectError = undefined;
+		if (error) {
+			throw error;
+		}
 		this.relayGeneration++;
 		return this._acquireRelay(config, config.sshConfigHost);
 	}
 
-	async reconnect(sshConfigHost: string, name: string, _remoteAgentHostCommand?: string, _agentForward?: boolean, _userInitiated?: boolean, preferredAgentLocation?: RemoteAgentHostLocationPreference, expectedConnectionId?: string): Promise<ISSHConnectResult> {
+	async reconnect(sshConfigHost: string, name: string, _remoteAgentHostCommand?: string, agentForward?: boolean, _userInitiated?: boolean, preferredAgentLocation?: RemoteAgentHostLocationPreference, expectedConnectionId?: string): Promise<ISSHConnectResult> {
 		this.reconnectCalls.push({ sshConfigHost, preferredAgentLocation, expectedConnectionId });
+		this.forwardingRequests.push(agentForward);
 		this._onDidReconnect.fire();
 		const error = this.nextReconnectError;
 		this.nextReconnectError = undefined;
@@ -458,6 +476,10 @@ class MockRemoteAgentHostService extends Disposable {
 	registerConnectionFactory(factory: IRemoteAgentHostConnectionFactory): IDisposable {
 		this._factories.set(factory.kind, factory);
 		return toDisposable(() => this._factories.delete(factory.kind));
+	}
+
+	getFactory(kind: RemoteAgentHostEntryType): IRemoteAgentHostConnectionFactory | undefined {
+		return this._factories.get(kind);
 	}
 
 	reconnect(address: string, userInitiated = true): void {
@@ -595,13 +617,16 @@ class TestConfigurationService {
 	private _entries: readonly IRawRemoteAgentHostEntry[] = [];
 	updateValueCalls = 0;
 
-	constructor(private _remoteAgentHostsEnabled = true) { }
+	constructor(private _remoteAgentHostsEnabled = true, private readonly _autoConnect = false) { }
 	getValue(key?: string): unknown {
 		if (key === RemoteAgentHostsEnabledSettingId) {
 			return this._remoteAgentHostsEnabled;
 		}
 		if (key === RemoteAgentHostsSettingId) {
 			return this._entries;
+		}
+		if (key === RemoteAgentHostAutoConnectSettingId) {
+			return this._autoConnect;
 		}
 		return undefined;
 	}
@@ -643,7 +668,7 @@ class TestRemoteAgentHostLocationPreferenceService implements IRemoteAgentHostLo
 
 	private readonly _preferences = new Map<string, RemoteAgentHostLocationPreference>();
 
-	private readonly _onDidChangePreference = new Emitter<string>();
+	private readonly _onDidChangePreference = new Emitter<IRemoteAgentHostLocationPreferenceChange>();
 	readonly onDidChangePreference = this._onDidChangePreference.event;
 
 	getPreference(hostKey: string): RemoteAgentHostLocationPreference | undefined {
@@ -651,9 +676,14 @@ class TestRemoteAgentHostLocationPreferenceService implements IRemoteAgentHostLo
 	}
 
 	setPreference(hostKey: string, preference: RemoteAgentHostLocationPreference): void {
+		const previous = this._preferences.get(hostKey);
 		this._preferences.set(hostKey, preference);
-		this._onDidChangePreference.fire(hostKey);
+		this._onDidChangePreference.fire({ hostKey, previous });
 	}
+
+	readonly onDidChangeEditorBound = Event.None;
+	isEditorBound(): boolean { return false; }
+	setEditorBound(): void { }
 
 	dispose(): void {
 		this._onDidChangePreference.dispose();
@@ -662,7 +692,7 @@ class TestRemoteAgentHostLocationPreferenceService implements IRemoteAgentHostLo
 
 suite('SSHRemoteAgentHostService (renderer)', () => {
 
-	const disposables = new DisposableStore();
+	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
 	let mainService: MockSSHMainService;
 	let remoteAgentHostService: MockRemoteAgentHostService;
 	let configurationService: TestConfigurationService;
@@ -688,6 +718,7 @@ suite('SSHRemoteAgentHostService (renderer)', () => {
 
 		instantiationService = disposables.add(new TestInstantiationService());
 		instantiationService.stub(ILogService, new NullLogService());
+		instantiationService.stub(ITelemetryService, NullTelemetryService);
 		configurationService = new TestConfigurationService();
 		instantiationService.stub(IConfigurationService, configurationService as Partial<IConfigurationService>);
 		sshStorageService = disposables.add(new InMemoryStorageService());
@@ -732,8 +763,6 @@ suite('SSHRemoteAgentHostService (renderer)', () => {
 		service = disposables.add(instantiationService.createInstance(SSHRemoteAgentHostService));
 	});
 
-	teardown(() => disposables.clear());
-	ensureNoDisposablesAreLeakedInTestSuite();
 
 	const sampleConfig: ISSHAgentHostConfig = {
 		host: 'remote.example',
@@ -850,6 +879,81 @@ suite('SSHRemoteAgentHostService (renderer)', () => {
 			stored: [],
 			disconnectCalls: ['ssh:remote.example'],
 		});
+	});
+
+	test('disconnect keeping the entry stops dialing it until cleared, then dials it as user-initiated', async () => {
+		const connectPromise = service.connect(sampleConfig);
+		await awaitClientThenResolve(0);
+		await connectPromise;
+		const factory = remoteAgentHostService.getFactory(RemoteAgentHostEntryType.SSH)!;
+		const snapshot = () => ({
+			connectable: factory.entries.get().map(getEntryAddress),
+			disconnected: service.disconnectedEntries.get().map(getEntryAddress),
+			stored: readSSHRemoteAgentHostEntries(sshStorageService).map(getEntryAddress),
+		});
+
+		await service.disconnect('ssh:remote.example', { keepEntry: true });
+		const afterDisconnect = snapshot();
+		service.clearDisconnected('ssh:remote.example');
+		const entry = factory.entries.get()[0];
+
+		assert.deepStrictEqual({
+			afterDisconnect,
+			afterClear: snapshot(),
+			pendingInitiation: factory.getPendingConnectionInitiation?.(entry),
+			disconnectCalls: mainService.disconnectCalls,
+		}, {
+			afterDisconnect: { connectable: [], disconnected: ['ssh:remote.example'], stored: ['ssh:remote.example'] },
+			afterClear: { connectable: ['ssh:remote.example'], disconnected: [], stored: ['ssh:remote.example'] },
+			pendingInitiation: true,
+			disconnectCalls: ['ssh:remote.example'],
+		});
+	});
+
+	test('disconnect flags and removes a legacy entry by its saved address while tearing down its SSH key', async () => {
+		addSSHRemoteAgentHostEntry(sshStorageService, {
+			name: 'Legacy',
+			connection: { type: RemoteAgentHostEntryType.SSH, address: 'localhost:1234', sshConfigHost: 'host', hostName: 'host.example' },
+		});
+		const factory = remoteAgentHostService.getFactory(RemoteAgentHostEntryType.SSH)!;
+		const snapshot = () => ({
+			connectable: factory.entries.get().map(getEntryAddress),
+			disconnected: service.disconnectedEntries.get().map(getEntryAddress),
+			stored: readSSHRemoteAgentHostEntries(sshStorageService).map(getEntryAddress),
+		});
+
+		await service.disconnect('ssh:host', { keepEntry: true });
+		const afterDisconnect = snapshot();
+		service.clearDisconnected('ssh:host');
+		const afterClear = snapshot();
+		await service.disconnect('ssh:host');
+
+		assert.deepStrictEqual({ afterDisconnect, afterClear, afterRemove: snapshot(), disconnectCalls: mainService.disconnectCalls }, {
+			afterDisconnect: { connectable: [], disconnected: ['localhost:1234'], stored: ['localhost:1234'] },
+			afterClear: { connectable: ['localhost:1234'], disconnected: [], stored: ['localhost:1234'] },
+			afterRemove: { connectable: [], disconnected: [], stored: [] },
+			disconnectCalls: ['ssh:host', 'ssh:host'],
+		});
+	});
+
+	test('forgetting a disconnected legacy entry before tearing down its SSH key clears its disconnected flag', async () => {
+		const legacy: IRemoteAgentHostEntry = {
+			name: 'Legacy',
+			connection: { type: RemoteAgentHostEntryType.SSH, address: 'localhost:1234', sshConfigHost: 'host', hostName: 'host.example' },
+		};
+		addSSHRemoteAgentHostEntry(sshStorageService, legacy);
+		const factory = remoteAgentHostService.getFactory(RemoteAgentHostEntryType.SSH)!;
+		await service.disconnect('ssh:host', { keepEntry: true });
+
+		// The Remotes editor removes the saved entry first, so the SSH key no longer resolves to it.
+		removeSSHRemoteAgentHostEntry(sshStorageService, 'localhost:1234');
+		await service.disconnect('ssh:host');
+		addSSHRemoteAgentHostEntry(sshStorageService, legacy);
+
+		assert.deepStrictEqual({
+			connectable: factory.entries.get().map(getEntryAddress),
+			disconnected: service.disconnectedEntries.get().map(getEntryAddress),
+		}, { connectable: ['localhost:1234'], disconnected: [] });
 	});
 
 	test('connect threads the stored location preference for the stable connection key into the main-process config', async () => {
@@ -1275,7 +1379,7 @@ suite('SSHRemoteAgentHostService (renderer)', () => {
 
 suite('SSHRemoteAgentHostService endpoint selection preference (renderer)', () => {
 
-	const disposables = new DisposableStore();
+	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
 	let mainService: MockSSHMainService;
 	let locationPreferenceService: TestRemoteAgentHostLocationPreferenceService;
 	let dialogServiceStub: Partial<IDialogService>;
@@ -1290,6 +1394,7 @@ suite('SSHRemoteAgentHostService endpoint selection preference (renderer)', () =
 
 		const instantiationService = disposables.add(new TestInstantiationService());
 		instantiationService.stub(ILogService, new NullLogService());
+		instantiationService.stub(ITelemetryService, NullTelemetryService);
 		instantiationService.stub(IConfigurationService, new TestConfigurationService() as Partial<IConfigurationService>);
 		instantiationService.stub(IStorageService, disposables.add(new InMemoryStorageService()));
 		instantiationService.stub(IQuickInputService, {} as Partial<IQuickInputService>);
@@ -1318,8 +1423,6 @@ suite('SSHRemoteAgentHostService endpoint selection preference (renderer)', () =
 		disposables.add(instantiationService.createInstance(SSHRemoteAgentHostService));
 	});
 
-	teardown(() => disposables.clear());
-	ensureNoDisposablesAreLeakedInTestSuite();
 
 	const connectionKey = 'ssh:remote.example';
 
@@ -1454,25 +1557,25 @@ suite('SSHRemoteAgentHostService endpoint selection preference (renderer)', () =
 		assert.strictEqual(locationPreferenceService.getPreference(connectionKey), 'editor');
 	});
 
-	test('resolves to the live editor candidate with the lexicographically smallest instanceId, regardless of array order', async () => {
+	test('resolves to the first live editor candidate in newest-first registry order', async () => {
 		locationPreferenceService.setPreference(connectionKey, 'editor');
 
 		mainService.fireEndpointSelectionRequest(makeRequest([editorCandidate, otherEditorCandidate]));
 		await mainService.waitForEndpointSelectionResponse();
 
 		assert.deepStrictEqual(mainService.endpointSelectionResponses, [
-			{ requestId: 'req-1', selection: { kind: 'candidate', type: 'editor', pid: 333, instanceId: 'editor-instance-1' } },
+			{ requestId: 'req-1', selection: { kind: 'candidate', type: 'editor', pid: 111, instanceId: 'editor-instance-2' } },
 		]);
 	});
 
-	test('resolves to the live standalone candidate with the lexicographically smallest instanceId, regardless of array order', async () => {
+	test('resolves to the first live standalone candidate in newest-first registry order', async () => {
 		locationPreferenceService.setPreference(connectionKey, 'dedicated');
 
 		mainService.fireEndpointSelectionRequest(makeRequest([standaloneCandidate, otherStandaloneCandidate]));
 		await mainService.waitForEndpointSelectionResponse();
 
 		assert.deepStrictEqual(mainService.endpointSelectionResponses, [
-			{ requestId: 'req-1', selection: { kind: 'candidate', type: 'standalone', pid: 444, instanceId: 'standalone-instance-1' } },
+			{ requestId: 'req-1', selection: { kind: 'candidate', type: 'standalone', pid: 222, instanceId: 'standalone-instance-2' } },
 		]);
 	});
 
@@ -1542,7 +1645,7 @@ suite('SSHRemoteAgentHostService endpoint selection preference (renderer)', () =
 
 suite('SSHRemoteAgentHostService host key verification (renderer)', () => {
 
-	const disposables = new DisposableStore();
+	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
 	let mainService: MockSSHMainService;
 	let hostKeyTrustService: SSHHostKeyTrustService;
 	let notificationService: CapturingNotificationService;
@@ -1562,6 +1665,7 @@ suite('SSHRemoteAgentHostService host key verification (renderer)', () => {
 
 		const instantiationService = disposables.add(new TestInstantiationService());
 		instantiationService.stub(ILogService, new NullLogService());
+		instantiationService.stub(ITelemetryService, NullTelemetryService);
 		instantiationService.stub(IConfigurationService, new TestConfigurationService() as Partial<IConfigurationService>);
 		instantiationService.stub(IStorageService, disposables.add(new InMemoryStorageService()));
 		instantiationService.stub(IQuickInputService, {} as Partial<IQuickInputService>);
@@ -1604,8 +1708,6 @@ suite('SSHRemoteAgentHostService host key verification (renderer)', () => {
 		disposables.add(instantiationService.createInstance(TestableService));
 	});
 
-	teardown(() => disposables.clear());
-	ensureNoDisposablesAreLeakedInTestSuite();
 
 	/** Settles once every verification the test has triggered has finished. */
 	async function settleVerifications(): Promise<void> {
@@ -2112,7 +2214,7 @@ suite('SSHRemoteAgentHostService host key verification (renderer)', () => {
 });
 
 suite('SSHRemoteAgentHostService lifecycle (renderer)', () => {
-	const disposables = new DisposableStore();
+	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
 	const config: ISSHAgentHostConfig = {
 		host: 'remote.example',
 		username: 'user',
@@ -2128,6 +2230,8 @@ suite('SSHRemoteAgentHostService lifecycle (renderer)', () => {
 	let transports: SSHLifecycleProtocolTransport[];
 
 	setup(() => {
+		// Keep the process-wide load estimator's interval outside virtual time.
+		LoadEstimator.getInstance();
 		instantiationService = disposables.add(new TestInstantiationService());
 		const configurationService = new TestConfigurationService();
 		mainService = disposables.add(new LifecycleSSHMainService());
@@ -2136,6 +2240,7 @@ suite('SSHRemoteAgentHostService lifecycle (renderer)', () => {
 
 		instantiationService.stub(ILogService, new NullLogService());
 		instantiationService.stub(IConfigurationService, configurationService as Partial<IConfigurationService>);
+		instantiationService.stub(IDefaultAccountService, { policyData: null, onDidChangePolicyData: Event.None });
 		instantiationService.stub(IStorageService, storageService);
 		instantiationService.stub(IEnvironmentService, { logsHome: URI.file('/logs') } as Partial<IEnvironmentService>);
 		instantiationService.stub(ILabelService, { registerFormatter: () => toDisposable(() => undefined) } as Partial<ILabelService>);
@@ -2152,6 +2257,10 @@ suite('SSHRemoteAgentHostService lifecycle (renderer)', () => {
 			override getTrustedUris() { return []; }
 		});
 		instantiationService.stub(IWorkspaceTrustRequestService, new class extends mock<IWorkspaceTrustRequestService>() { });
+		instantiationService.stub(IAssignmentService, new class extends mock<IAssignmentService>() {
+			override readonly onDidRefetchAssignments = Event.None;
+			override async getCurrentExperiments() { return undefined; }
+		});
 		instantiationService.stub(ISharedProcessService, {
 			getChannel: () => asChannel(mainService),
 		} as Partial<ISharedProcessService>);
@@ -2179,8 +2288,6 @@ suite('SSHRemoteAgentHostService lifecycle (renderer)', () => {
 		service = disposables.add(instantiationService.createInstance(SSHRemoteAgentHostService));
 	});
 
-	teardown(() => disposables.clear());
-	ensureNoDisposablesAreLeakedInTestSuite();
 
 	async function waitForTransport(count: number): Promise<void> {
 		while (transports.length < count) {
@@ -2188,15 +2295,25 @@ suite('SSHRemoteAgentHostService lifecycle (renderer)', () => {
 		}
 	}
 
-	function createIsolatedRenderer(): { remoteAgentHostService: EditorWindowRemoteAgentHostService; service: SSHRemoteAgentHostService } {
+	function createIPCChannel(): IChannel {
+		const toClient = disposables.add(new Emitter<VSBuffer>());
+		const toServer = disposables.add(new Emitter<VSBuffer>());
+		const client = disposables.add(new ChannelClient({ onMessage: toClient.event, send: buffer => toServer.fire(buffer) }));
+		const server = disposables.add(new ChannelServer({ onMessage: toServer.event, send: buffer => toClient.fire(buffer) }, undefined));
+		server.registerChannel(SSH_REMOTE_AGENT_HOST_CHANNEL, ProxyChannel.fromService(mainService, disposables.add(new DisposableStore())));
+		return client.getChannel(SSH_REMOTE_AGENT_HOST_CHANNEL);
+	}
+
+	function createIsolatedRenderer(autoConnect = false, channel = asChannel(mainService), telemetryService: ITelemetryService = NullTelemetryService): { remoteAgentHostService: EditorWindowRemoteAgentHostService; service: SSHRemoteAgentHostService } {
 		const rendererInstantiationService = disposables.add(new TestInstantiationService());
 		const rendererStorageService = disposables.add(new InMemoryStorageService());
 		rendererInstantiationService.stub(ILogService, new NullLogService());
-		rendererInstantiationService.stub(IConfigurationService, new TestConfigurationService() as Partial<IConfigurationService>);
+		rendererInstantiationService.stub(IConfigurationService, new TestConfigurationService(true, autoConnect) as Partial<IConfigurationService>);
+		rendererInstantiationService.stub(IDefaultAccountService, { policyData: null, onDidChangePolicyData: Event.None });
 		rendererInstantiationService.stub(IStorageService, rendererStorageService);
 		rendererInstantiationService.stub(IEnvironmentService, { logsHome: URI.file('/logs') } as Partial<IEnvironmentService>);
 		rendererInstantiationService.stub(ILabelService, { registerFormatter: () => toDisposable(() => undefined) } as Partial<ILabelService>);
-		rendererInstantiationService.stub(ITelemetryService, NullTelemetryService);
+		rendererInstantiationService.stub(ITelemetryService, telemetryService);
 		rendererInstantiationService.stub(IAgentHostResourceService, new class extends mock<IAgentHostResourceService>() {
 			override connectionClosed(): void { }
 		});
@@ -2209,8 +2326,12 @@ suite('SSHRemoteAgentHostService lifecycle (renderer)', () => {
 			override getTrustedUris() { return []; }
 		});
 		rendererInstantiationService.stub(IWorkspaceTrustRequestService, new class extends mock<IWorkspaceTrustRequestService>() { });
+		rendererInstantiationService.stub(IAssignmentService, new class extends mock<IAssignmentService>() {
+			override readonly onDidRefetchAssignments = Event.None;
+			override async getCurrentExperiments() { return undefined; }
+		});
 		rendererInstantiationService.stub(ISharedProcessService, {
-			getChannel: () => asChannel(mainService),
+			getChannel: () => channel,
 		} as Partial<ISharedProcessService>);
 		rendererInstantiationService.stub(IQuickInputService, {} as Partial<IQuickInputService>);
 		rendererInstantiationService.stub(INotificationService, new CapturingNotificationService() as Partial<INotificationService>);
@@ -2227,6 +2348,124 @@ suite('SSHRemoteAgentHostService lifecycle (renderer)', () => {
 			service: disposables.add(rendererInstantiationService.createInstance(SSHRemoteAgentHostService)),
 		};
 	}
+
+	for (const sshConfigHost of [undefined, config.sshConfigHost]) {
+		test(`authentication rejection across IPC stops retries until an explicit connection (${sshConfigHost ?? 'manual host'})`, () => runWithFakedTimers({}, async () => {
+			const renderer = createIsolatedRenderer(true, createIPCChannel());
+			const connectionConfig = { ...config, sshConfigHost };
+			const address = computeSSHConnectionKey(connectionConfig);
+			mainService.nextConnectError = new SSHAuthenticationFailedError('Credentials rejected');
+
+			await assert.rejects(renderer.service.connect(connectionConfig), /Credentials rejected/);
+			await timeout(180_000);
+			const afterFailure = {
+				connects: mainService.connectCalls.length,
+				reconnects: mainService.reconnectCalls.length,
+				status: renderer.remoteAgentHostService.connections[0].status,
+				error: renderer.remoteAgentHostService.connections[0].lastConnectionError,
+			};
+			await renderer.service.connect(connectionConfig);
+
+			assert.deepStrictEqual({
+				afterFailure,
+				connects: mainService.connectCalls.length,
+				status: renderer.remoteAgentHostService.connections.find(connection => connection.address === address)?.status,
+				error: renderer.remoteAgentHostService.connections[0].lastConnectionError,
+			}, {
+				afterFailure: {
+					connects: 1,
+					reconnects: 0,
+					status: RemoteAgentHostConnectionStatus.disconnectedBecause(AgentHostTransportFailureReason.SSHAuthenticationFailed),
+					error: 'Credentials rejected',
+				},
+				connects: 2,
+				status: RemoteAgentHostConnectionStatus.connected,
+				error: undefined,
+			});
+			renderer.remoteAgentHostService.dispose();
+		}));
+	}
+
+	test('a DNS failure across IPC remains retryable', () => runWithFakedTimers({}, async () => {
+		const renderer = createIsolatedRenderer(true, createIPCChannel());
+		mainService.nextConnectError = new Error('getaddrinfo ENOTFOUND remote.example');
+		await assert.rejects(renderer.service.connect(config), /ENOTFOUND/);
+		await renderer.remoteAgentHostService.waitForConnection(computeSSHConnectionKey(config));
+
+		assert.deepStrictEqual({
+			connects: mainService.connectCalls.length,
+			reconnects: mainService.reconnectCalls.length,
+			status: renderer.remoteAgentHostService.connections[0].status,
+		}, {
+			connects: 1,
+			reconnects: 1,
+			status: RemoteAgentHostConnectionStatus.connected,
+		});
+		renderer.remoteAgentHostService.dispose();
+	}));
+
+	test('reports user-initiated and automatic connection attempts', () => runWithFakedTimers({}, async () => {
+		const attempts: object[] = [];
+		const telemetryService = new class extends NullTelemetryServiceShape {
+			override publicLog2(eventName?: string, data?: object): void {
+				if (eventName === 'vscodeAgents.sshConnect/attempt' && data) {
+					attempts.push(Object.fromEntries(Object.entries(data).filter(([key]) => key !== 'durationMs')));
+				}
+			}
+		};
+		const renderer = createIsolatedRenderer(true, createIPCChannel(), telemetryService);
+		const dnsFailure = new Error('getaddrinfo ENOTFOUND remote.example');
+		setSSHConnectFailureCode(dnsFailure, SSHConnectFailureCode.Network);
+		encodeSSHConnectFailureCode(dnsFailure);
+		mainService.nextConnectError = dnsFailure;
+		const failure = await renderer.service.connect(config).then(() => undefined, error => String(error));
+		await renderer.remoteAgentHostService.waitForConnection(computeSSHConnectionKey(config));
+
+		assert.deepStrictEqual({ failure, attempts }, {
+			failure: 'Error: getaddrinfo ENOTFOUND remote.example',
+			attempts: [
+				{ operation: 'connect', userInitiated: true, attempt: 1, success: false, willRetry: true, errorCategory: 'network', stage: 'ssh' },
+				{ operation: 'reconnect', userInitiated: false, attempt: 2, success: true, willRetry: false, errorCategory: '', stage: '' },
+			],
+		});
+		renderer.remoteAgentHostService.dispose();
+	}));
+
+	test('authentication rejection during relay recovery stops inner and outer retries until explicit reconnect', () => runWithFakedTimers({}, async () => {
+		const renderer = createIsolatedRenderer(true, createIPCChannel());
+		await renderer.service.connect(config);
+		mainService.nextReconnectError = new SSHAuthenticationFailedError('Credentials expired');
+		const disconnected = Event.toPromise(Event.filter(renderer.remoteAgentHostService.onDidChangeConnections, () =>
+			renderer.remoteAgentHostService.connections[0]?.status.kind === 'disconnected'));
+		mainService.fireRelayClose('ssh:remote.example:1');
+		await disconnected;
+		await timeout(180_000);
+		const afterFailure = {
+			connects: mainService.connectCalls.length,
+			reconnects: mainService.reconnectCalls.length,
+			status: renderer.remoteAgentHostService.connections[0].status,
+			error: renderer.remoteAgentHostService.connections[0].lastConnectionError,
+		};
+		await renderer.service.reconnect(config.sshConfigHost!, config.name, true);
+
+		assert.deepStrictEqual({
+			afterFailure,
+			reconnects: mainService.reconnectCalls.length,
+			status: renderer.remoteAgentHostService.connections[0].status,
+			error: renderer.remoteAgentHostService.connections[0].lastConnectionError,
+		}, {
+			afterFailure: {
+				connects: 1,
+				reconnects: 1,
+				status: RemoteAgentHostConnectionStatus.disconnectedBecause(AgentHostTransportFailureReason.SSHAuthenticationFailed),
+				error: 'SSH authentication failed. Check your username, key, or SSH agent, then reconnect.',
+			},
+			reconnects: 2,
+			status: RemoteAgentHostConnectionStatus.connected,
+			error: undefined,
+		});
+		renderer.remoteAgentHostService.dispose();
+	}));
 
 	test('acquires an independent relay lease before creating the first protocol client', async () => {
 		const retained = await mainService.connect(config);
@@ -2274,7 +2513,8 @@ suite('SSHRemoteAgentHostService lifecycle (renderer)', () => {
 		});
 	});
 
-	test('releases a late replacement relay after the protocol client is disposed', async () => {
+	test('releases a late replacement relay after the protocol client is disposed', () => runWithFakedTimers({}, async () => {
+		// The relay reconnects after the default real-time backoff; advance it in virtual time.
 		const initial = await mainService.connect(config);
 		const replacement = new DeferredPromise<{ connectionId: string }>();
 		const replacementStarted = new DeferredPromise<void>();
@@ -2293,9 +2533,10 @@ suite('SSHRemoteAgentHostService lifecycle (renderer)', () => {
 		await lateRelease;
 
 		assert.deepStrictEqual(mainService.releaseRelayCalls, [initial.connectionId, 'late-relay']);
-	});
+	}));
 
-	test('two renderer services keep independent protocol leases through recovery and disposal', async () => {
+	test('two renderer services keep independent protocol leases through recovery and disposal', () => runWithFakedTimers({}, async () => {
+		// The relay reconnects after the default real-time backoff; advance it in virtual time.
 		const firstRenderer = createIsolatedRenderer();
 		const secondRenderer = createIsolatedRenderer();
 
@@ -2329,7 +2570,7 @@ suite('SSHRemoteAgentHostService lifecycle (renderer)', () => {
 			releasedRelays: ['ssh:remote.example:3'],
 			secondConnected: true,
 		});
-	});
+	}));
 
 	test('config-less persisted recovery acquires an independent relay lease', async () => {
 		const directConfig = { ...config, sshConfigHost: undefined };
@@ -2394,6 +2635,31 @@ suite('SSHRemoteAgentHostService lifecycle (renderer)', () => {
 			connectCalls: 1,
 			reconnectCalls: 1,
 		});
+	});
+
+	test('configured-host requests resolve in the main service without staging renderer credentials', async () => {
+		const connecting = service.connect({ sshConfigHost: 'remote.example', name: 'My Remote' });
+		await waitForTransport(1);
+		await transports[0].completeInitialize();
+		const connected = await connecting;
+
+		assert.deepStrictEqual({
+			connectCalls: mainService.connectCalls,
+			reconnectCalls: mainService.reconnectCalls,
+			address: connected.localAddress,
+			forwardingRequests: mainService.forwardingRequests,
+		}, {
+			connectCalls: [],
+			reconnectCalls: [{ sshConfigHost: 'remote.example', preferredAgentLocation: undefined, expectedConnectionId: undefined }],
+			address: 'ssh:remote.example',
+			forwardingRequests: [true],
+		});
+
+		const recovery = service.reconnect('remote.example', 'My Remote', false);
+		await waitForTransport(2);
+		await transports[1].completeInitialize();
+		await recovery;
+		assert.deepStrictEqual(mainService.forwardingRequests, [true, undefined]);
 	});
 
 	test('replaces the relay during explicit recovery and disposes the transferred lease without disconnecting it', async () => {

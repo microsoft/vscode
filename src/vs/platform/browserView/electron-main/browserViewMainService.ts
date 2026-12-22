@@ -6,14 +6,16 @@
 import { Emitter, Event } from '../../../base/common/event.js';
 import { Disposable, DisposableMap, DisposableStore } from '../../../base/common/lifecycle.js';
 import { VSBuffer } from '../../../base/common/buffer.js';
-import { BrowserViewPresentation, BrowserViewSessionSelector, BrowserViewStorageScope, isBrowserViewStorageScopeShareableWithAgent, IBrowserElementCommentsUpdate, IBrowserElementSelectionOptions, IBrowserViewAudience, IBrowserViewBounds, IBrowserViewState, IBrowserViewService, IBrowserViewCaptureScreenshotOptions, IBrowserViewFindInPageOptions, BrowserViewCommandId, IBrowserViewOwner, IBrowserViewInfo, IBrowserViewCreatedEvent, IBrowserViewEditorOpenOptions, IBrowserViewCreateOptions, IBrowserViewCreationContext, IBrowserViewWindowConfiguration, IBrowserDeviceProfile, BrowserViewChangeEvent, BrowserViewEvent, BrowserViewEventMap, serializeBrowserViewInfo, IBrowserViewAccessibilitySnapshot } from '../common/browserView.js';
-import { clipboard, Menu, MenuItem } from 'electron';
+import { BrowserViewPresentation, BrowserViewSessionSelector, BrowserViewStorageScope, isBrowserViewStorageScopeShareableWithAgent, IBrowserElementCommentsUpdate, IBrowserElementSelectionOptions, IBrowserViewAudience, IBrowserViewBounds, IBrowserViewState, IBrowserViewDialogResponse, IBrowserViewService, IBrowserViewCaptureScreenshotOptions, IBrowserViewFindInPageOptions, BrowserViewCommandId, IBrowserViewOwner, IBrowserViewInfo, IBrowserViewCreatedEvent, IBrowserViewEditorOpenOptions, IBrowserViewCreateOptions, IBrowserViewCreationContext, IBrowserViewWindowConfiguration, IBrowserDeviceProfile, BrowserViewColorScheme, BrowserViewChangeEvent, BrowserViewEvent, BrowserViewEventMap, serializeBrowserViewInfo, IBrowserViewAccessibilitySnapshot, getBrowserViewSessionNetwork } from '../common/browserView.js';
+import { ITunnelProxyInfo } from '../../tunnel/common/tunnelProxy.js';
+import { clipboard, ClipboardItem, Menu, MenuItem } from 'electron';
 import { IEnvironmentMainService } from '../../environment/electron-main/environmentMainService.js';
 import { createDecorator, IInstantiationService } from '../../instantiation/common/instantiation.js';
 import { BrowserView } from './browserView.js';
 import { generateUuid } from '../../../base/common/uuid.js';
 import { IWindowsMainService } from '../../windows/electron-main/windows.js';
 import { BrowserSession } from './browserSession.js';
+import { computeRemoteFileAccess } from './browserSessionFiles.js';
 import { IApplicationStorageMainService } from '../../storage/electron-main/storageMainService.js';
 import { IPermissionCategoryState } from '../common/browserPermissions.js';
 import { IntegratedBrowserOpenSource, logBrowserOpen } from '../common/browserViewTelemetry.js';
@@ -27,6 +29,7 @@ import { URI } from '../../../base/common/uri.js';
 import { ILogService } from '../../log/common/log.js';
 import { IAgentNetworkFilterService } from '../../networkFilter/common/networkFilterService.js';
 import { formatBrowserViewAccessibility } from './browserViewAccessibility.js';
+import { ISandboxNetworkRestrictions } from '../../sandbox/common/sandboxSettingsResolutionHelper.js';
 
 export const IBrowserViewMainService = createDecorator<IBrowserViewMainService>('browserViewMainService');
 
@@ -121,8 +124,12 @@ export class BrowserViewMainService extends Disposable implements IBrowserViewMa
 		if (!hostWindow) {
 			throw new Error(`Host window with ID ${hostWindowId} not found`);
 		}
+		// The window's own workspace storage belongs to the window's own network; other networks use a partition of it.
+		if (selector.scope === BrowserViewStorageScope.Workspace && selector.network && selector.affinity === undefined && selector.network.authority !== hostWindow.remoteAuthority) {
+			throw new Error(`Workspace storage for network '${selector.network.authority}' requires an affinity`);
+		}
 
-		return BrowserSession.getOrCreate(
+		const browserSession = BrowserSession.getOrCreate(
 			this.instantiationService,
 			id,
 			selector,
@@ -130,6 +137,16 @@ export class BrowserViewMainService extends Disposable implements IBrowserViewMa
 			hostWindow.openedWorkspace?.id,
 			hostWindowId
 		);
+		// A window's workspace storage can be used with or without its remote's network
+		// (e.g. when proxying is toggled), but never by both at once.
+		const network = getBrowserViewSessionNetwork(selector);
+		if (browserSession.network?.authority !== network?.authority) {
+			if ([...this.browserViews.values()].some(view => view.session === browserSession)) {
+				throw new Error(localize('browser.closeBeforeNetworkChange', "Close this workspace's open browser tabs, then open the page again to use the new network setting."));
+			}
+			browserSession.setNetwork(network);
+		}
+		return browserSession;
 	}
 
 	/**
@@ -296,6 +313,10 @@ export class BrowserViewMainService extends Disposable implements IBrowserViewMa
 		return this._getBrowserView(id).emulator.setDevice(device);
 	}
 
+	async setColorScheme(id: string, scheme: 'light' | 'dark' | undefined): Promise<void> {
+		return this._getBrowserView(id).emulator.setColorScheme(scheme);
+	}
+
 	async trustCertificate(id: string, host: string, fingerprint: string): Promise<void> {
 		return this._getBrowserView(id).trustCertificate(host, fingerprint);
 	}
@@ -316,6 +337,12 @@ export class BrowserViewMainService extends Disposable implements IBrowserViewMa
 		this._getBrowserView(id).selectDevice(requestId, deviceId);
 	}
 
+	async respondToDialog(id: string, requestId: string, response: IBrowserViewDialogResponse): Promise<void> {
+		if (!this._getBrowserView(id).dialogs.respond(requestId, response)) {
+			throw new Error('The dialog is no longer pending');
+		}
+	}
+
 	async clearGlobalStorage(): Promise<void> {
 		const browserSession = BrowserSession.getOrCreateGlobal(this.instantiationService);
 		browserSession.connectStorage(this.applicationStorageMainService);
@@ -323,13 +350,7 @@ export class BrowserViewMainService extends Disposable implements IBrowserViewMa
 	}
 
 	async clearWorkspaceStorage(workspaceId: string): Promise<void> {
-		const browserSession = BrowserSession.getOrCreateWorkspace(
-			this.instantiationService,
-			workspaceId,
-			this.environmentMainService.workspaceStorageHome
-		);
-		browserSession.connectStorage(this.applicationStorageMainService);
-		await browserSession.clearData();
+		await BrowserSession.clearWorkspace(this.instantiationService, workspaceId, this.environmentMainService.workspaceStorageHome, this.applicationStorageMainService);
 	}
 
 	async getConsoleLogs(id: string): Promise<string> {
@@ -351,7 +372,9 @@ export class BrowserViewMainService extends Disposable implements IBrowserViewMa
 	async updateWindowConfiguration(windowId: number, config: IBrowserViewWindowConfiguration): Promise<void> {
 		const oldConfig = this._windowConfigurations.get(windowId);
 		const didThemeChange = !equals(oldConfig?.theme, config.theme);
-		const didProxyChange = !equals(oldConfig?.proxyInfo, config.proxyInfo);
+		const didProxyChange = !equals(getProxies(oldConfig), getProxies(config));
+		const didUserAgentChange = oldConfig?.userAgent !== config.userAgent;
+		const didColorSchemeChange = oldConfig?.colorScheme !== config.colorScheme || oldConfig?.isDarkColorTheme !== config.isDarkColorTheme;
 
 		this._windowConfigurations.set(windowId, config);
 		this._ensureWindowCloseSubscription(windowId);
@@ -361,8 +384,16 @@ export class BrowserViewMainService extends Disposable implements IBrowserViewMa
 				if (didThemeChange) {
 					view.inspector.setTheme(config.theme);
 				}
-				if (didProxyChange) {
-					view.session.remote.acquire(view.id, config.proxyInfo);
+				if (didUserAgentChange) {
+					view.emulator.setBaseUserAgent(config.userAgent);
+				}
+				if (didColorSchemeChange) {
+					view.emulator.setWindowColorScheme(config.colorScheme, !!config.isDarkColorTheme);
+				}
+				// A network without a proxy keeps its previous one rather than use the local network.
+				const proxyInfo = didProxyChange ? getSessionProxyInfo(view.session, config) : undefined;
+				if (proxyInfo) {
+					view.session.remote.acquire(view.id, proxyInfo, windowId);
 				}
 				if (typeof config.maxHistoryEntries === 'number') {
 					view.session.history.setMaxEntries(config.maxHistoryEntries);
@@ -370,7 +401,7 @@ export class BrowserViewMainService extends Disposable implements IBrowserViewMa
 			}
 		}
 
-		this._recomputeTrustedFileRoots();
+		this._recomputeFileAccess();
 	}
 
 	private _ensureWindowCloseSubscription(windowId: number): void {
@@ -386,27 +417,22 @@ export class BrowserViewMainService extends Disposable implements IBrowserViewMa
 			this._windowCloseSubscriptions.deleteAndDispose(windowId);
 			this.windowEvents.deleteAndDispose(windowId);
 			if (this._windowConfigurations.delete(windowId)) {
-				this._recomputeTrustedFileRoots();
+				this._recomputeFileAccess();
 			}
 		}));
 	}
 
-	private _recomputeTrustedFileRoots(): void {
-		const roots = new Set<string>();
-		let trustAllFiles = false;
-		for (const configuration of this._windowConfigurations.values()) {
-			for (const root of configuration.trustedFileRoots) {
-				roots.add(root);
-			}
-			trustAllFiles ||= configuration.trustAllFiles;
-		}
-		BrowserSession.setTrustedFileRoots([...roots], trustAllFiles);
+	private _recomputeFileAccess(): void {
+		const configurations = [...this._windowConfigurations.values()];
+		const localRoots = new Set(configurations.flatMap(configuration => configuration.trustedLocalFileRoots));
+		BrowserSession.setTrustedLocalFileRoots([...localRoots], configurations.some(configuration => configuration.trustAllLocalFiles));
+		BrowserSession.setRemoteFileAccess(computeRemoteFileAccess(configurations.map(configuration => configuration.remoteNetworks)));
 	}
 
 	/**
 	 * Create a browser view backed by the given {@link BrowserSession}.
 	 */
-	private _createNativeBrowserView(id: string, host: IBrowserViewCreationContext['host'], owner: IBrowserViewOwner, presentation: BrowserViewPresentation, browserSession: BrowserSession, associatedResource?: URI, options?: Electron.WebContentsViewConstructorOptions): BrowserView {
+	private _createNativeBrowserView(id: string, host: IBrowserViewCreationContext['host'], owner: IBrowserViewOwner, presentation: BrowserViewPresentation, browserSession: BrowserSession, associatedResource?: URI, colorScheme?: BrowserViewColorScheme, options?: Electron.WebContentsViewConstructorOptions): BrowserView {
 		if (this.browserViews.has(id)) {
 			throw new Error(`Browser view with id ${id} already exists`);
 		}
@@ -418,7 +444,13 @@ export class BrowserViewMainService extends Disposable implements IBrowserViewMa
 		}
 
 		// Hold a ref to the tunnel proxy for as long as this view is alive.
-		browserSession.remote.acquire(id, windowConfiguration?.proxyInfo);
+		if (browserSession.network) {
+			const proxyInfo = getSessionProxyInfo(browserSession, windowConfiguration);
+			if (!proxyInfo) {
+				throw new Error(`No proxy is available for browser network '${browserSession.network.authority}'`);
+			}
+			browserSession.remote.acquire(id, proxyInfo, host.windowId);
+		}
 
 		const view = this.instantiationService.createInstance(
 			BrowserView,
@@ -427,13 +459,15 @@ export class BrowserViewMainService extends Disposable implements IBrowserViewMa
 			owner,
 			associatedResource,
 			browserSession,
-			// Child views share their host, owner, and storage, but do not implicitly inherit agent access.
+			colorScheme,
+			// Child views share their host, owner, storage, and color scheme, but do not implicitly inherit agent access.
 			(childOwner, url, electronOptions, editorOptions) => {
 				return this._createBrowserView(generateUuid(), {
 					host,
 					owner: childOwner,
 					session: browserSession.id,
 					presentation,
+					colorScheme,
 					// Chromium owns navigation for an existing popup; loading again replaces its initial document.
 					initialUrl: electronOptions?.webContents ? undefined : url || undefined
 				}, editorOptions, electronOptions);
@@ -446,6 +480,10 @@ export class BrowserViewMainService extends Disposable implements IBrowserViewMa
 		if (windowConfiguration?.theme) {
 			view.inspector.setTheme(windowConfiguration.theme);
 		}
+		if (windowConfiguration?.userAgent) {
+			view.emulator.setBaseUserAgent(windowConfiguration.userAgent);
+		}
+		view.emulator.setWindowColorScheme(windowConfiguration?.colorScheme, !!windowConfiguration?.isDarkColorTheme);
 
 		Event.once(view.onDidClose)(() => {
 			browserSession.remote.release(id);
@@ -457,11 +495,19 @@ export class BrowserViewMainService extends Disposable implements IBrowserViewMa
 
 	private _createBrowserView(id: string, options: IBrowserViewCreateOptions, editorOpenRequest?: IBrowserViewEditorOpenOptions, electronOptions?: Electron.WebContentsViewConstructorOptions): BrowserView {
 		const hasAgentAccess = options.owner.type === 'agent' || options.initialAudiences?.some(audience => audience.type === 'agent') === true;
+		if (options.sandboxNetworkRestrictions && (options.owner.type !== 'agent'
+			|| typeof options.session === 'string' || options.session.scope !== BrowserViewStorageScope.Agent
+			|| options.session.affinity !== options.owner.sessionId)) {
+			throw new Error('Sandboxed browser views must use their owning agent session storage affinity');
+		}
 		const browserSession = this._resolveBrowserSession(id, options.host.windowId, options.session);
+		if (options.sandboxNetworkRestrictions && options.owner.type === 'agent') {
+			browserSession.setSandboxNetworkRestrictions(options.owner.sessionId, options.sandboxNetworkRestrictions);
+		}
 		if (hasAgentAccess) {
 			this.validateAgentStorageScope(browserSession.storageScope);
 		}
-		const view = this._createNativeBrowserView(id, options.host, options.owner, options.presentation ?? BrowserViewPresentation.Listed, browserSession, URI.revive(options.associatedResource), electronOptions);
+		const view = this._createNativeBrowserView(id, options.host, options.owner, options.presentation ?? BrowserViewPresentation.Listed, browserSession, URI.revive(options.associatedResource), options.colorScheme, electronOptions);
 		if (options.initialAudiences) {
 			view.setAudiences(options.initialAudiences);
 		}
@@ -506,10 +552,12 @@ export class BrowserViewMainService extends Disposable implements IBrowserViewMa
 			onDidPickArea: view.inspector.onDidPickArea,
 			onDidChangeAreaSelectionActive: view.inspector.onDidChangeAreaSelectionActive,
 			onDidChangeDeviceEmulation: view.emulator.onDidChange,
-			onDidChangeRemoteStatus: view.onDidChangeRemoteStatus,
+			onDidChangeColorScheme: view.emulator.onDidChangeColorScheme,
 			onDidChangeAudiences: view.onDidChangeAudiences,
 			onDidRequestPermission: view.onDidRequestPermission,
+			onDidChangeDialog: view.onDidChangeDialog,
 			onDidChangePermissions: view.onDidChangePermissions,
+			onDidRequestOpenExternal: view.onDidRequestOpenExternal,
 		};
 		const forward = <K extends keyof BrowserViewEventMap>(event: K) => {
 			listeners.add(events[event](data => {
@@ -543,6 +591,14 @@ export class BrowserViewMainService extends Disposable implements IBrowserViewMa
 		}
 	}
 
+	async setSessionNetworkRestrictions(sessionId: string, restrictions: ISandboxNetworkRestrictions): Promise<void> {
+		for (const [, view] of this.browserViews) {
+			if (view.owner.type === 'agent' && view.owner.sessionId === sessionId && view.session.sandboxSessionId === sessionId) {
+				view.session.setSandboxNetworkRestrictions(sessionId, restrictions);
+			}
+		}
+	}
+
 	private async openNew(
 		url: string,
 		context: IBrowserViewCreationContext,
@@ -568,6 +624,11 @@ export class BrowserViewMainService extends Disposable implements IBrowserViewMa
 		const inspectTarget = windowConfiguration?.aiFeaturesDisabled
 			? undefined
 			: params.frame && await view.inspector.getElementHandle(BrowserViewInspectElementId.ContextMenuTarget, params.frame);
+		// The lookup may attach the debugger first, so the tab can be closed or hidden by now.
+		if (webContents.isDestroyed() || !view.isVisible() || win.isDestroyed() || view.getElectronWindow() !== win) {
+			inspectTarget?.dispose();
+			return;
+		}
 		const menu = new Menu();
 
 		if (params.linkURL) {
@@ -589,10 +650,12 @@ export class BrowserViewMainService extends Disposable implements IBrowserViewMa
 			menu.append(new MenuItem({
 				label: localize('browser.contextMenu.copyLink', 'Copy Link'),
 				click: () => {
-					clipboard.write({
-						text: params.linkURL,
-						html: `<a href="${encodeURI(params.linkURL)}">${htmlAttributeEncodeValue(params.linkText || params.linkURL)}</a>`
-					});
+					clipboard.write([
+						new ClipboardItem({
+							'text/plain': params.linkURL,
+							'text/html': `<a href="${encodeURI(params.linkURL)}">${htmlAttributeEncodeValue(params.linkText || params.linkURL)}</a>`
+						})
+					]);
 				}
 			}));
 		}
@@ -706,4 +769,13 @@ export class BrowserViewMainService extends Disposable implements IBrowserViewMa
 			sourceType: params.menuSourceType
 		});
 	}
+}
+
+/** The proxy of a session's remote network, if it has one. */
+function getSessionProxyInfo(browserSession: BrowserSession, config: IBrowserViewWindowConfiguration | undefined): ITunnelProxyInfo | undefined {
+	return browserSession.network ? config?.remoteNetworks?.[browserSession.network.authority]?.proxy : undefined;
+}
+
+function getProxies(config: IBrowserViewWindowConfiguration | undefined): { [authority: string]: ITunnelProxyInfo } {
+	return Object.fromEntries(Object.entries(config?.remoteNetworks ?? {}).map(([authority, network]) => [authority, network.proxy]));
 }

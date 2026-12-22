@@ -52,6 +52,9 @@ export interface IClipboardService {
 	 */
 	hasResources(): Promise<boolean>;
 
+	/** Whether a file manager offers files that can be pasted through a native paste event. */
+	hasNativeFiles?(): Promise<boolean>;
+
 	/**
 	 * Resets the internal state of the clipboard (if any) without touching the real clipboard.
 	 *
@@ -64,4 +67,12 @@ export interface IClipboardService {
 	 * image, an empty buffer is returned.
 	 */
 	readImage(): Promise<Uint8Array>;
+
+	/**
+	 * Writes a PNG encoded image to the system clipboard.
+	 *
+	 * The image may be passed as a promise so that the write starts right away. Some browsers only
+	 * allow clipboard writes that start while handling the user gesture that triggered them.
+	 */
+	writeImage(data: Uint8Array | Promise<Uint8Array>): Promise<void>;
 }

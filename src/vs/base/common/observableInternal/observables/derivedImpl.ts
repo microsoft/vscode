@@ -3,7 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { IObservable, IObservableWithChange, IObserver, IReaderWithStore, ISettableObservable, ITransaction, } from '../base.js';
+import { IObservable, IObservableWithChange, IObserver, IReaderWithStore, ISettableObservable, ITransaction, subscribeAndGet } from '../base.js';
 import { BaseObservable } from './baseObservable.js';
 import { DebugNameData } from '../debugName.js';
 import { BugIndicatingError, DisposableStore, EqualityComparer, assertFn, onBugIndicatingError } from '../commonFacade/deps.js';
@@ -115,7 +115,6 @@ export class Derived<T, TChangeSummary = any, TChange = void> extends BaseObserv
 		}
 
 		if (this._observers.size === 0) {
-			let result;
 			// Without observers, we don't know when to clean up stuff.
 			// Thus, we don't cache anything to prevent memory leaks.
 			try {
@@ -125,14 +124,11 @@ export class Derived<T, TChangeSummary = any, TChange = void> extends BaseObserv
 					changeSummary = this._changeTracker.createChangeSummary(undefined);
 					this._changeTracker.beforeUpdate?.(this, changeSummary);
 				}
-				result = this._computeFn(this, changeSummary!);
+				return this._computeFn(this, changeSummary!);
 			} finally {
 				this._isReaderValid = false;
+				this.onLastObserverRemoved();
 			}
-			// Clear new dependencies
-			this.onLastObserverRemoved();
-			return result;
-
 		} else {
 			do {
 				// We might not get a notification for a dependency that changed while it is updating,
@@ -338,11 +334,7 @@ export class Derived<T, TChangeSummary = any, TChange = void> extends BaseObserv
 	public readObservable<T>(observable: IObservable<T>): T {
 		this._ensureReaderValid();
 
-		// Subscribe before getting the value to enable caching
-		observable.addObserver(this);
-		/** This might call {@link handleChange} indirectly, which could invalidate us */
-		const value = observable.get();
-		// Which is why we only add the observable to the dependencies now.
+		const value = subscribeAndGet(observable, this, this._dependencies, this._dependenciesToBeRemoved);
 		this._dependencies.add(observable);
 		this._dependenciesToBeRemoved.delete(observable);
 		return value;

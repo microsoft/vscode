@@ -7,6 +7,7 @@ import { Action } from '../../../../base/common/actions.js';
 import { SequencerByKey } from '../../../../base/common/async.js';
 import { CancellationToken, CancellationTokenSource } from '../../../../base/common/cancellation.js';
 import { CancellationError, isCancellationError } from '../../../../base/common/errors.js';
+import { StringSHA1 } from '../../../../base/common/hash.js';
 import { Lazy } from '../../../../base/common/lazy.js';
 import { revive } from '../../../../base/common/marshalling.js';
 import { Schemas } from '../../../../base/common/network.js';
@@ -16,24 +17,24 @@ import { localize } from '../../../../nls.js';
 import { ICommandService } from '../../../../platform/commands/common/commands.js';
 import { IEnvironmentService } from '../../../../platform/environment/common/environment.js';
 import { IFileService } from '../../../../platform/files/common/files.js';
+import { isGitObjectId } from '../../../../platform/git/common/gitObjectId.js';
 import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
 import { ILogService } from '../../../../platform/log/common/log.js';
 import { INotificationService, Severity } from '../../../../platform/notification/common/notification.js';
 import { IProgressService, ProgressLocation } from '../../../../platform/progress/common/progress.js';
+import { NotificationTelemetryId } from '../../../../platform/notification/common/notificationTelemetry.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../platform/storage/common/storage.js';
 import { IUserDataProfileService } from '../../../services/userDataProfile/common/userDataProfile.js';
 import type { Dto } from '../../../services/extensions/common/proxyIdentifier.js';
 import { IAgentPluginRepositoryService, IEnsureRepositoryOptions, IPullRepositoryOptions } from '../common/plugins/agentPluginRepositoryService.js';
-import { IMarketplacePlugin, IMarketplaceReference, IPluginSourceDescriptor, MarketplaceReferenceKind, MarketplaceType, PluginSourceKind } from '../common/plugins/pluginMarketplaceService.js';
+import { getPluginCacheUri, validatePluginCacheUri } from '../common/plugins/marketplaceReference.js';
+import { checkPluginSourceSupported, IMarketplacePlugin, IMarketplaceReference, IPluginSourceDescriptor, MarketplaceReferenceKind, MarketplaceType, PluginSourceKind } from '../common/plugins/pluginMarketplaceService.js';
 import { IPluginSource } from '../common/plugins/pluginSource.js';
 import { IPluginGitService } from '../common/plugins/pluginGitService.js';
 import { GitHubPluginSource, GitUrlPluginSource, NpmPluginSource, PipPluginSource, RelativePathPluginSource } from './pluginSources.js';
 
 const MARKETPLACE_INDEX_STORAGE_KEY = 'chat.plugins.marketplaces.index.v1';
 const MARKETPLACE_VARIANT_CACHE_SEGMENT = '.marketplace-repositories';
-
-/** Full commit SHA — a ref pinned to one has nothing to pull. */
-const SHA_REF_PATTERN = /^[0-9a-f]{40}$/i;
 
 interface IMarketplaceIndexEntry {
 	repositoryUri: URI;
@@ -97,6 +98,7 @@ export class AgentPluginRepositoryService implements IAgentPluginRepositoryServi
 	}
 
 	getPluginSource(kind: PluginSourceKind): IPluginSource {
+		checkPluginSourceSupported(kind);
 		const repo = this._pluginSources.get(kind);
 		if (!repo) {
 			throw new Error(`No source repository registered for kind '${kind}'`);
@@ -109,9 +111,9 @@ export class AgentPluginRepositoryService implements IAgentPluginRepositoryServi
 			return marketplace.localRepositoryUri;
 		}
 
-		const indexed = this._marketplaceIndex.value.get(marketplace.canonicalId);
-		if (indexed?.repositoryUri && this._isSupportedIndexedRepositoryUri(indexed.repositoryUri)) {
-			return indexed.repositoryUri;
+		const indexed = this._getIndexedRepositoryUri(marketplace);
+		if (indexed) {
+			return indexed;
 		}
 
 		return this._getRepoCacheDirForReference(marketplace);
@@ -146,13 +148,9 @@ export class AgentPluginRepositoryService implements IAgentPluginRepositoryServi
 	}
 
 	private async _ensureRemoteRepository(marketplace: IMarketplaceReference, options: IEnsureRepositoryOptions | undefined): Promise<URI> {
-		const storedIndexedRepoDir = this._marketplaceIndex.value.get(marketplace.canonicalId)?.repositoryUri;
-		const indexedRepoDir = storedIndexedRepoDir && this._isSupportedIndexedRepositoryUri(storedIndexedRepoDir) ? storedIndexedRepoDir : undefined;
-		if (storedIndexedRepoDir && !indexedRepoDir) {
-			this._removeMarketplaceIndex(marketplace);
-		}
+		const indexedRepoDir = this._getIndexedRepositoryUri(marketplace);
 		const primaryRepoDir = this._getRepoCacheDirForReference(marketplace);
-		const fallbackRepoDir = marketplace.ref ? undefined : this._getMarketplaceVariantCacheDir(marketplace, 'default');
+		const fallbackRepoDir = marketplace.ref || this._getCaseSensitiveGitCacheDir(marketplace) ? undefined : this._getMarketplaceVariantCacheDir(marketplace, 'default');
 		const candidates: URI[] = [];
 		const candidateKeys = new Set<string>();
 		for (const candidate of [indexedRepoDir, primaryRepoDir, fallbackRepoDir]) {
@@ -214,7 +212,7 @@ export class AgentPluginRepositoryService implements IAgentPluginRepositoryServi
 	}
 
 	private _getRepositoryOperationKey(marketplace: IMarketplaceReference, repoDir: URI): string {
-		if (marketplace.kind === MarketplaceReferenceKind.LocalFileUri) {
+		if (marketplace.kind === MarketplaceReferenceKind.LocalFileUri || this._getCaseSensitiveGitCacheDir(marketplace)) {
 			return getComparisonKey(repoDir);
 		}
 
@@ -264,8 +262,28 @@ export class AgentPluginRepositoryService implements IAgentPluginRepositoryServi
 		}
 	}
 
-	private _isSupportedIndexedRepositoryUri(repositoryUri: URI): boolean {
-		return isEqualOrParent(repositoryUri, this._cacheRoot) || isEqualOrParent(repositoryUri, this._legacyCacheRoot);
+	private _getIndexedRepositoryUri(marketplace: IMarketplaceReference): URI | undefined {
+		const indexed = this._marketplaceIndex.value.get(marketplace.canonicalId);
+		if (!indexed?.repositoryUri) {
+			return undefined;
+		}
+		const caseSensitiveCacheDir = this._getCaseSensitiveGitCacheDir(marketplace);
+		if (caseSensitiveCacheDir && !isEqual(indexed.repositoryUri, caseSensitiveCacheDir)) {
+			this._logService.warn(`[AgentPluginRepositoryService] Discarding ambiguous legacy Git marketplace cache for ${marketplace.displayLabel}`);
+			this._removeMarketplaceIndex(marketplace);
+			return undefined;
+		}
+		let validationError: unknown;
+		for (const root of [this._cacheRoot, this._legacyCacheRoot]) {
+			try {
+				return validatePluginCacheUri(root, indexed.repositoryUri);
+			} catch (error) {
+				validationError = error;
+			}
+		}
+		this._logService.warn(`[AgentPluginRepositoryService] Discarding invalid cached marketplace location for ${marketplace.displayLabel}`, validationError);
+		this._removeMarketplaceIndex(marketplace);
+		return undefined;
 	}
 
 	/**
@@ -278,7 +296,7 @@ export class AgentPluginRepositoryService implements IAgentPluginRepositoryServi
 			return false;
 		}
 
-		if (marketplace.kind === MarketplaceReferenceKind.LocalFileUri || SHA_REF_PATTERN.test(marketplace.ref ?? '')) {
+		if (marketplace.kind === MarketplaceReferenceKind.LocalFileUri || isGitObjectId(marketplace.ref ?? '')) {
 			return false;
 		}
 
@@ -309,46 +327,49 @@ export class AgentPluginRepositoryService implements IAgentPluginRepositoryServi
 	}
 
 	async pullRepository(marketplace: IMarketplaceReference, options?: IPullRepositoryOptions): Promise<boolean> {
-		const repoDir = this.getRepositoryUri(marketplace, options?.marketplaceType);
-		const repoExists = await this._fileService.exists(repoDir);
-		if (!repoExists) {
-			this._logService.warn(`[AgentPluginRepositoryService] Cannot update plugin '${options?.pluginName ?? marketplace.displayLabel}': repository not cloned`);
-			return false;
-		}
-
-		const updateLabel = options?.pluginName ?? marketplace.displayLabel;
-
-		try {
-			const changed = options?.silent
-				? await this._pluginGit.pull(repoDir)
-				: await this._pullWithProgress(repoDir, updateLabel);
-
-			// An explicit pull leaves the clone exactly as fresh as a stale
-			// refresh would, so record it — otherwise flows that pull and then
-			// re-read the marketplace (e.g. `updateAllPlugins`) would pull the
-			// same repository twice in a row.
-			this._updateMarketplaceIndex(marketplace, repoDir, options?.marketplaceType, Date.now());
-			return changed;
-		} catch (err) {
-			this._logService.error(`[AgentPluginRepositoryService] Failed to update ${marketplace.displayLabel}:`, err);
-			if (!options?.silent) {
-				const primaryActions = [new Action('showGitOutput', localize('showGitOutput', "Show Git Output"), undefined, true, () => this._commandService.executeCommand('git.showOutput'))];
-				const failureLabel = options?.failureLabel ?? updateLabel;
-
-				if (marketplace.kind !== MarketplaceReferenceKind.LocalFileUri) {
-					primaryActions.push(new Action('purgeAndRecloneMarketplace', localize('purgeAndRecloneMarketplace', "Purge Marketplace Cache and Reclone"), undefined, true, () => this._purgeAndRecloneMarketplace(marketplace, options?.marketplaceType, failureLabel)));
-				}
-
-				this._notificationService.notify({
-					severity: Severity.Error,
-					message: localize('pullFailed', "Failed to update plugin '{0}': {1}", failureLabel, err?.message ?? String(err)),
-					actions: {
-						primary: primaryActions,
-					},
-				});
+		const operationKey = this._getRepositoryOperationKey(marketplace, this.getRepositoryUri(marketplace, options?.marketplaceType));
+		return this._cloneSequencer.queue(operationKey, async () => {
+			const repoDir = this.getRepositoryUri(marketplace, options?.marketplaceType);
+			const repoExists = await this._fileService.exists(repoDir);
+			if (!repoExists) {
+				this._logService.warn(`[AgentPluginRepositoryService] Cannot update plugin '${options?.pluginName ?? marketplace.displayLabel}': repository not cloned`);
+				return false;
 			}
-			throw err;
-		}
+
+			const updateLabel = options?.pluginName ?? marketplace.displayLabel;
+
+			try {
+				const changed = options?.silent
+					? await this._pluginGit.pull(repoDir)
+					: await this._pullWithProgress(repoDir, updateLabel);
+
+				// An explicit pull leaves the clone exactly as fresh as a stale
+				// refresh would, so record it — otherwise flows that pull and then
+				// re-read the marketplace (e.g. `updateAllPlugins`) would pull the
+				// same repository twice in a row.
+				this._updateMarketplaceIndex(marketplace, repoDir, options?.marketplaceType, Date.now());
+				return changed;
+			} catch (err) {
+				this._logService.error(`[AgentPluginRepositoryService] Failed to update ${marketplace.displayLabel}:`, err);
+				if (!options?.silent) {
+					const primaryActions = [new Action('showGitOutput', localize('showGitOutput', "Show Git Output"), undefined, true, () => this._commandService.executeCommand('git.showOutput'))];
+					const failureLabel = options?.failureLabel ?? updateLabel;
+
+					if (marketplace.kind !== MarketplaceReferenceKind.LocalFileUri) {
+						primaryActions.push(new Action('purgeAndRecloneMarketplace', localize('purgeAndRecloneMarketplace', "Purge Marketplace Cache and Reclone"), undefined, true, () => this._purgeAndRecloneMarketplace(marketplace, options?.marketplaceType, failureLabel)));
+					}
+
+					this._notificationService.notify({
+						severity: Severity.Error,
+						message: localize('pullFailed', "Failed to update plugin '{0}': {1}", failureLabel, err?.message ?? String(err)),
+						actions: {
+							primary: primaryActions,
+						},
+					});
+				}
+				throw err;
+			}
+		});
 	}
 
 	/** Pulls a clone behind a cancellable progress notification. */
@@ -358,6 +379,7 @@ export class AgentPluginRepositoryService implements IAgentPluginRepositoryServi
 			return await this._progressService.withProgress(
 				{
 					location: ProgressLocation.Notification,
+					telemetry: NotificationTelemetryId.PluginRepositoryUpdate,
 					title: localize('updatingPlugin', "Updating plugin '{0}'...", updateLabel),
 					cancellable: true,
 				},
@@ -379,6 +401,7 @@ export class AgentPluginRepositoryService implements IAgentPluginRepositoryServi
 			await this._progressService.withProgress(
 				{
 					location: ProgressLocation.Notification,
+					telemetry: NotificationTelemetryId.PluginRepositoryRepair,
 					title: localize('purgingMarketplace', "Purging plugin marketplace '{0}'...", marketplace.displayLabel),
 					cancellable: false,
 				},
@@ -409,7 +432,21 @@ export class AgentPluginRepositoryService implements IAgentPluginRepositoryServi
 		}
 	}
 
+	private _getCaseSensitiveGitCacheDir(reference: IMarketplaceReference): URI | undefined {
+		if (reference.kind !== MarketplaceReferenceKind.GitUri || reference.githubRepo) {
+			return undefined;
+		}
+		// Lowercase hex keeps case-sensitive identities separate even on case-insensitive filesystems.
+		const hash = new StringSHA1();
+		hash.update(reference.canonicalId);
+		return getPluginCacheUri(this._cacheRoot, [MARKETPLACE_VARIANT_CACHE_SEGMENT, 'git', hash.digest()]);
+	}
+
 	private _getRepoCacheDirForReference(reference: IMarketplaceReference): URI {
+		const caseSensitiveCacheDir = this._getCaseSensitiveGitCacheDir(reference);
+		if (caseSensitiveCacheDir) {
+			return caseSensitiveCacheDir;
+		}
 		if (reference.ref) {
 			const refSegment = reference.cacheSegments[reference.cacheSegments.length - 1];
 			if (!refSegment) {
@@ -417,12 +454,12 @@ export class AgentPluginRepositoryService implements IAgentPluginRepositoryServi
 			}
 			return this._getMarketplaceVariantCacheDir(reference, refSegment);
 		}
-		return joinPath(this._cacheRoot, ...reference.cacheSegments);
+		return getPluginCacheUri(this._cacheRoot, reference.cacheSegments);
 	}
 
 	private _getMarketplaceVariantCacheDir(reference: IMarketplaceReference, variant: string): URI {
 		const baseSegments = reference.ref ? reference.cacheSegments.slice(0, -1) : reference.cacheSegments;
-		return joinPath(this._cacheRoot, MARKETPLACE_VARIANT_CACHE_SEGMENT, ...baseSegments, variant);
+		return getPluginCacheUri(this._cacheRoot, [MARKETPLACE_VARIANT_CACHE_SEGMENT, ...baseSegments, variant]);
 	}
 
 	private _loadMarketplaceIndex(): Map<string, IMarketplaceIndexEntry> {
@@ -496,6 +533,7 @@ export class AgentPluginRepositoryService implements IAgentPluginRepositoryServi
 			await this._progressService.withProgress(
 				{
 					location: ProgressLocation.Notification,
+					telemetry: NotificationTelemetryId.PluginRepositoryClone,
 					title: progressTitle,
 					cancellable: true,
 				},
@@ -549,20 +587,23 @@ export class AgentPluginRepositoryService implements IAgentPluginRepositoryServi
 	}
 
 	async fetchRepository(marketplace: IMarketplaceReference): Promise<boolean> {
-		const repoDir = this.getRepositoryUri(marketplace);
-		const repoExists = await this._fileService.exists(repoDir);
-		if (!repoExists) {
-			return false;
-		}
+		const operationKey = this._getRepositoryOperationKey(marketplace, this.getRepositoryUri(marketplace));
+		return this._cloneSequencer.queue(operationKey, async () => {
+			const repoDir = this.getRepositoryUri(marketplace);
+			const repoExists = await this._fileService.exists(repoDir);
+			if (!repoExists) {
+				return false;
+			}
 
-		try {
-			await this._pluginGit.fetchRepository(repoDir);
-			const behindCount = await this._pluginGit.revListCount(repoDir, 'HEAD', '@{u}');
-			return behindCount > 0;
-		} catch (err) {
-			this._logService.debug(`[AgentPluginRepositoryService] Silent fetch failed for ${marketplace.displayLabel}:`, err);
-			return false;
-		}
+			try {
+				await this._pluginGit.fetchRepository(repoDir);
+				const behindCount = await this._pluginGit.revListCount(repoDir, 'HEAD', '@{u}');
+				return behindCount > 0;
+			} catch (err) {
+				this._logService.debug(`[AgentPluginRepositoryService] Silent fetch failed for ${marketplace.displayLabel}:`, err);
+				return false;
+			}
+		});
 	}
 
 	async cleanupPluginSource(plugin: IMarketplacePlugin, otherInstalledDescriptors?: readonly IPluginSourceDescriptor[]): Promise<void> {

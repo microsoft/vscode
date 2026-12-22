@@ -6,7 +6,6 @@
 import * as dom from '../../../../../../base/browser/dom.js';
 import { $, AnimationFrameScheduler, DisposableResizeObserver } from '../../../../../../base/browser/dom.js';
 import { Codicon } from '../../../../../../base/common/codicons.js';
-import { Action } from '../../../../../../base/common/actions.js';
 import { Event } from '../../../../../../base/common/event.js';
 import { MarkdownString } from '../../../../../../base/common/htmlContent.js';
 import { Lazy } from '../../../../../../base/common/lazy.js';
@@ -17,18 +16,11 @@ import { rcut } from '../../../../../../base/common/strings.js';
 import { ThemeIcon } from '../../../../../../base/common/themables.js';
 import { generateUuid } from '../../../../../../base/common/uuid.js';
 import { localize } from '../../../../../../nls.js';
-import { IActionViewItemService } from '../../../../../../platform/actions/browser/actionViewItemService.js';
-import { HiddenItemStrategy, WorkbenchToolBar } from '../../../../../../platform/actions/browser/toolbar.js';
-import { IMenuService, MenuId, MenuItemAction } from '../../../../../../platform/actions/common/actions.js';
 import { IHoverService } from '../../../../../../platform/hover/browser/hover.js';
 import { ITelemetryService } from '../../../../../../platform/telemetry/common/telemetry.js';
 import { IInstantiationService } from '../../../../../../platform/instantiation/common/instantiation.js';
 import { IConfigurationService } from '../../../../../../platform/configuration/common/configuration.js';
-import { ICommandService } from '../../../../../../platform/commands/common/commands.js';
-import { IContextKeyService } from '../../../../../../platform/contextkey/common/contextkey.js';
 import { IMarkdownRenderer } from '../../../../../../platform/markdown/browser/markdownRenderer.js';
-import { IWorkbenchEnvironmentService } from '../../../../../services/environment/common/environmentService.js';
-import { CHAT_OPEN_AGENT_HOST_CHAT_COMMAND_ID } from '../../../common/constants.js';
 import { getSubagentIsActive, IChatHookPart, IChatToolInvocation, IChatToolInvocationSerialized, isLegacyChatTerminalToolInvocationData, ToolConfirmKind } from '../../../common/chatService/chatService.js';
 import { IChatRendererContent, isResponseVM } from '../../../common/model/chatViewModel.js';
 import { IRunSubagentToolInputParams } from '../../../common/tools/builtinTools/runSubagentTool.js';
@@ -39,11 +31,11 @@ import { IChatContentPart, IChatContentPartDiffData, IChatContentPartDiffSource,
 import { aggregateChatEditDiffs } from './chatEditStatsButton.js';
 import { CollapsibleListPool } from './chatReferencesContentPart.js';
 import { buildPhrasePool } from './chatThinkingContentPart.js';
-import { ChatThinkingStyleContentPart, createThinkingIcon } from './chatThinkingStyleContentPart.js';
+import { ChatThinkingStyleContentPart, createThinkingIcon, setThinkingIcon } from './chatThinkingStyleContentPart.js';
 import { ChatToolInvocationPart } from './toolInvocationParts/chatToolInvocationPart.js';
 import { getToolInvocationIcon } from './toolInvocationParts/chatToolPartUtilities.js';
 import { FusionPhasePillActionViewItem, type ISubagentPhaseContext } from './fusionPhasePillActionViewItem.js';
-import { IInlineSubagentDetailsContext, ISubagentActivity, OpenSubagentChatActionViewItem } from './chatSubagentOpenChat.js';
+import { IInlineSubagentDetailsContext, ISubagentActivity, SubagentChatToolbar } from './chatSubagentOpenChat.js';
 import './media/chatSubagentContent.css';
 
 const MAX_TITLE_LENGTH = 100;
@@ -144,7 +136,6 @@ export class ChatSubagentContentPart extends ChatThinkingStyleContentPart implem
 	private mostRecentToolPresentation: { callId: string; label: string; icon: ThemeIcon; subagent?: ISubagentActivity } | undefined;
 	private subagentActivity: 'markdown' | 'reasoning' | undefined;
 
-	// Model name used by this subagent for hover tooltip
 	private modelName: string | undefined;
 	// Copilot credits (AIC) consumed by this subagent, shown in the hover tooltip
 	private credits: number | undefined;
@@ -155,8 +146,7 @@ export class ChatSubagentContentPart extends ChatThinkingStyleContentPart implem
 	// The subagent tool invocation, kept so the "Open Subagent" action can re-read
 	// the subagent chat resource as it arrives/changes.
 	private readonly _subagentToolInvocation: IChatToolInvocation | IChatToolInvocationSerialized;
-	private _openChatToolbar: WorkbenchToolBar | undefined;
-	private readonly _openChatActionViewRegistration = this._register(new MutableDisposable());
+	private _openChatToolbar: SubagentChatToolbar | undefined;
 
 	// Confirmation auto-expand tracking
 	private toolsWaitingForConfirmation: number = 0;
@@ -267,46 +257,12 @@ export class ChatSubagentContentPart extends ChatThinkingStyleContentPart implem
 			return;
 		}
 		const isPhase = this._isPhasePresentation();
-		const menuAction = this._getOpenChatMenuAction() ?? this._register(new Action(
-			CHAT_OPEN_AGENT_HOST_CHAT_COMMAND_ID,
-			localize('chat.subagent.openChat', "Open Subagent"),
-			undefined,
-			false,
-			context => this.commandService.executeCommand(CHAT_OPEN_AGENT_HOST_CHAT_COMMAND_ID, context),
-		));
-		const actionViewItemProvider = this.actionViewItemService.lookUp(MenuId.ChatSubagentContent, CHAT_OPEN_AGENT_HOST_CHAT_COMMAND_ID);
-		if (!isPhase && !actionViewItemProvider) {
-			this._openChatActionViewRegistration.value = Event.once(Event.filter(
-				this.actionViewItemService.onDidChange,
-				menuId => menuId === MenuId.ChatSubagentContent
-			))(() => {
-				this._openChatActionViewRegistration.clear();
-				this._openChatToolbar?.setActions([menuAction]);
-				this._updateOpenChatToolbarContext();
-			});
-		}
-
 		const container = $('.chat-subagent-open-chat-toolbar');
 		this.headerContainer.appendChild(container);
-		this._openChatToolbar = this._register(this.instantiationService.createInstance(WorkbenchToolBar, container, {
-			hiddenItemStrategy: HiddenItemStrategy.Ignore,
-			actionViewItemProvider: (action, options) => isPhase
-				? this.instantiationService.createInstance(FusionPhasePillActionViewItem, undefined, action, { ...options, showElapsedOnly: true }, false)
-				: this.actionViewItemService.lookUp(MenuId.ChatSubagentContent, CHAT_OPEN_AGENT_HOST_CHAT_COMMAND_ID)?.(action, options, this.instantiationService, dom.getWindow(container).vscodeWindowId)
-				?? this.instantiationService.createInstance(OpenSubagentChatActionViewItem, undefined, action, options, !this.environmentService.isSessionsWindow),
-		}));
-		this._openChatToolbar.setActions([menuAction]);
+		this._openChatToolbar = this._register(this.instantiationService.createInstance(SubagentChatToolbar, container, isPhase
+			? (action, options) => this.instantiationService.createInstance(FusionPhasePillActionViewItem, undefined, action, { ...options, showElapsedOnly: true }, false)
+			: undefined));
 		this._updateOpenChatOnlyMode();
-	}
-
-	private _getOpenChatMenuAction(): MenuItemAction | undefined {
-		for (const [, actions] of this.menuService.getMenuActions(MenuId.ChatSubagentContent, this.contextKeyService, { shouldForwardArgs: true })) {
-			const action = actions.find(action => action.id === CHAT_OPEN_AGENT_HOST_CHAT_COMMAND_ID);
-			if (action instanceof MenuItemAction) {
-				return action;
-			}
-		}
-		return undefined;
 	}
 
 	private _updateOpenChatOnlyMode(): void {
@@ -321,12 +277,6 @@ export class ChatSubagentContentPart extends ChatThinkingStyleContentPart implem
 		const chatResource = this._getChatResource();
 		if (this._openChatToolbar) {
 			const data = this._subagentToolInvocation.toolSpecificData;
-			const response = isResponseVM(this.context.element) ? this.context.element : undefined;
-			const selectedModel = response?.session?.model.inputModel.state.get()?.selectedModel;
-			const parentModelId = response?.model.request?.modelId ?? selectedModel?.identifier;
-			const parentModelName = selectedModel?.metadata.name;
-			const resolvedModel = response?.model.result?.metadata?.resolvedModel;
-			const parentResolvedModelId = typeof resolvedModel === 'string' ? resolvedModel : selectedModel?.metadata.id;
 			const activeTool = Array.from(this.activeToolPresentations.entries()).at(-1);
 			const displayedTool = this.currentRunningToolMessage && !this.currentRunningToolCallId
 				? { callId: undefined, label: this.currentRunningToolMessage, icon: this.currentRunningToolIcon, subagent: undefined }
@@ -345,34 +295,32 @@ export class ChatSubagentContentPart extends ChatThinkingStyleContentPart implem
 				startedAt: data?.kind === 'subagent' ? data.startedAt : undefined,
 				duration: data?.kind === 'subagent' ? data.duration : undefined,
 				isActive: this.isActive,
+				isError: (data?.kind === 'subagent' ? data.isError : undefined) ?? !!IChatToolInvocation.resultError(this._subagentToolInvocation),
 				...(this.credits ? { credits: this.credits } : {}),
 				...(data?.kind === 'subagent' && data.modelId ? { modelId: data.modelId } : {}),
 				...(this.modelName ? { modelName: this.modelName } : {}),
 				...(data?.kind === 'subagent' && data.modelConfiguration ? { modelConfiguration: data.modelConfiguration } : {}),
 				...(data?.kind === 'subagent' && data.runtimeModelConfiguration ? { runtimeModelConfiguration: data.runtimeModelConfiguration } : {}),
-				...(parentModelId ? { parentModelId } : {}),
-				...(parentModelName ? { parentModelName } : {}),
-				...(parentResolvedModelId ? { parentResolvedModelId } : {}),
 				...(this.isActive && displayedTool ? { activeToolCallId: displayedTool.callId, activeToolLabel: displayedTool.label, activeToolIcon: displayedTool.icon, activeToolSubagent: displayedTool.subagent } : {}),
 			};
 			if (data?.kind === 'subagent' && data.presentation === 'phase') {
-				this._openChatToolbar.context = {
+				this._openChatToolbar.setContext({
 					...commonContext,
 					presentation: 'phase',
 					phaseStatus: data.phaseStatus,
 					activityLabel: data.activityDescription ? new MarkdownString().appendText(data.activityDescription).value : undefined,
 					...(chatResource ? { chatResource, isChatAvailable: data.isChatAvailable } : {}),
-				} satisfies ISubagentPhaseContext;
+				} satisfies ISubagentPhaseContext);
 			} else if (chatResource) {
-				this._openChatToolbar.context = { ...commonContext, chatResource, isChatAvailable: data?.kind === 'subagent' ? data.isChatAvailable : undefined };
+				this._openChatToolbar.setContext({ ...commonContext, chatResource, isChatAvailable: data?.kind === 'subagent' ? data.isChatAvailable : undefined });
 			} else {
-				this._openChatToolbar.context = {
+				this._openChatToolbar.setContext({
 					...commonContext,
 					presentation: 'inline',
 					expanded: this.isExpanded(),
 					contentId: this.detailsId,
 					toggleDetails: this.toggleDetails,
-				} satisfies IInlineSubagentDetailsContext;
+				} satisfies IInlineSubagentDetailsContext);
 			}
 			this._updateOpenChatOnlyMode();
 		}
@@ -407,11 +355,6 @@ export class ChatSubagentContentPart extends ChatThinkingStyleContentPart implem
 		@IHoverService hoverService: IHoverService,
 		@ITelemetryService telemetryService: ITelemetryService,
 		@IConfigurationService private readonly configurationService: IConfigurationService,
-		@IActionViewItemService private readonly actionViewItemService: IActionViewItemService,
-		@IMenuService private readonly menuService: IMenuService,
-		@IContextKeyService private readonly contextKeyService: IContextKeyService,
-		@ICommandService private readonly commandService: ICommandService,
-		@IWorkbenchEnvironmentService private readonly environmentService: IWorkbenchEnvironmentService,
 	) {
 		// Extract subagent metadata from the tool invocation
 		const { description, isDefaultDescription, agentDisplayName, agentName, prompt, modelName, credits } = ChatSubagentContentPart.extractSubagentInfo(toolInvocation);
@@ -522,7 +465,7 @@ export class ChatSubagentContentPart extends ChatThinkingStyleContentPart implem
 
 	private removeWorkingSpinner(): void {
 		if (this.workingSpinnerElement) {
-			this.workingSpinnerElement.remove();
+			this.removeThinkingSpinnerRow(this.workingSpinnerElement);
 			this.workingSpinnerElement = undefined;
 		}
 	}
@@ -695,10 +638,6 @@ export class ChatSubagentContentPart extends ChatThinkingStyleContentPart implem
 		}
 	}
 
-	public getSubagentTitle(): string {
-		return this.description;
-	}
-
 	public focus(): void {
 		this._openChatToolbar?.focus();
 	}
@@ -776,11 +715,7 @@ export class ChatSubagentContentPart extends ChatThinkingStyleContentPart implem
 		}
 	}
 
-	/**
-	 * Re-reads the subagent's model name from `toolSpecificData` and refreshes
-	 * the hover when it changes. The model can arrive incrementally (e.g. agent
-	 * host subagents report it via their child turns' usage events).
-	 */
+	/** A subagent can report its model after the pill is rendered, via its child turn's usage. */
 	private refreshModelFromToolData(toolInvocation: IChatToolInvocation | IChatToolInvocationSerialized): void {
 		if (toolInvocation.toolSpecificData?.kind !== 'subagent') {
 			return;
@@ -829,6 +764,11 @@ export class ChatSubagentContentPart extends ChatThinkingStyleContentPart implem
 			: toolInvocation.invocationMessage;
 		const messageText = typeof message === 'string' ? message : message.value;
 		const label = messageText.replace(/\s+/g, ' ').trim();
+		if (state?.type === IChatToolInvocation.StateKind.WaitingForConfirmation
+			|| state?.type === IChatToolInvocation.StateKind.WaitingForPostApproval
+			|| state?.type === IChatToolInvocation.StateKind.WaitingForAuthentication) {
+			return label || toolInvocation.toolId;
+		}
 		if (!label) {
 			return undefined;
 		}
@@ -882,9 +822,10 @@ export class ChatSubagentContentPart extends ChatThinkingStyleContentPart implem
 			}
 			if (this.currentRunningToolCallId === toolInvocation.toolCallId) {
 				const toolLabel = this.getToolLabel(toolInvocation, state);
-				if (toolLabel && (toolLabel !== this.currentRunningToolMessage || !equals(subagent, this.mostRecentToolPresentation?.subagent))) {
+				const toolIcon = toolLabel ? this.getToolIcon(toolInvocation, toolLabel) : undefined;
+				if (toolLabel && (toolLabel !== this.currentRunningToolMessage || !equals(toolIcon, this.currentRunningToolIcon) || !equals(subagent, this.mostRecentToolPresentation?.subagent))) {
 					this.currentRunningToolMessage = toolLabel;
-					this.currentRunningToolIcon = this.getToolIcon(toolInvocation, this.currentRunningToolMessage);
+					this.currentRunningToolIcon = toolIcon;
 					this.updateActiveToolPresentation(toolInvocation, this.currentRunningToolMessage, this.currentRunningToolIcon, state);
 					this._updateToolPresentation();
 				}
@@ -892,7 +833,7 @@ export class ChatSubagentContentPart extends ChatThinkingStyleContentPart implem
 				const activePresentation = this.activeToolPresentations.get(toolInvocation.toolCallId);
 				const recentPresentation = this.mostRecentToolPresentation?.callId === toolInvocation.toolCallId ? this.mostRecentToolPresentation : undefined;
 				const presentation = activePresentation ?? recentPresentation;
-				if (presentation && !equals(subagent, presentation.subagent)) {
+				if (presentation && (!equals(subagent, presentation.subagent) || !equals(this.getToolIcon(toolInvocation, presentation.label), presentation.icon))) {
 					const updatedPresentation = {
 						label: this.getToolLabel(toolInvocation, state) ?? presentation.label,
 						icon: this.getToolIcon(toolInvocation, presentation.label),
@@ -923,6 +864,16 @@ export class ChatSubagentContentPart extends ChatThinkingStyleContentPart implem
 				this.removeWorkingSpinner();
 			} else if (!isWaitingForConfirmation && wasWaitingForConfirmation) {
 				this.toolsWaitingForConfirmation--;
+				if (!this.getToolLabel(toolInvocation, state)) {
+					if (this.currentRunningToolCallId === toolInvocation.toolCallId) {
+						this.currentRunningToolMessage = undefined;
+						this.currentRunningToolIcon = undefined;
+					}
+					this.activeToolPresentations.delete(toolInvocation.toolCallId);
+					if (this.mostRecentToolPresentation?.callId === toolInvocation.toolCallId) {
+						this.mostRecentToolPresentation = undefined;
+					}
+				}
 				if (this.toolsWaitingForConfirmation === 0 && this.autoExpandedForConfirmation && !this.userManuallyExpanded) {
 					// Auto-collapse only if we auto-expanded and user didn't manually expand
 					this.autoExpandedForConfirmation = false;
@@ -1006,6 +957,9 @@ export class ChatSubagentContentPart extends ChatThinkingStyleContentPart implem
 
 	/** Shows a placeholder that jumps back to the carousel. */
 	private showConfirmationPlaceholder(): void {
+		if (this.context.suppressProgressShimmer) {
+			return;
+		}
 		if (this._confirmationPlaceholder) {
 			this.updateConfirmationPlaceholderLabel();
 			return;
@@ -1477,6 +1431,7 @@ export class ChatSubagentContentPart extends ChatThinkingStyleContentPart implem
 			const shouldUseCarouselForTool = this._shouldUseCarouselForTool;
 			const iconAutorun = autorun(r => {
 				const state = toolInvocation.state.read(r);
+				setThinkingIcon(iconElement, getToolInvocationIcon(toolInvocation.toolId, toolInvocation, content.textContent ?? undefined));
 				const isVisible = part.isVisible.read(r);
 				const hasConfirmation = state.type === IChatToolInvocation.StateKind.WaitingForConfirmation ||
 					state.type === IChatToolInvocation.StateKind.WaitingForPostApproval;

@@ -11,11 +11,12 @@ import type { ISessionStore } from '../../../../platform/chronicle/common/sessio
 import type { ICopilotTokenManager } from '../../../../platform/authentication/common/copilotTokenManager';
 import type { IAuthenticationService } from '../../../../platform/authentication/common/authentication';
 import type { IConfigurationService } from '../../../../platform/configuration/common/configurationService';
+import { NullEnvService } from '../../../../platform/env/common/nullEnvService';
 import type { ITelemetryService } from '../../../../platform/telemetry/common/telemetry';
 import type { IFetcherService } from '../../../../platform/networking/common/fetcherService';
 import type { IChatDebugFileLoggerService } from '../../../../platform/chat/common/chatDebugFileLoggerService';
 import type { IRunCommandExecutionService } from '../../../../platform/commands/common/runCommandExecutionService';
-import { CancellationTokenSource } from '../../../../util/vs/base/common/cancellation';
+import { CancellationToken, CancellationTokenSource } from '../../../../util/vs/base/common/cancellation';
 import { LanguageModelTextPart } from '../../../../vscodeTypes';
 import { ToolName } from '../../common/toolNames';
 import { ToolRegistry } from '../../common/toolsRegistry';
@@ -93,7 +94,10 @@ function createMockServices() {
 		executeCommand: vi.fn(async () => undefined),
 	} as any;
 
-	return { store, tokenManager, authService, configService, telemetryService, fetcherService, debugLogService, runCommandService };
+	const envService = new class extends NullEnvService {
+		override readonly isUsageTelemetryEnabled: boolean = true;
+	}();
+	return { store, tokenManager, authService, configService, telemetryService, fetcherService, debugLogService, runCommandService, envService };
 }
 
 function createToolInstance(overrides: Partial<ReturnType<typeof createMockServices>> = {}) {
@@ -109,6 +113,7 @@ function createToolInstance(overrides: Partial<ReturnType<typeof createMockServi
 		services.fetcherService,
 		services.debugLogService,
 		services.runCommandService,
+		services.envService,
 	);
 
 	return { tool, ...services };
@@ -207,7 +212,7 @@ describe('SessionStoreSqlTool', () => {
 		});
 
 		it('blocks side-effecting and unsafe statements', async () => {
-			const { tool } = createToolInstance();
+			const { tool, store } = createToolInstance();
 			const cts = new CancellationTokenSource();
 
 			const unsafe = [
@@ -220,6 +225,8 @@ describe('SessionStoreSqlTool', () => {
 				'BEGIN',
 				'COMMIT',
 				'ROLLBACK',
+				'SAVEPOINT injected',
+				'RELEASE injected',
 			];
 
 			for (const sql of unsafe) {
@@ -229,6 +236,8 @@ describe('SessionStoreSqlTool', () => {
 				);
 				expect(extractText(result)).toContain('Blocked SQL');
 			}
+			expect(store.executeReadOnly).not.toHaveBeenCalled();
+			expect(store.executeReadOnlyFallback).not.toHaveBeenCalled();
 		});
 
 		it('rejects statements that do not start with SELECT or WITH', async () => {
@@ -302,6 +311,25 @@ describe('SessionStoreSqlTool', () => {
 	});
 
 	describe('local query', () => {
+		it.each([false, true])('surfaces enforcement errors without an unsafe retry (cloud enabled: %s)', async cloudEnabled => {
+			const services = createMockServices();
+			vi.mocked(services.configService.getNonExtensionConfig).mockReturnValue(cloudEnabled);
+			vi.mocked(services.tokenManager.getCopilotToken).mockRejectedValue(new Error('Cloud unavailable'));
+			vi.mocked(services.store.executeReadOnly).mockImplementation(() => {
+				throw new Error('Local session SQL queries require SQLite authorizer support');
+			});
+			const { tool, store } = createToolInstance(services);
+
+			const result = await tool.invoke(
+				makeOptions({ query: 'SELECT * FROM sessions', description: 'test' }),
+				CancellationToken.None,
+			);
+
+			expect(extractText(result)).toContain('Error: Local session SQL queries require SQLite authorizer support');
+			expect(store.executeReadOnly).toHaveBeenCalledExactlyOnceWith('SELECT * FROM sessions');
+			expect(store.executeReadOnlyFallback).not.toHaveBeenCalled();
+		});
+
 		it('returns formatted results', async () => {
 			const { tool } = createToolInstance();
 			const cts = new CancellationTokenSource();
@@ -331,6 +359,20 @@ describe('SessionStoreSqlTool', () => {
 	});
 
 	describe('alternativeDefinition', () => {
+		it('keeps queries and the SQL dialect local when usage telemetry is off', async () => {
+			const { tool, configService, store, fetcherService } = createToolInstance({ envService: new NullEnvService() });
+			vi.mocked(configService.getNonExtensionConfig).mockImplementation(key => key === 'chat.sessionSync.enabled' ? true : undefined);
+			const base = makeToolInfo();
+
+			await tool.invoke(makeOptions({ query: 'SELECT * FROM sessions', description: 'test' }), CancellationToken.None);
+
+			expect({
+				definition: tool.alternativeDefinition(base),
+				localQueries: vi.mocked(store.executeReadOnly).mock.calls.length,
+				fetches: vi.mocked(fetcherService.fetch).mock.calls.length,
+			}).toEqual({ definition: base, localQueries: 1, fetches: 0 });
+		});
+
 		it('returns tool unchanged when cloud is not enabled', () => {
 			const { tool } = createToolInstance();
 			const base = makeToolInfo();

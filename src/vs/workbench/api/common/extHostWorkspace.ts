@@ -22,7 +22,7 @@ import { createDecorator } from '../../../platform/instantiation/common/instanti
 import { ILogService } from '../../../platform/log/common/log.js';
 import { Severity } from '../../../platform/notification/common/notification.js';
 import { EditSessionIdentityMatch } from '../../../platform/workspace/common/editSessions.js';
-import { Workspace, WorkspaceFolder } from '../../../platform/workspace/common/workspace.js';
+import { WorkbenchMode, Workspace, WorkspaceFolder } from '../../../platform/workspace/common/workspace.js';
 import { IExtHostFileSystemInfo } from './extHostFileSystemInfo.js';
 import { IExtHostInitDataService } from './extHostInitDataService.js';
 import { IExtHostRpcService } from './extHostRpcService.js';
@@ -32,7 +32,7 @@ import { IURITransformerService } from './extHostUriTransformerService.js';
 import { IFileQueryBuilderOptions, ISearchPatternBuilder, ITextQueryBuilderOptions } from '../../services/search/common/queryBuilder.js';
 import { IRawFileMatch2, ITextSearchResult, resultIsMatch } from '../../services/search/common/search.js';
 import type * as vscode from 'vscode';
-import { ExtHostWorkspaceShape, IRelativePatternDto, IWorkspaceData, MainContext, MainThreadMessageOptions, MainThreadMessageServiceShape, MainThreadTelemetryShape, MainThreadWorkspaceShape } from './extHost.protocol.js';
+import { ExtHostWorkspaceShape, IRelativePatternDto, IWorkspaceData, IWorkspaceFolderLocationsDto, MainContext, MainThreadMessageOptions, MainThreadMessageServiceShape, MainThreadTelemetryShape, MainThreadWorkspaceShape } from './extHost.protocol.js';
 import { revive } from '../../../base/common/marshalling.js';
 import { AuthInfo, Credentials } from '../../../platform/request/common/request.js';
 import { ExcludeSettingOptions, TextSearchContext2, TextSearchMatch2 } from '../../services/search/common/searchExtTypes.js';
@@ -41,7 +41,7 @@ import { toDecodeStream, toEncodeReadable, UTF8 } from '../../services/textfile/
 import { consumeStream } from '../../../base/common/stream.js';
 import { stringToSnapshot } from '../../services/textfile/common/textfiles.js';
 // Type-only import to avoid a runtime cycle with extHostConfiguration.ts.
-import type { ExtHostConfigProvider } from './extHostConfiguration.js';
+import type { ConfigurationInspect, ExtHostConfigProvider } from './extHostConfiguration.js';
 
 export interface IExtHostWorkspaceProvider {
 	getWorkspaceFolder2(uri: vscode.Uri, resolveParent?: boolean): Promise<vscode.WorkspaceFolder | undefined>;
@@ -84,6 +84,7 @@ function ignorePathCasing(uri: URI, extHostFileSystemInfo: IExtHostFileSystemInf
 interface MutableWorkspaceFolder extends vscode.WorkspaceFolder {
 	name: string;
 	index: number;
+	locations?: readonly vscode.WorkspaceFolderLocation[];
 }
 
 interface QueryOptions<T> {
@@ -104,7 +105,7 @@ class ExtHostWorkspaceImpl extends Workspace {
 
 	static toExtHostWorkspace(data: IWorkspaceData | null, previousConfirmedWorkspace: ExtHostWorkspaceImpl | undefined, previousUnconfirmedWorkspace: ExtHostWorkspaceImpl | undefined, extHostFileSystemInfo: IExtHostFileSystemInfo): { workspace: ExtHostWorkspaceImpl | null; added: vscode.WorkspaceFolder[]; removed: vscode.WorkspaceFolder[] } {
 		if (!data) {
-			return { workspace: null, added: [], removed: [] };
+			return { workspace: null, added: [], removed: previousConfirmedWorkspace?.workspaceFolders ?? [] };
 		}
 
 		const { id, name, folders, configuration, transient, isUntitled } = data;
@@ -117,7 +118,7 @@ class ExtHostWorkspaceImpl extends Workspace {
 		if (previousConfirmedWorkspace) {
 			folders.forEach((folderData, index) => {
 				const folderUri = URI.revive(folderData.uri);
-				const existingFolder = ExtHostWorkspaceImpl._findFolder(previousUnconfirmedWorkspace || previousConfirmedWorkspace, folderUri, extHostFileSystemInfo);
+				const existingFolder = ExtHostWorkspaceImpl.findFolder(previousUnconfirmedWorkspace || previousConfirmedWorkspace, folderUri, extHostFileSystemInfo);
 
 				if (existingFolder) {
 					existingFolder.name = folderData.name;
@@ -141,7 +142,7 @@ class ExtHostWorkspaceImpl extends Workspace {
 		return { workspace, added, removed };
 	}
 
-	private static _findFolder(workspace: ExtHostWorkspaceImpl, folderUriToFind: URI, extHostFileSystemInfo: IExtHostFileSystemInfo): MutableWorkspaceFolder | undefined {
+	static findFolder(workspace: ExtHostWorkspaceImpl, folderUriToFind: URI, extHostFileSystemInfo: IExtHostFileSystemInfo): MutableWorkspaceFolder | undefined {
 		for (let i = 0; i < workspace.folders.length; i++) {
 			const folder = workspace.workspaceFolders[i];
 			if (isFolderEqual(folder.uri, folderUriToFind, extHostFileSystemInfo)) {
@@ -198,11 +199,17 @@ export class ExtHostWorkspace implements ExtHostWorkspaceShape, IExtHostWorkspac
 	private readonly _onDidChangeWorkspace = new Emitter<vscode.WorkspaceFoldersChangeEvent>();
 	readonly onDidChangeWorkspace: Event<vscode.WorkspaceFoldersChangeEvent> = this._onDidChangeWorkspace.event;
 
+	private readonly _onDidChangeWorkspaceFolderLocations = new Emitter<vscode.WorkspaceFolderLocationsChangeEvent>({ onWillAddFirstListener: () => this._proxy.$getWorkspaceFolderLocations() });
+	readonly onDidChangeWorkspaceFolderLocations: Event<vscode.WorkspaceFolderLocationsChangeEvent> = this._onDidChangeWorkspaceFolderLocations.event;
+
 	private readonly _onDidGrantWorkspaceTrust = new Emitter<void>();
 	readonly onDidGrantWorkspaceTrust: Event<void> = this._onDidGrantWorkspaceTrust.event;
 
 	private readonly _onDidChangeWorkspaceTrustedFolders = new Emitter<void>();
 	readonly onDidChangeWorkspaceTrustedFolders: Event<void> = this._onDidChangeWorkspaceTrustedFolders.event;
+
+	private readonly _onDidChangeWorkbenchMode = new Emitter<WorkbenchMode>();
+	readonly onDidChangeWorkbenchMode: Event<WorkbenchMode> = this._onDidChangeWorkbenchMode.event;
 
 	private readonly _logService: ILogService;
 	private readonly _requestIdProvider: Counter;
@@ -220,6 +227,8 @@ export class ExtHostWorkspace implements ExtHostWorkspaceShape, IExtHostWorkspac
 	private readonly _activeSearchCallbacks: ((match: IRawFileMatch2) => any)[] = [];
 
 	private _trusted: boolean = false;
+
+	private _workbenchMode: WorkbenchMode;
 
 	private readonly _editSessionIdentityProviders = new Map<string, vscode.EditSessionIdentityProvider>();
 
@@ -243,6 +252,7 @@ export class ExtHostWorkspace implements ExtHostWorkspaceShape, IExtHostWorkspac
 		this._messageService = extHostRpc.getProxy(MainContext.MainThreadMessageService);
 		this._telemetryProxy = extHostRpc.getProxy(MainContext.MainThreadTelemetry);
 		const data = initData.workspace;
+		this._workbenchMode = data?.mode ?? WorkbenchMode.Editor;
 		this._confirmedWorkspace = data ? new ExtHostWorkspaceImpl(data.id, data.name, [], !!data.transient, data.configuration ? URI.revive(data.configuration) : null, !!data.isUntitled, uri => ignorePathCasing(uri, extHostFileSystemInfo)) : undefined;
 	}
 
@@ -256,7 +266,17 @@ export class ExtHostWorkspace implements ExtHostWorkspaceShape, IExtHostWorkspac
 	}
 
 	private _useIgnoreFilesInFindFiles(): boolean {
-		return this._configProvider?.getConfiguration('search').get<boolean>('experimental.useIgnoreFilesInFindFiles') ?? false;
+		const search = this._configProvider?.getConfiguration('search');
+		if (!search?.has('experimental.useIgnoreFilesInFindFiles')) {
+			return search?.get<boolean>('useIgnoreFilesInFindFiles') ?? false;
+		}
+
+		// Extensions can search before the workbench migrates settings. Prefer the stable key at each scope, not its default.
+		const current: ConfigurationInspect<boolean> | undefined = search.inspect('useIgnoreFilesInFindFiles');
+		const legacy: ConfigurationInspect<boolean> | undefined = search.inspect('experimental.useIgnoreFilesInFindFiles');
+		return current?.workspaceValue ?? legacy?.workspaceValue
+			?? current?.globalRemoteValue ?? legacy?.globalRemoteValue
+			?? current?.globalValue ?? legacy?.globalValue ?? false;
 	}
 
 	private _userIgnoreFilesSetting(): boolean {
@@ -265,9 +285,9 @@ export class ExtHostWorkspace implements ExtHostWorkspaceShape, IExtHostWorkspac
 		return this._configProvider?.getConfiguration('search').get<boolean>('useIgnoreFiles') ?? true;
 	}
 
-	$initializeWorkspace(data: IWorkspaceData | null, trusted: boolean): void {
+	$initializeWorkspace(data: IWorkspaceData | null, mode: WorkbenchMode, trusted: boolean): void {
 		this._trusted = trusted;
-		this.$acceptWorkspaceData(data);
+		this.$acceptWorkspaceData(data, mode);
 		this._barrier.open();
 	}
 
@@ -319,6 +339,10 @@ export class ExtHostWorkspace implements ExtHostWorkspaceShape, IExtHostWorkspac
 	}
 
 	updateWorkspaceFolders(extension: IExtensionDescription, index: number, deleteCount: number, ...workspaceFoldersToAdd: { uri: vscode.Uri; name?: string }[]): boolean {
+		if (this._workbenchMode === WorkbenchMode.Agents) {
+			return false; // the active session owns the folders in Agents mode
+		}
+
 		const validatedDistinctWorkspaceFoldersToAdd: { uri: vscode.Uri; name?: string }[] = [];
 		if (Array.isArray(workspaceFoldersToAdd)) {
 			workspaceFoldersToAdd.forEach(folderToAdd => {
@@ -474,8 +498,15 @@ export class ExtHostWorkspace implements ExtHostWorkspaceShape, IExtHostWorkspac
 		}
 	}
 
-	$acceptWorkspaceData(data: IWorkspaceData | null): void {
+	get workbenchMode(): WorkbenchMode {
+		return this._workbenchMode;
+	}
 
+	$acceptWorkspaceData(data: IWorkspaceData | null, mode: WorkbenchMode): void {
+
+		const modeChanged = this._workbenchMode !== mode;
+		// An optimistic `updateWorkspaceFolders` made in Editor mode already updated the shared folder objects, so its acknowledgement always fires, even when it arrives with Agents mode
+		const previousWorkspaceKey = modeChanged && !this._unconfirmedWorkspace ? ExtHostWorkspace.workspaceEventKey(this._confirmedWorkspace) : undefined;
 		const { workspace, added, removed } = ExtHostWorkspaceImpl.toExtHostWorkspace(data, this._confirmedWorkspace, this._unconfirmedWorkspace, this._extHostFileSystemInfo);
 
 		// Update our workspace object. We have a confirmed workspace, so we drop our
@@ -483,11 +514,46 @@ export class ExtHostWorkspace implements ExtHostWorkspaceShape, IExtHostWorkspac
 		this._confirmedWorkspace = workspace || undefined;
 		this._unconfirmedWorkspace = undefined;
 
-		// Events
-		this._onDidChangeWorkspace.fire(Object.freeze({
-			added,
-			removed,
-		}));
+		// Both events must observe the new mode.
+		this._workbenchMode = mode;
+
+		const onlyModeChanged = previousWorkspaceKey !== undefined && previousWorkspaceKey === ExtHostWorkspace.workspaceEventKey(workspace ?? undefined);
+		if (!onlyModeChanged) {
+			this._onDidChangeWorkspace.fire(Object.freeze({ added, removed }));
+		}
+
+		if (modeChanged) {
+			this._onDidChangeWorkbenchMode.fire(mode);
+		}
+	}
+
+	private static workspaceEventKey(workspace: ExtHostWorkspaceImpl | undefined): string {
+		return workspace ? JSON.stringify([workspace.id, workspace.name, workspace.configuration?.toString(), workspace.isUntitled, workspace.transient, workspace.workspaceFolders.map(folder => [folder.uri.toString(), folder.name, folder.index])]) : '';
+	}
+
+	$acceptWorkspaceFolderLocations(data: IWorkspaceFolderLocationsDto[]): void {
+		const workspace = this._unconfirmedWorkspace || this._confirmedWorkspace;
+		if (!workspace) {
+			return;
+		}
+
+		const changed: vscode.WorkspaceFolder[] = [];
+		for (const { folder, locations } of data) {
+			const existing = ExtHostWorkspaceImpl.findFolder(workspace, URI.revive(folder), this._extHostFileSystemInfo);
+			if (!existing) {
+				continue;
+			}
+			const revived = locations.map(l => ({ uri: URI.revive(l.uri), name: l.name }));
+			const previous = existing.locations;
+			if (!previous || previous.length !== revived.length || previous.some((l, i) => l.name !== revived[i].name || l.uri.toString() !== revived[i].uri.toString())) {
+				existing.locations = Object.freeze(revived);
+				changed.push(existing);
+			}
+		}
+
+		if (changed.length) {
+			this._onDidChangeWorkspaceFolderLocations.fire(Object.freeze({ workspaceFolders: Object.freeze(changed) }));
+		}
 	}
 
 	// --- search ---
@@ -513,7 +579,7 @@ export class ExtHostWorkspace implements ExtHostWorkspaceShape, IExtHostWorkspac
 		const useIgnoreFilesOptIn = this._useIgnoreFilesInFindFiles();
 		// `useIgnoreFiles.local` semantics: `false` means "do not respect local .gitignore" (--no-ignore to rg).
 		// Default (PR #204845): hardcoded `false` for every legacy findFiles caller, regardless of `search.useIgnoreFiles`.
-		// Opt-in (`search.experimental.useIgnoreFilesInFindFiles: true`): honor the user's `search.useIgnoreFiles`,
+		// Opt-in (`search.useIgnoreFilesInFindFiles: true`): honor the user's `search.useIgnoreFiles`,
 		// while keeping `exclude === null` as the documented escape hatch (no excludes => bypass .gitignore).
 		const localIgnoreFiles = useIgnoreFilesOptIn && exclude !== null ? undefined : false;
 
@@ -703,10 +769,10 @@ export class ExtHostWorkspace implements ExtHostWorkspaceShape, IExtHostWorkspac
 		};
 		type FindFilesEventClassification = {
 			owner: 'osortega';
-			comment: 'Telemetry for the extension API workspace.findFiles / findFiles2 calls. Used to assess the impact of flipping the default for search.experimental.useIgnoreFilesInFindFiles by comparing result counts and durations between calls that respected .gitignore and those that did not.';
+			comment: 'Compares result counts and durations for workspace.findFiles and findFiles2 calls that respected .gitignore and those that did not.';
 			extensionId: { classification: 'SystemMetaData'; purpose: 'PerformanceAndHealth'; comment: 'Id of the extension that issued the findFiles call.' };
 			apiKind: { classification: 'SystemMetaData'; purpose: 'PerformanceAndHealth'; comment: 'Which API entry point: findFiles (legacy) or findFiles2.' };
-			respectedIgnoreFiles: { classification: 'SystemMetaData'; purpose: 'PerformanceAndHealth'; comment: 'Whether the underlying search respected local .gitignore for this call (effective value after applying the experimental setting and any escape hatches).' };
+			respectedIgnoreFiles: { classification: 'SystemMetaData'; purpose: 'PerformanceAndHealth'; comment: 'Whether the underlying search respected local .gitignore for this call after applying settings and explicit overrides.' };
 			useIgnoreFilesLocalRequested: { classification: 'SystemMetaData'; purpose: 'PerformanceAndHealth'; comment: 'What the extension explicitly passed for useIgnoreFiles.local (findFiles2 only): "true", "false", or "unspecified" (always "unspecified" for legacy findFiles since that API does not expose the option).' };
 			excludeWasNull: { classification: 'SystemMetaData'; purpose: 'PerformanceAndHealth'; comment: 'Whether the extension passed null as the exclude argument to legacy findFiles (the documented escape hatch for unfiltered results). Always false for findFiles2.' };
 			resultCount: { classification: 'SystemMetaData'; purpose: 'PerformanceAndHealth'; isMeasurement: true; comment: 'Number of unique results returned to the extension.' };
