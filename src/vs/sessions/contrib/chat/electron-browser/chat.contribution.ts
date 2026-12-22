@@ -20,6 +20,7 @@ import { IConfigurationService } from '../../../../platform/configuration/common
 import { AgentHostByokLmHandler } from '../../../../workbench/contrib/chat/browser/agentSessions/agentHost/agentHostByokLmHandler.js';
 import { AgentHostModelRouterRegistrar } from '../../../../workbench/contrib/chat/browser/agentSessions/agentHost/agentHostModelRouterRegistrar.js';
 import { AgentHostModelSourceRegistrar } from '../../../../workbench/contrib/chat/browser/agentSessions/agentHost/agentHostModelSourceRegistrar.js';
+import '../../../../workbench/contrib/chat/browser/agentSessions/agentHost/agentHostModelGateway.contribution.js';
 import { Extensions as WorkbenchExtensions, IWorkbenchContribution, IWorkbenchContributionsRegistry, registerWorkbenchContribution2, WorkbenchPhase } from '../../../../workbench/common/contributions.js';
 import { Registry } from '../../../../platform/registry/common/platform.js';
 import { ISessionsManagementService } from '../../../../workbench/contrib/sessions/common/sessionsManagement.js';

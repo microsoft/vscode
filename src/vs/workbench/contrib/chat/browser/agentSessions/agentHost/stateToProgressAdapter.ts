@@ -299,6 +299,7 @@ function rewriteQuestionMarkdownLinks(markdown: string, connectionAuthority: str
 }
 
 export function createInputRequestCarousel(inputReq: ChatInputRequest, connectionAuthority: string): ChatQuestionCarouselData {
+	const isHandoff = readChatInputRequestPurpose(inputReq) === ChatInputRequestPurpose.Handoff;
 	const questions: IChatQuestion[] = (inputReq.questions ?? []).map((question): IChatQuestion => {
 		const questionText = getInputQuestionText(question);
 		const title = rewriteQuestionMarkdownLinks(questionText.title, connectionAuthority);
@@ -313,7 +314,13 @@ export function createInputRequestCarousel(inputReq: ChatInputRequest, connectio
 					detailedMessage,
 					required: question.required,
 					allowFreeformInput: question.allowFreeformInput ?? true,
-					options: question.options.map(option => ({ id: option.id, label: option.label, value: option.id })),
+					...(isHandoff ? { submitOnOptionSelection: false, showDetailedMessageInSummary: true } : {}),
+					options: question.options.map(option => ({
+						id: option.id,
+						label: option.label,
+						value: option.id,
+						...(option.description ? { description: option.description } : {}),
+					})),
 				};
 			case ChatInputQuestionKind.MultiSelect:
 				return {
@@ -850,6 +857,8 @@ export function systemNotificationToChatPart(content: StringOrMarkdown | undefin
 			};
 		case AgentSystemNotificationKind.ModelRouterSuggestion:
 			return { kind: 'systemNotification', content: markdown, icon: Codicon.lightbulb, alwaysVisible: true };
+		case AgentSystemNotificationKind.AutomaticAnswer:
+			return { kind: 'systemNotification', content: markdown, icon: Codicon.sparkle, alwaysVisible: true };
 		case AgentSystemNotificationKind.Hook:
 			if (meta.hook?.outcome === AgentHookOutcome.Blocked) {
 				// An error, since the prompt never reached the model, and shown even with hook warnings off: it is the only answer to the user's prompt.
@@ -1944,6 +1953,7 @@ function messageAttachmentToVariableEntry(attachment: MessageAttachment, resourc
 					text: item.text,
 					resourceUri: resourceUris.fromAgentHost(URI.parse(item.resourceUri)),
 					range: textRangeToIRange(item.range),
+					...(item.replies?.length ? { replies: item.replies } : {}),
 				})),
 				_meta: attachment._meta,
 			};

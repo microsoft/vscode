@@ -20,7 +20,7 @@ import { ApiRepository } from './api/api1';
 import { getRemoteSourceActions, pickRemoteSource } from './remoteSource';
 import { RemoteSourceAction } from './typings/git-base';
 import { CloneManager } from './cloneManager';
-import { getSafeNotificationMessage } from './notification';
+import { getGitErrorHint, getSafeNotificationMessage } from './notification';
 
 abstract class CheckoutCommandItem implements QuickPickItem {
 	abstract get label(): string;
@@ -409,6 +409,14 @@ async function categorizeResourceByResolution(resources: Resource[]): Promise<{ 
 	];
 
 	return { merge, resolved, unresolved, deletionConflicts };
+}
+
+function getStageFileConflictMessage(resource: Resource, selectionSize: number): string {
+	if (selectionSize === 1 && (resource.type === Status.ADDED_BY_US || resource.type === Status.ADDED_BY_THEM)) {
+		return l10n.t('Stage "{0}" to accept this path and mark the conflict as resolved?', workspace.asRelativePath(resource.resourceUri));
+	}
+
+	return l10n.t('Are you sure you want to stage {0} with merge conflicts?', path.basename(resource.resourceUri.fsPath));
 }
 
 async function createCheckoutItems(repository: Repository, detached = false): Promise<QuickPickItem[]> {
@@ -1576,7 +1584,7 @@ export class CommandCenter {
 		if (unresolved.length > 0) {
 			const message = unresolved.length > 1
 				? l10n.t('Are you sure you want to stage {0} files with merge conflicts?', unresolved.length)
-				: l10n.t('Are you sure you want to stage {0} with merge conflicts?', path.basename(unresolved[0].resourceUri.fsPath));
+				: getStageFileConflictMessage(unresolved[0], selection.length);
 
 			const yes = l10n.t('Yes');
 			const pick = await window.showWarningMessage(message, { modal: true }, yes);
@@ -1698,7 +1706,7 @@ export class CommandCenter {
 		if (unresolved.length > 0) {
 			const message = unresolved.length > 1
 				? l10n.t('Are you sure you want to stage {0} files with merge conflicts?', merge.length)
-				: l10n.t('Are you sure you want to stage {0} with merge conflicts?', path.basename(merge[0].resourceUri.fsPath));
+				: getStageFileConflictMessage(merge[0], merge.length);
 
 			const yes = l10n.t('Yes');
 			const pick = await window.showWarningMessage(message, { modal: true }, yes);
@@ -2870,19 +2878,18 @@ export class CommandCenter {
 		const config = workspace.getConfiguration('git', Uri.file(repository.root));
 		const pullBeforeCheckout = config.get<boolean>('pullBeforeCheckout', false) === true;
 
-		// Branch, tag
-		if (historyItemRef.id.startsWith('refs/heads/') || historyItemRef.id.startsWith('refs/tags/')) {
-			await repository.checkout(historyItemRef.name, { pullBeforeCheckout });
-			return;
+		let name = historyItemRef.name;
+		if (!historyItemRef.id.startsWith('refs/heads/') && !historyItemRef.id.startsWith('refs/tags/')) {
+			const branches = await repository.findTrackingBranches(name);
+			if (branches.length === 0) {
+				await this.runCheckout(repository, () => repository.checkoutTracking(name));
+				return;
+			}
+
+			name = branches[0].name!;
 		}
 
-		// Remote branch
-		const branches = await repository.findTrackingBranches(historyItemRef.name);
-		if (branches.length > 0) {
-			await repository.checkout(branches[0].name!, { pullBeforeCheckout });
-		} else {
-			await repository.checkoutTracking(historyItemRef.name);
-		}
+		await this.runCheckout(repository, () => repository.checkout(name, { pullBeforeCheckout }));
 	}
 
 	@command('git.checkoutDetached', { repository: true })
@@ -2899,9 +2906,9 @@ export class CommandCenter {
 	}
 
 	private async _checkout(repository: Repository, opts?: { detached?: boolean; treeish?: string }): Promise<boolean> {
-		if (typeof opts?.treeish === 'string') {
-			await repository.checkout(opts?.treeish, opts);
-			return true;
+		const treeish = opts?.treeish;
+		if (typeof treeish === 'string') {
+			return this.runCheckout(repository, () => repository.checkout(treeish, opts));
 		}
 
 		const createBranch = new CreateBranchItem();
@@ -2976,53 +2983,38 @@ export class CommandCenter {
 			return this._checkout(repository, { detached: true });
 		} else {
 			const item = choice as CheckoutItem;
+			return this.runCheckout(repository, () => item.run(repository, opts));
+		}
 
-			try {
-				await item.run(repository, opts);
-			} catch (err) {
-				if (err.gitErrorCode !== GitErrorCodes.DirtyWorkTree && err.gitErrorCode !== GitErrorCodes.WorktreeBranchAlreadyUsed) {
-					throw err;
-				}
+		return true;
+	}
 
-				if (err.gitErrorCode === GitErrorCodes.WorktreeBranchAlreadyUsed) {
-					// Not checking out in a worktree (use standard error handling)
-					if (!repository.dotGit.commonPath) {
-						await this.handleWorktreeBranchAlreadyUsed(err);
-						return false;
-					}
+	private async runCheckout(repository: Repository, checkout: () => Promise<void>): Promise<boolean> {
+		try {
+			await checkout();
+		} catch (err) {
+			if (err.gitErrorCode === GitErrorCodes.WorktreeBranchAlreadyUsed) {
+				await this.handleWorktreeBranchAlreadyUsed(err, repository);
+				return false;
+			}
 
-					// Check out in a worktree (check if worktree's main repository is open in workspace and if branch is already checked out in main repository)
-					const commonPath = path.dirname(repository.dotGit.commonPath);
-					if (workspace.workspaceFolders && workspace.workspaceFolders.some(folder => pathEquals(folder.uri.fsPath, commonPath))) {
-						const mainRepository = this.model.getRepository(commonPath);
-						if (mainRepository && item.refName && item.refName.replace(`${item.refRemote}/`, '') === mainRepository.HEAD?.name) {
-							const message = l10n.t('Branch "{0}" is already checked out in the current window.', item.refName);
-							await window.showErrorMessage(message, { modal: true });
-							return false;
-						}
-					}
+			if (err.gitErrorCode !== GitErrorCodes.DirtyWorkTree) {
+				throw err;
+			}
 
-					// Check out in a worktree, (branch is already checked out in existing worktree)
-					await this.handleWorktreeBranchAlreadyUsed(err);
-					return false;
-				}
+			const stash = l10n.t('Stash & Checkout');
+			const migrate = l10n.t('Migrate Changes');
+			const force = l10n.t('Force Checkout');
+			const choice = await window.showWarningMessage(l10n.t('Your local changes would be overwritten by checkout.'), { modal: true }, stash, migrate, force);
 
-				const stash = l10n.t('Stash & Checkout');
-				const migrate = l10n.t('Migrate Changes');
-				const force = l10n.t('Force Checkout');
-				const choice = await window.showWarningMessage(l10n.t('Your local changes would be overwritten by checkout.'), { modal: true }, stash, migrate, force);
+			if (choice === force) {
+				await this.cleanAll(repository);
+				await checkout();
+			} else if ((choice === stash || choice === migrate) && await this._stash(repository, true)) {
+				await checkout();
 
-				if (choice === force) {
-					await this.cleanAll(repository);
-					await item.run(repository, opts);
-				} else if (choice === stash || choice === migrate) {
-					if (await this._stash(repository, true)) {
-						await item.run(repository, opts);
-
-						if (choice === migrate) {
-							await this.stashPopLatest(repository);
-						}
-					}
+				if (choice === migrate) {
+					await this.stashPopLatest(repository);
 				}
 			}
 		}
@@ -3516,11 +3508,11 @@ export class CommandCenter {
 
 	@command('git.migrateWorktreeChanges', { repository: true, repositoryFilter: ['repository', 'submodule'] })
 	async migrateWorktreeChanges(repository: Repository): Promise<void> {
-		let worktreeRepository: Repository | undefined;
+		let worktreePath: string;
 
-		const worktrees = await repository.getWorktrees();
+		const worktrees = (await repository.getWorktrees()).filter(worktree => !worktree.main);
 		if (worktrees.length === 1) {
-			worktreeRepository = this.model.getRepository(worktrees[0].path);
+			worktreePath = worktrees[0].path;
 		} else {
 			const worktreePicks = async (): Promise<WorktreeItem[] | QuickPickItem[]> => {
 				return worktrees.length === 0
@@ -3535,7 +3527,15 @@ export class CommandCenter {
 				return;
 			}
 
-			worktreeRepository = this.model.getRepository(choice.worktree.path);
+			worktreePath = choice.worktree.path;
+		}
+
+		// The worktree is not open when it was created outside of VS Code
+		// and `git.detectWorktrees` is disabled, so open it to read its changes
+		let worktreeRepository = this.model.getRepository(worktreePath);
+		if (!worktreeRepository || worktreeRepository.kind !== 'worktree') {
+			worktreeRepository = await this.model.openRepository(worktreePath, { openIfClosed: true, openIfParent: true });
+			await worktreeRepository?.status();
 		}
 
 		if (!worktreeRepository || worktreeRepository.kind !== 'worktree') {
@@ -3762,16 +3762,26 @@ export class CommandCenter {
 		return worktreePath;
 	}
 
-	private async handleWorktreeBranchAlreadyUsed(err: GitError): Promise<void> {
+	private async handleWorktreeBranchAlreadyUsed(err: GitError, checkoutRepository?: Repository): Promise<void> {
 		const match = err.stderr?.match(/fatal: '([^']+)' is already used by worktree at '([^']+)'/);
 
 		if (!match) {
 			return;
 		}
 
-		const [, branch, path] = match;
-		const message = l10n.t('Branch "{0}" is already checked out in the worktree at "{1}".', branch, path);
-		await this.handleWorktreeConflict(path, message);
+		const [, branch, worktreePath] = match;
+		if (checkoutRepository?.dotGit.commonPath) {
+			const commonPath = path.dirname(checkoutRepository.dotGit.commonPath);
+			const mainRepository = this.model.repositories.find(r => pathEquals(r.rootRealPath ?? r.root, commonPath));
+			if (mainRepository?.HEAD?.name === branch && workspace.workspaceFolders?.some(folder => pathEquals(folder.uri.fsPath, mainRepository.root))) {
+				const message = l10n.t('Branch "{0}" is already checked out in the current window.', branch);
+				await window.showErrorMessage(message, { modal: true });
+				return;
+			}
+		}
+
+		const message = l10n.t('Branch "{0}" is already checked out in the worktree at "{1}".', branch, worktreePath);
+		await this.handleWorktreeConflict(worktreePath, message);
 	}
 
 	private async handleWorktreeAlreadyExists(err: GitError): Promise<void> {
@@ -3787,10 +3797,7 @@ export class CommandCenter {
 	}
 
 	private async handleWorktreeConflict(path: string, message: string): Promise<void> {
-		await this.model.openRepository(path, { openIfClosed: true, openIfParent: true });
-
-		const worktreeRepository = this.model.getRepository(path);
-
+		const worktreeRepository = await this.model.openRepository(path, { openIfClosed: true, openIfParent: true });
 		if (!worktreeRepository) {
 			return;
 		}
@@ -3828,18 +3835,24 @@ export class CommandCenter {
 	}
 
 	@command('git.deleteWorktree2', { repository: true, repositoryFilter: ['worktree'] })
-	async deleteWorktree(repository: Repository): Promise<void> {
-		if (!repository.dotGit.commonPath) {
-			return;
-		}
+	async deleteWorktree(repository: Repository, ...args: SourceControl[]): Promise<void> {
+		const otherRepositories = args
+			.map(sourceControl => this.model.getRepository(sourceControl))
+			.filter(isDefined);
 
-		const mainRepository = this.model.getRepository(path.dirname(repository.dotGit.commonPath));
-		if (!mainRepository) {
-			await window.showErrorMessage(l10n.t('You cannot delete the worktree you are currently in. Please switch to the main repository first.'), { modal: true });
-			return;
-		}
+		for (const worktree of [repository, ...otherRepositories]) {
+			if (!worktree.dotGit.commonPath) {
+				continue;
+			}
 
-		await mainRepository.deleteWorktree(repository.root);
+			const mainRepository = this.model.getRepository(path.dirname(worktree.dotGit.commonPath));
+			if (!mainRepository) {
+				await window.showErrorMessage(l10n.t('You cannot delete the worktree you are currently in. Please switch to the main repository first.'), { modal: true });
+				return;
+			}
+
+			await mainRepository.deleteWorktree(worktree.root);
+		}
 	}
 
 	@command('git.openWorktree', { repository: true })
@@ -4081,15 +4094,12 @@ export class CommandCenter {
 		const remotes = repository.remotes;
 
 		if (remotes.length === 0) {
-			if (pushOptions.silent) {
-				return;
-			}
+			if (!pushOptions.silent) {
+				const message = l10n.t('Your repository has no remotes configured to push to.');
+				const choices = new Map([[l10n.t('Add Remote'), () => this.addRemote(repository)]]);
 
-			const addRemote = l10n.t('Add Remote');
-			const result = await window.showWarningMessage(l10n.t('Your repository has no remotes configured to push to.'), addRemote);
-
-			if (result === addRemote) {
-				await this.addRemote(repository);
+				// Don't keep Commit & Push busy while the notification is pending.
+				void this.showErrorNotification('warning', message, {}, choices);
 			}
 
 			return;
@@ -5705,16 +5715,8 @@ export class CommandCenter {
 						options.modal = false;
 						break;
 					default: {
-						const hintLines = (err.stderr || err.stdout || err.message || String(err))
-							.replace(/^error: /mi, '')
-							.replace(/^> husky.*$/mi, '')
-							.split(/[\r\n]/)
-							.filter((line: string) => !!line);
-
-						message = hintLines.length > 0
-							? l10n.t('Git: {0}', err.stdout ? hintLines[hintLines.length - 1] : hintLines[0])
-							: l10n.t('Git error');
-
+						const hint = getGitErrorHint(id, err);
+						message = hint ? l10n.t('Git: {0}', hint) : l10n.t('Git error');
 						break;
 					}
 				}

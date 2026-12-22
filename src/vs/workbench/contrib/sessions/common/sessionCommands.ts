@@ -15,6 +15,15 @@ import { localize } from '../../../../nls.js';
 /** Toggles the side pane (editor area and auxiliary bar). Registered in `baseSessionLayoutController.ts`. */
 export const TOGGLE_SIDE_PANEL_COMMAND_ID = 'workbench.action.agentToggleSidePanel';
 
+/** Maximizes the editor area of the desktop side pane over the Sessions list and the chat. Registered in `editor.contribution.ts`. */
+export const MAXIMIZE_EDITOR_AREA_COMMAND_ID = 'workbench.action.agentSessions.maximizeMainEditorPart';
+
+/** Restores the maximized editor area of the desktop side pane. Registered in `editor.contribution.ts`. */
+export const RESTORE_EDITOR_AREA_COMMAND_ID = 'workbench.action.agentSessions.restoreMainEditorPart';
+
+/** Opens the session's Desktop tab. Registered in `sessionDesktop.contribution.ts`. */
+export const OPEN_SESSION_DESKTOP_COMMAND_ID = 'workbench.action.agentSessions.openDesktop';
+
 /** Unarchives a session. Registered in `sessionsViewActions.ts`. */
 export const UNARCHIVE_SESSION_COMMAND_ID = 'sessionsViewPane.unarchiveSession';
 
@@ -71,6 +80,8 @@ export {
 	AGENT_SESSION_MARK_UNREAD_ACTION_ID as MARK_SESSION_UNREAD_COMMAND_ID,
 } from '../../../common/chatSessionCommands.js';
 
+/** Adds a chat to a session ("New Nested Session"). Registered in `sessionsActions.ts`. */
+export const ADD_CHAT_TO_SESSION_COMMAND_ID = 'sessions.chatCompositeBar.addChat';
 /** Closes a chat tab. Registered in `sessionsActions.ts`. */
 export const CLOSE_CHAT_COMMAND_ID = 'sessions.chatCompositeBar.closeChat';
 /** Closes the other chat tabs of a tab's strip. Registered in `sessionsActions.ts`. */

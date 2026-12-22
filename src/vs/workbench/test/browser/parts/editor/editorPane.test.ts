@@ -4,8 +4,9 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import { DeferredPromise } from '../../../../../base/common/async.js';
 import { EditorPane, EditorMemento } from '../../../../browser/parts/editor/editorPane.js';
-import { WorkspaceTrustRequiredPlaceholderEditor } from '../../../../browser/parts/editor/editorPlaceholder.js';
+import { EditorPlaceholder, WorkspaceTrustRequiredPlaceholderEditor } from '../../../../browser/parts/editor/editorPlaceholder.js';
 import { IEditorSerializer, IEditorFactoryRegistry, EditorExtensions, EditorInputCapabilities, IEditorDescriptor, IEditorPane } from '../../../../common/editor.js';
 import { IInstantiationService } from '../../../../../platform/instantiation/common/instantiation.js';
 import { Registry } from '../../../../../platform/registry/common/platform.js';
@@ -453,6 +454,35 @@ suite('EditorPane', () => {
 
 		res = memento.loadEditorState(testGroup1, resource);
 		assert.ok(!res);
+	});
+
+	test('a superseded placeholder neither renders nor starts looking up its primary action', async () => {
+		const started = new DeferredPromise<void>();
+		const pending = new DeferredPromise<void>();
+		const first = disposables.add(new OtherTestInput());
+		const second = disposables.add(new OtherTestInput());
+		const lookups: EditorInput[] = [];
+		class TestPlaceholder extends EditorPlaceholder {
+			protected override async getContents(input: EditorInput) {
+				if (input === first) {
+					started.complete();
+					await pending.p;
+				}
+				return { icon: '', label: input === first ? 'First' : 'Second', actions: [] };
+			}
+			protected override providePrimaryActionContent(input: EditorInput) {
+				lookups.push(input);
+			}
+		}
+		const editor = disposables.add(new TestPlaceholder('test', new TestEditorGroupView(1), NullTelemetryService, NullThemeService, disposables.add(new TestStorageService())));
+		const parent = document.createElement('div');
+		editor.create(parent);
+		const opening = editor.setInput(first, {}, {}, CancellationToken.None);
+		await started.p;
+		await editor.setInput(second, {}, {}, CancellationToken.None);
+		await pending.complete();
+		await opening;
+		assert.deepStrictEqual([parent.textContent, lookups], ['Second', [second]]);
 	});
 
 	test('WorkspaceTrustRequiredEditor', async function () {

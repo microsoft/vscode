@@ -59,6 +59,10 @@
 
 	background: var(--mobile-surface-page);
 	overscroll-behavior: none;
+	/* The shell never scrolls; views scroll inside it. `hidden` still lets
+	 * focus() scroll the root to reveal an element entering from outside it,
+	 * such as a sliding sheet, which strands the whole app shifted up. */
+	overflow: clip;
 	-webkit-tap-highlight-color: transparent;
 	-webkit-text-size-adjust: 100%;
 	font-size: var(--vscode-fontSize-body1);

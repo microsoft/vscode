@@ -5,7 +5,7 @@
 
 import { window, workspace, Uri, Disposable, Event, EventEmitter, FileDecoration, FileDecorationProvider, ThemeColor, l10n, SourceControlHistoryItemRef } from 'vscode';
 import * as path from 'path';
-import { Repository, Resource } from './repository';
+import { isGitIgnoreFile, Repository, Resource } from './repository';
 import { Model } from './model';
 import { debounce } from './decorators';
 import { filterEvent, dispose, anyEvent, PromiseSource, combinedDisposable, runAndSubscribeEvent } from './util';
@@ -32,12 +32,14 @@ export class GitIgnoreDecorationProvider implements FileDecorationProvider {
 	private queue = new Map<string, { repository: Repository; queue: Map<string, PromiseSource<FileDecoration | undefined>> }>();
 	private disposables: Disposable[] = [];
 
-	constructor(private model: Pick<Model, 'getRepository' | 'onDidOpenRepository' | 'onDidCloseRepository'>) {
+	constructor(private model: Pick<Model, 'getRepository' | 'onDidOpenRepository' | 'onDidCloseRepository' | 'onDidChangeIgnoreRules'>) {
 		const onDidChangeRepository = anyEvent<unknown>(
-			filterEvent(workspace.onDidSaveTextDocument, e => /\.gitignore$|\.git\/info\/exclude$/.test(e.uri.path)),
+			filterEvent(workspace.onDidSaveTextDocument, e => isGitIgnoreFile(e.uri)),
+			model.onDidChangeIgnoreRules,
 			model.onDidOpenRepository,
 			model.onDidCloseRepository
 		);
+		this.disposables.push(this._onDidChangeDecorations);
 		this.disposables.push(onDidChangeRepository(() => this._onDidChangeDecorations.fire(undefined)));
 		this.disposables.push(model.onDidCloseRepository(repository => this.onDidCloseRepository(repository)));
 		this.disposables.push(window.registerFileDecorationProvider(this));

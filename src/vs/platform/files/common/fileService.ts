@@ -212,13 +212,12 @@ export class FileService extends Disposable implements IFileService {
 
 		const resolveTo = options?.resolveTo;
 		const resolveSingleChildDescendants = options?.resolveSingleChildDescendants;
-		const resolveMetadata = options?.resolveMetadata;
 
 		const stat = await provider.stat(resource);
 
 		let trie: TernarySearchTree<URI, boolean> | undefined;
 
-		return this.toFileStat(provider, resource, stat, undefined, !!resolveMetadata, (stat, siblings) => {
+		return this.toFileStat(provider, resource, stat, undefined, options, (stat, siblings) => {
 
 			// lazy trie to check for recursive resolving
 			if (!trie) {
@@ -243,9 +242,9 @@ export class FileService extends Disposable implements IFileService {
 		});
 	}
 
-	private async toFileStat(provider: IFileSystemProvider, resource: URI, stat: IStat | { type: FileType } & Partial<IStat>, siblings: number | undefined, resolveMetadata: boolean, recurse: (stat: IFileStat, siblings?: number) => boolean): Promise<IFileStat>;
-	private async toFileStat(provider: IFileSystemProvider, resource: URI, stat: IStat, siblings: number | undefined, resolveMetadata: true, recurse: (stat: IFileStat, siblings?: number) => boolean): Promise<IFileStatWithMetadata>;
-	private async toFileStat(provider: IFileSystemProvider, resource: URI, stat: IStat | { type: FileType } & Partial<IStat>, siblings: number | undefined, resolveMetadata: boolean, recurse: (stat: IFileStat, siblings?: number) => boolean): Promise<IFileStat> {
+	private async toFileStat(provider: IFileSystemProvider, resource: URI, stat: IStat, siblings: number | undefined, options: IResolveMetadataFileOptions, recurse: (stat: IFileStat, siblings?: number) => boolean): Promise<IFileStatWithMetadata>;
+	private async toFileStat(provider: IFileSystemProvider, resource: URI, stat: IStat | { type: FileType } & Partial<IStat>, siblings: number | undefined, options: IResolveFileOptions | undefined, recurse: (stat: IFileStat, siblings?: number) => boolean): Promise<IFileStat>;
+	private async toFileStat(provider: IFileSystemProvider, resource: URI, stat: IStat | { type: FileType } & Partial<IStat>, siblings: number | undefined, options: IResolveFileOptions | undefined, recurse: (stat: IFileStat, siblings?: number) => boolean): Promise<IFileStat> {
 		const { providerExtUri } = this.getExtUri(provider);
 
 		// convert to file stat
@@ -268,13 +267,17 @@ export class FileService extends Disposable implements IFileService {
 		// check to recurse for directories
 		if (fileStat.isDirectory && recurse(fileStat, siblings)) {
 			try {
-				const entries = await provider.readdir(resource);
+				const entries = await provider.readdir(resource, options?.maxChildren);
+				if (options?.maxChildren !== undefined && entries.length > options.maxChildren) {
+					return { ...fileStat, childrenLimitExceeded: true };
+				}
+
 				const resolvedEntries = await Promises.settled(entries.map(async ([name, type]) => {
 					try {
 						const childResource = providerExtUri.joinPath(resource, name);
-						const childStat = resolveMetadata ? await provider.stat(childResource) : { type };
+						const childStat = options?.resolveMetadata ? await provider.stat(childResource) : { type };
 
-						return await this.toFileStat(provider, childResource, childStat, entries.length, resolveMetadata, recurse);
+						return await this.toFileStat(provider, childResource, childStat, entries.length, options, recurse);
 					} catch (error) {
 						this.logService.trace(error);
 
@@ -285,6 +288,10 @@ export class FileService extends Disposable implements IFileService {
 				// make sure to get rid of null values that signal a failure to resolve a particular entry
 				fileStat.children = coalesce(resolvedEntries);
 			} catch (error) {
+				if (options?.maxChildren !== undefined && toFileSystemProviderErrorCode(error) === FileSystemProviderErrorCode.FileTooLarge) {
+					return { ...fileStat, childrenLimitExceeded: true };
+				}
+
 				this.logService.trace(error);
 
 				fileStat.children = []; // gracefully handle errors, we may not have permissions to read
@@ -317,14 +324,26 @@ export class FileService extends Disposable implements IFileService {
 
 		const stat = await provider.stat(resource);
 
-		return this.toFileStat(provider, resource, stat, undefined, true, () => false /* Do not resolve any children */);
+		return this.toFileStat(provider, resource, stat, undefined, { resolveMetadata: true }, () => false /* Do not resolve any children */);
 	}
 
-	async realpath(resource: URI): Promise<URI | undefined> {
+	async realpath(resource: URI, options?: Parameters<IFileService['realpath']>[1]): Promise<URI | undefined> {
 		const provider = await this.withProvider(resource);
 
 		if (hasFileRealpathCapability(provider)) {
-			const realpath = await provider.realpath(resource);
+			const realpath = await provider.realpath(resource, options);
+
+			if (options?.strict) {
+				if (resource.scheme === Schemas.file) {
+					const resolved = URI.file(realpath);
+					return resource.with({ path: resolved.path, authority: resolved.authority });
+				}
+				// Disk-backed providers for other schemes return the host's native path, which may be a Windows path.
+				if (/^([a-zA-Z]:[\\/]|\\\\)/.test(realpath)) {
+					const path = realpath.replace(/\\/g, '/');
+					return resource.with({ path: path.startsWith('/') ? path : `/${path}` });
+				}
+			}
 
 			return resource.with({ path: realpath });
 		}

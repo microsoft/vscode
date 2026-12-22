@@ -15,7 +15,7 @@ import { getErrorMessage, isCancellationError } from '../../../../../base/common
 import { jsonStringifyEquals } from '../../../../../base/common/equals.js';
 import { Emitter } from '../../../../../base/common/event.js';
 import { MarkdownString } from '../../../../../base/common/htmlContent.js';
-import { Disposable, DisposableStore, MutableDisposable } from '../../../../../base/common/lifecycle.js';
+import { Disposable, DisposableStore, MutableDisposable, toDisposable } from '../../../../../base/common/lifecycle.js';
 import { Schemas } from '../../../../../base/common/network.js';
 import { asTextOrError, IRequestService } from '../../../../../platform/request/common/request.js';
 import { localize } from '../../../../../nls.js';
@@ -43,15 +43,30 @@ import { OrganizationManagedTag } from './customizationOrganizationPolicy.js';
 import { autorun, derived, IObservable } from '../../../../../base/common/observable.js';
 import { ILogService } from '../../../../../platform/log/common/log.js';
 import { ICustomizationHarnessOperations } from '../../common/customizationHarness/customizationHarness.js';
-import { ICustomizationMarketplace, ICustomizationMarketplaceOperations } from '../../common/customizationHarness/customizationMarketplaceOperations.js';
+import { ICustomizationInventory } from '../../common/customizationHarness/customizationHarnessTypes.js';
+import { getMarketplacePluginName, ICustomizationMarketplace, ICustomizationMarketplaceOperations, ICustomizationMarketplacePluginEntry, ICustomizationMarketplacePluginRecommendation } from '../../common/customizationHarness/customizationMarketplaceOperations.js';
 import { ICustomizationPlugin, ICustomizationPluginContents, ICustomizationPluginOperations } from '../../common/customizationHarness/customizationPluginOperations.js';
 import { ICustomizationHarnessService, ICustomizationItemAction } from '../../common/customizationHarnessService.js';
 import { getHarnessPluginDisplayName } from './aiCustomizationItemsModel.js';
-import { getHarnessPluginContentGroups, getHarnessPluginEnablementActions, getHarnessPluginOrganizationControl, getPluginInstallBlockedByOrganizationMessage, IHarnessMarketplacePluginItem, IHarnessPluginDetailInput, installHarnessMarketplacePlugin, isHarnessMarketplacePluginItem, isHarnessPluginDetailInput, isInstalledFromMarketplacePlugin, PluginDetailInput, waitForInstalledPlugin } from './customizationHarnessPlugins.js';
+import { getHarnessPluginContentGroups, getHarnessPluginEnablementActions, getHarnessPluginOrganizationControl, getMarketplacePluginOrganizationControl, getMarketplacePluginRecommendationTooltip, getPluginInstallBlockedByOrganizationMessage, IHarnessMarketplacePluginItem, IHarnessPluginDetailInput, installHarnessMarketplacePlugin, isHarnessMarketplacePluginItem, isHarnessPluginDetailInput, isInstalledFromMarketplacePlugin, PluginDetailInput, waitForInstalledPlugin } from './customizationHarnessPlugins.js';
 
 const $ = DOM.$;
 const INSTALL_REGISTRATION_TIMEOUT = 10_000;
 const emptyPluginContents: ICustomizationPluginContents = { agents: [], skills: [], commands: [], instructions: [], hooks: [], mcpServers: [], automations: [] };
+
+/** Finds what a marketplace's query lists for the plugin named `pluginName`, or `undefined` when it doesn't list it. */
+async function findMarketplacePluginEntry(operations: ICustomizationMarketplaceOperations, marketplaceId: string, pluginName: string, token: CancellationToken): Promise<ICustomizationMarketplacePluginEntry | undefined> {
+	let cursor: string | undefined;
+	do {
+		const page = await operations.query(marketplaceId, { query: pluginName, cursor }, token);
+		const entry = page.items.find(candidate => getMarketplacePluginName(candidate) === pluginName);
+		if (entry) {
+			return entry;
+		}
+		cursor = page.nextCursor !== cursor ? page.nextCursor : undefined;
+	} while (cursor !== undefined && !token.isCancellationRequested);
+	return undefined;
+}
 
 export interface IPluginReadme {
 	readonly content: string;
@@ -186,6 +201,7 @@ export class EmbeddedAgentPluginDetail extends Disposable {
 	private readonly nameRowEl: HTMLElement;
 	private readonly nameEl: HTMLElement;
 	private readonly statusBadgeEl: HTMLElement;
+	private readonly recommendedBadgeEl: HTMLElement;
 	private readonly managedTag: OrganizationManagedTag;
 	private readonly teamTag: TeamProvidedTag;
 	private readonly titleActionsEl: HTMLElement;
@@ -215,6 +231,8 @@ export class EmbeddedAgentPluginDetail extends Disposable {
 	private installedPluginContentDetails: Pick<ICustomizationPluginContents, 'hooks' | 'automations'> | undefined;
 	/** The input whose plugin this page is uninstalling, which its harness stops listing before the uninstall completes. */
 	private uninstalling: IHarnessPluginDetailInput | undefined;
+	/** The marketplace plugin this page is installing, which keeps what it shows until the install completes. */
+	private installingMarketplacePlugin: IHarnessMarketplacePluginItem | undefined;
 	private primaryActionButton: Button | undefined;
 	private narrowLayout = false;
 	private readonly readmeRenderGuard = new PluginReadmeRenderGuard();
@@ -273,6 +291,12 @@ export class EmbeddedAgentPluginDetail extends Disposable {
 		this.nameEl = DOM.append(this.nameRowEl, $('h2.embedded-detail-name'));
 		this.nameEl.setAttribute('role', 'heading');
 		this.statusBadgeEl = DOM.append(this.nameRowEl, $('.inline-badge.embedded-detail-status-badge'));
+		this.recommendedBadgeEl = DOM.append(this.nameRowEl, $('.inline-badge.plugin-recommended-badge'));
+		this.recommendedBadgeEl.textContent = localize('pluginDetailRecommendedBadge', "Recommended");
+		this.recommendedBadgeEl.style.display = 'none';
+		// Focusable, so keyboard users can show who recommends the plugin.
+		this.recommendedBadgeEl.tabIndex = 0;
+		this.recommendedBadgeEl.setAttribute('role', 'button');
 		this.managedTag = this._register(new OrganizationManagedTag(this.nameRowEl, this.hoverService));
 		this.teamTag = this._register(new TeamProvidedTag(this.nameRowEl, this.hoverService));
 		this.titleActionsEl = DOM.append(this.headerEl, $('.embedded-detail-title-actions'));
@@ -332,7 +356,9 @@ export class EmbeddedAgentPluginDetail extends Disposable {
 	/**
 	 * Shows `input`. An installed plugin follows what its harness reports about it, such as its enablement and
 	 * contents, for as long as the harness lists it and remains the active session's harness. A marketplace plugin
-	 * is shown for as long as the harness whose marketplace listed it remains the active session's harness.
+	 * is shown for as long as the harness whose marketplace listed it remains the active session's harness and lists
+	 * the marketplace, and follows what the harness lists for it whenever the harness reports a new marketplace
+	 * inventory.
 	 */
 	setInput(input: PluginDetailInput): void {
 		this.installWaitDisposables.clear();
@@ -342,11 +368,29 @@ export class EmbeddedAgentPluginDetail extends Disposable {
 		this.installedPluginMarketplace = undefined;
 		this.installedPluginContentDetails = undefined;
 		if (isHarnessMarketplacePluginItem(input)) {
-			this.inputStateAutorun.value = autorun(reader => {
+			const store = new DisposableStore();
+			const refresh = store.add(new MutableDisposable());
+			let inventory: ICustomizationInventory<ICustomizationMarketplace> | undefined;
+			store.add(autorun(reader => {
 				if (this.activeHarnessOperations.read(reader) !== input.harnessOperations) {
 					this._onDidBecomeUnavailable.fire();
+					return;
 				}
-			});
+				// The page shows a query result, which stays valid until the harness reports a new marketplace inventory.
+				const operations = input.harnessOperations.marketplaces.read(reader);
+				const next = operations?.marketplaces.read(reader);
+				if (!operations || !next?.resolved || next === inventory) {
+					return;
+				}
+				const previous = inventory;
+				inventory = next;
+				if (previous) {
+					const cts = new CancellationTokenSource();
+					refresh.value = toDisposable(() => cts.dispose(true));
+					void this.refreshMarketplacePlugin(input, operations, next, cts.token);
+				}
+			}));
+			this.inputStateAutorun.value = store;
 			if (this.current === input) {
 				this.renderItem();
 			}
@@ -403,6 +447,38 @@ export class EmbeddedAgentPluginDetail extends Disposable {
 		this.renderItem();
 	}
 
+	/**
+	 * Shows what the harness now lists for the marketplace plugin of `input`, whose query result `inventory` made
+	 * invalid. The page keeps what it shows while the plugin is being installed, or when the harness can't list it.
+	 */
+	private async refreshMarketplacePlugin(input: IHarnessMarketplacePluginItem, operations: ICustomizationMarketplaceOperations, inventory: ICustomizationInventory<ICustomizationMarketplace>, token: CancellationToken): Promise<void> {
+		const marketplace = inventory.items.find(candidate => candidate.id === input.marketplace.id);
+		if (!marketplace) {
+			this._onDidBecomeUnavailable.fire();
+			return;
+		}
+		let entry: ICustomizationMarketplacePluginEntry | undefined;
+		try {
+			entry = marketplace.available ? await findMarketplacePluginEntry(operations, marketplace.id, input.pluginName, token) : undefined;
+		} catch (error) {
+			if (!isCancellationError(error)) {
+				this.logService.warn(`[EmbeddedAgentPluginDetail] Could not list the marketplace plugin '${input.pluginName}' again: ${getErrorMessage(error)}`);
+			}
+			return;
+		}
+		const shown = this.current;
+		if (token.isCancellationRequested || !entry || !shown || !isHarnessMarketplacePluginItem(shown) || shown === this.installingMarketplacePlugin
+			|| jsonStringifyEquals({ marketplace: shown.marketplace, entry: shown.entry }, { marketplace, entry })) {
+			return;
+		}
+		const hadFocus = DOM.isAncestorOfActiveElement(this.root);
+		this.current = { ...shown, marketplace, entry };
+		this.renderItem();
+		if (hadFocus && !DOM.isAncestorOfActiveElement(this.root)) {
+			this.primaryActionButton?.focus();
+		}
+	}
+
 	private renderItem(): void {
 		const readmeRenderGeneration = this.readmeRenderGuard.begin();
 		this.renderDisposables.clear();
@@ -427,6 +503,7 @@ export class EmbeddedAgentPluginDetail extends Disposable {
 		if (!item) {
 			this.nameEl.textContent = '';
 			this.updateStatusBadge(undefined);
+			this.updateRecommendedBadge(undefined);
 			this.managedTag.update(undefined);
 			this.teamTag.update(undefined);
 			this.descriptionEl.textContent = '';
@@ -451,7 +528,8 @@ export class EmbeddedAgentPluginDetail extends Disposable {
 		} else {
 			this.nameEl.textContent = item.entry.displayName;
 			this.updateStatusBadge(undefined);
-			this.managedTag.update(undefined);
+			this.updateRecommendedBadge(item.entry.recommendation);
+			this.managedTag.update(getMarketplacePluginOrganizationControl(item.entry));
 			this.teamTag.update(undefined);
 			this.renderMarketplaceInstallAction(item);
 			this.renderMarketplaceFacts(item);
@@ -477,6 +555,7 @@ export class EmbeddedAgentPluginDetail extends Disposable {
 	private renderInstalledPluginHeader(input: IHarnessPluginDetailInput, plugin: ICustomizationPlugin): void {
 		this.nameEl.textContent = getHarnessPluginDisplayName(plugin);
 		this.updateStatusBadge(getInstalledPluginStatusLabel(plugin));
+		this.updateRecommendedBadge(undefined);
 		const organizationControl = getHarnessPluginOrganizationControl(plugin);
 		this.managedTag.update(organizationControl);
 		this.teamTag.update(isTeamProvidedVisible(plugin.teamProvided, organizationControl !== undefined) ? getTeamProvidedPluginTooltip() : undefined);
@@ -489,6 +568,18 @@ export class EmbeddedAgentPluginDetail extends Disposable {
 	private updateStatusBadge(label: string | undefined): void {
 		this.statusBadgeEl.textContent = label ?? '';
 		this.statusBadgeEl.style.display = label ? '' : 'none';
+	}
+
+	/** Shows who recommends a marketplace plugin. The hover lives until the next render. */
+	private updateRecommendedBadge(recommendation: ICustomizationMarketplacePluginRecommendation | undefined): void {
+		this.recommendedBadgeEl.style.display = recommendation ? '' : 'none';
+		if (!recommendation) {
+			this.recommendedBadgeEl.removeAttribute('aria-label');
+			return;
+		}
+		const tooltip = getMarketplacePluginRecommendationTooltip(recommendation);
+		this.recommendedBadgeEl.setAttribute('aria-label', tooltip);
+		this.renderDisposables.add(this.hoverService.setupDelayedHover(this.recommendedBadgeEl, { content: tooltip, style: HoverStyle.Pointer }, { setupKeyboardEvents: true }));
 	}
 
 	private renderMarketplaceInstallAction(item: IHarnessMarketplacePluginItem): void {
@@ -504,6 +595,7 @@ export class EmbeddedAgentPluginDetail extends Disposable {
 		this.renderDisposables.add(installButton.onDidClick(async () => {
 			installButton.label = localize('installing', "Installing...");
 			installButton.enabled = false;
+			this.installingMarketplacePlugin = item;
 			try {
 				const pluginId = await installHarnessMarketplacePlugin(item);
 				if (this._store.isDisposed || this.current !== item) {
@@ -541,6 +633,10 @@ export class EmbeddedAgentPluginDetail extends Disposable {
 				installButton.enabled = true;
 				if (!isCancellationError(error)) {
 					this.notificationService.error(localize('pluginInstallFailed', "Unable to install plugin: {0}", getErrorMessage(error)));
+				}
+			} finally {
+				if (this.installingMarketplacePlugin === item) {
+					this.installingMarketplacePlugin = undefined;
 				}
 			}
 		}));

@@ -1334,6 +1334,24 @@ suite('NotebookTextModel', () => {
 		});
 	});
 
+	test('reload replaces a running cell when the same code belongs to a different cell ID', async () => {
+		await withTestNotebook([
+			['before', 'python', CellKind.Code],
+			['run()', 'python', CellKind.Code, [], { id: 'original' }],
+			['after', 'python', CellKind.Code]
+		], editor => {
+			const model = editor.textModel;
+			const running = model.cells[1];
+			const cells = ['changed before', 'run()', 'changed after'].map(source => ({
+				source, language: 'python', cellKind: CellKind.Code, mime: undefined, outputs: [],
+				metadata: source === 'run()' ? { id: 'replacement' } : {}
+			}));
+			const edits = NotebookTextModel.computeEdits(model, cells, [running.handle]);
+			model.applyEdits(edits, true, undefined, () => undefined, undefined, false);
+			assert.deepStrictEqual({ index: model.cells.indexOf(running), id: model.cells[1].metadata.id }, { index: -1, id: 'replacement' });
+		});
+	});
+
 	test('computeEdits cell internal metadata changed while executing', async function () {
 		await withTestNotebook([
 			['var a = 1;', 'javascript', CellKind.Code, [], {}],
@@ -1413,6 +1431,21 @@ suite('NotebookTextModel', () => {
 			assert.strictEqual(model.cells[0].outputs.length, 1);
 			assert.equal(model.cells[0].outputs[0].outputId, 'someId');
 			assert.equal(model.cells[0].outputs[0].outputs[0].data.toString(), '_World_');
+		});
+	});
+
+	test('reload applies metadata-only changes to one of multiple outputs', async function () {
+		const outputs = ['first', 'second'].map(outputId => ({
+			outputId, outputs: [{ mime: Mimes.text, data: valueBytesFromString(outputId) }], metadata: { scrollable: false }
+		}));
+		await withTestNotebook([['print()', 'python', CellKind.Code, outputs, {}]], editor => {
+			const model = editor.textModel;
+			const cell = model.cells[0];
+			model.reset([{
+				source: cell.getValue(), language: cell.language, cellKind: cell.cellKind, mime: cell.mime,
+				outputs: [outputs[0], { ...outputs[1], metadata: { scrollable: true } }]
+			}], {}, model.transientOptions);
+			assert.deepStrictEqual(cell.outputs.map(output => output.metadata), [{ scrollable: false }, { scrollable: true }]);
 		});
 	});
 

@@ -8,28 +8,31 @@ import '../media/sessionsList.css';
 import '../media/disclosure.css';
 import { SessionGroupAppearancePicker } from './sessionGroupAppearancePicker.js';
 import { AppearanceCustomization, IAppearanceCustomizationSummary, IAppearanceMenuOptions } from '../../../../browser/appearanceCustomization/appearanceCustomization.js';
-import { findSearchWords, getSessionSearchHint, ISessionSearchDocument, ISessionSearchField, ISessionSearchHint, ISessionSearchMatch, ISessionsListSearchResults, matchSessionSearch, SessionsListFindController, SessionsListSearchQuery, SessionsListSearchTelemetry, SessionSearchFieldKind, toSearchFilterData } from './sessionsListSearch.js';
+import { SessionsListFindController, SessionsListSearchFilter } from './sessionsListSearch.js';
 import { ISessionRowIndent, SessionRowIndent, SessionsListIndentGuides } from './sessionsListIndentGuides.js';
+import { SessionsListRenderedRows } from './sessionsListRenderedRows.js';
+import { SessionsListStateStorage } from './sessionsListStateStorage.js';
 import { CANVASES_SECTION_ID, SessionItemContextMenuId, SessionItemOrganizeMenuGroup, NEW_SESSION_IN_ENVIRONMENT_ACTION_ID, SESSIONS_LIST_SHOW_EMPTY_DEFAULT_GROUPS_SETTING, SESSIONS_LIST_SHOW_UNREAD_IN_COLLAPSED_SECTIONS_SETTING, SESSIONS_LIST_SHOW_ARCHIVED_BY_DEFAULT_SETTING, SESSIONS_LIST_INDENT_ITEMS_SETTING, SESSIONS_LIST_CANVASES_SECTION_SETTING, IsSessionPinnedContext, SessionItemInboxStateContext, SessionItemCanAcknowledgeContext, SessionItemCanMergePullRequestContext, SessionItemHasUnreadNestedSessionsContext, SessionChatItemCanRenameContext, SessionChatItemCanArchiveContext, SessionChatItemCanDeleteContext, SessionChatItemCanMoveContext, SessionChatItemHasMoveDestinationContext, SessionItemHasMoveDestinationContext, SessionChatItemIsArchivedContext, SessionChatItemIsReadContext, SessionChatItemCanSetReadStateContext, SessionChatItemIsUntitledContext, SessionChatItemIsStandaloneContext, SessionChatItemCanMoveUpContext, SessionChatItemCanMoveDownContext, SessionsListFocusedChatItemContext, SessionItemInGroupContext, SessionItemInExternalSectionContext, SessionItemCanImportContext, SessionItemHasPinnedCanvasContext, SessionItemIsAutomationContext, SessionItemIsInSessionsListContext, SessionSectionTypeContext, SessionSectionHasNonCloudRepositoryContext, SessionSectionHasRootFolderContext, SessionSectionHasSessionsContext, SessionSectionWorkspaceKindContext, SessionSectionWorkspaceIsLocalContext, SessionSectionOpensLocallyContext, SessionGroupHasVisibleSessionsContext, SessionGroupIsEmptyContext, SessionGroupIsComparisonContext, SessionsGrouping, SessionsSorting, ISessionSection, ISessionGroupItem, ISessionShowMore, ISessionPlaceholder, ISessionChatItem, SessionListItem, isSessionChatItem, isSessionGroupItem, isSessionSection, isSessionShowMore, isSessionPlaceholder, isSessionItem, SessionsListSearchOpenContext, RENAME_SESSION_GROUP_ACTION_ID, NEW_SESSION_IN_GROUP_ACTION_ID, NEW_SESSION_IN_FOCUSED_GROUP_COMMAND_ID, RENAME_FOCUSED_SESSION_GROUP_COMMAND_ID, SessionsListFocusedGroupContext } from './sessionsListCommon.js';
-import { NEW_SESSION_SECTION_ID, AUTOMATIONS_SECTION_ID, CUSTOMIZATIONS_SECTION_ID, PINNED_CANVAS_SECTION_PREFIX, EXTERNAL_SESSIONS_SECTION_ID, DATE_SECTION_IDS, getChatTitle, getSessionListChats, getEligibleNestedChats, getChatStatusCategory, isSummarizedNestedStatus, ISessionNestedStatusConfig, NestedStatusCategory, SessionsListNestedStatusEnabledContext, isShortcutSection, REPOSITORY_SECTION_PREFIX, ENVIRONMENT_SECTION_PREFIX, isSessionGroupingSection, getSessionSectionType, computeReorderSortChanges, QUICK_CHATS_SECTION_ID, isQuickChatSession, groupingHasQuickChatsSection, isAutomationSession, IInboxPlacement, inboxPlacementsEqual, sessionWorkspaceLabel, getListedSessionWorkspaceLabel, isGroupingSpecificCollapseStateId, getSessionRepository, getRepositorySectionId, getSessionGroupingSectionId, getNewSessionSources, partitionByDate, getComparisonGroupConfiguration, getSessionWorkspaceUri, ISessionLabelWorkspaces, ISessionListWorkspaces, GROUPS_SECTION_ID, WORKSPACES_SECTION_ID, getSessionInboxSectionLabel } from './sessionsListHelpers.js';
+import { NEW_SESSION_SECTION_ID, AUTOMATIONS_SECTION_ID, CUSTOMIZATIONS_SECTION_ID, PINNED_CANVAS_SECTION_PREFIX, EXTERNAL_SESSIONS_SECTION_ID, DATE_SECTION_IDS, getChatTitle, getSessionListChats, getEligibleNestedChats, getChatStatusCategory, isSummarizedNestedStatus, ISessionNestedStatusConfig, NestedStatusCategory, SessionsListNestedStatusEnabledContext, isShortcutSection, REPOSITORY_SECTION_PREFIX, ENVIRONMENT_SECTION_PREFIX, isSessionGroupingSection, getSessionListHeaderGuideColor, getSessionSectionType, computeReorderSortChanges, QUICK_CHATS_SECTION_ID, isQuickChatSession, groupingHasQuickChatsSection, isAutomationSession, IInboxPlacement, inboxPlacementsEqual, sessionWorkspaceLabel, getListedSessionWorkspaceLabel, isGroupingSpecificCollapseStateId, getSessionRepository, getRepositorySectionId, getSessionGroupingSectionId, getNewSessionSources, partitionByDate, getComparisonGroupConfiguration, getSessionWorkspaceUri, ISessionLabelWorkspaces, ISessionListWorkspaces, GROUPS_SECTION_ID, WORKSPACES_SECTION_ID, getSessionInboxSectionLabel } from './sessionsListHelpers.js';
 import { buildSessionsListModel, computeInboxPlacements, EMPTY_SESSIONS_LIST_RENDER_SNAPSHOT, filterSessionsForList, getComparisonSessions, getComparisonSortEntry, getSessionListItemId, IHeaderAliases, IPrecomputedInboxFilter, ISessionsListModelInput, ISessionsListRenderSnapshot, ISessionsListSearchContext, SHOW_MORE_FOLDERS_LABEL, sortingToMode } from './sessionsListModel.js';
 import { SESSION_SHORTCUT_SECTION_TEMPLATE_ID, SESSION_HEADER_GAP, SESSION_SHORTCUT_ROW_HEIGHT, EMPTY_GUIDE_SESSION_IDS, isOpenChat, getSessionRowStatus, INSET_ROW_GAP, DEFAULT_APPROVAL_ROW_MAX_LINES, ISessionRowConfig, SessionsTreeDelegate, withSessionsListHoverPresentation, getCreatorHoverData, SessionChatItemRenderer, SessionItemActionRunner, ISessionOnboardingTarget, SessionItemRenderer, getSessionArchiveOnboardingTargetId, getSessionOnboardingTargetId, getWorkspaceSectionOnboardingTargetId, logDefaultSettingExperimentTrigger, ISessionHeaderStatusTrigger, SessionSectionRenderer, SessionShortcutListDelegate, SessionShortcutListRenderer, SessionGroupRenderer, SessionShowMoreRenderer, SessionPlaceholderRenderer, SessionNotificationRenderer, SessionsAccessibilityProvider, getSessionSectionIcon } from './sessionsListRenderers.js';
-import { SessionListPlacement, getPlacementState, getSectionPlacement, isSamePlacement, getPlacementHeader, ISessionDropAnchor, ISessionDropDestination, SessionDropEffect, ISessionDropTargetHeader, IDraggedHeader, SessionHeaderDrop, SessionsListDragAndDrop, isDateSectionPlacement, sectorToPosition, findLastVisible } from './sessionsListDragAndDrop.js';
+import { SessionListPlacement, getPlacementState, getSectionPlacement, isSamePlacement, getPlacementHeader, ISessionDropAnchor, ISessionDropDestination, SessionDropEffect, ISessionDropTargetHeader, IDraggedHeader, SessionHeaderDrop, SessionsListDragAndDrop, isDateSectionPlacement, sectorToPosition, findLastVisible, resolveCanvasDrop } from './sessionsListDragAndDrop.js';
 import * as DOM from '../../../../../base/browser/dom.js';
 import { StandardKeyboardEvent } from '../../../../../base/browser/keyboardEvent.js';
 import { EventType as TouchEventType, GestureEvent } from '../../../../../base/browser/touch.js';
 import { IDelayedHoverOptions, IHoverWidget } from '../../../../../base/browser/ui/hover/hover.js';
-import { NotSelectableGroupId } from '../../../../../base/browser/ui/list/list.js';
+import { IListBrowserMouseEvent, NotSelectableGroupId } from '../../../../../base/browser/ui/list/list.js';
 import { IListStyles } from '../../../../../base/browser/ui/list/listWidget.js';
-import { ITreeNode, ITreeRenderer, ITreeContextMenuEvent, TreeFilterResult, TreeVisibility } from '../../../../../base/browser/ui/tree/tree.js';
-import { IFindFilter } from '../../../../../base/browser/ui/tree/abstractTree.js';
-import { groupByMap } from '../../../../../base/common/collections.js';
+import { ITreeNode, ITreeRenderer, ITreeContextMenuEvent } from '../../../../../base/browser/ui/tree/tree.js';
+import { equalSets, groupByMap } from '../../../../../base/common/collections.js';
 import { onUnexpectedError } from '../../../../../base/common/errors.js';
 import { Emitter, Event } from '../../../../../base/common/event.js';
 import { FuzzyScore } from '../../../../../base/common/filters.js';
+import { KeyCode } from '../../../../../base/common/keyCodes.js';
+import { clamp } from '../../../../../base/common/numbers.js';
 import { disposableTimeout } from '../../../../../base/common/async.js';
 import { Disposable, DisposableMap, DisposableStore, IDisposable, isDisposable, MutableDisposable, toDisposable } from '../../../../../base/common/lifecycle.js';
-import { constObservable, IObservable, IReader, ITransaction, autorun, derived, observableFromEvent, observableSignal, observableSignalFromEvent, observableValue, runOnChange, transaction } from '../../../../../base/common/observable.js';
+import { constObservable, IObservable, IReader, ITransaction, autorun, derived, derivedOpts, observableFromEvent, observableSignal, observableSignalFromEvent, observableValue, runOnChange, transaction } from '../../../../../base/common/observable.js';
 import { hasKey } from '../../../../../base/common/types.js';
 import { distinct } from '../../../../../base/common/arrays.js';
 import { ResourceMap } from '../../../../../base/common/map.js';
@@ -48,13 +51,11 @@ import { IContextMenuService, IContextViewService } from '../../../../../platfor
 import { IInstantiationService } from '../../../../../platform/instantiation/common/instantiation.js';
 import { IKeybindingService } from '../../../../../platform/keybinding/common/keybinding.js';
 import { ResultKind } from '../../../../../platform/keybinding/common/keybindingResolver.js';
-import { getGitHubRepositoryId, parseGitHubPullRequestUrl } from '../../../../../platform/github/common/githubUrls.js';
 import { ServiceCollection } from '../../../../../platform/instantiation/common/serviceCollection.js';
 import { WorkbenchList, WorkbenchObjectTree } from '../../../../../platform/list/browser/listService.js';
-import { IStyleOverride, defaultFindWidgetStyles, getButtonStyles } from '../../../../../platform/theme/browser/defaultStyles.js';
+import { IStyleOverride, getButtonStyles } from '../../../../../platform/theme/browser/defaultStyles.js';
 import { IThemeService } from '../../../../../platform/theme/common/themeService.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../../platform/storage/common/storage.js';
-import { IWorkbenchContribution } from '../../../../common/contributions.js';
 import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { observableConfigValue } from '../../../../../platform/observable/common/platformObservableUtils.js';
 import { ITelemetryService } from '../../../../../platform/telemetry/common/telemetry.js';
@@ -68,7 +69,7 @@ import { ISessionsListPresentation } from '../sessionsListPresentation.js';
 import { ISideChatPlacementService } from '../sideChatPlacement.js';
 import { ILabelService } from '../../../../../platform/label/common/label.js';
 import { ChatSessionArchiveActionWordingSettingId, getChatSessionArchivedSectionLabel, getChatSessionArchiveActionWording } from '../../../../../platform/chat/common/sessionArchiveActions.js';
-import { getChatCapabilities, getGitHubPullRequestRefs, getGitHubRepositoryOfUrl, GITHUB_REMOTE_FILE_SCHEME, IChat, isActiveSessionStatus, ISession, SessionArtifactKind, SessionStatus } from '../../../../services/sessions/common/session.js';
+import { getChatCapabilities, GITHUB_REMOTE_FILE_SCHEME, IChat, isActiveSessionStatus, ISession, SessionStatus } from '../../../../services/sessions/common/session.js';
 import { AgentSessionApprovalModel } from '../../../chat/browser/agentSessions/agentSessionApprovalModel.js';
 import { IVoicePlaybackService } from '../../../chat/common/voicePlaybackService.js';
 import { ChatContextKeys } from '../../../chat/common/actions/chatContextKeys.js';
@@ -88,7 +89,6 @@ import { ISessionsNavigationService } from '../sessionsNavigationService.js';
 import { ISessionListModelChangeEvent, ISessionsListModelService, SessionListModelChangeKind, SessionSortEntry } from '../sessionsListModelService.js';
 import { getSessionGroupIdOfSection, getSessionGroupSectionId, ISessionGroup, ISessionGroupAppearance, ISessionGroupsService } from '../sessionGroupsService.js';
 import { IRecentSessionWorkspace, ISessionWorkspacesService } from '../../../../services/sessions/common/sessionWorkspaces.js';
-import { getSessionWorkspaceCssColor } from '../../../../services/sessions/common/sessionWorkspaceAppearance.js';
 import { EDIT_SESSION_GROUP_COMMAND_ID, EDIT_SESSION_WORKSPACE_COMMAND_ID, INewSessionGroupOptions, NEW_SESSION_GROUP_COMMAND_ID, SESSION_WORKSPACE_EDITOR_WHEN } from '../workspaceEditor/sessionWorkspaceEditorCommands.js';
 import { ISessionSectionOrderService } from '../../../../services/sessions/browser/sessionSectionOrderService.js';
 import { IWorkbenchAssignmentService } from '../../../../services/assignment/common/assignmentService.js';
@@ -109,6 +109,7 @@ import { IChatScheduledRequest } from '../../../chat/common/model/chatViewModel.
 import { ChatAutomationsEnabledContext } from '../../../chat/common/automations/automationsEnabled.js';
 import { AICustomizationManagementEditorInput } from '../../../chat/browser/aiCustomization/aiCustomizationManagementEditorInput.js';
 import { IAutomationService } from '../../../chat/common/automations/automationService.js';
+import { IEditorGroupsService } from '../../../../services/editor/common/editorGroupsService.js';
 import { IEditorService } from '../../../../services/editor/common/editorService.js';
 import { ICustomViewService } from '../customView.js';
 import { IOpenAICustomizationsCommandOptions, OPEN_AI_CUSTOMIZATIONS_COMMAND_ID } from '../customizationsConstants.js';
@@ -130,6 +131,10 @@ import { Radio } from '../../../../../base/browser/ui/radio/radio.js';
 const $ = DOM.$;
 
 const SESSION_SECTION_FOCUS_FROM_POINTER_CLASS = 'session-section-focus-from-pointer';
+
+const TREE_INDENT_SETTING = 'workbench.tree.indent';
+/** The default of `workbench.tree.indent`, at which the list's hierarchy steps keep their designed sizes. */
+const DEFAULT_TREE_INDENT = 8;
 
 /** The commands whose keybindings a group's context menu shows for its actions, see {@link NEW_SESSION_IN_FOCUSED_GROUP_COMMAND_ID}. */
 const groupActionShortcuts: ReadonlyMap<string, string> = new Map([
@@ -182,122 +187,6 @@ function joinContextMenuGroups(groups: readonly (readonly [string, readonly IAct
 	return Separator.join(...[...merged].sort(([a], [b]) => rank(a) - rank(b) || a.localeCompare(b)).map(([, actions]) => actions));
 }
 
-/** The pull requests of a session, as `#number` followed by the title when it is known. */
-function getSessionPullRequestSearchTexts(session: ISession): string[] {
-	// Pull request numbers are only unique within a repository.
-	const pullRequests = new Map<string, { readonly number: number; readonly title: string | undefined }>();
-	const add = (owner: string, repo: string, number: number, title: string | undefined) => {
-		const key = `${owner}/${repo}#${number}`.toLowerCase();
-		pullRequests.set(key, { number, title: pullRequests.get(key)?.title ?? title });
-	};
-	for (const folder of session.workspace.get()?.folders ?? []) {
-		for (const pullRequest of getGitHubPullRequestRefs(folder.gitRepository?.gitHubInfo.get())) {
-			add(pullRequest.owner, pullRequest.repo, pullRequest.number, pullRequest.title);
-		}
-	}
-	for (const artifact of session.artifacts?.get() ?? []) {
-		const pullRequest = artifact.kind === SessionArtifactKind.PullRequest && artifact.isGitHub !== false && artifact.link
-			? parseGitHubPullRequestUrl(artifact.link.toString(true))
-			: undefined;
-		if (pullRequest) {
-			add(pullRequest.owner, pullRequest.repo, pullRequest.number, undefined);
-		}
-	}
-	return [...pullRequests.values()].map(({ number, title }) => title ? `#${number} ${title}` : `#${number}`);
-}
-
-/**
- * Filters the Sessions list by its search. A session shows when its title, the titles of its chats, or its other text
- * (see {@link ISessionSearchDocument}) contain each word of the query, and its chats show when their title contains
- * one of them. Sections and groups show while they contain a session or chat that shows.
- */
-class SessionsListSearchFilter implements IFindFilter<SessionListItem> {
-
-	private query = SessionsListSearchQuery.empty;
-	/** The match of each session and standalone chat that the current query has matched, or `null` for a mismatch. */
-	private readonly matches = new Map<ISession | ISessionChatItem | IPendingSessionItem, ISessionSearchMatch | null>();
-
-	constructor(
-		private readonly getDocument: (session: ISession) => ISessionSearchDocument,
-	) { }
-
-	set pattern(pattern: string) {
-		this.query = new SessionsListSearchQuery(pattern);
-		this.matches.clear();
-	}
-
-	get isSearching(): boolean {
-		return !this.query.isEmpty;
-	}
-
-	get wordCount(): number {
-		return this.query.words.length;
-	}
-
-	/** Forgets the matches of the current query, as the text of sessions may have changed since. */
-	invalidate(): void {
-		this.matches.clear();
-	}
-
-	/** Matches a session using an explicit document factory and caches the result for the subsequent tree filter pass. */
-	getMatchForSession(session: ISession, getDocument: () => ISessionSearchDocument): ISessionSearchMatch | undefined {
-		if (this.query.isEmpty) {
-			return undefined;
-		}
-		let match = this.matches.get(session);
-		if (match === undefined) {
-			match = matchSessionSearch(this.query, getDocument()) ?? null;
-			this.matches.set(session, match);
-		}
-		return match ?? undefined;
-	}
-
-	/** How a session or a standalone chat matches the search, or `undefined` when it does not or there is none. */
-	getMatch(element: ISession | ISessionChatItem | IPendingSessionItem): ISessionSearchMatch | undefined {
-		if (this.query.isEmpty) {
-			return undefined;
-		}
-		let match = this.matches.get(element);
-		if (match === undefined) {
-			let document: ISessionSearchDocument;
-			if (isPendingSessionItem(element)) {
-				document = {
-					title: element.title,
-					chatTitles: [element.description],
-					fields: element.folderUri ? [{ kind: 'folder', text: element.folderUri.path }] : [],
-				};
-			} else if (isSessionChatItem(element)) {
-				// A done chat listed on its own row matches by its own title and its session's location only.
-				const sessionDocument = this.getDocument(element.session);
-				document = { title: getChatTitle(element.chat), chatTitles: [], fields: sessionDocument.fields.filter(field => field.kind === 'folder' || field.kind === 'repository') };
-			} else {
-				document = this.getDocument(element);
-			}
-			match = matchSessionSearch(this.query, document) ?? null;
-			this.matches.set(element, match);
-		}
-		return match ?? undefined;
-	}
-
-	filter(element: SessionListItem): TreeFilterResult<FuzzyScore> {
-		if (this.query.isEmpty) {
-			return TreeVisibility.Visible;
-		}
-		if (isSessionChatItem(element) && !element.standalone) {
-			if (!this.getMatch(element.session)) {
-				return TreeVisibility.Hidden;
-			}
-			const titleMatches = findSearchWords(this.query.words, getChatTitle(element.chat));
-			return titleMatches.length > 0 ? { data: toSearchFilterData(titleMatches), visibility: TreeVisibility.Visible } : TreeVisibility.Hidden;
-		}
-		if (isSessionItem(element) || isSessionChatItem(element) || isPendingSessionItem(element)) {
-			const match = this.getMatch(element);
-			return match ? { data: toSearchFilterData(match.titleMatches), visibility: TreeVisibility.Visible } : TreeVisibility.Hidden;
-		}
-		return isSessionSection(element) || isSessionGroupItem(element) ? TreeVisibility.Recurse : TreeVisibility.Hidden;
-	}
-}
-
 //#endregion
 
 //#region Sessions List Control
@@ -322,7 +211,6 @@ interface ISessionsListControlOptions {
 	 */
 	readonly separateGroupsAndWorkspaces?: () => boolean;
 	readonly showNavigationShortcuts?: () => boolean;
-	readonly showCustomizations?: () => boolean;
 	readonly customizationsCount?: IObservable<number>;
 	readonly customizationMigrationsAvailable?: IObservable<boolean>;
 	/** Describes why the Customizations navigation entry shows a badge, if it does. */
@@ -556,6 +444,13 @@ interface IWorkspaceKeyInventory {
 	readonly workspacesByRow: ReadonlyMap<string, IRecentSessionWorkspace>;
 }
 
+/** The sessions and chats that own a pull request with failing CI, as nested status shows them. */
+interface INestedFailingCI {
+	readonly sessionIds: ReadonlySet<string>;
+	readonly mainChatSessionIds: ReadonlySet<string>;
+	readonly failingCIChatResources: ReadonlySet<string>;
+}
+
 /**
  * The preset colors of session groups and sections, which the Group editor also offers. The other ANSI colors only name
  * a color a group already has, for example from before the presets.
@@ -567,8 +462,6 @@ function getSessionGroupColors(): Pick<IAppearanceMenuOptions, 'palette' | 'othe
 export class SessionsList extends Disposable implements ISessionsList {
 	private readonly archiveDemand = this._register(new MutableDisposable());
 
-	private static readonly SECTION_COLLAPSE_STATE_KEY = 'sessionsListControl.sectionCollapseState';
-	private static readonly SESSION_COLLAPSE_STATE_KEY = 'sessionsListControl.sessionCollapseState';
 	private static readonly EXCLUDED_TYPES_KEY = 'sessionsListControl.excludedSessionTypes';
 	private static readonly EXCLUDED_STATUSES_KEY = 'sessionsListControl.excludedStatuses';
 	private static readonly EXCLUDE_ARCHIVED_KEY = 'sessionsListControl.excludeArchived';
@@ -576,13 +469,6 @@ export class SessionsList extends Disposable implements ISessionsList {
 	private static readonly SHOW_EMPTY_GROUPS_KEY = 'sessionsListControl.showEmptyGroups';
 	private static readonly WORKSPACE_GROUP_CAPPED_KEY = 'sessionsListControl.workspaceGroupCapped';
 	private static readonly INBOX_AUTO_ADVANCE_EXPLAINED_KEY = 'sessionsListControl.inboxAutoAdvanceExplained';
-	/**
-	 * The user's last show more/show less choice per capped workspace section and
-	 * custom group: `true` lists every session, `false` caps the section.
-	 */
-	private static readonly SESSION_GROUP_EXPANSION_STATE_KEY = 'sessionsListControl.sessionGroupExpansionState';
-	/** Set once {@link SessionsList.migrateCloudSandboxRepositorySections} has run. */
-	private static readonly CLOUD_SANDBOX_REPOSITORY_SECTIONS_MIGRATED_KEY = 'sessionsListControl.cloudSandboxRepositorySectionsMigrated';
 	private static readonly DEFAULT_SESSION_GROUP_LIMIT = 5;
 
 	/**
@@ -610,6 +496,9 @@ export class SessionsList extends Disposable implements ISessionsList {
 	private sessions: ISession[] = [];
 	private readonly pendingListUpdate = this._register(new MutableDisposable());
 	private refreshPending = false;
+	/** Whether the scheduled update only follows changes of session data; see {@link updateList}. */
+	private scheduledUpdateKeepsRows = false;
+	private readonly renderedRows: SessionsListRenderedRows;
 	private readonly sessionChatsObserver = this._register(new MutableDisposable());
 	/** Whether side chats show in the side pane, which the list then does not list below their sessions. */
 	private readonly _hideSideChats: IObservable<boolean>;
@@ -631,7 +520,7 @@ export class SessionsList extends Disposable implements ISessionsList {
 	/** Whether the focused nested chat can move up or down through its provider, for the Move Up and Move Down keybindings. */
 	private readonly focusedChatCanMoveUpContext: IContextKey<boolean>;
 	private readonly focusedChatCanMoveDownContext: IContextKey<boolean>;
-	private readonly collapsedSessionResources: Set<string>;
+	private readonly stateStorage: SessionsListStateStorage;
 	/** Immutable snapshot of render-derived state from the last {@link update}. */
 	private _renderSnapshot: ISessionsListRenderSnapshot = EMPTY_SESSIONS_LIST_RENDER_SNAPSHOT;
 	/**
@@ -710,21 +599,8 @@ export class SessionsList extends Disposable implements ISessionsList {
 	private readonly sessionGroupLimit = observableValue<number>(this, SessionsList.DEFAULT_SESSION_GROUP_LIMIT);
 	private expandedMoreFolders = false;
 	private openWindowSourceFolder: URI | undefined;
-	/** Whether the search is open with a query that has words to search for. */
-	private hasFindPattern = false;
 	private suspendCollapseStatePersistence = false;
-	private readonly findOpen = observableValue(this, false);
-	private readonly searchFilter: SessionsListSearchFilter;
-	private readonly findController: SessionsListFindController<SessionListItem | null>;
-	/**
-	 * While searching, the collapse state of the rows from before the search expanded them. A search expands the rows
-	 * that hold its results without persisting that, and restores this state once it ends.
-	 */
-	private searchCollapseSnapshot: Map<string, boolean> | undefined;
-	/** Whether the next {@link update} expands the rows for a search that just started. */
-	private expandForSearch = false;
-	/** The collapse state that the next {@link update} restores, as a search just ended. */
-	private collapseStateToRestore: Map<string, boolean> | undefined;
+	private readonly findController: SessionsListFindController;
 
 	/** The group whose header is currently showing its inline name editor. */
 	private _editingGroupId: string | undefined;
@@ -742,8 +618,7 @@ export class SessionsList extends Disposable implements ISessionsList {
 	readonly onDidOpenSession = this._onDidOpenSession.event;
 	private readonly _onDidActivateNewSession = this._register(new Emitter<void>());
 
-	private readonly _onDidChangeFindOpenState = this._register(new Emitter<boolean>());
-	readonly onDidChangeFindOpenState: Event<boolean> = this._onDidChangeFindOpenState.event;
+	readonly onDidChangeFindOpenState: Event<boolean>;
 
 	get element(): HTMLElement { return this.listContainer; }
 	get scrollTop(): number { return this.tree.scrollTop; }
@@ -779,7 +654,7 @@ export class SessionsList extends Disposable implements ISessionsList {
 		if (!nestedStatus?.enabled.get()) {
 			return;
 		}
-		const visibleChats = this.hasFindPattern && this.tree.hasElement(session)
+		const visibleChats = this.findController.isSearching && this.tree.hasElement(session)
 			? new Set(this.tree.getNode(session).children.flatMap(child =>
 				child.visible && child.element && isSessionChatItem(child.element) ? [child.element.chat.resource.toString()] : []))
 			: undefined;
@@ -952,9 +827,6 @@ export class SessionsList extends Disposable implements ISessionsList {
 	}
 
 	showFocusedItemHover(): void {
-		if (!this.nestedStatus?.enabled.get()) {
-			return;
-		}
 		const element = this.tree.getFocus()[0];
 		const entries = element && this._rowHoverFactories.get(element);
 		const entry = entries?.[entries.length - 1];
@@ -1037,6 +909,7 @@ export class SessionsList extends Disposable implements ISessionsList {
 		@ISessionAttentionService private readonly sessionAttentionService: ISessionAttentionService,
 		@ISessionInboxDecisionsService private readonly sessionInboxDecisionsService: ISessionInboxDecisionsService,
 		@IEditorService editorService: IEditorService,
+		@IEditorGroupsService editorGroupsService: IEditorGroupsService,
 		@ITelemetryService private readonly telemetryService: ITelemetryService,
 		@IAccessibilityService private readonly accessibilityService: IAccessibilityService,
 		@IChatEntitlementService private readonly chatEntitlementService: IChatEntitlementService,
@@ -1077,13 +950,13 @@ export class SessionsList extends Disposable implements ISessionsList {
 		this._excludeArchivedIsDefault = storedExcludeArchived === undefined;
 		this._excludeArchived = storedExcludeArchived ?? this.excludesArchivedByDefault();
 		this.workspaceGroupCapped = this.storageService.getBoolean(SessionsList.WORKSPACE_GROUP_CAPPED_KEY, StorageScope.PROFILE, true);
-		this.collapsedSessionResources = this.loadCollapsedSessionResources();
+		this.stateStorage = new SessionsListStateStorage(this.storageService, sectionId => this._renderSnapshot.headerAliases.get(sectionId)?.state ?? []);
 		this.resettableStates = [
 			this.filters,
 			// `undefined` follows the archived filter's default setting.
 			resettableValue(() => this._excludeArchivedIsDefault ? undefined : this._excludeArchived, exclude => this.applyExcludeArchived(exclude), undefined),
 			resettableValue(() => this.workspaceGroupCapped, capped => this.applyWorkspaceGroupCapped(capped), true),
-			resettableValue(() => this.loadSessionGroupExpansion(), state => this.storeSessionGroupExpansion(state), new Map()),
+			resettableValue(() => this.stateStorage.loadSessionGroupExpansion(), state => this.stateStorage.storeSessionGroupExpansion(state), new Map()),
 			resettableValue(() => this.expandedMoreFolders, expanded => { this.expandedMoreFolders = expanded; }, false),
 		];
 
@@ -1157,14 +1030,27 @@ export class SessionsList extends Disposable implements ISessionsList {
 			if (e.affectsConfiguration(SESSIONS_LIST_SHOW_EMPTY_DEFAULT_GROUPS_SETTING) || e.affectsConfiguration(SESSIONS_LIST_GROUP_EXTERNAL_SESSIONS_SETTING) || e.affectsConfiguration(SESSIONS_LIST_INBOX_PRIORITY_ORDER_SETTING) || e.affectsConfiguration(SESSIONS_LIST_INBOX_TABS_SETTING) || e.affectsConfiguration(ChatSessionArchiveActionWordingSettingId)) {
 				this.update();
 			}
-			if (e.affectsConfiguration(SESSIONS_LIST_INDENT_ITEMS_SETTING)) {
+			if (e.affectsConfiguration(SESSIONS_LIST_INDENT_ITEMS_SETTING) || e.affectsConfiguration(TREE_INDENT_SETTING)) {
 				this.updateIndentItems();
 			}
 			if (e.affectsConfiguration(SESSIONS_LIST_CANVASES_SECTION_SETTING)) {
 				this.update();
 			}
 		}));
-		this.searchFilter = new SessionsListSearchFilter(session => this.getSessionSearchDocument(session));
+		const searchFilter = this.instantiationService.createInstance(SessionsListSearchFilter, {
+			getContext: () => this._renderSnapshot,
+			getChats: this.getRenderedSessionListChats.bind(this),
+			getComparisonAttemptLabel: this.getComparisonAttemptLabel.bind(this),
+			getGroupId: (session, context) => {
+				const group = this.getRenderedSessionGroup(session);
+				if (group || session.isArchived.get() || this.isSessionPinned(session)) {
+					return group?.id;
+				}
+				const [sectionId] = this.getUngroupedSectionIds(session, context);
+				return sectionId === undefined ? undefined : this.getSectionParentId(sectionId);
+			},
+			getSectionParentId: this.getSectionParentId.bind(this),
+		});
 		const highPriorityEnabled = observableConfigValue(SESSIONS_LIST_INBOX_HIGH_PRIORITY_SETTING, true, this.configurationService);
 		this._inboxHighPriorityIds = derived(this, reader => this._inboxMode.read(reader) && highPriorityEnabled.read(reader)
 			? this._sessionsListModelService.highPrioritySessionIds.read(reader) : undefined);
@@ -1191,7 +1077,11 @@ export class SessionsList extends Disposable implements ISessionsList {
 			return getEligibleNestedChats(session, reader, this._hideSideChats.read(reader), chat =>
 				[...this.pendingSessionMoves.values()].some(move => isEqual(move.chat.resource, chat.resource)));
 		};
-		const nestedCI = derived(this, reader => {
+		// Every change of sessions computes these again, so only a change of their contents may make each row read its status again
+		const nestedCI = derivedOpts<INestedFailingCI>({
+			owner: this,
+			equalsFn: (a, b) => equalSets(a.sessionIds, b.sessionIds) && equalSets(a.mainChatSessionIds, b.mainChatSessionIds) && equalSets(a.failingCIChatResources, b.failingCIChatResources),
+		}, reader => {
 			const sessionIds = new Set<string>();
 			const mainChatSessionIds = new Set<string>();
 			const failingCIChatResources = new Set<string>();
@@ -1263,7 +1153,7 @@ export class SessionsList extends Disposable implements ISessionsList {
 			collapsedSessionIds: this.collapsedSessionIds,
 			isWorkspaceScoped: () => this.appliesScopeBarPick() && this.filters.hasInboxWorkspaceScope,
 			isRenderedInCustomGroup: s => this.isRenderedInCustomGroup(s),
-			isRenderedInExternalSection: s => this.isRenderedInExternalSection(s),
+			isRenderedInExternalSection: (s, reader) => this.isRenderedInExternalSection(s, reader),
 			getEnvironmentBadgeLabel: s => this.getEnvironmentBadgeLabel(s),
 			getComparisonAttemptLabel: (s, chat) => this.getComparisonAttemptLabel(s, chat),
 			externalApplicationBadgeMode: observableConfigValue(SESSIONS_LIST_EXTERNAL_APPLICATION_BADGE_SETTING, ExternalSessionApplicationBadgeMode.Off, this.configurationService),
@@ -1273,7 +1163,7 @@ export class SessionsList extends Disposable implements ISessionsList {
 			getTriageDescription: (session, reader) => this.getInboxDescription(session, reader),
 			getInboxReason: (session, reader) => this.getInboxDecisionReason(session, reader),
 			isDecidedNeedsYou: (session, reader) => !!this.sessionInboxDecisionsService.decisions.read(reader).get(session.sessionId)?.needsYou,
-			getSearchHint: (element, shownTexts) => this.getSearchHint(element, shownTexts),
+			getSearchHint: (element, shownTexts) => searchFilter.getSearchHint(this.tree, element, shownTexts),
 			scheduledSessionResources: this.options.scheduledSessionResources,
 			scheduledRequests: this.options.scheduledRequests,
 		};
@@ -1341,7 +1231,7 @@ export class SessionsList extends Disposable implements ISessionsList {
 				if (this.options.sorting() === SessionsSorting.Updated) {
 					this.nestedSessionOrderUpdate.value = DOM.scheduleAtNextAnimationFrame(DOM.getWindow(this.listContainer), () => {
 						if (this.visible) {
-							this.update();
+							this.updateList(true);
 						} else {
 							this.changedWhileHidden = true;
 						}
@@ -1448,6 +1338,9 @@ export class SessionsList extends Disposable implements ISessionsList {
 		});
 		this._delegate = delegate;
 
+		const isLocalGroup = (groupId: number) => editorGroupsService.getGroup(groupId)?.windowId === DOM.getWindowId(DOM.getWindow(this.listContainer));
+		const getCanvasDrop = (target: SessionListItem | undefined) => resolveCanvasDrop(target, this.options.pinnedCanvases, isLocalGroup, () => this.expandCanvasesSection());
+
 		this.options.navigationContainer?.classList.add('empty');
 		this.navigationList = this.options.navigationContainer
 			? this._register(instantiationService.createInstance(
@@ -1457,7 +1350,7 @@ export class SessionsList extends Disposable implements ISessionsList {
 				new SessionShortcutListDelegate(),
 				[new SessionShortcutListRenderer(shortcutSectionRenderer)],
 				{
-					accessibilityProvider: new SessionsAccessibilityProvider(rowConfig, shortcutSectionRenderer.automationStatus, {
+					accessibilityProvider: instantiationService.createInstance(SessionsAccessibilityProvider, rowConfig, shortcutSectionRenderer.automationStatus, {
 						widgetAriaLabel: localize('sessionsNavigation', "Sessions Navigation"),
 						customizationsCount,
 						customizationMigrationsAvailable,
@@ -1469,6 +1362,12 @@ export class SessionsList extends Disposable implements ISessionsList {
 					},
 					multipleSelectionSupport: false,
 					openOnSingleClick: true,
+					dnd: {
+						getDragURI: () => null,
+						onDragOver: (_, target) => getCanvasDrop(target)?.reaction ?? false,
+						drop: (_, target) => getCanvasDrop(target)?.run(),
+						dispose: () => { },
+					},
 					overrideStyles: this.options.overrideStyles,
 				},
 			))
@@ -1513,7 +1412,12 @@ export class SessionsList extends Disposable implements ISessionsList {
 			this._register(runOnChange(this.options.inboxScopeBar, () => this.update()));
 		}
 
-		const indentGuides = new SessionsListIndentGuides<SessionListItem>(element => this.getRowIndent(element), () => this.tree, element => this.getHeaderGuideColor(element));
+		const indentGuides = new SessionsListIndentGuides<SessionListItem>(
+			element => this.getRowIndent(element),
+			() => this.tree,
+			element => this.getHeaderGuideColor(element),
+			element => isSessionSection(element) || (isSessionGroupItem(element) && element.comparison === undefined),
+		);
 		this.tree = treeDisposables.add(treeInstantiationService.createInstance(
 			WorkbenchObjectTree<SessionListItem, FuzzyScore>,
 			'SessionsListTree',
@@ -1536,13 +1440,14 @@ export class SessionsList extends Disposable implements ISessionsList {
 				new PendingSessionRenderer(instantiationService, (item, anchor) => this.showPendingSessionContextMenu(item, anchor), error => this.notificationService.error(error)),
 			].map((renderer: ITreeRenderer<SessionListItem, FuzzyScore, unknown>) => indentGuides.wrapRenderer(renderer)),
 			{
-				accessibilityProvider: new SessionsAccessibilityProvider(rowConfig, sectionRenderer.automationStatus, {
+				accessibilityProvider: instantiationService.createInstance(SessionsAccessibilityProvider, rowConfig, sectionRenderer.automationStatus, {
 					widgetAriaLabel: localize('sessionsPrimaryList', "Sessions"),
 					getChatHarnessLabel: (session, chat, reader) => getDistinctChatHarnessLabel(session, chat, this._sessionsProvidersService, reader),
 					showUnreadInCollapsedSections,
 					sessionsWithFailingCI,
 				}),
 				dnd: this._register(new SessionsListDragAndDrop({
+					getCanvasDrop,
 					getRowPlacement: session => this.getRowPlacement(session),
 					getVisibleChatRows: session => this.getVisibleChatRows(session),
 					getDateSections: () => this.getDateSections(),
@@ -1613,7 +1518,7 @@ export class SessionsList extends Disposable implements ISessionsList {
 				expandOnlyOnTwistieClick: element => isSessionItem(element) || (isSessionGroupItem(element) && element.comparison !== undefined),
 				// The list's own find widget searches with `searchFilter` instead of fuzzy matching row labels.
 				findWidgetEnabled: false,
-				filter: this.searchFilter,
+				filter: searchFilter,
 				keyboardNavigationLabelProvider: {
 					getKeyboardNavigationLabel: (element: SessionListItem) => {
 						if (isPendingSessionItem(element)) {
@@ -1649,9 +1554,11 @@ export class SessionsList extends Disposable implements ISessionsList {
 				},
 			}
 		));
+		this.renderedRows = new SessionsListRenderedRows(this.tree, getSessionListItemId);
 		// Collapsing a row, or diffing children, changes the row below a row without rendering it again.
 		treeDisposables.add(this.tree.onDidChangeModel(() => indentGuides.refresh()));
 		treeDisposables.add(this.tree.onDidChangeCollapseState(() => indentGuides.refresh()));
+		treeDisposables.add(this.tree.onDidChangeSelection(() => indentGuides.refreshSelection()));
 		// Changing the tree's indent guide options draws the guides again without rendering their rows.
 		treeDisposables.add(this.tree.onDidUpdateOptions(() => indentGuides.refresh()));
 		// Whether a group's custom color is readable depends on the theme.
@@ -1684,6 +1591,30 @@ export class SessionsList extends Disposable implements ISessionsList {
 				noteTreeGesture(elementOfTarget(event.initialTarget), false), true));
 			treeDisposables.add(DOM.addDisposableListener(this.tree.getHTMLElement(), DOM.EventType.CLICK, clearTreeGesture));
 		}
+		// Temporary Sessions-only opt-out until lists have a shared selection policy (#352974).
+		const keepSelectionOnBlankPointer = (event: IListBrowserMouseEvent, target: EventTarget | null | undefined) => {
+			if (!(DOM.isHTMLElement(target) || DOM.isSVGElement(target)) || !target.closest('.monaco-list-row')) {
+				event.isHandledByList = true;
+			}
+		};
+		treeDisposables.add(DOM.addDisposableListener(this.tree.getHTMLElement(), DOM.EventType.CLICK, (event: MouseEvent) => keepSelectionOnBlankPointer(event, event.target), true));
+		treeDisposables.add(DOM.addDisposableListener(this.tree.getHTMLElement(), DOM.EventType.AUXCLICK, (event: MouseEvent) => {
+			if (event.button === 1) {
+				keepSelectionOnBlankPointer(event, event.target);
+			}
+		}, true));
+		treeDisposables.add(DOM.addDisposableListener(this.tree.getHTMLElement(), TouchEventType.Tap, (event: GestureEvent) => keepSelectionOnBlankPointer(event, event.initialTarget), true));
+		treeDisposables.add(DOM.addDisposableListener(this.tree.getHTMLElement(), DOM.EventType.KEY_DOWN, (event: KeyboardEvent) => {
+			const keyboardEvent = new StandardKeyboardEvent(event);
+			if (event.isComposing || !keyboardEvent.equals(KeyCode.Escape) || !this.tree.getSelection().length) {
+				return;
+			}
+			const resolved = this.keybindingService.softDispatch(keyboardEvent, keyboardEvent.target);
+			if (resolved.kind === ResultKind.KbFound && resolved.commandId === 'list.clear') {
+				DOM.EventHelper.stop(event, true);
+				this._sessionsNavigationService.focusActiveSession();
+			}
+		}, true));
 		treeDisposables.add(DOM.addDisposableListener(this.tree.getHTMLElement(), DOM.EventType.KEY_DOWN, (event: KeyboardEvent) => {
 			if (!this.isInboxLayout() || event.isComposing || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey
 				|| (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') || !DOM.isHTMLElement(event.target)) {
@@ -1703,34 +1634,30 @@ export class SessionsList extends Disposable implements ISessionsList {
 		}, true));
 		this.selectedSessions = observableFromEvent(this, this.tree.onDidChangeSelection,
 			() => this.tree.getSelection().filter((item): item is ISession => !!item && isSessionItem(item)));
-		const list = this;
-		this.findController = this._register(new class extends SessionsListFindController<SessionListItem | null> {
-			protected override applyPattern(): void {
-				list.withProgrammaticCollapseChange(() => super.applyPattern());
-			}
-		}(this.tree, this.searchFilter, this.contextViewService, {
-			isSearching: () => this.searchFilter.isSearching,
-			// Showing no chats of a session that has some makes its row stand for the whole session.
-			didFilter: () => this.syncCollapsedSessionIds(),
-			getResults: () => this.getSearchResults(),
-			renderInlineMessage: message => {
-				const inline = isPhone();
-				const text = inline ? message : '';
-				// Don't announce the same empty state again when the tree refreshes.
-				if (searchMessage.textContent !== text) {
-					searchMessage.textContent = text;
-				}
-				return inline;
-			},
-		}, {
+		this.findController = this._register(this.instantiationService.createInstance(SessionsListFindController, this.tree, searchFilter, {
 			findWidgetContainer: this.options.findWidgetContainer,
-			styles: defaultFindWidgetStyles,
+			searchMessage,
+			isPhone,
+			onDidOpenSession: this.onDidOpenSession,
+			filterAffectsModel: () => this.isInboxLayout() || this.sessionComparisonService.comparisons.get().some(comparison => comparison.originatingChatResource),
+			update: () => this.update(),
+			withProgrammaticCollapseChange: this.withProgrammaticCollapseChange.bind(this),
+			didFilter: () => this.syncCollapsedSessionIds(),
 		}));
+		const searchOpenContext = SessionsListSearchOpenContext.bindTo(listContextKeyService);
+		this.onDidChangeFindOpenState = this.findController.onDidChangeOpenState;
+		this._register(this.onDidChangeFindOpenState(open => searchOpenContext.set(open)));
 		const focusedChatItemContext = SessionsListFocusedChatItemContext.bindTo(listContextKeyService);
 		const focusedGroupContext = SessionsListFocusedGroupContext.bindTo(listContextKeyService);
 		this.focusedChatCanMoveUpContext = SessionChatItemCanMoveUpContext.bindTo(listContextKeyService);
 		this.focusedChatCanMoveDownContext = SessionChatItemCanMoveDownContext.bindTo(listContextKeyService);
 		this.tree.updateOptions({ indent: 0, defaultIndent: 0, expandOnDoubleClick: false });
+		// Row CSS owns the hierarchy indent, including `workbench.tree.indent`. Keep the tree from also padding twisties away from their titles.
+		treeDisposables.add(this.tree.onDidUpdateOptions(options => {
+			if (options.indent !== 0) {
+				this.tree.updateOptions({ indent: 0 });
+			}
+		}));
 		this.stickyShowMoreContainer = DOM.append(this.listContainer, $('.sessions-list-sticky-show-more'));
 		this.stickyShowMoreContainer.hidden = true;
 		this.stickyShowMoreButton = this._register(new Button(this.stickyShowMoreContainer, getButtonStyles({
@@ -1971,13 +1898,13 @@ export class SessionsList extends Disposable implements ISessionsList {
 				this.invalidateNestedStatusHeights(e.node);
 				this._groupRenderer.updateCollapseState(element, e.node.collapsed);
 				if (this.persistsCollapseState()) {
-					this.saveSectionCollapseState(getSessionGroupSectionId(element.group.id), e.node.collapsed);
+					this.stateStorage.saveSectionCollapseState(getSessionGroupSectionId(element.group.id), e.node.collapsed);
 				}
 			} else if (element && isSessionSection(element)) {
 				this.invalidateNestedStatusHeights(e.node);
 				sectionRenderer.updateCollapseState(element, e.node.collapsible, e.node.collapsed);
 				if (this.persistsCollapseState()) {
-					this.saveSectionCollapseState(element.collapseStateId ?? element.id, e.node.collapsed);
+					this.stateStorage.saveSectionCollapseState(element.collapseStateId ?? element.id, e.node.collapsed);
 				}
 				if (element.id === 'archived') {
 					this.updateArchiveDemand();
@@ -1992,56 +1919,11 @@ export class SessionsList extends Disposable implements ISessionsList {
 					this.syncCollapsedSessionIds(tx);
 				});
 				if (this.persistsCollapseState()) {
-					this.saveSessionCollapseState(element, e.node.collapsed);
+					this.stateStorage.saveSessionCollapseState(element.resource, e.node.collapsed);
 				}
 			}
 			this.updateStickyShowMore();
 		}));
-
-		const updateFindPatternState = (hasFindPattern: boolean) => {
-			if (hasFindPattern !== this.hasFindPattern) {
-				this.hasFindPattern = hasFindPattern;
-				if (hasFindPattern) {
-					this.searchCollapseSnapshot = this.captureCollapseState();
-					this.expandForSearch = true;
-				} else {
-					this.collapseStateToRestore = this.searchCollapseSnapshot;
-					this.searchCollapseSnapshot = undefined;
-				}
-				this.update();
-			}
-		};
-
-		const searchOpenContext = SessionsListSearchOpenContext.bindTo(listContextKeyService);
-		this._register(this.findController.onDidChangeOpenState(open => {
-			searchOpenContext.set(open);
-			this.findOpen.set(open, undefined);
-			this._onDidChangeFindOpenState.fire(open);
-		}));
-
-		// Only treat the find as "active" for layout purposes (bypassing workspace
-		// capping and per-group limits, expanding the rows with results) once the
-		// user has actually typed a word. Opening the empty find widget should not
-		// reorder the list. Clearing its pattern restores the capped layout.
-		this._register(this.findController.onDidChangePattern(pattern => {
-			this.searchFilter.pattern = pattern;
-			const wasSearching = this.hasFindPattern;
-			updateFindPatternState(!new SessionsListSearchQuery(pattern).isEmpty);
-			if (wasSearching === this.hasFindPattern && (this.isInboxLayout()
-				|| this.sessionComparisonService.comparisons.get().some(comparison => comparison.originatingChatResource))) {
-				this.update();
-			}
-		}));
-
-		const searchTelemetry = this._register(new SessionsListSearchTelemetry(this.telemetryService));
-		this._register(this.findController.onDidSearch(results => searchTelemetry.queryChanged(this.searchFilter.wordCount, results?.count ?? 0, results?.beyondTitleCount ?? 0)));
-		this._register(this.findController.onDidChangeResults(results => {
-			// Not while the list renders for a query that is being cleared: it no longer filters by the query's words.
-			if (this.hasFindPattern) {
-				searchTelemetry.resultsChanged(results.count, results.beyondTitleCount);
-			}
-		}));
-		this._register(this.onDidOpenSession(() => searchTelemetry.resultOpened()));
 
 		this._register(this._sessionsManagementService.onDidChangeSessions(e => {
 			if (this.visible) {
@@ -2049,7 +1931,7 @@ export class SessionsList extends Disposable implements ISessionsList {
 				if (e.added.length || e.removed.length) {
 					this.refresh();
 				} else {
-					this.scheduleListUpdate(true);
+					this.scheduleListUpdate(true, true);
 				}
 			} else {
 				this.changedWhileHidden = true;
@@ -2210,19 +2092,24 @@ export class SessionsList extends Disposable implements ISessionsList {
 		});
 	}
 
-	private scheduleListUpdate(refresh = false): void {
+	/**
+	 * @param keepRows whether only changes of session data, which rows observe themselves, call for the update, so that it
+	 * can leave the tree as it is when it would show the same rows; see {@link updateList}
+	 */
+	private scheduleListUpdate(refresh = false, keepRows = false): void {
 		this.refreshPending ||= refresh;
+		this.scheduledUpdateKeepsRows = (!this.pendingListUpdate.value || this.scheduledUpdateKeepsRows) && keepRows;
 		if (!this.pendingListUpdate.value) {
 			this.pendingListUpdate.value = DOM.scheduleAtNextAnimationFrame(DOM.getWindow(this.listContainer), () => {
 				this.pendingListUpdate.clear();
-				if (this.visible) {
-					if (this.refreshPending) {
-						this.refresh();
-					} else {
-						this.update();
-					}
-				} else {
+				if (!this.visible) {
 					this.changedWhileHidden = true;
+				} else if (this.scheduledUpdateKeepsRows) {
+					this.updateList(true);
+				} else if (this.refreshPending) {
+					this.refresh();
+				} else {
+					this.update();
 				}
 			});
 		}
@@ -2250,7 +2137,7 @@ export class SessionsList extends Disposable implements ISessionsList {
 			if (initialized && this.visible) {
 				this.sessionChatsUpdate.value = DOM.scheduleAtNextAnimationFrame(DOM.getWindow(this.listContainer), () => {
 					if (this.visible) {
-						this.update();
+						this.updateList(true);
 					} else {
 						this.changedWhileHidden = true;
 					}
@@ -2284,6 +2171,18 @@ export class SessionsList extends Disposable implements ISessionsList {
 	}
 
 	update(expandAll?: boolean): void {
+		this.updateList(false);
+	}
+
+	/**
+	 * Builds the tree again and sets it.
+	 *
+	 * @param keepRows whether only changes of session data call for the update. Rows observe session data themselves, so
+	 * such an update leaves the tree as it is when it would show the same rows; any other update renders every row again.
+	 */
+	private updateList(keepRows: boolean): void {
+		// This update also does the work of a scheduled one, which may have to render every row again
+		keepRows &&= !this.pendingListUpdate.value || this.scheduledUpdateKeepsRows;
 		this.pendingListUpdate.clear();
 		if (this.refreshPending) {
 			this.refreshPending = false;
@@ -2304,7 +2203,7 @@ export class SessionsList extends Disposable implements ISessionsList {
 		// The user's workspaces list without sessions unless a search or a scope narrows the list, not merely as its scope
 		// filters show; both layouts of Group by Workspace list the same ones
 		const narrowed = this.isListNarrowedByScope();
-		const listed = this.hasFindPattern || narrowed ? [] : this.workspacesService.managedWorkspaces.get();
+		const listed = this.findController.isSearching || narrowed ? [] : this.workspacesService.managedWorkspaces.get();
 		const listWorkspaces = separateGroupsAndWorkspaces ? this.createListWorkspaces(listed) : undefined;
 		const listsByLabel = grouping === SessionsGrouping.Workspace && !listWorkspaces && this._workspacesEnabled.get();
 		const listedWorkspaces = listsByLabel ? listed.map(workspace => ({ label: this.getListedWorkspaceLabel(workspace), uri: workspace.uri })) : [];
@@ -2323,16 +2222,6 @@ export class SessionsList extends Disposable implements ISessionsList {
 			...(scheduledOnly ? [] : draftsSection?.items ?? []),
 		].filter(item => matchesPendingSession(item, this.filters, pendingFilters)
 			&& (this.options.pendingSessionScope?.get()?.(item) ?? true));
-		const showNavigationShortcuts = this.options.showNavigationShortcuts?.() === true;
-
-		// A search expands the rows that hold its results, and the rows return to how they were once it ends.
-		const expandForSearch = this.expandForSearch;
-		const collapseStateToRestore = this.collapseStateToRestore;
-		this.expandForSearch = false;
-		this.collapseStateToRestore = undefined;
-
-		// Match sessions again before filtering sections and the tree: their text may have changed since the last update.
-		this.searchFilter.invalidate();
 
 		const modelInput: ISessionsListModelInput = {
 			now: Date.now(),
@@ -2378,9 +2267,8 @@ export class SessionsList extends Disposable implements ISessionsList {
 			draftsLabel: draftsSection?.label ?? localize('drafts', "Drafts"),
 			pendingDraftItems,
 			pendingSessionMoves: this.pendingSessionMoves,
-			showNavigationShortcuts,
+			showNavigationShortcuts: this.options.showNavigationShortcuts?.() === true,
 			showAutomations: this.contextKeyService.getContextKeyValue<boolean>(ChatAutomationsEnabledContext.key) === true,
-			showCustomizations: this.options.showCustomizations?.() ?? showNavigationShortcuts,
 			showsCanvasesSection: this.showsCanvasesSection(),
 			canvasesSection: this.getCanvasesSection(),
 			pinnedCanvasSections: this.getPinnedCanvasSections(),
@@ -2408,15 +2296,10 @@ export class SessionsList extends Disposable implements ISessionsList {
 			getInboxState: session => this._sessionsListModelService.getInboxState(session),
 			inboxPriorityOrder: this.inboxPriorityOrder,
 			highPrioritySessionIds: this._inboxHighPriorityIds.get(),
-			savedSectionCollapseState: new Map(Object.entries(this.readSectionCollapseState()).filter((entry): entry is [string, boolean] => typeof entry[1] === 'boolean')),
-			collapsedSessionResources: this.collapsedSessionResources,
-			sessionGroupExpansion: this.loadSessionGroupExpansion(),
-			hasFindPattern: this.hasFindPattern,
-			expandForSearch,
-			collapseStateToRestore,
-			matchesSearch: this.hasFindPattern
-				? (session, searchContext) => !!this.searchFilter.getMatchForSession(session, () => this.getSessionSearchDocument(session, searchContext))
-				: undefined,
+			savedSectionCollapseState: this.stateStorage.loadSectionCollapseState(),
+			collapsedSessionResources: this.stateStorage.collapsedSessionResources,
+			sessionGroupExpansion: this.stateStorage.loadSessionGroupExpansion(),
+			...this.findController.beginUpdate(),
 			extUri: this.uriIdentityService.extUri,
 		};
 
@@ -2445,20 +2328,16 @@ export class SessionsList extends Disposable implements ISessionsList {
 
 		const result = buildSessionsListModel(modelInput, precomputedInbox);
 
-		this.applyModelResult(result, inbox, separateGroupsAndWorkspaces);
+		// A search filters and expands rows, which the tree applies only to the rows it renders again
+		this.applyModelResult(result, inbox, separateGroupsAndWorkspaces, keepRows && !modelInput.hasFindPattern && !modelInput.collapseStateToRestore);
 	}
 
-	private applyModelResult(result: ReturnType<typeof buildSessionsListModel>, inbox: boolean, separateGroupsAndWorkspaces: boolean): void {
+	private applyModelResult(result: ReturnType<typeof buildSessionsListModel>, inbox: boolean, separateGroupsAndWorkspaces: boolean, keepRows: boolean): void {
 		if (result.filterTrace && canLog(this.logService.getLevel(), LogLevel.Trace)) {
 			this.logFilteredSessions(result.filterTrace.unfiltered, result.filterTrace.filtered);
 		}
 		if (result.migratedCollapseStateKeys.length > 0) {
-			const state = this.readSectionCollapseState();
-			for (const migration of result.migratedCollapseStateKeys) {
-				delete state[migration.from];
-				state[migration.to] = migration.collapsed;
-			}
-			this.writeSectionCollapseState(state);
+			this.stateStorage.migrateSectionCollapseStateKeys(result.migratedCollapseStateKeys);
 		}
 		if (result.triggers.showArchivedByDefault) {
 			logSettingExperimentTrigger(this.telemetryService, SESSIONS_LIST_SHOW_ARCHIVED_BY_DEFAULT_SETTING);
@@ -2478,7 +2357,9 @@ export class SessionsList extends Disposable implements ISessionsList {
 		const tabs = this.hasInboxTabs();
 		const tabsHadFocus = DOM.isAncestorOfActiveElement(this.inboxTabsContainer);
 		const tabsVisibilityChanged = this.inboxTabsContainer.hidden === tabs;
-		this.inboxTabsContainer.hidden = !tabs;
+		if (tabsVisibilityChanged) {
+			this.inboxTabsContainer.hidden = !tabs;
+		}
 		this.listContainer.classList.toggle('inbox-tabs-layout', tabs);
 		if (!tabs && tabsHadFocus) {
 			this.tree.domFocus();
@@ -2486,12 +2367,19 @@ export class SessionsList extends Disposable implements ISessionsList {
 		if (tabsVisibilityChanged && this.listDimension) {
 			this.layout(this.listDimension.height, this.listDimension.width);
 		}
-		this.tree.getHTMLElement().setAttribute('aria-label', tabs ? getSessionInboxSectionLabel(this.inboxSection.get()) : inbox ? localize('inboxHeader', "Inbox") : localize('sessionsList', "Sessions"));
+		const treeAriaLabel = tabs ? getSessionInboxSectionLabel(this.inboxSection.get()) : inbox ? localize('inboxHeader', "Inbox") : localize('sessionsList', "Sessions");
+		if (this.tree.getHTMLElement().getAttribute('aria-label') !== treeAriaLabel) {
+			this.tree.getHTMLElement().setAttribute('aria-label', treeAriaLabel);
+		}
 
 		const keyboardPosition = this.captureKeyboardPosition();
 		const focusedNotificationAction = this.notificationRenderer.getFocusedAction();
 		const visibleSelection = inbox ? this.tree.getSelection().filter((item): item is SessionListItem => !!item && this.isTreeItemVisible(item)) : [];
-		this.withProgrammaticCollapseChange(() => this.tree.setChildren(null, result.children));
+		// The rows observe session data themselves, so the tree stays as it is when an update only changed session data
+		const keptRows = keepRows && !inboxLayoutChanged && this.renderedRows.isRendered(result.children);
+		if (!keptRows) {
+			this.withProgrammaticCollapseChange(() => this.tree.setChildren(null, result.children));
+		}
 		// A header that keeps its identity keeps its height, so measure the headers again when the gaps move
 		for (const child of result.children) {
 			if (isSessionSection(child.element) && (previousSpacedHeaderIds.has(child.element.id) !== this._renderSnapshot.spacedHeaderIds.has(child.element.id) || previousMutedHeaderIds.has(child.element.id) !== this._renderSnapshot.mutedHeaderIds.has(child.element.id)) && this.tree.hasElement(child.element)) {
@@ -2504,7 +2392,8 @@ export class SessionsList extends Disposable implements ISessionsList {
 		if (focusedNotificationAction && DOM.getActiveElement() === this.tree.getHTMLElement()) {
 			this.notificationRenderer.focusAction(focusedNotificationAction);
 		}
-		if (inboxLayoutChanged) {
+		// Session data can change the height of a row that the tree kept, such as a session that became a quick chat
+		if (inboxLayoutChanged || keptRows) {
 			for (const session of this.sessions) {
 				this.updateSessionRowHeight(session);
 			}
@@ -2523,14 +2412,16 @@ export class SessionsList extends Disposable implements ISessionsList {
 		if (element.kind !== 'sessions') {
 			this.expandedMoreFolders = element.mode === 'more';
 		} else {
-			this.saveSessionGroupExpanded(element.stateId, element.mode === 'more');
+			this.stateStorage.saveSessionGroupExpanded(element.stateId, element.mode === 'more');
 		}
 		this.update();
 	}
 
 	private updateStickyShowMore(): void {
 		if (this.isInboxLayout()) {
-			this.stickyShowMoreContainer.hidden = true;
+			if (!this.stickyShowMoreContainer.hidden) {
+				this.stickyShowMoreContainer.hidden = true;
+			}
 			this.stickyShowMoreItem = undefined;
 			return;
 		}
@@ -2557,7 +2448,9 @@ export class SessionsList extends Disposable implements ISessionsList {
 			this.tree.domFocus();
 		}
 		this.stickyShowMoreItem = item;
-		this.stickyShowMoreContainer.hidden = !item;
+		if (this.stickyShowMoreContainer.hidden !== !item) {
+			this.stickyShowMoreContainer.hidden = !item;
+		}
 		if (item) {
 			this.showMoreRenderer.renderElement(this.tree.getNode(item), 0, this.stickyShowMoreLabel);
 			this.stickyShowMoreContainer.style.lineHeight = `${rowHeight}px`;
@@ -2656,7 +2549,7 @@ export class SessionsList extends Disposable implements ISessionsList {
 				await this.commandService.executeCommand('sessionsView.manageAutomations');
 				break;
 			case CANVASES_SECTION_ID:
-				this.saveSectionCollapseState(section.id, !section.navigationCollapsed);
+				this.stateStorage.saveSectionCollapseState(section.id, !section.navigationCollapsed);
 				this.update();
 				break;
 			case CUSTOMIZATIONS_SECTION_ID:
@@ -3377,6 +3270,8 @@ export class SessionsList extends Disposable implements ISessionsList {
 		this.listContainer.style.height = `${height}px`;
 		this.layoutInboxTabs();
 		this.tree.layout(Math.max(0, height - this.inboxTabsContainer.offsetHeight), width);
+		// The find widget lives outside the tree, which has its own find widget disabled.
+		this.findController.layout();
 		this.updateStickyShowMore();
 	}
 
@@ -3401,6 +3296,12 @@ export class SessionsList extends Disposable implements ISessionsList {
 
 	private updateIndentItems(): void {
 		this.listContainer.classList.toggle('indent-items', this.configurationService.getValue<boolean>(SESSIONS_LIST_INDENT_ITEMS_SETTING) === true);
+		// Each hierarchy step grows or shrinks with `workbench.tree.indent`, as tree levels do, relative to its default.
+		const treeIndent = this.configurationService.getValue<unknown>(TREE_INDENT_SETTING);
+		const delta = typeof treeIndent === 'number' && Number.isFinite(treeIndent) ? clamp(treeIndent, 4, 40) - DEFAULT_TREE_INDENT : 0;
+		for (const container of [this.listContainer, this.options.navigationContainer]) {
+			container?.style.setProperty('--session-tree-indent-delta', `${delta}px`);
+		}
 	}
 
 	focus(): void {
@@ -3773,7 +3674,7 @@ export class SessionsList extends Disposable implements ISessionsList {
 			element = chatRow.chatItem;
 		}
 		if (!this.tree.getNode(element).visible) {
-			if (!this.hasFindPattern) {
+			if (!this.findController.isSearching) {
 				return false;
 			}
 			const activeElement = DOM.getActiveElement();
@@ -4106,7 +4007,7 @@ export class SessionsList extends Disposable implements ISessionsList {
 	/** Expands the parent of a group just created, and scrolls the group into view, with its inline name editor if it has one. */
 	private revealCreatedGroup(groupId: string, parentId: string | undefined): void {
 		if (parentId !== undefined) {
-			this.saveSectionCollapseState(getSessionGroupSectionId(parentId), false);
+			this.stateStorage.saveSectionCollapseState(getSessionGroupSectionId(parentId), false);
 			const parent = this.findTreeElement((element): element is ISessionGroupItem => isSessionGroupItem(element) && element.group.id === parentId);
 			if (parent) {
 				this.withProgrammaticCollapseChange(() => this.tree.expand(parent));
@@ -4532,7 +4433,7 @@ export class SessionsList extends Disposable implements ISessionsList {
 	private applyHeaderDrop(headerId: string, groupId: string | undefined, drop: SessionHeaderDrop): void {
 		if (groupId !== undefined && this.isComparisonGroup(groupId)) {
 			if (drop.kind === 'into') {
-				this.saveSectionCollapseState(getSessionGroupSectionId(drop.groupId), false);
+				this.stateStorage.saveSectionCollapseState(getSessionGroupSectionId(drop.groupId), false);
 				this._sessionGroupsService.moveGroup(groupId, drop.groupId);
 			} else if (drop.kind === 'comparison') {
 				const mode = sortingToMode(this.options.sorting());
@@ -4556,7 +4457,7 @@ export class SessionsList extends Disposable implements ISessionsList {
 			if (groupId === undefined ? !this.canHoldSubgroups(parentId) : !this.canNestGroup(groupId, parentId)) {
 				return;
 			}
-			this.saveSectionCollapseState(getSessionGroupSectionId(parentId), false);
+			this.stateStorage.saveSectionCollapseState(getSessionGroupSectionId(parentId), false);
 		}
 		switch (drop.kind) {
 			case 'into':
@@ -4948,7 +4849,7 @@ export class SessionsList extends Disposable implements ISessionsList {
 			throw new Error(`"${parentId}" is not a custom group that can hold groups.`);
 		}
 		if (parentGroupId !== undefined) {
-			this.saveSectionCollapseState(getSessionGroupSectionId(parentGroupId), false);
+			this.stateStorage.saveSectionCollapseState(getSessionGroupSectionId(parentGroupId), false);
 		}
 		return this._sessionGroupsService.createGroup(name, [], parentGroupId);
 	}
@@ -5038,6 +4939,20 @@ export class SessionsList extends Disposable implements ISessionsList {
 			this._groupRenderer.setDropTarget(header.id, active);
 		} else {
 			this._sectionRenderer.setDropTarget(header.id, active);
+		}
+	}
+
+	private expandCanvasesSection(): void {
+		if (!this.showsCanvasesSection()) {
+			return;
+		}
+		if (this.options.showNavigationShortcuts?.()) {
+			if (this.stateStorage.getSavedCollapseState(CANVASES_SECTION_ID)) {
+				this.stateStorage.saveSectionCollapseState(CANVASES_SECTION_ID, false);
+				this.update();
+			}
+		} else {
+			this.setHeaderCollapsed(CANVASES_SECTION_ID, false);
 		}
 	}
 
@@ -5732,13 +5647,7 @@ export class SessionsList extends Disposable implements ISessionsList {
 		// their tree identity across a grouping change, so the tree preserves their
 		// collapse state. Dropping it from storage would make them silently reopen
 		// on the next restart.
-		const state = this.readSectionCollapseState();
-		for (const sectionId of Object.keys(state)) {
-			if (isGroupingSpecificCollapseStateId(sectionId)) {
-				delete state[sectionId];
-			}
-		}
-		this.writeSectionCollapseState(state);
+		this.stateStorage.deleteSectionCollapseStates(isGroupingSpecificCollapseStateId);
 	}
 
 	// -- Pinning --
@@ -5769,8 +5678,8 @@ export class SessionsList extends Disposable implements ISessionsList {
 		const key = this.getSectionGroupKey(headerId);
 		if (pinned) {
 			// Like a first pinned session, a first pinned header opens the Pinned section unless the user chose otherwise.
-			if (this.getSavedCollapseState('pinned') === undefined) {
-				this.saveSectionCollapseState('pinned', false);
+			if (this.stateStorage.getSavedCollapseState('pinned') === undefined) {
+				this.stateStorage.saveSectionCollapseState('pinned', false);
 			}
 			this._sessionsListModelService.pinSection(key);
 		} else {
@@ -6033,15 +5942,9 @@ export class SessionsList extends Disposable implements ISessionsList {
 		return this.getRenderedSessionGroup(session) !== undefined;
 	}
 
-	/**
-	 * The color of the guide that a custom group draws beside its rows: its own
-	 * color, like its header's icon, unless that is a custom color that the
-	 * theme can't show readably, where the guide keeps the theme's color.
-	 */
+	/** A header's stored color for the guides beside its rows, independent of appearance editing. */
 	private getHeaderGuideColor(element: SessionListItem): string | undefined {
-		return isSessionGroupItem(element) && element.comparison === undefined
-			? getSessionWorkspaceCssColor(element.group.color, this.themeService.getColorTheme(), undefined, 'none')
-			: undefined;
+		return getSessionListHeaderGuideColor(element, this._sessionGroupsService, this.themeService.getColorTheme());
 	}
 
 	/** How the row of `element` steps in below its header, which decides the indent guides it draws. */
@@ -6282,10 +6185,10 @@ export class SessionsList extends Disposable implements ISessionsList {
 		return !!this.options.scopeBar?.get() || !this.options.scoped?.get();
 	}
 
-	private isRenderedInExternalSection(session: ISession): boolean {
+	private isRenderedInExternalSection(session: ISession, reader?: IReader): boolean {
 		return this.groupExternalSessions
-			&& session.isExternal?.get() === true
-			&& !session.isArchived.get()
+			&& session.isExternal?.read(reader) === true
+			&& !session.isArchived.read(reader)
 			&& !this.isSessionPinned(session)
 			&& !this.isRenderedInCustomGroup(session);
 	}
@@ -6424,204 +6327,25 @@ export class SessionsList extends Disposable implements ISessionsList {
 		} finally {
 			this.suspendCollapseStatePersistence = false;
 		}
-		this.saveBulkCollapseState(true);
-	}
-
-	// -- Search --
-
-	/**
-	 * The text of a session that searching the list matches: what its row and its section headers show, and the
-	 * branches, pull requests, and remote host that its hover shows.
-	 */
-	private getSessionSearchDocument(session: ISession, searchContext: ISessionsListSearchContext = this._renderSnapshot): ISessionSearchDocument {
-		const fields: ISessionSearchField[] = [];
-		const add = (kind: SessionSearchFieldKind, text: string | undefined) => {
-			if (text) {
-				fields.push({ kind, text });
+		const sectionIds: string[] = [];
+		const collectSections = (node: ITreeNode<SessionListItem | null, FuzzyScore | undefined>): void => {
+			const element = node.element;
+			if (element && isSessionGroupItem(element)) {
+				sectionIds.push(getSessionGroupSectionId(element.group.id));
+			} else if (element && isSessionSection(element) && !isShortcutSection(element.id)) {
+				sectionIds.push(element.collapseStateId ?? element.id);
 			}
-		};
-		const workspace = session.workspace.get();
-		add('folder', workspace?.label);
-		// The name of the workspace file it was created in, which Group by Workspace lists it under, and its name now
-		add('folder', workspace?.workspaceConfig?.name);
-		const workspaceFile = workspace?.workspaceConfig?.uri;
-		add('folder', workspaceFile && searchContext.labelWorkspaces?.getWorkspace(workspaceFile)?.name);
-		for (const folder of workspace?.folders ?? []) {
-			add('folder', folder.name);
-		}
-		const repository = getSessionRepository(session);
-		if (repository) {
-			add('repository', `${repository.owner}/${repository.name}`);
-		}
-		for (const name of this.getSessionGroupSearchNames(session, searchContext)) {
-			add('group', name);
-		}
-		for (const folder of workspace?.folders ?? []) {
-			add('branch', folder.gitRepository?.branchName);
-		}
-		add('branch', session.branch?.get());
-		for (const pullRequest of getSessionPullRequestSearchTexts(session)) {
-			add('pullRequest', pullRequest);
-		}
-		if (session.environment !== 'local' && session.environment !== 'cloud') {
-			add('host', this._sessionsProvidersService.getProvider(session.providerId, session.sessionId)?.environment.label);
-		}
-		return {
-			title: this.getComparisonAttemptLabel(session, undefined, searchContext.comparisonAttemptLabels) ?? session.title.get(),
-			chatTitles: this.getRenderedSessionListChats(session).map(chat => this.getComparisonAttemptLabel(session, chat, searchContext.comparisonAttemptLabels) ?? getChatTitle(chat)),
-			fields,
-		};
-	}
-
-	/**
-	 * The names of the custom groups and comparison that the session's row is in, innermost first. Like
-	 * {@link getRowGroupDepth}, that is the group the session is a member of, or else the group that its workspace,
-	 * repository, or environment section is placed in, and their parents.
-	 */
-	private getSessionGroupSearchNames(session: ISession, searchContext: Pick<ISessionsListSearchContext, 'comparisonSectionIds' | 'listWorkspaces' | 'labelWorkspaces'> = this._renderSnapshot): string[] {
-		let groupId = this.getRenderedSessionGroup(session)?.id;
-		if (groupId === undefined && !session.isArchived.get() && !this.isSessionPinned(session)) {
-			const [sectionId] = this.getUngroupedSectionIds(session, searchContext);
-			groupId = sectionId === undefined ? undefined : this.getSectionParentId(sectionId);
-		}
-		const names: string[] = [];
-		const visited = new Set<string>();
-		while (groupId !== undefined && !visited.has(groupId)) {
-			visited.add(groupId);
-			const group = this._sessionGroupsService.getGroup(groupId);
-			if (!group) {
-				break;
-			}
-			// A comparison's header shows its title rather than its group's name.
-			names.push(this.sessionComparisonService.comparisons.get().find(comparison => comparison.groupId === group.id)?.title ?? group.name);
-			const comparisonSectionId = searchContext.comparisonSectionIds.get(group.id);
-			groupId = group.parentId ?? (comparisonSectionId === undefined ? undefined : this.getSectionParentId(comparisonSectionId));
-		}
-		return names;
-	}
-
-	/**
-	 * While searching, the field that explains why a session or a standalone chat matched when a word of the query is in
-	 * neither its title, its chat titles, `shownTexts` (what its row shows besides them), nor the headers of the sections
-	 * and groups above it.
-	 */
-	private getSearchHint(element: ISession | ISessionChatItem, shownTexts: readonly string[]): ISessionSearchHint | undefined {
-		const match = this.searchFilter.getMatch(element);
-		if (!match?.fieldWords.length) {
-			return undefined;
-		}
-		const headerLabels: string[] = [];
-		if (this.tree.hasElement(element)) {
-			for (let parent = this.tree.getParentElement(element); parent; parent = this.tree.getParentElement(parent)) {
-				if (isSessionGroupItem(parent)) {
-					headerLabels.push(parent.comparison?.title ?? parent.group.name);
-				} else if (isSessionSection(parent)) {
-					headerLabels.push(parent.label);
-				}
-			}
-		}
-		return getSessionSearchHint(match, [...shownTexts, ...headerLabels]);
-	}
-
-	/** What the search shows: how many sessions and standalone chats, and how many of them matched beyond their title. */
-	private getSearchResults(): ISessionsListSearchResults {
-		let count = 0;
-		let beyondTitleCount = 0;
-		const visit = (node: ITreeNode<SessionListItem | null, FuzzyScore | undefined>): void => {
 			for (const child of node.children) {
-				const element = child.element;
-				if (!child.visible || !element) {
-					continue;
-				}
-				const match = isSessionItem(element) || isPendingSessionItem(element) || (isSessionChatItem(element) && element.standalone) ? this.searchFilter.getMatch(element) : undefined;
-				if (match) {
-					count++;
-					if (match.matchesBeyondTitle) {
-						beyondTitleCount++;
-					}
-				}
-				visit(child);
+				collectSections(child);
 			}
 		};
-		visit(this.tree.getNode());
-		return { count, beyondTitleCount };
-	}
-
-	/** The collapse state of the rows that can collapse, by row identity. */
-	private captureCollapseState(): Map<string, boolean> {
-		const state = new Map<string, boolean>();
-		const visit = (node: ITreeNode<SessionListItem | null, FuzzyScore | undefined>): void => {
-			for (const child of node.children) {
-				if (child.element && child.collapsible) {
-					state.set(getSessionListItemId(child.element), child.collapsed);
-				}
-				visit(child);
-			}
-		};
-		visit(this.tree.getNode());
-		return state;
+		collectSections(this.tree.getNode());
+		this.stateStorage.saveBulkCollapseState(sectionIds, true);
 	}
 
 	/** Whether a change of a row's collapse state is the user's to persist, rather than a search's or a reveal's. */
 	private persistsCollapseState(): boolean {
-		return !this.suspendCollapseStatePersistence && !this.searchCollapseSnapshot;
-	}
-
-	// -- Section collapse persistence --
-
-	private getSavedCollapseState(sectionId: string, legacySectionId?: string): boolean | undefined {
-		const raw = this.storageService.get(SessionsList.SECTION_COLLAPSE_STATE_KEY, StorageScope.PROFILE);
-		if (raw) {
-			try {
-				const state: Record<string, boolean> = JSON.parse(raw);
-				if (typeof state[sectionId] === 'boolean') {
-					return state[sectionId];
-				}
-				if (legacySectionId && typeof state[legacySectionId] === 'boolean') {
-					const collapsed = state[legacySectionId];
-					delete state[legacySectionId];
-					state[sectionId] = collapsed;
-					this.storageService.store(SessionsList.SECTION_COLLAPSE_STATE_KEY, JSON.stringify(state), StorageScope.PROFILE, StorageTarget.USER);
-					return collapsed;
-				}
-			} catch {
-				// ignore corrupt data
-			}
-		}
-		return undefined;
-	}
-
-	private readSectionCollapseState(): Record<string, boolean> {
-		const raw = this.storageService.get(SessionsList.SECTION_COLLAPSE_STATE_KEY, StorageScope.PROFILE);
-		if (raw) {
-			try {
-				const parsed = JSON.parse(raw);
-				if (typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)) {
-					return parsed;
-				}
-			} catch {
-				// ignore corrupt data
-			}
-		}
-		return {};
-	}
-
-	private writeSectionCollapseState(state: Record<string, boolean>): void {
-		if (Object.keys(state).length === 0) {
-			this.storageService.remove(SessionsList.SECTION_COLLAPSE_STATE_KEY, StorageScope.PROFILE);
-		} else {
-			this.storageService.store(SessionsList.SECTION_COLLAPSE_STATE_KEY, JSON.stringify(state), StorageScope.PROFILE, StorageTarget.USER);
-		}
-	}
-
-	private saveSectionCollapseState(sectionId: string, collapsed: boolean): void {
-		const state = this.readSectionCollapseState();
-		state[sectionId] = collapsed;
-		// The section's own state replaces one under a former key, such as from before its workspace file was renamed
-		for (const alias of this._renderSnapshot.headerAliases.get(sectionId)?.state ?? []) {
-			delete state[alias];
-		}
-		this.writeSectionCollapseState(state);
+		return !this.suspendCollapseStatePersistence && !this.findController.isSearching;
 	}
 
 	/**
@@ -6631,232 +6355,12 @@ export class SessionsList extends Disposable implements ISessionsList {
 	 */
 	private expandPinnedSectionForNewPins(e: ISessionListModelChangeEvent): void {
 		const changedIds = new Set(e.changes.filter(change => change.kind === SessionListModelChangeKind.Pinned).map(change => change.sessionId));
-		if (changedIds.size === 0 || this.getSavedCollapseState('pinned') !== undefined) {
+		if (changedIds.size === 0 || this.stateStorage.getSavedCollapseState('pinned') !== undefined) {
 			return;
 		}
 		if (this._sessionsManagementService.getSessions().some(session => changedIds.has(session.sessionId) && this._sessionsListModelService.isSessionPinned(session))) {
-			this.saveSectionCollapseState('pinned', false);
+			this.stateStorage.saveSectionCollapseState('pinned', false);
 		}
-	}
-
-	private saveBulkCollapseState(collapsed: boolean): void {
-		// Merge so that sections and groups this tree does not currently render keep their state.
-		const state = this.readSectionCollapseState();
-		const collectSections = (node: ITreeNode<SessionListItem | null, FuzzyScore | undefined>): void => {
-			const element = node.element;
-			if (element && isSessionGroupItem(element)) {
-				state[getSessionGroupSectionId(element.group.id)] = collapsed;
-			} else if (element && isSessionSection(element) && !isShortcutSection(element.id)) {
-				state[element.collapseStateId ?? element.id] = collapsed;
-			}
-			for (const child of node.children) {
-				collectSections(child);
-			}
-		};
-		collectSections(this.tree.getNode());
-		this.writeSectionCollapseState(state);
-	}
-
-	private loadCollapsedSessionResources(): Set<string> {
-		const raw = this.storageService.get(SessionsList.SESSION_COLLAPSE_STATE_KEY, StorageScope.PROFILE);
-		if (raw) {
-			try {
-				const resources = JSON.parse(raw);
-				if (Array.isArray(resources)) {
-					return new Set(resources.filter(resource => typeof resource === 'string'));
-				}
-			} catch {
-				// Ignore corrupt persisted state.
-			}
-		}
-		return new Set();
-	}
-
-	private saveSessionCollapseState(session: ISession, collapsed: boolean): void {
-		const resource = session.resource.toString();
-		const changed = collapsed
-			? !this.collapsedSessionResources.has(resource)
-			: this.collapsedSessionResources.delete(resource);
-		if (!changed) {
-			return;
-		}
-		if (collapsed) {
-			this.collapsedSessionResources.add(resource);
-		}
-		if (this.collapsedSessionResources.size === 0) {
-			this.storageService.remove(SessionsList.SESSION_COLLAPSE_STATE_KEY, StorageScope.PROFILE);
-		} else {
-			this.storageService.store(SessionsList.SESSION_COLLAPSE_STATE_KEY, JSON.stringify([...this.collapsedSessionResources]), StorageScope.PROFILE, StorageTarget.USER);
-		}
-	}
-
-	// -- Session group show more/show less persistence --
-
-	private loadSessionGroupExpansion(): Map<string, boolean> {
-		const raw = this.storageService.get(SessionsList.SESSION_GROUP_EXPANSION_STATE_KEY, StorageScope.PROFILE);
-		if (raw) {
-			try {
-				const state = JSON.parse(raw);
-				if (typeof state === 'object' && state !== null && !Array.isArray(state)) {
-					return new Map(Object.entries(state).filter((entry): entry is [string, boolean] => typeof entry[1] === 'boolean'));
-				}
-			} catch {
-				// Ignore corrupt persisted state.
-			}
-		}
-		return new Map();
-	}
-
-	/** Records the choice by merging into the stored state, so choices saved by other windows are kept. */
-	private saveSessionGroupExpanded(stateId: string, expanded: boolean): void {
-		const state = this.loadSessionGroupExpansion();
-		state.set(stateId, expanded);
-		this.storeSessionGroupExpansion(state);
-	}
-
-	private storeSessionGroupExpansion(state: ReadonlyMap<string, boolean>): void {
-		if (state.size === 0) {
-			this.storageService.remove(SessionsList.SESSION_GROUP_EXPANSION_STATE_KEY, StorageScope.PROFILE);
-		} else {
-			this.storageService.store(SessionsList.SESSION_GROUP_EXPANSION_STATE_KEY, JSON.stringify(Object.fromEntries(state)), StorageScope.PROFILE, StorageTarget.USER);
-		}
-	}
-
-	// -- One-time state migration --
-
-	/**
-	 * Repository grouping showed cloud sandbox sessions in their workspace section until they joined
-	 * their repository's section. Once ever, this gives each such repository section the list state
-	 * recorded for that workspace section, unless the repository section has its own: its custom
-	 * group and position there, top-level position, icon and color, collapse state, and show
-	 * more/show less choice. Nothing is removed, as Workspace grouping still shows the workspace section.
-	 *
-	 * A Copilot cloud session's workspace section is named `<owner>/<repo>` like a cloud sandbox
-	 * session's, so state keyed by that name (position, icon and color) is adopted only for
-	 * repositories that state keyed unambiguously shows had cloud sandbox sessions: a custom group
-	 * placement in Repository grouping, or a collapse or show more/show less choice keyed by an
-	 * `https://github.com/<owner>/<repo>` workspace, which Copilot cloud sessions never have.
-	 */
-	// TODO@benibenj Remove after 2027-01-26, once profiles have run it.
-	static migrateCloudSandboxRepositorySections(storageService: IStorageService, sessionGroupsService: ISessionGroupsService, sessionSectionOrderService: ISessionSectionOrderService): void {
-		if (storageService.getBoolean(SessionsList.CLOUD_SANDBOX_REPOSITORY_SECTIONS_MIGRATED_KEY, StorageScope.PROFILE, false)) {
-			return;
-		}
-		try {
-			// Workspace section ids, by the id of the repository section that adopts their state.
-			const workspaceSectionIds = new Map<string, Set<string>>();
-			const addWorkspaceSection = (repositorySectionId: string, workspaceSectionId: string) => {
-				let ids = workspaceSectionIds.get(repositorySectionId);
-				if (!ids) {
-					ids = new Set();
-					workspaceSectionIds.set(repositorySectionId, ids);
-				}
-				ids.add(workspaceSectionId);
-			};
-
-			for (const key of [SessionsList.SECTION_COLLAPSE_STATE_KEY, SessionsList.SESSION_GROUP_EXPANSION_STATE_KEY]) {
-				const state = readStoredBooleans(storageService, key);
-				let changed = false;
-				for (const [stateId, value] of Object.entries(state)) {
-					const repository = stateId.startsWith('workspace:https:') ? getGitHubRepositoryOfUrl(URI.parse(stateId.slice('workspace:'.length))) : undefined;
-					if (!repository) {
-						continue;
-					}
-					const repositorySectionId = getRepositorySectionId({ owner: repository.owner, name: repository.repo });
-					// A cloud sandbox session's workspace section is named after the repository it names by URL.
-					addWorkspaceSection(repositorySectionId, `workspace:${repository.owner}/${repository.repo}`);
-					if (state[repositorySectionId] === undefined) {
-						state[repositorySectionId] = value;
-						changed = true;
-					}
-				}
-				if (changed) {
-					storageService.store(key, JSON.stringify(state), StorageScope.PROFILE, StorageTarget.USER);
-				}
-			}
-
-			// Repository grouping placed a workspace section without a repository under `repository:workspace:<name>`.
-			const placements: { readonly key: string; readonly groupId: string; readonly repositorySectionId: string }[] = [];
-			for (const group of sessionGroupsService.getGroups()) {
-				for (const key of sessionGroupsService.getSectionIdsInGroup(group.id)) {
-					if (!key.startsWith(`${REPOSITORY_SECTION_PREFIX}workspace:`)) {
-						continue;
-					}
-					const workspaceSectionId = key.slice(REPOSITORY_SECTION_PREFIX.length);
-					const [owner, name] = getGitHubRepositoryId(workspaceSectionId.slice('workspace:'.length))?.split('/') ?? [];
-					if (owner && name) {
-						const repositorySectionId = getRepositorySectionId({ owner, name });
-						addWorkspaceSection(repositorySectionId, workspaceSectionId);
-						placements.push({ key, groupId: group.id, repositorySectionId });
-					}
-				}
-			}
-			for (const { key, groupId, repositorySectionId } of placements) {
-				// A promoted section was placed at the top level by the user, which `getGroupOfSection` does not record.
-				if (sessionGroupsService.getGroupOfSection(repositorySectionId) === undefined && !sessionSectionOrderService.isPromoted(repositorySectionId)) {
-					sessionGroupsService.moveSection(repositorySectionId, groupId, { siblingId: key, position: 'after' });
-				}
-			}
-
-			for (const [repositorySectionId, ids] of workspaceSectionIds) {
-				for (const workspaceSectionId of ids) {
-					sessionSectionOrderService.adoptPosition(workspaceSectionId, repositorySectionId);
-					const appearance = sessionGroupsService.getSectionAppearance(workspaceSectionId);
-					if (appearance && !sessionGroupsService.getSectionAppearance(repositorySectionId)) {
-						sessionGroupsService.setSectionIcon(repositorySectionId, appearance.icon);
-						sessionGroupsService.setSectionColor(repositorySectionId, appearance.color);
-					}
-				}
-			}
-		} finally {
-			storageService.store(SessionsList.CLOUD_SANDBOX_REPOSITORY_SECTIONS_MIGRATED_KEY, true, StorageScope.PROFILE, StorageTarget.MACHINE);
-		}
-	}
-
-	/**
-	 * Gives a section's collapse and show more state to its new id, such as the section a workspace lists under by name after
-	 * the workspace was renamed, unless the new id has a state of its own. The former id keeps its state with `keepFormer`.
-	 */
-	static adoptSectionState(storageService: IStorageService, formerId: string, id: string, keepFormer: boolean): void {
-		for (const key of [SessionsList.SECTION_COLLAPSE_STATE_KEY, SessionsList.SESSION_GROUP_EXPANSION_STATE_KEY]) {
-			const state = readStoredBooleans(storageService, key);
-			const value = state[formerId];
-			if (value === undefined || (keepFormer && state[id] !== undefined)) {
-				continue;
-			}
-			state[id] ??= value;
-			if (!keepFormer) {
-				delete state[formerId];
-			}
-			storageService.store(key, JSON.stringify(state), StorageScope.PROFILE, StorageTarget.USER);
-		}
-	}
-}
-
-/** A stored JSON record of booleans, without its other values. */
-function readStoredBooleans(storageService: IStorageService, key: string): Record<string, boolean> {
-	try {
-		const parsed = JSON.parse(storageService.get(key, StorageScope.PROFILE) ?? '{}');
-		if (typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)) {
-			return Object.fromEntries(Object.entries(parsed).filter((entry): entry is [string, boolean] => typeof entry[1] === 'boolean'));
-		}
-	} catch {
-		// Ignore corrupt persisted state.
-	}
-	return {};
-}
-
-/** Migrates persisted sessions list state at startup, before the list restores it. */
-export class SessionsListStateMigrationContribution implements IWorkbenchContribution {
-
-	static readonly ID = 'workbench.contrib.sessionsListStateMigration';
-
-	constructor(
-		@IStorageService storageService: IStorageService,
-		@ISessionGroupsService sessionGroupsService: ISessionGroupsService,
-		@ISessionSectionOrderService sessionSectionOrderService: ISessionSectionOrderService,
-	) {
-		SessionsList.migrateCloudSandboxRepositorySections(storageService, sessionGroupsService, sessionSectionOrderService);
 	}
 }
 

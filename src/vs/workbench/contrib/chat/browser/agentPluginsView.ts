@@ -52,7 +52,7 @@ import { AICustomizationManagementSection } from '../common/aiCustomizationWorks
 import { IAgentPlugin, IAgentPluginService } from '../common/plugins/agentPluginService.js';
 import { isContributionEnabled } from '../common/enablement.js';
 import { IPluginInstallService } from '../common/plugins/pluginInstallService.js';
-import { hasSourceChanged, IMarketplacePlugin, IPluginMarketplaceService, isPluginSourceSupported } from '../common/plugins/pluginMarketplaceService.js';
+import { hasSourceChanged, IMarketplacePlugin, IPluginMarketplaceService, isMarketplacePluginRecommended, isPluginSourceSupported } from '../common/plugins/pluginMarketplaceService.js';
 import { AgentPluginEditorInput } from './agentPluginEditor/agentPluginEditorInput.js';
 import { AgentPluginItemKind, findInstalledMarketplacePlugin, IAgentPluginItem, IInstalledPluginItem, IMarketplacePluginItem } from './agentPluginEditor/agentPluginItems.js';
 import { getInstalledPluginContextMenuActions, InstallPluginAction, OpenPluginReadmeAction } from './agentPluginActions.js';
@@ -453,11 +453,7 @@ export class AgentPluginsListView extends AbstractExtensionsListView<IAgentPlugi
 			const recommended = this.pluginMarketplaceService.recommendedPlugins.get();
 			installed = installed.filter(p => {
 				const marketplace = p.plugin.fromMarketplace;
-				if (!marketplace) {
-					return false;
-				}
-				const key = `${marketplace.name}@${marketplace.marketplace}`;
-				return recommended.has(key);
+				return !!marketplace && isMarketplacePluginRecommended(recommended, marketplace);
 			});
 		}
 
@@ -470,10 +466,7 @@ export class AgentPluginsListView extends AbstractExtensionsListView<IAgentPlugi
 			if (isRecommended) {
 				// When @recommended, filter marketplace plugins to those in recommendations.
 				const recommended = this.pluginMarketplaceService.recommendedPlugins.get();
-				filteredMp = filteredMp.filter(p => {
-					const key = `${p.name}@${p.marketplace}`;
-					return recommended.has(key);
-				});
+				filteredMp = filteredMp.filter(p => isMarketplacePluginRecommended(recommended, p));
 			} else {
 				const lowerText = text.toLowerCase();
 				filteredMp = filteredMp.filter(p => p.name.toLowerCase().includes(lowerText) || p.description.toLowerCase().includes(lowerText) || p.marketplace.toLowerCase().includes(lowerText));

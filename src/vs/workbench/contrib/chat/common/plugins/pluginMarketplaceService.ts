@@ -148,6 +148,16 @@ export interface IMarketplacePlugin {
 	readonly readmeUri?: URI;
 }
 
+/**
+ * Whether the recommendation keys of a workspace's `enabledPlugins` name `plugin`. A key is `plugin@marketplace`,
+ * where `marketplace` is the marketplace's label, or the name its manifest declares, which is what the Copilot CLI
+ * and Claude Code write.
+ */
+export function isMarketplacePluginRecommended(recommended: ReadonlySet<string>, plugin: Pick<IMarketplacePlugin, 'name' | 'marketplace' | 'marketplaceName'>): boolean {
+	return recommended.has(`${plugin.name}@${plugin.marketplace}`)
+		|| (!!plugin.marketplaceName && recommended.has(`${plugin.name}@${plugin.marketplaceName}`));
+}
+
 export function getMarketplacePluginRepositoryUri(plugin: Pick<IMarketplacePlugin, 'sourceDescriptor' | 'marketplaceReference'>): URI | undefined {
 	switch (plugin.sourceDescriptor.kind) {
 		case PluginSourceKind.GitHub:
