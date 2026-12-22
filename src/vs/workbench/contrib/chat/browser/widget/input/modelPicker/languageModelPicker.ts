@@ -84,14 +84,26 @@ function isComparisonConfigurationValue(value: unknown): value is string | numbe
 	return value === null || typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean';
 }
 
-/** Everything the list shows and reports, as it works with it. A host gives an {@link ILanguageModelPickerInput}. */
-export interface ILanguageModelPickerContext {
+/** Who made a choice: the user, or the picker itself when the selected model stopped being available to them. */
+export type LanguageModelPickerSelectionSource = 'user' | 'automatic';
+
+/** What a host gives the picker: the available models, the selected one and where a choice goes. */
+export interface ILanguageModelPickerInput {
+	readonly models: readonly ILanguageModelChatMetadataAndIdentifier[];
+	readonly selectedModelId: string | undefined;
+	readonly onSelect: (model: ILanguageModelChatMetadataAndIdentifier, source: LanguageModelPickerSelectionSource) => void;
+	readonly configurationAccess?: IModelConfigurationAccess;
+	readonly onConfigurationChanged?: (model: ILanguageModelChatMetadataAndIdentifier, ...change: Parameters<ModelConfigChangeListener>) => void;
+	/** Where the list opens relative to its anchor when there is room. Above by default, as the chat input sits at the bottom of its view. */
+	readonly preferredAnchorPosition?: AnchorPosition;
+}
+
+/** Everything the list shows and reports, as it works with it. What goes beyond an {@link ILanguageModelPickerInput} is a chat's. */
+export interface ILanguageModelPickerContext extends ILanguageModelPickerInput {
 	readonly agentModelPreferences?: IAgentModelPreferences;
 	readonly comparison?: IModelPickerComparison;
-	readonly models: readonly ILanguageModelChatMetadataAndIdentifier[];
 	/** Models from every harness that can participate in a comparison. */
 	readonly comparisonModels?: readonly ILanguageModelChatMetadataAndIdentifier[];
-	readonly selectedModelId: string | undefined;
 	readonly pinnedModelIds: readonly string[];
 	readonly controlModels: IStringDictionary<IModelControlEntry>;
 	readonly configurationAccess: IModelConfigurationAccess;
@@ -111,13 +123,14 @@ export interface ILanguageModelPickerContext {
 		/** When set, "Contact Admin" opens the organization's help page instead of GitHub's settings. */
 		readonly organizationSupport?: IModelPickerOrganizationSupport;
 		readonly updateStateType: StateType;
+		/** Whether HydraFusion is offered as an upgrade even while other unavailable models are not shown. On when a host gives this context. */
+		readonly showHydraFusionUpgrade?: boolean;
 	};
 	/** Reports a click on an upgrade or contact-admin link in an unavailable model row. */
 	readonly onUnavailableLinkClick: (uri: URI) => void;
 	/** Providers the user can add models from but has none from yet, e.g. one that needs signing in. */
 	readonly providerPlaceholders: readonly IModelPickerProviderPlaceholder[];
-	readonly onSelect: (model: ILanguageModelChatMetadataAndIdentifier) => void;
-	readonly onTogglePin: ((modelIdentifier: string, pinned: boolean) => void) | undefined;
+	readonly onTogglePin?: (modelIdentifier: string, pinned: boolean) => void;
 	readonly onManageModels: () => void;
 	/**
 	 * Starts a new model router with the user. When set, the picker offers it: under Copilot Fusion as a way to
@@ -134,17 +147,14 @@ export interface ILanguageModelPickerContext {
 	/** Reports a configuration change made from a model's details. */
 	readonly onConfigurationChanged: (model: ILanguageModelChatMetadataAndIdentifier, ...change: Parameters<ModelConfigChangeListener>) => void;
 	/** Warning banner shown when switching options mid-session would reset the prompt cache. */
-	readonly cacheBreakHint: { readonly text: string; readonly link: IActionListHeaderLink | undefined; readonly dismiss: () => void } | undefined;
+	readonly cacheBreakHint?: { readonly text: string; readonly link: IActionListHeaderLink | undefined; readonly dismiss: () => void };
 	readonly configurationCacheBreakHint?: ILanguageModelPickerContext['cacheBreakHint'];
 	/** The "On This Device" tab's rows and direct-row presentation, when the chat's Agent Host offers on-device models. */
 	readonly localModels?: IModelPickerLocalModels;
 }
 
-/**
- * What a host gives a {@link LanguageModelPicker}: the models, the chosen one and what to do with a
- * choice. Everything else is a chat's, and is left out by any other host.
- */
-export type ILanguageModelPickerInput = Pick<ILanguageModelPickerContext, 'models' | 'selectedModelId' | 'onSelect'> & Partial<ILanguageModelPickerContext>;
+/** What a chat gives the picker: a host's input, and any of what only a chat adds. */
+export type ILanguageModelPickerChatInput = ILanguageModelPickerInput & Partial<Omit<ILanguageModelPickerContext, keyof ILanguageModelPickerInput>>;
 
 /** Why the picker closed, so its owner can choose where focus goes next. */
 export interface ILanguageModelPickerHideEvent {
@@ -195,8 +205,6 @@ export class LanguageModelPicker extends Disposable {
 	};
 
 	private _context: ILanguageModelPickerContext | undefined;
-	/** Whether the host said what to do with models the user cannot select yet. Without that, none is offered as an upgrade. */
-	private _offersUpgrades = false;
 	private _anchor: HTMLElement | undefined;
 	private _contextViewLayer: number | undefined;
 	private _activeDestination: string | undefined;
@@ -266,7 +274,7 @@ export class LanguageModelPicker extends Disposable {
 			if (this._context.selectedModelId && !this._context.models.some(model => model.identifier === this._context?.selectedModelId)) {
 				const fallback = this._autoModel(this._context) ?? this._fallbackModel(this._context);
 				if (fallback) {
-					this._applyModelSelection(fallback, this._context, false);
+					this._applyModelSelection(fallback, this._context, false, 'automatic');
 				}
 			}
 			this.refresh();
@@ -325,8 +333,16 @@ export class LanguageModelPicker extends Disposable {
 	}
 
 	show(anchor: HTMLElement, input: ILanguageModelPickerInput, detailsModelId?: string, focusConfiguration = false, contextViewLayer?: number, options?: IModelPickerOpenOptions): void {
+		this._show(anchor, input, detailsModelId, focusConfiguration, contextViewLayer, options);
+	}
+
+	/** Opens the picker with what only a chat adds to it. Any other host uses {@link show}. */
+	showChat(anchor: HTMLElement, input: ILanguageModelPickerChatInput, detailsModelId?: string, focusConfiguration = false, contextViewLayer?: number, options?: IModelPickerOpenOptions): void {
+		this._show(anchor, input, detailsModelId, focusConfiguration, contextViewLayer, options);
+	}
+
+	private _show(anchor: HTMLElement, input: ILanguageModelPickerChatInput, detailsModelId?: string, focusConfiguration = false, contextViewLayer?: number, options?: IModelPickerOpenOptions): void {
 		const context = this._resolveInput(input);
-		this._offersUpgrades = input.unavailableContext !== undefined;
 		if (!this._widget.isVisible) {
 			this._activeDestination = undefined;
 			this._otherModelsExpandedOnOpen = this._isOtherModelsExpanded();
@@ -489,7 +505,7 @@ export class LanguageModelPicker extends Disposable {
 	}
 
 	/** Fills in what a host left out: the user's own settings for each model, and none of what a chat adds. */
-	private _resolveInput(input: ILanguageModelPickerInput): ILanguageModelPickerContext {
+	private _resolveInput(input: ILanguageModelPickerChatInput): ILanguageModelPickerContext {
 		return {
 			...input,
 			pinnedModelIds: input.pinnedModelIds ?? [],
@@ -497,15 +513,16 @@ export class LanguageModelPicker extends Disposable {
 			configurationAccess: input.configurationAccess ?? this._languageModelsService,
 			isUBB: input.isUBB ?? !!this._entitlementService.quotas.usageBasedBilling,
 			showManageModels: input.showManageModels ?? false,
-			unavailableContext: input.unavailableContext ?? { show: false, currentVSCodeVersion: this._productService.version, manageSettingsUrl: undefined, updateStateType: StateType.Uninitialized },
+			unavailableContext: {
+				...(input.unavailableContext ?? { show: false, currentVSCodeVersion: this._productService.version, manageSettingsUrl: undefined, updateStateType: StateType.Uninitialized }),
+				showHydraFusionUpgrade: input.unavailableContext?.showHydraFusionUpgrade ?? input.unavailableContext !== undefined,
+			},
 			onUnavailableLinkClick: input.onUnavailableLinkClick ?? (uri => { this._openerService.open(uri, { allowCommands: true }); }),
 			providerPlaceholders: input.providerPlaceholders ?? [],
-			onTogglePin: input.onTogglePin,
 			onManageModels: input.onManageModels ?? (() => { }),
 			onDidToggleOtherModels: input.onDidToggleOtherModels ?? (() => { }),
 			onDidSearch: input.onDidSearch ?? (() => { }),
 			onConfigurationChanged: input.onConfigurationChanged ?? (() => { }),
-			cacheBreakHint: input.cacheBreakHint,
 		};
 	}
 
@@ -648,9 +665,11 @@ export class LanguageModelPicker extends Disposable {
 				});
 				// Above the input like the other input pickers, unless the input sits too close to
 				// the top for it, e.g. inline chat at the top of an editor.
-				const listOptions = anchor.closest('.monaco-dialog-box')
-					? { ...baseListOptions, anchorPosition: AnchorPosition.BELOW }
-					: { ...baseListOptions, preferredAnchorPosition: AnchorPosition.ABOVE };
+				const listOptions = context.preferredAnchorPosition !== undefined
+					? { ...baseListOptions, preferredAnchorPosition: context.preferredAnchorPosition }
+					: anchor.closest('.monaco-dialog-box')
+						? { ...baseListOptions, anchorPosition: AnchorPosition.BELOW }
+						: { ...baseListOptions, preferredAnchorPosition: AnchorPosition.ABOVE };
 				return {
 					items: step && !forSizing ? items.filter(item => !item.item || !current.models.some(model => model.identifier === item.item?.id && !isModelComparisonSupported(model))) : items,
 					listOptions,
@@ -981,7 +1000,7 @@ export class LanguageModelPicker extends Disposable {
 			showSuggested: isBuiltIn && !context.agentModelPreferences?.required,
 			// Only the built-in provider has a curated catalogue to compare against.
 			showUnavailable: isBuiltIn && context.unavailableContext.show,
-			alwaysShowUnavailableModelIds: isBuiltIn && this._offersUpgrades && isHydraFusionUpgradeOnly(this._entitlementService.entitlement)
+			alwaysShowUnavailableModelIds: isBuiltIn && context.unavailableContext.showHydraFusionUpgrade && isHydraFusionUpgradeOnly(this._entitlementService.entitlement)
 				? new Set([COPILOT_HYDRA_FUSION_MODEL_ID])
 				: undefined,
 			currentVSCodeVersion: context.unavailableContext.currentVSCodeVersion,
@@ -1901,10 +1920,10 @@ export class LanguageModelPicker extends Disposable {
 		}
 		const pinnedVariantIds = this._pinnedVariantIds(modelIdentifier, context);
 		if (pinned) {
-			context.onTogglePin(modelIdentifier, true);
+			context.onTogglePin?.(modelIdentifier, true);
 		} else {
 			for (const id of pinnedVariantIds) {
-				context.onTogglePin(id, false);
+				context.onTogglePin?.(id, false);
 			}
 		}
 		this._context = {
@@ -1916,13 +1935,13 @@ export class LanguageModelPicker extends Disposable {
 		this.refresh();
 	}
 
-	private _applyModelSelection(model: ILanguageModelChatMetadataAndIdentifier, context: ILanguageModelPickerContext, resetComparison = true): void {
+	private _applyModelSelection(model: ILanguageModelChatMetadataAndIdentifier, context: ILanguageModelPickerContext, resetComparison = true, source: LanguageModelPickerSelectionSource = 'user'): void {
 		if (resetComparison) {
 			context.comparison?.reset();
 		}
 		this._context = { ...context, selectedModelId: model.identifier };
 		this._rememberHydraFusionTier(this._context);
-		context.onSelect(model);
+		context.onSelect(model, source);
 	}
 
 	/** Remembers a HydraFusion tier in use, so HydraFusion's row keeps standing for it once another model is chosen. */

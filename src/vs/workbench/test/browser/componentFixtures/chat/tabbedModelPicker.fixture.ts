@@ -641,11 +641,11 @@ export async function renderPicker(context: ComponentFixtureContext, options: IP
 			if (picker.isVisible) {
 				picker.hide();
 			} else {
-				picker.show(anchor, pickerContext, options.openSelectedDetails ? pickerContext.selectedModelId : undefined);
+				picker.showChat(anchor, pickerContext, options.openSelectedDetails ? pickerContext.selectedModelId : undefined);
 			}
 		}));
 	}
-	picker.show(anchor, pickerContext, options.openSelectedDetails ? pickerContext.selectedModelId : undefined);
+	picker.showChat(anchor, pickerContext, options.openSelectedDetails ? pickerContext.selectedModelId : undefined);
 
 	if (options.expandOther) {
 		[...container.querySelectorAll<HTMLElement>('.monaco-list-row.action')]

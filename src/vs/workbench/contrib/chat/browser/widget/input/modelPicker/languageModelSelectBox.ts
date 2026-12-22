@@ -5,20 +5,27 @@
 
 import './media/languageModelSelectBox.css';
 import * as dom from '../../../../../../../base/browser/dom.js';
+import { Button } from '../../../../../../../base/browser/ui/button/button.js';
 import { getDefaultHoverDelegate } from '../../../../../../../base/browser/ui/hover/hoverDelegateFactory.js';
 import { renderIcon } from '../../../../../../../base/browser/ui/iconLabel/iconLabels.js';
 import { Codicon } from '../../../../../../../base/common/codicons.js';
 import { Emitter, Event } from '../../../../../../../base/common/event.js';
-import { Disposable } from '../../../../../../../base/common/lifecycle.js';
+import { Disposable, toDisposable } from '../../../../../../../base/common/lifecycle.js';
 import { autorun, IObservable } from '../../../../../../../base/common/observable.js';
 import { localize } from '../../../../../../../nls.js';
+import { AnchorPosition } from '../../../../../../../base/common/layout.js';
 import { IContextViewService } from '../../../../../../../platform/contextview/browser/contextView.js';
 import { IHoverService } from '../../../../../../../platform/hover/browser/hover.js';
 import { IInstantiationService } from '../../../../../../../platform/instantiation/common/instantiation.js';
 import { getLanguageModelDisplayNameWithSubscriptionSource } from '../../../../common/languageModelSourcePresentation.js';
 import { ILanguageModelChatMetadataAndIdentifier, ILanguageModelsService, IModelConfigurationAccess } from '../../../../common/languageModels.js';
-import { LanguageModelPicker } from './languageModelPicker.js';
+import { LanguageModelPicker, LanguageModelPickerSelectionSource } from './languageModelPicker.js';
 import { getModelConfigDescription, getModelConfigSummary } from './modelPickerModelConfig.js';
+
+export interface ILanguageModelSelectBoxSelectionEvent {
+	readonly model: ILanguageModelChatMetadataAndIdentifier;
+	readonly source: LanguageModelPickerSelectionSource;
+}
 
 export interface ILanguageModelSelectBoxOptions {
 	/** The models to choose from. */
@@ -37,6 +44,8 @@ export interface ILanguageModelSelectBoxOptions {
 	readonly ariaLabel?: string;
 	/** For a host shown above other layers, such as a modal editor, which needs the list on top of it. */
 	readonly contextViewLayer?: number;
+	/** Where the picker opens relative to the field. Defaults to below for form layouts. */
+	readonly preferredAnchorPosition?: AnchorPosition;
 }
 
 /**
@@ -45,13 +54,13 @@ export interface ILanguageModelSelectBoxOptions {
  */
 export class LanguageModelSelectBox extends Disposable {
 
-	private readonly _onDidSelectModel = this._register(new Emitter<ILanguageModelChatMetadataAndIdentifier>());
-	/** Fires when the user chooses a model, including by changing the settings of one that was not chosen. */
-	readonly onDidSelectModel: Event<ILanguageModelChatMetadataAndIdentifier> = this._onDidSelectModel.event;
+	private readonly _onDidSelectModel = this._register(new Emitter<ILanguageModelSelectBoxSelectionEvent>());
+	/** Fires when the picker changes selection, distinguishing explicit choices from automatic fallbacks. */
+	readonly onDidSelectModel: Event<ILanguageModelSelectBoxSelectionEvent> = this._onDidSelectModel.event;
 
 	private readonly _popup: LanguageModelPicker;
 	private readonly _element: HTMLElement;
-	private readonly _button: HTMLButtonElement;
+	private readonly _button: Button;
 	private readonly _model: HTMLElement;
 	private readonly _settings: HTMLElement;
 	private _tooltip = '';
@@ -66,30 +75,40 @@ export class LanguageModelSelectBox extends Disposable {
 	) {
 		super();
 		this._element = dom.append(container, dom.$('.language-model-select-box'));
-		this._button = dom.append(this._element, dom.$<HTMLButtonElement>('button.language-model-select-box-button', { type: 'button', 'aria-haspopup': 'dialog', 'aria-expanded': 'false' }));
-		this._model = dom.append(this._button, dom.$('span.language-model-select-box-model'));
-		this._settings = dom.append(this._button, dom.$('span.language-model-select-box-settings'));
-		const chevron = dom.append(this._button, renderIcon(Codicon.chevronDown));
+		this._register(toDisposable(() => this._element.remove()));
+		// Without button colors, which are set inline, so that the stylesheet can show it as a dropdown.
+		this._button = this._register(new Button(this._element, {}));
+		this._button.element.classList.add('language-model-select-box-button');
+		this._button.element.setAttribute('aria-haspopup', 'dialog');
+		this._button.element.setAttribute('aria-expanded', 'false');
+		this._model = dom.append(this._button.element, dom.$('span.language-model-select-box-model'));
+		this._settings = dom.append(this._button.element, dom.$('span.language-model-select-box-settings'));
+		const chevron = dom.append(this._button.element, renderIcon(Codicon.chevronDown));
 		chevron.classList.add('language-model-select-box-chevron');
 		chevron.ariaHidden = 'true';
-		this._register(dom.addDisposableListener(this._button, dom.EventType.CLICK, () => this.open()));
-		this._register(hoverService.setupManagedHover(getDefaultHoverDelegate('mouse'), this._button, () => this._tooltip));
+		this._register(this._button.onDidClick(() => this.open()));
+		this._register(hoverService.setupManagedHover(getDefaultHoverDelegate('mouse'), this._button.element, () => this._tooltip));
 
 		this._popup = this._register(instantiationService.createInstance(LanguageModelPicker));
 		this._register(this._popup.onDidHide(() => {
 			this._element.classList.remove('open');
-			this._button.setAttribute('aria-expanded', 'false');
+			this._button.element.setAttribute('aria-expanded', 'false');
 			// Focus that was in the popup, or left with it, returns to the field that opened it.
 			const focused = dom.getActiveElement();
-			if (this._button.isConnected && (focused === dom.getActiveDocument().body || contextViewService.getContextViewElement().contains(focused))) {
+			if (this._button.element.isConnected && (focused === dom.getActiveDocument().body || contextViewService.getContextViewElement().contains(focused))) {
 				this._button.focus();
 			}
 		}));
 		this._register(autorun(reader => {
 			const models = _options.models.read(reader);
-			const selected = _options.selectedModel.read(reader);
 			if (this._popup.isVisible) {
 				this._popup.refresh(models);
+			}
+			this._render();
+		}));
+		this._register(autorun(reader => {
+			const selected = _options.selectedModel.read(reader);
+			if (this._popup.isVisible) {
 				this._popup.setSelectedModel(selected?.identifier);
 			}
 			this._render();
@@ -111,7 +130,7 @@ export class LanguageModelSelectBox extends Disposable {
 
 	/** Opens the list of models beside the picker, or closes it when it is open. */
 	open(): void {
-		if (this._button.disabled) {
+		if (!this._button.enabled) {
 			return;
 		}
 		if (this._popup.isVisible) {
@@ -119,13 +138,14 @@ export class LanguageModelSelectBox extends Disposable {
 			return;
 		}
 		this._element.classList.add('open');
-		this._button.setAttribute('aria-expanded', 'true');
+		this._button.element.setAttribute('aria-expanded', 'true');
 		this._popup.show(this._element, {
 			models: this._options.models.get(),
 			selectedModelId: this._options.selectedModel.get()?.identifier,
 			configurationAccess: this._options.modelConfiguration,
-			onSelect: model => {
-				this._onDidSelectModel.fire(model);
+			preferredAnchorPosition: this._options.preferredAnchorPosition ?? AnchorPosition.BELOW,
+			onSelect: (model, source) => {
+				this._onDidSelectModel.fire({ model, source });
 				// The popup takes the model as chosen before the host is told, and the host may keep another.
 				this._popup.setSelectedModel(this._options.selectedModel.get()?.identifier);
 			},
@@ -134,7 +154,7 @@ export class LanguageModelSelectBox extends Disposable {
 		if (!this._popup.isVisible) {
 			// There was nothing to list.
 			this._element.classList.remove('open');
-			this._button.setAttribute('aria-expanded', 'false');
+			this._button.element.setAttribute('aria-expanded', 'false');
 		}
 	}
 
@@ -143,7 +163,7 @@ export class LanguageModelSelectBox extends Disposable {
 	}
 
 	setEnabled(enabled: boolean): void {
-		this._button.disabled = !enabled;
+		this._button.enabled = enabled;
 		this._element.classList.toggle('disabled', !enabled);
 		if (!enabled) {
 			this._popup.hide();
@@ -164,7 +184,7 @@ export class LanguageModelSelectBox extends Disposable {
 		this._settings.hidden = !settings;
 		// The settings are read out by name, such as "Effort Level: High", rather than as the short summary shown.
 		const value = model && settings ? localize('languageModelSelectBox.value', "{0}, {1}", name, getModelConfigDescription(model, configuration) ?? settings) : name;
-		this._button.ariaLabel = this._options.ariaLabel ? localize('languageModelSelectBox.ariaLabel', "{0}: {1}", this._options.ariaLabel, value) : value;
+		this._button.setAriaLabel(this._options.ariaLabel ? localize('languageModelSelectBox.ariaLabel', "{0}: {1}", this._options.ariaLabel, value) : value);
 		this._tooltip = settings ? localize('languageModelSelectBox.tooltip', "{0} · {1}", name, settings) : name;
 	}
 }

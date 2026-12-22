@@ -45,7 +45,7 @@ import { StateType } from '../../../../../../../../platform/update/common/update
 import { ChatEntitlement, IChatEntitlementService } from '../../../../../../../services/chat/common/chatEntitlementService.js';
 import { IEditorService } from '../../../../../../../services/editor/common/editorService.js';
 import { IResourceEditorInput } from '../../../../../../../../platform/editor/common/editor.js';
-import { ILanguageModelPickerContext, LanguageModelPicker } from '../../../../../browser/widget/input/modelPicker/languageModelPicker.js';
+import { ILanguageModelPickerContext, LanguageModelPicker, LanguageModelPickerSelectionSource } from '../../../../../browser/widget/input/modelPicker/languageModelPicker.js';
 import { IModelPickerOrganizationSupport } from '../../../../../browser/widget/input/modelPicker/modelPickerItemPrimitives.js';
 import { ILanguageModelChatMetadata, ILanguageModelChatMetadataAndIdentifier, ILanguageModelProviderDescriptor, ILanguageModelsService, IModelConfigurationAccess, IModelControlEntry, IModelsControlManifest } from '../../../../../common/languageModels.js';
 import { withoutFusionEffortLevel, type IModelConfigPropertySchema } from '../../../../../browser/widget/input/modelPicker/modelPickerModelConfig.js';
@@ -309,6 +309,7 @@ suite('LanguageModelPicker', () => {
 			onDidChange: changed.event,
 		};
 		const selections: string[] = [];
+		const selectionSources: LanguageModelPickerSelectionSource[] = [];
 		const pins: string[] = [];
 		const unpins: string[] = [];
 		const configurationChanges: Parameters<ILanguageModelPickerContext['onConfigurationChanged']>[] = [];
@@ -325,7 +326,10 @@ suite('LanguageModelPicker', () => {
 			configurationAccess: access, isUBB: false, showManageModels: options.showManageModels ?? false, manageModelsDisabledReason: options.manageModelsDisabledReason, providerPlaceholders: options.providerPlaceholders ?? [],
 			unavailableContext: { show: !!options.showUnavailable, currentVSCodeVersion: '1.140.0', manageSettingsUrl: options.manageSettingsUrl, organizationSupport: options.organizationSupport, updateStateType: StateType.Idle },
 			onUnavailableLinkClick: () => { },
-			onSelect: model => selections.push(model.identifier),
+			onSelect: (model, source) => {
+				selections.push(model.identifier);
+				selectionSources.push(source);
+			},
 			onTogglePin: (id, pinned) => (pinned ? pins : unpins).push(id),
 			onManageModels: () => { },
 			onCreateModelRouter: options.onCreateModelRouter,
@@ -338,9 +342,9 @@ suite('LanguageModelPicker', () => {
 			configurationCacheBreakHint: options.cacheWarm ? { text: 'Changing options resets the prompt cache.', link: undefined, dismiss: () => { hintDismissed = true; } } : undefined,
 		};
 		const picker = disposables.add(instantiationService.createInstance(LanguageModelPicker));
-		picker.show(anchor, context, options.details, false, options.contextViewLayer);
+		picker.showChat(anchor, context, options.details, false, options.contextViewLayer);
 		return {
-			picker, popup, anchor, context, selections, pins, unpins, values, changed, configurationService, configurationChanges, contextKeyService, openedEditors,
+			picker, popup, anchor, context, selections, selectionSources, pins, unpins, values, changed, configurationService, configurationChanges, contextKeyService, openedEditors,
 			dismiss: () => contextView.hideContextView(),
 			setEntitlement: (value: ChatEntitlement) => {
 				entitlement = value;
@@ -861,7 +865,7 @@ suite('LanguageModelPicker', () => {
 				controlModels: { First: { label: 'First', exists: true, featured: true }, Second: { label: 'Second', exists: true, featured: true } },
 			});
 			anchor.style.left = 'calc(100% - 500px)';
-			picker.show(anchor, context);
+			picker.showChat(anchor, context);
 			const listHeight = () => element(popup, '.monaco-list').offsetHeight;
 			popup.style.setProperty('--vscode-strokeThickness', '1px');
 			popup.style.setProperty('--vscode-inputOption-activeBackground', 'rgb(10, 20, 30)');
@@ -901,7 +905,7 @@ suite('LanguageModelPicker', () => {
 			const comparingSearch = comparisonBounds(popup);
 			element(popup, '.model-picker-comparison-done').click();
 			anchor.style.width = '38px';
-			picker.show(anchor, context);
+			picker.showChat(anchor, context);
 			const reopened = element(popup, '.chat-model-picker-widget').getBoundingClientRect();
 			// The view lines up with the anchor at the device pixels its edges are painted at, so compare painted edges
 			const dpr = dom.getWindow(popup).devicePixelRatio;
@@ -946,7 +950,7 @@ suite('LanguageModelPicker', () => {
 		anchor.parentElement!.style.setProperty('--vscode-strokeThickness', '1px');
 		anchor.parentElement!.style.setProperty('--vscode-fontSize-label1', '13px');
 		anchor.style.left = 'calc(100% - 500px)';
-		picker.show(anchor, context);
+		picker.showChat(anchor, context);
 		const initial = comparisonBounds(popup);
 		element(popup, '[aria-label="Compare Models"]').click();
 		const bounds = element(popup, '.chat-model-picker-widget').getBoundingClientRect();
@@ -1399,7 +1403,7 @@ suite('LanguageModelPicker', () => {
 					dismiss();
 				}
 				const closed = { visible: picker.isVisible, state: state.get(), cancelled, selections, summary: comparison.summary.get() };
-				picker.show(anchor, context);
+				picker.showChat(anchor, context);
 				assert.deepStrictEqual({
 					closed, reopened: state.get()?.selectedModelIds,
 				}, {
@@ -1729,6 +1733,25 @@ suite('LanguageModelPicker', () => {
 		});
 	}
 
+	test('rebuilds provider tabs when the open picker gains or loses a provider', () => {
+		const ollamaModel = model('Local');
+		const ollama = { ...ollamaModel, identifier: 'ollama/local', metadata: { ...ollamaModel.metadata, vendor: 'ollama' } };
+		const result = createPicker({ models: [models[0]], selectedModelId: models[0].identifier });
+		const hasOllamaTab = () => !!result.popup.querySelector('.chat-model-picker-tabbar [aria-label="Ollama"]');
+		const hasCopilotTab = () => !!result.popup.querySelector('.chat-model-picker-tabbar [aria-label="Copilot"]');
+		result.picker.refresh([models[0], ollama]);
+		const added = hasOllamaTab();
+		element(result.popup, '.chat-model-picker-tabbar [aria-label="Ollama"]').click();
+		const providerRows = listRows(result.popup);
+		result.picker.refresh([models[0]]);
+		assert.deepStrictEqual({ added, providerRows, removed: !hasOllamaTab(), retained: hasCopilotTab() }, {
+			added: true,
+			providerRows: ['Local'],
+			removed: true,
+			retained: true,
+		});
+	});
+
 	test('remembers whether Other Models was expanded when the picker reopens', async () => {
 		const older = model('example-5.5');
 		const newer = model('example-5.6');
@@ -2037,7 +2060,7 @@ suite('LanguageModelPicker', () => {
 
 	/** Reopens the picker on the latest selection, as the chat input does. */
 	function reopen(result: ReturnType<typeof createPicker>): void {
-		result.picker.show(result.anchor, { ...result.context, selectedModelId: result.selections.at(-1) ?? result.context.selectedModelId });
+		result.picker.showChat(result.anchor, { ...result.context, selectedModelId: result.selections.at(-1) ?? result.context.selectedModelId });
 	}
 
 	test('HydraFusion has no tiers of its own without HydraFusion Max from Copilot, and is never one of Auto\'s', () => {
@@ -2267,7 +2290,7 @@ suite('LanguageModelPicker', () => {
 			const ollama = { ...local, identifier: 'ollama/local', metadata: { ...local.metadata, vendor: 'ollama' } };
 			const result = createPicker({ models: [auto, ...models, ollama], beforeSave: async () => { throw failure; } });
 			if (start !== 'Auto') {
-				result.picker.show(result.anchor, { ...result.context, selectedModelId: ollama.identifier });
+				result.picker.showChat(result.anchor, { ...result.context, selectedModelId: ollama.identifier });
 				element(result.popup, '.chat-model-picker-tabbar [aria-label="Copilot"]').click();
 			}
 			const reported: Error[] = [];
@@ -2281,7 +2304,7 @@ suite('LanguageModelPicker', () => {
 				setUnexpectedErrorHandler(previousHandler);
 			}
 			result.picker.hide();
-			result.picker.show(result.anchor, { ...result.context, selectedModelId: start === 'Auto' ? auto.identifier : ollama.identifier });
+			result.picker.showChat(result.anchor, { ...result.context, selectedModelId: start === 'Auto' ? auto.identifier : ollama.identifier });
 			element(result.popup, '.chat-model-picker-tabbar [aria-label="Copilot"]').click();
 			assert.deepStrictEqual({
 				reported,
@@ -2303,7 +2326,7 @@ suite('LanguageModelPicker', () => {
 			goBack(result.popup);
 			if (newScope) {
 				result.picker.hide();
-				result.picker.show(result.anchor, {
+				result.picker.showChat(result.anchor, {
 					...result.context, selectedModelId: models[0].identifier,
 					configurationAccess: {
 						getModelConfiguration: () => undefined,
@@ -2459,7 +2482,7 @@ suite('LanguageModelPicker', () => {
 		result.picker.refresh(available);
 		const chat = !!result.popup.querySelector('.chat-model-picker-unavailable');
 		result.picker.hide();
-		result.picker.show(result.anchor, { ...result.context, unavailableContext: undefined });
+		result.picker.showChat(result.anchor, { ...result.context, unavailableContext: undefined });
 		result.picker.refresh(available);
 		assert.deepStrictEqual({ chat, form: !!result.popup.querySelector('.chat-model-picker-unavailable'), rows: listRows(result.popup).includes('Auto') }, { chat: true, form: false, rows: true });
 	});
@@ -2579,12 +2602,14 @@ suite('LanguageModelPicker', () => {
 			selected: selectedModels(result.popup),
 			after: element(result.popup, '[aria-label^="Auto Details"]').textContent,
 			selections: result.selections,
+			selectionSources: result.selectionSources,
 		}, {
 			before: ['HydraFusion'],
 			upgrade: true,
 			selected: ['Auto'],
 			after: 'Balance',
 			selections: [auto.identifier],
+			selectionSources: ['automatic'],
 		});
 	});
 
@@ -3020,7 +3045,7 @@ suite('LanguageModelPicker', () => {
 			input.dispatchEvent(new InputEvent('input', { bubbles: true }));
 			const searchAction = !!popup.querySelector(`[aria-label^="${label} Details"]`);
 			picker.hide();
-			picker.show(anchor, context, `copilot/${requested}`, true);
+			picker.showChat(anchor, context, `copilot/${requested}`, true);
 			const expectedDetails = expected && { dialog: `${expected.model} Details`, ...expected };
 			assert.deepStrictEqual({ direct, listAction, searchAction, reopened: details(), selections }, {
 				direct: expectedDetails, listAction: !!expected, searchAction: !!expected, reopened: expectedDetails, selections: [],
@@ -3605,7 +3630,7 @@ suite('LanguageModelPicker', () => {
 		element(result.popup, '.chat-model-card [role="radiogroup"] [role="radio"]:last-child').click();
 		await timeout(0);
 		result.picker.hide();
-		result.picker.show(result.anchor, result.context, models[1].identifier);
+		result.picker.showChat(result.anchor, result.context, models[1].identifier);
 		element(result.popup, '.chat-model-card [role="radiogroup"] [role="radio"]:last-child').click();
 		await timeout(0);
 		const before = [...writes];
@@ -3736,7 +3761,7 @@ suite('LanguageModelPicker', () => {
 		element(result.popup, '.chat-model-card [role="radiogroup"] [role="radio"]:last-child').click();
 		await timeout(0);
 		result.picker.hide();
-		result.picker.show(result.anchor, {
+		result.picker.showChat(result.anchor, {
 			...result.context,
 			configurationAccess: {
 				getModelConfiguration: () => secondValues,

@@ -37,7 +37,6 @@
 }
 
 .language-model-select-box.disabled > .language-model-select-box-button {
-	color: var(--vscode-disabledForeground);
 	cursor: default;
 }
 

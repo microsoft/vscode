@@ -86,7 +86,7 @@ suite('LanguageModelSelectBox', () => {
 			ariaLabel: 'Model for reviews',
 		}));
 		const element = picker.element;
-		const button = element.querySelector<HTMLButtonElement>('.language-model-select-box-button')!;
+		const button = element.querySelector<HTMLElement>('.language-model-select-box-button')!;
 		const settings = element.querySelector<HTMLElement>('.language-model-select-box-settings')!;
 		/** The field as it reads: the model, and its settings when it has any. */
 		const shown = () => ({
@@ -139,21 +139,22 @@ suite('LanguageModelSelectBox', () => {
 
 	test('reports a model chosen in the list, and leaves showing it to the host', () => {
 		const { picker, button, shown } = createPicker({ models: [opus, haiku], selected: opus });
-		const chosen: string[] = [];
-		store.add(picker.onDidSelectModel(model => chosen.push(model.identifier)));
+		const chosen: { id: string; source: string }[] = [];
+		store.add(picker.onDidSelectModel(event => chosen.push({ id: event.model.identifier, source: event.source })));
 		button.click();
 		const row = [...mainWindow.document.querySelectorAll<HTMLElement>('.monaco-list-row')].find(candidate => candidate.textContent?.startsWith('Haiku'))!;
 		row.click();
-		assert.deepStrictEqual({ chosen, shown: shown().model }, { chosen: ['haiku'], shown: 'Opus' });
+		assert.deepStrictEqual({ chosen, shown: shown().model }, { chosen: [{ id: 'haiku', source: 'user' }], shown: 'Opus' });
 	});
 
 	test('closing the list with Escape returns focus to the field', () => {
 		const { button } = createPicker({ models: [opus, haiku], selected: opus });
 		button.focus();
-		button.click();
+		button.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', keyCode: 13, bubbles: true }));
+		const opened = button.getAttribute('aria-expanded');
 		const inList = mainWindow.document.activeElement !== button;
 		mainWindow.document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', keyCode: 27, bubbles: true }));
-		assert.deepStrictEqual({ inList, closed: button.getAttribute('aria-expanded'), focused: mainWindow.document.activeElement === button }, { inList: true, closed: 'false', focused: true });
+		assert.deepStrictEqual({ opened, inList, closed: button.getAttribute('aria-expanded'), focused: mainWindow.document.activeElement === button }, { opened: 'true', inList: true, closed: 'false', focused: true });
 	});
 
 	test('the open list follows a change to the user\'s own settings made elsewhere', async () => {
@@ -166,8 +167,8 @@ suite('LanguageModelSelectBox', () => {
 
 	test('a host that keeps its model is still told of each later choice', async () => {
 		const { picker, button, shown, details, chooseInCard } = createPicker({ models: [opus, sonnet], selected: opus });
-		const chosen: string[] = [];
-		store.add(picker.onDidSelectModel(model => chosen.push(model.identifier)));
+		const chosen: { id: string; source: string }[] = [];
+		store.add(picker.onDidSelectModel(event => chosen.push({ id: event.model.identifier, source: event.source })));
 		button.click();
 		details('Sonnet').click();
 		for (const effort of ['Low', 'High']) {
@@ -175,6 +176,18 @@ suite('LanguageModelSelectBox', () => {
 			chooseInCard(effort);
 			await told;
 		}
-		assert.deepStrictEqual({ chosen, shown: shown().model }, { chosen: ['sonnet', 'sonnet'], shown: 'Opus' });
+		assert.deepStrictEqual({ chosen, shown: shown().model }, { chosen: [{ id: 'sonnet', source: 'user' }, { id: 'sonnet', source: 'user' }], shown: 'Opus' });
+	});
+
+	test('leaves its colors to the stylesheet, also while hovered', () => {
+		const { button } = createPicker({ models: [opus], selected: opus });
+		button.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
+		assert.deepStrictEqual({ background: button.style.backgroundColor, color: button.style.color, border: button.style.border }, { background: '', color: '', border: '' });
+	});
+
+	test('removes its field when disposed', () => {
+		const { picker, button } = createPicker({ models: [opus] });
+		picker.dispose();
+		assert.strictEqual(button.isConnected, false);
 	});
 });
