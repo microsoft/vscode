@@ -25,6 +25,7 @@ import { ITextFileService } from '../../../../services/textfile/common/textfiles
 import { customizationSearchMatchesAny } from '../../common/aiCustomizationSearch.js';
 import { SessionType } from '../../common/chatSessionsService.js';
 import { ILanguageModelChatMetadata, ILanguageModelsService } from '../../common/languageModels.js';
+import { IModelRouterIconService } from '../agentSessions/agentHost/modelRouterIconService.js';
 
 /** A model router as the agent lists it among its models. */
 export interface IModelRouterItem {
@@ -40,6 +41,8 @@ export interface IModelRouterItem {
 	readonly routes: readonly IAgentModelRouterRoute[];
 	/** Absent when the router has nothing to switch between. */
 	readonly switching: ModelRouterSwitching | undefined;
+	/** The name of the icon the user gave the router. */
+	readonly icon: string | undefined;
 }
 
 /** A model a route can run on. */
@@ -74,6 +77,8 @@ interface IModelRouterInput {
 	/** As typed, such as "Daily Driver". A new router's file is named after it, and it is the name the router shows. */
 	readonly name: string;
 	readonly description: string;
+	/** The name of the icon the model picker shows the router with, or `undefined` for the one routers have. Left out when the form did not change it. */
+	readonly icon?: string;
 	/** Whether a chat can move to another route after its first message. */
 	readonly switching: ModelRouterSwitching;
 	readonly routes: readonly IModelRouterRouteInput[];
@@ -161,6 +166,7 @@ export class ModelRoutersViewModel extends Disposable {
 		@IPathService private readonly pathService: IPathService,
 		@ITextFileService private readonly textFileService: ITextFileService,
 		@IWorkbenchEnvironmentService environmentService: IWorkbenchEnvironmentService,
+		@IModelRouterIconService private readonly modelRouterIconService: IModelRouterIconService,
 	) {
 		super();
 		this.canWriteFiles = !environmentService.remoteAuthority;
@@ -191,6 +197,7 @@ export class ModelRoutersViewModel extends Disposable {
 				file: metadata.detailsResource ? URI.revive(metadata.detailsResource) : undefined,
 				routes: metadata.modelRouterRoutes,
 				switching: metadata.modelRouterSwitching,
+				icon: metadata.modelRouterIcon,
 			};
 		}).filter(isDefined);
 	}
@@ -253,6 +260,10 @@ export class ModelRoutersViewModel extends Disposable {
 			this.assertSaved(file);
 			await this.fileService.del(file, { useTrash: this.fileService.hasCapability(file, FileSystemProviderCapabilities.Trash) });
 		});
+		// A router made later under the same name starts without the icon of this one.
+		if (router.routerName) {
+			this.modelRouterIconService.setIcon(router.routerName, undefined);
+		}
 	}
 
 	/** A file with changes that an editor has not saved is left alone: writing it would leave the editor with another version. */
@@ -342,6 +353,7 @@ export class ModelRoutersViewModel extends Disposable {
 		} catch (error) {
 			throw new Error(toFileOperationResult(error) === FileOperationResult.FILE_MODIFIED_SINCE ? exists : localize('modelRouters.error.write', "The router could not be saved. {0}", getErrorMessage(error)));
 		}
+		this.modelRouterIconService.setIcon(name, input.icon);
 		return file;
 	}
 
@@ -375,6 +387,15 @@ export class ModelRoutersViewModel extends Disposable {
 				throw new Error(changed);
 			}
 		});
+		// An icon the form did not change stays as it is, which another window can have changed since.
+		if (Object.hasOwn(input, 'icon')) {
+			this.modelRouterIconService.setIcon(read.router.name, input.icon);
+		}
+	}
+
+	/** The name of the icon the user gave the router that chats know by `router`. */
+	getIcon(router: string): string | undefined {
+		return this.modelRouterIconService.getIcon(router);
 	}
 
 	/**

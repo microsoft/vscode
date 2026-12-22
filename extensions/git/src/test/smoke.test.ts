@@ -160,6 +160,34 @@ suite('git smoke test', function () {
 		});
 	}
 
+	test('lists nested and top-level untracked files in a stash', async function () {
+		const model = getModel();
+		const repositoryPath = await fs.promises.realpath(await fs.promises.mkdtemp(path.join(os.tmpdir(), 'git-smoke-')));
+
+		try {
+			await model.git.init(repositoryPath, { defaultBranch: 'main' });
+			await model.git.exec(repositoryPath, ['-c', 'user.name=testuser', '-c', 'user.email=test@example.com', 'commit', '--no-gpg-sign', '--allow-empty', '-m', 'initial']);
+			fs.writeFileSync(path.join(repositoryPath, 'top.txt'), 'top level');
+			fs.mkdirSync(path.join(repositoryPath, 'src', 'feature'), { recursive: true });
+			fs.writeFileSync(path.join(repositoryPath, 'src', 'feature', 'new.ts'), 'nested');
+			await model.git.exec(repositoryPath, ['stash', 'push', '--include-untracked']);
+
+			const repository = await model.openRepository(repositoryPath, { openIfParent: true });
+			assert.ok(repository);
+			// Let the initial status check finish before the temporary repository is removed.
+			await repository.status();
+
+			const files = await repository.getObjectFiles('stash^3');
+			assert.deepStrictEqual(files.map(entry => entry.file), ['src/feature/new.ts', 'top.txt']);
+		} finally {
+			const repository = model.getRepository(repositoryPath);
+			if (repository) {
+				model.close(repository);
+			}
+			await fs.promises.rm(repositoryPath, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+		}
+	});
+
 	test('reflects working tree changes', async function () {
 		await commands.executeCommand('workbench.view.scm');
 
