@@ -10,14 +10,16 @@ import type { McpSdkServerConfigWithInstance } from '@anthropic-ai/claude-agent-
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import { mock } from '../../../../base/test/common/mock.js';
 import { NullLogService } from '../../../log/common/log.js';
-import type { IAgentServerToolHost } from '../../common/agentServerTools.js';
-import { ArtifactServerToolName } from '../../common/serverToolNames.js';
+import type { IAgentServerToolDefinition, IAgentServerToolHost } from '../../common/agentServerTools.js';
+import { ArtifactServerToolName, SessionServerToolName } from '../../common/serverToolNames.js';
 import { readSessionArtifacts } from '../../common/sessionArtifacts.js';
-import { buildChatUri, SessionStatus, type ToolDefinition } from '../../common/state/sessionState.js';
-import { AgentHostStateManager } from '../../node/agentHostStateManager.js';
+import { chatTurnStarted } from '../common/chatActionBuilders.js';
+import { buildChatUri, buildDefaultChatUri, SessionStatus, type ToolDefinition } from '../../common/state/sessionState.js';
+import { AgentHostStateManager, creationTimeChatStorageResource } from '../../node/agentHostStateManager.js';
 import { IAgentSdkDownloader } from '../../node/agentSdkDownloader.js';
 import { AgentServerToolHost } from '../../node/shared/agentServerToolHost.js';
 import { createArtifactServerToolGroup } from '../../node/shared/artifactServerTools.js';
+import { sessionServerToolDefinitions } from '../../node/shared/sessionServerTools.js';
 import { ClaudeAgentSdkService, type IClaudeAgentSdkService, type IClaudeSdkBindings } from '../../node/claude/claudeAgentSdkService.js';
 import {
 	buildServerToolMcpServer,
@@ -28,6 +30,7 @@ import {
 
 interface RecordedTool {
 	name: string;
+	schema: unknown;
 	handler: (args: Record<string, unknown>, extra: unknown) => Promise<CallToolResult>;
 	options?: Parameters<IClaudeAgentSdkService['tool']>[4];
 }
@@ -36,9 +39,9 @@ function makeSdk(): { sdk: IClaudeAgentSdkService; recorded: RecordedTool[] } {
 	const recorded: RecordedTool[] = [];
 	const sdk = {
 		createSdkMcpServer: async (options: { name: string }) =>
-			({ name: options.name, instance: { __fake: true } } as unknown as McpSdkServerConfigWithInstance),
-		tool: async (name: string, _desc: string, _schema: unknown, handler: (args: Record<string, unknown>, extra: unknown) => Promise<CallToolResult>, options?: Parameters<IClaudeAgentSdkService['tool']>[4]) => {
-			const t = { name, handler, options };
+		({ name: options.name, instance: { __fake: true } } as unknown as McpSdkServerConfigWithInstance),
+		tool: async (name: string, _desc: string, schema: unknown, handler: (args: Record<string, unknown>, extra: unknown) => Promise<CallToolResult>, options?: Parameters<IClaudeAgentSdkService['tool']>[4]) => {
+			const t = { name, schema, handler, options };
 			recorded.push(t);
 			return t as unknown as ReturnType<IClaudeAgentSdkService['tool']>;
 		},
@@ -65,6 +68,7 @@ class FakeServerToolHost implements IAgentServerToolHost {
 	canRequireConfirmation(_toolName: string): boolean { return false; }
 
 	requiresConfirmation(_sessionUri: string, _toolName: string): boolean { return false; }
+	getConfirmationDisplay(): undefined { return undefined; }
 
 	executeTool(chatUri: string, toolName: string, rawArgs: unknown): string {
 		this.executions.push({ chatUri, toolName, rawArgs });
@@ -97,12 +101,33 @@ suite('claudeServerToolMcpServer / buildServerToolMcpServer', () => {
 	test('honors per-tool deferral without changing unrelated tools', async () => {
 		const { sdk, recorded } = makeSdk();
 		const group = createArtifactServerToolGroup({ isEnabled: () => true, persist: () => { } });
-		await buildServerToolMcpServer(new FakeServerToolHost(), chatUri, sdk, [...group.definitions, fakeToolDefinitions[0]]);
+		const renameChatDefinition = sessionServerToolDefinitions.find(definition => definition.name === SessionServerToolName.RenameChat)!;
+		await buildServerToolMcpServer(new FakeServerToolHost(), chatUri, sdk, [...group.definitions, renameChatDefinition, fakeToolDefinitions[0]]);
 		assert.deepStrictEqual(recorded.map(tool => ({ name: tool.name, options: tool.options })), [
 			{ name: ArtifactServerToolName.AddArtifactOrReference, options: { alwaysLoad: true } },
 			{ name: ArtifactServerToolName.RemoveArtifactOrReference, options: { alwaysLoad: false } },
 			{ name: ArtifactServerToolName.ListArtifactsAndReferences, options: { alwaysLoad: false } },
+			{ name: SessionServerToolName.RenameChat, options: { alwaysLoad: false } },
 			{ name: 'serverToolA', options: undefined },
+		]);
+	});
+
+	test('registers a tool\'s deferred-only schema only when the tool defers', async () => {
+		const { sdk, recorded } = makeSdk();
+		const definition: IAgentServerToolDefinition = {
+			name: 'tool', description: 'Tool',
+			inputSchema: { type: 'object', properties: { model: { type: 'string', description: 'Model.' } }, required: ['model'] },
+			deferredInputSchema: { type: 'object', properties: { model: { type: 'string', description: 'Model. Available models: a, b.' } }, required: ['model'] },
+		};
+		await buildServerToolMcpServer(new FakeServerToolHost(), chatUri, sdk, [
+			{ ...definition, name: 'deferred', deferLoading: true },
+			{ ...definition, name: 'eager', deferLoading: false },
+			{ ...definition, name: 'sdkDefault' },
+		]);
+		assert.deepStrictEqual(recorded.map(tool => ({ name: tool.name, model: (tool.schema as Record<string, { description?: string }>).model.description })), [
+			{ name: 'deferred', model: 'Model. Available models: a, b.' },
+			{ name: 'eager', model: 'Model.' },
+			{ name: 'sdkDefault', model: 'Model.' },
 		]);
 	});
 
@@ -128,7 +153,10 @@ suite('claudeServerToolMcpServer / buildServerToolMcpServer', () => {
 			status: SessionStatus.Idle,
 			createdAt: new Date(0).toISOString(),
 			modifiedAt: new Date(0).toISOString(),
+			defaultChat: buildDefaultChatUri(sessionUri),
 		});
+		stateManager.addChat(sessionUri, chatUri, creationTimeChatStorageResource(sessionUri, chatUri, buildDefaultChatUri(sessionUri)));
+		stateManager.dispatchServerAction(chatUri, chatTurnStarted('artifact-tools', 'Manage the recorded artifacts', new Date(0).toISOString()));
 		let enabled = true;
 		const host = new AgentServerToolHost(stateManager, [createArtifactServerToolGroup({
 			isEnabled: () => enabled,

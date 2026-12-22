@@ -3,11 +3,12 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import type { SectionOverride } from '@github/copilot-sdk';
+import type { SectionOverride } from '@microsoft/copilot-sdk';
 import { coalesce } from '../../../../../base/common/arrays.js';
 import { BrowserChatToolReferenceName, browserChatToolReferenceNames } from '../../../../browserView/common/browserChatToolReferenceNames.js';
 import type { SchemaValue } from '../../../common/agentHostSchema.js';
 import { copilotCliConfigSchema } from '../../../common/copilotCliConfig.js';
+import { CopilotConnectorToolName } from '../../../common/copilotConnectorToolNames.js';
 import { CLIENT_TOOL_SEARCH_REFERENCE_NAME } from '../../../common/toolSearchConstants.js';
 
 /**
@@ -56,8 +57,8 @@ type ToolInstructionLine = (context: IToolInstructionContext) => string | undefi
  */
 const agenticBrowserToolNames = browserChatToolReferenceNames.filter(name => name !== BrowserChatToolReferenceName.OpenBrowserPage);
 
-/** Prevents oversized tool-output temp files from being re-offloaded by shell reads. */
-export const COPILOT_AGENT_HOST_LARGE_OUTPUT_TOOL_INSTRUCTION = 'When a tool reports that its output was saved to a temporary file because it was too large, ONLY use the `view` tool with a narrow `view_range` to inspect that file. NEVER read it with shell commands such as `cat`, `head`, `tail`, or `sed`, because their output may be offloaded again.';
+/** Steers inspection of oversized tool-output temp files toward bounded reads so the result is not re-offloaded. */
+export const COPILOT_AGENT_HOST_LARGE_OUTPUT_TOOL_INSTRUCTION = 'When a tool reports that its output was saved to a temporary file because it was too large, inspect that file with targeted, bounded reads: search it for what you need with the `grep` or `rg` tool, then use `view` with a narrow `view_range` to read the relevant lines. Do not dump the whole file (for example with `cat` or `view` without a range) or run broad searches, because oversized output will be offloaded again.';
 const largeOutputToolInstructions: ToolInstructionLine = () => COPILOT_AGENT_HOST_LARGE_OUTPUT_TOOL_INSTRUCTION;
 
 /** Keeps subagents on their default model unless the user explicitly requests another model. */
@@ -85,9 +86,18 @@ const browserToolInstructions: ToolInstructionLine = ({ hasTool }) => {
 };
 
 /**
+ * Tells the agent when offering a Copilot connector helps, emitted only when the client offers
+ * `suggestConnector`, so the agent recognizes requests for a service it cannot reach yet.
+ */
+const connectorSuggestionToolInstructions: ToolInstructionLine = ({ hasTool }) =>
+	hasTool(CopilotConnectorToolName.Suggest)
+		? `If a request needs an external service you have no tools for, such as Slack or email, do what you can, then offer to connect it with ${CopilotConnectorToolName.Suggest}.`
+		: undefined;
+
+/**
  * The registered tool-instruction lines, in render order.
  */
-const TOOL_INSTRUCTION_LINES: readonly ToolInstructionLine[] = [largeOutputToolInstructions, subagentToolInstructions, browserToolInstructions];
+const TOOL_INSTRUCTION_LINES: readonly ToolInstructionLine[] = [largeOutputToolInstructions, subagentToolInstructions, browserToolInstructions, connectorSuggestionToolInstructions];
 
 /** Tool-search guidance mirrored from the Copilot extension prompt. */
 const toolSearchToolInstructions: ToolInstructionLine = ({ hasTool }) =>

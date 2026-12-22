@@ -35,15 +35,13 @@ export class CustomizationCreatorService {
 		@ICommandService private readonly commandService: ICommandService,
 		@IChatService private readonly chatService: IChatService,
 		@IChatWidgetService private readonly chatWidgetService: IChatWidgetService,
-		@IAICustomizationWorkspaceService private readonly workspaceService: IAICustomizationWorkspaceService,
-		@IPromptsService private readonly promptsService: IPromptsService,
 		@IQuickInputService private readonly quickInputService: IQuickInputService,
 		@IInstantiationService private readonly instantiationService: IInstantiationService,
 		@ICustomizationHarnessService private readonly harnessService: ICustomizationHarnessService,
 
 	) { }
 
-	async createWithAI(type: PromptsType): Promise<void> {
+	async createWithAI(type: PromptsType, workspaceFolder?: URI): Promise<void> {
 		const currentSessionResource = this.harnessService.activeSessionResource.get();
 
 
@@ -75,6 +73,7 @@ export class CustomizationCreatorService {
 			currentSessionResource,
 			type,
 			'local',
+			workspaceFolder,
 		);
 		if (targetDir === null) {
 			return; // User cancelled the picker
@@ -107,21 +106,6 @@ export class CustomizationCreatorService {
 			},
 		});
 	}
-
-	/**
-	 * Resolves the workspace directory for a new customization file based on the
-	 * active project root.
-	 */
-	resolveTargetDirectory(type: PromptsType): URI | undefined {
-		return resolveWorkspaceTargetDirectory(this.workspaceService, type);
-	}
-
-	/**
-	 * Resolves the user-level directory for a new customization file.
-	 */
-	async resolveUserDirectory(type: PromptsType): Promise<URI | undefined> {
-		return resolveUserTargetDirectory(this.promptsService, type);
-	}
 }
 
 
@@ -134,14 +118,15 @@ export class CustomizationLocationPicker {
 	) { }
 
 	/** Resolves a writable target URI, or `null` when the user cancels destination selection. */
-	public async resolveTargetDirectoryWithPicker(sessionResource: URI, type: PromptsType, target?: 'local' | 'user'): Promise<URI | undefined | null> {
-		const folder = await this.resolveTargetFolderWithPicker(sessionResource, type, target);
+	public async resolveTargetDirectoryWithPicker(sessionResource: URI, type: PromptsType, target?: 'local' | 'user', workspaceFolder?: URI): Promise<URI | undefined | null> {
+		const folder = await this.resolveTargetFolderWithPicker(sessionResource, type, target, workspaceFolder);
 		return folder ? folder.uri : folder;
 	}
 
 	/** Resolves a writable target folder, asking the user when more than one destination is available. */
-	public async resolveTargetFolderWithPicker(sessionResource: URI, type: PromptsType, target?: 'local' | 'user'): Promise<ICustomizationSourceFolder | undefined | null> {
-		const matchingFolders = await this.resolveTargetFolders(sessionResource, type, target);
+	public async resolveTargetFolderWithPicker(sessionResource: URI, type: PromptsType, target?: 'local' | 'user', workspaceFolder?: URI): Promise<ICustomizationSourceFolder | undefined | null> {
+		const matchingFolders = (await this.resolveTargetFolders(sessionResource, type, target))
+			?.filter(folder => !workspaceFolder || folder.source !== 'local' || folder.workspaceGroupId === workspaceFolder.toString());
 		if (!matchingFolders?.length) {
 			return undefined;
 		}
@@ -150,7 +135,7 @@ export class CustomizationLocationPicker {
 		}
 		const items: (IQuickPickItem & { folder: ICustomizationSourceFolder })[] = matchingFolders.map(folder => ({
 			label: folder.label,
-			description: this.labelService.getUriLabel(folder.uri, { relative: true }),
+			description: this.labelService.getUriLabel(folder.uri, { relative: true, noPrefix: !!workspaceFolder && folder.source === 'local' }),
 			folder,
 		}));
 		const picked = await this.quickInputService.pick(items, {

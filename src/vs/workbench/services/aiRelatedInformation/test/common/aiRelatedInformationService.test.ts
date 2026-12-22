@@ -9,6 +9,7 @@ import { AiRelatedInformationService } from '../../common/aiRelatedInformationSe
 import { NullLogService } from '../../../../../platform/log/common/log.js';
 import { CommandInformationResult, IAiRelatedInformationProvider, RelatedInformationType, SettingInformationResult } from '../../common/aiRelatedInformation.js';
 import { CancellationToken } from '../../../../../base/common/cancellation.js';
+import { toDisposable } from '../../../../../base/common/lifecycle.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 
 suite('AiRelatedInformationService', () => {
@@ -71,6 +72,7 @@ suite('AiRelatedInformationService', () => {
 	test('should return empty array on timeout', async () => {
 		const clock = sinon.useFakeTimers({
 			shouldAdvanceTime: true,
+			toFake: ['setTimeout', 'clearTimeout'],
 		});
 		const provider: IAiRelatedInformationProvider = {
 			provideAiRelatedInformation: () => new Promise((resolve) => {
@@ -82,13 +84,10 @@ suite('AiRelatedInformationService', () => {
 
 		service.registerAiRelatedInformationProvider(RelatedInformationType.CommandInformation, provider);
 
-		try {
-			const promise = service.getRelatedInformation('query', [RelatedInformationType.CommandInformation], CancellationToken.None);
-			clock.tick(AiRelatedInformationService.DEFAULT_TIMEOUT + 200);
-			const result = await promise;
-			assert.strictEqual(result.length, 0);
-		} finally {
-			clock.restore();
-		}
+		store.add(toDisposable(() => clock.restore()));
+		const promise = service.getRelatedInformation('query', [RelatedInformationType.CommandInformation], CancellationToken.None);
+		clock.tick(AiRelatedInformationService.DEFAULT_TIMEOUT + 200);
+		const result = await promise;
+		assert.strictEqual(result.length, 0);
 	});
 });

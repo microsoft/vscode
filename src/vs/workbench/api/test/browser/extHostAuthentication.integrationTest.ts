@@ -24,13 +24,17 @@ import { ITelemetryService } from '../../../../platform/telemetry/common/telemet
 import { NullTelemetryService } from '../../../../platform/telemetry/common/telemetryUtils.js';
 import { MainThreadAuthentication } from '../../browser/mainThreadAuthentication.js';
 import { ExtHostContext, MainContext, MainThreadAuthenticationShape } from '../../common/extHost.protocol.js';
-import { DynamicAuthProvider, ExtHostAuthentication } from '../../common/extHostAuthentication.js';
+import { DynamicAuthProvider, ExtHostAuthentication, IAuthorizationToken } from '../../common/extHostAuthentication.js';
 import { IActivityService } from '../../../services/activity/common/activity.js';
 import { AuthenticationService } from '../../../services/authentication/browser/authenticationService.js';
 import { IAuthenticationExtensionsService, IAuthenticationProviderSessionOptions, IAuthenticationService } from '../../../services/authentication/common/authentication.js';
 import { IExtensionService, nullExtensionDescription as extensionDescription } from '../../../services/extensions/common/extensions.js';
 import { IRemoteAgentService } from '../../../services/remote/common/remoteAgentService.js';
 import { TestRPCProtocol } from '../common/testRPCProtocol.js';
+import { createTestExtensionLocks } from '../common/testExtensionLocks.js';
+import { ExtensionLockQueue } from '../../../../platform/extensions/common/extensionLock.js';
+import { ExtensionIdentifier } from '../../../../platform/extensions/common/extensions.js';
+import { ExtensionLock, IExtHostExtensionLocks } from '../../common/extHostExtensionLock.js';
 import { TestEnvironmentService, TestHostService, TestQuickInputService, TestRemoteAgentService } from '../../../test/browser/workbenchTestServices.js';
 import { TestActivityService, TestExtensionService, TestLoggerService, TestProductService, TestStorageService } from '../../../test/common/workbenchTestServices.js';
 import type { AuthenticationConstraint, AuthenticationGetSessionOptions, AuthenticationProvider, AuthenticationProviderAuthenticationSessionsChangeEvent, AuthenticationSession } from 'vscode';
@@ -184,10 +188,20 @@ class ContextAuthProvider extends Disposable implements AuthenticationProvider {
 }
 
 suite('ExtHostAuthentication', () => {
-	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
-
 	let extHostAuthentication: ExtHostAuthentication;
 	let mainInstantiationService: TestInstantiationService;
+	let rpcProtocol: TestRPCProtocol;
+	/**
+	 * The names of the locks that the extension host has created.
+	 */
+	let lockNames: string[];
+	const registrations: IDisposable[] = [];
+
+	teardown(async () => {
+		registrations.splice(0).forEach(registration => registration.dispose());
+		await rpcProtocol.sync();
+	});
+	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
 
 	setup(async () => {
 		// services
@@ -217,10 +231,21 @@ suite('ExtHostAuthentication', () => {
 		mainInstantiationService.stub(IBrowserWorkbenchEnvironmentService, TestEnvironmentService);
 		mainInstantiationService.stub(IProductService, TestProductService);
 
-		const rpcProtocol = disposables.add(new TestRPCProtocol());
+		rpcProtocol = disposables.add(new TestRPCProtocol());
 
 		rpcProtocol.set(MainContext.MainThreadAuthentication, disposables.add(mainInstantiationService.createInstance(MainThreadAuthentication, rpcProtocol)));
 		rpcProtocol.set(MainContext.MainThreadWindow, disposables.add(mainInstantiationService.createInstance(MainThreadWindow, rpcProtocol)));
+		lockNames = [];
+		const locks = createTestExtensionLocks(disposables.add(new ExtensionLockQueue()));
+		const extensionLocks = new class extends mock<IExtHostExtensionLocks>() {
+			override createLock(extensionId: ExtensionIdentifier): ExtensionLock {
+				lockNames.push(extensionId.value);
+				return locks.createLock(extensionId);
+			}
+			override closeAll(): Promise<void> {
+				return locks.closeAll();
+			}
+		}();
 		// eslint-disable-next-line local/code-no-any-casts
 		const initData: IExtHostInitDataService = {
 			environment: {
@@ -228,7 +253,13 @@ suite('ExtHostAuthentication', () => {
 				appName: 'Test'
 			}
 		} as any;
-		extHostAuthentication = new ExtHostAuthentication(
+		extHostAuthentication = new class extends ExtHostAuthentication {
+			override registerAuthenticationProvider(...args: Parameters<ExtHostAuthentication['registerAuthenticationProvider']>) {
+				const registration = super.registerAuthenticationProvider(...args);
+				registrations.push(registration);
+				return registration;
+			}
+		}(
 			rpcProtocol,
 			// eslint-disable-next-line local/code-no-any-casts
 			{
@@ -241,7 +272,8 @@ suite('ExtHostAuthentication', () => {
 			new ExtHostUrls(rpcProtocol),
 			new ExtHostProgress(rpcProtocol),
 			disposables.add(new TestLoggerService()),
-			new NullLogService()
+			new NullLogService(),
+			extensionLocks
 		);
 		rpcProtocol.set(ExtHostContext.ExtHostAuthentication, extHostAuthentication);
 		disposables.add(extHostAuthentication.registerAuthenticationProvider('test', 'test provider', new TestAuthProvider('test')));
@@ -294,10 +326,10 @@ suite('ExtHostAuthentication', () => {
 
 		suite('multi-server sessions', () => {
 			const sessions: AuthenticationSession[] = [authorizationServer, otherAuthorizationServer].map((server, index) => ({
-				id: `host-${index}:session`,
+				id: `native-session-${index}`,
 				accessToken: `host-${index}-token`,
 				account: {
-					id: `host-${index}:account`,
+					id: '42',
 					label: `octocat (${server.toString()})`,
 					icon: URI.joinPath(server, 'avatar.png')
 				},
@@ -318,7 +350,7 @@ suite('ExtHostAuthentication', () => {
 						lookups.push(options);
 						return storedSessions.filter(session =>
 							(!scopes || scopes.every(scope => session.scopes.includes(scope)))
-							&& (!options.account || options.account.id === session.account.id)
+							&& (!options.account || options.account.id === session.account.id && options.account.label === session.account.label)
 							&& (!options.authorizationServer || isEqual(options.authorizationServer, session.authorizationServer)));
 					},
 					createSession: async (scopes, options = {}) => {
@@ -955,7 +987,9 @@ suite('ExtHostAuthentication', () => {
 				const loggerService = new class extends mock<ILoggerService>() {
 					override createLogger(): ILogger { return new NullLogger(); }
 				}();
+				const tokens = [{ access_token: 'expired-token', token_type: 'Bearer', scope: 'read', refresh_token: 'refresh-token', expires_in: 1, created_at: 0 }];
 				const proxy = new class extends mock<Proxied<MainThreadAuthenticationShape>>() {
+					override $getSessionsForDynamicAuthProvider = async () => tokens;
 					override $setSessionsForDynamicAuthProvider = async (): Promise<void> => { };
 					override $promptForClientRegistration = async (): Promise<{ clientId: string }> => {
 						registrationPrompts++;
@@ -971,10 +1005,11 @@ suite('ExtHostAuthentication', () => {
 						}();
 					}(),
 					new class extends mock<IExtHostProgress>() { }(),
-					loggerService, proxy, authorizationServer,
+					loggerService, createTestExtensionLocks(disposables.add(new ExtensionLockQueue())), proxy, authorizationServer,
 					{ issuer: authorizationServer.toString(true), response_types_supported: ['code'], token_endpoint: 'https://issuer.example/token' },
 					undefined, 'original-client', undefined, disposables.add(new Emitter()),
-					[{ access_token: 'expired-token', token_type: 'Bearer', scope: 'read', refresh_token: 'refresh-token', expires_in: 1, created_at: 0 }],
+					tokens,
+					undefined,
 					async () => {
 						refreshRequests++;
 						return new Response(JSON.stringify({ error: 'invalid_client' }), { status: 400 });
@@ -989,6 +1024,34 @@ suite('ExtHostAuthentication', () => {
 				});
 			});
 		}
+	});
+
+	test('an XAA provider stores its tokens, and takes its lock, under the id it is registered with', async () => {
+		const tokens: IAuthorizationToken[] = [
+			{ access_token: 'first', token_type: 'Bearer', scope: 'openid', created_at: 0 },
+			{ access_token: 'second', token_type: 'Bearer', scope: 'profile', created_at: 0 },
+		];
+		const storage = mainInstantiationService.get(IDynamicAuthenticationProviderStorageService);
+		await storage.setSessionsForDynamicAuthProvider('xaa:https://idp.example/tenant', 'client', tokens);
+
+		const issuer = URI.parse('https://idp.example/tenant');
+		const providerId = await extHostAuthentication.$registerXaaAuthProvider(issuer, { issuer: issuer.toString(true), response_types_supported: ['code'] }, 'client', undefined, tokens);
+		const sessions = await extHostAuthentication.$getSessions(providerId, undefined, {});
+		await extHostAuthentication.$removeSession(providerId, sessions[0].id);
+		const stored = await storage.getSessionsForDynamicAuthProvider(providerId, 'client');
+		await extHostAuthentication.$onDidUnregisterAuthenticationProvider(providerId);
+
+		assert.deepStrictEqual({
+			providerId,
+			lockNames,
+			sessions: sessions.map(session => session.accessToken),
+			stored: stored?.map(token => token.access_token),
+		}, {
+			providerId: 'xaa:https://idp.example/tenant',
+			lockNames: ['vscode.dynamicAuthProvider/xaa:https://idp.example/tenant'],
+			sessions: ['first', 'second'],
+			stored: ['second'],
+		});
 	});
 
 	test('createIfNone - true', async () => {
@@ -1483,6 +1546,178 @@ suite('ExtHostAuthentication', () => {
 			() => extHostAuthentication.getSession(extensionDescription, 'race-test', ['scope'], { createIfNone: true }),
 			/authentication provider.*race-test/
 		);
+	});
+
+	suite('registration event buffering', () => {
+		function createProvider() {
+			const changes = disposables.add(new Emitter<AuthenticationProviderAuthenticationSessionsChangeEvent>());
+			const session: AuthenticationSession = {
+				id: 'initial',
+				account: { id: 'account', label: 'Account' },
+				accessToken: 'fake-token',
+				scopes: ['scope'],
+			};
+			let reads = 0;
+			const provider: AuthenticationProvider = {
+				onDidChangeSessions: changes.event,
+				getSessions: async () => { reads++; return [session]; },
+				createSession: async () => session,
+				removeSession: async () => { }
+			};
+			return { changes, provider, session, get reads() { return reads; } };
+		}
+
+		test('delivers immediate initial events without requiring a session read', async () => {
+			const state = createProvider();
+			const { changes, provider, session } = state;
+			const received: AuthenticationProviderAuthenticationSessionsChangeEvent[] = [];
+			const notified = new DeferredPromise<void>();
+			disposables.add(mainInstantiationService.get(IAuthenticationService).onDidChangeSessions(event => {
+				if (event.providerId === 'early-events') {
+					received.push(event.event);
+					notified.complete();
+				}
+			}));
+			disposables.add(extHostAuthentication.registerAuthenticationProvider('early-events', 'Early Events', provider));
+			const event = { added: [session], removed: [], changed: [] };
+			changes.fire(event);
+			await notified.p;
+			assert.deepStrictEqual({ received, reads: state.reads }, {
+				received: [{ ...event, added: [{ ...session, account: { ...session.account, icon: undefined }, authorizationServer: undefined }] }],
+				reads: 0
+			});
+		});
+
+		test('waits for registration acknowledgment before forwarding buffered events', async () => {
+			await rpcProtocol.sync();
+			const started = new DeferredPromise<void>();
+			const registered = new DeferredPromise<void>();
+			const received: AuthenticationProviderAuthenticationSessionsChangeEvent[] = [];
+			rpcProtocol.set(MainContext.MainThreadAuthentication, new class extends mock<MainThreadAuthenticationShape>() {
+				override async $registerAuthenticationProvider(): Promise<void> {
+					started.complete();
+					await registered.p;
+				}
+				override async $sendDidChangeSessions(_id: string, event: AuthenticationProviderAuthenticationSessionsChangeEvent): Promise<void> {
+					received.push(event);
+				}
+				override async $unregisterAuthenticationProvider(): Promise<void> { }
+			}());
+			const { changes, provider, session } = createProvider();
+			disposables.add(extHostAuthentication.registerAuthenticationProvider('pending-events', 'Pending Events', provider));
+			const added = { added: [session], removed: [], changed: [] };
+			changes.fire(added);
+			await started.p;
+			const removed = { added: [], removed: [session], changed: [] };
+			changes.fire(removed);
+			assert.deepStrictEqual(received, []);
+			registered.complete();
+			await rpcProtocol.sync();
+			assert.deepStrictEqual(received, [added, removed]);
+		});
+
+		test('preserves queued registration, event and disposal ordering', async () => {
+			await rpcProtocol.sync();
+			const operations: string[] = [];
+			const unregistered = new DeferredPromise<void>();
+			rpcProtocol.set(MainContext.MainThreadAuthentication, new class extends mock<MainThreadAuthenticationShape>() {
+				override async $registerAuthenticationProvider(): Promise<void> { operations.push('register'); }
+				override async $sendDidChangeSessions(): Promise<void> { operations.push('event'); }
+				override async $unregisterAuthenticationProvider(): Promise<void> {
+					operations.push('unregister');
+					unregistered.complete();
+				}
+			}());
+			const { changes, provider, session } = createProvider();
+			const registration = disposables.add(extHostAuthentication.registerAuthenticationProvider('disposed-events', 'Disposed Events', provider));
+			changes.fire({ added: [session], removed: [], changed: [] });
+			registration.dispose();
+			await unregistered.p;
+			changes.fire({ added: [], removed: [session], changed: [] });
+			await rpcProtocol.sync();
+			assert.deepStrictEqual({ operations, listening: changes.hasListeners() }, { operations: ['register', 'event', 'unregister'], listening: false });
+		});
+
+		test('cleans up failed registration and allows a fresh registration', async () => {
+			await rpcProtocol.sync();
+			let attempts = 0;
+			const received: AuthenticationProviderAuthenticationSessionsChangeEvent[] = [];
+			const notified = new DeferredPromise<void>();
+			rpcProtocol.set(MainContext.MainThreadAuthentication, new class extends mock<MainThreadAuthenticationShape>() {
+				override async $registerAuthenticationProvider(): Promise<void> {
+					if (++attempts === 1) {
+						throw new Error('Registration failed');
+					}
+				}
+				override async $sendDidChangeSessions(_id: string, event: AuthenticationProviderAuthenticationSessionsChangeEvent): Promise<void> {
+					received.push(event);
+					notified.complete();
+				}
+				override async $unregisterAuthenticationProvider(): Promise<void> { }
+			}());
+			const first = createProvider();
+			disposables.add(extHostAuthentication.registerAuthenticationProvider('retry-registration', 'Retry', first.provider));
+			first.changes.fire({ added: [first.session], removed: [], changed: [] });
+			await rpcProtocol.sync();
+			const second = createProvider();
+			disposables.add(extHostAuthentication.registerAuthenticationProvider('retry-registration', 'Retry', second.provider));
+			const event = { added: [second.session], removed: [], changed: [] };
+			second.changes.fire(event);
+			await notified.p;
+			assert.deepStrictEqual({ attempts, received, firstListening: first.changes.hasListeners() }, { attempts: 2, received: [event], firstListening: false });
+		});
+
+		test('retains replacement events while the preceding registration is pending', async () => {
+			await rpcProtocol.sync();
+			const started = new DeferredPromise<void>();
+			const registered = new DeferredPromise<void>();
+			const notified = new DeferredPromise<void>();
+			let registrations = 0;
+			const received: string[] = [];
+			rpcProtocol.set(MainContext.MainThreadAuthentication, new class extends mock<MainThreadAuthenticationShape>() {
+				override async $registerAuthenticationProvider(): Promise<void> {
+					if (++registrations === 1) {
+						started.complete();
+						await registered.p;
+					}
+				}
+				override async $sendDidChangeSessions(_id: string, event: AuthenticationProviderAuthenticationSessionsChangeEvent): Promise<void> {
+					received.push(...(event.added ?? []).map(session => session.id));
+					if (received.length === 2) {
+						notified.complete();
+					}
+				}
+				override async $unregisterAuthenticationProvider(): Promise<void> { }
+			}());
+			const first = createProvider();
+			const registration = disposables.add(extHostAuthentication.registerAuthenticationProvider('replaced-registration', 'First', first.provider));
+			first.changes.fire({ added: [{ ...first.session, id: 'first' }], removed: [], changed: [] });
+			await started.p;
+			registration.dispose();
+			const second = createProvider();
+			disposables.add(extHostAuthentication.registerAuthenticationProvider('replaced-registration', 'Second', second.provider));
+			second.changes.fire({ added: [{ ...second.session, id: 'second' }], removed: [], changed: [] });
+			registered.complete();
+			await notified.p;
+			assert.deepStrictEqual({ registrations, received, firstListening: first.changes.hasListeners() }, {
+				registrations: 2, received: ['first', 'second'], firstListening: false
+			});
+		});
+
+		test('disposing an ignored duplicate does not unregister the original provider', async () => {
+			const first = createProvider();
+			const duplicate = createProvider();
+			disposables.add(extHostAuthentication.registerAuthenticationProvider('duplicate-registration', 'Original', first.provider));
+			const ignored = disposables.add(extHostAuthentication.registerAuthenticationProvider('duplicate-registration', 'Duplicate', duplicate.provider));
+			await rpcProtocol.sync();
+			ignored.dispose();
+			await extHostAuthentication.$getSessions('duplicate-registration', undefined, {});
+			assert.deepStrictEqual({
+				originalListening: first.changes.hasListeners(),
+				duplicateListening: duplicate.changes.hasListeners(),
+				label: mainInstantiationService.get(IAuthenticationService).getProvider('duplicate-registration').label
+			}, { originalListening: true, duplicateListening: false, label: 'Original' });
+		});
 	});
 
 	test('provider re-registration after proper disposal', async () => {

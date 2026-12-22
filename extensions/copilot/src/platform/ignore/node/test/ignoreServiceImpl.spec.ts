@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { beforeEach, describe, expect, suite, test } from 'vitest';
+import { DeferredPromise } from '../../../../util/vs/base/common/async';
 import { URI } from '../../../../util/vs/base/common/uri';
 import { IAuthenticationService } from '../../../authentication/common/authentication';
 import { CopilotToken, createTestExtendedTokenInfo } from '../../../authentication/common/copilotToken';
@@ -18,12 +19,47 @@ import { MockGitService } from './mockGitService';
 import { MockSearchService } from './mockSearchService';
 import { MockWorkspaceService } from './mockWorkspaceService';
 
+/**
+ * Counts reads and can hold them open or fail them, so tests can race and break the ignore file read.
+ */
+class ControllableFileSystemService extends MockFileSystemService {
+
+	private _gate: DeferredPromise<void> | undefined;
+	private _error: Error | undefined;
+
+	public readFileCallCount = 0;
+
+	/** Makes every read reject, as an unreadable folder would. */
+	failWith(error: Error | undefined): void {
+		this._error = error;
+	}
+
+	/** Holds every subsequent read open until {@link releaseReads}. */
+	blockReads(): void {
+		this._gate = new DeferredPromise<void>();
+	}
+
+	releaseReads(): void {
+		this._gate?.complete(undefined);
+		this._gate = undefined;
+	}
+
+	override async readFile(uri: URI, disableLimit?: boolean): Promise<Uint8Array> {
+		this.readFileCallCount++;
+		await this._gate?.p;
+		if (this._error) {
+			throw this._error;
+		}
+		return super.readFile(uri, disableLimit);
+	}
+}
+
 suite('BaseIgnoreService', () => {
 	let ignoreService: BaseIgnoreService;
 	let mockGitService: MockGitService;
 	let mockAuthService: MockAuthenticationService;
 	let mockCAPIClientService: MockCAPIClientService;
-	let mockFileSystemService: MockFileSystemService;
+	let mockFileSystemService: ControllableFileSystemService;
 	let mockWorkspaceService: MockWorkspaceService;
 	let mockSearchService: MockSearchService;
 	let now: number;
@@ -59,12 +95,11 @@ suite('BaseIgnoreService', () => {
 		mockGitService = new MockGitService();
 		mockAuthService = new MockAuthenticationService();
 		mockCAPIClientService = new MockCAPIClientService();
-		mockFileSystemService = new MockFileSystemService();
+		mockFileSystemService = new ControllableFileSystemService();
 		mockWorkspaceService = new MockWorkspaceService();
 		mockSearchService = new MockSearchService();
 
 		mockWorkspaceService.setWorkspaceFolders([workspaceRoot]);
-		mockSearchService.setResults([ignoreFile]);
 		mockFileSystemService.mockFile(ignoreFile, 'secrets/\n');
 		// No repository, so only the local ignore file is in play unless a test says otherwise.
 		mockGitService.setRepositoryFetchUrls(undefined);
@@ -136,19 +171,19 @@ suite('BaseIgnoreService', () => {
 			expect(await ignoreService.isCopilotIgnored(secretFile)).toBe(true);
 		});
 
-		test('waits for an in-progress workspace scan before answering', async () => {
-			mockSearchService.blockSearches();
+		test('waits for an in-progress ignore file read before answering', async () => {
+			mockFileSystemService.blockReads();
 			ignoreService = createService();
 
 			const verdict = ignoreService.isCopilotIgnored(secretFile);
 			const settledEarly = await Promise.race([verdict, Promise.resolve('pending' as const)]);
 
-			mockSearchService.releaseSearches();
+			mockFileSystemService.releaseReads();
 
 			expect({ settledEarly, verdict: await verdict }).toEqual({ settledEarly: 'pending', verdict: true });
 		});
 
-		test('scans the workspace once no matter how many files are checked', async () => {
+		test('reads the ignore file once no matter how many files are checked', async () => {
 			ignoreService = createService();
 
 			await Promise.all([
@@ -157,7 +192,27 @@ suite('BaseIgnoreService', () => {
 				ignoreService.isCopilotIgnored(URI.file('/workspace/src/other.ts'))
 			]);
 
-			expect(mockSearchService.findFilesCallCount).toBe(1);
+			expect(mockFileSystemService.readFileCallCount).toBe(1);
+		});
+
+		test('reads the root ignore file without searching the workspace', async () => {
+			ignoreService = createService();
+
+			// A search enumerates the whole workspace, which is expensive on large or network file systems.
+			const verdict = await ignoreService.isCopilotIgnored(secretFile);
+
+			expect({ verdict, searches: mockSearchService.findFilesCallCount }).toEqual({ verdict: true, searches: 0 });
+		});
+
+		test('treats a folder without an ignore file as scanned rather than failed', async () => {
+			await mockFileSystemService.delete(ignoreFile);
+			ignoreService = createService();
+
+			const verdict = await ignoreService.isCopilotIgnored(secretFile);
+			now += 5_000;
+			await ignoreService.isCopilotIgnored(secretFile);
+
+			expect({ verdict, reads: mockFileSystemService.readFileCallCount }).toEqual({ verdict: false, reads: 1 });
 		});
 
 		test('allows files the ignore file does not cover', async () => {
@@ -166,22 +221,22 @@ suite('BaseIgnoreService', () => {
 			expect(await ignoreService.isCopilotIgnored(ordinaryFile)).toBe(false);
 		});
 
-		test('retries the workspace scan after a failure rather than remembering it', async () => {
-			mockSearchService.failWith(new Error('workspace is not trusted'));
+		test('retries reading the ignore file after a failure rather than remembering it', async () => {
+			mockFileSystemService.failWith(new Error('EACCES: permission denied'));
 			ignoreService = createService();
 
-			// A rejected scan must not poison the shared init promise, and must not be cached as if
+			// A rejected read must not poison the shared init promise, and must not be cached as if
 			// it had found no ignore files, which would leave the session unenforced.
 			const whileFailing = await ignoreService.isCopilotIgnored(secretFile);
-			mockSearchService.failWith(undefined);
+			mockFileSystemService.failWith(undefined);
 			now += 5_000;
 
 			expect({ whileFailing, afterRecovery: await ignoreService.isCopilotIgnored(secretFile) })
 				.toEqual({ whileFailing: false, afterRecovery: true });
 		});
 
-		test('does not rescan the workspace for every check while the scan keeps failing', async () => {
-			mockSearchService.failWith(new Error('workspace is not trusted'));
+		test('does not reread the ignore file for every check while the read keeps failing', async () => {
+			mockFileSystemService.failWith(new Error('EACCES: permission denied'));
 			ignoreService = createService();
 
 			// Enforcement runs once per search result, so an unbounded retry would turn a failing
@@ -190,7 +245,7 @@ suite('BaseIgnoreService', () => {
 				await ignoreService.isCopilotIgnored(URI.file(`/workspace/src/file${i}.ts`));
 			}
 
-			expect(mockSearchService.findFilesCallCount).toBe(1);
+			expect(mockFileSystemService.readFileCallCount).toBe(1);
 		});
 	});
 });

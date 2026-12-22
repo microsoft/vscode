@@ -7,8 +7,7 @@ import * as DOM from '../../../../../base/browser/dom.js';
 import { Disposable, IDisposable, MutableDisposable } from '../../../../../base/common/lifecycle.js';
 import { ICommandService } from '../../../../../platform/commands/common/commands.js';
 import { IConfigurationChangeEvent, IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
-import { ICustomizationMarketplaceService } from '../../../../../platform/customizationMarketplace/common/customizationMarketplaceService.js';
-import { affectsCustomizationMarketplaceSources, getVisibleCustomizationMarketplaceSources } from '../../../../../platform/customizationMarketplace/common/customizationMarketplaceSources.js';
+import { ICustomizationMarketplaceResource, ICustomizationMarketplaceService } from '../../../../../platform/customizationMarketplace/common/customizationMarketplaceService.js';
 import { IHoverService } from '../../../../../platform/hover/browser/hover.js';
 import { IInstantiationService } from '../../../../../platform/instantiation/common/instantiation.js';
 import { AICustomizationManagementSection } from './aiCustomizationManagement.js';
@@ -17,6 +16,10 @@ import { IAICustomizationWorkspaceService, IWelcomePageFeatures } from '../../co
 import { URI } from '../../../../../base/common/uri.js';
 import { AICustomizationDiscoveryPage } from './aiCustomizationDiscoveryPage.js';
 import { PromptLaunchersAICustomizationWelcomePage } from './aiCustomizationWelcomePagePromptLaunchers.js';
+import { IAgentPluginItem } from '../agentPluginEditor/agentPluginItems.js';
+import { IMcpServerDetailInput } from './embeddedMcpServerDetail.js';
+import { IAICustomizationListItem } from './aiCustomizationItemSource.js';
+import { affectsCustomizationDiscoveryAvailability, isCustomizationDiscoveryAvailable } from './customizationMarketplaceConfiguration.js';
 
 const $ = DOM.$;
 
@@ -34,8 +37,11 @@ export interface ICustomizationMigrationCategorySummary {
 
 export interface IWelcomePageCallbacks {
 	selectSection(section: AICustomizationManagementSection): void;
+	createCustomization(section: AICustomizationManagementSection): Promise<void>;
 	selectSectionWithMarketplace(section: AICustomizationManagementSection): void;
-	openInstalled?(section: AICustomizationManagementSection, uri: URI | undefined): void;
+	openInstalled?(target: IInstalledCustomizationTarget): void;
+	openMarketplaceItem(resource: ICustomizationMarketplaceResource, origin: ICustomizationMarketplaceOrigin): void;
+	marketplaceNavigationChanged?(): void;
 	closeEditor(): void;
 	reviewMigrations(): void;
 	/**
@@ -44,8 +50,25 @@ export interface IWelcomePageCallbacks {
 	 *
 	 * @param options.newChat When true, always opens a new chat instead of
 	 * reusing the active one.
+	 * @param options.generateCustomizations Treat the query as customization preferences and select the creation prompt for the destination harness.
 	 */
-	prefillChat(query: string, options?: { isPartialQuery?: boolean; newChat?: boolean }): void;
+	prefillChat(query: string, options?: { isPartialQuery?: boolean; newChat?: boolean; generateCustomizations?: boolean }): void;
+}
+
+export interface IInstalledCustomizationTarget {
+	readonly section: AICustomizationManagementSection;
+	readonly name: string;
+	readonly uri?: URI;
+	readonly mcpServerId?: string;
+	readonly mcpConnectorName?: string;
+	readonly promptDetail?: IAICustomizationListItem;
+	readonly pluginDetail?: IAgentPluginItem;
+	readonly mcpDetail?: IMcpServerDetailInput;
+}
+
+export interface ICustomizationMarketplaceOrigin {
+	readonly resourceKey: string;
+	readonly mode: 'browse' | 'search';
 }
 
 export interface IAICustomizationWelcomePageImplementation extends IDisposable {
@@ -57,8 +80,11 @@ export interface IAICustomizationWelcomePageImplementation extends IDisposable {
 	setVisible?(visible: boolean): void;
 	layout?(dimension: DOM.Dimension | undefined): void;
 	getAccessibilityContent?(): string;
-	setSearchQuery?(value: string): void;
-	reset?(): void;
+	restoreMarketplaceItemFocus?(origin: ICustomizationMarketplaceOrigin): void;
+	setSearchQuery?(value: string, preserveFocus?: boolean): void;
+	showMarketplace?(query: string, sourceId: string | undefined, preserveFocus?: boolean): void;
+	resetFilters?(): void;
+	reset?(preserveFocus?: boolean): void;
 }
 
 /**
@@ -95,17 +121,13 @@ export class AICustomizationWelcomePage extends Disposable {
 		this.discoverEnabled = this.isAnySourceEnabled();
 		this.createImplementation();
 		this._register(this.configurationService.onDidChangeConfiguration(event => {
-			if (this.isMarketplaceConfigurationChange(event) && this.discoverEnabled !== this.isAnySourceEnabled()) {
-				const hadFocus = this.container.contains(DOM.getActiveElement());
-				this.implementation.clear();
-				DOM.clearNode(this.container);
-				this.discoverEnabled = this.isAnySourceEnabled();
-				this.createImplementation();
-				if (hadFocus) {
-					this.focus();
-				}
+			if (this.isMarketplaceConfigurationChange(event)) {
+				this.updateImplementation();
 			}
 		}));
+		if (this.marketplaceService.onDidChangeSources) {
+			this._register(this.marketplaceService.onDidChangeSources(() => this.updateImplementation()));
+		}
 	}
 
 	get isDiscover(): boolean {
@@ -113,11 +135,26 @@ export class AICustomizationWelcomePage extends Disposable {
 	}
 
 	isMarketplaceConfigurationChange(event: IConfigurationChangeEvent): boolean {
-		return affectsCustomizationMarketplaceSources(event, this.marketplaceService.sources);
+		return affectsCustomizationDiscoveryAvailability(event, this.marketplaceService);
 	}
 
 	private isAnySourceEnabled(): boolean {
-		return getVisibleCustomizationMarketplaceSources(this.configurationService, this.marketplaceService.sources).length > 0;
+		return isCustomizationDiscoveryAvailable(this.configurationService, this.marketplaceService);
+	}
+
+	private updateImplementation(): void {
+		const discoverEnabled = this.isAnySourceEnabled();
+		if (this.discoverEnabled === discoverEnabled) {
+			return;
+		}
+		const hadFocus = this.container.contains(DOM.getActiveElement());
+		this.implementation.clear();
+		DOM.clearNode(this.container);
+		this.discoverEnabled = discoverEnabled;
+		this.createImplementation();
+		if (hadFocus) {
+			this.focus();
+		}
 	}
 
 	private createImplementation(): void {
@@ -152,8 +189,12 @@ export class AICustomizationWelcomePage extends Disposable {
 		this.implementation.value?.focus();
 	}
 
-	reset(): void {
-		this.implementation.value?.reset?.();
+	reset(preserveFocus?: boolean): void {
+		this.implementation.value?.reset?.(preserveFocus);
+	}
+
+	resetFilters(): void {
+		this.implementation.value?.resetFilters?.();
 	}
 
 	setVisible(visible: boolean): void {
@@ -170,7 +211,20 @@ export class AICustomizationWelcomePage extends Disposable {
 		return this.implementation.value?.getAccessibilityContent?.() ?? '';
 	}
 
-	setSearchQuery(value: string): void {
-		this.implementation.value?.setSearchQuery?.(value);
+	restoreMarketplaceItemFocus(origin: ICustomizationMarketplaceOrigin): void {
+		const implementation = this.implementation.value;
+		if (implementation?.restoreMarketplaceItemFocus) {
+			implementation.restoreMarketplaceItemFocus(origin);
+		} else {
+			implementation?.focus();
+		}
+	}
+
+	setSearchQuery(value: string, preserveFocus?: boolean): void {
+		this.implementation.value?.setSearchQuery?.(value, preserveFocus);
+	}
+
+	showMarketplace(query: string, sourceId: string | undefined, preserveFocus?: boolean): void {
+		this.implementation.value?.showMarketplace?.(query, sourceId, preserveFocus);
 	}
 }

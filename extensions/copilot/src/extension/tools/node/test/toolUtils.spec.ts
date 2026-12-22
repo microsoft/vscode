@@ -29,7 +29,7 @@ import { ChatVariablesCollection, CustomizationsIndexId } from '../../../prompt/
 import { IBuildPromptContext } from '../../../prompt/common/intents';
 import { createExtensionUnitTestingServices } from '../../../test/node/services';
 import { encodeUrlHostname } from '../../common/toolUtils';
-import { assertFileNotContentExcluded, inputGlobToPattern, isDirExternalAndNeedsConfirmation, isExternalSymlinkedFile, isFileExternalAndNeedsConfirmation } from '../toolUtils';
+import { assertFileNotContentExcluded, getApprovedReadPath, inputGlobToPattern, isDirExternalAndNeedsConfirmation, isExternalSymlinkedFile, isFileExternalAndNeedsConfirmation, resolveExternalReadTarget } from '../toolUtils';
 
 class TestIgnoreService extends NullIgnoreService {
 	private readonly _ignoredUris = new Set<string>();
@@ -45,6 +45,48 @@ class TestIgnoreService extends NullIgnoreService {
 		return this._ignoredUris.has(file.toString());
 	}
 }
+
+suite('toolUtils - external read targets', () => {
+	const requested = URI.parse('example://provider/alias/requested/item');
+	const resolved = URI.parse('example://provider/resolved/item');
+
+	function fakeRealpath(entries: [URI, URI][]) {
+		const checked: URI[] = [];
+		return {
+			checked,
+			realpath: async (uri: URI) => {
+				checked.push(uri);
+				return entries.find(([from]) => from.toString() === uri.toString())?.[1];
+			},
+		};
+	}
+
+	test('checks the same provider URI at preparation and execution', async () => {
+		const fileSystem = fakeRealpath([
+			[requested, resolved],
+			[URI.parse('example://provider/alias/requested'), URI.parse('example://provider/real/requested')],
+			[resolved, resolved],
+		]);
+		const target = await resolveExternalReadTarget(fileSystem, requested, false);
+		expect(target).toEqual({ requested: URI.parse('example://provider/real/requested/item'), resolved, isDirectory: false });
+		expect(await getApprovedReadPath(fileSystem, target!.resolved)).toEqual(resolved);
+		expect(fileSystem.checked.at(-1)).toEqual(resolved);
+	});
+
+	test('resolves the parent folder so only a redirecting final segment differs', async () => {
+		const realFile = URI.parse('example://provider/real/folder/file.txt');
+		const target = await resolveExternalReadTarget(fakeRealpath([
+			[URI.parse('example://provider/alias/folder/file.txt'), realFile],
+			[URI.parse('example://provider/alias/folder'), URI.parse('example://provider/real/folder')],
+		]), URI.parse('example://provider/alias/folder/file.txt'), false);
+		expect(target).toEqual({ requested: realFile, resolved: realFile, isDirectory: false });
+	});
+
+	test('offers no target without a resolved identity and rejects changed identities', async () => {
+		expect(await resolveExternalReadTarget({ realpath: async () => undefined }, requested, true)).toBeUndefined();
+		await expect(getApprovedReadPath({ realpath: async () => requested }, resolved)).rejects.toThrow('changed after it was checked');
+	});
+});
 
 suite('toolUtils - additionalReadAccessPaths', () => {
 	let accessor: ITestingServicesAccessor;
@@ -457,6 +499,17 @@ describe.skipIf(isWindows)('isExternalSymlinkedFile', () => {
 
 	test('returns false when the file does not exist', async () => {
 		await expect(isExternalSymlinkedFile(URI.file(path.join(workspaceDirectory, 'missing.txt')), getFolder)).resolves.toBe(false);
+	});
+
+	test('follows a dangling symlink to its missing target outside the workspace', async () => {
+		const missingExternalFile = path.join(externalDirectory, 'new.txt');
+		const symlinkedFile = path.join(workspaceDirectory, 'linked.txt');
+		fs.symlinkSync(missingExternalFile, symlinkedFile);
+
+		await expect(invokeIsFileExternal(URI.file(symlinkedFile))).resolves.toEqual({
+			needsConfirmation: true,
+			realPath: missingExternalFile,
+		});
 	});
 });
 

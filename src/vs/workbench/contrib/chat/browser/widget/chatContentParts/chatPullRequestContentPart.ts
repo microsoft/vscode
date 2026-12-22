@@ -7,20 +7,25 @@ import './media/chatPullRequestContent.css';
 import * as dom from '../../../../../../base/browser/dom.js';
 import { Disposable, IDisposable } from '../../../../../../base/common/lifecycle.js';
 import { IChatPullRequestContent } from '../../../common/chatService/chatService.js';
-import { IChatRendererContent } from '../../../common/model/chatViewModel.js';
+import { IChatRendererContent, isResponseVM } from '../../../common/model/chatViewModel.js';
 import { ChatTreeItem } from '../../chat.js';
-import { IChatContentPart } from './chatContentParts.js';
+import { IChatContentPart, IChatContentPartRenderContext } from './chatContentParts.js';
 import { Codicon } from '../../../../../../base/common/codicons.js';
 import { ThemeIcon } from '../../../../../../base/common/themables.js';
 import { addDisposableListener } from '../../../../../../base/browser/dom.js';
+import { Schemas } from '../../../../../../base/common/network.js';
+import { URI } from '../../../../../../base/common/uri.js';
 import { ICommandService } from '../../../../../../platform/commands/common/commands.js';
+import { IOpenerService } from '../../../../../../platform/opener/common/opener.js';
 
 export class ChatPullRequestContentPart extends Disposable implements IChatContentPart {
 	public readonly domNode: HTMLElement;
 
 	constructor(
 		private readonly pullRequestContent: IChatPullRequestContent,
-		@ICommandService private readonly commandService: ICommandService) {
+		private readonly context: IChatContentPartRenderContext,
+		@ICommandService private readonly commandService: ICommandService,
+		@IOpenerService private readonly openerService: IOpenerService) {
 		super();
 
 		this.domNode = dom.$('.chat-pull-request-content-part');
@@ -38,8 +43,23 @@ export class ChatPullRequestContentPart extends Disposable implements IChatConte
 		this._register(addDisposableListener(titleLink, 'click', (e) => {
 			e.preventDefault();
 			e.stopPropagation();
-			this.commandService.executeCommand(this.pullRequestContent.command.id, ...(this.pullRequestContent.command.arguments ?? []));
+			this.onDidClickTitle();
 		}));
+	}
+
+	private onDidClickTitle(): void {
+		const element = this.context.element;
+		const isStale = isResponseVM(element) && element.isStale;
+		if (!isStale) {
+			this.commandService.executeCommand(this.pullRequestContent.command.id, ...(this.pullRequestContent.command.arguments ?? []));
+			return;
+		}
+
+		// Restored or imported history must not run arbitrary commands; only open a web link.
+		const uri = this.pullRequestContent.uri;
+		if (URI.isUri(uri) && (uri.scheme === Schemas.https || uri.scheme === Schemas.http)) {
+			this.openerService.open(uri, { allowCommands: false });
+		}
 	}
 
 	hasSameContent(other: IChatRendererContent, followingContent: IChatRendererContent[], element: ChatTreeItem): boolean {

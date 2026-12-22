@@ -12,14 +12,15 @@ import { DisposableStore } from '../../../../base/common/lifecycle.js';
 import { isEqual } from '../../../../base/common/resources.js';
 import { URI } from '../../../../base/common/uri.js';
 import { localize } from '../../../../nls.js';
-import { IAgentHostConnectionsService, IAgentHostSessionIdentity, IAgentHostSessionResolution } from '../../../../platform/agentHost/common/agentHostConnectionsService.js';
+import { IAgentHostConnectionsService, IAgentHostSessionIdentity, IAgentHostSessionResolution, isDefaultChatLinkId } from '../../../../platform/agentHost/common/agentHostConnectionsService.js';
 import { IRemoteSessionOrigin, readRemoteSessionDepth, readRemoteSessionOrigin } from '../../../../platform/agentHost/common/meta/agentRemoteSessionMeta.js';
-import { AGENT_HOST_SESSION_LINK_SCHEME, parseOpenSessionLinkChatId, parseOpenSessionLinkUri } from '../../../../platform/agentHost/common/openSessionLink.js';
+import { withRoutedModel } from '../../../../platform/agentHost/common/modelRouter.js';
+import { AGENT_HOST_SESSION_LINK_SCHEME, parseOpenSessionLinkChatId, parseOpenSessionLinkConnectionAuthority, parseOpenSessionLinkUri } from '../../../../platform/agentHost/common/openSessionLink.js';
 import { IAgentSubscription } from '../../../../platform/agentHost/common/state/agentSubscription.js';
-import { DEFAULT_CHAT_ID, getSessionChatResource, parseChatUri, StateComponents } from '../../../../platform/agentHost/common/state/sessionState.js';
+import { DEFAULT_CHAT_ID, getSessionChatResource, StateComponents, type ModelSelection } from '../../../../platform/agentHost/common/state/sessionState.js';
 import { isAgentHostSessionResource } from '../../../../workbench/contrib/chat/common/chatSessionsService.js';
-import { IChat, ISession } from '../../../services/sessions/common/session.js';
-import { ISessionsManagementService } from '../../../services/sessions/common/sessionsManagement.js';
+import { IChat, ISession } from '../../../../workbench/services/sessions/common/session.js';
+import { ISessionsManagementService } from '../../../../workbench/contrib/sessions/common/sessionsManagement.js';
 
 export interface IRemoteSessionChat {
 	readonly session: ISession;
@@ -28,9 +29,23 @@ export interface IRemoteSessionChat {
 	readonly clientId: string;
 }
 
+/** The model a source chat runs on, as its agent host recorded it. */
+export interface IRemoteSessionSourceModel {
+	/** The agent provider backing the source chat. */
+	readonly provider: string;
+	/** The provider-native model ID and its configuration, such as reasoning effort and context size. */
+	readonly selection: ModelSelection;
+}
+
 export interface IRemoteSessionSource extends IRemoteSessionChat {
 	readonly depth: number;
 	readonly origin: IRemoteSessionOrigin | undefined;
+	/** The source chat's recorded resource in the backend session's chat list. */
+	readonly sourceChat: string;
+	/** The source chat's model, when requested and its host recorded one. */
+	readonly model?: IRemoteSessionSourceModel;
+	/** The agent provider backing the source chat, as its host recorded it. */
+	readonly agentProvider?: string;
 }
 
 export function assertRemoteSessionCaller(resource: URI): void {
@@ -39,24 +54,39 @@ export function assertRemoteSessionCaller(resource: URI): void {
 	}
 }
 
-export function resolveRemoteSessionReference(reference: string, connectionsService: IAgentHostConnectionsService): { resource: URI; identity: IAgentHostSessionIdentity } {
+/** A fragment naming the session's advertised default chat addresses the session itself. */
+async function isDefaultChatFragment(resource: URI, connectionsService: IAgentHostConnectionsService): Promise<boolean> {
+	if (!resource.fragment) {
+		return false;
+	}
+	const resolution = connectionsService.resolveSessionResource(resource.with({ fragment: '' }));
+	return !!resolution && await isDefaultChatLinkId(resolution.connection, resolution.backendSession, resource.fragment);
+}
+
+export async function resolveRemoteSessionReference(reference: string, connectionsService: IAgentHostConnectionsService): Promise<{ resource: URI; identity: IAgentHostSessionIdentity }> {
 	let resource = URI.parse(reference, true);
 	if (resource.scheme === AGENT_HOST_SESSION_LINK_SCHEME) {
 		const session = parseOpenSessionLinkUri(resource);
 		const chatId = parseOpenSessionLinkChatId(resource);
 		const parameters = new URLSearchParams(resource.query);
 		if (!session || resource.fragment || parameters.getAll('chat').length > 1
-			|| [...parameters.keys()].some(key => key !== 'chat' && key !== 'turn')
+			|| [...parameters.keys()].some(key => key !== 'chat' && key !== 'turn' && key !== 'session' && key !== 'connectionAuthority')
 			|| (parameters.has('chat') && !chatId && parameters.get('chat') !== DEFAULT_CHAT_ID)) {
 			throw new Error(localize('remoteMessage.invalidLink', "The remote session link is invalid."));
 		}
-		resource = session.with({ fragment: chatId ?? '' });
+		const authority = parseOpenSessionLinkConnectionAuthority(resource);
+		const qualified = authority ? connectionsService.findSessionResource(session, authority) : session;
+		if (!qualified) {
+			throw new Error(localize('remoteMessage.unqualifiedReference', "Use an exact host-qualified session or chat reference returned by the remote session tools."));
+		}
+		resource = qualified.with({ fragment: chatId ?? '' });
 	}
 	const identity = connectionsService.resolveSessionResourceIdentity(resource.with({ fragment: '' }));
-	if (resource.authority || resource.query || !resource.path.startsWith('/') || resource.path.length === 1 || !identity) {
+	if (!resource.path.startsWith('/') || resource.path.length === 1 || !identity
+		|| ((resource.authority || resource.query) && !identity.backendSessionIsAdvertised)) {
 		throw new Error(localize('remoteMessage.unqualifiedReference', "Use an exact host-qualified session or chat reference returned by the remote session tools."));
 	}
-	return { resource: resource.fragment === DEFAULT_CHAT_ID ? resource.with({ fragment: '' }) : resource, identity };
+	return { resource: resource.fragment === DEFAULT_CHAT_ID || await isDefaultChatFragment(resource, connectionsService) ? resource.with({ fragment: '' }) : resource, identity };
 }
 
 export function resolveRemoteSessionChat(resource: URI, sessionsService: ISessionsManagementService, connectionsService: IAgentHostConnectionsService): IRemoteSessionChat {
@@ -84,12 +114,16 @@ export function assertRemoteSessionSource(source: IRemoteSessionChat, sessionsSe
 	}
 }
 
-/** Resolves the caller's exact chat and persisted cumulative depth without retaining a subscription. */
+/**
+ * Resolves the caller's exact chat and persisted cumulative depth without retaining a subscription.
+ * @param readModel Whether to also read the model the chat runs on ({@link IRemoteSessionSource.model}).
+ */
 export async function resolveRemoteSessionSource(
 	sourceResource: URI,
 	sessionsService: ISessionsManagementService,
 	connectionsService: IAgentHostConnectionsService,
 	token: CancellationToken,
+	readModel = false,
 ): Promise<IRemoteSessionSource> {
 	if (token.isCancellationRequested) {
 		throw new CancellationError();
@@ -119,12 +153,34 @@ export async function resolveRemoteSessionSource(
 			throw new CancellationError();
 		}
 		checkSource();
-		const chatResource = getSessionChatResource(state, source.chat.resource.fragment || DEFAULT_CHAT_ID);
-		const identity = chatResource ? parseChatUri(chatResource) : undefined;
-		if (!identity || !isEqual(URI.parse(identity.session), source.host.backendSession)) {
+		// A chat listed in the backend session's catalog belongs to that session.
+		const defaultChat = state.defaultChat;
+		const chatResource = getSessionChatResource(state, source.chat.resource.fragment || DEFAULT_CHAT_ID, defaultChat);
+		if (!chatResource) {
 			throw new Error(localize('remoteMessage.sourceChatMissing', "The exact originating chat no longer exists on its agent host."));
 		}
-		return { ...source, depth: readRemoteSessionDepth(state), origin: readRemoteSessionOrigin(state) };
+		let model: IRemoteSessionSourceModel | undefined;
+		let agentProvider = state.provider;
+		if (readModel) {
+			const chatSubscription = store.add(source.host.connection.getSubscription(StateComponents.Chat, URI.parse(chatResource), 'RemoteSessionSource'));
+			const chat = await readRemoteSessionState(chatSubscription.object, cancellation.token);
+			if (cancellation.token.isCancellationRequested) {
+				throw new CancellationError();
+			}
+			checkSource();
+			// The turn in progress is the one delegating; otherwise the chat continues on its draft's or latest turn's model.
+			// A message without a model runs on the host default. A router isn't a model: like create_session, the
+			// session continues on the model the router chose.
+			const requested = chat.activeTurn ? chat.activeTurn.message.model : chat.draft ? chat.draft.model : chat.turns.at(-1)?.message.model;
+			const selection = withRoutedModel(chat, requested);
+			agentProvider = chat.provider ?? state.provider;
+			model = selection && { provider: agentProvider, selection };
+		}
+		return {
+			...source, depth: readRemoteSessionDepth(state), origin: readRemoteSessionOrigin(state), sourceChat: chatResource,
+			...(model ? { model } : {}),
+			...(agentProvider ? { agentProvider } : {}),
+		};
 	} catch (error) {
 		throw failure ?? error;
 	} finally {

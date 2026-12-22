@@ -1,0 +1,343 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) Microsoft Corporation. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
+
+.model-routers-widget {
+	padding-right: var(--vscode-spacing-size240);
+}
+
+.model-routers-widget .model-routers-description {
+	margin: 0 0 var(--vscode-spacing-size120);
+	color: var(--vscode-descriptionForeground);
+	font-size: var(--vscode-fontSize-body1);
+	line-height: 1.4;
+}
+
+/** The ways to start a router: a row of buttons, each with what it does under its name **/
+
+.model-routers-widget .model-routers-section-title {
+	margin: 0 0 var(--vscode-spacing-size80);
+	font-size: var(--vscode-fontSize-body1);
+	font-weight: var(--vscode-fontWeight-semiBold);
+}
+
+.model-routers-widget .model-routers-starts {
+	display: grid;
+	grid-template-columns: repeat(auto-fit, minmax(min(100%, 200px), 1fr));
+	gap: var(--vscode-spacing-size80);
+	margin-bottom: var(--vscode-spacing-size160);
+}
+
+.model-routers-widget .monaco-button.model-routers-start {
+	flex-wrap: wrap;
+	align-content: flex-start;
+	justify-content: flex-start;
+	gap: var(--vscode-spacing-size20) var(--vscode-spacing-size40);
+	height: 100%;
+	padding: var(--vscode-spacing-size100) var(--vscode-spacing-size120);
+	border-radius: var(--vscode-cornerRadius-medium);
+	font-size: var(--vscode-fontSize-body1);
+	font-weight: var(--vscode-fontWeight-semiBold);
+	line-height: 18px;
+	text-align: left;
+}
+
+/*
+ * The first button takes the focus when the page has no routers. It is marked as focused only for someone on the
+ * keyboard: after a click it would read as the choice that is picked. A button paints its hover colour while it has the focus.
+ */
+.model-routers-widget .monaco-button.model-routers-start:focus:not(:focus-visible) {
+	outline: none;
+}
+
+.model-routers-widget .monaco-button.model-routers-start:focus:not(:focus-visible):not(:hover) {
+	background-color: var(--vscode-button-secondaryBackground) !important;
+}
+
+.model-routers-widget .monaco-button.model-routers-start > .codicon {
+	margin: 0;
+}
+
+/* Under the button's name, at its full width. */
+.model-routers-widget .model-routers-start-description {
+	flex-basis: 100%;
+	font-size: var(--vscode-fontSize-body2);
+	font-weight: var(--vscode-fontWeight-regular);
+	line-height: 16px;
+	opacity: 0.8;
+}
+
+/** Search **/
+
+.model-routers-widget .model-routers-search-container {
+	margin-bottom: var(--vscode-spacing-size120);
+}
+
+.model-routers-widget .model-routers-search-container .monaco-inputbox {
+	width: 100%;
+}
+
+/** Routers and their routes **/
+
+.model-routers-widget .model-router-row {
+	display: flex;
+	align-items: center;
+	gap: var(--vscode-spacing-size120);
+	height: 100%;
+	padding: var(--vscode-spacing-size60) var(--vscode-spacing-size80);
+	box-sizing: border-box;
+	cursor: pointer;
+}
+
+.model-routers-widget .model-router-row-text {
+	display: flex;
+	flex: 1;
+	flex-direction: column;
+	min-width: 0;
+}
+
+.model-routers-widget .model-router-row-title {
+	display: flex;
+	align-items: baseline;
+	gap: var(--vscode-spacing-size80);
+	min-width: 0;
+}
+
+.model-routers-widget .model-router-row-label {
+	overflow: hidden;
+	font-size: var(--vscode-fontSize-body1);
+	font-weight: var(--vscode-fontWeight-semiBold);
+	line-height: 18px;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.model-routers-widget .model-router-row-count,
+.model-routers-widget .model-router-route-note,
+.model-routers-widget .model-router-route-settings {
+	flex-shrink: 0;
+	color: var(--vscode-descriptionForeground);
+	font-size: var(--vscode-fontSize-body2);
+	line-height: 14px;
+	white-space: nowrap;
+}
+
+/* What a router is for, and when a route is used: two lines, with the rest in the hover. */
+.model-routers-widget .model-router-row-detail,
+.model-routers-widget .model-router-route-when {
+	display: -webkit-box;
+	overflow: hidden;
+	color: var(--vscode-descriptionForeground);
+	font-size: var(--vscode-fontSize-body2);
+	line-height: 16px;
+	/* A list row keeps its text on one line. */
+	white-space: normal;
+	-webkit-box-orient: vertical;
+	-webkit-line-clamp: 2;
+	line-clamp: 2;
+}
+
+.model-routers-widget .model-router-row.has-warning .model-router-row-detail {
+	color: var(--vscode-editorWarning-foreground);
+}
+
+.model-routers-widget .monaco-list-row:is(.selected, .focused) :is(.model-router-row-detail, .model-router-row-count, .model-router-route-note, .model-router-route-settings, .model-router-route-when) {
+	color: inherit;
+}
+
+/* A route reads across: its name, when it is used, and the model it runs on. */
+.model-routers-widget .model-router-route-row {
+	display: grid;
+	grid-template-columns: minmax(80px, 150px) minmax(0, 1fr) fit-content(35%);
+	align-items: start;
+	column-gap: var(--vscode-spacing-size160);
+}
+
+.model-routers-widget .model-router-route-row .model-router-row-label {
+	font-weight: var(--vscode-fontWeight-regular);
+}
+
+.model-routers-widget .model-router-route-name,
+.model-routers-widget .model-router-route-model {
+	min-width: 0;
+}
+
+.model-routers-widget .model-router-route-model {
+	text-align: right;
+}
+
+.model-routers-widget .model-router-route-settings {
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+
+.model-routers-widget .model-router-row-actions {
+	display: flex;
+	flex-shrink: 0;
+	align-items: center;
+	gap: var(--vscode-spacing-size80);
+}
+
+.model-routers-widget .model-router-row-edit .monaco-text-button {
+	width: auto;
+	white-space: nowrap;
+}
+
+/* In a narrow page a route shows its name and model; the name's hover says when it is used. */
+.model-routers-widget .model-routers-tree {
+	container-type: inline-size;
+}
+
+@container (max-width: 520px) {
+	.model-routers-widget .model-router-route-row {
+		grid-template-columns: minmax(0, 1fr) fit-content(50%);
+	}
+
+	.model-routers-widget .model-router-route-when {
+		display: none;
+	}
+}
+
+/** Nothing to list **/
+
+.model-routers-widget .model-routers-empty {
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	gap: var(--vscode-spacing-size80);
+	padding: var(--vscode-spacing-size320) var(--vscode-spacing-size240);
+	text-align: center;
+}
+
+.model-routers-widget .model-routers-empty-title {
+	font-size: var(--vscode-fontSize-heading3);
+	font-weight: var(--vscode-fontWeight-semiBold);
+}
+
+.model-routers-widget .model-routers-empty-detail {
+	color: var(--vscode-descriptionForeground);
+	font-size: var(--vscode-fontSize-body1);
+}
+
+/** The form for a new router: a centred column, which scrolls when it is taller than the page **/
+
+/* The list and the form each scroll with the workbench's scrollbar, which sits in the page's right padding. */
+.model-routers-widget .model-routers-list-scrollable,
+.model-routers-widget .model-routers-form-scrollable {
+	height: 100%;
+	margin-inline-end: calc(-1 * var(--vscode-spacing-size240));
+}
+
+.model-routers-widget .model-routers-list,
+.model-routers-widget .model-routers-form-viewport {
+	height: 100%;
+	padding-inline-end: var(--vscode-spacing-size240);
+	box-sizing: border-box;
+	scrollbar-width: none;
+}
+
+.model-routers-widget .model-routers-list::-webkit-scrollbar,
+.model-routers-widget .model-routers-form-viewport::-webkit-scrollbar {
+	display: none;
+}
+
+.model-routers-widget .model-router-form {
+	max-width: 840px;
+	margin-inline: auto;
+	padding-bottom: var(--vscode-spacing-size160);
+	box-sizing: border-box;
+}
+
+.model-routers-widget .model-router-form-title {
+	margin: 0;
+	font-size: var(--vscode-fontSize-heading2);
+	font-weight: var(--vscode-fontWeight-semiBold);
+}
+
+.model-routers-widget .model-router-form-intro {
+	margin: 0;
+	color: var(--vscode-descriptionForeground);
+	font-size: var(--vscode-fontSize-body1);
+	line-height: 1.4;
+}
+
+.model-routers-widget .model-router-form-switching {
+	display: flex;
+	align-items: center;
+	gap: var(--vscode-spacing-size80);
+}
+
+.model-routers-widget .model-router-form-switching .monaco-custom-toggle {
+	flex: none;
+	margin: 0;
+}
+
+.model-routers-widget .model-router-form-switching-label {
+	cursor: pointer;
+}
+
+.model-routers-widget .model-router-form-switching-label.disabled {
+	cursor: default;
+	opacity: 0.6;
+}
+
+.model-routers-widget .model-router-form-routes {
+	display: flex;
+	flex-direction: column;
+	gap: var(--vscode-spacing-size120);
+}
+
+/* A route is a group of its own: what it runs on, when it is used, and how its work is done. */
+.model-routers-widget .model-router-form-route {
+	display: flex;
+	flex-direction: column;
+	gap: var(--vscode-spacing-size100);
+	padding: var(--vscode-spacing-size120);
+	border: var(--vscode-strokeThickness) solid var(--vscode-widget-border);
+	border-radius: var(--vscode-cornerRadius-medium);
+}
+
+.model-routers-widget .model-router-form-route-header {
+	display: flex;
+	align-items: center;
+	gap: var(--vscode-spacing-size80);
+}
+
+.model-routers-widget .model-router-form-route-title {
+	font-size: var(--vscode-fontSize-body1);
+	font-weight: var(--vscode-fontWeight-semiBold);
+}
+
+.model-routers-widget .model-router-form-route-note {
+	color: var(--vscode-descriptionForeground);
+	font-size: var(--vscode-fontSize-body2);
+}
+
+.model-routers-widget .model-router-form-route-actions {
+	margin-left: auto;
+}
+
+.model-routers-widget .model-router-form-route-settings {
+	display: grid;
+	grid-template-columns: minmax(0, 3fr) minmax(0, 4fr) minmax(0, 2fr) minmax(0, 2fr);
+	gap: var(--vscode-spacing-size80);
+}
+
+.model-routers-widget .model-router-form-route-field {
+	display: flex;
+	flex-direction: column;
+	gap: var(--vscode-spacing-size40);
+	min-width: 0;
+}
+
+.model-routers-widget .model-router-form-route-label {
+	color: var(--vscode-descriptionForeground);
+	font-size: var(--vscode-fontSize-body2);
+}
+
+.model-routers-widget .model-router-form-route-select .monaco-select-box {
+	width: 100%;
+	min-height: 26px;
+	padding: var(--vscode-spacing-size20) var(--vscode-spacing-size240) var(--vscode-spacing-size20) var(--vscode-spacing-size80);
+}
