@@ -20,7 +20,7 @@ import { ApiRepository } from './api/api1';
 import { getRemoteSourceActions, pickRemoteSource } from './remoteSource';
 import { RemoteSourceAction } from './typings/git-base';
 import { CloneManager } from './cloneManager';
-import { getGitErrorHint, getSafeNotificationMessage } from './notification';
+import { getGitErrorHint, getSafeNotificationMessage, isGitWarning } from './notification';
 
 abstract class CheckoutCommandItem implements QuickPickItem {
 	abstract get label(): string;
@@ -5716,7 +5716,13 @@ export class CommandCenter {
 						break;
 					default: {
 						const hint = getGitErrorHint(id, err);
-						message = hint ? l10n.t('Git: {0}', hint) : l10n.t('Git error');
+						if (hint && isGitWarning(hint)) {
+							message = l10n.t('Git: {0}', hint.replace(/^warning: /i, ''));
+							type = 'warning';
+							options.modal = false;
+						} else {
+							message = hint ? l10n.t('Git: {0}', hint) : l10n.t('Git error');
+						}
 						break;
 					}
 				}

@@ -23,7 +23,16 @@ export function getGitErrorHint(commandId: string, error: IGitErrorData): string
 		.split(/[\r\n]/)
 		.filter(line => !!line);
 
-	return error.stdout ? hintLines.at(-1) : hintLines[0];
+	if (error.stdout) {
+		return hintLines.at(-1);
+	}
+
+	// Git and SSH can print warnings before the actual error.
+	return hintLines.find(line => !isGitWarning(line)) ?? hintLines[0];
+}
+
+export function isGitWarning(hint: string): boolean {
+	return /^warning: /i.test(hint);
 }
 
 /** Selects trusted, link-free fallback text when a plain notification could contain a link or command URI. */

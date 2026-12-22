@@ -10,7 +10,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { LogOutputChannel, window } from 'vscode';
-import { getGitErrorHint } from '../notification';
+import { getGitErrorHint, isGitWarning } from '../notification';
 import { fromNow, isDescendant, pathEquals, relativePathWithNoFallback, splitInChunks } from '../util';
 
 suite('git', () => {
@@ -53,6 +53,16 @@ suite('git', () => {
 				getGitErrorHint('git.commit', { stdout: 'Details', stderr: 'error: cannot update index\nLast diagnostic\n' }),
 				getGitErrorHint('git.commit', { stderr: '> husky - pre-commit\n' }),
 			], ['Check the logs', 'Last line', 'Last diagnostic', undefined]);
+		});
+
+		test('returns a warning only when there is no other output', () => {
+			const warning = 'Warning: Permanently added \'example.com\' (ED25519) to the list of known hosts.';
+			const hints = [
+				getGitErrorHint('git.fetch', { stderr: `${warning}\r\n` }),
+				getGitErrorHint('git.fetch', { stderr: `${warning}\r\ngit@example.com: Permission denied (publickey).\r\nfatal: Could not read from remote repository.\n` }),
+			];
+			assert.deepStrictEqual(hints, [warning, 'git@example.com: Permission denied (publickey).']);
+			assert.deepStrictEqual(hints.map(hint => isGitWarning(hint!)), [true, false]);
 		});
 	});
 
