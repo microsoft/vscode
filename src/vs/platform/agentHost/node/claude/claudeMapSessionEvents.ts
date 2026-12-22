@@ -498,11 +498,9 @@ function mapResult(
 	const signals: AgentSignal[] = [];
 	const answeringModel = state.takeAnsweringModel(turnId);
 	if (message.subtype === 'success') {
+		// `usage` is this turn's main agent loop only; `modelUsage` is the session's running total for every model.
 		const modelKeys = Object.keys(message.modelUsage);
-		const soleModel = modelKeys.length === 1 ? modelKeys[0] : undefined;
-		const modelKey = answeringModel ?? soleModel;
-		// Aggregate usage cannot be split between the answering model and auxiliary models.
-		const canAttributeTokenTotals = modelKey !== undefined && modelKey === soleModel;
+		const modelKey = answeringModel ?? (modelKeys.length === 1 ? modelKeys[0] : undefined);
 		// Per-turn credits are deliberately NOT derived from
 		// `total_cost_usd`: that is the SDK's Anthropic-list-price USD
 		// estimate, not what CAPI actually bills. Real Copilot credits come
@@ -520,7 +518,7 @@ function mapResult(
 					outputTokens: message.usage.output_tokens,
 					cacheReadTokens: message.usage.cache_read_input_tokens,
 					...(modelKey ? { model: modelKey } : {}),
-					...(canAttributeTokenTotals ? {
+					...(modelKey ? {
 						_meta: {
 							turnTokenTotals: [{
 								model: modelKey,
