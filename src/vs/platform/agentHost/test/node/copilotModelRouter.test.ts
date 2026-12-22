@@ -71,12 +71,23 @@ suite('CopilotModelRouter', () => {
 		]);
 	});
 
-	test('without a decision model, a first turn uses the first route and says why', async () => {
+	test('without a decision model, a first turn uses the fallback route, which is the first unless the router names another, and says why', async () => {
 		const result = await resolve({ file: routerFile() });
-		assert.deepStrictEqual(result, {
-			selection: { id: 'haiku' },
-			routed: { router: 'daily', chosenModel: 'haiku', defaulted: true, firstTurnOnly: true },
-			notices: ['The model router daily used HAIKU, its first model, because routing was unavailable.'],
+		const unsure = new FakePicker({ model: 'haiku', confidence: 0.3, probabilities: { haiku: 0.3, opus: 0.3 } });
+		const named = routerFile('fallback: opus\n');
+		assert.deepStrictEqual({ result, named: await resolve({ file: named }), unsure: (await resolve({ file: named, picker: unsure })).routed }, {
+			result: {
+				selection: { id: 'haiku' },
+				routed: { router: 'daily', chosenModel: 'haiku', defaulted: true, firstTurnOnly: true },
+				notices: ['The model router daily used HAIKU, its fallback, because routing was unavailable.'],
+			},
+			named: {
+				selection: { id: 'opus' },
+				routed: { router: 'daily', chosenModel: 'opus', defaulted: true, firstTurnOnly: true },
+				notices: ['The model router daily used OPUS, its fallback, because routing was unavailable.'],
+			},
+			// A pick the router is not sure of goes to the fallback too.
+			unsure: { router: 'daily', chosenModel: 'opus', defaulted: true, firstTurnOnly: true },
 		});
 	});
 
@@ -204,7 +215,7 @@ suite('CopilotModelRouter', () => {
 				routes: [{ id: 'opus', description: 'Opus. Use for: Planning.' }, { id: 'haiku', description: 'Haiku. Use for: Small edits.' }],
 				guidance: 'Prefer *opus* | always.', routesText: 'Opus: Planning.\nHaiku: Small edits.',
 			},
-			failed: [{ label: 'daily', outcome: 'Used haiku, the first route', failed: true, message: 'rename this variable', reply: '**Sent to HAIKU, your first route**\n\nThe router got no answer from decider after 1.2s, so it used the first route in your list, **haiku**.' }],
+			failed: [{ label: 'daily', outcome: 'Used haiku, the fallback route', failed: true, message: 'rename this variable', reply: '**Sent to HAIKU, your fallback route**\n\nThe router got no answer from decider after 1.2s, so it used your fallback route, **haiku**.' }],
 		});
 	});
 
@@ -320,9 +331,9 @@ suite('CopilotModelRouter', () => {
 			await marked(noAnswer, onOpus),
 		], [
 			'model-router:daily opus: picked, freshPick. Your message matched the **opus** route: "Planning."',
-			'model-router:daily haiku: usedFirst, noClearFit. No route clearly matched this message, so the router used the first route in your list, **haiku**.',
-			'model-router:daily haiku: usedFirst, noRouteWon. No single route stood out for this message, so the router used the first route in your list, **haiku**.',
-			'model-router:daily haiku: usedFirst, noAnswer. The router got no answer from decider after 1ms, so it used the first route in your list, **haiku**.',
+			'model-router:daily haiku: usedFirst, noClearFit. No route clearly matched this message, so the router used your fallback route, **haiku**.',
+			'model-router:daily haiku: usedFirst, noRouteWon. No single route stood out for this message, so the router used your fallback route, **haiku**.',
+			'model-router:daily haiku: usedFirst, noAnswer. The router got no answer from decider after 1ms, so it used your fallback route, **haiku**.',
 			'model-router:daily opus: stayed, carriedOn. This message continues the **opus** work, so the chat stayed on that route. On its own it fits **haiku** best, but a message that continues earlier work doesn\'t move.',
 			'model-router:daily haiku: moved, wentBack. This message continues earlier **haiku** work, so the chat went back to it.',
 			'model-router:daily haiku: moved, newWork. This message starts new work, and it matches the **haiku** route: "Small edits."',
@@ -530,7 +541,7 @@ suite('CopilotModelRouter', () => {
 				routed: { router: 'daily', routerLabel: 'Daily Driver', chosenModel: 'opus', preference: 'Planning.', contextSize: 'long', contextTokens: 1_000_000, longContext: true, firstTurnOnly: true },
 				notices: [],
 			},
-			unavailable: { selection: { id: 'haiku', config: { [ContextSizeConfigKey]: 200_000 } }, notices: ['The model router Daily Driver used HAIKU, its first model, because routing was unavailable.'] },
+			unavailable: { selection: { id: 'haiku', config: { [ContextSizeConfigKey]: 200_000 } }, notices: ['The model router Daily Driver used HAIKU, its fallback, because routing was unavailable.'] },
 			kept: { selection: { id: 'haiku', config: { [ContextSizeConfigKey]: 1_000_000 } }, contextSize: 'long', contextTokens: 1_000_000 },
 		});
 	});

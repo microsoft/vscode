@@ -138,7 +138,7 @@ class ModelRoutersAccessibility implements IAccessibleViewImplementation {
 			return undefined;
 		}
 		const content = this.type === AccessibleViewType.Help ? [
-			localize('modelRouters.help.overview', "A model router sends each chat to the route that best matches your request. The tree lists each router with its routes as children: a route's name, its model and settings, and when it is used. The first route is used when no route clearly fits."),
+			localize('modelRouters.help.overview', "A model router sends each chat to the route that best matches your request. The tree lists each router with its routes as children: a route's name, its model and settings, and when it is used. The route marked as the fallback is used when no route clearly fits."),
 			localize('modelRouters.help.navigation', "Use Tab and Shift+Tab to move between the buttons that start a router, search when there are routers to search, the tree, and the actions of the focused router. Use the Up Arrow, Down Arrow, Home, and End keys to navigate, and the Left Arrow and Right Arrow keys to collapse or expand a router. Press Enter on a router or a route to edit the router in a form."),
 			localize('modelRouters.help.actions', "On a router, Tab to Edit to change the router in a form, where Route Switching says whether a chat can move to another route and model after its first message, to the arrow beside it to edit the router with AI, or to More Actions for those and to open its file or delete it. Under Create a Router, From Your Recent Chats and Describe It open a new chat with the model router skill filled in for you to send, and Start Blank, for routers on this machine, enters a new router in a form."),
 		].join('\n\n') : routers;
