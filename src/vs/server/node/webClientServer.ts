@@ -203,7 +203,7 @@ export class WebClientServer {
 			}
 			if (pathname.startsWith(WEB_EXTENSION_PATH) && pathname.charCodeAt(WEB_EXTENSION_PATH.length) === CharCode.Slash) {
 				// extension resource support
-				return this._handleWebExtensionResource(req, res, pathname.substring(WEB_EXTENSION_PATH.length));
+				return this._handleWebExtensionResource(req, res, pathname.substring(WEB_EXTENSION_PATH.length + 1));
 			}
 
 			return serveError(req, res, 404, 'Not found.');
