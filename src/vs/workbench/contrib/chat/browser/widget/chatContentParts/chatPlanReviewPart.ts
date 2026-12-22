@@ -418,7 +418,6 @@ export class ChatPlanReviewPart extends Disposable implements IChatContentPart {
 				this.review.draftFeedback = textarea.value;
 				this.review.onDidChangeDraftFeedback?.(textarea.value);
 			}
-			this._answerClaim.value?.noteWords(textarea.value);
 			if (this.review.planUri) {
 				this._planReviewFeedbackService.notifyFeedbackChanged(URI.revive(this.review.planUri));
 			}
@@ -436,7 +435,7 @@ export class ChatPlanReviewPart extends Disposable implements IChatContentPart {
 				e.stopPropagation();
 				textarea.value = suggested;
 				textarea.dispatchEvent(new (dom.getWindow(textarea).Event)(dom.EventType.INPUT));
-				this._answerClaim.value?.reportInteraction('accepted', suggested);
+				this._answerClaim.value?.reportInteraction('accepted');
 			}
 		}));
 
@@ -497,11 +496,11 @@ export class ChatPlanReviewPart extends Disposable implements IChatContentPart {
 		}
 	}
 
-	private reportDecision(selected: string[], text: string | undefined, suggested = false, asSuggested = false): void {
+	private reportDecision(selected: string[], text: string | undefined, suggested = false): void {
 		if (suggested) {
 			this._answerClaim.value?.reportInteraction('accepted');
 		}
-		this._answerClaim.value?.submit(selected, text ?? '', undefined, asSuggested);
+		this._answerClaim.value?.submit(selected, text ?? '');
 		this._answerClaim.clear();
 	}
 
@@ -733,13 +732,18 @@ export class ChatPlanReviewPart extends Disposable implements IChatContentPart {
 	}
 
 	private markSuggestedButton(button: IButton, label: string, decision: 'approve' | 'reject'): void {
-		if (!this.isSuggestedAction(label, decision)) {
+		const answer = this.suggestedAnswer;
+		const picked = this.isSuggestedAction(label, decision);
+		// Feedback words without a pick ask for changes too, but only the feedback box shows and takes them.
+		if (!picked && !(decision === 'reject' && answer?.freeform && !answer.decision && !answer.selectedOptions?.length)) {
 			return;
 		}
 		button.label = `$(${Codicon.sparkle.id}) ${label}`;
 		button.element.classList.add('chat-plan-review-suggested-action');
 		button.element.setAttribute('aria-label', localize('chat.planReview.suggestedAria', "{0} (suggested)", label));
-		this._answerClaim.value?.reportInteraction('shown');
+		if (picked) {
+			this._answerClaim.value?.reportInteraction('shown');
+		}
 	}
 
 	private canSubmitFeedback(): boolean {
@@ -878,11 +882,9 @@ export class ChatPlanReviewPart extends Disposable implements IChatContentPart {
 			// Only the textarea-only flow (no planUri) attaches a draft to the action click.
 			const ridesAlong = !this.review.planUri;
 			const textareaFeedback = ridesAlong ? this.getOverallFeedback() : undefined;
-			const starred = this.isSuggestedAction(action.label, action === this.primaryAction ? 'approve' : undefined);
-			// Another action that runs the plan follows a suggested approval too: any but one the suggestion takes another in place of.
-			// With feedback the action asks for changes instead, and runs nothing.
-			const followed = !starred && !textareaFeedback && this.suggestedAnswer?.decision === 'approve' && (action.id === undefined || !this.suggestedAnswer.approveInstead?.[action.id]);
-			this.reportDecision([action.label], textareaFeedback, starred, followed);
+			// With feedback the action asks for changes instead, and runs nothing: it takes nothing of a suggested approval.
+			const starred = !textareaFeedback && this.isSuggestedAction(action.label, action === this.primaryAction ? 'approve' : undefined);
+			this.reportDecision([action.label], textareaFeedback, starred);
 			this._options.onSubmit({
 				action: action.label,
 				...(action.id ? { actionId: action.id } : {}),

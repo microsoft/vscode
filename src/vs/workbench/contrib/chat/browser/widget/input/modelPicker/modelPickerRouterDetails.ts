@@ -13,7 +13,7 @@ import { basename } from '../../../../../../../base/common/resources.js';
 import { isDefined } from '../../../../../../../base/common/types.js';
 import { URI } from '../../../../../../../base/common/uri.js';
 import { localize } from '../../../../../../../nls.js';
-import { IAgentModelRouterRoute } from '../../../../../../../platform/agentHost/common/meta/agentModelMeta.js';
+import { IAgentModelRouterRoute, isAgentModelRouterFallbackRoute } from '../../../../../../../platform/agentHost/common/meta/agentModelMeta.js';
 import { ModelRouterSwitching } from '../../../../../../../platform/agentHost/common/modelRouter.js';
 import { getReasoningEffortLabel } from '../../../../../../../platform/agentHost/common/reasoningEffort.js';
 import { IInstantiationService } from '../../../../../../../platform/instantiation/common/instantiation.js';
@@ -76,8 +76,8 @@ export class ModelRouterDetails extends Disposable {
 
 	/**
 	 * A row for each route, laid out as the card's pricing is: what the route is known by, then
-	 * what it runs on. A chat starts on the first route when none clearly fits, so it is marked
-	 * as the default when there is more than one.
+	 * what it runs on. A chat starts on the router's fallback route when none clearly fits, so it
+	 * is marked when there is more than one.
 	 */
 	private _renderRoutes(card: HTMLElement, routes: readonly IAgentModelRouterRoute[]): void {
 		const list = dom.append(renderModelCardSection(card, localize('chat.modelPicker.routes', "Routes")), dom.$('.chat-model-card-routes', { role: 'list' }));
@@ -95,13 +95,10 @@ export class ModelRouterDetails extends Disposable {
 				label = dom.append(row, dom.$('span.chat-model-card-route-model', undefined, route.model));
 			}
 			if (settings) {
-				const settingsElement = dom.append(value, dom.$('span.chat-model-card-route-settings', undefined, settings));
-				if (route.effort === 'auto') {
-					this._explain(settingsElement, localize('chat.modelPicker.routeEffortAutoHover', "The router picks the reasoning effort when it picks this route."));
-				}
+				dom.append(value, dom.$('span.chat-model-card-route-settings', undefined, settings));
 			}
-			if (index === 0 && routes.length > 1) {
-				label.textContent = localize({ key: 'chat.modelPicker.routeDefault', comment: ['{0} is the name of a route or of a model'] }, "{0} (default)", label.textContent);
+			if (routes.length > 1 && isAgentModelRouterFallbackRoute(routes, index)) {
+				label.textContent = localize({ key: 'chat.modelPicker.routeDefault', comment: ['{0} is the name of a route or of a model'] }, "{0} (fallback)", label.textContent);
 				this._explain(label, localize('chat.modelPicker.routeDefaultHover', "Used when no route clearly fits."));
 			}
 		});
@@ -128,11 +125,12 @@ export class ModelRouterDetails extends Disposable {
 	}
 }
 
-/** The settings a router gives a route, such as "High · 1M" or "Auto effort", written as the picker's list writes a model's. */
+/**
+ * The settings a router gives a route, such as "High · 1M", written as the picker's list writes a model's.
+ * A route whose effort the router picks with the route has none to say, as a route that sets none has.
+ */
 export function getRouteSettingsLabel(route: IAgentModelRouterRoute): string | undefined {
-	const effort = route.effort === 'auto'
-		? localize('chat.modelPicker.routeEffortAuto', "Auto effort")
-		: route.effort ? getReasoningEffortLabel(route.effort) : undefined;
+	const effort = route.effort && route.effort !== 'auto' ? getReasoningEffortLabel(route.effort) : undefined;
 	const parts = [effort, route.contextTokens ? formatTokenCount(route.contextTokens) : undefined].filter(isDefined);
 	return parts.length ? parts.join(' \u00b7 ') : undefined;
 }

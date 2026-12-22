@@ -62,7 +62,6 @@ jobs:
           artifacts:
             - name: repo
               displayName: Download built workspace
-          keyVaultDisplayName: "Azure Key Vault: Get GitHub token"
           extractArtifactSteps:
             - script: |
                 set -e
@@ -109,7 +108,6 @@ jobs:
             displayName: Download packaged app
           - name: server
             displayName: Download packaged server
-        keyVaultDisplayName: "Azure Key Vault: Get GitHub token"
         extractArtifactSteps:
           - script: |
               set -e
@@ -164,7 +162,6 @@ jobs:
             displayName: Download built workspace
           - name: app
             displayName: Download packaged app
-        keyVaultDisplayName: "Azure Key Vault: Get GitHub token"
         extractArtifactSteps:
           - script: |
               set -e

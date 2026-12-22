@@ -42,7 +42,7 @@ export const WORKSPACE_TRUST_EMPTY_WINDOW = 'security.workspace.trust.emptyWindo
 export const WORKSPACE_TRUST_EXTENSION_SUPPORT = 'extensions.supportUntrustedWorkspaces';
 export const WORKSPACE_TRUST_STORAGE_KEY = 'content.trust.model.key';
 
-export class CanonicalWorkspace implements IWorkspace {
+class CanonicalWorkspace implements IWorkspace {
 	constructor(
 		private readonly originalWorkspace: IWorkspace,
 		private readonly canonicalFolderUris: URI[],

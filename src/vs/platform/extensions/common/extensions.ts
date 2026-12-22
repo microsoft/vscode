@@ -125,6 +125,7 @@ export interface IColor {
 
 interface IWebviewEditor {
 	readonly viewType: string;
+	readonly when?: string;
 	readonly priority: string;
 	readonly selector: readonly {
 		readonly filenamePattern?: string;

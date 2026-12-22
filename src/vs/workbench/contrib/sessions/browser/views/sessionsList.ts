@@ -8,7 +8,7 @@ import '../media/sessionsList.css';
 import '../media/disclosure.css';
 import { SessionGroupAppearancePicker } from './sessionGroupAppearancePicker.js';
 import { AppearanceCustomization, IAppearanceCustomizationSummary, IAppearanceMenuOptions } from '../../../../browser/appearanceCustomization/appearanceCustomization.js';
-import { findSearchWords, getSessionSearchHint, ISessionSearchDocument, ISessionSearchField, ISessionSearchHint, ISessionSearchMatch, ISessionsListSearchResults, matchSessionSearch, SessionsListFindController, SessionsListSearchQuery, SessionsListSearchTelemetry, SessionSearchFieldKind, toSearchFilterData } from './sessionsListSearch.js';
+import { SessionsListFindController, SessionsListSearchFilter } from './sessionsListSearch.js';
 import { ISessionRowIndent, SessionRowIndent, SessionsListIndentGuides } from './sessionsListIndentGuides.js';
 import { SessionsListRenderedRows } from './sessionsListRenderedRows.js';
 import { SessionsListStateStorage } from './sessionsListStateStorage.js';
@@ -16,15 +16,14 @@ import { CANVASES_SECTION_ID, SessionItemContextMenuId, SessionItemOrganizeMenuG
 import { NEW_SESSION_SECTION_ID, AUTOMATIONS_SECTION_ID, CUSTOMIZATIONS_SECTION_ID, PINNED_CANVAS_SECTION_PREFIX, EXTERNAL_SESSIONS_SECTION_ID, DATE_SECTION_IDS, getChatTitle, getSessionListChats, getEligibleNestedChats, getChatStatusCategory, isSummarizedNestedStatus, ISessionNestedStatusConfig, NestedStatusCategory, SessionsListNestedStatusEnabledContext, isShortcutSection, REPOSITORY_SECTION_PREFIX, ENVIRONMENT_SECTION_PREFIX, isSessionGroupingSection, getSessionListHeaderGuideColor, getSessionSectionType, computeReorderSortChanges, QUICK_CHATS_SECTION_ID, isQuickChatSession, groupingHasQuickChatsSection, isAutomationSession, IInboxPlacement, inboxPlacementsEqual, sessionWorkspaceLabel, getListedSessionWorkspaceLabel, isGroupingSpecificCollapseStateId, getSessionRepository, getRepositorySectionId, getSessionGroupingSectionId, getNewSessionSources, partitionByDate, getComparisonGroupConfiguration, getSessionWorkspaceUri, ISessionLabelWorkspaces, ISessionListWorkspaces, GROUPS_SECTION_ID, WORKSPACES_SECTION_ID, getSessionInboxSectionLabel } from './sessionsListHelpers.js';
 import { buildSessionsListModel, computeInboxPlacements, EMPTY_SESSIONS_LIST_RENDER_SNAPSHOT, filterSessionsForList, getComparisonSessions, getComparisonSortEntry, getSessionListItemId, IHeaderAliases, IPrecomputedInboxFilter, ISessionsListModelInput, ISessionsListRenderSnapshot, ISessionsListSearchContext, SHOW_MORE_FOLDERS_LABEL, sortingToMode } from './sessionsListModel.js';
 import { SESSION_SHORTCUT_SECTION_TEMPLATE_ID, SESSION_HEADER_GAP, SESSION_SHORTCUT_ROW_HEIGHT, EMPTY_GUIDE_SESSION_IDS, isOpenChat, getSessionRowStatus, INSET_ROW_GAP, DEFAULT_APPROVAL_ROW_MAX_LINES, ISessionRowConfig, SessionsTreeDelegate, withSessionsListHoverPresentation, getCreatorHoverData, SessionChatItemRenderer, SessionItemActionRunner, ISessionOnboardingTarget, SessionItemRenderer, getSessionArchiveOnboardingTargetId, getSessionOnboardingTargetId, getWorkspaceSectionOnboardingTargetId, logDefaultSettingExperimentTrigger, ISessionHeaderStatusTrigger, SessionSectionRenderer, SessionShortcutListDelegate, SessionShortcutListRenderer, SessionGroupRenderer, SessionShowMoreRenderer, SessionPlaceholderRenderer, SessionNotificationRenderer, SessionsAccessibilityProvider, getSessionSectionIcon } from './sessionsListRenderers.js';
-import { SessionListPlacement, getPlacementState, getSectionPlacement, isSamePlacement, getPlacementHeader, ISessionDropAnchor, ISessionDropDestination, SessionDropEffect, ISessionDropTargetHeader, IDraggedHeader, SessionHeaderDrop, SessionsListDragAndDrop, isDateSectionPlacement, sectorToPosition, findLastVisible } from './sessionsListDragAndDrop.js';
+import { SessionListPlacement, getPlacementState, getSectionPlacement, isSamePlacement, getPlacementHeader, ISessionDropAnchor, ISessionDropDestination, SessionDropEffect, ISessionDropTargetHeader, IDraggedHeader, SessionHeaderDrop, SessionsListDragAndDrop, isDateSectionPlacement, sectorToPosition, findLastVisible, resolveCanvasDrop } from './sessionsListDragAndDrop.js';
 import * as DOM from '../../../../../base/browser/dom.js';
 import { StandardKeyboardEvent } from '../../../../../base/browser/keyboardEvent.js';
 import { EventType as TouchEventType, GestureEvent } from '../../../../../base/browser/touch.js';
 import { IDelayedHoverOptions, IHoverWidget } from '../../../../../base/browser/ui/hover/hover.js';
 import { IListBrowserMouseEvent, NotSelectableGroupId } from '../../../../../base/browser/ui/list/list.js';
 import { IListStyles } from '../../../../../base/browser/ui/list/listWidget.js';
-import { ITreeNode, ITreeRenderer, ITreeContextMenuEvent, TreeFilterResult, TreeVisibility } from '../../../../../base/browser/ui/tree/tree.js';
-import { IFindFilter } from '../../../../../base/browser/ui/tree/abstractTree.js';
+import { ITreeNode, ITreeRenderer, ITreeContextMenuEvent } from '../../../../../base/browser/ui/tree/tree.js';
 import { equalSets, groupByMap } from '../../../../../base/common/collections.js';
 import { onUnexpectedError } from '../../../../../base/common/errors.js';
 import { Emitter, Event } from '../../../../../base/common/event.js';
@@ -34,9 +33,7 @@ import { clamp } from '../../../../../base/common/numbers.js';
 import { disposableTimeout } from '../../../../../base/common/async.js';
 import { Disposable, DisposableMap, DisposableStore, IDisposable, isDisposable, MutableDisposable, toDisposable } from '../../../../../base/common/lifecycle.js';
 import { constObservable, IObservable, IReader, ITransaction, autorun, derived, derivedOpts, observableFromEvent, observableSignal, observableSignalFromEvent, observableValue, runOnChange, transaction } from '../../../../../base/common/observable.js';
-import { hasKey, isDefined } from '../../../../../base/common/types.js';
-import { SessionSearchModel } from '../../common/sessionSearch.js';
-import type { ISessionSearchResult } from '../../common/sessionsProvider.js';
+import { hasKey } from '../../../../../base/common/types.js';
 import { distinct } from '../../../../../base/common/arrays.js';
 import { ResourceMap } from '../../../../../base/common/map.js';
 import { Schemas } from '../../../../../base/common/network.js';
@@ -54,10 +51,9 @@ import { IContextMenuService, IContextViewService } from '../../../../../platfor
 import { IInstantiationService } from '../../../../../platform/instantiation/common/instantiation.js';
 import { IKeybindingService } from '../../../../../platform/keybinding/common/keybinding.js';
 import { ResultKind } from '../../../../../platform/keybinding/common/keybindingResolver.js';
-import { parseGitHubPullRequestUrl } from '../../../../../platform/github/common/githubUrls.js';
 import { ServiceCollection } from '../../../../../platform/instantiation/common/serviceCollection.js';
 import { WorkbenchList, WorkbenchObjectTree } from '../../../../../platform/list/browser/listService.js';
-import { IStyleOverride, defaultFindWidgetStyles, getButtonStyles } from '../../../../../platform/theme/browser/defaultStyles.js';
+import { IStyleOverride, getButtonStyles } from '../../../../../platform/theme/browser/defaultStyles.js';
 import { IThemeService } from '../../../../../platform/theme/common/themeService.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../../platform/storage/common/storage.js';
 import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
@@ -73,7 +69,7 @@ import { ISessionsListPresentation } from '../sessionsListPresentation.js';
 import { ISideChatPlacementService } from '../sideChatPlacement.js';
 import { ILabelService } from '../../../../../platform/label/common/label.js';
 import { ChatSessionArchiveActionWordingSettingId, getChatSessionArchivedSectionLabel, getChatSessionArchiveActionWording } from '../../../../../platform/chat/common/sessionArchiveActions.js';
-import { getChatCapabilities, getGitHubPullRequestRefs, GITHUB_REMOTE_FILE_SCHEME, IChat, isActiveSessionStatus, ISession, SessionArtifactKind, SessionStatus } from '../../../../services/sessions/common/session.js';
+import { getChatCapabilities, GITHUB_REMOTE_FILE_SCHEME, IChat, isActiveSessionStatus, ISession, SessionStatus } from '../../../../services/sessions/common/session.js';
 import { AgentSessionApprovalModel } from '../../../chat/browser/agentSessions/agentSessionApprovalModel.js';
 import { IVoicePlaybackService } from '../../../chat/common/voicePlaybackService.js';
 import { ChatContextKeys } from '../../../chat/common/actions/chatContextKeys.js';
@@ -113,6 +109,7 @@ import { IChatScheduledRequest } from '../../../chat/common/model/chatViewModel.
 import { ChatAutomationsEnabledContext } from '../../../chat/common/automations/automationsEnabled.js';
 import { AICustomizationManagementEditorInput } from '../../../chat/browser/aiCustomization/aiCustomizationManagementEditorInput.js';
 import { IAutomationService } from '../../../chat/common/automations/automationService.js';
+import { IEditorGroupsService } from '../../../../services/editor/common/editorGroupsService.js';
 import { IEditorService } from '../../../../services/editor/common/editorService.js';
 import { ICustomViewService } from '../customView.js';
 import { IOpenAICustomizationsCommandOptions, OPEN_AI_CUSTOMIZATIONS_COMMAND_ID } from '../customizationsConstants.js';
@@ -190,145 +187,6 @@ function joinContextMenuGroups(groups: readonly (readonly [string, readonly IAct
 	return Separator.join(...[...merged].sort(([a], [b]) => rank(a) - rank(b) || a.localeCompare(b)).map(([, actions]) => actions));
 }
 
-/** The pull requests of a session, as `#number` followed by the title when it is known. */
-function getSessionPullRequestSearchTexts(session: ISession): string[] {
-	// Pull request numbers are only unique within a repository.
-	const pullRequests = new Map<string, { readonly number: number; readonly title: string | undefined }>();
-	const add = (owner: string, repo: string, number: number, title: string | undefined) => {
-		const key = `${owner}/${repo}#${number}`.toLowerCase();
-		pullRequests.set(key, { number, title: pullRequests.get(key)?.title ?? title });
-	};
-	for (const folder of session.workspace.get()?.folders ?? []) {
-		for (const pullRequest of getGitHubPullRequestRefs(folder.gitRepository?.gitHubInfo.get())) {
-			add(pullRequest.owner, pullRequest.repo, pullRequest.number, pullRequest.title);
-		}
-	}
-	for (const artifact of session.artifacts?.get() ?? []) {
-		const pullRequest = artifact.kind === SessionArtifactKind.PullRequest && artifact.isGitHub !== false && artifact.link
-			? parseGitHubPullRequestUrl(artifact.link.toString(true))
-			: undefined;
-		if (pullRequest) {
-			add(pullRequest.owner, pullRequest.repo, pullRequest.number, undefined);
-		}
-	}
-	return [...pullRequests.values()].map(({ number, title }) => title ? `#${number} ${title}` : `#${number}`);
-}
-
-/**
- * Filters the Sessions list by its search. A session shows when its title, the titles of its chats, or its other text
- * (see {@link ISessionSearchDocument}) contain each word of the query, and its chats show when their title contains
- * one of them. Sections and groups show while they contain a session or chat that shows. A session whose own text does not
- * match also shows when a host's search matched its title or messages ({@link setHostResults}).
- */
-class SessionsListSearchFilter implements IFindFilter<SessionListItem> {
-
-	private query = SessionsListSearchQuery.empty;
-	/** The match of each session and standalone chat that the current query has matched, or `null` for a mismatch. */
-	private readonly matches = new Map<ISession | ISessionChatItem | IPendingSessionItem, ISessionSearchMatch | null>();
-	private hostResults: ReadonlyMap<string, ISessionSearchResult> = new Map();
-
-	constructor(
-		private readonly getDocument: (session: ISession) => ISessionSearchDocument,
-	) { }
-
-	set pattern(pattern: string) {
-		this.query = new SessionsListSearchQuery(pattern);
-		this.matches.clear();
-	}
-
-	/** Sets the sessions that the hosts' searches matched for the current query. */
-	setHostResults(results: readonly ISessionSearchResult[] | undefined): void {
-		this.hostResults = new Map(results?.map(result => [result.session.sessionId, result]));
-	}
-
-	get hasHostResults(): boolean {
-		return this.hostResults.size > 0;
-	}
-
-	/** How a host's search matched a session, which the session's own text does not match. */
-	private getHostMatch(session: ISession): ISessionSearchMatch | undefined {
-		const result = this.hostResults.get(session.sessionId);
-		return result && {
-			words: this.query.words,
-			titleMatches: result.matchInTitle ? result.highlights : [],
-			matchesBeyondTitle: !result.matchInTitle,
-			fieldWords: [],
-			hint: result.matchInTitle ? undefined : { kind: 'message', text: result.match, matches: result.highlights },
-		};
-	}
-
-	get isSearching(): boolean {
-		return !this.query.isEmpty;
-	}
-
-	get wordCount(): number {
-		return this.query.words.length;
-	}
-
-	/** Forgets the matches of the current query, as the text of sessions may have changed since. */
-	invalidate(): void {
-		this.matches.clear();
-	}
-
-	/** Matches a session using an explicit document factory and caches the result for the subsequent tree filter pass. */
-	getMatchForSession(session: ISession, getDocument: () => ISessionSearchDocument): ISessionSearchMatch | undefined {
-		if (this.query.isEmpty) {
-			return undefined;
-		}
-		let match = this.matches.get(session);
-		if (match === undefined) {
-			match = matchSessionSearch(this.query, getDocument()) ?? null;
-			this.matches.set(session, match);
-		}
-		return match ?? this.getHostMatch(session);
-	}
-
-	/** How a session or a standalone chat matches the search, or `undefined` when it does not or there is none. */
-	getMatch(element: ISession | ISessionChatItem | IPendingSessionItem): ISessionSearchMatch | undefined {
-		if (this.query.isEmpty) {
-			return undefined;
-		}
-		let match = this.matches.get(element);
-		if (match === undefined) {
-			let document: ISessionSearchDocument;
-			if (isPendingSessionItem(element)) {
-				document = {
-					title: element.title,
-					chatTitles: [element.description],
-					fields: element.folderUri ? [{ kind: 'folder', text: element.folderUri.path }] : [],
-				};
-			} else if (isSessionChatItem(element)) {
-				// A done chat listed on its own row matches by its own title and its session's location only.
-				const sessionDocument = this.getDocument(element.session);
-				document = { title: getChatTitle(element.chat), chatTitles: [], fields: sessionDocument.fields.filter(field => field.kind === 'folder' || field.kind === 'repository') };
-			} else {
-				document = this.getDocument(element);
-			}
-			match = matchSessionSearch(this.query, document) ?? null;
-			this.matches.set(element, match);
-		}
-		return match ?? (isSessionItem(element) ? this.getHostMatch(element) : undefined);
-	}
-
-	filter(element: SessionListItem): TreeFilterResult<FuzzyScore> {
-		if (this.query.isEmpty) {
-			return TreeVisibility.Visible;
-		}
-		if (isSessionChatItem(element) && !element.standalone) {
-			if (!this.getMatch(element.session)) {
-				return TreeVisibility.Hidden;
-			}
-			const titleMatches = findSearchWords(this.query.words, getChatTitle(element.chat));
-			return titleMatches.length > 0 ? { data: toSearchFilterData(titleMatches), visibility: TreeVisibility.Visible } : TreeVisibility.Hidden;
-		}
-		if (isSessionItem(element) || isSessionChatItem(element) || isPendingSessionItem(element)) {
-			const match = this.getMatch(element);
-			return match ? { data: toSearchFilterData(match.titleMatches), visibility: TreeVisibility.Visible } : TreeVisibility.Hidden;
-		}
-		return isSessionSection(element) || isSessionGroupItem(element) ? TreeVisibility.Recurse : TreeVisibility.Hidden;
-	}
-}
-
 //#endregion
 
 //#region Sessions List Control
@@ -353,7 +211,6 @@ interface ISessionsListControlOptions {
 	 */
 	readonly separateGroupsAndWorkspaces?: () => boolean;
 	readonly showNavigationShortcuts?: () => boolean;
-	readonly showCustomizations?: () => boolean;
 	readonly customizationsCount?: IObservable<number>;
 	readonly customizationMigrationsAvailable?: IObservable<boolean>;
 	/** Describes why the Customizations navigation entry shows a badge, if it does. */
@@ -742,24 +599,8 @@ export class SessionsList extends Disposable implements ISessionsList {
 	private readonly sessionGroupLimit = observableValue<number>(this, SessionsList.DEFAULT_SESSION_GROUP_LIMIT);
 	private expandedMoreFolders = false;
 	private openWindowSourceFolder: URI | undefined;
-	/** Whether the search is open with a query that has words to search for. */
-	private hasFindPattern = false;
 	private suspendCollapseStatePersistence = false;
-	private readonly findOpen = observableValue(this, false);
-	private readonly searchFilter: SessionsListSearchFilter;
-	private readonly findController: SessionsListFindController<SessionListItem | null>;
-	/** The hosts' searches of the current Find query, while it has words and a host can search. */
-	private readonly hostSearch = this._register(new MutableDisposable<DisposableStore>());
-	private hostSearchModel: SessionSearchModel | undefined;
-	/**
-	 * While searching, the collapse state of the rows from before the search expanded them. A search expands the rows
-	 * that hold its results without persisting that, and restores this state once it ends.
-	 */
-	private searchCollapseSnapshot: Map<string, boolean> | undefined;
-	/** Whether the next {@link update} expands the rows for a search that just started. */
-	private expandForSearch = false;
-	/** The collapse state that the next {@link update} restores, as a search just ended. */
-	private collapseStateToRestore: Map<string, boolean> | undefined;
+	private readonly findController: SessionsListFindController;
 
 	/** The group whose header is currently showing its inline name editor. */
 	private _editingGroupId: string | undefined;
@@ -777,8 +618,7 @@ export class SessionsList extends Disposable implements ISessionsList {
 	readonly onDidOpenSession = this._onDidOpenSession.event;
 	private readonly _onDidActivateNewSession = this._register(new Emitter<void>());
 
-	private readonly _onDidChangeFindOpenState = this._register(new Emitter<boolean>());
-	readonly onDidChangeFindOpenState: Event<boolean> = this._onDidChangeFindOpenState.event;
+	readonly onDidChangeFindOpenState: Event<boolean>;
 
 	get element(): HTMLElement { return this.listContainer; }
 	get scrollTop(): number { return this.tree.scrollTop; }
@@ -814,7 +654,7 @@ export class SessionsList extends Disposable implements ISessionsList {
 		if (!nestedStatus?.enabled.get()) {
 			return;
 		}
-		const visibleChats = this.hasFindPattern && this.tree.hasElement(session)
+		const visibleChats = this.findController.isSearching && this.tree.hasElement(session)
 			? new Set(this.tree.getNode(session).children.flatMap(child =>
 				child.visible && child.element && isSessionChatItem(child.element) ? [child.element.chat.resource.toString()] : []))
 			: undefined;
@@ -1069,6 +909,7 @@ export class SessionsList extends Disposable implements ISessionsList {
 		@ISessionAttentionService private readonly sessionAttentionService: ISessionAttentionService,
 		@ISessionInboxDecisionsService private readonly sessionInboxDecisionsService: ISessionInboxDecisionsService,
 		@IEditorService editorService: IEditorService,
+		@IEditorGroupsService editorGroupsService: IEditorGroupsService,
 		@ITelemetryService private readonly telemetryService: ITelemetryService,
 		@IAccessibilityService private readonly accessibilityService: IAccessibilityService,
 		@IChatEntitlementService private readonly chatEntitlementService: IChatEntitlementService,
@@ -1196,7 +1037,20 @@ export class SessionsList extends Disposable implements ISessionsList {
 				this.update();
 			}
 		}));
-		this.searchFilter = new SessionsListSearchFilter(session => this.getSessionSearchDocument(session));
+		const searchFilter = this.instantiationService.createInstance(SessionsListSearchFilter, {
+			getContext: () => this._renderSnapshot,
+			getChats: this.getRenderedSessionListChats.bind(this),
+			getComparisonAttemptLabel: this.getComparisonAttemptLabel.bind(this),
+			getGroupId: (session, context) => {
+				const group = this.getRenderedSessionGroup(session);
+				if (group || session.isArchived.get() || this.isSessionPinned(session)) {
+					return group?.id;
+				}
+				const [sectionId] = this.getUngroupedSectionIds(session, context);
+				return sectionId === undefined ? undefined : this.getSectionParentId(sectionId);
+			},
+			getSectionParentId: this.getSectionParentId.bind(this),
+		});
 		const highPriorityEnabled = observableConfigValue(SESSIONS_LIST_INBOX_HIGH_PRIORITY_SETTING, true, this.configurationService);
 		this._inboxHighPriorityIds = derived(this, reader => this._inboxMode.read(reader) && highPriorityEnabled.read(reader)
 			? this._sessionsListModelService.highPrioritySessionIds.read(reader) : undefined);
@@ -1309,7 +1163,7 @@ export class SessionsList extends Disposable implements ISessionsList {
 			getTriageDescription: (session, reader) => this.getInboxDescription(session, reader),
 			getInboxReason: (session, reader) => this.getInboxDecisionReason(session, reader),
 			isDecidedNeedsYou: (session, reader) => !!this.sessionInboxDecisionsService.decisions.read(reader).get(session.sessionId)?.needsYou,
-			getSearchHint: (element, shownTexts) => this.getSearchHint(element, shownTexts),
+			getSearchHint: (element, shownTexts) => searchFilter.getSearchHint(this.tree, element, shownTexts),
 			scheduledSessionResources: this.options.scheduledSessionResources,
 			scheduledRequests: this.options.scheduledRequests,
 		};
@@ -1484,6 +1338,9 @@ export class SessionsList extends Disposable implements ISessionsList {
 		});
 		this._delegate = delegate;
 
+		const isLocalGroup = (groupId: number) => editorGroupsService.getGroup(groupId)?.windowId === DOM.getWindowId(DOM.getWindow(this.listContainer));
+		const getCanvasDrop = (target: SessionListItem | undefined) => resolveCanvasDrop(target, this.options.pinnedCanvases, isLocalGroup, () => this.expandCanvasesSection());
+
 		this.options.navigationContainer?.classList.add('empty');
 		this.navigationList = this.options.navigationContainer
 			? this._register(instantiationService.createInstance(
@@ -1505,6 +1362,12 @@ export class SessionsList extends Disposable implements ISessionsList {
 					},
 					multipleSelectionSupport: false,
 					openOnSingleClick: true,
+					dnd: {
+						getDragURI: () => null,
+						onDragOver: (_, target) => getCanvasDrop(target)?.reaction ?? false,
+						drop: (_, target) => getCanvasDrop(target)?.run(),
+						dispose: () => { },
+					},
 					overrideStyles: this.options.overrideStyles,
 				},
 			))
@@ -1549,7 +1412,12 @@ export class SessionsList extends Disposable implements ISessionsList {
 			this._register(runOnChange(this.options.inboxScopeBar, () => this.update()));
 		}
 
-		const indentGuides = new SessionsListIndentGuides<SessionListItem>(element => this.getRowIndent(element), () => this.tree, element => this.getHeaderGuideColor(element));
+		const indentGuides = new SessionsListIndentGuides<SessionListItem>(
+			element => this.getRowIndent(element),
+			() => this.tree,
+			element => this.getHeaderGuideColor(element),
+			element => isSessionSection(element) || (isSessionGroupItem(element) && element.comparison === undefined),
+		);
 		this.tree = treeDisposables.add(treeInstantiationService.createInstance(
 			WorkbenchObjectTree<SessionListItem, FuzzyScore>,
 			'SessionsListTree',
@@ -1579,6 +1447,7 @@ export class SessionsList extends Disposable implements ISessionsList {
 					sessionsWithFailingCI,
 				}),
 				dnd: this._register(new SessionsListDragAndDrop({
+					getCanvasDrop,
 					getRowPlacement: session => this.getRowPlacement(session),
 					getVisibleChatRows: session => this.getVisibleChatRows(session),
 					getDateSections: () => this.getDateSections(),
@@ -1649,7 +1518,7 @@ export class SessionsList extends Disposable implements ISessionsList {
 				expandOnlyOnTwistieClick: element => isSessionItem(element) || (isSessionGroupItem(element) && element.comparison !== undefined),
 				// The list's own find widget searches with `searchFilter` instead of fuzzy matching row labels.
 				findWidgetEnabled: false,
-				filter: this.searchFilter,
+				filter: searchFilter,
 				keyboardNavigationLabelProvider: {
 					getKeyboardNavigationLabel: (element: SessionListItem) => {
 						if (isPendingSessionItem(element)) {
@@ -1689,6 +1558,7 @@ export class SessionsList extends Disposable implements ISessionsList {
 		// Collapsing a row, or diffing children, changes the row below a row without rendering it again.
 		treeDisposables.add(this.tree.onDidChangeModel(() => indentGuides.refresh()));
 		treeDisposables.add(this.tree.onDidChangeCollapseState(() => indentGuides.refresh()));
+		treeDisposables.add(this.tree.onDidChangeSelection(() => indentGuides.refreshSelection()));
 		// Changing the tree's indent guide options draws the guides again without rendering their rows.
 		treeDisposables.add(this.tree.onDidUpdateOptions(() => indentGuides.refresh()));
 		// Whether a group's custom color is readable depends on the theme.
@@ -1764,30 +1634,19 @@ export class SessionsList extends Disposable implements ISessionsList {
 		}, true));
 		this.selectedSessions = observableFromEvent(this, this.tree.onDidChangeSelection,
 			() => this.tree.getSelection().filter((item): item is ISession => !!item && isSessionItem(item)));
-		const list = this;
-		this.findController = this._register(new class extends SessionsListFindController<SessionListItem | null> {
-			protected override applyPattern(): void {
-				list.withProgrammaticCollapseChange(() => super.applyPattern());
-			}
-		}(this.tree, this.searchFilter, this.contextViewService, {
-			isSearching: () => this.searchFilter.isSearching,
-			// Showing no chats of a session that has some makes its row stand for the whole session.
-			didFilter: () => this.syncCollapsedSessionIds(),
-			getResults: () => this.getSearchResults(),
-			isSettled: () => !this.hostSearchModel || this.hostSearchModel.complete.get(),
-			renderInlineMessage: message => {
-				const inline = isPhone();
-				const text = inline ? message : '';
-				// Don't announce the same empty state again when the tree refreshes.
-				if (searchMessage.textContent !== text) {
-					searchMessage.textContent = text;
-				}
-				return inline;
-			},
-		}, {
+		this.findController = this._register(this.instantiationService.createInstance(SessionsListFindController, this.tree, searchFilter, {
 			findWidgetContainer: this.options.findWidgetContainer,
-			styles: defaultFindWidgetStyles,
+			searchMessage,
+			isPhone,
+			onDidOpenSession: this.onDidOpenSession,
+			filterAffectsModel: () => this.isInboxLayout() || this.sessionComparisonService.comparisons.get().some(comparison => comparison.originatingChatResource),
+			update: () => this.update(),
+			withProgrammaticCollapseChange: this.withProgrammaticCollapseChange.bind(this),
+			didFilter: () => this.syncCollapsedSessionIds(),
 		}));
+		const searchOpenContext = SessionsListSearchOpenContext.bindTo(listContextKeyService);
+		this.onDidChangeFindOpenState = this.findController.onDidChangeOpenState;
+		this._register(this.onDidChangeFindOpenState(open => searchOpenContext.set(open)));
 		const focusedChatItemContext = SessionsListFocusedChatItemContext.bindTo(listContextKeyService);
 		const focusedGroupContext = SessionsListFocusedGroupContext.bindTo(listContextKeyService);
 		this.focusedChatCanMoveUpContext = SessionChatItemCanMoveUpContext.bindTo(listContextKeyService);
@@ -2065,55 +1924,6 @@ export class SessionsList extends Disposable implements ISessionsList {
 			}
 			this.updateStickyShowMore();
 		}));
-
-		const updateFindPatternState = (hasFindPattern: boolean) => {
-			if (hasFindPattern !== this.hasFindPattern) {
-				this.hasFindPattern = hasFindPattern;
-				if (hasFindPattern) {
-					this.searchCollapseSnapshot = this.captureCollapseState();
-					this.expandForSearch = true;
-				} else {
-					this.collapseStateToRestore = this.searchCollapseSnapshot;
-					this.searchCollapseSnapshot = undefined;
-				}
-				this.update();
-			}
-		};
-
-		const searchOpenContext = SessionsListSearchOpenContext.bindTo(listContextKeyService);
-		this._register(this.findController.onDidChangeOpenState(open => {
-			searchOpenContext.set(open);
-			if (!open) {
-				this.updateHostSearch('');
-			}
-			this.findOpen.set(open, undefined);
-			this._onDidChangeFindOpenState.fire(open);
-		}));
-
-		// Only treat the find as "active" for layout purposes (bypassing workspace
-		// capping and per-group limits, expanding the rows with results) once the
-		// user has actually typed a word. Opening the empty find widget should not
-		// reorder the list. Clearing its pattern restores the capped layout.
-		this._register(this.findController.onDidChangePattern(pattern => {
-			this.searchFilter.pattern = pattern;
-			this.updateHostSearch(pattern);
-			const wasSearching = this.hasFindPattern;
-			updateFindPatternState(!new SessionsListSearchQuery(pattern).isEmpty);
-			if (wasSearching === this.hasFindPattern && (this.isInboxLayout()
-				|| this.sessionComparisonService.comparisons.get().some(comparison => comparison.originatingChatResource))) {
-				this.update();
-			}
-		}));
-
-		const searchTelemetry = this._register(new SessionsListSearchTelemetry(this.telemetryService));
-		this._register(this.findController.onDidSearch(results => searchTelemetry.queryChanged(this.searchFilter.wordCount, results?.count ?? 0, results?.beyondTitleCount ?? 0)));
-		this._register(this.findController.onDidChangeResults(results => {
-			// Not while the list renders for a query that is being cleared: it no longer filters by the query's words.
-			if (this.hasFindPattern) {
-				searchTelemetry.resultsChanged(results.count, results.beyondTitleCount);
-			}
-		}));
-		this._register(this.onDidOpenSession(() => searchTelemetry.resultOpened()));
 
 		this._register(this._sessionsManagementService.onDidChangeSessions(e => {
 			if (this.visible) {
@@ -2393,7 +2203,7 @@ export class SessionsList extends Disposable implements ISessionsList {
 		// The user's workspaces list without sessions unless a search or a scope narrows the list, not merely as its scope
 		// filters show; both layouts of Group by Workspace list the same ones
 		const narrowed = this.isListNarrowedByScope();
-		const listed = this.hasFindPattern || narrowed ? [] : this.workspacesService.managedWorkspaces.get();
+		const listed = this.findController.isSearching || narrowed ? [] : this.workspacesService.managedWorkspaces.get();
 		const listWorkspaces = separateGroupsAndWorkspaces ? this.createListWorkspaces(listed) : undefined;
 		const listsByLabel = grouping === SessionsGrouping.Workspace && !listWorkspaces && this._workspacesEnabled.get();
 		const listedWorkspaces = listsByLabel ? listed.map(workspace => ({ label: this.getListedWorkspaceLabel(workspace), uri: workspace.uri })) : [];
@@ -2412,16 +2222,6 @@ export class SessionsList extends Disposable implements ISessionsList {
 			...(scheduledOnly ? [] : draftsSection?.items ?? []),
 		].filter(item => matchesPendingSession(item, this.filters, pendingFilters)
 			&& (this.options.pendingSessionScope?.get()?.(item) ?? true));
-		const showNavigationShortcuts = this.options.showNavigationShortcuts?.() === true;
-
-		// A search expands the rows that hold its results, and the rows return to how they were once it ends.
-		const expandForSearch = this.expandForSearch;
-		const collapseStateToRestore = this.collapseStateToRestore;
-		this.expandForSearch = false;
-		this.collapseStateToRestore = undefined;
-
-		// Match sessions again before filtering sections and the tree: their text may have changed since the last update.
-		this.searchFilter.invalidate();
 
 		const modelInput: ISessionsListModelInput = {
 			now: Date.now(),
@@ -2467,9 +2267,8 @@ export class SessionsList extends Disposable implements ISessionsList {
 			draftsLabel: draftsSection?.label ?? localize('drafts', "Drafts"),
 			pendingDraftItems,
 			pendingSessionMoves: this.pendingSessionMoves,
-			showNavigationShortcuts,
+			showNavigationShortcuts: this.options.showNavigationShortcuts?.() === true,
 			showAutomations: this.contextKeyService.getContextKeyValue<boolean>(ChatAutomationsEnabledContext.key) === true,
-			showCustomizations: this.options.showCustomizations?.() ?? showNavigationShortcuts,
 			showsCanvasesSection: this.showsCanvasesSection(),
 			canvasesSection: this.getCanvasesSection(),
 			pinnedCanvasSections: this.getPinnedCanvasSections(),
@@ -2500,12 +2299,7 @@ export class SessionsList extends Disposable implements ISessionsList {
 			savedSectionCollapseState: this.stateStorage.loadSectionCollapseState(),
 			collapsedSessionResources: this.stateStorage.collapsedSessionResources,
 			sessionGroupExpansion: this.stateStorage.loadSessionGroupExpansion(),
-			hasFindPattern: this.hasFindPattern,
-			expandForSearch,
-			collapseStateToRestore,
-			matchesSearch: this.hasFindPattern
-				? (session, searchContext) => !!this.searchFilter.getMatchForSession(session, () => this.getSessionSearchDocument(session, searchContext))
-				: undefined,
+			...this.findController.beginUpdate(),
 			extUri: this.uriIdentityService.extUri,
 		};
 
@@ -2535,7 +2329,7 @@ export class SessionsList extends Disposable implements ISessionsList {
 		const result = buildSessionsListModel(modelInput, precomputedInbox);
 
 		// A search filters and expands rows, which the tree applies only to the rows it renders again
-		this.applyModelResult(result, inbox, separateGroupsAndWorkspaces, keepRows && !this.hasFindPattern && !expandForSearch && collapseStateToRestore === undefined);
+		this.applyModelResult(result, inbox, separateGroupsAndWorkspaces, keepRows && !modelInput.hasFindPattern && !modelInput.collapseStateToRestore);
 	}
 
 	private applyModelResult(result: ReturnType<typeof buildSessionsListModel>, inbox: boolean, separateGroupsAndWorkspaces: boolean, keepRows: boolean): void {
@@ -3880,7 +3674,7 @@ export class SessionsList extends Disposable implements ISessionsList {
 			element = chatRow.chatItem;
 		}
 		if (!this.tree.getNode(element).visible) {
-			if (!this.hasFindPattern) {
+			if (!this.findController.isSearching) {
 				return false;
 			}
 			const activeElement = DOM.getActiveElement();
@@ -5145,6 +4939,20 @@ export class SessionsList extends Disposable implements ISessionsList {
 			this._groupRenderer.setDropTarget(header.id, active);
 		} else {
 			this._sectionRenderer.setDropTarget(header.id, active);
+		}
+	}
+
+	private expandCanvasesSection(): void {
+		if (!this.showsCanvasesSection()) {
+			return;
+		}
+		if (this.options.showNavigationShortcuts?.()) {
+			if (this.stateStorage.getSavedCollapseState(CANVASES_SECTION_ID)) {
+				this.stateStorage.saveSectionCollapseState(CANVASES_SECTION_ID, false);
+				this.update();
+			}
+		} else {
+			this.setHeaderCollapsed(CANVASES_SECTION_ID, false);
 		}
 	}
 
@@ -6535,180 +6343,9 @@ export class SessionsList extends Disposable implements ISessionsList {
 		this.stateStorage.saveBulkCollapseState(sectionIds, true);
 	}
 
-	// -- Search --
-
-	/**
-	 * The text of a session that searching the list matches: what its row and its section headers show, and the
-	 * branches, pull requests, and remote host that its hover shows.
-	 */
-	private getSessionSearchDocument(session: ISession, searchContext: ISessionsListSearchContext = this._renderSnapshot): ISessionSearchDocument {
-		const fields: ISessionSearchField[] = [];
-		const add = (kind: SessionSearchFieldKind, text: string | undefined) => {
-			if (text) {
-				fields.push({ kind, text });
-			}
-		};
-		const workspace = session.workspace.get();
-		add('folder', workspace?.label);
-		// The name of the workspace file it was created in, which Group by Workspace lists it under, and its name now
-		add('folder', workspace?.workspaceConfig?.name);
-		const workspaceFile = workspace?.workspaceConfig?.uri;
-		add('folder', workspaceFile && searchContext.labelWorkspaces?.getWorkspace(workspaceFile)?.name);
-		for (const folder of workspace?.folders ?? []) {
-			add('folder', folder.name);
-		}
-		const repository = getSessionRepository(session);
-		if (repository) {
-			add('repository', `${repository.owner}/${repository.name}`);
-		}
-		for (const name of this.getSessionGroupSearchNames(session, searchContext)) {
-			add('group', name);
-		}
-		for (const folder of workspace?.folders ?? []) {
-			add('branch', folder.gitRepository?.branchName);
-		}
-		add('branch', session.branch?.get());
-		for (const pullRequest of getSessionPullRequestSearchTexts(session)) {
-			add('pullRequest', pullRequest);
-		}
-		if (session.environment !== 'local' && session.environment !== 'cloud') {
-			add('host', this._sessionsProvidersService.getProvider(session.providerId, session.sessionId)?.environment.label);
-		}
-		return {
-			title: this.getComparisonAttemptLabel(session, undefined, searchContext.comparisonAttemptLabels) ?? session.title.get(),
-			chatTitles: this.getRenderedSessionListChats(session).map(chat => this.getComparisonAttemptLabel(session, chat, searchContext.comparisonAttemptLabels) ?? getChatTitle(chat)),
-			fields,
-		};
-	}
-
-	/**
-	 * The names of the custom groups and comparison that the session's row is in, innermost first. Like
-	 * {@link getRowGroupDepth}, that is the group the session is a member of, or else the group that its workspace,
-	 * repository, or environment section is placed in, and their parents.
-	 */
-	private getSessionGroupSearchNames(session: ISession, searchContext: Pick<ISessionsListSearchContext, 'comparisonSectionIds' | 'listWorkspaces' | 'labelWorkspaces'> = this._renderSnapshot): string[] {
-		let groupId = this.getRenderedSessionGroup(session)?.id;
-		if (groupId === undefined && !session.isArchived.get() && !this.isSessionPinned(session)) {
-			const [sectionId] = this.getUngroupedSectionIds(session, searchContext);
-			groupId = sectionId === undefined ? undefined : this.getSectionParentId(sectionId);
-		}
-		const names: string[] = [];
-		const visited = new Set<string>();
-		while (groupId !== undefined && !visited.has(groupId)) {
-			visited.add(groupId);
-			const group = this._sessionGroupsService.getGroup(groupId);
-			if (!group) {
-				break;
-			}
-			// A comparison's header shows its title rather than its group's name.
-			names.push(this.sessionComparisonService.comparisons.get().find(comparison => comparison.groupId === group.id)?.title ?? group.name);
-			const comparisonSectionId = searchContext.comparisonSectionIds.get(group.id);
-			groupId = group.parentId ?? (comparisonSectionId === undefined ? undefined : this.getSectionParentId(comparisonSectionId));
-		}
-		return names;
-	}
-
-	/**
-	 * Also searches the sessions' hosts, such as their messages, while the Find query has words: the sessions they match
-	 * pass the filter too. Without a host that can search, the list searches only its own text.
-	 */
-	private updateHostSearch(pattern: string): void {
-		if (new SessionsListSearchQuery(pattern).isEmpty) {
-			if (this.hostSearchModel) {
-				this.hostSearch.clear();
-				this.hostSearchModel = undefined;
-				this.searchFilter.setHostResults(undefined);
-			}
-			return;
-		}
-		let model = this.hostSearchModel;
-		if (!model) {
-			const searches = this._sessionsProvidersService.getProviders().map(provider => provider.createSessionSearch?.()).filter(isDefined);
-			if (!searches.length) {
-				return;
-			}
-			const store = this.hostSearch.value = new DisposableStore();
-			const searchModel = model = this.hostSearchModel = store.add(new SessionSearchModel(searches));
-			store.add(autorun(reader => {
-				const results = searchModel.results.read(reader);
-				const complete = searchModel.complete.read(reader);
-				if (!results && !this.searchFilter.hasHostResults) {
-					return;
-				}
-				this.searchFilter.setHostResults(results);
-				// The list includes the sessions that match a search, so it updates before it filters again.
-				this.update();
-				this.withProgrammaticCollapseChange(() => this.findController.refilter(complete));
-			}));
-		}
-		model.setQuery(pattern);
-	}
-
-	/**
-	 * While searching, the field that explains why a session or a standalone chat matched when a word of the query is in
-	 * neither its title, its chat titles, `shownTexts` (what its row shows besides them), nor the headers of the sections
-	 * and groups above it.
-	 */
-	private getSearchHint(element: ISession | ISessionChatItem, shownTexts: readonly string[]): ISessionSearchHint | undefined {
-		const match = this.searchFilter.getMatch(element);
-		if (!match?.fieldWords.length && !match?.hint) {
-			return undefined;
-		}
-		const headerLabels: string[] = [];
-		if (this.tree.hasElement(element)) {
-			for (let parent = this.tree.getParentElement(element); parent; parent = this.tree.getParentElement(parent)) {
-				if (isSessionGroupItem(parent)) {
-					headerLabels.push(parent.comparison?.title ?? parent.group.name);
-				} else if (isSessionSection(parent)) {
-					headerLabels.push(parent.label);
-				}
-			}
-		}
-		return getSessionSearchHint(match, [...shownTexts, ...headerLabels]);
-	}
-
-	/** What the search shows: how many sessions and standalone chats, and how many of them matched beyond their title. */
-	private getSearchResults(): ISessionsListSearchResults {
-		let count = 0;
-		let beyondTitleCount = 0;
-		const visit = (node: ITreeNode<SessionListItem | null, FuzzyScore | undefined>): void => {
-			for (const child of node.children) {
-				const element = child.element;
-				if (!child.visible || !element) {
-					continue;
-				}
-				const match = isSessionItem(element) || isPendingSessionItem(element) || (isSessionChatItem(element) && element.standalone) ? this.searchFilter.getMatch(element) : undefined;
-				if (match) {
-					count++;
-					if (match.matchesBeyondTitle) {
-						beyondTitleCount++;
-					}
-				}
-				visit(child);
-			}
-		};
-		visit(this.tree.getNode());
-		return { count, beyondTitleCount };
-	}
-
-	/** The collapse state of the rows that can collapse, by row identity. */
-	private captureCollapseState(): Map<string, boolean> {
-		const state = new Map<string, boolean>();
-		const visit = (node: ITreeNode<SessionListItem | null, FuzzyScore | undefined>): void => {
-			for (const child of node.children) {
-				if (child.element && child.collapsible) {
-					state.set(getSessionListItemId(child.element), child.collapsed);
-				}
-				visit(child);
-			}
-		};
-		visit(this.tree.getNode());
-		return state;
-	}
-
 	/** Whether a change of a row's collapse state is the user's to persist, rather than a search's or a reveal's. */
 	private persistsCollapseState(): boolean {
-		return !this.suspendCollapseStatePersistence && !this.searchCollapseSnapshot;
+		return !this.suspendCollapseStatePersistence && !this.findController.isSearching;
 	}
 
 	/**

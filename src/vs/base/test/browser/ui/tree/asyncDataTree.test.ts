@@ -139,6 +139,60 @@ suite('AsyncDataTree', function () {
 		assert.strictEqual(container.querySelectorAll('.monaco-list-row').length, 1);
 	});
 
+	test('copies a virtualized user selection through the tree API', async () => {
+		const container = document.body.appendChild(document.createElement('div'));
+		const root: Element = { id: 'root', children: Array.from({ length: 1000 }, (_, index) => ({ id: String(index) })) };
+		const renderer = new class extends Renderer {
+			override renderTemplate(container: HTMLElement): HTMLElement {
+				container.style.userSelect = 'text';
+				container.style.setProperty('-webkit-user-select', 'text');
+				return container;
+			}
+		};
+		const tree = store.add(new AsyncDataTree<Element, Element>('test', container, new VirtualDelegate(), [renderer], new DataSource(), { identityProvider: new IdentityProvider(), userSelection: true }));
+		const selection = document.getSelection()!;
+		const row = (index: number) => container.querySelector<HTMLElement>(`.monaco-list-row[data-index="${index}"]`)!;
+		const contents = (index: number) => row(index).querySelector<HTMLElement>('.monaco-tl-contents')!;
+		const text = (index: number) => {
+			let node: Node = contents(index);
+			while (node.firstChild) {
+				node = node.firstChild;
+			}
+			return node;
+		};
+
+		try {
+			tree.layout(60);
+			await tree.setInput(root);
+			row(0).dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+			selection.setBaseAndExtent(text(0), 0, text(0), text(0).textContent!.length);
+			document.dispatchEvent(new Event('selectionchange'));
+
+			tree.scrollTop = 900 * 20;
+			selection.extend(text(900), text(900).textContent!.length);
+			document.dispatchEvent(new Event('selectionchange'));
+			document.dispatchEvent(new MouseEvent('mouseup'));
+			tree.scrollTop = 500 * 20;
+
+			const selectedText = tree.getUserSelectionText().replace(/\s/g, '');
+			const renderedIndexes = () => [...container.querySelectorAll<HTMLElement>('.monaco-list-row')].map(element => Number(element.dataset.index));
+			let renderedDuringCopy: number[] = [];
+			container.addEventListener('copy', () => renderedDuringCopy = renderedIndexes(), { once: true });
+			row(500).dispatchEvent(new ClipboardEvent('copy', { bubbles: true }));
+			await timeout(0);
+
+			assert.deepStrictEqual({ selectedText, renderedDuringCopy, renderedAfterCopy: renderedIndexes() }, {
+				selectedText: Array.from({ length: 901 }, (_, index) => String(index)).join(''),
+				renderedDuringCopy: Array.from({ length: 901 }, (_, index) => index),
+				renderedAfterCopy: [0, 500, 501, 502, 900]
+			});
+		} finally {
+			selection.removeAllRanges();
+			document.dispatchEvent(new Event('selectionchange'));
+			container.remove();
+		}
+	});
+
 	test('issue #68648', async () => {
 		const container = document.createElement('div');
 
@@ -934,6 +988,24 @@ suite('AsyncDataTree', function () {
 		});
 	});
 
+	test('autoExpandSingleChildren loads a deep chain on expansion (#233056)', async () => {
+		const depth = 10000;
+		const leaf: Element = { id: 'leaf' };
+		let branch = leaf;
+		for (let i = depth - 1; i > 0; i--) {
+			branch = { id: String(i), children: [branch] };
+		}
+
+		const tree = store.add(new AsyncDataTree<Element, Element>('test', document.createElement('div'), new VirtualDelegate(), [new Renderer()], new DataSource(), {
+			identityProvider: new IdentityProvider(),
+			autoExpandSingleChildren: true
+		}));
+		tree.layout(200);
+		await tree.setInput({ id: 'root', children: [branch] });
+		await tree.expand(branch);
+		assert.strictEqual(tree.getNode(leaf).depth, depth);
+	});
+
 	test('autoExpandSingleChildren expands single children that are not compressed', async () => {
 		const container = document.createElement('div');
 
@@ -1061,6 +1133,57 @@ suite('AsyncDataTree', function () {
 				selection: [],
 				focus: ['b'],
 			},
+		});
+	});
+
+	test('deeply nested elements do not overflow the call stack (#233056)', async () => {
+		const container = document.createElement('div');
+		const depth = 20000;
+		const other: Element = { id: 'other' };
+		const root: Element = { id: 'root', children: [other] };
+		const chain: Element[] = [];
+
+		for (let i = 0, parent = root; i < depth; i++) {
+			const child: Element = { id: `${i}`, children: [] };
+			parent.children!.unshift(child);
+			chain.push(child);
+			parent = child;
+		}
+
+		const deepest = chain[depth - 1];
+		const tree = store.add(new AsyncDataTree<Element, Element>('test', container, new VirtualDelegate(), [new Renderer()], new DataSource(), {
+			identityProvider: new IdentityProvider(),
+			accessibilityProvider: { getAriaLabel: element => element.id, getWidgetAriaLabel: () => 'test' },
+			collapseByDefault: () => false,
+		}));
+		const describeRow = (element: Element) => {
+			const row = container.querySelector<HTMLElement>(`.monaco-list-row[aria-label="${element.id}"]`);
+			return row && { level: row.getAttribute('aria-level'), position: `${row.getAttribute('aria-posinset')}/${row.getAttribute('aria-setsize')}`, focused: row.classList.contains('focused') };
+		};
+		tree.layout(200);
+
+		await tree.setInput(root);
+		tree.setFocus([deepest]);
+		tree.reveal(deepest);
+		const loaded = { deepestDepth: tree.getNode(deepest).depth, focus: tree.getFocus().map(e => e.id), deepestRow: describeRow(deepest) };
+
+		dispatchKeydown(tree.getHTMLElement(), 'ArrowLeft', 'ArrowLeft', 37);
+		const leftArrowFocusedParent = { focus: tree.getFocus().map(e => e.id), parentRow: describeRow(chain[depth - 2]) };
+		tree.setFocus([deepest]);
+
+		// Refreshing `other` while the parent of `deepest` refreshes walks all the ancestors of that parent, to check whether the two refreshes overlap
+		await Promise.all([tree.updateChildren(chain[depth - 2]), tree.updateChildren(other)]);
+		const refreshed = { deepestDepth: tree.getNode(deepest).depth, focus: tree.getFocus().map(e => e.id) };
+
+		root.children = [other];
+		await tree.updateChildren(root);
+		const removed = { hasDeepest: tree.hasNode(deepest), focus: tree.getFocus().map(e => e.id) };
+
+		assert.deepStrictEqual({ loaded, leftArrowFocusedParent, refreshed, removed }, {
+			loaded: { deepestDepth: depth, focus: [`${depth - 1}`], deepestRow: { level: `${depth}`, position: '1/1', focused: true } },
+			leftArrowFocusedParent: { focus: [`${depth - 2}`], parentRow: { level: `${depth - 1}`, position: '1/1', focused: true } },
+			refreshed: { deepestDepth: depth, focus: [`${depth - 1}`] },
+			removed: { hasDeepest: false, focus: [] },
 		});
 	});
 

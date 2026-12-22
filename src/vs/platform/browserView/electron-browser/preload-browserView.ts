@@ -285,11 +285,27 @@ function init() {
 		// for CDP `Runtime.evaluate` (which runs against the main world) to use.
 		contextBridge.exposeInMainWorld('__vscode_helpers', mainWorldHelpers);
 		// Electron replaces the native prompt with a throwing stub, so no native dialog event is available.
-		contextBridge.executeInMainWorld({
-			func: () => {
-				window.prompt = (window as typeof window & { __vscode_helpers: typeof mainWorldHelpers }).__vscode_helpers.prompt;
-			},
-		});
+		const installPrompt = () => {
+			contextBridge.executeInMainWorld({
+				func: () => {
+					window.prompt = (window as typeof window & { __vscode_helpers: typeof mainWorldHelpers }).__vscode_helpers.prompt;
+				},
+			});
+		};
+		if (process.isMainFrame) {
+			installPrompt();
+		} else {
+			// Electron 45 runs subframe preloads re-entrantly during DidInstallConditionalFeatures
+			// before SetUpWindow() installs its throwing window.prompt stub on the main world.
+			// Defer installation to document-start so we only compile/run once, before page scripts execute.
+			process.once('document-start', () => {
+				try {
+					installPrompt();
+				} catch (error) {
+					console.error(error);
+				}
+			});
+		}
 	} catch (error) {
 		console.error(error);
 	}

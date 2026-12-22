@@ -195,6 +195,9 @@ export class CopilotNextActionPredictionBridge extends Disposable {
 
 	private readonly _presence = new Map<string, IPresenceEntry>();
 	private readonly _inputs = new Map<string, ITrackedInput>();
+	/** Whether the runtime session took the options, before which it is sent no input or report. */
+	private _installed = false;
+	private readonly _unsentRequests: NextActionPredictionReportInteractionRequest[] = [];
 	private _lastVersion = 0;
 	/** The runtime's answers to the inputs sent: it may handle a later call first, so a request for a suggestion waits for them all. */
 	private _inputSent: Promise<unknown> = Promise.resolve();
@@ -270,9 +273,16 @@ export class CopilotNextActionPredictionBridge extends Disposable {
 	async updateOptions(nextActionPrediction: NextActionPredictionOptions): Promise<boolean> {
 		try {
 			const { success } = await this._rpc.options.update({ execution: { nextActionPrediction } });
+			if (this._store.isDisposed) {
+				return false;
+			}
 			if (!success) {
 				this._logService.warn('[Next Action Prediction] runtime did not apply options.update');
 			} else {
+				this._installed = true;
+				for (const request of this.takeUnsentRequests()) {
+					this.sendInteraction(request);
+				}
 				// Turning it on starts the runtime's prediction without the reported sessions, or the input sent before then. The
 				// input reaches the runtime before the update counts as applied, so a suggestion waiting for the update follows it.
 				void this._reportSessions();
@@ -362,7 +372,11 @@ export class CopilotNextActionPredictionBridge extends Disposable {
 		}
 		void this._reportInteraction({ suggestionId: r.suggestionId, action: r.action, ...(r.reason !== undefined ? { reason: r.reason } : {}) });
 		if (r.action === 'accepted') {
+			const changed = this._taken?.id !== r.suggestionId;
 			this._taken = { id: r.suggestionId };
+			if (changed && this._snapshot.suggestions.some(s => s.id === r.suggestionId)) {
+				this._publish();
+			}
 		} else if (r.action === 'dismissed' && r.suggestionId === this._taken?.id) {
 			this._taken = undefined;
 		}
@@ -378,10 +392,22 @@ export class CopilotNextActionPredictionBridge extends Disposable {
 		}
 	}
 
-	private _reportInteraction(request: NextActionPredictionReportInteractionRequest): Promise<unknown> {
+	private _reportInteraction(request: NextActionPredictionReportInteractionRequest): void {
 		const suggestedText = request.action === 'applied' ? this._texts.get(request.suggestionId) : undefined;
-		return this._rpc.nextActionPrediction.reportInteraction(suggestedText !== undefined ? { ...request, suggestedText } : request)
+		this.sendInteraction(suggestedText !== undefined ? { ...request, suggestedText } : request);
+	}
+
+	sendInteraction(request: NextActionPredictionReportInteractionRequest): void {
+		if (!this._installed) {
+			this._unsentRequests.push(request);
+			return;
+		}
+		void this._rpc.nextActionPrediction.reportInteraction(request)
 			.catch(error => this._logService.trace(`[NAP] report ${request.action} dropped`, error));
+	}
+
+	takeUnsentRequests(): NextActionPredictionReportInteractionRequest[] {
+		return this._unsentRequests.splice(0);
 	}
 
 	/** Reports a take before its send, which doesn't wait for it: the runtime credits an accept that comes after the send. */
@@ -391,8 +417,7 @@ export class CopilotNextActionPredictionBridge extends Disposable {
 		if (take && take.id === taken?.id) {
 			return;
 		}
-		// A message that is exactly the suggestion's words, untaken, only applies it: `sent` reports that.
-		if (take && !take.identical) {
+		if (take) {
 			void this._reportInteraction({ suggestionId: take.id, action: 'accepted' });
 		}
 	}
@@ -502,6 +527,9 @@ export class CopilotNextActionPredictionBridge extends Disposable {
 		} else {
 			this._inputs.delete(inputId);
 		}
+		if (!this._installed) {
+			return Promise.resolve();
+		}
 		const sent = this._rpc.nextActionPrediction.updateInput(request)
 			.catch(error => this._logService.trace('[NAP] updateInput dropped', error));
 		this._inputSent = this._inputSent.then(() => sent);
@@ -550,7 +578,7 @@ export class CopilotNextActionPredictionHub extends Disposable implements IAgent
 	private readonly _dormant = new ResourceMap<IAgentNextActionPredictionChange>();
 	private _enabled = true;
 	/** What the user took of a released chat's suggestions, and did with them until the chat resumes. */
-	private readonly _carried = new ResourceMap<{ readonly taken: CopilotNextActionPredictionBridge['taken']; readonly reports: IAgentHostNextActionPredictionReport[] }>();
+	private readonly _carried = new ResourceMap<{ readonly taken: CopilotNextActionPredictionBridge['taken']; readonly reports: IAgentHostNextActionPredictionReport[]; readonly requests: NextActionPredictionReportInteractionRequest[] }>();
 	private readonly _inputs = new ResourceMap<Map<string, AgentHostNextActionPredictionInput>>();
 	/** The take of each turn the host is about to send, until the turn's session sends it. */
 	private readonly _takes = new Map<string, INextActionSuggestionTake>();
@@ -592,6 +620,9 @@ export class CopilotNextActionPredictionHub extends Disposable implements IAgent
 		for (const [clientId, input] of this._inputs.get(chat) ?? []) {
 			bridge.updateInput(clientId, input);
 		}
+		for (const request of bridge.served ? carried?.requests ?? [] : []) {
+			bridge.sendInteraction(request);
+		}
 		for (const report of bridge.served ? carried?.reports ?? [] : []) {
 			bridge.report(report);
 		}
@@ -606,8 +637,9 @@ export class CopilotNextActionPredictionHub extends Disposable implements IAgent
 				if (served) {
 					this._released.set(chat, released);
 					const taken = bridge.taken;
-					if (released.suggestions.length || taken) {
-						this._carried.set(chat, { taken, reports: [] });
+					const requests = bridge.takeUnsentRequests();
+					if (released.suggestions.length || taken || requests.length) {
+						this._carried.set(chat, { taken, reports: [], requests });
 					}
 				}
 				this._onDidChange.fire(released);

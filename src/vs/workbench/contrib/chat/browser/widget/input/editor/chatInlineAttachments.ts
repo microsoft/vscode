@@ -205,6 +205,11 @@ export class ChatInlineAttachments extends Disposable {
 	 */
 	private _version: number | undefined;
 	private _lastInsertedTexts: readonly string[] = [];
+	/**
+	 * Whether a paste or drop that a provider handled made the last change of the input, which inserts its text as a
+	 * snippet. A completion inserts its text as a snippet too, but with its own source.
+	 */
+	private _isLastChangePasted = false;
 	private _lastCursorOffset: number | undefined;
 	/**
 	 * The pill right before the cursor, which Enter opens and Backspace deletes,
@@ -308,6 +313,7 @@ export class ChatInlineAttachments extends Disposable {
 			};
 			// Text inserted at once, as when pasted, is not being typed.
 			this._lastInsertedTexts = e.changes.map(change => change.text).filter(text => text.length > 1);
+			this._isLastChangePasted = e.detailedReasons.some(reason => reason.metadata.source === 'snippet');
 			this._scheduleReconcile();
 		}));
 
@@ -1393,7 +1399,7 @@ export class ChatInlineAttachments extends Disposable {
 		const change = this._lastCursorChange;
 		const selections = this._editor.getSelections() ?? [];
 		// Pasted, restored, and undone text is not completed, nor is text that the API inserted.
-		if (!change || change.source === 'api' || (change.reason !== CursorChangeReason.NotSet && change.reason !== CursorChangeReason.RecoverFromMarkers)
+		if (!change || this._isLastChangePasted || change.source === 'api' || (change.reason !== CursorChangeReason.NotSet && change.reason !== CursorChangeReason.RecoverFromMarkers)
 			|| selections.length !== 1 || !selections[0].isEmpty() || !this._lastInsertedTexts.some(inserted => inserted.includes(text))) {
 			return undefined;
 		}

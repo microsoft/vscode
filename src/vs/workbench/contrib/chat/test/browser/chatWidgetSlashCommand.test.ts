@@ -22,6 +22,7 @@ import { TestExtensionService, TestStorageService } from '../../../../test/commo
 import { IChatAcceptInputOptions } from '../../browser/chat.js';
 import { IChatTipService } from '../../browser/chatTipService.js';
 import { forkPromptOptimisticInput } from '../../browser/actions/chatForkActions.js';
+import { ChatSuggestedRequestService } from '../../browser/sessionObserver/chatSuggestedRequestService.js';
 import { ChatWidget } from '../../browser/widget/chatWidget.js';
 import { IChatOptimisticInput } from '../../browser/widget/input/chatOptimisticInput.js';
 import { toPasteVariableEntry } from '../../common/attachments/chatVariableEntries.js';
@@ -182,8 +183,13 @@ suite('ChatWidget Slash Commands', () => {
 		const progress = derived(reader => pending.read(reader).at(-1)?.progressLabel);
 		const placeholders: (string | undefined)[] = [];
 		const source = URI.parse('agent-host-copilot:/source');
+		// The input goes to the fork, so the steer this chat's input took to edit ends there.
+		const drafts = disposables.add(new ChatSuggestedRequestService());
+		drafts.setSuggestedRequest({ id: 's1', session: source, text: 'Run only the parser tests', label: 'Suggested', createdAt: 0 });
+		drafts.takeForEditing('s1');
 		const widget = {
 			_store: disposables.add(new DisposableStore()),
+			suggestedRequests: drafts,
 			viewModel: { sessionResource: source },
 			_pendingOptimisticInputs: pending,
 			optimisticInputProgress: progress,
@@ -211,7 +217,8 @@ suite('ChatWidget Slash Commands', () => {
 		// Queued in another chat, it starts while this widget shows this one.
 		track('Queued elsewhere', URI.parse('agent-host-copilot:/other')).dispose();
 
-		assert.deepStrictEqual({ acknowledged, whileBoth, afterHandoff, afterBoth, afterSwitch, pending: pending.get().length, placeholders }, {
+		assert.deepStrictEqual({ acknowledged, whileBoth, afterHandoff, afterBoth, afterSwitch, pending: pending.get().length, placeholders, editing: drafts.editingSuggestedRequest(source) }, {
+			editing: undefined,
 			acknowledged: ['Forking', 'Handing off', 'Forking', 'Queued elsewhere'],
 			whileBoth: 'Handing off',
 			afterHandoff: 'Forking',

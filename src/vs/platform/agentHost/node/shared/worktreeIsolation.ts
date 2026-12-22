@@ -1749,16 +1749,17 @@ export class WorktreeIsolation extends Disposable implements IAgentHostWorktreeI
 			recreateFailureReason = recreated.reason;
 		}
 		if (meta?.worktreePath && meta.repositoryRoot) {
-			const recreated = await this._recreateWorktree(sessionId, {
-				branchName: meta.branchName,
-				worktreePath: meta.worktreePath,
-				repositoryRoot: meta.repositoryRoot,
-				symlinkPatterns: meta.symlinkPatterns,
-				symlinkSourceRoot: meta.symlinkSourceRoot,
-			}, sessionUri);
+			const { worktreePath, repositoryRoot } = meta;
+			const recreated = await this._sequencer.queue(worktreePath.toString(), async () => {
+				// A co-owner may have restored this checkout while we waited for the folder lock.
+				if (await fileExists(worktreePath.fsPath)) {
+					return { ok: true as const };
+				}
+				return this._recreateWorktree(sessionId, { ...meta, worktreePath, repositoryRoot }, sessionUri);
+			});
 			if (recreated.ok) {
-				this._logService.info(`[${this._logLabel}:${sessionId}] Recreated missing worktree '${meta.worktreePath.fsPath}' for a live session on resume`);
-				return meta.worktreePath;
+				this._logService.info(`[${this._logLabel}:${sessionId}] Recovered missing worktree '${worktreePath.fsPath}' for a live session on resume`);
+				return worktreePath;
 			}
 			recreateFailureReason = recreated.reason;
 		}

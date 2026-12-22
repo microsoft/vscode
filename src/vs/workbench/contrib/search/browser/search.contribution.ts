@@ -212,12 +212,6 @@ configurationRegistry.registerConfiguration({
 			description: nls.localize('search.experimental.closedNotebookResults', "Show notebook editor rich content results for closed notebooks. Please refresh your search results after changing this setting."),
 			default: false
 		},
-		'search.experimental.useIgnoreFilesInFindFiles': {
-			type: 'boolean',
-			default: false,
-			markdownDescription: nls.localize('search.experimental.useIgnoreFilesInFindFiles', "When enabled, the legacy `findFiles` extension API honors the user's `#search.useIgnoreFiles#` setting instead of always ignoring `.gitignore`. Extensions that explicitly pass `null` as the `exclude` argument still get unfiltered results. Telemetry is emitted regardless of this setting to help decide future defaults."),
-			tags: ['experimental'],
-		},
 		'search.searchView.semanticSearchBehavior': {
 			type: 'string',
 			description: nls.localize('search.searchView.semanticSearchBehavior', "Controls the behavior of the semantic search results displayed in the Search view."),
@@ -246,9 +240,9 @@ CommandsRegistry.registerCommand('_executeWorkspaceSymbolProvider', async functi
 	return result.map(item => item.symbol);
 });
 
-// todo: @andreamah get rid of this after a few iterations
 Registry.as<IConfigurationMigrationRegistry>(Extensions.ConfigurationMigration)
 	.registerConfigurationMigrations([{
+		// todo: @andreamah get rid of this after a few iterations
 		key: 'search.experimental.quickAccess.preserveInput',
 		migrateFn: (value, _accessor) => ([
 			['search.quickAccess.preserveInput', { value }],

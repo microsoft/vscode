@@ -9,6 +9,8 @@ import { ActionBar } from '../../../../../base/browser/ui/actionbar/actionbar.js
 import { Button } from '../../../../../base/browser/ui/button/button.js';
 import { InputBox, MessageType } from '../../../../../base/browser/ui/inputbox/inputBox.js';
 import { ISelectOptionItem, SelectBox } from '../../../../../base/browser/ui/selectBox/selectBox.js';
+import { IRadioOptionItem, Radio } from '../../../../../base/browser/ui/radio/radio.js';
+import { Checkbox } from '../../../../../base/browser/ui/toggle/toggle.js';
 import { Action } from '../../../../../base/common/actions.js';
 import { Codicon } from '../../../../../base/common/codicons.js';
 import { getErrorMessage } from '../../../../../base/common/errors.js';
@@ -19,14 +21,14 @@ import { equals } from '../../../../../base/common/objects.js';
 import { ThemeIcon } from '../../../../../base/common/themables.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { localize } from '../../../../../nls.js';
-import { isSameModelReference, MODEL_ROUTER_MAX_ROUTES, ModelRouterContextSize, ModelRouterEffortLevel } from '../../../../../platform/agentHost/common/modelRouter.js';
+import { isSameModelReference, MODEL_ROUTER_MAX_ROUTES, ModelRouterContextSize, ModelRouterEffortLevel, ModelRouterSwitching } from '../../../../../platform/agentHost/common/modelRouter.js';
 import { getReasoningEffortLabel, reasoningEffortLevels } from '../../../../../platform/agentHost/common/reasoningEffort.js';
 import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { IContextKey, IContextKeyService, RawContextKey } from '../../../../../platform/contextkey/common/contextkey.js';
 import { IContextViewService } from '../../../../../platform/contextview/browser/contextView.js';
 import { hasNativeContextMenu } from '../../../../../platform/window/common/window.js';
 import { ILabelService } from '../../../../../platform/label/common/label.js';
-import { defaultButtonStyles, defaultSelectBoxStyles, getInputBoxStyle } from '../../../../../platform/theme/browser/defaultStyles.js';
+import { defaultButtonStyles, defaultCheckboxStyles, defaultSelectBoxStyles, getInputBoxStyle } from '../../../../../platform/theme/browser/defaultStyles.js';
 import { settingsTextInputBorder } from '../../../preferences/common/settingsEditorColorRegistry.js';
 import { IOpenedModelRouter, IRoutableModel, ModelRoutersViewModel } from './modelRoutersViewModel.js';
 
@@ -54,15 +56,21 @@ interface IModelRouterFormRoute {
 interface IModelRouterFormInput {
 	readonly name: string;
 	readonly description: string;
+	readonly switching: ModelRouterSwitching;
 	readonly routes: IModelRouterFormRoute[];
+	/** The index of the route a chat runs on when none clearly fits. */
+	readonly fallback: number;
 }
 
 function newRoute(model: IRoutableModel | undefined): IModelRouterFormRoute {
 	return { name: '', models: model ? [model.reference] : [], effort: undefined, contextSize: undefined, when: '', guidance: '' };
 }
 
-/** The form for a model router, new or read from its file: its name, its description and its routes. The view model writes the file. */
+/** The form for a model router, new or read from its file: its name, its description, whether its chats can change route, and its routes. The view model writes the file. */
 export class ModelRouterForm extends Disposable {
+	/** Tells one form's elements from another's, as an element is named by its id. */
+	private static lastId = 0;
+
 	readonly element: HTMLElement;
 
 	private readonly _onDidCancel = this._register(new Emitter<void>());
@@ -74,6 +82,9 @@ export class ModelRouterForm extends Disposable {
 	private readonly nameInput: InputBox;
 	private readonly descriptionInput: InputBox;
 	private readonly fileHint: HTMLElement;
+	private readonly switchingCheckbox: Checkbox;
+	private readonly switchingLabel: HTMLElement;
+	private readonly switchingHint: HTMLElement;
 	private readonly routesElement: HTMLElement;
 	private readonly addRouteButton: Button;
 	private readonly errorElement: HTMLElement;
@@ -81,7 +92,16 @@ export class ModelRouterForm extends Disposable {
 	private readonly routeDisposables = this._register(new DisposableStore());
 	private models: readonly IRoutableModel[];
 	private readonly routes: IModelRouterFormRoute[];
+	/** The route a chat runs on when none clearly fits. */
+	private fallbackRoute: IModelRouterFormRoute | undefined;
 	private routeNameInputs: InputBox[] = [];
+	private readonly fallbackField: HTMLElement;
+	/** Chooses the route that is the fallback. */
+	private readonly fallbackRadio: Radio;
+	/** What the Fallback group offers, as it was last drawn. The group is drawn again only when that changes, as doing so takes the keyboard focus from it. */
+	private fallbackItems = '';
+	/** What marks each route as the fallback, in the order the routes are drawn. One of them shows. */
+	private routeNotes: HTMLElement[] = [];
 	/** The fields of the routes that take text, in the order they are drawn. */
 	private routeInputs: InputBox[] = [];
 	private readonly changedContext: IContextKey<boolean>;
@@ -110,13 +130,14 @@ export class ModelRouterForm extends Disposable {
 			? existing.router.routes.map((route, from) => ({ name: route.name ?? '', models: route.models, effort: route.effort, contextSize: route.contextSize, when: route.when, guidance: route.mainAgentGuidance ?? '', from }))
 			: [newRoute(this.models[0]), newRoute(this.models[1] ?? this.models[0])];
 		this.initialRoutes = [...this.routes];
+		this.fallbackRoute = this.routes[existing?.router.fallback ?? 0];
 		const title = existing ? localize('modelRouterForm.editTitle', "Edit Model Router") : localize('modelRouterForm.title', "New Model Router");
 		this.element = DOM.append(parent, $('.mcp-config-form.model-router-form', { role: 'form', 'aria-label': title }));
 		this.changedContext = ModelRouterFormChangedContext.bindTo(this._register(contextKeyService.createScoped(this.element)));
 		DOM.append(this.element, $('h2.model-router-form-title', undefined, title));
 		DOM.append(this.element, $('p.model-router-form-intro', undefined, existing
 			? localize('modelRouterForm.editIntro', "Change the router's name, what it is for, and when to use each model.")
-			: localize('modelRouterForm.intro', "Name the router and say when to use each model. Edit with AI, on the router's menu, can improve the wording later.")));
+			: localize('modelRouterForm.intro', "Name the router and say when to use each model. Edit with AI, under the arrow of the router's Edit button, can improve the wording later.")));
 
 		const nameField = this.appendField(this.element, localize('modelRouterForm.name', "Name"));
 		this.nameInput = this.appendInput(nameField, localize('modelRouterForm.name.placeholder', "Daily Driver"), localize('modelRouterForm.name.aria', "Router name"), this._store, false, value => viewModel.getNameProblem(value, existing));
@@ -126,9 +147,41 @@ export class ModelRouterForm extends Disposable {
 		this.updateFileHint();
 
 		const descriptionField = this.appendField(this.element, localize('modelRouterForm.description', "Description"));
-		this.descriptionInput = this.appendInput(descriptionField, localize('modelRouterForm.description.placeholder', "Opus for features, Haiku for quick questions"), localize('modelRouterForm.description.aria', "Router description"), this._store, true, value => viewModel.getDescriptionProblem(value));
+		this.descriptionInput = this.appendInput(descriptionField, localize('modelRouterForm.description.placeholder', "Claude for features, GPT for reviews"), localize('modelRouterForm.description.aria', "Router description"), this._store, true, value => viewModel.getDescriptionProblem(value));
 		this.descriptionInput.value = existing?.router.description ?? '';
 		DOM.append(descriptionField, $('.mcp-config-form-hint', undefined, localize('modelRouterForm.description.hint', "Shown with the router in the model picker.")));
+
+		const switchingField = this.appendField(this.element, localize('modelRouterForm.switching', "Route Switching"));
+		const switchingRow = DOM.append(switchingField, $('.model-router-form-switching'));
+		const switchingLabel = localize('modelRouterForm.switching.label', "Let later messages change the route and model");
+		// A checkbox, as the router is written when the form is saved, not when the box is ticked.
+		this.switchingCheckbox = this._register(new Checkbox(switchingLabel, existing?.router.switching === 'auto', defaultCheckboxStyles));
+		switchingRow.appendChild(this.switchingCheckbox.domNode);
+		this.switchingLabel = DOM.append(switchingRow, $('span.model-router-form-switching-label', { 'aria-hidden': 'true' }, switchingLabel));
+		this._register(DOM.addDisposableListener(this.switchingLabel, DOM.EventType.CLICK, () => {
+			if (this.switchingCheckbox.enabled) {
+				this.switchingCheckbox.checked = !this.switchingCheckbox.checked;
+				this.updateChanged();
+			}
+		}));
+		this._register(this.switchingCheckbox.onChange(() => this.updateChanged()));
+		this.switchingHint = DOM.append(switchingField, $('.mcp-config-form-hint', { id: `model-router-form-switching-hint-${ModelRouterForm.lastId++}` }));
+		this.switchingCheckbox.domNode.setAttribute('aria-describedby', this.switchingHint.id);
+
+		const fallbackLabel = localize('modelRouterForm.fallback', "Fallback");
+		this.fallbackField = this.appendField(this.element, fallbackLabel);
+		// One of several, as the kinds of an MCP server are in its form.
+		this.fallbackRadio = this._register(new Radio({ className: 'segmented', ariaLabel: fallbackLabel, items: [] }));
+		DOM.append(this.fallbackField, $('.model-router-form-fallback')).appendChild(this.fallbackRadio.domNode);
+		this._register(this.fallbackRadio.onDidSelect(index => {
+			this.fallbackRoute = this.routes[index];
+			// The group has drawn the choice itself.
+			this.fallbackItems = JSON.stringify(this.getFallbackItems());
+			this.updateFallbackDetails();
+			this.updateChanged();
+		}));
+		const fallbackHint = DOM.append(this.fallbackField, $('.mcp-config-form-hint', { id: `model-router-form-fallback-hint-${ModelRouterForm.lastId++}` }, localize('modelRouterForm.fallback.hint', "What a chat runs on when its first message clearly fits no route.")));
+		this.fallbackRadio.domNode.setAttribute('aria-describedby', fallbackHint.id);
 
 		const routesField = this.appendField(this.element, localize('modelRouterForm.routes', "Routes"));
 		DOM.append(routesField, $('.mcp-config-form-hint', undefined, localize('modelRouterForm.routes.hint', "A chat runs on the route that fits its first message. For each route, describe the work a request involves, not just its topic.")));
@@ -285,10 +338,55 @@ export class ModelRouterForm extends Disposable {
 		DOM.clearNode(this.routesElement);
 		this.routeNameInputs = [];
 		this.routeInputs = [];
+		this.routeNotes = [];
 		this.addRouteButton.enabled = this.routes.length < MODEL_ROUTER_MAX_ROUTES;
 		this.routes.forEach((route, index) => this.renderRoute(route, index));
+		this.updateFallback();
+		this.updateSwitching();
 		this.layout();
 		this.updateChanged();
+	}
+
+	/**
+	 * Offers each route as the fallback, by its name or its place. A route that was removed leaves the first as
+	 * the fallback, and one route has no other to fall back from.
+	 */
+	private updateFallback(): void {
+		if (!this.fallbackRoute || !this.routes.includes(this.fallbackRoute)) {
+			this.fallbackRoute = this.routes[0];
+		}
+		this.fallbackField.style.display = this.routes.length > 1 ? '' : 'none';
+		const items = this.getFallbackItems();
+		const drawn = JSON.stringify(items);
+		if (drawn !== this.fallbackItems) {
+			this.fallbackItems = drawn;
+			this.fallbackRadio.setItems(items);
+		}
+		this.updateFallbackDetails();
+	}
+
+	/** What the Fallback group offers: each route by its name or its place, with the one that is the fallback chosen. */
+	private getFallbackItems(): IRadioOptionItem[] {
+		return this.routes.map((route, index) => ({ text: route.name.trim() || localize('modelRouterForm.route.title', "Route {0}", index + 1), isActive: route === this.fallbackRoute }));
+	}
+
+	/** Marks the route that is the fallback. */
+	private updateFallbackDetails(): void {
+		this.routeNotes.forEach((note, index) => note.style.display = this.routes.length > 1 && this.routes[index] === this.fallbackRoute ? '' : 'none');
+	}
+
+	/** A router with one route has nothing to switch between. What its file says about it is kept. */
+	private updateSwitching(): void {
+		const canSwitch = this.routes.length > 1;
+		if (canSwitch) {
+			this.switchingCheckbox.enable();
+		} else {
+			this.switchingCheckbox.disable();
+		}
+		this.switchingLabel.classList.toggle('disabled', !canSwitch);
+		this.switchingHint.textContent = canSwitch
+			? localize('modelRouterForm.switching.hint', "When off, a chat keeps the route and model picked for its first message. When on, a message that starts other work moves the chat to the route that fits it, so the model can change from one message to the next. A change of model resets the prompt cache, which may increase cost.")
+			: localize('modelRouterForm.switching.oneRoute', "A router with one route has nothing to switch between.");
 	}
 
 	/** Draws the routes again without taking the keyboard focus, or the caret, from the field being typed in. */
@@ -314,9 +412,7 @@ export class ModelRouterForm extends Disposable {
 
 		const header = DOM.append(card, $('.model-router-form-route-header'));
 		DOM.append(header, $('span.model-router-form-route-title', undefined, localize('modelRouterForm.route.title', "Route {0}", position)));
-		if (index === 0 && this.routes.length > 1) {
-			DOM.append(header, $('span.model-router-form-route-note', undefined, localize('modelRouterForm.route.first', "Used when no route clearly fits")));
-		}
+		this.routeNotes.push(DOM.append(header, $('span.model-router-form-route-note', undefined, localize('modelRouterForm.route.fallback', "Fallback"))));
 		const removeAction = this.routeDisposables.add(new Action('modelRouterForm.removeRoute', localize('modelRouterForm.route.remove', "Remove Route {0}", position), ThemeIcon.asClassName(Codicon.close), this.routes.length > 1, () => {
 			this.routes.splice(index, 1);
 			this.renderRoutes();
@@ -333,7 +429,11 @@ export class ModelRouterForm extends Disposable {
 		const settings = DOM.append(card, $('.model-router-form-route-settings'));
 		const nameInput = this.appendInput(this.appendRouteField(settings, localize('modelRouterForm.route.name', "Name")), localize('modelRouterForm.route.name.placeholder', "Short name, such as: feature"), localize('modelRouterForm.route.name.aria', "Route {0} name", position), this.routeDisposables);
 		nameInput.value = route.name;
-		this.routeDisposables.add(nameInput.onDidChange(value => route.name = value));
+		this.routeDisposables.add(nameInput.onDidChange(value => {
+			route.name = value;
+			// The route is offered as the fallback by its name.
+			this.updateFallback();
+		}));
 		this.routeNameInputs.push(nameInput);
 		this.routeInputs.push(nameInput);
 
@@ -400,7 +500,9 @@ export class ModelRouterForm extends Disposable {
 		return {
 			name: this.nameInput.value,
 			description: this.descriptionInput.value,
+			switching: this.switchingCheckbox.checked ? 'auto' : 'first-turn',
 			routes: this.routes.map(route => ({ name: route.name, models: route.models, effort: route.effort, contextSize: route.contextSize, when: route.when, guidance: route.guidance, from: route.from })),
+			fallback: Math.max(0, this.fallbackRoute ? this.routes.indexOf(this.fallbackRoute) : 0),
 		};
 	}
 

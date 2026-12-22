@@ -612,6 +612,14 @@ configurationRegistry.registerConfiguration({
 			description: nls.localize('debug.console.maximumLines', "Controls the maximum number of lines in the Debug Console."),
 			default: 10000
 		},
+		'debug.console.filters': {
+			type: 'object',
+			additionalProperties: {
+				type: 'string'
+			},
+			description: nls.localize('debug.console.filters', "Defines named filter presets available from the Debug Console filter menu. Each property name appears in the menu, and its value uses the same syntax as the filter box."),
+			default: {}
+		},
 		'launch': {
 			type: 'object',
 			description: nls.localize({ comment: ['This is the description for a setting'], key: 'launch' }, "Global debug launch configuration. Should be used as an alternative to 'launch.json' that is shared across workspaces."),

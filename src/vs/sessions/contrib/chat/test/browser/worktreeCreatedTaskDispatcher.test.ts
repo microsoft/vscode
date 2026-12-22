@@ -108,7 +108,7 @@ class FakeSessionsTasksService implements Partial<ISessionsTasksService> {
 		return this._tasks.get(session.sessionId) ?? [];
 	}
 
-	async runTask(task: ITaskEntry, session: ISession): Promise<IDisposable | undefined> {
+	async runTask({ task }: ISessionTaskWithTarget, session: ISession): Promise<IDisposable | undefined> {
 		this.ranTasks.push({ label: task.label, sessionId: session.sessionId });
 		if (this.runTaskFails) {
 			throw new Error('simulated launch failure');
@@ -322,7 +322,7 @@ suite('WorktreeCreatedTaskDispatcher', () => {
 		mgmt.sessionStartedEmitter.fire(session);
 		await settle();
 
-		assert.deepStrictEqual(runTask.getCalls().map(call => call.args[0].label), ['setup-a']);
+		assert.deepStrictEqual(runTask.getCalls().map(call => call.args[0].task.label), ['setup-a']);
 	});
 
 	test('runs agent host sessions when the setting is enabled', async () => {

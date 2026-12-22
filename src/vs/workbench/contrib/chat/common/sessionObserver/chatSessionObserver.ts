@@ -23,6 +23,8 @@ export interface IChatInputSuggestionQuestionAnswer {
 
 export interface IChatInputSuggestion {
 	readonly id: string;
+	/** The suggestion's id where it comes from, the same in every window and after a reload. */
+	readonly sourceId?: string;
 	readonly text?: string;
 	/** The user took it with Tab before, as in a window since reloaded: it isn't offered again over an empty input. */
 	readonly taken?: boolean;
@@ -60,6 +62,8 @@ export interface IChatSuggestedOption {
 	readonly label: string;
 	readonly id?: string;
 	readonly value?: string;
+	/** Whether the agent recommends it, which comes before any suggestion. */
+	readonly recommended?: boolean;
 }
 
 /**
@@ -76,6 +80,12 @@ export function suggestedOptionLabels(picks: readonly string[] | undefined, opti
 	});
 }
 
+/** What a question shows of its suggested answer: beside the agent's recommendation, which comes first, only the picks it shares. */
+export function shownSuggestedAnswer(answer: IChatInputSuggestionQuestionAnswer | undefined, options: readonly IChatSuggestedOption[]): IChatInputSuggestionQuestionAnswer | undefined {
+	const recommended = options.filter(o => o.recommended).map(o => o.label);
+	return answer && recommended.length ? { selectedOptions: suggestedOptionLabels(answer.selectedOptions, options).filter(label => recommended.includes(label)) } : answer;
+}
+
 export type ChatInputSuggestionState = 'shown' | 'accepted' | 'rejected';
 
 export interface IChatInputSuggestionEvent {
@@ -86,30 +96,22 @@ export interface IChatInputSuggestionEvent {
 
 export interface IChatRequestSubmission {
 	readonly session: URI;
+	/** The question or review an answer completes, or the chat request a send with a take became. */
 	readonly requestId?: string;
 	readonly text: string;
 	readonly kind: 'send' | 'steer' | 'queue' | 'answer' | 'planDecision';
-	/** The suggestion the request uses: `identical` when it is exactly the suggestion's words, which the user didn't take. */
-	readonly fromSuggestion?: { readonly id: string; readonly identical?: true };
+	/** The suggestion the user took for the request. */
+	readonly fromSuggestion?: { readonly id: string };
 }
 
 export interface IChatInputAnswerSurface extends IDisposable {
 	readonly answer: IChatInputSuggestion['answer'];
 	readonly onDidChangeAnswer: Event<void>;
-	/** With the suggestion's `words` the user took into their answer, when they took words. */
-	reportInteraction(state: 'shown' | 'accepted', words?: string): void;
-	/**
-	 * With each question's own answer, in order, when there are several. With `asSuggested`, an answer that takes nothing of
-	 * the suggestion still answers as it does, as exactly its words would.
-	 */
-	submit(selected: readonly string[], text: string, questions?: readonly { readonly selected: readonly string[]; readonly words: string; readonly options?: readonly IChatSuggestedOption[] }[], asSuggested?: boolean): void;
-	/** Offers the question at `index` of the carousel's `count` its suggested words in the answer box of `model`. */
-	bindAnswerBox(model: ITextModel, index: number, count: number): IDisposable;
-	/**
-	 * Tells what an answer box that isn't a carousel question's now holds, or with `index` the words question `index` saved,
-	 * so a take of the suggestion's words they no longer start from is forgotten.
-	 */
-	noteWords(words: string, index?: number): void;
+	reportInteraction(state: 'shown' | 'accepted'): void;
+	/** With each question's own answer, in order, when there are several. */
+	submit(selected: readonly string[], text: string, questions?: readonly { readonly selected: readonly string[]; readonly words: string; readonly options?: readonly IChatSuggestedOption[] }[]): void;
+	/** Offers the question at `index` of the carousel's `count`, with `options`, the suggested words it shows in the answer box of `model`. */
+	bindAnswerBox(model: ITextModel, index: number, count: number, options?: readonly IChatSuggestedOption[]): IDisposable;
 	/** Tells that question `index`'s answer box has focus, or with `focused` false that it lost it or went away, which clears the focus only while it is still that question's. */
 	focusAnswer(index: number, focused?: boolean): void;
 }
@@ -122,8 +124,10 @@ export interface IChatInputSuggestionService {
 	getSuggestion(session: URI): IChatInputSuggestion | undefined;
 	/** The id of the composer reply the user took with Tab and still holds. */
 	getTakenSuggestion(session: URI): string | undefined;
-	/** The id of the composer reply, not dismissed, whose words `text` exactly is. */
-	getIdenticalSuggestion(session: URI, text: string): string | undefined;
+	/** Holds again the reply of `sourceId` a composer held when its input was saved, once the host offers that reply as taken. */
+	restoreTake(session: URI, sourceId: string): void;
+	/** The source id of the reply the session's composer holds, or waits for the host to offer again. */
+	getTakenSource(session: URI): string | undefined;
 	/** Shows the composer suggestion `id` the user asked for, also one they took and cleared: whether the input can show it. */
 	showRequested(session: URI, id: string): boolean;
 	readonly onDidChangeSuggestions: Event<URI>;
@@ -156,6 +160,8 @@ export interface IChatSessionAttentionService {
 	getAttention(...resources: (URI | undefined)[]): IChatSessionAttention | undefined;
 	notify(session: URI, notification: IChatSessionNotification): Promise<void>;
 	registerSessionOpener(opener: (session: URI) => Promise<void>): IDisposable;
+	/** Opens the session the way its window shows sessions: with the registered opener, or else in the Chat view or its editor. */
+	openSession(session: URI): Promise<void>;
 	clear(): void;
 }
 
@@ -189,9 +195,17 @@ export interface IChatSuggestedRequestService {
 	readonly onDidChangeSuggestedRequestState: Event<{ readonly draft: IChatSuggestedRequest; readonly state: 'shown' | 'editing' }>;
 	readonly onDidResolveSuggestedRequest: Event<IChatSuggestedRequestResolution>;
 	reportSuggestedRequestShown(id: string): void;
-	takeForEditing(id: string, inputUri: URI): IChatSuggestedRequest | undefined;
-	releaseInput(inputUri: URI): void;
-	editingSuggestedRequest(session: URI, inputUri?: URI): IChatSuggestedRequest | undefined;
+	/** Takes the suggested request `id` to edit, in place of the one its session was editing. */
+	takeForEditing(id: string): IChatSuggestedRequest | undefined;
+	/** The suggested request the session is editing, until a send from any of its inputs or a newer take. */
+	editingSuggestedRequest(session: URI): IChatSuggestedRequest | undefined;
+	/** The suggested requests every session is editing. */
+	editingSuggestedRequests(): readonly IChatSuggestedRequest[];
+	/** Holds again the suggested request a session's input was editing when it was saved, unless the session holds a newer one. */
+	restoreEditing(draft: IChatSuggestedRequest): void;
+	/** Ends, without credit, what the session's inputs took, as a command does that sends the input to another chat. */
+	endTakes(session: URI): void;
+	readonly onDidEndTakes: Event<URI>;
 }
 
 export const NextActionPredictionEnabledSettingId = 'chat.nextActionPrediction.enabled';

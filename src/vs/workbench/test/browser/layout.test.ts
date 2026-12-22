@@ -494,9 +494,16 @@ suite('Workbench layout chat part', () => {
 			const settings = {
 				'workbench.activityBar.location': 'default',
 				'workbench.statusBar.visible': true,
-				zenMode: { hideActivityBar: true, hideStatusBar: true }
+				zenMode: { hideActivityBar: true, hideStatusBar: true, hideBreadcrumbs: false }
 			};
 			const configurationService = new TestConfigurationService(settings);
+			const overrides = new Set<{ showBreadcrumbs?: boolean }>();
+			const mainPart = {
+				enforcePartOptions: (options: { showBreadcrumbs?: boolean }) => {
+					overrides.add(options);
+					return toDisposable(() => overrides.delete(options));
+				}
+			};
 			Object.assign(layout, {
 				configurationService,
 				contextService: new TestContextService(),
@@ -504,7 +511,7 @@ suite('Workbench layout chat part', () => {
 				environmentService: {},
 				state: { runtime: { menuBar: { toggled: false }, zenMode: { transitionDisposables: store.add(new DisposableMap()) } } },
 				notificationService: { getFilter: () => undefined },
-				editorGroupService: { partOptions: {}, whenRestored: Promise.resolve() },
+				editorGroupService: { mainPart, partOptions: {}, whenRestored: Promise.resolve() },
 				centerMainEditorLayout: () => { },
 				zenModeLineNumbers: { restore: () => { } }
 			});
@@ -515,8 +522,29 @@ suite('Workbench layout chat part', () => {
 				model: bars.map(part => layout.isVisible(part, mainWindow)),
 				grid: bars.map(part => grid.isViewVisible(views.get(part)!))
 			});
-			return { layout, settings, change, visible, visibility };
+			return { layout, settings, change, visible, visibility, overrides };
 		}
+
+		test('Zen Mode suppresses breadcrumbs only while opted in, including on restore', () => {
+			const { layout, settings, change, overrides } = createZenLayout();
+			layout.toggleZenMode();
+			const initial = [...overrides];
+			const live = [true, false, true].map(hidden => {
+				settings.zenMode.hideBreadcrumbs = hidden;
+				change(ZenModeSettings.HIDE_BREADCRUMBS);
+				return [...overrides];
+			});
+			layout.toggleZenMode();
+			const afterExit = [...overrides];
+			layout.toggleZenMode(false, true);
+			const restored = [...overrides];
+			layout.toggleZenMode();
+
+			const hidden = [{ showBreadcrumbs: false }];
+			assert.deepStrictEqual({ initial, live, afterExit, restored, afterRestoreExit: [...overrides] }, {
+				initial: [], live: [hidden, [], hidden], afterExit: [], restored: hidden, afterRestoreExit: []
+			});
+		});
 
 		test('disabling Zen hiding keeps normally hidden bars out of the grid, including on exit', () => {
 			const { layout, settings, change, visible } = createZenLayout();
