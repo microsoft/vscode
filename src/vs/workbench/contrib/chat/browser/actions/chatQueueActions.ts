@@ -22,7 +22,7 @@ import { ChatRequestQueueKind, IChatService } from '../../common/chatService/cha
 import { IChatSideChatService } from '../../common/chatSideChatService.js';
 import { ChatConfiguration } from '../../common/constants.js';
 import { isSuggestedRequestVM, isRequestVM } from '../../common/model/chatViewModel.js';
-import { ChatSuggestedRequestMenu, IChatWidget, IChatWidgetService, unwrapChatContextMenuActionContext } from '../chat.js';
+import { ChatSuggestedRequestMenu, IChatAcceptInputOptions, IChatWidget, IChatWidgetService, unwrapChatContextMenuActionContext } from '../chat.js';
 import { IChatSuggestedRequestService } from '../../common/sessionObserver/chatSessionObserver.js';
 import { IQuickInputService } from '../../../../../platform/quickinput/common/quickInput.js';
 import { captureSideChatSelection } from '../chatSideChat.js';
@@ -66,13 +66,16 @@ function isRemovePendingRequestContext(context: unknown): context is IChatRemove
 		typeof (context as IChatRemovePendingRequestContext).pendingRequestId === 'string';
 }
 
-function submitIdleWidget(accessor: ServicesAccessor, widget: IChatWidget): Promise<unknown> | void {
+function submitOrQueueWidget(accessor: ServicesAccessor, widget: IChatWidget, options?: IChatAcceptInputOptions): Promise<unknown> | void {
+	// Pending (queued/steering) message edits have no host turn and are saved directly.
+	// Sent-request edits must go through submit so a checkpoint restore can truncate the
+	// replaced host turn, even while another turn is still running.
 	if (widget.viewModel?.editing?.pendingKind !== undefined) {
-		widget.acceptInput();
+		void widget.acceptInput(undefined, options);
 		return;
 	}
 	const commandService = accessor.get(ICommandService);
-	return commandService.executeCommand('workbench.action.chat.submit', { widget });
+	return commandService.executeCommand('workbench.action.chat.submit', { widget, acceptInputOptions: options });
 }
 
 export class ChatQueueMessageAction extends Action2 {
@@ -122,10 +125,10 @@ export class ChatQueueMessageAction extends Action2 {
 
 		// If no request is active, send as a normal message instead of queuing
 		if (!widget.viewModel.model.requestInProgress.get() && !widget.viewModel.model.requestNeedsInput.get()) {
-			return submitIdleWidget(accessor, widget);
+			return submitOrQueueWidget(accessor, widget);
 		}
 
-		widget.acceptInput(undefined, { queue: ChatRequestQueueKind.Queued });
+		return submitOrQueueWidget(accessor, widget, { queue: ChatRequestQueueKind.Queued });
 	}
 }
 
@@ -175,10 +178,10 @@ export class ChatSteerWithMessageAction extends Action2 {
 
 		// If no request is in progress, send as a normal message instead of steering
 		if (!widget.viewModel.model.requestInProgress.get()) {
-			return submitIdleWidget(accessor, widget);
+			return submitOrQueueWidget(accessor, widget);
 		}
 
-		widget.acceptInput(undefined, {
+		return submitOrQueueWidget(accessor, widget, {
 			queue: widget.viewModel.model.lastRequest?.isHiddenFromTranscript
 				? ChatRequestQueueKind.Queued
 				: ChatRequestQueueKind.Steering
