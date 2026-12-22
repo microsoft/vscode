@@ -4,10 +4,10 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { raceCancellationError, raceTimeout } from '../../../../../base/common/async.js';
-import { CancellationToken } from '../../../../../base/common/cancellation.js';
+import { CancellationToken, CancellationTokenSource } from '../../../../../base/common/cancellation.js';
 import { Codicon } from '../../../../../base/common/codicons.js';
 import { IJSONSchema } from '../../../../../base/common/jsonSchema.js';
-import { Disposable, IDisposable } from '../../../../../base/common/lifecycle.js';
+import { Disposable, IDisposable, toDisposable } from '../../../../../base/common/lifecycle.js';
 import { isObject } from '../../../../../base/common/types.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { localize } from '../../../../../nls.js';
@@ -285,7 +285,8 @@ Placement follows the list's precedence: archived > pinned > custom group > ungr
 				stale = true;
 			}
 		}
-		if (stale) {
+		// Not once stopped, such as because the list went with its window's feature; a list that stays updates as it next shows
+		if (stale && !token.isCancellationRequested) {
 			view.sessionsControl.update();
 		}
 
@@ -315,7 +316,8 @@ Placement follows the list's precedence: archived > pinned > custom group > ungr
 			case 'createGroup': {
 				const name = readName(operation);
 				const parent = optionalString(operation, 'parent');
-				const sessions = optionalStringArray(operation, 'sessions');
+				// Before the group is created, so that a session that cannot join it leaves no empty group behind
+				const sessions = this.resolveSessions(list, optionalStringArray(operation, 'sessions') ?? []);
 				const key = optionalString(operation, 'key');
 				if (key !== undefined && keys.has(key)) {
 					throw new SessionsListToolInputError(`Key "${key}" already names a group created in this call.`);
@@ -325,8 +327,8 @@ Placement follows the list's precedence: archived > pinned > custom group > ungr
 				if (key !== undefined) {
 					keys.set(key, headerId);
 				}
-				if (sessions?.length) {
-					await list.moveSessionsTo(this.resolveSessions(list, sessions), headerId, undefined);
+				if (sessions.length) {
+					await list.moveSessionsTo(sessions, headerId, undefined);
 				}
 				return headerId;
 			}
@@ -494,7 +496,7 @@ Placement follows the list's precedence: archived > pinned > custom group > ungr
 			if (!session) {
 				throw new SessionsListToolInputError(`Session "${id}" does not exist. Use the session IDs that readSessionsList reports.`);
 			}
-			if (!list.isSessionInScope(session)) {
+			if (!list.isSessionInPickedScope(session)) {
 				throw new SessionsListToolInputError(`Session "${id}" is not in the Sessions list of this window, which shows other workspaces or environments. Use the session IDs that readSessionsList reports.`);
 			}
 			return session;
@@ -694,7 +696,8 @@ function toNodeOutput(node: SessionsListSnapshotNode, currentSessionId: string |
 /**
  * Registers the tools that read and organize the Sessions list. With `acquireProviders`, as in an editor window, which
  * releases its sessions providers while it shows no sessions, a tool holds them while it runs, and first waits for their
- * sessions: an agent can use it from a chat editor while the Chat view is hidden.
+ * sessions: an agent can use it from a chat editor while the Chat view is hidden. Disposing this stops the tools that run,
+ * as the list they act on can go with it.
  */
 export class SessionsListTools extends Disposable {
 
@@ -709,21 +712,25 @@ export class SessionsListTools extends Disposable {
 		for (const tool of [instantiationService.createInstance(ReadSessionsListTool), instantiationService.createInstance(OrganizeSessionsListTool)]) {
 			this._register(toolsService.registerTool(tool.getToolData(), {
 				prepareToolInvocation: (context, token) => tool.prepareToolInvocation(context, token),
-				invoke: (invocation, countTokens, progress, token) => this.withProviders(token, () => tool.invoke(invocation, countTokens, progress, token)),
+				invoke: (invocation, countTokens, progress, token) => this.withProviders(token, token => tool.invoke(invocation, countTokens, progress, token)),
 			}));
 		}
 	}
 
-	private async withProviders<T>(token: CancellationToken, run: () => Promise<T>): Promise<T> {
+	private async withProviders<T>(requestToken: CancellationToken, run: (token: CancellationToken) => Promise<T>): Promise<T> {
+		const cancellation = new CancellationTokenSource(requestToken);
+		const running = this._register(toDisposable(() => cancellation.dispose(true)));
+		const token = cancellation.token;
 		const hold = this.configurationService.getValue<boolean>(SESSIONS_LIST_AGENT_TOOLS_SETTING) === true ? this.acquireProviders?.() : undefined;
 		try {
 			if (hold) {
 				const listed = Promise.allSettled(this.sessionsProvidersService.getProviders().map(provider => provider.whenSessionsListed?.()));
 				await raceCancellationError(raceTimeout(listed, SESSIONS_LISTED_TIMEOUT), token);
 			}
-			return await run();
+			return await run(token);
 		} finally {
 			hold?.dispose();
+			this._store.delete(running);
 		}
 	}
 }
