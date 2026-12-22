@@ -87,8 +87,8 @@ export class KeyboardLayoutService extends Disposable implements IKeyboardLayout
 		if (!(keyboardEvent instanceof StandardKeyboardEvent)) {
 			return false;
 		}
-		const { code, key, ctrlKey, shiftKey, isComposing } = keyboardEvent.browserEvent;
-		return this._nativeKeyboardLayoutService.validateKeyPress({ code, key, ctrlKey, shiftKey, altGraphKey: keyboardEvent.altGraphKey, isComposing });
+		const { code, key, isComposing } = keyboardEvent.browserEvent;
+		return this._nativeKeyboardLayoutService.validateKeyPress({ code, key, altGraphKey: keyboardEvent.altGraphKey, isComposing });
 	}
 }
 

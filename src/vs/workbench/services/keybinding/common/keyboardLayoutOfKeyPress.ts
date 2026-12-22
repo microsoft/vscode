@@ -14,8 +14,6 @@ export interface IKeyPress {
 	readonly code: string;
 	/** The character the key produced, or the name of a key that produces none, such as `Enter` or `Dead`. */
 	readonly key: string;
-	readonly ctrlKey: boolean;
-	readonly shiftKey: boolean;
 	readonly altGraphKey: boolean;
 	readonly isComposing: boolean;
 }
@@ -25,35 +23,17 @@ export interface IKeyPress {
  * Check both unshifted and shifted values to account for Caps Lock, but not AltGr values without AltGr.
  */
 export function findKeyboardLayoutOfKeyPress(current: ILinuxKeyboardMapping, layouts: readonly IKeyboardLayoutData[], keyPress: IKeyPress): IKeyboardLayoutData | undefined {
-	if (keyPress.isComposing || keyPress.altGraphKey) {
+	if (keyPress.isComposing || keyPress.altGraphKey || [...keyPress.key].length !== 1) {
+		// An IME, a dead key or a key without a character.
 		return undefined;
 	}
 	const currentKey = current[keyPress.code];
-	if (!currentKey) {
-		return undefined;
-	}
-
-	// XKB converts Ctrl+` to NUL, which Chromium reports as Unidentified.
-	const ctrlBackquote = keyPress.key === 'Unidentified' && keyPress.code === 'Backquote' && keyPress.ctrlKey && !keyPress.shiftKey;
-	if (ctrlBackquote) {
-		// Non-ASCII keys can fall back to another layout under Ctrl. Space, @ and 2 can also produce NUL.
-		if (layouts.some(layout => {
-			const value = layout.keyboardMapping[keyPress.code]?.value;
-			return !value || !/^[!-~]$/.test(value) || value === '@' || value === '2';
-		})) {
-			return undefined;
-		}
-	} else if ([...keyPress.key].length !== 1) {
-		return undefined;
-	}
-
-	const character = ctrlBackquote ? '`' : keyPress.key;
-	if (currentKey.value === character || currentKey.withShift === character || currentKey.withLevel5 === character) {
+	if (!currentKey || currentKey.value === keyPress.key || currentKey.withShift === keyPress.key || currentKey.withLevel5 === keyPress.key) {
 		return undefined;
 	}
 	const candidates = layouts.filter(layout => {
 		const key = (layout.keyboardMapping as ILinuxKeyboardMapping)[keyPress.code];
-		return key && (key.value === character || (!ctrlBackquote && key.withShift === character));
+		return key && (key.value === keyPress.key || key.withShift === keyPress.key);
 	});
 	if (candidates.length === 0 || candidates.some(candidate => !macLinuxKeyboardMappingEquals(candidate.keyboardMapping as ILinuxKeyboardMapping, candidates[0].keyboardMapping as ILinuxKeyboardMapping))) {
 		return undefined;

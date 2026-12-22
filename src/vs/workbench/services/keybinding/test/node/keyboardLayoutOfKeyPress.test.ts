@@ -21,25 +21,19 @@ suite('findKeyboardLayoutOfKeyPress', () => {
 			keyboardMapping
 		});
 		const find = (current: ILinuxKeyboardMapping, layouts: IKeyboardLayoutData[], code: string, key: string, options?: Partial<IKeyPress>) => {
-			const found = findKeyboardLayoutOfKeyPress(current, layouts, { code, key, ctrlKey: false, shiftKey: false, altGraphKey: false, isComposing: false, ...options });
+			const found = findKeyboardLayoutOfKeyPress(current, layouts, { code, key, altGraphKey: false, isComposing: false, ...options });
 			return (found?.keyboardLayoutInfo as ILinuxKeyboardLayoutInfo | undefined)?.layout ?? 'keep';
 		};
 		const usRu = [layout('us', us), layout('ru', ru)];
 		const ua: ILinuxKeyboardMapping = {
-			Slash: { value: '.', withShift: ',', withAltGr: '/', withShiftAltGr: '…' },
-			Backquote: { value: '\'', withShift: 'ʼ', withAltGr: '\u0301', withShiftAltGr: '~' }
+			Slash: { value: '.', withShift: ',', withAltGr: '/', withShiftAltGr: '…' }
 		};
 		const usUa = [layout('us', us), layout('ua', ua)];
 
 		assert.deepStrictEqual({
-			'ua, Ctrl+/ without AltGr': find(ua, usUa, 'Slash', '/', { ctrlKey: true }),
+			'ua, Slash types / without AltGr': find(ua, usUa, 'Slash', '/'),
 			'ua, AltGr+Slash': find(ua, usUa, 'Slash', '/', { altGraphKey: true }),
 			'Slash can also come from Level5': find({ Slash: { ...ua.Slash, withLevel5: '/' } }, usUa, 'Slash', '/'),
-			'ua, Ctrl+Backquote produces NUL': find(ua, usUa, 'Backquote', 'Unidentified', { ctrlKey: true }),
-			'ua, Ctrl+Backquote with another possible NUL': find(ua, [...usUa, layout('other', { Backquote: { ...us.Backquote, value: '@' } })], 'Backquote', 'Unidentified', { ctrlKey: true }),
-			'ua, unidentified Backquote without Ctrl': find(ua, usUa, 'Backquote', 'Unidentified'),
-			'ua, Ctrl+Shift+Backquote': find(ua, usUa, 'Backquote', 'Unidentified', { ctrlKey: true, shiftKey: true }),
-			'ru, Ctrl+Backquote can fall back to US': find(ru, usRu, 'Backquote', 'Unidentified', { ctrlKey: true }),
 			'ru, Slash types /': find(ru, usRu, 'Slash', '/'),
 			'ru, Slash types .': find(ru, usRu, 'Slash', '.'),
 			'ru, KeyA types a': find(ru, usRu, 'KeyA', 'a'),
@@ -55,14 +49,9 @@ suite('findKeyboardLayoutOfKeyPress', () => {
 			'ru, us and uk, Digit3 types £': find(ru, [layout('us', us), layout('uk', uk)], 'Digit3', '£'),
 			'ru, us twice, KeyA types a': find(ru, [layout('us', us), layout('us', us)], 'KeyA', 'a'),
 		}, {
-			'ua, Ctrl+/ without AltGr': 'us',
+			'ua, Slash types / without AltGr': 'us',
 			'ua, AltGr+Slash': 'keep',
 			'Slash can also come from Level5': 'keep',
-			'ua, Ctrl+Backquote produces NUL': 'us',
-			'ua, Ctrl+Backquote with another possible NUL': 'keep',
-			'ua, unidentified Backquote without Ctrl': 'keep',
-			'ua, Ctrl+Shift+Backquote': 'keep',
-			'ru, Ctrl+Backquote can fall back to US': 'keep',
 			'ru, Slash types /': 'us',
 			'ru, Slash types .': 'keep',
 			'ru, KeyA types a': 'us',
