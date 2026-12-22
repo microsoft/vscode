@@ -64,8 +64,8 @@ export class FileDialogService extends AbstractFileDialogService implements IFil
 		};
 	}
 
-	private shouldUseSimplified(schema: string): { useSimplified: boolean; isSetting: boolean } {
-		const setting = (this.configurationService.getValue('files.simpleDialog.enable') === true);
+	private shouldUseSimplified(schema: string, preferNative = false): { useSimplified: boolean; isSetting: boolean } {
+		const setting = !preferNative && this.configurationService.getValue('files.simpleDialog.enable') === true;
 		const newWindowSetting = (this.configurationService.getValue('window.openFilesInNewWindow') === 'on');
 		return {
 			// - Only real files can be shown in the native file picker
@@ -166,6 +166,7 @@ export class FileDialogService extends AbstractFileDialogService implements IFil
 			return this.showSaveDialogSimplified(schema, options);
 		}
 
+		options.defaultUri ??= await this.defaultFilePath(schema);
 		const result = await this.nativeHostService.showSaveDialog(this.toNativeSaveDialogOptions(options));
 		if (result && !result.canceled && result.filePath) {
 			return URI.file(result.filePath);
@@ -176,9 +177,13 @@ export class FileDialogService extends AbstractFileDialogService implements IFil
 
 	async showOpenDialog(options: IOpenDialogOptions): Promise<URI[] | undefined> {
 		const schema = this.getFileSystemSchema(options);
-		if (this.shouldUseSimplified(schema).useSimplified) {
+		if (this.shouldUseSimplified(schema, options.preferNative).useSimplified) {
 			return this.showOpenDialogSimplified(schema, options);
 		}
+
+		options.defaultUri ??= options.canSelectFolders && !options.canSelectFiles
+			? await this.defaultFolderPath(schema)
+			: await this.defaultFilePath(schema);
 
 		const newOptions: OpenDialogOptions & { properties: string[] } & INativeHostOptions = {
 			title: options.title,

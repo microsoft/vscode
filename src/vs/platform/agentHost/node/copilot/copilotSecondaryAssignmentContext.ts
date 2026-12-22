@@ -3,13 +3,10 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import type { GitHubTelemetryNotification } from '@github/copilot-sdk';
+import type { GitHubTelemetryNotification } from '@microsoft/copilot-sdk';
 import { isValidAssignmentContext } from '../../../telemetry/common/assignmentContext.js';
 import { ITelemetryService } from '../../../telemetry/common/telemetry.js';
-
-const SECONDARY_ASSIGNMENT_CONTEXT_PROPERTY = 'secondary.assignmentcontext';
-
-// __GDPR__COMMON__ "secondary.assignmentcontext" : { "classification": "SystemMetaData", "purpose": "FeatureInsight", "comment": "Secondary experiment assignment context assigned by CAPI during Copilot model calls." }
+import { SECONDARY_ASSIGNMENT_CONTEXT_PROPERTY } from '../../common/meta/agentHostSecondaryAssignmentContextMeta.js';
 
 export class CopilotSecondaryAssignmentContext {
 

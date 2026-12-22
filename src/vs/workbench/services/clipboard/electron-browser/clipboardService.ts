@@ -5,7 +5,7 @@
 
 import { IClipboardService } from '../../../../platform/clipboard/common/clipboardService.js';
 import { URI } from '../../../../base/common/uri.js';
-import { isMacintosh } from '../../../../base/common/platform.js';
+import { isLinux, isMacintosh } from '../../../../base/common/platform.js';
 import { InstantiationType, registerSingleton } from '../../../../platform/instantiation/common/extensions.js';
 import { INativeHostService } from '../../../../platform/native/common/native.js';
 import { VSBuffer } from '../../../../base/common/buffer.js';
@@ -29,6 +29,10 @@ export class NativeClipboardService implements IClipboardService {
 
 	async readImage(): Promise<Uint8Array> {
 		return this.nativeHostService.readImage();
+	}
+
+	async writeImage(data: Uint8Array | Promise<Uint8Array>): Promise<void> {
+		return this.nativeHostService.writeImage(VSBuffer.wrap(await data));
 	}
 
 	async writeText(text: string, type?: 'selection' | 'clipboard'): Promise<void> {
@@ -67,6 +71,11 @@ export class NativeClipboardService implements IClipboardService {
 
 	async hasResources(): Promise<boolean> {
 		return this.nativeHostService.hasClipboard(NativeClipboardService.FILE_FORMAT);
+	}
+
+	async hasNativeFiles(): Promise<boolean> {
+		// A URI list alone can also be a link copied from a browser.
+		return isLinux && this.nativeHostService.hasClipboard('x-special/gnome-copied-files');
 	}
 
 	private resourcesToBuffer(resources: URI[]): VSBuffer {

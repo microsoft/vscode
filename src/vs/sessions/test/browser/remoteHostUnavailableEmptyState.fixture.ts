@@ -3,9 +3,10 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { ComponentFixtureContext, defineComponentFixture, defineThemedFixtureGroup } from '../../../workbench/test/browser/componentFixtures/fixtureUtils.js';
-import { type IRemoteHostUnavailableEmptyStateContent, RemoteHostUnavailableEmptyState } from '../../browser/parts/remoteHostUnavailableEmptyState.js';
-import { AGENTS_CENTERED_CONTENT_MAX_WIDTH } from '../../common/layoutConstants.js';
+import { Codicon } from '../../../base/common/codicons.js';
+import { ComponentFixtureContext, createEditorServices, defineComponentFixture, defineThemedFixtureGroup } from '../../../workbench/test/browser/componentFixtures/fixtureUtils.js';
+import { type IRemoteHostUnavailableEmptyStateContent, RemoteHostUnavailableEmptyState } from '../../../workbench/contrib/sessions/browser/parts/remoteHostUnavailableEmptyState.js';
+import { AGENTS_CENTERED_CONTENT_MAX_WIDTH } from '../../../workbench/contrib/sessions/common/layoutConstants.js';
 
 export default defineThemedFixtureGroup({ path: 'sessions/remoteHostUnavailable/' }, {
 	HostNotRunning: defineComponentFixture({
@@ -28,6 +29,17 @@ export default defineThemedFixtureGroup({ path: 'sessions/remoteHostUnavailable/
 		}),
 	}),
 
+	// A Dev Container that stopped after inactivity, rather than one that cannot be reached.
+	DevContainerStopped: defineComponentFixture({
+		labels: { kind: 'screenshot' },
+		render: context => renderUnavailableState(context, {
+			icon: Codicon.debugPause,
+			title: 'vscode-remote-try-node [Dev Container] Stopped',
+			description: 'Stopped after 15 minutes of inactivity. Start it to continue.',
+			action: { label: 'Start vscode-remote-try-node [Dev Container]', run: () => { } },
+		}),
+	}),
+
 	HostDisconnected: defineComponentFixture({
 		labels: { kind: 'screenshot' },
 		render: context => renderUnavailableState(context, {
@@ -42,6 +54,16 @@ export default defineThemedFixtureGroup({ path: 'sessions/remoteHostUnavailable/
 			title: 'Connecting to WSL: Ubuntu',
 			description: 'Starting WSL: Ubuntu.',
 			progress: 'Downloading server (80%)',
+		}),
+	}),
+
+	DevContainerConnecting: defineComponentFixture({
+		labels: { kind: 'screenshot' },
+		render: context => renderUnavailableState(context, {
+			title: 'Connecting to project Dev Container',
+			description: 'Starting project Dev Container.',
+			progress: 'Waiting for agent host connection...',
+			detail: { label: 'Show Log', run: () => { } },
 		}),
 	}),
 
@@ -63,14 +85,15 @@ export default defineThemedFixtureGroup({ path: 'sessions/remoteHostUnavailable/
 	}),
 });
 
-function renderUnavailableState({ container, disposableStore }: ComponentFixtureContext, content: IRemoteHostUnavailableEmptyStateContent): void {
+function renderUnavailableState({ container, disposableStore, theme }: ComponentFixtureContext, content: IRemoteHostUnavailableEmptyStateContent): void {
 	container.style.position = 'relative';
 	container.style.width = `${AGENTS_CENTERED_CONTENT_MAX_WIDTH}px`;
 	container.style.setProperty('--session-view-centered-content-max-width', container.style.width);
 	container.style.height = 'calc(var(--vscode-spacing-size400) * 6)';
 	container.style.backgroundColor = 'var(--vscode-editorWidget-background)';
 
-	const state = disposableStore.add(new RemoteHostUnavailableEmptyState());
+	const instantiationService = createEditorServices(disposableStore, { colorTheme: theme });
+	const state = disposableStore.add(instantiationService.createInstance(RemoteHostUnavailableEmptyState));
 	state.setContent(content);
 	container.appendChild(state.domNode);
 }

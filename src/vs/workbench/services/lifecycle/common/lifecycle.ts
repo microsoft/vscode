@@ -26,6 +26,11 @@ export interface BeforeShutdownEvent {
 	readonly reason: ShutdownReason;
 
 	/**
+	 * Whether the application starts again right after quitting, e.g. to install an update or to relaunch.
+	 */
+	readonly willRestart?: boolean;
+
+	/**
 	 * Allows to veto the shutdown. The veto can be a long running operation but it
 	 * will block the application from closing.
 	 *
