@@ -63,6 +63,8 @@ interface IModelRouterInput {
 	/** Whether a chat can move to another route after its first message. */
 	readonly switching: ModelRouterSwitching;
 	readonly routes: readonly IModelRouterRouteInput[];
+	/** The index of the route a chat runs on when none clearly fits. The first when left out. */
+	readonly fallback?: number;
 }
 
 interface IModelRouterRouteInput {
@@ -94,16 +96,16 @@ export function isModelRouterListed(languageModelsService: Pick<ILanguageModelsS
 }
 
 /**
- * The model a chat about changing the router of `file` starts on: the model of the router's first route, which
- * is the one the router falls back to. A chat on the router itself would be routed by the router it is asked to
- * change. None when the router is not listed, or its agent does not say which model its first route runs on.
+ * The model a chat about changing the router of `file` starts on: the model of the route the router falls back
+ * to. A chat on the router itself would be routed by the router it is asked to change. None when the router is
+ * not listed, or its agent does not say which model that route runs on.
  */
 export function getModelRouterTuningModel(languageModelsService: Pick<ILanguageModelsService, 'getLanguageModelIds' | 'lookupLanguageModel'>, file: URI): string | undefined {
 	const identifiers = languageModelsService.getLanguageModelIds();
 	const router = identifiers
 		.map(identifier => languageModelsService.lookupLanguageModel(identifier))
 		.find((metadata): metadata is ILanguageModelChatMetadata => isListedModelRouter(metadata) && !!metadata.detailsResource && isEqual(URI.revive(metadata.detailsResource), file));
-	const modelId = router?.modelRouterRoutes?.at(0)?.modelId;
+	const modelId = (router?.modelRouterRoutes?.find(route => route.fallback) ?? router?.modelRouterRoutes?.at(0))?.modelId;
 	if (!router || modelId === undefined) {
 		return undefined;
 	}
@@ -154,7 +156,7 @@ export class ModelRoutersViewModel extends Disposable {
 		}));
 	}
 
-	/** The model a chat about changing `item` starts on, if its agent says which model its first route runs on. */
+	/** The model a chat about changing `item` starts on, if its agent says which model its fallback route runs on. */
 	getTuningModel(item: IModelRouterItem): string | undefined {
 		return item.file ? getModelRouterTuningModel(this.languageModelsService, item.file) : undefined;
 	}
@@ -353,6 +355,15 @@ export class ModelRoutersViewModel extends Disposable {
 			throw new Error(missing);
 		}
 		const displayName = input.name.trim();
+		const routes = input.routes.map(route => ({
+			...(modelRouterNameFromDisplayName(route.name) ? { name: modelRouterNameFromDisplayName(route.name) } : {}),
+			models: route.models,
+			...(route.effort ? { effort: route.effort } : {}),
+			...(route.contextSize ? { contextSize: route.contextSize } : {}),
+			when: route.when.trim(),
+			...(route.guidance.trim() ? { mainAgentGuidance: route.guidance.trim() } : {}),
+			...(route.from !== undefined ? { from: route.from } : {}),
+		}));
 		const draft = {
 			...(read ? { effort: read.router.effort, contextSize: read.router.contextSize, guidance: read.router.guidance } : {}),
 			switching: input.switching,
@@ -361,15 +372,9 @@ export class ModelRoutersViewModel extends Disposable {
 			// A display name the file gives is kept, even one that is the router's name.
 			...(displayName !== name || read?.router.displayName === displayName ? { displayName } : {}),
 			description: input.description.trim(),
-			routes: input.routes.map(route => ({
-				...(modelRouterNameFromDisplayName(route.name) ? { name: modelRouterNameFromDisplayName(route.name) } : {}),
-				models: route.models,
-				...(route.effort ? { effort: route.effort } : {}),
-				...(route.contextSize ? { contextSize: route.contextSize } : {}),
-				when: route.when.trim(),
-				...(route.guidance.trim() ? { mainAgentGuidance: route.guidance.trim() } : {}),
-				...(route.from !== undefined ? { from: route.from } : {}),
-			})),
+			// The first route is the fallback of a file that names none.
+			...(input.fallback ? { fallback: input.fallback } : {}),
+			routes,
 		};
 		const content = read ? editModelRouter(read.content, basename(file), draft) : writeModelRouter(draft);
 		const problem = parseModelRouter(content, basename(file)).diagnostics.find(diagnostic => diagnostic.severity === ModelRouterDiagnosticSeverity.Error);

@@ -217,7 +217,7 @@ suite('ModelRoutersWidget', () => {
 			search: false,
 			all: [
 				'Daily Driver. Opus for features, Haiku for the rest.',
-				'feature (default). Opus \u00b7 High \u00b7 Building a feature.',
+				'feature (fallback). Opus \u00b7 High \u00b7 Building a feature.',
 				'Haiku. Quick questions.',
 				'broken. Broken on purpose. broken.model-router.yaml has errors: Add `version: 1`.',
 			],
@@ -263,7 +263,7 @@ suite('ModelRoutersWidget', () => {
 		for (const name of ['Review', 'Writing']) {
 			listModels(model(`model-router:${name.toLowerCase()}`, name, { tooltip: `${name}.`, modelRouterRoutes: [] }));
 		}
-		const dailyDriver = ['Daily Driver. Opus for features, Haiku for the rest.', 'feature (default). Opus \u00b7 High \u00b7 Building a feature.', 'Haiku. Quick questions.'];
+		const dailyDriver = ['Daily Driver. Opus for features, Haiku for the rest.', 'feature (fallback). Opus \u00b7 High \u00b7 Building a feature.', 'Haiku. Quick questions.'];
 		const searches = {
 			offered: isShown('.model-routers-search-container'),
 			spaced: search('daily driver'),
@@ -311,7 +311,7 @@ suite('ModelRoutersWidget', () => {
 				{ name: 'broken', count: '', buttons: ['Edit broken...', 'More Ways to Edit broken'] },
 			],
 			routes: [
-				['feature', 'Default', 'Building a feature.', 'Opus', 'High'],
+				['feature', 'Fallback', 'Building a feature.', 'Opus', 'High'],
 				['Haiku', '', 'Quick questions.', '', ''],
 			],
 			menus: [['Edit with AI...'], ['Edit with AI...', 'Fix with AI']],
@@ -618,7 +618,7 @@ suite('ModelRoutersWidget', () => {
 		}, {
 			matched: 'In daily.model-router.yaml, "fix the flaky test" went to the quick route. On its own, the message matched: quick 80%, bug-fix 12%.',
 			matchedAlone: 'In daily.model-router.yaml, "fix the flaky test" went to the quick route.',
-			usedFirst: 'In daily.model-router.yaml, "fix the flaky test" matched no route clearly, so it ran on quick, the first route. On its own, the message matched: bug-fix 35%, quick 30%.',
+			usedFirst: 'In daily.model-router.yaml, "fix the flaky test" matched no route clearly, so it ran on quick, the fallback route. On its own, the message matched: bug-fix 35%, quick 30%.',
 			stayedUnclear: 'In daily.model-router.yaml, "fix the flaky test" matched no route clearly, so the chat stayed on the quick route.',
 			continues: 'In daily.model-router.yaml, "fix the flaky test" stayed on the quick route because it continues earlier work, which no route\'s wording decides. On its own, the message matched: quick 90%, write 10%.',
 			wentBack: 'In daily.model-router.yaml, "fix the flaky test" went back to the quick route because it continues earlier work there, which no route\'s wording decides.',
@@ -645,7 +645,7 @@ suite('ModelRoutersWidget', () => {
 		}, { own: true, ownAndElsewhere: true, onlyElsewhere: false, anotherFile: false, notARouter: false });
 	});
 
-	test('a chat about changing a router starts on the model of its first route, among its own agent\'s models', () => {
+	test('a chat about changing a router starts on the model of its fallback route, among its own agent\'s models', () => {
 		const file = URI.file('/home/.agents/model-routers/daily-driver.model-router.yaml');
 		const router = (routes: ILanguageModelChatMetadata['modelRouterRoutes']) => model('model-router:daily-driver', 'Daily Driver', { detailsResource: file, modelRouterRoutes: routes });
 		// Another agent host has a model of the same id, which is not this window's own agent's.
@@ -656,11 +656,48 @@ suite('ModelRoutersWidget', () => {
 		};
 		assert.deepStrictEqual({
 			firstRoute: tuningModel(elsewhere, models.get('haiku')!, models.get('opus')!, router([{ model: 'Opus', modelId: 'claude-opus' }, { model: 'Haiku', modelId: 'claude-haiku' }])),
+			markedRoute: tuningModel(models.get('haiku')!, models.get('opus')!, router([{ model: 'Opus', modelId: 'claude-opus' }, { model: 'Haiku', modelId: 'claude-haiku', fallback: true }])),
 			// A host that does not say which model a route runs on, and a model that is gone, leave the chat on its default.
 			noModelId: tuningModel(models.get('opus')!, router([{ model: 'Opus' }])),
 			modelGone: tuningModel(models.get('haiku')!, router([{ model: 'Opus', modelId: 'claude-opus' }])),
 			noRouter: tuningModel(models.get('opus')!),
-		}, { firstRoute: `${harnessId}:claude-opus`, noModelId: undefined, modelGone: undefined, noRouter: undefined });
+		}, { firstRoute: `${harnessId}:claude-opus`, markedRoute: `${harnessId}:claude-haiku`, noModelId: undefined, modelGone: undefined, noRouter: undefined });
+	});
+
+	test('the form\'s Fallback picks the route used when none clearly fits, and the file names it unless it is the first', async () => {
+		const { container, fileService, button, type, start } = createWidget();
+		start('Start Blank').click();
+		const choices = () => [...container.querySelectorAll<HTMLElement>('.model-router-form-fallback .monaco-button')];
+		const fallback = () => ({
+			// The route that is chosen is starred.
+			offered: choices().map(choice => `${choice.textContent}${choice.classList.contains('active') ? ' *' : ''}`),
+			shown: container.querySelector<HTMLElement>('.model-router-form-fallback')!.parentElement!.style.display !== 'none',
+			// Which routes say that they are the fallback.
+			marked: [...container.querySelectorAll<HTMLElement>('.model-router-form-route-note')].map(note => note.style.display !== 'none'),
+		});
+		const opened = fallback();
+		type('Route 2 name', 'Quick');
+		choices()[1].click();
+		const named = fallback();
+		// Without the route, the first is the fallback again, and one route has no other to fall back from.
+		container.querySelector<HTMLElement>('[aria-label="Remove Route 2"]')!.click();
+		const removed = fallback();
+		button('Add Route').click();
+		type('Route 2 name', 'Quick');
+		choices()[1].click();
+		type('Router name', 'Work Day');
+		type('Router description', 'Opus for features, Haiku for the rest.');
+		type('When to use route 1', 'Building a feature.');
+		type('When to use route 2', 'Quick questions.');
+		const written = Event.toPromise(fileService.onDidRunOperation);
+		button('Create').click();
+		await written;
+		assert.deepStrictEqual({ opened, named, removed, content: (await fileService.readFile(URI.file('/.agents/model-routers/work-day.model-router.yaml'))).value.toString() }, {
+			opened: { offered: ['Route 1 *', 'Route 2'], shown: true, marked: [true, false] },
+			named: { offered: ['Route 1', 'Quick *'], shown: true, marked: [false, true] },
+			removed: { offered: ['Route 1 *'], shown: false, marked: [false] },
+			content: 'version: 1\ndisplay-name: Work Day\ndescription: Opus for features, Haiku for the rest.\nfallback: quick\nroutes:\n  - model: claude-opus\n    when: Building a feature.\n  - name: quick\n    model: claude-haiku\n    when: Quick questions.\n',
+		});
 	});
 
 	test('a form follows the agent\'s models as they are listed, without taking the focus from the field being typed in', () => {

@@ -120,7 +120,7 @@ export interface IModelRouterPicker {
 
 // ---- Routing policy ------------------------------------------------------------
 
-/** Below this a first-turn pick is treated as "no route fits", and the chat starts on the router's first model. */
+/** Below this a first-turn pick is treated as "no route fits", and the chat starts on the router's fallback route. */
 const MIN_PICK_CONFIDENCE = 0.4;
 const ACKNOWLEDGEMENT = 'ok(?:ay)?|yes|yep|sure|cool|thanks?(?: you)?';
 const NUDGE = 'continue|proceed|next|go ahead|go on|keep going|carry on|do it|do that|try now|try again|retry|confirm(?:ed)?';
@@ -233,7 +233,7 @@ export interface IModelRouterRouteRequest {
 	readonly models: readonly IAgentModelInfo[];
 	readonly previousTurns: readonly Turn[];
 	readonly situation?: IModelRouterSituation;
-	/** Asks the decision model; without one, a first turn uses the router's first route. */
+	/** Asks the decision model; without one, a first turn uses the router's fallback route. */
 	readonly picker: IModelRouterPicker | undefined;
 }
 
@@ -249,6 +249,8 @@ interface IRouteContext {
 	 */
 	readonly routerKey: string;
 	readonly routes: readonly IResolvedModelRoute[];
+	/** The route a chat with nothing to go by runs on. */
+	readonly fallback: IResolvedModelRoute;
 	readonly candidates: readonly IModelRouterCandidate[];
 	readonly situation: readonly string[] | undefined;
 	/** The chat already runs on a long context window, which a later turn must not take away. */
@@ -280,8 +282,8 @@ export class CopilotModelRouter {
 			};
 		}
 		const router = file.router;
-		const { routes } = resolveModelRouter(router, request.models);
-		if (routes.length === 0) {
+		const { routes, fallback } = resolveModelRouter(router, request.models);
+		if (!fallback) {
 			// A turn that selected a registered model source's model never runs on another model, and a registered router is one.
 			if (file.modelSourceId !== undefined) {
 				throw new AgentModelSourceUnavailableError(localize('modelRouter.sourceNoModels', "None of the models in the model router {0} are available on this agent host. Choose another model.", modelRouterLabel(router)));
@@ -291,7 +293,7 @@ export class CopilotModelRouter {
 		const last = lastSelectionOf(request.previousTurns);
 		const situation = describeModelRouterSituation(modelRouterSituationFor(router, request.situation));
 		const context: IRouteContext = {
-			request, router, routerKey, routes,
+			request, router, routerKey, routes, fallback,
 			candidates: routes.map(route => {
 				const facts = describeModelRouterModel(route.model);
 				return { id: routeKey(route), name: route.model.name, when: route.route.when, ...(facts ? { facts } : {}) };
@@ -322,8 +324,7 @@ export class CopilotModelRouter {
 
 	/** Picks a model for a chat with none to keep: its first turn, or one whose model is no longer in the router. */
 	private async _routeFresh(context: IRouteContext, previousId: string | undefined): Promise<IAgentTurnModelResolution> {
-		const { request, routes, router } = context;
-		const fallback = routes[0];
+		const { request, routes, router, fallback } = context;
 		const switchedFrom = (route: IResolvedModelRoute) => previousId && previousId !== route.model.id ? { switchedFrom: previousId } : {};
 		if (routes.length === 1) {
 			return decision(context, fallback, { ...switchedFrom(fallback), ...preferenceOf(fallback) }, [], this._effortFor(context, fallback, undefined));
@@ -586,8 +587,8 @@ function preferenceOf(route: IResolvedModelRoute): Partial<IModelRoutedInfo> {
 
 function describeFailure(router: IModelRouter, error: unknown, model: string): string {
 	return error instanceof ModelRouterPickerError && error.failure === ModelRouterPickerFailure.NoDecisionModel
-		? localize('modelRouter.noDecisionModel', "The model router {0} used {1}, its first model, because your account can't use the decision model that routes chats.", modelRouterLabel(router), model)
-		: localize('modelRouter.unavailable', "The model router {0} used {1}, its first model, because routing was unavailable.", modelRouterLabel(router), model);
+		? localize('modelRouter.noDecisionModel', "The model router {0} used {1}, its fallback, because your account can't use the decision model that routes chats.", modelRouterLabel(router), model)
+		: localize('modelRouter.unavailable', "The model router {0} used {1}, its fallback, because routing was unavailable.", modelRouterLabel(router), model);
 }
 
 /** The text of a turn's final assistant message: its last markdown part. */
