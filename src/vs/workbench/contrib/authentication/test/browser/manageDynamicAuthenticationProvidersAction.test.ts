@@ -7,7 +7,7 @@ import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { IDialogService } from '../../../../../platform/dialogs/common/dialogs.js';
 import { TestInstantiationService } from '../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
-import { IQuickInputService, IQuickPickItem } from '../../../../../platform/quickinput/common/quickInput.js';
+import { IPickOptions, IQuickInputService, IQuickPickItem } from '../../../../../platform/quickinput/common/quickInput.js';
 import { IAuthenticationService } from '../../../../services/authentication/common/authentication.js';
 import { DynamicAuthenticationProviderInfo, IDynamicAuthenticationProviderStorageService } from '../../../../services/authentication/common/dynamicAuthenticationProviderStorage.js';
 import { RemoveDynamicAuthenticationProvidersAction } from '../../browser/actions/manageDynamicAuthenticationProvidersAction.js';
@@ -32,6 +32,7 @@ suite('RemoveDynamicAuthenticationProvidersAction', () => {
 
 	async function runWithSelection(selectedIndices: number[]) {
 		let pickedItems: { label: string; description: string | undefined; detail: string | undefined }[] = [];
+		let matchesOn: { description: boolean | undefined; detail: boolean | undefined } | undefined;
 		let confirmMessage: string | undefined;
 		const removed: string[] = [];
 		const instantiationService = disposables.add(new TestInstantiationService());
@@ -42,7 +43,8 @@ suite('RemoveDynamicAuthenticationProvidersAction', () => {
 		instantiationService.stub(IAuthenticationService, {
 			isAuthenticationProviderRegistered: () => false,
 		});
-		instantiationService.stub(IQuickInputService, {}, 'pick', async (items: IQuickPickItem[]) => {
+		instantiationService.stub(IQuickInputService, {}, 'pick', async (items: IQuickPickItem[], options: IPickOptions<IQuickPickItem>) => {
+			matchesOn = { description: options.matchOnDescription, detail: options.matchOnDetail };
 			pickedItems = items.map(item => ({ label: item.label, description: item.description, detail: item.detail }));
 			return selectedIndices.map(index => items[index]);
 		});
@@ -53,7 +55,7 @@ suite('RemoveDynamicAuthenticationProvidersAction', () => {
 			},
 		});
 		await instantiationService.invokeFunction(accessor => new RemoveDynamicAuthenticationProvidersAction().run(accessor));
-		return { pickedItems, confirmMessage, removed };
+		return { pickedItems, matchesOn, confirmMessage, removed };
 	}
 
 	test('distinguishes providers sharing an authorization server in the picker and confirmation', async () => {
@@ -76,11 +78,13 @@ suite('RemoveDynamicAuthenticationProvidersAction', () => {
 		}, {
 			single: {
 				pickedItems: expectedItems,
+				matchesOn: { description: true, detail: true },
 				confirmMessage: 'Are you sure you want to remove the dynamic authentication provider "mcp-gateway.example (https://mcp-gateway.example/api/auth https://mcp-gateway.example/mcps/slack client:my%20client%2F1)"?',
 				removed: ['https://mcp-gateway.example/api/auth https://mcp-gateway.example/mcps/slack client:my%20client%2F1'],
 			},
 			multiple: {
 				pickedItems: expectedItems,
+				matchesOn: { description: true, detail: true },
 				confirmMessage: 'Are you sure you want to remove 2 dynamic authentication providers: mcp-gateway.example (https://mcp-gateway.example/api/auth https://mcp-gateway.example/mcps/github/pull_requests), mcp-gateway.example (https://mcp-gateway.example/api/auth https://mcp-gateway.example/mcps/slack client:my%20client%2F1)?',
 				removed: [
 					'https://mcp-gateway.example/api/auth https://mcp-gateway.example/mcps/github/pull_requests',
