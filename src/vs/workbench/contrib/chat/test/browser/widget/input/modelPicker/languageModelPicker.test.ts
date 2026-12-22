@@ -45,7 +45,7 @@ import { StateType } from '../../../../../../../../platform/update/common/update
 import { ChatEntitlement, IChatEntitlementService } from '../../../../../../../services/chat/common/chatEntitlementService.js';
 import { IEditorService } from '../../../../../../../services/editor/common/editorService.js';
 import { IResourceEditorInput } from '../../../../../../../../platform/editor/common/editor.js';
-import { ILanguageModelPickerContext, LanguageModelPicker, LanguageModelPickerSelectionSource } from '../../../../../browser/widget/input/modelPicker/languageModelPicker.js';
+import { ILanguageModelPickerContext, LanguageModelPicker } from '../../../../../browser/widget/input/modelPicker/languageModelPicker.js';
 import { IModelPickerOrganizationSupport } from '../../../../../browser/widget/input/modelPicker/modelPickerItemPrimitives.js';
 import { ILanguageModelChatMetadata, ILanguageModelChatMetadataAndIdentifier, ILanguageModelProviderDescriptor, ILanguageModelsService, IModelConfigurationAccess, IModelControlEntry, IModelsControlManifest } from '../../../../../common/languageModels.js';
 import { withoutFusionEffortLevel, type IModelConfigPropertySchema } from '../../../../../browser/widget/input/modelPicker/modelPickerModelConfig.js';
@@ -282,6 +282,7 @@ suite('LanguageModelPicker', () => {
 		const entitlementChanged = disposables.add(new Emitter<void>());
 		instantiationService.set(IChatEntitlementService, upcastPartial<IChatEntitlementService>({
 			get entitlement() { return entitlement; },
+			quotas: {},
 			onDidChangeEntitlement: entitlementChanged.event,
 		}));
 		instantiationService.set(ILanguageModelsService, upcastPartial<ILanguageModelsService>({
@@ -292,6 +293,8 @@ suite('LanguageModelPicker', () => {
 				upcastPartial<ILanguageModelProviderDescriptor>({ vendor: 'ollama', displayName: 'Ollama' }),
 			],
 			getLanguageModelGroups: () => [],
+			getModelConfiguration: () => undefined,
+			getModelConfigurationActions: () => [],
 			getModelsControlManifest: () => options.controlManifest ?? { free: {}, paid: {} },
 		}));
 		const changed = disposables.add(new Emitter<readonly string[]>());
@@ -309,7 +312,6 @@ suite('LanguageModelPicker', () => {
 			onDidChange: changed.event,
 		};
 		const selections: string[] = [];
-		const selectionSources: LanguageModelPickerSelectionSource[] = [];
 		const pins: string[] = [];
 		const unpins: string[] = [];
 		const configurationChanges: Parameters<ILanguageModelPickerContext['onConfigurationChanged']>[] = [];
@@ -326,10 +328,7 @@ suite('LanguageModelPicker', () => {
 			configurationAccess: access, isUBB: false, showManageModels: options.showManageModels ?? false, manageModelsDisabledReason: options.manageModelsDisabledReason, providerPlaceholders: options.providerPlaceholders ?? [],
 			unavailableContext: { show: !!options.showUnavailable, currentVSCodeVersion: '1.140.0', manageSettingsUrl: options.manageSettingsUrl, organizationSupport: options.organizationSupport, updateStateType: StateType.Idle },
 			onUnavailableLinkClick: () => { },
-			onSelect: (model, source) => {
-				selections.push(model.identifier);
-				selectionSources.push(source);
-			},
+			onSelect: model => selections.push(model.identifier),
 			onTogglePin: (id, pinned) => (pinned ? pins : unpins).push(id),
 			onManageModels: () => { },
 			onCreateModelRouter: options.onCreateModelRouter,
@@ -344,7 +343,7 @@ suite('LanguageModelPicker', () => {
 		const picker = disposables.add(instantiationService.createInstance(LanguageModelPicker));
 		picker.showChat(anchor, context, options.details, false, options.contextViewLayer);
 		return {
-			picker, popup, anchor, context, selections, selectionSources, pins, unpins, values, changed, configurationService, configurationChanges, contextKeyService, openedEditors,
+			picker, popup, anchor, context, selections, pins, unpins, values, changed, configurationService, configurationChanges, contextKeyService, openedEditors,
 			dismiss: () => contextView.hideContextView(),
 			setEntitlement: (value: ChatEntitlement) => {
 				entitlement = value;
@@ -2482,7 +2481,7 @@ suite('LanguageModelPicker', () => {
 		result.picker.refresh(available);
 		const chat = !!result.popup.querySelector('.chat-model-picker-unavailable');
 		result.picker.hide();
-		result.picker.showChat(result.anchor, { ...result.context, unavailableContext: undefined });
+		result.picker.show(result.anchor, { models: result.context.models, selectedModelId: result.context.selectedModelId, onSelect: result.context.onSelect });
 		result.picker.refresh(available);
 		assert.deepStrictEqual({ chat, form: !!result.popup.querySelector('.chat-model-picker-unavailable'), rows: listRows(result.popup).includes('Auto') }, { chat: true, form: false, rows: true });
 	});
@@ -2602,14 +2601,12 @@ suite('LanguageModelPicker', () => {
 			selected: selectedModels(result.popup),
 			after: element(result.popup, '[aria-label^="Auto Details"]').textContent,
 			selections: result.selections,
-			selectionSources: result.selectionSources,
 		}, {
 			before: ['HydraFusion'],
 			upgrade: true,
 			selected: ['Auto'],
 			after: 'Balance',
 			selections: [auto.identifier],
-			selectionSources: ['automatic'],
 		});
 	});
 

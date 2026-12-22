@@ -84,18 +84,13 @@ function isComparisonConfigurationValue(value: unknown): value is string | numbe
 	return value === null || typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean';
 }
 
-/** Who made a choice: the user, or the picker itself when the selected model stopped being available to them. */
-export type LanguageModelPickerSelectionSource = 'user' | 'automatic';
-
 /** What a host gives the picker: the available models, the selected one and where a choice goes. */
 export interface ILanguageModelPickerInput {
 	readonly models: readonly ILanguageModelChatMetadataAndIdentifier[];
 	readonly selectedModelId: string | undefined;
-	readonly onSelect: (model: ILanguageModelChatMetadataAndIdentifier, source: LanguageModelPickerSelectionSource) => void;
+	readonly onSelect: (model: ILanguageModelChatMetadataAndIdentifier) => void;
 	readonly configurationAccess?: IModelConfigurationAccess;
 	readonly onConfigurationChanged?: (model: ILanguageModelChatMetadataAndIdentifier, ...change: Parameters<ModelConfigChangeListener>) => void;
-	/** Where the list opens relative to its anchor when there is room. Above by default, as the chat input sits at the bottom of its view. */
-	readonly preferredAnchorPosition?: AnchorPosition;
 }
 
 /** Everything the list shows and reports, as it works with it. What goes beyond an {@link ILanguageModelPickerInput} is a chat's. */
@@ -274,7 +269,7 @@ export class LanguageModelPicker extends Disposable {
 			if (this._context.selectedModelId && !this._context.models.some(model => model.identifier === this._context?.selectedModelId)) {
 				const fallback = this._autoModel(this._context) ?? this._fallbackModel(this._context);
 				if (fallback) {
-					this._applyModelSelection(fallback, this._context, false, 'automatic');
+					this._applyModelSelection(fallback, this._context, false);
 				}
 			}
 			this.refresh();
@@ -665,11 +660,9 @@ export class LanguageModelPicker extends Disposable {
 				});
 				// Above the input like the other input pickers, unless the input sits too close to
 				// the top for it, e.g. inline chat at the top of an editor.
-				const listOptions = context.preferredAnchorPosition !== undefined
-					? { ...baseListOptions, preferredAnchorPosition: context.preferredAnchorPosition }
-					: anchor.closest('.monaco-dialog-box')
-						? { ...baseListOptions, anchorPosition: AnchorPosition.BELOW }
-						: { ...baseListOptions, preferredAnchorPosition: AnchorPosition.ABOVE };
+				const listOptions = anchor.closest('.monaco-dialog-box')
+					? { ...baseListOptions, anchorPosition: AnchorPosition.BELOW }
+					: { ...baseListOptions, preferredAnchorPosition: AnchorPosition.ABOVE };
 				return {
 					items: step && !forSizing ? items.filter(item => !item.item || !current.models.some(model => model.identifier === item.item?.id && !isModelComparisonSupported(model))) : items,
 					listOptions,
@@ -1935,13 +1928,13 @@ export class LanguageModelPicker extends Disposable {
 		this.refresh();
 	}
 
-	private _applyModelSelection(model: ILanguageModelChatMetadataAndIdentifier, context: ILanguageModelPickerContext, resetComparison = true, source: LanguageModelPickerSelectionSource = 'user'): void {
+	private _applyModelSelection(model: ILanguageModelChatMetadataAndIdentifier, context: ILanguageModelPickerContext, resetComparison = true): void {
 		if (resetComparison) {
 			context.comparison?.reset();
 		}
 		this._context = { ...context, selectedModelId: model.identifier };
 		this._rememberHydraFusionTier(this._context);
-		context.onSelect(model, source);
+		context.onSelect(model);
 	}
 
 	/** Remembers a HydraFusion tier in use, so HydraFusion's row keeps standing for it once another model is chosen. */
