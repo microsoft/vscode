@@ -40,7 +40,7 @@ export const sessionsListConfigurationProperties = {
 	[SESSIONS_LIST_AGENT_TOOLS_SETTING]: {
 		type: 'boolean',
 		// Not from workspace settings, which could turn the tools on again for a user who turned them off
-		scope: ConfigurationScope.MACHINE,
+		scope: ConfigurationScope.APPLICATION,
 		tags: ['preview'],
 		description: localize('sessions.list.agentTools.enabled', "Controls whether agents can read and organize the Sessions list: create, nest, and reorder custom groups, move, pin, and archive sessions, and change the list's grouping, sorting, and filters. This applies to the Sessions list of the Agents window and to the one that the Chat view of editor windows can show."),
 		default: true,
