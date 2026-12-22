@@ -267,6 +267,7 @@ jobs:
             WEB_MOBILE_ARCHIVE_PUBLISHED vscode_web_linux_mobile_archive-unsigned
           env:
             SYSTEM_ACCESSTOKEN: $(System.AccessToken)
+          condition: and(succeeded(), gt(variables['System.JobAttempt'], 1), eq(variables['WEB_MOBILE_ARCHIVE_READY'], 'true'))
           continueOnError: true
           displayName: Check for a mobile archive published by an earlier attempt
 
@@ -279,5 +280,6 @@ jobs:
             WEB_ARCHIVE_PUBLISHED vscode_web_linux_standalone_archive-unsigned
           env:
             SYSTEM_ACCESSTOKEN: $(System.AccessToken)
+          condition: and(succeeded(), gt(variables['System.JobAttempt'], 1))
           continueOnError: true
           displayName: Check for artifacts published by an earlier attempt

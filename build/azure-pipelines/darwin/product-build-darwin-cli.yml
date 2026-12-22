@@ -174,5 +174,6 @@ jobs:
           CLI_PUBLISHED vscode_cli_darwin_$(VSCODE_ARCH)_cli
         env:
           SYSTEM_ACCESSTOKEN: $(System.AccessToken)
+        condition: and(succeeded(), gt(variables['System.JobAttempt'], 1))
         continueOnError: true
         displayName: Check for artifacts published by an earlier attempt

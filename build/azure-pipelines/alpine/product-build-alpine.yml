@@ -278,7 +278,7 @@ jobs:
             AGENT_SDK_TARBALLS_PUBLISHED agent_sdk_alpine_$(VSCODE_ARCH)_tarballs
           env:
             SYSTEM_ACCESSTOKEN: $(System.AccessToken)
-          condition: succeededOrFailed()
+          condition: and(succeededOrFailed(), gt(variables['System.JobAttempt'], 1))
           continueOnError: true
           displayName: Check for artifacts published by an earlier attempt
       - ${{ else }}:
@@ -289,6 +289,6 @@ jobs:
             AGENT_SDK_TARBALLS_PUBLISHED agent_sdk_alpine_$(VSCODE_ARCH)_tarballs
           env:
             SYSTEM_ACCESSTOKEN: $(System.AccessToken)
-          condition: succeededOrFailed()
+          condition: and(succeededOrFailed(), gt(variables['System.JobAttempt'], 1))
           continueOnError: true
           displayName: Check for artifacts published by an earlier attempt

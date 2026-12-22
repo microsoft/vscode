@@ -85,7 +85,7 @@ jobs:
           AGENT_SDK_TARBALLS_PUBLISHED agent_sdk_darwin_$(VSCODE_ARCH)_tarballs
         env:
           SYSTEM_ACCESSTOKEN: $(System.AccessToken)
-        condition: succeededOrFailed()
+        condition: and(succeededOrFailed(), gt(variables['System.JobAttempt'], 1))
         continueOnError: true
         displayName: Check for artifacts published by an earlier attempt
 
@@ -175,5 +175,6 @@ jobs:
             CLIENT_DMG_PUBLISHED ${{ iif(parameters.VSCODE_PRIVILEGED_CONNECTIONS, '', 'unsigned_') }}vscode_client_darwin_$(VSCODE_ARCH)_dmg
           env:
             SYSTEM_ACCESSTOKEN: $(System.AccessToken)
+          condition: and(succeeded(), gt(variables['System.JobAttempt'], 1))
           continueOnError: true
           displayName: Check for artifacts published by an earlier attempt

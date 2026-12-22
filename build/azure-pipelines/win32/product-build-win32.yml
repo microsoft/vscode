@@ -111,7 +111,7 @@ jobs:
           AGENT_SDK_TARBALLS_PUBLISHED agent_sdk_win32_$(VSCODE_ARCH)_tarballs
         env:
           SYSTEM_ACCESSTOKEN: $(System.AccessToken)
-        condition: succeededOrFailed()
+        condition: and(succeededOrFailed(), gt(variables['System.JobAttempt'], 1))
         continueOnError: true
         displayName: Check for artifacts published by an earlier attempt
 
@@ -228,5 +228,6 @@ jobs:
             ${{ iif(parameters.VSCODE_PRIVILEGED_CONNECTIONS, 'CLI_PUBLISHED vscode_cli_win32_$(VSCODE_ARCH)_cli', '') }}
           env:
             SYSTEM_ACCESSTOKEN: $(System.AccessToken)
+          condition: and(succeeded(), gt(variables['System.JobAttempt'], 1))
           continueOnError: true
           displayName: Check for artifacts published by an earlier attempt

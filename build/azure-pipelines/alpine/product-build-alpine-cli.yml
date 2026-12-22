@@ -165,5 +165,6 @@ jobs:
           COPILOT_SHIM_PUBLISHED unsigned_copilot_shim_alpine_$(VSCODE_ARCH)
         env:
           SYSTEM_ACCESSTOKEN: $(System.AccessToken)
+        condition: and(succeeded(), gt(variables['System.JobAttempt'], 1))
         continueOnError: true
         displayName: Check for artifacts published by an earlier attempt

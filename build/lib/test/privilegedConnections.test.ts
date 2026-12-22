@@ -55,6 +55,38 @@ test('artifact waiters authenticate the background process, not the local attach
 	assert.deepStrictEqual(attachments, launches);
 });
 
+test('only retries authenticate checks for artifacts published by an earlier attempt', () => {
+	const retry = `gt(variables['System.JobAttempt'], 1)`;
+	for (const [file, document] of files) {
+		visit(document, step => {
+			const command = step.script ?? step.pwsh ?? step.powershell;
+			if (typeof command !== 'string' || !command.includes('checkForArtifact.ts')) {
+				return;
+			}
+			let condition = `and(succeeded(), ${retry})`;
+			if (command.includes('AGENT_SDK_TARBALLS_PUBLISHED')) {
+				condition = `and(succeededOrFailed(), ${retry})`;
+			} else if (command.includes('WEB_MOBILE_ARCHIVE_PUBLISHED')) {
+				condition = `and(succeeded(), ${retry}, eq(variables['WEB_MOBILE_ARCHIVE_READY'], 'true'))`;
+			} else if (file === 'common/publish-artifact.yml') {
+				condition = `and(\${{ parameters.condition }}, ${retry})`;
+			}
+			assert.equal(step.condition, condition, `${file}: ${step.displayName}`);
+			assert.equal((step.env as YamlObject).SYSTEM_ACCESSTOKEN, '$(System.AccessToken)', file);
+		});
+	}
+});
+
+test('the shared publisher skips only artifacts confirmed to exist on retry', () => {
+	const { steps } = files.get('common/publish-artifact.yml') as { steps: YamlObject[] };
+	const check = steps.find(step => step.displayName === 'Check if artifact exists');
+	const publish = steps.find(step => step.task === '1ES.PublishPipelineArtifact@1');
+	assert.deepStrictEqual({ check: check?.script, publish: publish?.condition }, {
+		check: 'node build/azure-pipelines/common/checkForArtifact.ts "ARTIFACT_PUBLISHED_$(NORMALIZED_ARTIFACT_NAME)" "$(ARTIFACT_NAME)"',
+		publish: `and(\${{ parameters.condition }}, ne(variables[format('ARTIFACT_PUBLISHED_{0}', variables.NORMALIZED_ARTIFACT_NAME)], 'true'))`,
+	});
+});
+
 test('build installs, native packaging and runtime downloads only receive the required feed credentials', () => {
 	const violations: string[] = [];
 	for (const [file, document] of files) {

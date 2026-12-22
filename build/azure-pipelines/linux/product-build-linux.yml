@@ -104,7 +104,7 @@ jobs:
           AGENT_SDK_TARBALLS_PUBLISHED agent_sdk_linux_$(VSCODE_ARCH)_tarballs
         env:
           SYSTEM_ACCESSTOKEN: $(System.AccessToken)
-        condition: succeededOrFailed()
+        condition: and(succeededOrFailed(), gt(variables['System.JobAttempt'], 1))
         continueOnError: true
         displayName: Check for artifacts published by an earlier attempt
 
@@ -266,5 +266,6 @@ jobs:
             SNAP_PACKAGE_PUBLISHED vscode_client_linux_$(VSCODE_ARCH)_snap
           env:
             SYSTEM_ACCESSTOKEN: $(System.AccessToken)
+          condition: and(succeeded(), gt(variables['System.JobAttempt'], 1))
           continueOnError: true
           displayName: Check for artifacts published by an earlier attempt
