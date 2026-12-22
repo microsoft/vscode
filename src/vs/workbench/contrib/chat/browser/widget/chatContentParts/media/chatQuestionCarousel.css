@@ -116,9 +116,8 @@
 		}
 	}
 
-	/* Collapsed, the footer keeps only the pager, in the place it has when expanded. */
-	.chat-question-footer-right {
-		display: none;
+	.chat-question-title-row {
+		border-bottom: none;
 	}
 }
 
@@ -129,12 +128,12 @@
 	min-width: 0;
 
 	.chat-question-answers {
-		padding: 8px 16px 16px;
+		padding: var(--vscode-spacing-size120) var(--vscode-spacing-size160);
 	}
 
 	.chat-question-message,
 	.chat-question-detailed-message {
-		padding: 8px 16px 0;
+		padding: var(--vscode-spacing-size120) var(--vscode-spacing-size160) 0;
 	}
 
 	.chat-question-note + .chat-question-answers {

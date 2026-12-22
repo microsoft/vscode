@@ -17582,6 +17582,23 @@ suite('ChatListRenderer', () => {
 			});
 		});
 
+		test('stacked approvals: footer Skip skips only the active tool and the dismiss button skips all', () => {
+			const context = createConfirmationRenderer();
+			const tools = ['first', 'second', 'third'].map(id => createPendingTool(id));
+			for (const tool of tools) {
+				context.model.acceptResponseProgress(context.request, tool);
+			}
+			const carousel = context.carousel!;
+			const states = () => tools.map(tool => tool.state.get().type);
+			[...carousel.domNode.querySelectorAll<HTMLElement>('.chat-tool-carousel-footer-actions > *')].find(action => action.textContent === 'Skip')!.click();
+			const afterSkip = states();
+			carousel.domNode.querySelector<HTMLElement>('.chat-tool-carousel-dismiss-button')!.click();
+			assert.deepStrictEqual({ afterSkip, afterDismiss: states() }, {
+				afterSkip: [IChatToolInvocation.StateKind.Cancelled, IChatToolInvocation.StateKind.WaitingForConfirmation, IChatToolInvocation.StateKind.WaitingForConfirmation],
+				afterDismiss: [IChatToolInvocation.StateKind.Cancelled, IChatToolInvocation.StateKind.Cancelled, IChatToolInvocation.StateKind.Cancelled],
+			});
+		});
+
 		test('Accept and Skip commands target the selected historical approval rather than the latest response', () => {
 			const context = createConfirmationRenderer();
 			store.add(registerChatToolActions());

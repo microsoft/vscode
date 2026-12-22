@@ -94,6 +94,10 @@ export interface IChatCardPager {
 	update(index: number, count: number, canGoPrevious: boolean, canGoNext: boolean): void;
 }
 
+export function formatChatCardStep(index: number, count: number): string {
+	return localize('chatCardPager.position', "{0}/{1}", index + 1, count);
+}
+
 /**
  * Creates the previous, `n/N`, next pager that sits at the start of a card's footer, so every card that steps
  * through pending requests pages the same way and in the same place.
@@ -124,7 +128,7 @@ export function createChatCardPager(store: DisposableStore, container: HTMLEleme
 		nextButton,
 		update(index, count, canGoPrevious, canGoNext) {
 			dom.setVisibility(count > 1, domNode);
-			label.textContent = count > 1 ? localize('chatCardPager.position', "{0}/{1}", index + 1, count) : '';
+			label.textContent = count > 1 ? formatChatCardStep(index, count) : '';
 			previousButton.enabled = canGoPrevious;
 			nextButton.enabled = canGoNext;
 		},

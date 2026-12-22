@@ -912,7 +912,7 @@ suite('ChatQuestionCarouselPart', () => {
 		test('aligns the title with header actions across resizing and acknowledgement', () => {
 			const container = mainWindow.document.createElement('div');
 			container.className = 'interactive-session';
-			container.style.cssText = 'width: 400px; --vscode-fontSize-heading3: 13px; --vscode-fontWeight-semiBold: 600; --vscode-spacing-size40: 4px; --vscode-spacing-size80: 8px; --vscode-spacing-size160: 16px; --vscode-strokeThickness: 1px; --vscode-chat-requestBorder: #888;';
+			container.style.cssText = 'width: 400px; --vscode-fontSize-heading3: 13px; --vscode-fontWeight-semiBold: 600; --vscode-spacing-size40: 4px; --vscode-spacing-size80: 8px; --vscode-spacing-size100: 10px; --vscode-spacing-size120: 12px; --vscode-spacing-size160: 16px; --vscode-strokeThickness: 1px; --vscode-chat-requestBorder: #888;';
 			mainWindow.document.body.appendChild(container);
 			store.add(toDisposable(() => container.remove()));
 			createWidget(createMockCarousel([{ id: 'q1', type: 'text', title: 'Verification option' }]), undefined, container, undefined, {
@@ -928,10 +928,14 @@ suite('ChatQuestionCarouselPart', () => {
 				const actions = widget.domNode.querySelector<HTMLElement>('.chat-question-header-actions')!;
 				const titleBounds = title.getBoundingClientRect();
 				const actionBounds = actions.getBoundingClientRect();
+				const iconBounds = widget.domNode.querySelector('.chat-card-title-icon')?.getBoundingClientRect();
+				const lineHeight = parseFloat(getWindow(title).getComputedStyle(title).lineHeight);
+				const firstLineCenter = titleBounds.top + lineHeight / 2;
+				const centeredOnFirstLine = (bounds: DOMRect) => Math.abs(bounds.top + bounds.height / 2 - firstLineCenter) < 0.5;
 				return {
-					wrapped: titleBounds.height > parseFloat(getWindow(title).getComputedStyle(title).lineHeight) + 0.5,
-					centered: Math.abs((titleBounds.top + titleBounds.bottom - actionBounds.top - actionBounds.bottom) / 2) < 0.5,
-					topAligned: Math.abs(titleBounds.top - actionBounds.top) < 0.5,
+					wrapped: titleBounds.height > lineHeight + 0.5,
+					actionsAligned: centeredOnFirstLine(actionBounds),
+					iconAligned: iconBounds && centeredOnFirstLine(iconBounds),
 				};
 			};
 
@@ -943,12 +947,12 @@ suite('ChatQuestionCarouselPart', () => {
 			widget.skip();
 			const acknowledgement = layout();
 
-			const singleLine = { wrapped: false, centered: true, topAligned: false };
+			const singleLine = { wrapped: false, actionsAligned: true, iconAligned: true };
 			assert.deepStrictEqual({ wide, narrow, restored, acknowledgement }, {
 				wide: singleLine,
-				narrow: { wrapped: true, centered: false, topAligned: true },
+				narrow: { ...singleLine, wrapped: true },
 				restored: singleLine,
-				acknowledgement: singleLine,
+				acknowledgement: { ...singleLine, iconAligned: undefined },
 			});
 		});
 
@@ -2920,19 +2924,30 @@ suite('ChatQuestionCarouselPart', () => {
 			});
 		});
 
-		test('keeps the pager when collapsed', () => {
+		test('moves the step count to the header only while collapsed', () => {
 			createWidget(createMockCarousel([
 				{ id: 'q1', type: 'text', title: 'First' },
 				{ id: 'q2', type: 'text', title: 'Second' },
 			]));
-			widget.domNode.querySelector<HTMLElement>('.chat-question-collapse-toggle')!.click();
+			const toggle = widget.domNode.querySelector<HTMLElement>('.chat-question-collapse-toggle')!;
 			const footer = widget.domNode.querySelector<HTMLElement>('.chat-question-footer-row')!;
+			widget.domNode.querySelector<HTMLElement>('.chat-question-nav-next')!.click();
+			const counter = toggle.previousElementSibling!;
+			const state = () => ({
+				header: counter.getAttribute('aria-hidden') === 'true' ? undefined : counter.textContent,
+				footer: footer.getAttribute('aria-hidden') === 'true' ? undefined : footer.querySelector('.chat-question-step-indicator')?.textContent,
+				describedByCounter: toggle.getAttribute('aria-describedby') === counter.id,
+			});
+			const expanded = state();
+			toggle.click();
+			const collapsed = state();
+			toggle.click();
 
-			assert.deepStrictEqual({
-				collapsed: widget.domNode.classList.contains('chat-question-carousel-collapsed'),
-				footerShown: footer.style.display !== 'none',
-				step: footer.querySelector('.chat-question-step-indicator')?.textContent,
-			}, { collapsed: true, footerShown: true, step: '1/2' });
+			assert.deepStrictEqual([expanded, collapsed, state()], [
+				{ header: undefined, footer: '2/2', describedByCounter: false },
+				{ header: '2/2', footer: undefined, describedByCounter: true },
+				{ header: undefined, footer: '2/2', describedByCounter: false },
+			]);
 		});
 	});
 

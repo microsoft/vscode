@@ -48,7 +48,7 @@ import { ChatCollapsibleContentPart } from './chatCollapsibleContentPart.js';
 import { ChatContentMarkdownRenderer } from '../chatContentMarkdownRenderer.js';
 import { wrapTablesWithScrollable } from './chatMarkdownTableScrolling.js';
 import { getCompactCodicon } from '../../chatIcons.js';
-import { CHAT_CARD_HEADER_ACTIONS_CLASS, CHAT_CARD_HEADER_CLASS, CHAT_CARD_LARGE_CLASS, CHAT_CARD_TITLE_CLASS, createChatCardIconButton, createChatCardPager, createChatCardTitleIcon, IChatCardPager } from '../chatCard.js';
+import { CHAT_CARD_HEADER_ACTIONS_CLASS, CHAT_CARD_HEADER_CLASS, CHAT_CARD_LARGE_CLASS, CHAT_CARD_TITLE_CLASS, createChatCardIconButton, createChatCardPager, createChatCardTitleIcon, formatChatCardStep, IChatCardPager } from '../chatCard.js';
 import { ChatCardListbox } from '../chatCardListbox.js';
 import { ChatQuestionAnswerEditor } from './chatQuestionAnswerEditor.js';
 import './media/chatQuestionCarousel.css';
@@ -182,6 +182,7 @@ export class ChatQuestionCarouselPart extends Disposable implements IChatContent
 
 	private _questionContainer: HTMLElement | undefined;
 	private _headerActionsContainer: HTMLElement | undefined;
+	private _collapsedStepIndicator: HTMLElement | undefined;
 	private _requestNavigation: IChatQuestionRequestNavigation | undefined;
 	private _closeButtonContainer: HTMLElement | undefined;
 	private _footerRow: HTMLElement | undefined;
@@ -518,6 +519,10 @@ export class ChatQuestionCarouselPart extends Disposable implements IChatContent
 
 	private toggleCollapsed(): void {
 		this._isCollapsed = !this._isCollapsed;
+		const activeElement = dom.getActiveElement();
+		if (this._isCollapsed && (this._footerRow?.contains(activeElement) || this._bodyScrollable?.getDomNode().contains(activeElement))) {
+			this._collapseButton?.focus();
+		}
 		this.persistDraftState();
 		this.updateCollapsedPresentation();
 		if (!this._isCollapsed && this.suggestionFor(this.carousel.questions[this._currentIndex])) {
@@ -758,6 +763,7 @@ export class ChatQuestionCarouselPart extends Disposable implements IChatContent
 		this._skipAllButton = undefined;
 		this._questionContainer = undefined;
 		this._headerActionsContainer = undefined;
+		this._collapsedStepIndicator = undefined;
 		this._closeButtonContainer = undefined;
 		this._focusTerminalButtonContainer = undefined;
 		this._collapseButton = undefined;
@@ -958,7 +964,9 @@ export class ChatQuestionCarouselPart extends Disposable implements IChatContent
 	/** Focuses the pager button for the given direction, or the card when that button is unavailable. */
 	focusPager(delta: -1 | 1): void {
 		const button = delta < 0 ? this._pager?.previousButton : this._pager?.nextButton;
-		if (button?.enabled) {
+		if (this._isCollapsed && this._collapseButton) {
+			this._collapseButton.focus();
+		} else if (button?.enabled) {
 			button.focus();
 		} else {
 			this.domNode.focus();
@@ -1132,6 +1140,8 @@ export class ChatQuestionCarouselPart extends Disposable implements IChatContent
 				this._headerActionsContainer.appendChild(this._maximizeButton.element);
 			}
 			if (this._collapseButton) {
+				this._collapsedStepIndicator ??= dom.$('.chat-question-collapsed-step', { id: `${this.domNode.id}-step` });
+				this._headerActionsContainer.appendChild(this._collapsedStepIndicator);
 				this._headerActionsContainer.appendChild(this._collapseButton.element);
 			}
 			if (this._closeButtonContainer) {
@@ -1451,10 +1461,20 @@ export class ChatQuestionCarouselPart extends Disposable implements IChatContent
 		}
 		const stepsBefore = this._requestNavigation?.stepsBefore ?? 0;
 		const stepCount = stepsBefore + this.stepCount + (this._requestNavigation?.stepsAfter ?? 0);
-		const step = this._isSkipped ? 0 : this._currentIndex;
-		this._pager.update(stepsBefore + step, stepCount, this.canGoToPreviousStep(), this.canGoToNextStep());
-		// Collapsed, the footer keeps only the pager, so it goes away when there is nothing to page through.
-		dom.setVisibility(stepCount > 1 || !(this._isCollapsed || this._isSkipped), this._footerRow);
+		const step = stepsBefore + (this._isSkipped ? 0 : this._currentIndex);
+		const collapsed = this._isCollapsed && !!this._collapseButton;
+		this._pager.update(step, stepCount, this.canGoToPreviousStep(), this.canGoToNextStep());
+		dom.setVisibility(!collapsed && (stepCount > 1 || !this._isSkipped), this._footerRow);
+		if (this._collapsedStepIndicator && this._collapseButton) {
+			const showStep = collapsed && stepCount > 1;
+			dom.setVisibility(showStep, this._collapsedStepIndicator);
+			this._collapsedStepIndicator.textContent = showStep ? formatChatCardStep(step, stepCount) : '';
+			if (showStep) {
+				this._collapseButton.element.setAttribute('aria-describedby', this._collapsedStepIndicator.id);
+			} else {
+				this._collapseButton.element.removeAttribute('aria-describedby');
+			}
+		}
 	}
 
 	private getLabelWithKeybinding(label: string, actionId: string): string {

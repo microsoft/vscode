@@ -54,25 +54,25 @@
 	align-items: flex-start;
 	justify-content: space-between;
 	gap: var(--vscode-spacing-size80);
-	padding: var(--vscode-spacing-size80) var(--vscode-spacing-size80) var(--vscode-spacing-size80) var(--vscode-spacing-size160);
+	padding: var(--vscode-spacing-size100) var(--vscode-spacing-size120) var(--vscode-spacing-size100) var(--vscode-spacing-size160);
 	border-bottom: var(--vscode-strokeThickness) solid var(--vscode-chat-requestBorder);
 	flex-shrink: 0;
+	line-height: max(22px, calc(var(--vscode-fontSize-heading3) * 1.4));
 }
 
 .chat-card-title {
-	align-self: center;
 	flex: 1;
 	min-width: 0;
 	margin: 0;
 	font-size: var(--vscode-fontSize-heading3);
 	font-weight: var(--vscode-fontWeight-semiBold);
-	line-height: 1.4;
 	overflow-wrap: anywhere;
 }
 
 .chat-card-header-actions {
 	display: flex;
 	align-items: center;
+	min-height: 1lh;
 	gap: var(--vscode-spacing-size40);
 	flex-shrink: 0;
 }
@@ -121,26 +121,25 @@
  * Leading icon of a card title. Every pending request uses the same glyph; a permission takes the
  * needs-input color so it reads as more consequential than a question.
  */
-.chat-card-title-icon {
+.chat-card-header .chat-card-title-icon.codicon {
 	display: flex;
 	align-items: center;
-	align-self: flex-start;
 	flex-shrink: 0;
-	height: calc(var(--vscode-fontSize-heading3) * 1.4);
+	height: 1lh;
+	line-height: inherit;
 	color: var(--vscode-icon-foreground);
 }
 
-.chat-card-title-icon.chat-card-title-icon-attention {
+.chat-card-header .chat-card-title-icon.codicon.chat-card-title-icon-attention {
 	color: var(--vscode-agentSessionNeedsInput-foreground);
 }
 
-/* Footer strip of a large card: the pager at the start, actions at the end. */
+/* Footer of a large card: the pager at the start, actions at the end. */
 .chat-card-footer {
 	display: flex;
 	align-items: center;
 	gap: var(--vscode-spacing-size80);
-	padding: var(--vscode-spacing-size40) var(--vscode-spacing-size80);
-	border-top: var(--vscode-strokeThickness) solid var(--vscode-chat-requestBorder);
+	padding: var(--vscode-spacing-size80) var(--vscode-spacing-size160);
 	flex-shrink: 0;
 }
 
@@ -158,7 +157,7 @@
 }
 
 .chat-card-footer-actions .monaco-button-dropdown > .monaco-button.monaco-dropdown-button {
-	padding: 0 var(--vscode-spacing-size40) 0 3px;
+	padding: 0 var(--vscode-spacing-size40);
 }
 
 .chat-card-footer-actions .monaco-button-dropdown > .monaco-button.monaco-dropdown-button.codicon[class*='codicon-'] {
@@ -169,9 +168,12 @@
 	display: flex;
 	align-items: center;
 	gap: var(--vscode-spacing-size20);
+	/* Align the chevron's icon, not the padded button, to the content gutter. */
+	margin-inline-start: calc((var(--vscode-codiconFontSize) - 22px) / 2);
 }
 
-.chat-card-pager-label {
+.chat-card-pager-label,
+.chat-question-collapsed-step {
 	padding: 0 var(--vscode-spacing-size20);
 	font-size: var(--vscode-chat-font-size-body-s);
 	font-variant-numeric: tabular-nums;

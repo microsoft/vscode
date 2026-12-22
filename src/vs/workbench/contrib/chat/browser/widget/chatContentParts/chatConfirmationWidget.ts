@@ -523,6 +523,7 @@ abstract class BaseChatConfirmationWidget<T> extends Disposable {
 
 	protected renderMessage(element: HTMLElement | IMarkdownString | string): void {
 		this.markdownContentPart.clear();
+		this.messageElement.classList.toggle('chat-confirmation-widget-message-has-terminal', dom.isHTMLElement(element) && element.classList.contains('chat-confirmation-message-terminal'));
 
 		if (!dom.isHTMLElement(element)) {
 			const part = this._register(this.instantiationService.createInstance(ChatMarkdownContentPart,
