@@ -7,6 +7,7 @@ import { Event } from '../../../../../base/common/event.js';
 import { CancellationError, isCancellationError, onUnexpectedError } from '../../../../../base/common/errors.js';
 import { Codicon } from '../../../../../base/common/codicons.js';
 import { Disposable, DisposableMap, DisposableStore, toDisposable } from '../../../../../base/common/lifecycle.js';
+import { Schemas } from '../../../../../base/common/network.js';
 import { equals } from '../../../../../base/common/objects.js';
 import { autorun, constObservable, ISettableObservable, observableFromEvent } from '../../../../../base/common/observable.js';
 import { isWeb } from '../../../../../base/common/platform.js';
@@ -45,6 +46,7 @@ import { MovedChatEditorRetargeter } from '../agentSessions/agentHost/agentHostC
 import { Target } from '../../common/promptSyntax/promptTypes.js';
 import { readAgentModelCatalogError, readAgentModelCatalogStatus } from '../../../../../platform/agentHost/common/agentModelCatalogStatus.js';
 import { ChatSessionsExtensions, IAsyncChatSessionActivationRegistry, IChatSessionsService } from '../../common/chatSessionsService.js';
+import { IChatViewSessionsListService } from '../../common/chatViewSessionsListService.js';
 import { ICustomizationHarnessService } from '../../common/customizationHarnessService.js';
 import { ILanguageModelsService } from '../../common/languageModels.js';
 import { IAgentHostFileSystemService } from '../../../../services/agentHost/common/agentHostFileSystemService.js';
@@ -140,6 +142,8 @@ class ConnectionState extends Disposable {
 	constructor(
 		address: string,
 		readonly name: string | undefined,
+		/** Whether the host's `file:` resources are on this machine's file system. */
+		readonly sharesFileSystem: boolean,
 		readonly connection: IAgentConnection,
 		@IInstantiationService instantiationService: IInstantiationService,
 		@IRemoteAgentHostAuthenticationService authenticationService: IRemoteAgentHostAuthenticationService,
@@ -193,6 +197,7 @@ export class RemoteAgentHostContribution extends Disposable implements IWorkbenc
 		@IEditorGroupsService editorGroupsService: IEditorGroupsService,
 		@IEditorService editorService: IEditorService,
 		@IAgentHostModelRouterStatusService private readonly _modelRouterStatusService: IAgentHostModelRouterStatusService,
+		@IChatViewSessionsListService private readonly _chatViewSessionsListService: IChatViewSessionsListService,
 	) {
 		super();
 		this._enableSmokeTestDriver = !!environmentService.enableSmokeTestDriver;
@@ -201,6 +206,7 @@ export class RemoteAgentHostContribution extends Disposable implements IWorkbenc
 
 		this._register(this._remoteAgentHostService.onDidChangeConnections(() => this._reconcile()));
 		this._register(this._remoteAgentHostService.onDidChangeDisplayName(() => this._reconcile()));
+		this._register(this._remoteAgentHostService.onDidChangeConfiguredEntries(() => this._reconcile()));
 		this._register(this._defaultAccountService.onDidChangeDefaultAccount(() => this._authenticateAllConnections()));
 		this._register(this._authenticationService.onDidRegisterAuthenticationProvider(() => this._authenticateAllConnections()));
 		this._register(this._authenticationService.onDidChangeSessions(event => {
@@ -289,10 +295,11 @@ export class RemoteAgentHostContribution extends Disposable implements IWorkbenc
 			if (existing) {
 				const nameChanged = existing.name !== connectionInfo.name;
 				const clientIdChanged = existing.connection.clientId !== connectionInfo.clientId;
+				const sharesFileSystemChanged = existing.sharesFileSystem !== this._sharesFileSystem(connectionInfo.address);
 
-				// If the name or clientId changed, tear down and re-register
-				if (nameChanged || clientIdChanged) {
-					this._logService.info(`[RemoteAgentHost] Reconnecting contribution for ${connectionInfo.address}: oldClientId=${existing.connection.clientId}, newClientId=${connectionInfo.clientId}, nameChanged=${nameChanged}`);
+				// If the name, clientId or file system sharing changed, tear down and re-register
+				if (nameChanged || clientIdChanged || sharesFileSystemChanged) {
+					this._logService.info(`[RemoteAgentHost] Reconnecting contribution for ${connectionInfo.address}: oldClientId=${existing.connection.clientId}, newClientId=${connectionInfo.clientId}, nameChanged=${nameChanged}, sharesFileSystemChanged=${sharesFileSystemChanged}`);
 					const oldClientId = existing.connection.clientId;
 					this._connections.deleteAndDispose(connectionInfo.address);
 					this._setupConnection(connectionInfo);
@@ -322,6 +329,15 @@ export class RemoteAgentHostContribution extends Disposable implements IWorkbenc
 		}
 	}
 
+	/**
+	 * Whether the host at `address` says its `file:` resources are on this machine's file system. Only the session list
+	 * an editor window keeps for the host uses it.
+	 */
+	private _sharesFileSystem(address: string): boolean {
+		return !this._isSessionsWindow && !isCloudSandboxConnectionAddress(address)
+			&& this._remoteAgentHostService.getEntryByAddress(address)?.sharesFileSystem === true;
+	}
+
 	private _setupConnection(connectionInfo: IRemoteAgentHostConnectionInfo): void {
 		const connection = this._remoteAgentHostService.getConnection(connectionInfo.address);
 		if (!connection) {
@@ -329,7 +345,8 @@ export class RemoteAgentHostContribution extends Disposable implements IWorkbenc
 		}
 
 		const { address, name } = connectionInfo;
-		const connState = this._instantiationService.createInstance(ConnectionState, address, name, connection);
+		const sharesFileSystem = this._sharesFileSystem(address);
+		const connState = this._instantiationService.createInstance(ConnectionState, address, name, sharesFileSystem, connection);
 		this._connections.set(address, connState);
 		const store = connState.store;
 		if (connection.registerMcpAuthenticationHandler) {
@@ -361,7 +378,15 @@ export class RemoteAgentHostContribution extends Disposable implements IWorkbenc
 
 		// The Agents window and the cloud sandbox contribution list their own sessions.
 		if (!this._isSessionsWindow && !isCloudSandboxConnectionAddress(address)) {
-			connState.sessionList = store.add(this._instantiationService.createInstance(AgentHostSessionListStore, connection, { filterToWorkspace: false, connectionAuthority: authority }));
+			connState.sessionList = store.add(this._instantiationService.createInstance(AgentHostSessionListStore, connection, sharesFileSystem ? {
+				connectionAuthority: authority,
+				listAllSessions: this._chatViewSessionsListService.listsAllSessions,
+				// The host's own paths are this machine's, so they compare with the window's folders
+				toWorkspaceUri: directory => {
+					const hostDirectory = connection.resourceUris.toAgentHost(directory);
+					return hostDirectory.scheme === Schemas.file ? hostDirectory : undefined;
+				},
+			} : { filterToWorkspace: false, connectionAuthority: authority }));
 		}
 
 		// React to root state changes (agent discovery)
@@ -464,8 +489,9 @@ export class RemoteAgentHostContribution extends Disposable implements IWorkbenc
 			const listController = agentStore.add(this._instantiationService.createInstance(AgentHostSessionListController, sessionType, agent.provider, connState.sessionList, hostLabel, sanitized, false));
 			agentStore.add(this._chatSessionsService.registerChatSessionItemController(sessionType, listController));
 			agentStore.add(listController.onDidMoveChat(({ from, to }) => this._movedChatEditors.retarget(from.chat, to.chat).catch(onUnexpectedError)));
-			// Local workspace folders do not exist on the host, so let it choose the directory.
-			agentStore.add(this._workingDirectoryResolver.registerResolver(sessionType, () => null, sessionResource => listController.isNewSession(sessionResource)));
+			// Local workspace folders exist on the host only when it shares this machine's file system; otherwise let it choose the directory.
+			const requested: RequestedWorkingDirectory = connState.sharesFileSystem ? undefined : null;
+			agentStore.add(this._workingDirectoryResolver.registerResolver(sessionType, () => requested, sessionResource => listController.isNewSession(sessionResource)));
 		}
 
 		// Chat session contribution

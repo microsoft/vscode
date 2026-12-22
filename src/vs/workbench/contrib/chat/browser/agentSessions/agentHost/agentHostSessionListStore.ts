@@ -3,6 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import { coalesce } from '../../../../../../base/common/arrays.js';
 import { CancellationToken } from '../../../../../../base/common/cancellation.js';
 import { Emitter, Event } from '../../../../../../base/common/event.js';
 import { Disposable } from '../../../../../../base/common/lifecycle.js';
@@ -127,6 +128,13 @@ export class AgentHostSessionListStore extends Disposable {
 			 * Sessions list shows those.
 			 */
 			readonly matchProjectRoot?: IObservable<boolean>;
+			/**
+			 * Maps a session's directory to the URI that the window's workspace folders are compared with, or to
+			 * `undefined` when it is not comparable with them, such as a directory not on this machine. Only used for
+			 * that comparison: listed sessions keep their directories. A session without a comparable directory stays
+			 * listed. Without it, directories are compared as they are.
+			 */
+			readonly toWorkspaceUri?: (directory: URI) => URI | undefined;
 		} = {},
 		@IWorkspaceContextService private readonly _workspaceContextService: IWorkspaceContextService,
 		@ILogService private readonly _logService: ILogService,
@@ -620,6 +628,10 @@ export class AgentHostSessionListStore extends Disposable {
 		if (byWorkspaceFile !== undefined) {
 			return byWorkspaceFile;
 		}
+		// Whether it works in the window's folders is unknown
+		if (this._options.toWorkspaceUri && workingDirectories.length === 0) {
+			return true;
+		}
 		return this._matchesAnyFolder(workingDirectories, folders) || this._matchesPrimaryLocation(entry.summary, workingDirectories);
 	}
 
@@ -637,7 +649,7 @@ export class AgentHostSessionListStore extends Disposable {
 		if (workspace.configuration || !primary || workspace.folders.length !== 1 || extUriBiasedIgnorePathCase.isEqual(workspace.folders[0].uri, primary)) {
 			return false;
 		}
-		const project = summary.project?.uri ? URI.parse(summary.project.uri) : undefined;
+		const [project] = summary.project?.uri ? this._toWorkspaceUris([URI.parse(summary.project.uri)]) : [];
 		if (project?.scheme === Schemas.file) {
 			if (extUriBiasedIgnorePathCase.isEqual(project, primary)) {
 				return true;
@@ -682,16 +694,21 @@ export class AgentHostSessionListStore extends Disposable {
 	 */
 	private _containmentCandidates(summary: SessionSummary): readonly URI[] {
 		const first = this._firstWorkingDirectory(summary);
-		const candidates = first ? [first] : summary.workingDirectories?.map(directory => URI.parse(directory)) ?? [];
+		const candidates = this._toWorkspaceUris(first ? [first] : summary.workingDirectories?.map(directory => URI.parse(directory)) ?? []);
 		if (summary.project?.uri && readSessionMatchesByProjectRoot(summary._meta)) {
-			const project = URI.parse(summary.project.uri);
+			const [project] = this._toWorkspaceUris([URI.parse(summary.project.uri)]);
 			// A project can be a remote (e.g. `https://github.com/owner/repo`), whose
 			// `fsPath` is not a location on disk and would silently never match.
-			if (project.scheme === Schemas.file) {
+			if (project?.scheme === Schemas.file) {
 				candidates.push(project);
 			}
 		}
 		return candidates;
+	}
+
+	private _toWorkspaceUris(directories: URI[]): URI[] {
+		const toWorkspaceUri = this._options.toWorkspaceUri;
+		return toWorkspaceUri ? coalesce(directories.map(directory => toWorkspaceUri(directory))) : directories;
 	}
 
 	private _toRemoval(entry: IAgentHostSessionListEntry): IAgentHostSessionListRemoval {
