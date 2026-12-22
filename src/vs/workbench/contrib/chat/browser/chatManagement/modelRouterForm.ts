@@ -5,8 +5,12 @@
 
 import '../../../mcp/browser/media/mcpServerConfigurationForm.css';
 import * as DOM from '../../../../../base/browser/dom.js';
+import { StandardKeyboardEvent } from '../../../../../base/browser/keyboardEvent.js';
+import { status } from '../../../../../base/browser/ui/aria/aria.js';
 import { ActionBar } from '../../../../../base/browser/ui/actionbar/actionbar.js';
 import { Button } from '../../../../../base/browser/ui/button/button.js';
+import { HoverStyle } from '../../../../../base/browser/ui/hover/hover.js';
+import { renderIcon } from '../../../../../base/browser/ui/iconLabel/iconLabels.js';
 import { InputBox, MessageType } from '../../../../../base/browser/ui/inputbox/inputBox.js';
 import { ISelectOptionItem, SelectBox } from '../../../../../base/browser/ui/selectBox/selectBox.js';
 import { IRadioOptionItem, Radio } from '../../../../../base/browser/ui/radio/radio.js';
@@ -14,6 +18,7 @@ import { Checkbox } from '../../../../../base/browser/ui/toggle/toggle.js';
 import { Action } from '../../../../../base/common/actions.js';
 import { Codicon } from '../../../../../base/common/codicons.js';
 import { getErrorMessage } from '../../../../../base/common/errors.js';
+import { KeyCode } from '../../../../../base/common/keyCodes.js';
 import { Emitter, Event } from '../../../../../base/common/event.js';
 import { Disposable, DisposableStore } from '../../../../../base/common/lifecycle.js';
 import { formatTokenCount } from '../../../../../base/common/numbers.js';
@@ -27,10 +32,14 @@ import { getReasoningEffortLabel, reasoningEffortLevels } from '../../../../../p
 import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { IContextKey, IContextKeyService, RawContextKey } from '../../../../../platform/contextkey/common/contextkey.js';
 import { IContextViewService } from '../../../../../platform/contextview/browser/contextView.js';
+import { IHoverService } from '../../../../../platform/hover/browser/hover.js';
+import { IInstantiationService } from '../../../../../platform/instantiation/common/instantiation.js';
 import { hasNativeContextMenu } from '../../../../../platform/window/common/window.js';
 import { ILabelService } from '../../../../../platform/label/common/label.js';
 import { defaultButtonStyles, defaultCheckboxStyles, defaultSelectBoxStyles, getInputBoxStyle } from '../../../../../platform/theme/browser/defaultStyles.js';
 import { settingsTextInputBorder } from '../../../preferences/common/settingsEditorColorRegistry.js';
+import { IconPicker } from '../../../../services/userDataProfile/browser/iconPicker.js';
+import { getModelRouterIcon } from '../widget/input/modelPicker/modelProviderIcons.js';
 import { IModelRouterFusion, IModelRouterFusionLevel, IOpenedModelRouter, IRoutableModel, ModelRoutersViewModel } from './modelRoutersViewModel.js';
 
 const $ = DOM.$;
@@ -56,6 +65,8 @@ interface IModelRouterFormRoute {
 /** What the form holds, as it is saved. */
 interface IModelRouterFormInput {
 	readonly name: string;
+	/** The name of the router's icon. The one routers have when it has none. */
+	readonly icon: string | undefined;
 	readonly description: string;
 	readonly switching: ModelRouterSwitching;
 	readonly routes: IModelRouterFormRoute[];
@@ -132,6 +143,10 @@ export class ModelRouterForm extends Disposable {
 	private saving = false;
 	/** The routes whose "When to use it" has been typed in or left, which says what is wrong with it again when the routes are drawn again. */
 	private readonly checkedRoutes = new WeakSet<IModelRouterFormRoute>();
+	private readonly iconButton: HTMLElement;
+	private readonly iconPicker: IconPicker;
+	/** The name of the router's icon, as the user gave it one or as it was picked. */
+	private icon: string | undefined;
 
 	constructor(
 		parent: HTMLElement,
@@ -142,6 +157,8 @@ export class ModelRouterForm extends Disposable {
 		@IConfigurationService private readonly configurationService: IConfigurationService,
 		@ILabelService private readonly labelService: ILabelService,
 		@IContextKeyService contextKeyService: IContextKeyService,
+		@IInstantiationService instantiationService: IInstantiationService,
+		@IHoverService hoverService: IHoverService,
 	) {
 		super();
 		this.models = viewModel.getRoutableModels();
@@ -167,6 +184,22 @@ export class ModelRouterForm extends Disposable {
 		const nameField = this.appendField(this.element, localize('modelRouterForm.name', "Name"));
 		this.nameInput = this.appendInput(nameField, localize('modelRouterForm.name.placeholder', "Daily Driver"), localize('modelRouterForm.name.aria', "Router name"), this._store, false, value => viewModel.getNameProblem(value, existing));
 		this.nameInput.value = existing ? existing.router.displayName ?? existing.router.name : '';
+		// The icon: a button at the start of the Name field, inside its border, as a session group's is.
+		this.icon = existing ? viewModel.getIcon(existing.router.name) : undefined;
+		this.iconPicker = this._register(instantiationService.createInstance(IconPicker));
+		this.nameInput.element.classList.add('model-router-form-name-field');
+		this.iconButton = $('.model-router-form-icon', { role: 'button', tabindex: '0', 'aria-haspopup': 'listbox' });
+		DOM.prepend(this.nameInput.element, this.iconButton);
+		this._register(hoverService.setupDelayedHover(this.iconButton, { content: localize('modelRouterForm.changeIcon', "Change Icon"), style: HoverStyle.Pointer }));
+		this._register(DOM.addDisposableListener(this.iconButton, DOM.EventType.CLICK, () => this.pickIcon()));
+		this._register(DOM.addDisposableListener(this.iconButton, DOM.EventType.KEY_DOWN, e => {
+			const event = new StandardKeyboardEvent(e);
+			if (event.equals(KeyCode.Enter) || event.equals(KeyCode.Space)) {
+				DOM.EventHelper.stop(event, true);
+				void this.pickIcon();
+			}
+		}));
+		this.updateIcon();
 		this.fileHint = DOM.append(nameField, $('.mcp-config-form-hint'));
 		this._register(this.nameInput.onDidChange(() => this.updateFileHint()));
 		this.updateFileHint();
@@ -619,9 +652,34 @@ export class ModelRouterForm extends Disposable {
 		this.errorElement.style.display = message ? '' : 'none';
 	}
 
+	/** Draws the router's icon on its button: the one routers have for a router without one, and for a name this window has no icon of. */
+	private updateIcon(): void {
+		const icon = getModelRouterIcon(this.icon);
+		DOM.reset(this.iconButton, renderIcon(icon));
+		this.iconButton.setAttribute('aria-label', icon.id === this.icon
+			? localize('modelRouterForm.iconAria', "Router Icon: {0}", icon.id)
+			: localize('modelRouterForm.iconAriaDefault', "Router Icon: Default"));
+	}
+
+	private async pickIcon(): Promise<void> {
+		if (this.saving) {
+			return;
+		}
+		const icon = await this.iconPicker.pickIcons(localize('modelRouterForm.pickIcon', "Change Router Icon"));
+		if (icon === undefined || this._store.isDisposed) {
+			return;
+		}
+		this.icon = icon?.id;
+		this.updateIcon();
+		this.updateChanged();
+		this.iconButton.focus();
+		status(icon ? localize('modelRouterForm.iconSet', "Router icon set to {0}", icon.id) : localize('modelRouterForm.iconReset', "Router icon reset to the default"));
+	}
+
 	private getInput(): IModelRouterFormInput {
 		return {
 			name: this.nameInput.value,
+			icon: this.icon,
 			description: this.descriptionInput.value,
 			switching: this.switchingCheckbox.checked ? 'auto' : 'first-turn',
 			routes: this.routes.map(route => ({ name: route.name, models: route.models, effort: route.effort, contextSize: route.contextSize, when: route.when, guidance: route.guidance, from: route.from })),
