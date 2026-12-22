@@ -396,6 +396,7 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 	private _ready = false;
 	/** Counts renderer losses, so only the latest recovery commits. */
 	private _rendererLosses = 0;
+	private _recovering = false;
 	private readonly _onDidChangeReady = this._register(new Emitter<void>());
 	/**
 	 * Fires when the renderer starts or stops painting, which changes
@@ -414,6 +415,14 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 		super(context);
 		this._editorRoot = editorRoot;
 		this._viewLinesDomNode = viewLinesDomNode;
+		const canvasWindow = getWindow(editorRoot);
+		this._register(addDisposableListener(canvasWindow.document, 'visibilitychange', () => {
+			// A hidden canvas can lose its contents without a device loss. An
+			// incremental renderer would otherwise skip the unchanged frame.
+			if (this._ready && canvasWindow.document.visibilityState === 'visible') {
+				this._present(true);
+			}
+		}));
 		this._decorationResolver = new EditorViewDecorationResolver(editorRoot);
 		this._decorationResolver.setFontInfo(context.configuration.options.get(EditorOption.fontInfo));
 		const readGlyphCache = () => configurationService.getValue(EditorViewGpu.GLYPH_CACHE_SETTING) === 'runs' ? 'runs' : 'characters';
@@ -451,7 +460,7 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 			this._updateMouseCursor();
 		}));
 
-		this.canvas = createFastDomNode(document.createElement('canvas'));
+		this.canvas = createFastDomNode(canvasWindow.document.createElement('canvas'));
 		this.canvas.setClassName('editorView-experimental-canvas');
 		this.canvas.setPosition('absolute');
 		this.canvas.setTop(0);
@@ -471,7 +480,6 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 			}
 		};
 		try {
-			const canvasWindow = getWindow(editorRoot);
 			this._register(observeDevicePixelDimensions(this.canvas.domNode, canvasWindow, onDeviceSize));
 			// That observer reports only changes of the device-pixel box. Zoomed
 			// out, a CSS resize can keep that box while the new CSS size rounds to
@@ -602,7 +610,7 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 			this._present();
 			// Only now let the canvas show through the DOM editor and gutter
 			// backgrounds, so loading never shows an unpainted editor.
-			this._setReady(!!this._editorView);
+			this._setReady(!!this._editorView && !this._recovering);
 		} catch (err) {
 			if (this._disposed) {
 				return;
@@ -622,6 +630,8 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 		if (this._disposed || !this._editorView) {
 			return;
 		}
+		this._recovering = true;
+		this._presentedSize = undefined;
 		this._setReady(false);
 		void this._recoverRenderer(++this._rendererLosses);
 	}
@@ -638,13 +648,14 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 				return;
 			}
 			// The retained model survives; glyphs re-rasterize into the new atlas.
-			this._present();
-			this._setReady(!!this._editorView);
+			this._recovering = false;
+			this._present(true);
+			this._setReady(!!this._editorView && !this._recovering);
 		} catch (err) {
 			if (this._disposed || loss !== this._rendererLosses) {
 				return;
 			}
-			this._disableEditorView(err);
+			this._failRenderer(err);
 		}
 	}
 
@@ -1949,8 +1960,8 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 		return true;
 	}
 
-	private _present(): void {
-		if (!this._editorView || this._disposed) {
+	private _present(forcePresent = false): void {
+		if (!this._editorView || this._disposed || this._recovering) {
 			return;
 		}
 		if (this._context.configuration.options.get(EditorOption.guides).bracketPairs !== false && !this._editorView.setBracketGuides) {
@@ -2003,6 +2014,9 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 
 		let shown: boolean;
 		try {
+			if (forcePresent) {
+				this._editorView.presentNextFrame?.();
+			}
 			shown = this._editorView.render();
 		} catch (err) {
 			this._failRenderer(err);

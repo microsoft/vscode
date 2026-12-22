@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import sinon from 'sinon';
 import { mainWindow } from '../../../../../base/browser/window.js';
 import { DeferredPromise } from '../../../../../base/common/async.js';
 import { upcastPartial } from '../../../../../base/test/common/mock.js';
@@ -32,6 +33,7 @@ suite('EditorViewGpu', () => {
 		const initialized = new DeferredPromise<void>();
 		const calls: string[] = [];
 		const failures: unknown[] = [];
+		let loseRenderer: () => void;
 		const renderer = upcastPartial<EditorView>({
 			backend,
 			setConfig() { },
@@ -46,7 +48,8 @@ suite('EditorViewGpu', () => {
 			protected override async _loadEditorViewModule(): Promise<EditorViewModule> {
 				return {
 					EditorView: {
-						create: async (canvas, { width, height }) => {
+						create: async (canvas, { width, height, onRendererLost }) => {
+							loseRenderer = () => onRendererLost!('device lost');
 							calls.push(`create ${width}x${height}`);
 							canvas.width = width;
 							canvas.height = height;
@@ -63,8 +66,58 @@ suite('EditorViewGpu', () => {
 		}(context, root, root, new TestConfigurationService()));
 		store.add(gpu.onDidChangeReady(() => initialized.complete()));
 		await initialized.p;
-		return { gpu, renderer, calls, failures };
+		return { gpu, renderer, calls, failures, loseRenderer: loseRenderer! };
 	}
+
+	test('re-presents unchanged content on visibility restoration and stops listening on disposal', async () => {
+		const { gpu, renderer, calls } = await createGpu('Gl', 100, 100);
+		renderer.presentNextFrame = () => calls.push('force');
+		let state: DocumentVisibilityState = 'hidden';
+		const visibility = sinon.stub(mainWindow.document, 'visibilityState').get(() => state);
+		try {
+			calls.length = 0;
+			mainWindow.document.dispatchEvent(new mainWindow.Event('visibilitychange'));
+			assert.deepStrictEqual(calls, []);
+			state = 'visible';
+			mainWindow.document.dispatchEvent(new mainWindow.Event('visibilitychange'));
+			gpu.dispose();
+			mainWindow.document.dispatchEvent(new mainWindow.Event('visibilitychange'));
+			assert.deepStrictEqual(calls, ['force', 'render', 'dispose']);
+		} finally {
+			visibility.restore();
+		}
+	});
+
+	test('waits for the latest renderer recovery before drawing again', async () => {
+		const { gpu, renderer, calls, loseRenderer } = await createGpu('BrowserWebGpu', 100, 100);
+		const first = new DeferredPromise<void>();
+		const last = new DeferredPromise<void>();
+		renderer.presentNextFrame = () => calls.push('force');
+		renderer.recoverRenderer = () => first.p;
+		calls.length = 0;
+		loseRenderer();
+		renderer.recoverRenderer = () => last.p;
+		loseRenderer();
+		await first.complete();
+		gpu.render(upcastPartial<RestrictedRenderingContext>({}));
+		assert.strictEqual(gpu.editorClassName, '');
+		assert.deepStrictEqual(calls, []);
+		await last.complete();
+		assert.ok(gpu.editorClassName);
+		assert.deepStrictEqual(calls, ['force', 'render']);
+	});
+
+	test('retires a renderer that cannot recover and falls back once', async () => {
+		const { gpu, renderer, calls, loseRenderer } = await createGpu('Gl', 100, 100);
+		const recovery = new DeferredPromise<void>();
+		renderer.recoverRenderer = () => recovery.p;
+		calls.length = 0;
+		loseRenderer();
+		await recovery.error(new Error('recovery failed'));
+		await Promise.resolve();
+		gpu.render(upcastPartial<RestrictedRenderingContext>({}));
+		assert.deepStrictEqual(calls, ['dispose', 'fallback']);
+	});
 
 	test('limits standalone creation and rejects oversized WebGL2 surfaces without limiting WebGPU', async () => {
 		const dpr = mainWindow.devicePixelRatio;
