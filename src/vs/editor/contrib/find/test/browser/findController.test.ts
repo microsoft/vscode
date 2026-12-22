@@ -209,7 +209,7 @@ suite('FindController', () => {
 		});
 	});
 
-	linuxNativeTest('issue #130208: queued dismissal and focus keys do not select the Find seed, but typing does', async () => {
+	linuxNativeTest('issue #130208: queued shortcuts and lock keys leave the Find selection deferred', async () => {
 		const { editor, services, input, selectAll } = await openFindWithSeed();
 		const press = async (event: KeyboardEventInit) => {
 			await executeAction(services, editor, StartFindAction);
@@ -217,12 +217,30 @@ suite('FindController', () => {
 			input.dispatchEvent(new KeyboardEvent('keydown', event));
 			return selectAll.called;
 		};
-		assert.deepStrictEqual({
+		const immediate = {
 			escape: await press({ key: 'Escape', keyCode: 27 }),
 			tab: await press({ key: 'Tab', keyCode: 9 }),
 			focusEditor: await press({ key: 'ArrowDown', keyCode: 40, ctrlKey: true }),
-			typing: await press({ key: 'x', keyCode: 88 }),
-		}, { escape: false, tab: false, focusEditor: false, typing: true });
+			find: await press({ key: 'f', keyCode: 70, ctrlKey: true }),
+			replace: await press({ key: 'h', keyCode: 72, ctrlKey: true }),
+			matchCase: await press({ key: 'c', keyCode: 67, altKey: true }),
+			capsLock: await press({ key: 'CapsLock', keyCode: 20 }),
+		};
+		await timeout(0);
+		assert.deepStrictEqual({ immediate, deferred: input.value.slice(input.selectionStart, input.selectionEnd) }, {
+			immediate: { escape: false, tab: false, focusEditor: false, find: false, replace: false, matchCase: false, capsLock: false },
+			deferred: 'needle'
+		});
+	});
+
+	linuxNativeTest('issue #130208: a queued edit selects the Find seed before the browser inserts text', async () => {
+		const { input } = await openFindWithSeed();
+		input.dispatchEvent(new KeyboardEvent('keydown', { key: 'x', keyCode: 88 }));
+		const duringKeyDown = input.value.slice(input.selectionStart, input.selectionEnd);
+		input.dispatchEvent(new InputEvent('beforeinput', { inputType: 'insertText', data: 'x' }));
+		assert.deepStrictEqual({ duringKeyDown, beforeInput: input.value.slice(input.selectionStart, input.selectionEnd) }, {
+			duringKeyDown: '', beforeInput: 'needle'
+		});
 	});
 
 	for (const searchString of [undefined, '', 'explicit']) {

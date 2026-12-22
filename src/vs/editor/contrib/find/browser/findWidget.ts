@@ -17,7 +17,7 @@ import { Widget } from '../../../../base/browser/ui/widget.js';
 import { Delayer, disposableTimeout, RunOnceScheduler } from '../../../../base/common/async.js';
 import { Codicon } from '../../../../base/common/codicons.js';
 import { onUnexpectedError } from '../../../../base/common/errors.js';
-import { isModifierKey, KeyCode, KeyMod } from '../../../../base/common/keyCodes.js';
+import { KeyCode, KeyMod } from '../../../../base/common/keyCodes.js';
 import { toDisposable, IDisposable } from '../../../../base/common/lifecycle.js';
 import * as platform from '../../../../base/common/platform.js';
 import * as strings from '../../../../base/common/strings.js';
@@ -33,6 +33,7 @@ import { ContextScopedFindInput, ContextScopedReplaceInput } from '../../../../p
 import { showHistoryKeybindingHint } from '../../../../platform/history/browser/historyWidgetKeybindingHint.js';
 import { IContextKey, IContextKeyService } from '../../../../platform/contextkey/common/contextkey.js';
 import { IKeybindingService } from '../../../../platform/keybinding/common/keybinding.js';
+import { ResultKind } from '../../../../platform/keybinding/common/keybindingResolver.js';
 import { asCssVariable, contrastBorder, editorFindMatchForeground, editorFindMatchHighlightBorder, editorFindMatchHighlightForeground, editorFindRangeHighlightBorder, inputActiveOptionBackground, inputActiveOptionBorder, inputActiveOptionForeground } from '../../../../platform/theme/common/colorRegistry.js';
 import { registerIcon, widgetClose } from '../../../../platform/theme/common/iconRegistry.js';
 import { registerThemingParticipant } from '../../../../platform/theme/common/themeService.js';
@@ -901,9 +902,12 @@ export class FindWidget extends Widget implements IOverlayWidget, IVerticalSashL
 			return;
 		}
 
-		// Queued typing must replace the seed, but selecting it during a modifier, dismissal or focus change overwrites X11 PRIMARY.
-		if (this._selectFindInputScheduler && !isModifierKey(e.keyCode) && e.keyCode !== KeyCode.Escape && e.keyCode !== KeyCode.Tab) {
-			this._selectFindInputScheduler.flush();
+		if (this._selectFindInputScheduler?.isScheduled() && !e.altKey && !e.metaKey) {
+			// Native caret movement uses the selection without firing beforeinput, but a bound shortcut may use the same key.
+			const movesCaret = [KeyCode.LeftArrow, KeyCode.RightArrow, KeyCode.UpArrow, KeyCode.DownArrow, KeyCode.Home, KeyCode.End, KeyCode.PageUp, KeyCode.PageDown].includes(e.keyCode);
+			if (movesCaret && this._keybindingService.softDispatch(e, e.target).kind === ResultKind.NoMatchingKb) {
+				this._selectFindInputScheduler.flush();
+			}
 		}
 
 		if (e.equals(ctrlKeyMod | KeyCode.Enter)) {
@@ -911,6 +915,7 @@ export class FindWidget extends Widget implements IOverlayWidget, IVerticalSashL
 				e.preventDefault();
 				return;
 			} else {
+				this._selectFindInputScheduler?.flush();
 				this._findInput.inputBox.insertAtCursor('\n');
 				e.preventDefault();
 				return;
@@ -1033,6 +1038,13 @@ export class FindWidget extends Widget implements IOverlayWidget, IVerticalSashL
 			}
 			this._onFindInputKeyDown(e);
 		}));
+		const selectFindInput = this._selectFindInputScheduler;
+		if (selectFindInput) {
+			// Wait for an actual edit or clipboard operation: selecting during a shortcut can overwrite X11 PRIMARY.
+			for (const type of ['beforeinput', 'compositionstart', 'copy', 'cut']) {
+				this._register(dom.addDisposableListener(this._findInput.inputBox.inputElement, type, () => selectFindInput.flush()));
+			}
+		}
 		this._register(this._findInput.inputBox.onDidChange(() => {
 			this._selectFindInputScheduler?.cancel();
 			if (this._ignoreChangeEvent || !this._codeEditor.getOption(EditorOption.find).findOnType) {
