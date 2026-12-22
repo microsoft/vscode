@@ -72,7 +72,7 @@ Inbox preserves session pins and archived placement. It ignores ordinary groups,
 - Reading or opening a session does not acknowledge it. New activity or notifications can return an acknowledged session to Inbox.
 - An explicit hold survives new activity until resumed. A snooze ends at its deadline or on activity, according to its kind. Neither pauses execution.
 - Without explicit triage, a working session or eligible working chat keeps the session in Working. Priority affects order within a category, not the category itself.
-- Rows waiting for input sort ahead of other attention in the default head-start order. In every order they count as last active when their oldest pending prompt started waiting (`IInboxSessionAttention.needsInputSince`), so waiting rows sort newest prompt first; without that timestamp they keep their update order.
+- Rows waiting for input sort first and, among themselves, by when their oldest pending prompt started waiting, most recent first (`IInboxSessionAttention.needsInputSince`). Without that timestamp they keep their update order.
 
 See [attention tests](../workbench/contrib/sessions/test/browser/sessionAttentionService.test.ts) and [triage and listing tests](../workbench/contrib/sessions/test/browser/sessionsListModelService.test.ts).
 

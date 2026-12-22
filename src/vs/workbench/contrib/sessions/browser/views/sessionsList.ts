@@ -3456,8 +3456,7 @@ export class SessionsList extends Disposable implements ISessionsList {
 
 	/**
 	 * The sessions a session is manually ordered among, or `undefined` when its
-	 * section keeps a fixed order (archived sessions, comparison groups, and
-	 * sessions waiting for input).
+	 * section keeps a fixed order (archived sessions and comparison groups).
 	 */
 	private getReorderScope(session: ISession): string | undefined {
 		if (session.isArchived.get() || !this.isSessionInScope(session)) {
@@ -3470,9 +3469,7 @@ export class SessionsList extends Disposable implements ISessionsList {
 		if (group) {
 			return this.isComparisonGroup(group.id) ? undefined : getSessionGroupSectionId(group.id);
 		}
-		const [sectionId] = this.getUngroupedSectionIds(session);
-		// Waiting rows keep the order of when their pending prompts started waiting.
-		return sectionId === NEEDS_INPUT_SECTION_ID ? undefined : sectionId;
+		return this.getUngroupedSectionIds(session)[0];
 	}
 
 	/** Whether the session may move into the destination, regardless of its position. */

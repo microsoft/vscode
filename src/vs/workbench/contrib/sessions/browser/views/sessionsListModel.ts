@@ -657,10 +657,8 @@ export function buildSessionsListModel(input: ISessionsListModelInput, precomput
 	const comparisonWorkspaceUrisBySectionId = new Map<string, URI[]>();
 	const dateSectionByEntryId = new Map<string, string>();
 	if (grouping === SessionsGrouping.Date) {
-		// Sessions waiting for input keep their own section instead of taking a Recent or Older place.
-		const needsInputIds = new Set(sections.find(section => section.id === NEEDS_INPUT_SECTION_ID)?.sessions.map(session => session.sessionId));
 		const entries: SessionSortEntry[] = [
-			...forSections.filter(session => !needsInputIds.has(session.sessionId) && !session.isArchived.get() && !isSessionPinned(session) && !(groupExternalSessions && session.isExternal?.get()) && !(quickChatsInTimeGrouping && isQuickChatSession(session))),
+			...forSections.filter(session => !session.isArchived.get() && !isSessionPinned(session) && !(groupExternalSessions && session.isExternal?.get()) && !(quickChatsInTimeGrouping && isQuickChatSession(session))),
 			...topLevelGroups.filter(group => comparisonsByGroupId.has(group.id) && isComparisonVisible(comparisonsByGroupId.get(group.id)!) && !(quickChatsInTimeGrouping && !comparisonsByGroupId.get(group.id)!.workspace)).map(group => comparisonSortEntry(group.id)),
 		];
 		const key = (entry: SessionSortEntry) => getSortKey(entry, sorting);

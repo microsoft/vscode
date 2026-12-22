@@ -774,61 +774,6 @@ suite('Sessions - SessionsListModel', () => {
 		});
 	});
 
-	test('orders waiting Inbox rows by their pending prompt consistently among other attention under Strict and Created sorting', () => {
-		const updatedFirst = createSession('updatedFirst', { status: SessionStatus.NeedsInput, updatedAt: NOW - 1_000, createdAt: NOW - 1_000 });
-		const invokedFirst = createSession('invokedFirst', { status: SessionStatus.NeedsInput, updatedAt: NOW - 3_000, createdAt: NOW - 3_000 });
-		const failing = createSession('failing', { updatedAt: NOW - 2_000, createdAt: NOW - 2_000 });
-		const attention = new Map<string, IInboxSessionAttention>([
-			['updatedFirst', { tab: InboxTab.ReadyForYou, priority: InboxNotificationPriority.Now, notificationIds: ['n1'], isHistoricalCompletion: false, needsInputSince: NOW - 3_000 }],
-			['invokedFirst', { tab: InboxTab.ReadyForYou, priority: InboxNotificationPriority.Now, notificationIds: ['n2'], isHistoricalCompletion: false, needsInputSince: NOW - 1_000 }],
-			['failing', { tab: InboxTab.ReadyForYou, priority: InboxNotificationPriority.Now, notificationIds: ['n3'], isHistoricalCompletion: false }],
-		]);
-		const order = (sorting: SessionsSorting, priorityOrder: InboxPriorityOrder, sessions: readonly ISession[]) =>
-			describeNodes(buildSessionsListModel(createInput({
-				grouping: SessionsGrouping.Inbox, sorting, sessions, inboxAttention: attention, inboxPriorityOrder: priorityOrder,
-			})).children);
-		const strict = [{ section: SessionInboxSection.ReadyForYou, children: [{ session: 'invokedFirst' }, { session: 'failing' }, { session: 'updatedFirst' }] }];
-		assert.deepStrictEqual({
-			headStart: order(SessionsSorting.Updated, InboxPriorityOrder.HeadStart, [updatedFirst, failing, invokedFirst]),
-			strict: order(SessionsSorting.Updated, InboxPriorityOrder.Strict, [updatedFirst, failing, invokedFirst]),
-			strictReversed: order(SessionsSorting.Updated, InboxPriorityOrder.Strict, [invokedFirst, failing, updatedFirst]),
-			created: order(SessionsSorting.Created, InboxPriorityOrder.HeadStart, [updatedFirst, failing, invokedFirst]),
-		}, {
-			headStart: [{ section: SessionInboxSection.ReadyForYou, children: [{ session: 'invokedFirst' }, { session: 'updatedFirst' }, { session: 'failing' }] }],
-			strict,
-			strictReversed: strict,
-			created: strict,
-		});
-	});
-
-	test('lists waiting sessions in Needs your input instead of a date section without taking a Recent place', () => {
-		const waiting = createSession('waiting', { status: SessionStatus.NeedsInput, updatedAt: NOW - 1_000, workspaceLabel: 'Alpha' });
-		const recent = Array.from({ length: 10 }, (_, index) => createSession(`recent${index}`, { updatedAt: NOW - 2_000 - index * 1_000, workspaceLabel: 'Alpha' }));
-		const attention = new Map<string, IInboxSessionAttention>([
-			['waiting', { tab: InboxTab.ReadyForYou, priority: InboxNotificationPriority.Now, notificationIds: ['n1'], isHistoricalCompletion: false, needsInputSince: NOW - 500 }],
-		]);
-		const tree = (needsInputFirst: boolean) => describeNodes(buildSessionsListModel(createInput({
-			grouping: SessionsGrouping.Date,
-			sorting: SessionsSorting.Updated,
-			sessions: [waiting, ...recent],
-			inboxAttention: attention,
-			needsInputFirst,
-		})).children);
-		assert.deepStrictEqual({
-			enabled: tree(true),
-			disabled: tree(false),
-		}, {
-			enabled: [
-				{ section: 'needs-input', children: [{ session: 'waiting' }] },
-				{ section: 'recent', children: recent.map(session => ({ session: session.sessionId })) },
-			],
-			disabled: [
-				{ section: 'recent', children: [{ session: 'waiting' }, ...recent.slice(0, 9).map(session => ({ session: session.sessionId }))] },
-				{ section: 'older', children: [{ session: 'recent9' }] },
-			],
-		});
-	});
-
 	test('lists empty listedWorkspaces with placeholder without capping them behind "+N more"', () => {
 		const oldA = createSession('a1', { workspaceLabel: 'Alpha', updatedAt: NOW - FOUR_DAYS_MS - 10_000 });
 		const oldB = createSession('b1', { workspaceLabel: 'Beta', updatedAt: NOW - FOUR_DAYS_MS - 20_000 });

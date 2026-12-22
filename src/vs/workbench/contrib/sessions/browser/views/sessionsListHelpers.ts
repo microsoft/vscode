@@ -753,10 +753,8 @@ export interface IInboxRowOrder {
 }
 
 /**
- * Orders Inbox rows, newest first. With {@link InboxPriorityOrder.HeadStart} under Sort by Updated, rows waiting
- * for input sort first, and in every order a waiting row counts as last active when its oldest pending prompt
- * started waiting: waiting rows therefore sort newest prompt first, and the comparison stays transitive.
- * Sorted by update time with {@link InboxPriorityOrder.HeadStart},
+ * Orders Inbox rows, newest first. Rows waiting for input always sort first and, among themselves, by when their
+ * oldest pending prompt started waiting, newest first. Sorted by update time with {@link InboxPriorityOrder.HeadStart},
  * any other higher priority counts as extra recency; otherwise it always sorts first.
  * Shared by session rows and comparison groups so they cannot disagree.
  */
@@ -767,18 +765,17 @@ export function compareInboxRows(a: IInboxRowOrder, b: IInboxRowOrder, sorting: 
 	}
 	if (sorting === SessionsSorting.Updated && priorityOrder === InboxPriorityOrder.HeadStart) {
 		return Number(b.needsInput) - Number(a.needsInput)
-			|| (inboxRecency(b) + inboxHeadStart(b)) - (inboxRecency(a) + inboxHeadStart(a));
+			|| compareNeedsInputSince(a, b)
+			|| (b.time + inboxHeadStart(b)) - (a.time + inboxHeadStart(a));
 	}
-	return a.priority - b.priority || Number(isInferredLater(b)) - Number(isInferredLater(a)) || inboxRecency(b) - inboxRecency(a);
+	return a.priority - b.priority || Number(isInferredLater(b)) - Number(isInferredLater(a)) || compareNeedsInputSince(a, b) || b.time - a.time;
 }
 
-/**
- * When a row counts as last active inside its tier: a row waiting for input last became active when its oldest
- * pending prompt started waiting. Ordering rows by this one time keeps the order a total preorder, so every
- * sort lists waiting rows in the same order.
- */
-function inboxRecency(row: IInboxRowOrder): number {
-	return row.needsInput ? row.needsInputSince ?? row.time : row.time;
+/** Orders two rows that both wait for input by when their oldest pending prompt started waiting, newest first. */
+function compareNeedsInputSince(a: IInboxRowOrder, b: IInboxRowOrder): number {
+	return a.needsInput && b.needsInput
+		? (b.needsInputSince ?? b.time) - (a.needsInputSince ?? a.time)
+		: 0;
 }
 
 function isInferredLater(row: IInboxRowOrder): boolean {
