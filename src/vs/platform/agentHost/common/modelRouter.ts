@@ -61,6 +61,13 @@ import type { ChatState, ModelSelection } from './state/protocol/state.js';
  *     effort: low
  * ```
  *
+ * A chat whose first message no route clearly fits runs on the first route. `fallback` names
+ * another route for it, by the route's `name`, or by its `model` when it has no name:
+ *
+ * ```yaml
+ * fallback: quick
+ * ```
+ *
  * Earlier versions wrote example requests as a route's `examples` list. A file that has one is
  * read with them at the end of the route's `when`, which is how the decision model was given them.
  *
@@ -155,6 +162,8 @@ export interface IModelRouter {
 	readonly switching: ModelRouterSwitching;
 	/** Sent with every routing decision; empty when the file has none. */
 	readonly guidance: string;
+	/** The index of the route the file's `fallback` names, which a chat runs on when none clearly fits. Without it that is the first route. */
+	readonly fallback?: number;
 	readonly routes: readonly IModelRouterRoute[];
 }
 
@@ -218,6 +227,7 @@ export const modelRouterKeys: readonly IModelRouterKey[] = [
 	{ name: 'context-size', values: contextSizes },
 	{ name: 'switching', values: switchingValues },
 	{ name: 'guidance' },
+	{ name: 'fallback' },
 	{ name: 'routes', isList: true },
 ];
 /** The keys of a route. */
@@ -265,7 +275,7 @@ export function modelRouterFile(folder: URI, name: string): URI {
  * What a router file is written from: a router as {@link parseModelRouter} reads one, where what has a default can be
  * left out. The `name` is for a router whose name is not its file's.
  */
-type IModelRouterDraft = Pick<IModelRouter, 'description' | 'routes'> & Partial<Pick<IModelRouter, 'name' | 'displayName' | 'effort' | 'contextSize' | 'switching' | 'guidance'>>;
+type IModelRouterDraft = Pick<IModelRouter, 'description' | 'routes'> & Partial<Pick<IModelRouter, 'name' | 'displayName' | 'effort' | 'contextSize' | 'switching' | 'guidance' | 'fallback'>>;
 
 /**
  * The text of a router file for `draft`. {@link parseModelRouter} reads the same router back from it, so a router
@@ -289,7 +299,7 @@ function yamlProperty([key, value]: YamlProperty): string {
 }
 
 /** The keys of a router file other than `version` and `routes`, for keys `indent` into their lines. */
-function routerProperties(draft: Omit<IModelRouterDraft, 'routes'>, indent: string): YamlProperty[] {
+function routerProperties(draft: IModelRouterDraft, indent: string): YamlProperty[] {
 	const properties: YamlProperty[] = [];
 	if (draft.name) {
 		properties.push(['name', draft.name]);
@@ -310,6 +320,10 @@ function routerProperties(draft: Omit<IModelRouterDraft, 'routes'>, indent: stri
 	}
 	if (draft.guidance) {
 		properties.push(['guidance', yamlText(draft.guidance, `${indent}  `)]);
+	}
+	const fallback = fallbackReference(draft);
+	if (fallback) {
+		properties.push(['fallback', yamlText(fallback)]);
 	}
 	return properties;
 }
@@ -384,7 +398,12 @@ export function editModelRouter(content: string, fileName: string, draft: Omit<I
 	const start = content.charCodeAt(0) === 0xFEFF ? 1 : 0;
 	const edited = editModelRouterText(content.slice(start), current, target, draft.routes.map(route => route.from));
 	// Only text that reads back as the router `draft` is is kept: anything else is written anew.
-	return edited !== undefined && equals(parseModelRouter(edited, fileName).router, target) ? `${content.slice(0, start)}${edited}` : written;
+	return edited !== undefined && isSameRouter(parseModelRouter(edited, fileName).router, target) ? `${content.slice(0, start)}${edited}` : written;
+}
+
+/** Whether two routers are the same. One that names its first route as the fallback is the one that names none. */
+function isSameRouter(a: IModelRouter | undefined, b: IModelRouter): boolean {
+	return !!a && equals({ ...a, fallback: a.fallback || undefined }, { ...b, fallback: b.fallback || undefined });
 }
 
 interface ITextEdit {
@@ -478,6 +497,16 @@ function editModelRouterText(text: string, current: IModelRouter, target: IModel
 		if (!equals(read(current), read(target)) && !setProperty(root, key, routerTexts.get(key), lineStart(routes.key.startOffset), rootIndent)) {
 			return undefined;
 		}
+	}
+	// The file names its fallback in its own words, which stay while they name the route they are to. A route they
+	// named can have another name by now, and another route the name they use.
+	const fallback = root.properties.find(property => property.key.value === 'fallback');
+	const reference = fallback ? scalar(fallback.value)?.trim() : undefined;
+	const named = reference === undefined ? 0 : findFallbackRoute(target.routes, reference);
+	// A route that became the first, as the routes before it were removed, is the fallback without being named.
+	const becameFirst = !!current.fallback && target.fallback === undefined;
+	if ((becameFirst || named !== (target.fallback ?? 0)) && !setProperty(root, 'fallback', routerTexts.get('fallback'), lineStart(routes.key.startOffset), rootIndent)) {
+		return undefined;
 	}
 
 	const itemMaps = items as YamlMapNode[];
@@ -809,6 +838,21 @@ function parseModelRouterText(content: string, fileName: string, maxBytes: numbe
 		}
 	}
 
+	const fallbackProperty = values.get('fallback');
+	let fallback: number | undefined;
+	if (fallbackProperty) {
+		const reference = scalar(fallbackProperty.value)?.trim();
+		const index = reference ? findFallbackRoute(routes, reference) : -1;
+		if (index === -1) {
+			// A route that could not be read has said so, and can be the one named.
+			if (routesProperty?.value.type === 'sequence' && routes.length === routesProperty.value.items.length) {
+				report.error('`fallback` is the `name` of one of the routes, or the `model` of one that has no name.', fallbackProperty.value);
+			}
+		} else {
+			fallback = index;
+		}
+	}
+
 	if (modelRouterDecisionTextBytes(guidance ?? '', routes) > MODEL_ROUTER_MAX_DECISION_TEXT_BYTES) {
 		report.error(`The guidance and every \`when\` together are too long: at most ${MODEL_ROUTER_MAX_DECISION_TEXT_BYTES / 1024} KiB is sent with each decision.`);
 	}
@@ -821,6 +865,7 @@ function parseModelRouterText(content: string, fileName: string, maxBytes: numbe
 			name, description, effort, switching, guidance, routes,
 			...(displayName ? { displayName } : {}),
 			...(contextSize ? { contextSize } : {}),
+			...(fallback !== undefined ? { fallback } : {}),
 		},
 		diagnostics,
 		name,
@@ -848,6 +893,26 @@ function hasError(diagnostics: readonly IModelRouterDiagnostic[]): boolean {
 /** How messages name a route: by its name, else by its place in the list. */
 export function modelRouterRouteLabel(route: Pick<IModelRouterRoute, 'name'>, index: number): string {
 	return route.name ? `Route \`${route.name}\`` : `Route ${index + 1}`;
+}
+
+/** The index of the route a file's `fallback` names: the one with that name, else the one without a name that lists that model. -1 when there is none. */
+function findFallbackRoute(routes: readonly Pick<IModelRouterRoute, 'name' | 'models'>[], reference: string): number {
+	const named = routes.findIndex(route => route.name === reference);
+	return named !== -1 ? named : routes.findIndex(route => !route.name && route.models.some(model => isSameModelReference(model, reference)));
+}
+
+/**
+ * What a file's `fallback` names the router's fallback route by: its name, or its first model when it has none.
+ * A model that is also the name of a route would name that route, so it is written with its vendor, which no name has.
+ * Undefined for a router that names none, which falls back to its first route.
+ */
+function fallbackReference(router: Pick<IModelRouter, 'fallback' | 'routes'>): string | undefined {
+	const route = router.fallback !== undefined ? router.routes.at(router.fallback) : undefined;
+	if (!route || route.name) {
+		return route?.name;
+	}
+	const model = route.models[0];
+	return router.routes.some(other => other.name === model) ? `${COPILOT_VENDOR}/${model}` : model;
 }
 
 function parseRoute(item: YamlNode, index: number, isOnlyRoute: boolean, report: IReporter): IModelRouterRoute | undefined {
@@ -1349,8 +1414,13 @@ export type ModelRouterSkippedRoute = { readonly route: Pick<IModelRouterRoute, 
 );
 
 export interface IModelRouterResolution {
-	/** Usable routes, in the router's order. The first is the fallback. */
+	/** Usable routes, in the router's order. */
 	readonly routes: readonly IResolvedModelRoute[];
+	/**
+	 * The route a chat runs on when none clearly fits: the router's `fallback`, and the first usable
+	 * route when it names none or the one it names is left out. Undefined without usable routes.
+	 */
+	readonly fallback: IResolvedModelRoute | undefined;
 	readonly diagnostics: readonly IModelRouterDiagnostic[];
 	/** The routes that are left out. `diagnostics` has a warning for each, in English. */
 	readonly skipped: readonly ModelRouterSkippedRoute[];
@@ -1462,17 +1532,34 @@ export function resolveModelRouter(router: IModelRouter, models: readonly IAgent
 	if (routes.length <= 1 && router.routes.length > 1) {
 		warning(`Only ${routes.length} of this router's models ${routes.length === 1 ? 'is' : 'are'} available, so there is nothing to route between.`);
 	}
-	return { routes: merged.size === 0 ? routes : routes.map(route => route.route.name || !merged.has(route.model.id) ? route : { ...route, merged: merged.get(route.model.id) }), diagnostics, skipped };
+	const usable = merged.size === 0 ? routes : routes.map(route => route.route.name || !merged.has(route.model.id) ? route : { ...route, merged: merged.get(route.model.id) });
+	const named = router.routes[router.fallback ?? 0] ?? router.routes[0];
+	// A route without a name that landed on an earlier route's model is that route.
+	let fallback = usable.find(route => route.route === named || route.merged?.includes(named));
+	const label = (route: IModelRouterRoute) => modelRouterRouteLabel(route, router.routes.indexOf(route));
+	if (fallback) {
+		if (router.fallback !== undefined && fallback.route !== named) {
+			warning(`${label(named)} is the \`fallback\` and runs on the same model as ${label(fallback.route).replace(/^R/, 'r')}, whose settings and guidance are used when no route clearly fits. Give it a \`name\` to keep its own.`);
+		}
+	} else if (usable.length > 0) {
+		fallback = usable[0];
+		if (router.fallback !== undefined) {
+			warning(`${label(named)} is the \`fallback\` and is skipped, so ${label(fallback.route).replace(/^R/, 'r')} is used when no route clearly fits.`);
+		}
+	}
+	return { routes: usable, fallback, diagnostics, skipped };
 }
 
 /**
  * The routes of a router that this account can use, in the router's order, as its row in the
- * model picker describes them. A chat starts on the first when none clearly fits.
+ * model picker describes them. A chat starts on `fallback` when none clearly fits, which is marked
+ * unless it is the first.
  */
-export function summarizeModelRouterRoutes(router: IModelRouter, routes: readonly IResolvedModelRoute[]): IAgentModelRouterRoute[] {
+export function summarizeModelRouterRoutes(router: IModelRouter, routes: readonly IResolvedModelRoute[], fallback: IResolvedModelRoute | undefined = routes[0]): IAgentModelRouterRoute[] {
 	// Effort is chosen along with the route, so a router with one usable route never chooses it.
 	const choosesEffort = router.effort === 'auto' && routes.length > 1;
-	return routes.map(({ route, model, effort, supportedEfforts, contextSize }) => {
+	return routes.map((resolved, index) => {
+		const { route, model, effort, supportedEfforts, contextSize } = resolved;
 		const contextTokens = contextSize ? modelContextSizeTokens(model, contextSize) : undefined;
 		return {
 			...(route.name ? { name: route.name } : {}),
@@ -1481,6 +1568,7 @@ export function summarizeModelRouterRoutes(router: IModelRouter, routes: readonl
 			...(route.when ? { when: route.when } : {}),
 			...(effort ? { effort } : choosesEffort && supportedEfforts.length ? { effort: 'auto' } : {}),
 			...(contextTokens ? { contextTokens } : {}),
+			...(resolved === fallback && index > 0 ? { fallback: true } : {}),
 		};
 	});
 }

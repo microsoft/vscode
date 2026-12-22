@@ -1641,7 +1641,7 @@ suite('TabbedModelPicker', () => {
 		element(popup, '[aria-label="Pin Model"]').click();
 		element(popup, '.chat-model-card-definition-file a').click();
 		assert.deepStrictEqual({ details, pins, opened: openedEditors, visible: picker.isVisible }, {
-			details: { routes: ['build (default)FirstHigh', 'Second'], file: 'daily.model-router.yaml', opened: 0, visible: true },
+			details: { routes: ['build (fallback)FirstHigh', 'Second'], file: 'daily.model-router.yaml', opened: 0, visible: true },
 			pins: ['copilot/model-router:daily'],
 			opened: [{ resource }],
 			visible: false,

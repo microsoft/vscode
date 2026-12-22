@@ -175,7 +175,6 @@ suite('CellPart', () => {
 			};
 
 			const layout = new CodeCellLayout(
-				/* enabled */ true,
 				notebookEditor as unknown as IActiveNotebookEditorDelegate,
 				viewCell as CodeCellViewModel,
 				template as CodeCellRenderTemplate,
@@ -374,7 +373,6 @@ suite('CellPart', () => {
 				},
 			};
 			const layout = new CodeCellLayout(
-				true,
 				notebookEditor as unknown as IActiveNotebookEditorDelegate,
 				viewCell as CodeCellViewModel,
 				template as CodeCellRenderTemplate,
@@ -464,7 +462,6 @@ suite('CellPart', () => {
 		};
 
 		const layout = new CodeCellLayout(
-			true,
 			notebookEditor as unknown as IActiveNotebookEditorDelegate,
 			viewCell as CodeCellViewModel,
 			template as CodeCellRenderTemplate,
@@ -575,7 +572,6 @@ suite('CellPart', () => {
 		};
 
 		const layout = new CodeCellLayout(
-			true,
 			notebookEditor as unknown as IActiveNotebookEditorDelegate,
 			viewCell as CodeCellViewModel,
 			template as CodeCellRenderTemplate,
@@ -679,7 +675,6 @@ suite('CellPart', () => {
 		};
 
 		const layout = new CodeCellLayout(
-			true,
 			notebookEditor as unknown as IActiveNotebookEditorDelegate,
 			viewCell as CodeCellViewModel,
 			template as CodeCellRenderTemplate,
@@ -726,7 +721,7 @@ suite('CellPart', () => {
 		);
 	});
 
-	test('CodeCellLayout does not programmatically scroll editor while pointer down', () => {
+	test('CodeCellLayout keeps scrolling on a stationary press but not during drag selection', () => {
 		const LINE_HEIGHT = 21;
 		const CELL_TOP_MARGIN = 6;
 		const CELL_OUTLINE_WIDTH = 1;
@@ -789,7 +784,6 @@ suite('CellPart', () => {
 		};
 
 		const layout = new CodeCellLayout(
-			true,
 			notebookEditor as unknown as IActiveNotebookEditorDelegate,
 			viewCell as CodeCellViewModel,
 			template as CodeCellRenderTemplate,
@@ -800,23 +794,18 @@ suite('CellPart', () => {
 		layout.layoutEditor('init');
 		stubEditor._lastScrollTopSet = -1;
 
-		layout.setPointerDown(true);
+		layout.pointerState = 'pressed';
 		layout.layoutEditor('nbDidScroll');
-		assert.strictEqual(layout.editorVisibility, 'Full (Small Viewport)');
-		assert.strictEqual(
-			stubEditor._lastScrollTopSet,
-			-1,
-			'Expected no programmatic editor.setScrollTop while pointer is down'
-		);
+		const pressed = stubEditor._lastScrollTopSet;
+		stubEditor._lastScrollTopSet = -1;
 
-		layout.setPointerDown(false);
+		layout.pointerState = 'dragging';
 		layout.layoutEditor('nbDidScroll');
-		assert.strictEqual(layout.editorVisibility, 'Full (Small Viewport)');
-		assert.notStrictEqual(
-			stubEditor._lastScrollTopSet,
-			-1,
-			'Expected editor.setScrollTop to resume once pointer is released'
-		);
+		const dragging = stubEditor._lastScrollTopSet;
+
+		layout.pointerState = 'idle';
+		layout.layoutEditor('nbDidScroll');
+		assert.deepStrictEqual({ pressed, dragging, released: stubEditor._lastScrollTopSet }, { pressed: 19, dragging: -1, released: 19 });
 	});
 
 	test('CodeCellLayout init ignores stale pooled editor content height', () => {
@@ -892,7 +881,6 @@ suite('CellPart', () => {
 		};
 
 		const tallLayout = new CodeCellLayout(
-			true,
 			tallNotebookEditor as unknown as IActiveNotebookEditorDelegate,
 			tallViewCell as CodeCellViewModel,
 			template as CodeCellRenderTemplate,
@@ -942,7 +930,6 @@ suite('CellPart', () => {
 		};
 
 		const shortLayout = new CodeCellLayout(
-			true,
 			shortNotebookEditor as unknown as IActiveNotebookEditorDelegate,
 			shortViewCell as CodeCellViewModel,
 			template as CodeCellRenderTemplate,

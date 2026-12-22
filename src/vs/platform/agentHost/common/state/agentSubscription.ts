@@ -570,6 +570,23 @@ export class ChatStateSubscription extends BaseAgentSubscription<ChatState> {
 		return undefined;
 	}
 
+	/** Never restart a cancelled prompt. Retry Stop only if the host still has that turn running. */
+	retainPendingTurns(state: ChatState): void {
+		const cancelled = new Set<string>();
+		for (let i = this._pendingActions.length - 1; i >= 0; i--) {
+			const { action } = this._pendingActions[i];
+			if (action.type === ActionType.ChatTurnCancelled) {
+				cancelled.add(action.turnId);
+				if (state.activeTurn?.id === action.turnId) {
+					continue;
+				}
+			} else if (action.type === ActionType.ChatTurnStarted && !cancelled.has(action.turnId)) {
+				continue;
+			}
+			this._pendingActions.splice(i, 1);
+		}
+	}
+
 	protected override _reconcile(envelope: ActionEnvelope, isOwnAction: boolean): void {
 		// A rejected envelope must never mutate confirmed state — it only rolls
 		// back the originating client's matching optimistic action. Guarding all
@@ -1380,7 +1397,7 @@ export class AgentSubscriptionManager extends Disposable {
 	 * subscription when {@link ROOT_STATE_URI} matches, otherwise reseats the
 	 * matching entry in {@link _subscriptions}. Unknown resources are ignored.
 	 */
-	applyReconnectSnapshot(resource: string, state: unknown, fromSeq: number, preservePending: boolean | 'turnStarts' = false): void {
+	applyReconnectSnapshot(resource: string, state: unknown, fromSeq: number, preservePending: boolean | 'turns' = false): void {
 		if (isAhpRootChannel(resource)) {
 			this._rootState.handleSnapshot(state as RootState, fromSeq);
 			return;
@@ -1395,12 +1412,8 @@ export class AgentSubscriptionManager extends Disposable {
 		// Clear any pending optimistic actions before reseating confirmed
 		// state \u2014 they were predicated on the pre-disconnect confirmed
 		// state and won't reconcile correctly against a fresh snapshot.
-		if (preservePending === 'turnStarts' && entry.sub instanceof ChatStateSubscription) {
-			for (const { clientSeq, action } of entry.sub.getPendingActions()) {
-				if (action.type !== ActionType.ChatTurnStarted) {
-					entry.sub.dropPendingByClientSeq(clientSeq);
-				}
-			}
+		if (preservePending === 'turns' && entry.sub instanceof ChatStateSubscription) {
+			entry.sub.retainPendingTurns(state as ChatState);
 		} else if (!preservePending && (entry.sub instanceof SessionStateSubscription || entry.sub instanceof ChatStateSubscription || entry.sub instanceof AnnotationsStateSubscription)) {
 			entry.sub.clearPending();
 		}

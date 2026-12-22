@@ -36,7 +36,7 @@ import { McpServerType } from '../../../mcp/common/mcpPlatformTypes.js';
 import type { TerminalSandboxEngine } from '../../../sandbox/common/terminalSandboxEngine.js';
 import { type ITelemetryService, TelemetryConfiguration, TelemetryLevel } from '../../../telemetry/common/telemetry.js';
 import type { IByokLmBridgeConnection, IByokLmChatRequest, IByokLmChatResult, IByokLmModelInfo } from '../../common/agentHostByokLm.js';
-import { AgentHostAutoApprovePolicyRestrictedConfigKey, AgentHostByokModelsEnabledConfigKey, AgentHostCanvasesEnabledConfigKey, AgentHostHandoffsEnabledConfigKey, AgentHostNextActionPredictionEnabledConfigKey, AgentHostNextActionPredictionHarnessApplySteersConfigKey, AgentHostNextActionPredictionWorkIqConfigKey, AgentHostHooksEnabledConfigKey, AgentHostMcpConnectorsEnabledConfigKey, AgentHostMcpSkillsEnabledConfigKey, AgentHostTelemetryLevelConfigKey, AgentHostWorkspaceTrustConfigKey, platformSessionSchema, type IAgentHostWorkspaceTrust, type SchemaValues } from '../../common/agentHostSchema.js';
+import { AgentHostAutoApprovePolicyRestrictedConfigKey, AgentHostByokModelsEnabledConfigKey, AgentHostCanvasesEnabledConfigKey, AgentHostHandoffsEnabledConfigKey, AgentHostNextActionPredictionEnabledConfigKey, AgentHostHooksEnabledConfigKey, AgentHostMcpConnectorsEnabledConfigKey, AgentHostMcpSkillsEnabledConfigKey, AgentHostTelemetryLevelConfigKey, AgentHostWorkspaceTrustConfigKey, platformSessionSchema, type IAgentHostWorkspaceTrust, type SchemaValues } from '../../common/agentHostSchema.js';
 import type { IAgentHostManagedSettingsPermissions } from '../../common/agentHostManagedSettings.js';
 import { toClientPluginMcpDefaultCwdsMeta } from '../../common/meta/clientPluginCustomizationMeta.js';
 import { withAgentToolFullReferenceName, withAgentToolOrigin } from '../../common/meta/agentToolDefinitionMeta.js';
@@ -506,8 +506,8 @@ suite('CopilotSessionLauncher agent catalog readiness', () => {
 						catalog.complete({ agents: [] });
 					}
 					await outcome;
-					// Then the sandbox, and Next Action Prediction's options.
-					assert.deepStrictEqual(calls, fail ? ['catalog', 'disconnect'] : ['catalog', 'options', 'options']);
+					// Then the sandbox.
+					assert.deepStrictEqual(calls, fail ? ['catalog', 'disconnect'] : ['catalog', 'options']);
 				} finally {
 					if (!catalog.isSettled) {
 						catalog.complete({ agents: [] });
@@ -1177,20 +1177,24 @@ suite('CopilotSessionLauncher sandbox policy', () => {
 			}
 		});
 
-		test(`${kind} sends default-off and explicitly configured Next Action Prediction options`, async () => {
-			const sent = [];
-			for (const configured of [{}, { [AgentHostNextActionPredictionEnabledConfigKey]: false }, { [AgentHostNextActionPredictionEnabledConfigKey]: true }, { [AgentHostNextActionPredictionWorkIqConfigKey]: true, [AgentHostNextActionPredictionHarnessApplySteersConfigKey]: true }]) {
+		test(`${kind} sends no Next Action Prediction options, and holds only an ordinary static GitHub token`, async () => {
+			const launched = [];
+			for (const githubCredentials of [
+				CopilotGitHubSessionCredentials.fromToken('static'),
+				CopilotGitHubSessionCredentials.fromToken(undefined),
+				CopilotGitHubSessionCredentials.fromClientAuthentication('enterprise', 'enterprise'),
+				CopilotGitHubSessionCredentials.fromCredential({ resource: 'https://api.github.com', token: 'scoped', expiresAt: undefined, revision: 1 }),
+			]) {
 				const fixture = setup(kind);
-				fixture.configuration.updateRootConfig(configured);
-				const wrapper = store.add(await fixture.launcher.launch(fixture.plan, fixture.runtime));
-				sent.push({ opened: fixture.captured?.execution, updated: fixture.nextActionPrediction, launched: wrapper.launchNextActionPrediction });
+				fixture.configuration.updateRootConfig({ [AgentHostNextActionPredictionEnabledConfigKey]: true });
+				const wrapper = store.add(await fixture.launcher.launch({ ...fixture.plan, githubCredentials }, fixture.runtime));
+				launched.push({ opened: fixture.captured?.execution, updated: fixture.nextActionPrediction, token: wrapper.githubToken });
 			}
-			const off = { enabled: false, workIq: false, answerQuestions: false, applySteers: false, suggestReplies: true, suggestSteers: true, suggestRedrafts: true, suggestAnswers: true, suggestPlanReviews: true };
-			assert.deepStrictEqual(sent, [
-				{ opened: undefined, updated: [off], launched: off },
-				{ opened: undefined, updated: [off], launched: off },
-				{ opened: undefined, updated: [{ ...off, enabled: true }], launched: { ...off, enabled: true } },
-				{ opened: undefined, updated: [{ ...off, workIq: true, applySteers: true }], launched: { ...off, workIq: true, applySteers: true } },
+			assert.deepStrictEqual(launched, [
+				{ opened: undefined, updated: [], token: 'static' },
+				{ opened: undefined, updated: [], token: undefined },
+				{ opened: undefined, updated: [], token: undefined },
+				{ opened: undefined, updated: [], token: undefined },
 			]);
 		});
 
@@ -4102,7 +4106,7 @@ suite('CopilotSessionLauncher GPT-5.6 customizations', () => {
 
 		const wrapper = await launcher.launch(plan, testRuntime);
 		try {
-			assert.deepStrictEqual(updates, [{ permissions: { sandbox: { enabled: false } } }, { execution: { nextActionPrediction: { enabled: false, workIq: false, answerQuestions: false, applySteers: false, suggestReplies: true, suggestSteers: true, suggestRedrafts: true, suggestAnswers: true, suggestPlanReviews: true } } }]);
+			assert.deepStrictEqual(updates, [{ permissions: { sandbox: { enabled: false } } }]);
 		} finally {
 			wrapper.dispose();
 			await launcher.disposeByokProxyHandle();
@@ -4169,7 +4173,6 @@ suite('CopilotSessionLauncher GPT-5.6 customizations', () => {
 				assert.deepStrictEqual(updates, [
 					{ permissions: { sandbox: { enabled: false } } },
 					{ inference: { verbosity: 'medium' } },
-					{ execution: { nextActionPrediction: { enabled: false, workIq: false, answerQuestions: false, applySteers: false, suggestReplies: true, suggestSteers: true, suggestRedrafts: true, suggestAnswers: true, suggestPlanReviews: true } } },
 				]);
 			} finally {
 				wrapper.dispose();

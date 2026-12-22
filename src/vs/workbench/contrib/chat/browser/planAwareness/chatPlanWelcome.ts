@@ -7,11 +7,9 @@ import './media/chatPlanAwareness.css';
 import * as dom from '../../../../../base/browser/dom.js';
 import { HoverPosition } from '../../../../../base/browser/ui/hover/hoverWidget.js';
 import { cancelOnDispose } from '../../../../../base/common/cancellation.js';
-import { Codicon } from '../../../../../base/common/codicons.js';
 import { Disposable, DisposableStore, IDisposable, MutableDisposable, toDisposable } from '../../../../../base/common/lifecycle.js';
 import { autorun, derived, IObservable, IReaderWithStore, ISettableObservable, observableSignal, observableValue } from '../../../../../base/common/observable.js';
 import { language } from '../../../../../base/common/platform.js';
-import { ThemeIcon } from '../../../../../base/common/themables.js';
 import { localize } from '../../../../../nls.js';
 import { ICommandService } from '../../../../../platform/commands/common/commands.js';
 import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
@@ -25,13 +23,15 @@ import { IWorkbenchContribution } from '../../../../common/contributions.js';
 import { IWorkbenchAssignmentService } from '../../../../services/assignment/common/assignmentService.js';
 import { IWorkbenchGitHubService } from '../../../../services/github/common/githubService.js';
 import { ChatAgentLocation } from '../../common/constants.js';
-import { CHAT_WELCOME_ACTIVE_REQUESTS, CHAT_WELCOME_SETTING_ID, ChatWelcomeTreatment, getChatWelcomePresentation, getPlanListParts, getPlanOrganizationKey, IChatWelcomeTextTreatments, IPlanFact, IPlanSummary, parsePlanOrganizationNames, PlanNudgeId, PlanNudgeSurface, shouldShowPlanInChatWelcome } from '../../common/planAwareness/chatPlanAwareness.js';
+import { CHAT_WELCOME_ACTIVE_REQUESTS, CHAT_WELCOME_SETTING_ID, ChatWelcomeTreatment, getChatWelcomePresentation, getPlanOrganizationKey, IChatWelcomeTextTreatments, IPlanFact, IPlanSummary, parsePlanOrganizationNames, PlanNudgeId, PlanNudgeSurface, shouldShowPlanInChatWelcome } from '../../common/planAwareness/chatPlanAwareness.js';
 import { AgentSessionProviders, AgentSessionTarget } from '../agentSessions/agentSessions.js';
 import { IChatWidget } from '../chat.js';
 import { SHOW_CHAT_STATUS_DASHBOARD_COMMAND_ID } from '../chatStatus/chatStatus.js';
 import { ChatStatusDashboard } from '../chatStatus/chatStatusDashboard.js';
 import { chatWelcomeContentRegistry, IChatWelcomeContentContext, IChatWelcomeContentContribution } from '../viewsWelcome/chatWelcomeContent.js';
 import { IChatPlanAwarenessService, PlanNudgeAction } from './chatPlanAwarenessService.js';
+import { appendPlanFact, createPlanWelcome, getPlanOrganizationName, usePlanModel } from './chatPlanWelcomeContent.js';
+import { ChatSeatRequestWelcome } from './chatSeatRequestWelcome.js';
 
 const $ = dom.$;
 
@@ -42,16 +42,12 @@ const HARNESS_SESSION_TYPES: { readonly [name: string]: AgentSessionTarget } = {
 	Codex: AgentSessionProviders.AgentHostCodex,
 };
 
-let welcomeCount = 0;
-
 function getUsageLabel(emphasis: string): string {
 	return localize('planAwareness.welcome.usage', "{0}. Show Copilot Usage", emphasis);
 }
 
 /** The display names of organizations by host and login, which GitHub told an earlier window. */
 const ORGANIZATION_NAMES_STORAGE_KEY = 'chat.planAwareness.organizationNames';
-/** A longer display name does not fit a fact, so the login stands for the organization instead. */
-const MAX_ORGANIZATION_NAME_LENGTH = 40;
 
 /**
  * Tells Business and Enterprise users who hardly used Copilot for a while what
@@ -64,6 +60,7 @@ export class ChatPlanWelcome extends Disposable implements IWorkbenchContributio
 
 	static readonly ID = 'workbench.contrib.chatPlanWelcome';
 
+	private readonly seatRequests: ChatSeatRequestWelcome;
 	private inactiveDays: unknown;
 	private readonly textTreatments = observableValue<IChatWelcomeTextTreatments>(this, { title: undefined, credits: undefined, organizationCovered: undefined });
 	private treatmentRequest = 0;
@@ -87,6 +84,8 @@ export class ChatPlanWelcome extends Disposable implements IWorkbenchContributio
 	) {
 		super();
 
+		this.seatRequests = this._register(instantiationService.createInstance(ChatSeatRequestWelcome));
+		this._register(chatWelcomeContentRegistry.register(this.seatRequests));
 		this.updateTreatment();
 		this._register(assignmentService.onDidRefetchAssignments(() => this.updateTreatment()));
 		this._register(configurationService.onDidChangeConfiguration(e => {
@@ -124,7 +123,7 @@ export class ChatPlanWelcome extends Disposable implements IWorkbenchContributio
 		const enabled = observableConfigValue<boolean>(CHAT_WELCOME_SETTING_ID, false, this.configurationService);
 		const plan = derived(reader => {
 			// Decided while the empty Chat shows, which is when the experiment arms start to differ
-			if (!context.visible.read(reader)) {
+			if (!context.visible.read(reader) || this.seatRequests.suppressPlanWelcome.read(reader)) {
 				return undefined;
 			}
 			const plan = this.planAwarenessService.plan.read(reader);
@@ -156,7 +155,11 @@ export class ChatPlanWelcome extends Disposable implements IWorkbenchContributio
 			const summary = plan.read(reader);
 			choices = summary ? this.renderPlan(container, summary, context.widget, reader) : [];
 			if (focused !== -1) {
-				choices[focused]?.focus();
+				if (choices[focused]) {
+					choices[focused].focus();
+				} else {
+					context.widget.focusInput();
+				}
 			}
 		}));
 		store.add(toDisposable(() => dom.clearNode(container)));
@@ -179,19 +182,14 @@ export class ChatPlanWelcome extends Disposable implements IWorkbenchContributio
 			presentation = present(knownName);
 		}
 
-		const titleId = `chat-plan-welcome-title-${++welcomeCount}`;
-		const element = dom.append(container, $('.chat-plan-welcome', { role: 'region', 'aria-labelledby': titleId }));
-		dom.append(element, $('.chat-plan-welcome-icon', { 'aria-hidden': 'true' })).classList.add(...ThemeIcon.asClassNameArray(Codicon.copilot));
-		const title = dom.append(element, $('.chat-plan-welcome-title', { id: titleId }, presentation.title));
+		const { element, title } = createPlanWelcome(container);
+		title.textContent = presentation.title;
 
 		const list = dom.append(element, $('ul.chat-plan-welcome-facts'));
 		const choices: HTMLElement[] = [];
 		const facts: ((fact: IPlanFact) => void)[] = [];
 		for (const fact of presentation.facts) {
-			const item = dom.append(list, $('li'));
-			// One line of text tall, so the check mark centers on the first line of a fact that wraps
-			dom.append(dom.append(item, $('span.chat-plan-welcome-check', { 'aria-hidden': 'true' })), $('span')).classList.add(...ThemeIcon.asClassNameArray(Codicon.check));
-			const rendered = this.appendFact(dom.append(item, $('span')), fact, widget, reader.store);
+			const rendered = this.appendFact(list, fact, widget, summary, reader.store);
 			choices.push(...rendered.buttons);
 			facts.push(rendered.update);
 		}
@@ -262,8 +260,8 @@ export class ChatPlanWelcome extends Disposable implements IWorkbenchContributio
 				? await this.gitHubService.acquireDefaultAccountApiClient(this.disposed)
 				: await this.gitHubService.acquireAnonymousApiClient(this.disposed);
 			try {
-				const displayName = (await client.organizations.get(login, this.disposed)).name?.trim();
-				return displayName && displayName.length <= MAX_ORGANIZATION_NAME_LENGTH ? displayName : login;
+				const { name } = await client.organizations.get(login, this.disposed);
+				return getPlanOrganizationName({ name, login });
 			} finally {
 				client.dispose();
 			}
@@ -281,42 +279,25 @@ export class ChatPlanWelcome extends Disposable implements IWorkbenchContributio
 	 * @returns The controls that the fact offers, in order, and a function that updates the fact's text in place to
 	 * that of the same fact with other words, for example once the organization's name is known.
 	 */
-	private appendFact(container: HTMLElement, fact: IPlanFact, widget: IChatWidget, store: DisposableStore): { readonly buttons: HTMLElement[]; readonly update: (fact: IPlanFact) => void } {
-		const buttons: HTMLElement[] = [];
-		const before = dom.append(container, document.createTextNode(fact.before));
+	private appendFact(list: HTMLElement, fact: IPlanFact, widget: IChatWidget, summary: IPlanSummary, store: DisposableStore): { readonly buttons: HTMLElement[]; readonly update: (fact: IPlanFact) => void } {
+		const { before, emphasis, after, buttons } = appendPlanFact(list, fact, store, name => {
+			if (fact.choices?.kind === 'model') {
+				this.planAwarenessService.recordAction(PlanNudgeId.ChatWelcome, PlanNudgeSurface.ChatWelcome, PlanNudgeAction.Primary);
+				usePlanModel(widget, summary, name);
+			} else {
+				this.useHarness(widget, name);
+			}
+		});
 		let usage: HTMLElement | undefined;
-		const emphasis = dom.append(container, $('strong'));
-		const choices = fact.choices;
-		if (!choices) {
-			if (fact.emphasis) {
-				// The fact about credits and usage, which the Copilot dashboard tells more about
-				const button = dom.append(emphasis, $('button.chat-plan-welcome-choice', {
-					type: 'button',
-					'aria-label': getUsageLabel(fact.emphasis),
-				}, fact.emphasis));
-				store.add(dom.addDisposableListener(button, dom.EventType.CLICK, () => this.showCopilotDashboard(button)));
-				buttons.push(button);
-				usage = button;
-			}
-		} else {
-			// Each name opens its picker, and the separators between them stay text
-			for (const part of getPlanListParts(choices.names, language, choices.listType)) {
-				if (!part.isItem) {
-					dom.append(emphasis, document.createTextNode(part.value));
-					continue;
-				}
-				const name = part.value;
-				const button = dom.append(emphasis, $('button.chat-plan-welcome-choice', {
-					type: 'button',
-					'aria-label': choices.kind === 'model'
-						? localize('planAwareness.welcome.model', "Use {0}", name)
-						: localize('planAwareness.welcome.harness', "Use the {0} harness", name),
-				}, name));
-				store.add(dom.addDisposableListener(button, dom.EventType.CLICK, () => choices.kind === 'model' ? this.useModel(widget, name) : this.useHarness(widget, name)));
-				buttons.push(button);
-			}
+		if (!fact.choices && fact.emphasis) {
+			const button = dom.append(emphasis, $('button.chat-plan-welcome-choice', {
+				type: 'button',
+				'aria-label': getUsageLabel(fact.emphasis),
+			}, fact.emphasis));
+			store.add(dom.addDisposableListener(button, dom.EventType.CLICK, () => this.showCopilotDashboard(button)));
+			buttons.push(button);
+			usage = button;
 		}
-		const after = dom.append(container, document.createTextNode(fact.after));
 		return {
 			buttons,
 			update: updated => {
@@ -355,25 +336,6 @@ export class ChatPlanWelcome extends Disposable implements IWorkbenchContributio
 				store.dispose();
 			}
 		}, 2000));
-	}
-
-	/**
-	 * Selects the model and opens the model picker on it, so the user sees where
-	 * models are picked.
-	 */
-	private useModel(widget: IChatWidget, name: string): void {
-		this.planAwarenessService.recordAction(PlanNudgeId.ChatWelcome, PlanNudgeSurface.ChatWelcome, PlanNudgeAction.Primary);
-		const control = widget.input.getModelPickerControl();
-		if (!control) {
-			widget.input.openModelPicker();
-			return;
-		}
-		// A model family, such as Claude, names no model to select, so the picker opens on the current one
-		const model = widget.input.availableLanguageModels.find(model => model.metadata.name === name && model.metadata.isUserSelectable !== false);
-		if (model) {
-			control.select(model.identifier);
-		}
-		control.open({ initialFocusItemId: model?.identifier });
 	}
 
 	/**
