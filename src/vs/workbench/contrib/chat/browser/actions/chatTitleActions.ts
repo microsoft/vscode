@@ -218,12 +218,18 @@ export function registerChatTitleActions(): DisposableStore {
 			const itemIndex = chatRequests?.findIndex(request => request.id === item.requestId);
 			const widget = chatWidgetService.getWidgetBySessionResource(item.sessionResource);
 			const mode = widget?.input.currentModeKind;
-			if (chatModel && (mode === ChatModeKind.Edit || mode === ChatModeKind.Agent)) {
-				const currentEditingSession = widget?.viewModel?.model.editingSession;
-				if (!currentEditingSession) {
-					return;
-				}
+			const isEditingMode = mode === ChatModeKind.Edit || mode === ChatModeKind.Agent;
+			// The composer mode says nothing about the mode of the request being retried:
+			// an Ask-mode composer can still retry a request that modified the working set.
+			const currentEditingSession = isEditingMode
+				? widget?.viewModel?.model.editingSession
+				: widget?.viewModel?.model.editingSession ?? chatModel?.editingSession;
+			if (chatModel && isEditingMode && !currentEditingSession) {
+				return;
+			}
 
+			const snapshotRequest = chatRequests[itemIndex];
+			if (chatModel && currentEditingSession && snapshotRequest) {
 				// Prompt if the last request modified the working set and the user hasn't already disabled the dialog
 				const entriesModifiedInLastRequest = currentEditingSession.entries.get().filter((entry) => entry.lastModifyingRequestId === item.requestId);
 				const shouldPrompt = entriesModifiedInLastRequest.length > 0 && configurationService.getValue('chat.editing.confirmEditRequestRetry') === true;
@@ -248,16 +254,7 @@ export function registerChatTitleActions(): DisposableStore {
 				}
 
 				// Reset the snapshot to the first stop (undefined undo index)
-				const snapshotRequest = chatRequests[itemIndex];
-				if (snapshotRequest) {
-					await currentEditingSession.restoreSnapshot(snapshotRequest.id, undefined);
-				}
-			} else if (chatModel) {
-				const snapshotRequest = chatRequests[itemIndex];
-				const currentEditingSession = widget?.viewModel?.model.editingSession ?? chatModel.editingSession;
-				if (snapshotRequest && currentEditingSession) {
-					await currentEditingSession.restoreSnapshot(snapshotRequest.id, undefined);
-				}
+				await currentEditingSession.restoreSnapshot(snapshotRequest.id, undefined);
 			}
 			const request = chatModel?.getRequests().find(candidate => candidate.id === item.requestId);
 
