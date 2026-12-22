@@ -6,15 +6,17 @@
 import assert from 'assert';
 import { CancellationToken } from '../../../../../../../base/common/cancellation.js';
 import { Emitter, Event } from '../../../../../../../base/common/event.js';
+import { Schemas } from '../../../../../../../base/common/network.js';
 import { observableValue } from '../../../../../../../base/common/observable.js';
 import { URI } from '../../../../../../../base/common/uri.js';
 import { upcastPartial } from '../../../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../../base/test/common/utils.js';
 import { IAgentHostConnectionsService } from '../../../../../../../platform/agentHost/common/agentHostConnectionsService.js';
-import { identityAgentHostResourceUriMapper } from '../../../../../../../platform/agentHost/common/agentHostUri.js';
+import { identityAgentHostResourceUriMapper, type IAgentHostResourceUriMapper } from '../../../../../../../platform/agentHost/common/agentHostUri.js';
 import { IAgentSessionMetadata } from '../../../../../../../platform/agentHost/common/agentService.js';
 import { type INotification } from '../../../../../../../platform/agentHost/common/state/sessionActions.js';
 import { ROOT_STATE_URI, SessionStatus, withSessionMultiRootMetadata, withSessionWorkspaceless } from '../../../../../../../platform/agentHost/common/state/sessionState.js';
+import { agentHostConnectionKinds } from '../../../../../../../platform/agentHost/test/common/testAgentHostResourceUriMappers.js';
 import { TestInstantiationService } from '../../../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { ILogService, NullLogService } from '../../../../../../../platform/log/common/log.js';
 import { IWorkspace, IWorkspaceContextService, IWorkspaceFolder } from '../../../../../../../platform/workspace/common/workspace.js';
@@ -34,24 +36,33 @@ suite('AgentHostSessionListStore - project root', () => {
 	});
 
 	/** The sessions list of a window on `folders`, of the workspace file `configuration` if any, while matching by project root as `matchProjectRoot` says. */
-	function createList(sessions: readonly IAgentSessionMetadata[], options?: { readonly folders?: readonly string[]; readonly configuration?: string }) {
+	function createList(sessions: readonly IAgentSessionMetadata[], options?: { readonly folders?: readonly string[]; readonly configuration?: string; readonly connection?: { readonly resourceUris: IAgentHostResourceUriMapper; readonly toClient: (uri: URI) => URI } }) {
 		const matchProjectRoot = observableValue('matchProjectRoot', false);
 		const listAllSessions = observableValue('listAllSessions', false);
 		let calls = 0;
 		const instantiationService = store.add(new TestInstantiationService());
 		instantiationService.stub(ILogService, new NullLogService());
 		instantiationService.stub(IAgentHostConnectionsService, upcastPartial<IAgentHostConnectionsService>({ registerSessionResource: (backendSession: URI) => backendSession }));
-		const folders = (options?.folders ?? ['/work/vscode']).map(folder => upcastPartial<IWorkspaceFolder>({ uri: URI.file(folder) }));
+		const connectionKind = options?.connection;
+		const toClient = (uri: URI) => connectionKind && uri.scheme === Schemas.file ? connectionKind.toClient(uri) : uri;
+		const folders = (options?.folders ?? ['/work/vscode']).map(folder => upcastPartial<IWorkspaceFolder>({ uri: toClient(URI.file(folder)) }));
 		instantiationService.stub(IWorkspaceContextService, upcastPartial<IWorkspaceContextService>({
-			getWorkspace: () => upcastPartial<IWorkspace>(options?.configuration ? { configuration: URI.file(options.configuration), folders } : { uri: URI.file('/work/vscode'), folders }),
+			getWorkspace: () => upcastPartial<IWorkspace>(options?.configuration ? { configuration: toClient(URI.file(options.configuration)), folders } : { uri: toClient(URI.file('/work/vscode')), folders }),
 			onDidChangeWorkspaceFolders: Event.None,
 			onDidChangeWorkbenchState: Event.None,
 		}));
 		const onDidNotification = store.add(new Emitter<INotification>());
 		const connection: IAgentHostSessionListConnection = {
 			onDidNotification: onDidNotification.event,
-			resourceUris: identityAgentHostResourceUriMapper,
-			listSessions: async () => { calls++; return [...sessions]; },
+			resourceUris: connectionKind?.resourceUris ?? identityAgentHostResourceUriMapper,
+			listSessions: async () => {
+				calls++;
+				return sessions.map(session => ({
+					...session,
+					...(session.workingDirectories ? { workingDirectories: session.workingDirectories.map(toClient) } : {}),
+					...(session.project ? { project: { ...session.project, uri: toClient(session.project.uri) } } : {}),
+				}));
+			},
 			disposeChat: async () => { },
 			disposeSession: async () => { },
 			dispatch: () => { },
@@ -279,6 +290,32 @@ suite('AgentHostSessionListStore - project root', () => {
 			// Off, as on main: any folder of the session
 			offA: ['first-a', 'first-b'],
 			offB: ['first-a', 'first-b'],
+		});
+	});
+
+	test('while matching by project root, a session the host reports in host file URIs stays listed in every connection kind, and a session of another repository stays hidden', async () => {
+		const logs: Record<string, string[]> = {};
+		for (const kind of agentHostConnectionKinds) {
+			const { matchProjectRoot, notify, shown, settle } = createList([
+				session('worktree', '/work/vscode.worktrees/feature', '/work/vscode'),
+				{ session: URI.from({ scheme: 'copilot', path: '/no-project' }), startTime: 0, modifiedTime: 0, workingDirectories: [URI.file('/work/vscode/src')] },
+			], { connection: kind });
+			matchProjectRoot.set(true, undefined);
+			await settle();
+			const log = [shown().join(',')];
+			const resource = (id: string) => URI.from({ scheme: 'copilot', path: `/${id}` }).toString();
+			notify({ type: 'root/sessionSummaryChanged', channel: ROOT_STATE_URI, session: resource('worktree'), changes: { workingDirectories: [URI.file('/work/vscode.worktrees/feature').toString()], project: { uri: URI.file('/work/vscode').toString(), displayName: 'vscode' } } });
+			log.push(shown().join(','));
+			notify({ type: 'root/sessionAdded', channel: ROOT_STATE_URI, summary: { resource: resource('other'), provider: 'copilot', title: 'Other', status: SessionStatus.Idle, createdAt: new Date(0).toISOString(), modifiedAt: new Date(0).toISOString(), workingDirectories: [URI.file('/work/other.worktrees/x').toString()], project: { uri: URI.file('/work/other').toString(), displayName: 'other' } } });
+			log.push(shown().join(','));
+			logs[kind.name] = log;
+		}
+
+		assert.deepStrictEqual(logs, {
+			local: ['no-project,worktree', 'no-project,worktree', 'no-project,worktree'],
+			'remote agent host': ['no-project,worktree', 'no-project,worktree', 'no-project,worktree'],
+			'editor remote': ['no-project,worktree', 'no-project,worktree', 'no-project,worktree'],
+			strict: ['no-project,worktree', 'no-project,worktree', 'no-project,worktree'],
 		});
 	});
 });
