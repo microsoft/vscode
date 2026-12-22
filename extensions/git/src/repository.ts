@@ -1032,16 +1032,7 @@ export class Repository implements Disposable {
 			|| e.affectsConfiguration('git.similarityThreshold', root)
 		)(() => this.updateModelState(), this, sourceControlDisposables);
 
-		// Don't allow auto-fetch in untrusted workspaces
-		if (workspace.isTrusted) {
-			sourceControlDisposables.push(new AutoFetcher(this, this.globalState));
-		} else {
-			const trustDisposable = workspace.onDidGrantWorkspaceTrust(() => {
-				trustDisposable.dispose();
-				sourceControlDisposables.push(new AutoFetcher(this, this.globalState));
-			});
-			sourceControlDisposables.push(trustDisposable);
-		}
+		sourceControlDisposables.push(new AutoFetcher(this, this.globalState));
 
 		this._onDidAttach.fire();
 

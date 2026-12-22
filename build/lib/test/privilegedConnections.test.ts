@@ -14,6 +14,7 @@ type YamlObject = { [key: string]: YamlNode };
 type YamlNode = string | number | boolean | null | YamlNode[] | YamlObject;
 
 const parameter = 'VSCODE_PRIVILEGED_CONNECTIONS';
+const publishingConditions = `eq(parameters.${parameter}, true), eq(variables['VSCODE_PUBLISH'], 'true')`;
 const files = new Map<string, YamlNode>();
 
 before(async () => {
@@ -23,12 +24,14 @@ before(async () => {
 	}
 });
 
-function visit(node: YamlNode, callback: (node: YamlObject) => void): void {
+function visit(node: YamlNode, callback: (node: YamlObject, conditions: string[]) => void, conditions: string[] = []): void {
 	if (Array.isArray(node)) {
-		node.forEach(child => visit(child, callback));
+		node.forEach(child => visit(child, callback, conditions));
 	} else if (node && typeof node === 'object') {
-		callback(node);
-		Object.values(node).forEach(child => visit(child, callback));
+		callback(node, conditions);
+		for (const [key, child] of Object.entries(node)) {
+			visit(child, callback, key.startsWith('${{ if ') ? [...conditions, key] : conditions);
+		}
 	}
 }
 
@@ -218,17 +221,57 @@ test('only builds of main and release/* branches get the privileged service conn
 	});
 });
 
-test('web and mobile jobs fetch CDN credentials only when publishing', async () => {
-	const document = load(await readFile(new URL('../../azure-pipelines/web/product-build-web.yml', import.meta.url), 'utf8')) as { jobs: { steps: YamlObject[] }[] };
-	const steps = document.jobs[0].steps.flatMap(step => (step[`\${{ if eq(parameters.${parameter}, true) }}`] as YamlObject[] | undefined) ?? []);
-	const credentials = steps.find(step => step.task === 'AzureCLI@2' && (step.inputs as YamlObject).addSpnToEnvironment === true);
+test('non-publishing builds omit the CDN service connections and upload tokens', () => {
+	const templates = [
+		'common/agent-sdk-produce.yml',
+		'common/dictation-runtime-produce.yml',
+		'linux/steps/product-build-linux-compile.yml',
+		'product-quality-checks.yml',
+		'web/product-build-web.yml',
+	];
+	const connections: string[] = [];
+	const tokens: string[] = [];
+	for (const file of templates) {
+		visit(files.get(file)!, (node, conditions) => {
+			if (node.template === '../../copilot/upload-sourcemaps-steps.yml@self') {
+				assert.ok(conditions.includes(`\${{ if and(eq(parameters.VSCODE_ARCH, 'x64'), ne(parameters.VSCODE_CIBUILD, true), ${publishingConditions}) }}`), file);
+				connections.push(file);
+			} else if (node.task === 'AzureCLI@2') {
+				assert.ok(conditions.includes(`\${{ if and(${publishingConditions}) }}`), file);
+				const inputs = node.inputs as YamlObject;
+				assert.equal(inputs.azureSubscription, 'vscode', file);
+				assert.equal(inputs.addSpnToEnvironment, true, file);
+				assert.equal(node.condition, 'and(succeeded(), eq(lower(variables[\'VSCODE_PUBLISH\']), \'true\'))', file);
+				connections.push(file);
+			} else if (node.AZURE_ID_TOKEN) {
+				assert.ok(conditions.includes(`\${{ if and(${publishingConditions}) }}`), file);
+				assert.equal(node.AZURE_ID_TOKEN, '$(AZURE_ID_TOKEN)', file);
+				tokens.push(file);
+			}
+		});
+	}
+	assert.deepStrictEqual(connections, templates);
+	// Each producer has a Windows and a Unix invocation.
+	assert.deepStrictEqual(tokens, ['common/agent-sdk-produce.yml', 'common/agent-sdk-produce.yml', 'common/dictation-runtime-produce.yml', 'common/dictation-runtime-produce.yml']);
+});
+
+test('web and mobile jobs only retain checkout credentials for release branch publishing', () => {
+	const document = files.get('web/product-build-web.yml') as { jobs: { steps: YamlObject[] }[] };
+	const steps = document.jobs[0].steps;
+	const release = 'startsWith(variables[\'Build.SourceBranch\'], \'refs/heads/release/\')';
+	const checkout = steps.find(step => step.template === '../common/checkout.yml@self');
+	const distro = steps.find(step => step.template === '../distro/download-distro.yml@self');
+	const check = steps.flatMap(step => (step[`\${{ if and(${publishingConditions}) }}`] as YamlObject[] | undefined) ?? [])
+		.find(step => step.template === '../common/check-distro-commit.yml@self');
 
 	assert.deepStrictEqual({
-		connection: (credentials?.inputs as YamlObject | undefined)?.azureSubscription,
-		condition: credentials?.condition,
+		persistCredentials: (checkout?.parameters as YamlObject | undefined)?.persistCredentials,
+		captureBranchHead: (distro?.parameters as YamlObject | undefined)?.captureBranchHead,
+		clearCheckoutCredentials: (check?.parameters as YamlObject | undefined)?.clearCheckoutCredentials,
 	}, {
-		connection: 'vscode',
-		condition: 'and(succeeded(), eq(lower(variables[\'VSCODE_PUBLISH\']), \'true\'))',
+		persistCredentials: `\${{ and(${publishingConditions}, ${release}) }}`,
+		captureBranchHead: `\${{ and(${publishingConditions}) }}`,
+		clearCheckoutCredentials: `\${{ ${release} }}`,
 	});
 });
 

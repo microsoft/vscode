@@ -12,7 +12,7 @@ import { Schemas } from '../../../../base/common/network.js';
 import { FileService } from '../../../files/common/fileService.js';
 import { IFileWriteOptions } from '../../../files/common/files.js';
 import { InMemoryFileSystemProvider } from '../../../files/common/inMemoryFilesystemProvider.js';
-import { createInMemoryFileService } from '../../../files/test/common/inMemoryFileService.js';
+import { createInMemoryFileService, SequencedInMemoryFileSystemProvider } from '../../../files/test/common/inMemoryFileService.js';
 import { NullLogService } from '../../../log/common/log.js';
 import { AhpJsonlLogger, AhpJsonlLogRetention, getAhpLogByteLength, isAhpJsonlLoggingEnabled, isAhpLogFileFor, stringifyAhpLogEntry } from '../../common/ahpJsonlLogger.js';
 import { AnswerShellAuthenticationExtensionMethod, RegisterGitHubEnvironmentExtensionMethod } from '../../common/agentHostExtensionProtocol.js';
@@ -393,7 +393,7 @@ suite('AhpJsonlLogger', () => {
 	test('bounds shared history across reconnects and concurrent writers while preserving unrelated files', async () => {
 		const log = new NullLogService();
 		const files = store.add(new FileService(log));
-		store.add(files.registerProvider('file', store.add(new InMemoryFileSystemProvider())));
+		store.add(files.registerProvider(Schemas.file, store.add(new SequencedInMemoryFileSystemProvider())));
 		const logsHome = URI.file('/logs');
 		const unrelated = joinPath(logsHome, 'ahp', 'unrelated.jsonl');
 		await files.writeFile(unrelated, VSBuffer.fromString('unrelated'));
