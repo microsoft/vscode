@@ -19500,12 +19500,17 @@ declare module 'vscode' {
 	 */
 	export class TabInputWebview {
 		/**
-		 * The type of webview. Maps to {@linkcode WebviewPanel.viewType WebviewPanel's viewType}
+		 * The type of webview.
+		 *
+		 * For webviews created with {@linkcode window.createWebviewPanel}, this is the view type
+		 * prefixed with `mainThreadWebview-`. For custom editors, use {@linkcode TabInputCustom}
+		 * instead.
 		 */
 		readonly viewType: string;
 		/**
 		 * Constructs a webview tab input with the given view type.
-		 * @param viewType The type of webview. Maps to {@linkcode WebviewPanel.viewType WebviewPanel's viewType}
+		 * @param viewType The type of webview, prefixed with `mainThreadWebview-` for webviews
+		 * created with {@linkcode window.createWebviewPanel}.
 		 */
 		constructor(viewType: string);
 	}
