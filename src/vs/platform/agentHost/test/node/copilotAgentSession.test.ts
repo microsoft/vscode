@@ -15018,22 +15018,22 @@ suite('CopilotAgentSession', () => {
 			model: 'claude-sonnet-4.6',
 			inputTokens: 10,
 			outputTokens: 20,
-			// `quotaSnapshots` is marked `asInternal` in the SDK schema so it is not on the public type, but is present at runtime.
-			quotaSnapshots: {
-				premium_models: {
+			quota: {
+				meters: [],
+				details: { provider: 'copilot', snapshots: { premium_models: {
 					isUnlimitedEntitlement: false,
 					entitlementRequests: 300,
-					usedRequests: 75,
+					usedRequests: 75.5,
 					usageAllowedWithExhaustedQuota: true,
 					remainingPercentage: 75,
 					overage: 1.5,
 					overageAllowedWithExhaustedQuota: true,
-					resetDate: '2026-07-01T00:00:00.000Z',
+					resetDateEpochMs: Date.parse('2026-07-01T00:00:00.000Z'),
 					tokenBasedBilling: true,
 					overageEntitlement: 5000,
-				},
+				} } },
 			},
-		} as unknown as SessionEventPayload<'assistant.usage'>['data']);
+		});
 
 		const usageActions = signals
 			.filter((s): s is IAgentActionSignal => s.kind === 'action')
@@ -15045,7 +15045,7 @@ suite('CopilotAgentSession', () => {
 				premium_models: {
 					isUnlimitedEntitlement: false,
 					entitlementRequests: 300,
-					usedRequests: 75,
+					usedRequests: 75.5,
 					remainingPercentage: 75,
 					overage: 1.5,
 					overageAllowedWithExhaustedQuota: true,
@@ -15054,6 +15054,39 @@ suite('CopilotAgentSession', () => {
 					overageEntitlement: 5000,
 				},
 			},
+		]);
+	});
+
+	test('does not invent account quota snapshots without Copilot details', async () => {
+		const { session, mockSession, signals } = await createAgentSession(disposables);
+		session.resetTurnState('turn-quota');
+		for (const quota of [undefined, { meters: [] }, { meters: [{ id: 'monthly', percentRemaining: null, unlimited: true }] }, { meters: [], details: { provider: 'copilot', snapshots: { missing: undefined } } }] satisfies SessionEventPayload<'assistant.usage'>['data']['quota'][]) {
+			mockSession.fire('assistant.usage', { model: 'gpt-5.5', inputTokens: 10, outputTokens: 20, quota });
+		}
+		assert.deepStrictEqual(signals.flatMap(signal => signal.kind === 'action' && signal.action.type === ActionType.ChatUsage ? [signal.action.usage._meta?.quotaSnapshots] : []), [undefined, undefined, undefined, undefined]);
+	});
+
+	test('updates quota on model failure without changing token totals', async () => {
+		const { session, mockSession, signals } = await createAgentSession(disposables);
+		session.resetTurnState('turn-quota');
+		mockSession.fire('assistant.usage', { model: 'gpt-5.5', inputTokens: 10, outputTokens: 20 });
+		mockSession.fire('model.call_failure', {
+			source: 'top_level', failureKind: 'transport', transport: 'http', apiEndpoint: '/chat/completions', durationMs: 1,
+			model: 'gpt-5.5', isAuto: false, isByok: false, rte: false, initiator: 'user',
+			quota: { meters: [], details: { provider: 'copilot', snapshots: { premium_models: {
+				isUnlimitedEntitlement: false, entitlementRequests: 300, usedRequests: 300, remainingPercentage: 0,
+				overage: 0, overageAllowedWithExhaustedQuota: false, usageAllowedWithExhaustedQuota: false,
+			} } } },
+		});
+		assert.deepStrictEqual(signals.flatMap(signal => signal.kind === 'action' && signal.action.type === ActionType.ChatUsage ? [{
+			inputTokens: signal.action.usage.inputTokens, outputTokens: signal.action.usage.outputTokens,
+			quota: signal.action.usage._meta?.quotaSnapshots,
+		}] : []), [
+			{ inputTokens: 10, outputTokens: 20, quota: undefined },
+			{ inputTokens: 10, outputTokens: 20, quota: { premium_models: {
+				isUnlimitedEntitlement: false, entitlementRequests: 300, usedRequests: 300, remainingPercentage: 0,
+				overage: 0, overageAllowedWithExhaustedQuota: false, resetDate: undefined, tokenBasedBilling: undefined, overageEntitlement: undefined,
+			} } },
 		]);
 	});
 
@@ -16440,6 +16473,33 @@ suite('CopilotAgentSession', () => {
 				signals: [],
 			});
 		});
+
+		for (const scenario of ['human-required', 'host-forbidden', 'assisted-forbidden', 'assisted-allowed'] as const) {
+			test(`runtime approval policy is authoritative for ${scenario}`, async () => {
+				const { session, runtime, signals, waitForSignal } = await createAgentSession(disposables, {
+					configValues: { [SessionConfigKey.AutoApprove]: 'assisted' },
+				});
+				await session.syncPermissionMode('turn-start');
+				const request: PermissionRequest = { kind: 'read', path: '/workspace/file.ts', intention: 'Read a file', toolCallId: 'runtime-policy' };
+				const pending = runtime.handleAttributedPermissionRequest(request, {
+					sessionId: session.sessionId,
+					hostAutoApprovalAllowed: scenario === 'assisted-forbidden',
+					canAcceptAssistedApproval: scenario === 'human-required' || scenario === 'assisted-allowed',
+					requiresHumanApproval: scenario === 'human-required',
+					promptRequest: { ...request, assistedApproval: { recommendation: 'approve', reason: 'Routine read' } },
+				});
+				if (scenario !== 'assisted-allowed') {
+					await waitForSignal(signal => signal.kind === 'pending_confirmation');
+					session.respondToPermissionRequest('runtime-policy', false, { decisionSource: 'human_response' });
+				}
+				assert.deepStrictEqual({ result: await pending, requirements: signals.flatMap(signal => signal.kind === 'pending_confirmation' ? [signal.approvalRequirement] : []) }, scenario === 'assisted-allowed' ? {
+					result: { kind: 'attributed', result: { kind: 'approve-once' }, decisionContext: { source: 'assisted_approval', surface: 'sdk', outcome: 'auto_approved' } }, requirements: [],
+				} : {
+					result: { kind: 'attributed', result: { kind: 'reject', feedback: 'The user denied permission.' }, decisionContext: { source: 'human_response', surface: 'sdk', outcome: 'prompted_user', responseCapability: 'interactive' } },
+					requirements: [scenario === 'assisted-forbidden' ? undefined : AgentApprovalRequirement.Managed],
+				});
+			});
+		}
 
 		for (const kind of ['read', 'write', 'shell'] as const) {
 			test(`managed Assisted ${kind} approval uses the derived callback once without prompting`, async () => {
@@ -23395,6 +23455,23 @@ Use the attached image as context.
 				kind: 'extension-launch', extensionName: 'plugin:grove-agent-monitor:grove-agent-monitor',
 			};
 			const identity = request.extensionName;
+
+			test('runtime human approval for extensions overrides saved consent and Allow All', async () => {
+				const { session, runtime, signals, rootConfigUpdates } = await createAgentSession(disposables, {
+					rootValues: { [AgentHostExtensionPermissionApprovalsConfigKey]: { [identity]: 'allow' } },
+					configValues: { [SessionConfigKey.AutoApprove]: 'autoApprove' },
+				});
+				await session.syncPermissionMode('turn-start');
+				const response = runtime.handleAttributedPermissionRequest(request, { sessionId: session.sessionId, hostAutoApprovalAllowed: false, requiresHumanApproval: true, canAcceptAssistedApproval: false });
+				await session.send('Hello', undefined, 'turn-consent');
+				const ready = consentReady(signals);
+				session.respondToPermissionRequest(ready.toolCallId, true, { selectedOptionId: 'allow-once', decisionSource: 'human_response' });
+				assert.deepStrictEqual({ response: await response, options: ready.options, rootConfigUpdates }, {
+					response: { kind: 'attributed', result: { kind: 'approve-once' }, decisionContext: { source: 'human_response', surface: 'sdk', outcome: 'prompted_user', responseCapability: 'interactive' } },
+					options: [{ id: 'allow-once', label: 'Allow Once', kind: 'approve' }, { id: 'not-now', label: 'Not Now', kind: 'deny', group: 2 }],
+					rootConfigUpdates: [],
+				});
+			});
 
 			function consentReady(signals: AgentSignal[]): ChatToolCallReadyAction {
 				const ready = getActions(signals).findLast((action): action is ChatToolCallReadyAction => action.type === ActionType.ChatToolCallReady);
