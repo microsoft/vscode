@@ -2316,6 +2316,7 @@
   },
   "dependencies": {
     "@vscode/extension-telemetry": "^0.9.8",
+    "@vscode/l10n": "^0.0.18",
     "@vscode/markdown-editor": "0.0.2-205",
     "@vscode/observables": "^0.1.1-0",
     "@vscode/web-editors": "^0.0.2-150",

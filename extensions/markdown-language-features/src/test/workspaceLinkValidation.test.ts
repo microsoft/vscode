@@ -64,6 +64,39 @@ suite('Workspace Markdown link validation', () => {
 		}
 	});
 
+	test('Discovers Markdown files with uppercase and mixed-case extensions', async () => {
+		await writeFile('README.MD', '# Heading\n\n[missing file](absent.md)\n');
+		await writeFile('notes.Markdown', '[missing heading](#absent)\n');
+		const cancellation = new vscode.CancellationTokenSource();
+		try {
+			const result = await validateWorkspaceLinks(createNewMarkdownEngine(), folder, progress, cancellation.token);
+			assert.strictEqual(result?.fileCount, 2);
+			assert.deepStrictEqual(
+				result?.problems.map(problem => `${problem.uri.path.split('/').pop()}:${problem.range.start.line}`).sort(),
+				['README.MD:2', 'notes.Markdown:0'],
+			);
+		} finally {
+			cancellation.dispose();
+		}
+	});
+
+	test('Re-tokenizes unopened files when rescanning after disk changes', async () => {
+		const file = await writeFile('changing.md', '# Heading\n\n[valid](#heading)\n');
+		const parser = createNewMarkdownEngine();
+		const cancellation = new vscode.CancellationTokenSource();
+		try {
+			const first = await validateWorkspaceLinks(parser, folder, progress, cancellation.token);
+			assert.deepStrictEqual(first?.problems, []);
+
+			await vscode.workspace.fs.writeFile(file, new TextEncoder().encode('# Heading\n\n[missing](#absent)\n'));
+
+			const second = await validateWorkspaceLinks(parser, folder, progress, cancellation.token);
+			assert.deepStrictEqual(second?.problems.map(problem => problem.range.start.line), [2]);
+		} finally {
+			cancellation.dispose();
+		}
+	});
+
 	test('Uses the fragment validation setting for inherited cross-file fragment checks', async () => {
 		const source = await writeFile('source.md', '[bad heading](target.md#missing)\n\n[bad file](absent.md)\n');
 		await writeFile('target.md', '# Existing\n');

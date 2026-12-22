@@ -1497,6 +1497,9 @@ importers:
       '@vscode/extension-telemetry':
         specifier: ^0.9.8
         version: 0.9.8(tslib@2.8.1)
+      '@vscode/l10n':
+        specifier: ^0.0.18
+        version: 0.0.18
       '@vscode/markdown-editor':
         specifier: 0.0.2-205
         version: 0.0.2-205

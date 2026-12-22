@@ -3,6 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import * as l10n from '@vscode/l10n';
 import * as vscode from 'vscode';
 import { TextDocument } from 'vscode-languageserver-textdocument';
 import type { DiagnosticOptions, IWorkspace } from 'vscode-markdown-languageservice';
@@ -21,14 +22,18 @@ interface LinkProblem extends vscode.QuickPickItem {
 export class ValidateWorkspaceLinks implements Command {
 	public readonly id = 'markdown.validateWorkspaceLinks';
 
-	constructor(private readonly parser: IMdParser) { }
+	readonly #parser: IMdParser;
+
+	constructor(parser: IMdParser) {
+		this.#parser = parser;
+	}
 
 	public async execute(folder?: vscode.Uri): Promise<void> {
 		const result = await vscode.window.withProgress({
 			location: vscode.ProgressLocation.Notification,
 			title: vscode.l10n.t('Validating Markdown links'),
 			cancellable: true,
-		}, (progress, token) => validateWorkspaceLinks(this.parser, folder, progress, token));
+		}, (progress, token) => validateWorkspaceLinks(this.#parser, folder, progress, token));
 
 		if (!result) {
 			return;
@@ -72,6 +77,9 @@ export async function validateWorkspaceLinks(
 	}
 
 	const md = await import('vscode-markdown-languageservice');
+	if (vscode.l10n.bundle) {
+		l10n.config({ contents: vscode.l10n.bundle });
+	}
 	// The scan owns its document cache and does not subscribe to language service diagnostics.
 	const documents = new VsCodeMdWorkspace();
 	const noEvent = () => new vscode.Disposable(() => { });
@@ -106,7 +114,9 @@ export async function validateWorkspaceLinks(
 		},
 		parser: {
 			slugifier: parser.slugifier,
-			tokenize: document => parser.tokenize(new InMemoryDocument(vscode.Uri.parse(document.uri), document.getText(), document.version)),
+			// Use -1 so the parser's single-entry token cache never reuses stale tokens
+			// for unopened files, which all report version 0.
+			tokenize: document => parser.tokenize(new InMemoryDocument(vscode.Uri.parse(document.uri), document.getText(), -1)),
 		},
 		logger: { level: md.LogLevel.Off, log() { } },
 		markdownFileExtensions,

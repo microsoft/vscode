@@ -20,7 +20,15 @@ export const markdownFileExtensions = Object.freeze<string[]>([
 ]);
 
 export const markdownLanguageIds = ['markdown', 'prompt', 'instructions', 'chatagent', 'skill'];
-export const markdownFileGlob = `**/*.{${markdownFileExtensions.join(',')}}`;
+
+function caseInsensitiveExtensionGlob(extension: string): string {
+	return [...extension]
+		.map(char => `[${char.toLowerCase()}${char.toUpperCase()}]`)
+		.join('');
+}
+
+// `workspace.findFiles` matches globs case-sensitively, so match every extension case-insensitively.
+export const markdownFileGlob = `**/*.{${markdownFileExtensions.map(caseInsensitiveExtensionGlob).join(',')}}`;
 
 export function isMarkdownFile(document: vscode.TextDocument) {
 	return markdownLanguageIds.indexOf(document.languageId) !== -1;
