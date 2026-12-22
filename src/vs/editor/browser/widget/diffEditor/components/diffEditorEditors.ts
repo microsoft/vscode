@@ -152,7 +152,7 @@ export class DiffEditorEditors extends Disposable {
 			result.unicodeHighlight = this._options.editorOptions.get().unicodeHighlight || {};
 			result.wordWrapOverride1 = this._options.diffWordWrap.get();
 		}
-		result.glyphMargin = this._options.renderSideBySide.get();
+		result.glyphMargin = this._options.renderSideBySide.get() && this._options.editorOptions.get().glyphMargin !== false;
 
 		if (changedOptions.originalAriaLabel) {
 			result.ariaLabel = changedOptions.originalAriaLabel;

@@ -19,6 +19,7 @@ import { DiffEditorViewModel, UnchangedRegion } from '../../../browser/widget/di
 import { EditorGutter } from '../../../browser/widget/diffEditor/utils/editorGutter.js';
 import { RefCounted } from '../../../browser/widget/diffEditor/utils.js';
 import { CodeEditorWidget } from '../../../browser/widget/codeEditor/codeEditorWidget.js';
+import { EditorOption } from '../../../common/config/editorOptions.js';
 import { LineRange } from '../../../common/core/ranges/lineRange.js';
 import { DetailedLineRangeMapping } from '../../../common/diff/rangeMapping.js';
 import { instantiateTextModel } from '../../common/testTextModel.js';
@@ -28,6 +29,33 @@ import { createCodeEditorServices, instantiateTestCodeEditor } from '../testCode
 suite('DiffEditorWidget2', () => {
 
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
+
+	test('respects the glyph margin setting when the original editor becomes visible', () => {
+		const services = new ServiceCollection();
+		services.set(IAccessibilitySignalService, new class extends mock<IAccessibilitySignalService>() { }());
+		services.set(IEditorProgressService, new class extends mock<IEditorProgressService>() {
+			override show() { return emptyProgressRunner; }
+		}());
+		services.set(IDiffProviderFactoryService, new TestDiffProviderFactoryService());
+		const instantiationService = createCodeEditorServices(disposables, services);
+		const container = document.body.appendChild(document.createElement('div'));
+		disposables.add(toDisposable(() => container.remove()));
+		const widget = disposables.add(instantiationService.createInstance(DiffEditorWidget, container, {
+			renderSideBySide: true,
+			renderGutterMenu: false,
+			useInlineViewWhenSpaceIsLimited: false,
+			glyphMargin: false,
+		}, { originalEditor: { contributions: [] }, modifiedEditor: { contributions: [] } }));
+		const margins = () => [widget.getOriginalEditor(), widget.getModifiedEditor()].map(editor => editor.getOption(EditorOption.glyphMargin));
+		assert.deepStrictEqual(margins(), [false, false]);
+		widget.updateOptions({ renderSideBySide: false, glyphMargin: true });
+		assert.deepStrictEqual(margins(), [false, true]);
+		widget.updateOptions({ renderSideBySide: true });
+		assert.deepStrictEqual(margins(), [true, true]);
+		widget.updateOptions({ renderSideBySide: false, glyphMargin: false });
+		widget.updateOptions({ renderSideBySide: true });
+		assert.deepStrictEqual(margins(), [false, false]);
+	});
 
 	for (const renderSideBySide of [true, false]) {
 		test(`compact disclosures expand and collapse with a persistent keyboard target (side by side: ${renderSideBySide})`, async () => {
