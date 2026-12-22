@@ -1147,6 +1147,13 @@
 						"strategy": "force-on-wins"
 					}
 				},
+				"computerUseBypass": {
+					"description": "Whether the built-in Computer Use MCP server may run outside the sandbox while MCP sandboxing is enabled. Managed false wins (deny-wins), preventing users from opting in.",
+					"type": "boolean",
+					"x-composition": {
+						"strategy": "deny-wins"
+					}
+				},
 				"sandboxExtensions": {
 					"description": "Whether extension processes are spawned inside the sandbox. Routing flag: true is the more-restrictive value, so a managed true wins and a user false cannot loosen it.",
 					"type": "boolean",

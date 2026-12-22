@@ -15251,6 +15251,57 @@ suite('CopilotAgentSession', () => {
 			});
 		});
 
+		test('runtime approval constraints prevent host and duplicate auto-approval', async () => {
+			const { session, runtime, waitForSignal } = await createAgentSession(disposables);
+			const requests: TestPermissionRequest[] = [
+				{ kind: 'mcp', toolCallId: 'constrained-mcp', serverName: 'computer-use', toolName: 'list_apps', toolTitle: 'List apps', readOnly: true, permissionRecommendation: 'approve' },
+				{ kind: 'read', toolCallId: 'constrained-output', path: join('/mock-tmp', 'copilot-tool-output-1730000000000-abc123.txt') },
+			];
+			const confirmations = [];
+			for (const request of requests) {
+				for (const requiresHumanApproval of [false, true]) {
+					const pending = runtime.handleAttributedPermissionRequest(request, {
+						sessionId: session.sessionId,
+						hostAutoApprovalAllowed: false,
+						canAcceptAssistedApproval: false,
+						requiresHumanApproval,
+					});
+					const signal = await waitForSignal(s => s.kind === 'pending_confirmation' && s.state.toolCallId === request.toolCallId);
+					confirmations.push(signal.kind === 'pending_confirmation' ? signal.approvalRequirement : undefined);
+					session.respondToPermissionRequest(request.toolCallId!, true);
+					await pending;
+				}
+			}
+			assert.deepStrictEqual(confirmations, Array(4).fill(AgentApprovalRequirement.Managed));
+		});
+
+		test('runtime Assisted acceptance overrides legacy recommendations only when permitted', async () => {
+			const { session, runtime, waitForSignal } = await createAgentSession(disposables, {
+				configValues: { [SessionConfigKey.AutoApprove]: 'assisted' },
+			});
+			await session.syncPermissionMode('turn-start');
+			const request = { kind: 'read', toolCallId: 'assisted-policy', path: '/outside/notes.txt', intention: 'Read notes' } as const;
+			const denied = runtime.handleAttributedPermissionRequest(request, {
+				sessionId: session.sessionId,
+				hostAutoApprovalAllowed: false,
+				canAcceptAssistedApproval: false,
+				requiresHumanApproval: true,
+				promptRequest: { ...request, assistedApproval: { recommendation: 'approve', reason: 'Legacy approval' } },
+			});
+			await waitForSignal(s => s.kind === 'pending_confirmation' && s.state.toolCallId === request.toolCallId);
+			session.respondToPermissionRequest(request.toolCallId, false);
+			await denied;
+			assert.deepStrictEqual(await runtime.handleAttributedPermissionRequest(request, {
+				sessionId: session.sessionId,
+				hostAutoApprovalAllowed: false,
+				canAcceptAssistedApproval: true,
+				requiresHumanApproval: false,
+			}), {
+				kind: 'attributed', result: { kind: 'approve-once' },
+				decisionContext: { source: 'assisted_approval', surface: 'sdk', outcome: 'auto_approved' },
+			});
+		});
+
 		test('names a custom tool\'s confirmation by the title the tool declares, and keeps its exact name in the question', async () => {
 			const { session, mockSession, runtime, waitForSignal } = await createAgentSession(disposables);
 			session.resetTurnState('turn-custom-title');
