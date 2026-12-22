@@ -17,7 +17,7 @@ import { Widget } from '../../../../base/browser/ui/widget.js';
 import { Delayer, disposableTimeout, RunOnceScheduler } from '../../../../base/common/async.js';
 import { Codicon } from '../../../../base/common/codicons.js';
 import { onUnexpectedError } from '../../../../base/common/errors.js';
-import { KeyCode, KeyMod } from '../../../../base/common/keyCodes.js';
+import { isModifierKey, KeyCode, KeyMod } from '../../../../base/common/keyCodes.js';
 import { toDisposable, IDisposable } from '../../../../base/common/lifecycle.js';
 import * as platform from '../../../../base/common/platform.js';
 import * as strings from '../../../../base/common/strings.js';
@@ -895,8 +895,17 @@ export class FindWidget extends Widget implements IOverlayWidget, IVerticalSashL
 	}
 
 	private _onFindInputKeyDown(e: IKeyboardEvent): void {
-		// A key queued immediately after Ctrl+F must still act on the whole search term.
-		this._selectFindInputScheduler?.flush();
+		if (e.equals(KeyMod.CtrlCmd | KeyCode.DownArrow)) {
+			this._codeEditor.focus();
+			e.preventDefault();
+			return;
+		}
+
+		// Queued typing must replace the seed, but selecting it during a modifier, dismissal or focus change overwrites X11 PRIMARY.
+		if (this._selectFindInputScheduler && !isModifierKey(e.keyCode) && e.keyCode !== KeyCode.Escape && e.keyCode !== KeyCode.Tab) {
+			this._selectFindInputScheduler.flush();
+		}
+
 		if (e.equals(ctrlKeyMod | KeyCode.Enter)) {
 			if (this._keybindingService.dispatchEvent(e, e.target)) {
 				e.preventDefault();
@@ -914,12 +923,6 @@ export class FindWidget extends Widget implements IOverlayWidget, IVerticalSashL
 			} else {
 				this._findInput.focusOnCaseSensitive();
 			}
-			e.preventDefault();
-			return;
-		}
-
-		if (e.equals(KeyMod.CtrlCmd | KeyCode.DownArrow)) {
-			this._codeEditor.focus();
 			e.preventDefault();
 			return;
 		}

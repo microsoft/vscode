@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import sinon from 'sinon';
 import { Delayer, timeout } from '../../../../../base/common/async.js';
 import { toDisposable } from '../../../../../base/common/lifecycle.js';
 import * as platform from '../../../../../base/common/platform.js';
@@ -163,7 +164,9 @@ suite('FindController', () => {
 		});
 	}); */
 
-	(platform.isLinux && platform.isNative ? test : test.skip)('issue #130208: focus Find immediately but select the seed outside the opening input event', async () => {
+	const linuxNativeTest = platform.isLinux && platform.isNative ? test : test.skip;
+
+	async function openFindWithSeed() {
 		const container = document.body.appendChild(document.createElement('div'));
 		disposables.add(toDisposable(() => container.remove()));
 		const services = createCodeEditorServices(disposables);
@@ -177,21 +180,49 @@ suite('FindController', () => {
 
 		await executeAction(services, editor, StartFindAction);
 		const input = container.querySelector<HTMLTextAreaElement>('.find-widget textarea')!;
+		const selectAll = sinon.spy(input, 'select');
+		disposables.add(toDisposable(() => selectAll.restore()));
+		return { editor, services, input, selectAll };
+	}
+
+	linuxNativeTest('issue #130208: focus Find immediately but select the seed outside the opening input event', async () => {
+		const { editor, services, input, selectAll } = await openFindWithSeed();
 		const focused = document.activeElement === input;
 		const selected = () => input.value.slice(input.selectionStart, input.selectionEnd);
 		const duringShortcut = selected();
+		input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Shift', keyCode: 16, shiftKey: true }));
+		const duringShift = selectAll.called;
 		await timeout(0);
 		const afterShortcut = selected();
 
 		CommonFindController.get(editor)!.closeFindWidget();
+		selectAll.resetHistory();
 		await executeAction(services, editor, StartFindAction);
-		const onReopen = selected();
+		// A transient select-all can overwrite X11 PRIMARY even if the selection is then collapsed.
+		const onReopen = { selected: selected(), selectedAll: selectAll.called };
 		input.dispatchEvent(new MouseEvent('mousedown', { button: 1 }));
 		input.setSelectionRange(2, 2);
 		await timeout(0);
-		assert.deepStrictEqual({ focused, duringShortcut, afterShortcut, onReopen, afterClick: selected() }, {
-			focused: true, duringShortcut: '', afterShortcut: 'needle', onReopen: '', afterClick: ''
+		assert.deepStrictEqual({ focused, duringShortcut, duringShift, afterShortcut, onReopen, afterClick: selected() }, {
+			focused: true, duringShortcut: '', duringShift: false, afterShortcut: 'needle',
+			onReopen: { selected: '', selectedAll: false }, afterClick: ''
 		});
+	});
+
+	linuxNativeTest('issue #130208: queued dismissal and focus keys do not select the Find seed, but typing does', async () => {
+		const { editor, services, input, selectAll } = await openFindWithSeed();
+		const press = async (event: KeyboardEventInit) => {
+			await executeAction(services, editor, StartFindAction);
+			selectAll.resetHistory();
+			input.dispatchEvent(new KeyboardEvent('keydown', event));
+			return selectAll.called;
+		};
+		assert.deepStrictEqual({
+			escape: await press({ key: 'Escape', keyCode: 27 }),
+			tab: await press({ key: 'Tab', keyCode: 9 }),
+			focusEditor: await press({ key: 'ArrowDown', keyCode: 40, ctrlKey: true }),
+			typing: await press({ key: 'x', keyCode: 88 }),
+		}, { escape: false, tab: false, focusEditor: false, typing: true });
 	});
 
 	for (const searchString of [undefined, '', 'explicit']) {
