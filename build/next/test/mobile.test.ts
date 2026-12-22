@@ -430,11 +430,11 @@ suite('isolated mobile package', () => {
 	test('mobile resources package the same built-in skill definitions as desktop', async t => {
 		const { root, write } = await createFixture(t);
 		const skillFiles = ['code-review', 'commit', 'create-pr', 'generate-chat-background']
-			.map(skill => `vs/sessions/skills/${skill}/SKILL.md`);
+			.map(skill => `vs/workbench/contrib/chat/skills/${skill}/SKILL.md`);
 		for (const file of skillFiles) {
 			await write(file, '# Test skill');
 		}
-		await write('vs/sessions/skills/commit/README.md', 'Not a skill definition');
+		await write('vs/workbench/contrib/chat/skills/commit/README.md', 'Not a skill definition');
 		assert.deepStrictEqual(await Promise.all((['desktop', 'mobile'] as const)
 			.map(target => getResourcePaths(root, target))), [skillFiles, skillFiles]);
 	});

@@ -27,7 +27,7 @@ import { INewSessionComposerService, NewSessionComposerService } from '../../../
 import { KeybindingWeight } from '../../../../platform/keybinding/common/keybindingsRegistry.js';
 import { ISessionsTasksService, SessionsTasksService } from './sessionsTasksService.js';
 import { ISessionTaskRunnerRegistry, SessionTaskRunnerRegistry } from './sessionTaskRunner.js';
-import { AgenticSkillsService } from './agenticSkillsService.js';
+import { AgenticSkillsService } from '../../../../workbench/contrib/sessions/browser/agenticSkillsService.js';
 import { IAgenticSkillsService } from '../../../../workbench/contrib/chat/common/promptSyntax/service/agenticSkillsService.js';
 import { IAICustomizationWorkspaceService } from '../../../../workbench/contrib/chat/common/aiCustomizationWorkspaceService.js';
 import { ICustomizationHarnessService } from '../../../../workbench/contrib/chat/common/customizationHarnessService.js';

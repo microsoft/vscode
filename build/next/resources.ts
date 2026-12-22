@@ -76,9 +76,11 @@ const desktopResourcePatterns = [
 	'vs/workbench/browser/parts/editor/media/*.png',
 	'vs/workbench/contrib/debug/browser/media/*.png',
 
-	// Sessions - built-in prompts and skills
+	// Sessions - built-in prompts
 	'vs/sessions/prompts/*.prompt.md',
-	'vs/sessions/skills/**/SKILL.md',
+
+	// Chat - built-in skills
+	'vs/workbench/contrib/chat/skills/**/SKILL.md',
 ];
 
 // Resources for server target (minimal - no UI)
@@ -183,7 +185,7 @@ const mobileResourcePatterns = [
 	'vs/workbench/contrib/agentsVoice/browser/media/*.mp3',
 	'vs/workbench/services/extensionManagement/common/media/*.{svg,png}',
 	'vs/workbench/contrib/extensions/browser/media/*.{svg,png}',
-	'vs/sessions/skills/**/SKILL.md',
+	'vs/workbench/contrib/chat/skills/**/SKILL.md',
 ];
 
 function getResourcePatternsForTarget(target: BuildTarget): string[] {

@@ -49,7 +49,8 @@ import { ISessionsManagementService } from '../../../../../workbench/contrib/ses
 import { SetChatBackgroundTool } from '../../browser/chatBackgroundTool.js';
 import { GetThemeColorsTool } from '../../browser/getThemeColorsTool.js';
 import { ScreenshotWindowTool } from '../../browser/screenshotWindowTool.js';
-import { AgenticSkillsService, BUILTIN_SKILLS_URI } from '../../browser/agenticSkillsService.js';
+import { IWorkbenchEnvironmentService } from '../../../../../workbench/services/environment/common/environmentService.js';
+import { AgenticSkillsService, BUILTIN_SKILLS_URI } from '../../../../../workbench/contrib/sessions/browser/agenticSkillsService.js';
 import { PromptsService } from '../../../../../workbench/contrib/chat/common/promptSyntax/service/promptsServiceImpl.js';
 import { IAgenticSkillsService } from '../../../../../workbench/contrib/chat/common/promptSyntax/service/agenticSkillsService.js';
 import { IChatExtensionCustomizationsService } from '../../../../../workbench/contrib/chat/common/promptSyntax/service/chatExtensionCustomizationsService.js';
@@ -110,6 +111,7 @@ suite('Sessions - Appearance tools', () => {
 			...localSkills.map(skill => ({ name: skill.name, uri: skill.uri })),
 		].map(({ name, uri }) => files.writeFile(uri, VSBuffer.fromString(`---\nname: ${name}\ndescription: A test skill.\n---\nTest instructions.`))));
 
+		instantiationService.stub(IWorkbenchEnvironmentService, upcastPartial<IWorkbenchEnvironmentService>({ isSessionsWindow: true }));
 		const agenticSkills = disposables.add(instantiationService.createInstance(AgenticSkillsService));
 		instantiationService.stub(IAgenticSkillsService, agenticSkills);
 		const extensionCustomizations = disposables.add(instantiationService.createInstance(ChatExtensionCustomizationsService));

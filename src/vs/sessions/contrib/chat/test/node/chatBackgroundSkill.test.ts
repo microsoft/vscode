@@ -13,7 +13,7 @@ import { PromptFileParser } from '../../../../../workbench/contrib/chat/common/p
 suite('Sessions - Generate Chat Background skill', () => {
 	ensureNoDisposablesAreLeakedInTestSuite();
 
-	const skillUri = FileAccess.asFileUri('vs/sessions/skills/generate-chat-background/SKILL.md');
+	const skillUri = FileAccess.asFileUri('vs/workbench/contrib/chat/skills/generate-chat-background/SKILL.md');
 	let content: string;
 
 	suiteSetup(async () => {

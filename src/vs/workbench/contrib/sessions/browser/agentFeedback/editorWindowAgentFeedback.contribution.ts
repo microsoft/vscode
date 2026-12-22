@@ -24,7 +24,7 @@ import { ActiveSessionFeedbackContextContribution, registerAgentFeedbackEditorAc
 import { AgentFeedbackEditorCommentButtonContribution } from './agentFeedbackEditorCommentButton.js';
 import { AgentFeedbackEditorInputContribution, registerAgentFeedbackEditorInputActions } from './agentFeedbackEditorInputContribution.js';
 import { AgentFeedbackEditorOverlay } from './agentFeedbackEditorOverlay.js';
-import { EDITOR_WINDOW_AGENT_FEEDBACK_SETTING } from './agentFeedbackEditorUtils.js';
+import { EDITOR_WINDOW_AGENT_FEEDBACK_SETTING } from '../../common/chatConstants.js';
 import { AgentFeedbackEditorWidgetContribution } from './agentFeedbackEditorWidgetContribution.js';
 import { AgentFeedbackOverviewRulerContribution } from './agentFeedbackOverviewRulerContribution.js';
 import { registerAgentFeedbackReviewCommands } from './agentFeedbackReviewCommands.js';

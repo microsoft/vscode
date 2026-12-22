@@ -30,7 +30,7 @@ import { IChatEditingService } from '../../../../chat/common/editing/chatEditing
 import { LocalChatSessionUri } from '../../../../chat/common/model/chatUri.js';
 import { IChatViewModel } from '../../../../chat/common/model/chatViewModel.js';
 import { IAgentFeedbackService } from '../../../browser/agentFeedback.js';
-import { EDITOR_WINDOW_AGENT_FEEDBACK_SETTING } from '../../../browser/agentFeedback/agentFeedbackEditorUtils.js';
+import { EDITOR_WINDOW_AGENT_FEEDBACK_SETTING } from '../../../common/chatConstants.js';
 import { EditorWindowAgentFeedbackService } from '../../../browser/agentFeedback/editorWindowAgentFeedbackService.js';
 import { EditorWindowAgentFeedbackShownChat } from '../../../browser/agentFeedback/editorWindowAgentFeedbackShownChat.js';
 import { IAgentsViewProvidersService } from '../../../browser/agentsView/agentsViewProviders.js';

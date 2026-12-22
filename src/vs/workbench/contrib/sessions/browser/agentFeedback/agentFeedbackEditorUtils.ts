@@ -28,9 +28,6 @@ import { type ICodeReviewService } from '../codeReviewService.js';
 
 export const AGENTS_WINDOW_PR_COMMENTS_SETTING = 'chat.experimental.agentsWindowPRComments';
 
-/** Whether editor windows offer agent feedback on the files that the chat they show changed. */
-export const EDITOR_WINDOW_AGENT_FEEDBACK_SETTING = 'chat.experimental.agentFeedback.enabled';
-
 /**
  * The pull requests that a comment on a file of a session can be added to as a review comment, rather than as agent
  * feedback. None unless {@link AGENTS_WINDOW_PR_COMMENTS_SETTING} offers pull request comments.

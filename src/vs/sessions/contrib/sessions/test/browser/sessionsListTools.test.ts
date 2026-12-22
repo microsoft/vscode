@@ -13,6 +13,7 @@ import { IConfigurationService } from '../../../../../platform/configuration/com
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../../platform/storage/common/storage.js';
 import { IToolImpl, IToolResult } from '../../../../../workbench/contrib/chat/common/tools/languageModelToolsService.js';
+import { ChatViewId } from '../../../../../workbench/contrib/chat/browser/chat.js';
 import { IViewsService } from '../../../../../workbench/services/views/common/viewsService.js';
 import { SESSIONS_LIST_AGENT_TOOLS_SETTING, SESSIONS_LIST_INBOX_ENABLED_SETTING } from '../../../../../workbench/contrib/sessions/common/sessionConfig.js';
 import { ISessionGroup, ISessionGroupsService, SessionGroupsService } from '../../../../../workbench/contrib/sessions/browser/sessionGroupsService.js';
@@ -21,9 +22,9 @@ import { ISessionSectionOrderService, SessionSectionOrderService } from '../../.
 import { ISession } from '../../../../../workbench/services/sessions/common/session.js';
 import { ISessionsManagementService } from '../../../../../workbench/contrib/sessions/common/sessionsManagement.js';
 import { ISessionComparison, SessionComparisonParticipantRole } from '../../../../../workbench/contrib/sessions/common/sessionComparison.js';
-import { OrganizeSessionsListTool, ReadSessionsListTool } from '../../browser/sessionsListTools.js';
+import { OrganizeSessionsListTool, ReadSessionsListTool } from '../../../../../workbench/contrib/sessions/browser/views/sessionsListTools.js';
 import { SessionsGrouping, SessionsSorting } from '../../../../../workbench/contrib/sessions/browser/views/sessionsListCommon.js';
-import { DEFAULT_SESSIONS_GROUPINGS, SessionsView, SessionsViewGroupingState } from '../../../../../workbench/contrib/sessions/browser/views/sessionsView.js';
+import { DEFAULT_SESSIONS_GROUPINGS, ISessionsViewLocator, SessionsView, SessionsViewGroupingState, SessionsViewId } from '../../../../../workbench/contrib/sessions/browser/views/sessionsView.js';
 import { createListHarness, createTestSession } from './sessionsListTestUtils.js';
 import { TestSessionsList } from '../../../../../workbench/contrib/sessions/test/browser/views/testSessionsList.js';
 import { IWorkbenchEnvironmentService } from '../../../../../workbench/services/environment/common/environmentService.js';
@@ -58,7 +59,7 @@ function parse(result: IToolResult): { readonly view: Record<string, unknown>; r
 suite('Sessions - Sessions list tools', () => {
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
 
-	function setup(sessions: ISession[], options: { readonly groups?: readonly ISessionGroup[]; readonly memberships?: Record<string, string>; readonly pinnedSessionIds?: ReadonlySet<string>; readonly realListModel?: boolean; readonly comparisons?: readonly ISessionComparison[] } = {}) {
+	function setup(sessions: ISession[], options: { readonly groups?: readonly ISessionGroup[]; readonly memberships?: Record<string, string>; readonly pinnedSessionIds?: ReadonlySet<string>; readonly realListModel?: boolean; readonly embeddedInChatView?: boolean; readonly offeredGroupings?: readonly SessionsGrouping[]; readonly comparisons?: readonly ISessionComparison[] } = {}) {
 		const harness = createListHarness(disposables, sessions, { liveListModel: true, pinnedSessionIds: options.pinnedSessionIds, comparisons: options.comparisons });
 		if (options.realListModel) {
 			harness.instantiationService.stub(ISessionsListModelService, harness.store.add(harness.instantiationService.createInstance(SessionsListModelService)));
@@ -114,6 +115,7 @@ suite('Sessions - Sessions list tools', () => {
 			get compact() { return state.compact; },
 			get separateGroupsAndWorkspaces() { return state.separateGroupsAndWorkspaces; },
 			setSeparateGroupsAndWorkspaces: separate => { state.separateGroupsAndWorkspaces = separate; },
+			offersGrouping: grouping => (options.offeredGroupings ?? DEFAULT_SESSIONS_GROUPINGS).includes(grouping),
 			setGrouping: grouping => groupingHost.setGrouping(grouping),
 			setSorting: sorting => { state.sorting = sorting; list.update(); },
 			setCompact: compact => { state.compact = compact; },
@@ -121,7 +123,18 @@ suite('Sessions - Sessions list tools', () => {
 			setWorkspaceGroupCapped: capped => list.setWorkspaceGroupCapped(capped),
 			resetFilters: () => { list.resetFilters(); },
 		});
-		harness.instantiationService.stub(IViewsService, upcastPartial<IViewsService>({ getViewWithId: <T>() => view as T }));
+		// The Chat view of an editor window embeds the list once it opens, and has no Sessions view
+		let embedded: SessionsView | undefined;
+		const openedViews: string[] = [];
+		harness.instantiationService.stub(IViewsService, upcastPartial<IViewsService>({
+			getViewWithId: <T>() => (options.embeddedInChatView ? null : view) as T,
+			openView: async <T>(id: string) => {
+				openedViews.push(id);
+				embedded = options.embeddedInChatView && id === ChatViewId ? view : embedded;
+				return null as T;
+			},
+		}));
+		harness.instantiationService.stub(ISessionsViewLocator, upcastPartial<ISessionsViewLocator>({ getEmbeddedView: () => embedded }));
 
 		const invoke = (tool: IToolImpl, parameters: Record<string, unknown>, sessionResource?: URI) => tool.invoke({ callId: 'call', toolId: 'tool', parameters, context: sessionResource && { sessionResource } }, async () => 0, { report: () => { } }, CancellationToken.None);
 		const read = harness.instantiationService.createInstance(ReadSessionsListTool);
@@ -130,6 +143,7 @@ suite('Sessions - Sessions list tools', () => {
 			harness,
 			list,
 			configurationService,
+			openedViews,
 			invokeRaw: (tool: 'read' | 'organize', parameters: Record<string, unknown>) => invoke(tool === 'read' ? read : organize, parameters),
 			read: async (parameters: Record<string, unknown> = {}, sessionResource?: URI) => parse(await invoke(read, parameters, sessionResource)),
 			organize: async (...operations: Record<string, unknown>[]) => parse(await invoke(organize, { operations })),
@@ -365,6 +379,32 @@ suite('Sessions - Sessions list tools', () => {
 			});
 		});
 	}
+
+	test('reads and organizes the list that the Chat view of an editor window embeds, opening the Chat view once', async () => {
+		const { read, organize, openedViews } = setup([session('Alpha', 1), session('Beta', 2)], { embeddedInChatView: true });
+
+		const { results } = await organize({ action: 'createGroup', name: 'Release', sessions: ['Alpha'] });
+		const { tree } = await read();
+
+		assert.deepStrictEqual({ ok: results.map(result => (result as { ok: boolean }).ok), tree: outline(tree), openedViews }, {
+			ok: [true],
+			tree: [{ 'Release': ['Alpha'] }, { 'vscode': ['Beta'] }],
+			openedViews: [SessionsViewId, ChatViewId],
+		});
+	});
+
+	test('reports a grouping that the list of the window does not offer instead of ignoring it', async () => {
+		const { read, organize } = setup([session('Alpha', 1)], { offeredGroupings: [SessionsGrouping.Date, SessionsGrouping.Environment] });
+
+		const { results } = await organize({ action: 'setView', grouping: 'repository', compact: true });
+		const { view } = await read();
+
+		assert.deepStrictEqual({ results, grouping: view.grouping, compact: view.compact }, {
+			results: [{ action: 'setView', ok: false, error: `The Sessions list of this window has no "repository" grouping. Use one of: ${SessionsGrouping.Environment}, ${SessionsGrouping.Date}.` }],
+			grouping: 'workspace',
+			compact: false,
+		});
+	});
 
 	test('refuses to read or change the list while the setting is off', async () => {
 		const { invokeRaw, configurationService, harness } = setup([session('Alpha', 1)]);

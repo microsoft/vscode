@@ -22,7 +22,8 @@ import { ChatContextKeys } from '../../../chat/common/actions/chatContextKeys.js
 import { AGENT_FEEDBACK_NEW_SESSION_RESOURCE, IAcceptFeedbackOptions, IAgentFeedbackAddedEvent, IAgentFeedbackChangeEvent, IAgentFeedbackCommentRevealEvent, IAgentFeedbackContext, IAgentFeedbackConvertedEvent, IAgentFeedbackNavigationBearing, IAgentFeedbackNavigationChangeEvent, IAgentFeedbackReplyAddedEvent, IAgentFeedbackService, IAgentFeedbackSubmittedEvent, INavigableSessionComment, ISubmitFeedbackOptions } from '../agentFeedback.js';
 import { AgentFeedbackKind, AgentFeedbackState, IAgentFeedback } from '../agentFeedbackModel.js';
 import { ICodeReviewSuggestion } from '../codeReviewService.js';
-import { EDITOR_WINDOW_AGENT_FEEDBACK_SETTING, getChangeResources } from './agentFeedbackEditorUtils.js';
+import { getChangeResources } from './agentFeedbackEditorUtils.js';
+import { EDITOR_WINDOW_AGENT_FEEDBACK_SETTING } from '../../common/chatConstants.js';
 import { AgentFeedbackService } from './agentFeedbackService.js';
 
 /** A created session that an editor window shows, and the files that take feedback in it. */

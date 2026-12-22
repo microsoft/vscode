@@ -13,24 +13,37 @@ import { IConfigurationService } from '../../../../platform/configuration/common
 import { IFileService } from '../../../../platform/files/common/files.js';
 import { ILogService } from '../../../../platform/log/common/log.js';
 import { IStorageService } from '../../../../platform/storage/common/storage.js';
-import { SKILL_FILENAME } from '../../../../workbench/contrib/chat/common/promptSyntax/config/promptFileLocations.js';
-import { PromptFileParser } from '../../../../workbench/contrib/chat/common/promptSyntax/promptFileParser.js';
-import { PromptsType } from '../../../../workbench/contrib/chat/common/promptSyntax/promptTypes.js';
-import { IAgenticSkillsService } from '../../../../workbench/contrib/chat/common/promptSyntax/service/agenticSkillsService.js';
-import { readDisabledPromptFiles, storeDisabledPromptFiles } from '../../../../workbench/contrib/chat/common/promptSyntax/service/disabledPromptFilesStorage.js';
-import { IBuiltinPromptPath, PromptsStorage } from '../../../../workbench/contrib/chat/common/promptSyntax/service/promptsService.js';
-import { AGENT_SESSIONS_APPEARANCE_TOOLS_ENABLED_SETTING } from '../../../../workbench/contrib/sessions/common/chatConstants.js';
-import { CHAT_AUTOMATIONS_ENABLED_SETTING } from '../../../../workbench/contrib/chat/common/automations/automationsEnabled.js';
-import { ChatConfiguration } from '../../../../workbench/contrib/chat/common/constants.js';
-import { getChatNativeComponentsRenderer } from '../../../../workbench/contrib/chat/browser/widget/chatContentParts/chatNativeComponents.js';
-import { getChatWorkPresentationRenderer } from '../../../../workbench/contrib/chat/browser/widget/chatContentParts/chatWorkPresentation.js';
+import { SKILL_FILENAME } from '../../chat/common/promptSyntax/config/promptFileLocations.js';
+import { PromptFileParser } from '../../chat/common/promptSyntax/promptFileParser.js';
+import { PromptsType } from '../../chat/common/promptSyntax/promptTypes.js';
+import { IAgenticSkillsService } from '../../chat/common/promptSyntax/service/agenticSkillsService.js';
+import { readDisabledPromptFiles, storeDisabledPromptFiles } from '../../chat/common/promptSyntax/service/disabledPromptFilesStorage.js';
+import { IBuiltinPromptPath, PromptsStorage } from '../../chat/common/promptSyntax/service/promptsService.js';
+import { IWorkbenchEnvironmentService } from '../../../services/environment/common/environmentService.js';
+import { AGENT_SESSIONS_APPEARANCE_TOOLS_ENABLED_SETTING, EDITOR_WINDOW_AGENT_FEEDBACK_SETTING } from '../common/chatConstants.js';
+import { CHAT_AUTOMATIONS_ENABLED_SETTING } from '../../chat/common/automations/automationsEnabled.js';
+import { ChatConfiguration } from '../../chat/common/constants.js';
+import { getChatNativeComponentsRenderer } from '../../chat/browser/widget/chatContentParts/chatNativeComponents.js';
+import { getChatWorkPresentationRenderer } from '../../chat/browser/widget/chatContentParts/chatWorkPresentation.js';
 import { WorkPresentationSettingId } from '../../../../platform/agentHost/common/workPresentationConfiguration.js';
 import { ChatAIDisabledSettingId } from '../../../../platform/chat/common/chatSettings.js';
 import { RemoteAgentHostsEnabledSettingId } from '../../../../platform/agentHost/common/remoteAgentHostService.js';
-import { DevContainerAgentHostEnabledSettingId, DevContainerEnvironmentsEnabledSettingId, DevContainerHandoffEnabledSettingId, isDevContainerHandoffEnabled } from '../../../../workbench/contrib/sessions/common/devContainerAgentHostService.js';
+import { DevContainerAgentHostEnabledSettingId, DevContainerEnvironmentsEnabledSettingId, DevContainerHandoffEnabledSettingId, isDevContainerHandoffEnabled } from '../common/devContainerAgentHostService.js';
 
-/** URI root for built-in skills bundled with the Agents app. */
-export const BUILTIN_SKILLS_URI = FileAccess.asFileUri('vs/sessions/skills');
+/** URI root for the built-in skills bundled with the app. */
+export const BUILTIN_SKILLS_URI = FileAccess.asFileUri('vs/workbench/contrib/chat/skills');
+
+/**
+ * Built-in skills whose instructions rely on something only the Agents window has: inline HTML previews, the chat background
+ * tool, the Dev Container tools, and the Run button of a session.
+ */
+const AGENTS_WINDOW_SKILLS: ReadonlySet<string> = new Set(['dev-container-handoff', 'generate-chat-background', 'generate-run-commands', 'html-preview']);
+
+/** Built-in skills that read or write feedback comments, which an editor window shows only while it offers agent feedback. */
+const AGENT_FEEDBACK_SKILLS: ReadonlySet<string> = new Set(['act-on-feedback', 'code-review']);
+
+/** Matches a built-in skill in the folder that shipped the skills before {@link BUILTIN_SKILLS_URI}, in any installation. */
+const FORMER_BUILTIN_SKILL_PATH = /\/out\/vs\/sessions\/skills\/(?<name>[^/]+)\/SKILL\.md$/;
 
 const DISABLED_STORAGE_KEY = 'chat.agenticSkills.disabled';
 
@@ -44,9 +57,10 @@ interface IBuiltinSkill {
 }
 
 /**
- * Discovers the built-in skills bundled with the Agents app at
- * `vs/sessions/skills/{folder}/SKILL.md`, hides those whose feature is turned
- * off, and stores which of them the user disabled.
+ * Discovers the built-in skills bundled with the app at
+ * `vs/workbench/contrib/chat/skills/{folder}/SKILL.md`, hides those whose
+ * feature is turned off or missing in this window, and stores which of them
+ * the user disabled. The Agents window and editor windows share it.
  *
  * The prompts service merges these into skill discovery with the lowest
  * priority, so a user or workspace skill with the same folder name wins.
@@ -65,11 +79,13 @@ export class AgenticSkillsService extends Disposable implements IAgenticSkillsSe
 		@IConfigurationService private readonly configurationService: IConfigurationService,
 		@IStorageService private readonly storageService: IStorageService,
 		@ILogService private readonly logService: ILogService,
+		@IWorkbenchEnvironmentService private readonly environmentService: IWorkbenchEnvironmentService,
 	) {
 		super();
 		this.migrateLegacyDisabledSkills();
 		this._register(Event.filter(this.configurationService.onDidChangeConfiguration,
 			event => event.affectsConfiguration(AGENT_SESSIONS_APPEARANCE_TOOLS_ENABLED_SETTING)
+				|| event.affectsConfiguration(EDITOR_WINDOW_AGENT_FEEDBACK_SETTING)
 				|| event.affectsConfiguration(ChatConfiguration.HtmlPreviewEnabled)
 				|| event.affectsConfiguration(ChatConfiguration.NativeComponentsEnabled)
 				|| event.affectsConfiguration(WorkPresentationSettingId)
@@ -86,7 +102,8 @@ export class AgenticSkillsService extends Disposable implements IAgenticSkillsSe
 	}
 
 	getDisabledSkills(): ResourceSet {
-		return readDisabledPromptFiles(this.storageService, DISABLED_STORAGE_KEY);
+		// Disabled skills are stored by location, so those stored before the skills moved are read at their current one
+		return new ResourceSet([...readDisabledPromptFiles(this.storageService, DISABLED_STORAGE_KEY)].map(toCurrentSkillUri));
 	}
 
 	setDisabledSkills(uris: ResourceSet): void {
@@ -100,12 +117,12 @@ export class AgenticSkillsService extends Disposable implements IAgenticSkillsSe
 	 */
 	private migrateLegacyDisabledSkills(): void {
 		const legacy = readDisabledPromptFiles(this.storageService, LEGACY_DISABLED_SKILLS_STORAGE_KEY);
-		const remaining = [...legacy].filter(uri => !this.isBuiltinSkill(uri));
+		const remaining = [...legacy].filter(uri => !this.isBuiltinSkill(toCurrentSkillUri(uri)));
 		if (remaining.length === legacy.size) {
 			return;
 		}
 		const disabled = this.getDisabledSkills();
-		for (const uri of legacy) {
+		for (const uri of [...legacy].map(toCurrentSkillUri)) {
 			if (this.isBuiltinSkill(uri)) {
 				disabled.add(uri);
 			}
@@ -163,6 +180,9 @@ export class AgenticSkillsService extends Disposable implements IAgenticSkillsSe
 	async getSkills(): Promise<readonly IBuiltinPromptPath[]> {
 		const skills = await this.getBuiltinSkills();
 		return skills.filter(s => {
+			if (!this.environmentService.isSessionsWindow && !this.isAvailableInEditorWindow(s.name)) {
+				return false;
+			}
 			if (s.name === 'html-preview') {
 				return this.configurationService.getValue<boolean>(ChatConfiguration.HtmlPreviewEnabled) === true
 					&& !this.configurationService.getValue<boolean>(ChatAIDisabledSettingId);
@@ -189,6 +209,25 @@ export class AgenticSkillsService extends Disposable implements IAgenticSkillsSe
 			description: s.description,
 		}));
 	}
+
+	/**
+	 * Whether an editor window has what a built-in skill relies on. `vscode-ui` and `present-work` are not listed: they follow
+	 * their renderers, which only the Agents window registers.
+	 */
+	private isAvailableInEditorWindow(name: string): boolean {
+		if (AGENT_FEEDBACK_SKILLS.has(name)) {
+			return !this.environmentService.remoteAuthority
+				&& this.configurationService.getValue<boolean>(EDITOR_WINDOW_AGENT_FEEDBACK_SETTING) === true
+				&& !this.configurationService.getValue<boolean>(ChatAIDisabledSettingId);
+		}
+		return !AGENTS_WINDOW_SKILLS.has(name);
+	}
+}
+
+/** The current location of a built-in skill that was stored at its former one; any other URI as it is. */
+function toCurrentSkillUri(uri: URI): URI {
+	const name = FORMER_BUILTIN_SKILL_PATH.exec(uri.path)?.groups?.name;
+	return name ? joinPath(BUILTIN_SKILLS_URI, name, SKILL_FILENAME) : uri;
 }
 
 /**

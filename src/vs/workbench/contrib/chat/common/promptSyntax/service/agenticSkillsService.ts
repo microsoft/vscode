@@ -13,11 +13,13 @@ import { IBuiltinPromptPath } from './promptsService.js';
 export const IAgenticSkillsService = createDecorator<IAgenticSkillsService>('agenticSkillsService');
 
 /**
- * Owns the built-in skills that ship with the app (for example `/create-pr` and `/merge` in the Agents window),
+ * Owns the built-in skills that ship with the app (for example `/create-pr` and `/merge`),
  * together with the user's decision to disable them.
  *
- * Independent of any harness: the local chat harness and agent hosts consume it alike. The regular workbench ships no
- * built-in skills and registers {@link NullAgenticSkillsService}.
+ * Independent of any harness: the local chat harness and agent hosts consume it alike. The skills are in
+ * `vs/workbench/contrib/chat/skills`. The Agents window and editor windows register the service that offers those that
+ * work in the window; chat itself, which cannot depend on the sessions code that decides it, registers
+ * {@link NullAgenticSkillsService}.
  */
 export interface IAgenticSkillsService {
 	readonly _serviceBrand: undefined;
