@@ -31,12 +31,20 @@ export function findKeyboardLayoutOfKeyPress(current: ILinuxKeyboardMapping, lay
 	if (!currentKey || currentKey.value === keyPress.key || currentKey.withShift === keyPress.key || currentKey.withLevel5 === keyPress.key) {
 		return undefined;
 	}
-	const candidates = layouts.filter(layout => {
-		const key = (layout.keyboardMapping as ILinuxKeyboardMapping)[keyPress.code];
-		return key && (key.value === keyPress.key || key.withShift === keyPress.key);
-	});
-	if (candidates.length === 0 || candidates.some(candidate => !macLinuxKeyboardMappingEquals(candidate.keyboardMapping as ILinuxKeyboardMapping, candidates[0].keyboardMapping as ILinuxKeyboardMapping))) {
-		return undefined;
+
+	let candidate: IKeyboardLayoutData | undefined;
+	for (const layout of layouts) {
+		const mapping: ILinuxKeyboardMapping = layout.keyboardMapping;
+		const key = mapping[keyPress.code];
+		if (key && (key.value === keyPress.key || key.withShift === keyPress.key)) {
+			if (candidate && !macLinuxKeyboardMappingEquals(mapping, candidate.keyboardMapping)) {
+				return undefined;
+			}
+			candidate ??= layout;
+		} else if (key?.withLevel5 === keyPress.key) {
+			// Level5 has no event flag, so a Level5-only match can rule out a switch but cannot select a layout.
+			return undefined;
+		}
 	}
-	return candidates[0];
+	return candidate;
 }

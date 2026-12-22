@@ -41,6 +41,7 @@ export interface IMacKeyMapping {
 	withAltGrIsDeadKey: boolean;
 	withShiftAltGr: string;
 	withShiftAltGrIsDeadKey: boolean;
+	withLevel5?: never;
 }
 export interface IMacKeyboardMapping {
 	[code: string]: IMacKeyMapping;
@@ -222,6 +223,7 @@ function macLinuxKeyMappingEquals(a: IMacLinuxKeyMapping, b: IMacLinuxKeyMapping
 		&& a.withShift === b.withShift
 		&& a.withAltGr === b.withAltGr
 		&& a.withShiftAltGr === b.withShiftAltGr
+		&& a.withLevel5 === b.withLevel5
 	);
 }
 
