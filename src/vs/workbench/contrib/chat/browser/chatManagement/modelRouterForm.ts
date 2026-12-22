@@ -65,7 +65,7 @@ interface IModelRouterFormRoute {
 /** What the form holds, as it is saved. */
 interface IModelRouterFormInput {
 	readonly name: string;
-	/** The name of the router's icon, or `undefined` for the one routers have. Left out until an icon is picked. */
+	/** The name of the router's icon, or `undefined` for the one routers have. Left out while it is the one the form opened with. */
 	readonly icon?: string;
 	readonly description: string;
 	readonly switching: ModelRouterSwitching;
@@ -147,8 +147,8 @@ export class ModelRouterForm extends Disposable {
 	private readonly iconPicker: IconPicker;
 	/** The name of the router's icon, as the user gave it one or as it was picked. */
 	private icon: string | undefined;
-	/** Whether the icon was picked in this form, which is when saving the form changes it. */
-	private iconPicked = false;
+	/** The icon the router had when the form opened. Saving the form changes the icon only when it is another by then. */
+	private readonly openedIcon: string | undefined;
 
 	constructor(
 		parent: HTMLElement,
@@ -187,7 +187,7 @@ export class ModelRouterForm extends Disposable {
 		this.nameInput = this.appendInput(nameField, localize('modelRouterForm.name.placeholder', "Daily Driver"), localize('modelRouterForm.name.aria', "Router name"), this._store, false, value => viewModel.getNameProblem(value, existing));
 		this.nameInput.value = existing ? existing.router.displayName ?? existing.router.name : '';
 		// The icon: a button at the start of the Name field, inside its border, as a session group's is.
-		this.icon = existing ? viewModel.getIcon(existing.router.name) : undefined;
+		this.icon = this.openedIcon = existing ? viewModel.getIcon(existing.router.name) : undefined;
 		this.iconPicker = this._register(instantiationService.createInstance(IconPicker));
 		this.nameInput.element.classList.add('model-router-form-name-field');
 		this.iconButton = $('.model-router-form-icon', { role: 'button', tabindex: '0', 'aria-haspopup': 'listbox' });
@@ -341,7 +341,8 @@ export class ModelRouterForm extends Disposable {
 	/** Whether the form holds something other than what it opened with, which Escape then does not discard. */
 	private updateChanged(): void {
 		if (this.initialInput !== undefined) {
-			this.changedContext.set(JSON.stringify(this.getInput()) !== JSON.stringify(this.initialInput));
+			// An icon that was reset is no part of what the form holds as text.
+			this.changedContext.set(this.icon !== this.openedIcon || JSON.stringify(this.getInput()) !== JSON.stringify(this.initialInput));
 			this.saveButton.enabled = !this.saving && this.isValid();
 		}
 	}
@@ -672,7 +673,6 @@ export class ModelRouterForm extends Disposable {
 			return;
 		}
 		this.icon = icon?.id;
-		this.iconPicked = true;
 		this.updateIcon();
 		this.updateChanged();
 		this.iconButton.focus();
@@ -682,7 +682,7 @@ export class ModelRouterForm extends Disposable {
 	private getInput(): IModelRouterFormInput {
 		return {
 			name: this.nameInput.value,
-			...(this.iconPicked ? { icon: this.icon } : {}),
+			...(this.icon !== this.openedIcon ? { icon: this.icon } : {}),
 			description: this.descriptionInput.value,
 			switching: this.switchingCheckbox.checked ? 'auto' : 'first-turn',
 			routes: this.routes.map(route => ({ name: route.name, models: route.models, effort: route.effort, contextSize: route.contextSize, when: route.when, guidance: route.guidance, from: route.from })),
