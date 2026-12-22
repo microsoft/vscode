@@ -115,6 +115,10 @@ if (parsedArgs['agent-host-ca'] !== undefined) {
 		return remoteExtensionHostAgentServer.handleUpgrade(req, socket);
 	});
 	server.on('error', async (err) => {
+		if (address === null) {
+			console.error(err);
+			process.exit(1);
+		}
 		const remoteExtensionHostAgentServer = await getRemoteExtensionHostAgentServer();
 		return remoteExtensionHostAgentServer.handleServerError(err);
 	});
