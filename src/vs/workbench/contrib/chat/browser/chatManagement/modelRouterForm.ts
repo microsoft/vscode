@@ -65,8 +65,8 @@ interface IModelRouterFormRoute {
 /** What the form holds, as it is saved. */
 interface IModelRouterFormInput {
 	readonly name: string;
-	/** The name of the router's icon. The one routers have when it has none. */
-	readonly icon: string | undefined;
+	/** The name of the router's icon, or `undefined` for the one routers have. Left out until an icon is picked. */
+	readonly icon?: string;
 	readonly description: string;
 	readonly switching: ModelRouterSwitching;
 	readonly routes: IModelRouterFormRoute[];
@@ -147,6 +147,8 @@ export class ModelRouterForm extends Disposable {
 	private readonly iconPicker: IconPicker;
 	/** The name of the router's icon, as the user gave it one or as it was picked. */
 	private icon: string | undefined;
+	/** Whether the icon was picked in this form, which is when saving the form changes it. */
+	private iconPicked = false;
 
 	constructor(
 		parent: HTMLElement,
@@ -670,6 +672,7 @@ export class ModelRouterForm extends Disposable {
 			return;
 		}
 		this.icon = icon?.id;
+		this.iconPicked = true;
 		this.updateIcon();
 		this.updateChanged();
 		this.iconButton.focus();
@@ -679,7 +682,7 @@ export class ModelRouterForm extends Disposable {
 	private getInput(): IModelRouterFormInput {
 		return {
 			name: this.nameInput.value,
-			icon: this.icon,
+			...(this.iconPicked ? { icon: this.icon } : {}),
 			description: this.descriptionInput.value,
 			switching: this.switchingCheckbox.checked ? 'auto' : 'first-turn',
 			routes: this.routes.map(route => ({ name: route.name, models: route.models, effort: route.effort, contextSize: route.contextSize, when: route.when, guidance: route.guidance, from: route.from })),

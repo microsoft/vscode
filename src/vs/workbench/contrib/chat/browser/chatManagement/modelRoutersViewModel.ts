@@ -77,7 +77,7 @@ interface IModelRouterInput {
 	/** As typed, such as "Daily Driver". A new router's file is named after it, and it is the name the router shows. */
 	readonly name: string;
 	readonly description: string;
-	/** The name of the icon the model picker shows the router with. The one routers have when left out. */
+	/** The name of the icon the model picker shows the router with, or `undefined` for the one routers have. Left out when the form did not change it. */
 	readonly icon?: string;
 	/** Whether a chat can move to another route after its first message. */
 	readonly switching: ModelRouterSwitching;
@@ -387,7 +387,10 @@ export class ModelRoutersViewModel extends Disposable {
 				throw new Error(changed);
 			}
 		});
-		this.modelRouterIconService.setIcon(read.router.name, input.icon);
+		// An icon the form did not change stays as it is, which another window can have changed since.
+		if (Object.hasOwn(input, 'icon')) {
+			this.modelRouterIconService.setIcon(read.router.name, input.icon);
+		}
 	}
 
 	/** The name of the icon the user gave the router that chats know by `router`. */

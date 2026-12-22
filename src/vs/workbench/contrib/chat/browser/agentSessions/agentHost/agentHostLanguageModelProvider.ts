@@ -28,7 +28,7 @@ import { getReasoningEffortDescription, getReasoningEffortLabel } from '../../..
 import { URI } from '../../../../../../base/common/uri.js';
 import { isModelRouterRow, modelRouterNameFromModelId, readModelRouterDescription, readModelRouterUri } from '../../../../../../platform/agentHost/common/modelRouter.js';
 import { nullExtensionDescription } from '../../../../../services/extensions/common/extensions.js';
-import type { IAgentHostModelRouterStatusService } from './agentHostModelRouterStatusService.js';
+import { getModelRouterName, type IAgentHostModelRouterStatusService } from './agentHostModelRouterStatusService.js';
 import type { IModelRouterIconService } from './modelRouterIconService.js';
 import { AUTO_RAW_MODEL_ID, COPILOT_VENDOR_ID, ILanguageModelChatMetadata, ILanguageModelChatMetadataAndIdentifier, ILanguageModelChatProvider, ILanguageModelConfigurationSchema, ILanguageModelsService } from '../../../common/languageModels.js';
 import { languageModelSourcePresentationRegistry } from '../../../common/languageModelSourcePresentation.js';
@@ -311,7 +311,8 @@ export class AgentHostLanguageModelProvider extends Disposable implements ILangu
 		const file = routerUri ? this._fromAgentHost(URI.parse(routerUri))
 			: model.modelSourceId !== undefined ? this._registeredModelRouters?.getFile(model.modelSourceId) : undefined;
 		const modelRouterSwitching = readAgentModelRouterSwitchingMeta(model);
-		const router = modelRouterNameFromModelId(model.id);
+		// A router this window registered with the host is known there by another name than the user's.
+		const router = (model.modelSourceId !== undefined ? getModelRouterName(model.modelSourceId) : undefined) ?? modelRouterNameFromModelId(model.id);
 		const modelRouterIcon = router ? this._modelRouterIcons?.getIcon(router) : undefined;
 		return {
 			...(file ? { detailsResource: file } : {}),

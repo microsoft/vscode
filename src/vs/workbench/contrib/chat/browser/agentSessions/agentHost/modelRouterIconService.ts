@@ -5,7 +5,6 @@
 
 import { Emitter, Event } from '../../../../../../base/common/event.js';
 import { Disposable } from '../../../../../../base/common/lifecycle.js';
-import { isObject } from '../../../../../../base/common/types.js';
 import { InstantiationType, registerSingleton } from '../../../../../../platform/instantiation/common/extensions.js';
 import { createDecorator } from '../../../../../../platform/instantiation/common/instantiation.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../../../platform/storage/common/storage.js';
@@ -32,46 +31,32 @@ export interface IModelRouterIconService {
 class ModelRouterIconService extends Disposable implements IModelRouterIconService {
 	declare readonly _serviceBrand: undefined;
 
-	private static readonly STORAGE_KEY = 'chat.modelRouterIcons';
+	/** Each router's icon has a key of its own, so that windows changing the icons of two routers do not undo each other. */
+	private static readonly STORAGE_KEY_PREFIX = 'chat.modelRouterIcon.';
 
 	private readonly _onDidChange = this._register(new Emitter<void>());
 	readonly onDidChange = this._onDidChange.event;
 
-	private icons: Map<string, string>;
-
 	constructor(@IStorageService private readonly storageService: IStorageService) {
 		super();
-		this.icons = this.read();
-		this._register(this.storageService.onDidChangeValue(StorageScope.APPLICATION, ModelRouterIconService.STORAGE_KEY, this._store)(() => {
-			this.icons = this.read();
-			this._onDidChange.fire();
+		this._register(this.storageService.onDidChangeValue(StorageScope.APPLICATION, undefined, this._store)(e => {
+			if (e.key.startsWith(ModelRouterIconService.STORAGE_KEY_PREFIX)) {
+				this._onDidChange.fire();
+			}
 		}));
 	}
 
 	getIcon(router: string): string | undefined {
-		return this.icons.get(router);
+		return this.storageService.get(`${ModelRouterIconService.STORAGE_KEY_PREFIX}${router}`, StorageScope.APPLICATION) || undefined;
 	}
 
 	setIcon(router: string, icon: string | undefined): void {
-		if (this.icons.get(router) === icon) {
-			return;
-		}
-		const icons = new Map(this.icons);
+		const key = `${ModelRouterIconService.STORAGE_KEY_PREFIX}${router}`;
 		if (icon) {
-			icons.set(router, icon);
+			this.storageService.store(key, icon, StorageScope.APPLICATION, StorageTarget.MACHINE);
 		} else {
-			icons.delete(router);
+			this.storageService.remove(key, StorageScope.APPLICATION);
 		}
-		if (icons.size) {
-			this.storageService.store(ModelRouterIconService.STORAGE_KEY, JSON.stringify(Object.fromEntries(icons)), StorageScope.APPLICATION, StorageTarget.MACHINE);
-		} else {
-			this.storageService.remove(ModelRouterIconService.STORAGE_KEY, StorageScope.APPLICATION);
-		}
-	}
-
-	private read(): Map<string, string> {
-		const stored = this.storageService.getObject(ModelRouterIconService.STORAGE_KEY, StorageScope.APPLICATION);
-		return new Map(isObject(stored) ? Object.entries(stored).filter((entry): entry is [string, string] => typeof entry[1] === 'string') : []);
 	}
 }
 
