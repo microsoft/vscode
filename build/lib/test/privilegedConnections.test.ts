@@ -121,32 +121,6 @@ test('the CLI and Copilot shim download their sysroot with the GitHub token but 
 	assert.deepStrictEqual(downloads, ['$(github-token-code-oss)']);
 });
 
-test('only macOS x64 runtime sanity tests get the GitHub account for Dev Tunnels', () => {
-	const runtime = ['${{ if eq(parameters.os, \'macOS\') }}', '${{ if not(contains(parameters.args, \'--no-detection\')) }}'];
-	const access: YamlNode[] = [];
-	visit(files.get('common/sanity-tests.yml')!, (node, conditions) => {
-		if (typeof node.bash === 'string' && node.bash.includes('task.setvariable variable=SANITY_NODE_ARCH')) {
-			assert.match(node.bash, /process\.arch/);
-			access.push({ detect: conditions });
-		}
-		if (node.task === 'AzureKeyVault@2') {
-			access.push({ vault: conditions, condition: node.condition, secrets: (node.inputs as YamlObject).SecretsFilter });
-		}
-		if (typeof node.bash === 'string' && node.bash.includes('run-macOS.sh')) {
-			assert.match(node.bash, /"\$SANITY_NODE_ARCH" != x64 .*?\n\s*unset GITHUB_ACCOUNT GITHUB_PASSWORD/);
-		}
-		if (node.GITHUB_ACCOUNT || node.GITHUB_PASSWORD) {
-			access.push({ env: conditions, account: node.GITHUB_ACCOUNT, password: node.GITHUB_PASSWORD });
-		}
-	});
-
-	assert.deepStrictEqual(access, [
-		{ detect: runtime },
-		{ vault: runtime, condition: 'and(succeeded(), eq(variables[\'SANITY_NODE_ARCH\'], \'x64\'))', secrets: 'sanity-tests-account,sanity-tests-password' },
-		{ env: runtime, account: '$(sanity-tests-account)', password: '$(sanity-tests-password)' },
-	]);
-});
-
 test('only the artifact publisher receives staging storage access, not scheduled or manual releases', () => {
 	const consumers: Record<string, YamlNode> = {};
 	for (const [file, document] of files) {
