@@ -148,6 +148,7 @@ suite('parseClaudeModelId', () => {
 				'claude-opus-5[1m]',
 				'claude-sonnet-5[1m]',
 				'claude-sonnet-4-5-20250929[1m]',
+				'claude-opus-5-5[2m]',
 				'claude-fable-5-1',
 			];
 			assert.deepStrictEqual(
@@ -164,6 +165,7 @@ suite('parseClaudeModelId', () => {
 					{ name: 'opus', version: '5', sdk: 'claude-opus-5[1m]', endpoint: 'claude-opus-5' },
 					{ name: 'sonnet', version: '5', sdk: 'claude-sonnet-5[1m]', endpoint: 'claude-sonnet-5' },
 					{ name: 'sonnet', version: '4.5', sdk: 'claude-sonnet-4-5[1m]', endpoint: 'claude-sonnet-4.5' },
+					{ name: 'opus', version: '5.5', sdk: 'claude-opus-5-5[2m]', endpoint: 'claude-opus-5.5' },
 					{ name: 'fable', version: '5.1', sdk: 'claude-fable-5-1', endpoint: 'claude-fable-5.1' },
 				],
 			);
