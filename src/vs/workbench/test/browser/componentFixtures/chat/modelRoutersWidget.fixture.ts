@@ -143,6 +143,7 @@ async function renderRouters(context: ComponentFixtureContext, options: IRenderO
 		model('claude-opus-5.5', 'Claude Opus 5.5', { configurationSchema: { properties: { thinkingLevel: { enum: ['low', 'medium', 'high'] }, contextSize: { enum: [200_000, 1_000_000] } } } }),
 		model('claude-sonnet-5.5', 'Claude Sonnet 5.5', { configurationSchema: { properties: { thinkingLevel: { enum: ['low', 'medium', 'high'] } } } }),
 		model('claude-haiku-5.5', 'Claude Haiku 5.5'),
+		model('auto', 'Copilot Fusion', { autoModelFusion: true, configurationSchema: { properties: { tier: { enum: ['balance', 'hydrafusion', 'hydrafusion-max'], enumItemLabels: ['Standard', 'High', 'Max'] } } } }),
 		...routers.map(routerModel),
 	];
 	const fileService = disposableStore.add(new FileService(new NullLogService()));
