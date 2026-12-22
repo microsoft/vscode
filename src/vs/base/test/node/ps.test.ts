@@ -4,12 +4,47 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { deepStrictEqual } from 'assert';
+import { spawn } from 'child_process';
+import { isWindows } from '../../common/platform.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../common/utils.js';
-import { JS_FILENAME_PATTERN } from '../../node/ps.js';
+import { JS_FILENAME_PATTERN, listChildCommands } from '../../node/ps.js';
 
 suite('Process Utils', () => {
 
 	ensureNoDisposablesAreLeakedInTestSuite();
+
+	(isWindows ? suite.skip : suite)('listChildCommands', () => {
+
+		async function withShell(script: string, readyLines: number, run: (pid: number) => Promise<void>): Promise<void> {
+			const shell = spawn('/bin/sh', ['-c', script], { stdio: ['ignore', 'pipe', 'ignore'], detached: true });
+			try {
+				let output = '';
+				for await (const chunk of shell.stdout) {
+					output += chunk;
+					if (output.split('\n').length > readyLines) {
+						break;
+					}
+				}
+				await run(shell.pid!);
+			} finally {
+				process.kill(-shell.pid!, 'SIGKILL');
+			}
+		}
+
+		test('should list direct children without their descendants', () => {
+			const child = `/bin/sh -c 'echo ready; sleep 100; exit'`;
+			return withShell(`${child} first & ${child} second & wait`, 2, async pid => {
+				deepStrictEqual((await listChildCommands(pid)).sort(), [
+					'/bin/sh -c echo ready; sleep 100; exit first',
+					'/bin/sh -c echo ready; sleep 100; exit second'
+				]);
+			});
+		});
+
+		test('should return nothing for a process without children', () => withShell('echo ready; exec sleep 100', 1, async pid => {
+			deepStrictEqual(await listChildCommands(pid), []);
+		}));
+	});
 
 	suite('JS file regex', () => {
 
