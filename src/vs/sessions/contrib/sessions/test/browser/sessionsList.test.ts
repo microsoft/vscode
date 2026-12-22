@@ -99,7 +99,7 @@ import { EditorInput } from '../../../../../workbench/common/editor/editorInput.
 import { IsSessionsWindowContext, WorkbenchModeContext, WorkbenchScopeContext } from '../../../../../workbench/common/contextkeys.js';
 import { ACKNOWLEDGE_INBOX_SESSION_COMMAND_ID, ARCHIVE_CHAT_COMMAND_ID, ARCHIVE_SESSION_COMMAND_ID, ARCHIVE_SESSION_GROUP_COMMAND_ID, ARCHIVE_SESSIONS_WITH_UNDO_COMMAND_ID, SHOW_SESSION_APPLICATION_FILTERS_COMMAND_ID, UNARCHIVE_CHAT_COMMAND_ID } from '../../../../../workbench/contrib/sessions/common/sessionCommands.js';
 import { getSessionApplication } from '../../../../../workbench/services/sessions/common/sessionApplication.js';
-import { ExternalSessionApplicationBadgeMode, InboxPriorityOrder, SESSIONS_LIST_EXTERNAL_APPLICATION_BADGE_SETTING, SESSIONS_LIST_EXTERNAL_APPLICATION_BADGE_SHOW_FROM_SETTING, SESSIONS_LIST_GROUP_EXTERNAL_SESSIONS_SETTING, SESSIONS_LIST_INBOX_AUTO_ADVANCE_SETTING, SESSIONS_LIST_INBOX_PRIORITIES_HINT_SETTING, SESSIONS_LIST_INBOX_PRIORITIES_SETTING, SESSIONS_LIST_INBOX_PRIORITY_ORDER_SETTING, SESSIONS_LIST_INBOX_TABS_SETTING, SESSIONS_LIST_NESTED_STATUS_SETTING, SESSIONS_WORKSPACES_ENABLED_SETTING } from '../../../../../workbench/contrib/sessions/common/sessionConfig.js';
+import { ExternalSessionApplicationBadgeMode, InboxPriorityOrder, SESSIONS_LIST_EXTERNAL_APPLICATION_BADGE_SETTING, SESSIONS_LIST_EXTERNAL_APPLICATION_BADGE_SHOW_FROM_SETTING, SESSIONS_LIST_GROUP_EXTERNAL_SESSIONS_SETTING, SESSIONS_LIST_INBOX_AUTO_ADVANCE_SETTING, SESSIONS_LIST_INBOX_PRIORITIES_HINT_SETTING, SESSIONS_LIST_INBOX_PRIORITIES_SETTING, SESSIONS_LIST_INBOX_PRIORITY_ORDER_SETTING, SESSIONS_LIST_INBOX_TABS_SETTING, SESSIONS_LIST_NEEDS_INPUT_FIRST_SETTING, SESSIONS_LIST_NESTED_STATUS_SETTING, SESSIONS_WORKSPACES_ENABLED_SETTING } from '../../../../../workbench/contrib/sessions/common/sessionConfig.js';
 import { IAgentHostSessionsProvider, LOCAL_AGENT_HOST_PROVIDER_ID } from '../../../../../workbench/contrib/sessions/common/agentHostSessionsProvider.js';
 import { IAgentHostFilterService } from '../../../../../workbench/contrib/sessions/common/agentHostFilter.js';
 import { ICustomViewService, type ICustomViewDescriptor } from '../../../../../workbench/contrib/sessions/browser/customView.js';
@@ -15131,6 +15131,62 @@ suite('Sessions - SessionsList', () => {
 				assert.deepStrictEqual({ chatOntoChats, removedFromGroup }, {
 					chatOntoChats: ['Chats'],
 					removedFromGroup: ['GroupedChat'],
+				});
+			});
+		});
+
+		suite('dragging a session waiting for input', () => {
+			function renderWaitingList(needsInputFirst = true) {
+				const olderPrompt = createTestSession('Older prompt', { status: SessionStatus.NeedsInput, workspaceLabel: 'vscode' }).session;
+				const newerPrompt = createTestSession('Newer prompt', { status: SessionStatus.NeedsInput, workspaceLabel: 'vscode' }).session;
+				const ordinary = createTestSession('Ordinary', { workspaceLabel: 'vscode' }).session;
+				const attention = new Map<string, IInboxSessionAttention>([
+					['Older prompt', { tab: InboxTab.ReadyForYou, priority: InboxNotificationPriority.Now, notificationIds: ['n1'], isHistoricalCompletion: false, needsInputSince: 100 }],
+					['Newer prompt', { tab: InboxTab.ReadyForYou, priority: InboxNotificationPriority.Now, notificationIds: ['n2'], isHistoricalCompletion: false, needsInputSince: 200 }],
+				]);
+				const harness = createListHarness(disposables, [olderPrompt, newerPrompt, ordinary]);
+				void (harness.instantiationService.get(IConfigurationService) as TestConfigurationService).setUserConfiguration(SESSIONS_LIST_NEEDS_INPUT_FIRST_SETTING, needsInputFirst);
+				harness.instantiationService.stub(ISessionAttentionService, {
+					sessionAttention: constObservable(attention),
+					getSessionAttentionAfterUnarchive: () => attention,
+					acquireSessionAttention: () => toDisposable(() => { }),
+				});
+				const container = harness.createContainer();
+				const list = harness.store.add(harness.instantiationService.createInstance(SessionsList, container, {
+					grouping: () => SessionsGrouping.Workspace,
+					sorting: () => SessionsSorting.Created,
+					onSessionOpen: () => { },
+				}));
+				list.layout(300, 800);
+				return { container, sortChanges: harness.sortChanges };
+			}
+
+			test('refuses to reorder waiting rows inside Needs your input or move them to another section', () => {
+				const { container, sortChanges } = renderWaitingList();
+				const ontoWaiting = drag(sessionRow(container, 'Older prompt'), sessionRow(container, 'Newer prompt'), container);
+				const ontoWorkspace = drag(sessionRow(container, 'Older prompt'), sectionRow(container, 'vscode'), container);
+
+				assert.deepStrictEqual({
+					ontoWaiting,
+					ontoWorkspace,
+					reordered: sortChanges.map(change => [...change.set.keys(), ...change.clear]),
+				}, {
+					ontoWaiting: [],
+					ontoWorkspace: [],
+					reordered: [],
+				});
+			});
+
+			test('reorders waiting rows in their workspace section while the setting is off', () => {
+				const { container, sortChanges } = renderWaitingList(false);
+				const highlighted = drag(sessionRow(container, 'Older prompt'), sessionRow(container, 'Newer prompt'), container);
+
+				assert.deepStrictEqual({
+					highlighted,
+					reordered: sortChanges.map(change => [...change.set.keys(), ...change.clear]),
+				}, {
+					highlighted: [],
+					reordered: [['Older prompt']],
 				});
 			});
 		});
