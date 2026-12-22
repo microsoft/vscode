@@ -16,7 +16,7 @@ import { ServicesAccessor } from '../../../../../editor/browser/editorExtensions
 import { localize, localize2 } from '../../../../../nls.js';
 import { IActionViewItemService } from '../../../../../platform/actions/browser/actionViewItemService.js';
 import { MenuEntryActionViewItem } from '../../../../../platform/actions/browser/menuEntryActionViewItem.js';
-import { Action2, MenuId, MenuItemAction, registerAction2 } from '../../../../../platform/actions/common/actions.js';
+import { Action2, MenuId, MenuItemAction, MenuRegistry, registerAction2 } from '../../../../../platform/actions/common/actions.js';
 import { AMBIENT_AGENT_HOST_AUTHORITY, IAgentHostConnectionsService } from '../../../../../platform/agentHost/common/agentHostConnectionsService.js';
 import { buildOpenSessionLinkUri } from '../../../../../platform/agentHost/common/openSessionLink.js';
 import { IClipboardService } from '../../../../../platform/clipboard/common/clipboardService.js';
@@ -203,6 +203,16 @@ export class CopyChatSessionLinkAction extends Action2 {
 
 export function registerChatCopyActions() {
 	registerAction2(CopyChatSessionLinkAction);
+
+	// Right of Copy. With a single action, such as Continue on Web alone, the toolbar shows that action's own button.
+	MenuRegistry.appendMenuItem(MenuId.ChatMessageFooter, {
+		submenu: MenuId.ChatMessageFooterShare,
+		title: localize2('interactive.share.label', "Share"),
+		icon: Codicon.share,
+		group: 'navigation',
+		order: 1.5,
+		when: ChatContextKeys.isResponse,
+	});
 
 	// A plain paste in the chat input may become Markdown or an attachment, so
 	// keep the usual "paste without formatting" chord for verbatim text.

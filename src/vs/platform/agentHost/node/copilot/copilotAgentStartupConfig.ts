@@ -36,6 +36,8 @@ export class CopilotAgentStartupConfig {
 		/** `clientDecisions.*`: whether clients may ask decision models through the host. */
 		readonly clientDecisions = false,
 		readonly policyHelperFailureMode: CopilotPolicyHelperFailureMode | undefined = undefined,
+		/** `chat.copilot.indexedSearch.enabled`: the runtime reads `USE_TGREP` only when it starts. */
+		readonly indexedSearch = true,
 	) { }
 
 	/**
@@ -66,7 +68,10 @@ export class CopilotAgentStartupConfig {
 		return Object.entries(this)
 			.filter(([key, value]) => key === 'managedSettingsPermissions'
 				? !equals(value, otherEntries.get(key))
-				: value !== otherEntries.get(key))
+				// Client decisions only matter at startup through the DECISIONS_API flag, so they restart the client only when that changes.
+				: key === 'clientDecisions'
+					? this.decisionsApi !== other.decisionsApi
+					: value !== otherEntries.get(key))
 			.map(([key]) => key);
 	}
 }

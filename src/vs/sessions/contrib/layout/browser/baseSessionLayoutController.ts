@@ -30,6 +30,7 @@ import { ITelemetryService } from '../../../../platform/telemetry/common/telemet
 import { registerIcon } from '../../../../platform/theme/common/iconRegistry.js';
 import { IWorkspaceContextService } from '../../../../platform/workspace/common/workspace.js';
 import { AuxiliaryBarVisibleContext, IsAuxiliaryWindowContext, MainEditorAreaVisibleContext } from '../../../../workbench/common/contextkeys.js';
+import { EditorResourceAccessor, SideBySideEditor } from '../../../../workbench/common/editor.js';
 import { IViewDescriptorService, ViewContainerLocation } from '../../../../workbench/common/views.js';
 import { TERMINAL_VIEW_ID } from '../../../../workbench/contrib/terminal/common/terminal.js';
 import { IEditorGroupsService, IEditorWorkingSet } from '../../../../workbench/services/editor/common/editorGroupsService.js';
@@ -38,7 +39,7 @@ import { IUntitledTextEditorService } from '../../../../workbench/services/untit
 import { Parts } from '../../../../workbench/services/layout/browser/layoutService.js';
 import { IPaneCompositePartService } from '../../../../workbench/services/panecomposite/browser/panecomposite.js';
 import { IViewsService } from '../../../../workbench/services/views/common/viewsService.js';
-import { IAgentWorkbenchLayoutService } from '../../../browser/workbench.js';
+import { IAgentWorkbenchLayoutService, ISidePaneToggleOptions } from '../../../browser/workbench.js';
 import { Menus, SessionActivityBarGroup } from '../../../../workbench/contrib/sessions/browser/menus.js';
 import { AgentsWindowMenus } from '../../../browser/agentsWindowMenus.js';
 import { SessionsWelcomeVisibleContext, IsQuickChatSessionContext, DesktopLayoutContext } from '../../../../workbench/contrib/sessions/common/contextkeys.js';
@@ -188,6 +189,9 @@ export abstract class BaseLayoutController extends Disposable {
 
 	protected readonly activeSessionResourceObs;
 	protected readonly multipleSessionsVisibleObs;
+	/** Whether several chats are shown, not counting those of the panes a maximized pane hides. */
+	protected readonly multipleChatsShownObs;
+	/** Whether pane visibility is window-global because several chats are shown, or, in `chat`, a pane is maximized. */
 	protected readonly multipleChatsVisibleObs;
 
 	/**
@@ -371,7 +375,10 @@ export abstract class BaseLayoutController extends Disposable {
 		this.multipleSessionsVisibleObs = derived<boolean>(reader => {
 			return this._sessionsService.slotPanes.read(reader).length > 1;
 		});
-		this.multipleChatsVisibleObs = this._sessionsPartService.shownChatCount.map(count => count > 1);
+		this.multipleChatsShownObs = this._sessionsPartService.shownChatCount.map(count => count > 1);
+		this.multipleChatsVisibleObs = this._chatLayoutEnabled && this._layoutService.chatLayoutPresentation.configured === 'chat'
+			? derived<boolean>(reader => this.multipleChatsShownObs.read(reader) || this._sessionsPartService.isPaneMaximized.read(reader))
+			: this.multipleChatsShownObs;
 
 		this._register(autorun(reader => {
 			const panes = this._sessionsService.slotPanes.read(reader);
@@ -460,7 +467,8 @@ export abstract class BaseLayoutController extends Disposable {
 		this._register(this._layoutService.onDidChangePartVisibility(e => {
 			if (e.partId === Parts.CUSTOM_VIEW_GRID_PART && !e.visible) {
 				const shown = this._shownByMainWindow();
-				if (this._isPanelVisibilityPerSession) {
+				// Like the panel autorun, it leaves the bottom panel window-global while a maximized pane shows one chat.
+				if (this._isPanelVisibilityPerSession && !(this.multipleChatsVisibleObs.get() && !this.multipleChatsShownObs.get())) {
 					this._syncPanelVisibility(shown ? this._panelVisibilityKeyFor(shown) : undefined);
 				}
 				if (this._isPanelViewPerSession) {
@@ -840,7 +848,7 @@ export abstract class BaseLayoutController extends Disposable {
 				});
 			}
 
-			run(accessor: ServicesAccessor): void {
+			run(accessor: ServicesAccessor, options?: ISidePaneToggleOptions): void {
 				// In a chat window, whichever key runs it: the window's editor, never the side panel of the main window.
 				const chatWindow = accessor.get(IChatWindowService).activeWindow;
 				if (chatWindow) {
@@ -848,7 +856,7 @@ export abstract class BaseLayoutController extends Disposable {
 					return;
 				}
 
-				const nowVisible = accessor.get(IAgentWorkbenchLayoutService).toggleSidePane();
+				const nowVisible = accessor.get(IAgentWorkbenchLayoutService).toggleSidePane(options);
 
 				logSidePanelToggle(accessor.get(ITelemetryService), nowVisible);
 
@@ -1310,6 +1318,7 @@ export abstract class BaseLayoutController extends Disposable {
 		// steal it from the chat input whenever the target session has editors
 		// open.
 		const preserveFocus = true;
+		const workingSetOptions = { preserveFocus, scope: 'mainWindow' } as const;
 		const workingSet: IEditorWorkingSet | 'empty' = sessionResource
 			? (this._workingSets.get(sessionResource) ?? 'empty')
 			: 'empty';
@@ -1336,7 +1345,7 @@ export abstract class BaseLayoutController extends Disposable {
 			if (this._sessionsService.slotPanes.get().length > 1) {
 				const suppression = this._layoutService.suppressEditorPartAutoVisibility();
 				try {
-					await this._editorGroupsService.applyWorkingSet(workingSet, { preserveFocus });
+					await this._editorGroupsService.applyWorkingSet(workingSet, workingSetOptions);
 				} finally {
 					suppression.dispose();
 				}
@@ -1363,7 +1372,7 @@ export abstract class BaseLayoutController extends Disposable {
 				&& this._shouldHideEditorPartOnApply(editorPartHidden);
 
 			if (workingSet === 'empty') {
-				await this._editorGroupsService.applyWorkingSet(workingSet, { preserveFocus });
+				await this._editorGroupsService.applyWorkingSet(workingSet, workingSetOptions);
 				if (isStaleChatOwner()) {
 					return;
 				}
@@ -1380,7 +1389,7 @@ export abstract class BaseLayoutController extends Disposable {
 			if (options?.isInitialRestore) {
 				const suppression = this._layoutService.suppressEditorPartAutoVisibility();
 				try {
-					await this._editorGroupsService.applyWorkingSet(workingSet, { preserveFocus });
+					await this._editorGroupsService.applyWorkingSet(workingSet, workingSetOptions);
 				} finally {
 					suppression.dispose();
 				}
@@ -1399,7 +1408,7 @@ export abstract class BaseLayoutController extends Disposable {
 				this._hideEditorPartForWorkingSet();
 			}
 
-			const result = await this._editorGroupsService.applyWorkingSet(workingSet, { preserveFocus });
+			const result = await this._editorGroupsService.applyWorkingSet(workingSet, workingSetOptions);
 			if (isStaleChatOwner()) {
 				return;
 			}
@@ -1424,10 +1433,28 @@ export abstract class BaseLayoutController extends Disposable {
 	 * working set is serialized. Untitled editors with content are never discarded.
 	 */
 	private _discardEmptyUntitledEditorsWithPath(): void {
+		const ownedGroups = this._editorGroupsService.parts
+			.filter(part => !part.isTransient && part.windowId === mainWindow.vscodeWindowId)
+			.flatMap(part => part.groups);
+		const ownedGroupIds = new Set(ownedGroups.map(group => group.id));
+		const externalResources = new ResourceSet();
 		for (const group of this._editorGroupsService.groups) {
+			if (ownedGroupIds.has(group.id)) {
+				continue;
+			}
+			for (const editor of group.editors) {
+				const resources = EditorResourceAccessor.getCanonicalUri(editor, { supportSideBySide: SideBySideEditor.BOTH });
+				for (const resource of URI.isUri(resources) ? [resources] : [resources?.primary, resources?.secondary]) {
+					if (resource) {
+						externalResources.add(resource);
+					}
+				}
+			}
+		}
+		for (const group of ownedGroups) {
 			for (const editor of group.editors) {
 				const resource = editor.resource;
-				if (!resource || !this._untitledTextEditorService.isUntitledWithAssociatedResource(resource)) {
+				if (!resource || externalResources.has(resource) || !this._untitledTextEditorService.isUntitledWithAssociatedResource(resource)) {
 					continue;
 				}
 				const model = this._untitledTextEditorService.get(resource);
@@ -1454,9 +1481,9 @@ export abstract class BaseLayoutController extends Disposable {
 		// re-reading it lazily at switch-away time races with the incoming
 		// session's async layout restore and could record the wrong value.
 
-		if (this._editorService.visibleEditors.length > 0) {
+		if (mainEditors.length > 0) {
 			const workingSetName = `session-working-set:${sessionResource.toString()}`;
-			const workingSet = this._editorGroupsService.saveWorkingSet(workingSetName);
+			const workingSet = this._editorGroupsService.saveWorkingSet(workingSetName, { scope: 'mainWindow' });
 			this._workingSets.set(sessionResource, workingSet);
 			this._unappliedWorkingSets.add(sessionResource);
 		}

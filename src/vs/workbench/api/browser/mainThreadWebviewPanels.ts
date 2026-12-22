@@ -4,6 +4,9 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { onUnexpectedError } from '../../../base/common/errors.js';
+import Severity from '../../../base/common/severity.js';
+import { localize } from '../../../nls.js';
+import { ExtensionIdentifier } from '../../../platform/extensions/common/extensions.js';
 import { Event } from '../../../base/common/event.js';
 import { Disposable, DisposableMap } from '../../../base/common/lifecycle.js';
 import { URI } from '../../../base/common/uri.js';
@@ -11,11 +14,12 @@ import { generateUuid } from '../../../base/common/uuid.js';
 import { IConfigurationService } from '../../../platform/configuration/common/configuration.js';
 import { IStorageService } from '../../../platform/storage/common/storage.js';
 import { IUriIdentityService } from '../../../platform/uriIdentity/common/uriIdentity.js';
+import { createEditorOpenError } from '../../common/editor.js';
 import { DiffEditorInput } from '../../common/editor/diffEditorInput.js';
 import { EditorInput } from '../../common/editor/editorInput.js';
 import { ExtensionKeyedWebviewOriginStore, WebviewOptions } from '../../contrib/webview/browser/webview.js';
 import { WebviewIconPath, WebviewInput } from '../../contrib/webviewPanel/browser/webviewEditorInput.js';
-import { IWebViewShowOptions, IWebviewWorkbenchService } from '../../contrib/webviewPanel/browser/webviewWorkbenchService.js';
+import { IWebViewShowOptions, IWebviewWorkbenchService, LazilyResolvedWebviewEditorInput } from '../../contrib/webviewPanel/browser/webviewWorkbenchService.js';
 import { editorGroupToColumn } from '../../services/editor/common/editorGroupColumn.js';
 import { GroupLocation, GroupsOrder, IEditorGroup, IEditorGroupsService, preferredSideBySideGroupDirection } from '../../services/editor/common/editorGroupsService.js';
 import { ACTIVE_GROUP, IEditorService, PreferredGroup, SIDE_GROUP } from '../../services/editor/common/editorService.js';
@@ -133,6 +137,33 @@ export class MainThreadWebviewPanels extends Disposable implements extHostProtoc
 			},
 			resolveWebview: () => { throw new Error('not implemented'); }
 		}));
+
+		// Once all installed extensions are registered, fail restoring webviews whose extension
+		// is not available instead of waiting forever for a serializer that will never come.
+		_extensionService.whenInstalledExtensionsRegistered().then(() => {
+			if (this._store.isDisposed) {
+				return;
+			}
+			this._register(_webviewWorkbenchService.registerResolver({
+				canResolve: webview => !!this.getUnavailableExtension(webview),
+				resolveWebview: async webview => {
+					throw createEditorOpenError(localize('webviewPanel.extensionUnavailable', "This view can't be restored because the extension that created it ('{0}') is not installed or enabled.", webview.extension?.id.value), [], { forceMessage: true, forceSeverity: Severity.Info });
+				}
+			}));
+		});
+	}
+
+	private getUnavailableExtension(webview: WebviewInput): ExtensionIdentifier | undefined {
+		// Only claim restored webviews: `canResolve` also decides whether open webviews are persisted
+		if (!(webview instanceof LazilyResolvedWebviewEditorInput)) {
+			return undefined;
+		}
+		const viewType = this.webviewPanelViewType.toExternal(webview.viewType);
+		const extensionId = webview.extension?.id;
+		if (typeof viewType !== 'string' || !extensionId || this._revivers.has(viewType)) {
+			return undefined;
+		}
+		return this._extensionService.extensions.some(extension => ExtensionIdentifier.equals(extension.identifier, extensionId)) ? undefined : extensionId;
 	}
 
 	public get webviewInputs(): Iterable<WebviewInput> { return this._webviewInputs; }

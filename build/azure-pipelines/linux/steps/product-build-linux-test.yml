@@ -34,12 +34,7 @@ steps:
 
   - template: ../../common/restore-playwright-browsers.yml@self
 
-  - script: pnpm exec npm-run-all2 -lp "electron $(VSCODE_ARCH)" "playwright-install"
-    env:
-      GITHUB_TOKEN: "$(github-token-code-oss)"
-      AZURE_DEVOPS_EXT_PAT: $(System.AccessToken)
-    displayName: Download Electron and Playwright
-    retryCountOnTaskFailure: 3
+  - template: ../../common/download-test-runtimes.yml@self
 
   - ${{ if or(containsValue(parameters.VSCODE_TEST_IDS, 'integration-remote'), containsValue(parameters.VSCODE_TEST_IDS, 'smoke-remote')) }}:
     - script: pnpm run gulp node

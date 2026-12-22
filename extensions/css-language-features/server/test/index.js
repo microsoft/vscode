@@ -8,7 +8,6 @@ import { spec, junit } from 'node:test/reporters';
 import path from 'node:path';
 import fs from 'node:fs';
 import { PassThrough } from 'node:stream';
-import * as glob from 'glob';
 
 const testRoot = import.meta.dirname;
 const serverTests = glob.sync('../out/test/**/*.test.js', { cwd: testRoot, absolute: true });

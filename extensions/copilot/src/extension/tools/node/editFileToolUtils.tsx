@@ -727,6 +727,11 @@ const ALWAYS_CHECKED_EDIT_PATTERNS: Readonly<Record<string, boolean>> = {
 	// the agent lifecycle, so writing them must always be confirmed.
 	'**/.github/agents/**': false,
 	'**/.claude/agents/**': false,
+	// Skill folders can carry hook frontmatter and scripts that agents run.
+	'**/.agents/skills/**': false,
+	'**/.github/skills/**': false,
+	'**/.claude/skills/**': false,
+	'**/.codex/skills/**': false,
 };
 
 const allPlatformPatterns: (glob.ParsedPattern | string)[] = [

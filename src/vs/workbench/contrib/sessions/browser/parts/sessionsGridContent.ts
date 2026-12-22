@@ -71,6 +71,11 @@ export class SessionsGridContent extends Disposable implements ISessionsPartCont
 		this._slotsChanged.read(reader);
 		return this._slots.reduce((count, slot) => count + slot.view.shownChatCount.read(reader), 0);
 	});
+	/** Whether a pane is maximized, hiding the other panes, whose chats {@link shownChatCount} does not count. */
+	readonly isPaneMaximized = derived(this, reader => {
+		this._slotsChanged.read(reader);
+		return this._gridWidget?.maximizedPane.read(reader) !== undefined;
+	});
 
 	private readonly _onDidFocusPane = this._register(new Emitter<string>());
 	/** Fired with the slot id of a view of the grid that receives keyboard focus. */

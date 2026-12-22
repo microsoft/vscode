@@ -697,6 +697,13 @@ export class HoverService extends Disposable implements IHoverService {
 			if (fromHover || !e.relatedTarget) {
 				return;
 			}
+			// If focus leaves a quick input, e.g. a closing quick pick restoring
+			// focus to where it was opened, don't show. Focus moving within the
+			// quick input still shows hovers on its buttons.
+			const fromQuickInput = isHTMLElement(e.relatedTarget) && e.relatedTarget.closest('.quick-input-widget');
+			if (fromQuickInput && !fromQuickInput.contains(targetElement)) {
+				return;
+			}
 			if (!eventIsRelatedToTarget(e, targetElement)) {
 				return; // Do not show hover when the focus is on another hover target
 			}

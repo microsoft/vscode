@@ -9,7 +9,7 @@ import { status } from '../../../../../base/browser/ui/aria/aria.js';
 import { onUnexpectedError } from '../../../../../base/common/errors.js';
 import { Emitter, Event } from '../../../../../base/common/event.js';
 import { Iterable } from '../../../../../base/common/iterator.js';
-import { DisposableStore, IDisposable, MutableDisposable, toDisposable } from '../../../../../base/common/lifecycle.js';
+import { DisposableStore, IDisposable, toDisposable } from '../../../../../base/common/lifecycle.js';
 import { getOrSet } from '../../../../../base/common/map.js';
 import { autorun, derived, derivedOpts, IObservable, IReader, observableFromEvent, observableSignalFromEvent, observableValue, runOnChange } from '../../../../../base/common/observable.js';
 import { structuralEquals } from '../../../../../base/common/equals.js';
@@ -17,7 +17,6 @@ import { isWeb } from '../../../../../base/common/platform.js';
 import { getComparisonKey } from '../../../../../base/common/resources.js';
 import { Orientation } from '../../../../../base/browser/ui/sash/sash.js';
 import { IView, Sizing, SplitView } from '../../../../../base/browser/ui/splitview/splitview.js';
-import { Color } from '../../../../../base/common/color.js';
 import { ChatViewId } from '../../../chat/browser/chat.js';
 import { ContextKeyExpr, ContextKeyExpression, IContextKey, IContextKeyService, RawContextKey } from '../../../../../platform/contextkey/common/contextkey.js';
 import { FocusedViewContext, IsAuxiliaryWindowContext, IsSessionsWindowContext } from '../../../../common/contextkeys.js';
@@ -33,7 +32,6 @@ import { IThemeService } from '../../../../../platform/theme/common/themeService
 import { IViewPaneOptions, IViewPaneLocationColors, ViewPane } from '../../../../browser/parts/views/viewPane.js';
 import { IViewDescriptorService } from '../../../../common/views.js';
 import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
-import { observableConfigValue } from '../../../../../platform/observable/common/platformObservableUtils.js';
 import { ITelemetryService } from '../../../../../platform/telemetry/common/telemetry.js';
 import { ChatSessionArchiveActionWording, ChatSessionArchiveActionWordingSettingId, getChatSessionArchiveActionWording } from '../../../../../platform/chat/common/sessionArchiveActions.js';
 import { IHoverService } from '../../../../../platform/hover/browser/hover.js';
@@ -49,7 +47,6 @@ import { SessionsInScope } from '../sessionScope.js';
 import { SessionsWindowScopeController } from './sessionsWindowScopeController.js';
 import { SessionsWindowChats } from './sessionsWindowChats.js';
 import { getSessionFilterActionId, getSessionFilterEnvironments, getSessionFilterOptions, ISessionFilterOption, listsQuickChatsIn, sessionFilterKey, SessionsWorktreeOpener } from './sessionsListFilters.js';
-import { AICustomizationShortcutsWidget } from '../aiCustomizationShortcutsWidget.js';
 import { AgentHostShortcutsWidget } from '../agentHostShortcutsWidget.js';
 import { Action2, IMenuService, MenuItemAction, MenuRegistry, registerAction2, SubmenuItemAction } from '../../../../../platform/actions/common/actions.js';
 import { getFlatContextMenuActions, MenuEntryActionViewItem, SubmenuEntryActionViewItem } from '../../../../../platform/actions/browser/menuEntryActionViewItem.js';
@@ -60,7 +57,6 @@ import { agentsBackground } from '../../common/theme.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../../platform/storage/common/storage.js';
 import { IHostService } from '../../../../services/host/browser/host.js';
 import { Parts, IWorkbenchLayoutService } from '../../../../services/layout/browser/layoutService.js';
-import { PANEL_SECTION_BORDER } from '../../../../common/theme.js';
 import { ISessionsManagementService } from '../../common/sessionsManagement.js';
 import { getMainWindowHost, ISessionHost, ISessionHostService } from '../../../../services/sessions/browser/sessionHost.js';
 import { ISessionsService } from '../sessionsService.js';
@@ -74,11 +70,11 @@ import { Menus, SessionsViewShowGroup } from '../menus.js';
 import { MobileSessionFilterChips } from '../mobile/mobileSessionFilterChips.js';
 import { IMobileSortGroupSheetItem, showMobileSortGroupSheet } from '../mobile/mobileSortGroupSheet.js';
 import { isPhoneLayout } from '../../../../browser/parts/sessions/mobileLayout.js';
-import { IsPhoneLayoutContext, SessionsListRearrangeContext, SessionWorkspacesEnabledContext } from '../../common/contextkeys.js';
+import { IsPhoneLayoutContext, SessionWorkspacesEnabledContext } from '../../common/contextkeys.js';
 import { ISessionsHostLayoutService } from '../../../../services/sessions/browser/sessionsHostLayoutService.js';
 import { ISessionsListPresentation } from '../sessionsListPresentation.js';
 import { logSessionsListCompactViewState, logSessionsListSeparateGroupsAndWorkspacesToggled } from '../../common/sessionsTelemetry.js';
-import { SESSIONS_LIST_INBOX_ENABLED_SETTING, SESSIONS_SEND_LATER_ENABLED_SETTING, SESSIONS_SIDEBAR_CUSTOMIZATIONS_AT_BOTTOM_SETTING, SESSIONS_SIDEBAR_SEPARATE_NAVIGATION_SETTING } from '../../common/sessionConfig.js';
+import { SESSIONS_LIST_INBOX_ENABLED_SETTING, SESSIONS_SEND_LATER_ENABLED_SETTING } from '../../common/sessionConfig.js';
 import { ChatContextKeys } from '../../../chat/common/actions/chatContextKeys.js';
 import { IChatEntitlementService } from '../../../../services/chat/common/chatEntitlementService.js';
 import { CustomizationsNavigationState } from '../customizationsNavigationState.js';
@@ -236,17 +232,8 @@ const SORTING_STORAGE_KEY = 'sessionsViewPane.sorting';
 /** Inbox remembers its own sorting, by default the most recently updated first, as the time its rows show. */
 const INBOX_SORTING_STORAGE_KEY = 'sessionsViewPane.inboxSorting';
 const COMPACT_STORAGE_KEY = 'sessionsViewPane.compact';
-const CUSTOMIZATIONS_MIN_HEIGHT = 129;
 const SESSIONS_SECTION_MIN_HEIGHT = 120;
 const SESSIONS_HEADER_ELLIPSIS_MIN_WIDTH = 8;
-export type CustomizationsPresentation = 'hidden' | 'control' | 'treatment';
-
-export function getCustomizationsPresentation(phoneLayout: boolean, aiEnabled: boolean, aiHidden: boolean, navigationIncludesCustomizations: boolean): CustomizationsPresentation {
-	if (phoneLayout || !aiEnabled || aiHidden) {
-		return 'hidden';
-	}
-	return navigationIncludesCustomizations ? 'treatment' : 'control';
-}
 
 /** The Toggle Inbox action, which the view's title shows. */
 const INBOX_MODE_ACTION_ID = 'sessionsViewPane.inboxMode';
@@ -405,6 +392,20 @@ export function getStoredSessionsGrouping(stored: string | undefined, groupings:
 	return groupings.find(grouping => grouping === stored);
 }
 
+/**
+ * Reveals in `list` the session the main window shows, as it changes. Until the window's initial restore of the sessions
+ * it showed completes, the reveal is passive: it does not expand, and so persist as expanded, a section the user
+ * collapsed, such as the Groups header or a custom group that holds the restored session.
+ */
+export function revealMainWindowSession(list: Pick<SessionsList, 'reveal' | 'clearFocus'>, session: IObservable<ISession | undefined>, initialRestoreComplete: IObservable<boolean>): IDisposable {
+	return autorun(reader => {
+		const activeSession = session.read(reader);
+		if (!activeSession || !list.reveal(activeSession.resource, !initialRestoreComplete.read(undefined))) {
+			list.clearFocus();
+		}
+	});
+}
+
 export interface ISessionsHeaderElements {
 	readonly row: HTMLElement;
 	readonly label: HTMLElement;
@@ -472,8 +473,11 @@ export interface ISessionsViewOptions extends IViewPaneOptions {
 	 */
 	readonly headerInTitle?: boolean;
 
-	/** Whether it offers the customizations, such as a Customizations section; it does by default. */
-	readonly showCustomizations?: boolean;
+	/**
+	 * Whether it shows New Session, Automations, Customizations and the pinned canvases as rows above the Sessions header while
+	 * AI features are visible on desktop; it does by default. Otherwise, Automations and the canvases show in the list.
+	 */
+	readonly showNavigation?: boolean;
 
 	/** Whether the sessions providers list only the sessions of a scope, such as of an editor window's folders. See the `scoped` option of the sessions list. */
 	readonly scoped?: IObservable<boolean>;
@@ -509,21 +513,15 @@ export class SessionsView extends ViewPane {
 	private viewPaneContainer: HTMLElement | undefined;
 	private sidebarSplitViewContainer: HTMLElement | undefined;
 	private sidebarSplitView: SplitView | undefined;
-	private readonly customizationsPaneDisposables = this._register(new MutableDisposable<DisposableStore>());
 	private sessionsControlContainer: HTMLElement | undefined;
 	private findWidgetContainer: HTMLElement | undefined;
 	private readonly sessionsHeaders = new Set<ISessionsHeaderElements>();
 	private isFindWidgetOpen = false;
 	sessionsControl: SessionsList | undefined;
 	listNotification: SessionsListNotification | undefined;
-	private _customizationsWidget: AICustomizationShortcutsWidget | undefined;
-	private readonly separateNavigation: IObservable<boolean>;
-	private readonly customizationsAtBottom: IObservable<boolean>;
-	private readonly sessionsListRearrangeContext: IContextKey<boolean>;
-	private readonly customizationsNavigationVisible = observableValue(this, false);
+	/** Whether New Session, Automations, Customizations and the pinned canvases show as rows above the Sessions header. */
+	private readonly navigationVisible = observableValue(this, false);
 	private readonly customizationsNavigationState: CustomizationsNavigationState;
-	private customizationsPresentation: CustomizationsPresentation = 'hidden';
-	private navigationShortcutsVisible = false;
 	private currentGrouping: SessionsGrouping | undefined;
 	private currentSorting: SessionsSorting = SessionsSorting.Created;
 	private currentInboxSorting: SessionsSorting = SessionsSorting.Updated;
@@ -537,14 +535,13 @@ export class SessionsView extends ViewPane {
 	private readonly filterContextKeys = new Map<string, { key: IContextKey<boolean>; read: () => boolean }>();
 	private currentBodyHeight = 0;
 	private currentBodyWidth = 0;
-	private didInitializePaneSizes = false;
 
 	/** The host of the main window, whose session the list reveals. */
 	private readonly _mainWindowHost: ISessionHost;
 
 	private readonly headerInTitle: boolean;
 	private readonly inboxToggles = new Set<InboxToggleActionViewItem>();
-	private readonly hideCustomizations: boolean;
+	private readonly hideNavigation: boolean;
 	private groupings: ISessionsViewGroupings | undefined;
 	/** Whether it offers the Worktrees filter: outside the Agents mode, such as in an editor window outside Agents mode. */
 	private readonly offersWorktreeFilter: IObservable<boolean>;
@@ -601,15 +598,12 @@ export class SessionsView extends ViewPane {
 	) {
 		super(options.headerInTitle ? { ...options, titleMenuId: Menus.SidebarSessionsHeader } : options, keybindingService, contextMenuService, configurationService, contextKeyService, viewDescriptorService, instantiationService, openerService, themeService, hoverService);
 		this.headerInTitle = !!options.headerInTitle;
-		this.hideCustomizations = options.showCustomizations === false;
+		this.hideNavigation = options.showNavigation === false;
 		this.scoped = options.scoped;
 		this.windowScope = this._register(instantiationService.createInstance(SessionsWindowScopeController));
 		this.windowChats = this._register(instantiationService.createInstance(SessionsWindowChats));
 		this._mainWindowHost = getMainWindowHost(sessionHostService);
-		this.separateNavigation = observableConfigValue(SESSIONS_SIDEBAR_SEPARATE_NAVIGATION_SETTING, false, configurationService);
-		this.customizationsAtBottom = observableConfigValue(SESSIONS_SIDEBAR_CUSTOMIZATIONS_AT_BOTTOM_SETTING, false, configurationService);
-		this.customizationsNavigationState = this._register(instantiationService.createInstance(CustomizationsNavigationState, this.customizationsNavigationVisible));
-		this.sessionsListRearrangeContext = SessionsListRearrangeContext.bindTo(this.scopedContextKeyService);
+		this.customizationsNavigationState = this._register(instantiationService.createInstance(CustomizationsNavigationState, this.navigationVisible));
 		InSessionsViewContext.bindTo(this.scopedContextKeyService).set(true);
 
 		// Restore persisted grouping
@@ -748,6 +742,7 @@ export class SessionsView extends ViewPane {
 		const listInstantiationService = this._register(this.instantiationService.createChild(new ServiceCollection([IContextKeyService, this.scopedContextKeyService])));
 		const listsQuickChats = listsQuickChatsIn(this.workspaceContextService);
 		const sessionsControl = this.sessionsControl = this._register(listInstantiationService.createInstance(SessionsList, this.sessionsControlContainer, {
+			enableNestedStatus: IsSessionsWindowContext.getValue(this.scopedContextKeyService) === true,
 			pendingSections: derived(this, reader => {
 				const claimedDraftIds = this.scheduledChatsService.claimedDraftIds.read(reader);
 				const drafts = this.sessionDraftsService.sections.read(reader)
@@ -776,8 +771,7 @@ export class SessionsView extends ViewPane {
 			sorting: () => this.sorting,
 			compact: () => this.currentCompact,
 			separateGroupsAndWorkspaces: () => this.separateGroupsAndWorkspaces,
-			showNavigationShortcuts: () => this.navigationShortcutsVisible,
-			showCustomizations: () => this.customizationsPresentation === 'treatment',
+			showNavigationShortcuts: () => this.navigationVisible.get(),
 			customizationsCount: this.customizationsNavigationState.totalCount,
 			customizationMigrationsAvailable: this.customizationsNavigationState.migrationAvailable,
 			customizationsBadge: this.customizationsNavigationState.badge,
@@ -955,16 +949,7 @@ export class SessionsView extends ViewPane {
 		// When the session the main window shows changes, reveal it in the sessions list: chat windows, which are other
 		// windows, do not select theirs.
 		this._register(this.sessionDraftsService.onDidOpenDraft(id => sessionsControl.revealPendingSession(id)));
-		this._register(autorun(reader => {
-			const activeSession = this._mainWindowHost.session.read(reader);
-			if (activeSession) {
-				if (!sessionsControl.reveal(activeSession.resource)) {
-					sessionsControl.clearFocus();
-				}
-			} else {
-				sessionsControl.clearFocus();
-			}
-		}));
+		this._register(revealMainWindowSession(sessionsControl, this._mainWindowHost.session, this.sessionsService.initialRestoreComplete));
 
 		this.sidebarSplitView = this._register(new SplitView(this.sidebarSplitViewContainer, {
 			orientation: Orientation.VERTICAL,
@@ -986,17 +971,10 @@ export class SessionsView extends ViewPane {
 		const aiVisibilityChanged = observableSignalFromEvent(this, this.scopedContextKeyService.onDidChangeContext);
 		this._register(autorun(reader => {
 			aiVisibilityChanged.read(reader);
-			this.refreshCustomizationsPresentation(reader);
+			this.refreshNavigationVisibility(reader);
 		}));
 
-		const updateSplitViewStyles = () => {
-			const borderColor = this.themeService.getColorTheme().getColor(PANEL_SECTION_BORDER);
-			this.sidebarSplitView?.style({ separatorBorder: borderColor ?? Color.transparent });
-		};
-		updateSplitViewStyles();
-		this._register(this.themeService.onDidColorThemeChange(updateSplitViewStyles));
-
-		// Agent Host toolbar (bottom, below customizations). Only rendered
+		// Agent Host toolbar (bottom, below the sessions list). Only rendered
 		// in the sessions window on web desktop layouts: electron has no
 		// host picker today (gated out at the menu level), phone layout
 		// uses the mobile titlebar pill instead, and auxiliary windows do
@@ -1091,133 +1069,39 @@ export class SessionsView extends ViewPane {
 		});
 	}
 
-	private refreshCustomizationsPresentation(reader?: IReader): void {
-		const phone = isPhoneLayout(this.layoutService);
-		const enabled = this.scopedContextKeyService.contextMatchesRules(ChatContextKeys.enabled);
-		const hidden = this.chatEntitlementService.sentimentObs.read(reader).hidden === true;
-		const navigation = this.separateNavigation.read(reader);
-		const navigationIncludesCustomizations = navigation && !this.customizationsAtBottom.read(reader);
-		this.updateCustomizationsPresentation(
-			this.hideCustomizations ? 'hidden' : getCustomizationsPresentation(phone, enabled, hidden, navigationIncludesCustomizations),
-			navigation && !phone && enabled && !hidden,
-		);
+	private refreshNavigationVisibility(reader?: IReader): void {
+		this.updateNavigationVisibility(!this.hideNavigation
+			&& !isPhoneLayout(this.layoutService)
+			&& this.scopedContextKeyService.contextMatchesRules(ChatContextKeys.enabled)
+			&& this.chatEntitlementService.sentimentObs.read(reader).hidden !== true);
 	}
 
-	private updateCustomizationsPresentation(presentation: CustomizationsPresentation, navigationShortcutsVisible = presentation === 'treatment'): void {
-		if (this.customizationsPresentation === presentation && this.navigationShortcutsVisible === navigationShortcutsVisible) {
+	private updateNavigationVisibility(visible: boolean): void {
+		if (this.navigationVisible.get() === visible) {
 			return;
 		}
 
-		const customizationsFocused = this._customizationsWidget?.hasFocus() === true || this.sessionsControl?.isCustomizationsFocused() === true;
+		const customizationsFocused = this.sessionsControl?.isCustomizationsFocused() === true;
 		const automationsFocused = this.sessionsControl?.isAutomationsFocused() === true;
-		const wasTreatment = this.customizationsPresentation === 'treatment';
-		const navigationChanged = this.navigationShortcutsVisible !== navigationShortcutsVisible;
-		this.customizationsPresentation = presentation;
-		this.navigationShortcutsVisible = navigationShortcutsVisible;
-		this.sessionsListRearrangeContext.set(navigationShortcutsVisible);
-		this.customizationsNavigationVisible.set(presentation === 'treatment', undefined);
+		this.navigationVisible.set(visible, undefined);
 		this.updateHeaderLayout();
+		this.sessionsControl?.updateNavigationVisibility();
 
-		if (wasTreatment !== (presentation === 'treatment') || navigationChanged) {
-			this.sessionsControl?.updateNavigationVisibility();
-		}
-
-		this.removeCustomizationsPane();
-
-		if (presentation === 'control') {
-			this.updateCustomizationsPane();
-		}
-
-		if (customizationsFocused) {
-			if (presentation === 'control') {
-				this._customizationsWidget?.focus();
-			} else if (presentation === 'treatment') {
-				this.sessionsControl?.focusCustomizations();
-			} else {
-				this.sessionsControl?.focus();
-			}
-		} else if (automationsFocused) {
-			if (presentation === 'treatment' || presentation === 'control') {
-				this.sessionsControl?.focusAutomations();
-			} else {
-				this.sessionsControl?.focus();
-			}
+		// Automations moves between the navigation rows and the list, and Customizations shows only in the navigation rows
+		if (visible && customizationsFocused) {
+			this.sessionsControl?.focusCustomizations();
+		} else if (visible && automationsFocused) {
+			this.sessionsControl?.focusAutomations();
+		} else if (customizationsFocused || automationsFocused) {
+			this.sessionsControl?.focus();
 		}
 
 		this.layoutSidebarSplitView();
 	}
 
-	private removeCustomizationsPane(): void {
-		if (!this.sidebarSplitView || !this._customizationsWidget) {
-			return;
-		}
-		this.sidebarSplitView.removeView(1, Sizing.Distribute);
-		this._customizationsWidget = undefined;
-		this.customizationsPaneDisposables.clear();
-		this.didInitializePaneSizes = false;
-	}
-
-	private updateCustomizationsPane(): void {
-		if (!this.sidebarSplitView || !this.sidebarSplitViewContainer) {
-			return;
-		}
-		if (this.customizationsPresentation !== 'control' || isPhoneLayout(this.layoutService)) {
-			this.removeCustomizationsPane();
-			return;
-		}
-		if (this._customizationsWidget) {
-			return;
-		}
-
-		const store = new DisposableStore();
-		this.customizationsPaneDisposables.value = store;
-		const customizationsSection = DOM.append(this.sidebarSplitViewContainer, $('.agent-sessions-customizations-section'));
-		store.add(toDisposable(() => customizationsSection.remove()));
-		const customizationsSizeChange = store.add(new Emitter<void>());
-		const customizationsWidget = this._customizationsWidget = store.add(this.instantiationService.createInstance(AICustomizationShortcutsWidget, customizationsSection, {
-			onDidChangeLayout: () => {
-				customizationsSizeChange.fire();
-				this.layoutSidebarSplitView();
-			},
-		}));
-		const customizationsPane: IView = {
-			element: customizationsSection,
-			get minimumSize() { return customizationsWidget.collapsed ? customizationsWidget.collapsedHeight : CUSTOMIZATIONS_MIN_HEIGHT; },
-			get maximumSize() { return customizationsWidget.collapsed ? customizationsWidget.collapsedHeight : Math.max(CUSTOMIZATIONS_MIN_HEIGHT, customizationsWidget.desiredHeight); },
-			onDidChange: Event.map(Event.any(customizationsWidget.onDidChangeHeight, customizationsSizeChange.event), () => this.getCustomizationsPaneHeight()),
-			layout: height => {
-				customizationsSection.style.height = `${height}px`;
-				customizationsWidget.layout(height, this.currentBodyWidth);
-			},
-		};
-		this.sidebarSplitView.addView(customizationsPane, this.getCustomizationsPaneHeight(), 1, true);
-
-		let savedCustomizationsPaneHeight = this.getCustomizationsPaneHeight();
-		store.add(customizationsWidget.onDidToggleCollapsed(collapsed => {
-			if (!this.sidebarSplitView) {
-				return;
-			}
-			if (collapsed) {
-				const currentSize = this.sidebarSplitView.getViewSize(1);
-				if (currentSize > customizationsWidget.collapsedHeight) {
-					savedCustomizationsPaneHeight = currentSize;
-				}
-				this.sidebarSplitView.resizeView(1, customizationsWidget.collapsedHeight);
-			} else {
-				this.sidebarSplitView.resizeView(1, savedCustomizationsPaneHeight);
-			}
-			this.layoutSidebarSplitView();
-		}));
-		this.didInitializePaneSizes = false;
-	}
-
 	focusCustomizations(): void {
-		if (!isPhoneLayout(this.layoutService)) {
-			if (this.customizationsPresentation === 'treatment') {
-				this.sessionsControl?.focusCustomizations();
-			} else {
-				this._customizationsWidget?.focus();
-			}
+		if (this.navigationVisible.get()) {
+			this.sessionsControl?.focusCustomizations();
 		}
 	}
 
@@ -1522,7 +1406,7 @@ export class SessionsView extends ViewPane {
 		this.currentBodyHeight = height;
 		this.currentBodyWidth = width;
 		this.updateHeaderLayout();
-		this.refreshCustomizationsPresentation();
+		this.refreshNavigationVisibility();
 		this.layoutSidebarSplitView();
 
 		if (this.sidebarSplitView || !this.sessionsControl || !this.sessionsControlContainer) {
@@ -1546,20 +1430,6 @@ export class SessionsView extends ViewPane {
 			this.sidebarSplitViewContainer.style.height = `${height}px`;
 		}
 		this.sidebarSplitView.layout(height);
-		if (!this.didInitializePaneSizes) {
-			this.didInitializePaneSizes = true;
-			if (this._customizationsWidget) {
-				this.sidebarSplitView.resizeView(1, this.getCustomizationsPaneHeight());
-			}
-		}
-	}
-
-	private getCustomizationsPaneHeight(): number {
-		if (this._customizationsWidget?.collapsed) {
-			return this._customizationsWidget.collapsedHeight;
-		}
-		const desiredHeight = this._customizationsWidget?.desiredHeight ?? 0;
-		return Math.max(CUSTOMIZATIONS_MIN_HEIGHT, Number.isFinite(desiredHeight) ? desiredHeight : 0);
 	}
 
 	override focus(): void {

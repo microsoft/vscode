@@ -288,11 +288,6 @@
 	-webkit-overflow-scrolling: touch;
 }
 
-/* Customization toolbar: hidden on phone (opens editors, not mobile-compatible) */
-.agent-sessions-workbench.phone-layout .part.sidebar .ai-customization-toolbar {
-	display: none;
-}
-
 /* Make sidebar footer touch-friendly */
 .agent-sessions-workbench.phone-layout .part.sidebar > .sidebar-footer .sidebar-action-button {
 	min-height: 44px;
@@ -842,6 +837,8 @@
 	/* Reset desktop offsets — the desktop widget tries to align with the tree-element rows above it; on phone it lives in its own row. */
 	width: 100%;
 	gap: 4px;
+	/* The close button's touch target is taller than the input, so center both on the row. */
+	align-items: center;
 }
 
 .agent-sessions-workbench.phone-layout

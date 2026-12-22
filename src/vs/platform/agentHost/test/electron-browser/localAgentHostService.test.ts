@@ -10,10 +10,12 @@ import { VSBuffer } from '../../../../base/common/buffer.js';
 import { Emitter, Event } from '../../../../base/common/event.js';
 import { Disposable, DisposableStore } from '../../../../base/common/lifecycle.js';
 import { constObservable, autorun, observableValue, waitForState } from '../../../../base/common/observable.js';
+import { IAgentHostEnablementService } from '../../common/agentHostEnablementService.js';
 import { URI } from '../../../../base/common/uri.js';
 import { ChannelClient, ChannelServer, IChannel, IChannelClient, IChannelServer, IServerChannel, ProxyChannel } from '../../../../base/parts/ipc/common/ipc.js';
 import { mock } from '../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
+import { runWithFakedTimers } from '../../../../base/test/common/timeTravelScheduler.js';
 import { ConfigurationTarget, IConfigurationService, IConfigurationValue } from '../../../configuration/common/configuration.js';
 import { TestConfigurationService } from '../../../configuration/test/common/testConfigurationService.js';
 import { IEnvironmentService } from '../../../environment/common/environment.js';
@@ -33,7 +35,7 @@ import { AGENT_HOST_CLIENT_BYOK_LM_CHANNEL, AgentHostClientByokLmChannel } from 
 import { AgentHostClientType, editorWindowAgentHostClientInfo } from '../../common/agentHostClientInfo.js';
 import { AgentHostStartupTelemetry } from '../../common/agentHostStartupTelemetry.js';
 import { AgentHostClientConnectionKind } from '../../common/agentHostTelemetry.js';
-import { AgentHostOTelEnabledSettingId, AgentHostOTelOtlpEndpointSettingId, AgentHostOTelPolicyState, IAgentCreateChatRequestOptions, IAgentHostManagementService, IAgentHostOTelPolicyReadiness, IAgentHostOTelSettings } from '../../common/agentService.js';
+import { AgentHostOTelEnabledSettingId, AgentHostOTelOtlpEndpointSettingId, AgentHostOTelPolicyState, IAgentCreateChatRequestOptions, IAgentHostDevTunnelRequest, IAgentHostManagementService, IAgentHostOTelPolicyReadiness, IAgentHostOTelSettings } from '../../common/agentService.js';
 import { ActionEnvelope, ActionType, INotification, NotificationType } from '../../common/state/sessionActions.js';
 import type { OtlpExportLogsParams } from '../../common/state/protocol/channels-otlp/notifications.js';
 import { ProtocolError } from '../../common/state/sessionProtocol.js';
@@ -85,6 +87,7 @@ suite('LocalAgentHostServiceClient events', () => {
 		sendOTelPolicy?: (policy: IAgentHostOTelSettings, ready: boolean) => void,
 		protocolOverrides?: Partial<AgentHostProtocolClient>,
 		workspace = new Workspace('test', [], false, null, () => false),
+		enabled = constObservable(true),
 	) {
 		const onDidAction = disposables.add(new Emitter<ActionEnvelope>());
 		const onDidNotification = disposables.add(new Emitter<INotification>());
@@ -129,6 +132,7 @@ suite('LocalAgentHostServiceClient events', () => {
 		const instantiationService = disposables.add(new TestInstantiationService());
 		instantiationService.stub(ILogService, new NullLogService());
 		instantiationService.stub(IConfigurationService, configurationService);
+		instantiationService.stub(IAgentHostEnablementService, { enabled });
 		disposables.add(configurationService.onDidChangeConfigurationEmitter);
 		instantiationService.stub(IEnvironmentService, { logsHome: URI.file('/logs') } as Partial<IEnvironmentService>);
 		instantiationService.stub(INotificationService, new TestNotificationService());
@@ -174,6 +178,20 @@ suite('LocalAgentHostServiceClient events', () => {
 		assert.deepStrictEqual([beforeStart, service.clientConnectionKind], [AgentHostClientConnectionKind.Local, AgentHostClientConnectionKind.Local]);
 	});
 
+	test('blocks startup and plugin inventory requests while the agent host is disabled', async () => {
+		const enabled = observableValue('agent host enabled', false);
+		const { service, connectCount } = createService(undefined, undefined, undefined, undefined, undefined, enabled);
+
+		service.startAgentHost();
+		await assert.rejects(service.listPluginInstallations('copilotcli'), /local agent host is disabled/);
+		await assert.rejects(service.restartAgentHost(), /local agent host is disabled/);
+		const connectsWhileDisabled = connectCount();
+
+		enabled.set(true, undefined);
+		service.startAgentHost();
+		assert.deepStrictEqual([connectsWhileDisabled, connectCount()], [0, 1]);
+	});
+
 	test('sends the owning workspace and negotiates the session URI for local management creation', async () => {
 		const folder = URI.file('/workspace/source');
 		const configPath = URI.file('/workspace/team.code-workspace');
@@ -198,15 +216,19 @@ suite('LocalAgentHostServiceClient events', () => {
 		service.startAgentHost();
 
 		const created = await service.createSession({ provider: 'copilotcli', workingDirectories: [URI.file('/workspace/source/subdirectory')] });
+		const quickChat = await service.createSession({ provider: 'copilotcli' });
 
 		assert.deepStrictEqual({
-			scheme: created.scheme,
+			schemes: [created.scheme, quickChat.scheme],
 			requests: requests.map(request => ({ session: request.session, workspace: request.sessionSyncWorkspace })),
 			tracked,
 		}, {
-			scheme: 'ahp-session',
-			requests: [{ session: created, workspace: { kind: 'workspace', uri: configPath } }],
-			tracked: [created],
+			schemes: ['ahp-session', 'ahp-session'],
+			requests: [
+				{ session: created, workspace: { kind: 'workspace', uri: configPath } },
+				{ session: quickChat, workspace: { kind: 'workspaceless' } },
+			],
+			tracked: [created, quickChat],
 		});
 	});
 
@@ -387,6 +409,53 @@ suite('LocalAgentHostServiceClient events', () => {
 
 		assert.deepStrictEqual({ counts, listening: onDidChangeRemoteDeviceCount.hasListeners() }, { counts: [0, 2, 3, 0], listening: false });
 	});
+
+	test('a window that already asks its user to sign in to Dev Tunnels claims the next request first', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+		const onDidRequestDevTunnel = disposables.add(new Emitter<IAgentHostDevTunnelRequest>());
+		const claimed = new Set<string>();
+		const completed: string[] = [];
+		const managementService = new class extends mock<IAgentHostManagementService>() {
+			override readonly onDidRequestDevTunnel = onDidRequestDevTunnel.event;
+			override async claimDevTunnelRequest(id: string) {
+				const first = !claimed.has(id);
+				claimed.add(id);
+				return first;
+			}
+			override async completeDevTunnelRequest(id: string) { completed.push(id); }
+		}();
+		const signIns: string[] = [];
+		const windows = ['first', 'second'].map(name => {
+			const { service, setConnectionState } = createService();
+			const window = { name, asking: false };
+			disposables.add(service.registerDevTunnelSharingHandler({
+				share: async () => assert.fail('Only sign-in is requested'),
+				stop: async () => assert.fail('Only sign-in is requested'),
+				requestSignIn: async () => {
+					signIns.push(`${name} window asked for ${window.asking ? 'the shown' : 'a new'} sign-in`);
+					window.asking = true;
+				},
+				isRequestingSignIn: () => window.asking,
+			}));
+			return { window, service, setConnectionState };
+		});
+		sinon.stub(Object.getPrototypeOf(windows[0].service), '_getManagementService').returns(managementService);
+		for (const { service, setConnectionState } of windows) {
+			service.startAgentHost();
+			setConnectionState(AgentHostClientState.Connected);
+		}
+		windows[1].window.asking = true;
+
+		onDidRequestDevTunnel.fire({ id: 'shown', action: 'signIn', accountId: 'account' });
+		await timeout(2000);
+		windows[1].window.asking = false;
+		onDidRequestDevTunnel.fire({ id: 'closed', action: 'signIn', accountId: 'account' });
+		await timeout(2000);
+
+		assert.deepStrictEqual({ signIns, completed }, {
+			signIns: ['second window asked for the shown sign-in', 'first window asked for a new sign-in'],
+			completed: ['shown', 'closed'],
+		});
+	}));
 
 	test('forwards worktree cleanup preparation to the protocol client and propagates failures', async () => {
 		const { service, prepareSessionWorktreeCleanup } = createService();
@@ -723,6 +792,7 @@ suite('registerAgentHostClientChannels', () => {
 		instantiationService.stub(IConfigurationService, new TestConfigurationService());
 		instantiationService.stub(IEnvironmentService, { logsHome: URI.file('/logs') } as Partial<IEnvironmentService>);
 		instantiationService.stub(INotificationService, notifications);
+		instantiationService.stub(IAgentHostEnablementService, { enabled: constObservable(true) });
 		instantiationService.stub(IWorkspaceContextService, new class extends mock<IWorkspaceContextService>() { }());
 		instantiationService.stubInstance(AgentHostProtocolClient, protocolClient);
 		instantiationService.stubInstance(AgentHostStartupTelemetry, startupTelemetry);

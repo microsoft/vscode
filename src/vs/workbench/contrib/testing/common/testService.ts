@@ -447,6 +447,9 @@ export interface ITestService {
 	/** Gets the currently registered test controllers, independently of published test roots. */
 	getTestControllers(): Iterable<IMainThreadTestController>;
 
+	/** Observable map of currently registered test controllers. */
+	readonly testControllers: IObservable<ReadonlyMap<string, IMainThreadTestController>>;
+
 	/**
 	 * Refreshes tests for the controller, or all controllers if no ID is given.
 	 */

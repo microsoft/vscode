@@ -8,8 +8,8 @@ import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/c
 import type { IAgentModelInfo } from '../../common/agent.js';
 import { createAgentModelByokMeta } from '../../common/agentModelByokMeta.js';
 import { ContextSizeConfigKey, createContextSizeConfigSchemaPropertyFromLimits } from '../../common/agentModelConfiguration.js';
-import { readAgentModelRouterRoutesMeta, withAgentModelExperimentalMeta, withAgentModelRouterRoutesMeta } from '../../common/meta/agentModelMeta.js';
-import { editModelRouter, IModelRouter, IModelRouterDiagnostic, IModelRouterEditRoute, matchModelReference, ModelReferenceMatch, MODEL_ROUTER_MAX_DECISION_TEXT_BYTES, MODEL_ROUTER_MAX_FILE_BYTES, ModelRouterDiagnosticSeverity, modelRouterDecisionTextBytes, modelRouterNameFromDisplayName, modelRouterNameFromFileName, modelRouterNameFromModelId, parseModelRouter, resolveModelRouter, summarizeModelRouterRoutes, withModelRouteExample, withModelRouterSwitching, writeModelRouter } from '../../common/modelRouter.js';
+import { isAgentModelRouterFallbackRoute, readAgentModelRouterRoutesMeta, withAgentModelExperimentalMeta, withAgentModelRouterRoutesMeta } from '../../common/meta/agentModelMeta.js';
+import { editModelRouter, IModelRouter, IModelRouterDiagnostic, IModelRouterEditRoute, matchModelReference, ModelReferenceMatch, MODEL_ROUTER_MAX_DECISION_TEXT_BYTES, MODEL_ROUTER_MAX_FILE_BYTES, ModelRouterDiagnosticSeverity, modelRouterDecisionTextBytes, modelRouterNameFromDisplayName, modelRouterNameFromFileName, modelRouterNameFromModelId, parseModelRouter, resolveModelRouter, summarizeModelRouterRoutes, writeModelRouter } from '../../common/modelRouter.js';
 import { ReasoningEffortConfigKey } from '../../common/reasoningEffort.js';
 import { PolicyState } from '../../common/state/protocol/channels-root/state.js';
 
@@ -81,22 +81,6 @@ suite('modelRouter', () => {
 				one: { when: 'Lookups. Examples: "rename this"', diagnostics: [] },
 				none: { when: 'Lookups.', diagnostics: [] },
 				notAList: { when: 'Lookups.', diagnostics: ['Route 1\'s `examples` is ignored: write example requests in `when`.'] },
-			});
-		});
-
-		test('adds a request to the examples a route\'s `when` ends with, as a list of them reads', () => {
-			const listed = parseModelRouter(withRoutes('  - model: a\n    when: Lookups.\n    examples:\n      - rename this\n  - model: b\n    when: B.'), 'r.model-router.yaml').router!.routes[0].when;
-			assert.deepStrictEqual({
-				first: withModelRouteExample('Lookups.\n', 'where is "x"?'),
-				next: withModelRouteExample(listed, 'undo that'),
-				// Text that only mentions examples is not a list of them.
-				mentioned: withModelRouteExample('Examples: of work, such as "a".', 'b'),
-				empty: withModelRouteExample('', 'a'),
-			}, {
-				first: 'Lookups. Examples: "where is \\"x\\"?"',
-				next: 'Lookups. Examples: "rename this"; "undo that"',
-				mentioned: 'Examples: of work, such as "a". Examples: "b"',
-				empty: 'Examples: "a"',
 			});
 		});
 
@@ -176,6 +160,54 @@ suite('modelRouter', () => {
 			});
 		});
 
+		test('`fallback` names the route used when none clearly fits, which without it is the first', () => {
+			const name = 'r.model-router.yaml';
+			const routes = '  - name: build\n    model: a\n    when: A.\n  - name: quick\n    model: a\n    when: B.\n  - model: [b, c]\n    when: C.';
+			const file = `# Mine\nversion: 1\ndescription: Test.\nroutes: # the routes\n${routes}\n`;
+			const read = (fallback: string) => {
+				const result = parseModelRouter(file.replace('routes:', `fallback: ${fallback}\nroutes:`), name);
+				return result.router ? result.router.fallback : messages(result.diagnostics);
+			};
+			const router = parseModelRouter(file, name).router!;
+			const from = router.routes.map((route, index) => ({ ...route, from: index }));
+			const named = editModelRouter(file, name, { ...router, routes: from, fallback: 1 });
+			// A model that is also a route's name names that route, so the route on it is written with the model's vendor.
+			const shared = parseModelRouter('version: 1\ndescription: Test.\nfallback: sonnet\nroutes:\n  - name: opus\n    model: [opus, haiku]\n    when: A.\n  - model: [opus, sonnet]\n    when: B.\n', name).router!;
+			assert.deepStrictEqual({
+				byName: read('quick'),
+				// A route without a name is named by a model it lists, and known by its first.
+				byModel: read('c'),
+				first: read('build'),
+				unknown: read('nope'),
+				// The form writes the key over the file, and takes it out again.
+				named,
+				firstAgain: editModelRouter(named, name, { ...router, routes: from }),
+				// What the file names its fallback by stays, as its other text does, while it names the route it did.
+				keptFirst: editModelRouter(file.replace('routes:', 'fallback: build\nroutes:'), name, { ...router, description: 'Changed.', routes: from }),
+				// Another route that takes the name the file uses leaves the fallback where it was.
+				nameTaken: editModelRouter(file.replace('routes:', 'fallback: c\nroutes:'), name, { ...router, fallback: 2, routes: from.map((route, index) => index === 1 ? { ...route, name: 'c' } : route) }),
+				// A fallback that became the first route, as the one before it was removed, is no longer named.
+				becameFirst: editModelRouter(file.replace('routes:', 'fallback: quick\nroutes:'), name, { ...router, routes: from.slice(1) }),
+				// A file that names its first route has the key taken out with the name it no longer has.
+				renamed: editModelRouter(file.replace('routes:', 'fallback: build\nroutes:'), name, { ...router, routes: from.map((route, index) => index === 0 ? { ...route, name: 'make' } : route) }),
+				written: writeModelRouter({ ...router, fallback: 2 }),
+				shared: [shared.fallback, parseModelRouter(writeModelRouter(shared), name).router?.fallback],
+			}, {
+				byName: 1,
+				byModel: 2,
+				first: 0,
+				unknown: ['`fallback` is the `name` of one of the routes, or the `model` of one that has no name.'],
+				named: `# Mine\nversion: 1\ndescription: Test.\nfallback: quick\nroutes: # the routes\n${routes}\n`,
+				firstAgain: file,
+				keptFirst: file.replace('routes:', 'fallback: build\nroutes:').replace('Test.', 'Changed.'),
+				nameTaken: file.replace('routes:', 'fallback: b\nroutes:').replace('name: quick', 'name: c'),
+				becameFirst: file.replace('  - name: build\n    model: a\n    when: A.\n', ''),
+				renamed: file.replace('name: build', 'name: make'),
+				written: `version: 1\nname: r\ndescription: Test.\nfallback: b\nroutes:\n${routes}\n`,
+				shared: [1, 1],
+			});
+		});
+
 		test('writes a router that reads back the same, with text that plain YAML would misread', () => {
 			const full: IModelRouter = {
 				name: 'daily-driver',
@@ -203,27 +235,6 @@ suite('modelRouter', () => {
 				full: { router: full, diagnostics: [], name: 'daily-driver' },
 				plain: 'version: 1\ndescription: Two models.\nroutes:\n  - model: a\n    when: One.\n  - model: b\n    when: Two.\n',
 				plainRead: { name, ...plain },
-			});
-		});
-
-		test('sets `switching` in a file without changing anything else in it', () => {
-			const withoutKey = '# My routes\ndescription: d\nroutes:\n  - model: a\n';
-			const withKey = 'switching: first-turn # stay put\r\nroutes: []\r\n';
-			assert.deepStrictEqual({
-				added: withModelRouterSwitching(withoutKey, 'auto'),
-				changed: withModelRouterSwitching(withKey, 'auto'),
-				unchanged: withModelRouterSwitching(withKey, 'first-turn'),
-				quotedKey: withModelRouterSwitching('"switching": \'first-turn\'\n"routes": []\n', 'auto'),
-				byteOrderMark: withModelRouterSwitching('\uFEFFswitching: first-turn\nroutes: []\n', 'auto'),
-				read: parseModelRouter(withModelRouterSwitching(valid, 'auto'), 'daily-driver.model-router.yaml').router?.switching,
-			}, {
-				added: '# My routes\ndescription: d\nswitching: true\nroutes:\n  - model: a\n',
-				changed: 'switching: true # stay put\r\nroutes: []\r\n',
-				// The earlier word for `false` already says so.
-				unchanged: withKey,
-				quotedKey: '"switching": true\n"routes": []\n',
-				byteOrderMark: '\uFEFFswitching: true\nroutes: []\n',
-				read: 'auto',
 			});
 		});
 
@@ -590,15 +601,34 @@ suite('modelRouter', () => {
 				// Effort is chosen with the route, so it is not chosen when one route is left.
 				oneRoute: summarize(router(routes.slice(1, 2))),
 				// A row from another host lists only what reads as a route.
-				malformed: readAgentModelRouterRoutesMeta({ ...model('row'), _meta: { 'vscode.chat.modelRouterRoutes': [{ model: 'A', when: 4, effort: 3, contextTokens: -1 }, { name: 'x' }, 'y'] } }),
+				malformed: readAgentModelRouterRoutesMeta({ ...model('row'), _meta: { 'vscode.chat.modelRouterRoutes': [{ model: 'A', modelId: 5, when: 4, effort: 3, contextTokens: -1 }, { name: 'x' }, 'y'] } }),
 				otherModel: readAgentModelRouterRoutesMeta(model('row')),
 			}, {
-				chosen: [{ name: 'build', model: 'a', when: 'A.', effort: 'high' }, { model: 'b', when: 'B.', effort: 'auto' }, { model: 'c', when: 'C.', contextTokens: 1_000_000 }],
+				chosen: [{ name: 'build', model: 'a', modelId: 'a', when: 'A.', effort: 'high' }, { model: 'b', modelId: 'b', when: 'B.', effort: 'auto' }, { model: 'c', modelId: 'c', when: 'C.', contextTokens: 1_000_000 }],
 				kept: 1,
-				effortOff: [{ name: 'build', model: 'a', when: 'A.' }, { model: 'b', when: 'B.' }, { model: 'c', when: 'C.', contextTokens: 1_000_000 }],
-				oneRoute: [{ model: 'b', when: 'B.' }],
+				effortOff: [{ name: 'build', model: 'a', modelId: 'a', when: 'A.' }, { model: 'b', modelId: 'b', when: 'B.' }, { model: 'c', modelId: 'c', when: 'C.', contextTokens: 1_000_000 }],
+				oneRoute: [{ model: 'b', modelId: 'b', when: 'B.' }],
 				malformed: [{ model: 'A' }],
 				otherModel: [],
+			});
+		});
+
+		test('falls back to the route `fallback` names, and to the first usable route when that one is left out', () => {
+			const routes: IModelRouter['routes'] = [{ models: ['a'], when: 'A.' }, { models: ['b'], when: 'B.', name: 'quick' }, { models: ['gone'], when: 'C.' }];
+			const resolve = (fallback?: number, of = routes) => {
+				const candidate = { ...router(of), ...(fallback !== undefined ? { fallback } : {}) };
+				const resolution = resolveModelRouter(candidate, [model('a'), model('b')]);
+				// As a client reads the router's row.
+				const row = readAgentModelRouterRoutesMeta({ ...model('row'), _meta: withAgentModelRouterRoutesMeta(undefined, summarizeModelRouterRoutes(candidate, resolution.routes, resolution.fallback)) });
+				return { fallback: resolution.fallback?.model.id, marked: row.map((route, index) => isAgentModelRouterFallbackRoute(row, index)), warnings: messages(resolution.diagnostics).filter(message => message.includes('fallback')) };
+			};
+			// A route without a name that lands on an earlier route's model is that route.
+			const sameModel = resolve(1, [{ models: ['a'], when: 'A.' }, { models: ['gone', 'a'], when: 'B.' }, { models: ['b'], when: 'C.' }]);
+			assert.deepStrictEqual({ none: resolve(), named: resolve(1), leftOut: resolve(2), sameModel }, {
+				none: { fallback: 'a', marked: [true, false], warnings: [] },
+				named: { fallback: 'b', marked: [false, true], warnings: [] },
+				leftOut: { fallback: 'a', marked: [true, false], warnings: ['Route 3 is the `fallback` and is skipped, so route 1 is used when no route clearly fits.'] },
+				sameModel: { fallback: 'a', marked: [true, false], warnings: ['Route 2 is the `fallback` and runs on the same model as route 1, whose settings and guidance are used when no route clearly fits. Give it a `name` to keep its own.'] },
 			});
 		});
 

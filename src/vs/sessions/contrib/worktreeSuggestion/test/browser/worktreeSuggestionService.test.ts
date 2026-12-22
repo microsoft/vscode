@@ -110,8 +110,8 @@ suite('WorktreeSuggestionService', () => {
 	/** How the user responds to the spotlight, or how it ends without a response. */
 	type SpotlightResponse = 'sendInWorktree' | 'send' | 'missingTarget' | 'lostTarget';
 
-	function createService(options: { variant?: WorktreeSuggestionVariant; createdSessions?: number; hidden?: boolean; phoneLayout?: boolean; devContainer?: boolean; isolationFailsFor?: string; spotlight?: SpotlightResponse; spotlightShown?: boolean } = {}) {
-		const configuration = new TestConfigurationService({ [WORKTREE_SUGGESTION_SETTING]: options.variant ?? WorktreeSuggestionVariant.InlineHint });
+	function createService(options: { variant?: WorktreeSuggestionVariant | 'unset'; createdSessions?: number; hidden?: boolean; phoneLayout?: boolean; devContainer?: boolean; isolationFailsFor?: string; spotlight?: SpotlightResponse; spotlightShown?: boolean } = {}) {
+		const configuration = new TestConfigurationService(options.variant === 'unset' ? {} : { [WORKTREE_SUGGESTION_SETTING]: options.variant ?? WorktreeSuggestionVariant.InlineHint });
 		store.add(configuration.onDidChangeConfigurationEmitter);
 		const storage = store.add(new InMemoryStorageService());
 		storage.store(AGENTS_WINDOW_TOTAL_SESSIONS_STORAGE_KEY, options.createdSessions ?? 3, StorageScope.APPLICATION, StorageTarget.MACHINE);
@@ -269,6 +269,12 @@ suite('WorktreeSuggestionService', () => {
 			offArm: dirty,
 			previewForNewUser: dirty,
 		});
+	});
+
+	test('shows the uncommitted files count in the isolation picker unless the setting says otherwise', () => {
+		assert.deepStrictEqual(
+			[createService({ variant: 'unset' }).service.variant.get(), createService({ variant: WorktreeSuggestionVariant.Off }).service.variant.get()],
+			[WorktreeSuggestionVariant.UncommittedFilesCount, WorktreeSuggestionVariant.Off]);
 	});
 
 	test('logs the experiment trigger in every arm, also once the user responded to a suggestion, but not in a developer preview', () => {

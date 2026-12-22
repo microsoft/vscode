@@ -277,7 +277,7 @@ export class AgentHostPermissionPickerDelegate extends Disposable implements IPe
 			case ChatPermissionLevel.AutoApprove:
 				return localize('agentHostPermissionPicker.autoApproveHover', "Copilot runs all tools without asking for approval.");
 			case ChatPermissionLevel.Assisted:
-				return localize('agentHostPermissionPicker.assistedHover', "An LLM judge evaluates each tool call. Tools it doesn't approve require your approval.");
+				return localize('agentHostPermissionPicker.assistedHover', "An LLM judge evaluates each tool call. If it doesn't approve the call, you decide whether to run it.");
 			case ChatPermissionLevel.Autopilot:
 				return localize('agentHostPermissionPicker.autopilotApprovalsHover', "Copilot runs tools without asking for approval and continues until the task is done.");
 		}
