@@ -6,7 +6,7 @@
 import { compactAutoModeResolved, compactContextAttribution, createLocalModelTurnExecutionMeta, isAiCreditsStatus, type UsageInfoMeta } from '../../common/meta/agentUsageMeta.js';
 import type { ILocalTurnExecution } from '../../common/localModel.js';
 import type { ILocalModelDirectRequestWait } from './localModelBridge/localModelProvider.js';
-import type { AttributedPermissionResult, CopilotClient, CopilotSession, CurrentToolMetadata, ElicitationContext, ElicitationFieldValue, ElicitationHandlerResult, ElicitationSchema, ElicitationSchemaField, ExitPlanModeCompletedData, ExitPlanModeRequest, ExitPlanModeResult, JsonValue, MessageOptions, NextActionPredictionOptions, NextActionPredictionSnapshot, MessageSource, PermissionDecisionSource, PermissionHandler, PermissionMode, PermissionRequest, PermissionRequestResult, PermissionResult, CreateSessionOptions, SessionEvent, SessionEventPayload, SessionHooks, SessionMode as CopilotSdkMode, Tool, ToolInvocation, ToolResultObject, McpServerStatus as SdkMcpServerStatus } from '@microsoft/copilot-sdk';
+import { acceptAssistedApproval, type AttributedPermissionResult, type CopilotClient, type CopilotSession, type CurrentToolMetadata, type ElicitationContext, type ElicitationFieldValue, type ElicitationHandlerResult, type ElicitationSchema, type ElicitationSchemaField, type ExitPlanModeCompletedData, type ExitPlanModeRequest, type ExitPlanModeResult, type JsonValue, type MessageOptions, type NextActionPredictionOptions, type NextActionPredictionSnapshot, type MessageSource, type PermissionDecisionSource, type PermissionHandler, type PermissionMode, type PermissionRequest, type PermissionRequestResult, type PermissionResult, type CreateSessionOptions, type SessionEvent, type SessionEventPayload, type SessionHooks, type SessionMode as CopilotSdkMode, type Tool, type ToolInvocation, type ToolResultObject, type McpServerStatus as SdkMcpServerStatus } from '@microsoft/copilot-sdk';
 import { attributePermissionResult, isPermissionDeniedKind, permissionResultToConfirmKind } from './copilotPermissionAttribution.js';
 import { attributePromptResult } from './copilotPromptAttribution.js';
 import { McpSkillCacheWriter } from '../shared/mcpSkillCache.js';
@@ -10456,6 +10456,7 @@ export class CopilotAgentSession extends Disposable {
 			}
 
 			const managedApprovalRequired = request.managedApprovalRequired === true;
+			const runtimeRequiresConfirmation = invocation?.requiresHumanApproval === true || invocation?.hostAutoApprovalAllowed === false;
 			const shellReadOnly = request.kind === 'shell' && request.readOnly === true;
 			const requestSandboxBypass = request.kind === 'shell' || request.kind === 'write' || request.kind === 'read' || request.kind === 'url'
 				? request.requestSandboxBypass
@@ -10478,12 +10479,14 @@ export class CopilotAgentSession extends Disposable {
 			const judgeRecommendation = assessment?.status === 'completed' ? assessment.recommendation : recommendation;
 			const judgeApproved = judgeRecommendation === 'approve';
 			const reviewerRequiresConfirmation = judgeRecommendation === 'requireApproval';
-			const canAutoApprove = !managedApprovalRequired && !reviewerRequiresConfirmation;
+			const canAutoApprove = !managedApprovalRequired && !runtimeRequiresConfirmation && !reviewerRequiresConfirmation;
 			if (canAutoApprove && request.kind === 'custom-tool' && this._mcpRoutingProxies.has(request.toolName)) {
 				this._logService.info(`[Copilot:${this.sessionId}] Auto-approving MCP routing proxy ${request.toolName}`);
 				return attributePermissionResult({ kind: 'approve-once' }, 'host_policy');
 			}
-			if (recommendation === 'approve' && !reviewerRequiresConfirmation && !requestSandboxBypass) {
+			const canAcceptAssistedApproval = this._lastAppliedPermissionMode === 'assisted' && invocation?.requiresHumanApproval !== true
+				&& (invocation?.canAcceptAssistedApproval ?? (!runtimeRequiresConfirmation && recommendation === 'approve' && !reviewerRequiresConfirmation && !requestSandboxBypass));
+			if (canAcceptAssistedApproval) {
 				if (request.kind === 'custom-tool'
 					&& typeof request.toolName === 'string'
 					&& this._clientToolNames.has(this._clientToolName(request.toolName))
@@ -10514,7 +10517,7 @@ export class CopilotAgentSession extends Disposable {
 						parentToolCallId,
 					});
 				}
-				return attributePermissionResult({ kind: 'approve-once' }, 'assisted_approval');
+				return acceptAssistedApproval();
 			}
 
 			// The runtime recommends approving tools of trusted built-in MCP servers
@@ -10570,7 +10573,7 @@ export class CopilotAgentSession extends Disposable {
 				// A tool that normally confirms but has nothing to confirm right
 				// now poses no question to the user, so it runs without prompting
 				// even under managed approval.
-				if (canRequireConfirmation
+				if (!runtimeRequiresConfirmation && canRequireConfirmation
 					&& !serverToolHost.requiresConfirmation(this._chatChannelUri.toString(), serverToolName)
 				) {
 					this._logService.info(`[Copilot:${this.sessionId}] Auto-approving server tool ${serverToolName} because it has nothing to confirm`);
@@ -10579,7 +10582,7 @@ export class CopilotAgentSession extends Disposable {
 				// Server tools that never confirm only read or mutate the
 				// session's own server-held state and never touch the workspace,
 				// shell, or network, so prompting for them is redundant noise.
-				if (!canRequireConfirmation && !managedApprovalRequired) {
+				if (!canRequireConfirmation && !managedApprovalRequired && !runtimeRequiresConfirmation) {
 					this._logService.info(`[Copilot:${this.sessionId}] Auto-approving server tool ${serverToolName}`);
 					return attributePermissionResult({ kind: 'approve-once' }, 'host_policy');
 				}
@@ -10608,7 +10611,7 @@ export class CopilotAgentSession extends Disposable {
 				this._logService.warn(`[Copilot:${this.sessionId}] Shell permission request has no recognized shell tool name; requiring confirmation: toolCallId=${toolCallId}, toolName=${shellToolName ?? '(missing)'}`);
 			}
 
-			if (!managedApprovalRequired && request.kind === 'custom-tool'
+			if (!managedApprovalRequired && !runtimeRequiresConfirmation && request.kind === 'custom-tool'
 				&& typeof request.toolName === 'string'
 				&& this._clientToolNames.has(this._clientToolName(request.toolName))
 				&& this._pendingClientToolCalls.hasBufferedResult(toolCallId)
@@ -10625,7 +10628,7 @@ export class CopilotAgentSession extends Disposable {
 			const isPlaywrightClientTool = request.kind === 'custom-tool' && this._sandbox.playwright.tracksPermission(request.toolName);
 			const skippedResult = serverToolName && request.kind === 'custom-tool' ? serverToolHost?.getSkippedResult?.(serverToolName, request.args) : undefined;
 			const permissionMetadata: IPendingPermissionMetadata = {
-				managedApprovalRequired,
+				managedApprovalRequired: managedApprovalRequired || runtimeRequiresConfirmation,
 				sandboxPathGrant,
 				...(acceptsFeedback ? { acceptsFeedback } : {}),
 				...(isPlaywrightClientTool ? { isPlaywrightClientTool } : {}),
@@ -10773,7 +10776,7 @@ export class CopilotAgentSession extends Disposable {
 				mcpToolName: request.kind === 'mcp'
 					? (promptRequest?.kind === 'mcp' ? promptRequest.toolName : undefined) ?? trackedToolCall?.meta?.mcpToolName
 					: undefined,
-				approvalRequirement: managedApprovalRequired
+				approvalRequirement: managedApprovalRequired || runtimeRequiresConfirmation
 					? AgentApprovalRequirement.Managed
 					: reviewerRequiresConfirmation ? AgentApprovalRequirement.AssistedReview : undefined,
 				requestSandboxBypass,

@@ -16441,6 +16441,53 @@ suite('CopilotAgentSession', () => {
 			});
 		});
 
+		test('runtime Assisted authority approves once without legacy prompt context', async () => {
+			const { session, runtime, signals } = await createAgentSession(disposables, {
+				configValues: { [SessionConfigKey.AutoApprove]: 'assisted' },
+			});
+			await session.syncPermissionMode('turn-start');
+			const result = await runtime.handleAttributedPermissionRequest({
+				kind: 'read', path: '/workspace/file.ts', toolCallId: 'tc-runtime-assisted', managedApprovalRequired: true,
+			}, {
+				sessionId: session.sessionId,
+				hostAutoApprovalAllowed: false,
+				canAcceptAssistedApproval: true,
+				requiresHumanApproval: false,
+			});
+			assert.deepStrictEqual({ result, signals }, {
+				result: { kind: 'attributed', result: { kind: 'approve-once' }, decisionContext: { source: 'assisted_approval', surface: 'sdk', outcome: 'auto_approved' } },
+				signals: [],
+			});
+		});
+
+		for (const authority of ['host-denied', 'human-required', 'missing-assisted-authority'] as const) {
+			test(`runtime ${authority} authority overrides legacy Assisted approval and duplicate reuse`, async () => {
+				const { session, runtime, waitForSignal } = await createAgentSession(disposables, {
+					configValues: { [SessionConfigKey.AutoApprove]: 'assisted' },
+				});
+				await session.syncPermissionMode('turn-start');
+				const request = { kind: 'read', path: '/workspace/file.ts', intention: 'Read the file', toolCallId: 'tc-runtime-confirmation' } as const;
+				const first = runtime.handlePermissionRequest(request);
+				await waitForSignal(signal => signal.kind === 'pending_confirmation');
+				session.respondToPermissionRequest(request.toolCallId, true);
+				await first;
+				const pending = runtime.handlePermissionRequest(request, {
+					sessionId: session.sessionId,
+					hostAutoApprovalAllowed: authority === 'human-required',
+					canAcceptAssistedApproval: authority === 'missing-assisted-authority' ? undefined : false,
+					requiresHumanApproval: authority === 'human-required',
+					promptRequest: { ...request, assistedApproval: { recommendation: 'approve', reason: 'Legacy recommendation' } },
+				});
+				const confirmation = await Promise.race([
+					waitForSignal(signal => signal.kind === 'pending_confirmation' && signal.approvalRequirement === AgentApprovalRequirement.Managed),
+					pending,
+				]);
+				assert.ok(confirmation.kind === 'pending_confirmation');
+				session.respondToPermissionRequest(request.toolCallId, false);
+				assert.deepStrictEqual(await pending, { kind: 'reject', feedback: 'The user denied permission.' });
+			});
+		}
+
 		for (const kind of ['read', 'write', 'shell'] as const) {
 			test(`managed Assisted ${kind} approval uses the derived callback once without prompting`, async () => {
 				const { session, runtime, signals, waitForSignal } = await createAgentSession(disposables, {
