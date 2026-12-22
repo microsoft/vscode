@@ -12,6 +12,7 @@ import { URI } from '../../../../base/common/uri.js';
 import { localize } from '../../../../nls.js';
 import { formatMessageForTerminal } from '../../../../platform/terminal/common/terminalStrings.js';
 import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
+import { IFileService } from '../../../../platform/files/common/files.js';
 import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
 import { IProductService } from '../../../../platform/product/common/productService.js';
 import { getRemoteAuthority } from '../../../../platform/remote/common/remoteHosts.js';
@@ -168,7 +169,8 @@ export class TerminalProcessManager extends Disposable implements ITerminalProce
 		@IAccessibilityService private readonly _accessibilityService: IAccessibilityService,
 		@ITerminalService private readonly _terminalService: ITerminalService,
 		@IHostService private readonly _hostService: IHostService,
-		@IWorkspaceTrustManagementService private readonly _workspaceTrustManagementService: IWorkspaceTrustManagementService
+		@IWorkspaceTrustManagementService private readonly _workspaceTrustManagementService: IWorkspaceTrustManagementService,
+		@IFileService private readonly _fileService: IFileService
 	) {
 		super();
 		this._cwdWorkspaceFolder = terminalEnvironment.getWorkspaceForTerminal(cwd, this._workspaceContextService, this._historyService);
@@ -324,6 +326,7 @@ export class TerminalProcessManager extends Disposable implements ITerminalProce
 						// Warn and just create a new terminal if attach failed for some reason
 						this._logService.warn(`Attach to process failed for terminal`, shellLaunchConfig.attachPersistentProcess);
 						shellLaunchConfig.attachPersistentProcess = undefined;
+						await this._clearMissingCwd(shellLaunchConfig);
 					}
 				}
 				if (!newProcess) {
@@ -385,6 +388,7 @@ export class TerminalProcessManager extends Disposable implements ITerminalProce
 						// Warn and just create a new terminal if attach failed for some reason
 						this._logService.warn(`Attach to process failed for terminal`, shellLaunchConfig.attachPersistentProcess);
 						shellLaunchConfig.attachPersistentProcess = undefined;
+						await this._clearMissingCwd(shellLaunchConfig);
 					}
 				}
 				if (!newProcess) {
@@ -572,6 +576,22 @@ export class TerminalProcessManager extends Disposable implements ITerminalProce
 		if (this.environmentVariableInfo !== undefined) {
 			this.environmentVariableInfo = undefined;
 			this._onEnvironmentVariableInfoChange.fire(undefined);
+		}
+	}
+
+	/**
+	 * A terminal restored in place of a process that is gone starts in the directory it was saved
+	 * in. That directory may have been deleted since, so fall back to the default cwd rather than
+	 * failing to launch.
+	 */
+	private async _clearMissingCwd(shellLaunchConfig: IShellLaunchConfig): Promise<void> {
+		if (!isString(shellLaunchConfig.cwd) || !shellLaunchConfig.cwd) {
+			return;
+		}
+		const resource = this.remoteAuthority ? URI.file(shellLaunchConfig.cwd).with({ scheme: Schemas.vscodeRemote, authority: this.remoteAuthority }) : URI.file(shellLaunchConfig.cwd);
+		if (!await this._fileService.exists(resource)) {
+			this._logService.info(`Saved cwd of restored terminal no longer exists, using the default cwd`, shellLaunchConfig.cwd);
+			shellLaunchConfig.cwd = undefined;
 		}
 	}
 
