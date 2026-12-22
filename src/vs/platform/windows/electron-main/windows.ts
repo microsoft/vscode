@@ -4,8 +4,11 @@
  *--------------------------------------------------------------------------------------------*/
 
 import electron, { Display, Rectangle } from 'electron';
+import { rejectIfNotCanceled, Sequencer } from '../../../base/common/async.js';
+import { CancellationToken, CancellationTokenSource } from '../../../base/common/cancellation.js';
 import { Color } from '../../../base/common/color.js';
 import { Event } from '../../../base/common/event.js';
+import { DisposableStore } from '../../../base/common/lifecycle.js';
 import { join } from '../../../base/common/path.js';
 import { IProcessEnvironment, isLinux, isMacintosh, isWindows } from '../../../base/common/platform.js';
 import { URI } from '../../../base/common/uri.js';
@@ -123,10 +126,6 @@ export interface IOpenConfiguration extends IBaseOpenConfiguration {
 	 */
 	readonly remoteAuthority?: string;
 	readonly forceProfile?: string;
-	/**
-	 * Opens an empty window in Agents mode, showing the sessions of this folder.
-	 */
-	readonly agentsModeScope?: URI;
 	readonly forceTempProfile?: boolean;
 	/**
 	 * A chat session to open in the window that opens the only
@@ -166,6 +165,45 @@ export function isHiddenWindowMode(environmentMainService: IEnvironmentMainServi
  */
 export function isBackgroundThrottlingAllowed(environmentMainService: IEnvironmentMainService, allowed: boolean): boolean {
 	return allowed && !isHiddenWindowMode(environmentMainService);
+}
+
+// GTK gives only the newest modal dialog input, even when the dialogs have different parents.
+const linuxRecoveryDialogs = isLinux ? new Sequencer() : undefined;
+
+export async function runWindowRecovery(
+	window: ICodeWindow,
+	showDialog: (token: CancellationToken) => Promise<electron.MessageBoxReturnValue>,
+	recover: (result: electron.MessageBoxReturnValue) => Promise<void>
+): Promise<void> {
+	if (!linuxRecoveryDialogs) {
+		return recover(await showDialog(CancellationToken.None));
+	}
+
+	const config = window.config;
+	const store = new DisposableStore();
+	const cancellation = store.add(new CancellationTokenSource());
+	// The old config can remain visible while a new renderer loads behind either dialog queue.
+	store.add(Event.once(Event.any(window.onWillLoad, window.onDidClose, window.onDidDestroy))(() => cancellation.cancel()));
+	const isCurrent = () => !cancellation.token.isCancellationRequested && window.win && !window.win.isDestroyed() && window.config === config;
+
+	let result: electron.MessageBoxReturnValue | undefined;
+	try {
+		result = await linuxRecoveryDialogs.queue(async () => {
+			if (!isCurrent()) {
+				return undefined;
+			}
+
+			return showDialog(cancellation.token).catch(rejectIfNotCanceled);
+		});
+		if (!result || !isCurrent()) {
+			return;
+		}
+	} finally {
+		store.dispose();
+	}
+
+	// Reopening can block on workspace I/O, so only the dialog belongs in the queue.
+	await recover(result);
 }
 
 /**

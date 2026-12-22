@@ -47,7 +47,7 @@ import { IEditorService, SIDE_GROUP } from '../../../../../services/editor/commo
 import { AccessibilityWorkbenchSettingId } from '../../../../accessibility/browser/accessibilityConfiguration.js';
 import { IAiEditTelemetryService } from '../../../../editTelemetry/browser/telemetry/aiEditTelemetry/aiEditTelemetryService.js';
 import { MarkedKatexSupport } from '../../../../markdown/browser/markedKatexSupport.js';
-import type { MarkedExtension, Tokens } from '../../../../../../base/common/marked/marked.js';
+import type { MarkedExtension, RendererExtension, Tokens } from '../../../../../../base/common/marked/marked.js';
 import { extractCodeblockUrisFromText, extractVulnerabilitiesFromText } from '../../../common/widget/annotations.js';
 import { IEditSessionEntryDiff } from '../../../common/editing/chatEditingService.js';
 import { IChatProgressRenderableResponseContent } from '../../../common/model/chatModel.js';
@@ -75,6 +75,8 @@ import { ChatEditPillElement, isResourceContentEmpty } from './chatEditPillEleme
 import { ChatExtensionsContentPart } from './chatExtensionsContentPart.js';
 import { ChatHtmlPreviewPart, isHtmlPreviewCodeBlock } from './chatHtmlPreviewPart.js';
 import { getNativeComponentsFenceInfo, IChatNativeComponentsPart, IChatNativeComponentsRenderer } from './chatNativeComponents.js';
+import { IChatWorkPresentationRenderer, isWorkPresentationCodeBlock } from './chatWorkPresentation.js';
+import { WORK_PRESENTATION_LANGUAGE_ID } from '../../../../../../platform/agentHost/common/workPresentation.js';
 import { ChatProgressSubPart } from './chatProgressContentPart.js';
 import { IncrementalDOMMorpher } from './chatIncrementalRendering/chatIncrementalRendering.js';
 import { IChatOutputPartStateCache, IOutputPartState } from './chatOutputPartStateCache.js';
@@ -85,11 +87,35 @@ const $ = dom.$;
 /** Horizontal padding and border of a blockquote, see `.rendered-markdown blockquote` in chat.css. */
 const BLOCKQUOTE_HORIZONTAL_INSET = 10 + 16 + 5;
 
+// Answers in a request can refer to specific question numbers. Marked normally keeps only the first number.
+const requestListRenderer: RendererExtension = {
+	name: 'list',
+	renderer(token) {
+		const list = token as Tokens.List;
+		if (!list.ordered) {
+			return false;
+		}
+
+		let expected = list.start;
+		let body = '';
+		for (const item of list.items) {
+			const value = parseInt(item.raw, 10);
+			const html = this.parser.renderer.listitem(item);
+			body += value === expected ? html : html.replace(/^<li>/, `<li value="${value}">`);
+			expected = value + 1;
+		}
+		const start = list.start === 1 ? '' : ` start="${list.start}"`;
+		return `<ol${start}>\n${body}</ol>\n`;
+	},
+};
+
 export interface IChatMarkdownContentPartOptions {
 	readonly codeBlockRenderOptions?: ICodeBlockRenderOptions;
 	readonly renderHtmlPreviews?: boolean;
 	/** Renders closed native components fences of responses as visuals. */
 	readonly nativeComponents?: IChatNativeComponentsRenderer;
+	/** Renders closed work presentation fences of responses as presentations. */
+	readonly workPresentations?: IChatWorkPresentationRenderer;
 	readonly allowInlineDiffs?: boolean;
 	readonly horizontalPadding?: number;
 	readonly accessibilityOptions?: {
@@ -296,7 +322,7 @@ export class ChatMarkdownContentPart extends Disposable implements IChatContentP
 								blockquoteDepth--;
 							}
 						},
-					}],
+					}, requestListRenderer],
 				});
 			}
 
@@ -426,15 +452,24 @@ export class ChatMarkdownContentPart extends Disposable implements IChatContentP
 							return preview.element;
 						}
 
-						const nativeComponents = isResponseVM(element) && !hideToolbar && !codemapperUri ? this.rendererOptions.nativeComponents : undefined;
+						// Work presentations and native components render as parts that show either a visual or its source.
+						const rendersRichBlocks = isResponseVM(element) && !hideToolbar && !codemapperUri;
+						const workPresentations = rendersRichBlocks ? this.rendererOptions.workPresentations : undefined;
+						const nativeComponents = rendersRichBlocks ? this.rendererOptions.nativeComponents : undefined;
 						const nativeComponentsFenceInfo = nativeComponents && getNativeComponentsFenceInfo(languageId, raw);
-						if (nativeComponents && nativeComponentsFenceInfo !== undefined) {
+						const onDidChangeHeight = () => this._onDidChangeHeight.fire();
+						const richBlock = workPresentations && isWorkPresentationCodeBlock(languageId, raw)
+							? { fenceInfo: WORK_PRESENTATION_LANGUAGE_ID, createPart: () => workPresentations.createPart(this.instantiationService, codeBlockInfo, context, this.editorPool, onDidChangeHeight) }
+							: nativeComponents && nativeComponentsFenceInfo !== undefined
+								? { fenceInfo: nativeComponentsFenceInfo, createPart: () => nativeComponents.createPart(this.instantiationService, codeBlockInfo, nativeComponentsFenceInfo, context, this.editorPool, onDidChangeHeight) }
+								: undefined;
+						if (richBlock) {
 							const reuseKey = CodeBlockPart.poolKey(element.id, globalIndex);
 							let ref = reusableNativeComponentsRefs.get(reuseKey);
-							if (ref?.object.hasSameContent(codeBlockText, nativeComponentsFenceInfo)) {
+							if (ref?.object.hasSameContent(codeBlockText, richBlock.fenceInfo)) {
 								reusableNativeComponentsRefs.delete(reuseKey);
 							} else {
-								const part = nativeComponents.createPart(this.instantiationService, codeBlockInfo, nativeComponentsFenceInfo, context, this.editorPool, () => this._onDidChangeHeight.fire());
+								const part = richBlock.createPart();
 								ref = { object: part, isStale: () => false, dispose: () => part.dispose() };
 							}
 							this.nativeComponentsRefs.set(reuseKey, ref);

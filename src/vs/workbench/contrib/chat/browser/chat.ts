@@ -161,6 +161,12 @@ export interface IChatWidgetService {
 
 	getWidgetBySessionResource(sessionResource: URI, options?: { readonly preferInputRequests?: boolean }): IChatWidget | undefined;
 
+	/**
+	 * Shows a request of a chat with {@link IChatWidget.revealRequest}, once a widget shows the chat: a chat that
+	 * was just opened may not be bound to its widget yet. Another call replaces the one that is waiting.
+	 */
+	revealRequest(sessionResource: URI, requestId: string): void;
+
 	getWidgetsByLocations(location: ChatAgentLocation): ReadonlyArray<IChatWidget>;
 
 	/**
@@ -232,6 +238,9 @@ export interface IChatFileTreeInfo {
 }
 
 export type ChatTreeItem = ChatViewModelItem;
+
+/** The actions of a suggested request's row in the chat list. */
+export const ChatSuggestedRequestMenu = new MenuId('ChatSuggestedRequest');
 
 export interface IChatContextMenuActionContext {
 	readonly $chatContextMenu: true;
@@ -405,6 +414,8 @@ export interface IChatWidgetViewOptions {
 	inputPartHorizontalPadding?: number;
 	/** Model selection owned by the host instead of the input; see {@link IChatInputHostModelSelection}. */
 	hostModelSelection?: IChatInputHostModelSelection;
+	/** Attachment kinds accepted by a composer that sends to its own target rather than the widget's model. */
+	readonly draftAttachmentCapabilities?: IObservable<IChatAgentAttachmentCapabilities | undefined>;
 	/** Whether deferred notifications, such as promotions, may show in the input. Defaults to the input's own rule. */
 	deferredNotificationsEnabled?: IObservable<boolean>;
 	/**
@@ -412,6 +423,8 @@ export interface IChatWidgetViewOptions {
 	 * has not created yet. Without it, such a session belongs to no chat input.
 	 */
 	ownsDraftVoiceSession?: IObservable<boolean>;
+	/** Select a host-owned Voice Mode target instead of the widget's backing model. Undefined refuses capture. */
+	resolveVoiceTarget?: () => URI | undefined;
 	/**
 	 * Submitting that a host sending through {@link submitHandler} takes part in;
 	 * see {@link IChatInputHostSubmit}. The host, not the widget's chat model,
@@ -486,6 +499,7 @@ export interface IChatAcceptInputOptions {
 	 * If Steering, also sets yieldRequested on any active request to signal it should wrap up.
 	 */
 	queue?: ChatRequestQueueKind;
+	suggestedRequestId?: string;
 	/**
 	 * Cancels the current request before sending this message instead of falling back to queueing.
 	 */
@@ -548,10 +562,14 @@ export interface IChatWidget {
 	readonly onDidChangeParsedInput: Event<void>;
 	readonly onDidChangeActiveInputEditor: Event<void>;
 	readonly onDidFocus: Event<void>;
+	/** Fires when the user types or pastes into the main input or attaches context, but not when the input is restored or set programmatically. */
+	readonly onDidChangeDraft: Event<void>;
 	readonly onDidScroll: Event<void>;
 	readonly location: ChatAgentLocation;
 	readonly viewContext: IChatWidgetViewContext;
 	readonly viewModel: IChatViewModel | undefined;
+	/** Resolve this input's live Voice Mode destination, selecting its host-owned draft when applicable. */
+	resolveVoiceTarget(): URI | undefined;
 	readonly inputEditor: ICodeEditor;
 	readonly supportsFileReferences: boolean;
 	/** Whether this widget can host question and confirmation controls. Defaults to true. */
@@ -562,6 +580,8 @@ export interface IChatWidget {
 	readonly rendersInputOnTop: boolean;
 	readonly attachmentCapabilities: IChatAgentAttachmentCapabilities;
 	readonly parsedInput: IParsedChatRequest;
+	readonly isReadOnly: boolean;
+	readonly isLockedToCodingAgent: boolean;
 	readonly lockedAgentId: string | undefined;
 	lastSelectedAgent: IChatAgentData | undefined;
 	readonly scopedContextKeyService: IContextKeyService;
@@ -576,10 +596,16 @@ export interface IChatWidget {
 
 	getContrib<T extends IChatWidgetContrib>(id: string): T | undefined;
 	reveal(item: ChatTreeItem): void;
+	/**
+	 * Shows a request of the chat at the top of the transcript once the chat has it, reading earlier pages of its
+	 * history for it. Another call replaces the one that is waiting.
+	 */
+	revealRequest(requestId: string): void;
 	focus(item: ChatTreeItem): void;
 	getSibling(item: ChatTreeItem, type: 'next' | 'previous'): ChatTreeItem | undefined;
 	getFocus(): ChatTreeItem | undefined;
-	setInput(query?: string): void;
+	/** Replaces the input, optionally keeping the existing draft in the undo history. */
+	setInput(query?: string, options?: { undoable: boolean }): void;
 	getInput(): string;
 	refreshParsedInput(): void;
 	/** Floats persistent input content and reserves matching space below the transcript. */
@@ -590,6 +616,7 @@ export interface IChatWidget {
 	acceptInput(query?: string, options?: IChatAcceptInputOptions): Promise<IChatResponseModel | undefined>;
 	getSelectedModelRequestOptions(): Pick<IChatSendRequestOptions, 'userSelectedModelId' | 'userSelectedModelConfiguration'>;
 	startEditing(requestId: string): void;
+	takeSuggestedRequestIntoInput(id: string): void;
 	/** Reveals and focuses the active inline editor for a scheduler-owned request ID. */
 	revealScheduledRequest(requestId: string): void;
 	cancelEditing(): Promise<void>;

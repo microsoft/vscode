@@ -14,6 +14,7 @@ import { URI } from '../../../../base/common/uri.js';
 import { generateUuid } from '../../../../base/common/uuid.js';
 import { localize } from '../../../../nls.js';
 import { getSessionWorkspaceProperties, readSessionIsolation } from '../../../../platform/agentHost/common/sessionConfigProperties.js';
+import { ModelComparisonClientToolName } from '../../../../platform/agentHost/common/vscodeClientToolNames.js';
 import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
 import { ContextKeyExpr } from '../../../../platform/contextkey/common/contextkey.js';
 import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
@@ -34,7 +35,7 @@ import { ISessionsManagementService } from '../../../../workbench/contrib/sessio
 import { OPEN_SESSION_COMPARISON_COMMAND_ID } from '../../../../workbench/contrib/sessions/common/sessionComparisonConstants.js';
 import { getManifestSessionStatus, ReadSessionComparisonTool } from './sessionComparisonTool.js';
 
-type EvaluationToolName = 'getComparisonModels' | 'createModelComparison' | 'listModelComparisons' | 'readModelComparison';
+type EvaluationToolName = typeof ModelComparisonClientToolName['GetComparisonModels' | 'CreateModelComparison' | 'ListModelComparisons' | 'ReadModelComparison'];
 
 const selectionSchema: IJSONSchema = {
 	type: 'object',

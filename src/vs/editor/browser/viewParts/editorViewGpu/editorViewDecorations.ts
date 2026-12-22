@@ -8,6 +8,7 @@ import type { ITextDecorationLines } from './editorViewTextStyles.js';
 import { Color, RGBA } from '../../../../base/common/color.js';
 import type { ViewModelDecoration } from '../../../common/viewModel/viewModelDecoration.js';
 import { mainWindow } from '../../../../base/browser/window.js';
+import { MOUSE_CURSOR_TEXT_CSS_CLASS_NAME } from '../../../../base/browser/ui/mouseCursor/mouseCursor.js';
 import type { BareFontInfo } from '../../../common/config/fontInfo.js';
 import { applyFontInfo } from '../../config/domFontInfo.js';
 
@@ -44,9 +45,28 @@ export interface IInlineTextStyle {
 	readonly lines?: ITextDecorationLines;
 	/** The background and padding the class draws around the text, as the renderer's inline box. */
 	readonly box?: IInlineBoxStyle;
+	/** CSS `font-family` when the class draws the text in another family (TextMate `fontFamily` rules). */
+	readonly fontFamily?: string;
+	/** Font size in CSS px when the class draws the text at another size (TextMate `fontSize` rules). */
+	readonly fontSize?: number;
+	/**
+	 * The class collapses the text to no width (`font-size: 0` or
+	 * `display: none`), as `ghost-text-hidden` does to the rest of the line a
+	 * multi-line suggestion moves. Its other paint doesn't matter.
+	 */
+	readonly collapsed?: true;
+	/** CSS px of space outside {@link box}, before and after it: an inline-block's margins. */
+	readonly margins?: readonly [number, number];
+	/**
+	 * The class's paint as a fixed-size CSS `inline-block`, as VS Code draws
+	 * color swatches, for text that draws nothing, such as their non-breaking
+	 * space: the text collapses, and the box takes the class's width, height
+	 * and margins. Present when the renderer draws {@link EditorViewDecorationResolver.inlineBlocks}.
+	 */
+	readonly block?: IInlineTextStyle;
 }
 
-/** A background and padding around inline text, like a padded CSS inline element. */
+/** A background, padding and border around inline text, like a padded CSS inline element. */
 export interface IInlineBoxStyle {
 	/** Packed `0xRRGGBBAA`; absent paints no background. */
 	readonly background?: number;
@@ -57,6 +77,14 @@ export interface IInlineBoxStyle {
 	/** CSS px: top-left, top-right, bottom-right, bottom-left. */
 	readonly radii: [number, number, number, number];
 	readonly verticalAlign?: 'middle';
+	/** CSS px: top, right, bottom, left; absent has no border. */
+	readonly borderWidths?: [number, number, number, number];
+	/** Packed `0xRRGGBBAA` of a solid border; absent leaves only the border's space. */
+	readonly borderColor?: number;
+	/** CSS px of an inline-block's border box, around a line {@link lineHeight} tall. */
+	readonly height?: number;
+	/** CSS px of the line an inline-block's text sits on (its `line-height`). */
+	readonly lineHeight?: number;
 }
 
 /** Sentinel parent color: a decoration that sets `color` computes to something else. */
@@ -133,7 +161,11 @@ export function parseContentStrings(content: string): string | undefined {
  */
 export class EditorViewDecorationResolver {
 
-	private readonly _cache = new Map<string, IResolvedDecorationPaint | null>();
+	/** Resolved paint by class name, without and with focus (see {@link setFocused}). */
+	private readonly _caches = [new Map<string, IResolvedDecorationPaint | null>(), new Map<string, IResolvedDecorationPaint | null>()];
+	/** A class keeps its style id when focus changes, so its paint order and merging stay the same. */
+	private readonly _styleIds = new Map<string, number>();
+	private _focused = false;
 	private readonly _container: HTMLElement;
 	private readonly _baseline: HTMLElement;
 	private readonly _probe: HTMLElement;
@@ -141,12 +173,14 @@ export class EditorViewDecorationResolver {
 
 	private readonly _inlineCache = new Map<string, IInlineTextStyle | null>();
 	private readonly _inlineWidthCache = new Map<string, number | null>();
+	private readonly _mouseCursorCache = new Map<string, string | null>();
 	private readonly _inlineContainer: HTMLElement;
 	private readonly _inlineBaseline: HTMLElement;
 	private readonly _inlineProbe: HTMLElement;
 	private readonly _inlineTokenProbe: HTMLElement;
 	private _nextInlineStyleId = 1;
 	private _inlineBoxes = false;
+	private _inlineBlocks = false;
 
 	private readonly _labelCache = new Map<string, IContentLabel | null>();
 	private readonly _labelContainer: HTMLElement;
@@ -179,10 +213,12 @@ export class EditorViewDecorationResolver {
 		this._container.append(line);
 
 		// Mirrors a rendered token span, `.view-lines > .view-line > span > span.mtkN`,
-		// so view-line-scoped decoration selectors match. Hidden with opacity, not
-		// visibility, because probes read their own `visibility`.
+		// so view-line-scoped decoration selectors match, and the view lines'
+		// cursor class, so the cursor a span inherits is theirs wherever the
+		// editor sits. Hidden with opacity, not visibility, because probes read
+		// their own `visibility`.
 		this._inlineContainer = document.createElement('div');
-		this._inlineContainer.className = 'view-lines';
+		this._inlineContainer.className = `view-lines ${MOUSE_CURSOR_TEXT_CSS_CLASS_NAME}`;
 		this._inlineContainer.style.position = 'absolute';
 		this._inlineContainer.style.opacity = '0';
 		this._inlineContainer.style.pointerEvents = 'none';
@@ -216,13 +252,30 @@ export class EditorViewDecorationResolver {
 	}
 
 	public clear(): void {
-		this._cache.clear();
+		for (const cache of this._caches) {
+			cache.clear();
+		}
+		this._styleIds.clear();
 		this._nextStyleId = 1;
 		this._inlineCache.clear();
 		this._inlineWidthCache.clear();
+		this._mouseCursorCache.clear();
 		this._nextInlineStyleId = 1;
 		this._labelCache.clear();
 		this._labelGeneration++;
+	}
+
+	/**
+	 * Resolve decoration paint as the editor draws it with or without focus.
+	 * The DOM view overlays carry `focused` while the editor has focus, which
+	 * rules such as `.monaco-editor .focused .selectionHighlight` match. Each
+	 * state keeps what it resolved, so switching back reads no styles.
+	 */
+	public setFocused(focused: boolean): void {
+		if (this._focused !== focused) {
+			this._focused = focused;
+			this._container.classList.toggle('focused', focused);
+		}
 	}
 
 	/** Changes whenever {@link resolveContentLabel} may resolve differently. */
@@ -232,8 +285,8 @@ export class EditorViewDecorationResolver {
 
 	/**
 	 * Resolve content labels in the editor's font, as `ViewLines` renders
-	 * lines, and inline styles in its family and size, so that a class setting
-	 * them to the editor's counts as unchanged.
+	 * lines, and inline styles in its family and size, so that their `em`
+	 * lengths resolve as in the DOM.
 	 */
 	public setFontInfo(fontInfo: BareFontInfo): void {
 		const id = fontInfo.getId();
@@ -379,6 +432,22 @@ export class EditorViewDecorationResolver {
 	}
 
 	/**
+	 * Whether the renderer draws inline boxes with a height (`InlineBoxInput.height`),
+	 * so fixed-size inline-block classes such as color swatches resolve a
+	 * {@link IInlineTextStyle.block}. Only with {@link inlineBoxes}.
+	 */
+	public get inlineBlocks(): boolean {
+		return this._inlineBlocks;
+	}
+
+	public set inlineBlocks(supported: boolean) {
+		if (this._inlineBlocks !== supported) {
+			this._inlineBlocks = supported;
+			this._inlineCache.clear();
+		}
+	}
+
+	/**
 	 * The horizontal space of an empty element carrying `className`, as the
 	 * DOM renders width-only injected text (`{ content: '', widthInEm }`), or
 	 * `undefined` when the renderer can't draw inline boxes or the class's
@@ -436,11 +505,15 @@ export class EditorViewDecorationResolver {
 
 	/**
 	 * Resolve the text paint of a span carrying `className` (one or more inline
-	 * decoration classes) on top of its token classes. Returns `undefined` when
-	 * the classes paint something the renderer can't draw in place yet
-	 * (borders, other text decoration lines, pseudo-element content, and
-	 * backgrounds and padding unless it draws {@link inlineBoxes}) or change
-	 * the text's font or width.
+	 * decoration classes) on top of its token classes. Paint the renderer can't
+	 * draw in place is left out and the rest still applies, because the DOM
+	 * view lines hold no text in this mode to draw it instead: outlines,
+	 * shadows, spacing, borders that aren't solid in one color (whose space
+	 * is kept), other fonts and sizes in a box with `vertical-align: middle`,
+	 * lines other than solid and dotted underlines and line-throughs,
+	 * pseudo-element content, and backgrounds, padding and borders unless the
+	 * renderer draws {@link inlineBoxes}. Text the class collapses takes no
+	 * space. Returns `undefined` when nothing drawable remains.
 	 */
 	public resolveInlineStyle(className: string): IInlineTextStyle | undefined {
 		const cached = this._inlineCache.get(className);
@@ -465,15 +538,10 @@ export class EditorViewDecorationResolver {
 			const baseline = window.getComputedStyle(this._inlineBaseline);
 			const style = window.getComputedStyle(this._inlineProbe);
 			const tokenStyle = window.getComputedStyle(this._inlineTokenProbe);
-			if (this._hasUnsupportedInlinePaint(style, baseline)
-				|| this._pseudoElementPaints(window.getComputedStyle(this._inlineProbe, '::before'))
-				|| this._pseudoElementPaints(window.getComputedStyle(this._inlineProbe, '::after'))) {
-				return undefined;
+			if (style.display === 'none' || Number.parseFloat(style.fontSize) === 0) {
+				return { id: this._nextInlineStyleId++, collapsed: true };
 			}
-			const lines = this._readTextDecorationLines(style, baseline);
-			if (lines === null) {
-				return undefined;
-			}
+			const lines = this._readTextDecorationLines(style, baseline) ?? undefined;
 
 			let foreground: number | undefined;
 			const sentinel = Color.Format.CSS.parse(INLINE_SENTINEL_COLOR);
@@ -483,14 +551,20 @@ export class EditorViewDecorationResolver {
 			if (color && sentinel && !color.equals(sentinel) && style.color === tokenStyle.color) {
 				foreground = this._packColor(color);
 			}
-			let opacity = Number.parseFloat(style.opacity);
-			if (style.visibility !== 'visible') {
-				opacity = 0;
-			}
+			const opacity = style.visibility !== 'visible' ? 0 : Number.parseFloat(style.opacity);
 			const italic = style.fontStyle !== 'normal' && baseline.fontStyle === 'normal';
 			const bold = Number.parseInt(style.fontWeight, 10) >= 600 && Number.parseInt(baseline.fontWeight, 10) < 600;
-			const box = this._inlineBoxes ? this._readInlineBox(style) : undefined;
-			if (foreground === undefined && !(opacity < 1) && !italic && !bold && !lines && !box) {
+			const box = this._inlineBoxes ? this._readInlineBox(style, opacity) : undefined;
+			// The renderer sizes a box by the font of its text, but aligns
+			// `vertical-align: middle` (inlay hints in their own font) by the
+			// editor's x-height, so text in such a box keeps the editor's font.
+			const ownFont = box?.verticalAlign !== 'middle';
+			const fontFamily = ownFont && !this._hasEditorFamily(style, baseline) ? style.fontFamily : undefined;
+			const size = Number.parseFloat(style.fontSize);
+			const fontSize = ownFont && style.fontSize !== baseline.fontSize && size > 0 ? size : undefined;
+			// Last: it reads the probe's style without a box.
+			const block = this._inlineBoxes && this._inlineBlocks && style.display === 'inline-block' ? this._readInlineBlock(window, box) : undefined;
+			if (foreground === undefined && !(opacity < 1) && !italic && !bold && !lines && !box && fontFamily === undefined && fontSize === undefined && !block) {
 				return undefined;
 			}
 			return {
@@ -501,6 +575,9 @@ export class EditorViewDecorationResolver {
 				...(italic ? { italic: true } : {}),
 				...(lines ? { lines } : {}),
 				...(box ? { box } : {}),
+				...(fontFamily !== undefined ? { fontFamily } : {}),
+				...(fontSize !== undefined ? { fontSize } : {}),
+				...(block ? { block } : {}),
 			};
 		} finally {
 			this._inlineContainer.remove();
@@ -508,12 +585,100 @@ export class EditorViewDecorationResolver {
 	}
 
 	/**
+	 * The {@link IInlineTextStyle.block} of the inline probe's class, whose
+	 * box `paint` resolved, or `undefined` unless it is an `inline-block` with
+	 * a width, height and line height in px on the baseline. Its content width
+	 * becomes right padding, as its text takes no space.
+	 */
+	private _readInlineBlock(window: Window, paint: IInlineBoxStyle | undefined): IInlineTextStyle | undefined {
+		// Without a box, sizes read as computed values, which need no layout.
+		this._inlineProbe.style.display = 'none';
+		try {
+			const style = window.getComputedStyle(this._inlineProbe);
+			const length = (property: string) => {
+				const value = style.getPropertyValue(property);
+				return value.endsWith('px') ? Number.parseFloat(value) : Number.NaN;
+			};
+			const sides = ['top', 'right', 'bottom', 'left'];
+			const [paddingTop, paddingRight, paddingBottom, paddingLeft] = sides.map(side => length(`padding-${side}`));
+			// The computed width of a side with no border style is 0.
+			const borderWidths = sides.map(side => length(`border-${side}-width`)) as [number, number, number, number];
+			// An inline-block's `auto` margins are 0.
+			const [marginLeft, marginRight] = ['margin-left', 'margin-right'].map(property => style.getPropertyValue(property) === 'auto' ? 0 : length(property));
+			const width = length('width');
+			const height = length('height');
+			const lineHeight = length('line-height');
+			if (style.verticalAlign !== 'baseline'
+				|| ![paddingTop, paddingRight, paddingBottom, paddingLeft, ...borderWidths, marginLeft, marginRight, width, height, lineHeight].every(Number.isFinite)) {
+				return undefined;
+			}
+			const borderBox = style.boxSizing === 'border-box';
+			const contentWidth = borderBox ? width - paddingLeft - paddingRight - borderWidths[1] - borderWidths[3] : width;
+			const verticalInsets = paddingTop + paddingBottom + borderWidths[0] + borderWidths[2];
+			return {
+				id: this._nextInlineStyleId++,
+				collapsed: true,
+				box: {
+					...(paint?.background !== undefined ? { background: paint.background } : {}),
+					paddingLeft,
+					paddingRight: paddingRight + Math.max(0, contentWidth),
+					paddingTop,
+					paddingBottom,
+					radii: paint?.radii ?? [0, 0, 0, 0],
+					...(borderWidths.some(borderWidth => borderWidth > 0) ? { borderWidths } : {}),
+					...(paint?.borderColor !== undefined ? { borderColor: paint.borderColor } : {}),
+					height: borderBox ? Math.max(height, verticalInsets) : height + verticalInsets,
+					lineHeight,
+				},
+				...(marginLeft > 0 || marginRight > 0 ? { margins: [Math.max(0, marginLeft), Math.max(0, marginRight)] as const } : {}),
+			};
+		} finally {
+			this._inlineProbe.style.display = '';
+		}
+	}
+
+	/**
+	 * The mouse cursor a token span carrying `className` (one or more inline
+	 * decoration classes) shows, such as `pointer` over a link the trigger
+	 * modifier activates (`goto-definition-link`, `detected-link-active`), or
+	 * `undefined` when it shows the view lines' own. The DOM view lines hold no
+	 * text in this mode, so no span under the mouse shows it.
+	 */
+	public resolveMouseCursor(className: string): string | undefined {
+		const cached = this._mouseCursorCache.get(className);
+		if (cached !== undefined) {
+			return cached ?? undefined;
+		}
+		const resolved = this._readMouseCursor(className);
+		this._mouseCursorCache.set(className, resolved ?? null);
+		return resolved;
+	}
+
+	private _readMouseCursor(className: string): string | undefined {
+		const window = this._editorRoot.ownerDocument.defaultView;
+		if (!window) {
+			return undefined;
+		}
+		this._inlineBaseline.className = 'mtk1';
+		this._inlineTokenProbe.className = `mtk1 ${className}`;
+		this._editorRoot.append(this._inlineContainer);
+		try {
+			const cursor = window.getComputedStyle(this._inlineTokenProbe).cursor;
+			return cursor !== window.getComputedStyle(this._inlineBaseline).cursor ? cursor : undefined;
+		} finally {
+			this._inlineContainer.remove();
+		}
+	}
+
+	/**
 	 * The `text-decoration` lines a decoration draws, if the renderer draws
-	 * them as it draws token lines: solid, `auto` thick, and underlines at
-	 * `text-underline-position: under` (as `.mtku` and `.detected-link` set).
-	 * `undefined` when the decoration draws no lines, `null` when it draws
-	 * others, such as wavy or overlines, or `goto-definition-link`'s underline
-	 * at the default position, near the baseline.
+	 * them as it draws token lines: solid or dotted (short ghost text),
+	 * `auto` thick, and underlines at `text-underline-position: under` (as
+	 * `.mtku`, `.detected-link` and ghost text set). `undefined` when the
+	 * decoration draws no lines, `null` when it draws others, which are left
+	 * out, such as dashed, wavy or overlines, or underlines at the default
+	 * position, near the baseline (`goto-definition-link`, the extension
+	 * API's `textDecoration`).
 	 */
 	private _readTextDecorationLines(style: CSSStyleDeclaration, baseline: CSSStyleDeclaration): ITextDecorationLines | undefined | null {
 		const line = style.textDecorationLine;
@@ -523,35 +688,59 @@ export class EditorViewDecorationResolver {
 		const kinds = line.split(/\s+/);
 		const underline = kinds.includes('underline');
 		const strikethrough = kinds.includes('line-through');
+		const dotted = style.textDecorationStyle === 'dotted';
 		if (kinds.some(kind => kind !== 'underline' && kind !== 'line-through')
-			|| style.textDecorationStyle !== 'solid'
+			|| (style.textDecorationStyle !== 'solid' && !dotted)
 			|| style.getPropertyValue('text-decoration-thickness') !== 'auto'
 			|| (underline && (style.getPropertyValue('text-underline-position') !== 'under'
 				|| style.getPropertyValue('text-underline-offset') !== 'auto'))) {
 			return null;
 		}
+		const lineStyle = dotted ? { style: 'dotted' as const } : {};
 		// The computed `currentcolor` is the text color.
 		if (style.textDecorationColor === style.color) {
-			return { underline, strikethrough };
+			return { underline, strikethrough, ...lineStyle };
 		}
 		const color = this._visibleColor(style.textDecorationColor);
 		return color
-			? { underline, strikethrough, color: this._packColor(color) }
+			? { underline, strikethrough, color: this._packColor(color), ...lineStyle }
 			: { underline: false, strikethrough: false };
 	}
 
-	/** The background, padding and alignment `style` gives inline text, if any. */
-	private _readInlineBox(style: CSSStyleDeclaration): IInlineBoxStyle | undefined {
-		const length = (property: string) => Math.max(0, Number.parseFloat(style.getPropertyValue(property)) || 0);
-		const background = this._visibleColor(style.backgroundColor);
+	/**
+	 * The background, padding, border and alignment `style` gives inline
+	 * text, if any. Opacity applies to the whole box, as to the element. A
+	 * border is drawn when its sides are solid in one color; otherwise only
+	 * its space is kept. The background reaches under it, as CSS backgrounds
+	 * do by default.
+	 */
+	private _readInlineBox(style: CSSStyleDeclaration, opacity: number): IInlineBoxStyle | undefined {
+		const length = (property: string) => {
+			const value = style.getPropertyValue(property);
+			return value.endsWith('px') ? Math.max(0, Number.parseFloat(value) || 0) : 0;
+		};
+		const fade = (color: Color | undefined) => opacity > 0 && color
+			? this._packColor(new Color(new RGBA(color.rgba.r, color.rgba.g, color.rgba.b, color.rgba.a * opacity)))
+			: undefined;
+		const background = fade(this._visibleColor(style.backgroundColor));
+		const sides = ['top', 'right', 'bottom', 'left'];
+		// The computed width of a side with no border style is 0.
+		const borderWidths = sides.map(side => length(`border-${side}-width`)) as [number, number, number, number];
+		const bordered = sides.filter((_, index) => borderWidths[index] > 0);
+		const borderColors = bordered.map(side => style.getPropertyValue(`border-${side}-color`));
+		const borderColor = bordered.length > 0
+			&& bordered.every(side => style.getPropertyValue(`border-${side}-style`) === 'solid')
+			&& borderColors.every(color => color === borderColors[0])
+			? fade(this._visibleColor(borderColors[0]))
+			: undefined;
 		const paddingLeft = length('padding-left');
 		const paddingRight = length('padding-right');
 		const middle = style.verticalAlign === 'middle';
-		if (!background && !paddingLeft && !paddingRight && !middle) {
+		if (background === undefined && borderColor === undefined && !paddingLeft && !paddingRight && !borderWidths[1] && !borderWidths[3] && !middle) {
 			return undefined;
 		}
 		return {
-			...(background ? { background: this._packColor(background) } : {}),
+			...(background !== undefined ? { background } : {}),
 			paddingLeft,
 			paddingRight,
 			paddingTop: length('padding-top'),
@@ -563,59 +752,18 @@ export class EditorViewDecorationResolver {
 				length('border-bottom-left-radius'),
 			],
 			...(middle ? { verticalAlign: 'middle' } : {}),
+			...(bordered.length > 0 ? { borderWidths } : {}),
+			...(borderColor !== undefined ? { borderColor } : {}),
 		};
 	}
 
 	/**
-	 * Whether `style` draws its text in the editor's font: the same size, and
-	 * the editor's font families first. Families after the editor's only serve
-	 * characters none of the editor's fonts has.
+	 * Whether `style` draws its text in the editor's font families: the
+	 * editor's first. Families after the editor's only serve characters none
+	 * of the editor's fonts has.
 	 */
-	private _hasEditorFont(style: CSSStyleDeclaration, baseline: CSSStyleDeclaration): boolean {
-		return style.fontSize === baseline.fontSize
-			&& (style.fontFamily === baseline.fontFamily || style.fontFamily.startsWith(`${baseline.fontFamily},`));
-	}
-
-	/** Paint or geometry the renderer cannot draw in place of DOM text yet. */
-	private _hasUnsupportedInlinePaint(style: CSSStyleDeclaration, baseline: CSSStyleDeclaration): boolean {
-		const boxes = this._inlineBoxes;
-		if ((!boxes && this._visibleColor(style.backgroundColor))
-			|| style.backgroundImage !== 'none'
-			|| this._hasVisibleBorder(style)
-			|| this._hasVisibleOutline(style)) {
-			return true;
-		}
-		const fontWeight = Number.parseInt(style.fontWeight, 10);
-		if (fontWeight !== 400 && fontWeight !== 700) {
-			return true;
-		}
-		if (!this._hasEditorFont(style, baseline)) {
-			return true;
-		}
-		const sides = ['top', 'right', 'bottom', 'left'];
-		if (boxes) {
-			if (style.verticalAlign !== baseline.verticalAlign && style.verticalAlign !== 'middle') {
-				return true;
-			}
-			if (sides.some(side => !style.getPropertyValue(`padding-${side}`).endsWith('px'))) {
-				return true;
-			}
-		}
-		return [
-			'display',
-			'font-variant',
-			'font-stretch',
-			'letter-spacing',
-			'word-spacing',
-			'text-transform',
-			'text-shadow',
-			'box-shadow',
-			'filter',
-			'mix-blend-mode',
-			'transform',
-			...(boxes ? [] : ['vertical-align', ...sides.map(side => `padding-${side}`)]),
-			...sides.map(side => `margin-${side}`),
-		].some(property => style.getPropertyValue(property) !== baseline.getPropertyValue(property));
+	private _hasEditorFamily(style: CSSStyleDeclaration, baseline: CSSStyleDeclaration): boolean {
+		return style.fontFamily === baseline.fontFamily || style.fontFamily.startsWith(`${baseline.fontFamily},`);
 	}
 
 	public ownsContentDecoration(decoration: ViewModelDecoration): boolean {
@@ -667,14 +815,23 @@ export class EditorViewDecorationResolver {
 	}
 
 	private _resolvePaint(className: string): IResolvedDecorationPaint | undefined {
-		const cached = this._cache.get(className);
+		const cache = this._caches[this._focused ? 1 : 0];
+		const cached = cache.get(className);
 		if (cached !== undefined) {
 			return cached ?? undefined;
 		}
 
 		const kinds = this._readComputedPaint(className);
-		const resolved = kinds ? { styleId: this._nextStyleId++, kinds } : undefined;
-		this._cache.set(className, resolved ?? null);
+		let resolved: IResolvedDecorationPaint | undefined;
+		if (kinds) {
+			let styleId = this._styleIds.get(className);
+			if (styleId === undefined) {
+				styleId = this._nextStyleId++;
+				this._styleIds.set(className, styleId);
+			}
+			resolved = { styleId, kinds };
+		}
+		cache.set(className, resolved ?? null);
 		return resolved;
 	}
 

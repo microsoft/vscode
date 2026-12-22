@@ -8,6 +8,7 @@ import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/
 import { resolveHookCommand, resolveEffectiveCommand, formatHookCommandLabel, IHookCommand, parseSubagentHooksFromYaml, ChatRequestHooks, hookFileSchema, HOOK_COMMAND_FIELD_DESCRIPTIONS } from '../../../common/promptSyntax/hookSchema.js';
 import { URI } from '../../../../../../base/common/uri.js';
 import { OperatingSystem } from '../../../../../../base/common/platform.js';
+import { PluginFormat } from '../../../../../../platform/agentPlugins/common/pluginParsers.js';
 import { getLocalFormatHookEventNames, HookType } from '../../../common/promptSyntax/hookTypes.js';
 import { Range } from '../../../../../../editor/common/core/range.js';
 
@@ -684,6 +685,30 @@ suite('HookSchema', () => {
 			const result = parseSubagentHooksFromYaml(hooksMap, workspaceRoot, userHome);
 
 			assert.strictEqual(result[HookType.PreToolUse], undefined);
+		});
+
+		test('expands the plugin root for the operating system the plugin is on', () => {
+			const hooksMap = makeMap({
+				'PreToolUse': makeSequence([
+					makeMap({
+						'type': makeScalar('command'),
+						'command': makeScalar('${PLUGIN_ROOT}/run'),
+					}),
+				]),
+			});
+			const expand = (path: string, targetOs: OperatingSystem) => parseSubagentHooksFromYaml(hooksMap, workspaceRoot, userHome, undefined, {
+				uri: URI.from({ scheme: 'vscode-remote', authority: 'remote', path }),
+				format: PluginFormat.Copilot,
+				targetOs,
+			})[HookType.PreToolUse]?.map(hook => hook.command);
+
+			assert.deepStrictEqual({
+				linux: expand('/home/user/demo', OperatingSystem.Linux),
+				windows: expand('/c:/Users/me/demo', OperatingSystem.Windows),
+			}, {
+				linux: ['/home/user/demo/run'],
+				windows: ['c:\\Users\\me\\demo/run'],
+			});
 		});
 	});
 

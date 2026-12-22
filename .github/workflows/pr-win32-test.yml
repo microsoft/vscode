@@ -106,6 +106,7 @@ jobs:
         id: image-scripts
         if: ${{ env.WSL_SMOKE_TESTS != 'true' }}
         continue-on-error: true
+        timeout-minutes: 3
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -120,7 +121,7 @@ jobs:
           for file in "${files[@]}"; do
             args+=(-o "$dir/${file#.github/workflows/workspace_image/}" "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/contents/$file?ref=$GITHUB_SHA")
           done
-          curl -fsSL --retry 3 --parallel --create-dirs -H "Authorization: Bearer $GH_TOKEN" -H 'Accept: application/vnd.github.raw' "${args[@]}"
+          curl -fsSL --fail-early --retry 3 --connect-timeout 10 --max-time 30 --create-dirs -H "Authorization: Bearer $GH_TOKEN" -H 'Accept: application/vnd.github.raw' "${args[@]}"
           for file in "${files[@]}"; do
             [ -s "$dir/${file#.github/workflows/workspace_image/}" ]
           done
@@ -137,8 +138,8 @@ jobs:
       # start, so this step runs in bash, and the PowerShell that attaches the image (vhd.ps1) starts
       # while the image downloads. image.ts gives up before the timeout of the step, which could stop it
       # with the image half attached, and then detaches the image as after any other error, so that the
-      # job sets up as without an image. Pull requests to release branches look for images of their own
-      # branch, which pr-workspace-images.yml doesn't build.
+      # job sets up as without an image. Pull requests to release branches use the images of their own
+      # branch, which pr-workspace-images-release.yml builds.
       - name: Restore the workspace image
         id: image
         if: steps.image-scripts.outcome == 'success'

@@ -32,9 +32,8 @@ import { registerAgentsViewNewSessionActions } from '../agentsView/agentsChatPar
 import { ChatViewSessionsListProvider } from '../agentsView/chatViewSessionsList.js';
 import { IEditorWindowShownChatService } from '../agentsView/editorWindowMainSessionHost.js';
 import { ChatViewSessionsGroupingState, EditorWindowSessionsList } from '../agentsView/editorWindowSessionsList.js';
-import { ChatViewSessionsListContext, ChatViewSessionsListTitleContext } from '../views/sessionsView.js';
+import { ChatViewSessionsListTitleContext } from '../views/sessionsView.js';
 import { registerSessionsListAccessibilityHelp } from '../views/sessionsListActions.js';
-import { SessionsAgentsModeStartPick } from '../views/sessionsWindowScopeController.js';
 import { ChatViewSessionsListAccessibilityHelp } from './chatViewSessionsListAccessibilityHelp.js';
 import { AccessibleViewRegistry } from '../../../../../platform/accessibility/browser/accessibleViewRegistry.js';
 import { IEditorWindowSessionsRuntime } from '../editorWindow/editorWindowSessionsRuntime.js';
@@ -54,7 +53,6 @@ Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration).regis
 			default: false,
 			tags: ['experimental'],
 			experiment: { mode: 'startup' },
-			agentsMode: { default: true },
 			markdownDescription: localize('chat.viewSessions.sessionsList.enabled', "Controls whether the Chat view of editor windows shows the sessions of the Agents window, with their chats, in place of its own chats. Local chats are not available while it is on."),
 		},
 	},
@@ -113,7 +111,7 @@ export class ChatViewSessionsGate extends Disposable implements IWorkbenchContri
 		this._register(userDataProfileService.onDidChangeCurrentProfile(e => previous = { ...previous, profile: e.profile.id }));
 		this._register(configurationService.onDidChangeConfiguration(e => {
 			const current = userEnabled();
-			if (e.source === ConfigurationTarget.USER && current.profile === previous.profile && e.affectsConfiguration(ChatConfiguration.ChatViewSessionsListEnabled) && previous.enabled && !current.enabled && configurationService.getValue<boolean>(ChatConfiguration.ChatViewSessionsListEnabled) !== true) {
+			if (e.source === ConfigurationTarget.USER && current.profile === previous.profile && e.affectsConfiguration(ChatConfiguration.ChatViewSessionsListEnabled) && previous.enabled && !current.enabled && !enabled.get()) {
 				groupingState.leaveInbox();
 			}
 			previous = current;
@@ -162,7 +160,7 @@ class ChatViewSessionsListFeature extends Disposable {
 		this._register(autorun(reader => sessionsOnlyContext.set(sessionsOnly.read(reader))));
 		this._register(toDisposable(() => sessionsOnlyContext.reset()));
 
-		const sessionsListContext = ChatViewSessionsListContext.bindTo(contextKeyService);
+		const sessionsListContext = ChatContextKeys.chatViewSessionsList.bindTo(contextKeyService);
 		sessionsListContext.set(true);
 		this._register(toDisposable(() => sessionsListContext.reset()));
 
@@ -243,4 +241,3 @@ function registerSessionsSidebarToggle(): IDisposable {
 }
 
 registerWorkbenchContribution2(ChatViewSessionsGate.ID, ChatViewSessionsGate, WorkbenchPhase.AfterRestored);
-registerWorkbenchContribution2(SessionsAgentsModeStartPick.ID, SessionsAgentsModeStartPick, WorkbenchPhase.BlockRestore);

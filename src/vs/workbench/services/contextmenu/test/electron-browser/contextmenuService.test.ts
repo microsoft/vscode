@@ -167,11 +167,12 @@ suite('Native ContextMenuService', () => {
 		service.showContextMenu({
 			getAnchor: () => mainWindow.document.body,
 			getActions: () => [action],
+			onShow: () => calls.push('show'),
 			onHide: () => calls.push('hide'),
 		});
 		closeMenu!();
 
-		assert.deepStrictEqual(calls, ['hide']);
+		assert.deepStrictEqual(calls, ['show', 'hide']);
 	});
 
 	for (const submenu of [false, true]) {

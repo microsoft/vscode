@@ -125,6 +125,7 @@ export interface IColor {
 
 interface IWebviewEditor {
 	readonly viewType: string;
+	readonly when?: string;
 	readonly priority: string;
 	readonly selector: readonly {
 		readonly filenamePattern?: string;
@@ -412,7 +413,6 @@ export const enum TargetPlatform {
 
 	LINUX_X64 = 'linux-x64',
 	LINUX_ARM64 = 'linux-arm64',
-	LINUX_ARMHF = 'linux-armhf',
 
 	ALPINE_X64 = 'alpine-x64',
 	ALPINE_ARM64 = 'alpine-arm64',

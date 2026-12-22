@@ -383,6 +383,24 @@ suite('TerminalSandboxService - network domains', () => {
 		strictEqual(terminalCreated, false);
 	});
 
+	test('should finish a command when the terminal reports it through the agent host instead of its own command detection', async () => {
+		const sandboxService = store.add(instantiationService.createInstance(TerminalSandboxService));
+		const hostCommandFinished = store.add(new Emitter<number | undefined>());
+		const terminal: ISandboxDependencyInstallTerminal = {
+			sendText: async () => hostCommandFinished.fire(100),
+			focus: () => { },
+			capabilities: { get: () => undefined, onDidAddCapability: Event.None },
+			onDidInputData: Event.None,
+			onDisposed: Event.None,
+		};
+		const result = await sandboxService.runSandboxCommand(['sudo', 'sh', '-c', 'apt-get install -y bubblewrap'], undefined, CancellationToken.None, {
+			createTerminal: async () => terminal,
+			focusTerminal: async () => { },
+			onDidFinishCommand: () => hostCommandFinished.event,
+		});
+		strictEqual(result.exitCode, 100);
+	});
+
 	test('should run the approved bubblewrap remediation command', async () => {
 		const sandboxService = store.add(instantiationService.createInstance(TerminalSandboxService));
 		const runAndCapture = async (remediation: TerminalSandboxPreCheckRemediation): Promise<string | undefined> => {

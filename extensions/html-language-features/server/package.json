@@ -18,8 +18,7 @@
     "vscode-uri": "^3.2.0"
   },
   "devDependencies": {
-    "@types/node": "24.x",
-    "glob": "^14.0.6"
+    "@types/node": "24.x"
   },
   "scripts": {
     "compile": "pnpm exec gulp compile-extension:html-language-features-server",

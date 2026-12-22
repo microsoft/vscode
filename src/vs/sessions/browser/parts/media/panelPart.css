@@ -159,10 +159,12 @@
 	content: '';
 	display: block !important;
 	position: absolute;
-	bottom: 0;
+	/* End the curve on the strip baseline and cover the baseline beneath it, so each stroke pixel is painted once. */
+	bottom: var(--vscode-strokeThickness);
 	width: var(--modern-ui-connected-tab-shoulder-radius);
 	height: var(--modern-ui-connected-tab-shoulder-radius);
 	box-sizing: border-box;
+	background-color: var(--modern-ui-connected-tab-strip-background, var(--vscode-editorGroupHeader-connectedTabsBackground, var(--vscode-editorGroupHeader-tabsBackground)));
 	border-top: 0;
 	border-bottom: var(--vscode-strokeThickness) solid var(--modern-ui-connected-tab-border);
 	pointer-events: none;

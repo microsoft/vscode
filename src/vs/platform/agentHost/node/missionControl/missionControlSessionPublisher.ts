@@ -3,6 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import { CancellationTokenSource, type CancellationToken } from '../../../../base/common/cancellation.js';
 import { CancellationError } from '../../../../base/common/errors.js';
 import { Disposable, toDisposable } from '../../../../base/common/lifecycle.js';
 import { Schemas } from '../../../../base/common/network.js';
@@ -32,18 +33,21 @@ interface SessionPublication {
 /** Resolves immutable MC project metadata before admitting either namespace, without blocking local dispatch. */
 export class MissionControlSessionPublisher extends Disposable {
 	private readonly _sessions = new Map<string, SessionPublication>();
+	private readonly _publicationLifetime = new CancellationTokenSource();
 	private _pendingBytes = 0;
 
 	constructor(
 		private readonly _mirror: MissionControlSessionMirror,
 		private readonly _isEnabled: () => boolean,
 		private readonly _isRepositoryMetadataEnabled: () => boolean,
+		private readonly _prepareSession: (session: URI, token: CancellationToken) => Promise<void> | undefined,
 		@IAgentHostStateManager private readonly _stateManager: AgentHostStateManager,
 		@IAgentHostGitService private readonly _git: IAgentHostGitService,
 		@ILogService private readonly _log: ILogService,
 	) {
 		super();
 		this._register(toDisposable(() => {
+			this._publicationLifetime.dispose(true);
 			for (const publication of this._sessions.values()) {
 				publication.pending.length = 0;
 			}
@@ -95,7 +99,7 @@ export class MissionControlSessionPublisher extends Disposable {
 		if (publication.pending.length === 0) {
 			void ready.catch(error => {
 				if (!this._store.isDisposed) {
-					this._log.error('[AgentHost] Mission Control project resolution failed; session mirroring paused', { session }, error);
+					this._log.error('[AgentHost] Mission Control session preparation failed; session mirroring paused', { session }, error);
 				}
 			});
 		}
@@ -126,6 +130,10 @@ export class MissionControlSessionPublisher extends Disposable {
 
 	private async _registerSession(session: string, pending: SessionPublication['pending']): Promise<void> {
 		try {
+			const preparation = this._prepareSession(URI.parse(session), this._publicationLifetime.token);
+			if (preparation) {
+				await preparation;
+			}
 			const project = await this._resolveProject(session);
 			if (this._store.isDisposed) {
 				throw new CancellationError();

@@ -15,6 +15,7 @@ import { JSONPath, ParseError, parse } from '../../../../../base/common/json.js'
 import { applyEdits, setProperty } from '../../../../../base/common/jsonEdit.js';
 import { Edit, FormattingOptions } from '../../../../../base/common/jsonFormatter.js';
 import { deepClone, equals } from '../../../../../base/common/objects.js';
+import { IStringDictionary } from '../../../../../base/common/collections.js';
 import { distinct, equals as arrayEquals } from '../../../../../base/common/arrays.js';
 import { OS, OperatingSystem } from '../../../../../base/common/platform.js';
 import { IConfigurationChange, IConfigurationChangeEvent, IConfigurationData, IConfigurationOverrides, IConfigurationService, IConfigurationUpdateOptions, IConfigurationUpdateOverrides, IConfigurationValue, ConfigurationTarget, isConfigurationOverrides, isConfigurationUpdateOverrides } from '../../../../../platform/configuration/common/configuration.js';
@@ -32,7 +33,7 @@ import { IUriIdentityService } from '../../../../../platform/uriIdentity/common/
 import { IWorkspaceFoldersChangeEvent, IWorkspaceFolder, WorkbenchState, Workspace } from '../../../../../platform/workspace/common/workspace.js';
 import { AgentsWorkspaceContextService } from './agentsWorkspaceContextService.js';
 import { ApplicationConfiguration, DefaultConfiguration, FolderConfiguration, UserConfiguration, WorkspaceConfiguration } from '../configuration.js';
-import { APPLICATION_SCOPES, APPLY_ALL_PROFILES_SETTING, PROFILE_SCOPES, FOLDER_CONFIG_FOLDER_NAME, FOLDER_SETTINGS_PATH, IConfigurationCache, IWorkbenchConfigurationService, RestrictedSettings } from '../../common/configuration.js';
+import { APPLICATION_SCOPES, APPLY_ALL_PROFILES_SETTING, PROFILE_SCOPES, FOLDER_CONFIG_FOLDER_NAME, FOLDER_SETTINGS_PATH, IConfigurationCache, ILayoutSettings, IWorkbenchConfigurationService, RestrictedSettings } from '../../common/configuration.js';
 import { Configuration } from '../../common/configurationModels.js';
 import { ConfigurationEditingError, ConfigurationEditingErrorCode } from '../../common/configurationEditing.js';
 import { IEditorService } from '../../../editor/common/editorService.js';
@@ -49,9 +50,8 @@ import '../configurationService.js';
 export interface IAgentsConfigurationServiceOptions {
 	/**
 	 * Whether the service backs the Agents mode of an editor window
-	 * rather than the Agents window. In that mode the `agentsMode` overrides of a
-	 * setting (its default and whether it is read-only) apply instead of its
-	 * `agentsWindow` overrides, which are ignored.
+	 * rather than the Agents window. In that mode the `agentsWindow` overrides of a
+	 * setting (its default and whether it is read-only) are ignored.
 	 */
 	readonly agentsMode?: boolean;
 
@@ -73,14 +73,8 @@ class AgentsDefaultConfiguration extends DefaultConfiguration {
 	}
 
 	protected override getDefaultValue(_key: string, propertySchema: IRegisteredConfigurationPropertySchema): unknown {
-		if (propertySchema.defaultValueSource !== 'experiments') {
-			if (this.agentsMode) {
-				if (propertySchema.agentsMode?.default !== undefined) {
-					return deepClone(propertySchema.agentsMode.default);
-				}
-			} else if (propertySchema.agentsWindow) {
-				return deepClone(propertySchema.agentsWindow.default);
-			}
+		if (!this.agentsMode && propertySchema.agentsWindow && propertySchema.defaultValueSource !== 'experiments') {
+			return deepClone(propertySchema.agentsWindow.default);
 		}
 		return super.getDefaultValue(_key, propertySchema);
 	}
@@ -282,7 +276,7 @@ export class AgentsConfigurationService extends Disposable implements IWorkbench
 		}
 
 		if (this.readOnlyKeys.has(key)) {
-			throw new Error(this.agentsMode ? `Unable to write ${key} because it is read-only in Agents mode.` : `Unable to write ${key} because it is read-only in the Agents window.`);
+			throw new Error(`Unable to write ${key} because it is read-only in the Agents window.`);
 		}
 
 		if (!targets.length) {
@@ -306,6 +300,10 @@ export class AgentsConfigurationService extends Disposable implements IWorkbench
 	}
 
 	private async writeConfigurationValue(key: string, value: unknown, target: ConfigurationTarget, overrides: IConfigurationUpdateOverrides | undefined, options: IConfigurationUpdateOptions | undefined): Promise<void> {
+		if (target === ConfigurationTarget.LAYOUT) {
+			throw new Error(`Unable to write ${key} to Layout Settings because the Agents window has no named layouts.`);
+		}
+
 		if (!this.instantiationService) {
 			throw new Error('Cannot write configuration because the configuration service is not yet ready to accept writes.');
 		}
@@ -449,6 +447,24 @@ export class AgentsConfigurationService extends Disposable implements IWorkbench
 		return Array.isArray(allProfilesSettings) && allProfilesSettings.includes(key);
 	}
 
+	// The Agents window has no named layouts
+	readonly layoutSettings: ILayoutSettings | undefined = undefined;
+	readonly onDidChangeLayoutSettings: Event<void> = Event.None;
+
+	setLayoutSettings(layout: ILayoutSettings | undefined): void {
+		if (layout) {
+			throw new Error('The Agents window has no named layouts.');
+		}
+	}
+
+	getLayoutConfiguration(): IStringDictionary<unknown> {
+		return {};
+	}
+
+	isActiveLayoutSetting(_key: string): boolean {
+		return false;
+	}
+
 	// #endregion
 
 	/**
@@ -467,11 +483,11 @@ export class AgentsConfigurationService extends Disposable implements IWorkbench
 	}
 
 	/**
-	 * Whether the user cannot change the setting of `schema`: it is read-only in Agents mode
-	 * (`agentsMode.readOnly`) or in the Agents window (`agentsWindow.readOnly`), whichever this backs.
+	 * Whether the user cannot change the setting of `schema`: it is read-only in the Agents window (`agentsWindow.readOnly`).
+	 * Nothing is read-only in Agents mode.
 	 */
 	private isReadOnly(schema: IRegisteredConfigurationPropertySchema | undefined): boolean {
-		return this.agentsMode ? !!schema?.agentsMode?.readOnly : !!schema?.agentsWindow?.readOnly;
+		return !this.agentsMode && !!schema?.agentsWindow?.readOnly;
 	}
 
 	private initReadOnlyKeys(): void {

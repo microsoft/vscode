@@ -9,7 +9,7 @@ import { $, append } from '../../../../base/browser/dom.js';
 import { ActionsOrientation } from '../../../../base/browser/ui/actionbar/actionbar.js';
 import { HoverPosition } from '../../../../base/browser/ui/hover/hoverWidget.js';
 import { mainWindow } from '../../../../base/browser/window.js';
-import { toAction } from '../../../../base/common/actions.js';
+import { ActionRunner, Separator, toAction } from '../../../../base/common/actions.js';
 import { Event } from '../../../../base/common/event.js';
 import { toDisposable } from '../../../../base/common/lifecycle.js';
 import { assertReturnsDefined } from '../../../../base/common/types.js';
@@ -18,14 +18,17 @@ import { mock } from '../../../../base/test/common/mock.js';
 import { timeout } from '../../../../base/common/async.js';
 import { IConfigurationChangeEvent, IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
 import { TestConfigurationService } from '../../../../platform/configuration/test/common/testConfigurationService.js';
-import { IViewDescriptorService, ViewContainerLocation } from '../../../common/views.js';
+import { IViewContainerModel, IViewDescriptor, IViewDescriptorService, ViewContainer, ViewContainerLocation } from '../../../common/views.js';
+import { IComposite } from '../../../common/composite.js';
+import { Composite } from '../../../browser/composite.js';
+import { Registry } from '../../../../platform/registry/common/platform.js';
 import { PanelPart } from '../../../browser/parts/panel/panelPart.js';
 import { CompositeBar } from '../../../browser/parts/compositeBar.js';
 import { CompositeBarAction } from '../../../browser/parts/compositeBarActions.js';
 import { IWorkbenchLayoutService, LayoutSettings, Parts, Position } from '../../../services/layout/browser/layoutService.js';
 import { IActivityService } from '../../../services/activity/common/activity.js';
 import { ActivityService } from '../../../services/activity/browser/activityService.js';
-import { PaneComposite } from '../../../browser/panecomposite.js';
+import { PaneComposite, PaneCompositeDescriptor, PaneCompositeRegistry, Extensions as PaneCompositeExtensions } from '../../../browser/panecomposite.js';
 import { Codicon } from '../../../../base/common/codicons.js';
 import { TestLayoutService, workbenchInstantiationService } from '../workbenchTestServices.js';
 
@@ -71,11 +74,11 @@ class TestViewDescriptorService extends mock<IViewDescriptorService>() {
 		return false;
 	}
 
-	override getDefaultViewContainer(_location: ViewContainerLocation) {
+	override getDefaultViewContainer(_location: ViewContainerLocation): ViewContainer | undefined {
 		return undefined;
 	}
 
-	override getViewContainersByLocation(_location: ViewContainerLocation) {
+	override getViewContainersByLocation(_location: ViewContainerLocation): ViewContainer[] {
 		return [];
 	}
 
@@ -102,6 +105,14 @@ class TestPanelPart extends PanelPart {
 
 	updateTitleForTesting(id: string, title: string): void {
 		this.titleLabel!.updateTitle(id, title);
+	}
+
+	showCompositeForTesting(composite: Composite): void {
+		this.showComposite(composite);
+	}
+
+	hideActiveCompositeForTesting(): void {
+		this.hideActiveComposite();
 	}
 }
 
@@ -313,7 +324,7 @@ suite('Pane composite part layout', () => {
 				outerEdges: { left: true, right: true, top: false, bottom: true },
 			},
 			floatingCompact: {
-				height: 'calc(100% + 0px)',
+				height: '100%',
 				contentDimension: { width: 298.4, height: 198.4 },
 				outerEdges: { left: true, right: true, top: false, bottom: true },
 			},
@@ -323,6 +334,111 @@ suite('Pane composite part layout', () => {
 				outerEdges: { left: false, right: false, top: false, bottom: false },
 			},
 		});
+	});
+
+	test('when the active composite is deregistered, opens a composite the user has not hidden, or hides the part', () => {
+		class TestComposite extends PaneComposite {
+			constructor() { super('test', null!, null!, null!, null!, null!, null!, null!); }
+			override layout(): void { }
+			override setBoundarySashes(): void { }
+			protected override createViewPaneContainer() { return null!; }
+		}
+		class TestDeregisterPanelPart extends TestPanelPart {
+			readonly opened: string[] = [];
+			protected override openComposite(id: string): Composite | undefined {
+				this.opened.push(id);
+				return undefined;
+			}
+			protected override getActiveComposite(): IComposite | undefined {
+				return new class extends mock<IComposite>() { override getId() { return 'test.moved'; } };
+			}
+		}
+		const containers = ['test.default', 'test.other'].map(id => new class extends mock<ViewContainer>() { override readonly id = id; });
+		const viewDescriptorService = new class extends TestViewDescriptorService {
+			override getDefaultViewContainer() { return containers[0]; }
+			override getViewContainersByLocation() { return containers; }
+			override getViewContainerModel() { return new class extends mock<IViewContainerModel>() { override readonly activeViewDescriptors = [new class extends mock<IViewDescriptor>() { }]; }; }
+		};
+		const root = append(mainWindow.document.body, $('.monaco-workbench'));
+		store.add(toDisposable(() => root.remove()));
+		const layoutService = new TestPaneCompositeLayoutService(root);
+		const hiddenParts: Parts[] = [];
+		sinon.stub(layoutService, 'setPartHidden').callsFake(async (hidden, part) => { if (hidden) { hiddenParts.push(part); } });
+		const instantiationService = workbenchInstantiationService(undefined, store);
+		instantiationService.stub(IWorkbenchLayoutService, layoutService);
+		instantiationService.stub(IViewDescriptorService, viewDescriptorService);
+		const part = store.add(instantiationService.createInstance(TestDeregisterPanelPart));
+		const getPinnedViewContainers = sinon.stub(part, 'getPinnedViewContainers');
+		const registry = Registry.as<PaneCompositeRegistry>(PaneCompositeExtensions.Panels);
+		const deregisterActive = (hidden: string[] | undefined) => {
+			getPinnedViewContainers.returns(hidden ? containers.map(c => ({ id: c.id, pinned: !hidden.includes(c.id) })) : []);
+			registry.registerPaneComposite(PaneCompositeDescriptor.create(TestComposite, 'test.moved', 'Moved'));
+			registry.deregisterPaneComposite('test.moved');
+			const result = { opened: [...part.opened], hidden: [...hiddenParts] };
+			part.opened.length = 0;
+			hiddenParts.length = 0;
+			return result;
+		};
+
+		assert.deepStrictEqual({
+			notStored: deregisterActive(undefined),
+			allPinned: deregisterActive([]),
+			defaultHidden: deregisterActive(['test.default']),
+			allHidden: deregisterActive(['test.default', 'test.other']),
+		}, {
+			notStored: { opened: ['test.default'], hidden: [] },
+			allPinned: { opened: ['test.default'], hidden: [] },
+			defaultHidden: { opened: ['test.other'], hidden: [] },
+			allHidden: { opened: [], hidden: [Parts.PANEL_PART] },
+		});
+	});
+
+	test('hides the empty pane message before the shown composite becomes visible and lays out', () => {
+		const root = append(mainWindow.document.body, $('.monaco-workbench'));
+		store.add(toDisposable(() => root.remove()));
+		const container = append(root, $('.part.panel'));
+		const instantiationService = workbenchInstantiationService(undefined, store);
+		instantiationService.stub(IWorkbenchLayoutService, new TestPaneCompositeLayoutService(root));
+		instantiationService.stub(IViewDescriptorService, new TestViewDescriptorService());
+		const part = store.add(instantiationService.createInstance(TestPanelPart));
+		part.create(container);
+		part.layout(300, 200, 0, 0);
+
+		const isEmpty = () => part.element.classList.contains('empty');
+		const events: string[] = [];
+		const actionRunner = store.add(new ActionRunner());
+		const composite = new class extends mock<Composite>() {
+			override getId() { return 'test.composite'; }
+			override getTitle() { return 'Test'; }
+			override create() { }
+			override updateStyles() { }
+			override getActionRunner() { return actionRunner; }
+			override getActions() { return []; }
+			override getSecondaryActions() { return []; }
+			override getMenuIds() { return []; }
+			override getActionsContext() { return undefined; }
+			override setBoundarySashes() { }
+			override setVisible(visible: boolean) {
+				if (visible) {
+					events.push(`setVisible(true) empty=${isEmpty()}`);
+				}
+			}
+			override layout() { events.push(`layout empty=${isEmpty()}`); }
+		};
+
+		events.push(`initial empty=${isEmpty()}`);
+		part.showCompositeForTesting(composite);
+		events.push(`shown empty=${isEmpty()}`);
+		part.hideActiveCompositeForTesting();
+		events.push(`hidden empty=${isEmpty()}`);
+
+		assert.deepStrictEqual(events, [
+			'initial empty=true',
+			'setVisible(true) empty=false',
+			'layout empty=false',
+			'shown empty=false',
+			'hidden empty=true',
+		]);
 	});
 
 	test('the title shows the badge of the only view of the active composite while that view is merged with it, and follows the badge', () => {
@@ -368,5 +484,33 @@ suite('Pane composite part layout', () => {
 			{ badge: 'other', hasBadge: true, aria: 'vscode, Folder Location, other' },
 			{ badge: null, hasBadge: false, aria: null },
 		]);
+	});
+
+	test('the title context menu adds the enabled, non-duplicate context actions of a view merged with its container, preferring the container\'s Reset Location', () => {
+		let merged = true;
+		let containerMoved = false;
+		const action = (id: string, enabled = true) => toAction({ id, label: id, enabled, run: () => { } });
+		const composite: PaneComposite = Object.assign(Object.create(PaneComposite.prototype), {
+			viewPaneContainer: {
+				viewContainer: { id: 'test.container' },
+				isViewMergedWithContainer: () => merged,
+				menuActions: { getContextMenuActions: () => [action('test.view.toggleVisibility'), new Separator(), action('hideSideBar'), ...(containerMoved ? [action('test.container.resetViewContainerLocation')] : [])] },
+				panes: [{ id: 'test.view', menuActions: { getContextMenuActions: () => [action('test.view.removeView', false), action('test.view.resetViewLocation'), new Separator(), action('test.view.toggleVisibility')] } }],
+			}
+		});
+		const ids = () => composite.getContextMenuActions().map(action => action.id);
+
+		const states = { merged: ids(), mergedInMovedContainer: [] as string[], notMerged: [] as string[] };
+		containerMoved = true;
+		states.mergedInMovedContainer = ids();
+		containerMoved = false;
+		merged = false;
+		states.notMerged = ids();
+
+		assert.deepStrictEqual(states, {
+			merged: ['test.view.toggleVisibility', Separator.ID, 'hideSideBar', Separator.ID, 'test.view.resetViewLocation'],
+			mergedInMovedContainer: ['test.view.toggleVisibility', Separator.ID, 'hideSideBar', 'test.container.resetViewContainerLocation'],
+			notMerged: ['test.view.toggleVisibility', Separator.ID, 'hideSideBar'],
+		});
 	});
 });

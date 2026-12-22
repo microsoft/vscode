@@ -6,7 +6,7 @@
 import assert from 'assert';
 import { agentHostConnectionKinds } from '../../../../../../platform/agentHost/test/common/testAgentHostResourceUriMappers.js';
 import * as dom from '../../../../../../base/browser/dom.js';
-import { Emitter, Event } from '../../../../../../base/common/event.js';
+import { Event } from '../../../../../../base/common/event.js';
 import { Disposable, toDisposable } from '../../../../../../base/common/lifecycle.js';
 import { autorun, constObservable, derived, observableValue } from '../../../../../../base/common/observable.js';
 import { isEqual } from '../../../../../../base/common/resources.js';
@@ -15,6 +15,7 @@ import { upcastPartial } from '../../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
 import { CustomizationType, type AgentCustomization } from '../../../../../../platform/agentHost/common/state/protocol/state.js';
 import { agentHostAgentPickerStorageKey, resolveAgentHostAgent } from '../../../../../../platform/agentHost/common/customAgents.js';
+import { getAgentHostAgentPickerState } from '../../../../../../workbench/contrib/sessions/providers/agentHost/browser/agentHostAgentSelection.js';
 import { NullActionViewItemService } from '../../../../../../platform/actions/browser/actionViewItemService.js';
 import { isIMenuItem, MenuId, MenuRegistry } from '../../../../../../platform/actions/common/actions.js';
 import { TestConfigurationService } from '../../../../../../platform/configuration/test/common/testConfigurationService.js';
@@ -61,6 +62,54 @@ suite('agentHostAgentPicker', () => {
 	const alpha: AgentCustomization = { type: CustomizationType.Agent, id: 'agent://a', uri: 'agent://a', name: 'alpha' };
 	const beta: AgentCustomization = { type: CustomizationType.Agent, id: 'agent://b', uri: 'agent://b', name: 'beta', description: 'b desc' };
 	const agents: readonly AgentCustomization[] = [alpha, beta];
+
+	test('intercepts only a bare /agent of a Copilot chat, leaving /agent <name> to the host', async () => {
+		const configuration = new TestConfigurationService();
+		disposables.add(configuration.onDidChangeConfigurationEmitter);
+		const context = disposables.add(new ContextKeyService(configuration));
+		const resource = URI.parse('agent-host-copilotcli:/draft');
+		const mode = observableValue<ReturnType<IChat['mode']['get']>>('agent', undefined);
+		const chat = upcastPartial<IChat>({ resource, mode, harness: 'copilot' });
+		const session = upcastPartial<ITestSessionWithChat>({
+			resource, sessionId: 'draft', providerId: LOCAL_AGENT_HOST_PROVIDER_ID,
+			status: constObservable(SessionStatus.Untitled), activeChat: constObservable(chat),
+		});
+		const provider = upcastPartial<IAgentHostSessionsProvider>({
+			id: LOCAL_AGENT_HOST_PROVIDER_ID,
+			getCustomAgents: () => [], getCustomizations: () => [], onDidChangeCustomAgents: Event.None,
+		});
+		const providers = disposables.add(new SessionsProvidersService(upcastPartial<ILifecycleService>({ willShutdown: false })));
+		disposables.add(providers.registerProvider(provider));
+		const storage = disposables.add(new TestStorageService());
+		const handlers = new ChatSubmitRequestHandlerService();
+		const other = resource.with({ fragment: 'claude-peer' });
+		disposables.add(new AgentHostAgentPickerContribution(
+			new NullActionViewItemService(), focusedSessionHostServiceOf(constObservable(session)), providers,
+			upcastPartial<IChatService>({ getSession: () => undefined }),
+			upcastPartial<IChatWidgetService>({ getWidgetBySessionResource: () => undefined, onDidAddWidget: Event.None, onDidChangeFocusedSession: Event.None }),
+			storage, new NullLogService(), configuration, context,
+			upcastPartial<IChatContextPickService>({ registerChatContextItem: () => Disposable.None }),
+			new TestExperimentTriggerTelemetryService(),
+			upcastPartial<INewSessionComposerService>({ notifyUserAgentSelection: () => { } }),
+			upcastPartial<IWorkbenchEnvironmentService>({ isSessionsWindow: false }), TestProductService, handlers,
+			upcastPartial<ISessionsManagementService>({
+				getSessionForChatResource: resource => isEqual(resource, other)
+					? { session, chat: { ...chat, resource: other, harness: 'claude' } } : undefined
+			}),
+			new TestNotificationService(),
+		));
+
+		const request = { sessionResource: resource, sessionId: session.sessionId, providerId: session.providerId };
+		const named = await handlers.tryHandle({ ...request, input: '/agent alpha' });
+		const nonCopilot = await handlers.tryHandle({ ...request, sessionResource: other, input: '/agent' });
+		// No picker is rendered here, so the bare command is consumed with a warning instead of being sent.
+		const bare = await handlers.tryHandle({ ...request, input: '/agent' });
+		assert.deepStrictEqual({ named: named.outcome, nonCopilot: nonCopilot.outcome, bare: bare.outcome }, {
+			named: ChatSubmitRequestOutcome.Continue,
+			nonCopilot: ChatSubmitRequestOutcome.Continue,
+			bare: ChatSubmitRequestOutcome.Cancelled,
+		});
+	});
 
 	for (const status of [SessionStatus.Untitled, SessionStatus.Completed]) {
 		test(`offers the shared spotlight for an eligible Agents-window composer (${status})`, async () => {
@@ -335,7 +384,6 @@ suite('agentHostAgentPicker', () => {
 				const draft = createSession('draft', undefined, SessionStatus.Untitled);
 				const sessions = new Map([['running', running], ['draft', draft]]);
 				const activeSession = observableValue<ITestSessionWithChat | undefined>('activeSession', running.session);
-				const agentsChanged = disposables.add(new Emitter<void>());
 				let availableAgents: readonly AgentCustomization[] = [beta];
 				const provider = upcastPartial<IAgentHostSessionsProvider>({
 					id: LOCAL_AGENT_HOST_PROVIDER_ID,
@@ -345,7 +393,7 @@ suite('agentHostAgentPicker', () => {
 						? [{ type: CustomizationType.Plugin, id: 'plugin', uri: 'file:///client/plugin', name: 'Plugin', clientId, children: [...availableAgents] }]
 						: [{ type: CustomizationType.Directory, id: 'agents', uri: 'file:///agents', name: 'Agents', contents: CustomizationType.Agent, enabled: true, writable: true, children: [...availableAgents] }],
 					mapAgentHostResource: fromHost,
-					onDidChangeCustomAgents: agentsChanged.event,
+					onDidChangeCustomAgents: Event.None,
 					setAgent: (id, agent) => sessions.get(id)?.mode.set(agent ? { id: agent.uri, kind: 'agent' } : undefined, undefined),
 				});
 				const configuration = new TestConfigurationService({ [AGENTS_PICKER_IN_ATTACH_CONTEXT_MENU_SETTING]: true });
@@ -397,20 +445,17 @@ suite('agentHostAgentPicker', () => {
 				activeSession.set(draft.session, undefined);
 				const beforeDiscovery = snapshot();
 				availableAgents = [alpha, beta];
-				agentsChanged.fire();
-				const afterDiscovery = snapshot();
+				const { agents: pickerAgents, toPickerUri } = getAgentHostAgentPickerState(draft.session.sessionId, provider);
+				const restoreCandidate = resolveAgentHostAgent(pickerAgents, undefined, toPickerUri(rememberedUri))?.uri;
 				const available = (await handlers.tryHandle(request)).outcome;
-				// Selecting the remembered agent on its own is not the user's choice; the user's pick and clear are.
-				const internal = [...userSelections];
 				const selectMode = Reflect.get(contribution, '_selectMode') as (mode: IChatMode, session: ISession | undefined, sessionsProvidersService: ISessionsProvidersService) => void;
 				selectMode.call(contribution, upcastPartial<IChatMode>({ id: beta.uri, name: constObservable('Beta') }), draft.session, providers);
 				selectMode.call(contribution, upcastPartial<IChatMode>({ id: ChatMode.Agent.id }), draft.session, providers);
 
-				assert.deepStrictEqual({ whileMissing, beforeDiscovery, afterDiscovery, internal, userSelections, unavailable, available, warnings }, {
+				assert.deepStrictEqual({ whileMissing, beforeDiscovery, restoreCandidate, userSelections, unavailable, available, warnings }, {
 					whileMissing: { mode: clientAlpha, remembered: rememberedUri },
 					beforeDiscovery: { mode: undefined, remembered: rememberedUri },
-					afterDiscovery: { mode: clientAlpha, remembered: rememberedUri },
-					internal: [],
+					restoreCandidate: clientAlpha,
 					userSelections: [`draft ${beta.uri}`, 'draft default'],
 					unavailable: ChatSubmitRequestOutcome.Cancelled,
 					available: ChatSubmitRequestOutcome.Continue,

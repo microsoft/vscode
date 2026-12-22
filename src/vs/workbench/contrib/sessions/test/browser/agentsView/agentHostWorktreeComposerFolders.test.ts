@@ -12,6 +12,7 @@ import { URI } from '../../../../../../base/common/uri.js';
 import { upcastPartial } from '../../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
 import { TestInstantiationService } from '../../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
+import { IAgentsModeService, NullAgentsModeService } from '../../../../../services/agentsMode/common/agentsMode.js';
 import { IFolderLocation, IWorkspaceFolderLocationService } from '../../../../../../platform/workspace/common/folderLocations.js';
 import { IWorkspace, IWorkspaceContextService, IWorkspaceFolder, IWorkspaceFoldersChangeEvent, WorkbenchState, WorkbenchMode } from '../../../../../../platform/workspace/common/workspace.js';
 import { IConfigurationService } from '../../../../../../platform/configuration/common/configuration.js';
@@ -247,6 +248,7 @@ suite('AgentHostWorktreeComposerFolders', () => {
 		}));
 		instantiationService.stub(IAgentHostWorktreeLocations, worktreeLocations({ '/tmp/wt': '/private/tmp/wt' }));
 		instantiationService.stub(IConfigurationService, new TestConfigurationService({ [ChatConfiguration.EditorWindowEnableWorktree]: true }));
+		instantiationService.stub(IAgentsModeService, new NullAgentsModeService());
 		const contextKeyService = store.add(new MockContextKeyService());
 		contextKeyService.createKey(ChatContextKeys.enabled.key, true);
 		instantiationService.stub(IContextKeyService, contextKeyService);
@@ -278,7 +280,7 @@ suite('AgentHostWorktreeComposerFolders', () => {
 		});
 	});
 
-	test('with worktree support and AI features on, the composers offer the folder\'s locations and follow the folder as it moves, without a chat part', async () => {
+	test('with worktree support and AI features on, also in Agents mode with the setting off, the composers offer the folder\'s locations and follow the folder as it moves, without a chat part', async () => {
 		const onDidChangeWorkspaceFolders = store.add(new Emitter<IWorkspaceFoldersChangeEvent>());
 		let at = '/work/vscode';
 		const configurationService = new TestConfigurationService({ [ChatConfiguration.EditorWindowEnableWorktree]: true });
@@ -306,6 +308,9 @@ suite('AgentHostWorktreeComposerFolders', () => {
 			getLocations: async () => [worktree('/work/vscode.worktrees/a', 'feature-a')],
 		}));
 		instantiationService.stub(IConfigurationService, configurationService);
+		const onDidChangeAgentsMode = store.add(new Emitter<boolean>());
+		const agentsMode = { isActive: false, onDidChange: onDidChangeAgentsMode.event };
+		instantiationService.stub(IAgentsModeService, upcastPartial<IAgentsModeService>(agentsMode));
 		instantiationService.stub(IContextKeyService, contextKeyService);
 		instantiationService.stub(IWorkbenchEnvironmentService, upcastPartial<IWorkbenchEnvironmentService>({ isSessionsWindow: false }));
 		instantiationService.stub(IAgentHostWorktreeLocations, worktreeLocations());
@@ -321,10 +326,15 @@ suite('AgentHostWorktreeComposerFolders', () => {
 		onDidChangeWorkspaceFolders.fire({ added: [], removed: [], changed: [] });
 		configurationService.setUserConfiguration(ChatConfiguration.EditorWindowEnableWorktree, false);
 		configurationService.onDidChangeConfigurationEmitter.fire({ affectsConfiguration: (key: string) => key === ChatConfiguration.EditorWindowEnableWorktree } as never);
+		// Worktree support is always on in Agents mode, with the setting off
+		agentsMode.isActive = true;
+		onDidChangeAgentsMode.fire(true);
+		agentsMode.isActive = false;
+		onDidChangeAgentsMode.fire(false);
 
 		assert.deepStrictEqual({ offered, calls }, {
 			offered: ['/work/vscode', '/work/vscode.worktrees/a'],
-			calls: ['options', 'retarget /work/vscode -> /work/vscode.worktrees/a', 'options cleared'],
+			calls: ['options', 'retarget /work/vscode -> /work/vscode.worktrees/a', 'options cleared', 'options', 'options cleared'],
 		});
 	});
 
@@ -353,6 +363,7 @@ suite('AgentHostWorktreeComposerFolders', () => {
 			getLocations: async () => [],
 		}));
 		instantiationService.stub(IConfigurationService, new TestConfigurationService({ [ChatConfiguration.EditorWindowEnableWorktree]: true }));
+		instantiationService.stub(IAgentsModeService, new NullAgentsModeService());
 		instantiationService.stub(IContextKeyService, contextKeyService);
 		instantiationService.stub(IWorkbenchEnvironmentService, upcastPartial<IWorkbenchEnvironmentService>({ isSessionsWindow: false }));
 		instantiationService.stub(IAgentHostWorktreeLocations, worktreeLocations());

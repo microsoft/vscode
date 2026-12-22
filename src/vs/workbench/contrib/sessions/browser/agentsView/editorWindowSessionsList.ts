@@ -22,7 +22,7 @@ import { SessionsGrouping } from '../views/sessionsListCommon.js';
 import { registerSessionsListActions, registerSessionsListReadStateMenus, SessionsArchiveActionsContribution } from '../views/sessionsListActions.js';
 import { EditorWindowSessionsContext, EditorWindowSessionsViewOffersInboxContext, ISessionsViewGroupings, ISessionsViewGroupingStorageKeys, ISessionsViewLocator, ISessionsViewOptions, SessionsView, SessionsViewGroupingState } from '../views/sessionsView.js';
 
-/** The editor window's Sessions view groups only by time or environment, by time until one is chosen. */
+/** The editor window's Sessions view groups by time or environment, by time until one is chosen. */
 export const EDITOR_WINDOW_SESSIONS_GROUPINGS: ISessionsViewGroupings = { offered: [SessionsGrouping.Date, SessionsGrouping.Environment], default: SessionsGrouping.Date };
 
 /**
@@ -37,6 +37,15 @@ export const AGENTS_MODE_SESSIONS_GROUPINGS: ISessionsViewGroupings = {
 
 /** The Chat view's sessions list also offers Inbox, while the Inbox setting is on, by time until a grouping is chosen. */
 export const CHAT_VIEW_SESSIONS_GROUPINGS: ISessionsViewGroupings = { offered: [...EDITOR_WINDOW_SESSIONS_GROUPINGS.offered, SessionsGrouping.Inbox], default: SessionsGrouping.Date };
+
+/**
+ * While the Chat view's sessions list shows every session outside the Agents mode, with workspaces and Chat enabled, it also
+ * groups by workspace, still by time until a grouping is chosen.
+ */
+export const CHAT_VIEW_ALL_SESSIONS_GROUPINGS: ISessionsViewGroupings = {
+	offered: [SessionsGrouping.Date, SessionsGrouping.Environment, SessionsGrouping.Workspace, SessionsGrouping.Inbox],
+	default: SessionsGrouping.Date,
+};
 
 /** In Agents mode, the Chat view's sessions list offers Inbox besides {@link AGENTS_MODE_SESSIONS_GROUPINGS}. */
 export const CHAT_VIEW_AGENTS_MODE_SESSIONS_GROUPINGS: ISessionsViewGroupings = { offered: [...AGENTS_MODE_SESSIONS_GROUPINGS.offered, SessionsGrouping.Inbox], default: AGENTS_MODE_SESSIONS_GROUPINGS.default };
@@ -80,13 +89,13 @@ export type EditorWindowSessionsHeader = 'title' | 'section';
 
 /**
  * The options of the Sessions view in an editor window, wherever it shows: the actions of its header in its title or in its
- * section header (`header`), without the customizations, listing the sessions of the window's folders only while it has some (`scoped`), and grouped as
+ * section header (`header`), without the navigation rows above the sessions header, listing the sessions of the window's folders only while it has some (`scoped`), and grouped as
  * `groupings` says, such as {@link CHAT_VIEW_SESSIONS_GROUPINGS}, with the "Chats" section also under time grouping. With `inbox`,
  * as the Chat view's sessions list, whose `groupings` then offer Inbox too, it remembers its grouping apart from the Agents window
  * ({@link ChatViewSessionsGroupingState}) and keeps replies and approvals in the current chat.
  */
 export function createEditorWindowSessionsViewOptions(options: IViewletViewOptions, scoped: IObservable<boolean>, groupings: IObservable<ISessionsViewGroupings>, header: EditorWindowSessionsHeader = 'title', inbox = false): IViewletViewOptions & ISessionsViewOptions {
-	const view: IViewletViewOptions & ISessionsViewOptions = { ...options, headerInTitle: header === 'title', showCustomizations: false, scoped, groupings, quickChatsInTimeGrouping: true };
+	const view: IViewletViewOptions & ISessionsViewOptions = { ...options, headerInTitle: header === 'title', showNavigation: false, scoped, groupings, quickChatsInTimeGrouping: true };
 	return inbox ? { ...view, groupingState: new SyncDescriptor(ChatViewSessionsGroupingState), inboxAutoAdvance: false, leaveInboxWithoutChat: true } : view;
 }
 

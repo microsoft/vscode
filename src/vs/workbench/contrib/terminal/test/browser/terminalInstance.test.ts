@@ -268,6 +268,16 @@ suite('Workbench - TerminalInstance', () => {
 			deepStrictEqual({ result, icon: instance.icon }, { result: undefined, icon: Codicon.rocket });
 		});
 
+		test('reset color does not resurrect a restored terminal tint', async () => {
+			const instance = await createTerminalInstance();
+			instance.shellLaunchConfig.attachPersistentProcess = {
+				id: 1, pid: 1, title: 'Build', titleSource: TitleEventSource.Api, cwd: '/test',
+				shellIntegrationNonce: '', color: 'terminal.ansiRed',
+			};
+			await instance.changeColor(undefined, true);
+			deepStrictEqual(instance.color, undefined);
+		});
+
 		for (const reset of [true, false]) {
 			test(`terminal color picker uses neutral selection and supports ${reset ? 'reset' : 'cancellation'}`, async () => {
 				const instantiationService = createTerminalInstantiationService();
@@ -450,6 +460,18 @@ suite('Workbench - TerminalInstance', () => {
 				createProcessCount: 0
 			});
 			instance.dispose();
+		});
+
+		test('reusing a task terminal after a failed exit reports the next exit', async () => {
+			const instance = await createTerminalInstance(undefined, undefined, { type: 'Task' });
+			const exits: unknown[] = [];
+			store.add(instance.onExit(e => exits.push(e)));
+			const exitProcess = (code: number) => (instance as unknown as Record<string, (code: number) => Promise<void>>)['_onProcessExit'](code);
+			await exitProcess(1);
+			await instance.reuseTerminal({ type: 'Task' });
+			await exitProcess(2);
+
+			deepStrictEqual({ exits, isDisposed: instance.isDisposed }, { exits: [1, 2], isDisposed: false });
 		});
 
 		test('should not create a process when workspace trust is denied', async () => {
@@ -648,7 +670,7 @@ suite('Workbench - TerminalInstance', () => {
 				const terminalInstanceService = store.add(new TestTerminalInstanceService());
 				const instantiationService = createTerminalInstantiationService(terminalInstanceService);
 				const sandbox = createSandbox();
-				const clock = sandbox.useFakeTimers();
+				const clock = sandbox.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
 				const instance = store.add(instantiationService.createInstance(TerminalInstance, terminalShellTypeContextKey, {}));
 				try {
 					if (waitForXterm) {
@@ -664,7 +686,7 @@ suite('Workbench - TerminalInstance', () => {
 					const pendingTimers = clock.countTimers();
 					const openBarrierSpy = sandbox.spy(AutoOpenBarrier.prototype, 'open');
 					clock.restore();
-					sandbox.useFakeTimers();
+					sandbox.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
 					// Advance the old queue while a subsequent test's clock is installed.
 					await clock.tickAsync(1000);
 

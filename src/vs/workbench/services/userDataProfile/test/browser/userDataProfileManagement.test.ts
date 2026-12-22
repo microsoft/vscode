@@ -5,11 +5,13 @@
 
 import assert from 'assert';
 import { Event } from '../../../../../base/common/event.js';
+import { extUri } from '../../../../../base/common/resources.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { TestInstantiationService } from '../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
+import { IUriIdentityService } from '../../../../../platform/uriIdentity/common/uriIdentity.js';
 import { IUserDataProfile, IUserDataProfilesService, toUserDataProfile } from '../../../../../platform/userDataProfile/common/userDataProfile.js';
-import { IAnyWorkspaceIdentifier, IWorkspaceContextService, Workspace } from '../../../../../platform/workspace/common/workspace.js';
+import { IAnyWorkspaceIdentifier, IWorkspaceContextService, toWorkspaceFolder, Workspace } from '../../../../../platform/workspace/common/workspace.js';
 import { IWorkbenchEnvironmentService } from '../../../environment/common/environmentService.js';
 import { IExtensionService } from '../../../extensions/common/extensions.js';
 import { UserDataProfileManagementService } from '../../browser/userDataProfileManagement.js';
@@ -20,10 +22,11 @@ suite('UserDataProfileManagementService', () => {
 
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
 
-	const agentsWorkspaceFile = URI.file('/user/agent-sessions.code-workspace');
 	const projectWorkspaceFile = URI.file('/user/project.code-workspace');
+	const sessionFolder = URI.file('/work/session');
 
-	async function switchProfile(agentsModeActive: boolean, otherProfileWorkspaces?: URI[]): Promise<{ associated: IAnyWorkspaceIdentifier[]; current: string }> {
+	/** Switches the profile of a window on its project workspace file, in Agents mode showing the folder of a session if `agentsMode`. */
+	async function switchProfile(agentsMode: boolean, otherProfileWorkspaces?: URI[]): Promise<{ associated: IAnyWorkspaceIdentifier[]; current: string }> {
 		const instantiationService = disposables.add(new TestInstantiationService());
 		const defaultProfile = toUserDataProfile('default', 'Default', URI.file('/profiles/default'), URI.file('/cache'));
 		const otherProfile: IUserDataProfile = { ...toUserDataProfile('other', 'Other', URI.file('/profiles/other'), URI.file('/cache')), workspaces: otherProfileWorkspaces };
@@ -40,13 +43,16 @@ suite('UserDataProfileManagementService', () => {
 			onDidChangeCurrentProfile: Event.None,
 			updateCurrentProfile: async (profile: IUserDataProfile) => { current = profile; },
 		});
-		// In Agents mode the editor window's workspace carries the Agents window's workspace file
-		const workspace = new Workspace('window-id', [], false, agentsModeActive ? agentsWorkspaceFile : projectWorkspaceFile, () => false);
+		// In Agents mode the window shows the session's folder under its own workspace id
+		const workspace = agentsMode
+			? new Workspace('window-id', [toWorkspaceFolder(sessionFolder)], false, null, () => false, undefined, sessionFolder)
+			: new Workspace('window-id', [], false, projectWorkspaceFile, () => false);
 		instantiationService.stub(IWorkspaceContextService, {
 			getWorkspace: () => workspace,
 		});
-		instantiationService.stub(IAgentsModeService, { isActive: agentsModeActive });
-		instantiationService.stub(IWorkbenchEnvironmentService, { remoteAuthority: undefined, agentSessionsWorkspace: agentsWorkspaceFile });
+		instantiationService.stub(IAgentsModeService, { getWindowWorkspace: () => agentsMode ? { id: 'window-id', configPath: projectWorkspaceFile } : undefined });
+		instantiationService.stub(IWorkbenchEnvironmentService, { remoteAuthority: undefined });
+		instantiationService.stub(IUriIdentityService, { extUri });
 		instantiationService.stub(IExtensionService, {
 			stopExtensionHosts: async () => true,
 			startExtensionHosts: async () => { },
@@ -57,18 +63,14 @@ suite('UserDataProfileManagementService', () => {
 		return { associated, current: current.id };
 	}
 
-	test('switches an Agents mode window like the empty window it was opened as', async () => {
-		assert.deepStrictEqual(await switchProfile(true), { associated: [{ id: 'window-id' }], current: 'other' });
-	});
-
-	test('switches an Agents mode window to a profile associated with the Agents window\'s workspace file', async () => {
-		assert.deepStrictEqual(await switchProfile(true, [agentsWorkspaceFile]), { associated: [{ id: 'window-id' }], current: 'other' });
-	});
-
 	test('associates a workspace window with its workspace file', async () => {
 		assert.deepStrictEqual(await switchProfile(false), {
 			associated: [{ id: 'window-id', configPath: projectWorkspaceFile }],
 			current: 'default'
 		});
+	});
+
+	test('in Agents mode associates the profile with the window\'s own workspace, not the session\'s folder it shows', async () => {
+		assert.deepStrictEqual(await switchProfile(true, [sessionFolder]), await switchProfile(false, [sessionFolder]));
 	});
 });

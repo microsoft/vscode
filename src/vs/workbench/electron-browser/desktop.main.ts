@@ -13,9 +13,10 @@ import { domContentLoaded } from '../../base/browser/dom.js';
 import { onUnexpectedError } from '../../base/common/errors.js';
 import { URI } from '../../base/common/uri.js';
 import { WorkspaceService } from '../services/configuration/browser/configurationService.js';
-import { AgentsModeWorkspaceService } from '../services/configuration/browser/agents/agentsModeWorkspaceService.js';
+import { ChatAIDisabledSettingId } from '../../platform/chat/common/chatSettings.js';
+import { AGENT_FIRST_ENABLED_SETTING, supportsAgentsMode } from '../services/agentsMode/common/agentsModeEnablement.js';
 import { AgentsModeService } from '../services/agentsMode/browser/agentsModeService.js';
-import { IAgentsModeService, NullAgentsModeService } from '../services/agentsMode/common/agentsMode.js';
+import { AGENTS_MODE_WORKSPACE_SCHEME, IAgentsModeService, NullAgentsModeService } from '../services/agentsMode/common/agentsMode.js';
 import '../services/configuration/electron-browser/agentsModeConfiguration.js';
 import { INativeWorkbenchEnvironmentService, NativeWorkbenchEnvironmentService } from '../services/environment/electron-browser/environmentService.js';
 import { ServiceCollection } from '../../platform/instantiation/common/serviceCollection.js';
@@ -312,7 +313,7 @@ export class DesktopMain extends Disposable {
 		// Create services that require resolving in parallel
 		const workspace = this.resolveWorkspaceIdentifier(environmentService);
 		const [{ configurationService, agentsModeService }, storageService] = await Promise.all([
-			this.createWorkspaceService(workspace, environmentService, productService, userDataProfileService, userDataProfilesService, fileService, remoteAgentService, uriIdentityService, logService, policyService).then(services => {
+			this.createWorkspaceService(workspace, environmentService, userDataProfileService, userDataProfilesService, fileService, remoteAgentService, uriIdentityService, logService, policyService).then(services => {
 
 				// Workspace
 				serviceCollection.set(IWorkspaceContextService, services.configurationService);
@@ -320,8 +321,8 @@ export class DesktopMain extends Disposable {
 				// Configuration
 				serviceCollection.set(IWorkbenchConfigurationService, services.configurationService);
 
-				// Agents mode: switches the workspace and configuration service, so it is created with it
-				serviceCollection.set(IAgentsModeService, services.agentsModeService);
+				// Agents mode: shows the workspaces of sessions in the window through the workspace service, so it is created with it
+				serviceCollection.set(IAgentsModeService, services.agentsModeService ?? new NullAgentsModeService());
 
 				return services;
 			}),
@@ -343,8 +344,8 @@ export class DesktopMain extends Disposable {
 			})
 		]);
 
-		// Agents mode: restore the window's mode, which main remembers, before trust is evaluated
-		if (this.configuration.agentsMode) {
+		// Agents mode: the setting decides it for every window unless AI features are disabled, entered before trust is evaluated
+		if (agentsModeService && configurationService.getValue(AGENT_FIRST_ENABLED_SETTING) === true && configurationService.getValue(ChatAIDisabledSettingId) !== true) {
 			await agentsModeService.setActive(true);
 		}
 
@@ -355,8 +356,17 @@ export class DesktopMain extends Disposable {
 		const workspaceTrustEnablementService = new WorkspaceTrustEnablementService(configurationService, environmentService);
 		serviceCollection.set(IWorkspaceTrustEnablementService, workspaceTrustEnablementService);
 
-		const workspaceTrustManagementService = new WorkspaceTrustManagementService(configurationService, remoteAuthorityResolverService, storageService, uriIdentityService, environmentService, configurationService, workspaceTrustEnablementService, fileService, canonicalUriService, logService, agentsModeService);
+		const workspaceTrustManagementService = new WorkspaceTrustManagementService(configurationService, remoteAuthorityResolverService, storageService, uriIdentityService, environmentService, configurationService, workspaceTrustEnablementService, fileService, canonicalUriService, logService);
 		serviceCollection.set(IWorkspaceTrustManagementService, workspaceTrustManagementService);
+
+		// Agents mode applies the trust of a workspace before it shows it
+		agentsModeService?.setTrustResolver(async uris => {
+			if (!uris.length) {
+				return workspaceTrustManagementService.isEmptyWorkspaceTrusted();
+			}
+			const trustInfos = await Promise.all(uris.map(uri => workspaceTrustManagementService.getUriTrustInfo(uri)));
+			return trustInfos.every(trustInfo => trustInfo.trusted);
+		});
 
 		// Update workspace trust so that configuration is updated accordingly
 		configurationService.updateWorkspaceTrust(workspaceTrustManagementService.isWorkspaceTrusted());
@@ -406,7 +416,6 @@ export class DesktopMain extends Disposable {
 	private async createWorkspaceService(
 		workspace: IAnyWorkspaceIdentifier,
 		environmentService: INativeWorkbenchEnvironmentService,
-		productService: IProductService,
 		userDataProfileService: IUserDataProfileService,
 		userDataProfilesService: IUserDataProfilesService,
 		fileService: FileService,
@@ -414,8 +423,8 @@ export class DesktopMain extends Disposable {
 		uriIdentityService: IUriIdentityService,
 		logService: ILogService,
 		policyService: IPolicyService
-	): Promise<{ configurationService: WorkspaceService | AgentsModeWorkspaceService; agentsModeService: IAgentsModeService }> {
-		const configurationCache = new ConfigurationCache([Schemas.file, Schemas.vscodeUserData] /* Cache all non native resources */, environmentService, fileService);
+	): Promise<{ configurationService: WorkspaceService; agentsModeService: AgentsModeService | undefined }> {
+		const configurationCache = new ConfigurationCache([Schemas.file, Schemas.vscodeUserData, AGENTS_MODE_WORKSPACE_SCHEME] /* Cache all non native resources */, environmentService, fileService);
 		const workspaceService = new WorkspaceService({ remoteAuthority: environmentService.remoteAuthority, configurationCache }, environmentService, userDataProfileService, userDataProfilesService, fileService, remoteAgentService, uriIdentityService, logService, policyService);
 
 		try {
@@ -424,13 +433,12 @@ export class DesktopMain extends Disposable {
 			onUnexpectedError(error);
 		}
 
-		// Local editor windows can switch in place into Agents mode, when the user opted in
-		if (AgentsModeWorkspaceService.supportsAgentsMode(productService, environmentService, workspaceService, !!this.configuration.backupPath)) {
-			const agentsModeWorkspaceService = this._register(new AgentsModeWorkspaceService(workspaceService, { userDataProfileService, userDataProfilesService, uriIdentityService, fileService, policyService, logService, configurationCache, environmentService }));
-			return { configurationService: agentsModeWorkspaceService, agentsModeService: new AgentsModeService(agentsModeWorkspaceService, URI.revive(this.configuration.agentsModeScope)) };
-		}
+		// Local editor windows can switch in place into Agents mode
+		const agentsModeService = supportsAgentsMode(environmentService, !!this.configuration.backupPath)
+			? this._register(new AgentsModeService(workspaceService, fileService, uriIdentityService, environmentService, logService))
+			: undefined;
 
-		return { configurationService: workspaceService, agentsModeService: new NullAgentsModeService() };
+		return { configurationService: workspaceService, agentsModeService };
 	}
 
 	private async createStorageService(workspace: IAnyWorkspaceIdentifier, environmentService: INativeWorkbenchEnvironmentService, userDataProfileService: IUserDataProfileService, userDataProfilesService: IUserDataProfilesService, mainProcessService: IMainProcessService): Promise<NativeWorkbenchStorageService> {

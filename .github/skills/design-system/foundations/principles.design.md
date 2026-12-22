@@ -1,9 +1,6 @@
 ---
 title: "Design principles"
 kind: "foundation"
-isDraft: true
-order: 1
-presentation: "guidance"
 ---
 
 # Design principles
@@ -23,7 +20,6 @@ Sources: [Colors](colors.design.md), [Elevation](elevation.design.md), [Accessib
 
 These values name qualities that are easy to lose in a dense, long-lived tool. They can conflict; make the tradeoff deliberate rather than treating any one value as an absolute.
 
-<a id="principles-practice"></a>
 ## Principles
 
 ### Calm
@@ -76,7 +72,7 @@ Use shared roles and behavior for equivalent choices. A difference in purpose or
 
 > **Ask:** What does this change help the user recognize, understand, or do?
 
-Keep a flourish only when it guides, confirms, or orients. Make it bounded and interruptible, preserve access to the task, and keep the result understandable without motion. See [motion](motion.design.md).
+Keep a flourish only when it guides, confirms, or orients. Make it bounded and interruptible, preserve access to the task, and keep the result understandable without motion. See [motion](motion.design.md) and [brand expression](brand-expression.design.md).
 
 An invitation isn't an interruption. A preview shouldn't open just because the pointer crosses a busy route to another control, or cover a picker the user has already opened. Judge automatic reveals by whether they respect intent; keep explicit click and keyboard activation dependable, even when there is nothing to preview. See [accessibility](accessibility.design.md) for keyboard and reduced-motion obligations.
 
