@@ -34,6 +34,7 @@ import { ModelRouterFormChangedContext } from '../../../browser/chatManagement/m
 import { describeDecisionForTuning, quoteDecisionMessage } from '../../../browser/chatManagement/modelRouterDecisionActions.js';
 import type { IModelRouterDecisionTarget } from '../../../browser/chatManagement/modelRoutersEditorInput.js';
 import { getModelRouterTuningModel, isModelRouterListed } from '../../../browser/chatManagement/modelRoutersViewModel.js';
+import { IModelRouterIconService } from '../../../browser/agentSessions/agentHost/modelRouterIconService.js';
 import { ModelRoutersWidget } from '../../../browser/chatManagement/modelRoutersWidget.js';
 import { ILanguageModelChatMetadata, ILanguageModelsService } from '../../../common/languageModels.js';
 
@@ -117,6 +118,10 @@ suite('ModelRoutersWidget', () => {
 			override getLanguageModelIds() { return hasListedModels ? [...models.keys(), ...laterModels.keys()].filter(key => !unlisted.has(key)) : []; }
 			override lookupLanguageModel(id: string) { return models.get(id) ?? laterModels.get(id); }
 		}());
+		instantiationService.stub(IModelRouterIconService, new class extends mock<IModelRouterIconService>() {
+			override getIcon() { return undefined; }
+			override setIcon() { }
+		});
 		instantiationService.stub(ITextFileService, new class extends mock<ITextFileService>() {
 			override isDirty() { return hasUnsavedChanges; }
 		}());
