@@ -152,6 +152,12 @@ suite('ChatSteerWithMessageAction', () => {
 				}),
 			}),
 		}));
+		// Sent-request edits are routed through the submit command, which carries the queue option.
+		instantiationService.stub(ICommandService, upcastPartial<ICommandService>({
+			executeCommand: async (_command: string, ...args: unknown[]) => {
+				queue = (args[0] as { acceptInputOptions?: IChatAcceptInputOptions } | undefined)?.acceptInputOptions?.queue;
+			},
+		}));
 
 		instantiationService.invokeFunction(accessor => action.run(accessor));
 		return queue;
