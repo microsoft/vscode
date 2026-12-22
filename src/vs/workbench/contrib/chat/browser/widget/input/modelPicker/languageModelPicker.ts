@@ -170,7 +170,7 @@ interface IPickerContextDerivations {
 /**
  * The list of language models to choose from, in a popup beside an anchor: a tab for each provider,
  * with Auto leading Copilot's, search across them, and a details page for each model's settings.
- * The caller owns what opens it: the chat input's model chip, or a form's {@link LanguageModelSelectBox}.
+ * The caller owns what opens it, such as the chat input's model chip.
  */
 export class LanguageModelPicker extends Disposable {
 
