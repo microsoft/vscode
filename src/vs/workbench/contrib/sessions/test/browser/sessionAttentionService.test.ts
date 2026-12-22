@@ -18,7 +18,7 @@ import { upcastPartial } from '../../../../../base/test/common/mock.js';
 import { runWithFakedTimers } from '../../../../../base/test/common/timeTravelScheduler.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { InMemoryStorageService, StorageScope } from '../../../../../platform/storage/common/storage.js';
-import { IChatModelReference, IChatPlanReview, IChatService, IChatToolInvocation } from '../../../chat/common/chatService/chatService.js';
+import { ElicitationState, IChatElicitationRequest, IChatModelReference, IChatPlanReview, IChatService, IChatToolInvocation } from '../../../chat/common/chatService/chatService.js';
 import { IChatSessionsService } from '../../../chat/common/chatSessionsService.js';
 import { ChatAgentLocation } from '../../../chat/common/constants.js';
 import { ChatResponseModelChangeReason, IChatChangeEvent, IChatModel, IChatRequestModel, IChatResponseModel } from '../../../chat/common/model/chatModel.js';
@@ -603,6 +603,30 @@ suite('SessionAttentionService', () => {
 		assert.deepStrictEqual({ withoutModel, newest, oldest, remaining, withoutPrompt }, { withoutModel: 100, newest: 20, oldest: 10, remaining: 20, withoutPrompt: 150 });
 	});
 
+	test('exposes the waiting start of a pending elicitation whose kind has no notification key', () => {
+		const session = createSession('input', SessionStatus.NeedsInput);
+		const fixture = createFixture([session]);
+		const first = session.chats.get()[0];
+		const second = upcastPartial<IChat>({ resource: URI.parse('test:///chat/second'), status: observableValue('second.status', SessionStatus.NeedsInput) });
+		(session.chats as ISettableObservable<readonly IChat[]>).set([first, second], undefined);
+		store.add(fixture.service.acquireSessionAttention());
+		const attention = () => {
+			const result = fixture.service.sessionAttention.get().get('input')!;
+			return [result.notificationIds, result.needsInputSince];
+		};
+		fixture.chat.setRequests(first.resource, [pendingRequest('elicitation', [elicitation()], 10)]);
+		const eliciting = attention();
+		fixture.chat.setRequests(second.resource, [pendingRequest('question', [question('q')], 20)]);
+		const withQuestion = attention();
+		fixture.chat.setRequests(first.resource, []);
+		const questionOnly = attention();
+		assert.deepStrictEqual({ eliciting, withQuestion, questionOnly }, {
+			eliciting: [['input:needsInput:100'], 10],
+			withQuestion: [['input:needsInput:qc:question:q'], 10],
+			questionOnly: [['input:needsInput:qc:question:q'], 20],
+		});
+	});
+
 	test('PR attention tracks CI, drafts, Copilot review identities, merging and new completions', () => {
 		const session = createSession('pr', SessionStatus.Completed, 100, [{ number: 42 }]);
 		const fixture = createFixture([session]);
@@ -797,6 +821,13 @@ function reviewThread(login: string): IGitHubPullRequestReviewThread {
 
 function question(resolveId: string): Extract<IChatResponseModel['response']['value'][number], { kind: 'questionCarousel' }> {
 	return { kind: 'questionCarousel', resolveId, allowSkip: true, questions: [{ id: 'q', type: 'text', title: 'Question', required: true }], isUsed: false };
+}
+
+function elicitation(): IChatElicitationRequest {
+	return upcastPartial<IChatElicitationRequest>({
+		kind: 'elicitation2',
+		state: observableValue('elicitation.state', ElicitationState.Pending),
+	});
 }
 
 function pendingRequest(requestId: string, parts: IChatResponseModel['response']['value'], startedWaitingAt = 10, onDidChange: IChatResponseModel['onDidChange'] = Event.None): IChatRequestModel {
