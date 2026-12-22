@@ -10,6 +10,15 @@ import { Emitter, Event } from '../../../common/event.js';
 import { assertType } from '../../../common/types.js';
 
 /**
+ * Electron clones the entire backing store, not just the view. Sending Node's buffer pool
+ * for every small message can exhaust the renderer's file descriptors on Linux (#352058).
+ */
+export function toMessagePortData(message: VSBuffer): Uint8Array {
+	const data = message.buffer;
+	return data.byteLength === data.buffer.byteLength ? data : new Uint8Array(data);
+}
+
+/**
  * The MessagePort `Protocol` leverages MessagePortMain style IPC communication
  * for the implementation of the `IMessagePassingProtocol`.
  */
@@ -29,7 +38,7 @@ class Protocol implements IMessagePassingProtocol {
 	}
 
 	send(message: VSBuffer): void {
-		this.port.postMessage(message.buffer);
+		this.port.postMessage(toMessagePortData(message));
 	}
 
 	disconnect(): void {
