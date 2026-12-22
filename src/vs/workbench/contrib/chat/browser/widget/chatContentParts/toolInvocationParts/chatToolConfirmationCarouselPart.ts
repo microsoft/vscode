@@ -16,10 +16,12 @@ import { autorun } from '../../../../../../../base/common/observable.js';
 import { hasKey } from '../../../../../../../base/common/types.js';
 import { generateUuid } from '../../../../../../../base/common/uuid.js';
 import { localize } from '../../../../../../../nls.js';
+import { IHoverService } from '../../../../../../../platform/hover/browser/hover.js';
 import { defaultButtonStyles } from '../../../../../../../platform/theme/browser/defaultStyles.js';
-import { CHAT_CARD_HEADER_ACTIONS_CLASS, CHAT_CARD_LARGE_CLASS, chatCardButtonStyles } from '../../chatCard.js';
+import { CHAT_CARD_HEADER_ACTIONS_CLASS, CHAT_CARD_HEADER_CLASS, CHAT_CARD_LARGE_CLASS, CHAT_CARD_TITLE_CLASS, chatCardButtonStyles, createChatCardPager, createChatCardTitleIcon, IChatCardPager } from '../../chatCard.js';
 import { IChatToolInvocation, ToolConfirmKind } from '../../../../common/chatService/chatService.js';
-import type { ChatQuestionCarouselPart } from '../chatQuestionCarouselPart.js';
+import { IChatConfirmationButtonsHost } from '../chatContentParts.js';
+import type { ChatQuestionCarouselPart, IChatQuestionRequestNavigation } from '../chatQuestionCarouselPart.js';
 import { ChatToolInvocationPart } from './chatToolInvocationPart.js';
 import '../media/chatToolConfirmationCarousel.css';
 
@@ -29,7 +31,8 @@ const COLLAPSED_CODE_BLOCK_MAX_HEIGHT = 150;
 const MIN_CAROUSEL_MAX_HEIGHT = 80;
 const EXPANDABLE_CONTENT_SELECTOR = '.interactive-result-editor, .chat-markdown-part.rendered-markdown';
 
-export type ToolInvocationPartFactory = (tool: IChatToolInvocation) => ChatToolInvocationPart;
+/** Creates the part for a pending tool; a part that renders its confirmation shows the buttons through `buttonsHost`. */
+export type ToolInvocationPartFactory = (tool: IChatToolInvocation, buttonsHost?: IChatConfirmationButtonsHost) => ChatToolInvocationPart;
 
 export type RevealSubagentCallback = (subAgentInvocationId: string) => void;
 
@@ -42,6 +45,9 @@ interface ICarouselToolItem {
 	readonly revealSubagent?: RevealSubagentCallback;
 	readonly revealSubagentLabel?: string;
 	readonly toolPartFactory: ToolInvocationPartFactory;
+	readonly buttonsHost: IChatConfirmationButtonsHost;
+	/** The confirmation buttons, primary first, shown in the card footer while the tool is active. */
+	buttons: readonly HTMLElement[];
 	ownsToolPart: boolean;
 	toolPart?: ChatToolInvocationPart;
 }
@@ -52,12 +58,18 @@ function isToolItem(item: CarouselItem): item is ICarouselToolItem {
 	return hasKey(item, { tool: true });
 }
 
+/** A question card takes one step per question, a tool one. */
+function getStepCount(item: CarouselItem): number {
+	return isToolItem(item) ? 1 : item.stepCount;
+}
+
 /** Pages through pending requests without combining the answers or approval scopes of different requests. */
 export class ChatToolConfirmationCarouselPart extends Disposable {
 	readonly domNode = dom.$('.chat-input-request-carousel');
 	private readonly toolCard: HTMLElement;
-	private readonly toolActions: HTMLElement;
-	private readonly navigation: HTMLElement;
+	private readonly footer: HTMLElement;
+	private readonly footerActions: HTMLElement;
+	private readonly pager: IChatCardPager;
 
 	private readonly _onDidEmpty = this._register(new Emitter<boolean>());
 	readonly onDidEmpty = this._onDidEmpty.event;
@@ -71,7 +83,6 @@ export class ChatToolConfirmationCarouselPart extends Disposable {
 	private readonly collapsedTitle: HTMLElement;
 	private readonly agentLabel: HTMLButtonElement;
 	private readonly contentContainer: HTMLElement;
-	private readonly stepIndicator: HTMLElement;
 	private readonly allowAllButton: Button;
 	private readonly expandContentButton: Button;
 	private readonly dismissButton: Button;
@@ -83,47 +94,58 @@ export class ChatToolConfirmationCarouselPart extends Disposable {
 	private maxHeight: number | undefined;
 
 	constructor(
-		private readonly toolPartFactory?: ToolInvocationPartFactory,
-		initialTools: IChatToolInvocation[] = [],
+		private readonly toolPartFactory: ToolInvocationPartFactory | undefined,
+		initialTools: IChatToolInvocation[],
+		@IHoverService hoverService: IHoverService,
 	) {
 		super();
 
 		const elements = dom.h(`.chat-tool-confirmation-carousel.${CHAT_CARD_LARGE_CLASS}@root`, [
-			dom.h('.chat-tool-carousel-overlay@overlay', [
-				dom.h('.chat-tool-carousel-title-group@titleGroup', [
+			dom.h(`.chat-tool-carousel-overlay.${CHAT_CARD_HEADER_CLASS}@overlay`, [
+				dom.h(`.chat-tool-carousel-title-group.${CHAT_CARD_TITLE_CLASS}@titleGroup`, [
 					dom.h('span.chat-tool-carousel-collapsed-title@collapsedTitle'),
 					dom.h('button.chat-tool-carousel-agent-label@agentLabel'),
 				]),
-				dom.h(`.chat-tool-carousel-overlay-actions.${CHAT_CARD_HEADER_ACTIONS_CLASS}@overlayActions`, [
-					dom.h(`.chat-request-navigation.${CHAT_CARD_HEADER_ACTIONS_CLASS}@navigation`, [
-						dom.h('.chat-tool-carousel-step-indicator@stepIndicator'),
-						dom.h('.chat-tool-carousel-nav-arrows@navArrows'),
-					]),
-				]),
+				dom.h(`.chat-tool-carousel-overlay-actions.${CHAT_CARD_HEADER_ACTIONS_CLASS}@overlayActions`),
 			]),
 			dom.h('.chat-tool-carousel-content@content'),
+			dom.h('.chat-tool-carousel-footer.chat-card-footer@footer', [
+				dom.h('.chat-tool-carousel-footer-actions.chat-card-footer-actions@footerActions'),
+			]),
 		]);
+		elements.overlay.prepend(createChatCardTitleIcon('permission'));
 
 		this.toolCard = elements.root;
 		this.toolCard.tabIndex = -1;
 		this.toolCard.setAttribute('role', 'group');
-		this.toolCard.setAttribute('aria-label', localize('toolConfirmationCarousel', "Tool confirmation carousel"));
-		this.toolActions = elements.overlayActions;
-		this.navigation = elements.navigation;
-		this.navigation.setAttribute('role', 'navigation');
-		this.navigation.setAttribute('aria-label', localize('requestNavigation', "Pending requests"));
+		this.toolCard.setAttribute('aria-label', localize('pendingPermissionRequest', "Pending permission request"));
 		this.collapsedTitle = elements.collapsedTitle;
 		this.agentLabel = elements.agentLabel;
 		this.contentContainer = elements.content;
 		this.contentContainer.id = generateUuid();
-		this.stepIndicator = elements.stepIndicator;
-		this.stepIndicator.setAttribute('role', 'status');
+		this.footer = elements.footer;
+		this.footerActions = elements.footerActions;
 		this.activeContentDisposables = this._register(new DisposableStore());
 		this.updateContentExpansionStateScheduler = this._register(new dom.AnimationFrameScheduler(this.domNode, () => this.updateContentExpansionState()));
 		this.contentResizeObserver = this._register(new dom.DisposableResizeObserver('ChatToolConfirmationCarouselPart.contentExpansion', () => this.updateContentExpansionStateScheduler.schedule()));
 		this._register(this.contentResizeObserver.observe(this.contentContainer));
 
-		this.allowAllButton = this._register(new Button(elements.overlayActions, { ...defaultButtonStyles, small: true }));
+		this.pager = createChatCardPager(this._store, this.footer, hoverService, {
+			ariaLabel: localize('requestNavigation', "Pending requests"),
+			previousLabel: localize('previousRequest', "Previous Request"),
+			nextLabel: localize('nextRequest', "Next Request"),
+		});
+		this.footer.prepend(this.pager.domNode);
+		this.pager.domNode.classList.add('chat-request-navigation');
+		this.pager.label.classList.add('chat-tool-carousel-step-indicator');
+		this.pager.label.setAttribute('role', 'status');
+		for (const button of [this.pager.previousButton, this.pager.nextButton]) {
+			button.element.classList.add('chat-tool-carousel-nav-arrow');
+		}
+		this._register(this.pager.previousButton.onDidClick(() => this.navigateRelative(-1)));
+		this._register(this.pager.nextButton.onDidClick(() => this.navigateRelative(1)));
+
+		this.allowAllButton = this._register(new Button(this.footerActions, { ...defaultButtonStyles, secondary: true, small: true }));
 		this.allowAllButton.element.classList.add('chat-tool-carousel-allow-all-button');
 		this.allowAllButton.label = localize('allowAll', "Allow All");
 		this._register(this.allowAllButton.onDidClick(() => this.allowAll()));
@@ -139,17 +161,6 @@ export class ChatToolConfirmationCarouselPart extends Disposable {
 		this.dismissButton.element.classList.add('chat-card-icon-button', 'chat-tool-carousel-dismiss-button');
 		this.dismissButton.label = `$(${Codicon.closeSmall.id})`;
 		this._register(this.dismissButton.onDidClick(() => this.skip()));
-
-		for (const { icon, label, delta } of [
-			{ icon: Codicon.chevronLeft, label: localize('previousRequest', "Previous Request"), delta: -1 },
-			{ icon: Codicon.chevronRight, label: localize('nextRequest', "Next Request"), delta: 1 },
-		]) {
-			const button = this._register(new Button(elements.navArrows, { ...chatCardButtonStyles, secondary: true, supportIcons: true }));
-			button.element.classList.add('chat-card-icon-button', 'chat-card-icon-button-strong', 'chat-tool-carousel-nav-arrow');
-			button.label = `$(${icon.id})`;
-			button.element.setAttribute('aria-label', label);
-			this._register(button.onDidClick(() => this.navigateRelative(delta)));
-		}
 
 		this._register(dom.addDisposableListener(this.agentLabel, 'click', e => {
 			e.preventDefault();
@@ -245,6 +256,8 @@ export class ChatToolConfirmationCarouselPart extends Disposable {
 			revealSubagent,
 			revealSubagentLabel,
 			toolPartFactory,
+			buttonsHost: { showButtons: buttons => this.showToolButtons(item, buttons) },
+			buttons: [],
 			ownsToolPart: !toolPart,
 			toolPart,
 		};
@@ -374,31 +387,81 @@ export class ChatToolConfirmationCarouselPart extends Disposable {
 		}
 	}
 
-	private setActiveIndex(index: number): void {
-		const focusedNavigation = dom.isAncestorOfActiveElement(this.navigation) ? dom.getActiveElement(this.navigation.ownerDocument) : undefined;
+	/**
+	 * @param enteredFrom Paging forward into a question card starts at its first question, paging back
+	 * at its last, so the pager reads as one sequence of steps.
+	 */
+	private setActiveIndex(index: number, enteredFrom?: -1 | 1): void {
+		const pagerFocus = this.getFocusedPagerDirection();
 		this.activeQuestion?.setRequestNavigation(undefined);
 		this.activeIndex = index;
 		this.updateUI();
 		this.renderActiveContent();
+		if (enteredFrom) {
+			this.activeQuestion?.showQuestion(enteredFrom > 0 ? 'first' : 'last');
+		}
 		this._onDidChangeActiveSubagent.fire(this.activeSubAgentInvocationId);
-		if (this.items.length > 1 && dom.isHTMLElement(focusedNavigation)) {
-			focusedNavigation.focus();
+		if (pagerFocus) {
+			this.focusPager(pagerFocus);
 		}
 	}
 
-	private navigateRelative(delta: number): void {
-		if (this.items.length <= 1) {
+	/** Pages to the neighboring request, wrapping around at either end. */
+	private navigateRelative(delta: -1 | 1): void {
+		if (this.items.length < 2) {
 			return;
 		}
-		const newIndex = (this.activeIndex + delta + this.items.length) % this.items.length;
-		this.setActiveIndex(newIndex);
+		this.setActiveIndex((this.activeIndex + delta + this.items.length) % this.items.length, delta);
+	}
+
+	/** Moves one step: through the questions of an active question card, otherwise to the neighboring request. */
+	private step(delta: -1 | 1): void {
+		const question = this.activeQuestion;
+		if (question) {
+			question.step(delta);
+		} else {
+			this.navigateRelative(delta);
+		}
+	}
+
+	private get stepCount(): number {
+		return this.items.reduce((count, item) => count + getStepCount(item), 0);
+	}
+
+	private getStepsBefore(index: number): number {
+		return this.items.slice(0, index).reduce((count, item) => count + getStepCount(item), 0);
+	}
+
+	/** The direction of the pager button that has focus, so it keeps focus as the card changes underneath it. */
+	private getFocusedPagerDirection(): -1 | 1 | undefined {
+		const focused = dom.getActiveElement();
+		const pager = dom.isHTMLElement(focused) && this.domNode.contains(focused) ? focused.closest('.chat-card-pager') : null;
+		if (!pager || !dom.isHTMLElement(focused)) {
+			return undefined;
+		}
+		return pager.firstElementChild === focused ? -1 : 1;
+	}
+
+	private focusPager(delta: -1 | 1): void {
+		const question = this.activeQuestion;
+		if (question) {
+			question.focusPager(delta);
+			return;
+		}
+		const button = delta < 0 ? this.pager.previousButton : this.pager.nextButton;
+		if (button.enabled) {
+			button.focus();
+		} else {
+			this.toolCard.focus();
+		}
 	}
 
 	private onKeydown(e: KeyboardEvent): void {
-		if (this.items.length < 2 || !dom.isHTMLElement(e.target)) {
+		if (this.stepCount < 2 || !dom.isHTMLElement(e.target)) {
 			return;
 		}
-		if (this.activeQuestion && e.target !== this.activeQuestion.domNode && !this.navigation.contains(e.target)) {
+		const inPager = !!e.target.closest('.chat-card-pager');
+		if (this.activeQuestion && e.target !== this.activeQuestion.domNode && !inPager) {
 			return;
 		}
 
@@ -407,24 +470,23 @@ export class ChatToolConfirmationCarouselPart extends Disposable {
 		}
 
 		const event = new StandardKeyboardEvent(e);
-		const focusContentAfterNavigation = !this.navigation.contains(e.target);
 		let didNavigate = false;
 
 		switch (event.keyCode) {
 			case KeyCode.LeftArrow:
-				this.navigateRelative(-1);
+				this.step(-1);
 				didNavigate = true;
 				break;
 			case KeyCode.RightArrow:
-				this.navigateRelative(1);
+				this.step(1);
 				didNavigate = true;
 				break;
 			case KeyCode.Home:
-				this.setActiveIndex(0);
+				this.setActiveIndex(0, 1);
 				didNavigate = true;
 				break;
 			case KeyCode.End:
-				this.setActiveIndex(this.items.length - 1);
+				this.setActiveIndex(this.items.length - 1, -1);
 				didNavigate = true;
 				break;
 		}
@@ -436,7 +498,7 @@ export class ChatToolConfirmationCarouselPart extends Disposable {
 		e.preventDefault();
 		e.stopPropagation();
 
-		if (focusContentAfterNavigation) {
+		if (!inPager) {
 			this.focusActiveContent();
 		}
 	}
@@ -454,14 +516,19 @@ export class ChatToolConfirmationCarouselPart extends Disposable {
 	}
 
 	private updateUI(): void {
-		const multi = this.items.length > 1;
-		this.stepIndicator.textContent = `${this.activeIndex + 1}/${this.items.length}`;
-		dom.setVisibility(multi, this.navigation);
+		const question = this.activeQuestion;
+		if (question) {
+			question.setRequestNavigation(this.createQuestionNavigation(question));
+			return;
+		}
 
 		const item = this.activeTool;
 		if (!item) {
 			return;
 		}
+
+		const canPage = this.items.length > 1;
+		this.pager.update(this.getStepsBefore(this.activeIndex), this.stepCount, canPage, canPage);
 
 		this.collapsedTitle.textContent = this.getToolTitle(item) ?? '';
 		dom.setVisibility(!!this.collapsedTitle.textContent, this.collapsedTitle);
@@ -479,12 +546,56 @@ export class ChatToolConfirmationCarouselPart extends Disposable {
 			dom.hide(this.agentLabel);
 		}
 
-		dom.setVisibility(this.canConfirmAll, this.allowAllButton.element);
 		dom.setVisibility(this.canExpandContent, this.expandContentButton.element);
 		const dismissLabel = this.canConfirmAll ? localize('skipAll', "Skip All") : localize('skip', "Skip");
 		this.dismissButton.element.setAttribute('aria-label', dismissLabel);
 		this.dismissButton.setTitle(dismissLabel);
 		this.updateExpandContentButton();
+		this.renderFooterActions();
+	}
+
+	private createQuestionNavigation(question: ChatQuestionCarouselPart): IChatQuestionRequestNavigation {
+		const stepsBefore = this.getStepsBefore(this.activeIndex);
+		return {
+			stepsBefore,
+			stepsAfter: this.stepCount - stepsBefore - question.stepCount,
+			hasOtherRequests: this.items.length > 1,
+			previousRequest: () => this.navigateRelative(-1),
+			nextRequest: () => this.navigateRelative(1),
+		};
+	}
+
+	private showToolButtons(item: ICarouselToolItem, buttons: readonly HTMLElement[]): IDisposable {
+		item.buttons = buttons;
+		if (this.activeTool === item) {
+			this.renderFooterActions();
+		}
+		return toDisposable(() => {
+			if (item.buttons !== buttons) {
+				return;
+			}
+			item.buttons = [];
+			for (const button of buttons) {
+				button.remove();
+			}
+			if (this.activeTool === item) {
+				this.renderFooterActions();
+			}
+		});
+	}
+
+	/** Lays out the footer actions by prominence, the primary action last: Skip, Allow All, then Allow. */
+	private renderFooterActions(): void {
+		const [primary, ...others] = this.activeTool?.buttons ?? [];
+		const actions = [...others];
+		if (this.canConfirmAll) {
+			actions.push(this.allowAllButton.element);
+		}
+		if (primary) {
+			actions.push(primary);
+		}
+		dom.reset(this.footerActions, ...actions);
+		dom.setVisibility(actions.length > 0 || this.items.length > 1, this.footer);
 	}
 
 	private renderActiveContent(): void {
@@ -495,7 +606,6 @@ export class ChatToolConfirmationCarouselPart extends Disposable {
 
 		const question = this.activeQuestion;
 		if (question) {
-			question.setRequestNavigation(this.navigation);
 			dom.reset(this.domNode, question.domNode);
 			return;
 		}
@@ -507,12 +617,11 @@ export class ChatToolConfirmationCarouselPart extends Disposable {
 		}
 
 		if (this.toolCard.parentElement !== this.domNode) {
-			this.toolActions.prepend(this.navigation);
 			dom.reset(this.domNode, this.toolCard);
 		}
 
 		if (!item.toolPart) {
-			item.toolPart = item.toolPartFactory(item.tool);
+			item.toolPart = item.toolPartFactory(item.tool, item.buttonsHost);
 			if (item.ownsToolPart) {
 				item.disposables.add(item.toolPart);
 			}

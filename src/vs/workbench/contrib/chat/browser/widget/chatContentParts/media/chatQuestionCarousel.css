@@ -116,7 +116,8 @@
 		}
 	}
 
-	.chat-question-footer-row {
+	/* Collapsed, the footer keeps only the pager, in the place it has when expanded. */
+	.chat-question-footer-right {
 		display: none;
 	}
 }
@@ -349,38 +350,8 @@
 	}
 }
 
-/* footer with back button, step indicator, and the primary action */
+/* footer layout comes from .chat-card-footer in widget/media/chatCard.css */
 .interactive-session .chat-question-carousel-container .chat-question-footer-row {
-	display: flex;
-	justify-content: space-between;
-	align-items: center;
-	padding: 4px 8px;
-	border-top: 1px solid var(--vscode-chat-requestBorder);
-	flex-shrink: 0;
-
-	.chat-question-footer-left {
-		display: flex;
-		align-items: center;
-		gap: 8px;
-	}
-
-	.chat-question-footer-right {
-		display: flex;
-		align-items: center;
-		gap: 8px;
-	}
-
-	.chat-question-nav-arrows {
-		display: flex;
-		align-items: center;
-		gap: 4px;
-	}
-
-	.chat-question-step-indicator {
-		font-size: var(--vscode-chat-font-size-body-s);
-		color: var(--vscode-descriptionForeground);
-	}
-
 	/* compact round arrow-only state: as wide as the small button is tall */
 	.monaco-button.chat-question-submit-button-icon-only {
 		width: 22px;

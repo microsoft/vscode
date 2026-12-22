@@ -25,6 +25,7 @@ import { IConfigurationService } from '../../../../../../../platform/configurati
 import { ICommandService } from '../../../../../../../platform/commands/common/commands.js';
 import { IWorkbenchEnvironmentService } from '../../../../../../services/environment/common/environmentService.js';
 import { TestConfigurationService } from '../../../../../../../platform/configuration/test/common/testConfigurationService.js';
+import { NullHoverService } from '../../../../../../../platform/hover/test/browser/nullHoverService.js';
 import { workbenchInstantiationService } from '../../../../../../test/browser/workbenchTestServices.js';
 import { IChatMarkdownAnchorService } from '../../../../browser/widget/chatContentParts/chatMarkdownAnchorService.js';
 import { IChatContentPartRenderContext, InlineTextModelCollection } from '../../../../browser/widget/chatContentParts/chatContentParts.js';
@@ -303,7 +304,7 @@ suite('ChatToolProgressSubPart', () => {
 		const active: Array<string | undefined> = [];
 		const carousel = disposables.add(new ChatToolConfirmationCarouselPart(() => {
 			throw new Error('External tool parts should be reused');
-		}, []));
+		}, [], NullHoverService));
 		disposables.add(carousel.onDidChangeActiveSubagent(id => active.push(id)));
 		carousel.addToolInvocation(createPendingInvocation('first'), 'subagent-one', 'Inspect auth flow', id => revealed.push(id), 'Open Inspect auth flow Chat', createExternalPart());
 		carousel.addToolInvocation(createPendingInvocation('second'), 'subagent-two', 'Review current branch', id => revealed.push(id), 'Open Review current branch Chat', createExternalPart());

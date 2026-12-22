@@ -47,18 +47,18 @@ export function findModifiedFileConfirmationEntry(modifiedFiles: readonly Modifi
 	return modifiedFiles.find(file => isEqual(URI.revive(file.uri), resource));
 }
 
-/** Returns the summary shown above pending file changes. */
+/** Returns the summary shown above file changes that wait for approval, so it describes them as not yet made. */
 export function getModifiedFilesSummaryLabel(modifiedFiles: readonly ModifiedFileConfirmationEntry[]): string {
 	const allFilesCreated = modifiedFiles.length > 0 && modifiedFiles.every(isCreatedFile);
 	if (allFilesCreated) {
 		return modifiedFiles.length === 1
-			? localize('oneFileCreated', '1 file created')
-			: localize('manyFilesCreated', '{0} files created', modifiedFiles.length);
+			? localize('oneFileToCreate', '1 file to create')
+			: localize('manyFilesToCreate', '{0} files to create', modifiedFiles.length);
 	}
 
 	return modifiedFiles.length === 1
-		? localize('oneFileChanged', '1 file changed')
-		: localize('manyFilesChanged', '{0} files changed', modifiedFiles.length);
+		? localize('oneFileToChange', '1 file to change')
+		: localize('manyFilesToChange', '{0} files to change', modifiedFiles.length);
 }
 
 /** Creates the editor input used to preview a pending file change. */

@@ -112,6 +112,18 @@ export function registerChatContentKeyboardScrolling(scrollable: DomScrollableEl
 	);
 }
 
+/**
+ * Takes over where a confirmation shows its buttons, so a card hosting it can lay them out together
+ * with its own actions.
+ */
+export interface IChatConfirmationButtonsHost {
+	/**
+	 * Shows the confirmation's buttons, the primary action first. Disposing the result removes them
+	 * again.
+	 */
+	showButtons(buttons: readonly HTMLElement[]): IDisposable;
+}
+
 export interface IChatContentPartRenderContext {
 	readonly element: IChatRequestViewModel | IChatResponseViewModel;
 	readonly readOnly?: boolean;
@@ -140,6 +152,8 @@ export interface IChatContentPartRenderContext {
 	 * transcript row, so it renders the confirmation that transcript copies defer to it.
 	 */
 	readonly inToolConfirmationCarousel?: boolean;
+	/** Shows the confirmation's buttons in the footer of the card hosting the part, instead of inside the part. */
+	readonly confirmationButtonsHost?: IChatConfirmationButtonsHost;
 	/** The image batch owns previews and animation; this part only renders tool details. */
 	readonly inImageGenerationBatch?: boolean;
 	readonly editorPool: EditorPool;

@@ -137,6 +137,7 @@ import { ChatTreeContentPart, TreePool } from './chatContentParts/chatTreeConten
 import { ChatWorkspaceEditContentPart } from './chatContentParts/chatWorkspaceEditContentPart.js';
 import { ChatExternalEditContentPart } from './chatContentParts/chatExternalEditContentPart.js';
 import { ChatToolInvocationPart } from './chatContentParts/toolInvocationParts/chatToolInvocationPart.js';
+import type { ToolInvocationPartFactory } from './chatContentParts/toolInvocationParts/chatToolConfirmationCarouselPart.js';
 import { ChatImageGenerationBatchPart } from './chatContentParts/chatImageGenerationBatchPart.js';
 import { ChatInlineAttachmentRenderer, ChatMarkdownDecorationsRenderer } from './chatContentParts/chatMarkdownDecorationsRenderer.js';
 import { ChatInputSessionLinkDetector, linkSessionMentions } from './input/editor/chatInputSessionLinkProvider.js';
@@ -3198,10 +3199,10 @@ export class ChatListItemRenderer extends Disposable implements ITreeRenderer<Ch
 	 * they must not carry persistent-progress presentation such as the gutter icon, and they render
 	 * the confirmation that the transcript copy defers to them.
 	 */
-	private createCarouselToolPartFactory(context: IChatContentPartRenderContext, codeBlockStartIndex: number): (tool: IChatToolInvocation) => ChatToolInvocationPart {
+	private createCarouselToolPartFactory(context: IChatContentPartRenderContext, codeBlockStartIndex: number): ToolInvocationPartFactory {
 		const carouselContext: IChatContentPartRenderContext = { ...context, suppressProgressShimmer: undefined, inToolConfirmationCarousel: true };
-		return tool => this.instantiationService.createInstance(
-			ChatToolInvocationPart, tool, carouselContext,
+		return (tool, confirmationButtonsHost) => this.instantiationService.createInstance(
+			ChatToolInvocationPart, tool, { ...carouselContext, confirmationButtonsHost },
 			this.chatContentMarkdownRenderer, this._contentReferencesListPool,
 			this._toolEditorPool, () => this._currentLayoutWidth.get(),
 			this._announcedToolProgressKeys,

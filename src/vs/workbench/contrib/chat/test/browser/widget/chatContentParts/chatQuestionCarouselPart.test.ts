@@ -755,7 +755,7 @@ suite('ChatQuestionCarouselPart', () => {
 			assert.ok(collapseButton, 'collapse button should be rendered even when skip is disabled');
 		});
 
-		test('renders collapse button to the right of close button', () => {
+		test('renders the close button last in the header', () => {
 			const carousel = createMockCarousel([
 				{ id: 'q1', type: 'text', title: 'Question 1' },
 				{ id: 'q2', type: 'text', title: 'Question 2' }
@@ -772,9 +772,8 @@ suite('ChatQuestionCarouselPart', () => {
 			const closeIndex = actionButtons.findIndex(button => button.classList.contains('chat-question-close'));
 			const collapseIndex = actionButtons.findIndex(button => button.classList.contains('chat-question-collapse-toggle'));
 
-			assert.ok(closeIndex >= 0, 'close button should exist');
 			assert.ok(collapseIndex >= 0, 'collapse button should exist');
-			assert.ok(collapseIndex > closeIndex, 'collapse button should be positioned to the right of close button');
+			assert.strictEqual(closeIndex, actionButtons.length - 1, 'close button should come last, as on every pending request card');
 		});
 
 		test('toggles collapsed state and updates aria-expanded', () => {
@@ -2879,6 +2878,61 @@ suite('ChatQuestionCarouselPart', () => {
 
 			// Should not submit because q2 is required but empty
 			assert.strictEqual(submittedAnswers, null, 'Should not submit when required field is empty');
+		});
+
+		test('pages through the questions and the requests around them as one sequence', () => {
+			const carousel = createMockCarousel([
+				{ id: 'q1', type: 'text', title: 'Required', required: true },
+				{ id: 'q2', type: 'text', title: 'Optional' },
+			]);
+			createWidget(carousel);
+			const requests: string[] = [];
+			widget.setRequestNavigation({
+				stepsBefore: 1,
+				stepsAfter: 2,
+				hasOtherRequests: true,
+				previousRequest: () => requests.push('previous'),
+				nextRequest: () => requests.push('next'),
+			});
+			const prev = widget.domNode.querySelector<HTMLElement>('.chat-question-nav-prev')!;
+			const next = widget.domNode.querySelector<HTMLElement>('.chat-question-nav-next')!;
+			const state = () => ({
+				step: widget.domNode.querySelector('.chat-question-step-indicator')?.textContent,
+				canGoBack: !prev.classList.contains('disabled'),
+				canGoOn: !next.classList.contains('disabled'),
+			});
+
+			// An unanswered required question holds the pager within the questions.
+			const unansweredRequired = state();
+			prev.click();
+			setAnswer('Ada');
+			const answered = state();
+			next.click();
+			// Past the last question the pager moves on to the next request, whatever is still unanswered.
+			const lastQuestion = state();
+			next.click();
+
+			assert.deepStrictEqual({ unansweredRequired, answered, lastQuestion, requests }, {
+				unansweredRequired: { step: '2/5', canGoBack: true, canGoOn: false },
+				answered: { step: '2/5', canGoBack: true, canGoOn: true },
+				lastQuestion: { step: '3/5', canGoBack: true, canGoOn: true },
+				requests: ['previous', 'next'],
+			});
+		});
+
+		test('keeps the pager when collapsed', () => {
+			createWidget(createMockCarousel([
+				{ id: 'q1', type: 'text', title: 'First' },
+				{ id: 'q2', type: 'text', title: 'Second' },
+			]));
+			widget.domNode.querySelector<HTMLElement>('.chat-question-collapse-toggle')!.click();
+			const footer = widget.domNode.querySelector<HTMLElement>('.chat-question-footer-row')!;
+
+			assert.deepStrictEqual({
+				collapsed: widget.domNode.classList.contains('chat-question-carousel-collapsed'),
+				footerShown: footer.style.display !== 'none',
+				step: footer.querySelector('.chat-question-step-indicator')?.textContent,
+			}, { collapsed: true, footerShown: true, step: '1/2' });
 		});
 	});
 

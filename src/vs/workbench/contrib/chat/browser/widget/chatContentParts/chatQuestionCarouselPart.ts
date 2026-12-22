@@ -48,7 +48,7 @@ import { ChatCollapsibleContentPart } from './chatCollapsibleContentPart.js';
 import { ChatContentMarkdownRenderer } from '../chatContentMarkdownRenderer.js';
 import { wrapTablesWithScrollable } from './chatMarkdownTableScrolling.js';
 import { getCompactCodicon } from '../../chatIcons.js';
-import { CHAT_CARD_HEADER_ACTIONS_CLASS, CHAT_CARD_HEADER_CLASS, CHAT_CARD_LARGE_CLASS, CHAT_CARD_TITLE_CLASS, createChatCardIconButton } from '../chatCard.js';
+import { CHAT_CARD_HEADER_ACTIONS_CLASS, CHAT_CARD_HEADER_CLASS, CHAT_CARD_LARGE_CLASS, CHAT_CARD_TITLE_CLASS, createChatCardIconButton, createChatCardPager, createChatCardTitleIcon, IChatCardPager } from '../chatCard.js';
 import { ChatCardListbox } from '../chatCardListbox.js';
 import { ChatQuestionAnswerEditor } from './chatQuestionAnswerEditor.js';
 import './media/chatQuestionCarousel.css';
@@ -68,6 +68,21 @@ const ANSWERS_REVEAL_CONTEXT = 32;
  */
 function escapeLeadingMarkdownBlockSyntax(value: string): string {
 	return value.replace(/^(?<prefix>\s*\d*)(?<marker>[.)\-+*#>])(?=\s)/, '$<prefix>\\$<marker>');
+}
+
+/**
+ * Lets a question card page on to the other pending requests, so the card's pager counts the
+ * questions and the requests around them as one sequence.
+ */
+export interface IChatQuestionRequestNavigation {
+	/** Steps taken by the pending requests before this card. */
+	readonly stepsBefore: number;
+	/** Steps taken by the pending requests after this card. */
+	readonly stepsAfter: number;
+	/** Whether paging past this card's first or last question reaches another request; request paging wraps around. */
+	readonly hasOtherRequests: boolean;
+	previousRequest(): void;
+	nextRequest(): void;
 }
 
 export interface IChatQuestionCarouselOptions {
@@ -167,10 +182,10 @@ export class ChatQuestionCarouselPart extends Disposable implements IChatContent
 
 	private _questionContainer: HTMLElement | undefined;
 	private _headerActionsContainer: HTMLElement | undefined;
-	private _requestNavigation: HTMLElement | undefined;
+	private _requestNavigation: IChatQuestionRequestNavigation | undefined;
 	private _closeButtonContainer: HTMLElement | undefined;
 	private _footerRow: HTMLElement | undefined;
-	private _stepIndicator: HTMLElement | undefined;
+	private _pager: IChatCardPager | undefined;
 	private _primaryButton: Button | undefined;
 	private _primaryState: 'nav' | 'action' | undefined;
 	private _primaryAnimations: Animation[] = [];
@@ -180,8 +195,6 @@ export class ChatQuestionCarouselPart extends Disposable implements IChatContent
 	private _answersContainer: HTMLElement | undefined;
 	/** Focuses the current question's answer control; set by the input renderers. */
 	private _focusAnswer: (() => void) | undefined;
-	private _prevButton: Button | undefined;
-	private _nextButton: Button | undefined;
 	private _skipAllButton: Button | undefined;
 
 	private _isSkipped = false;
@@ -544,6 +557,7 @@ export class ChatQuestionCarouselPart extends Disposable implements IChatContent
 			this._collapseButton.setTitle(buttonTitle);
 		}
 
+		this.updateFooterState();
 		this.updateMaximizePresentation();
 	}
 
@@ -689,9 +703,6 @@ export class ChatQuestionCarouselPart extends Disposable implements IChatContent
 		titleRow.appendChild(title);
 
 		const actions = this._headerActionsContainer = dom.$(`.chat-question-header-actions.${CHAT_CARD_HEADER_ACTIONS_CLASS}`);
-		if (this._requestNavigation) {
-			actions.appendChild(this._requestNavigation);
-		}
 		const closeButton = createChatCardIconButton(acknowledgementStore, actions, this._hoverService, {
 			icon: Codicon.closeSmall,
 			ariaLabel: acknowledgement.dismissLabel,
@@ -706,6 +717,10 @@ export class ChatQuestionCarouselPart extends Disposable implements IChatContent
 			const renderedDescription = acknowledgementStore.add(this._markdownRenderer.render(acknowledgement.description));
 			description.appendChild(renderedDescription.element);
 		}
+		// Another pending request may follow the acknowledged form; keep the pager to reach it.
+		this._footerRow = dom.append(this.domNode, dom.$('.chat-question-footer-row.chat-card-footer'));
+		this.renderPager(this._footerRow, acknowledgementStore);
+		this.updateFooterState();
 		this.domNode.setAttribute('aria-label', acknowledgement.message);
 		this._accessibilityService.status(acknowledgement.message);
 		closeButton.focus();
@@ -737,8 +752,7 @@ export class ChatQuestionCarouselPart extends Disposable implements IChatContent
 		this._focusAnswer = undefined;
 
 		// Clear references to disposed elements
-		this._prevButton = undefined;
-		this._nextButton = undefined;
+		this._pager = undefined;
 		this._primaryButton = undefined;
 		this._primaryState = undefined;
 		this._skipAllButton = undefined;
@@ -751,7 +765,6 @@ export class ChatQuestionCarouselPart extends Disposable implements IChatContent
 		this._bodyScrollable = undefined;
 		this._answersContainer = undefined;
 		this._footerRow = undefined;
-		this._stepIndicator = undefined;
 	}
 
 	/**
@@ -907,11 +920,100 @@ export class ChatQuestionCarouselPart extends Disposable implements IChatContent
 		return dom.isAncestorOfActiveElement(this.domNode);
 	}
 
-	setRequestNavigation(navigation: HTMLElement | undefined): void {
+	/** Connects the pager to the pending requests around this card, or disconnects it. */
+	setRequestNavigation(navigation: IChatQuestionRequestNavigation | undefined): void {
 		this._requestNavigation = navigation;
-		if (navigation) {
-			this._headerActionsContainer?.prepend(navigation);
+		this.updateFooterState();
+	}
+
+	/** The steps this card takes in a pager shared with other requests: one per question, or one once settled. */
+	get stepCount(): number {
+		return this._isSkipped ? 1 : this.carousel.questions.length;
+	}
+
+	/** Shows the first or last question, for paging into this card from the request before or after it. */
+	showQuestion(position: 'first' | 'last'): void {
+		const index = position === 'first' ? 0 : this.carousel.questions.length - 1;
+		if (this._isSkipped || index === this._currentIndex) {
+			return;
 		}
+		this._currentIndex = index;
+		this.persistDraftState();
+		this.renderCurrentQuestion(true);
+	}
+
+	/** Moves one step through the questions, continuing to the neighboring request at either end. */
+	step(delta: -1 | 1): boolean {
+		if (delta < 0 ? !this.canGoToPreviousStep() : !this.canGoToNextStep()) {
+			return false;
+		}
+		if (delta < 0) {
+			this.goToPreviousStep();
+		} else {
+			this.goToNextStep();
+		}
+		return true;
+	}
+
+	/** Focuses the pager button for the given direction, or the card when that button is unavailable. */
+	focusPager(delta: -1 | 1): void {
+		const button = delta < 0 ? this._pager?.previousButton : this._pager?.nextButton;
+		if (button?.enabled) {
+			button.focus();
+		} else {
+			this.domNode.focus();
+		}
+	}
+
+	private isOnFirstQuestion(): boolean {
+		return this._isSkipped || this._currentIndex === 0;
+	}
+
+	private isOnLastQuestion(): boolean {
+		return this._isSkipped || this._currentIndex === this.carousel.questions.length - 1;
+	}
+
+	private canGoToPreviousStep(): boolean {
+		return !this.isOnFirstQuestion() || !!this._requestNavigation?.hasOtherRequests;
+	}
+
+	/** Within the questions, an unanswered required question holds the pager; moving on to another request never is. */
+	private canGoToNextStep(): boolean {
+		if (this.isOnLastQuestion()) {
+			return !!this._requestNavigation?.hasOtherRequests;
+		}
+		const question = this.carousel.questions[this._currentIndex];
+		const answer = this._answers.get(question?.id);
+		const hasAnswer = answer !== undefined && answer !== '';
+		return (!question?.required || hasAnswer) && !this._currentValidationError;
+	}
+
+	private goToPreviousStep(): void {
+		if (this.isOnFirstQuestion()) {
+			this.leaveForRequest(navigation => navigation.previousRequest());
+		} else {
+			this.navigate(-1);
+		}
+	}
+
+	private goToNextStep(): void {
+		if (this.isOnLastQuestion()) {
+			this.leaveForRequest(navigation => navigation.nextRequest());
+		} else {
+			this.navigate(1);
+		}
+	}
+
+	private leaveForRequest(go: (navigation: IChatQuestionRequestNavigation) => void): void {
+		const navigation = this._requestNavigation;
+		if (!navigation) {
+			return;
+		}
+		if (!this._isSkipped) {
+			this.saveCurrentAnswer();
+			this.markCurrentAnswered();
+		}
+		go(navigation);
 	}
 
 	public navigateToPreviousQuestion(): boolean {
@@ -986,6 +1088,7 @@ export class ChatQuestionCarouselPart extends Disposable implements IChatContent
 		}
 
 		const titleRow = dom.$(`.chat-question-title-row.${CHAT_CARD_HEADER_CLASS}`);
+		titleRow.appendChild(createChatCardTitleIcon('question'));
 
 		// Everything except the pinned title row lives in one scroll body.
 		const bodyContent = dom.$('.chat-question-input-container');
@@ -1020,21 +1123,19 @@ export class ChatQuestionCarouselPart extends Disposable implements IChatContent
 		this._questionContainer.appendChild(titleRow);
 
 		if (this._headerActionsContainer) {
+			// Close comes last, where every pending request card puts it.
 			dom.clearNode(this._headerActionsContainer);
-			if (this._requestNavigation) {
-				this._headerActionsContainer.appendChild(this._requestNavigation);
-			}
 			if (this._focusTerminalButtonContainer) {
 				this._headerActionsContainer.appendChild(this._focusTerminalButtonContainer);
 			}
 			if (this._maximizeButton) {
 				this._headerActionsContainer.appendChild(this._maximizeButton.element);
 			}
-			if (this._closeButtonContainer) {
-				this._headerActionsContainer.appendChild(this._closeButtonContainer);
-			}
 			if (this._collapseButton) {
 				this._headerActionsContainer.appendChild(this._collapseButton.element);
+			}
+			if (this._closeButtonContainer) {
+				this._headerActionsContainer.appendChild(this._closeButtonContainer);
 			}
 			titleRow.appendChild(this._headerActionsContainer);
 		}
@@ -1179,43 +1280,10 @@ export class ChatQuestionCarouselPart extends Disposable implements IChatContent
 				return;
 			}
 
-			this._footerRow = dom.$('.chat-question-footer-row');
+			this._footerRow = dom.$('.chat-question-footer-row.chat-card-footer');
+			this.renderPager(this._footerRow, interactiveStore);
 
-			const leftControls = dom.$('.chat-question-footer-left.chat-question-carousel-nav');
-			leftControls.setAttribute('role', 'navigation');
-			leftControls.setAttribute('aria-label', localize('chat.questionCarousel.navigation', 'Question navigation'));
-
-			if (this.carousel.questions.length > 1) {
-				const arrowsContainer = dom.append(leftControls, dom.$('.chat-question-nav-arrows'));
-
-				const previousLabel = this.getLabelWithKeybinding(localize('previous', 'Previous'), PREVIOUS_QUESTION_ACTION_ID);
-				const prevButton = createChatCardIconButton(interactiveStore, arrowsContainer, this._hoverService, {
-					icon: Codicon.chevronLeft,
-					ariaLabel: previousLabel,
-					hoverContent: previousLabel,
-					variant: 'strong',
-				});
-				prevButton.element.classList.add('chat-question-nav-arrow', 'chat-question-nav-prev');
-				interactiveStore.add(prevButton.onDidClick(() => this.navigate(-1)));
-				this._prevButton = prevButton;
-
-				const nextLabel = this.getLabelWithKeybinding(localize('next', 'Next'), NEXT_QUESTION_ACTION_ID);
-				const nextButton = createChatCardIconButton(interactiveStore, arrowsContainer, this._hoverService, {
-					icon: Codicon.chevronRight,
-					ariaLabel: nextLabel,
-					hoverContent: nextLabel,
-					variant: 'strong',
-				});
-				nextButton.element.classList.add('chat-question-nav-arrow', 'chat-question-nav-next');
-				interactiveStore.add(nextButton.onDidClick(() => this.navigate(1)));
-				this._nextButton = nextButton;
-
-				this._stepIndicator = dom.append(leftControls, dom.$('.chat-question-step-indicator'));
-			}
-
-			this._footerRow.appendChild(leftControls);
-
-			const rightControls = dom.append(this._footerRow, dom.$('.chat-question-footer-right'));
+			const rightControls = dom.append(this._footerRow, dom.$('.chat-question-footer-right.chat-card-footer-actions'));
 			this.renderPrimaryButton(rightControls, interactiveStore);
 			this.domNode.append(this._footerRow);
 		}
@@ -1223,6 +1291,21 @@ export class ChatQuestionCarouselPart extends Disposable implements IChatContent
 		this._primaryState = undefined;
 		this.updatePrimaryState();
 		this.updateFooterState();
+	}
+
+	/** Renders the pager that steps through the questions and, through them, the other pending requests. */
+	private renderPager(container: HTMLElement, store: DisposableStore): void {
+		const pager = this._pager = createChatCardPager(store, container, this._hoverService, {
+			ariaLabel: localize('chat.questionCarousel.navigation', 'Question navigation'),
+			previousLabel: this.getLabelWithKeybinding(localize('previous', 'Previous'), PREVIOUS_QUESTION_ACTION_ID),
+			nextLabel: this.getLabelWithKeybinding(localize('next', 'Next'), NEXT_QUESTION_ACTION_ID),
+		});
+		pager.domNode.classList.add('chat-question-footer-left', 'chat-question-carousel-nav');
+		pager.label.classList.add('chat-question-step-indicator');
+		pager.previousButton.element.classList.add('chat-question-nav-arrow', 'chat-question-nav-prev');
+		pager.nextButton.element.classList.add('chat-question-nav-arrow', 'chat-question-nav-next');
+		store.add(pager.previousButton.onDidClick(() => this.step(-1)));
+		store.add(pager.nextButton.onDidClick(() => this.step(1)));
 	}
 
 	private renderPrimaryButton(container: HTMLElement, store: DisposableStore): void {
@@ -1363,25 +1446,15 @@ export class ChatQuestionCarouselPart extends Disposable implements IChatContent
 	 * Updates the nav button enabled state, the step indicator text and the primary footer controls.
 	 */
 	private updateFooterState(): void {
-		if (this._prevButton) {
-			this._prevButton.enabled = this._currentIndex > 0;
+		if (!this._pager || !this._footerRow) {
+			return;
 		}
-		const question = this.carousel.questions[this._currentIndex];
-		if (this._nextButton) {
-			const canAdvance = this._currentIndex < this.carousel.questions.length - 1;
-			const answer = this._answers.get(question?.id);
-			const hasAnswer = answer !== undefined && answer !== '';
-			const hasValidationError = !!this._currentValidationError;
-			this._nextButton.enabled = canAdvance && (!question?.required || hasAnswer) && !hasValidationError;
-		}
-		if (this._stepIndicator) {
-			this._stepIndicator.textContent = localize(
-				'chat.questionCarousel.stepIndicator',
-				'{0}/{1}',
-				this._currentIndex + 1,
-				this.carousel.questions.length
-			);
-		}
+		const stepsBefore = this._requestNavigation?.stepsBefore ?? 0;
+		const stepCount = stepsBefore + this.stepCount + (this._requestNavigation?.stepsAfter ?? 0);
+		const step = this._isSkipped ? 0 : this._currentIndex;
+		this._pager.update(stepsBefore + step, stepCount, this.canGoToPreviousStep(), this.canGoToNextStep());
+		// Collapsed, the footer keeps only the pager, so it goes away when there is nothing to page through.
+		dom.setVisibility(stepCount > 1 || !(this._isCollapsed || this._isSkipped), this._footerRow);
 	}
 
 	private getLabelWithKeybinding(label: string, actionId: string): string {

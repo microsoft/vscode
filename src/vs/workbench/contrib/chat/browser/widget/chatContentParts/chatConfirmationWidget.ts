@@ -23,6 +23,7 @@ import { IInstantiationService } from '../../../../../../platform/instantiation/
 import { ServiceCollection } from '../../../../../../platform/instantiation/common/serviceCollection.js';
 import { IMarkdownRendererService } from '../../../../../../platform/markdown/browser/markdownRenderer.js';
 import { defaultButtonStyles } from '../../../../../../platform/theme/browser/defaultStyles.js';
+import { chatCardButtonStyles } from '../chatCard.js';
 import { IRenderFileWidgetsOptions, renderFileWidgets } from './chatInlineAnchorWidget.js';
 import { IChatContentPartRenderContext } from './chatContentParts.js';
 import { IChatMarkdownAnchorService } from './chatMarkdownAnchorService.js';
@@ -338,6 +339,7 @@ abstract class BaseChatConfirmationWidget<T> extends Disposable {
 
 	private _buttonsDomNode: HTMLElement;
 	private _buttons: { readonly data: IChatConfirmationButton<T>; readonly widget: IButton }[] = [];
+	private readonly _hostedButtons = this._register(new MutableDisposable());
 
 	setShowButtons(showButton: boolean): void {
 		this.domNode.classList.toggle('hideButtons', !showButton);
@@ -387,7 +389,7 @@ abstract class BaseChatConfirmationWidget<T> extends Disposable {
 					]),
 				]),
 				dom.h('.chat-confirmation-widget-message@message'),
-				dom.h('.chat-confirmation-widget-buttons', [
+				dom.h('.chat-confirmation-widget-buttons@buttonsRow', [
 					dom.h('.chat-buttons@buttons'),
 				]),
 			]),]);
@@ -395,6 +397,9 @@ abstract class BaseChatConfirmationWidget<T> extends Disposable {
 		configureAccessibilityContainer(elements.container, title, options.messageAriaLabel ?? message, footerBanner);
 		this._domNode = elements.root;
 		this._buttonsDomNode = elements.buttons;
+		if (this._context.confirmationButtonsHost) {
+			dom.hide(elements.buttonsRow);
+		}
 
 		this._register(instantiationService.createInstance(
 			ChatQueryTitlePart,
@@ -456,13 +461,17 @@ abstract class BaseChatConfirmationWidget<T> extends Disposable {
 		const focusedButton = this._buttons.find(button => button.widget.hasFocus());
 		const focusedDropdown = focusedButton?.widget instanceof ButtonWithDropdown && focusedButton.widget.dropdownButton.hasFocus();
 		this._buttons = [];
+		this._hostedButtons.clear();
 
 		while (this._buttonsDomNode.children.length > 0) {
 			this._buttonsDomNode.children[0].remove();
 		}
 
+		const host = this._context.confirmationButtonsHost;
 		for (const buttonData of buttons) {
-			const buttonOptions: IButtonOptions = { ...defaultButtonStyles, small: true, secondary: buttonData.isSecondary, title: buttonData.tooltip, disabled: buttonData.disabled };
+			// Next to a host's own actions, secondary buttons recede so the primary action stands out.
+			const quiet = !!host && !!buttonData.isSecondary;
+			const buttonOptions: IButtonOptions = { ...(quiet ? chatCardButtonStyles : defaultButtonStyles), small: true, secondary: buttonData.isSecondary, title: buttonData.tooltip, disabled: buttonData.disabled };
 
 			let button: IButton;
 			if (buttonData.moreActions?.some(action => !(action instanceof Separator))) {
@@ -491,12 +500,17 @@ abstract class BaseChatConfirmationWidget<T> extends Disposable {
 			}
 
 			this._register(button);
+			button.element.classList.toggle('chat-card-quiet-button', quiet);
 			this._buttons.push({ data: buttonData, widget: button });
 			button.label = buttonData.label;
 			this._register(button.onDidClick(event => this._onDidClick.fire({ button: buttonData, isTouchClick: !!event && event.type === TouchEventType.Tap })));
 			if (buttonData.onDidChangeDisablement) {
 				this._register(buttonData.onDidChangeDisablement(disabled => button.enabled = !disabled));
 			}
+		}
+
+		if (host) {
+			this._hostedButtons.value = host.showButtons(this._buttons.map(button => button.widget.element));
 		}
 
 		const buttonToFocus = focusedButton && this._buttons.find(button => button.data.label === focusedButton.data.label)?.widget;

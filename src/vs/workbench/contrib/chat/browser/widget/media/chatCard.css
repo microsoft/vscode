@@ -116,3 +116,81 @@
 	width: auto;
 	padding: 0 var(--vscode-spacing-size60);
 }
+
+/*
+ * Leading icon of a card title. Every pending request uses the same glyph; a permission takes the
+ * needs-input color so it reads as more consequential than a question.
+ */
+.chat-card-title-icon {
+	display: flex;
+	align-items: center;
+	align-self: flex-start;
+	flex-shrink: 0;
+	height: calc(var(--vscode-fontSize-heading3) * 1.4);
+	color: var(--vscode-icon-foreground);
+}
+
+.chat-card-title-icon.chat-card-title-icon-attention {
+	color: var(--vscode-agentSessionNeedsInput-foreground);
+}
+
+/* Footer strip of a large card: the pager at the start, actions at the end. */
+.chat-card-footer {
+	display: flex;
+	align-items: center;
+	gap: var(--vscode-spacing-size80);
+	padding: var(--vscode-spacing-size40) var(--vscode-spacing-size80);
+	border-top: var(--vscode-strokeThickness) solid var(--vscode-chat-requestBorder);
+	flex-shrink: 0;
+}
+
+.chat-card-footer-actions {
+	display: flex;
+	align-items: center;
+	gap: var(--vscode-spacing-size80);
+	margin-left: auto;
+}
+
+/* Footer buttons size to their labels instead of stretching like a stand alone text button. */
+.chat-card-footer-actions .monaco-button {
+	width: auto;
+	white-space: nowrap;
+}
+
+.chat-card-footer-actions .monaco-button-dropdown > .monaco-button.monaco-dropdown-button {
+	padding: 0 var(--vscode-spacing-size40) 0 3px;
+}
+
+.chat-card-footer-actions .monaco-button-dropdown > .monaco-button.monaco-dropdown-button.codicon[class*='codicon-'] {
+	font-size: var(--vscode-codiconFontSize-compact);
+}
+
+.chat-card-pager {
+	display: flex;
+	align-items: center;
+	gap: var(--vscode-spacing-size20);
+}
+
+.chat-card-pager-label {
+	padding: 0 var(--vscode-spacing-size20);
+	font-size: var(--vscode-chat-font-size-body-s);
+	font-variant-numeric: tabular-nums;
+	color: var(--vscode-descriptionForeground);
+	white-space: nowrap;
+}
+
+/*
+ * The least prominent footer action, such as Skip: a text button without a fill. Like the icon
+ * buttons it is built with `chatCardButtonStyles`, so its colors come from here.
+ */
+.monaco-button.chat-card-quiet-button,
+.chat-card-quiet-button .monaco-button {
+	border: none;
+	background: transparent;
+	color: var(--vscode-foreground);
+}
+
+.monaco-button.chat-card-quiet-button:hover:not(.disabled),
+.chat-card-quiet-button .monaco-button:hover:not(.disabled) {
+	background: var(--vscode-toolbar-hoverBackground);
+}

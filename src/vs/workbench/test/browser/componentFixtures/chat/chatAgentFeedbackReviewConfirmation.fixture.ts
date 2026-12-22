@@ -167,7 +167,7 @@ function renderConfirmations(context: ComponentFixtureContext, commentSets: read
 		0,
 	);
 
-	const carousel = disposableStore.add(new ChatToolConfirmationCarouselPart(toolPartFactory, tools));
+	const carousel = disposableStore.add(instantiationService.createInstance(ChatToolConfirmationCarouselPart, toolPartFactory, tools));
 
 	container.style.width = '680px';
 	container.style.padding = '8px';
