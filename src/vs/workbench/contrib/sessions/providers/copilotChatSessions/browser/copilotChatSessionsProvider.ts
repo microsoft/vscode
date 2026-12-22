@@ -1270,6 +1270,11 @@ export class CopilotChatSessionsProvider extends Disposable implements ISessions
 
 		this._ensureSessionCache();
 		if (providerMode === 'default') {
+			// The model loads no Cloud sessions while they are unavailable, and does not tell so
+			this._register(Event.any(
+				Event.filter(this.chatSessionsService.onDidChangeItemsProviders, ({ chatSessionType }) => chatSessionType === AgentSessionProviders.Cloud),
+				this.chatSessionsService.onDidChangeAvailability,
+			)(() => this._sessionsListed = undefined));
 			this._register(autorun(reader => {
 				const models = new Set([...this.chatService.chatModels.read(reader)].filter(model => model.sessionResource.scheme === AgentSessionProviders.Cloud || model.sessionResource.scheme === SessionType.CloudAutomationRun));
 				for (const model of this._cloudChatObservers.keys()) {
@@ -1417,16 +1422,17 @@ export class CopilotChatSessionsProvider extends Disposable implements ISessions
 		if (this.providerMode === 'sandbox') {
 			return Promise.resolve();
 		}
-		return this._sessionsListed ??= this._listSessions();
-	}
-
-	/** Has the model load the Cloud sessions, as it does not tell when its own first load is done. A load that fails is repeated for the next caller. */
-	private async _listSessions(): Promise<void> {
-		let failed = false;
-		await this.agentSessionsService.model.resolve(AgentSessionProviders.Cloud, () => { failed = true; }, 'automatic');
-		if (failed) {
-			this._sessionsListed = undefined;
+		if (!this._sessionsListed) {
+			// The model does not tell when its own first load is done. A load that fails is repeated for the next caller.
+			let failed = false;
+			const listed = this.agentSessionsService.model.resolve(AgentSessionProviders.Cloud, () => { failed = true; }, 'automatic').then(() => {
+				if (failed && this._sessionsListed === listed) {
+					this._sessionsListed = undefined;
+				}
+			});
+			this._sessionsListed = listed;
 		}
+		return this._sessionsListed;
 	}
 
 	getSession(resource: URI): ISession | undefined {

@@ -9,11 +9,12 @@ import { isCancellationError } from '../../../../../base/common/errors.js';
 import { DeferredPromise } from '../../../../../base/common/async.js';
 import { Event } from '../../../../../base/common/event.js';
 import { Disposable, toDisposable } from '../../../../../base/common/lifecycle.js';
-import { IObservable, observableValue } from '../../../../../base/common/observable.js';
+import { constObservable, IObservable, observableValue } from '../../../../../base/common/observable.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { upcastPartial } from '../../../../../base/test/common/mock.js';
+import { runWithFakedTimers } from '../../../../../base/test/common/timeTravelScheduler.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
-import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
+import { IConfigurationChangeEvent, IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../../platform/storage/common/storage.js';
 import { ILanguageModelToolsService, IToolImpl, IToolResult } from '../../../../../workbench/contrib/chat/common/tools/languageModelToolsService.js';
@@ -68,7 +69,7 @@ function parse(result: IToolResult): { readonly view: Record<string, unknown>; r
 suite('Sessions - Sessions list tools', () => {
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
 
-	function setup(sessions: ISession[], options: { readonly groups?: readonly ISessionGroup[]; readonly memberships?: Record<string, string>; readonly pinnedSessionIds?: ReadonlySet<string>; readonly realListModel?: boolean; readonly embeddedInChatView?: boolean; readonly offeredGroupings?: readonly SessionsGrouping[]; readonly selectedHostProviderIds?: readonly string[]; readonly activeSession?: IObservable<ITestSessionWithChat | undefined>; readonly sessionScope?: IObservable<ReadonlySet<string> | undefined>; readonly comparisons?: readonly ISessionComparison[] } = {}) {
+	function setup(sessions: ISession[], options: { readonly groups?: readonly ISessionGroup[]; readonly memberships?: Record<string, string>; readonly pinnedSessionIds?: ReadonlySet<string>; readonly realListModel?: boolean; readonly embeddedInChatView?: boolean; readonly offeredGroupings?: readonly SessionsGrouping[]; readonly selectedHostProviderIds?: readonly string[]; readonly windowChats?: IObservable<{ readonly isOwn: (session: ISession) => boolean } | undefined>; readonly activeSession?: IObservable<ITestSessionWithChat | undefined>; readonly sessionScope?: IObservable<ReadonlySet<string> | undefined>; readonly comparisons?: readonly ISessionComparison[] } = {}) {
 		const harness = createListHarness(disposables, sessions, { liveListModel: true, pinnedSessionIds: options.pinnedSessionIds, comparisons: options.comparisons, activeSession: options.activeSession });
 		if (options.selectedHostProviderIds) {
 			harness.instantiationService.stub(IAgentHostFilterService, upcastPartial<IAgentHostFilterService>({
@@ -107,6 +108,7 @@ suite('Sessions - Sessions list tools', () => {
 			grouping: () => state.grouping,
 			sorting: () => state.sorting,
 			sessionScope: options.sessionScope,
+			windowChats: options.windowChats,
 			onSessionOpen: () => { },
 		}));
 		list.layout(800, 400);
@@ -455,6 +457,40 @@ suite('Sessions - Sessions list tools', () => {
 		assert.deepStrictEqual({ inactive, active: await move() }, { inactive: false, active: true });
 	});
 
+	test('refuses to pin a chat of another window that the list does not show, except in Inbox', async () => {
+		const chat = createTestSession('Alpha', { isQuickChat: true }).session;
+		const { organize, configurationService } = setup([chat], { realListModel: true, windowChats: constObservable({ isOwn: () => false }) });
+		await configurationService.setUserConfiguration(SESSIONS_LIST_INBOX_ENABLED_SETTING, true);
+		const pin = { action: 'moveSessions', sessions: ['Alpha'], to: 'pinned' };
+		const ok = (output: { readonly results: unknown[] }) => output.results.map(result => (result as { ok: boolean }).ok);
+
+		assert.deepStrictEqual({ elsewhere: ok(await organize(pin)), inbox: ok(await organize({ action: 'setView', grouping: 'inbox' }, pin)) }, { elsewhere: [false], inbox: [true, true] });
+	});
+
+	test('warns that the list may be incomplete once a tool no longer waits for the sessions', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+		// Without a list, whose timers never end: a tool that finds none fails, with the warning if it applies
+		const { instantiationService, store } = createListHarness(disposables, []);
+		void (instantiationService.get(IConfigurationService) as TestConfigurationService).setUserConfiguration(SESSIONS_LIST_AGENT_TOOLS_SETTING, true);
+		instantiationService.stub(IViewsService, upcastPartial<IViewsService>({ getViewWithId: () => null, openView: async () => null }));
+		instantiationService.stub(ISessionsViewLocator, upcastPartial<ISessionsViewLocator>({ getEmbeddedView: () => undefined }));
+		const contentCounts = async (whenSessionsListed: () => Promise<void>) => {
+			const tools: IToolImpl[] = [];
+			instantiationService.stub(ILanguageModelToolsService, upcastPartial<ILanguageModelToolsService>({
+				registerTool: (_data, impl) => { tools.push(impl); return Disposable.None; },
+			}));
+			instantiationService.stub(ISessionsProvidersService, upcastPartial<ISessionsProvidersService>({ getProviders: () => [upcastPartial<ISessionsProvider>({ whenSessionsListed })] }));
+			store.add(instantiationService.createInstance(SessionsListTools, () => Disposable.None));
+			const parameters = { operations: [{ action: 'createGroup', name: 'Never created' }] };
+			const results = await Promise.all(tools.map(tool => tool.invoke({ callId: 'call', toolId: 'tool', parameters, context: undefined }, async () => 0, { report: () => { } }, CancellationToken.None)));
+			return results.map(result => result.content.length);
+		};
+
+		assert.deepStrictEqual({
+			loading: await contentCounts(() => new Promise<void>(() => { })),
+			listed: await contentCounts(() => Promise.resolve()),
+		}, { loading: [2, 2], listed: [1, 1] });
+	}));
+
 	test('a tool stopped while a view opens opens no other, and tells that it was cancelled', async () => {
 		const { harness, openedViews } = setup([session('Alpha', 1)], { embeddedInChatView: true });
 		const results: string[] = [];
@@ -495,9 +531,9 @@ suite('Sessions - Sessions list tools', () => {
 		assert.deepStrictEqual({ tree, events }, { tree: [{ 'vscode': ['Alpha'] }], events: ['acquired', 'listed', 'released', 'read'] });
 	});
 
-	for (const stop of ['request', 'feature'] as const) {
+	for (const stop of ['request', 'feature', 'setting'] as const) {
 		test(`a tool whose ${stop} stops while it waits for the sessions of an editor window neither runs nor opens the Chat view`, async () => {
-			const { harness, openedViews } = setup([session('Alpha', 1)], { embeddedInChatView: true });
+			const { harness, openedViews, configurationService } = setup([session('Alpha', 1)], { embeddedInChatView: true });
 			const tools: IToolImpl[] = [];
 			harness.instantiationService.stub(ILanguageModelToolsService, upcastPartial<ILanguageModelToolsService>({
 				registerTool: (_data, impl) => { tools.push(impl); return Disposable.None; },
@@ -512,6 +548,9 @@ suite('Sessions - Sessions list tools', () => {
 			const results = tools.map(tool => tool.invoke({ callId: 'call', toolId: 'tool', parameters: { operations: [{ action: 'createGroup', name: 'Never created' }] }, context: undefined }, async () => 0, { report: () => { } }, source.token).then(() => 'ran', error => isCancellationError(error) ? 'cancelled' : 'failed'));
 			if (stop === 'request') {
 				source.cancel();
+			} else if (stop === 'setting') {
+				await configurationService.setUserConfiguration(SESSIONS_LIST_AGENT_TOOLS_SETTING, false);
+				configurationService.onDidChangeConfigurationEmitter.fire(upcastPartial<IConfigurationChangeEvent>({ affectsConfiguration: key => key === SESSIONS_LIST_AGENT_TOOLS_SETTING }));
 			} else {
 				feature.dispose();
 			}

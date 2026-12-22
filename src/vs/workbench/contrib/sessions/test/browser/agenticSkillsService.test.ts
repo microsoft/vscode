@@ -126,7 +126,7 @@ suite('AgenticSkillsService', () => {
 		const storage = disposables.add(new InMemoryStorageService());
 		const skillPath = (name: string) => `/out/vs/sessions/skills/${name}/SKILL.md`;
 		const userSkill = URI.file(`/home/user/project${skillPath('merge')}`);
-		storeDisabledPromptFiles(storage, 'chat.agenticSkills.disabled', [URI.file(`/app${skillPath('create-pr')}`)]);
+		storeDisabledPromptFiles(storage, 'chat.agenticSkills.disabled', [URI.file(`/app${skillPath('create-pr')}`), URI.file('/former-version/out/vs/workbench/contrib/chat/skills/automate/SKILL.md')]);
 		storeDisabledPromptFiles(storage, 'chat.disabledPromptFiles.skill', [
 			FileAccess.asFileUri('vs/sessions/skills/commit/SKILL.md'),
 			URI.file(`/snap/code/191/usr/share/code/resources/app${skillPath('sync')}`),
@@ -141,7 +141,7 @@ suite('AgenticSkillsService', () => {
 			builtin: [...service.getDisabledSkills()].map(uri => uri.toString()),
 			legacy: [...readDisabledPromptFiles(storage, 'chat.disabledPromptFiles.skill')].map(uri => uri.toString()),
 		}, {
-			builtin: ['create-pr', 'commit', 'sync', 'fix-ci', 'update-pr'].map(name => joinPath(BUILTIN_SKILLS_URI, name, 'SKILL.md').toString()),
+			builtin: ['create-pr', 'automate', 'commit', 'sync', 'fix-ci', 'update-pr'].map(name => joinPath(BUILTIN_SKILLS_URI, name, 'SKILL.md').toString()),
 			legacy: [userSkill.toString()],
 		});
 	});

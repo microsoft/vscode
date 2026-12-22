@@ -364,6 +364,18 @@ export interface IPrecomputedInboxFilter extends ISessionsListFilterResult {
 	readonly inboxPlacements: ReadonlyMap<string, IInboxPlacement> | undefined;
 }
 
+/** Whether the list can show the session, before anything that its user picked narrows it. The active and onboarding sessions stay visible, also chats of other windows. */
+export function isSessionEligibleForList(session: ISession, input: Pick<ISessionsListModelInput, 'isSessionInScope' | 'listsQuickChats' | 'windowChats' | 'grouping' | 'activeSession' | 'onboardingSession'>): boolean {
+	if (!input.isSessionInScope(session)) {
+		return false;
+	}
+	if (!isQuickChatSession(session)) {
+		return true;
+	}
+	return input.listsQuickChats && (!input.windowChats || input.grouping === SessionsGrouping.Inbox || input.windowChats.isOwn(session)
+		|| session.sessionId === input.activeSession?.sessionId || session.sessionId === input.onboardingSession?.sessionId);
+}
+
 /**
  * Pure filtering phase of {@link buildSessionsListModel}. Exposed so callers in
  * Inbox mode can compute and reactively observe {@link computeInboxPlacements}
@@ -374,9 +386,6 @@ export function filterSessionsForList(input: ISessionsListModelInput): ISessions
 		sessions,
 		appliesScopeBarPick,
 		ignoreEnvironmentExclusions,
-		listsQuickChats,
-		windowChats,
-		grouping,
 		offersWorktreeFilter,
 		excludeArchived,
 		excludeArchivedIsDefault,
@@ -389,16 +398,11 @@ export function filterSessionsForList(input: ISessionsListModelInput): ISessions
 		scheduledOnly,
 		scheduledSessionResources,
 		pendingSessionMoves,
-		isSessionInScope,
 		getComparisonForSession,
 		extUri,
 	} = input;
 
-	// The active and onboarding sessions stay visible, also chats of other windows
-	const ownChatsOnly = !!windowChats && grouping !== SessionsGrouping.Inbox;
-	const isRevealed = (session: ISession) => session.sessionId === activeSession?.sessionId || session.sessionId === onboardingSession?.sessionId;
-	const isEligible = (session: ISession) => isSessionInScope(session) && (listsQuickChats || !isQuickChatSession(session))
-		&& !(ownChatsOnly && isQuickChatSession(session) && !windowChats.isOwn(session) && !isRevealed(session));
+	const isEligible = (session: ISession) => isSessionEligibleForList(session, input);
 	let filtered = sessions.filter(isEligible);
 	const availableWorktrees = offersWorktreeFilter ? getWorktreeFilterKeys(filtered, () => true, extUri) : new Set<string>();
 	if (scopedProviderIds) {

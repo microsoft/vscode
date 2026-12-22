@@ -49,8 +49,8 @@ const FORMER_BUILTIN_SKILLS_URI = FileAccess.asFileUri('vs/sessions/skills');
 /** Matches that folder in a desktop installation, as an update can move it: to the folder of the new version, for one. */
 const PACKAGED_FORMER_BUILTIN_SKILL_PATH = /\/resources\/app\/out\/vs\/sessions\/skills\/[^/]+\/SKILL\.md$/i;
 
-/** Matches a built-in skill in the folder that shipped the skills before {@link BUILTIN_SKILLS_URI}, in any installation. */
-const FORMER_BUILTIN_SKILL_PATH = /\/out\/vs\/sessions\/skills\/(?<name>[^/]+)\/SKILL\.md$/;
+/** Matches a built-in skill in any installation, in {@link BUILTIN_SKILLS_URI} or the folder that shipped the skills before it. */
+const BUILTIN_SKILL_PATH = /\/vs\/(?:sessions|workbench\/contrib\/chat)\/skills\/(?<name>[^/]+)\/SKILL\.md$/;
 
 const DISABLED_STORAGE_KEY = 'chat.agenticSkills.disabled';
 
@@ -150,7 +150,7 @@ export class AgenticSkillsService extends Disposable implements IAgenticSkillsSe
 		return this.isBuiltinSkill(uri)
 			|| isEqualOrParent(uri, FORMER_BUILTIN_SKILLS_URI)
 			|| (uri.scheme === Schemas.file && PACKAGED_FORMER_BUILTIN_SKILL_PATH.test(uri.path))
-			|| ((uri.scheme === Schemas.https || uri.scheme === Schemas.http) && FORMER_BUILTIN_SKILL_PATH.test(uri.path));
+			|| ((uri.scheme === Schemas.https || uri.scheme === Schemas.http) && BUILTIN_SKILL_PATH.test(uri.path));
 	}
 
 	private async getBuiltinSkills(): Promise<readonly IBuiltinSkill[]> {
@@ -230,9 +230,9 @@ export class AgenticSkillsService extends Disposable implements IAgenticSkillsSe
 	}
 }
 
-/** The current location of a built-in skill that was stored at its former one; any other URI as it is. */
+/** The current location of a built-in skill that was stored at the one of another version; any other URI as it is. */
 function toCurrentSkillUri(uri: URI): URI {
-	const name = FORMER_BUILTIN_SKILL_PATH.exec(uri.path)?.groups?.name;
+	const name = BUILTIN_SKILL_PATH.exec(uri.path)?.groups?.name;
 	return name ? joinPath(BUILTIN_SKILLS_URI, name, SKILL_FILENAME) : uri;
 }
 

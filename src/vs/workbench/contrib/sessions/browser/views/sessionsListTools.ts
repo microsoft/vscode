@@ -8,7 +8,7 @@ import { CancellationToken, CancellationTokenSource } from '../../../../../base/
 import { CancellationError, isCancellationError } from '../../../../../base/common/errors.js';
 import { Codicon } from '../../../../../base/common/codicons.js';
 import { IJSONSchema } from '../../../../../base/common/jsonSchema.js';
-import { Disposable, IDisposable, toDisposable } from '../../../../../base/common/lifecycle.js';
+import { combinedDisposable, Disposable, IDisposable, toDisposable } from '../../../../../base/common/lifecycle.js';
 import { isObject } from '../../../../../base/common/types.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { localize } from '../../../../../nls.js';
@@ -44,6 +44,9 @@ const MAX_SESSIONS_PER_HEADER = 25;
 
 /** How long a tool waits for the providers it acquired to list their sessions, before it uses those they know. */
 const SESSIONS_LISTED_TIMEOUT = 10_000;
+
+/** Tells the model that a result can lack sessions, as they were still loading after {@link SESSIONS_LISTED_TIMEOUT}. */
+const INCOMPLETE_LIST_WARNING = 'Warning: Some sessions were still loading, so the Sessions list may be incomplete. Before you report a session as missing or repeat a failed operation, call readSessionsList again.';
 
 const sessionStatusNames: Record<SessionStatus, string> = {
 	[SessionStatus.Untitled]: 'untitled',
@@ -715,8 +718,8 @@ function toNodeOutput(node: SessionsListSnapshotNode, currentSessionId: string |
 /**
  * Registers the tools that read and organize the Sessions list. With `acquireProviders`, as in an editor window, which
  * releases its sessions providers while it shows no sessions, a tool holds them while it runs, and first waits for their
- * sessions: an agent can use it from a chat editor while the Chat view is hidden. Disposing this stops the tools that run,
- * as the list they act on can go with it.
+ * sessions: an agent can use it from a chat editor while the Chat view is hidden. Disposing this, or turning the
+ * tools off, stops the ones that run.
  */
 export class SessionsListTools extends Disposable {
 
@@ -736,17 +739,26 @@ export class SessionsListTools extends Disposable {
 		}
 	}
 
-	private async withProviders<T>(requestToken: CancellationToken, run: (token: CancellationToken) => Promise<T>): Promise<T> {
+	private async withProviders(requestToken: CancellationToken, run: (token: CancellationToken) => Promise<IToolResult>): Promise<IToolResult> {
 		const cancellation = new CancellationTokenSource(requestToken);
-		const running = this._register(toDisposable(() => cancellation.dispose(true)));
+		const running = this._register(combinedDisposable(
+			toDisposable(() => cancellation.dispose(true)),
+			this.configurationService.onDidChangeConfiguration(event => {
+				if (event.affectsConfiguration(SESSIONS_LIST_AGENT_TOOLS_SETTING) && this.configurationService.getValue<boolean>(SESSIONS_LIST_AGENT_TOOLS_SETTING) !== true) {
+					cancellation.cancel();
+				}
+			}),
+		));
 		const token = cancellation.token;
 		const hold = this.configurationService.getValue<boolean>(SESSIONS_LIST_AGENT_TOOLS_SETTING) === true ? this.acquireProviders?.() : undefined;
+		let incomplete = false;
 		try {
 			if (hold) {
 				const listed = Promise.allSettled(this.sessionsProvidersService.getProviders().map(provider => provider.whenSessionsListed?.()));
-				await raceCancellationError(raceTimeout(listed, SESSIONS_LISTED_TIMEOUT), token);
+				await raceCancellationError(raceTimeout(listed, SESSIONS_LISTED_TIMEOUT, () => incomplete = true), token);
 			}
-			return await run(token);
+			const result = await run(token);
+			return incomplete ? { ...result, content: [...result.content, { kind: 'text', value: INCOMPLETE_LIST_WARNING }] } : result;
 		} finally {
 			hold?.dispose();
 			this._store.delete(running);

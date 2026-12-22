@@ -419,6 +419,8 @@ function createProviderWithConfig(
 		getSessionOption: () => undefined,
 		getOptionGroupsForSessionType: () => opts?.getOptionGroups?.(),
 		onDidChangeOptionGroups: Event.None,
+		onDidChangeItemsProviders: Event.None,
+		onDidChangeAvailability: Event.None,
 		...opts?.chatSessionsService,
 	});
 	instantiationService.stub(IChatService, {
@@ -534,6 +536,8 @@ function createProviderForSendTests(
 		setSessionOption: () => true,
 		getSessionOption: () => undefined,
 		onDidChangeOptionGroups: Event.None,
+		onDidChangeItemsProviders: Event.None,
+		onDidChangeAvailability: Event.None,
 		...opts?.chatSessionsService,
 	});
 	instantiationService.stub(IChatService, {
@@ -574,6 +578,22 @@ suite('CopilotChatSessionsProvider', () => {
 	ensureNoDisposablesAreLeakedInTestSuite();
 
 	// ---- Provider identity -------
+
+	test('lists its Cloud sessions again once they become available, or their items provider registers', async () => {
+		const itemsProviders = disposables.add(new Emitter<{ readonly chatSessionType: string }>());
+		const availability = disposables.add(new Emitter<void>());
+		let resolves = 0;
+		model.resolve = async () => { resolves++; };
+		const provider = createProvider(disposables, model, { chatSessionsService: { onDidChangeItemsProviders: itemsProviders.event, onDidChangeAvailability: availability.event } });
+		const seen: number[] = [];
+		for (const change of [() => { }, () => itemsProviders.fire({ chatSessionType: 'other' }), () => itemsProviders.fire({ chatSessionType: AgentSessionProviders.Cloud }), () => availability.fire()]) {
+			change();
+			await provider.whenSessionsListed();
+			seen.push(resolves);
+		}
+
+		assert.deepStrictEqual(seen, [1, 1, 2, 3]);
+	});
 
 	test('tells once its Cloud sessions are listed, and lists them again only after it failed', async () => {
 		const resolves: unknown[] = [];
