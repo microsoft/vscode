@@ -12,6 +12,7 @@ import { isWindows, OperatingSystem } from '../../../../base/common/platform.js'
 import { originalFSPath } from '../../../../base/common/resources.js';
 import { isDefined } from '../../../../base/common/types.js';
 import { URI } from '../../../../base/common/uri.js';
+import { isAgentHostFileUri } from '../../../../platform/agentHost/common/agentHostUri.js';
 import { FileOperationError, FileOperationResult, FileSystemProviderErrorCode, FileType, hasFileRealpathCapability, IFileService, IWriteFileOptions, toFileSystemProviderErrorCode } from '../../../../platform/files/common/files.js';
 import { ServicesAccessor } from '../../../../platform/instantiation/common/instantiation.js';
 import { ILogService } from '../../../../platform/log/common/log.js';
@@ -152,6 +153,11 @@ function toContainmentRequest(requestUri: URI, roots: ReadonlyArray<URI>, remote
 		}
 		requestUri = normalizeRemoteResource(requestUri, remoteOS);
 		roots = roots.map(root => root.scheme === Schemas.vscodeRemote ? normalizeRemoteResource(root, remoteOS) : root);
+	}
+	if (isAgentHostFileUri(requestUri)) {
+		// The query of a root that is a plain file on an agent host is only routing metadata: authority and
+		// path identify the file. Other agent host resources can read something else than their path shows.
+		roots = roots.map(root => isAgentHostFileUri(root) ? root.with({ query: '' }) : root);
 	}
 	const resource = requestUri.with({ query: '' });
 	if (hasWindowsParentTraversalSegment(resource)) {
