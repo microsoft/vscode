@@ -433,7 +433,7 @@ jobs:
         workingDirectory: $(Build.SourcesDirectory)/extensions/copilot
         displayName: Compile (Copilot)
 
-      - ${{ if eq(parameters.VSCODE_PRIVILEGED_CONNECTIONS, true) }}:
+      - ${{ if and(eq(parameters.VSCODE_PRIVILEGED_CONNECTIONS, true), eq(variables['VSCODE_PUBLISH'], 'true')) }}:
         - task: AzureCLI@2
           displayName: Fetch secrets
           inputs:
