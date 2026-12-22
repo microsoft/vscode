@@ -88,6 +88,22 @@ suite('EditorViewGpu', () => {
 		}
 	});
 
+	test('retries an unavailable restored surface once without waiting for input', async () => {
+		const { renderer, calls } = await createGpu('BrowserWebGpu', 100, 100);
+		renderer.presentNextFrame = () => calls.push('force');
+		renderer.render = () => { calls.push('unavailable'); return false; };
+		const visibility = sinon.stub(mainWindow.document, 'visibilityState').get(() => 'visible');
+		try {
+			calls.length = 0;
+			mainWindow.document.dispatchEvent(new mainWindow.Event('visibilitychange'));
+			assert.deepStrictEqual(calls, ['force', 'unavailable']);
+			await new Promise<void>(resolve => mainWindow.requestAnimationFrame(() => mainWindow.requestAnimationFrame(() => resolve())));
+			assert.deepStrictEqual(calls, ['force', 'unavailable', 'force', 'unavailable']);
+		} finally {
+			visibility.restore();
+		}
+	});
+
 	test('waits for the latest renderer recovery before drawing again', async () => {
 		const { gpu, renderer, calls, loseRenderer } = await createGpu('BrowserWebGpu', 100, 100);
 		const first = new DeferredPromise<void>();

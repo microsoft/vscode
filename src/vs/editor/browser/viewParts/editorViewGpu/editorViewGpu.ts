@@ -5,13 +5,13 @@
 
 import './editorViewGpu.css';
 import type { EditorView, EditorViewConfig, EditorViewFontSmoothing, EditorViewGroup, EditorViewModule, CursorInput, CursorStyle, DecorationInput, DecorationRangeInput, FoldingControlInput, InlineBoxInput, LineInput, LineLabelInput, ModelDeltaInput, SelectionInput, TokenInput } from './editorViewTypes.js';
-import { addDisposableListener, EventType, getComputedStyle, getWindow, onDidUnregisterWindow, WindowIntervalTimer } from '../../../../base/browser/dom.js';
+import { addDisposableListener, EventType, getComputedStyle, getWindow, onDidUnregisterWindow, scheduleAtNextAnimationFrame, WindowIntervalTimer } from '../../../../base/browser/dom.js';
 import { createFastDomNode, type FastDomNode } from '../../../../base/browser/fastDomNode.js';
 import { Color } from '../../../../base/common/color.js';
 import { equals } from '../../../../base/common/arrays.js';
 import { getErrorMessage, onUnexpectedError } from '../../../../base/common/errors.js';
 import { Emitter, type Event } from '../../../../base/common/event.js';
-import { markAsSingleton, toDisposable, type IDisposable } from '../../../../base/common/lifecycle.js';
+import { markAsSingleton, MutableDisposable, toDisposable, type IDisposable } from '../../../../base/common/lifecycle.js';
 import { resolveAmdNodeModulePath } from '../../../../amdX.js';
 import { editorBackground, editorForeground, editorSelectionBackground, editorSelectionForeground, editorInactiveSelection } from '../../../../platform/theme/common/colorRegistry.js';
 import { isHighContrast } from '../../../../platform/theme/common/theme.js';
@@ -397,6 +397,7 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 	/** Counts renderer losses, so only the latest recovery commits. */
 	private _rendererLosses = 0;
 	private _recovering = false;
+	private readonly _presentationRetry = this._register(new MutableDisposable());
 	private readonly _onDidChangeReady = this._register(new Emitter<void>());
 	/**
 	 * Fires when the renderer starts or stops painting, which changes
@@ -420,7 +421,7 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 			// A hidden canvas can lose its contents without a device loss. An
 			// incremental renderer would otherwise skip the unchanged frame.
 			if (this._ready && canvasWindow.document.visibilityState === 'visible') {
-				this._present(true);
+				this._present('restore');
 			}
 		}));
 		this._decorationResolver = new EditorViewDecorationResolver(editorRoot);
@@ -631,6 +632,7 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 			return;
 		}
 		this._recovering = true;
+		this._presentationRetry.clear();
 		this._presentedSize = undefined;
 		this._setReady(false);
 		void this._recoverRenderer(++this._rendererLosses);
@@ -649,7 +651,7 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 			}
 			// The retained model survives; glyphs re-rasterize into the new atlas.
 			this._recovering = false;
-			this._present(true);
+			this._present('restore');
 			this._setReady(!!this._editorView && !this._recovering);
 		} catch (err) {
 			if (this._disposed || loss !== this._rendererLosses) {
@@ -1960,7 +1962,7 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 		return true;
 	}
 
-	private _present(forcePresent = false): void {
+	private _present(reason: 'normal' | 'restore' | 'retry' = 'normal'): void {
 		if (!this._editorView || this._disposed || this._recovering) {
 			return;
 		}
@@ -2014,7 +2016,7 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 
 		let shown: boolean;
 		try {
-			if (forcePresent) {
+			if (reason !== 'normal') {
 				this._editorView.presentNextFrame?.();
 			}
 			shown = this._editorView.render();
@@ -2025,6 +2027,19 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 		this._presentedSize = { width, height, dpr };
 		// Until a frame shows, scrolling draws, so the next frame shows.
 		this._changedBesidesScrollTop = !shown;
+		// A restored surface may not be available until the next animation
+		// frame. Nothing else schedules a paint for an unchanged document.
+		if (shown) {
+			this._presentationRetry.clear();
+		} else if (reason === 'restore') {
+			const targetWindow = getWindow(this._editorRoot);
+			this._presentationRetry.value = scheduleAtNextAnimationFrame(targetWindow, () => {
+				this._presentationRetry.clear();
+				if (this._ready && targetWindow.document.visibilityState === 'visible') {
+					this._present('retry');
+				}
+			});
+		}
 	}
 
 	/**
