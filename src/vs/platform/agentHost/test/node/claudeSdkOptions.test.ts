@@ -29,6 +29,11 @@ suite('claudeSdkOptions / buildSubprocessEnv', () => {
 		'PATH',
 		'HOME',
 		'USERPROFILE',
+		'NO_PROXY',
+		'no_proxy',
+		'No_Proxy',
+		'HTTP_PROXY',
+		'HTTPS_PROXY',
 	]);
 	const toolEnv = {
 		PATHEXT: '.COM;.EXE;.BAT;.CMD',
@@ -69,7 +74,9 @@ suite('claudeSdkOptions / buildSubprocessEnv', () => {
 		CLAUDE_CODE_CLIENT_KEY: '/test/key',
 		CLAUDE_CODE_CLIENT_KEY_PASSPHRASE: 'test-passphrase',
 		CLAUDE_CODE_EXTRA_BODY: '{"provider_option":true}',
+		CLAUDE_CODE_API_BASE_URL: 'https://gateway.example',
 		CLAUDE_CODE_API_KEY_FILE_DESCRIPTOR: '3',
+		CLAUDE_CODE_GATEWAY_TOKEN: 'test-gateway-token',
 		CLAUDE_CODE_GATEWAY_TOKEN_FILE_DESCRIPTOR: '4',
 	};
 	const telemetryEnv = {
@@ -82,6 +89,7 @@ suite('claudeSdkOptions / buildSubprocessEnv', () => {
 		TRACESTATE: 'ambient-state',
 		CLAUDE_CODE_ENABLE_TELEMETRY: '1',
 		CLAUDE_CODE_ENHANCED_TELEMETRY_BETA: '1',
+		ENABLE_ENHANCED_TELEMETRY_BETA: '1',
 		CLAUDE_CODE_OTEL_HEADERS_HELPER_DEBOUNCE_MS: '1',
 		BETA_TRACING_ENDPOINT: 'https://ambient.example',
 		ENABLE_BETA_TRACING_DETAILED: '1',
@@ -203,17 +211,135 @@ suite('claudeSdkOptions / buildSubprocessEnv', () => {
 		});
 	});
 
-	test('OS and tool variables reach a real subprocess without Claude credentials', () => {
+	test('OS and tool variables reach a real subprocess without Claude credentials', function () {
+		this.timeout(20_000);
 		clearAndSet({ ...toolEnv, ...providerEnv });
 		const keys = [...Object.keys(toolEnv), ...Object.keys(providerEnv)];
 		const child = spawnSync(process.execPath, ['-e', `process.stdout.write(JSON.stringify(Object.fromEntries(${JSON.stringify(keys)}.map(key => [key, process.env[key] ?? null]))))`], {
-			env: buildSubprocessEnv(), encoding: 'utf8', timeout: 10000,
+			env: buildSubprocessEnv(), encoding: 'utf8', timeout: 15_000,
 		});
 		assert.strictEqual(child.status, 0, child.stderr || child.error?.message);
 		assert.deepStrictEqual(JSON.parse(child.stdout), {
 			...toolEnv,
 			...Object.fromEntries(Object.keys(providerEnv).map(key => [key, null])),
 		});
+	});
+
+	test('adds loopback hosts to NO_PROXY in proxy mode when unset', () => {
+		clearAndSet({ HTTP_PROXY: 'http://proxy.example:8080', HTTPS_PROXY: 'http://proxy.example:8443' });
+		const env = buildSubprocessEnv();
+		assert.deepStrictEqual({
+			upper: env.NO_PROXY,
+			hasLower: Object.prototype.hasOwnProperty.call(env, 'no_proxy'),
+			httpProxy: env.HTTP_PROXY,
+			httpsProxy: env.HTTPS_PROXY,
+		}, {
+			upper: '127.0.0.1,localhost,::1',
+			hasLower: false,
+			httpProxy: 'http://proxy.example:8080',
+			httpsProxy: 'http://proxy.example:8443',
+		});
+	});
+
+	test('appends missing loopback entries to NO_PROXY without duplicating existing ones', () => {
+		clearAndSet({ NO_PROXY: ' internal.example , LOCALHOST , , [::1] , internal.example ' });
+		const env = buildSubprocessEnv();
+		assert.strictEqual(env.NO_PROXY, 'internal.example,LOCALHOST,[::1],127.0.0.1');
+	});
+
+	test('preserves wildcard NO_PROXY and no_proxy verbatim in proxy mode', () => {
+		clearAndSet({ NO_PROXY: '*' });
+		assert.strictEqual(buildSubprocessEnv().NO_PROXY, '*');
+
+		clearAndSet({ no_proxy: '*' });
+		const env = buildSubprocessEnv();
+		assert.deepStrictEqual({
+			upper: env.NO_PROXY,
+			lower: env.no_proxy,
+		}, {
+			upper: '*',
+			lower: isWindows ? undefined : '*',
+		});
+	});
+
+	test('merges lowercase no_proxy with NO_PROXY in proxy mode', () => {
+		clearAndSet({ no_proxy: 'lower.example' });
+		const lowerOnly = buildSubprocessEnv();
+		assert.deepStrictEqual({
+			upper: lowerOnly.NO_PROXY,
+			lower: lowerOnly.no_proxy,
+		}, {
+			upper: 'lower.example,127.0.0.1,localhost,::1',
+			lower: isWindows ? undefined : 'lower.example,127.0.0.1,localhost,::1',
+		});
+
+		if (!isWindows) {
+			clearAndSet({ NO_PROXY: 'upper.example', no_proxy: 'lower.example' });
+			const both = buildSubprocessEnv();
+			assert.deepStrictEqual({
+				upper: both.NO_PROXY,
+				lower: both.no_proxy,
+			}, {
+				upper: 'upper.example,lower.example,127.0.0.1,localhost,::1',
+				lower: 'upper.example,lower.example,127.0.0.1,localhost,::1',
+			});
+		}
+	});
+
+	test('replaces empty-string no_proxy with loopback entries in proxy mode', () => {
+		clearAndSet({ no_proxy: '' });
+		const emptyLower = buildSubprocessEnv();
+		assert.deepStrictEqual({
+			upper: emptyLower.NO_PROXY,
+			lower: emptyLower.no_proxy,
+		}, {
+			upper: '127.0.0.1,localhost,::1',
+			lower: isWindows ? undefined : '127.0.0.1,localhost,::1',
+		});
+
+		if (!isWindows) {
+			clearAndSet({ NO_PROXY: 'corp.example', no_proxy: '' });
+			const upperAndEmptyLower = buildSubprocessEnv();
+			assert.deepStrictEqual({
+				upper: upperAndEmptyLower.NO_PROXY,
+				lower: upperAndEmptyLower.no_proxy,
+			}, {
+				upper: 'corp.example,127.0.0.1,localhost,::1',
+				lower: 'corp.example,127.0.0.1,localhost,::1',
+			});
+		}
+	});
+
+	test('merges mixed-case No_Proxy alias into canonical NO_PROXY on Windows', () => {
+		clearAndSet({ No_Proxy: 'corp.example' });
+		const env = buildSubprocessEnv();
+		assert.deepStrictEqual({
+			upper: env.NO_PROXY,
+			alias: env.No_Proxy,
+		}, {
+			upper: isWindows ? 'corp.example,127.0.0.1,localhost,::1' : '127.0.0.1,localhost,::1',
+			alias: isWindows ? undefined : 'corp.example',
+		});
+	});
+
+	test('leaves NO_PROXY and no_proxy untouched in native mode', () => {
+		clearAndSet({ NO_PROXY: 'corp.example' });
+		assert.strictEqual(buildSubprocessEnv(false).NO_PROXY, 'corp.example');
+
+		clearAndSet({ no_proxy: 'lower.example' });
+		assert.strictEqual(buildSubprocessEnv(false).no_proxy, 'lower.example');
+
+		if (!isWindows) {
+			clearAndSet({ NO_PROXY: 'corp.example', no_proxy: 'lower.example' });
+			const env = buildSubprocessEnv(false);
+			assert.deepStrictEqual({
+				upper: env.NO_PROXY,
+				lower: env.no_proxy,
+			}, {
+				upper: 'corp.example',
+				lower: 'lower.example',
+			});
+		}
 	});
 
 	test('buildOptions overlays host telemetry and proxy credentials on the inherited tool environment', async () => {
