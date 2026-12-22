@@ -136,7 +136,12 @@ export interface ICopilotConnector {
 	readonly displayName: string;
 	readonly description: string;
 	readonly icon?: URI;
-	readonly documentation?: URI;
+	/** Validated original URL for connector-specific documentation. */
+	readonly documentation?: string;
+	/** Public endpoints for display only; MCP server addresses come from `mcpServers`. */
+	readonly endpoints?:
+		| { readonly kind: 'single'; readonly url: string }
+		| { readonly kind: 'regional'; readonly regions: readonly { readonly region: string; readonly url: string }[] };
 	/** Validated original URL, preserving escaped path separators and query characters. */
 	readonly homepage?: string;
 	readonly version?: string;
@@ -1161,7 +1166,8 @@ function parseConnectors({ plugins }: ConnectorCatalog): readonly ICopilotConnec
 			displayName,
 			description,
 			icon: parseHttpsUri(plugin.logo),
-			documentation: homepageUri,
+			documentation: parsePublicUrl(metadata.documentation),
+			endpoints: parsePublicEndpoints(metadata.endpoints),
 			homepage: homepageUri ? homepage : undefined,
 			version: text(plugin.version, 512),
 			author: parseAuthor(plugin.author),
@@ -1196,6 +1202,31 @@ function parseConnectors({ plugins }: ConnectorCatalog): readonly ICopilotConnec
 	}
 
 	return connectors;
+}
+
+function parsePublicUrl(value: string | undefined): string | undefined {
+	const url = text(value, 8192);
+	return parseHttpsUri(url)?.authority ? url : undefined;
+}
+
+function parsePublicEndpoints(value: ConnectorPlugin['metadata']['endpoints']): ICopilotConnector['endpoints'] {
+	if (typeof value === 'string') {
+		const url = parsePublicUrl(value);
+		return url ? { kind: 'single', url } : undefined;
+	}
+	if (!value) {
+		return undefined;
+	}
+	const regions = Object.keys(value);
+	if (regions.length > maxMetadataEntries) {
+		return undefined;
+	}
+	const entries = regions.sort().flatMap(key => {
+		const region = text(key, 128);
+		const url = parsePublicUrl(value[key]);
+		return region && url ? [{ region, url }] : [];
+	});
+	return entries.length ? { kind: 'regional', regions: entries } : undefined;
 }
 
 function text(value: unknown, maxLength = maxTextLength): string | undefined {
