@@ -36,6 +36,7 @@ If this is not the base branch, **do not merge yet**: the merge would go into th
 ```
 git -C <main-worktree-path> switch <base-branch>
 ```
+The switch can fail, such as when another worktree has the base branch checked out. Run the check again, and merge only if it now shows the base branch. Otherwise, stop and tell the user why.
 
 ### 3. Merge the topic branch into the base branch
 

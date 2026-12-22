@@ -3783,6 +3783,7 @@ export class SessionsList extends Disposable implements ISessionsList {
 		if (state.archived) {
 			const toArchive = ordered.filter(session => !session.isArchived.get());
 			if (toArchive.length > 0) {
+				// Without the token: archiving the session whose agent asked for it stops its request, and so cancels the token
 				await this.commandService.executeCommand(ARCHIVE_SESSIONS_WITH_UNDO_COMMAND_ID, toArchive);
 			}
 			return;
