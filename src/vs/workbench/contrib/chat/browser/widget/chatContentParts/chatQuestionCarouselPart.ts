@@ -938,14 +938,14 @@ export class ChatQuestionCarouselPart extends Disposable implements IChatContent
 	}
 
 	/** Shows the first or last question, for paging into this card from the request before or after it. */
-	showQuestion(position: 'first' | 'last'): void {
+	showQuestion(position: 'first' | 'last', preservePagerFocus: boolean): void {
 		const index = position === 'first' ? 0 : this.carousel.questions.length - 1;
 		if (this._isSkipped || index === this._currentIndex) {
 			return;
 		}
 		this._currentIndex = index;
 		this.persistDraftState();
-		this.renderCurrentQuestion(true);
+		this.renderCurrentQuestion(true, preservePagerFocus);
 	}
 
 	/** Moves one step through the questions, continuing to the neighboring request at either end. */
@@ -1025,21 +1025,11 @@ export class ChatQuestionCarouselPart extends Disposable implements IChatContent
 	}
 
 	public navigateToPreviousQuestion(): boolean {
-		if (this._currentIndex <= 0) {
-			return false;
-		}
-
-		this.navigate(-1);
-		return true;
+		return this.step(-1);
 	}
 
 	public navigateToNextQuestion(): boolean {
-		if (this._currentIndex >= this.carousel.questions.length - 1) {
-			return false;
-		}
-
-		this.navigate(1);
-		return true;
+		return this.step(1);
 	}
 
 	public focusTerminal(): boolean {
@@ -1066,7 +1056,7 @@ export class ChatQuestionCarouselPart extends Disposable implements IChatContent
 		return container;
 	}
 
-	private renderCurrentQuestion(navigating = false): void {
+	private renderCurrentQuestion(navigating = false, preservePagerFocus = false): void {
 		if (!this._questionContainer) {
 			return;
 		}
@@ -1074,7 +1064,7 @@ export class ChatQuestionCarouselPart extends Disposable implements IChatContent
 		// Capture focus before disposing the previous answer control.
 		const transferFocus = navigating && this.hasFocus();
 		const screenReader = this._accessibilityService.isScreenReaderOptimized();
-		const focusAnswer = !screenReader && (transferFocus || this._options.shouldAutoFocus !== false);
+		const focusAnswer = !preservePagerFocus && !screenReader && (transferFocus || this._options.shouldAutoFocus !== false);
 		const questionRenderStore = new DisposableStore();
 		this._questionRenderStore.value = questionRenderStore;
 
@@ -1096,7 +1086,7 @@ export class ChatQuestionCarouselPart extends Disposable implements IChatContent
 		}
 
 		const titleRow = dom.$(`.chat-question-title-row.${CHAT_CARD_HEADER_CLASS}`);
-		titleRow.appendChild(createChatCardTitleIcon('question'));
+		titleRow.appendChild(createChatCardTitleIcon());
 
 		// Everything except the pinned title row lives in one scroll body.
 		const bodyContent = dom.$('.chat-question-input-container');

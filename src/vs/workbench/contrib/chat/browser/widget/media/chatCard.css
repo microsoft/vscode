@@ -117,20 +117,12 @@
 	padding: 0 var(--vscode-spacing-size60);
 }
 
-/*
- * Leading icon of a card title. Every pending request uses the same glyph; a permission takes the
- * needs-input color so it reads as more consequential than a question.
- */
 .chat-card-header .chat-card-title-icon.codicon {
 	display: flex;
 	align-items: center;
 	flex-shrink: 0;
 	height: 1lh;
 	line-height: inherit;
-	color: var(--vscode-icon-foreground);
-}
-
-.chat-card-header .chat-card-title-icon.codicon.chat-card-title-icon-attention {
 	color: var(--vscode-agentSessionNeedsInput-foreground);
 }
 

@@ -118,10 +118,10 @@ async function renderSuggestion(context: ComponentFixtureContext, options: IConn
 	});
 
 	const renderContext = createMockContext();
-	const toolPartFactory: ToolInvocationPartFactory = tool => instantiationService.createInstance(
+	const toolPartFactory: ToolInvocationPartFactory = (tool, confirmationButtonsHost) => instantiationService.createInstance(
 		ChatToolInvocationPart,
 		tool,
-		renderContext,
+		{ ...renderContext, confirmationButtonsHost },
 		undefined!, // renderer: unused by the connector suggestion confirmation
 		undefined!, // listPool: unused by the connector suggestion confirmation
 		undefined!, // editorPool: unused by the connector suggestion confirmation

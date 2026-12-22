@@ -113,7 +113,7 @@ export class ChatToolConfirmationCarouselPart extends Disposable {
 				dom.h('.chat-tool-carousel-footer-actions.chat-card-footer-actions@footerActions'),
 			]),
 		]);
-		elements.overlay.prepend(createChatCardTitleIcon('permission'));
+		elements.overlay.prepend(createChatCardTitleIcon());
 
 		this.toolCard = elements.root;
 		this.toolCard.tabIndex = -1;
@@ -393,16 +393,19 @@ export class ChatToolConfirmationCarouselPart extends Disposable {
 	 */
 	private setActiveIndex(index: number, enteredFrom?: -1 | 1): void {
 		const pagerFocus = this.getFocusedPagerDirection();
+		const hadFocus = enteredFrom !== undefined && dom.isAncestorOfActiveElement(this.domNode);
 		this.activeQuestion?.setRequestNavigation(undefined);
 		this.activeIndex = index;
 		this.updateUI();
 		this.renderActiveContent();
 		if (enteredFrom) {
-			this.activeQuestion?.showQuestion(enteredFrom > 0 ? 'first' : 'last');
+			this.activeQuestion?.showQuestion(enteredFrom > 0 ? 'first' : 'last', pagerFocus !== undefined);
 		}
 		this._onDidChangeActiveSubagent.fire(this.activeSubAgentInvocationId);
 		if (pagerFocus) {
 			this.focusPager(pagerFocus);
+		} else if (hadFocus && !dom.isAncestorOfActiveElement(this.domNode)) {
+			this.focusActiveContent();
 		}
 	}
 
@@ -594,7 +597,20 @@ export class ChatToolConfirmationCarouselPart extends Disposable {
 		if (primary) {
 			actions.push(primary);
 		}
-		dom.reset(this.footerActions, ...actions);
+		// Keep existing actions mounted when bulk approval appears or disappears.
+		for (const child of [...this.footerActions.children]) {
+			if (dom.isHTMLElement(child) && !actions.includes(child)) {
+				child.remove();
+			}
+		}
+		let next = this.footerActions.firstElementChild;
+		for (const action of actions) {
+			if (action === next) {
+				next = next.nextElementSibling;
+			} else {
+				this.footerActions.insertBefore(action, next);
+			}
+		}
 		dom.setVisibility(actions.length > 0 || this.items.length > 1, this.footer);
 	}
 

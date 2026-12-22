@@ -2843,6 +2843,7 @@ suite('ChatQuestionCarouselPart', () => {
 			const nextButton = widget.domNode.querySelector('.chat-question-nav-next') as HTMLButtonElement;
 			assert.ok(nextButton, 'Next button should exist');
 			assert.ok(nextButton.classList.contains('disabled'), 'Next button should be disabled when required field is empty');
+			assert.strictEqual(widget.navigateToNextQuestion(), false);
 		});
 
 		test('allows submit on required field with value', () => {

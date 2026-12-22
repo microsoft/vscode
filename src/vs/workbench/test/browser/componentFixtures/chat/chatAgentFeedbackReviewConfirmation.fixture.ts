@@ -155,10 +155,10 @@ function renderConfirmations(context: ComponentFixtureContext, commentSets: read
 		},
 	});
 
-	const toolPartFactory: ToolInvocationPartFactory = (tool) => instantiationService.createInstance(
+	const toolPartFactory: ToolInvocationPartFactory = (tool, confirmationButtonsHost) => instantiationService.createInstance(
 		ChatToolInvocationPart,
 		tool,
-		contextByToolCallId.get(tool.toolCallId)!,
+		{ ...contextByToolCallId.get(tool.toolCallId)!, confirmationButtonsHost },
 		undefined!, // renderer — unused by the agent feedback confirmation sub part
 		undefined!, // listPool — unused by the agent feedback confirmation sub part
 		undefined!, // editorPool — unused by the agent feedback confirmation sub part

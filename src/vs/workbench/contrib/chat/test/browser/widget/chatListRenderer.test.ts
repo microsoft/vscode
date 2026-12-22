@@ -17582,6 +17582,96 @@ suite('ChatListRenderer', () => {
 			});
 		});
 
+		test('question navigation commands cross both request boundaries', () => {
+			const context = createConfirmationRenderer();
+			context.model.acceptResponseProgress(context.request, createPendingTool('first'));
+			const carousel = context.carousel!;
+			const question = store.add(context.instantiationService.createInstance(ChatQuestionCarouselPart,
+				new ChatQuestionCarouselData([{ id: 'q', type: 'text', title: 'Which file?' }], true, 'question'), undefined,
+				{ shouldAutoFocus: false, onSubmit: () => assert.fail('Question submitted') }));
+			carousel.addQuestion(question);
+			context.model.acceptResponseProgress(context.request, createPendingTool('second'));
+			const nextRequest = () => carousel.domNode.querySelector<HTMLElement>('[aria-label="Next Request"]')!.click();
+			nextRequest();
+			question.domNode.focus();
+			const movedBack = question.navigateToPreviousQuestion();
+			const previousRequest = carousel.activeToolConfirmation?.toolCallId;
+			const focusStayedInCarousel = carousel.domNode.contains(dom.getActiveElement());
+			nextRequest();
+			const movedForward = question.navigateToNextQuestion();
+			assert.deepStrictEqual({ movedBack, previousRequest, focusStayedInCarousel, movedForward, nextRequest: carousel.activeToolConfirmation?.toolCallId }, {
+				movedBack: true, previousRequest: 'first', focusStayedInCarousel: true, movedForward: true, nextRequest: 'second',
+			});
+		});
+
+		test('paging backwards into a different question keeps focus on the pager after rendering', async () => {
+			const context = createConfirmationRenderer();
+			context.model.acceptResponseProgress(context.request, createPendingTool('first'));
+			const carousel = context.carousel!;
+			const question = store.add(context.instantiationService.createInstance(ChatQuestionCarouselPart,
+				new ChatQuestionCarouselData([
+					{ id: 'file', type: 'text', title: 'Which file?' },
+					{ id: 'reason', type: 'text', title: 'Why?' },
+				], true, 'form'), undefined, { onSubmit: () => assert.fail('Question submitted') }));
+			carousel.addQuestion(question);
+			await new Promise<void>(resolve => mainWindow.requestAnimationFrame(() => resolve()));
+			const previous = carousel.domNode.querySelector<HTMLElement>('[aria-label="Previous Request"]')!;
+			previous.focus();
+			previous.click();
+			await new Promise<void>(resolve => mainWindow.requestAnimationFrame(() => resolve()));
+			assert.deepStrictEqual({
+				title: question.domNode.querySelector('.chat-question-title')?.textContent?.trim(),
+				pagerFocused: dom.getActiveElement() === question.domNode.querySelector('.chat-question-nav-prev'),
+			}, { title: 'Why?', pagerFocused: true });
+		});
+
+		test('adding an approval keeps the active footer action focused', () => {
+			const context = createConfirmationRenderer();
+			context.model.acceptResponseProgress(context.request, createPendingTool('first'));
+			const carousel = context.carousel!;
+			const action = carousel.domNode.querySelector<HTMLElement>(primaryConfirmationButton)!;
+			action.focus();
+			context.model.acceptResponseProgress(context.request, createPendingTool('second'));
+			assert.deepStrictEqual({
+				focused: dom.getActiveElement() === action,
+				footer: [...carousel.domNode.querySelectorAll('.chat-tool-carousel-footer-actions > *')].map(button => button.textContent),
+			}, { focused: true, footer: ['Skip', 'Allow All', 'Allow Once'] });
+		});
+
+		test('narrow approval footer keeps long labels and the scope dropdown inside the card', () => {
+			const context = createConfirmationRenderer();
+			context.confirmationContainer.style.setProperty('--vscode-spacing-size40', '4px');
+			context.confirmationContainer.style.setProperty('--vscode-spacing-size80', '8px');
+			context.confirmationContainer.style.setProperty('--vscode-spacing-size160', '16px');
+			const label = 'Allow this request with an unusually long translated label';
+			context.model.acceptResponseProgress(context.request, createPendingTool('first', undefined, {
+				confirmationMessages: {
+					title: 'Approve first', message: 'Approve this request?',
+					customOptions: [
+						{ id: 'approve-once', label, kind: ConfirmationOptionKind.Approve },
+						{ id: 'approve-session', label: 'Allow for Session', kind: ConfirmationOptionKind.Approve },
+					],
+				},
+			}));
+			context.model.acceptResponseProgress(context.request, createPendingTool('second'));
+			const carousel = context.carousel!;
+			const footer = carousel.domNode.querySelector<HTMLElement>('.chat-tool-carousel-footer')!;
+			const actions = [...footer.querySelectorAll<HTMLElement>('.chat-tool-carousel-footer-actions .monaco-button')];
+			const labelButton = actions.find(button => button.textContent === label)!;
+			const wideHeight = labelButton.offsetHeight;
+			const wideSingleRow = new Set(actions.map(action => action.getBoundingClientRect().top)).size === 1;
+			context.confirmationContainer.style.width = '200px';
+			const bounds = footer.getBoundingClientRect();
+			assert.deepStrictEqual({
+				wideSingleRow, labelWrapped: labelButton.offsetHeight > wideHeight,
+				clipped: actions.flatMap(action => {
+					const rect = action.getBoundingClientRect();
+					return rect.width > 0 && rect.left >= bounds.left && rect.right <= bounds.right ? [] : [{ label: action.textContent, left: rect.left - bounds.left, right: rect.right - bounds.right }];
+				}),
+				dropdownVisible: actions.some(action => action.classList.contains('monaco-dropdown-button')),
+			}, { wideSingleRow: true, labelWrapped: true, clipped: [], dropdownVisible: true });
+		});
+
 		test('stacked approvals: footer Skip skips only the active tool and the dismiss button skips all', () => {
 			const context = createConfirmationRenderer();
 			const tools = ['first', 'second', 'third'].map(id => createPendingTool(id));

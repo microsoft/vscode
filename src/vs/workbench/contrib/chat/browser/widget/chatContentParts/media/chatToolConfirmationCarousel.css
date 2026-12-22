@@ -73,8 +73,7 @@
 		}
 	}
 
-	button:focus,
-	.monaco-button:focus {
+	:is(button, .monaco-button):focus:not(.chat-tool-carousel-footer-actions .monaco-button:focus-visible) {
 		outline: none !important;
 		box-shadow: none !important;
 	}
@@ -241,8 +240,41 @@
 	}
 }
 
+.chat-tool-carousel-footer {
+	flex-wrap: wrap;
+}
+
+.chat-tool-carousel-footer-actions {
+	flex-wrap: wrap;
+	justify-content: flex-end;
+	max-width: 100%;
+}
+
+.chat-tool-carousel-footer-actions .monaco-button,
+.chat-tool-carousel-footer-actions .monaco-button-dropdown {
+	max-width: 100%;
+}
+
+.chat-card-footer-actions.chat-tool-carousel-footer-actions .monaco-button {
+	white-space: normal;
+	overflow-wrap: anywhere;
+}
+
 .chat-tool-carousel-footer-actions .monaco-button:not(.monaco-dropdown-button) {
 	min-width: 60px;
+}
+
+.chat-tool-carousel-footer-actions .monaco-button-dropdown > .monaco-text-button {
+	min-width: 0;
+}
+
+.chat-tool-carousel-footer-actions .monaco-dropdown-button {
+	flex-shrink: 0;
+}
+
+.chat-tool-carousel-footer-actions .monaco-button:focus-visible:not(.disabled) {
+	outline: var(--vscode-strokeThickness) solid var(--vscode-focusBorder);
+	outline-offset: calc(-1 * var(--vscode-strokeThickness));
 }
 
 .agent-sessions-workbench .chat-tool-confirmation-carousel,

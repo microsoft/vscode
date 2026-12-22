@@ -135,13 +135,8 @@ export function createChatCardPager(store: DisposableStore, container: HTMLEleme
 	};
 }
 
-/**
- * Creates the icon that leads the title of a card waiting on the user. Questions and permissions
- * share the glyph; a permission is drawn in the needs-input color because it lets the agent act.
- */
-export function createChatCardTitleIcon(request: 'question' | 'permission'): HTMLElement {
+export function createChatCardTitleIcon(): HTMLElement {
 	const icon = dom.$('span.chat-card-title-icon', { 'aria-hidden': 'true' });
 	icon.classList.add(...ThemeIcon.asClassNameArray(Codicon.reportQuestion));
-	icon.classList.toggle('chat-card-title-icon-attention', request === 'permission');
 	return icon;
 }
