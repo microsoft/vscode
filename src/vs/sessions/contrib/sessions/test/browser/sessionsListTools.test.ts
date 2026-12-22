@@ -4,7 +4,8 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
-import { CancellationToken } from '../../../../../base/common/cancellation.js';
+import { CancellationToken, CancellationTokenSource } from '../../../../../base/common/cancellation.js';
+import { isCancellationError } from '../../../../../base/common/errors.js';
 import { DeferredPromise } from '../../../../../base/common/async.js';
 import { Event } from '../../../../../base/common/event.js';
 import { Disposable, toDisposable } from '../../../../../base/common/lifecycle.js';
@@ -441,6 +442,25 @@ suite('Sessions - Sessions list tools', () => {
 		await tools[0].invoke({ callId: 'call', toolId: 'tool', parameters: {}, context: undefined }, async () => 0, { report: () => { } }, CancellationToken.None);
 
 		assert.deepStrictEqual({ tree, events }, { tree: [{ 'vscode': ['Alpha'] }], events: ['acquired', 'listed', 'released', 'read'] });
+	});
+
+	test('a tool stopped while it waits for the sessions of an editor window neither runs nor opens the Chat view', async () => {
+		const { harness, openedViews } = setup([session('Alpha', 1)], { embeddedInChatView: true });
+		const tools: IToolImpl[] = [];
+		harness.instantiationService.stub(ILanguageModelToolsService, upcastPartial<ILanguageModelToolsService>({
+			registerTool: (_data, impl) => { tools.push(impl); return Disposable.None; },
+		}));
+		harness.instantiationService.stub(ISessionsProvidersService, upcastPartial<ISessionsProvidersService>({
+			getProviders: () => [upcastPartial<ISessionsProvider>({ whenSessionsListed: () => new Promise<void>(() => { }) })],
+		}));
+		let held = 0;
+		harness.store.add(harness.instantiationService.createInstance(SessionsListTools, () => { held++; return toDisposable(() => held--); }));
+		const source = harness.store.add(new CancellationTokenSource());
+
+		const results = tools.map(tool => tool.invoke({ callId: 'call', toolId: 'tool', parameters: { operations: [{ action: 'createGroup', name: 'Never created' }] }, context: undefined }, async () => 0, { report: () => { } }, source.token).then(() => 'ran', error => isCancellationError(error) ? 'cancelled' : 'failed'));
+		source.cancel();
+
+		assert.deepStrictEqual({ results: await Promise.all(results), openedViews, held }, { results: ['cancelled', 'cancelled'], openedViews: [], held: 0 });
 	});
 
 	test('reports a grouping that the list of the window does not offer instead of ignoring it', async () => {

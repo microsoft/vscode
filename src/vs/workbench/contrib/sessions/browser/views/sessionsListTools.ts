@@ -3,7 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { raceCancellation, raceTimeout } from '../../../../../base/common/async.js';
+import { raceCancellationError, raceTimeout } from '../../../../../base/common/async.js';
 import { CancellationToken } from '../../../../../base/common/cancellation.js';
 import { Codicon } from '../../../../../base/common/codicons.js';
 import { IJSONSchema } from '../../../../../base/common/jsonSchema.js';
@@ -719,7 +719,7 @@ export class SessionsListTools extends Disposable {
 		try {
 			if (hold) {
 				const listed = Promise.allSettled(this.sessionsProvidersService.getProviders().map(provider => provider.whenSessionsListed?.()));
-				await raceCancellation(raceTimeout(listed, SESSIONS_LISTED_TIMEOUT), token);
+				await raceCancellationError(raceTimeout(listed, SESSIONS_LISTED_TIMEOUT), token);
 			}
 			return await run();
 		} finally {
