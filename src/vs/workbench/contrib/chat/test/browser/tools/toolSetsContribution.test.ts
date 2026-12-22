@@ -60,7 +60,7 @@ suite('ToolSetsContribution', () => {
 		});
 	});
 
-	test('ClientToolSetsContribution exposes Automations only in the Sessions window', () => {
+	test('ClientToolSetsContribution exposes Automations in both windows', () => {
 		const makeTool = (name: string): IToolData => ({
 			id: name,
 			modelDescription: name,
@@ -85,10 +85,10 @@ suite('ToolSetsContribution', () => {
 
 		assert.deepStrictEqual({
 			sessionsMembers: Array.from(sessionsToolsService.getToolSet('vscode-automations')?.getTools() ?? [], tool => tool.toolReferenceName),
-			coreHasSet: !!coreToolsService.getToolSet('vscode-automations'),
+			coreMembers: Array.from(coreToolsService.getToolSet('vscode-automations')?.getTools() ?? [], tool => tool.toolReferenceName),
 		}, {
 			sessionsMembers: ['listAutomations', 'configureAutomation', 'runAutomation', 'deleteAutomation'],
-			coreHasSet: false,
+			coreMembers: ['listAutomations', 'configureAutomation', 'runAutomation', 'deleteAutomation'],
 		});
 	});
 

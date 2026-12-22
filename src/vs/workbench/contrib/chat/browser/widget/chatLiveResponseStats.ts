@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import './media/chatLiveResponseStats.css';
-import { $ } from '../../../../../base/browser/dom.js';
+import { $, reset } from '../../../../../base/browser/dom.js';
 import { HoverStyle } from '../../../../../base/browser/ui/hover/hover.js';
 import { RunOnceScheduler } from '../../../../../base/common/async.js';
 import { Disposable } from '../../../../../base/common/lifecycle.js';
@@ -23,6 +23,7 @@ import { IChatResponseModel } from '../../common/model/chatModel.js';
  * {@link ChatConfiguration.ResponseStats} is the location of this instance. Its element
  * is hidden otherwise. {@link ChatConfiguration.ResponseStatsTokens} selects whether the
  * tokens show as the speed of the latest model call or as the count of the response so far.
+ * Its hover tells what the stats mean, and leads with them in full while a host truncates them.
  */
 export class ChatLiveResponseStats extends Disposable {
 
@@ -43,12 +44,17 @@ export class ChatLiveResponseStats extends Disposable {
 		// Unknown values show the speed.
 		const countsTokens = observableConfigValue<ChatResponseStatsTokens>(ChatConfiguration.ResponseStatsTokens, ChatResponseStatsTokens.Speed, configurationService)
 			.map(tokens => tokens === ChatResponseStatsTokens.Count);
-		this._register(hoverService.setupDelayedHover(this.element, () => ({
-			content: countsTokens.get()
+		this._register(hoverService.setupDelayedHover(this.element, () => {
+			const meaning = countsTokens.get()
 				? localize('chat.liveResponseStats.countHover', "Time spent working and the output tokens of the response so far")
-				: localize('chat.liveResponseStats.hover', "Time spent working and the output speed of the latest model call"),
-			style: HoverStyle.Pointer,
-		})));
+				: localize('chat.liveResponseStats.hover', "Time spent working and the output speed of the latest model call");
+			// Stats that do not fit their host can still be read in full.
+			const truncated = this.element.scrollWidth > this.element.clientWidth;
+			return {
+				content: truncated ? `${this.element.textContent}\n${meaning}` : meaning,
+				style: HoverStyle.Pointer,
+			};
+		}));
 
 		const runningResponse = derived(this, reader => {
 			// The response is only looked up while its stats show here. Unknown values show them nowhere.
@@ -71,7 +77,8 @@ export class ChatLiveResponseStats extends Disposable {
 			const update = () => {
 				const elapsedMs = Math.max(0, (waitingSince ?? Date.now()) - startedAt);
 				const stats = formatChatResponseStats(formatElapsedTime(elapsedMs), tokensPerSecond, outputTokens);
-				this.element.textContent = stats?.parts.join(' \u00b7 ') ?? '';
+				// Each separator is an element, so a host can size it.
+				reset(this.element, ...(stats?.parts ?? []).flatMap((part, index) => index === 0 ? [part] : [$('span.chat-live-response-stats-separator', undefined, ' \u00b7 '), part]));
 				this.element.ariaLabel = stats?.ariaLabel ?? null;
 				// The time stands still while the response waits for a confirmation.
 				if (waitingSince === undefined) {

@@ -71,7 +71,7 @@ export class BangLocalCommand extends Disposable implements ILocalChatCommand {
 			return;
 		}
 		const toolCallId = generateUuid();
-		const terminalUri = `agenthost-terminal://bang/${generateUuid()}`;
+		const terminalUri = `${Schemas.agentHostTerminal}://bang/${generateUuid()}`;
 		const displayName = localize('agentHostBang.terminal', "Terminal");
 		let terminalCreated = false;
 		try {

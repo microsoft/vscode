@@ -47,7 +47,7 @@ class MockPRFetcher extends mock<GitHubPRFetcher>() {
 	getPullRequestGate: DeferredPromise<void> | undefined;
 	getReviewThreadsGate: DeferredPromise<void> | undefined;
 	postReviewCommentCalls: { body: string; inReplyTo: number }[] = [];
-	postPullRequestReviewCommentCalls: { body: string; commitId: string; path: string; startLine: number | undefined; line: number; pendingReview: Pick<IGitHubPullRequestReview, 'id' | 'nodeId'> | undefined }[] = [];
+	postPullRequestReviewCommentCalls: { body: string; commitId: string; path: string; startLine: number | undefined; line: number }[] = [];
 	postIssueCommentCalls: { body: string }[] = [];
 	resolveThreadCalls: { threadId: string }[] = [];
 
@@ -81,8 +81,8 @@ class MockPRFetcher extends mock<GitHubPRFetcher>() {
 		return makeComment(999, body);
 	}
 
-	override async postPullRequestReviewComment(_owner: string, _repo: string, _prNumber: number, body: string, commitId: string, path: string, line: number, startLine: number | undefined, pendingReview?: Pick<IGitHubPullRequestReview, 'id' | 'nodeId'>): Promise<void> {
-		this.postPullRequestReviewCommentCalls.push({ body, commitId, path, startLine, line, pendingReview });
+	override async postPullRequestReviewComment(_owner: string, _repo: string, _prNumber: number, body: string, commitId: string, path: string, line: number, startLine: number | undefined): Promise<void> {
+		this.postPullRequestReviewCommentCalls.push({ body, commitId, path, startLine, line });
 	}
 
 	override async postIssueComment(_owner: string, _repo: string, _prNumber: number, body: string): Promise<IGitHubPRComment> {
@@ -308,7 +308,7 @@ suite('GitHubPullRequestModel', () => {
 		await model.postReviewComment('Please update this.', 'abc123', 'src/a.ts', 12, 10);
 
 		assert.deepStrictEqual(mockFetcher.postPullRequestReviewCommentCalls, [
-			{ body: 'Please update this.', commitId: 'abc123', path: 'src/a.ts', startLine: 10, line: 12, pendingReview: undefined }
+			{ body: 'Please update this.', commitId: 'abc123', path: 'src/a.ts', startLine: 10, line: 12 }
 		]);
 	});
 
@@ -1093,6 +1093,7 @@ function makePR(): IGitHubPullRequest {
 		headRef: 'feature',
 		headSha: 'abc123',
 		baseRef: 'main',
+		baseSha: 'base123',
 		isDraft: false,
 		createdAt: '2024-01-01T00:00:00Z',
 		updatedAt: '2024-01-02T00:00:00Z',

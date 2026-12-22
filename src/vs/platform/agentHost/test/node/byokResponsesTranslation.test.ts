@@ -131,6 +131,42 @@ suite('byokResponsesTranslation', () => {
 		]);
 	});
 
+	test('offers client-executed tool search as a function, with the tools its searches loaded', () => {
+		const readFile = { type: 'function', name: 'readFile', description: 'read', parameters: { type: 'object' } };
+		const getWeather = { type: 'function', name: 'getWeather', description: 'weather', parameters: { type: 'object' } };
+		// As the runtime sends it for a model it serves with native tool search, replaying a search the model ran.
+		const request = responsesRequestToBridge('acme', {
+			model: 'gpt-5.4',
+			input: [
+				{ type: 'message', role: 'user', content: 'hello' },
+				{ type: 'tool_search_call', call_id: 'call_search', arguments: { query: 'weather' } },
+				{ type: 'tool_search_output', call_id: 'call_search', tools: [getWeather, readFile] },
+				{ type: 'function_call', call_id: 'call_weather', name: 'getWeather', arguments: '{}' },
+				{ type: 'function_call_output', call_id: 'call_weather', output: 'sunny' },
+			],
+			tools: [{ type: 'tool_search', execution: 'client', description: 'Search for tools.', parameters: { type: 'object' } }, readFile],
+		});
+		// Hosted search runs at the provider, and the request also carries the tools it defers.
+		const hosted = responsesRequestToBridge('acme', { model: 'gpt-5.4', input: [], tools: [readFile, { type: 'tool_search' }] });
+
+		assert.deepStrictEqual({ tools: request.tools, input: request.input, hostedTools: hosted.tools }, {
+			tools: [
+				{ type: 'function', name: 'tool_search_tool', description: 'Search for tools.', parametersSchema: { type: 'object' } },
+				{ type: 'function', name: 'readFile', description: 'read', parametersSchema: { type: 'object' } },
+				// Listed only in the search's output.
+				{ type: 'function', name: 'getWeather', description: 'weather', parametersSchema: { type: 'object' } },
+			],
+			input: [
+				{ type: 'message', role: 'user', content: [{ type: 'text', text: 'hello' }] },
+				{ type: 'function_call', callId: 'call_search', name: 'tool_search_tool', argumentsJson: '{"query":"weather"}' },
+				{ type: 'function_call_output', callId: 'call_search', output: 'Loaded tools: getWeather, readFile' },
+				{ type: 'function_call', callId: 'call_weather', name: 'getWeather', argumentsJson: '{}' },
+				{ type: 'function_call_output', callId: 'call_weather', output: 'sunny' },
+			],
+			hostedTools: [{ type: 'function', name: 'readFile', description: 'read', parametersSchema: { type: 'object' } }],
+		});
+	});
+
 	suite('capBridgeTools', () => {
 		const toolNames = (request: IByokLmChatRequest) => request.tools?.map(tool => tool.name);
 		const requestWithTools = (count: number, input: IByokLmChatRequest['input'] = []): IByokLmChatRequest => ({
@@ -262,7 +298,7 @@ suite('byokResponsesTranslation', () => {
 				{ type: 'function_call', callId: 'call_1', name: 'getWeather', argumentsJson: '{"city":"NYC"}' },
 				{ type: 'custom_tool_call', callId: 'call_2', name: 'apply_patch', input: 'patch' },
 			],
-			usage: { inputTokens: 10, outputTokens: 5, reasoningTokens: 2 },
+			usage: { inputTokens: 10, cachedTokens: 7, outputTokens: 5, reasoningTokens: 2 },
 		};
 
 		const events = bridgeResultToResponsesSseFrames(result, 'gpt-5').map(frame => {
@@ -317,7 +353,7 @@ suite('byokResponsesTranslation', () => {
 			outputTypes: ['reasoning', 'message', 'function_call', 'custom_tool_call'],
 			usage: {
 				input_tokens: 10,
-				input_tokens_details: { cached_tokens: 0 },
+				input_tokens_details: { cached_tokens: 7 },
 				output_tokens: 5,
 				output_tokens_details: { reasoning_tokens: 2 },
 				total_tokens: 15,
@@ -520,7 +556,7 @@ suite('byokResponsesTranslation', () => {
 				{ type: 'reasoning', id: 'thinking_1', summary: ['thought'], encryptedContent: 'vscode-reasoning-metadata:{"signature":"sig"}' },
 				{ type: 'message', content: [{ type: 'text', text: 'answer' }] },
 			],
-			usage: { inputTokens: 3, outputTokens: 2, reasoningTokens: 1 },
+			usage: { inputTokens: 3, cachedTokens: 2, outputTokens: 2, reasoningTokens: 1 },
 		}, 'gpt-5')) as {
 			id: string;
 			created_at: number;
@@ -548,7 +584,7 @@ suite('byokResponsesTranslation', () => {
 			top_p: 1,
 			usage: {
 				input_tokens: 3,
-				input_tokens_details: { cached_tokens: 0 },
+				input_tokens_details: { cached_tokens: 2 },
 				output_tokens: 2,
 				output_tokens_details: { reasoning_tokens: 1 },
 				total_tokens: 5,
@@ -557,5 +593,18 @@ suite('byokResponsesTranslation', () => {
 		assert.deepStrictEqual(body.output.map(item => item.type), ['reasoning', 'message']);
 		assert.match(body.output[0].id, /^rs_byok_/);
 		assert.strictEqual(body.output[0].encrypted_content, 'vscode-reasoning-metadata:{"signature":"sig"}');
+	});
+
+	test('defaults cached tokens to zero when usage is absent or does not include them', () => {
+		const results: IByokLmChatResult[] = [
+			{ output: [] },
+			{ output: [], usage: { inputTokens: 3 } },
+			{ output: [], usage: { inputTokens: 3, cachedTokens: 0 } },
+		];
+		assert.deepStrictEqual(results.map(result => {
+			const body = JSON.parse(bridgeResultToResponsesBody(result, 'gpt-5')) as { usage: { input_tokens_details: { cached_tokens: number } } };
+			const completed = parseFrames(bridgeResultToResponsesSseFrames(result, 'gpt-5')).at(-1)?.data.response as typeof body;
+			return [body.usage.input_tokens_details.cached_tokens, completed.usage.input_tokens_details.cached_tokens];
+		}), [[0, 0], [0, 0], [0, 0]]);
 	});
 });

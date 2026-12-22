@@ -27,12 +27,12 @@ import { TestStorageService } from '../../../../../test/common/workbenchTestServ
 import { workbenchInstantiationService } from '../../../../../test/browser/workbenchTestServices.js';
 import { IWorkbenchEnvironmentService } from '../../../../../services/environment/common/environmentService.js';
 import { IHostService } from '../../../../../services/host/browser/host.js';
-import { ChatResponseModelChangeReason, IChatModel, IChatProgressResponseContent, IChatRequestModel, IChatResponseModel, IResponse } from '../../../common/model/chatModel.js';
+import { ChatResponseModelChangeReason, IChatModel, IChatRequestModel, IChatResponseModel, Response } from '../../../common/model/chatModel.js';
 import { ChatToolInvocation } from '../../../common/model/chatProgressTypes/chatToolInvocation.js';
 import { ChatPetJumpGameModel, IChatPetJumpPlatform, IChatPetJumpWall } from '../../../common/chatPetJumpGame.js';
 import { IChatToolInvocation, ToolConfirmKind } from '../../../common/chatService/chatService.js';
 import { ToolDataSource, ToolInvocationPresentation } from '../../../common/tools/languageModelToolsService.js';
-import { CHAT_PET_OPEN_ACHIEVEMENTS_COMMAND_ID, chatPetAchievements, ChatPetAccessoryIds, ChatPetAchievementIds, didExplicitlyEnableChatPetAutopilot, disabledChatPetAchievements, getChatPetAchievement, getChatPetAchievementForAccessory, getChatPetAchievementPresentation, getChatPetCustomizationAchievementIds, getUnlockedChatPetAccessories, isUserAuthoredChatPetCustomization, shouldUnlockChatPetIntegratedBrowserShare } from '../../../browser/chatPetAchievements.js';
+import { CHAT_PET_OPEN_ACHIEVEMENTS_COMMAND_ID, chatPetAchievements, ChatPetAccessoryIds, ChatPetAchievementIds, didExplicitlyEnableChatPetAutopilot, disabledChatPetAchievements, getChatPetAchievement, getChatPetAchievementForAccessory, getChatPetAchievementPresentation, isUserAuthoredChatPetCustomization, shouldUnlockChatPetIntegratedBrowserShare } from '../../../browser/chatPetAchievements.js';
 import { ChatPetService, getChatPetVariant } from '../../../browser/chatPetService.js';
 import { CHAT_PET_CHANGE_COLOR_COMMAND_ID, ChatPetColor, getChatPetColoredSprite } from '../../../browser/chatPetColors.js';
 import '../../../browser/widget/media/chat.css';
@@ -1830,11 +1830,15 @@ suite('ChatPetWidget', () => {
 
 	test('continues falling under gravity at the throw time limit instead of teleporting to a platform', async () => {
 		await new Promise<void>(resolve => mainWindow.requestAnimationFrame(() => resolve()));
-		const clock = sinon.useFakeTimers();
+		// eslint-disable-next-line local/code-no-unrestricted-fake-timers -- Physics needs deterministic frames; teardown disposes the widget and drains shared RAF before restore.
+		const clock = sinon.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout', 'requestAnimationFrame', 'cancelAnimationFrame'] });
 		const { root, firstParent, button, layout, setReducedMotion } = createHostTransitionHarness(true);
 		disposables.add(toDisposable(() => {
-			clock.runToFrame();
-			clock.restore();
+			try {
+				clock.runToFrame();
+			} finally {
+				clock.restore();
+			}
 		}));
 		root.style.height = '31000px';
 		firstParent.style.top = '30000px';
@@ -1871,11 +1875,15 @@ suite('ChatPetWidget', () => {
 
 	test('falls and respawns when its host moves during a drop', async () => {
 		await new Promise<void>(resolve => mainWindow.requestAnimationFrame(() => resolve()));
-		const clock = sinon.useFakeTimers();
+		// eslint-disable-next-line local/code-no-unrestricted-fake-timers -- Physics needs deterministic frames; teardown disposes the widget and drains shared RAF before restore.
+		const clock = sinon.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout', 'requestAnimationFrame', 'cancelAnimationFrame'] });
 		const { root, firstParent, button, layout } = createHostTransitionHarness(false);
 		disposables.add(toDisposable(() => {
-			clock.runToFrame();
-			clock.restore();
+			try {
+				clock.runToFrame();
+			} finally {
+				clock.restore();
+			}
 		}));
 		firstParent.style.left = '20px';
 		firstParent.style.width = '760px';
@@ -2000,7 +2008,7 @@ suite('ChatPetWidget', () => {
 	});
 
 	test('runs one timed hop for a single key press', () => {
-		const clock = sinon.useFakeTimers();
+		const clock = sinon.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
 		const { controller, events } = createHopHarness();
 		disposables.add(toDisposable(() => controller.dispose()));
 		controller.request(1, false);
@@ -2309,7 +2317,7 @@ suite('ChatPetWidget', () => {
 			isLast: actions[actions.length - 1] === hide,
 			enabled: service.enabled.get(),
 		}, {
-			label: 'Hide Pet',
+			label: 'Hide Blobby',
 			isLast: true,
 			enabled: false,
 		});
@@ -2813,7 +2821,7 @@ suite('ChatPetWidget', () => {
 	});
 
 	test('repeats hops while key requests remain within the hold grace period', () => {
-		const clock = sinon.useFakeTimers();
+		const clock = sinon.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
 		const { controller, events } = createHopHarness();
 		disposables.add(toDisposable(() => controller.dispose()));
 		controller.request(1, false);
@@ -2837,7 +2845,7 @@ suite('ChatPetWidget', () => {
 	});
 
 	test('uses the latest direction when a hop changes direction before its step', () => {
-		const clock = sinon.useFakeTimers();
+		const clock = sinon.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
 		const { controller, events, getLeft } = createHopHarness();
 		disposables.add(toDisposable(() => controller.dispose()));
 		controller.request(-1, false);
@@ -2862,7 +2870,7 @@ suite('ChatPetWidget', () => {
 	});
 
 	test('moves immediately without repetition when motion is reduced', () => {
-		const clock = sinon.useFakeTimers();
+		const clock = sinon.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
 		const { controller, events } = createHopHarness();
 		disposables.add(toDisposable(() => controller.dispose()));
 		controller.request(-1, true);
@@ -2878,7 +2886,7 @@ suite('ChatPetWidget', () => {
 	});
 
 	test('clamps repeated hop steps to the movement bounds', () => {
-		const clock = sinon.useFakeTimers();
+		const clock = sinon.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
 		const { controller, events, getLeft } = createHopHarness(0, 0, 24);
 		disposables.add(toDisposable(() => controller.dispose()));
 		controller.request(-1, false);
@@ -2904,7 +2912,7 @@ suite('ChatPetWidget', () => {
 	});
 
 	test('cancels pending steps and rests when disabled', () => {
-		const clock = sinon.useFakeTimers();
+		const clock = sinon.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
 		const { controller, events } = createHopHarness();
 		disposables.add(toDisposable(() => controller.dispose()));
 		controller.request(1, false);
@@ -2966,14 +2974,13 @@ suite('ChatPetWidget', () => {
 			test(`paints only while a visible image-generation tool is active (${variant}, ${reducedMotion ? 'reduced motion' : 'animated'})`, async () => {
 				const { widget, firstHost, button } = createHostTransitionHarness(reducedMotion, 'teleport', variant);
 				const responseChanged = disposables.add(new Emitter<ChatResponseModelChangeReason>());
-				const parts: IChatProgressResponseContent[] = [];
+				const content = disposables.add(new Response([]));
+				disposables.add(content.onDidChangeValue(() => responseChanged.fire({ reason: 'other' })));
 				const hasActiveRequest = observableValue('hasActiveRequest', true);
 				const response = new class extends mock<IChatResponseModel>() {
 					override readonly onDidChange = responseChanged.event;
 					override readonly isPendingConfirmation = constObservable(undefined);
-					override readonly response = new class extends mock<IResponse>() {
-						override readonly value = parts;
-					}();
+					override readonly response = content;
 				}();
 				const request = new class extends mock<IChatRequestModel>() {
 					override readonly response = response;
@@ -2995,12 +3002,13 @@ suite('ChatPetWidget', () => {
 					displayName: id,
 					modelDescription: 'Test tool',
 					source: ToolDataSource.Internal,
-				}, `call-${parts.length}`, undefined, {}, { startInStreaming: streaming });
-				const addTool = (tool: ChatToolInvocation) => {
-					parts.push(tool);
-					responseChanged.fire({ reason: 'other' });
-				};
+				}, `call-${content.value.length}`, undefined, {}, { startInStreaming: streaming });
+				const addTool = (tool: ChatToolInvocation) => content.updateContent(tool);
 
+				const previous = createTool('shell');
+				addTool(previous);
+				await previous.didExecuteTool({ content: [] });
+				const previousState = sinon.spy(previous.state, 'read');
 				await recordState('rendering');
 				const nativeTool = createTool('image_generation', true);
 				addTool(nativeTool);
@@ -3058,7 +3066,7 @@ suite('ChatPetWidget', () => {
 				modelValue.set(undefined, undefined);
 				await recordState('idle');
 
-				assert.deepStrictEqual({ painting, preparingLabelDescribesPainting: preparingLabel?.startsWith('Painting an image.'), states, observingOldResponse: responseChanged.hasListeners() }, {
+				assert.deepStrictEqual({ painting, preparingLabelDescribesPainting: preparingLabel?.startsWith('Painting an image.'), states, observingOldResponse: responseChanged.hasListeners(), previousStateReads: previousState.callCount }, {
 					painting: {
 						source: true,
 						imageSize: [192 * (reducedMotion ? 1 : 8), 96],
@@ -3070,6 +3078,7 @@ suite('ChatPetWidget', () => {
 					preparingLabelDescribesPainting: false,
 					states: ['rendering', 'rendering', 'rendering', 'painting', 'painting', 'rendering', 'rendering', 'painting', 'rendering', 'painting', 'rendering', 'painting', 'idle', 'painting', 'idle'],
 					observingOldResponse: false,
+					previousStateReads: 0,
 				});
 			});
 		}
@@ -3740,22 +3749,6 @@ suite('ChatPetWidget', () => {
 		], [false, false, true, false]);
 	});
 
-	test('finds customization achievements from user-authored items and MCP servers', () => {
-		assert.deepStrictEqual([
-			getChatPetCustomizationAchievementIds([], [], 0),
-			getChatPetCustomizationAchievementIds([{ source: 'extension' }, { source: 'builtin', isBuiltin: true }], [{ source: 'plugin' }], 0),
-			getChatPetCustomizationAchievementIds([{ source: 'local' }], [{ source: 'user' }], 1),
-		], [
-			[],
-			[],
-			[
-				ChatPetAchievementIds.CustomSkillPresent,
-				ChatPetAchievementIds.InstructionPresent,
-				ChatPetAchievementIds.McpServerPresent,
-			],
-		]);
-	});
-
 	test('defines unique hats and a color customization reward', () => {
 		const accessoryIds = chatPetAchievements.flatMap(achievement => achievement.accessories.map(accessory => accessory.id));
 		assert.deepStrictEqual({
@@ -3962,8 +3955,6 @@ suite('ChatPetWidget', () => {
 
 	test('reveals locked hints and rewards without exposing achievement identity or exact requirements', () => {
 		const lockedPresentation = getChatPetAchievementPresentation(chatPetAchievements[0], false);
-		const unlockedAccessories = getUnlockedChatPetAccessories([ChatPetAchievementIds.RequestRevision]);
-		const allUnlockedAccessories = getUnlockedChatPetAccessories(chatPetAchievements.map(achievement => achievement.id));
 
 		assert.deepStrictEqual({
 			lockedPresentation,
@@ -3971,8 +3962,6 @@ suite('ChatPetWidget', () => {
 			lockedSerializationContainsDescription: JSON.stringify(lockedPresentation).includes(chatPetAchievements[0].description),
 			lockedSerializationContainsExactRequirement: JSON.stringify(lockedPresentation).includes('Edit and resend an earlier chat request.'),
 			lockedSerializationContainsReward: chatPetAchievements[0].accessories.some(accessory => JSON.stringify(lockedPresentation).includes(accessory.label)),
-			unlockedAccessoryIds: unlockedAccessories.map(accessory => accessory.id),
-			allUnlockedAccessoryIds: allUnlockedAccessories.map(accessory => accessory.id),
 		}, {
 			lockedPresentation: {
 				locked: true,
@@ -3984,24 +3973,6 @@ suite('ChatPetWidget', () => {
 			lockedSerializationContainsDescription: false,
 			lockedSerializationContainsExactRequirement: false,
 			lockedSerializationContainsReward: true,
-			unlockedAccessoryIds: [
-				ChatPetAccessoryIds.TopHatMonocle,
-			],
-			allUnlockedAccessoryIds: [
-				ChatPetAccessoryIds.TopHatMonocle,
-				ChatPetAccessoryIds.CowboyHat,
-				ChatPetAccessoryIds.BaseballCap,
-				ChatPetAccessoryIds.ConstructionHardHat,
-				ChatPetAccessoryIds.FirefighterHelmet,
-				ChatPetAccessoryIds.Crown,
-				ChatPetAccessoryIds.PropellerHat,
-				ChatPetAccessoryIds.DarkSailorHat,
-				ChatPetAccessoryIds.WhiteChefHat,
-				ChatPetAccessoryIds.BambooHat,
-				ChatPetAccessoryIds.StrawHat,
-				ChatPetAccessoryIds.PinkPartyHat,
-				ChatPetAccessoryIds.WizardHat,
-			],
 		});
 	});
 
@@ -4063,7 +4034,7 @@ suite('ChatPetWidget', () => {
 	});
 
 	test('varies blink timing independently between breaths', () => {
-		const clock = sinon.useFakeTimers();
+		const clock = sinon.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
 		const changes: { readonly time: number; readonly blinking: boolean }[] = [];
 		const randomValues = [0, 0.5, 1];
 		const controller = disposables.add(new ChatPetBlinkController(blinking => changes.push({ time: Date.now(), blinking }), () => randomValues.shift() ?? 1));
@@ -4732,7 +4703,8 @@ suite('ChatPetWidget', () => {
 
 	test('squishes once per pointer contact and keeps the result until the next interaction', async () => {
 		await new Promise<void>(resolve => mainWindow.requestAnimationFrame(() => resolve()));
-		const clock = sinon.useFakeTimers();
+		// eslint-disable-next-line local/code-no-unrestricted-fake-timers -- Physics needs deterministic frames; teardown disposes the widget and drains shared RAF before restore.
+		const clock = sinon.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout', 'requestAnimationFrame', 'cancelAnimationFrame'] });
 		const parent = mainWindow.document.createElement('div');
 		parent.style.cssText = 'position:relative;width:400px;height:240px';
 		const input = mainWindow.document.createElement('div');
@@ -4764,8 +4736,11 @@ suite('ChatPetWidget', () => {
 		));
 		disposables.add(toDisposable(() => {
 			// Drain the shared animation-frame queue after widget disposal, before restoring the clock.
-			clock.runToFrame();
-			clock.restore();
+			try {
+				clock.runToFrame();
+			} finally {
+				clock.restore();
+			}
 		}));
 		const button = parent.querySelector<HTMLElement>('.chat-pet-button');
 		const counter = parent.querySelector<HTMLElement>('.chat-pet-bounce-counter');
@@ -4956,6 +4931,7 @@ suite('ChatPetWidget', () => {
 			await waitForPetAnimation(() => button.dataset.state === 'idle');
 			await new Promise<void>(resolve => mainWindow.requestAnimationFrame(() => resolve()));
 			sinon.stub(button, 'setPointerCapture').throws(new Error('Synthetic pointer events do not establish pointer capture'));
+			// eslint-disable-next-line local/code-no-unrestricted-fake-timers -- Frame-by-frame spin assertions; finally disposes the widget and drains shared RAF before restore.
 			const clock = sinon.useFakeTimers({ toFake: ['performance', 'requestAnimationFrame', 'cancelAnimationFrame'] });
 			try {
 				const bounds = button.getBoundingClientRect();
@@ -5006,8 +4982,11 @@ suite('ChatPetWidget', () => {
 				});
 			} finally {
 				widget.dispose();
-				clock.runToFrame();
-				clock.restore();
+				try {
+					clock.runToFrame();
+				} finally {
+					clock.restore();
+				}
 			}
 		});
 	}
@@ -5325,6 +5304,40 @@ suite('ChatPetWidget', () => {
 			false,
 			false,
 		]);
+	});
+
+	test('keeps the rendering dots appearing from left to right when the speech bubble is placed on the left', async () => {
+		const { widget, firstHost, firstParent, button, layout } = createHostTransitionHarness(true, 'teleport', undefined, undefined, undefined, false,
+			service => service.setHorizontalPosition({ edge: 'left', inset: 352 }));
+		const bubble = button.querySelector<HTMLElement>('.chat-pet-speech-bubble')!;
+		const canvas = bubble.querySelector<HTMLCanvasElement>('canvas')!;
+		const readback = mainWindow.document.createElement('canvas').getContext('2d', { willReadFrequently: true })!;
+		const readPlacement = () => {
+			readback.drawImage(canvas, 0, 0);
+			const { data } = readback.getImageData(56, 40, 24, 1);
+			return {
+				left: button.classList.contains('speech-bubble-left'),
+				dots: Array.from({ length: 12 }, (_, index) => data[index * 8 + 2] < 128 ? '#' : '-').join(''),
+			};
+		};
+		widget.setHost({
+			...firstHost,
+			model: constObservable(new class extends mock<IChatModel>() {
+				override readonly hasActiveRequest = constObservable(true);
+				override readonly lastRequestObs = constObservable(undefined);
+			}()),
+		});
+		await waitForPetAnimation(() => !bubble.classList.contains('hidden'));
+		await whenSpriteLoaded(bubble.querySelector<HTMLImageElement>('img')!);
+		const besideInputEdge = readPlacement();
+		firstParent.style.width = '600px';
+		layout();
+
+		assert.deepStrictEqual({ besideInputEdge, awayFromInputEdge: readPlacement() }, {
+			// The left bubble is mirrored on screen, so its first dot is drawn at the opposite end of the canvas.
+			besideInputEdge: { left: true, dots: '--------##--' },
+			awayFromInputEdge: { left: false, dots: '--##--------' },
+		});
 	});
 
 	test('keeps wide sprites within the input without changing direction', () => {

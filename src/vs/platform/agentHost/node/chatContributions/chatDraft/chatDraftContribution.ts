@@ -17,11 +17,8 @@ import { AgentHostStateManager, IAgentHostStateManager } from '../../agentHostSt
  * catalog-registration time, before turns load, so it belongs on
  * {@link onHydrateChat} rather than {@link onHydrateTurns}.
  *
- * Persisting through `onDidApplyClientAction` covers client dispatch only, which is narrower than the
- * `onDidEmitEnvelope` observer this replaced. That is deliberate: `ChatDraftChangedAction`
- * is a `ClientChatAction` that nothing in production server-dispatches, and `onDidApplyClientAction` runs
- * after the reject-and-return guards in `_dispatchActionNow`, so a rejected draft is no
- * longer written.
+ * The client-action hook runs only after a draft has been accepted. Code that
+ * changes a draft on the host persists it as part of the owning request.
  */
 export class ChatDraftContribution extends Disposable implements IAgentHostChatContribution {
 

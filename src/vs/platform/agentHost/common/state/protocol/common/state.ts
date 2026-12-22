@@ -16,6 +16,8 @@ import type { ChatState } from '../channels-chat/state.js';
 import type { CanvasState } from '../channels-canvas/state.js';
 import type { AutomationState } from '../channels-automation/state.js';
 import type { AutomationRunState } from '../channels-automation-run/state.js';
+import type { SearchState } from '../channels-search/state.js';
+import type { AhpErrorCode } from './errors.js';
 
 // ─── Type Aliases ────────────────────────────────────────────────────────────
 
@@ -438,6 +440,14 @@ export interface UsageInfo {
 export interface ErrorInfo {
 	/** Error type identifier */
 	errorType: string;
+	/**
+	 * The {@link AhpErrorCodes} value for this error, when one applies. For
+	 * example, a turn whose registered model source can't serve it ends with
+	 * `ModelSourceUnavailable`.
+	 *
+	 * @stability 1.0
+	 */
+	errorCode?: AhpErrorCode;
 	/** Human-readable error message */
 	message: string;
 	/** Stack trace */
@@ -465,7 +475,7 @@ export interface Snapshot {
 	 * new kinds of state; a client MUST NOT fail on a state that it does not
 	 * recognize, and ignores that snapshot.
 	 */
-	state: RootState | SessionState | TerminalState | ChangesetState | ResourceWatchState | AnnotationsState | ChatState | CanvasState | AutomationState | AutomationRunState | EmptyState;
+	state: RootState | SessionState | TerminalState | ChangesetState | ResourceWatchState | AnnotationsState | ChatState | CanvasState | AutomationState | AutomationRunState | SearchState | EmptyState;
 	/** The `serverSeq` at which this snapshot was taken. Subsequent actions will have `serverSeq > fromSeq`. */
 	fromSeq: number;
 }

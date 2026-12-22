@@ -1,6 +1,5 @@
 # Base Utilities
 src/vs/base/common/oauth.ts @TylerLeonhardt
-src/vs/base/browser/domSanitize.ts @mjbvz
 src/vs/base/parts/quickinput/** @TylerLeonhardt
 
 # Platform
@@ -41,7 +40,6 @@ src/vs/workbench/contrib/browserView/** @kycutler @jruales
 src/vs/workbench/contrib/canvases/** @ulugbekna @jruales
 src/vs/workbench/contrib/chat/**/*Automation* @ulugbekna @benvillalobos
 src/vs/workbench/contrib/chat/**/*automation* @ulugbekna @benvillalobos
-src/vs/workbench/contrib/chat/browser/chatListRenderer.ts @roblourens
 src/vs/workbench/contrib/chat/common/automations/** @ulugbekna @benvillalobos
 src/vs/workbench/contrib/chat/electron-browser/builtInTools/fetchPageTool.ts @TylerLeonhardt
 src/vs/workbench/contrib/chat/test/common/automations/** @ulugbekna @benvillalobos
@@ -116,12 +114,12 @@ test/sanity/** @dmitrivMS
 
 # Agents Workbench
 # Ensure the Agents workbench team is aware of changes to the sessions model and services
-src/vs/sessions/services/sessions/** @sandy081 @lszomoru
-src/vs/workbench/contrib/sessions/common/** @sandy081 @lszomoru
-src/vs/workbench/contrib/sessions/browser/*Service.ts @sandy081 @lszomoru
-src/vs/workbench/services/sessions/** @sandy081 @lszomoru
-src/vs/workbench/browser/parts/sessions/** @sandy081 @lszomoru
-src/vs/workbench/services/editor/*/diffEditorOptionsService.ts @sandy081 @lszomoru
+src/vs/sessions/services/sessions/** @sandy081
+src/vs/workbench/contrib/sessions/common/** @sandy081
+src/vs/workbench/contrib/sessions/browser/*Service.ts @sandy081
+src/vs/workbench/services/sessions/** @sandy081
+src/vs/workbench/browser/parts/sessions/** @sandy081
+src/vs/workbench/services/editor/*/diffEditorOptionsService.ts @sandy081
 
 # Agents Window architecture specifications and their routing policy.
 /src/vs/sessions/*.md @sandy081

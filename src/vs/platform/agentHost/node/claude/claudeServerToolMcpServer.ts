@@ -59,6 +59,7 @@ export async function buildServerToolMcpServer(
 	chatUri: string,
 	sdk: IClaudeAgentSdkService,
 	definitions: readonly IAgentServerToolDefinition[] = host.definitions,
+	takeSkippedResult?: (toolUseId: string) => string | undefined,
 ): Promise<McpSdkServerConfigWithInstance> {
 	const { jsonSchemaToZodRawShape } = await import('./clientTools/claudeJsonSchemaToZod.js');
 	const tools = await Promise.all(definitions.map(def => sdk.tool(
@@ -66,8 +67,14 @@ export async function buildServerToolMcpServer(
 		def.description ?? '',
 		jsonSchemaToZodRawShape(def.deferLoading === true ? def.deferredInputSchema ?? def.inputSchema : def.inputSchema),
 		async (args, extra) => {
+			const toolUseId = extractToolUseId(extra);
+			// A call a person skipped completes with the tool's skip result, without executing it
+			const skipped = toolUseId !== undefined ? takeSkippedResult?.(toolUseId) : undefined;
+			if (skipped !== undefined) {
+				return { content: [{ type: 'text' as const, text: skipped }] };
+			}
 			try {
-				const text = await host.executeTool(chatUri, def.name, args, extractToolUseId(extra));
+				const text = await host.executeTool(chatUri, def.name, args, toolUseId);
 				return { content: [{ type: 'text' as const, text }] };
 			} catch (error) {
 				const message = error instanceof Error ? error.message : String(error);

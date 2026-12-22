@@ -51,7 +51,7 @@ suite('removeUnusedAgentSdkVersions', () => {
 	test('keeps the requested version and versions used or being downloaded within a week', async () => {
 		await cacheEntry('claude/1.0.0/linux-x64', 30, true); // requested, but unused for a month
 		await cacheEntry('claude/1.0.0/darwin-arm64', 30, true); // another target of the requested version
-		await cacheEntry('claude/1.0.0/linux-x64.tmp.1', 2, false); // interrupted download
+		await cacheEntry('claude/1.0.0/linux-x64.tmp.1.00000000-0000-0000-0000-000000000001', 2, false); // interrupted download
 		await cacheEntry('claude/1.0.0/linux-x64.tmp.2', 0, false); // download in progress
 		await cacheEntry('claude/0.9.0/linux-x64', 8, true); // no use for over a week
 		await cacheEntry('claude/0.9.5/linux-x64', 6, true); // used by another process this week
@@ -64,7 +64,7 @@ suite('removeUnusedAgentSdkVersions', () => {
 
 		const fileService = disposables.add(new FileService(new NullLogService()));
 		disposables.add(fileService.registerProvider(Schemas.file, disposables.add(new DiskFileSystemProvider(new NullLogService()))));
-		await removeUnusedAgentSdkVersions(URI.file(cacheRoot), { claude: { version: '1.0.0', urlTemplate: '' } }, fileService, new NullLogService());
+		await removeUnusedAgentSdkVersions(URI.file(cacheRoot), { claude: { version: '1.0.0', urlTemplate: '', integrityByTarget: {} } }, fileService, new NullLogService());
 
 		const remaining: string[] = [];
 		for (const packageId of await fsp.readdir(cacheRoot)) {
