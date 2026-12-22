@@ -4,7 +4,9 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import { spy } from 'sinon';
 import { DeferredPromise, timeout } from '../../../../../base/common/async.js';
+import { DataTransfers } from '../../../../../base/browser/dnd.js';
 import { ITreeNode } from '../../../../../base/browser/ui/tree/tree.js';
 import { mainWindow } from '../../../../../base/browser/window.js';
 import { Emitter, Event } from '../../../../../base/common/event.js';
@@ -19,8 +21,10 @@ import { ColorThemeData } from '../../../../services/themes/common/colorThemeDat
 import { CompressedNavigationController, ExplorerCompressionDelegate, ExplorerDataSource, ExplorerDelegate, ExplorerFindProvider, FileDragAndDrop, FilesFilter, FilesRenderer, FileSorter, ICompressedNavigationController } from '../../browser/views/explorerViewer.js';
 import * as dom from '../../../../../base/browser/dom.js';
 import { DisposableStore, toDisposable } from '../../../../../base/common/lifecycle.js';
+import { Schemas } from '../../../../../base/common/network.js';
 import { provideDecorations } from '../../browser/views/explorerDecorationsProvider.js';
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
+import { CodeDataTransfers } from '../../../../../platform/dnd/browser/dnd.js';
 import { NullFilesConfigurationService, TestContextService, TestFileService } from '../../../../test/common/workbenchTestServices.js';
 import { TestEnvironmentService, workbenchInstantiationService } from '../../../../test/browser/workbenchTestServices.js';
 import { ILabelService } from '../../../../../platform/label/common/label.js';
@@ -33,7 +37,9 @@ import { FuzzyScore } from '../../../../../base/common/filters.js';
 import { IClipboardService } from '../../../../../platform/clipboard/common/clipboardService.js';
 import { TestClipboardService } from '../../../../../platform/clipboard/test/common/testClipboardService.js';
 import { IContextMenuMenuDelegate, IContextMenuService } from '../../../../../platform/contextview/browser/contextView.js';
-import { WorkbenchCompressibleAsyncDataTree } from '../../../../../platform/list/browser/listService.js';
+import { getSelectionKeyboardEvent, WorkbenchCompressibleAsyncDataTree } from '../../../../../platform/list/browser/listService.js';
+import { ACTIVE_GROUP, IEditorService, SIDE_GROUP } from '../../../../services/editor/common/editorService.js';
+import { isResourceEditorInput } from '../../../../common/editor.js';
 import { IOpenerService } from '../../../../../platform/opener/common/opener.js';
 import { IViewContainerModel, IViewDescriptorService, ViewContainer, ViewContainerLocation } from '../../../../common/views.js';
 import { IEditorResolverService } from '../../../../services/editor/common/editorResolverService.js';
@@ -228,7 +234,7 @@ suite('Files - ExplorerView', () => {
 		]);
 	});
 
-	test('renaming keeps masked and legacy file icons and a full-width input', async () => {
+	function renderRenameInput() {
 		const instantiationService = workbenchInstantiationService(undefined, ds);
 		instantiationService.stub(IExplorerService, {
 			getEditableData: () => ({ validationMessage: () => null, onFinish: async () => { } }),
@@ -236,9 +242,6 @@ suite('Files - ExplorerView', () => {
 		const labels = ds.add(instantiationService.createInstance(ResourceLabels, DEFAULT_LABELS_CONTAINER));
 		const container = dom.append(document.body, $('.show-file-icons.explorer-folders-view'));
 		ds.add(toDisposable(() => container.remove()));
-		container.style.width = '300px';
-		const stylesheet = dom.append(container, $('style'));
-		stylesheet.textContent = '.show-file-icons .monaco-file-icon { --file-icon-display: inline-block; }';
 		const renderer = ds.add(instantiationService.createInstance(FilesRenderer, container, labels, undefined!, () => { }));
 		const templateDisposables = ds.add(new DisposableStore());
 		const template = {
@@ -253,9 +256,52 @@ suite('Files - ExplorerView', () => {
 		const node = new class extends mock<ITreeNode<ExplorerItem, FuzzyScore>>() { override readonly element = stat; };
 		renderer.renderElement(node, 0, template);
 		const edited = container.querySelector<HTMLElement>('.explorer-item-edited')!;
+		return { container, edited, input: edited.querySelector<HTMLInputElement>('input')!, templateDisposables };
+	}
+
+	test('rename input keeps native text drops but leaves resource and editor drags to the Explorer', async () => {
+		const { container, input, templateDisposables } = renderRenameInput();
+		const types = [dom.EventType.DRAG_OVER, dom.EventType.DROP];
+		for (const type of types) {
+			ds.add(dom.addDisposableListener(container, type, e => e.preventDefault()));
+		}
+		const nativeDefaults = (dataTransfer: DataTransfer) => types.map(type =>
+			input.dispatchEvent(new DragEvent(type, { dataTransfer, bubbles: true, cancelable: true })));
+
+		const text = new DataTransfer();
+		text.setData(DataTransfers.TEXT, 'notes');
+		const file = new DataTransfer();
+		file.setData(DataTransfers.TEXT, 'file.txt');
+		file.items.add(new File(['contents'], 'file.txt'));
+		const editor = new DataTransfer();
+		editor.setData(DataTransfers.TEXT, 'editor.txt');
+		editor.setData(CodeDataTransfers.EDITORS, '[]');
+		const folder = URI.from({ scheme: Schemas.vscodeRemote, authority: 'remote', path: '/workspace/folder' });
+		const remoteFolder = new DataTransfer();
+		remoteFolder.setData(DataTransfers.TEXT, folder.path);
+		remoteFolder.setData(DataTransfers.INTERNAL_URI_LIST, folder.toString());
+		assert.deepStrictEqual({
+			text: nativeDefaults(text),
+			file: nativeDefaults(file),
+			editor: nativeDefaults(editor),
+			remoteFolder: nativeDefaults(remoteFolder),
+		}, {
+			text: [true, true],
+			file: [false, false],
+			editor: [false, false],
+			remoteFolder: [false, false],
+		});
+		templateDisposables.dispose();
+		await timeout(0);
+	});
+
+	test('renaming keeps masked and legacy file icons and a full-width input', async () => {
+		const { container, edited, input, templateDisposables } = renderRenameInput();
+		container.style.width = '300px';
+		const stylesheet = dom.append(container, $('style'));
+		stylesheet.textContent = '.show-file-icons .monaco-file-icon { --file-icon-display: inline-block; }';
 		const icon = edited.querySelector<HTMLElement>('.monaco-file-icon')!;
 		const label = edited.querySelector<HTMLElement>('.monaco-icon-label-container')!;
-		const input = edited.querySelector<HTMLInputElement>('input')!;
 		const snapshot = () => ({
 			icon: mainWindow.getComputedStyle(icon).display,
 			legacyIcon: mainWindow.getComputedStyle(edited, '::before').content,
@@ -296,7 +342,9 @@ suite('Files - ExplorerView', () => {
 		assert.deepStrictEqual(getContext([], [s3, s1, s4], true, noNavigationController), [s3, s1, s4]);
 	});
 
-	suite('context menu', () => {
+	suite('Explorer tree', () => {
+		let configuration: TestConfigurationService;
+		let editorService: IEditorService;
 		let view: TestExplorerView;
 		let tree: WorkbenchCompressibleAsyncDataTree<ExplorerItem | ExplorerItem[], ExplorerItem, FuzzyScore>;
 		let menu: IContextMenuMenuDelegate | undefined;
@@ -329,9 +377,11 @@ suite('Files - ExplorerView', () => {
 			controllers = new Map();
 			refreshGate = undefined;
 
+			configuration = new TestConfigurationService({ explorer: { autoReveal: false, compactFolders: false } });
 			const instantiationService = workbenchInstantiationService({
-				configurationService: () => new TestConfigurationService({ explorer: { autoReveal: false, compactFolders: false } }),
+				configurationService: () => configuration,
 			}, ds);
+			editorService = instantiationService.get(IEditorService);
 			instantiationService.stub(IViewDescriptorService, {
 				onDidChangeLocation: Event.None,
 				getViewLocationById: () => ViewContainerLocation.Sidebar,
@@ -634,7 +684,7 @@ suite('Files - ExplorerView', () => {
 			});
 		});
 
-		function getContextMenuTarget(item: ExplorerItem | null): HTMLElement {
+		function getTreeTarget(item: ExplorerItem | null): HTMLElement {
 			if (!item) {
 				return tree.getHTMLElement();
 			}
@@ -644,10 +694,37 @@ suite('Files - ExplorerView', () => {
 			return element;
 		}
 
+		test('only plain single-clicks opt into editor focus without pinning previews', async () => {
+			const openEditor = spy(editorService, 'openEditor');
+			ds.add(toDisposable(() => openEditor.restore()));
+			const click = (item: ExplorerItem, options: MouseEventInit = {}) => getTreeTarget(item).dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1, ...options }));
+
+			click(first);
+			await configuration.setUserConfiguration('explorer.focusEditorOnSingleClick', true);
+			click(second);
+			tree.setSelection([first], getSelectionKeyboardEvent());
+			getTreeTarget(first).dispatchEvent(new MouseEvent('dblclick', { bubbles: true, detail: 2 }));
+			click(second, { altKey: true });
+			getTreeTarget(first).dispatchEvent(new MouseEvent('auxclick', { bubbles: true, detail: 1, button: 1 }));
+			click(second, { shiftKey: true });
+
+			assert.deepStrictEqual(openEditor.args.map(([input, group]) => {
+				assert.ok(isResourceEditorInput(input));
+				return { preserveFocus: input.options?.preserveFocus, pinned: input.options?.pinned, group };
+			}), [
+				{ preserveFocus: true, pinned: false, group: ACTIVE_GROUP },
+				{ preserveFocus: false, pinned: false, group: ACTIVE_GROUP },
+				{ preserveFocus: true, pinned: false, group: ACTIVE_GROUP },
+				{ preserveFocus: false, pinned: true, group: ACTIVE_GROUP },
+				{ preserveFocus: true, pinned: false, group: SIDE_GROUP },
+				{ preserveFocus: true, pinned: true, group: ACTIVE_GROUP }
+			]);
+		});
+
 		async function showContextMenu(item: ExplorerItem | null, browserEvent: UIEvent = new MouseEvent('contextmenu', { button: 2, bubbles: true })): Promise<void> {
 			tree.setFocus(item ? [item] : []);
 			const shown = Event.toPromise(menuShown.event);
-			getContextMenuTarget(item).dispatchEvent(browserEvent);
+			getTreeTarget(item).dispatchEvent(browserEvent);
 			await shown;
 		}
 
@@ -772,7 +849,7 @@ suite('Files - ExplorerView', () => {
 		test('leaves the selection unchanged for an editable input', () => {
 			tree.setSelection([first, second]);
 
-			const input = dom.append(getContextMenuTarget(target), $('input'));
+			const input = dom.append(getTreeTarget(target), $('input'));
 			input.dispatchEvent(new MouseEvent('contextmenu', { button: 2, bubbles: true }));
 
 			assert.deepStrictEqual({ selection: tree.getSelection(), menu }, { selection: [first, second], menu: undefined });

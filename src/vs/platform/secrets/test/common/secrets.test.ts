@@ -7,7 +7,7 @@ import assert from 'assert';
 import * as sinon from 'sinon';
 import { DeferredPromise, timeout } from '../../../../base/common/async.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
-import { IEncryptionService, KnownStorageProvider } from '../../../encryption/common/encryptionService.js';
+import { IEncryptionService, KEYRING_DECRYPTION_ERROR, KnownStorageProvider } from '../../../encryption/common/encryptionService.js';
 import { NullLogService } from '../../../log/common/log.js';
 import { BaseSecretStorageService, CROSS_APP_SHARED_SECRET_KEYS, secretStorageKey } from '../../common/secrets.js';
 import { StorageValue } from '../../../../base/parts/storage/common/storage.js';
@@ -179,6 +179,20 @@ suite('secrets', () => {
 			await service.delete(key);
 			const result = await service.get(key);
 			assert.strictEqual(result, undefined);
+		});
+
+		test('get preserves a secret across a canceled keyring unlock and relaunch', async () => {
+			const storageService = store.add(new InMemoryStorageService());
+			const createService = (encryption: IEncryptionService) => store.add(new BaseSecretStorageService(false, storageService, encryption, store.add(new NullLogService())));
+			const locked = new TestEncryptionService();
+			sandbox.stub(locked, 'decrypt').rejects(KEYRING_DECRYPTION_ERROR);
+
+			const key = 'my-secret';
+			await createService(new TestEncryptionService()).set(key, 'value');
+			const whileLocked = await createService(locked).get(key);
+			const afterUnlock = await createService(new TestEncryptionService()).get(key);
+
+			assert.deepStrictEqual({ whileLocked, afterUnlock }, { whileLocked: undefined, afterUnlock: 'value' });
 		});
 
 		test('get removes stale persisted secret when decryption fails', async () => {

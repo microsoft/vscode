@@ -49,7 +49,7 @@ import { IViewsService } from '../../../../services/views/common/viewsService.js
 import { IOpenerService } from '../../../../../platform/opener/common/opener.js';
 import { IUriIdentityService } from '../../../../../platform/uriIdentity/common/uriIdentity.js';
 import { EditorResourceAccessor, SideBySideEditor } from '../../../../common/editor.js';
-import { IExplorerService, IExplorerView } from '../files.js';
+import { IExplorerService, IExplorerView, shouldPreserveFocusOnOpen } from '../files.js';
 import { Codicon } from '../../../../../base/common/codicons.js';
 import { ICommandService } from '../../../../../platform/commands/common/commands.js';
 import { IEditorResolverService } from '../../../../services/editor/common/editorResolverService.js';
@@ -614,7 +614,7 @@ export class ExplorerView extends ViewPane implements IExplorerView {
 			this.onFocusChanged(e.elements);
 		}));
 		this.onFocusChanged([]);
-		// Open when selecting via keyboard
+		// Open files from the tree
 		this._register(this.tree.onDidOpen(async e => {
 			const element = e.element;
 			if (!element) {
@@ -654,7 +654,11 @@ export class ExplorerView extends ViewPane implements IExplorerView {
 				this.telemetryService.publicLog2<WorkbenchActionExecutedEvent, WorkbenchActionExecutedClassification>('workbenchActionExecuted', { id: 'workbench.files.openFile', from: 'explorer' });
 				try {
 					this.delegate?.willOpenElement(e.browserEvent);
-					await this.editorService.openEditor({ resource: element.resource, options: { preserveFocus: e.editorOptions.preserveFocus, pinned: e.editorOptions.pinned, source: EditorOpenSource.USER } }, e.sideBySide ? SIDE_GROUP : ACTIVE_GROUP);
+					const preserveFocus = shouldPreserveFocusOnOpen(e, this.configurationService);
+					await this.editorService.openEditor({
+						resource: element.resource,
+						options: { preserveFocus, pinned: e.editorOptions.pinned, source: EditorOpenSource.USER }
+					}, e.sideBySide ? SIDE_GROUP : ACTIVE_GROUP);
 				} finally {
 					this.delegate?.didOpenElement();
 				}
@@ -762,7 +766,8 @@ export class ExplorerView extends ViewPane implements IExplorerView {
 		}
 
 		// update dynamic contexts
-		this.fileCopiedContextKey.set(await this.clipboardService.hasResources());
+		const hasFiles = await this.clipboardService.hasResources() || await this.clipboardService.hasNativeFiles?.();
+		this.fileCopiedContextKey.set(!!hasFiles);
 		this.setContextKeys(stat);
 
 		const selection = this.tree.getSelection().filter(item => !(item instanceof LargeFolderExplorerItem));

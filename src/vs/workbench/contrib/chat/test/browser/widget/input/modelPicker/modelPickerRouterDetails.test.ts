@@ -63,11 +63,11 @@ suite('ModelRouterDetails', () => {
 		// One route is not a default, and a router with errors has none to list.
 		const single = render([{ model: 'Claude Opus 5.5', effort: 'high' }]);
 		const keepsItsRoute = snapshot(render(routes, 'first-turn'));
-		assert.deepStrictEqual({ routed: snapshot(routed), link: link?.textContent, keepsItsRoute: { sections: keepsItsRoute.sections, explanation: keepsItsRoute.explanations.at(-1) }, single: snapshot(single), invalid: snapshot(render([])) }, {
+		assert.deepStrictEqual({ routed: snapshot(routed), link: link?.textContent, keepsItsRoute: { sections: keepsItsRoute.sections, explanation: keepsItsRoute.explanations.at(-1) }, single: snapshot(single), named: snapshot(render([routes[0], { ...routes[1], fallback: true }])).routes.map(route => route.name), invalid: snapshot(render([])) }, {
 			routed: {
 				sections: ['Routes', 'Route switching: On'],
 				routes: [
-					{ name: 'build (default)', model: 'Claude Opus 5.5', settings: 'High \u00b7 1M' },
+					{ name: 'build (fallback)', model: 'Claude Opus 5.5', settings: 'High \u00b7 1M' },
 					{ name: 'quick', model: 'Claude Haiku 5.5', settings: undefined },
 					// The router picks this route's effort, which the route then has none of to say.
 					{ name: undefined, model: 'GPT-6.1 Sol', settings: undefined },
@@ -78,6 +78,8 @@ suite('ModelRouterDetails', () => {
 			link: 'daily.model-router.yaml',
 			keepsItsRoute: { sections: ['Routes', 'Route switching: Off'], explanation: 'A chat keeps the route picked for its first message.' },
 			single: { sections: ['Routes'], routes: [{ name: undefined, model: 'Claude Opus 5.5', settings: 'High' }], explanations: [], events: [] },
+			// The route the router names as its fallback is marked, in place of the first.
+			named: ['build', 'quick (fallback)'],
 			invalid: { sections: [], routes: [], explanations: [], events: [] },
 		});
 	});

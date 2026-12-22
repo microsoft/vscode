@@ -42,7 +42,10 @@ export class ExpressionContainer implements IExpressionContainer {
 
 	public type: string | undefined;
 	public valueChanged = false;
+	/** Whether the value is the error message of a failed lazy evaluation. */
+	public lazyEvaluationFailed = false;
 	private _value: string = '';
+	private lazyEvaluationId = 0;
 	protected children?: Promise<IExpression[]>;
 
 	constructor(
@@ -72,14 +75,25 @@ export class ExpressionContainer implements IExpressionContainer {
 			return;
 		}
 
-		const response = await this.session!.variables(this.reference, this.threadId, undefined, undefined, undefined);
-		if (!response || !response.body || !response.body.variables || response.body.variables.length !== 1) {
+		const evaluationId = ++this.lazyEvaluationId;
+		let response: DebugProtocol.VariablesResponse | undefined;
+		try {
+			response = await this.session!.variables(this.reference, this.threadId, undefined, undefined, undefined);
+		} catch (e) {
+			if (evaluationId === this.lazyEvaluationId) {
+				this._value = e.message;
+				this.lazyEvaluationFailed = true;
+			}
+			return;
+		}
+		if (evaluationId !== this.lazyEvaluationId || !response || !response.body || !response.body.variables || response.body.variables.length !== 1) {
 			return;
 		}
 
 		const dummyVar = response.body.variables[0];
 		this.reference = dummyVar.variablesReference;
 		this._value = dummyVar.value;
+		this.lazyEvaluationFailed = false;
 		this.namedVariables = dummyVar.namedVariables;
 		this.indexedVariables = dummyVar.indexedVariables;
 		this.memoryReference = dummyVar.memoryReference;
@@ -186,6 +200,7 @@ export class ExpressionContainer implements IExpressionContainer {
 
 	set value(value: string) {
 		this._value = value;
+		this.lazyEvaluationFailed = false;
 		this.valueChanged = !!ExpressionContainer.allValues.get(this.getId()) &&
 			ExpressionContainer.allValues.get(this.getId()) !== Expression.DEFAULT_VALUE && ExpressionContainer.allValues.get(this.getId()) !== value;
 		ExpressionContainer.allValues.set(this.getId(), value);

@@ -309,7 +309,7 @@ suite('ChatResponseAccessibleView', () => {
 
 		assert.deepStrictEqual(getChatResponsePlaintextParts(item, true).map(part => part.text), [
 			'Workday picked its bug-fix route on Claude Opus 5.5 \u00b7 Medium effort',
-			'Workday used its first route, bug-fix, on Claude Opus 5.5',
+			'Workday used its fallback route, bug-fix, on Claude Opus 5.5',
 			'Workday stayed on its bug-fix route on Claude Opus 5.5',
 			// A chat that moved to the router from another model has only this line to name the route.
 			'Workday switched from GPT-5.5 to its bug-fix route on Claude Opus 5.5',

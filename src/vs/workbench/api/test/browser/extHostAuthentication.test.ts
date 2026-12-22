@@ -10,7 +10,7 @@ import { encodeBase64, VSBuffer } from '../../../../base/common/buffer.js';
 import { CancellationToken } from '../../../../base/common/cancellation.js';
 import { CancellationError, isCancellationError } from '../../../../base/common/errors.js';
 import { Emitter } from '../../../../base/common/event.js';
-import { IAuthorizationServerMetadata, IAuthorizationTokenResponse } from '../../../../base/common/oauth.js';
+import { IAuthorizationServerMetadata, IAuthorizationTokenResponse, TOKEN_TYPE_ID_TOKEN, TOKEN_TYPE_REFRESH_TOKEN } from '../../../../base/common/oauth.js';
 import { URI, UriComponents } from '../../../../base/common/uri.js';
 import { mock } from '../../../../base/test/common/mock.js';
 import { runWithFakedTimers } from '../../../../base/test/common/timeTravelScheduler.js';
@@ -26,6 +26,7 @@ import { IExtHostInitDataService } from '../../common/extHostInitDataService.js'
 import { IExtHostProgress } from '../../common/extHostProgress.js';
 import { IExtHostUrlsService } from '../../common/extHostUrls.js';
 import { IExtHostWindow } from '../../common/extHostWindow.js';
+import { getXaaAuthProviderId, XaaifyAuthProvider } from '../../common/extHostXaaAuthProvider.js';
 import { Proxied } from '../../../services/extensions/common/proxyIdentifier.js';
 import { createRemoteTestExtensionLocks, createTestExtensionLocks } from '../common/testExtensionLocks.js';
 import { IExtHostExtensionLocks } from '../../common/extHostExtensionLock.js';
@@ -90,6 +91,8 @@ suite('DynamicAuthProvider', () => {
 			super.dispose();
 		}
 	}
+
+	const TestXaaAuthProvider = XaaifyAuthProvider(TestDynamicAuthProvider);
 
 	interface ITestServer {
 		readonly authorizationServer: string;
@@ -179,6 +182,10 @@ suite('DynamicAuthProvider', () => {
 		 */
 		readonly onDidChangeStoredTokens?: Emitter<{ authProviderId: string; clientId: string; tokens: IAuthorizationToken[] }>;
 		readonly providerId?: string;
+		/**
+		 * Whether the provider is the enterprise-managed (XAA) provider of the authorization server.
+		 */
+		readonly enterpriseManaged?: boolean;
 		readonly fetcher?: typeof fetch;
 		readonly onDidOpenUri?: (uri: string) => void;
 	}): TestDynamicAuthProvider {
@@ -227,7 +234,8 @@ suite('DynamicAuthProvider', () => {
 				return task(new Progress<IProgressStepDto>(() => { }), CancellationToken.None);
 			}
 		}();
-		return disposables.add(new TestDynamicAuthProvider(
+		const providerCtor = options.enterpriseManaged ? TestXaaAuthProvider : TestDynamicAuthProvider;
+		return disposables.add(new providerCtor(
 			extHostWindow,
 			extHostUrls,
 			initData,
@@ -296,6 +304,46 @@ suite('DynamicAuthProvider', () => {
 			generateNewClientIdCalls: 0,
 			clientId: 'client-id',
 		});
+	});
+
+	test('limits the refresh window for short-lived tokens', async () => {
+		const cases = [
+			{ lifetime: 60, age: 1, expectedRefreshes: 0 },
+			{ lifetime: 300, age: 1, expectedRefreshes: 0 },
+			{ lifetime: 300, age: 180, expectedRefreshes: 1 },
+			{ lifetime: 3600, age: 3240, expectedRefreshes: 0 },
+			{ lifetime: 3600, age: 3301, expectedRefreshes: 1 },
+		];
+		const results: { refreshes: number; sessions: number }[] = [];
+		for (const { lifetime, age } of cases) {
+			let refreshes = 0;
+			const provider = createProvider({
+				...servers.nonMicrosoft,
+				resource,
+				initialTokens: [{
+					access_token: jwt({ sub: 'account' }),
+					token_type: 'Bearer',
+					scope: '',
+					expires_in: lifetime,
+					refresh_token: 'refresh-token',
+					created_at: Date.now() - age * 1000,
+				}],
+				fetcher: async () => {
+					refreshes++;
+					return Response.json({
+						access_token: jwt({ sub: 'account', jti: 'new' }),
+						token_type: 'Bearer',
+						expires_in: lifetime,
+						refresh_token: 'new-refresh',
+					});
+				},
+			});
+
+			const sessions = await provider.getSessions([], { silent: true } satisfies IAuthenticationProviderSessionOptions);
+			results.push({ refreshes, sessions: sessions.length });
+		}
+
+		assert.deepStrictEqual(results, cases.map(({ expectedRefreshes }) => ({ refreshes: expectedRefreshes, sessions: 1 })));
 	});
 
 	test('refresh sends scope without resource for Microsoft auth, and resource without scope otherwise', async () => {
@@ -444,7 +492,7 @@ suite('DynamicAuthProvider', () => {
 		// A server may let a refresh token work many times. It then answers a refresh with the same
 		// refresh token, or without a refresh token.
 		for (const answersWithRefreshToken of [true, false]) {
-			test(`a refresh token that works many times is used for every refresh (the server ${answersWithRefreshToken ? 'answers with the same refresh token' : 'answers without a refresh token'})`, () => runWithFakedTimers({}, async () => {
+			test(`a refresh token that works many times is used for every refresh (the server ${answersWithRefreshToken ? 'answers with the same refresh token' : 'answers without a refresh token'})`, () => runWithFakedTimers({ startTime: 60 * 1000 }, async () => {
 				const application = createApplication([expiredToken]);
 				let refreshes = 0;
 				const fetcher: typeof fetch = async (_input, init) => {
@@ -659,7 +707,7 @@ suite('DynamicAuthProvider', () => {
 			});
 		});
 
-		test('a window gives up a refresh request that gets no answer after 30 seconds, and the next window gets the lock', () => runWithFakedTimers({}, async () => {
+		test('a window gives up a refresh request that gets no answer after 30 seconds, and the next window gets the lock', () => runWithFakedTimers({ startTime: 60 * 1000 }, async () => {
 			const application = createApplication([expiredToken, { access_token: accessToken(10), token_type: 'Bearer', scope: 'write', created_at: 0 }]);
 			// The server never answers. The request only ends when it is aborted.
 			const unanswered: typeof fetch = (_input, init) => new Promise((_resolve, reject) => init?.signal?.addEventListener('abort', () => reject(init.signal?.reason)));
@@ -789,6 +837,71 @@ suite('DynamicAuthProvider', () => {
 			});
 		});
 
+		/**
+		 * A server whose refresh tokens work many times, and whose access tokens are valid for a short time.
+		 */
+		class ShortLivedServer {
+
+			refreshes = 0;
+
+			constructor(private readonly _expiresIn: number) { }
+
+			readonly fetcher: typeof fetch = async () => {
+				const body = { access_token: accessToken(++this.refreshes), token_type: 'Bearer', expires_in: this._expiresIn, refresh_token: 'refresh-0' };
+				// Reading a real `Response` is not under the faked clock: the clock would run on to the
+				// next timer meanwhile, and a refresh would seem to take 30 seconds.
+				return new class extends mock<Response>() {
+					override json = async () => body;
+				}();
+			};
+		}
+
+		for (const expiresIn of [60, 300]) {
+			test(`a token that is valid for ${expiresIn} seconds is not refreshed right after it was issued`, () => runWithFakedTimers({ startTime: 3600 * 1000, maxTaskCount: 10000 }, async () => {
+				const token: IAuthorizationToken = { access_token: accessToken(0), token_type: 'Bearer', scope: 'read', expires_in: expiresIn, refresh_token: 'refresh-0', created_at: Date.now() };
+				const application = createApplication([token]);
+				const server = new ShortLivedServer(expiresIn);
+				const window = createProvider({ ...servers.nonMicrosoft, resource, application, fetcher: server.fetcher });
+				// Like the code that runs an MCP server: when the sessions change, it asks for the session
+				// again. It runs in another process, so it asks a moment later.
+				const lookups: Promise<unknown>[] = [];
+				disposables.add(window.onDidChangeSessions(() => {
+					if (lookups.length < 20) {
+						lookups.push(timeout(1).then(() => window.getSessions(['read'], silent)));
+					}
+				}));
+
+				await timeout(1000);
+				const sessions = await window.getSessions(['read'], silent);
+				for (const lookup of lookups) { // a lookup can add another one
+					await lookup;
+				}
+
+				assert.deepStrictEqual({ refreshes: server.refreshes, accessTokens: sessions.map(session => session.accessToken), stored: application.tokens.length }, {
+					refreshes: 0,
+					accessTokens: [accessToken(0)],
+					stored: 1,
+				});
+			}));
+		}
+
+		test('five windows that keep asking for a session that is valid for 300 seconds have one stored session', () => runWithFakedTimers({ startTime: 3600 * 1000, maxTaskCount: 10000 }, async () => {
+			const token: IAuthorizationToken = { access_token: accessToken(0), token_type: 'Bearer', scope: 'read', expires_in: 300, refresh_token: 'refresh-0', created_at: Date.now() };
+			const application = createApplication([token]);
+			const server = new ShortLivedServer(300);
+			const windows = [1, 2, 3, 4, 5].map(() => createProvider({ ...servers.nonMicrosoft, resource, application, fetcher: server.fetcher }));
+
+			// Every window asks every 20 seconds, for 20 minutes
+			const sessionCounts = new Set<number>();
+			for (let round = 0; round < 60; round++) {
+				const sessions = await Promise.all(windows.map(window => window.getSessions(['read'], silent)));
+				sessions.forEach(sessionsOfWindow => sessionCounts.add(sessionsOfWindow.length));
+				await timeout(20 * 1000);
+			}
+
+			assert.deepStrictEqual({ sessionCounts: [...sessionCounts], stored: application.tokens.length, refreshes: server.refreshes }, { sessionCounts: [1], stored: 1, refreshes: 7 });
+		}));
+
 		test('a sign-in replaces the expired session of the same account with the same scopes', async () => {
 			const application = createApplication([
 				expiredToken,
@@ -829,6 +942,137 @@ suite('DynamicAuthProvider', () => {
 				// The stored token has the refresh token that is used up. The refresh fails, and the session is removed.
 				accessTokensLater: [],
 				refreshTokensUsed: ['refresh-0', 'refresh-0'],
+			});
+		});
+	});
+
+	test('refreshes a token with the global fetch when it is given no other', async () => {
+		const refreshed = { access_token: jwt({ sub: 'account', jti: 'refreshed' }), token_type: 'Bearer', expires_in: 3600 };
+		const provider = createProvider({
+			authorizationServer: 'https://auth.example.com',
+			serverMetadata: {
+				issuer: 'https://auth.example.com',
+				response_types_supported: ['code'],
+				// A data URL, so that the global fetch answers without a network
+				token_endpoint: `data:application/json,${encodeURIComponent(JSON.stringify(refreshed))}`,
+			},
+			resource,
+			initialTokens: [{ access_token: jwt({ sub: 'account' }), token_type: 'Bearer', scope: 'read', expires_in: 1, refresh_token: 'refresh-token', created_at: 0 }],
+		});
+
+		const sessions = await provider.getSessions(['read'], { silent: true } satisfies IAuthenticationProviderSessionOptions);
+
+		assert.deepStrictEqual(sessions.map(session => session.accessToken), [refreshed.access_token]);
+	});
+
+	suite('an enterprise-managed (XAA) provider', () => {
+
+		const audience = 'https://auth.resource.example.com';
+		const options = { resource, audience } satisfies IAuthenticationProviderSessionOptions;
+		const idpToken: IAuthorizationToken = { access_token: 'idp-access', token_type: 'Bearer', scope: 'openid offline_access', id_token: 'id-token', refresh_token: 'refresh-token', created_at: 0 };
+
+		/**
+		 * The IdP of the provider, and the authorization server of the resource. The IdP exchanges
+		 * a subject token it accepts for an ID-JAG, which the authorization server of the resource
+		 * redeems for an access token.
+		 */
+		class XaaServers {
+
+			/**
+			 * The `subject_token_type` of every exchange that was requested from the IdP.
+			 */
+			readonly exchangedSubjectTokenTypes: (string | null)[] = [];
+
+			constructor(private readonly _acceptedSubjectTokens: readonly string[]) { }
+
+			readonly fetcher: typeof fetch = async (input, init) => {
+				const answer = (body: object, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
+				if (String(input) === servers.nonMicrosoft.serverMetadata.token_endpoint) {
+					const request = new URLSearchParams(String(init?.body));
+					this.exchangedSubjectTokenTypes.push(request.get('subject_token_type'));
+					return this._acceptedSubjectTokens.includes(String(request.get('subject_token')))
+						? answer({ access_token: 'id-jag', issued_token_type: 'urn:ietf:params:oauth:token-type:id-jag', token_type: 'N_A' })
+						: answer({ error: 'invalid_grant' }, 400);
+				}
+				return init?.method === 'POST'
+					? answer({ access_token: 'resource-access', token_type: 'Bearer', expires_in: 3600 })
+					: answer({ issuer: audience, token_endpoint: `${audience}/token`, response_types_supported: ['code'] });
+			};
+		}
+
+		function createXaaProvider(xaaServers: XaaServers, application: ITestApplication): TestDynamicAuthProvider {
+			return createProvider({
+				...servers.nonMicrosoft,
+				resource,
+				application,
+				enterpriseManaged: true,
+				providerId: getXaaAuthProviderId(URI.parse(servers.nonMicrosoft.authorizationServer)),
+				fetcher: xaaServers.fetcher,
+			});
+		}
+
+		test('gets a session with the refresh token of the IdP session, whose id_token the IdP no longer accepts', async () => {
+			const xaaServers = new XaaServers(['refresh-token']);
+			const provider = createXaaProvider(xaaServers, createApplication([idpToken]));
+
+			const sessions = await provider.getSessions(['read'], { ...options, silent: true });
+
+			assert.deepStrictEqual({
+				accessTokens: sessions.map(session => session.accessToken),
+				exchangedSubjectTokenTypes: xaaServers.exchangedSubjectTokenTypes,
+			}, {
+				accessTokens: ['resource-access'],
+				exchangedSubjectTokenTypes: [TOKEN_TYPE_REFRESH_TOKEN],
+			});
+		});
+
+		test('gets a session with the refresh token of an IdP session that has no id_token', async () => {
+			const xaaServers = new XaaServers(['refresh-token']);
+			const provider = createXaaProvider(xaaServers, createApplication([{ ...idpToken, id_token: undefined }]));
+
+			const sessions = await provider.getSessions(['read'], { ...options, silent: true });
+
+			assert.deepStrictEqual({
+				accessTokens: sessions.map(session => session.accessToken),
+				exchangedSubjectTokenTypes: xaaServers.exchangedSubjectTokenTypes,
+			}, {
+				accessTokens: ['resource-access'],
+				exchangedSubjectTokenTypes: [TOKEN_TYPE_REFRESH_TOKEN],
+			});
+		});
+
+		test('gets a session with the id_token when the IdP does not accept a refresh token', async () => {
+			const xaaServers = new XaaServers(['id-token']);
+			const provider = createXaaProvider(xaaServers, createApplication([idpToken]));
+
+			const sessions = await provider.getSessions(['read'], { ...options, silent: true });
+
+			assert.deepStrictEqual({
+				accessTokens: sessions.map(session => session.accessToken),
+				exchangedSubjectTokenTypes: xaaServers.exchangedSubjectTokenTypes,
+			}, {
+				accessTokens: ['resource-access'],
+				exchangedSubjectTokenTypes: [TOKEN_TYPE_REFRESH_TOKEN, TOKEN_TYPE_ID_TOKEN],
+			});
+		});
+
+		test('a sign-in signs in to the IdP again when the IdP session has no id_token, as the IdP may not accept its refresh token', async () => {
+			const xaaServers = new XaaServers(['new-id-token']);
+			const application = createApplication([{ ...idpToken, id_token: undefined }]);
+			const provider = createXaaProvider(xaaServers, application);
+
+			provider.signInWith({ access_token: 'new-idp-access', token_type: 'Bearer', id_token: 'new-id-token', refresh_token: 'new-refresh-token' });
+			const session = await provider.createSession(['read'], options);
+
+			assert.deepStrictEqual({
+				accessToken: session.accessToken,
+				storedRefreshTokens: application.tokens.map(token => token.refresh_token),
+				exchangedSubjectTokenTypes: xaaServers.exchangedSubjectTokenTypes,
+			}, {
+				accessToken: 'resource-access',
+				// A sign-in only replaces a session that has expired
+				storedRefreshTokens: ['refresh-token', 'new-refresh-token'],
+				exchangedSubjectTokenTypes: [TOKEN_TYPE_REFRESH_TOKEN, TOKEN_TYPE_ID_TOKEN],
 			});
 		});
 	});

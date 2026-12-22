@@ -759,7 +759,7 @@ export interface IChatAutoModeResolutionPart {
 	contextSize?: number;
 	/** Display name of the model the router moved off on this turn. */
 	switchedFrom?: string;
-	/** The router had no confident pick and used its first route. */
+	/** The router had no confident pick and used its fallback route. */
 	defaulted?: boolean;
 	/** The chat stayed on the model it was already running. */
 	kept?: boolean;

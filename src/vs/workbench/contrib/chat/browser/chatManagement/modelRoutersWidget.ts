@@ -28,6 +28,7 @@ import { URI } from '../../../../../base/common/uri.js';
 import { localize } from '../../../../../nls.js';
 import { ModelRouterSkillName } from '../../../../../platform/agentHost/common/modelRouterConfig.js';
 import { COPILOT_CLI_AGENT_PROVIDER_ID } from '../../../../../platform/agentHost/common/agent.js';
+import { isAgentModelRouterFallbackRoute } from '../../../../../platform/agentHost/common/meta/agentModelMeta.js';
 import { ICommandService } from '../../../../../platform/commands/common/commands.js';
 import { IContextMenuService, IContextViewService } from '../../../../../platform/contextview/browser/contextView.js';
 import { IDialogService } from '../../../../../platform/dialogs/common/dialogs.js';
@@ -89,12 +90,12 @@ interface IModelRouterRouteEntry {
 
 type ModelRouterTreeEntry = IModelRouterEntry | IModelRouterRouteEntry;
 
-/** A route's name, or its model when it has none. The first of several is marked as the default. */
+/** A route's name, or its model when it has none. The fallback of several is marked. */
 function getRouteLabel({ item, index }: IModelRouterRouteEntry): string {
 	const route = item.routes[index];
 	const label = route.name ?? route.model;
-	return index === 0 && item.routes.length > 1
-		? localize({ key: 'modelRouters.routeDefault', comment: ['{0} is the name of a route or of a model'] }, "{0} (default)", label)
+	return item.routes.length > 1 && isAgentModelRouterFallbackRoute(item.routes, index)
+		? localize({ key: 'modelRouters.routeDefault', comment: ['{0} is the name of a route or of a model'] }, "{0} (fallback)", label)
 		: label;
 }
 
@@ -173,7 +174,7 @@ class ModelRouterRouteRenderer implements ITreeRenderer<ModelRouterTreeEntry, vo
 		template.name.textContent = name;
 		// A narrow page leaves out when the route is used, so the name's hover says it too.
 		template.elementDisposables.add(this.hoverService.setupDelayedHoverAtMouse(template.name, { content: route.when ? localize('modelRouters.routeHover', "{0}: {1}", name, route.when) : name }));
-		template.note.textContent = index === 0 && item.routes.length > 1 ? localize('modelRouters.routeDefaultNote', "Default") : '';
+		template.note.textContent = item.routes.length > 1 && isAgentModelRouterFallbackRoute(item.routes, index) ? localize('modelRouters.routeDefaultNote', "Fallback") : '';
 		setText(template.when, route.when ?? '', template.elementDisposables, this.hoverService);
 		// A route without a name is named after its model, which is then not said twice.
 		setText(template.model, route.name ? route.model : '', template.elementDisposables, this.hoverService);

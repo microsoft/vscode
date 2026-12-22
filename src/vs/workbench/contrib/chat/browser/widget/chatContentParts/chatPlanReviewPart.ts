@@ -732,13 +732,18 @@ export class ChatPlanReviewPart extends Disposable implements IChatContentPart {
 	}
 
 	private markSuggestedButton(button: IButton, label: string, decision: 'approve' | 'reject'): void {
-		if (!this.isSuggestedAction(label, decision)) {
+		const answer = this.suggestedAnswer;
+		const picked = this.isSuggestedAction(label, decision);
+		// Feedback words without a pick ask for changes too, but only the feedback box shows and takes them.
+		if (!picked && !(decision === 'reject' && answer?.freeform && !answer.decision && !answer.selectedOptions?.length)) {
 			return;
 		}
 		button.label = `$(${Codicon.sparkle.id}) ${label}`;
 		button.element.classList.add('chat-plan-review-suggested-action');
 		button.element.setAttribute('aria-label', localize('chat.planReview.suggestedAria', "{0} (suggested)", label));
-		this._answerClaim.value?.reportInteraction('shown');
+		if (picked) {
+			this._answerClaim.value?.reportInteraction('shown');
+		}
 	}
 
 	private canSubmitFeedback(): boolean {
