@@ -83,11 +83,16 @@ if [ "@@NAME@@" != "code-oss" ]; then
 		fi
 	fi
 
-	WRITE_SOURCE=$(vscode_prepare_apt_source "$APT_SOURCE_PARTS" "$APT_SOURCES_LIST") || exit $?
-	if [ "$WRITE_SOURCE" = 'yes' ]; then
+	APT_ARCHITECTURES=$(apt-config dump --format '%v%n' APT::Architectures) || exit $?
+	WRITE_SOURCE=$(vscode_prepare_apt_source "$APT_SOURCE_PARTS" "$APT_SOURCES_LIST" "@@ARCHITECTURE@@" "$APT_ARCHITECTURES") || exit $?
+	if [ "$WRITE_SOURCE" = 'yes' ] || [ "$WRITE_SOURCE" = 'append' ]; then
 		# Write repository in deb822 format with Signed-By.
-		echo "### THIS FILE IS AUTOMATICALLY CONFIGURED ###
+		if [ "$WRITE_SOURCE" = 'append' ] && [ -s "$CODE_SOURCE_PART_DEB822" ]; then
+			printf '\n\n' >> "$CODE_SOURCE_PART_DEB822"
+		else
+			echo "### THIS FILE IS AUTOMATICALLY CONFIGURED ###
 # You may comment out this entry, but any other modifications may be lost." > "$CODE_SOURCE_PART_DEB822"
+		fi
 		cat <<EOF >> "$CODE_SOURCE_PART_DEB822"
 Types: deb
 URIs: https://packages.microsoft.com/repos/code
@@ -96,7 +101,7 @@ Components: main
 Architectures: @@ARCHITECTURE@@
 Signed-By: $CODE_TRUSTED_PART
 EOF
-		if [ -f "$CODE_SOURCE_PART" ]; then
+		if [ "$WRITE_SOURCE" = 'yes' ] && [ -f "$CODE_SOURCE_PART" ]; then
 			rm -f "$CODE_SOURCE_PART"
 		fi
 	fi

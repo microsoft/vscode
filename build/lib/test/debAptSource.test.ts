@@ -25,8 +25,8 @@ suite('Debian APT source registration', { skip: process.platform !== 'linux' }, 
 		const parts = join(root, 'sources.list.d');
 		const main = join(root, 'sources.list');
 		mkdirSync(parts);
-		const prepare = () => {
-			const result = spawnSync('bash', ['-c', 'source "$0" && vscode_prepare_apt_source "$1" "$2"', helper, `${parts}/`, main], { encoding: 'utf8' });
+		const prepare = (arch = 'amd64', defaults = arch) => {
+			const result = spawnSync('bash', ['-c', 'source "$0" && vscode_prepare_apt_source "$1" "$2" "$3" "$4"', helper, `${parts}/`, main, arch, defaults], { encoding: 'utf8' });
 			assert.ifError(result.error);
 			assert.strictEqual(result.status, 0, result.stderr);
 			return result.stdout.trim();
@@ -49,6 +49,11 @@ suite('Debian APT source registration', { skip: process.platform !== 'linux' }, 
 		['ignore a superseded external URIs field', 'admin.sources', `URIs: ${repo}\n${other}`, false],
 		['detect a folded external Code URI independently of a disabled stanza', 'admin.sources', `${other}Enabled: no\n\n${other.replace('example.org/debian', `example.org/debian\n ${repo}/`)}`, true],
 		['detect an active classic entry in the main sources list', 'sources.list', `deb [arch=amd64 signed-by=/key] ${repo} stable main`, true],
+		['ignore an external source restricted to a different architecture', 'admin.sources', `${code}Architectures: arm64\n`, false],
+		['detect a matching architecture in a folded field', 'admin.sources', `${code}Architectures: arm64\n amd64\n`, true],
+		['respect a removed architecture', 'admin.sources', `${code}Architectures-Remove: amd64\n`, false],
+		['ignore a classic entry restricted to different architectures', 'admin.list', `deb [signed-by=/key arch=armhf,arm64] ${repo} stable main`, false],
+		['detect the package architecture in a classic list', 'admin.list', `deb [arch=arm64,amd64] ${repo} stable main`, true],
 		['ignore a classic source that only mentions Code in a comment', 'admin.list', `deb https://example.org/debian stable main # ${repo}`, false],
 	] as const) {
 		test(label, t => {
@@ -57,6 +62,43 @@ suite('Debian APT source registration', { skip: process.platform !== 'linux' }, 
 			assert.strictEqual(prepare(), preserve ? 'no' : 'yes');
 		});
 	}
+
+	test('an external arm64 entry cannot remove amd64 update coverage', t => {
+		const { parts, main, prepare } = fixture(t);
+		const file = join(parts, 'vscode.sources');
+		const amd64 = `${code}Architectures: amd64\n`;
+		writeFileSync(file, amd64);
+		writeFileSync(main, `deb [arch=arm64] ${repo} stable main\n`);
+		assert.deepStrictEqual([prepare(), readFileSync(file, 'utf8')], ['yes', amd64]);
+	});
+
+	test('remove only covered managed architectures across multiple external sources', t => {
+		const { parts, main, prepare } = fixture(t);
+		const file = join(parts, 'vscode.sources');
+		writeFileSync(file, `${code}Architectures: amd64 arm64 armhf\n\n${other}`);
+		writeFileSync(main, `deb [arch=amd64] ${repo} stable main\n`);
+		writeFileSync(join(parts, 'admin.sources'), `${code}Architectures: arm64\n`);
+		assert.deepStrictEqual([prepare('arm64'), readFileSync(file, 'utf8')], ['no', `${code}Architectures: armhf\n\n${other}`]);
+	});
+
+	test('keep other feeds on all configured architectures when splitting a mixed stanza', t => {
+		const { parts, main, prepare } = fixture(t);
+		const file = join(parts, 'vscode.sources');
+		writeFileSync(file, other.replace('Suites:', ` ${repo}\nSuites:`));
+		writeFileSync(main, `deb [arch=amd64] ${repo} stable main\n`);
+		assert.deepStrictEqual([prepare('amd64', 'amd64\narm64'), readFileSync(file, 'utf8')], ['no', `${other}\n${code}Architectures: arm64\n`]);
+	});
+
+	test('append a missing architecture without replacing uncovered managed or legacy sources', t => {
+		const { parts, prepare } = fixture(t);
+		const file = join(parts, 'vscode.sources');
+		const legacy = join(parts, 'vscode.list');
+		const arm64 = `${code}Architectures: arm64\n`;
+		const armhf = `deb [arch=armhf] ${repo} stable main\n`;
+		writeFileSync(file, arm64);
+		writeFileSync(legacy, armhf);
+		assert.deepStrictEqual([prepare(), readFileSync(file, 'utf8'), readFileSync(legacy, 'utf8')], ['append', arm64, armhf]);
+	});
 
 	const differentKey = code + 'Signed-By: /usr/share/keyrings/external.gpg\n';
 	for (const [label, managed, result] of [
