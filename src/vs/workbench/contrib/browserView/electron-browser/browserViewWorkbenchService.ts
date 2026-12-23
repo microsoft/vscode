@@ -913,7 +913,8 @@ export class BrowserViewWorkbenchService extends Disposable implements IBrowserV
 		const editorOptions = {
 			inactive: options.background,
 			preserveFocus: options.preserveFocus,
-			pinned: options.pinned,
+			// Pin agent pages up front: a page opened in the background is never rendered, so it would stay a replaceable preview.
+			pinned: options.pinned || owner.type === 'agent',
 			auxiliary: options.auxiliaryWindow
 				? { bounds: options.auxiliaryWindow, compact: true }
 				: undefined,
