@@ -132,7 +132,7 @@ class ModelRoutersAccessibility implements IAccessibleViewImplementation {
 		// The form for a router has its own help, and its fields read as they are.
 		const routers = editor.getAccessibilityContent();
 		if (editor.isShowingForm) {
-			return this.type === AccessibleViewType.Help ? this.provide(editor, localize('modelRouters.help.form', "Give the router a name and say what it is for, then for each route choose its model and say when to use it. Use Tab and Shift+Tab to move between the fields. Add Route adds a route, and a route's Remove button takes it out. Create or Save writes the router's file, and Cancel goes back to the routers without writing it. Once a field has changed, Escape does not close the editor, so that nothing entered is lost. What is wrong with the router is said above those buttons.")) : undefined;
+			return this.type === AccessibleViewType.Help ? this.provide(editor, localize('modelRouters.help.form', "Give the router a name and say what it is for, then for each route choose its model and say when to use it. A route's effort and context are in its model's details: open the route's Model field and press Right Arrow on the model. Use Tab and Shift+Tab to move between the fields. Add Route adds a route, and a route's Remove button takes it out. Create or Save writes the router's file, and Cancel goes back to the routers without writing it. Once a field has changed, Escape does not close the editor, so that nothing entered is lost. What is wrong with the router is said above those buttons.")) : undefined;
 		}
 		if (!routers) {
 			return undefined;

@@ -352,7 +352,7 @@
 
 .model-routers-widget .model-router-form-route-settings {
 	display: grid;
-	grid-template-columns: minmax(0, 3fr) minmax(0, 4fr) minmax(0, 2fr) minmax(0, 2fr);
+	grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
 	gap: var(--vscode-spacing-size80);
 }
 
@@ -366,12 +366,6 @@
 .model-routers-widget .model-router-form-route-label {
 	color: var(--vscode-descriptionForeground);
 	font-size: var(--vscode-fontSize-body2);
-}
-
-.model-routers-widget .model-router-form-route-select .monaco-select-box {
-	width: 100%;
-	min-height: 26px;
-	padding: var(--vscode-spacing-size20) var(--vscode-spacing-size240) var(--vscode-spacing-size20) var(--vscode-spacing-size80);
 }
 
 /* The router's name: its icon's button, then the name, in one field with the input's border, focus ring and error border. */
