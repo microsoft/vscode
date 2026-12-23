@@ -529,7 +529,7 @@ suite('XtermTerminal', () => {
 							foreground,
 							...initialOptions,
 						});
-				});
+					});
 				}
 			}
 		}
