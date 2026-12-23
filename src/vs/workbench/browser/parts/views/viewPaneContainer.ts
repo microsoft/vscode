@@ -660,7 +660,10 @@ export class ViewPaneContainer<MementoType extends object = object> extends Comp
 		} else {
 			this.didLayout = true;
 			this.restoreViewSizesOnLayout = false;
-			this.restoreViewSizes();
+			// A single pane already has all the space its constraints allow.
+			if (this.length > 1) {
+				this.restoreViewSizes();
+			}
 		}
 	}
 
