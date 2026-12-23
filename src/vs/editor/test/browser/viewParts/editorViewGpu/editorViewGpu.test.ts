@@ -141,6 +141,16 @@ suite('EditorViewGpu', () => {
 		});
 	});
 
+	test('resolves decorations again that it resolved before the editor was in a document', async () => {
+		const { root } = createStyledRoot('.monaco-editor .test-unused { opacity: 0.4; }');
+		const { model, frame, paint } = await createGpu('BrowserWebGpu', 400, 200, 'unused', root);
+		model.deltaDecorations([], [{ range: new Range(1, 1, 1, 7), options: { description: 'test', inlineClassName: 'test-unused' } }]);
+		frame();
+		mainWindow.document.body.append(root);
+		frame();
+		assert.deepStrictEqual(paint(1)?.map(token => token.alpha), [102]);
+	});
+
 	test('limits standalone creation and rejects oversized WebGL2 surfaces without limiting WebGPU', async () => {
 		const dpr = mainWindow.devicePixelRatio;
 		const at = Math.floor(2048 / dpr);

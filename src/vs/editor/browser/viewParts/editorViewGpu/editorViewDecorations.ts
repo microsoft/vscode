@@ -203,6 +203,7 @@ export class EditorViewDecorationResolver {
 
 	/** Whether {@link prepare} keeps the probes attached while it reads one class after another. */
 	private _preparing = false;
+	private _readDetached = false;
 
 	constructor(private readonly _editorRoot: HTMLElement) {
 		// Auxiliary documents disallow element creation to preserve the main DOM realm.
@@ -356,7 +357,24 @@ export class EditorViewDecorationResolver {
 		}
 	}
 
+	/** The window to read styles through. */
+	private _styleWindow(): Window | null {
+		if (!this._editorRoot.isConnected) {
+			this._readDetached = true;
+		}
+		return this._editorRoot.ownerDocument.defaultView;
+	}
+
+	/**
+	 * Whether anything was resolved while the editor was not in a document,
+	 * where every computed value is empty, since the last {@link clear}.
+	 */
+	public get readDetached(): boolean {
+		return this._readDetached;
+	}
+
 	public clear(): void {
+		this._readDetached = false;
 		for (const cache of this._caches) {
 			cache.clear();
 		}
@@ -428,7 +446,7 @@ export class EditorViewDecorationResolver {
 	}
 
 	private _readContentLabel(className: string, pseudo: '::before' | '::after'): IContentLabel | undefined {
-		const window = this._editorRoot.ownerDocument.defaultView;
+		const window = this._styleWindow();
 		if (!window) {
 			return undefined;
 		}
@@ -572,7 +590,7 @@ export class EditorViewDecorationResolver {
 	}
 
 	private _readInlineWidth(className: string): number | undefined {
-		const window = this._editorRoot.ownerDocument.defaultView;
+		const window = this._styleWindow();
 		if (!window) {
 			return undefined;
 		}
@@ -631,7 +649,7 @@ export class EditorViewDecorationResolver {
 	}
 
 	private _readInlineStyle(className: string): IInlineTextStyle | undefined {
-		const window = this._editorRoot.ownerDocument.defaultView;
+		const window = this._styleWindow();
 		if (!window) {
 			return undefined;
 		}
@@ -760,7 +778,7 @@ export class EditorViewDecorationResolver {
 	}
 
 	private _readMouseCursor(className: string): string | undefined {
-		const window = this._editorRoot.ownerDocument.defaultView;
+		const window = this._styleWindow();
 		if (!window) {
 			return undefined;
 		}
@@ -941,7 +959,7 @@ export class EditorViewDecorationResolver {
 	}
 
 	private _readComputedPaint(className: string): readonly DecorationKindInput[] | undefined {
-		const window = this._editorRoot.ownerDocument.defaultView;
+		const window = this._styleWindow();
 		if (!window) {
 			return undefined;
 		}

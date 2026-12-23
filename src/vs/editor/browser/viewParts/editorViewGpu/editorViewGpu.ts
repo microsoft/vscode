@@ -2110,6 +2110,14 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 	}
 
 	public override onBeforeRender(viewportData: ViewportData): void {
+		if (this._decorationResolver.readDetached) {
+			// A present outside a frame, such as the first one, resolved
+			// decorations before the editor was in a document. Frames only
+			// render editors that are.
+			this._decorationResolver.clear();
+			this._sync.scheduleFullReload();
+			this._decorationsDirty = true;
+		}
 		// Before the DOM `DecorationsOverlay` asks for them one by one.
 		this._decorationResolver.prepare(viewportData.getDecorationsInViewport());
 	}
