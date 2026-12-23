@@ -6012,7 +6012,7 @@ export class CopilotAgentSession extends Disposable {
 
 	async listExtensions(): Promise<readonly IAgentExtensionInfo[]> {
 		const { extensions } = await this._listRuntimeExtensions(this._wrapper);
-		return extensions.map(({ id, name, source, status }) => ({ id, name, source, status }));
+		return extensions.map(({ id, name, source, status, resource }) => ({ id, name, source, status, ...(resource ? { resource } : {}) }));
 	}
 
 	private async _listRuntimeExtensions(wrapper: CopilotSessionWrapper): Promise<ICopilotRuntimeExtensionInventory> {
@@ -6045,11 +6045,20 @@ export class CopilotAgentSession extends Disposable {
 				this._logService.warn(`[Copilot:${this.sessionId}] Live extension inventory entry '${extension.id}' has unsupported status '${extension.status}'`);
 				complete = false;
 			}
+			let resource: URI | undefined;
+			if (source === 'project' && extension.modulePath !== undefined) {
+				if (typeof extension.modulePath === 'string' && isAbsolute(extension.modulePath)) {
+					resource = URI.file(extension.modulePath);
+				} else {
+					this._logService.warn(`[Copilot:${this.sessionId}] Ignoring invalid module path for live extension inventory entry at index ${index}`);
+				}
+			}
 			return [{
 				id: extension.id,
 				name: extension.name,
 				source,
 				status,
+				...(resource ? { resource } : {}),
 				...(typeof extension.pid === 'number' ? { pid: extension.pid } : {}),
 			}];
 		});

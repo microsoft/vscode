@@ -10,6 +10,8 @@ parameters:
   # pass true.
   - name: VSCODE_PRIVILEGED_CONNECTIONS
     type: boolean
+  - name: VSCODE_PUBLISH
+    type: boolean
 
 jobs:
   - job: ${{ iif(parameters.mobile, 'Mobile', 'Web') }}
@@ -47,9 +49,11 @@ jobs:
             sbomPackageName: "VS Code Mobile Web"
             sbomPackageVersion: $(Build.SourceVersion)
     steps:
+      # Only publishing runs verify the distro branch. The release branch check may
+      # also need to fetch the merge base from the self repository.
       - template: ../common/checkout.yml@self
         parameters:
-          persistCredentials: ${{ and(eq(parameters.VSCODE_PRIVILEGED_CONNECTIONS, true), startsWith(variables['Build.SourceBranch'], 'refs/heads/release/')) }}
+          persistCredentials: ${{ and(eq(parameters.VSCODE_PRIVILEGED_CONNECTIONS, true), eq(parameters.VSCODE_PUBLISH, true), startsWith(variables['Build.SourceBranch'], 'refs/heads/release/')) }}
 
       - template: ../common/setup-node.yml@self
         parameters:
@@ -57,9 +61,9 @@ jobs:
 
       - template: ../distro/download-distro.yml@self
         parameters:
-          captureBranchHead: ${{ parameters.VSCODE_PRIVILEGED_CONNECTIONS }}
+          captureBranchHead: ${{ and(eq(parameters.VSCODE_PRIVILEGED_CONNECTIONS, true), eq(parameters.VSCODE_PUBLISH, true)) }}
 
-      - ${{ if eq(parameters.VSCODE_PRIVILEGED_CONNECTIONS, true) }}:
+      - ${{ if and(eq(parameters.VSCODE_PRIVILEGED_CONNECTIONS, true), eq(parameters.VSCODE_PUBLISH, true)) }}:
         - template: ../common/check-distro-commit.yml@self
           parameters:
             condition: "and(succeeded(), eq(lower(variables['VSCODE_PUBLISH']), 'true'), startsWith(variables['Build.SourceBranch'], 'refs/heads/'))"
@@ -174,8 +178,8 @@ jobs:
             GITHUB_TOKEN: "$(github-token-code-oss)"
           displayName: Build
 
-      # Dev builds never publish and must not reference the vscode connection.
-      - ${{ if eq(parameters.VSCODE_PRIVILEGED_CONNECTIONS, true) }}:
+      # Non-publishing builds must not reference the vscode connection.
+      - ${{ if and(eq(parameters.VSCODE_PRIVILEGED_CONNECTIONS, true), eq(parameters.VSCODE_PUBLISH, true)) }}:
         - task: AzureCLI@2
           displayName: Fetch secrets from Azure
           condition: and(succeeded(), eq(lower(variables['VSCODE_PUBLISH']), 'true'))

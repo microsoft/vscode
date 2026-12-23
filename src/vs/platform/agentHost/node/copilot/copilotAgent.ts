@@ -5305,7 +5305,7 @@ export class CopilotAgent extends Disposable implements IAgent {
 		}
 		const rows = files.map((file): IAgentModelInfo => {
 			const resolution = file.router ? resolveModelRouter(file.router, models) : undefined;
-			const routes = file.router && resolution ? summarizeModelRouterRoutes(file.router, resolution.routes) : [];
+			const routes = file.router && resolution ? summarizeModelRouterRoutes(file.router, resolution.routes, resolution.fallback) : [];
 			// A row warns about a file with errors, and about routes that are left out, such as one whose models this account lacks.
 			const rowWarning = resolution
 				? describeSkippedModelRoutes(resolution.skipped)

@@ -5239,10 +5239,14 @@ suite('CopilotAgentSession', () => {
 	});
 
 	test('lists live extensions', async () => {
+		const modulePath = join(tmpdir(), '.github', 'extensions', 'preview', 'extension.mjs');
 		const { session } = await createAgentSession(disposables, {
 			configureMockSession: mock => {
 				mock.extensions.push(
-					{ id: 'project:preview', name: 'Preview extension', source: 'project', status: 'running' },
+					{ id: 'project:preview', name: 'Preview extension', source: 'project', status: 'running', modulePath },
+					{ id: 'project:missing', name: 'Missing path extension', source: 'project', status: 'dormant' },
+					{ id: 'project:relative', name: 'Relative path extension', source: 'project', status: 'running', modulePath: join('extensions', 'relative', 'extension.mjs') },
+					{ id: 'plugin:preview', name: 'Plugin extension', source: 'plugin', status: 'running', modulePath },
 					{ id: 'user:future', name: 'Future extension', source: 'user', status: 'paused' as never },
 					{ id: 'session:preview', name: 'Session extension', source: 'session', status: 'running' },
 					{ id: 'future:preview', name: 'Unsupported extension', source: 'future' as never, status: 'running' },
@@ -5257,6 +5261,22 @@ suite('CopilotAgentSession', () => {
 			id: 'project:preview',
 			name: 'Preview extension',
 			source: 'project',
+			status: 'running',
+			resource: URI.file(modulePath),
+		}, {
+			id: 'project:missing',
+			name: 'Missing path extension',
+			source: 'project',
+			status: 'dormant',
+		}, {
+			id: 'project:relative',
+			name: 'Relative path extension',
+			source: 'project',
+			status: 'running',
+		}, {
+			id: 'plugin:preview',
+			name: 'Plugin extension',
+			source: 'plugin',
 			status: 'running',
 		}, {
 			id: 'user:future',
