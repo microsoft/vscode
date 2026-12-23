@@ -4,7 +4,6 @@
  *--------------------------------------------------------------------------------------------*/
 
 import * as ts from 'typescript';
-import lazy from 'lazy.js';
 import { through } from './streams.ts';
 import duplexer from 'duplexer';
 import File from 'vinyl';
@@ -126,8 +125,11 @@ const _nls = (() => {
 	function patchJavascript(patches: IPatch[], contents: string): string {
 		const model = new TextModel(contents);
 
-		// patch the localize calls
-		lazy(patches).reverse().each(p => model.apply(p.span, p.content));
+		// Apply from the end without changing the order needed by patchSourcemap.
+		for (let i = patches.length - 1; i >= 0; i--) {
+			const patch = patches[i];
+			model.apply(patch.span, patch.content);
+		}
 
 		return model.toString();
 	}
@@ -191,31 +193,25 @@ const _nls = (() => {
 		const positionFrom = mappedPositionFrom.bind(null, sourcemap.sources[0]);
 
 		// build patches
-		const toPatch = (c: { range: ISpan; content: string }): IPatch => {
-			const start = lcFrom(smc.generatedPositionFor(positionFrom(c.range.start)));
-			const end = lcFrom(smc.generatedPositionFor(positionFrom(c.range.end)));
-			return { span: { start, end }, content: c.content };
+		const patches: IPatch[] = [];
+		const addPatch = (range: ISpan, content: string) => {
+			const start = lcFrom(smc.generatedPositionFor(positionFrom(range.start)));
+			const end = lcFrom(smc.generatedPositionFor(positionFrom(range.end)));
+			patches.push({ span: { start, end }, content });
 		};
 
-		const localizePatches = lazy(localizeCalls)
-			.map(lc => (
-				options.preserveEnglish ? [
-					{ range: lc.keySpan, content: `${allNLSMessagesIndex++}` } 	// localize('key', "message") => localize(<index>, "message")
-				] : [
-					{ range: lc.keySpan, content: `${allNLSMessagesIndex++}` }, // localize('key', "message") => localize(<index>, null)
-					{ range: lc.valueSpan, content: 'null' }
-				]))
-			.flatten()
-			.map(toPatch);
-
-		const localize2Patches = lazy(localize2Calls)
-			.map(lc => (
-				{ range: lc.keySpan, content: `${allNLSMessagesIndex++}` } // localize2('key', "message") => localize(<index>, "message")
-			))
-			.map(toPatch);
+		for (const call of localizeCalls) {
+			addPatch(call.keySpan, `${allNLSMessagesIndex++}`);
+			if (!options.preserveEnglish) {
+				addPatch(call.valueSpan, 'null');
+			}
+		}
+		for (const call of localize2Calls) {
+			addPatch(call.keySpan, `${allNLSMessagesIndex++}`);
+		}
 
 		// Sort patches by their start position
-		const patches = localizePatches.concat(localize2Patches).toArray().sort((a, b) => {
+		patches.sort((a, b) => {
 			if (a.span.start.line < b.span.start.line) {
 				return -1;
 			} else if (a.span.start.line > b.span.start.line) {

@@ -597,9 +597,6 @@ importers:
       json-schema-to-typescript:
         specifier: 16.0.0
         version: 16.0.0
-      lazy.js:
-        specifier: ^0.4.2
-        version: 0.4.3
       minimatch:
         specifier: ^3.1.5
         version: 3.1.5
@@ -8840,9 +8837,6 @@ packages:
 
   layout-base@2.0.1:
     resolution: {integrity: sha512-dp3s92+uNI1hWIpPGH3jK2kxE2lMjdXdr+DH8ynZHpd6PUlH6x6cbuXnoMmiNumznqaNO31xu9e79F0uuZ0JFg==}
-
-  lazy.js@0.4.3:
-    resolution: {integrity: sha512-kHcnVaCZzhv6P+YgC4iRZFw62+biYIcBYU8qqKzJysC7cdKwPgb3WRtcBPyINTSLZwsjyFdBtd97sHbkseTZKw==}
 
   lazystream@1.0.0:
     resolution: {integrity: sha512-/330KFbmC/zKdtZoVDRwvkJ8snrJyBPfoZ39zsJl2O24HOE1CTNiEbeZmHXmjBVxTSSv7JlJEXPYhU83DhA2yg==}
@@ -19653,8 +19647,6 @@ snapshots:
   layout-base@1.0.2: {}
 
   layout-base@2.0.1: {}
-
-  lazy.js@0.4.3: {}
 
   lazystream@1.0.0:
     dependencies:

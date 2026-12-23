@@ -259,9 +259,6 @@ importers:
       '@types/jws':
         specifier: ^3.2.10
         version: 3.2.10
-      '@types/lazy.js':
-        specifier: ^0.5.9
-        version: 0.5.9
       '@types/mime':
         specifier: 0.0.29
         version: 0.0.29
@@ -1230,9 +1227,6 @@ packages:
 
   '@types/keyv@3.1.4':
     resolution: {integrity: sha512-BQ5aZNSCpj7D6K2ksrRCTmKRLEpnPvWDiLPfoGyhZ++8YtiK9d/3DBKPJgry359X/P1PfruyYwvnvwFjuEiEIg==}
-
-  '@types/lazy.js@0.5.9':
-    resolution: {integrity: sha512-oO7oF31unBSr3M4yshbgie/PP5VLQTWvopHQqD0OYIQ1ItFHlxBJBBYAn6gOiRK4elQKF0s/nJ45wIJziU4MqQ==}
 
   '@types/mime@0.0.29':
     resolution: {integrity: sha512-EqWQSlonwbNgLMq2dMkokuzv/pwevb4q0JrPjfc7zzieG/cpqt+HsCE9dYoQd1snp2zlksl6k3rQ4LLfyQbQdA==}
@@ -3334,8 +3328,6 @@ snapshots:
   '@types/keyv@3.1.4':
     dependencies:
       '@types/node': 24.12.4
-
-  '@types/lazy.js@0.5.9': {}
 
   '@types/mime@0.0.29': {}
 

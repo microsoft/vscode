@@ -33,7 +33,6 @@
     "@types/gulp-sort": "^2.0.4",
     "@types/gulp-sourcemaps": "^0.0.32",
     "@types/jws": "^3.2.10",
-    "@types/lazy.js": "^0.5.9",
     "@types/mime": "0.0.29",
     "@types/minimatch": "^3.0.3",
     "@types/minimist": "^1.2.1",
