@@ -1421,8 +1421,10 @@ class InnerMinimap extends Disposable {
 	private _painterPlacement: { top: number; margin: number } | undefined;
 	/** Whether {@link _painter} paints the characters and highlights. */
 	private _paintsWithPainter = false;
-	/** Whether the painter's picture may be stale apart from line content and decorations. */
+	/** Whether the painter's picture may be stale apart from line content, decorations and selections. */
 	private _painterInvalidated = true;
+	/** Whether selections changed since the painter last painted. */
+	private _painterSelectionChanged = false;
 	/** Whether decorations changed since the painter last got them. */
 	private _painterDecorationsChanged = true;
 
@@ -1702,6 +1704,11 @@ class InnerMinimap extends Disposable {
 		this._decorationsCanvas.domNode.width = this._model.options.canvasInnerWidth;
 		this._decorationsCanvas.domNode.height = this._model.options.canvasInnerHeight;
 		this._lastDecorationsRows = null;
+		// Resizing cleared the section headers; while the painter paints,
+		// cursor moves don't redraw them.
+		if (this._paintsWithPainter) {
+			this._renderDecorations = true;
+		}
 
 		this._slider.setWidth(this._model.options.minimapWidth);
 	}
@@ -1735,8 +1742,12 @@ class InnerMinimap extends Disposable {
 		this._painterInvalidated = true;
 	}
 	public onSelectionChanged(): boolean {
-		this._renderDecorations = true;
-		this._painterInvalidated = true;
+		// While the painter paints, the decorations canvas holds only section
+		// headers, which don't depend on the selections.
+		if (!this._paintsWithPainter) {
+			this._renderDecorations = true;
+		}
+		this._painterSelectionChanged = true;
 		return true;
 	}
 	public onDecorationsChanged(): boolean {
@@ -1874,7 +1885,7 @@ class InnerMinimap extends Disposable {
 		const linesEqual = lastRenderData !== null
 			&& previous?.top === top && previous.margin === margin
 			&& lastRenderData.paintedLinesEquals(startLineNumber, endLineNumber);
-		const invalidated = this._painterInvalidated || !linesEqual;
+		const decorationsStale = this._painterDecorationsChanged || this._painterInvalidated || !linesEqual;
 		const tokensColorTracker = this._model.tokensColorTracker;
 		const painted = painter.paint(canvas.domNode, {
 			width: options.canvasInnerWidth,
@@ -1895,8 +1906,8 @@ class InnerMinimap extends Disposable {
 			topPaddingLineCount,
 			sampling,
 			// The painter keeps the decorations of the lines it last painted.
-			decorations: this._painterDecorationsChanged || invalidated ? this._getPainterDecorations(startLineNumber, endLineNumber) : undefined,
-			invalidated,
+			decorations: decorationsStale ? this._getPainterDecorations(startLineNumber, endLineNumber) : undefined,
+			invalidated: this._painterInvalidated || this._painterSelectionChanged || !linesEqual,
 		});
 		if (!painted) {
 			this._setPaintsWithPainter(false);
@@ -1904,6 +1915,7 @@ class InnerMinimap extends Disposable {
 		}
 		this._painterInvalidated = false;
 		this._painterDecorationsChanged = false;
+		this._painterSelectionChanged = false;
 		this.renderDecorations(layout);
 
 		let lines: MinimapLine[];
