@@ -4316,18 +4316,8 @@ suite('ClaudeAgent', () => {
 		result.usage.input_tokens = 17;
 		result.usage.output_tokens = 42;
 		result.usage.cache_read_input_tokens = 5;
-		result.modelUsage = {
-			'claude-sonnet-4-test': {
-				inputTokens: 17,
-				outputTokens: 42,
-				cacheReadInputTokens: 5,
-				cacheCreationInputTokens: 0,
-				webSearchRequests: 0,
-				costUSD: 0,
-				contextWindow: 200000,
-				maxOutputTokens: 8192,
-			},
-		};
+		// The session selected no model, so the turn runs on the model that the SDK's default stands for.
+		sdk.supportedModelsResult = [{ value: 'default', resolvedModel: 'claude-sonnet-4-test', displayName: 'Default (recommended)', description: '' }];
 		sdk.nextQueryMessages = [makeSystemInitMessage(sessionId), result];
 
 		const signals: AgentSignal[] = [];
@@ -9240,6 +9230,21 @@ suite('ClaudeAgent (Phase 9 — runtime mutation surface)', () => {
 
 		const usages = signals.flatMap(s => s.kind === 'action' && s.action.type === ActionType.ChatUsage ? [{ turnId: s.action.turnId, model: s.action.usage.model }] : []);
 		assert.deepStrictEqual(usages, [{ turnId: 'turn-2', model: 'claude-sonnet-4-6' }]);
+	});
+
+	test('a turn still reports its usage, under the model as it was selected, when the SDK cannot list its models', async () => {
+		const { ctx, sessionUri, advance } = await materialize();
+		ctx.sdk.supportedModelsRejection = new Error('sdk subprocess died');
+		const signals: AgentSignal[] = [];
+		disposables.add(ctx.agent.onDidChatProgress(s => signals.push(s)));
+
+		const p2 = ctx.agent.chats.sendMessage(defaultChatUri(sessionUri), 'next', undefined, undefined, 'turn-2', undefined, undefined, chatContext(defaultChatUri(sessionUri)));
+		await tick();
+		advance.complete();
+		await p2;
+
+		const usages = signals.flatMap(s => s.kind === 'action' && s.action.type === ActionType.ChatUsage ? [{ turnId: s.action.turnId, model: s.action.usage.model }] : []);
+		assert.deepStrictEqual(usages, [{ turnId: 'turn-2', model: 'claude-opus-4-6' }]);
 	});
 
 	test('changeModel with `max` effort passes `max` through on the runtime path', async () => {

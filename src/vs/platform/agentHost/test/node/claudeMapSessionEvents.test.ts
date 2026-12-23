@@ -12,7 +12,7 @@ import { NullLogService } from '../../../log/common/log.js';
 import type { AgentSignal } from '../../common/agent.js';
 import { ActionType } from '../../common/state/sessionActions.js';
 import { chatToolCallReady, chatToolCallStart } from '../common/chatActionBuilders.js';
-import { ResponsePartKind, ToolResultContentType, type UsageInfo } from '../../common/state/sessionState.js';
+import { ResponsePartKind, ToolResultContentType } from '../../common/state/sessionState.js';
 import { STREAMING_TOOL_DISPLAY_INTERVAL_MS } from '../../common/streamingToolCallDisplay.js';
 import { ToolCallConfirmationReason, ToolCallContributorKind } from '../../common/state/protocol/state.js';
 import { ClaudeMapperState, mapSDKMessageToAgentSignals } from '../../node/claude/claudeMapSessionEvents.js';
@@ -838,7 +838,7 @@ suite('claudeMapSessionEvents — direct mapper tests', () => {
 			},
 		};
 
-		const signals = mapSDKMessageToAgentSignals(result, SESSION, TURN_ID, new ClaudeMapperState(), new NullLogService(), r());
+		const signals = mapSDKMessageToAgentSignals(result, SESSION, TURN_ID, new ClaudeMapperState(), new NullLogService(), r(), undefined, undefined, 'claude-test');
 
 		// Pipeline (Phase 9 refactor) owns the protocol-Turn boundary; it
 		// fires ChatTurnComplete via `onTurnComplete` only on the FINAL
@@ -872,42 +872,24 @@ suite('claudeMapSessionEvents — direct mapper tests', () => {
 		return { inputTokens, outputTokens, cacheReadInputTokens: 0, cacheCreationInputTokens: 0, webSearchRequests: 0, costUSD: 0, contextWindow: 1_000_000, maxOutputTokens: 128_000 };
 	}
 
-	/** The usage reported for a turn that used 2 input and 4 output tokens, in a session with the given per-model totals. */
-	function usageOfTurn(modelUsage: Record<string, ModelUsage>, turnModel?: string): UsageInfo {
-		const result = makeResultSuccess(SESSION_ID);
-		result.modelUsage = modelUsage;
-		result.usage.input_tokens = 2;
-		result.usage.output_tokens = 4;
-		const [signal] = mapSDKMessageToAgentSignals(result, SESSION, TURN_ID, new ClaudeMapperState(), new NullLogService(), r(), undefined, undefined, turnModel);
-		assert.ok(signal.kind === 'action' && signal.action.type === ActionType.ChatUsage);
-		return signal.action.usage;
-	}
-
-	test('the usage of a turn belongs to the model the turn ran on, in whichever order modelUsage lists the models of the session', () => {
-		// An earlier turn of the session ran on Haiku. Only `usage` is about this turn.
-		const haiku = makeModelUsage(4, 239);
-		const opus = makeModelUsage(2, 4);
-		const turnTotals = [{ model: 'claude-opus-5-5', inputTokens: 2, cachedTokens: 0, outputTokens: 4 }];
-		const expected = {
-			inputTokens: 2, outputTokens: 4, cacheReadTokens: 0, model: 'claude-opus-5-5',
-			_meta: { turnTokenTotals: turnTotals, directTurnTokenTotals: turnTotals },
+	test('the usage of a turn is reported under the model the turn ran on, whatever modelUsage lists for the session', () => {
+		const usageOfTurn = (turnModel?: string) => {
+			const result = makeResultSuccess(SESSION_ID);
+			// An earlier turn of the session ran on Haiku. Only `usage` is about this turn.
+			result.modelUsage = { 'claude-haiku-5-5': makeModelUsage(4, 239), 'claude-opus-5-5': makeModelUsage(2, 4) };
+			result.usage.input_tokens = 2;
+			result.usage.output_tokens = 4;
+			const [signal] = mapSDKMessageToAgentSignals(result, SESSION, TURN_ID, new ClaudeMapperState(), new NullLogService(), r(), undefined, undefined, turnModel);
+			assert.ok(signal.kind === 'action' && signal.action.type === ActionType.ChatUsage);
+			return signal.action.usage;
 		};
-		assert.deepStrictEqual([
-			usageOfTurn({ 'claude-haiku-5-5': haiku, 'claude-opus-5-5': opus }, 'claude-opus-5-5'),
-			usageOfTurn({ 'claude-opus-5-5': opus, 'claude-haiku-5-5': haiku }, 'claude-opus-5-5'),
-		], [expected, expected]);
-	});
-
-	test('the model of a turn is the one modelUsage names while the session has used a single model', () => {
+		const turnTotals = [{ model: 'claude-opus-5-5', inputTokens: 2, cachedTokens: 0, outputTokens: 4 }];
 		assert.deepStrictEqual({
-			// A session can select an alias. `modelUsage` names the model that the alias stands for.
-			aliasSelected: usageOfTurn({ 'claude-opus-5-5[1m]': makeModelUsage(2, 4) }, 'opus').model,
-			nothingSelected: usageOfTurn({ 'claude-opus-5-5': makeModelUsage(2, 4) }).model,
-			nothingSelectedAndSeveralModelsUsed: usageOfTurn({ 'claude-haiku-5-5': makeModelUsage(4, 239), 'claude-opus-5-5': makeModelUsage(2, 4) }).model,
+			ranOnOpus: usageOfTurn('claude-opus-5-5'),
+			modelUnknown: usageOfTurn(),
 		}, {
-			aliasSelected: 'claude-opus-5-5[1m]',
-			nothingSelected: 'claude-opus-5-5',
-			nothingSelectedAndSeveralModelsUsed: undefined,
+			ranOnOpus: { inputTokens: 2, outputTokens: 4, cacheReadTokens: 0, model: 'claude-opus-5-5', _meta: { turnTokenTotals: turnTotals, directTurnTokenTotals: turnTotals } },
+			modelUnknown: { inputTokens: 2, outputTokens: 4, cacheReadTokens: 0 },
 		});
 	});
 

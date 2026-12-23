@@ -3,7 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import type { AgentInfo, McpServerStatus, PermissionMode, Query, SDKUserMessage, SlashCommand, WarmQuery } from '@anthropic-ai/claude-agent-sdk';
+import type { AgentInfo, McpServerStatus, PermissionMode, Query, SDKMessage, SDKUserMessage, SlashCommand, WarmQuery } from '@anthropic-ai/claude-agent-sdk';
 import { CancellationError, isCancellationError } from '../../../../base/common/errors.js';
 import { Emitter, Event } from '../../../../base/common/event.js';
 import { Disposable, IReference, toDisposable } from '../../../../base/common/lifecycle.js';
@@ -17,6 +17,7 @@ import type { IAgentHostClientTelemetryContext } from '../../common/agentHostTel
 import { ISessionDatabase } from '../../common/sessionDataService.js';
 import { ActionType } from '../../common/state/sessionActions.js';
 import { DeferredPromise } from '../../../../base/common/async.js';
+import { resolveSdkModelId } from './claudeModelSelection.js';
 import { ClaudePromptQueue, IPendingSdkMessage } from './claudePromptQueue.js';
 import { ClaudeSdkMessageRouter } from './claudeSdkMessageRouter.js';
 import type { SubagentRegistry } from './claudeSubagentRegistry.js';
@@ -365,7 +366,8 @@ export class ClaudeSdkPipeline extends Disposable {
 
 	/**
 	 * Eagerly push a model change to the SDK. Safe to call mid-turn:
-	 * `Query.setModel` only takes effect on the NEXT user request. No-op
+	 * `Query.setModel` takes effect on the SDK's next model request, which
+	 * can be a later one of the turn that is running. No-op
 	 * if the value is unchanged. Buffered as `_currentModel` until the
 	 * Query is bound (and replayed on rebind).
 	 */
@@ -637,6 +639,23 @@ export class ClaudeSdkPipeline extends Disposable {
 	}
 
 	/**
+	 * The model to report the usage of a `result` under: the concrete model that the applied selection stands for.
+	 * No other message reports usage.
+	 */
+	private async _resolveUsageModel(message: SDKMessage, query: Query): Promise<string | undefined> {
+		if (message.type !== 'result') {
+			return undefined;
+		}
+		const appliedModel = this._appliedModel;
+		try {
+			return resolveSdkModelId(await query.supportedModels(), appliedModel);
+		} catch (err) {
+			this._logService.warn(`[ClaudeSdkPipeline:${this.sessionId}] supportedModels failed: ${err}`);
+			return appliedModel;
+		}
+	}
+
+	/**
 	 * Push the current model / effort / permissionMode to the SDK if they
 	 * diverge from what was last applied. Called after binding a fresh
 	 * Query (initial first-send and after rebind). Failures are logged;
@@ -768,7 +787,7 @@ export class ClaudeSdkPipeline extends Disposable {
 						turnDuration,
 						mode: this._currentPermissionMode,
 						clientContext,
-						model: this._appliedModel,
+						model: await this._resolveUsageModel(message, query),
 						signal,
 					});
 				} catch (handlerErr) {

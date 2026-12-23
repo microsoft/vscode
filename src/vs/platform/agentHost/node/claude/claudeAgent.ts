@@ -51,7 +51,7 @@ import { ICopilotApiService } from '../shared/copilotApiService.js';
 import { ClaudeSdkPackage, IClaudeAgentSdkService } from './claudeAgentSdkService.js';
 import { buildModelEnumerationOptions } from './claudeSdkOptions.js';
 import { isClaudeAccountSetUp, resolveClaudeTransportMode, type ClaudeTransportMode } from './claudeTransportMode.js';
-import { mergeClaudeModelCatalogs, resolveClaudeSessionTransport } from './claudeModelSelection.js';
+import { mergeClaudeModelCatalogs, resolveClaudeSessionTransport, SDK_DEFAULT_MODEL_VALUE } from './claudeModelSelection.js';
 import { mapSessionMessagesToTurns, resolveForkAnchorUuid } from './claudeReplayMapper.js';
 import { getSubagentTranscript } from './claudeSubagentResolver.js';
 import { SubagentRegistry } from './claudeSubagentRegistry.js';
@@ -143,13 +143,6 @@ function toAgentModelInfo(m: CCAModel, provider: AgentProvider): IAgentModelInfo
 		_meta: createPricingMetaFromBilling(billing, priceCategory),
 	};
 }
-
-/**
- * The SDK's synthetic "use whatever the CLI is configured to use" row:
- * `supportedModels()` projects the CLI's `null`-valued default option to
- * `value: 'default'`, displayed as "Default (recommended)".
- */
-const SDK_DEFAULT_MODEL_VALUE = 'default';
 
 /**
  * Whether `m` is the SDK's {@link SDK_DEFAULT_MODEL_VALUE} alias rather than a

@@ -483,10 +483,8 @@ function mapResult(
 ): AgentSignal[] {
 	const signals: AgentSignal[] = [];
 	if (message.subtype === 'success') {
-		// `usage` is this turn's main agent loop only, while `modelUsage` is the session's running total for
-		// every model it has used. So `modelUsage` names the model of the turn only while it lists a single one.
-		const modelKeys = Object.keys(message.modelUsage);
-		const modelKey = modelKeys.length === 1 ? modelKeys[0] : turnModel;
+		// `usage` is this turn's main agent loop only, so it belongs to the model the turn ran on. `modelUsage` is
+		// the session's running total for every model it has used, so it does not name the model of the turn.
 		// Per-turn credits are deliberately NOT derived from
 		// `total_cost_usd`: that is the SDK's Anthropic-list-price USD
 		// estimate, not what CAPI actually bills. Real Copilot credits come
@@ -503,17 +501,17 @@ function mapResult(
 					inputTokens: message.usage.input_tokens,
 					outputTokens: message.usage.output_tokens,
 					cacheReadTokens: message.usage.cache_read_input_tokens,
-					...(modelKey ? { model: modelKey } : {}),
-					...(modelKey ? {
+					...(turnModel ? { model: turnModel } : {}),
+					...(turnModel ? {
 						_meta: {
 							turnTokenTotals: [{
-								model: modelKey,
+								model: turnModel,
 								inputTokens: message.usage.input_tokens,
 								cachedTokens: message.usage.cache_read_input_tokens,
 								outputTokens: message.usage.output_tokens,
 							}],
 							directTurnTokenTotals: [{
-								model: modelKey,
+								model: turnModel,
 								inputTokens: message.usage.input_tokens,
 								cachedTokens: message.usage.cache_read_input_tokens,
 								outputTokens: message.usage.output_tokens,
