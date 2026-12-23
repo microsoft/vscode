@@ -13,6 +13,7 @@ import { constObservable, autorun, observableValue, waitForState } from '../../.
 import { IAgentHostEnablementService } from '../../common/agentHostEnablementService.js';
 import { URI } from '../../../../base/common/uri.js';
 import { ChannelClient, ChannelServer, IChannel, IChannelClient, IChannelServer, IServerChannel, ProxyChannel } from '../../../../base/parts/ipc/common/ipc.js';
+import type { IpcRenderer } from '../../../../base/parts/sandbox/electron-browser/electronTypes.js';
 import { mock } from '../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import { runWithFakedTimers } from '../../../../base/test/common/timeTravelScheduler.js';
@@ -35,7 +36,7 @@ import { AGENT_HOST_CLIENT_BYOK_LM_CHANNEL, AgentHostClientByokLmChannel } from 
 import { AgentHostClientType, editorWindowAgentHostClientInfo } from '../../common/agentHostClientInfo.js';
 import { AgentHostStartupTelemetry } from '../../common/agentHostStartupTelemetry.js';
 import { AgentHostClientConnectionKind } from '../../common/agentHostTelemetry.js';
-import { AgentHostOTelEnabledSettingId, AgentHostOTelOtlpEndpointSettingId, AgentHostOTelPolicyState, IAgentCreateChatRequestOptions, IAgentHostDevTunnelRequest, IAgentHostManagementService, IAgentHostOTelPolicyReadiness, IAgentHostOTelSettings } from '../../common/agentService.js';
+import { AgentHostGetMissionControlEnvironmentIdIpcChannel, AgentHostOTelEnabledSettingId, AgentHostOTelOtlpEndpointSettingId, AgentHostOTelPolicyState, AgentHostWithdrawMissionControlIpcChannel, IAgentCreateChatRequestOptions, IAgentHostDevTunnelRequest, IAgentHostManagementService, IAgentHostOTelPolicyReadiness, IAgentHostOTelSettings } from '../../common/agentService.js';
 import { ActionEnvelope, ActionType, INotification, NotificationType } from '../../common/state/sessionActions.js';
 import type { OtlpExportLogsParams } from '../../common/state/protocol/channels-otlp/notifications.js';
 import { ProtocolError } from '../../common/state/sessionProtocol.js';
@@ -147,7 +148,13 @@ suite('LocalAgentHostServiceClient events', () => {
 			dispose: () => { },
 		});
 		instantiationService.set(IInstantiationService, instantiationService);
-		const service = disposables.add(instantiationService.createInstance(LocalAgentHostServiceClient, editorWindowAgentHostClientInfo, readiness, sendOTelPolicy));
+		const ipc = new class extends mock<IpcRenderer>() {
+			override on() { return this; }
+			override removeListener() { return this; }
+			override send(_channel: string, policy: IAgentHostOTelSettings, ready: boolean) { sendOTelPolicy?.(policy, ready); }
+			override invoke = sinon.stub<Parameters<IpcRenderer['invoke']>, ReturnType<IpcRenderer['invoke']>>();
+		}();
+		const service = disposables.add(instantiationService.createInstance(LocalAgentHostServiceClient, editorWindowAgentHostClientInfo, readiness, ipc));
 		const received: (ActionEnvelope | INotification | IMcpNotification | OtlpExportLogsParams)[] = [];
 		const listen = () => {
 			const listeners = disposables.add(new DisposableStore());
@@ -158,7 +165,7 @@ suite('LocalAgentHostServiceClient events', () => {
 			return listeners;
 		};
 		return {
-			service, received, listen, fire, onDidChangeConnectionState, createdChats, prepareSessionWorktreeCleanup,
+			service, ipc, received, listen, fire, onDidChangeConnectionState, createdChats, prepareSessionWorktreeCleanup,
 			setConnectionState: (state: AgentHostClientState) => {
 				connectionState = state;
 				connectionAvailable.set(state === AgentHostClientState.Connected, undefined);
@@ -190,6 +197,52 @@ suite('LocalAgentHostServiceClient events', () => {
 		enabled.set(true, undefined);
 		service.startAgentHost();
 		assert.deepStrictEqual([connectsWhileDisabled, connectCount()], [0, 1]);
+	});
+
+	test('cancels pending plugin inventory when AI is disabled during startup', async () => {
+		const enabled = observableValue('agent host enabled', true);
+		const { service, setConnectionState } = createService(undefined, undefined, undefined, {
+			disconnect: () => setConnectionState(AgentHostClientState.Closed),
+			reconnectFromClosed: () => {
+				setConnectionState(AgentHostClientState.Connected);
+				return true;
+			},
+		}, undefined, enabled);
+		const inventory = service.listPluginInstallations('copilotcli');
+		enabled.set(false, undefined);
+		await assert.rejects(inventory, /local agent host is disabled/);
+		enabled.set(true, undefined);
+		assert.strictEqual(service.connectionAvailable.get(), true);
+	});
+
+	test('withdraws Mission Control for its owner after disabling AI closes the window connection', async () => {
+		const enabled = observableValue('agent host enabled', true);
+		const { service, ipc, setConnectionState, connectCount } = createService(undefined, undefined, undefined, {
+			disconnect: () => setConnectionState(AgentHostClientState.Closed),
+		}, undefined, enabled);
+		ipc.invoke.withArgs(AgentHostGetMissionControlEnvironmentIdIpcChannel).resolves('environment');
+		ipc.invoke.withArgs(AgentHostWithdrawMissionControlIpcChannel, 'owner').resolves();
+		service.startAgentHost();
+		setConnectionState(AgentHostClientState.Connected);
+		enabled.set(false, undefined);
+
+		const environment = await service.getMissionControlEnvironmentId();
+		await service.configureMissionControl(undefined, 'owner');
+		assert.deepStrictEqual({ environment, connected: service.connectionAvailable.get(), connects: connectCount(), calls: ipc.invoke.args }, {
+			environment: 'environment', connected: false, connects: 1,
+			calls: [[AgentHostGetMissionControlEnvironmentIdIpcChannel], [AgentHostWithdrawMissionControlIpcChannel, 'owner']],
+		});
+	});
+
+	test('disabled Mission Control cleanup cannot register, withdraw unbound or hide an owner mismatch', async () => {
+		const { service, ipc, connectCount } = createService(undefined, undefined, undefined, undefined, undefined, constObservable(false));
+		ipc.invoke.resolves(getConnectionDiagnosticError(new Error('Not the owner')));
+		await assert.rejects(service.configureMissionControl({ baseUrl: 'https://example.com', accountId: 'account', credential: 'test', roots: [] }), /local agent host is disabled/);
+		await assert.rejects(service.configureMissionControl(undefined), /local agent host is disabled/);
+		await assert.rejects(service.configureMissionControl(undefined, 'other'), /Not the owner/);
+		assert.deepStrictEqual({ connects: connectCount(), calls: ipc.invoke.args }, {
+			connects: 0, calls: [[AgentHostWithdrawMissionControlIpcChannel, 'other']],
+		});
 	});
 
 	test('sends the owning workspace and negotiates the session URI for local management creation', async () => {

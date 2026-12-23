@@ -11,6 +11,7 @@ import { ISettableObservable, observableValue } from '../../../../../base/common
 import { URI } from '../../../../../base/common/uri.js';
 import { upcast } from '../../../../../base/common/types.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
+import { ChatAIDisabledSettingId } from '../../../../../platform/chat/common/chatSettings.js';
 import { ConfigurationTarget, IConfigurationChangeEvent, IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { IDialogService, IPrompt } from '../../../../../platform/dialogs/common/dialogs.js';
@@ -387,6 +388,37 @@ suite('Workbench - MCP - Registry', () => {
 		}
 	}
 
+	for (const phase of ['launch resolution', 'variable substitution']) {
+		test(`disabling AI during ${phase} skips variable prompts and sandbox setup`, async () => {
+			const resolving = new DeferredPromise<void>();
+			const launch = new DeferredPromise<McpServerLaunch>();
+			const pause = () => {
+				void resolving.complete();
+				return launch.p;
+			};
+			const delegate = new TestMcpHostDelegate();
+			const resolveInputs = sinon.spy(testConfigResolverService, 'resolveWithInteraction');
+			if (phase === 'variable substitution') {
+				sinon.stub(delegate, 'substituteVariables').callsFake(pause);
+			}
+			store.add(registry.registerDelegate(delegate));
+			testCollection.serverDefinitions.set([{ ...baseDefinition, variableReplacement: { target: ConfigurationTarget.USER } }], undefined);
+			store.add(registry.registerCollection({
+				...testCollection,
+				resolveServerLanch: phase === 'launch resolution' ? pause : undefined,
+			}));
+			const pending = registry.resolveConnection({ collectionRef: testCollection, definitionRef: baseDefinition, logger, trustNonceBearer, taskManager });
+			await resolving.p;
+			await configurationService.setUserConfiguration(ChatAIDisabledSettingId, true);
+			await launch.complete(baseDefinition.launch);
+			assert.deepStrictEqual({
+				connection: await pending,
+				inputResolutions: resolveInputs.callCount,
+				sandboxLaunches: testMcpSandboxService.callCount,
+			}, { connection: undefined, inputResolutions: 0, sandboxLaunches: 0 });
+		});
+	}
+
 	test('resolveConnection still rejects a lazy loading error', async () => {
 		const error = new Error('Failed to load the MCP collection');
 		const collection: McpCollectionDefinition = {
@@ -735,6 +767,26 @@ suite('Workbench - MCP - Registry', () => {
 			assert.strictEqual(registry.lazyCollectionState.get().state, LazyCollectionState.HasUnknown);
 		});
 
+		test('disabled AI features prevent MCP discovery and direct activation without losing registrations', async () => {
+			await configurationService.setUserConfiguration(ChatAIDisabledSettingId, true);
+			const load = sinon.spy(lazyCollection.lazy!, 'load');
+			store.add(registry.registerCollection(lazyCollection));
+			await registry.discoverCollections();
+			const connection = await registry.resolveConnection({ collectionRef: lazyCollection, definitionRef: baseDefinition, logger, trustNonceBearer, taskManager });
+			const disabled = {
+				collections: registry.collections.get(),
+				state: registry.lazyCollectionState.get().state,
+				lookup: registry.getServerDefinition(lazyCollection, baseDefinition).get().collection,
+				connection, loads: load.callCount, removedCalled,
+			};
+			await configurationService.setUserConfiguration(ChatAIDisabledSettingId, false);
+			await registry.discoverCollections();
+			assert.deepStrictEqual({ disabled, loads: load.callCount }, {
+				disabled: { collections: [], state: LazyCollectionState.AllKnown, lookup: undefined, connection: undefined, loads: 0, removedCalled: false },
+				loads: 1,
+			});
+		});
+
 		test('lazy collection is replaced by normal collection', () => {
 			store.add(registry.registerCollection(lazyCollection));
 			store.add(registry.registerCollection(normalCollection));
@@ -770,6 +822,17 @@ suite('Workbench - MCP - Registry', () => {
 			// The collection wasn't replaced, so it should be removed
 			assert.strictEqual(registry.collections.get().length, 1);
 			assert.strictEqual(registry.lazyCollectionState.get().state, LazyCollectionState.AllKnown);
+			assert.strictEqual(removedCalled, false);
+		});
+
+		test('a late discovery result does not remove a new lazy registration after re-enabling AI', async () => {
+			const loading = new DeferredPromise<void>();
+			const registration = store.add(registry.registerCollection({ ...lazyCollection, lazy: { isCached: false, load: () => loading.p } }));
+			const pending = registry.discoverCollections();
+			registration.dispose();
+			store.add(registry.registerCollection(lazyCollection));
+			await loading.complete();
+			await pending;
 			assert.strictEqual(removedCalled, false);
 		});
 

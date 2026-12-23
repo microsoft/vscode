@@ -44,6 +44,7 @@ export interface IPullRepositoryOptions {
 	readonly marketplaceType?: MarketplaceType;
 	/** When `true`, suppresses progress notifications. */
 	readonly silent?: boolean;
+	readonly token?: CancellationToken;
 }
 
 /**
@@ -134,5 +135,5 @@ export interface IAgentPluginRepositoryService {
 	 * are available). Returns `false` if the repo is not cloned or on
 	 * network failure.
 	 */
-	fetchRepository(marketplace: IMarketplaceReference): Promise<boolean>;
+	fetchRepository(marketplace: IMarketplaceReference, token: CancellationToken): Promise<boolean>;
 }
