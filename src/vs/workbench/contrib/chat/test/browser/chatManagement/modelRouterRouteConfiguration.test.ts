@@ -1,0 +1,98 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) Microsoft Corporation. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
+
+import assert from 'assert';
+import { ExtensionIdentifier } from '../../../../../../platform/extensions/common/extensions.js';
+import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
+import { ModelRouterContextSize } from '../../../../../../platform/agentHost/common/modelRouter.js';
+import { createModelRouterModelConfiguration, IModelRouterRouteSettings, ModelRouterRouteConfiguration, ModelRouterUnsetEffort } from '../../../browser/chatManagement/modelRouterRouteConfiguration.js';
+import { ILanguageModelChatMetadataAndIdentifier } from '../../../common/languageModels.js';
+
+suite('ModelRouterRouteConfiguration', () => {
+	const store = ensureNoDisposablesAreLeakedInTestSuite();
+
+	// A model whose default context window is its larger one.
+	const model: ILanguageModelChatMetadataAndIdentifier = {
+		identifier: 'opus',
+		metadata: {
+			extension: new ExtensionIdentifier('test.agent-host'),
+			id: 'claude-opus', name: 'Opus', vendor: 'agent-host-copilotcli', version: '1', family: 'claude-opus',
+			maxInputTokens: 0, maxOutputTokens: 0, isDefaultForLocation: {},
+			configurationSchema: { properties: { thinkingLevel: { enum: ['low', 'high'], default: 'high' }, contextSize: { enum: [1_000_000, 200_000], default: 1_000_000 } } },
+		},
+	};
+
+	/** What the card shows for a route, and what the route sets after each choice the card writes. */
+	function choose(unsetEffort: ModelRouterUnsetEffort, routerContextSize: ModelRouterContextSize | undefined, choices: Record<string, unknown>[]) {
+		const route: IModelRouterRouteSettings = { effort: undefined, contextSize: undefined };
+		const configuration = createModelRouterModelConfiguration(model, route, unsetEffort, routerContextSize);
+		const properties = configuration.schema.properties!;
+		const written = [];
+		for (const values of choices) {
+			configuration.write(values);
+			written.push({ ...route, shown: configuration.read() });
+		}
+		return { defaults: { effort: properties.thinkingLevel.default, context: properties.contextSize.default }, contexts: properties.contextSize.enum, written };
+	}
+
+	test('a route sets nothing for what it runs at without a setting of its own', () => {
+		assert.deepStrictEqual({
+			modelDefault: choose(undefined, undefined, [{ thinkingLevel: 'low' }, { thinkingLevel: 'high' }, { contextSize: 200_000 }, { contextSize: 1_000_000 }]),
+			fixed: choose('low', 'default', [{ thinkingLevel: 'high' }, { thinkingLevel: 'low' }, { contextSize: 1_000_000 }, { contextSize: 200_000 }]),
+		}, {
+			// The model runs at its own default effort, and on its larger window unless the route chooses the smaller.
+			modelDefault: {
+				defaults: { effort: 'high', context: 1_000_000 },
+				contexts: [200_000, 1_000_000],
+				written: [
+					{ effort: 'low', contextSize: undefined, shown: { thinkingLevel: 'low' } },
+					{ effort: undefined, contextSize: undefined, shown: {} },
+					{ effort: undefined, contextSize: 'default', shown: { contextSize: 200_000 } },
+					{ effort: undefined, contextSize: undefined, shown: {} },
+				],
+			},
+			// The router fixes the effort and the smaller window, so choosing either leaves the route without its own.
+			fixed: {
+				defaults: { effort: 'low', context: 200_000 },
+				contexts: [200_000, 1_000_000],
+				written: [
+					{ effort: 'high', contextSize: undefined, shown: { thinkingLevel: 'high' } },
+					{ effort: undefined, contextSize: undefined, shown: {} },
+					{ effort: undefined, contextSize: 'long', shown: { contextSize: 1_000_000 } },
+					{ effort: undefined, contextSize: undefined, shown: {} },
+				],
+			},
+		});
+	});
+
+	test('configuring a model the route is not on puts the route on it', async () => {
+		const haiku: ILanguageModelChatMetadataAndIdentifier = { identifier: 'haiku', metadata: { ...model.metadata, id: 'claude-haiku', name: 'Haiku', configurationSchema: undefined } };
+		const route: IModelRouterRouteSettings = { effort: undefined, contextSize: 'long' };
+		let current = haiku;
+		const configuration = store.add(new ModelRouterRouteConfiguration(route, {
+			getModel: () => current,
+			findModel: identifier => [model, haiku].find(candidate => candidate.identifier === identifier),
+			setModel: next => {
+				current = next;
+				route.effort = undefined;
+				route.contextSize = undefined;
+			},
+			getUnsetEffort: () => undefined,
+			routerContextSize: undefined,
+		}));
+		const changed: (readonly string[])[] = [];
+		store.add(configuration.onDidChange(identifiers => changed.push(identifiers)));
+		const before = configuration.getModelConfiguration('opus');
+		await configuration.setModelConfiguration('opus', { thinkingLevel: 'low' });
+		assert.deepStrictEqual({ before, model: current.identifier, route, opus: configuration.getModelConfiguration('opus'), changed }, {
+			// A model the route is not on shows none of the route's settings.
+			before: undefined,
+			model: 'opus',
+			route: { effort: 'low', contextSize: undefined },
+			opus: { thinkingLevel: 'low' },
+			changed: [['opus']],
+		});
+	});
+});

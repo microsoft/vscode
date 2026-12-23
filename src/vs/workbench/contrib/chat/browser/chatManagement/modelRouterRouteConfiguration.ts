@@ -1,0 +1,203 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) Microsoft Corporation. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
+
+import { IAction } from '../../../../../base/common/actions.js';
+import { IStringDictionary } from '../../../../../base/common/collections.js';
+import { Emitter, Event } from '../../../../../base/common/event.js';
+import { Disposable } from '../../../../../base/common/lifecycle.js';
+import { localize } from '../../../../../nls.js';
+import { ContextSizeConfigKey } from '../../../../../platform/agentHost/common/agentModelConfiguration.js';
+import { ModelRouterContextSize, ModelRouterEffortLevel } from '../../../../../platform/agentHost/common/modelRouter.js';
+import { getReasoningEffortLabel, isReasoningEffortLevel, ReasoningEffortConfigKey, reasoningEffortLevels } from '../../../../../platform/agentHost/common/reasoningEffort.js';
+import { nullExtensionDescription } from '../../../../services/extensions/common/extensions.js';
+import { SessionType } from '../../common/chatSessionsService.js';
+import { ILanguageModelChatMetadataAndIdentifier, ILanguageModelConfigurationSchema, IModelConfigurationAccess } from '../../common/languageModels.js';
+import { MODEL_CONFIG_GROUP_CONTEXT, MODEL_CONFIG_GROUP_EFFORT } from '../widget/input/modelPicker/modelPickerModelConfig.js';
+
+/** What a route of a router file sets for its model. */
+export interface IModelRouterRouteSettings {
+	effort: ModelRouterEffortLevel | undefined;
+	contextSize: ModelRouterContextSize | undefined;
+}
+
+/** The level a route without an effort of its own is shown at: one the router fixes, or `undefined` for the model's default. */
+export type ModelRouterUnsetEffort = ModelRouterEffortLevel | undefined;
+
+/** The levels of a model's effort setting that a router file can write. */
+export function getModelRouterEfforts(model: ILanguageModelChatMetadataAndIdentifier): ModelRouterEffortLevel[] {
+	return (model.metadata.configurationSchema?.properties?.[ReasoningEffortConfigKey]?.enum ?? []).filter((value): value is ModelRouterEffortLevel => typeof value === 'string' && isReasoningEffortLevel(value));
+}
+
+/**
+ * What a file names that the agent does not list, such as a family, as a model to choose. It is named as
+ * the file writes it. Which model it stands for isn't known, so it has the efforts of all `listed` models.
+ */
+export function createUnlistedModel(reference: string, listed: readonly ILanguageModelChatMetadataAndIdentifier[]): ILanguageModelChatMetadataAndIdentifier {
+	const supported = new Set(listed.flatMap(getModelRouterEfforts));
+	return {
+		identifier: `model-router-reference:${reference}`,
+		metadata: {
+			extension: nullExtensionDescription.identifier,
+			id: reference, name: reference, family: reference, version: '', vendor: SessionType.AgentHostCopilot,
+			targetChatSessionType: SessionType.AgentHostCopilot,
+			maxInputTokens: 0, maxOutputTokens: 0, isDefaultForLocation: {}, isUserSelectable: true,
+			configurationSchema: {
+				properties: {
+					[ReasoningEffortConfigKey]: { type: 'string', enum: reasoningEffortLevels.filter(level => supported.has(level)) },
+					// The sizes only say which is the larger, and are shown by their labels.
+					[ContextSizeConfigKey]: { type: 'number', enum: [1, 2], enumItemLabels: [localize('modelRouterForm.route.context.default', "Default"), localize('modelRouterForm.route.context.long', "Long")] },
+				},
+			},
+		},
+	};
+}
+
+/** A route's effort and context size as the configuration of one model. */
+export interface IModelRouterModelConfiguration {
+	readonly schema: ILanguageModelConfigurationSchema;
+	/** The route's own settings, as values of the model's configuration. */
+	read(): IStringDictionary<unknown>;
+	write(values: IStringDictionary<unknown>): void;
+}
+
+/**
+ * Presents a route's effort and context size as the configuration of one model, as the model picker
+ * shows it. The default of each is what the route runs at when it sets nothing, and choosing that,
+ * or resetting to it, leaves the route without a setting of its own.
+ */
+export function createModelRouterModelConfiguration(
+	model: ILanguageModelChatMetadataAndIdentifier,
+	route: IModelRouterRouteSettings,
+	unsetEffort: ModelRouterUnsetEffort,
+	routerContextSize: ModelRouterContextSize | undefined,
+): IModelRouterModelConfiguration {
+	const properties = model.metadata.configurationSchema?.properties ?? {};
+
+	const effortSchema = properties[ReasoningEffortConfigKey];
+	const efforts = getModelRouterEfforts(model);
+	// A level the file sets is offered even where the model does not list it, so that saving changes nothing by itself.
+	const effortValues = route.effort && !efforts.includes(route.effort) ? [...efforts, route.effort] : efforts;
+	const effortDefault = unsetEffort && effortValues.includes(unsetEffort) ? unsetEffort : effortValues.find(level => level === effortSchema?.default);
+
+	// A router chooses between a model's smallest context window and its largest; one that chooses neither runs on the model's default, which for some models is the larger.
+	const contextSchema = properties[ContextSizeConfigKey];
+	const sizes = (contextSchema?.enum ?? []).filter((size): size is number => typeof size === 'number' && size > 0).sort((a, b) => a - b);
+	const standardSize = sizes[0];
+	const longSize = sizes.at(-1);
+	const hasLongContext = standardSize !== undefined && longSize !== undefined && longSize !== standardSize;
+	const contextDefault = routerContextSize === 'long' ? longSize
+		: routerContextSize === 'default' ? standardSize
+			: typeof contextSchema?.default === 'number' && sizes.includes(contextSchema.default) ? contextSchema.default : standardSize;
+	const contextLabel = (size: number) => contextSchema?.enumItemLabels?.[contextSchema.enum!.indexOf(size)];
+
+	const schema: ILanguageModelConfigurationSchema = {
+		properties: {
+			...(effortValues.length ? {
+				[ReasoningEffortConfigKey]: {
+					...effortSchema,
+					group: MODEL_CONFIG_GROUP_EFFORT,
+					enum: effortValues,
+					enumItemLabels: effortValues.map(level => effortSchema?.enumItemLabels?.[effortSchema.enum!.indexOf(level)] ?? getReasoningEffortLabel(level)),
+					enumDescriptions: effortValues.map(level => effortSchema?.enumDescriptions?.[effortSchema.enum!.indexOf(level)] ?? ''),
+					enumItemDisabled: undefined,
+					default: effortDefault,
+					readOnly: false,
+				},
+			} : {}),
+			...(hasLongContext ? {
+				[ContextSizeConfigKey]: {
+					...contextSchema,
+					group: MODEL_CONFIG_GROUP_CONTEXT,
+					enum: [standardSize, longSize],
+					enumItemLabels: contextSchema?.enumItemLabels && [contextLabel(standardSize), contextLabel(longSize)].map((label, index) => label ?? String([standardSize, longSize][index])),
+					enumDescriptions: undefined,
+					enumItemDisabled: undefined,
+					default: contextDefault,
+					readOnly: false,
+				},
+			} : {}),
+		},
+	};
+
+	return {
+		schema,
+		read: () => ({
+			...(route.effort ? { [ReasoningEffortConfigKey]: route.effort } : {}),
+			...(hasLongContext && route.contextSize ? { [ContextSizeConfigKey]: route.contextSize === 'long' ? longSize : standardSize } : {}),
+		}),
+		write: values => {
+			if (Object.hasOwn(values, ReasoningEffortConfigKey)) {
+				const value = values[ReasoningEffortConfigKey];
+				route.effort = value === effortDefault ? undefined : effortValues.find(level => level === value);
+			}
+			if (Object.hasOwn(values, ContextSizeConfigKey)) {
+				const value = values[ContextSizeConfigKey];
+				route.contextSize = value === contextDefault ? undefined : value === longSize ? 'long' : 'default';
+			}
+		},
+	};
+}
+
+/** What a route of a router needs from the form that holds it. */
+export interface IModelRouterRouteHost {
+	/** The model the route runs on, when the agent lists it. */
+	getModel(): ILanguageModelChatMetadataAndIdentifier | undefined;
+	/** A model the agent lists, by its identifier. */
+	findModel(identifier: string): ILanguageModelChatMetadataAndIdentifier | undefined;
+	/** Puts the route on another model. Its effort and context start over, as they are the model's. */
+	setModel(model: ILanguageModelChatMetadataAndIdentifier): void;
+	getUnsetEffort(model: ILanguageModelChatMetadataAndIdentifier): ModelRouterUnsetEffort;
+	readonly routerContextSize: ModelRouterContextSize | undefined;
+}
+
+/**
+ * A route's effort and context as the configuration of the models a model picker offers it. The
+ * route's own model shows the route's settings; configuring another model puts the route on it.
+ */
+export class ModelRouterRouteConfiguration extends Disposable implements IModelConfigurationAccess {
+
+	private readonly _onDidChange = this._register(new Emitter<readonly string[]>());
+	readonly onDidChange: Event<readonly string[]> = this._onDidChange.event;
+
+	constructor(
+		private readonly route: IModelRouterRouteSettings,
+		private readonly host: IModelRouterRouteHost,
+	) {
+		super();
+	}
+
+	private configurationOf(identifier: string): IModelRouterModelConfiguration | undefined {
+		const model = this.host.findModel(identifier);
+		return model && createModelRouterModelConfiguration(model, this.isRouteModel(identifier) ? this.route : { effort: undefined, contextSize: undefined }, this.host.getUnsetEffort(model), this.host.routerContextSize);
+	}
+
+	private isRouteModel(identifier: string): boolean {
+		return this.host.getModel()?.identifier === identifier;
+	}
+
+	getModelConfiguration(identifier: string): IStringDictionary<unknown> | undefined {
+		return this.isRouteModel(identifier) ? this.configurationOf(identifier)?.read() : undefined;
+	}
+
+	getModelConfigurationSchema(identifier: string): ILanguageModelConfigurationSchema | undefined {
+		return this.configurationOf(identifier)?.schema;
+	}
+
+	async setModelConfiguration(identifier: string, values: IStringDictionary<unknown>): Promise<void> {
+		const model = this.host.findModel(identifier);
+		if (!model) {
+			return;
+		}
+		if (!this.isRouteModel(identifier)) {
+			this.host.setModel(model);
+		}
+		this.configurationOf(identifier)?.write(values);
+		this._onDidChange.fire([identifier]);
+	}
+
+	getModelConfigurationActions(): IAction[] {
+		return [];
+	}
+}
