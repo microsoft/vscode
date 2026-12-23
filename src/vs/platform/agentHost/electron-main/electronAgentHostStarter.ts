@@ -29,7 +29,7 @@ import { AgentHostStartError, IAgentHostConnection, IAgentHostShutdownRequest, I
 import { AgentHostOsSessionEnd, AgentHostProcessExitDiagnosticsCollector, IAgentHostExitContext, IAgentHostProcessMemorySample, isAgentHostDiagnosticsMarker } from '../common/agentHostProcessExit.js';
 import { buildAgentHostTelemetryIdEnv, IAgentHostForwardedTelemetryIds } from '../common/agentHostTelemetryEnv.js';
 import { AgentHostLaunchKind, AgentHostLaunchKindEnvVar, telemetryLevelToAgentHostValue } from '../common/agentHostTelemetry.js';
-import { AgentHostAhpJsonlLoggingSettingId, AgentHostClaudeAgentEnabledSettingId, AgentHostCodexAgentBinaryArgsSettingId, AgentHostCodexAgentEnabledSettingId, AgentHostCodexAgentSdkRootSettingId, AgentHostCodexAgentCodexHomeSettingId, AgentHostIpcChannels, AgentHostMainProcessConnectionContext, AgentHostOTelCaptureContentSettingId, AgentHostOTelCaptureIdentitySettingId, AgentHostOTelDbSpanExporterEnabledSettingId, AgentHostOTelEnabledSettingId, AgentHostOTelExporterTypeSettingId, AgentHostOTelOtlpEndpointSettingId, AgentHostOTelOutfileSettingId, AgentHostOTelPolicyIpcChannel, AgentHostOTelPolicyState, AgentHostRestartIpcChannel, AgentHostWillRestartIpcChannel, buildAgentHostOTelEnv, buildAgentSdkEnv, IAgentHostManagementService, IAgentHostOTelSettings, readAgentHostOTelPolicySettings } from '../common/agentService.js';
+import { AgentHostAhpJsonlLoggingSettingId, AgentHostClaudeAgentEnabledSettingId, AgentHostCodexAgentBinaryArgsSettingId, AgentHostCodexAgentEnabledSettingId, AgentHostCodexAgentSdkRootSettingId, AgentHostCodexAgentCodexHomeSettingId, AgentHostGetMissionControlEnvironmentIdIpcChannel, AgentHostIpcChannels, AgentHostMainProcessConnectionContext, AgentHostOTelCaptureContentSettingId, AgentHostOTelCaptureIdentitySettingId, AgentHostOTelDbSpanExporterEnabledSettingId, AgentHostOTelEnabledSettingId, AgentHostOTelExporterTypeSettingId, AgentHostOTelOtlpEndpointSettingId, AgentHostOTelOutfileSettingId, AgentHostOTelPolicyIpcChannel, AgentHostOTelPolicyState, AgentHostRestartIpcChannel, AgentHostWillRestartIpcChannel, AgentHostWithdrawMissionControlIpcChannel, buildAgentHostOTelEnv, buildAgentSdkEnv, IAgentHostManagementService, IAgentHostOTelSettings, readAgentHostOTelPolicySettings } from '../common/agentService.js';
 import { ChatProvidersSettingId } from '../common/agentHostChatProviders.js';
 import { deepClone } from '../../../base/common/objects.js';
 import '../common/agentHostStarter.config.contribution.js';
@@ -122,6 +122,20 @@ export class ElectronAgentHostStarter extends Disposable implements IAgentHostSt
 		validatedIpcMain.on(AgentHostRestartIpcChannel, onRestart);
 		this._register(toDisposable(() => {
 			validatedIpcMain.removeListener(AgentHostRestartIpcChannel, onRestart);
+		}));
+
+		// The window may already have dropped its port. Never start a host or allow an unbound withdrawal here.
+		validatedIpcMain.handle(AgentHostGetMissionControlEnvironmentIdIpcChannel, async () => this._managementService?.getMissionControlEnvironmentId());
+		validatedIpcMain.handle(AgentHostWithdrawMissionControlIpcChannel, async (_event, accountId: unknown) => {
+			if (typeof accountId !== 'string' || !accountId) {
+				throw new Error('Mission Control withdrawal requires an account ID.');
+			}
+			const result = await this._managementService?.configureMissionControl(undefined, accountId);
+			return result?.error;
+		});
+		this._register(toDisposable(() => {
+			validatedIpcMain.removeHandler(AgentHostGetMissionControlEnvironmentIdIpcChannel);
+			validatedIpcMain.removeHandler(AgentHostWithdrawMissionControlIpcChannel);
 		}));
 
 		this._trackSystemStateForExitDiagnostics();
