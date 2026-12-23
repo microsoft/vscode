@@ -151,6 +151,8 @@ export interface ILanguageModelPickerContext extends ILanguageModelPickerInput {
 	readonly configurationCacheBreakHint?: ILanguageModelPickerContext['cacheBreakHint'];
 	/** The "On This Device" tab's rows and direct-row presentation, when the chat's Agent Host offers on-device models. */
 	readonly localModels?: IModelPickerLocalModels;
+	/** Lists the on-device models among the others, for a host without the "On This Device" tab that only a chat has. */
+	readonly listsLocalModels?: boolean;
 }
 
 /** What a chat gives the picker: a host's input, and any of what only a chat adds. */
@@ -333,7 +335,7 @@ export class LanguageModelPicker extends Disposable {
 	}
 
 	show(anchor: HTMLElement, input: ILanguageModelPickerInput, detailsModelId?: string, focusConfiguration = false, contextViewLayer?: number, options?: IModelPickerOpenOptions): void {
-		this._show(anchor, input, detailsModelId, focusConfiguration, contextViewLayer, options);
+		this._show(anchor, { ...input, listsLocalModels: true }, detailsModelId, focusConfiguration, contextViewLayer, options);
 		if (!input.configurationAccess) {
 			// The user's own settings report a change as one to the models. A chat refreshes its picker for that itself.
 			this._configurationListener.value = this._languageModelsService.onDidChangeLanguageModels(() => this.refresh());
@@ -366,7 +368,7 @@ export class LanguageModelPicker extends Disposable {
 		const requestedModel = pickerContext.models.find(model => model.identifier === detailsModelId);
 		// An on-device direct model's details are its family's page in the "On This Device" tab.
 		const localModelFamilyId = options?.localModelFamilyId ?? (requestedModel ? pickerContext.localModels?.getDirectModel(requestedModel)?.familyId : undefined);
-		if (localModelFamilyId !== undefined || (requestedModel && isLocalModelDirectRow(requestedModel))) {
+		if (localModelFamilyId !== undefined || (requestedModel && !pickerContext.listsLocalModels && isLocalModelDirectRow(requestedModel))) {
 			this._showLocalModelDetailsOnOpen(localModelFamilyId);
 			return;
 		}
@@ -788,7 +790,7 @@ export class LanguageModelPicker extends Disposable {
 		// the cloud models (even while status is unavailable), and comparisons don't offer them. Model routers are listed
 		// only under Copilot Fusion, or else in the "Routers" tab.
 		const localModels = context.localModels;
-		const models = context.models.filter(model => !isLocalModelDirectRow(model) && !localModels?.getDirectModel(model) && !isModelRouter(model));
+		const models = context.models.filter(model => (context.listsLocalModels || !isLocalModelDirectRow(model)) && !localModels?.getDirectModel(model) && !isModelRouter(model));
 		const destinations = buildModelPickerDestinations(models, this._languageModelsService, context.providerPlaceholders, model => model === autoModel || hydraFusionModels.includes(model) || fusionHydraFusion(model), this._hasBuiltInUpsells(context));
 		if (this._showsOnDeviceTab(context)) {
 			destinations.splice(destinations[0]?.id === MODEL_PICKER_BUILT_IN_DESTINATION ? 1 : 0, 0, {

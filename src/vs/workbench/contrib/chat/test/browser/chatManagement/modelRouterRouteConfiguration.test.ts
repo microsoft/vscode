@@ -67,6 +67,21 @@ suite('ModelRouterRouteConfiguration', () => {
 		});
 	});
 
+	test('a route keeps the model\'s default effort apart from the one the router picks', () => {
+		const { defaults, written } = choose('auto', undefined, [{ thinkingLevel: 'low' }, { thinkingLevel: 'high' }, { thinkingLevel: 'auto' }]);
+		const { schema } = createModelRouterModelConfiguration(model, { effort: undefined, contextSize: undefined }, 'auto', undefined);
+		assert.deepStrictEqual({ default: defaults.effort, offered: schema.properties!.thinkingLevel.enumItemLabels, written: written.map(({ effort, shown }) => ({ effort, shown })) }, {
+			default: 'auto',
+			offered: ['Auto', 'Low', 'High'],
+			written: [
+				{ effort: 'low', shown: { thinkingLevel: 'low' } },
+				// The model's default, which the router could otherwise pick another level in place of.
+				{ effort: 'high', shown: { thinkingLevel: 'high' } },
+				{ effort: undefined, shown: {} },
+			],
+		});
+	});
+
 	test('configuring a model the route is not on puts the route on it', async () => {
 		const haiku: ILanguageModelChatMetadataAndIdentifier = { identifier: 'haiku', metadata: { ...model.metadata, id: 'claude-haiku', name: 'Haiku', configurationSchema: undefined } };
 		const route: IModelRouterRouteSettings = { effort: undefined, contextSize: 'long' };

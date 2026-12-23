@@ -440,7 +440,7 @@ suite('ModelRoutersWidget', () => {
 		modelField(1).button.click();
 		const offered = listedModels().map(row => ['Opus', 'Haiku', 'Auto', 'Daily Driver', 'Elsewhere'].find(name => row.textContent?.startsWith(name))).filter(name => name !== undefined);
 		modelField(1).button.click();
-		// Without an effort of its own the route runs at the model's default, which is the one checked.
+		// Without an effort of its own the route runs at the one the router picks.
 		const details = await readDetails(1);
 		await chooseSetting(1, 'Low');
 		await chooseSetting(1, '1M');
@@ -479,9 +479,9 @@ suite('ModelRoutersWidget', () => {
 			offered: ['Haiku', 'Opus'],
 			details: {
 				model: 'Opus',
-				settings: 'High \u00b7 200K',
+				settings: 'Auto \u00b7 200K',
 				card: [
-					{ heading: 'Effort Level', choices: ['Low', 'High (checked)'] },
+					{ heading: 'Effort Level', choices: ['Auto (checked)', 'Low', 'High'] },
 					{ heading: 'Context', choices: ['200K (checked)', '1M'] },
 				],
 				canReset: false,
@@ -549,7 +549,7 @@ suite('ModelRoutersWidget', () => {
 		assert.deepStrictEqual({ changed, haiku, opusAgain: field(), kept: elements.every(element => element.isConnected) }, {
 			changed: ['Opus', 'Low \u00b7 200K'],
 			haiku: ['Haiku', ''],
-			opusAgain: ['Opus', 'High \u00b7 200K'],
+			opusAgain: ['Opus', 'Auto \u00b7 200K'],
 			kept: true,
 		});
 	});
@@ -603,16 +603,66 @@ suite('ModelRoutersWidget', () => {
 		assert.deepStrictEqual({ card, opened, changed, replaced, goneBackTo, saved: (await fileService.readFile(file)).value.toString() }, {
 			card: [
 				// The efforts of the models that the agent lists.
-				{ heading: 'Effort Level', choices: ['Low', 'High (checked)'] },
+				{ heading: 'Effort Level', choices: ['Auto', 'Low', 'High (checked)'] },
 				{ heading: 'Context', choices: ['Default', 'Long (checked)'] },
 			],
 			opened: ['opus', 'High \u00b7 Long'],
 			changed: ['opus', 'Low \u00b7 Default'],
 			replaced: ['Haiku', ''],
-			// What such a model runs at without an effort isn't known.
-			goneBackTo: ['opus', 'Model default \u00b7 Default'],
+			goneBackTo: ['opus', 'Auto \u00b7 Default'],
 			saved: content('    effort: high\n'),
 		});
+	});
+
+	test('a route can be fixed at its model\'s default effort, and left to the router again', async () => {
+		const { container, fileService, button, shows, chooseSetting, modelField } = createWidget();
+		const file = URI.file('/home/.agents/model-routers/daily-driver.model-router.yaml');
+		const content = (effort: string) => `version: 1\ndescription: d\nroutes:\n  - model: claude-opus\n${effort}    when: One.\n  - model: claude-haiku\n    when: Two.\n`;
+		const openForm = async () => {
+			container.querySelector<HTMLElement>('.monaco-list-row')!.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
+			await shows(() => !!container.querySelector('.model-router-form'));
+			return modelField(1).settings;
+		};
+		const save = async () => {
+			const written = Event.toPromise(fileService.onDidRunOperation);
+			button('Save').click();
+			await written;
+			await shows(() => !container.querySelector('.model-router-form'));
+			return (await fileService.readFile(file)).value.toString();
+		};
+		await fileService.writeFile(file, VSBuffer.fromString(content('    effort: low\n')));
+		await openForm();
+		await chooseSetting(1, 'High');
+		const fixed = await save();
+		const reopened = await openForm();
+		await chooseSetting(1, 'Auto');
+		assert.deepStrictEqual({ fixed, reopened, automatic: await save() }, { fixed: content('    effort: high\n'), reopened: 'High \u00b7 200K', automatic: content('') });
+	});
+
+	test('a larger context that a route asks for on a model without one is shown, and can be taken back', async () => {
+		const { container, fileService, button, shows, chooseSetting, modelField, readDetails } = createWidget();
+		const file = URI.file('/home/.agents/model-routers/daily-driver.model-router.yaml');
+		const content = (context: string) => `version: 1\ndescription: d\nroutes:\n  - model: claude-opus\n    when: One.\n  - model: claude-haiku\n${context}    when: Two.\n`;
+		await fileService.writeFile(file, VSBuffer.fromString(content('    context-size: long\n')));
+		container.querySelector<HTMLElement>('.monaco-list-row')!.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
+		await shows(() => !!container.querySelector('.model-router-form'));
+		const { settings, card } = await readDetails(2);
+		await chooseSetting(2, 'Default');
+		const changed = modelField(2).settings;
+		const written = Event.toPromise(fileService.onDidRunOperation);
+		button('Save').click();
+		await written;
+		assert.deepStrictEqual({ settings, card, changed, saved: (await fileService.readFile(file)).value.toString() }, {
+			settings: 'Long', card: [{ heading: 'Context', choices: ['Default', 'Long (checked)'] }], changed: 'Default', saved: content(''),
+		});
+	});
+
+	test('a route can run on an on-device model', () => {
+		const { listModels, start, pickModel, modelFields } = createWidget();
+		listModels(model('vscode-on-device/example-flash', 'Example Flash'));
+		start('Start Blank').click();
+		pickModel(1, 'Example Flash');
+		assert.deepStrictEqual(modelFields(), ['Example Flash', 'Haiku']);
 	});
 
 	test('the form writes a router with one route, which is all a router needs, and says why its only route can\'t be removed', async () => {

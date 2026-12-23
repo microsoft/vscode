@@ -41,6 +41,7 @@ Don't build another list of models from a `SelectBox`, a Quick Pick or a menu, a
 - The host owns the selection. Handle `onDidSelectModel` by updating `selectedModel`; until then the field keeps showing the earlier model.
 - The event's `source` is `automatic` when the picker replaced a model the account can no longer use. A host that writes a file, or otherwise saves on selection, should act only on `user`.
 - Without `modelConfiguration`, changing effort or context changes the user's own settings for that model everywhere. A surface that stores its own values, such as an editor for a file, must pass its own.
+- When leaving a setting out means something other than the model's own default, offer that as a choice of its own. A route without an effort leaves it to the router, so the Model Routers form adds "Auto"; showing the model's default instead would say something untrue, and choosing that level would save nothing.
 - Keep the field while models or settings change, and update the observables instead. Creating it again closes a list that is open and loses the focus.
 - When a stored value names a model that isn't listed, offer that name as a model too, so that it stays visible and can be configured and chosen again. The [Model Routers form](../../../chatManagement/modelRouterForm.ts) does this for families such as `opus`.
 - The list opens below the field when there is room for it, and above otherwise. Pass `contextViewLayer` when the host is shown above other context views.

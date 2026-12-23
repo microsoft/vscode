@@ -38,7 +38,7 @@ import { IconPicker } from '../../../../services/userDataProfile/browser/iconPic
 import { ILanguageModelChatMetadataAndIdentifier } from '../../common/languageModels.js';
 import { LanguageModelSelectBox } from '../widget/input/modelPicker/languageModelSelectBox.js';
 import { getModelRouterIcon } from '../widget/input/modelPicker/modelProviderIcons.js';
-import { createUnlistedModel, getModelRouterEfforts, ModelRouterRouteConfiguration } from './modelRouterRouteConfiguration.js';
+import { createUnlistedModel, getModelRouterEfforts, modelRouterAutoEffort, ModelRouterRouteConfiguration, ModelRouterUnsetEffort } from './modelRouterRouteConfiguration.js';
 import { IModelRouterFusion, IModelRouterFusionLevel, IOpenedModelRouter, IRoutableModel, ModelRoutersViewModel } from './modelRoutersViewModel.js';
 
 const $ = DOM.$;
@@ -532,9 +532,10 @@ export class ModelRouterForm extends Disposable {
 			: localize('modelRouterForm.switching.oneRoute', "A router with one route has nothing to switch between.");
 	}
 
-	/** The level a route on `model` runs at when it sets none and the router fixes one. Without one it runs at the model's default. */
-	private getUnsetEffort(model: ILanguageModelChatMetadataAndIdentifier): ModelRouterEffortLevel | undefined {
-		return getModelRouterEfforts(model).find(level => level === this.existing?.router.effort);
+	/** What a route on `model` runs at when it sets no effort. The router picks one with the route unless its file says otherwise. */
+	private getUnsetEffort(model: ILanguageModelChatMetadataAndIdentifier): ModelRouterUnsetEffort {
+		const effort = this.existing?.router.effort ?? modelRouterAutoEffort;
+		return effort === modelRouterAutoEffort ? effort : getModelRouterEfforts(model).find(level => level === effort);
 	}
 
 	private renderRoute(route: IModelRouterFormRoute, index: number): void {
