@@ -28,7 +28,7 @@ import { IHostService } from '../../../../services/host/browser/host.js';
 import { IRemoteAgentEnvironment } from '../../../../../platform/remote/common/remoteAgentEnvironment.js';
 import { workbenchInstantiationService } from '../../../../test/browser/workbenchTestServices.js';
 import { IWorkspaceTrustManagementService } from '../../../../../platform/workspace/common/workspaceTrust.js';
-import { IFileService } from '../../../../../platform/files/common/files.js';
+import { IFileService, IFileStatWithMetadata } from '../../../../../platform/files/common/files.js';
 
 function listenerCount(emitter: Emitter<unknown>): number {
 	return (emitter as unknown as { _size: number })._size ?? 0;
@@ -376,12 +376,21 @@ suite('Workbench - TerminalProcessManager', () => {
 		deepStrictEqual(environmentInfoChanges, [undefined]);
 	});
 
-	test('starts a terminal whose process is gone in its saved cwd, or in the default cwd when that was deleted', async () => {
-		instantiationService.stub(IFileService, upcastPartial<IFileService>({ exists: async resource => resource.path === '/saved/kept' }));
+	test('starts a terminal whose process is gone in its saved cwd, or in the default cwd when that is no longer a directory', async () => {
+		const files = new Map([['/saved/kept', true], ['/saved/replaced', false]]);
+		instantiationService.stub(IFileService, upcastPartial<IFileService>({
+			stat: async resource => {
+				const isDirectory = files.get(resource.path);
+				if (isDirectory === undefined) {
+					throw new Error('not found');
+				}
+				return upcastPartial<IFileStatWithMetadata>({ isDirectory });
+			}
+		}));
 		terminalInstanceService.refuseRevivedAttach = true;
 
 		const launchedCwds: string[] = [];
-		for (const [instanceId, cwd] of [[4, '/saved/kept'], [5, '/saved/deleted']] as const) {
+		for (const [instanceId, cwd] of [[4, '/saved/kept'], [5, '/saved/deleted'], [6, '/saved/replaced']] as const) {
 			const restored = store.add(instantiationService.createInstance(TerminalProcessManager, instanceId, undefined, undefined, undefined));
 			await restored.createProcess({
 				cwd,
@@ -390,7 +399,7 @@ suite('Workbench - TerminalProcessManager', () => {
 			launchedCwds.push(terminalInstanceService.createProcessRequests.at(-1)!.cwd);
 		}
 
-		deepStrictEqual({ kept: launchedCwds[0], deletedReused: launchedCwds[1] === '/saved/deleted' }, { kept: '/saved/kept', deletedReused: false });
+		deepStrictEqual({ kept: launchedCwds[0], deletedReused: launchedCwds[1] === '/saved/deleted', replacedReused: launchedCwds[2] === '/saved/replaced' }, { kept: '/saved/kept', deletedReused: false, replacedReused: false });
 	});
 
 	test('ignores collection changes that affect only another terminal host', async () => {

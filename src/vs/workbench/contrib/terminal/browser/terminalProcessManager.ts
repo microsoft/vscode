@@ -581,16 +581,17 @@ export class TerminalProcessManager extends Disposable implements ITerminalProce
 
 	/**
 	 * A terminal restored in place of a process that is gone starts in the directory it was saved
-	 * in. That directory may have been deleted since, so fall back to the default cwd rather than
-	 * failing to launch.
+	 * in. That directory may have been deleted or replaced by a file since, so fall back to the
+	 * default cwd rather than failing to launch.
 	 */
 	private async _clearMissingCwd(shellLaunchConfig: IShellLaunchConfig): Promise<void> {
 		if (!isString(shellLaunchConfig.cwd) || !shellLaunchConfig.cwd) {
 			return;
 		}
 		const resource = this.remoteAuthority ? URI.file(shellLaunchConfig.cwd).with({ scheme: Schemas.vscodeRemote, authority: this.remoteAuthority }) : URI.file(shellLaunchConfig.cwd);
-		if (!await this._fileService.exists(resource)) {
-			this._logService.info(`Saved cwd of restored terminal no longer exists, using the default cwd`, shellLaunchConfig.cwd);
+		const stat = await this._fileService.stat(resource).catch(() => undefined);
+		if (!stat?.isDirectory) {
+			this._logService.info(`Saved cwd of restored terminal is no longer a directory, using the default cwd`, shellLaunchConfig.cwd);
 			shellLaunchConfig.cwd = undefined;
 		}
 	}

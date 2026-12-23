@@ -3,6 +3,8 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import { hasDriveLetter } from '../../../../base/common/extpath.js';
+import { OperatingSystem } from '../../../../base/common/platform.js';
 import { isNumber, isObject } from '../../../../base/common/types.js';
 import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
 import { TerminalCapability } from '../../../../platform/terminal/common/capabilities/capabilities.js';
@@ -59,7 +61,10 @@ export class TerminalInputSerializer implements IEditorSerializer {
  */
 function getRestorableCwd(instance: ITerminalInstance): string {
 	const cwdDetection = instance.capabilities.get(TerminalCapability.CwdDetection);
-	const trustedCwd = cwdDetection?.isTrusted ? cwdDetection.getCwd() : undefined;
+	let trustedCwd = cwdDetection?.isTrusted ? cwdDetection.getCwd() : undefined;
+	if (trustedCwd && instance.os === OperatingSystem.Windows && trustedCwd.startsWith('/') && hasDriveLetter(trustedCwd.substring(1), true)) {
+		trustedCwd = trustedCwd.substring(1);
+	}
 	return trustedCwd || instance.initialCwd || '';
 }
 

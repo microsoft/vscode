@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { deepStrictEqual } from 'assert';
+import { OperatingSystem } from '../../../../../base/common/platform.js';
 import { upcastPartial } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { TerminalCapability } from '../../../../../platform/terminal/common/capabilities/capabilities.js';
@@ -16,7 +17,7 @@ import { TerminalInputSerializer } from '../../browser/terminalEditorSerializer.
 suite('Workbench - TerminalInputSerializer', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
 
-	function serializeCwd(cwdUpdates: [cwd: string, isTrusted: boolean][]): string {
+	function serializeCwd(cwdUpdates: [cwd: string, isTrusted: boolean][], os = OperatingSystem.Linux): string {
 		const cwdDetection = store.add(new CwdDetectionCapability());
 		for (const [cwd, isTrusted] of cwdUpdates) {
 			cwdDetection.updateCwd(cwd, isTrusted);
@@ -25,6 +26,7 @@ suite('Workbench - TerminalInputSerializer', () => {
 		capabilities.add(TerminalCapability.CwdDetection, cwdDetection);
 		const instance = upcastPartial<ITerminalInstance>({
 			persistentProcessId: 1,
+			os,
 			shouldPersist: true,
 			initialCwd: '/initial',
 			shellLaunchConfig: {},
@@ -39,10 +41,12 @@ suite('Workbench - TerminalInputSerializer', () => {
 			none: serializeCwd([]),
 			trusted: serializeCwd([['/trusted', true]]),
 			spoofed: serializeCwd([['/trusted', true], ['/spoofed', false]]),
+			windowsOsc7: serializeCwd([['C:\\x', true], ['/C:/x', false]], OperatingSystem.Windows),
 		}, {
 			none: '/initial',
 			trusted: '/trusted',
 			spoofed: '/initial',
+			windowsOsc7: 'C:/x',
 		});
 	});
 });
