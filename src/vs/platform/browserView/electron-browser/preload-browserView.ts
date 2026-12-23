@@ -127,8 +127,8 @@ function init() {
 			}
 		}
 
-		// Escape natively closes modal dialogs and non-manual popovers.
-		if (event.key === 'Escape' && document.querySelector('dialog:modal, [popover]:not([popover="manual"]):popover-open')) {
+		// Escape natively closes modal dialogs and non-manual popovers. Unrecognized popover values are treated as manual.
+		if (event.key === 'Escape' && document.querySelector('dialog:modal, :is([popover=""], [popover="auto" i], [popover="hint" i]):popover-open')) {
 			return;
 		}
 
