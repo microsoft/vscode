@@ -24,7 +24,7 @@ import { KeybindingsRegistry, KeybindingWeight } from '../../../../platform/keyb
 import { getEnabledViewContainerContextKey } from '../../../../workbench/common/contextkeys.js';
 import { ChatViewContainerId, ChatViewOpenKeybindings } from '../../../../workbench/contrib/chat/browser/chat.js';
 import { ConfigurationScope, Extensions as ConfigurationExtensions, IConfigurationNode, IConfigurationRegistry } from '../../../../platform/configuration/common/configurationRegistry.js';
-import { SessionsListStateMigrationContribution } from '../../../../workbench/contrib/sessions/browser/views/sessionsList.js';
+import { SessionsListStateMigrationContribution } from '../../../../workbench/contrib/sessions/browser/views/sessionsListStateStorage.js';
 import { SESSIONS_LIST_CANVASES_SECTION_SETTING, SESSIONS_LIST_INDENT_ITEMS_SETTING, SESSIONS_LIST_SHOW_ARCHIVED_BY_DEFAULT_SETTING, SESSIONS_LIST_SHOW_EMPTY_DEFAULT_GROUPS_SETTING, SESSIONS_LIST_SHOW_UNREAD_IN_COLLAPSED_SECTIONS_SETTING } from '../../../../workbench/contrib/sessions/browser/views/sessionsListCommon.js';
 import { SessionsMouseNavigationContribution } from './sessionsMouseNavigation.js';
 import { SessionsListToolsContribution } from './sessionsListTools.js';
@@ -36,7 +36,7 @@ import { AutomationSessionsListingContribution } from './automationSessionsListi
 import { SessionsUnattendedRestartParticipant } from './sessionsUnattendedRestart.js';
 import '../../../../workbench/contrib/sessions/browser/sessionAttentionService.js';
 import '../../../../workbench/contrib/sessions/browser/sessionInboxPrioritiesActions.js';
-import { SESSIONS_CHAT_TABS_DEFAULT, SESSIONS_CHAT_TABS_SETTING, SESSIONS_DRAFTS_ENABLED_SETTING, SESSIONS_LIST_AGENT_TOOLS_SETTING, SESSIONS_LIST_EXTERNAL_APPLICATION_BADGE_SETTING, SESSIONS_LIST_EXTERNAL_APPLICATION_BADGE_SHOW_FROM_SETTING, SESSIONS_LIST_GROUP_EXTERNAL_SESSIONS_SETTING, SESSIONS_LIST_INBOX_AUTO_ADVANCE_SETTING, SESSIONS_LIST_INBOX_ENABLED_SETTING, SESSIONS_LIST_INBOX_HIGH_PRIORITY_SETTING, SESSIONS_LIST_INBOX_TABS_SETTING, SESSIONS_LIST_NEEDS_YOU_SETTING, SESSIONS_LIST_INBOX_PRIORITIES_HINT_SETTING, SESSIONS_LIST_INBOX_PRIORITIES_SETTING, SESSIONS_LIST_INBOX_WORKSPACES_FILTER_SETTING, SESSIONS_LIST_NESTED_STATUS_SETTING, SESSIONS_LIST_SHOW_AUTOMATION_SESSIONS_SETTING, SESSIONS_SIDEBAR_SEPARATE_NAVIGATION_SETTING, SESSIONS_SIDEBAR_CUSTOMIZATIONS_AT_BOTTOM_SETTING, SESSIONS_SIDEBAR_CUSTOMIZATIONS_CATEGORIES_SETTING, SESSIONS_LIST_REARRANGE_TREATMENT, SessionsChatTabsMode, SessionsSidebarCustomizationsCategories, SESSIONS_WORKSPACES_ENABLED_SETTING, USE_WORKTREE_SETTING } from '../../../../workbench/contrib/sessions/common/sessionConfig.js';
+import { SESSIONS_CHAT_TABS_DEFAULT, SESSIONS_CHAT_TABS_SETTING, SESSIONS_DRAFTS_ENABLED_SETTING, SESSIONS_LIST_AGENT_TOOLS_SETTING, SESSIONS_LIST_EXTERNAL_APPLICATION_BADGE_SETTING, SESSIONS_LIST_EXTERNAL_APPLICATION_BADGE_SHOW_FROM_SETTING, SESSIONS_LIST_GROUP_EXTERNAL_SESSIONS_SETTING, SESSIONS_LIST_INBOX_AUTO_ADVANCE_SETTING, SESSIONS_LIST_INBOX_ENABLED_SETTING, SESSIONS_LIST_INBOX_HIGH_PRIORITY_SETTING, SESSIONS_LIST_INBOX_TABS_SETTING, SESSIONS_LIST_NEEDS_YOU_SETTING, SESSIONS_LIST_INBOX_PRIORITIES_HINT_SETTING, SESSIONS_LIST_INBOX_PRIORITIES_SETTING, SESSIONS_LIST_INBOX_WORKSPACES_FILTER_SETTING, SESSIONS_LIST_NESTED_STATUS_SETTING, SESSIONS_LIST_SHOW_AUTOMATION_SESSIONS_SETTING, SessionsChatTabsMode, SESSIONS_WORKSPACES_ENABLED_SETTING, USE_WORKTREE_SETTING } from '../../../../workbench/contrib/sessions/common/sessionConfig.js';
 import { sessionsListConfigurationProperties } from '../../../../workbench/contrib/sessions/browser/sessionsConfiguration.js';
 
 const agentSessionsViewIcon = registerIcon('chat-sessions-icon', Codicon.commentDiscussionSparkle, localize('agentSessionsViewIcon', 'Icon for Agent Sessions View'));
@@ -93,35 +93,6 @@ export const sessionsConfiguration = {
 			scope: ConfigurationScope.APPLICATION,
 			tags: ['experimental'],
 			description: localize('sessions.drafts.enabled', "Save unsent new sessions in the Agents window's Drafts section when you navigate away. Disabling this setting keeps saved drafts without showing them or saving new drafts."),
-			experiment: { mode: 'auto' },
-		},
-		[SESSIONS_SIDEBAR_SEPARATE_NAVIGATION_SETTING]: {
-			type: 'boolean',
-			tags: ['experimental'],
-			description: localize('sessions.sidebar.separateNavigation', "Controls whether New Session, Automations, and Customizations are shown in a separate navigation list above the Sessions header. When disabled, Automations is shown inside the sessions tree, New Session remains a toolbar button, and Customizations remains a separate section."),
-			default: false,
-			experiment: {
-				mode: 'auto',
-				name: SESSIONS_LIST_REARRANGE_TREATMENT,
-			},
-		},
-		[SESSIONS_SIDEBAR_CUSTOMIZATIONS_AT_BOTTOM_SETTING]: {
-			type: 'boolean',
-			tags: ['experimental'],
-			markdownDescription: localize('sessions.sidebar.customizationsAtBottom', "Controls whether Customizations remains a separate section below the Sessions list instead of joining the separate navigation list above the Sessions header. Only applies when `#sessions.sidebar.separateNavigation#` is enabled."),
-			default: false,
-			experiment: { mode: 'auto' },
-		},
-		[SESSIONS_SIDEBAR_CUSTOMIZATIONS_CATEGORIES_SETTING]: {
-			type: 'string',
-			enum: [SessionsSidebarCustomizationsCategories.All, SessionsSidebarCustomizationsCategories.Reduced],
-			enumDescriptions: [
-				localize('sessions.sidebar.customizationsCategories.all', "Show all customization categories."),
-				localize('sessions.sidebar.customizationsCategories.reduced', "Show Overview, Plugins, MCP Servers, Skills, and Instructions. More shows the other categories, and Less hides them again."),
-			],
-			tags: ['experimental'],
-			description: localize('sessions.sidebar.customizationsCategories', "Controls which customization categories the Customizations section below the Sessions list shows."),
-			default: SessionsSidebarCustomizationsCategories.Reduced,
 			experiment: { mode: 'auto' },
 		},
 		[SESSIONS_LIST_GROUP_EXTERNAL_SESSIONS_SETTING]: sessionsListConfigurationProperties[SESSIONS_LIST_GROUP_EXTERNAL_SESSIONS_SETTING],

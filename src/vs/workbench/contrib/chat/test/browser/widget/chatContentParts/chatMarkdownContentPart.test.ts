@@ -296,6 +296,34 @@ suite('ChatMarkdownContentPart', () => {
 		disposables.dispose();
 	});
 
+	test('preserves explicit ordered list numbers in requests but keeps Markdown numbering in responses', () => {
+		const text = '2. First\n4. Second\n   1) Yes\n   4) No\n5. Third\n2. Last';
+		const request = createMarkdownPart(text, {
+			...createRenderContext(),
+			element: upcastPartial<IChatRequestViewModel>({
+				id: 'request',
+				sessionResource: URI.parse('chat-session://test/session1'),
+				message: { text, parts: [] },
+				contentReferences: [],
+			}),
+		});
+		const lists = (part: ChatMarkdownContentPart) => Array.from(part.domNode.querySelectorAll('ol'), list => ({
+			start: list.start,
+			values: Array.from(list.children, item => item.getAttribute('value')),
+		}));
+
+		assert.deepStrictEqual({ request: lists(request), response: lists(createMarkdownPart(text)) }, {
+			request: [
+				{ start: 2, values: [null, '4', null, '2'] },
+				{ start: 1, values: [null, '4'] },
+			],
+			response: [
+				{ start: 2, values: [null, null, null, null] },
+				{ start: 1, values: [null, null] },
+			],
+		});
+	});
+
 	test('preserves Unicode prompt names and Markdown delimiters in request decorations', () => {
 		const decorationsRenderer = disposables.add(instantiationService.createInstance(ChatMarkdownDecorationsRenderer));
 		const names = [

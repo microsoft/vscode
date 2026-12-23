@@ -197,6 +197,7 @@ export class ClaudeSdkPipeline extends Disposable {
 	private _bindWarmQuery(): Query {
 		const query = this._warm.query(this._queue.iterable);
 		this._query = query;
+		this._router.resumeEditObservation();
 		return query;
 	}
 
@@ -337,12 +338,17 @@ export class ClaudeSdkPipeline extends Disposable {
 	 */
 	async shutdownAndWait(): Promise<void> {
 		this._abortController.abort();
+		await this._router.stopEditObservation();
 		try {
 			await this._warm[Symbol.asyncDispose]();
 			await this._query?.return(undefined);
 		} catch (err) {
 			this._logService.warn(`[ClaudeSdkPipeline:${this.sessionId}] shutdownAndWait: teardown failed`, err);
 		}
+	}
+
+	pruneTurnsAfter(database: ISessionDatabase, turnId: string): Promise<void> {
+		return this._router.pruneTurnsAfter(database, turnId);
 	}
 
 	/**

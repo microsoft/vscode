@@ -23,6 +23,7 @@ import { createAgentModelSourceMeta, readAgentModelSourceId } from '../../common
 import { URI } from '../../../../base/common/uri.js';
 import { hasClientPluginMcpDefaultCwd, hasClientPluginMcpDefaultCwds, readClientPluginMcpDefaultCwd, toClientPluginMcpDefaultCwdsMeta } from '../../common/meta/clientPluginCustomizationMeta.js';
 import { readAgentToolOrigin, withAgentToolOrigin } from '../../common/meta/agentToolDefinitionMeta.js';
+import { AgentHostSecondaryAssignmentContextMetaKey, getAgentHostSecondaryAssignmentContextMeta, readAgentHostSecondaryAssignmentContext, readSecondaryAssignmentContextChangedParams, readValidSecondaryAssignmentContext, SECONDARY_ASSIGNMENT_CONTEXT_PROPERTY, SecondaryAssignmentContextChangedNotification } from '../../common/meta/agentHostSecondaryAssignmentContextMeta.js';
 import {
 	DebugPausedLocationNoteDisplayKind,
 	DebugSessionAttachmentDisplayKind,
@@ -233,6 +234,44 @@ suite('Agent host _meta readers', () => {
 		}, {
 			snapshot: ['docs'],
 			current: ['docs', 'mail'],
+		});
+	});
+
+	test('validates secondary assignment context wire contract and rejects malformed payloads', () => {
+		assert.deepStrictEqual({
+			property: SECONDARY_ASSIGNMENT_CONTEXT_PROPERTY,
+			metaKey: AgentHostSecondaryAssignmentContextMetaKey,
+			notification: SecondaryAssignmentContextChangedNotification,
+		}, {
+			property: 'secondary.assignmentcontext',
+			metaKey: 'vscode.secondaryAssignmentContext',
+			notification: 'vscode/secondaryAssignmentContextChanged',
+		});
+
+		const valid = 'secondary:1;flight:a';
+		const meta = getAgentHostSecondaryAssignmentContextMeta(valid);
+		assert.deepStrictEqual({
+			meta,
+			invalidMeta: getAgentHostSecondaryAssignmentContextMeta('bad value'),
+			emptyMeta: getAgentHostSecondaryAssignmentContextMeta(undefined),
+			readValid: readAgentHostSecondaryAssignmentContext({ _meta: meta }),
+			readInvalid: [undefined, null, 'str', 42, {}, { _meta: null }, { _meta: 'str' }, { _meta: [] }, { _meta: { 'vscode.secondaryAssignmentContext': '' } }, { _meta: { 'vscode.secondaryAssignmentContext': 'not valid' } }, { _meta: { 'vscode.secondaryAssignmentContext': 123 } }]
+				.map(value => readAgentHostSecondaryAssignmentContext(value)),
+			readNotificationValid: readSecondaryAssignmentContextChangedParams({ assignmentContext: valid }),
+			readNotificationInvalid: [undefined, null, 'str', 42, [], {}, { assignmentContext: '' }, { assignmentContext: 'not valid' }, { assignmentContext: 42 }, { assignmentContext: null }]
+				.map(value => readSecondaryAssignmentContextChangedParams(value)),
+			directValid: readValidSecondaryAssignmentContext(valid),
+			directInvalid: [undefined, null, 123, true, {}, '', 'bad value', 'k:has space', 'user:a@b.com', 'path:/tmp/a', 'win:C:\\foo'].map(value => readValidSecondaryAssignmentContext(value)),
+		}, {
+			meta: { 'vscode.secondaryAssignmentContext': valid },
+			invalidMeta: {},
+			emptyMeta: {},
+			readValid: valid,
+			readInvalid: Array(11).fill(undefined),
+			readNotificationValid: valid,
+			readNotificationInvalid: Array(10).fill(undefined),
+			directValid: valid,
+			directInvalid: Array(11).fill(undefined),
 		});
 	});
 

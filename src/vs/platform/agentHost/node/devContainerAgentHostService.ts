@@ -11,6 +11,7 @@ import { Duplex } from 'stream';
 import type WebSocket from 'ws';
 import { raceCancellationError, SequencerByKey, timeout } from '../../../base/common/async.js';
 import { equals } from '../../../base/common/arrays.js';
+import type { VSBuffer } from '../../../base/common/buffer.js';
 import { CancellationToken, CancellationTokenSource } from '../../../base/common/cancellation.js';
 import { CancellationError, getErrorMessage, isCancellationError } from '../../../base/common/errors.js';
 import { Emitter, Event } from '../../../base/common/event.js';
@@ -50,7 +51,7 @@ import { buildCreateDevContainerCacheCommand, buildLinkDevContainerServerCacheCo
 import { DevContainerShell, DevContainerShellExitedError, IDevContainerShellResult } from './devContainerShell.js';
 import { IDevContainerSecurityOptions, IDevContainerStateErrorValues, IDevContainerStateLinkProgress, buildLinkDevContainerStateCommand, devContainerStateIdLabel, findDevContainerStateMount, getDefaultDevContainerIdLabels, getDevContainerId, getDevContainerSecurityOptions, getDevContainerStateLinkSkippedMessage, getDevContainerStateMount, getDevContainerStateMountTarget, getDevContainerStateTargetKind, getDevContainerStateVolumeLabels, getDevContainerStateVolumeName, getDevContainerUpConfigErrorCause, getDevContainerUpErrorCause, isDevContainerRunning, isDevContainerStateVolumeFor, parseLinkDevContainerStateOutput, sanitizeDevContainerStateErrorMessage } from './devContainerState.js';
 import { prepareOwnerOnlyDirectory } from './localAgentHostMetadata.js';
-import { ensureRemoteAgentHostCliInstalled } from './remoteAgentHostCliInstaller.js';
+import { downloadRemoteAgentHostCliArchive, ensureRemoteAgentHostCliInstalled, getRemoteAgentHostCliInstallStep } from './remoteAgentHostCliInstaller.js';
 import {
 	AgentHostStartError,
 	COLD_AGENT_HOST_REGISTRATION_TIMEOUT_MS,
@@ -584,6 +585,18 @@ export abstract class DevContainerAgentHostService extends Disposable implements
 				logPrefix: LOG_PREFIX,
 				cliCacheDir,
 				reportCacheStatus: message => this._reportOutput(config.connectionId, `${message}\n`),
+				archiveFallback: {
+					download: url => {
+						this._reportOutput(config.connectionId, localize('devContainerAgentHost.downloadingCliOutside', "The Dev Container could not download the VS Code CLI. Downloading it outside the container...\n"));
+						return this._downloadCliArchive(url, tokenSource.token);
+					},
+					upload: async (path, archive) => {
+						const { code, stderr } = await this._runDevContainer(config.connectionId, getDevContainerExecArgs(execSelector, `cat > ${path}`), tokenSource.token, sandboxEnvironment, archive);
+						if (code !== 0) {
+							throw new Error(localize('devContainerAgentHost.cliUploadFailed', "Failed to copy the VS Code CLI into the Dev Container (exit {0}): {1}", code, stderr.trim()));
+						}
+					},
+				},
 			}).catch(error => {
 				// Failed download and install commands are reported as the installation's.
 				throw tagConnectFailure(error, 'cliInstall', 'containerCommand');
@@ -669,8 +682,9 @@ export abstract class DevContainerAgentHostService extends Disposable implements
 					cause = 'daemon';
 				}
 				if (!tokenSource.token.isCancellationRequested) {
+					const cliInstallStep = cause === 'cliInstall' ? getRemoteAgentHostCliInstallStep(error) : undefined;
 					// Waiting for the Agent Host to register or its relay to connect timed out.
-					this._onDidFailConnect.fire({ connectionId: config.connectionId, stage: cause === 'timeout' ? 'timeout' : attempt.stage, cause, ...cause === 'config' && attempt.configCause ? { configCause: attempt.configCause } : {}, ...engineErrorCode !== undefined ? { engineErrorCode } : {} });
+					this._onDidFailConnect.fire({ connectionId: config.connectionId, stage: cause === 'timeout' ? 'timeout' : attempt.stage, cause, ...cause === 'config' && attempt.configCause ? { configCause: attempt.configCause } : {}, ...engineErrorCode !== undefined ? { engineErrorCode } : {}, ...cliInstallStep ? { cliInstallStep } : {} });
 				}
 			}
 			if (sampleContainerStarted) {
@@ -1258,6 +1272,11 @@ export abstract class DevContainerAgentHostService extends Disposable implements
 		return toDevContainerExec(command => this._runDevContainer(connectionId, getDevContainerExecArgs(workspaceFolder, command), token, environment));
 	}
 
+	/** Downloads the CLI archive outside the container, for a container that cannot download it. */
+	protected _downloadCliArchive(url: string, token: CancellationToken): Promise<VSBuffer> {
+		return downloadRemoteAgentHostCliArchive(this._requestService, url, 'devContainerAgentHost.downloadCLI', token);
+	}
+
 	/** Starts one container shell for all startup commands; each separate Dev Container CLI exec takes seconds to start. */
 	protected async _startShell(connectionId: string, workspaceFolder: string | readonly string[], token: CancellationToken, environmentOverride?: NodeJS.ProcessEnv): Promise<IDevContainerShellExec> {
 		const environment = environmentOverride ?? await this._resolveDevContainerEnvironment();
@@ -1390,7 +1409,8 @@ export abstract class DevContainerAgentHostService extends Disposable implements
 		return relay;
 	}
 
-	protected async _runDevContainer(connectionId: string, args: readonly string[], token: CancellationToken, environmentOverride?: NodeJS.ProcessEnv): Promise<{ stdout: string; stderr: string; code: number }> {
+	/** Runs the Dev Container CLI, with `input` written to its stdin. */
+	protected async _runDevContainer(connectionId: string, args: readonly string[], token: CancellationToken, environmentOverride?: NodeJS.ProcessEnv, input?: VSBuffer): Promise<{ stdout: string; stderr: string; code: number }> {
 		const environment = environmentOverride ?? await this._resolveDevContainerEnvironment();
 		const dockerCli = await this._getDevContainerDockerCli(connectionId);
 		return new Promise((resolve, reject) => {
@@ -1436,6 +1456,11 @@ export abstract class DevContainerAgentHostService extends Disposable implements
 				finish(error, null);
 			});
 			child.once('close', code => finish(undefined, code));
+			if (input) {
+				// A command that exits before reading its input fails with its exit code.
+				child.stdin.on('error', error => this._logService.trace(`${LOG_PREFIX} Failed to write the input of a Dev Container command`, error));
+				child.stdin.end(input.buffer);
+			}
 		});
 	}
 

@@ -43,7 +43,7 @@ suite('Markdown editor RPC', () => {
 			disposeCodeBlockEditorHostTransport: () => { },
 			codeBlockEditorDiagnostic: () => { },
 			addComment: () => { },
-			deleteComment: () => { },
+			runCommentAction: () => { },
 			highlight: () => ({ tokens: [], colorMap: [] }),
 			prepareRename: () => ({ start: 0, endExclusive: 1, placeholder: 'name', version }),
 			rename: () => { },
@@ -64,7 +64,7 @@ suite('Markdown editor RPC', () => {
 			codeBlockEditorHostTransportMessage: () => { },
 			gutterMarkers: () => { },
 			comments: () => { },
-			revealComment: () => { },
+			revealCommentThread: () => { },
 			revealLinkTarget: () => { },
 			captureNavigationState: () => ({ version, revision: 0, scrollTop: 0 }),
 			revealRange: () => { },
@@ -120,14 +120,14 @@ suite('Markdown editor RPC', () => {
 		const subscriptions = { subscribe: [{ subscriptionId: 'first', href: 'target' }], unsubscribe: [] };
 		renderer.get(markdownEditorHost).richLinkSubscriptions(subscriptions);
 		renderer.get(markdownEditorHost).codeBlockEditorDiagnostic({ message: 'test' });
-		host.get(markdownEditorRenderer).comments({ version, comments: [], acceptsComments: true });
+		host.get(markdownEditorRenderer).comments({ version, threads: [], canCreateThread: true });
 		host.get(markdownEditorRenderer).highlightThemeChanged({});
 		await new Promise<void>(resolve => setImmediate(resolve));
-		assert.deepStrictEqual(seen, [subscriptions, { message: 'test' }, { version, comments: [], acceptsComments: true }, {}]);
+		assert.deepStrictEqual(seen, [subscriptions, { message: 'test' }, { version, threads: [], canCreateThread: true }, {}]);
 		assert.deepStrictEqual([...hostInbox.messages, ...rendererInbox.messages], [
 			{ channel: 'markdownEditor', messageSecret: 'secret', message: { jsonrpc: '2.0', method: 'markdown.editor.host::richLinkSubscriptions', params: subscriptions } },
 			{ channel: 'markdownEditor', messageSecret: 'secret', message: { jsonrpc: '2.0', method: 'markdown.editor.host::codeBlockEditorDiagnostic', params: { message: 'test' } } },
-			{ channel: 'markdownEditor', messageSecret: 'secret', message: { jsonrpc: '2.0', method: 'markdown.editor.renderer::comments', params: { version, comments: [], acceptsComments: true } } },
+			{ channel: 'markdownEditor', messageSecret: 'secret', message: { jsonrpc: '2.0', method: 'markdown.editor.renderer::comments', params: { version, threads: [], canCreateThread: true } } },
 			{ channel: 'markdownEditor', messageSecret: 'secret', message: { jsonrpc: '2.0', method: 'markdown.editor.renderer::highlightThemeChanged', params: {} } },
 		], 'notifications must not create request IDs or acknowledgement messages');
 		assert.deepStrictEqual(errors, []);

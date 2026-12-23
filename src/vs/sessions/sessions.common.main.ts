@@ -485,6 +485,7 @@ import './services/activity/common/sessionActivityBarActivityService.registratio
 import './browser/parts/menubar.contribution.js';
 import './browser/layoutActions.js';
 import './browser/sessionsListSidePaneLink.contribution.js';
+import './browser/layoutEdgeTabs.contribution.js';
 
 import './contrib/accountMenu/browser/account.contribution.js';
 import './contrib/aiCustomizationTreeView/browser/aiCustomizationTreeView.contribution.js';

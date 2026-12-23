@@ -58,13 +58,11 @@ The CI builds of `main` and `release/*` commits run in their own pipeline, `buil
 
 To investigate a red `main` CI, list the builds of definition `727` (`--definition 727`). Definition `111` runs only the scheduled and manual product builds.
 
-## VS Code Insider Scheduled Builds
+## VS Code Product Scheduled Builds
 
-Two Insider builds run automatically on a scheduled basis:
-- **Morning build**: ~7:00 AM CET
-- **Evening build**: ~7:00 PM CET
+The product pipeline (`111`) runs on `main` at 05:00, 11:00, 17:00, and 23:00 UTC, Monday through Friday. The 05:00 and 17:00 builds also release; the 11:00 and 23:00 builds only publish. The schedules use the default `VSCODE_QUALITY` in `build/azure-pipelines/product-build.yml`.
 
-These scheduled builds use the same pipeline definition (`111`) but run on the `main` branch to produce Insider releases.
+For the holiday, the default is `exploration`: scheduled builds are signed and published as exploration builds, and the 05:00 and 17:00 builds release exploration instead of Insider. To restore the normal Insider schedule after the holiday, change the default back to `insider`. Manual runs can still explicitly select `insider` or `stable`; only Insider supports the manual release option.
 
 ---
 
@@ -105,7 +103,7 @@ node .github/skills/azure-pipelines/azure-pipeline.ts queue --parameter "VSCODE_
 
 | Name | Type | Default | Allowed Values | Description |
 |------|------|---------|----------------|-------------|
-| `VSCODE_QUALITY` | string | `insider` | `exploration`, `insider`, `stable` | Build quality channel |
+| `VSCODE_QUALITY` | string | `exploration` | `exploration`, `insider`, `stable` | Build quality channel (restore `insider` after the holiday) |
 | `VSCODE_BUILD_WIN32` | boolean | `true` | `true`, `false` | Build Windows x64 |
 | `VSCODE_BUILD_WIN32_ARM64` | boolean | `true` | `true`, `false` | Build Windows arm64 |
 | `VSCODE_BUILD_LINUX` | boolean | `true` | `true`, `false` | Build Linux x64 |

@@ -110,7 +110,8 @@ export function prepareCommand(shell: string, args: string[], argsCanBeInterpret
 			if (args.length > 0) {
 				const arg = args.shift()!;
 				const cmd = argsCanBeInterpretedByShell ? arg : quote(arg);
-				command += (cmd[0] === '\'') ? `& ${cmd} ` : `${cmd} `;
+				// a quoted command is a string expression in PowerShell, so it must be invoked with the call operator
+				command += (cmd[0] === '\'' || cmd[0] === '"') ? `& ${cmd} ` : `${cmd} `;
 				for (const a of args) {
 					command += (a === '<' || a === '>' || argsCanBeInterpretedByShell) ? a : quote(a);
 					command += ' ';

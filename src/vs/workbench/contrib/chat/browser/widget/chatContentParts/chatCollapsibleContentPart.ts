@@ -278,7 +278,7 @@ export abstract class ChatCollapsibleContentPart extends Disposable implements I
 
 	protected expansionDidChange(_expanded: boolean): void { }
 
-	abstract hasSameContent(other: IChatRendererContent, followingContent: IChatRendererContent[], element: ChatTreeItem): boolean;
+	abstract hasSameContent(other: IChatRendererContent, content: readonly IChatRendererContent[], element: ChatTreeItem, contentIndex: number): boolean;
 
 	private updateAriaLabel(element: HTMLElement, label: string, expanded?: boolean): void {
 		element.ariaLabel = label;

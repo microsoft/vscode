@@ -510,6 +510,10 @@ function createProvider(disposables: DisposableStore, connection: MockAgentConne
 	const provider = disposables.add(instantiationService.createInstance(providerCtor, config));
 	if (!overrides?.noConnection) {
 		provider.setConnection(connection, overrides?.defaultDirectory);
+		if (overrides?.devContainerLifecycle) {
+			// Like the Dev Container service, which reports the connected status with each connection.
+			provider.setConnectionStatus(RemoteAgentHostConnectionStatus.connected);
+		}
 	}
 	return provider;
 }
@@ -3138,6 +3142,8 @@ suite('RemoteAgentHostSessionsProvider', () => {
 			});
 			const announced: string[] = [];
 			disposables.add(provider.onDidChangeSessions(event => announced.push(...event.added.map(session => session.resource.toString()))));
+			const deleted: string[] = [];
+			disposables.add(provider.onDidDeleteNewSession(session => deleted.push(session.sessionId)));
 			host.setChannelState(chat, {
 				...createChatState(summary),
 				...completed ? {
@@ -3153,11 +3159,12 @@ suite('RemoteAgentHostSessionsProvider', () => {
 			assert.deepStrictEqual({
 				listed: provider.getSessions().map(session => session.resource.toString()),
 				announced,
+				deleted,
 				restored: restored.getSessions().map(session => session.resource.toString()),
 				disposed: host.disposedSessions,
 				deletedWorktrees,
 			}, {
-				listed: [draft.resource.toString()], announced: [draft.resource.toString()],
+				listed: [draft.resource.toString()], announced: [draft.resource.toString()], deleted: [],
 				restored: [draft.resource.toString()], disposed: [], deletedWorktrees: [],
 			});
 		}));
@@ -3800,6 +3807,54 @@ suite('RemoteAgentHostSessionsProvider', () => {
 		// sessionType should be the logical type, not the resource scheme
 		assert.strictEqual(session.sessionType, provider.sessionTypes[0].id);
 		assert.deepStrictEqual(provider.getSessionConfig(session.sessionId, session.mainChat.get().resource), { schema: { type: 'object', properties: {} }, values: { isolation: 'worktree' } });
+	});
+
+	test('reports each unsent draft it deletes, also one a lost connection drops, once', () => {
+		const provider = createProvider(disposables, connection, { isWebPlatform: true });
+		const deleted: string[] = [];
+		disposables.add(provider.onDidDeleteNewSession(session => deleted.push(session.sessionId)));
+		const create = () => provider.createNewSession(URI.parse('vscode-agent-host://localhost__4321/home/user/project'), provider.sessionTypes[0].id).sessionId;
+		const discarded = create();
+		const cleared = create();
+		const dropped = create();
+
+		provider.deleteNewSession(discarded);
+		provider.deleteNewSession(discarded);
+		provider.clearSessionConfig(cleared);
+		provider.clearConnection();
+
+		assert.deepStrictEqual(deleted, [discarded, cleared, dropped]);
+	});
+
+	test('reports the unsent drafts it holds as it is disposed', () => {
+		const provider = createProvider(disposables, connection, { isWebPlatform: true });
+		const deleted: string[] = [];
+		disposables.add(provider.onDidDeleteNewSession(session => deleted.push(session.sessionId)));
+		const draft = provider.createNewSession(URI.parse('vscode-agent-host://localhost__4321/home/user/project'), provider.sessionTypes[0].id);
+
+		provider.dispose();
+
+		assert.deepStrictEqual(deleted, [draft.sessionId]);
+	});
+
+	test('does not report a draft that graduates into the session it committed as deleted', async () => {
+		const host = createEagerCopilotConnection();
+		const provider = createProvider(disposables, host, {
+			sessionSchemeAlias: { ui: 'copilot', backend: 'ahp-session' },
+			sendRequest: async resource => {
+				const backend = provider.getBackendSessionResource(`${provider.id}:${resource.toString()}`)!;
+				host.addSession(createSession(AgentSession.id(backend), { session: backend, provider: 'copilot', summary: 'Sent conversation' }));
+				return { kind: 'sent', data: {} as ChatSendResult extends { kind: 'sent'; data: infer D } ? D : never };
+			},
+		});
+		provider.setAuthenticationPending(false);
+		const deleted: string[] = [];
+		disposables.add(provider.onDidDeleteNewSession(session => deleted.push(session.sessionId)));
+		const draft = provider.createNewSession(URI.parse('vscode-agent-host://localhost__4321/home/user/project'), 'copilot');
+
+		const committed = await provider.sendRequest(draft.sessionId, draft.resource, { query: 'Hello' });
+
+		assert.deepStrictEqual({ deleted, committed: committed.resource.toString() }, { deleted: [], committed: draft.resource.toString() });
 	});
 
 	test('createNewSession clears session config when resolving config is unavailable', async () => {
@@ -5220,6 +5275,27 @@ suite('RemoteAgentHostSessionsProvider', () => {
 		assert.deepStrictEqual({ blockedAttempts, attemptsBeforeRetry, attempts }, { blockedAttempts: 1, attemptsBeforeRetry: 1, attempts: 2 });
 	}));
 
+	test('does not count a Dev Container as idle while its connection is lost', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
+		let stops = 0;
+		const provider = createProvider(disposables, connection, {
+			devContainerLifecycle: {
+				connect: async () => { },
+				stop: async () => { stops++; return true; },
+				remove: async () => true,
+			},
+		});
+		await timeout(4 * 60 * 1000);
+		// A lost connection keeps the provider's connection; stopping would have to reach the unreachable host.
+		provider.setConnectionStatus(RemoteAgentHostConnectionStatus.disconnected);
+		await timeout(60 * 60 * 1000);
+		const stopsWhileDisconnected = stops;
+		provider.setConnectionStatus(RemoteAgentHostConnectionStatus.connected);
+		await timeout(5 * 60 * 1000 - 1);
+		const stopsBeforeDeadline = stops;
+		await timeout(1);
+		assert.deepStrictEqual({ stopsWhileDisconnected, stopsBeforeDeadline, stops }, { stopsWhileDisconnected: 0, stopsBeforeDeadline: 0, stops: 1 });
+	}));
+
 	test('stops an empty container five minutes after its only draft is discarded', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
 		let stops = 0;
 		const composerService = disposables.add(new NewSessionComposerService());
@@ -6047,13 +6123,16 @@ suite('RemoteAgentHostSessionsProvider', () => {
 			const session = provider.createNewSession(URI.parse('vscode-agent-host://localhost__4321/home/user/project'), provider.sessionTypes[0].id);
 			provider.setAuthenticationPending(false);
 			const chat = await provider.createNewChat(session.sessionId);
+			const deleted: string[] = [];
+			disposables.add(provider.onDidDeleteNewSession(deletedSession => deleted.push(deletedSession.sessionId)));
 
 			const error = await provider.sendRequest(session.sessionId, chat.resource, { query: 'What is on my shopping list?' }).then(() => undefined, (e: Error) => e);
 
 			assert.deepStrictEqual({
 				error: error instanceof CancellationError ? 'cancelled' : error?.message,
 				sessions: provider.getSessions().map(s => s.title.get()),
-			}, { error: expected, sessions: [] });
+				deleted,
+			}, { error: expected, sessions: [], deleted: [session.sessionId] });
 		});
 	}
 

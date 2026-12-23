@@ -26,6 +26,7 @@ import { IInstantiationService } from '../../../../../platform/instantiation/com
 import { ContextKeyExpr, ContextKeyExpression, IContextKeyService } from '../../../../../platform/contextkey/common/contextkey.js';
 import { ILogService } from '../../../../../platform/log/common/log.js';
 import { COPILOT_CLI_AGENT_PROVIDER_ID, type IAgentPluginInstallation } from '../../../../../platform/agentHost/common/agent.js';
+import { IAgentHostEnablementService } from '../../../../../platform/agentHost/common/agentHostEnablementService.js';
 import { IAgentHostService } from '../../../../../platform/agentHost/common/agentService.js';
 import { ActionType } from '../../../../../platform/agentHost/common/state/sessionActions.js';
 import { observableConfigValue } from '../../../../../platform/observable/common/platformObservableUtils.js';
@@ -938,6 +939,7 @@ export class CopilotCliAgentPluginDiscovery extends AbstractAgentPluginDiscovery
 		@ILogService logService: ILogService,
 		@IWorkspaceContextService workspaceContextService: IWorkspaceContextService,
 		@IAgentHostService private readonly _agentHostService: IAgentHostService,
+		@IAgentHostEnablementService private readonly _agentHostEnablementService: IAgentHostEnablementService,
 	) {
 		super(fileService, pathService, logService, workspaceContextService);
 	}
@@ -951,12 +953,22 @@ export class CopilotCliAgentPluginDiscovery extends AbstractAgentPluginDiscovery
 				scheduler.schedule();
 			}
 		}));
-		scheduler.schedule(0);
+		this._register(autorun(reader => {
+			if (!this._agentHostEnablementService.enabled.read(reader)) {
+				this._runtimeInventoryRetryScheduler.cancel();
+			}
+			// Publish an empty result when disabled so other discovery sources can still contribute.
+			scheduler.schedule(0);
+		}));
 	}
 
 	protected override async _discoverPluginSources(): Promise<readonly IPluginSource[]> {
 		const version = ++this._runtimeInventoryVersion;
-		const isCurrent = () => version === this._runtimeInventoryVersion && !this._store.isDisposed;
+		const isCurrent = () => version === this._runtimeInventoryVersion && !this._store.isDisposed && this._agentHostEnablementService.enabled.get();
+		// Inventory discovery must not start a host. onAgentHostStart will refresh once it connects.
+		if (!isCurrent() || this._agentHostService.connectionAvailable?.get() === false) {
+			return [];
+		}
 		const sources: IPluginSource[] = [];
 		let inventory: readonly IAgentPluginInstallation[];
 		try {

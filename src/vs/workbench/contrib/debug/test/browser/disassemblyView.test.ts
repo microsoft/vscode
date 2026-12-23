@@ -7,6 +7,7 @@ import assert from 'assert';
 import { $, Dimension } from '../../../../../base/browser/dom.js';
 import { mainWindow } from '../../../../../base/browser/window.js';
 import { DeferredPromise } from '../../../../../base/common/async.js';
+import { CancellationTokenSource } from '../../../../../base/common/cancellation.js';
 import { Emitter, Event } from '../../../../../base/common/event.js';
 import { DisposableStore, toDisposable } from '../../../../../base/common/lifecycle.js';
 import { ThemeIcon } from '../../../../../base/common/themables.js';
@@ -19,6 +20,7 @@ import { TestEditorGroupView, workbenchInstantiationService } from '../../../../
 import { breakpoint, debugStackframe } from '../../browser/debugIcons.js';
 import { DisassemblyView, DisassemblyViewContribution } from '../../browser/disassemblyView.js';
 import { IDebugService, IDebugSession, IStackFrame, IThread, IViewModel, State } from '../../common/debug.js';
+import { Source } from '../../common/debugSource.js';
 import { DisassemblyViewInput } from '../../common/disassemblyViewInput.js';
 import { createMockDebugModel } from './mockDebugModel.js';
 import { IEditorIdentifier } from '../../../../common/editor.js';
@@ -118,13 +120,51 @@ suite('Debug - Disassembly View', () => {
 		const address = BigInt(currentReference);
 		const breakpointOptions = { instructionReference: previousReference, offset: 4, address, canPersist: false };
 		model.addInstructionBreakpoint(breakpointOptions);
+		const delayedDisassembly = new DeferredPromise<Awaited<ReturnType<IDebugSession['disassemble']>>>();
+		const delayedOldReference = new DeferredPromise<Awaited<ReturnType<IDebugSession['disassemble']>>>();
+		let delayFirst4000Request = true;
+		let delayOldReference = true;
 
-		const thread = upcastPartial<IThread>({ getTopStackFrame: (): IStackFrame => stackFrame });
-		const stackFrame = upcastPartial<IStackFrame>({ thread, instructionPointerReference: currentReference });
-		const session = upcastPartial<IDebugSession>({
+		const thread: IThread = upcastPartial<IThread>({
+			get session(): IDebugSession { return session; },
+			getTopStackFrame: (preferDisassembly?: boolean): IStackFrame | undefined => preferDisassembly ? stackFrame : sourceFrame,
+			getCallStack: (): ReadonlyArray<IStackFrame> => [sourceFrame, stackFrame],
+		});
+		const stackFrame: IStackFrame = upcastPartial<IStackFrame>({ thread, instructionPointerReference: currentReference });
+		const sourceFrame: IStackFrame = upcastPartial<IStackFrame>({ thread, source: upcastPartial<Source>({ available: true }) });
+		const session: IDebugSession = upcastPartial<IDebugSession>({
+			state: State.Stopped,
+			capabilities: { supportsDisassembleRequest: true },
+			getAllThreads: (): IThread[] => [thread],
 			disassemble: async (reference, _offset, instructionOffset, instructionCount) => {
-				if (reference !== currentReference) {
+				if (reference === '0x5000' && delayOldReference) {
+					delayOldReference = false;
+					return delayedOldReference.p;
+				}
+				if (reference === '0x4000' && delayFirst4000Request) {
+					delayFirst4000Request = false;
+					return delayedDisassembly.p;
+				}
+				if (reference === '0xdead') {
 					return undefined;
+				}
+				if (reference === '0x3000') {
+					const referenceAddress = BigInt(reference);
+					return Array.from({ length: instructionCount }, (_, index) => {
+						const offset = instructionOffset + index;
+						return {
+							address: '0x' + (referenceAddress + BigInt(offset * 4)).toString(16),
+							instruction: 'nop',
+							presentationHint: offset === 0 ? 'invalid' as const : 'normal' as const,
+						};
+					});
+				}
+				if (reference !== currentReference) {
+					const referenceAddress = BigInt(reference);
+					return Array.from({ length: instructionCount }, (_, index) => {
+						const offset = instructionOffset + index;
+						return { address: '0x' + (referenceAddress + BigInt(offset * 4)).toString(16), instruction: 'nop' };
+					});
 				}
 				return Array.from({ length: instructionCount }, (_, index) => {
 					const offset = instructionOffset + index;
@@ -165,6 +205,8 @@ suite('Debug - Disassembly View', () => {
 		view.layout(new Dimension(500, 200));
 		await focused.p;
 
+		assert.strictEqual(view.focusedCurrentInstructionReference, currentReference);
+
 		const icon = container.querySelector(ThemeIcon.asCSSSelector(debugStackframe));
 		assert.ok(icon, 'The current instruction arrow should be rendered');
 		assert.ok(icon.matches(ThemeIcon.asCSSSelector(breakpoint.regular)), 'The arrow should also show the existing breakpoint');
@@ -177,5 +219,47 @@ suite('Debug - Disassembly View', () => {
 
 		model.addInstructionBreakpoint(breakpointOptions);
 		assert.ok(icon.matches(ThemeIcon.asCSSSelector(breakpoint.regular)), 'Adding a breakpoint should restore the marker');
+
+		const navigationResults = [
+			await view.goToInstructionAndOffset('0x2000', 0, true),
+			await view.goToInstructionAndOffset('0xdead', 0, true),
+			await view.goToInstructionAndOffset('0x3000', 0, true),
+		];
+		const cancellationTokenSource = store.add(new CancellationTokenSource());
+		const cancelledNavigation = view.goToInstructionAndOffset('0x4000', 0, true, cancellationTokenSource.token);
+		cancellationTokenSource.cancel();
+		delayedDisassembly.complete([{ address: '0x4000', instruction: 'nop' }]);
+		navigationResults.push(await cancelledNavigation);
+
+		const focusedAddressAfterInvalidNavigation = view.focusedAddressAndOffset;
+		const referenceAddressesAfterInvalidNavigation = [
+			view.getReferenceAddress('0x2000'),
+			view.getReferenceAddress('0x3000'),
+			view.getReferenceAddress('0x4000'),
+		];
+		const staleNavigation = view.goToInstructionAndOffset('0x5000', 0, true);
+		const latestNavigation = await view.goToInstructionAndOffset('0x6000', 0, true);
+		delayedOldReference.complete([{ address: '0x5000', instruction: 'nop' }]);
+		const staleNavigationResult = await staleNavigation;
+
+		assert.deepStrictEqual([
+			navigationResults,
+			focusedAddressAfterInvalidNavigation,
+			referenceAddressesAfterInvalidNavigation,
+			latestNavigation,
+			staleNavigationResult,
+			view.getReferenceAddress('0x5000'),
+			view.getReferenceAddress('0x6000'),
+			view.focusedAddressAndOffset,
+		], [
+			[true, false, false, false],
+			{ reference: '0x2000', offset: 0, address: 0x2000n },
+			[0x2000n, undefined, undefined],
+			true,
+			false,
+			undefined,
+			0x6000n,
+			{ reference: '0x6000', offset: 0, address: 0x6000n },
+		]);
 	});
 });

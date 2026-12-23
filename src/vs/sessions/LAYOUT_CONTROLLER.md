@@ -89,6 +89,8 @@ The mobile controller retains the base per-session panel-visibility behavior des
 
 Editor working sets are always active, including when `workbench.editor.useModal` is configured, because browser editors still use the shared grid editor part.
 
+Owner switches apply main-window-scoped working sets. Floating editor windows are window-global: their editors, native windows, and focus remain untouched by session or chat switches. Main-window modal editors retain their existing switch lifecycle. Desktop startup restores floating editor windows once from the workbench's auxiliary-window state, independently of the owner's main-grid working set; auxiliary snapshots in older owner working sets are not replayed.
+
 On switch:
 
 - the outgoing created owner snapshots its ordinary open editors and active editor;

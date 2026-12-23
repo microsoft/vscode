@@ -187,6 +187,16 @@ suite('ChatErrorMessages', () => {
 			]);
 		});
 
+		test('model source authentication failures offer different recovery steps without echoing the endpoint response', () => {
+			const messages = ([401, 403] as const).map(modelSourceStatusCode => getChatErrorDetailsFromFetchError({
+				type: ChatFetchResponseType.AgentUnauthorized, modelSourceStatusCode, reason: 'Private gateway details',
+			}, undefined).message);
+			assert.deepStrictEqual(messages, [
+				'The model provider rejected your credentials (401). Sign in again or update your API key.',
+				'The model provider denied access to this model (403). Choose another model or ask your administrator for access.',
+			]);
+		});
+
 		test('network error includes request id and reason', () => {
 			const details = getChatErrorDetailsFromFetchError({ type: ChatFetchResponseType.NetworkError, requestId: 'rid', reason: 'offline' }, undefined);
 			assert.deepStrictEqual(details, {

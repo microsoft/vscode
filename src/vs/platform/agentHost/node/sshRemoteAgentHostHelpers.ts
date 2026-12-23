@@ -210,6 +210,15 @@ export function buildCLIDownloadUrl(os: string, arch: string, quality: string, c
 }
 
 /**
+ * Shell command that downloads a URL to a file with `curl`, or with `wget` where only that is available, e.g., in
+ * Alpine images. The file is a shell word, such as a path under `~` or a quoted variable.
+ */
+export function buildDownloadCommand(url: string, file: string): string {
+	const escapedUrl = shellEscape(url);
+	return `if command -v curl >/dev/null 2>&1; then curl -fsSL ${escapedUrl} -o ${file}; elif command -v wget >/dev/null 2>&1; then wget -q -O ${file} ${escapedUrl}; else echo 'Neither curl nor wget is available to download the VS Code CLI.' >&2; exit 127; fi`;
+}
+
+/**
  * Shell snippet that prunes older commit-keyed CLI binaries from the
  * install root, keeping the 5 most recently modified. Mirrors the
  * retention policy in Remote-SSH's exec-server installer.

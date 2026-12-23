@@ -17,8 +17,9 @@ import { IOpenerService } from '../../../../../platform/opener/common/opener.js'
 import { createWorkbenchDialogOptions } from '../../../../browser/parts/dialogs/dialog.js';
 import { IHostService } from '../../../../services/host/browser/host.js';
 
-const APP_STORE_URL = 'https://apps.apple.com/app/github/id1477376905';
-const GOOGLE_PLAY_URL = 'https://play.google.com/store/apps/details?id=com.github.android';
+// Redirect to the GitHub Mobile store pages, tagged with a campaign so the stores attribute installs to this dialog.
+const APP_STORE_URL = 'https://aka.ms/vscode-continue-on-mobile-ios';
+const GOOGLE_PLAY_URL = 'https://aka.ms/vscode-continue-on-mobile-android';
 
 /** The light modules around the symbol that scanners need to find it. */
 const QUIET_ZONE_MODULES = 4;

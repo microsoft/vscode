@@ -29,7 +29,7 @@ import { LinkedLayoutToggleActionViewItem } from '../../browser/sessionsListSide
 suite('Sessions - Sessions list and side panel link', () => {
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
 
-	test('a layout toggle shows the link badge and describes the link in its accessible name only while the link is on', async () => {
+	test('a layout toggle shows the link badge and describes the link of its mode in its accessible name only while the link is on', async () => {
 		const contextKeyService = new MockContextKeyService();
 		const configurationService = new TestConfigurationService();
 		disposables.add(configurationService.onDidChangeConfigurationEmitter);
@@ -44,26 +44,27 @@ suite('Sessions - Sessions list and side panel link', () => {
 
 		const action = new MenuItemAction({ id: 'test.toggleSidePanel', title: 'Toggle Side Panel', icon: Codicon.layoutSidebarRight }, undefined, undefined, undefined, undefined, contextKeyService, new class extends mock<ICommandService>() { });
 		const container = $('.action-item');
-		const item = disposables.add(instantiationService.createInstance(LinkedLayoutToggleActionViewItem, action, undefined, 'Linked to the Sessions list.'));
+		const item = disposables.add(instantiationService.createInstance(LinkedLayoutToggleActionViewItem, action, undefined, { adaptive: 'Linked where needed.', always: 'Linked to the Sessions list.' }));
 		item.render(container);
 		const state = () => ({
 			badgeShown: container.querySelector('.sessions-layout-link-badge')?.classList.contains('linked'),
 			ariaLabel: container.querySelector('.action-label')?.getAttribute('aria-label'),
 		});
-		const setLinked = async (linked: boolean) => {
-			await configurationService.setUserConfiguration(SESSIONS_SIDE_PANE_AUTO_HIDE_SESSIONS_LIST_SETTING, linked);
+		const setMode = async (mode: unknown) => {
+			await configurationService.setUserConfiguration(SESSIONS_SIDE_PANE_AUTO_HIDE_SESSIONS_LIST_SETTING, mode);
 			configurationService.onDidChangeConfigurationEmitter.fire(upcastPartial<IConfigurationChangeEvent>({ affectsConfiguration: key => key === SESSIONS_SIDE_PANE_AUTO_HIDE_SESSIONS_LIST_SETTING }));
+			return state();
 		};
 
 		const off = state();
-		await setLinked(true);
-		const on = state();
-		await setLinked(false);
+		const steps = { off, adaptive: await setMode('adaptive'), always: await setMode('always'), never: await setMode('never'), earlierTrue: await setMode(true) };
 
-		assert.deepStrictEqual({ off, on, offAgain: state() }, {
+		assert.deepStrictEqual(steps, {
 			off: { badgeShown: false, ariaLabel: 'Toggle Side Panel' },
-			on: { badgeShown: true, ariaLabel: 'Toggle Side Panel\nLinked to the Sessions list.' },
-			offAgain: { badgeShown: false, ariaLabel: 'Toggle Side Panel' },
+			adaptive: { badgeShown: true, ariaLabel: 'Toggle Side Panel\nLinked where needed.' },
+			always: { badgeShown: true, ariaLabel: 'Toggle Side Panel\nLinked to the Sessions list.' },
+			never: { badgeShown: false, ariaLabel: 'Toggle Side Panel' },
+			earlierTrue: { badgeShown: true, ariaLabel: 'Toggle Side Panel\nLinked to the Sessions list.' },
 		});
 	});
 });

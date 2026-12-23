@@ -8,8 +8,10 @@ import { CancellationToken } from '../../../../../base/common/cancellation.js';
 import { Codicon } from '../../../../../base/common/codicons.js';
 import { CancellationError, isCancellationError } from '../../../../../base/common/errors.js';
 import { createCommandUri, MarkdownString } from '../../../../../base/common/htmlContent.js';
+import { IDisposable } from '../../../../../base/common/lifecycle.js';
 import { LRUCache } from '../../../../../base/common/map.js';
 import { Schemas } from '../../../../../base/common/network.js';
+import { IReader, observableSignalFromEvent } from '../../../../../base/common/observable.js';
 import { isMacintosh } from '../../../../../base/common/platform.js';
 import { StopWatch } from '../../../../../base/common/stopwatch.js';
 import { URI } from '../../../../../base/common/uri.js';
@@ -18,7 +20,8 @@ import { getEntryAddress, IRemoteAgentHostService, RemoteAgentHostsEnabledSettin
 import { DevContainerEngine, isDevContainerEngine } from '../../../../../platform/agentHost/common/devContainerAgentHost.js';
 import { CommandsRegistry } from '../../../../../platform/commands/common/commands.js';
 import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
-import { ContextKeyExpr } from '../../../../../platform/contextkey/common/contextkey.js';
+import { ContextKeyExpr, IContextKeyService, RawContextKey } from '../../../../../platform/contextkey/common/contextkey.js';
+import { bindContextKey } from '../../../../../platform/observable/common/platformObservableUtils.js';
 import { ITelemetryService } from '../../../../../platform/telemetry/common/telemetry.js';
 import { IWorkspaceTrustManagementService } from '../../../../../platform/workspace/common/workspaceTrust.js';
 import { ChatContextKeys } from '../../../../../workbench/contrib/chat/common/actions/chatContextKeys.js';
@@ -32,6 +35,9 @@ import { DevContainerHostKind, getDevContainerHostKindOfAddress, getDevContainer
 import { IRemoteSessionService, IRemoteSessionWorkspace } from '../../../remoteSessions/common/remoteSessions.js';
 
 export const CreateDevContainerToolId = 'vscode_create_dev_container';
+
+/** Whether a host can run Dev Containers now, so agents are offered the tool only then. */
+const DevContainerHostAvailableContext = new RawContextKey<boolean>('sessions.devContainerHostAvailable', false, localize('sessions.devContainerHostAvailable', "Whether this computer or a connected SSH, Tunnel, or WSL host can run Dev Containers"));
 
 /** Opens the log of the Dev Container environment whose Sessions provider ID is the argument. */
 export const ShowDevContainerEnvironmentLogCommandId = 'sessions.devContainer.showEnvironmentLog';
@@ -145,6 +151,7 @@ export class CreateDevContainerTool implements IToolImpl {
 				ContextKeyExpr.equals(`config.${DevContainerAgentHostEnabledSettingId}`, true),
 				ContextKeyExpr.equals(`config.${DevContainerEnvironmentsEnabledSettingId}`, true),
 				ContextKeyExpr.equals(`config.${DevContainerHandoffEnabledSettingId}`, true),
+				DevContainerHostAvailableContext,
 			),
 			runsInWorkspace: false,
 			canBeReferencedInPrompt: false,
@@ -159,6 +166,18 @@ export class CreateDevContainerTool implements IToolImpl {
 				},
 			},
 		};
+	}
+
+	/**
+	 * Keeps the context key of the tool's `when` clause set while {@link getHosts} has a host. Hosts become known
+	 * asynchronously, as engines are detected and hosts connect. Calls made while the tool was still offered fail with `noHost`.
+	 */
+	bindHostAvailableContext(contextKeyService: IContextKeyService): IDisposable {
+		const providersChanged = observableSignalFromEvent(this, this.providersService.onDidChangeProviders);
+		return bindContextKey(DevContainerHostAvailableContext, contextKeyService, reader => {
+			providersChanged.read(reader);
+			return this.getHosts(reader).length > 0;
+		});
 	}
 
 	async prepareToolInvocation(context: IToolInvocationPreparationContext, _token: CancellationToken): Promise<IPreparedToolInvocation> {
@@ -286,7 +305,7 @@ export class CreateDevContainerTool implements IToolImpl {
 		const approvedCall = this.approvedCalls.get(key);
 		this.approvedCalls.delete(key);
 		if (!isDevContainerHandoffEnabled(this.configurationService)) {
-			throw new DevContainerHandoffError(localize('createDevContainer.disabled', "Creating Dev Containers is disabled."), 'disabled');
+			throw new DevContainerHandoffError(localize('createDevContainer.disabled', "Creating Dev Containers is disabled in the settings. Do not call this tool again unless the user enables it."), 'disabled');
 		}
 		if (approvedCall === undefined) {
 			throw new DevContainerHandoffError(localize('createDevContainer.notPrepared', "The Dev Container was not created because the host of its confirmation is no longer known. Call the tool again."), 'notPrepared');
@@ -313,16 +332,16 @@ export class CreateDevContainerTool implements IToolImpl {
 	/** Throws when new Dev Containers cannot use the engine, also when that changed after the user confirmed the call. */
 	private ensureEngineEnabled(engine: DevContainerEngine | undefined): void {
 		if (engine === 'wslc' && !isDevContainerWslcEnabled(this.configurationService)) {
-			throw new DevContainerHandoffError(localize('createDevContainer.wslcDisabled', "New Dev Containers cannot use WSL containers (wslc) while {0} is disabled.", DevContainerWslcEnabledSettingId), 'engineDisabled');
+			throw new DevContainerHandoffError(localize('createDevContainer.wslcDisabled', "New Dev Containers cannot use WSL containers (wslc) while {0} is disabled. Do not call this tool again with this engine; tell the user to enable {0} or to choose another engine.", DevContainerWslcEnabledSettingId), 'engineDisabled');
 		}
 		if (engine === 'appleContainer' && !isDevContainerAppleContainerEnabled(this.configurationService)) {
-			throw new DevContainerHandoffError(localize('createDevContainer.appleContainerDisabled', "New Dev Containers cannot use Apple container (appleContainer) while {0} is disabled.", DevContainerAppleContainerEnabledSettingId), 'engineDisabled');
+			throw new DevContainerHandoffError(localize('createDevContainer.appleContainerDisabled', "New Dev Containers cannot use Apple container (appleContainer) while {0} is disabled. Do not call this tool again with this engine; tell the user to enable {0} or to choose another engine.", DevContainerAppleContainerEnabledSettingId), 'engineDisabled');
 		}
 	}
 
 	private resolveHost(parameters: unknown, chatResource: URI | undefined): IDevContainerHost {
 		if (!isDevContainerHandoffEnabled(this.configurationService)) {
-			throw new DevContainerHandoffError(localize('createDevContainer.disabled', "Creating Dev Containers is disabled."), 'disabled');
+			throw new DevContainerHandoffError(localize('createDevContainer.disabled', "Creating Dev Containers is disabled in the settings. Do not call this tool again unless the user enables it."), 'disabled');
 		}
 		if (typeof parameters !== 'object' || parameters === null || Array.isArray(parameters) || Object.keys(parameters).some(key => key !== 'host' && key !== 'engine')) {
 			throw new DevContainerHandoffError(localize('createDevContainer.invalidInput', "The input must be an object with optional {0} and {1} strings.", 'host', 'engine'), 'invalidInput');
@@ -336,11 +355,12 @@ export class CreateDevContainerTool implements IToolImpl {
 		// Apple's container only runs on macOS, where WSLc is not available.
 		const appleContainerEnabled = isMacintosh && isDevContainerAppleContainerEnabled(this.configurationService);
 		if (!hosts.length) {
+			// The tool is not offered without hosts, but a call can race with the last host disappearing.
 			throw new DevContainerHandoffError(appleContainerEnabled
-				? localize('createDevContainer.noHostsWithAppleContainer', "No host can run Dev Containers. Start Docker or install Apple container on this computer, or connect to an SSH, Tunnel, or WSL host that has Docker.")
+				? localize('createDevContainer.noHostsWithAppleContainer', "No host can run Dev Containers. Do not call this tool again until the user has fixed this: tell them to install Docker or Apple container on this computer, or to connect to an SSH, Tunnel, or WSL host that has Docker.")
 				: wslcEnabled
-					? localize('createDevContainer.noHosts', "No host can run Dev Containers. Start Docker or install WSL containers on this computer, or connect to an SSH, Tunnel, or WSL host that has Docker.")
-					: localize('createDevContainer.noHostsWithoutWslc', "No host can run Dev Containers. Start Docker on this computer, or connect to an SSH, Tunnel, or WSL host that has Docker."), 'noHost');
+					? localize('createDevContainer.noHosts', "No host can run Dev Containers. Do not call this tool again until the user has fixed this: tell them to install Docker or WSL containers on this computer, or to connect to an SSH, Tunnel, or WSL host that has Docker.")
+					: localize('createDevContainer.noHostsWithoutWslc', "No host can run Dev Containers. Do not call this tool again until the user has fixed this: tell them to install Docker on this computer, or to connect to an SSH, Tunnel, or WSL host that has Docker."), 'noHost');
 		}
 		const sessionHostAddress = requested === undefined ? this.getSessionHostAddress(chatResource) : undefined;
 		const host = requested !== undefined ? hosts.find(host => host.id === requested)
@@ -351,10 +371,10 @@ export class CreateDevContainerTool implements IToolImpl {
 			throw requested !== undefined
 				? new DevContainerHandoffError(localize('createDevContainer.unknownHost', "Dev Containers cannot be created on {0} now. Available hosts: {1}", requested, available), 'hostUnavailable')
 				: new DevContainerHandoffError(appleContainerEnabled
-					? localize('createDevContainer.hostRequiredWithAppleContainer', "Neither Docker nor Apple container is available on this computer. Choose a host: {0}", available)
+					? localize('createDevContainer.hostRequiredWithAppleContainer', "Neither Docker nor Apple container is available on this computer. Hosts that can run Dev Containers: {0}. Call this tool again only with `host` set to one of their IDs, or tell the user to install Docker or Apple container on this computer.", available)
 					: wslcEnabled
-						? localize('createDevContainer.hostRequired', "Neither Docker nor WSL containers are available on this computer. Choose a host: {0}", available)
-						: localize('createDevContainer.hostRequiredWithoutWslc', "Docker is not available on this computer. Choose a host: {0}", available), 'hostRequired');
+						? localize('createDevContainer.hostRequired', "Neither Docker nor WSL containers are available on this computer. Hosts that can run Dev Containers: {0}. Call this tool again only with `host` set to one of their IDs, or tell the user to install Docker or WSL containers on this computer.", available)
+						: localize('createDevContainer.hostRequiredWithoutWslc', "Docker is not available on this computer. Hosts that can run Dev Containers: {0}. Call this tool again only with `host` set to one of their IDs, or tell the user to install Docker on this computer.", available), 'hostRequired');
 		}
 		return host;
 	}
@@ -391,8 +411,8 @@ export class CreateDevContainerTool implements IToolImpl {
 	}
 
 	/** This computer first, then the connected hosts that can run Dev Containers now, as in Remote Environments. */
-	private getHosts(): IDevContainerHost[] {
-		const addresses = this.devContainerService.environmentHosts.get();
+	private getHosts(reader?: IReader): IDevContainerHost[] {
+		const addresses = this.devContainerService.environmentHosts.read(reader);
 		const hosts: IDevContainerHost[] = [];
 		if (addresses.has(LocalDevContainerEnvironmentHost)) {
 			hosts.push({ id: LocalDevContainerEnvironmentHost, label: localize('createDevContainer.thisComputer', "This Computer"), address: LocalDevContainerEnvironmentHost });

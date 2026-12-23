@@ -44,7 +44,7 @@ import { IThemeService } from '../../../../platform/theme/common/themeService.js
 import { ViewAction, ViewPane } from '../../../browser/parts/views/viewPane.js';
 import { IViewletViewOptions } from '../../../browser/parts/views/viewsViewlet.js';
 import { IViewDescriptorService } from '../../../common/views.js';
-import { CALLSTACK_VIEW_ID, CONTEXT_CALLSTACK_FOCUSED, CONTEXT_CALLSTACK_ITEM_STOPPED, CONTEXT_CALLSTACK_ITEM_TYPE, CONTEXT_CALLSTACK_SESSION_HAS_ONE_THREAD, CONTEXT_CALLSTACK_SESSION_IS_ATTACH, CONTEXT_DEBUG_STATE, CONTEXT_FOCUSED_SESSION_IS_NO_DEBUG, CONTEXT_THREAD_HAS_MULTIPLE_STACK_FRAMES, CONTEXT_STACK_FRAME_SUPPORTS_RESTART, getStateLabel, hasMultipleStackFrames, IDebugModel, IDebugService, IDebugSession, IRawStoppedDetails, isFrameDeemphasized, IStackFrame, IThread, State } from '../common/debug.js';
+import { CALLSTACK_VIEW_ID, CONTEXT_CALLSTACK_FOCUSED, CONTEXT_CALLSTACK_ITEM_STOPPED, CONTEXT_CALLSTACK_ITEM_TYPE, CONTEXT_CALLSTACK_SESSION_CAN_DISCONNECT_SAFELY, CONTEXT_CALLSTACK_SESSION_HAS_ONE_THREAD, CONTEXT_CALLSTACK_SESSION_IN_STOP_ALL_COMPOUND, CONTEXT_CALLSTACK_SESSION_IS_ATTACH, CONTEXT_DEBUG_STATE, CONTEXT_FOCUSED_SESSION_IS_NO_DEBUG, CONTEXT_SESSION_REQUEST_IS_ATTACH, CONTEXT_THREAD_HAS_MULTIPLE_STACK_FRAMES, CONTEXT_STACK_FRAME_SUPPORTS_RESTART, getStateLabel, hasMultipleStackFrames, IDebugModel, IDebugService, IDebugSession, IRawStoppedDetails, isFrameDeemphasized, IStackFrame, IThread, State } from '../common/debug.js';
 import { StackFrame, Thread, ThreadAndSessionIds } from '../common/debugModel.js';
 import { isSessionAttach } from '../common/debugUtils.js';
 import { renderViewTree } from './baseDebugView.js';
@@ -483,6 +483,11 @@ export class CallStackView extends ViewPane {
 			} catch (e) { }
 
 			const toReveal = stackFrame || session;
+			if (stackFrame && isFrameDeemphasized(stackFrame) && !this.tree.hasNode(stackFrame)) {
+				// The data source reads this set when building children, so refresh the tree after exposing the frames.
+				thread.getCallStack().forEach(sf => this.dataSource.deemphasizedStackFramesToShow.add(sf));
+				await this.tree.updateChildren();
+			}
 			if (toReveal) {
 				updateSelectionAndReveal(toReveal);
 			}
@@ -556,6 +561,9 @@ export function getSessionContextOverlay(session: IDebugSession): [string, Conte
 	return [
 		[CONTEXT_CALLSTACK_ITEM_TYPE.key, 'session'],
 		[CONTEXT_CALLSTACK_SESSION_IS_ATTACH.key, isSessionAttach(session)],
+		[CONTEXT_SESSION_REQUEST_IS_ATTACH.key, session.configuration.request === 'attach'],
+		[CONTEXT_CALLSTACK_SESSION_IN_STOP_ALL_COMPOUND.key, !!session.compoundRoot],
+		[CONTEXT_CALLSTACK_SESSION_CAN_DISCONNECT_SAFELY.key, session.configuration.request === 'attach' || !!session.capabilities.supportTerminateDebuggee],
 		[CONTEXT_CALLSTACK_ITEM_STOPPED.key, session.state === State.Stopped],
 		[CONTEXT_CALLSTACK_SESSION_HAS_ONE_THREAD.key, threads.length === 1],
 		// The session row can target a thread only when the session has exactly one.

@@ -35,6 +35,8 @@ const FORWARDED_MARKER_B64_PATTERN = /^[A-Za-z0-9+/]+={0,2}$/;
 export interface IForwardedChatFetchError {
 	/** Mirrors the extension's `ChatFetchResponseType` string value. */
 	readonly type: string;
+	/** An authentication failure attributed to the selected model endpoint, not Copilot. */
+	readonly modelSourceStatusCode?: 401 | 403;
 	readonly reason?: string;
 	readonly requestId?: string;
 	readonly serverRequestId?: string;

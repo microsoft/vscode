@@ -62,6 +62,8 @@ export const agentHostPolicySupport: Readonly<Record<string, IAgentHostPolicySup
 	// Policy-owned allow-lists constrain native Domain permissions without enabling sandboxing.
 	// Browser controls remain unchanged; runtime-native browser policy integration is deferred.
 	ChatAgentAllowedNetworkDomains: { status: 'partial' },
+	// Native Domain rules do not share the workbench filter's local-address deny equivalence;
+	// matching that class in the Copilot runtime requires SDK support.
 	ChatAgentDeniedNetworkDomains: { status: 'partial' },
 
 	// #endregion
@@ -126,6 +128,8 @@ export const agentHostPolicySupport: Readonly<Record<string, IAgentHostPolicySup
 	// Disables all AI features in the workbench, including Agent Host sessions.
 	ChatApprovedAccountOrganizations: { status: 'enforced' },
 	ChatDefaultModel: { status: 'enforced' },
+	// Provisions the workbench's gateway list, without authorizing a host or restricting other BYOK providers.
+	ChatModelGateways: { status: 'enforced' },
 	// New Copilot sessions in both windows seed their mode and approvals from the effective value; the runtime still applies its own managed default.
 	ChatDefaultConfiguration: { status: 'enforced' },
 	ChatEditorPreferCopilotHarness: { status: 'enforced' },

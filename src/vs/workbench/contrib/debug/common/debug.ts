@@ -59,6 +59,8 @@ export const CONTEXT_EXPRESSION_SELECTED = new RawContextKey<boolean>('expressio
 export const CONTEXT_BREAKPOINT_INPUT_FOCUSED = new RawContextKey<boolean>('breakpointInputFocused', false, { type: 'boolean', description: nls.localize('breakpointInputFocused', "True when the input box has focus in the BREAKPOINTS view.") });
 export const CONTEXT_CALLSTACK_ITEM_TYPE = new RawContextKey<string>('callStackItemType', undefined, { type: 'string', description: nls.localize('callStackItemType', "Represents the item type of the focused element in the CALL STACK view. For example: 'session', 'thread', 'stackFrame'") });
 export const CONTEXT_CALLSTACK_SESSION_IS_ATTACH = new RawContextKey<boolean>('callStackSessionIsAttach', false, { type: 'boolean', description: nls.localize('callStackSessionIsAttach', "True when the session in the CALL STACK view is attach, false otherwise. Used internally for inline menus in the CALL STACK view.") });
+export const CONTEXT_CALLSTACK_SESSION_IN_STOP_ALL_COMPOUND = new RawContextKey<boolean>('callStackSessionInStopAllCompound', false, { type: 'boolean', description: nls.localize('callStackSessionInStopAllCompound', "True when the session in the CALL STACK view belongs to a compound with 'stopAll' set.") });
+export const CONTEXT_CALLSTACK_SESSION_CAN_DISCONNECT_SAFELY = new RawContextKey<boolean>('callStackSessionCanDisconnectSafely', false, { type: 'boolean', description: nls.localize('callStackSessionCanDisconnectSafely', "True when disconnecting the session in the CALL STACK view will not terminate its debuggee.") });
 export const CONTEXT_CALLSTACK_ITEM_STOPPED = new RawContextKey<boolean>('callStackItemStopped', false, { type: 'boolean', description: nls.localize('callStackItemStopped', "True when the focused item in the CALL STACK is stopped. Used internally for inline menus in the CALL STACK view.") });
 export const CONTEXT_CALLSTACK_SESSION_HAS_ONE_THREAD = new RawContextKey<boolean>('callStackSessionHasOneThread', false, { type: 'boolean', description: nls.localize('callStackSessionHasOneThread', "True when the focused session in the CALL STACK view has exactly one thread. Used internally for inline menus in the CALL STACK view.") });
 export const CONTEXT_CALLSTACK_FOCUSED = new RawContextKey<boolean>('callStackFocused', true, { type: 'boolean', description: nls.localize('callStackFocused', "True when the CALLSTACK view is focused, false otherwise.") });
@@ -72,6 +74,7 @@ export const CONTEXT_BREAKPOINT_HAS_CONDITION = new RawContextKey<boolean>('brea
 export const CONTEXT_LOADED_SCRIPTS_SUPPORTED = new RawContextKey<boolean>('loadedScriptsSupported', false, { type: 'boolean', description: nls.localize('loadedScriptsSupported', "True when the focused sessions supports the LOADED SCRIPTS view") });
 export const CONTEXT_LOADED_SCRIPTS_ITEM_TYPE = new RawContextKey<string>('loadedScriptsItemType', undefined, { type: 'string', description: nls.localize('loadedScriptsItemType', "Represents the item type of the focused element in the LOADED SCRIPTS view.") });
 export const CONTEXT_FOCUSED_SESSION_IS_ATTACH = new RawContextKey<boolean>('focusedSessionIsAttach', false, { type: 'boolean', description: nls.localize('focusedSessionIsAttach', "True when the focused session is 'attach'.") });
+export const CONTEXT_SESSION_REQUEST_IS_ATTACH = new RawContextKey<boolean>('sessionRequestIsAttach', false, { type: 'boolean', description: nls.localize('sessionRequestIsAttach', "True when the session was started with an 'attach' request.") });
 export const CONTEXT_FOCUSED_SESSION_IS_NO_DEBUG = new RawContextKey<boolean>('focusedSessionIsNoDebug', false, { type: 'boolean', description: nls.localize('focusedSessionIsNoDebug', "True when the focused session is run without debugging.") });
 export const CONTEXT_STEP_BACK_SUPPORTED = new RawContextKey<boolean>('stepBackSupported', false, { type: 'boolean', description: nls.localize('stepBackSupported', "True when the focused session supports 'stepBack' requests.") });
 export const CONTEXT_RESTART_FRAME_SUPPORTED = new RawContextKey<boolean>('restartFrameSupported', false, { type: 'boolean', description: nls.localize('restartFrameSupported', "True when the focused session supports 'restartFrame' requests.") });
@@ -84,6 +87,8 @@ export const CONTEXT_DEBUG_EXTENSION_AVAILABLE = new RawContextKey<boolean>('deb
 export const CONTEXT_DEBUG_PROTOCOL_VARIABLE_MENU_CONTEXT = new RawContextKey<string>('debugProtocolVariableMenuContext', undefined, { type: 'string', description: nls.localize('debugProtocolVariableMenuContext', "Represents the context the debug adapter sets on the focused variable in the VARIABLES view.") });
 export const CONTEXT_SET_VARIABLE_SUPPORTED = new RawContextKey<boolean>('debugSetVariableSupported', false, { type: 'boolean', description: nls.localize('debugSetVariableSupported', "True when the focused session supports 'setVariable' request.") });
 export const CONTEXT_SET_DATA_BREAKPOINT_BYTES_SUPPORTED = new RawContextKey<boolean>('debugSetDataBreakpointAddressSupported', false, { type: 'boolean', description: nls.localize('debugSetDataBreakpointAddressSupported', "True when the focused session supports 'getBreakpointInfo' request on an address.") });
+export const CONTEXT_VALUE_FORMATTING_SUPPORTED = new RawContextKey<boolean>('debugValueFormattingSupported', false, { type: 'boolean', description: nls.localize('debugValueFormattingSupported', "True when the focused session supports value formatting options.") });
+export const CONTEXT_VALUE_FORMAT_HEX = new RawContextKey<boolean>('debugValueFormatHex', false, { type: 'boolean', description: nls.localize('debugValueFormatHex', "True when debug values are requested in hexadecimal format.") });
 export const CONTEXT_SET_EXPRESSION_SUPPORTED = new RawContextKey<boolean>('debugSetExpressionSupported', false, { type: 'boolean', description: nls.localize('debugSetExpressionSupported', "True when the focused session supports 'setExpression' request.") });
 export const CONTEXT_BREAK_WHEN_VALUE_CHANGES_SUPPORTED = new RawContextKey<boolean>('breakWhenValueChangesSupported', false, { type: 'boolean', description: nls.localize('breakWhenValueChangesSupported', "True when the focused session supports to break when value changes.") });
 export const CONTEXT_BREAK_WHEN_VALUE_IS_ACCESSED_SUPPORTED = new RawContextKey<boolean>('breakWhenValueIsAccessedSupported', false, { type: 'boolean', description: nls.localize('breakWhenValueIsAccessedSupported', "True when the focused breakpoint supports to break when value is accessed.") });
@@ -143,6 +148,7 @@ export interface IRawModelUpdate {
 	sessionId: string;
 	threads: DebugProtocol.Thread[];
 	stoppedDetails?: IRawStoppedDetails;
+	stoppedThreadIds?: number[];
 }
 
 export interface IRawStoppedDetails {
@@ -212,6 +218,8 @@ export interface IDebugger {
 export interface IDebuggerMetadata {
 	label: string;
 	type: string;
+	/** Display name of the extension contributing this debugger. */
+	readonly extensionDisplayName: string;
 	strings?: { [key in DebuggerString]: string };
 	interestedInLanguage(languageId: string): boolean;
 }
@@ -457,7 +465,7 @@ export interface IDebugSession extends ITreeElement, IDisposable {
 	launchOrAttach(config: IConfig): Promise<void>;
 	restart(): Promise<void>;
 	terminate(restart?: boolean /* false */): Promise<void>;
-	disconnect(restart?: boolean /* false */, suspend?: boolean): Promise<void>;
+	disconnect(restart?: boolean /* false */, suspend?: boolean, stopCompound?: boolean /* true */): Promise<void>;
 
 	sendBreakpoints(modelUri: uri, bpts: IBreakpoint[], sourceModified: boolean): Promise<void>;
 	sendFunctionBreakpoints(fbps: IFunctionBreakpoint[]): Promise<void>;
@@ -470,7 +478,7 @@ export interface IDebugSession extends ITreeElement, IDisposable {
 	getDebugProtocolBreakpoint(breakpointId: string): DebugProtocol.Breakpoint | undefined;
 	resolveLocationReference(locationReference: number): Promise<IDebugLocationReferenced>;
 
-	stackTrace(threadId: number, startFrame: number, levels: number, token: CancellationToken): Promise<DebugProtocol.StackTraceResponse | undefined>;
+	stackTrace(threadId: number, startFrame: number, levels: number | undefined, token: CancellationToken): Promise<DebugProtocol.StackTraceResponse | undefined>;
 	exceptionInfo(threadId: number): Promise<IExceptionInfo | undefined>;
 	scopes(frameId: number, threadId: number): Promise<DebugProtocol.ScopesResponse | undefined>;
 	variables(variablesReference: number, threadId: number | undefined, filter: 'indexed' | 'named' | undefined, start: number | undefined, count: number | undefined): Promise<DebugProtocol.VariablesResponse | undefined>;
@@ -539,9 +547,9 @@ export interface IThread extends ITreeElement {
 
 
 	/**
-	 * Gets the top stack frame that is not hidden if the callstack has already been received from the debug adapter
+	 * Gets the top stack frame that is not hidden, optionally preferring a frame with an instruction pointer.
 	 */
-	getTopStackFrame(): IStackFrame | undefined;
+	getTopStackFrame(preferDisassembly?: boolean): IStackFrame | undefined;
 
 	/**
 	 * Invalidates the callstack cache
@@ -738,7 +746,11 @@ export interface IViewModel extends ITreeElement {
 	getVisualizedExpression(expression: IExpression): IExpression | string | undefined;
 	getSelectedExpression(): { expression: IExpression; settingWatch: boolean } | undefined;
 	setSelectedExpression(expression: IExpression | undefined, settingWatch: boolean): void;
-	updateViews(): void;
+	updateViews(invalidateAllScopes?: boolean): void;
+
+	/** Returns the format in which debug adapters should render values, if any. */
+	readonly valueFormat: DebugProtocol.ValueFormat | undefined;
+	toggleHexValueFormat(): void;
 
 	isMultiSessionView(): boolean;
 
@@ -752,7 +764,7 @@ export interface IViewModel extends ITreeElement {
 	 * rendered as `original` to the `replacement`.
 	 */
 	readonly onDidChangeVisualization: Event<{ original: IExpression; replacement: IExpression }>;
-	readonly onWillUpdateViews: Event<void>;
+	readonly onWillUpdateViews: Event<boolean>;
 
 	evaluateLazyExpression(expression: IExpressionContainer): void;
 }
@@ -1010,6 +1022,7 @@ export enum DebugConfigurationProviderTriggerKind {
 
 export interface IDebugConfigurationProvider {
 	readonly type: string;
+	readonly extensionId?: string;
 	readonly triggerKind: DebugConfigurationProviderTriggerKind;
 	resolveDebugConfiguration?(folderUri: uri | undefined, debugConfiguration: IConfig, token: CancellationToken): Promise<IConfig | null | undefined>;
 	resolveDebugConfigurationWithSubstitutedVariables?(folderUri: uri | undefined, debugConfiguration: IConfig, token: CancellationToken): Promise<IConfig | null | undefined>;
@@ -1039,13 +1052,13 @@ export interface IConfigurationManager {
 		type: string | undefined;
 	};
 
-	selectConfiguration(launch: ILaunch | undefined, name?: string, config?: IConfig, dynamicConfigOptions?: { type?: string }): Promise<void>;
+	selectConfiguration(launch: ILaunch | undefined, name?: string, config?: IConfig, dynamicConfigOptions?: { type?: string; extensionId?: string }): Promise<void>;
 
 	getLaunches(): ReadonlyArray<ILaunch>;
 	getLaunch(workspaceUri: uri | undefined): ILaunch | undefined;
 	getAllConfigurations(): { launch: ILaunch; name: string; presentation?: IConfigPresentation }[];
-	removeRecentDynamicConfigurations(name: string, type: string): void;
-	getRecentDynamicConfigurations(): { name: string; type: string }[];
+	removeRecentDynamicConfigurations(name: string, type: string, extensionId?: string): void;
+	getRecentDynamicConfigurations(): { name: string; type: string; extensionId?: string; extensionDisplayName?: string }[];
 
 	/**
 	 * Allows to register on change of selected debug configuration.
@@ -1058,7 +1071,7 @@ export interface IConfigurationManager {
 	readonly onDidChangeConfigurationProviders: Event<void>;
 
 	hasDebugConfigurationProvider(debugType: string, triggerKind?: DebugConfigurationProviderTriggerKind): boolean;
-	getDynamicProviders(): Promise<{ label: string; type: string; pick: () => Promise<{ launch: ILaunch; config: IConfig; label: string } | undefined> }[]>;
+	getDynamicProviders(): Promise<{ label: string; type: string; extensionId?: string; extensionDisplayName?: string; pick: () => Promise<{ launch: ILaunch; config: IConfig; label: string; extensionId?: string } | undefined> }[]>;
 	getDynamicConfigurationsByType(type: string, token?: CancellationToken): Promise<{ launch: ILaunch; config: IConfig; label: string }[]>;
 
 	registerDebugConfigurationProvider(debugConfigurationProvider: IDebugConfigurationProvider): IDisposable;
@@ -1147,8 +1160,9 @@ export interface ILaunch {
 
 	/**
 	 * Opens the launch.json file. Creates if it does not exist.
+	 * Reveals the configuration or compound with the given `name`, or the selected one if omitted.
 	 */
-	openConfigFile(options: { preserveFocus: boolean; type?: string; suppressInitialConfigs?: boolean }, token?: CancellationToken): Promise<{ editor: IEditorPane | null; created: boolean }>;
+	openConfigFile(options: { preserveFocus: boolean; type?: string; suppressInitialConfigs?: boolean; name?: string }, token?: CancellationToken): Promise<{ editor: IEditorPane | null; created: boolean }>;
 }
 
 // Debug service interfaces
@@ -1347,8 +1361,9 @@ export interface IDebugService {
 
 	/**
 	 * Stops the session. If no session is specified then all sessions are stopped.
+	 * Pass `stopCompound: false` to disconnect a session without stopping the rest of its `stopAll` compound.
 	 */
-	stopSession(session: IDebugSession | undefined, disconnect?: boolean, suspend?: boolean): Promise<void>;
+	stopSession(session: IDebugSession | undefined, disconnect?: boolean, suspend?: boolean, stopCompound?: boolean): Promise<void>;
 
 	/**
 	 * Makes unavailable all sources with the passed uri. Source will appear as grayed out in callstack view.
