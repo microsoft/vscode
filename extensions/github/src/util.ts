@@ -1,6 +1,6 @@
 /*---------------------------------------------------------------------------------------------
- *  Copyright (c) Microsoft Corporation. All rights reserved.
- *  Licensed under the MIT License. See License.txt in the project root for license information.
+-  Copyright (c) Microsoft Corporation. All rights reserved.
+-  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
 import * as vscode from 'vscode';
@@ -73,8 +73,8 @@ export function groupBy<T>(data: ReadonlyArray<T>, compare: (a: T, b: T) => numb
 
 export function getRepositoryFromUrl(url: string): { owner: string; repo: string } | undefined {
 	// SSH remotes use either `git@github.com` or, with an SSH certificate authority, `org-<id>@github.com`
-	const match = /^(?:https:\/\/|ssh:\/\/git@)github\.com\/([^/]+)\/([^/]+?)(\.git)?$/i.exec(url)
-		|| /^(?:git|org-\d+)@github\.com:([^/]+)\/([^/]+?)(\.git)?$/i.exec(url);
+	const match = /^(?:https:\/\/(?:www\.)?|git:\/\/|ssh:\/\/(?:git|org-\d+)@)github\.com\/([^/]+)\/([^/]+?)(?:\.git)?\/?$/i.exec(url)
+		|| /^(?:git|org-\d+)@github\.com:([^/]+)\/([^/]+?)(?:\.git)?\/?$/i.exec(url);
 	return match ? { owner: match[1], repo: match[2] } : undefined;
 }
 
