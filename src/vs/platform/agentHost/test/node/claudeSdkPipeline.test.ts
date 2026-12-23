@@ -273,6 +273,42 @@ async function createPipelineWithGatedShutdown(disposables: Pick<DisposableStore
 	return { ...harness, query, shutdownStarted, releaseShutdown, cancelledTurn };
 }
 
+/**
+ * A runtime whose SDK output the test emits and ends by hand. It reports
+ * `name` as its only slash command so a customization snapshot shows which
+ * runtime answered it.
+ */
+function createScriptedRuntime(disposables: Pick<DisposableStore, 'add'>, name: string) {
+	const warm = new FakeWarmQuery();
+	const query: Query = new ImmediatelyDoneQuery();
+	const messages = new AsyncIterableSource<SDKMessage>();
+	disposables.add(toDisposable(() => messages.resolve()));
+	const iterator = messages.asyncIterable[Symbol.asyncIterator]();
+	const prompts = new DeferredPromise<AsyncIterator<SDKUserMessage>>();
+	const reading = new DeferredPromise<void>();
+	const ended = new DeferredPromise<void>();
+	sinon.stub(query, 'next').callsFake(async () => {
+		reading.complete();
+		const result = await iterator.next();
+		if (result.done) {
+			ended.complete();
+		}
+		return result;
+	});
+	sinon.stub(query, 'supportedCommands').resolves([{ name, description: '', argumentHint: '' }]);
+	sinon.stub(query, 'supportedAgents').resolves([]);
+	sinon.stub(query, 'mcpServerStatus').resolves([]);
+	sinon.stub(warm, 'query').callsFake(prompt => {
+		assert.notStrictEqual(typeof prompt, 'string');
+		if (typeof prompt === 'string') {
+			throw new Error('Expected the streaming SDK prompt boundary');
+		}
+		prompts.complete(prompt[Symbol.asyncIterator]());
+		return query;
+	});
+	return { warm, messages, prompts, reading, ended };
+}
+
 function makePrompt(uuid: string, text: string = uuid): SDKUserMessage {
 	return {
 		type: 'user',
@@ -787,33 +823,7 @@ suite('ClaudeSdkPipeline', () => {
 		});
 
 		test('a rebind ignores late old results and completes the replacement from its own query', async () => {
-			const [oldRuntime, replacementRuntime] = [0, 1].map(() => {
-				const warm = new FakeWarmQuery();
-				const query: Query = new ImmediatelyDoneQuery();
-				const messages = new AsyncIterableSource<SDKMessage>();
-				disposables.add(toDisposable(() => messages.resolve()));
-				const iterator = messages.asyncIterable[Symbol.asyncIterator]();
-				const prompts = new DeferredPromise<AsyncIterator<SDKUserMessage>>();
-				const reading = new DeferredPromise<void>();
-				const ended = new DeferredPromise<void>();
-				sinon.stub(query, 'next').callsFake(async () => {
-					reading.complete();
-					const result = await iterator.next();
-					if (result.done) {
-						ended.complete();
-					}
-					return result;
-				});
-				sinon.stub(warm, 'query').callsFake(prompt => {
-					assert.notStrictEqual(typeof prompt, 'string');
-					if (typeof prompt === 'string') {
-						throw new Error('Expected the streaming SDK prompt boundary');
-					}
-					prompts.complete(prompt[Symbol.asyncIterator]());
-					return query;
-				});
-				return { warm, messages, prompts, reading, ended };
-			});
+			const [oldRuntime, replacementRuntime] = ['old', 'replacement'].map(name => createScriptedRuntime(disposables, name));
 			const { pipeline } = createPipeline(disposables, oldRuntime.warm);
 			const first = pipeline.send(makePrompt('first'), 'turn-first');
 			const firstPrompt = await (await oldRuntime.prompts.p).next();
@@ -847,6 +857,218 @@ suite('ClaudeSdkPipeline', () => {
 				responses: [{ turnId: 'turn-replacement', content: 'replacement response' }],
 				completed: ['turn-replacement'],
 			});
+		});
+
+		test('a recovery requested during a restart waits for it and uses its runtime', async () => {
+			const [oldRuntime, replacement, extra] = ['old', 'replacement', 'extra'].map(name => createScriptedRuntime(disposables, name));
+			const { pipeline } = createPipeline(disposables, oldRuntime.warm);
+			const first = pipeline.send(makePrompt('first'), 'turn-first');
+			await (await oldRuntime.prompts.p).next();
+			oldRuntime.messages.emitOne(makeResultSuccess('sess-1'));
+			await first;
+
+			const signals: AgentSignal[] = [];
+			disposables.add(pipeline.onDidProduceSignal(signal => signals.push(signal)));
+			const rebuilds = [replacement, extra];
+			const reasons: Array<'restart' | 'recover'> = [];
+			const enteredRestart = new DeferredPromise<void>();
+			const releaseRestart = new DeferredPromise<void>();
+			pipeline.attachRematerializer({
+				async rematerialize(reason) {
+					const runtime = rebuilds[reasons.length];
+					reasons.push(reason);
+					enteredRestart.complete();
+					await releaseRestart.p;
+					return { warm: runtime.warm, abortController: new AbortController(), launch: testLaunch };
+				},
+				acceptLaunch() { },
+			});
+			const restart = pipeline.rebindForRestart();
+			await enteredRestart.p;
+			// The old stream ends while it is still current, so the consumer marks the query for recovery.
+			oldRuntime.messages.resolve();
+			await oldRuntime.ended.p;
+			await flushMicrotasks();
+			const snapshot = pipeline.snapshotResolvedCustomizations();
+			releaseRestart.complete();
+			await restart;
+			const { commands } = await snapshot;
+
+			const after = pipeline.send(makePrompt('after'), 'turn-after');
+			// A second rebuild would have bound this runtime; ending it fails the turn instead of hanging.
+			extra.messages.resolve();
+			const afterPrompt = await (await replacement.prompts.p).next();
+			replacement.messages.emitMany(makeTextResponseMessages('sess-1', 'after response'));
+			await after;
+			replacement.messages.resolve();
+			await replacement.ended.p;
+			assert.deepStrictEqual({
+				reasons,
+				snapshot: commands.map(command => command.name),
+				bound: rebuilds.map(runtime => runtime.prompts.isSettled),
+				prompt: afterPrompt.value?.message.content,
+				completed: signals.flatMap(signal => signal.kind === 'action' && signal.action.type === ActionType.ChatTurnComplete ? [signal.action.turnId] : []),
+			}, {
+				reasons: ['restart'],
+				snapshot: ['replacement'],
+				bound: [true, false],
+				prompt: 'after',
+				completed: ['turn-after'],
+			});
+		});
+
+		test('a restart requested while another restart is rebuilding runs after it', async () => {
+			const { pipeline } = createPipeline(disposables);
+			const rebuilds = [new FakeWarmQuery(), new FakeWarmQuery()];
+			let started = 0;
+			const enteredFirst = new DeferredPromise<void>();
+			const releaseFirst = new DeferredPromise<void>();
+			const accepted = sinon.spy();
+			pipeline.attachRematerializer({
+				async rematerialize() {
+					const warm = rebuilds[started++];
+					enteredFirst.complete();
+					await releaseFirst.p;
+					return { warm, abortController: new AbortController(), launch: testLaunch };
+				},
+				acceptLaunch: accepted,
+			});
+			const first = pipeline.rebindForRestart();
+			await enteredFirst.p;
+			const second = pipeline.rebindForRestart();
+			await flushMicrotasks();
+			const startedWhileFirstHeld = started;
+			releaseFirst.complete();
+			await Promise.all([first, second]);
+			assert.deepStrictEqual({
+				startedWhileFirstHeld,
+				started,
+				accepted: accepted.callCount,
+				binds: rebuilds.map(warm => warm.queryCallCount),
+				disposals: rebuilds.map(warm => warm.asyncDisposeCount),
+			}, {
+				startedWhileFirstHeld: 1,
+				started: 2,
+				accepted: 2,
+				binds: [1, 1],
+				disposals: [1, 0],
+			});
+		});
+
+		test('abort while a restart waits behind a rebuild cancels both, and a send after the abort recovers', async () => {
+			const { pipeline } = createPipeline(disposables);
+			const held = { warm: new FakeWarmQuery(), controller: new AbortController() };
+			const recovered = createScriptedRuntime(disposables, 'recovered');
+			const reasons: Array<'restart' | 'recover'> = [];
+			const enteredFirst = new DeferredPromise<void>();
+			const releaseFirst = new DeferredPromise<void>();
+			const accepted = sinon.spy();
+			pipeline.attachRematerializer({
+				async rematerialize(reason) {
+					reasons.push(reason);
+					if (reasons.length > 1) {
+						return { warm: recovered.warm, abortController: new AbortController(), launch: testLaunch };
+					}
+					enteredFirst.complete();
+					await releaseFirst.p;
+					return { warm: held.warm, abortController: held.controller, launch: testLaunch };
+				},
+				acceptLaunch: accepted,
+			});
+			const first = assert.rejects(pipeline.rebindForRestart(), isCancellationError);
+			await enteredFirst.p;
+			const second = assert.rejects(pipeline.rebindForRestart(), isCancellationError);
+			await pipeline.abort();
+			releaseFirst.complete();
+			await Promise.all([first, second]);
+			const afterAbort = {
+				reasons: reasons.slice(),
+				accepted: accepted.callCount,
+				heldAborted: held.controller.signal.aborted,
+				heldDisposals: held.warm.asyncDisposeCount,
+				heldBinds: held.warm.queryCallCount,
+			};
+
+			const signals: AgentSignal[] = [];
+			disposables.add(pipeline.onDidProduceSignal(signal => signals.push(signal)));
+			const later = pipeline.send(makePrompt('later'), 'turn-later');
+			const laterPrompt = await (await recovered.prompts.p).next();
+			recovered.messages.emitMany(makeTextResponseMessages('sess-1', 'later response'));
+			await later;
+			recovered.messages.resolve();
+			await recovered.ended.p;
+			assert.deepStrictEqual({
+				afterAbort,
+				reasons,
+				accepted: accepted.callCount,
+				prompt: laterPrompt.value?.message.content,
+				completed: signals.flatMap(signal => signal.kind === 'action' && signal.action.type === ActionType.ChatTurnComplete ? [signal.action.turnId] : []),
+			}, {
+				afterAbort: { reasons: ['restart'], accepted: 0, heldAborted: true, heldDisposals: 1, heldBinds: 0 },
+				reasons: ['restart', 'recover'],
+				accepted: 1,
+				prompt: 'later',
+				completed: ['turn-later'],
+			});
+		});
+
+		test('recoveries waiting behind an aborted restart are cancelled and start nothing', async () => {
+			const { pipeline } = createPipeline(disposables);
+			const held = { warm: new FakeWarmQuery(), controller: new AbortController() };
+			let started = 0;
+			const enteredRestart = new DeferredPromise<void>();
+			const releaseRestart = new DeferredPromise<void>();
+			pipeline.attachRematerializer({
+				async rematerialize() {
+					started++;
+					enteredRestart.complete();
+					await releaseRestart.p;
+					return { warm: held.warm, abortController: held.controller, launch: testLaunch };
+				},
+				acceptLaunch() { },
+			});
+			const restart = assert.rejects(pipeline.rebindForRestart(), isCancellationError);
+			await enteredRestart.p;
+			const snapshot = assert.rejects(pipeline.snapshotResolvedCustomizations(), isCancellationError);
+			const send = assert.rejects(pipeline.send(makePrompt('waiting'), 'turn-waiting'), isCancellationError);
+			await pipeline.abort();
+			releaseRestart.complete();
+			await Promise.all([restart, snapshot, send]);
+			assert.deepStrictEqual({
+				started,
+				heldAborted: held.controller.signal.aborted,
+				heldDisposals: held.warm.asyncDisposeCount,
+				heldBinds: held.warm.queryCallCount,
+			}, { started: 1, heldAborted: true, heldDisposals: 1, heldBinds: 0 });
+		});
+
+		test('dispose while a restart waits behind a rebuild cancels both without starting another', async () => {
+			const { pipeline } = createPipeline(disposables);
+			const rebuilt = { warm: new FakeWarmQuery(), controller: new AbortController() };
+			let started = 0;
+			const enteredFirst = new DeferredPromise<void>();
+			const releaseFirst = new DeferredPromise<void>();
+			pipeline.attachRematerializer({
+				async rematerialize() {
+					started++;
+					enteredFirst.complete();
+					await releaseFirst.p;
+					return { warm: rebuilt.warm, abortController: rebuilt.controller, launch: testLaunch };
+				},
+				acceptLaunch() { },
+			});
+			const first = assert.rejects(pipeline.rebindForRestart(), isCancellationError);
+			await enteredFirst.p;
+			const second = assert.rejects(pipeline.rebindForRestart(), isCancellationError);
+			pipeline.dispose();
+			releaseFirst.complete();
+			await Promise.all([first, second]);
+			assert.deepStrictEqual({
+				started,
+				aborted: rebuilt.controller.signal.aborted,
+				disposals: rebuilt.warm.asyncDisposeCount,
+				binds: rebuilt.warm.queryCallCount,
+			}, { started: 1, aborted: true, disposals: 1, binds: 0 });
 		});
 
 		test('restart invokes the rebuild command with its owning receiver', async () => {

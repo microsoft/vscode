@@ -16,7 +16,7 @@ import { AgentSignal, type IAgentChatOwnerRef } from '../../common/agent.js';
 import type { IAgentHostClientTelemetryContext } from '../../common/agentHostTelemetry.js';
 import { ISessionDatabase } from '../../common/sessionDataService.js';
 import { ActionType } from '../../common/state/sessionActions.js';
-import { DeferredPromise } from '../../../../base/common/async.js';
+import { DeferredPromise, Queue } from '../../../../base/common/async.js';
 import { ClaudePromptQueue, IPendingSdkMessage } from './claudePromptQueue.js';
 import type { ClaudeTransport } from './claudeProxyService.js';
 import { ClaudeSdkMessageRouter } from './claudeSdkMessageRouter.js';
@@ -178,9 +178,7 @@ export class ClaudeSdkPipeline extends Disposable {
 	 * operate on a disposed stream. Then lazily bind if nothing is bound yet.
 	 */
 	private async _ensureQueryBound(): Promise<Query> {
-		if (this._needsRebind) {
-			await this._rebindQuery('recover');
-		}
+		await this._recoverIfNeeded();
 		if (!this._query) {
 			this._bindWarmQuery();
 			await this._replayCurrentConfig();
@@ -239,6 +237,15 @@ export class ClaudeSdkPipeline extends Disposable {
 
 	/** Set when the consumer loop ends in error (cancellation OR crash). Read by {@link send} to trigger rebind. */
 	private _needsRebind = false;
+
+	/**
+	 * Runs {@link _rebindQuery} calls one at a time so two rebuilds never
+	 * replace each other's runtime. An idle queue starts a task synchronously,
+	 * so a lone rebind installs its placeholder before its caller returns.
+	 * Not disposed with the pipeline: queued rebinds must still run and
+	 * observe disposal rather than leave their callers waiting.
+	 */
+	private readonly _rebinds = new Queue<void>();
 
 	/** Tracks whether the consumer loop is currently draining {@link _query}. */
 	private _consumerLoopRunning = false;
@@ -358,7 +365,43 @@ export class ClaudeSdkPipeline extends Disposable {
 	 * every collaborator.
 	 */
 	rebindForRestart(): Promise<void> {
-		return this._rebindQuery('restart');
+		return this._queueRebind(() => this._rebindQuery('restart'));
+	}
+
+	/**
+	 * Waits for the rebinds queued before it, then rebuilds only if the query
+	 * is still marked dead. The old stream ends while a rebind is in flight,
+	 * so deciding before waiting would start a second rebuild.
+	 */
+	private _recoverIfNeeded(): Promise<void> {
+		return this._queueRebind(async () => {
+			if (this._needsRebind) {
+				await this._rebindQuery('recover');
+			}
+		});
+	}
+
+	/**
+	 * Queues `task` behind the rebinds in flight. A request that is waiting
+	 * when the pipeline is aborted or disposed is cancelled with it and starts
+	 * nothing; a request made after the abort runs and recovers. Aborts only
+	 * target the current controller, which only earlier queued rebinds replace,
+	 * so a cancelling controller installed since the request was made means it
+	 * was cancelled while it waited.
+	 */
+	private _queueRebind(task: () => Promise<void>): Promise<void> {
+		const requested = this._abortController.signal;
+		if (this._isCancelling(requested)) {
+			return this._rebinds.queue(task);
+		}
+		return this._rebinds.queue(() => this._isCancelling(requested) || this._isCancelling(this._abortController.signal)
+			? Promise.reject(new CancellationError())
+			: task());
+	}
+
+	/** Whether `signal` is aborted, or an {@link abort} waiting for its interrupt is about to abort it. */
+	private _isCancelling(signal: AbortSignal): boolean {
+		return signal.aborted || this._abortOperation?.controller.signal === signal;
 	}
 
 	/** Attach the session's rebuild command for restart / crash recovery. */
@@ -452,8 +495,8 @@ export class ClaudeSdkPipeline extends Disposable {
 	 * the attached rematerializer before queueing.
 	 */
 	async send(prompt: SDKUserMessage, turnId: string, clientContext?: IAgentHostClientTelemetryContext): Promise<void> {
-		if (this._needsRebind) {
-			await this._rebindQuery('recover');
+		if (this._needsRebind || this._rebinds.size > 0) {
+			await this._recoverIfNeeded();
 		}
 		if (this._abortController.signal.aborted) {
 			throw new CancellationError();
