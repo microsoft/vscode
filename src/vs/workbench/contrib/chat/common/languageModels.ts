@@ -337,6 +337,8 @@ export interface ILanguageModelChatMetadata {
 	readonly modelRouterRoutes?: readonly IAgentModelRouterRoute[];
 	/** Whether a chat on a model router can move to another route after its first message (`auto`) or keeps that route (`first-turn`). Absent when there is nothing to switch between. */
 	readonly modelRouterSwitching?: ModelRouterSwitching;
+	/** The name of the icon the user gave a model router. Absent when it has none. */
+	readonly modelRouterIcon?: string;
 	/**
 	 * For an agent-host copy of an extension-provided BYOK model, the identifier the
 	 * original model is registered under in the renderer's LM service

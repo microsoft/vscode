@@ -96,6 +96,10 @@ export class AgentsWindowExtensionPageWorkbenchService implements IExtensionsWor
 		return installed;
 	}
 
+	promptInstallFailure(extension: IExtension, options: InstallExtensionOptions, error: Error): Promise<void> {
+		return this.delegate.promptInstallFailure(extension, options, error);
+	}
+
 	async uninstall(extension: IExtension): Promise<void> {
 		if (!await this.host.uninstall(extension, () => this.delegate.uninstall(extension))) {
 			// Like when users cancel uninstalling an extension from all profiles, which the Uninstall action ignores.

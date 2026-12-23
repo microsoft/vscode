@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import * as sinon from 'sinon';
 import { addDisposableListener } from '../../../../browser/dom.js';
 import { IContextViewProvider } from '../../../../browser/ui/contextview/contextview.js';
 import { IIdentityProvider, IListVirtualDelegate } from '../../../../browser/ui/list/list.js';
@@ -171,6 +172,23 @@ suite('ObjectTree', function () {
 				expandedSubtree: 3,
 				collapsedRoot: 3,
 				collapsedSubtree: 1,
+			});
+		});
+
+		test('Alt+Left preserves expanded descendants when recursive collapse is enabled', () => {
+			tree.updateOptions({ collapseRecursive: true });
+			tree.setChildren(null, [{ element: 1, children: [{ element: 2, children: [{ element: 3 }] }] }]);
+			tree.setFocus([1]);
+
+			dispatchKeydown(tree.getHTMLElement(), 'ArrowLeft', 'ArrowLeft', 37, true);
+			const collapsed = tree.getListRenderCount(null);
+			tree.expand(1);
+			const reopened = tree.getListRenderCount(null);
+			dispatchKeydown(tree.getHTMLElement(), 'ArrowLeft', 'ArrowLeft', 37);
+			tree.expand(1);
+
+			assert.deepStrictEqual({ collapsed, reopened, reopenedWithoutAlt: tree.getListRenderCount(null) }, {
+				collapsed: 1, reopened: 3, reopenedWithoutAlt: 2,
 			});
 		});
 
@@ -1062,6 +1080,56 @@ suite('ObjectTree', function () {
 			},
 		});
 	});
+
+	test('reads a virtualized user selection', function () {
+		const container = document.body.appendChild(document.createElement('div'));
+		const delegate: IListVirtualDelegate<number> = {
+			getHeight: () => 20,
+			getTemplateId: () => 'default'
+		};
+		const renderer: ITreeRenderer<number, void, HTMLElement> = {
+			templateId: 'default',
+			renderTemplate: container => {
+				container.style.userSelect = 'text';
+				container.style.setProperty('-webkit-user-select', 'text');
+				return container;
+			},
+			renderElement: (node, _index, templateData) => { templateData.textContent = String(node.element); },
+			disposeTemplate: () => { }
+		};
+		const tree = new ObjectTree<number>('test', container, delegate, [renderer], { userSelection: true });
+		const selection = document.getSelection()!;
+		const row = (index: number) => container.querySelector<HTMLElement>(`.monaco-list-row[data-index="${index}"]`)!;
+		const contents = (index: number) => row(index).querySelector<HTMLElement>('.monaco-tl-contents')!;
+		const text = (index: number) => {
+			let node: Node = contents(index);
+			while (node.firstChild) {
+				node = node.firstChild;
+			}
+			return node;
+		};
+
+		try {
+			tree.layout(60);
+			tree.setChildren(null, Array.from({ length: 1000 }, (_, element) => ({ element })));
+			row(0).dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+			selection.setBaseAndExtent(text(0), 0, text(0), text(0).textContent!.length);
+			document.dispatchEvent(new globalThis.Event('selectionchange'));
+
+			tree.scrollTop = 900 * 20;
+			selection.extend(text(900), text(900).textContent!.length);
+			document.dispatchEvent(new globalThis.Event('selectionchange'));
+			document.dispatchEvent(new MouseEvent('mouseup'));
+			tree.scrollTop = 500 * 20;
+
+			assert.strictEqual(tree.getUserSelectionText().replace(/\s/g, ''), Array.from({ length: 901 }, (_, index) => String(index)).join(''));
+		} finally {
+			selection.removeAllRanges();
+			document.dispatchEvent(new globalThis.Event('selectionchange'));
+			tree.dispose();
+			container.remove();
+		}
+	});
 });
 
 suite('CompressibleObjectTree', function () {
@@ -1119,6 +1187,26 @@ suite('CompressibleObjectTree', function () {
 		]);
 
 		assert.deepStrictEqual(getRowsTextContent(container), ['0', '10', '11', '12', '1', '2']);
+	});
+
+	test('reads the children of a compressed folder once when preserving selection across a refresh', () => {
+		const tree = ds.add(new CompressibleObjectTree<number>('test', document.createElement('div'), new Delegate(), [new Renderer()], {
+			identityProvider: { getId: String }
+		}));
+		tree.layout(200);
+		const files = Array.from({ length: 100 }, (_, i) => ({ element: i + 2 }));
+		const folders = [{ element: 0, children: [{ element: 1, children: files }] }];
+		tree.setChildren(null, folders);
+		const selected = files.at(-1)!.element;
+		tree.setSelection([selected]);
+
+		const reads = sinon.spy(tree.getNode(1), 'children', ['get']).get;
+		try {
+			tree.setChildren(null, folders);
+			assert.deepStrictEqual({ selection: tree.getSelection(), reads: reads.callCount }, { selection: [selected], reads: 1 });
+		} finally {
+			reads.restore();
+		}
 	});
 
 	test('drops sticky nodes that do not fit in a short tree', function () {

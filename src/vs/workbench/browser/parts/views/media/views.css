@@ -361,7 +361,7 @@
 }
 
 .panel > .title .monaco-action-bar .action-item.viewpane-filter-container:has(.monaco-inputbox .input:focus, .viewpane-filter-controls :focus) {
-	max-width: 400px;
+	max-width: 550px; /* Allow for the 150px reserved for the filter badge and controls. */
 }
 
 .pane-body .viewpane-filter-container:not(:empty) {

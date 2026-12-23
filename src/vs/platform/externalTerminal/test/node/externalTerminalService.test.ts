@@ -5,6 +5,12 @@
 
 import { deepStrictEqual, strictEqual } from 'assert';
 import type * as cp from 'child_process';
+import { promises as fs } from 'fs';
+import { tmpdir } from 'os';
+import { restore, stub } from 'sinon';
+import { join } from '../../../../base/common/path.js';
+import { isLinux } from '../../../../base/common/platform.js';
+import { upcastPartial } from '../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import { DEFAULT_TERMINAL_OSX, IExternalTerminalConfiguration } from '../../common/externalTerminal.js';
 import { LinuxExternalTerminalService, MacExternalTerminalService, WindowsExternalTerminalService } from '../../node/externalTerminalService.js';
@@ -22,6 +28,7 @@ const mockConfig = Object.freeze<IExternalTerminalConfiguration>({
 
 suite('ExternalTerminalService', () => {
 	ensureNoDisposablesAreLeakedInTestSuite();
+	teardown(() => restore());
 
 	test(`WinTerminalService - uses terminal from configuration`, done => {
 		const testShell = 'cmd';
@@ -240,6 +247,46 @@ suite('ExternalTerminalService', () => {
 			{ linuxExec: 'ghostty' },
 			testCwd
 		);
+	});
+
+	async function getLinuxTerminalLaunch(linuxExec: string, cwd?: string) {
+		const on = stub();
+		on.withArgs('exit').callsArg(1);
+		const spawn = stub().returns({ on });
+		await new LinuxExternalTerminalService().spawnTerminal(upcastPartial<typeof cp>({ spawn }), { linuxExec }, cwd);
+		return spawn.firstCall.args.slice(0, 2);
+	}
+
+	test('LinuxTerminalService - Ptyxis opens a new window with the requested directory', async () => {
+		const cwd = '/tmp/project with spaces';
+		deepStrictEqual([
+			await getLinuxTerminalLaunch('/usr/bin/ptyxis', cwd),
+			await getLinuxTerminalLaunch('ptyxis')
+		], [
+			['/usr/bin/ptyxis', ['--new-window', `--working-directory=${cwd}`]],
+			['ptyxis', ['--new-window']]
+		]);
+	});
+
+	(isLinux ? test : test.skip)('LinuxTerminalService - x-terminal-emulator only receives Ptyxis arguments when linked to Ptyxis', async () => {
+		const dir = await fs.mkdtemp(join(tmpdir(), 'vscode-terminal-'));
+		try {
+			const linuxExec = join(dir, 'x-terminal-emulator');
+			const launches = [];
+			for (const terminal of ['ptyxis', 'xterm']) {
+				await fs.writeFile(join(dir, terminal), '');
+				await fs.symlink(terminal, linuxExec);
+				launches.push(await getLinuxTerminalLaunch(linuxExec, dir));
+				await fs.unlink(linuxExec);
+			}
+
+			deepStrictEqual(launches, [
+				[linuxExec, ['--new-window', `--working-directory=${dir}`]],
+				[linuxExec, []]
+			]);
+		} finally {
+			await fs.rm(dir, { recursive: true, force: true });
+		}
 	});
 
 	test(`LinuxTerminalService - uses default terminal when configuration.terminal.external.linuxExec is undefined`, done => {

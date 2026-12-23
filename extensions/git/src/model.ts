@@ -45,7 +45,11 @@ class RepositoryPick implements QuickPickItem {
 		}
 	}
 
-	constructor(public readonly repository: Repository, public readonly index: number) { }
+	readonly workspaceFolderIndex: number;
+
+	constructor(public readonly repository: Repository) {
+		this.workspaceFolderIndex = workspace.getWorkspaceFolder(Uri.file(repository.root))?.index ?? Number.MAX_SAFE_INTEGER;
+	}
 }
 
 export interface ModelChangeEvent {
@@ -1049,7 +1053,9 @@ export class Model implements IRepositoryResolver, IBranchProtectionProviderRegi
 		}
 
 		const active = window.activeTextEditor;
-		const picks = repositories.map((e, index) => new RepositoryPick(e.repository, index));
+		const picks = repositories
+			.map(r => new RepositoryPick(r.repository))
+			.sort((a, b) => a.workspaceFolderIndex - b.workspaceFolderIndex);
 		const repository = active && this.getRepository(active.document.fileName);
 		const index = picks.findIndex(pick => pick.repository === repository);
 

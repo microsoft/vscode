@@ -1857,8 +1857,8 @@ export default defineThemedFixtureGroup({ path: 'sessions/chat/newWidget/' }, {
 			const model = context.container.querySelector<HTMLElement>('.model-picker-config');
 			const voice = context.container.querySelector<HTMLElement>('.chat-voice-input-mode');
 			assert(!!model && !!voice && model.checkVisibility() && voice.checkVisibility());
-			assert(voice.getBoundingClientRect().left - model.getBoundingClientRect().right === 8,
-				'The model configuration and voice control must be separated by the same 8px as a running session.');
+			assert(voice.getBoundingClientRect().left - model.getBoundingClientRect().right === 4,
+				'The model configuration and voice control must be separated by the same 4px as a running session.');
 		},
 	}),
 	NewSessionPromptPickersNarrow: defineComponentFixture({

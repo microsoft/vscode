@@ -12,7 +12,7 @@ path = "src/lib.rs"
 name = "code"
 
 [dependencies]
-futures = "0.3.28"
+futures = { version = "0.3.28", default-features = false, features = ["std"] }
 clap = { version = "4.3.0", features = ["derive", "env"] }
 reqwest = { version = "0.13", default-features = false, features = ["json", "stream", "native-tls"] }
 tokio = { version = "1.52", features = ["fs", "io-util", "io-std", "macros", "net", "process", "rt", "rt-multi-thread", "signal", "sync", "time"] }
@@ -31,7 +31,7 @@ serde_bytes = "0.11.9"
 jiff = { version = "0.2", default-features = false, features = ["std", "serde"] }
 http = "1"
 gethostname = "0.4.3"
-tunnels = { git = "https://github.com/microsoft/dev-tunnels", rev = "b73b0eb774b86a5b519c300f2f41c9072a66f663", default-features = false, features = ["connections"] }
+tunnels = { git = "https://github.com/microsoft/dev-tunnels", rev = "3e1f421f9216da6aaafea1e58d4b174ac090087e", default-features = false, features = ["connections"] }
 keyring = { version = "2.0.3", default-features = false, features = ["linux-secret-service-rt-tokio-crypto-openssl", "platform-windows", "platform-macos", "linux-keyutils"] }
 dialoguer = { version = "0.10.4", default-features = false }
 hyper = { version = "1", features = ["server", "http1", "client"] }
@@ -67,7 +67,6 @@ regex = { version = "1.8.3", default-features = false, features = ["std", "unico
 libc = "0.2.144"
 
 [target.'cfg(windows)'.dependencies]
-pin-project = "1.1.0"
 shell-escape = "0.1.5"
 winreg = "0.56"
 winapi = "0.3.9"
@@ -78,11 +77,6 @@ core-foundation = "0.9.3"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 zbus = { version = "3.13.1", default-features = false, features = ["tokio"] }
-
-[patch.crates-io]
-russh = { git = "https://github.com/microsoft/vscode-russh", branch = "main" }
-russh-cryptovec = { git = "https://github.com/microsoft/vscode-russh", branch = "main" }
-russh-keys = { git = "https://github.com/microsoft/vscode-russh", branch = "main" }
 
 [profile.release]
 opt-level = "z"

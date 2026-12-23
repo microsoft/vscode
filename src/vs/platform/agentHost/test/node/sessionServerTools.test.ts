@@ -4,10 +4,14 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import { mkdir, mkdtemp, rm, writeFile } from 'fs/promises';
+import { tmpdir } from 'os';
 import { AgentHostAuthenticationScope } from '../../node/agentHostAuthenticationScope.js';
 import { DeferredPromise } from '../../../../base/common/async.js';
 import { Emitter, Event } from '../../../../base/common/event.js';
 import { DisposableStore } from '../../../../base/common/lifecycle.js';
+import { Schemas } from '../../../../base/common/network.js';
+import { join } from '../../../../base/common/path.js';
 import { isWindows } from '../../../../base/common/platform.js';
 import { hasKey } from '../../../../base/common/types.js';
 import { URI } from '../../../../base/common/uri.js';
@@ -1119,6 +1123,49 @@ suite('SessionServerTools', () => {
 			});
 		}
 	}
+
+	suite('create_session saved workspaces', () => {
+		const args = { relationship: 'independent', worktree: false, prompt: 'do it', title: 'Task' };
+		let root: URI;
+		let file: URI;
+
+		setup(async () => {
+			root = URI.file(await mkdtemp(join(tmpdir(), 'session-server-tools-')));
+			file = URI.joinPath(root, 'saved workspace.code-workspace');
+			await writeFile(file.fsPath, JSON.stringify({ folders: [{ path: 'alpha' }, { path: 'beta' }] }));
+		});
+
+		teardown(async () => {
+			await rm(root.fsPath, { recursive: true, force: true });
+		});
+
+		for (const form of ['absolute path', 'file URI']) {
+			test(`rejects a saved workspace ${form} before Git or session creation`, async () => {
+				const operations: string[] = [];
+				const accessor = createAccessor({
+					getWorktreeRoots: async () => { operations.push('git'); return []; },
+					onCreate: () => operations.push('create'),
+				});
+
+				const workspace = form === 'absolute path' ? file.fsPath : file.toString();
+				await assert.rejects(applyCreateSessionTool(accessor, { ...args, workspace }), /Invalid create_session input: .*\.code-workspace.*folder/);
+				assert.deepStrictEqual(operations, []);
+			});
+		}
+
+		test('preserves folders and non-file URIs ending in .code-workspace', async () => {
+			const folder = URI.joinPath(root, 'folder.code-workspace');
+			await mkdir(folder.fsPath);
+			const remote = file.with({ scheme: Schemas.vscodeRemote, authority: 'ssh-remote+example' });
+			const created: (string[] | undefined)[] = [];
+			const accessor = createAccessor({ onCreate: config => created.push(config.workingDirectories?.map(dir => dir.toString())) });
+
+			for (const target of [folder, remote]) {
+				await applyCreateSessionTool(accessor, { ...args, workspace: target.toString() });
+			}
+			assert.deepStrictEqual(created, [[folder.toString()], [remote.toString()]]);
+		});
+	});
 
 	test('create_session with worktree=false preserves nested and additional workspace folders', async () => {
 		const project = URI.file('/repo');

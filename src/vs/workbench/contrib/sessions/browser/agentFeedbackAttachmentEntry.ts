@@ -9,7 +9,7 @@ import { Schemas } from '../../../../base/common/network.js';
 import { URI } from '../../../../base/common/uri.js';
 import { localize } from '../../../../nls.js';
 import { authorForFeedbackKind } from '../../../../platform/agentHost/common/meta/agentFeedbackAnnotations.js';
-import { IAgentFeedbackVariableEntry } from '../../chat/common/attachments/chatVariableEntries.js';
+import { formatAgentFeedbackPrompt, IAgentFeedbackVariableEntry } from '../../chat/common/attachments/chatVariableEntries.js';
 import { IAgentFeedback } from './agentFeedbackModel.js';
 
 /**
@@ -39,18 +39,22 @@ export function createAgentFeedbackVariableEntry(sessionResource: URI, feedbackI
 		icon: Codicon.comment,
 		sessionResource,
 		annotationsResource,
-		feedbackItems: feedbackItems.map(f => ({
-			id: f.id,
-			text: f.text,
-			resourceUri: f.resourceUri,
-			range: f.range,
-			codeSelection: f.codeSelection,
-			diffHunks: f.diffHunks,
-			sourcePRReviewCommentId: f.sourcePRReviewCommentId,
-			sourcePullRequest: f.sourcePullRequest,
-			replies: f.replies?.map(reply => reply.text),
-		})),
+		feedbackItems: feedbackItems.map(toFeedbackItem),
 		value: buildAgentFeedbackValue(feedbackItems),
+	};
+}
+
+function toFeedbackItem(item: IAgentFeedback): IAgentFeedbackVariableEntry['feedbackItems'][number] {
+	return {
+		id: item.id,
+		text: item.text,
+		resourceUri: item.resourceUri,
+		range: item.range,
+		codeSelection: item.codeSelection,
+		diffHunks: item.diffHunks,
+		sourcePRReviewCommentId: item.sourcePRReviewCommentId,
+		sourcePullRequest: item.sourcePullRequest,
+		replies: item.replies?.map(reply => reply.text),
 	};
 }
 
@@ -95,31 +99,9 @@ export function buildAgentFeedbackValue(feedbackItems: readonly IAgentFeedback[]
 
 /** Appends draft feedback comments to a new-session prompt. */
 export function buildNewSessionPrompt(prompt: string, feedbackItems: readonly IAgentFeedback[], workspaceRoots: readonly URI[]): string {
-	const parts: string[] = [];
-	const trimmedPrompt = prompt.trim();
-	if (trimmedPrompt) {
-		parts.push(trimmedPrompt);
-	}
-
-	const useCommentBullets = !!trimmedPrompt || feedbackItems.length !== 1;
-	for (const item of feedbackItems) {
-		const location = formatFeedbackLocation(item, workspaceRoots);
-		parts.push(formatPromptLine(`${item.text} (${location})`, useCommentBullets ? '- ' : '', useCommentBullets ? '  ' : ''));
-		for (const reply of item.replies ?? []) {
-			parts.push(formatPromptLine(`reply: ${reply.text}`, '  - ', '    '));
-		}
-	}
-
-	return parts.join('\n');
-}
-
-function formatFeedbackLocation(item: IAgentFeedback, workspaceRoots: readonly URI[]): string {
-	const containingRoot = workspaceRoots.find(root => isEqualOrParent(item.resourceUri, root));
-	const workspaceRelativePath = containingRoot && relativePath(containingRoot, item.resourceUri);
-	const resourcePath = workspaceRelativePath || (item.resourceUri.scheme === Schemas.file ? item.resourceUri.fsPath.replaceAll('\\', '/') : item.resourceUri.path);
-	return `${resourcePath}:${item.range.startLineNumber}:${item.range.startColumn}-${item.range.endLineNumber}:${item.range.endColumn}`;
-}
-
-function formatPromptLine(text: string, prefix: string, continuationPrefix: string): string {
-	return prefix + text.replace(/\r?\n/g, `\n${continuationPrefix}`);
+	return formatAgentFeedbackPrompt(prompt.trim(), feedbackItems.map(toFeedbackItem), resource => {
+		const containingRoot = workspaceRoots.find(root => isEqualOrParent(resource, root));
+		const workspaceRelativePath = containingRoot && relativePath(containingRoot, resource);
+		return workspaceRelativePath || (resource.scheme === Schemas.file ? resource.fsPath.replaceAll('\\', '/') : resource.path);
+	});
 }

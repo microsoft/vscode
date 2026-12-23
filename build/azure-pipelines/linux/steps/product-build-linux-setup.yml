@@ -126,8 +126,6 @@ steps:
         echo "pnpm install failed $i, trying again..."
       done
     workingDirectory: build
-    env:
-      GITHUB_TOKEN: "$(github-token-code-oss)"
     displayName: Install build dependencies
     ${{ if eq(parameters.VSCODE_WORKSPACE_IMAGE, 'build') }}:
       condition: and(succeeded(), eq(variables['WORKSPACE_IMAGE_USED'], 'true'))

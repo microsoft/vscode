@@ -8,13 +8,13 @@ import { VSBuffer } from '../../../../base/common/buffer.js';
 import { CancellationToken, CancellationTokenSource } from '../../../../base/common/cancellation.js';
 import { CancellationError } from '../../../../base/common/errors.js';
 import type { DisposableStore } from '../../../../base/common/lifecycle.js';
-import { ResourceMap } from '../../../../base/common/map.js';
 import { Schemas } from '../../../../base/common/network.js';
 import { URI } from '../../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import { FileService } from '../../../files/common/fileService.js';
-import { FileSystemProviderCapabilities, type IFileDeleteOptions, type IFileWriteOptions, type IStat } from '../../../files/common/files.js';
+import { FileSystemProviderCapabilities, type IFileDeleteOptions } from '../../../files/common/files.js';
 import { InMemoryFileSystemProvider } from '../../../files/common/inMemoryFilesystemProvider.js';
+import { SequencedInMemoryFileSystemProvider } from '../../../files/test/common/inMemoryFileService.js';
 import { NullLogService } from '../../../log/common/log.js';
 import { AgentHostFileEditRevert, applyTextReplacements, FileEditRevertConflictError, FileEditRevertConflictReason, FileEditRevertOutcome, rebaseLineReplacements, type IFileEditRevertStep } from '../../node/agentHostFileEditRevert.js';
 import { InProcessDiffComputeService } from './inProcessDiffComputeService.js';
@@ -27,22 +27,6 @@ function bytes(text: string): Uint8Array {
 
 function step(start: string | undefined, end: string | undefined): IFileEditRevertStep {
 	return { start: start === undefined ? undefined : bytes(start), end: end === undefined ? undefined : bytes(end) };
-}
-
-/** Gives every write a later modification time, even within the same millisecond. */
-class SequencedInMemoryFileSystemProvider extends InMemoryFileSystemProvider {
-	private _clock = 0;
-	private readonly _mtimes = new ResourceMap<number>();
-
-	override async writeFile(resource: URI, content: Uint8Array, opts: IFileWriteOptions): Promise<void> {
-		await super.writeFile(resource, content, opts);
-		this._mtimes.set(resource, ++this._clock);
-	}
-
-	override async stat(resource: URI): Promise<IStat> {
-		const stat = await super.stat(resource);
-		return { ...stat, mtime: this._mtimes.get(resource) ?? stat.mtime };
-	}
 }
 
 /** Records the options of each deletion, and supports the trash when given its capability. */

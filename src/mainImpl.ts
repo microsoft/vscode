@@ -355,6 +355,11 @@ function configureCommandlineSwitchesSync(cliArgs: NativeParsedArgs) {
 		}
 	});
 
+	// On Linux, --disable-gpu alone still lets Chromium load VA-API drivers at startup (#204159).
+	if (process.platform === 'linux' && app.commandLine.hasSwitch('disable-gpu')) {
+		app.commandLine.appendSwitch('disable-accelerated-video-decode');
+	}
+
 	// Following features are enabled from the runtime:
 	// `NetAdapterMaxBufSizeFeature` - Specify the max buffer size for NetToMojoPendingBuffer, refs https://github.com/microsoft/vscode/issues/268800
 	// `DocumentPolicyIncludeJSCallStacksInCrashReports` - https://www.electronjs.org/docs/latest/api/web-frame-main#framecollectjavascriptcallstack-experimental
@@ -578,6 +583,15 @@ function configureCrashReporter(): void {
 
 function getJSFlags(cliArgs: NativeParsedArgs, argvConfig: IArgvConfig): string | null {
 	const jsFlags: string[] = [];
+
+	// macOS x64 under Rosetta: `--short-builtin-calls` remaps the embedded builtins
+	// into the JIT code range, so Rosetta JIT-translates them instead of using its
+	// ahead-of-time translation. `--sparkplug-plus` implies `--short-builtin-calls`
+	// and patches baseline code in place, so both must be disabled. Added first so
+	// that flags from the command line or argv.json can override them.
+	if (process.platform === 'darwin' && app.runningUnderARM64Translation) {
+		jsFlags.push('--no-sparkplug-plus', '--no-short-builtin-calls');
+	}
 
 	// Add any existing JS flags we already got from the command line
 	if (cliArgs['js-flags']) {

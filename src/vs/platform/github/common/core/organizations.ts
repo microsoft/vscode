@@ -32,6 +32,19 @@ export interface Organization extends OrganizationSummary {
 	readonly name?: string | null;
 }
 
+export interface CopilotSeatOrganization {
+	readonly id: number;
+	readonly login: string;
+	readonly name: string;
+	readonly copilot_seat_status: 'has_seat' | 'requested' | 'denied' | 'requestable' | 'no_copilot' | 'cannot_request';
+	readonly requested_at: string | null;
+}
+
+export interface CopilotSeatRequests {
+	readonly total_count: number;
+	readonly organizations: readonly CopilotSeatOrganization[];
+}
+
 /** A user's membership in an organization. */
 export interface OrganizationMembership {
 	/** Active membership or an invitation still awaiting acceptance. */
@@ -72,6 +85,12 @@ export interface IOrganizationsClient {
 
 	/** GET /user/orgs: return one page of organizations for the authenticated user. */
 	listForAuthenticatedUser(cancellationToken: CancellationToken, options?: ApiPaginationOptions<PageOptions>): Promise<readonly OrganizationSummary[]>;
+
+	/** GET /user/copilot/seat_requests: the authenticated user's seat status in each accessible organization. */
+	listCopilotSeatRequests(cancellationToken: CancellationToken, options?: ApiPaginationOptions<PageOptions>): Promise<CopilotSeatRequests>;
+
+	/** POST /orgs/{org}/copilot/seat_requests: request a seat for the authenticated user. */
+	requestCopilotSeat(org: string, cancellationToken: CancellationToken, options?: ApiRequestOptions): Promise<'created' | 'alreadyPending'>;
 
 	/** GET /users/{username}/orgs: return one page of publicly visible memberships. */
 	listForUser(username: string, cancellationToken: CancellationToken, options?: ApiPaginationOptions<PageOptions>): Promise<readonly OrganizationSummary[]>;
