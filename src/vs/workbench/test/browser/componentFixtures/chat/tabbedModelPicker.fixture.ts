@@ -47,7 +47,7 @@ import { ChatConfiguration } from '../../../../contrib/chat/common/constants.js'
 import { IModelConfigPropertySchema, IModelConfigurationAccess } from '../../../../contrib/chat/browser/widget/input/modelPicker/modelPickerModelConfig.js';
 import { ModelPickerActionItem } from '../../../../contrib/chat/browser/widget/input/modelPicker/modelPickerActionItem.js';
 import { IPricingDisclosure, ModelCard } from '../../../../contrib/chat/browser/widget/input/modelPicker/modelPickerCard.js';
-import { ITabbedModelPickerContext, TabbedModelPicker } from '../../../../contrib/chat/browser/widget/input/modelPicker/modelPickerTabbedWidget.js';
+import { ILanguageModelPickerContext, LanguageModelPicker } from '../../../../contrib/chat/browser/widget/input/modelPicker/languageModelPicker.js';
 import { createLocalModelPickerPresentation } from '../../../../contrib/chat/browser/widget/input/modelPicker/modelPickerLocalModelItems.js';
 import { SessionType } from '../../../../contrib/chat/common/chatSessionsService.js';
 import { IModelPickerComparison } from '../../../../contrib/chat/browser/widget/input/modelPicker/modelPickerComparison.js';
@@ -537,6 +537,7 @@ export async function renderPicker(context: ComponentFixtureContext, options: IP
 		additionalServices: registration => {
 			registerWorkbenchServices(registration);
 			registration.defineInstance(IEditorService, disposableStore.add(new TestEditorService()));
+			registration.defineInstance(IProductService, upcastPartial<IProductService>({ version: '1.140.0' }));
 			if (options.managedDefaultModel !== undefined) {
 				const configurationService = new class extends TestConfigurationService {
 					override inspect<T>(key: string): IConfigurationValue<T> {
@@ -594,12 +595,12 @@ export async function renderPicker(context: ComponentFixtureContext, options: IP
 	}
 	container.appendChild(anchor);
 
-	const picker = disposableStore.add(instantiationService.createInstance(TabbedModelPicker));
+	const picker = disposableStore.add(instantiationService.createInstance(LanguageModelPicker));
 	const configurationAccess = createConfigurationAccess();
 	for (const [modelId, values] of Object.entries(options.configured ?? {})) {
 		void configurationAccess.setModelConfiguration(modelId, values);
 	}
-	let pickerContext: ITabbedModelPickerContext = {
+	let pickerContext: ILanguageModelPickerContext = {
 		comparison: options.comparison,
 		agentModelPreferences: options.agentModelPreferences,
 		models: [...options.models ?? ALL_MODELS, ...options.localModels?.families.map(family => createOnDeviceModel(family, options.onDeviceThinking?.[family.familyId])).filter(isDefined) ?? []],
@@ -640,11 +641,11 @@ export async function renderPicker(context: ComponentFixtureContext, options: IP
 			if (picker.isVisible) {
 				picker.hide();
 			} else {
-				picker.show(anchor, pickerContext, options.openSelectedDetails ? pickerContext.selectedModelId : undefined);
+				picker.showChat(anchor, pickerContext, options.openSelectedDetails ? pickerContext.selectedModelId : undefined);
 			}
 		}));
 	}
-	picker.show(anchor, pickerContext, options.openSelectedDetails ? pickerContext.selectedModelId : undefined);
+	picker.showChat(anchor, pickerContext, options.openSelectedDetails ? pickerContext.selectedModelId : undefined);
 
 	if (options.expandOther) {
 		[...container.querySelectorAll<HTMLElement>('.monaco-list-row.action')]
