@@ -760,10 +760,9 @@ export class ChatEntitlementService extends Disposable implements IChatEntitleme
 	setForceHidden(hidden: boolean): void {
 		if (this.context) {
 			this.context.value.setForceHidden(hidden);
-		} else {
-			// No ChatEntitlementContext (e.g. no defaultChatAgent in product.json).
-			// Set the context key directly as a fallback.
-			ChatEntitlementContextKeys.Setup.hidden.bindTo(this.contextKeyService).set(hidden || this.setupHiddenByEnvironment);
+		} else if (!this.setupHiddenByEnvironment) {
+			// Rebinding resets the key to false, which would briefly expose unsupported setup.
+			ChatEntitlementContextKeys.Setup.hidden.bindTo(this.contextKeyService).set(hidden);
 		}
 	}
 
