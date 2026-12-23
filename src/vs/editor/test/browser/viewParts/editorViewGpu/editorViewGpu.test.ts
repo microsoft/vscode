@@ -236,7 +236,7 @@ suite('EditorViewGpu', () => {
 	});
 
 	test('sends the configuration only in frames after something it holds changed', async () => {
-		const { gpu, renderer, editor, root, viewModel } = await createGpu('BrowserWebGpu', 100, 100, 'line\n'.repeat(100));
+		const { gpu, renderer, editor, root } = await createGpu('BrowserWebGpu', 100, 100, 'line\n'.repeat(100));
 		let sent = 0;
 		renderer.setConfig = () => { sent++; };
 		gpu.render(frame);
@@ -258,7 +258,7 @@ suite('EditorViewGpu', () => {
 			cursorMoved: draw(() => editor.setPosition(new Position(3, 2))),
 			focused: draw(() => gpu.handleEvents([new ViewFocusChangedEvent(true)])),
 			themeChanged: draw(() => gpu.handleEvents([new ViewThemeChangedEvent(new TestColorTheme())])),
-			linesFolded: draw(() => viewModel.setHiddenAreas([new Range(5, 1, 6, 1)])) > 0,
+			linesFolded: draw(() => editor.setHiddenAreas([new Range(5, 1, 6, 1)])) > 0,
 			indentSizeChanged: draw(() => editor.getModel()!.updateOptions({ indentSize: 3 })),
 			// Draws at once; the next frame has nothing to send.
 			marginHovered: draw(() => margin.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }))),
