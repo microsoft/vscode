@@ -1359,6 +1359,31 @@ suite('ExtensionEnablementService Test', () => {
 		}, { selected: [], migrated: undefined });
 	});
 
+	test('a remote AI opt-out does not disable chat in a local window sharing the profile', async () => {
+		const chat = aLocalExtension(productService.defaultChatAgent!.chatExtensionId, undefined, ExtensionType.System);
+		installed.push(chat);
+		await testObject.setEnablement([chat], EnablementState.EnabledGlobally);
+
+		const remoteConfiguration = new class extends TestConfigurationService {
+			override inspect<T>(key: string): IConfigurationValue<T> {
+				const value = super.inspect<T>(key);
+				return key === ChatAIDisabledSettingId ? { ...value, userLocalValue: undefined, userRemoteValue: value.value } : value;
+			}
+		}({ [ChatAIDisabledSettingId]: true });
+		instantiationService.stub(IConfigurationService, remoteConfiguration);
+		instantiationService.stub(IWorkbenchEnvironmentService, { remoteAuthority: 'wsl+Ubuntu' });
+		const remote = disposableStore.add(new TestExtensionEnablementService(instantiationService));
+		const enabled = () => ({ local: testObject.isEnabled(chat), remote: remote.isEnabled(chat) });
+
+		const atStartup = enabled();
+		await remoteConfiguration.setUserConfiguration(ChatAIDisabledSettingId, false);
+		remoteConfiguration.onDidChangeConfigurationEmitter.fire(upcastPartial<IConfigurationChangeEvent>({ affectsConfiguration: key => key === ChatAIDisabledSettingId }));
+		assert.deepStrictEqual({ atStartup, afterOptIn: enabled() }, {
+			atStartup: { local: true, remote: false },
+			afterOptIn: { local: true, remote: true },
+		});
+	});
+
 	test('a workspace AI opt-out only disables and re-enables chat in that workspace', async () => {
 		const chatExtension = aLocalExtension(productService.defaultChatAgent!.chatExtensionId, undefined, ExtensionType.System);
 		installed.push(chatExtension);
