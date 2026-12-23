@@ -1757,6 +1757,7 @@ class InnerMinimap extends Disposable {
 	}
 	public onFlushed(): boolean {
 		this._lastRenderData = null;
+		this._renderDecorations = true;
 		return true;
 	}
 	public onLinesChanged(changeFromLineNumber: number, changeCount: number): boolean {
@@ -1768,11 +1769,13 @@ class InnerMinimap extends Disposable {
 	public onLinesDeleted(deleteFromLineNumber: number, deleteToLineNumber: number): boolean {
 		this._lastRenderData?.onLinesDeleted(deleteFromLineNumber, deleteToLineNumber);
 		this._painterInvalidated = true;
+		this._renderDecorations = true;
 		return true;
 	}
 	public onLinesInserted(insertFromLineNumber: number, insertToLineNumber: number): boolean {
 		this._lastRenderData?.onLinesInserted(insertFromLineNumber, insertToLineNumber);
 		this._painterInvalidated = true;
+		this._renderDecorations = true;
 		return true;
 	}
 	public onScrollChanged(e: viewEvents.ViewScrollChangedEvent): boolean {
@@ -1806,6 +1809,7 @@ class InnerMinimap extends Disposable {
 	}
 	public onZonesChanged(): boolean {
 		this._lastRenderData = null;
+		this._renderDecorations = true;
 		return true;
 	}
 
