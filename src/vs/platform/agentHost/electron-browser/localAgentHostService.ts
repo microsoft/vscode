@@ -9,7 +9,7 @@ import type { IAgentDecisionsRequest, IAgentDecisionsResult } from '../common/ag
 import { Emitter, Event, Relay } from '../../../base/common/event.js';
 import { Disposable, DisposableStore, IDisposable, IReference, MutableDisposable, toDisposable } from '../../../base/common/lifecycle.js';
 import { equals } from '../../../base/common/objects.js';
-import { autorun, constObservable, derived, IObservable, ISettableObservable, observableValue, observableFromEvent } from '../../../base/common/observable.js';
+import { autorun, constObservable, derived, IObservable, ISettableObservable, observableValue, observableFromEvent, runOnChange } from '../../../base/common/observable.js';
 import { toErrorMessage } from '../../../base/common/errorMessage.js';
 import { mark } from '../../../base/common/performance.js';
 import { StopWatch } from '../../../base/common/stopwatch.js';
@@ -320,10 +320,21 @@ export class LocalAgentHostServiceClient extends Disposable implements IAgentHos
 			}))
 			: undefined;
 
+		this._register(runOnChange(this._enablementService.enabled, enabled => {
+			if (enabled) {
+				this._protocolClient?.reconnectFromClosed();
+			} else {
+				this._protocolClient?.disconnect();
+			}
+		}));
+
 		// The main process tears the agent host down before restarting it; drop the
 		// current transport eagerly so the protocol client reconnects instead of
 		// treating the port going away as an unexpected failure.
 		const onWillRestart = () => {
+			if (!this._enablementService.enabled.get()) {
+				return;
+			}
 			if (!this._protocolClient?.reconnectFromClosed()) {
 				this._protocolClient?.notifyTransportClosed();
 			}
@@ -448,6 +459,8 @@ export class LocalAgentHostServiceClient extends Disposable implements IAgentHos
 	}
 
 	private async _doAcquireClient(): Promise<MessagePortClient> {
+		this._throwIfDisabled();
+		const store = this._clientStore.value = new DisposableStore();
 		this._logService.info(`${LOG_PREFIX} Acquiring MessagePort to agent host...`);
 		this._forwardOTelPolicy();
 		let port: MessagePort;
@@ -459,9 +472,10 @@ export class LocalAgentHostServiceClient extends Disposable implements IAgentHos
 			}
 			throw error;
 		}
-		if (this._store.isDisposed) {
+		if (store.isDisposed || !this._enablementService.enabled.get()) {
 			port.close();
-			throw new Error('Local agent host service was disposed during connection.');
+			this._throwIfDisabled();
+			throw new Error('Local agent host connection was closed during startup.');
 		}
 		if (!this._didAcquireInitialMessagePort) {
 			this._didAcquireInitialMessagePort = true;
@@ -470,7 +484,6 @@ export class LocalAgentHostServiceClient extends Disposable implements IAgentHos
 		}
 		this._logService.info(`${LOG_PREFIX} MessagePort acquired, creating client...`);
 
-		const store = new DisposableStore();
 		try {
 			const client = store.add(new MessagePortClient(port, this.clientId));
 			registerAgentHostClientChannels(
@@ -478,7 +491,6 @@ export class LocalAgentHostServiceClient extends Disposable implements IAgentHos
 				this._instantiationService,
 				this._logService,
 			);
-			this._clientStore.value = store;
 			return client;
 		} catch (error) {
 			store.dispose();
@@ -517,7 +529,9 @@ export class LocalAgentHostServiceClient extends Disposable implements IAgentHos
 			if (state === AgentHostClientState.Reconnecting) {
 				this._managementConnection.reconnecting();
 			} else {
-				this._startupTelemetry?.connectionFailed();
+				if (this._enablementService.enabled.get()) {
+					this._startupTelemetry?.connectionFailed();
+				}
 				this._managementConnection.closed(state === AgentHostClientState.Incompatible
 					? 'Local agent host protocol is incompatible.'
 					: 'Local agent host connection closed.');
@@ -834,6 +848,7 @@ export class LocalAgentHostServiceClient extends Disposable implements IAgentHos
 			const store = new DisposableStore();
 			try {
 				await Event.toPromise(client.onDidChangeConnectionState, store);
+				this._throwIfDisabled();
 			} finally {
 				store.dispose();
 			}

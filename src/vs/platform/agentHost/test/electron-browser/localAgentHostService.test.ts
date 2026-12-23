@@ -192,6 +192,22 @@ suite('LocalAgentHostServiceClient events', () => {
 		assert.deepStrictEqual([connectsWhileDisabled, connectCount()], [0, 1]);
 	});
 
+	test('cancels pending plugin inventory when AI is disabled during startup', async () => {
+		const enabled = observableValue('agent host enabled', true);
+		const { service, setConnectionState } = createService(undefined, undefined, undefined, {
+			disconnect: () => setConnectionState(AgentHostClientState.Closed),
+			reconnectFromClosed: () => {
+				setConnectionState(AgentHostClientState.Connected);
+				return true;
+			},
+		}, undefined, enabled);
+		const inventory = service.listPluginInstallations('copilotcli');
+		enabled.set(false, undefined);
+		await assert.rejects(inventory, /local agent host is disabled/);
+		enabled.set(true, undefined);
+		assert.strictEqual(service.connectionAvailable.get(), true);
+	});
+
 	test('sends the owning workspace and negotiates the session URI for local management creation', async () => {
 		const folder = URI.file('/workspace/source');
 		const configPath = URI.file('/workspace/team.code-workspace');

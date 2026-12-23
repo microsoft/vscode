@@ -45,6 +45,7 @@ export class AgentHostIpcChannelTransport extends Disposable implements IClientT
 	readonly onClose = this._onClose.event;
 
 	private readonly _closed = new DeferredPromise<void>();
+	private _connectRequested = false;
 	private _isOpen = false;
 	private _closeFired = false;
 	private _malformedFrames = 0;
@@ -70,6 +71,7 @@ export class AgentHostIpcChannelTransport extends Disposable implements IClientT
 		// host emits between open and our listener attaching.
 		this._register(this._channel.listen<string>('frame')(text => this._handleFrame(text)));
 		this._register(this._channel.listen<void>('close')(() => this._fireClose()));
+		this._connectRequested = true;
 		await Promise.race([this._channel.call('connect', options), this._closed.p]);
 		this._throwIfClosed();
 		this._isOpen = true;
@@ -89,7 +91,7 @@ export class AgentHostIpcChannelTransport extends Disposable implements IClientT
 	}
 
 	override dispose(): void {
-		if (this._isOpen && !this._closeFired) {
+		if (this._connectRequested && !this._closeFired) {
 			// Best-effort close — ignore any rejection since we're tearing down.
 			this._channel.call('close').catch(() => { });
 		}

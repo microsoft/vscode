@@ -14,6 +14,7 @@ import { Disposable, DisposableMap, DisposableStore, IDisposable, toDisposable }
 import { Schemas } from '../../../base/common/network.js';
 import { DeferredPromise, raceTimeout } from '../../../base/common/async.js';
 import { autorun, constObservable, derived, IObservable, observableFromEvent, observableValue } from '../../../base/common/observable.js';
+import { ChatAIDisabledSettingId } from '../../chat/common/chatSettings.js';
 import { IConfigurationService } from '../../configuration/common/configuration.js';
 import { IInstantiationService } from '../../instantiation/common/instantiation.js';
 import { ILabelService } from '../../label/common/label.js';
@@ -244,7 +245,9 @@ export class RemoteAgentHostService extends Disposable implements IRemoteAgentHo
 	) {
 		super();
 
-		this._remoteAgentHostsEnabled = observableConfigValue(RemoteAgentHostsEnabledSettingId, true, this._configurationService);
+		const aiFeaturesDisabled = observableConfigValue(ChatAIDisabledSettingId, false, this._configurationService);
+		const remoteAgentHostsEnabled = observableConfigValue(RemoteAgentHostsEnabledSettingId, true, this._configurationService);
+		this._remoteAgentHostsEnabled = derived(this, reader => !aiFeaturesDisabled.read(reader) && remoteAgentHostsEnabled.read(reader));
 		this._remoteAgentHostsAutoConnect = observableConfigValue(RemoteAgentHostAutoConnectSettingId, true, this._configurationService);
 
 		this._register(this._storageService.onDidChangeValue(StorageScope.APPLICATION, undefined, this._store)(e => {
@@ -486,7 +489,7 @@ export class RemoteAgentHostService extends Disposable implements IRemoteAgentHo
 	}
 
 	reconnect(address: string, userInitiated = true): void {
-		if (this._store.isDisposed) {
+		if (this._store.isDisposed || !this._remoteAgentHostsEnabled.get()) {
 			return;
 		}
 		const normalized = normalizeRemoteAgentHostAddress(address);

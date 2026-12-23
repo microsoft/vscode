@@ -64,7 +64,7 @@ plugins  – IObservable<readonly IAgentPlugin[] | undefined>
 start(enablementModel) – Begin watching the source
 ```
 
-Discoveries are registered into the global `agentPluginDiscoveryRegistry` singleton with a priority and instantiated by `AgentPluginService` on startup. A discovery reports `undefined` until its first scan completes; the service waits until every discovery has an initial result before exposing plugins.
+Discoveries are registered into the global `agentPluginDiscoveryRegistry` singleton with a priority. `AgentPluginService` creates them only while AI features are enabled. Setting `chat.disableAIFeatures` disposes active discoveries and workspace plugin settings watchers. Re-enabling AI starts fresh scans, including contributions from extensions already loaded. A discovery reports `undefined` until its first scan completes; the service waits until every discovery has an initial result before exposing plugins.
 
 ## Discovery & Plugin Reading
 
@@ -135,7 +135,7 @@ Agent Plugins use the shared plugin discovery pipeline and permissive component 
 
 ### IPluginMarketplaceService
 
-Manages the catalog of available and installed plugins:
+Manages the catalog of available and installed plugins. Disabling AI pauses catalog fetches, installed plugin metadata hydration, and periodic update checks without clearing installed plugins or cached catalogs.
 
 - **Fetch** — reads `chat.plugins.marketplaces` config (GitHub shorthand, Git URLs, or file URIs), fetches `marketplace.json` from each, and returns parsed `IMarketplacePlugin` entries.
 - **Installed storage** — persists `{ pluginUri, relativePath?, enablementUri?, marketplace, name? }` entries in `agent-plugins/installed.json`. Managed plugins resolve `relativePath` against the current plugin home so moving a portable installation does not invalidate them; external plugins retain absolute URIs. Escaping relative paths fall back to `pluginUri` and are removed or replaced with a valid managed path during migration. Descendant paths preserve plugin-directory casing and use the same casing policy as containment, including on macOS. Legacy entries under the current home and relocated absolute URIs are migrated at startup and after external edits. The store serializes its own file operations and preserves pending local changes instead of publishing stale migration results. Migration uses the file service's existing modification-time and etag checks; detected conflicts are reloaded and rescheduled. This is best-effort protection, not a cross-process transaction: same-size edits, unchanged timestamps, and changes after validation can still be overwritten. A stable `enablementUri` preserves each profile's enablement decisions through `IAgentPluginEnablementService`, including in-window profile switches and after another profile rewrites the shared manifest. Updates that move an installation transfer this identity from its previous recorded URI; a stale update whose source was already removed retains the target's established identity.

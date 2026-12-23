@@ -6,7 +6,7 @@
 import { Action } from '../../../../base/common/actions.js';
 import { CancelablePromise, timeout } from '../../../../base/common/async.js';
 import { CancellationToken, CancellationTokenSource } from '../../../../base/common/cancellation.js';
-import { CancellationError } from '../../../../base/common/errors.js';
+import { CancellationError, isCancellationError } from '../../../../base/common/errors.js';
 import { Event } from '../../../../base/common/event.js';
 import { DisposableStore, toDisposable } from '../../../../base/common/lifecycle.js';
 import { isWindows } from '../../../../base/common/platform.js';
@@ -85,10 +85,12 @@ abstract class AbstractGitPluginSource implements IPluginSource {
 		const descriptor = plugin.sourceDescriptor;
 		const repoDir = this._getRepoDir(cacheRoot, descriptor);
 		const repoExists = await this._fileService.exists(repoDir);
+		const token = options?.token ?? CancellationToken.None;
+		CancellationToken.throwIfCanceled(token);
 		const label = this._displayLabel(descriptor);
 
 		if (repoExists) {
-			await this._checkoutRevision(repoDir, descriptor, options?.failureLabel ?? label);
+			await this._checkoutRevision(repoDir, descriptor, options?.failureLabel ?? label, token);
 			return this.getInstallUri(cacheRoot, descriptor);
 		}
 
@@ -97,9 +99,10 @@ abstract class AbstractGitPluginSource implements IPluginSource {
 		const git = descriptor as IGitHubPluginSource | IGitUrlPluginSource;
 		const ref = git.sha ?? git.ref;
 
-		await this._cloneRepository(repoDir, this._cloneUrl(descriptor), progressTitle, failureLabel, ref);
+		await this._cloneRepository(repoDir, this._cloneUrl(descriptor), progressTitle, failureLabel, ref, token);
+		CancellationToken.throwIfCanceled(token);
 		if (!git.sha || (await this._pluginGit.revParse(repoDir, 'HEAD')).toLowerCase() !== git.sha.trim().toLowerCase()) {
-			await this._checkoutRevision(repoDir, descriptor, failureLabel);
+			await this._checkoutRevision(repoDir, descriptor, failureLabel, token);
 		}
 		return this.getInstallUri(cacheRoot, descriptor);
 	}
@@ -108,6 +111,7 @@ abstract class AbstractGitPluginSource implements IPluginSource {
 		const descriptor = plugin.sourceDescriptor;
 		const repoDir = this._getRepoDir(cacheRoot, descriptor);
 		const repoExists = await this._fileService.exists(repoDir);
+		CancellationToken.throwIfCanceled(options?.token ?? CancellationToken.None);
 		if (!repoExists) {
 			this._logService.warn(`[${this.kind}] Cannot update plugin '${options?.pluginName ?? plugin.name}': source repository not cloned`);
 			return false;
@@ -117,27 +121,27 @@ abstract class AbstractGitPluginSource implements IPluginSource {
 		const failureLabel = options?.failureLabel ?? updateLabel;
 
 		try {
-			const doUpdate = async (cts?: CancellationTokenSource) => {
+			const doUpdate = async (token?: CancellationToken) => {
 				const git = descriptor as IGitHubPluginSource | IGitUrlPluginSource;
 				let changed: boolean;
 				if (git.sha) {
 					const headBefore = await this._pluginGit.revParse(repoDir, 'HEAD').catch(() => undefined);
-					await this._pluginGit.fetch(repoDir, cts?.token);
-					await this._checkoutRevision(repoDir, descriptor, failureLabel, cts?.token);
+					await this._pluginGit.fetch(repoDir, token);
+					await this._checkoutRevision(repoDir, descriptor, failureLabel, token);
 					const headAfter = await this._pluginGit.revParse(repoDir, 'HEAD').catch(() => undefined);
 					changed = headBefore !== headAfter;
 				} else {
-					changed = await this._pluginGit.pull(repoDir, cts?.token);
-					await this._checkoutRevision(repoDir, descriptor, failureLabel, cts?.token);
+					changed = await this._pluginGit.pull(repoDir, token);
+					await this._checkoutRevision(repoDir, descriptor, failureLabel, token);
 				}
 				return changed;
 			};
 
 			if (options?.silent) {
-				return await doUpdate();
+				return await doUpdate(options.token);
 			}
 
-			const cts = new CancellationTokenSource();
+			const cts = new CancellationTokenSource(options?.token);
 			try {
 				return await this._progressService.withProgress(
 					{
@@ -146,13 +150,16 @@ abstract class AbstractGitPluginSource implements IPluginSource {
 						title: localize('updatingPluginSource', "Updating plugin '{0}'...", updateLabel),
 						cancellable: true,
 					},
-					() => doUpdate(cts),
+					() => doUpdate(cts.token),
 					() => cts.dispose(true),
 				);
 			} finally {
 				cts.dispose();
 			}
 		} catch (err) {
+			if (isCancellationError(err)) {
+				throw err;
+			}
 			this._logService.error(`[${this.kind}] Failed to update plugin source '${updateLabel}':`, err);
 			if (!options?.silent) {
 				this._notificationService.notify({
@@ -166,8 +173,8 @@ abstract class AbstractGitPluginSource implements IPluginSource {
 
 	// -- internal helpers ---
 
-	private async _cloneRepository(repoDir: URI, cloneUrl: string, progressTitle: string, failureLabel: string, ref?: string): Promise<void> {
-		const cts = new CancellationTokenSource();
+	private async _cloneRepository(repoDir: URI, cloneUrl: string, progressTitle: string, failureLabel: string, ref: string | undefined, token: CancellationToken): Promise<void> {
+		const cts = new CancellationTokenSource(token);
 		try {
 			await this._progressService.withProgress(
 				{
@@ -178,11 +185,15 @@ abstract class AbstractGitPluginSource implements IPluginSource {
 				},
 				async () => {
 					await this._fileService.createFolder(dirname(repoDir));
+					CancellationToken.throwIfCanceled(cts.token);
 					await this._pluginGit.cloneRepository(cloneUrl, repoDir, ref, cts.token);
 				},
 				() => cts.dispose(true),
 			);
 		} catch (err) {
+			if (isCancellationError(err)) {
+				throw err;
+			}
 			this._logService.error(`[${this.kind}] Failed to clone ${cloneUrl}:`, err);
 			this._notificationService.notify({
 				severity: Severity.Error,
@@ -194,7 +205,8 @@ abstract class AbstractGitPluginSource implements IPluginSource {
 		}
 	}
 
-	private async _checkoutRevision(repoDir: URI, descriptor: IPluginSourceDescriptor, failureLabel: string, token?: CancellationToken): Promise<void> {
+	private async _checkoutRevision(repoDir: URI, descriptor: IPluginSourceDescriptor, failureLabel: string, token = CancellationToken.None): Promise<void> {
+		CancellationToken.throwIfCanceled(token);
 		const git = descriptor as IGitHubPluginSource | IGitUrlPluginSource;
 		if (!git.sha && !git.ref) {
 			return;
@@ -208,6 +220,9 @@ abstract class AbstractGitPluginSource implements IPluginSource {
 			// git.ref is guaranteed non-nullish by the guard above
 			await this._pluginGit.checkout(repoDir, git.ref!, undefined, token);
 		} catch (err) {
+			if (isCancellationError(err)) {
+				throw err;
+			}
 			this._logService.error(`[${this.kind}] Failed to checkout revision for '${failureLabel}':`, err);
 			this._notificationService.notify({
 				severity: Severity.Error,
@@ -379,7 +394,7 @@ export abstract class AbstractPackagePluginSource implements IPluginSource {
 		// For package-manager sources, "update" re-runs install.
 		const installDir = this._getCacheDir(cacheRoot, plugin.sourceDescriptor);
 		const pluginDir = this.getInstallUri(cacheRoot, plugin.sourceDescriptor);
-		await this.runInstall(installDir, pluginDir, plugin, { silent: _options?.silent });
+		await this.runInstall(installDir, pluginDir, plugin, _options);
 		return true;
 	}
 

@@ -20,7 +20,7 @@ import { ExtensionIdentifier } from '../../../../platform/extensions/common/exte
 import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
 import { ILabelService } from '../../../../platform/label/common/label.js';
 import { ILogService } from '../../../../platform/log/common/log.js';
-import { mcpAccessConfig, McpAccessValue } from '../../../../platform/mcp/common/mcpManagement.js';
+import { McpAccessValue } from '../../../../platform/mcp/common/mcpManagement.js';
 import { INotificationService, Severity } from '../../../../platform/notification/common/notification.js';
 import { observableConfigValue } from '../../../../platform/observable/common/platformObservableUtils.js';
 import { IQuickInputButton, IQuickInputService, IQuickPickItem } from '../../../../platform/quickinput/common/quickInput.js';
@@ -30,6 +30,7 @@ import { IWorkspaceTrustManagementService, IWorkspaceTrustRequestService } from 
 import { IConfigurationResolverService } from '../../../services/configurationResolver/common/configurationResolver.js';
 import { ConfigurationResolverExpression, IResolvedValue } from '../../../services/configurationResolver/common/configurationResolverExpression.js';
 import { AUX_WINDOW_GROUP, IEditorService } from '../../../services/editor/common/editorService.js';
+import { observableMcpAccess } from './discovery/mcpDiscovery.js';
 import { IMcpDevModeDebugging } from './mcpDevMode.js';
 import { launchHasEnvironmentVariableReferences } from './mcpEnvironmentVariableExpansion.js';
 import { McpRegistryInputStorage } from './mcpRegistryInputStorage.js';
@@ -47,7 +48,7 @@ export class McpRegistry extends Disposable implements IMcpRegistry {
 
 	private readonly _collections = observableValue<readonly McpCollectionDefinition[]>('collections', []);
 	private readonly _delegates = observableValue<readonly IMcpHostDelegate[]>('delegates', []);
-	private readonly _mcpAccessValue: IObservable<string>;
+	private readonly _mcpAccessValue: IObservable<McpAccessValue>;
 	private readonly _strictPluginOnlyCustomization: IObservable<StrictPluginOnlyCustomization>;
 	public readonly collections: IObservable<readonly McpCollectionDefinition[]> = derived(reader => {
 		if (this._mcpAccessValue.read(reader) === McpAccessValue.None) {
@@ -70,8 +71,7 @@ export class McpRegistry extends Disposable implements IMcpRegistry {
 		if (this._ongoingLazyActivations.read(reader) > 0) {
 			return { state: LazyCollectionState.LoadingUnknown, collections: [] };
 		}
-		const strictPluginOnly = this._strictPluginOnlyCustomization.read(reader);
-		const collections = this._collections.read(reader).filter(collection => this.isCollectionAllowed(collection, strictPluginOnly));
+		const collections = this.collections.read(reader);
 		const hasUnknown = collections.some(c => c.lazy && c.lazy.isCached === false);
 		return hasUnknown ? { state: LazyCollectionState.HasUnknown, collections: collections.filter(c => c.lazy && c.lazy.isCached === false) } : { state: LazyCollectionState.AllKnown, collections: [] };
 	});
@@ -98,7 +98,7 @@ export class McpRegistry extends Disposable implements IMcpRegistry {
 		@IWorkspaceTrustRequestService private readonly _workspaceTrustRequestService: IWorkspaceTrustRequestService,
 	) {
 		super();
-		this._mcpAccessValue = observableConfigValue(mcpAccessConfig, McpAccessValue.All, configurationService);
+		this._mcpAccessValue = observableMcpAccess(configurationService);
 		this._strictPluginOnlyCustomization = observableConfigValue(COPILOT_STRICT_PLUGIN_ONLY_CUSTOMIZATION_CONFIG, undefined, configurationService);
 	}
 
@@ -139,19 +139,15 @@ export class McpRegistry extends Disposable implements IMcpRegistry {
 	}
 
 	public getServerDefinition(collectionRef: McpDefinitionReference, definitionRef: McpDefinitionReference): IObservable<{ server: McpServerDefinition | undefined; collection: McpCollectionDefinition | undefined }> {
-		const collectionObs = this._collections.map(cols => cols.find(c => c.id === collectionRef.id));
+		const collectionObs = this.collections.map(cols => cols.find(c => c.id === collectionRef.id));
 		return collectionObs.map((collection, reader) => {
-			if (collection && !this.isCollectionAllowed(collection, this._strictPluginOnlyCustomization.read(reader))) {
-				return { collection: undefined, server: undefined };
-			}
 			const server = collection?.serverDefinitions.read(reader).find(s => s.id === definitionRef.id);
 			return { collection, server };
 		});
 	}
 
 	public async discoverCollections(): Promise<McpCollectionDefinition[]> {
-		const strictPluginOnly = this._strictPluginOnlyCustomization.get();
-		const toDiscover = this._collections.get().filter(c => this.isCollectionAllowed(c, strictPluginOnly) && c.lazy && !c.lazy.isCached);
+		const toDiscover = this.collections.get().filter(c => c.lazy && !c.lazy.isCached);
 
 		this._ongoingLazyActivations.set(this._ongoingLazyActivations.get() + 1, undefined);
 		await Promise.all(toDiscover.map(c => c.lazy?.load())).finally(() => {
@@ -159,15 +155,13 @@ export class McpRegistry extends Disposable implements IMcpRegistry {
 		});
 
 		const found: McpCollectionDefinition[] = [];
-		const current = this._collections.get();
+		const current = this.collections.get();
 		for (const collection of toDiscover) {
 			const rec = current.find(c => c.id === collection.id);
-			if (!rec) {
-				// ignored
-			} else if (rec.lazy) {
-				rec.lazy.removed?.(); // did not get replaced by the non-lazy version
-			} else {
+			if (rec && !rec.lazy) {
 				found.push(rec);
+			} else if (rec === collection) {
+				rec.lazy?.removed?.();
 			}
 		}
 
@@ -459,7 +453,7 @@ export class McpRegistry extends Disposable implements IMcpRegistry {
 		this._onDidChangeInputs.fire();
 	}
 
-	private async _replaceVariablesInLaunch(delegate: IMcpHostDelegate, definition: McpServerDefinition, launch: McpServerLaunch, errorOnUserInteraction?: boolean) {
+	private async _replaceVariablesInLaunch(delegate: IMcpHostDelegate, definition: McpServerDefinition, launch: McpServerLaunch, isCurrent: () => boolean, errorOnUserInteraction?: boolean) {
 		if (!definition.variableReplacement) {
 			return launch;
 		}
@@ -470,6 +464,9 @@ export class McpRegistry extends Disposable implements IMcpRegistry {
 			inputStorage.getMap(),
 			delegate.substituteVariables(definition, launch),
 		]);
+		if (!isCurrent()) {
+			return undefined;
+		}
 
 		// pre-fill the variables we already resolved to avoid extra prompting
 		const expr = ConfigurationResolverExpression.parse(McpServerLaunch.toSerialized(withRemoteFilled));
@@ -488,6 +485,9 @@ export class McpRegistry extends Disposable implements IMcpRegistry {
 		}
 		// resolve variables requiring user input
 		await this._configurationResolverService.resolveWithInteraction(folder, expr, section, undefined, target);
+		if (!isCurrent()) {
+			return undefined;
+		}
 
 		await this._updateStorageWithExpressionInputs(inputStorage, expr);
 
@@ -503,16 +503,20 @@ export class McpRegistry extends Disposable implements IMcpRegistry {
 
 	public async resolveConnection(opts: IMcpResolveConnectionOptions): Promise<IMcpServerConnection | undefined> {
 		const { collectionRef, definitionRef, interaction, logger, debug } = opts;
-		let collection = this._collections.get().find(c => c.id === collectionRef.id);
-		if (collection && !this.isCollectionAllowed(collection, this._strictPluginOnlyCustomization.get())) {
-			throw new Error(`MCP collection ${collectionRef.id} is blocked by enterprise customization policy`);
-		}
+		const getCollection = () => {
+			if (this._mcpAccessValue.get() === McpAccessValue.None) {
+				return undefined;
+			}
+			const collection = this._collections.get().find(c => c.id === collectionRef.id);
+			if (collection && !this.isCollectionAllowed(collection, this._strictPluginOnlyCustomization.get())) {
+				throw new Error(`MCP collection ${collectionRef.id} is blocked by enterprise customization policy`);
+			}
+			return collection;
+		};
+		let collection = getCollection();
 		if (collection?.lazy) {
 			await collection.lazy.load();
-			collection = this._collections.get().find(c => c.id === collectionRef.id);
-		}
-		if (collection && !this.isCollectionAllowed(collection, this._strictPluginOnlyCustomization.get())) {
-			throw new Error(`MCP collection ${collectionRef.id} is blocked by enterprise customization policy`);
+			collection = getCollection();
 		}
 
 		const definition = collection?.serverDefinitions.get().find(s => s.id === definitionRef.id);
@@ -526,28 +530,38 @@ export class McpRegistry extends Disposable implements IMcpRegistry {
 			throw new Error('No delegate found that can handle the connection');
 		}
 
+		const isCurrent = () => getCollection() === collection;
 		const trusted = await this._checkTrust(collection, definition, opts);
 		interaction?.participants.set(definition.id, { s: 'resolved' });
-		if (!trusted) {
+		if (!trusted || !isCurrent()) {
 			return undefined;
 		}
 
 		let launch: McpServerLaunch | undefined = definition.launch;
 		if (collection.resolveServerLanch) {
 			launch = await collection.resolveServerLanch(definition);
-			if (!launch) {
-				return undefined; // interaction cancelled by user
+			if (!launch || !isCurrent()) {
+				return undefined;
 			}
 		}
 
 		try {
-			launch = await this._replaceVariablesInLaunch(delegate, definition, launch, opts.errorOnUserInteraction);
+			launch = await this._replaceVariablesInLaunch(delegate, definition, launch, isCurrent, opts.errorOnUserInteraction);
+			if (!launch || !isCurrent()) {
+				return undefined;
+			}
 			if (definition.environmentVariableExpansion && launchHasEnvironmentVariableReferences(launch, definition.environmentVariableExpansion)) {
 				launch = await delegate.expandEnvironmentVariables(definition, launch);
+				if (!isCurrent()) {
+					return undefined;
+				}
 			}
 
 			if (definition.devMode && debug) {
 				launch = await this._instantiationService.invokeFunction(accessor => accessor.get(IMcpDevModeDebugging).transform(definition, launch!));
+				if (!isCurrent()) {
+					return undefined;
+				}
 			}
 			// If sandbox is enabled for this server, attempt to launch in sandbox
 			launch = await this._mcpSandboxService.launchInSandboxIfEnabled(definition, launch, collection.remoteAuthority ?? undefined, collection.configTarget);
@@ -578,6 +592,9 @@ export class McpRegistry extends Disposable implements IMcpRegistry {
 			return;
 		}
 
+		if (!isCurrent()) {
+			return undefined;
+		}
 		return this._instantiationService.createInstance(
 			McpServerConnection,
 			collection,
