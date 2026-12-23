@@ -140,8 +140,8 @@ export interface ICopilotConnector {
 	readonly documentation?: string;
 	/** Public endpoints for display only; MCP server addresses come from `mcpServers`. */
 	readonly endpoints?:
-		| { readonly kind: 'single'; readonly url: string }
-		| { readonly kind: 'regional'; readonly regions: readonly { readonly region: string; readonly url: string }[] };
+	| { readonly kind: 'single'; readonly url: string }
+	| { readonly kind: 'regional'; readonly regions: readonly { readonly region: string; readonly url: string }[] };
 	/** Validated original URL, preserving escaped path separators and query characters. */
 	readonly homepage?: string;
 	readonly version?: string;
