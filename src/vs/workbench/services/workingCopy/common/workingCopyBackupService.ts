@@ -427,10 +427,11 @@ class WorkingCopyBackupServiceImpl extends Disposable implements IWorkingCopyBac
 				return; // require backup to be present
 			}
 
-			// Read the entire backup preamble by reading up to
-			// `PREAMBLE_MAX_LENGTH` in the backup file until
-			// the `PREAMBLE_END_MARKER` is found
-			const backupPreamble = await this.readToMatchingString(backupResource, WorkingCopyBackupServiceImpl.PREAMBLE_END_MARKER, WorkingCopyBackupServiceImpl.PREAMBLE_MAX_LENGTH);
+			// The writer limits UTF-16 code units, but reads are byte-based. Retry
+			// only when the first read misses the delimiter, allowing up to three
+			// UTF-8 bytes per code unit for existing multibyte preambles.
+			const backupPreamble = await this.readToMatchingString(backupResource, WorkingCopyBackupServiceImpl.PREAMBLE_END_MARKER, WorkingCopyBackupServiceImpl.PREAMBLE_MAX_LENGTH)
+				?? await this.readToMatchingString(backupResource, WorkingCopyBackupServiceImpl.PREAMBLE_END_MARKER, WorkingCopyBackupServiceImpl.PREAMBLE_MAX_LENGTH * 3);
 			if (!backupPreamble) {
 				return;
 			}
