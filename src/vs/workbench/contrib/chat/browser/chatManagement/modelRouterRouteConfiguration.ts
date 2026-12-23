@@ -80,6 +80,8 @@ export function createModelRouterModelConfiguration(
 	routerContextSize: ModelRouterContextSize | undefined,
 	/** What the route set for the model before it was changed, which stays offered. */
 	earlier: IModelRouterRouteSettings = route,
+	/** Whether the route names other models to use in place of this one, which can have other defaults. */
+	hasOtherModels = false,
 ): IModelRouterModelConfiguration {
 	const properties = model.metadata.configurationSchema?.properties ?? {};
 
@@ -143,11 +145,13 @@ export function createModelRouterModelConfiguration(
 		write: values => {
 			if (Object.hasOwn(values, ReasoningEffortConfigKey)) {
 				const value = values[ReasoningEffortConfigKey];
-				route.effort = value === effortDefault ? undefined : levels.find(level => level === value);
+				route.effort = value === effortDefault && (value === unsetEffort || !hasOtherModels) ? undefined : levels.find(level => level === value);
 			}
 			if (Object.hasOwn(values, ContextSizeConfigKey)) {
 				const value = values[ContextSizeConfigKey];
-				route.contextSize = value === contextDefault ? undefined : value === longSize ? 'long' : 'default';
+				// A default of this model alone is written for a route with other models, which would run at theirs.
+				const isOwnDefault = routerContextSize === undefined && standardSize !== unknownContextSizes.enum[0];
+				route.contextSize = value === contextDefault && !(isOwnDefault && hasOtherModels) ? undefined : value === longSize ? 'long' : 'default';
 			}
 		},
 	};
@@ -163,6 +167,8 @@ export interface IModelRouterRouteHost {
 	setModel(model: ILanguageModelChatMetadataAndIdentifier): void;
 	getUnsetEffort(model: ILanguageModelChatMetadataAndIdentifier): ModelRouterUnsetEffort;
 	readonly routerContextSize: ModelRouterContextSize | undefined;
+	/** Whether the route names models to use in place of its first. */
+	hasOtherModels(): boolean;
 }
 
 /**
@@ -186,7 +192,7 @@ export class ModelRouterRouteConfiguration extends Disposable implements IModelC
 
 	private configurationOf(identifier: string): IModelRouterModelConfiguration | undefined {
 		const model = this.host.findModel(identifier);
-		return model && createModelRouterModelConfiguration(model, this.isRouteModel(identifier) ? this.route : { effort: undefined, contextSize: undefined }, this.host.getUnsetEffort(model), this.host.routerContextSize, this.earlier.get(identifier));
+		return model && createModelRouterModelConfiguration(model, this.isRouteModel(identifier) ? this.route : { effort: undefined, contextSize: undefined }, this.host.getUnsetEffort(model), this.host.routerContextSize, this.earlier.get(identifier), this.host.hasOtherModels());
 	}
 
 	private isRouteModel(identifier: string): boolean {

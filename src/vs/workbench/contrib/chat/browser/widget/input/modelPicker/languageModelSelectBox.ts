@@ -84,6 +84,7 @@ export class LanguageModelSelectBox extends Disposable {
 		const chevron = dom.append(this._button.element, renderIcon(Codicon.chevronDown));
 		chevron.classList.add('language-model-select-box-chevron');
 		chevron.ariaHidden = 'true';
+		// While the list is open, what it puts over the window takes a press here, which closes it. The button isn't clicked then.
 		this._register(this._button.onDidClick(() => this.open()));
 		this._register(hoverService.setupManagedHover(getDefaultHoverDelegate('mouse'), this._button.element, () => this._tooltip));
 

@@ -82,6 +82,19 @@ suite('ModelRouterRouteConfiguration', () => {
 		});
 	});
 
+	test('a route with other models to fall back to keeps a choice that is only its first model\'s default', () => {
+		const chosen = (unsetEffort: ModelRouterUnsetEffort, routerContextSize: ModelRouterContextSize | undefined) => {
+			const route: IModelRouterRouteSettings = { effort: 'low', contextSize: 'default' };
+			createModelRouterModelConfiguration(model, route, unsetEffort, routerContextSize, route, true).write({ thinkingLevel: 'high', contextSize: 1_000_000 });
+			return route;
+		};
+		assert.deepStrictEqual({ own: chosen(undefined, undefined), router: chosen('high', 'long') }, {
+			own: { effort: 'high', contextSize: 'long' },
+			// What the router sets holds for the other models too.
+			router: { effort: undefined, contextSize: undefined },
+		});
+	});
+
 	test('configuring a model the route is not on puts the route on it', async () => {
 		const haiku: ILanguageModelChatMetadataAndIdentifier = { identifier: 'haiku', metadata: { ...model.metadata, id: 'claude-haiku', name: 'Haiku', configurationSchema: undefined } };
 		const route: IModelRouterRouteSettings = { effort: undefined, contextSize: 'long' };
@@ -96,6 +109,7 @@ suite('ModelRouterRouteConfiguration', () => {
 			},
 			getUnsetEffort: () => undefined,
 			routerContextSize: undefined,
+			hasOtherModels: () => false,
 		}));
 		const changed: (readonly string[])[] = [];
 		store.add(configuration.onDidChange(identifiers => changed.push(identifiers)));

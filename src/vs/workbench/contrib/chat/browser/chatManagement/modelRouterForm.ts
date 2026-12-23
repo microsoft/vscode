@@ -602,6 +602,7 @@ export class ModelRouterForm extends Disposable {
 			setModel,
 			getUnsetEffort: model => this.getUnsetEffort(model),
 			routerContextSize: this.existing?.router.contextSize,
+			hasOtherModels: () => route.models.length > 1,
 		}));
 		this.routeDisposables.add(configuration.onDidChange(() => this.updateChanged()));
 		const modelSelect = this.routeDisposables.add(this.instantiationService.createInstance(LanguageModelSelectBox, modelField, {
