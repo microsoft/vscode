@@ -43,6 +43,9 @@ suite('GitHubEnvironmentDevTunnelService', () => {
 				calls.push('stop');
 				devTunnel.set({}, undefined);
 			}
+			override async requestDevTunnelSignIn() {
+				calls.push('request sign-in');
+			}
 		}();
 		let connected = true;
 		let stopFailures = 0;
@@ -82,7 +85,7 @@ suite('GitHubEnvironmentDevTunnelService', () => {
 		return {
 			calls, create,
 			setPromptAnswers(...answers: (string | undefined)[]) { promptAnswers = answers; },
-			setStatus(status: IAgentHostDevTunnelStatus) { devTunnel.set(status, undefined); },
+			setStatus(status: IAgentHostDevTunnelStatus | undefined) { devTunnel.set(status, undefined); },
 			failStops(count: number) { stopFailures = count; },
 			removeEnvironment() { hosts.set([], undefined); },
 			excludesFromAutoConnect(tunnelId: string) {
@@ -95,10 +98,44 @@ suite('GitHubEnvironmentDevTunnelService', () => {
 		};
 	}
 
+	test('tells whether the computer of a listed GitHub environment can be shared through a Dev Tunnel', () => {
+		const { create, setStatus, disconnect, removeEnvironment } = fixture();
+		const service = create();
+		const available = service.getSharingAvailability(address);
+		const otherAddresses = [service.getSharingAvailability(cloudSandboxAddress('other')), service.getSharingAvailability('localhost:8080')];
+		// Its agent host doesn't report a Dev Tunnel status.
+		setStatus(undefined);
+		const unsupported = service.getSharingAvailability(address);
+		disconnect();
+		const disconnected = service.getSharingAvailability(address);
+		removeEnvironment();
+
+		assert.deepStrictEqual({ available, otherAddresses, unsupported, disconnected, unlisted: service.getSharingAvailability(address) }, {
+			available: 'available',
+			otherAddresses: [undefined, undefined],
+			unsupported: 'unsupported',
+			disconnected: 'disconnected',
+			unlisted: undefined,
+		});
+	});
+
+	test('asks the computer of a connected GitHub environment to sign in to Dev Tunnels', async () => {
+		const { calls, create, disconnect } = fixture();
+		const service = create();
+		await service.requestSignIn(address);
+		disconnect();
+		const disconnected = await service.requestSignIn(address).then(() => 'requested', (error: Error) => error.message);
+
+		assert.deepStrictEqual({ calls, disconnected }, {
+			calls: ['request sign-in'],
+			disconnected: `This window isn't connected to the GitHub environment, or the agent host on the environment's computer doesn't support Dev Tunnels.`,
+		});
+	});
+
 	test('lists a Dev Tunnel shared next to a GitHub environment by the environment, also after a reload, until the user keeps it on disconnect', async () => {
 		const { calls, create, setPromptAnswers, disconnect } = fixture();
 		const service = create();
-		const before = { canShare: service.canShare(address), tunnel: service.getTunnel(address), tunnelIds: [...service.tunnelIds.get()] };
+		const before = { availability: service.getSharingAvailability(address), tunnel: service.getTunnel(address), tunnelIds: [...service.tunnelIds.get()] };
 		const shared = await service.share(address);
 		const reloaded = [...create().tunnelIds.get()];
 		setPromptAnswers(undefined);
@@ -110,7 +147,7 @@ suite('GitHubEnvironmentDevTunnelService', () => {
 		disconnect();
 
 		assert.deepStrictEqual({ before, shared, reloaded, canceled, kept, whileDisconnecting, after: [...service.tunnelIds.get()], calls }, {
-			before: { canShare: true, tunnel: undefined, tunnelIds: [] },
+			before: { availability: 'available', tunnel: undefined, tunnelIds: [] },
 			shared: { name: 'laptop', tunnelId: 'tunnel' },
 			reloaded: ['tunnel'],
 			canceled: false,

@@ -360,6 +360,7 @@ export class ChangesSummaryFileListPool extends Disposable {
 			const hadFocus = !!this.options?.getRowActions && dom.isAncestorOfActiveElement(listNode);
 			const focusedAction = hadFocus ? renderer.getFocusedRowAction() : undefined;
 			const focusedIndex = focusedAction ? list.indexOf(focusedAction.diff) : list.getFocus().at(0);
+			const focusedFileWasSelected = hadFocus && focusedIndex !== undefined && list.getSelection().includes(focusedIndex);
 			let insertionsColumnCharacters = 2;
 			let deletionsColumnCharacters = 2;
 			// Widths are shared by the list so each row uses the same count columns.
@@ -390,6 +391,9 @@ export class ChangesSummaryFileListPool extends Disposable {
 					// When the focused file leaves the list, keyboard focus moves to the file taking its place.
 					const index = Math.min(focusedIndex, list.length - 1);
 					list.setFocus([index]);
+					if (focusedFileWasSelected && list.getSelection().length === 0) {
+						list.setSelection([index]);
+					}
 					list.reveal(index);
 				}
 				if (!dom.isAncestorOfActiveElement(listNode) && !(sameFile && focusedAction && renderer.focusRowAction(sameFile, focusedAction.index))) {

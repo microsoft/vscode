@@ -44,6 +44,8 @@ export const COMPUTER_USE_PLUGIN_RELEASE: IComputerUsePluginRelease = {
 	sha256: {
 		'darwin-arm64': 'ebdde6d8af9afb866fd351032c139376827260cd20f1669687f5a86f247b3e07',
 		'darwin-x64': 'b7cadf030ef24353ac05aa9259f3b249b83416565a382f3a5bccd528973fd14c',
+		'linux-arm64': '45ffcd8a60ddfd2c5a5f8f4e7acd0afa2824f2057f0be099baec3c0327bb5b67',
+		'linux-x64': 'c2561e7fca6cc985091ad7646aa0681c521bfe438e1ac683f1dc42677d9f8732',
 		'win32-arm64': '2fada8710acec93baca337e6b59f04f6e657f9b9349bbfac37e239cf7520421a',
 		'win32-x64': '04445664837ddb1ccfe1d32484ab54b28cbb24bfb4e4a72d1cda569e9c9564ad',
 	},

@@ -118,20 +118,23 @@ suite('PluginUpdatesService', () => {
 		});
 	});
 
-	test('bulk check-and-apply includes admin-managed manual marketplaces and excludes automatic, Team, unavailable and unknown ones', async () => {
+	test('bulk check-and-apply includes Team marketplaces, reports unavailable Team marketplaces, and excludes automatic and unknown ones', async () => {
 		const marketplaces = [
 			manualMarketplace,
 			{ ...manualMarketplace, name: 'automatic', autoUpdate: true },
 			{ ...manualMarketplace, name: 'managed', managed: true, autoUpdateManaged: true },
 			{ ...manualMarketplace, name: 'team', team: true },
+			{ ...manualMarketplace, name: 'team-automatic', team: true, autoUpdate: true },
+			{ ...manualMarketplace, name: 'team-offline', team: true, available: false },
 			{ ...manualMarketplace, name: 'builtin', isDefault: true, autoUpdate: undefined },
 			{ ...manualMarketplace, name: 'offline', available: false },
 			{ ...manualMarketplace, name: 'unknown', autoUpdate: undefined },
 		];
 		const { service, updates } = createService(async () => [], async () => [
-			...marketplaces.map(marketplace => ({ name: 'stale', marketplace: marketplace.name, updateAvailable: true })),
+			...marketplaces.filter(marketplace => marketplace.name !== 'team-offline').map(marketplace => ({ name: 'stale', marketplace: marketplace.name, updateAvailable: true })),
 			{ name: 'current', marketplace: 'manual', updateAvailable: false },
 			{ name: 'unknown', marketplace: 'manual', updateAvailable: false, error: 'Catalog unavailable' },
+			{ name: 'offline', marketplace: 'team-offline', updateAvailable: false, error: 'Marketplace unavailable' },
 			{ name: 'missing', marketplace: 'missing', updateAvailable: true },
 		], marketplaces);
 		await service.check();
@@ -140,11 +143,16 @@ suite('PluginUpdatesService', () => {
 			result: [
 				{ name: 'current', marketplace: 'manual', success: true, changed: false, error: undefined },
 				{ name: 'unknown', marketplace: 'manual', success: false, changed: false, error: 'Catalog unavailable' },
+				{ name: 'offline', marketplace: 'team-offline', success: false, changed: false, error: 'Marketplace unavailable' },
 				{ name: 'stale', marketplace: 'manual', success: true, changed: true },
 				{ name: 'stale', marketplace: 'managed', success: true, changed: true },
+				{ name: 'stale', marketplace: 'team', success: true, changed: true },
 			],
-			updates: [['stale@manual', 'stale@managed']], updating: false,
+			updates: [['stale@manual', 'stale@managed', 'stale@team']], updating: false,
 		});
+		assert.deepStrictEqual(await service.checkAndApply({ name: 'offline', marketplace: 'team-offline' }), [
+			{ name: 'offline', marketplace: 'team-offline', success: false, changed: false, error: 'Marketplace unavailable' },
+		]);
 		await assert.rejects(service.checkAndApply({ name: 'stale', marketplace: 'automatic' }), /updated automatically/);
 	});
 

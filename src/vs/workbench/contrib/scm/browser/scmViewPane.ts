@@ -338,7 +338,7 @@ class RepositoryNoticeRenderer implements ICompressibleTreeRenderer<ISCMReposito
 	}
 }
 
-class SCMTreeDragAndDrop implements ITreeDragAndDrop<TreeElement> {
+export class SCMTreeDragAndDrop implements ITreeDragAndDrop<TreeElement> {
 	constructor(private readonly instantiationService: IInstantiationService) { }
 
 	getDragURI(element: TreeElement): string | null {
@@ -373,7 +373,11 @@ class SCMTreeDragAndDrop implements ITreeDragAndDrop<TreeElement> {
 	}
 
 	onDragOver(data: IDragAndDropData, targetElement: TreeElement | undefined, targetIndex: number | undefined, targetSector: ListViewTargetSector | undefined, originalEvent: DragEvent): boolean | ITreeDragOverReaction {
-		return true;
+		// The input editor handles drops itself. Accepting
+		// here would force the `move` drop effect, and the
+		// browser then rejects drops from sources that only
+		// allow `copy`.
+		return !targetElement || !isSCMInput(targetElement);
 	}
 
 	drop(data: IDragAndDropData, targetElement: TreeElement | undefined, targetIndex: number | undefined, targetSector: ListViewTargetSector | undefined, originalEvent: DragEvent): void { }
@@ -1111,6 +1115,7 @@ export const ContextKeys = {
 	SCMProvider: new RawContextKey<string | undefined>('scmProvider', undefined),
 	SCMProviderRootUri: new RawContextKey<string | undefined>('scmProviderRootUri', undefined),
 	SCMProviderHasRootUri: new RawContextKey<boolean>('scmProviderHasRootUri', undefined),
+	SCMHistoryViewHasProvider: new RawContextKey<boolean>('scmHistoryViewHasProvider', false),
 	SCMHistoryItemCount: new RawContextKey<number>('scmHistoryItemCount', 0),
 	SCMHistoryViewMode: new RawContextKey<ViewMode>('scmHistoryViewMode', ViewMode.List),
 	SCMCurrentHistoryItemRefHasRemote: new RawContextKey<boolean>('scmCurrentHistoryItemRefHasRemote', false),

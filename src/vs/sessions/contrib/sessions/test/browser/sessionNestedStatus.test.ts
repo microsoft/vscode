@@ -120,8 +120,9 @@ suite('Nested session status', () => {
 		if (options.configuration) {
 			harness.store.add(options.configuration.onDidChangeConfigurationEmitter);
 			harness.instantiationService.stub(IConfigurationService, options.configuration);
-		} else if (options.enableDrag || options.showHeaderStatus) {
+		} else if (options.enabled || options.enableDrag || options.showHeaderStatus) {
 			const configuration = new TestConfigurationService({
+				[SESSIONS_LIST_NESTED_STATUS_SETTING]: !!options.enabled,
 				[ChatMoveSettingId.Enabled]: !!options.enableDrag,
 				[SESSIONS_LIST_SHOW_UNREAD_IN_COLLAPSED_SECTIONS_SETTING]: !!options.showHeaderStatus,
 			});
@@ -318,7 +319,7 @@ suite('Nested session status', () => {
 				couldShowSessionHeaderStatus([archived.session], undefined, false, new Set([archived.session.sessionId])),
 			],
 		}, {
-			own: NestedStatusCategory.Working,
+			own: NestedStatusCategory.PullRequestAttention,
 			workingWithCI: NestedStatusCategory.PullRequestAttention,
 			failure: NestedStatusCategory.Failed,
 			input: NestedStatusCategory.NeedsInput,
@@ -733,12 +734,12 @@ suite('Nested session status', () => {
 		});
 	});
 
-	test('follows its setting live, including Compact\'s trailing status', async () => {
+	test('stays off without an assignment and follows the experiment live, including Compact\'s trailing status', async () => {
 		const fixture = buildTestSession({
 			id: 'setting', title: 'Parent', workspace: 'project', mainChatIsRead: true,
 			chats: [{ id: 'child', title: 'Child', status: SessionStatus.NeedsInput, isRead: true }],
 		});
-		const configuration = new TestConfigurationService({ [SESSIONS_LIST_NESTED_STATUS_SETTING]: false });
+		const configuration = new TestExperimentConfigurationService({});
 		const { list, context, container } = createList([fixture.session], { enabled: true, collapsed: [fixture.session], configuration });
 		const snapshot = () => ({
 			enabled: list.statusConfig?.enabled.get(),
@@ -927,6 +928,27 @@ suite('Nested session status', () => {
 			originalHoverReused: true,
 			fallback: undefined,
 		});
+	});
+
+	test('keyboard hover opens the row hover when nested status is off', () => {
+		const fixture = buildTestSession({ id: 'hover-off', title: 'Parent', workspace: 'project' });
+		let shown: IHoverOptions | undefined;
+		const hoverService: IHoverService = {
+			...NullHoverService,
+			showInstantHover: options => {
+				shown = options;
+				return { isDisposed: false, dispose: () => { } };
+			},
+		};
+		const configuration = new TestConfigurationService({ [SESSIONS_LIST_NESTED_STATUS_SETTING]: false });
+		const { list, harness } = createList([fixture.session], { enabled: true, configuration, hoverService });
+		const element = list.getItem({ session: fixture.session.resource });
+		const row = list.getItemRow({ session: fixture.session.resource });
+		assert.ok(element && row);
+		harness.store.add(list.statusConfig!.registerRowHover(element, row, () => ({ content: 'Details' })));
+		list.setFocusedItem({ session: fixture.session.resource });
+		list.showFocusedItemHover();
+		assert.deepStrictEqual({ target: shown?.target === row, trap: shown?.trapFocus }, { target: true, trap: true });
 	});
 
 	test('updates a virtualized session height before scrolling it into view', () => {

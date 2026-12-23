@@ -24,7 +24,8 @@ import { Registry } from '../../../../../../platform/registry/common/platform.js
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
 import { runWithFakedTimers } from '../../../../../../base/test/common/timeTravelScheduler.js';
 import { applyCodexAgentHostPreference, ChatSessionsService } from '../../../browser/chatSessions/chatSessions.contribution.js';
-import { ChatSessionOptionsMap, ChatSessionRefreshReason, ChatSessionStatus, ChatSessionsExtensions, IAsyncChatSessionActivationRegistry, IChatSession, IChatSessionHistoryItem, IChatSessionItem, IChatSessionItemController, IChatSessionItemsDelta, IChatSessionOptionsChangeEvent, IChatSessionsExtensionPoint, ReadonlyChatSessionOptionsMap, SessionType } from '../../../common/chatSessionsService.js';
+import { commitChatSession } from '../../../browser/chatSessions/chatSessionCommit.js';
+import { ChatSessionOptionsMap, ChatSessionRefreshReason, ChatSessionStatus, ChatSessionsExtensions, IAsyncChatSessionActivationRegistry, IChatSession, IChatSessionHistoryItem, IChatSessionItem, IChatSessionItemController, IChatSessionItemsDelta, IChatSessionOptionsChangeEvent, IChatSessionsExtensionPoint, IChatSessionsService, ReadonlyChatSessionOptionsMap, SessionType } from '../../../common/chatSessionsService.js';
 import { IChatSideChatOrigin } from '../../../common/chatSideChatService.js';
 import { workbenchInstantiationService } from '../../../../../test/browser/workbenchTestServices.js';
 import { AGENT_HOST_ENABLED_CONTEXT_KEY, IAgentHostEnablementService } from '../../../../../../platform/agentHost/common/agentHostEnablementService.js';
@@ -37,6 +38,13 @@ import { IAgentHostSavedChat } from '../../../../../../platform/agentHost/common
 import { IsSessionsWindowContext } from '../../../../../common/contextkeys.js';
 import { ICloudSandboxApiService } from '../../../../../../platform/agentHost/common/cloudSandboxAgentHost.js';
 import { IChatService } from '../../../common/chatService/chatService.js';
+import { IChatWidget, IChatWidgetService } from '../../../browser/chat.js';
+import { IChatViewHostService } from '../../../browser/chatViewHost.js';
+import { IChatDebugService } from '../../../common/chatDebugService.js';
+import { IChatEditingSession } from '../../../common/editing/chatEditingService.js';
+import { IChatModel, IInputModel, ISerializableChatModelInputState } from '../../../common/model/chatModel.js';
+import { IChatArtifacts, IChatArtifactsService } from '../../../common/tools/chatArtifactsService.js';
+import { IChatTodoListService } from '../../../common/tools/chatTodoListService.js';
 import { CloudSandboxSessionHandler } from '../../../browser/remoteAgentHost/cloudSandboxSessionHandler.js';
 import { ReadOnlyChatSession } from '../../../browser/remoteAgentHost/cloudSandboxReadOnlySessionHandler.js';
 import { IWorkbenchEnvironmentService } from '../../../../../services/environment/common/environmentService.js';
@@ -2065,6 +2073,40 @@ suite('ChatSessionsService - read capability', () => {
 		const resource = URI.from({ scheme: sessionType, path: '/session-1' });
 		assert.strictEqual(service.canSetChatSessionItemRead(resource), false);
 		assert.throws(() => service.setChatSessionItemRead(resource, true), /does not own read state/);
+	});
+});
+
+suite('commitChatSession', () => {
+	const store = ensureNoDisposablesAreLeakedInTestSuite();
+
+	test('a chat view commits its draft without writing to getter-only provider content', async () => {
+		const services = workbenchInstantiationService(undefined, store);
+		const original = URI.parse('test-chat:/untitled-draft');
+		const committed = URI.parse('test-chat:/committed');
+		const provided: IChatSession = {
+			sessionResource: committed, history: [], onWillDispose: Event.None, dispose: () => { },
+			get transferredState() { return undefined; },
+		};
+		const editingSession = upcastPartial<IChatEditingSession>({});
+		const inputState = upcastPartial<ISerializableChatModelInputState>({ inputText: 'unsent follow-up' });
+		const model = upcastPartial<IChatModel>({ editingSession, inputModel: upcastPartial<IInputModel>({ toJSON: () => inputState }) });
+		const widget = upcastPartial<IChatWidget>({ viewContext: { viewId: 'test-view' } });
+		let transfer: Parameters<IChatService['setSessionCommitState']> | undefined;
+		let opened: URI | undefined;
+		services.stub(IChatSessionsService, { getAllChatSessionContributions: () => [], getOrCreateChatSession: async () => provided, fireSessionCommitted: () => { } });
+		services.stub(IChatService, {
+			acquireExistingSession: () => ({ object: model, dispose: () => { } }),
+			setSessionCommitState: (...args) => { transfer = args; },
+			migrateRequests: () => { },
+		});
+		services.stub(IChatWidgetService, { getWidgetBySessionResource: () => widget });
+		services.stub(IChatViewHostService, { openSession: async resource => { opened = resource; return widget; } });
+		services.stub(IChatTodoListService, { migrateTodos: () => { } });
+		services.stub(IChatArtifactsService, { getArtifacts: () => upcastPartial<IChatArtifacts>({ migrate: () => { } }) });
+		services.stub(IChatDebugService, {});
+
+		await services.invokeFunction(commitChatSession, original.scheme, original, committed);
+		assert.deepStrictEqual({ transfer, opened }, { transfer: [provided, { editingSession, inputState }], opened: committed });
 	});
 });
 

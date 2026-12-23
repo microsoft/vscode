@@ -78,7 +78,7 @@ suite('CloudSandboxRepositoryPicker', () => {
 	const githubDefaultAccount = upcastPartial<IDefaultAccount>({ sessionId: 'github', authenticationProvider: { id: 'github', name: 'GitHub', enterprise: false } });
 	let clock: sinon.SinonFakeTimers;
 
-	setup(() => { clock = sinon.useFakeTimers(); });
+	setup(() => { clock = sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] }); });
 	teardown(() => sinon.restore());
 
 	function searchPage(fullName: string): SearchPage<RepositorySearchItem> {

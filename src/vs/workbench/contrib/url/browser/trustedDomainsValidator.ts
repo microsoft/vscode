@@ -23,6 +23,9 @@ import { isURLDomainTrusted } from '../../../../platform/url/common/trustedDomai
 import { configureOpenerTrustedDomainsHandler, readStaticTrustedDomains } from './trustedDomains.js';
 import { IEditorService } from '../../../services/editor/common/editorService.js';
 
+// Native OS dialogs grow without scrolling and can push buttons off-screen for long links.
+const MAX_NATIVE_DIALOG_DETAIL_LENGTH = 1000;
+
 export class OpenerValidatorContributions implements IWorkbenchContribution {
 
 	static readonly ID = 'workbench.contrib.openerValidatorContributions';
@@ -91,6 +94,8 @@ export class OpenerValidatorContributions implements IWorkbenchContribution {
 				formattedLink += linkTail.charAt(0) + '...' + linkTail.substring(linkTail.length - linkTailLengthToKeep + 1);
 			}
 
+			const detail = typeof originalResource === 'string' ? originalResource : formattedLink;
+
 			const { result } = await this._dialogService.prompt<boolean>({
 				type: Severity.Info,
 				message: localize(
@@ -98,7 +103,8 @@ export class OpenerValidatorContributions implements IWorkbenchContribution {
 					'Do you want {0} to open the external website?',
 					this._productService.nameShort
 				),
-				detail: typeof originalResource === 'string' ? originalResource : formattedLink,
+				detail,
+				custom: detail.length > MAX_NATIVE_DIALOG_DETAIL_LENGTH,
 				buttons: [
 					{
 						label: localize({ key: 'open', comment: ['&& denotes a mnemonic'] }, '&&Open'),

@@ -46,7 +46,7 @@ export function createFrostedGlassOverlays(store: Pick<DisposableStore, 'add'>, 
 	root.style.setProperty('--vscode-cornerRadius-large', '8px');
 	root.style.setProperty('--vscode-cornerRadius-xLarge', '12px');
 	root.style.setProperty('--vscode-spacing-size100', '10px');
-	root.style.setProperty('--vscode-list-hoverBackground', '#456789');
+	root.style.setProperty('--vscode-menu-selectionBackground', '#456789');
 	const quickInput = append(root, 'quick-input-widget');
 	quickInput.style.backgroundColor = 'var(--vscode-quickInput-background)';
 	quickInput.style.border = '1px solid var(--vscode-widget-border)';

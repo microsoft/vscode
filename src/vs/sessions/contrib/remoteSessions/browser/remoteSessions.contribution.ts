@@ -69,6 +69,7 @@ class RemoteSessionToolsContribution extends Disposable implements IWorkbenchCon
 	}
 }
 
-// A session only gets the tools registered when its turn starts. Registering these with the other startup tools, such as
-// create_dev_container, lets an early prompt continue its work in a new remote session.
+// A turn started before restore waits, for a bounded time, for the AfterRestored contributions before collecting client
+// tools. Registering these with the other startup tools, such as create_dev_container, lets an early prompt continue its
+// work in a new remote session; Eventually would be too late.
 registerWorkbenchContribution2(RemoteSessionToolsContribution.ID, RemoteSessionToolsContribution, WorkbenchPhase.AfterRestored);

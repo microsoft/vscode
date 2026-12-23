@@ -22,7 +22,6 @@ import { Disposable } from '../../base/common/lifecycle.js';
 import { IWorkbenchContribution, registerWorkbenchContribution2, WorkbenchPhase } from '../../workbench/common/contributions.js';
 import { IChatProgress } from '../../workbench/contrib/chat/common/chatService/chatService.js';
 import { IChatSessionsService, IChatSessionItem, ChatSessionStatus, IChatSessionHistoryItem, IChatSessionItemsDelta, IChatSessionProviderOptionItem } from '../../workbench/contrib/chat/common/chatSessionsService.js';
-import { IGitService, IGitExtensionDelegate, IGitRepository } from '../../workbench/contrib/git/common/gitService.js';
 import { IFileService } from '../../platform/files/common/files.js';
 import { InMemoryFileSystemProvider } from '../../platform/files/common/inMemoryFilesystemProvider.js';
 import { VSBuffer } from '../../base/common/buffer.js';
@@ -546,17 +545,6 @@ class MockLanguageModelContribution extends Disposable implements IWorkbenchCont
 registerWorkbenchContribution2(MockLanguageModelContribution.ID, MockLanguageModelContribution, WorkbenchPhase.BlockStartup);
 
 // ---------------------------------------------------------------------------
-// MockGitService — resolves immediately instead of waiting 10s for delegate
-// ---------------------------------------------------------------------------
-
-class MockGitService implements IGitService {
-	declare readonly _serviceBrand: undefined;
-	readonly repositories: Iterable<IGitRepository> = [];
-	setDelegate(_delegate: IGitExtensionDelegate) { return Disposable.None; }
-	async openRepository(_uri: URI) { return undefined; }
-}
-
-// ---------------------------------------------------------------------------
 // TestSessionsBrowserMain
 // ---------------------------------------------------------------------------
 
@@ -587,7 +575,6 @@ export class TestSessionsBrowserMain extends SessionsBrowserMain {
 		const overrides: [ServiceIdentifier<any>, SyncDescriptor<any>][] = [
 			[IChatEntitlementService, new SyncDescriptor(MockChatEntitlementService)],
 			[IDefaultAccountService, new SyncDescriptor(MockDefaultAccountService)],
-			[IGitService, new SyncDescriptor(MockGitService)],
 		];
 		for (const [serviceId, mockDescriptor] of overrides) {
 			const idx = registry.findIndex(([id]) => id === serviceId);

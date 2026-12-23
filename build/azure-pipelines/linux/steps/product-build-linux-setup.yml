@@ -114,10 +114,6 @@ steps:
 
   - template: ../../common/install-pnpm.yml@self
 
-  - ${{ if and(eq(parameters.VSCODE_CIBUILD, false), eq(parameters.VSCODE_SKIP_FOUNDRY_LOCAL_INSTALL, false)) }}:
-    - task: NuGetAuthenticate@1
-      displayName: Setup NuGet Authentication
-
   - script: |
       set -e
 
@@ -130,8 +126,6 @@ steps:
         echo "pnpm install failed $i, trying again..."
       done
     workingDirectory: build
-    env:
-      GITHUB_TOKEN: "$(github-token-code-oss)"
     displayName: Install build dependencies
     ${{ if eq(parameters.VSCODE_WORKSPACE_IMAGE, 'build') }}:
       condition: and(succeeded(), eq(variables['WORKSPACE_IMAGE_USED'], 'true'))
@@ -152,6 +146,10 @@ steps:
       condition: and(succeeded(), eq(variables['WORKSPACE_IMAGE_USED'], 'true'))
 
   - template: ./restore-chromium-build-files.yml@self
+
+  - ${{ if and(eq(parameters.VSCODE_CIBUILD, false), eq(parameters.VSCODE_SKIP_FOUNDRY_LOCAL_INSTALL, false)) }}:
+    - task: NuGetAuthenticate@1
+      displayName: Setup NuGet Authentication
 
   - script: |
       set -e

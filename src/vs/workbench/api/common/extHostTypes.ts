@@ -679,6 +679,11 @@ export enum TextDocumentSaveReason {
 	FocusOut = 3
 }
 
+export enum CustomTextEditorInitialMode {
+	Read = 1,
+	Edit = 2,
+}
+
 export enum TextEditorRevealType {
 	Default = 0,
 	InCenter = 1,
@@ -4067,7 +4072,7 @@ export class LanguageModelTextPart implements vscode.LanguageModelTextPart2 {
 
 	constructor(value: string, audience?: vscode.LanguageModelPartAudience[]) {
 		this.value = value;
-		audience = audience;
+		this.audience = audience;
 	}
 
 	toJSON() {

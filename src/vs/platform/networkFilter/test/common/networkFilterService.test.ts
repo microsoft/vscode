@@ -10,6 +10,7 @@ import { ConfigurationTarget } from '../../../configuration/common/configuration
 import { TestConfigurationService } from '../../../configuration/test/common/testConfigurationService.js';
 import { ISandboxNetworkRestrictions } from '../../../sandbox/common/sandboxSettingsResolutionHelper.js';
 import { AgentSandboxEnabledValue, AgentSandboxSettingId } from '../../../sandbox/common/settings.js';
+import { extractDomainFromUri } from '../../common/domainMatcher.js';
 import { AgentNetworkFilterService } from '../../common/networkFilterService.js';
 import { AgentNetworkDomainSettingId } from '../../common/settings.js';
 
@@ -279,6 +280,55 @@ suite('AgentNetworkFilterService', () => {
 				false,
 			]);
 		});
+
+		for (const { name, sandboxEnabled } of [
+			{ name: 'network filter', sandboxEnabled: false },
+			{ name: 'browser sandbox', sandboxEnabled: true },
+		]) {
+			test(`blocks alternate loopback destinations with ${name} policy`, async () => {
+				const deniedDomains = ['localhost', '127.0.0.1'];
+				configService.setUserConfiguration(AgentNetworkDomainSettingId.NetworkFilter, !sandboxEnabled);
+				configService.setUserConfiguration(AgentNetworkDomainSettingId.DeniedNetworkDomains, sandboxEnabled ? [] : deniedDomains);
+				const service = await createService();
+				const restrictions: ISandboxNetworkRestrictions | undefined = sandboxEnabled
+					? { sandboxEnabled: true, allowNetwork: true, allowedDomains: [], deniedDomains }
+					: undefined;
+				const urls = [
+					'http://localhost:19100/',
+					'http://127.0.0.1:19100/',
+					'http://0:19100/',
+					'http://127.0.0.2:19100/',
+					'http://127.1.2.3:19100/',
+					'http://[::1]:19100/',
+					'http://[::ffff:127.0.0.1]:19100/',
+					'http://[::]:19100/',
+					'https://safe.example.invalid/',
+				];
+
+				assert.deepStrictEqual({
+					enabled: service.isEnabled(restrictions),
+					decisions: urls.map(url => {
+						const uri = URI.parse(url);
+						return [extractDomainFromUri(uri), service.isUriAllowed(uri, restrictions)];
+					}),
+					fileAllowed: service.isUriAllowed(URI.file('/tmp/safe.txt'), restrictions),
+				}, {
+					enabled: true,
+					decisions: [
+						['localhost', false],
+						['127.0.0.1', false],
+						['0.0.0.0', false],
+						['127.0.0.2', false],
+						['127.1.2.3', false],
+						['[::1]', false],
+						['[::ffff:7f00:1]', false],
+						['[::]', false],
+						['safe.example.invalid', true],
+					],
+					fileAllowed: true,
+				});
+			});
+		}
 
 		for (const { name, sandboxEnabled } of [
 			{ name: 'network filter', sandboxEnabled: false },

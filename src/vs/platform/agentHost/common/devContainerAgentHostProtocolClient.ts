@@ -8,7 +8,7 @@ import { Emitter, Event } from '../../../base/common/event.js';
 import { Disposable } from '../../../base/common/lifecycle.js';
 import { hasKey } from '../../../base/common/types.js';
 import { DevContainerCloseConnectionNotification, DevContainerConnectEnvironmentExtensionMethod, DevContainerConnectExtensionMethod, DevContainerConnectFailureNotification, devContainerConnectFailureValidator, devContainerConnectResultValidator, devContainerConnectionParamsValidator, DevContainerDisconnectExtensionMethod, devContainerEnginesResultValidator, devContainerFolderContainersValidator, DevContainerGetEnginesExtensionMethod, DevContainerIsDockerAvailableExtensionMethod, DevContainerListFolderContainersExtensionMethod, DevContainerOutputNotification, DevContainerSandboxSupportNotification, devContainerSandboxSupportValidator, DevContainerRelayCloseNotification, DevContainerRelayMessageNotification, devContainerRelayMessageValidator, DevContainerRelaySendExtensionMethod, DevContainerRemoveEnvironmentExtensionMethod, DevContainerRemoveExtensionMethod, DevContainerStopExtensionMethod, DevContainerUserStateNotification, devContainerUserStateValidator, type IAgentHostExtensionCommandMap } from './agentHostExtensionProtocol.js';
-import { DevContainerFolderContainersError, isDevContainerConnectConfigFailureCause, isDevContainerConnectFailureCause, isDevContainerEngine, isDevContainerEngineErrorCode, isDevContainerFolderContainersFailureCause, type DevContainerAgentHostSource, type DevContainerFolderContainersFailureCause, type IDevContainerAgentHostConfig, type IDevContainerAgentHostConnectFailure, type IDevContainerAgentHostConnectResult, type IDevContainerAgentHostMainService, type IDevContainerAgentHostOutput, type IDevContainerAgentHostSandboxSupport, type IDevContainerAgentHostUserStateReport, type IDevContainerEngines, type IDevContainerHostFolderContainer } from './devContainerAgentHost.js';
+import { DevContainerFolderContainersError, isDevContainerCliInstallStep, isDevContainerConnectConfigFailureCause, isDevContainerConnectFailureCause, isDevContainerEngine, isDevContainerEngineErrorCode, isDevContainerFolderContainersFailureCause, type DevContainerAgentHostSource, type DevContainerFolderContainersFailureCause, type IDevContainerAgentHostConfig, type IDevContainerAgentHostConnectFailure, type IDevContainerAgentHostConnectResult, type IDevContainerAgentHostMainService, type IDevContainerAgentHostOutput, type IDevContainerAgentHostSandboxSupport, type IDevContainerAgentHostUserStateReport, type IDevContainerEngines, type IDevContainerHostFolderContainer } from './devContainerAgentHost.js';
 import type { IRelayMessage } from './relayTransport.js';
 import { ClientProtocolError, JSON_RPC_INTERNAL_ERROR, ProtocolError } from './state/sessionProtocol.js';
 
@@ -192,7 +192,7 @@ export class DevContainerAgentHostProtocolClient extends Disposable implements I
 			case DevContainerConnectFailureNotification: {
 				const result = devContainerConnectFailureValidator.validate(params);
 				if (!result.error && this._connections.has(result.content.connectionId)) {
-					const { connectionId, stage, cause, configCause, engineErrorCode } = result.content;
+					const { connectionId, stage, cause, configCause, engineErrorCode, cliInstallStep } = result.content;
 					this._onDidFailConnect.fire({
 						connectionId,
 						stage,
@@ -200,6 +200,7 @@ export class DevContainerAgentHostProtocolClient extends Disposable implements I
 						// Telemetry reports only fixed identifiers, so other values from the host are unknown or dropped.
 						...isDevContainerConnectConfigFailureCause(configCause) ? { configCause } : {},
 						...engineErrorCode !== undefined ? { engineErrorCode: isDevContainerEngineErrorCode(engineErrorCode) ? engineErrorCode : 'unknown' } : {},
+						...isDevContainerCliInstallStep(cliInstallStep) ? { cliInstallStep } : {},
 					});
 				}
 				return true;

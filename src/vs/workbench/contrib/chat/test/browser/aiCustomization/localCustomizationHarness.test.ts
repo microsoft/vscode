@@ -8,7 +8,7 @@ import { timeout } from '../../../../../../base/common/async.js';
 import { CancellationToken } from '../../../../../../base/common/cancellation.js';
 import { isCancellationError } from '../../../../../../base/common/errors.js';
 import { Event } from '../../../../../../base/common/event.js';
-import { constObservable, derived, observableValue } from '../../../../../../base/common/observable.js';
+import { autorun, constObservable, derived, observableValue } from '../../../../../../base/common/observable.js';
 import { URI } from '../../../../../../base/common/uri.js';
 import { mock } from '../../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
@@ -18,9 +18,11 @@ import { TestInstantiationService } from '../../../../../../platform/instantiati
 import { InMemoryStorageService } from '../../../../../../platform/storage/common/storage.js';
 import { IWorkspaceContextService, WorkbenchState } from '../../../../../../platform/workspace/common/workspace.js';
 import { IWorkbenchEnvironmentService } from '../../../../../services/environment/common/environmentService.js';
-import { IWorkbenchMcpManagementService } from '../../../../../services/mcp/common/mcpWorkbenchManagementService.js';
+import { IExtensionService } from '../../../../../services/extensions/common/extensions.js';
+import { IWorkbenchMcpManagementService, LocalMcpServerScope } from '../../../../../services/mcp/common/mcpWorkbenchManagementService.js';
 import { IMcpWorkspaceInstallTargetService } from '../../../../../services/mcp/common/mcpWorkspaceInstallTargetService.js';
-import { IMcpService, IMcpWorkbenchService } from '../../../../mcp/common/mcpTypes.js';
+import { IMcpServer, IMcpService, IMcpWorkbenchService, IWorkbenchMcpServer, McpCollectionDefinition, McpCollectionProvenance, McpConnectionState, McpServerDefinition } from '../../../../mcp/common/mcpTypes.js';
+import { ExtensionIdentifier, IExtensionDescription } from '../../../../../../platform/extensions/common/extensions.js';
 import { LocalCustomizationHarness } from '../../../browser/aiCustomization/localCustomizationHarness.js';
 import { ChatConfiguration } from '../../../common/constants.js';
 import { CollisionEnablementModel, ContributionEnablementState, EnablementModel, IEnablementModel } from '../../../common/enablement.js';
@@ -29,7 +31,7 @@ import { IAgentPluginRepositoryService } from '../../../common/plugins/agentPlug
 import { parseAutomationBlueprint } from '../../../common/automations/automationBlueprint.js';
 import { IMarketplaceReference, parseMarketplaceReference } from '../../../common/plugins/marketplaceReference.js';
 import { IInstallPluginFromSourceResult, IPluginInstallService } from '../../../common/plugins/pluginInstallService.js';
-import { IFetchMarketplacePluginsOptions, IMarketplaceInstalledPlugin, IMarketplacePlugin, IPluginMarketplaceService, PluginSourceKind } from '../../../common/plugins/pluginMarketplaceService.js';
+import { IFetchMarketplacePluginsOptions, IMarketplaceInstalledPlugin, IMarketplacePlugin, IPluginMarketplaceService, MarketplaceType, PluginSourceKind } from '../../../common/plugins/pluginMarketplaceService.js';
 import { createCustomizationMarketplaceInstallationSnapshot, ICustomizationMarketplaceInstallService, IRecordedCustomizationMarketplaceResource } from '../../../common/customizationMarketplaceInstallService.js';
 import { HookType } from '../../../common/promptSyntax/hookTypes.js';
 import { VSBuffer } from '../../../../../../base/common/buffer.js';
@@ -56,6 +58,11 @@ suite('LocalCustomizationHarness', () => {
 
 	interface IHarnessOptions {
 		readonly mcpEnablement?: IEnablementModel;
+		readonly mcpServers?: readonly IMcpServer[];
+		readonly workbenchMcpServers?: readonly IWorkbenchMcpServer[];
+		readonly extensions?: readonly IExtensionDescription[];
+		/** Records the removals the harness delegates. */
+		readonly calls?: string[];
 		readonly pluginEnablement?: IEnablementModel;
 		readonly plugins?: readonly IAgentPlugin[];
 		readonly installService?: IPluginInstallService;
@@ -72,14 +79,21 @@ suite('LocalCustomizationHarness', () => {
 		disposables.add(configurationService.onDidChangeConfigurationEmitter);
 		instantiationService.stub(IConfigurationService, configurationService);
 		instantiationService.stub(IMcpService, new class extends mock<IMcpService>() {
-			override readonly servers = constObservable([]);
+			override readonly servers = constObservable(options.mcpServers ?? []);
 			override readonly enablementModel = options.mcpEnablement!;
 		}());
 		instantiationService.stub(IMcpWorkbenchService, new class extends mock<IMcpWorkbenchService>() {
-			override readonly local = [];
+			override readonly local = options.workbenchMcpServers ?? [];
 			override readonly onChange = Event.None;
 			override readonly onReset = Event.None;
 			override readonly whenInitialLocalMcpServersLoaded = Promise.resolve();
+			override async uninstall(server: IWorkbenchMcpServer) {
+				options.calls?.push(`uninstall ${server.id}`);
+			}
+		}());
+		instantiationService.stub(IExtensionService, new class extends mock<IExtensionService>() {
+			override readonly extensions = options.extensions ?? [];
+			override readonly onDidChangeExtensions = Event.None;
 		}());
 		instantiationService.stub(IWorkbenchMcpManagementService, new class extends mock<IWorkbenchMcpManagementService>() { }());
 		instantiationService.stub(IMcpWorkspaceInstallTargetService, new class extends mock<IMcpWorkspaceInstallTargetService>() {
@@ -98,6 +112,9 @@ suite('LocalCustomizationHarness', () => {
 		}());
 		instantiationService.stub(ICustomizationMarketplaceInstallService, new class extends mock<ICustomizationMarketplaceInstallService>() {
 			override readonly installations = constObservable(createCustomizationMarketplaceInstallationSnapshot(options.installations ?? []));
+			override async uninstall(resource: ICustomizationMarketplaceResource) {
+				options.calls?.push(`uninstall ${resource.identifier} from its catalog`);
+			}
 		}());
 		instantiationService.stub(IFileService, options.fileService ?? new class extends mock<IFileService>() { }());
 		instantiationService.stub(IPathService, new class extends mock<IPathService>() {
@@ -140,6 +157,82 @@ suite('LocalCustomizationHarness', () => {
 			afterGlobalDisable: [ContributionEnablementState.DisabledWorkspace, false],
 			afterGlobalEnable: [false, true, ContributionEnablementState.EnabledProfile],
 			scopes: ['global', 'workspace'],
+		});
+	});
+
+	test('reports where each MCP server comes from, and removes a server installed from a catalog through its installation', async () => {
+		const calls: string[] = [];
+		const mcpEnablement = disposables.add(new EnablementModel('test.mcpEnablement', disposables.add(new InMemoryStorageService())));
+		const collection = (id: string, provenance: McpCollectionProvenance, source?: ExtensionIdentifier) => new class extends mock<McpCollectionDefinition>() {
+			override readonly id = id;
+			override readonly provenance = provenance;
+			override readonly source = source;
+		}();
+		const runtimeServer = (id: string, label: string, definitions: McpCollectionDefinition) => new class extends mock<IMcpServer>() {
+			override readonly definition = new class extends mock<McpServerDefinition>() {
+				override readonly id = id;
+				override readonly label = label;
+			}();
+			override readonly collection = { id: definitions.id, label: 'collection', order: 0 };
+			override readonly connectionState = constObservable<McpConnectionState>({ state: McpConnectionState.Kind.Stopped });
+			override readDefinitions() {
+				return constObservable({ server: undefined, collection: definitions });
+			}
+		}();
+		const reference = createHarness({
+			mcpEnablement,
+			calls,
+			mcpServers: [
+				runtimeServer('fetch', 'fetch', collection('mcp.config.usrlocal', McpCollectionProvenance.UserProfile)),
+				runtimeServer('docs', 'docs', collection('plugin.file:///plugins/docs', McpCollectionProvenance.Plugin)),
+				runtimeServer('acme', 'acme', collection('acme.tools/servers', McpCollectionProvenance.Extension, new ExtensionIdentifier('acme.tools'))),
+				runtimeServer('github', 'github', collection('github.copilot-chat/github', McpCollectionProvenance.Extension, new ExtensionIdentifier('GitHub.copilot-chat'))),
+			],
+			workbenchMcpServers: [new class extends mock<IWorkbenchMcpServer>() {
+				override readonly id = 'fetch';
+				override readonly name = 'fetch';
+				override readonly label = 'fetch';
+				override readonly description = 'Fetches pages';
+				override readonly local = new class extends mock<NonNullable<IWorkbenchMcpServer['local']>>() {
+					override readonly scope = LocalMcpServerScope.User;
+					override readonly mcpResource = URI.file('/home/test/mcp.json');
+				}();
+			}()],
+			installations: [{
+				resource: new class extends mock<ICustomizationMarketplaceResource>() {
+					override readonly identifier = 'fetch-catalog';
+					override readonly icon = URI.parse('https://example.com/fetch.png');
+				}(),
+				state: { kind: 'installed', target: { kind: 'mcp', id: 'fetch' } },
+			}],
+			extensions: [new class extends mock<IExtensionDescription>() {
+				override readonly identifier = new ExtensionIdentifier('acme.tools');
+				override readonly displayName = 'Acme Tools';
+			}()],
+		}).acquire(URI.parse('vscode-chat-session://local/session'));
+		const mcpServers = reference.object.mcpServers.get()!;
+
+		const servers = mcpServers.servers.get().items.map(server => ({
+			id: server.id,
+			scope: server.scope,
+			...(server.pluginId ? { pluginId: server.pluginId } : {}),
+			...(server.supplier ? { supplier: server.supplier } : {}),
+			...(server.description ? { description: server.description } : {}),
+			...(server.icon ? { icon: server.icon.toString() } : {}),
+			...(server.definitionUri ? { definitionUri: server.definitionUri.path } : {}),
+			removable: server.removable,
+		}));
+		await mcpServers.uninstall('fetch');
+		reference.dispose();
+
+		assert.deepStrictEqual({ servers, calls }, {
+			servers: [
+				{ id: 'fetch', scope: 'user', description: 'Fetches pages', icon: 'https://example.com/fetch.png', definitionUri: '/home/test/mcp.json', removable: true },
+				{ id: 'docs', scope: 'user', pluginId: 'file:///plugins/docs', removable: false },
+				{ id: 'acme', scope: 'user', supplier: { kind: 'extension', id: 'acme.tools', label: 'Acme Tools' }, removable: false },
+				{ id: 'github', scope: 'application', supplier: { kind: 'extension', id: 'GitHub.copilot-chat' }, removable: false },
+			],
+			calls: ['uninstall fetch-catalog from its catalog'],
 		});
 	});
 
@@ -290,6 +383,7 @@ suite('LocalCustomizationHarness', () => {
 			configurationService,
 			marketplaceService: new class extends mock<IPluginMarketplaceService>() {
 				override readonly onDidChangeMarketplaces = Event.None;
+				override readonly recommendedPlugins = constObservable(new Set<string>());
 				override isStrictMarketplacePolicyActive() {
 					return false;
 				}
@@ -308,6 +402,54 @@ suite('LocalCustomizationHarness', () => {
 		assert.deepStrictEqual({ configured: configurationService.getValue(ChatConfiguration.PluginMarketplaces), listed }, {
 			configured: ['owner/one', 'owner/two'],
 			listed: ['owner/one', 'owner/two', 'workspace/marketplace (workspace)'],
+		});
+	});
+
+	test('marks the marketplace plugins the workspace recommends by the label they were fetched with or their marketplace\'s manifest name, and reports a new inventory when the recommendations change', async () => {
+		const marketplaceReference = parseMarketplaceReference('owner/marketplace')!;
+		// The workspace's `extraKnownMarketplaces` also lists the configured marketplace, as `team`, and the
+		// marketplace's manifest names it `team-plugins`.
+		const createMarketplacePlugin = (name: string): IMarketplacePlugin => ({
+			name,
+			description: '',
+			version: '1.0.0',
+			source: name,
+			sourceDescriptor: { kind: PluginSourceKind.RelativePath, path: name },
+			marketplace: 'team',
+			marketplaceName: 'team-plugins',
+			marketplaceReference,
+			marketplaceType: MarketplaceType.Copilot,
+		});
+		const recommendedPlugins = observableValue<ReadonlySet<string>>('recommendedPlugins', new Set(['tools@team', 'docs@other']));
+		const reference = createHarness({
+			configurationService: new TestConfigurationService({ [ChatConfiguration.PluginMarketplaces]: ['owner/marketplace'] }),
+			marketplaceService: new class extends mock<IPluginMarketplaceService>() {
+				override readonly onDidChangeMarketplaces = Event.None;
+				override readonly recommendedPlugins = recommendedPlugins;
+				override isStrictMarketplacePolicyActive() { return false; }
+				override getMarketplaceReferences() { return [marketplaceReference]; }
+				override async queryMarketplacePlugins() { return { items: [createMarketplacePlugin('tools'), createMarketplacePlugin('docs')], errors: [] }; }
+			}(),
+		}).acquire(URI.parse('vscode-chat-session://local/session'));
+		const marketplaces = reference.object.marketplaces.get()!;
+		const queryRecommended = async () => (await marketplaces.query(marketplaceReference.canonicalId, {}, CancellationToken.None)).items.map(item => `${item.displayName}: ${item.recommendation?.source ?? 'none'}`);
+		let reportedInventories = 0;
+		const observer = autorun(reader => {
+			marketplaces.marketplaces.read(reader);
+			reportedInventories++;
+		});
+
+		const before = await queryRecommended();
+		// The Copilot CLI and Claude Code name a marketplace by its manifest name.
+		recommendedPlugins.set(new Set(['docs@team-plugins']), undefined);
+		const after = await queryRecommended();
+		observer.dispose();
+		reference.dispose();
+
+		assert.deepStrictEqual({ before, reportedInventories, after }, {
+			before: ['tools: workspace', 'docs: none'],
+			reportedInventories: 2,
+			after: ['tools: none', 'docs: workspace'],
 		});
 	});
 
@@ -413,6 +555,7 @@ suite('LocalCustomizationHarness', () => {
 			fileService,
 			marketplaceService: new class extends mock<IPluginMarketplaceService>() {
 				override readonly onDidChangeMarketplaces = Event.None;
+				override readonly recommendedPlugins = constObservable(new Set<string>());
 				override isStrictMarketplacePolicyActive() { return false; }
 				override getMarketplaceReferences() { return [marketplaceReference]; }
 				override async fetchMarketplacePlugins() { return [marketplacePlugin]; }

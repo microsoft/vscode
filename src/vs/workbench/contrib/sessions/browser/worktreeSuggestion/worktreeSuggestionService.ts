@@ -233,7 +233,7 @@ export class WorktreeSuggestionService extends Disposable implements IWorktreeSu
 	) {
 		super();
 
-		const configuredVariant = observableConfigValue<string>(WORKTREE_SUGGESTION_SETTING, WorktreeSuggestionVariant.Off, _configurationService);
+		const configuredVariant = observableConfigValue<string>(WORKTREE_SUGGESTION_SETTING, WorktreeSuggestionVariant.UncommittedFilesCount, _configurationService);
 		this.variant = derived(this, reader => {
 			const preview = this._preview.read(reader);
 			if (preview !== undefined) {

@@ -383,6 +383,11 @@ export class SCMViewService implements ISCMViewService {
 	}
 
 	private onDidAddRepository(repository: ISCMRepository): void {
+		// If scm.providerCount activated the view during registration, the constructor already added this repository.
+		if (this._repositories.some(r => r.repository === repository)) {
+			return;
+		}
+
 		if (!this.didFinishLoadingRepositories.get()) {
 			this.eventuallyFinishLoading();
 		}

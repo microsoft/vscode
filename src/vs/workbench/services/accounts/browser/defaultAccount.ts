@@ -699,7 +699,7 @@ export class DefaultAccountProvider extends Disposable implements IDefaultAccoun
 			const linked = sessions.length ? await this.getDefaultAccountFromAuthenticatedSessions(provider, [...sessions], options, managedSettingsSources) : null;
 			if (linked) {
 				const { authenticationProvider, accountName, sessionId, enterprise, entitlementsData } = linked.defaultAccount;
-				return { ...linked, defaultAccount: { ...microsoftAccount.defaultAccount, entitlementsData, linkedGitHubAccount: { authenticationProvider, accountName, sessionId, enterprise } } };
+				return { ...linked, defaultAccount: { ...microsoftAccount.defaultAccount, entitlementsData, linkedGitHubAccount: { authenticationProvider, accountId: linked.accountId, accountName, sessionId, enterprise } } };
 			}
 			const kept = this._defaultAccount;
 			if (kept?.defaultAccount.sessionId === microsoftAccount.defaultAccount.sessionId && asGitHubAccount(kept.defaultAccount)) {
@@ -1012,6 +1012,7 @@ export class DefaultAccountProvider extends Disposable implements IDefaultAccoun
 
 			const defaultAccount: IDefaultAccount = {
 				authenticationProvider,
+				accountId,
 				accountName: sessions[0].account.label,
 				sessionId: sessions[0].id,
 				enterprise: authenticationProvider.enterprise || sessions[0].account.label.includes('_'),

@@ -7,8 +7,8 @@ import './media/sessionChangesEditorInput.css';
 import { localize } from '../../../../nls.js';
 import { Codicon } from '../../../../base/common/codicons.js';
 import { Event } from '../../../../base/common/event.js';
-import { IDisposable, MutableDisposable, toDisposable } from '../../../../base/common/lifecycle.js';
-import { constObservable, derived, IObservable, observableFromEvent, runOnChange } from '../../../../base/common/observable.js';
+import { IDisposable, toDisposable } from '../../../../base/common/lifecycle.js';
+import { constObservable, derived, disposableObservableValue, IObservable, observableFromEvent, runOnChange } from '../../../../base/common/observable.js';
 import { isEqual } from '../../../../base/common/resources.js';
 import { ThemeIcon } from '../../../../base/common/themables.js';
 import { URI } from '../../../../base/common/uri.js';
@@ -35,7 +35,7 @@ export class SessionChangesEditorInput extends DockedEditorInput {
 	static readonly ID = 'workbench.input.agentSessions.sessionChanges';
 	static readonly EDITOR_ID = 'workbench.editor.agentSessions.sessionChanges';
 
-	private readonly _innerInput = new MutableDisposable<MultiDiffEditorInput>();
+	private readonly _innerInput = disposableObservableValue<MultiDiffEditorInput | undefined>(this, undefined);
 	private _viewModelRetainers = 0;
 	/** The title of the chat whose changes this editor shows, for an editor of a chat; `undefined` for one of a session. */
 	private readonly _chatTitle: IObservable<string | undefined>;
@@ -118,38 +118,34 @@ export class SessionChangesEditorInput extends DockedEditorInput {
 			: this.getName();
 	}
 
-	private get innerInput(): MultiDiffEditorInput {
-		if (!this._innerInput.value) {
-			this._innerInput.value = MultiDiffEditorInput.fromResourceMultiDiffEditorInput({
+	/** The currently resolved diffs, without creating an inner input for an unopened or cleared tab. */
+	readonly resources = derived(this, reader => this._innerInput.read(reader)?.resources.read(reader));
+
+	get multiDiffInput(): MultiDiffEditorInput {
+		let input = this._innerInput.get();
+		if (!input) {
+			input = MultiDiffEditorInput.fromResourceMultiDiffEditorInput({
 				multiDiffSource: this.multiDiffSource,
 				label: this.getName(),
 			}, this.instantiationService);
+			this._innerInput.set(input, undefined);
 		}
-		return this._innerInput.value;
-	}
-
-	/**
-	 * The wrapped multi-diff input, whose {@link MultiDiffEditorInput.resources}
-	 * expose the session's individual file diffs. Used to resolve the session's
-	 * files (e.g. for the agent feedback affordances) from this editor input.
-	 */
-	get multiDiffInput(): MultiDiffEditorInput {
-		return this.innerInput;
+		return input;
 	}
 
 	/** Sets or clears a view-local diff order on the wrapped multi-diff input without instantiating it while cleared. */
 	setResourceOrder(order: ((resources: readonly MultiDiffEditorItem[]) => readonly MultiDiffEditorItem[]) | undefined): void {
-		if (order || this._innerInput.value) {
-			this.innerInput.setResourceOrder(order);
+		if (order || this._innerInput.get()) {
+			this.multiDiffInput.setResourceOrder(order);
 		}
 	}
 
 	async getViewModel(): Promise<MultiDiffEditorViewModel> {
-		return this.innerInput.getViewModel();
+		return this.multiDiffInput.getViewModel();
 	}
 
 	clear(): void {
-		this._innerInput.clear();
+		this._innerInput.set(undefined, undefined);
 	}
 
 	/**

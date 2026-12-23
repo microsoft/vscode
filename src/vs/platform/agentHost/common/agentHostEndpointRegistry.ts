@@ -3,7 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { vEnum, vLiteral, vNumber, vObj, vOptionalProp, vString, vUnion } from '../../../base/common/validation.js';
+import { vBoolean, vEnum, vLiteral, vNumber, vObj, vOptionalProp, vString, vUnion } from '../../../base/common/validation.js';
 import type { RemoteAgentHostLocationPreference } from './remoteAgentHostLocationPreference.js';
 
 /**
@@ -76,6 +76,12 @@ export interface IAgentHostEndpointMetadata {
 	readonly quality?: string;
 	readonly tunnelName?: string;
 	/**
+	 * Set while scheduled Automations are the only reason this host stays
+	 * alive and it is the only host in the registry. A starting VS Code
+	 * server replaces such a host instead of sharing it.
+	 */
+	readonly automationOnly?: true;
+	/**
 	 * Opaque value naming the PID namespace {@link pid} belongs to (the machine,
 	 * boot and container that issued it), when the OS provides one. Registries on a shared
 	 * file system (e.g. an NFS `$HOME`) are read by several machines whose PIDs
@@ -113,6 +119,7 @@ const entryValidator = vObj({
 	endpoint: endpointAddressValidator,
 	quality: vOptionalProp(vString()),
 	tunnelName: vOptionalProp(vString()),
+	automationOnly: vOptionalProp(vBoolean()),
 	machineNonce: vOptionalProp(vString()),
 });
 
@@ -149,6 +156,7 @@ export function parseAgentHostEndpointMetadataEntry(raw: unknown): IAgentHostEnd
 		endpoint: content.endpoint,
 		quality: content.quality,
 		tunnelName: content.tunnelName,
+		...(content.automationOnly === true ? { automationOnly: true } : {}),
 		machineNonce: content.machineNonce,
 	};
 }

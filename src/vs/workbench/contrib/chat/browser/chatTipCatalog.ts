@@ -40,10 +40,6 @@ export const enum ChatTipTier {
  */
 export const enum ChatTipExperiment {
 	OpenAgentsWindowTip = 'openagentswindowtip',
-	/**
-	 * Selects the copy of `tip.computerUse`: `plain`, and any other value shows the technical copy.
-	 */
-	ComputerUseTipCopy = 'chatComputerUseTipCopy',
 }
 
 /**
@@ -55,8 +51,7 @@ export interface ITipBuildContext {
 	 */
 	readonly keybindingService: IKeybindingService;
 	/**
-	 * Treatment values keyed by treatment name (see {@link ChatTipExperiment}): a message template for
-	 * {@link ChatTipExperiment.OpenAgentsWindowTip}, or the copy variant of a tip's {@link ITipDefinition.copyTreatment}.
+	 * Experimental tip message overrides keyed by treatment name (see {@link ChatTipExperiment}).
 	 * Builders should fall back to their default localized strings when a treatment is not set.
 	 */
 	readonly experimentalTipMessages: ReadonlyMap<string, string>;
@@ -134,12 +129,6 @@ export interface ITipDefinition extends ITipExclusionConfig {
 	 * the pick is made again without it.
 	 */
 	readonly experimentSetting?: string;
-	/**
-	 * The treatment that selects this tip's copy, passed to {@link buildMessage} in
-	 * {@link ITipBuildContext.experimentalTipMessages}. The tip is not eligible until the treatment's first read finished,
-	 * in every arm, so that it is never picked, and its experiment trigger never logged, before its copy is known.
-	 */
-	readonly copyTreatment?: ChatTipExperiment;
 	/**
 	 * Command IDs that must be registered for this tip to be eligible.
 	 */
@@ -523,26 +512,14 @@ export const TIP_CATALOG: readonly ITipDefinition[] = [
 		id: 'tip.computerUse',
 		tier: ChatTipTier.Qol,
 		experimentSetting: ChatConfiguration.ComputerUseTipEnabled,
-		copyTreatment: ChatTipExperiment.ComputerUseTipCopy,
-		buildMessage(ctx) {
-			switch (ctx.experimentalTipMessages.get(ChatTipExperiment.ComputerUseTipCopy)) {
-				case 'plain':
-					return new MarkdownString(
-						localize(
-							'tip.computerUse.plain',
-							"[Turn on Computer Use](command:{0} \"Turn On Computer Use\") so Copilot can use other apps like you do: take screenshots, click, and type.",
-							TURN_ON_COMPUTER_USE_COMMAND_ID
-						)
-					);
-				default:
-					return new MarkdownString(
-						localize(
-							'tip.computerUse',
-							"Working with an app that has no CLI or API? [Turn on Computer Use](command:{0} \"Turn On Computer Use\") so Copilot can click and type in it.",
-							TURN_ON_COMPUTER_USE_COMMAND_ID
-						)
-					);
-			}
+		buildMessage() {
+			return new MarkdownString(
+				localize(
+					'tip.computerUse.plain',
+					"[Turn on Computer Use](command:{0} \"Turn On Computer Use\") so Copilot can use other apps like you do: take screenshots, click, and type.",
+					TURN_ON_COMPUTER_USE_COMMAND_ID
+				)
+			);
 		},
 		// Only the local Agent Host publishes `off`, and only on macOS and Windows, which have a build of the plugin.
 		when: ContextKeyExpr.and(

@@ -451,4 +451,43 @@ suite('vscode API - tree', () => {
 		assert.strictEqual(firstResult.error, undefined, `First reveal should not fail: ${firstResult.error?.message}`);
 		assert.strictEqual(secondResult.error, undefined, `Second reveal should not fail: ${secondResult.error?.message}`);
 	});
+
+	test('TreeView - reveals an element nested thousands of levels deep (#233056)', async function () {
+		// Loading the children of each level takes a round trip, so this takes a while
+		this.timeout(240_000);
+
+		// Every element is expanded, so the view loads and renders the whole chain at once, which used to overflow the
+		// call stack, so the reveal never completed
+		const depth = 4000;
+		type TreeElement = { readonly level: number };
+		const elements: TreeElement[] = Array.from({ length: depth }, (_, level) => ({ level }));
+		const provider: vscode.TreeDataProvider<TreeElement> = {
+			getChildren: element => {
+				const child = elements[element ? element.level + 1 : 0];
+				return child ? [child] : [];
+			},
+			getTreeItem: element => {
+				const item = new vscode.TreeItem(`level ${element.level}`, element.level < depth - 1 ? vscode.TreeItemCollapsibleState.Expanded : vscode.TreeItemCollapsibleState.None);
+				item.id = `${element.level}`;
+				return item;
+			},
+			getParent: element => elements[element.level - 1],
+		};
+
+		// A view that shows only during this test, unlike the others, which never show, so that the workbench creates and
+		// renders its tree
+		await vscode.commands.executeCommand('setContext', 'test.treeDeepNesting.visible', true);
+		disposables.push(new vscode.Disposable(() => vscode.commands.executeCommand('setContext', 'test.treeDeepNesting.visible', false)));
+		const treeView = vscode.window.createTreeView('test.treeDeepNesting', { treeDataProvider: provider });
+		disposables.push(treeView);
+
+		const deepest = elements[depth - 1];
+		// Without taking the focus from the editors, which later tests rely on
+		await treeView.reveal(deepest, { select: true, focus: false });
+		if (treeView.selection[0] !== deepest) {
+			await asPromise(treeView.onDidChangeSelection);
+		}
+
+		assert.deepStrictEqual({ visible: treeView.visible, selection: treeView.selection }, { visible: true, selection: [deepest] });
+	});
 });

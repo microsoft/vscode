@@ -7,7 +7,7 @@ import { equals } from '../../../../base/common/arrays.js';
 import { isCancellationError } from '../../../../base/common/errors.js';
 import { DisposableStore, IDisposable } from '../../../../base/common/lifecycle.js';
 import { ILogService } from '../../../../platform/log/common/log.js';
-import { IWorkbenchAssignmentService } from './assignmentService.js';
+import { ITreatmentReadOptions, IWorkbenchAssignmentService } from './assignmentService.js';
 
 /**
  * Reads treatments initially and on refetch, retaining resolved values on failure and ignoring stale results.
@@ -22,6 +22,7 @@ export function registerExperimentTreatments<T extends string | number | boolean
 	logService: ILogService,
 	isValid: (value: T, name: string) => boolean = value => typeof value === 'string' && value.trim().length > 0,
 	onPendingChange?: (pending: boolean) => void,
+	readOptions?: ITreatmentReadOptions,
 ): IDisposable {
 	const store = new DisposableStore();
 	let treatmentRequest = 0;
@@ -43,7 +44,7 @@ export function registerExperimentTreatments<T extends string | number | boolean
 		};
 		let values: (T | undefined)[];
 		try {
-			values = await Promise.all(treatments.map(name => assignmentService.getTreatment<T>(name)));
+			values = await Promise.all(treatments.map(name => assignmentService.getTreatment<T>(name, readOptions)));
 		} catch (error) {
 			if (store.isDisposed || request !== treatmentRequest) {
 				return;

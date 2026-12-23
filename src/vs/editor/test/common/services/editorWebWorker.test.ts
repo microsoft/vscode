@@ -18,7 +18,7 @@ import { resolveLinesDiffComputerWithFallback } from '../../../common/diff/lines
 import { EditorWorker } from '../../../common/services/editorWebWorker.js';
 import { DiffAlgorithmName } from '../../../common/services/editorWorker.js';
 import { IDiffTiming } from '../../../common/services/diffTiming.js';
-import { IPackageDiffComputer } from '../../../common/diff/externalLinesDiffComputer.js';
+import { getPackageDiffComputer, IPackageDiffComputer } from '../../../common/diff/externalLinesDiffComputer.js';
 import { ICommonModel } from '../../../common/services/textModelSync/textModelSync.impl.js';
 import { createTextModel } from '../testTextModel.js';
 
@@ -255,6 +255,24 @@ suite('EditorWebWorker', () => {
 			const changes = await worker.$computeDirtyDiff(original, modified, false, { usePackage: true, measureId: 1 });
 			const timing = worker.$takeDiffTiming(1);
 			assert.deepStrictEqual({ changes: changes?.length, algorithm: timing?.algorithm, packageFailed: timing?.packageFailed }, { changes: 1, algorithm: 'legacy', packageFailed: true });
+		});
+
+		test('minimal edits: only non-pretty package diffs preserve short matches', async () => {
+			const worker = new RolloutWorker();
+			worker.package = getPackageDiffComputer();
+			const uri = worker.addModel(['a a a a']).uri.toString();
+			const edit = () => [{ text: 'b b b b', range: new Range(1, 1, 1, 8) }];
+			await worker.$computeMoreMinimalEdits(uri, edit(), false, { usePackage: true });
+			await worker.package;
+			const results = [];
+			for (const pretty of [false, true]) {
+				const edits = await worker.$computeMoreMinimalEdits(uri, edit(), pretty, { usePackage: true, measureId: 1 });
+				results.push([worker.$takeDiffTiming(1)?.algorithm, edits.map(e => [e.range.startColumn, e.range.endColumn, e.text])]);
+			}
+			assert.deepStrictEqual(results, [
+				['package', [[1, 2, 'b'], [3, 4, 'b'], [5, 6, 'b'], [7, 8, 'b']]],
+				['package', [[1, 8, 'b b b b']]],
+			]);
 		});
 
 		test('minimal edits: uses the legacy algorithm until the package has loaded, then the package', async () => {
@@ -495,6 +513,34 @@ suite('EditorWebWorker', () => {
 			}],
 			value: modified,
 		});
+	});
+
+	test('MoreMinimal does not add a line when the edit text ends with a lone \\r at the end of a CRLF line (#236671)', async () => {
+		const lines = ['#include "a.h"', '#include "c.h"', '#include "b.h"', '', 'using namespace NS;', ''];
+		const workerModel = worker.addModel(lines, '\r\n');
+		const edits = await worker.$computeMoreMinimalEdits(workerModel.uri.toString(), [{
+			text: '#include "a.h"\r\n#include "b.h"\r\n#include "c.h"\r',
+			range: new Range(1, 1, 3, 16)
+		}], false);
+		const textModel = store.add(createTextModel(lines.join('\r\n')));
+
+		textModel.applyEdits(edits);
+
+		assert.deepStrictEqual(textModel.getLinesContent(), ['#include "a.h"', '#include "b.h"', '#include "c.h"', '', 'using namespace NS;', '']);
+	});
+
+	test('computeHumanReadableDiff does not add a line when the edit text ends with a lone \\r at the end of a CRLF line (#236671)', async () => {
+		const lines = ['#include "a.h"', '#include "c.h"', '#include "b.h"', '', 'using namespace NS;', ''];
+		const workerModel = worker.addModel(lines, '\r\n');
+		const edits = worker.$computeHumanReadableDiff(workerModel.uri.toString(), [{
+			text: '#include "a.h"\r\n#include "b.h"\r\n#include "c.h"\r',
+			range: new Range(1, 1, 3, 16)
+		}], { ignoreTrimWhitespace: false, maxComputationTimeMs: 0, computeMoves: false });
+		const textModel = store.add(createTextModel(lines.join('\r\n')));
+
+		textModel.applyEdits(edits);
+
+		assert.deepStrictEqual(textModel.getLinesContent(), ['#include "a.h"', '#include "b.h"', '#include "c.h"', '', 'using namespace NS;', '']);
 	});
 
 	async function testEdits(lines: string[], edits: TextEdit[]): Promise<unknown> {

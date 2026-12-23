@@ -7,6 +7,7 @@ import type { IDisposable } from '../../../base/common/lifecycle.js';
 import type { Event } from '../../../base/common/event.js';
 import { isExpired } from '../../../base/common/date.js';
 import { isObject } from '../../../base/common/types.js';
+import { vArray, vObj, vOptionalProp, vString, vUnknown } from '../../../base/common/validation.js';
 import type { AuthenticateParams, IAgentHostAuthTokenRequest } from './agent.js';
 import type { ProtectedResourceMetadata } from './state/protocol/state.js';
 import { AhpErrorCodes, ProtocolError } from './state/sessionProtocol.js';
@@ -79,6 +80,19 @@ export function isScopedCredentialUsable(credential: IAgentHostScopedCredential)
 
 export function isAuthRequiredError(error: unknown): error is ProtocolError {
 	return error instanceof ProtocolError && error.code === AhpErrorCodes.AuthRequired;
+}
+
+const authRequiredErrorDataValidator = vObj({ resources: vArray(vUnknown()) });
+const protectedResourceValidator = vObj({
+	resource: vString(),
+	authorization_servers: vOptionalProp(vArray(vString())),
+	scopes_supported: vOptionalProp(vArray(vString())),
+});
+
+/** The protected resources an `AuthRequired` error names. VS Code hosts used to send them as a bare array. */
+export function readAuthRequiredResources(data: unknown): ProtectedResourceMetadata[] {
+	const resources = Array.isArray(data) ? data : authRequiredErrorDataValidator.validate(data).content?.resources ?? [];
+	return resources.filter((resource): resource is ProtectedResourceMetadata => !protectedResourceValidator.validate(resource).error);
 }
 
 /** Captures an execution's credentials before awaiting work; later authentication cannot change them. */

@@ -213,7 +213,6 @@ import '../workbench/contrib/inlineCompletions/browser/renameSymbolTrackerServic
 import '../workbench/contrib/onboarding/browser/onboarding.contribution.js';
 
 // Source control services (session changes are computed against git)
-import '../workbench/contrib/git/browser/git.contributions.js';
 import '../workbench/contrib/scm/browser/scm.service.contribution.js';
 
 // Links

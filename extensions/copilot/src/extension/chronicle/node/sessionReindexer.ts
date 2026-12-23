@@ -6,7 +6,7 @@
 import * as l10n from '@vscode/l10n';
 import type { IChatDebugFileLoggerService, IDebugLogEntry } from '../../../platform/chat/common/chatDebugFileLoggerService';
 import type { ISessionStore, SessionRow, TurnRow, FileRow, RefRow } from '../../../platform/chronicle/common/sessionStore';
-import type { CancellationToken } from '../../../util/vs/base/common/cancellation';
+import { CancellationToken } from '../../../util/vs/base/common/cancellation';
 import type { SessionEvent } from '../common/cloudSessionTypes';
 import type { CloudSessionApiClient } from './cloudSessionApiClient';
 import type { CloudSessionIdStore } from './cloudSessionIdStore';
@@ -368,6 +368,7 @@ export async function reindexCloudSessions(
 	reportProgress: (message: string) => void,
 	token: CancellationToken,
 	isRepoExcluded?: (repoNwo: string) => boolean,
+	consentToken = CancellationToken.None,
 ): Promise<CloudReindexResult> {
 	const result: CloudReindexResult = {
 		created: 0,
@@ -381,7 +382,7 @@ export async function reindexCloudSessions(
 	let processed = 0;
 
 	for (const sessionId of sessionIds) {
-		if (token.isCancellationRequested) {
+		if (token.isCancellationRequested || consentToken.isCancellationRequested) {
 			break;
 		}
 
@@ -397,7 +398,8 @@ export async function reindexCloudSessions(
 		}
 
 		try {
-			await reindexOneCloudSession(sessionId, cloudClient, cloudSessionIds, debugLogService, ownerId, repoId, indexingLevel, result, isRepoExcluded);
+			// A user cancellation stops between sessions; revoked consent stops all further uploads.
+			await reindexOneCloudSession(sessionId, cloudClient, cloudSessionIds, debugLogService, ownerId, repoId, indexingLevel, result, consentToken, isRepoExcluded);
 		} catch {
 			result.failed++;
 		}
@@ -407,8 +409,11 @@ export async function reindexCloudSessions(
 	}
 
 	// Single bulk backfill call for all remote sessions
-	if (!token.isCancellationRequested) {
-		const backfillResult = await cloudClient.backfillAnalytics(indexingLevel);
+	if (!token.isCancellationRequested && !consentToken.isCancellationRequested) {
+		const backfillResult = await cloudClient.backfillAnalytics(indexingLevel, consentToken);
+		if (consentToken.isCancellationRequested) {
+			return result;
+		}
 		if (backfillResult.ok) {
 			result.backfillQueued = backfillResult.sessionsQueued;
 		} else {
@@ -432,6 +437,7 @@ async function reindexOneCloudSession(
 	repoId: number,
 	indexingLevel: 'user' | 'repo_and_user',
 	result: CloudReindexResult,
+	token: CancellationToken,
 	isRepoExcluded?: (repoNwo: string) => boolean,
 ): Promise<void> {
 	// Stream entries, check repo exclusion, and translate to cloud events
@@ -452,7 +458,7 @@ async function reindexOneCloudSession(
 			}
 		}
 		// Skip translation if repo is excluded
-		if (excluded) {
+		if (excluded || token.isCancellationRequested) {
 			return;
 		}
 		const events = translateDebugLogEntry(entry, sessionId, state);
@@ -461,15 +467,17 @@ async function reindexOneCloudSession(
 		}
 	});
 
-	if (excluded) {
+	if (excluded || token.isCancellationRequested) {
 		batch.length = 0;
 		return;
 	}
 
 	// Create cloud session
-	const createResult = await cloudClient.createSession(ownerId, repoId, sessionId, indexingLevel);
+	const createResult = await cloudClient.createSession(ownerId, repoId, sessionId, indexingLevel, token);
 	if (!createResult.ok || !createResult.response.task_id) {
-		result.failed++;
+		if (!token.isCancellationRequested) {
+			result.failed++;
+		}
 		batch.length = 0;
 		return;
 	}
@@ -485,10 +493,10 @@ async function reindexOneCloudSession(
 	// Upload in batches
 	let uploaded = 0;
 	let uploadFailed = false;
-	for (let i = 0; i < batch.length; i += MAX_EVENTS_PER_UPLOAD) {
+	for (let i = 0; i < batch.length && !token.isCancellationRequested; i += MAX_EVENTS_PER_UPLOAD) {
 		const chunk = batch.slice(i, i + MAX_EVENTS_PER_UPLOAD);
 		const filtered = chunk.map(e => filterSecretsFromObj(e));
-		const success = await cloudClient.submitSessionEvents(cloudSessionId, filtered);
+		const success = await cloudClient.submitSessionEvents(cloudSessionId, filtered, token);
 		if (success.ok) {
 			uploaded += chunk.length;
 		} else {
@@ -500,9 +508,10 @@ async function reindexOneCloudSession(
 	// Clear batch to release memory
 	batch.length = 0;
 
-	// Only persist IDs and count as created when all chunks uploaded successfully.
-	// If upload failed, leave the session eligible for retry on next reindex.
-	if (uploadFailed) {
+	if (token.isCancellationRequested) {
+		// The server already created a copy; keep its IDs so it can still be deleted.
+		cloudSessionIds.set(sessionId, { cloudSessionId, cloudTaskId });
+	} else if (uploadFailed) {
 		result.failed++;
 	} else {
 		cloudSessionIds.set(sessionId, { cloudSessionId, cloudTaskId });

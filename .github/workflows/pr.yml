@@ -76,6 +76,7 @@ jobs:
       unit-tests: ${{ steps.detect.outputs.unit-tests }}
       browser-integration: ${{ steps.detect.outputs.browser-integration }}
       product-tests: ${{ steps.detect.outputs.product-tests }}
+      component-fixtures: ${{ steps.detect.outputs.component-fixtures }}
       monaco-editor: ${{ steps.detect.outputs.monaco-editor }}
       telemetry: ${{ steps.detect.outputs.telemetry }}
       agent-host-e2e: ${{ steps.detect-agent-host-e2e.outputs.affected }}
@@ -598,7 +599,6 @@ jobs:
         run: node build/azure-pipelines/common/extract-telemetry.ts
         env:
           VSCODE_TELEMETRY_EXTRACTOR: ${{ runner.temp }}/telemetry-extractor/node_modules/@vscode/telemetry-extractor/out/extractor.js
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
   # Fails when a pull request that changes build/ripple breaks ripple's build, its tests or the
   # planning of the pull request, before the failure reaches main. Skipped for the other pull

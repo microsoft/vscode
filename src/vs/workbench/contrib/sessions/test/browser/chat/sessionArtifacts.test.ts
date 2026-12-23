@@ -1338,7 +1338,7 @@ suite('Session Artifacts', () => {
 	});
 
 	test('reference row copy actions render feedback after success and restore it independently', async () => {
-		const clock = sinon.useFakeTimers();
+		const clock = sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
 		const issue = URI.parse('https://github.com/microsoft/vscode/issues/349857');
 		const resource = URI.parse('vscode://settings/chat');
 		const harness = createPresentation([

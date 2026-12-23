@@ -38,6 +38,7 @@ import { IWorkbenchEnvironmentService } from '../../../../../../../services/envi
 import { TestChatEntitlementService, TestWorkspaceTrustManagementService } from '../../../../../../../test/common/workbenchTestServices.js';
 import { AgentHostModelRouterStatusService, IAgentHostModelRouterStatusService } from '../../../../../browser/agentSessions/agentHost/agentHostModelRouterStatusService.js';
 import { AgentHostModelSourceStatusService, IAgentHostModelSourceStatusService } from '../../../../../browser/agentSessions/agentHost/agentHostModelSourceStatusService.js';
+import { trackChatInputPickerFocus } from '../../../../../browser/widget/input/chatInputPickerActionItem.js';
 import { IModelConfigurationAccess, withoutFusionEffortLevel } from '../../../../../browser/widget/input/modelPicker/modelPickerModelConfig.js';
 import { ModelPickerTelemetrySession } from '../../../../../browser/widget/input/modelPicker/modelPickerTelemetry.js';
 import { ModelPickerWidget } from '../../../../../browser/widget/input/modelPicker/modelPickerWidget.js';
@@ -131,7 +132,7 @@ suite('ModelPickerTelemetry', () => {
 		};
 		const container = dom.append(mainWindow.document.body, dom.$('.monaco-reduce-motion'));
 		store.add(toDisposable(() => container.remove()));
-		const details = dom.append(container, dom.$('.tabbed-action-list-details', { role: 'dialog', tabindex: '-1' }));
+		const details = dom.append(container, dom.$('.chat-model-picker-widget.tabbed-action-list-details', { role: 'dialog', tabindex: '-1' }));
 		const detailsDisposable = store.add(new MutableDisposable());
 		let detailsOptions: ITabbedActionListDetailsOptions | undefined;
 		const onDidHide = store.add(new Emitter<void>());
@@ -640,6 +641,23 @@ suite('ModelPickerTelemetry', () => {
 			during: { label: 'Medium · 264K', popup: 'dialog', expanded: 'true', model: model.metadata.name },
 			focused: true, expanded: 'false', events: [],
 		});
+	});
+
+	test('clicking the prompt after changing effort focuses it on the first click', async () => {
+		const { picker, container, hide, showCard } = createPicker();
+		hide();
+		picker.render(container);
+		picker.show(container, true, true);
+		option(showCard(model.metadata.name), 'High').click();
+		await timeout(0);
+
+		const input = dom.append(container, dom.$('textarea', { style: 'position: fixed; bottom: 10px; right: 10px;' }));
+		store.add(trackChatInputPickerFocus(container, { container, editor: input, focus: () => input.focus() }));
+		const block = dom.append(container, dom.$('.context-view-block'));
+		const { left, top } = input.getBoundingClientRect();
+		const prevented = !block.dispatchEvent(new PointerEvent('pointerdown', { clientX: left + 5, clientY: top + 5, bubbles: true, cancelable: true }));
+		hide();
+		assert.deepStrictEqual({ prevented, focused: document.activeElement === input }, { prevented: true, focused: true });
 	});
 
 	test('the input readout forwards dialog layering without confusing it with the details model', () => {

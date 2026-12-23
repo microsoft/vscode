@@ -132,7 +132,7 @@ suite('AgentHostChannelDelivery', () => {
 	});
 
 	test('limits duplicate and unknown-channel controls by transport, not subscription', () => {
-		const clock = sinon.useFakeTimers();
+		const clock = sinon.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
 		store.add(toDisposable(() => clock.restore()));
 		const h = fixture();
 		for (let i = 0; i < 4096; i++) {
@@ -151,7 +151,7 @@ suite('AgentHostChannelDelivery', () => {
 	});
 
 	test('replenishes control allowance without treating duplicate credit as invalid', () => {
-		const clock = sinon.useFakeTimers();
+		const clock = sinon.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
 		store.add(toDisposable(() => clock.restore()));
 		const h = fixture();
 		const credit = parseProtocolMessage(JSON.stringify({ jsonrpc: '2.0', method: 'channel/credit', params: { channel, consumedBytes: 0 } }));
@@ -166,7 +166,7 @@ suite('AgentHostChannelDelivery', () => {
 	});
 
 	test('a paced sender stays within the peer receive budget when delivery is bunched', () => {
-		const clock = sinon.useFakeTimers();
+		const clock = sinon.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
 		store.add(toDisposable(() => clock.restore()));
 		// The receiver checks controls when they arrive. A busy peer or congested
 		// transport can deliver a second of paced controls from 256 streams at once.
@@ -191,7 +191,7 @@ suite('AgentHostChannelDelivery', () => {
 	});
 
 	test('bounds aggregate control bytes independently of the message count', () => {
-		const clock = sinon.useFakeTimers();
+		const clock = sinon.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
 		store.add(toDisposable(() => clock.restore()));
 		const h = fixture();
 		const reset = parseProtocolMessage(JSON.stringify(notification('x'.repeat(7000), 'tcp/reset')));
@@ -205,7 +205,7 @@ suite('AgentHostChannelDelivery', () => {
 	});
 
 	test('coalesces queued credits and preserves control ordering through transport congestion', async () => {
-		const clock = sinon.useFakeTimers();
+		const clock = sinon.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
 		store.add(toDisposable(() => clock.restore()));
 		const h = fixture();
 		h.setBufferedAmount(1024 * 1024);
@@ -224,7 +224,7 @@ suite('AgentHostChannelDelivery', () => {
 	});
 
 	test('bounds the outgoing control queue and throttles sends without dropping the latest credit', async () => {
-		const clock = sinon.useFakeTimers();
+		const clock = sinon.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
 		store.add(toDisposable(() => clock.restore()));
 		const h = fixture();
 		// Controls are paced at half the peer's receive budget.
@@ -248,7 +248,7 @@ suite('AgentHostChannelDelivery', () => {
 	});
 
 	test('outgoing controls honor the individual size limit and reserved transport capacity', async () => {
-		const clock = sinon.useFakeTimers();
+		const clock = sinon.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
 		store.add(toDisposable(() => clock.restore()));
 		const h = fixture();
 		const reset = notification('', 'tcp/reset');
@@ -280,7 +280,7 @@ suite('AgentHostChannelDelivery', () => {
 	});
 
 	test('channel reuse cannot receive controls queued for the previous incarnation', async () => {
-		const clock = sinon.useFakeTimers();
+		const clock = sinon.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
 		store.add(toDisposable(() => clock.restore()));
 		const h = fixture();
 		h.setBufferedAmount(1024 * 1024);
@@ -320,7 +320,7 @@ suite('AgentHostChannelDelivery', () => {
 	});
 
 	test('backs off transport-buffer polling and resumes queued sends after drain', async () => {
-		const clock = sinon.useFakeTimers();
+		const clock = sinon.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
 		store.add(toDisposable(() => clock.restore()));
 		const h = fixture();
 		h.setBufferedAmount(256 * 1024);
@@ -358,7 +358,7 @@ suite('AgentHostChannelDelivery', () => {
 	});
 
 	test('refills a channel from promise continuations without a timer per message', async () => {
-		const clock = sinon.useFakeTimers();
+		const clock = sinon.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
 		store.add(toDisposable(() => clock.restore()));
 		const h = fixture({ windowBytes: 256 * 1024 });
 		const message = notification('small');

@@ -4,17 +4,22 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import sinon from 'sinon';
 import { VSBuffer } from '../../../../../../base/common/buffer.js';
 import { Schemas } from '../../../../../../base/common/network.js';
 import { URI } from '../../../../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
 import { runWithFakedTimers } from '../../../../../../base/test/common/timeTravelScheduler.js';
 import { waitForState } from '../../../../../../base/common/observable.js';
+import { upcastPartial } from '../../../../../../base/test/common/mock.js';
+import { IConfigurationChangeEvent } from '../../../../../../platform/configuration/common/configuration.js';
+import { TestConfigurationService } from '../../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { FileService } from '../../../../../../platform/files/common/fileService.js';
 import { InMemoryFileSystemProvider } from '../../../../../../platform/files/common/inMemoryFilesystemProvider.js';
 import { NullLogService } from '../../../../../../platform/log/common/log.js';
 import { TestContextService } from '../../../../../test/common/workbenchTestServices.js';
 import { testWorkspace } from '../../../../../../platform/workspace/test/common/testWorkspace.js';
+import { ChatAIDisabledSettingId } from '../../../common/constants.js';
 import { WorkspacePluginSettingsService } from '../../../common/plugins/workspacePluginSettingsService.js';
 
 suite('WorkspacePluginSettingsService', () => {
@@ -31,11 +36,14 @@ suite('WorkspacePluginSettingsService', () => {
 		store.add(fileService.registerProvider(Schemas.inMemory, store.add(new InMemoryFileSystemProvider())));
 	});
 
-	function createService(): WorkspacePluginSettingsService {
+	teardown(() => sinon.restore());
+
+	function createService(configuration = new TestConfigurationService()): WorkspacePluginSettingsService {
 		return store.add(new WorkspacePluginSettingsService(
 			fileService,
 			workspaceContextService,
 			logService,
+			configuration,
 		));
 	}
 
@@ -55,6 +63,21 @@ suite('WorkspacePluginSettingsService', () => {
 	}
 
 	// --- enabledPlugins parsing ---
+
+	test('does not watch workspace plugin settings until AI features are enabled', async () => {
+		await writeClaudeSettings(JSON.stringify({ enabledPlugins: { 'plugin@mp': true } }));
+		const configuration = new TestConfigurationService({ [ChatAIDisabledSettingId]: true });
+		const watchers = sinon.spy(fileService, 'createWatcher');
+		const service = createService(configuration);
+		assert.strictEqual(watchers.callCount, 0);
+
+		await configuration.setUserConfiguration(ChatAIDisabledSettingId, false);
+		configuration.onDidChangeConfigurationEmitter.fire(upcastPartial<IConfigurationChangeEvent>({
+			affectsConfiguration: key => key === ChatAIDisabledSettingId,
+		}));
+		const plugins = await waitForState(service.enabledPlugins, entries => entries.size > 0);
+		assert.deepStrictEqual([...plugins], [['plugin@mp', true]]);
+	});
 
 	test('parses enabledPlugins from Claude settings', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
 		await writeClaudeSettings(JSON.stringify({

@@ -175,7 +175,7 @@ export class AgentHostDiscardChangesOperationHandler implements IChangesetOperat
 			if (!repositoryRoot) {
 				throw new Error(`No changeset repository contains '${resource.fsPath}'.`);
 			}
-			const submoduleRoot = await this._agentHostGitService.getSubmoduleRoot?.(repositoryRoot, resource);
+			const submoduleRoot = await this._agentHostGitService.getSubmoduleRoot(repositoryRoot, resource);
 			this._throwIfCancelled(token);
 
 			// Both changesets diff a file inside a submodule against the commit

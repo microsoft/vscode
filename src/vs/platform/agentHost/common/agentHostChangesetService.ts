@@ -301,11 +301,10 @@ export interface IAgentHostChangesetService {
 	onFileEditsDiscarded(owner: ProtocolURI, turnIds: readonly string[]): void;
 
 	/**
-	 * Hook called after the changes of a file in the tracked edits of `chat`
-	 * were accepted. Recomputes the Working Set changesets of the chat and its
-	 * session; the other changesets don't show acceptance.
+	 * Refreshes the Working Sets of `chat` and its session after accepting edits.
+	 * Pass `resource` when only that file's acceptance changed.
 	 */
-	onFileEditsAccepted(chat: ProtocolURI): void;
+	onFileEditsAccepted(chat: ProtocolURI, resource?: URI): void;
 
 	/** Cancels pending changeset work after a chat or folder owner is removed. */
 	onChangesetOwnerRemoved?(owner: ProtocolURI): void;

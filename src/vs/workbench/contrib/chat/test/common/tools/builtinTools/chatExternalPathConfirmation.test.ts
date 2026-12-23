@@ -78,6 +78,60 @@ suite('ChatExternalPathConfirmationContribution', () => {
 		assert.deepStrictEqual(result, { type: ToolConfirmKind.LmServicePerTool, scope: 'session' });
 	});
 
+	suite('resolved read targets', () => {
+		function createReadRef(requested: string, resolved: string, isDirectory = false): ILanguageModelToolConfirmationRef {
+			return {
+				...createRef(requested, isDirectory),
+				toolId: isDirectory ? 'copilot_listDirectory' : 'copilot_readFile',
+				externalReadTarget: { requested: URI.file(requested), resolved: URI.file(resolved), isDirectory },
+			};
+		}
+
+		test('a folder grant uses the resolved target and stays in the session', async () => {
+			const contribution = disposables.add(new ChatExternalPathConfirmationContribution(undefined, mockLabelService));
+			await contribution.getPreConfirmActions(createReadRef('/example/approved/first.txt', '/example/approved/first.txt'))[0].select();
+
+			const inside = createReadRef('/example/approved/alias.txt', '/example/approved/actual.txt');
+			assert.deepStrictEqual({
+				read: contribution.getPreConfirmAction(inside),
+				list: contribution.getPreConfirmAction(createReadRef('/example/approved/nested', '/example/approved/nested', true)),
+				otherSession: contribution.getPreConfirmAction({ ...inside, chatSessionResource: URI.parse('vscode-chat-session:/session/2') }),
+				unresolved: contribution.getPreConfirmAction(createRef('/example/approved/first.txt')),
+				resolvedElsewhere: contribution.getPreConfirmAction(createReadRef('/example/approved/alias.txt', '/example/approved-other/actual.txt')),
+				differentCase: contribution.getPreConfirmAction(createReadRef('/example/approved/alias.txt', '/example/Approved/actual.txt')),
+			}, {
+				read: { type: ToolConfirmKind.LmServicePerTool, scope: 'session' },
+				list: { type: ToolConfirmKind.LmServicePerTool, scope: 'session' },
+				otherSession: undefined,
+				unresolved: undefined,
+				resolvedElsewhere: undefined,
+				differentCase: undefined,
+			});
+		});
+
+		test('does not offer reusable grants for unresolved or redirected folders', () => {
+			const contribution = disposables.add(new ChatExternalPathConfirmationContribution(undefined, mockLabelService, async () => URI.file('/example')));
+			assert.deepStrictEqual([
+				contribution.getPreConfirmActions(createRef('/example/requested/file.txt')),
+				contribution.getPreConfirmActions(createReadRef('/example/requested/file.txt', '/example/other/file.txt')),
+				contribution.getPreConfirmActions(createReadRef('/example/requested', '/example/other', true)),
+			], [[], [], []]);
+		});
+
+		test('a reusable folder grant names the resolved folder', async () => {
+			const contribution = disposables.add(new ChatExternalPathConfirmationContribution(undefined, mockLabelService));
+			const [grant] = contribution.getPreConfirmActions(createReadRef('/example/real/file.txt', '/example/real/file.txt'));
+			await grant.select();
+			assert.deepStrictEqual({
+				detail: grant.detail,
+				sameFolder: contribution.getPreConfirmAction(createReadRef('/example/real/other.txt', '/example/real/other.txt')),
+			}, {
+				detail: `Allow reading files from ${URI.file('/example/real').fsPath} without further confirmation in this chat session`,
+				sameFolder: { type: ToolConfirmKind.LmServicePerTool, scope: 'session' },
+			});
+		});
+	});
+
 	test('allow repo in session - first time resolves git root', async () => {
 		const gitRootUri = URI.file('/external/repo');
 		const contribution = createContribution(async () => gitRootUri);

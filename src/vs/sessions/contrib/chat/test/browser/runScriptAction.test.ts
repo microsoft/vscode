@@ -12,7 +12,7 @@ import { isIMenuItem, isISubmenuItem, MenuId, MenuRegistry } from '../../../../.
 // avoid chat.contribution.js and sessionsTerminalContribution.js which
 // bootstrap heavy workbench contributions and leak disposables from
 // KeybindingsRegistry in this lightweight test context.
-import { RunScriptContribution, RunScriptDropdownMenuId } from '../../browser/runScriptAction.js';
+import { getPrimaryTask, RunScriptContribution, RunScriptDropdownMenuId } from '../../browser/runScriptAction.js';
 import { timeout } from '../../../../../base/common/async.js';
 import { constObservable, observableValue } from '../../../../../base/common/observable.js';
 import { DisposableStore, toDisposable } from '../../../../../base/common/lifecycle.js';
@@ -38,6 +38,43 @@ suite('RunScriptContribution', () => {
 
 	ensureNoDisposablesAreLeakedInTestSuite();
 
+	test('Run and F5 prefer regular tasks but still run a sole setup task', () => {
+		const tasks: ISessionTaskWithTarget[] = [
+			{ task: { label: 'install', runOptions: { runOn: 'worktreeCreated' } }, target: 'workspace' },
+			{ task: { label: 'dev' }, target: 'workspace' },
+		];
+		assert.deepStrictEqual([
+			getPrimaryTask(tasks.slice(0, 1), undefined, undefined)?.task.label,
+			getPrimaryTask(tasks, undefined, undefined)?.task.label,
+			getPrimaryTask(tasks, 'install', { label: 'install', target: 'workspace' })?.task.label,
+		], ['install', 'dev', 'dev']);
+	});
+
+	test('the latest regular choice wins across pins, with a fallback for missing tasks', () => {
+		const tasks: ISessionTaskWithTarget[] = [
+			{ task: { label: 'dev' }, target: 'workspace' },
+			{ task: { label: 'test' }, target: 'user' },
+		];
+		assert.deepStrictEqual([
+			getPrimaryTask(tasks, 'test', { label: 'dev', target: 'workspace' })?.task.label,
+			getPrimaryTask(tasks, 'test', { label: 'test', target: 'user' })?.task.label,
+			getPrimaryTask(tasks, undefined, { label: 'test', target: 'user' })?.task.label,
+			getPrimaryTask(tasks, 'test', { label: 'removed', target: 'workspace' })?.task.label,
+			getPrimaryTask(tasks, 'removed', undefined)?.task.label,
+		], ['dev', 'test', 'test', 'test', 'dev']);
+	});
+
+	test('a recent task retains its target while a label-only pin uses the first match', () => {
+		const tasks: ISessionTaskWithTarget[] = [
+			{ task: { label: 'dev', command: 'npm start' }, target: 'workspace' },
+			{ task: { label: 'dev', command: 'npm run preview' }, target: 'user' },
+		];
+		assert.deepStrictEqual([
+			getPrimaryTask(tasks, 'dev', undefined)?.task.command,
+			getPrimaryTask(tasks, 'dev', { label: 'dev', target: 'user' })?.task.command,
+		], ['npm start', 'npm run preview']);
+	});
+
 	test('contributes run dropdown to TitleBarCenterRight before Open in VS Code', () => {
 		const items = MenuRegistry.getMenuItems(titleBarCenterRightMenu);
 
@@ -60,6 +97,7 @@ suite('RunScriptContribution', () => {
 		instantiationService.stub(ISessionsTasksService, new class extends mock<ISessionsTasksService>() {
 			override getSessionTasks(chat: ISession | IChat) { return constObservable(tasksOf(chat === withTasks.activeChat.get() ? withTasks : withoutTasks)); }
 			override getPinnedTaskLabel() { return constObservable(undefined); }
+			override getLastRunTask() { return constObservable(undefined); }
 			override getBrowserUrl() { return constObservable(undefined); }
 			override getPinnedBrowser() { return constObservable(false); }
 		});

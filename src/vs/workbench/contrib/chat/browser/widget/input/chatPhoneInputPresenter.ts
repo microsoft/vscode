@@ -102,7 +102,7 @@ export interface IChatPhoneInputPresenter {
 
 	/** `true` when an impl is registered AND it reports phone layout. */
 	readonly enabled: IObservable<boolean>;
-	readonly supportsUnifiedConfiguration?: boolean;
+	readonly supportsUnifiedConfiguration?: IObservable<boolean>;
 	createActionViewItem?(action: IAction, mode: IModePickerDelegate, model: IModelPickerDelegate): IActionViewItem | undefined;
 	registerSessionModelPicker(picker: IChatPhoneSessionModelPicker): IDisposable;
 	getSessionModelPicker(context: IChatPhoneInputSessionContext): IChatPhoneSessionModelPicker | undefined;
@@ -136,10 +136,10 @@ class ChatPhoneInputPresenterService extends Disposable implements IChatPhoneInp
 		return impl ? impl.enabled.read(reader) : false;
 	});
 
-	get supportsUnifiedConfiguration(): boolean {
-		const impl = this._impl.get();
-		return !!impl?.enabled.get() && impl.supportsUnifiedConfiguration === true;
-	}
+	readonly supportsUnifiedConfiguration = derived(this, reader => {
+		const impl = this._impl.read(reader);
+		return impl?.supportsUnifiedConfiguration === true && impl.enabled.read(reader);
+	});
 
 	createActionViewItem(action: IAction, mode: IModePickerDelegate, model: IModelPickerDelegate): IActionViewItem | undefined {
 		const impl = this._impl.get();
@@ -163,7 +163,7 @@ class ChatPhoneInputPresenterService extends Disposable implements IChatPhoneInp
 		request: ChatPhoneInputPresenterRequest,
 	): Promise<void> {
 		const impl = this._impl.get();
-		return impl ? impl.showCombinedModeAndModelSheet(target, request) : Promise.resolve();
+		return impl && !request.modelDelegate?.isSessionLoading?.get() ? impl.showCombinedModeAndModelSheet(target, request) : Promise.resolve();
 	}
 
 	setImpl(impl: IChatPhonePresenterImpl): IDisposable {
@@ -242,11 +242,11 @@ export class MobileChatInputCombinedPickerActionItem extends BaseActionViewItem 
 			currentMode.label.read(reader);
 			currentMode.icon.read(reader);
 			this._modelDelegate.currentModel.read(reader);
-			this._updateTrigger();
+			this._updateTrigger(this._modelDelegate.isSessionLoading?.read(reader) ?? false);
 		}));
 	}
 
-	private _updateTrigger(): void {
+	private _updateTrigger(loading: boolean): void {
 		const trigger = this._triggerElement;
 		if (!trigger) {
 			return;
@@ -259,14 +259,17 @@ export class MobileChatInputCombinedPickerActionItem extends BaseActionViewItem 
 			dom.append(trigger, renderIcon(modeIcon));
 		}
 
-		const currentModel = this._modelDelegate.currentModel.get();
+		trigger.ariaDisabled = loading ? 'true' : null;
+		const currentModel = loading ? undefined : this._modelDelegate.currentModel.get();
 		const presentation = this._modelDelegate.getPresentationOptions();
 		if (currentModel && presentation.showModelIcon) {
 			dom.append(trigger, renderIcon(getModelProviderIcon(currentModel)));
 		}
 		// An Auto offered as Copilot Fusion stands for Auto under its own name.
 		const models = this._modelDelegate.getModels();
-		const labelText = (isPendingLegacyAutoModel(currentModel, this._languageModelsService, presentation.hasLiveModelCatalog ? models : undefined) ? undefined : currentModel?.metadata.name)
+		const labelText = loading
+			? localize('chat.modelPicker.modelsLabel', "Models")
+			: (isPendingLegacyAutoModel(currentModel, this._languageModelsService, presentation.hasLiveModelCatalog ? models : undefined) ? undefined : currentModel?.metadata.name)
 			?? models.find(model => isAutoLanguageModel(model) && model.metadata.autoModelFusion)?.metadata.name
 			?? localize('chatPhoneInput.fusionLabel', "Copilot Fusion");
 		const labelSpan = dom.append(trigger, dom.$('span.chat-input-picker-label'));
@@ -290,7 +293,7 @@ export class MobileChatInputCombinedPickerActionItem extends BaseActionViewItem 
 
 	private async _showSheet(): Promise<void> {
 		const trigger = this._triggerElement;
-		if (!trigger) {
+		if (!trigger || this._modelDelegate.isSessionLoading?.get()) {
 			return;
 		}
 		trigger.setAttribute('aria-expanded', 'true');

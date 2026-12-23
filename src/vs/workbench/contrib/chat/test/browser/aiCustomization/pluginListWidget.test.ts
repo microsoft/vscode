@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import '../../../../../../base/browser/ui/codicons/codiconStyles.js';
 import { $ } from '../../../../../../base/browser/dom.js';
 import { IContextMenuDelegate } from '../../../../../../base/browser/contextmenu.js';
 import { mainWindow } from '../../../../../../base/browser/window.js';
@@ -18,7 +19,7 @@ import { TestConfigurationService } from '../../../../../../platform/configurati
 import { TestInstantiationService } from '../../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { CustomizationMarketplaceConfiguration } from '../../../../../../platform/customizationMarketplace/common/customizationMarketplaceSources.js';
 import { CustomizationEnablementKind } from '../../../../../../platform/agentHost/common/state/protocol/state.js';
-import { getHarnessPluginMetadata, getRemotePluginDisabledLabel, harnessPluginMatchesQuery, harnessPluginToItem, IHarnessPluginItem, isCurrentPluginMarketplaceRequest, partitionHarnessPluginItemsByScope, PluginInstalledItemRenderer, PluginListWidget, PluginMarketplaceSnapshotModel, PluginRemoteItemRenderer, shouldLoadPluginMarketplaceSnapshot, shouldShowLegacyPluginMarketplace, shouldShowPluginTree } from '../../../browser/aiCustomization/pluginListWidget.js';
+import { getHarnessPluginMetadata, getRemotePluginDisabledLabel, harnessPluginMatchesQuery, harnessPluginToItem, IHarnessPluginItem, isCurrentPluginMarketplaceRequest, partitionHarnessPluginItemsByScope, PluginInstalledItemRenderer, PluginListWidget, PluginMarketplaceItemRenderer, PluginMarketplaceSnapshotModel, PluginRemoteItemRenderer, shouldLoadPluginMarketplaceSnapshot, shouldShowLegacyPluginMarketplace, shouldShowPluginTree } from '../../../browser/aiCustomization/pluginListWidget.js';
 import { getHarnessPluginEnablementActions, IHarnessMarketplacePluginItem, installHarnessMarketplacePlugin, PluginDetailInput } from '../../../browser/aiCustomization/customizationHarnessPlugins.js';
 import { ICustomizationEnablement, ICustomizationInventory } from '../../../common/customizationHarness/customizationHarnessTypes.js';
 import { CustomizationPluginInstallSource, ICustomizationPlugin, ICustomizationPluginOperations } from '../../../common/customizationHarness/customizationPluginOperations.js';
@@ -35,21 +36,22 @@ import { UpdateAgentPluginsCommandId } from '../../../browser/chat.js';
 import { CancellationToken } from '../../../../../../base/common/cancellation.js';
 import { CustomizationMarketplaceMediaType, ICustomizationMarketplaceSourceQuery } from '../../../../../../platform/customizationMarketplace/common/customizationMarketplaceService.js';
 import { ICustomizationHarnessOperations } from '../../../common/customizationHarness/customizationHarness.js';
-import { ICustomizationMarketplace, ICustomizationMarketplaceOperations } from '../../../common/customizationHarness/customizationMarketplaceOperations.js';
+import { ICustomizationMarketplace, ICustomizationMarketplaceOperations, ICustomizationMarketplacePluginEntry } from '../../../common/customizationHarness/customizationMarketplaceOperations.js';
 
 suite('pluginListWidget', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
 	const harnessService = { activeSessionResource: constObservable(URI.parse('test-session:/active')), getDescriptorForSession: () => undefined };
 	const hoverService = new class extends mock<IHoverService>() {
 		override setupDelayedHover() { return toDisposable(() => { }); }
+		override setupDelayedHoverAtMouse() { return toDisposable(() => { }); }
 		override setupManagedHover() {
 			return { show() { }, hide() { }, update() { }, dispose() { } };
 		}
 	}();
 
-	test('checks and applies updates from a manual plugin menu and reports its result', async () => {
+	test('checks and applies updates from a Team plugin menu and reports its result', async () => {
 		const session = harnessService.activeSessionResource.get();
-		const base = createHarnessItem('azure', { contentUri: URI.from({ scheme: 'agent-host', path: '/plugins/azure' }) });
+		const base = createHarnessItem('azure', { contentUri: URI.from({ scheme: 'agent-host', path: '/plugins/azure' }), teamProvided: true });
 		const item: IHarnessPluginItem = { ...base, plugin: { ...base.plugin, marketplaceId: 'org' } };
 		const managed: IHarnessPluginItem = { ...item, plugin: { ...item.plugin, enablement: { ...item.plugin.enablement, organizationRequiredEnabled: true } } };
 		const notifications: string[] = [];
@@ -61,7 +63,7 @@ suite('pluginListWidget', () => {
 		const provider = new class extends mock<NonNullable<IPluginUpdatesState['provider']>>() { }();
 		const state = observableValue<IPluginUpdatesState>('updates', {
 			provider, sessionResource: session, checks: [], loading: false,
-			marketplaces: [{ name: 'org', source: 'org/plugins', available: true, isDefault: false, managed: false, autoUpdate: false }],
+			marketplaces: [{ name: 'org', source: 'org/plugins', available: true, isDefault: false, managed: false, team: true }],
 		});
 		const calls: ({ name: string; marketplace: string } | undefined)[] = [];
 		const results: (readonly ICustomizationPluginUpdateResult[] | Error)[] = [
@@ -152,7 +154,7 @@ suite('pluginListWidget', () => {
 		});
 	});
 
-	test('renders one accessible bulk icon and disables it while updating in both windows', () => {
+	test('animates only the inner bulk update icon and disables the button in both windows', () => {
 		const provider = new class extends mock<NonNullable<IPluginUpdatesState['provider']>>() { }();
 		const snapshots = [false, true].map(isSessionsWindow => {
 			const updating = observableValue('updating', false);
@@ -163,22 +165,39 @@ suite('pluginListWidget', () => {
 				updateCommandRunning: commandRunning,
 				pluginUpdatesService: { updating, state: constObservable({ loading: false }) },
 			});
-			const container = $('div');
+			const container = mainWindow.document.body.appendChild($('div'));
+			store.add(toDisposable(() => container.remove()));
 			widget.renderPluginUpdateAction(container, store.add(new DisposableStore()));
 			const button = container.querySelector('.plugin-update-button')!;
-			const ready = { icons: container.querySelectorAll('.codicon').length, disabled: button.getAttribute('aria-disabled'), label: button.getAttribute('aria-label') };
+			const readButton = () => ({
+				label: button.getAttribute('aria-label'),
+				disabled: button.getAttribute('aria-disabled'),
+				animation: mainWindow.getComputedStyle(button).animationName,
+				icons: Array.from(container.querySelectorAll('.codicon'), icon => ({
+					insideButton: icon.parentElement === button,
+					refresh: icon.classList.contains('codicon-refresh'),
+					animation: mainWindow.getComputedStyle(icon).animationName,
+				})),
+			});
+			const ready = readButton();
 			commandRunning.set(true, undefined);
-			const commandBusy = { icons: container.querySelectorAll('.codicon').length, disabled: button.getAttribute('aria-disabled') };
-			commandRunning.set(false, undefined);
+			const commandBusy = readButton();
 			updating.set(true, undefined);
-			const busy = { icons: container.querySelectorAll('.codicon').length, disabled: button.getAttribute('aria-disabled') };
-			return { ready, commandBusy, busy };
+			commandRunning.set(false, undefined);
+			const updateBusy = readButton();
+			updating.set(false, undefined);
+			return { ready, commandBusy, updateBusy, completed: readButton() };
 		});
-		assert.deepStrictEqual(snapshots, [false, true].map(() => ({
-			ready: { icons: 1, disabled: 'false', label: 'Update Plugins' },
-			commandBusy: { icons: 1, disabled: 'true' },
-			busy: { icons: 1, disabled: 'true' },
-		})));
+		const ready = {
+			label: 'Update Plugins', disabled: 'false', animation: 'none',
+			icons: [{ insideButton: true, refresh: true, animation: 'none' }],
+		};
+		const busy = {
+			label: 'Update Plugins', disabled: 'true', animation: 'none',
+			icons: [{ insideButton: true, refresh: false, animation: 'codicon-spin' }],
+		};
+		const expected = { ready, commandBusy: busy, updateBusy: busy, completed: ready };
+		assert.deepStrictEqual(snapshots, [expected, expected]);
 	});
 
 	function createHarnessItem(name: string, options: { readonly enablement?: Partial<ICustomizationEnablement>; readonly contentUri?: URI; readonly scope?: AICustomizationScope; readonly removable?: boolean; readonly teamProvided?: boolean } = {}): IHarnessPluginItem {
@@ -412,6 +431,35 @@ suite('pluginListWidget', () => {
 			{ disabled: true, managed: false, team: false },
 			{ disabled: false, managed: false, team: true },
 			{ disabled: false, managed: true, team: false },
+		]);
+	});
+
+	test('marketplace rows show who recommends a plugin and the organization\'s control, and the organization can block installing it', () => {
+		const renderer = new PluginMarketplaceItemRenderer(() => false, async () => { }, new TestNotificationService(), hoverService);
+		const row = $('div');
+		const template = renderer.renderTemplate(row);
+		store.add(toDisposable(() => renderer.disposeTemplate(template)));
+		const render = (entry: Partial<ICustomizationMarketplacePluginEntry>) => {
+			const item = createMarketplacePluginItem('plugin');
+			renderer.renderElement({ type: 'marketplace-item', item: { ...item, entry: { ...item.entry, ...entry } } }, 0, template);
+			return {
+				recommended: row.querySelector<HTMLElement>('.plugin-recommended-badge')!.style.display !== 'none',
+				managed: row.querySelector<HTMLElement>('.organization-managed-tag')!.style.display !== 'none',
+				installable: template.installButton.enabled,
+			};
+		};
+
+		// The rows reuse one template, so each one must reset what the previous one showed.
+		assert.deepStrictEqual([
+			render({ recommendation: { source: 'workspace' } }),
+			render({ recommendation: { source: 'organization', reason: 'Used by the team' }, organizationRequiredEnabled: true }),
+			render({ organizationRequiredEnabled: false }),
+			render({}),
+		], [
+			{ recommended: true, managed: false, installable: true },
+			{ recommended: true, managed: true, installable: true },
+			{ recommended: false, managed: true, installable: false },
+			{ recommended: false, managed: false, installable: true },
 		]);
 	});
 

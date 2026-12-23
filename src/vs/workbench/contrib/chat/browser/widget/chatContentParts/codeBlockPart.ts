@@ -856,7 +856,7 @@ export class CodeCompareBlockPart extends Disposable {
 			stickyScroll: { enabled: false },
 			originalAriaLabel: localize('original', 'Original'),
 			modifiedAriaLabel: localize('modified', 'Modified'),
-			diffAlgorithm: 'advanced',
+			diffAlgorithm: 'advanced-wasm',
 			readOnly: false,
 			isInEmbeddedEditor: true,
 			useInlineViewWhenSpaceIsLimited: true,

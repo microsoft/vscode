@@ -1,0 +1,282 @@
+name: Publish Component Fixture Screenshots
+
+on:
+  workflow_run:
+    workflows:
+      - Component Fixtures
+    types:
+      - completed
+
+permissions: {}
+
+concurrency:
+  group: component-fixtures-publish-${{ github.event.workflow_run.pull_requests[0].number != null && github.event.workflow_run.pull_requests[1].number == null && github.event.workflow_run.pull_requests[0].number || github.event.workflow_run.id }}
+  cancel-in-progress: false
+  queue: max
+
+# This workflow runs from the default branch. Downloaded pull request artifacts are
+# untrusted data and must never be executed or used to select the target pull request.
+jobs:
+  publish:
+    name: Publish Screenshots
+    if: github.event.workflow_run.event == 'pull_request' && github.event.workflow_run.head_repository.full_name == github.repository && github.event.workflow_run.pull_requests[0].number != null && github.event.workflow_run.pull_requests[1].number == null
+    permissions:
+      actions: read
+      pull-requests: write
+      id-token: write
+    runs-on: vscode-large-runners-ubuntu-8-core
+    steps:
+      - name: Validate pull request association
+        id: association
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          script: |
+            const source = context.payload.workflow_run;
+            const association = source.pull_requests[0];
+            const { data: pullRequest } = await github.rest.pulls.get({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              pull_number: association.number,
+            });
+            const valid = pullRequest.base.repo.full_name === context.payload.repository.full_name
+              && pullRequest.head.repo.full_name === context.payload.repository.full_name
+              && pullRequest.head.sha === source.head_sha;
+            core.setOutput('valid', valid);
+            if (valid) {
+              core.setOutput('pr_number', pullRequest.number);
+            } else {
+              core.warning(`Skipping source run ${source.id}: its pull request association does not match the source repository and head SHA.`);
+            }
+
+      - name: Check for a newer fixture run
+        id: latest
+        if: steps.association.outputs.valid == 'true'
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          script: |
+            const source = context.payload.workflow_run;
+            const prNumber = Number('${{ steps.association.outputs.pr_number }}');
+            const { data } = await github.rest.actions.listWorkflowRuns({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              workflow_id: source.workflow_id,
+              event: 'pull_request',
+              branch: source.head_branch,
+              per_page: 100,
+            });
+            const latest = data.workflow_runs.find(run =>
+              (run.pull_requests || []).some(pullRequest => pullRequest.number === prNumber)
+            );
+            const current = latest?.id === source.id && latest.run_attempt === source.run_attempt;
+            core.setOutput('current', current);
+            if (!current) {
+              core.info(`Skipping superseded run ${source.id} attempt ${source.run_attempt}; latest is ${latest?.id ?? 'unknown'} attempt ${latest?.run_attempt ?? 'unknown'}.`);
+            }
+
+      - name: Download screenshots
+        id: screenshots
+        if: steps.latest.outputs.current == 'true'
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: screenshots
+          path: screenshots
+          github-token: ${{ github.token }}
+          repository: ${{ github.repository }}
+          run-id: ${{ github.event.workflow_run.id }}
+
+      - name: Download publication metadata
+        id: publication
+        if: steps.latest.outputs.current == 'true'
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: screenshot-publication
+          path: publication
+          github-token: ${{ github.token }}
+          repository: ${{ github.repository }}
+          run-id: ${{ github.event.workflow_run.id }}
+
+      - name: Resolve tested merge commit
+        id: tested_commit
+        if: ${{ !cancelled() && steps.latest.outputs.current == 'true' && steps.publication.outcome == 'success' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ steps.association.outputs.pr_number }}
+        run: |
+          TESTED_SHA=$(tr -d '[:space:]' < publication/tested-sha.txt)
+          if [[ ! "$TESTED_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::Invalid tested commit metadata."
+            exit 1
+          fi
+          MERGE_SHA=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/pull/$PR_NUMBER/merge" --jq '.object.sha')
+          if [ "$TESTED_SHA" != "$MERGE_SHA" ]; then
+            echo "::warning::Skipping source run because its tested merge commit is no longer current."
+            exit 1
+          fi
+          gh api "repos/$GITHUB_REPOSITORY/git/commits/$MERGE_SHA" > "$RUNNER_TEMP/tested-commit.json"
+          PARENT_COUNT=$(jq '.parents | length' "$RUNNER_TEMP/tested-commit.json")
+          HEAD_SHA=$(jq -r '.parents[1].sha // empty' "$RUNNER_TEMP/tested-commit.json")
+          BASE_SHA=$(jq -r '.parents[0].sha // empty' "$RUNNER_TEMP/tested-commit.json")
+          if [ "$PARENT_COUNT" -ne 2 ] ||
+             [ "$HEAD_SHA" != "${{ github.event.workflow_run.head_sha }}" ] ||
+             [ -z "$BASE_SHA" ]; then
+            echo "::error::Tested merge commit does not match the source run head."
+            exit 1
+          fi
+          echo "tested_sha=$MERGE_SHA" >> "$GITHUB_OUTPUT"
+          echo "base_sha=$BASE_SHA" >> "$GITHUB_OUTPUT"
+
+      - name: Bind manifest to source run
+        id: manifest
+        if: ${{ !cancelled() && steps.latest.outputs.current == 'true' && steps.screenshots.outcome == 'success' && steps.tested_commit.outcome == 'success' }}
+        env:
+          TESTED_SHA: ${{ steps.tested_commit.outputs.tested_sha }}
+          BASE_SHA: ${{ steps.tested_commit.outputs.base_sha }}
+        run: |
+          node -e "
+            const fs = require('node:fs');
+            const manifestPath = 'screenshots/manifest.json';
+            const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+            const [owner, name] = process.env.GITHUB_REPOSITORY.split('/');
+            if (!manifest || typeof manifest !== 'object' || !manifest.commit || typeof manifest.commit !== 'object') {
+              throw new Error('Invalid screenshot manifest');
+            }
+            manifest.repository = { owner, name };
+            manifest.commit.hash = process.env.TESTED_SHA;
+            manifest.commit.parentHashes = [process.env.BASE_SHA];
+            fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2));
+          "
+
+      - name: Get OIDC token
+        id: oidc
+        if: ${{ !cancelled() && steps.latest.outputs.current == 'true' && steps.manifest.outcome == 'success' }}
+        run: |
+          TOKEN=$(curl -sS -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+            "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=https://hediet-screenshots.azurewebsites.net" \
+            | jq -r .value)
+          echo "::add-mask::$TOKEN"
+          echo "token=$TOKEN" >> "$GITHUB_OUTPUT"
+
+      - name: Upload screenshots to service
+        if: ${{ !cancelled() && steps.latest.outputs.current == 'true' && steps.oidc.outputs.token }}
+        run: |
+          cd screenshots
+          zip -qr "$RUNNER_TEMP/screenshots.zip" .
+          set +e
+          STATUS=$(curl -sS -o /tmp/screenshot-upload.out -w '%{http_code}' \
+            -X POST "https://hediet-screenshots.azurewebsites.net/upload" \
+            -H "Content-Type: application/zip" \
+            -H "Authorization: Bearer $SCREENSHOT_SERVICE_TOKEN" \
+            --data-binary @"$RUNNER_TEMP/screenshots.zip")
+          CURL_EXIT=$?
+          set -e
+          if [ "$CURL_EXIT" -ne 0 ]; then
+            echo "::warning::Screenshot service unreachable (curl exit $CURL_EXIT) -- skipping upload."
+          elif [ "${STATUS:0:1}" != "2" ]; then
+            echo "::warning::Screenshot service returned HTTP $STATUS -- skipping upload."
+            cat /tmp/screenshot-upload.out || true
+          else
+            echo "Uploaded screenshots (HTTP $STATUS)."
+          fi
+        env:
+          SCREENSHOT_SERVICE_TOKEN: ${{ steps.oidc.outputs.token }}
+
+      - name: Recheck for a newer fixture run
+        id: latest_comment
+        if: ${{ !cancelled() && steps.latest.outputs.current == 'true' && steps.publication.outcome == 'success' && steps.tested_commit.outcome == 'success' }}
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          script: |
+            const source = context.payload.workflow_run;
+            const prNumber = Number('${{ steps.association.outputs.pr_number }}');
+            const { data } = await github.rest.actions.listWorkflowRuns({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              workflow_id: source.workflow_id,
+              event: 'pull_request',
+              branch: source.head_branch,
+              per_page: 100,
+            });
+            const latest = data.workflow_runs.find(run =>
+              (run.pull_requests || []).some(pullRequest => pullRequest.number === prNumber)
+            );
+            const current = latest?.id === source.id && latest.run_attempt === source.run_attempt;
+            core.setOutput('current', current);
+            if (!current) {
+              core.info(`Skipping comment for superseded run ${source.id} attempt ${source.run_attempt}; latest is ${latest?.id ?? 'unknown'} attempt ${latest?.run_attempt ?? 'unknown'}.`);
+            }
+
+      - name: Post PR comment
+        if: ${{ !cancelled() && steps.latest_comment.outputs.current == 'true' }}
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        env:
+          COMMENT_BODY_PATH: publication/comment-body.md
+          BASE_SHA: ${{ steps.tested_commit.outputs.base_sha }}
+          CURRENT_SHA: ${{ steps.tested_commit.outputs.tested_sha }}
+          PR_NUMBER: ${{ steps.association.outputs.pr_number }}
+          WORKFLOW_RUN_URL: ${{ github.event.workflow_run.html_url }}
+        with:
+          script: |
+            const fs = require('fs');
+            const marker = '<!-- screenshot-diff-report -->';
+            const maxCommentLength = 65536;
+            const read = path => fs.existsSync(path) ? fs.readFileSync(path, 'utf8').replace(/\s+$/, '') : '';
+            const body = read(process.env.COMMENT_BODY_PATH);
+            const baseSha = process.env.BASE_SHA;
+            const currentSha = process.env.CURRENT_SHA;
+            const issueNumber = Number(process.env.PR_NUMBER);
+
+            const { data: comments } = await github.rest.issues.listComments({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: issueNumber,
+              per_page: 100,
+            });
+            const existing = comments.find(comment => comment.body?.startsWith(marker));
+
+            if (!body) {
+              if (existing) {
+                const commits = baseSha && currentSha
+                  ? `**Base:** \`${baseSha.slice(0, 8)}\` **Current:** \`${currentSha.slice(0, 8)}\`\n\n`
+                  : '';
+                await github.rest.issues.updateComment({
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  comment_id: existing.id,
+                  body: `${marker}\n${commits}~No screenshot changes.~`,
+                });
+              }
+              return;
+            }
+
+            let comment = body.startsWith(marker) ? body : `${marker}\n${body}`;
+            if (comment.length > maxCommentLength) {
+              const commits = [
+                baseSha ? `**Base:** \`${baseSha.slice(0, 8)}\`` : '',
+                currentSha ? `**Current:** \`${currentSha.slice(0, 8)}\`` : '',
+              ].filter(Boolean).join(' ');
+              comment = [
+                marker,
+                '## Screenshot Changes',
+                '',
+                ...(commits ? [commits, ''] : []),
+                `The screenshot report exceeds GitHub's comment size limit. [View the full report in the workflow summary](${process.env.WORKFLOW_RUN_URL}).`,
+              ].join('\n');
+            }
+
+            if (existing) {
+              await github.rest.issues.updateComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                comment_id: existing.id,
+                body: comment,
+              });
+            } else {
+              await github.rest.issues.createComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: issueNumber,
+                body: comment,
+              });
+            }

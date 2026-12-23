@@ -454,11 +454,13 @@ export class CommentReply<T extends IRange | ICellRange> extends Disposable {
 			try {
 				await this._actionRunDelegate?.();
 
+				const commentCount = this._commentThread.comments?.length ?? 0;
 				await action.run({
 					thread: this._commentThread,
 					text: this.commentEditor.getValue(),
 					$mid: MarshalledId.CommentThreadReply
 				});
+				this.commentService.logCommentAction(this.owner, 'submit', commentCount);
 
 				this.hideReplyArea();
 			} finally {

@@ -36,6 +36,7 @@ import { ISessionsProvider } from '../../../../../../workbench/contrib/sessions/
 import { ISessionChangesService } from '../../../../../../workbench/contrib/sessionChanges/browser/sessionChangesService.js';
 import { IOnboardingScenarioService } from '../../../../../../workbench/contrib/onboarding/common/onboardingScenarioService.js';
 import { AgentHostSessionConfigPicker, MobileAgentHostSessionConfigPicker } from '../../../../../../workbench/contrib/sessions/providers/agentHost/browser/agentHostSessionConfigPicker.js';
+import { IGitHubService } from '../../../../../../workbench/contrib/sessions/browser/github/githubService.js';
 import { worktreeSuggestionInputPresentation } from '../../../../../../workbench/contrib/sessions/browser/worktreeSuggestion/worktreeSuggestionInputPresentation.js';
 import { IWorktreeSuggestionService, WorktreeSuggestionService } from '../../../../../../workbench/contrib/sessions/browser/worktreeSuggestion/worktreeSuggestionService.js';
 import { WorktreeSuggestionVariant } from '../../../../../../workbench/contrib/sessions/common/worktreeSuggestion.js';
@@ -153,6 +154,8 @@ async function renderIsolationPicker({ container, disposableStore, theme }: Comp
 	}());
 	const instantiationService = createEditorServices(disposableStore, { colorTheme: theme, additionalServices: registerWorkbenchServices });
 	instantiationService.stub(ISessionInputPickerVisibility, disposableStore.add(new SessionInputPickerVisibility()));
+	// Only the branch picker lists pull requests
+	instantiationService.stub(IGitHubService, new class extends mock<IGitHubService>() { }());
 	instantiationService.stub(IProductService, { quality: 'insider' });
 	instantiationService.stub(IUriIdentityService, { extUri });
 	if (allFolders) {

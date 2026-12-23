@@ -48,7 +48,7 @@ async function updateFocus(widget: WorkbenchListWidget, updateFocusFn: (widget: 
 
 	const newFocus = widget.getFocus();
 
-	if (selection.length > 1 || !equals(focus, selection) || equals(focus, newFocus)) {
+	if (!newFocus.length || selection.length > 1 || !equals(focus, selection) || equals(focus, newFocus)) {
 		return;
 	}
 
@@ -67,10 +67,9 @@ async function navigate(widget: WorkbenchListWidget | undefined, updateFocusFn: 
 
 	if (listFocus.length) {
 		widget.reveal(listFocus[0]);
+		widget.setAnchor(listFocus[0]);
+		ensureDOMFocus(widget);
 	}
-
-	widget.setAnchor(listFocus[0]);
-	ensureDOMFocus(widget);
 }
 
 KeybindingsRegistry.registerCommandAndKeybindingRule({
@@ -270,7 +269,13 @@ function expandMultiSelection(focused: WorkbenchListWidget, previousFocus: unkno
 	}
 }
 
-function revealFocusedStickyScroll(tree: ObjectTree<unknown, unknown> | DataTree<unknown, unknown> | AsyncDataTree<unknown, unknown>, postRevealAction?: (focus: unknown) => void): void {
+type TreeWidget = ObjectTree<unknown, unknown> | DataTree<unknown, unknown> | AsyncDataTree<unknown, unknown>;
+
+function shouldCollapseRecursively(tree: TreeWidget, element: unknown): boolean {
+	return !!tree.options.collapseRecursive && !tree.isCollapsed(element);
+}
+
+function revealFocusedStickyScroll(tree: TreeWidget, postRevealAction?: (focus: unknown) => void): void {
 	const focus = tree.getStickyScrollFocus();
 
 	if (focus.length === 0) {
@@ -371,7 +376,7 @@ KeybindingsRegistry.registerCommandAndKeybindingRule({
 
 		const focus = focusedElements[0];
 
-		if (!tree.collapse(focus)) {
+		if (!tree.collapse(focus, shouldCollapseRecursively(tree, focus))) {
 			const parent = tree.getParentElement(focus);
 
 			if (parent) {
@@ -400,7 +405,7 @@ KeybindingsRegistry.registerCommandAndKeybindingRule({
 			return;
 		}
 
-		revealFocusedStickyScroll(widget, focus => widget.collapse(focus));
+		revealFocusedStickyScroll(widget, focus => widget.collapse(focus, shouldCollapseRecursively(widget, focus)));
 	}
 });
 
@@ -561,7 +566,7 @@ function selectElement(accessor: ServicesAccessor, retainCurrentFocus: boolean):
 			}
 
 			if (toggleCollapsed) {
-				tree.toggleCollapsed(focus[0]);
+				tree.toggleCollapsed(focus[0], shouldCollapseRecursively(tree, focus[0]));
 			}
 		}
 		tree.setAnchor(focus[0]);
@@ -778,7 +783,7 @@ KeybindingsRegistry.registerCommandAndKeybindingRule({
 			const focus = tree.getFocus();
 
 			if (!tree.options.disableExpandOnSpacebar && focus.length > 0 && tree.isCollapsible(focus[0])) {
-				tree.toggleCollapsed(focus[0]);
+				tree.toggleCollapsed(focus[0], shouldCollapseRecursively(tree, focus[0]));
 				return;
 			}
 		}

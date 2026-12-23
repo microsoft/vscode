@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { isPendingSessionItem } from './pendingSessions.js';
-import { ISessionSection, ISessionGroupItem, ISessionChatItem, SessionListItem, isSessionChatItem, isSessionGroupItem, isSessionSection, isSessionShowMore, isSessionPlaceholder, isSessionItem } from './sessionsListCommon.js';
+import { CANVASES_SECTION_ID, ISessionSection, ISessionGroupItem, ISessionChatItem, SessionListItem, isSessionChatItem, isSessionGroupItem, isSessionSection, isSessionShowMore, isSessionPlaceholder, isSessionItem } from './sessionsListCommon.js';
 import { DATE_SECTION_IDS, getChatTitle, isShortcutSection, isSessionGroupingSection } from './sessionsListHelpers.js';
 import * as DOM from '../../../../../base/browser/dom.js';
 import { ListDragOverEffectPosition, ListDragOverEffectType } from '../../../../../base/browser/ui/list/list.js';
@@ -19,6 +19,9 @@ import { DraggedSessionIdentifier, fillSessionChatDragData, onDidEndSessionChatD
 import { getSessionsListChatDrop, getSessionsListSessionDrop, ISessionsListChatDropTarget, SessionsListChatDrop, SessionsListSessionDrop } from './sessionsListChatMove.js';
 import { IDragAndDropData } from '../../../../../base/browser/dnd.js';
 import { ElementsDragAndDropData, ListViewTargetSector } from '../../../../../base/browser/ui/list/listView.js';
+import { DraggedEditorIdentifier } from '../../../../browser/dnd.js';
+import { CanvasInput } from '../../../canvases/common/canvas.js';
+import { IPinnedCanvasService, pinCanvases } from '../pinnedCanvases.js';
 
 //#region Drag and Drop
 
@@ -129,6 +132,7 @@ export type SessionDropEffect = 'move' | 'reorder' | 'triage';
  * may go there and applies the change.
  */
 interface ISessionsListDndDelegate {
+	getCanvasDrop(target: SessionListItem | undefined): ISessionsListDropOperation | undefined;
 	/** The placement of the section or group a rendered session row belongs to. */
 	getRowPlacement(session: ISession): SessionListPlacement | undefined;
 	/** The visible nested chat rows of a rendered session, in display order. */
@@ -218,6 +222,37 @@ interface ISessionsListDropOperation {
 	/** How many groups deep a header lands next to its siblings, which its insertion line steps in by. */
 	readonly insertionDepth?: number;
 	run(): void;
+}
+
+/** The navigation list and the sessions tree host the same Canvases drop targets. */
+export function resolveCanvasDrop(target: SessionListItem | undefined, service: IPinnedCanvasService | undefined, isLocalGroup: (groupId: number) => boolean, onPinned: () => void): ISessionsListDropOperation | undefined {
+	if (!target || !service || !service.enabled.get()) {
+		return undefined;
+	}
+	const isCanvasRow = isSessionSection(target) && (target.id === CANVASES_SECTION_ID || target.pinnedCanvas);
+	if (!isCanvasRow && !(isSessionPlaceholder(target) && target.sectionId === CANVASES_SECTION_ID)) {
+		return undefined;
+	}
+	const transfer = LocalSelectionTransfer.getInstance<DraggedEditorIdentifier>();
+	const editors = transfer.getData(DraggedEditorIdentifier.prototype);
+	if (!editors?.length || !isLocalGroup(editors[0].identifier.groupId)) {
+		return undefined;
+	}
+	const references = editors.map(item => item.identifier.editor)
+		.filter(editor => editor instanceof CanvasInput)
+		.map(editor => editor.reference);
+	if (!references.some(reference => !service.isPinned(reference))) {
+		return undefined;
+	}
+	return {
+		reaction: { accept: true, effect: { type: ListDragOverEffectType.Copy, position: ListDragOverEffectPosition.Over } },
+		run: () => {
+			transfer.clearData(DraggedEditorIdentifier.prototype);
+			if (pinCanvases(service, references)) {
+				onPinned();
+			}
+		},
+	};
 }
 
 export class SessionsListDragAndDrop extends Disposable implements ITreeDragAndDrop<SessionListItem> {
@@ -349,6 +384,9 @@ export class SessionsListDragAndDrop extends Disposable implements ITreeDragAndD
 	 * has its own resolver; moves through the sessions provider take precedence over the list's own placement.
 	 */
 	private resolveDrop(data: IDragAndDropData, target: SessionListItem | undefined, targetIndex: number | undefined, sector: ListViewTargetSector | undefined): ISessionsListDropOperation | undefined {
+		if (!(data instanceof ElementsDragAndDropData)) {
+			return this.delegate.getCanvasDrop(target);
+		}
 		if (target && (isPendingSessionItem(target) || isSessionSection(target) && target.pendingItems)) {
 			return undefined;
 		}

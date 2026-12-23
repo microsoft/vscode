@@ -73,6 +73,12 @@ Local and DevOps runs default to `AGENT_HOST_TEST_PROFILE=full`. GitHub PR integ
 ./scripts/test-integration.sh --run src/vs/platform/agentHost/test/node/providerIntegration/copilotByokDirect.integrationTest.ts
 ```
 
+`copilotByokResponses.integrationTest.ts` runs the bundled SDK against the BYOK bridge's loopback proxy (`ByokLmProxyService`), with the test playing the window's language model bridge. It covers streamed reasoning and text, a tool continuation that keeps provider state, empty and interrupted responses, and a tool search on a model the runtime serves with native tool search (`gpt-5.4`): the proxy must offer the runtime's client-executed search to the model as the `tool_search_tool` function, and the deferred tool only once the search loaded it. It needs no Copilot sign-in. Run it with:
+
+```bash
+./scripts/test-integration.sh --run src/vs/platform/agentHost/test/node/providerIntegration/copilotByokResponses.integrationTest.ts
+```
+
 `copilotUtilityModel.integrationTest.ts` runs a completion on a Copilot utility model as the agent host runs its utility requests on Copilot (`CopilotCompletionSessions`), against a loopback Copilot API that hides `gpt-4o-mini` from the model picker. The runtime must list it as the account's first utility model, send a single request to it as background work (`X-Initiator: agent`, `X-Interaction-Type: conversation-background`) with the replaced system prompt, and delete the session afterwards. It needs no Copilot sign-in. Run it with:
 
 ```bash

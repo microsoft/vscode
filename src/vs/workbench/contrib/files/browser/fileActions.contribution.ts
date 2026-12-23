@@ -119,7 +119,7 @@ KeybindingsRegistry.registerCommandAndKeybindingRule({
 
 const PASTE_FILE_ID = 'filesExplorer.paste';
 
-CommandsRegistry.registerCommand(PASTE_FILE_ID, pasteFileHandler);
+CommandsRegistry.registerCommand(PASTE_FILE_ID, (accessor, arg: Parameters<typeof pasteFileHandler>[1]) => pasteFileHandler(accessor, arg));
 
 KeybindingsRegistry.registerKeybindingRule({
 	id: `^${PASTE_FILE_ID}`, // the `^` enables pasting files into the explorer by preventing default bubble up

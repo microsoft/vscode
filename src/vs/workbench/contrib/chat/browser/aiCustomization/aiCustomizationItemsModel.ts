@@ -122,7 +122,7 @@ export interface IAICustomizationItemsModel {
 
 	/**
 	 * Resolves once the most recent fetch for `section` has settled. Useful for
-	 * tests / fixtures that need rendered output to reflect at least one fetch.
+	 * consumers that need a baseline, including when a newer fetch supersedes one in progress.
 	 * Calling this also marks the section as observed (i.e. starts a fetch if
 	 * none has been kicked off yet).
 	 */
@@ -291,19 +291,32 @@ export class AICustomizationItemsModel extends Disposable implements IAICustomiz
 		return this.getOrCreateSource(activeSessionResource, descriptor);
 	}
 
-	whenSectionLoaded(section: ItemsModelSection | typeof AICustomizationManagementSection.Plugins): Promise<void> {
+	async whenSectionLoaded(section: ItemsModelSection | typeof AICustomizationManagementSection.Plugins): Promise<void> {
+		this.flushPendingRefetch();
+		const plugins = section === AICustomizationManagementSection.Plugins;
+		if (plugins) {
+			this.markPluginCountObserved();
+		} else {
+			this.markObserved(section);
+		}
+		const readPending = () => plugins ? this.pluginPending : this.perSectionPending.get(section);
+		let pending: Promise<void> | undefined;
+		do {
+			pending = readPending();
+			await Promise.all([pending, plugins ? this.whenHarnessPluginsResolved() : undefined]);
+			this.flushPendingRefetch();
+		} while (!this._store.isDisposed && pending !== readPending());
+	}
+
+	private flushPendingRefetch(): void {
 		if (this.pendingRefetchSource) {
 			const source = this.pendingRefetchSource;
 			this.pendingRefetchSource = undefined;
 			this.refetchObservedScheduler.cancel();
-			this.refetchObserved(source);
+			if (!this._store.isDisposed) {
+				this.refetchObserved(source);
+			}
 		}
-		if (section === AICustomizationManagementSection.Plugins) {
-			this.markPluginCountObserved();
-			return Promise.all([this.pluginPending, this.whenHarnessPluginsResolved()]).then(() => { });
-		}
-		this.markObserved(section);
-		return this.perSectionPending.get(section) ?? Promise.resolve();
 	}
 
 	private markObserved(section: ItemsModelSection): void {

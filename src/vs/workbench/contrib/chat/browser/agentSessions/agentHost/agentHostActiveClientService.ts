@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { coalesce, distinct } from '../../../../../../base/common/arrays.js';
-import { DeferredPromise, Delayer } from '../../../../../../base/common/async.js';
+import { DeferredPromise, Delayer, raceCancellation, raceTimeout } from '../../../../../../base/common/async.js';
 import { CancellationToken } from '../../../../../../base/common/cancellation.js';
 import { onUnexpectedError } from '../../../../../../base/common/errors.js';
 import { hash } from '../../../../../../base/common/hash.js';
@@ -19,8 +19,10 @@ import type { AgentCustomization, SessionActiveClient, ToolDefinition } from '..
 import type { ClientPluginCustomization } from '../../../../../../platform/agentHost/common/state/sessionState.js';
 import { CLIENT_SEMANTIC_SEARCH_REFERENCE_NAME, CLIENT_SEMANTIC_SEARCH_TOOL_ID, SEMANTIC_SEARCH_TOOL_NAME } from '../../../../../../platform/agentHost/common/semanticSearchConstants.js';
 import { IFileService } from '../../../../../../platform/files/common/files.js';
-import { InstantiationType, registerSingleton } from '../../../../../../platform/instantiation/common/extensions.js';
+import { SyncDescriptor } from '../../../../../../platform/instantiation/common/descriptors.js';
+import { registerSingleton } from '../../../../../../platform/instantiation/common/extensions.js';
 import { createDecorator, IInstantiationService } from '../../../../../../platform/instantiation/common/instantiation.js';
+import { Registry } from '../../../../../../platform/registry/common/platform.js';
 import { IStorageService } from '../../../../../../platform/storage/common/storage.js';
 import { IUriIdentityService } from '../../../../../../platform/uriIdentity/common/uriIdentity.js';
 import { IWorkspaceContextService, IWorkspaceFolder } from '../../../../../../platform/workspace/common/workspace.js';
@@ -30,6 +32,7 @@ import { ITestService } from '../../../../testing/common/testService.js';
 import type { ICustomizationSyncProvider } from '../../../common/customizationHarnessService.js';
 import { ILanguageModelToolsService, IToolData, IToolSet } from '../../../common/tools/languageModelToolsService.js';
 import { RenameToolId } from '../../tools/renameTool.js';
+import { Extensions as WorkbenchExtensions, IWorkbenchContributionsRegistry } from '../../../../../common/contributions.js';
 import { IWorkbenchEnvironmentService } from '../../../../../services/environment/common/environmentService.js';
 import { AgentCustomizationSyncProvider } from './agentCustomizationSyncProvider.js';
 import { resolveCustomizationRefs, resolveLocalCustomAgents } from './agentHostLocalCustomizations.js';
@@ -97,6 +100,13 @@ export interface IAgentHostActiveClientService {
 	moveSessionTools(source: URI, target: URI): void;
 	clearSessionTools(sessionResource: URI): void;
 	acquireSessionTools(sessionResource: URI): IReference<IObservable<readonly ToolDefinition[]>>;
+	/**
+	 * Resolves once the workbench contributions created after restore have
+	 * registered their client tools, or after a bounded wait. A turn snapshots
+	 * client tools when it starts, so it waits for this before claiming the
+	 * active client.
+	 */
+	whenStartupToolsRegistered(token: CancellationToken): Promise<void>;
 }
 
 /** Owns the customization bundle and resolution lifecycle for one working-directory scope. */
@@ -277,9 +287,16 @@ export class AgentHostActiveClientService extends Disposable implements IAgentHo
 	private readonly _scopes = new Map<string, AgentCustomizationScope>();
 	private readonly _mcpServerSupportScopes = new Map<string, AgentHostMcpServerSupportScope>();
 	private readonly _syncProviders = new Map<string, AgentCustomizationSyncProvider>();
+	private _startupToolsWait: Promise<void> | undefined;
 	private _isDisposed = false;
 
+	/**
+	 * @param _startupToolsRegistered Resolves once the contributions that
+	 * register client tools during startup have been created; `undefined` when
+	 * there is nothing to wait for.
+	 */
 	constructor(
+		private _startupToolsRegistered: Promise<void> | undefined,
 		@ILanguageModelToolsService private readonly _toolsService: ILanguageModelToolsService,
 		@IStorageService private readonly _storageService: IStorageService,
 		@IInstantiationService private readonly _instantiationService: IInstantiationService,
@@ -445,6 +462,20 @@ export class AgentHostActiveClientService extends Disposable implements IAgentHo
 		};
 	}
 
+	whenStartupToolsRegistered(token: CancellationToken): Promise<void> {
+		const startupToolsRegistered = this._startupToolsRegistered;
+		if (!startupToolsRegistered) {
+			return Promise.resolve();
+		}
+		// Bounded so a stalled restore delays turns once instead of blocking them.
+		this._startupToolsWait ??= raceTimeout(startupToolsRegistered, STARTUP_TOOLS_REGISTRATION_TIMEOUT).then(() => {
+			this._startupToolsRegistered = undefined;
+			// Tool registrations notify observers after a debounce; the turn must see them now.
+			this._toolsService.flushToolUpdates();
+		});
+		return raceCancellation(this._startupToolsWait, token);
+	}
+
 	private _getSessionTools(sessionResource: URI): ISettableObservable<readonly ToolDefinition[]> {
 		let tools = this._sessionTools.get(sessionResource);
 		if (!tools) {
@@ -600,7 +631,11 @@ function createStandaloneScopeAuthority(sessionType: string, scopeKey: string): 
 /** Debounce window (ms) used to coalesce bursts of customization change events into a single re-resolution. */
 const CUSTOMIZATION_UPDATE_DEBOUNCE_DELAY = 50;
 
+/** Upper bound (ms) for turns waiting on tools that contributions register after restore. */
+const STARTUP_TOOLS_REGISTRATION_TIMEOUT = 5_000;
+
 const RUN_TESTS_TOOL_NAME = RunTestTool.DEFINITION.toolReferenceName ?? RunTestTool.ID;
 const TEST_FAILURE_TOOL_NAME = TestFailureTool.DEFINITION.toolReferenceName ?? TestFailureTool.ID;
 
-registerSingleton(IAgentHostActiveClientService, AgentHostActiveClientService, InstantiationType.Delayed);
+// Client tools such as `create_dev_container` are registered by `AfterRestored` contributions.
+registerSingleton(IAgentHostActiveClientService, new SyncDescriptor(AgentHostActiveClientService, [Registry.as<IWorkbenchContributionsRegistry>(WorkbenchExtensions.Workbench).whenRestored], true));

@@ -12,7 +12,7 @@ import { FileOperationResult, toFileOperationResult, type IFileService } from '.
 import type { ILogService } from '../../../log/common/log.js';
 import type { IFileEditContent, ISessionDatabase } from '../../common/sessionDataService.js';
 import { FileEditKind } from '../../common/state/sessionState.js';
-import type { TurnDiffUpdatedNotification } from './protocol/generated/v2/TurnDiffUpdatedNotification.js';
+import type { TurnDiffUpdatedNotification } from './protocol/generated/codexProtocol.js';
 
 interface IDiffHunk {
 	readonly beforeStart: number;

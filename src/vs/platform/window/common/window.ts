@@ -60,6 +60,9 @@ export interface IOpenWindowOptions extends IBaseOpenWindowsOptions {
 	readonly forceNewWindow?: boolean;
 	readonly preferNewWindow?: boolean;
 
+	/** Apply the file dialog's window policy to files picked within the application. */
+	readonly fromFilePicker?: boolean;
+
 	readonly noRecentEntry?: boolean;
 
 	readonly addMode?: boolean;
@@ -94,6 +97,8 @@ export interface IOpenedMainWindow extends IOpenedWindow {
 	readonly workspace?: IAnyWorkspaceIdentifier;
 	readonly dirty: boolean;
 	readonly iconPath?: URI;
+	/** When the window was last focused, in milliseconds since the epoch. Only reported on desktop, not on web. */
+	readonly lastFocusTime?: number;
 }
 
 export interface IOpenedAuxiliaryWindow extends IOpenedWindow {

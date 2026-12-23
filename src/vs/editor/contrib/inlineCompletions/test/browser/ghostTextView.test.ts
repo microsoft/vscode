@@ -8,6 +8,10 @@ import { getWindow } from '../../../../../base/browser/dom.js';
 import { DisposableStore, toDisposable } from '../../../../../base/common/lifecycle.js';
 import { constObservable, observableValue } from '../../../../../base/common/observable.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
+import { editorHoverForeground } from '../../../../../platform/theme/common/colorRegistry.js';
+import { IThemeService } from '../../../../../platform/theme/common/themeService.js';
+import { TestColorTheme, TestThemeService } from '../../../../../platform/theme/test/common/testThemeService.js';
+import { observableCodeEditor } from '../../../../browser/observableCodeEditor.js';
 import { CodeEditorWidget } from '../../../../browser/widget/codeEditor/codeEditorWidget.js';
 import { EDITOR_FONT_DEFAULTS } from '../../../../common/config/fontInfo.js';
 import { TextEdit, TextReplacement } from '../../../../common/core/edits/textEdit.js';
@@ -19,6 +23,7 @@ import { createTextModel } from '../../../../test/common/testTextModel.js';
 import { InlineCompletionEditorType } from '../../browser/model/provideInlineCompletions.js';
 import { InlineEditTabAction } from '../../browser/view/inlineEdits/inlineEditsViewInterface.js';
 import { InlineEditsInsertionView } from '../../browser/view/inlineEdits/inlineEditsViews/inlineEditsInsertionView.js';
+import { InlineEditsWordReplacementView, WordReplacementsViewData } from '../../browser/view/inlineEdits/inlineEditsViews/inlineEditsWordReplacementView.js';
 import { InlineSuggestionsView } from '../../browser/view/inlineSuggestionsView.js';
 
 suite('InlineSuggestionsView font family', () => {
@@ -78,6 +83,45 @@ suite('InlineSuggestionsView font family', () => {
 			expectedStyles(unicodeFontFamily),
 		]);
 	});
+});
+
+suite('InlineEditsWordReplacementView', () => {
+	const store = ensureNoDisposablesAreLeakedInTestSuite();
+
+	for (const text of ['漢字', 'Script']) {
+		test(`keeps ${text} inside the replacement box when the font changes`, () => {
+			const container = document.body.appendChild(document.createElement('div'));
+			store.add(toDisposable(() => container.remove()));
+			const instantiationService = createCodeEditorServices(store);
+			instantiationService.stub(IThemeService, new TestThemeService(new TestColorTheme({ [editorHoverForeground]: '#ffffff' })));
+			const editor = store.add(instantiationService.createInstance(CodeEditorWidget, container,
+				{ dimension: { width: 800, height: 300 }, fontSize: 16, lineHeight: 36 }, { contributions: [] }));
+			editor.setModel(store.add(createTextModel('Kanji')));
+			const edit = new TextReplacement(new Range(1, 1, 1, 6), text);
+			store.add(instantiationService.createInstance(InlineEditsWordReplacementView, observableCodeEditor(editor),
+				new WordReplacementsViewData(edit, InlineCompletionEditorType.TextEditor, undefined), constObservable(InlineEditTabAction.Accept)));
+
+			const measurements = [16, 24].map(fontSize => {
+				editor.updateOptions({ fontSize });
+				editor.render(true);
+				const replacement = container.querySelector('#word-replacement-view-replacement')!;
+				const line = replacement.querySelector('.view-line')!;
+				const range = document.createRange();
+				range.selectNodeContents(line);
+				const bounds = range.getBoundingClientRect();
+				const box = replacement.getBoundingClientRect();
+				return {
+					text: line.textContent,
+					fontSize: getWindow(line).getComputedStyle(line).fontSize,
+					fits: bounds.width > 0 && bounds.left >= box.left && bounds.right <= box.right && bounds.top >= box.top && bounds.bottom <= box.bottom,
+				};
+			});
+			assert.deepStrictEqual(measurements, [
+				{ text, fontSize: '16px', fits: true },
+				{ text, fontSize: '24px', fits: true },
+			]);
+		});
+	}
 });
 
 suite('GhostTextView', () => {

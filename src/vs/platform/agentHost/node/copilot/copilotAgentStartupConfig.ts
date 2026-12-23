@@ -36,6 +36,8 @@ export class CopilotAgentStartupConfig {
 		/** `clientDecisions.*`: whether clients may ask decision models through the host. */
 		readonly clientDecisions = false,
 		readonly policyHelperFailureMode: CopilotPolicyHelperFailureMode | undefined = undefined,
+		/** `chat.copilot.indexedSearch.enabled`: the runtime reads `USE_TGREP` only when it starts. */
+		readonly indexedSearch = true,
 	) { }
 
 	/**

@@ -60,6 +60,9 @@ export class ChatPlanReviewData implements IChatPlanReview {
 	 */
 	public submittedByUser?: boolean;
 
+	/** Called as the user types the overall comment. Not persisted. */
+	public onDidChangeDraftFeedback?: (text: string) => void;
+
 	constructor(
 		public title: string,
 		public content: string,

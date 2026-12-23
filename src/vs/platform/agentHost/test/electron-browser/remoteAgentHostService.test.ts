@@ -10,10 +10,11 @@ import { Disposable, DisposableStore, IDisposable, toDisposable } from '../../..
 import { derived, IObservable, observableValue } from '../../../../base/common/observable.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import { runWithFakedTimers } from '../../../../base/test/common/timeTravelScheduler.js';
-import { ILogService, NullLogService } from '../../../log/common/log.js';
+import { format, ILogService, NullLogService } from '../../../log/common/log.js';
 import { IEnvironmentService } from '../../../environment/common/environment.js';
 import { URI } from '../../../../base/common/uri.js';
 import { TestInstantiationService } from '../../../instantiation/test/common/instantiationServiceMock.js';
+import { ChatAIDisabledSettingId } from '../../../chat/common/chatSettings.js';
 import { IConfigurationService, type IConfigurationChangeEvent } from '../../../configuration/common/configuration.js';
 import { IInstantiationService } from '../../../instantiation/common/instantiation.js';
 import { ILabelService, type ResourceLabelFormatter } from '../../../label/common/label.js';
@@ -229,11 +230,15 @@ class TestConfigurationService {
 
 	private _entries: IRawRemoteAgentHostEntry[] = [];
 	private _workspaceEntries: IRawRemoteAgentHostEntry[] = [];
+	private _aiDisabled = false;
 	private _enabled = true;
 	private _autoConnect = true;
 	updateValueCalls = 0;
 
 	getValue(key?: string): unknown {
+		if (key === ChatAIDisabledSettingId) {
+			return this._aiDisabled;
+		}
 		if (key === RemoteAgentHostsEnabledSettingId) {
 			return this._enabled;
 		}
@@ -283,6 +288,13 @@ class TestConfigurationService {
 		this._entries = entries;
 		this._onDidChangeConfiguration.fire({
 			affectsConfiguration: (key: string) => key === RemoteAgentHostsSettingId || key === RemoteAgentHostsEnabledSettingId,
+		});
+	}
+
+	setAIDisabled(disabled: boolean): void {
+		this._aiDisabled = disabled;
+		this._onDidChangeConfiguration.fire({
+			affectsConfiguration: key => key === ChatAIDisabledSettingId,
 		});
 	}
 
@@ -341,6 +353,7 @@ suite('RemoteAgentHostService', () => {
 	let createdClientOptions: (IAgentHostProtocolClientOptions | undefined)[];
 	let createdTransportTokens: (string | undefined)[];
 	let createdTransportFactories: (() => unknown)[];
+	let loggedErrors: string[];
 
 	setup(() => {
 		configService = new TestConfigurationService();
@@ -351,10 +364,15 @@ suite('RemoteAgentHostService', () => {
 		createdClientOptions = [];
 		createdTransportTokens = [];
 		createdTransportFactories = [];
+		loggedErrors = [];
 		resolveAuthentication = async () => [];
 
 		instantiationService = disposables.add(new TestInstantiationService());
-		instantiationService.stub(ILogService, new NullLogService());
+		instantiationService.stub(ILogService, new class extends NullLogService {
+			override error(message: string | Error, ...args: unknown[]): void {
+				loggedErrors.push(format([message, ...args]));
+			}
+		}());
 		instantiationService.stub(IEnvironmentService, { logsHome: URI.file('/logs') } as Partial<IEnvironmentService>);
 		instantiationService.stub(IConfigurationService, configService as Partial<IConfigurationService>);
 		instantiationService.stub(IAgentHostAdvertisedAuthenticationResolver, {
@@ -900,6 +918,28 @@ suite('RemoteAgentHostService', () => {
 		assert.strictEqual(connection.name, 'Fast Host');
 	});
 
+	test('AI disablement prevents remote connections without removing configured hosts', async () => {
+		service.dispose();
+		configService.setAIDisabled(true);
+		configService.setWorkspaceEntries([{ name: 'Workspace', address: 'ws://workspace:8080' }]);
+		service = disposables.add(instantiationService.createInstance(EditorWindowRemoteAgentHostService));
+		service.reconnect('workspace:8080');
+		assert.strictEqual(createdClients.length, 0);
+		await assert.rejects(service.waitForConnection('workspace:8080'), /not enabled/);
+
+		configService.setAIDisabled(false);
+		await waitForCreatedClients(1);
+		createdClients[0].connectDeferred.complete();
+		await waitForConnected();
+		configService.setAIDisabled(true);
+
+		assert.deepStrictEqual({
+			clientsCreated: createdClients.length,
+			connected: service.connections,
+			configured: service.configuredEntries.map(getEntryAddress),
+		}, { clientsCreated: 1, connected: [], configured: ['workspace:8080'] });
+	});
+
 	test('disabling the enabled setting disconnects all remotes', async () => {
 		configService.setEntries([{ name: 'Host 1', connection: { type: RemoteAgentHostEntryType.WebSocket, address: 'host1:8080' } }]);
 		await waitForCreatedClients(1);
@@ -951,6 +991,25 @@ suite('RemoteAgentHostService', () => {
 
 		assert.strictEqual((await waiting).address, 'host1:8080');
 	});
+
+	test('a client that gives up its own recovery leaves the host disconnected', () => runWithFakedTimers({}, async () => {
+		configService.setEntries([{ name: 'Host 1', connection: { type: RemoteAgentHostEntryType.WebSocket, address: 'host1:8080' } }]);
+		await waitForCreatedClients(1);
+		createdClients[0].connectDeferred.complete();
+		await waitForConnected();
+
+		createdClients[0].fireConnectionState('reconnecting');
+		createdClients[0].fireClose();
+		await timeout(120_000);
+
+		assert.deepStrictEqual({
+			status: service.connections.find(connection => connection.address === 'host1:8080')?.status,
+			clientsCreated: createdClients.length,
+		}, {
+			status: RemoteAgentHostConnectionStatus.disconnected,
+			clientsCreated: 1,
+		});
+	}));
 
 	test('re-enabling reconnects configured remotes', async () => {
 		configService.setEntries([{ name: 'Host 1', connection: { type: RemoteAgentHostEntryType.WebSocket, address: 'host1:8080' } }]);
@@ -1761,34 +1820,41 @@ suite('RemoteAgentHostService', () => {
 			}
 		}
 
-		for (const initiallyConnected of [false, true]) {
-			test(`does not restart client-owned recovery after ${initiallyConnected ? 'a live connection' : 'an initial handshake'} gives up`, () => runWithFakedTimers({}, async () => {
-				const factory = createFactory();
-				factory.reconnectManagedByClient = true;
-				const entry = cloudSandboxEntry('Sandbox', 'cloudsandbox:owned-recovery');
-				const address = getEntryAddress(entry);
-				const client = disposables.add(new MockProtocolClient(address));
-				factory.stage(entry, client);
-				service.reconnect(address);
-				await waitForFactoryConnection(factory, 1);
-				if (initiallyConnected) {
+		// A Dev Container factory leaves retries to the service, but its protocol client still restores itself first.
+		for (const kind of [RemoteAgentHostEntryType.CloudSandbox, RemoteAgentHostEntryType.DevContainer] as const) {
+			for (const initiallyConnected of [false, true]) {
+				test(`does not restart client-owned recovery after ${initiallyConnected ? 'a live connection' : 'an initial handshake'} gives up (${kind})`, () => runWithFakedTimers({}, async () => {
+					const factory = createFactory(kind);
+					factory.reconnectManagedByClient = kind === RemoteAgentHostEntryType.CloudSandbox;
+					const entry: IRemoteAgentHostEntry = kind === RemoteAgentHostEntryType.CloudSandbox
+						? cloudSandboxEntry('Sandbox', 'cloudsandbox:owned-recovery')
+						: { name: 'Dev Container', connection: { type: RemoteAgentHostEntryType.DevContainer, address: 'devcontainer:owned-recovery', hostPath: '/workspace' } };
+					const address = getEntryAddress(entry);
+					const client = disposables.add(new MockProtocolClient(address));
+					factory.stage(entry, client);
+					// Gives a rebuild a client to dial.
+					factory.stageConnection(entry, disposables.add(new MockProtocolClient(address)));
+					service.reconnect(address);
+					await waitForFactoryConnection(factory, 1);
+					if (initiallyConnected) {
+						client.connectDeferred.complete();
+						await service.waitForConnection(address);
+					}
+					client.fireConnectionState('reconnecting');
+					const failed = assert.rejects(service.waitForConnection(address), /closed before recovery completed/);
+					client.fireClose();
+					await failed;
 					client.connectDeferred.complete();
-					await service.waitForConnection(address);
-				}
-				client.fireConnectionState('reconnecting');
-				const failed = assert.rejects(service.waitForConnection(address), /closed before recovery completed/);
-				client.fireClose();
-				await failed;
-				client.connectDeferred.complete();
-				await timeout(120_000);
-				const states = factory.observations.map(observation => observation.state);
-				service.dispose();
+					await timeout(120_000);
+					const states = factory.observations.map(observation => observation.state);
+					service.dispose();
 
-				assert.deepStrictEqual({ states, creates: factory.createdConnectionCount }, {
-					states: ['connecting', ...(initiallyConnected ? ['connected'] : []), 'reconnecting', 'reconnecting', 'failed'],
-					creates: 1,
-				});
-			}));
+					assert.deepStrictEqual({ states, creates: factory.createdConnectionCount }, {
+						states: ['connecting', ...(initiallyConnected ? ['connected'] : []), 'reconnecting', 'reconnecting', 'failed'],
+						creates: 1,
+					});
+				}));
+			}
 		}
 
 		for (const action of ['remove', 'disable', 'dispose'] as const) {
@@ -2079,6 +2145,30 @@ suite('RemoteAgentHostService', () => {
 				clientId: undefined,
 				status: RemoteAgentHostConnectionStatus.disconnectedBecause(AgentHostTransportFailureReason.HostNotRunning),
 			});
+		});
+
+		test('logs connection failures with the error after a colon, hinting at settings only for WebSocket entries', async () => {
+			const factory = createFactory(RemoteAgentHostEntryType.WSL);
+			const entry: IRemoteAgentHostEntry = {
+				name: 'Ubuntu',
+				connection: { type: RemoteAgentHostEntryType.WSL, address: 'wsl:Ubuntu', distro: 'Ubuntu' },
+			};
+			const address = getEntryAddress(entry);
+			factory.stageFailure(entry, new NonReconnectableTransportError(`WSL distro 'Ubuntu' is not running.`, AgentHostTransportFailureReason.HostNotRunning));
+			while (service.connections.find(connection => connection.address === address)?.status.kind !== 'disconnected') {
+				await Event.toPromise(service.onDidChangeConnections);
+			}
+
+			configService.setEntries([{ name: 'Bad', connection: { type: RemoteAgentHostEntryType.WebSocket, address: 'ws://bad:9999' } }]);
+			await waitForCreatedClients(1);
+			const connectionChanged = Event.toPromise(service.onDidChangeConnections);
+			createdClients[0].connectDeferred.error(new Error('Connection refused'));
+			await connectionChanged;
+
+			assert.deepStrictEqual(loggedErrors, [
+				`[RemoteAgentHost] Failed to create a connection to ${address}: WSL distro 'Ubuntu' is not running.`,
+				'[RemoteAgentHost] Failed to connect to bad:9999 (verify the address and connection token): Connection refused',
+			]);
 		});
 
 		test('starts a fresh dial when a reconnect is requested from the failure notification', async () => {

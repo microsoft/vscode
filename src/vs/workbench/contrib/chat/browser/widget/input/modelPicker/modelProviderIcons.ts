@@ -7,6 +7,7 @@ import { Codicon } from '../../../../../../../base/common/codicons.js';
 import { ThemeIcon } from '../../../../../../../base/common/themables.js';
 import { localize } from '../../../../../../../nls.js';
 import { registerIcon } from '../../../../../../../platform/theme/common/iconRegistry.js';
+import { getAppearanceIconKind } from '../../../../../../common/appearanceCustomization/appearanceValue.js';
 import { ILanguageModelChatMetadata, ILanguageModelChatMetadataAndIdentifier, isAutoLanguageModel } from '../../../../common/languageModels.js';
 import { getCompactCodicon } from '../../../chatIcons.js';
 import { isHydraFusionModel, isModelRouter } from './modelPickerPresentation.js';
@@ -53,11 +54,16 @@ export function getProviderIconForIdentity(identity: string, copilotIdentity: st
 	return genericModelProviderIcon;
 }
 
+/** The icon of a model router: the one its file names, where this window has an icon of that name. */
+export function getModelRouterIcon(icon: string | undefined): ThemeIcon {
+	return icon && getAppearanceIconKind(icon) === 'codicon' ? ThemeIcon.fromId(icon) : modelRouterIcon;
+}
+
 export function getModelProviderIcon(model: ILanguageModelChatMetadataAndIdentifier): ThemeIcon {
 	const identity = `${model.metadata.vendor} ${model.metadata.family} ${model.metadata.id} ${model.metadata.name}`;
 	// A router is named by its author, so its name says nothing about a provider.
 	if (isModelRouter(model)) {
-		return modelRouterIcon;
+		return getModelRouterIcon(model.metadata.modelRouterIcon);
 	}
 	if (/grok|xai/i.test(identity)) {
 		return xAIModelProviderIcon;

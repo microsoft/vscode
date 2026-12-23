@@ -17,47 +17,7 @@ import * as nls from '../../../../nls.js';
 import { ILabelService } from '../../../../platform/label/common/label.js';
 import { WORKSPACE_EXTENSION, isSingleFolderWorkspaceIdentifier, toWorkspaceIdentifier, IWorkspaceContextService, ISingleFolderWorkspaceIdentifier, IWorkspaceIdentifier, isEmptyWorkspaceIdentifier } from '../../../../platform/workspace/common/workspace.js';
 
-export const KnownSnippetVariableNames = Object.freeze<{ [key: string]: true }>({
-	'CURRENT_YEAR': true,
-	'CURRENT_YEAR_SHORT': true,
-	'CURRENT_MONTH': true,
-	'CURRENT_DATE': true,
-	'CURRENT_HOUR': true,
-	'CURRENT_MINUTE': true,
-	'CURRENT_SECOND': true,
-	'CURRENT_MILLISECOND': true,
-	'CURRENT_DAY_NAME': true,
-	'CURRENT_DAY_NAME_SHORT': true,
-	'CURRENT_MONTH_NAME': true,
-	'CURRENT_MONTH_NAME_SHORT': true,
-	'CURRENT_SECONDS_UNIX': true,
-	'CURRENT_MILLISECONDS_UNIX': true,
-	'CURRENT_TIMEZONE_OFFSET': true,
-	'CURRENT_TIMEZONE_NAME': true,
-	'SELECTION': true,
-	'CLIPBOARD': true,
-	'TM_SELECTED_TEXT': true,
-	'TM_CURRENT_LINE': true,
-	'TM_CURRENT_WORD': true,
-	'TM_LINE_INDEX': true,
-	'TM_LINE_NUMBER': true,
-	'TM_FILENAME': true,
-	'TM_FILENAME_BASE': true,
-	'TM_DIRECTORY': true,
-	'TM_DIRECTORY_BASE': true,
-	'TM_FILEPATH': true,
-	'CURSOR_INDEX': true, // 0-offset
-	'CURSOR_NUMBER': true, // 1-offset
-	'RELATIVE_FILEPATH': true,
-	'BLOCK_COMMENT_START': true,
-	'BLOCK_COMMENT_END': true,
-	'LINE_COMMENT': true,
-	'WORKSPACE_NAME': true,
-	'WORKSPACE_FOLDER': true,
-	'RANDOM': true,
-	'RANDOM_HEX': true,
-	'UUID': true
-});
+export { KnownSnippetVariableNames } from '../common/snippetVariableNames.js';
 
 export class CompositeSnippetVariableResolver implements VariableResolver {
 

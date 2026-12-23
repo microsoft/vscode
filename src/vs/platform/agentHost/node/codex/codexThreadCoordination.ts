@@ -6,8 +6,7 @@
 import { AgentSession, CODEX_AGENT_PROVIDER_ID } from '../../common/agentService.js';
 import { buildOpenSessionLinkUri } from '../../common/openSessionLink.js';
 import { SessionServerToolName } from '../../common/serverToolNames.js';
-import type { JsonValue } from './protocol/generated/serde_json/JsonValue.js';
-import type { ThreadItem } from './protocol/generated/v2/ThreadItem.js';
+import type { JsonValue, ThreadItem } from './protocol/generated/codexProtocol.js';
 
 type DynamicToolCallItem = Extract<ThreadItem, { type: 'dynamicToolCall' }>;
 

@@ -279,7 +279,7 @@ suite('Sessions - Appearance tools', () => {
 		assert.deepStrictEqual(snapshots, [[false], [false], [true], [false], [true], [false]]);
 	});
 
-	test('is advanced, experiment-controlled, and disabled by default', () => {
+	test('is advanced, experiment-controlled, and enabled by default', () => {
 		assert.deepStrictEqual({
 			type: appearanceToolsProperty.type,
 			default: appearanceToolsProperty.default,
@@ -288,7 +288,7 @@ suite('Sessions - Appearance tools', () => {
 			experiment: appearanceToolsProperty.experiment,
 		}, {
 			type: 'boolean',
-			default: false,
+			default: true,
 			scope: ConfigurationScope.APPLICATION,
 			advanced: true,
 			experiment: { mode: 'auto' },

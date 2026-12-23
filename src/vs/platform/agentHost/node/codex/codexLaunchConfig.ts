@@ -6,9 +6,7 @@
 import { AiAgentEnvValue, AiAgentEnvVar } from '../../../chat/common/aiAgentEnv.js';
 import { CODEX_COPILOT_MODEL_PROVIDER } from '../../common/codexModelSelection.js';
 import type { IAgentHostNativeOTelConfig } from '../../common/otel/agentHostOTelService.js';
-import type { ThreadResumeParams } from './protocol/generated/v2/ThreadResumeParams.js';
-import type { JsonValue } from './protocol/generated/serde_json/JsonValue.js';
-import type { SandboxMode } from './protocol/generated/v2/SandboxMode.js';
+import type { JsonValue, SandboxMode, ThreadResumeParams } from './protocol/generated/codexProtocol.js';
 
 const CODEX_VSCODE_WORKSPACE_PERMISSION_PROFILE = 'vscode-workspace';
 const CODEX_VSCODE_RUNTIME_PERMISSION_PROFILE = 'vscode-runtime';

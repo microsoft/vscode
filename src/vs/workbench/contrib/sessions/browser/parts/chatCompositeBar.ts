@@ -30,7 +30,7 @@ import { IKeyboardEvent, StandardKeyboardEvent } from '../../../../../base/brows
 import { KeyCode } from '../../../../../base/common/keyCodes.js';
 import { onUnexpectedError } from '../../../../../base/common/errors.js';
 import { localize } from '../../../../../nls.js';
-import { ChatInteractivity, getChatCapabilities, getChatHarness, IChat, ISession, SessionStatus } from '../../../../services/sessions/common/session.js';
+import { ChatInteractivity, getChatCapabilities, getChatHarness, IChat, isSessionCreated, ISession, SessionStatus } from '../../../../services/sessions/common/session.js';
 import { getHarnessPresentationOrDefault, IHarnessPresentation } from '../../common/sessionsProvider.js';
 import { ISessionsManagementService } from '../../common/sessionsManagement.js';
 import { fillSessionChatDragData, fillSessionChatReferenceDragData, isSessionDragFromPaneEdge, onDidEndSessionChatDrag } from '../dnd.js';
@@ -39,8 +39,8 @@ import { IHoverService } from '../../../../../platform/hover/browser/hover.js';
 import { applySessionBarThemeColors } from './sessionBarStyles.js';
 import { ISessionsProvidersService } from '../sessionsProvidersService.js';
 import { isAgentHostProvider } from '../../common/agentHostSessionsProvider.js';
-import { ICommandService } from '../../../../../platform/commands/common/commands.js';
-import { ARCHIVE_CHAT_COMMAND_ID, CLOSE_CHAT_COMMAND_ID, CLOSE_OTHER_CHATS_COMMAND_ID, COPY_AGENT_HOST_CHAT_LINK_COMMAND_ID, RENAME_CHAT_COMMAND_ID, RENAME_SESSION_COMMAND_ID, UNARCHIVE_CHAT_COMMAND_ID } from '../../common/sessionCommands.js';
+import { CommandsRegistry, ICommandService } from '../../../../../platform/commands/common/commands.js';
+import { ADD_CHAT_TO_SESSION_COMMAND_ID, ARCHIVE_CHAT_COMMAND_ID, CLOSE_CHAT_COMMAND_ID, CLOSE_OTHER_CHATS_COMMAND_ID, COPY_AGENT_HOST_CHAT_LINK_COMMAND_ID, RENAME_CHAT_COMMAND_ID, RENAME_SESSION_COMMAND_ID, UNARCHIVE_CHAT_COMMAND_ID } from '../../common/sessionCommands.js';
 import { SESSIONS_LIST_MARK_READ_COMMAND_ID, SESSIONS_LIST_MARK_UNREAD_COMMAND_ID } from '../../../../common/chatSessionCommands.js';
 import { getSessionConversationStatusAriaLabel } from '../sessionConversationGroups.js';
 import { IEditorGroupsService } from '../../../../services/editor/common/editorGroupsService.js';
@@ -104,6 +104,9 @@ export interface IChatCompositeBarDelegate {
 
 	/** Activate (show + focus) the given chat within this group. */
 	openChat(resource: URI): void;
+
+	/** Make this the active chat group, so a chat added from its tab row opens in it. */
+	activate?(): void;
 
 	/** A chat tab drag has started for the given chat. */
 	onTabDragStart?(resource: URI): void;
@@ -233,6 +236,23 @@ export class ChatCompositeBar extends Disposable {
 		if (isLinux) {
 			this._register(addDisposableGenericMouseUpListener(this._tabsContainer, preventMiddleButtonDefault));
 		}
+
+		// New chat when double-clicking the empty space of the tab row (but not tabs or actions), like the editor's tab bar
+		this._register(addDisposableListener(this._tabsRow, EventType.DBLCLICK, e => {
+			if (e.target !== this._tabsRow && e.target !== this._tabsContainer && e.target !== this._tabsScrollbar.getDomNode()) {
+				return;
+			}
+
+			const session = this._delegate?.session;
+			if (!session || !isSessionCreated(session) || session.isArchived.get() || !session.capabilities.get().supportsMultipleChats || !CommandsRegistry.getCommand(ADD_CHAT_TO_SESSION_COMMAND_ID)) {
+				return;
+			}
+
+			EventHelper.stop(e);
+			// The tab row isn't focusable, so the double-click doesn't make its group active by focus.
+			this._delegate?.activate?.();
+			void this._commandService.executeCommand(ADD_CHAT_TO_SESSION_COMMAND_ID, ...sessionMenuArgs(session, undefined, this._sessionHost)).catch(onUnexpectedError);
+		}));
 
 		// Keep the visual scrollbar in sync with native scrolling inside the tabs container
 		this._register(addDisposableListener(this._tabsContainer, EventType.SCROLL, () => {

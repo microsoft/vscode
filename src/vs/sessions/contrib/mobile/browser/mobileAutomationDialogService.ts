@@ -29,6 +29,8 @@ export class MobileAutomationDialogService extends AutomationDialogService {
 	protected override readonly formPresentation: IAutomationFormPresentation = {
 		createScheduleSelect: (options, selected, ariaLabel) => new SelectBoxNative(options, selected, defaultSelectBoxStyles, { ariaLabel, nativeActivation: true }),
 		showPromptLabel: true,
+		// The sheet scrolls like the rest of the phone UI, with the platform's scroll indicator.
+		nativeScrollbar: true,
 	};
 
 	protected override createSurface(options: IAutomationDialogSurfaceOptions): IAutomationDialogSurface {

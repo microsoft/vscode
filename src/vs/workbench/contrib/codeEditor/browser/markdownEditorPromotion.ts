@@ -22,7 +22,7 @@ import { IContextKeyService, RawContextKey } from '../../../../platform/contextk
 import { IStorageService, StorageScope, StorageTarget } from '../../../../platform/storage/common/storage.js';
 import { ITelemetryService } from '../../../../platform/telemetry/common/telemetry.js';
 import { IBreadcrumbsService } from '../../../browser/parts/editor/breadcrumbs.js';
-import { REOPEN_ACTIVE_EDITOR_WITH_COMMAND_ID } from '../../../browser/parts/editor/editorCommands.js';
+import { IReopenEditorWithOptions, REOPEN_ACTIVE_EDITOR_WITH_COMMAND_ID } from '../../../browser/parts/editor/editorCommands.js';
 import { getAvailableEditorTypes } from '../../../browser/parts/editor/editorTypePicker.js';
 import { registerWorkbenchContribution2, WorkbenchPhase } from '../../../common/contributions.js';
 import { EditorPartModalVisibleContext } from '../../../common/contextkeys.js';
@@ -369,10 +369,16 @@ export class MarkdownEditorPromotion extends Disposable {
 			if (extension && languageService.guessLanguageIdByFilepathOrFirstLine(URI.file(`/file${extension}`)) === 'markdown') {
 				editorResolverService.setDefaultEditor(shown.resource, MARKDOWN_EDITOR_ID, false, { source: 'markdownEditorNudge', associationPattern: `*${extension}` });
 			}
-			await commandService.executeCommand(REOPEN_ACTIVE_EDITOR_WITH_COMMAND_ID, MARKDOWN_EDITOR_ID, {
-				groupId: shown.group.id,
-				editorIndex: shown.group.getIndexOfEditor(shown.editor),
-			});
+			const reopenOptions: IReopenEditorWithOptions | undefined = shown.kind === 'textEditor' ? { initialMode: 'edit' } : undefined;
+			await commandService.executeCommand(
+				REOPEN_ACTIVE_EDITOR_WITH_COMMAND_ID,
+				MARKDOWN_EDITOR_ID,
+				{
+					groupId: shown.group.id,
+					editorIndex: shown.group.getIndexOfEditor(shown.editor),
+				},
+				...(reopenOptions ? [reopenOptions] : []),
+			);
 		};
 
 		const step = (title: string, description: string): ISpotlightStep => ({

@@ -10,7 +10,7 @@ import { autorun, derived, derivedOpts, IObservable, IReader, observableSignalFr
 import { getComparisonKey, isEqual } from '../../../../../base/common/resources.js';
 import { localize } from '../../../../../nls.js';
 import { getChatSessionArchiveActionWording } from '../../../../../platform/chat/common/sessionArchiveActions.js';
-import { ICommandService } from '../../../../../platform/commands/common/commands.js';
+import { CommandsRegistry, ICommandService } from '../../../../../platform/commands/common/commands.js';
 import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { parseGitHubPullRequestUrl } from '../../../../../platform/github/common/githubUrls.js';
 import { createDecorator } from '../../../../../platform/instantiation/common/instantiation.js';
@@ -44,6 +44,7 @@ const DISMISSED_STORAGE_KEY_PREFIX = 'sessions.archiveNudge.dismissed.';
 const IMPRESSION_STORAGE_KEY_PREFIX = 'sessions.archiveNudge.impression.';
 const ARCHIVE_COUNT_STORAGE_KEY = 'sessions.archiveNudge.archiveCount';
 const COMPACT_AFTER_ARCHIVE_COUNT = 3;
+const OPEN_SETTINGS_COMMAND_ID = 'workbench.action.openSettings';
 
 /**
  * The chat whose input shows the suggestion. The suggestion archives only that chat, except in the session's
@@ -488,7 +489,10 @@ export class SessionArchiveNudge extends Disposable {
 			archivesChat: !!state.chat,
 			compact: this._nudgeService.shouldShowCompact(reader),
 			onDismiss: () => this._nudgeService.dismiss(state),
-			onOpenCleanupSettings: () => commandService.executeCommand('workbench.action.openSettings', AUTOMATIC_MERGED_SESSION_CLEANUP_SETTINGS_QUERY),
+			// Lighter workbenches, such as the phone layout, ship without the settings editor.
+			onOpenCleanupSettings: CommandsRegistry.getCommand(OPEN_SETTINGS_COMMAND_ID)
+				? () => commandService.executeCommand(OPEN_SETTINGS_COMMAND_ID, AUTOMATIC_MERGED_SESSION_CLEANUP_SETTINGS_QUERY)
+				: undefined,
 			onArchive: async () => {
 				this._getArchiveState(state);
 				// The onboarding reveals the session's action in the sessions list, which would archive every chat.

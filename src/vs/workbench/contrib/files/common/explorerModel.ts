@@ -22,6 +22,7 @@ import { IConfigurationService } from '../../../../platform/configuration/common
 import { assertReturnsDefined } from '../../../../base/common/types.js';
 import { IFilesConfigurationService } from '../../../services/filesConfiguration/common/filesConfigurationService.js';
 import { IMarkdownString } from '../../../../base/common/htmlContent.js';
+import { localize } from '../../../../nls.js';
 
 export class ExplorerModel implements IDisposable {
 
@@ -87,7 +88,10 @@ export class ExplorerModel implements IDisposable {
 }
 
 export class ExplorerItem {
+	static readonly MAX_CHILDREN = 50_000;
+
 	_isDirectoryResolved: boolean; // used in tests
+	private childLimit: 'exceeded' | 'override' | undefined;
 	public error: Error | undefined = undefined;
 	private _isExcluded = false;
 
@@ -145,6 +149,10 @@ export class ExplorerItem {
 
 	get isDirectoryResolved(): boolean {
 		return this._isDirectoryResolved;
+	}
+
+	get childrenLimitExceeded(): boolean {
+		return this.childLimit === 'exceeded';
 	}
 
 	get isSymbolicLink(): boolean {
@@ -230,6 +238,10 @@ export class ExplorerItem {
 
 		// Recursively add children if present
 		if (stat.isDirectory) {
+			if (raw.childrenLimitExceeded) {
+				stat.childLimit = 'exceeded';
+				return stat;
+			}
 
 			// isDirectoryResolved is a very important indicator in the stat model that tells if the folder was fully resolved
 			// the folder is fully resolved if either it has a list of children or the client requested this by using the resolveTo
@@ -263,7 +275,7 @@ export class ExplorerItem {
 
 		// Stop merging when a folder is not resolved to avoid loosing local data
 		const mergingDirectories = disk.isDirectory || local.isDirectory;
-		if (mergingDirectories && local._isDirectoryResolved && !disk._isDirectoryResolved) {
+		if (mergingDirectories && !disk._isDirectoryResolved && (local._isDirectoryResolved || local.childrenLimitExceeded)) {
 			return;
 		}
 
@@ -275,6 +287,7 @@ export class ExplorerItem {
 		local._isDirectory = disk.isDirectory;
 		local._mtime = disk.mtime;
 		local._isDirectoryResolved = disk._isDirectoryResolved;
+		local.childLimit = disk.childLimit;
 		local._isSymbolicLink = disk.isSymbolicLink;
 		local.error = disk.error;
 
@@ -339,6 +352,14 @@ export class ExplorerItem {
 		return this.children.get(this.getPlatformAwareName(name));
 	}
 
+	allowLargeFolder(): boolean {
+		if (!this.childrenLimitExceeded) {
+			return false;
+		}
+		this.childLimit = 'override';
+		return true;
+	}
+
 	fetchChildren(sortOrder: SortOrder): ExplorerItem[] | Promise<ExplorerItem[]> {
 		const nestingConfig = this.configService.getValue<IFilesConfiguration>({ resource: this.root.resource }).explorer.fileNesting;
 
@@ -348,20 +369,31 @@ export class ExplorerItem {
 		}
 
 		return (async () => {
-			if (!this._isDirectoryResolved) {
+			if (!this._isDirectoryResolved && !this.childrenLimitExceeded) {
 				// Resolve metadata only when the mtime is needed since this can be expensive
 				// Mtime is only used when the sort order is 'modified'
 				const resolveMetadata = sortOrder === SortOrder.Modified;
 				this.error = undefined;
 				try {
-					const stat = await this.fileService.resolve(this.resource, { resolveSingleChildDescendants: true, resolveMetadata });
+					// An explicit override applies to this folder only, never to its descendants.
+					const override = this.childLimit === 'override';
+					const stat = await this.fileService.resolve(this.resource, {
+						resolveSingleChildDescendants: !override,
+						resolveMetadata,
+						maxChildren: override ? undefined : ExplorerItem.MAX_CHILDREN
+					});
 					const resolved = ExplorerItem.create(this.fileService, this.configService, this.filesConfigService, stat, this);
 					ExplorerItem.mergeLocalWithDisk(resolved, this);
 				} catch (e) {
+					this.childLimit = undefined;
 					this.error = e;
 					throw e;
 				}
-				this._isDirectoryResolved = true;
+			}
+
+			if (this.childrenLimitExceeded) {
+				const placeholder = new LargeFolderExplorerItem(this.fileService, this.configService, this.filesConfigService, this);
+				return [placeholder, ...Array.from(this.children.values()).filter(child => child instanceof NewExplorerItem)];
 			}
 
 			const items: ExplorerItem[] = [];
@@ -439,6 +471,7 @@ export class ExplorerItem {
 		this.children.clear();
 		this.nestedChildren = undefined;
 		this._isDirectoryResolved = false;
+		this.childLimit = undefined;
 		this._fileNester = undefined;
 	}
 
@@ -545,6 +578,19 @@ export class ExplorerItem {
 	unmarkItemAndChildren(): void {
 		this.markedAsFindResult = false;
 		this.children.forEach(child => child.unmarkItemAndChildren());
+	}
+}
+
+export class LargeFolderExplorerItem extends ExplorerItem {
+	readonly warning = localize('largeFolderWarning', "This folder contains more than {0} entries. Expanding it may make the window unresponsive.", ExplorerItem.MAX_CHILDREN.toLocaleString());
+
+	constructor(fileService: IFileService, configService: IConfigurationService, filesConfigService: IFilesConfigurationService, readonly folder: ExplorerItem) {
+		super(folder.resource, fileService, configService, filesConfigService, folder, false, false, true, false,
+			localize('expandLargeFolder', "Expand Anyway ({0}+ entries)", ExplorerItem.MAX_CHILDREN.toLocaleString()));
+	}
+
+	override getId(): string {
+		return `largeFolder:${super.getId()}`;
 	}
 }
 

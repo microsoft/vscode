@@ -790,6 +790,11 @@
 	padding-left: var(--vscode-spacing-sizeNone);
 }
 
+.action-widget .chat-model-picker-tabbed .monaco-list-row.action.chat-model-picker-featured > .action-item-badge,
+.action-widget .chat-model-picker-tabbed .monaco-list-row.action.chat-model-picker-badges-beneath > .detail {
+	margin-left: var(--vscode-spacing-size60);
+}
+
 /* Align the smaller badge text by baseline; keep icons and chevrons centered. */
 .action-widget .chat-model-picker-tabbed .monaco-list-row.action > .title,
 .action-widget .chat-model-picker-tabbed .monaco-list-row.action > .action-item-badge {
@@ -1478,6 +1483,10 @@
 	margin-bottom: var(--vscode-spacing-size80);
 }
 
+.model-picker-comparison .model-picker-comparison-actions {
+	flex-wrap: wrap;
+}
+
 .model-picker-comparison .model-picker-comparison-count > span {
 	flex-shrink: 0;
 }
@@ -1505,7 +1514,9 @@
 
 .model-picker-comparison .model-picker-comparison-trailing {
 	display: flex;
-	flex: 0 0 auto;
+	flex-wrap: wrap;
+	justify-content: flex-end;
+	margin-left: auto;
 	align-items: center;
 	gap: var(--vscode-spacing-size60);
 }
@@ -1515,7 +1526,7 @@
 	min-width: 64px;
 	padding-left: var(--vscode-spacing-size120);
 	padding-right: var(--vscode-spacing-size120);
-	white-space: nowrap;
+	overflow-wrap: anywhere;
 }
 
 /* Back is a quiet text action, so the trailing buttons stay the only filled controls. */

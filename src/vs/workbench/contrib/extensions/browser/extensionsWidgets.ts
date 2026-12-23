@@ -22,7 +22,7 @@ import { IInstantiationService } from '../../../../platform/instantiation/common
 import { CountBadge } from '../../../../base/browser/ui/countBadge/countBadge.js';
 import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
 import { IUserDataSyncEnablementService } from '../../../../platform/userDataSync/common/userDataSync.js';
-import { activationTimeIcon, errorIcon, infoIcon, installCountIcon, preReleaseIcon, privateExtensionIcon, ratingIcon, remoteIcon, restartRequiredIcon, sponsorIcon, starEmptyIcon, starFullIcon, starHalfIcon, syncIgnoredIcon, warningIcon } from './extensionsIcons.js';
+import { activationTimeIcon, errorIcon, infoIcon, installCountIcon, preReleaseIcon, privateExtensionIcon, ratingIcon, remoteIcon, restartRequiredIcon, sponsorIcon, syncIgnoredIcon, warningIcon } from './extensionsIcons.js';
 import { registerColor, textLinkForeground } from '../../../../platform/theme/common/colorRegistry.js';
 import { IHoverService } from '../../../../platform/hover/browser/hover.js';
 import { HoverPosition } from '../../../../base/browser/ui/hover/hoverWidget.js';
@@ -44,7 +44,7 @@ import type { IManagedHover } from '../../../../base/browser/ui/hover/hover.js';
 import { Registry } from '../../../../platform/registry/common/platform.js';
 import { Extensions, IExtensionFeaturesManagementService, IExtensionFeaturesRegistry } from '../../../services/extensionManagement/common/extensionFeatures.js';
 import { ExtensionIdentifier } from '../../../../platform/extensions/common/extensions.js';
-import { extensionDefaultIcon, extensionVerifiedPublisherIconColor, verifiedPublisherIcon } from '../../../services/extensionManagement/common/extensionsIcons.js';
+import { extensionDefaultIcon, extensionVerifiedPublisherIconColor, getExtensionRatingStars, starEmptyIcon, starFullIcon, verifiedPublisherIcon } from '../../../services/extensionManagement/common/extensionsIcons.js';
 import { IUriIdentityService } from '../../../../platform/uriIdentity/common/uriIdentity.js';
 import { IExplorerService } from '../../files/browser/files.js';
 import { IViewsService } from '../../../services/views/common/viewsService.js';
@@ -291,14 +291,8 @@ export class RatingsWidget extends ExtensionWidget {
 			count.textContent = String(rating);
 		} else {
 			const element = append(this.container, $('span.rating.clickable', { tabIndex: 0 }));
-			for (let i = 1; i <= 5; i++) {
-				if (rating >= i) {
-					append(element, $('span' + ThemeIcon.asCSSSelector(starFullIcon)));
-				} else if (rating >= i - 0.5) {
-					append(element, $('span' + ThemeIcon.asCSSSelector(starHalfIcon)));
-				} else {
-					append(element, $('span' + ThemeIcon.asCSSSelector(starEmptyIcon)));
-				}
+			for (const icon of getExtensionRatingStars(rating)) {
+				append(element, renderIcon(icon));
 			}
 			if (this.extension.ratingCount) {
 				const ratingCountElemet = append(element, $('span', undefined, ` (${this.extension.ratingCount})`));

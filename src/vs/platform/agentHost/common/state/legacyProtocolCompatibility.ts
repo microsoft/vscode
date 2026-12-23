@@ -4,8 +4,9 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { hasKey } from '../../../../base/common/types.js';
-import { ActionType, type ActionEnvelope, type ChatErrorAction, type StateAction } from './protocol/actions.js';
+import { ActionType, type ChatErrorAction } from './protocol/actions.js';
 import { ResponsePartKind, TurnState, type ChatState, type ErrorInfo, type Turn } from './protocol/state.js';
+import type { ActionEnvelope, WireStateAction } from './sessionActions.js';
 
 interface ILegacyChatErrorAction extends Omit<ChatErrorAction, 'part'> {
 	readonly error: ErrorInfo;
@@ -14,7 +15,7 @@ interface ILegacyChatErrorAction extends Omit<ChatErrorAction, 'part'> {
 type CompatibleTurn = Turn | (Turn & { readonly error: ErrorInfo });
 
 type CompatibleActionEnvelope = Omit<ActionEnvelope, 'action'> & {
-	readonly action: StateAction | ILegacyChatErrorAction;
+	readonly action: WireStateAction | ILegacyChatErrorAction;
 };
 
 /**

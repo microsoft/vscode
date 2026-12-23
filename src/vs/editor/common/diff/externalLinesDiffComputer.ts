@@ -8,6 +8,8 @@ import type { IDiffComputer as IExternalDiffComputer, createDiffComputer as crea
 // import { createTsDiffComputer } from '@vscode/diff/core';
 // #endif
 import { resolveAmdNodeModulePath } from '../../../amdX.js';
+import { FileAccess, nodeModulesPath } from '../../../base/common/network.js';
+import { isElectron, isNative } from '../../../base/common/platform.js';
 import { LineRange } from '../core/ranges/lineRange.js';
 import { OffsetRange } from '../core/ranges/offsetRange.js';
 import { StringText } from '../core/text/abstractText.js';
@@ -26,7 +28,9 @@ function loadExternalModule(): Promise<ExternalDiffModule> {
 		// // The standalone editor's users bundle `@vscode/diff` like any other dependency; it has no wasm there.
 		// externalModulePromise = Promise.resolve({ createDiffComputer: async () => createTsDiffComputer() });
 		// #else
-		const url = resolveAmdNodeModulePath('@vscode/diff', 'dist/index.js');
+		const url = isNative && !isElectron
+			? FileAccess.asFileUri(`${nodeModulesPath}/@vscode/diff/dist/index.js`).toString(true)
+			: resolveAmdNodeModulePath('@vscode/diff', 'dist/index.js');
 		// Use a runtime-computed URL to keep bundlers from rewriting the import.
 		externalModulePromise = import(/* webpackIgnore: true */ /* @vite-ignore */ `${url}`) as Promise<ExternalDiffModule>;
 		// #endif

@@ -23,7 +23,7 @@ import { SAVE_SANDBOX_PATH, SAVE_SESSION_SANDBOX_PATH, SAVE_WORKSPACE_SANDBOX_PA
 import type { ISessionPathDisplay } from '../../common/sessionPathDisplay.js';
 import { basename, dirname, extUriBiasedIgnorePathCase } from '../../../../base/common/resources.js';
 import { getMcpSkillName } from '../../common/agentHostCustomizationUri.js';
-import { getStreamingCreateMessage, getStreamingInsertMessage, getStreamingPatchMessage, getStreamingReplaceMessage, streamingToolTextLineCount, type ToolPathResolver } from '../../common/streamingToolCallDisplay.js';
+import { formatToolMessageWithDescription, getStreamingCreateMessage, getStreamingInsertMessage, getStreamingPatchMessage, getStreamingReplaceMessage, streamingToolTextLineCount, type ToolPathResolver } from '../../common/streamingToolCallDisplay.js';
 import { getServerToolDisplay } from '../shared/serverToolGroups.js';
 import { COMPUTER_USE_ACTIVATION_TOOL_NAME } from './copilotComputerUseActivationTool.js';
 
@@ -97,10 +97,12 @@ export const enum CopilotToolName {
 	ReadAgent = 'read_agent',
 	ExitPlanMode = 'exit_plan_mode',
 	Sql = 'sql',
+	SessionStoreSql = 'session_store_sql',
 	Lsp = 'lsp',
 	CreatePullRequest = 'create_pull_request',
 	GhAdvisoryDatabase = 'gh-advisory-database',
 	StoreMemory = 'store_memory',
+	VoteMemory = 'vote_memory',
 	ParallelValidation = 'parallel_validation',
 	WriteAgent = 'write_agent',
 	McpReload = 'mcp_reload',
@@ -769,10 +771,12 @@ export function getToolDisplayName(toolName: string, metadata?: Pick<AssistantMe
 		case CopilotToolName.ReadAgent: return localize('toolName.readAgent', "Read Agent");
 		case CopilotToolName.ExitPlanMode: return localize('toolName.exitPlanModeFull', "Exit Plan Mode");
 		case CopilotToolName.Sql: return localize('toolName.sql', "Execute SQL");
+		case CopilotToolName.SessionStoreSql: return localize('toolName.sessionStoreSql', "Search Session History");
 		case CopilotToolName.Lsp: return localize('toolName.lsp', "Language Server");
 		case CopilotToolName.CreatePullRequest: return localize('toolName.createPullRequest', "Create Pull Request");
 		case CopilotToolName.GhAdvisoryDatabase: return localize('toolName.ghAdvisoryDatabase', "Check Dependencies");
-		case CopilotToolName.StoreMemory: return localize('toolName.storeMemory', "Store Memory");
+		case CopilotToolName.StoreMemory: return localize('toolName.storeMemory', "Save to Copilot Memory");
+		case CopilotToolName.VoteMemory: return localize('toolName.voteMemory', "Rate an Existing Memory");
 		case CopilotToolName.ParallelValidation: return localize('toolName.parallelValidation', "Validate Changes");
 		case CopilotToolName.WriteAgent: return localize('toolName.writeAgent', "Write to Agent");
 		case CopilotToolName.McpReload: return localize('toolName.mcpReload', "Reload MCP Config");
@@ -907,6 +911,12 @@ export function getInvocationMessage(toolName: string, displayName: string, para
 			const args = parameters as ICopilotSqlToolArgs | undefined;
 			return args?.description || localize('toolInvoke.sql', "Execute SQL query");
 		}
+		case CopilotToolName.SessionStoreSql:
+			return formatToolMessageWithDescription(localize('toolInvoke.sessionHistory', "Searching session history"), parameters?.description);
+		case CopilotToolName.StoreMemory:
+			return formatToolMessageWithDescription(localize('toolInvoke.storeMemory', "Saving to Copilot Memory"), parameters?.subject);
+		case CopilotToolName.VoteMemory:
+			return localize('toolInvoke.voteMemory', "Rating an existing memory");
 		case CopilotToolName.WebFetch: {
 			const args = parameters as ICopilotWebFetchToolArgs | undefined;
 			if (args?.url) {
@@ -1090,6 +1100,12 @@ export function getPastTenseMessage(toolName: string, displayName: string, param
 			}
 			return localize('toolComplete.webSearch', "Searched the web");
 		}
+		case CopilotToolName.SessionStoreSql:
+			return formatToolMessageWithDescription(localize('toolComplete.sessionHistory', "Searched session history"), parameters?.description);
+		case CopilotToolName.StoreMemory:
+			return formatToolMessageWithDescription(localize('toolComplete.storeMemory', "Saved to Copilot Memory"), parameters?.subject);
+		case CopilotToolName.VoteMemory:
+			return localize('toolComplete.voteMemory', "Rated an existing memory");
 		case CopilotToolName.Task:
 			return localize('toolComplete.task', "Delegated task");
 		default:

@@ -134,6 +134,11 @@ export class WorkbenchToolBar extends ToolBar {
 	}
 
 	override setActions(_primary: readonly IAction[], _secondary: readonly IAction[] = [], menuIds?: readonly MenuId[]): void {
+		// The context menu below must match the rendered items, so it waits for open dropdowns too
+		this.updateWhenDropdownsClosed(() => this._doSetActions(_primary, _secondary, menuIds));
+	}
+
+	private _doSetActions(_primary: readonly IAction[], _secondary: readonly IAction[], menuIds: readonly MenuId[] | undefined): void {
 
 		this._sessionDisposables.clear();
 		const primary: Array<IAction | undefined> = _primary.slice(); // for hiding and overflow we set some items to undefined
@@ -367,6 +372,7 @@ export class MenuWorkbenchToolBar extends WorkbenchToolBar {
 
 	private readonly _onDidChangeMenuItems = this._store.add(new Emitter<this>());
 	get onDidChangeMenuItems() { return this._onDidChangeMenuItems.event; }
+	private _menuItemsChanged = false;
 
 	private readonly _menu: IMenu;
 	private readonly _menuOptions: IMenuActionOptions | undefined;
@@ -414,8 +420,8 @@ export class MenuWorkbenchToolBar extends WorkbenchToolBar {
 		this._menu = this._store.add(menuService.createMenu(menuId, contextKeyService, { emitEventsForSubmenuChanges: true, eventDebounceDelay: options?.eventDebounceDelay }));
 
 		this._store.add(this._menu.onDidChange(() => {
+			this._menuItemsChanged = true;
 			this._updateToolbar();
-			this._onDidChangeMenuItems.fire(this);
 		}));
 
 		this._store.add(actionViewService.onDidChange(e => {
@@ -427,6 +433,18 @@ export class MenuWorkbenchToolBar extends WorkbenchToolBar {
 	}
 
 	private _updateToolbar(): void {
+		// The separator class names below need the new items, so wait for open dropdowns as a whole
+		this.updateWhenDropdownsClosed(() => {
+			this._doUpdateToolbar();
+			// Notify once the new items are rendered, also when a later update replaced the deferred one
+			if (this._menuItemsChanged) {
+				this._menuItemsChanged = false;
+				this._onDidChangeMenuItems.fire(this);
+			}
+		});
+	}
+
+	private _doUpdateToolbar(): void {
 		const inlinedMenuIds: MenuId[] = [];
 		const shouldInlineSubmenu = this._toolbarOptions?.shouldInlineSubmenu;
 		const { primary, secondary } = getActionBarActions(

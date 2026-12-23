@@ -3,6 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import { distinct } from '../../../../../../base/common/arrays.js';
 import { Emitter, Event, Relay } from '../../../../../../base/common/event.js';
 import { raceCancellationError, raceTimeout } from '../../../../../../base/common/async.js';
 import { Codicon } from '../../../../../../base/common/codicons.js';
@@ -24,6 +25,7 @@ import { IAgentSessionsService } from '../../../../chat/browser/agentSessions/ag
 import { AgentSessionProviders, AgentSessionTarget, markCloudTaskOpen } from '../../../../chat/browser/agentSessions/agentSessions.js';
 import { IChatService, IChatSendRequestOptions } from '../../../../chat/common/chatService/chatService.js';
 import { IChatModel, IChatResponseModel } from '../../../../chat/common/model/chatModel.js';
+import type { IChatAgentAttachmentCapabilities } from '../../../../chat/common/participants/chatAgents.js';
 import { ChatSessionStatus, IChatSessionsService, IChatSessionProviderOptionGroup, IChatSessionProviderOptionItem, SessionType } from '../../../../chat/common/chatSessionsService.js';
 import { assertAutomationSessionTemplate, IAutomationSessionTemplate } from '../../../../chat/common/automations/automation.js';
 import { AutomationModelConfiguration } from '../../../browser/automationModelConfiguration.js';
@@ -1795,6 +1797,14 @@ export class CopilotChatSessionsProvider extends Disposable implements ISessions
 		return !session?.isAutomationDraft && (session?.isQuickChat.get() === true || this.providerMode === 'sandbox' || isCloudSandboxEnabled(this.configurationService));
 	}
 
+	getDraftAttachmentCapabilities(sessionId: string | undefined): IChatAgentAttachmentCapabilities | undefined {
+		const draft = sessionId === undefined ? undefined : this._newSessions.get(sessionId);
+		if ((sessionId !== undefined && !draft) || !this._usesSandbox(draft)) {
+			return undefined;
+		}
+		return { supportsFileAttachments: true, supportsImageAttachments: true, supportsPromptAttachments: true };
+	}
+
 	private _getSandboxCatalog(): CloudSandboxModels {
 		if (!this._sandboxCatalog.value) {
 			const catalog = this.instantiationService.createInstance(CloudSandboxModels, CopilotSandboxSessionType.id, `${this.id}-sandbox-models`, undefined);
@@ -2668,11 +2678,13 @@ export class CopilotChatSessionsProvider extends Disposable implements ISessions
 					return undefined;
 				}
 				checkHost();
-				const recentRepositories = options?.recentFolders.map(githubRemoteRepoLabel).filter(id => id !== undefined);
 				const getRepositories = async (query: string, requestToken: CancellationToken) => {
 					checkHost();
-					if (!query.trim() && recentRepositories?.length) {
-						return recentRepositories;
+					if (!query.trim() && options) {
+						const recentRepositories = options.getRecentFolders().map(githubRemoteRepoLabel).filter(id => id !== undefined);
+						if (recentRepositories.length) {
+							return distinct(recentRepositories, id => id.toLowerCase());
+						}
 					}
 					const repositories = await this.gitHubService.getRepositories(getGitHubRepositoryId(query.trim()) ?? query, requestToken);
 					checkHost();

@@ -48,6 +48,10 @@ export interface IModelCardChoice {
 	readonly readOnly?: boolean;
 }
 
+/** About how much fits in one row of a setting's control, in characters, and what the space around each choice takes of it. */
+const rowWidth = 50;
+const choicePadding = 3;
+
 /** A segmented control for one setting on an on-device model's details page; arrow keys move focus without choosing, and descriptions are tooltips and accessible names. */
 export function createModelCardChoiceControl(title: string, choices: readonly IModelCardChoice[]): Radio {
 	return new Radio({
@@ -586,6 +590,7 @@ export class ModelCard extends DisposableStore {
 			...alternatives.filter(alternative => !choices.some(choice => replaces(alternative, choice))).map(alternative => ({ alternative })),
 		];
 		const followingAlternatives = entries.length - choices.length;
+		const secondRowStart = choices.reduce((width, choice) => width + choice.label.length + choicePadding, 0) > rowWidth ? Math.ceil(choices.length / 2) : undefined;
 		const fusion = !!this._options.model.metadata.autoModelFusion;
 		// Copilot Fusion's tiers describe themselves below the control, so a hover would only repeat it.
 		const describesTiersBelow = isAuto && fusion && group === MODEL_CONFIG_GROUP_EFFORT;
@@ -599,6 +604,7 @@ export class ModelCard extends DisposableStore {
 					ariaLabel: description ? localize('chat.modelPicker.optionDescription', "{0}, {1}", label, description) : label,
 					isActive: checked && !selectedAlternative,
 					disabled: readOnly,
+					startsRow: index === secondRowStart,
 				};
 			}
 			const label = alternative.label ?? choice?.label ?? alternative.model.metadata.name;

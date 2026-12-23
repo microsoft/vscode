@@ -470,6 +470,7 @@ export class CommentThreadWidget<T extends IRange | ICellRange = IRange> extends
 	private _createAdditionalActions() {
 		this._additionalActions = this._scopedInstantiationService.createInstance(
 			CommentThreadAdditionalActions,
+			this._owner,
 			this._body.container,
 			this._commentThread,
 			this._contextKeyService,

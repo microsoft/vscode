@@ -186,6 +186,19 @@ export function isAgentHostContentRefUri(agentHostUri: URI): boolean {
 	return readAgentHostUriMeta(agentHostUri)?.contentRef === true;
 }
 
+/** The host-side file a content reference displays, if supplied to {@link toAgentHostContentUri}. */
+export function getAgentHostContentFileUri(resource: URI): URI | undefined {
+	const meta = resource.scheme === AGENT_HOST_SCHEME ? readAgentHostUriMeta(resource) : undefined;
+	if (meta?.contentRef !== true || typeof meta.fileUri !== 'string') {
+		return undefined;
+	}
+	try {
+		return URI.parse(meta.fileUri, true);
+	} catch {
+		return undefined;
+	}
+}
+
 /**
  * Whether the URI represents a host filesystem path under {@link AGENT_HOST_SCHEME}
  * (either bare/normalized without `_ah` metadata, or wrapping a `file:` URI at the

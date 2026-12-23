@@ -11,7 +11,7 @@ aliases:
 
 ## Introduction
 
-Use a simplified picture of VS Code when it explains a concept faster than text alone. Illustration supports onboarding and feature discovery, not controls, status, or error reporting.
+Use a simplified picture of VS Code when it explains a concept faster than text alone. This page covers product UI illustration; see [Brand expression](brand-expression.design.md#spot-illustration) for character-led spot illustrations.
 
 ## Usage
 
@@ -21,10 +21,12 @@ Use a simplified picture of VS Code when it explains a concept faster than text 
 | --- | --- | --- |
 | Onboarding and walkthroughs | Yes | Shows a new concept faster than text. |
 | Feature introductions | Yes | Explains what the feature helps people do. |
-| Empty view where the user can act | Optional | Points to the next step. Drop it in narrow or busy views. |
-| Errors, warnings, offline, blocked by policy | No. Use a Codicon. | Problems need clarity, not personality. |
+| Empty view where the user can act | Optional | Points to the next step. See [spot illustration](brand-expression.design.md#spot-illustration) for a character-led treatment. |
+| Inline errors, warnings, offline, blocked by policy | No. Use a Codicon. | Keep the problem and next step clear. |
+| Dedicated error page | See [spot illustration](brand-expression.design.md#spot-illustration). | The illustration can support the explanation but never replace it. |
 | Lists, trees, toolbars, menus, hovers, notifications | No. Use Codicons. | Dense, repeated UI. |
 | Loading and progress | No. Use the progress indicator. | Progress already shows that work is happening. |
+| Backgrounds and celebrations | Follow [Brand expression](brand-expression.design.md). | Art can set a mood or mark a moment without depicting an action. |
 
 Use [Codicons](iconography.design.md) for small control glyphs, not larger explanatory pictures.
 
@@ -51,7 +53,7 @@ Reuse shared UI parts to apply [Sameness signals sameness](principles.design.md#
 
 | Property | Rule |
 | --- | --- |
-| **Subject** | Simplified VS Code UI: windows, panels, rows, and cursors. No people, hands, faces, or mascots. |
+| **Subject** | Simplified VS Code UI: windows, panels, rows, and cursors. No people, hands, or faces. |
 | **Fidelity** | Low to mid: recognizable product structure without pixel-perfect controls that could be mistaken for interactive UI. |
 | **Text** | Use real words only for labels the idea depends on, such as a window or project name. Show all other content, such as code and messages, as rounded bars. |
 | **Labels** | Short, localized, and in the workbench font. Leave room for longer translations. |

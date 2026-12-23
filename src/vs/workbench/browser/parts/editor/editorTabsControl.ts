@@ -12,8 +12,8 @@ import { ActionsOrientation, IActionViewItem, prepareActions } from '../../../..
 import { IAction, ActionRunner } from '../../../../base/common/actions.js';
 import { ResolvedKeybinding } from '../../../../base/common/keybindings.js';
 import { DisposableStore, IDisposable } from '../../../../base/common/lifecycle.js';
-import { createActionViewItem, getFlatContextMenuActions } from '../../../../platform/actions/browser/menuEntryActionViewItem.js';
-import { IMenuService, MenuId } from '../../../../platform/actions/common/actions.js';
+import { createActionViewItem, getFlatContextMenuActions, MenuEntryActionViewItem, SubmenuEntryActionViewItem, TextOnlyMenuEntryActionViewItem } from '../../../../platform/actions/browser/menuEntryActionViewItem.js';
+import { IMenuService, MenuId, MenuItemAction, SubmenuItemAction } from '../../../../platform/actions/common/actions.js';
 import { IContextKeyService, IContextKey } from '../../../../platform/contextkey/common/contextkey.js';
 import { IContextMenuService } from '../../../../platform/contextview/browser/contextView.js';
 import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
@@ -45,7 +45,7 @@ import { IEditorGroup, MergeGroupMode } from '../../../services/editor/common/ed
 import { isMacintosh } from '../../../../base/common/platform.js';
 import { IHostService } from '../../../services/host/browser/host.js';
 import { ServiceCollection } from '../../../../platform/instantiation/common/serviceCollection.js';
-import { IBaseActionViewItemOptions } from '../../../../base/browser/ui/actionbar/actionViewItems.js';
+import { BaseActionViewItem, IBaseActionViewItemOptions } from '../../../../base/browser/ui/actionbar/actionViewItems.js';
 import { MarkdownString } from '../../../../base/common/htmlContent.js';
 import { IManagedHoverTooltipMarkdownString } from '../../../../base/browser/ui/hover/hover.js';
 import { applyDragImage } from '../../../../base/browser/ui/dnd/dnd.js';
@@ -77,6 +77,23 @@ export class EditorCommandsContextActionRunner extends ActionRunner {
 
 		return super.run(action, mergedContext);
 	}
+}
+
+/**
+ * Whether the view item is a menu entry that shows only its icon, such as most editor actions,
+ * rather than a label or a control of its own.
+ */
+function isIconMenuEntry(viewItem: IActionViewItem, action: IAction): boolean {
+	if (viewItem instanceof TextOnlyMenuEntryActionViewItem) {
+		return false;
+	}
+	if (viewItem instanceof MenuEntryActionViewItem && action instanceof MenuItemAction) {
+		return !!(action.class || action.item.icon);
+	}
+	if (viewItem instanceof SubmenuEntryActionViewItem && action instanceof SubmenuItemAction) {
+		return !!(action.class || action.item.icon);
+	}
+	return false;
 }
 
 export interface IEditorTabsControl extends IDisposable {
@@ -126,8 +143,26 @@ export abstract class EditorTabsControl extends Themable implements IEditorTabsC
 		return compact ? EditorTabsControl.EDITOR_TAB_HEIGHT.modernUICompact : EditorTabsControl.EDITOR_TAB_HEIGHT.modernUI;
 	}
 
+	/**
+	 * Editor actions show as many as fit into this share of the title width and move the
+	 * rest into the "..." menu, so that tabs keep room in the title.
+	 */
+	private static readonly EDITOR_ACTIONS_MAX_TITLE_SHARE = 0.5;
+
+	/**
+	 * Editor actions always have room for this many items, including the "..." menu,
+	 * which was the fixed limit before the limit depended on the title width.
+	 */
+	private static readonly EDITOR_ACTIONS_MIN_ITEMS = 9;
+
+	/** The width of an editor action without its 4px right margin. */
+	private static readonly EDITOR_ACTION_WIDTH = 22;
+
 	protected editorActionsToolbarContainer: HTMLElement | undefined;
 	private editorActionsToolbar: WorkbenchToolBar | undefined;
+	private editorActionsTitleWidth = 0;
+	private readonly editorActionViewItems = new WeakMap<IAction, IActionViewItem>();
+	private readonly editorActionWidths = new WeakMap<IActionViewItem, { readonly text: string; readonly width: number }>();
 	private readonly editorActionsToolbarDisposables = this._register(new DisposableStore());
 	private readonly editorActionsDisposables = this._register(new DisposableStore());
 	/** Whether the editor-actions toolbar currently has any actions (drives the layout-actions separator). */
@@ -311,7 +346,15 @@ export abstract class EditorTabsControl extends Themable implements IEditorTabsC
 
 		// Toolbar Widget
 		this.editorActionsToolbar = this.editorActionsToolbarDisposables.add(this.instantiationService.createInstance(WorkbenchToolBar, container, {
-			actionViewItemProvider: (action, options) => this.actionViewItemProvider(action, options),
+			actionViewItemProvider: (action, options) => {
+				const viewItem = this.actionViewItemProvider(action, options);
+				if (viewItem) {
+					// The toolbar sizes a view item by the action it renders, which pickers can replace
+					this.editorActionViewItems.set(action, viewItem);
+					this.editorActionViewItems.set(viewItem.action, viewItem);
+				}
+				return viewItem;
+			},
 			orientation: ActionsOrientation.HORIZONTAL,
 			ariaLabel: localize('ariaLabelEditorActions', "Editor actions"),
 			getKeyBinding: action => this.getKeybinding(action),
@@ -320,7 +363,15 @@ export abstract class EditorTabsControl extends Themable implements IEditorTabsC
 			renderDropdownAsChildElement: this.renderDropdownAsChildElement,
 			telemetrySource: 'editorPart',
 			resetMenu: editorActionsMenuId,
-			overflowBehavior: { maxItems: 9, exempted: EDITOR_CORE_NAVIGATION_COMMANDS },
+			responsiveBehavior: {
+				enabled: true,
+				kind: 'all',
+				actionMinWidth: EditorTabsControl.EDITOR_ACTION_WIDTH,
+				getActionMinWidth: action => this.getEditorActionWidth(action),
+				overflowsLast: action => EDITOR_CORE_NAVIGATION_COMMANDS.includes(action.id),
+				getAvailableWidth: () => this.getEditorActionsMaxWidth(),
+				reserveMinWidth: false
+			},
 			highlightToggledItems: true
 		}));
 
@@ -335,6 +386,57 @@ export abstract class EditorTabsControl extends Themable implements IEditorTabsC
 				this.notificationService.error(e.error);
 			}
 		}));
+	}
+
+	private getEditorActionsMaxWidth(): number {
+		const minWidth = EditorTabsControl.EDITOR_ACTIONS_MIN_ITEMS * (EditorTabsControl.EDITOR_ACTION_WIDTH + 4 /* margin */);
+
+		return Math.max(minWidth, this.editorActionsTitleWidth * EditorTabsControl.EDITOR_ACTIONS_MAX_TITLE_SHARE);
+	}
+
+	/**
+	 * The width of an editor action without its margin. Menu entries with an icon are as wide as
+	 * an icon. Other actions, such as one with a label or the kernel picker of notebooks with its
+	 * kernel name, are measured, and only again once the text they show changes, as measuring
+	 * reads the layout. Actions in the "..." menu keep the width they were last shown with.
+	 */
+	private getEditorActionWidth(action: IAction): number {
+		const viewItem = this.editorActionViewItems.get(action);
+		const element = viewItem instanceof BaseActionViewItem ? viewItem.element : undefined;
+		if (!viewItem || !element || isIconMenuEntry(viewItem, action)) {
+			return EditorTabsControl.EDITOR_ACTION_WIDTH;
+		}
+
+		const text = element.textContent ?? '';
+		let measured = this.editorActionWidths.get(viewItem);
+		if ((!measured || measured.text !== text) && element.isConnected) {
+
+			// Measure the natural width, without the minimum width the toolbar gave the item
+			const { minWidth, flexShrink } = element.style;
+			element.style.minWidth = '0';
+			element.style.flexShrink = '0';
+			const width = element.offsetWidth;
+			element.style.minWidth = minWidth;
+			element.style.flexShrink = flexShrink;
+
+			if (width > 0) {
+				measured = { text, width };
+				this.editorActionWidths.set(viewItem, measured);
+			}
+		}
+
+		return Math.max(EditorTabsControl.EDITOR_ACTION_WIDTH, measured?.width ?? 0);
+	}
+
+	/**
+	 * Updates which editor actions fit into the title. Call this before measuring the
+	 * editor actions during layout, since their width depends on the title width.
+	 */
+	protected layoutEditorActionsToolbar(titleWidth: number): void {
+		if (this.editorActionsTitleWidth !== titleWidth) {
+			this.editorActionsTitleWidth = titleWidth;
+			this.editorActionsToolbar?.relayout();
+		}
 	}
 
 	private doCreateEditorLayoutActionsToolBar(container: HTMLElement): void {

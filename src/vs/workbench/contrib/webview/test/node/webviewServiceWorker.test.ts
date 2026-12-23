@@ -61,6 +61,8 @@ suite('Webview service worker', () => {
 
 	interface ResourceRequest {
 		readonly id: number;
+		readonly authority: string;
+		readonly isRawAuthority?: boolean;
 		readonly path: string;
 		readonly query: string;
 		readonly ifNoneMatch?: string | null;
@@ -95,7 +97,7 @@ suite('Webview service worker', () => {
 	 */
 	function startWorker(cache = createResourceCache(), storage?: Pick<CacheStorage, 'keys' | 'delete'>, byteBudget?: number) {
 		const origin = 'vscode-webview://webview-origin';
-		const location = new URL(`${origin}/service-worker.js?vscode-resource-base-authority=vscode-resource.vscode-cdn.net&remoteAuthority=&platform=electron`);
+		const location = new URL(`${origin}/service-worker.js?vscode-resource-base-authority=vscode-resource.vscode-cdn.net&remoteAuthority=tf-0f55.example.com&platform=electron`);
 		const listeners = new Map<string, (event: object) => void>();
 		const clients = new Set<{ readonly id: string; readonly url: string; readonly type: 'window'; postMessage(message: ResourceRequest): void }>();
 		let claims = 0;
@@ -155,7 +157,7 @@ suite('Webview service worker', () => {
 					fetch: (path, init) => {
 						let response: Promise<Response> | undefined;
 						dispatch('fetch', {
-							request: new Request(`https://file+.vscode-resource.vscode-cdn.net${path}`, init),
+							request: new Request(new URL(path, 'https://file+.vscode-resource.vscode-cdn.net'), init),
 							clientId: innerFrame.id,
 							respondWith: (value: Promise<Response>) => { response = value; },
 							waitUntil: (value: Promise<void>) => writes.push(value),
@@ -180,6 +182,18 @@ suite('Webview service worker', () => {
 			end: (id: number) => message('did-load-resource-end', { id }),
 		};
 	}
+
+	test('marks only direct remote requests as having a raw authority', async () => {
+		const worker = startWorker();
+		const view = worker.addWebview('view', request => worker.answer(request, 200));
+		await (await view.fetch('https://tf-0f55.example.com/media/welcome.svg')).text();
+		await (await view.fetch('https://vscode-remote+tf-002d0f55.vscode-resource.vscode-cdn.net/media/welcome.svg')).text();
+
+		assert.deepStrictEqual(view.requests.map(request => [request.authority, !!request.isRawAuthority]), [
+			['tf-0f55.example.com', true],
+			['tf-002d0f55', false],
+		]);
+	});
 
 	test('bounds query variants across restarts, replacements at capacity and concurrent writes', async () => {
 		const cache = createResourceCache();

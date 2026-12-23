@@ -8,6 +8,7 @@ import { decodeBase64, VSBuffer } from '../../../../../base/common/buffer.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { Range } from '../../../../../editor/common/core/range.js';
+import { toAttachmentSourceUriMeta } from '../../../../../platform/agentHost/common/meta/agentSnapshotAttachmentMeta.js';
 import { MessageAttachmentKind } from '../../../../../platform/agentHost/common/state/protocol/state.js';
 import { captureScheduledChatRequest, parseScheduledChatTime } from '../../common/scheduledChatRequest.js';
 
@@ -50,10 +51,33 @@ suite('Scheduled chat request', () => {
 	test('captures dirty files and untitled buffers instead of retaining unresolvable or stale references', async () => {
 		const dirty = URI.file('/workspace/dirty.ts');
 		const untitled = URI.parse('untitled:Untitled-1');
+		const diskImage = URI.file('/home/u/Desktop/shot.png');
+		const selectionRange = new Range(1, 1, 2, 1);
 		const message = await captureScheduledChatRequest({
-			inputText: 'review', attachments: [dirty, untitled].map((value, i) => ({ kind: 'file', id: String(i), name: value.path, value })),
-		}, async uri => uri.toString() === dirty.toString() ? 'unsaved changes' : 'new buffer', async () => { throw new Error('Unexpected disk read'); }, uri => uri.toString() === dirty.toString());
-		assert.deepStrictEqual(message.attachments?.map(attachment => attachment.type === MessageAttachmentKind.EmbeddedResource ? decodeBase64(attachment.data).toString() : attachment.type), ['unsaved changes', 'new buffer']);
+			inputText: 'review',
+			attachments: [
+				{ kind: 'file', id: '0', name: dirty.path, value: dirty },
+				{ kind: 'file', id: '1', name: untitled.path, value: untitled },
+				{ kind: 'file', id: '2', name: 'dirty selection', value: { uri: dirty, range: selectionRange } },
+				{ kind: 'file', id: '3', name: 'untitled selection', value: { uri: untitled, range: selectionRange } },
+				{ kind: 'image', id: '4', name: 'shot.png', value: new Uint8Array([0x89, 0x50, 0x4E, 0x47]), mimeType: 'image/png', references: [{ reference: diskImage, kind: 'reference' }] },
+				{ kind: 'image', id: '5', name: 'Pasted Image', value: new Uint8Array([0x89, 0x50, 0x4E, 0x47]), mimeType: 'image/png', isPasted: true, references: [{ reference: diskImage, kind: 'reference' }] },
+			],
+		}, async (uri, range) => range ? (uri.toString() === dirty.toString() ? 'dirty selection text' : 'untitled selection text') : (uri.toString() === dirty.toString() ? 'unsaved changes' : 'new buffer'), async () => { throw new Error('Unexpected disk read'); }, uri => uri.toString() === dirty.toString());
+		assert.deepStrictEqual(
+			message.attachments?.map(attachment => ({
+				content: attachment.type === MessageAttachmentKind.EmbeddedResource && attachment.contentType === 'text/plain' ? decodeBase64(attachment.data).toString() : attachment.displayKind,
+				_meta: attachment._meta,
+			})),
+			[
+				{ content: 'unsaved changes', _meta: toAttachmentSourceUriMeta(dirty) },
+				{ content: 'new buffer', _meta: undefined },
+				{ content: 'dirty selection text', _meta: toAttachmentSourceUriMeta(dirty) },
+				{ content: 'untitled selection text', _meta: undefined },
+				{ content: 'image', _meta: toAttachmentSourceUriMeta(diskImage) },
+				{ content: 'image', _meta: undefined },
+			],
+		);
 	});
 
 	test('refuses remote and unsupported context rather than silently dropping attachments', async () => {

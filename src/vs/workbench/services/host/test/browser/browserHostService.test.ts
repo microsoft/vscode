@@ -5,6 +5,7 @@
 
 import assert from 'assert';
 import { DeferredPromise, timeout } from '../../../../../base/common/async.js';
+import { decodeBase64 } from '../../../../../base/common/buffer.js';
 import { Emitter } from '../../../../../base/common/event.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
@@ -45,6 +46,19 @@ class WaitTestFileService extends TestFileService {
 suite('BrowserHostService', () => {
 
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
+
+	test('reads screenshot bytes when Blob.bytes is unavailable', async () => {
+		const png = decodeBase64('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=');
+		const blob = new Blob([new Uint8Array(png.buffer)], { type: 'image/png' });
+		Object.defineProperty(blob, 'bytes', { value: undefined });
+
+		const screenshot = await BrowserHostService.screenshotFromCanvas({ toBlob: callback => callback(blob) });
+		assert.deepStrictEqual(screenshot.buffer, png.buffer);
+	});
+
+	test('rejects a screenshot when the canvas produces no blob', async () => {
+		await assert.rejects(BrowserHostService.screenshotFromCanvas({ toBlob: callback => callback(null) }), /Failed to create blob from canvas/);
+	});
 
 	test('--wait with --goto releases once the editor without line/column is closed', async () => {
 		const fileService = new WaitTestFileService();

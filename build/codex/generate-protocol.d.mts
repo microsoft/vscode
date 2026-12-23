@@ -28,9 +28,5 @@ export declare function readPinnedVersion(): string;
 /** Normalize en dashes in comments without changing TypeScript tokens. */
 export declare function normalizeCommentDashes(text: string): string;
 
-/**
- * Regenerates the protocol client into `outDir` using `bin`, stamping `codexVersion` into the
- * per-file header. Wipes `outDir` first (except README.md). Output is byte-identical regardless
- * of `outDir`, so a scratch-dir regeneration can be compared against the committed client.
- */
+/** Writes the bundled protocol module to `outDir` and removes stale outputs except README.md. */
 export declare function generate(bin: string, outDir: string, codexVersion: string): void;

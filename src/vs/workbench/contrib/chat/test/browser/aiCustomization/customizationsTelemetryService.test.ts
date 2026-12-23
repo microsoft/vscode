@@ -248,7 +248,7 @@ function mcpServer(source: McpServerSource | undefined) {
 		state: { kind: McpServerStatus.Ready } as const,
 		start: async () => { },
 		stop: async () => { },
-		setEnabled: () => { },
+		setEnabled: async () => { },
 	};
 }
 

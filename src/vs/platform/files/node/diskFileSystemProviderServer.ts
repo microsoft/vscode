@@ -40,7 +40,7 @@ export abstract class AbstractDiskFileSystemProviderChannel<T> extends Disposabl
 		switch (command) {
 			case 'stat': return this.stat(uriTransformer, args[0] as UriComponents) as Promise<TResult>;
 			case 'realpath': return this.realpath(uriTransformer, args[0] as UriComponents, args[1] as IFileRealpathOptions | undefined) as Promise<TResult>;
-			case 'readdir': return this.readdir(uriTransformer, args[0] as UriComponents) as Promise<TResult>;
+			case 'readdir': return this.readdir(uriTransformer, args[0] as UriComponents, args[1] as number | undefined) as Promise<TResult>;
 			case 'open': return this.open(uriTransformer, args[0] as UriComponents, args[1] as IFileOpenOptions) as Promise<TResult>;
 			case 'close': return this.close(args[0] as number) as Promise<TResult>;
 			case 'read': return this.read(args[0] as number, args[1] as number, args[2] as number) as Promise<TResult>;
@@ -89,10 +89,10 @@ export abstract class AbstractDiskFileSystemProviderChannel<T> extends Disposabl
 		return this.provider.realpath(resource, options);
 	}
 
-	private readdir(uriTransformer: IURITransformer, _resource: UriComponents): Promise<[string, FileType][]> {
+	private readdir(uriTransformer: IURITransformer, _resource: UriComponents, maxChildren?: number): Promise<[string, FileType][]> {
 		const resource = this.transformIncoming(uriTransformer, _resource);
 
-		return this.provider.readdir(resource);
+		return this.provider.readdir(resource, maxChildren);
 	}
 
 	//#endregion

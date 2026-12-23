@@ -385,7 +385,7 @@ class MovePanelToSidePanelAction extends MoveViewsBetweenPanelsAction {
 	}
 }
 
-export class MovePanelToSecondarySideBarAction extends MoveViewsBetweenPanelsAction {
+class MovePanelToSecondarySideBarAction extends MoveViewsBetweenPanelsAction {
 	static readonly ID = 'workbench.action.movePanelToSecondarySideBar';
 	constructor() {
 		super(ViewContainerLocation.Panel, ViewContainerLocation.AuxiliaryBar, {
@@ -415,7 +415,7 @@ class MoveSidePanelToPanelAction extends MoveViewsBetweenPanelsAction {
 	}
 }
 
-export class MoveSecondarySideBarToPanelAction extends MoveViewsBetweenPanelsAction {
+class MoveSecondarySideBarToPanelAction extends MoveViewsBetweenPanelsAction {
 	static readonly ID = 'workbench.action.moveSecondarySideBarToPanel';
 
 	constructor() {

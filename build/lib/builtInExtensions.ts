@@ -25,7 +25,7 @@ export interface IExtensionDefinition {
 	vsix?: string;
 	/**
 	 * Per-target checksums for a platform-specific extension published to a GitHub release.
-	 * Keyed by marketplace target platform (e.g. `win32-x64`, `linux-armhf`, `alpine-x64`).
+	 * Keyed by marketplace target platform (e.g. `win32-x64`, `linux-arm64`, `alpine-x64`).
 	 * The matching release asset is resolved by convention as `<name>-<osAlias>-<arch>.vsix`.
 	 */
 	platformSpecific?: { [target: string]: string };

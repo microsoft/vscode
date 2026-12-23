@@ -130,9 +130,12 @@ export class DiskFileSystemProvider extends AbstractDiskFileSystemProvider imple
 		}
 	}
 
-	async readdir(resource: URI): Promise<[string, FileType][]> {
+	async readdir(resource: URI, maxChildren?: number): Promise<[string, FileType][]> {
 		try {
-			const children = await Promises.readdir(this.toFilePath(resource), { withFileTypes: true });
+			const children = await Promises.readdir(this.toFilePath(resource), { withFileTypes: true, limit: maxChildren === undefined ? undefined : maxChildren + 1 });
+			if (maxChildren !== undefined && children.length > maxChildren) {
+				throw createFileSystemProviderError(localize('tooManyChildren', "The folder contains more than {0} entries.", maxChildren), FileSystemProviderErrorCode.FileTooLarge);
+			}
 
 			const result: [string, FileType][] = [];
 			await Promise.all(children.map(async child => {

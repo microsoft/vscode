@@ -41,7 +41,7 @@ import { customizationSearchMatchesAny } from '../../common/aiCustomizationSearc
 import { OpenPluginFolderAction, OpenPluginReadmeAction, UninstallPluginAction } from '../agentPluginActions.js';
 import { getOrganizationManagedTooltip, OrganizationManagedTag, withOrganizationManagedAriaLabel } from './customizationOrganizationPolicy.js';
 import { getTeamProvidedPluginTooltip, isTeamProvidedVisible, TeamProvidedTag, withTeamProvidedPluginAriaLabel } from './customizationTeamProvenance.js';
-import { getHarnessPluginContentGroups, getHarnessPluginEnablementActions, getHarnessPluginOrganizationControl, HarnessPluginContentGroup, IHarnessMarketplacePluginItem, IHarnessPluginDetailInput, installHarnessMarketplacePlugin, isInstalledFromMarketplacePlugin, PluginDetailInput, whenMarketplacesListed } from './customizationHarnessPlugins.js';
+import { getHarnessPluginContentGroups, getHarnessPluginEnablementActions, getHarnessPluginOrganizationControl, getMarketplacePluginOrganizationControl, getMarketplacePluginRecommendationTooltip, getPluginInstallBlockedByOrganizationMessage, HarnessPluginContentGroup, IHarnessMarketplacePluginItem, IHarnessPluginDetailInput, installHarnessMarketplacePlugin, isInstalledFromMarketplacePlugin, PluginDetailInput, whenMarketplacesListed } from './customizationHarnessPlugins.js';
 import { formatDisplayName, truncateToFirstLine } from './aiCustomizationListWidget.js';
 import { MiddleEllipsisPathLabel } from './aiCustomizationListWidgetUtils.js';
 import { ILabelService } from '../../../../../platform/label/common/label.js';
@@ -57,7 +57,7 @@ import { IPluginUpdatesService, isManualPluginUpdateMarketplace } from './plugin
 import { UpdateAgentPluginsCommandId } from '../chat.js';
 import { INotificationService } from '../../../../../platform/notification/common/notification.js';
 import { getErrorMessage, isCancellationError } from '../../../../../base/common/errors.js';
-import { AICustomizationScope, AICustomizationScopes, IAICustomizationWorkspaceService } from '../../common/aiCustomizationWorkspaceService.js';
+import { AICustomizationScope, AICustomizationScopes } from '../../common/aiCustomizationWorkspaceService.js';
 import { status } from '../../../../../base/browser/ui/aria/aria.js';
 import { focusFirstCustomizationTreeItem, setVirtualizedRowActionsTabbable, stopListRowActionKeyDownPropagation } from './customizationCardList.js';
 import { getCustomizationContributionSourceLabel } from './customizationContributionSource.js';
@@ -483,6 +483,8 @@ export function getRemotePluginDisabledLabel(item: Pick<ICustomizationItem, 'dis
 interface IPluginMarketplaceItemTemplateData {
 	readonly container: HTMLElement;
 	readonly name: HTMLElement;
+	readonly recommendedBadge: HTMLElement;
+	readonly managedTag: OrganizationManagedTag;
 	readonly publisher: HTMLElement;
 	readonly description: HTMLElement;
 	readonly metadata: HTMLElement;
@@ -494,7 +496,7 @@ interface IPluginMarketplaceItemTemplateData {
 
 const PLUGIN_MARKETPLACE_ITEM_TEMPLATE_ID = 'pluginMarketplaceItem';
 
-class PluginMarketplaceItemRenderer implements IListRenderer<IPluginMarketplaceItemEntry, IPluginMarketplaceItemTemplateData> {
+export class PluginMarketplaceItemRenderer implements IListRenderer<IPluginMarketplaceItemEntry, IPluginMarketplaceItemTemplateData> {
 	readonly templateId = PLUGIN_MARKETPLACE_ITEM_TEMPLATE_ID;
 	private readonly _templates = new Set<IPluginMarketplaceItemTemplateData>();
 	private _focusedItemId: string | undefined;
@@ -503,6 +505,7 @@ class PluginMarketplaceItemRenderer implements IListRenderer<IPluginMarketplaceI
 		private readonly isInstalled: (item: IHarnessMarketplacePluginItem) => boolean,
 		private readonly install: (item: IHarnessMarketplacePluginItem) => Promise<void>,
 		private readonly notificationService: INotificationService,
+		private readonly hoverService: IHoverService,
 	) { }
 
 	renderTemplate(container: HTMLElement): IPluginMarketplaceItemTemplateData {
@@ -510,6 +513,10 @@ class PluginMarketplaceItemRenderer implements IListRenderer<IPluginMarketplaceI
 		const details = DOM.append(container, $('.plugin-list-item-details'));
 		const nameRow = DOM.append(details, $('.plugin-list-item-name-row'));
 		const name = DOM.append(nameRow, $('.plugin-list-item-name'));
+		const recommendedBadge = DOM.append(nameRow, $('.inline-badge.plugin-recommended-badge'));
+		recommendedBadge.textContent = localize('recommendedBadge', "Recommended");
+		const templateDisposables = new DisposableStore();
+		const managedTag = templateDisposables.add(new OrganizationManagedTag(nameRow, this.hoverService));
 		const description = DOM.append(details, $('.plugin-list-item-description'));
 		const publisher = DOM.append(details, $('.plugin-list-item-source'));
 		const metadata = DOM.append(details, $('.plugin-list-item-metadata'));
@@ -520,12 +527,11 @@ class PluginMarketplaceItemRenderer implements IListRenderer<IPluginMarketplaceI
 		});
 		installButton.element.classList.add('plugin-list-item-install-button');
 
-		const templateDisposables = new DisposableStore();
 		templateDisposables.add(installButton);
 		templateDisposables.add(DOM.addDisposableGenericMouseDownListener(installButton.element, event => DOM.EventHelper.stop(event, true)));
 		templateDisposables.add(stopListRowActionKeyDownPropagation(actionContainer));
 
-		const template = { container, name, publisher, description, metadata, installButton, elementDisposables: new DisposableStore(), templateDisposables, currentItemId: undefined };
+		const template = { container, name, recommendedBadge, managedTag, publisher, description, metadata, installButton, elementDisposables: new DisposableStore(), templateDisposables, currentItemId: undefined };
 		this._templates.add(template);
 		return template;
 	}
@@ -534,12 +540,19 @@ class PluginMarketplaceItemRenderer implements IListRenderer<IPluginMarketplaceI
 		templateData.elementDisposables.clear();
 		templateData.currentItemId = getMarketplacePluginEntryId(element);
 
-		templateData.name.textContent = element.item.entry.displayName;
+		const { entry } = element.item;
+		templateData.name.textContent = entry.displayName;
+		templateData.recommendedBadge.style.display = entry.recommendation ? '' : 'none';
+		if (entry.recommendation) {
+			templateData.elementDisposables.add(this.hoverService.setupDelayedHoverAtMouse(templateData.recommendedBadge, { content: getMarketplacePluginRecommendationTooltip(entry.recommendation) }));
+		}
+		templateData.managedTag.update(getMarketplacePluginOrganizationControl(entry));
 		templateData.publisher.textContent = '';
 		templateData.publisher.style.display = 'none';
-		templateData.description.textContent = element.item.entry.description || '';
+		templateData.description.textContent = entry.description || '';
 		templateData.metadata.textContent = '';
 		templateData.metadata.style.display = 'none';
+		templateData.installButton.setTitle('');
 
 		if (this.isInstalled(element.item)) {
 			templateData.installButton.label = localize('installed', "Installed");
@@ -549,6 +562,12 @@ class PluginMarketplaceItemRenderer implements IListRenderer<IPluginMarketplaceI
 		}
 
 		templateData.installButton.label = localize('install', "Install");
+		if (entry.organizationRequiredEnabled === false) {
+			templateData.installButton.enabled = false;
+			templateData.installButton.setTitle(getPluginInstallBlockedByOrganizationMessage());
+			this.updateInstallButtonTabbability(templateData);
+			return;
+		}
 		templateData.installButton.enabled = true;
 		this.updateInstallButtonTabbability(templateData);
 
@@ -841,7 +860,6 @@ export class PluginListWidget extends Disposable {
 		@ILabelService private readonly labelService: ILabelService,
 		@ICommandService private readonly commandService: ICommandService,
 		@ICustomizationHarnessService private readonly harnessService: ICustomizationHarnessService,
-		@IAICustomizationWorkspaceService private readonly workspaceService: IAICustomizationWorkspaceService,
 		@IAICustomizationItemsModel private readonly itemsModel: IAICustomizationItemsModel,
 		@IConfigurationService private readonly configurationService: IConfigurationService,
 		@ICustomizationMarketplaceService private readonly customizationMarketplaceService: ICustomizationMarketplaceService,
@@ -1047,7 +1065,7 @@ export class PluginListWidget extends Disposable {
 		const searchHeaderRenderer = new PluginSearchHeaderRenderer();
 		const installedRenderer = new PluginInstalledItemRenderer(this.harnessService, this.hoverService, (item, container, actions, disposables) => this.renderInstalledListActions(item, container, actions, disposables), false);
 		const remoteRenderer = new PluginRemoteItemRenderer((item, actions, disposables) => this.renderRemoteListActions(item, actions, disposables), this.hoverService);
-		const marketplaceRenderer = new PluginMarketplaceItemRenderer(item => this.isInstalledFromMarketplace(item), async item => { await installHarnessMarketplacePlugin(item); }, this.notificationService);
+		const marketplaceRenderer = new PluginMarketplaceItemRenderer(item => this.isInstalledFromMarketplace(item), async item => { await installHarnessMarketplacePlugin(item); }, this.notificationService, this.hoverService);
 
 		this.list = this._register(this.instantiationService.createInstance(
 			WorkbenchObjectTree<IPluginListEntry>,
@@ -1368,7 +1386,12 @@ export class PluginListWidget extends Disposable {
 		const name = formatDisplayName(element.item.entry.displayName);
 		const description = element.item.entry.description ? truncateToFirstLine(element.item.entry.description) : undefined;
 		const nameAndDescription = description ? localize('pluginItemAriaLabel', "{0}. {1}", name, description) : name;
-		return localize('pluginMarketplaceItemAriaLabel', "{0}. From {1}", nameAndDescription, element.item.marketplace.label);
+		const marketplaceLabel = localize('pluginMarketplaceItemAriaLabel', "{0}. From {1}", nameAndDescription, element.item.marketplace.label);
+		const recommendation = element.item.entry.recommendation;
+		const label = recommendation
+			? localize('pluginMarketplaceItemAriaLabelRecommended', "{0}. {1}", marketplaceLabel, getMarketplacePluginRecommendationTooltip(recommendation))
+			: marketplaceLabel;
+		return withOrganizationManagedAriaLabel(label, getMarketplacePluginOrganizationControl(element.item.entry));
 	}
 
 	private getPluginEntryId(element: IPluginListEntry): string {
@@ -1758,14 +1781,6 @@ export class PluginListWidget extends Disposable {
 			hoverDelegate: getDefaultHoverDelegate('element'),
 		}));
 		button.element.classList.add('plugin-card-icon-button', 'plugin-card-ghost-button', 'plugin-update-button');
-		const setIcon = (icon: ThemeIcon) => {
-			if (this.workspaceService.isSessionsWindow) {
-				button.icon = icon;
-			} else {
-				button.label = `$(${icon.id})`;
-			}
-		};
-		setIcon(Codicon.refresh);
 		disposables.add(button.onDidClick(() => this.runUpdatePluginsAction(button)));
 		disposables.add(autorun(reader => {
 			const commandRunning = this.updateCommandRunning.read(reader);
@@ -1773,7 +1788,8 @@ export class PluginListWidget extends Disposable {
 			const state = this.pluginUpdatesService.state.read(reader);
 			const busy = commandRunning || updating;
 			button.enabled = !busy && !state.loading;
-			setIcon(busy ? ThemeIcon.modify(Codicon.sync, 'spin') : Codicon.refresh);
+			const icon = busy ? ThemeIcon.modify(Codicon.sync, 'spin') : Codicon.refresh;
+			button.label = `$(${icon.id})`;
 		}));
 	}
 
@@ -2296,12 +2312,11 @@ export class PluginListWidget extends Disposable {
 	}
 
 	/**
-	 * Checks a plugin of a marketplace whose updates the user applies manually. Plugins that an organization or team
-	 * controls, and marketplaces that update automatically or that the user can't manage, have no such action.
+	 * Checks a plugin of a manually updateable marketplace. Team marketplaces use the selected chat's account context.
 	 */
 	private getCheckAndApplyUpdatesAction(plugin: ICustomizationPlugin): Action | undefined {
 		const session = this.harnessService.activeSessionResource.get();
-		if (!plugin.marketplaceId || plugin.enablement.organizationRequiredEnabled !== undefined || plugin.teamProvided || !this.hasPluginUpdateProvider()) {
+		if (!plugin.marketplaceId || plugin.enablement.organizationRequiredEnabled !== undefined || !this.hasPluginUpdateProvider()) {
 			return undefined;
 		}
 		const marketplace = this.pluginUpdatesService.state.get().marketplaces?.find(candidate => candidate.name === plugin.marketplaceId);

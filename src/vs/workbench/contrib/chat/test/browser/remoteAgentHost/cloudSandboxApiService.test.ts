@@ -12,6 +12,7 @@ import { CancellationError, isCancellationError } from '../../../../../../base/c
 import { Emitter, Event } from '../../../../../../base/common/event.js';
 import { DisposableStore, toDisposable } from '../../../../../../base/common/lifecycle.js';
 import { isObject } from '../../../../../../base/common/types.js';
+import { URI } from '../../../../../../base/common/uri.js';
 import { generateUuid } from '../../../../../../base/common/uuid.js';
 import { IRequestContext, type IHeaders, type IRequestOptions } from '../../../../../../base/parts/request/common/request.js';
 import { mock, upcastPartial } from '../../../../../../base/test/common/mock.js';
@@ -42,7 +43,7 @@ import { IProductService } from '../../../../../../platform/product/common/produ
 import { IRequestService, asText } from '../../../../../../platform/request/common/request.js';
 import { ITelemetryService, type ITelemetryData } from '../../../../../../platform/telemetry/common/telemetry.js';
 import { IUserDataProfile } from '../../../../../../platform/userDataProfile/common/userDataProfile.js';
-import { AuthenticationSession, AuthenticationSessionsChangeEvent, IAuthenticationService } from '../../../../../services/authentication/common/authentication.js';
+import { AuthenticationSession, AuthenticationSessionsChangeEvent, IAuthenticationGetSessionsOptions, IAuthenticationService } from '../../../../../services/authentication/common/authentication.js';
 import { IWorkbenchGitHubService, toGitHubAuthorizationContext } from '../../../../../services/github/common/githubService.js';
 import { DidChangeUserDataProfileEvent, IUserDataProfileService } from '../../../../../services/userDataProfile/common/userDataProfile.js';
 import { AgentHostLanguageModelProvider } from '../../../browser/agentSessions/agentHost/agentHostLanguageModelProvider.js';
@@ -171,7 +172,7 @@ function createService(store: Pick<{ add<T extends { dispose(): void }>(t: T): T
 	readonly logService?: ILogService;
 	readonly onRequest?: (url: URL, token: CancellationToken, options: IRequestOptions) => IRequestContext | undefined | Promise<IRequestContext | undefined>;
 	readonly discoveryDate?: () => string;
-	readonly authenticationSessions?: (scopes?: readonly string[]) => Promise<readonly AuthenticationSession[]>;
+	readonly authenticationSessions?: (scopes?: readonly string[], options?: IAuthenticationGetSessionsOptions) => Promise<readonly AuthenticationSession[]>;
 	readonly defaultAccountService?: IDefaultAccountService;
 }): ITestSetup {
 	const requestedUrls: string[] = [];
@@ -284,8 +285,8 @@ function createService(store: Pick<{ add<T extends { dispose(): void }>(t: T): T
 	}());
 	let selectedSessions: readonly AuthenticationSession[] = [];
 	const authentication = instantiationService.stub(IAuthenticationService, new class extends mock<IAuthenticationService>() {
-		override async getSessions(_providerId: string, scopes?: readonly string[]) {
-			selectedSessions = options.authenticationSessions ? await options.authenticationSessions(scopes) : [{ accessToken: 'tok', id: 's', account: { id: 'a', label: 'a' }, scopes: [] }];
+		override async getSessions(_providerId: string, scopes?: readonly string[], sessionOptions?: IAuthenticationGetSessionsOptions) {
+			selectedSessions = options.authenticationSessions ? await options.authenticationSessions(scopes, sessionOptions) : [{ accessToken: 'tok', id: 's', account: { id: 'a', label: 'a' }, scopes: [] }];
 			return selectedSessions;
 		}
 		override readonly onDidChangeSessions = authenticationChanges.event;
@@ -388,6 +389,7 @@ function createService(store: Pick<{ add<T extends { dispose(): void }>(t: T): T
 				apiBaseUri: 'https://api.githubcopilot.com/agents',
 				feedApiBaseUri: 'https://api.github.com/cmc_internal/api/agents',
 				identityApiBaseUri: 'https://api.github.com/cmc_internal/api/agents',
+				portsApiBaseUri: 'https://ports.example.test/agents',
 				integrationId: COPILOT_INTEGRATION_ID,
 			}, credentials, transport, options.logService ?? new NullLogService(), controller.token);
 			const rest = new LocalApiRequestProvider('https://api.github.com', transport, credentials, 'rest', controller.token);
@@ -1059,6 +1061,110 @@ suite('CloudSandboxApiService identity credentials', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
 	const accountKey = JSON.stringify(['github', 'a']);
 	const endpoint = 'https://api.github.com/cmc_internal/api/agents/environments/tokens';
+
+	suite('forwarded port authorization', () => {
+		const item = { port: 6080, url: 'https://12345678-1234-1234-1234-123456789abc--6080.test.adcproxy.io/' };
+		const session: AuthenticationSession = { accessToken: 'original', id: 's', account: { id: 'a', label: 'a' }, scopes: ['read:user', 'user:email', 'repo', 'workflow'] };
+		const listedPorts = () => jsonResponse({ ports: [{ ...item, visibility: 'private' }] });
+
+		test('rechecks the exact private forward for the selected environment before resolving its credential', async () => {
+			let listed = [{ ...item, url: item.url.slice(0, -1) }];
+			let silentLookups = 0;
+			const { service } = createService(store, {
+				tasks: [], repositories: new Map(),
+				authenticationSessions: async (_scopes, options) => {
+					if (options?.silent) {
+						silentLookups++;
+					}
+					return [session];
+				},
+				onRequest: url => jsonResponse({ ports: url.pathname.endsWith('/env-1/ports') ? listed.map(port => ({ ...port, visibility: 'private' })) : [] }),
+			});
+			const credential = (id: string) => service.getForwardedPortAccessToken(id, item, CancellationToken.None);
+			const current = await credential('env-1');
+			const wrongEnvironment = await credential('env-2');
+			listed = [{ ...item, url: item.url.replace('12345678-', '87654321-') }];
+			const replaced = await credential('env-1');
+			listed = [];
+			const removed = await credential('env-1');
+			assert.deepStrictEqual({ current, wrongEnvironment, replaced, removed, silentLookups }, { current: 'original', wrongEnvironment: undefined, replaced: undefined, removed: undefined, silentLookups: 1 });
+		});
+
+		test('returns the rotated token after the port list retries with the same grant', async () => {
+			let current = session;
+			const headers: IHeaders[string][] = [];
+			const { service, typedRequests } = createService(store, {
+				tasks: [], repositories: new Map(),
+				authenticationSessions: async () => [current],
+				onRequest: (_url, _token, options) => {
+					headers.push(options.headers?.Authorization);
+					if (headers.length === 1) {
+						current = { ...session, accessToken: 'replacement', scopes: [...session.scopes].reverse() };
+						return jsonResponse({}, 401);
+					}
+					return listedPorts();
+				},
+			});
+			const credential = await service.getForwardedPortAccessToken('env-1', item, CancellationToken.None);
+			assert.deepStrictEqual({ credential, headers, etags: typedRequests.map(request => request.etag) }, {
+				credential: 'replacement', headers: ['Bearer original', 'Bearer replacement'], etags: [false, false],
+			});
+		});
+
+		for (const [change, selected] of [
+			['account', [{ ...session, id: 'other', account: { id: 'b', label: 'b' } }, session]],
+			['session', [{ ...session, id: 'another-session' }, session]],
+			['permissions', [{ ...session, scopes: [...session.scopes, 'gist'] }]],
+			['issuer', [{ ...session, authorizationServer: URI.parse('https://other.example') }]],
+		] as const) {
+			test(`rejects a selected ${change} change during port verification`, async () => {
+				let sessions: readonly AuthenticationSession[] = [session];
+				const { service } = createService(store, {
+					tasks: [], repositories: new Map(),
+					authenticationSessions: async scopes => scopes ? sessions.filter(candidate => candidate.scopes.length === scopes.length) : sessions,
+					onRequest: () => {
+						sessions = selected;
+						return listedPorts();
+					},
+				});
+				await assert.rejects(service.getForwardedPortAccessToken('env-1', item, CancellationToken.None), isCancellationError);
+			});
+		}
+
+		test('reports sign-in required if the selected session disappears during verification', async () => {
+			let sessions: readonly AuthenticationSession[] = [session];
+			const { service } = createService(store, {
+				tasks: [], repositories: new Map(),
+				authenticationSessions: async () => sessions,
+				onRequest: () => {
+					sessions = [];
+					return listedPorts();
+				},
+			});
+			await assert.rejects(service.getForwardedPortAccessToken('env-1', item, CancellationToken.None), CloudSandboxAuthenticationRequiredError);
+		});
+
+		test('cancels without waiting for the post-verification credential lookup', async () => {
+			const controller = store.add(new CancellationTokenSource());
+			const pending = new DeferredPromise<readonly AuthenticationSession[]>();
+			const { service } = createService(store, {
+				tasks: [], repositories: new Map(),
+				authenticationSessions: async (_scopes, options) => {
+					if (options?.silent) {
+						controller.cancel();
+						return pending.p;
+					}
+					return [session];
+				},
+				onRequest: listedPorts,
+			});
+			try {
+				await assert.rejects(service.getForwardedPortAccessToken('env-1', item, controller.token), isCancellationError);
+			} finally {
+				await pending.complete([session]);
+			}
+		});
+	});
 
 	test('exchanges the selected GitHub credential without replacing REST authentication', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
 		const started = Date.now();

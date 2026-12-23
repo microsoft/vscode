@@ -190,12 +190,7 @@ export abstract class AgentHostSessionEnumPicker extends Disposable {
 	 */
 	protected _getListOptions(): IActionListOptions | undefined { return undefined; }
 
-	/**
-	 * `true` while the active session's provider is resolving its config.
-	 * Subclasses gate picker-open paths on this; the desktop chip is
-	 * rendered visually disabled in {@link _updateTrigger}.
-	 */
-	protected _isCurrentlyResolvingConfig(): boolean {
+	protected _isTriggerDisabled(): boolean {
 		const session = this._session.get();
 		const chat = this._chat.get();
 		if (!session || !chat) {
@@ -266,10 +261,9 @@ export abstract class AgentHostSessionEnumPicker extends Disposable {
 		const label = item?.label ?? ctx.currentValue;
 		const icon = this._getTriggerIcon(ctx.currentValue);
 
-		// Reflect the resolving state without changing the chip's visual weight.
-		const isResolving = ctx.provider.isSessionConfigResolving(ctx.sessionId, ctx.chat).get();
-		this._slotElement.classList.toggle('resolving', isResolving);
-		this._triggerElement.setAttribute('aria-disabled', isResolving ? 'true' : 'false');
+		const disabled = this._isTriggerDisabled();
+		this._slotElement.classList.toggle('resolving', disabled);
+		this._triggerElement.ariaDisabled = String(disabled);
 		this._renderTriggerLabel(this._triggerElement, label, icon);
 		this._triggerElement.ariaLabel = this._getTriggerAriaLabel(label);
 		if (this._triggerElement.role === 'group') {
@@ -306,7 +300,7 @@ export abstract class AgentHostSessionEnumPicker extends Disposable {
 			return false;
 		}
 		// Defensive against stale keyboard activation on a disabled chip.
-		if (this._isCurrentlyResolvingConfig()) {
+		if (this._isTriggerDisabled()) {
 			return false;
 		}
 		if (this._pickerPresenter) {

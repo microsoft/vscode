@@ -10,6 +10,7 @@ import { VSBuffer } from '../../../../../../base/common/buffer.js';
 import { Emitter, Event } from '../../../../../../base/common/event.js';
 import { Disposable, ImmortalReference, combinedDisposable, toDisposable, type IReference } from '../../../../../../base/common/lifecycle.js';
 import { IObservable, ISettableObservable, autorun, constObservable, derived, observableValue, transaction } from '../../../../../../base/common/observable.js';
+import { isWeb } from '../../../../../../base/common/platform.js';
 import { basename, dirname, isEqual } from '../../../../../../base/common/resources.js';
 import { ThemeIcon } from '../../../../../../base/common/themables.js';
 import { URI } from '../../../../../../base/common/uri.js';
@@ -59,6 +60,7 @@ import { IUntypedEditorInput, isResourceMultiDiffEditorInput } from '../../../..
 import { EditorInput } from '../../../../../common/editor/editorInput.js';
 import { IEditorService, SIDE_GROUP } from '../../../../../services/editor/common/editorService.js';
 import { ISessionChangesService } from '../../../../../services/sessions/common/sessionChangesService.js';
+import { ISessionPorts, ISessionPortsService, OPEN_SANDBOX_DESKTOP_COMMAND_ID, SESSION_DESKTOP_ENABLED_SETTING, SessionDesktopSupport, SessionPortsState } from '../../../../../services/sessions/common/sessionPorts.js';
 import { IWorkbenchGitHubService } from '../../../../../services/github/common/githubService.js';
 import { WorkingCopyService } from '../../../../../services/workingCopy/common/workingCopyService.js';
 import { workbenchInstantiationService } from '../../../../../test/browser/workbenchTestServices.js';
@@ -784,6 +786,35 @@ suite('AgentHostSessionInputPills', () => {
 		});
 	});
 
+	test('an agent\'s pinned or above-input mode request applies only to the chat that recorded it', async () => {
+		const sessionState = upcastPartial<SessionState>({
+			defaultChat: 'ahp-chat:/main',
+			chats: [
+				upcastPartial<SessionState['chats'][number]>({ resource: 'ahp-chat:/main', title: 'Main' }),
+				upcastPartial<SessionState['chats'][number]>({ resource: 'ahp-chat:/11111111-1111-1111-1111-111111111111', title: 'Nested' }),
+			],
+			_meta: withSessionArtifacts(undefined, [
+				{ id: 'main-plan', chat: 'ahp-chat:/main', label: 'Main Plan', uri: 'file:///repo/main-plan.md', type: SessionArtifactType.File, isArtifact: true, mode: 'aboveInput' },
+				{ id: 'nested-plan', chat: 'ahp-chat:/11111111-1111-1111-1111-111111111111', label: 'Nested Plan', uri: 'file:///repo/nested-plan.md', type: SessionArtifactType.File, isArtifact: true, mode: 'aboveInput' },
+				{ id: 'legacy-notes', label: 'Legacy Notes', uri: 'file:///repo/legacy.md', type: SessionArtifactType.File, isArtifact: true, mode: 'pinned' },
+			]),
+		});
+		const config = () => ({ configurationService: new TestConfigurationService({ [ChatResourcesEnabledSettingId]: true }) });
+		const mainHarness = createActivityPills(sessionState, undefined, undefined, 'local', undefined, undefined, config());
+		mainHarness.instantiationService.stub(ITextModelService, upcastPartial<ITextModelService>({ createModelReference: () => Promise.reject(new Error('unreadable')) }));
+		const nestedHarness = createActivityPills(sessionState, undefined, undefined, 'local', undefined, undefined, { ...config(), sessionResource: URI.parse('agent-host-test:/session#11111111-1111-1111-1111-111111111111') });
+		nestedHarness.instantiationService.stub(ITextModelService, upcastPartial<ITextModelService>({ createModelReference: () => Promise.reject(new Error('unreadable')) }));
+		await timeout(0);
+		const stateOf = (h: ReturnType<typeof createActivityPills>) => ({
+			pills: [...h.persistentContent.querySelectorAll<HTMLElement>('.chat-pill-item')].map(pill => pill.textContent),
+			shown: [...h.persistentContent.querySelectorAll('.chat-embedded-resource-title')].map(title => title.textContent),
+		});
+		assert.deepStrictEqual({ main: stateOf(mainHarness), nested: stateOf(nestedHarness) }, {
+			main: { pills: ['legacy.md', 'main-plan.md', 'nested-plan.md'], shown: ['Main Plan'] },
+			nested: { pills: ['nested-plan.md', '2 Artifacts'], shown: ['Nested Plan'] },
+		});
+	});
+
 	test('a recorded resource of an extension\'s file system can show above the chat input, unchanged', async () => {
 		const appLink = 'app-link:/devbox.cdp.link';
 		const harness = createActivityPills(upcastPartial<SessionState>({
@@ -1255,6 +1286,49 @@ suite('AgentHostSessionInputPills', () => {
 			});
 		});
 	}
+
+	test('Desktop is native-only and leads the input pills for its sandbox without a close or hide action', async () => {
+		const configuration = new TestConfigurationService();
+		const main = 'vendor-chat:/main';
+		const child = 'vendor-chat:/child';
+		const session = upcastPartial<SessionState>({
+			defaultChat: main, chats: [],
+			_meta: withSessionArtifacts(undefined, [{ id: 'notes', type: SessionArtifactType.Resource, label: 'Notes', uri: 'file:///notes', isArtifact: true }]),
+		});
+		const harness = createActivityPills(session, undefined, undefined, 'remote', undefined, undefined, { configurationService: configuration });
+		const support = observableValue<SessionDesktopSupport | undefined>('support', 'loading');
+		const state = observableValue<SessionPortsState>('ports', { kind: 'loaded', ports: [] });
+		const ports = upcastPartial<ISessionPorts>({ id: 'sandbox-a', desktopSupport: support, state });
+		if (!isWeb) {
+			harness.instantiationService.stub(ISessionPortsService, upcastPartial<ISessionPortsService>({
+				getPorts: session => isEqual(session, harness.sessionResource) ? ports : undefined,
+			}));
+		}
+		await configuration.setUserConfiguration(SESSION_DESKTOP_ENABLED_SETTING, true);
+		configuration.onDidChangeConfigurationEmitter.fire(upcastPartial<IConfigurationChangeEvent>({ affectsConfiguration: key => key === SESSION_DESKTOP_ENABLED_SETTING }));
+		const before = harness.labels();
+		if (isWeb) {
+			assert.deepStrictEqual(before, ['1 Artifact']);
+			return;
+		}
+		support.set('preview', undefined);
+		const labels = harness.labels();
+		const button = harness.persistentContent.querySelector<HTMLElement>('[aria-label="Open Sandbox Desktop"]');
+		assert.ok(button);
+		const close = !!button.parentElement?.querySelector('.chat-pill-promoted-action');
+		const hide = harness.menu(button).some(action => action.label.includes('Hide Desktop'));
+		button.click();
+		harness.connection.setState(StateComponents.Session, { ...session, chats: [upcastPartial<ChatSummary>({ resource: child, title: 'Worker', status: SessionStatus.Idle, origin: { kind: ChatOriginKind.Tool, chat: main, toolCallId: 'worker' } })] });
+		harness.showChat(child);
+		const childDesktop = harness.labels()[0];
+		state.set({ kind: 'unavailable' }, undefined);
+		const unavailable = harness.labels().includes('Desktop');
+		state.set({ kind: 'loaded', ports: [] }, undefined);
+		harness.showSession(URI.parse('vendor-chat:/another'));
+		assert.deepStrictEqual({ before, labels, close, hide, commands: harness.commands, childDesktop, unavailable, switched: harness.labels().includes('Desktop') }, {
+			before: ['1 Artifact'], labels: ['Desktop', '1 Artifact'], close: false, hide: false, commands: [{ id: OPEN_SANDBOX_DESKTOP_COMMAND_ID, args: [harness.sessionResource, 'sandbox-a'] }], childDesktop: 'Desktop', unavailable: false, switched: false,
+		});
+	});
 
 	test('shows the chat\'s live canvases, reveals the selected canvas, and closes a canvas from its row', async () => {
 		const harness = createActivityPills(upcastPartial<SessionState>({ defaultChat: 'vendor-chat:/main', chats: [] }));

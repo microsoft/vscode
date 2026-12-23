@@ -822,6 +822,24 @@
             }
         },
         {
+            "key": "chat.modelGateways",
+            "name": "ChatModelGateways",
+            "category": "InteractiveSession",
+            "minimumVersion": "1.152",
+            "localization": {
+                "description": {
+                    "key": "chat.modelGateways.policy",
+                    "value": "Sets the model gateways available for sign-in in VS Code. Supply a JSON array of gateway names, HTTPS base URLs, API formats, authentication options and model lists. The array replaces the user list. An empty array disables gateway sign-in. This policy does not grant access, enable BYOK or restrict other providers. Do not include credentials."
+                }
+            },
+            "type": "array",
+            "default": [],
+            "included": true,
+            "agentHost": {
+                "status": "enforced"
+            }
+        },
+        {
             "key": "chat.plugins.enabled",
             "name": "ChatPluginsEnabled",
             "category": "InteractiveSession",

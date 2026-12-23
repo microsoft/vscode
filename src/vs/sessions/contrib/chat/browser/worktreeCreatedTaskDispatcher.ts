@@ -115,7 +115,8 @@ export class WorktreeCreatedTaskDispatcher extends Disposable implements IWorkbe
 			return;
 		}
 
-		for (const { task } of tasks) {
+		for (const entry of tasks) {
+			const { task } = entry;
 			if (task.runOptions?.runOn !== 'worktreeCreated') {
 				continue;
 			}
@@ -125,7 +126,7 @@ export class WorktreeCreatedTaskDispatcher extends Disposable implements IWorkbe
 			}
 			this._logService.trace(`${LOG_PREFIX} Running worktreeCreated task '${task.label}' for session '${session.sessionId}'`);
 			try {
-				const handle = await this._sessionsTasksService.runTask(task, session);
+				const handle = await this._sessionsTasksService.runTask(entry, session);
 				if (handle) {
 					if (session.isArchived.get()) {
 						handle.dispose();

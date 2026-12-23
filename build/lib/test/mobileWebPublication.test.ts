@@ -305,7 +305,7 @@ test('publisher waits for independently selected stages and only tolerates Mobil
 		process.env.BUILDS_API_URL = 'http://127.0.0.1:' + server.address().port + '/';
 	`);
 	const disabledStages = Object.fromEntries([
-		'WINDOWS', 'WINDOWS_ARM64', 'LINUX_X64', 'LINUX_ARM64', 'LINUX_ARMHF', 'ALPINE', 'MACOS_X64', 'MACOS_ARM64', 'MACOS_UNIVERSAL', 'WEB', 'MOBILE',
+		'WINDOWS', 'WINDOWS_ARM64', 'LINUX_X64', 'LINUX_ARM64', 'ALPINE', 'MACOS_X64', 'MACOS_ARM64', 'MACOS_UNIVERSAL', 'WEB', 'MOBILE',
 	].map(stage => [`VSCODE_BUILD_STAGE_${stage}`, 'False']));
 	const stage = (name: string, result: string): TimelineRecord => ({ type: 'Stage', identifier: name, name: `${name} target`, state: 'completed', result });
 	const publisher = fileURLToPath(new URL('../../azure-pipelines/common/publish.ts', import.meta.url));

@@ -387,6 +387,20 @@ suite('ChatSessionWorkingSet', () => {
 		});
 	});
 
+	test('keeps the remaining selection when Keep removes one of several selected files', () => {
+		const { workingSet, rows, fileAction } = createWorkingSet(['first', 'second', 'third'].map(name =>
+			emptySessionEntryDiff(URI.file(`/before/${name}.ts`), URI.file(`/${name}.ts`))));
+		rows()[0].click();
+		rows()[1].dispatchEvent(new MouseEvent('click', { bubbles: true, shiftKey: true }));
+		const selected = () => workingSet.selectedResources.map(resource => resource.path);
+		const before = selected();
+		const keep = fileAction(rows()[1], 'Keep');
+		keep.focus();
+		keep.click();
+
+		assert.deepStrictEqual({ before, after: selected() }, { before: ['/first.ts', '/second.ts'], after: ['/first.ts'] });
+	});
+
 	test('keeps keyboard focus on a file\'s Undo when its undo is cancelled', async () => {
 		let undoCalls = 0;
 		const { rows, fileAction } = createWorkingSet([

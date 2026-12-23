@@ -43,7 +43,7 @@ import { IExtensionService } from '../../../../services/extensions/common/extens
 import { ChatContextKeys } from '../../common/actions/chatContextKeys.js';
 import { ChatRequestToolReferenceEntry, toToolSetVariableEntry, toToolVariableEntry } from '../../common/attachments/chatVariableEntries.js';
 import { IVariableReference } from '../../common/chatModes.js';
-import { ConfirmedReason, IChatService, IChatToolInvocation, ToolConfirmKind } from '../../common/chatService/chatService.js';
+import { ConfirmedReason, IChatService, IChatToolInvocation, ToolConfirmKind, ToolDeniedReason } from '../../common/chatService/chatService.js';
 import { ChatConfiguration, isAutoApproveLevel, isAutopilotLevel } from '../../common/constants.js';
 import { localChatSessionType } from '../../common/chatSessionsService.js';
 import { ILanguageModelChatMetadata } from '../../common/languageModels.js';
@@ -55,7 +55,7 @@ import { CopilotChatSettingId, CopilotToolId } from '../../common/tools/copilotT
 import { ILanguageModelToolsConfirmationService } from '../../common/tools/languageModelToolsConfirmationService.js';
 import { TerminalToolId } from '../../common/tools/terminalToolIds.js';
 import { CopilotConnectorToolId } from '../../common/tools/copilotConnectorToolIds.js';
-import { CountTokensCallback, createToolSchemaUri, IBeginToolCallOptions, IExternalPreToolUseHookResult, ILanguageModelToolsService, IPreparedToolInvocation, isToolSet, IToolData, IToolImpl, IToolInvocation, IToolInvokedEvent, IToolResult, IToolResultInputOutputDetails, IToolSet, SpecedToolAliases, stringifyPromptTsxPart, ToolAndToolSetEnablementMap, ToolDataSource, ToolInvocationPresentation, toolMatchesModel, ToolSet, ToolSetForModel, VSCodeToolReference } from '../../common/tools/languageModelToolsService.js';
+import { CountTokensCallback, createToolSchemaUri, IBeginToolCallOptions, IExternalPreToolUseHookResult, IExternalReadTarget, ILanguageModelToolsService, IPreparedToolInvocation, isToolSet, IToolData, IToolImpl, IToolInvocation, IToolInvokedEvent, IToolResult, IToolResultInputOutputDetails, IToolSet, SpecedToolAliases, stringifyPromptTsxPart, ToolAndToolSetEnablementMap, ToolDataSource, ToolInvocationPresentation, toolMatchesModel, ToolSet, ToolSetForModel, VSCodeToolReference } from '../../common/tools/languageModelToolsService.js';
 import { IToolResultCompressor } from '../../common/tools/toolResultCompressor.js';
 import { getToolConfirmationAlert } from '../accessibility/chatAccessibilityProvider.js';
 import { IChatWidgetService } from '../chat.js';
@@ -730,6 +730,9 @@ export class LanguageModelToolsService extends Disposable implements ILanguageMo
 					}
 					const userConfirmed = await IChatToolInvocation.awaitConfirmation(toolInvocation, token);
 					await this._logToolApprovalTelemetry(tool, dto, userConfirmed);
+					if (userConfirmed.type === ToolConfirmKind.Denied || userConfirmed.type === ToolConfirmKind.Skipped) {
+						this._handleConfirmationDenied(tool, dto, userConfirmed);
+					}
 					if (userConfirmed.type === ToolConfirmKind.Denied) {
 						throw new CancellationError();
 					}
@@ -766,6 +769,8 @@ export class LanguageModelToolsService extends Disposable implements ILanguageMo
 				if (preparedInvocation?.confirmationMessages?.title && !autoConfirmed) {
 					const result = await this._dialogService.confirm({ message: renderAsPlaintext(preparedInvocation.confirmationMessages.title), detail: renderAsPlaintext(preparedInvocation.confirmationMessages.message!) });
 					if (!result.confirmed) {
+						// The dialog does not observe the token, so the user did not decline a call that was cancelled meanwhile.
+						this._handleConfirmationDenied(tool, dto, token.isCancellationRequested ? { type: ToolConfirmKind.Denied } : { type: ToolConfirmKind.Denied, source: 'user' });
 						throw new CancellationError();
 					}
 				}
@@ -776,6 +781,7 @@ export class LanguageModelToolsService extends Disposable implements ILanguageMo
 				throw new CancellationError();
 			}
 
+			dto.resolvedReadPath = URI.revive(preparedInvocation?.confirmationMessages?.externalReadTarget?.resolved);
 			invocationTimeWatch = StopWatch.create(true);
 			const currentTool = this._tools.get(dto.toolId);
 			if (!currentTool) {
@@ -860,6 +866,14 @@ export class LanguageModelToolsService extends Disposable implements ILanguageMo
 			if (store) {
 				this.cleanupCallDisposables(requestId, store);
 			}
+		}
+	}
+
+	private _handleConfirmationDenied(tool: IToolEntry, dto: IToolInvocation, reason: ToolDeniedReason): void {
+		try {
+			tool.impl?.handleConfirmationDenied?.(dto, reason);
+		} catch (err) {
+			this._logService.error(`[LanguageModelToolsService#invokeTool] Error from tool ${dto.toolId} handling its denied confirmation:\n${toErrorMessage(err, true)}`);
 		}
 	}
 
@@ -1011,7 +1025,7 @@ export class LanguageModelToolsService extends Disposable implements ILanguageMo
 				key: approveCombination.key,
 			};
 		}
-		const autoConfirmed = await this.shouldAutoConfirm(tool.data.id, tool.data.runsInWorkspace, tool.data.source, dto.parameters, sessionResource, dto.chatRequestId, combination, dto.context?.workingDirectory);
+		const autoConfirmed = await this.shouldAutoConfirm(tool.data.id, tool.data.runsInWorkspace, tool.data.source, dto.parameters, sessionResource, dto.chatRequestId, combination, dto.context?.workingDirectory, preparedInvocation?.confirmationMessages?.externalReadTarget);
 		return { autoConfirmed, preparedInvocation };
 	}
 
@@ -1463,7 +1477,7 @@ export class LanguageModelToolsService extends Disposable implements ILanguageMo
 		return true;
 	}
 
-	private async shouldAutoConfirm(toolId: string, runsInWorkspace: boolean | undefined, source: ToolDataSource, parameters: unknown, chatSessionResource: URI | undefined, chatRequestId: string | undefined, combination?: { label: string; key: string }, workingDirectory?: URI): Promise<ConfirmedReason | undefined> {
+	private async shouldAutoConfirm(toolId: string, runsInWorkspace: boolean | undefined, source: ToolDataSource, parameters: unknown, chatSessionResource: URI | undefined, chatRequestId: string | undefined, combination?: { label: string; key: string }, workingDirectory?: URI, externalReadTarget?: IExternalReadTarget): Promise<ConfirmedReason | undefined> {
 		const tool = this._tools.get(toolId);
 		if (!tool) {
 			return undefined;
@@ -1486,12 +1500,12 @@ export class LanguageModelToolsService extends Disposable implements ILanguageMo
 			return undefined;
 		}
 
-		const reason = this._confirmationService.getPreConfirmAction({ toolId, source, parameters, chatSessionResource, workingDirectory, combination });
+		const reason = this._confirmationService.getPreConfirmAction({ toolId, source, parameters, chatSessionResource, workingDirectory, combination, externalReadTarget });
 		if (reason) {
 			return reason;
 		}
 
-		const config = this._configurationService.inspect<boolean | Record<string, boolean>>(ChatConfiguration.GlobalAutoApprove);
+		const config = this._configurationService.inspect<boolean | Record<string, boolean>>(ChatConfiguration.GlobalAutoApprove, { includeFilteredWorkspaceSettings: false });
 
 		// If we know the tool runs at a global level, only consider the global config.
 		// If we know the tool runs at a workspace level, use those specific settings when appropriate.

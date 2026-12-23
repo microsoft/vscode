@@ -18,7 +18,7 @@ import { ISessionSectionOrderService } from '../../../../services/sessions/brows
 import { IRecentSessionWorkspace, ISessionWorkspacesService } from '../../../../services/sessions/common/sessionWorkspaces.js';
 import { ISessionGroupsService } from '../sessionGroupsService.js';
 import { ISessionsListModelService } from '../sessionsListModelService.js';
-import { SessionsList } from '../views/sessionsList.js';
+import { adoptSectionState } from '../views/sessionsListStateStorage.js';
 import { getListedSessionWorkspaceLabel, sessionWorkspaceLabel } from '../views/sessionsListHelpers.js';
 
 /**
@@ -69,7 +69,7 @@ export class SessionWorkspaceRenamePlacementContribution extends Disposable impl
 			// The collapse state first: a group, order or pin change rebuilds a visible list, which can move the state of a former
 			// section that one folder's sessions still list under to that folder's key
 			for (const { formerSectionId, sectionId, keepFormer } of adoptions) {
-				SessionsList.adoptSectionState(this.storageService, formerSectionId, sectionId, keepFormer);
+				adoptSectionState(this.storageService, formerSectionId, sectionId, keepFormer);
 			}
 			for (const workspace of workspaces) {
 				for (const formerRowId of getFormerRowIds(workspace)) {

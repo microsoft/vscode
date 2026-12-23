@@ -219,7 +219,7 @@ type SidePanelToggleEvent = {
 type SidePanelToggleClassification = {
 	owner: 'sandy081';
 	comment: 'Tracks when the user toggles the Agents window side panel (editor area + auxiliary bar) open or closed.';
-	visible: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'Whether the side panel is now visible.' };
+	visible: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'Whether the side panel is now visible.' };
 };
 
 export function logSidePanelToggle(telemetryService: ITelemetryService, visible: boolean): void {

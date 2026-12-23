@@ -616,7 +616,7 @@ suite('CloudAutomationStore', () => {
 	}
 
 	test('idle definitions do not poll and postdispatch history discovery is bounded', async () => {
-		const clock = useFakeTimers();
+		const clock = useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
 		disposables.add(toDisposable(() => clock.restore()));
 		const { provider, api, set } = setup();
 		await set(CHAT_CLOUD_AUTOMATIONS_ENABLED_SETTING, true);
@@ -787,7 +787,7 @@ suite('CloudAutomationStore', () => {
 	});
 
 	test('history poll failures stop automatic retries and manual refresh restores polling', async () => {
-		const clock = useFakeTimers();
+		const clock = useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
 		disposables.add(toDisposable(() => clock.restore()));
 		const { provider, api, set } = setup();
 		api.tasks = [{ id: 'task', state: 'in_progress', created_at: definition.created_at, remote_steerable: true }];
@@ -814,7 +814,7 @@ suite('CloudAutomationStore', () => {
 	});
 
 	test('active history refreshes at 15 seconds and stops on completion and client invalidation', async () => {
-		const clock = useFakeTimers();
+		const clock = useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
 		disposables.add(toDisposable(() => clock.restore()));
 		const { provider, api, set, clientChanged } = setup();
 		api.tasks = [{ id: 'task', state: 'in_progress', created_at: definition.created_at, remote_steerable: true }];
@@ -880,7 +880,7 @@ suite('CloudAutomationStore', () => {
 		}
 
 		test(`uncertain ${error.name} dispatch discovers history without clearing mutation uncertainty`, async () => {
-			const clock = useFakeTimers();
+			const clock = useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
 			disposables.add(toDisposable(() => clock.restore()));
 			const { provider, api, set } = setup();
 			await set(CHAT_CLOUD_AUTOMATIONS_ENABLED_SETTING, true);
@@ -1273,7 +1273,7 @@ suite('CloudAutomationStore', () => {
 	});
 
 	test('local follow-ups restart bounded discovery even when the task is not yet in history', async () => {
-		const clock = useFakeTimers();
+		const clock = useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
 		disposables.add(toDisposable(() => clock.restore()));
 		const { provider, api, set } = setup();
 		api.tasks = [{ id: 'exact', state: 'completed', created_at: definition.created_at, remote_steerable: true }];
@@ -1771,7 +1771,7 @@ suite('CloudAutomationStore', () => {
 	});
 
 	test('hiding shared automations during history loading skips queued requests and active polling', async () => {
-		const clock = useFakeTimers();
+		const clock = useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
 		disposables.add(toDisposable(() => clock.restore()));
 		const { provider, api, set, storageService } = setup();
 		api.definitions = Array.from({ length: 6 }, (_, index) => ({ ...definition, id: `other-${index}`, ownership: 'repository' as const, created_by: { login: 'teammate' } }));

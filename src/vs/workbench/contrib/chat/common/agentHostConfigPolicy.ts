@@ -23,7 +23,7 @@ export function usesHostApprovalPolicy(schema: SessionConfigSchema | undefined):
 
 /** A schema default is not an explicit preference that overrides the host's managed default. */
 export function getAgentHostApprovalDefault(configurationService: IConfigurationService): ChatPermissionLevel | undefined {
-	const inspected = configurationService.inspect<IChatDefaultConfiguration>(ChatConfiguration.DefaultConfiguration);
+	const inspected = configurationService.inspect<IChatDefaultConfiguration>(ChatConfiguration.DefaultConfiguration, { includeFilteredWorkspaceSettings: false });
 	const configured = [inspected.policyValue, inspected.memoryValue, inspected.workspaceFolderValue, inspected.workspaceValue, inspected.userRemoteValue,
 	inspected.userLocalValue, inspected.userValue, inspected.applicationValue].find(value => value?.approvals !== undefined);
 	return getChatPermissionLevelFromDefaultConfiguration(configured?.approvals);
@@ -35,7 +35,7 @@ export function getAgentHostApprovalDefault(configurationService: IConfiguration
  * configured scopes, as it would without policy.
  */
 export function getChatDefaultConfiguration(configurationService: IConfigurationService): IChatDefaultConfiguration | undefined {
-	const inspected = configurationService.inspect<IChatDefaultConfiguration>(ChatConfiguration.DefaultConfiguration);
+	const inspected = configurationService.inspect<IChatDefaultConfiguration>(ChatConfiguration.DefaultConfiguration, { includeFilteredWorkspaceSettings: false });
 	const policy = inspected.policyValue;
 	if (!policy) {
 		return inspected.value;

@@ -93,6 +93,7 @@ export class InteractiveFlowchartController {
 	private _drag: DragState | undefined;
 
 	private _overlaySvg: SVGGElement | undefined;
+	private _dragOverlaySvg: SVGSVGElement | undefined;
 	private _floatingLayer: HTMLDivElement | undefined;
 	private _liveRegion: HTMLDivElement | undefined;
 	private _inlineEditor: HTMLInputElement | undefined;
@@ -221,6 +222,8 @@ export class InteractiveFlowchartController {
 		}
 		this._overlaySvg?.remove();
 		this._overlaySvg = undefined;
+		this._dragOverlaySvg?.remove();
+		this._dragOverlaySvg = undefined;
 		this._floatingLayer?.remove();
 		this._floatingLayer = undefined;
 		this._liveRegion?.remove();
@@ -890,6 +893,8 @@ export class InteractiveFlowchartController {
 
 		// Clear previous overlay graphics and action pill.
 		this._overlaySvg.replaceChildren();
+		this._dragOverlaySvg?.remove();
+		this._dragOverlaySvg = undefined;
 		this._actionPill?.remove();
 		this._actionPill = undefined;
 
@@ -953,46 +958,61 @@ export class InteractiveFlowchartController {
 		}
 
 		// 4. Active drag rubber-band preview + target snap ring.
-		if (this._drag) {
+		// Render the drag line and `+ Node` ghost in a full-viewport overlay `<svg>` so dragging
+		// outside a tightly-cropped Mermaid `<svg>` (e.g. a single-node diagram) is never clipped.
+		if (this._drag && this._floatingLayer) {
 			const { startX, startY, currentX, currentY, targetNodeId } = this._drag;
 			const targetNode = targetNodeId ? this._nodes.get(targetNodeId) : undefined;
-			let endX = currentX;
-			let endY = currentY;
+			let endSvgX = currentX;
+			let endSvgY = currentY;
 			if (targetNode) {
-				endX = targetNode.bbox.x + targetNode.bbox.width / 2;
-				endY = targetNode.bbox.y + targetNode.bbox.height / 2;
+				endSvgX = targetNode.bbox.x + targetNode.bbox.width / 2;
+				endSvgY = targetNode.bbox.y + targetNode.bbox.height / 2;
 				this._appendNodeRing(targetNode.bbox, 'mme-drop-target-ring');
 			}
 
-			const dx = endX - startX;
-			const dy = endY - startY;
-			const c1x = startX + dx * 0.4;
-			const c1y = startY + dy * 0.1;
-			const c2x = startX + dx * 0.6;
-			const c2y = endY - dy * 0.1;
+			const startPt = elementToClientPoint(this._svg, startX, startY);
+			const endPt = elementToClientPoint(this._svg, endSvgX, endSvgY);
+
+			const dragOverlay = document.createElementNS(SVG_NS, 'svg');
+			dragOverlay.setAttribute('class', 'mme-drag-overlay');
+			this._floatingLayer.appendChild(dragOverlay);
+			this._dragOverlaySvg = dragOverlay;
+
+			const dx = endPt.x - startPt.x;
+			const dy = endPt.y - startPt.y;
+			const c1x = startPt.x + dx * 0.4;
+			const c1y = startPt.y + dy * 0.1;
+			const c2x = startPt.x + dx * 0.6;
+			const c2y = endPt.y - dy * 0.1;
 			const preview = document.createElementNS(SVG_NS, 'path');
-			preview.setAttribute('d', `M ${startX} ${startY} C ${c1x} ${c1y}, ${c2x} ${c2y}, ${endX} ${endY}`);
+			preview.setAttribute('d', `M ${startPt.x} ${startPt.y} C ${c1x} ${c1y}, ${c2x} ${c2y}, ${endPt.x} ${endPt.y}`);
 			preview.setAttribute('class', targetNode ? 'mme-drag-line mme-drag-line-snapped' : 'mme-drag-line');
-			this._overlaySvg.appendChild(preview);
+			dragOverlay.appendChild(preview);
 
 			// Hint badge when dragging to empty space to create a new node.
-			if (this._drag.kind === 'connect' && !targetNode && Math.hypot(dx, dy) > 24) {
+			if (this._drag.kind === 'connect' && !targetNode && !this._findNodeAtPoint(currentX, currentY) && Math.hypot(dx, dy) > 24) {
+				const ghostHalfW = 36;
+				const ghostHalfH = 14;
+				const ghostX = Math.max(ghostHalfW + 4, Math.min(Math.max(ghostHalfW + 4, window.innerWidth - ghostHalfW - 4), endPt.x));
+				const ghostY = Math.max(ghostHalfH + 4, Math.min(Math.max(ghostHalfH + 4, window.innerHeight - ghostHalfH - 4), endPt.y));
+
 				const ghost = document.createElementNS(SVG_NS, 'rect');
-				ghost.setAttribute('x', String(endX - 36));
-				ghost.setAttribute('y', String(endY - 14));
-				ghost.setAttribute('width', '72');
-				ghost.setAttribute('height', '28');
+				ghost.setAttribute('x', String(ghostX - ghostHalfW));
+				ghost.setAttribute('y', String(ghostY - ghostHalfH));
+				ghost.setAttribute('width', String(ghostHalfW * 2));
+				ghost.setAttribute('height', String(ghostHalfH * 2));
 				ghost.setAttribute('rx', '5');
 				ghost.setAttribute('class', 'mme-ghost-node');
-				this._overlaySvg.appendChild(ghost);
+				dragOverlay.appendChild(ghost);
 
 				const ghostText = document.createElementNS(SVG_NS, 'text');
-				ghostText.setAttribute('x', String(endX));
-				ghostText.setAttribute('y', String(endY + 4));
+				ghostText.setAttribute('x', String(ghostX));
+				ghostText.setAttribute('y', String(ghostY + 4));
 				ghostText.setAttribute('text-anchor', 'middle');
 				ghostText.setAttribute('class', 'mme-ghost-node-text');
 				ghostText.textContent = '+ Node';
-				this._overlaySvg.appendChild(ghostText);
+				dragOverlay.appendChild(ghostText);
 			}
 		}
 	}
@@ -1197,6 +1217,15 @@ export class InteractiveFlowchartController {
 				inset: 0;
 				pointer-events: none;
 				overflow: visible;
+			}
+			.mme-drag-overlay {
+				position: fixed;
+				inset: 0;
+				width: 100%;
+				height: 100%;
+				pointer-events: none;
+				overflow: visible;
+				z-index: 10;
 			}
 			.mme-inline-input {
 				position: absolute;

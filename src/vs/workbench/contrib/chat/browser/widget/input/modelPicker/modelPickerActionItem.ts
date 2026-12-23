@@ -38,6 +38,7 @@ export interface IModelPickerPresentationOptions {
 }
 
 export interface IModelPickerDelegate {
+	readonly isSessionLoading?: IObservable<boolean>;
 	readonly comparison?: IModelPickerComparison;
 	/** Whether a committed comparison is currently being submitted. */
 	readonly comparisonBusy?: IObservable<boolean>;

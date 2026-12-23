@@ -21,8 +21,8 @@ import { MainThreadCustomEditorsShape } from '../../common/extHost.protocol.js';
 import { ExtHostCustomEditors } from '../../common/extHostCustomEditors.js';
 import { ExtHostDocuments } from '../../common/extHostDocuments.js';
 import { IExtensionStoragePaths } from '../../common/extHostStoragePaths.js';
-import { SymbolKind } from '../../common/extHostTypes.js';
-import { ExtHostWebviews } from '../../common/extHostWebview.js';
+import { CustomTextEditorInitialMode, SymbolKind } from '../../common/extHostTypes.js';
+import { ExtHostWebview, ExtHostWebviews } from '../../common/extHostWebview.js';
 import { ExtHostWebviewPanels } from '../../common/extHostWebviewPanels.js';
 import { SingleProxyRPCProtocol } from './testRPCProtocol.js';
 
@@ -117,6 +117,54 @@ suite('ExtHostCustomEditors document disposal', () => {
 		await open();
 		await editors.$disposeCustomDocument(resource, viewType);
 		assert.strictEqual(disposed, 2);
+	});
+
+	test('forwards initialMode to resolveCustomTextEditor only when customEditorInitialMode proposal is enabled', async () => {
+		const proxy = new class extends mock<MainThreadCustomEditorsShape>() {
+			override $registerTextEditorProvider(): void { }
+			override $unregisterEditorProvider(): void { }
+		};
+		const documents = new class extends mock<ExtHostDocuments>() {
+			override getDocument(): vscode.TextDocument { return new class extends mock<vscode.TextDocument>() { override uri = resource; }; }
+		};
+		const webviews = new class extends mock<ExtHostWebviews>() {
+			override createNewWebview(): ExtHostWebview { return new class extends mock<ExtHostWebview>() { }; }
+			override ensureDefaultContentOptions(): void { }
+		};
+		type Panel = ReturnType<ExtHostWebviewPanels['createNewWebviewPanel']>;
+		const webviewPanels = new class extends mock<ExtHostWebviewPanels>() {
+			override createNewWebviewPanel(): Panel { return new class extends mock<Panel>() { }; }
+		};
+		const textEditors = new ExtHostCustomEditors(SingleProxyRPCProtocol(proxy), documents, undefined, webviews, webviewPanels);
+		const received: Array<vscode.CustomTextEditorOpenContext | undefined> = [];
+
+		store.add(textEditors.registerCustomEditorProvider(
+			{ ...nullExtensionDescription, enabledApiProposals: ['customEditorInitialMode'] },
+			'with-proposal',
+			{ resolveCustomTextEditor: (_doc, _panel, _token, openContext?: vscode.CustomTextEditorOpenContext) => { received.push(openContext); } },
+			{}
+		));
+		store.add(textEditors.registerCustomEditorProvider(
+			nullExtensionDescription,
+			'without-proposal',
+			{ resolveCustomTextEditor: (_doc, _panel, _token, openContext?: vscode.CustomTextEditorOpenContext) => { received.push(openContext); } },
+			{}
+		));
+
+		const editInitData = { title: 'Test', contentOptions: {}, options: {}, active: true, initialMode: 'edit' as const };
+		const readInitData = { title: 'Test', contentOptions: {}, options: {}, active: true, initialMode: 'read' as const };
+		const defaultInitData = { title: 'Test', contentOptions: {}, options: {}, active: true };
+		await textEditors.$resolveCustomEditor(resource, 'h1', 'with-proposal', editInitData, 1, CancellationToken.None);
+		await textEditors.$resolveCustomEditor(resource, 'h2', 'with-proposal', readInitData, 1, CancellationToken.None);
+		await textEditors.$resolveCustomEditor(resource, 'h3', 'with-proposal', defaultInitData, 1, CancellationToken.None);
+		await textEditors.$resolveCustomEditor(resource, 'h4', 'without-proposal', editInitData, 1, CancellationToken.None);
+
+		assert.deepStrictEqual(received, [
+			{ initialMode: CustomTextEditorInitialMode.Edit },
+			{ initialMode: CustomTextEditorInitialMode.Read },
+			undefined,
+			undefined,
+		]);
 	});
 });
 

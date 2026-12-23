@@ -51,7 +51,7 @@ import { TogglePanelAction } from '../../../workbench/browser/parts/panel/panelA
 import { IAgentWorkbenchLayoutService } from '../../browser/workbench.js';
 import { AgentWorkbenchLayout } from '../../../workbench/services/sessions/browser/sessionsHostLayoutService.js';
 import { SESSION_ACTIVITY_BAR_SETTING } from '../../../workbench/contrib/sessions/common/sessionConfig.js';
-import { TOGGLE_SIDE_PANEL_COMMAND_ID } from '../../../workbench/contrib/sessions/common/sessionCommands.js';
+import { OPEN_SESSION_DESKTOP_COMMAND_ID, TOGGLE_SIDE_PANEL_COMMAND_ID } from '../../../workbench/contrib/sessions/common/sessionCommands.js';
 import { sessionActivityBarChatActionContext } from '../../../workbench/contrib/sessions/common/contextkeys.js';
 import { ISessionActivityBarActivityService, SessionActivityBarActivityService } from '../../../workbench/contrib/sessions/common/sessionActivityBarActivityService.js';
 import { IconBadge, NumberBadge } from '../../../workbench/services/activity/common/activity.js';
@@ -217,7 +217,10 @@ suite('Sessions - Session Activity Bar', () => {
 			}
 		});
 
-		const configurationService = new TestConfigurationService({ [SESSION_ACTIVITY_BAR_SETTING]: true, 'workbench.hover.delay': 500 });
+		const configurationService = new TestConfigurationService({
+			[SESSION_ACTIVITY_BAR_SETTING]: true,
+			'workbench.hover.delay': 500,
+		});
 		instantiationService.stub(IConfigurationService, configurationService);
 		const contextKeyService = testStore.add(instantiationService.createInstance(ContextKeyService));
 		instantiationService.stub(IContextKeyService, contextKeyService);
@@ -1450,15 +1453,15 @@ suite('Sessions - Session Activity Bar', () => {
 	test('shows a checked entry as pressed and hides what it shows when it is clicked or activated by keyboard', async () => {
 		const files: ITestEntry = { id: 'test.files', title: 'Files', icon: Codicon.files, group: SessionActivityBarGroup.SidePanel, checked: true };
 		const terminal: ITestEntry = { id: 'test.terminal', title: 'Terminal', icon: Codicon.terminal, group: SessionActivityBarGroup.Panel, checked: true };
-		// The entries' groups determine what they hide, as registered in the menu.
-		for (const entry of [files, terminal]) {
+		const desktop: ITestEntry = { id: OPEN_SESSION_DESKTOP_COMMAND_ID, title: 'Desktop', icon: Codicon.vm, group: SessionActivityBarGroup.Panel, checked: true };
+		for (const entry of [files, terminal, desktop]) {
 			store.add(MenuRegistry.appendMenuItem(Menus.SessionActivityBar, { command: { id: entry.id, title: entry.title }, group: entry.group }));
 		}
-		const { label, ran } = createActivityBar(store, [files, { ...browser, group: SessionActivityBarGroup.SidePanel }, terminal]);
+		const { label, ran } = createActivityBar(store, [files, { ...browser, group: SessionActivityBarGroup.SidePanel }, terminal, desktop]);
 
 		const state = (title: string) => ({ checked: label(title).classList.contains('checked'), pressed: label(title).getAttribute('aria-pressed') });
 		const before = { files: state('Files'), browser: state('Browser'), terminal: state('Terminal') };
-		for (const title of ['Files', 'Browser', 'Terminal']) {
+		for (const title of ['Files', 'Browser', 'Terminal', 'Desktop']) {
 			label(title).click();
 			await timeout(0);
 		}
@@ -1470,7 +1473,7 @@ suite('Sessions - Session Activity Bar', () => {
 
 		assert.deepStrictEqual({ before, ran }, {
 			before: { files: { checked: true, pressed: 'true' }, browser: { checked: false, pressed: null }, terminal: { checked: true, pressed: 'true' } },
-			ran: [TOGGLE_SIDE_PANEL_COMMAND_ID, 'test.browser', TogglePanelAction.ID, TOGGLE_SIDE_PANEL_COMMAND_ID],
+			ran: [TOGGLE_SIDE_PANEL_COMMAND_ID, 'test.browser', TogglePanelAction.ID, TOGGLE_SIDE_PANEL_COMMAND_ID, TOGGLE_SIDE_PANEL_COMMAND_ID],
 		});
 	});
 

@@ -120,6 +120,9 @@ export class PromptTimelineGutterRail extends Disposable implements IPromptTimel
 
 	get domNode(): HTMLElement { return this._domNode; }
 
+	/** The resting handle at the left edge of the transcript. */
+	get handle(): HTMLElement { return this._rest; }
+
 	constructor() {
 		super();
 		this._domNode = $('nav.prompt-timeline-rail.prompt-timeline-rail-gutter');

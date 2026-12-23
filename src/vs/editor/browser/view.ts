@@ -202,6 +202,7 @@ export class View extends ViewEventHandler {
 		// These two dom nodes must be constructed up front, since references are needed in the layout provider (scrolling & co.)
 		this._linesContent = createFastDomNode(document.createElement('div'));
 		this._linesContent.setClassName('lines-content' + ' monaco-editor-background');
+		this._updateCursorShape();
 		this._linesContent.setPosition('absolute');
 
 		this.domNode = createFastDomNode(document.createElement('div'));
@@ -275,7 +276,7 @@ export class View extends ViewEventHandler {
 			this._viewGpuContext = this._renderer.add(this._instantiationService.createInstance(ViewGpuContext, this._context));
 			this._viewLinesGpu = this._renderer.add(this._instantiationService.createInstance(ViewLinesGpu, this._context, this._viewGpuContext));
 		} else if (gpuAcceleration === 'editorView') {
-			this._editorViewGpu = this._instantiationService.createInstance(EditorViewGpu, this._context, this.domNode.domNode);
+			this._editorViewGpu = this._instantiationService.createInstance(EditorViewGpu, this._context, this.domNode.domNode, this._viewLines.getDomNode().domNode);
 			this._renderer.add(this._editorViewGpu.onDidChangeReady(() => {
 				this.domNode.setClassName(this._getEditorClassName());
 				// Render every part: the ones that measure text through the renderer
@@ -635,12 +636,19 @@ export class View extends ViewEventHandler {
 		return this._context.configuration.options.get(EditorOption.editorClassName) + ' ' + getThemeTypeSelector(this._context.theme.type) + focused + editorView;
 	}
 
+	private _updateCursorShape(): void {
+		this._linesContent.toggleClassName('cursor-rounded-style', this._context.configuration.options.get(EditorOption.cursorShape) === 'rounded');
+	}
+
 	// --- begin event handlers
 	public override handleEvents(events: viewEvents.ViewEvent[]): void {
 		super.handleEvents(events);
 		this._scheduleRender();
 	}
 	public override onConfigurationChanged(e: viewEvents.ViewConfigurationChangedEvent): boolean {
+		if (e.hasChanged(EditorOption.cursorShape)) {
+			this._updateCursorShape();
+		}
 		this.domNode.setClassName(this._getEditorClassName());
 		this._updateEditContext();
 		this._applyLayout();

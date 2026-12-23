@@ -20,6 +20,7 @@ import '../../../modernUI/browser/media/editorBorder.css';
 import '../../browser/media/gettingStarted.css';
 import { GettingStartedPage } from '../../browser/gettingStarted.js';
 import { GettingStartedFocusOutline, updateGettingStartedFocusOutlineRadius } from '../../browser/gettingStartedFocusOutline.js';
+import { walkthroughStepsChanged } from '../../browser/gettingStartedService.js';
 
 suite('Getting started focus styles', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
@@ -329,6 +330,48 @@ suite('Getting started focus styles', () => {
 	}
 });
 
+suite('Getting started Agents window banner', () => {
+	const store = ensureNoDisposablesAreLeakedInTestSuite();
+
+	test('the button keeps its full label inside when the editor narrows', () => {
+		const container = append(mainWindow.document.body, $('.monaco-workbench'));
+		store.add(toDisposable(() => container.remove()));
+		container.style.cssText = '--vscode-bodyFontSize: 13px; --vscode-spacing-size40: 4px; --vscode-spacing-size160: 16px; --vscode-spacing-size200: 20px; --vscode-spacing-size120: 12px;';
+		const content = append(append(container, $('.part.editor')), $('.content'));
+		const page = append(content, $('.gettingStartedContainer'));
+		const slide = append(page, $('.gettingStartedSlide.gettingStartedSlideCategories'));
+		const categories = append(slide, $('.gettingStartedCategoriesContainer.agents-window-graphic-shown', { 'data-agents-window-graphic': 'banner' }));
+		const banner = append(categories, $('.getting-started-category.agents-banner'));
+		const button = append(banner, $('button.agents-banner-button.emphasis'));
+		const label = append(button, $('span.category-title'));
+		const range = mainWindow.document.createRange();
+
+		function measure(width: number, text: string) {
+			page.style.width = `${width}px`;
+			page.classList.toggle('width-constrained', width <= 400);
+			label.textContent = text;
+			range.selectNodeContents(label);
+			const bounds = button.getBoundingClientRect();
+			const lines = [...range.getClientRects()];
+			return {
+				wrapped: lines.length > 1,
+				contained: lines.length > 0 && lines.every(line => line.left >= bounds.left && line.right <= bounds.right && line.top >= bounds.top && line.bottom <= bounds.bottom),
+			};
+		}
+
+		const title = 'Open Agents Window';
+		assert.deepStrictEqual([
+			measure(220, title),
+			measure(220, 'Agentenfensterverwaltung'),
+			measure(1000, title),
+		], [
+			{ wrapped: true, contained: true },
+			{ wrapped: true, contained: true },
+			{ wrapped: false, contained: true },
+		]);
+	});
+});
+
 suite('Getting started slide focus', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
 
@@ -397,6 +440,29 @@ suite('Getting started slide focus', () => {
 		}, {
 			hiddenSlideOpacity: '0',
 			focusStayedOnVisibleSlide: true,
+		});
+	});
+});
+
+suite('Getting started walkthrough steps', () => {
+	ensureNoDisposablesAreLeakedInTestSuite();
+
+	test('treats saved step IDs with or without the walkthrough prefix as unchanged, and a different step list as changed', () => {
+		const id = 'publisher.extension#walkthrough';
+		const current = [`${id}#setUp`, `${id}#review`];
+
+		assert.deepStrictEqual({
+			savedWithoutPrefix: walkthroughStepsChanged(id, ['setUp', 'review'], current),
+			savedWithPrefix: walkthroughStepsChanged(id, current, current),
+			stepAdded: walkthroughStepsChanged(id, ['setUp'], current),
+			stepReplaced: walkthroughStepsChanged(id, ['setUp', 'ask'], current),
+			builtIn: walkthroughStepsChanged('Beginner', ['settingsAndSync', 'extensions'], ['settingsAndSync', 'terminal']),
+		}, {
+			savedWithoutPrefix: false,
+			savedWithPrefix: false,
+			stepAdded: true,
+			stepReplaced: true,
+			builtIn: true,
 		});
 	});
 });

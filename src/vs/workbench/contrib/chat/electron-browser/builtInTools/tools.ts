@@ -4,8 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { Disposable } from '../../../../../base/common/lifecycle.js';
-import { dirname } from '../../../../../base/common/resources.js';
-import { URI } from '../../../../../base/common/uri.js';
+import { dirname, extUri } from '../../../../../base/common/resources.js';
 import { IFileDialogService } from '../../../../../platform/dialogs/common/dialogs.js';
 import { IFileService } from '../../../../../platform/files/common/files.js';
 import { IInstantiationService } from '../../../../../platform/instantiation/common/instantiation.js';
@@ -41,19 +40,13 @@ export class NativeBuiltinToolsContribution extends Disposable implements IWorkb
 		// Register external path confirmation contribution for read_file and list_dir
 		// They share the same allowlist so approving a folder for reading files also allows listing that directory
 		const externalPathConfirmation = new ChatExternalPathConfirmationContribution(
-			(ref) => {
-				const params = ref.parameters as { filePath?: string; path?: string };
-				// read_file uses filePath (it's a file), list_dir uses path (it's a directory)
-				if (params?.filePath) {
-					return { path: params.filePath, isDirectory: false };
-				}
-				if (params?.path) {
-					return { path: params.path, isDirectory: true };
-				}
-				return undefined;
-			},
+			undefined,
 			labelService,
-			async (pathUri: URI) => findRepositoryRoot(fileService, dirname(pathUri), await pathService.userHome()),
+			async pathUri => {
+				const root = await findRepositoryRoot(fileService, dirname(pathUri), await pathService.userHome());
+				const resolvedRoot = root && await fileService.realpath(root, { strict: true });
+				return resolvedRoot && extUri.isEqual(root, resolvedRoot) && extUri.isEqualOrParent(pathUri, resolvedRoot) ? resolvedRoot : undefined;
+			},
 			storageService,
 			async () => {
 				const result = await fileDialogService.showOpenDialog({
@@ -61,7 +54,8 @@ export class NativeBuiltinToolsContribution extends Disposable implements IWorkb
 					canSelectFiles: false,
 					canSelectMany: false,
 				});
-				return result?.[0];
+				// Read targets are checked by their resolved location, so store the picked folder the same way.
+				return result?.[0] && await fileService.realpath(result[0], { strict: true }).catch(() => undefined);
 			}
 		);
 		this._register(externalPathConfirmation);

@@ -5,6 +5,7 @@
 
 import { Action, IAction, IActionChangeEvent } from '../../../../base/common/actions.js';
 import { Emitter } from '../../../../base/common/event.js';
+import { getErrorMessage, isCancellationError } from '../../../../base/common/errors.js';
 import { ActionViewItem, IActionViewItemOptions } from '../../../../base/browser/ui/actionbar/actionViewItems.js';
 import { ActionWithDropdownActionViewItem, IActionWithDropdownActionViewItemOptions } from '../../../../base/browser/ui/dropdown/dropdownActionViewItem.js';
 import { IContextMenuProvider } from '../../../../base/browser/contextmenu.js';
@@ -37,19 +38,29 @@ export class InstallPluginAction extends Action {
 	constructor(
 		item: IMarketplacePluginItem,
 		@IPluginInstallService pluginInstallService: IPluginInstallService,
+		@INotificationService notificationService: INotificationService,
 	) {
 		super('agentPlugin.install', localize('install', "Install"), 'extension-action label filled-label prominent install', true,
-			() => pluginInstallService.installPlugin({
-				name: item.name,
-				description: item.description,
-				version: item.version ?? '',
-				source: item.source,
-				sourceDescriptor: item.sourceDescriptor,
-				marketplace: item.marketplace,
-				marketplaceReference: item.marketplaceReference,
-				marketplaceType: item.marketplaceType,
-				readmeUri: item.readmeUri,
-			}));
+			async () => {
+				try {
+					await pluginInstallService.installPlugin({
+						name: item.name,
+						description: item.description,
+						version: item.version ?? '',
+						source: item.source,
+						sourceDescriptor: item.sourceDescriptor,
+						marketplace: item.marketplace,
+						marketplaceReference: item.marketplaceReference,
+						marketplaceType: item.marketplaceType,
+						readmeUri: item.readmeUri,
+					});
+				} catch (error) {
+					// Action bars swallow rejected runs, so report the failure here.
+					if (!isCancellationError(error)) {
+						notificationService.error(localize('pluginInstallFailed', "Unable to install plugin: {0}", getErrorMessage(error)));
+					}
+				}
+			});
 	}
 }
 

@@ -295,11 +295,7 @@ export class ObjectTreeModel<T, TFilterData = void> implements IObjectTreeModel<
 			throw new TreeError(this.user, `Tree element not found: ${element}`);
 		}
 
-		const location = this.model.getNodeLocation(node);
-		const parentLocation = this.model.getParentNodeLocation(location);
-		const parent = this.model.getNode(parentLocation);
-
-		return parent.element;
+		return this.model.getParentNode(node)!.element;
 	}
 
 	private getElementLocation(element: T | null): number[] {

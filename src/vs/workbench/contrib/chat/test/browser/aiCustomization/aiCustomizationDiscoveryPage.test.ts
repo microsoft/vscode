@@ -288,9 +288,10 @@ suite('AICustomizationDiscoveryPage', () => {
 		instantiationService.stub(IAICustomizationWorkspaceService, new class extends mock<IAICustomizationWorkspaceService>() {
 			override async generateCustomization(type: PromptsType): Promise<void> { creationEvents.push(type); }
 		}());
-		const page = store.add(instantiationService.createInstance(AICustomizationDiscoveryPage, container, undefined, {
+		const callbacks: ConstructorParameters<typeof AICustomizationDiscoveryPage>[2] = {
 			selectSection() { creationEvents.push('navigate'); }, async createCustomization(section) { creationEvents.push(section); }, selectSectionWithMarketplace() { }, openInstalled(target) { openedInstalled.push(target); }, openMarketplaceItem(resource) { openedDetails.push(resource); }, marketplaceNavigationChanged() { marketplaceNavigationChanges++; }, closeEditor() { creationEvents.push('close'); }, reviewMigrations() { }, prefillChat() { },
-		}, 'Copilot'));
+		};
+		const page = store.add(instantiationService.createInstance(AICustomizationDiscoveryPage, container, undefined, callbacks, 'Copilot'));
 		page.rebuildCards(new Set(visibleSections));
 		page.layout(new DOM.Dimension(900, 600));
 		function getSourceActions() {
@@ -301,7 +302,7 @@ suite('AICustomizationDiscoveryPage', () => {
 			return sourceMenu.getActions();
 		}
 		return {
-			page, container, configuration, requests, marketplaceChanges, entitlement, sentimentChanged, recoveryActions, notifications, prompts, promptHandles, getSourceActions, listService, creationEvents, opened, openedDetails, openedInstalled, deletions, installs, repairs, cancellations, uninstalls, commands, telemetry,
+			page, container, configuration, instantiationService, callbacks, requests, marketplaceChanges, entitlement, sentimentChanged, recoveryActions, notifications, prompts, promptHandles, getSourceActions, listService, creationEvents, opened, openedDetails, openedInstalled, deletions, installs, repairs, cancellations, uninstalls, commands, telemetry,
 			getMarketplaceNavigationChanges: () => marketplaceNavigationChanges,
 			getHoverContent: (target: HTMLElement) => {
 				const options = hovers.get(target);
@@ -524,6 +525,18 @@ suite('AICustomizationDiscoveryPage', () => {
 		const fixture = createPage();
 		assert.strictEqual(
 			fixture.container.querySelector('.customization-discovery-search .suggest-input-placeholder')?.textContent,
+			'Search MCP servers, plugins, skills and more...',
+		);
+	});
+
+	test('several pages can exist at the same time', () => {
+		// e.g. while the editor moves into a new window, the new pane is created before the old one is disposed
+		const fixture = createPage();
+		const container = DOM.append(mainWindow.document.body, DOM.$('.customization-discovery-test'));
+		store.add(toDisposable(() => container.remove()));
+		const second = store.add(fixture.instantiationService.createInstance(AICustomizationDiscoveryPage, container, undefined, fixture.callbacks, 'Copilot'));
+		assert.strictEqual(
+			second.container.querySelector('.customization-discovery-search .suggest-input-placeholder')?.textContent,
 			'Search MCP servers, plugins, skills and more...',
 		);
 	});

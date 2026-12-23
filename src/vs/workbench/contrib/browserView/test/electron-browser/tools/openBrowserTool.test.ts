@@ -213,11 +213,11 @@ suite('OpenBrowserTool', () => {
 		});
 	});
 
-	test('blocks reserved localhost subdomains before creating or reading browser pages', async () => {
+	test('blocks local address aliases and reserved localhost subdomains before creating or reading browser pages', async () => {
 		const configService = new TestConfigurationService();
 		configService.setUserConfiguration(AgentNetworkDomainSettingId.NetworkFilter, true);
 		configService.setUserConfiguration(AgentNetworkDomainSettingId.AllowedNetworkDomains, []);
-		configService.setUserConfiguration(AgentNetworkDomainSettingId.DeniedNetworkDomains, ['localhost', '127.0.0.1', '[::1]', '::1']);
+		configService.setUserConfiguration(AgentNetworkDomainSettingId.DeniedNetworkDomains, ['localhost', '127.0.0.1']);
 		const networkFilterService = disposables.add(new AgentNetworkFilterService(configService));
 		const openedUrls: (string | undefined)[] = [];
 		const summarizedUrls: string[] = [];
@@ -250,6 +250,12 @@ suite('OpenBrowserTool', () => {
 		);
 		const blockedUrls = [
 			'http://localhost:3000/',
+			'http://0:3000/',
+			'http://127.0.0.2:3000/',
+			'http://127.1.2.3:3000/',
+			'http://[::1]:3000/',
+			'http://[::ffff:127.0.0.1]:3000/',
+			'http://[::]:3000/',
 			'http://attacker.localhost:3000/',
 			'http://a.b.localhost:3000/',
 			'http://127.0.0.1.localhost:3000/',

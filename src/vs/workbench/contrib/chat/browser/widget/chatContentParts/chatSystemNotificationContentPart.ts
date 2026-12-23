@@ -5,40 +5,34 @@
 
 import * as dom from '../../../../../../base/browser/dom.js';
 import { renderAsPlaintext } from '../../../../../../base/browser/markdownRenderer.js';
-import { Button, IButtonStyles } from '../../../../../../base/browser/ui/button/button.js';
 import { Codicon } from '../../../../../../base/common/codicons.js';
 import { IMarkdownString } from '../../../../../../base/common/htmlContent.js';
 import { Disposable } from '../../../../../../base/common/lifecycle.js';
 import { autorun } from '../../../../../../base/common/observable.js';
 import { equals } from '../../../../../../base/common/objects.js';
 import { ThemeIcon } from '../../../../../../base/common/themables.js';
-import { localize } from '../../../../../../nls.js';
 import { IConfigurationService } from '../../../../../../platform/configuration/common/configuration.js';
 import { IHoverService } from '../../../../../../platform/hover/browser/hover.js';
 import { IInstantiationService } from '../../../../../../platform/instantiation/common/instantiation.js';
 import { IMarkdownRenderer } from '../../../../../../platform/markdown/browser/markdownRenderer.js';
 import { IChatSystemNotificationPart } from '../../../common/chatService/chatService.js';
 import { IChatRendererContent } from '../../../common/model/chatViewModel.js';
-import { getCompactCodicon } from '../../chatIcons.js';
 import { getModelProviderLogo } from '../input/modelPicker/modelProviderIcons.js';
 import './media/chatSystemNotificationContentPart.css';
-import { ChatCollapsibleContentPart } from './chatCollapsibleContentPart.js';
 import { IChatContentPart } from './chatContentParts.js';
 import { insertModelProviderLogoBeforeName, observeModelLogosEnabled } from './chatModelProviderLogo.js';
 import { ChatProgressSubPart } from './chatProgressContentPart.js';
 import { renderSubagentChatLinks } from './chatSubagentOpenChat.js';
+import { ChatModelRouterDecisionCard } from './chatModelRouterDecisionCard.js';
+import { renderChatSystemNotificationDisclosure } from './chatSystemNotificationDisclosure.js';
 
-const transparentButtonStyles: IButtonStyles = {
-	buttonBackground: undefined,
-	buttonBorder: undefined,
-	buttonForeground: undefined,
-	buttonHoverBackground: undefined,
-	buttonSecondaryBackground: undefined,
-	buttonSecondaryBorder: undefined,
-	buttonSecondaryForeground: undefined,
-	buttonSecondaryHoverBackground: undefined,
-	buttonSeparator: undefined,
-};
+/** Where a notification is drawn. */
+export interface IChatSystemNotificationRenderContext {
+	/** The session that the notification's links to the chats of subagents open from. */
+	readonly parentSessionResource?: string;
+	/** Whether the commands the notification carries can be run. Those of a restored response can't, as it can come from an imported file. */
+	readonly commandsEnabled?: boolean;
+}
 
 export class ChatSystemNotificationContentPart extends Disposable implements IChatContentPart {
 	readonly domNode: HTMLElement;
@@ -52,7 +46,7 @@ export class ChatSystemNotificationContentPart extends Disposable implements ICh
 	constructor(
 		private readonly notification: IChatSystemNotificationPart,
 		renderer: IMarkdownRenderer,
-		private readonly parentSessionResource: string | undefined = undefined,
+		private readonly context: IChatSystemNotificationRenderContext | undefined = undefined,
 		@IInstantiationService instantiationService: IInstantiationService,
 		@IHoverService private readonly hoverService: IHoverService,
 		@IConfigurationService private readonly configurationService: IConfigurationService,
@@ -60,7 +54,9 @@ export class ChatSystemNotificationContentPart extends Disposable implements ICh
 		super();
 
 		let notificationNode: HTMLElement;
-		if (notification.presentation === 'workspaceTransition') {
+		if (notification.presentation === 'modelRouterDecision' && notification.modelRouterDecision) {
+			notificationNode = this._register(instantiationService.createInstance(ChatModelRouterDecisionCard, notification.modelRouterDecision, renderer, !!context?.commandsEnabled)).domNode;
+		} else if (notification.presentation === 'workspaceTransition') {
 			notificationNode = this._renderWorkspaceTransition(notification);
 		} else if (notification.presentation === 'workflow') {
 			notificationNode = this._renderWorkflow(notification, renderer);
@@ -123,8 +119,8 @@ export class ChatSystemNotificationContentPart extends Disposable implements ICh
 
 	private _renderNotification(notification: IChatSystemNotificationPart, renderer: IMarkdownRenderer, instantiationService: IInstantiationService): HTMLElement {
 		const rendered = this._register(renderer.render(notification.content));
-		if (this.parentSessionResource) {
-			this._register(renderSubagentChatLinks(rendered.element, this.parentSessionResource, instantiationService));
+		if (this.context?.parentSessionResource) {
+			this._register(renderSubagentChatLinks(rendered.element, this.context.parentSessionResource, instantiationService));
 		}
 		if (notification.model) {
 			this._renderModelLogo(notification.model, rendered.element);
@@ -155,37 +151,9 @@ export class ChatSystemNotificationContentPart extends Disposable implements ICh
 			...notification.content,
 			value: detailsValue,
 		};
-		const owner = dom.$('.chat-system-notification-disclosure.collapsed');
-		const header = this._register(new Button(owner, { ...transparentButtonStyles, title: false }));
-		header.element.classList.add('chat-system-notification-disclosure-header');
-		const icon = dom.append(header.element, dom.$('span.chat-system-notification-disclosure-icon'));
-		icon.classList.add(...ThemeIcon.asClassNameArray(getCompactCodicon(notification.icon ?? Codicon.check)));
-		icon.setAttribute('aria-hidden', 'true');
 		const renderedSummary = this._register(renderer.render(summary));
-		renderedSummary.element.classList.add('chat-system-notification-disclosure-summary');
-		header.element.appendChild(renderedSummary.element);
-		const twistie = dom.append(header.element, dom.$('span.chat-collapsible-hover-chevron'));
-		twistie.classList.add(...ThemeIcon.asClassNameArray(Codicon.chevronRightCompact));
-		twistie.setAttribute('aria-hidden', 'true');
-
 		const renderedDetails = this._register(renderer.render(details));
-		renderedDetails.element.classList.add('chat-system-notification-disclosure-body');
-		owner.appendChild(renderedDetails.element);
-		const summaryText = renderAsPlaintext(summary);
-		const apply = (expanded: boolean) => {
-			owner.classList.toggle('collapsed', !expanded);
-			twistie.classList.toggle('expanded', expanded);
-			header.element.ariaExpanded = String(expanded);
-			header.element.ariaLabel = expanded
-				? localize('chat.systemNotification.hideDetails', "Hide details for {0}", summaryText)
-				: localize('chat.systemNotification.showDetails', "Show details for {0}", summaryText);
-		};
-		apply(false);
-		this._register(header.onDidClick(() => {
-			owner.dispatchEvent(new CustomEvent(ChatCollapsibleContentPart.userToggleEvent, { bubbles: true }));
-			apply(owner.classList.contains('collapsed'));
-		}));
-		return owner;
+		return renderChatSystemNotificationDisclosure({ icon: notification.icon ?? Codicon.check, summary: renderedSummary.element, summaryText: renderAsPlaintext(summary), body: renderedDetails.element }, this._store).element;
 	}
 
 	hasSameContent(other: IChatRendererContent): boolean {
@@ -197,6 +165,7 @@ export class ChatSystemNotificationContentPart extends Disposable implements ICh
 			&& other.presentation === this.notification.presentation
 			&& other.workspaceName === this.notification.workspaceName
 			&& other.accessibilityLabel === this.notification.accessibilityLabel
-			&& equals(other.model, this.notification.model);
+			&& equals(other.model, this.notification.model)
+			&& equals(other.modelRouterDecision, this.notification.modelRouterDecision);
 	}
 }

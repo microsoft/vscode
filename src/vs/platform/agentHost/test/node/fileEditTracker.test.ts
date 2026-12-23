@@ -18,7 +18,7 @@ import { URI } from '../../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import { Schemas } from '../../../../base/common/network.js';
 import { FileService } from '../../../files/common/fileService.js';
-import { IFileService } from '../../../files/common/files.js';
+import { FileOperationError, FileOperationResult, IFileService } from '../../../files/common/files.js';
 import { createInMemoryFileService } from '../../../files/test/common/inMemoryFileService.js';
 import { ILogService, NullLogService } from '../../../log/common/log.js';
 import { IInstantiationService } from '../../../instantiation/common/instantiation.js';
@@ -26,6 +26,7 @@ import { InstantiationService } from '../../../instantiation/common/instantiatio
 import { ServiceCollection } from '../../../instantiation/common/serviceCollection.js';
 import { IDiffComputeService } from '../../common/diffComputeService.js';
 import { createFileEditContentDigest, getFileEditAttributionMarker, IAgentEditAttribution, IAgentEditAttributionService, NullAgentEditAttributionService } from '../../common/fileEditAttribution.js';
+import { normalizeFileEdit } from '../../common/fileEditDiff.js';
 import { parseSessionDbUri } from '../../common/sessionDbUri.js';
 import { ISessionDataService } from '../../common/sessionDataService.js';
 import { buildChatUri, ToolResultContentType } from '../../common/state/sessionState.js';
@@ -683,6 +684,97 @@ suite('FileEditTracker', () => {
 			removedLines: 0,
 		});
 	});
+
+	test('reports a created file without a before state, and an edited empty file with one', async () => {
+		const cases = {
+			created: { before: undefined, after: 'created' },
+			createdEmpty: { before: undefined, after: '' },
+			existingEmpty: { before: '', after: 'filled' },
+			neverWritten: { before: undefined, after: undefined },
+		};
+		const actual: Record<string, object> = {};
+		for (const [name, { before, after }] of Object.entries(cases)) {
+			const path = `/workspace/${name}.txt`;
+			if (before !== undefined) {
+				await fileService.writeFile(URI.file(path), VSBuffer.fromString(before));
+			}
+			await tracker.trackEditStart(path);
+			if (after !== undefined) {
+				await fileService.writeFile(URI.file(path), VSBuffer.fromString(after));
+			}
+			await tracker.completeEdit(path);
+			const fileEdit = await tracker.takeCompletedEdit('turn-1', name, path, '', undefined, undefined, false);
+			// The edit as a client receives it.
+			const live = normalizeFileEdit(JSON.parse(JSON.stringify(fileEdit)));
+			const persisted = (await db.getAllFileEdits()).find(record => record.toolCallId === name);
+			actual[name] = { live: live?.kind, hasBefore: live?.beforeContentUri !== undefined, persisted: persisted?.kind };
+		}
+
+		assert.deepStrictEqual(actual, {
+			created: { live: 'create', hasBefore: false, persisted: 'create' },
+			createdEmpty: { live: 'create', hasBefore: false, persisted: 'create' },
+			existingEmpty: { live: 'edit', hasBefore: true, persisted: 'edit' },
+			neverWritten: { live: 'edit', hasBefore: true, persisted: 'edit' },
+		});
+	});
+
+	for (const unreadable of ['before', 'after'] as const) {
+		test(`does not report the edit of an existing file that could not be read ${unreadable} the edit`, async () => {
+			const resource = URI.file('/workspace/unreadable.txt');
+			await fileService.writeFile(resource, VSBuffer.fromString('existing'));
+			const read = stub(fileService, 'readFile').callThrough();
+			read.onCall(unreadable === 'before' ? 0 : 1).rejects(new FileOperationError('denied', FileOperationResult.FILE_PERMISSION_DENIED));
+			try {
+				await tracker.trackEditStart(resource.fsPath);
+				const editingWhileRunning = fileEditCoordinator.isEditing(resource);
+				await fileService.writeFile(resource, VSBuffer.fromString(''));
+				await tracker.completeEdit(resource.fsPath);
+				const editingOnceCompleted = fileEditCoordinator.isEditing(resource);
+				const fileEdit = await tracker.takeCompletedEdit('turn-1', 'unreadable', resource.fsPath, '', undefined, undefined, false);
+
+				assert.deepStrictEqual({ editingWhileRunning, editingOnceCompleted, fileEdit, persisted: await db.getAllFileEdits() }, {
+					editingWhileRunning: true, editingOnceCompleted: false, fileEdit: undefined, persisted: [],
+				});
+			} finally {
+				read.restore();
+			}
+		});
+	}
+
+	for (const [unreadable, expected] of [['first', ['second: existing -> second']], ['second', ['first: existing -> first', 'second: first -> second']]] as const) {
+		test(`records the edits of a batch whose starting content is known when the file could not be read before the ${unreadable} one`, async () => {
+			const resource = URI.file('/workspace/batch-unreadable.txt');
+			await fileService.writeFile(resource, VSBuffer.fromString('existing'));
+			const read = stub(fileService, 'readFile').callThrough();
+			read.onCall(unreadable === 'first' ? 0 : 1).rejects(new FileOperationError('denied', FileOperationResult.FILE_PERMISSION_DENIED));
+			try {
+				await tracker.trackEditStart(resource.fsPath, undefined, 'first');
+				await tracker.trackEditStart(resource.fsPath, undefined, 'second');
+				for (const edit of ['first', 'second']) {
+					await fileService.writeFile(resource, VSBuffer.fromString(edit));
+					await tracker.completeEdit(resource.fsPath, edit);
+				}
+				const editingBeforeTaken = fileEditCoordinator.isEditing(resource);
+				const reported: string[] = [];
+				for (const edit of ['first', 'second']) {
+					if (await tracker.takeCompletedEdit('turn-1', edit, resource.fsPath, '', edit, undefined, false)) {
+						reported.push(edit);
+					}
+				}
+				const persisted: string[] = [];
+				for (const record of await db.getAllFileEdits()) {
+					const content = await db.readFileEditContent(record.toolCallId, record.filePath);
+					persisted.push(`${record.toolCallId}: ${VSBuffer.wrap(content!.beforeContent!)} -> ${VSBuffer.wrap(content!.afterContent!)}`);
+				}
+
+				assert.deepStrictEqual({ editingBeforeTaken, reported, persisted, editing: fileEditCoordinator.isEditing(resource) }, {
+					editingBeforeTaken: true, reported: expected.map(edit => edit.split(':')[0]), persisted: expected, editing: false,
+				});
+			} finally {
+				read.restore();
+			}
+		});
+	}
 
 	test('before and after content can be read from database', async () => {
 		await fileService.writeFile(URI.file('/workspace/file.ts'), VSBuffer.fromString('original'));

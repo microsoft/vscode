@@ -33,7 +33,7 @@ import { ICommandService } from '../../../../../platform/commands/common/command
 import { ConfigurationTarget, IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { ContextKeyService } from '../../../../../platform/contextkey/browser/contextKeyService.js';
-import { IContextKeyService } from '../../../../../platform/contextkey/common/contextkey.js';
+import { IContextKeyService, RawContextKey } from '../../../../../platform/contextkey/common/contextkey.js';
 import { ContextMenuMenuDelegate } from '../../../../../platform/contextview/browser/contextMenuService.js';
 import { IContextMenuMenuDelegate, IContextMenuService } from '../../../../../platform/contextview/browser/contextView.js';
 import { createDecorator } from '../../../../../platform/instantiation/common/instantiation.js';
@@ -65,13 +65,15 @@ import { IMcpService } from '../../../../../workbench/contrib/mcp/common/mcpType
 import { IChatEntitlementService, IChatSentiment } from '../../../../../workbench/services/chat/common/chatEntitlementService.js';
 import { IChatModel } from '../../../../../workbench/contrib/chat/common/model/chatModel.js';
 import { IVoicePlaybackService } from '../../../../../workbench/contrib/chat/common/voicePlaybackService.js';
+import { IChatSessionAttentionService } from '../../../../../workbench/contrib/chat/common/sessionObserver/chatSessionObserver.js';
 import { IWorkbenchAssignmentService } from '../../../../../workbench/services/assignment/common/assignmentService.js';
+import { IEditorGroupsService } from '../../../../../workbench/services/editor/common/editorGroupsService.js';
 import { IEditorService } from '../../../../../workbench/services/editor/common/editorService.js';
 import { ComponentFixtureContext, ComponentFixtureOptions, createEditorServices, defineComponentFixture, registerWorkbenchServices } from '../../../../../workbench/test/browser/componentFixtures/fixtureUtils.js';
 import { TestProductService } from '../../../../../workbench/test/common/workbenchTestServices.js';
-import { TestQuickInputService } from '../../../../../workbench/test/browser/workbenchTestServices.js';
+import { TestEditorGroupsService, TestQuickInputService } from '../../../../../workbench/test/browser/workbenchTestServices.js';
 import { Menus } from '../../../../../workbench/contrib/sessions/browser/menus.js';
-import { IsPhoneLayoutContext, SessionsListRearrangeContext, SessionWorkspacesEnabledContext } from '../../../../../workbench/contrib/sessions/common/contextkeys.js';
+import { IsPhoneLayoutContext, SessionWorkspacesEnabledContext } from '../../../../../workbench/contrib/sessions/common/contextkeys.js';
 import { IAgentHostFilterService } from '../../../../../workbench/contrib/sessions/common/agentHostFilter.js';
 import { ISessionsListPresentation } from '../../../../../workbench/contrib/sessions/browser/sessionsListPresentation.js';
 import { DefaultSessionsListPresentation } from '../../../../../workbench/contrib/sessions/browser/defaultSessionsListPresentation.js';
@@ -195,6 +197,8 @@ export interface ISessionsListFixtureView {
 	/** Defaults to whether any session is archived. */
 	readonly showArchived?: boolean;
 	readonly reducedMotion?: boolean;
+	/** Lets the list show nested session status, as in the Agents window; the setting still turns it on. */
+	readonly nestedStatus?: boolean;
 }
 
 /** Pointer and keyboard state, applied after the list renders. */
@@ -420,6 +424,12 @@ export class FixtureContextMenuService extends Disposable implements IContextMen
 const REGISTERED_ARCHIVE_WORDING = ChatSessionArchiveActionWording.Archive;
 
 /**
+ * Whether the Sessions header shows its New menu, which the Agents window shows where the sidebar shows no New Session row
+ * above the header.
+ */
+const FixtureHeaderNewContext = new RawContextKey<boolean>('sessionsListFixtureHeaderNew', false);
+
+/**
  * Production menus, plus the header's New Session action, which the fixture
  * bundle does not register. Archive actions show in this fixture's wording.
  */
@@ -461,7 +471,7 @@ class SessionsListFixtureMenuService extends MenuService {
 			return {
 				onDidChange: menu.onDidChange,
 				getActions: actionOptions => {
-					const actions: SubmenuItemAction[] = SessionsListRearrangeContext.getValue(contextKeyService) ? [] : [newMenu];
+					const actions: SubmenuItemAction[] = FixtureHeaderNewContext.getValue(contextKeyService) ? [newMenu] : [];
 					for (const [, entries] of menu.getActions(actionOptions)) {
 						for (const entry of entries) {
 							if (entry instanceof SubmenuItemAction && entry.item.submenu === Menus.SessionsViewGrouping) {
@@ -783,6 +793,7 @@ async function createSessionsListFixtureServices(context: ComponentFixtureContex
 					}
 				}());
 			}
+			reg.defineInstance(IEditorGroupsService, new TestEditorGroupsService());
 			reg.defineInstance(IEditorService, new class extends mock<IEditorService>() {
 				override readonly onDidActiveEditorChange = Event.None;
 				override readonly activeEditor = undefined;
@@ -816,6 +827,7 @@ async function createSessionsListFixtureServices(context: ComponentFixtureContex
 				override getProviders() { return this.providers; }
 				override getProvider<T extends ISessionsProvider>(providerId: string): T | undefined { return this.providers.find(provider => provider.id === providerId) as T | undefined; }
 			}());
+			reg.defineInstance(IChatSessionAttentionService, new class extends mock<IChatSessionAttentionService>() { override readonly onDidChangeAttention = Event.None; override getAttention() { return undefined; } }());
 			reg.defineInstance(IVoicePlaybackService, new class extends mock<IVoicePlaybackService>() {
 				override readonly pendingResponseVersion: IObservable<number> = constObservable(0);
 				override hasPendingResponse() { return false; }
@@ -875,6 +887,7 @@ async function createSessionsListFixtureServices(context: ComponentFixtureContex
 	instantiationService.stub(IContextMenuService, disposableStore.add(instantiationService.createInstance(FixtureContextMenuService, container, target => context.focus(target))));
 	instantiationService.stubInstance(BlockedSessions, new class extends mock<BlockedSessions>() {
 		override readonly blockedSessionsWithReasons = constObservable(failingCISessions.map(session => ({ session, reason: BlockedSessionReason.FailingCI, occurrenceId: 'failingCI:fixture' })));
+		override readonly failingCIIncludingWorking = constObservable(new Map(failingCISessions.map(session => [session, new Set([session.mainChat.get().resource])])));
 		override dispose = Disposable.None.dispose;
 	}());
 
@@ -898,7 +911,7 @@ async function createSessionsListFixtureServices(context: ComponentFixtureContex
 	if (view.separateGroupsAndWorkspaces !== undefined) {
 		SessionsViewSeparateGroupsAndWorkspacesContext.bindTo(contextKeyService).set(view.separateGroupsAndWorkspaces);
 	}
-	SessionsListRearrangeContext.bindTo(contextKeyService).set(header?.navigationShortcuts ?? false);
+	FixtureHeaderNewContext.bindTo(contextKeyService).set(!header?.navigationShortcuts);
 	// Phone layout drives both the visual CSS class and the tree delegate's row heights.
 	if (view.phone) {
 		IsPhoneLayoutContext.bindTo(contextKeyService).set(true);
@@ -998,6 +1011,7 @@ export async function renderSessionsListFixture(context: ComponentFixtureContext
 		grouping: () => view.grouping ?? SessionsGrouping.Workspace,
 		sorting: () => view.sorting ?? SessionsSorting.Created,
 		compact: () => view.compact ?? false,
+		enableNestedStatus: view.nestedStatus,
 		separateGroupsAndWorkspaces: () => view.separateGroupsAndWorkspaces ?? false,
 		scheduledSessionResources: constObservable(new Set(state.sessions
 			.filter(spec => spec.hasScheduledMessages)
@@ -1120,7 +1134,7 @@ async function renderHeaderState(container: HTMLElement, instantiationService: T
 	}
 	const newSessionButton = container.querySelector('.agent-sessions-header-row .action-item.new-split-button, .agent-sessions-header-row.inbox-layout .action-label.codicon-add');
 	if (header.navigationShortcuts && newSessionButton) {
-		throw new Error('Expected the experimental navigation to replace the Sessions header New Session action.');
+		throw new Error('Expected the New Session navigation row to replace the Sessions header New Session action.');
 	}
 	if (!header.navigationShortcuts && !newSessionButton) {
 		throw new Error('Expected the production New Session action in the Sessions header.');
@@ -1415,7 +1429,7 @@ export async function renderSessionsViewFixture(context: ComponentFixtureContext
 		id: SessionsViewId,
 		title: 'Sessions',
 		headerInTitle: true,
-		showCustomizations: false,
+		showNavigation: false,
 		minimumBodySize: 0,
 		maximumBodySize: Number.POSITIVE_INFINITY,
 		scoped: scopeWorkspaces && constObservable(true),

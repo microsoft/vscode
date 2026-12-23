@@ -314,6 +314,7 @@ configurationRegistry.registerConfiguration({
 		},
 		'workbench.startupEditor': {
 			'scope': ConfigurationScope.RESOURCE,
+			'restricted': true,
 			'type': 'string',
 			'enum': ['none', 'welcomePage', 'readme', 'newUntitledFile', 'welcomePageInEmptyWorkbench', 'terminal'],
 			'enumDescriptions': [

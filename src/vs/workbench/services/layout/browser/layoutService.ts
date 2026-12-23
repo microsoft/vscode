@@ -34,6 +34,7 @@ export const enum Parts {
 
 export const enum ZenModeSettings {
 	SHOW_TABS = 'zenMode.showTabs',
+	HIDE_BREADCRUMBS = 'zenMode.hideBreadcrumbs',
 	HIDE_LINENUMBERS = 'zenMode.hideLineNumbers',
 	HIDE_STATUSBAR = 'zenMode.hideStatusBar',
 	HIDE_ACTIVITYBAR = 'zenMode.hideActivityBar',

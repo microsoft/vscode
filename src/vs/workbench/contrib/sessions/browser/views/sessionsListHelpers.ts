@@ -3,7 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { SessionsGrouping, SessionsSorting, ISessionSection, ISessionSectionWorkspace, ISessionRepository, ISessionShowMore, SessionListItem } from './sessionsListCommon.js';
+import { SessionsGrouping, SessionsSorting, ISessionSection, ISessionSectionWorkspace, ISessionRepository, ISessionShowMore, SessionListItem, isSessionGroupItem, isSessionSection } from './sessionsListCommon.js';
 import { IDelayedHoverOptions } from '../../../../../base/browser/ui/hover/hover.js';
 import { IDisposable } from '../../../../../base/common/lifecycle.js';
 import { IObservable, IReader } from '../../../../../base/common/observable.js';
@@ -25,6 +25,9 @@ import { InboxNotificationPriority } from '../../common/sessionAttentionService.
 import { InboxPriorityOrder } from '../../common/sessionConfig.js';
 import { getSessionWorkspaceFileName, IRecentSessionWorkspace } from '../../../../services/sessions/common/sessionWorkspaces.js';
 import { getSessionInboxPriority, getSessionInboxSection, SessionInboxSection, sessionInboxSections } from '../../common/sessionInbox.js';
+import { ISessionGroupsService } from '../sessionGroupsService.js';
+import { IColorTheme } from '../../../../../platform/theme/common/themeService.js';
+import { getSessionWorkspaceCssColor } from '../../../../services/sessions/common/sessionWorkspaceAppearance.js';
 
 export const NEW_SESSION_SECTION_ID = 'newSession';
 export const AUTOMATIONS_SECTION_ID = 'automations';
@@ -116,7 +119,7 @@ export function getChatStatusCategory(chat: IChat, reader: IReader | undefined, 
 
 export function getSessionOwnStatusCategory(session: ISession, reader: IReader | undefined, failingCI: ReadonlySet<string> | undefined): NestedStatusCategory {
 	const category = getChatStatusCategory(session.mainChat.read(reader), reader);
-	return category !== NestedStatusCategory.NeedsInput && category !== NestedStatusCategory.Failed && category !== NestedStatusCategory.Working && failingCI?.has(session.sessionId)
+	return category > NestedStatusCategory.PullRequestAttention && failingCI?.has(session.sessionId)
 		? NestedStatusCategory.PullRequestAttention
 		: category;
 }
@@ -149,11 +152,13 @@ export function getNestedStatusSummary(chats: readonly IChat[], reader: IReader 
 	return { total: chats.length, counts, ranked, unacknowledged, top: unacknowledged[0] };
 }
 
-export function getNestedStatusLabel(category: NestedStatusCategory, count: number): string {
+export function getNestedStatusLabel(category: NestedStatusCategory, count: number, unit: 'chat' | 'session' = 'chat'): string {
 	switch (category) {
-		case NestedStatusCategory.NeedsInput: return localize('nestedStatusNeedsInput', "{0} input needed", count);
+		case NestedStatusCategory.NeedsInput: return unit === 'session'
+			? localize('nestedStatusSessionsNeedInput', "{0} sessions need input", count)
+			: localize({ key: 'nestedStatusNeedsInput', comment: ['{0} is the number of chats with the status "Needs input". This is a compact status label, not a sentence.'] }, "{0} needs input", count);
 		case NestedStatusCategory.Failed: return localize('nestedStatusFailed', "{0} failed", count);
-		case NestedStatusCategory.PullRequestAttention: return localize('nestedStatusPullRequestAttention', "{0} PR needs attention", count);
+		case NestedStatusCategory.PullRequestAttention: return localize('nestedStatusPullRequestAttention', "{0} PRs need attention", count);
 		case NestedStatusCategory.Unread: return localize('nestedStatusUnread', "{0} ready to review", count);
 		case NestedStatusCategory.Working: return localize('nestedStatusWorking', "{0} working", count);
 		case NestedStatusCategory.Idle: return localize('nestedStatusIdle', "{0} idle", count);
@@ -227,6 +232,19 @@ export const ENVIRONMENT_SECTION_PREFIX = 'environment:';
 /** Whether a section lists one workspace, repository, or environment and can be reordered among custom groups. */
 export function isSessionGroupingSection(sectionId: string): boolean {
 	return sectionId.startsWith('workspace:') || sectionId.startsWith(REPOSITORY_SECTION_PREFIX) || sectionId.startsWith(ENVIRONMENT_SECTION_PREFIX);
+}
+
+/** A header's stored color for its child guides, leaving unreadable custom colors to the theme. */
+export function getSessionListHeaderGuideColor(element: SessionListItem, groupsService: ISessionGroupsService, theme: IColorTheme): string | undefined {
+	let color: string | undefined;
+	if (isSessionGroupItem(element) && element.comparison === undefined) {
+		color = element.group.color;
+	} else if (isSessionSection(element)) {
+		color = element.workspace
+			? element.workspace.color
+			: element.id.startsWith('workspace:') || element.id.startsWith(ENVIRONMENT_SECTION_PREFIX) ? groupsService.getSectionAppearance(element.id)?.color : undefined;
+	}
+	return getSessionWorkspaceCssColor(color, theme, undefined, 'none');
 }
 
 /** The {@link SessionSectionTypeContext} value of a section: its grouping kind, or its id for the fixed sections. */
@@ -419,9 +437,7 @@ export function getComparisonGroupSummary(comparison: ISessionComparison, sessio
 	const working = statuses.filter(status => status === SessionStatus.InProgress).length;
 	const finished = statuses.filter(status => status === SessionStatus.Completed || status === SessionStatus.Error).length;
 	if (needsInput > 0) {
-		return needsInput === 1
-			? localize('comparisonGroup.oneAttemptNeedsInput', "Comparison · 1 attempt needs attention")
-			: localize('comparisonGroup.attemptsNeedInput', "Comparison · {0} attempts need attention", needsInput);
+		return localize('comparisonGroup.attemptsNeedInput', "Comparison · {0} attempts need input", needsInput);
 	}
 	if (working > 0) {
 		return working === 1
@@ -435,7 +451,7 @@ export function getComparisonGroupSummary(comparison: ISessionComparison, sessio
 		const session = sessions.find(session => isEqual(session.resource, judge.sessionResource));
 		const judgeStatus = judge.chatResource ? getSessionComparisonChat(judge, session, reader)?.status.read(reader) : session?.status.read(reader);
 		if (judgeStatus === SessionStatus.NeedsInput) {
-			return localize('comparisonGroup.judgeNeedsInput', "Comparison · Judge needs attention");
+			return localize('comparisonGroup.judgeNeedsInput', "Comparison · Judge needs input");
 		}
 		if (judgeStatus === SessionStatus.Untitled || judgeStatus === SessionStatus.InProgress) {
 			return localize('comparisonGroup.reviewing', "Comparison · Reviewing attempts");
@@ -978,12 +994,6 @@ function getWorkspaceRowId(uri: URI, workspaces: ISessionListWorkspaces): string
 	return `workspace:${workspaces.getKey(workspaces.getWorkspace(uri)?.uri ?? uri)}`;
 }
 
-/** The id of the workspace row of {@link groupByWorkspaces} that a session lists under. */
-function getSessionWorkspaceRowId(session: ISession, workspaces: ISessionListWorkspaces): string {
-	const uri = getSessionWorkspaceUri(session);
-	return uri ? getWorkspaceRowId(uri, workspaces) : `workspace:${localize('unknown', "Unknown")}`;
-}
-
 /** Whether a persisted collapse state id belongs to a grouping-specific section. */
 export function isGroupingSpecificCollapseStateId(id: string): boolean {
 	return id.startsWith('workspace:') || id.startsWith(ENVIRONMENT_SECTION_PREFIX) || id === 'recent' || id === 'older';
@@ -1018,7 +1028,9 @@ export function getRepositorySectionId(repository: ISessionRepository): string {
  */
 export function getSessionGroupingSectionId(session: ISession, grouping: SessionsGrouping, workspaces?: ISessionListWorkspaces, labelWorkspaces?: Pick<ISessionListWorkspaces, 'getWorkspace'>): string {
 	if (grouping === SessionsGrouping.Workspace && workspaces) {
-		return getSessionWorkspaceRowId(session, workspaces);
+		// The row of groupByWorkspaces that the session lists under
+		const uri = getSessionWorkspaceUri(session);
+		return uri ? getWorkspaceRowId(uri, workspaces) : `workspace:${localize('unknown', "Unknown")}`;
 	}
 	if (grouping === SessionsGrouping.Environment) {
 		return `${ENVIRONMENT_SECTION_PREFIX}${session.environment}`;

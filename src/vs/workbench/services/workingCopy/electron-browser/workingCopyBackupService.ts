@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { localize } from '../../../../nls.js';
-import { WorkingCopyBackupService } from '../common/workingCopyBackupService.js';
+import { WorkingCopyBackupsModel, WorkingCopyBackupService } from '../common/workingCopyBackupService.js';
 import { URI } from '../../../../base/common/uri.js';
 import { InstantiationType, registerSingleton } from '../../../../platform/instantiation/common/extensions.js';
 import { IWorkingCopyBackupService } from '../common/workingCopyBackup.js';
@@ -17,13 +17,24 @@ import { NativeWorkingCopyBackupTracker } from './workingCopyBackupTracker.js';
 
 export class NativeWorkingCopyBackupService extends WorkingCopyBackupService {
 
+	static preload(environmentService: INativeWorkbenchEnvironmentService, fileService: IFileService): void {
+		const backupRoot = NativeWorkingCopyBackupService.getBackupRoot(environmentService);
+		if (backupRoot) {
+			WorkingCopyBackupsModel.preload(backupRoot, fileService);
+		}
+	}
+
+	private static getBackupRoot(environmentService: INativeWorkbenchEnvironmentService): URI | undefined {
+		return environmentService.backupPath ? URI.file(environmentService.backupPath).with({ scheme: environmentService.userRoamingDataHome.scheme }) : undefined;
+	}
+
 	constructor(
 		@INativeWorkbenchEnvironmentService environmentService: INativeWorkbenchEnvironmentService,
 		@IFileService fileService: IFileService,
 		@ILogService logService: ILogService,
 		@ILifecycleService private readonly lifecycleService: ILifecycleService
 	) {
-		super(environmentService.backupPath ? URI.file(environmentService.backupPath).with({ scheme: environmentService.userRoamingDataHome.scheme }) : undefined, fileService, logService);
+		super(NativeWorkingCopyBackupService.getBackupRoot(environmentService), fileService, logService);
 
 		this.registerListeners();
 	}

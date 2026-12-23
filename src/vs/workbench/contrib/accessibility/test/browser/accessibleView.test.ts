@@ -15,6 +15,7 @@ import { AccesibleViewContentProvider, AccessibleContentProvider, AccessibleView
 import { EditorOption } from '../../../../../editor/common/config/editorOptions.js';
 import { shouldSynchronizeModel } from '../../../../../editor/common/model.js';
 import { IModelService } from '../../../../../editor/common/services/model.js';
+import { CommonFindController, StartFindAction } from '../../../../../editor/contrib/find/browser/findController.js';
 import { IMenu, IMenuService } from '../../../../../platform/actions/common/actions.js';
 import { ICommandService } from '../../../../../platform/commands/common/commands.js';
 import { NullCommandService } from '../../../../../platform/commands/test/common/nullCommandService.js';
@@ -25,6 +26,41 @@ import { AccessibleView } from '../../browser/accessibleView.js';
 
 suite('AccessibleView', () => {
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
+
+	test('issue #354218: the Find widget leaves the first-line match fully visible', async () => {
+		const instantiationService = workbenchInstantiationService({}, disposables);
+		instantiationService.stub(IUserInteractionService, new MockUserInteractionService());
+		const accessibleView = disposables.add(instantiationService.createInstance(AccessibleView));
+		const modelService = instantiationService.get(IModelService);
+		disposables.add(toDisposable(() => modelService.getModels().forEach(model => model.dispose())));
+		const searchString = '龭唉𫓧㎎G㐁AⅷC\uE039D丂~荳鿍龨八超㎞HI㑃㑄BCおかOP\uE086cd丳乣y𬟽';
+		accessibleView.show(disposables.add(new AccessibleContentProvider(
+			AccessibleViewProviderId.Editor,
+			{ type: AccessibleViewType.View },
+			() => `Example file name: ${searchString}.txt`,
+			() => { },
+			'test.verbosity'
+		)));
+		await timeout(0);
+
+		const editor = accessibleView.editorWidget;
+		await instantiationService.invokeFunction(accessor => StartFindAction.runEditorCommand(accessor, editor, undefined));
+		const controller = CommonFindController.get(editor)!;
+		controller.getState().change({ searchString }, true);
+		await timeout(0);
+		editor.render(true);
+
+		const widget = editor.getDomNode()!.querySelector<HTMLElement>('.find-widget.visible')!;
+		const selection = editor.getSelection()!;
+		const matchTop = editor.getScrolledVisiblePosition(selection.getStartPosition())!.top;
+		const widgetBottom = widget.offsetTop + widget.offsetHeight;
+		const match = editor.getModel()!.getValueInRange(selection);
+		controller.closeFindWidget();
+		instantiationService.get(IContextViewService).hideContextView();
+
+		assert.strictEqual(match, searchString);
+		assert.ok(matchTop >= widgetBottom, `Match starts at ${matchTop}px, but Find extends to ${widgetBottom}px`);
+	});
 
 	for (const hasLinks of [false, true]) {
 		test(`notification help describes links conditionally (links: ${hasLinks})`, async () => {

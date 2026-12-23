@@ -109,6 +109,7 @@ export interface IGitHubPullRequestSummary {
 	readonly checkoutRef: string;
 	readonly isCrossRepository: boolean;
 	readonly isDraft: boolean;
+	readonly createdAt: string;
 	readonly updatedAt: string;
 	readonly additions: number;
 	readonly deletions: number;

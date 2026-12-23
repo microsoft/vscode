@@ -10,10 +10,11 @@ import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/tes
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { TestColorTheme, TestThemeService } from '../../../../../platform/theme/test/common/testThemeService.js';
 import { TestExtensionService, TestStorageService } from '../../../common/workbenchTestServices.js';
-import { TestHostService, TestLayoutService, TestMenuService, workbenchInstantiationService } from '../../workbenchTestServices.js';
+import { TestEnvironmentService, TestHostService, TestLayoutService, TestMenuService, workbenchInstantiationService } from '../../workbenchTestServices.js';
 import { ActivitybarPart, ActivityBarCompositeBar } from '../../../../browser/parts/activitybar/activitybarPart.js';
 import { IViewSize } from '../../../../../base/browser/ui/grid/grid.js';
 import { COMPACT_FLOATING_PANEL_OUTER_MARGIN, isCompactMenuInTitlebar, IWorkbenchLayoutService, LayoutSettings, ModernUIDensity, ModernUIEditorTabStyle, Parts, Position } from '../../../../services/layout/browser/layoutService.js';
+import { $, append, Dimension, getWindow } from '../../../../../base/browser/dom.js';
 import { mainWindow } from '../../../../../base/browser/window.js';
 import { IConfigurationChangeEvent, IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { IPaneCompositePart } from '../../../../browser/parts/paneCompositePart.js';
@@ -29,10 +30,12 @@ import { Extensions, PaneCompositeDescriptor } from '../../../../browser/panecom
 import { IInstantiationService } from '../../../../../platform/instantiation/common/instantiation.js';
 import { IViewContainerModel, IViewDescriptorService, ViewContainer, ViewContainerLocation } from '../../../../common/views.js';
 import { IActivityService } from '../../../../services/activity/common/activity.js';
-import { ACTIVITY_BAR_BACKGROUND, ACTIVITY_BAR_BORDER, EDITOR_GROUP_HEADER_CONNECTED_TABS_BACKGROUND, EDITOR_GROUP_HEADER_TABS_BACKGROUND, MODERN_ACTIVITY_BAR_BACKGROUND, MODERN_ACTIVITY_BAR_INACTIVE_BACKGROUND } from '../../../../common/theme.js';
+import { IViewsService } from '../../../../services/views/common/viewsService.js';
+import { ACTIVITY_BAR_ACTIVE_BACKGROUND, ACTIVITY_BAR_BACKGROUND, ACTIVITY_BAR_BORDER, EDITOR_GROUP_HEADER_CONNECTED_TABS_BACKGROUND, EDITOR_GROUP_HEADER_TABS_BACKGROUND, MODERN_ACTIVITY_BAR_BACKGROUND, MODERN_ACTIVITY_BAR_INACTIVE_BACKGROUND, MODERN_ACTIVITY_BAR_ITEM_ACTIVE_BACKGROUND } from '../../../../common/theme.js';
 import { editorBackground } from '../../../../../platform/theme/common/colorRegistry.js';
+import { Registry } from '../../../../../platform/registry/common/platform.js';
+import { Extensions as ThemeServiceExtensions, IThemingRegistry } from '../../../../../platform/theme/common/themeService.js';
 import { ActionsOrientation } from '../../../../../base/browser/ui/actionbar/actionbar.js';
-import { Dimension } from '../../../../../base/browser/dom.js';
 import { GlobalCompositeBar } from '../../../../browser/parts/globalCompositeBar.js';
 import { IMenu, IMenuService } from '../../../../../platform/actions/common/actions.js';
 import { IUpdateService, StateType } from '../../../../../platform/update/common/update.js';
@@ -42,6 +45,10 @@ import { TestInstantiationService } from '../../../../../platform/instantiation/
 import { getMenuBarVisibility, hasNativeMenu, hasNativeTitlebar } from '../../../../../platform/window/common/window.js';
 import { isMacintosh, isWeb } from '../../../../../base/common/platform.js';
 import { setFullscreen } from '../../../../../base/browser/browser.js';
+import { ColorThemeData } from '../../../../services/themes/common/colorThemeData.js';
+import { generateColorThemeCSS } from '../../../../services/themes/browser/colorThemeCss.js';
+import '../../../../browser/parts/activitybar/media/activityaction.css';
+import '../../../../contrib/modernUI/browser/media/activityBar.css';
 
 function stubMenubarServices(instantiationService: TestInstantiationService): void {
 	// The custom menu bar expects the main menu to have at least one (possibly empty) group.
@@ -96,10 +103,21 @@ class StubPaneCompositePart implements IPaneCompositePart {
 	onDidPaneCompositeOpen = new Emitter<IPaneComposite>().event;
 	onDidPaneCompositeClose = new Emitter<IPaneComposite>().event;
 	onDidChangePinnedViewContainers = Event.None;
-	openPaneComposite(): Promise<IPaneComposite | undefined> { return Promise.resolve(undefined); }
+	/** The pane composites that the bar opened */
+	readonly opened: string[] = [];
+	constructor(private readonly activePaneCompositeId?: string) { }
+	openPaneComposite(id?: string): Promise<IPaneComposite | undefined> {
+		if (id) {
+			this.opened.push(id);
+		}
+		return Promise.resolve(undefined);
+	}
 	getPaneComposites(): PaneCompositeDescriptor[] { return []; }
 	getPaneComposite(): PaneCompositeDescriptor | undefined { return undefined; }
-	getActivePaneComposite(): IPaneComposite | undefined { return undefined; }
+	getActivePaneComposite(): IPaneComposite | undefined {
+		const id = this.activePaneCompositeId;
+		return id ? new class extends mock<IPaneComposite>() { override getId() { return id; } } : undefined;
+	}
 	getProgressIndicator() { return undefined; }
 	hideActivePaneComposite(): void { }
 	getLastActivePaneCompositeId(): string { return ''; }
@@ -883,6 +901,48 @@ suite('ActivitybarPart', () => {
 		assert.deepStrictEqual(laidOut, new Dimension(265, 35));
 	});
 
+	test('modern activity bar item background customization takes precedence over theme active background', () => {
+		const theme = ColorThemeData.createUnloadedTheme('vs-dark', {
+			[ACTIVITY_BAR_ACTIVE_BACKGROUND]: '#313233',
+		});
+		theme.setCustomColors({ [MODERN_ACTIVITY_BAR_ITEM_ACTIVE_BACKGROUND]: '#ff0000' });
+		const themingParticipants = Registry.as<IThemingRegistry>(ThemeServiceExtensions.ThemingContribution).getThemingParticipants();
+		const style = mainWindow.document.createElement('style');
+		style.textContent = generateColorThemeCSS(theme, `#${fixtureId}`, themingParticipants, TestEnvironmentService).code;
+		mainWindow.document.head.appendChild(style);
+		disposables.add({ dispose: () => style.remove() });
+
+		fixture.className = 'monaco-workbench modern-ui';
+		const activityBar = append(fixture, $('.activitybar'));
+		const content = append(activityBar, $('.content'));
+		const compositeBar = append(content, $('.composite-bar'));
+		const actionBar = append(compositeBar, $('.monaco-action-bar'));
+		const actionItem = append(actionBar, $('.action-item.checked'));
+		const indicator = append(actionItem, $('.active-item-indicator'));
+
+		const activeBackground = () => getWindow(indicator).getComputedStyle(indicator).backgroundColor;
+		const modernCustomization = activeBackground();
+		fixture.classList.remove('modern-ui');
+		const legacyThemeBackground = activeBackground();
+		theme.setCustomColors({
+			[ACTIVITY_BAR_ACTIVE_BACKGROUND]: '#00ff00',
+			[MODERN_ACTIVITY_BAR_ITEM_ACTIVE_BACKGROUND]: '#ff0000',
+		});
+		style.textContent = generateColorThemeCSS(theme, `#${fixtureId}`, themingParticipants, TestEnvironmentService).code;
+		fixture.classList.add('modern-ui');
+		const explicitLegacyCustomization = activeBackground();
+
+		assert.deepStrictEqual({
+			modernCustomization,
+			legacyThemeBackground,
+			explicitLegacyCustomization,
+		}, {
+			modernCustomization: 'rgb(255, 0, 0)',
+			legacyThemeBackground: 'rgb(49, 50, 51)',
+			explicitLegacyCustomization: 'rgb(0, 255, 0)',
+		});
+	});
+
 	// --- compact menu ownership ------------------------------------------------
 
 	const activityBarOptions: IPaneCompositeBarOptions = {
@@ -1174,10 +1234,20 @@ suite('ActivitybarPart', () => {
 		instantiationService.stub(IExtensionService, new class extends TestExtensionService {
 			override whenInstalledExtensionsRegistered(): Promise<boolean> { return extensionsRegistered ? Promise.resolve(true) : new Promise(() => { }); }
 		}());
+		// The view containers whose actions the bar created, as creating an activity action gets the activities of its view container
+		const viewContainersWithActions: string[] = [];
 		instantiationService.stub(IActivityService, new class extends mock<IActivityService>() {
 			override readonly onDidChangeActivity = Event.None;
-			override getViewContainerActivities() { return []; }
+			override getViewContainerActivities(viewContainerId: string) {
+				viewContainersWithActions.push(viewContainerId);
+				return [];
+			}
 		});
+		const activeViewContainers = new Set<string>();
+		instantiationService.stub(IViewsService, new class extends mock<IViewsService>() {
+			override isViewContainerActive(id: string) { return activeViewContainers.has(id); }
+		});
+		const onDidChangeViewContainers = disposables.add(new Emitter<{ added: { container: ViewContainer; location: ViewContainerLocation }[]; removed: { container: ViewContainer; location: ViewContainerLocation }[] }>());
 		const locations = new Map(Object.entries(viewContainerLocations));
 		const getLocation = (viewContainer: ViewContainer) => locations.get(viewContainer.id) ?? ViewContainerLocation.Sidebar;
 		const onDidChangeContainerLocation = disposables.add(new Emitter<{ viewContainer: ViewContainer; from: ViewContainerLocation; to: ViewContainerLocation }>());
@@ -1186,7 +1256,8 @@ suite('ActivitybarPart', () => {
 			override readonly onDidChangeContainerInfo = this.onDidChangeContainerInfoEmitter.event;
 			override readonly allViewDescriptors = [];
 			override readonly activeViewDescriptors = [];
-			override readonly onDidChangeActiveViewDescriptors = Event.None;
+			readonly onDidChangeActiveViewDescriptorsEmitter = disposables.add(new Emitter<{ added: []; removed: [] }>());
+			override readonly onDidChangeActiveViewDescriptors = this.onDidChangeActiveViewDescriptorsEmitter.event;
 			override title: string;
 			constructor(override readonly viewContainer: ViewContainer) {
 				super();
@@ -1204,19 +1275,28 @@ suite('ActivitybarPart', () => {
 		};
 		instantiationService.stub(IViewDescriptorService, new class extends mock<IViewDescriptorService>() {
 			override readonly onDidChangeContainerLocation = onDidChangeContainerLocation.event;
-			override readonly onDidChangeViewContainers = Event.None;
+			override readonly onDidChangeViewContainers = onDidChangeViewContainers.event;
 			override getViewContainersByLocation(location: ViewContainerLocation) { return viewContainers.filter(viewContainer => getLocation(viewContainer) === location); }
 			override getViewContainerById(id: string) { return viewContainers.find(viewContainer => viewContainer.id === id) ?? null; }
 			override getViewContainerLocation(viewContainer: ViewContainer) { return getLocation(viewContainer); }
 			override getViewContainerBadgeEnablementState() { return true; }
 			override getViewContainerModel(viewContainer: ViewContainer) { return getViewContainerModel(viewContainer); }
+			override getDefaultViewContainer(location: ViewContainerLocation) { return viewContainers.find(viewContainer => getLocation(viewContainer) === location); }
 		});
 		const storageService = instantiationService.get(IStorageService);
 		const storePinned = (entries: IStoredPinnedViewContainer[]) => storageService.store(ActivitybarPart.pinnedViewContainersKey, JSON.stringify(entries), StorageScope.PROFILE, StorageTarget.USER);
 		storePinned(pinned);
 
 		return {
-			createBar: (options = activityBarOptions) => disposables.add(instantiationService.createInstance(PaneCompositeBar, ViewContainerLocation.Sidebar, options, Parts.ACTIVITYBAR_PART, new StubPaneCompositePart())),
+			viewContainersWithActions,
+			createBar: (options = activityBarOptions, paneCompositePart = new StubPaneCompositePart()) => disposables.add(instantiationService.createInstance(PaneCompositeBar, ViewContainerLocation.Sidebar, options, Parts.ACTIVITYBAR_PART, paneCompositePart)),
+			renderBar: (bar: PaneCompositeBar, width: number, height: number) => {
+				const parent = document.createElement('div');
+				fixture.appendChild(parent);
+				bar.create(parent);
+				bar.layout(width, height);
+				return parent;
+			},
 			storageService,
 			storePinned,
 			getStoredPinned: () => JSON.parse(storageService.get(ActivitybarPart.pinnedViewContainersKey, StorageScope.PROFILE, '[]')),
@@ -1226,6 +1306,16 @@ suite('ActivitybarPart', () => {
 				const model = getViewContainerModel(viewContainer);
 				model.title = title;
 				model.onDidChangeContainerInfoEmitter.fire({ title: true });
+			},
+			// An extension registers a view container
+			registerViewContainer: (viewContainer: ViewContainer) => {
+				viewContainers.push(viewContainer);
+				onDidChangeViewContainers.fire({ added: [{ container: viewContainer, location: getLocation(viewContainer) }], removed: [] });
+			},
+			// A view of an empty view container becomes active
+			showViewContainer: (viewContainer: ViewContainer) => {
+				activeViewContainers.add(viewContainer.id);
+				getViewContainerModel(viewContainer).onDidChangeActiveViewDescriptorsEmitter.fire({ added: [], removed: [] });
 			},
 			moveViewContainer: (viewContainer: ViewContainer, to: ViewContainerLocation) => {
 				const from = getLocation(viewContainer);
@@ -1343,6 +1433,29 @@ suite('ActivitybarPart', () => {
 		]);
 	});
 
+	for (const empty of [false, true]) {
+		test(`a bar that ${empty ? 'an empty' : 'a'} view container moves to after extensions are registered ${empty ? 'hides' : 'shows'} it, also when it learns about the pinned view containers saved with the move only later`, async () => {
+			const viewContainer = { ...createViewContainer('test'), hideIfEmpty: empty };
+			const { createBar, storageService, storePinned, moveViewContainer } = createPaneCompositeBar([{ id: 'explorer', pinned: true, visible: true }], [createViewContainer('explorer'), viewContainer], { test: ViewContainerLocation.Panel }, true);
+
+			// Another window moves the view container here. Storage applies all its changes before it reports them, so the view container
+			// moves here before the bar learns about the pinned view containers saved with the move. What the other window saved about
+			// whether the bar shows the view container is not what this window shows, as a window keeps what was saved before
+			let moved = false;
+			disposables.add(storageService.onDidChangeValue(StorageScope.PROFILE, ActivitybarPart.pinnedViewContainersKey, disposables)(() => {
+				if (!moved) {
+					moved = true;
+					moveViewContainer(viewContainer, ViewContainerLocation.Sidebar);
+				}
+			}));
+			const bar = createBar();
+			await timeout(0);
+			storePinned([{ id: 'explorer', pinned: true, visible: true }, { id: 'test', pinned: true, visible: empty }]);
+
+			assert.deepStrictEqual(bar.getPaneCompositeIds(), empty ? ['explorer'] : ['explorer', 'test']);
+		});
+	}
+
 	test('a bar follows the pinned view containers of the window while it has its own, and not those of the profile, until it shares those of the profile again', () => {
 		const { createBar, storageService, storePinned } = createPaneCompositeBar([{ id: 'explorer', pinned: true, visible: true }, { id: 'search', pinned: true, visible: true }], [createViewContainer('explorer'), createViewContainer('search')]);
 		const bar = createBar();
@@ -1404,6 +1517,76 @@ suite('ActivitybarPart', () => {
 		setWindowPinnedViewContainers(storageService, ActivitybarPart.pinnedViewContainersKey, getPinnedViewContainers(storageService, ActivitybarPart.pinnedViewContainersKey));
 
 		assert.deepStrictEqual(getPinnedViewContainers(storageService, ActivitybarPart.pinnedViewContainersKey), [{ id: 'explorer', pinned: true }, { id: 'extension', pinned: true }]);
+	});
+
+	test('a bar does not create actions for a view container that it hides because it is empty', () => {
+		const empty = { ...createViewContainer('empty'), hideIfEmpty: true };
+		const { createBar, renderBar, renameViewContainer, viewContainersWithActions } = createPaneCompositeBar([{ id: 'explorer', pinned: true, visible: true }, { id: 'empty', pinned: true, visible: true }], [createViewContainer('explorer'), empty]);
+
+		const bar = createBar();
+		renderBar(bar, 48, 1000);
+		const afterCreate = viewContainersWithActions.splice(0);
+
+		// The title of the hidden view container changes
+		renameViewContainer(empty, 'empty with another title');
+
+		assert.deepStrictEqual({ visible: bar.getPaneCompositeIds(), afterCreate, afterRename: viewContainersWithActions }, { visible: ['explorer'], afterCreate: ['explorer'], afterRename: [] });
+	});
+
+	for (const [barName, getOptions, width, height] of [['a bar of fixed size items', () => activityBarOptions, 48, 1000], ['a bar that measures its items', () => measuringBarOptions, 100000, 35]] as const) {
+		for (const cached of [false, true]) {
+			test(`${barName} does not create actions for a view container ${cached ? 'that it knows' : 'that is new'} that an extension registers once it is rendered, and the view container is hidden because it is empty`, () => {
+				const late = { ...createViewContainer('late'), hideIfEmpty: true };
+				const pinned = [{ id: 'explorer', pinned: true, visible: true }, ...(cached ? [{ id: 'late', pinned: true, visible: true }] : [])];
+				const { createBar, renderBar, registerViewContainer, renameViewContainer, showViewContainer, getStoredPinned, viewContainersWithActions } = createPaneCompositeBar(pinned, [createViewContainer('explorer')]);
+				const bar = createBar(getOptions());
+				renderBar(bar, width, height);
+				viewContainersWithActions.splice(0);
+
+				registerViewContainer(late);
+				const afterRegister = { visible: bar.getPaneCompositeIds(), actions: viewContainersWithActions.splice(0) };
+
+				// Its title changes while it is hidden, then a view of it becomes active
+				renameViewContainer(late, 'late with another title');
+				showViewContainer(late);
+				const afterShow = { visible: bar.getPaneCompositeIds(), pinned: bar.getPinnedPaneCompositeIds(), actions: viewContainersWithActions.splice(0) };
+
+				assert.deepStrictEqual({
+					afterRegister,
+					afterShow,
+					label: bar.getContextMenuActions().filter(({ id }) => id === 'late').map(({ label }) => label),
+					stored: getStoredPinned().filter(({ id }: IStoredPinnedViewContainer) => id === 'late').map(({ pinned }: IStoredPinnedViewContainer) => pinned),
+				}, {
+					afterRegister: { visible: ['explorer'], actions: [] },
+					afterShow: { visible: ['explorer', 'late'], pinned: ['explorer', 'late'], actions: ['late'] },
+					label: ['late with another title'],
+					stored: [true],
+				});
+			});
+		}
+	}
+
+	test('a bar does not create actions for a view container that an extension registers after extensions are registered, and keeps it stored', async () => {
+		const { createBar, renderBar, registerViewContainer, getStoredPinned, viewContainersWithActions } = createPaneCompositeBar([{ id: 'explorer', pinned: true, visible: true }], [createViewContainer('explorer')], {}, true);
+		const bar = createBar();
+		await timeout(0);
+		renderBar(bar, 48, 1000);
+		viewContainersWithActions.splice(0);
+
+		registerViewContainer({ ...createViewContainer('late'), hideIfEmpty: true });
+
+		assert.deepStrictEqual({ visible: bar.getPaneCompositeIds(), actions: viewContainersWithActions, stored: getStoredPinned().map(({ id }: IStoredPinnedViewContainer) => id) }, { visible: ['explorer'], actions: [], stored: ['explorer', 'late'] });
+	});
+
+	test('a bar hides the active view container that an extension registers when it is empty, and opens the default view container', () => {
+		const { createBar, renderBar, registerViewContainer } = createPaneCompositeBar([{ id: 'explorer', pinned: true, visible: true }], [createViewContainer('explorer')]);
+		const paneCompositePart = new StubPaneCompositePart('late');
+		const bar = createBar(activityBarOptions, paneCompositePart);
+		const parent = renderBar(bar, 48, 1000);
+
+		registerViewContainer({ ...createViewContainer('late'), hideIfEmpty: true });
+
+		assert.deepStrictEqual({ visible: bar.getPaneCompositeIds(), renderedItems: parent.querySelectorAll('.composite-bar .action-item').length, opened: paneCompositePart.opened }, { visible: ['explorer'], renderedItems: 1, opened: ['explorer'] });
 	});
 
 	test('the pinned view containers of the bars that store them under a key change as those of the window or those of the profile change', () => {

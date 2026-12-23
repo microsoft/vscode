@@ -32,7 +32,8 @@ import { ActionType } from '../../common/state/sessionActions.js';
 import { ROOT_STATE_URI } from '../../common/state/sessionState.js';
 import { PROTOCOL_VERSION } from '../../common/state/protocol/version/registry.js';
 import { AhpJsonlLogger, isAhpLogFileFor } from '../../common/ahpJsonlLogger.js';
-import { MISSION_CONTROL_AHP_LOG_ID } from '../../common/missionControlEnvironment.js';
+import { MISSION_CONTROL_AHP_LOG_ID, MissionControlPolicyDisabledError } from '../../common/missionControlEnvironment.js';
+import type { IRemoteControlAuthContext } from '../../common/missionControlRemoteControlPolicy.js';
 import { FileService } from '../../../files/common/fileService.js';
 import { InMemoryFileSystemProvider } from '../../../files/common/inMemoryFilesystemProvider.js';
 import { URI } from '../../../../base/common/uri.js';
@@ -2662,7 +2663,7 @@ suite('Mission Control WPS', () => {
 			openWorkspace = false,
 			overrides: {
 				getRemoteControlPolicy?: () => Promise<Record<string, unknown> | undefined>;
-				isDisabledByAccountPolicy?: () => Promise<boolean>;
+				getRemoteControlAuth?: () => Promise<IRemoteControlAuthContext | undefined>;
 				sessionEventsFormats?: readonly string[];
 				manualPublishAcks?: boolean;
 				tokenReplies?: readonly { status: number; retryAfter?: string; body: object }[];
@@ -2774,7 +2775,7 @@ suite('Mission Control WPS', () => {
 						return socket;
 					},
 					getRemoteControlPolicy: overrides.getRemoteControlPolicy ?? (async () => policy),
-					isDisabledByAccountPolicy: overrides.isDisabledByAccountPolicy,
+					getRemoteControlAuth: overrides.getRemoteControlAuth,
 					getIdentityApiBase: () => identityApiBase,
 					onDidChangeIdentityAuthority: identityAuthorityChanged.event,
 					onDidChangeRemoteControlPolicy: policyChanged.event
@@ -3740,31 +3741,26 @@ suite('Mission Control WPS', () => {
 			});
 		});
 
-		for (const [policyKind, overrides] of [
-			['remote-control', { getRemoteControlPolicy: async () => ({ mode: 'disabled' }) }],
-			['account', { getRemoteControlPolicy: async () => undefined, isDisabledByAccountPolicy: async () => true }],
-		] as const) {
-			test(`does not register when ${policyKind} policy prohibits GitHub environments`, async () => {
-				const service = store.add(new MissionControlEnvironment({
-					userDataPath: join(process.cwd(), '.build', 'mission-control-policy-disabled'),
-					name: 'Test Machine',
-					fetch: async input => {
-						registrations.push(new URL(input.toString()).pathname);
-						return Response.json({ id: 123, type: 'User' });
-					},
-					attach: () => ({ dispose() { } }),
-					onError: () => { },
-					...overrides,
-				}));
-				const registrations: string[] = [];
-				const error = await service.configure({ baseUrl: 'https://api.github.com', live: true, accountId: '123', credential: 'fake-token', roots: [] }).then(() => undefined, error => error);
-				assert.deepStrictEqual({
-					category: getConnectionTelemetryError(getConnectionDiagnosticError(error)).errorCategory,
-					requests: registrations,
-					enabled: service.isEnabled,
-				}, { category: 'policy', requests: ['/user'], enabled: false });
-			});
-		}
+		test('does not register when remote-control policy prohibits GitHub environments', async () => {
+			const registrations: string[] = [];
+			const service = store.add(new MissionControlEnvironment({
+				userDataPath: join(process.cwd(), '.build', 'mission-control-policy-disabled'),
+				name: 'Test Machine',
+				fetch: async input => {
+					registrations.push(new URL(input.toString()).pathname);
+					return Response.json({ id: 123, type: 'User' });
+				},
+				attach: () => ({ dispose() { } }),
+				onError: () => { },
+				getRemoteControlPolicy: async () => ({ mode: 'disabled' }),
+			}));
+			const error = await service.configure({ baseUrl: 'https://api.github.com', live: true, accountId: '123', credential: 'fake-token', roots: [] }).then(() => undefined, error => error);
+			assert.deepStrictEqual({
+				category: getConnectionTelemetryError(getConnectionDiagnosticError(error)).errorCategory,
+				requests: registrations,
+				enabled: service.isEnabled,
+			}, { category: 'policy', requests: ['/user'], enabled: false });
+		});
 
 		test('checks policy before recovering the relay with a rotated credential', async () => {
 			let policy: Record<string, unknown> | undefined;
@@ -3809,28 +3805,6 @@ suite('Mission Control WPS', () => {
 			}, undefined, false, { getRemoteControlPolicy: async () => policy });
 		});
 
-		test('an account policy denial withdraws even when the remote-control policy cannot be read', async () => {
-			let denied = false;
-			await withEnvironment([], async ({ service, refreshPolicy, waitForErrors, clock, sockets, errors }) => {
-				denied = true;
-				refreshPolicy();
-				await waitForErrors(1);
-				await clock.tickAsync(1000);
-				assert.deepStrictEqual({ enabled: service.isEnabled, closed: sockets.map(socket => socket.closed), errors }, {
-					enabled: false, closed: [true],
-					errors: ['GitHub environments are disabled because your organization has disabled preview features'],
-				});
-			}, undefined, false, {
-				getRemoteControlPolicy: async () => {
-					if (denied) {
-						throw new Error('Policy unavailable');
-					}
-					return undefined;
-				},
-				isDisabledByAccountPolicy: async () => denied,
-			});
-		});
-
 		test('withdraws an existing registration when policy starts prohibiting GitHub environments', async () => {
 			let policy: Record<string, unknown> | undefined;
 			await withEnvironment([], async ({ service, clock, refreshPolicy, waitForErrors, heartbeats, requests, sockets, errors }) => {
@@ -3856,6 +3830,49 @@ suite('Mission Control WPS', () => {
 					errors: ['GitHub environments are disabled by your organization\'s remote-control policy'],
 				});
 			}, undefined, false, { getRemoteControlPolicy: async () => policy });
+		});
+
+		test('enforces requireSSO against getRemoteControlAuth on registration and withdraws when unsatisfied', async () => {
+			const requireSSO = { mode: 'requireSSO', githubDotComOrganizations: ['approved-org'] };
+			let organizations: readonly string[] = ['approved-org'];
+			let authError: Error | undefined;
+			await withEnvironment([], async ({ service, options, clock, refreshPolicy, waitForErrors, requests, sockets, errors }) => {
+				const withdrawals: string[] = [];
+				store.add(service.onDidWithdrawForPolicy(reason => withdrawals.push(reason)));
+				const initialRegistrations = requests.filter(request => request.path.endsWith('/register')).map(request => request.body?.managed_settings);
+
+				organizations = ['other-org'];
+				refreshPolicy();
+				await waitForErrors(1);
+				await clock.tickAsync(1000);
+				const afterDenial = { enabled: service.isEnabled, closed: sockets.map(socket => socket.closed), withdrawals: [...withdrawals] };
+
+				await assert.rejects(
+					service.configure(options),
+					(error: unknown) => error instanceof MissionControlPolicyDisabledError && /organization approved by your administrator/.test(error.message),
+				);
+
+				authError = new Error('Copilot user lookup failed');
+				await assert.rejects(service.configure(options), /Copilot user lookup failed/);
+
+				assert.deepStrictEqual({ initialRegistrations, afterDenial, errors }, {
+					initialRegistrations: [{ remoteControl: requireSSO }],
+					afterDenial: {
+						enabled: false,
+						closed: [true],
+						withdrawals: ['GitHub environments require an account in an organization approved by your administrator'],
+					},
+					errors: ['GitHub environments require an account in an organization approved by your administrator'],
+				});
+			}, undefined, false, {
+				getRemoteControlPolicy: async () => requireSSO,
+				getRemoteControlAuth: async () => {
+					if (authError) {
+						throw authError;
+					}
+					return { organizations };
+				},
+			});
 		});
 	});
 

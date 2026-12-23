@@ -19,7 +19,6 @@ const BUILD_TARGETS = [
 	{ platform: 'win32', arch: 'arm64' },
 	{ platform: 'darwin', arch: null, opts: { stats: true } },
 	{ platform: 'linux', arch: 'x64' },
-	{ platform: 'linux', arch: 'armhf' },
 	{ platform: 'linux', arch: 'arm64' },
 ];
 
@@ -29,6 +28,11 @@ const excludedCheckList = [
 	'dxil.dll',
 	'dxcompiler.dll',
 ];
+
+// The following files are renamed by Electron, while their PDBs keep the name the binary records for them.
+const renamedPdbs: { [file: string]: string } = {
+	'electron_wer.dll': 'crashpad_wer.dll.pdb',
+};
 
 BUILD_TARGETS.forEach(buildTarget => {
 	const dashed = (str: string | null) => (str ? `-${str}` : ``);
@@ -44,19 +48,19 @@ BUILD_TARGETS.forEach(buildTarget => {
 	tasks.push(util.rimraf(destinationExe), util.rimraf(destinationPdb));
 
 	// electron
-	tasks.push(() => electron.dest(destinationExe, { ...config, platform, arch: arch === 'armhf' ? 'arm' : arch }));
+	tasks.push(() => electron.dest(destinationExe, { ...config, platform, arch }));
 
 	// pdbs for windows
 	if (platform === 'win32') {
 		tasks.push(
-			() => electron.dest(destinationPdb, { ...config, platform, arch: arch === 'armhf' ? 'arm' : arch, pdbs: true }),
+			() => electron.dest(destinationPdb, { ...config, platform, arch, pdbs: true }),
 			() => confirmPdbsExist(destinationExe, destinationPdb)
 		);
 	}
 
 	if (platform === 'linux') {
 		tasks.push(
-			() => electron.dest(destinationPdb, { ...config, platform, arch: arch === 'armhf' ? 'arm' : arch, symbols: true })
+			() => electron.dest(destinationPdb, { ...config, platform, arch, symbols: true })
 		);
 	}
 
@@ -125,7 +129,7 @@ function confirmPdbsExist(destinationExe: string, destinationPdb: string) {
 		}
 
 		if (file.endsWith('.dll') || file.endsWith('.exe')) {
-			const pdb = `${file}.pdb`;
+			const pdb = renamedPdbs[file] ?? `${file}.pdb`;
 			if (!existsSync(path.join(destinationPdb, pdb))) {
 				throw new Error(`Missing pdb file for ${file}. Tried searching for ${pdb} in ${destinationPdb}.`);
 			}

@@ -20,9 +20,96 @@ import { ITelemetryEndpoint } from '../../../../platform/telemetry/common/teleme
 import { cleanRemoteAuthority } from '../../../../platform/telemetry/common/telemetryUtils.js';
 import { IWorkbenchEnvironmentService } from '../../../services/environment/common/environmentService.js';
 import { ContextKeyExpr, ContextKeyExpression, IContextKeyService } from '../../../../platform/contextkey/common/contextkey.js';
-import { filter } from '../../../../base/common/objects.js';
+import { cloneAndChange, filter } from '../../../../base/common/objects.js';
 import { IProductService } from '../../../../platform/product/common/productService.js';
 import { ILogService } from '../../../../platform/log/common/log.js';
+import { KnownSnippetVariableNames } from '../../../../editor/contrib/snippet/common/snippetVariableNames.js';
+
+function isEscaped(value: string, index: number): boolean {
+	let backslashCount = 0;
+	for (let cursor = index - 1; cursor >= 0 && value[cursor] === '\\'; cursor--) {
+		backslashCount++;
+	}
+	return backslashCount % 2 === 1;
+}
+
+function findSnippetChoiceEnd(value: string, start: number): number {
+	for (let index = start; index < value.length - 1; index++) {
+		if (value[index] === '|' && value[index + 1] === '}' && !isEscaped(value, index)) {
+			return index;
+		}
+	}
+	return -1;
+}
+
+function findSnippetExpressionEnd(value: string, start: number): number {
+	let nestedExpressions = 0;
+	for (let index = start + 2; index < value.length; index++) {
+		if (value.startsWith('${', index) && !isEscaped(value, index)) {
+			const choiceMatch = /^\$\{\d+\|/.exec(value.slice(index));
+			if (choiceMatch) {
+				const choiceEnd = findSnippetChoiceEnd(value, index + choiceMatch[0].length);
+				if (choiceEnd >= 0) {
+					index = choiceEnd + 1;
+					continue;
+				}
+			}
+			nestedExpressions++;
+			index++;
+		} else if (value[index] === '}' && !isEscaped(value, index)) {
+			if (nestedExpressions === 0) {
+				return index;
+			}
+			nestedExpressions--;
+		}
+	}
+	return -1;
+}
+
+function escapeSnippetVariables(value: string, inPlaceholderDefault = false): string {
+	let result = '';
+	for (let index = 0; index < value.length;) {
+		if (value.startsWith('${', index) && !isEscaped(value, index)) {
+			const choiceMatch = /^\$\{\d+\|/.exec(value.slice(index));
+			if (choiceMatch) {
+				const choiceEnd = findSnippetChoiceEnd(value, index + choiceMatch[0].length);
+				if (choiceEnd >= 0) {
+					result += value.slice(index, choiceEnd + 2);
+					index = choiceEnd + 2;
+					continue;
+				}
+			}
+
+			const placeholderMatch = /^\$\{\d+:/.exec(value.slice(index));
+			if (placeholderMatch) {
+				const expressionEnd = findSnippetExpressionEnd(value, index);
+				if (expressionEnd >= 0) {
+					result += placeholderMatch[0]
+						+ escapeSnippetVariables(value.slice(index + placeholderMatch[0].length, expressionEnd), true)
+						+ '}';
+					index = expressionEnd + 1;
+					continue;
+				}
+			}
+
+			const expressionEnd = findSnippetExpressionEnd(value, index);
+			const variableMatch = /^\$\{(?<name>[A-Za-z_][A-Za-z_0-9]*)/.exec(value.slice(index));
+			if (expressionEnd >= 0 && variableMatch) {
+				if (KnownSnippetVariableNames[variableMatch.groups!.name] === true) {
+					result += value.slice(index, expressionEnd + 1);
+				} else {
+					result += '\\$' + value.slice(index + 1, expressionEnd) + (inPlaceholderDefault ? '\\}' : '}');
+				}
+				index = expressionEnd + 1;
+				continue;
+			}
+		}
+
+		result += value[index];
+		index++;
+	}
+	return result;
+}
 
 export class Debugger implements IDebugger, IDebuggerMetadata {
 
@@ -137,12 +224,27 @@ export class Debugger implements IDebugger, IDebuggerMetadata {
 		return this.debuggerContribution.type;
 	}
 
+	get extensionDisplayName(): string {
+		const extension = this.getMainExtensionDescriptor();
+		return extension.displayName || extension.name;
+	}
+
 	get variables(): { [key: string]: string } | undefined {
 		return this.debuggerContribution.variables;
 	}
 
 	get configurationSnippets(): IJSONSchemaSnippet[] | undefined {
-		return this.debuggerContribution.configurationSnippets;
+		return this.debuggerContribution.configurationSnippets?.map(snippet => ({
+			...snippet,
+			body: cloneAndChange(snippet.body, value => {
+				if (typeof value !== 'string' || value[0] === '^') {
+					return undefined;
+				}
+				const serializedValue = JSON.stringify(value);
+				const escapedValue = escapeSnippetVariables(serializedValue);
+				return escapedValue !== serializedValue ? '^' + escapedValue : undefined;
+			})
+		}));
 	}
 
 	get languages(): string[] | undefined {
@@ -259,9 +361,10 @@ export class Debugger implements IDebugger, IDebuggerMetadata {
 			properties['type'] = {
 				enum: [this.type],
 				enumDescriptions: [this.label],
-				description: nls.localize('debugType', "Type of configuration."),
+				// A debugger not supported in this environment (e.g. another OS) is not an error, so only explain it on hover
+				description: this.enabled ? nls.localize('debugType', "Type of configuration.") : debuggerDisabledMessage(this.type),
 				pattern: '^(?!node2)',
-				deprecationMessage: this.debuggerContribution.deprecated || (this.enabled ? undefined : debuggerDisabledMessage(this.type)),
+				deprecationMessage: this.debuggerContribution.deprecated,
 				doNotSuggest: !!this.debuggerContribution.deprecated,
 				errorMessage: nls.localize('debugTypeNotRecognised', "The debug type is not recognized. Make sure that you have a corresponding debug extension installed and that it is enabled."),
 				patternErrorMessage: nls.localize('node2NotSupported', "\"node2\" is no longer supported, use \"node\" instead and set the \"protocol\" attribute to \"inspector\".")
@@ -282,8 +385,19 @@ export class Debugger implements IDebugger, IDebuggerMetadata {
 				// object (e.g. the bare string 'integer' instead of `{ "type": "integer" }`). Skip those so
 				// one bad contribution does not throw and abort schema generation for every debugger.
 				if (isObject(property)) {
+					if (property.enum && name !== 'type' && name !== 'request') {
+						// Variables such as ${input:foo} are substituted at launch, so also accept them in place of an enum value #255906
+						const { enum: values, enumDescriptions, markdownEnumDescriptions, anyOf, ...rest } = property;
+						properties[name] = {
+							...rest,
+							anyOf: [
+								{ enum: values, enumDescriptions, markdownEnumDescriptions, ...(anyOf ? { anyOf } : {}) },
+								{ type: 'string', pattern: '\\$\\{[^}]+\\}' }
+							]
+						};
+					}
 					// Use schema allOf property to get independent error reporting #21113
-					ConfigurationResolverUtils.applyDeprecatedVariableMessage(property);
+					ConfigurationResolverUtils.applyDeprecatedVariableMessage(properties[name]);
 				} else {
 					malformedPropertyNames.push(name);
 				}

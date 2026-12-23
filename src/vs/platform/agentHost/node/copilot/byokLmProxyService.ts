@@ -30,6 +30,7 @@ import {
 	isMintedResponseId,
 	responsesErrorBody,
 	responsesRequestToBridge,
+	responsesToolsToBridge,
 	ResponsesTranslationError,
 } from './byokResponsesTranslation.js';
 
@@ -305,9 +306,9 @@ export class ByokLmProxyService extends LoopbackProxyServer<ByokLmProxyState> im
 			bridgeRequest = responsesRequestToBridge(vendor, bridgeBody);
 			if (recovered) {
 				// The recovered input is only the trailing tool outputs, so an
-				// effort selected by a `configuration_update` earlier in the
-				// replay has to be read from the full request.
-				bridgeRequest = { ...bridgeRequest, reasoningEffort: effectiveReasoningEffort(body) };
+				// effort selected by a `configuration_update`, and the tools a tool
+				// search loaded, earlier in the replay have to be read from the full request.
+				bridgeRequest = { ...bridgeRequest, reasoningEffort: effectiveReasoningEffort(body), tools: responsesToolsToBridge(body) };
 			}
 		} catch (err) {
 			const message = err instanceof ResponsesTranslationError ? err.message : String(err);
@@ -553,6 +554,9 @@ export class ByokLmProxyService extends LoopbackProxyServer<ByokLmProxyState> im
 	private _toolOutputKind(type: unknown): PendingToolCallKind | undefined {
 		switch (type) {
 			case 'function_call_output':
+				return 'function_call';
+			// The runtime replays the output of the tool-search function the bridge offers as this item.
+			case 'tool_search_output':
 				return 'function_call';
 			case 'custom_tool_call_output':
 				return 'custom_tool_call';

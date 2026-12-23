@@ -33,6 +33,7 @@ import { SessionsManagementService } from '../../../../../workbench/contrib/sess
 import { ISessionsProvidersService, SessionsProvidersService } from '../../../../../workbench/contrib/sessions/browser/sessionsProvidersService.js';
 import { IPickedSessionType, IPreferredSessionType } from '../../../../../workbench/contrib/sessions/browser/chat/sessionTypePicker.js';
 import { BackgroundSendStatus, composesForAllSessions, getNewWorktreeFolders, NewChatWidget, shouldShowNewSessionChatTip } from '../../../../../workbench/contrib/sessions/browser/chat/newChatWidget.js';
+import { SessionFolderPills } from '../../../../../workbench/contrib/sessions/browser/chat/sessionFolderPills.js';
 import { INewSessionWorktreeSendChoiceProvider, NewSessionWorktreeSendChoiceService } from '../../../../../workbench/contrib/sessions/browser/chat/newSessionWorktreeSendChoice.js';
 import { findOnboardingTarget } from '../../../../../workbench/contrib/onboarding/browser/spotlight/onboardingTarget.js';
 import { OnboardingScenarioService } from '../../../../../workbench/contrib/onboarding/browser/onboardingService.js';
@@ -106,6 +107,7 @@ import { ISessionHost, ISessionHostService } from '../../../../../workbench/serv
 import { stubSessionsHostLayout } from '../../../../test/browser/sessionsHostLayoutTestUtils.js';
 import { ITestSessionWithChat, withCreatedStatus } from '../../../../../workbench/contrib/sessions/test/browser/sessionHostTestUtils.js';
 import { ISavedSessionDraft, ISavedSessionDraftTarget } from '../../../../../workbench/contrib/sessions/common/savedSessionDrafts.js';
+import { SessionDraftComposer, SessionDraftsService } from '../../../../../workbench/contrib/sessions/browser/sessionDraftsService.js';
 import { IAccessibilityService } from '../../../../../platform/accessibility/common/accessibility.js';
 import { TestAccessibilityService } from '../../../../../platform/accessibility/test/common/testAccessibilityService.js';
 import { ICommandService } from '../../../../../platform/commands/common/commands.js';
@@ -1005,6 +1007,7 @@ suite('NewChatWidget', () => {
 			};
 			const composer = {
 				target: draft.target,
+				preview: constObservable(undefined),
 				isRestoring: true,
 				updateTarget: (target: ISavedSessionDraftTarget) => { composer.target = target; },
 			};
@@ -1035,6 +1038,48 @@ suite('NewChatWidget', () => {
 			assert.deepStrictEqual({ seeded, startupTarget, restoredTarget, userTarget: composer.target.folderUri }, {
 				seeded: [], startupTarget: draft.target, restoredTarget: requested, userTarget: URI.file('/user-picked'),
 			});
+		});
+
+		test('only the initial Agent Host configuration completes scheduled preview restoration', async () => {
+			const changed = disposables.add(new Emitter<string>());
+			let mode: string | undefined;
+			const session = upcastPartial<ISession>({
+				sessionId: 'draft', providerId: LOCAL_AGENT_HOST_PROVIDER_ID, sessionType: 'agent',
+				status: constObservable(SessionStatus.Untitled), isQuickChat: constObservable(true),
+				modelId: constObservable('model'), mode: constObservable(undefined), application: constObservable({ id: 'test', label: 'Test' }),
+				workspace: constObservable(undefined),
+			});
+			const fixture = createHarness(session);
+			const composer = disposables.add(new SessionDraftComposer(upcastPartial<SessionDraftsService>({ updateSavedDraft: () => { } })));
+			composer.preview.set({ request: constObservable(undefined), save: async () => { }, sendNow: async () => { }, reschedule: async () => { } }, undefined);
+			const provider = {
+				...fixture.harness.sessionsProvidersService.getProvider(),
+				id: session.providerId, onDidChangeSessionConfig: changed.event,
+				isDraftSessionConfigurationPending: () => mode === undefined,
+				getDraftSessionConfiguration: () => ({ mode, modelId: 'model', sessionTemplate: { modelId: 'model', config: { mode } } }),
+			};
+			const harness = Object.assign(fixture.harness, {
+				_session: constObservable(session),
+				_environment: constObservable(undefined),
+				_savedDraftComposer: composer,
+				_isDraftPreview: constObservable(true),
+				_workspacePicker: { ...fixture.harness._workspacePicker, onDidChangeSelection: Event.None },
+				sessionsProvidersService: { getProvider: () => provider },
+				_captureSavedDraftTarget: (complete?: boolean) => capture.call(harness, complete),
+			});
+			const capture = Reflect.get(NewChatWidget.prototype, '_captureSavedDraftTarget') as (this: typeof harness, restorationComplete?: boolean) => void;
+			const track = Reflect.get(NewChatWidget.prototype, '_trackSavedDraftTarget') as (this: typeof harness) => IDisposable;
+			composer.isRestoring = true;
+			disposables.add(track.call(harness));
+			await fixture.restore({ ...draft, target: { providerId: session.providerId, sessionTypeId: session.sessionType } });
+			composer.isRestoring = false;
+			composer.markScheduledSaved();
+			mode = 'interactive';
+			changed.fire(session.sessionId);
+			const initial = composer.hasScheduledChanges.get();
+			mode = 'plan';
+			changed.fire(session.sessionId);
+			assert.deepStrictEqual({ initial, edited: composer.hasScheduledChanges.get() }, { initial: false, edited: true });
 		});
 
 		test('captures Agent Host mode, worktree and model options as their owning configuration changes', () => {
@@ -1285,6 +1330,61 @@ suite('NewChatWidget', () => {
 				});
 			});
 		}
+
+		test('restores a draft of a folder the picker does not select, such as one outside a composer\'s folders, without the workspace and folders of the folder it selects', async () => {
+			const windowFolder = URI.file('/window');
+			const session = upcastPartial<ISession>({
+				sessionId: 'restored', providerId: 'provider', sessionType: 'agent',
+				isQuickChat: constObservable(false),
+				workspace: constObservable(upcastPartial<ISessionWorkspace>({ folders: [{ root: requested, workingDirectory: requested, name: 'requested', description: undefined }] })),
+			});
+			const fixture = createHarness(session);
+			const opened: IOpenNewSessionOptions[] = [];
+			// As a picker restricted to the window's folders, which keeps its selection of the window's workspace
+			Reflect.set(fixture.harness, '_workspacePicker', {
+				...workspaceIdentity(),
+				setSelectedWorkspace: () => { },
+				selectedSessionWorkspace: { uri: URI.file('/window.code-workspace'), name: 'Window', folders: [windowFolder, URI.file('/docs')] },
+				selectedWorkspaceConfig: { uri: URI.file('/window.code-workspace'), name: 'Window', folders: [windowFolder, URI.file('/docs')] },
+				sessionFolderUris: [windowFolder, URI.file('/docs'), URI.file('/lib')],
+			});
+			Reflect.set(fixture.harness.sessionsService, 'openNewSession', async (options: IOpenNewSessionOptions) => { opened.push(options); return { session, created: true }; });
+
+			await fixture.restore(draft);
+
+			assert.deepStrictEqual(opened.map(options => ({ folderUri: options.folderUri?.path, workspaceConfig: options.workspaceConfig, folders: options.folders })), [
+				{ folderUri: '/requested', workspaceConfig: undefined, folders: undefined },
+			]);
+		});
+
+		test('keeps the content of a draft whose saved workspace now starts in another folder, rather than restoring it in its folder alone', async () => {
+			const session = upcastPartial<ISession>({
+				sessionId: 'restored', providerId: 'provider', sessionType: 'agent',
+				isQuickChat: constObservable(false),
+				workspace: constObservable(upcastPartial<ISessionWorkspace>({ folders: [{ root: requested, workingDirectory: requested, name: 'requested', description: undefined }] })),
+			});
+			const fixture = createHarness(session);
+			const opened: IOpenNewSessionOptions[] = [];
+			// The draft's folder was removed from its workspace, whose file the picker keeps selected in the folder it starts with now
+			const savedWorkspaceUri = URI.file('/product.code-workspace');
+			const workspace = { uri: savedWorkspaceUri, name: 'Product', folders: [URI.file('/new'), URI.file('/docs')] };
+			Reflect.set(fixture.harness, '_workspacePicker', {
+				...workspaceIdentity(),
+				setSelectedWorkspace: () => { },
+				selectedSessionWorkspace: workspace,
+				selectedWorkspaceConfig: workspace,
+				sessionFolderUris: undefined,
+			});
+			Reflect.set(fixture.harness.sessionsService, 'openNewSession', async (options: IOpenNewSessionOptions) => { opened.push(options); return { session, created: true }; });
+
+			const error = await fixture.restore({ ...draft, target: { ...draft.target, sessionWorkspaceUri: savedWorkspaceUri } }).then(() => undefined, (error: Error) => error.message);
+
+			assert.deepStrictEqual({ error, opened: opened.length, configured: fixture.configured.length }, {
+				error: 'The saved draft\'s workspace is unavailable. Its content has been kept.',
+				opened: 0,
+				configured: 0,
+			});
+		});
 
 		test('cancelling before target restoration preserves the previous input and Send availability', async () => {
 			const fixture = createHarness(upcastPartial<ISession>({}));
@@ -4417,38 +4517,33 @@ suite('NewChatWidget', () => {
 	});
 
 	test('shows the folders the user added as pills, and keeps them while a send clears the input', () => {
-		const syncSessionFolderPills = Reflect.get(NewChatWidget.prototype, '_syncSessionFolderPills') as (this: object) => void;
-		const didSendSessionFolders = Reflect.get(NewChatWidget.prototype, '_didSendSessionFolders') as (this: object, accepted: boolean) => void;
 		let added: URI[] = [URI.file('/lib'), URI.file('/docs')];
 		let attachments: IChatRequestVariableEntry[] = [{ kind: 'file', id: 'file:/readme', name: 'readme', value: URI.file('/readme') }];
-		const harness = {
-			_store: { isDisposed: false },
-			_syncingSessionFolderPills: false,
-			_sendingSessionFolders: false,
-			uriIdentityService: { extUri },
-			_workspacePicker: {
-				get addedSessionFolderUris() { return added; },
-				resetSessionFolders: () => { added = []; },
-			},
-			_newChatInput: {
-				get attachments() { return attachments; },
-				removeAttachment: (id: string) => { attachments = attachments.filter(attachment => attachment.id !== id); },
-				addAttachments: (...entries: IChatRequestVariableEntry[]) => { attachments = [...attachments, ...entries]; },
-			},
-			_syncSessionFolderPills: () => syncSessionFolderPills.call(harness),
-		};
+		const selectionChanged = disposables.add(new Emitter<void>());
+		const sessionFolderPills = disposables.add(new SessionFolderPills({
+			onDidChangeSelection: selectionChanged.event,
+			get addedSessionFolderUris() { return added; },
+			isRestoringSelection: false,
+			removeSessionFolder: () => { },
+			resetSessionFolders: () => { added = []; },
+		}, {
+			onDidChangeAttachments: Event.None,
+			onDidRemoveAttachments: Event.None,
+			get attachments() { return attachments; },
+			removeAttachment: (id: string) => { attachments = attachments.filter(attachment => attachment.id !== id); },
+			addAttachments: (...entries: IChatRequestVariableEntry[]) => { attachments = [...attachments, ...entries]; },
+		}, extUri, () => { }));
 		const pills = () => attachments.map(attachment => `${attachment.kind}:${attachment.name}`);
-		syncSessionFolderPills.call(harness);
 		const shown = pills();
 		added = [URI.file('/docs')];
-		syncSessionFolderPills.call(harness);
+		selectionChanged.fire();
 		const afterRemoval = pills();
 		// A send clears the input, which is restored if the send fails
-		harness._sendingSessionFolders = true;
+		sessionFolderPills.willSend();
 		attachments = [];
-		syncSessionFolderPills.call(harness);
+		selectionChanged.fire();
 		const whileSending = { pills: pills(), added: added.map(folder => folder.path) };
-		didSendSessionFolders.call(harness, true);
+		sessionFolderPills.didSend(true);
 		assert.deepStrictEqual({ shown, afterRemoval, whileSending, afterSend: { pills: pills(), added: added.map(folder => folder.path) } }, {
 			shown: ['file:readme', 'directory:lib', 'directory:docs'],
 			afterRemoval: ['file:readme', 'directory:docs'],
@@ -4458,33 +4553,40 @@ suite('NewChatWidget', () => {
 	});
 
 	test('a send that ends after the widget is disposed leaves its disposed input alone, but still leaves the added folders out of the next session', () => {
-		const syncSessionFolderPills = Reflect.get(NewChatWidget.prototype, '_syncSessionFolderPills') as (this: object) => void;
-		const didSendSessionFolders = Reflect.get(NewChatWidget.prototype, '_didSendSessionFolders') as (this: object, accepted: boolean) => void;
 		let resets = 0;
-		const harness = {
-			_store: { isDisposed: true },
-			_syncingSessionFolderPills: false,
-			_sendingSessionFolders: true,
-			uriIdentityService: { extUri },
-			_workspacePicker: {
-				addedSessionFolderUris: [URI.file('/lib')],
-				resetSessionFolders: () => { resets++; },
-			},
-			_newChatInput: {
+		let inputDisposed = false;
+		let attachments: IChatRequestVariableEntry[] = [];
+		const sessionFolderPills = new SessionFolderPills({
+			onDidChangeSelection: Event.None,
+			addedSessionFolderUris: [URI.file('/lib')],
+			isRestoringSelection: false,
+			removeSessionFolder: () => { },
+			resetSessionFolders: () => { resets++; },
+		}, {
+			onDidChangeAttachments: Event.None,
+			onDidRemoveAttachments: Event.None,
+			get attachments(): IChatRequestVariableEntry[] {
 				// As the disposed composer, whose chat widget no longer has an input
-				get attachments(): IChatRequestVariableEntry[] { throw new TypeError(`Cannot read properties of undefined (reading 'attachmentModel')`); },
+				if (inputDisposed) {
+					throw new TypeError(`Cannot read properties of undefined (reading 'attachmentModel')`);
+				}
+				return attachments;
 			},
-			_syncSessionFolderPills: () => syncSessionFolderPills.call(harness),
-		};
-		didSendSessionFolders.call(harness, false);
+			removeAttachment: (id: string) => { attachments = attachments.filter(attachment => attachment.id !== id); },
+			addAttachments: (...entries: IChatRequestVariableEntry[]) => { attachments = [...attachments, ...entries]; },
+		}, extUri, () => { });
+		sessionFolderPills.willSend();
+		// The session the send started replaced the widget, and with it its pills and input
+		sessionFolderPills.dispose();
+		inputDisposed = true;
+		sessionFolderPills.didSend(false);
 		const afterRejected = resets;
-		didSendSessionFolders.call(harness, true);
+		sessionFolderPills.didSend(true);
 		assert.deepStrictEqual({ afterRejected, afterAccepted: resets }, { afterRejected: 0, afterAccepted: 1 });
 	});
 
 	test('removing the last folder pill, as the input removes it before saying which, never shows it again, and logs the removal', async () => {
 		const registerSessionFolders = Reflect.get(NewChatWidget.prototype, '_registerSessionFolders') as (this: object) => void;
-		const syncSessionFolderPills = Reflect.get(NewChatWidget.prototype, '_syncSessionFolderPills') as (this: object) => void;
 		const logSessionFoldersChanged = Reflect.get(NewChatWidget.prototype, '_logSessionFoldersChanged') as (this: object, action: string, outcome: string) => void;
 		const folderChanges: unknown[] = [];
 		const telemetryService = new class extends NullTelemetryServiceShape {
@@ -4504,8 +4606,6 @@ suite('NewChatWidget', () => {
 		const attachmentsRemoved = disposables.add(new Emitter<readonly IChatRequestVariableEntry[]>());
 		const harness = {
 			_register: <T extends IDisposable>(disposable: T) => disposables.add(disposable),
-			_syncingSessionFolderPills: false,
-			_sendingSessionFolders: false,
 			uriIdentityService: { extUri },
 			chatContextPickService: { registerChatContextItem: () => Disposable.None },
 			telemetryService,
@@ -4525,7 +4625,6 @@ suite('NewChatWidget', () => {
 				removeAttachment: (id: string) => { attachments = attachments.filter(attachment => attachment.id !== id); attachmentsChanged.fire(); },
 				addAttachments: (...entries: IChatRequestVariableEntry[]) => { adds.push(...entries.map(entry => entry.name)); attachments = [...attachments, ...entries]; attachmentsChanged.fire(); },
 			},
-			_syncSessionFolderPills: () => syncSessionFolderPills.call(harness),
 			_logSessionFoldersChanged: (action: string, outcome: string) => logSessionFoldersChanged.call(harness, action, outcome),
 		};
 		registerSessionFolders.call(harness);
@@ -4796,6 +4895,23 @@ suite('NewChatWidget', () => {
 		}));
 
 		assert.deepStrictEqual(results, cases.map(({ name, reuse }) => ({ name, reuse })));
+	});
+
+	test('a draft is in the selected workspace only while that workspace starts in its folder: one of another folder counts as none', () => {
+		const folder = URI.file('/project');
+		const other = URI.file('/other');
+		const isSelectedWorkspaceConfig = Reflect.get(NewChatWidget.prototype, '_isSelectedWorkspaceConfig') as (this: object, session: ITestSessionWithChat, folderUri: URI, withAddedFolders?: boolean) => boolean;
+		const configOfOther: ISessionWorkspaceConfig = { uri: URI.file('/other.code-workspace'), name: 'Other', folders: [other, folder] };
+		const check = (draftConfig: ISessionWorkspaceConfig | undefined, selectedConfig: ISessionWorkspaceConfig | undefined) => isSelectedWorkspaceConfig.call({
+			_workspacePicker: { selectedWorkspaceConfig: selectedConfig, addedSessionFolderUris: [] },
+			_requestedWorkspaceConfig: undefined,
+			_getDraftWorkspaceConfig: getDraftWorkspaceConfig,
+			uriIdentityService: { extUri },
+		}, upcastPartial<ITestSessionWithChat>({
+			sessionId: 'draft',
+			workspace: constObservable(upcastPartial<ISessionWorkspace>({ workspaceConfig: draftConfig, folders: (draftConfig?.folders ?? [folder]).map(root => ({ root, workingDirectory: root, name: 'project', description: undefined })) })),
+		}), folder);
+		assert.deepStrictEqual({ folderDraft: check(undefined, configOfOther), workspaceDraft: check(configOfOther, configOfOther) }, { folderDraft: true, workspaceDraft: false });
 	});
 
 	test('adding or removing a folder replaces a draft not yet sent with its choices, such as the isolation the user picked, but another selection or a started session starts afresh', async () => {

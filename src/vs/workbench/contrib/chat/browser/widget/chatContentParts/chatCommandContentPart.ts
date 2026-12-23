@@ -5,7 +5,7 @@
 
 import * as dom from '../../../../../../base/browser/dom.js';
 import { Button } from '../../../../../../base/browser/ui/button/button.js';
-import { Disposable } from '../../../../../../base/common/lifecycle.js';
+import { Disposable, DisposableStore } from '../../../../../../base/common/lifecycle.js';
 import { localize } from '../../../../../../nls.js';
 import { ICommandService } from '../../../../../../platform/commands/common/commands.js';
 import { defaultButtonStyles } from '../../../../../../platform/theme/browser/defaultStyles.js';
@@ -16,6 +16,29 @@ import { isResponseVM } from '../../../common/model/chatViewModel.js';
 import { Command } from '../../../../../../editor/common/languages.js';
 
 const $ = dom.$;
+
+/** Whether the commands of what is drawn for `context` can be run. Those of a restored response can't, as it can come from an imported file. */
+export function areChatCommandsEnabled(context: IChatContentPartRenderContext): boolean {
+	return !isResponseVM(context.element) || !context.element.isStale;
+}
+
+/** A button that runs a command of a response, or that only says it is not available when `enabled` is not set. It is disposed with `store`. */
+export function renderChatCommandButton(container: HTMLElement, command: Command, enabled: boolean, secondary: boolean | undefined, commandService: ICommandService, store: DisposableStore): Button {
+	const tooltip = enabled ?
+		command.tooltip :
+		localize('commandButtonDisabled', "Button not available in restored chat");
+	const button = store.add(new Button(container, { ...defaultButtonStyles, supportIcons: true, title: tooltip, secondary }));
+	button.label = command.title;
+	button.enabled = enabled;
+
+	// TODO still need telemetry for command buttons
+	store.add(button.onDidClick(() => {
+		if (enabled) {
+			commandService.executeCommand(command.id, ...(command.arguments ?? []));
+		}
+	}));
+	return button;
+}
 
 export class ChatCommandButtonContentPart extends Disposable implements IChatContentPart {
 	public readonly domNode: HTMLElement;
@@ -28,29 +51,17 @@ export class ChatCommandButtonContentPart extends Disposable implements IChatCon
 		super();
 
 		this.domNode = $('.chat-command-button');
-		const enabled = !isResponseVM(context.element) || !context.element.isStale;
+		const enabled = areChatCommandsEnabled(context);
 
 		// Render the primary button
-		this.renderButton(this.domNode, commandButton.command, enabled, commandButton.secondary);
+		renderChatCommandButton(this.domNode, commandButton.command, enabled, commandButton.secondary, this.commandService, this._store);
 
 		// Render additional buttons if any
 		if (commandButton.additionalCommands) {
 			for (const command of commandButton.additionalCommands) {
-				this.renderButton(this.domNode, command, enabled, true);
+				renderChatCommandButton(this.domNode, command, enabled, true, this.commandService, this._store);
 			}
 		}
-	}
-
-	private renderButton(container: HTMLElement, command: Command, enabled: boolean, secondary?: boolean): void {
-		const tooltip = enabled ?
-			command.tooltip :
-			localize('commandButtonDisabled', "Button not available in restored chat");
-		const button = this._register(new Button(container, { ...defaultButtonStyles, supportIcons: true, title: tooltip, secondary }));
-		button.label = command.title;
-		button.enabled = enabled;
-
-		// TODO still need telemetry for command buttons
-		this._register(button.onDidClick(() => this.commandService.executeCommand(command.id, ...(command.arguments ?? []))));
 	}
 
 	hasSameContent(other: IChatProgressRenderableResponseContent): boolean {

@@ -296,6 +296,34 @@ suite('ChatMarkdownContentPart', () => {
 		disposables.dispose();
 	});
 
+	test('preserves explicit ordered list numbers in requests but keeps Markdown numbering in responses', () => {
+		const text = '2. First\n4. Second\n   1) Yes\n   4) No\n5. Third\n2. Last';
+		const request = createMarkdownPart(text, {
+			...createRenderContext(),
+			element: upcastPartial<IChatRequestViewModel>({
+				id: 'request',
+				sessionResource: URI.parse('chat-session://test/session1'),
+				message: { text, parts: [] },
+				contentReferences: [],
+			}),
+		});
+		const lists = (part: ChatMarkdownContentPart) => Array.from(part.domNode.querySelectorAll('ol'), list => ({
+			start: list.start,
+			values: Array.from(list.children, item => item.getAttribute('value')),
+		}));
+
+		assert.deepStrictEqual({ request: lists(request), response: lists(createMarkdownPart(text)) }, {
+			request: [
+				{ start: 2, values: [null, '4', null, '2'] },
+				{ start: 1, values: [null, '4'] },
+			],
+			response: [
+				{ start: 2, values: [null, null, null, null] },
+				{ start: 1, values: [null, null] },
+			],
+		});
+	});
+
 	test('preserves Unicode prompt names and Markdown delimiters in request decorations', () => {
 		const decorationsRenderer = disposables.add(instantiationService.createInstance(ChatMarkdownDecorationsRenderer));
 		const names = [
@@ -572,7 +600,16 @@ suite('ChatMarkdownContentPart', () => {
 			await fileService.writeFile(resource, imageBytes);
 		});
 
+		/** Chat images load once they are rendered near the visible area, as in a transcript. */
+		function show(part: ChatMarkdownContentPart): void {
+			if (!part.domNode.isConnected) {
+				mainWindow.document.body.appendChild(part.domNode);
+				disposables.add(toDisposable(() => part.domNode.remove()));
+			}
+		}
+
 		async function waitForImage(part: ChatMarkdownContentPart): Promise<HTMLImageElement> {
+			show(part);
 			const image = part.domNode.querySelector('img')!;
 			if (image.complete && image.naturalWidth > 0) {
 				return image;
@@ -685,13 +722,30 @@ suite('ChatMarkdownContentPart', () => {
 			await assert.rejects(fetch(source));
 		});
 
+		test('reads a file image only once it is shown', async () => {
+			const read = spy(fileService, 'readFile');
+			disposables.add(toDisposable(() => read.restore()));
+			const part = createMarkdownPart('![Robot](./image.png)');
+			await timeout(100);
+			const readsWhileHidden = read.callCount;
+			const image = await waitForImage(part);
+
+			assert.deepStrictEqual({ readsWhileHidden, reads: read.callCount, loaded: image.naturalWidth }, { readsWhileHidden: 0, reads: 1, loaded: 1 });
+		});
+
 		test('does not activate a pending image after disposal', async () => {
 			const content = await fileService.readFile(resource);
 			const pending = new DeferredPromise<typeof content>();
-			const read = stub(fileService, 'readFile').returns(pending.p);
+			const started = new DeferredPromise<void>();
+			const read = stub(fileService, 'readFile').callsFake(() => {
+				started.complete();
+				return pending.p;
+			});
 			disposables.add(toDisposable(() => read.restore()));
 			const part = createMarkdownPart('![Robot](./image.png)');
 			const image = part.domNode.querySelector('img')!;
+			show(part);
+			await started.p;
 			part.dispose();
 			await pending.complete(content);
 			await timeout(0);
@@ -767,6 +821,7 @@ suite('ChatMarkdownContentPart', () => {
 		test('preserves alternative text when the browser cannot decode the image', async () => {
 			await fileService.writeFile(resource, VSBuffer.fromString('not an image'));
 			const part = createMarkdownPart('![Robot](./image.png)');
+			show(part);
 			const image = part.domNode.querySelector('img')!;
 			const failed = new DeferredPromise<void>();
 			disposables.add(addDisposableListener(image, 'error', () => failed.complete()));

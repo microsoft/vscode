@@ -181,7 +181,7 @@ suite('ActionWidgetService', () => {
 	]) {
 		test(`picker closing motion with ${name}`, () => {
 			const { container, service, contextView } = setup();
-			const clock = sinon.useFakeTimers();
+			const clock = sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
 			disposables.add(toDisposable(() => clock.restore()));
 			container.classList.add(...classes.split(' '));
 			let hides = 0;

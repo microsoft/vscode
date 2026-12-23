@@ -99,8 +99,7 @@ class MobileChatInputConfigPicker extends Disposable {
 			switchToModel: modelIdentifier => this._switchToModel(modelIdentifier),
 		}));
 		this._register(autorun(reader => {
-			this._phonePresenter.enabled.read(reader);
-			if (this._phonePresenter.supportsUnifiedConfiguration) {
+			if (this._phonePresenter.supportsUnifiedConfiguration?.read(reader)) {
 				reader.store.add(this._phonePresenter.registerSessionModelPicker({
 					getSessionContext: () => createChatPhoneInputSessionContext(this._session.read(undefined), this._chat.read(undefined)),
 					selectModel: identifier => this._switchToModel(identifier),
@@ -240,7 +239,7 @@ class MobileChatInputConfigPicker extends Disposable {
 		// Leading icon: the current mode's icon if a mode is selected,
 		// otherwise nothing.
 		const modeIcon = ctx.currentMode ? getAgentHostModeIcon(ctx.currentMode) : undefined;
-		const unified = this._phonePresenter.supportsUnifiedConfiguration;
+		const unified = this._phonePresenter.supportsUnifiedConfiguration?.get();
 		this._triggerElement.classList.toggle('chat-phone-input-chip', !!unified);
 		if (!unified && modeIcon) {
 			dom.append(this._triggerElement, renderIcon(modeIcon));

@@ -1235,21 +1235,27 @@ suite('RunSubagentTool', () => {
 			});
 		});
 
-		test('still copies the current user-invoked agent when no name is supplied', async () => {
-			const capturedRequests: IChatAgentRequest[] = [];
-			const tool = createAllowlistTool({
-				customAgents: [{ ...createAgent('Hidden'), visibility: { userInvocable: true, agentInvocable: false } }],
-				currentModeInstructions: { name: 'Hidden', content: 'Hidden instructions', toolReferences: [] },
-				capturedRequests,
+		for (const { label, allowedSubagents } of [
+			{ label: 'no allowlist', allowedSubagents: undefined },
+			{ label: 'a wildcard allowlist', allowedSubagents: ['*'] },
+			{ label: 'an allowlist including itself', allowedSubagents: ['Hidden'] },
+		]) {
+			test(`still copies the current user-invoked agent with ${label} when no name is supplied`, async () => {
+				const capturedRequests: IChatAgentRequest[] = [];
+				const tool = createAllowlistTool({
+					customAgents: [{ ...createAgent('Hidden'), visibility: { userInvocable: true, agentInvocable: false } }],
+					currentModeInstructions: { name: 'Hidden', content: 'Hidden instructions', toolReferences: [], allowedSubagents },
+					capturedRequests,
+				});
+				const invocation = createInvocation(undefined);
+				await prepareInvocation(tool, invocation);
+				const result = await tool.invoke(invocation, countTokens, noProgress, CancellationToken.None);
+				assert.deepStrictEqual({ result: getResultText(result), instructions: capturedRequests[0]?.modeInstructions?.content }, {
+					result: completed,
+					instructions: 'Hidden instructions',
+				});
 			});
-			const invocation = createInvocation(undefined);
-			await prepareInvocation(tool, invocation);
-			const result = await tool.invoke(invocation, countTokens, noProgress, CancellationToken.None);
-			assert.deepStrictEqual({ result: getResultText(result), instructions: capturedRequests[0]?.modeInstructions?.content }, {
-				result: completed,
-				instructions: 'Hidden instructions',
-			});
-		});
+		}
 
 		test('checks model invocation visibility against the calling subagent', async () => {
 			const outcomes: INestedCallOutcome[] = [];
@@ -1304,6 +1310,69 @@ suite('RunSubagentTool', () => {
 			}, {
 				requestCount: 0,
 				result: 'Error invoking subagent: Requested agent \'Forbidden\' is not allowed by the current agent.',
+			});
+		});
+
+		test('rejects a copy of the current agent when it is outside the allowlist', async () => {
+			const capturedRequests: IChatAgentRequest[] = [];
+			const tool = createAllowlistTool({
+				customAgents: [createAgent('Allowed')],
+				currentModeInstructions: { name: 'Coordinator', content: 'Coordinate', toolReferences: [], allowedSubagents: ['Allowed'] },
+				capturedRequests,
+			});
+
+			const outcomes: INestedCallOutcome[] = [];
+			for (const agentName of [undefined, '']) {
+				const invocation = createInvocation(agentName);
+				let prepare = 'ok';
+				try {
+					await prepareInvocation(tool, invocation);
+				} catch (error) {
+					prepare = error instanceof Error ? error.message : String(error);
+				}
+				const result = await tool.invoke(invocation, countTokens, noProgress, CancellationToken.None);
+				outcomes.push({ caller: 'Coordinator', agentName, prepare, invoke: getResultText(result) });
+			}
+
+			assert.deepStrictEqual({
+				outcomes,
+				invokedAgents: capturedRequests.map(request => request.subAgentName),
+			}, {
+				outcomes: [undefined, ''].map(agentName => ({
+					caller: 'Coordinator',
+					agentName,
+					prepare: notAllowed('Coordinator'),
+					invoke: `Error invoking subagent: ${notAllowed('Coordinator')}`,
+				})),
+				invokedAgents: [],
+			});
+		});
+
+		test('rejects an implicit copy when the current agent name is empty', async () => {
+			const capturedRequests: IChatAgentRequest[] = [];
+			const tool = createAllowlistTool({
+				customAgents: [createAgent('Allowed')],
+				currentModeInstructions: { name: '', content: 'Coordinate', toolReferences: [], allowedSubagents: [] },
+				capturedRequests,
+			});
+			const invocation = createInvocation(undefined);
+
+			let prepare = 'ok';
+			try {
+				await prepareInvocation(tool, invocation);
+			} catch (error) {
+				prepare = error instanceof Error ? error.message : String(error);
+			}
+			const result = await tool.invoke(invocation, countTokens, noProgress, CancellationToken.None);
+
+			assert.deepStrictEqual({
+				prepare,
+				invoke: getResultText(result),
+				invokedAgents: capturedRequests.map(request => request.subAgentName),
+			}, {
+				prepare: notAllowed(''),
+				invoke: `Error invoking subagent: ${notAllowed('')}`,
+				invokedAgents: [],
 			});
 		});
 
@@ -1420,7 +1489,7 @@ suite('RunSubagentTool', () => {
 			const tool = createAllowlistTool({
 				customAgents: [
 					{
-						...createAgent('B', ['C']),
+						...createAgent('B', ['B', 'C']),
 						model: [modelName],
 						tools: ['readTool', RunSubagentTool.Id],
 						hooks: { [HookType.PreToolUse]: [{ command: 'guard-read' }], [HookType.Stop]: [{ command: 'on-stop' }] },
@@ -1460,8 +1529,8 @@ suite('RunSubagentTool', () => {
 			}, {
 				preparedAgentName: 'B',
 				invokedAgents: [
-					{ subAgentName: 'B', instructions: 'B instructions', allowedSubagents: ['C'], model: 'b-model-id', tools: bTools, hooks: bHooks },
-					{ subAgentName: 'B', instructions: 'B instructions', allowedSubagents: ['C'], model: 'b-model-id', tools: bTools, hooks: bHooks },
+					{ subAgentName: 'B', instructions: 'B instructions', allowedSubagents: ['B', 'C'], model: 'b-model-id', tools: bTools, hooks: bHooks },
+					{ subAgentName: 'B', instructions: 'B instructions', allowedSubagents: ['B', 'C'], model: 'b-model-id', tools: bTools, hooks: bHooks },
 				],
 			});
 		});

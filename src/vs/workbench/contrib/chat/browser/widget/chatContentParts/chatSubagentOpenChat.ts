@@ -76,9 +76,6 @@ export interface IOpenSubagentChatContext {
 	readonly runtimeModelConfiguration?: IAgentRuntimeModelConfiguration;
 	/** Copilot credits (AIC) this subagent has consumed so far. */
 	readonly credits?: number;
-	readonly parentModelId?: string;
-	readonly parentModelName?: string;
-	readonly parentResolvedModelId?: string;
 	readonly isActive?: boolean;
 	readonly isError?: boolean;
 	readonly activeToolCallId?: string;
@@ -228,27 +225,6 @@ export function getSubagentEditorResource(context: IOpenSubagentChatContext): UR
 	} catch {
 		return undefined;
 	}
-}
-
-/** Compares known model identities, falling back to labels for legacy invocations. A concrete model always shows under an Auto parent. */
-export function shouldShowSubagentModel(subagentModelName: string | undefined, parentModelId: string | undefined, parentModelName: string | undefined, parentModelMetadataId: string | undefined, subagentModelId?: string): boolean {
-	const normalize = (value: string | undefined) => value?.trim().toLowerCase();
-	const subagent = normalize(subagentModelName);
-	if (!subagent || subagent === AUTO_RAW_MODEL_ID) {
-		return false;
-	}
-	const parentIdSuffix = parentModelId?.slice(parentModelId.lastIndexOf(':') + 1);
-	const parents = [parentModelId, parentIdSuffix, parentModelName, parentModelMetadataId].map(normalize);
-	// The picker can move to Auto after the request starts, so decide Auto from the
-	// request's own model id and consult the live selection only when it is absent.
-	const autoCandidates = parentModelId ? [parentModelId, parentIdSuffix].map(normalize) : parents;
-	if (autoCandidates.includes(AUTO_RAW_MODEL_ID)) {
-		return true;
-	}
-	if (subagentModelId && parentModelId) {
-		return subagentModelId !== parentModelId;
-	}
-	return !parents.includes(subagent);
 }
 
 export function formatCompactSubagentDuration(startedAt: number, duration: number | undefined, now: number = Date.now()): string {
@@ -554,9 +530,8 @@ export class OpenSubagentChatActionViewItem extends BaseActionViewItem {
 	}
 
 	protected get showModel(): boolean {
-		const context = this.pillContext;
-		const parentModel = context?.parentModelId ? this.languageModelsService.lookupLanguageModel(context.parentModelId) : undefined;
-		return shouldShowSubagentModel(this.modelName, context?.parentModelId, context?.parentModelName ?? parentModel?.name, context?.parentResolvedModelId ?? parentModel?.id, context?.modelId);
+		const name = this.modelName?.trim();
+		return !!name && name.toLowerCase() !== AUTO_RAW_MODEL_ID;
 	}
 
 	protected get isActive(): boolean {

@@ -114,6 +114,33 @@ it('keeps read-only mode untouched, toggles interactivity live, and edits labels
 		await page.keyboard.press('Delete');
 		await page.waitForFunction(() => !window.mermaidInteractiveTest.getText().includes('Second'), { timeout: 5000 });
 
+		// 4b. Single-node diagram: dragging a port outside Mermaid's narrow `<svg>` renders the drag preview
+		// in a full-viewport overlay (unclipped) and creates a new connected node on release.
+		await frame.locator('g.node.mme-node[data-mme-node-id="A"]').click();
+		const dragSetup = await frame.evaluate(() => {
+			const mermaidSvg = document.querySelector('main > .mermaid > svg')!.getBoundingClientRect();
+			const ports = [...document.querySelectorAll('.mme-port')].map(p => {
+				const r = p.getBoundingClientRect();
+				return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+			}).sort((a, b) => b.x - a.x);
+			return { port: ports[0], svgRight: mermaidSvg.right, frameWidth: document.documentElement.clientWidth };
+		});
+		const iframeBox = (await page.locator('iframe').boundingBox())!;
+		await page.mouse.move(iframeBox.x + dragSetup.port.x, iframeBox.y + dragSetup.port.y);
+		await page.mouse.down();
+		await page.mouse.move(iframeBox.x + dragSetup.port.x + 180, iframeBox.y + dragSetup.port.y, { steps: 6 });
+		const dragOverlayCheck = await frame.evaluate(svgRight => {
+			const overlay = document.querySelector('svg.mme-drag-overlay')?.getBoundingClientRect();
+			const ghost = document.querySelector('svg.mme-drag-overlay .mme-ghost-node')?.getBoundingClientRect();
+			return {
+				overlaySpansViewport: !!overlay && overlay.width >= document.documentElement.clientWidth - 1,
+				ghostOutsideMermaidSvg: !!ghost && ghost.left > svgRight,
+			};
+		}, dragSetup.svgRight);
+		assert.deepEqual(dragOverlayCheck, { overlaySpansViewport: true, ghostOutsideMermaidSvg: true });
+		await page.mouse.up();
+		await page.waitForFunction(() => window.mermaidInteractiveTest.getText().includes('Node1[New Node]'), { timeout: 5000 });
+
 		// 5. Frame reuse (`force: true`) re-reports height even when the diagram height is unchanged.
 		const countBeforeReuse = await page.evaluate(() => window.mermaidInteractiveTest.reportedHeights.length);
 		const currentText = await page.evaluate(() => window.mermaidInteractiveTest.getText());
