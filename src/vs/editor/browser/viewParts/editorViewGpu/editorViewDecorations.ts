@@ -17,6 +17,21 @@ interface IResolvedDecorationPaint {
 	readonly kinds: readonly DecorationKindInput[];
 }
 
+/** Elements that carry a `className` decoration's class, and what its style is compared with. */
+interface IContentProbe {
+	readonly line: HTMLElement;
+	readonly baseline: HTMLElement;
+	readonly probe: HTMLElement;
+}
+
+/** Elements that carry an inline decoration's class, and what its style is compared with. */
+interface IInlineProbe {
+	readonly line: HTMLElement;
+	readonly baseline: HTMLElement;
+	readonly probe: HTMLElement;
+	readonly tokenProbe: HTMLElement;
+}
+
 interface IBorderSide {
 	readonly color: Color;
 	readonly width: number;
@@ -167,17 +182,14 @@ export class EditorViewDecorationResolver {
 	private readonly _styleIds = new Map<string, number>();
 	private _focused = false;
 	private readonly _container: HTMLElement;
-	private readonly _baseline: HTMLElement;
-	private readonly _probe: HTMLElement;
+	private _contentProbe: IContentProbe;
 	private _nextStyleId = 1;
 
 	private readonly _inlineCache = new Map<string, IInlineTextStyle | null>();
 	private readonly _inlineWidthCache = new Map<string, number | null>();
 	private readonly _mouseCursorCache = new Map<string, string | null>();
 	private readonly _inlineContainer: HTMLElement;
-	private readonly _inlineBaseline: HTMLElement;
-	private readonly _inlineProbe: HTMLElement;
-	private readonly _inlineTokenProbe: HTMLElement;
+	private _inlineProbe: IInlineProbe;
 	private _nextInlineStyleId = 1;
 	private _inlineBoxes = false;
 	private _inlineBlocks = false;
@@ -188,6 +200,9 @@ export class EditorViewDecorationResolver {
 	private readonly _labelProbe: HTMLElement;
 	private _labelFontId: string | undefined;
 	private _labelGeneration = 0;
+
+	/** Whether {@link prepare} keeps the probes attached while it reads one class after another. */
+	private _preparing = false;
 
 	constructor(private readonly _editorRoot: HTMLElement) {
 		// Auxiliary documents disallow element creation to preserve the main DOM realm.
@@ -200,17 +215,8 @@ export class EditorViewDecorationResolver {
 		this._container.style.width = '100px';
 		this._container.style.height = '20px';
 
-		const line = document.createElement('div');
-		line.style.width = '100px';
-		line.style.height = '20px';
-		this._baseline = document.createElement('div');
-		this._baseline.className = 'cdr';
-		this._probe = document.createElement('div');
-		// The size of a rendered `.cdr` box, which a `::before` can fill.
-		this._probe.style.width = '100px';
-		this._probe.style.height = '20px';
-		line.append(this._baseline, this._probe);
-		this._container.append(line);
+		this._contentProbe = this._createContentProbe();
+		this._container.append(this._contentProbe.line);
 
 		// Mirrors a rendered token span, `.view-lines > .view-line > span > span.mtkN`,
 		// so view-line-scoped decoration selectors match, and the view lines'
@@ -222,16 +228,8 @@ export class EditorViewDecorationResolver {
 		this._inlineContainer.style.position = 'absolute';
 		this._inlineContainer.style.opacity = '0';
 		this._inlineContainer.style.pointerEvents = 'none';
-		const inlineLine = document.createElement('div');
-		inlineLine.className = 'view-line';
-		const inlineParent = document.createElement('span');
-		inlineParent.style.color = INLINE_SENTINEL_COLOR;
-		this._inlineBaseline = document.createElement('span');
-		this._inlineProbe = document.createElement('span');
-		this._inlineTokenProbe = document.createElement('span');
-		inlineParent.append(this._inlineBaseline, this._inlineProbe, this._inlineTokenProbe);
-		inlineLine.append(inlineParent);
-		this._inlineContainer.append(inlineLine);
+		this._inlineProbe = this._createInlineProbe();
+		this._inlineContainer.append(this._inlineProbe.line);
 
 		// Mirrors the empty span a view line renders for before/after content,
 		// `.view-lines > .view-line > span > span.className`, in the editor's
@@ -249,6 +247,113 @@ export class EditorViewDecorationResolver {
 		labelParent.append(this._labelBaseline, this._labelProbe);
 		labelLine.append(labelParent);
 		this._labelContainer.append(labelLine);
+	}
+
+	private _createContentProbe(): IContentProbe {
+		const document = mainWindow.document;
+		const line = document.createElement('div');
+		line.style.width = '100px';
+		line.style.height = '20px';
+		const baseline = document.createElement('div');
+		baseline.className = 'cdr';
+		const probe = document.createElement('div');
+		// The size of a rendered `.cdr` box, which a `::before` can fill.
+		probe.style.width = '100px';
+		probe.style.height = '20px';
+		line.append(baseline, probe);
+		return { line, baseline, probe };
+	}
+
+	private _createInlineProbe(): IInlineProbe {
+		const document = mainWindow.document;
+		const line = document.createElement('div');
+		line.className = 'view-line';
+		const parent = document.createElement('span');
+		parent.style.color = INLINE_SENTINEL_COLOR;
+		const baseline = document.createElement('span');
+		const probe = document.createElement('span');
+		const tokenProbe = document.createElement('span');
+		parent.append(baseline, probe, tokenProbe);
+		line.append(parent);
+		return { line, baseline, probe, tokenProbe };
+	}
+
+	/**
+	 * Resolve the classes of `decorations` that nothing resolved yet together.
+	 * On its own, each class attaches its probes and reads them, which makes the
+	 * browser recalculate styles and lay out for every one: a frame that shows
+	 * hundreds of new decoration types would do so hundreds of times. Here the
+	 * probes of all of them are attached at once, so the browser does it once.
+	 */
+	public prepare(decorations: readonly ViewModelDecoration[]): void {
+		const contentCache = this._caches[this._focused ? 1 : 0];
+		const content = new Set<string>();
+		const inline = new Set<string>();
+		for (const { options } of decorations) {
+			const className = options.className?.trim();
+			if (className && !contentCache.has(className)) {
+				content.add(className);
+			}
+			for (const inlineClassName of [options.inlineClassName, options.before?.inlineClassName, options.after?.inlineClassName]) {
+				if (inlineClassName && !(this._inlineCache.has(inlineClassName) && this._mouseCursorCache.has(inlineClassName))) {
+					inline.add(inlineClassName);
+				}
+			}
+		}
+		if (content.size + inline.size < 2) {
+			// Resolving it when it is needed costs the same.
+			return;
+		}
+
+		const contentProbes = Array.from(content, className => {
+			const probe = this._createContentProbe();
+			probe.probe.className = `cdr ${className}`;
+			return { className, probe };
+		});
+		const inlineProbes = Array.from(inline, className => {
+			const probe = this._createInlineProbe();
+			probe.baseline.className = 'mtk1';
+			probe.probe.className = className;
+			probe.tokenProbe.className = `mtk1 ${className}`;
+			return { className, probe };
+		});
+		const contentProbe = this._contentProbe;
+		const inlineProbe = this._inlineProbe;
+		this._container.replaceChildren(...contentProbes.map(({ probe }) => probe.line));
+		this._inlineContainer.replaceChildren(...inlineProbes.map(({ probe }) => probe.line));
+		this._editorRoot.append(this._container, this._inlineContainer);
+		this._preparing = true;
+		try {
+			for (const { className, probe } of contentProbes) {
+				this._contentProbe = probe;
+				this._resolvePaint(className);
+			}
+			for (const { className, probe } of inlineProbes) {
+				this._inlineProbe = probe;
+				this.resolveMouseCursor(className);
+				this.resolveInlineStyle(className);
+			}
+		} finally {
+			this._preparing = false;
+			this._container.remove();
+			this._inlineContainer.remove();
+			this._contentProbe = contentProbe;
+			this._inlineProbe = inlineProbe;
+			this._container.replaceChildren(contentProbe.line);
+			this._inlineContainer.replaceChildren(inlineProbe.line);
+		}
+	}
+
+	private _attach(container: HTMLElement): void {
+		if (!this._preparing) {
+			this._editorRoot.append(container);
+		}
+	}
+
+	private _detach(container: HTMLElement): void {
+		if (!this._preparing) {
+			container.remove();
+		}
 	}
 
 	public clear(): void {
@@ -471,13 +576,13 @@ export class EditorViewDecorationResolver {
 		if (!window) {
 			return undefined;
 		}
-		this._inlineProbe.className = className;
-		this._editorRoot.append(this._inlineContainer);
+		this._inlineProbe.probe.className = className;
+		this._attach(this._inlineContainer);
 		try {
-			const display = window.getComputedStyle(this._inlineProbe).display;
+			const display = window.getComputedStyle(this._inlineProbe.probe).display;
 			// Without a box, sizes read as computed values, which need no layout.
-			this._inlineProbe.style.display = 'none';
-			const style = window.getComputedStyle(this._inlineProbe);
+			this._inlineProbe.probe.style.display = 'none';
+			const style = window.getComputedStyle(this._inlineProbe.probe);
 			const length = (property: string) => {
 				const value = style.getPropertyValue(property);
 				return value === 'auto' ? 0 : value.endsWith('px') ? Number.parseFloat(value) : Number.NaN;
@@ -498,8 +603,8 @@ export class EditorViewDecorationResolver {
 			}
 			return Number.isFinite(width) ? Math.max(0, width) : undefined;
 		} finally {
-			this._inlineProbe.style.display = '';
-			this._inlineContainer.remove();
+			this._inlineProbe.probe.style.display = '';
+			this._detach(this._inlineContainer);
 		}
 	}
 
@@ -530,14 +635,14 @@ export class EditorViewDecorationResolver {
 		if (!window) {
 			return undefined;
 		}
-		this._inlineBaseline.className = 'mtk1';
-		this._inlineProbe.className = className;
-		this._inlineTokenProbe.className = `mtk1 ${className}`;
-		this._editorRoot.append(this._inlineContainer);
+		this._inlineProbe.baseline.className = 'mtk1';
+		this._inlineProbe.probe.className = className;
+		this._inlineProbe.tokenProbe.className = `mtk1 ${className}`;
+		this._attach(this._inlineContainer);
 		try {
-			const baseline = window.getComputedStyle(this._inlineBaseline);
-			const style = window.getComputedStyle(this._inlineProbe);
-			const tokenStyle = window.getComputedStyle(this._inlineTokenProbe);
+			const baseline = window.getComputedStyle(this._inlineProbe.baseline);
+			const style = window.getComputedStyle(this._inlineProbe.probe);
+			const tokenStyle = window.getComputedStyle(this._inlineProbe.tokenProbe);
 			if (style.display === 'none' || Number.parseFloat(style.fontSize) === 0) {
 				return { id: this._nextInlineStyleId++, collapsed: true };
 			}
@@ -580,7 +685,7 @@ export class EditorViewDecorationResolver {
 				...(block ? { block } : {}),
 			};
 		} finally {
-			this._inlineContainer.remove();
+			this._detach(this._inlineContainer);
 		}
 	}
 
@@ -592,9 +697,9 @@ export class EditorViewDecorationResolver {
 	 */
 	private _readInlineBlock(window: Window, paint: IInlineBoxStyle | undefined): IInlineTextStyle | undefined {
 		// Without a box, sizes read as computed values, which need no layout.
-		this._inlineProbe.style.display = 'none';
+		this._inlineProbe.probe.style.display = 'none';
 		try {
-			const style = window.getComputedStyle(this._inlineProbe);
+			const style = window.getComputedStyle(this._inlineProbe.probe);
 			const length = (property: string) => {
 				const value = style.getPropertyValue(property);
 				return value.endsWith('px') ? Number.parseFloat(value) : Number.NaN;
@@ -633,7 +738,7 @@ export class EditorViewDecorationResolver {
 				...(marginLeft > 0 || marginRight > 0 ? { margins: [Math.max(0, marginLeft), Math.max(0, marginRight)] as const } : {}),
 			};
 		} finally {
-			this._inlineProbe.style.display = '';
+			this._inlineProbe.probe.style.display = '';
 		}
 	}
 
@@ -659,14 +764,14 @@ export class EditorViewDecorationResolver {
 		if (!window) {
 			return undefined;
 		}
-		this._inlineBaseline.className = 'mtk1';
-		this._inlineTokenProbe.className = `mtk1 ${className}`;
-		this._editorRoot.append(this._inlineContainer);
+		this._inlineProbe.baseline.className = 'mtk1';
+		this._inlineProbe.tokenProbe.className = `mtk1 ${className}`;
+		this._attach(this._inlineContainer);
 		try {
-			const cursor = window.getComputedStyle(this._inlineTokenProbe).cursor;
-			return cursor !== window.getComputedStyle(this._inlineBaseline).cursor ? cursor : undefined;
+			const cursor = window.getComputedStyle(this._inlineProbe.tokenProbe).cursor;
+			return cursor !== window.getComputedStyle(this._inlineProbe.baseline).cursor ? cursor : undefined;
 		} finally {
-			this._inlineContainer.remove();
+			this._detach(this._inlineContainer);
 		}
 	}
 
@@ -841,19 +946,20 @@ export class EditorViewDecorationResolver {
 			return undefined;
 		}
 
-		this._probe.className = `cdr ${className}`;
-		this._editorRoot.append(this._container);
+		const { baseline: baselineProbe, probe } = this._contentProbe;
+		probe.className = `cdr ${className}`;
+		this._attach(this._container);
 		try {
-			const baseline = window.getComputedStyle(this._baseline);
-			const style = window.getComputedStyle(this._probe);
-			const before = window.getComputedStyle(this._probe, '::before');
-			const after = window.getComputedStyle(this._probe, '::after');
+			const baseline = window.getComputedStyle(baselineProbe);
+			const style = window.getComputedStyle(probe);
+			const before = window.getComputedStyle(probe, '::before');
+			const after = window.getComputedStyle(probe, '::after');
 
 			if (this._hasUnsupportedPaint(style, baseline)
 				|| this._pseudoElementPaints(after)) {
 				return undefined;
 			}
-			const boxFill = this._readBoxFill(style, before, window.getComputedStyle(this._baseline, '::before'));
+			const boxFill = this._readBoxFill(style, before, window.getComputedStyle(baselineProbe, '::before'));
 			if (boxFill === null) {
 				return undefined;
 			}
@@ -893,8 +999,7 @@ export class EditorViewDecorationResolver {
 			}
 			return kinds.length > 0 ? kinds : undefined;
 		} finally {
-			this._container.remove();
-			this._probe.className = '';
+			this._detach(this._container);
 		}
 	}
 

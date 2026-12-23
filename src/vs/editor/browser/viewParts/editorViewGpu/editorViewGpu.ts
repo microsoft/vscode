@@ -23,6 +23,7 @@ import { HorizontalGuidesState } from '../../../common/textModelGuides.js';
 import type { IViewLineTokens } from '../../../common/tokens/lineTokens.js';
 import type * as viewEvents from '../../../common/viewEvents.js';
 import { ViewEventType } from '../../../common/viewEvents.js';
+import type { ViewportData } from '../../../common/viewLayout/viewLinesViewportData.js';
 import type { ViewContext } from '../../../common/viewModel/viewContext.js';
 import { HorizontalPosition, HorizontalRange, LineVisibleRanges, type ILinesVisibleRangesRequest, type IViewLines, type RenderingContext, type RestrictedRenderingContext } from '../../view/renderingContext.js';
 import { ViewPart } from '../../view/viewPart.js';
@@ -1723,7 +1724,9 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 		let injectedTextSetsMouseCursor = false;
 		if (start < end) {
 			const viewRange = narrow ? visible : new Range(start + 1, viewModel.getLineMinColumn(start + 1), end, viewModel.getLineMaxColumn(end));
-			for (const decoration of viewModel.getDecorationsInViewport(viewRange)) {
+			const viewDecorations = viewModel.getDecorationsInViewport(viewRange);
+			this._decorationResolver.prepare(viewDecorations);
+			for (const decoration of viewDecorations) {
 				const foldingControl = this._foldingControlForDecoration(decoration);
 				const foldingLine = decoration.range.startLineNumber - 1;
 				if (foldingControl && foldingLine >= start && foldingLine < end) {
@@ -2104,6 +2107,11 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 		// (`scrollAnchor`) shows, moved, what it would draw.
 		return this._overscan && this._incrementalRendering && (Number.isInteger(dpr) || !!editorView?.scrollAnchor)
 			&& !!editorView?.supportsSurfaces && !!editorView.presentNextFrame;
+	}
+
+	public override onBeforeRender(viewportData: ViewportData): void {
+		// Before the DOM `DecorationsOverlay` asks for them one by one.
+		this._decorationResolver.prepare(viewportData.getDecorationsInViewport());
 	}
 
 	public prepareRender(ctx: RenderingContext): void {

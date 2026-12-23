@@ -133,6 +133,61 @@ suite('EditorViewDecorationResolver', () => {
 		});
 	});
 
+	test('prepares new classes together, with the paint each resolves to on its own', () => {
+		const css = `
+			.monaco-editor .cdr.fill { background-color: rgb(1, 2, 3); }
+			.monaco-editor .cdr.outlined { box-sizing: border-box; border: 1px solid red; }
+			.monaco-editor .cdr.marker::before { content: ''; display: block; width: 100%; height: 100%; background: rgb(4, 5, 6); }
+			.monaco-editor .cdr.unsupported { box-shadow: 0 0 2px red; background-color: red; }
+			.monaco-editor .colored { color: rgb(7, 8, 9); }
+			.monaco-editor .boxed { background-color: blue; padding: 0 3px; }
+			.monaco-editor .swatch { display: inline-block; width: 8px; height: 8px; line-height: 8px; border: 1px solid red; }
+			.monaco-editor .faded { opacity: 0.5; }
+			.monaco-editor .link { cursor: pointer; }
+		`;
+		const content = ['fill', 'outlined', 'marker', 'unsupported', 'fill marker'];
+		const inline = ['colored', 'boxed', 'swatch', 'faded', 'link', 'boxed faded'];
+		const decorations = [
+			...content.map(className => decoration(className)),
+			...inline.map(inlineClassName => decoration('', { inlineClassName })),
+		];
+		const read = (cssResolver: EditorViewDecorationResolver) => ({
+			content: content.map(className => cssResolver.resolve(decoration(className), 1)?.map(input => [input.styleId, input.kind])),
+			inline: inline.map(className => cssResolver.resolveInlineStyle(className)),
+			cursors: inline.map(className => cssResolver.resolveMouseCursor(className)),
+		});
+		const createResolver = () => {
+			const cssResolver = resolver(css);
+			cssResolver.inlineBoxes = true;
+			cssResolver.inlineBlocks = true;
+			return cssResolver;
+		};
+		const observer = new MutationObserver(() => { });
+		observer.observe(editorRoot, { childList: true });
+		const attachedProbes = () => observer.takeRecords().reduce((total, record) => total + record.addedNodes.length, 0);
+
+		const alone = read(createResolver());
+		const attachedAlone = attachedProbes();
+		const prepared = createResolver();
+		prepared.prepare(decorations);
+		const attachedPrepared = attachedProbes();
+		const together = read(prepared);
+		prepared.prepare(decorations);
+		const attachedAfter = attachedProbes();
+		// Classes that come later resolve on their own as before.
+		const later = prepared.resolve(decoration('outlined fill'), 1)?.length;
+		observer.disconnect();
+
+		assert.deepStrictEqual({ together, attachedAlone, attachedPrepared, attachedAfter, later, remaining: editorRoot.childElementCount }, {
+			together: alone,
+			attachedAlone: content.length + 2 * inline.length,
+			attachedPrepared: 2,
+			attachedAfter: 0,
+			later: 2,
+			remaining: 0,
+		});
+	});
+
 	test('keeps only the classic DOM newline geometry exception for findMatch', () => {
 		const cssResolver = resolver('.monaco-editor .findMatch { background-color: rgba(234, 92, 0, 0.333); }');
 		const result = cssResolver.resolve(decoration('findMatch'), 1);
