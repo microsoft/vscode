@@ -104,6 +104,7 @@ suite('git worktree conflict open behavior', () => {
 	teardown(async () => {
 		sinon.restore();
 		await workspace.getConfiguration('git').update(settingName, undefined, true);
+		await workspace.getConfiguration('git').update(settingName, undefined, false);
 		await closeRepository(worktreePath);
 		await closeRepository(root);
 		await fs.promises.rm(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
@@ -151,6 +152,20 @@ suite('git worktree conflict open behavior', () => {
 		assert.deepStrictEqual({ openedFolders, setting: getGlobalSetting() }, {
 			openedFolders: [{ path: worktreePath, options: { forceNewWindow: true } }],
 			setting: 'newWindow'
+		});
+	});
+
+	test('remembers the choice in the workspace when it overrides the setting', async () => {
+		await workspace.getConfiguration('git').update(settingName, 'prompt', false);
+		promptChoice = 'Always Open in New Window';
+
+		await checkoutBranchUsedByWorktree();
+
+		const inspected = workspace.getConfiguration('git').inspect<string>(settingName);
+		assert.deepStrictEqual({ openedFolders, globalValue: inspected?.globalValue, workspaceValue: inspected?.workspaceValue }, {
+			openedFolders: [{ path: worktreePath, options: { forceNewWindow: true } }],
+			globalValue: undefined,
+			workspaceValue: 'newWindow'
 		});
 	});
 

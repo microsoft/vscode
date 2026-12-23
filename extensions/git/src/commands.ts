@@ -3819,10 +3819,12 @@ export class CommandCenter {
 		const alwaysOpenWorktreeInNewWindow = l10n.t('Always Open in New Window');
 		const choice = await window.showWarningMessage(message, { modal: true }, openWorktree, openWorktreeInNewWindow, alwaysOpenWorktree, alwaysOpenWorktreeInNewWindow);
 
+		// Write to the workspace when it overrides the setting, otherwise the remembered choice is shadowed
+		const updateGlobally = config.inspect('worktreeConflictOpenBehavior')?.workspaceValue === undefined;
 		if (choice === alwaysOpenWorktree) {
-			await config.update('worktreeConflictOpenBehavior', 'currentWindow', true);
+			await config.update('worktreeConflictOpenBehavior', 'currentWindow', updateGlobally);
 		} else if (choice === alwaysOpenWorktreeInNewWindow) {
-			await config.update('worktreeConflictOpenBehavior', 'newWindow', true);
+			await config.update('worktreeConflictOpenBehavior', 'newWindow', updateGlobally);
 		}
 
 		if (choice === openWorktree || choice === alwaysOpenWorktree) {
