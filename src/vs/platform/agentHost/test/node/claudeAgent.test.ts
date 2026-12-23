@@ -4859,7 +4859,7 @@ suite('ClaudeAgent', () => {
 		});
 	});
 
-	test('cold resume teardown racing overlay persistence currently still publishes materialization (F1)', async () => {
+	test('cold resume torn down during overlay persistence is not published', async () => {
 		const entered = new DeferredPromise<void>();
 		const release = new DeferredPromise<void>();
 		const database = new class extends TestSessionDatabase {
@@ -4895,14 +4895,68 @@ suite('ClaudeAgent', () => {
 		}
 		await assert.rejects(send, isCancellationError);
 
-		// Documents current behavior; Phase 3 follow-up F1 will suppress this late publication.
 		assert.deepStrictEqual({
 			resume: sdk.capturedStartupOptions[0].resume,
 			aborted: sdk.capturedStartupOptions[0].abortController?.signal.aborted,
 			disposed: sdk.warmQueries[0].asyncDisposeCount,
 			liveChats: listLiveChats(agent),
 			materialized: materialized.map(event => event.chat.toString()),
-		}, { resume: sessionId, aborted: true, disposed: 1, liveChats: [], materialized: [chat.toString()] });
+		}, { resume: sessionId, aborted: true, disposed: 1, liveChats: [], materialized: [] });
+	});
+
+	test('cancelling the turn during a cold resume overlay write cancels the send and the next send resumes', async () => {
+		const entered = new DeferredPromise<void>();
+		const release = new DeferredPromise<void>();
+		const database = new class extends TestSessionDatabase {
+			override async setMetadata(key: string, value: string): Promise<void> {
+				if (key === 'claude.customizationDirectory' && !entered.isSettled) {
+					entered.complete();
+					await release.p;
+				}
+				await super.setMetadata(key, value);
+			}
+		}();
+		const { agent, sdk } = createTestContext(disposables, { database });
+		await agent.authenticate(GITHUB_COPILOT_PROTECTED_RESOURCE.resource, 'tok');
+		const workspace = URI.file('/work');
+		const sessionId = 'cold-persist-cancel';
+		const session = AgentSession.uri('claude', sessionId);
+		const chat = defaultChatUri(session);
+		sdk.sessionList = [{ sessionId, cwd: workspace.fsPath, summary: '', lastModified: 1 }];
+		await bindDefaultChat(agent, session);
+		const materialized: IAgentMaterializeChatEvent[] = [];
+		disposables.add(agent.onDidMaterializeChat(event => materialized.push(event)));
+		sdk.nextQueryMessages = [makeSystemInitMessage(sessionId), makeResultSuccess(sessionId)];
+		const send = agent.chats.sendMessage(chat, 'cancelled send', [workspace], undefined, 'turn-cancelled', undefined, undefined, chatContext(chat));
+		const outcome = send.then(() => 'resolved', error => isCancellationError(error) ? 'cancelled' : String(error));
+		try {
+			// If the send settles before reaching the gate, fail with its own outcome instead of timing out.
+			if (!await Promise.race([entered.p.then(() => true), outcome.then(() => false)])) {
+				await send;
+				assert.fail('cold send resolved without reaching overlay persistence');
+			}
+			await agent.chats.abort(chat, chatContext(chat));
+		} finally {
+			release.complete();
+		}
+		const afterCancel = {
+			send: await outcome,
+			materialized: materialized.length,
+			queries: sdk.warmQueries.reduce((total, query) => total + query.queryCallCount, 0),
+			liveChats: listLiveChats(agent),
+		};
+		sdk.nextQueryMessages = [makeSystemInitMessage(sessionId), makeResultSuccess(sessionId)];
+		await agent.chats.sendMessage(chat, 'next send', [workspace], undefined, 'turn-next', undefined, undefined, chatContext(chat));
+
+		assert.deepStrictEqual({
+			afterCancel,
+			launches: sdk.capturedStartupOptions.map(options => options.resume),
+			materialized: materialized.map(event => event.chat.toString()),
+		}, {
+			afterCancel: { send: 'cancelled', materialized: 0, queries: 0, liveChats: [] },
+			launches: [sessionId, sessionId],
+			materialized: [chat.toString()],
+		});
 	});
 
 	test('disposing a provisional session never calls SDK startup and removes the record', async () => {
