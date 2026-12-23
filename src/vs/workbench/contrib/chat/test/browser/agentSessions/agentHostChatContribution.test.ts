@@ -76,7 +76,7 @@ import { SAVE_SANDBOX_PATH, SAVE_SESSION_SANDBOX_PATH, SAVE_WORKSPACE_SANDBOX_PA
 import { readAgentPermissionResponseMeta } from '../../../../../../platform/agentHost/common/meta/agentPermissionResponseMeta.js';
 import { withMcpServerConnectorNameMeta } from '../../../../../../platform/agentHost/common/meta/mcpCustomizationMeta.js';
 import { AgentSandboxSettingId } from '../../../../../../platform/sandbox/common/settings.js';
-import { ChatHookFilesLocationsSettingId, type IChatSensitiveEditLocation } from '../../../../../../platform/chat/common/chatSettings.js';
+import { ChatAgentSkillsLocationsSettingId, ChatHookFilesLocationsSettingId, type IChatSensitiveEditLocation } from '../../../../../../platform/chat/common/chatSettings.js';
 import { AgentHostProtocolClient } from '../../../../../../platform/agentHost/browser/agentHostProtocolClient.js';
 import { IAgentHostResourceService } from '../../../../../../platform/agentHost/common/agentHostResourceService.js';
 import { type IProtocolTransport } from '../../../../../../platform/agentHost/common/state/sessionTransport.js';
@@ -106,6 +106,7 @@ import { AgentHookOutcome, AgentSystemNotificationKind, AgentSystemNotificationS
 import { toAgentWorkspaceContinuationMessageMeta } from '../../../../../../platform/agentHost/common/meta/agentWorkspaceContinuationMeta.js';
 import { toAgentMergeMessageMeta } from '../../../../../../platform/agentHost/common/meta/agentMergeMessageMeta.js';
 import { toAgentMessageDelegationMeta } from '../../../../../../platform/agentHost/common/meta/agentMessageDelegationMeta.js';
+import { toAttachmentSourceUriMeta } from '../../../../../../platform/agentHost/common/meta/agentSnapshotAttachmentMeta.js';
 import { toRemoteSessionMessageMetadata } from '../../../../../../platform/agentHost/common/meta/agentRemoteSessionMeta.js';
 import { ActionType, AuthRequiredReason, isSessionAction, isChatAction, NotificationType, type ActionEnvelope, type IRootConfigChangedAction, type SessionAction, type ChatAction as AgentHostChatAction, type TerminalAction, type INotification, type IToolCallConfirmedAction, type ITurnStartedAction, type ClientAnnotationsAction } from '../../../../../../platform/agentHost/common/state/sessionActions.js';
 import { chatToolCallComplete, chatToolCallReady, chatToolCallStart, chatTurnComplete, chatTurnStarted } from '../../../../../../platform/agentHost/test/common/chatActionBuilders.js';
@@ -1408,6 +1409,7 @@ function createTestServices(disposables: DisposableStore, workingDirectoryResolv
 		moveSessionTools: () => { },
 		clearSessionTools: () => { },
 		acquireSessionTools: () => ({ object: constObservable([]), dispose() { } }),
+		whenStartupToolsRegistered: () => Promise.resolve(),
 	};
 	instantiationService.stub(IAgentHostActiveClientService, activeClientService);
 	instantiationService.stub(IAgentHostClientCustomizationsService, { getPluginEnablement: () => undefined });
@@ -2013,6 +2015,67 @@ suite('AgentHostChatContribution', () => {
 			const provided = await sessionHandler.provideChatSessionContent(URI.parse('agent-host-copilot:/no-membership'), CancellationToken.None);
 			disposables.add(provided);
 			assert.deepStrictEqual(provided.canvasContext?.get()?.canvases.get(), []);
+		});
+
+		test('does not re-emit canvases for unchanged membership updates while still invalidating definitions and emitting state or membership changes', async () => {
+			const { sessionHandler, agentHostService } = createContribution(disposables, { provider: 'copilotcli' });
+			const backend = AgentSession.uri('copilotcli', 'stable-canvases');
+			const defaultChat = buildDefaultChatUri(backend.toString());
+			const summary: SessionSummary = {
+				resource: backend.toString(), provider: 'copilotcli', title: 'Stable Canvases', status: SessionStatus.Idle,
+				createdAt: new Date().toISOString(), modifiedAt: new Date().toISOString(),
+			};
+			const chatSummary = createDefaultChatSummary(summary, defaultChat);
+			agentHostService.sessionStates.set(backend.toString(), {
+				...createSessionState(summary), lifecycle: SessionLifecycle.Ready, defaultChat,
+				chats: [chatSummary],
+			});
+			agentHostService.chatStates.set(defaultChat, createChatState(chatSummary));
+			const canvasResource = URI.parse('ahp-canvas:/stable-canvas-resource');
+			const state: CanvasState = {
+				instanceId: 'preview', extensionId: 'project:preview', canvasId: 'preview', uri: 'https://example.test/canvas',
+			};
+			agentHostService.listSessionCanvases = async () => [];
+			agentHostService.openSessionCanvas = async () => ({ kind: 'opened' });
+			agentHostService.setCanvasState(canvasResource, state);
+
+			const provided = await sessionHandler.provideChatSessionContent(URI.parse('agent-host-copilot:/stable-canvases'), CancellationToken.None);
+			disposables.add(provided);
+			const context = provided.canvasContext?.get();
+			assert.ok(context?.definitionProvider);
+			const emissions: (readonly string[] | undefined)[] = [];
+			disposables.add(autorun(reader => {
+				emissions.push(context.canvases.read(reader)?.map(canvas => `${canvas.resource.toString()}@${canvas.source?.toString() ?? 'none'}`));
+			}));
+			let definitionChanges = 0;
+			disposables.add(context.definitionProvider.onDidChangeDefinitions(() => definitionChanges++));
+
+			// Fresh empty array and registry-only invalidations do not recompute or re-emit canvases.
+			const initialEmpty = context.canvases.get();
+			agentHostService.fireAction({ channel: defaultChat, action: { type: ActionType.ChatCanvasesChanged, canvases: [] }, serverSeq: 1, origin: undefined });
+			agentHostService.fireAction({ channel: defaultChat, action: { type: ActionType.ChatCanvasesChanged, canvases: undefined }, serverSeq: 2, origin: undefined });
+			const retainedEmpty = context.canvases.get() === initialEmpty;
+			// Membership addition emits; re-publishing the same resource or unrelated chat updates do not recompute or re-emit.
+			agentHostService.fireAction({ channel: defaultChat, action: { type: ActionType.ChatCanvasesChanged, canvases: [{ resource: canvasResource.toString() }] }, serverSeq: 3, origin: undefined });
+			const initialPopulated = context.canvases.get();
+			agentHostService.fireAction({ channel: defaultChat, action: { type: ActionType.ChatCanvasesChanged, canvases: [{ resource: canvasResource.toString() }] }, serverSeq: 4, origin: undefined });
+			agentHostService.fireAction({ channel: defaultChat, action: { type: ActionType.ChatDraftChanged, draft: { text: 'hello', origin: { kind: MessageKind.User } } }, serverSeq: 5, origin: undefined });
+			const retainedPopulated = context.canvases.get() === initialPopulated;
+			// Canvas state update and membership removal both emit.
+			agentHostService.setCanvasState(canvasResource, { ...state, uri: 'https://example.test/updated' });
+			agentHostService.fireAction({ channel: defaultChat, action: { type: ActionType.ChatCanvasesChanged, canvases: [] }, serverSeq: 6, origin: undefined });
+
+			assert.deepStrictEqual({ retainedEmpty, retainedPopulated, emissions, definitionChanges }, {
+				retainedEmpty: true,
+				retainedPopulated: true,
+				emissions: [
+					[],
+					[`${canvasResource.toString()}@https://example.test/canvas`],
+					[`${canvasResource.toString()}@https://example.test/updated`],
+					[],
+				],
+				definitionChanges: 5,
+			});
 		});
 	});
 
@@ -4443,6 +4506,34 @@ suite('AgentHostChatContribution', () => {
 				sentSummaryMatches: true,
 				sentOutputLength: largeOutput.length,
 			});
+		}));
+
+		test('a requested suggestion goes to the host after the text the user just typed', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
+			const asked: (string | undefined)[][] = [];
+			// A runtime from before it dropped `outcome` still sends it with the suggestion.
+			const outcomes = [{ outcome: 'produced' as const, suggestionId: 's' }, { reason: 'declined' }];
+			const { sessionHandler, agentHostService, chatAgentService, chatService } = createContribution(disposables, {
+				nextActionPrediction: {
+					suggest: () => {
+						asked.push(agentHostService.dispatchedActions.flatMap(({ action }) => action.type === ActionType.ChatDraftChanged ? [action.draft?.text] : []));
+						return Promise.resolve(outcomes[asked.length - 1]);
+					},
+					showRequested: () => true,
+				},
+			});
+			const sessionResource = URI.from({ scheme: 'agent-host-copilot', path: '/requested-suggestion' });
+			const { inputModel } = createDraftInputModel({ attachments: [], mode: { id: 'agent', kind: ChatModeKind.Agent }, selectedModel: undefined, inputText: '', selections: [], contrib: {} });
+			chatService.setSession(sessionResource, upcastPartial<IChatModel>({
+				sessionResource, inputModel, getRequests: () => [upcastPartial<IChatRequestModel>({ id: 'req-1' })], startEditingSession: () => { }, onDidChangePendingRequests: Event.None, getPendingRequests: () => [],
+			}));
+			const { turnPromise, turnId, fire } = await startTurn(sessionHandler, agentHostService, chatAgentService, disposables, { sessionResource });
+			fire(chatTurnComplete(turnId!, 1000));
+			await turnPromise;
+			agentHostService.dispatchedActions.length = 0;
+			inputModel.setState({ inputText: 'run the' });
+			const produced = await sessionHandler.requestInputSuggestion(sessionResource);
+			const abstained = await sessionHandler.requestInputSuggestion(sessionResource);
+			assert.deepStrictEqual({ produced, abstained, asked }, { produced: true, abstained: false, asked: [['run the'], ['run the']] });
 		}));
 
 		test('restores paused location and distinct debug variables in synchronized drafts', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
@@ -13320,6 +13411,28 @@ suite('AgentHostChatContribution', () => {
 			await turnPromise;
 		}));
 
+		test('a plan review shares the overall comment the user types as a draft of its question', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+			const sessionResource = URI.from({ scheme: 'agent-host-copilot', path: '/new-plan-feedback-draft-sync' });
+			const { sessionHandler, agentHostService, chatAgentService } = createContribution(disposables, {
+				nextActionPrediction: { isServed: () => true },
+			});
+			const { turnPromise, collected, turnId, fire } = await startTurn(sessionHandler, agentHostService, chatAgentService, disposables, { sessionResource });
+			fire({
+				type: ActionType.ChatInputRequested,
+				request: { id: 'plan', planReview: { title: 'Review Plan', content: 'Plan', canProvideFeedback: true, answerQuestionId: 'action', actions: [{ id: 'interactive', label: 'Implement Plan', default: true }] } },
+			} as ChatAction);
+			await timeout(10);
+			const review = collected.flat().find((part): part is ChatPlanReviewData => part instanceof ChatPlanReviewData)!;
+			agentHostService.dispatchedActions.length = 0;
+			review.onDidChangeDraftFeedback!('Split step two');
+			await timeout(500);
+			assert.deepStrictEqual(agentHostService.dispatchedActions.flatMap(({ action }) => action.type === ActionType.ChatInputAnswerChanged ? [[action.requestId, action.questionId, action.answer]] : []), [
+				['plan', 'action', { state: ChatInputAnswerState.Draft, value: { kind: ChatInputAnswerValueKind.Text, value: 'Split step two' } }],
+			]);
+			fire({ type: ActionType.ChatTurnComplete, turnId, endedAt: '2025-01-01T00:00:00.000Z' } as ChatAction);
+			await turnPromise;
+		}));
+
 		test('input request cancellation does not show draft answers as submitted', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
 			const { sessionHandler, agentHostService, chatAgentService, chatWidgetService } = createContribution(disposables);
 			const sessionResource = URI.from({ scheme: 'agent-host-copilot', path: '/new-cancelled-input-request-test' });
@@ -15945,6 +16058,7 @@ suite('AgentHostChatContribution', () => {
 									feedbackItems: [{
 										id: 'feedback-1',
 										text: 'Please simplify this.',
+										replies: ['Keep the guard.\nExplain why.'],
 										resourceUri: feedbackFile.toString(),
 										range: {
 											start: { line: 1, character: 2 },
@@ -15988,6 +16102,7 @@ suite('AgentHostChatContribution', () => {
 					feedbackItems: [{
 						id: 'feedback-1',
 						text: 'Please simplify this.',
+						replies: ['Keep the guard.\nExplain why.'],
 						resourceUri: feedbackFile.toString(),
 						range: { startLineNumber: 2, startColumn: 3, endLineNumber: 4, endColumn: 5 },
 					}],
@@ -15997,6 +16112,7 @@ suite('AgentHostChatContribution', () => {
 							feedbackItems: [{
 								id: 'feedback-1',
 								text: 'Please simplify this.',
+								replies: ['Keep the guard.\nExplain why.'],
 								resourceUri: feedbackFile.toString(),
 								range: {
 									start: { line: 1, character: 2 },
@@ -17087,8 +17203,8 @@ suite('AgentHostChatContribution', () => {
 	suite('history with tool events', () => {
 
 		suite('subagent subscription lifecycle', () => {
-			function seed(count = 3, status = SessionStatus.Idle, activeParent = false, configOverrides?: Record<string, unknown>) {
-				const services = createContribution(disposables, { configOverrides });
+			function seed(count = 3, status = SessionStatus.Idle, activeParent = false, options?: Parameters<typeof createContribution>[1]) {
+				const services = createContribution(disposables, options);
 				const { agentHostService, sessionHandler } = services;
 				agentHostService.setInitializeResult({ _meta: {} });
 				const backend = AgentSession.uri('copilot', 'lazy-subagents');
@@ -17285,6 +17401,56 @@ suite('AgentHostChatContribution', () => {
 					});
 				});
 			}
+
+			test('shows the last known model of an opened settled child without timing or credits', async () => {
+				const { children, agentHostService, sessionHandler, resource, open, childSubscriptions } = seed(1);
+				const child = children[0].resource;
+				const childState = agentHostService.chatStates.get(child);
+				assert.ok(childState);
+				childState.turns[0].message.model = { id: 'gpt-5.5' };
+				childState.turns.push({ ...childState.turns[0], id: 'followup', usage: { model: 'gemini-4-neon' } });
+				const { pills } = await open();
+				const childResource = getSubagentEditorResource({ chatResource: child, parentSessionResource: resource.toString() });
+				assert.ok(childResource);
+				const childSession = await sessionHandler.provideChatSessionContent(childResource, CancellationToken.None);
+				childSession.dispose();
+				const data = pills[0].toolSpecificData;
+				assert.deepStrictEqual({
+					model: data?.kind === 'subagent' ? [data.modelId, data.modelName] : undefined,
+					subscriptions: childSubscriptions(),
+				}, { model: ['agent-host-copilot:gemini-4-neon', 'gemini-4-neon'], subscriptions: [child] });
+			});
+
+			test('refreshes a restored completed subagent when its model registers without reopening the child', async () => {
+				const modelId = 'agent-host-copilot:claude-sonnet-4.6';
+				const languageModels = new Map<string, ILanguageModelChatMetadata>();
+				const modelsChanged = disposables.add(new Emitter<string>());
+				const { children, agentHostService, sessionHandler, resource, open, childSubscriptions } = seed(1, SessionStatus.Idle, false, {
+					languageModels, languageModelsServiceOverride: { onDidChangeLanguageModels: modelsChanged.event },
+				});
+				const child = children[0].resource;
+				const childState = agentHostService.chatStates.get(child);
+				assert.ok(childState);
+				childState.turns[0].usage = { model: 'claude-sonnet-4.6' };
+				const childResource = getSubagentEditorResource({ chatResource: child, parentSessionResource: resource.toString() });
+				assert.ok(childResource);
+				const childSession = await sessionHandler.provideChatSessionContent(childResource, CancellationToken.None);
+				childSession.dispose();
+
+				const { pills } = await open();
+				const pill = pills[0];
+				const names: (string | undefined)[] = [];
+				disposables.add(autorun(reader => {
+					pill.state.read(reader);
+					names.push(pill.toolSpecificData?.kind === 'subagent' ? pill.toolSpecificData.modelName : undefined);
+				}));
+				languageModels.set(modelId, upcastPartial<ILanguageModelChatMetadata>({ name: 'Claude Sonnet 4.6' }));
+				modelsChanged.fire(modelId);
+
+				assert.deepStrictEqual({ names, subscriptions: childSubscriptions() }, {
+					names: ['claude-sonnet-4.6', 'Claude Sonnet 4.6'], subscriptions: [child],
+				});
+			});
 
 			for (const duration of [undefined, 0]) {
 				test(`restores metadata from a child opened before its parent (duration: ${duration})`, async () => {
@@ -17702,7 +17868,7 @@ suite('AgentHostChatContribution', () => {
 
 			for (const activeParent of [false, true]) {
 				test(`preserves subagent credits across repeated view recreation and child resumption (active parent: ${activeParent})`, () => runWithFakedTimers({ useFakeTimers: true }, async () => {
-					const scenario = seed(2, SessionStatus.InProgress, activeParent, { [ChatConfiguration.SubagentsShowCreditUsage]: true });
+					const scenario = seed(2, SessionStatus.InProgress, activeParent, { configOverrides: { [ChatConfiguration.SubagentsShowCreditUsage]: true } });
 					const { agentHostService, children, fire, sessionHandler, resource, parentChat } = scenario;
 					for (const [index, child] of children.entries()) {
 						const state = agentHostService.chatStates.get(child.resource);
@@ -17780,14 +17946,14 @@ suite('AgentHostChatContribution', () => {
 				}, { presentation: { credits: 2.5, startedAt: undefined, duration: undefined }, subscriptions: [child] });
 			}));
 
-			test('retains observed credits and zero duration but not after the child catalog changes', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+			test('retains the observed model, credits and zero duration until the child catalog changes', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
 				const scenario = seed(1, SessionStatus.InProgress);
 				await scenario.open();
 				const { children, agentHostService, fire, sessionHandler, resource, parentChat } = scenario;
 				const child = children[0].resource;
 				agentHostService.fireAction({
 					channel: child,
-					action: { type: ActionType.ChatUsage, turnId: 'child-turn', usage: { inputTokens: 10, outputTokens: 5, _meta: { copilotUsage: { totalNanoAiu: 2_500_000_000 } } } },
+					action: { type: ActionType.ChatUsage, turnId: 'child-turn', usage: { model: 'claude-sonnet-4.6', inputTokens: 10, outputTokens: 5, _meta: { copilotUsage: { totalNanoAiu: 2_500_000_000 } } } },
 					serverSeq: 99, origin: undefined,
 				});
 				fire({ type: ActionType.SessionChatUpdated, chat: child, changes: { status: SessionStatus.Idle } });
@@ -17799,23 +17965,28 @@ suite('AgentHostChatContribution', () => {
 				await timeout(0);
 				const primaryChatResource = getSubagentEditorResource({ parentSessionResource: resource.toString(), chatResource: parentChat });
 				assert.ok(primaryChatResource);
-				const readTiming = async () => {
+				const readPresentation = async () => {
 					const session = await sessionHandler.provideChatSessionContent(primaryChatResource, CancellationToken.None);
 					const pill = session.history.flatMap(item => item.type === 'response' ? item.parts : [])
 						.find((part): part is ChatToolInvocation => part instanceof ChatToolInvocation && part.toolCallId === 'launch-0');
 					const data = pill?.toolSpecificData;
-					const result = data?.kind === 'subagent' ? { startedAt: data.startedAt, duration: data.duration, credits: data.credits } : undefined;
+					const result = data?.kind === 'subagent' ? {
+						startedAt: data.startedAt, duration: data.duration, credits: data.credits, modelId: data.modelId, modelName: data.modelName,
+					} : undefined;
 					session.dispose();
 					return result;
 				};
-				const sameSnapshot = await readTiming();
+				const sameSnapshot = await readPresentation();
 				fire({ type: ActionType.SessionChatUpdated, chat: child, changes: { modifiedAt: '2026-10-19T00:02:00.000Z' } });
-				const changedSnapshot = await readTiming();
+				const changedSnapshot = await readPresentation();
 				assert.deepStrictEqual({
 					sameSnapshot, changedSnapshot, subscriptions: scenario.childSubscriptions(),
 				}, {
-					sameSnapshot: { startedAt: Date.parse(children[0].modifiedAt), duration: 0, credits: 2.5 },
-					changedSnapshot: { startedAt: undefined, duration: undefined, credits: undefined },
+					sameSnapshot: {
+						startedAt: Date.parse(children[0].modifiedAt), duration: 0, credits: 2.5,
+						modelId: 'agent-host-copilot:claude-sonnet-4.6', modelName: 'claude-sonnet-4.6',
+					},
+					changedSnapshot: { startedAt: undefined, duration: undefined, credits: undefined, modelId: undefined, modelName: undefined },
 					subscriptions: [child],
 				});
 			}));
@@ -19169,6 +19340,65 @@ suite('AgentHostChatContribution', () => {
 			}));
 		}
 
+		for (const kind of agentHostConnectionKinds) {
+			test(`stamps host sourceUri metadata on attached host image files and dirty saved files without tagging pasted, client-only, or untitled content (${kind.name}) (#353150)`, () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+				const { sessionHandler, agentHostService, chatAgentService, modelService, workingCopyService } = createContribution(disposables, { provider: 'copilotcli' });
+				agentHostService.resourceUris = kind.resourceUris;
+				const pngBytes = new Uint8Array([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]);
+				const hostImage = URI.file('/home/u/Desktop/shot.png');
+				const clientHostImage = kind.toClient(hostImage);
+				const hostDirtyFile = URI.file('/home/u/Desktop/notes.txt');
+				const clientHostDirtyFile = kind.toClient(hostDirtyFile);
+				const uncImage = URI.from({ scheme: Schemas.file, authority: 'server', path: '/share/secret.png' });
+				const uncDirtyFile = URI.from({ scheme: Schemas.file, authority: 'server', path: '/share/secret.txt' });
+				const untitledUri = URI.from({ scheme: Schemas.untitled, path: '/Untitled-1' });
+				const otherHostImage = URI.from({ scheme: Schemas.vscodeRemote, authority: 'ssh-remote+other', path: '/other/shot.png' });
+
+				modelService.setModelContent(clientHostDirtyFile, 'dirty host text');
+				workingCopyService.setDirty(clientHostDirtyFile, true);
+				modelService.setModelContent(uncDirtyFile, 'dirty unc text');
+				workingCopyService.setDirty(uncDirtyFile, true);
+				modelService.setModelContent(untitledUri, 'untitled text');
+
+				const variables: IChatRequestVariableEntry[] = [
+					upcastPartial({ kind: 'image', id: 'disk-img', name: 'shot.png', value: pngBytes, references: [{ reference: clientHostImage, kind: 'reference' }] }),
+					upcastPartial({ kind: 'image', id: 'pasted-img', name: 'Pasted Image', value: pngBytes, isPasted: true, references: [{ reference: clientHostImage, kind: 'reference' }] }),
+					upcastPartial({ kind: 'image', id: 'screenshot-img', name: 'Screenshot', value: pngBytes }),
+					upcastPartial({ kind: 'image', id: 'other-host-img', name: 'other.png', value: pngBytes, references: [{ reference: otherHostImage, kind: 'reference' }] }),
+					upcastPartial({ kind: 'image', id: 'unc-img', name: 'secret.png', value: pngBytes, references: [{ reference: uncImage, kind: 'reference' }] }),
+					upcastPartial({ kind: 'file', id: 'dirty-file', name: 'notes.txt', value: clientHostDirtyFile }),
+					upcastPartial({ kind: 'file', id: 'dirty-unc-file', name: 'secret.txt', value: uncDirtyFile }),
+					upcastPartial({ kind: 'file', id: 'untitled-file', name: 'Untitled-1', value: untitledUri }),
+				];
+				if (kind.name !== 'local') {
+					variables.push(upcastPartial({ kind: 'image', id: 'client-local-img', name: 'laptop.png', value: pngBytes, references: [{ reference: URI.file('/laptop/shot.png'), kind: 'reference' }] }));
+				}
+
+				const { turnPromise, session, turnId, fire } = await startTurn(sessionHandler, agentHostService, chatAgentService, disposables, {
+					message: 'inspect all',
+					variables: { variables },
+				});
+				fire({ type: 'chat/turnComplete', endedAt: '2025-01-01T00:00:00.000Z', session, turnId } as ChatAction);
+				await turnPromise;
+
+				const turnAction = agentHostService.turnActions[0].action as ITurnStartedAction;
+				assert.deepStrictEqual(
+					turnAction.message.attachments?.map(attachment => ({ label: attachment.label, type: attachment.type, _meta: attachment._meta })),
+					[
+						{ label: 'shot.png', type: MessageAttachmentKind.EmbeddedResource, _meta: toAttachmentSourceUriMeta(hostImage) },
+						{ label: 'Pasted Image', type: MessageAttachmentKind.EmbeddedResource, _meta: undefined },
+						{ label: 'Screenshot', type: MessageAttachmentKind.EmbeddedResource, _meta: undefined },
+						{ label: 'other.png', type: MessageAttachmentKind.EmbeddedResource, _meta: undefined },
+						{ label: 'secret.png', type: MessageAttachmentKind.EmbeddedResource, _meta: kind.name === 'local' ? toAttachmentSourceUriMeta(uncImage) : undefined },
+						{ label: 'notes.txt', type: MessageAttachmentKind.EmbeddedResource, _meta: toAttachmentSourceUriMeta(hostDirtyFile) },
+						{ label: 'secret.txt', type: MessageAttachmentKind.EmbeddedResource, _meta: kind.name === 'local' ? toAttachmentSourceUriMeta(uncDirtyFile) : undefined },
+						{ label: 'Untitled-1', type: MessageAttachmentKind.EmbeddedResource, _meta: undefined },
+						...(kind.name !== 'local' ? [{ label: 'laptop.png', type: MessageAttachmentKind.EmbeddedResource, _meta: undefined }] : []),
+					],
+				);
+			}));
+		}
+
 		for (const implicit of [false, true]) {
 			for (const { name, uri, dirty, text, expected } of [
 				{ name: 'untitled editor', uri: URI.from({ scheme: Schemas.untitled, path: '/Untitled-1' }), dirty: false, text: 'draft', expected: 'embedded' },
@@ -19211,7 +19441,7 @@ suite('AgentHostChatContribution', () => {
 					assert.deepStrictEqual({ session, attachments: turnAction.message.attachments }, {
 						session: buildDefaultChatUri(AgentSession.uri('ahp-session', 'session-one').toString()),
 						attachments: expected === 'embedded'
-							? [{ type: MessageAttachmentKind.EmbeddedResource, label: 'test', displayKind: 'document', data: encodeBase64(VSBuffer.fromString(text)), contentType: 'text/plain' }]
+							? [{ type: MessageAttachmentKind.EmbeddedResource, label: 'test', displayKind: 'document', data: encodeBase64(VSBuffer.fromString(text)), contentType: 'text/plain', ...(uri.scheme === Schemas.file ? { _meta: toAttachmentSourceUriMeta(uri) } : {}) }]
 							: expected === 'resource'
 								? [{ type: MessageAttachmentKind.Resource, uri: uri.toString(), label: 'test', displayKind: 'document' }]
 								: undefined,
@@ -20314,7 +20544,7 @@ suite('AgentHostChatContribution', () => {
 			assert.strictEqual(agentHostService.turnActions.length, 1);
 			const turnAction = agentHostService.turnActions[0].action as ITurnStartedAction;
 			assert.deepStrictEqual(turnAction.message.attachments, [
-				{ type: MessageAttachmentKind.EmbeddedResource, label: 'foo.ts', displayKind: 'document', data: encodeBase64(VSBuffer.fromString('edited but not saved')), contentType: 'text/plain' },
+				{ type: MessageAttachmentKind.EmbeddedResource, label: 'foo.ts', displayKind: 'document', data: encodeBase64(VSBuffer.fromString('edited but not saved')), contentType: 'text/plain', _meta: toAttachmentSourceUriMeta(fileUri) },
 			]);
 		}));
 
@@ -20338,7 +20568,7 @@ suite('AgentHostChatContribution', () => {
 			assert.strictEqual(agentHostService.turnActions.length, 1);
 			const turnAction = agentHostService.turnActions[0].action as ITurnStartedAction;
 			assert.deepStrictEqual(turnAction.message.attachments, [
-				{ type: MessageAttachmentKind.EmbeddedResource, label: 'foo.ts', displayKind: 'selection', data: encodeBase64(VSBuffer.fromString('second line\nthird line\nfourth li')), contentType: 'text/plain', selection: { range: { start: { line: 1, character: 0 }, end: { line: 3, character: 9 } } } },
+				{ type: MessageAttachmentKind.EmbeddedResource, label: 'foo.ts', displayKind: 'selection', data: encodeBase64(VSBuffer.fromString('second line\nthird line\nfourth li')), contentType: 'text/plain', selection: { range: { start: { line: 1, character: 0 }, end: { line: 3, character: 9 } } }, _meta: toAttachmentSourceUriMeta(fileUri) },
 			]);
 		}));
 
@@ -20475,7 +20705,7 @@ suite('AgentHostChatContribution', () => {
 			assert.strictEqual(agentHostService.turnActions.length, 1);
 			const turnAction = agentHostService.turnActions[0].action as ITurnStartedAction;
 			assert.deepStrictEqual(turnAction.message.attachments, [
-				{ type: MessageAttachmentKind.EmbeddedResource, label: 'foo.ts', displayKind: 'document', data: encodeBase64(VSBuffer.fromString('edited but not saved')), contentType: 'text/plain' },
+				{ type: MessageAttachmentKind.EmbeddedResource, label: 'foo.ts', displayKind: 'document', data: encodeBase64(VSBuffer.fromString('edited but not saved')), contentType: 'text/plain', _meta: toAttachmentSourceUriMeta(fileUri) },
 			]);
 		}));
 
@@ -20527,7 +20757,7 @@ suite('AgentHostChatContribution', () => {
 			assert.strictEqual(agentHostService.turnActions.length, 1);
 			const turnAction = agentHostService.turnActions[0].action as ITurnStartedAction;
 			assert.deepStrictEqual(turnAction.message.attachments, [
-				{ type: MessageAttachmentKind.EmbeddedResource, label: 'foo.ts', displayKind: 'document', data: encodeBase64(VSBuffer.fromString('edited but not saved')), contentType: 'text/plain' },
+				{ type: MessageAttachmentKind.EmbeddedResource, label: 'foo.ts', displayKind: 'document', data: encodeBase64(VSBuffer.fromString('edited but not saved')), contentType: 'text/plain', _meta: toAttachmentSourceUriMeta(fileUri) },
 			]);
 		}));
 
@@ -20551,7 +20781,7 @@ suite('AgentHostChatContribution', () => {
 
 				const turnAction = agentHostService.turnActions[0].action as ITurnStartedAction;
 				assert.deepStrictEqual(turnAction.message.attachments, [
-					{ type: MessageAttachmentKind.EmbeddedResource, label: 'foo.ts', displayKind: 'selection', data: encodeBase64(VSBuffer.fromString('second line\nthird line\nfourth li')), contentType: 'text/plain', selection: { range: { start: { line: 1, character: 0 }, end: { line: 3, character: 9 } } }, _meta: { provider: 'fs', score: 0.42 } },
+					{ type: MessageAttachmentKind.EmbeddedResource, label: 'foo.ts', displayKind: 'selection', data: encodeBase64(VSBuffer.fromString('second line\nthird line\nfourth li')), contentType: 'text/plain', selection: { range: { start: { line: 1, character: 0 }, end: { line: 3, character: 9 } } }, _meta: { provider: 'fs', score: 0.42, ...toAttachmentSourceUriMeta(fileUri) } },
 				]);
 			}));
 
@@ -20587,7 +20817,7 @@ suite('AgentHostChatContribution', () => {
 						contentType: 'text/plain',
 						selection: { range: { start: { line: 1, character: 0 }, end: { line: 1, character: 17 } } },
 						range: { start: { line: 0, character: 8 }, end: { line: 0, character: 16 } },
-						_meta: { source: 'symbol' },
+						_meta: uri.scheme === Schemas.file ? { source: 'symbol', ...toAttachmentSourceUriMeta(uri) } : { source: 'symbol' },
 					}]);
 				});
 			}
@@ -20719,6 +20949,43 @@ suite('AgentHostChatContribution', () => {
 					{ type: MessageAttachmentKind.Resource, uri: URI.file('/source/nested/secondary.ts').toString(), label: 'secondary.ts', displayKind: 'document' },
 					{ type: MessageAttachmentKind.Resource, uri: URI.file('/outside.ts').toString(), label: 'outside.ts', displayKind: 'document' },
 				]);
+			}));
+
+			test(`preserves original non-rebased sourceUri metadata for embedded images and dirty files in a worktree session (${kind.name}) (#353150)`, () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+				const requestedDir = kind.toClient(URI.file('/source'));
+				const { sessionHandler, agentHostService, chatAgentService, modelService, workingCopyService } = createContribution(disposables, {
+					provider: 'copilotcli',
+					workingDirectoryResolver: { resolve: () => requestedDir },
+					workspaceFolders: [requestedDir],
+				});
+				agentHostService.resourceUris = kind.resourceUris;
+				agentHostService.nextResolvedWorkingDirectory = URI.file('/worktree');
+				const pngBytes = new Uint8Array([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]);
+				const sourceImage = URI.file('/source/private.png');
+				const sourceDirtyFile = URI.file('/source/dirty.txt');
+				const clientSourceDirtyFile = kind.toClient(sourceDirtyFile);
+				modelService.setModelContent(clientSourceDirtyFile, 'unsaved edits');
+				workingCopyService.setDirty(clientSourceDirtyFile, true);
+
+				const { turnPromise, turnId, fire } = await startTurn(sessionHandler, agentHostService, chatAgentService, disposables, {
+					variables: {
+						variables: [
+							upcastPartial({ kind: 'image', id: 'src-img', name: 'private.png', value: pngBytes, references: [{ reference: kind.toClient(sourceImage), kind: 'reference' }] }),
+							upcastPartial({ kind: 'file', id: 'src-dirty', name: 'dirty.txt', value: clientSourceDirtyFile }),
+						],
+					},
+				});
+				fire(chatTurnComplete(turnId, 0));
+				await turnPromise;
+
+				const turnAction = agentHostService.turnActions[0].action as ITurnStartedAction;
+				assert.deepStrictEqual(
+					turnAction.message.attachments?.map(attachment => ({ label: attachment.label, type: attachment.type, _meta: attachment._meta })),
+					[
+						{ label: 'private.png', type: MessageAttachmentKind.EmbeddedResource, _meta: toAttachmentSourceUriMeta(sourceImage) },
+						{ label: 'dirty.txt', type: MessageAttachmentKind.EmbeddedResource, _meta: toAttachmentSourceUriMeta(sourceDirtyFile) },
+					],
+				);
 			}));
 		}
 
@@ -21695,6 +21962,10 @@ suite('AgentHostChatContribution', () => {
 						'disabled-hooks': false,
 						'~/personal-hooks': true,
 					},
+					[ChatAgentSkillsLocationsSettingId]: {
+						'custom-skills': true,
+						'disabled-skills': false,
+					},
 				},
 			});
 
@@ -21707,6 +21978,7 @@ suite('AgentHostChatContribution', () => {
 
 			assert.deepStrictEqual(agentHostService.createSessionCalls.at(-1)?.config?.[SessionConfigKey.SensitiveEditLocations], [
 				{ path: 'custom-hooks/hooks.json', isDirectory: true },
+				{ path: 'custom-skills', isDirectory: true },
 			]);
 		});
 
@@ -24107,9 +24379,10 @@ suite('AgentHostChatContribution', () => {
 			assert.deepStrictEqual(bound, ['/shipped']);
 		});
 
-		test('a send or a queued message of a taken suggestion carries the take its chat\'s Next Action Prediction attributes', async () => {
+		test('a send, a queued message or a steering message of a taken suggestion carries the take its chat\'s Next Action Prediction attributes', async () => {
 			const { sessionHandler, agentHostService, chatAgentService, chatService } = createContribution(disposables, {
-				nextActionPrediction: { attributionFor: (_resource, text) => text === 'Run the tests' ? { id: 'taken' } : undefined },
+				// By the chat request a send became and the pending request a queued message is, never by its words.
+				nextActionPrediction: { attributionFor: (_resource, requestId) => requestId === 'req-1' || requestId === 'taken' || requestId === 'steered' ? { id: 'taken' } : undefined },
 			});
 			const metas = () => agentHostService.dispatchedActions.flatMap(({ action }) =>
 				action.type === ActionType.ChatTurnStarted || action.type === ActionType.ChatPendingMessageSet ? [[action.type, action.message._meta?.['copilot.nextActionSuggestionId']]] : []);
@@ -24133,13 +24406,13 @@ suite('AgentHostChatContribution', () => {
 			const chatModel = createPendingChatModel(resource, pending);
 			chatService.setSession(resource, chatModel.model);
 			agentHostService.dispatchedActions.length = 0;
-			for (const [id, text] of [['taken', 'Run the tests'], ['typed', 'Run them all']]) {
-				pending.push({ request: upcastPartial<IChatRequestModel>({ id, message: { text, parts: [] }, variableData: { variables: [] } }), kind: ChatRequestQueueKind.Queued, sendOptions: {} });
+			for (const [id, text, kind] of [['taken', 'Run the tests', ChatRequestQueueKind.Queued], ['typed', 'Run them all', ChatRequestQueueKind.Queued], ['steered', 'Run the tests', ChatRequestQueueKind.Steering]] as const) {
+				pending.push({ request: upcastPartial<IChatRequestModel>({ id, message: { text, parts: [] }, variableData: { variables: [] } }), kind, sendOptions: {} });
 			}
 			chatModel.firePendingRequestsChanged();
 			assert.deepStrictEqual({ sent, queued: metas() }, {
 				sent: [[ActionType.ChatTurnStarted, 'taken']],
-				queued: [[ActionType.ChatPendingMessageSet, 'taken'], [ActionType.ChatPendingMessageSet, undefined]],
+				queued: [[ActionType.ChatPendingMessageSet, 'taken'], [ActionType.ChatPendingMessageSet, undefined], [ActionType.ChatPendingMessageSet, 'taken']],
 			});
 		});
 

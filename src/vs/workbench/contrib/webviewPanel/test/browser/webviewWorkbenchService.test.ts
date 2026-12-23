@@ -7,12 +7,17 @@ import assert from 'assert';
 import { DeferredPromise } from '../../../../../base/common/async.js';
 import { CancellationToken } from '../../../../../base/common/cancellation.js';
 import { CancellationError, isCancellationError } from '../../../../../base/common/errors.js';
+import { Event } from '../../../../../base/common/event.js';
+import { Disposable } from '../../../../../base/common/lifecycle.js';
 import { mock } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
+import { IInstantiationService } from '../../../../../platform/instantiation/common/instantiation.js';
 import { TestThemeService } from '../../../../../platform/theme/test/common/testThemeService.js';
-import { IOverlayWebview } from '../../../webview/browser/webview.js';
+import { IEditorGroupsService } from '../../../../services/editor/common/editorGroupsService.js';
+import { IEditorService } from '../../../../services/editor/common/editorService.js';
+import { IOverlayWebview, IWebviewService } from '../../../webview/browser/webview.js';
 import { WebviewInput } from '../../browser/webviewEditorInput.js';
-import { IWebviewWorkbenchService, LazilyResolvedWebviewEditorInput } from '../../browser/webviewWorkbenchService.js';
+import { IWebviewWorkbenchService, LazilyResolvedWebviewEditorInput, WebviewEditorService } from '../../browser/webviewWorkbenchService.js';
 
 suite('LazilyResolvedWebviewEditorInput', () => {
 
@@ -90,5 +95,85 @@ suite('LazilyResolvedWebviewEditorInput', () => {
 		await input.resolve();
 
 		assert.strictEqual(webviewWorkbenchService.resolveCount, 2);
+	});
+});
+
+suite('WebviewEditorService', () => {
+
+	const store = ensureNoDisposablesAreLeakedInTestSuite();
+
+	function createService() {
+		return store.add(new WebviewEditorService(
+			new class extends mock<IEditorGroupsService>() {
+				override registerContextKeyProvider() { return Disposable.None; }
+			},
+			new class extends mock<IEditorService>() {
+				override readonly onDidActiveEditorChange = Event.None;
+				override readonly activeEditor = undefined;
+			},
+			new class extends mock<IInstantiationService>() { },
+			new class extends mock<IWebviewService>() {
+				override readonly onDidChangeActiveWebview = Event.None;
+			},
+		));
+	}
+
+	function createInput() {
+		const webview = new class extends mock<IOverlayWebview>() {
+			override readonly onDidDispose = Event.None;
+		};
+		return new class extends mock<WebviewInput>() {
+			override get webview() { return webview; }
+		};
+	}
+
+	test('resolves a webview with a resolver registered right after it was requested', async () => {
+		const service = createService();
+		const input = createInput();
+		const resolved: WebviewInput[] = [];
+
+		// As when a custom editor registers its capabilities and then, synchronously, its resolver
+		const resolve = service.resolveWebview(input, CancellationToken.None);
+		store.add(service.registerResolver({
+			canResolve: () => true,
+			resolveWebview: async webview => { resolved.push(webview); },
+		}));
+		await resolve;
+
+		assert.deepStrictEqual(resolved, [input]);
+	});
+
+	test('propagates errors from a failing resolver without enqueueing for later resolvers', async () => {
+		const service = createService();
+		const input = createInput();
+		const resolvedBySecond: WebviewInput[] = [];
+
+		store.add(service.registerResolver({
+			canResolve: () => true,
+			resolveWebview: async () => { throw new Error('Could not resolve'); },
+		}));
+
+		await assert.rejects(service.resolveWebview(input, CancellationToken.None), /Could not resolve/);
+
+		store.add(service.registerResolver({
+			canResolve: () => true,
+			resolveWebview: async webview => { resolvedBySecond.push(webview); },
+		}));
+		await Promise.resolve();
+
+		assert.deepStrictEqual(resolvedBySecond, []);
+	});
+
+	test('propagates errors from a resolver registered right after a webview was requested', async () => {
+		const service = createService();
+		const input = createInput();
+
+		const resolve = service.resolveWebview(input, CancellationToken.None);
+		store.add(service.registerResolver({
+			canResolve: () => true,
+			resolveWebview: async () => { throw new Error('Could not resolve'); },
+		}));
+
+		await assert.rejects(resolve, /Could not resolve/);
 	});
 });

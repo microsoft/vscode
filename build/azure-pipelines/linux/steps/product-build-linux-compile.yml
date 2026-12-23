@@ -25,6 +25,9 @@ parameters:
   # builds of main and release/* branches pass true.
   - name: VSCODE_PRIVILEGED_CONNECTIONS
     type: boolean
+  - name: VSCODE_PUBLISH
+    type: boolean
+    default: false
   # What the job builds. The product and flaky-smoke builds build everything; a CI test job builds
   # only what its tests use (see product-build-linux-ci.yml).
   - name: VSCODE_BUILD_CLIENT
@@ -67,7 +70,8 @@ steps:
   - ${{ if ne(parameters.VSCODE_CIBUILD, true) }}:
     - script: pnpm exec deemon --detach --wait -- node build/azure-pipelines/common/downloadNotice.ts
       env:
-        SYSTEM_ACCESSTOKEN: $(System.AccessToken)
+        ${{ if ne(variables.VSCODE_OVERWRITE_TPN, 'false') }}:
+          SYSTEM_ACCESSTOKEN: $(System.AccessToken)
         VSCODE_OVERWRITE_TPN: $(VSCODE_OVERWRITE_TPN)
       displayName: Pull CG NOTICE (background)
 
@@ -76,16 +80,18 @@ steps:
   - script: node build/npm/electronTypes.ts
     displayName: Prepare Electron types
 
-  - ${{ if and(ne(parameters.VSCODE_ARCH, 'armhf'), eq(parameters.VSCODE_BUILD_PRODUCT_ASSETS, true)) }}:
+  - ${{ if eq(parameters.VSCODE_BUILD_PRODUCT_ASSETS, true) }}:
     - template: ../../common/agent-sdk-produce.yml@self
       parameters:
         vscodePlatform: linux
         VSCODE_PRIVILEGED_CONNECTIONS: ${{ parameters.VSCODE_PRIVILEGED_CONNECTIONS }}
+        VSCODE_PUBLISH: ${{ parameters.VSCODE_PUBLISH }}
 
     - template: ../../common/dictation-runtime-produce.yml@self
       parameters:
         vscodePlatform: linux
         VSCODE_PRIVILEGED_CONNECTIONS: ${{ parameters.VSCODE_PRIVILEGED_CONNECTIONS }}
+        VSCODE_PUBLISH: ${{ parameters.VSCODE_PUBLISH }}
 
   - template: ../../common/mixin-vscode-capi.yml@self
 
@@ -100,7 +106,7 @@ steps:
 
   # One Compile job uploads the Copilot source maps, in publishing builds only: CI builds never publish, and the
   # SDK validation build has no CDN connection.
-  - ${{ if and(eq(parameters.VSCODE_ARCH, 'x64'), ne(parameters.VSCODE_CIBUILD, true), eq(parameters.VSCODE_PRIVILEGED_CONNECTIONS, true)) }}:
+  - ${{ if and(eq(parameters.VSCODE_ARCH, 'x64'), ne(parameters.VSCODE_CIBUILD, true), eq(parameters.VSCODE_PRIVILEGED_CONNECTIONS, true), eq(parameters.VSCODE_PUBLISH, true)) }}:
     - template: ../../copilot/upload-sourcemaps-steps.yml@self
 
   - ${{ if and(eq(parameters.VSCODE_ARCH, 'x64'), eq(parameters.VSCODE_BUILD_PRODUCT_ASSETS, true)) }}:
@@ -129,7 +135,8 @@ steps:
           node build/azure-pipelines/common/downloadNotice.ts
         }
       env:
-        SYSTEM_ACCESSTOKEN: $(System.AccessToken)
+        ${{ if ne(variables.VSCODE_OVERWRITE_TPN, 'false') }}:
+          SYSTEM_ACCESSTOKEN: $(System.AccessToken)
         VSCODE_OVERWRITE_TPN: $(VSCODE_OVERWRITE_TPN)
       displayName: Apply CG NOTICE
       # downloadNotice.ts never fails; keep the step non-fatal for any other problem.
@@ -140,18 +147,16 @@ steps:
         set -e
         pnpm run gulp vscode-linux-$(VSCODE_ARCH)-min-ci
       env:
-        GITHUB_TOKEN: "$(github-token-code-oss)"
         AZURE_DEVOPS_EXT_PAT: $(System.AccessToken)
       displayName: Build client
 
-  - ${{ if and(ne(parameters.VSCODE_ARCH, 'armhf'), eq(parameters.VSCODE_BUILD_SERVER, true)) }}:
+  - ${{ if eq(parameters.VSCODE_BUILD_SERVER, true) }}:
     - script: |
         set -e
         pnpm run gulp vscode-reh-linux-$(VSCODE_ARCH)-min-ci
         mv ../vscode-reh-linux-$(VSCODE_ARCH) ../vscode-server-linux-$(VSCODE_ARCH) # TODO@joaomoreno
         echo "##vso[task.setvariable variable=SERVER_UNARCHIVE_PATH]`pwd`/../vscode-server-linux-$(VSCODE_ARCH)"
       env:
-        GITHUB_TOKEN: "$(github-token-code-oss)"
         AZURE_DEVOPS_EXT_PAT: $(System.AccessToken)
       displayName: Build server
 
@@ -160,14 +165,15 @@ steps:
       - script: node build/azure-pipelines/common/smokeTestAgentHost.ts "$(Agent.BuildDirectory)/vscode-server-linux-$(VSCODE_ARCH)"
         displayName: 🧪 Smoke test packaged Agent Host
 
-  - ${{ if and(ne(parameters.VSCODE_ARCH, 'armhf'), eq(parameters.VSCODE_BUILD_SERVER_WEB, true)) }}:
+  - ${{ if eq(parameters.VSCODE_BUILD_SERVER_WEB, true) }}:
     - script: |
         set -e
         pnpm run gulp vscode-reh-web-linux-$(VSCODE_ARCH)-min-ci
         mv ../vscode-reh-web-linux-$(VSCODE_ARCH) ../vscode-server-linux-$(VSCODE_ARCH)-web # TODO@joaomoreno
-      env:
-        GITHUB_TOKEN: "$(github-token-code-oss)"
-        AZURE_DEVOPS_EXT_PAT: $(System.AccessToken)
+      # Both server packages use the same Node.js download.
+      ${{ if not(parameters.VSCODE_BUILD_SERVER) }}:
+        env:
+          AZURE_DEVOPS_EXT_PAT: $(System.AccessToken)
       displayName: Build server (web)
 
   - ${{ if and(or(eq(parameters.VSCODE_ARCH, 'x64'), eq(parameters.VSCODE_ARCH, 'arm64')), eq(parameters.VSCODE_BUILD_SERVER, true)) }}:

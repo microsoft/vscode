@@ -30,6 +30,7 @@ import { IWorkbenchContribution } from '../../../../common/contributions.js';
 import { autoAuthenticateMcpServer, authenticateAgentProtectedResourcesWithToken, authenticateProtectedResources, authenticateProtectedResourcesWithToken, AgentHostAuthenticationRecovery, AgentHostAuthTokenCache, resolveAuthenticationInteractively, revokeAuthenticationForRemovedSessions } from '../agentSessions/agentHost/agentHostAuth.js';
 import { AgentHostLanguageModelProvider, agentHostProviderSupportsAutoModel } from '../agentSessions/agentHost/agentHostLanguageModelProvider.js';
 import { IAgentHostModelRouterStatusService } from '../agentSessions/agentHost/agentHostModelRouterStatusService.js';
+import { IModelRouterIconService } from '../agentSessions/agentHost/modelRouterIconService.js';
 import { AgentHostSessionHandler } from '../agentSessions/agentHost/agentHostSessionHandler.js';
 import { AgentHostDownloadProgress } from '../agentSessions/agentHost/agentHostDownloadProgress.js';
 import { AgentHostModelCatalogErrorNotification } from '../agentSessions/agentHost/agentHostModelCatalogErrorNotification.js';
@@ -193,6 +194,7 @@ export class RemoteAgentHostContribution extends Disposable implements IWorkbenc
 		@IEditorGroupsService editorGroupsService: IEditorGroupsService,
 		@IEditorService editorService: IEditorService,
 		@IAgentHostModelRouterStatusService private readonly _modelRouterStatusService: IAgentHostModelRouterStatusService,
+		@IModelRouterIconService private readonly _modelRouterIconService: IModelRouterIconService,
 	) {
 		super();
 		this._enableSmokeTestDriver = !!environmentService.enableSmokeTestDriver;
@@ -411,15 +413,15 @@ export class RemoteAgentHostContribution extends Disposable implements IWorkbenc
 		// Register new agents, push model updates to existing ones
 		for (const agent of rootState.agents) {
 			if (!connState.agents.has(agent.provider)) {
-				this._registerAgent(address, connection, agent, connState.name);
+				this._registerAgent(address, connection, agent, connState.name, rootState.modelSources);
 			} else {
 				const modelProvider = connState.modelProviders.get(agent.provider);
-				modelProvider?.updateModels(agent.models);
+				modelProvider?.updateModels(agent.models, rootState.modelSources);
 			}
 		}
 	}
 
-	private _registerAgent(address: string, connection: IAgentConnection, agent: AgentInfo, configuredName: string | undefined): void {
+	private _registerAgent(address: string, connection: IAgentConnection, agent: AgentInfo, configuredName: string | undefined, sources: RootState['modelSources']): void {
 		const connState = this._connections.get(address);
 		if (!connState) {
 			return;
@@ -599,11 +601,11 @@ export class RemoteAgentHostContribution extends Disposable implements IWorkbenc
 		const vendorDescriptor = { vendor, displayName, configuration: undefined, managementCommand: undefined, when: undefined };
 		this._languageModelsService.deltaLanguageModelChatProviderDescriptors([vendorDescriptor], []);
 		agentStore.add(toDisposable(() => this._languageModelsService.deltaLanguageModelChatProviderDescriptors([], [vendorDescriptor])));
-		const modelProvider = agentStore.add(new AgentHostLanguageModelProvider(sessionType, vendor, this._languageModelsService, uri => connection.resourceUris.fromAgentHost(uri), this._modelRouterStatusService));
+		const modelProvider = agentStore.add(new AgentHostLanguageModelProvider(sessionType, vendor, this._languageModelsService, uri => connection.resourceUris.fromAgentHost(uri), this._modelRouterStatusService, this._modelRouterIconService));
 		connState.modelProviders.set(agent.provider, modelProvider);
 		agentStore.add(toDisposable(() => connState.modelProviders.delete(agent.provider)));
 		agentStore.add(this._languageModelsService.registerLanguageModelProvider(vendor, modelProvider));
-		modelProvider.updateModels(agent.models);
+		modelProvider.updateModels(agent.models, sources);
 		if (isCloudSandboxConnectionAddress(address) && agent.provider === CLOUD_SANDBOX_AGENT_PROVIDER) {
 			// Sandbox runtimes can accept cloud-service models omitted from their AHP catalog.
 			const cloudModels = agentStore.add(this._instantiationService.createInstance(CloudSandboxModels, sessionType, vendor, modelProvider));

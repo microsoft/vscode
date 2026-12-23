@@ -150,11 +150,10 @@ export class SCMWorkingSetController extends Disposable implements IWorkbenchCon
 		}
 
 		if (editorWorkingSetId) {
-			// Applying a working set can be the result of a user action that has been
-			// initiated from the terminal (ex: switching branches). As such, we want
-			// to preserve the focus in the terminal. This does not cover the scenario
-			// in which the terminal is in the editor part.
-			const preserveFocus = this.layoutService.hasFocus(Parts.PANEL_PART);
+			// A branch switch can originate in a terminal in the panel or either side bar.
+			const preserveFocus = this.layoutService.hasFocus(Parts.PANEL_PART)
+				|| this.layoutService.hasFocus(Parts.SIDEBAR_PART)
+				|| this.layoutService.hasFocus(Parts.AUXILIARYBAR_PART);
 
 			await this.editorGroupsService.applyWorkingSet(editorWorkingSetId, { preserveFocus });
 		}

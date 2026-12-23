@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import sinon from 'sinon';
 import { mainWindow } from '../../../../base/browser/window.js';
 import { IME } from '../../../../base/common/ime.js';
 import { DisposableStore, toDisposable } from '../../../../base/common/lifecycle.js';
@@ -141,6 +142,51 @@ suite('CodeEditorWidget', () => {
 				actions: ['Find and Replace', 'Increase Multi Cursor Limit'],
 			});
 		});
+	});
+
+	test('cursorShape rounds only line cursors without restarting their blink', () => {
+		// Keep animation frames real: a frame queued on a fake clock never runs after restore(),
+		// which leaves dom.ts's animation frame scheduler stuck for every later test.
+		const clock = sinon.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
+		const store = disposables.add(new DisposableStore());
+		const container = document.createElement('div');
+		document.body.appendChild(container);
+		store.add(toDisposable(() => container.remove()));
+		try {
+			const instantiationService = createCodeEditorServices(store);
+			const editor = store.add(instantiationService.createInstance(CodeEditorWidget, container, { cursorBlinking: 'blink' }, { contributions: [] }));
+			editor.setModel(store.add(createTextModel('test')));
+			editor.focus();
+			editor.render();
+
+			const cursor = container.querySelector('.cursors-layer > .cursor');
+			assert.ok(cursor);
+			const getStyle = () => mainWindow.getComputedStyle(cursor);
+			const radii = [getStyle().borderRadius];
+
+			clock.tick(750);
+			const visibility = [getStyle().visibility];
+			editor.updateOptions({ cursorShape: 'rounded' });
+			radii.push(getStyle().borderRadius);
+			visibility.push(getStyle().visibility);
+			clock.tick(250);
+			visibility.push(getStyle().visibility);
+
+			editor.updateOptions({ cursorStyle: 'block' });
+			radii.push(getStyle().borderRadius);
+			editor.updateOptions({ cursorStyle: 'line-thin' });
+			radii.push(getStyle().borderRadius);
+			editor.updateOptions({ cursorShape: 'square' });
+			radii.push(getStyle().borderRadius);
+
+			assert.deepStrictEqual({ radii, visibility }, {
+				radii: ['0px', '9999px', '0px', '9999px', '0px'],
+				visibility: ['hidden', 'hidden', 'visible'],
+			});
+		} finally {
+			store.dispose();
+			clock.restore();
+		}
 	});
 
 	test('onDidChangeModelDecorations', () => {

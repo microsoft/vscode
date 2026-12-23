@@ -14,7 +14,7 @@ import { URI } from '../../../../../../base/common/uri.js';
 import { generateUuid } from '../../../../../../base/common/uuid.js';
 import { localize } from '../../../../../../nls.js';
 import { IAgentHostConnectionsService } from '../../../../../../platform/agentHost/common/agentHostConnectionsService.js';
-import { agentHostNextActionPredictionStateValidator, isNextActionInteractionReason, nextActionPredictionChannel, NextActionPredictionActionType, supportsAgentHostNextActionPrediction, type IAgentHostNextActionPredictionChatPresence, type IAgentHostNextActionPredictionReport, type IAgentHostNextActionPredictionSnapshot, type IAgentHostNextActionSuggestion } from '../../../../../../platform/agentHost/common/agentHostNextActionPrediction.js';
+import { agentHostNextActionPredictionStateValidator, isNextActionInteractionReason, nextActionPredictionChannel, NextActionPredictionActionType, nextActionPredictionSuggestionRequestSettledValidator, supportsAgentHostNextActionPrediction, supportsRequestedNextActionSuggestions, type IAgentHostNextActionPredictionChatPresence, type IAgentHostNextActionPredictionReport, type IAgentHostNextActionPredictionSnapshot, type IAgentHostNextActionPredictionSuggestOutcome, type IAgentHostNextActionSuggestion } from '../../../../../../platform/agentHost/common/agentHostNextActionPrediction.js';
 import type { IAgentHostConnectionChannelSubscription } from '../../../../../../platform/agentHost/common/agentHostConnectionChannel.js';
 import { NotificationType } from '../../../../../../platform/agentHost/common/state/sessionActions.js';
 import { SessionStatus, type SessionSummary } from '../../../../../../platform/agentHost/common/state/sessionState.js';
@@ -34,18 +34,15 @@ import { ChatSessionObserver } from '../../sessionObserver/chatSessionObserver.j
 const PRESENCE_DEBOUNCE_MS = 50;
 /** The steer this client last notified of, by chat session, kept across reloads and resumes so it never notifies of one twice. */
 const NOTIFIED_STEERS_KEY = 'chat.nextActionPrediction.notifiedSteers';
-const SUBMISSION_ATTRIBUTION_MS = 10_000;
 
-const norm = (s: string) => s.replace(/\s+/g, ' ').trimStart().toLowerCase();
-
-/** Next Action Prediction runs only in the windows that ship its setting: VS Code and the Agents window, not the phone's. */
+/** Next Action Prediction runs only in the windows that ship its setting. */
 export function shipsAgentHostNextActionPrediction(): boolean {
 	return !!Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration).getConfigurationProperties()[NextActionPredictionEnabledSettingId];
 }
 
 export function toInputSuggestion(s: IAgentHostNextActionSuggestion): IChatInputSuggestion {
 	if (!s.answers) {
-		return { id: s.id, text: s.text };
+		return { id: s.id, text: s.text, ...(s.taken ? { taken: true } : {}) };
 	}
 	const { request, requestId, fields, questionIds } = s.answers;
 	const one = (f: typeof fields[number] | undefined): IChatInputSuggestionQuestionAnswer => ({
@@ -88,9 +85,6 @@ export function toSuggestedRequest(s: IAgentHostNextActionSuggestion, session: U
 }
 
 export function reportForSuggestedRequestResolution(resolution: Pick<IChatSuggestedRequestResolution, 'draft' | 'outcome' | 'reason'>): IAgentHostNextActionPredictionReport | undefined {
-	if (resolution.outcome === 'expired' && resolution.reason === 'cleared') {
-		return { suggestionId: resolution.draft.id, action: 'dismissed' };
-	}
 	return resolution.outcome === 'discarded'
 		? { suggestionId: resolution.draft.id, action: 'dismissed', ...(isNextActionInteractionReason(resolution.reason) ? { reason: resolution.reason } : {}) }
 		: undefined;
@@ -139,6 +133,8 @@ interface IChatChannel {
 	readonly subscription: IAgentHostConnectionChannelSubscription;
 	/** What the window last sent of what it shows of the chat, until the host forgets it. */
 	presenceKey: string | undefined;
+	/** The window's requests for a suggestion, by id, until the host settles them. */
+	readonly requests: Map<string, (outcome: IAgentHostNextActionPredictionSuggestOutcome) => void>;
 	dispose(): void;
 }
 
@@ -165,14 +161,6 @@ function sessionRun(summary: Pick<Partial<SessionSummary>, 'status' | 'defaultCh
 	};
 }
 
-interface ISubmission {
-	readonly entry: ChatEntry;
-	readonly resource: URI;
-	readonly text: string;
-	readonly take: INextActionSuggestionTake;
-	readonly at: number;
-}
-
 /** Next Action Prediction for the chats of one agent host connection, owned by its Copilot session handler. */
 export class AgentHostNextActionPrediction extends Disposable {
 	/** Draft IDs are window-wide, and another host can have the same chat URIs. */
@@ -184,7 +172,8 @@ export class AgentHostNextActionPrediction extends Disposable {
 	private readonly _reported = new Set<string>();
 	/** `shown` reports of suggestions that came while the window was in the background, until the user returns to it. */
 	private readonly _unseen = new Map<string, { readonly entry: ChatEntry; readonly report: IAgentHostNextActionPredictionReport }>();
-	private readonly _submissions: ISubmission[] = [];
+	/** The take each composer send carries, by the chat request it became, until its turn starts. */
+	private readonly _takesByRequest = new Map<string, { readonly entry: ChatEntry; readonly take: INextActionSuggestionTake }>();
 	/** Each chat's channel, by chat: while the window shows the chat or it runs. */
 	private readonly _channels = this._register(new DisposableMap<string, IChatChannel>());
 	/** What each session runs, while the host has channels. */
@@ -227,8 +216,11 @@ export class AgentHostNextActionPrediction extends Disposable {
 				return;
 			}
 			const id = !reply?.answers ? fromSuggestion : undefined;
-			if (id) {
-				this._submissions.push({ entry, resource: s.session, text: s.text, take: { id }, at: Date.now() });
+			if (id && s.requestId !== undefined) {
+				this._takesByRequest.set(s.requestId, { entry, take: { id } });
+				if (this._takesByRequest.size > 64) {
+					this._takesByRequest.delete(this._takesByRequest.keys().next().value!);
+				}
 			}
 		}));
 		this._register(this._drafts.onDidChangeSuggestedRequestState(({ draft, state }) => {
@@ -272,7 +264,7 @@ export class AgentHostNextActionPrediction extends Disposable {
 			if (aiChanged || e.affectsConfiguration(NextActionPredictionEnabledSettingId)) {
 				if (aiChanged && !this._aiFeaturesEnabled()) {
 					this._presenceScheduler.cancel();
-					this._submissions.length = 0;
+					this._takesByRequest.clear();
 					this._attention.clear();
 				}
 				for (const entry of this._entries.values()) {
@@ -280,10 +272,10 @@ export class AgentHostNextActionPrediction extends Disposable {
 					this._updateServed(entry, resource);
 					if (aiChanged && resource) {
 						this._render(entry, resource);
-						const editing = this._drafts.editingSuggestedRequest(resource);
-						if (!this._aiFeaturesEnabled() && editing && entry.suggestionId(editing.id) !== undefined) {
-							this._drafts.resolveSuggestedRequest(editing.id, 'expired', { reason: 'withdrawn' });
-						}
+					}
+					const editing = resource && !this._enabled() ? this._drafts.editingSuggestedRequest(resource) : undefined;
+					if (editing && entry.suggestionId(editing.id) !== undefined) {
+						this._drafts.resolveSuggestedRequest(editing.id, 'expired', { reason: 'withdrawn' });
 					}
 				}
 				this._sendPresence();
@@ -332,10 +324,6 @@ export class AgentHostNextActionPrediction extends Disposable {
 		const entry = this._entries.get(chat);
 		if (entry) {
 			this._render(entry, resource);
-			const draft = this._drafts.editingSuggestedRequest(resource);
-			if (draft && entry.suggestionId(draft.id) !== undefined) {
-				this._drafts.resolveSuggestedRequest(draft.id, 'expired', { reason: 'withdrawn' });
-			}
 			entry.servedResource = undefined;
 			this._sendPresence();
 		}
@@ -476,19 +464,55 @@ export class AgentHostNextActionPrediction extends Disposable {
 		const subscription = this._connection.subscribeConnectionChannel!(nextActionPredictionChannel(chat));
 		const store = new DisposableStore();
 		store.add(subscription);
-		const channel: IChatChannel = { chat, subscription, presenceKey: undefined, dispose: () => store.dispose() };
+		const channel: IChatChannel = { chat, subscription, presenceKey: undefined, requests: new Map(), dispose: () => store.dispose() };
 		this._channels.set(chat, channel);
+		const settle = (id: string, outcome: IAgentHostNextActionPredictionSuggestOutcome) => {
+			channel.requests.get(id)?.(outcome);
+			channel.requests.delete(id);
+		};
+		const cancelRequests = () => [...channel.requests.keys()].forEach(id => settle(id, { reason: 'cancelled' }));
+		store.add(toDisposable(cancelRequests));
 		// Each snapshot starts afresh: the host forgot what the window sent before.
 		store.add(subscription.onDidSnapshot(state => {
 			channel.presenceKey = undefined;
+			cancelRequests();
 			this._onState(channel, state, 'list');
 			this._presenceScheduler.schedule();
 		}));
 		store.add(subscription.onDidAction(action => {
 			if (action.type === NextActionPredictionActionType.SuggestionsChanged) {
 				this._onState(channel, action, 'push');
+			} else if (action.type === NextActionPredictionActionType.SuggestionRequestSettled) {
+				const { content } = nextActionPredictionSuggestionRequestSettledValidator.validate(action);
+				if (content) {
+					const { type: _type, id, ...outcome } = content;
+					settle(id, outcome);
+				}
 			}
 		}));
+	}
+
+	/** Asks the host for a suggestion for the chat `resource` shows, now: what came of it once the host settled it. */
+	suggest(resource: URI): Promise<IAgentHostNextActionPredictionSuggestOutcome> | undefined {
+		const chat = this._shown.get(resource)?.chat;
+		const channel = chat !== undefined && this._entries.has(chat) ? this._channels.get(chat) : undefined;
+		if (!channel || !this._aiFeaturesEnabled() || !supportsRequestedNextActionSuggestions(this._connection.initializeResult.get())) {
+			return undefined;
+		}
+		// The host sends an input's text to the runtime only while it knows the input focused: what the user just focused goes first.
+		this._presenceScheduler.flush();
+		const id = generateUuid();
+		return new Promise(resolve => {
+			channel.requests.set(id, resolve);
+			channel.subscription.dispatch({ type: NextActionPredictionActionType.SuggestionRequested, id });
+		});
+	}
+
+	/** Shows the suggestion `id` the user asked for in the chat `resource` shows: whether it can show. */
+	showRequested(resource: URI, id: string): boolean {
+		const entry = this._entryForResource(resource);
+		const reply = entry?.reply;
+		return !entry || reply?.id !== id || !!reply.answers || this._suggestions.showRequested(resource, entry.localId(id));
 	}
 
 	private _onState(channel: IChatChannel, value: unknown, source: 'push' | 'list'): void {
@@ -496,7 +520,7 @@ export class AgentHostNextActionPrediction extends Disposable {
 		const session = content?.session ?? this._entries.get(channel.chat)?.session;
 		if (!content || session === undefined) {
 			if (error) {
-				this._logService.warn(`[NAP] invalid suggestions for ${channel.chat}: ${error.message}`);
+				this._logService.warn(`[Next Action Prediction] invalid suggestions for ${channel.chat}: ${error.message}`);
 			}
 			return;
 		}
@@ -579,7 +603,7 @@ export class AgentHostNextActionPrediction extends Disposable {
 		// A chat the window doesn't show has a channel only while it runs: its steer marks the session and notifies.
 		const steer = this._aiFeaturesEnabled() ? entry.steer : undefined;
 
-		const replySuggestion = reply && { ...toInputSuggestion(reply), id: entry.localId(reply.id) };
+		const replySuggestion = reply && { ...toInputSuggestion(reply), id: entry.localId(reply.id), sourceId: reply.id };
 		const replyKey = replySuggestion && JSON.stringify(replySuggestion);
 		if (reply && replySuggestion && (reply.id !== entry.replyId || replyKey !== entry.replyKey)) {
 			entry.replyId = reply.id;
@@ -594,13 +618,20 @@ export class AgentHostNextActionPrediction extends Disposable {
 			entry.replyKey = undefined;
 		}
 
-		if (steer && steer.id !== entry.steerId) {
+		if (steer?.taken) {
+			const id = entry.localId(steer.id);
+			entry.steerId = steer.id;
+			this._setNotifiedSteer(resource, steer.id);
+			if (this._drafts.editingSuggestedRequest(resource)?.id !== id && this._drafts.getSuggestedRequest(id)) {
+				this._drafts.resolveSuggestedRequest(id, 'expired', { reason: 'withdrawn' });
+			}
+		} else if (steer && steer.id !== entry.steerId) {
 			this._drafts.setSuggestedRequest({ ...toSuggestedRequest(steer, resource), id: entry.localId(steer.id) });
 			entry.steerId = steer.id;
 		} else if (!steer && entry.steerId) {
 			const id = entry.localId(entry.steerId);
 			entry.steerId = undefined;
-			// One the user took to edit here stays theirs, with its id, until they send or clear it.
+			// One the user took to edit stays theirs, with its id, until they send it or take another.
 			if (this._drafts.editingSuggestedRequest(resource)?.id !== id && this._drafts.getSuggestedRequest(id)) {
 				this._drafts.resolveSuggestedRequest(id, 'expired', { reason: 'withdrawn' });
 			}
@@ -651,7 +682,7 @@ export class AgentHostNextActionPrediction extends Disposable {
 		try {
 			await this._attention.notify(resource, { body: steer.text });
 		} catch (error) {
-			this._logService.warn('[NAP] steer notification failed', error);
+			this._logService.warn('[Next Action Prediction] steer notification failed', error);
 		}
 	}
 
@@ -687,23 +718,22 @@ export class AgentHostNextActionPrediction extends Disposable {
 		channel.subscription.dispatch({ type: NextActionPredictionActionType.InteractionReported, report });
 	}
 
-	attributionFor(resource: URI, text: string): INextActionSuggestionTake | undefined {
+	/** The take a turn or a queued message carries: the composer send's, by its chat request, or for a message the composer queues, the take it holds. */
+	attributionFor(resource: URI, requestId: string, fromInput = false): INextActionSuggestionTake | undefined {
 		if (!this._aiFeaturesEnabled()) {
 			return undefined;
-		}
-		const now = Date.now();
-		while (this._submissions.length && now - this._submissions[0].at > SUBMISSION_ATTRIBUTION_MS) {
-			this._submissions.shift();
 		}
 		const entry = this._entryForResource(resource);
 		if (!entry) {
 			return undefined;
 		}
-		const recorded = this._submissions.findIndex(s => s.entry === entry && isEqual(s.resource, resource) && norm(s.text) === norm(text));
-		if (recorded >= 0) {
-			return this._submissions.splice(recorded, 1)[0].take;
+		const recorded = this._takesByRequest.get(requestId);
+		if (recorded?.entry === entry) {
+			this._takesByRequest.delete(requestId);
+			return recorded.take;
 		}
-		const taken = this._suggestions.getTakenSuggestion(resource);
+		// A message the composer queues is attributed before its send is accepted: with the take the composer holds.
+		const taken = fromInput ? this._suggestions.getTakenSuggestion(resource) : undefined;
 		const id = taken !== undefined ? entry.suggestionId(taken) : undefined;
 		return id !== undefined ? { id } : undefined;
 	}

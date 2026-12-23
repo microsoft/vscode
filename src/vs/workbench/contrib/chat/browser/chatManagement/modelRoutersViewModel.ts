@@ -15,7 +15,8 @@ import { URI } from '../../../../../base/common/uri.js';
 import { localize } from '../../../../../nls.js';
 import { ContextSizeConfigKey } from '../../../../../platform/agentHost/common/agentModelConfiguration.js';
 import { IAgentModelRouterRoute } from '../../../../../platform/agentHost/common/meta/agentModelMeta.js';
-import { editModelRouter, IModelRouter, isRoutableModel, ModelRouterContextSize, ModelRouterDiagnosticSeverity, ModelRouterEffortLevel, modelRouterFile, modelRouterNameFromDisplayName, modelRouterNameFromFileName, modelRouterNameFromModelId, ModelRouterSwitching, parseModelRouter, userModelRouterFolder, withModelRouterSwitching, writeModelRouter } from '../../../../../platform/agentHost/common/modelRouter.js';
+import { getFusionAutoModeTierLabel } from '../../../../../platform/agentHost/common/autoModeTiers.js';
+import { editModelRouter, IModelRouter, isRoutableModel, MODEL_ROUTER_FUSION_FALLBACK, ModelRouterFusionFallback, modelRouterFusionFallbacks, ModelRouterContextSize, ModelRouterDiagnosticSeverity, ModelRouterEffortLevel, modelRouterFile, modelRouterNameFromDisplayName, modelRouterNameFromFileName, modelRouterNameFromModelId, ModelRouterSwitching, parseModelRouter, userModelRouterFolder, writeModelRouter } from '../../../../../platform/agentHost/common/modelRouter.js';
 import { ReasoningEffortConfigKey, reasoningEffortLevels } from '../../../../../platform/agentHost/common/reasoningEffort.js';
 import { FileOperationResult, FileSystemProviderCapabilities, IFileService, toFileOperationResult } from '../../../../../platform/files/common/files.js';
 import { IWorkbenchEnvironmentService } from '../../../../services/environment/common/environmentService.js';
@@ -24,6 +25,7 @@ import { ITextFileService } from '../../../../services/textfile/common/textfiles
 import { customizationSearchMatchesAny } from '../../common/aiCustomizationSearch.js';
 import { SessionType } from '../../common/chatSessionsService.js';
 import { ILanguageModelChatMetadata, ILanguageModelsService } from '../../common/languageModels.js';
+import { IModelRouterIconService } from '../agentSessions/agentHost/modelRouterIconService.js';
 
 /** A model router as the agent lists it among its models. */
 export interface IModelRouterItem {
@@ -39,6 +41,8 @@ export interface IModelRouterItem {
 	readonly routes: readonly IAgentModelRouterRoute[];
 	/** Absent when the router has nothing to switch between. */
 	readonly switching: ModelRouterSwitching | undefined;
+	/** The name of the icon the user gave the router. */
+	readonly icon: string | undefined;
 }
 
 /** A model a route can run on. */
@@ -51,6 +55,19 @@ export interface IRoutableModel {
 	readonly longContextTokens?: number;
 }
 
+/** Copilot Fusion as a router can fall back to it. */
+export interface IModelRouterFusion {
+	/** The name the agent lists it by. */
+	readonly name: string;
+	/** The levels the account can run it at, lowest first, as a router file names them. */
+	readonly levels: readonly IModelRouterFusionLevel[];
+}
+
+export interface IModelRouterFusionLevel {
+	readonly fallback: ModelRouterFusionFallback;
+	readonly label: string;
+}
+
 function getExistsMessage(name: string): string {
 	return localize('modelRouters.error.exists', "A router named {0} already exists.", name);
 }
@@ -60,7 +77,13 @@ interface IModelRouterInput {
 	/** As typed, such as "Daily Driver". A new router's file is named after it, and it is the name the router shows. */
 	readonly name: string;
 	readonly description: string;
+	/** The name of the icon the model picker shows the router with, or `undefined` for the one routers have. Left out when the form did not change it. */
+	readonly icon?: string;
+	/** Whether a chat can move to another route after its first message. */
+	readonly switching: ModelRouterSwitching;
 	readonly routes: readonly IModelRouterRouteInput[];
+	/** What a chat runs on when no route clearly fits: the index of a route, or Copilot Fusion. The first route when left out. */
+	readonly fallback?: number | ModelRouterFusionFallback;
 }
 
 interface IModelRouterRouteInput {
@@ -92,16 +115,16 @@ export function isModelRouterListed(languageModelsService: Pick<ILanguageModelsS
 }
 
 /**
- * The model a chat about changing the router of `file` starts on: the model of the router's first route, which
- * is the one the router falls back to. A chat on the router itself would be routed by the router it is asked to
- * change. None when the router is not listed, or its agent does not say which model its first route runs on.
+ * The model a chat about changing the router of `file` starts on: the model of the route the router falls back
+ * to. A chat on the router itself would be routed by the router it is asked to change. None when the router is
+ * not listed, or its agent does not say which model that route runs on.
  */
 export function getModelRouterTuningModel(languageModelsService: Pick<ILanguageModelsService, 'getLanguageModelIds' | 'lookupLanguageModel'>, file: URI): string | undefined {
 	const identifiers = languageModelsService.getLanguageModelIds();
 	const router = identifiers
 		.map(identifier => languageModelsService.lookupLanguageModel(identifier))
 		.find((metadata): metadata is ILanguageModelChatMetadata => isListedModelRouter(metadata) && !!metadata.detailsResource && isEqual(URI.revive(metadata.detailsResource), file));
-	const modelId = router?.modelRouterRoutes?.at(0)?.modelId;
+	const modelId = (router?.modelRouterRoutes?.find(route => route.fallback) ?? router?.modelRouterRoutes?.at(0))?.modelId;
 	if (!router || modelId === undefined) {
 		return undefined;
 	}
@@ -143,6 +166,7 @@ export class ModelRoutersViewModel extends Disposable {
 		@IPathService private readonly pathService: IPathService,
 		@ITextFileService private readonly textFileService: ITextFileService,
 		@IWorkbenchEnvironmentService environmentService: IWorkbenchEnvironmentService,
+		@IModelRouterIconService private readonly modelRouterIconService: IModelRouterIconService,
 	) {
 		super();
 		this.canWriteFiles = !environmentService.remoteAuthority;
@@ -152,7 +176,7 @@ export class ModelRoutersViewModel extends Disposable {
 		}));
 	}
 
-	/** The model a chat about changing `item` starts on, if its agent says which model its first route runs on. */
+	/** The model a chat about changing `item` starts on, if its agent says which model its fallback route runs on. */
 	getTuningModel(item: IModelRouterItem): string | undefined {
 		return item.file ? getModelRouterTuningModel(this.languageModelsService, item.file) : undefined;
 	}
@@ -173,6 +197,7 @@ export class ModelRoutersViewModel extends Disposable {
 				file: metadata.detailsResource ? URI.revive(metadata.detailsResource) : undefined,
 				routes: metadata.modelRouterRoutes,
 				switching: metadata.modelRouterSwitching,
+				icon: metadata.modelRouterIcon,
 			};
 		}).filter(isDefined);
 	}
@@ -185,6 +210,25 @@ export class ModelRoutersViewModel extends Disposable {
 			router.file ? basename(router.file) : undefined,
 			...router.routes.flatMap(route => [route.name, route.model, route.when]),
 		]));
+	}
+
+	/** Copilot Fusion among this window's own agent's models, when it has it. A router can then fall back to it. */
+	getFusion(): IModelRouterFusion | undefined {
+		const fusion = this.languageModelsService.getLanguageModelIds()
+			.map(id => this.languageModelsService.lookupLanguageModel(id))
+			.find(metadata => metadata?.targetChatSessionType === SessionType.AgentHostCopilot && metadata.autoModelFusion && metadata.isUserSelectable !== false);
+		if (!fusion) {
+			return undefined;
+		}
+		const settings = Object.values(fusion.configurationSchema?.properties ?? {});
+		const levels = modelRouterFusionFallbacks.flatMap(({ fallback, tier }) => {
+			const setting = settings.find(candidate => candidate.enum?.includes(tier));
+			const index = setting?.enum?.indexOf(tier) ?? -1;
+			// A level the account can't run is listed too, turned off.
+			return setting && index !== -1 && setting.enumItemDisabled?.[index] !== true ? [{ fallback, label: setting.enumItemLabels?.[index] ?? getFusionAutoModeTierLabel(tier) }] : [];
+		});
+		// An agent that offers no levels runs it at its own.
+		return { name: fusion.name, levels: levels.length ? levels : [{ fallback: MODEL_ROUTER_FUSION_FALLBACK, label: getFusionAutoModeTierLabel(modelRouterFusionFallbacks[0].tier) }] };
 	}
 
 	/** The models of the agent that a route can run on. */
@@ -206,30 +250,6 @@ export class ModelRoutersViewModel extends Disposable {
 		}).filter(isDefined);
 	}
 
-	canSetSwitching(router: IModelRouterItem): boolean {
-		return this.canWriteFiles && !!router.file && router.switching !== undefined;
-	}
-
-	/** Writes route switching to the router's file, leaving the rest of the file as it is. */
-	async setSwitching(router: IModelRouterItem, switching: ModelRouterSwitching): Promise<void> {
-		const file = router.file;
-		if (!file) {
-			return;
-		}
-		await this.writes.queue(async () => {
-			this.assertSaved(file);
-			const { value, etag, mtime } = await this.fileService.readFile(file);
-			const content = withModelRouterSwitching(value.toString(), switching);
-			// A file written in a way the change does not fit is left as it is, not broken.
-			if (parseModelRouter(content, basename(file)).router?.switching !== switching) {
-				throw new Error(localize('modelRouters.error.switching', "Change `switching` in {0} instead.", basename(file)));
-			}
-			// An editor can have changed the file while it was read. The write is also refused when the file itself has changed since.
-			this.assertSaved(file);
-			await this.fileService.writeFile(file, VSBuffer.fromString(content), { etag, mtime });
-		});
-	}
-
 	/** Deletes a router's file, to the trash where there is one. Rejects with what is wrong, in words for the user. */
 	async deleteRouter(router: IModelRouterItem): Promise<void> {
 		const file = router.file;
@@ -240,6 +260,10 @@ export class ModelRoutersViewModel extends Disposable {
 			this.assertSaved(file);
 			await this.fileService.del(file, { useTrash: this.fileService.hasCapability(file, FileSystemProviderCapabilities.Trash) });
 		});
+		// A router made later under the same name starts without the icon of this one.
+		if (router.routerName) {
+			this.modelRouterIconService.setIcon(router.routerName, undefined);
+		}
 	}
 
 	/** A file with changes that an editor has not saved is left alone: writing it would leave the editor with another version. */
@@ -329,6 +353,7 @@ export class ModelRoutersViewModel extends Disposable {
 		} catch (error) {
 			throw new Error(toFileOperationResult(error) === FileOperationResult.FILE_MODIFIED_SINCE ? exists : localize('modelRouters.error.write', "The router could not be saved. {0}", getErrorMessage(error)));
 		}
+		this.modelRouterIconService.setIcon(name, input.icon);
 		return file;
 	}
 
@@ -362,6 +387,15 @@ export class ModelRoutersViewModel extends Disposable {
 				throw new Error(changed);
 			}
 		});
+		// An icon the form did not change stays as it is, which another window can have changed since.
+		if (Object.hasOwn(input, 'icon')) {
+			this.modelRouterIconService.setIcon(read.router.name, input.icon);
+		}
+	}
+
+	/** The name of the icon the user gave the router that chats know by `router`. */
+	getIcon(router: string): string | undefined {
+		return this.modelRouterIconService.getIcon(router);
 	}
 
 	/**
@@ -370,27 +404,33 @@ export class ModelRoutersViewModel extends Disposable {
 	 * its comments stay. Throws what is wrong, in words for the user.
 	 */
 	private getContent(input: IModelRouterInput, file: URI, name: string, read?: IOpenedModelRouter): string {
-		const missing = this.getDescriptionProblem(input.description) ?? input.routes.map(route => this.getWhenProblem(route.when, input.routes.length)).find(isDefined);
+		// Copilot Fusion is one more to route between.
+		const routeCount = input.routes.length + (typeof input.fallback === 'string' ? 1 : 0);
+		const missing = this.getDescriptionProblem(input.description) ?? input.routes.map(route => this.getWhenProblem(route.when, routeCount)).find(isDefined);
 		if (missing) {
 			throw new Error(missing);
 		}
 		const displayName = input.name.trim();
+		const routes = input.routes.map(route => ({
+			...(modelRouterNameFromDisplayName(route.name) ? { name: modelRouterNameFromDisplayName(route.name) } : {}),
+			models: route.models,
+			...(route.effort ? { effort: route.effort } : {}),
+			...(route.contextSize ? { contextSize: route.contextSize } : {}),
+			when: route.when.trim(),
+			...(route.guidance.trim() ? { mainAgentGuidance: route.guidance.trim() } : {}),
+			...(route.from !== undefined ? { from: route.from } : {}),
+		}));
 		const draft = {
-			...(read ? { effort: read.router.effort, contextSize: read.router.contextSize, switching: read.router.switching, guidance: read.router.guidance } : {}),
+			...(read ? { effort: read.router.effort, contextSize: read.router.contextSize, guidance: read.router.guidance } : {}),
+			switching: input.switching,
 			// A router named in its file keeps that name, which the chats that chose it know it by.
 			...(name !== modelRouterNameFromFileName(basename(file)) ? { name } : {}),
 			// A display name the file gives is kept, even one that is the router's name.
 			...(displayName !== name || read?.router.displayName === displayName ? { displayName } : {}),
 			description: input.description.trim(),
-			routes: input.routes.map(route => ({
-				...(modelRouterNameFromDisplayName(route.name) ? { name: modelRouterNameFromDisplayName(route.name) } : {}),
-				models: route.models,
-				...(route.effort ? { effort: route.effort } : {}),
-				...(route.contextSize ? { contextSize: route.contextSize } : {}),
-				when: route.when.trim(),
-				...(route.guidance.trim() ? { mainAgentGuidance: route.guidance.trim() } : {}),
-				...(route.from !== undefined ? { from: route.from } : {}),
-			})),
+			// The first route is the fallback of a file that names none.
+			...(input.fallback ? { fallback: input.fallback } : {}),
+			routes,
 		};
 		const content = read ? editModelRouter(read.content, basename(file), draft) : writeModelRouter(draft);
 		const problem = parseModelRouter(content, basename(file)).diagnostics.find(diagnostic => diagnostic.severity === ModelRouterDiagnosticSeverity.Error);

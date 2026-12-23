@@ -5,11 +5,12 @@
 
 import { disposableTimeout, raceCancellationError } from '../../../../../../base/common/async.js';
 import { CancellationToken } from '../../../../../../base/common/cancellation.js';
+import { arrayEquals } from '../../../../../../base/common/equals.js';
 import { CancellationError } from '../../../../../../base/common/errors.js';
 import { Event } from '../../../../../../base/common/event.js';
 import { Disposable, DisposableMap, DisposableStore, toDisposable, type IReference } from '../../../../../../base/common/lifecycle.js';
 import { equals, stableStringify } from '../../../../../../base/common/objects.js';
-import { derived, type IObservable, observableSignal, observableSignalFromEvent, observableValue } from '../../../../../../base/common/observable.js';
+import { derived, derivedOpts, type IObservable, observableSignal, observableSignalFromEvent, observableValue } from '../../../../../../base/common/observable.js';
 import { basename, isEqual, isEqualOrParent, joinPath, relativePath } from '../../../../../../base/common/resources.js';
 import { hasKey } from '../../../../../../base/common/types.js';
 import { URI } from '../../../../../../base/common/uri.js';
@@ -156,7 +157,7 @@ export class AgentHostAutomationStore extends Disposable implements ISessionsPro
 		if (this._catalog.onDidError) {
 			this._register(this._catalog.onDidError(error => this._logService.error(`[AgentHostAutomationStore] Catalogue subscription failed: ${error.message}`)));
 		}
-		this.automations = derived(this, reader => {
+		this.automations = derivedOpts<readonly IAutomationDescriptor[]>({ owner: this, equalsFn: emptyOrSameArray }, reader => {
 			this._catalogChanged.read(reader);
 			this._historyDeletionChanged.read(reader);
 			this.supportsOneTimeAutomation.read(reader);
@@ -164,7 +165,7 @@ export class AgentHostAutomationStore extends Disposable implements ISessionsPro
 			sessionResolutionChanged.read(reader);
 			return this._projectAutomations();
 		});
-		this.runs = derived(this, reader => {
+		this.runs = derivedOpts<readonly IAutomationRun[]>({ owner: this, equalsFn: emptyOrSameArray }, reader => {
 			this._catalogChanged.read(reader);
 			this._historyDeletionChanged.read(reader);
 			sessionResolutionChanged.read(reader);
@@ -235,7 +236,7 @@ export class AgentHostAutomationStore extends Disposable implements ISessionsPro
 	runsFor(automationId: string): IObservable<readonly IAutomationRun[]> {
 		let result = this._runsForCache.get(automationId);
 		if (!result) {
-			result = derived(this, reader => this.runs.read(reader).filter(run => run.automationId === automationId));
+			result = derivedOpts({ owner: this, equalsFn: automationRunsEqual }, reader => this.runs.read(reader).filter(run => run.automationId === automationId));
 			this._runsForCache.set(automationId, result);
 		}
 		return result;
@@ -1428,6 +1429,9 @@ function projectOneTimeDelivery(run: AutomationRunSummary | undefined, conversat
 	if (lifecycle?.status === AutomationRunStatus.Completed && (conversation || run!.primarySession)) {
 		return { oneTimeDispatchedAt: lifecycle.completedAt };
 	}
+	if (lifecycle?.status === AutomationRunStatus.Cancelled && !conversation && run!.primarySession) {
+		return { oneTimeDispatchedAt: lifecycle.startedAt ?? lifecycle.completedAt };
+	}
 	if (lifecycle?.status === AutomationRunStatus.Running && !conversation && run!.primarySession) {
 		return { oneTimeDispatchedAt: lifecycle.startedAt };
 	}
@@ -1688,4 +1692,35 @@ function parseArchivedRuns(raw: string): ParsedArchivedRuns {
 		}
 	}
 	return { kind: 'archive', runs, droppedRuns: archive['runs'].length - runs.length };
+}
+
+/**
+ * Preserves notifications for non-empty updates (which consumers use as invalidation
+ * signals for imperative capability and history-deletion queries) while avoiding
+ * spurious empty-to-empty emissions.
+ */
+export function emptyOrSameArray<T>(a: readonly T[], b: readonly T[]): boolean {
+	return a === b || (a.length === 0 && b.length === 0);
+}
+
+export function automationRunsEqual(a: readonly IAutomationRun[], b: readonly IAutomationRun[]): boolean {
+	return arrayEquals(a, b, automationRunEquals);
+}
+
+function automationRunEquals(a: IAutomationRun, b: IAutomationRun): boolean {
+	return a === b || (
+		a.id === b.id
+		&& a.automationId === b.automationId
+		&& a.purpose === b.purpose
+		&& a.status === b.status
+		&& a.trigger === b.trigger
+		&& isEqual(a.sessionResource, b.sessionResource)
+		&& isEqual(a.externalResource, b.externalResource)
+		&& a.startedAt === b.startedAt
+		&& a.updatedAt === b.updatedAt
+		&& a.completedAt === b.completedAt
+		&& a.errorMessage === b.errorMessage
+		&& a.needsInput === b.needsInput
+		&& a.statusDescription === b.statusDescription
+	);
 }
