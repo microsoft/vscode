@@ -776,7 +776,7 @@ MenuRegistry.appendMenuItem(MenuId.EditorTitle, {
 		title: localize('ignoreTrimWhitespace.label', "Show Leading/Trailing Whitespace Differences"),
 		icon: toggleWhitespace,
 		precondition: TextCompareEditorActiveContext,
-		toggled: ContextKeyExpr.equals('config.diffEditor.ignoreTrimWhitespace', false),
+		toggled: EditorContextKeys.diffEditorShowWhitespaceDifferences,
 	},
 	group: 'navigation',
 	when: TextCompareEditorActiveContext,

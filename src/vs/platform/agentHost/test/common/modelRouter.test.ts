@@ -8,7 +8,7 @@ import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/c
 import type { IAgentModelInfo } from '../../common/agent.js';
 import { createAgentModelByokMeta } from '../../common/agentModelByokMeta.js';
 import { ContextSizeConfigKey, createContextSizeConfigSchemaPropertyFromLimits } from '../../common/agentModelConfiguration.js';
-import { isAgentModelRouterFallbackRoute, readAgentModelRouterRoutesMeta, withAgentModelExperimentalMeta, withAgentModelRouterRoutesMeta } from '../../common/meta/agentModelMeta.js';
+import { isAgentModelRouterFallbackRoute, readAgentModelRouterRoutesMeta, withAgentModelExperimentalMeta, withAgentModelFusionMeta, withAgentModelRouterRoutesMeta } from '../../common/meta/agentModelMeta.js';
 import { editModelRouter, IModelRouter, IModelRouterDiagnostic, IModelRouterEditRoute, matchModelReference, ModelReferenceMatch, MODEL_ROUTER_MAX_DECISION_TEXT_BYTES, MODEL_ROUTER_MAX_FILE_BYTES, ModelRouterDiagnosticSeverity, modelRouterDecisionTextBytes, modelRouterNameFromDisplayName, modelRouterNameFromFileName, modelRouterNameFromModelId, parseModelRouter, resolveModelRouter, summarizeModelRouterRoutes, writeModelRouter } from '../../common/modelRouter.js';
 import { ReasoningEffortConfigKey } from '../../common/reasoningEffort.js';
 import { PolicyState } from '../../common/state/protocol/channels-root/state.js';
@@ -196,7 +196,7 @@ suite('modelRouter', () => {
 				byName: 1,
 				byModel: 2,
 				first: 0,
-				unknown: ['`fallback` is the `name` of one of the routes, or the `model` of one that has no name.'],
+				unknown: ['`fallback` is the `name` of one of the routes, the `model` of one that has no name, or `copilot-fusion`.'],
 				named: `# Mine\nversion: 1\ndescription: Test.\nfallback: quick\nroutes: # the routes\n${routes}\n`,
 				firstAgain: file,
 				keptFirst: file.replace('routes:', 'fallback: build\nroutes:').replace('Test.', 'Changed.'),
@@ -205,6 +205,33 @@ suite('modelRouter', () => {
 				renamed: file.replace('name: build', 'name: make'),
 				written: `version: 1\nname: r\ndescription: Test.\nfallback: b\nroutes:\n${routes}\n`,
 				shared: [1, 1],
+			});
+		});
+
+		test('`fallback: copilot-fusion` falls back to Copilot Fusion, which is then one more to route between', () => {
+			const read = (routes: string) => {
+				const result = parseModelRouter(`version: 1\ndescription: Test.\nfallback: copilot-fusion\nroutes:\n${routes}\n`, 'r.model-router.yaml');
+				return result.router ? result.router.fallback : messages(result.diagnostics);
+			};
+			assert.deepStrictEqual({
+				read: read(twoRoutes),
+				// At its High level.
+				high: parseModelRouter(`version: 1\ndescription: Test.\nfallback: copilot-fusion-high\nroutes:\n${twoRoutes}\n`, 'r.model-router.yaml').router?.fallback,
+				written: writeModelRouter({ description: 'Test.', fallback: 'copilot-fusion', routes: [{ models: ['a'], when: 'A.' }] }),
+				// Written over a file, beside what the file has.
+				edited: editModelRouter(`# Mine\n${withRoutes(twoRoutes)}`, 'r.model-router.yaml', { description: 'Test.', fallback: 'copilot-fusion', routes: [{ models: ['a'], when: 'A.', from: 0 }, { models: ['b'], when: 'B.', from: 1 }] }),
+				// A single route is routed to, so it says when.
+				oneRoute: read('  - model: a'),
+				reservedName: read('  - name: copilot-fusion\n    model: a\n    when: A.'),
+				tooMany: read(Array.from({ length: 10 }, (_, index) => `  - model: m${index}\n    when: W.`).join('\n')),
+			}, {
+				read: 'copilot-fusion',
+				high: 'copilot-fusion-high',
+				written: 'version: 1\ndescription: Test.\nfallback: copilot-fusion\nroutes:\n  - model: a\n    when: A.\n',
+				edited: `# Mine\nversion: 1\ndescription: Test.\nfallback: copilot-fusion\nroutes:\n${twoRoutes}\n`,
+				oneRoute: ['Route 1 needs `when`: when to use this model.'],
+				reservedName: ['The name `copilot-fusion` is Copilot Fusion\'s; give the route another name.'],
+				tooMany: ['A router that falls back to Copilot Fusion has 1 to 9 routes of its own; this one has 10.'],
 			});
 		});
 
@@ -629,6 +656,25 @@ suite('modelRouter', () => {
 				named: { fallback: 'b', marked: [false, true], warnings: [] },
 				leftOut: { fallback: 'a', marked: [true, false], warnings: ['Route 3 is the `fallback` and is skipped, so route 1 is used when no route clearly fits.'] },
 				sameModel: { fallback: 'a', marked: [true, false], warnings: ['Route 2 is the `fallback` and runs on the same model as route 1, whose settings and guidance are used when no route clearly fits. Give it a `name` to keep its own.'] },
+			});
+		});
+
+		test('a router that falls back to Copilot Fusion has it as its last route, where the account has it', () => {
+			const fusion: IAgentModelInfo = { ...model('auto'), name: 'Copilot Fusion', configSchema: { type: 'object', properties: { tier: { type: 'string', title: 'Effort', enum: ['balance', 'hydrafusion'] } } }, _meta: withAgentModelFusionMeta(undefined) };
+			const resolve = (fallback: IModelRouter['fallback'], auto: IAgentModelInfo) => {
+				// One of the router's own routes is on a model the account does not have.
+				const candidate: IModelRouter = { ...router([{ models: ['a'], when: 'A.', name: 'build' }, { models: ['gone'], when: 'B.' }]), fallback };
+				const resolution = resolveModelRouter(candidate, [model('a'), auto]);
+				return { routes: summarizeModelRouterRoutes(candidate, resolution.routes, resolution.fallback), fallback: resolution.fallback?.model.id, warnings: messages(resolution.diagnostics).filter(message => !message.includes('is skipped')) };
+			};
+			const build = { name: 'build', model: 'a', modelId: 'a', when: 'A.' };
+			assert.deepStrictEqual({ high: resolve('copilot-fusion-high', fusion), max: resolve('copilot-fusion-max', fusion), auto: resolve('copilot-fusion', model('auto')) }, {
+				// Copilot Fusion is one more to route between, so the one route that is left is not alone.
+				high: { routes: [build, { model: 'Copilot Fusion', modelId: 'auto', effort: 'high', fallback: true }], fallback: 'auto', warnings: [] },
+				// A level the account does not have is left to the service, and is not shown as the router's.
+				max: { routes: [build, { model: 'Copilot Fusion', modelId: 'auto', fallback: true }], fallback: 'auto', warnings: ['`copilot-fusion-max` names a level of Copilot Fusion that is not available on this account, so Copilot Fusion runs at the level the service picks.'] },
+				// Auto that the host does not present as Copilot Fusion is not it.
+				auto: { routes: [build], fallback: 'a', warnings: ['Only 1 of this router\'s models is available, so there is nothing to route between.', 'Copilot Fusion is not available on this account, so route `build` is used when no route clearly fits.'] },
 			});
 		});
 
