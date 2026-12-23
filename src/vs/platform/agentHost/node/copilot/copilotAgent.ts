@@ -10085,9 +10085,12 @@ export class CopilotAgent extends Disposable implements IAgent {
 		anchor: CustomizationAnchor | undefined,
 	): Promise<CopilotAgentSession> {
 		const { operation, allowRestart, turnId } = options;
-		const refreshReason = await this._sessionRefreshReasonWithAnchor(context, entry, workingDirectories, options, activeClient, anchor);
+		let refreshReason = await this._sessionRefreshReasonWithAnchor(context, entry, workingDirectories, options, activeClient, anchor);
+		const tools = !refreshReason ? activeClient?.toolsForChat(context.chatKey) : undefined;
+		if (tools && !equals(entry.appliedSnapshot.tools, tools) && entry.clientToolsRequireRestart(tools)) {
+			refreshReason = 'clientToolsChanged';
+		}
 		if (!refreshReason) {
-			const tools = activeClient?.toolsForChat(context.chatKey);
 			if (tools && !equals(entry.appliedSnapshot.tools, tools)) {
 				await entry.updateClientTools(tools, options.token);
 			}

@@ -35151,6 +35151,64 @@ suite('CopilotAgent', () => {
 			});
 		});
 
+		for (const requiresRestart of [true, false]) {
+			test(`revalidates tools published during configuration reconciliation ${requiresRestart ? 'with' : 'without'} a launch configuration change`, async () => {
+				const logService = new RefreshLogService();
+				const { agent } = createTestAgentContext(disposables, { copilotClient: new TestCopilotClient([]), logService });
+				const sessionId = 'config-refresh-session';
+				const session = AgentSession.uri('copilotcli', sessionId);
+				const chat = defaultChatUri(session);
+				const original: ToolDefinition[] = [{ name: 'original' }];
+				const tools: ToolDefinition[] = [{ name: 'replacement' }];
+				const current = refreshSessionStub([]);
+				current.appliedSnapshot = { ...current.appliedSnapshot, tools: original };
+				current.clientToolsRequireRestart = candidate => requiresRestart && objectsEqual(candidate, tools);
+				const replacement = refreshSessionStub([]);
+				replacement.appliedSnapshot = { ...replacement.appliedSnapshot, tools };
+				setDefaultSessionStub(agent, sessionId, current);
+				const handle = agent.getOrCreateActiveClient(chat, session, { clientId: 'client' });
+				handle.tools = original;
+				const activeClient = agent['_activeClients'].get(session);
+				assert.ok(activeClient);
+				const checking = new DeferredPromise<void>();
+				const finishCheck = new DeferredPromise<void>();
+				const restartCheck = stub(activeClient, 'getRestartReason').callsFake(async () => {
+					await checking.complete();
+					await finishCheck.p;
+					return undefined;
+				});
+				let resumes = 0;
+				agent['_resumeSession'] = async () => {
+					resumes++;
+					setDefaultSessionStub(agent, sessionId, replacement);
+					return upcastPartial<CopilotAgentSession>(replacement);
+				};
+				afterTest(() => disposeAgent(agent));
+				const sending = agent.chats.sendMessage(chat, 'updated tools', undefined);
+				try {
+					await checking.p;
+					handle.tools = tools;
+					await finishCheck.complete();
+					await sending;
+				} finally {
+					await finishCheck.complete();
+					restartCheck.restore();
+				}
+				assert.deepStrictEqual({
+					resumes,
+					destroyed: current.destroyCalls,
+					updates: current.toolUpdates,
+					oldSends: current.sendCalls,
+					newSends: replacement.sendCalls,
+					refreshes: logService.messages.map(message => message.includes('reason=clientToolsChanged')),
+				}, requiresRestart ? {
+					resumes: 1, destroyed: 1, updates: [], oldSends: [], newSends: ['updated tools'], refreshes: [true],
+				} : {
+					resumes: 0, destroyed: 0, updates: [tools], oldSends: ['updated tools'], newSends: [], refreshes: [],
+				});
+			});
+		}
+
 		for (const activity of ['turn', 'subagent'] as const) {
 			for (const change of ['addition', 'replacement', 'removal', 'rename'] as const) {
 				test(`client tool ${change} during an active ${activity} applies without restarting`, async () => {
