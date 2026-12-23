@@ -992,7 +992,7 @@ export class XtermTerminal extends Disposable implements IXtermTerminal, IDetach
 			// A restored window can have a blank canvas even though neither the
 			// WebGL context nor the terminal buffer changed. Keep the glyph atlas.
 			this._webglListeners.add(dom.addDisposableListener(targetWindow.document, 'visibilitychange', () => {
-				if (targetWindow.document.visibilityState === 'visible' && this.raw.element?.isConnected) {
+				if (targetWindow.document.visibilityState === 'visible') {
 					this.raw.refresh(0, this.raw.rows - 1);
 				}
 			}));

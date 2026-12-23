@@ -636,7 +636,7 @@ suite('XtermTerminal', () => {
 		deepStrictEqual(TestWebglAddon.customGlyphOptions, [true]);
 	});
 
-	test('refreshes attached WebGL rows on visibility restoration only while the renderer is active', async () => {
+	test('refreshes WebGL rows on visibility restoration only while the renderer is active', async () => {
 		await configurationService.setUserConfiguration('terminal.integrated', { ...defaultTerminalConfig, gpuAcceleration: 'on' });
 		configurationService.onDidChangeConfigurationEmitter.fire(new class extends mock<IConfigurationChangeEvent>() {
 			override affectsConfiguration(section: string): boolean {
@@ -656,6 +656,10 @@ suite('XtermTerminal', () => {
 			state = 'visible';
 			mainWindow.document.dispatchEvent(new mainWindow.Event('visibilitychange'));
 			deepStrictEqual(refresh.args, [[0, xterm.raw.rows - 1]]);
+			// A hidden panel's terminal, whose container is detached, redraws when it next shows.
+			container.remove();
+			mainWindow.document.dispatchEvent(new mainWindow.Event('visibilitychange'));
+			strictEqual(refresh.callCount, 2);
 			xterm.dispose();
 			refresh.resetHistory();
 			mainWindow.document.dispatchEvent(new mainWindow.Event('visibilitychange'));

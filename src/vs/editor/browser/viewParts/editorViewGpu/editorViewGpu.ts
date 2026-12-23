@@ -10,7 +10,7 @@ import { createFastDomNode, type FastDomNode } from '../../../../base/browser/fa
 import { Color } from '../../../../base/common/color.js';
 import { equals } from '../../../../base/common/arrays.js';
 import { getErrorMessage, onUnexpectedError } from '../../../../base/common/errors.js';
-import { Emitter, type Event } from '../../../../base/common/event.js';
+import { Emitter, Event } from '../../../../base/common/event.js';
 import { markAsSingleton, MutableDisposable, toDisposable, type IDisposable } from '../../../../base/common/lifecycle.js';
 import { resolveAmdNodeModulePath } from '../../../../amdX.js';
 import { editorBackground, editorForeground, editorSelectionBackground, editorSelectionForeground, editorInactiveSelection } from '../../../../platform/theme/common/colorRegistry.js';
@@ -397,6 +397,8 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 	/** Counts renderer losses, so only the latest recovery commits. */
 	private _rendererLosses = 0;
 	private _recovering = false;
+	/** Whether the next frames must reach the canvas even if unchanged, until one does. */
+	private _forcePresent = false;
 	private readonly _presentationRetry = this._register(new MutableDisposable());
 	private readonly _onDidChangeReady = this._register(new Emitter<void>());
 	/**
@@ -404,6 +406,9 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 	 * {@link editorClassName} and whether the surface painters can paint.
 	 */
 	public readonly onDidChangeReady: Event<void> = this._onDidChangeReady.event;
+	private readonly _onDidRestore = this._register(new Emitter<void>());
+	/** Fires when the window shows again, so the auxiliary surfaces must repaint unchanged content too. */
+	public readonly onDidRestore: Event<void> = this._onDidRestore.event;
 	private readonly _minimapPainter: EditorViewMinimapPainter;
 	private readonly _overviewRulerPainter: EditorViewOverviewRulerPainter;
 
@@ -416,14 +421,6 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 		super(context);
 		this._editorRoot = editorRoot;
 		this._viewLinesDomNode = viewLinesDomNode;
-		const canvasWindow = getWindow(editorRoot);
-		this._register(addDisposableListener(canvasWindow.document, 'visibilitychange', () => {
-			// A hidden canvas can lose its contents without a device loss. An
-			// incremental renderer would otherwise skip the unchanged frame.
-			if (this._ready && canvasWindow.document.visibilityState === 'visible') {
-				this._present('restore');
-			}
-		}));
 		this._decorationResolver = new EditorViewDecorationResolver(editorRoot);
 		this._decorationResolver.setFontInfo(context.configuration.options.get(EditorOption.fontInfo));
 		const readGlyphCache = () => configurationService.getValue(EditorViewGpu.GLYPH_CACHE_SETTING) === 'runs' ? 'runs' : 'characters';
@@ -461,7 +458,7 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 			this._updateMouseCursor();
 		}));
 
-		this.canvas = createFastDomNode(canvasWindow.document.createElement('canvas'));
+		this.canvas = createFastDomNode(document.createElement('canvas'));
 		this.canvas.setClassName('editorView-experimental-canvas');
 		this.canvas.setPosition('absolute');
 		this.canvas.setTop(0);
@@ -481,6 +478,7 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 			}
 		};
 		try {
+			const canvasWindow = getWindow(editorRoot);
 			this._register(observeDevicePixelDimensions(this.canvas.domNode, canvasWindow, onDeviceSize));
 			// That observer reports only changes of the device-pixel box. Zoomed
 			// out, a CSS resize can keep that box while the new CSS size rounds to
@@ -499,7 +497,7 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 
 		const surfaceHost: IEditorViewSurfaceHost = {
 			getEditorView: () => this._ready ? this._editorView : undefined,
-			onDidChangeEditorView: this.onDidChangeReady,
+			onDidChangeEditorView: Event.any(this.onDidChangeReady, this.onDidRestore),
 			syncLines: (start, end) => {
 				this._syncModel();
 				this._fillLines(start, end);
@@ -576,7 +574,16 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 				config: this._buildConfig(),
 				onRendererLost: () => this._onRendererLost(),
 			};
+			// The view was not in its window's document yet when it was constructed.
 			const targetWindow = getWindow(this._editorRoot);
+			this._register(addDisposableListener(targetWindow.document, 'visibilitychange', () => {
+				// A hidden canvas can lose its contents without a device loss. An
+				// incremental renderer would otherwise skip the unchanged frame.
+				if (this._ready && targetWindow.document.visibilityState === 'visible') {
+					this._present(true);
+					this._onDidRestore.fire();
+				}
+			}));
 			const fontSmoothing = editorViewFontSmoothing(this._editorRoot);
 			const group = editorViewGroup(mod, targetWindow, fontSmoothing);
 			// Standalone views may select WebGL2. The first present sizes them once the backend is known.
@@ -651,7 +658,7 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 			}
 			// The retained model survives; glyphs re-rasterize into the new atlas.
 			this._recovering = false;
-			this._present('restore');
+			this._present(true);
 			this._setReady(!!this._editorView && !this._recovering);
 		} catch (err) {
 			if (this._disposed || loss !== this._rendererLosses) {
@@ -1962,7 +1969,7 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 		return true;
 	}
 
-	private _present(reason: 'normal' | 'restore' | 'retry' = 'normal'): void {
+	private _present(restore = false): void {
 		if (!this._editorView || this._disposed || this._recovering) {
 			return;
 		}
@@ -2015,8 +2022,9 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 		this._presentedScrollTop = scrollTop;
 
 		let shown: boolean;
+		this._forcePresent ||= restore;
 		try {
-			if (reason !== 'normal') {
+			if (this._forcePresent) {
 				this._editorView.presentNextFrame?.();
 			}
 			shown = this._editorView.render();
@@ -2030,13 +2038,14 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 		// A restored surface may not be available until the next animation
 		// frame. Nothing else schedules a paint for an unchanged document.
 		if (shown) {
+			this._forcePresent = false;
 			this._presentationRetry.clear();
-		} else if (reason === 'restore') {
+		} else if (restore) {
 			const targetWindow = getWindow(this._editorRoot);
 			this._presentationRetry.value = scheduleAtNextAnimationFrame(targetWindow, () => {
 				this._presentationRetry.clear();
 				if (this._ready && targetWindow.document.visibilityState === 'visible') {
-					this._present('retry');
+					this._present();
 				}
 			});
 		}
