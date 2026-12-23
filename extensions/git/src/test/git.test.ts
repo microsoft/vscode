@@ -3,7 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { findGit, Git, GitStatusParser, parseGitCommits, parseGitFileLog, parseGitmodules, parseLsTree, parseLsFiles, parseGitRemotes, parseCoAuthors, getWorktreePathFromGitdir, stripCommitMessageComments, Repository } from '../git';
+import { findGit, getUpstreamRemoteRef, Git, GitStatusParser, parseGitCommits, parseGitFileLog, parseGitmodules, parseLsTree, parseLsFiles, parseGitRemotes, parseCoAuthors, getWorktreePathFromGitdir, stripCommitMessageComments, Repository } from '../git';
 import { RefType } from '../api/git.constants';
 import * as assert from 'assert';
 import * as fs from 'fs';
@@ -68,6 +68,36 @@ suite('git', () => {
 
 		suiteTeardown(() => {
 			logger?.dispose();
+		});
+
+		test('separates a mirror tracking branch from its remote ref', async () => {
+			const directory = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'vscode-git-mirror-'));
+			try {
+				await git.init(directory, { defaultBranch: 'topic' });
+				const dotGit = await git.getRepositoryDotGit(directory);
+				const repository = git.open(directory, undefined, dotGit, logger);
+				const commit = (message: string) => repository.exec(['-c', 'user.name=Tester', '-c', 'user.email=test@example.com', 'commit', '--no-gpg-sign', '--allow-empty', '-m', message]);
+				await commit('initial');
+				await repository.exec(['update-ref', 'refs/remotes/upstream/main', 'HEAD']);
+				await repository.exec(['remote', 'add', 'mirror', '.']);
+				await repository.exec(['config', 'remote.mirror.fetch', 'refs/remotes/upstream/*:refs/remotes/mirror/*']);
+				await repository.exec(['fetch', 'mirror']);
+				await repository.exec(['branch', '--set-upstream-to=mirror/main']);
+
+				const head = await repository.getHEADRef();
+				assert.strictEqual(head?.upstream?.name, 'main');
+				assert.strictEqual(head.upstream.remote, 'mirror');
+				assert.strictEqual(head.upstream.commit, head.commit);
+				const ref = getUpstreamRemoteRef(head.upstream);
+				assert.strictEqual(ref, 'refs/remotes/upstream/main');
+				await repository.pull(false, head.upstream.remote, ref);
+
+				await commit('ahead');
+				await repository.push(head.upstream.remote, `${head.name}:${ref}`);
+				assert.strictEqual(await repository.revParse(ref), (await repository.getHEADRef())?.commit);
+			} finally {
+				await fs.promises.rm(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+			}
 		});
 
 		test('clone treats the repository and derived destination as positional arguments', async () => {

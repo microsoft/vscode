@@ -18,7 +18,7 @@ import { ForcePushMode, GitErrorCodes, RefType, Status } from './api/git.constan
 import { AutoFetcher } from './autofetch';
 import { GitBranchProtectionProvider, IBranchProtectionProviderRegistry } from './branchProtection';
 import { debounce, memoize, sequentialize, throttle } from './decorators';
-import { Repository as BaseRepository, BlameInformation, Commit, CommitShortStat, GitError, IDotGit, LogFileOptions, LsTreeElement, PullOptions, RefQuery, Stash, Submodule, Worktree } from './git';
+import { Repository as BaseRepository, BlameInformation, Commit, CommitShortStat, getUpstreamRemoteRef, GitError, IDotGit, LogFileOptions, LsTreeElement, PullOptions, RefQuery, Stash, Submodule, Worktree } from './git';
 import { GitHistoryProvider } from './historyProvider';
 import { Operation, OperationKind, OperationManager, OperationResult } from './operation';
 import { CommitCommandsCenter, IPostCommitCommandsProviderRegistry } from './postCommitCommands';
@@ -1682,7 +1682,7 @@ export class Repository implements Disposable {
 
 		try {
 			// Fast-forward the branch if possible
-			const options = { remote: branch.upstream.remote, ref: `${branch.upstream.name}:${branch.name}` };
+			const options = { remote: branch.upstream.remote, ref: `${getUpstreamRemoteRef(branch.upstream)}:${branch.name}` };
 			await this.run(Operation.Fetch(true), async () => this.repository.fetch(options));
 		} catch (err) {
 			if (err.gitErrorCode === GitErrorCodes.BranchFastForwardRejected) {
@@ -2398,7 +2398,7 @@ export class Repository implements Disposable {
 
 		if (head && head.name && head.upstream) {
 			remote = head.upstream.remote;
-			branch = `${head.upstream.name}`;
+			branch = getUpstreamRemoteRef(head.upstream);
 		}
 
 		return this.pullFrom(true, remote, branch);
@@ -2411,7 +2411,7 @@ export class Repository implements Disposable {
 
 		if (head && head.name && head.upstream) {
 			remote = head.upstream.remote;
-			branch = `${head.upstream.name}`;
+			branch = getUpstreamRemoteRef(head.upstream);
 		}
 
 		return this.pullFrom(false, remote, branch, unshallow);
@@ -2460,7 +2460,7 @@ export class Repository implements Disposable {
 
 		if (head && head.name && head.upstream) {
 			remote = head.upstream.remote;
-			branch = `${head.name}:${head.upstream.name}`;
+			branch = `${head.name}:${getUpstreamRemoteRef(head.upstream)}`;
 		}
 
 		await this.run(Operation.Push, () => this._push(remote, branch, undefined, undefined, forcePushMode));
@@ -2506,8 +2506,8 @@ export class Repository implements Disposable {
 
 		if (head.name && head.upstream) {
 			remoteName = head.upstream.remote;
-			pullBranch = `${head.upstream.name}`;
-			pushBranch = `${head.name}:${head.upstream.name}`;
+			pullBranch = getUpstreamRemoteRef(head.upstream);
+			pushBranch = `${head.name}:${pullBranch}`;
 		}
 
 		await this.run(Operation.Sync, async () => {
