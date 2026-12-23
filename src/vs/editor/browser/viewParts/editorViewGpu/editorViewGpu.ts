@@ -304,8 +304,10 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 	 */
 	private _deviceCanvasSize: { cssWidth: number; cssHeight: number; dpr: number; width: number; height: number } | undefined;
 	/**
-	 * Whether lines the canvas draws beyond the viewport lack decorations that
-	 * changed since: a narrow query covers the visible lines only.
+	 * Whether lines the renderer has beyond the viewport lack decorations that
+	 * changed since: a narrow query covers the visible lines only. Scrolling can
+	 * show them without leaving the renderer's range, even where the canvas has
+	 * no margin: at the document's ends the range stays the same.
 	 */
 	private _decorationMarginsStale = false;
 	/** Gutter label of each view line as last sent to the renderer (mirrors its line list). */
@@ -1757,7 +1759,7 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 		this._applyDelta({ type: 'setDecorations', decorations });
 		// A narrow query covers the renderer's range until it moves.
 		this._decorationWindow = narrow ? { start: range.start, end: range.end } : { start, end };
-		this._decorationMarginsStale = narrow && (this._canvasPlacement?.margin ?? 0) > 0;
+		this._decorationMarginsStale = narrow;
 		this._foldingControls = foldingControls;
 		this._decoratedGutterLines = gutterLines;
 		this._inlineDecorations = inlineDecorations;

@@ -16,6 +16,7 @@ import { editorViewFontSmoothing, EditorViewGpu, inlineDecorationMouseCursors } 
 import { EditorViewDecorationResolver } from '../../../../browser/viewParts/editorViewGpu/editorViewDecorations.js';
 import { EditorView, EditorViewModule, LineInput } from '../../../../browser/viewParts/editorViewGpu/editorViewTypes.js';
 import { Range } from '../../../../common/core/range.js';
+import { ScrollType } from '../../../../common/editorCommon.js';
 import { ViewportData } from '../../../../common/viewLayout/viewLinesViewportData.js';
 import { InlineDecoration, InlineDecorationType } from '../../../../common/viewModel/inlineDecorations.js';
 import { ViewContext } from '../../../../common/viewModel/viewContext.js';
@@ -112,6 +113,32 @@ suite('EditorViewGpu', () => {
 			[['ghost', 'Courier'], ['hello', undefined]],
 			[['ghost', 'Georgia'], ['hello', undefined]],
 		]);
+	});
+
+	test('keeps faded code faded after a tab size change, also once scrolled to', async () => {
+		const { root } = createStyledRoot('.monaco-editor .test-unused { opacity: 0.4; }');
+		mainWindow.document.body.append(root);
+		const { model, viewModel, frame, paint } = await createGpu('Gl', 400, 200, '', root);
+		// Just taller than the viewport: the renderer's range is the whole
+		// document at every scroll position.
+		const visible = viewModel.viewLayout.getLinesViewportData();
+		const lineHeight = visible.lineHeight;
+		const lineCount = Math.floor(200 / lineHeight) + 3;
+		model.setValue(Array.from({ length: lineCount }, () => '\tunused').join('\n'));
+		model.deltaDecorations([], Array.from({ length: lineCount }, (_, i) => ({ range: new Range(i + 1, 2, i + 1, 8), options: { description: 'test', inlineClassName: 'test-unused' } })));
+		frame();
+		model.updateOptions({ tabSize: 8 });
+		frame();
+		const first = paint(1);
+		viewModel.viewLayout.setScrollPosition({ scrollTop: 10000 }, ScrollType.Immediate);
+		frame();
+		assert.deepStrictEqual({
+			lastVisible: viewModel.viewLayout.getLinesViewportData().endLineNumber,
+			alphas: [first, paint(lineCount)].map(tokens => tokens?.map(token => token.alpha)),
+		}, {
+			lastVisible: lineCount,
+			alphas: [[255, 102], [255, 102]],
+		});
 	});
 
 	test('limits standalone creation and rejects oversized WebGL2 surfaces without limiting WebGPU', async () => {
