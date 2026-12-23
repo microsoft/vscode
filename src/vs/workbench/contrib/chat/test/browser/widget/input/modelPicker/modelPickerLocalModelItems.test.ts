@@ -790,7 +790,7 @@ suite('ModelPickerLocalModelItems', () => {
 				models: context.models.filter(model => !!localModels.getDirectModel(model)),
 				selectedModelId: context.selectedModelId,
 				configurationAccess: context.configurationAccess ?? languageModelsService,
-				select: model => context.onSelect(model),
+				select: model => context.onSelect(model, 'user'),
 				showDetails: () => { },
 			});
 			rows.find(row => row.item?.id === direct.identifier)!.item!.run();
