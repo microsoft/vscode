@@ -281,6 +281,18 @@ flakySuite('TextSearch-integration', function () {
 		return doSearchTest(config, 394);
 	});
 
+	test('Text: Conway (with includes at any depth and in a folder) #192995', async () => {
+		const config: ITextQuery = {
+			type: QueryType.Text,
+			folderQueries: [{ folder: URI.file(TEST_FIXTURES), includePattern: { 'more': true, 'more/**': true } }],
+			contentPattern: { pattern: 'Conway' },
+			includePattern: { '**/*/*.js': true, '**/*/*.js/**': true }
+		};
+
+		const results = await doSearchTest(config, 8);
+		assert.deepStrictEqual(results.map(result => path.basename(result.path)).sort(), ['NullPoinderException.js', 'file.txt']);
+	});
+
 	// TODO
 	// test('Text: e (with absolute path excludes)', () => {
 	// 	const config: any = {

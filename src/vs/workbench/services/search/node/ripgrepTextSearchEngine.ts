@@ -618,7 +618,12 @@ function pushIncludeAndExcludeGlobs(args: string[], options: RipgrepTextSearchOp
 		const uniqueOthers = new Set<string>();
 		otherIncludes.forEach(other => { uniqueOthers.add(other); });
 
-		args.push('-g', '!*');
+		// Unless an include can match at any depth, which needs the whole folder anyway,
+		// only walk the folders that lead to the includes
+		if (!doubleStarIncludes?.length) {
+			args.push('-g', '!*');
+		}
+
 		uniqueOthers
 			.forEach(otherIncude => {
 				spreadGlobComponents(otherIncude)
