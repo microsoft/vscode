@@ -37,6 +37,7 @@
 }
 
 .language-model-select-box.disabled > .language-model-select-box-button {
+	opacity: 0.4;
 	cursor: default;
 }
 

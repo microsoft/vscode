@@ -41,13 +41,14 @@ Don't build another list of models from a `SelectBox`, a Quick Pick or a menu, a
 - The host owns the selection. Handle `onDidSelectModel` by updating `selectedModel`; until then the field keeps showing the earlier model.
 - The event's `source` is `automatic` when the picker replaced a model the account can no longer use. A host that writes a file, or otherwise saves on selection, should act only on `user`.
 - Without `modelConfiguration`, changing effort or context changes the user's own settings for that model everywhere. A surface that stores its own values, such as an editor for a file, must pass its own.
-- When leaving a setting out means something other than the model's own default, offer that as a choice of its own. A route without an effort leaves it to the router, so the Model Routers form adds "Default"; showing the model's default level instead would say something untrue, and choosing that level would save nothing.
+- When leaving a setting out means something other than the model's own default, offer that as a choice of its own. A route without an effort leaves it to the router, so the Model Routers form adds "Default"; showing the model's default level instead would say something untrue, and choosing that level would save nothing. The same goes for a route with models to fall back to, which can each have another default.
 - Keep the field while models or settings change, and update the observables instead. Creating it again closes a list that is open and loses the focus.
 - When a stored value names a model that isn't listed, offer that name as a model too, so that it stays visible and can be configured and chosen again. The [Model Routers form](../../../chatManagement/modelRouterForm.ts) does this for families such as `opus`.
 - The list opens below the field when there is room for it, and above otherwise. Pass `contextViewLayer` when the host is shown above other context views.
 
 ## Accessibility
 
+- Enter, Space and the arrow keys open the list, and closing it returns focus to the field. Escape on the closed field is left to the surface.
 - Pass an `ariaLabel` that says what the model is for, such as "Route 1 model". The field adds the model and its settings.
 - Effort and context are on the model's details page, which Right Arrow opens from the list. Say so in the surface's accessibility help, as there is no field for them to find.
 

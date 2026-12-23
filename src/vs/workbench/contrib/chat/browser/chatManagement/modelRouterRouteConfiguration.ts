@@ -7,6 +7,7 @@ import { IAction } from '../../../../../base/common/actions.js';
 import { IStringDictionary } from '../../../../../base/common/collections.js';
 import { Emitter, Event } from '../../../../../base/common/event.js';
 import { Disposable } from '../../../../../base/common/lifecycle.js';
+import { formatTokenCount } from '../../../../../base/common/numbers.js';
 import { isDefined } from '../../../../../base/common/types.js';
 import { localize } from '../../../../../nls.js';
 import { ContextSizeConfigKey } from '../../../../../platform/agentHost/common/agentModelConfiguration.js';
@@ -23,8 +24,14 @@ export interface IModelRouterRouteSettings {
 	contextSize: ModelRouterContextSize | undefined;
 }
 
-/** What the router picks a route's effort with, while the route sets none. It is no level, so a route that sets the model's default level is not left to the router. */
+/** What a router that picks the effort for each chat runs a route at, while the route sets none. */
 export const modelRouterAutoEffort = 'auto';
+
+/**
+ * The choice of a route to set nothing. It is offered where no single level or size is what the route
+ * then runs at, so that choosing the one its model defaults to is not taken for setting nothing.
+ */
+const unsetChoice = 'unset';
 
 /** What a route without an effort of its own runs at: a level the router fixes, whatever the router picks for each chat, or `undefined` for the model's default. */
 export type ModelRouterUnsetEffort = ModelRouterEffortLevel | typeof modelRouterAutoEffort | undefined;
@@ -70,8 +77,8 @@ export interface IModelRouterModelConfiguration {
 
 /**
  * Presents a route's effort and context size as the configuration of one model, as the model picker
- * shows it. The default of each is what the route runs at when it sets nothing, and choosing that,
- * or resetting to it, leaves the route without a setting of its own.
+ * shows it. The default of each is what the route runs at when it sets nothing, or a choice of its own
+ * where that isn't one value. Choosing it, or resetting to it, leaves the route without a setting of its own.
  */
 export function createModelRouterModelConfiguration(
 	model: ILanguageModelChatMetadataAndIdentifier,
@@ -89,8 +96,12 @@ export function createModelRouterModelConfiguration(
 	const efforts = getModelRouterEfforts(model);
 	// What the file sets is offered even where the model does not list it, so that saving changes nothing by itself.
 	const levels = [...efforts, ...new Set([earlier.effort, route.effort].filter(isDefined).filter(level => !efforts.includes(level)))];
-	const effortValues = levels.length && unsetEffort === modelRouterAutoEffort ? [modelRouterAutoEffort, ...levels] : levels;
-	const effortDefault = unsetEffort && effortValues.includes(unsetEffort) ? unsetEffort : effortValues.find(level => level === effortSchema?.default);
+	const hasUnsetEffort = levels.length > 0 && (unsetEffort === modelRouterAutoEffort || (unsetEffort === undefined && hasOtherModels));
+	const effortValues = hasUnsetEffort ? [unsetChoice, ...levels] : levels;
+	const effortDefault = hasUnsetEffort ? unsetChoice : levels.find(level => level === unsetEffort) ?? levels.find(level => level === effortSchema?.default);
+	const unsetEffortDescription = unsetEffort === modelRouterAutoEffort
+		? localize('modelRouterForm.route.effort.default.description', "The router picks the effort for each chat")
+		: localize('modelRouterForm.route.effort.default.ownDescription', "What each of the route's models runs at when the route sets no effort");
 
 	// A router chooses between a model's smallest context window and its largest; one that chooses neither runs on the model's default, which for some models is the larger.
 	const sizesOf = (schema: IModelConfigPropertySchema | undefined) => (schema?.enum ?? []).filter((size): size is number => typeof size === 'number' && size > 0).sort((a, b) => a - b);
@@ -102,10 +113,13 @@ export function createModelRouterModelConfiguration(
 	const standardSize = sizes[0];
 	const longSize = sizes.at(-1);
 	const hasLongContext = standardSize !== undefined && longSize !== undefined && longSize !== standardSize;
-	const contextDefault = routerContextSize === 'long' ? longSize
+	// The stand-ins already say which one is the default.
+	const hasUnsetContext = hasOtherModels && routerContextSize === undefined && contextSchema?.enum !== unknownContextSizes.enum;
+	const contextDefault = hasUnsetContext ? unsetChoice : routerContextSize === 'long' ? longSize
 		: routerContextSize === 'default' ? standardSize
 			: typeof contextSchema?.default === 'number' && sizes.includes(contextSchema.default) ? contextSchema.default : standardSize;
-	const contextLabel = (size: number) => contextSchema?.enumItemLabels?.[contextSchema.enum!.indexOf(size)];
+	const contextSizes = [standardSize, longSize].filter(isDefined);
+	const contextLabels = contextSizes.map(size => contextSchema?.enumItemLabels?.[contextSchema.enum!.indexOf(size)] ?? formatTokenCount(size));
 
 	const schema: ILanguageModelConfigurationSchema = {
 		properties: {
@@ -114,8 +128,8 @@ export function createModelRouterModelConfiguration(
 					...effortSchema,
 					group: MODEL_CONFIG_GROUP_EFFORT,
 					enum: effortValues,
-					enumItemLabels: effortValues.map(level => level === modelRouterAutoEffort ? localize('modelRouterForm.route.effort.default', "Default") : effortSchema?.enumItemLabels?.[effortSchema.enum!.indexOf(level)] ?? getReasoningEffortLabel(level)),
-					enumDescriptions: effortValues.map(level => level === modelRouterAutoEffort ? localize('modelRouterForm.route.effort.default.description', "The router picks the effort for each chat") : effortSchema?.enumDescriptions?.[effortSchema.enum!.indexOf(level)] ?? ''),
+					enumItemLabels: effortValues.map(level => level === unsetChoice ? localize('modelRouterForm.route.effort.default', "Default") : effortSchema?.enumItemLabels?.[effortSchema.enum!.indexOf(level)] ?? getReasoningEffortLabel(level)),
+					enumDescriptions: effortValues.map(level => level === unsetChoice ? unsetEffortDescription : effortSchema?.enumDescriptions?.[effortSchema.enum!.indexOf(level)] ?? ''),
 					enumItemDisabled: undefined,
 					default: effortDefault,
 					readOnly: false,
@@ -125,9 +139,9 @@ export function createModelRouterModelConfiguration(
 				[ContextSizeConfigKey]: {
 					...contextSchema,
 					group: MODEL_CONFIG_GROUP_CONTEXT,
-					enum: [standardSize, longSize],
-					enumItemLabels: contextSchema?.enumItemLabels && [contextLabel(standardSize), contextLabel(longSize)].map((label, index) => label ?? String([standardSize, longSize][index])),
-					enumDescriptions: undefined,
+					enum: hasUnsetContext ? [unsetChoice, ...contextSizes] : contextSizes,
+					enumItemLabels: hasUnsetContext ? [localize('modelRouterForm.route.context.default', "Default"), ...contextLabels] : contextLabels,
+					enumDescriptions: hasUnsetContext ? [localize('modelRouterForm.route.context.default.description', "What each of the route's models runs with when the route sets no context"), ...contextLabels.map(() => '')] : undefined,
 					enumItemDisabled: undefined,
 					default: contextDefault,
 					readOnly: false,
@@ -145,13 +159,11 @@ export function createModelRouterModelConfiguration(
 		write: values => {
 			if (Object.hasOwn(values, ReasoningEffortConfigKey)) {
 				const value = values[ReasoningEffortConfigKey];
-				route.effort = value === effortDefault && (value === unsetEffort || !hasOtherModels) ? undefined : levels.find(level => level === value);
+				route.effort = value === effortDefault ? undefined : levels.find(level => level === value);
 			}
 			if (Object.hasOwn(values, ContextSizeConfigKey)) {
 				const value = values[ContextSizeConfigKey];
-				// A default of this model alone is written for a route with other models, which would run at theirs.
-				const isOwnDefault = routerContextSize === undefined && standardSize !== unknownContextSizes.enum[0];
-				route.contextSize = value === contextDefault && !(isOwnDefault && hasOtherModels) ? undefined : value === longSize ? 'long' : 'default';
+				route.contextSize = value === contextDefault || value === unsetChoice ? undefined : value === longSize ? 'long' : 'default';
 			}
 		},
 	};
@@ -192,7 +204,19 @@ export class ModelRouterRouteConfiguration extends Disposable implements IModelC
 
 	private configurationOf(identifier: string): IModelRouterModelConfiguration | undefined {
 		const model = this.host.findModel(identifier);
-		return model && createModelRouterModelConfiguration(model, this.isRouteModel(identifier) ? this.route : { effort: undefined, contextSize: undefined }, this.host.getUnsetEffort(model), this.host.routerContextSize, this.earlier.get(identifier), this.host.hasOtherModels());
+		if (!model) {
+			return undefined;
+		}
+		const isRouteModel = this.isRouteModel(identifier);
+		return createModelRouterModelConfiguration(
+			model,
+			isRouteModel ? this.route : { effort: undefined, contextSize: undefined },
+			this.host.getUnsetEffort(model),
+			this.host.routerContextSize,
+			this.earlier.get(identifier),
+			// Putting the route on another model replaces all it has.
+			isRouteModel && this.host.hasOtherModels(),
+		);
 	}
 
 	private isRouteModel(identifier: string): boolean {

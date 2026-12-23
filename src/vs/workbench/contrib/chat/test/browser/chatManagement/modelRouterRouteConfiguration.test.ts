@@ -68,10 +68,10 @@ suite('ModelRouterRouteConfiguration', () => {
 	});
 
 	test('a route keeps the model\'s default effort apart from the one the router picks', () => {
-		const { defaults, written } = choose('auto', undefined, [{ thinkingLevel: 'low' }, { thinkingLevel: 'high' }, { thinkingLevel: 'auto' }]);
+		const { defaults, written } = choose('auto', undefined, [{ thinkingLevel: 'low' }, { thinkingLevel: 'high' }, { thinkingLevel: 'unset' }]);
 		const { schema } = createModelRouterModelConfiguration(model, { effort: undefined, contextSize: undefined }, 'auto', undefined);
 		assert.deepStrictEqual({ default: defaults.effort, offered: schema.properties!.thinkingLevel.enumItemLabels, written: written.map(({ effort, shown }) => ({ effort, shown })) }, {
-			default: 'auto',
+			default: 'unset',
 			offered: ['Default', 'Low', 'High'],
 			written: [
 				{ effort: 'low', shown: { thinkingLevel: 'low' } },
@@ -82,16 +82,28 @@ suite('ModelRouterRouteConfiguration', () => {
 		});
 	});
 
-	test('a route with other models to fall back to keeps a choice that is only its first model\'s default', () => {
+	test('a route with other models to fall back to tells its first model\'s defaults from setting nothing, and can go back to that', () => {
 		const chosen = (unsetEffort: ModelRouterUnsetEffort, routerContextSize: ModelRouterContextSize | undefined) => {
 			const route: IModelRouterRouteSettings = { effort: 'low', contextSize: 'default' };
-			createModelRouterModelConfiguration(model, route, unsetEffort, routerContextSize, route, true).write({ thinkingLevel: 'high', contextSize: 1_000_000 });
-			return route;
+			const { schema, write } = createModelRouterModelConfiguration(model, route, unsetEffort, routerContextSize, route, true);
+			const { thinkingLevel, contextSize } = schema.properties!;
+			write({ thinkingLevel: 'high', contextSize: 1_000_000 });
+			const modelDefaults = { ...route };
+			write({ thinkingLevel: thinkingLevel.default, contextSize: contextSize.default });
+			return { offered: [thinkingLevel.enumItemLabels, contextSize.enumItemLabels], modelDefaults, reset: route };
 		};
 		assert.deepStrictEqual({ own: chosen(undefined, undefined), router: chosen('high', 'long') }, {
-			own: { effort: 'high', contextSize: 'long' },
+			own: {
+				offered: [['Default', 'Low', 'High'], ['Default', '200K', '1M']],
+				modelDefaults: { effort: 'high', contextSize: 'long' },
+				reset: { effort: undefined, contextSize: undefined },
+			},
 			// What the router sets holds for the other models too.
-			router: { effort: undefined, contextSize: undefined },
+			router: {
+				offered: [['Low', 'High'], ['200K', '1M']],
+				modelDefaults: { effort: undefined, contextSize: undefined },
+				reset: { effort: undefined, contextSize: undefined },
+			},
 		});
 	});
 
@@ -109,15 +121,18 @@ suite('ModelRouterRouteConfiguration', () => {
 			},
 			getUnsetEffort: () => undefined,
 			routerContextSize: undefined,
-			hasOtherModels: () => false,
+			hasOtherModels: () => current === haiku,
 		}));
 		const changed: (readonly string[])[] = [];
 		store.add(configuration.onDidChange(identifiers => changed.push(identifiers)));
 		const before = configuration.getModelConfiguration('opus');
+		const contexts = configuration.getModelConfigurationSchema('opus')?.properties?.contextSize.enum;
 		await configuration.setModelConfiguration('opus', { thinkingLevel: 'low' });
-		assert.deepStrictEqual({ before, model: current.identifier, route, opus: configuration.getModelConfiguration('opus'), changed }, {
+		assert.deepStrictEqual({ before, contexts, model: current.identifier, route, opus: configuration.getModelConfiguration('opus'), changed }, {
 			// A model the route is not on shows none of the route's settings.
 			before: undefined,
+			// Nor the choices for the models it falls back to, which it no longer has once it is put on this one.
+			contexts: [200_000, 1_000_000],
 			model: 'opus',
 			route: { effort: 'low', contextSize: undefined },
 			opus: { thinkingLevel: 'low' },

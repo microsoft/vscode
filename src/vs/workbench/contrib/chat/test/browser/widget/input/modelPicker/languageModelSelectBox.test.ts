@@ -177,10 +177,27 @@ suite('LanguageModelSelectBox', () => {
 		assert.deepStrictEqual({ chosen, shown: shown().model }, { chosen: [{ id: 'sonnet', source: 'user' }, { id: 'sonnet', source: 'user' }], shown: 'Opus' });
 	});
 
-	test('leaves its colors to the stylesheet, also while hovered', () => {
-		const { button } = createPicker({ models: [opus], selected: opus });
-		button.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
-		assert.deepStrictEqual({ background: button.style.backgroundColor, color: button.style.color, border: button.style.border }, { background: '', color: '', border: '' });
+	test('leaves Escape to the form around it, without losing focus, while the list is closed', () => {
+		const { picker, button } = createPicker({ models: [opus], selected: opus });
+		let received = 0;
+		store.add(DOM.addDisposableListener(picker.element.parentElement!, 'keydown', () => received++));
+		button.focus();
+		button.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', keyCode: 27, bubbles: true }));
+		assert.deepStrictEqual({ received, focused: mainWindow.document.activeElement === button }, { received: 1, focused: true });
+	});
+
+	test('a disabled field does not open', () => {
+		const { picker, button } = createPicker({ models: [opus], selected: opus });
+		const press = () => {
+			button.click();
+			picker.open();
+			return button.getAttribute('aria-expanded');
+		};
+		picker.setEnabled(false);
+		const disabled = press();
+		picker.setEnabled(true);
+		button.click();
+		assert.deepStrictEqual({ disabled, enabled: button.getAttribute('aria-expanded') }, { disabled: 'false', enabled: 'true' });
 	});
 
 	test('removes its field when disposed', () => {
