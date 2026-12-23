@@ -37,7 +37,7 @@ import { DisposableStore } from '../../../util/vs/base/common/lifecycle';
 import { mixin } from '../../../util/vs/base/common/objects';
 import { assertType, Mutable } from '../../../util/vs/base/common/types';
 import { IInstantiationService } from '../../../util/vs/platform/instantiation/common/instantiation';
-import { ChatResponseMarkdownPart, ChatResponseProgressPart, ChatResponseTextEditPart, LanguageModelToolResult2 } from '../../../vscodeTypes';
+import { ChatResponseMarkdownPart, ChatResponseProgressPart, ChatResponseTextEditPart } from '../../../vscodeTypes';
 import { CodeBlocksMetadata, CodeBlockTrackingChatResponseStream } from '../../codeBlocks/node/codeBlockProcessor';
 import { Intent } from '../../common/constants';
 import { CopilotInteractiveEditorResponse, InteractionOutcomeComputer } from '../../inlineChat/node/promptCraftingTypes';
@@ -160,7 +160,7 @@ export class DefaultIntentRequestHandler {
 			const responseMessage = resultDetails.toolCallRounds.at(-1)?.response ?? '';
 			const metadataFragment: Partial<IResultMetadata> = {
 				toolCallRounds: resultDetails.toolCallRounds,
-				toolCallResults: this._collectRelevantToolCallResults(resultDetails.toolCallRounds, resultDetails.toolCallResults),
+				toolCallResults: Object.keys(resultDetails.toolCallResults).length ? resultDetails.toolCallResults : undefined,
 				resolvedModel: resultDetails.response.type === ChatFetchResponseType.Success ? resultDetails.response.resolvedModel : undefined,
 			};
 			mixin(chatResult, { metadata: metadataFragment }, true);
@@ -199,17 +199,6 @@ export class DefaultIntentRequestHandler {
 				this._chatWebSocketManager.closeConnection(this.conversation.sessionId, this.request.subAgentInvocationId);
 			}
 		}
-	}
-
-	private _collectRelevantToolCallResults(toolCallRounds: IToolCallRound[], toolCallResults: Record<string, LanguageModelToolResult2>): Record<string, LanguageModelToolResult2> | undefined {
-		const resultsUsedInThisTurn: Record<string, LanguageModelToolResult2> = {};
-		for (const round of toolCallRounds) {
-			for (const toolCall of round.toolCalls) {
-				resultsUsedInThisTurn[toolCall.id] = toolCallResults[toolCall.id];
-			}
-		}
-
-		return Object.keys(resultsUsedInThisTurn).length ? resultsUsedInThisTurn : undefined;
 	}
 
 	private _sendInitialChatReferences({ result: buildPromptResult }: IToolCallingBuiltPromptEvent) {
